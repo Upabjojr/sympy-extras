@@ -53,6 +53,7 @@ function (see AGENTS.md).
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
 | [Inverse functions with a square root in `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | the parameter of the conic, a case where the argument is constant | none |
+| [A radical over a tower in `risch_integrate`](#a-radical-over-a-tower-in-the-risch-algorithm) | `log((y - b)/(y + b))`, `atan(y/r)` when `b = I*r`; refused when not decided | none |
 | [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
 | [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent; sums and products over at most 1000 integers written out | none |
@@ -1852,6 +1853,45 @@ defensible alternative:
 2*(exp(x) + 1)**(3/2)/3
 >>> risch_integrate(x/sqrt(x**4 + 1), x)
 log(x**2 + sqrt(x**4 + 1))/2
+
+```
+
+### A radical over a tower in the Risch algorithm
+
+A radical whose radicand mixes the generators of the tower (`sqrt(x +
+exp(x))`, `integrals/risch/radical_tower.py`) is not removed by a change of
+variable; the integrand is split into its components in the powers of the
+radical. The choices:
+
+- **The logarithms.** The logarithm of a unit `u = y - b` of the curve
+  `y**2 = f` enters through its component `(1/2) D log(u/sigma(u))`, and is
+  written `c/2*log((y - b)/(y + b))`, real where `y > |b|`; when `b = I*r`
+  with `r` and `I*c` real, it is `I*c*atan(y/r)` instead, real for real
+  `y` and `r` (the two differ by a constant). `log(y - b)` alone would
+  need the component `j = 0` of `D log(y + b)` added back.
+- **Branches.** The answer is written with the principal root of the
+  integrand, `y**j = b_d**j*B**(j/N)` for `B = b_n/b_d`, so that it holds
+  wherever that root is analytic.
+- **Refusals.** A component is decided only when the theorems of the
+  module apply: no logarithms are possible (no residue, no place which
+  splits completely), or for square roots, the residues are constants with
+  rational squares and their functions `y - b*beta` exist, and the places
+  which split completely are one, or the two of an exponential with
+  independent units. Otherwise `risch_integrate` raises
+  `NotImplementedError` (`sqrt(tan(x))` still goes through the change of
+  variable of `algebraic.py`), never a guessed verdict. The nonelementary
+  part is the sum of the components proved nonelementary, next to the
+  integrals of the others.
+
+```python
+>>> from sympy_extras.functions import exp, log, sqrt
+>>> from sympy_extras.integrals.risch.risch import risch_integrate
+>>> risch_integrate((1 + exp(x))/((x + exp(x))*sqrt(x + exp(x) + 1)), x)
+log((sqrt(x + exp(x) + 1) - 1)/(sqrt(x + exp(x) + 1) + 1))
+>>> risch_integrate((1 + 1/x)/((x + log(x))*sqrt(x + log(x) - 1)), x)
+2*atan(sqrt(x + log(x) - 1))
+>>> risch_integrate(exp(x) + sqrt(x + exp(x)), x)
+exp(x) + Integral(sqrt(x + exp(x)), x)
 
 ```
 

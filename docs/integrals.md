@@ -844,8 +844,20 @@ in `u`, and a nonelementary verdict in `u` is one in `x`. For
 the tower as `log(s(u))` (`atan(s(u))`), whose generator is mapped back to
 `c*x` (`c*x + d`), not to `log(exp(c*x))`, so the answers hold at every
 complex point. Integrands algebraic in `theta` go to Trager's algorithm.
-What remains of the algebraic case is the general one (`sqrt(x + exp(x))`,
-`log(x)/sqrt(x**3 + 1)`: integral bases over `k[t]` for the derivation).
+One radical whose radicand mixes the generators of the tower
+(`sqrt(x + exp(x))`, `(x + log(x))**(1/3)`; `risch/radical_tower.py`,
+original) is not removed: the integrand is split into its components `g_j
+y**j` in the powers of the radical, which the automorphism `y -> zeta*y`
+keeps apart, so the integral is elementary exactly when each component's
+is. A component is `h*y**j` with `Dh + (j/N)(Df/f)h = g_j` (a Risch
+differential equation), plus, for square roots, the logarithms of the
+residues at the normal places (`log((y - beta)/(y + beta))`) and of the
+units above the special polynomials and infinity, found by the parametric
+equation; without them, no solution proves the integral nonelementary
+(the residues and the places which split completely are the only ones
+which can carry a logarithm). What remains is the general case
+(`log(x)/sqrt(x**3 + 1)`, several radicands, cube roots with logarithms:
+integral bases over `k[t]` for the derivation and divisors on the curve).
 
 ```python
 >>> risch_integrate(exp(x)*sqrt(exp(x) + 1), x)
@@ -856,6 +868,12 @@ What remains of the algebraic case is the general one (`sqrt(x + exp(x))`,
 (-4*sqrt(x) + 2*x + 4)*exp(sqrt(x))
 >>> [isinstance(risch_integrate(f, x), NonElementaryIntegral) for f in (exp(x)/sqrt(x), x*sqrt(1 + exp(x)))]
 [True, True]
+>>> risch_integrate((1 + exp(x))/sqrt(x + exp(x)), x)
+2*sqrt(x + exp(x))
+>>> risch_integrate((1 + x)/(x*sqrt(1 + x*exp(x))), x)
+log((sqrt(x*exp(x) + 1) - 1)/(sqrt(x*exp(x) + 1) + 1))
+>>> isinstance(risch_integrate(sqrt(x + exp(x)), x), NonElementaryIntegral)
+True
 
 ```
 

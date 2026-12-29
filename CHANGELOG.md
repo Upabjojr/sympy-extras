@@ -8,6 +8,31 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round, task A1
+
+- `risch_integrate` decides integrands with one radical whose radicand
+  mixes the generators of the tower (new module
+  `integrals/risch/radical_tower.py`, called by `integrate_algebraic`
+  when no change of variable removes the radical): `(1 + exp(x))/sqrt(x +
+  exp(x))` gives `2*sqrt(x + exp(x))`, `(1 + x)/(x*sqrt(1 + x*exp(x)))`
+  gives `log((sqrt(x*exp(x) + 1) - 1)/(sqrt(x*exp(x) + 1) + 1))`, and
+  `sqrt(x + exp(x))`, `x*exp(x)/sqrt(1 + x*exp(x))`, `sqrt(x + log(x))`,
+  `exp(x)*(x + exp(x))**(1/3)`, `sqrt(x + tan(x))`, `sqrt(x + sin(x))`
+  are proved nonelementary (they raised `NotImplementedError`). The
+  integrand is split into its components in the powers of the radical;
+  each one is a Risch differential equation, with the logarithms of the
+  residues at the normal places and of the units of the places above the
+  special polynomials and infinity for square roots. Cube and higher
+  roots with logarithms, the two places above `t = +-I` of a tangent
+  (`sqrt(tan(x))` goes through the change of variable as before) and the
+  logarithms which need another function of the divisor are still
+  refused.
+- Fixed: `risch_integrate(x*(1 + tan(x)**2)/sqrt(-tan(x)), x)` (a change
+  of variable `u = sqrt(-tan(x))`) gave `-2*sqrt(-tan(x))*atan(tan(x)) +
+  ...`, wrong off `|Re x| < pi/2`: the stand-in `atan(-u**2)` for `x`,
+  which the core writes `-atan(u**2)`, was not recognised. It gives
+  `-2*x*sqrt(-tan(x)) + ...`.
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =

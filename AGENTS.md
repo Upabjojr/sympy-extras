@@ -491,6 +491,9 @@ sympy_extras/
                              log, atan, tan removed by a change of variable (the derivation D/Du), x as a stand-in
                              primitive mapped back to x; algebraic integrands to trager (native; the hook is in
                              risch_integrate_separate)
+            radical_tower.py integrate_radical_tower: one radical whose radicand mixes the generators (sqrt(x + exp(x))):
+                             the components in its powers, a Risch DE each, logarithms of residues and S-units for
+                             square roots, nonelementary proofs (native; called by integrate_algebraic)
             polymatrix.py    FieldMatrix: immutable matrices over the field of the tower, rref, nullspace (native)
             hyperbolic.py    the exponential forms of sinh, cosh, tanh, ... for the tower and the rewriting of an
                              antiderivative back through them (native)
