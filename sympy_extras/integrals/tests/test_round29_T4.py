@@ -258,3 +258,23 @@ def test_the_remainder_summed_over_the_conjugates() -> None:
     for point in _POINTS:
         value = reliable_complex(h - h_summed, 20, {x: point})
         assert value is not None and abs(value) < 1e-15
+
+
+def test_large_sums_over_the_roots_stay_nodes() -> None:
+    # Trager's antiderivative of sqrt(1 - sqrt(x))/(x**2 - 1) is a sum over
+    # the roots of a polynomial of degree eight with sqrt(x) and
+    # sqrt(1 - sqrt(x)) in its function: written in the coefficients, its
+    # derivative is a determinant of about two million terms, which ran for
+    # hours (the typed trace now refuses it on a bound read before the
+    # fractions are put together, and the derivative stays a sum over the
+    # roots), and its values at points went through the same evaluation
+    # (they are now taken at the numerical roots)
+    x = Symbol('x')
+    f = sqrt(1 - sqrt(x))/(x**2 - 1)
+    F = attempt(lambda: trager_antiderivative(f, x), 120.0)
+    assert isinstance(F, Expr) and F.has(RootSum)
+    derivative = attempt(lambda: diff(F, x), 20.0)
+    assert isinstance(derivative, Expr) and derivative.has(RootSum)
+    for point in (Rational(3, 10), Rational(-2, 5) + I/7, Rational(5, 2) - I):
+        value = attempt(lambda: reliable_complex(derivative - f, 30, {x: point}), 20.0)
+        assert isinstance(value, complex) and abs(value) < 1e-20

@@ -597,7 +597,8 @@ def _substituted(e: Basic, rule: dict[Basic, Basic], done: dict[Basic, Basic]) -
     a parameter is a tree of four thousand nodes, six hundred of them
     different, and its check against a quadrature substitutes each
     sample of the parameter in it. The classes with a substitution of
-    their own (``Piecewise``, the roots) keep it.
+    their own (``Piecewise``, the roots) keep it, but for the sums over
+    the roots, which stay nodes (taken at their numerical roots).
 
     >>> from sympy_extras.core import Integer, sqrt, symbols
     >>> from sympy_extras.functions import log
@@ -621,6 +622,13 @@ def _substituted(e: Basic, rule: dict[Basic, Basic], done: dict[Basic, Basic]) -
         # substituted occurrence by occurrence, half a second a sample)
         reached = e._reachable(lambda part: _substituted(part, rule, done), True)
         return e._xreplace_evaluated(rule) if reached is None else reached
+    from sympy_extras.polys.rootoftools import RootSum
+    if isinstance(e, RootSum):
+        # the sum is taken at its numerical roots: the substitution of the
+        # class writes it in the coefficients, which took a minute a sample
+        # on a sum of degree eight over nested radicals (the derivative of
+        # Trager's antiderivative of sqrt(1 - sqrt(x))/(x**2 - 1))
+        return e.substituted_node(lambda part: _substituted(part, rule, done))
     if type(e)._xreplace_evaluated is not Basic._xreplace_evaluated:
         return e._xreplace_evaluated(rule)
     found = done.get(e)

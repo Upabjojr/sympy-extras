@@ -53,7 +53,7 @@ log(x + 1) + (-1/2 - sqrt(3)*I/2)*log(x - 1/2 - sqrt(3)*I/2) + (-1/2 + sqrt(3)*I
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from fractions import Fraction
 from typing import Final, Optional, TypeVar
 
@@ -429,6 +429,66 @@ def _bordered_ratio(M: list[list[E]], c: list[E], R: Domain[E]) -> Optional[tupl
     return R.neg(A[d][d]), A[d - 1][d - 1]
 
 
+#: the largest number of terms which the determinant of the typed trace may
+#: have (the product over the variables of ``n*d_i + 1``, ``d_i`` the degree
+#: of the matrix in the ``i``-th variable): past it, the exact divisions of
+#: Bareiss' elimination over the polynomials in pure Python do not end in
+#: reasonable time (the derivative of a sum over the roots of a polynomial of
+#: degree eight with ``sqrt(x)`` and ``sqrt(1 - sqrt(x))``, about two million
+#: terms, ran for hours), and the sum stays a :class:`RootSum`
+_TYPED_TRACE_TERMS: Final[int] = 20000
+
+#: the same bound on the degrees read on the tree of the function before its
+#: fractions are put together (:func:`_degree_bounds`), which overestimate
+#: them
+_TYPED_TRACE_ESTIMATE: Final[int] = 10**5
+
+
+class _TraceTooLarge(Exception):
+    """The trace of :func:`_typed_trace` is too large to compute: the sum
+    stays a :class:`RootSum` (the ``EX`` path would be slower still)."""
+
+
+def _degree_bounds(e: Expr, names: Mapping[str, int]) -> Optional[tuple[list[int], list[int]]]:
+    """Upper bounds of the degrees in each of the symbols ``names`` (their
+    positions) of the numerator and of the denominator of the rational
+    function ``e`` once its fractions are put together, read on the tree
+    without putting them together (``a/b + c/d`` is ``(a d + c b)/(b
+    d)``); ``None`` when ``e`` is not a rational function of them."""
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.numbers import Rational
+    size = len(names)
+    if isinstance(e, Symbol):
+        top = [0]*size
+        if e.name in names:
+            top[names[e.name]] = 1
+        return top, [0]*size
+    if isinstance(e, Rational):
+        return [0]*size, [0]*size
+    if isinstance(e, (Add, Mul)):
+        parts: list[tuple[list[int], list[int]]] = []
+        for arg in e.args:
+            if not isinstance(arg, Expr):
+                return None
+            found = _degree_bounds(arg, names)
+            if found is None:
+                return None
+            parts.append(found)
+        bottom = [sum(part[1][i] for part in parts) for i in range(size)]
+        if isinstance(e, Mul):
+            return [sum(part[0][i] for part in parts) for i in range(size)], bottom
+        return [max(part[0][i] + bottom[i] - part[1][i] for part in parts) for i in range(size)], bottom
+    if isinstance(e, Pow) and isinstance(e.exp, Integer):
+        found = _degree_bounds(e.base, names)
+        if found is None:
+            return None
+        k = int(e.exp)
+        top, bottom = (found[0], found[1]) if k >= 0 else (found[1], found[0])
+        return [abs(k)*d for d in top], [abs(k)*d for d in bottom]
+    return None
+
+
 def _typed_trace(p: _Polynomial, fun: Lambda) -> Optional[Expr]:
     """The sum of the rational function ``fun`` over the roots of the
     irreducible ``p`` with rational coefficients when the coefficients of
@@ -444,7 +504,8 @@ def _typed_trace(p: _Polynomial, fun: Lambda) -> Optional[Expr]:
     variables are put back at the end, and the value is kept only when its
     denominator is proved nonzero at a point (the variables are not
     independent: ``sqrt(x**2 + 1)**2`` is ``x**2 + 1``). ``None`` for
-    another sum (the ``EX`` path then)."""
+    another sum (the ``EX`` path then); :class:`_TraceTooLarge` when the
+    determinant may have more than ``_TYPED_TRACE_TERMS`` terms."""
     from sympy_extras.core.numbers import Rational
     from .domains.sparsepolynomialring import RationalPolynomialRing
     if p.back or any(not isinstance(c, Rational) for c in p.coefficients):
@@ -458,6 +519,16 @@ def _typed_trace(p: _Polynomial, fun: Lambda) -> Optional[Expr]:
         # rational functions of symbols: the factored trace of EX
         return None
     t = Symbol(names[0])
+    n = p.degree
+    bounds = _degree_bounds(e, {name: i for i, name in enumerate(names)})
+    if bounds is not None:
+        # the size of the determinant before the fractions are put
+        # together (which took half a minute on the sum that is too large)
+        estimate = 1
+        for i in range(1, len(names)):
+            estimate *= n*max(bounds[0][i], bounds[1][i]) + 1
+        if estimate > _TYPED_TRACE_ESTIMATE:
+            raise _TraceTooLarge()
     numerator, denominator = cancel(e).as_numer_denom()
     R = RationalPolynomialRing(names[1:])
     try:
@@ -497,6 +568,12 @@ def _typed_trace(p: _Polynomial, fun: Lambda) -> Optional[Expr]:
             if not R.is_zero(a):
                 total_ = R.add(total_, R.mul(a, R.from_expr(Rational(sums[i + k].numerator, sums[i + k].denominator))))
         c.append(total_)
+    entries = [a for row in [*M, c] for a in row if not R.is_zero(a)]
+    bound = 1
+    for i in range(len(names) - 1):
+        bound *= n*max((a.degree_in(i) for a in entries), default=0) + 1
+    if bound > _TYPED_TRACE_TERMS:
+        raise _TraceTooLarge()
     found = _bordered_ratio(M, c, R)
     if found is None:
         return None
@@ -533,8 +610,12 @@ def _rational_case(p: _Polynomial, fun: Lambda) -> Optional[Expr]:
     ``D`` vanishes at the roots. A polynomial with rational coefficients
     and a function whose coefficients have subexpressions with symbols
     which are not rational (``sqrt(x**2 + 1)``) go through the typed
-    trace of :func:`_typed_trace` (not factored)."""
-    typed = _typed_trace(p, fun)
+    trace of :func:`_typed_trace` (not factored); ``None`` too when that
+    trace is too large (the sum then stays a :class:`RootSum`)."""
+    try:
+        typed = _typed_trace(p, fun)
+    except _TraceTooLarge:
+        return None
     if typed is not None:
         return typed
     if any(_is_radical_number(node) for c in p.coefficients for node in c.atoms(Pow)):
@@ -743,6 +824,13 @@ class RootSum(Expr):
         fun = Lambda(self._function.variables[0], body)
         return root_sum(f, fun, self._variable) if evaluated else RootSum(f, fun, self._variable)
 
+    def substituted_node(self, replace: Callable[[Basic], Basic]) -> Basic:
+        """The sum with ``replace`` applied to its polynomial and to its
+        function, kept a node, not written in the coefficients as the
+        substitution of the class writes it: for the numerical values,
+        which take the sum at the numerical roots."""
+        return self._replaced(replace(self._polynomial), replace(self._function.expr), False)
+
     def _scopes(self) -> Iterable[tuple[Basic, frozenset[Symbol]]]:
         # the function binds its own variable
         return [(self._polynomial, frozenset((self._variable,)))]
@@ -799,7 +887,9 @@ class RootSum(Expr):
         -P_s(r)/P_t(r)``, so the summand is ``f_s - f_t P_s/P_t`` (SymPy
         differentiates the summand only, sympy/sympy#31179); ``None`` (an
         unevaluated derivative) for a polynomial whose roots are not
-        simple for a generic ``s``."""
+        simple for a generic ``s``. The sum of a rational function is
+        written in the coefficients unless that is too large (see
+        :func:`_typed_trace`): it stays a sum over the roots then."""
         # PORTED FROM SYMPY: sympy/polys/rootoftools.py:RootSum._eval_derivative, with the moving roots
         var = self._function.variables[0]
         summand = self._function.expr

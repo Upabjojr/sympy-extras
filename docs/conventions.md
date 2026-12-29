@@ -1899,6 +1899,7 @@ log((sqrt(x + exp(x) + 1) - 1)/(sqrt(x + exp(x) + 1) + 1))
 2*atan(sqrt(x + log(x) - 1))
 >>> risch_integrate(exp(x) + sqrt(x + exp(x)), x)
 exp(x) + Integral(sqrt(x + exp(x)), x)
+
 ```
 
 ### Exponentials of algebraic functions in the Risch algorithm
@@ -1950,6 +1951,7 @@ exp(x) + Integral(sqrt(x + exp(x)), x)
 exp(sqrt(x**2 + 1))
 >>> risch_integrate(x**2*sinh(sqrt(x**3 + 1)), x)
 2*sqrt(x**3 + 1)*cosh(sqrt(x**3 + 1))/3 - 2*sinh(sqrt(x**3 + 1))/3
+
 ```
 
 ### Primitive functions over a curve in the Risch algorithm
@@ -2001,6 +2003,7 @@ coefficient a limited integration problem over the curve. The choices:
 (x*asin(x**2), Integral(-2*x**2/sqrt(1 - x**4), x))
 >>> risch_integrate_separate(log(x)/sqrt(x**3 + 1), x)
 (0, Integral(log(x)/sqrt(x**3 + 1), x))
+
 ```
 
 ### Logarithmic parts of algebraic integrals
@@ -2036,7 +2039,14 @@ is the mean of the logarithmic part over the conjugates of that generator
 (always when the generator has no expression: not real and not in
 radicals). The derivative of the sum is a rational function of `x` and the
 radicals (`RootSum.diff`, by the trace over the field of the roots), and
-its numerical value the sum over the numerical roots.
+its numerical value the sum over the numerical roots. When that trace is
+too large to compute (its determinant could have more than twenty thousand
+terms, as for a polynomial of degree eight over `sqrt(x)` and
+`sqrt(1 - sqrt(x))`), the derivative stays a sum over the roots of the
+derivative of the summand: the same function, not written in the
+coefficients. Numerical values of a sum over the roots, the checks of
+antiderivatives included, are always taken at the numerical roots, without
+writing the sum in the coefficients first.
 
 Explicit logarithms with complex coefficients of a real integrand (one
 square root of a polynomial with rational coefficients, real somewhere on
@@ -2058,6 +2068,7 @@ RootSum(58320*_t**6 - 3888*_t**4 + 108*_t**2 - 1, Lambda(_t, _t*log((-19440*_t**
 atan(x*sqrt(x**2 + 2))/2
 >>> trager_antiderivative(1/((x**2 + 1)*sqrt(x**2 + 2)), x, rootsum=True)
 RootSum(4*_t**2 + 1, Lambda(_t, _t*log((2*_t + x*sqrt(x**2 + 2))/(x**2 + 1))/2))
+
 ```
 
 ### Non-elementary integrals on a curve of index n

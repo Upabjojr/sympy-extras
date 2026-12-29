@@ -1908,7 +1908,7 @@ assert 'sympy' not in sys.modules
 x, a, b, c = symbols('x a b c')
 assert str(trager_antiderivative(1/(x*sqrt(x**3 + 1)), x)) == '-log((x**3/2 + sqrt(x**3 + 1) + 1)/x**3)/3'
 assert str(trager_reduce((2*x**2 + 1)/((x**2 + 1)*sqrt(x**4 + x**2 + 1)), x)) == \
-    '(-I*log((-I*x + sqrt(x**4 + x**2 + 1))/(x**2 + 1))/2, 3/(2*sqrt(x**4 + x**2 + 1)))'
+    '(-atan(x/sqrt(x**4 + x**2 + 1))/2, 3/(2*sqrt(x**4 + x**2 + 1)))'
 assert str(hermite_reduce_algebraic(1/(x**2*sqrt(x**3 + 1)), x)) == '(-sqrt(x**3 + 1)/x, x/(2*sqrt(x**3 + 1)))'
 assert is_nonelementary_algebraic(x/sqrt(x**3 + 1), x) is True
 assert is_nonelementary_algebraic(sqrt(x**7/(1 - 5*x**2)), x) is True     # Chebyshev

@@ -1,7 +1,7 @@
 """Tests of the canonical forms and substitutions before integration."""
 from __future__ import annotations
 
-from sympy import symbols, exp, sqrt, sinh, cosh, tanh, asech, asinh, atanh, Abs, S, log, diff, simplify, Integral
+from sympy import symbols, exp, sqrt, sinh, cosh, tanh, asech, asinh, atanh, Abs, S, log, diff, simplify, Integral, RootSum
 
 from sympy_extras._numeric_sympy import core_expr, sympy_expr
 from sympy_extras._typing_sympy import as_boolean, as_expr
@@ -312,9 +312,15 @@ def test_nested_radicals() -> None:
     assert len(found) == 1 and found[0].back == sqrt(1 - sqrt(x))
     assert found[0].integrand.is_rational_function(found[0].variable)
     assert _checks(found[0], f, x)
-    result = verified_antiderivative(f, x)
+    result = verified_antiderivative(f, x, methods=['rewriting'])
     assert result is not None and result[1] == 'rewriting'
     assert is_antiderivative(result[0], f, x, [x > 0, x < 1]) is True
+    # Trager's algorithm reaches it first since its integral bases are fast,
+    # as a sum over the roots of a polynomial of degree eight, which the
+    # check takes at its numerical roots (it ran for hours when the
+    # derivative wrote the sum in the coefficients)
+    result = verified_antiderivative(f, x)
+    assert result is not None and result[1] == 'trager' and result[0].has(RootSum)
     g = as_expr(sqrt(1 + sqrt(x)) * x)
     result = verified_antiderivative(g, x)
     assert result is not None and is_antiderivative(result[0], g, x, [x > 0]) is True
