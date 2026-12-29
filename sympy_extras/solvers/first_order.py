@@ -428,6 +428,12 @@ def riccati_ode(equation: Basic, f: AppliedUndef, special_values: bool = True) -
     equation solved again at each
     (:mod:`sympy_extras.solvers._special_values`).
 
+    When the linear equation has a single hyperexponential solution ``u1``,
+    the second is ``u1`` times an integral; when Risch's algorithm proves
+    that integral not elementary, its antiderivative is looked for during a
+    tenth of the time limit only, and kept unevaluated otherwise (see
+    ``docs/conventions.md``).
+
     Examples
     ========
 
@@ -706,6 +712,16 @@ def _rational_and_exponent(u: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     return _normal(mul(*rational)), expand(add(*exponents))
 
 
+def _proved_nonelementary(f: Expr, x: Symbol) -> bool:
+    """Whether Risch's algorithm proves that ``f`` has no elementary
+    antiderivative (a ``NonElementaryIntegral`` in its answer), within a
+    tenth of the time limit."""
+    from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate
+    found = attempt(lambda: risch_integrate(f, x), None if settings.timeout is None else settings.timeout/10,
+                    native=True)
+    return found is not None and found.has(NonElementaryIntegral)
+
+
 def _riccati_with_integral(u1: Expr, a: Expr, b: Expr, x: Symbol) -> Optional[Expr]:
     """The general solution ``y1 - C1*w/(a*(1 + C1*V))`` of the Riccati
     equation whose linear equation has the single hyperexponential solution
@@ -725,7 +741,12 @@ def _riccati_with_integral(u1: Expr, a: Expr, b: Expr, x: Symbol) -> Optional[Ex
     R, E = parts
     y1 = _normal(-(R.diff(x) + R*E.diff(x))/(a*R))
     w = a*exp(expand(B - 2*E))/factor(R)**2
-    if closed_antiderivative(w, x) is not None:
+    # (a short attempt, a tenth of the time limit, at an integral which Risch's algorithm proves not elementary:
+    # only a special function writes it, which the methods which are not heuristic find at once. The heuristic
+    # search ran to the time limit twice, 65 s for sympy/sympy#32046 DR9 under a limit of 10 s, whose integral
+    # has no closed form)
+    seconds = settings.timeout/10 if settings.timeout is not None and _proved_nonelementary(w, x) else None
+    if closed_antiderivative(w, x, seconds=seconds) is not None:
         return None
     C1 = Symbol('C1')
     return y1 - C1*w/(a*(1 + C1*Integral(w, x)))

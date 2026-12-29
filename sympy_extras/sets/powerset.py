@@ -39,6 +39,7 @@ from __future__ import annotations
 from typing import Final, Iterator, Optional
 
 from sympy_extras.core.basic import Basic, NodePrinter
+from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, false, true
 
@@ -95,6 +96,10 @@ class PowerSet(Set):
     def _contains(self, other: Expr) -> Optional[Boolean]:
         # an expression is not a set
         return None
+
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        # a tuple is not a set
+        return false
 
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         superset = self._arg.is_superset(other)

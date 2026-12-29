@@ -8,6 +8,42 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (known bugs, batch 33)
+
+- `acot` and `acoth` take the minus sign (and `acoth` the factor `I`) out
+  of an argument known not to be zero only: they are not odd at 0, where
+  they are `pi/2` and `I*pi/2`. `acot(1 - 2*x)` was `-acot(2*x - 1)`,
+  `-pi/2` at `x = 1/2`, and `solve(acot(1 - 2*x) > 0, x)` left out
+  `x = 1/2`; `acoth(I*(1 - 2*x))` was `-I*acot(1 - 2*x)`. An argument which
+  may be zero stays as it is (SymPy takes the sign out of any argument).
+- Finite sets of tuples (Upabjojr/sympy-extras#75): `finite_set` takes
+  tuples (`Tuple` or Python tuples) and sets as SymPy's `FiniteSet` does,
+  building a `PointSet`, a `SetOfSets`, or the union of a set of each kind;
+  `FiniteSet(Tuple(1, 2))` raises a `TypeError` naming `finite_set` (it
+  raised "an expression is expected", and `PowerSet(FiniteSet((1, 2), (3,
+  4)))` could not be written). A tuple is an element of a set:
+  `Set.contains` and `Contains` take tuples (they raised `TypeError`),
+  decided coordinate by coordinate for a set of points, factor by factor
+  for a product of sets, false for the sets of numbers and of sets.
+  Unions, intersections and complements of sets of points evaluate (they
+  stayed unevaluated), as do the intersection of two products of sets and
+  the subsets of products; a product of finite sets is iterable.
+- `Poly.monic` over `ZZ[a]` with a numeric leading coefficient keeps the
+  polynomial ring (`QQ[a]`), where SymPy goes to the fraction field
+  `ZZ(a)`: documented in its docstring and in docs/conventions.md, and
+  pinned by a test (Upabjojr/sympy-extras#75).
+- `evalf` and `N` of a `Sum` without free symbols evaluate its closed form
+  when `doit` finds one within a tenth of the time limit, and a value of
+  Euler and Maclaurin's summation has no digit below its estimated error:
+  it is summed again with the bits it lacks, and is `0` when it stays below
+  the error. `Sum((k - 1)/2**k, (k, 0, oo)).evalf()` was
+  `-6.70016296167952e-23` (the sum is 0; sympy/sympy#32058 SC1).
+- The Riccati solver tries the integral of the second solution of a
+  linear equation with a single hyperexponential solution for a tenth of
+  the time limit when Risch's algorithm proves it not elementary: the test
+  of sympy/sympy#32046 DR9 took 65 s under a limit of 10 s, it takes about
+  6 s, with the same solution.
+
 ### Diophantine and recurrences, task RB
 
 - `solvers/nonlinear_recurrences.py` (new): the nonlinear methods of `rsolve`

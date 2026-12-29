@@ -47,6 +47,12 @@ def test_values_match_sympy() -> None:
                 # SymPy's asec(-csc(t)) is pi/2 - acsc(csc(t)), the value of asec(csc(t)) (see
                 # test_asec_of_a_negated_cosecant)
                 continue
+            if f in (acot, acoth) and a.is_zero is None:
+                # SymPy takes the sign (and for acoth the factor I) out of an
+                # argument which may be zero, where acot and acoth are not odd
+                # (acot(-x) is -acot(x), -pi/2 at x = 0); kept as it is here
+                # (functions/elementary/tests/test_known_bugs_33.py)
+                continue
             ours, theirs = str(to_sympy(f(a), evaluate=False)), str(g(sa))
             if ours != theirs:
                 different.append((f.__name__, str(a), ours, theirs))

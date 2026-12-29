@@ -598,6 +598,10 @@ def evalf(e: Expr, n: int = 15, subs: Optional[SubsMapping] = None) -> Expr:
     if e.is_Number and e == 0:
         return e  # SymPy keeps an exact zero
     prec = dps_to_prec(n)
+    # (a sum with a closed form is the closed form evaluated: see Expr._evalf_form)
+    form = e._evalf_form(prec)
+    if form is not None:
+        e = form
     value = _value_to(e, prec)
     if value is not None:
         try:
