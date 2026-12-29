@@ -19,12 +19,12 @@ from typing import Final, Optional
 
 from pytest import raises
 
-from sympy_extras.core import I, Integer, Rational
+from sympy_extras.core import E, I, Integer, Rational
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.core.symbol import Symbol
-from sympy_extras.functions import cos, cosh, exp, log, sin, sinh, sqrt, tan
+from sympy_extras.functions import atanh, cos, cosh, exp, log, sin, sinh, sqrt, tan
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
 from sympy_extras.polys.functionfields import Element, function_field
 from sympy_extras.polys.puiseux import RATIONALS, Number
@@ -57,6 +57,11 @@ def _is_antiderivative(F: Expr, f: Expr) -> bool:
     return True
 
 
+def _same(F: Expr, G: Expr) -> bool:
+    """``F == G`` at the points."""
+    return all(abs(_value(F - G, p)) < 1e-15*(1 + abs(_value(G, p))) for p in _POINTS)
+
+
 def _check(f: Expr) -> Expr:
     """The elementary antiderivative of ``f``, checked."""
     F = risch_integrate(f, x)
@@ -77,10 +82,10 @@ def _nonelementary(f: Expr) -> Expr:
 # The Risch differential equation on the curve
 
 def _rde(F: Expr, v: Expr, a_: Expr) -> Optional[Element[Number]]:
-    E = function_field(F, x, y, RATIONALS)
-    basis = E.normal_basis()
-    orders = E.pole_orders_at_infinity(basis)
-    return solve_rde_on_curve(E, basis, orders, E.element(v).derivative(), E.element(a_))
+    Ef = function_field(F, x, y, RATIONALS)
+    basis = Ef.normal_basis()
+    orders = Ef.pole_orders_at_infinity(basis)
+    return solve_rde_on_curve(Ef, basis, orders, Ef.element(v).derivative(), Ef.element(a_))
 
 
 def test_rde_recovers_solutions_with_poles() -> None:
@@ -91,26 +96,26 @@ def test_rde_recovers_solutions_with_poles() -> None:
     F = y**2 - x**3 - 1
     for v, b in [(y, y/(x - 1)**2), (y, 1/y), (y, x**4 + 1/y**3), (y + 1/(x - 2), x/y**3 + x**4),
                  (y/x**2, x/y**3 + x**4 + y/x**5)]:
-        E = function_field(F, x, y, RATIONALS)
-        basis = E.normal_basis()
-        orders = E.pole_orders_at_infinity(basis)
-        V = E.element(v)
-        B = E.element(b)
-        found = solve_rde_on_curve(E, basis, orders, V.derivative(), B.derivative() + V.derivative()*B)
+        Ef = function_field(F, x, y, RATIONALS)
+        basis = Ef.normal_basis()
+        orders = Ef.pole_orders_at_infinity(basis)
+        V = Ef.element(v)
+        B = Ef.element(b)
+        found = solve_rde_on_curve(Ef, basis, orders, V.derivative(), B.derivative() + V.derivative()*B)
         assert found == B, (v, b, found)
     # a curve of degree three and one of degree four
     for F, v, b in [(y**3 - x**2 - 1, y**2 + 1/x, x/(x - 1)**2 + y**2/x**3),
                     (y**4 - x**3 + x, y + x, y**3/(x**2 + 1)**2 + 7)]:
-        E = function_field(F, x, y, RATIONALS)
-        basis = E.normal_basis()
-        orders = E.pole_orders_at_infinity(basis)
-        V = E.element(v)
-        B = E.element(b)
-        assert solve_rde_on_curve(E, basis, orders, V.derivative(), B.derivative() + V.derivative()*B) == B
+        Ef = function_field(F, x, y, RATIONALS)
+        basis = Ef.normal_basis()
+        orders = Ef.pole_orders_at_infinity(basis)
+        V = Ef.element(v)
+        B = Ef.element(b)
+        assert solve_rde_on_curve(Ef, basis, orders, V.derivative(), B.derivative() + V.derivative()*B) == B
 
 
 def test_rde_without_solution() -> None:
-    # x*exp(sqrt(x**3 + 1)), exp(x)/sqrt(x**3 + 1), exp(x)*sqrt(x): no b in E
+    # x*exp(sqrt(x**3 + 1)), exp(x)/sqrt(x**3 + 1), exp(x)*sqrt(x): no b in Ef
     assert _rde(y**2 - x**3 - 1, y, x) is None
     assert _rde(y**2 - x**3 - 1, x, 1/y) is None
     assert _rde(y**2 - x, x, y) is None
@@ -173,8 +178,16 @@ def test_exponential_components() -> None:
     # two exponents, both elementary
     _check(x**2*exp(Y) + 3*x**2*exp(-2*Y)/Y)
     # exponents differing by a constant: exp(sqrt(x**3 + 1) + 1) and
-    # exp(sqrt(x**3 + 1))
+    # exp(sqrt(x**3 + 1)) (the first reaches the algorithm as
+    # E*exp(sqrt(x**3 + 1)): E is exp(1), not a constant of the field)
     _check(x**2*exp(Y + 1) + x**2*Y*exp(Y))
+    # the algebraic part in pieces by the constants exp(c): one piece not
+    # elementary, the integral is not
+    A, rest = risch_integrate_separate(E*x/Y + x**2 + x**2*exp(Y), x)
+    assert rest == NonElementaryIntegral(E*x/Y, x) and _is_antiderivative(A, x**2 + x**2*exp(Y))
+    # two pieces not elementary, with the coefficients E and 1: not decided
+    with raises(NotImplementedError):
+        risch_integrate(E*x/Y + x/Y + x**2*exp(Y), x)
 
 
 def test_sines_and_cosines() -> None:
@@ -212,6 +225,38 @@ def test_tangents() -> None:
     assert rest.has(tan(Y))
 
 
+def test_tangent_denominators() -> None:
+    # the powers of 1 + tan(V)**2 below: the equations c' - 2 i j V' c =
+    # N(i)/(2i)**j at t = i (IntegrateHypertangentReduced)
+    T = tan(Y)
+    _check(x**2/(Y*(1 + T**2)))
+    assert _same(_check(x**2*T/(Y*(1 + T**2))), -1/(3*(T**2 + 1)))
+    assert _same(_check(diff(x/(1 + T**2), x)), x/(T**2 + 1))
+    _check(diff(Y*T/(1 + T**2)**2, x))
+    _check(diff((x*T + Y)/(1 + T**2)**3, x) + x**2*T/Y)
+    _check(x**2*T**3/(Y*(1 + T**2)))
+    # cos(V)**2 = 1/(1 + tan(V)**2): c' - 2 i V' c = 1/(2i) has no solution
+    _nonelementary(1/(1 + T**2))
+    _nonelementary(T/(1 + T**2))
+    # the polynomial part not elementary, the proper part integrated
+    F, rest = risch_integrate_separate(diff(T**3 + x/(1 + T**2), x) + T, x)
+    assert rest == NonElementaryIntegral(T, x) and _is_antiderivative(F, diff(T**3 + x/(1 + T**2), x))
+
+
+def test_exponentials_of_atanh() -> None:
+    # exp(k*atanh(u)) is (1 + u)**(k/2)*(1 - u)**(-k/2) at every point: they
+    # raised NotImplementedError ("Cannot integrate over algebraic
+    # extensions", the differential extension)
+    _check(exp(atanh(x)))
+    _check(x*exp(atanh(x**2)))
+    _check(exp(atanh(x))/(1 + x))
+    _check(exp(-atanh(x)))
+    # other rational multiples (roots of index 4, 6 of two radicands) are
+    # still refused
+    with raises(NotImplementedError):
+        risch_integrate(exp(atanh(x)/2), x)
+
+
 def test_not_handled() -> None:
     # parameters, logarithms, denominators which are not monomials, a
     # cotangent: no answer here (NotImplementedError from risch_integrate)
@@ -219,6 +264,7 @@ def test_not_handled() -> None:
     assert integrate_algebraic_exponential(log(x)*exp(Y), x) is None
     assert integrate_algebraic_exponential(1/(exp(Y) + 1), x) is None
     assert integrate_algebraic_exponential(1/tan(Y), x) is None
+    assert integrate_algebraic_exponential(1/(tan(Y) + 1), x) is None
     assert integrate_algebraic_exponential(exp(x)*tan(Y), x) is None
     # no radical: the transcendental algorithm's
     assert integrate_algebraic_exponential(x*exp(x), x) is None

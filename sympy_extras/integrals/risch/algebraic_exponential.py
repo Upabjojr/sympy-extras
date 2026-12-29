@@ -83,12 +83,29 @@ term, no differential equation) to `r_1 \theta + r_0`; by the theorem
 behind ``IntegrateHypertangentPolynomial`` ([Bronstein]_ section 5.10)
 the integral is elementary only if `c = r_1/(2 DV)` is a constant, and
 then `\int p = q + c \log(1 + \theta^2) + \int r_0`, `r_0 \in E`.
-Denominators in `\theta` (`\cot V`, `\sec V`) are not handled.
+A proper part `N/(1 + \theta^2)^m` (the only special polynomial is `1 +
+\theta^2`: `\cos^2 V = 1/(1 + \tan^2 V)`) is reduced as in
+``IntegrateHypertangentReduced`` ([Bronstein]_ section 5.10): the
+coefficient `\alpha = N(\sqrt{-1})/(2\sqrt{-1})^j` of `(\theta -
+\sqrt{-1})^{-j}` can only come from `D(c\,(\theta - \sqrt{-1})^{-j})`,
+whose coefficient is `Dc - 2\sqrt{-1}\,j\,DV c` (the logarithm of `\theta \mp
+\sqrt{-1}` has no pole there), so the integral is elementary only if each
+equation `Dc - 2\sqrt{-1}\,j\,(DV) c = \alpha` has a solution in
+`E(\sqrt{-1})`, `j = m, \ldots, 1`; the solution and its conjugate
+remove the poles at both roots. Other denominators in `\theta` (`\cot
+V`, `1/(1 + \tan V)`) are not handled.
 
 **Sines and cosines** of algebraic functions are written through
 `e^{\pm \sqrt{-1}\, V}`, with the constants `\mathbb{Q}(\sqrt{-1})`; for a
 real integrand the coefficients of conjugate exponents are conjugate and
 the answer is written back with `\cos` and `\sin`.
+
+**Exponentials of** `\operatorname{atanh}`: `e^{k \operatorname{atanh} u}`
+(`k` an integer, `u` algebraic) is the algebraic function `(1 + u)^{k/2}
+(1 - u)^{-k/2}` at every point (principal logarithms and powers), which
+the differential extension of :mod:`.risch` refuses ("Cannot integrate
+over algebraic extensions"); the integrand is rewritten so and
+integrated again.
 
 **The component `a_0`** (and the remainders `r_0`) is a purely algebraic
 integrand, which :func:`~.risch.risch_integrate_separate` integrates (the
@@ -104,9 +121,10 @@ What is not done (``None``, the caller then raises
 ``NotImplementedError``): parameters and constants other than rational
 numbers (and `\sqrt{-1}` from the trigonometric functions), exponentials
 inside radicals or of transcendental functions, logarithms (task A2),
-denominators which are not monomials in the exponentials, a tangent
-together with exponentials or with another tangent, and several constant
-exponents of which one is not elementary.
+denominators which are not monomials in the exponentials (or a constant
+times a power of `1 + \tan^2 V` in the tangent), a tangent together with
+exponentials or with another tangent, and several constant exponents of
+which two or more are not elementary.
 
 Examples
 ========
@@ -149,7 +167,7 @@ from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import Exp, exp, log
-from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh, cosh, sinh
+from sympy_extras.functions.elementary.hyperbolic import Atanh, Cosh, Sinh, cosh, sinh
 from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan, cos, sin
 from sympy_extras.polys import densebasic
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
@@ -841,9 +859,11 @@ def _integrate_exponentials(f: Expr, x: Symbol, expansion: _Expansion) -> Option
             undecided = True
             break
         integrals.append((mul(kappa, A), mul(kappa, N)))
-    if not undecided and len(pieces) > 1 and any(N != _ZERO for _, N in integrals):
-        # several transcendental constants: the split of the integral by
-        # them is not proved
+    if not undecided and sum(1 for _, N in integrals if N != _ZERO) > 1:
+        # several pieces not elementary, with transcendental constants
+        # kappa: that their combination is not elementary is not proved
+        # (with one such piece it is: the others are elementary, and
+        # kappa is not zero)
         undecided = True
     if undecided:
         if not failed:
@@ -864,69 +884,282 @@ def _integrate_exponentials(f: Expr, x: Symbol, expansion: _Expansion) -> Option
     return answer, NonElementaryIntegral(add(*rest), x)
 
 
+#: a polynomial in the tangent with coefficients in the field, by degree
+TanPoly = dict[int, Element[Number]]
+
+
+def _cleaned(p: TanPoly) -> TanPoly:
+    return {k: c for k, c in p.items() if not c.is_zero()}
+
+
+def _poly_add(p: TanPoly, q: TanPoly, sign: int = 1) -> TanPoly:
+    result = dict(p)
+    for k, c in q.items():
+        term = c if sign == 1 else -c
+        result[k] = result[k] + term if k in result else term
+    return _cleaned(result)
+
+
+def _poly_scaled(p: TanPoly, c: Element[Number], shift: int = 0) -> TanPoly:
+    """``c t^shift p``."""
+    return _cleaned({k + shift: c * e for k, e in p.items()})
+
+
+def _poly_derivative(p: TanPoly, DV: Element[Number]) -> TanPoly:
+    """`D \\sum_k p_k t^k` for `Dt = V' (1 + t^2)`."""
+    result: TanPoly = {}
+    for k, c in p.items():
+        result = _poly_add(result, {k: c.derivative()})
+        if k:
+            term = c * DV.scaled(DV.field.Kx.from_int(k))
+            result = _poly_add(result, {k - 1: term, k + 1: term})
+    return result
+
+
+def _poly_divmod(p: TanPoly, m: int, E: FunctionField[Number]) -> tuple[TanPoly, TanPoly]:
+    """Quotient and remainder of ``p`` by `(1 + t^2)^m`."""
+    divisor: dict[int, int] = {}
+    binomial = 1
+    for j in range(m + 1):
+        divisor[2 * j] = binomial
+        binomial = binomial * (m - j) // (j + 1)
+    quotient: TanPoly = {}
+    rest = dict(p)
+    while rest and max(rest) >= 2 * m:
+        top = max(rest)
+        c = rest[top]
+        quotient[top - 2 * m] = c
+        rest = _poly_add(rest, {top - 2 * m + k: c.scaled(E.Kx.from_int(b)) for k, b in divisor.items()}, -1)
+    return quotient, rest
+
+
+def _poly_expr(p: TanPoly, field: _Field, t: Expr) -> Expr:
+    return add(*[mul(field.expr(c), pow(t, Integer(k))) for k, c in sorted(p.items())])
+
+
+def _real_polynomial(field: _Field, p: TanPoly) -> Optional[TanPoly]:
+    """The polynomial when its coefficients are real (``None`` otherwise)."""
+    if field.K is RATIONALS:
+        return p
+    for c in p.values():
+        if not _real_imaginary(c)[1].is_zero():
+            return None
+    return p
+
+
+def _poly_product(p: TanPoly, q: TanPoly) -> TanPoly:
+    result: TanPoly = {}
+    for i, a in p.items():
+        for j, b in q.items():
+            result = _poly_add(result, {i + j: a * b})
+    return result
+
+
+def _special_power(k: int, E: FunctionField[Number]) -> TanPoly:
+    """`(1 + t^2)^k`."""
+    result: TanPoly = {}
+    binomial = 1
+    for j in range(k + 1):
+        result[2 * j] = E.one().scaled(E.Kx.from_int(binomial))
+        binomial = binomial * (k - j) // (j + 1)
+    return result
+
+
+#: `N/(1 + t^2)^m`: the numerator and ``m``
+_TanFraction = tuple[TanPoly, int]
+
+
+def _normalized(r: _TanFraction, E: FunctionField[Number]) -> _TanFraction:
+    numerator, m = r
+    while m and numerator:
+        quotient, remainder = _poly_divmod(numerator, 1, E)
+        if remainder:
+            break
+        numerator, m = quotient, m - 1
+    return numerator, m
+
+
+def _fraction_sum(r: _TanFraction, s: _TanFraction, E: FunctionField[Number]) -> _TanFraction:
+    m = max(r[1], s[1])
+    return _normalized((_poly_add(_poly_product(r[0], _special_power(m - r[1], E)),
+                                  _poly_product(s[0], _special_power(m - s[1], E))), m), E)
+
+
+def _fraction_product(r: _TanFraction, s: _TanFraction, E: FunctionField[Number]) -> _TanFraction:
+    return _normalized((_poly_product(r[0], s[0]), r[1] + s[1]), E)
+
+
+def _fraction_inverse(r: _TanFraction, E: FunctionField[Number]) -> Optional[_TanFraction]:
+    """The inverse when the numerator is `c (1 + t^2)^j` (``None``
+    otherwise: a denominator which is not special)."""
+    numerator, m = r
+    if not numerator or max(numerator) % 2:
+        return None
+    j = max(numerator) // 2
+    quotient, remainder = _poly_divmod(numerator, j, E)
+    if remainder or set(quotient) != {0}:
+        return None
+    inverse = quotient[0].inverse()
+    if m >= j:
+        return _poly_scaled(_special_power(m - j, E), inverse), 0
+    return {0: inverse}, j - m
+
+
+def _tan_fraction(e: Expr, theta: Symbol, x: Symbol, field: _Field,
+                  memo: dict[Expr, Optional[_TanFraction]]) -> Optional[_TanFraction]:
+    """``e`` as `N/(1 + \\theta^2)^m`, `N` a polynomial in ``theta`` over
+    the field, built along the expression (no common denominator of the
+    whole expression is formed); ``None`` when ``e`` is not of this form."""
+    if e in memo:
+        return memo[e]
+    E = field.E
+    result: Optional[_TanFraction] = None
+    if not e.has(theta):
+        if _is_algebraic(e, x):
+            try:
+                result = _cleaned({0: field.element(e)}), 0
+            except (ValueError, ZeroDivisionError):
+                result = None
+    elif e == theta:
+        result = {1: E.one()}, 0
+    elif isinstance(e, (Add, Mul)):
+        parts = [_tan_fraction(as_expr(a), theta, x, field, memo) for a in e.args]
+        found: list[_TanFraction] = [r for r in parts if r is not None]
+        if len(found) == len(parts):
+            total = found[0]
+            for r in found[1:]:
+                total = _fraction_sum(total, r, E) if isinstance(e, Add) else _fraction_product(total, r, E)
+            result = total
+    elif isinstance(e, Pow) and isinstance(e.exp, Integer):
+        base = _tan_fraction(as_expr(e.base), theta, x, field, memo)
+        n = int(e.exp)
+        if base is not None and n < 0:
+            base = _fraction_inverse(base, E)
+        if base is not None:
+            power: _TanFraction = {0: E.one()}, 0
+            for _ in range(abs(n)):
+                power = _fraction_product(power, base, E)
+            result = power
+    memo[e] = result
+    return result
+
+
 def _integrate_tangent(f: Expr, x: Symbol, node: Expr) -> Optional[tuple[Expr, Expr]]:
-    """The integral of a polynomial in ``node = tan(w)``, ``w`` algebraic."""
+    """The integral of a rational function of ``node = tan(w)``, ``w``
+    algebraic, whose denominator is a power of `1 + \\tan^2 w`: the
+    polynomial part by the polynomial reduction and the criterion of
+    ``IntegrateHypertangentPolynomial``, the proper part by the Risch
+    differential equations at `t = \\pm\\sqrt{-1}` of
+    ``IntegrateHypertangentReduced`` (Bronstein, section 5.10)."""
     w = as_expr(node.args[0])
-    if not _is_algebraic(w, x):
+    if not _is_algebraic(w, x) or f.has(I):
         return None
     theta = unique_dummy('tan')
     g = _xrep(f, {node: theta})
-    for radical in g.atoms(Pow):
-        if isinstance(radical, Pow) and not isinstance(radical.exp, Integer) and radical.has(theta):
-            return None
-    laurent = _laurent(g, {theta: 0})
-    if laurent is None:
-        return None
-    by_power: dict[int, Expr] = {}
-    for (k,), coefficient in laurent.items():
-        if k < 0:
-            # a denominator tan(w): a normal polynomial, not done
-            return None
-        if not _is_algebraic(coefficient, x):
-            return None
-        by_power[k] = coefficient
     radicals = _radicals_of(f, x)
     if not radicals:
         return None
+    # a denominator with the tangent: the constants Q(sqrt(-1)) of the
+    # special polynomial 1 + tan**2
+    special = any(isinstance(p, Pow) and isinstance(p.exp, Integer) and int(p.exp) < 0 and p.base.has(theta)
+                  for p in g.atoms(Pow))
     try:
-        field = _Field(add(*radicals), x, RATIONALS)
+        field = _Field(add(*radicals), x, GAUSSIAN_RATIONALS if special else RATIONALS)
         V = field.element(w)
-        p: dict[int, Element[Number]] = {k: field.element(c) for k, c in by_power.items()}
+        fraction = _tan_fraction(g, theta, x, field, {})
     except (ValueError, ZeroDivisionError):
+        return None
+    if fraction is None:
         return None
     E = field.E
     Kx = E.Kx
     DV = V.derivative()
     if DV.is_zero():
         return None
-    p = {k: c for k, c in p.items() if not c.is_zero()}
-    q: dict[int, Element[Number]] = {}
-    # the polynomial reduction (Bronstein, section 5.4): D(c t^(m-1)) has
-    # the leading term (m - 1) c DV t^m
+    top, m = fraction
+    if m and field.K is RATIONALS:
+        return None
+    p, a = _poly_divmod(top, m, E)
+    q: TanPoly = {}
+    # the polynomial reduction (Bronstein, section 5.4): D(c t^(k-1)) has
+    # the leading term (k - 1) c V' t^k
     while p and max(p) >= 2:
-        m = max(p)
-        c = p[m] * DV.scaled(Kx.from_int(m - 1)).inverse()
-        q[m - 1] = q.get(m - 1, E.zero()) + c
-        removed = c * DV.scaled(Kx.from_int(m - 1))
-        updates = {m: removed, m - 1: c.derivative(), m - 2: removed}
-        for k, d in updates.items():
-            p[k] = p.get(k, E.zero()) - d
-        p = {k: e for k, e in p.items() if not e.is_zero()}
+        k = max(p)
+        c = p[k] * DV.scaled(Kx.from_int(k - 1)).inverse()
+        q = _poly_add(q, {k - 1: c})
+        p = _poly_add(p, _poly_derivative({k - 1: c}, DV), -1)
     r1 = p.get(1, E.zero())
     r0 = p.get(0, E.zero())
-    elementary: list[Expr] = [mul(field.expr(c), pow(node, Integer(k))) for k, c in sorted(q.items())]
+    elementary: list[Expr] = [_poly_expr(q, field, node)]
+    rest: list[Expr] = []
     # IntegrateHypertangentPolynomial (Bronstein, section 5.10): elementary
-    # only if r1/(2 DV) is a constant
+    # only if r1/(2 V') is a constant
     ratio = r1 * DV.scaled(Kx.from_int(2)).inverse()
-    if not ratio.derivative().is_zero():
-        remainder = add(mul(field.expr(r1), node), field.expr(r0))
-        if not elementary:
+    if ratio.derivative().is_zero():
+        if not r1.is_zero():
+            elementary.append(mul(field.expr(ratio), log(add(pow(node, Integer(2)), _ONE))))
+    else:
+        rest.append(mul(field.expr(r1), node))
+    # the proper part N/(1 + t^2)^j, j = m, ..., 1: the coefficient alpha =
+    # N(i)/(2i)^j of (t - i)^-j is that of D(c/(t - i)^j), c' - 2 i j V' c,
+    # and the conjugate at t + i; the integral is elementary only if each
+    # of these equations has a solution in E(i) (the logarithms of t -+ i
+    # have no pole there)
+    leftover = r0
+    numerator_j = a
+    j = m
+    while j >= 1 and numerator_j:
+        alpha_real = E.zero()
+        alpha_imaginary = E.zero()
+        for k, n_k in numerator_j.items():
+            sign = E.one() if (k // 2) % 2 == 0 else -E.one()
+            if k % 2 == 0:
+                alpha_real = alpha_real + sign * n_k
+            else:
+                alpha_imaginary = alpha_imaginary + sign * n_k
+        i_unit = field.constant([Fraction(1), Fraction(0)])
+        # 1/(2i)^j = (-i/2)^j
+        scale = field.constant([Fraction(-1, 2), Fraction(0)]).power(j)
+        alpha = (alpha_real + i_unit * alpha_imaginary) * scale
+        g_j = (i_unit * DV).scaled(Kx.from_int(-2 * j))
+        solution = solve_rde_on_curve(E, field.basis, field.orders, g_j, alpha)
+        if solution is None:
+            break
+        c_real, c_imaginary = _real_imaginary(solution)
+        # Q = c (t + i)^j + conj = 2 Re(c (t + i)^j)
+        Q: TanPoly = {}
+        binomial = 1
+        for k in range(j + 1):
+            # the term binomial(j, k) t^(j - k) Re(c i^k)
+            part = [c_real, -c_imaginary, -c_real, c_imaginary][k % 4]
+            Q = _poly_add(Q, {j - k: part.scaled(Kx.from_int(2 * binomial))})
+            binomial = binomial * (j - k) // (k + 1)
+        elementary.append(mul(_poly_expr(Q, field, node), pow(add(pow(node, Integer(2)), _ONE), Integer(-j))))
+        derivative = _poly_add(_poly_derivative(Q, DV), _poly_scaled(Q, DV.scaled(Kx.from_int(2 * j)), 1), -1)
+        reduced, remainder = _poly_divmod(_poly_add(numerator_j, derivative, -1), 1, E)
+        if remainder:
+            raise NotImplementedError("the part at t = i was not removed")
+        if j == 1:
+            leftover = leftover + reduced.get(0, E.zero())
+            numerator_j = {}
+        else:
+            numerator_j = reduced
+        j -= 1
+    if numerator_j:
+        rest.append(mul(_poly_expr(numerator_j, field, node), pow(add(pow(node, Integer(2)), _ONE), Integer(-j))))
+    real_leftover = _real_polynomial(field, {0: leftover})
+    if real_leftover is None:
+        return None
+    if rest:
+        # a component which is not elementary: the integral is not, whatever
+        # the algebraic component is
+        rest.append(field.expr(leftover))
+        answer = add(*elementary)
+        if answer == _ZERO:
             return _ZERO, NonElementaryIntegral(f, x)
-        return add(*elementary), NonElementaryIntegral(remainder, x)
-    if not r1.is_zero():
-        elementary.append(mul(field.expr(ratio), log(add(pow(node, Integer(2)), _ONE))))
+        return answer, NonElementaryIntegral(add(*rest), x)
     try:
-        A, N = _integrate_algebraic_part(field.expr(r0), x)
+        A, N = _integrate_algebraic_part(field.expr(leftover), x)
     except _Undecided:
         return None
     elementary.append(A)
@@ -938,11 +1171,45 @@ def _integrate_tangent(f: Expr, x: Symbol, node: Expr) -> Optional[tuple[Expr, E
     return answer, NonElementaryIntegral(N, x)
 
 
+def _atanh_radicals(f: Expr, x: Symbol) -> Expr:
+    """``f`` with every `e^{c + q \\operatorname{atanh} u}`, `q` an integer
+    and `u` algebraic, written as `e^c (1 + u)^{q/2} (1 - u)^{-q/2}`: the same
+    function at every point (`\\operatorname{atanh} u = (\\log(1 + u) -
+    \\log(1 - u))/2` with the principal logarithms, and `z^r = e^{r \\log
+    z}`), an algebraic function of `u` which the differential extension
+    refuses (``Cannot integrate over algebraic extensions``). Other
+    rational `q` give roots of higher index of two radicands, on which the
+    algebraic integrators spend a minute before refusing: not rewritten."""
+    rule: dict[Basic, Basic] = {}
+    for node in f.atoms(Exp):
+        if not isinstance(node, Exp):
+            continue
+        argument = as_expr(node.args[0])
+        terms = list(argument.args) if isinstance(argument, Add) else [argument]
+        others: list[Expr] = []
+        factors: list[Expr] = []
+        for term in (as_expr(t) for t in terms):
+            q: Expr = _ONE
+            atom = term
+            if isinstance(term, Mul) and len(term.args) == 2 and isinstance(term.args[0], Rational):
+                q, atom = as_expr(term.args[0]), as_expr(term.args[1])
+            if isinstance(atom, Atanh) and isinstance(q, Integer) and _is_algebraic(as_expr(atom.args[0]), x):
+                u = as_expr(atom.args[0])
+                half = mul(q, Rational(1, 2))
+                factors.append(mul(pow(add(_ONE, u), half), pow(add(_ONE, mul(Integer(-1), u)), mul(Integer(-1), half))))
+            else:
+                others.append(term)
+        if factors:
+            rule[node] = mul(exp(add(*others)), *factors)
+    return _xrep(f, rule) if rule else f
+
+
 def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') -> Optional[tuple[Expr, Expr]]:
     r"""The integral of ``f``, a Laurent polynomial in exponentials of
     algebraic functions (``exp``, and ``sin``, ``cos``, ``sinh``, ``cosh``
-    through them) or a polynomial in one tangent of an algebraic function,
-    with coefficients algebraic functions of ``x``, as
+    through them) or a polynomial in one tangent of an algebraic function
+    divided by a power of `1 + \tan^2`, with coefficients algebraic
+    functions of ``x``, as
     :func:`~.risch.risch_integrate_separate` returns it: ``(ans, i)`` with
     ``ans`` elementary and ``i`` a :class:`~.risch.NonElementaryIntegral`
     (proved) or ``0``. ``None`` when ``f`` is not such an integrand, has no
@@ -973,6 +1240,16 @@ def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') ->
     """
     if f.free_symbols - {x} or not f.has(x):
         return None
+    if stage != 'last' and f.has(Atanh):
+        rewritten = _atanh_radicals(f, x)
+        if rewritten != f:
+            try:
+                A, N = risch_integrate_separate(rewritten, x)
+            except NotImplementedError:
+                return None
+            if A == _ZERO and isinstance(N, NonElementaryIntegral):
+                return _ZERO, NonElementaryIntegral(f, x)
+            return A, N
     radicals = _radicals_of(f, x)
     if not radicals:
         return None
