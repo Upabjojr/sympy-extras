@@ -871,9 +871,12 @@ c*eta` over the function field, decided by the part of `g` with at most
 simple poles which the Hermite reduction on the curve leaves (unique: a
 pole of order `k` of `w` gives `dw` one of order `k + 1`) and Trager's
 criterion at infinity; the last coefficient is integrated on the curve.
-Both the antiderivatives and the proofs of nonelementarity are exact.
-Not done: the functions in a denominator, algebraically dependent
-functions (`asin(x**2)*acos(x**2)`), parameters, irrational constants.
+Both the antiderivatives and the proofs of nonelementarity are exact. A
+square root which is a product of the others (`sqrt(x**2 - 1)` next to
+the `sqrt(x - 1)*sqrt(x + 1)` of `acosh(x)`) is written through their
+locally constant quotient. Not done: the functions in a denominator,
+algebraically dependent functions (`asin(x**2)*acos(x**2)`), parameters,
+irrational constants.
 
 ```python
 >>> from sympy_extras.functions import asin, acosh

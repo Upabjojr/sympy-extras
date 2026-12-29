@@ -23,8 +23,10 @@ remove public functions. Breaking changes are listed here when they happen.
   their elementary parts); `acosh(x)/sqrt(x - 1)` is `2*sqrt(x -
   1)*acosh(x) - 4*sqrt(x + 1)`; `x*asin(x**2)**2`, `x**3*asinh(x**2)` and
   the derivatives of products such as `log(x)*sqrt(x**3 + 1)` are
-  integrated. `arcs.integrate_by_conic` falls back to it outside the
-  conics. Public helpers: `integrate_primitive_over_curve`,
+  integrated. A square root which depends on the others
+  (`sqrt(x**2 - 1)*acosh(x)`, `x*acosh(x)/sqrt(x**2 - 1)`) is written
+  through the locally constant `sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x +
+  1))`. `arcs.integrate_by_conic` falls back to it outside the conics. Public helpers: `integrate_primitive_over_curve`,
   `limited_integrate_on_curve`, `third_kind_part`.
 
 ### Fixed (known bugs, batch 34)

@@ -1881,6 +1881,15 @@ coefficient a limited integration problem over the curve. The choices:
   no solution, the whole integrand is the nonelementary part
   (`log(x)/sqrt(x**3 + 1)`). Both are valid splittings; the second avoids
   a remainder with the functions in it.
+- **Dependent square roots.** A square root which is a product of the
+  others up to a rational function and a constant (`sqrt(x**2 - 1)` next
+  to the `sqrt(x - 1)*sqrt(x + 1)` of `acosh(x)`) is written through the
+  locally constant `sigma = sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x + 1))`
+  (`1` for `x > 1`, `-1` for `x < -1`), which stays in the answer: the
+  antiderivative holds on both sides. A remainder is called nonelementary
+  only when it is one `sigma` times a function over the independent roots;
+  `(sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x`, zero where
+  `sigma == -1`, is refused.
 - **Refusals.** Parameters, irrational constants, functions in a
   denominator and algebraically dependent functions (`asin(x**2)` with
   `acos(x**2)`, whose relation needs the constant `pi/2`) are refused with

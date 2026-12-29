@@ -190,6 +190,27 @@ def test_other_square_roots() -> None:
     assert risch_integrate_separate(sqrt(x)*asin(x)**2, x)[0] == 0
 
 
+def test_dependent_square_roots() -> None:
+    # sqrt(x**2 - 1) next to the sqrt(x - 1)*sqrt(x + 1) of acosh(x) was
+    # refused (dependent radicals: no field for the curve algorithm); it is
+    # sigma*sqrt(x - 1)*sqrt(x + 1), sigma locally constant (sigma**2 == 1:
+    # 1 for x > 1, -1 for x < -1), and the integral sigma times that of
+    # x*acosh(x)/(sqrt(x - 1)*sqrt(x + 1))
+    for f in [sqrt(x**2 - 1)*acosh(x), x*acosh(x)/sqrt(x**2 - 1), acosh(x)/sqrt(4*x**2 - 4),
+              x*acosh(x)**2/sqrt(x**2 - 1), x*sqrt(x**4 - 1)*acosh(x**2)]:
+        F = _elementary(f)
+        _vanishes(diff(F, x) - f, [Rational(-37, 10), Rational(-13, 10), Rational(-6, 5) + I/10,
+                                   Rational(23, 10), Rational(3, 2) - I/5])
+    F = _elementary(x*acosh(x)/sqrt(x**2 - 1))
+    _quadrature(F, x*acosh(x)/sqrt(x**2 - 1), [(1.5, 3.0), (-3.0, -1.5)])
+    # one component left, sigma*h with h nonelementary: so is sigma*h on
+    # every region where sigma is constant [Lemma, Bronstein 5.8]
+    _nonelementary(sqrt(x**2 - 1)*acosh(x)/x)
+    # two components: (1 + sigma)*h vanishes where sigma == -1, so no
+    # verdict for the whole plane
+    raises(NotImplementedError, lambda: risch_integrate((sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x, x))
+
+
 def test_third_kind_part() -> None:
     # unique: the 1/x of the integrand whatever the derivative added [Lemma]
     G, r = third_kind_part(1/x + 3*x**2/(2*Y), x) or (Integer(0), Integer(0))
@@ -226,11 +247,10 @@ def test_limited_integration() -> None:
 
 
 def test_refused() -> None:
-    # the lone sqrt(x**2 - 1) is not independent of sqrt(x - 1)*sqrt(x + 1);
     # asin and acos of one argument are dependent; a logarithm in a
-    # denominator: NotImplementedError as before
-    for f in [sqrt(x**2 - 1)*acosh(x), asin(x**2)*acos(x**2), 1/(log(x)*Y), log(log(x))/Y,
-              exp(x)*log(x)/Y, Symbol('a')*log(x)/Y]:
+    # denominator, a logarithm of a logarithm, an exponential, a parameter:
+    # NotImplementedError as before
+    for f in [asin(x**2)*acos(x**2), 1/(log(x)*Y), log(log(x))/Y, exp(x)*log(x)/Y, Symbol('a')*log(x)/Y]:
         assert integrate_primitive_over_curve(f, x) is None, f
         raises(NotImplementedError, lambda: risch_integrate(f, x))
     # no function of the kind: not this module's

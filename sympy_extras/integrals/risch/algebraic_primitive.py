@@ -69,6 +69,23 @@ integrated with logarithms (the constant `k_1` is absorbed by them since
 curve): its antiderivative, or a remainder proved not elementary, which
 is then one of `f`.
 
+**Dependent square roots.** The curve algorithm needs independent
+radicals; a square root of a rational function which is, up to a
+rational function and a constant, a product of the others
+(``sqrt(x**2 - 1)`` next to the ``sqrt(x - 1)*sqrt(x + 1)`` of the
+derivative of ``acosh(x)``) is written ``sigma*r*prod(sqrt(B_i))`` with
+``sigma = sqrt(B)/(r*prod(sqrt(B_i)))``: ``sigma**2`` is a rational
+number, so ``sigma`` is locally constant (it takes the values ``+-sqrt(
+sigma**2)``, ``1`` for ``x > 1`` and ``-1`` for ``x < -1`` in the
+example), and the integrand is ``sum_S sigma**S f_S`` with the ``f_S``
+over the independent square roots (the dependencies found by Gaussian
+elimination over GF(2) on the irreducible factors of odd multiplicity).
+Since ``D sigma = 0`` wherever the radicals are analytic, ``sum_S
+sigma**S F_S`` is an antiderivative when the ``F_S`` are; a remainder is
+proved nonelementary when it has one component only (``sigma**S h_S`` on
+each region where ``sigma`` is constant), and two components or more are
+not decided (``(1 + sigma)*h`` vanishes where ``sigma == -1``).
+
 So ``asin(x**2)`` integrates to ``x*asin(x**2)`` plus the integral of
 ``-2*x**2/sqrt(1 - x**4)``, an elliptic integral of the second kind
 which Trager's criterion proves not elementary, and ``log(x)/sqrt(x**3 +
@@ -84,8 +101,11 @@ denominator (the Hermite reduction and the residue criterion in
 constants (the curves of :mod:`sympy_extras.integrals.curves` are over
 `\mathbb{Q}`), arguments which are not algebraic functions of `x`
 (``log(log(x))``), algebraically dependent functions (``asin(x**2)``
-with ``acos(x**2)``, ``log(x)`` with ``log(2*x)``), and the curves on
-which the logarithmic part of the last step is not decided.
+with ``acos(x**2)``, ``log(x)`` with ``log(2*x)``), dependent radicals
+other than square roots of rational functions, dependent square roots in
+the derivatives themselves, remainders with two components or more, and
+the curves on which the logarithmic part of the last step is not
+decided.
 
 Behaviour decisions (also in ``docs/conventions.md``): the antiderivative
 is written as a polynomial in the user's functions with the algebraic
@@ -463,6 +483,44 @@ def _split(p: _Polynomial, j: int) -> dict[int, _Polynomial]:
     return parts
 
 
+def _polynomial_in(e: Expr, symbols: Sequence[Symbol], x: Symbol) -> Optional[_Polynomial]:
+    """``e`` as a polynomial in the ``symbols`` with coefficients
+    algebraic functions of ``x``, ``None`` when it is not one."""
+    zero: _Exponents = (0,) * len(symbols)
+    if not e.has(*symbols):
+        if e.is_algebraic_expr(x) is not True:
+            return None
+        return {zero: e} if e != _ZERO else {}
+    for i, s in enumerate(symbols):
+        if e == s:
+            return {tuple(1 if j == i else 0 for j in range(len(symbols))): Integer(1)}
+    if isinstance(e, Add):
+        total: _Polynomial = {}
+        for a in e.args:
+            part = _polynomial_in(as_expr(a), symbols, x)
+            if part is None:
+                return None
+            total = _add(total, part)
+        return total
+    if isinstance(e, Mul):
+        product: _Polynomial = {zero: Integer(1)}
+        for a in e.args:
+            part = _polynomial_in(as_expr(a), symbols, x)
+            if part is None:
+                return None
+            product = _product(product, part)
+        return product
+    if isinstance(e, Pow) and isinstance(e.exp, Integer) and e.exp.p > 0:
+        base = _polynomial_in(e.base, symbols, x)
+        if base is None:
+            return None
+        power: _Polynomial = {zero: Integer(1)}
+        for _ in range(e.exp.p):
+            power = _product(power, base)
+        return power
+    return None
+
+
 class _Tower:
     """The functions `\\theta_j` (as the placeholders ``symbols``), their
     derivatives and the third-kind parts of the derivatives."""
@@ -477,42 +535,6 @@ class _Tower:
         self.zero: Final[_Exponents] = (0,) * len(nodes)
         self.handle_first: Final[str] = handle_first
         self.conds: Final[str] = conds
-
-    def polynomial(self, e: Expr) -> Optional[_Polynomial]:
-        """``e`` as a polynomial in the placeholders with algebraic
-        coefficients, ``None`` when it is not one."""
-        if not e.has(*self.symbols):
-            if e.is_algebraic_expr(self.x) is not True:
-                return None
-            return {self.zero: e} if e != _ZERO else {}
-        for i, s in enumerate(self.symbols):
-            if e == s:
-                return {tuple(1 if j == i else 0 for j in range(len(self.symbols))): Integer(1)}
-        if isinstance(e, Add):
-            total: _Polynomial = {}
-            for a in e.args:
-                part = self.polynomial(as_expr(a))
-                if part is None:
-                    return None
-                total = _add(total, part)
-            return total
-        if isinstance(e, Mul):
-            product: _Polynomial = {self.zero: Integer(1)}
-            for a in e.args:
-                part = self.polynomial(as_expr(a))
-                if part is None:
-                    return None
-                product = _product(product, part)
-            return product
-        if isinstance(e, Pow) and isinstance(e.exp, Integer) and e.exp.p > 0:
-            base = self.polynomial(e.base)
-            if base is None:
-                return None
-            power: _Polynomial = {self.zero: Integer(1)}
-            for _ in range(e.exp.p):
-                power = _product(power, base)
-            return power
-        return None
 
     def expr(self, p: _Polynomial) -> Expr:
         """The polynomial with the user's functions."""
@@ -670,15 +692,149 @@ def integrate_primitive_over_curve(f: Expr, x: Symbol, handle_first: str = 'log'
         if found is None:
             return None
         tower, g = found
-        polynomial = tower.polynomial(g)
+        g, classes = _square_root_classes(tower.etas, g, x)
+        sigmas = [c.symbol for c in classes]
+        polynomial = _polynomial_in(g, tower.symbols + sigmas, x)
         if polynomial is None:
             return None
-        q, h = tower.integrate(len(tower.nodes), polynomial, [])
+        components = _components(polynomial, len(tower.symbols), classes)
+        answers: list[Expr] = []
+        rests: list[Expr] = []
+        for signs, component in sorted(components.items()):
+            q, h = tower.integrate(len(tower.nodes), component, [])
+            factor = mul(*[c.value for c, k in zip(classes, signs) if k])
+            answers.append(mul(factor, tower.expr(q)))
+            if h:
+                rests.append(mul(factor, tower.expr(h)))
     except (_Refused, NotImplementedError):
         return None
-    ans = tower.expr(q)
-    if not h:
+    ans = add(*answers)
+    if not rests:
         return ans, _ZERO
+    if len(rests) > 1:
+        # sigma_1*h_1 + sigma_2*h_2 may be elementary where the locally
+        # constant sigmas take some of their values: not decided
+        return None
     if ans == _ZERO:
         return _ZERO, NonElementaryIntegral(f, x)
-    return ans, NonElementaryIntegral(tower.expr(h), x)
+    return ans, NonElementaryIntegral(rests[0], x)
+
+
+class _SquareRootClass:
+    """A square root ``sqrt(B)`` of the integrand which is a product of
+    others: ``sqrt(B) == sigma*r*prod(sqrt(B_i))`` with ``r`` rational and
+    ``sigma`` (the ``symbol``, the expression ``value``) locally constant,
+    ``sigma**2 == square`` a rational number."""
+
+    def __init__(self, symbol: Dummy, value: Expr, square: Expr) -> None:
+        self.symbol: Final[Dummy] = symbol
+        self.value: Final[Expr] = value
+        self.square: Final[Expr] = square
+
+
+def _odd_factors(base: Expr, x: Symbol) -> Optional[tuple[Expr, dict[Expr, int]]]:
+    """``(c, {p: e})`` with ``base == c*prod(p**e)``, ``c`` rational and
+    the ``p`` irreducible over the rationals, or ``None``."""
+    from sympy_extras.polys.polytools import factor_list_fraction
+    try:
+        c, numerator, denominator = factor_list_fraction(base, x)
+    except (BasePolynomialError, ValueError, ArithmeticError):
+        return None
+    if not isinstance(c, Rational):
+        return None
+    exponents: dict[Expr, int] = {}
+    for factors, sign in ((numerator, 1), (denominator, -1)):
+        for p, k in factors:
+            if not isinstance(k, Integer) or not p.has(x):
+                return None
+            exponents[p] = exponents.get(p, 0) + sign * k.p
+    return c, exponents
+
+
+def _square_root_classes(etas: Sequence[Expr], g: Expr, x: Symbol) -> tuple[Expr, list[_SquareRootClass]]:
+    """``g`` with every square root of a rational function which is a
+    product of the others (up to a rational function and a constant)
+    written ``sigma*r*prod(sqrt(B_i))``, ``sigma`` a locally constant
+    symbol (``sqrt(x**2 - 1)`` next to ``sqrt(x - 1)`` and ``sqrt(x +
+    1)``: the curve algorithm needs independent radicals). The square
+    roots of the derivatives come first, so that these are not rewritten
+    (``_Refused`` when they depend on each other). Unchanged when the
+    radicals are not all square roots of rational functions."""
+    bases: list[Expr] = []
+    for expression in list(etas) + [g]:
+        for radical in smaller_first(_radicals(expression, x)):
+            if not isinstance(radical, Pow) or not isinstance(radical.exp, Rational) or radical.exp.q != 2:
+                return g, []
+            if radical.base.is_rational_function(x) is not True:
+                return g, []
+            if radical.base not in bases:
+                bases.append(radical.base)
+    eta_bases = {radical.base for eta in etas for radical in _radicals(eta, x) if isinstance(radical, Pow)}
+    data: list[tuple[Expr, dict[Expr, int]]] = []
+    for base in bases:
+        found = _odd_factors(base, x)
+        if found is None:
+            return g, []
+        data.append(found)
+    # Gaussian elimination over GF(2) on the sets of the factors of odd
+    # multiplicity, each pivot in its own vector only
+    basis: list[tuple[Expr, set[Expr], set[int]]] = []
+    independent: list[int] = []
+    rule: dict[Basic, Basic] = {}
+    classes: list[_SquareRootClass] = []
+    for index, (base, (c, exponents)) in enumerate(zip(bases, data)):
+        odd = {p for p, e in exponents.items() if e % 2}
+        combination: set[int] = set()
+        for pivot, vector, used in basis:
+            if pivot in odd:
+                odd ^= vector
+                combination ^= used
+        if odd:
+            pivot = smaller_first(odd)[0]
+            for _, vector, used in basis:
+                if pivot in vector:
+                    vector ^= odd
+                    used ^= combination | {index}
+            basis.append((pivot, odd, combination | {index}))
+            independent.append(index)
+            continue
+        if base in eta_bases:
+            raise _Refused("the square roots of the derivatives %s are dependent" % (list(etas),))
+        # base == square*r**2*prod(bases[i] for i in combination)
+        square: Expr = c
+        rest = dict(exponents)
+        for i in combination:
+            square = mul(square, pow(data[i][0], Integer(-1)))
+            for factor, multiplicity in data[i][1].items():
+                rest[factor] = rest.get(factor, 0) - multiplicity
+        r = mul(*[pow(factor, Integer(multiplicity // 2)) for factor, multiplicity in rest.items() if multiplicity])
+        sigma = Dummy('sigma')
+        others = [bases[i] for i in sorted(combination)]
+        value = mul(pow(base, Rational(1, 2)), pow(r, Integer(-1)),
+                    *[pow(b, Rational(-1, 2)) for b in others])
+        classes.append(_SquareRootClass(sigma, value, square))
+        for atom in g.atoms(Pow):
+            if isinstance(atom, Pow) and atom.base == base and isinstance(atom.exp, Rational):
+                # sigma**k == sigma**(k % 2)*square**((k - k % 2)/2): no
+                # negative powers of sigma
+                k = atom.exp.p
+                rule[atom] = mul(pow(sigma, Integer(k % 2)), pow(square, Integer((k - k % 2) // 2)),
+                                 pow(r, Integer(k)), *[pow(b, Rational(k, 2)) for b in others])
+    if not rule:
+        return g, []
+    return as_expr(g._xreplace_evaluated(rule)), classes
+
+
+def _components(p: _Polynomial, k: int, classes: Sequence[_SquareRootClass]) -> dict[tuple[int, ...], _Polynomial]:
+    """The polynomial in the functions (the first ``k`` exponents) and the
+    sigmas as its components ``sigma**S``, ``S`` a vector of zeros and
+    ones (``sigma**2 == square``)."""
+    components: dict[tuple[int, ...], _Polynomial] = {}
+    for exponents, c in p.items():
+        signs = tuple(e % 2 for e in exponents[k:])
+        factor = mul(c, *[pow(cl.square, Integer(e // 2)) for cl, e in zip(classes, exponents[k:])])
+        part = components.setdefault(signs, {})
+        merged = _add(part, {exponents[:k]: factor})
+        part.clear()
+        part.update(merged)
+    return {signs: part for signs, part in components.items() if part}
