@@ -161,6 +161,7 @@ function (see AGENTS.md).
 | [The target of `rewrite`](#the-target-of-rewrite) | a class, a node, a name or an evaluating function; `TypeError` for anything else | none |
 | [`sinh` and `cosh` of `acoth`](#compositions-with-inverse-functions) | forms right on the whole plane (SymPy's have the wrong sign on `(-1, 0)`) | none |
 | [`Eq` with a `CRootOf`](#equality-with-a-crootof) | decided exactly against algebraic numbers | none |
+| [The domain of `Poly.monic` over `ZZ[a]`](#the-domain-of-polymonic) | `QQ[a]` for a numeric leading coefficient (SymPy: `ZZ(a)`) | build the `Poly` over `ZZ(a)` |
 | [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
 
 ## Undefined points
@@ -2936,6 +2937,25 @@ E)*(1 + E + exp(2))/2`.
 (Poly(x - pi, x, domain='ZZ[pi]'), Poly(x**2 - sqrt(2), x, domain='EX'))
 >>> Poly(x**2 - 2, x, domain='EX').gcd(Poly(x - sqrt(2), x))
 Poly(x - sqrt(2), x, domain='EX')
+
+```
+
+### The domain of `Poly.monic`
+
+`Poly.monic` divides by the leading coefficient. Over `ZZ` the result is
+over `QQ`, and over a polynomial ring `ZZ[a]` with a leading coefficient
+in `a` over the fraction field `ZZ(a)`, as in SymPy. With a numeric
+leading coefficient the result stays in the polynomial ring: `QQ[a]`
+(`ZZ[a]` for a polynomial which is already monic), the smallest domain of
+the result, in which the algorithms which call `monic` go on working.
+SymPy always goes to the fraction field, `ZZ(a)` (Upabjojr/sympy-extras#75);
+the polynomial is the same, and `==` holds. For SymPy's domain build the
+polynomial over the fraction field first.
+
+```python
+>>> a = Symbol('a')
+>>> Poly(2*x + 2*a, x, domain='ZZ[a]').monic(), Poly(2*x + 2*a, x, domain='ZZ(a)').monic()
+(Poly(x + a, x, domain='QQ[a]'), Poly(x + a, x, domain='ZZ(a)'))
 
 ```
 

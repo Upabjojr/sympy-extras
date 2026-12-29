@@ -16,6 +16,10 @@ remove public functions. Breaking changes are listed here when they happen.
   `-pi/2` at `x = 1/2`, and `solve(acot(1 - 2*x) > 0, x)` left out
   `x = 1/2`; `acoth(I*(1 - 2*x))` was `-I*acot(1 - 2*x)`. An argument which
   may be zero stays as it is (SymPy takes the sign out of any argument).
+- `Poly.monic` over `ZZ[a]` with a numeric leading coefficient keeps the
+  polynomial ring (`QQ[a]`), where SymPy goes to the fraction field
+  `ZZ(a)`: documented in its docstring and in docs/conventions.md, and
+  pinned by a test (Upabjojr/sympy-extras#75).
 
 ### Diophantine and recurrences, task RB
 
