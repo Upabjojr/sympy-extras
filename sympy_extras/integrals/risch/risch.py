@@ -3592,8 +3592,8 @@ def risch_integrate(f: Expr, x: Symbol, extension: Optional[DifferentialExtensio
       function v of x (up to sign) are integrated in the rational parameter
       p of their conic (:func:`~.arcs.integrate_by_conic`); square roots of
       the integrand must be the one of the conic. Other arguments, several
-      conics and other square roots raise NotImplementedError (algebraic
-      Risch).
+      conics and other square roots go to the polynomial reduction over the
+      curve of the radicals (:mod:`~.algebraic_primitive`).
 
     If this function returns a :class:`NonElementaryIntegral` in the
     result, it means that it has proven that integral to be nonelementary.
@@ -3745,6 +3745,12 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
                 raise
             return found
         return risch_integrate_separate(joined, x, extension, handle_first, rewrite_complex, conds)
+    if extension is not None:
+        # a tower given by hand, with monomials which are not labeled
+        # (nonelementary ones such as erf or Ei): parametric.py
+        from .parametric import has_unlabeled_monomials, integrate_unlabeled
+        if has_unlabeled_monomials(DE):
+            return integrate_unlabeled(f, DE, conds)
     fa, fd = DE.fa, DE.fd
 
     result: Expr = _ZERO

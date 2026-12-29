@@ -855,9 +855,11 @@ residues at the normal places (`log((y - beta)/(y + beta))`) and of the
 units above the special polynomials and infinity, found by the parametric
 equation; without them, no solution proves the integral nonelementary
 (the residues and the places which split completely are the only ones
-which can carry a logarithm). What remains is the general case
-(`log(x)/sqrt(x**3 + 1)`, several radicands, cube roots with logarithms:
-integral bases over `k[t]` for the derivation and divisors on the curve).
+which can carry a logarithm). What remains is the general case (several
+radicands, cube roots with logarithms: integral bases over `k[t]` for the
+derivation and divisors on the curve); polynomials in `log(x)` over a curve,
+such as `log(x)/sqrt(x**3 + 1)`, are decided by `algebraic_primitive.py`
+(below).
 
 ```python
 >>> risch_integrate(exp(x)*sqrt(exp(x) + 1), x)
