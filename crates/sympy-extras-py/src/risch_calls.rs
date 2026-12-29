@@ -10,8 +10,11 @@ use sympy_extras_core::integrals::risch::polymatrix::FieldMatrix;
 use sympy_extras_core::integrals::risch::risch::{self, DifferentialExtension, Extension, TFunc};
 use sympy_extras_core::integrals::risch::tower::{RationalFunction, TowerPoly};
 use sympy_extras_core::integrals::risch::{
-    algebraic, cancellation, hyperbolic, logderivative as ld, prde, rde, specials,
+    algebraic, algebraic_exponential as exponential, algebraic_primitive as primitive, arcs, cancellation, hyperbolic,
+    logderivative as ld, prde, radical_tower, rde, specials,
 };
+use sympy_extras_core::polys::functionfields::function_field;
+use sympy_extras_core::polys::puiseux::rationals;
 
 type R = PolyResult<Basic>;
 type Pair = (TowerPoly, TowerPoly);
@@ -313,10 +316,20 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
     })
 }
 
+/// `(ans, i)` as a tuple, `NONE` when the integral is not decided.
+fn integral(found: Option<(Basic, Basic)>) -> Basic {
+    found.map_or_else(none, |(a, i)| tuple(vec![a, i]))
+}
+
 /// The functions without a tower: `(hyperbolic_exp_form, e)`; `(exp_to_hyperbolic,
 /// expr, Tuple(args), x, antiderivative)`; `(radicands, f, x)`; `(extension, f, x,
 /// rewrite_complex)` -> `Tuple(derivations, types, functions of x, back
-/// substitutions, hyperbolic arguments)`; `(field_factors, e)`.
+/// substitutions, hyperbolic arguments)`; `(field_factors, e)`. The integrators over
+/// radicals: `(radical_tower, f, x, handle_first, rewrite_complex, conds)`,
+/// `(algebraic, f, x)`, `(by_conic, f, x)`, `(primitive_over_curve, f, x)`,
+/// `(algebraic_exponential, f, x, stage)` -> `Tuple(ans, i)`; `(third_kind_part, g, x)`,
+/// `(limited_integrate, g, Tuple(etas), x)` -> `Tuple(b, Tuple(c))`, `(radical_degree,
+/// Tuple(exprs), x)` and `(curve_rde, F, x, y, v, a)`: `b' + v' b = a` on the curve `F = 0`.
 pub(crate) fn risch_forms(a: &[Basic]) -> R {
     Ok(match a[0].to_string().as_str() {
         "hyperbolic_exp_form" => hyperbolic::hyperbolic_exp_form(&a[1])?,
@@ -345,6 +358,46 @@ pub(crate) fn risch_forms(a: &[Basic]) -> R {
                 tuple(backsubs),
                 tuple(de.hyperbolic_args),
             ])
+        }
+        "radical_tower" => integral(radical_tower::integrate_radical_tower(
+            &a[1],
+            &a[2],
+            &a[3].to_string(),
+            rewrite_complex(&a[4]),
+            &a[5].to_string(),
+        )?),
+        "algebraic" => integral(algebraic::integrate_algebraic(&a[1], &a[2], "log", None, "piecewise")?),
+        "by_conic" => integral(Some(arcs::integrate_by_conic(&a[1], &a[2], "log", None, "piecewise")?)),
+        "primitive_over_curve" => integral(primitive::integrate_primitive_over_curve(
+            &a[1],
+            &a[2],
+            "log",
+            "piecewise",
+        )?),
+        "algebraic_exponential" => {
+            let stage: exponential::Stage = match a[3].to_string().as_str() {
+                "first" => exponential::Stage::First,
+                "last" => exponential::Stage::Last,
+                "any" => exponential::Stage::Any,
+                other => return Err(PolyError::Value(format!("unknown stage {}", other))),
+            };
+            integral(exponential::integrate_algebraic_exponential(&a[1], &a[2], stage)?)
+        }
+        "third_kind_part" => integral(primitive::third_kind_part(&a[1], &a[2])?),
+        "limited_integrate" => match primitive::limited_integrate_on_curve(&a[1], a[2].args(), &a[3])? {
+            Some((b, constants)) => tuple(vec![b, tuple(constants)]),
+            None => none(),
+        },
+        "radical_degree" => primitive::radical_degree(a[1].args(), &a[2])?.map_or_else(none, Basic::int),
+        "curve_rde" => {
+            let field = function_field(&a[1], &a[2], &a[3], rationals())?;
+            let basis = field.normal_basis()?;
+            let orders: Vec<i64> = field.pole_orders_at_infinity(&basis)?;
+            let g = field.derivative(&field.element(&a[4])?)?;
+            match exponential::solve_rde_on_curve(&field, &basis, &orders, &g, &field.element(&a[5])?)? {
+                Some(b) => field.as_expr(&b)?,
+                None => none(),
+            }
         }
         other => return Err(PolyError::Value(format!("unknown function {}", other))),
     })

@@ -303,7 +303,9 @@ pub fn third_kind_part(g: &Basic, x: &Basic) -> PolyResult<Part> {
 fn rewrite_radical(e: &Basic, base: &Basic, symbol: &Basic, q: u32) -> R {
     let mut rule: Vec<(Basic, Basic)> = Vec::new();
     for node in atoms(e, &|n| n.is_pow() && n.args()[0] == *base) {
-        let Some(r) = node.args()[1].as_rational() else { continue };
+        let Some(r) = node.args()[1].as_rational() else {
+            continue;
+        };
         let exponent: Rat = r * Rat::from(Int::from(q));
         if denom(&exponent) != Int::ONE {
             return Err(refused(format!(
@@ -615,7 +617,11 @@ fn constant(size: usize, c: &Basic) -> Polynomial {
 fn polynomial_in(e: &Basic, symbols: &[Basic], x: &Basic) -> PolyResult<Option<Polynomial>> {
     let size: usize = symbols.len();
     if !symbols.iter().any(|s| e.has(s)) {
-        return Ok(if is_algebraic(e, x) { Some(constant(size, e)) } else { None });
+        return Ok(if is_algebraic(e, x) {
+            Some(constant(size, e))
+        } else {
+            None
+        });
     }
     if let Some(i) = symbols.iter().position(|s| s == e) {
         let exponents: Exponents = (0..size).map(|j| i64::from(j == i)).collect();
@@ -701,7 +707,11 @@ impl Tower<'_> {
     /// [`Tower::integrate`]: `(q, beta_1, h)` with `h == f_0 - beta_1 eta` the last
     /// coefficient, `None` when one of the limited integration problems has no
     /// solution.
-    fn positive_powers(&self, level: usize, f: &Polynomial) -> PolyResult<Option<(Polynomial, Polynomial, Polynomial)>> {
+    fn positive_powers(
+        &self,
+        level: usize,
+        f: &Polynomial,
+    ) -> PolyResult<Option<(Polynomial, Polynomial, Polynomial)>> {
         let j: usize = level - 1;
         let eta: &Basic = &self.etas[j];
         let mut parts: BTreeMap<i64, Polynomial> = split(f, j);
@@ -802,12 +812,7 @@ impl Tower<'_> {
 
 /// The functions of `f` and `f` with placeholders, or `None` when `f` is not of the
 /// kind of the module (`_tower`).
-fn tower_of<'a>(
-    f: &Basic,
-    x: &Basic,
-    handle_first: &'a str,
-    conds: &'a str,
-) -> PolyResult<Option<(Tower<'a>, Basic)>> {
+fn tower_of<'a>(f: &Basic, x: &Basic, handle_first: &'a str, conds: &'a str) -> PolyResult<Option<(Tower<'a>, Basic)>> {
     let nodes: Vec<Basic> = smaller_first(atoms(f, &|a| is_fn(a, &PRIMITIVES) && a.has(x)));
     if nodes.is_empty() {
         return Ok(None);
@@ -1038,7 +1043,11 @@ pub fn radical_degree(exprs: &[Basic], x: &Basic) -> PolyResult<Option<i64>> {
             .collect();
         degree *= q;
     }
-    Ok(if elements.len() as i64 == degree { Some(degree) } else { None })
+    Ok(if elements.len() as i64 == degree {
+        Some(degree)
+    } else {
+        None
+    })
 }
 
 /// A square root `sqrt(B)` of the integrand which is a product of others: `sqrt(B) ==
@@ -1054,12 +1063,11 @@ struct SquareRootClass {
 /// `(c, {p: e})` with `base == c*prod(p**e)`, `c` rational and the `p` irreducible over
 /// the rationals, or `None` (`_odd_factors`).
 fn odd_factors(base: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Vec<(Basic, i64)>)>> {
-    let (c, numerator, denominator) =
-        match factor_list_fraction(base, std::slice::from_ref(x), FactorMethod::Factor) {
-            Ok(found) => found,
-            Err(e) if is_algebra_error(&e) => return Ok(None),
-            Err(e) => return Err(e),
-        };
+    let (c, numerator, denominator) = match factor_list_fraction(base, std::slice::from_ref(x), FactorMethod::Factor) {
+        Ok(found) => found,
+        Err(e) if is_algebra_error(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
     if c.as_rational().is_none() {
         return Ok(None);
     }
@@ -1197,7 +1205,9 @@ fn square_root_classes(etas: &[Basic], g: &Basic, x: &Basic) -> PolyResult<(Basi
             square: square.clone(),
         });
         for atom in atoms(g, &|n| n.is_pow() && n.args()[0] == *base) {
-            let Some(exponent) = atom.args()[1].as_rational() else { continue };
+            let Some(exponent) = atom.args()[1].as_rational() else {
+                continue;
+            };
             // sigma**k == sigma**(k % 2)*square**((k - k % 2)/2): no
             // negative powers of sigma
             let k: Int = numer(exponent);
@@ -1224,11 +1234,7 @@ fn square_root_classes(etas: &[Basic], g: &Basic, x: &Basic) -> PolyResult<(Basi
 /// The polynomial in the functions (the first `k` exponents) and the sigmas as its
 /// components `sigma**S`, `S` a vector of zeros and ones (`sigma**2 == square`)
 /// (`_components`).
-fn components(
-    p: &Polynomial,
-    k: usize,
-    classes: &[SquareRootClass],
-) -> PolyResult<BTreeMap<Vec<i64>, Polynomial>> {
+fn components(p: &Polynomial, k: usize, classes: &[SquareRootClass]) -> PolyResult<BTreeMap<Vec<i64>, Polynomial>> {
     let mut components: BTreeMap<Vec<i64>, Polynomial> = BTreeMap::new();
     for (exponents, c) in p {
         let signs: Vec<i64> = exponents[k..].iter().map(|e| e.rem_euclid(2)).collect();
@@ -1274,7 +1280,12 @@ mod tests {
     fn third_kind_parts() {
         let part = third_kind_part(&parse("1/x + 3*x**2/(2*sqrt(x**3 + 1))", true).unwrap(), &x()).unwrap();
         let (g, r) = part.unwrap();
-        assert_eq!((g.to_string(), r.to_string()), ("sqrt(x**3 + 1)".to_string(), "1/x".to_string()));
-        assert!(third_kind_part(&parse("x**2/sqrt(1 - x**4)", true).unwrap(), &x()).unwrap().is_none());
+        assert_eq!(
+            (g.to_string(), r.to_string()),
+            ("sqrt(x**3 + 1)".to_string(), "1/x".to_string())
+        );
+        assert!(third_kind_part(&parse("x**2/sqrt(1 - x**4)", true).unwrap(), &x())
+            .unwrap()
+            .is_none());
     }
 }

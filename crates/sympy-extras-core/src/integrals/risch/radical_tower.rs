@@ -456,10 +456,7 @@ fn normal_residues(
         // Hermite's step for the twisted operator: L(B/V**(m - 1)) has the
         // polar term -(m - 1)*B*DV/V**m (a is regular at V), which cancels
         // P/E at V**m for B = -P/((m - 1)*U*DV) modulo V
-        let b: TowerPoly = p
-            .neg()
-            .mul(&u.mul(&dv)?.mul_ground(&order).invert(&v)?)?
-            .rem(&v)?;
+        let b: TowerPoly = p.neg().mul(&u.mul(&dv)?.mul_ground(&order).invert(&v)?)?.rem(&v)?;
         let db: TowerPoly = derivation(&b, de, false)?;
         let num_l: TowerPoly = ad
             .mul(&db.mul(&v)?.sub(&b.mul(&dv)?.mul_ground(&order))?)?
@@ -940,8 +937,8 @@ fn logarithmic_part(
             "the parametric Risch differential equation returned a wrong solution".to_string(),
         ));
     }
-    let logs: Vec<(RationalFunction, RationalFunction)> = cs
-        .into_iter().zip(units).filter(|(c, _)| !c.is_zero()).collect();
+    let logs: Vec<(RationalFunction, RationalFunction)> =
+        cs.into_iter().zip(units).filter(|(c, _)| !c.is_zero()).collect();
     if !logs.is_empty() && np != 2 {
         // the logarithms need the roots of unity of order Np
         return Ok(None);
@@ -1034,10 +1031,7 @@ fn answer_expr(
     let unit: [Basic; 1] = [Basic::imaginary_unit()];
     for (c, gs) in logs {
         // c*pi_1(Du/u) = (c/2)*D log(u/sigma(u)), u = w - gs, sigma(u) = -w - gs
-        let w: Basic = mul(&[
-            back(&bd.pow((n / 2) as i64)?, de)?,
-            pw(base, &small_rational(1, 2))?,
-        ])?;
+        let w: Basic = mul(&[back(&bd.pow((n / 2) as i64)?, de)?, pw(base, &small_rational(1, 2))?])?;
         let r: RationalFunction = gs.div(&i)?;
         let ci: RationalFunction = c.mul(&i)?;
         let term: Basic = if gs.has(&unit) && !r.has(&unit) && !ci.has(&unit) {
@@ -1049,10 +1043,7 @@ fn answer_expr(
             let g: Basic = back(gs, de)?;
             let above: Basic = add(&[w.clone(), mul(&[int(-1), g.clone()])?])?;
             let quotient: Basic = mul(&[above, pw(&add(&[w, g])?, &int(-1))?])?;
-            mul(&[
-                mul(&[back(c, de)?, small_rational(1, 2)])?,
-                log(&quotient)?,
-            ])?
+            mul(&[mul(&[back(c, de)?, small_rational(1, 2)])?, log(&quotient)?])?
         };
         result = add(&[result, term])?;
     }
@@ -1157,10 +1148,14 @@ mod tests {
         let e: Basic = exp(&x).unwrap();
         let y: Basic = pw(&add(&[x.clone(), e.clone()]).unwrap(), &small_rational(1, 2)).unwrap();
         let f: Basic = mul(&[add(&[int(1), e]).unwrap(), pw(&y, &int(-1)).unwrap()]).unwrap();
-        let (a, rest) = integrate_radical_tower(&f, &x, "log", None, "piecewise").unwrap().unwrap();
+        let (a, rest) = integrate_radical_tower(&f, &x, "log", None, "piecewise")
+            .unwrap()
+            .unwrap();
         assert_eq!(a.to_string(), "2*sqrt(x + exp(x))");
         assert_eq!(rest, Basic::zero());
-        let (a, rest) = integrate_radical_tower(&y, &x, "log", None, "piecewise").unwrap().unwrap();
+        let (a, rest) = integrate_radical_tower(&y, &x, "log", None, "piecewise")
+            .unwrap()
+            .unwrap();
         assert_eq!(a, Basic::zero());
         assert!(matches!(rest.head(), Head::NonElementaryIntegral));
     }
