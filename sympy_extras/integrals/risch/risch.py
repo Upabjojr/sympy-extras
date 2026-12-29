@@ -3683,10 +3683,19 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
     except NotImplementedError:
         joined = _joined_exponentials(f, x)
         if joined == f:
-            # roots of functions of x: a change of variable which makes the
-            # tower transcendental, or Trager's algorithm (algebraic.py)
-            from .algebraic import integrate_algebraic
-            found = integrate_algebraic(f, x, handle_first, rewrite_complex, conds)
+            # exponentials and tangents of algebraic functions: the Risch
+            # algorithm on the curve of the radicals (algebraic_exponential.py),
+            # before the changes of variable for one plain radicand (a cheap
+            # curve), after them otherwise
+            from .algebraic_exponential import integrate_algebraic_exponential
+            found = integrate_algebraic_exponential(f, x, 'first')
+            if found is None:
+                # roots of functions of x: a change of variable which makes the
+                # tower transcendental, or Trager's algorithm (algebraic.py)
+                from .algebraic import integrate_algebraic
+                found = integrate_algebraic(f, x, handle_first, rewrite_complex, conds)
+            if found is None:
+                found = integrate_algebraic_exponential(f, x, 'last')
             if found is None:
                 raise
             return found

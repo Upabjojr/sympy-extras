@@ -1,0 +1,991 @@
+r"""
+Exponentials and tangents over an algebraic base: the Risch algorithm in
+the towers `E(\theta_1, \ldots, \theta_r)` of exponentials (and of one
+tangent) of algebraic functions over the function field `E = C(x, y)` of
+an algebraic curve, `y` a primitive element of the radicals of the
+integrand: `x e^{\sqrt{x^3 + 1}}`, `e^{\sqrt x}/\sqrt{x^3 + 1}`,
+`e^{x^{1/3} + \sqrt x}`, `\sin(\sqrt{x^3 + 1})`, `\tan(\sqrt{x^3 + 1})`.
+
+**The exponential case.** Let the integrand be
+
+.. math::
+
+    f = a_0 + \sum_{V} a_V e^{V},
+
+a finite sum over pairwise distinct exponents `V \in E` which are not
+constant (products of the exponentials of the integrand, their arguments
+algebraic functions written in the radicals of `E`), with coefficients
+`a_V, a_0 \in E`. A nonconstant `V \in E` gives a monomial `e^V` over
+`E`: if `n\,DV = Dv/v` for an integer `n \ne 0` and `v \in E`, the
+differential `n\,dV` would have simple poles only, while `dV` has a pole
+of order two or more at every pole of `V` (an exact differential has no
+residue) and `V` has a pole somewhere; so `e^V` is transcendental over
+`E` and adds no constant ([Bronstein]_ Theorem 5.1.2; [Risch]_). The same
+holds for every `\mathbb{Z}`-combination of exponents which is not
+constant, so the exponentials generate a tower `E(e^{w_1}, \ldots,
+e^{w_r})` of hyperexponential monomials (`w` a basis of the module of the
+exponents modulo the constants), in which `f` is a Laurent polynomial. By
+Liouville's theorem and the structure of the integrals of Laurent
+polynomials in a hyperexponential monomial ([Bronstein]_ section 5.9, the
+theorem behind ``IntegrateHyperexponentialPolynomial``, applied from the
+top of the tower down), **`\int f` is elementary if and only if every
+Risch differential equation**
+
+.. math::
+
+    D b_V + (D V)\, b_V = a_V
+
+**has a solution `b_V \in E`, and `\int a_0` is elementary over `E`**;
+then `\int f = \sum_V b_V e^V + \int a_0`. Exponents which differ by a
+nonzero constant `c` (a rational number here) are kept apart: their
+coefficients are multiplied by `e^c`, and the numbers `e^c` for distinct
+rational `c` are linearly independent over the algebraic numbers
+(Lindemann–Weierstrass), so the equation of the component splits into
+one equation per exponent, with coefficients in `E`. The solution `b_V`
+is unique: the homogeneous equation has the solutions `c e^{-V}`, none
+algebraic.
+
+**The Risch differential equation on the curve.** Let `v = V` and `\nu_P`
+the order at a place `P` of `E` (ramification index `e_P`). Written with
+differentials the equation is `db + b\,dv = a\,dx`, and `dv` has order
+`\ge 0` at the places where `v` is regular and `\le -2` at its poles. At a
+finite place where `v` is regular, a pole of order `m` of `b` gives
+`\nu_P(db) = -m - 1 < \nu_P(b\,dv)`, so that `\nu_P(b) \ge \min(0,
+\nu_P(a) + e_P)`; at a pole of `v`, `\nu_P(b\,dv) < \nu_P(db)`, so that
+`\nu_P(b) = \nu_P(a) + \nu_P(dx) - \nu_P(dv) \ge \nu_P(a) + e_P + 1`.
+Hence `Q b` is integral for `Q = \gcd(d_a, d_a')`, `d_a` the denominator
+of `a` in an integral basis. Above `x = \infty`, `\nu_P(dx) = -e_P - 1`
+and the same comparison gives `\nu_P(b) \ge \min(0, \nu_P(a) - e_P)`:
+the pole order of `b` at infinity (in units of the degree in `x`) is at
+most `M = \max(0, k_a + 1)`, `k_a` that of `a`. In an integral basis `w`
+normal at infinity with pole orders `k_i`
+(:meth:`~sympy_extras.polys.functionfields.FunctionField.normal_basis`),
+every solution is therefore
+
+.. math::
+
+    b = \frac{1}{Q} \sum_i B_i w_i, \qquad \deg B_i \le M + \deg Q - k_i,
+
+and the equation is a linear system over the constants for the
+coefficients of the polynomials `B_i` (no cancellation case: `dv` never
+has a simple pole). No solution of the system proves that `\int f` is not
+elementary. This is the Risch differential equation on an algebraic curve
+of [Risch]_ and [Davenport]_ in the special case where the coefficient is
+an exact differential, for which the bounds are explicit.
+
+**The tangent case.** For `\theta = \tan V`, `V \in E` nonconstant
+(`D\theta = DV (1 + \theta^2)`; a monomial over `E` by the same argument
+with `2\sqrt{-1}\,n\,dV = dv/v`, [Bronstein]_ Theorem 5.10.1), a
+polynomial `p = \sum_{i \le m} a_i \theta^i` with `a_i \in E` is reduced
+by the polynomial reduction of [Bronstein]_ section 5.4 (`\deg_\theta
+D\theta = 2`: the term `a_m \theta^{m-1}/((m - 1) DV)` removes the leading
+term, no differential equation) to `r_1 \theta + r_0`; by the theorem
+behind ``IntegrateHypertangentPolynomial`` ([Bronstein]_ section 5.10)
+the integral is elementary only if `c = r_1/(2 DV)` is a constant, and
+then `\int p = q + c \log(1 + \theta^2) + \int r_0`, `r_0 \in E`.
+Denominators in `\theta` (`\cot V`, `\sec V`) are not handled.
+
+**Sines and cosines** of algebraic functions are written through
+`e^{\pm \sqrt{-1}\, V}`, with the constants `\mathbb{Q}(\sqrt{-1})`; for a
+real integrand the coefficients of conjugate exponents are conjugate and
+the answer is written back with `\cos` and `\sin`.
+
+**The component `a_0`** (and the remainders `r_0`) is a purely algebraic
+integrand, which :func:`~.risch.risch_integrate_separate` integrates (the
+changes of variable of :mod:`.algebraic`, Trager's algorithm of
+:mod:`sympy_extras.integrals.curves` and :mod:`sympy_extras.integrals.trager`).
+
+The answers are exact: `b_V` is checked to solve its equation in `E`, and
+an element of `E` written in the radicals of the integrand is the same
+function, the radicals being principal roots on which the derivation of
+`E` acts as the derivative does. A ``NonElementaryIntegral`` in the
+result holds the components proved not elementary (the theorem above).
+What is not done (``None``, the caller then raises
+``NotImplementedError``): parameters and constants other than rational
+numbers (and `\sqrt{-1}` from the trigonometric functions), exponentials
+inside radicals or of transcendental functions, logarithms (task A2),
+denominators which are not monomials in the exponentials, a tangent
+together with exponentials or with another tangent, and several constant
+exponents of which one is not elementary.
+
+Examples
+========
+
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import exp, sqrt, tan
+>>> from sympy_extras.integrals.risch.algebraic_exponential import integrate_algebraic_exponential
+>>> x = symbols('x')
+>>> integrate_algebraic_exponential(3*x**2*exp(sqrt(x**3 + 1))/(2*sqrt(x**3 + 1)), x)
+(exp(sqrt(x**3 + 1)), 0)
+>>> integrate_algebraic_exponential(x*exp(sqrt(x**3 + 1)), x)
+(0, Integral(x*exp(sqrt(x**3 + 1)), x))
+
+References
+==========
+
+.. [Bronstein] M. Bronstein, *Symbolic Integration I: Transcendental
+   Functions*, 2nd edition, Springer, 2005, sections 5.1 (Liouville's
+   theorem, monomials), 5.4 (polynomial reduction), 5.9
+   (hyperexponential case) and 5.10 (hypertangent case).
+.. [Risch] R. H. Risch, *The problem of integration in finite terms*,
+   Trans. AMS 139 (1969), 167–189; *The solution of the problem of
+   integration in finite terms*, Bull. AMS 76 (1970), 605–608.
+.. [Davenport] J. H. Davenport, *The Risch differential equation
+   problem*, SIAM J. Comput. 15 (1986), 903–918; *On the Integration of
+   Algebraic Functions*, LNCS 102, Springer, 1981.
+"""
+from __future__ import annotations
+
+from fractions import Fraction
+from typing import Final, Literal, Optional
+
+from sympy_extras.core.add import Add, add
+from sympy_extras.core.basic import Basic
+from sympy_extras.core.expr import Expr, as_expr
+from sympy_extras.core.function import expand
+from sympy_extras.core.mul import Mul, mul
+from sympy_extras.core.numbers import Exp1, I, ImaginaryUnit, Integer, Rational
+from sympy_extras.core.power import Pow, pow
+from sympy_extras.core.sorting import default_sort_key
+from sympy_extras.core.symbol import Symbol
+from sympy_extras.functions.elementary.exponential import Exp, exp, log
+from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh, cosh, sinh
+from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan, cos, sin
+from sympy_extras.polys import densebasic
+from sympy_extras.polys.domains.algebraicfield import AlgebraicField
+from sympy_extras.polys.domains.fractionfield import FracElement
+from sympy_extras.polys.domains.rationalfield import QQ
+from sympy_extras.polys.functionfields import Element, FunctionField
+from sympy_extras.polys.puiseux import RATIONALS, Number
+from .risch import NonElementaryIntegral, risch_integrate_separate, unique_dummy
+
+__all__ = ['integrate_algebraic_exponential', 'solve_rde_on_curve', 'GAUSSIAN_RATIONALS']
+
+_ZERO: Final[Expr] = Integer(0)
+_ONE: Final[Expr] = Integer(1)
+
+#: where :func:`integrate_algebraic_exponential` is called from
+Stage = Literal['first', 'last', 'any']
+
+#: the field `\mathbb{Q}(\sqrt{-1})` of the constants of the trigonometric
+#: integrands
+GAUSSIAN_RATIONALS: Final[AlgebraicField] = AlgebraicField([Fraction(1), Fraction(0), Fraction(1)], I)
+
+#: a polynomial in `x` over a number field, highest degree first
+KPoly = list[Number]
+
+#: an element of `K(x)`
+Fraction_ = FracElement[Number]
+
+
+def _xrep(e: Expr, rule: dict[Basic, Basic]) -> Expr:
+    """``xreplace`` with the rebuilt nodes evaluated."""
+    return as_expr(e._xreplace_evaluated(rule))
+
+
+# The Risch differential equation on the curve
+
+def _degree(p: KPoly) -> int:
+    return densebasic.dup_degree(p)
+
+
+def _coefficient(p: KPoly, k: int, K: AlgebraicField) -> Number:
+    """The coefficient of `x^k` of the dense polynomial ``p``."""
+    n = len(p) - 1
+    return p[n - k] if 0 <= k <= n else K.zero
+
+
+def solve_rde_on_curve(E: FunctionField[Number], basis: list[Element[Number]], orders: list[int],
+                       g: Element[Number], a: Element[Number]) -> Optional[Element[Number]]:
+    r"""The solution `b \in E` of `b' + g b = a`, where `g = v'` for a
+    nonconstant `v \in E`, or ``None`` when there is none (then `a e^v`
+    has no elementary integral).
+
+    ``basis`` is an integral basis of ``E`` normal at infinity with the
+    pole orders ``orders`` there; the solutions lie in the space of the
+    bounds of the module docstring, where the equation is a linear system
+    over the constants. ``NotImplementedError`` when the solution of the
+    system does not solve the equation (an internal inconsistency).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.polys.functionfields import function_field
+    >>> from sympy_extras.polys.puiseux import RATIONALS
+    >>> from sympy_extras.integrals.risch.algebraic_exponential import solve_rde_on_curve
+    >>> x, y = symbols('x y')
+    >>> E = function_field(y**2 - x, x, y, RATIONALS)
+    >>> basis = E.normal_basis()
+    >>> orders = E.pole_orders_at_infinity(basis)
+    >>> v = E.element(y)
+    >>> solve_rde_on_curve(E, basis, orders, v.derivative(), E.one())  # (2 sqrt(x) - 2) exp(sqrt(x))
+    Element(2*y - 2)
+    >>> solve_rde_on_curve(E, basis, orders, E.element(x).derivative(), E.element(y)) is None
+    True
+    """
+    if a.is_zero():
+        return E.zero()
+    K = E.K
+    if not isinstance(K, AlgebraicField):
+        raise TypeError("a function field over a number field is expected")
+    R = E.R
+    Kx = E.Kx
+    n = E.n
+    coordinates = E.coordinates(a, basis)
+    d_a = R.one
+    for c in coordinates:
+        if c.numer:
+            d_a = R.lcm(d_a, c.denom)
+    # the poles of Q b are bounded by those of a less one: Q = gcd(d_a, d_a')
+    Q = R.gcd(d_a, R.diff(d_a))
+    degree_Q = _degree(Q)
+    # the pole order of a at infinity by the normality of the basis
+    k_a = max(_degree(R.exquo(R.mul(c.numer, d_a), c.denom)) + k
+              for c, k in zip(coordinates, orders) if c.numer) - _degree(d_a)
+    M = max(0, k_a + 1)
+    # the columns: x^j w_i / Q, j <= M + deg Q - k_i
+    columns: list[tuple[int, int]] = []
+    for i, k in enumerate(orders):
+        for j in range(M + degree_Q - k + 1):
+            columns.append((i, j))
+    if not columns:
+        return None
+    Q2 = R.mul(Q, Q)
+    dQ = R.diff(Q)
+    # L(w_i)/Q = (w_i' + g w_i)/Q and w_i, by their coordinates in the powers of Y
+    used = sorted({i for i, _ in columns})
+    U: dict[int, list[Fraction_]] = {}
+    W: dict[int, list[Fraction_]] = {}
+    inverse_Q = Kx.new(R.one, Q)
+    for i in used:
+        w = basis[i]
+        U[i] = list((w.derivative() + g * w).scaled(inverse_Q).coefficients)
+        W[i] = list(w.coefficients)
+    x_poly: KPoly = [K.one, K.zero]
+    rows: list[list[Number]] = []
+    a_coefficients = a.coefficients
+    for l in range(n):
+        # the common denominator of the coordinate l of every column and of a
+        common = R.one
+        for i in used:
+            if U[i][l].numer:
+                common = R.lcm(common, U[i][l].denom)
+            if W[i][l].numer:
+                common = R.lcm(common, R.mul(W[i][l].denom, Q2))
+        if a_coefficients[l].numer:
+            common = R.lcm(common, a_coefficients[l].denom)
+        numerators: list[KPoly] = []
+        for i, j in columns:
+            u = U[i][l]
+            w_l = W[i][l]
+            total: KPoly = R.zero
+            power = R.pow(x_poly, j)
+            if u.numer:
+                total = R.add(total, R.mul(power, R.mul(u.numer, R.exquo(common, u.denom))))
+            if w_l.numer:
+                # D(x^j/Q) = (j x^(j-1) Q - x^j Q')/Q^2
+                derivative = R.mul(power, R.neg(dQ))
+                if j:
+                    derivative = R.add(derivative, R.mul(R.mul(R.pow(x_poly, j - 1), R.from_int(j)), Q))
+                scale = R.exquo(common, R.mul(w_l.denom, Q2))
+                total = R.add(total, R.mul(derivative, R.mul(w_l.numer, scale)))
+            numerators.append(total)
+        rhs: KPoly = R.zero
+        if a_coefficients[l].numer:
+            rhs = R.mul(a_coefficients[l].numer, R.exquo(common, a_coefficients[l].denom))
+        top = max([_degree(p) for p in numerators] + [_degree(rhs)])
+        for k in range(top + 1):
+            row = [_coefficient(p, k, K) for p in numerators] + [K.neg(_coefficient(rhs, k, K))]
+            if any(not K.is_zero(c) for c in row):
+                rows.append(row)
+    size = len(columns)
+    kernel = K.nullspace(rows, size + 1)
+    solution: Optional[list[Number]] = None
+    for vector in kernel:
+        if not K.is_zero(vector[size]):
+            scale_ = K.invert(vector[size])
+            solution = [K.mul(c, scale_) for c in vector[:size]]
+            break
+    if solution is None:
+        return None
+    b = E.zero()
+    for (i, j), value in zip(columns, solution):
+        if not K.is_zero(value):
+            b = b + basis[i].scaled(Kx.new(R.mul([value], R.pow(x_poly, j)), Q))
+    if not (b.derivative() + g * b - a).is_zero():
+        raise NotImplementedError("the solution of the linear system does not solve the differential equation")
+    return b
+
+
+# The function field of the radicals
+
+def _rewrite_radical(expr: Expr, base: Expr, symbol: Symbol, q: int) -> Expr:
+    """``expr`` with every power ``base**(p/r)`` replaced by
+    ``symbol**(p*q/r)`` (the generator ``symbol`` standing for
+    ``base**(1/q)``)."""
+    rule: dict[Basic, Basic] = {}
+    for node in expr.atoms(Pow):
+        if isinstance(node, Pow) and node.base == base and isinstance(node.exp, Rational):
+            rule[node] = pow(symbol, Integer(node.exp.p * q // node.exp.q))
+    return _xrep(expr, rule) if rule else expr
+
+
+def _lifted(p: list[Fraction]) -> KPoly:
+    """A polynomial over the plain rationals as one over a number field."""
+    return [[c] if c else [] for c in p]
+
+
+class _Field:
+    """The function field `E` of the radicals of the integrand over the
+    constants ``K`` (the rationals, or `\\mathbb{Q}(\\sqrt{-1})`), with an
+    integral basis normal at infinity: the expressions in `x` and the
+    radicals (free of `\\sqrt{-1}`) as elements, the elements as
+    expressions in the same radicals. ``ValueError`` when the radicals
+    have no such field (dependent radicals, other constants)."""
+
+    def __init__(self, radicals: Expr, x: Symbol, K: AlgebraicField) -> None:
+        from sympy_extras.integrals.curves import AlgebraicIntegrand
+        integrand = AlgebraicIntegrand(radicals, x)
+        plain = integrand.field
+        self.integrand: Final[AlgebraicIntegrand] = integrand
+        self.K: Final[AlgebraicField] = K
+        self.E: Final[FunctionField[Number]] = plain if K is RATIONALS else \
+            FunctionField(plain.curve, plain.x, plain.y, K)
+        # the basis computed over the plain rationals (the arithmetic on
+        # lists of one rational is slower) and lifted
+        rational: FunctionField[Fraction] = FunctionField(
+            [[c[0] if c else Fraction(0) for c in p] for p in plain.curve], plain.x, plain.y, QQ)
+        basis = rational.normal_basis()
+        self.orders: Final[list[int]] = rational.pole_orders_at_infinity(basis)
+        self.basis: Final[list[Element[Number]]] = [
+            Element(self.E, [FracElement(_lifted(c.numer), _lifted(c.denom)) for c in w.coefficients])
+            for w in basis]
+
+    def embed(self, e: Element[Number]) -> Element[Number]:
+        """An element of the field over the rationals in ``E`` (the
+        rationals are elements of every number field as they are)."""
+        return e if e.field is self.E else Element(self.E, list(e.coefficients))
+
+    def element(self, expr: Expr) -> Element[Number]:
+        """The element of an expression rational in `x` and the radicals."""
+        rewritten = expr
+        for g in self.integrand.generators:
+            rewritten = _rewrite_radical(rewritten, g.base, g.symbol, g.q)
+        return self.embed(self.integrand.to_field(rewritten))
+
+    def constant(self, c: Number) -> Element[Number]:
+        return Element(self.E, [self.E.Kx.from_ring([c] if not self.K.is_zero(c) else [])])
+
+    def expr(self, e: Element[Number]) -> Expr:
+        """The element written in the radicals of the integrand."""
+        Kx = self.E.Kx
+        unit = Kx.from_ring(self.E.unit)
+        coordinates: list[Fraction_] = []
+        scale = Kx.one
+        for c in e.coefficients:
+            coordinates.append(Kx.mul(c, scale))
+            scale = Kx.mul(scale, unit)
+        theta: Expr = I if self.K is GAUSSIAN_RATIONALS else _ZERO
+        return self.integrand.radicals_expr(coordinates, self.K, theta)
+
+    def is_constant(self, e: Element[Number]) -> bool:
+        return e.derivative().is_zero()
+
+    def constant_value(self, e: Element[Number]) -> Number:
+        """The value of a constant element."""
+        c = e.coefficients[0]
+        return c.numer[0] if c.numer else self.K.zero
+
+
+def _real_expr(field: _Field, e: Element[Number]) -> Optional[Expr]:
+    """The expression of a real element (``None`` when it is not real)."""
+    if field.K is RATIONALS:
+        return field.expr(e)
+    re, im = _real_imaginary(e)
+    return field.expr(re) if im.is_zero() else None
+
+
+def _conjugate_number(c: Number) -> Number:
+    """The complex conjugate of an element `a \\sqrt{-1} + b` of
+    `\\mathbb{Q}(\\sqrt{-1})`."""
+    return [-c[0], c[1]] if len(c) == 2 else list(c)
+
+
+def _conjugate(e: Element[Number]) -> Element[Number]:
+    """The complex conjugate of an element over `\\mathbb{Q}(\\sqrt{-1})`
+    (of a curve over the rationals)."""
+    return Element(e.field, [FracElement([_conjugate_number(a) for a in c.numer],
+                                         [_conjugate_number(a) for a in c.denom]) for c in e.coefficients])
+
+
+def _real_imaginary(e: Element[Number]) -> tuple[Element[Number], Element[Number]]:
+    """The real and imaginary parts of an element over `\\mathbb{Q}(\\sqrt{-1})`."""
+    Kx = e.field.Kx
+    conjugate = _conjugate(e)
+    half = Kx.from_ring([[Fraction(1, 2)]])
+    minus_half_i = Kx.from_ring([[Fraction(-1, 2), Fraction(0)]])
+    return (e + conjugate).scaled(half), (e - conjugate).scaled(minus_half_i)
+
+
+# The integrand as a Laurent polynomial in exponentials
+
+class _Exponential:
+    """The exponential `e^{a + \\sqrt{-1}\\,b}` a symbol of the expanded
+    integrand stands for (``b`` zero for a real exponential), with ``atom``
+    the function as the result writes it; ``hyperbolic`` when the integrand
+    has it through ``sinh`` and ``cosh`` only (the result is then written
+    with them)."""
+
+    __slots__ = ('symbol', 'real', 'imaginary', 'atom', 'hyperbolic')
+
+    def __init__(self, symbol: Symbol, real: Expr, imaginary: Expr, atom: Expr, hyperbolic: bool) -> None:
+        self.symbol: Final[Symbol] = symbol
+        self.real: Final[Expr] = real
+        self.imaginary: Final[Expr] = imaginary
+        self.atom: Final[Expr] = atom
+        self.hyperbolic: bool = hyperbolic
+
+
+class _Group:
+    """The coefficient of one product of powers of the exponentials, by its
+    real and imaginary parts (expressions in `x` and the radicals)."""
+
+    __slots__ = ('vector', 'real', 'imaginary')
+
+    def __init__(self, vector: tuple[int, ...], real: Expr, imaginary: Expr) -> None:
+        self.vector: Final[tuple[int, ...]] = vector
+        self.real: Final[Expr] = real
+        self.imaginary: Final[Expr] = imaginary
+
+
+#: a Laurent polynomial in the symbols of the exponentials: the coefficient
+#: of each vector of exponents
+Laurent = dict[tuple[int, ...], Expr]
+
+
+def _times(a: Laurent, b: Laurent) -> Laurent:
+    product: Laurent = {}
+    for u, c in a.items():
+        for v, d in b.items():
+            key = tuple(i + j for i, j in zip(u, v))
+            term = mul(c, d)
+            product[key] = add(product[key], term) if key in product else term
+    return product
+
+
+def _laurent(e: Expr, index: dict[Symbol, int]) -> Optional[Laurent]:
+    """``e`` as a Laurent polynomial in the symbols of ``index`` with
+    coefficients free of them, without expanding the coefficients (``None``
+    when it is not one: a symbol in a denominator which is not a monomial,
+    or under a function or a radical)."""
+    m = len(index)
+    zero = (0,) * m
+    if not any(e.has(s) for s in index):
+        return {zero: e}
+    if isinstance(e, Symbol) and e in index:
+        return {tuple(1 if j == index[e] else 0 for j in range(m)): _ONE}
+    if isinstance(e, Add):
+        total: Laurent = {}
+        for a in e.args:
+            part = _laurent(as_expr(a), index)
+            if part is None:
+                return None
+            for key, c in part.items():
+                total[key] = add(total[key], c) if key in total else c
+        return total
+    if isinstance(e, Mul):
+        product: Laurent = {zero: _ONE}
+        for a in e.args:
+            part = _laurent(as_expr(a), index)
+            if part is None:
+                return None
+            product = _times(product, part)
+        return product
+    if isinstance(e, Pow) and isinstance(e.exp, Integer):
+        base = _laurent(e.base, index)
+        if base is None:
+            return None
+        k = e.exp.p
+        if k < 0:
+            if len(base) != 1:
+                return None
+            ((vector, c),) = base.items()
+            return {tuple(k * i for i in vector): pow(c, Integer(k))}
+        result: Laurent = {zero: _ONE}
+        for _ in range(k):
+            result = _times(result, base)
+        return result
+    return None
+
+
+def _complex_parts(e: Expr) -> Optional[tuple[Expr, Expr]]:
+    """``(a, b)`` with ``e == a + I*b``, ``a`` and ``b`` free of ``I``
+    (``None`` when ``I`` is not a factor of the terms of the expansion)."""
+    real: list[Expr] = []
+    imaginary: list[Expr] = []
+    for term in Add.make_args(expand(e)):
+        factors = Mul.make_args(term)
+        units = [a for a in factors if isinstance(a, ImaginaryUnit)]
+        rest = [a for a in factors if not isinstance(a, ImaginaryUnit)]
+        if any(a.has(I) for a in rest) or len(units) > 1:
+            return None
+        (imaginary if units else real).append(mul(*rest))
+    return add(*real), add(*imaginary)
+
+
+def _radicals_of(f: Expr, x: Symbol) -> list[Expr]:
+    """The roots ``g**(p/q)`` (``q > 1``, ``g`` depending on ``x``) of ``f``."""
+    found: list[Expr] = []
+    for node in f.atoms(Pow):
+        if isinstance(node, Pow) and isinstance(node.exp, Rational) and not isinstance(node.exp, Integer) \
+                and node.base.has(x):
+            found.append(node)
+    return sorted(found, key=default_sort_key)
+
+
+_TRANSCENDENTAL: Final = (Exp, Sin, Cos, Sinh, Cosh, Tan)
+
+
+def _is_algebraic(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is an algebraic function of ``x`` with rational
+    constants (radicals of rational functions, nested)."""
+    return not e.atoms(*_TRANSCENDENTAL) and e.is_algebraic_expr(x) and not e.has(I)
+
+
+class _Expansion:
+    """The integrand as `\\sum_k c_k \\prod_j T_j^{k_j}`, the `T_j` the
+    exponentials (real and imaginary) of algebraic arguments."""
+
+    def __init__(self, exponentials: list[_Exponential], groups: dict[tuple[int, ...], _Group]) -> None:
+        self.exponentials: Final[list[_Exponential]] = exponentials
+        self.groups: Final[dict[tuple[int, ...], _Group]] = groups
+
+
+def _expansion(f: Expr, x: Symbol) -> Optional[_Expansion]:
+    """The exponentials of ``f`` (``exp``, and ``sin``, ``cos``, ``sinh``,
+    ``cosh`` through them) and the coefficients of the products of their
+    powers, or ``None`` when ``f`` is not a Laurent polynomial in them
+    with algebraic coefficients."""
+    nodes = sorted({as_expr(a) for a in f.atoms(Exp, Sin, Cos, Sinh, Cosh) if a.has(x)}, key=default_sort_key)
+    if not nodes:
+        return None
+    # the exponentials of constants (exp(sqrt(x) + 1) is expanded to
+    # E*exp(sqrt(x)) on the way): exponents of their own, so that the
+    # numbers exp(c) do not enter the field of the coefficients
+    nodes.extend(sorted({as_expr(a) for a in f.atoms(Exp, Exp1) if not a.has(x)}, key=default_sort_key))
+    exponentials: list[_Exponential] = []
+    by_argument: dict[tuple[Expr, Expr], Symbol] = {}
+
+    def symbol_of(real: Expr, imaginary: Expr, hyperbolic: bool = False) -> Symbol:
+        key = (real, imaginary)
+        found = by_argument.get(key)
+        if found is None:
+            found = unique_dummy('E')
+            by_argument[key] = found
+            exponentials.append(_Exponential(found, real, imaginary, exp(add(real, mul(I, imaginary))), hyperbolic))
+        elif not hyperbolic:
+            for e in exponentials:
+                if e.symbol == found:
+                    e.hyperbolic = False
+        return found
+
+    rule: dict[Basic, Basic] = {}
+    for node in nodes:
+        argument = _ONE if isinstance(node, Exp1) else as_expr(node.args[0])
+        parts = _complex_parts(argument)
+        if parts is None:
+            return None
+        a, b = parts
+        if not (_is_algebraic(a, x) and _is_algebraic(b, x)):
+            return None
+        if isinstance(node, (Exp, Exp1)):
+            rule[node] = symbol_of(a, b)
+            continue
+        if b != _ZERO:
+            return None
+        if isinstance(node, (Sinh, Cosh)):
+            T = symbol_of(a, _ZERO, True)
+            sign = Integer(-1) if isinstance(node, Sinh) else _ONE
+            rule[node] = mul(Rational(1, 2), add(T, mul(sign, pow(T, Integer(-1)))))
+            continue
+        S = symbol_of(_ZERO, a)
+        if isinstance(node, Sin):
+            rule[node] = mul(Rational(-1, 2), I, add(S, mul(Integer(-1), pow(S, Integer(-1)))))
+        else:
+            rule[node] = mul(Rational(1, 2), add(S, pow(S, Integer(-1))))
+    g = _xrep(f, rule)
+    symbols = [e.symbol for e in exponentials]
+    index = {s: i for i, s in enumerate(symbols)}
+    # the radicals must not contain the exponentials
+    for radical in g.atoms(Pow):
+        if isinstance(radical, Pow) and not isinstance(radical.exp, Integer) and \
+                any(radical.has(s) for s in symbols):
+            return None
+    laurent = _laurent(g, index)
+    if laurent is None:
+        return None
+    groups: dict[tuple[int, ...], _Group] = {}
+    for key, coefficient in laurent.items():
+        parts = _complex_parts(coefficient)
+        if parts is None:
+            return None
+        real, imaginary = parts
+        if not (_is_algebraic(real, x) and _is_algebraic(imaginary, x)):
+            return None
+        if real != _ZERO or imaginary != _ZERO:
+            groups[key] = _Group(key, real, imaginary)
+    return _Expansion(exponentials, groups)
+
+
+# The integration
+
+class _Undecided(Exception):
+    """An integral of an algebraic function which is not decided."""
+
+
+def _integrate_algebraic_part(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
+    """``(A, N)`` with ``A`` elementary and ``N`` a proved nonelementary
+    integral or zero, for the algebraic function ``e`` (by
+    :func:`~.risch.risch_integrate_separate`: the changes of variable and
+    Trager's algorithm); :class:`_Undecided` when it is not decided."""
+    if e == _ZERO:
+        return _ZERO, _ZERO
+    try:
+        A, N = risch_integrate_separate(e, x)
+    except NotImplementedError:
+        raise _Undecided() from None
+    if isinstance(N, NonElementaryIntegral):
+        return A, N.function
+    return A, _ZERO
+
+
+def _scalar_expr(c: Number, K: AlgebraicField) -> tuple[Expr, Expr]:
+    """The real and imaginary parts of a constant of ``K``."""
+    if K is GAUSSIAN_RATIONALS and len(c) == 2:
+        return Rational(c[1].numerator, c[1].denominator), Rational(c[0].numerator, c[0].denominator)
+    if not c:
+        return _ZERO, _ZERO
+    return Rational(c[-1].numerator, c[-1].denominator), _ZERO
+
+
+class _Class:
+    """The terms of the integrand with one exponent `V \\in E`."""
+
+    __slots__ = ('V', 'vector', 'a', 'b')
+
+    def __init__(self, V: Element[Number], vector: tuple[int, ...], a: Element[Number]) -> None:
+        self.V: Final[Element[Number]] = V
+        self.vector: Final[tuple[int, ...]] = vector
+        self.a: Element[Number] = a
+        self.b: Optional[Element[Number]] = None
+
+
+def _integrate_exponentials(f: Expr, x: Symbol, expansion: _Expansion) -> Optional[tuple[Expr, Expr]]:
+    exponentials = expansion.exponentials
+    complex_ = any(e.imaginary != _ZERO for e in exponentials) or \
+        any(g.imaginary != _ZERO for g in expansion.groups.values())
+    K = GAUSSIAN_RATIONALS if complex_ else RATIONALS
+    radicals = _radicals_of(f, x)
+    if not radicals:
+        return None
+    try:
+        field = _Field(add(*radicals), x, K)
+        i_unit = field.constant([Fraction(1), Fraction(0)]) if complex_ else field.E.zero()
+        exponents: list[Element[Number]] = []
+        for e in exponentials:
+            V = field.element(e.real)
+            if e.imaginary != _ZERO:
+                V = V + i_unit * field.element(e.imaginary)
+            exponents.append(V)
+        classes: list[_Class] = []
+        for vector, group in expansion.groups.items():
+            V = field.E.zero()
+            for k, W in zip(vector, exponents):
+                if k:
+                    V = V + W.scaled(field.E.Kx.from_int(k))
+            a = field.element(group.real)
+            if group.imaginary != _ZERO:
+                a = a + i_unit * field.element(group.imaginary)
+            for c in classes:
+                if c.V == V:
+                    c.a = c.a + a
+                    break
+            else:
+                classes.append(_Class(V, vector, a))
+    except (ValueError, ZeroDivisionError):
+        # radicals without a field over the rationals (dependent,
+        # irrational constants), or not rational in them
+        return None
+    classes = [c for c in classes if not c.a.is_zero()]
+    constant_classes = [c for c in classes if field.is_constant(c.V)]
+    moving = [c for c in classes if not field.is_constant(c.V)]
+    if not moving:
+        return None
+    E = field.E
+    failed: list[_Class] = []
+    for c in moving:
+        c.b = solve_rde_on_curve(E, field.basis, field.orders, c.V.derivative(), c.a)
+        if c.b is None:
+            failed.append(c)
+    real = not f.has(I)
+
+    def conjugate_class(c: _Class, pool: list[_Class]) -> Optional[_Class]:
+        target = _conjugate(c.V)
+        for d in pool:
+            if d.V == target:
+                return d
+        return None
+
+    def real_atoms(vector: tuple[int, ...]) -> tuple[Expr, Expr]:
+        """``exp`` of the real part of the exponent (as the integrand writes
+        the exponentials) and the imaginary part."""
+        factors: list[Expr] = []
+        angle: list[Expr] = []
+        for k, e in zip(vector, exponentials):
+            if not k:
+                continue
+            if e.real != _ZERO:
+                factors.append(pow(exp(e.real), Integer(k)))
+            if e.imaginary != _ZERO:
+                angle.append(mul(Integer(k), e.imaginary))
+        return mul(*factors), add(*angle)
+
+    def written(pool: list[_Class], coefficient_of: dict[int, Element[Number]]) -> Optional[list[Expr]]:
+        """The terms ``coefficient*exp(V)`` of the classes, in the real form
+        for a real integrand (``None`` when the coefficients of conjugate
+        exponents are not conjugate)."""
+        terms: list[Expr] = []
+        done: set[int] = set()
+        for c in pool:
+            if id(c) in done:
+                continue
+            done.add(id(c))
+            coefficient = coefficient_of[id(c)]
+            hyperbolic = [e for k, e in zip(c.vector, exponentials) if k]
+            if real and hyperbolic and all(e.hyperbolic for e in hyperbolic):
+                # b e^V + b' e^-V = (b + b') cosh V + (b - b') sinh V
+                opposite = -c.V
+                partner = next((d for d in pool if id(d) not in done and d.V == opposite), None)
+                if partner is not None:
+                    other = coefficient_of[id(partner)]
+                    even = _real_expr(field, coefficient + other)
+                    odd = _real_expr(field, coefficient - other)
+                    if even is not None and odd is not None:
+                        done.add(id(partner))
+                        argument = add(*[mul(Integer(k), e.real) for k, e in zip(c.vector, exponentials) if k])
+                        terms.append(add(mul(even, cosh(argument)), mul(odd, sinh(argument))))
+                        continue
+            if not real or K is RATIONALS:
+                factors = [pow(e.atom, Integer(k)) for k, e in zip(c.vector, exponentials) if k]
+                terms.append(mul(field.expr(coefficient), *factors))
+                continue
+            d = conjugate_class(c, pool)
+            if d is None:
+                return None
+            growth, angle = real_atoms(c.vector)
+            re, im = _real_imaginary(coefficient)
+            if d is c:
+                if not im.is_zero():
+                    return None
+                terms.append(mul(field.expr(re), growth))
+                continue
+            done.add(id(d))
+            if not (coefficient_of[id(d)] == _conjugate(coefficient)):
+                return None
+            terms.append(mul(Integer(2), growth, add(mul(field.expr(re), cos(angle)),
+                                                     mul(Integer(-1), field.expr(im), sin(angle)))))
+        return terms
+
+    solved = [c for c in moving if c.b is not None]
+    b_of: dict[int, Element[Number]] = {}
+    for c in solved:
+        if c.b is not None:
+            b_of[id(c)] = c.b
+    a_of = {id(c): c.a for c in classes}
+    elementary = written(solved, b_of)
+    rest = written(failed, a_of)
+    if elementary is None or rest is None:
+        return None
+    # the component without exponential: pieces kappa*alpha, kappa constant
+    pieces: list[tuple[Expr, Expr]] = []
+    done: set[int] = set()
+    for c in constant_classes:
+        if id(c) in done:
+            continue
+        done.add(id(c))
+        value = field.constant_value(c.V)
+        re_c, im_c = _scalar_expr(value, K)
+        if not real or K is RATIONALS:
+            pieces.append((exp(add(re_c, mul(I, im_c))), field.expr(c.a)))
+            continue
+        re, im = _real_imaginary(c.a)
+        if im_c == _ZERO:
+            if not im.is_zero():
+                return None
+            pieces.append((exp(re_c), field.expr(re)))
+            continue
+        d = conjugate_class(c, constant_classes)
+        if d is None or not (d.a == _conjugate(c.a)):
+            return None
+        done.add(id(d))
+        pieces.append((mul(Integer(2), exp(re_c), cos(im_c)), field.expr(re)))
+        pieces.append((mul(Integer(-2), exp(re_c), sin(im_c)), field.expr(im)))
+    pieces = [(kappa, alpha) for kappa, alpha in pieces if alpha != _ZERO]
+    integrals: list[tuple[Expr, Expr]] = []
+    undecided = False
+    for kappa, alpha in pieces:
+        try:
+            A, N = _integrate_algebraic_part(alpha, x)
+        except _Undecided:
+            undecided = True
+            break
+        integrals.append((mul(kappa, A), mul(kappa, N)))
+    if not undecided and len(pieces) > 1 and any(N != _ZERO for _, N in integrals):
+        # several transcendental constants: the split of the integral by
+        # them is not proved
+        undecided = True
+    if undecided:
+        if not failed:
+            return None
+        # the component of a failed exponent is not elementary whatever the
+        # algebraic component is: the whole of it is left
+        rest.extend(mul(kappa, alpha) for kappa, alpha in pieces)
+    else:
+        for A, N in integrals:
+            elementary.append(A)
+            if N != _ZERO:
+                rest.append(N)
+    answer = add(*elementary)
+    if answer == _ZERO:
+        return _ZERO, NonElementaryIntegral(f, x)
+    if not rest:
+        return answer, _ZERO
+    return answer, NonElementaryIntegral(add(*rest), x)
+
+
+def _integrate_tangent(f: Expr, x: Symbol, node: Expr) -> Optional[tuple[Expr, Expr]]:
+    """The integral of a polynomial in ``node = tan(w)``, ``w`` algebraic."""
+    w = as_expr(node.args[0])
+    if not _is_algebraic(w, x):
+        return None
+    theta = unique_dummy('tan')
+    g = _xrep(f, {node: theta})
+    for radical in g.atoms(Pow):
+        if isinstance(radical, Pow) and not isinstance(radical.exp, Integer) and radical.has(theta):
+            return None
+    laurent = _laurent(g, {theta: 0})
+    if laurent is None:
+        return None
+    by_power: dict[int, Expr] = {}
+    for (k,), coefficient in laurent.items():
+        if k < 0:
+            # a denominator tan(w): a normal polynomial, not done
+            return None
+        if not _is_algebraic(coefficient, x):
+            return None
+        by_power[k] = coefficient
+    radicals = _radicals_of(f, x)
+    if not radicals:
+        return None
+    try:
+        field = _Field(add(*radicals), x, RATIONALS)
+        V = field.element(w)
+        p: dict[int, Element[Number]] = {k: field.element(c) for k, c in by_power.items()}
+    except (ValueError, ZeroDivisionError):
+        return None
+    E = field.E
+    Kx = E.Kx
+    DV = V.derivative()
+    if DV.is_zero():
+        return None
+    p = {k: c for k, c in p.items() if not c.is_zero()}
+    q: dict[int, Element[Number]] = {}
+    # the polynomial reduction (Bronstein, section 5.4): D(c t^(m-1)) has
+    # the leading term (m - 1) c DV t^m
+    while p and max(p) >= 2:
+        m = max(p)
+        c = p[m] * DV.scaled(Kx.from_int(m - 1)).inverse()
+        q[m - 1] = q.get(m - 1, E.zero()) + c
+        removed = c * DV.scaled(Kx.from_int(m - 1))
+        updates = {m: removed, m - 1: c.derivative(), m - 2: removed}
+        for k, d in updates.items():
+            p[k] = p.get(k, E.zero()) - d
+        p = {k: e for k, e in p.items() if not e.is_zero()}
+    r1 = p.get(1, E.zero())
+    r0 = p.get(0, E.zero())
+    elementary: list[Expr] = [mul(field.expr(c), pow(node, Integer(k))) for k, c in sorted(q.items())]
+    # IntegrateHypertangentPolynomial (Bronstein, section 5.10): elementary
+    # only if r1/(2 DV) is a constant
+    ratio = r1 * DV.scaled(Kx.from_int(2)).inverse()
+    if not ratio.derivative().is_zero():
+        remainder = add(mul(field.expr(r1), node), field.expr(r0))
+        if not elementary:
+            return _ZERO, NonElementaryIntegral(f, x)
+        return add(*elementary), NonElementaryIntegral(remainder, x)
+    if not r1.is_zero():
+        elementary.append(mul(field.expr(ratio), log(add(pow(node, Integer(2)), _ONE))))
+    try:
+        A, N = _integrate_algebraic_part(field.expr(r0), x)
+    except _Undecided:
+        return None
+    elementary.append(A)
+    answer = add(*elementary)
+    if N == _ZERO:
+        return answer, _ZERO
+    if answer == _ZERO:
+        return _ZERO, NonElementaryIntegral(f, x)
+    return answer, NonElementaryIntegral(N, x)
+
+
+def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') -> Optional[tuple[Expr, Expr]]:
+    r"""The integral of ``f``, a Laurent polynomial in exponentials of
+    algebraic functions (``exp``, and ``sin``, ``cos``, ``sinh``, ``cosh``
+    through them) or a polynomial in one tangent of an algebraic function,
+    with coefficients algebraic functions of ``x``, as
+    :func:`~.risch.risch_integrate_separate` returns it: ``(ans, i)`` with
+    ``ans`` elementary and ``i`` a :class:`~.risch.NonElementaryIntegral`
+    (proved) or ``0``. ``None`` when ``f`` is not such an integrand, has no
+    radical (the transcendental Risch algorithm then applies), or the
+    integral is not decided (see the module docstring).
+
+    ``stage`` is the place of the call in
+    :func:`~.risch.risch_integrate_separate`: ``'first'`` (before the
+    changes of variable of :mod:`.algebraic`) integrates only the integrands
+    with one radicand rational in `x`, whose curve is cheap, and ``'last'``
+    (after them) only the others; ``'any'`` integrates both. The order
+    is a choice of speed and of the form of the answer, not of the
+    verdict, which both methods decide.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import exp, sin, sqrt
+    >>> from sympy_extras.integrals.risch.algebraic_exponential import integrate_algebraic_exponential
+    >>> x = symbols('x')
+    >>> integrate_algebraic_exponential(x**2*sqrt(x**3 + 1)*exp(sqrt(x**3 + 1)), x)
+    ((2*x**3/3 - 4*sqrt(x**3 + 1)/3 + 2)*exp(sqrt(x**3 + 1)), 0)
+    >>> integrate_algebraic_exponential(exp(x)/sqrt(x**3 + 1), x)
+    (0, Integral(exp(x)/sqrt(x**3 + 1), x))
+    >>> integrate_algebraic_exponential(x**2*sin(sqrt(x**3 + 1)), x)
+    (-2*sqrt(x**3 + 1)*cos(sqrt(x**3 + 1))/3 + 2*sin(sqrt(x**3 + 1))/3, 0)
+    """
+    if f.free_symbols - {x} or not f.has(x):
+        return None
+    radicals = _radicals_of(f, x)
+    if not radicals:
+        return None
+    bases = {r.base for r in radicals if isinstance(r, Pow)}
+    plain = len(bases) == 1 and all(b.is_rational_function(x) for b in bases)
+    if (stage == 'first' and not plain) or (stage == 'last' and plain):
+        return None
+    tangents = sorted({as_expr(a) for a in f.atoms(Tan) if a.has(x)}, key=default_sort_key)
+    if tangents:
+        if len(tangents) > 1 or any(a.has(x) for a in f.atoms(Exp, Sin, Cos, Sinh, Cosh)):
+            return None
+        return _integrate_tangent(f, x, tangents[0])
+    expansion = _expansion(f, x)
+    if expansion is None:
+        return None
+    return _integrate_exponentials(f, x, expansion)
