@@ -31,18 +31,18 @@ Examples
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Final, Iterable, Mapping, Optional
+from typing import Final, Iterable, Mapping, Optional, Union as TUnion
 
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.containers import Tuple
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.fuzzy import fuzzy_or
 from sympy_extras.core.logic import Boolean, false, true
 from sympy_extras.core.numbers import Integer, NegativeInfinity, oo
 from sympy_extras.core.sorting import ClassKey
 from sympy_extras.core.symbol import Symbol
 
-from .sets import Set
+from .sets import Set, SetLike
 
 __all__ = ['NaturalsClass', 'Naturals0Class', 'IntegersClass', 'RationalsClass', 'ComplexesClass',
            'Naturals', 'Naturals0', 'Integers', 'Rationals', 'Complexes', 'ImageSet', 'image_set']
@@ -379,14 +379,44 @@ def _monotone_image(t: Symbol, f: Expr, base: Set) -> Optional[Set]:
     return condition_set(Dummy('t'), L <= U, found)
 
 
-# PORTED FROM SYMPY: sympy/sets/fancysets.py:ImageSet.__new__
-def image_set(variables: Tuple, image: Basic, *base_sets: Set) -> Set:
+def image_set(variables: TUnion[Tuple, Symbol, tuple[Symbol, ...]], image: TUnion[Basic, ExprLike, tuple[ExprLike, ...]],
+              *base_sets: SetLike) -> Set:
     """The image of the base sets, evaluated as SymPy's ``ImageSet``
     constructor does: the base set itself for the identity, a single
     point for a constant function. Not SymPy's: the image of a closed
     interval, or of an intersection of closed intervals, under a
     polynomial with numerical coefficients monotone on the numerical part
-    of the intersection is an interval (:func:`_monotone_image`)."""
+    of the intersection is an interval (:func:`_monotone_image`).
+
+    The variables may be a symbol or a Python tuple of symbols and the
+    image a Python tuple (a point), as SymPy's ``Lambda`` takes them, and
+    a base set a Python set or frozenset, the finite set of its elements
+    (known bugs, batch 34: they raised ``AttributeError``).
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.sets import image_set, interval
+    >>> x = Symbol('x')
+    >>> image_set(x, x**2, interval(0, 2)), image_set((x,), (x, 2*x), {1})
+    (Interval(0, 4), ImageSet(Lambda(x, (x, 2*x)), {1}))
+    """
+    from .sets import _to_set
+    if isinstance(variables, Tuple):
+        signature = variables
+    elif isinstance(variables, Symbol):
+        signature = Tuple(variables)
+    else:
+        signature = Tuple(*variables)
+    if isinstance(image, Basic):
+        mapped = image
+    elif isinstance(image, tuple):
+        mapped = Tuple(*image)
+    else:
+        mapped = to_expr(image)
+    return _image_set(signature, mapped, *[_to_set(b) for b in base_sets])
+
+
+# PORTED FROM SYMPY: sympy/sets/fancysets.py:ImageSet.__new__
+def _image_set(variables: Tuple, image: Basic, *base_sets: Set) -> Set:
     from .sets import EmptySet, finite_set, point_set
     if len(variables.args) != len(base_sets):
         raise ValueError('Incompatible signature')

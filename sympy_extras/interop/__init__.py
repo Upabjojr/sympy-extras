@@ -388,8 +388,8 @@ class SymPySetNode(_SymPyNodeMixin, NativeSet):
 
 
 class SymPyBooleanNode(_SymPyNodeMixin, Boolean):
-    """A wrapper of a Boolean of SymPy with no class here (the membership
-    of a point, ...): the class of SymPy and the converted arguments.
+    """A wrapper of a Boolean of SymPy with no class here (an unevaluated
+    ``Nand``, ...): the class of SymPy and the converted arguments.
 
     Examples
     ========
@@ -397,9 +397,9 @@ class SymPyBooleanNode(_SymPyNodeMixin, Boolean):
     >>> import sympy
     >>> from sympy_extras.interop import from_sympy, to_sympy
     >>> x = sympy.Symbol('x')
-    >>> t = from_sympy(sympy.Contains(sympy.Tuple(x, x), sympy.S.Reals**2, evaluate=False))
-    >>> t, type(t).__name__, to_sympy(t ^ (from_sympy(x) > 0))
-    (Contains((x, x), ProductSet(Reals, Reals)), 'SymPyBooleanNode', (x > 0) ^ Contains((x, x), ProductSet(Reals, Reals)))
+    >>> t = from_sympy(sympy.Nand(x > 0, x < 1, evaluate=False))
+    >>> type(t).__name__, to_sympy(t ^ (from_sympy(x) > 0))
+    ('SymPyBooleanNode', (x > 0) ^ Nand(x > 0, x < 1))
     """
 
     __slots__ = ('_sympy_class', '_node_args', '_sympy_atom')
@@ -905,6 +905,17 @@ def from_sympy(e: Union[SymPyBasic, int]) -> Basic:
     Symbol('p', positive=True)
     >>> from_sympy(sympy.Symbol('p', positive=True)).is_positive
     True
+
+    SymPy's ``FiniteSet`` takes elements of any kind; the native finite
+    sets hold one kind each (expressions, tuples or sets), so that a SymPy
+    finite set of several kinds is the union of a native set of each kind,
+    as :func:`~sympy_extras.sets.sets.finite_set` builds it, and
+    :func:`to_sympy` makes it one ``FiniteSet`` again:
+
+    >>> from sympy_extras.interop import to_sympy
+    >>> s = from_sympy(sympy.FiniteSet(1, sympy.Tuple(1, 2)))
+    >>> s, to_sympy(s, evaluate=False)
+    (Union({1}, {(1, 2)}), {1, (1, 2)})
     """
     if isinstance(e, int):
         return Integer(e)
@@ -1542,6 +1553,19 @@ def _sympy_to_native() -> dict[type[SymPyFunctionClass], type[DefinedFunction]]:
     return _SYMPY_TO_NATIVE
 
 
+def _finite_kinds(e: Basic) -> bool:
+    """Whether ``e`` is a union of finite sets of different kinds (at most
+    one set of expressions, one of points and one of sets), the form in
+    which ``finite_set`` writes SymPy's ``FiniteSet`` of elements of
+    several kinds."""
+    from sympy_extras.sets import sets as native_sets
+    if not isinstance(e, native_sets.Union):
+        return False
+    kinds = (native_sets.FiniteSet, native_sets.PointSet, native_sets.SetOfSets)
+    counts = [sum(1 for s in e.sets if isinstance(s, kind)) for kind in kinds]
+    return len(e.sets) > 1 and sum(counts) == len(e.sets) and all(c <= 1 for c in counts)
+
+
 def _set_to_sympy(e: Basic, args: list[SymPyBasic], evaluate: bool) -> SymPyBasic:
     """A set of :mod:`sympy_extras.sets` as SymPy's."""
     from sympy_extras.sets import fancysets, sets as native_sets
@@ -1566,6 +1590,9 @@ def _set_to_sympy(e: Basic, args: list[SymPyBasic], evaluate: bool) -> SymPyBasi
     if isinstance(e, native_sets.FiniteSet):
         return sympy.FiniteSet(*args, evaluate=evaluate)
     if isinstance(e, native_sets.Union):
+        if _finite_kinds(e) and all(isinstance(a, sympy.FiniteSet) for a in args):
+            # finite sets of different kinds (finite_set(1, (1, 2))) are SymPy's FiniteSet of elements of any kind
+            return sympy.FiniteSet(*[element for a in args for element in a.args], evaluate=evaluate)
         try:
             return sympy.Union(*args, evaluate=evaluate)
         except GeneratorsNeeded:
@@ -1595,6 +1622,15 @@ def _set_to_sympy(e: Basic, args: list[SymPyBasic], evaluate: bool) -> SymPyBasi
     raise TypeError('no SymPy counterpart of %s' % (type(e).__name__,))
 
 
+def _finite_element(b: Basic) -> bool:
+    """Whether ``b`` can be an element of a native finite set: an
+    expression, a set, or a tuple of such elements."""
+    from sympy_extras.sets import sets as native_sets
+    if isinstance(b, (Expr, native_sets.Set)):
+        return True
+    return isinstance(b, Tuple) and all(_finite_element(a) for a in b.args)
+
+
 def _set_from_sympy(e: SymPyBasic) -> Basic:
     """A SymPy set as a set of :mod:`sympy_extras.sets` (unevaluated)."""
     from sympy_extras.sets import fancysets, sets as native_sets
@@ -1619,14 +1655,33 @@ def _set_from_sympy(e: SymPyBasic) -> Basic:
         return native_sets.Interval(_expr(e.start), _expr(e.end), bool(e.left_open), bool(e.right_open))
     if isinstance(e, sympy.FiniteSet) and all(isinstance(a, SymPyExpr) for a in e.args):
         return native_sets.FiniteSet(*[_expr(a) for a in e.args])
-    if isinstance(e, sympy.FiniteSet) and all(isinstance(a, sympy.Tuple) for a in e.args):
-        points = [from_sympy(a) for a in e.args]
-        if all(isinstance(p, Tuple) and all(isinstance(c, Expr) for c in p.args) for p in points):
-            return native_sets.PointSet(*[p for p in points if isinstance(p, Tuple)])
-    if isinstance(e, sympy.FiniteSet) and all(isinstance(a, sympy.Set) for a in e.args):
-        elements = [from_sympy(a) for a in e.args]
-        if all(isinstance(a, native_sets.Set) for a in elements):
-            return native_sets.SetOfSets(*[a for a in elements if isinstance(a, native_sets.Set)])
+    if isinstance(e, sympy.FiniteSet):
+        # tuples (points) and sets as elements, and elements of several kinds: the union of a set of each kind,
+        # as finite_set builds it (known bugs, batch 34: FiniteSet(1, Tuple(1, 2)) and the tuples with a tuple
+        # or a set as a coordinate stayed foreign SymPySetNode objects)
+        mixed = [from_sympy(a) for a in e.args]
+        if all(_finite_element(a) for a in mixed):
+            kinds: list[native_sets.Set] = []
+            exprs: list[Expr] = []
+            tuples: list[Tuple] = []
+            members: list[native_sets.Set] = []
+            for a in mixed:
+                if isinstance(a, Expr):
+                    exprs.append(a)
+                elif isinstance(a, Tuple):
+                    tuples.append(a)
+                elif isinstance(a, native_sets.Set):
+                    members.append(a)
+            if exprs:
+                kinds.append(native_sets.FiniteSet(*exprs))
+            if tuples:
+                kinds.append(native_sets.PointSet(*tuples))
+            if members:
+                kinds.append(native_sets.SetOfSets(*members))
+            if len(kinds) == 1:
+                return kinds[0]
+            if kinds:
+                return native_sets.Union(*kinds)
     if isinstance(e, sympy.PowerSet):
         from sympy_extras.sets.powerset import PowerSet
         arg = from_sympy(e.args[0])
@@ -1656,8 +1711,9 @@ def _set_from_sympy(e: SymPyBasic) -> Basic:
         return native_sets.Complement(sets[0], sets[1])
     if isinstance(e, sympy.ProductSet) and len(sets) == len(parts):
         return native_sets.ProductSet(*sets)
-    if isinstance(e, sympy.Contains) and isinstance(parts[0], (Expr, native_sets.Set)) \
+    if isinstance(e, sympy.Contains) and isinstance(parts[0], (Expr, native_sets.Set, Tuple)) \
             and isinstance(parts[1], native_sets.Set):
+        # (a tuple too, as the native Contains takes it: Contains((1, 2), S) was a foreign node)
         return native_sets.Contains(parts[0], parts[1])
     # a set not ported, or with a part not ported
     atom = None if e.args else e
