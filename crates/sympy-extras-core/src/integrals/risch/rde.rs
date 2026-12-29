@@ -297,8 +297,11 @@ pub(crate) fn special_denom_cancel_bound(
 /// case ([`super::specials::special_denom_degree_one`]): the linear monomials
 /// (`Dt == eta*t + beta`, whose only possible special polynomial is `t - a0`
 /// with `D(a0) == eta*a0 + beta`) and the hypertangent monomials when
-/// `sqrt(-1)` is in the field (`t - sqrt(-1)` and `t + sqrt(-1)`). For a
-/// nonlinear monomial whose special polynomials are not known this raises
+/// `sqrt(-1)` is in the field (`t - sqrt(-1)` and `t + sqrt(-1)`); and the
+/// special polynomials of higher degree with constant coefficients of `Dt ==
+/// eta*P(t)` over `C(x)` (`t**3 - 2`, `t**2 - a`), whose cancellation order is
+/// decided in the residue field
+/// ([`super::specials::other_cancellation_order`]). For a nonlinear monomial whose special polynomials are not known this raises
 /// `NotImplementedError`.
 pub fn special_denom(
     a: &TowerPoly,
@@ -313,8 +316,8 @@ pub fn special_denom(
     if matches!(case, Case::OtherLinear | Case::OtherNonlinear)
         || (case == Case::Tan && super::specials::has_sqrt_minus_one(de, &[a, ba, bd, ca, cd]))
     {
-        let primes = super::specials::degree_one_special_primes(de, &[a, ba, bd, ca, cd])?;
-        return super::specials::special_denom_degree_one(a, ba, bd, ca, cd, &primes, de);
+        let (primes, others) = super::specials::special_primes_and_others(de, &[a, ba, bd, ca, cd])?;
+        return super::specials::special_denom_degree_one(a, ba, bd, ca, cd, &primes, de, &others);
     }
     let p: TowerPoly = match case {
         Case::Exp => t_poly(de),
@@ -563,6 +566,13 @@ pub fn no_cancel_b_small(b: &TowerPoly, c: &TowerPoly, n: Degree, de: &Different
         let p: TowerPoly = if m > 0 {
             TowerPoly::monomial(&t, m as usize, &c.LC().div(&de.d.LC().mul(&rf_int(m))?)?)
         } else {
+            if b.is_zero() && c.degree(Some(&t)) == 0 && de.case != Case::Base {
+                // Dq0 == c0 with q0 and c0 in k: the in-field integration over k,
+                // which Bronstein's "deg(b) != deg(c)" test would reject (b == 0
+                // reaches here for a nonlinear t, e.g. after the special
+                // denominator t**3 - 2 of Dq + 3*t**2*q == c)
+                return Ok(NoCancel::Small(q, b, c));
+            }
             if b.degree(Some(&t)) != c.degree(Some(&t)) {
                 return Err(non_elementary(
                     "deg(b) != deg(c) in the m == 0 case of no_cancel_b_small().",
@@ -959,15 +969,11 @@ pub fn solve_poly_rde(
             cancel_tan(&TowerPoly::ground(&b.nth(0), &t)?, &c, n, de)
         }
         _ => {
-            // A nonlinear monomial: the projection at a constant root of Dt;
-            // Section 6.6 has the hypertangent case only.
-            if let Some(point) = super::cancellation::special_points(de, &[&b, &c])?.first() {
-                return super::cancellation::cancel_at(&b, &c, n, de, point);
-            }
-            Err(PolyError::NotImplemented(
-                "The cancellation case of a nonlinear monomial whose derivative has no constant root of degree at most 2 over QQ (no special polynomial t - alpha with a constant alpha) is not implemented in solve_poly_rde(): it asks for the solutions in k of a linear differential equation of higher order."
-                    .to_string(),
-            ))
+            // A nonlinear monomial: the projection at a constant root of Dt, the
+            // linear differential equation of the leading coefficient over C(x)
+            // (cancellation::prde_cancel_nonlinear); Section 6.6 has the
+            // hypertangent case only.
+            super::cancellation::cancel_nonlinear(&b, &c, n, de)
         }
     }
 }
