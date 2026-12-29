@@ -423,7 +423,9 @@ def test_other_nonlinear_without_constant_root() -> None:
     # A Riccati monomial (Dt == t**2 + x, Airy) or Dt == t**3 - 2: no
     # special polynomial t - alpha with a constant alpha of degree at most 2
     # over QQ; the cancellation case asks for the solutions in k of a
-    # linear differential equation of order n + 1
+    # linear differential equation of order n + 1, solved over C(x) since
+    # round 29, task R1 (NotImplementedError before; the refusals left are
+    # in test_round29_R1.py)
     from sympy_extras.integrals.risch.cancellation import special_points
     for Dt in (t**2 + x, t**3 - 2):
         DE = tower(Dt)
@@ -431,8 +433,10 @@ def test_other_nonlinear_without_constant_root() -> None:
         lam = DE.d.LC().as_expr()
         b = P(-2*lam*t**(DE.d.degree() - 1))
         c = derivation(P(t**2), DE) + b*P(t**2)
-        raises(NotImplementedError, lambda: solve_poly_rde(b, c, 2, DE))
-        raises(NotImplementedError, lambda: param_poly_rischDE(P(1), b, [c], 2, DE))
+        q = solve_poly_rde(b, c, 2, DE)
+        assert (derivation(q, DE) + b*q - c).is_zero
+        H, A = param_poly_rischDE(P(1), b, [c], 2, DE)
+        assert any(not v[0, 0].is_zero for v in A.nullspace())
 
 
 def test_constant_roots_and_field_has_i() -> None:

@@ -975,19 +975,12 @@ def param_poly_rischDE(a: TowerPoly, b: TowerPoly, q: list[TowerPoly], n: Degree
                 return prde_cancel_tan(TowerPoly.ground(b.nth(0), DE.t), q, n, DE)
             else:
                 # A nonlinear monomial: the projection at a constant root
-                # of Dt (task 5); Section 6.6 has the hypertangent case
-                # only.
-                from .cancellation import prde_cancel_at, special_points
-                points = special_points(DE, b, *q)
-                if points:
-                    return prde_cancel_at(b, q, n, DE, points[0])
-                raise NotImplementedError("The cancellation case of a "
-                    "nonlinear monomial whose derivative has no constant "
-                    "root of degree at most 2 over QQ (no special "
-                    "polynomial t - alpha with a constant alpha) is not "
-                    "implemented in param_poly_rischDE(): it asks for the "
-                    "solutions in k of a linear differential equation of "
-                    "higher order.")
+                # of Dt, the linear differential equation of the leading
+                # coefficient over C(x), the projection at a special point
+                # in k (cancellation.prde_cancel_nonlinear); Section 6.6 has
+                # the hypertangent case only.
+                from .cancellation import prde_cancel_nonlinear
+                return prde_cancel_nonlinear(b, q, n, DE)
 
     # else: deg(a) > 0
 

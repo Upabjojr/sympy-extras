@@ -188,10 +188,14 @@ def test_recognize_derivative_with_sqrt_minus_one_in_the_field() -> None:
 
 
 def test_recognize_derivative_other_special_primes() -> None:
-    # the special prime t + 1 of Dt == t + 1 (the 'other_linear' case) is not handled
+    # the special prime t + 1 of Dt == t + 1 (the 'other_linear' case),
+    # handled since round 29, task R1 (NotImplementedError before):
+    # D(-1/(2*(t + 1)**2)) == 1/(t + 1)**2, and Db - b == 1/x has no
+    # solution in Q(x)
     DE = DE_of(t + 1)
     assert DE.case == 'other_linear'
-    raises(NotImplementedError, lambda: recognize_derivative(P(1), P((t + 1)**2), DE))
+    assert recognize_derivative(P(1), P((t + 1)**2), DE) is True
+    assert recognize_derivative(P(1), P(x*(t + 1)), DE) is False
     # but its normal primes are: t + 1/x is not special (Dc - c + 1/x == 0 has no
     # solution c in Q(x)), and D(1/(t + 1/x)) == (1/x**2 - t - 1/x)/(t + 1/x)**2
     DE = DE_of(t + 1/x)

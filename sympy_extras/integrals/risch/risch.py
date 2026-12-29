@@ -2323,9 +2323,13 @@ def recognize_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
        ``Db - 2*m*beta*eta*b == a_m`` at the two primes ``t - beta``,
        ``beta == +-sqrt(-1)``.
 
-    ``NotImplementedError`` is raised when the special part is not 0 in a
-    monomial other than ``exp`` and ``tan``, and when the Risch
-    differential equation solver raises it.  ``z`` is not used (SymPy's
+    For the other monomials the special primes are those of
+    :func:`~.specials.degree_one_special_primes` (all of degree one and of
+    the first kind), with the Risch differential equations ``Db -
+    m*u(beta)*b == a_m``, ``u == Dp/p``, at each ``p == t - beta``.
+    ``NotImplementedError`` is raised when the special polynomials of the
+    monomial are not known, and when the Risch differential equation solver
+    raises it.  ``z`` is not used (SymPy's
     signature, whose version took the residues from the Laurent series of
     the factors with constant zeros only).
 
@@ -2374,7 +2378,11 @@ def _special_part_is_derivative(sa: TowerPoly, sd: TowerPoly, DE: DifferentialEx
     betas: list[RationalFunction]
     if DE.case == 'exp':
         if not (sd.monic() - TowerPoly.monomial(DE.t, sd.degree())).is_zero:
-            raise NotImplementedError("special primes other than t of the hyperexponential monomial %s" % (DE.t,))
+            # Sirr == {t} for a hyperexponential monomial (Theorem 5.1.2 of
+            # Bronstein's book): another special factor t - beta, beta != 0,
+            # has D(beta)/beta == Dt/t and makes t/beta a new constant
+            raise ValueError("%s is a special polynomial of the hyperexponential monomial %s other than t: "
+                             "%s is not a monomial" % (sd, DE.t, DE.t))
         betas = [RationalFunction.from_int(0)]
     elif DE.case == 'tan':
         if not _sqrt_minus_one_in_field(DE, sa, sd):
@@ -2385,8 +2393,10 @@ def _special_part_is_derivative(sa: TowerPoly, sd: TowerPoly, DE: DifferentialEx
         # sqrt(-1) in k: the special primes are t - I and t + I
         betas = [RationalFunction.from_expr(I), RationalFunction.from_expr(-I)]
     else:
-        raise NotImplementedError("recognize_derivative() at the special primes of the %s monomial %s (Dt == %s)"
-            % (DE.case, DE.t, DE.d))
+        # the other monomials: Sirr, all of degree one and of the first
+        # kind (NotImplementedError when it is not known)
+        from .specials import degree_one_special_primes
+        betas = [prime.alpha for prime in degree_one_special_primes(DE, sa, sd)]
     ra, rd = sa, sd
     for beta in betas:
         reduced = _reduce_at_linear_special_prime(ra, rd, beta, DE)
@@ -2410,11 +2420,12 @@ def _sqrt_minus_one_in_field(DE: DifferentialExtension, *polys: TowerPoly) -> bo
 def _reduce_at_linear_special_prime(ra: TowerPoly, rd: TowerPoly, beta: RationalFunction, DE: DifferentialExtension
         ) -> Optional[tuple[TowerPoly, TowerPoly, RationalFunction]]:
     """``(qa, qd, w)`` with ``ra/rd - Dw == qa/qd`` without a pole at the
-    special prime ``p == t - beta`` (``beta`` a constant of ``k``, ``Dt ==
-    (t - beta)*u``), ``w`` a sum of terms ``b/p**m`` with ``b`` in ``k``,
-    or None when there is no such ``w`` (steps 2 of
+    special prime ``p == t - beta`` (``beta`` in ``k`` with ``D(beta) ==
+    Dt(beta)``, so that ``Dp == u*p``), ``w`` a sum of terms ``b/p**m``
+    with ``b`` in ``k``, or None when there is no such ``w`` (steps 2 of
     :func:`recognize_derivative` and of :func:`integrate_hypertangent_reduced`
-    with ``sqrt(-1)`` in ``k``).
+    with ``sqrt(-1)`` in ``k``, step 3 of
+    :func:`~.nonlinear.integrate_other_monomial`).
 
     ``D(b/p**m) == (Db - m*u*b)/p**m``, so the coefficient of ``p**-m`` of
     ``Dw`` at the highest order ``m`` of its pole is ``Db - m*u(beta)*b``:
@@ -2425,7 +2436,10 @@ def _reduce_at_linear_special_prime(ra: TowerPoly, rd: TowerPoly, beta: Rational
     exp`` (``Db/b == m*eta == D(t**m)/t**m``) or ``+-sqrt(-1)`` for ``t ==
     tan`` (``Db/b == 2*m*beta*eta == D(w**m)/w**m`` with ``w == (t -
     beta)/(t + beta)``): a solution ``b != 0`` would make ``t**m/b``, resp.
-    ``w**m/b``, a constant, and ``t`` algebraic over ``k``.  So the
+    ``w**m/b``, a constant, and ``t`` algebraic over ``k``. For the other
+    monomials it has only 0 when ``p`` is of the first kind (no nonzero
+    multiple of ``u(beta)`` is a logarithmic derivative in ``k``), which
+    :func:`~.specials.degree_one_special_primes` guarantees.  So the
     solution is unique, and a missing one is conclusive: no ``w`` in
     ``k(t)`` (nor in ``K(t)``, ``K`` an algebraic extension of ``k`` by
     constants: the components of a solution in ``K`` over a basis of ``K``
@@ -2433,7 +2447,9 @@ def _reduce_at_linear_special_prime(ra: TowerPoly, rd: TowerPoly, beta: Rational
     pole at ``p``."""
     from .rde import rischDE
     p = TowerPoly.from_list([RationalFunction.from_int(1), -beta], DE.t)
-    u, remainder = DE.d.div(p)
+    # Dp/p (Dp == Dt - D(beta)): beta is a constant or any element of k
+    # with D(beta) == Dt(beta) (a special point of a Riccati monomial)
+    u, remainder = derivation(p, DE).div(p)
     if not remainder.is_zero:
         raise ValueError("%s is not a special polynomial of %s" % (p, DE.t))
     u_beta = u.eval(beta)
@@ -3710,6 +3726,12 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
             ans, i, b = integrate_primitive(fa, fd, DE)
         elif case == 'tan':
             ans, i, b = integrate_hypertangent(fa, fd, DE)
+        elif case in ('other_linear', 'other_nonlinear'):
+            # the other monomials of manual towers (Section 5 of the
+            # module nonlinear.py; NotImplementedError when their special
+            # polynomials are not known)
+            from .nonlinear import integrate_other_monomial
+            ans, i, b = integrate_other_monomial(fa, fd, DE)
         elif case == 'base':
             # XXX: We can't call ratint() directly here because it doesn't
             # handle polynomials correctly.
