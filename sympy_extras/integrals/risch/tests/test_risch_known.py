@@ -73,10 +73,12 @@ def test_classical_exp_log_cases() -> None:
 
 
 def test_gives_up_quietly() -> None:
-    # a root of x + exp(x) is not removed by a change of variable which
-    # keeps the tower transcendental (algebraic.py): outside the algorithm
-    assert risch_antiderivative(sqrt(x + exp(x)), x) is None
-    assert is_nonelementary(sqrt(x + exp(x)), x) is None
+    # two radicands which mix the generators of the tower: outside the
+    # algorithm (one radicand, sqrt(x + exp(x)), is decided since the
+    # integration round of 2026-12-29: radical_tower.py)
+    f = sqrt(x + exp(x))*sqrt(x + log(x))
+    assert risch_antiderivative(f, x) is None
+    assert is_nonelementary(f, x) is None
     # (a root of x is: u = sqrt(x); the algorithm gave up on it before)
     _check(x**S.Half, 2*x**Rational(3, 2)/3)
     assert is_nonelementary(x**S.Half, x) is False

@@ -687,4 +687,7 @@ def integrate_algebraic(f: Expr, x: Symbol, handle_first: str = 'log', rewrite_c
             return found
     if not algebraic_tried and f.is_algebraic_expr(x):
         return _trager(f, x)
-    return None
+    # one radicand which mixes the generators of the tower (sqrt(x +
+    # exp(x))): the components in the powers of the radical
+    from .radical_tower import integrate_radical_tower
+    return integrate_radical_tower(f, x, handle_first, rewrite_complex, conds)

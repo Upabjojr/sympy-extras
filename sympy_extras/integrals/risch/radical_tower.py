@@ -1,0 +1,702 @@
+r"""
+Radicals over a transcendental tower: the integrands rational in `x`, in the
+exponentials, logarithms, tangents and arc-tangents of the Risch algorithm
+and in one radical `y = B^{1/N}` whose radicand `B` depends on the top
+generator `t` of the tower (`\sqrt{x + e^x}`, `(x + e^x)^{1/3}`,
+`\sqrt{x + \log x}`, `\sqrt{x e^x}`), which no change of variable of
+:mod:`.algebraic` makes transcendental.
+
+**The setting.** `K = k(t)` is the transcendental tower of
+:class:`~.risch.DifferentialExtension` (constant field `C`), `t` a
+primitive, hyperexponential or hypertangent monomial over `k`, and `L =
+K(y)`. With `B = b_n/b_d` (`b_n, b_d \in k[t]`) the element `\tilde y = y
+b_d` satisfies `\tilde y^N = f := b_n b_d^{N-1} \in k[t]`; the multiplicities
+of the square-free factors of `f` in `k[t]` (the special ones included) must
+have no common divisor with `N`. Then `Y^N - f` is irreducible over `\bar
+C K` and the constant field of `\bar C L` is `\bar C` (an intermediate field
+`\bar C k''(t)` would be `K(\tilde y^d)` with `\tilde y^d \in \bar k''(t)`,
+and `N/d` would divide every multiplicity). The automorphism `\sigma:
+\tilde y \mapsto \zeta \tilde y` (`\zeta` a primitive `N`-th root of unity)
+commutes with `D`.
+
+**Components.** The integrand is `g = \sum_{j<N} g_j \tilde y^j` with `g_j
+\in K` (reduction modulo `Y^N - B`). The projections `\pi_j = \frac1N
+\sum_k \zeta^{-jk} \sigma^k` commute with `D` and send a logarithmic
+derivative `c\,Dv/v` to a sum of logarithmic derivatives with constant
+coefficients, so **`g` has an elementary integral if and only if every
+component `g_j \tilde y^j` has one** [Risch]_, [Bronstein90]_. The component
+`j = 0` lies in `K` and goes to the transcendental Risch algorithm (an
+integral elementary over `L` is elementary over `K`: take traces). For `j >
+0` write `d = \gcd(j, N)`, `N' = N/d`, `w = \tilde y^d` (`w^{N'} = f`, `L_j =
+K(w)` the field of the component, by Liouville's theorem over `L_j` the only
+field which matters) and `\tilde y^j = w^{j'}`, `j' = j/d`.
+
+**The part without logarithms** is `h w^{j'}` with `D(h w^{j'}) = (Dh +
+\frac{j}{N}\frac{Df}{f} h) w^{j'}`: the Risch differential equation `Dh +
+\frac{j}{N}\frac{Df}{f} h = g_j` in `K`, solved by :func:`.rde.rischDE`.
+Every solution is checked exactly in the tower.
+
+**Proving that there is no elementary integral** when the equation has no
+solution in `K`. Let `g_j w^{j'} = D v_0 + \sum_i c_i Dv_i/v_i` (Liouville's
+theorem, `v_i \in \bar C L_j`, the `c_i` linearly independent over `\mathbb
+Q`).
+
+1. *Residues at the normal places.* At a place `P` of `L_j` above a normal
+   irreducible `p \in k[t]` with ramification index `e`, there is a
+   `\bar C`-linear residue map with `\operatorname{res}_P(Dv) = 0` and
+   `\operatorname{res}_P(Dv/v) = \nu_P(v)/e` (`D` is transversal at a normal
+   place: `\nu_P(Dv) = \nu_P(v) - e` when `\nu_P(v) \neq 0`; Bronstein,
+   *Symbolic Integration I*, section 4.4 for `e = 1`, [Bronstein90]_ in
+   general). At a ramified place `\sigma` fixes `P` and multiplies the
+   component by `\zeta^{j}`, a root of unity other than 1, so its residue
+   there is zero. At the unramified places the residues are those of the
+   reduced form: a twisted Hermite reduction for the operator `h \mapsto Dh +
+   (Dz/z) h` (`z = w^{j'}/b` integral, `b \in k[t]`) leaves `A/V`, `V`
+   square-free and normal, and the residue at a place above a root `\theta`
+   of `V` is `(A/DV)(\theta)\,z(P)` with `z(P)^{N'} = (z^{N'})(\theta)`.
+   Residues of an elementary integral are constants (Liouville's theorem):
+   **a residue which is not a constant proves the integral nonelementary**.
+   Nonzero constant residues need a function with that divisor (not
+   implemented: the integral is not decided). When all residues are zero,
+   every `v_i` has order zero at every normal place: the `v_i` are
+   `S`-units, `S` the places above the special polynomials and above
+   infinity.
+2. *The logarithmic part.* The group `U` of `S`-units modulo `\bar C^*`
+   embeds `\sigma`-equivariantly into the divisors supported on `S`, and the
+   component of the logarithmic part lies in the image of the
+   `\zeta^{j'}`-eigenspace of `U \otimes \bar C`. On an orbit of `s` places
+   of `S` the permutation action of `\sigma` has the `s`-th roots of unity
+   as eigenvalues, so the primitive `N'`-th roots only occur on free orbits:
+   `N'` places permuted cyclically, that is a place of `S` that splits
+   completely in `L_j` (unramified, `f/p^\mu` an `N'`-th power at it). **If
+   no place of `S` splits completely, the logarithmic part of the
+   component is zero**, and the Risch differential equation without
+   solution proves the integral nonelementary. If exactly one place splits
+   completely and `f - \gamma^{N'} s^{N'}` is a unit outside `S` for the
+   `N'`-th root `\gamma s` of the leading (at infinity) or trailing (at a
+   special root) term of `f`, the `S`-unit `u = w - \gamma s` has a divisor
+   whose eigencomponent on that orbit is not zero, so the logarithmic part
+   is `c\,\pi_{j'}(Du/u)`, and the parametric Risch differential equation
+   `Dh + \frac{j}{N}\frac{Df}{f} h + c\,q_u = g_j` (`q_u w^{j'} =
+   \pi_{j'}(Du/u)`, :func:`.prde.param_rischDE`) decides the component: no
+   solution, a nonelementary integral; a solution, the antiderivative `h
+   w^{j'} + \frac{c}{2}\log\frac{\gamma s - w}{\gamma s + w}` (written for
+   `N' = 2` only).
+
+Everything else is refused (``None``): radicands not involving the top
+generator of the tower (an algebraic base below a transcendental monomial),
+several radicands, radicals inside exponentials and logarithms, monomials
+other than primitive, hyperexponential and hypertangent ones, nonzero
+constant residues, several free orbits.
+
+The answers are written with the radicals of the integrand: `\tilde y^j =
+b_d^j B^{j/N}` with the principal power `B^{j/N} = (B^{1/N})^j`, so that
+`D` of the answer is the integrand wherever `B^{1/N}` is analytic.
+
+Examples
+========
+
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import exp, log, sqrt
+>>> from sympy_extras.integrals.risch.radical_tower import integrate_radical_tower
+>>> x = symbols('x')
+>>> integrate_radical_tower((1 + exp(x))/sqrt(x + exp(x)), x)
+(2*sqrt(x + exp(x)), 0)
+>>> integrate_radical_tower(sqrt(x + exp(x)), x)
+(0, Integral(sqrt(x + exp(x)), x))
+
+References
+==========
+
+.. [Risch] R. H. Risch, *The solution of the problem of integration in
+   finite terms*, Bull. AMS 76 (1970), 605-608 (the decomposition of the
+   integrand by the Galois action on a radical).
+.. [Bronstein90] M. Bronstein, *Integration of elementary functions*, J.
+   Symbolic Computation 9 (1990), 117-173 (residues at the normal places of
+   an algebraic extension of a monomial extension).
+.. [Bronstein] M. Bronstein, *Symbolic Integration I: Transcendental
+   Functions*, 2nd edition, Springer, 2005, sections 3.5 (special and
+   normal polynomials), 4.4 (residues), 5.1 (Liouville's theorem), 6 and 7
+   (the Risch differential equation and its parametric form).
+.. [Stichtenoth] H. Stichtenoth, *Algebraic Function Fields and Codes*,
+   2nd edition, Springer, 2009, Proposition 3.7.3 (the places of a Kummer
+   extension: ramification and splitting).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from fractions import Fraction
+from math import gcd
+from typing import Final, Literal, Optional, Sequence
+
+from sympy_extras.core.add import Add, add
+from sympy_extras.core.basic import Basic
+from sympy_extras.core.expr import Expr, as_expr
+from sympy_extras.core.mul import Mul, mul
+from sympy_extras.core.numbers import I, Integer, Rational
+from sympy_extras.core.power import Pow, pow, sqrt
+from sympy_extras.core.symbol import Symbol
+from sympy_extras.functions.elementary.exponential import log
+from sympy_extras.functions.elementary.trigonometric import atan
+from .prde import param_rischDE
+from .rde import rischDE
+from .risch import (DifferentialExtension, NonElementaryIntegral, NonElementaryIntegralException, derivation,
+                    derivation_element, frac_in, risch_integrate_separate, splitfactor, unique_dummy)
+from .tower import RationalFunction, TowerPoly, UnsupportedConstant
+
+__all__ = ['integrate_radical_tower']
+
+_ZERO: Final[Expr] = Integer(0)
+#: the most steps of the twisted Hermite reduction (each lowers a multiplicity)
+_MAX_STEPS: Final[int] = 64
+
+Residues = Literal['zero', 'constant', 'nonconstant']
+
+
+def _xrep(e: Expr, rule: dict[Basic, Basic]) -> Expr:
+    return as_expr(e._xreplace_evaluated(rule))
+
+
+def _subs(e: Expr, pairs: Sequence[tuple[Expr, Expr]]) -> Expr:
+    if not pairs:
+        return e
+    return e.subs([(a, b) for a, b in pairs])
+
+
+def _rf(n: int) -> RationalFunction:
+    return RationalFunction.from_int(n)
+
+
+# ---------------------------------------------------------------------
+# the components of the integrand
+
+
+@dataclass(frozen=True)
+class _Split:
+    """The integrand ``sum_j components[j]*base**(j/N)``."""
+    base: Expr
+    N: int
+    components: list[Expr]
+
+
+def _rational_in(e: Expr, Y: Symbol) -> bool:
+    """Whether ``e`` is built from ``Y`` by sums, products and integer
+    powers only (``Y`` not inside a function)."""
+    if not e.has(Y) or e == Y:
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(_rational_in(as_expr(a), Y) for a in e.args)
+    if isinstance(e, Pow) and isinstance(e.exp, Integer):
+        return _rational_in(e.base, Y)
+    return False
+
+
+def _split(f: Expr, x: Symbol) -> Optional[_Split]:
+    """The components of ``f`` in the powers of its only radical, ``None``
+    when ``f`` has no radical or several radicands, a radical inside a
+    function or inside the radicand, or the reduction fails."""
+    nodes: list[Pow] = []
+    for node in f.atoms(Pow):
+        if isinstance(node, Pow) and isinstance(node.exp, Rational) and not isinstance(node.exp, Integer) \
+                and node.base.has(x):
+            nodes.append(node)
+    bases = {p.base for p in nodes}
+    if len(bases) != 1:
+        return None
+    base = bases.pop()
+    if any(isinstance(p, Pow) and isinstance(p.exp, Rational) and not isinstance(p.exp, Integer)
+           for p in base.atoms(Pow)):
+        return None
+    N = 1
+    for p in nodes:
+        exponent = p.exp
+        if isinstance(exponent, Rational):
+            N = N*exponent.q//gcd(N, exponent.q)
+    Y = unique_dummy('y')
+    rule: dict[Basic, Basic] = {}
+    for p in nodes:
+        exponent = p.exp
+        if isinstance(exponent, Rational):
+            rule[p] = pow(Y, Integer(exponent.p*N//exponent.q))
+    h = _xrep(f, rule)
+    if not _rational_in(h, Y) or any(isinstance(p, Pow) and isinstance(p.exp, Rational)
+                                     and not isinstance(p.exp, Integer) and p.base.has(x) for p in h.atoms(Pow)):
+        return None
+    try:
+        R = RationalFunction.from_expr(h)
+        B = RationalFunction.from_expr(base)
+    except (UnsupportedConstant, ZeroDivisionError):
+        return None
+    P = TowerPoly.from_element(R.numerator(), Y)
+    Q = TowerPoly.from_element(R.denominator(), Y)
+    if P is None or Q is None or B.has(Y):
+        return None
+    M = TowerPoly.monomial(Y, N) - TowerPoly.ground(B, Y)
+    try:
+        inverse = Q.invert(M)
+    except (ValueError, ZeroDivisionError):
+        return None
+    reduced = (P*inverse).rem(M)
+    return _Split(base, N, [reduced.nth(j).as_expr() for j in range(N)])
+
+
+# ---------------------------------------------------------------------
+# the tower
+
+
+@dataclass(frozen=True)
+class _Tower:
+    """The tower of the integrand: ``ft = ytilde**N`` in ``k[t]`` with
+    ``ytilde = y*bd`` and the components ``G[j]`` of ``ytilde**j``."""
+    DE: DifferentialExtension
+    N: int
+    ft: TowerPoly
+    bd: TowerPoly
+    G: list[RationalFunction]
+
+
+def _tower(split: _Split, x: Symbol, handle_first: str, rewrite_complex: Optional[bool]) -> Optional[_Tower]:
+    """The tower of the components and the radicand (``None`` when the
+    radicand does not involve its top generator, or the top generator is
+    not a primitive, hyperexponential or hypertangent monomial, or the
+    multiplicities of the radicand share a factor with ``N``)."""
+    N = split.N
+    Z = [unique_dummy('z') for _ in range(N)]
+    W = unique_dummy('w')
+    E = add(*[mul(g, z) for g, z in zip(split.components, Z)], mul(split.base, W))
+    orders = [handle_first] + [h for h in ('log', 'exp') if h != handle_first]
+    for order in orders:
+        try:
+            DE = DifferentialExtension(E, x, handle_first=order, dummy=True, rewrite_complex=rewrite_complex)
+        except NotImplementedError:
+            continue
+        if DE.case not in ('exp', 'primitive', 'tan'):
+            continue
+        t = DE.t
+        element = DE.fa.as_element()/DE.fd.as_element()
+        B = element.diff(W)
+        if not B.has(t) or B.has(*Z) or B.has(W):
+            continue
+        G = [element.diff(z) for z in Z]
+        if any(g.has(*Z) or g.has(W) for g in G):
+            continue
+        bn, bd = frac_in(B, t)
+        ft = bn*bd**(N - 1)
+        _, factors = ft.sqf_list()
+        common = N
+        for p, m in factors:
+            if p.degree() > 0:
+                common = gcd(common, m)
+        if common != 1:
+            continue
+        bd_element = bd.as_element()
+        return _Tower(DE, N, ft, bd, [g/bd_element**j for j, g in enumerate(G)])
+    return None
+
+
+def _back(e: RationalFunction, DE: DifferentialExtension) -> Expr:
+    """An element of the tower as a function of ``x``."""
+    expr = _subs(_subs(e.as_expr(), DE.backsubstitutions()), DE.backsubs)
+    return DE.restore_hyperbolic(DE.restore_sincos(expr))
+
+
+# ---------------------------------------------------------------------
+# polynomials of k[t]
+
+
+def _without(p: TowerPoly, primes: TowerPoly) -> TowerPoly:
+    """``p`` without the irreducible factors of ``primes``."""
+    g = p.gcd(primes)
+    while g.degree() > 0:
+        p = p.exquo(g)
+        g = p.gcd(g)
+    return p
+
+
+def _polar_part(num: TowerPoly, den: TowerPoly, primes: TowerPoly) -> tuple[TowerPoly, TowerPoly]:
+    """``(P, E)``: ``P/E`` (in lowest terms, ``deg P < deg E``) is the part
+    of ``num/den`` with poles at the roots of ``primes``."""
+    t = den.gen
+    rest = _without(den, primes)
+    E = den.exquo(rest)
+    if E.degree() <= 0:
+        return TowerPoly.zero(t), TowerPoly.one(t)
+    P = (num*rest.invert(E)).rem(E)
+    if P.is_zero:
+        return P, TowerPoly.one(t)
+    return P.cancel(E, include=True)
+
+
+def _normal_residues(H: RationalFunction, a: RationalFunction, ramified: TowerPoly, Fz: TowerPoly, Np: int,
+                     DE: DifferentialExtension) -> Optional[Residues]:
+    """The residues of ``H*z`` (``Dz/z = a``, ``z**Np = Fz``) at the places
+    of ``K(z)`` above the normal primes which do not divide ``ramified``
+    (unramified there), after the twisted Hermite reduction of ``H`` for the
+    operator ``h -> Dh + a*h``: all zero, all constant (one at least
+    nonzero) or one of them not a constant. ``None`` when the reduction does
+    not end."""
+    t = DE.t
+    Ha, Hd = frac_in(H, t)
+    normal, _ = splitfactor(Hd, DE)
+    E0 = _without(normal, ramified)
+    if E0.degree() <= 0:
+        return 'zero'
+    aa, ad = frac_in(a, t)
+    P, E = _polar_part(Ha, Hd, E0)
+    for _ in range(_MAX_STEPS):
+        if P.is_zero:
+            return 'zero'
+        _, factors = E.sqf_list()
+        m = max(k for _, k in factors)
+        if m <= 1:
+            break
+        V = [p for p, k in factors if k == m][0]
+        U = E.exquo(V**m)
+        DV = derivation(V, DE)
+        # Hermite's step for the twisted operator: L(B/V**(m - 1)) has the
+        # polar term -(m - 1)*B*DV/V**m (a is regular at V), which cancels
+        # P/E at V**m for B = -P/((m - 1)*U*DV) modulo V
+        B = (-P*((U*DV).mul_ground(m - 1)).invert(V)).rem(V)
+        DB = derivation(B, DE)
+        numL = ad*(DB*V - (B*DV).mul_ground(m - 1)) + aa*B*V
+        denL = ad*V**m
+        P, E = _polar_part(P*denL - numL*E, E*denL, E0)
+    else:
+        return None
+    if P.is_zero:
+        return 'zero'
+    # the residue at a root theta of E is (P/DE)(theta)*z(P) with
+    # z(P)**Np = Fz(theta): its Np-th power is rho(theta)
+    DE_ = derivation(E, DE)
+    rho = (P**Np*Fz*(DE_**Np).invert(E)).rem(E)
+    z = unique_dummy('z')
+    R = E.resultant(rho - TowerPoly.ground(RationalFunction.generator(z), t))
+    r = TowerPoly.from_element_strict(R, z).monic()
+    if derivation(r, DE).is_zero:
+        return 'constant'
+    return 'nonconstant'
+
+
+# ---------------------------------------------------------------------
+# the places above the special polynomials and infinity
+
+
+def _constant_root(c: RationalFunction, n: int) -> Optional[RationalFunction]:
+    """An ``n``-th root of the rational number ``c`` in the field of the
+    tower (``I`` and the square roots of integers)."""
+    q = c.as_fraction()
+    if q is None or q == 0:
+        return None
+    if n == 2:
+        a, b = q.numerator, q.denominator
+        # sqrt(a/b) = sqrt(a*b)/b, sqrt of a negative number through I
+        try:
+            return RationalFunction.from_expr(sqrt(Integer(a*b))/Integer(b))
+        except UnsupportedConstant:
+            return None
+    if q < 0 and n % 2 == 0:
+        return None
+    sign = -1 if q < 0 else 1
+    a, b = abs(q.numerator), q.denominator
+    ra, rb = round(a**(1/n)), round(b**(1/n))
+    for ca in (ra - 1, ra, ra + 1):
+        for cb in (rb - 1, rb, rb + 1):
+            if ca > 0 and cb > 0 and ca**n == a and cb**n == b:
+                return RationalFunction.from_fraction(sign*Fraction(ca, cb))
+    return None
+
+
+def _nth_root(beta: RationalFunction, n: int, gens: Sequence[Symbol]) -> tuple[bool, Optional[RationalFunction]]:
+    """``(False, None)`` when ``beta`` (an element of ``k``, a rational
+    function of ``gens`` over the constants) is not an ``n``-th power in
+    ``k`` over the algebraic closure of the constants (a square-free factor
+    in one of ``gens`` has a multiplicity which ``n`` does not divide);
+    ``(True, gamma)`` with ``gamma**n == beta`` otherwise (``gamma`` is
+    ``None`` when the root of the constant factor is not in the field of
+    the tower)."""
+    root = _rf(1)
+    for v in gens:
+        rest = beta/root**n
+        if not rest.has(v):
+            continue
+        for part, sign in ((rest.numerator(), 1), (rest.denominator(), -1)):
+            p = TowerPoly.from_element_strict(part, v)
+            _, factors = p.sqf_list()
+            for factor, m in factors:
+                if factor.degree() <= 0:
+                    continue
+                if m % n:
+                    return False, None
+                root = root*factor.as_element()**(sign*(m//n))
+    rest = beta/root**n
+    if rest.has(*gens):
+        # not reached: the factors in every generator were taken out
+        return True, None
+    c = _constant_root(rest, n)
+    if c is None:
+        return True, None
+    return True, root*c
+
+
+@dataclass(frozen=True)
+class _Orbit:
+    """A place of ``S`` which splits completely in ``K(w)``; ``gs`` is
+    ``gamma*s`` of the ``S``-unit ``w - gamma*s`` (``None`` when it was not
+    found)."""
+    gs: Optional[RationalFunction]
+
+
+def _is_S_unit(p: TowerPoly, DE: DifferentialExtension) -> bool:
+    """Whether ``p`` is a nonzero element of ``k`` times special
+    polynomials (a unit at the normal places)."""
+    if p.is_zero:
+        return False
+    normal, _ = splitfactor(p, DE)
+    return normal.degree() <= 0
+
+
+def _orbit(ft: TowerPoly, Np: int, beta: RationalFunction, s: TowerPoly, DE: DifferentialExtension,
+           gens: Sequence[Symbol]) -> Optional[_Orbit]:
+    """The free orbit above a place where ``ft`` is ``beta*s**Np`` to the
+    first order, ``None`` when the place does not split completely."""
+    is_power, gamma = _nth_root(beta, Np, gens)
+    if not is_power:
+        return None
+    if gamma is None:
+        return _Orbit(None)
+    gs = s.mul_ground(gamma)
+    if not _is_S_unit(ft - gs**Np, DE):
+        return _Orbit(None)
+    return _Orbit(gs.as_element())
+
+
+def _free_orbits(ft: TowerPoly, Np: int, DE: DifferentialExtension) -> list[_Orbit]:
+    """The places above the special polynomials and above infinity which
+    split completely in ``K(w)``, ``w**Np == ft`` (Kummer theory: an
+    unramified place splits completely when the leading coefficient of
+    ``ft`` there is an ``Np``-th power in the residue field)."""
+    t = DE.t
+    gens = [v for v in DE.T if v != t]
+    orbits: list[_Orbit] = []
+    roots: list[RationalFunction] = []
+    if DE.case == 'exp':
+        roots = [_rf(0)]
+    elif DE.case == 'tan':
+        i = RationalFunction.from_expr(I)
+        roots = [i, -i]
+    for root in roots:
+        linear = TowerPoly.from_list([_rf(1), -root], t)
+        mu = 0
+        rest = ft
+        while True:
+            q, r = rest.div(linear)
+            if not r.is_zero:
+                break
+            rest = q
+            mu += 1
+        if mu % Np:
+            continue
+        found = _orbit(ft, Np, rest.eval(root), linear**(mu//Np), DE, gens)
+        if found is not None:
+            orbits.append(found)
+    delta = ft.degree()
+    if delta % Np == 0:
+        found = _orbit(ft, Np, ft.LC(), TowerPoly.monomial(t, delta//Np), DE, gens)
+        if found is not None:
+            orbits.append(found)
+    return orbits
+
+
+# ---------------------------------------------------------------------
+# one component
+
+
+@dataclass(frozen=True)
+class _Answer:
+    """The integral of a component: ``X*w**j'`` plus ``c`` times the
+    integral of the component of ``D(w - gs)/(w - gs)``; ``nonelementary``
+    when it is proved not to be elementary."""
+    nonelementary: bool
+    X: RationalFunction
+    c: RationalFunction
+    gs: Optional[RationalFunction]
+
+
+def _fraction(e: RationalFunction, DE: DifferentialExtension) -> tuple[TowerPoly, TowerPoly]:
+    return frac_in(e, DE.t)
+
+
+def _solve_rde(a: RationalFunction, g: RationalFunction, DE: DifferentialExtension) -> Optional[RationalFunction]:
+    """The solution ``h`` in ``K`` of ``Dh + a*h == g``, ``None`` when there
+    is none (``NotImplementedError`` when it is not decided); the solution
+    is checked exactly."""
+    aa, ad = _fraction(a, DE)
+    ga, gd = _fraction(g, DE)
+    try:
+        ya, yd = rischDE(aa, ad, ga, gd, DE)
+    except NonElementaryIntegralException:
+        return None
+    h = ya.as_element()/yd.as_element()
+    if not (derivation_element(h, DE) + a*h - g).is_zero:
+        raise NotImplementedError('the Risch differential equation of a radical component returned a wrong solution')
+    return h
+
+
+def _logarithmic_part(a: RationalFunction, g: RationalFunction, ft: TowerPoly, Np: int, jp: int,
+                      orbit: _Orbit, DE: DifferentialExtension) -> Optional[_Answer]:
+    """Decide ``g == Dh + a*h + c*q_u`` for the ``S``-unit ``u = w - gs`` of
+    the only free orbit (``q_u*w**jp`` the component of ``Du/u``)."""
+    if orbit.gs is None:
+        return None
+    gs = orbit.gs
+    t = DE.t
+    f = ft.as_element()
+    df = derivation(ft, DE).as_element()
+    # 1/u = sum_i gs**(Np - 1 - i)*w**i/(f - gs**Np) and Du = (Df/(Np*f))*w - D(gs)
+    q = (df/(f*_rf(Np))*gs**(Np - jp) - derivation_element(gs, DE)*gs**(Np - 1 - jp))/(f - gs**Np)
+    aa, ad = frac_in(a, t)
+    hs, A = param_rischDE(aa, ad, [_fraction(g, DE), _fraction(q, DE)], DE)
+    vectors = [v for v in A.nullspace() if v.element(0)]
+    if not vectors:
+        # Theorem (module docstring): with the logarithmic part in
+        # C*pi(Du/u), no solution means no elementary integral
+        return _Answer(True, _rf(0), _rf(0), None)
+    v = vectors[0]
+    v = v/v.element(0)
+    c = -v.element(1)
+    X = _rf(0)
+    for i, (ha, hd) in enumerate(hs):
+        X = X + v.element(2 + i)*(ha.as_element()/hd.as_element())
+    if not (derivation_element(X, DE) + a*X + c*q - g).is_zero:
+        raise NotImplementedError('the parametric Risch differential equation returned a wrong solution')
+    if not c.is_zero and Np != 2:
+        # the logarithms need the roots of unity of order Np
+        return None
+    return _Answer(False, X, c, gs)
+
+
+def _component(tower: _Tower, j: int) -> Optional[_Answer]:
+    """The integral of the component ``G[j]*ytilde**j`` (``j > 0``)."""
+    DE, N, ft = tower.DE, tower.N, tower.ft
+    g = tower.G[j]
+    d = gcd(j, N)
+    Np, jp = N//d, j//d
+    f = ft.as_element()
+    df = derivation(ft, DE).as_element()
+    a = _rf(j)*df/(f*_rf(N))
+    h = _solve_rde(a, g, DE)
+    if h is not None:
+        return _Answer(False, h, _rf(0), None)
+    # no part without logarithms: residues at the normal places
+    _, factors = ft.sqf_list()
+    b = TowerPoly.one(DE.t)
+    ramified = TowerPoly.one(DE.t)
+    for p, m in factors:
+        b = b*p**((jp*m)//Np)
+        if (jp*m) % Np:
+            ramified = ramified*p
+    Fz = (ft**jp).exquo(b**Np)
+    belement = b.as_element()
+    az = a - derivation_element(belement, DE)/belement
+    residues = _normal_residues(g*belement, az, ramified, Fz, Np, DE)
+    if residues is None or residues == 'constant':
+        return None
+    if residues == 'nonconstant':
+        # Liouville's theorem: the residues of an elementary integral at
+        # the normal places are constants
+        return _Answer(True, _rf(0), _rf(0), None)
+    orbits = _free_orbits(ft, Np, DE)
+    if not orbits:
+        # Theorem (module docstring): no completely split place of S, so
+        # the logarithmic part of the component is zero, and the Risch
+        # differential equation has no solution in K
+        return _Answer(True, _rf(0), _rf(0), None)
+    if len(orbits) > 1:
+        return None
+    return _logarithmic_part(a, g, ft, Np, jp, orbits[0], DE)
+
+
+def _answer_expr(answer: _Answer, tower: _Tower, j: int, base: Expr) -> Expr:
+    """The integral of a component as a function of ``x``."""
+    DE, N = tower.DE, tower.N
+    bd = tower.bd.as_element()
+    result = _back(answer.X*bd**j, DE)*pow(base, Rational(j, N))
+    if answer.gs is not None and not answer.c.is_zero:
+        # c*pi_1(Du/u) = (c/2)*D log(u/sigma(u)), u = w - gs, sigma(u) = -w - gs
+        w = _back(bd**(N//2), DE)*sqrt(base)
+        i = RationalFunction.from_expr(I)
+        r = answer.gs/i
+        ci = answer.c*i
+        if answer.gs.has(I) and not r.has(I) and not ci.has(I):
+            # gs = I*r: D log((w - I*r)/(w + I*r)) = 2*I*D atan(w/r), so the
+            # term is I*c*atan(w/r) up to a constant, real for real w, r
+            result = add(result, mul(_back(ci, DE), atan(w/_back(r, DE))))
+        else:
+            gs = _back(answer.gs, DE)
+            result = add(result, _back(answer.c, DE)/2*log((w - gs)/(w + gs)))
+    return result
+
+
+def integrate_radical_tower(f: Expr, x: Symbol, handle_first: str = 'log', rewrite_complex: Optional[bool] = None,
+                            conds: str = 'piecewise') -> Optional[tuple[Expr, Expr]]:
+    r"""The integral of ``f``, rational in ``x``, the transcendental
+    functions of the Risch algorithm and one radical ``B**(1/N)`` whose
+    radicand involves the top generator of the tower, as
+    :func:`~.risch.risch_integrate_separate` returns it: ``(ans, i)`` with
+    ``ans`` elementary and ``i`` a :class:`~.risch.NonElementaryIntegral`
+    (proved: the components of the integrand in the powers of the radical
+    without an elementary integral) or ``0``; ``None`` when the integrand
+    is not of this kind or the integral is not decided (see the module
+    docstring).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols, Rational
+    >>> from sympy_extras.functions import exp, log, sqrt
+    >>> from sympy_extras.integrals.risch.radical_tower import integrate_radical_tower
+    >>> x = symbols('x')
+    >>> integrate_radical_tower((1 + 1/x)/(2*sqrt(x + log(x))), x)
+    (sqrt(x + log(x)), 0)
+    >>> integrate_radical_tower(sqrt(x + log(x)), x)
+    (0, Integral(sqrt(x + log(x)), x))
+    """
+    if f.is_algebraic_expr(x):
+        return None
+    split = _split(f, x)
+    if split is None:
+        return None
+    try:
+        return _integrate(f, x, split, handle_first, rewrite_complex, conds)
+    except (NotImplementedError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _integrate(f: Expr, x: Symbol, split: _Split, handle_first: str, rewrite_complex: Optional[bool],
+               conds: str) -> Optional[tuple[Expr, Expr]]:
+    tower = _tower(split, x, handle_first, rewrite_complex)
+    if tower is None:
+        return None
+    elementary: list[Expr] = []
+    rest: list[Expr] = []
+    if not tower.G[0].is_zero:
+        A, i = risch_integrate_separate(split.components[0], x, None, handle_first, rewrite_complex, conds)
+        elementary.append(A)
+        if isinstance(i, NonElementaryIntegral):
+            rest.append(i.function)
+    for j in range(1, split.N):
+        if tower.G[j].is_zero:
+            continue
+        answer = _component(tower, j)
+        if answer is None:
+            return None
+        if answer.nonelementary:
+            rest.append(mul(split.components[j], pow(split.base, Rational(j, split.N))))
+        else:
+            elementary.append(_answer_expr(answer, tower, j, split.base))
+    result = add(*elementary)
+    if not rest:
+        return result, _ZERO
+    if result == _ZERO:
+        return _ZERO, NonElementaryIntegral(f, x)
+    return result, NonElementaryIntegral(add(*rest), x)

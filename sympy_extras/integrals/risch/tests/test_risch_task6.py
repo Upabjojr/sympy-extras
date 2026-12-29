@@ -187,16 +187,21 @@ def test_parameters() -> None:
 
 
 def test_not_handled() -> None:
-    # radicands which are not rational in one generator, and curves of
-    # positive genus over a transcendental tower: NotImplementedError as
-    # before (about the integrand itself, not a transformed one)
-    for f in [sqrt(x + exp(x)), log(x)/sqrt(x**3 + 1), tan(atan(x)/2)]:
+    # two radicands which are not rational in one generator (one of them,
+    # sqrt(x + exp(x)), is decided by radical_tower.py since 2026-12-29),
+    # and curves of positive genus over a transcendental tower:
+    # NotImplementedError as before (about the integrand itself, not a
+    # transformed one)
+    for f in [sqrt(x + exp(x))*sqrt(x + log(x)), log(x)/sqrt(x**3 + 1), tan(atan(x)/2)]:
         with raises(NotImplementedError):
             risch_integrate(f, x)
     with raises(NotImplementedError) as e:
-        # both changes of variable leave a root the tower does not take
-        risch_integrate(sqrt(x)*sqrt(exp(x) + 1), x)
-    assert 'sqrt(x)*sqrt(exp(x) + 1)' in str(e.value)
+        # every change of variable leaves two roots the tower does not take
+        # (sqrt(x)*sqrt(exp(x) + 1) is decided since 2026-12-29: after
+        # u = sqrt(x), radical_tower.py proves 2*u**2*sqrt(exp(u**2) + 1)
+        # nonelementary)
+        risch_integrate(sqrt(x)*sqrt(exp(x) + 1)*sqrt(x + log(x)), x)
+    assert 'sqrt(x)*sqrt(x + log(x))*sqrt(exp(x) + 1)' in str(e.value)
     # no roots: not this module's
     assert integrate_algebraic(exp(x), x) is None
 
