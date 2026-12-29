@@ -108,6 +108,10 @@ fn function_conjugate(e: &Basic, f: Function) -> PolyResult<Option<Basic>> {
         Function::Re | Function::Im | Function::Abs => Ok(Some(e.clone())),
         Function::Sign => Ok(Some(sign(&conjugate(arg)?)?)),
         Function::Conjugate => Ok(Some(arg.clone())),
+        // (erfc and exp are real on the real axis and entire)
+        Function::Erfs => Ok(Some(crate::functions::special::error_functions::erfs(&conjugate(
+            arg,
+        )?)?)),
         Function::Transpose => Ok(Some(adjoint(arg)?)),
         Function::Adjoint => Ok(Some(transpose(arg)?)),
         Function::Sin | Function::Cos | Function::Tan | Function::Cot | Function::Sec | Function::Csc => {
@@ -248,8 +252,10 @@ fn function_conjugate(e: &Basic, f: Function) -> PolyResult<Option<Basic>> {
         | Function::Stieltjes
         | Function::Mod
         | Function::Rem
-        | Function::Erfs
         | Function::Eis
+        | Function::LerchTail
+        | Function::UpperGammaTail
+        | Function::StruveTail
         | Function::AiryAis
         | Function::AiryBis
         | Function::KroneckerDelta
@@ -849,6 +855,9 @@ fn function_real_imag(
         | Function::Rem
         | Function::Erfs
         | Function::Eis
+        | Function::LerchTail
+        | Function::UpperGammaTail
+        | Function::StruveTail
         | Function::AiryAis
         | Function::AiryBis
         | Function::KroneckerDelta

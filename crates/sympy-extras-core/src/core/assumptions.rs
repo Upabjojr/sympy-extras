@@ -1656,6 +1656,9 @@ fn function_facts(e: &Basic, f: super::basic::Function, numeric: bool) -> (FactL
         // SymPy's helpers of the Gruntz algorithm: commutative only
         super::basic::Function::Erfs
         | super::basic::Function::Eis
+        | super::basic::Function::LerchTail
+        | super::basic::Function::UpperGammaTail
+        | super::basic::Function::StruveTail
         | super::basic::Function::AiryAis
         | super::basic::Function::AiryBis => crate::functions::special::polynomials::orthogonal_facts(),
         g @ (super::basic::Function::Zeta

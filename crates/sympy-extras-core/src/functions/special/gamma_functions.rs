@@ -887,3 +887,94 @@ pub fn incomplete_value(f: Function, values: &[Complex], prec: usize) -> Option<
         _ => None,
     }
 }
+
+/// The number `c` of a point `c*oo` (`1` for `oo`, `-1` for `-oo`); `None`
+/// for another point (`infinite_direction`).
+pub fn infinite_direction(point: &Basic) -> PolyResult<Option<Basic>> {
+    match point.head() {
+        Head::Infinity => return Ok(Some(Basic::one())),
+        Head::NegativeInfinity => return Ok(Some(int(-1))),
+        Head::Mul => {}
+        _ => return Ok(None),
+    }
+    let is_infinite = |f: &Basic| matches!(f.head(), Head::Infinity | Head::NegativeInfinity);
+    let infinite: Vec<&Basic> = point.args().iter().filter(|f| is_infinite(f)).collect();
+    let [the_infinite] = infinite.as_slice() else {
+        return Ok(None);
+    };
+    let mut c: Basic = Basic::one();
+    for f in point.args() {
+        if f.is_function(Function::Sign) && is(&f.args()[0], Predicate::zero) == Some(false) {
+            // (sign(u) is u divided by its modulus: the direction of oo*sign(1 + I) is 1 + I)
+            c = mul(&[c, f.args()[0].clone()])?;
+        } else if !is_infinite(f) {
+            c = mul(&[c, f.clone()])?;
+        }
+    }
+    if matches!(the_infinite.head(), Head::NegativeInfinity) {
+        c = mul(&[int(-1), c])?;
+    }
+    if !is_number(&c) || is(&c, Predicate::zero) != Some(false) || is(&c, Predicate::finite) != Some(true) {
+        return Ok(None);
+    }
+    Ok(Some(c))
+}
+
+/// Whether `point` is `c*oo` with `|arg(c)| < angle*pi`, `angle` the
+/// rational number `(p, q)` (`<=` with `closed`: an exact boundary, `arg(c) =
+/// angle*pi` proved, is inside then, a numerical one outside)
+/// (`within_sector`).
+pub fn within_sector(point: &Basic, angle: (i64, i64), closed: bool) -> PolyResult<bool> {
+    const PREC: usize = 60;
+    let Some(c) = infinite_direction(point)? else {
+        return Ok(false);
+    };
+    if is_true(&c, Predicate::positive) {
+        return Ok(true);
+    }
+    let Some(value) = crate::core::evalf::numeric_value(&c, PREC) else {
+        return Ok(false);
+    };
+    // (no argument at zero)
+    let Some(found) =
+        crate::functions::elementary::argument::argument_value(Function::Arg, std::slice::from_ref(&value), PREC)
+    else {
+        return Ok(false);
+    };
+    if closed {
+        let size: Basic =
+            crate::functions::elementary::complexes::abs_(&crate::functions::elementary::argument::arg(&c)?)?;
+        let bound: Basic = mul(&[number(Int::from(angle.0), Int::from(angle.1))?, Basic::pi()])?;
+        let edge: Basic = crate::core::function::expand_method(&sub(&size, &bound)?)?;
+        if is_true(&edge, Predicate::zero) {
+            return Ok(true);
+        }
+    }
+    let (size, _) = parts(&found);
+    let size: f64 = size.to_f64().value().abs();
+    Ok(size < angle.0 as f64 / angle.1 as f64 * std::f64::consts::PI - 1e-12)
+}
+
+/// Whether `point` is `oo` or `c*oo` with a number `c` off the negative real
+/// axis (the directions of Stirling's series) (`_stirling_ray`).
+pub fn stirling_ray(point: &Basic) -> PolyResult<bool> {
+    within_sector(point, (1, 1), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sector_of_a_direction() {
+        let c: Basic = add(&[Basic::one(), Basic::imaginary_unit()]).expect("1 + I");
+        let sign: Basic = node(Function::Sign, vec![c.clone()]);
+        let point: Basic = Basic::new(Head::Mul, vec![Basic::atom(Head::Infinity), sign]);
+        assert_eq!(infinite_direction(&point), Ok(Some(c)));
+        assert_eq!(within_sector(&point, (3, 4), false), Ok(true));
+        assert_eq!(within_sector(&point, (1, 4), false), Ok(false));
+        assert_eq!(within_sector(&point, (1, 4), true), Ok(true));
+        assert_eq!(stirling_ray(&Basic::negative_oo()), Ok(false));
+        assert_eq!(stirling_ray(&Basic::one()), Ok(false));
+    }
+}

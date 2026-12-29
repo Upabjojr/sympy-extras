@@ -11,6 +11,8 @@
 //! their values next to the point, and for the powers and logarithms inside
 //! another function, which substitutes the point in its argument:
 //! `sin(sqrt(-1 - I*x))` is `-sin(I*sqrt(1 + I*x))` for a small `x > 0`.
+//! [`undecided_cut`] is for the limits whose side of a cut depends on the
+//! sign of a parameter.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -491,7 +493,6 @@ pub fn contradicted(e: &Basic, found: &Basic, z: &Basic, z0: &Basic, dir: &str) 
     if !unknown {
         return Ok(false);
     }
-    let whole = |n: i64| real_int(&crate::numbers::Int::from(n), PREC);
     let mut values: Vec<Complex> = Vec::new();
     // (of different phases modulo 2 and 4: lucas and zeta oscillate at -oo)
     for tenths in [307i64, 1003, 3027, 10004] {
@@ -532,4 +533,334 @@ pub fn contradicted(e: &Basic, found: &Basic, z: &Basic, z0: &Basic, dir: &str) 
     };
     let error = |k: usize| modulus(&(&values[k] - &limit_value));
     Ok(error(3) > whole(1) + modulus(&limit_value) && error(3) > whole(10) * error(1))
+}
+
+/// The values of the real parameters at which [`undecided_cut`] compares the
+/// limit with the values of the expression (both signs, inside and outside of
+/// `(-1, 1)`: the cuts of the logarithm and the powers, of asin, acos, atanh,
+/// acosh, acoth, asec, acsc) (`_PARAMETER_VALUES`).
+const PARAMETER_VALUES: [(i64, i64); 6] = [(-3, 1), (-1, 3), (1, 3), (3, 1), (-7, 5), (7, 5)];
+
+/// Whether the assumptions of `parameter` allow the number `value`
+/// (`_admissible`).
+fn admissible(parameter: &Basic, value: &Basic) -> bool {
+    [
+        Predicate::positive,
+        Predicate::negative,
+        Predicate::nonnegative,
+        Predicate::nonpositive,
+        Predicate::nonzero,
+        Predicate::integer,
+    ]
+    .iter()
+    .all(|p| !yes(parameter, *p) || yes(value, *p))
+}
+
+/// The expression whose sign says whether the limit `at` of an argument of
+/// `node` lies on its cut: `at` for the logarithm, the powers and the other
+/// functions, `at - 1` (or `at + 1`) for the inverse functions whose cuts end
+/// at 1 and -1 (`_critical`).
+fn critical(node: &Basic, at: &Basic) -> R {
+    let below: Basic = sub(at, &Basic::one())?;
+    if node.is_function(Function::Acosh) {
+        return Ok(below);
+    }
+    let ends_at_one: bool = [
+        Function::Asin,
+        Function::Acos,
+        Function::Atanh,
+        Function::Acoth,
+        Function::Asec,
+        Function::Acsc,
+    ]
+    .iter()
+    .any(|f| node.is_function(*f));
+    if !ends_at_one {
+        return Ok(at.clone());
+    }
+    if is(&below, Predicate::extended_positive).is_none() {
+        return Ok(below);
+    }
+    add(&[at.clone(), Basic::one()])
+}
+
+/// The values of `e` at two points next to `z0` on the side `dir` when they
+/// agree (to `10**-12`); `None` otherwise (`_numerical_limit`).
+fn numerical_limit(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Complex>> {
+    let mut near: Vec<Complex> = Vec::new();
+    for digits in [24i64, 36] {
+        let step: Basic = pow(&Basic::int(10), &Basic::int(digits))?;
+        let inverse: Basic = div(&Basic::one(), &step)?;
+        let point: Basic = match z0.head() {
+            Head::Infinity => step,
+            Head::NegativeInfinity => neg(&step)?,
+            _ if dir == "+" => add(&[z0.clone(), inverse])?,
+            _ => sub(z0, &inverse)?,
+        };
+        let Some(value) = number_near(e, z, &point)? else {
+            return Ok(None);
+        };
+        near.push(value);
+    }
+    if apart(&near[1], &near[0], 12) {
+        return Ok(None);
+    }
+    Ok(near.pop())
+}
+
+fn whole(n: i64) -> Real {
+    real_int(&crate::numbers::Int::from(n), PREC)
+}
+
+/// `10**digits` at the bits compared.
+fn power_of_ten(digits: usize) -> Real {
+    real_int(&crate::numbers::Int::from(10).pow(digits), PREC)
+}
+
+/// `abs(a - b) > 10**-digits*(1 + abs(a))`.
+fn apart(a: &Complex, b: &Complex, digits: usize) -> bool {
+    modulus(&(a - b)) * power_of_ten(digits) > whole(1) + modulus(a)
+}
+
+/// The sign of the number `e` at the values `rule` of its symbols, `None`
+/// when it is not real or not known (`_sign_at`).
+fn sign_at(e: &Basic, rule: &HashMap<Basic, Basic>) -> PolyResult<Option<i64>> {
+    let Some(value) = number(&xreplace_evaluated(e, rule)?) else {
+        return Ok(None);
+    };
+    let scale: Real = power_of_ten(20);
+    let (re, im) = parts(&value);
+    let im: Real = if im < Real::ZERO { -im } else { im };
+    let small: bool = modulus(&value) * &scale < whole(1);
+    if small {
+        return Ok(Some(0));
+    }
+    if im * &scale > whole(1) {
+        return Ok(None);
+    }
+    Ok(Some(if re > Real::ZERO { 1 } else { -1 }))
+}
+
+/// The limits of the arguments of the functions of `e` with a cut which tend
+/// to a real value with real parameters from off the real axis, as the
+/// expressions whose signs decide the side of the cut (the first loop of
+/// `undecided_cut`).
+fn critical_expressions(e: &Basic, z: &Basic, z0: &Basic, sides: &[&str]) -> PolyResult<Vec<Basic>> {
+    let real: Basic = crate::core::symbol::Dummy::new("x", &[(Predicate::real, true)]).0;
+    let mut found: Vec<Basic> = Vec::new();
+    let mut nodes: Vec<Basic> = e.atoms(Some(&|n: &Basic| {
+        matches!(n.head(), Head::Function(_) | Head::Pow) && n.has(z)
+    }));
+    nodes.sort_by_cached_key(|n| n.to_string());
+    for node in &nodes {
+        let arguments: Vec<Basic> = match node.head() {
+            Head::Pow => {
+                if yes(&node.args()[1], Predicate::integer) || !node.args()[0].has(z) {
+                    continue;
+                }
+                vec![node.args()[0].clone()]
+            }
+            // (Abs, arg, re, im and sign of a complex argument are continuous or jump by the side, which the
+            // algorithm sees)
+            Head::Function(Function::Abs | Function::Arg | Function::Re | Function::Im | Function::Sign) => continue,
+            _ => node
+                .args()
+                .iter()
+                .filter(|a| crate::core::expr::is_expr(a) && a.has(z))
+                .cloned()
+                .collect(),
+        };
+        for argument in &arguments {
+            if yes(&subs(argument, z, &real)?, Predicate::extended_real) {
+                continue;
+            }
+            for side in sides {
+                let at: Basic =
+                    match limit_node(argument, z, z0, side).and_then(|n| crate::core::limits::doit(&n, false)) {
+                        Ok(at) => at,
+                        Err(err) if crate::core::series::caught(&err, true, true, true, true) => continue,
+                        Err(err) => return Err(err),
+                    };
+                if matches!(at.head(), Head::Limit)
+                    || at.free_symbols().is_empty()
+                    || !yes(&at, Predicate::extended_real)
+                    || !yes(&at, Predicate::finite)
+                {
+                    continue;
+                }
+                found.push(critical(node, &at)?);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The points of the parameters: the product of their `choices`, the last one
+/// running first (`itertools.product`).
+fn products(choices: &[Vec<Basic>]) -> Vec<Vec<Basic>> {
+    let mut points: Vec<Vec<Basic>> = vec![Vec::new()];
+    for values in choices {
+        points = points
+            .iter()
+            .flat_map(|point| {
+                values.iter().map(move |v| {
+                    let mut longer: Vec<Basic> = point.clone();
+                    longer.push(v.clone());
+                    longer
+                })
+            })
+            .collect();
+    }
+    points
+}
+
+/// `e` at the values of `rule`, `None` for an error which Python's `except
+/// (ValueError, TypeError, ZeroDivisionError, PoleError)` catches.
+fn instance(e: &Basic, rule: &HashMap<Basic, Basic>) -> OptR {
+    match xreplace_evaluated(e, rule) {
+        Ok(at) => Ok(Some(at)),
+        Err(PolyError::Value(_) | PolyError::Type(_) | PolyError::ZeroDivision(_) | PolyError::Pole(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// The expression of the parameters whose sign decides the limit of `e`, when
+/// `found`, the limit computed for the parameters in general position, is not
+/// the limit at some real values of them: a function of `e` (a logarithm, a
+/// power, an inverse function, another function with a cut) has an argument
+/// which tends to a real value with real parameters from off the real axis,
+/// and the cut of the function may lie there. `found` is the value of the
+/// function at that point, the limit from one side of the cut only, and it is
+/// compared with the values of `e` next to `z0` at a few values of the
+/// parameters. `None` when no such argument is seen or `found` agrees
+/// everywhere; `nan` when it disagrees at every value tried, with the same
+/// signs of the expressions there (`found` is wrong whatever their sign).
+///
+/// The limit of `log(t + I*x)` at 0 from the left was `log(t)` for a real
+/// `t`, which is `log(-t) + I*pi` for `t < 0` where the limit is `log(-t) -
+/// I*pi`; that of `asin(t + I*x)` from the right was `asin(t)`, whose
+/// imaginary part has the other sign for `t > 1` (SymPy 1.14 answers the
+/// same). `Limit.doit` raises `UnknownSignError` for the expression returned
+/// (the limit depends on its sign), so that `cases=True` splits it
+/// (`undecided_cut`).
+pub fn undecided_cut(e: &Basic, found: &Basic, z: &Basic, z0: &Basic, dir: &str) -> OptR {
+    let mut free: BTreeSet<Basic> = e.free_symbols();
+    free.extend(z0.free_symbols());
+    free.remove(z);
+    let mut parameters: Vec<Basic> = free.iter().cloned().collect();
+    parameters.sort_by_cached_key(symbol_name);
+    if parameters.is_empty() || parameters.len() > 2 || !parameters.iter().all(|p| yes(p, Predicate::extended_real)) {
+        return Ok(None);
+    }
+    if found
+        .preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::Limit | Head::NaN))
+        || !found.free_symbols().is_subset(&free)
+    {
+        return Ok(None);
+    }
+    let sides: Vec<&str> = if dir == "+-" { vec!["+", "-"] } else { vec![dir] };
+    let critical: Vec<Basic> = critical_expressions(e, z, z0, &sides)?;
+    if critical.is_empty() {
+        return Ok(None);
+    }
+    let mut choices: Vec<Vec<Basic>> = Vec::new();
+    for parameter in &parameters {
+        let mut allowed: Vec<Basic> = Vec::new();
+        for (p, q) in PARAMETER_VALUES {
+            let value: Basic = Basic::from_rational(crate::numbers::rat(p, q));
+            if admissible(parameter, &value) {
+                allowed.push(value);
+            }
+        }
+        choices.push(allowed);
+    }
+    // (two disagreements: the cut is an interval of the parameters, and one point could be an isolated value at
+    // which the limit is another one, x/(x + t - 3) at t = 3)
+    let mut agree: Vec<HashMap<Basic, Basic>> = Vec::new();
+    let mut disagree: Vec<HashMap<Basic, Basic>> = Vec::new();
+    let points: Vec<Vec<Basic>> = products(&choices);
+    let stride: usize = (points.len() / 12).max(1);
+    for values in points.iter().step_by(stride) {
+        let rule: HashMap<Basic, Basic> = parameters.iter().cloned().zip(values.iter().cloned()).collect();
+        let Some(value) = number(&xreplace_evaluated(found, &rule)?) else {
+            continue;
+        };
+        let (Some(at), Some(point)) = (instance(e, &rule)?, instance(z0, &rule)?) else {
+            continue;
+        };
+        let mut verdict: Option<bool> = None;
+        for side in &sides {
+            let Some(near) = numerical_limit(&at, z, &point, side)? else {
+                continue;
+            };
+            // abs(near - value) > 10**-8*(1 + abs(value))
+            if apart(&value, &near, 8) {
+                verdict = Some(false);
+                break;
+            }
+            verdict = Some(true);
+        }
+        match verdict {
+            Some(true) => agree.push(rule),
+            Some(false) => disagree.push(rule),
+            None => {}
+        }
+    }
+    if disagree.len() < 2 {
+        return Ok(None);
+    }
+    // the expression whose sign changes between the values of the parameters: where the found value is the limit
+    // and where it is not (asin(1 + v + I*x) for v > 0 from above was asin(1 + v): wrong at every v, and the
+    // sign of v + 2 was asked)
+    for c in &critical {
+        let mut signs: BTreeSet<Option<i64>> = BTreeSet::new();
+        for rule in agree.iter().chain(&disagree) {
+            signs.insert(sign_at(c, rule)?);
+        }
+        if !signs.contains(&None) && signs.len() > 1 {
+            return Ok(Some(c.clone()));
+        }
+    }
+    Ok(Some(if agree.is_empty() {
+        Basic::nan()
+    } else {
+        critical[0].clone()
+    }))
+}
+
+fn symbol_name(s: &Basic) -> String {
+    match s.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+        _ => s.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::symbol::Symbol;
+
+    #[test]
+    fn the_products_are_those_of_itertools() {
+        let ints = |v: &[i64]| -> Vec<Basic> { v.iter().map(|n| Basic::int(*n)).collect() };
+        let found: Vec<Vec<Basic>> = products(&[ints(&[1, 2]), ints(&[3, 4])]);
+        assert_eq!(found, vec![ints(&[1, 3]), ints(&[1, 4]), ints(&[2, 3]), ints(&[2, 4])]);
+        assert!(products(&[ints(&[1]), Vec::new()]).is_empty());
+    }
+
+    #[test]
+    fn the_logarithm_from_below_its_cut_depends_on_the_sign_of_the_parameter() {
+        use crate::functions::elementary::exponential::log;
+        let t: Basic = Symbol::new("t", &[(Predicate::real, true)]).0;
+        let x: Basic = Symbol::new("x", &[]).0;
+        let inside: Basic =
+            add(&[t.clone(), mul(&[Basic::imaginary_unit(), x.clone()]).expect("I*x")]).expect("t + I*x");
+        let e: Basic = log(&inside).expect("the logarithm");
+        let found: Basic = log(&t).expect("log(t)");
+        let zero: Basic = Basic::zero();
+        assert_eq!(undecided_cut(&e, &found, &x, &zero, "-"), Ok(Some(t)));
+        assert_eq!(undecided_cut(&e, &found, &x, &zero, "+"), Ok(None));
+    }
 }

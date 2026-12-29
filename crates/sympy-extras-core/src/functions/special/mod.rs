@@ -34,5 +34,6 @@ pub mod singularity_functions;
 pub mod spherical_harmonics;
 pub mod struve;
 pub mod tensor_functions;
+pub mod tractable;
 pub mod whittaker;
 pub mod zeta_functions;

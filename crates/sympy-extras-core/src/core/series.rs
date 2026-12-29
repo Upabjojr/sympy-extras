@@ -612,6 +612,18 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
                     return Ok(found);
                 }
             }
+            if matches!(e.head(), Head::Function(Function::Erfs | Function::Eis)) {
+                if let Some(found) = crate::functions::special::error_functions::helper_leading_term(e, x, logx, cdir)?
+                {
+                    return Ok(found);
+                }
+            }
+            // (and those of the helpers of the tractable forms)
+            if let Head::Function(f) = e.head() {
+                if crate::functions::special::tractable::is_tractable_helper(*f) {
+                    return crate::functions::special::tractable::helper_leading_term(e, x, logx, cdir);
+                }
+            }
             function_leading_term(e, x, logx, cdir)
         }
         Head::Series(_) => crate::series::nodes::leading_term(e, x, logx, cdir),
@@ -2461,6 +2473,11 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
             }
             if let Some(found) = crate::functions::special::mb_common::mb_nseries(e, x, n, logx, cdir)? {
                 return Ok(found);
+            }
+            if let Head::Function(f) = e.head() {
+                if crate::functions::special::tractable::is_tractable_helper(*f) {
+                    return crate::functions::special::tractable::helper_nseries(e, x, n, logx, cdir);
+                }
             }
             match dispatched_nseries(e, x, n, logx, cdir) {
                 Err(err @ PolyError::Pole(_)) => {

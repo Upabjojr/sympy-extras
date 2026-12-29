@@ -530,6 +530,71 @@ fn condition_parts(condition: &Basic, parameters: &BTreeSet<Basic>) -> PolyResul
     Ok(parts)
 }
 
+/// The differences of the sides of the strict inequalities of a condition
+/// which are polynomials in the parameters: their zeros are the ends of the
+/// region of the branch which it leaves out (`c = 0` of `c > 0`), where the
+/// value may fall to the fallback between two open cases (known bugs, batch
+/// 31: the integral of `atan(1/(x - c))` over `(0, 1)` for a real `c` had the
+/// cases `c < 0 | c > 1`, `0 < c < 1`, `Eq(c, 1)` and the unevaluated
+/// integral at `c = 0`) (`_boundary_parts`).
+fn boundary_parts(condition: &Basic, parameters: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
+    let mut parts: Vec<Basic> = Vec::new();
+    for atom in condition.atoms(Some(&|n: &Basic| {
+        matches!(n.head(), Head::Relational(RelOp::Lt | RelOp::Gt))
+    })) {
+        let part: Basic = crate::core::add::sub(&atom.args()[0], &atom.args()[1])?;
+        let found: BTreeSet<Basic> = symbols(&part).intersection(parameters).cloned().collect();
+        if !found.is_empty() && polynomial(&part, &sorted(&found)) && !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    Ok(parts)
+}
+
+/// Whether the condition of every evaluated branch is false at the point: it
+/// lies between the cases, and the value there is the fallback's
+/// (`_between_cases`).
+fn between_cases(bs: &[(Basic, Basic)], point: &Point) -> PolyResult<bool> {
+    for (e, condition) in bs {
+        if unevaluated(e) {
+            continue;
+        }
+        match condition_at(condition, point)? {
+            Some(at) if is_false(&at) => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// Whether two points of the same parameters have the same numerical values
+/// (`CRootOf(a**3 - 3*a + 1, 1)` and `2*cos(2*pi/9)`); points with symbols in
+/// their values only when they are equal (`_same_point`).
+fn same_point(first: &Point, second: &Point) -> bool {
+    if first.len() != second.len() {
+        return false;
+    }
+    for (p, v) in first.iter() {
+        let Some((_, w)) = second.iter().find(|(q, _)| q == p) else {
+            return false;
+        };
+        if v == w {
+            continue;
+        }
+        if !v.free_symbols().is_empty() || !w.free_symbols().is_empty() {
+            return false;
+        }
+        let value = |e: &Basic| crate::numeric::reliable_complex(e, 20, &[]);
+        let (Some((a, b)), Some((c, d))) = (value(v), value(w)) else {
+            return false;
+        };
+        if (a - c).hypot(b - d) > 1e-12 * a.hypot(b).max(1.0) {
+            return false;
+        }
+    }
+    true
+}
+
 /// The key of the zeros of a part: the part, the parameters, the windows
 /// (the ends by their bits).
 type ZerosKey = (Basic, Vec<Basic>, Vec<(Basic, u64, u64)>);
@@ -1938,8 +2003,19 @@ fn fixes_all(e: &Basic, point: &Point, parameters: &[Basic]) -> bool {
 /// With `condition_points` the isolated values at which the *condition* of
 /// a branch is undefined or excludes a point (a zero of the base of a
 /// negative power in it, `a**(-2) > 0` at `a = 0`; the point of
-/// `Ne(a, 0)`) are candidates as well: the value is left to the fallback
-/// there, and the problem at the point decides.
+/// `Ne(a, 0)`; the end of a strict inequality, `c = 0` of `c > 0`, between
+/// two open cases, when every evaluated branch leaves it out and it is no
+/// other candidate in another form) are candidates as well: the value is left
+/// to the fallback there, and the problem at the point decides.
+///
+/// The points not reached in time, those whose problem takes longer and those
+/// which `compute` cannot solve are left out; with `complete` the result is
+/// `None` instead (Python raises `CasesIncomplete`) when the budget runs out
+/// before the candidates are all found and every point where the branch taken
+/// is (or may be) undefined is decided, so that the caller does not return a
+/// value which is wrong at a point not reached (known bugs, batch 31: the
+/// solution of a recurrence was `0*zoo` at `a = -1`, the budget spent on the
+/// points before it).
 ///
 /// At most `max_points` points get cases.
 ///
@@ -1948,7 +2024,7 @@ fn fixes_all(e: &Basic, point: &Point, parameters: &[Basic]) -> bool {
 /// `CRootOf` or cosines ([`replaced`], which the `compute` and `defined` of
 /// the caller must substitute them with: a plain substitution leaves the
 /// polynomials which vanish there unsimplified).
-pub fn with_special_values_and_algebraic_points(
+pub fn with_complete_special_values(
     value: &Basic,
     parameters: &[Basic],
     assumptions: &[Basic],
@@ -1962,9 +2038,10 @@ pub fn with_special_values_and_algebraic_points(
     settled: &[Basic],
     max_points: usize,
     algebraic_points: bool,
-) -> R {
+    complete: bool,
+) -> PolyResult<Option<Basic>> {
     if parameters.is_empty() {
-        return Ok(value.clone());
+        return Ok(Some(value.clone()));
     }
     let mut limit: Option<f64> = budget;
     if limit.is_none() {
@@ -2007,6 +2084,23 @@ pub fn with_special_values_and_algebraic_points(
                     points.push(point);
                 }
             }
+            for point in points_of(
+                &boundary_parts(holds, &set_of_parameters)?,
+                parameters,
+                assumptions,
+                &deadline,
+                &Vec::new(),
+            )? {
+                // (only a point which every case leaves out, and not again in another form: the end q = 0 of q > 0
+                // in the cases of Abs(x) over (p, q), which p <= 0 and p >= 0 cover, was a case of its own, and
+                // a = CRootOf(a**3 - 3*a + 1, 1) repeated a = 2*cos(2*pi/9))
+                if !points.contains(&point)
+                    && between_cases(&bs, &point)?
+                    && !points.iter().any(|other| same_point(&point, other))
+                {
+                    points.push(point);
+                }
+            }
         }
         // the zeros of the coefficients on which the roots by the formulas of Cardano and Ferrari in the branch
         // may be 0/0 (the bug: the general solution of y(4) + 2*a*y(1) - 3*y = 0 by the Ferrari roots of its
@@ -2036,6 +2130,10 @@ pub fn with_special_values_and_algebraic_points(
             }
         }
     }
+    if complete && deadline.up() {
+        // the candidates of the special values were not all found in time
+        return Ok(None);
+    }
     if !algebraic_points {
         points.retain(|point| !point.iter().any(|(_, v)| algebraic_value(v)));
     }
@@ -2046,6 +2144,10 @@ pub fn with_special_values_and_algebraic_points(
     let mut candidates: Vec<(&Point, Vec<Basic>, Failing, (i64, f64), usize)> = Vec::new();
     for (index, point) in points.iter().enumerate() {
         if deadline.up() {
+            if complete {
+                // the special values were not all decided in time
+                return Ok(None);
+            }
             break;
         }
         let at: Option<Vec<Basic>> = point_assumptions_within(point, assumptions, &deadline)?;
@@ -2075,8 +2177,15 @@ pub fn with_special_values_and_algebraic_points(
     });
     let mut placed: Vec<((Basic, Basic, usize), usize)> = Vec::new();
     let mut listed: usize = 0;
-    for (point, at, failing, _, index) in candidates {
+    // whether a point from the place on is not left to the fallback
+    let undecided_from: Vec<bool> = (0..candidates.len())
+        .map(|place| candidates[place..].iter().any(|item| item.2 != Failing::Fallback))
+        .collect();
+    for (place, (point, at, failing, _, index)) in candidates.into_iter().enumerate() {
         if listed >= max_points || deadline.up() {
+            if complete && deadline.up() && undecided_from[place] {
+                return Ok(None);
+            }
             break;
         }
         if let Some(d) = defined {
@@ -2086,9 +2195,16 @@ pub fn with_special_values_and_algebraic_points(
         }
         let remaining: Option<f64> = deadline.left(None);
         if remaining.is_some_and(|r| r <= 0.0) {
+            if complete && undecided_from[place] {
+                return Ok(None);
+            }
             break;
         }
         let special: Option<Basic> = crate::timeout::attempt_within(remaining, || compute(point, &at))?.flatten();
+        if special.is_none() && complete && failing != Failing::Fallback && deadline.up() {
+            // (the problem at the point not solved in time, not proved to have no value)
+            return Ok(None);
+        }
         let Some(mut special) = special else { continue };
         if nan_or_zoo(&special) {
             continue;
@@ -2118,7 +2234,7 @@ pub fn with_special_values_and_algebraic_points(
         }
     }
     if placed.is_empty() {
-        return Ok(value.clone());
+        return Ok(Some(value.clone()));
     }
     // a stable sort, the larger points first
     placed.sort_by_key(|(case, place)| (std::cmp::Reverse(case.2), *place));
@@ -2139,7 +2255,8 @@ pub fn with_special_values_and_algebraic_points(
         return crate::functions::elementary::piecewise::piecewise(&[
             (value.clone(), generic),
             (cases[0].0.clone(), crate::core::logic::true_()),
-        ]);
+        ])
+        .map(Some);
     }
     // consecutive cases with one value are joined here, as a disjunction of points: piecewise would join
     // them in conjunctive form (SymPy's distribute_and_over_or), Eq(b, -1) & (Eq(b, -1) | Eq(k, -1/2)) &
@@ -2153,7 +2270,44 @@ pub fn with_special_values_and_algebraic_points(
         }
     }
     pairs.extend(kept);
-    crate::functions::elementary::piecewise::piecewise(&pairs)
+    crate::functions::elementary::piecewise::piecewise(&pairs).map(Some)
+}
+
+/// [`with_complete_special_values`] of the points found and decided in time
+/// (`complete=False`).
+pub fn with_special_values_and_algebraic_points(
+    value: &Basic,
+    parameters: &[Basic],
+    assumptions: &[Basic],
+    compute: Compute,
+    defined: Option<&dyn Fn(&Point) -> bool>,
+    sympy_style: bool,
+    budget: Option<f64>,
+    keep_unevaluated: bool,
+    degenerate: Option<&dyn Fn(&Basic) -> PolyResult<Vec<Basic>>>,
+    condition_points: bool,
+    settled: &[Basic],
+    max_points: usize,
+    algebraic_points: bool,
+) -> R {
+    let found: Option<Basic> = with_complete_special_values(
+        value,
+        parameters,
+        assumptions,
+        compute,
+        defined,
+        sympy_style,
+        budget,
+        keep_unevaluated,
+        degenerate,
+        condition_points,
+        settled,
+        max_points,
+        algebraic_points,
+        false,
+    )?;
+    // (never incomplete without `complete`)
+    Ok(found.unwrap_or_else(|| value.clone()))
 }
 
 /// [`with_special_values_and_algebraic_points`] without the algebraic points.
@@ -2479,4 +2633,55 @@ fn inner_points(value: &Basic, parameters: &[Basic], deadline: &Deadline) -> Pol
         }
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_end_of_two_open_cases_is_a_candidate() {
+        use crate::core::relational::{gt, lt};
+        let t: Basic = crate::core::symbol::Symbol::new("t", &[(Predicate::real, true)]).0;
+        let (below, above) = (
+            lt(&t, &Basic::zero()).expect("t < 0"),
+            gt(&t, &Basic::zero()).expect("t > 0"),
+        );
+        let parameters: BTreeSet<Basic> = std::iter::once(t.clone()).collect();
+        assert_eq!(boundary_parts(&above, &parameters), Ok(vec![t.clone()]));
+        let bs: Vec<(Basic, Basic)> = vec![(Basic::int(1), below), (Basic::int(2), above)];
+        assert_eq!(between_cases(&bs, &vec![(t.clone(), Basic::zero())]), Ok(true));
+        assert_eq!(between_cases(&bs, &vec![(t.clone(), Basic::one())]), Ok(false));
+        let root: Basic = crate::core::power::pow(&Basic::int(2), &Basic::half()).expect("sqrt(2)");
+        assert!(same_point(&vec![(t.clone(), root.clone())], &vec![(t.clone(), root)]));
+        assert!(!same_point(&vec![(t.clone(), Basic::one())], &vec![(t, Basic::zero())]));
+    }
+
+    #[test]
+    fn no_time_for_the_cases_is_incomplete() {
+        let a: Basic = crate::core::symbol::Symbol::new("a", &[]).0;
+        let value: Basic = crate::core::mul::div(&Basic::one(), &a).expect("1/a");
+        let compute = |_: &Point, _: &[Basic]| Ok(Some(Basic::int(5)));
+        let found = |budget: Option<f64>, complete: bool| {
+            with_complete_special_values(
+                &value,
+                std::slice::from_ref(&a),
+                &[],
+                &compute,
+                None,
+                false,
+                budget,
+                true,
+                None,
+                false,
+                &[],
+                4,
+                false,
+                complete,
+            )
+        };
+        assert_eq!(found(Some(0.0), true), Ok(None));
+        assert_eq!(found(Some(0.0), false), Ok(Some(value.clone())));
+        assert!(matches!(found(None, true), Ok(Some(e)) if matches!(e.head(), Head::Piecewise)));
+    }
 }

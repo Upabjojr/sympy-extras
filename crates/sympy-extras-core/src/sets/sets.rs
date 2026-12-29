@@ -264,6 +264,17 @@ fn contains_true(s: &Basic, x: &Basic) -> PolyResult<bool> {
     Ok(truth(&contains(s, x)?) == Some(true))
 }
 
+/// Whether the expression may stand for a tuple (a point): a symbol or an
+/// undefined function applied (SymPy's `Eq` of a tuple and one of these is
+/// undecided, of a tuple and another expression false), unless its
+/// assumptions make it a number (`Symbol('t', real=True)`, which SymPy leaves
+/// undecided too) (`_may_be_a_tuple`).
+pub fn may_be_a_tuple(e: &Basic) -> bool {
+    (e.is_symbol() || matches!(e.head(), Head::Undefined(_)))
+        && !is_true(e, Predicate::complex)
+        && !is_true(e, Predicate::extended_real)
+}
+
 /// `_contains`: `None` when there is no rule.
 fn contains_rule(s: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     Ok(match s.head() {
@@ -310,15 +321,25 @@ fn contains_rule(s: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
             Some(and_(&[contains(a, x)?, not_(&contains(b, x)?)]))
         }
         Head::ProductSet => {
-            // the elements are tuples: a symbol may stand for one
-            if x.is_symbol() {
+            // the elements are tuples: an expression is not one, but a symbol
+            // may stand for one ([`may_be_a_tuple`])
+            if may_be_a_tuple(x) {
                 None
             } else {
                 Some(false_())
             }
         }
-        Head::PointSet => Some(false_()),
-        Head::ConditionSet => Some(super::conditionset::condition_set_contains(s, x)?),
+        Head::PointSet => {
+            // SymPy's Eq of a tuple and an expression is false, and undecided for a symbol or an undefined function,
+            // which may stand for a tuple (the bug: x was no element of {(1, 2), (3, 4)}, and {x} no element of its
+            // power set; SymPy leaves both undecided)
+            if may_be_a_tuple(x) {
+                None
+            } else {
+                Some(false_())
+            }
+        }
+        Head::ConditionSet => super::conditionset::condition_set_contains(s, x)?,
         // the elements are sets: SymPy's Eq of a set and an expression is false
         Head::SetOfSets => Some(false_()),
         // an expression is not a set
@@ -661,9 +682,18 @@ fn eval_is_subset(a: &Basic, b: &Basic) -> PolyResult<Truth> {
     match a.head() {
         Head::PointSet => {
             // a point of rational numbers is in another such set of points
-            // only if it is one of them; a point is not a number
-            if matches!(b.head(), Head::FiniteSet | Head::Interval | Head::Reals) && !a.args().is_empty() {
+            // only if it is one of them; a point is not a number, nor an
+            // element of an interval, but an element which is a symbol may
+            // stand for one
+            if matches!(b.head(), Head::Interval | Head::Reals) && !a.args().is_empty() {
                 return Ok(Some(false));
+            }
+            if matches!(b.head(), Head::FiniteSet) && !a.args().is_empty() {
+                return Ok(if b.args().iter().any(may_be_a_tuple) {
+                    None
+                } else {
+                    Some(false)
+                });
             }
             if !matches!(b.head(), Head::PointSet) {
                 return Ok(None);
@@ -1670,5 +1700,23 @@ pub fn print_set(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
             format!("{}({})", e.class_name(), shown.join(", "))
         }
         _ => unreachable!("not a set"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_symbol_may_stand_for_a_point() {
+        use crate::core::symbol::Symbol;
+        let x: Basic = Symbol::new("x", &[]).0;
+        let t: Basic = Symbol::new("t", &[(Predicate::real, true)]).0;
+        let points: Basic = point_set(&[Basic::new(Head::Tuple, vec![Basic::int(1), Basic::int(2)])]).expect("points");
+        assert_eq!(contains(&points, &x), Ok(contains_node(&x, &points)));
+        assert_eq!(contains(&points, &t), Ok(false_()));
+        assert_eq!(contains(&points, &Basic::int(1)), Ok(false_()));
+        assert_eq!(is_subset(&points, &finite_set(&[x])), Ok(None));
+        assert_eq!(is_subset(&points, &finite_set(&[t])), Ok(Some(false)));
     }
 }

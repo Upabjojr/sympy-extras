@@ -332,6 +332,21 @@ fn power_generators(gens: &[Basic]) -> Vec<(Basic, usize, Rat)> {
         .collect()
 }
 
+/// An integer power of a rational number written unevaluated (`3/2` built
+/// under `evaluate(False)` is `3*2**(-1)`) as the number, which is a
+/// coefficient; any other factor as it is. Known bugs, batch 31: `2**(-1)`
+/// was taken for a generator `1/2`, and the gcd of `2*x**2 + 2*x + 3` and
+/// `x**2 + x + 3/2` was 1 (`_evaluated_number`).
+fn evaluated_number(factor: Basic) -> PolyResult<Basic> {
+    if factor.is_pow()
+        && matches!(factor.args()[0].head(), Head::Rational { .. })
+        && factor.args()[1].is_integer_value()
+    {
+        return core_pow(&factor.args()[0], &factor.args()[1]);
+    }
+    Ok(factor)
+}
+
 /// The terms of `e` (expanded) in the generators `gens`
 /// (`_parallel_dict_from_expr_if_gens`, a generator `x**2` added).
 pub(crate) fn decompose_with_gens(e: &Basic, gens: &[Basic]) -> PolyResult<Decomposed> {
@@ -341,6 +356,7 @@ pub(crate) fn decompose_with_gens(e: &Basic, gens: &[Basic]) -> PolyResult<Decom
         let mut coefficient: Vec<Basic> = Vec::new();
         let mut monomial: Monomial = vec![0; gens.len()];
         for factor in factors_of(&term) {
+            let factor: Basic = evaluated_number(factor)?;
             if factor.is_number_class() {
                 coefficient.push(factor);
                 continue;
@@ -351,7 +367,10 @@ pub(crate) fn decompose_with_gens(e: &Basic, gens: &[Basic]) -> PolyResult<Decom
                 base = core_pow(&base, &Basic::negative_one())?;
             }
             if let Some(i) = gens.iter().position(|g| *g == base) {
-                monomial[i] = exponent_of(exponent)?;
+                // (added up: x*x built under evaluate(False) was the polynomial x)
+                monomial[i] = monomial[i]
+                    .checked_add(exponent_of(exponent)?)
+                    .ok_or_else(|| polynomial_error("a huge exponent".to_string()))?;
                 continue;
             }
             let (root, power) = rational_power(&factor);
@@ -396,6 +415,7 @@ pub(crate) fn decompose_without_gens_many(exprs: &[Basic], expand: bool) -> Poly
             let mut coefficient: Vec<Basic> = Vec::new();
             let mut elements: Vec<(Basic, i64)> = Vec::new();
             for factor in factors_of(&term) {
+                let factor: Basic = evaluated_number(factor)?;
                 if factor.is_number_class() || matches!(factor.head(), Head::ImaginaryUnit) {
                     coefficient.push(factor);
                     continue;
@@ -6127,5 +6147,17 @@ mod tests {
             };
             assert_eq!(d, parsed(value), "{}", text);
         }
+    }
+
+    #[test]
+    fn products_and_quotients_built_unevaluated() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let square: Basic = Basic::new(Head::Mul, vec![x.clone(), x.clone()]);
+        let inverse: Basic = Basic::new(Head::Pow, vec![Basic::int(2), Basic::int(-1)]);
+        let half: Basic = Basic::new(Head::Mul, vec![Basic::int(3), inverse]);
+        let decomposed: Decomposed = decompose_with_gens(&square, std::slice::from_ref(&x)).expect("a polynomial");
+        assert_eq!(decomposed.keys().cloned().collect::<Vec<Monomial>>(), vec![vec![2]]);
+        let (_, gens) = decompose_without_gens(&Basic::new(Head::Add, vec![square, half])).expect("a polynomial");
+        assert_eq!(gens, vec![x]);
     }
 }
