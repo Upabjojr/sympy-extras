@@ -26,6 +26,19 @@ remove public functions. Breaking changes are listed here when they happen.
   a foreign `SymPyBooleanNode`), and `normalize` of the assumptions keeps
   the membership of a tuple or of a set as an atom (it raised `TypeError:
   Contains takes an expression and a set`).
+- The functions of the sets and the methods of `Set` take SymPy's other
+  spellings of points and sets: a Python tuple is a point (`contains((1,
+  2), A)`, `A.contains((1, 2))`, `point_set((1, 2))`, the unknowns
+  `(x, y)` of `condition_set`, the variables and the image of
+  `image_set`, which also takes a symbol for its variables), and a Python
+  set or frozenset the finite set of its elements (`union({1, 2},
+  Interval(0, 1))`, `intersection`, `complement`, `product_set`,
+  `set_of_sets`, `contains`, the base sets of `image_set` and
+  `condition_set`, `Set.union`, `intersect`, `complement`, `|`, `&`,
+  `-`, an element of `finite_set`). They raised `TypeError` or
+  `AttributeError`; `point_set` dropped a Python tuple. The unevaluated
+  classes (`Union`, `Contains`, `ConditionSet`, `PowerSet`, ...) take no
+  Python tuple or set: their counterparts are the functions.
 
 ### Fixed (known bugs, batch 33)
 

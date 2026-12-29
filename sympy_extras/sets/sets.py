@@ -40,7 +40,7 @@ Examples
 from __future__ import annotations
 
 from itertools import combinations, product
-from typing import Final, Iterator, Optional, Sequence, Union as TUnion
+from typing import AbstractSet, Final, Iterator, Optional, Sequence, Union as TUnion
 
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.containers import Tuple
@@ -110,41 +110,47 @@ class Set(Basic):
 
     # the operations
 
-    def union(self, other: Set) -> Set:
+    # (the other set may be a Python set or frozenset: the finite set of its elements, see SetLike)
+
+    def union(self, other: SetLike) -> Set:
         return union(self, other)
 
-    def intersect(self, other: Set) -> Set:
+    def intersect(self, other: SetLike) -> Set:
         return intersection(self, other)
 
-    def complement(self, universe: Set) -> Set:
+    def complement(self, universe: SetLike) -> Set:
         """``universe - self``."""
         return complement(universe, self)
 
-    def __or__(self, other: Set) -> Set:
+    def __or__(self, other: SetLike) -> Set:
         return union(self, other)
 
-    def __and__(self, other: Set) -> Set:
+    def __and__(self, other: SetLike) -> Set:
         return intersection(self, other)
 
-    def __sub__(self, other: Set) -> Set:
+    def __sub__(self, other: SetLike) -> Set:
         return complement(self, other)
 
     # PORTED FROM SYMPY: sympy/sets/sets.py:Set.contains
-    def contains(self, other: TUnion[ExprLike, Set, Tuple]) -> Boolean:
+    def contains(self, other: FiniteElement) -> Boolean:
         """Whether ``other`` (an expression, a tuple or a set) is an
         element: ``true``, ``false``, a condition or an unevaluated
-        :class:`Contains`."""
-        if isinstance(other, Set):
-            s = self._contains_set(other)
+        :class:`Contains`. A Python tuple is a point (a ``Tuple``), a
+        Python set or frozenset the finite set of its elements, as SymPy
+        converts them (known bugs, batch 34: a Python tuple raised
+        ``TypeError``)."""
+        given = _to_element(other)
+        if isinstance(given, Set):
+            s = self._contains_set(given)
             if s is None:
-                return Contains(other, self)
+                return Contains(given, self)
             return s
-        if isinstance(other, Tuple):
-            p = self._contains_point(other)
+        if isinstance(given, Tuple):
+            p = self._contains_point(given)
             if p is None:
-                return Contains(other, self)
+                return Contains(given, self)
             return p
-        element = to_expr(other)
+        element = given
         c = self._contains(element)
         if c is None:
             return Contains(element, self)
@@ -797,8 +803,37 @@ def _expression_element(e: ExprLike) -> Expr:
 
 
 #: an element of :func:`finite_set`: an expression, a tuple (a point; a
-#: Python tuple of expressions too) or a set
-FiniteElement = TUnion[ExprLike, Tuple, Set, tuple[ExprLike, ...]]
+#: Python tuple of expressions too) or a set (a Python set or frozenset
+#: of expressions too: the finite set of them)
+FiniteElement = TUnion[ExprLike, Tuple, Set, tuple[ExprLike, ...], AbstractSet[ExprLike]]
+
+#: a set: a set of this module, or a Python set or frozenset of elements,
+#: which is the finite set of them (SymPy's ``sympify`` of a Python set);
+#: the evaluating functions and the methods of :class:`Set` take it
+SetLike = TUnion[Set, AbstractSet[FiniteElement]]
+
+
+def _to_set(s: SetLike) -> Set:
+    """``s`` as a set of this module: a Python set or frozenset is the
+    finite set of its elements, as SymPy's ``sympify`` makes it."""
+    if isinstance(s, Set):
+        return s
+    if isinstance(s, AbstractSet):
+        return finite_set(*s)
+    raise TypeError('a set is expected, got %r' % (s,))
+
+
+def _to_element(x: FiniteElement) -> TUnion[Expr, Tuple, Set]:
+    """``x`` as an element of a set: a Python tuple is a point (a
+    ``Tuple``), a Python set or frozenset the finite set of its elements,
+    a number an expression."""
+    if isinstance(x, (Expr, Tuple, Set)):
+        return x
+    if isinstance(x, tuple):
+        return Tuple(*x)
+    if isinstance(x, AbstractSet):
+        return finite_set(*x)
+    return to_expr(x)
 
 
 # PORTED FROM SYMPY: sympy/sets/sets.py:FiniteSet.__new__
@@ -817,19 +852,20 @@ def finite_set(*elements: FiniteElement) -> Set:
     >>> x = Symbol('x')
     >>> finite_set(2, 1, 2), finite_set((1, 2), Tuple(x, 3)), finite_set(finite_set(1), 3)
     ({1, 2}, {(1, 2), (x, 3)}, Union({3}, FiniteSet({1})))
+    >>> finite_set(frozenset({1, 2}))
+    FiniteSet({1, 2})
     """
     exprs: list[Expr] = []
     points: list[Tuple] = []
     sets: list[Set] = []
     for e in elements:
-        if isinstance(e, Set):
-            sets.append(e)
-        elif isinstance(e, Tuple):
-            points.append(e)
-        elif isinstance(e, tuple):
-            points.append(Tuple(*e))
+        given = _to_element(e)
+        if isinstance(given, Set):
+            sets.append(given)
+        elif isinstance(given, Tuple):
+            points.append(given)
         else:
-            exprs.append(to_expr(e))
+            exprs.append(given)
     if points or sets:
         parts: list[Set] = []
         if exprs:
@@ -1056,9 +1092,15 @@ class Contains(Boolean):
         return 'Contains(%s, %s)' % (printer.doprint(self._x), printer.doprint(self._s))
 
 
-def contains(x: TUnion[ExprLike, Set, Tuple], s: Set) -> Boolean:
-    """Whether ``x`` is an element of ``s``, evaluated."""
-    return s.contains(x)
+def contains(x: FiniteElement, s: SetLike) -> Boolean:
+    """Whether ``x`` is an element of ``s``, evaluated (a Python tuple is
+    a point, a Python set or frozenset the finite set of its elements).
+
+    >>> from sympy_extras.sets import contains, finite_set
+    >>> contains((1, 2), finite_set((1, 2), (3, 4))), contains(3, {1, 2})
+    (True, False)
+    """
+    return _to_set(s).contains(x)
 
 
 def _member(s: Set, e: Basic) -> Boolean:
@@ -1135,12 +1177,19 @@ def _finite_kind_elements(s: Set) -> Optional[tuple[Basic, ...]]:
 
 
 # PORTED FROM SYMPY: sympy/sets/sets.py:simplify_union
-def union(*sets: Set) -> Set:
-    """The union, evaluated (SymPy's ``Union``)."""
+def union(*sets: SetLike) -> Set:
+    """The union, evaluated (SymPy's ``Union``; a Python set or frozenset
+    is the finite set of its elements, as in SymPy).
+
+    >>> from sympy_extras.sets import interval, union
+    >>> union({2, 3}, interval(0, 1))
+    Union({2, 3}, Interval(0, 1))
+    """
     args: list[Set] = []
-    for s in sets:
-        if not isinstance(s, Set):
+    for given in sets:
+        if not isinstance(given, (Set, AbstractSet)):
             raise TypeError('Input args to Union must be Sets')
+        s = _to_set(given)
         # SymPy's _new_args_filter: nested unions flattened
         args.extend(s.sets if isinstance(s, Union) else [s])
     if not args:
@@ -1318,12 +1367,14 @@ def _handle_finite_sets(args: list[Set]) -> Optional[Set]:
 
 
 # PORTED FROM SYMPY: sympy/sets/sets.py:simplify_intersection
-def intersection(*sets: Set) -> Set:
-    """The intersection, evaluated (SymPy's ``Intersection``)."""
+def intersection(*sets: SetLike) -> Set:
+    """The intersection, evaluated (SymPy's ``Intersection``; a Python set
+    or frozenset is the finite set of its elements, as in SymPy)."""
     args: list[Set] = []
-    for s in sets:
-        if not isinstance(s, Set):
+    for given in sets:
+        if not isinstance(given, (Set, AbstractSet)):
             raise TypeError('Input args to Intersection must be Sets')
+        s = _to_set(given)
         args.extend(s.sets if isinstance(s, Intersection) else [s])
     args = _dedupe_sets(args)
     ordered_args = ordered(args)
@@ -1367,9 +1418,14 @@ def intersection(*sets: Set) -> Set:
     return Intersection(*work)
 
 
+def complement(a: SetLike, b: SetLike) -> Set:
+    """``a - b``, evaluated (SymPy's ``Complement``; a Python set or
+    frozenset is the finite set of its elements, as in SymPy)."""
+    return _complement_sets(_to_set(a), _to_set(b))
+
+
 # PORTED FROM SYMPY: sympy/sets/sets.py:Complement.reduce
-def complement(a: Set, b: Set) -> Set:
-    """``a - b``, evaluated (SymPy's ``Complement``)."""
+def _complement_sets(a: Set, b: Set) -> Set:
     if b == UniversalSet or a.is_subset(b) is True:
         return EmptySet
     if isinstance(b, Union):
@@ -1507,13 +1563,15 @@ class ProductSet(Set):
 
 
 # PORTED FROM SYMPY: sympy/sets/sets.py:ProductSet.__new__
-def product_set(*sets: Set) -> Set:
-    """The Cartesian product, evaluated (empty when a factor is)."""
+def product_set(*sets: SetLike) -> Set:
+    """The Cartesian product, evaluated (empty when a factor is; a Python
+    set or frozenset is the finite set of its elements, as in SymPy)."""
     if not sets:
         raise ValueError('the product of no set is not ported (SymPy gives FiniteSet(()))')
-    if any(isinstance(s, EmptySetClass) for s in sets):
+    factors = [_to_set(s) for s in sets]
+    if any(isinstance(s, EmptySetClass) for s in factors):
         return EmptySet
-    return ProductSet(*sets)
+    return ProductSet(*factors)
 
 
 class PointSet(Set):
@@ -1678,11 +1736,13 @@ def _as_point(b: Basic) -> Tuple:
 
 
 # PORTED FROM SYMPY: sympy/sets/sets.py:FiniteSet.__new__
-def point_set(*points: Tuple) -> Set:
+def point_set(*points: TUnion[Tuple, tuple[ExprLike, ...]]) -> Set:
     """The finite set of points, evaluated: duplicates removed, in SymPy's
-    canonical order, empty is :data:`EmptySet`."""
+    canonical order, empty is :data:`EmptySet` (a Python tuple is a
+    point)."""
     unique: list[Tuple] = []
-    for p in points:
+    for given in points:
+        p = given if isinstance(given, Tuple) else Tuple(*given)
         if p not in unique:
             unique.append(p)
     if not unique:
@@ -1797,11 +1857,13 @@ def _as_set(b: Basic) -> Set:
 
 
 # PORTED FROM SYMPY: sympy/sets/sets.py:FiniteSet.__new__
-def set_of_sets(*elements: Set) -> Set:
+def set_of_sets(*elements: SetLike) -> Set:
     """The finite set of sets, evaluated: duplicates removed, in SymPy's
-    order (by infimum), empty is :data:`EmptySet`."""
+    order (by infimum), empty is :data:`EmptySet` (a Python set or
+    frozenset is the finite set of its elements)."""
     unique: list[Set] = []
-    for e in elements:
+    for given in elements:
+        e = _to_set(given)
         if e not in unique:
             unique.append(e)
     if not unique:

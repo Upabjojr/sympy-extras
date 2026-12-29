@@ -162,7 +162,7 @@ function (see AGENTS.md).
 | [`sinh` and `cosh` of `acoth`](#compositions-with-inverse-functions) | forms right on the whole plane (SymPy's have the wrong sign on `(-1, 0)`) | none |
 | [`Eq` with a `CRootOf`](#equality-with-a-crootof) | decided exactly against algebraic numbers | none |
 | [Finite sets of tuples](#finite-sets-of-tuples) | built by `finite_set` (a `PointSet`); `FiniteSet` holds expressions and raises `TypeError` for a tuple; elements of several kinds give a union | `finite_set`, `point_set` |
-| [SymPy's spellings of equations, points and sets](#sympys-spellings-of-equations-points-and-sets) | a bare expression in `solveset` is `expr = 0`; SymPy's `FiniteSet` of elements of several kinds is the union of a native set of each kind, and back | write the relation |
+| [SymPy's spellings of equations, points and sets](#sympys-spellings-of-equations-points-and-sets) | a bare expression in `solveset` is `expr = 0`; SymPy's `FiniteSet` of elements of several kinds is the union of a native set of each kind, and back; a Python tuple is a point and a Python set a finite set in the functions and the methods of the sets (not in the unevaluated classes) | write the relation, `Tuple`, `finite_set` |
 | [The domain of `Poly.monic` over `ZZ[a]`](#the-domain-of-polymonic) | `QQ[a]` for a numeric leading coefficient (SymPy: `ZZ(a)`) | build the `Poly` over `ZZ(a)` |
 | [Non-elementary integrals in Riccati solutions](#non-elementary-integrals-in-riccati-solutions) | an integral which Risch's algorithm proves not elementary is tried for a tenth of the time limit | raise `settings.timeout` |
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
@@ -2938,6 +2938,28 @@ functions could not work).
 >>> s = from_sympy(sympy.FiniteSet(1, sympy.Tuple(1, 2)))
 >>> s, s.contains(Tuple(1, 2)), to_sympy(s, evaluate=False)
 (Union({1}, {(1, 2)}), True, {1, (1, 2)})
+
+```
+
+A Python tuple is a point (a `Tuple`) and a Python set or frozenset the
+finite set of its elements, as SymPy's `sympify` makes them, in the
+evaluating functions of the sets (`finite_set`, `point_set`,
+`set_of_sets`, `union`, `intersection`, `complement`, `product_set`,
+`contains`, `image_set`, `condition_set`) and in the methods of `Set`
+(`contains`, `union`, `intersect`, `complement`, `|`, `&`, `-`); the
+variables of `image_set` may be a symbol or a Python tuple of symbols, as
+SymPy's `Lambda` takes them (known bugs, batch 34: these raised
+`TypeError` or `AttributeError`). A list is no set, as in SymPy. The
+unevaluated classes (`Union`, `Contains`, `ConditionSet`, `PowerSet`,
+...) take no Python tuple or set: SymPy's constructors of the same names
+evaluate, and their counterparts here are the functions.
+
+```python
+>>> from sympy_extras.sets import condition_set, contains, finite_set, image_set, interval, union
+>>> contains((1, 2), finite_set((1, 2), (3, 4))), union({2, 3}, interval(0, 1))
+(True, Union({2, 3}, Interval(0, 1)))
+>>> interval(0, 1) - {1}, image_set(x, x**2, {-1, 1}), condition_set((x, y), Eq(x, y), {(1, 1), (1, 2)})
+(Interval.Ropen(0, 1), ImageSet(Lambda(x, x**2), {-1, 1}), {(1, 1)})
 
 ```
 

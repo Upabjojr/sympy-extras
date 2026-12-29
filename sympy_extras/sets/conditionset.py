@@ -35,7 +35,7 @@ Union(ConditionSet(x, x > 0, {a}), {2})
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Final, Iterable, Mapping, Optional
+from typing import Final, Iterable, Mapping, Optional, Union as TUnion
 
 from sympy_extras.core.basic import Basic, NodePrinter, NonRealComparison, ReplacementRule
 from sympy_extras.core.containers import Tuple
@@ -43,8 +43,8 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, BooleanLike, and_, false, to_boolean, true
 from sympy_extras.core.symbol import Symbol
 
-from .sets import (Contains, EmptySet, EmptySetClass, FiniteSet, PointSet, ProductSet, Set, UniversalSet,
-    _may_be_a_tuple, finite_set, intersection, point_set, union)
+from .sets import (Contains, EmptySet, EmptySetClass, FiniteSet, PointSet, ProductSet, Set, SetLike, UniversalSet,
+    _may_be_a_tuple, _to_set, finite_set, intersection, point_set, union)
 
 __all__ = ['ConditionSet', 'condition_set']
 
@@ -273,10 +273,26 @@ def _equations_of_numbers(condition: Boolean) -> Boolean:
     return to_boolean(condition._xreplace_evaluated(rule)) if rule else condition
 
 
-# PORTED FROM SYMPY: sympy/sets/conditionset.py:ConditionSet.__new__
-def condition_set(sym: Basic, condition: BooleanLike, base_set: Set = UniversalSet) -> Set:
+def condition_set(sym: TUnion[Basic, tuple[Symbol, ...]], condition: BooleanLike, base_set: SetLike = UniversalSet) -> Set:
     """The elements of ``base_set`` at which ``condition`` holds, evaluated
-    as SymPy's ``ConditionSet`` constructor does."""
+    as SymPy's ``ConditionSet`` constructor does. The unknown may be a
+    Python tuple of symbols and the base set a Python set or frozenset
+    (the finite set of its elements), as SymPy converts them (known bugs,
+    batch 34: they raised ``TypeError`` and ``AttributeError``); the
+    condition is a Boolean, as in SymPy (a bare expression raises
+    ``TypeError``).
+
+    >>> from sympy_extras.core import Eq, Symbol
+    >>> from sympy_extras.sets import condition_set
+    >>> x, y = Symbol('x'), Symbol('y')
+    >>> condition_set(x, Eq(x**2, 1), {1, 2}), condition_set((x, y), Eq(x, y), {(1, 1), (1, 2)})
+    ({1}, {(1, 1)})
+    """
+    return _condition_set(Tuple(*sym) if isinstance(sym, tuple) else sym, condition, _to_set(base_set))
+
+
+# PORTED FROM SYMPY: sympy/sets/conditionset.py:ConditionSet.__new__
+def _condition_set(sym: Basic, condition: BooleanLike, base_set: Set) -> Set:
     unknowns = _unknowns(sym)
     if len(set(unknowns)) != len(unknowns):
         raise ValueError('Duplicate symbols detected')
