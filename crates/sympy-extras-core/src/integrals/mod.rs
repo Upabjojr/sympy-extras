@@ -51,6 +51,7 @@ pub mod risch;
 pub mod series;
 pub mod slater;
 pub mod summability;
+pub mod superelliptic;
 pub mod tables;
 pub mod telescoping;
 pub mod trager;

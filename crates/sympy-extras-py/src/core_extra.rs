@@ -560,3 +560,69 @@ fn call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult<Obj<'py
     };
     to_python(py, &value)
 }
+
+/// The functions of `integrals/superelliptic.py` for the agree tests, a
+/// polynomial the `Tuple` of its coefficients, highest degree first:
+/// `(genus, n, d)`, `(good_reduction, P, n, p)`, `(point_counts, P, n, p,
+/// count)`, `(l_polynomial, P, n, p)`, `(jacobian_order, L, p, f)`,
+/// `(integral_minimal_polynomial, minpoly)`, `(residue_degree, minpoly, p)`,
+/// `(torsion_bound, P, n[, minpoly])`, `(torsion_orders, bound)`; lists are
+/// `Tuple`s, `NONE` stands for `None`.
+pub(crate) fn superelliptic(a: &[Basic]) -> PyResult<Basic> {
+    use sympy_extras_core::core::basic::Head;
+    use sympy_extras_core::integrals::superelliptic as se;
+    let wrong = |v: &Basic| PyTypeError::new_err(format!("{} is not of the expected kind", v));
+    let at = |i: usize| a.get(i).ok_or_else(|| PyTypeError::new_err("an argument is missing"));
+    let natural = |i: usize| -> PyResult<u64> {
+        let v: &Basic = at(i)?;
+        v.to_string().parse::<u64>().map_err(|_| wrong(v))
+    };
+    let rationals = |i: usize| -> PyResult<Vec<Rat>> {
+        at(i)?
+            .args()
+            .iter()
+            .map(|c| c.as_rational().cloned().ok_or_else(|| wrong(c)))
+            .collect()
+    };
+    let integers = |v: &[Int]| Basic::new(Head::Tuple, v.iter().cloned().map(Basic::integer).collect());
+    let none = || rc::symbol::Symbol::new("NONE", &[]).0;
+    let operation: String = at(0)?.to_string();
+    Ok(match operation.as_str() {
+        "genus" => Basic::integer(Int::from(se::genus(natural(1)?, natural(2)?))),
+        "good_reduction" => se::good_reduction(&rationals(1)?, natural(2)?, natural(3)?)
+            .map_err(err)?
+            .map(|p| integers(&p.into_iter().map(Int::from).collect::<Vec<Int>>()))
+            .unwrap_or_else(none),
+        "point_counts" => {
+            let counts = se::point_counts(&rationals(1)?, natural(2)?, natural(3)?, natural(4)? as usize);
+            integers(&counts.map_err(err)?.into_iter().map(Int::from).collect::<Vec<Int>>())
+        }
+        "l_polynomial" => integers(&se::l_polynomial(&rationals(1)?, natural(2)?, natural(3)?).map_err(err)?),
+        "jacobian_order" => {
+            let l: Vec<Int> = rationals(1)?.iter().map(sympy_extras_core::numbers::numer).collect();
+            Basic::integer(se::jacobian_order(&l, natural(3)? as usize))
+        }
+        "integral_minimal_polynomial" => {
+            let (m, c) = se::integral_minimal_polynomial(&rationals(1)?).map_err(err)?;
+            Basic::new(Head::Tuple, vec![integers(&m), Basic::integer(c)])
+        }
+        "residue_degree" => se::residue_degree(Some(&rationals(1)?), natural(2)?)
+            .map_err(err)?
+            .map(|f| Basic::integer(Int::from(f)))
+            .unwrap_or_else(none),
+        "torsion_bound" => {
+            let minpoly: Option<Vec<Rat>> = if a.len() > 3 { Some(rationals(3)?) } else { None };
+            se::torsion_bound(&rationals(1)?, natural(2)?, minpoly.as_deref())
+                .map_err(err)?
+                .map(Basic::integer)
+                .unwrap_or_else(none)
+        }
+        "torsion_orders" => integers(&se::torsion_orders(&Int::from(natural(1)?)).map_err(err)?),
+        _ => {
+            return Err(PyTypeError::new_err(format!(
+                "no function {} of superelliptic",
+                operation
+            )))
+        }
+    })
+}

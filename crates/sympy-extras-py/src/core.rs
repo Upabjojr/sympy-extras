@@ -8545,15 +8545,23 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             )
         }
         "trager" => {
-            // (antiderivative|reduce|hermite|nonelementary, f, x): the antiderivative, Tuple(F, h),
-            // Tuple(g, h), True/False; NONE when not found or undecided
+            // (antiderivative|reduce|hermite|nonelementary, f, x[, rootsum]): the antiderivative, Tuple(F, h),
+            // Tuple(g, h), True/False; NONE when not found or undecided; rootsum True/False is the form of the
+            // logarithmic part of the first two
             use sympy_extras_core::integrals::trager as tg;
             let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let pair = |p: Option<(Basic, Basic)>| p.map(|(a, b)| tuple(vec![a, b])).unwrap_or_else(none);
+            let rootsum: Option<bool> = a.get(3).and_then(|v| match v.to_string().as_str() {
+                "True" => Some(true),
+                "False" => Some(false),
+                _ => None,
+            });
             match a[0].to_string().as_str() {
-                "antiderivative" => tg::trager_antiderivative(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
-                "reduce" => pair(tg::trager_reduce(&a[1], &a[2]).map_err(e)?),
+                "antiderivative" => tg::trager_antiderivative_rootsum(&a[1], &a[2], rootsum)
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                "reduce" => pair(tg::trager_reduce_rootsum(&a[1], &a[2], rootsum).map_err(e)?),
                 "hermite" => pair(tg::hermite_reduce_algebraic(&a[1], &a[2]).map_err(e)?),
                 _ => match tg::is_nonelementary_algebraic(&a[1], &a[2]).map_err(e)? {
                     Some(true) => sympy_extras_core::core::logic::true_(),
@@ -8562,6 +8570,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 },
             }
         }
+        "superelliptic" => crate::core_extra::superelliptic(&a)?,
         "manualintegrate" => {
             // (integrate, f, x) -> the antiderivative; (steps, f, x) -> the tree of the rule names
             use sympy_extras_core::integrals::manualintegrate as mi;
