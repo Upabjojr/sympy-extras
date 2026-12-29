@@ -1381,6 +1381,7 @@ pub fn verified_antiderivative(
 /// `special_values` the isolated values of the parameters get cases
 /// (`indefinite_integral`).
 pub fn indefinite_integral(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     indefinite(f, x, assumptions, special_values, true)
 }
 

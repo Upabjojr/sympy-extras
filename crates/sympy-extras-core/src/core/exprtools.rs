@@ -451,6 +451,7 @@ pub fn gcd_terms_sum(terms: &[Basic], isprimitive: bool, clear: bool, fraction: 
 /// The terms put over a common denominator with their content and their
 /// common factors taken out (`gcd_terms`).
 pub fn gcd_terms(e: &Basic, isprimitive: bool, clear: bool, fraction: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     if e.is_add() {
         return gcd_terms_sum(e.args(), isprimitive, clear, fraction);
     }
@@ -705,6 +706,7 @@ fn factor_sum(e: &Basic, radical: bool, clear: bool, fraction: bool, sign: bool)
 /// The common factors of the terms taken out, in every node
 /// (`factor_terms`).
 pub fn factor_terms(e: &Basic, radical: bool, clear: bool, fraction: bool, sign: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     if e.args().is_empty() {
         return Ok(e.clone());
     }
@@ -1247,6 +1249,7 @@ fn next_permutation(places: &mut [usize]) -> bool {
 /// rest factored as a commutative polynomial whose factors are put back in
 /// an order which gives the sum (`factor_nc`).
 pub fn factor_nc(expr: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     use super::function::{expand_with, Hints};
     use super::subs::{subs_mapping, subs_pairs};
     use crate::polys::polytools::{factor, gcd_expr};

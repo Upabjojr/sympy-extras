@@ -1778,6 +1778,7 @@ pub fn mellin_kernel(f: &Basic, x: &Basic, cutoff: Option<&str>) -> PolyResult<O
 
 /// The Mellin transform of `f` in `s` (`mellin_transform`).
 pub fn mellin_transform(f: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<MellinTransform>> {
+    let _evaluating = crate::core::parameters::evaluating();
     // a step at 1 beside a kernel cut there: (1 - x)**(b - 1)*Heaviside(1 - x)
     let (constant, dependent) = as_independent(f, x, false)?;
     let factors: Vec<Basic> = crate::core::expr::factors_of(&dependent);

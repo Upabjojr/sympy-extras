@@ -1240,6 +1240,7 @@ pub fn roots_quartic(f: &Poly) -> PolyResult<Vec<Basic>> {
 /// (docs/conventions.md): the root of `2*x + 1 - exp(3)` is `-1/2 +
 /// exp(3)/2`.
 pub fn roots(f: &Basic, gens: &[Basic], cubics: bool, quartics: bool, filter: RootFilter) -> PolyResult<RootsResult> {
+    let _evaluating = crate::core::parameters::evaluating();
     roots_with(f, gens, cubics, quartics, filter, None)
 }
 
@@ -1253,6 +1254,7 @@ pub fn roots_with(
     filter: RootFilter,
     predicate: RootPredicate,
 ) -> PolyResult<RootsResult> {
+    let _evaluating = crate::core::parameters::evaluating();
     let p: Poly = match Poly::new(f, gens) {
         Ok(p) => p,
         Err(PolyError::Polys(PolysErrorKind::GeneratorsNeeded, _)) => return Ok(RootsResult::new()),
@@ -1561,6 +1563,7 @@ const MAX_COMBINED: usize = 15;
 /// is not zero there) gets no case. One case, the generic one with the
 /// condition `True`, when no formula can fail (`roots_cases`).
 pub fn roots_cases(f: &Basic, gens: &[Basic], cubics: bool, quartics: bool) -> PolyResult<Vec<RootsCase>> {
+    let _evaluating = crate::core::parameters::evaluating();
     use crate::core::logic::{and_, true_};
     let (generic, (met, formulas)) = recorded(f, gens, cubics, quartics, Vec::new())?;
     if met.is_empty() {

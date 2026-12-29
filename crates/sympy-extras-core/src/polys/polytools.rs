@@ -4010,6 +4010,7 @@ fn first_poly(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Poly> {
 /// Coefficients with `I` are taken in `ZZ_I` (or `QQ_I`), other algebraic
 /// numbers with the generators given in their number field.
 pub fn gcd_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     if numbers_only(f, g, gens)? {
         if let (Some(a), Some(b)) = (f.as_rational(), g.as_rational()) {
             return Ok(Basic::from_rational(rat_from_parts(
@@ -4031,6 +4032,7 @@ pub fn gcd_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
 /// of the numerators over the gcd of the denominators, of other numbers
 /// their product.
 pub fn lcm_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     if numbers_only(f, g, gens)? {
         if let (Some(a), Some(b)) = (f.as_rational(), g.as_rational()) {
             return Ok(Basic::from_rational(rat_from_parts(
@@ -4052,6 +4054,7 @@ pub fn lcm_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
 /// element `a` it is `gcd(a, a)` (`gcd_list([-2])` is 2; SymPy returns `a`
 /// itself, sympy/sympy#32061 FE8).
 pub fn gcd_list(seq: &[Basic], gens: &[Basic]) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let Some(first) = seq.first() else {
         return Ok(Basic::zero());
     };
@@ -4068,6 +4071,7 @@ pub fn gcd_list(seq: &[Basic], gens: &[Basic]) -> PolyResult<Basic> {
 /// The lcm of a list (`1` of an empty list), folding [`lcm_expr`]; of one
 /// element `a` it is `lcm(a, a)` (`lcm_list([-x])` is `x`).
 pub fn lcm_list(seq: &[Basic], gens: &[Basic]) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let Some(first) = seq.first() else {
         return Ok(Basic::one());
     };
@@ -4092,6 +4096,7 @@ fn either_expr(r: PolyOrExpr) -> PolyResult<Basic> {
 /// coefficients (`I`, `sqrt(2)` with the generators given) over their number
 /// field.
 pub fn resultant_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let unified = || -> PolyResult<(Poly, Poly)> {
         let pf: Poly = Poly::new(f, gens)?;
         let pg: Poly = Poly::new(g, if gens.is_empty() { &pf.gens } else { gens })?;
@@ -4126,6 +4131,7 @@ pub fn resultant_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic>
 
 /// The discriminant in the first generator, as an expression.
 pub fn discriminant_expr(f: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     either_expr(Poly::new(f, gens)?.discriminant()?)
 }
 
@@ -4583,6 +4589,7 @@ fn cancel_gens_ex(p: &Basic, q: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
 /// every non-numeric factor, or `gens` with the other factors in the
 /// coefficients.
 pub fn cancel(f: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let e: Basic = crate::simplify::signsimp::signsimp(f, true)?;
     if e.is_number_class() || crate::core::expr::is_false(&e, crate::core::assumptions::Predicate::commutative) {
         return Ok(e);
@@ -5158,6 +5165,7 @@ fn polynomial_list(f: &Basic, gens: &[Basic], method: FactorMethod) -> PolyResul
 /// The constant and the irreducible factors with their multiplicities of
 /// a polynomial expression, sorted as SymPy sorts them (`factor_list`).
 pub fn factor_list(f: &Basic, gens: &[Basic]) -> PolyResult<(Basic, ExprFactors)> {
+    let _evaluating = crate::core::parameters::evaluating();
     polynomial_list(f, gens, FactorMethod::Factor)
 }
 
@@ -5182,6 +5190,7 @@ pub fn factor_list_ext(
 
 /// The constant and the square-free factors (`sqf_list`).
 pub fn sqf_list(f: &Basic, gens: &[Basic]) -> PolyResult<(Basic, ExprFactors)> {
+    let _evaluating = crate::core::parameters::evaluating();
     polynomial_list(f, gens, FactorMethod::Sqf)
 }
 
@@ -5206,6 +5215,7 @@ fn symbolic_factor(e: &Basic, gens: &[Basic], fraction: bool, method: FactorMeth
 /// (`factor`); with `deep` the subexpressions too; a noncommutative
 /// expression by [`crate::core::exprtools::factor_nc`].
 pub fn factor(e: &Basic, gens: &[Basic], deep: bool, fraction: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     if deep {
         let attempt = |b: &Basic| -> PolyResult<Basic> {
             let factored: Basic = factor(b, gens, false, true)?;
@@ -5404,6 +5414,7 @@ fn infinite_factor_list(base: &Basic, gens: &[Basic]) -> PolyResult<(Basic, Vec<
 
 /// The square-free factorisation of an expression (`sqf`).
 pub fn sqf(e: &Basic, gens: &[Basic], fraction: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     symbolic_factor(e, gens, fraction, FactorMethod::Sqf)
 }
 

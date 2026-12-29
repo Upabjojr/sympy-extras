@@ -3038,6 +3038,7 @@ fn with_opaque_parameters(expand_node: &dyn Fn(&Basic, &Basic, &Basic) -> R, ap:
 /// refused when one of its series diverges at its argument
 /// ([`divergent_series`]).
 pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option<&Basic>) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let expand_hyper = |ap: &Basic, bq: &Basic, z: &Basic| -> R {
         let function: HyperFunction = HyperFunction::new(ap.args(), bq.args())?;
         if diverges_at_one(&function, z)? {

@@ -46,6 +46,7 @@ fn is_expr(e: &Basic) -> bool {
 
 /// `expr` simplified under the assumptions and the global ones (`refine`).
 pub fn refine(expr: &Basic, assumptions: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     refine_inner(expr, assumptions)
 }
 

@@ -7440,6 +7440,7 @@ fn with_exact_floats(
 /// (`definite_integral`). An integral without parameters with decimals in it
 /// is a decimal number.
 pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic], options: &Options) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let written: Basic = integrands::null_conditions_dropped(&integrands::finite_sums_written_out(f, x)?, x)?;
     let written: Basic = integrands::cosine_integrals_as_series(&written, x, a, b)?;
     let f: &Basic = &written;

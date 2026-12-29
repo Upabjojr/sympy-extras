@@ -768,6 +768,7 @@ fn periodic_poles(e: &Basic) -> bool {
 /// The product evaluated over its limits in turn, with the cases of the
 /// special values of the parameters (`product_doit`).
 pub fn product_doit(p: &Basic, deep: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     product_doit_with(p, deep, true)
 }
 
@@ -775,6 +776,7 @@ pub fn product_doit(p: &Basic, deep: bool) -> R {
 /// the parameters at which the closed form is undefined
 /// ([`with_product_special_values`]).
 pub fn product_doit_with(p: &Basic, deep: bool, special_values: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     use crate::concrete::expr_with_limits::{limits, product_};
     let lims: Vec<Limit> = limits(p);
     let mut reps: Vec<(Basic, Basic)> = Vec::new();
@@ -849,11 +851,13 @@ pub fn product_doit_with(p: &Basic, deep: bool, special_values: bool) -> R {
 /// `Product(f, *limits)` evaluated, with a case for the isolated values of the
 /// parameters at which the closed form is undefined (`product`).
 pub fn product(f: &Basic, limit: &Limit) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     product_with(f, limit, true)
 }
 
 /// [`product`], without the cases when `special_values` is `false`.
 pub fn product_with(f: &Basic, limit: &Limit, special_values: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let p: Basic = crate::concrete::expr_with_limits::product_(f, &[tuple(limit)])?;
     if !matches!(p.head(), Head::Product) {
         return Ok(p);

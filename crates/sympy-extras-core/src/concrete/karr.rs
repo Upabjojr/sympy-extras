@@ -675,6 +675,7 @@ pub fn karr_sum(
     auto: bool,
     special_values: bool,
 ) -> R2 {
+    let _evaluating = crate::core::parameters::evaluating();
     karr_sum_with(f, index, bounds, extensions, auto, special_values, false)
 }
 
@@ -697,6 +698,7 @@ pub fn karr_sum_with(
     special_values: bool,
     new_sums: bool,
 ) -> R2 {
+    let _evaluating = crate::core::parameters::evaluating();
     let Some((a, b)) = bounds else {
         return karr_term(f, index, extensions, auto, special_values);
     };

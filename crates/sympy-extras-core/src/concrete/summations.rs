@@ -2489,6 +2489,7 @@ fn rounded_parts(lims: &[Limit]) -> Vec<(Basic, Basic)> {
 
 /// The sum evaluated over its limits in turn (`sum_doit`).
 pub fn sum_doit(s: &Basic, deep: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     sum_doit_with(s, deep, true)
 }
 
@@ -2531,6 +2532,7 @@ fn inner_sums_termwise(s: &Basic, lims: &[Limit]) -> OptR {
 /// [`sum_doit`], the closed forms with a case for the isolated values of the
 /// parameters at which they are undefined when `special_values`.
 pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     use crate::concrete::expr_with_limits::{limits, sum_};
     let lims: Vec<Limit> = limits(s);
     let rounded: Vec<(Basic, Basic)> = rounded_parts(&lims);
@@ -2696,12 +2698,14 @@ fn where_converging(s: &Basic, f: &Basic, limits: &Limit, special_values: bool, 
 
 /// `Sum(f, *limits)` evaluated (`summation`).
 pub fn summation(f: &Basic, limit: &Limit) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     summation_with(f, limit, true)
 }
 
 /// [`summation`], with a case for the isolated values of the parameters at
 /// which the closed form is undefined when `special_values`.
 pub fn summation_with(f: &Basic, limit: &Limit, special_values: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let s: Basic = crate::concrete::expr_with_limits::sum_(f, &[tuple(limit)])?;
     if !matches!(s.head(), Head::Sum) {
         return Ok(s);

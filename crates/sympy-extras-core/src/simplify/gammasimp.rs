@@ -724,6 +724,7 @@ fn rewrite_gamma(e: &Basic, piecewise: bool) -> PolyResult<Basic> {
 /// gamma) simplified (`gammasimp`): with the values of the expression at the
 /// integer points which the assumptions of the symbols allow.
 pub fn gammasimp(expr: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     gammasimp_with(expr, false)
 }
 
@@ -731,6 +732,7 @@ pub fn gammasimp(expr: &Basic) -> PolyResult<Basic> {
 /// gamma functions, an identity of meromorphic functions, as the
 /// algorithms on hypergeometric terms need it.
 pub fn gammasimp_with(expr: &Basic, generic: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let found: Basic = gammasimp_generic(expr)?;
     if found == *expr {
         return Ok(expr.clone());
@@ -748,6 +750,7 @@ pub fn gammasimp_with(expr: &Basic, generic: bool) -> PolyResult<Basic> {
 /// the integer points where a binomial is not its quotient of gamma
 /// functions are not looked at.
 pub fn gammasimp_generic(expr: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let e: Basic = rewrite_gamma(expr, true)?;
     let functions: Vec<Basic> = applications(&e);
     if !functions.iter().any(is_gamma) {
@@ -874,17 +877,20 @@ fn gamma_as_comb(expr: &Basic) -> PolyResult<Basic> {
 /// value of the expression at every integer point which the assumptions of
 /// the symbols allow and where the expression is finite.
 pub fn combsimp(expr: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     combsimp_with(expr, false)
 }
 
 /// `combsimp(expr, generic=True)`: the points `n < 0 <= k` of a binomial
 /// are not looked at, as the algorithms on hypergeometric terms need it.
 pub fn combsimp_generic(expr: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     combsimp_with(expr, true)
 }
 
 /// `combsimp(expr, generic)`.
 pub fn combsimp_with(expr: &Basic, generic: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     // binomial(n, k) is 0 for a negative integer k, whatever n: for an upper
     // index which may be a negative integer the quotient of gamma functions,
     // symmetric in k and n - k, is not both binomial(n, k) and

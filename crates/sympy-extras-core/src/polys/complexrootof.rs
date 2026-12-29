@@ -678,6 +678,7 @@ pub fn all_roots(f: &Basic, x: Option<&Basic>, radicals: bool) -> PolyResult<Vec
 
 /// The real roots of `f` with multiplicities, increasing (`real_roots`).
 pub fn real_roots(f: &Basic, x: Option<&Basic>, radicals: bool) -> PolyResult<Vec<Basic>> {
+    let _evaluating = crate::core::parameters::evaluating();
     let (coefficients, gen) = as_poly(f, x)?;
     if coefficients.len() < 2 {
         return Ok(Vec::new());

@@ -676,6 +676,7 @@ fn models_of(formula: &Basic, facts: &Facts, all: bool) -> PolyResult<(Vec<Model
 /// Whether a formula can be true (`satisfiable`; Mathematica's
 /// `SatisfiableQ` with `FindInstance`).
 pub fn satisfiable(formula: &Basic, assumptions: &[Basic], domain: Option<&Basic>) -> PolyResult<Sat> {
+    let _evaluating = crate::core::parameters::evaluating();
     let (f, facts, back) = prepared(formula, assumptions, domain)?;
     let (mut models, unknown, _) = models_of(&f, &facts, false)?;
     if let Some(m) = models.pop() {

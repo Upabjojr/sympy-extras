@@ -945,6 +945,7 @@ pub fn refine_boolean_under(formula: &Basic, facts: &Facts) -> R {
 
 /// An expression refined under assumptions (`refine`).
 pub fn refine(expr: &Basic, assumptions: &[Basic], domain: Option<&Basic>) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let syms: Vec<Basic> = expr.free_symbols().into_iter().collect();
     let facts: Facts = facts_of(assumptions, domain, &syms)?;
     let refiner: Refiner = Refiner::new(facts);
@@ -1261,6 +1262,7 @@ pub fn simplify(
     inverse: bool,
     doit: bool,
 ) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let syms: Vec<Basic> = expr.free_symbols().into_iter().collect();
     let facts: Facts = facts_of(assumptions, domain, &syms)?;
     let refiner: Refiner = Refiner::new(facts);

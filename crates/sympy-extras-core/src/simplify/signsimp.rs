@@ -109,6 +109,7 @@ fn undo(e: &Basic) -> PolyResult<Basic> {
 /// outside (SymPy's `signsimp`); with `evaluate = false` such a sum is the
 /// unevaluated `-1*(-sum)`.
 pub fn signsimp(e0: &Basic, evaluate: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     if e0.args().is_empty() {
         return Ok(e0.clone());
     }

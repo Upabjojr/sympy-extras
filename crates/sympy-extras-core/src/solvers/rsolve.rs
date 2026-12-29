@@ -154,6 +154,7 @@ fn value_or_constant(values: &Values, i: i64) -> Basic {
 /// k)` with constant coefficients goes to [`rsolve_bivariate`], `init` giving
 /// its boundary values (`rsolve`).
 pub fn rsolve(equation: &Basic, y: &Basic, init: &[(Basic, Basic)]) -> PolyResult<Option<Basic>> {
+    let _evaluating = crate::core::parameters::evaluating();
     if y.args().len() == 2 {
         // recurrences in two indices, init the boundary values
         if init.iter().any(|(key, _)| !matches!(key.head(), Head::Undefined(_))) {

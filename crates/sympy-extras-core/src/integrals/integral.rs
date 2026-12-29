@@ -233,6 +233,7 @@ pub fn print(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
 /// again when it is not found), the integrals of its integrand evaluated
 /// first (`doit`).
 pub fn doit(e: &Basic) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let (function, x, bounds) = parts(e);
     // the integrals of the integrand first, as SymPy's deep doit:
     // Integral(Integral(x*y, x), y).doit() stayed, the integrators do not

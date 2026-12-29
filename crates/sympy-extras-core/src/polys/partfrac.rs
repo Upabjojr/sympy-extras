@@ -716,6 +716,7 @@ pub fn apart_ext(e: &Basic, x: Option<&Basic>, full: bool, extension: &Extension
 /// the roots of the square-free factors of the denominator); non-commutative
 /// and multivariate decompositions are `NotImplemented`.
 pub fn apart(e: &Basic, x: Option<&Basic>, full: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     if e.args().is_empty() {
         return Ok(e.clone());
     }

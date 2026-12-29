@@ -1817,6 +1817,7 @@ impl FormalPowerSeries {
     /// The series truncated before `x**n`, without the order term
     /// (`polynomial`).
     pub fn polynomial(&self, n: i64) -> R {
+        let _evaluating = crate::core::parameters::evaluating();
         let offset: Basic = self.degree(&subs(&self.xk.formula, &self.xk.variable, &Basic::zero())?)?;
         let below = |i: i64, bound: i64| -> PolyResult<bool> { lt(&add(&[offset.clone(), int(i)])?, &int(bound)) };
         let mut terms: Vec<Basic> = Vec::new();
@@ -1941,6 +1942,7 @@ impl FormalPowerSeries {
 
     /// The series truncated at `O(x**n)` (`truncate`).
     pub fn truncate(&self, n: i64) -> R {
+        let _evaluating = crate::core::parameters::evaluating();
         let x0: Basic = if matches!(self.x0.head(), Head::NegativeInfinity) {
             Basic::oo()
         } else {
@@ -2424,6 +2426,7 @@ impl FiniteFps {
 
     /// The first `n` terms (`_eval_terms`, `polynomial`).
     pub fn polynomial(&self, n: usize) -> R {
+        let _evaluating = crate::core::parameters::evaluating();
         match self {
             FiniteFps::Product(f, g) => {
                 // the coefficient of x**j from the j-th term, which has the
@@ -2506,6 +2509,7 @@ impl FiniteFps {
 
     /// The series truncated at `O(x**n)` (`truncate`).
     pub fn truncate(&self, n: usize) -> R {
+        let _evaluating = crate::core::parameters::evaluating();
         let ffps: &FormalPowerSeries = self.ffps();
         let pt_xk: Basic = Seq::Formula(ffps.xk.clone()).coeff(&int(n as i64))?;
         let o: Basic = crate::core::order::order(&pt_xk, &[(ffps.x.clone(), ffps.x0.clone())])?;
@@ -2596,6 +2600,7 @@ pub fn fps(
     rational: bool,
     full: bool,
 ) -> PolyResult<Fps> {
+    let _evaluating = crate::core::parameters::evaluating();
     let x: Basic = match x {
         Some(x) => x.clone(),
         None => {

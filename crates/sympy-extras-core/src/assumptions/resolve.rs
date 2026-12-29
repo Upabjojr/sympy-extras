@@ -50,6 +50,7 @@ fn qe_prefix(prefix: &Prefix) -> Vec<(crate::polys::cad::qe::Quantifier, Basic)>
 /// Eliminate the quantifiers of a formula (`resolve`); `domain` `None` is
 /// the reals.
 pub fn resolve(formula: &Basic, domain: Option<&Basic>, assumptions: &[Basic], method: Option<Method>) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let reals: Basic = crate::sets::sets::reals();
     let domain_: &Basic = domain.unwrap_or(&reals);
     match domain_.head() {

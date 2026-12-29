@@ -100,6 +100,7 @@ fn is_coercion_failed(e: &PolyError) -> bool {
 /// The cancelled expression as the quotient of its numerator by its
 /// denominator plus the cancelled remainder over the denominator.
 pub fn ratsimp(e: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let (f, g) = crate::core::expr::as_numer_denom(&cancel(e, &[])?)?;
     let both: [Basic; 2] = [f.clone(), g.clone()];
     let divided: Option<(Basic, Basic)> = match joint_rings(&both, false) {

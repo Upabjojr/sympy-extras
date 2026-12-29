@@ -247,6 +247,7 @@ pub fn split_surds(expr: &Basic) -> PolyResult<(Basic, Basic, Basic)> {
 /// sum of square roots of rational numbers (the negative ones included); as
 /// they are otherwise (`rad_rationalize`).
 pub fn rad_rationalize(num: &Basic, den: &Basic) -> PolyResult<(Basic, Basic)> {
+    let _evaluating = crate::core::parameters::evaluating();
     let (mut num, mut den) = (num.clone(), den.clone());
     while den.is_add() {
         crate::timeout::check()?;
@@ -666,12 +667,14 @@ fn count(e: &Basic) -> PolyResult<i64> {
 /// denominator is rationalized only when the conjugate (or the new
 /// denominator) is proved nonzero.
 pub fn radsimp(e: &Basic, symbolic: bool, max_terms: usize) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     radsimp_with(e, symbolic, max_terms, false)
 }
 
 /// `radsimp`; `generic` gives SymPy's result, equal to the input at generic
 /// values of the symbols only.
 pub fn radsimp_with(e: &Basic, symbolic: bool, max_terms: usize, generic: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     use super::signsimp::signsimp;
     if matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e) {
         return Ok(e.clone());
@@ -1198,6 +1201,7 @@ fn is_non_expr(e: &Basic) -> bool {
 /// The terms of a sum grouped by the powers of `syms` (`collect`, the
 /// order term distributed).
 pub fn collect(e: &Basic, syms: &[Basic], func: Option<Transform>, exact: Option<bool>) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     collected_expr(e, syms, func, exact)
 }
 
@@ -1209,6 +1213,7 @@ pub fn collect_dict(
     func: Option<Transform>,
     exact: Option<bool>,
 ) -> PolyResult<Vec<(Basic, Basic)>> {
+    let _evaluating = crate::core::parameters::evaluating();
     match collect_inner(e, syms, func, false, exact)? {
         Collected::Dict(d) => Ok(d),
         Collected::Expr(_) => Err(crate::error::PolyError::Type("a dictionary is expected".to_string())),
@@ -1217,6 +1222,7 @@ pub fn collect_dict(
 
 /// `collect` applied to every sum of the tree, bottom up (`rcollect`).
 pub fn rcollect(e: &Basic, vars: &[Basic]) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     if e.args().is_empty() || !vars.iter().any(|v| e.has(v)) {
         return Ok(e.clone());
     }

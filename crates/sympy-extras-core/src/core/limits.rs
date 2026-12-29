@@ -161,6 +161,7 @@ pub fn print(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
 /// The limit of `e` as `z` goes to `z0` from `dir` (`+`, `-`, `+-`); the
 /// unevaluated `Limit` when it is not found (`limit`).
 pub fn limit(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     doit(&limit_node(e, z, z0, dir)?, false)
 }
 
@@ -169,11 +170,13 @@ pub fn limit(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
 /// (`limit(..., cases=True)`, `crate::series::limitcases`): `limit(x/(x +
 /// b), x, 0)` is `Piecewise((1, Eq(b, 0)), (0, True))`.
 pub fn limit_with_cases(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     doit_with_cases(&limit_node(e, z, z0, dir)?, false)
 }
 
 /// `Limit.doit(deep, cases=True)` (`Limit._doit_with_cases`).
 pub fn doit_with_cases(node: &Basic, deep: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let (e, z, z0, dir) = parts(node);
     let generic: Basic = match doit(node, deep) {
         Ok(found) => found,
@@ -493,6 +496,7 @@ fn doit_with_rules(node: &Basic, deep: bool) -> R {
 
 /// `Limit.doit`: the limit, the node itself when it is not found.
 pub fn doit(node: &Basic, deep: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     if zoo_times_zero(&node.args()[0], &node.args()[1])? {
         // zoo times a function which cancels to 0 is nan at every point (the case c = 1 of sympy/sympy#5172, a
         // quotient 0/0, was searched for two minutes and left unevaluated)

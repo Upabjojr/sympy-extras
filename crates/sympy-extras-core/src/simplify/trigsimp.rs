@@ -169,6 +169,7 @@ fn futrig_node(e: &Basic) -> R {
 /// `_futrig` bottom up, and on the hyperbolic functions through their
 /// trigonometric forms with `hyper` (`futrig`).
 pub fn futrig(e: &Basic, hyper: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     if e.args().is_empty() {
         return Ok(e.clone());
     }
@@ -203,6 +204,7 @@ pub enum Method {
 /// (sympy/sympy#30649; SymPy leaves them, the exponentials of real arguments
 /// stay as they are).
 pub fn trigsimp(e: &Basic, method: Method) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut e: Basic = e.clone();
     if has_imaginary_exponential(&e) {
         let rewritten: Basic = exptrigsimp(&e)?;
@@ -381,6 +383,7 @@ fn exp_products(b: &Basic) -> R {
 /// operations; `cosh`/`sinh`/`tanh` recognised in products with
 /// `1 +- exp(x)` (`exptrigsimp`).
 pub fn exptrigsimp(e0: &Basic) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let hints = crate::core::rewriting::RewriteHints::default();
     let mut both: Vec<Function> = TRIG.to_vec();
     both.extend(HYPER);

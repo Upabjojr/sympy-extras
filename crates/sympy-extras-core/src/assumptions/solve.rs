@@ -4604,6 +4604,7 @@ pub fn solve(
     domain: Option<&Basic>,
     cases: bool,
 ) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     solve_by_rule(items, symbols, assumptions, domain, cases, Some(DomainRule::Formula))
 }
 
@@ -4672,6 +4673,7 @@ pub fn solve_by_rule(
     cases: bool,
     domain_rule: Option<DomainRule>,
 ) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     finite_bases_enumerated(solve_before_enumeration(
         items,
         symbols,

@@ -69,6 +69,32 @@ pub fn distribute_guard(flag: bool) -> Guard {
     }
 }
 
+/// The switches of [`evaluating`], restored when dropped.
+pub struct Evaluating {
+    _evaluate: Guard,
+    _distribute: Guard,
+}
+
+/// Python's decorator `evaluating` of the public algorithms, as the first
+/// line of their bodies: evaluation and distribution are on until the value is
+/// dropped, whatever the guards around the call say, and the switches of the
+/// caller are put back afterwards. `None` when both are on already.
+///
+/// The guards change how the user's own expressions are built, not what the
+/// algorithms compute: run with evaluation off, `simplify` never returned and
+/// `factor` returned `1*1*(...)` (known bugs, batch 31; sympy/sympy#32043
+/// GP17). The results are not rebuilt unevaluated afterwards.
+#[must_use]
+pub fn evaluating() -> Option<Evaluating> {
+    if evaluate() && distribute() {
+        return None;
+    }
+    Some(Evaluating {
+        _evaluate: evaluate_guard(true),
+        _distribute: distribute_guard(true),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,5 +114,17 @@ mod tests {
             assert!(!distribute());
         }
         assert!(evaluate() && distribute());
+    }
+
+    #[test]
+    fn algorithms_evaluate_inside_a_guard() {
+        assert!(evaluating().is_none());
+        let _outer = evaluate_guard(false);
+        let _d = distribute_guard(false);
+        {
+            let _evaluating = evaluating();
+            assert!(evaluate() && distribute());
+        }
+        assert!(!evaluate() && !distribute());
     }
 }

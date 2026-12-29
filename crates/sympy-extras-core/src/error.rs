@@ -138,10 +138,28 @@ pub fn is_unknown_sign(e: &PolyError) -> bool {
     matches!(e, PolyError::NotImplemented(m) if m.starts_with(UNKNOWN_SIGN_MARKER))
 }
 
+/// The marker of a `NoLeadingTerm` (a `NotImplementedError` of the Python
+/// core: Gruntz's algorithm found no leading term `c*w**e` in the most rapidly
+/// varying `w`, the coefficient still depends on `w`: a bounded oscillation
+/// such as `floor(1/w)*w`; `limit` leaves the limit unevaluated), left out of
+/// the printed message.
+pub const NO_LEADING_TERM_MARKER: &str = "\u{1}no leading term\u{1}";
+
+/// A `NoLeadingTerm`.
+pub fn no_leading_term(message: String) -> PolyError {
+    PolyError::NotImplemented(format!("{}{}", NO_LEADING_TERM_MARKER, message))
+}
+
+/// Whether the error is a `NoLeadingTerm`.
+pub fn is_no_leading_term(e: &PolyError) -> bool {
+    matches!(e, PolyError::NotImplemented(m) if m.starts_with(NO_LEADING_TERM_MARKER))
+}
+
 /// The message of a `NotImplementedError` as Python prints it.
 pub fn without_marker(message: &str) -> &str {
     message
         .strip_prefix(UNKNOWN_SIGN_MARKER)
+        .or_else(|| message.strip_prefix(NO_LEADING_TERM_MARKER))
         .or_else(|| message.strip_prefix(OVERFLOW_MARKER))
         .or_else(|| message.strip_prefix(NON_REAL_MARKER))
         .unwrap_or(message)

@@ -76,6 +76,7 @@ type LogTerm = (Vec<Basic>, Basic);
 /// The logarithms of a sum or a product combined, bottom up
 /// (`logcombine`).
 pub fn logcombine(expr: &Basic, force: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let f = |node: &Basic| -> PolyResult<Basic> { combine_node(node, force) };
     crate::core::traversal::bottom_up(expr, &f, false)
 }
@@ -189,6 +190,7 @@ fn combine_node(node: &Basic, force: bool) -> PolyResult<Basic> {
 /// `eq` with the symbols of unknown sign replaced by positive dummies of
 /// the same name, and the mapping back (`posify`).
 pub fn posify(eq: &Basic) -> PolyResult<(Basic, HashMap<Basic, Basic>)> {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut reps: Vec<(Basic, Basic)> = Vec::new();
     for s in eq.free_symbols() {
         let data = match s.head() {
@@ -293,6 +295,7 @@ fn collect_abs_node(e: &Basic) -> PolyResult<Basic> {
 /// The arguments of several `Abs` of a product joined under one
 /// (`collect_abs`).
 pub fn collect_abs(e: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let e: Basic = replace(e, &|x: &Basic| x.is_mul(), &collect_abs_node)?;
     replace(&e, &|x: &Basic| x.is_pow(), &collect_abs_node)
 }
@@ -336,6 +339,7 @@ fn function_of(e: &Basic) -> Option<Function> {
 
 /// Functions of their inverses cancelled (`inversecombine`).
 pub fn inversecombine(e: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let exponent = |b: &Basic| -> Option<Basic> {
         if b.is_function(Function::Exp) {
             return Some(arg(b));
@@ -454,6 +458,7 @@ pub fn piecewise_as_kronecker_delta(e: &Basic) -> PolyResult<Option<Basic>> {
 /// Products of Kronecker deltas which cannot both be 1 set to 0
 /// (`kroneckersimp`), a `Piecewise` rewritten as Kronecker deltas first.
 pub fn kroneckersimp(e: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let is_delta = |n: &Basic| n.is_function(Function::KroneckerDelta);
     if !e.preorder().iter().any(is_delta) {
         return Ok(e.clone());
@@ -740,6 +745,7 @@ fn zero_case_at_a_pole(e: &Basic, rewritten: &Basic) -> PolyResult<bool> {
 /// measure, the input when every result is more than `ratio` times longer
 /// (`simplify`).
 pub fn simplify(expr: &Basic, o: &Options) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     use crate::core::function::expand_mul;
     let measure: Measure = o.measure;
     let done = |e: &Basic| -> PolyResult<Basic> {
@@ -1250,6 +1256,7 @@ fn replace_bessel(t: &Basic, f: Function, g: &BesselMaker<'_>) -> PolyResult<Bas
 /// remove the lowest orders; the result factored when it changed
 /// (`besselsimp`).
 pub fn besselsimp(expr: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     use crate::core::mul::{div, mul};
     use crate::functions::elementary::polar::{exp_polar, unpolarify};
     let m2 = |a: &Basic, b: &Basic| mul(&[a.clone(), b.clone()]);

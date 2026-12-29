@@ -943,6 +943,7 @@ fn rule_for(e: &Basic) -> Option<Rule> {
 /// The special functions (their arguments first) expanded by their rules
 /// (`_expand_func`).
 pub fn expand_func(e: &Basic, deep: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut e: Basic = e.clone();
     if deep && !e.args().is_empty() && !e.is_atom() {
         let mut args: Vec<Basic> = Vec::new();

@@ -760,6 +760,7 @@ impl<'a> Integrand<'a> {
 /// every atom but `x` is real), a `RootSum` in a dummy named after
 /// `symbol` elsewhere (`ratint`).
 pub fn ratint(f: &Integrand, x: &Basic, symbol: &Basic, real: Option<bool>) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let nc: Vec<Basic> = polynomial_coefficients(&f.numerator, x)?;
     let dc: Vec<Basic> = polynomial_coefficients(&f.denominator, x)?;
     let all: Vec<Basic> = nc.iter().chain(&dc).cloned().collect();

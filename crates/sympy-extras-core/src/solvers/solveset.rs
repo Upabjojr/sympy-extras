@@ -2971,6 +2971,7 @@ fn solve_modular_exponential(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> 
 /// which vanishes, a degenerate value of Cardano's formula
 /// ([`solveset_with`] for the generic solutions).
 pub fn solveset(relation: &Basic, x: &Basic, domain: &Basic) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     solveset_with(relation, x, domain, false)
 }
 
@@ -2978,6 +2979,7 @@ pub fn solveset(relation: &Basic, x: &Basic, domain: &Basic) -> R {
 /// parameters, as SymPy's are (for callers which make these cases
 /// themselves).
 pub fn solveset_with(relation: &Basic, x: &Basic, domain: &Basic, generic: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     match relation.head() {
         Head::BooleanTrue => return Ok(domain.clone()),
         Head::BooleanFalse => return Ok(empty_set()),

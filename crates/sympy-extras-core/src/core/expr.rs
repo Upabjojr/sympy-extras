@@ -774,6 +774,7 @@ fn nonzero_at_a_point(e: &Basic) -> PolyResult<bool> {
 /// Whether `a - b` is zero (`Expr.equals`), Python's truth value of the
 /// answer: `None` counts as `false`.
 pub fn equals(a: &Basic, b: &Basic) -> PolyResult<bool> {
+    let _evaluating = crate::core::parameters::evaluating();
     Ok(equals_opt(a, b)? == Some(true))
 }
 

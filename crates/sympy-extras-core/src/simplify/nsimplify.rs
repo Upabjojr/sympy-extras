@@ -342,6 +342,7 @@ pub fn nsimplify(
     rational: Option<bool>,
     rational_conversion: &str,
 ) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     if let Some(t) = tolerance.filter(|t| *t < 0.0) {
         return Err(PolyError::Value(format!(
             "the tolerance must be nonnegative, got {}",

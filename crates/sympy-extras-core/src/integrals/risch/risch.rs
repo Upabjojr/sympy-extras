@@ -3105,6 +3105,7 @@ pub fn risch_integrate(
     rewrite_complex: Option<bool>,
     conds: &str,
 ) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let (result, i) = risch_integrate_separate(f, x, extension, handle_first, rewrite_complex, conds)?;
     add(&[result, i])
 }

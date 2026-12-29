@@ -365,6 +365,7 @@ fn xreplace_transform(
 
 /// Powers of powers denested where valid (`powdenest`).
 pub fn powdenest(eq: &Basic, force: bool, polar: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut e: Basic = eq.clone();
     if force {
         fn denest(b: &Basic, ex: &Basic) -> PolyResult<(Option<bool>, Basic)> {
@@ -410,6 +411,7 @@ fn is_non_expr(w: &Basic) -> bool {
 
 /// Powers with equal bases or exponents combined (`powsimp`).
 pub fn powsimp(expr: &Basic, deep: bool, combine: Combine, force: bool, measure: Measure) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let recurse = |arg: &Basic, deep_: Option<bool>, combine_: Option<Combine>| -> PolyResult<Basic> {
         powsimp(arg, deep_.unwrap_or(deep), combine_.unwrap_or(combine), force, measure)
     };

@@ -152,6 +152,7 @@ fn residue_of_symbolic_order(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> 
 /// The residue of `expr` at `x = x0` (`residue`; `NotImplemented` for a
 /// series of another form).
 pub fn residue(expr: &Basic, x: &Basic, x0: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut e: Basic = expr.clone();
     if *x0 != Basic::zero() {
         e = crate::core::subs::subs(&e, x, &crate::core::add::add(&[x.clone(), x0.clone()])?)?;

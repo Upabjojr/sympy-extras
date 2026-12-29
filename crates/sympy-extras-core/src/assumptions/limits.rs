@@ -912,6 +912,7 @@ fn logarithm_bound(e: &Basic) -> PolyResult<Option<LogarithmBound>> {
 /// assumptions (`limit`): a `Piecewise` on the signs of the parameters
 /// it depends on, the unevaluated `Limit` when it is not found.
 pub fn limit(expr: &Basic, x: &Basic, x0: &Basic, direction: &str, assumptions: &[Basic], domain: Option<&Basic>) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut symbols: Vec<Basic> = expr.free_symbols().into_iter().collect();
     symbols.push(x.clone());
     let domain: Basic = domain.cloned().unwrap_or_else(reals);
@@ -931,6 +932,7 @@ pub fn limit_with_cases(
     assumptions: &[Basic],
     domain: Option<&Basic>,
 ) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let result: Basic = limit(expr, x, x0, direction, assumptions, domain)?;
     let at = |point: &crate::special_values::Point| -> PolyResult<Option<Basic>> {
         let Some(under) = crate::special_values::point_assumptions(point, assumptions)? else {
@@ -2123,6 +2125,7 @@ fn condition(formula: &Basic) -> R {
 /// The limit of the sequence `expr` as `n -> oo` under the assumptions
 /// (`limit_seq`), with cases on the signs of the bases of powers.
 pub fn limit_seq(expr: &Basic, n: &Basic, assumptions: &[Basic], domain: Option<&Basic>) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut symbols: Vec<Basic> = expr.free_symbols().into_iter().collect();
     symbols.push(n.clone());
     let domain: Basic = domain.cloned().unwrap_or_else(reals);
@@ -2200,6 +2203,7 @@ fn limit_seq_under(expr: &Basic, n: &Basic, facts: &Facts, assumptions: &[Basic]
 
 /// The series of `expr` in `x` at `x0` under the assumptions (`series`).
 pub fn series(expr: &Basic, x: &Basic, x0: &Basic, n: i64, assumptions: &[Basic], domain: Option<&Basic>) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut symbols: Vec<Basic> = expr.free_symbols().into_iter().collect();
     symbols.push(x.clone());
     let domain: Basic = domain.cloned().unwrap_or_else(reals);

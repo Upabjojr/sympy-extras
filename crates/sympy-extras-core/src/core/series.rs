@@ -2421,6 +2421,7 @@ pub fn dir(e: &Basic, x: &Basic, cdir: &Basic) -> R {
 /// `Expr.nseries(x, 0, n, '+', logx, cdir)`: the expression itself when
 /// free of `x`.
 pub fn nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     if !e.free_symbols().contains(x) {
         return Ok(e.clone());
     }
@@ -4128,6 +4129,7 @@ fn in_the_variable(s: &Basic, x: &Basic, value: &Basic) -> R {
 /// expanded recursively (`bound` levels for the exponentials of the mrv
 /// set); with `hir` the hierarchical series (`aseries`).
 pub fn aseries(e: &Basic, x: &Basic, n: i64, bound: i64, hir: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     use crate::functions::elementary::exponential::{exp, log};
     if n >= 1 && !hir {
         // a product of gamma functions (binomial(2*n, n)/4**n, for which
@@ -4236,6 +4238,7 @@ pub fn aseries(e: &Basic, x: &Basic, n: i64, bound: i64, hir: bool) -> R {
 }
 
 pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx: Option<&Basic>, cdir: &Basic) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let x: Basic = match x {
         Some(v) => v.clone(),
         None => {

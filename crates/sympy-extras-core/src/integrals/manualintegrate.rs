@@ -4287,6 +4287,7 @@ pub fn integral_steps(integrand: &Basic, symbol: &Basic) -> PolyResult<RuleRef> 
 /// An antiderivative by the rules, with unevaluated integrals for the
 /// parts not done (`manualintegrate`).
 pub fn manualintegrate(f: &Basic, var: &Basic) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut result: Basic = integral_steps(f, var)?.eval()?;
     if matches!(result.head(), Head::Piecewise) && result.args().len() == 2 {
         let (first_, second) = (&result.args()[0], &result.args()[1]);

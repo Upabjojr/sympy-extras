@@ -681,6 +681,7 @@ fn integrate_terms(e: &Basic, spec: &IntegrationSpec) -> PolyResult<Option<Basic
 
 /// The integrals in the variables in turn (`Expr.integrate`).
 pub fn integrate(e: &Basic, specs: &[IntegrationSpec]) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     if let [spec] = specs {
         if let Some(found) = integrate_terms(e, spec)? {
             return Ok(found);

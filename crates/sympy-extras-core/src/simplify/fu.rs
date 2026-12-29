@@ -1966,6 +1966,7 @@ pub fn first_min(candidates: Vec<Basic>, measure: Measure) -> R {
 
 /// The trigonometric simplification of Fu, Zhong and Zeng (`fu`).
 pub fn fu(rv: &Basic, measure: Measure) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let was: Basic = rv.clone();
     let mut e: Basic = tr1(&was)?;
     if has_function(&e, &[Function::Tan, Function::Cot]) {

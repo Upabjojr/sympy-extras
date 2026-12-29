@@ -651,6 +651,7 @@ pub fn gosper_definite(e: &Basic, g: &Basic, var: &Basic, a: &Basic, b: &Basic) 
 /// The sum of the hypergeometric term `f` by Gosper's algorithm:
 /// indefinite in `k`, or definite over `(k, a, b)` (`gosper_sum`).
 pub fn gosper_sum(f: &Basic, k: &Basic, bounds: Option<(&Basic, &Basic)>) -> PolyResult<Option<Basic>> {
+    let _evaluating = crate::core::parameters::evaluating();
     let Some(g) = gosper_term(f, k)? else { return Ok(None) };
     match bounds {
         None => Ok(Some(factor(&mul(f, &g)?)?)),

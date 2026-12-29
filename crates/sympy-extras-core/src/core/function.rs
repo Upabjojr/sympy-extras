@@ -691,6 +691,7 @@ fn expand_logs(e: &Basic, deep: bool, force: bool, factor: bool) -> PolyResult<B
 /// arguments with `factor`, a quotient of logarithms of integers
 /// simplified first; repeated until nothing changes.
 pub fn expand_log(expr: &Basic, deep: bool, force: bool, factor: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut e: Basic = expr.clone();
     if !factor {
         e = replace_where(&e, &is_log_quotient, &|x: &Basic| handle_log_quotient(x, deep, force))?;
@@ -948,6 +949,7 @@ fn expand_node(e: &Basic, deep: bool, hints: Hints, memo: &mut ExpandMemo) -> Po
 /// `mul`, `multinomial` and `log` repeated until nothing changes, as
 /// SymPy's `Expr.expand`.
 pub fn expand_with(e: &Basic, deep: bool, hints: Hints) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut e: Basic = e.clone();
     let mut hints: Hints = hints;
     if hints.complex {
@@ -1044,6 +1046,7 @@ fn expand_passes(e: &Basic, deep: bool, hints: Hints, memos: &mut ExpandMemos) -
 
 /// `expand` with the hints `mul` and `multinomial` only.
 pub fn expand(e: &Basic, deep: bool, mul_hint: bool, multinomial: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     expand_with(
         e,
         deep,
@@ -1057,11 +1060,13 @@ pub fn expand(e: &Basic, deep: bool, mul_hint: bool, multinomial: bool) -> PolyR
 
 /// Products distributed over sums only.
 pub fn expand_mul(e: &Basic, deep: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     expand(e, deep, true, false)
 }
 
 /// Integer powers of sums expanded only.
 pub fn expand_multinomial(e: &Basic, deep: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     expand(e, deep, false, true)
 }
 
@@ -1103,6 +1108,7 @@ pub fn expand_all(exprs: &[Basic]) -> PolyResult<Vec<Basic>> {
 /// the hints of the `expand` call (`complex` replaced when given), the
 /// defaults of the method without a call.
 pub fn expand_with_hints(e: &Basic, hints: Option<&Hints>, complex: Option<bool>) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     match hints {
         None => expand_method(e),
         Some(h) => {
@@ -1718,6 +1724,7 @@ fn canonical_derivative(e: &Basic, mut orders: Vec<(Basic, Basic)>) -> PolyResul
 /// recurrence on polynomials (fast at high orders); the orders 1 and 2 keep
 /// the shape of the chain rule.
 pub fn diff(e: &Basic, counts: &[(Basic, u64)]) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut result: Basic = e.clone();
     for (s, n) in counts {
         if !matches!(s.head(), Head::Undefined(_)) {
@@ -2072,6 +2079,7 @@ pub fn count_ops_visual(e: &Basic) -> PolyResult<Basic> {
 /// The numbers of the expression turned into floats of `n` digits, the
 /// exponents of the powers too when `exponent` is set (`nfloat`).
 pub fn nfloat(e: &Basic, n: usize, exponent: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     if e.is_number_class() {
         return Ok(match e.as_rational() {
             Some(value) => Basic::float(value, super::float::dps_to_prec(n as i64)),

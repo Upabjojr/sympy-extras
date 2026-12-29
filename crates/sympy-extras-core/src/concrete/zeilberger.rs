@@ -582,6 +582,7 @@ fn finite_sum(term: &Basic, k: &Basic, n: &Basic, value: i64) -> R2 {
 /// its first values: [`sum_recurrence`](crate::concrete::creative::sum_recurrence));
 /// `None` when there is no recurrence (`zeilberger_sum`).
 pub fn zeilberger_sum(term: &Basic, limits: &[Basic], n: Option<&Basic>, max_order: usize, special_values: bool) -> R2 {
+    let _evaluating = crate::core::parameters::evaluating();
     if limits.len() != 3 {
         let shown: Vec<String> = limits.iter().map(|l| l.to_string()).collect();
         return Err(PolyError::Value(format!(

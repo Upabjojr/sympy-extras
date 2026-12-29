@@ -1502,6 +1502,7 @@ pub fn solve_ode(
     ics: Option<&Conditions>,
     explicit: bool,
 ) -> PolyResult<Vec<Basic>> {
+    let _evaluating = crate::core::parameters::evaluating();
     // (sympy/sympy#32046 DD9) a derivative written as a substitution, Subs(Derivative(y(s), s), s, x), done
     let done: Basic = substitutions_done(ode)?;
     let ode: &Basic = &done;

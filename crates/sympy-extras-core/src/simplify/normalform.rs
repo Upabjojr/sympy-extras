@@ -580,6 +580,7 @@ fn moved(f: &ZPoly, source: &QuotientLift, target: &QuotientLift) -> PolyResult<
 
 /// The normal form of `e` (`normal_form`).
 pub fn normal_form(e: &Basic) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut abstraction: Abstraction = Abstraction::new();
     let prepared: Basic = exponentials(
         &hyperbolic_as_exponentials(&logarithms_split(e)?)?,

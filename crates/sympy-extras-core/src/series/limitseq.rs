@@ -3043,6 +3043,7 @@ fn fibonacci_as_golden_ratio(e: &Basic) -> R {
 /// The limit of the sequence `expr` at `n -> oo`, `None` when it is not
 /// found (`limit_seq`).
 pub fn limit_seq(expr: &Basic, n: Option<&Basic>, trials: usize) -> OptR {
+    let _evaluating = crate::core::parameters::evaluating();
     // not SymPy's: within the time limit of the settings (the differences of Abs(sin(n))*log(n)/n grow
     // at every trial and the limits of their quotients did not return)
     let mut found: Option<Basic> =

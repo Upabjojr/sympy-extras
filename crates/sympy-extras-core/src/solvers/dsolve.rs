@@ -1646,6 +1646,7 @@ pub fn solution_parts(equation: &Basic, f: &Basic) -> PolyResult<Option<Vec<Basi
 /// where it has a pole. The zeros of other factors (`sin(f)`: `f = k*pi`) are not
 /// given.
 pub fn dsolve(equation: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
+    let _evaluating = crate::core::parameters::evaluating();
     let e: Basic = as_zero(equation)?;
     variable(f)?;
     let n: u64 = order(&e, f)?;

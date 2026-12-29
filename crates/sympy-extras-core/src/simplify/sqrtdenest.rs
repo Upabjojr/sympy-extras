@@ -168,6 +168,7 @@ fn subsets(n: usize) -> Vec<Vec<u8>> {
 /// The square roots of `expr` denested where possible, in at most
 /// `max_iter` passes (`sqrtdenest`).
 pub fn sqrtdenest(expr: &Basic, max_iter: usize) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let mut e: Basic = crate::core::function::expand_mul(expr, true)?;
     for _ in 0..max_iter {
         let z: Basic = sqrtdenest0(&e)?;

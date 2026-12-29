@@ -13,6 +13,7 @@ use crate::error::PolyResult;
 /// `deep`; with `fraction=False` the denominators of the terms are kept
 /// apart (`together`).
 pub fn together(e: &Basic, deep: bool, fraction: bool) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     if e.args().is_empty() || (matches!(e.head(), Head::Function(_)) && !deep) {
         return Ok(e.clone());
     }

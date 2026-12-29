@@ -4995,6 +4995,7 @@ const PARTS_DEPTH: usize = 3;
 /// [`crate::integrals::indefinite::indefinite_integral`]
 /// (`docs/conventions.md`).
 pub fn meijerint_indefinite(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
+    let _evaluating = crate::core::parameters::evaluating();
     indefinite(f, x, PARTS_DEPTH)
 }
 
@@ -5709,6 +5710,7 @@ pub(super) fn with_parameters(
 /// a tenth of the time limit. [`meijerint_definite_with`] without `cases` gives
 /// the generic value with its condition.
 pub fn meijerint_definite(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<ConditionalExpr>> {
+    let _evaluating = crate::core::parameters::evaluating();
     meijerint_definite_with(f, x, a, b, true)
 }
 
@@ -5720,6 +5722,7 @@ pub fn meijerint_definite_with(
     b: &Basic,
     cases: bool,
 ) -> PolyResult<Option<ConditionalExpr>> {
+    let _evaluating = crate::core::parameters::evaluating();
     use super::meijer_substitutions::{isolated_value_cases, sign_cases};
     let Some(found) = definite(f, x, a, b, true)? else {
         return Ok(None);

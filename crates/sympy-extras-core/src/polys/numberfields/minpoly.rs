@@ -54,6 +54,7 @@ fn ints(values: &[i64]) -> Vec<Int> {
 /// The minimal polynomial of the algebraic number `e` in `x`, primitive
 /// with a positive leading coefficient (`minimal_polynomial`).
 pub fn minimal_polynomial(e: &Basic, x: &Basic) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
     let coefficients: Vec<Int> = minimal_polynomial_coeffs(e)?;
     let n: usize = coefficients.len() - 1;
     let mut terms: Vec<Basic> = Vec::new();
