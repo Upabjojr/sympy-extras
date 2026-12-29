@@ -854,13 +854,6 @@ fn piecewise_near(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Opt
     crate::core::function::xreplace_evaluated(e, &rules).map(Some)
 }
 
-// WAVE19: owned by special (series/branchcuts.rs), to be replaced by `crate::series::branchcuts::undecided_cut`
-/// The expression of the parameters whose sign decides on which side of a
-/// cut the limit `found` lies (`undecided_cut`).
-fn undecided_cut(_e: &Basic, _found: &Basic, _z: &Basic, _z0: &Basic, _dir: &str) -> PolyResult<Option<Basic>> {
-    Ok(None)
-}
-
 /// Whether `e` is `zoo` times a function of `z` which cancels to 0
 /// (`_zoo_times_zero`).
 fn zoo_times_zero(e: &Basic, z: &Basic) -> PolyResult<bool> {
@@ -1251,7 +1244,7 @@ pub fn doit(node: &Basic, deep: bool) -> R {
     if one_sided && crate::series::branchcuts::contradicted(&e, &found, &z, &z0, &dir)? {
         return Ok(node.clone());
     }
-    match undecided_cut(&e, &found, &z, &z0, &dir)? {
+    match crate::series::branchcuts::undecided_cut(&e, &found, &z, &z0, &dir)? {
         // the value found is the limit from the other side of a cut for every sign of the points of the arguments
         // (asin(1 + v + I*x) at 0 from the right, v > 0, was asin(1 + v)): unevaluated
         Some(undecided) if matches!(undecided.head(), Head::NaN) => Ok(node.clone()),
@@ -3609,6 +3602,20 @@ fn tractable_special(e: &Basic, f: Function, args: &[Basic], limitvar: Option<&B
     use crate::functions::special::gamma_functions::{gamma, loggamma, lowergamma, polygamma};
     let exp = crate::functions::elementary::exponential::exp;
     let tractable = |b: &Basic, var: Option<&Basic>| rewrite_tractable_at(b, var, false);
+    // (the forms at an argument going to infinity first: SymPy's of uppergamma has lowergamma)
+    let at_infinity = || crate::functions::special::tractable::tractable_at_infinity(e, args, limitvar);
+    if !matches!(
+        f,
+        Function::Gamma
+            | Function::RisingFactorial
+            | Function::FallingFactorial
+            | Function::Binomial
+            | Function::Harmonic
+    ) {
+        if let Some(found) = at_infinity()? {
+            return Ok(Some(found));
+        }
+    }
     Ok(match f {
         // PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:gamma._eval_rewrite_as_tractable
         Function::Gamma => {
@@ -3678,7 +3685,7 @@ fn tractable_special(e: &Basic, f: Function, args: &[Basic], limitvar: Option<&B
                 )?;
                 Some(tractable(&value, limitvar)?)
             } else {
-                None
+                at_infinity()?
             }
         }
         // PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:uppergamma._eval_rewrite_as_tractable
@@ -3848,7 +3855,7 @@ fn intractable_special(f: Function, args: &[Basic]) -> PolyResult<Option<Basic>>
             let value: Basic = crate::functions::apply_function(Function::BesselK, args)?;
             Some(crate::core::mul::mul(&[exp(&args[1])?, value])?)
         }
-        _ => None,
+        _ => crate::functions::special::tractable::rewrite_intractable(f, args)?,
     })
 }
 
@@ -4164,25 +4171,6 @@ fn off_its_asymptotics(e: &Basic, x: &Basic) -> PolyResult<bool> {
     Ok(false)
 }
 
-// WAVE19: owned by special (functions/special/tractable.rs), to be replaced by its `unbounded_order`
-/// Whether `e` is a function of the zeta family (`zeta`, `dirichlet_eta`,
-/// `lerchphi`, `polylog`) whose order goes to an infinity as `x` goes to
-/// `oo`: it grows or decays faster than any power of its order (`zeta(-x)`
-/// grows as `gamma(x)`, `zeta(x, a)` with an `a` of unknown sign varies as
-/// `a**(-x)`), and is not of the comparability class of its order
-/// (`unbounded_order`).
-fn unbounded_order(e: &Basic, x: &Basic) -> PolyResult<bool> {
-    let s: &Basic = match e.head() {
-        Head::Function(Function::Zeta | Function::DirichletEta | Function::PolyLog) => &e.args()[0],
-        Head::Function(Function::LerchPhi) => &e.args()[1],
-        _ => return Ok(false),
-    };
-    if !is_expr(s) || !s.has(x) {
-        return Ok(false);
-    }
-    Ok(yes(&limitinf(s, x)?, Predicate::infinite))
-}
-
 /// The mrv set of `e` and `e` with its elements replaced by their
 /// dummies (`mrv`).
 pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
@@ -4258,7 +4246,10 @@ pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
         ));
     }
     if matches!(e.head(), Head::Function(_)) {
-        if grows_beyond_its_argument(&e, x)? || unbounded_order(&e, x)? || off_its_asymptotics(&e, x)? {
+        if grows_beyond_its_argument(&e, x)?
+            || crate::functions::special::tractable::unbounded_order(&e, x)?
+            || off_its_asymptotics(&e, x)?
+        {
             return Err(PolyError::Pole(format!("{} varies faster than its argument", e)));
         }
         let found: Vec<(SubsSet, Basic)> = e.args().iter().map(|a| mrv(a, x)).collect::<PolyResult<_>>()?;
