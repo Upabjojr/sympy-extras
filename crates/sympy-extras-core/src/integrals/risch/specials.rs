@@ -22,6 +22,16 @@
 //! `a0`, `s = t - a0` is a hyperexponential monomial generating the same
 //! field and the hyperexponential theory applies verbatim at `p == s`.
 //!
+//! *Nonlinear monomials.* The roots of a special irreducible polynomial are
+//! algebraic solutions of `D(theta) == Dt(theta)`. For a Riccati monomial
+//! (`deg(Dt) == 2`) there are at most two of them, so `Sirr` follows from one
+//! solution in `k` ([`riccati_special_primes`]), and over `C(x)` it is empty
+//! when Kovacic's necessary conditions exclude algebraic solutions of degree 1
+//! and 2 ([`kovacic_excludes_degree_two`]). For `Dt == eta*P(t)` with `P` of
+//! constant coefficients and `eta == Du`, `u` in `C(x)`, `Sirr` is the set of
+//! the irreducible factors of `P` ([`constant_coefficient_specials`]). The other
+//! nonlinear monomials raise `NotImplementedError`.
+//!
 //! For the degree bound of a linear monomial ([`linear_bound_degree`]) the
 //! coefficient of `t**n` in `Dq` is `D(q_n) + n*eta*q_n`. With `a0` the degree
 //! of `Dq` is that of `q`. Without `a0` it may vanish (`t == log(x)/x` with `Dt
@@ -47,15 +57,18 @@
 use std::cell::RefCell;
 use std::fmt;
 
-use super::cancellation::field_has_i;
+use super::cancellation::{field_has_i, special_points};
 use super::polymatrix::FieldMatrix;
 use super::prde::{is_log_deriv_k_t_radical_in_field, param_risch_de, parametric_log_deriv, Fraction2};
 use super::rde::{below, order_at, rational_roots, risch_de, Degree, OO};
-use super::risch::{derivation, frac_in, in_t, is_non_elementary, Case, DifferentialExtension};
+use super::risch::{
+    derivation, frac_in, hermite_reduce, in_t, integer_lcm, is_non_elementary, pw, Case, DifferentialExtension,
+};
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::basic::Basic;
 use crate::error::{PolyError, PolyResult, NOT_PORTED_PREFIX};
-use crate::numbers::Int;
+use crate::numbers::{denom, numer, Int, Rat};
+use crate::polys::domains::integerring::ZZ;
 
 fn rf_int(n: i64) -> RationalFunction {
     RationalFunction::from_int(&Int::from(n))
@@ -141,7 +154,18 @@ thread_local! {
     /// The special primes found by [`riccati_special_primes`], by tower
     /// (`_RICCATI_PRIMES`).
     static RICCATI_PRIMES: RefCell<TowerCache<Vec<RationalFunction>>> = const { RefCell::new(TowerCache(Vec::new())) };
+    /// The answers of [`constant_coefficient_specials`], by tower
+    /// (`_CONSTANT_SPECIALS`).
+    static CONSTANT_SPECIALS: RefCell<TowerCache<Option<ConstantSpecials>>> =
+        const { RefCell::new(TowerCache(Vec::new())) };
 }
+
+/// The points of the special polynomials of degree one and the special
+/// polynomials of higher degree.
+type ConstantSpecials = (Vec<RationalFunction>, Vec<TowerPoly>);
+
+/// The special polynomials of degree one and those of higher degree.
+pub type PrimesAndOthers = (Vec<SpecialPrime>, Vec<TowerPoly>);
 
 fn tower_key(de: &DifferentialExtension) -> TowerKey {
     let top: usize = (de.T.len() as i64 + de.level) as usize;
@@ -194,12 +218,16 @@ pub fn linear_special_point(de: &mut DifferentialExtension) -> PolyResult<Option
 /// `[t]` for a hyperexponential one, `[t - I, t + I]` for a hypertangent
 /// monomial when `sqrt(-1)` is in the field (in the tower or in `polys`, the
 /// inputs of the caller), `[]` or `[t - a0]` for a linear one
-/// ([`linear_special_point`]), those of a Riccati monomial with a special
-/// polynomial of degree one ([`riccati_special_primes`]).
-/// `NotImplementedError` for the other nonlinear monomials, whose special
-/// polynomials are not known in general, and `ValueError` for a hypertangent
-/// monomial without `sqrt(-1)`, whose special polynomial `t**2 + 1` is
-/// irreducible (`degree_one_special_primes`).
+/// ([`linear_special_point`]), those of a Riccati monomial
+/// ([`riccati_special_primes`]), and for `Dt == eta*P(t)`, `P` with constant
+/// coefficients and `eta` a derivative over `C(x)`, the factors of `P` of degree
+/// one (and two, for rational coefficients: with their square roots)
+/// ([`constant_coefficient_specials`]). `NotImplementedError` for the other
+/// nonlinear monomials, whose special polynomials are not known in general, when
+/// `P` has another irreducible factor (its roots are constants outside the
+/// field: `t**3 - 2`, `t**2 - a`), and `ValueError` for a hypertangent monomial
+/// without `sqrt(-1)`, whose special polynomial `t**2 + 1` is irreducible
+/// (`degree_one_special_primes`).
 pub fn degree_one_special_primes(
     de: &mut DifferentialExtension,
     polys: &[&TowerPoly],
@@ -220,8 +248,246 @@ pub fn degree_one_special_primes(
             None => Ok(Vec::new()),
             Some(a0) => Ok(vec![SpecialPrime::new(&a0, de)?]),
         },
-        Case::OtherNonlinear => riccati_special_primes(de),
+        Case::OtherNonlinear => nonlinear_degree_one_primes(de),
     }
+}
+
+/// [`degree_one_special_primes`] for a nonlinear monomial.
+fn nonlinear_degree_one_primes(de: &mut DifferentialExtension) -> PolyResult<Vec<SpecialPrime>> {
+    let found: Option<PrimesAndOthers> = if in_t(&de.d, de)?.degree(None) == 2 {
+        match riccati_special_primes(de) {
+            // Dt == eta*P(t) with constant coefficients involving parameters
+            // (t**2 - a**2, t**2 - a): the factors of P
+            Err(e) if not_implemented(&e) => match constant_coefficient_specials(de)? {
+                Some(found) => Some(found),
+                None => return Err(e),
+            },
+            answer => return answer,
+        }
+    } else {
+        constant_coefficient_specials(de)?
+    };
+    let Some((primes, others)) = found else {
+        return Err(PolyError::NotImplemented(format!(
+            "The special polynomials of the nonlinear monomial {} with Dt == {} are not known.",
+            de.t,
+            de.d.as_expr()?
+        )));
+    };
+    if !others.is_empty() {
+        let names: Vec<String> = others
+            .iter()
+            .map(|p| Ok(p.as_expr()?.to_string()))
+            .collect::<PolyResult<_>>()?;
+        let degrees: Vec<String> = others.iter().map(|p| p.degree(None).to_string()).collect();
+        return Err(PolyError::NotImplemented(format!(
+            "The special polynomials {} of the monomial {} are irreducible of degree {}: their roots are constants \
+             outside the field.",
+            names.join(", "),
+            de.t,
+            degrees.join(", ")
+        )));
+    }
+    Ok(primes)
+}
+
+/// Whether the field `k` below `DE.t` is `C(x)`: `DE.t` is the first monomial
+/// above the base field (`Dx == 1`) (`is_base_level`).
+pub fn is_base_level(de: &DifferentialExtension) -> bool {
+    de.T.len() as i64 + de.level == 1 && de.cases.first() == Some(&Case::Base)
+}
+
+/// For a Riccati monomial `t` over `C(x)` (`Dt == a*t**2 + b*t + c`), the `r` of
+/// the normal form `z'' == r*z` of the second order linear equation of the
+/// Riccati equation `y' == a*y**2 + b*y + c`: `y == (p/2 - omega)/a` with `omega'
+/// + omega**2 == r`, `p == -(b + a'/a)`, `r == p**2/4 + p'/2 - a*c`. The change
+/// of the unknown is affine over `C(x)`: the algebraic solutions of both Riccati
+/// equations have the same degrees over `C(x)` (`riccati_normal_form`).
+pub fn riccati_normal_form(de: &DifferentialExtension) -> PolyResult<RationalFunction> {
+    let d: TowerPoly = in_t(&de.d, de)?;
+    if d.degree(None) != 2 || !is_base_level(de) {
+        return Err(PolyError::Value(format!(
+            "riccati_normal_form() needs a Riccati monomial over C(x), not Dt == {}",
+            d
+        )));
+    }
+    let x: &Basic = &de.T[0];
+    let (a, b, c) = (d.nth(2), d.nth(1), d.nth(0));
+    let p: RationalFunction = b.add(&a.diff(x)?.div(&a)?)?.neg();
+    p.mul(&p)?
+        .div(&rf_int(4))?
+        .add(&p.diff(x)?.div(&rf_int(2))?)?
+        .sub(&a.mul(&c)?)
+}
+
+/// Whether the necessary conditions of cases 1 and 2 of Kovacic's algorithm both
+/// fail for `z'' == r*z` (`r` in `C(x)`): then the Riccati equation `omega' +
+/// omega**2 == r` has no solution algebraic of degree 1 or 2 over `C(x)`.
+///
+/// Kovacic (1986, Section 2.1; the pole orders are those over the algebraic
+/// closure of `C`, which a square-free decomposition over `C` gives): a solution
+/// `omega` in `C(x)` (case 1) needs every pole of `r` to have order 1 or an even
+/// order, and the order of `r` at infinity to be even or larger than 2; a
+/// solution of degree 2 and none of degree 1 (case 2: the two conjugates span
+/// lines which the Galois group permutes) needs a pole of order 2 or of an odd
+/// order larger than 2. `r == 0` has the solutions `0` and `1/(x + c)`. The pole
+/// orders are those of generic values of the parameters, as everywhere in the
+/// Risch algorithm (`kovacic_excludes_degree_two`).
+pub fn kovacic_excludes_degree_two(r: &RationalFunction, x: &Basic) -> PolyResult<bool> {
+    if r.is_zero() {
+        return Ok(false);
+    }
+    let (num, den) = frac_in(r, x, true)?;
+    let orders: Vec<usize> = den
+        .sqf_list()
+        .1
+        .iter()
+        .filter(|(f, _)| f.degree(None) > 0)
+        .map(|(_, m)| *m)
+        .collect();
+    let at_infinity: i64 = den.degree(None) - num.degree(None);
+    let case1: bool =
+        orders.iter().all(|m| *m == 1 || m % 2 == 0) && (at_infinity.rem_euclid(2) == 0 || at_infinity > 2);
+    let case2: bool = orders.iter().any(|m| *m == 2 || (m % 2 == 1 && *m > 2));
+    Ok(!case1 && !case2)
+}
+
+/// A copy of the extension at its base field `C(x)`.
+fn at_the_base(de: &DifferentialExtension) -> PolyResult<DifferentialExtension> {
+    let mut base: DifferentialExtension = de.clone();
+    while base.T.len() as i64 + base.level > 0 {
+        base.decrement_level()?;
+    }
+    Ok(base)
+}
+
+/// Whether `eta` in `C(x)` (the base field of `DE`, at its level 0) is the
+/// derivative of an element of `C(x)`: its residues are all 0, the simple part of
+/// its Hermite reduction is 0 (`_is_derivative_over_cx`).
+fn is_derivative_over_cx(eta: &RationalFunction, de: &DifferentialExtension) -> PolyResult<bool> {
+    let base: DifferentialExtension = at_the_base(de)?;
+    let (ea, ed) = frac_in(eta, &base.T[0], true)?;
+    let (_, (ha, _), _) = hermite_reduce(&ea, &ed, &base)?;
+    Ok(ha.is_zero())
+}
+
+/// The special irreducible polynomials of a monomial `t` over `C(x)` with `Dt ==
+/// eta*P(t)`, `eta` in `C(x)` the derivative of an element `u` of `C(x)`, and `P`
+/// square-free with constant coefficients, of degree at least 2: the irreducible
+/// factors of `P`, as `(primes, others)`, `primes` those of degree one (rational
+/// roots, and for rational coefficients the roots of the quadratic factors with
+/// their square roots, as [`super::cancellation::special_points`] gives them) and
+/// `others` the irreducible factors of higher degree (and the quadratic ones with
+/// parameters, such as `t**2 - a`). `None` when the hypotheses do not hold
+/// (nothing is proved then).
+///
+/// Proof. A factor `p` of `P` is special: `Dp == p'*eta*P` (its coefficients are
+/// constants). Conversely let `theta` be a root of a special irreducible
+/// polynomial: `D(theta) == eta*P(theta)`. If `theta` were not a constant, then on
+/// the curve `C(x, theta)` `dtheta/P(theta) == du`; at a place where `theta` takes
+/// the value of a root `r` of `P` (`theta` is not constant, so it takes every
+/// value) the residue of the left side is `e/P'(r) != 0` (`e` the order of `theta -
+/// r` there, `P` square-free) and that of `du` is 0. So `theta` is a constant root
+/// of `P`.
+///
+/// Every special polynomial of degree one is of the first kind: `lam ==
+/// eta*P'(r)` and `m*eta*P'(r)` (`m != 0`) has no residue and is not 0, so it is
+/// not the logarithmic derivative of an element of `C(r)(x)`, which has only simple
+/// poles and no polynomial part (`constant_coefficient_specials`).
+pub fn constant_coefficient_specials(de: &DifferentialExtension) -> PolyResult<Option<PrimesAndOthers>> {
+    let d: TowerPoly = in_t(&de.d, de)?;
+    if d.degree(None) < 2 || !is_base_level(de) {
+        return Ok(None);
+    }
+    let key: TowerKey = tower_key(de);
+    if let Some(known) = CONSTANT_SPECIALS.with(|c| c.borrow().get(&key)) {
+        return Ok(match known {
+            None => None,
+            Some((points, others)) => Some((
+                points
+                    .iter()
+                    .map(|alpha| SpecialPrime::new(alpha, de))
+                    .collect::<PolyResult<_>>()?,
+                others,
+            )),
+        });
+    }
+    let result: Option<PrimesAndOthers> = constant_coefficient_factors(&d, de)?;
+    let known: Option<ConstantSpecials> = result
+        .as_ref()
+        .map(|(primes, others)| (primes.iter().map(|q| q.alpha.clone()).collect(), others.clone()));
+    CONSTANT_SPECIALS.with(|c| c.borrow_mut().insert(key, known));
+    Ok(result)
+}
+
+/// `_constant_coefficient_specials`.
+fn constant_coefficient_factors(d: &TowerPoly, de: &DifferentialExtension) -> PolyResult<Option<PrimesAndOthers>> {
+    let eta: RationalFunction = d.LC();
+    let p: TowerPoly = d.monic()?;
+    let x: [Basic; 1] = [de.T[0].clone()];
+    if p.all_coeffs().iter().any(|c| c.has(&x)) {
+        return Ok(None);
+    }
+    if p.gcd(&p.diff(None)?)?.degree(None) > 0 || !is_derivative_over_cx(&eta, de)? {
+        return Ok(None);
+    }
+    let coefficients: Option<Vec<Rat>> = p.all_coeffs().iter().map(RationalFunction::as_fraction).collect();
+    let Some(coefficients) = coefficients else {
+        return Ok(Some(parametric_specials(&p, de)?));
+    };
+    let mut scale: Int = Int::ONE;
+    for q in &coefficients {
+        scale = integer_lcm(&scale, &denom(q));
+    }
+    let scale: Rat = Rat::from(scale);
+    let dense: Vec<Int> = coefficients.iter().map(|q| numer(&(q * &scale))).collect();
+    let (_, factors) = crate::polys::factortools::dup_zz_factor(&dense, &ZZ)?;
+    let mut primes: Vec<SpecialPrime> = Vec::new();
+    let mut others: Vec<TowerPoly> = Vec::new();
+    for (f, _) in &factors {
+        if let [f1, f0] = &f[..] {
+            let root: Rat = -Rat::from(f0.clone()) / Rat::from(f1.clone());
+            primes.push(SpecialPrime::new(&RationalFunction::from_fraction(&root), de)?);
+        } else if let [f2, f1, f0] = &f[..] {
+            // the roots, with the square root of the discriminant (in the field
+            // or not, as for the Riccati monomials)
+            let discriminant: Int = f1 * f1 - Int::from(4) * f2 * f0;
+            let root: RationalFunction =
+                RationalFunction::from_expr(&pw(&Basic::integer(discriminant), &Basic::half())?)?;
+            for sign in [-1, 1] {
+                let alpha: RationalFunction = RationalFunction::from_int(&-f1.clone())
+                    .add(&root.mul(&rf_int(sign))?)?
+                    .div(&RationalFunction::from_int(&(Int::from(2) * f2)))?;
+                primes.push(SpecialPrime::new(&alpha, de)?);
+            }
+        } else {
+            // irreducible over QQ of degree 3 or more (a factor of degree 4 or more
+            // may split over algebraic constants of the field, which makes no
+            // difference: the caller refuses them all)
+            let list: Vec<RationalFunction> = f.iter().map(RationalFunction::from_int).collect();
+            others.push(TowerPoly::from_list(&list, &de.t).monic()?);
+        }
+    }
+    Ok(Some((primes, others)))
+}
+
+/// The irreducible factors of `P` (monic, square-free, with constant
+/// coefficients that involve parameters) over the field of the parameters: those
+/// of degree one as special primes, the others (a quadratic `t**2 - a` too: its
+/// roots are not in the field) as they are (`_parametric_specials`).
+fn parametric_specials(p: &TowerPoly, de: &DifferentialExtension) -> PolyResult<PrimesAndOthers> {
+    let t: Basic = de.t.clone();
+    let mut primes: Vec<SpecialPrime> = Vec::new();
+    let mut others: Vec<TowerPoly> = Vec::new();
+    for (f, _) in crate::polys::polytools::factor_list(&p.as_expr()?, std::slice::from_ref(&t))?.1 {
+        let factor: TowerPoly = TowerPoly::from_expr(&f, &t)?;
+        if factor.degree(None) == 1 {
+            primes.push(SpecialPrime::new(&factor.monic()?.nth(0).neg(), de)?);
+        } else if factor.degree(None) > 1 {
+            others.push(factor.monic()?);
+        }
+    }
+    Ok((primes, others))
 }
 
 /// A solution `alpha1` in `k` of `D(alpha1) == Dt(alpha1)` for a Riccati
@@ -238,7 +504,12 @@ fn riccati_point(de: &DifferentialExtension) -> PolyResult<Option<RationalFuncti
             return Ok(Some(r));
         }
     }
-    if de.T.len() as i64 + de.level != 1 {
+    if let Some((theta, _)) = special_points(de, &[])?.into_iter().next() {
+        // a root of a quadratic factor of the constant part of Dt (with its square
+        // root, in the field or not)
+        return Ok(Some(theta));
+    }
+    if !is_base_level(de) {
         return Ok(None);
     }
     // k == C(x): y' == a*y**2 + b*y + c with y == (p/2 - omega)/a,
@@ -280,11 +551,20 @@ fn riccati_point(de: &DifferentialExtension) -> PolyResult<Option<RationalFuncti
 /// with `t - alpha1` alone it is of the first kind when no nonzero multiple of
 /// `lam == 2*a*alpha1 + b` is a logarithmic derivative in `k*`.
 ///
+/// Without a special polynomial of degree one: the roots of the special
+/// irreducible polynomials are the solutions algebraic over `k` of the Riccati
+/// equation `D(theta) == Dt(theta)`, and there are at most two of them (three
+/// would have a constant cross ratio with `t`, a constant of `k(t)` algebraic
+/// over `k` only if `t` is), so `Sirr` is empty or one polynomial of degree 2.
+/// Over `k == C(x)`, when the necessary conditions of Kovacic's cases 1 and 2
+/// fail for the normal form ([`kovacic_excludes_degree_two`]), there is no
+/// solution of degree 1 or 2 and `Sirr` is empty: `Dt == t**2 + x` (Airy), `t**2 +
+/// 1/x`.
+///
 /// `NotImplementedError` for the other nonlinear monomials, when no special
-/// polynomial of degree one is found (the special polynomials of higher
-/// degree, which correspond to the algebraic solutions of the Riccati
-/// equation, are not computed), and for a special polynomial of the second
-/// kind (`riccati_special_primes`).
+/// polynomial of degree one is found and none is excluded (a special polynomial
+/// of degree 2 with nonconstant roots, Kovacic's case 2, is not computed), and
+/// for a special polynomial of the second kind (`riccati_special_primes`).
 pub fn riccati_special_primes(de: &mut DifferentialExtension) -> PolyResult<Vec<SpecialPrime>> {
     let d: TowerPoly = in_t(&de.d, de)?;
     if d.degree(None) != 2 || de.case != Case::OtherNonlinear {
@@ -299,6 +579,13 @@ pub fn riccati_special_primes(de: &mut DifferentialExtension) -> PolyResult<Vec<
         return known.iter().map(|alpha| SpecialPrime::new(alpha, de)).collect();
     }
     let Some(alpha1) = riccati_point(de)? else {
+        if is_base_level(de) && kovacic_excludes_degree_two(&riccati_normal_form(de)?, &de.T[0])? {
+            // no algebraic solution of degree 1 or 2: Sirr is empty (a special
+            // polynomial's roots are algebraic solutions of the Riccati equation,
+            // and at most two of them exist, see the documentation)
+            RICCATI_PRIMES.with(|c| c.borrow_mut().insert(key, Vec::new()));
+            return Ok(Vec::new());
+        }
         return Err(PolyError::NotImplemented(format!(
             "The special polynomials of the Riccati monomial {} with Dt == {} are not known: no special polynomial of degree one was found.",
             de.t,
@@ -396,12 +683,116 @@ pub fn special_orders(
     Ok((n, nb, nc))
 }
 
+/// All the special irreducible polynomials of `DE.t`, all of the first kind: those
+/// of degree one ([`degree_one_special_primes`]) and, for `Dt == eta*P(t)` with
+/// constant coefficients over `C(x)`, the factors of `P` whose roots are not in the
+/// field ([`constant_coefficient_specials`]). `NotImplementedError` when they are
+/// not known (`special_primes_and_others`).
+pub fn special_primes_and_others(
+    de: &mut DifferentialExtension,
+    polys: &[&TowerPoly],
+) -> PolyResult<PrimesAndOthers> {
+    match degree_one_special_primes(de, polys) {
+        Ok(primes) => Ok((primes, Vec::new())),
+        Err(e) if not_implemented(&e) => {
+            let found: Option<PrimesAndOthers> = if de.case == Case::OtherNonlinear {
+                constant_coefficient_specials(de)?
+            } else {
+                None
+            };
+            found.ok_or(e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// For a special irreducible `p` of degree 2 or more with constant coefficients, a
+/// factor of `P` in `Dt == eta*P(t)` over `C(x)` (`eta == Du`, `u` in `C(x)`), and
+/// `f` in `k[t]` read modulo `p` (an element of the residue field `K ==
+/// C(x)[t]/(p) == C(theta)(x)`, `theta` a constant root of `p`): the only integer
+/// `m` for which `f - m*s` can be a logarithmic derivative in `K*`, `s == (Dp/p) mod
+/// p`, or `None` when there is none.
+///
+/// `D` acts on `K` coefficientwise (`Dt` is 0 modulo `p`). A logarithmic derivative
+/// in `K*` is, at each embedding `theta -> theta_i` into `Cbar(x)`, one in
+/// `Cbar(x)`, which has no part left by the simple part of Hermite's reduction (its
+/// integral is a sum of logarithms). The components `f_j` (`f ==
+/// Sum(f_j*theta**j)`) and `s_j == eta*kappa_j` (`kappa_j` constants) give, by the
+/// invertibility of Vandermonde's matrix of the `theta_i`, `f_j - h_j ==
+/// m*eta*kappa_j` for every `j`, `h_j` the simple part of `f_j`; this determines `m`
+/// (`s != 0`). It is a necessary condition only: the candidate is used as a bound,
+/// which is then looser but sound, as in [`cancellation_degree`]
+/// (`other_cancellation_order`).
+pub fn other_cancellation_order(f: &TowerPoly, p: &TowerPoly, de: &DifferentialExtension) -> PolyResult<Option<i64>> {
+    let s: TowerPoly = derivation(p, de, false)?.exquo(p)?.rem(p)?;
+    let f: TowerPoly = f.rem(p)?;
+    let base: DifferentialExtension = at_the_base(de)?;
+    let x: Basic = base.T[0].clone();
+    let mut candidate: Option<RationalFunction> = None;
+    for j in 0..p.degree(None) {
+        let fj: RationalFunction = f.nth(j);
+        let (fa, fd) = frac_in(&fj, &x, true)?;
+        let (_, (ha, hd), _) = hermite_reduce(&fa, &fd, &base)?;
+        let rest: RationalFunction = fj.sub(&ha.as_element()?.div(&hd.as_element()?)?)?;
+        let sj: RationalFunction = s.nth(j);
+        if sj.is_zero() {
+            if !rest.is_zero() {
+                return Ok(None);
+            }
+            continue;
+        }
+        let m: RationalFunction = rest.div(&sj)?;
+        if m.has(std::slice::from_ref(&x)) {
+            return Ok(None);
+        }
+        match &candidate {
+            None => candidate = Some(m),
+            Some(known) if *known != m => return Ok(None),
+            Some(_) => {}
+        }
+    }
+    Ok(candidate.and_then(|m| m.as_int()).and_then(|m| i64::try_from(&m).ok()))
+}
+
+/// [`special_orders`] at a special irreducible `p` of degree 2 or more with
+/// constant coefficients ([`other_cancellation_order`]) (`_other_orders`).
+fn other_orders(
+    a: &TowerPoly,
+    ba: &TowerPoly,
+    bd: &TowerPoly,
+    cs: &[Fraction2],
+    p: &TowerPoly,
+    de: &DifferentialExtension,
+) -> PolyResult<(Degree, Degree, Degree)> {
+    let t: Basic = de.t.clone();
+    let nb: Degree = order_at(ba, p, &t)? - order_at(bd, p, &t)?;
+    let mut nc: Option<Degree> = None;
+    for (ca, cd) in cs {
+        let order: Degree = order_at(ca, p, &t)? - order_at(cd, p, &t)?;
+        nc = Some(nc.map_or(order, |known| known.min(order)));
+    }
+    let nc: Degree = nc.unwrap_or(OO);
+    let mut n: Degree = 0.min(nc - 0.min(nb));
+    if nb == 0 {
+        // f == -b/a modulo p, through the inverse of bd*a modulo p
+        let f: TowerPoly = ba.mul(&bd.mul(a)?.invert(p)?)?.neg().rem(p)?;
+        if let Some(m) = other_cancellation_order(&f, p, de)? {
+            n = n.min(m);
+        }
+    }
+    Ok((n, nb, nc))
+}
+
 /// The special part of the denominator (`RdeSpecialDenomExp` of Section 6.2 of
 /// Bronstein's book) at the special primes of degree one `primes` (all the
 /// special irreducible polynomials, of the first kind): given `a` in `k[t]`
 /// prime to them and `b`, `c` in `k<t>`, `(A, B, C, h)` in `k[t]` such that for
 /// any solution `q` in `k<t>` of `a*Dq + b*q == c`, `r == q*h` is in `k[t]` and
-/// satisfies `A*Dr + B*r == C` (`special_denom_degree_one`).
+/// satisfies `A*Dr + B*r == C`. `others` are special irreducible polynomials of
+/// higher degree with constant coefficients ([`special_primes_and_others`]),
+/// treated the same way with [`other_cancellation_order`]
+/// (`special_denom_degree_one`).
+#[allow(clippy::too_many_arguments)]
 pub fn special_denom_degree_one(
     a: &TowerPoly,
     ba: &TowerPoly,
@@ -410,6 +801,7 @@ pub fn special_denom_degree_one(
     cd: &TowerPoly,
     primes: &[SpecialPrime],
     de: &mut DifferentialExtension,
+    others: &[TowerPoly],
 ) -> PolyResult<(TowerPoly, TowerPoly, TowerPoly, TowerPoly)> {
     let (a, ba, bd) = (in_t(a, de)?, in_t(ba, de)?, in_t(bd, de)?);
     let (ca, cd) = (in_t(ca, de)?, in_t(cd, de)?);
@@ -423,6 +815,13 @@ pub fn special_denom_degree_one(
         p_n = p_n.mul(&prime.p.pow(big_n as usize))?;
         pn = pn.mul(&prime.p.pow((-n) as usize))?;
         dsum = dsum.add(&prime.dp_over_p.mul_ground(&rf_int(n)))?;
+    }
+    for other in others {
+        let (n, nb, nc) = other_orders(&a, &ba, &bd, &right, other, de)?;
+        let big_n: Degree = 0.max(-nb).max(n - nc);
+        p_n = p_n.mul(&other.pow(big_n as usize))?;
+        pn = pn.mul(&other.pow((-n) as usize))?;
+        dsum = dsum.add(&derivation(other, de, false)?.exquo(other)?.mul_ground(&rf_int(n)))?;
     }
     // q == r/h: a*Dr + (b - a*Dh/h)*r == c*h with Dh/h == -Sum(n*Dp/p),
     // multiplied by p**N to clear the denominators of b and c*h
@@ -444,6 +843,7 @@ pub fn prde_special_denom_degree_one(
     g: &[Fraction2],
     primes: &[SpecialPrime],
     de: &mut DifferentialExtension,
+    others: &[TowerPoly],
 ) -> PolyResult<(TowerPoly, TowerPoly, Vec<Fraction2>, TowerPoly)> {
     let (a, ba, bd) = (in_t(a, de)?, in_t(ba, de)?, in_t(bd, de)?);
     let g: Vec<Fraction2> = g
@@ -458,6 +858,12 @@ pub fn prde_special_denom_degree_one(
         p_n = p_n.mul(&prime.p.pow(0.max(-nb) as usize))?;
         pn = pn.mul(&prime.p.pow((-n) as usize))?;
         dsum = dsum.add(&prime.dp_over_p.mul_ground(&rf_int(n)))?;
+    }
+    for other in others {
+        let (n, nb, _) = other_orders(&a, &ba, &bd, &g, other, de)?;
+        p_n = p_n.mul(&other.pow(0.max(-nb) as usize))?;
+        pn = pn.mul(&other.pow((-n) as usize))?;
+        dsum = dsum.add(&derivation(other, de, false)?.exquo(other)?.mul_ground(&rf_int(n)))?;
     }
     let big_a: TowerPoly = a.mul(&p_n)?;
     let big_b: TowerPoly = ba.mul(&p_n)?.exquo(&bd)?.add(&a.mul(&dsum)?.mul(&p_n)?)?;
