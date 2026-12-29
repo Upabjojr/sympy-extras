@@ -54,7 +54,8 @@ log(x + 1) + (-1/2 - sqrt(3)*I/2)*log(x - 1/2 - sqrt(3)*I/2) + (-1/2 + sqrt(3)*I
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Final, Optional
+from fractions import Fraction
+from typing import Final, Optional, TypeVar
 
 import mpmath
 
@@ -72,15 +73,19 @@ from sympy_extras.core.symbol import Symbol
 from .densearith import dup_mul, dup_rem
 from .densebasic import dup_degree, dup_strip
 from .densetools import dup_diff
+from .domains.domain import Domain
 from .domains.expressiondomain import EX, ex_normal
 from .euclidtools import dup_invert
 from .polyerrors import BasePolynomialError
 from .polytools import Poly, cancel, factor, gcd
+from .rings import PolyElement
 
 __all__ = ['RootSum', 'root_sum']
 
 _ZERO: Final[Expr] = Integer(0)
 _ONE: Final[Expr] = Integer(1)
+
+E = TypeVar('E')
 
 #: what the polynomial routines raise on coefficients they cannot take
 _FAILURES = (BasePolynomialError, NotImplementedError, ValueError, TypeError, ZeroDivisionError)
@@ -337,13 +342,201 @@ def _linear_denominator_case(p: _Polynomial, fun: Lambda) -> Optional[Expr]:
     return mul(Integer(-1), value, pow(b, Integer(-1)))
 
 
+def _generic_form(e: Expr, var: Symbol) -> Optional[tuple[Expr, dict[Basic, Basic], list[str]]]:
+    """``e``, a rational function of ``var``, with its symbols and its
+    subexpressions free of ``var`` which are not rational operations on
+    symbols (``sqrt(x**2 + 1)``, ``exp(x)``) replaced by new symbols with
+    names of their own, so that it is a rational function over the
+    rationals of the new symbols; the map back and the names (``var``
+    first). ``None`` when ``e`` has a number which is not rational
+    (``sqrt(2)``, ``I``: the ``EX`` path) or ``var`` inside such a
+    subexpression."""
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.numbers import Rational
+    from sympy_extras.core.symbol import Dummy
+    forward: dict[Basic, Basic] = {}
+    back: dict[Basic, Basic] = {}
+    names: list[str] = []
+
+    def generic(node: Basic) -> Basic:
+        if node not in forward:
+            symbol = Dummy('g%d' % len(names))
+            name = '_rootsum_%d_%d' % (id(symbol), len(names))
+            renamed = Symbol(name)
+            forward[node] = renamed
+            back[renamed] = node
+            names.append(name)
+        return forward[node]
+
+    generic(var)
+
+    def walk(node: Expr) -> Optional[Expr]:
+        if isinstance(node, Rational):
+            return node
+        if isinstance(node, Symbol):
+            return as_expr(generic(node))
+        if isinstance(node, (Add, Mul)) or (isinstance(node, Pow) and isinstance(node.exp, Integer)):
+            parts: list[Expr] = []
+            for a in node.args:
+                if not isinstance(a, Expr):
+                    return None
+                found = walk(a)
+                if found is None:
+                    return None
+                parts.append(found)
+            if isinstance(node, Add):
+                return add(*parts)
+            if isinstance(node, Mul):
+                return mul(*parts)
+            return pow(parts[0], parts[1])
+        if var in node.free_symbols or not node.free_symbols:
+            return None
+        return as_expr(generic(node))
+
+    found = walk(e)
+    if found is None:
+        return None
+    return found, back, names
+
+
+def _bordered_ratio(M: list[list[E]], c: list[E], R: Domain[E]) -> Optional[tuple[E, E]]:
+    """``(a, b)`` with ``c M**(-1) e_0 = a/b``: by Bareiss' fraction-free
+    elimination of ``[[M, e_0], [c, 0]]``, whose determinant is ``-det(M)
+    c M**(-1) e_0`` (the Schur complement), ``b = det(M)`` the leading
+    minor reached on the way; ``None`` when ``M`` is singular."""
+    d = len(M)
+    A: list[list[E]] = [list(M[i]) + [R.one if i == 0 else R.zero] for i in range(d)]
+    A.append(list(c) + [R.zero])
+    previous = R.one
+    sign = 1
+    for k in range(d):
+        if R.is_zero(A[k][k]):
+            for i in range(k + 1, d):
+                if not R.is_zero(A[i][k]):
+                    A[k], A[i] = A[i], A[k]
+                    sign = -sign
+                    break
+            else:
+                return None
+        pivot = A[k][k]
+        for i in range(k + 1, d + 1):
+            for j in range(k + 1, d + 1):
+                A[i][j] = R.exquo(R.sub(R.mul(A[i][j], pivot), R.mul(A[i][k], A[k][j])), previous)
+            A[i][k] = R.zero
+        previous = pivot
+    # A[d - 1][d - 1] = sign*det(M), A[d][d] = sign*det(bordered)
+    return R.neg(A[d][d]), A[d - 1][d - 1]
+
+
+def _typed_trace(p: _Polynomial, fun: Lambda) -> Optional[Expr]:
+    """The sum of the rational function ``fun`` over the roots of the
+    irreducible ``p`` with rational coefficients when the coefficients of
+    ``fun`` are rational functions of symbols and of subexpressions free of
+    the variable (``sqrt(x**2 + 1)``, taken as new variables): the trace
+    of ``N/D`` in ``K[t]/(p)``, ``K`` the field of these variables, is ``c
+    M**(-1) e_0`` with ``M`` the matrix of the multiplication by ``D`` in
+    the basis ``1, t, ..., t**(n - 1)`` and ``c_k`` the trace of ``N
+    t**k`` (Newton's power sums), computed without fractions over the
+    polynomials in the variables (Bareiss), where the inverse of ``D``
+    modulo ``p`` over ``EX`` took minutes (the derivative of a sum of
+    logarithms of algebraic functions of degree six over the roots); the
+    variables are put back at the end, and the value is kept only when its
+    denominator is proved nonzero at a point (the variables are not
+    independent: ``sqrt(x**2 + 1)**2`` is ``x**2 + 1``). ``None`` for
+    another sum (the ``EX`` path then)."""
+    from sympy_extras.core.numbers import Rational
+    from .domains.sparsepolynomialring import RationalPolynomialRing
+    if p.back or any(not isinstance(c, Rational) for c in p.coefficients):
+        return None
+    var = fun.variables[0]
+    generic = _generic_form(fun.expr, var)
+    if generic is None:
+        return None
+    e, back, names = generic
+    if all(isinstance(node, Symbol) for node in back.values()):
+        # rational functions of symbols: the factored trace of EX
+        return None
+    t = Symbol(names[0])
+    numerator, denominator = cancel(e).as_numer_denom()
+    R = RationalPolynomialRing(names[1:])
+    try:
+        N = [R.from_expr(c) for c in polynomial_coefficients(numerator, t)]
+        D = [R.from_expr(c) for c in polynomial_coefficients(denominator, t)]
+    except ValueError:
+        return None
+    rationals = [Fraction(c.p, c.q) for c in p.coefficients if isinstance(c, Rational)]
+    n = len(rationals) - 1
+    q = [R.from_expr(Rational(a.numerator, a.denominator)/Rational(rationals[0].numerator, rationals[0].denominator))
+         for a in rationals]
+    # Newton's power sums p_0, ..., p_(2n - 2) of the monic q
+    e_ = [a/rationals[0] for a in rationals]
+    sums: list[Fraction] = [Fraction(n)]
+    for k in range(1, 2*n - 1):
+        total = Fraction(k)*e_[k] if k <= n else Fraction(0)
+        for i in range(1, min(k, n + 1)):
+            total += e_[i]*sums[k - i]
+        sums.append(-total)
+    N_ = dup_rem(dup_strip(N, R), q, R)
+    D_ = dup_rem(dup_strip(D, R), q, R)
+    if not D_:
+        return None
+    columns: list[list[PolyElement[Fraction]]] = []
+    power = D_
+    for k in range(n):
+        reduced = dup_rem(power, q, R)
+        coordinates = [R.zero]*(n - len(reduced)) + list(reduced)
+        columns.append(list(reversed(coordinates)))  # low degree first
+        power = [*reduced, R.zero]
+    M = [[columns[k][i] for k in range(n)] for i in range(n)]
+    N_low = list(reversed(N_))
+    c: list[PolyElement[Fraction]] = []
+    for k in range(n):
+        total_ = R.zero
+        for i, a in enumerate(N_low):
+            if not R.is_zero(a):
+                total_ = R.add(total_, R.mul(a, R.from_expr(Rational(sums[i + k].numerator, sums[i + k].denominator))))
+        c.append(total_)
+    found = _bordered_ratio(M, c, R)
+    if found is None:
+        return None
+    top, bottom = R.cancel(found[0], found[1])
+    value_bottom = _xreplace(R.to_expr(bottom), back)
+    if not _proved_nonzero(value_bottom):
+        return None
+    return mul(_xreplace(R.to_expr(top), back), pow(value_bottom, Integer(-1)))
+
+
+def _proved_nonzero(e: Expr) -> bool:
+    """Whether ``e`` is proved to be no zero function: a nonzero value at
+    one of a few rational points (a value which no rounding error
+    decides)."""
+    if not e.free_symbols:
+        return e != _ZERO
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.core.numbers import Rational
+    symbols = sorted(e.free_symbols, key=lambda s: s.name)
+    for k, point in enumerate((Rational(3, 7), Rational(-5, 3), Rational(11, 13), Rational(-2, 9))):
+        values: dict[Symbol, Expr] = {s: point + Rational(i, 17 + k) for i, s in enumerate(symbols)}
+        value = reliable_complex(e, 15, values)
+        if value is not None and abs(value) > 1e-10:
+            return True
+    return False
+
+
 def _rational_case(p: _Polynomial, fun: Lambda) -> Optional[Expr]:
     """The sum of the rational function ``fun`` over the roots of the
     irreducible ``p``: the trace of ``N/D`` in ``K[t]/(p)``, ``N/D`` reduced
     to a polynomial ``S`` of degree below ``n = deg p`` (``D`` inverted
     modulo ``p``) and ``sum s_k p_k`` with Newton's power sums ``p_k``;
     factored, as SymPy factors its symmetric reduction. ``None`` when
-    ``D`` vanishes at the roots."""
+    ``D`` vanishes at the roots. A polynomial with rational coefficients
+    and a function whose coefficients have subexpressions with symbols
+    which are not rational (``sqrt(x**2 + 1)``) go through the typed
+    trace of :func:`_typed_trace` (not factored)."""
+    typed = _typed_trace(p, fun)
+    if typed is not None:
+        return typed
     if any(_is_radical_number(node) for c in p.coefficients for node in c.atoms(Pow)):
         linear = _linear_denominator_case(p, fun)
         if linear is not None:

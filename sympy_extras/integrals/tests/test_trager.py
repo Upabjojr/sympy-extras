@@ -32,9 +32,10 @@ def test_antiderivatives_are_verified_by_differentiation() -> None:
         assert found is not None and found == expected, (f, found)
         assert _derivative_matches(found, f)
     # a class of residues in a number field: the logarithm of a function
-    # with complex coefficients (a real form would be an arctangent)
+    # with complex coefficients, written in real form (an arctangent) since
+    # the integration round of 2026-12-29 (task T4)
     found = trager_antiderivative((x**2 - 1) / ((x**2 + 1) * sqrt(x**4 + 1)), x)
-    assert found is not None and found.has(I) and _derivative_matches(found, (x**2 - 1) / ((x**2 + 1) * sqrt(x**4 + 1)))
+    assert found is not None and not found.has(I) and _derivative_matches(found, (x**2 - 1) / ((x**2 + 1) * sqrt(x**4 + 1)))
     found = trager_antiderivative(1 / ((x**2 + 1) * sqrt(x**2 + 2)), x)
     assert found is not None and _derivative_matches(found, 1 / ((x**2 + 1) * sqrt(x**2 + 2)))
 

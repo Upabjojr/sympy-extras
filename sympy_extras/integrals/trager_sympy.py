@@ -37,6 +37,7 @@ from sympy_extras.core.symbol import Symbol as CoreSymbol
 from sympy_extras.interop import from_sympy
 
 from . import trager as native
+from .logsums import rootsum_form
 
 __all__ = ['trager_antiderivative', 'trager_reduce', 'hermite_reduce_algebraic', 'is_nonelementary_algebraic']
 
@@ -62,10 +63,12 @@ def _pair(found: Optional[tuple[CoreExpr, CoreExpr]]) -> Optional[tuple[Expr, Ex
     return None if found is None else (sympy_expr(found[0]), sympy_expr(found[1]))
 
 
-def trager_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+def trager_reduce(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None) -> Optional[tuple[Expr, Expr]]:
     """:func:`sympy_extras.integrals.trager.trager_reduce` on SymPy
     objects: ``(F, h)`` with ``f == F' + h``, ``F`` the elementary part
-    and ``h`` the integrand left, or ``None``.
+    and ``h`` the integrand left, or ``None``; ``rootsum`` the form of
+    the logarithmic part (sums over the roots of the residue polynomial
+    or explicit logarithms, see the native function).
 
     >>> from sympy import symbols, sqrt
     >>> from sympy_extras.integrals.trager_sympy import trager_reduce
@@ -73,15 +76,20 @@ def trager_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     >>> trager_reduce(1/sqrt(x**3 + 1), x)
     (0, 1/sqrt(x**3 + 1))
     >>> trager_reduce((2*x**2 + 1)/((x**2 + 1)*sqrt(x**4 + x**2 + 1)), x)
-    (-I*log((-I*x + sqrt(x**4 + x**2 + 1))/(x**2 + 1))/2, 3/(2*sqrt(x**4 + x**2 + 1)))
+    (-atan(x/sqrt(x**4 + x**2 + 1))/2, 3/(2*sqrt(x**4 + x**2 + 1)))
     """
-    return _pair(native._trager_reduce(core_expr(as_expr(f)), _core_symbol(x), _curve_reduce))
+    f_, x_ = core_expr(as_expr(f)), _core_symbol(x)
+    if rootsum is None:
+        return _pair(native._trager_reduce(f_, x_, _curve_reduce))
+    with rootsum_form(rootsum):
+        return _pair(native._trager_reduce(f_, x_, _curve_reduce))
 
 
-def trager_antiderivative(f: ExprLike, x: Symbol) -> Optional[Expr]:
+def trager_antiderivative(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None) -> Optional[Expr]:
     """:func:`sympy_extras.integrals.trager.trager_antiderivative` on
     SymPy objects: an antiderivative of the algebraic function ``f``, or
-    ``None``.
+    ``None``; ``rootsum`` the form of the logarithmic part (see the
+    native function).
 
     >>> from sympy import symbols, sqrt
     >>> from sympy_extras.integrals.trager_sympy import trager_antiderivative
@@ -91,7 +99,12 @@ def trager_antiderivative(f: ExprLike, x: Symbol) -> Optional[Expr]:
     >>> trager_antiderivative(1/sqrt(x**3 + 1), x) is None
     True
     """
-    found = native._trager_antiderivative(core_expr(as_expr(f)), _core_symbol(x), _curve_reduce)
+    f_, x_ = core_expr(as_expr(f)), _core_symbol(x)
+    if rootsum is None:
+        found = native._trager_antiderivative(f_, x_, _curve_reduce)
+    else:
+        with rootsum_form(rootsum):
+            found = native._trager_antiderivative(f_, x_, _curve_reduce)
     return None if found is None else sympy_expr(found)
 
 
