@@ -555,9 +555,11 @@ class _Tower:
         result = _add(result, _shifted(_add(beta, {self.zero: constants[0]}), j, 1))
         return _add(result, beta_0), constants[1:]
 
-    def integrate(self, level: int, f: _Polynomial) -> tuple[_Polynomial, _Polynomial]:
+    def integrate(self, level: int, f: _Polynomial, outer: list[int]) -> tuple[_Polynomial, _Polynomial]:
         """``(q, h)`` with ``f == Dq + h``, ``h`` zero or proved to have
-        no elementary integral."""
+        no elementary integral; ``f`` is a polynomial in the first ``level``
+        functions, ``q`` one in all of them, with constant coefficients for
+        the ``outer`` ones."""
         if level == 0:
             f0 = f.get(self.zero, _ZERO)
             if f0 == _ZERO:
@@ -583,10 +585,23 @@ class _Tower:
             coefficient = _add(beta, {self.zero: mul(c, Rational(1, i + 1))})
             result = _add(result, _shifted(coefficient, j, i + 1))
             beta = beta_i
-        # the constant k_1 of b_1 is a logarithm of the last step
-        result = _add(result, _shifted(beta, j, 1))
         h = _add(parts.get(0, {}), _scaled(beta, mul(Integer(-1), eta)))
-        q0, rest = self.integrate(level - 1, h)
+        # f_0 - beta_1 eta == D b_0 + k_1 eta + (logarithms): the functions
+        # themselves when no other logarithm is needed (asin(x), not
+        # I*log(sqrt(1 - x**2) - I*x)), else k_1 is a logarithm of the
+        # integral of the last coefficient
+        try:
+            found = self.solve(level - 1, h, [j] + outer)
+        except (_Refused, NotImplementedError):
+            found = None
+        if found is not None:
+            beta_0, constants = found
+            result = _add(result, _shifted(_add(beta, {self.zero: constants[0]}), j, 1))
+            for e, c in zip(outer, constants[1:]):
+                result = _add(result, _shifted({self.zero: c}, e, 1))
+            return _add(result, beta_0), {}
+        result = _add(result, _shifted(beta, j, 1))
+        q0, rest = self.integrate(level - 1, h, [j] + outer)
         return _add(result, q0), rest
 
 
@@ -658,7 +673,7 @@ def integrate_primitive_over_curve(f: Expr, x: Symbol, handle_first: str = 'log'
         polynomial = tower.polynomial(g)
         if polynomial is None:
             return None
-        q, h = tower.integrate(len(tower.nodes), polynomial)
+        q, h = tower.integrate(len(tower.nodes), polynomial, [])
     except (_Refused, NotImplementedError):
         return None
     ans = tower.expr(q)

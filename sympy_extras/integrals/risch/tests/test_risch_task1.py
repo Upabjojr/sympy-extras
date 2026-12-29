@@ -217,8 +217,13 @@ def test_arcs_nonelementary() -> None:
 
 
 def test_arcs_refused() -> None:
-    # outside the conics: elliptic curves, two conics, other radicals
-    for f in [asin(x**2), asin(x)*asinh(x), sqrt(x)*asin(x), acosh(x)/sqrt(x - 1), sqrt(x**2 - 1)*acosh(x)]:
+    # outside the conics, elliptic curves, two conics and other radicals
+    # (asin(x**2), asin(x)*asinh(x), sqrt(x)*asin(x), acosh(x)/sqrt(x - 1))
+    # are decided over the curve of the radicals since the integration
+    # round of 2026-12-29 (test_round29_A2.py); a lone sqrt(x**2 - 1), not
+    # independent of sqrt(x - 1)*sqrt(x + 1), and asin and acos of one
+    # argument (algebraically dependent) are still refused
+    for f in [sqrt(x**2 - 1)*acosh(x), asin(x**2)*acos(x**2)]:
         raises(NotImplementedError, lambda: risch_integrate(f, x))
     assert has_arcs(x*asin(x), x) and not has_arcs(asin(2) + atan(x), x)
     raises(ValueError, lambda: integrate_by_conic(atan(x), x))

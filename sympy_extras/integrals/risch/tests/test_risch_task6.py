@@ -189,8 +189,10 @@ def test_parameters() -> None:
 def test_not_handled() -> None:
     # radicands which are not rational in one generator, and curves of
     # positive genus over a transcendental tower: NotImplementedError as
-    # before (about the integrand itself, not a transformed one)
-    for f in [sqrt(x + exp(x)), log(x)/sqrt(x**3 + 1), tan(atan(x)/2)]:
+    # before (about the integrand itself, not a transformed one); the
+    # polynomials in log(x) over a curve, log(x)/sqrt(x**3 + 1), are decided
+    # since the round of 2026-12-29 (algebraic_primitive.py, test_round29_A2.py)
+    for f in [sqrt(x + exp(x)), tan(atan(x)/2)]:
         with raises(NotImplementedError):
             risch_integrate(f, x)
     with raises(NotImplementedError) as e:
