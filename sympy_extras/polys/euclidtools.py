@@ -139,7 +139,7 @@ def dup_gcd(f: list[T], g: list[T], K: Domain[T]) -> list[T]:
     if not f and not g:
         return []
     if K.is_field:
-        return dup_euclid(f, g, K)
+        return K.gcd_dense(f, g) if K.has_dense_gcd else dup_euclid(f, g, K)
     if not f:
         return _canonical(g, K)
     if not g:
@@ -175,9 +175,17 @@ def dup_lcm(f: list[T], g: list[T], K: Domain[T]) -> list[T]:
     """The least common multiple, in canonical form."""
     if not f or not g:
         return []
+    if K.is_field:
+        # the monic lcm, (f/h) g made monic: the shortcuts give the same
+        if len(f) == 1 or f == g:
+            return dup_monic(g, K)
+        if len(g) == 1:
+            return dup_monic(f, K)
+        h = dup_gcd(f, g, K)
+        return dup_monic(dup_mul(dup_exquo(f, h, K) if len(h) > 1 else f, g, K), K)
     h = dup_gcd(f, g, K)
     quotient = dup_exquo(dup_mul(f, g, K), h, K)
-    return dup_monic(quotient, K) if K.is_field else _canonical(quotient, K)
+    return _canonical(quotient, K)
 
 
 def dup_gcdex(f: list[T], g: list[T], K: Domain[T]) -> tuple[list[T], list[T], list[T]]:

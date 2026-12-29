@@ -8,6 +8,39 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Changed (integration round, task T1: speed of function fields and number fields)
+
+- Integral bases of algebraic function fields (`FunctionField.integral_basis`,
+  `integral_basis`) by Trager's algorithm with the linear algebra modulo
+  the square factors `Q` of the discriminant: Hermite normal forms modulo
+  a polynomial (Domich–Kannan–Trotter), by Gaussian elimination over
+  `K[x]/(Q)` with dynamic evaluation and the Chinese remainder theorem,
+  instead of column echelon forms over `K[x]` by the Euclidean algorithm,
+  whose rational coefficients swelled; the first order is `K[x][c y]` with
+  the least `c` making `c y` integral, and a factor of the discriminant is
+  dropped once a step does not enlarge the order there. The bases are the
+  same (the Hermite normal form is unique): the curve of
+  `sqrt(x) + sqrt(x + 1) + sqrt(x + 2)` takes 0.1 s (7 s before), the
+  transformed degree-8 curves of the integration on curves 1–2 s (more
+  than ten minutes before).
+- Faster exact arithmetic in number fields, the same results:
+  polynomials over an `AlgebraicField` multiplied by Kronecker's
+  substitution (one product of integers, each coefficient reduced once:
+  `AlgebraicField.dense_mul`, used by `dup_mul`), their gcd by a modular
+  algorithm (Encarnación; Langemyr–McCallum) in the new module
+  `sympy_extras.polys.numberfields.modgcd`, checked by trial division
+  with the Euclidean algorithm as fallback, and over the rationals through
+  `QQ`; Puiseux series multiplied and inverted over common denominators
+  (Kronecker's substitution for long series), polynomials evaluated along
+  a branch with the Horner steps truncated to the precision they keep and
+  the Taylor shift over the integers; products and inverses in a
+  function field over common denominators (fraction-free elimination);
+  `dup_lcm` over a field skips the gcd with a constant or an equal
+  polynomial. `curve_antiderivative(sqrt(x) + cbrt(x + 1), x)` takes 1 s
+  (more than 15 minutes before), `1/(sqrt(x + 1) + x**(1/4))` 14 s (more
+  than ten minutes before), `1/(sqrt(x) + sqrt(x + 1) + sqrt(x + 2))`
+  2 s.
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =

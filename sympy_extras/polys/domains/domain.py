@@ -297,6 +297,16 @@ class Domain(Generic[T]):
     #: products (a field where an inverse takes much longer than a product)
     divides_by_inverse: bool = False
 
+    #: whether ``gcd_dense`` computes the monic gcd of dense polynomials
+    #: over this field faster than the Euclidean algorithm (number fields:
+    #: modular arithmetic)
+    has_dense_gcd: bool = False
+
+    def gcd_dense(self, f: list[T], g: list[T]) -> list[T]:
+        """The monic gcd of two dense polynomials, for fields with
+        ``has_dense_gcd``."""
+        raise NotImplementedError
+
     # -- algorithms which exist for particular domains only: the domain
     # dispatches to the implementation (the factorisation over ZZ, QQ,
     # GF(p) and number fields; real roots over ZZ and QQ)

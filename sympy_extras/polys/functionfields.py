@@ -34,14 +34,25 @@ closure:
    by linear algebra over `K[x]`: writing the condition `u \cdot M_k
    A^{-1} \in K[x]^n` for each basis element `j_k` of `J` (`M_k` the
    matrix of multiplication by `j_k`, `A` the matrix of the basis of
-   `J`), a column echelon form `[H \mid 0]` of the stacked matrix gives
-   `\hat V` as the row space of `\det(A)\, H^{-1}`.
+   `J`), the Hermite normal form `G` of the module spanned by the columns
+   of these matrices gives `\hat V` as the row space of `(G^T)^{-1}`,
+   of index `\det G` over `V`.
 
 The chain of orders is finite since the discriminant is divided by the
-square of the index at every step. Everything happens in `K[x]` with
-column echelon forms by the Euclidean algorithm (no number fields, and
-the parameters of a field `K = \mathbb{Q}(a, b)` are allowed). The basis
-returned is in Hermite normal form (monic pivots, the entries above them
+square of the index at every step. Everything happens in `K[x]` (no
+number fields, and the parameters of a field `K = \mathbb{Q}(a, b)` are
+allowed), and the linear algebra is done modulo `Q` or `Q d`, `d` the
+denominator of the current order, since `Q V \subseteq J`: Hermite
+normal forms modulo a polynomial (Domich, Kannan and Trotter), by
+Gaussian elimination over `K[x]/(Q)` with dynamic evaluation (`Q` is
+squarefree) and the Chinese remainder theorem, every entry kept reduced
+modulo `Q` (no Euclidean remainder sequences on whole rows, whose
+rational coefficients swell). The first order is
+`K[x][c\,y]` with `c` the least divisor of the leading coefficient
+`a_n` that makes `c\,y` integral, and a square factor of the
+discriminant is dropped as soon as a step does not enlarge the order
+there (Trager's criterion holds factor by factor). The basis returned
+is in Hermite normal form (monic pivots, the entries above them
 reduced), which the module determines: the result does not depend on
 the choices made along the way.
 
@@ -94,7 +105,7 @@ from sympy_extras.core.numbers import Integer
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Symbol
 
-from . import densebasic, sqfreetools
+from . import densearith, densebasic, sqfreetools
 from .domains.domain import Domain
 from .domains.fractionfield import FracElement, FractionField
 from .domains.polynomialring import PolynomialRing
@@ -145,7 +156,17 @@ class Element(Generic[T]):
 
     def __mul__(self, other: Element[T]) -> Element[T]:
         field = self.field
-        return Element(field, field.reduce(_poly_mul(self.coefficients, other.coefficients, field.Kx)))
+        R = field.R
+        Kx = field.Kx
+        # over common denominators: the product of the numerators in K[x][Y]
+        # reduced modulo F, then one fraction per coordinate
+        A, a = _numerators(self.coefficients, R)
+        B, b = _numerators(other.coefficients, R)
+        if not any(A) or not any(B):
+            return field.zero()
+        product = _product_in_powers(A, B, field.monic_coefficients(), R)
+        denominator = R.mul(a, b)
+        return Element(field, [Kx.new(c, denominator) if c else Kx.zero for c in product])
 
     def power(self, k: int) -> Element[T]:
         result = self.field.one()
@@ -207,54 +228,6 @@ class Element(Generic[T]):
 
     def __repr__(self) -> str:
         return f"Element({self.as_expr()})"
-
-
-def _poly_mul(a: list[FracElement[T]], b: list[FracElement[T]], K: FractionField[T]) -> list[FracElement[T]]:
-    """The product of two polynomials given by their coefficients, low
-    degree first."""
-    if not a or not b:
-        return []
-    result = [K.zero] * (len(a) + len(b) - 1)
-    for i, c in enumerate(a):
-        if not c.numer:
-            continue
-        for j, d in enumerate(b):
-            if d.numer:
-                result[i + j] = K.add(result[i + j], K.mul(c, d))
-    return result
-
-
-def _strip(a: list[FracElement[T]]) -> list[FracElement[T]]:
-    """The coefficients (low degree first) without trailing zeros."""
-    end = len(a)
-    while end and not a[end - 1].numer:
-        end -= 1
-    return a[:end]
-
-
-def _sub(a: list[FracElement[T]], b: list[FracElement[T]], K: FractionField[T]) -> list[FracElement[T]]:
-    n = max(len(a), len(b))
-    return [K.sub(a[i] if i < len(a) else K.zero, b[i] if i < len(b) else K.zero) for i in range(n)]
-
-
-def _divmod(a: list[FracElement[T]], b: list[FracElement[T]], K: FractionField[T]
-            ) -> tuple[list[FracElement[T]], list[FracElement[T]]]:
-    """Quotient and remainder of the polynomials ``a`` by ``b`` (low
-    degree first, ``b`` nonzero)."""
-    b = _strip(list(b))
-    r = _strip(list(a))
-    if not b:
-        raise ZeroDivisionError("division by zero")
-    lead = b[-1]
-    q = [K.zero] * max(len(r) - len(b) + 1, 1)
-    while len(r) >= len(b):
-        k = len(r) - len(b)
-        c = K.quo(r[-1], lead)
-        q[k] = c
-        for i, coefficient in enumerate(b):
-            r[k + i] = K.sub(r[k + i], K.mul(c, coefficient))
-        r = _strip(r[:-1]) if not r[-1].numer else _strip(r)
-    return q, r
 
 
 def _derivative_of_fraction(c: FracElement[T], Kx: FractionField[T]) -> FracElement[T]:
@@ -399,25 +372,36 @@ class FunctionField(Generic[T]):
         return work[:n] + [Kx.zero] * max(0, n - len(work))
 
     def invert(self, e: Element[T]) -> Element[T]:
-        """The inverse of ``e``: the extended Euclidean algorithm modulo
-        `F`."""
+        """The inverse of ``e = A/d`` (`A \\in K[x][Y]`): the coordinates
+        `b` of `B = A^{-1}` modulo `F` solve `b M = e_0`, `M` the matrix of
+        the multiplication by `A` over `K[x]` (row `i` the coordinates of
+        `Y^i A`), found fraction-free by Bareiss's elimination over `K[x]`
+        and one fraction per coordinate at the end; ``ZeroDivisionError``
+        when `M` is singular (``e`` zero, or a zero divisor of a reducible
+        curve)."""
+        R = self.R
         Kx = self.Kx
-        f = _strip(list(e.coefficients))
-        if not f:
+        n = self.n
+        A, d = _numerators(e.coefficients, R)
+        if not any(A):
             raise ZeroDivisionError("inverse of zero")
-        g = list(reversed(self.F))  # low degree first, monic
-        # s f + t g = r with r a constant at the end
-        r0, r1 = g, f
-        s0, s1 = [Kx.zero], [Kx.one]
-        while len(r1) > 1:
-            q, r = _divmod(r0, r1, Kx)
-            r0, r1 = r1, _strip(r)
-            s0, s1 = s1, _strip(_sub(s0, _poly_mul(q, s1, Kx), Kx))
-            if not r1:
-                raise ZeroDivisionError("not invertible: the curve is reducible")
-        c = r1[0]
-        inverse = [Kx.quo(a, c) for a in s1]
-        return Element(self, self.reduce(inverse))
+        monic = self.monic_coefficients()
+        rows: Matrix[list[T]] = [A]
+        for _ in range(n - 1):
+            rows.append(_times_generator(rows[-1], monic, R))
+        # M^T x = e_0, augmented, fraction-free
+        system = [[rows[j][i] for j in range(n)] + [R.one if i == 0 else R.zero] for i in range(n)]
+        solution = _solve_fraction_free(system, R)
+        if solution is None:
+            raise ZeroDivisionError("not invertible: the curve is reducible")
+        X, D = solution
+        return Element(self, [Kx.new(R.mul(d, row[0]), D) if row[0] else Kx.zero for row in X])
+
+    def monic_coefficients(self) -> list[list[T]]:
+        """The coefficients `a_0, \\ldots, a_{n-1}` of the monic polynomial
+        `Y^n + a_{n-1} Y^{n-1} + \\cdots + a_0` of the integral generator,
+        polynomials, lowest degree first."""
+        return [c.numer for c in reversed(self.F[1:])]
 
     def derivative_of_y(self) -> Element[T]:
         """`Y' = -F_x(Y)/F_Y(Y)` for the integral generator."""
@@ -510,67 +494,10 @@ class FunctionField(Generic[T]):
         """
         if self._integral_basis is None:
             Kx = self.Kx
-            basis = [Element(self, [Kx.zero] * k + [Kx.one]) for k in range(self.n)]
-            while True:
-                enlarged = self._round2_step(basis)
-                if enlarged is None:
-                    break
-                basis = enlarged
+            rows, denominator = _maximal_order(self.curve, self.R, self.K)
+            basis = [Element(self, [Kx.new(c, denominator) if c else Kx.zero for c in row]) for row in rows]
             self._integral_basis = self._triangular(basis)
         return self._integral_basis
-
-    def _round2_step(self, basis: list[Element[T]]) -> Optional[list[Element[T]]]:
-        """One step of Trager's algorithm: the idealizer of the
-        `Q`-trace radical of the order generated by ``basis``, as a new
-        basis, or ``None`` when the order is maximal."""
-        R = self.R
-        Kx = self.Kx
-        K = self.K
-        n = self.n
-        traces = [[_as_polynomial((u * v).trace(), R) for v in basis] for u in basis]
-        disc = _determinant(traces, R)
-        if not disc:
-            raise ValueError("the curve is not squarefree")
-        Q = R.one
-        for factor, multiplicity in sqfreetools.dup_sqf_list(disc, K)[1]:
-            if multiplicity >= 2:
-                Q = R.mul(Q, factor)
-        if densebasic.dup_degree(Q) < 1:
-            return None
-        # the trace radical: the kernel over K[x] of [T | -Q I]
-        augmented = [row + [(R.neg(Q) if i == j else R.zero) for j in range(n)] for i, row in enumerate(traces)]
-        _, U, pivots = _column_echelon(augmented, R, K)
-        kernel = [[U[r][c] for r in range(2 * n)] for c in range(2 * n) if c not in pivots]
-        if len(kernel) != n:
-            raise ValueError("the trace radical has the wrong rank")
-        A = [vector[:n] for vector in kernel]  # the basis of J in the coordinates of `basis`
-        J = [_combination(vector[:n], basis, Kx) for vector in kernel]
-        # the idealizer: u with u M_k adj(A) in det(A) K[x]^n for every k
-        det_A = _determinant(A, R)
-        adj_A = _adjugate(A, R, Kx)
-        stacked: list[list[list[T]]] = [[] for _ in range(n)]
-        for j_k in J:
-            M_k = [[_as_polynomial(c, R) for c in self.coordinates(w * j_k, basis)] for w in basis]
-            product = _matrix_product(M_k, adj_A, R)
-            for i in range(n):
-                stacked[i].extend(product[i])
-        H, _, pivots = _column_echelon(stacked, R, K)
-        H_square = [[H[i][c] for c in pivots] for i in range(n)]
-        det_H = _determinant(H_square, R)
-        adj_H = _adjugate(H_square, R, Kx)
-        # rows of det(A) H^{-1} = det(A) adj(H) / det(H): the new basis in
-        # the coordinates of `basis`
-        rows = [[R.mul(det_A, adj_H[i][j]) for j in range(n)] for i in range(n)]
-        rows = _row_hermite(rows, R, K)
-        new_basis: list[Element[T]] = []
-        for row in rows:
-            vector = [Kx.new(c, det_H) for c in row]
-            new_basis.append(_combination_fraction(vector, basis, Kx))
-        # the index of the old order in the new one: det(rows)/det_H^n a unit?
-        change = _determinant_over_field([[Kx.new(c, det_H) for c in row] for row in rows], Kx)
-        if _degree_of_fraction(change) == 0:
-            return None
-        return new_basis
 
     def _triangular(self, basis: list[Element[T]]) -> list[Element[T]]:
         """The basis of the same module in triangular form: the `i`-th
@@ -883,22 +810,26 @@ def _determinant_over_field(M: Matrix[FracElement[T]], F: FractionField[T]) -> F
 
 
 def _inverse(M: Matrix[FracElement[T]], F: FractionField[T]) -> Matrix[FracElement[T]]:
-    """The inverse of a square matrix over a field (Gauss–Jordan);
-    ``ZeroDivisionError`` when it is singular."""
+    """The inverse of a square matrix over a field of rational functions;
+    ``ZeroDivisionError`` when it is singular. Fraction-free: with the rows
+    over their common denominators, `M = \\operatorname{diag}(d)^{-1} N`,
+    `M^{-1} = N^{-1} \\operatorname{diag}(d)`, `D N^{-1}` (`D = \\pm \\det N`)
+    by Bareiss's elimination over the polynomials, one fraction per entry
+    at the end."""
+    R = F.ring
     n = len(M)
-    A = [list(row) + [F.one if i == j else F.zero for j in range(n)] for i, row in enumerate(M)]
-    for k in range(n):
-        pivot = next((i for i in range(k, n) if A[i][k].numer), None)
-        if pivot is None:
-            raise ZeroDivisionError("the matrix is singular")
-        A[k], A[pivot] = A[pivot], A[k]
-        inverse = F.invert(A[k][k])
-        A[k] = [F.mul(v, inverse) for v in A[k]]
-        for i in range(n):
-            if i != k and A[i][k].numer:
-                factor = A[i][k]
-                A[i] = [F.sub(a, F.mul(factor, b)) if b.numer else a for a, b in zip(A[i], A[k])]
-    return [row[n:] for row in A]
+    numerators: Matrix[list[T]] = []
+    denominators: list[list[T]] = []
+    for row in M:
+        N_i, d_i = _numerators(row, R)
+        numerators.append(N_i)
+        denominators.append(d_i)
+    system = [row + [R.one if i == j else R.zero for j in range(n)] for i, row in enumerate(numerators)]
+    solution = _solve_fraction_free(system, R)
+    if solution is None:
+        raise ZeroDivisionError("the matrix is singular")
+    X, D = solution
+    return [[F.new(R.mul(X[i][j], denominators[j]), D) if X[i][j] else F.zero for j in range(n)] for i in range(n)]
 
 
 def _charpoly(M: Matrix[FracElement[T]], F: FractionField[T]) -> list[FracElement[T]]:
@@ -957,34 +888,509 @@ def _adjugate(M: Matrix[list[T]], R: PolynomialRing[T], Kx: FractionField[T]) ->
     return adjugate
 
 
-def _matrix_product(A: Matrix[list[T]], B: Matrix[list[T]], R: PolynomialRing[T]) -> Matrix[list[T]]:
-    n, m, p = len(A), len(B), len(B[0])
-    result = [[R.zero] * p for _ in range(n)]
-    for i in range(n):
-        for k in range(m):
-            a = A[i][k]
-            if not a:
+def _numerators(coefficients: list[FracElement[T]], R: PolynomialRing[T]) -> tuple[list[list[T]], list[T]]:
+    """The coordinates over their least common denominator: the
+    numerators and the denominator."""
+    d = R.one
+    for c in coefficients:
+        if c.numer and c.denom != d and not R.is_one(c.denom):
+            d = R.lcm(d, c.denom)
+    return [(c.numer if c.denom == d else R.mul(c.numer, R.exquo(d, c.denom))) if c.numer else R.zero
+            for c in coefficients], d
+
+
+def _times_generator(a: list[list[T]], monic: list[list[T]], R: PolynomialRing[T]) -> list[list[T]]:
+    """`Y a` modulo the monic polynomial with the lower coefficients
+    ``monic`` (coordinates lowest degree first)."""
+    n = len(monic)
+    top = a[n - 1]
+    shifted = [R.zero] + a[:n - 1]
+    if top:
+        shifted = [R.sub(u, R.mul(top, v)) if v else u for u, v in zip(shifted, monic)]
+    return shifted
+
+
+def _solve_fraction_free(system: Matrix[list[T]], R: PolynomialRing[T]
+                         ) -> Optional[tuple[Matrix[list[T]], list[T]]]:
+    """``(Y, D)`` with ``Y/D`` the solution `X` of the square system `A X =
+    B` given by the augmented rows `[A \\mid B]` over `K[x]`, ``D`` plus or
+    minus `\\det A` and ``Y`` (one row per unknown, one column per
+    right-hand side) polynomial: Bareiss's fraction-free elimination, then
+    the back substitution of `Y = D X` with exact divisions (Cramer's rule
+    makes `D X` polynomial); ``None`` when `A` is singular."""
+    n = len(system)
+    width = len(system[0])
+    M = [list(row) for row in system]
+    previous = R.one
+    for k in range(n):
+        if not M[k][k]:
+            swap = next((i for i in range(k + 1, n) if M[i][k]), None)
+            if swap is None:
+                return None
+            M[k], M[swap] = M[swap], M[k]
+        pivot = M[k][k]
+        for i in range(k + 1, n):
+            factor = M[i][k]
+            for j in range(k + 1, width):
+                value = R.mul(M[i][j], pivot) if M[i][j] else M[i][j]
+                if factor and M[k][j]:
+                    value = R.sub(value, R.mul(factor, M[k][j]))
+                M[i][j] = R.exquo(value, previous) if value else value
+            M[i][k] = R.zero
+        previous = pivot
+    D = M[n - 1][n - 1]
+    Y: Matrix[list[T]] = [[R.zero] * (width - n) for _ in range(n)]
+    for column in range(width - n):
+        for i in range(n - 1, -1, -1):
+            total = R.mul(D, M[i][n + column]) if M[i][n + column] else R.zero
+            for j in range(i + 1, n):
+                if M[i][j] and Y[j][column]:
+                    total = R.sub(total, R.mul(M[i][j], Y[j][column]))
+            Y[i][column] = R.exquo(total, M[i][i]) if total else total
+    return Y, D
+
+
+# Trager's algorithm on polynomial matrices, the linear algebra modulo the
+# square factors of the discriminant
+
+def _reduced(row: list[list[T]], D: list[T], R: PolynomialRing[T]) -> list[list[T]]:
+    """The entries of ``row`` reduced modulo ``D``."""
+    m = len(D)
+    return [R.rem(c, D) if len(c) >= m else c for c in row]
+
+
+def _monic(p: list[T], K: Domain[T]) -> tuple[list[T], T]:
+    """``p`` made monic, and the inverse of its leading coefficient."""
+    if K.is_one(p[0]):
+        return p, K.one
+    inverse = K.invert(p[0])
+    return [K.mul(c, inverse) for c in p], inverse
+
+
+def _echelon_parts(rows: Matrix[list[T]], D: list[T], m: int, R: PolynomialRing[T]
+                   ) -> list[tuple[list[T], dict[int, list[list[T]]]]]:
+    """Gaussian elimination of ``rows`` over `K[x]/(D)`, ``D`` monic and
+    squarefree, as over a field (dynamic evaluation, Della Dora, Dicrescenzo
+    and Duval, 1985): an entry that is a zero divisor splits ``D`` by its
+    gcd and the elimination restarts on both factors. The parts `D_i`
+    (monic, pairwise coprime, of product ``D``) with, for each, the echelon
+    rows by pivot column (zero before it, one there, entries reduced
+    modulo `D_i`)."""
+    result: list[tuple[list[T], dict[int, list[list[T]]]]] = []
+    work = [D]
+    while work:
+        part = work.pop()
+        if densebasic.dup_degree(part) <= 0:
+            continue
+        pending = [row for row in (_reduced(list(r), part, R) for r in rows) if any(row)]
+        pivots: dict[int, list[list[T]]] = {}
+        split: Optional[list[T]] = None
+        for c in range(m):
+            chosen: Optional[int] = None
+            for index, row in enumerate(pending):
+                if row[c]:
+                    g = R.gcd(row[c], part)
+                    if densebasic.dup_degree(g) > 0:
+                        split = g
+                    else:
+                        chosen = index
+                    break
+            if split is not None:
+                break
+            if chosen is None:
                 continue
-            for j in range(p):
-                if B[k][j]:
-                    result[i][j] = R.add(result[i][j], R.mul(a, B[k][j]))
+            row = pending.pop(chosen)
+            s, _, _ = R.gcdex(row[c], part)
+            row = [R.zero] * c + [R.one] + _reduced([R.mul(s, a) if a else a for a in row[c + 1:]], part, R)
+            remaining: Matrix[list[T]] = []
+            for other in pending:
+                factor = other[c]
+                if factor:
+                    other = [R.zero] * (c + 1) + _reduced(
+                        [R.sub(a, R.mul(factor, b)) if b else a for a, b in zip(other[c + 1:], row[c + 1:])],
+                        part, R)
+                if any(other):
+                    remaining.append(other)
+            pending = remaining
+            pivots[c] = row
+        if split is not None:
+            work.append(split)
+            work.append(R.exquo(part, split))
+            continue
+        result.append((part, pivots))
     return result
 
 
-def _combination(vector: list[list[T]], basis: list[Element[T]], Kx: FractionField[T]) -> Element[T]:
-    total = basis[0].field.zero()
-    for c, w in zip(vector, basis):
-        if c:
-            total = total + w.scaled(Kx.from_ring(c))
-    return total
+def _hnf_squarefree(rows: Matrix[list[T]], D: list[T], m: int, R: PolynomialRing[T], K: Domain[T]
+                    ) -> Matrix[list[T]]:
+    """:func:`_hnf_modulo` for a squarefree ``D``: the module is the
+    vectors whose residues modulo each part `D_i` of :func:`_echelon_parts`
+    lie in the span of its echelon rows, so that its pivot at column `c` is
+    the product of the parts without a pivot there and a row with that
+    pivot is the vector congruent modulo each `D_i` to the pivot times its
+    echelon row at `c` (zero when there is none), by the Chinese remainder
+    theorem; the entries above the pivots are then reduced, which gives
+    the Hermite normal form (unique, so the same as the general
+    algorithm's)."""
+    D, _ = _monic(D, K)
+    parts = _echelon_parts(rows, D, m, R)
+    # the idempotents E_i = 1 mod D_i, 0 mod D_j (j != i)
+    idempotents: list[list[T]] = []
+    for part, _ in parts:
+        cofactor = R.exquo(D, part)
+        s, _, _ = R.gcdex(cofactor, part)
+        idempotents.append(R.rem(R.mul(s, cofactor), D))
+    result: Matrix[list[T]] = []
+    for c in range(m):
+        h = R.one
+        for part, pivots in parts:
+            if c not in pivots:
+                h = R.mul(h, part)
+        row = [R.zero] * c + [h] + [R.zero] * (m - c - 1)
+        if densebasic.dup_degree(h) < densebasic.dup_degree(D):
+            for (part, pivots), idempotent in zip(parts, idempotents):
+                echelon = pivots.get(c)
+                if echelon is None:
+                    continue
+                scale = R.rem(R.mul(h, idempotent), D)
+                for j in range(c + 1, m):
+                    if echelon[j]:
+                        row[j] = R.add(row[j], R.mul(scale, echelon[j]))
+            row = row[:c + 1] + _reduced(row[c + 1:], D, R)
+        result.append(row)
+    _reduce_above_pivots(result, m, R)
+    return result
 
 
-def _combination_fraction(vector: list[FracElement[T]], basis: list[Element[T]], Kx: FractionField[T]) -> Element[T]:
-    total = basis[0].field.zero()
-    for c, w in zip(vector, basis):
-        if c.numer:
-            total = total + w.scaled(c)
-    return total
+def _reduce_above_pivots(result: Matrix[list[T]], m: int, R: PolynomialRing[T]) -> None:
+    """The entries above each pivot of a triangular matrix reduced modulo
+    the pivot, in place."""
+    for j in range(m):
+        h = result[j][j]
+        for i in range(j):
+            v = result[i][j]
+            if v and len(v) >= len(h):
+                q = R.quo(v, h)
+                result[i] = [R.sub(a, R.mul(q, b)) if b else a for a, b in zip(result[i], result[j])]
+
+
+def _hnf_modulo(rows: Matrix[list[T]], D: list[T], m: int, R: PolynomialRing[T], K: Domain[T]) -> Matrix[list[T]]:
+    """The Hermite normal form of the `K[x]`-module generated by ``rows``
+    (vectors of ``m`` polynomials) and `D K[x]^m`: ``m`` rows, the `i`-th
+    zero before column `i`, its entry there (the pivot) a monic divisor of
+    `D`, the entries above a pivot of smaller degree than it.
+
+    The algorithm of Domich, Kannan and Trotter (*Hermite normal form
+    computation using modulo determinant arithmetic*, Math. Oper. Res. 12
+    (1987)) over the Euclidean ring `K[x]`: the module contains `D e_c`
+    for every column `c`, so that every entry is kept reduced modulo `D`;
+    the rows are combined by the Euclidean algorithm on their entries of
+    the current column, and the pivot `g` found is replaced by `h =
+    \\gcd(g, D) = s g + t D` through the unimodular transformation
+    `\\begin{pmatrix} s & t \\\\ -D/h & g/h \\end{pmatrix}` of the pivot row
+    and `D e_c`, whose second row, `-(D/h)` times the pivot row outside
+    column `c`, joins the rows of the next columns."""
+    D, _ = _monic(D, K)
+    pool = [row for row in (_reduced(list(r), D, R) for r in rows) if any(row)]
+    result: Matrix[list[T]] = []
+    for c in range(m):
+        pivot: Optional[list[list[T]]] = None
+        rest: Matrix[list[T]] = []
+        for row in pool:
+            if not row[c]:
+                rest.append(row)
+                continue
+            if pivot is None:
+                pivot = row
+                continue
+            # the Euclidean algorithm on the entries of column c
+            other = row
+            if len(other[c]) < len(pivot[c]):
+                pivot, other = other, pivot
+            while other[c]:
+                q = R.quo(other[c], pivot[c])
+                other = _reduced([R.sub(a, R.mul(q, b)) if b else a for a, b in zip(other, pivot)], D, R)
+                if other[c]:
+                    pivot, other = other, pivot
+            if any(other):
+                rest.append(other)
+        if pivot is None:
+            result.append([R.zero] * c + [D] + [R.zero] * (m - c - 1))
+            pool = rest
+            continue
+        s, _, h = R.gcdex(pivot[c], D)
+        cofactor = R.exquo(D, h)
+        if densebasic.dup_degree(cofactor) > 0:
+            extra = [R.zero] * (c + 1) + _reduced([R.mul(cofactor, a) for a in pivot[c + 1:]], D, R)
+            if any(extra):
+                rest.append(extra)
+        result.append([R.zero] * c + [h] + _reduced([R.mul(s, a) for a in pivot[c + 1:]], D, R))
+        pool = rest
+    _reduce_above_pivots(result, m, R)
+    return result
+
+
+def _solve_triangular(v: list[list[T]], B: Matrix[list[T]], R: PolynomialRing[T]) -> list[list[T]]:
+    """The polynomial vector ``c`` with ``c B = v`` for ``B`` upper
+    triangular (the divisions are exact: ``ValueError`` otherwise)."""
+    n = len(B)
+    c: list[list[T]] = []
+    for j in range(n):
+        s = v[j]
+        for i in range(j):
+            if c[i] and B[i][j]:
+                s = R.sub(s, R.mul(c[i], B[i][j]))
+        c.append(R.exquo(s, B[j][j]) if s else s)
+    return c
+
+
+class _Order(Generic[T]):
+    """An order of a function field over `K[x]`: the module `(1/d) B`,
+    ``B`` the rows of its Hermite normal form (upper triangular) in the
+    coordinates of the powers `1, Y, \\ldots, Y^{n-1}` of an integral
+    generator, with ``monic`` (the coefficients `a_0, \\ldots, a_{n-1}` of
+    the monic polynomial of `Y`, polynomials, lowest degree first) and its
+    multiplication table: ``table[i][j]`` the coordinates of `w_i w_j`
+    (`i \\le j`) in the basis."""
+
+    def __init__(self, B: Matrix[list[T]], d: list[T], monic: list[list[T]], R: PolynomialRing[T]) -> None:
+        n = len(monic)
+        self.B: Final[Matrix[list[T]]] = B
+        self.d: Final[list[T]] = d
+        self.n: Final[int] = n
+        self.monic: Final[list[list[T]]] = monic
+        self.R: Final[PolynomialRing[T]] = R
+        table: list[list[list[list[T]]]] = []
+        for i in range(n):
+            products: list[list[list[T]]] = []
+            for j in range(n):
+                if j < i:
+                    products.append(table[j][i])
+                    continue
+                # d^2 w_i w_j in the coordinates of the powers, divided by d
+                product = _product_in_powers(B[i], B[j], monic, R)
+                product = [R.exquo(c, d) if c else c for c in product]
+                products.append(_solve_triangular(product, B, R))
+            table.append(products)
+        self.table: Final[list[list[list[list[T]]]]] = table
+
+    def trace_matrix(self, power_traces: list[list[T]]) -> Matrix[list[T]]:
+        """`(\\operatorname{Tr}(w_i w_j))`, from the traces of the powers
+        of `Y`."""
+        R = self.R
+        n = self.n
+        traces: list[list[T]] = []
+        for row in self.B:
+            total = R.zero
+            for c, p in zip(row, power_traces):
+                if c and p:
+                    total = R.add(total, R.mul(c, p))
+            traces.append(R.exquo(total, self.d) if total else total)
+        matrix: Matrix[list[T]] = [[R.zero] * n for _ in range(n)]
+        for i in range(n):
+            for j in range(i, n):
+                total = R.zero
+                for c, t in zip(self.table[i][j], traces):
+                    if c and t:
+                        total = R.add(total, R.mul(c, t))
+                matrix[i][j] = matrix[j][i] = total
+        return matrix
+
+
+def _product_in_powers(a: list[list[T]], b: list[list[T]], monic: list[list[T]], R: PolynomialRing[T]
+                       ) -> list[list[T]]:
+    """The product of two polynomials in `Y` of degree below `n`
+    (coefficients lowest degree first) reduced modulo the monic polynomial
+    `Y^n + a_{n-1} Y^{n-1} + \\cdots + a_0`."""
+    n = len(monic)
+    product: list[list[T]] = [R.zero] * (2 * n - 1)
+    for i, u in enumerate(a):
+        if u:
+            for j, v in enumerate(b):
+                if v:
+                    product[i + j] = R.add(product[i + j], R.mul(u, v))
+    for k in range(2 * n - 2, n - 1, -1):
+        c = product[k]
+        if not c:
+            continue
+        for i in range(n):
+            if monic[i]:
+                product[k - n + i] = R.sub(product[k - n + i], R.mul(c, monic[i]))
+    return product[:n]
+
+
+def _power_traces_of(monic: list[list[T]], R: PolynomialRing[T]) -> list[list[T]]:
+    """`\\operatorname{Tr}(Y^k)` for `k < n` by Newton's identities
+    (``monic`` the coefficients `a_0, \\ldots, a_{n-1}` of the monic
+    polynomial of `Y`)."""
+    n = len(monic)
+    p: list[list[T]] = [R.from_int(n)]
+    for k in range(1, n):
+        total = R.mul(R.from_int(-k), monic[n - k])
+        for i in range(1, k):
+            if monic[n - i] and p[k - i]:
+                total = R.sub(total, R.mul(monic[n - i], p[k - i]))
+        p.append(total)
+    return p
+
+
+def _enlarged(order: _Order[T], Q: list[T], K: Domain[T]) -> Optional[tuple[_Order[T], list[T]]]:
+    """One step of Trager's algorithm: the idealizer of the `Q`-trace
+    radical `J` of ``order`` and its index over the order (a monic
+    divisor of a power of `Q`), or ``None`` when they are equal (the order
+    is maximal at the factors of `Q`).
+
+    `Q` is squarefree (:func:`_hnf_squarefree`).
+
+    `Q V \\subseteq J \\subseteq V`, so that `J` is found modulo `Q`: the
+    vectors `u` with `u T \\equiv 0 \\pmod Q` (`T` the trace matrix) are the
+    second block of the rows of the Hermite normal form of `[T \\mid I]`
+    and `Q K[x]^{2n}` whose first block is zero. The idealizer `\\{u : u J
+    \\subseteq J\\}` lies in `Q^{-1} V`; in the coordinates of `V` it is
+    the dual `\\{u : u \\cdot c \\in K[x] \\text{ for } c \\in C\\}` of the
+    module `C` spanned by the columns of the matrices `X_k = M_k A^{-1}`
+    (`M_k` the multiplication by the `k`-th element of `J`, `A` the rows of
+    `J`), which contains `Q K[x]^n` and is found modulo `Q`: with `G` its
+    Hermite normal form, the idealizer is spanned by the rows of `(G^T)^{-1}`
+    and its index over `V` is `\\det G`."""
+    R = order.R
+    n = order.n
+    B = order.B
+    table = order.table
+    traces = order.trace_matrix(_power_traces_of(order.monic, R))
+    rows = [_reduced(traces[i], Q, R) + [R.one if j == i else R.zero for j in range(n)] for i in range(n)]
+    A = [row[n:] for row in _hnf_squarefree(rows, Q, 2 * n, R, K)[n:]]
+    columns: Matrix[list[T]] = []
+    for k in range(n):
+        X: Matrix[list[T]] = []
+        for i in range(n):
+            M_ki = [R.zero] * n
+            for m, a in enumerate(A[k]):
+                if a:
+                    product = table[i][m]
+                    M_ki = [R.add(u, R.mul(a, v)) if v else u for u, v in zip(M_ki, product)]
+            X.append(_solve_triangular(M_ki, A, R))
+        for l in range(n):
+            columns.append(_reduced([X[i][l] for i in range(n)], Q, R))
+    G = _hnf_squarefree(columns, Q, n, R, K)
+    index = R.one
+    for i in range(n):
+        index = R.mul(index, G[i][i])
+    if densebasic.dup_degree(index) <= 0:
+        return None
+    # S = Q (G^T)^{-1}, G^T lower triangular: the rows of S/Q span the
+    # idealizer in the coordinates of the order
+    S: Matrix[list[T]] = [[R.zero] * n for _ in range(n)]
+    for j in range(n):
+        for i in range(j, n):
+            total = Q if i == j else R.zero
+            for l in range(j, i):
+                if G[l][i] and S[l][j]:
+                    total = R.sub(total, R.mul(G[l][i], S[l][j]))
+            S[i][j] = R.exquo(total, G[i][i]) if total else total
+    # in the coordinates of the powers: (S B)/(Q d), the module containing
+    # Q d K[x]^n since the order contains the powers of Y
+    D = R.mul(Q, order.d)
+    P: Matrix[list[T]] = []
+    for i in range(n):
+        row = [R.zero] * n
+        for l in range(n):
+            if S[i][l]:
+                row = [R.add(u, R.mul(S[i][l], v)) if v else u for u, v in zip(row, B[l])]
+        P.append(row)
+    H = _hnf_modulo(P, D, n, R, K)
+    content = D
+    for row in H:
+        for c in row:
+            if c:
+                content = R.gcd(content, c)
+                if densebasic.dup_degree(content) == 0:
+                    break
+    if densebasic.dup_degree(content) > 0:
+        H = [[R.exquo(c, content) if c else c for c in row] for row in H]
+        D = R.exquo(D, content)
+    return _Order(H, _monic(D, K)[0], order.monic, R), index
+
+
+def _valuations(pieces: list[tuple[list[T], int]], p: list[T], R: PolynomialRing[T]
+                ) -> list[tuple[list[T], int, int]]:
+    """The pairwise coprime squarefree ``pieces`` (with their
+    multiplicities) split until the valuation of ``p`` is the same at
+    every root of each, with these valuations: ``(piece, multiplicity,
+    valuation)``."""
+    result: list[tuple[list[T], int, int]] = []
+    stack = list(pieces)
+    while stack:
+        piece, multiplicity = stack.pop()
+        rest, v = p, 0
+        while True:
+            g = R.gcd(rest, piece)
+            if densebasic.dup_degree(g) <= 0:
+                result.append((piece, multiplicity, v))
+                break
+            if densebasic.dup_degree(g) < densebasic.dup_degree(piece):
+                stack.append((g, multiplicity))
+                stack.append((R.exquo(piece, g), multiplicity))
+                break
+            rest = R.exquo(rest, piece)
+            v += 1
+    return result
+
+
+def _maximal_order(curve: list[list[T]], R: PolynomialRing[T], K: Domain[T]) -> tuple[Matrix[list[T]], list[T]]:
+    """The integral closure of `K[x]` in the function field of the curve
+    `\\sum_i a_i y^i` (``curve`` the coefficients from `a_n`, polynomials):
+    its basis in the coordinates of the powers of `Y = a_n y`, as rows
+    over a common denominator.
+
+    Trager's algorithm on an integral generator `Y' = c y` with `c` the
+    least divisor of `a_n` (over its squarefree factors) for which it is
+    integral, so that the first order `K[x][Y']` is as large as possible;
+    the steps work at the square factors of the discriminant at which the
+    order is not yet known to be maximal, the others being dropped as soon
+    as a step does not enlarge the order there (Trager's criterion holds
+    locally: the idealizer is formed factor by factor)."""
+    n = len(curve) - 1
+    a_n = curve[0]
+    c = R.one
+    if densebasic.dup_degree(a_n) > 0:
+        for s, j in sqfreetools.dup_sqf_list(a_n, K)[1]:
+            k = 0
+            for i in range(n):
+                a = curve[n - i]  # the coefficient of y^i
+                if not a:
+                    continue
+                v = 0
+                while v < j:
+                    q, r = densearith.dup_div(a, s, K)
+                    if r:
+                        break
+                    a, v = q, v + 1
+                k = max(k, -(-(j - v) // (n - i)))
+            c = R.mul(c, R.pow(s, k))
+    # Y'^n + sum_i a_i c^(n - i)/a_n Y'^i
+    monic = [R.exquo(R.mul(curve[n - i], R.pow(c, n - i)), a_n) if curve[n - i] else R.zero for i in range(n)]
+    order = _Order([[R.one if i == j else R.zero for j in range(n)] for i in range(n)], R.one, monic, R)
+    disc = _determinant(order.trace_matrix(_power_traces_of(monic, R)), R)
+    if not disc:
+        raise ValueError("the curve is not squarefree")
+    pieces = [(f, m) for f, m in sqfreetools.dup_sqf_list(disc, K)[1] if m >= 2]
+    while pieces:
+        Q = R.one
+        for f, _ in pieces:
+            Q = R.mul(Q, f)
+        step = _enlarged(order, Q, K)
+        if step is None:
+            break
+        order, index = step
+        pieces = [(f, m - 2 * v) for f, m, v in _valuations(pieces, index, R) if v and m - 2 * v >= 2]
+    # Y' = Y/u with u = a_n/c: sum_j b_j Y'^j / d = sum_j b_j u^(n-1-j) Y^j / (u^(n-1) d)
+    u = R.exquo(a_n, c)
+    powers = [R.one]
+    for _ in range(n - 1):
+        powers.append(R.mul(powers[-1], u))
+    rows = [[R.mul(b, powers[n - 1 - j]) if b else b for j, b in enumerate(row)] for row in order.B]
+    return rows, R.mul(order.d, powers[n - 1])
 
 
 def integral_basis(F: Expr, x: Symbol, y: Symbol) -> list[Expr]:

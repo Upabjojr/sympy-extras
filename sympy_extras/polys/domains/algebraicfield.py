@@ -89,6 +89,69 @@ def _divided(f: list[int], m: list[int]) -> tuple[list[int], list[int], int]:
     return _stripped(quotient), _stripped(rest[steps:]), steps
 
 
+def _packed(f: list[list[int]], width: int, size: int) -> int:
+    """The integer `\\sum_{j, i} c_{j,i} 2^{8 s (j w + i)}` of the integer
+    coordinates `c_{j,i}` of `\\alpha^i` (each coordinate list highest
+    degree first) in the coefficient at position `j` of ``f``: `s` =
+    ``size`` bytes per slot, `w` = ``width`` slots per position."""
+    positive = bytearray(size * width * len(f))
+    negative = bytearray(size * width * len(f))
+    for j, c in enumerate(f):
+        base = j * width
+        for i, v in enumerate(reversed(c)):
+            if v:
+                offset = (base + i) * size
+                if v > 0:
+                    positive[offset:offset + size] = v.to_bytes(size, 'little')
+                else:
+                    negative[offset:offset + size] = (-v).to_bytes(size, 'little')
+    return int.from_bytes(positive, 'little') - int.from_bytes(negative, 'little')
+
+
+def kronecker_product(f: list[list[int]], g: list[list[int]], k: int, count: int) -> list[list[int]]:
+    r"""The first ``count`` coefficients of the product of two polynomials
+    over $\mathbb{Z}[\alpha]$, $\alpha$ of degree ``k``, unreduced: each
+    coefficient the list of its integer coordinates (highest degree
+    first, at most ``k`` of them in the factors, `2k - 1` in the product),
+    the positions of the polynomials in any order shared by both.
+
+    Kronecker's substitution: both polynomials packed into integers, slots
+    of `8 s` bits for the positions and the powers of $\alpha$ (`2k - 1`
+    slots per position, so that no product of coordinates overlaps the
+    next position), one product of integers, the sums read back slot by
+    slot, each shifted by half the range of a slot so that no carry
+    crosses one (a sum is bounded by the number of products times the
+    largest coordinates).
+
+    >>> from sympy_extras.polys.domains.algebraicfield import kronecker_product
+    >>> kronecker_product([[1, 2], [3]], [[-1, 1], [0, 5]], 2, 3)  # (alpha + 2 + 3 t)(-alpha + 1 + 5 t)
+    [[-1, -1, 2], [0, 2, 13], [0, 0, 15]]
+    """
+    width = 2 * k - 1
+    largest_f = max((abs(v) for c in f for v in c), default=0)
+    largest_g = max((abs(v) for c in g for v in c), default=0)
+    bound = largest_f * largest_g * min(len(f), len(g)) * k
+    size = (bound.bit_length() + 2 + 7) // 8
+    slots = (len(f) + len(g) - 1) * width
+    product = _packed(f, width, size) * _packed(g, width, size)
+    half = 1 << (8 * size - 1)
+    offset = int.from_bytes(half.to_bytes(size, 'little') * slots, 'little')
+    data = (product + offset).to_bytes(size * slots, 'little')
+    result: list[list[int]] = []
+    for J in range(min(count, len(f) + len(g) - 1)):
+        base = J * width * size
+        result.append([int.from_bytes(data[base + i * size:base + (i + 1) * size], 'little') - half
+                       for i in range(width - 1, -1, -1)])
+    return result
+
+
+def _cleared_polynomial(f: list[list[Fraction]]) -> tuple[list[list[int]], int]:
+    """The coefficients of a polynomial over the field as integer
+    coordinates over one common denominator."""
+    denominator = lcm(*[c.denominator for a in f for c in a])
+    return [[c.numerator*(denominator//c.denominator) for c in a] for a in f], denominator
+
+
 def _inverse_modulo(a: list[int], m: list[int]) -> tuple[list[int], int]:
     """``s`` and the integer ``c`` with ``s a = c`` modulo ``m``, for
     ``0 <= deg a < deg m``: the subresultant remainder sequence of ``m``
@@ -182,12 +245,97 @@ class AlgebraicField(Domain[list[Fraction]]):
         if not a or not b:
             return []
         if len(a) == 1 or len(b) == 1:
+            c, element = (a[0], b) if len(a) == 1 else (b[0], a)
+            if c and element[0] and len(element) <= self.degree:
+                # a nonzero rational times a reduced element: reduced
+                return [c*v for v in element] if c != 1 else list(element)
             return self._reduce(densearith.dup_mul(a, b, QQ))
         f, denominator = _cleared(a)
         g, other = (f, denominator) if a is b else _cleared(b)
         _, rest, steps = _divided(ZZ.dense_mul(f, g), self._integral)
         denominator *= other*self._integral[0]**steps
         return [Fraction(c, denominator) for c in rest]
+
+    def cleared(self, a: list[Fraction]) -> tuple[list[int], int]:
+        """The coordinates of ``a`` as integers over a positive common
+        denominator (``([], 1)`` for zero), for sums of products
+        accumulated over the integers (:meth:`from_cleared`)."""
+        if not a:
+            return [], 1
+        return _cleared(a)
+
+    def from_cleared(self, f: list[int], denominator: int) -> list[Fraction]:
+        """The element `f(\\alpha)/\\text{denominator}` for integer
+        coefficients ``f`` (highest degree first) of any degree: reduced
+        modulo the minimal polynomial once, so that a sum of products
+        of elements over common denominators costs one reduction.
+
+        >>> from fractions import Fraction
+        >>> from sympy_extras.core import sqrt, Integer
+        >>> from sympy_extras.polys.domains.algebraicfield import AlgebraicField
+        >>> K = AlgebraicField([Fraction(1), Fraction(0), Fraction(-2)], sqrt(Integer(2)))
+        >>> K.from_cleared([1, 0, 3], 2)  # (alpha**2 + 3)/2
+        [Fraction(5, 2)]
+        """
+        f = _stripped(f)
+        if len(f) > self.degree:
+            _, f, steps = _divided(f, self._integral)
+            denominator *= self._integral[0]**steps
+        return [Fraction(c, denominator) for c in f]
+
+    has_dense_kernels = True
+
+    def dense_mul(self, f: list[list[Fraction]], g: list[list[Fraction]]) -> list[list[Fraction]]:
+        """The product of dense polynomials over the field: a scalar
+        multiple coefficient by coefficient, otherwise both polynomials over
+        common denominators multiplied over the integers at once
+        (:func:`kronecker_product`) and each coefficient of the product
+        reduced once (the same canonical coefficients as the schoolbook
+        product).
+
+        >>> from fractions import Fraction
+        >>> from sympy_extras.core import sqrt, Integer
+        >>> from sympy_extras.polys.domains.algebraicfield import AlgebraicField
+        >>> K = AlgebraicField([Fraction(1), Fraction(0), Fraction(-2)], sqrt(Integer(2)))
+        >>> f = [K.one, K.alpha]  # x + sqrt(2)
+        >>> K.dense_mul(f, [K.one, K.neg(K.alpha)])  # x**2 - 2
+        [[Fraction(1, 1)], [], [Fraction(-2, 1)]]
+        """
+        if not f or not g:
+            return []
+        if len(f) == 1 or len(g) == 1:
+            c, h = (f[0], g) if len(f) == 1 else (g[0], f)
+            return [self.mul(c, a) if a else a for a in h]
+        F, a = _cleared_polynomial(f)
+        G, b = _cleared_polynomial(g)
+        denominator = a*b
+        count = len(f) + len(g) - 1
+        return [self.from_cleared(c, denominator) for c in kronecker_product(F, G, self.degree, count)]
+
+    def dense_div(self, f: list[list[Fraction]], g: list[list[Fraction]]
+                  ) -> tuple[list[list[Fraction]], list[list[Fraction]]]:
+        """The quotient and the remainder of dense polynomials over the
+        field (the division of :func:`~sympy_extras.polys.densearith.dup_div`,
+        one inversion of the leading coefficient)."""
+        if not g:
+            raise ZeroDivisionError('polynomial division by zero')
+        df, dg = len(f) - 1, len(g) - 1
+        if df < dg:
+            return [], list(f)
+        inverse = self.invert(g[0])
+        quotient: list[list[Fraction]] = [[] for _ in range(df - dg + 1)]
+        remainder = list(f)
+        for i in range(df - dg + 1):
+            c = remainder[i]
+            if not c:
+                continue
+            q = self.mul(c, inverse)
+            quotient[i] = q
+            for j in range(1, dg + 1):
+                if g[j]:
+                    remainder[i + j] = self.sub(remainder[i + j], self.mul(q, g[j]))
+            remainder[i] = []
+        return densebasic.dup_strip(quotient, self), densebasic.dup_strip(remainder[df - dg + 1:], self)
 
     def exquo(self, a: list[Fraction], b: list[Fraction]) -> list[Fraction]:
         return self.mul(a, self.invert(b))
@@ -218,6 +366,27 @@ class AlgebraicField(Domain[list[Fraction]]):
 
     def lcm(self, a: list[Fraction], b: list[Fraction]) -> list[Fraction]:
         return [] if not a or not b else self.one
+
+    has_dense_gcd = True
+
+    def gcd_dense(self, f: list[list[Fraction]], g: list[list[Fraction]]) -> list[list[Fraction]]:
+        """The monic gcd of two polynomials over the field: modular
+        (:func:`~sympy_extras.polys.numberfields.modgcd.dup_algebraic_gcd`),
+        the same polynomial as the Euclidean algorithm gives."""
+        if f and g and (len(f) == 1 or len(g) == 1):
+            return [self.one]
+        if self.degree == 1 and f and g:
+            # the rationals: over QQ itself, by the subresultants over ZZ
+            # beyond the smallest degrees
+            f_q = [c[0] if c else Fraction(0) for c in f]
+            g_q = [c[0] if c else Fraction(0) for c in g]
+            if min(len(f), len(g)) > 3:
+                h = euclidtools.dup_qq_gcd(f_q, g_q)
+            else:
+                h = euclidtools.dup_euclid(f_q, g_q, QQ)
+            return [[c] if c else [] for c in h]
+        from ..numberfields.modgcd import dup_algebraic_gcd
+        return dup_algebraic_gcd(f, g, self)
 
     def gcdex(self, a: list[Fraction], b: list[Fraction]) -> tuple[list[Fraction], list[Fraction], list[Fraction]]:
         if a:
