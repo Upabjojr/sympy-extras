@@ -2923,6 +2923,15 @@ fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) ->
     if floats {
         return with_floats(|| logic_call_inner(py, name, args));
     }
+    if name == "unevaluated" {
+        // the call named by the first argument inside `with evaluate(False):`
+        let wanted: String = match args.first() {
+            Some(op) => op.str()?.to_str()?.to_string(),
+            None => return Err(pyo3::exceptions::PyValueError::new_err("the name of a call")),
+        };
+        let _unevaluated = sympy_extras_core::core::parameters::evaluate_guard(false);
+        return logic_call_inner(py, &wanted, args[1..].to_vec());
+    }
     if name == "floats" {
         // the call named by the first argument, on arguments with floats
         let wanted: String = match args.first() {
@@ -3815,7 +3824,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // leading(e, Tuple(symbols)); leadterm(e, x) -> Tuple(c, e); nseries(e, x, n);
             // series(e, x, x0, n, Symbol(dir)); getn(e) -> n or the empty Tuple;
             // extract(e, Tuple(symbols)) -> Tuple of Tuple(term, order); subs(e, old, new);
-            // add(Tuple(terms)), mul(Tuple(factors)), pow(b, e) evaluated; dir(e, x, cdir)
+            // add(Tuple(terms)), mul(Tuple(factors)), pow(b, e) evaluated; dir(e, x, cdir);
+            // diff(e, s), s a symbol or an applied undefined function
             use sympy_extras_core::core::{order as od, series as sr};
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let small = |b: &Basic| -> PyResult<i64> {
@@ -3836,9 +3846,22 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     Some(v) => sympy_extras_core::core::logic::boolean(v),
                     None => tuple(vec![]),
                 },
-                "leading" => sr::as_leading_term(&a[1], a[2].args(), None, &Basic::zero()).map_err(e)?,
                 // (leading_logx, e, x, logx)
                 "leading_logx" => sr::as_leading_term(&a[1], &a[2..3], Some(&a[3]), &Basic::zero()).map_err(e)?,
+                // (leading, e, Tuple(symbols)[, cdir[, logx]])
+                "leading" => {
+                    let cdir: Basic = a.get(3).cloned().unwrap_or_else(Basic::zero);
+                    sr::as_leading_term(&a[1], a[2].args(), a.get(4), &cdir).map_err(e)?
+                }
+                // (eval_nseries, e, x, n, cdir[, logx]): `_eval_nseries`
+                "eval_nseries" => sr::eval_nseries(&a[1], &a[2], small(&a[3])?, a.get(5), &a[4]).map_err(e)?,
+                // (moving_side, d, t) -> -1 | 0 | 1, or Tuple() for None
+                "moving_side" => {
+                    match sympy_extras_core::core::series_inverse::moving_side(&a[1], &a[2]).map_err(e)? {
+                        Some(side) => Basic::int(side),
+                        None => tuple(vec![]),
+                    }
+                }
                 "leadterm" => {
                     let (c, ex) = sr::leadterm(&a[1], &a[2], None, &Basic::zero()).map_err(e)?;
                     tuple(vec![c, ex])
@@ -3870,6 +3893,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "mul" => sympy_extras_core::core::mul::mul(a[1].args()).map_err(e)?,
                 "pow" => sympy_extras_core::core::power::pow(&a[1], &a[2]).map_err(e)?,
                 "dir" => sr::dir(&a[1], &a[2], &a[3]).map_err(e)?,
+                "diff" => sympy_extras_core::core::function::diff(&a[1], &[(a[2].clone(), 1)]).map_err(e)?,
                 "aseries" => {
                     // aseries(e, x, n, bound, Symbol(hir))
                     let n: i64 = a[3].to_string().parse().unwrap_or(6);

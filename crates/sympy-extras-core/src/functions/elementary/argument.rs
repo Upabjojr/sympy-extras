@@ -261,6 +261,40 @@ pub fn arg_derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
     ])
 }
 
+/// `atan(y/b) + pi` or `atan(y/b) - pi` on the cut of `atan2(y, b)`, where
+/// `b` goes to a negative number and `y` to 0 from above or below (`x` going to
+/// 0 from the right): the expansion by the partial derivatives at `(0, b(0))`,
+/// from the value `pi` there, ignored the side, and `atan2(-x, x - 1)` was `pi +
+/// x + ...` where it is `-pi + x + ...` (sympy/sympy#32055 LS12)
+/// (`Atan2._regular_form`).
+pub(crate) fn atan2_regular_form(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let (y, b) = (&e.args()[0], &e.args()[1]);
+    if is_true(x, Predicate::negative) || !y.has(x) {
+        return Ok(None);
+    }
+    let origin: Basic = Basic::zero();
+    let b0: Basic = crate::core::subs::subs(b, x, &origin)?;
+    let y0: Basic = crate::core::subs::subs(y, x, &origin)?;
+    if !is_true(&b0, Predicate::negative) || !is_true(&y0, Predicate::zero) {
+        return Ok(None);
+    }
+    let c: Basic = match crate::core::series::leadterm(y, x, None, &origin) {
+        Ok((c, _)) => c,
+        Err(err) if crate::core::series::caught(&err, true, true, false, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if c.has(x) || !is_true(&c, extended_real) || !is_false(&c, Predicate::zero) {
+        return Ok(None);
+    }
+    let side: Basic = if is_true(&c, Predicate::positive) {
+        Basic::pi()
+    } else {
+        mul(&[minus_one(), Basic::pi()])?
+    };
+    let quotient: Basic = mul(&[y.clone(), pow(b, &minus_one())?])?;
+    Ok(Some(add(&[super::inverse::atan(&quotient)?, side])?))
+}
+
 /// The derivative of `Atan2(y, x)` in its argument of index `argindex`
 /// (1 for `y`, 2 for `x`).
 pub fn atan2_fdiff(e: &Basic, argindex: usize) -> PolyResult<Basic> {

@@ -3974,7 +3974,7 @@ impl SubsSet {
     fn rewrite_of(&self, var: &Basic) -> Option<&Basic> {
         self.rewrites.iter().find(|(k, _)| k == var).map(|(_, r)| r)
     }
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
     fn do_subs(&self, e: &Basic) -> Basic {
@@ -4537,7 +4537,7 @@ fn turns(exponent: &Basic, x: &Basic) -> PolyResult<bool> {
 }
 
 /// The sign of `e` for `x` large enough (`sign`).
-fn gsign(e: &Basic, x: &Basic) -> R {
+pub(crate) fn gsign(e: &Basic, x: &Basic) -> R {
     if yes(e, Predicate::positive) {
         return Ok(Basic::one());
     }

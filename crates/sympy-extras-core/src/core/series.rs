@@ -77,6 +77,28 @@ fn yes(e: &Basic, p: Predicate) -> bool {
 fn is_zero_number(e: &Basic) -> bool {
     e.is_number_class() && *e == Basic::zero()
 }
+fn has_order(e: &Basic) -> bool {
+    e.preorder().iter().any(is_order)
+}
+fn is_infinite_atom(e: &Basic) -> bool {
+    matches!(
+        e.head(),
+        Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN
+    )
+}
+fn symbol_name(x: &Basic) -> String {
+    match x.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+        _ => x.to_string(),
+    }
+}
+/// `im(e).is_negative` true, and `im(e)` of a sign not known.
+fn imaginary_side(e: &Basic) -> PolyResult<(Basic, bool, bool)> {
+    let part: Basic = crate::functions::elementary::complexes::im(e)?;
+    let negative: Option<bool> = is(&part, Predicate::negative);
+    let unknown: bool = negative.is_none() && !yes(&part, Predicate::zero);
+    Ok((part, negative == Some(true), unknown))
+}
 fn powsimp_exp(e: &Basic) -> R {
     crate::simplify::powsimp::powsimp(
         e,
@@ -172,6 +194,11 @@ pub fn ceiling_int(e: &Basic) -> PolyResult<i64> {
         _ if e.preorder().iter().any(super::accumbounds::is_bounds) => {
             // exp(x*sin(x)): the order of the leading term oscillates (the limit at oo raised TypeError)
             Err(pole_error(&format!("no expansion to the order {}", e)))
+        }
+        _ if is(e, Predicate::extended_real) == Some(false) => {
+            // a complex order: (x + 1)**(1/3 + I) - x**(1/3 + I) at oo, whose terms cancel to the order 2/3 - I,
+            // raised TypeError (sympy/sympy#32055 LG19)
+            Err(pole_error(&format!("no expansion to the complex order {}", e)))
         }
         _ => Err(PolyError::Type(format!("the order {} is not a number", e))),
     }
@@ -597,6 +624,18 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
             }
             Ok(e.clone())
         }
+        Head::Function(Function::Sign) => match sign_leading_term(e, x, logx, cdir)? {
+            Some(found) => Ok(found),
+            None => function_leading_term(e, x, logx, cdir),
+        },
+        Head::Function(Function::Mod) => {
+            // not SymPy's, whose Mod has no leading term: the limit of Mod(x, 2) at 2 from the left was 0, where
+            // Mod(x, 2) is x (sympy/sympy#32055 LF3) (`Mod._eval_as_leading_term`)
+            match super::modulo::floor_form(e, x)? {
+                Some(form) => lt(&form, x, logx, cdir),
+                None => function_leading_term(e, x, logx, cdir),
+            }
+        }
         Head::Function(_) => {
             // the class methods _eval_as_leading_term of LerchPhi and PolyLog (that of PolyLog is its arm of
             // leading_term_rule; Zeta, whose SymPy class has a method, goes there below)
@@ -700,6 +739,42 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
         // Product, NonElementaryIntegral, RootSum, Limit): the node itself
         _ => Ok(e.clone()),
     }
+}
+
+/// The sign of the leading term `c*x**e` of the argument (`e` real):
+/// `sign(c)` from the right, `sign(c)*(-1)**e` for an integer `e` from the
+/// left; `None` for the rule of every function. (That rule went through the
+/// series of the argument, and the leading term of `sign(exp(a*x) - 1)` was 1
+/// for a real `a`, the limit of `sign(exp(a/x) - 1)` at `oo` too, where it is
+/// `sign(a)`; SymPy 1.14 has no rule and raises.)
+/// (`Sign._eval_as_leading_term`)
+fn sign_leading_term(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::functions::elementary::complexes::sign;
+    let argument: &Basic = &f.args()[0];
+    if !argument.has(x) {
+        return Ok(None);
+    }
+    let (c, ex) = match leadterm(argument, x, logx, cdir) {
+        Ok(found) => found,
+        Err(err) if caught(&err, true, true, false, true) => (argument.clone(), Basic::zero()),
+        Err(err) => return Err(err),
+    };
+    if !c.has(x) && yes(&ex, Predicate::extended_real) && !yes(&c, Predicate::zero) {
+        if *cdir == Basic::one() || yes(x, Predicate::positive) {
+            return Ok(Some(sign(&c)?));
+        }
+        if *cdir == Basic::negative_one() && ex.is_integer_value() {
+            return Ok(Some(mul(&[sign(&c)?, pow(&Basic::negative_one(), &ex)?])?));
+        }
+    }
+    if yes(&c, Predicate::zero) && yes(cdir, Predicate::extended_real) {
+        // an argument whose leading term is 0: 0 near the point, or flat there (not SymPy's, for which the
+        // limit of sign(floor(x)) at 1/2 was 1; sympy/sympy#32055 LF10)
+        if let Some(side) = super::series_inverse::side_along(argument, x, cdir)? {
+            return Ok(Some(int(side)));
+        }
+    }
+    Ok(None)
 }
 
 /// `DefinedFunction._eval_as_leading_term`: the rule of the class, or the
@@ -1369,6 +1444,46 @@ pub(crate) fn one_sided_value(arg: &Basic, x: &Basic, x0: &Basic, cdir: &Basic) 
     Ok(x0.clone())
 }
 
+/// The functions which grow at most like a power of their argument at
+/// infinity (on the log scale, below: of the order of a power of `logx`
+/// there, never of a power of `x`) (`_SLOW_AT_INFINITY`).
+const SLOW_AT_INFINITY: &[&str] = &["Harmonic", "LogGamma", "PolyGamma", "DiGamma", "TriGamma"];
+
+/// `f` at the leading terms of its arguments when these are free of `x` and
+/// in `logx` (`digamma(log(1/x))` is `digamma(-logx)`, a coefficient of
+/// `x**0`), for a function in [`SLOW_AT_INFINITY`]; `None` otherwise. Not
+/// SymPy's: the leading term kept the argument `-log(x)` while the other
+/// terms of a sum had `logx`, and the term of the order of `log(x)` won over
+/// the constant `log(-logx)`: the limit of `digamma(log(x)) - log(log(x))` at
+/// `oo` was `oo`, it is 0 (sympy/sympy#32055 LG1) (`on_the_log_scale`).
+pub(crate) fn on_the_log_scale(f: &Basic, x: &Basic, logx: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    // (a symbol of its own for logx, which Gruntz's algorithm gives as -X)
+    let lx: Basic = Dummy::new("logx", &[]).0;
+    let back: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::from([(lx.clone(), logx.clone())]);
+    let mut found: Vec<Basic> = Vec::new();
+    let mut on_scale: bool = false;
+    for a in f.args() {
+        if !(crate::core::expr::is_expr(a) && a.has(x)) {
+            found.push(a.clone());
+            continue;
+        }
+        let lead: Basic = match lt(a, x, Some(&lx), cdir) {
+            Ok(lead) => lead,
+            Err(err) if caught(&err, true, true, false, true) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if lead.has(x) || !lead.has(&lx) {
+            return Ok(None);
+        }
+        on_scale = true;
+        found.push(lead.xreplace(&back));
+    }
+    if !on_scale {
+        return Ok(None);
+    }
+    Ok(Some(crate::core::function::rebuild_evaluated(f, found)?))
+}
+
 pub(crate) fn generic_leading_term_pub(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     generic_leading_term(f, x, logx, cdir)
 }
@@ -1379,6 +1494,19 @@ pub(crate) fn generic_leading_term_pub(f: &Basic, x: &Basic, logx: Option<&Basic
 /// function was taken at the point: `zeta(floor(x) + 13/3)` at 0 from the
 /// left was `zeta(13/3)`, SymPy has the same) (`_generic_leading_term`).
 fn generic_leading_term(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    if let Some(l) = logx {
+        if SLOW_AT_INFINITY.contains(&class_name(f).as_str()) {
+            if let Some(slow) = on_the_log_scale(f, x, l, cdir)? {
+                return Ok(slow);
+            }
+        }
+        if f.is_function(Function::LogIntegral) {
+            // li(z) = Ei(log(z)) on the log scale (sympy/sympy#32055 LG1)
+            if let Some(found) = crate::functions::leading_terms::li_on_the_log_scale(&f.args()[0], x, l, cdir)? {
+                return Ok(found);
+            }
+        }
+    }
     let o: Basic = order_at_zero(&Basic::one(), x)?;
     let mut leads: Vec<Basic> = Vec::new();
     for a in f.args() {
@@ -1894,8 +2022,29 @@ fn add_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
             // the leading term of the sum on that side, in x again
             return subs(&lt(&subs(&old, x, &side)?, &side, logx, cdir)?, &side, x);
         }
+        if is(&on_side, Predicate::zero).is_none() && logx.is_none() {
+            // roots of x and -x together (I*sqrt(x)*sqrt(-x) - x, from the series of
+            // sqrt(x)*log(1 + sqrt(x)) - x from the left), which cancel for x < 0 but not
+            // structurally: x = -t**2 (t**2 on the right) with a positive t makes them powers of t.
+            // The two terms were returned as the leading term, a function which is 0 on that side
+            // (sympy/sympy#32055 LS16)
+            let t: Basic = positive_dummy("t");
+            let sign: Basic = int(if yes(&side, Predicate::negative) { -1 } else { 1 });
+            let square: Basic = mul(&[sign.clone(), pow(&t, &int(2))?])?;
+            let mut squared: Basic = expand(&subs(&new_expr, x, &square)?)?;
+            if is(&squared, Predicate::zero).is_none() {
+                squared = cancel(&squared)?;
+            }
+            if yes(&squared, Predicate::zero) {
+                let lead: Basic = lt(&subs(&old, x, &square)?, &t, None, &Basic::one())?;
+                return subs(&lead, &t, &pow(&mul(&[sign, x.clone()])?, &Basic::half())?);
+            }
+        }
     }
     if is_zero == Some(true) {
+        if let Some(through_logarithms) = leading_term_in_logarithm(&old, x, logx, cdir)? {
+            return Ok(through_logarithms);
+        }
         // the terms cancelled: the leading term of the series
         let mut n0: Basic = match getn(&smallest) {
             Ok(Some(v)) => v,
@@ -1938,6 +2087,42 @@ fn add_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
         return Ok(crate::core::add::raw_add(parts));
     }
     Ok(new_expr)
+}
+
+/// The leading term of a sum `e` in which `x` occurs only in `log(x)`, as
+/// `x` goes to 0 from the right: the leading term in `u = -1/log(x)`, which
+/// goes to 0 from the right, written with `log(x)` again; `None` for another
+/// sum. The series of such a sum is itself (its coefficients may have
+/// `log(x)`), so that the leading term of `cos(1/log(x)) - 1` asked for the
+/// series of the sum without end (RecursionError; SymPy's was -1,
+/// sympy/sympy#32055 LS5); it is `-1/(2*log(x)**2)`
+/// (`_leading_term_in_logarithm`).
+fn leading_term_in_logarithm(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    if !(yes(x, Predicate::positive) || *cdir == Basic::one() || *cdir == Basic::zero()) || yes(x, Predicate::negative)
+    {
+        return Ok(None);
+    }
+    let logarithm: Basic = log(x)?;
+    let marker: Basic = Dummy::new("L", &[]).0;
+    let mut marked: Basic = subs(e, &logarithm, &marker)?;
+    if let Some(l) = logx {
+        marked = subs(&marked, l, &marker)?;
+    }
+    if marked.has(x) || !marked.has(&marker) {
+        return Ok(None);
+    }
+    let u: Basic = positive_dummy("u");
+    let in_u: Basic = subs(&marked, &marker, &neg(&pow(&u, &Basic::negative_one())?)?)?;
+    let lead: Basic = match lt(&in_u, &u, None, &Basic::one()) {
+        Ok(lead) => lead,
+        Err(err) if caught(&err, true, true, false, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if has_order(&lead) || lead == in_u {
+        return Ok(None);
+    }
+    let back: Basic = neg(&pow(logx.unwrap_or(&logarithm), &Basic::negative_one())?)?;
+    Ok(Some(subs(&lead, &u, &back)?))
 }
 
 /// Whether the sum of leading terms `e` is zero once the functions which
@@ -1994,6 +2179,48 @@ fn is_exp1_power(e: &Basic) -> bool {
     e.is_pow() && matches!(e.args()[0].head(), Head::Exp1)
 }
 
+/// For a base `b` whose leading term `f = c*x**m` (`m != 0`) is negative for
+/// `x` going to `0` from the right (`c < 0`): the leading coefficient of `b -
+/// f`, whose imaginary part tells the side of the negative real axis on which
+/// `b` lies (below it when negative, where `b**e` is
+/// `f**e*exp(-2*pi*I*e)`); `None` when `f` is not such a term or the side is
+/// not known. SymPy corrected the side only for a constant `f` (`m = 0`):
+/// `sqrt(-x - I*x**2)` came out as `I*sqrt(x) + ...` where the function is
+/// `-I*sqrt(x) + ...` (sympy/sympy#32055 LS6) (`_side_of_negative_power`).
+fn side_of_negative_power(
+    b: &Basic,
+    f: &Basic,
+    x: &Basic,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    if yes(x, Predicate::negative) || !(yes(x, Predicate::positive) || *cdir == Basic::one() || *cdir == Basic::zero())
+    {
+        return Ok(None);
+    }
+    let (c, m) = crate::solvers::solvers::as_coeff_exponent(f, x)?;
+    if c.has(x)
+        || is(&m, Predicate::zero) != Some(false)
+        || !yes(&m, Predicate::real)
+        || !yes(&c, Predicate::negative)
+        || mul(&[c, pow(x, &m)?])? != *f
+    {
+        return Ok(None);
+    }
+    let found: PolyResult<Option<Basic>> = (|| {
+        let rest: Basic = cancel(&sub(b, f)?)?;
+        if yes(&rest, Predicate::zero) {
+            return Ok(None);
+        }
+        Ok(Some(leadterm(&rest, x, logx, cdir)?.0))
+    })();
+    match found {
+        Ok(c1) => Ok(c1.filter(|c| !c.has(x))),
+        Err(err) if caught(&err, true, true, false, false) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 fn pow_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let (b, ex) = (&e.args()[0], &e.args()[1]);
     if matches!(b.head(), Head::Exp1) {
@@ -2032,6 +2259,19 @@ fn pow_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
             let doit: Basic = crate::core::function::doit(&crate::core::power::pow_node(f.clone(), ex.clone()))?;
             return mul(&[doit, undecided_side(ex, &im_ndir)?]);
         }
+    } else if !yes(ex, Predicate::integer) {
+        if let Some(side) = side_of_negative_power(b, &f, x, logx, cdir)? {
+            let (part, below, unknown) = imaginary_side(&side)?;
+            if below {
+                return mul(&[
+                    pow(&f, ex)?,
+                    pow(&Basic::negative_one(), &mul(&[int(-2), ex.clone()])?)?,
+                ]);
+            }
+            if unknown {
+                return mul(&[pow(&f, ex)?, undecided_side(ex, &part)?]);
+            }
+        }
     }
     pow(&f, ex)
 }
@@ -2040,6 +2280,16 @@ fn exp_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
     // (the leading term of the argument from the side cdir: exp(acot(x)) and exp(floor(x)) at 0 from the
     // left were exp(pi/2) and 1, the leading terms of acot(x) and floor(x) from the right; SymPy has the same)
     let arg: Basic = lt(&cancel(&e.args()[0])?, x, logx, cdir)?;
+    if let Some(l) = logx.filter(|l| arg.has(l) && !arg.has(x)) {
+        // not SymPy's: exp(c*logx + r) is x**c*exp(r), a power of x and no constant (the leading term of
+        // x**(-x - 1) - 1/x was -1/x with the sum of logarithms, its exp(-logx) taken for a constant;
+        // sympy/sympy#32055 LG4)
+        if let Some((c, r)) = power_of_x_apart(&arg, x, logx)? {
+            if !r.has(l) {
+                return mul(&[pow(x, &c)?, exp(&r)?]);
+            }
+        }
+    }
     let mut arg0: Basic = subs(&arg, x, &Basic::zero())?;
     if matches!(arg.head(), Head::NaN) {
         return Ok(Basic::nan());
@@ -2068,10 +2318,149 @@ fn exp_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
         }
         arg0 = found;
     }
-    if is(&arg0, Predicate::infinite) == Some(false) || finite_constant(&arg0, x) {
+    let stands_for_log: bool = logx.is_some_and(|l| {
+        let symbols = arg0.free_symbols();
+        l.free_symbols().iter().any(|s| symbols.contains(s))
+    });
+    let constant: bool = is(&arg0, Predicate::infinite) == Some(false) || finite_constant(&arg0, x);
+    if !stands_for_log && constant {
+        return exp(&arg0);
+    }
+    if !yes(&crate::functions::elementary::complexes::re(cdir)?, Predicate::negative) {
+        // an exponent c*log(x) + (a part with a limit r): the leading term is x**c*exp(r); x**(x + 1)
+        // raised PoleError, and limit((x**(x + 1) - x)/(x**2*log(x)), x, 0) was oo for 1
+        // (sympy/sympy#32055 LO2)
+        // (with logx, the symbol which stands for log(x), the leading term of the exponent was taken
+        // for a finite constant: x**(x + 1) had the leading term exp(logx), of the order of 1)
+        if let Some((c, _, r)) = logarithmic_split(&e.args()[0], x, logx)? {
+            return mul(&[pow(x, &c)?, exp(&r)?]);
+        }
+    }
+    if stands_for_log && constant {
         return exp(&arg0);
     }
     Err(pole_error(&format!("Cannot expand {} around 0", e)))
+}
+
+/// `(c, r)` with `arg = c*log(x) + r` (`c*logx` when `logx` is given), `c` a
+/// nonzero rational number and `r` with a finite limit at `x = 0`; `None`
+/// otherwise (`_power_of_x_apart`).
+fn power_of_x_apart(arg: &Basic, x: &Basic, logx: Option<&Basic>) -> PolyResult<Option<(Basic, Basic)>> {
+    let lx: Basic = match logx {
+        Some(l) => l.clone(),
+        None => log(x)?,
+    };
+    let mut ks: Vec<Basic> = Vec::new();
+    let mut rest: Vec<Basic> = Vec::new();
+    for term in terms_of(&expand(arg)?) {
+        let k: Basic = cancel(&div(&term, &lx)?)?;
+        if k.as_rational().is_some_and(|v| !v.is_zero()) {
+            ks.push(k);
+        } else {
+            rest.push(term);
+        }
+    }
+    let c: Basic = add(&ks)?;
+    if !c.as_rational().is_some_and(|v| !v.is_zero()) {
+        return Ok(None);
+    }
+    let r: Basic = add(&rest)?;
+    if r.has(x) {
+        let limit_r: Basic = limit_lite(&r, x, &Basic::zero())?;
+        if !yes(&limit_r, Predicate::finite) || limit_r.has(x) {
+            return Ok(None);
+        }
+    }
+    Ok(Some((c, r)))
+}
+
+/// `a` written `c*log(x) + rest` with a number or symbol `c` free of `x` and
+/// a `rest` which has a finite limit at `x = 0` (from the right): `(c, rest,
+/// limit)`, `None` when `a` is not of this form (`exp(a)` is then not `x**c`
+/// times a function with a limit) (`_logarithmic_split`).
+fn logarithmic_split(a: &Basic, x: &Basic, logx: Option<&Basic>) -> PolyResult<Option<(Basic, Basic, Basic)>> {
+    let marker: Basic = Dummy::new("L", &[]).0;
+    let logarithm: Basic = log(x)?;
+    let mut marked: Basic = subs(a, &logarithm, &marker)?;
+    if let Some(l) = logx {
+        marked = subs(&marked, l, &marker)?;
+    }
+    marked = expand(&marked)?;
+    // (the part of the coefficient of log(x) free of x: 1 for (x + 1)*log(x), whose x*log(x) has a limit)
+    let c: Basic = crate::core::expr::as_independent(&crate::core::expr::coeff(&marked, &marker)?, x, true)?.0;
+    if c.has(x) || c.has(&marker) || is(&c, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    let rest: Basic = subs(
+        &add(&[marked, mul(&[int(-1), c.clone(), marker.clone()])?])?,
+        &marker,
+        &logarithm,
+    )?;
+    let rest0: Basic = match limit_lite(&rest, x, &Basic::zero()) {
+        Ok(found) => found,
+        Err(err) if caught(&err, true, true, false, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if !yes(&rest0, Predicate::finite) || rest0.has(x) {
+        return Ok(None);
+    }
+    Ok(Some((c, rest, rest0)))
+}
+
+/// The series of `f = exp(a)` at `x = 0` when `a` goes to `-oo`: `O(x**n)`
+/// when `a` does so as a negative power of `x` (`-1/x`), `x**c*exp(a -
+/// c*log(x))` expanded when `a` is `c*log(x)` plus a part with a finite limit,
+/// the function itself otherwise (`exp(-sqrt(-log(x)))`, which goes to 0 more
+/// slowly than every power). SymPy's `O(x**n)` for every `a` going to `-oo`
+/// was false for these: `x**(x + 1)` and `x**(1 + 1/log(x))`, which is `E*x`,
+/// came out as `O(x**3)` (sympy/sympy#32055 LO2; docs/conventions.md,
+/// "Exponentials of slowly diverging exponents in a series")
+/// (`_exp_of_negative_infinity`).
+fn exp_of_negative_infinity(f: &Basic, arg_series: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    let body: Basic = remove_o(arg_series)?;
+    let k: Basic = match leadterm(&body, x, logx, &Basic::zero()) {
+        Ok((_, k)) => k,
+        Err(err) if caught(&err, true, true, false, true) => Basic::zero(),
+        Err(err) => return Err(err),
+    };
+    if yes(&k, Predicate::negative) {
+        return order_at_zero(&pow(x, &int(n))?, x);
+    }
+    // faster than every multiple of log(x) (-exp(1/x), -log(x)**2): smaller than every power too
+    let logarithm: Basic = log(x)?;
+    let ratio: R = (|| {
+        let in_x: Basic = match logx {
+            Some(l) => subs(&body, l, &logarithm)?,
+            None => body.clone(),
+        };
+        limit_lite(&div(&in_x, &logarithm)?, x, &Basic::zero())
+    })();
+    let ratio: Basic = match ratio {
+        Ok(found) => found,
+        Err(err) if caught(&err, true, true, false, true) => Basic::zero(),
+        Err(err) => return Err(err),
+    };
+    if matches!(ratio.head(), Head::Infinity) {
+        return order_at_zero(&pow(x, &int(n))?, x);
+    }
+    let Some((c, rest, _)) = logarithmic_split(&body, x, logx)? else {
+        return Ok(f.clone());
+    };
+    let power: Basic = pow(x, &c)?;
+    if yes(&rest, Predicate::zero) {
+        return Ok(power);
+    }
+    // the terms of exp(rest) up to x**(n - c), which the power moves to x**n
+    let mut more: i64 = n;
+    if c.as_rational().is_some() {
+        more = ceiling_int(&sub(&int(n), &c)?)?.max(1);
+    }
+    let inner: Basic = match exp(&rest).and_then(|e| eval_nseries(&e, x, more, logx, cdir)) {
+        Ok(found) => found,
+        Err(err) if caught(&err, true, true, false, true) => return Ok(f.clone()),
+        Err(err) => return Err(err),
+    };
+    expand_mul(&mul(&[power, inner])?)
 }
 
 /// Whether `e` is free of `x` and of the infinities, and each of its symbols
@@ -2140,7 +2529,9 @@ fn log_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
         return log(&c);
     }
     if c == Basic::one() && ex == Basic::zero() {
-        return lt(&sub(&arg0, &Basic::one())?, x, logx, &Basic::zero());
+        // (from the side cdir: log(ceiling(x)) at 1 from the left was 1, the leading term of ceiling(x) - 1
+        // from the right; sympy/sympy#32055 LF3)
+        return lt(&sub(&arg0, &Basic::one())?, x, logx, &cdir);
     }
     let logx_: Basic = match logx {
         Some(l) => l.clone(),
@@ -2209,7 +2600,9 @@ impl EvalLSeries {
         let logx: Option<&Basic> = self.logx.as_ref();
         let Some(e) = self.last.clone() else {
             let mut series: Basic = eval_nseries(&self.e, &self.x, self.k, logx, &self.cdir)?;
-            while is_order(&series) {
+            // (a sum of order terms has no term either: O(1) + O(x**(a + 1)) for log(1 + x)*x**a, whose first
+            // term was taken to be 0, sympy/sympy#32055 LO1)
+            while is_order(&series) || (get_o(&series)?.is_some() && remove_o(&series)? == Basic::zero()) {
                 self.k += 1;
                 series = eval_nseries(&self.e, &self.x, self.k, logx, &self.cdir)?;
             }
@@ -2305,9 +2698,17 @@ impl LSeries {
                 constant: Some(e.clone()),
             });
         }
-        let (_, cdir) = direction(x0, dir, cdir)?;
         let mut e: Basic = e.clone();
+        let mut x: Basic = x;
         let mut back: Vec<Vec<(Basic, Basic)>> = Vec::new();
+        if yes(&x, Predicate::nonpositive) && !yes(&x, Predicate::zero) {
+            // a plain symbol for a negative one, as in series (sympy/sympy#32055 LS7)
+            let plain: Basic = Dummy::new(&symbol_name(&x), &[]).0;
+            e = subs(&e, &x, &plain)?;
+            back.push(vec![(plain.clone(), x)]);
+            x = plain;
+        }
+        let (_, cdir) = direction(x0, dir, cdir)?;
         let mut logx: Option<Basic> = logx.cloned();
         let mut cdir: Basic = cdir;
         if !is_zero_number(x0) && yes(x0, Predicate::infinite) {
@@ -2399,8 +2800,17 @@ impl LSeries {
 }
 
 /// The direction from which `e` approaches its value at `x = 0` along
-/// `cdir` (`dir`).
+/// `cdir` (`dir`, with its default of ten derivatives).
 pub fn dir(e: &Basic, x: &Basic, cdir: &Basic) -> R {
+    dir_among(e, x, cdir, 10)
+}
+
+/// The direction from which `e` approaches its value at `x = 0` along `cdir`
+/// (the first nonzero derivative times a power of `cdir`); `nan` when the
+/// first `most` derivatives vanish at 0 (not SymPy's, whose loop has no end
+/// for a function flat at the point, `exp(-1/x)`, each limit longer than the
+/// one before: sympy/sympy#32055 LG21) (`dir`).
+pub fn dir_among(e: &Basic, x: &Basic, cdir: &Basic, most: i64) -> R {
     if yes(e, Predicate::zero) {
         return Ok(Basic::zero());
     }
@@ -2408,6 +2818,9 @@ pub fn dir(e: &Basic, x: &Basic, cdir: &Basic) -> R {
     let mut arg: Basic = e.clone();
     let mut coeff: Basic = Basic::zero();
     while !is_zero_number(&arg) {
+        if minexp == most {
+            return Ok(Basic::nan());
+        }
         minexp += 1;
         arg = crate::core::function::derivative(&arg, x)?;
         coeff = subs(&arg, x, &Basic::zero())?;
@@ -2477,6 +2890,12 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
             if let Head::Function(f) = e.head() {
                 if crate::functions::special::tractable::is_tractable_helper(*f) {
                     return crate::functions::special::tractable::helper_nseries(e, x, n, logx, cdir);
+                }
+            }
+            if e.is_function(Function::Mod) {
+                // Mod._eval_nseries
+                if let Some(form) = super::modulo::floor_form(e, x)? {
+                    return nseries(&form, x, n, logx, cdir);
                 }
             }
             match dispatched_nseries(e, x, n, logx, cdir) {
@@ -2652,6 +3071,9 @@ fn derivative_series(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &
     }
     if is(&term, Predicate::finite) == Some(false)
         || matches!(term.head(), Head::NaN)
+        // (an argument going to oo*sign(a) for a symbol a of unknown sign: the terms were
+        // atan(zoo*a) + zoo*a/(zoo*a**2 + 1), not a series, sympy/sympy#32055 LO7)
+        || (generic.is_none() && !yes(&term, Predicate::finite) && has_any(&term, &is_infinite_atom))
         || (generic.is_some() && unknown_value(f, x, &term)?)
     {
         return Err(pole_error(&format!("Cannot expand {} around 0", f)));
@@ -3397,15 +3819,40 @@ fn max_degree(e: &Basic, x: &Basic) -> R {
     Ok(Basic::zero())
 }
 
-fn exp_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, _cdir: &Basic) -> R {
+fn exp_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
     let arg: Basic = e.args()[0].clone();
-    let arg_series: Basic = eval_nseries(&arg, x, n, logx, &Basic::zero())?;
+    let mut arg_series: Basic = eval_nseries(&arg, x, n, logx, &Basic::zero())?;
     if is_order(&arg_series) {
-        return add(&[Basic::one(), arg_series]);
+        let vanishes: bool = match getn(&arg_series)? {
+            Some(v) => v.is_number_class() && less(&Basic::zero(), &v)?,
+            None => false,
+        };
+        if vanishes {
+            return add(&[Basic::one(), arg_series]);
+        }
+        // (an argument of the order O(log(x)), which does not vanish: exp(-(x + 1)*log(x)) to O(1) was
+        // 1 + O(log(x)), and it is 1/x + O(log(x)); sympy/sympy#32055 LG4)
+        arg_series = eval_nseries(&arg, x, n.max(0) + 1, logx, &Basic::zero())?;
+        if is_order(&arg_series) {
+            return add(&[Basic::one(), arg_series]);
+        }
     }
     let arg0: Basic = limit_lite(&remove_o(&arg_series)?, x, &Basic::zero())?;
+    if matches!(arg0.head(), Head::Infinity | Head::NegativeInfinity) {
+        // not SymPy's: an argument c*log(x) + r with r finite is x**c*exp(r) (exp((-x - 1)*log(x)), which is
+        // x**(-x - 1), was its own series, and the leading term of x**(-x - 1) - log(1/x) - 1/x, which is
+        // x*log(x)**2/2, was -1/x; sympy/sympy#32055 LG4)
+        if let Some((c, mut rest)) = power_of_x_apart(&remove_o(&arg_series)?, x, logx)? {
+            if let Some(remainder) = get_o(&arg_series)? {
+                rest = add(&[rest, remainder])?;
+            }
+            let order_left: i64 = ceiling_int(&sub(&int(n), &c)?)?;
+            let factor: Basic = Basic::new(Head::Function(Function::Exp), vec![rest]);
+            return expand(&mul(&[pow(x, &c)?, exp_nseries(&factor, x, order_left, logx, cdir)?])?);
+        }
+    }
     if matches!(arg0.head(), Head::NegativeInfinity) {
-        return order_at_zero(&pow(x, &int(n))?, x);
+        return exp_of_negative_infinity(e, &arg_series, x, n, logx, cdir);
     }
     if matches!(arg0.head(), Head::Infinity) {
         return Ok(e.clone());
@@ -3479,6 +3926,12 @@ fn exp_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, _cdir: &Basic
         let c: Basic = cf.expect("cf");
         let factor: Basic = pow(x, &mul(&[int(-1), sub(&c, &Basic::one())?, int(n)])?)?;
         r = add(&[r, mul(&[order_at_zero(&pow(&shift, &int(n))?, x)?, factor])?])?;
+    } else if positive_cf {
+        // the remainder of the nterms Taylor terms in the shift: O(shift**nterms), which is O(x**n) or
+        // smaller. SymPy's O(shift**n) is O(x**(cf*n)), larger for cf < 1: exp(sqrt(x)) to O(x**2) was
+        // 1 + sqrt(x) + O(x), and log(1 + exp(sqrt(x))) took it for O(x**2), so that its series had
+        // -x/8 for x/8 (sympy/sympy#32055 LS1)
+        r = add(&[r, order_at_zero(&pow(&shift, &int(nterms))?, x)?])?;
     } else {
         r = add(&[r, order_at_zero(&pow(&shift, &int(n))?, x)?])?;
     }
@@ -3803,6 +4256,8 @@ fn pow_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
     }
     let mut maxpow: Basic = sub(&int(n), &mul(&[m.clone(), ex.clone()])?)?;
     if maxpow.preorder().iter().any(|n| n.is_symbol()) {
+        // (the binomial series kept to the relative order n, as SymPy: the remainder x**(n + m*e) is
+        // added by series for the power itself, see with_remainder_of_symbolic_power)
         maxpow = int(n);
     }
     if yes(&maxpow, Predicate::negative) {
@@ -3913,7 +4368,21 @@ fn pow_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
             coeff_exp_by_factors(&pow(&f, &ex)?, x)?
         }
     } else {
-        coeff_exp_by_factors(&pow(&f, &ex)?, x)?
+        let side: Option<Basic> = if yes(&ex, Predicate::integer) || is(&m, Predicate::zero) != Some(false) {
+            None
+        } else {
+            side_of_negative_power(&b, &f, x, logx, cdir)?
+        };
+        let mut factors: Vec<Basic> = vec![pow(&f, &ex)?];
+        if let Some(side) = side {
+            let (part, below, unknown) = imaginary_side(&side)?;
+            if below {
+                factors.push(pow(&Basic::negative_one(), &mul(&[int(-2), ex.clone()])?)?);
+            } else if unknown {
+                factors.push(undecided_side(&ex, &part)?);
+            }
+        }
+        coeff_exp_by_factors(&mul(&factors)?, x)?
     };
     let mut res: Basic = Basic::zero();
     for (e1, c) in &terms {
@@ -4104,6 +4573,9 @@ fn args_of_add(e: &Basic) -> Vec<Basic> {
 /// (`_int_exponent`).
 fn int_exponent(t: &Basic, k: &Basic) -> PolyResult<i64> {
     let (_, exponent) = crate::solvers::solvers::as_coeff_exponent(t, k)?;
+    // (the part of the exponent which is a number: the terms k**(-p), k**(1 - p) of (1/k + 1)**p differ by it,
+    // and a TypeError was raised for them, sympy/sympy#32055 LO16)
+    let exponent: Basic = crate::core::expr::as_coeff_add(&exponent).0;
     let Some(r) = exponent.as_rational() else {
         return Err(PolyError::Type(format!("the exponent {} is not a number", exponent)));
     };
@@ -4169,6 +4641,11 @@ pub fn aseries(e: &Basic, x: &Basic, n: i64, bound: i64, hir: bool) -> R {
         Err(PolyError::Pole(_)) => return Ok(e.clone()),
         Err(err) => return Err(err),
     };
+    if om.is_empty() {
+        // free of x, or so once simplified (x**(1/log(x)) is E): the expression is its own expansion, as
+        // series gives it (ValueError('Length cannot be 0') from rewrite, sympy/sympy#32055 LO18)
+        return Ok(exps);
+    }
     let infinity_order =
         |x: &Basic| -> R { crate::core::order::order(&pow(x, &int(-n))?, &[(x.clone(), Basic::oo())]) };
     // one level up, x replaced by exp(x), the series of f(exp(x)) taken
@@ -4214,7 +4691,10 @@ pub fn aseries(e: &Basic, x: &Basic, n: i64, bound: i64, hir: bool) -> R {
     let w: Basic = exp(&logw)?;
     // the hierarchical series
     if hir {
-        return subs(&s, &k, &w);
+        return add(&[
+            subs(&remove_o(&s)?, &k, &w)?,
+            order_at_infinity(get_o(&s)?.as_ref(), &k, &logw, x)?,
+        ]);
     }
     let o: Option<Basic> = get_o(&s)?;
     let removed: Basic = remove_o(&s)?;
@@ -4223,6 +4703,21 @@ pub fn aseries(e: &Basic, x: &Basic, n: i64, bound: i64, hir: bool) -> R {
     } else {
         vec![removed]
     };
+    let mut symbolic: Vec<Basic> = Vec::new();
+    for t in &terms {
+        let (_, exponent) = crate::solvers::solvers::as_coeff_exponent(t, &k)?;
+        let part: Basic = crate::core::expr::as_coeff_add(&exponent).1;
+        if !symbolic.contains(&part) {
+            symbolic.push(part);
+        }
+    }
+    if symbolic.len() > 1 {
+        // exponents of k which differ by symbols (k**(-p) and k**(1 - q)): no order is known
+        return Err(not_implemented(&format!(
+            "the exponents of the terms of {} are not comparable",
+            remove_o(&s)?
+        )));
+    }
     let mut keyed: Vec<(i64, Basic)> = Vec::new();
     for t in terms.drain(..) {
         keyed.push((int_exponent(&t, &k)?, t));
@@ -4236,6 +4731,19 @@ pub fn aseries(e: &Basic, x: &Basic, n: i64, bound: i64, hir: bool) -> R {
         let (coeff, expo) = crate::solvers::solvers::as_coeff_exponent(&t, &k)?;
         if coeff.has(x) {
             let snew: Basic = aseries(&coeff, x, n, bound - 1, false)?;
+            if is_order(&snew) && !is_zero_number(&expo) {
+                // a coefficient below every power (erfc(x) for exp(x**2)*erfc(x)): its bare order term
+                // times k**expo is the order term alone, the factor k free of x being dropped as a
+                // constant, and exp(x**2)*erfc(x) came out as O(x**(-n)) (sympy/sympy#32055 LO6). Its
+                // series at oo keeps the exponential scale, which k**expo then cancels; the coefficient
+                // stays unexpanded when that series is a bare order term too
+                let scaled: Basic = with_scale(&coeff, x, n, &k, &expo, &logw)?;
+                result = add_operator(&result, &scaled)?;
+                if get_o(&scaled)?.is_some() {
+                    has_ord = true;
+                }
+                continue;
+            }
             let ordered: bool = get_o(&snew)?.is_some();
             if has_ord && ordered {
                 break;
@@ -4249,11 +4757,104 @@ pub fn aseries(e: &Basic, x: &Basic, n: i64, bound: i64, hir: bool) -> R {
         }
     }
     match o {
-        Some(o) if !has_ord => subs(&add_operator(&result, &o)?, &k, &w),
+        Some(o) if !has_ord => add(&[subs(&result, &k, &w)?, order_at_infinity(Some(&o), &k, &logw, x)?]),
         _ => subs(&result, &k, &w),
     }
 }
 
+/// The series `s1` of a power `e = b**p` to `O(x**n)` with the remainder
+/// `O(x**(n + m*p))` of its binomial series, `x**m` being the leading power of
+/// `b`, when the exponent `m*p` has a symbol and is not known to be
+/// nonnegative.
+///
+/// [`pow_nseries`] keeps such a binomial series to the relative order `n` (the
+/// terms `x**(m*p + k)`, `k < n`) and claims `O(x**n)`, as SymPy does: the
+/// series at `oo` of `(x + 1)**p` for a positive `p` claimed `O(x**(-3))` for
+/// the remainder `x**(p - 3)` (sympy/sympy#32055 LO16). The remainder is added
+/// here, for the power itself, and not inside `_eval_nseries`: in a larger
+/// expression the symbolic power is a coefficient of the order term, as in
+/// `Mul`, and the expansions of the singular part of `polylog(a, x)` at 1 and
+/// of the `gamma(1 - a)*(-log(x))**(a - 1)` taken from it, truncated alike,
+/// cancel term by term (with the remainder their difference had no limit for a
+/// symbolic `a < 1`, which is `zeta(a)`; see docs/conventions.md, "Branches,
+/// signs and symbolic exponents in series")
+/// (`_with_remainder_of_symbolic_power`).
+fn with_remainder_of_symbolic_power(e: &Basic, s1: Basic, x: &Basic, n: i64) -> R {
+    if !e.is_pow() || get_o(&s1)?.is_none() {
+        return Ok(s1);
+    }
+    let (b, p) = (&e.args()[0], &e.args()[1]);
+    if crate::core::assumptions::is_number(p) || p.has(x) || !b.has(x) {
+        return Ok(s1);
+    }
+    let m: Basic = match leadterm(b, x, None, &Basic::zero()) {
+        Ok((_, m)) => m,
+        Err(err) if caught(&err, true, true, false, true) => return Ok(s1),
+        Err(err) => return Err(err),
+    };
+    if !crate::core::assumptions::is_number(&m) || is(&m, Predicate::zero) != Some(false) {
+        return Ok(s1);
+    }
+    let shift: Basic = mul(&[m, p.clone()])?;
+    if yes(&shift, Predicate::nonnegative) {
+        return Ok(s1);
+    }
+    let remainder: Basic = order_at_zero(&pow(x, &add(&[int(n), shift])?)?, x)?;
+    add(&[s1, remainder])
+}
+
+/// The order term `O(k**n)` of the series in the mrv variable `k` (at 0) as
+/// an order term at `x = oo`, `k` being `exp(logw)`. The substitution in the
+/// order term cannot tell which symbol of `logw` is the variable when it has
+/// others (`-p*x`): `O(1, p, x)` was made of it, an order at 0 in `p` and `x`
+/// which absorbed every term (sympy/sympy#32055 LO4) (`_order_at_infinity`).
+fn order_at_infinity(o: Option<&Basic>, k: &Basic, logw: &Basic, x: &Basic) -> R {
+    let Some(o) = o else {
+        return Ok(Basic::zero());
+    };
+    let w: Basic = exp(logw)?;
+    if is_order(o) {
+        let (inner, limits) = crate::core::order::parts(o);
+        if let [(v, point)] = limits.as_slice() {
+            if v == k && is_zero_number(point) {
+                return order(&subs(&inner, k, &w)?, &[(x.clone(), Basic::oo())]);
+            }
+        }
+    }
+    subs(o, k, &w)
+}
+
+/// `coeff*k**expo` with `k = exp(logw)`, for a coefficient whose asymptotic
+/// series is a bare order term: the series of the coefficient at `oo` (`(1/x +
+/// ...)*exp(-x**2)/sqrt(pi)` for `erfc(x)`) times the scale, or the product
+/// itself (`_with_scale`).
+fn with_scale(coeff: &Basic, x: &Basic, n: i64, k: &Basic, expo: &Basic, logw: &Basic) -> R {
+    let scale: Basic = exp(&mul(&[expo.clone(), logw.clone()])?)?;
+    let exact: Basic = mul(&[coeff.clone(), scale.clone()])?;
+    let s: Basic = match series(coeff, Some(x), &Basic::oo(), n, "+", None, &Basic::zero()) {
+        Ok(s) => s,
+        Err(err) if caught(&err, true, true, true, true) => return Ok(exact),
+        Err(err) => return Err(err),
+    };
+    if is_order(&s) {
+        return Ok(exact);
+    }
+    let product: Basic = expand_mul(&mul(&[s, scale])?)?;
+    if is_order(&product) || get_o(&product)?.is_none() || product.has(k) {
+        return Ok(exact);
+    }
+    Ok(product)
+}
+
+/// The series of `e` at `x = x0` up to `O((x - x0)**n, (x, x0))` (`series`;
+/// `x` the only free symbol when `None`).
+///
+/// A symbol declared negative is expanded as a plain one (the expression is
+/// already written with what its sign gave); an exponential whose exponent
+/// goes to `-oo` more slowly than a power is `x**c*exp(r)` expanded or the
+/// function itself, not `O(x**n)`; the series of `sign` of a complex argument
+/// is that of `z/abs(z)` (see docs/conventions.md, "Branches, signs and
+/// symbolic exponents in series").
 pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx: Option<&Basic>, cdir: &Basic) -> R {
     let _evaluating = crate::core::parameters::evaluating();
     let x: Basic = match x {
@@ -4274,6 +4875,15 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
     }
     if n < 0 {
         return Err(value_error("Number of terms should be nonnegative".to_string()));
+    }
+    if yes(&x, Predicate::nonpositive) && !yes(&x, Predicate::zero) {
+        // the substitutions below (x -> -x, x -> -1/x, x -> x0 + x) keep the symbol, which tends to 0 from the
+        // right after them: a negative symbol would make sqrt(x**2) -x there, and the series of
+        // sqrt(x**2 + 1) at -oo came out as x + 1/(2*x) (sympy/sympy#32055 LS7). The expression is
+        // already written with what the sign gave; a plain symbol takes its place
+        let plain: Basic = Dummy::new(&symbol_name(&x), &[]).0;
+        let s: Basic = series(&subs(e, &x, &plain)?, Some(&plain), x0, n, dir, logx, cdir)?;
+        return subs(&s, &plain, &x);
     }
     let (dir, cdir) = direction(x0, dir, cdir)?;
     if !is_zero_number(x0) && yes(x0, Predicate::infinite) {
@@ -4317,6 +4927,7 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
         }
         Err(err) => return Err(err),
     };
+    s1 = with_remainder_of_symbolic_power(e, s1, &x, n)?;
     let mut o: Option<Basic> = get_o(&s1)?;
     if o.as_ref().is_some_and(|v| v.is_add()) {
         return with_incomparable_orders(e, s1, &x, n, logx, &cdir);
@@ -4343,10 +4954,13 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
                 s1 = add_operator(&s1, &order_at_zero(&Basic::one(), &x)?)?;
             }
         } else if less(&ngot, &int(n))? {
+            let expanded = |terms: i64| -> R {
+                with_remainder_of_symbolic_power(e, eval_nseries(e, &x, terms, logx, &cdir)?, &x, terms)
+            };
             let mut done: bool = false;
             let first: Basic = s1.clone();
             for more in 1..9 {
-                s1 = eval_nseries(e, &x, n + more, logx, &cdir)?;
+                s1 = expanded(n + more)?;
                 let newn: Basic = match getn(&s1)? {
                     Some(v) => v,
                     None => return Err(not_implemented(&format!("not sure of order of {}", s1))),
@@ -4364,7 +4978,7 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
                     };
                     let mut ndo: i64 =
                         n + i64::try_from(&numer(p)).map_err(|_| value_error("too many terms".to_string()))?;
-                    s1 = eval_nseries(e, &x, ndo, logx, &cdir)?;
+                    s1 = expanded(ndo)?;
                     loop {
                         let got: Basic = match getn(&s1)? {
                             Some(v) => v,
@@ -4373,7 +4987,7 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
                         if !less(&got, &int(n))? {
                             break;
                         }
-                        s1 = eval_nseries(e, &x, ndo, logx, &cdir)?;
+                        s1 = expanded(ndo)?;
                         ndo += 1;
                     }
                     done = true;

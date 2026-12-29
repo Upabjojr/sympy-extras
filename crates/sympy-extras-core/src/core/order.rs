@@ -606,7 +606,79 @@ fn limit_fallback(ratio: &Basic, s: &Basic, point: &Basic) -> PolyResult<Option<
         };
         return Ok(if bounded { Some(true) } else { None });
     }
+    if is(&value, Predicate::zero).is_none() && has_infinity(&value) {
+        // oo**(-a - 3), the limit of x**(-3)/x**a at oo, is 0, 1 or oo as a symbol decides: undecided (not
+        // SymPy's, for which any limit but 0 meant True: x**a + O(x**(-3), (x, oo)) was O(x**(-3), (x, oo)),
+        // and the series at oo of every product with x**a a bare order term, sympy/sympy#32055 LO1, LO2)
+        return Ok(None);
+    }
     Ok(Some(!is_zero_number(&value)))
+}
+
+/// `e.has(oo, -oo, zoo)`.
+fn has_infinity(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| {
+        matches!(
+            n.head(),
+            Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+        )
+    })
+}
+
+/// Whether `point` can be the point of an order term in `var`: a finite
+/// expression or a signed infinity, not `oo*sign(y)`, `nan`, `zoo` or an
+/// unevaluated limit (`_definite_point`).
+fn definite_point(point: &Basic, var: &Basic) -> bool {
+    if point.has(var) {
+        return false;
+    }
+    if matches!(point.head(), Head::Infinity | Head::NegativeInfinity) {
+        return true;
+    }
+    is(point, Predicate::finite) != Some(false)
+        && !has_infinity(point)
+        && !point
+            .preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::NaN | Head::Limit))
+}
+
+/// The symbol of `new` (which has several, and not `old`) that alone moves
+/// `old` to `p0`, with its point: the one symbol `s` for which `old = new`
+/// solved for `s` has a definite limit as `old` goes to `p0` (`y` for `p*y`
+/// with a positive `p` at `oo`, `y` going to `oo`; `p` goes to `oo*sign(y)`,
+/// which is not definite); `None` when there is no such symbol or several
+/// (`_variable_of_replacement`).
+fn variable_of_replacement(old: &Basic, new: &Basic, p0: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let mut symbols: Vec<Basic> = new.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
+    symbols.sort_by_cached_key(crate::core::sorting::sort_key);
+    let mut found: Vec<(Basic, Basic)> = Vec::new();
+    for s in symbols {
+        let d: Basic = Dummy::new("Dummy", &[]).0;
+        let solved: PolyResult<Option<Basic>> = (|| {
+            let equation: Basic = sub(old, &crate::core::subs::subs(new, &s, &d)?)?;
+            match solve_for(&equation, &d)? {
+                Some(solution) => Ok(Some(crate::core::series::limit_lite(&solution, old, p0)?)),
+                None => Ok(None),
+            }
+        })();
+        let point: Basic = match solved {
+            Ok(Some(point)) => point,
+            Ok(None) => continue,
+            Err(err) if crate::core::series::caught(&err, true, true, true, true) => continue,
+            Err(err) => return Err(err),
+        };
+        if definite_point(&point, &s) && !point.has(old) {
+            found.push((s, point));
+        }
+    }
+    Ok(if found.len() == 1 { found.pop() } else { None })
+}
+
+/// Whether `e` is `0` when all its symbols are (`_vanishes_at_zero`).
+fn vanishes_at_zero(e: &Basic) -> PolyResult<bool> {
+    let zeros: Vec<(Basic, Basic)> = e.free_symbols().into_iter().map(|s| (s, Basic::zero())).collect();
+    Ok(is_zero_number(&crate::core::subs::subs_mapping(e, &zeros)?))
 }
 
 /// Whether `ratio` tends to 0 when the variables go to the point together, on
@@ -778,6 +850,12 @@ pub fn contains(o: &Basic, expr: &Basic) -> PolyResult<Option<bool>> {
 
 /// `Order._subs` for the substitution of a variable; `None` for the
 /// generic substitution of the arguments.
+///
+/// A substitution of the variable by an expression of other symbols takes the
+/// one symbol which alone moves the variable to its point (`y` for `p*y` with a
+/// positive `p`), and raises `NotImplementedError` when the point is decided by
+/// the sign of a symbol (`x*y` at `oo`) or the symbol is not known (see
+/// docs/conventions.md, "Order terms after a substitution").
 pub fn subs(o: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>> {
     if o == old {
         return Ok(Some(new.clone()));
@@ -818,14 +896,38 @@ pub fn subs(o: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>> {
                     return Ok(None);
                 };
                 p = crate::core::series::limit_lite(&solution, old, &limits[i].1)?;
+                if !definite_point(&p, &var) {
+                    // O(1/x**2, (x, oo)).subs(x, x*y): x goes to oo*sign(y), a point which the sign of y
+                    // decides; the order term became 0 (SymPy raised ValueError on the nan it made of it,
+                    // sympy/sympy#32055 LO15)
+                    return Err(unsupported(&format!(
+                        "the point of {} after replacing {} by {} is not known: {}",
+                        o, old, new, p
+                    )));
+                }
             }
             newvars[i] = var;
             newpt[i] = p;
-        } else if !syms.contains(old) {
+        } else if syms.is_empty() {
+            // a constant: the variable goes away, as SymPy has it (O(x - 1, (x, 1)) at x = 1 is the order of
+            // 0, which is 0, sympy/sympy#31282 O10)
+            newvars.remove(i);
+            newpt.remove(i);
+        } else if let Some((var, p)) = variable_of_replacement(old, new, &limits[i].1)? {
+            // O(1/x, (x, oo)).subs(x, p*y) for a positive p is O(1/y, (y, oo)): y is the only symbol
+            // which moves x to its point alone. SymPy dropped the point and made an order at 0 in p and
+            // y, which absorbed the terms of every series at oo with a symbolic rate (sympy/sympy#32055 LO4)
+            newvars[i] = var;
+            newpt[i] = p;
+        } else if is_zero_number(&limits[i].1) && vanishes_at_zero(new)? {
+            // O(x).subs(x, y*z): the order as y and z go to 0 together, as SymPy gives it
             newvars.remove(i);
             newpt.remove(i);
         } else {
-            return Ok(None);
+            return Err(unsupported(&format!(
+                "the point of {} after replacing {} by {} is not known",
+                o, old, new
+            )));
         }
     }
     let mut merged: Vec<(Basic, Basic)> = Vec::new();
@@ -1380,4 +1482,43 @@ pub fn order_power(base: &Basic, exp: &Basic) -> R {
 /// Whether `e` is an order term with the variable `x` at zero.
 pub fn is_order_at_zero(e: &Basic) -> bool {
     is_order(e) && parts(e).1.iter().all(|(_, p)| is_zero_number(p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{contains, order};
+    use crate::core::assumptions::Predicate;
+    use crate::core::basic::Basic;
+    use crate::core::parsing::parse;
+    use crate::core::subs::subs;
+    use crate::core::symbol::Symbol;
+
+    fn at_infinity(text: &str) -> Basic {
+        let x: Basic = Symbol::new("x", &[]).0;
+        order(&parse(text, true).unwrap(), &[(x, Basic::oo())]).unwrap()
+    }
+
+    /// The comparison of `x**a` with `x**(-3)` at `oo` is undecided
+    /// (sympy/sympy#32055 LO1).
+    #[test]
+    fn symbolic_powers_are_not_comparable() {
+        let o: Basic = at_infinity("x**(-3)");
+        for (text, inside) in [("x**a", None), ("x**(-4)", Some(true)), ("x**(-2)", Some(false))] {
+            assert_eq!(contains(&o, &parse(text, true).unwrap()).unwrap(), inside, "{}", text);
+        }
+    }
+
+    /// The variable of the replacement and its point (sympy/sympy#32055 LO4,
+    /// LO15).
+    #[test]
+    fn the_point_after_a_substitution() {
+        let x: Basic = Symbol::new("x", &[]).0;
+        let y: Basic = Symbol::new("y", &[]).0;
+        let p: Basic = Symbol::new("p", &[(Predicate::positive, true)]).0;
+        let o: Basic = at_infinity("1/x");
+        let scaled: Basic = crate::core::mul::mul(&[p, y.clone()]).unwrap();
+        assert_eq!(subs(&o, &x, &scaled).unwrap().to_string(), "O(1/y, (y, oo))");
+        let undecided: Basic = crate::core::mul::mul(&[x.clone(), y]).unwrap();
+        assert!(subs(&o, &x, &undecided).is_err());
+    }
 }

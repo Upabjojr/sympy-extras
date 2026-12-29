@@ -388,6 +388,7 @@ pub fn regular_form(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         | Function::SphericalY
         | Function::SphericalHankel1
         | Function::SphericalHankel2 => special::bessel::bessel_regular_form(*f, e, x),
+        Function::Atan2 => elementary::argument::atan2_regular_form(e, x),
         _ => Ok(None),
     }
 }
