@@ -1295,7 +1295,23 @@ class Atan(DefinedFunction):
 
 # PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:acot
 class Acot(DefinedFunction):
-    """The arccotangent (principal branch), unevaluated (``acot`` evaluates)."""
+    """The arccotangent (principal branch), unevaluated (``acot`` evaluates).
+
+    ``acot(0)`` is ``pi/2`` (SymPy's and Mathematica's convention), so that
+    ``acot`` is odd away from 0 only: ``acot`` takes the minus sign out of
+    an argument known not to be zero, and keeps an argument which may be
+    zero as it is (not SymPy's, which writes ``acot(1 - 2*x)`` as
+    ``-acot(2*x - 1)``, ``-pi/2`` at ``x = 1/2``).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import acot
+    >>> x, p = Symbol('x'), Symbol('p', positive=True)
+    >>> acot(-p), acot(1 - 2*x), acot(1 - 2*x).subs(x, 1/2)
+    (-acot(p), acot(1 - 2*x), pi/2)
+    """
 
     function_name = 'acot'
     elementary_numeric = True
@@ -1334,7 +1350,9 @@ class Acot(DefinedFunction):
                 return pi/4
             if arg == -1:
                 return -pi/4
-        if arg.could_extract_minus_sign():
+        # (only for an argument which is not zero: acot is not odd at 0, acot(1 - 2*x) was -acot(2*x - 1), -pi/2 at
+        # x = 1/2 where acot(0) = pi/2; SymPy takes the sign out of any argument)
+        if arg.could_extract_minus_sign() and arg.is_zero is False:
             return mul(Integer(-1), cls.apply(mul(Integer(-1), arg)))
         if arg.is_number:
             found = _atan_table().get(arg)

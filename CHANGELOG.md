@@ -8,6 +8,15 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (known bugs, batch 33)
+
+- `acot` and `acoth` take the minus sign (and `acoth` the factor `I`) out
+  of an argument known not to be zero only: they are not odd at 0, where
+  they are `pi/2` and `I*pi/2`. `acot(1 - 2*x)` was `-acot(2*x - 1)`,
+  `-pi/2` at `x = 1/2`, and `solve(acot(1 - 2*x) > 0, x)` left out
+  `x = 1/2`; `acoth(I*(1 - 2*x))` was `-I*acot(1 - 2*x)`. An argument which
+  may be zero stays as it is (SymPy takes the sign out of any argument).
+
 ### Diophantine and recurrences, task RB
 
 - `solvers/nonlinear_recurrences.py` (new): the nonlinear methods of `rsolve`

@@ -161,6 +161,7 @@ function (see AGENTS.md).
 | [The target of `rewrite`](#the-target-of-rewrite) | a class, a node, a name or an evaluating function; `TypeError` for anything else | none |
 | [`sinh` and `cosh` of `acoth`](#compositions-with-inverse-functions) | forms right on the whole plane (SymPy's have the wrong sign on `(-1, 0)`) | none |
 | [`Eq` with a `CRootOf`](#equality-with-a-crootof) | decided exactly against algebraic numbers | none |
+| [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
 
 ## Undefined points
 
@@ -2569,6 +2570,30 @@ and `x/(sqrt(x - 1)*sqrt(x + 1))` have the wrong sign for `-1 < x < 0`
 (1/(x*sqrt(1 - 1/x**2)), 1/sqrt(1 - 1/x**2))
 >>> sinh(acoth(x)).subs(x, Rational(-2, 5))
 5*sqrt(21)*I/21
+
+```
+
+### The sign of the argument of `acot` and `acoth`
+
+`acot(0)` is `pi/2` and `acoth(0)` is `I*pi/2` (SymPy's conventions, and
+Mathematica's for `ArcCot`), so the two functions are odd away from 0 only,
+and `acoth(I*w) = -I*acot(w)` fails at `w = 0`. The minus sign (and, in
+`acoth`, the factor `I`) is taken out of an argument known not to be zero;
+an argument which may be zero stays as it is. SymPy takes the sign out of
+any argument: its `acot(1 - 2*x)` is `-acot(2*x - 1)`, which is `-pi/2` at
+`x = 1/2`, and its `solve(acot(1 - 2*x) > 0, x)` leaves out `x = 1/2`
+(known bugs, batch 33). To get the sign out, state that the argument is
+not zero (a positive symbol, or substitute a nonzero expression). `atan`,
+`atanh`, `asin`, `asinh`, `acsc` and `acsch` are odd on their whole domain
+(their cuts included), and their sign is taken out of any argument.
+
+```python
+>>> from sympy_extras.functions import acot
+>>> p = Symbol('p', positive=True)
+>>> acot(1 - 2*x), acot(1 - 2*x).subs(x, Rational(1, 2)), acot(-p)
+(acot(1 - 2*x), pi/2, -acot(p))
+>>> solve(acot(1 - 2*x) > 0, x, domain=Reals)
+Interval(-oo, 1/2)
 
 ```
 
