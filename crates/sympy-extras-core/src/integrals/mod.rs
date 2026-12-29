@@ -26,6 +26,7 @@ pub mod indefinite;
 pub mod integral;
 pub mod laplace;
 pub mod logarithmic;
+pub mod logsums;
 pub mod manualintegrate;
 pub mod marichev;
 pub mod meijer_branches;
