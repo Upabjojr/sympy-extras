@@ -8,6 +8,16 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (known bugs, batch 34)
+
+- The native `solveset` takes a bare expression as the equation `expr =
+  0`, as SymPy's does: `solveset(x**2 - 1, x, Reals)` raised `TypeError:
+  expecting bool or Boolean` (a number is an equation without the
+  unknown: `0` gives the domain, `1` the empty set). The other native
+  solvers which SymPy lets take a bare expression (`dsolve`, `rsolve`,
+  `eliminate`, the Lie symmetry and Diophantine solvers, `solve`) already
+  did.
+
 ### Fixed (known bugs, batch 33)
 
 - `acot` and `acoth` take the minus sign (and `acoth` the factor `I`) out

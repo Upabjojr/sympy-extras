@@ -162,6 +162,7 @@ function (see AGENTS.md).
 | [`sinh` and `cosh` of `acoth`](#compositions-with-inverse-functions) | forms right on the whole plane (SymPy's have the wrong sign on `(-1, 0)`) | none |
 | [`Eq` with a `CRootOf`](#equality-with-a-crootof) | decided exactly against algebraic numbers | none |
 | [Finite sets of tuples](#finite-sets-of-tuples) | built by `finite_set` (a `PointSet`); `FiniteSet` holds expressions and raises `TypeError` for a tuple; elements of several kinds give a union | `finite_set`, `point_set` |
+| [SymPy's spellings of equations, points and sets](#sympys-spellings-of-equations-points-and-sets) | a bare expression in `solveset` is `expr = 0` | write the relation |
 | [The domain of `Poly.monic` over `ZZ[a]`](#the-domain-of-polymonic) | `QQ[a]` for a numeric leading coefficient (SymPy: `ZZ(a)`) | build the `Poly` over `ZZ(a)` |
 | [Non-elementary integrals in Riccati solutions](#non-elementary-integrals-in-riccati-solutions) | an integral which Risch's algorithm proves not elementary is tried for a tenth of the time limit | raise `settings.timeout` |
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
@@ -2901,6 +2902,24 @@ product of finite sets can be iterated.
 >>> P = product_set(finite_set(1, 3), finite_set(2, 4))
 >>> P.contains(Tuple(3, 4)), list(P), P & finite_set((3, 4), (5, 6))
 (True, [(1, 2), (1, 4), (3, 2), (3, 4)], {(3, 4)})
+
+```
+
+### SymPy's spellings of equations, points and sets
+
+The native functions take the arguments which SymPy's take in its other
+spellings. A bare expression given to `solveset` is the equation `expr =
+0`, as in SymPy (known bugs, batch 34: it raised `TypeError: expecting
+bool or Boolean`); a number is an equation without the unknown, so that
+`0` gives the whole domain and `1` the empty set. Functions where SymPy
+requires a relation (`ConditionSet`, `solve_inequality`) still require
+one.
+
+```python
+>>> from sympy_extras.sets import Reals
+>>> from sympy_extras.solvers.solveset import solveset
+>>> solveset(x**2 - 1, x, Reals), solveset(0, x, Reals), solveset(1, x, Reals)
+({-1, 1}, Reals, EmptySet)
 
 ```
 

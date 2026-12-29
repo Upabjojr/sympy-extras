@@ -95,20 +95,20 @@ ConditionSet(x, Eq(x, cos(x)), Reals)
 from __future__ import annotations
 
 import math
-from typing import Callable, Optional
+from typing import Callable, Optional, Union as TUnion
 
 from sympy_extras.core.parameters import evaluating
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
-from sympy_extras.core.expr import Expr, as_expr
+from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Application, diff
-from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or, and_
+from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or, and_, to_boolean
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import ComplexInfinity, I, Integer, NaN, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import Eq, Ne, Relational
+from sympy_extras.core.relational import Eq, Ne, Relational, eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, log
 from sympy_extras.functions.elementary.piecewise import Piecewise
@@ -2098,11 +2098,18 @@ def _solve_modular_exponential(e: Expr, x: Symbol) -> Optional[Set]:
 
 
 @evaluating
-def solveset(relation: Boolean, x: Symbol, domain: Set, *, generic: bool = False) -> Set:
+def solveset(relation: TUnion[Boolean, ExprLike], x: Symbol, domain: Set, *, generic: bool = False) -> Set:
     """The solutions of a relation in ``x`` in ``domain`` (SymPy's
     ``solveset(relation, x, domain)``): a set of the core, the
     ``ConditionSet`` of the relation when it is not solved (see the
     module).
+
+    An expression which is not a relation is the equation ``expr = 0``,
+    as in SymPy: ``solveset(x**2 - 1, x, Reals)`` is ``solveset(Eq(x**2 -
+    1, 0), x, Reals)``, and a number is an equation without the unknown
+    (``0`` gives the domain, ``1`` the empty set); ``True`` and ``False``
+    give the domain and the empty set (known bugs, batch 34: a bare
+    expression raised ``TypeError``).
 
     >>> from sympy_extras.core import Eq, Symbol, I
     >>> from sympy_extras.functions import sin, log
@@ -2138,7 +2145,14 @@ def solveset(relation: Boolean, x: Symbol, domain: Set, *, generic: bool = False
     Union(ConditionSet(x, Eq(a, 0), {1}), ConditionSet(x, Ne(a, 0), {-sqrt(4*a + 1)/(2*a) - 1/(2*a), sqrt(4*a + 1)/(2*a) - 1/(2*a)}))
     >>> solveset(Eq(a*x**2 + x - 1, 0), x, Complexes, generic=True)
     {-sqrt(4*a + 1)/(2*a) - 1/(2*a), sqrt(4*a + 1)/(2*a) - 1/(2*a)}
+    >>> solveset(x**2 - 1, x, Reals), solveset(x**2 + 1, x, Complexes), solveset(0, x, Reals)
+    ({-1, 1}, {-I, I}, Reals)
     """
+    if isinstance(relation, bool):
+        relation = to_boolean(relation)
+    elif not isinstance(relation, Boolean):
+        # a bare expression is the equation expr = 0 (SymPy's rule; it raised TypeError)
+        relation = eq(to_expr(relation), _ZERO)
     if isinstance(relation, BooleanTrue):
         return domain
     if isinstance(relation, BooleanFalse):
