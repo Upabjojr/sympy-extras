@@ -118,7 +118,7 @@ function (see AGENTS.md).
 | [Exponentials of slowly diverging exponents in a series](#exponentials-of-slowly-diverging-exponents-in-a-series) | `x**c*exp(r)` expanded; the function itself when slower than every power | none |
 | [Branches, signs and symbolic exponents in series](#branches-signs-and-symbolic-exponents-in-series) | the side of the cut from the next term; `sign(z) = z/abs(z)` expanded; a negative symbol taken as plain; the remainder `x**(n + m*e)` of a symbolic power | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
-| [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | refused (`NotImplementedError`): `pi` with `E`, Euler's constant, Catalan's constant, degree two in several logarithms | `settings.assume_schanuel = True`: Schanuel's conjecture; its "nonelementary" verdicts hold if the conjecture does |
+| [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | decided by Schanuel's conjecture (`pi` with `E`, degree two in several logarithms), whose proof was published in December 2026 (decision of 2026-12-30); Euler's and Catalan's constants refused (`NotImplementedError`) | `settings.assume_schanuel = False`: refuse those too; `settings.assume_gamma_catalan = True`: take Euler's and Catalan's constants for independent transcendental numbers |
 | [Powers with a constant irrational exponent in the Risch algorithm](#parameters-in-the-risch-algorithm) | `x**pi` is `exp(pi*log(x))` in the tower, exact on the principal branch | none |
 | [Antiderivatives with error functions](#antiderivatives-with-error-functions) | `erf`, `erfi`, Fresnel `S` and `C` for real integrands (the real part), `erf` of complex arguments otherwise; generic parameters; `None` when undecided | none |
 | [Verdicts of `erf_integral`](#antiderivatives-with-error-functions) | `False` only when Cherry's candidates are proved complete; logarithms in the exponent (Knowles), two error functions, normal denominators next to one: undecided | none |
@@ -1627,30 +1627,58 @@ Integral(x**3*DiracDelta(x - 2), (x, 0, 3.0))
 ### Powers of exponentials in antiderivatives
 
 For a complex `x`, `exp(x)**x` is `exp(x*log(exp(x)))`, and `log(exp(x))` is
-`x` only for `|im(x)| < pi`. The algebraic methods take it for `x`, so an
-antiderivative of an integrand with `exp(u)**v` or `log(exp(u))` is also
-checked at complex points beyond that strip; `exp(x**2)/2` fails there for
-`x*exp(x)**x`, which is left unevaluated (sympy/sympy#13280). The same holds
-for a constant non-integer power: `sqrt(exp(x))` is `-exp(x/2)` for `pi <
-im(x) < 3*pi`, so `Ei(-x/2)` is no antiderivative of `1/(x*sqrt(exp(x)))`
-for a complex `x` (sympy/sympy#30495); the answer for a complex `x` carries
-the locally constant factor `exp(x/2)/sqrt(exp(x))`, which is `1` or `-1`
-(Cherry's method of `risch/logarithmic_integrals.py`). A variable declared
-real gets the antiderivative without it. In the same way `meijerint_indefinite`, whose expansions of
-the G-functions are written for a positive variable and positive
-parameters, checks its antiderivative at negative and complex points and
-with negative parameters, and returns `None` when it is wrong there
-(`erf(x**3)`, `(b + x)**(-a)`, sympy/sympy#30430); a positive variable
-or parameter gets it.
+`x` only for `-pi < im(x) <= pi`. In the same way `exp(u)**v` is `exp(u*v)`,
+`sqrt(x**3)` is `x**(3/2)` and `(a**w)**v` is `a**(w*v)` only on a part of
+the plane: elsewhere they are these principal forms times `exp(2*pi*I*m*v)`,
+the integer `m` constant on each region (sympy/sympy#13280,
+sympy/sympy#30495). The algebraic methods take them for their principal
+forms. `indefinite_integral` therefore writes each such node
+(`branch_nodes`) as a constant times its principal form (plus a constant
+for a logarithm), integrates, and puts the constant back as the quotient of
+the node by its principal form (their difference for a logarithm): the
+antiderivative carries the factor `exp(-3*x**2)*exp(2*x**2)**(3/2)`, which
+is 1 where the principal form holds and `exp(3*pi*I*m)` elsewhere, and its
+derivative is the integrand everywhere (by construction: the antiderivative
+of the form is checked with the constants as parameters, and the result
+only where a node is not its principal form). When the form has no
+antiderivative, the methods are tried on the integrand itself, nodes whole:
+`li(x*exp(x))` of `(x + 1)*exp(x)/log(x*exp(x))`. In the same way
+`1/(x*sqrt(exp(x)))` gets `exp(x/2)*Ei(-x/2)/sqrt(exp(x))` (Cherry's method
+of `risch/logarithmic_integrals.py`): `Ei(-x/2)` alone is wrong for
+`pi < im(x) < 3*pi`, where `sqrt(exp(x))` is `-exp(x/2)`. A variable declared real or positive,
+or the assumption `x > 0` (under which the bases are positive), gets the
+plain antiderivative. A node whose exponent varies with `x` (`exp(x)**x`) is
+left unevaluated (sympy/sympy#13280), and so are nodes nested deeper than
+four levels; a case of the methods for the parameters which depends on such
+a constant (other than as a nonzero factor of `Ne(p, 0)` or `Eq(p, 0)`)
+leaves the integral unevaluated too.
+
+`is_antiderivative` checks the derivative at points where a node is not
+its principal form (complex points when `x` is not known real), relatively
+to the integrand: `4*Ei(3*x**(9/4)/2)/9` is not an antiderivative of
+`exp(x**(9/4))**(3/2)/x`, its derivative is `-f` at `x = -236/97`. The
+logarithm `log(x**2)` is not a node: the methods keep it whole, and its
+antiderivatives such as `log(x**2)**2/4` of `log(x**2)/x` hold everywhere.
+In the same way `meijerint_indefinite`, whose expansions of the
+G-functions are written for a positive variable and positive parameters,
+checks its antiderivative at negative and complex points and with negative
+parameters, and returns `None` when it is wrong there (`erf(x**3)`, `(b +
+x)**(-a)`, sympy/sympy#30430); a positive variable or parameter gets it.
 
 ```python
->>> from sympy_extras.core import Pow
+>>> from sympy_extras.core import Pow, Rational
+>>> from sympy_extras.functions import sqrt
 >>> r = Symbol('r', real=True)
 >>> indefinite_integral(x*Pow(exp(x), x), x)
 Integral(x*exp(x)**x, x)
 >>> indefinite_integral(r*Pow(exp(r), r), r)
 exp(r**2)/2
->>> from sympy_extras.functions import sqrt
+>>> indefinite_integral(exp(2*x**2)**Rational(3, 2), x)
+sqrt(3)*sqrt(pi)*exp(-3*x**2)*exp(2*x**2)**(3/2)*erfi(sqrt(3)*x)/6
+>>> indefinite_integral(exp(2*x**2)**Rational(3, 2), x, [x > 0])
+sqrt(3)*sqrt(pi)*erfi(sqrt(3)*x)/6
+>>> indefinite_integral(sqrt(x**3), x)
+2*x*sqrt(x**3)/5
 >>> indefinite_integral(1/(x*sqrt(exp(x))), x)
 exp(x/2)*Ei(-x/2)/sqrt(exp(x))
 >>> indefinite_integral(1/(r*sqrt(exp(r))), r)
@@ -2687,6 +2715,45 @@ condition, which is sufficient, not necessary).
 
 ```
 
+### The sheet of a single-valued G-function
+
+The theorems on G-functions write the argument of `G(eta*x)` as a polar
+number, and their conditions bound `arg(eta)` on the Riemann surface of
+the logarithm. For a G-function of period `2*pi` (single valued, such as
+`exp(-z)`) every sheet gives the same function, and a coefficient whose
+sheet is not known (`exp_polar(I*pi)*polar_lift(1 - q)`, from `exp((1 -
+q)*x)`) is taken on the principal sheet, as the plain number `q - 1`:
+the condition is `re(q) > 1`, the half plane where the integral converges.
+SymPy keeps the polar form, and its condition `Abs(arg(1 - q) + pi) <
+pi/2` is false for every real `q`.
+
+```python
+>>> from sympy_extras.core import Integer, Symbol, oo
+>>> from sympy_extras.functions import exp
+>>> from sympy_extras.integrals.meijerint import meijerint_definite
+>>> q, u = Symbol('q'), Symbol('u')
+>>> meijerint_definite(exp(u)*exp(-q*u), u, Integer(0), oo)
+(1/(q - 1), re(q) > 1)
+
+```
+
+### A range scaled by a parameter
+
+An integral over `(c*p, d*p)`, `c` and `d` real numbers, of a function of
+`x/p` alone is `p` times the integral over `(c, d)`, by the map `x = p*t`,
+for every `p`: of either sign, complex (the integral along the segment
+from `c*p` to `d*p`), and `0`, where both are `0` although the integrand
+is not defined there. No case and no condition is added.
+
+```python
+>>> from sympy_extras.core import Integer, Symbol, sqrt
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> p, v = Symbol('p'), Symbol('v')
+>>> definite_integral(sqrt(1 + v**2/p**2), (v, Integer(0), p))
+p*(log(1 + sqrt(2)) + sqrt(2))/2
+
+```
+
 ### The derivative with respect to a function
 
 `diff(e, f(x))` takes `f(x)` as an independent variable, as in the calculus
@@ -2902,11 +2969,13 @@ independence over the rationals is then decided by the theorems which
 cover it: Baker's (`1`, `pi` and the logarithms of multiplicatively
 independent algebraic numbers), Lindemann–Weierstrass (the exponentials of
 distinct algebraic numbers), Gelfond–Schneider (`2**sqrt(2)`, `exp(pi)`),
-and for the parameters their transcendence (generic values). The open
-cases raise `NotImplementedError` with the reason: `pi` with `E`
-(exponentials with logarithms), Euler's constant (not known to be
-irrational), and degree two or more in several logarithms (`pi**2` with
-`log(2)`). Schanuel's conjecture is not assumed by default.
+and for the parameters their transcendence (generic values). The cases
+which these theorems leave open, `pi` with `E` (exponentials with
+logarithms) and degree two or more in several logarithms (`pi**2` with
+`log(2)`), are decided by Schanuel's conjecture, assumed by default (see
+below). Euler's and Catalan's constants, about which the conjecture says
+nothing (whether Euler's constant is irrational is open), raise
+`NotImplementedError` with the reason.
 
 ```python
 >>> risch_integrate(2**x + 3**x, x)
@@ -2935,26 +3004,34 @@ True
 
 ```
 
-`settings.assume_schanuel = True` (or `configure(assume_schanuel=True)`)
-assumes Schanuel's conjecture instead of refusing: the constants built
-from `pi`, the logarithms of algebraic numbers and the exponentials of
-algebraic numbers (and their exponentials and logarithms again) are
+`settings.assume_schanuel` is on by default (decision of 2026-12-30:
+OpenAI published a proof of Schanuel's conjecture on 12 December 2026,
+checked in Lean and not yet reviewed by mathematicians at the time; before,
+the option was off and these cases were refused). Under it the constants
+built from `pi`, the logarithms of algebraic numbers and the exponentials
+of algebraic numbers (and their exponentials and logarithms again) are
 algebraically independent unless the obvious relations bind them
-(`exp(log(2)) == 2`, `log(4) == 2*log(2)`, `exp(I*pi) == -1`), and Euler's
-and Catalan's constants are taken for transcendental numbers independent
-of them and of each other. The antiderivatives found under the option are
-checked by differentiation, so they do not depend on the conjecture; a
-verdict "nonelementary" which used it holds only if the conjecture does
-(`sympy_extras.integrals.risch.constants.schanuel_uses` counts the
-decisions taken by it).
+(`exp(log(2)) == 2`, `log(4) == 2*log(2)`, `exp(I*pi) == -1`).
+`configure(assume_schanuel=False)` restores the refusals. Euler's and
+Catalan's constants are taken for transcendental numbers independent of
+them and of each other only with `settings.assume_gamma_catalan = True`
+(off by default: an assumption of its own, beyond the conjecture). The
+antiderivatives found are checked by differentiation, so they do not
+depend on the conjecture; a verdict "nonelementary" which used it holds if
+the conjecture does (`sympy_extras.integrals.risch.constants.schanuel_uses`
+counts the decisions taken by it).
 
 ```python
 >>> from sympy_extras.core import EulerGamma, pi
 >>> from sympy_extras.settings import configure
->>> with configure(assume_schanuel=True):
-...     risch_integrate(exp(pi*x) + exp(E*x), x)
+>>> risch_integrate(exp(pi*x) + exp(E*x), x)
 exp(-1)*exp(E*x) + exp(pi*x)/pi
->>> with configure(assume_schanuel=True):
+>>> with configure(assume_schanuel=False):
+...     risch_integrate(exp(pi*x) + exp(E*x), x)
+Traceback (most recent call last):
+...
+NotImplementedError: Deciding whether the constants E, pi are linearly dependent over QQ: the linear independence of E, pi over QQ is not known (no theorem covers exponentials and logarithms together).
+>>> with configure(assume_gamma_catalan=True):
 ...     risch_integrate(x**EulerGamma*exp(x), x)
 Integral(x**EulerGamma*exp(x), x)
 
@@ -3032,7 +3109,7 @@ algorithm: the candidate `D(w)*exp(B)` with `c - B == k*w**2` integrates to
   `sqrt(pi)*erf(sqrt(y)*x)/(2*sqrt(y))`, and `exp(-y*x**2)/x` is "not
   expressible" for a generic `y` (at `y == 0` it is `1/x`). The special
   values are the cases of `indefinite_integral`. Under
-  `settings.assume_schanuel` the verdicts hold if the conjecture does.
+  `settings.assume_schanuel` (on by default) the verdicts hold if the conjecture does.
 - *Verdicts.* `verdict` is `True` with an antiderivative checked by
   differentiation, `False` only when the candidates are complete (each
   exponential with an argument free of the exponentials, logarithms and

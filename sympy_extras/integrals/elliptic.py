@@ -960,8 +960,11 @@ def _cached(function: Callable[..., Expr], args: tuple[Expr, ...]) -> Expr:
     if not isinstance(value, _ELLIPTIC) or value.free_symbols:
         return value
     symbol = _fresh(function.__name__)
-    _FUNCTION_DUMMIES[key] = symbol
+    # the value first: a time limit firing between the two left a dummy
+    # without a value, which :func:`_reveal` kept in every later answer
+    # with the same function
     _FUNCTION_VALUES[symbol] = value
+    _FUNCTION_DUMMIES[key] = symbol
     return symbol
 
 

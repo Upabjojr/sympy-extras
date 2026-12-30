@@ -5,11 +5,13 @@ constants of the Risch algorithm.
   (``x**pi``, ``x**log(2)``, ``x**sqrt(2)``, ``x**y``) are built in the tower
   as ``exp(c*log(b))``: they raised "Couldn't find an elementary
   transcendental extension" before;
-* ``settings.assume_schanuel`` (off by default) decides by Schanuel's
-  conjecture the linear independence of the constants which no theorem
-  decides (``pi`` with ``E``, ``log(2)**2`` with ``log(3)``), and takes
-  ``EulerGamma`` and ``Catalan`` for independent transcendental numbers:
-  these raised NotImplementedError, and still do by default;
+* ``settings.assume_schanuel`` (on by default since 2026-12-30, after the
+  published proof of the conjecture) decides by Schanuel's conjecture the
+  linear independence of the constants which no theorem decides (``pi``
+  with ``E``, ``log(2)**2`` with ``log(3)``), and
+  ``settings.assume_gamma_catalan`` (off by default) takes ``EulerGamma``
+  and ``Catalan`` for independent transcendental numbers: these raised
+  NotImplementedError, and still do with the settings off;
 * the hidden relations between the numerical constants of the integrand
   (``E == exp(1/2)**2``, ``log(4) == 2*log(2)``) are normalized before the
   tower is built and in the factorizations of the in-field algorithms:
@@ -111,34 +113,51 @@ def test_constant_exponents_nonelementary() -> None:
 
 
 # ---------------------------------------------------------------------
-# Schanuel's conjecture, opt in
+# Schanuel's conjecture, on by default since 2026-12-30; Euler's and
+# Catalan's constants, opt in
+
+_SCHANUEL_CASES = [exp(pi*x) + exp(E*x), exp(pi*x)/(exp(pi*x) + exp(E*x)), exp(x*log(2)**2) + exp(x*log(3)),
+                   pi**x + E**x, exp(x*pi**2) + exp(x*E)]
+_GAMMA_CATALAN_CASES = [exp(EulerGamma*x) + exp(x), exp(Catalan*x) + exp(x), x**EulerGamma, x**EulerGamma*log(x),
+                        exp(x*(pi + EulerGamma)) + exp(x)]
 
 
 def test_assume_schanuel_setting() -> None:
-    assert settings.assume_schanuel is False
-    with configure(assume_schanuel=True):
-        assert settings.assume_schanuel is True
-    assert settings.assume_schanuel is False
+    assert settings.assume_schanuel is True
+    assert settings.assume_gamma_catalan is False
+    with configure(assume_schanuel=False, assume_gamma_catalan=True):
+        assert settings.assume_schanuel is False
+        assert settings.assume_gamma_catalan is True
+    assert settings.assume_schanuel is True
+    assert settings.assume_gamma_catalan is False
 
 
-def test_refused_by_default() -> None:
-    for f in [exp(pi*x) + exp(E*x), exp(EulerGamma*x) + exp(x), exp(Catalan*x) + exp(x),
-              exp(x*log(2)**2) + exp(x*log(3)), pi**x + E**x, x**EulerGamma]:
+def test_refused_without_schanuel() -> None:
+    with configure(assume_schanuel=False):
+        for f in _SCHANUEL_CASES + _GAMMA_CATALAN_CASES:
+            with raises(NotImplementedError):
+                risch_integrate(f, x)
+
+
+def test_gamma_and_catalan_refused_by_default() -> None:
+    # Schanuel's conjecture says nothing about them
+    for f in _GAMMA_CATALAN_CASES:
         with raises(NotImplementedError):
             risch_integrate(f, x)
 
 
 def test_assume_schanuel_antiderivatives() -> None:
-    cases = [exp(pi*x) + exp(E*x), exp(pi*x)/(exp(pi*x) + exp(E*x)), exp(EulerGamma*x) + exp(x),
-             exp(Catalan*x) + exp(x), exp(x*log(2)**2) + exp(x*log(3)), pi**x + E**x, x**EulerGamma,
-             x**EulerGamma*log(x), exp(x*pi**2) + exp(x*E), exp(x*(pi + EulerGamma)) + exp(x)]
-    with configure(assume_schanuel=True):
-        for f in cases:
+    for f in _SCHANUEL_CASES:
+        before = constants.schanuel_uses
+        F = risch_integrate(f, x)
+        check_antiderivative(F, f)
+        # each of them needed the conjecture
+        assert constants.schanuel_uses > before, f
+    with configure(assume_gamma_catalan=True):
+        for f in _GAMMA_CATALAN_CASES:
             before = constants.schanuel_uses
             F = risch_integrate(f, x)
             check_antiderivative(F, f)
-            # each of them needed the conjecture (or the assumption on the
-            # two constants)
             assert constants.schanuel_uses > before, f
 
 
@@ -151,8 +170,8 @@ def test_assume_schanuel_nonelementary() -> None:
     # on the left, no pole none, against the simple pole on the right.  (If
     # pi/E were a rational p/q, the integrand would be a rational function
     # of exp(E*x/q) and its integral elementary.)
-    with configure(assume_schanuel=True):
-        assert is_nonelementary(risch_integrate(exp((E + pi)*x)/(exp(E*x) + 1), x))
+    assert is_nonelementary(risch_integrate(exp((E + pi)*x)/(exp(E*x) + 1), x))
+    with configure(assume_gamma_catalan=True):
         # x**EulerGamma*exp(x) as x**pi*exp(x) above (EulerGamma is not an
         # integer)
         assert is_nonelementary(risch_integrate(x**EulerGamma*exp(x), x))
@@ -176,18 +195,23 @@ def test_independence_obstacle_under_schanuel() -> None:
     e1, p1 = frozenset({(E, 1)}), frozenset({(pi, 1)})
     l2, l3 = frozenset({(log(2), 2)}), frozenset({(log(3), 1)})
     g, g2 = frozenset({(EulerGamma, 1)}), frozenset({(EulerGamma, 2)})
-    assert independence_obstacle([one, e1, p1]) is not None
-    assert independence_obstacle([l2, l3]) is not None
+    with configure(assume_schanuel=False):
+        assert independence_obstacle([one, e1, p1]) is not None
+        assert independence_obstacle([l2, l3]) is not None
+        assert independence_obstacle([one, g]) is not None
+        with configure(assume_gamma_catalan=True):
+            assert independence_obstacle([one, g]) is not None
     assert independence_obstacle([one, g]) is not None
-    with configure(assume_schanuel=True):
-        assert independence_obstacle([one, e1, p1]) is None
-        assert independence_obstacle([l2, l3]) is None
+    assert independence_obstacle([one, g, g2, frozenset({(EulerGamma, 1), (pi, 1)})]) is not None
+    assert independence_obstacle([one, e1, p1]) is None
+    assert independence_obstacle([l2, l3]) is None
+    assert independence_obstacle([one, frozenset({(log(pi), 1)}), p1, e1]) is None
+    with configure(assume_gamma_catalan=True):
         assert independence_obstacle([one, g, g2, frozenset({(EulerGamma, 1), (pi, 1)})]) is None
-        assert independence_obstacle([one, frozenset({(log(pi), 1)}), p1, e1]) is None
-        # numbers outside the conjecture's reach (here the algebraic
-        # relation of the opaque 2**sqrt(2) with log(2) is not analysed)
-        gelfond = 2**sqrt(2)
-        assert independence_obstacle([one, frozenset({(gelfond, 1)}), frozenset({(log(2), 1)})]) is not None
+    # numbers outside the conjecture's reach (here the algebraic relation
+    # of the opaque 2**sqrt(2) with log(2) is not analysed)
+    gelfond = 2**sqrt(2)
+    assert independence_obstacle([one, frozenset({(gelfond, 1)}), frozenset({(log(2), 1)})]) is not None
 
 
 def test_log_pi_normal_form() -> None:

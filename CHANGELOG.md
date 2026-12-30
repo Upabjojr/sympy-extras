@@ -8,6 +8,74 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Changed (Schanuel's conjecture assumed by default)
+
+- `settings.assume_schanuel` is now on by default (decision of 2026-12-30,
+  after OpenAI's published proof of the conjecture of 12 December 2026):
+  the Risch algorithm decides `pi` with `E` and degree two in several
+  logarithms instead of raising `NotImplementedError`
+  (`risch_integrate(exp(pi*x) + exp(E*x), x)` is
+  `exp(-1)*exp(E*x) + exp(pi*x)/pi`). `configure(assume_schanuel=False)`
+  restores the refusals.
+- New option `settings.assume_gamma_catalan` (off by default, also
+  `configure(assume_gamma_catalan=True)`): the assumption that Euler's and
+  Catalan's constants are independent transcendental numbers, which
+  `assume_schanuel` used to make too, is separate, since the conjecture
+  says nothing about them; by default those integrands are still refused.
+
+### Fixed (known bugs, batch 36)
+
+- Tables built on first use are published whole: a time limit firing
+  during the first build left them half filled for the rest of the process
+  (found after the same bug in `meijerint.lookup_table`, batch 35).
+  - `tan(n*pi/10)` (`trigonometric._tan_table10`): stored one value at a
+    time; a limit after the first left `tan(3*pi/10)` raising `KeyError`.
+  - The rewrite rules of `rewrite` (`core/rewriting.py`): stored one rule at
+    a time; the missing rewrites were silently not done.
+  - The tables of special values of `asin`, `atan`, `acsc`, `acosh`,
+    `acsch`, `asech` and of `log` of algebraic tangents: their keys are
+    hashed by Python code during the update.
+  - The pairs of native and SymPy function classes of the interop.
+  - The elliptic reduction stored a dummy before its value: a limit between
+    the two left a dummy in every later answer with the same function.
+
+### Fixed (known bugs, batch 35, KA)
+
+- `indefinite_integral` no longer returns antiderivatives which are wrong
+  off the real line for powers whose principal value is not the one the
+  methods assume: `exp(u)**v`, `sqrt(P**3)`, `(a**w)**v` and `log(exp(u))`
+  (the new public `branch_nodes` lists them). Each such power is written as
+  a constant times its principal form, the integrand is integrated, and the
+  constant is put back as the quotient of the power by its principal form.
+  For example, `exp(2*x**2)**(3/2)` gives
+  `sqrt(3)*sqrt(pi)*exp(-3*x**2)*exp(2*x**2)**(3/2)*erfi(sqrt(3)*x)/6` and no
+  longer `sqrt(3)*sqrt(pi)*erfi(sqrt(3)*x)/6`, whose derivative is `-f` at
+  `x = 3/2 + 5*I/4`. Likewise `exp(x**(9/4))**(3/2)/x` no longer gives
+  `4*Ei(3*x**(9/4)/2)/9` (wrong at `x = -236/97`), and `sqrt(x**3)` gives
+  `2*x*sqrt(x**3)/5` and no longer `2*x**(5/2)/5`. A real or positive
+  variable, or the assumption `x > 0`, still gets the plain answers.
+  Nested powers such as `(a**(c*sqrt(x**2)))**v` are handled from the
+  innermost one out. When the principal form has no antiderivative, the
+  methods are tried on the integrand itself, which still gives
+  `li(x*exp(x))` for `(x + 1)*exp(x)/log(x*exp(x))`.
+- `is_antiderivative` evaluates `F' - f` relative to `f`, at points where
+  one of these powers is off its principal branch. Its earlier fixed
+  complex points fell where `|f|` was about `1e-21`, so wrong answers
+  passed. It also refuses `-sqrt(pi)*erfc(sqrt(x**4))/4` for
+  `x*exp(-x**4)`, which is wrong where `re(x**2) < 0`; the integral is
+  now `sqrt(pi)*erf(x**2)/4`.
+- The Euler substitutions of `integrals.radicals` refuse a radicand which
+  is a perfect square. Under `b, c > 0`, the antiderivative of
+  `x**2/(b**2/(4*c) + b*x + c*x**2)**(5/2)` was `0/0` for every `x <
+  -b/(2*c)`.
+- `FieldMatrix` of the Risch algorithm:
+  - uses sparse elimination;
+  - has `hstack`;
+  - no longer converts entries that are already field elements.
+
+  `erf(x)*erf(2*x)` is now integrated in error functions within the time
+  limit of that method: it used to need 95 s, and now needs 5 s.
+
 ### Integration round 31, task S1 (antiderivatives with error functions)
 
 - New module `sympy_extras.integrals.risch.error_functions`: `erf_integral`
@@ -921,6 +989,40 @@ Exponentials and tangents over an algebraic base
   (more than 15 minutes before), `1/(sqrt(x + 1) + x**(1/4))` 14 s (more
   than ten minutes before), `1/(sqrt(x) + sqrt(x + 1) + sqrt(x + 2))`
   2 s.
+
+### Fixed (known bugs, batch 35, KB)
+
+- `meijerint_definite` takes the coefficient of a G-function of period
+  `2*pi` (`exp(-z)`) on the principal sheet when its sheet is not known:
+  `exp((1 - q)*t)` had the coefficient `exp_polar(I*pi)*polar_lift(1 -
+  q)`, and the condition `Abs(arg(1 - q) + pi) < pi/2`, false for every
+  real `q`; it is now `re(q) > 1`. `definite_integral(exp(-p*t)*sinh(t)**3,
+  (t, 0, oo), [p > 3])` is `6/(p**4 - 10*p**2 + 9)` (was a `Piecewise`
+  with that false condition and the unevaluated integral), and so are the
+  Laplace transforms of `sinh(a*t)**2` and of the other sums of
+  exponentials (census holpy/exp_sinh:1, maxima/specint:200). SymPy has
+  the same condition.
+- `meijerint.lookup_table()` builds the table of G-function
+  representations apart and publishes it whole: it filled the
+  module-level table in place, and a time limit which fired during the
+  first build left 3 of its 52 kinds of entries for the rest of the
+  process, in which the Meijer method failed at once (`besseli(0, x)` was
+  not integrated; census rtest14:340-349 in long-running workers).
+- `definite_integral` maps a finite range `(c*p, d*p)` of a function of
+  `x/p` alone onto `(c, d)` by `x = p*t`, first: the integral of
+  `sqrt(1 + x**2/p**2)` over `(0, p)` for a plain `p` is `p*(log(1 +
+  sqrt(2)) + sqrt(2))/2` again, in a second, for every `p` of either sign
+  or complex. It had been unevaluated since the native last method
+  replaced SymPy's `integrate` (e320b940): the time limit went on the
+  limits of an antiderivative of Euler's substitution (census
+  reduce/defint:4).
+- `meijerint_definite` writes the Bessel functions `J`, `Y`, `I`, `K` of
+  an order which is half an odd integer with sines, cosines and
+  exponentials when the theorems fail on them: the integral of
+  `t*exp(-s*t)*besselj(-1/2, t)**2` over `(0, oo)` is `2*(s**2 + 2)/(pi*s*(s**2
+  + 4))` (the G-function of `besselj(-1/2, t)**2` has two parameters which
+  differ by 1, outside the theorems; census maxima/specint:255, which only
+  SymPy's `integrate` answered while it was the last method).
 
 ### Fixed (known bugs, batch 34)
 

@@ -156,8 +156,13 @@ def test_linear_factors_shift_and_the_confluent_form_for_odd_powers() -> None:
     assert F is not None and F.has(hyper) and not F.has(uppergamma) and is_antiderivative(F, f, x) is True
     G = exponential_antiderivative(x * exp(-x**3), x, [x > 0])
     assert G is not None and G.has(uppergamma) and is_antiderivative(G, x * exp(-x**3), x, [x > 0]) is True
-    H = exponential_antiderivative(x * exp(-x**4), x)   # an even power: the gamma form, real everywhere (erfc here)
-    assert H is not None and not H.has(hyper) and is_antiderivative(H, x * exp(-x**4), x) is True
+    H = exponential_antiderivative(x * exp(-x**4), x)   # an even power: the gamma form, real on the line (erfc here)
+    assert H is not None and not H.has(hyper)
+    # -sqrt(pi)*erfc(sqrt(x**4))/4: sqrt(x**4) is -x**2 where re(x**2) < 0,
+    # so it holds for a real x only (the check of the branches, batch 35)
+    r = symbols('r', real=True)
+    assert is_antiderivative(H.subs(x, r), r * exp(-r**4), r) is True
+    assert is_antiderivative(H, x * exp(-x**4), x) is False
 
 
 def test_nested_powers_by_the_incomplete_gamma_function() -> None:

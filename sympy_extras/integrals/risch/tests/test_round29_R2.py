@@ -23,6 +23,7 @@ from sympy_extras.integrals.risch.logderivative import rational_constant_solutio
 from sympy_extras.integrals.risch.prde import is_deriv_k, is_log_deriv_k_t_radical
 from sympy_extras.integrals.risch.risch import DifferentialExtension, Extension, NonElementaryIntegral, risch_integrate
 from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
+from sympy_extras.settings import configure
 from sympy_extras.polys.polytools import cancel
 
 x, y, t, t1, t2 = Symbol('x'), Symbol('y'), Symbol('t'), Symbol('t1'), Symbol('t2')
@@ -89,15 +90,21 @@ def test_independence_theorems() -> None:
     assert independence_obstacle([PI | L2, PI | L3, PI]) is None
     # the powers of one logarithm
     assert independence_obstacle([one, L2, frozenset({(log(Rational(2)), 2)})]) is None
-    # degree two in two logarithms: open
-    assert independence_obstacle([L2, frozenset({(pi, 2)})]) is not None
+    # degree two in two logarithms: open without Schanuel's conjecture
+    # (assumed by default since 2026-12-30)
+    assert independence_obstacle([L2, frozenset({(pi, 2)})]) is None
+    with configure(assume_schanuel=False):
+        assert independence_obstacle([L2, frozenset({(pi, 2)})]) is not None
     # Lindemann--Weierstrass: E, exp(sqrt(2)), 1
     EE = frozenset({(E, 1)})
     ES = frozenset({(exp(sqrt(2)), 1)})
     assert independence_obstacle([one, EE, ES, EE | ES]) is None
     assert independence_obstacle([L2 | EE, L2 | ES]) is None
-    # exponentials and logarithms together: open (E/pi)
-    assert independence_obstacle([one, EE, PI]) is not None
+    # exponentials and logarithms together: open (E/pi) without the
+    # conjecture
+    assert independence_obstacle([one, EE, PI]) is None
+    with configure(assume_schanuel=False):
+        assert independence_obstacle([one, EE, PI]) is not None
     # one opaque number: Gelfond--Schneider for 2**sqrt(2) and exp(pi);
     # Euler's constant is not known to be irrational
     assert independence_obstacle([one, frozenset({(2**sqrt(2), 1)})]) is None
@@ -120,8 +127,14 @@ def test_rational_equations() -> None:
     assert all(len(row) == 1 for row, _ in equations)
     # (inconsistent: c == 1 and c == 0)
     assert {(row[0], b) for row, b in equations} >= {(Fraction(1), Fraction(1)), (Fraction(1), Fraction(0))}
-    # an open problem: pi*c1 + E*c2 == pi + 1
-    raises(NotImplementedError, lambda: rational_equations([R(pi), R(E)], R(pi + 1)))
+    # pi*c1 + E*c2 == pi + 1: no solution by Schanuel's conjecture (the
+    # equations of 1, E and pi separately: c1 == 1, c2 == 0, 0 == 1), an
+    # open problem without it; Euler's constant is refused either way
+    assert rational_equations([R(pi), R(E)], R(pi + 1)) == [([Fraction(1), Fraction(0)], Fraction(1)),
+                                                             ([Fraction(0), Fraction(1)], Fraction(0)),
+                                                             ([Fraction(0), Fraction(0)], Fraction(1))]
+    with configure(assume_schanuel=False):
+        raises(NotImplementedError, lambda: rational_equations([R(pi), R(E)], R(pi + 1)))
     raises(NotImplementedError, lambda: rational_equations([R(EulerGamma)], R(1)))
     # the solutions over the field of x
     DE = DifferentialExtension.manual([P(1, x)])
@@ -161,8 +174,12 @@ def test_risch_integrate_with_constants() -> None:
     check_antiderivative(risch_integrate(f, x), f)
     f = exp(x*exp(y)) + exp(x)
     check_antiderivative(risch_integrate(f, x), f, [y])
-    # still open: pi and E, Euler's constant
-    raises(NotImplementedError, lambda: risch_integrate(exp(pi*x) + exp(E*x), x))
+    # pi and E: by Schanuel's conjecture (assumed by default since
+    # 2026-12-30), open without it; Euler's constant: refused either way
+    f = exp(pi*x) + exp(E*x)
+    check_antiderivative(risch_integrate(f, x), f)
+    with configure(assume_schanuel=False):
+        raises(NotImplementedError, lambda: risch_integrate(exp(pi*x) + exp(E*x), x))
     raises(NotImplementedError, lambda: risch_integrate(exp(EulerGamma*x) + exp(x), x))
 
 
