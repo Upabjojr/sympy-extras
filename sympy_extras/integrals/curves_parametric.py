@@ -96,7 +96,7 @@ from __future__ import annotations
 
 import random
 from fractions import Fraction
-from typing import Final, Optional
+from typing import Final, Optional, TypeVar
 
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import add
@@ -106,6 +106,7 @@ from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import Integer
 from sympy_extras.core.power import pow
 from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.functions.elementary.exponential import log
 from sympy_extras.polys import densebasic, densetools
 from sympy_extras.polys.domains.fractionfield import FracElement, FractionField
 from sympy_extras.polys.domains.polynomialring import PolynomialRing
@@ -123,6 +124,7 @@ from sympy_extras.simplify.radsimp import fraction
 from . import curves
 from .curves import (_combination, _degree, _generators, _Generator, _hermite_steps, _substituted,
                      _unit_monomial)
+from .curves_parametric_logs import KElement, LogarithmicPart, ResidueField, logarithmic_part
 
 __all__ = ['ParametricIntegrand', 'ParametricCurveIntegral', 'integrate_on_parametric_curve',
            'parametric_curve_reduce', 'parametric_curve_antiderivative', 'is_nonelementary_on_parametric_curve']
@@ -141,6 +143,10 @@ Monomial = tuple[int, ...]
 
 #: an element of the algebra of the radicals by its monomials
 AlgebraElement = dict[Monomial, CFraction]
+
+#: the coefficients of the polynomials substituted into (those of the
+#: field of the parameters or of an extension of it)
+T = TypeVar('T')
 
 
 class _Algebra:
@@ -434,9 +440,64 @@ class ParametricIntegrand:
             return Integer(0)
         return cancel(mul(add(*terms), pow(self.poly_expr(denominator, self.x), Integer(-1))))
 
+    def field_expr(self, field: ResidueField, c: KElement) -> Expr:
+        """An element of an extension of the field of the parameters as an
+        expression in the parameters and radicals; ``ValueError`` when
+        its generator has none."""
+        e = field.expression(c)
+        if e is None:
+            raise ValueError("the generator of the field of the residues has no expression in radicals")
+        if not self.restore:
+            return e
+        restored = e._xreplace_evaluated(self.restore)
+        if not isinstance(restored, Expr):
+            raise TypeError(f"{restored} is not an expression")
+        return restored
 
-def _substituted_fraction(c: CFraction, A: CPoly, B: CPoly, target: FractionField[Constant]) -> CFraction:
-    """`c(A/B)` for `c` in `C(t)`, an element of ``target``."""
+    def _field_poly_expr(self, field: ResidueField, p: list[KElement]) -> Expr:
+        n = len(p) - 1
+        parts: list[Expr] = []
+        for i, c in enumerate(p):
+            if c:
+                k = n - i
+                value = self.field_expr(field, c)
+                parts.append(value if k == 0 else mul(value, self.x if k == 1 else pow(self.x, Integer(k))))
+        return add(*parts) if parts else Integer(0)
+
+    def radicals_expr_over(self, coordinates: list[FracElement[KElement]], field: ResidueField,
+                           Kx: FractionField[KElement]) -> Expr:
+        """:meth:`radicals_expr` for coordinates over an extension of the
+        field of the parameters."""
+        R = Kx.ring
+        totals: list[FracElement[KElement]] = []
+        for j in range(len(self.algebra.monomials)):
+            total = Kx.zero
+            for i, c in enumerate(coordinates):
+                v = self.power_matrix[i][j]
+                if c.numer and v.numer:
+                    lifted = FracElement(field.constant_poly(v.numer), field.constant_poly(v.denom))
+                    total = Kx.add(total, Kx.mul(c, lifted))
+            totals.append(total)
+        denominator = R.one
+        for c in totals:
+            if c.numer:
+                denominator = R.lcm(denominator, c.denom)
+        radicals = [g.original for g in self.generators]
+        terms: list[Expr] = []
+        for monomial, c in zip(self.algebra.monomials, totals):
+            if not c.numer:
+                continue
+            numerator = R.exquo(R.mul(c.numer, denominator), c.denom)
+            term = mul(*[pow(s, Integer(e)) for s, e in zip(radicals, monomial)])
+            terms.append(mul(self._field_poly_expr(field, numerator), term))
+        if not terms:
+            return Integer(0)
+        return cancel(mul(add(*terms), pow(self._field_poly_expr(field, denominator), Integer(-1))))
+
+
+def _substituted_fraction(c: FracElement[T], A: list[T], B: list[T], target: FractionField[T]) -> FracElement[T]:
+    """`c(A/B)` for `c` in `K(t)`, an element of ``target`` (`K` the field
+    of the parameters or an extension of it)."""
     if not c.numer:
         return target.zero
     K = target.ground
@@ -502,6 +563,24 @@ class _Transformed:
             scale = Kz.mul(scale, unit)
         return integrand.radicals_expr(coordinates)
 
+    def to_x_expr_over(self, e: Element[KElement], field: ResidueField) -> Expr:
+        """An element of the field in `z` over an extension of the field
+        of the parameters as an expression in `x`, the original radicals,
+        the parameters and the radicals of the extension."""
+        integrand = self.integrand
+        K = field.K
+        Kz = e.field.Kx
+        Kx: FractionField[KElement] = FractionField(PolynomialRing(K, integrand.x.name))
+        unit = Kz.from_ring(field.constant_poly(self.field.unit))
+        A: list[KElement] = [K.one]
+        B: list[KElement] = densebasic.dup_strip([K.one, K.from_int(-self.N)], K)
+        coordinates: list[FracElement[KElement]] = []
+        scale = Kz.one
+        for c in e.coefficients:
+            coordinates.append(_substituted_fraction(Kz.mul(c, scale), A, B, Kx))
+            scale = Kz.mul(scale, unit)
+        return integrand.radicals_expr_over(coordinates, field, Kx)
+
 
 def _regular_integer(integrand: ParametricIntegrand) -> int:
     """An integer which is neither a pole of the integrand nor a root of
@@ -533,20 +612,40 @@ class ParametricCurveIntegral:
     integrand left (in `z`, ``None`` when nothing is left)."""
 
     def __init__(self, transformed: _Transformed, g: Element[Constant], nonelementary: Optional[bool],
-                 reason: str, remainder: Optional[Element[Constant]]) -> None:
+                 reason: str, remainder: Optional[Element[Constant]],
+                 logarithms: Optional[LogarithmicPart] = None) -> None:
         self.transformed: Final[_Transformed] = transformed
         self.integrand: Final[ParametricIntegrand] = transformed.integrand
         self.g: Final[Element[Constant]] = g
         self.nonelementary: Final[Optional[bool]] = nonelementary
         #: ``'elementary'``, ``'pole at infinity'``, ``'first kind'``,
-        #: ``'not torsion'`` (at a specialisation) or ``'residues'`` (the
-        #: logarithmic part with parameters, not done)
+        #: ``'not torsion'`` or ``'residues'`` (the logarithmic part
+        #: undecided)
         self.reason: Final[str] = reason
         self.remainder: Final[Optional[Element[Constant]]] = remainder
+        #: the logarithmic part when it accounts for the whole remainder of
+        #: the Hermite reduction (``None`` otherwise)
+        self.logarithms: Final[Optional[LogarithmicPart]] = logarithms
 
     def elementary_part(self) -> Expr:
         """The elementary part found, in `x`, the original radicals and the
-        parameters."""
+        parameters, with the logarithms when the integral is elementary
+        (their coefficients and arguments in radicals of the parameters:
+        ``ValueError`` when the field of the residues has no generator in
+        radicals)."""
+        rational = self.transformed.to_x_expr(self.g)
+        logarithms = self.logarithms
+        if logarithms is None or not logarithms.terms or logarithms.field is None:
+            return rational
+        field = logarithms.field
+        terms: list[Expr] = [rational]
+        for term in logarithms.terms:
+            coefficient = self.integrand.field_expr(field, term.coefficient)
+            terms.append(mul(coefficient, log(self.transformed.to_x_expr_over(term.u, field))))
+        return add(*terms)
+
+    def hermite_part(self) -> Expr:
+        """The elementary part of the Hermite reduction alone."""
         return self.transformed.to_x_expr(self.g)
 
     def remainder_expr(self) -> Expr:
@@ -596,6 +695,14 @@ def integrate_on_parametric_curve(f: ExprLike, x: Symbol) -> ParametricCurveInte
         return ParametricCurveIntegral(T, g, True, 'pole at infinity', remainder)
     if _vanishes_above_the_poles(E, A, D, basis):
         return ParametricCurveIntegral(T, g, True, 'first kind', remainder)
+    # the logarithmic part over the field of the residues, within the time
+    # limit of the package (undecided otherwise)
+    logarithms = attempt(lambda: logarithmic_part(E, basis, orders, A, D, remainder, integrand.curve_coefficients),
+                         settings.timeout, native=True)
+    if logarithms is not None and logarithms.nonelementary is False:
+        return ParametricCurveIntegral(T, g, False, 'elementary', None, logarithms)
+    if logarithms is not None and logarithms.nonelementary is True:
+        return ParametricCurveIntegral(T, g, True, logarithms.reason, remainder)
     if _not_torsion_at_a_specialisation(integrand, T, basis, orders, A, D):
         return ParametricCurveIntegral(T, g, True, 'not torsion', remainder)
     return ParametricCurveIntegral(T, g, None, 'residues', remainder)
