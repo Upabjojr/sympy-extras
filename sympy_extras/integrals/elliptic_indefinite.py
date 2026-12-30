@@ -202,9 +202,11 @@ def _product(factors: Sequence[Expr]) -> Expr:
 # The integrand
 
 class _Integrand:
-    """``f == A + B*root`` with ``A``, ``B`` rational in ``x``, ``root`` the
-    product of the square roots of ``f`` and ``P == root**2`` a
-    polynomial in ``x``, expanded."""
+    """``f == A + B*root`` with ``A``, ``B`` rational in ``x`` and ``P ==
+    root**2`` a polynomial in ``x``, expanded: ``root`` is the product of
+    the square roots of ``f`` times the denominators of their radicands
+    (``sqrt(N/D)*D``), which is ``sqrt(P)`` up to a sign constant on each
+    interval where ``P > 0``."""
 
     __slots__ = ('A', 'B', 'P', 'root', 'single')
 
@@ -213,7 +215,7 @@ class _Integrand:
         self.B: Final[Expr] = B
         self.P: Final[Expr] = P
         self.root: Final[Expr] = root
-        #: one square root (``root == sqrt(P)`` everywhere)
+        #: one square root of a polynomial (``root == sqrt(P)`` everywhere)
         self.single: Final[bool] = single
 
 
@@ -223,29 +225,36 @@ def _half_integer(node: Basic) -> bool:
 
 def _parse(f: Expr, x: Symbol) -> Optional[_Integrand]:
     """``f`` as ``A + B*root`` (see :class:`_Integrand`); ``None`` when
-    ``f`` is not rational in ``x`` and in square roots of polynomials in
-    ``x`` whose monomials hold either all the roots or none (each root to
-    an odd power, or each to an even one)."""
-    bases: list[Expr] = []
+    ``f`` is not rational in ``x`` and in square roots of rational
+    functions of ``x`` whose monomials hold either all the roots or none
+    (each root to an odd power, or each to an even one)."""
+    radicands: list[Expr] = []
     for node in f.atoms(Pow):
         if isinstance(node, Pow) and _half_integer(node) and node.base.has(x):
-            if not node.base.is_polynomial(x):
+            if not node.base.is_rational_function(x):
                 return None
-            if node.base not in bases:
-                bases.append(node.base)
-    if not bases:
+            if node.base not in radicands:
+                radicands.append(node.base)
+    if not radicands:
         return None
-    bases.sort(key=str)
-    Y = [_fresh('Y') for _ in bases]
+    radicands.sort(key=str)
+    # sqrt(N/D) = sqrt(N*D)/D up to a sign: Y stands for sqrt(N*D)
+    bases: list[Expr] = []
+    denominators: list[Expr] = []
+    for radicand in radicands:
+        N, D = fraction(cancel(radicand))
+        bases.append(expand(N * D))
+        denominators.append(D)
+    Y = [_fresh('Y') for _ in radicands]
     rule: dict[Basic, Basic] = {}
     for node in f.atoms(Pow):
-        if isinstance(node, Pow) and _half_integer(node) and node.base in bases:
+        if isinstance(node, Pow) and _half_integer(node) and node.base in radicands:
             exponent = node.exp
             if not isinstance(exponent, Rational):
                 return None
             k = exponent.p
-            i = bases.index(node.base)
-            rule[node] = pow(node.base, Integer((k - k % 2) // 2)) * pow(Y[i], Integer(k % 2))
+            i = radicands.index(node.base)
+            rule[node] = pow(node.base, Integer((k - k % 2) // 2)) * pow(Y[i] / denominators[i], Integer(k % 2))
     g = _replaced(f, rule)
     if not g.is_rational_function(x, *Y):
         return None
@@ -285,8 +294,9 @@ def _parse(f: Expr, x: Symbol) -> Optional[_Integrand]:
         return None
     A = cancel((n0 * d0 - n1 * d1 * P) / norm)
     B = cancel((n1 * d0 - n0 * d1) / norm)
-    root = _product([sqrt(b) for b in bases])
-    return _Integrand(A, B, P, root, len(bases) == 1)
+    root = _product([sqrt(r) * d for r, d in zip(radicands, denominators)])
+    single = len(radicands) == 1 and denominators[0] == 1
+    return _Integrand(A, B, P, sqrt(radicands[0]) if single else root, single)
 
 
 # ---------------------------------------------------------------------------
@@ -298,9 +308,10 @@ def _denested_root(square: Expr) -> Optional[Expr]:
     1``, [Borodin]_), checked numerically; ``None`` when it is not."""
     if square.free_symbols:
         return None
-    root = attempt(lambda: sqrtdenest(sqrt(square)), _budget(), native=True)
-    if root is None:
+    denested = attempt(lambda: sqrtdenest(sqrt(square)), _budget(), native=True)
+    if denested is None:
         return None
+    root = expand(denested)
     for node in root.atoms(Pow):
         if not isinstance(node, Pow) or not isinstance(node.base, Rational):
             return None
@@ -350,6 +361,9 @@ class _Constants:
             denested = _denested_root(self.restore(square))
             if denested is not None:
                 return denested
+            exact = self._square_root(square)
+            if exact is not None:
+                return exact
         field = self.field([square], [_fresh('u')])
         for symbol, known in self.squares.items():
             ratio = field.normal(square / known)
@@ -360,6 +374,28 @@ class _Constants:
         symbol = _fresh(name)
         self.squares[symbol] = square
         return symbol
+
+    def _square_root(self, square: Expr) -> Optional[Expr]:
+        """The positive square root of ``square`` when it is a square of a
+        rational function of the parameters (``k**2 + 2*k + 1``)."""
+        if not square.free_symbols:
+            return None
+        factored = attempt(lambda: factor(square), _budget(), native=True)
+        if factored is None:
+            return None
+        parts: list[Expr] = []
+        for part in Mul.make_args(factored):
+            if isinstance(part, Pow) and isinstance(part.exp, Integer) and part.exp.p % 2 == 0:
+                parts.append(pow(part.base, Integer(part.exp.p // 2)))
+            elif isinstance(part, Rational) and part > 0 and isinstance(sqrt(part), Rational):
+                parts.append(sqrt(part))
+            else:
+                return None
+        root = _product(parts)
+        sign = self.sign(root)
+        if sign is None or sign == 0:
+            return None
+        return root if sign > 0 else -root
 
     def sign(self, e: Expr) -> Optional[int]:
         """The sign of the real constant ``e`` (``None`` when it is not
@@ -683,6 +719,7 @@ def _cells(radicand: _Radicand, constants: _Constants) -> Optional[list[_Cell]]:
 _SQUARE: Final = 'square'
 _COSINE: Final = 'cosine'
 _TANGENT: Final = 'tangent'
+_JACOBI: Final = 'jacobi'
 
 
 class _Map:
@@ -806,7 +843,7 @@ def _square_map(cell: _Cell, P: Expr, x: Symbol, constants: _Constants) -> Optio
     sigma = constants.sign(determinant)
     if sigma is None or sigma == 0:
         return None
-    S = N / D
+    S = cancel(N / D)
     # C = S'**2 P/(S (1 - S)(1 - m S)) = det**2 P/(N (D - N)(D - m N) D)
     C = _constant_ratio(expand(determinant**2 * P), expand(N * (D - N) * (D - m * N) * D), x, field)
     if C is None or constants.sign(C) != 1:
@@ -853,12 +890,15 @@ def _cosine_map(cell: _Cell, radicand: _Radicand, P: Expr, x: Symbol, constants:
     sigma = constants.sign(determinant)
     if sigma is None or sigma == 0:
         return None
+    if sigma > 0:
+        # T decreasing, the amplitude acos(T) increasing along the cell
+        N, determinant, sigma = expand(-N), field.normal(-determinant), -1
     # K = T'**2 P/((1 - T**2)(1 - m + m T**2)) = det**2 P/((D**2 - N**2)((1 - m) D**2 + m N**2))
     K = _constant_ratio(expand(determinant**2 * P), expand((D**2 - N**2) * ((1 - m) * D**2 + m * N**2)), x, field)
     if K is None or constants.sign(K) != 1:
         return None
     root_K = constants.radical(K, 'K')
-    T = N / D
+    T = cancel(N / D)
     Y_r = sigma * determinant / (D**2 * root_K)
     W = [field.normal(1 - m), field.normal(2 * m - 1), field.normal(-m)]
     return _Map(_COSINE, N, D, m, acos(T), 1 - T**2, T * Y_r, -sigma / root_K, sigma / root_K, Y_r, W, _ZERO)
@@ -867,6 +907,39 @@ def _cosine_map(cell: _Cell, radicand: _Radicand, P: Expr, x: Symbol, constants:
 def _field_normal(constants: _Constants, e: Expr) -> Expr:
     """``e`` in the reduced form of the field of the constants."""
     return constants.field([e], [_fresh('u')]).normal(e)
+
+
+def _jacobi_map(cell: _Cell, radicand: _Radicand, P: Expr, x: Symbol, constants: _Constants) -> Optional[_Map]:
+    """Jacobi's substitution for an even quartic ``lam (x**2 - r1**2)(x**2 -
+    r2**2)``, ``0 < r1 < r2``, ``lam > 0``, on its cell ``(-r1, r1)``: ``x =
+    r1 sin(theta)``, ``m = r1**2/r2**2``; on the cell through infinity
+    ``|x| > r2``: ``x = r2/sin(theta)`` ([Byrd]_ 213, 219). ``None`` for
+    another cell or radicand (the cross ratio takes them)."""
+    reals = radicand.reals
+    if len(reals) != 4 or radicand.pairs:
+        return None
+    c = _coefficients(P, x)
+    if c is None or any(k % 2 for k in c) or constants.sign(radicand.lam) != 1:
+        return None
+    r1, r2 = reals[2], reals[3]
+    field = constants.field([P, r1, r2], [x, _fresh('u')])
+    if field.is_zero(reals[0] + r2) is not True or field.is_zero(reals[1] + r1) is not True:
+        return None
+    m = field.normal(r1**2 / r2**2)
+    root_lam = constants.radical(radicand.lam, 'L')
+    W = [_ONE, field.normal(-1 - m), m]
+    if cell.a == reals[1] and cell.b == r1:
+        # dx/sqrt(P) = d(theta)/(sqrt(lam) r2 sqrt(1 - m sin(theta)**2))
+        T = x / r1
+        Y_r = 1 / (root_lam * r1 * r2)
+        factor_ = 1 / (root_lam * r2)
+        return _Map(_JACOBI, x, r1, m, asin(T), T**2, T * Y_r, factor_, factor_, Y_r, W, _ZERO)
+    if cell.a == r2 and cell.b == reals[0] and cell.wraps:
+        T = r2 / x
+        Y_r = 1 / (root_lam * x**2)
+        factor_ = -1 / (root_lam * r2)
+        return _Map(_JACOBI, r2, x, m, asin(T), T**2, T * Y_r, factor_, factor_, Y_r, W, _ZERO)
+    return None
 
 
 def _tangent_map(radicand: _Radicand, P: Expr, x: Symbol, constants: _Constants) -> Optional[_Map]:
@@ -918,6 +991,9 @@ def _tangent_map(radicand: _Radicand, P: Expr, x: Symbol, constants: _Constants)
     sigma = constants.sign(determinant)
     if sigma is None or sigma == 0:
         return None
+    if sigma < 0:
+        # T increasing, and the amplitude with it
+        N, determinant, sigma = expand(-N), field.normal(-determinant), 1
     # K = T'**2 P/((T**2 + g1)(T**2 + g2)) = det**2 P/((N**2 + g1 D**2)(N**2 + g2 D**2))
     K = _constant_ratio(expand(determinant**2 * P), expand((N**2 + g1 * D**2) * (N**2 + g2 * D**2)), x, field)
     if K is None or constants.sign(K) != 1:
@@ -926,11 +1002,15 @@ def _tangent_map(radicand: _Radicand, P: Expr, x: Symbol, constants: _Constants)
     gamma1 = constants.radical(g1, 'G')
     gamma2 = constants.radical(g2, 'G')
     T = N / D
-    # N**2 + g1 D**2 vanishes at the roots of Q1: a constant times Q1
-    scale = _constant_ratio(expand(N**2 + g1 * D**2), Q1, x, field)
-    if scale is None or constants.sign(scale) != 1:
-        return None
-    theta = 2 * atan(N / (gamma1 * D + constants.radical(scale, 'S') * sqrt(Q1)))
+    if not D.has(x):
+        # T = x - p has no pole: the arctangent is continuous
+        theta = atan(N / (gamma1 * D))
+    else:
+        # N**2 + g1 D**2 vanishes at the roots of Q1: a constant times Q1
+        scale = _constant_ratio(expand(N**2 + g1 * D**2), Q1, x, field)
+        if scale is None or constants.sign(scale) != 1:
+            return None
+        theta = 2 * atan(N / (gamma1 * D + constants.radical(scale, 'S') * sqrt(Q1)))
     Y_r = sigma * determinant / (D**2 * root_K)
     w_r = g1 / gamma2 * T * Y_r / (T**2 + g1)**2
     W = [field.normal(g1 * g2), field.normal(g1 + g2), _ONE]
@@ -1178,12 +1258,15 @@ def _cell_antiderivative(R: Expr, P: Expr, root: Expr, cell: _Cell, radicand: _R
     """An antiderivative of ``R/root`` on the cell, ``root**2 == P``, as
     ``(F, S)`` for ``F + S*root`` with ``S`` rational in ``x`` (with the
     dummies of the constants)."""
+    mapping: Optional[_Map]
     if radicand.pairs and len(radicand.pairs) == 2:
         mapping = _tangent_map(radicand, P, x, constants)
     elif radicand.pairs:
         mapping = _cosine_map(cell, radicand, P, x, constants)
     else:
-        mapping = _square_map(cell, P, x, constants)
+        mapping = _jacobi_map(cell, radicand, P, x, constants)
+        if mapping is None:
+            mapping = _square_map(cell, P, x, constants)
     if mapping is None:
         return None
     poles = _poles(R, x)
@@ -1216,6 +1299,8 @@ def _cell_antiderivative(R: Expr, P: Expr, root: Expr, cell: _Cell, radicand: _R
             return None
         if mapping.kind == _COSINE:
             even = 2 * parts.even
+        elif mapping.kind == _JACOBI:
+            even = 2 * _replaced(parts.even, {u: 1 - u})
         else:
             g1 = mapping.gamma
             even = 2 * _replaced(parts.even, {u: 1 - g1 * u / (1 - u)})
@@ -1286,9 +1371,12 @@ def _points(cell: _Cell, values: dict[Basic, Basic], constants: _Constants) -> O
     return points + complexes
 
 
-def _checked(F: Expr, f: Expr, x: Symbol, cell: _Cell, constants: _Constants) -> bool:
-    """Whether ``F' == f`` numerically at the points of the cell (and at
-    complex points next to them), for one sample of the parameters."""
+def _checked(F: Expr, f: Expr, g: Expr, x: Symbol, cell: _Cell, constants: _Constants) -> bool:
+    """Whether ``F' == f`` numerically at real points of the cell and ``F'
+    == g`` at complex points next to them (``g`` is ``f`` for one square
+    root; for several, whose product is ``sqrt(P)`` times a sign on the
+    cell only, ``g`` is that sign times the form in ``sqrt(P)``), for one
+    sample of the parameters."""
     derivative = F.diff(x)
     values: dict[Basic, Basic] = {}
     if constants.parameters:
@@ -1306,7 +1394,7 @@ def _checked(F: Expr, f: Expr, x: Symbol, cell: _Cell, constants: _Constants) ->
         for s, v in values.items():
             if isinstance(s, Symbol) and isinstance(v, Expr):
                 at[s] = v
-        expected = reliable_complex(f, _DIGITS, at)
+        expected = reliable_complex(f if point.is_extended_real else g, _DIGITS, at)
         got = reliable_complex(derivative, _DIGITS, at)
         if expected is None or got is None:
             continue
@@ -1370,37 +1458,43 @@ def _antiderivative(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Ex
     if not cells:
         return None
     rational = ratint(parsed.A, x) if parsed.A != 0 else _ZERO
+    # the integrand in the one square root sqrt(P) (times a sign on each
+    # cell for several roots)
     root = parsed.root if parsed.single else sqrt(parsed.P)
     algebraic = parsed.B * root
     elementary: Expr = _ZERO
     rest = algebraic
-    reduced = attempt(lambda: trager_reduce(algebraic, x), _budget(), native=True)
+    reduced = attempt(lambda: trager_reduce(algebraic, x), _quarter(), native=True)
     if reduced is not None:
-        elementary, rest = reduced
-    if rest == 0:
-        return None if not parsed.single else rational + elementary
-    again = _parse(rest, x)
-    if again is None or again.A != 0 or expand(again.P - parsed.P) != 0:
-        elementary, rest = _ZERO, algebraic
+        again = _parse(reduced[1], x) if reduced[1] != 0 else None
+        if reduced[1] == 0 or (again is not None and again.A == 0 and expand(again.P - parsed.P) == 0):
+            elementary, rest = reduced
+    R: Expr = _ZERO
+    if rest != 0:
         again = _parse(rest, x)
         if again is None:
             return None
-    R = cancel(again.B * parsed.P)
+        R = cancel(again.B * parsed.P)
     pieces: list[tuple[Expr, Boolean]] = []
     for cell in cells:
-        found = _cell_antiderivative(R, parsed.P, root, cell, radicand, x, constants)
-        if found is None:
-            return None
-        piece = constants.restore(found[0]) + _simplified(constants.restore(found[1])) * root
-        if not parsed.single:
-            sign = _cell_sign(parsed.root, root, cell, x, constants)
-            if sign is None:
+        piece = elementary
+        if R != 0:
+            found = _cell_antiderivative(R, parsed.P, root, cell, radicand, x, constants)
+            if found is None:
                 return None
-            piece = sign * (elementary + piece)
-        if not _checked(piece if not parsed.single else elementary + piece,
-                        f - parsed.A, x, cell, constants):
+            piece = piece + constants.restore(found[0]) + _simplified(constants.restore(found[1])) * root
+        sign = 1
+        if not parsed.single:
+            decided = _cell_sign(parsed.root, root, cell, x, constants)
+            if decided is None:
+                return None
+            sign = decided
+        if not _checked(sign * piece, f - parsed.A, sign * algebraic, x, cell, constants):
             return None
-        pieces.append((piece, _restored_condition(cell, x, constants)))
+        pieces.append((sign * piece, _restored_condition(cell, x, constants)))
+    if parsed.single:
+        # the elementary part is the same on every cell
+        pieces = [(piece - elementary, condition) for piece, condition in pieces]
     if len(pieces) == 1:
         body = pieces[0][0]
     else:
@@ -1408,6 +1502,14 @@ def _antiderivative(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Ex
     if parsed.single:
         return rational + elementary + body
     return rational + body
+
+
+def _quarter() -> Optional[float]:
+    """A quarter of the time limit, for Trager's reduction: its search
+    of the logarithms on a curve of genus one can take minutes in vain
+    (the answer is then the elliptic form without its elementary part
+    split off)."""
+    return None if settings.timeout is None else settings.timeout / 4
 
 
 def _simplified(e: Expr) -> Expr:
