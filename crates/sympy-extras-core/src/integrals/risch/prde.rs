@@ -5,6 +5,7 @@
 
 #![allow(non_snake_case, clippy::type_complexity, clippy::too_many_arguments)]
 
+use super::constants::normalize_constants;
 use super::logderivative::rational_constant_solutions;
 use super::polymatrix::FieldMatrix;
 use super::rde::{
@@ -139,8 +140,10 @@ pub fn real_imag(ba: &TowerPoly, bd: &TowerPoly, gen: &Basic) -> PolyResult<(Tow
 /// `sqrt(-1)` in the field and the nonlinear monomials whose special
 /// polynomials are known to be of degree one and of the first kind, the
 /// special polynomials are treated as `t` is in the hyperexponential case
-/// ([`super::specials::prde_special_denom_degree_one`]); a nonlinear monomial
-/// whose special polynomials are not known raises `NotImplementedError`.
+/// ([`super::specials::prde_special_denom_degree_one`]), and so are those of
+/// higher degree with constant coefficients (`t**3 - 2`, `t**2 - a` over
+/// `C(x)`); a nonlinear monomial whose special polynomials are not known raises
+/// `NotImplementedError`.
 pub fn prde_special_denom(
     a: &TowerPoly,
     ba: &TowerPoly,
@@ -151,15 +154,15 @@ pub fn prde_special_denom(
 ) -> PolyResult<(TowerPoly, TowerPoly, Vec<Fraction2>, TowerPoly)> {
     let case: Case = case.unwrap_or(de.case);
     if matches!(case, Case::Tan | Case::OtherLinear | Case::OtherNonlinear) {
-        use super::specials::{degree_one_special_primes, has_sqrt_minus_one, prde_special_denom_degree_one};
+        use super::specials::{has_sqrt_minus_one, prde_special_denom_degree_one, special_primes_and_others};
         let mut polys: Vec<&TowerPoly> = vec![a, ba, bd];
         for (ga, gd) in g {
             polys.push(ga);
             polys.push(gd);
         }
         if case != Case::Tan || has_sqrt_minus_one(de, &polys) {
-            let primes = degree_one_special_primes(de, &polys)?;
-            return prde_special_denom_degree_one(a, ba, bd, g, &primes, de);
+            let (primes, others) = special_primes_and_others(de, &polys)?;
+            return prde_special_denom_degree_one(a, ba, bd, g, &primes, de, &others);
         }
     }
     let p: TowerPoly = match case {
@@ -747,16 +750,11 @@ pub fn param_poly_risch_de(
                 prde_cancel_tan(&TowerPoly::ground(&b.nth(0), &t)?, &q, n, de)
             }
             _ => {
-                // A nonlinear monomial: the projection at a constant root of
-                // Dt; Section 6.6 has the hypertangent case only.
-                let data: Vec<&TowerPoly> = std::iter::once(&b).chain(&q).collect();
-                if let Some(point) = super::cancellation::special_points(de, &data)?.first() {
-                    return super::cancellation::prde_cancel_at(&b, &q, n, de, point);
-                }
-                Err(PolyError::NotImplemented(
-                    "The cancellation case of a nonlinear monomial whose derivative has no constant root of degree at most 2 over QQ (no special polynomial t - alpha with a constant alpha) is not implemented in param_poly_rischDE(): it asks for the solutions in k of a linear differential equation of higher order."
-                        .to_string(),
-                ))
+                // A nonlinear monomial: the projection at a constant root of Dt, the
+                // linear differential equation of the leading coefficient over
+                // C(x) (cancellation::prde_cancel_nonlinear); Section 6.6 has the
+                // hypertangent case only.
+                super::cancellation::prde_cancel_nonlinear(&b, &q, n, de)
             }
         };
     }
@@ -813,7 +811,7 @@ pub fn param_poly_risch_de(
     Ok((h, a_out))
 }
 
-fn prde_normalized_solve(
+pub(crate) fn prde_normalized_solve(
     big_a: &TowerPoly,
     big_b: &TowerPoly,
     g: &[Fraction2],
@@ -1149,7 +1147,7 @@ pub fn parametric_log_deriv_heu(
     heu_tail(&fa, &fd, &wa, &wd, big_m, big_n, de)
 }
 
-fn term_element(e: &Option<Basic>) -> PolyResult<RationalFunction> {
+fn term_element(e: Option<&Basic>) -> PolyResult<RationalFunction> {
     match e {
         Some(e) => RationalFunction::from_expr(e),
         None => Err(PolyError::NotImplemented(
@@ -1158,7 +1156,7 @@ fn term_element(e: &Option<Basic>) -> PolyResult<RationalFunction> {
     }
 }
 
-fn term_expr(e: &Option<Basic>) -> PolyResult<Basic> {
+fn term_expr(e: Option<&Basic>) -> PolyResult<Basic> {
     match e {
         Some(e) => Ok(e.clone()),
         None => Err(PolyError::NotImplemented(
@@ -1183,16 +1181,49 @@ enum Kind {
 /// and `Atan` (`t_i == atan(a_i)`, through `2*I*t_i == log((1 + I*a_i)/(1 -
 /// I*a_i))`, a logarithmic one). The parts are the logarithmic derivatives of
 /// the multiplicative terms, i.e. the derivatives of the additive ones:
-/// `D(additive) == D(multiplicative)/multiplicative` (`_Generator`).
-#[derive(Clone, Copy, Debug)]
+/// `D(additive) == D(multiplicative)/multiplicative`.
+///
+/// `argument` is the `a_i` when `DE.extargs` does not give it (a monomial which is
+/// not labeled, or labeled without its argument; see [`unlabeled_generator`]), and
+/// a logarithmic generator with `scale == n` stands for `n*t_i == log(a_i)`
+/// (`n*Dt_i == Da_i/a_i`) (`_Generator`).
+#[derive(Clone, Debug)]
 struct Generator {
     kind: Kind,
     index: usize,
+    argument: Option<RationalFunction>,
+    scale: i64,
 }
 
 impl Generator {
-    fn argument<'a>(&self, de: &'a DifferentialExtension) -> &'a Option<Basic> {
-        &de.extargs[self.index - 1]
+    fn new(kind: Kind, index: usize) -> Generator {
+        Generator {
+            kind,
+            index,
+            argument: None,
+            scale: 1,
+        }
+    }
+
+    /// `Generator._argument`.
+    fn argument_expr(&self, de: &DifferentialExtension) -> PolyResult<Basic> {
+        match &self.argument {
+            Some(a) => a.as_expr(),
+            None => term_expr(extarg(de, self.index)),
+        }
+    }
+
+    /// `Generator._argument_element`.
+    fn argument_element(&self, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
+        match &self.argument {
+            Some(a) => Ok(a.clone()),
+            None => term_element(extarg(de, self.index)),
+        }
+    }
+
+    /// `scale*t_i` as an element of the field.
+    fn scaled_monomial(&self, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
+        RationalFunction::generator(&de.T[self.index]).mul(&rf_int(self.scale))
     }
 
     /// `2*I*e`.
@@ -1204,7 +1235,7 @@ impl Generator {
         let i: usize = self.index;
         match self.kind {
             Kind::Exp => de.D[i].quo(&monomial_t(&de.T[i]))?.as_element(),
-            Kind::Log => de.D[i].as_element(),
+            Kind::Log => de.D[i].as_element()?.mul(&rf_int(self.scale)),
             Kind::Tan => Generator::doubled(&de.D[i].quo(&t2_1(&de.T[i]))?.as_element()?),
             Kind::Atan => Generator::doubled(&de.D[i].as_element()?),
         }
@@ -1213,8 +1244,9 @@ impl Generator {
     /// The logarithm of the multiplicative term (up to a constant).
     fn additive(&self, de: &DifferentialExtension) -> PolyResult<Basic> {
         let term: Basic = match self.kind {
-            Kind::Exp | Kind::Tan => term_expr(self.argument(de))?,
-            Kind::Log | Kind::Atan => de.T[self.index].clone(),
+            Kind::Exp | Kind::Tan => self.argument_expr(de)?,
+            Kind::Log => crate::core::mul::mul(&[Basic::int(self.scale), de.T[self.index].clone()])?,
+            Kind::Atan => de.T[self.index].clone(),
         };
         match self.kind {
             Kind::Exp | Kind::Log => Ok(term),
@@ -1224,9 +1256,9 @@ impl Generator {
 
     fn additive_element(&self, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
         match self.kind {
-            Kind::Exp => term_element(self.argument(de)),
-            Kind::Log => Ok(RationalFunction::generator(&de.T[self.index])),
-            Kind::Tan => Generator::doubled(&term_element(self.argument(de))?),
+            Kind::Exp => self.argument_element(de),
+            Kind::Log => self.scaled_monomial(de),
+            Kind::Tan => Generator::doubled(&self.argument_element(de)?),
             Kind::Atan => Generator::doubled(&RationalFunction::generator(&de.T[self.index])),
         }
     }
@@ -1236,9 +1268,9 @@ impl Generator {
     fn multiplicative_element(&self, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
         let a: RationalFunction = match self.kind {
             Kind::Exp => return Ok(RationalFunction::generator(&de.T[self.index])),
-            Kind::Log => return term_element(self.argument(de)),
+            Kind::Log => return self.argument_element(de),
             Kind::Tan => RationalFunction::generator(&de.T[self.index]),
-            Kind::Atan => term_element(self.argument(de))?,
+            Kind::Atan => self.argument_element(de)?,
         };
         let ia: RationalFunction = a.mul(&imaginary())?;
         ia.add(&one())?.div(&one().sub(&ia)?)
@@ -1247,9 +1279,115 @@ impl Generator {
     fn multiplicative(&self, de: &DifferentialExtension) -> PolyResult<Basic> {
         match self.kind {
             Kind::Exp => Ok(de.T[self.index].clone()),
-            Kind::Log => term_expr(self.argument(de)),
+            Kind::Log => self.argument_expr(de),
             Kind::Tan | Kind::Atan => self.multiplicative_element(de)?.as_expr(),
         }
+    }
+}
+
+/// The argument of the monomial `DE.T[i]` given by `DE.extargs` (`_extarg`).
+fn extarg(de: &DifferentialExtension, i: usize) -> Option<&Basic> {
+    i.checked_sub(1)
+        .and_then(|k| de.extargs.get(k))
+        .and_then(Option::as_ref)
+}
+
+/// The tower at the level of `DE.T[i]` (below the current one), a copy
+/// (`_AtLevel`).
+fn at_level(de: &DifferentialExtension, i: usize) -> PolyResult<DifferentialExtension> {
+    let mut lower: DifferentialExtension = de.clone();
+    while lower.T.len() as i64 + lower.level > i as i64 {
+        lower.decrement_level()?;
+    }
+    Ok(lower)
+}
+
+/// The generator of the structure theorems for the monomial `t == DE.T[i]` whose
+/// argument is not known (not labeled in `DE.exts`, or labeled `exp` or `log`
+/// without `DE.extargs`), `None` when it does not contribute;
+/// `NotImplementedError` when that is not decided.
+///
+/// The structure theorems describe `D(K) & LD_QQ(K)` (the elements which are
+/// derivatives and logarithmic derivatives of radicals at the same time). For `t`
+/// over `k` and `Du == Dv/(n*v)` with `u`, `v` in `k(t)`: the normal poles cancel,
+/// and
+///
+/// - `t` primitive: `u == c*t + u0` with a constant `c` and `u0`, `v` in `k`, so
+///   `c*Dt + Du0` is in `LD_QQ(k)`. When `n*Dt == Da/a` for some `a` in `k`
+///   (Section 5.12, in-field recognition) `t` is `log(a)/n` up to a constant: a
+///   logarithmic generator. When `Dt` has no elementary integral over `k`
+///   ([`super::parametric::elementary_space`]) `c == 0` (otherwise `Dt ==
+///   (Dv/(n*v) - Du0)/c` would have one): no contribution.
+/// - `t` hyperexponential, `Dt == eta*t`: `u == u0` and `v == w*t**m` with `u0`,
+///   `w` in `k`, so `Du0 - (m/n)*eta` is in `LD_QQ(k)`. When `eta == Da` for some
+///   `a` in `k` (Section 5.12, [`is_deriv_in_field`]) `t` is `exp(a)` up to a
+///   constant: an exponential generator. When `eta` has no elementary integral
+///   over `k`, `m == 0`: no contribution.
+/// - `t` hypertangent with `sqrt(-1)` not in the field: no contribution (as in
+///   Corollary 9.3.2 of Bronstein's book, `v == w*(t**2 + 1)**m` and `Dv/v` has
+///   the term `2*m*eta*t`).
+///
+/// The cases in between (an elementary integral which is not of these forms, such
+/// as `Dt == 1/(x**2 + 1)`) raise `NotImplementedError` (`_unlabeled_generator`).
+fn unlabeled_generator(de: &DifferentialExtension, i: usize, has_i: bool) -> PolyResult<Option<Generator>> {
+    let case: Case = de.cases[i];
+    let t: &Basic = &de.T[i];
+    match case {
+        Case::Tan if !has_i => Ok(None),
+        Case::Primitive => {
+            let beta: RationalFunction = de.D[i].as_element()?;
+            let mut lower: DifferentialExtension = at_level(de, i - 1)?;
+            let (ba, bd) = frac_in(&beta, &lower.t, true)?;
+            if let Some((n, a)) = is_log_deriv_k_t_radical_in_field(&ba, &bd, &mut lower, None)? {
+                return Ok(Some(Generator {
+                    kind: Kind::Log,
+                    index: i,
+                    argument: Some(a),
+                    scale: n,
+                }));
+            }
+            if super::parametric::elementary_space(&beta, &[], &mut lower)?.is_none() {
+                return Ok(None);
+            }
+            Err(PolyError::NotImplemented(format!(
+                "The structure theorems over the primitive monomial {} (D{} == {}), whose derivative has an \
+                 elementary integral but is not the logarithmic derivative of a radical, are not implemented.",
+                t,
+                t,
+                beta.as_expr()?
+            )))
+        }
+        Case::Exp => {
+            let eta: RationalFunction = de.D[i].quo(&monomial_t(t))?.as_element()?;
+            let mut lower: DifferentialExtension = at_level(de, i - 1)?;
+            let (ea, ed) = frac_in(&eta, &lower.t, true)?;
+            if let Some((a, d)) = is_deriv_in_field(&ea, &ed, &mut lower)? {
+                return Ok(Some(Generator {
+                    kind: Kind::Exp,
+                    index: i,
+                    argument: Some(el(&a, &d)?),
+                    scale: 1,
+                }));
+            }
+            if super::parametric::elementary_space(&eta, &[], &mut lower)?.is_none() {
+                return Ok(None);
+            }
+            Err(PolyError::NotImplemented(format!(
+                "The structure theorems over the hyperexponential monomial {} (D{}/{} == {}), whose logarithmic \
+                 derivative has an elementary integral but is not a derivative, are not implemented.",
+                t,
+                t,
+                t,
+                eta.as_expr()?
+            )))
+        }
+        _ => Err(PolyError::NotImplemented(format!(
+            "The structure theorems need every monomial of the tower labeled as 'exp', 'log', 'tan' or 'atan' in \
+             DE.exts, or primitive or hyperexponential: {} (D{} == {}) is not.",
+            t,
+            t,
+            de.D[i].as_expr()?
+        ))),
     }
 }
 
@@ -1258,19 +1396,33 @@ impl Generator {
 /// of Bronstein's book over the presentation of the field in which the
 /// hypertangent and arc-tangent monomials are replaced by the hyperexponential
 /// `exp(2*I*a_i)` and the logarithm `2*I*atan(a_i)`; with `sqrt(-1)` not in the
-/// field they do not contribute (Corollary 9.3.2 (i) and (ii))
-/// (`_log_generators`).
-fn log_generators(tower: &StructureTower) -> Vec<Generator> {
-    let of = |kind: Kind, indices: &[usize]| -> Vec<Generator> {
-        indices.iter().map(|index| Generator { kind, index: *index }).collect()
+/// field they do not contribute (Corollary 9.3.2 (i) and (ii)). Then the
+/// monomials which are not labeled, or whose argument is not given, at or below
+/// the current level ([`unlabeled_generator`]) (`_log_generators`).
+fn log_generators(de: &DifferentialExtension, tower: &StructureTower) -> PolyResult<Vec<Generator>> {
+    let known = |kind: Kind, indices: &[usize]| -> Vec<Generator> {
+        indices
+            .iter()
+            .filter(|i| extarg(de, **i).is_some())
+            .map(|i| Generator::new(kind, *i))
+            .collect()
     };
-    let mut gens: Vec<Generator> = of(Kind::Exp, &tower.exps);
-    gens.extend(of(Kind::Log, &tower.logs));
+    let mut gens: Vec<Generator> = known(Kind::Exp, &tower.exps);
+    gens.extend(known(Kind::Log, &tower.logs));
     if tower.has_i {
-        gens.extend(of(Kind::Tan, &tower.tans));
-        gens.extend(of(Kind::Atan, &tower.atans));
+        gens.extend(tower.tans.iter().map(|i| Generator::new(Kind::Tan, *i)));
+        gens.extend(tower.atans.iter().map(|i| Generator::new(Kind::Atan, *i)));
     }
-    gens
+    for i in 1..=current_top(de) {
+        let tangent: bool = tower.tans.contains(&i) || tower.atans.contains(&i);
+        let labeled: bool = tangent || tower.exps.contains(&i) || tower.logs.contains(&i);
+        // (a tangent labeled without its argument: term_expr() raises when needed)
+        if tangent || (labeled && extarg(de, i).is_some()) {
+            continue;
+        }
+        gens.extend(unlabeled_generator(de, i, tower.has_i)?);
+    }
+    Ok(gens)
 }
 
 fn parts_of(gens: &[Generator], de: &DifferentialExtension) -> PolyResult<Vec<RationalFunction>> {
@@ -1311,7 +1463,7 @@ pub fn parametric_log_deriv_structure(
     wd: &TowerPoly,
     de: &DifferentialExtension,
 ) -> PolyResult<Option<(i64, i64, RationalFunction)>> {
-    let gens: Vec<Generator> = log_generators(&structure_tower(de, &[fa, fd, wa, wd])?);
+    let gens: Vec<Generator> = log_generators(de, &structure_tower(de, &[fa, fd, wa, wd], true)?)?;
     let parts: Vec<RationalFunction> = parts_of(&gens, de)?;
     let w: RationalFunction = el(wa, wd)?;
     let f: RationalFunction = el(fa, fd)?;
@@ -1337,14 +1489,23 @@ pub fn parametric_log_deriv_structure(
         }
     }
     // Defensive check of n*f == Dv/v + m*w (Dv/v is the same QQ-linear
-    // combination of the generator logarithmic derivatives by construction)
+    // combination of the generator logarithmic derivatives by construction; the
+    // numerical constants in their normal form, log(4) == 2*log(2))
+    let mut elements: Vec<RationalFunction> = vec![f, w];
+    elements.extend(parts);
+    let normal: Vec<RationalFunction> = normalize_constants(&elements, &de.T)?;
     let mut check: RationalFunction = zero();
-    for (part, k) in parts.iter().zip(&xs[1..]) {
+    for (part, k) in normal[2..].iter().zip(&xs[1..]) {
         check = check.add(&part.mul(&rf_int(*k))?)?;
     }
-    let left: RationalFunction = f.mul(&RationalFunction::from_int(&n))?.sub(&w.mul(&rf_int(m))?)?;
+    let left: RationalFunction = normal[0]
+        .mul(&RationalFunction::from_int(&n))?
+        .sub(&normal[1].mul(&rf_int(m))?)?;
     if !left.sub(&check)?.is_zero() {
-        return Ok(None);
+        // a RuntimeError in Python
+        return Err(PolyError::Arithmetic(
+            "The solution of the structure system failed verification.".to_string(),
+        ));
     }
     Ok(Some((to_i64(&n)?, m, v)))
 }
@@ -1369,6 +1530,11 @@ pub fn parametric_log_deriv(
     }
 }
 
+/// The index into `DE.T` of the current level.
+fn current_top(de: &DifferentialExtension) -> usize {
+    (de.T.len() as i64 + de.level) as usize
+}
+
 fn tower_has_i(de: &DifferentialExtension, polys: &[&TowerPoly]) -> bool {
     let i_list: [Basic; 1] = [Basic::imaginary_unit()];
     let top: usize = (de.T.len() as i64 + de.level) as usize;
@@ -1382,6 +1548,11 @@ fn tower_has_i(de: &DifferentialExtension, polys: &[&TowerPoly]) -> bool {
 /// theorems (Theorem 9.3.2) does not apply and the hypertangent and arc-tangent
 /// monomials are exponentials and logarithms of the complex version (see
 /// [`Generator`]).
+///
+/// The structure theorems of the tangents need every monomial of the tower
+/// labeled: `NotImplementedError` otherwise, unless `unlabeled` (the theorems of
+/// the exponentials and logarithms, where [`log_generators`] classifies the
+/// monomials which are not labeled).
 struct StructureTower {
     exps: Vec<usize>,
     logs: Vec<usize>,
@@ -1390,14 +1561,14 @@ struct StructureTower {
     has_i: bool,
 }
 
-fn structure_tower(de: &DifferentialExtension, polys: &[&TowerPoly]) -> PolyResult<StructureTower> {
-    if de.exts.len() != de.D.len() - 1 {
+fn structure_tower(de: &DifferentialExtension, polys: &[&TowerPoly], unlabeled: bool) -> PolyResult<StructureTower> {
+    let top: usize = current_top(de);
+    if !unlabeled && (0..top).any(|i| !matches!(de.exts.get(i), Some(Some(_)))) {
         return Err(PolyError::NotImplemented(
             "The structure theorems need every monomial of the tower labeled as 'exp', 'log', 'tan' or 'atan' in DE.exts; nonelementary extensions are not supported."
                 .to_string(),
         ));
     }
-    let top: usize = (de.T.len() as i64 + de.level) as usize;
     let keep = |v: Vec<usize>| -> Vec<usize> { v.into_iter().filter(|i| *i <= top).collect() };
     Ok(StructureTower {
         exps: keep(de.indices(Extension::Exp)),
@@ -1413,9 +1584,10 @@ fn structure_tower(de: &DifferentialExtension, polys: &[&TowerPoly]) -> PolyResu
 /// rational solutions are those of [`rational_constant_solutions`]: a
 /// coefficient with a parameter in it (the `v` of `exp(v*log(x))`) is a
 /// constant transcendental over `QQ` for a generic value of it, and a numerical
-/// one is decided in a basis over `QQ` of the constants (`NotImplementedError`
-/// when that needs the linear independence of two transcendental numbers, such
-/// as `log(2)` and `log(3)`) (`_structure_solve`).
+/// one is decided in a basis over `QQ` of the constants, by the theorems of
+/// Baker, Lindemann--Weierstrass and Gelfond--Schneider ([`super::constants`];
+/// `NotImplementedError` when no theorem decides it, such as for `pi` and `E`)
+/// (`_structure_solve`).
 fn structure_solve(
     parts: &[RationalFunction],
     rhs: &RationalFunction,
@@ -1427,16 +1599,34 @@ fn structure_solve(
     let Some(s) = rational_constant_solutions(&[parts.to_vec()], std::slice::from_ref(rhs), parts.len(), de)? else {
         return Ok(None);
     };
+    // (checked with the numerical constants in their normal form: log(4) ==
+    // 2*log(2))
+    let mut elements: Vec<RationalFunction> = parts.to_vec();
+    elements.push(rhs.clone());
+    let normal: Vec<RationalFunction> = normalize_constants(&elements, &de.T)?;
     let mut total: RationalFunction = zero();
-    for (p, q) in parts.iter().zip(&s.point) {
+    for (p, q) in normal[..parts.len()].iter().zip(&s.point) {
         total = total.add(&p.mul(&RationalFunction::from_fraction(q))?)?;
     }
-    if !total.sub(rhs)?.is_zero() {
-        return Err(PolyError::NotImplemented(
+    if !total.sub(&normal[parts.len()])?.is_zero() {
+        // a RuntimeError in Python
+        return Err(PolyError::Arithmetic(
             "The candidate solution of the structure system failed verification.".to_string(),
         ));
     }
     Ok(Some(s.point))
+}
+
+/// `a - b` with the numerical constants in their normal form (see
+/// [`normalize_constants`]), so that a difference which is a constant is seen as
+/// one (`_normal_difference`).
+fn normal_difference(
+    a: &RationalFunction,
+    b: &RationalFunction,
+    de: &DifferentialExtension,
+) -> PolyResult<RationalFunction> {
+    let normal: Vec<RationalFunction> = normalize_constants(&[a.clone(), b.clone()], &de.T)?;
+    normal[0].sub(&normal[1])
 }
 
 fn df_over_f(fa: &TowerPoly, fd: &TowerPoly, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
@@ -1511,13 +1701,22 @@ fn cancel_expr(e: &Basic) -> PolyResult<Basic> {
 /// complex theorem applies to the presentation of `K` in which `tan(a_i)` is
 /// replaced by the hyperexponential `exp(2*I*a_i)` and `atan(a_i)` by the
 /// logarithm `2*I*atan(a_i)`: their terms in `u` are `2*I*a_i` and `2*I*t_i`.
+///
+/// A monomial which is not labeled in `DE.exts` (a nonelementary one, such as
+/// `erf(x)` or `Ei(x)` in a tower given by hand), or labeled `exp` or `log`
+/// without its argument in `DE.extargs`, is an exponential or a logarithm when
+/// the in-field algorithms of Section 5.12 find its argument, and does not
+/// contribute when the integral of its (logarithmic) derivative is not
+/// elementary; `NotImplementedError` otherwise (see [`unlabeled_generator`]). The
+/// terms of a monomial whose argument was found refer to that argument
+/// (determined up to a constant).
 pub fn is_deriv_k(
     fa: &TowerPoly,
     fd: &TowerPoly,
     de: &DifferentialExtension,
 ) -> PolyResult<Option<(Terms, Basic, Basic)>> {
     let dff: RationalFunction = df_over_f(fa, fd, de)?;
-    let gens: Vec<Generator> = log_generators(&structure_tower(de, &[fa, fd])?);
+    let gens: Vec<Generator> = log_generators(de, &structure_tower(de, &[fa, fd], true)?)?;
     let Some(u) = structure_solve(&parts_of(&gens, de)?, &dff, de)? else {
         return Ok(None);
     };
@@ -1536,20 +1735,63 @@ pub fn is_deriv_k(
     Ok(Some((ans, result, constant)))
 }
 
+/// The generators of a structure equation and its rational coefficients.
+type StructureSolution = (Vec<Generator>, Vec<Rat>);
+
+/// The generators and the rational coefficients of the structure equation of
+/// [`is_log_deriv_k_t_radical`], `None` when it has no solution
+/// (`_radical_solution`).
+fn radical_solution(
+    fa: &TowerPoly,
+    fd: &TowerPoly,
+    de: &DifferentialExtension,
+) -> PolyResult<Option<StructureSolution>> {
+    let dff: RationalFunction = df(fa, fd, de)?;
+    // Our assumption here is that each monomial is recursively transcendental
+    let gens: Vec<Generator> = log_generators(de, &structure_tower(de, &[fa, fd], true)?)?;
+    let found: Option<Vec<Rat>> = structure_solve(&parts_of(&gens, de)?, &dff, de)?;
+    Ok(found.map(|u| (gens, u)))
+}
+
+/// When `exp(f)` is algebraic over the tower through its hypertangent monomials
+/// (`sqrt(-1)` in the field): the pairs `(i, m)` of the monomials `t_i ==
+/// tan(a_i)` whose coefficient in the solution of the structure theorem of
+/// [`is_log_deriv_k_t_radical`] has the denominator `m > 1`. `exp(2*I*a_i/m)` is a
+/// rational function of `tan(a_i/m)`, and `tan(a_i)` one of `tan(a_i/m)` (the
+/// multiple-angle formula), so the tower built with `tan(a_i/m)` in the place of
+/// `tan(a_i)` does not need the radical. Empty when there is no such monomial (or
+/// no solution): `exp(I*x)` over `QQ(I)(x, tan(x))` gives `[(1, 2)]`
+/// (`exp_radical_tangents`).
+pub fn exp_radical_tangents(
+    fa: &TowerPoly,
+    fd: &TowerPoly,
+    de: &DifferentialExtension,
+) -> PolyResult<Vec<(usize, Int)>> {
+    let Some((gens, u)) = radical_solution(fa, fd, de)? else {
+        return Ok(Vec::new());
+    };
+    Ok(gens
+        .iter()
+        .zip(&u)
+        .filter(|(g, r)| g.kind == Kind::Tan && denominator(r) > Int::ONE)
+        .map(|(g, r)| (g.index, denominator(r)))
+        .collect())
+}
+
 /// `f` as `Du/u` with `u` a radical of a product of the generators, up to
 /// a constant (`is_log_deriv_k_t_radical`): `(ans, u, n, const)`.
 ///
 /// With `sqrt(-1)` in `K` the hypertangent and arc-tangent monomials take part
 /// as in [`is_deriv_k`]: their terms in `u` are `(1 + I*t_i)/(1 - I*t_i)` and
-/// `(1 + I*a_i)/(1 - I*a_i)`.
+/// `(1 + I*a_i)/(1 - I*a_i)`. The monomials which are not labeled, or labeled
+/// without their argument, are classified as in [`is_deriv_k`].
 pub fn is_log_deriv_k_t_radical(
     fa: &TowerPoly,
     fd: &TowerPoly,
     de: &DifferentialExtension,
 ) -> PolyResult<Option<(Terms, Basic, i64, Basic)>> {
-    let dff: RationalFunction = df(fa, fd, de)?;
-    let gens: Vec<Generator> = log_generators(&structure_tower(de, &[fa, fd])?);
-    let Some(u) = structure_solve(&parts_of(&gens, de)?, &dff, de)? else {
+    let Some((gens, u)) = radical_solution(fa, fd, de)? else {
+        // No constant solution
         return Ok(None);
     };
     let n: Int = common_denominator(&u);
@@ -1561,10 +1803,13 @@ pub fn is_log_deriv_k_t_radical(
         factors.push(crate::core::power::pow(i, j)?);
     }
     let result: Basic = crate::core::mul::mul(&factors)?;
-    let mut constant: RationalFunction = el(fa, fd)?;
+    // exp(f) will be the same as result up to a multiplicative constant. We now
+    // find the log of that constant.
+    let mut total: RationalFunction = zero();
     for (g, j) in gens.iter().zip(&u) {
-        constant = constant.sub(&g.additive_element(de)?.mul(&RationalFunction::from_fraction(j))?)?;
+        total = total.add(&g.additive_element(de)?.mul(&RationalFunction::from_fraction(j))?)?;
     }
+    let constant: RationalFunction = normal_difference(&el(fa, fd)?, &total, de)?;
     Ok(Some((ans, result, to_i64(&n)?, constant.as_expr()?)))
 }
 
@@ -1582,7 +1827,7 @@ pub fn is_deriv_k_atan(
     fd: &TowerPoly,
     de: &DifferentialExtension,
 ) -> PolyResult<Option<(Terms, Basic)>> {
-    let tower: StructureTower = structure_tower(de, &[fa, fd])?;
+    let tower: StructureTower = structure_tower(de, &[fa, fd], false)?;
     if tower.has_i {
         // atan(f) == log(g)/(2*I) up to a constant, g == (1 + I*f)/(1 - I*f):
         // Dg/g == 2*I*Df/(f**2 + 1) == Sum(ri*parts_i) over the complex
@@ -1597,7 +1842,7 @@ pub fn is_deriv_k_atan(
                 el(fa, fd)?.as_expr()?
             )));
         }
-        let gens: Vec<Generator> = log_generators(&tower);
+        let gens: Vec<Generator> = log_generators(de, &tower)?;
         let Some(uc) = structure_solve(&parts_of(&gens, de)?, &df_over_f(&ga, &gd, de)?, de)? else {
             return Ok(None);
         };
@@ -1606,7 +1851,7 @@ pub fn is_deriv_k_atan(
         let mut ans: Terms = Vec::new();
         for (g, r) in gens.iter().zip(&uc) {
             match g.kind {
-                Kind::Tan => ans.push((term_expr(g.argument(de))?, number(r))),
+                Kind::Tan => ans.push((g.argument_expr(de)?, number(r))),
                 Kind::Atan => ans.push((de.T[g.index].clone(), number(r))),
                 // (the terms of the real version and, only when they
                 // contribute, those of the exponentials and logarithms)
@@ -1632,7 +1877,7 @@ pub fn is_deriv_k_atan(
     };
     let mut terms: Vec<Basic> = t_idx
         .iter()
-        .map(|i| term_expr(&de.extargs[*i - 1]))
+        .map(|i| term_expr(extarg(de, *i)))
         .collect::<PolyResult<_>>()?;
     terms.extend(a_idx.iter().map(|i| de.T[*i].clone()));
     let ans: Terms = terms.into_iter().zip(u.iter().map(number)).collect();
@@ -1648,65 +1893,152 @@ pub fn is_deriv_k_atan(
 /// derivative of a `K`-radical, decided by the complex structure theorem of
 /// [`is_log_deriv_k_t_radical`]: the hypertangent and arc-tangent monomials
 /// then contribute as in the real case, and the exponentials and logarithms of
-/// the tower may too (`tan(-I*x/2) == -I*tanh(x/2)` is in `QQ(I)(x, exp(x))`), a
-/// case `NotImplementedError` is raised for, since such a `tan(f)` is not a
-/// combination of the tangents of the tower.
+/// the tower may too (`tan(-I*x/2) == -I*tanh(x/2)` is in `QQ(I)(x, exp(x))`):
+/// their terms in `ans` are `-I*a_i/2` for `exp(a_i)` and `-I*t_i/2` for a
+/// logarithm `t_i` (the tangent of such a term is `-I*(u - 1)/(u + 1)` with `u ==
+/// exp(a_i)` or the argument of `t_i`, see [`tangent_terms`]).
 pub fn is_log_deriv_k_t_radical_tan(
     fa: &TowerPoly,
     fd: &TowerPoly,
     de: &DifferentialExtension,
 ) -> PolyResult<Option<(Terms, Basic, i64, Basic)>> {
-    let dff: RationalFunction = df(fa, fd, de)?;
-    let tower: StructureTower = structure_tower(de, &[fa, fd])?;
-    let found: Option<Vec<Rat>> = if tower.has_i {
-        // 2*I*Df == Sum(ri*parts_i) over the complex generators: the
-        // hypertangent and arc-tangent ones give f == Sum(ri*a_i) + Sum(ri*t_i)
-        // + const as in the real case
-        let gens: Vec<Generator> = log_generators(&tower);
-        let solved = structure_solve(&parts_of(&gens, de)?, &Generator::doubled(&dff)?, de)?;
-        match solved {
-            None => None,
-            Some(uc) => {
-                let others: usize = tower.exps.len() + tower.logs.len();
-                if uc[..others].iter().any(|r| *r != Rat::ZERO) {
-                    return Err(PolyError::NotImplemented(format!(
-                        "tan({}) is algebraic over the tower through its exponential or logarithmic monomials (sqrt(-1) is in the field), which is not a combination of the tangents of the tower.",
-                        el(fa, fd)?.as_expr()?
-                    )));
-                }
-                Some(uc[others..].to_vec())
-            }
-        }
-    } else {
-        let mut parts: Vec<RationalFunction> = t_part(de, &tower.tans)?;
-        parts.extend(l_part(de, &tower.atans)?);
-        structure_solve(&parts, &dff, de)?
-    };
-    let Some(u) = found else {
+    let Some((gens, u)) = tan_solution(fa, fd, de)? else {
+        // No constant solution
         return Ok(None);
     };
-    let (t_idx, a_idx) = (tower.tans, tower.atans);
     let n: Int = common_denominator(&u);
     let un: Vec<Rat> = u.iter().map(|q| q * Rat::from(n.clone())).collect();
-    let mut terms: Vec<Basic> = t_idx
-        .iter()
-        .map(|i| term_expr(&de.extargs[*i - 1]))
-        .collect::<PolyResult<_>>()?;
-    terms.extend(a_idx.iter().map(|i| de.T[*i].clone()));
+    let terms: Vec<Basic> = gens.iter().map(|g| tan_term(g, de)).collect::<PolyResult<_>>()?;
     let ans: Terms = terms.into_iter().zip(un.iter().map(number)).collect();
     let result: Basic = combination(&ans)?;
-    let mut elements: Vec<RationalFunction> = t_idx
-        .iter()
-        .map(|i| term_element(&de.extargs[*i - 1]))
-        .collect::<PolyResult<_>>()?;
-    elements.extend(a_idx.iter().map(|i| RationalFunction::generator(&de.T[*i])));
     let mut result_el: RationalFunction = zero();
-    for (e, j) in elements.iter().zip(&un) {
-        result_el = result_el.add(&e.mul(&RationalFunction::from_fraction(j))?)?;
+    for (g, j) in gens.iter().zip(&un) {
+        result_el = result_el.add(&tan_term_element(g, de)?.mul(&RationalFunction::from_fraction(j))?)?;
     }
     let nb: RationalFunction = RationalFunction::from_int(&n);
-    let constant: RationalFunction = el(fa, fd)?.sub(&result_el.div(&nb)?)?;
+    let constant: RationalFunction = normal_difference(&el(fa, fd)?, &result_el.div(&nb)?, de)?;
     Ok(Some((ans, result, to_i64(&n)?, constant.as_expr()?)))
+}
+
+/// `2*I` (`_TWO_I_EL`).
+fn two_i() -> PolyResult<RationalFunction> {
+    Generator::doubled(&one())
+}
+
+/// The term `theta` of the generator `g` in `f == Sum(ri*theta_i) + const`
+/// ([`is_log_deriv_k_t_radical_tan`]): the argument of a tangent, an arc-tangent,
+/// `-I*a/2` for an exponential `exp(a)` and `-I*t/2` for a logarithm `t`
+/// (`_tan_term`).
+fn tan_term(g: &Generator, de: &DifferentialExtension) -> PolyResult<Basic> {
+    match g.kind {
+        Kind::Tan => g.argument_expr(de),
+        Kind::Atan => Ok(de.T[g.index].clone()),
+        Kind::Exp | Kind::Log => crate::core::mul::mul(&[
+            super::risch::small_rational(-1, 2),
+            Basic::imaginary_unit(),
+            g.additive(de)?,
+        ]),
+    }
+}
+
+/// `_tan_term_element`.
+fn tan_term_element(g: &Generator, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
+    g.additive_element(de)?.div(&two_i()?)
+}
+
+/// The generators and the rational coefficients `ri` with `f == Sum(ri*theta_i) +
+/// const` ([`tan_term`]), `None` when there are none: the tangents and arc-tangents
+/// of the tower with all their coefficients, the exponentials and logarithms
+/// (`sqrt(-1)` in the field only) with the nonzero ones (`_tan_solution`).
+fn tan_solution(fa: &TowerPoly, fd: &TowerPoly, de: &DifferentialExtension) -> PolyResult<Option<StructureSolution>> {
+    let dff: RationalFunction = df(fa, fd, de)?;
+    let tower: StructureTower = structure_tower(de, &[fa, fd], false)?;
+    let two_i: RationalFunction = two_i()?;
+    let (gens, found): (Vec<Generator>, Option<Vec<Rat>>) = if tower.has_i {
+        // 2*I*Df == Sum(ri*parts_i) over the complex generators (their parts are
+        // D(2*I*theta_i))
+        let gens: Vec<Generator> = log_generators(de, &tower)?;
+        let found: Option<Vec<Rat>> = structure_solve(&parts_of(&gens, de)?, &dff.mul(&two_i)?, de)?;
+        (gens, found)
+    } else {
+        // the real version (Corollary 9.3.2 (iv)): the parts Dt_i/(t_i**2 + 1) of
+        // the tangents and Dt_i of the arc-tangents
+        let mut gens: Vec<Generator> = tower.tans.iter().map(|i| Generator::new(Kind::Tan, *i)).collect();
+        gens.extend(tower.atans.iter().map(|i| Generator::new(Kind::Atan, *i)));
+        let parts: Vec<RationalFunction> = gens
+            .iter()
+            .map(|g| g.part(de)?.div(&two_i))
+            .collect::<PolyResult<_>>()?;
+        let found: Option<Vec<Rat>> = structure_solve(&parts, &dff, de)?;
+        (gens, found)
+    };
+    let Some(uc) = found else {
+        return Ok(None);
+    };
+    let mut kept: Vec<(Generator, Rat)> = gens
+        .into_iter()
+        .zip(uc)
+        .filter(|(g, r)| matches!(g.kind, Kind::Tan | Kind::Atan) || *r != Rat::ZERO)
+        .collect();
+    // the tangents first, then the arc-tangents, then the others
+    kept.sort_by_key(|(g, _)| match g.kind {
+        Kind::Tan => 0,
+        Kind::Atan => 1,
+        Kind::Exp => 2,
+        Kind::Log => 3,
+    });
+    Ok(Some(kept.into_iter().unzip()))
+}
+
+/// `tan(f)` over the tower: `None` when it is a new monomial (Theorem 5.10.1 of
+/// Bronstein's book), otherwise `(terms, c)` with rational `ri` and `f ==
+/// Sum(ri*theta_i) + c`, `c` a constant, where the `(tan(theta_i), ri)` are the
+/// terms: a hypertangent monomial `t_i == tan(a_i)` for `theta_i == a_i`, the
+/// argument `a_i` of an arc-tangent monomial `t_i == atan(a_i)` for `theta_i ==
+/// t_i`, and, when `sqrt(-1)` is in the field, `-I*(u - 1)/(u + 1)` for `theta_i ==
+/// -I*log(u)/2` with `u` an exponential monomial or the argument of a logarithmic
+/// one (`tan(-I*y/2) == -I*tanh(y/2)`). When all the `ri` are integers, `tan(f)` is
+/// in the field (the addition and the multiple-angle formulas); otherwise it is
+/// algebraic over it.
+///
+/// `NotImplementedError` when an exponential or a logarithm whose argument is not
+/// given in `DE.extargs` takes part (`tangent_terms`).
+pub fn tangent_terms(
+    fa: &TowerPoly,
+    fd: &TowerPoly,
+    de: &DifferentialExtension,
+) -> PolyResult<Option<(Vec<(Basic, Rat)>, Basic)>> {
+    let Some((gens, u)) = tan_solution(fa, fd, de)? else {
+        return Ok(None);
+    };
+    let mut terms: Vec<(Basic, Rat)> = Vec::new();
+    let mut theta: RationalFunction = zero();
+    for (g, r) in gens.iter().zip(&u) {
+        let value: Basic = match g.kind {
+            Kind::Tan => de.T[g.index].clone(),
+            Kind::Atan => g.argument_expr(de)?,
+            Kind::Exp | Kind::Log => {
+                if g.argument.is_some() {
+                    return Err(PolyError::NotImplemented(format!(
+                        "tan({}) through the monomial {}, whose argument is not given.",
+                        el(fa, fd)?.as_expr()?,
+                        de.T[g.index]
+                    )));
+                }
+                let m: Basic = g.multiplicative(de)?;
+                crate::core::mul::mul(&[
+                    Basic::int(-1),
+                    Basic::imaginary_unit(),
+                    crate::core::add::add(&[m.clone(), Basic::int(-1)])?,
+                    crate::core::power::pow(&crate::core::add::add(&[m, Basic::int(1)])?, &Basic::int(-1))?,
+                ])?
+            }
+        };
+        terms.push((value, r.clone()));
+        theta = theta.add(&tan_term_element(g, de)?.mul(&RationalFunction::from_fraction(r))?)?;
+    }
+    let constant: Basic = normal_difference(&el(fa, fd)?, &theta, de)?.as_expr()?;
+    Ok(Some((terms, constant)))
 }
 
 /// `(n, u)` with `n f = Du/u`, `u` in the field

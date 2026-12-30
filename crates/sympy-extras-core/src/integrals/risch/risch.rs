@@ -16,6 +16,8 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::algebraic_exponential::{integrate_algebraic_exponential, Stage};
+use super::algebraic_primitive::integrate_primitive_over_curve;
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::basic::{Basic, Function, Head};
 use crate::error::{PolyError, PolyResult};
@@ -803,6 +805,28 @@ impl DifferentialExtension {
                     self.newf = xrep(&self.newf, &rule)?;
                     continue;
                 }
+                let divide: Vec<(usize, Int)> =
+                    crate::integrals::risch::prde::exp_radical_tangents(&arga, &argd, self)?;
+                if !divide.is_empty() {
+                    // a radical through the tangents of the tower (sqrt(-1) in
+                    // the field): exp(2*I*a/m) is a rational function of
+                    // tan(a/m), and tan(a) one of tan(a/m) (the multiple-angle
+                    // formula); restart with tan(a/m) in the place of tan(a)
+                    self.newf = subs_seq(&self.newf, &self.concrete()?)?;
+                    let y: Basic = unique_dummy("y");
+                    let mut reps: Vec<(Basic, Basic)> = Vec::new();
+                    for (index, m) in divide {
+                        let Some(a) = self.extargs[index - 1].clone() else {
+                            return Err(PolyError::NotImplemented("a tangent without argument".to_string()));
+                        };
+                        let multiple: Basic =
+                            expand_trig(&tan(&mul(&[Basic::from_rational(Rat::from(m.clone())), y.clone()])?)?)?;
+                        let part: Basic = tan(&mul(&[a.clone(), rat(&(Rat::ONE / Rat::from(m)))])?)?;
+                        reps.push((tan(&a)?, xrep(&multiple, &[(tan(&y)?, part)])?));
+                    }
+                    self.newf = xrep(&self.newf, &reps)?;
+                    return Ok(None);
+                }
                 if constant != Basic::zero() || ans.len() > 1 {
                     let mut factors: Vec<Basic> = Vec::new();
                     for (term, power) in &ans {
@@ -949,7 +973,7 @@ impl DifferentialExtension {
         let keys: Vec<Basic> = split.iter().map(|(k, _)| k.clone()).collect();
         for (g, others) in integer_powers(&keys)? {
             let (ga, gd) = frac_in_expr(&g, &self.t, false)?;
-            let tang: Basic = match crate::integrals::risch::prde::is_log_deriv_k_t_radical_tan(&ga, &gd, self)? {
+            let tang: Basic = match crate::integrals::risch::prde::tangent_terms(&ga, &gd, self)? {
                 None => {
                     let darg: RationalFunction = self.darg(&ga, &gd)?;
                     let t_new: Basic = self.next_t();
@@ -961,32 +985,22 @@ impl DifferentialExtension {
                     new_extension = true;
                     self.t.clone()
                 }
-                Some((ans, _u, n, constant)) => {
-                    if n != 1 {
+                Some((terms, constant)) => {
+                    // tan(g) == tan(Sum(ri*theta_i) + const), where each
+                    // tan(theta_i) is in the field (a tangent generator, the
+                    // argument of an arc-tangent generator, or, with sqrt(-1) in
+                    // the field, -I*(u - 1)/(u + 1) for an exponential u)
+                    let mut n: Int = Int::from(1);
+                    for (_, r) in &terms {
+                        n = integer_lcm(&n, &crate::numbers::denom(r));
+                    }
+                    if n != Int::from(1) {
                         return Err(PolyError::NotImplemented(format!(
                             "Cannot integrate over algebraic extensions (tan({}) is algebraic of degree {} over the tower).",
                             g, n
                         )));
                     }
-                    let mut tanterms: Vec<(Basic, Basic)> = Vec::new();
-                    for (term, r) in ans {
-                        if term.is_symbol() && self.T.contains(&term) {
-                            let index: usize = self.T.iter().position(|t| *t == term).expect("a generator");
-                            let Some(found) = self.extargs[index - 1].clone() else {
-                                return Err(PolyError::NotImplemented(
-                                    "a tangent of a generator without argument".to_string(),
-                                ));
-                            };
-                            tanterms.push((found, r));
-                        } else {
-                            let index: usize = self
-                                .extargs
-                                .iter()
-                                .position(|a| a.as_ref() == Some(&term))
-                                .ok_or_else(|| PolyError::Value(format!("{} is not an argument of the tower", term)))?;
-                            tanterms.push((self.T[index + 1].clone(), r));
-                        }
-                    }
+                    let tanterms: Vec<(Basic, Basic)> = terms.into_iter().map(|(value, r)| (value, rat(&r))).collect();
                     tan_combination(&tanterms, &constant)?
                 }
             };
@@ -1178,6 +1192,18 @@ fn independent_terms(e: &Basic, t: &[Basic]) -> PolyResult<(Basic, Basic)> {
     Ok((add(&free)?, add(&dependent)?))
 }
 
+/// The trigonometric functions of sums and multiples expanded (`expand_trig`).
+fn expand_trig(e: &Basic) -> R {
+    let mut hints = crate::core::function::Hints::DEFAULT;
+    hints.mul = false;
+    hints.multinomial = false;
+    hints.power_base = false;
+    hints.power_exp = false;
+    hints.log = false;
+    hints.trig = true;
+    crate::core::function::expand_with(e, true, hints)
+}
+
 /// `tan(sum r_i y_i + c)` expanded, with `tan(y_i)` the given terms
 /// (`_tan_combination`).
 fn tan_combination(tanterms: &[(Basic, Basic)], c: &Basic) -> R {
@@ -1191,14 +1217,7 @@ fn tan_combination(tanterms: &[(Basic, Basic)], c: &Basic) -> R {
     if *c != Basic::zero() {
         arg = add(&[arg, cd.clone()])?;
     }
-    let mut hints = crate::core::function::Hints::DEFAULT;
-    hints.mul = false;
-    hints.multinomial = false;
-    hints.power_base = false;
-    hints.power_exp = false;
-    hints.log = false;
-    hints.trig = true;
-    let new: Basic = crate::core::function::expand_with(&tan(&arg)?, true, hints)?;
+    let new: Basic = expand_trig(&tan(&arg)?)?;
     let mut reps: Vec<(Basic, Basic)> = Vec::new();
     for ((i, _), y) in tanterms.iter().zip(&ys) {
         reps.push((tan(y)?, i.clone()));
@@ -1550,8 +1569,8 @@ fn unique_symbols(name: &str, n: usize) -> Vec<Basic> {
 /// delta_d, H)`, `delta_a/delta_d` the sum of the principal parts (the part
 /// `B/F**n` of the partial fraction decomposition `A/D == B/F**n + C/E` over
 /// `k`, `D == E*F**n`) and `H` the polynomials `[H_1, ..., H_n]` of Theorem
-/// 2.7.1: at each zero `alpha` of `F`, `H_j(alpha)` is the coefficient of `1/(t
-/// - alpha)**(n - j + 1)`.
+/// 2.7.1: at each zero `alpha` of `F`, `H_j(alpha)` is the coefficient of `1/(t -
+/// alpha)**(n - j + 1)`.
 ///
 /// The Laurent series are the expansions in powers of `t - alpha` at the zeros
 /// of `F` (algebraic over the field `k` below the top of the tower), an
@@ -1672,9 +1691,14 @@ pub fn laurent_series(
 ///    `sqrt(-1)` in `k` the Risch differential equations at the two primes `t -+
 ///    sqrt(-1)`.
 ///
-/// `NotImplementedError` when the special part is not 0 in a monomial other
-/// than `exp` and `tan`, and when the solver of the Risch differential
-/// equation raises it.
+/// For the other monomials the special primes are those of
+/// [`super::specials::special_primes_and_others`] (all of the first kind), with
+/// the Risch differential equations `Db - m*u(beta)*b == a_m`, `u == Dp/p`, at
+/// each `p == t - beta`, and in the residue field at a special polynomial of
+/// higher degree with constant coefficients (`t**3 - 2`).
+///
+/// `NotImplementedError` when the special polynomials of the monomial are not
+/// known, and when the solver of the Risch differential equation raises it.
 pub fn recognize_derivative(a: &TowerPoly, d: &TowerPoly, de: &mut DifferentialExtension) -> PolyResult<bool> {
     let (a, d) = (in_t(a, de)?, in_t(d, de)?);
     let (a, d) = a.cancel(&d)?;
@@ -1694,13 +1718,17 @@ fn special_part_is_derivative(sa: &TowerPoly, sd: &TowerPoly, de: &mut Different
     if sa.is_zero() {
         return Ok(true);
     }
+    let (mut ra, mut rd) = (sa.clone(), sd.clone());
     let betas: Vec<RationalFunction> = match de.case {
         Case::Exp => {
             let power: TowerPoly = TowerPoly::monomial(&de.t, sd.degree(None) as usize, &RationalFunction::one());
             if !sd.monic()?.sub(&power)?.is_zero() {
-                return Err(PolyError::NotImplemented(format!(
-                    "special primes other than t of the hyperexponential monomial {}",
-                    de.t
+                // Sirr == {t} for a hyperexponential monomial (Theorem 5.1.2 of
+                // Bronstein's book): another special factor t - beta, beta != 0,
+                // has D(beta)/beta == Dt/t and makes t/beta a new constant
+                return Err(PolyError::Value(format!(
+                    "{} is a special polynomial of the hyperexponential monomial {} other than t: {} is not a monomial",
+                    sd, de.t, de.t
                 )));
             }
             vec![RationalFunction::zero()]
@@ -1715,16 +1743,21 @@ fn special_part_is_derivative(sa: &TowerPoly, sd: &TowerPoly, de: &mut Different
             let i: RationalFunction = RationalFunction::imaginary_unit();
             vec![i.clone(), i.neg()]
         }
-        case => {
-            return Err(PolyError::NotImplemented(format!(
-                "recognize_derivative() at the special primes of the {} monomial {} (Dt == {})",
-                case.name(),
-                de.t,
-                de.d
-            )));
+        _ => {
+            // the other monomials: Sirr, all of the first kind
+            // (NotImplementedError when it is not known); those of degree 2 or
+            // more with constant coefficients in their residue field
+            let (primes, others) = super::specials::special_primes_and_others(de, &[sa, sd])?;
+            for other in &others {
+                let Some((qa, qd, _)) = super::nonlinear::reduce_at_other_special(&ra, &rd, other, de)? else {
+                    return Ok(false);
+                };
+                ra = qa;
+                rd = qd;
+            }
+            primes.into_iter().map(|prime| prime.alpha).collect()
         }
     };
-    let (mut ra, mut rd) = (sa.clone(), sd.clone());
     for beta in &betas {
         let Some((qa, qd, _)) = reduce_at_linear_special_prime(&ra, &rd, beta, de)? else {
             return Ok(false);
@@ -1745,13 +1778,14 @@ fn special_part_is_derivative(sa: &TowerPoly, sd: &TowerPoly, de: &mut Different
 /// of the tower (up to the current level) and of `polys`: the field `k` of the
 /// algorithms (the constants of the tower are those of the expressions it was
 /// made of) (`_sqrt_minus_one_in_field`).
-fn sqrt_minus_one_in_field(de: &DifferentialExtension, polys: &[&TowerPoly]) -> bool {
+pub(crate) fn sqrt_minus_one_in_field(de: &DifferentialExtension, polys: &[&TowerPoly]) -> bool {
     super::cancellation::field_has_i(de, polys)
 }
 
 /// `(qa, qd, w)` with `ra/rd - Dw == qa/qd` without a pole at the special prime
-/// `p == t - beta` (`beta` a constant of `k`, `Dt == (t - beta)*u`), `w` a sum of
-/// terms `b/p**m` with `b` in `k`, or `None` when there is no such `w`
+/// `p == t - beta` (`beta` in `k` with `D(beta) == Dt(beta)`, so that `Dp == u*p`),
+/// `w` a sum of terms `b/p**m` with `b` in `k`, or `None` when there is no such `w`
+/// (also step 3 of [`super::nonlinear::integrate_other_monomial`])
 /// (`_reduce_at_linear_special_prime`).
 ///
 /// `D(b/p**m) == (Db - m*u*b)/p**m`, so the coefficient of `p**-m` of `Dw` at the
@@ -1760,17 +1794,22 @@ fn sqrt_minus_one_in_field(de: &DifferentialExtension, polys: &[&TowerPoly]) -> 
 /// is solved for each order from the highest down. Its homogeneous equation has
 /// only the solution 0 when `t` is a monomial over `k` and `beta` is `0` for `t
 /// == exp` or `+-sqrt(-1)` for `t == tan`: a solution `b != 0` would make `t`
-/// algebraic over `k`. So the solution is unique, and a missing one is
+/// algebraic over `k`. For the other monomials it has only 0 when `p` is of the
+/// first kind (no nonzero multiple of `u(beta)` is a logarithmic derivative in `k`),
+/// which [`super::specials::degree_one_special_primes`] guarantees. So the solution
+/// is unique, and a missing one is
 /// conclusive: no `w` in `k(t)` (nor over an algebraic extension of `k` by
 /// constants) makes `ra/rd - Dw` free of the pole at `p`.
-fn reduce_at_linear_special_prime(
+pub(crate) fn reduce_at_linear_special_prime(
     ra: &TowerPoly,
     rd: &TowerPoly,
     beta: &RationalFunction,
     de: &mut DifferentialExtension,
 ) -> PolyResult<Option<(TowerPoly, TowerPoly, RationalFunction)>> {
     let p: TowerPoly = TowerPoly::from_list(&[RationalFunction::one(), beta.neg()], &de.t);
-    let (u, remainder) = de.d.div(&p)?;
+    // Dp/p (Dp == Dt - D(beta)): beta is a constant or any element of k with
+    // D(beta) == Dt(beta) (a special point of a Riccati monomial)
+    let (u, remainder) = derivation(&p, de, false)?.div(&p)?;
     if !remainder.is_zero() {
         return Err(PolyError::Value(format!(
             "{} is not a special polynomial of {}",
@@ -2226,26 +2265,36 @@ pub fn integrate_primitive_polynomial(
     }
 }
 
-fn back(e: &RationalFunction, s: &[(Basic, Basic)]) -> R {
+pub(crate) fn back(e: &RationalFunction, s: &[(Basic, Basic)]) -> R {
     subs_seq(&e.as_expr()?, s)
 }
 
-fn fraction_expr(a: &TowerPoly, d: &TowerPoly) -> R {
+pub(crate) fn fraction_expr(a: &TowerPoly, d: &TowerPoly) -> R {
     if d.is_one() {
         return a.as_expr();
     }
     mul(&[a.as_expr()?, pw(&d.as_expr()?, &int(-1))?])
 }
 
-fn quotient(a: &TowerPoly, d: &TowerPoly) -> PolyResult<RationalFunction> {
+pub(crate) fn quotient(a: &TowerPoly, d: &TowerPoly) -> PolyResult<RationalFunction> {
     a.as_element()?.div(&d.as_element()?)
 }
 
-fn derivative_of_fraction(ga: &TowerPoly, gd: &TowerPoly, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
+pub(crate) fn derivative_of_fraction(
+    ga: &TowerPoly,
+    gd: &TowerPoly,
+    de: &DifferentialExtension,
+) -> PolyResult<RationalFunction> {
     let top: TowerPoly = gd
         .mul(&derivation(ga, de, false)?)?
         .sub(&ga.mul(&derivation(gd, de, false)?)?)?;
     top.as_element()?.div(&gd.pow(2).as_element()?)
+}
+
+/// The integral of the rational function `p/q` of `x` (`ratint` of a pair).
+pub(crate) fn ratint_pair(p: &Basic, q: &Basic, x: &Basic) -> R {
+    let t: Basic = crate::core::symbol::Symbol::new("t", &[]).0;
+    super::rationaltools::ratint(&super::rationaltools::Integrand::pair(p, q), x, &t, None)
 }
 
 pub(crate) fn non_elementary_integral(f: &Basic, x: &Basic) -> R {
@@ -2477,7 +2526,7 @@ fn exponent_vanishes(qds: &Basic, dtt: &Basic) -> PolyResult<bool> {
     Ok(true)
 }
 
-fn t2_plus_1(t: &Basic) -> TowerPoly {
+pub(crate) fn t2_plus_1(t: &Basic) -> TowerPoly {
     TowerPoly::from_list(
         &[
             RationalFunction::one(),
@@ -3203,15 +3252,31 @@ pub fn risch_integrate_separate(
         // integrated in the parameter of their conic
         return super::arcs::integrate_by_conic(f, x, handle_first, rewrite_complex, conds);
     }
+    let by_hand: bool = extension.is_some();
     let mut de: DifferentialExtension = match extension {
         Some(e) => e,
         None => match DifferentialExtension::new(f, x, handle_first, true, rewrite_complex) {
             Err(error) if unsupported_constant(&error) => {
                 let joined: Basic = joined_exponentials(f, x)?;
                 if joined == *f {
-                    // roots of functions of x: a change of variable which
-                    // makes the tower transcendental, or Trager's algorithm
-                    let found = super::algebraic::integrate_algebraic(f, x, handle_first, rewrite_complex, conds)?;
+                    // exponentials and tangents of algebraic functions: the
+                    // Risch algorithm on the curve of the radicals
+                    // (algebraic_exponential), before the changes of variable for
+                    // one plain radicand (a cheap curve), after them otherwise
+                    let mut found: Option<(Basic, Basic)> = integrate_algebraic_exponential(f, x, Stage::First)?;
+                    if found.is_none() {
+                        // roots of functions of x: a change of variable which
+                        // makes the tower transcendental, or Trager's algorithm
+                        found = super::algebraic::integrate_algebraic(f, x, handle_first, rewrite_complex, conds)?;
+                    }
+                    if found.is_none() {
+                        found = integrate_algebraic_exponential(f, x, Stage::Last)?;
+                    }
+                    if found.is_none() {
+                        // polynomials in logarithms (arcs) of algebraic functions
+                        // over the curve of the radicals (algebraic_primitive)
+                        found = integrate_primitive_over_curve(f, x, handle_first, conds)?;
+                    }
                     return found.ok_or(error);
                 }
                 return risch_integrate_separate(&joined, x, None, handle_first, rewrite_complex, conds);
@@ -3219,6 +3284,19 @@ pub fn risch_integrate_separate(
             found => found?,
         },
     };
+    if by_hand
+        && !de
+            .cases
+            .iter()
+            .any(|c| matches!(c, Case::OtherLinear | Case::OtherNonlinear))
+        && super::parametric::has_unlabeled_monomials(&de)
+    {
+        // a tower given by hand, with primitive, hyperexponential or hypertangent
+        // monomials which are not labeled (nonelementary ones such as erf or Ei):
+        // parametric; towers with monomials of other kinds (Riccati, Airy) go to
+        // nonlinear through the loop below
+        return super::parametric::integrate_unlabeled(f, &mut de, conds);
+    }
     let (mut fa, mut fd) = (de.fa.clone(), de.fd.clone());
     let mut result: Basic = Basic::zero();
     let cases: Vec<Case> = de.cases.iter().rev().copied().collect();
@@ -3241,19 +3319,13 @@ pub fn risch_integrate_separate(
             Case::Tan => integrate_hypertangent(&fa, &fd, &mut de)?,
             Case::Base => {
                 let (pe, qe) = (fa.as_expr()?, fd.as_expr()?);
-                let integrand = super::rationaltools::Integrand::pair(&pe, &qe);
-                let t: Basic = crate::core::symbol::Symbol::new("t", &[]).0;
-                (
-                    super::rationaltools::ratint(&integrand, &de.x, &t, None)?,
-                    Basic::zero(),
-                    false,
-                )
+                (ratint_pair(&pe, &qe, &de.x)?, Basic::zero(), false)
             }
-            _ => {
-                return Err(PolyError::NotImplemented(
-                    "Only exponential, logarithmic, hypertangent and primitive extensions are currently supported."
-                        .to_string(),
-                ))
+            // the other monomials of manual towers (Section 5 of the module
+            // nonlinear; NotImplementedError when their special polynomials are not
+            // known)
+            Case::OtherLinear | Case::OtherNonlinear => {
+                super::nonlinear::integrate_other_monomial(&fa, &fd, &mut de, None)?
             }
         };
         result = add(&[result, ans])?;
@@ -3324,6 +3396,12 @@ mod tests {
     }
 
     #[test]
+    fn a_special_factor_making_the_monomial_algebraic() {
+        let found = special_part_is_derivative(&poly("1"), &poly("t - 1"), &mut tower("t"));
+        assert!(matches!(found, Err(PolyError::Value(_))));
+    }
+
+    #[test]
     fn principal_parts_use_the_formal_derivative() {
         let (da, dd, h) = laurent_series(&poly("t"), &poly("(t - 2)**2"), &poly("t - 2"), 2, &tower("1/x")).unwrap();
         assert_eq!((da, dd, h), (poly("t"), poly("(t - 2)**2"), vec![poly("t"), poly("1")]));
@@ -3358,5 +3436,123 @@ mod tests {
             let found = risch_integrate(&parse(f).unwrap(), &x, None, "log", None, "piecewise").unwrap();
             assert_eq!(found.to_string(), expected);
         }
+    }
+
+    // (the answers of the Python for `integrals/risch/tests/test_round29_R2.py`)
+    #[test]
+    fn constants_and_tangents_through_exponentials() {
+        let x: Basic = parse("x").unwrap();
+        let mut wrong: Vec<String> = Vec::new();
+        for (f, rewrite_complex, first, expected) in [
+            ("2**x + 3**x", None, "log", "2**x/log(2) + 3**x/log(3)"),
+            (
+                "exp(x*log(2))/(exp(x*log(2)) + exp(x*log(3)))",
+                None,
+                "log",
+                "-x*log(3)/(-log(3) + log(2)) + log(exp(x*log(2)) + exp(x*log(3)))/(-log(3) + log(2))",
+            ),
+            (
+                "exp(x*log(2)) + exp(I*pi*x)",
+                None,
+                "log",
+                "exp(x*log(2))/log(2) - I*exp(I*pi*x)/pi",
+            ),
+            (
+                "exp(pi*x) + exp(x*log(2))",
+                None,
+                "log",
+                "exp(pi*x)/pi + exp(x*log(2))/log(2)",
+            ),
+            (
+                "exp(x/log(2)) + exp(x/log(3))",
+                None,
+                "log",
+                "exp(x/log(2))*log(2) + exp(x/log(3))*log(3)",
+            ),
+            (
+                "exp(E*x) + exp(x*exp(1/2))",
+                None,
+                "log",
+                "exp(-1)*exp(E*x) + exp(-1/2)*exp(x*exp(1/2))",
+            ),
+            (
+                "exp(x) + exp(2**(sqrt(2))*x)",
+                None,
+                "log",
+                "exp(x) + exp(2**(sqrt(2))*x)/2**(sqrt(2))",
+            ),
+            ("exp(x) + exp(x*exp(y))", None, "log", "exp(x) + exp(-y)*exp(x*exp(y))"),
+            (
+                "exp(I*x)*tan(x)",
+                Some(false),
+                "log",
+                "-exp(I*x) + RootSum(_i**2 + 1, Lambda(_i, _i*log(_i + exp(I*x))))",
+            ),
+            (
+                "exp(I*x)*tan(x)",
+                Some(false),
+                "exp",
+                "-exp(I*x) + RootSum(_i**2 + 1, Lambda(_i, _i*log(_i + exp(I*x))))",
+            ),
+            (
+                "exp(I*x)*tan(x)**2",
+                Some(false),
+                "log",
+                "I*exp(I*x) - log(exp(I*x) - I) + log(exp(I*x) + I) + 2*I*exp(I*x)/(exp(2*I*x) + 1)",
+            ),
+            (
+                "exp(I*x)*tan(x)**2",
+                Some(false),
+                "exp",
+                "I*exp(I*x) - log(exp(I*x) - I) + log(exp(I*x) + I) + 2*I*exp(I*x)/(exp(2*I*x) + 1)",
+            ),
+            (
+                "exp(I*x) + tan(x)",
+                Some(false),
+                "log",
+                "I*x - I*exp(I*x) - log(exp(2*I*x) + 1)",
+            ),
+            (
+                "exp(I*x) + tan(x)",
+                Some(false),
+                "exp",
+                "I*x - I*exp(I*x) - log(exp(2*I*x) + 1)",
+            ),
+            (
+                "exp(I*x/2)*tan(x)",
+                Some(false),
+                "log",
+                "-2*exp(I*x/2) + RootSum(_i**4 + 1, Lambda(_i, _i*log(_i + exp(I*x/2))))",
+            ),
+            (
+                "exp(I*x/2)*tan(x)",
+                Some(false),
+                "exp",
+                "-2*exp(I*x/2) + RootSum(_i**4 + 1, Lambda(_i, _i*log(_i + exp(I*x/2))))",
+            ),
+            (
+                "exp(I*x)*tan(2*x)",
+                Some(false),
+                "log",
+                "-exp(I*x) + RootSum(16*_i**4 + 1, Lambda(_i, _i*log(2*_i + exp(I*x))))",
+            ),
+            (
+                "exp(I*x)*tan(2*x)",
+                Some(false),
+                "exp",
+                "-exp(I*x) + RootSum(16*_i**4 + 1, Lambda(_i, _i*log(2*_i + exp(I*x))))",
+            ),
+        ] {
+            let found = risch_integrate(&parse(f).unwrap(), &x, None, first, rewrite_complex, "piecewise");
+            let text: String = found.map_or_else(|e| format!("{:?}", e), |e| e.to_string());
+            if text != expected {
+                wrong.push(format!("{}: {}", f, text));
+            }
+        }
+        for f in ["exp(pi*x) + exp(E*x)", "exp(EulerGamma*x) + exp(x)", "tan(atan(x)/2)"] {
+            let found = risch_integrate(&parse(f).unwrap(), &x, None, "log", None, "piecewise");
+            assert!(matches!(found, Err(PolyError::NotImplemented(_))), "{}", f);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

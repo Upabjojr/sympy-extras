@@ -6,12 +6,16 @@ pub mod algebraic_primitive;
 pub mod arcs;
 pub mod cancellation;
 pub mod cde;
+pub mod constants;
 pub mod hyperbolic;
 pub mod logderivative;
+pub mod nonlinear;
+pub mod parametric;
 pub mod polymatrix;
 pub mod prde;
 pub mod radical_tower;
 pub mod rationaltools;
+pub mod ratsols;
 pub mod rde;
 #[allow(clippy::module_inception)]
 pub mod risch;

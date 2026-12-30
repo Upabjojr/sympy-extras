@@ -35,9 +35,21 @@
 //! constraint matrix whose first entry is `1`. This needs no uniqueness of
 //! the solutions of the projected equations.
 //!
-//! What is still missing: a nonlinear monomial without a constant root of
-//! `Dt` of degree at most 2 over `QQ`, for which Bronstein gives no
-//! algorithm.
+//! * **A linear differential equation over C(x).** For a nonlinear monomial
+//!   over `k == C(x)` without such a root (a Riccati monomial `Dt == t**2 + x`,
+//!   an irreducible cubic `Dt == t**3 - 2`, a root depending on a parameter `Dt
+//!   == t**2 - a`) the coefficients of `q` below the leading one `y` are linear
+//!   differential expressions in `y`, and the low coefficients of the equation
+//!   are linear differential equations for `y` over `C(x)`, whose rational
+//!   solutions are computed by Abramov's algorithm ([`prde_cancel_ode`],
+//!   [`super::ratsols`]).
+//!
+//! What is still missing: a nonlinear monomial over a field other than `C(x)`
+//! without a constant root of `Dt` of degree at most 2 over `QQ`. There the
+//! linear differential equation has coefficients in `k` and its solutions in
+//! `k` are not computed ([`prde_cancel_nonlinear`] raises
+//! `NotImplementedError`); Bronstein gives no algorithm (Section 6.6 treats the
+//! hypertangent case only).
 
 #![allow(clippy::mutable_key_type)]
 
@@ -46,8 +58,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::logderivative::is_algebraic;
 use super::polymatrix::FieldMatrix;
 use super::prde::{all_coefficients_above, param_risch_de, parametric_log_deriv, prde_cancel_liouvillian, Fraction2};
+use super::ratsols::{apply_operator, rational_solutions, OperatorEquation, MAX_DEGREE};
 use super::rde::{below, is_oo, risch_de, Degree};
 use super::risch::{derivation, frac_in, in_t, is_non_elementary, non_elementary, DifferentialExtension};
+use super::specials::is_base_level;
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::basic::Basic;
 use crate::error::{PolyError, PolyResult};
@@ -192,16 +206,22 @@ pub fn constant_roots(de: &DifferentialExtension, polys: &[&TowerPoly]) -> PolyR
 /// Parametric polynomial Risch differential equation by projection at a
 /// constant special point.
 ///
-/// Given an integer `n`, `b` and `Q == [q1, ..., qm]` in `k[t]`, and a
-/// constant `alpha` of `k` with `Dt == 0` at `t == alpha`, return `H == [h1,
+/// Given an integer `n`, `b` and `Q == [q1, ..., qm]` in `k[t]`, and an
+/// element `alpha` of `k` with `D(alpha) == Dt` at `t == alpha` (a constant root
+/// of `Dt`, see [`constant_roots`], or any other solution in `k` of the
+/// differential equation of `t`, such as the rational solutions of a Riccati
+/// equation: [`super::specials::riccati_special_primes`]), return `H == [h1,
 /// ..., hr]` in `k[t]` and a matrix `A` with `m + r` columns and constant
 /// entries such that `Dq + b*q == Sum(ci*qi)` has a solution `q` in `k[t]`
 /// with `deg(q) <= n` and constant `ci` if and only if `q == Sum(dj*hj)` with
 /// `(c1, ..., cm, d1, ..., dr)` a constant solution of `A*x == 0`.
 ///
-/// `p == t - alpha` divides `Dp == Dt`, so for `q` in `k[t]` the value `w ==
-/// q(alpha)` solves `Dw + b(alpha)*w == Sum(ci*qi(alpha))`: the parametric
-/// Risch differential equation over `k` gives `w == Sum(dj*wj)` under
+/// `p == t - alpha` divides `Dp == Dt - D(alpha)` (`p` is special), and for `q`
+/// in `k[t]` the value `w == q(alpha)` in `k` has `Dw == (Dq)(alpha)`: writing
+/// `Dq == q^D + q'*Dt` (`q^D` the derivation of the coefficients), `Dw ==
+/// q^D(alpha) + q'(alpha)*D(alpha)` and `D(alpha) == Dt(alpha)`. So `w` solves
+/// `Dw + b(alpha)*w == Sum(ci*qi(alpha))`: the parametric Risch differential
+/// equation over `k` gives `w == Sum(dj*wj)` under
 /// constraints on `(c, d)`. Then `h == (q - w)/p` is in `k[t]` with `deg(h)
 /// <= n - 1` and `Dh + (b + Dp/p)*h` is `Sum(ci*(qi quo p)) - Sum(dj*((D(wj) +
 /// b*wj) quo p))`: the remainders by `p` add up to the projected equation,
@@ -231,14 +251,13 @@ pub fn prde_cancel_special(
         return Ok((Vec::new(), if a0.rows > 0 { a0 } else { FieldMatrix::zeros(1, m) }));
     }
     let p: TowerPoly = TowerPoly::from_list(&[RationalFunction::one(), alpha.neg()], &t);
-    let d: TowerPoly = in_t(&de.d, de)?;
-    if !d.rem(&p)?.is_zero() {
+    let (s, remainder) = derivation(&p, de, false)?.div(&p)?; // Dp/p
+    if !remainder.is_zero() {
         return Err(PolyError::Value(format!(
-            "Dt does not vanish at t == {} in prde_cancel_special().",
+            "t - ({}) is not a special polynomial in prde_cancel_special().",
             alpha
         )));
     }
-    let s: TowerPoly = d.exquo(&p)?; // Dp/p, as D(alpha) == 0
     let divisions: Vec<(TowerPoly, TowerPoly)> = q.iter().map(|qi| qi.div(&p)).collect::<PolyResult<_>>()?;
     let b_alpha: RationalFunction = b.eval(alpha);
     let (values, a) = below(de, |de| {
@@ -511,5 +530,246 @@ pub fn cancel_linear(b: &TowerPoly, c: &TowerPoly, n: Degree, de: &mut Different
     }
     let n: Degree = if is_oo(n) { linear_cancel_bound(b, c, de)? } else { n };
     let (h, a) = prde_cancel_liouvillian(b, std::slice::from_ref(c), n, de)?;
+    particular_solution(&h, &a, de)
+}
+
+/// `q == Sum(ops[l]*y^(l)) + Sum(c_i*cs[i])`: a coefficient of a solution as an
+/// affine expression in the leading coefficient `y` and the constants `c_i` of a
+/// parametric equation (`Affine`).
+#[derive(Clone, Debug)]
+struct Affine {
+    ops: Vec<RationalFunction>,
+    cs: Vec<RationalFunction>,
+}
+
+impl Affine {
+    /// `_affine_add`.
+    fn add(&self, other: &Affine) -> PolyResult<Affine> {
+        let zero: RationalFunction = RationalFunction::zero();
+        let ops: Vec<RationalFunction> = (0..self.ops.len().max(other.ops.len()))
+            .map(|l| self.ops.get(l).unwrap_or(&zero).add(other.ops.get(l).unwrap_or(&zero)))
+            .collect::<PolyResult<_>>()?;
+        let cs: Vec<RationalFunction> = self
+            .cs
+            .iter()
+            .zip(&other.cs)
+            .map(|(u, v)| u.add(v))
+            .collect::<PolyResult<_>>()?;
+        Ok(Affine { ops, cs })
+    }
+
+    /// `_affine_scale`.
+    fn scale(&self, k: &RationalFunction) -> PolyResult<Affine> {
+        Ok(Affine {
+            ops: self.ops.iter().map(|e| e.mul(k)).collect::<PolyResult<_>>()?,
+            cs: self.cs.iter().map(|e| e.mul(k)).collect::<PolyResult<_>>()?,
+        })
+    }
+
+    /// `D` of the expression over `C(x)` (`Dx == 1`, the `c_i` constants):
+    /// `D(a*y^(l)) == a'*y^(l) + a*y^(l + 1)` (`_affine_derivative`).
+    fn derivative(&self, x: &Basic) -> PolyResult<Affine> {
+        let mut ops: Vec<RationalFunction> = vec![RationalFunction::zero(); self.ops.len() + 1];
+        for (l, e) in self.ops.iter().enumerate() {
+            if !e.is_zero() {
+                ops[l] = ops[l].add(&e.diff(x)?)?;
+                ops[l + 1] = ops[l + 1].add(e)?;
+            }
+        }
+        Ok(Affine {
+            ops,
+            cs: self.cs.iter().map(|e| e.diff(x)).collect::<PolyResult<_>>()?,
+        })
+    }
+}
+
+/// The equation `Dq + b*q == Sum(ci*qi)` of [`prde_cancel_ode`]: the
+/// coefficients of its left side minus the right one, as affine expressions.
+struct Coefficients<'a> {
+    x: Basic,
+    d: &'a TowerPoly,
+    delta: i64,
+    b: &'a TowerPoly,
+    q: &'a [TowerPoly],
+    n: i64,
+}
+
+impl Coefficients<'_> {
+    /// The coefficient of `t**e` without the term of `q_skip`, `solution` the
+    /// coefficients of the solution known so far.
+    fn at(&self, e: i64, skip: Option<i64>, solution: &BTreeMap<i64, Affine>) -> PolyResult<Affine> {
+        let mut total: Affine = Affine {
+            ops: Vec::new(),
+            cs: self.q.iter().map(|qi| qi.nth(e).neg()).collect(),
+        };
+        let known = |j: i64| -> PolyResult<&Affine> {
+            solution
+                .get(&j)
+                .ok_or_else(|| PolyError::Value(format!("the coefficient {} of the solution is not known", j)))
+        };
+        if e <= self.n {
+            total = total.add(&known(e)?.derivative(&self.x)?)?;
+        }
+        for j in (e - self.delta + 1).max(0)..=self.n.min(e + 1) {
+            if Some(j) == skip {
+                continue;
+            }
+            let mut factor: RationalFunction = self.d.nth(e - j + 1).mul(&rf_int(j))?;
+            if e - j < self.delta && e - j >= 0 {
+                factor = factor.add(&self.b.nth(e - j))?;
+            }
+            if !factor.is_zero() {
+                total = total.add(&known(j)?.scale(&factor)?)?;
+            }
+        }
+        Ok(total)
+    }
+}
+
+/// The parametric cancellation case of a nonlinear monomial over `C(x)` by a
+/// linear differential equation for the leading coefficient.
+///
+/// `t` is a monomial over `k == C(x)` with `Dt == Sum(d_i*t**i)` of degree
+/// `delta >= 2`, `b` in `k[t]` has degree `delta - 1` and `lc(b) == -n*lc(Dt)`:
+/// the leading coefficients of `Dq` and `b*q` cancel for `q` of degree `n`.
+/// Returns `(H, A)` as [`prde_cancel_special`] does, for `Dq + b*q ==
+/// Sum(ci*qi)` with `deg(q) <= n`.
+///
+/// The coefficient of `t**e` of `Dq + b*q - Sum(ci*qi)` is `D(q_e) +
+/// Sum((j*d_(e - j + 1) + b_(e - j))*q_j) - C_e`, where the lowest index `j ==
+/// e - delta + 1` has the coefficient `(j - n)*d_delta`, nonzero for `j < n`. So
+/// the equations of the degrees `n + delta - 2`, ..., `delta - 1` give `q_(n -
+/// 1)`, ..., `q_0` as linear differential expressions in `y == q_n` and the
+/// `c_i`; the equations of the degrees `delta - 2`, ..., `0` are then linear
+/// differential equations for `y` over `C(x)` (the first one of order `n + 1`),
+/// and those above `n + delta - 2` linear conditions on the `c_i`. Their
+/// rational solutions ([`rational_solutions`]) are all the solutions. This needs
+/// no special polynomial (Bronstein's book solves the cancellation case of the
+/// hypertangent monomials only, Section 6.6; for the Riccati monomial `Dt == x -
+/// t**2`, `t == Ai'(x)/Ai(x)`, the equation is that of the symmetric powers of
+/// Airy's operator) (`prde_cancel_ode`).
+pub fn prde_cancel_ode(
+    b: &TowerPoly,
+    q: &[TowerPoly],
+    n: Degree,
+    de: &DifferentialExtension,
+) -> PolyResult<(Vec<TowerPoly>, FieldMatrix)> {
+    if is_oo(n) || !is_base_level(de) {
+        return Err(PolyError::Value(
+            "prde_cancel_ode() needs a finite n and a monomial over C(x)".to_string(),
+        ));
+    }
+    let x: Basic = de.T[0].clone();
+    let t: Basic = de.t.clone();
+    let d: TowerPoly = in_t(&de.d, de)?;
+    let delta: i64 = d.degree(None);
+    let b: TowerPoly = in_t(b, de)?;
+    let q: Vec<TowerPoly> = q.iter().map(|qi| in_t(qi, de)).collect::<PolyResult<_>>()?;
+    let m: usize = q.len();
+    if delta < 2 || b.degree(None) != delta - 1 || !b.LC().add(&d.LC().mul(&rf_int(n))?)?.is_zero() {
+        return Err(PolyError::Value(
+            "prde_cancel_ode() needs deg(b) == deg(Dt) - 1 and lc(b) == -n*lc(Dt)".to_string(),
+        ));
+    }
+    let coefficients: Coefficients = Coefficients {
+        x: x.clone(),
+        d: &d,
+        delta,
+        b: &b,
+        q: &q,
+        n,
+    };
+    let mut solution: BTreeMap<i64, Affine> = BTreeMap::new();
+    solution.insert(
+        n,
+        Affine {
+            ops: vec![RationalFunction::one()],
+            cs: vec![RationalFunction::zero(); m],
+        },
+    );
+    for e in ((delta - 1)..=(n + delta - 2)).rev() {
+        crate::timeout::check()?;
+        let j0: i64 = e - delta + 1;
+        let rest: Affine = coefficients.at(e, Some(j0), &solution)?;
+        let factor: RationalFunction = d.LC().mul(&rf_int(j0 - n))?.invert()?.neg();
+        solution.insert(j0, rest.scale(&factor)?);
+    }
+    let top: i64 = q
+        .iter()
+        .filter(|qi| !qi.is_zero())
+        .map(|qi| qi.degree(None))
+        .fold(n + delta - 1, i64::max);
+    let mut equations: Vec<OperatorEquation> = Vec::new();
+    for e in (0..delta - 1).chain(n + delta - 1..=top) {
+        let found: Affine = coefficients.at(e, None, &solution)?;
+        equations.push((found.ops, found.cs.iter().map(RationalFunction::neg).collect()));
+    }
+    let mut cs: Vec<Vec<RationalFunction>> = Vec::new();
+    let mut qs: Vec<TowerPoly> = Vec::new();
+    for (c, y) in rational_solutions(&equations, m, &x, MAX_DEGREE)? {
+        let mut found: Vec<RationalFunction> = Vec::new();
+        for affine in solution.range(0..).rev().map(|(_, affine)| affine) {
+            let mut value: RationalFunction = apply_operator(&affine.ops, &y, &x)?;
+            for (ci, part) in c.iter().zip(&affine.cs) {
+                if !ci.is_zero() && !part.is_zero() {
+                    value = value.add(&ci.mul(part)?)?;
+                }
+            }
+            found.push(value);
+        }
+        cs.push(c);
+        qs.push(TowerPoly::from_list(&found, &t));
+    }
+    if qs.is_empty() {
+        return Ok((Vec::new(), FieldMatrix::eye(m)));
+    }
+    let matrix: FieldMatrix = FieldMatrix::from_function(m, m + qs.len(), |i, j| {
+        if j >= m {
+            cs[j - m][i].neg()
+        } else if i == j {
+            RationalFunction::one()
+        } else {
+            RationalFunction::zero()
+        }
+    });
+    Ok((qs, matrix))
+}
+
+/// The parametric cancellation case of a nonlinear monomial (`deg(b) == deg(Dt) -
+/// 1`, `n == -lc(b)/lc(Dt)`), as [`prde_cancel_special`] answers it: by the
+/// projection at a constant root of `Dt` ([`special_points`]), over `C(x)` by the
+/// linear differential equation of the leading coefficient
+/// ([`prde_cancel_ode`]). `NotImplementedError` otherwise (over other fields
+/// without a constant root of `Dt`) (`prde_cancel_nonlinear`).
+pub fn prde_cancel_nonlinear(
+    b: &TowerPoly,
+    q: &[TowerPoly],
+    n: Degree,
+    de: &mut DifferentialExtension,
+) -> PolyResult<(Vec<TowerPoly>, FieldMatrix)> {
+    let data: Vec<&TowerPoly> = std::iter::once(b).chain(q).collect();
+    if let Some(point) = special_points(de, &data)?.first() {
+        return prde_cancel_at(b, q, n, de, point);
+    }
+    if is_base_level(de) {
+        return prde_cancel_ode(b, q, n, de);
+    }
+    Err(PolyError::NotImplemented(
+        "The cancellation case of a nonlinear monomial over a field other than C(x) without a constant root of its \
+         derivative is not implemented: it asks for the solutions in k of linear differential equations."
+            .to_string(),
+    ))
+}
+
+/// The non parametric form of [`prde_cancel_nonlinear`]: a solution of `Dq + b*q
+/// == c` with `deg(q) <= n`, or `NonElementaryIntegralException` when there is
+/// none (`cancel_nonlinear`).
+pub fn cancel_nonlinear(
+    b: &TowerPoly,
+    c: &TowerPoly,
+    n: Degree,
+    de: &mut DifferentialExtension,
+) -> PolyResult<TowerPoly> {
+    let (h, a) = prde_cancel_nonlinear(b, std::slice::from_ref(c), n, de)?;
     particular_solution(&h, &a, de)
 }
