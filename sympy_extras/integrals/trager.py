@@ -1550,7 +1550,17 @@ def _sums_over_roots(R: DensePoly[Fraction], r: DensePoly[Fraction], D: DensePol
     ``alpha`` (the integrand has rational coefficients). An even ``T``
     has ``-alpha`` among its roots, of the same class, so that the sum
     counts each class twice: ``kappa = 2``, ``1`` otherwise. ``None``
-    when every factor is written explicitly."""
+    when every factor is written explicitly.
+
+    The multiples of the divisor tried are the divisors of a proved bound
+    on the order of the torsion of the Jacobian over ``QQ(alpha)``
+    (:func:`~.curves_torsion.square_root_torsion_bound`); when none is
+    principal and ``alpha`` is outside the span over the rationals of the
+    other residues (:func:`~.curves_torsion.isolated_root`), the class is
+    proved not torsion and its part is left in the remainder (the integral
+    is not elementary); otherwise a class without a function found leaves
+    the question undecided."""
+    from .curves_torsion import LARGEST_TORSION_ORDER, isolated_root, square_root_torsion_bound, torsion_divisors
     choice = rootsum_choice()
     _, factors = R.factor_list()
     explicit = R.new([QQ.one])
@@ -1592,13 +1602,51 @@ def _sums_over_roots(R: DensePoly[Fraction], r: DensePoly[Fraction], D: DensePol
         cls: _ResidueClass[Number] = _ResidueClass(t, finite, Rational(0))
         found: Optional[tuple[DensePoly[Number], DensePoly[Number]]] = None
         n = cls.denominator
-        for k in range(1, _TORSION_BOUND + 1):
+        # the multiples k of the integral divisor D0 = cls.denominator*Delta(alpha)
+        # tried: 1, then the divisors of a proved bound B on the order of
+        # the torsion of the Jacobian over QQ(alpha) (from its reductions at
+        # primes of any residue degree: curves_torsion.square_root_torsion_bound),
+        # those up to LARGEST_TORSION_ORDER when B is larger (then not a proof),
+        # 2, ..., 12 when no bound is found
+        bound: Optional[int] = None
+        multiples = [1]
+        position = 0
+        while position < len(multiples):
+            k = multiples[position]
+            position += 1
             n = k * cls.denominator
             found = _function_with_divisor(cls, n, Q_L, None, x)
             if found is not None:
                 break
+            if position == 1:
+                bound = square_root_torsion_bound(list(Q.rep), list(T_.rep))
+                if bound is None:
+                    multiples.extend(range(2, _TORSION_BOUND + 1))
+                else:
+                    multiples.extend(k_ for k_ in torsion_divisors(bound) if k_ <= LARGEST_TORSION_ORDER)
         if found is None:
-            undecided = True
+            # No multiple k | B of D0 is principal over QQ(alpha), nor then over
+            # the algebraic closure (Hilbert 90: D0 is defined over QQ(alpha)), so
+            # D0 is not torsion: the order of a torsion point of J(QQ(alpha))
+            # divides B (good reduction at the primes used, and the reduction
+            # injective on the torsion prime to p: curves_torsion.torsion_bound).
+            # When alpha is outside the span over the rationals of the other
+            # residues (curves_torsion.isolated_root; the residues are the roots
+            # of R and, for an even degree of Q, at the two places at infinity
+            # opposite rational multiples of sqrt(lc(Q)): at a ramified place
+            # the residue is its own opposite, zero), the linear form
+            # "coordinate of alpha" on the span of the residues gives
+            # Delta(alpha) as one of Trager's divisors, which must be torsion
+            # if the integral is elementary (Liouville: h = v' + sum c_i
+            # u_i'/u_i, the residues sum c_i ord_P(u_i)): not elementary. The
+            # part of the class stays in the remainder, which the explicit
+            # logarithms then leave nonzero: the verdict True. Otherwise
+            # undecided.
+            residues = [list(f.rep) for f, _ in factors]
+            if Q.degree % 2 == 0:
+                residues.append([Fraction(1), Fraction(0), -Fraction(Q.LC)])
+            if bound is None or bound > LARGEST_TORSION_ORDER or not isolated_root(list(T_.rep), residues):
+                undecided = True
             continue
         u, v = smallest_scaling([found[0], found[1]], L)
         denominator = Q_L.new([L.one])

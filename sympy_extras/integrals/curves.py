@@ -129,7 +129,7 @@ from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import log
-from sympy_extras.integrals.curves_torsion import genus_of_orders, torsion_bound
+from sympy_extras.integrals.curves_torsion import genus_of_orders, normal_basis_of, torsion_bound
 from sympy_extras.ntheory.factor_ import factorint
 from sympy_extras.polys import densearith, densebasic, densetools
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
@@ -929,31 +929,108 @@ def _factors(p: KPoly, K: AlgebraicField) -> list[tuple[KPoly, int]]:
 def _basis_series(E: FunctionField[Number], basis: list[Element[Number]], branch: PuiseuxExpansion, order: int
                   ) -> list[LaurentSeries]:
     """The series of the basis elements along ``branch``, known below
-    `t^{\\text{order}}`."""
-    R = E.R
+    `t^{\\text{order}}`.
+
+    The numerators are evaluated with the series of `y` truncated as far
+    as the order asked allows (:func:`_evaluated_below`): the branches are
+    often known much further, for the largest multiple of a divisor, and
+    the products of the full series were most of the time of the
+    algorithm. The series are kept per basis and branch
+    (:data:`_SERIES`): the same branch is asked again at the same or a
+    lower order (the residue, then each multiple of a divisor), and the
+    series known below a larger order, truncated, is the series asked."""
+    key = (id(basis), id(branch))
+    found = _SERIES.get(key)
+    if found is not None and _same_list(found[0], basis) and found[1] is branch and order <= found[2]:
+        return [series.truncated(order) for series in found[3]]
+    result = _computed_basis_series(E, basis, branch, order)
+    if len(_SERIES) >= 256:
+        _SERIES.clear()
+    _SERIES[key] = (list(basis), branch, order, result)
+    return result
+
+
+#: the series of :func:`_basis_series` by the ids of the basis and the
+#: branch, with the basis (a copy of the list), the branch (kept alive,
+#: so that their ids are not reused while cached) and the order
+_SERIES: dict[tuple[int, int], tuple[list[Element[Number]], PuiseuxExpansion, int, list[LaurentSeries]]] = {}
+
+
+def _same_list(stored: list[Element[Number]], basis: list[Element[Number]]) -> bool:
+    """Whether ``basis`` holds the same elements as ``stored``."""
+    return len(stored) == len(basis) and all(a is b for a, b in zip(stored, basis))
+
+
+def _computed_basis_series(E: FunctionField[Number], basis: list[Element[Number]], branch: PuiseuxExpansion,
+                           order: int) -> list[LaurentSeries]:
+    """The series of :func:`_basis_series`, computed."""
     K = RATIONALS
     result: list[LaurentSeries] = []
+    for numerator, d in _basis_fractions(E, basis):
+        series_denominator = branch.evaluate(_poly_curve(d, K))
+        v_d = series_denominator.valuation()
+        if v_d is None:
+            raise ValueError("a denominator vanishing along the branch")
+        series_numerator = _evaluated_below(branch, numerator, order + v_d)
+        v_n = series_numerator.valuation()
+        relative = max(order - (v_n - v_d) + 1, 1) if v_n is not None else 1
+        result.append((series_numerator * series_denominator.inverse(relative)).truncated(order))
+    return result
+
+
+#: the numerators and denominators of :func:`_basis_fractions` by the id
+#: of the basis, with the basis (a copy of the list, which keeps the
+#: elements alive, so that their ids are not reused while cached)
+_BASIS_FRACTIONS: dict[int, tuple[list[Element[Number]], list[tuple[Curve, KPoly]]]] = {}
+
+
+def _basis_fractions(E: FunctionField[Number], basis: list[Element[Number]]) -> list[tuple[Curve, KPoly]]:
+    """Each element of ``basis`` as a polynomial in `z` and `y` over a
+    polynomial in `z` (its coordinates are in the powers of the integral
+    generator `a_n y`, the branches are those of `y`): the same for every
+    branch, computed once per basis (it was computed for every branch and
+    every order)."""
+    found = _BASIS_FRACTIONS.get(id(basis))
+    if found is not None and _same_list(found[0], basis):
+        return found[1]
+    R = E.R
+    K = RATIONALS
+    fractions_: list[tuple[Curve, KPoly]] = []
     for w in basis:
         d = R.one
         for c in w.coefficients:
             d = R.lcm(d, c.denom)
-        # the coordinates are in the powers of the integral generator a_n y,
-        # the branches are those of y
         numerator: Curve = {}
         unit_power = R.one
         for i, c in enumerate(w.coefficients):
             if c.numer:
                 numerator[i] = densebasic.dup_to_dict(R.mul(R.exquo(R.mul(c.numer, d), c.denom), unit_power), K)
             unit_power = R.mul(unit_power, E.unit)
-        series_denominator = branch.evaluate(_poly_curve(d, K))
-        v_d = series_denominator.valuation()
-        if v_d is None:
-            raise ValueError("a denominator vanishing along the branch")
-        series_numerator = branch.evaluate(numerator).truncated(order + v_d)
-        v_n = series_numerator.valuation()
-        relative = max(order - (v_n - v_d) + 1, 1) if v_n is not None else 1
-        result.append((series_numerator * series_denominator.inverse(relative)).truncated(order))
-    return result
+        fractions_.append((numerator, d))
+    if len(_BASIS_FRACTIONS) >= 8:
+        _BASIS_FRACTIONS.clear()
+    _BASIS_FRACTIONS[id(basis)] = (list(basis), fractions_)
+    return fractions_
+
+
+def _evaluated_below(branch: PuiseuxExpansion, p: Curve, target: int) -> LaurentSeries:
+    """The polynomial ``p`` in `z` and `y` along ``branch``, truncated
+    below `t^{\\text{target}}` (as ``branch.evaluate(p).truncated(target)``):
+    evaluated with the series of `y` truncated at `M`, from `M` = the
+    target plus the precision the products in `y` may lose (`|v(y)|` per
+    power for a pole), `M` raised by the deficit while the result is
+    known below less than the target, the whole series once `M` reaches
+    its order."""
+    known = branch.order
+    v_y = branch.series.valuation()
+    degree_y = max(p, default=0)
+    M = target + degree_y * max(0, -(v_y if v_y is not None else 0)) + 1
+    while known is None or M < known:
+        value = branch.evaluate(p, M)
+        if value.order is None or value.order >= target:
+            return value.truncated(target)
+        M += target - value.order + 1
+    return branch.evaluate(p).truncated(target)
 
 
 def _places(T: _Transformed, basis: list[Element[Number]], reduced: _Reduced, K: AlgebraicField,
@@ -1143,9 +1220,14 @@ def _function_with_divisor(T: _Transformed, basis: list[Element[Number]], orders
             theta_powers.append(LK.mul(theta_powers[-1], generator_K))
         series_basis = _basis_series(E, basis, branch, required)
         z_series = branch.x_series()
+        # the powers of z (exact: a monomial or a binomial in t) once, they
+        # were computed again for every unknown
+        z_powers = [LaurentSeries.constant(LK, LK.one)]
+        for _ in range(max(s for _, s in unknowns)):
+            z_powers.append(z_powers[-1] * z_series)
         columns: list[LaurentSeries] = []
         for i, s in unknowns:
-            columns.append((z_series.power(s) * series_basis[i]).truncated(required))
+            columns.append((z_powers[s] * series_basis[i]).truncated(required))
         for series in columns:
             if series.order is not None and series.order < required:
                 raise ValueError("insufficient precision in the divisor conditions")
@@ -1493,8 +1575,8 @@ def _normal_basis(E: FunctionField[Number]) -> tuple[list[Element[Number]], list
     rational is slower) and converted."""
     coefficients = [[c[0] if c else Fraction(0) for c in p] for p in E.curve]
     plain: FunctionField[Fraction] = FunctionField(coefficients, E.x, E.y, QQ)
-    basis = plain.normal_basis()
-    orders = plain.pole_orders_at_infinity(basis)
+    # (normal_basis_of: the coordinates at infinity kept along the steps)
+    basis, orders = normal_basis_of(plain)
 
     def lifted(p: list[Fraction]) -> KPoly:
         return [[c] if c else [] for c in p]

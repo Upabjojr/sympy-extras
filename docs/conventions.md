@@ -120,6 +120,7 @@ function (see AGENTS.md).
 | [Powers with a constant irrational exponent in the Risch algorithm](#parameters-in-the-risch-algorithm) | `x**pi` is `exp(pi*log(x))` in the tower, exact on the principal branch | none |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
 | [Non-elementary integrals on a curve of index n](#non-elementary-integrals-on-a-curve-of-index-n) | proved by reductions modulo primes; with parameters, generic, proved at one good value | none |
+| [Torsion bounds for a square root over a number field](#torsion-bounds-for-a-square-root-over-a-number-field) | proved from reductions at primes of any residue degree; multiples up to 144; an isolated residue; `None` otherwise | none |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
@@ -2223,6 +2224,48 @@ True
 False
 >>> is_nonelementary_algebraic(x/(x**3 - a)**Rational(2, 3), x)
 False
+
+```
+
+### Torsion bounds for a square root over a number field
+
+For an integrand rational in `x` and in one square root `y = sqrt(Q)`
+(`Q` squarefree, of genus one or more), the logarithmic part needs a
+multiple `k` of each residue divisor which is principal, over the field
+`L` of the residues. The order of a torsion divisor divides a bound `B`
+computed from the reductions of the curve modulo primes `p` of good
+reduction, at a prime of `L` above `p` of residue degree `f`: the order
+of the Jacobian over `F_(p^f)`, from its L-polynomial over `F_p`, is a
+multiple of the order of every torsion point prime to `p` (the reduction
+is injective on that torsion, Katz), and two primes or more give `B`
+(`curves_torsion.torsion_bound`; the same bound serves the general curves
+of `integrals.curves`). The choices:
+
+- **Primes of any residue degree.** The primes of residue degree one come
+  first; a field with few of them among the small primes also uses
+  primes of larger degree (in the field of a root of `t**3 + t + 1` the
+  primes above `5`, `7` and `19` have residue degree three), whose bounds
+  are larger. The alternative, primes of degree one only, left such
+  fields undecided.
+- **More primes while they lower the bound.** Four primes at least (fewer
+  when the bound is one), then more until two in a row leave it
+  unchanged, six at most: a smaller bound saves the search of the large
+  multiples, which is the costly part.
+- **Multiples up to 144.** The divisors of `B` up to 144 are tried. With
+  a larger bound only those are tried, and without a bound the multiples
+  up to the former limit; the answer is then `None` when none is
+  principal.
+- **An isolated residue.** "No multiple is principal" proves the integral
+  not elementary only for a residue outside the span over the rationals
+  of the others (its divisor is then one of Trager's coordinate
+  divisors); this is decided by the means of the roots of the minimal
+  polynomials of the other residues over the field of the residue
+  (`curves_torsion.isolated_root`). Otherwise the answer is `None`.
+
+```python
+>>> from sympy_extras.functions import sqrt
+>>> is_nonelementary_algebraic(1/((x**3 + x + 1)*sqrt(x**3 + 1)), x)
+True
 
 ```
 
