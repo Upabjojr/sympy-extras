@@ -28,6 +28,9 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::is;
 use crate::core::symbol::Dummy;
 use crate::error::{PolyError, PolyResult};
+use crate::integrals::risch::error_functions::erf_antiderivative;
+use crate::integrals::risch::logarithmic_integrals::li_antiderivative;
+use crate::integrals::risch::polylogarithms::dilog_antiderivative;
 use crate::random::PyRandom;
 
 type R = PolyResult<Basic>;
@@ -671,21 +674,6 @@ const INVERSE_HYPERBOLIC: [Function; 6] = [
 /// (`_hyperbolic`).
 fn hyperbolic(f: &Basic) -> bool {
     has_heads(f, &HYPERBOLIC) && !has_heads(f, &INVERSE_HYPERBOLIC)
-}
-
-// WAVE25: owned by error (integrals/risch/error_functions.rs)
-fn erf_antiderivative(_f: &Basic, _x: &Basic) -> OptR {
-    Ok(None)
-}
-
-// WAVE25: owned by error (integrals/risch/logarithmic_integrals.rs)
-fn li_antiderivative(_f: &Basic, _x: &Basic) -> OptR {
-    Ok(None)
-}
-
-// WAVE25: owned by error (integrals/risch/polylogarithms.rs)
-fn dilog_antiderivative(_f: &Basic, _x: &Basic) -> OptR {
-    Ok(None)
 }
 
 fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
