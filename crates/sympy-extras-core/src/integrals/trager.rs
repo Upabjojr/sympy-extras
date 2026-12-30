@@ -6189,9 +6189,9 @@ mod tests {
         assert_eq!(ratio_of(&poly(&[1, 0, 4, 7]), &poly(&[1, 0, 1, 1])), None);
     }
 
-    /// The residues of `M*y**k/(D*P) dx` at infinity: for a denominator `D =
-    /// 1` and `n k = d k' `, the leading terms by hand. The bug: the series of
-    /// `M/(D*P)` was taken from the constant coefficients.
+    /// The residues of `M*y**k/(D*P) dx` at infinity from the leading terms by
+    /// hand. The bug: the series of `M/(D*P)` was taken from the constant
+    /// coefficients.
     #[test]
     fn residue_at_infinity_of_leading_coefficients() {
         let one: QPoly = poly(&[1]);
@@ -6255,7 +6255,7 @@ mod tests {
         let xs: Symbol = Symbol(x());
         let over = |c: &[u64]| DensePoly::new(c, field, xs.clone());
         let p: DensePoly<FiniteField> = over(&[1, 0, 0, 1]);
-        // (0, 1) and (1, y) do not both exist: 1 + 1 = 2 is no cube; (0, b) with b**3 = 1
+        // the points (0, b) with b**3 = 1
         let place = |b: u64| Places::new(over(&[1, 0]), over(&[b]), 0, 0, p.clone(), 3).unwrap();
         let places = [place(1), place(2), place(4)];
         let coefficients: Vec<Rat> = vec![rat(1, 1), rat(-1, 1), rat(0, 1)];
