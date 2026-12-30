@@ -1167,7 +1167,7 @@ fn term_expr(e: Option<&Basic>) -> PolyResult<Basic> {
 
 /// The kinds of the generators of the structure theorems.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Exp,
     Log,
     Tan,
@@ -1188,9 +1188,9 @@ enum Kind {
 /// a logarithmic generator with `scale == n` stands for `n*t_i == log(a_i)`
 /// (`n*Dt_i == Da_i/a_i`) (`_Generator`).
 #[derive(Clone, Debug)]
-struct Generator {
-    kind: Kind,
-    index: usize,
+pub(super) struct Generator {
+    pub(super) kind: Kind,
+    pub(super) index: usize,
     argument: Option<RationalFunction>,
     scale: i64,
 }
@@ -1254,7 +1254,7 @@ impl Generator {
         }
     }
 
-    fn additive_element(&self, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
+    pub(super) fn additive_element(&self, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
         match self.kind {
             Kind::Exp => self.argument_element(de),
             Kind::Log => self.scaled_monomial(de),
@@ -1265,7 +1265,7 @@ impl Generator {
 
     /// The exponential of the additive term (up to a constant), an element of
     /// the field.
-    fn multiplicative_element(&self, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
+    pub(super) fn multiplicative_element(&self, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
         let a: RationalFunction = match self.kind {
             Kind::Exp => return Ok(RationalFunction::generator(&de.T[self.index])),
             Kind::Log => return self.argument_element(de),
@@ -1399,7 +1399,7 @@ fn unlabeled_generator(de: &DifferentialExtension, i: usize, has_i: bool) -> Pol
 /// field they do not contribute (Corollary 9.3.2 (i) and (ii)). Then the
 /// monomials which are not labeled, or whose argument is not given, at or below
 /// the current level ([`unlabeled_generator`]) (`_log_generators`).
-fn log_generators(de: &DifferentialExtension, tower: &StructureTower) -> PolyResult<Vec<Generator>> {
+pub(super) fn log_generators(de: &DifferentialExtension, tower: &StructureTower) -> PolyResult<Vec<Generator>> {
     let known = |kind: Kind, indices: &[usize]| -> Vec<Generator> {
         indices
             .iter()
@@ -1425,7 +1425,7 @@ fn log_generators(de: &DifferentialExtension, tower: &StructureTower) -> PolyRes
     Ok(gens)
 }
 
-fn parts_of(gens: &[Generator], de: &DifferentialExtension) -> PolyResult<Vec<RationalFunction>> {
+pub(super) fn parts_of(gens: &[Generator], de: &DifferentialExtension) -> PolyResult<Vec<RationalFunction>> {
     gens.iter().map(|g| g.part(de)).collect()
 }
 
@@ -1553,15 +1553,15 @@ fn tower_has_i(de: &DifferentialExtension, polys: &[&TowerPoly]) -> bool {
 /// labeled: `NotImplementedError` otherwise, unless `unlabeled` (the theorems of
 /// the exponentials and logarithms, where [`log_generators`] classifies the
 /// monomials which are not labeled).
-struct StructureTower {
+pub(super) struct StructureTower {
     exps: Vec<usize>,
     logs: Vec<usize>,
-    tans: Vec<usize>,
-    atans: Vec<usize>,
+    pub(super) tans: Vec<usize>,
+    pub(super) atans: Vec<usize>,
     has_i: bool,
 }
 
-fn structure_tower(de: &DifferentialExtension, polys: &[&TowerPoly], unlabeled: bool) -> PolyResult<StructureTower> {
+pub(super) fn structure_tower(de: &DifferentialExtension, polys: &[&TowerPoly], unlabeled: bool) -> PolyResult<StructureTower> {
     let top: usize = current_top(de);
     if !unlabeled && (0..top).any(|i| !matches!(de.exts.get(i), Some(Some(_)))) {
         return Err(PolyError::NotImplemented(
@@ -1588,7 +1588,7 @@ fn structure_tower(de: &DifferentialExtension, polys: &[&TowerPoly], unlabeled: 
 /// Baker, Lindemann--Weierstrass and Gelfond--Schneider ([`super::constants`];
 /// `NotImplementedError` when no theorem decides it, such as for `pi` and `E`)
 /// (`_structure_solve`).
-fn structure_solve(
+pub(super) fn structure_solve(
     parts: &[RationalFunction],
     rhs: &RationalFunction,
     de: &DifferentialExtension,
