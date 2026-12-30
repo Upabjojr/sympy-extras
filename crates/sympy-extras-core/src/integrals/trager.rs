@@ -4,13 +4,38 @@
 //! with a given divisor), and the roots of index `n >= 3` by components on
 //! the curve `y**n = P`.
 //!
+//! **The torsion test** (`y**n = P`). A divisor reduced modulo a prime `p >=
+//! 3` of the field of the residues, unramified and of residue degree one,
+//! where the curve and the places have good reduction, has the order of the
+//! divisor when the divisor is torsion (the reduction is injective on the
+//! torsion of the Jacobian: Katz 1981). That order divides the order of the
+//! Jacobian over `GF(p)` and the bound of [`superelliptic`] on the torsion
+//! over the field, so it is found by the linear algebra over the prime field
+//! and only that order is tried over the field of the residues; two
+//! reductions of different orders, a reduction of none of the possible
+//! orders, or a divisor not principal at that order prove the divisor not
+//! torsion and the integral not elementary. Without such a prime the divisors
+//! of the bound are tried, and without a bound the multiples up to twelve: a
+//! failure is then left undecided. When the number field of all the residues
+//! is too large, one orbit of places may still prove the integral not
+//! elementary ([`orbit_verdict`]).
+//!
+//! **Parameters** (`y**n = P`). The Hermite reduction runs over `QQ(a, ...)`
+//! (generic values). When the norms of the residues are rational functions of
+//! the parameters whose `n`-th roots become rational after `a = delta**N`, the
+//! logarithmic part is found over `K(delta, ...)`, and `delta = a**(1/N)` gives
+//! the antiderivative for every `a`; otherwise the verdict at values of the
+//! parameters where the reduced differential specializes well decides the
+//! integral when it is not elementary there ([`parametric_component`]).
+//!
 //! The Python module is generic over the field of the constants (`QQ`,
 //! the rational functions of the parameters, a number field, both, `EX`):
 //! here [`Field`] is generic over the [`Domain`] and the five cases are
 //! monomorphised where Python dispatches at run time.
 
 // References: B. M. Trager, Integration of algebraic functions, PhD thesis, MIT, 1984;
-// M. Bronstein, Symbolic integration tutorial, ISSAC 1998, section 4.
+// M. Bronstein, Symbolic integration tutorial, ISSAC 1998, section 4;
+// J. H. Davenport, On the integration of algebraic functions, LNCS 102, Springer, 1981.
 
 #![allow(clippy::mutable_key_type)]
 #![allow(clippy::needless_range_loop)]
@@ -35,6 +60,7 @@ use crate::polys::domains::{
 use crate::polys::euclidtools::dup_resultant;
 use crate::polys::numberfields::qqbar::{algebraic_roots, primitive_element, Algebraic};
 use crate::polys::polyclasses::DensePoly;
+use crate::polys::rings::PolyElement;
 
 type R = PolyResult<Basic>;
 
@@ -4038,9 +4064,9 @@ impl<D: Domain> Places<D> {
     }
 
     /// `W` with `W**n == P` modulo `G**N`, by Hensel's lifting with the
-    /// precision doubled at each step (`W - (W**n - P)*I` and `I*(2 - n*W**(n
-    /// - 1)*I)` modulo `G**(2*N)`), continued from the largest precision
-    /// computed so far.
+    /// precision doubled at each step (`W - (W**n - P)*I` and
+    /// `I*(2 - n*W**(n - 1)*I)` modulo `G**(2*N)`), continued from the largest
+    /// precision computed so far.
     fn branch(&self, big_n: usize) -> PolyResult<DensePoly<D>> {
         let (mut precision, mut w, mut inv) = self.lifted.borrow().clone();
         let k: &D = &self.p.domain;

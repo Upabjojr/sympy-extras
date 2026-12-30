@@ -176,13 +176,13 @@ impl LogField {
         // t**k as coordinates, low degree first, multiplied by t each step
         let mut coordinates: Vec<u64> = vec![0; i];
         coordinates[0] = 1;
-        let mut powers: Vec<u64> = vec![0; order];
+        let mut powers: Vec<u64> = Vec::with_capacity(order);
         for k in 0..order {
             if k % 4096 == 0 {
                 crate::timeout::check()?;
             }
             let code: u64 = coordinates.iter().rev().fold(0, |code, c| code * p + c);
-            powers[k] = code;
+            powers.push(code);
             log[code as usize] = k as i64;
             // times t, reduced by the monic modulus (low degree first: m_0 + ... + t**i)
             let top: u64 = coordinates[i - 1];
