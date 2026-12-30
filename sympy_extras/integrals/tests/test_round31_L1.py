@@ -221,3 +221,26 @@ def test_products_of_radicals_in_the_constants() -> None:
     G = _antiderivative(g)
     _check_derivative(G, g, [_r(-3), _r(0), _r(1, 2), _r(4)])
     _check_increment(G, lambda t: 3*t/(mpmath.sqrt((t**2 - 2*t + 5)*(t**2 + 2*t + 2))*(t**2 + 2)), _r(-3), _r(4))
+
+
+def test_several_roots_change_their_sign_at_infinity() -> None:
+    # sqrt(x)*sqrt(x**3 + 1) is sqrt(x**4 + x) for x > 0 and its opposite
+    # for x < -1: the interval through infinity is cut there (it was
+    # refused, its check failing on one side)
+    f = sqrt(x)/sqrt(x**3 + 1) + sqrt(x)*sqrt(x**3 + 1)
+    F = elliptic_antiderivative(f, x)
+    assert F is not None
+    assert isinstance(F, Piecewise)
+    _check_derivative(F, f, [_r(1, 2), _r(3), _r(-2), _r(-7)])
+    _check_increment(F, lambda t: mpmath.sqrt(t)/mpmath.sqrt(t**3 + 1) + mpmath.sqrt(t)*mpmath.sqrt(t**3 + 1),
+                     _r(-5), _r(-3, 2))
+
+
+def test_variable_with_assumptions() -> None:
+    # the cells are found for a plain variable (a positive x made the
+    # checks at the negative points of the other cell fail)
+    xp = Symbol('x', positive=True)
+    f = 1/sqrt(xp**3 - xp)
+    F = elliptic_antiderivative(f, xp)
+    assert F is not None
+    assert F == sqrt(2)*elliptic_f(asin(sqrt(xp - 1)/sqrt(xp)), _r(1, 2))

@@ -130,7 +130,11 @@ cancels with one of the odd part), `\Pi(n)` is written in its real form
 of the odd part as logarithms of squares, so that the sum is real and
 continuous there. When `P > 0` on several cells (a cubic with three real
 roots, a quartic with four) the answer is a ``Piecewise`` by cell, the
-last cell with the condition ``True``. The modulus is the one of the
+last cell with the condition ``True``; for several square roots, whose
+product may change its sign at infinity, the cell through infinity is cut
+there into two pieces. The variable is replaced by one without
+assumptions for the computation (the answer holds where the assumptions
+put it). The modulus is the one of the
 Möbius map: `x^4 + 1` gives `m = 12\sqrt 2 - 16`, not the `1/2` of the
 quadratic substitution `x = \tan(\theta/2)`.
 
@@ -1512,6 +1516,15 @@ def elliptic_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = N
 
 
 def _antiderivative(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """:func:`elliptic_antiderivative` for a variable without assumptions
+    (the cells and their checks reach the negative values of a positive
+    ``x``; the answer holds where the assumptions put it)."""
+    plain = _fresh('x')
+    found = _plain_antiderivative(_replaced(f, {x: plain}), plain, assumptions)
+    return None if found is None else _replaced(found, {plain: x})
+
+
+def _plain_antiderivative(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     from .risch.rationaltools import ratint
     from .trager import trager_reduce
     parsed = _parse(f, x)
@@ -1551,15 +1564,21 @@ def _antiderivative(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Ex
             if found is None:
                 return None
             piece = piece + constants.restore(found[0]) + _simplified(constants.restore(found[1])) * root
-        sign = 1
-        if not parsed.single:
-            decided = _cell_sign(parsed.root, root, cell, x, constants)
-            if decided is None:
+        # several roots: their product is sqrt(P) times a sign which may
+        # change at infinity (sqrt(x)*sqrt(x**3 + 1) on x > 0 and x < -1)
+        parts = [cell]
+        if not parsed.single and cell.wraps:
+            parts = [_Cell(cell.a, None, [], False), _Cell(None, cell.b, [], False)]
+        for part in parts:
+            sign = 1
+            if not parsed.single:
+                decided = _cell_sign(parsed.root, root, part, x, constants)
+                if decided is None:
+                    return None
+                sign = decided
+            if not _checked(sign * piece, f - parsed.A, sign * algebraic, x, part, constants):
                 return None
-            sign = decided
-        if not _checked(sign * piece, f - parsed.A, sign * algebraic, x, cell, constants):
-            return None
-        pieces.append((sign * piece, _restored_condition(cell, x, constants)))
+            pieces.append((sign * piece, _restored_condition(part, x, constants)))
     if parsed.single:
         # the elementary part is the same on every cell
         pieces = [(piece - elementary, condition) for piece, condition in pieces]
