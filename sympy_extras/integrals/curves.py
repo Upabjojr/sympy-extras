@@ -83,12 +83,17 @@ function fields, Puiseux expansions and number fields are those of
 every coefficient is a list of rationals), the expressions are cancelled
 by :func:`sympy_extras.polys.polytools.cancel`.
 :mod:`sympy_extras.integrals.curves_sympy` is its face on SymPy objects.
-The generator of the number field of the residues is written as the
-largest real root of its minimal polynomial (an
+The logarithmic part of an integral found is written per class of
+conjugate residues (:mod:`sympy_extras.integrals.curves_logarithms`:
+sums over the roots, closed forms, real forms). Otherwise the generator
+of the number field of the residues is written as the largest real root
+of its minimal polynomial (an
 :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`) or in
 radicals; a field without real generator and not in radicals has no
-expression here (:meth:`CurveIntegral.elementary_part` takes one, which
-the face gives as SymPy's ``CRootOf``).
+expression here: the logarithms are summed over its conjugates
+(:meth:`CurveIntegral.summed`), or :meth:`CurveIntegral.elementary_part`
+takes an expression for it (the face gives SymPy's ``CRootOf`` when the
+explicit form is forced).
 
 Examples
 ========
@@ -1268,8 +1273,11 @@ class CurveIntegral:
         K = self.residue_field
         x = self.integrand.x
         if real and generator_expr.has(I):
+            from sympy_extras._timeout import attempt
+
             from .curves_logarithms import real_logarithms
-            found = real_logarithms(T, self.logs, K, generator_expr)
+            # (a step which gives up leaves the complex form)
+            found = attempt(lambda: real_logarithms(T, self.logs, K, generator_expr), None, native=True)
             if found is not None:
                 return found
         total: Expr = Integer(0)
