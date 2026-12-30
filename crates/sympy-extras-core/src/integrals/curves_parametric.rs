@@ -32,9 +32,24 @@
 //!    elementary**. Two specialisations are tried, each within the time limit
 //!    of the package.
 //!
-//! What is not done with parameters: the logarithmic part (its residues are
-//! algebraic over `C`); when no criterion applies the integral is left
-//! **undecided** and the remainder `h` returned.
+//! 5. **The logarithmic part** over the field of the residues
+//!    ([`super::curves_parametric_logs`]): the residues at the places above
+//!    the roots of `D` where the curve does not ramify are the eigenvalues of
+//!    `A/D'` on `O/D O`; their splitting field `K` over `C` is built by
+//!    primitive elements; the divisors of a `Q`-basis of the residues are sums
+//!    of classes of places of the same residue, found by idempotents, and a
+//!    function with a multiple of each divisor by linear algebra over `K`. On
+//!    a curve of genus zero every divisor is principal; otherwise the order of
+//!    each divisor is that of its reduction at a good specialisation of the
+//!    parameters (Trager's torsion test, bounded there by the reduction modulo
+//!    primes), and a divisor whose reduction is not torsion proves the integral
+//!    **not elementary**. The sum `sum_j c_j u_j'/u_j` is checked to be `h`
+//!    exactly over `K`; the coefficients and the arguments of the logarithms
+//!    are then written with radicals of the parameters when every step of the
+//!    tower of `K` is a binomial or a quadratic. When the field of the residues
+//!    is too large, a pole ramifies, or no good specialisation is found, the
+//!    integral is left **undecided** with the remainder `h`, after step 4 for
+//!    the moving pole.
 //!
 //! **Generic parameters.** The computation divides by rational functions of
 //! the parameters: the elementary part is an antiderivative for the values
@@ -58,12 +73,13 @@ use crate::core::mul::mul;
 use crate::core::power::pow;
 use crate::core::{Dummy, Symbol};
 use crate::error::{value_error, PolyError, PolyResult};
+use crate::functions::elementary::exponential::log;
 use crate::numbers::{Int, Rat};
 use crate::polys::densebasic::{dup_degree, dup_strip};
 use crate::polys::densetools::dup_eval;
 use crate::polys::domains::{
-    Domain, FracElement, PolynomialRing, RationalField, SparseFracElement, SparseFractionField, SparsePolynomialRing,
-    QQ,
+    Domain, FracElement, FractionField, PolynomialRing, RationalField, SparseFracElement, SparseFractionField,
+    SparsePolynomialRing, QQ,
 };
 use crate::polys::euclidtools::{dup_discriminant, dup_gcd};
 use crate::polys::functionfields::{inverse_matrix, Element, FunctionField};
@@ -78,6 +94,7 @@ use super::curves::{
     is_rational_function, multiples_after_one, name_of, orders_needed, places_of, residue_field, substituted_fraction,
     unit_monomial, unless_value_error, Algebra, AlgebraicIntegrand, FactorKey, Generator, KPoly, Reduced,
 };
+use super::curves_parametric_logs::{logarithmic_part, ExtensionField, KElement, LogarithmicPart, ResidueField};
 
 /// The field of the parameters.
 pub type ConstantField = SparseFractionField<RationalField>;
@@ -451,6 +468,87 @@ impl ParametricIntegrand {
         let inverse: Basic = pow(&self.poly_expr(&denominator, &self.x)?, &int(-1))?;
         cancel(&mul(&[add(&terms)?, inverse])?, &[])
     }
+
+    /// An element of an extension of the field of the parameters as an
+    /// expression in the parameters and radicals; `Value` when its generator
+    /// has none (`field_expr`).
+    pub fn field_expr(&self, field: &ResidueField, c: &KElement) -> PolyResult<Basic> {
+        let Some(e) = field.expression(c)? else {
+            return Err(value_error(
+                "the generator of the field of the residues has no expression in radicals".to_string(),
+            ));
+        };
+        if self.restore.is_empty() {
+            return Ok(e);
+        }
+        xreplace_evaluated(&e, &self.restore)
+    }
+
+    /// `_field_poly_expr`.
+    fn field_poly_expr(&self, field: &ResidueField, p: &[KElement]) -> PolyResult<Basic> {
+        let mut parts: Vec<Basic> = Vec::new();
+        for (i, c) in p.iter().enumerate() {
+            if !c.is_empty() {
+                let k: usize = p.len() - 1 - i;
+                let value: Basic = self.field_expr(field, c)?;
+                parts.push(match k {
+                    0 => value,
+                    1 => mul(&[value, self.x.clone()])?,
+                    _ => mul(&[value, pow(&self.x, &int(k as i64))?])?,
+                });
+            }
+        }
+        add(&parts)
+    }
+
+    /// [`ParametricIntegrand::radicals_expr`] for coordinates over an
+    /// extension of the field of the parameters (`radicals_expr_over`).
+    pub fn radicals_expr_over(
+        &self,
+        coordinates: &[FracElement<KElement>],
+        field: &ResidueField,
+        kx: &FractionField<ExtensionField>,
+    ) -> PolyResult<Basic> {
+        let r = &kx.ring;
+        let mut totals: Vec<FracElement<KElement>> = Vec::new();
+        for j in 0..self.algebra.monomials.len() {
+            let mut total: FracElement<KElement> = kx.zero();
+            for (i, c) in coordinates.iter().enumerate() {
+                let v: &CFraction = &self.power_matrix[i][j];
+                if !c.numer.is_empty() && !v.numer.is_empty() {
+                    let lifted: FracElement<KElement> = FracElement {
+                        numer: field.constant_poly(&v.numer),
+                        denom: field.constant_poly(&v.denom),
+                    };
+                    total = kx.add(&total, &kx.mul(c, &lifted));
+                }
+            }
+            totals.push(total);
+        }
+        let mut denominator: Vec<KElement> = r.one();
+        for c in &totals {
+            if !c.numer.is_empty() {
+                denominator = r.lcm(&denominator, &c.denom);
+            }
+        }
+        let mut terms: Vec<Basic> = Vec::new();
+        for (monomial, c) in self.algebra.monomials.iter().zip(&totals) {
+            if c.numer.is_empty() {
+                continue;
+            }
+            let numerator: Vec<KElement> = r.exquo(&r.mul(&c.numer, &denominator), &c.denom)?;
+            let mut factors: Vec<Basic> = Vec::new();
+            for (g, e) in self.generators.iter().zip(monomial) {
+                factors.push(pow(&g.original, &int(i64::from(*e)))?);
+            }
+            terms.push(mul(&[self.field_poly_expr(field, &numerator)?, mul(&factors)?])?);
+        }
+        if terms.is_empty() {
+            return Ok(Basic::zero());
+        }
+        let inverse: Basic = pow(&self.field_poly_expr(field, &denominator)?, &int(-1))?;
+        cancel(&mul(&[add(&terms)?, inverse])?, &[])
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -539,6 +637,26 @@ impl<'a> Transformed<'a> {
         }
         self.integrand.radicals_expr(&coordinates)
     }
+
+    /// An element of the field in `z` over an extension of the field of the
+    /// parameters as an expression in `x`, the original radicals, the
+    /// parameters and the radicals of the extension (`to_x_expr_over`).
+    pub fn to_x_expr_over(&self, e: &Element<ExtensionField>, field: &ResidueField) -> PolyResult<Basic> {
+        let k: &ExtensionField = &field.k;
+        let kz: FractionField<ExtensionField> = FractionField::new(PolynomialRing::new(k.clone(), &name_of(&self.z)));
+        let kx: FractionField<ExtensionField> =
+            FractionField::new(PolynomialRing::new(k.clone(), &name_of(&self.integrand.x)));
+        let unit: FracElement<KElement> = kz.from_ring(&field.constant_poly(&self.field.unit));
+        let a: Vec<KElement> = vec![k.one()];
+        let b: Vec<KElement> = dup_strip(&[k.one(), k.from_int(-self.n)], k);
+        let mut coordinates: Vec<FracElement<KElement>> = Vec::new();
+        let mut scale: FracElement<KElement> = kz.one();
+        for c in &e.coefficients {
+            coordinates.push(substituted_fraction(&kz.mul(c, &scale), &a, &b, &kx)?);
+            scale = kz.mul(&scale, &unit);
+        }
+        self.integrand.radicals_expr_over(&coordinates, field, &kx)
+    }
 }
 
 /// An integer which is neither a pole of the integrand nor a root of the
@@ -572,16 +690,24 @@ fn regular_integer(integrand: &ParametricIntegrand) -> PolyResult<i64> {
 // ---------------------------------------------------------------------
 // The algorithm
 
-/// What decided the integral (`ParametricCurveIntegral.reason`).
+/// What decided the integral (`ParametricCurveIntegral.reason`), or why the
+/// logarithmic part is undecided (`LogarithmicPart.reason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     Elementary,
     PoleAtInfinity,
     FirstKind,
-    /// at a specialisation of the parameters
     NotTorsion,
-    /// the logarithmic part with parameters, not done
+    /// the logarithmic part undecided
     Residues,
+    /// constants of the curve larger than the field of the parameters
+    Constants,
+    /// a residue at a ramified place
+    RamifiedPoles,
+    /// a splitting field of the residues which is too large
+    FieldOfTheResidues,
+    /// no bound on the torsion
+    Torsion,
 }
 
 impl Reason {
@@ -593,6 +719,10 @@ impl Reason {
             Reason::FirstKind => "first kind",
             Reason::NotTorsion => "not torsion",
             Reason::Residues => "residues",
+            Reason::Constants => "constants",
+            Reason::RamifiedPoles => "ramified poles",
+            Reason::FieldOfTheResidues => "field of the residues",
+            Reason::Torsion => "torsion",
         }
     }
 }
@@ -600,26 +730,63 @@ impl Reason {
 /// The pieces of the integral of an algebraic integrand with parameters: the
 /// elementary part `g` of the Hermite reduction, the verdict `nonelementary`
 /// (`Some(true)` when the integral is proved not elementary for generic
-/// parameters, `Some(false)` when `g` is an antiderivative, `None` when
-/// undecided) with its reason, and the integrand left (in `z`, `None` when
-/// nothing is left) (`ParametricCurveIntegral`).
+/// parameters, `Some(false)` when the elementary part is an antiderivative,
+/// `None` when undecided) with its reason, the integrand left by the Hermite
+/// reduction (in `z`, `None` when nothing is left) and the logarithms which
+/// integrate it when the integral is elementary (`ParametricCurveIntegral`).
 pub struct ParametricCurveIntegral<'a> {
     pub transformed: Transformed<'a>,
     pub g: CElement,
     pub nonelementary: Option<bool>,
     pub reason: Reason,
+    /// what the Hermite reduction leaves (`None` when nothing)
     pub remainder: Option<CElement>,
+    /// the logarithmic part when it accounts for the whole remainder of the
+    /// Hermite reduction (`None` otherwise)
+    pub logarithms: Option<LogarithmicPart>,
 }
 
 impl ParametricCurveIntegral<'_> {
     /// The elementary part found, in `x`, the original radicals and the
-    /// parameters (`elementary_part`).
+    /// parameters, with the logarithms when the integral is elementary (their
+    /// coefficients and arguments in radicals of the parameters: `Value` when
+    /// the field of the residues has no generator in radicals)
+    /// (`elementary_part`).
     pub fn elementary_part(&self) -> PolyResult<Basic> {
+        let t = &self.transformed;
+        let mut terms: Vec<Basic> = vec![t.to_x_expr(&self.g)?];
+        if let Some(LogarithmicPart {
+            field: Some(field),
+            terms: logarithms,
+            ..
+        }) = &self.logarithms
+        {
+            for term in logarithms {
+                let coefficient: Basic = t.integrand.field_expr(field, &term.coefficient)?;
+                terms.push(mul(&[coefficient, log(&t.to_x_expr_over(&term.u, field)?)?])?);
+            }
+        }
+        add(&terms)
+    }
+
+    /// The elementary part of the Hermite reduction alone (`hermite_part`).
+    pub fn hermite_part(&self) -> PolyResult<Basic> {
         self.transformed.to_x_expr(&self.g)
     }
 
-    /// The remaining integrand in `x` (`remainder_expr`).
+    /// The integrand left in `x`: zero when the logarithms account for it (see
+    /// [`ParametricCurveIntegral::hermite_remainder_expr`])
+    /// (`remainder_expr`).
     pub fn remainder_expr(&self) -> PolyResult<Basic> {
+        if self.logarithms.is_some() && self.nonelementary == Some(false) {
+            return Ok(Basic::zero());
+        }
+        self.hermite_remainder_expr()
+    }
+
+    /// The integrand left by the Hermite reduction alone, in `x`
+    /// (`hermite_remainder_expr`).
+    pub fn hermite_remainder_expr(&self) -> PolyResult<Basic> {
         let Some(remainder) = &self.remainder else {
             return Ok(Basic::zero());
         };
@@ -665,17 +832,44 @@ pub fn integrate_on_parametric_curve(integrand: &ParametricIntegrand) -> PolyRes
             nonelementary: Some(false),
             reason: Reason::Elementary,
             remainder: None,
+            logarithms: None,
         });
     };
     let remainder: CElement = combination(field, &a, &d, &basis)?;
+    let mut logarithms: Option<LogarithmicPart> = None;
     let (nonelementary, reason): (Option<bool>, Reason) = if pole > -2 {
         (Some(true), Reason::PoleAtInfinity)
     } else if vanishes_above_the_poles(field, &a, &d, &basis)? {
         (Some(true), Reason::FirstKind)
-    } else if not_torsion_at_a_specialisation(&transformed, &basis, &orders, &a, &d)? {
-        (Some(true), Reason::NotTorsion)
     } else {
-        (None, Reason::Residues)
+        // the logarithmic part over the field of the residues, within the
+        // time limit of the package (undecided otherwise)
+        let found: Option<LogarithmicPart> =
+            crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+                logarithmic_part(
+                    field,
+                    &basis,
+                    &orders,
+                    &a,
+                    &d,
+                    &remainder,
+                    &integrand.curve_coefficients,
+                )
+            })?;
+        match found {
+            Some(part) if part.nonelementary == Some(false) => {
+                logarithms = Some(part);
+                (Some(false), Reason::Elementary)
+            }
+            Some(part) if part.nonelementary == Some(true) => (Some(true), part.reason),
+            _ => {
+                if not_torsion_at_a_specialisation(&transformed, &basis, &orders, &a, &d)? {
+                    (Some(true), Reason::NotTorsion)
+                } else {
+                    (None, Reason::Residues)
+                }
+            }
+        }
     };
     Ok(ParametricCurveIntegral {
         transformed,
@@ -683,6 +877,7 @@ pub fn integrate_on_parametric_curve(integrand: &ParametricIntegrand) -> PolyRes
         nonelementary,
         reason,
         remainder: Some(remainder),
+        logarithms,
     })
 }
 
@@ -753,7 +948,7 @@ fn polynomial_value(p: &PolyElement<RationalField>, point: &[Rat]) -> Rat {
 }
 
 /// The value of `c` at `point` (`None` at a pole) (`_specialised`).
-fn specialised(c: &Constant, point: &[Rat]) -> Option<Rat> {
+pub(crate) fn specialised(c: &Constant, point: &[Rat]) -> Option<Rat> {
     let denominator: Rat = polynomial_value(&c.denom, point);
     if denominator.is_zero() {
         return None;
@@ -780,7 +975,7 @@ fn rational_poly(p: &CPoly) -> Option<KPoly> {
 }
 
 /// The specialisations tried for `k` parameters (`_points`).
-fn points(k: usize) -> Vec<Vec<Rat>> {
+pub(crate) fn points(k: usize) -> Vec<Vec<Rat>> {
     let value = |v: i64| -> Rat { Rat::from(Int::from(v)) };
     if k == 1 {
         return VALUES
@@ -990,20 +1185,31 @@ fn not_torsion(
 // The public functions
 
 /// `(F, h)` with `f == F' + h` for an algebraic function `f` with parameters:
-/// the elementary part of the Hermite reduction and the remaining integrand
-/// (zero when the integral is elementary), or `None` when `f` is not such a
-/// function (`parametric_curve_reduce`).
+/// the elementary part found (with the logarithms when the integral is
+/// elementary) and the remaining integrand (zero when the integral is
+/// elementary), or `None` when `f` is not such a function. When the logarithms
+/// have coefficients without an expression in radicals of the parameters, `F`
+/// is the Hermite part alone and `h` what it leaves
+/// (`parametric_curve_reduce`).
 pub fn parametric_curve_reduce(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
-    unless_value_error((|| {
-        let integrand = ParametricIntegrand::new(f, x)?;
-        let result = integrate_on_parametric_curve(&integrand)?;
-        Ok(Some((result.elementary_part()?, result.remainder_expr()?)))
-    })())
+    let Some(integrand) = unless_value_error(ParametricIntegrand::new(f, x).map(Some))? else {
+        return Ok(None);
+    };
+    let Some(result) = unless_value_error(integrate_on_parametric_curve(&integrand).map(Some))? else {
+        return Ok(None);
+    };
+    let whole = || -> PolyResult<(Basic, Basic)> { Ok((result.elementary_part()?, result.remainder_expr()?)) };
+    match unless_value_error(whole().map(Some))? {
+        Some(found) => Ok(Some(found)),
+        // logarithms whose coefficients have no expression in radicals of the
+        // parameters: the Hermite reduction alone
+        None => Ok(Some((result.hermite_part()?, result.hermite_remainder_expr()?))),
+    }
 }
 
-/// An antiderivative of the algebraic function `f` with parameters when the
-/// Hermite reduction leaves nothing to integrate (valid for the values of the
-/// parameters at which it is defined), or `None`
+/// An antiderivative of the algebraic function `f` with parameters when its
+/// integral is elementary (valid for the values of the parameters at which it
+/// is defined), or `None`
 /// (`parametric_curve_antiderivative`).
 pub fn parametric_curve_antiderivative(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     unless_value_error((|| {
@@ -1020,8 +1226,9 @@ pub fn parametric_curve_antiderivative(f: &Basic, x: &Basic) -> PolyResult<Optio
 /// elementary for generic values of the parameters: `Some(true)` when proved
 /// (Trager's criterion at infinity, a nonzero differential of the first kind,
 /// or a divisor of the residues not torsion at a specialisation of the
-/// parameters), `Some(false)` when the Hermite reduction leaves nothing to
-/// integrate, `None` when undecided (residues) or `f` is not such a function
+/// parameters), `Some(false)` when the integral is elementary (the Hermite
+/// reduction and the logarithmic part over the field of the residues), `None`
+/// when undecided (residues) or `f` is not such a function
 /// (`is_nonelementary_on_parametric_curve`).
 pub fn is_nonelementary_on_parametric_curve(f: &Basic, x: &Basic) -> PolyResult<Option<bool>> {
     unless_value_error((|| {
@@ -1066,9 +1273,12 @@ mod tests {
         )?;
         check(
             &mul(&[radical(3, &a, 1, 3)?, pow(&x, &int(-2))?])?,
-            Reason::Residues,
-            "-(a + x**3)**(1/3)/x",
-            "x/(a + x**3)**(2/3)",
+            Reason::Elementary,
+            "(1/6 + sqrt(3)*I/6)*log(-sqrt(3)*I*a/3 - x**3/2 - sqrt(3)*I*x**3/2 - x**2*(a +  \
+             x**3)**(1/3)/2 + sqrt(3)*I*x**2*(a + x**3)**(1/3)/2 + x*(a + x**3)**(2/3)) - log(-a/2 -  \
+             sqrt(3)*I*a/6 - x**3/2 - sqrt(3)*I*x**3/2 - x**2*(a + x**3)**(1/3)/2 + sqrt(3)*I*x**2*(a +  \
+             x**3)**(1/3)/2 + x*(a + x**3)**(2/3))/3 - (a + x**3)**(1/3)/x",
+            "0",
         )?;
         check(
             &mul(&[x.clone(), radical(4, &a, -1, 4)?])?,
