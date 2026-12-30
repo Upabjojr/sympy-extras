@@ -1484,8 +1484,8 @@ fn checks(big_f: &Basic, f: &Basic, x: &Basic) -> PolyResult<bool> {
 
 /// An antiderivative of `R(sin(u), cos(u), sqrt(g))` (or of `sinh`, `cosh`) in
 /// Legendre's elliptic integrals and elementary functions, `u` linear in `x`,
-/// `g` one of the radicands of the module documentation: `p + q*sin(u)**2`, `p
-/// + q*cos(u)`, `p + q*sin(u)`, `p + q*sinh(u)**2`, `p + q*cosh(u)` and those
+/// `g` one of the radicands of the module documentation: `p + q*sin(u)**2`,
+/// `p + q*cos(u)`, `p + q*sin(u)`, `p + q*sinh(u)**2`, `p + q*cosh(u)` and those
 /// which reduce to them. `None` for another integrand, a denominator whose
 /// roots in `sin(t)**2` are not in a quadratic field over the constants, or an
 /// answer which does not check by differentiation.

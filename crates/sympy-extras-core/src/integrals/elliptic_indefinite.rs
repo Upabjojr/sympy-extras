@@ -56,8 +56,8 @@
 //!      \sqrt{Q_2(r_1)}`, `B = \sqrt{Q_2(r_2)}` (for the cubic `T = (x - r
 //!      \mp A)/(x - r \pm A)`), sends the ends of the cell to `\pm 1` and the
 //!      complex roots to `\pm i \gamma` on the imaginary axis, so that `P\,
-//!      dx^2 = K T'^2 (1 - T^2)(1 - m + m T^2)` with a constant `K`, `m = 1/(1
-//!      + \gamma^2)`, and `T = \cos\theta`, `\theta = \arccos T(x) \in (0,
+//!      dx^2 = K T'^2 (1 - T^2)(1 - m + m T^2)` with a constant `K`,
+//!      `m = 1/(1 + \gamma^2)`, and `T = \cos\theta`, `\theta = \arccos T(x) \in (0,
 //!      \pi)` increasing on the cell (Byrd–Friedman 239–241, 259–260);
 //!    * **two complex pairs** `Q_1`, `Q_2` (a quartic without real roots,
 //!      positive on the line): the two degenerate members `(x - \xi_1)^2`,
