@@ -100,21 +100,27 @@ from __future__ import annotations
 
 from fractions import Fraction
 from math import gcd, isqrt, lcm
-from typing import Final, Iterator, Optional
+from typing import Final, Iterator, Optional, TypeVar
 
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.symbol import Dummy
 from sympy_extras.ntheory.factor_ import factorint
 from sympy_extras.ntheory.generate import nextprime
 from sympy_extras.polys import densearith, densebasic, densetools, euclidtools
+from sympy_extras.polys.domains.algebraicfield import AlgebraicField
 from sympy_extras.polys.domains.domain import Domain, U
 from sympy_extras.polys.domains.finitefield import FiniteField
+from sympy_extras.polys.domains.fractionfield import FracElement
 from sympy_extras.polys.domains.galoisfield import GaloisField
 from sympy_extras.polys.domains.rationalfield import QQ
 from sympy_extras.polys.functionfields import Element, FunctionField
+from sympy_extras.polys.puiseux import factor_over, field_from_polynomial
 
 __all__ = ['LogarithmField', 'ReducedCurve', 'reduce_curve', 'rational_places', 'l_polynomial', 'class_number',
-           'torsion_bound', 'combined_bound', 'genus_of_orders', 'FIELD_SIZE_LIMIT', 'GOOD_PRIMES']
+           'jacobian_order', 'residue_degree', 'torsion_bound', 'square_root_torsion_bound', 'isolated_root',
+           'torsion_divisors',
+           'combined_bound', 'genus_of_orders', 'normal_basis_of', 'FIELD_SIZE_LIMIT', 'GOOD_PRIMES', 'MAX_PRIMES',
+           'LARGEST_TORSION_ORDER']
 
 #: the largest number of elements of the fields over which the places are
 #: counted (the counts take a time proportional to it)
@@ -125,6 +131,18 @@ GOOD_PRIMES: Final = 3
 
 #: the number of primes tried for good reduction
 PRIMES_TRIED: Final = 60
+
+#: the largest order of a torsion point whose multiple of a divisor is
+#: sought by the callers (a larger bound is not used as a proof: the search
+#: of the large multiples takes long)
+LARGEST_TORSION_ORDER: Final = 144
+
+#: the most good primes whose class numbers are combined (more are added
+#: after :data:`GOOD_PRIMES` while they lower the bound)
+MAX_PRIMES: Final = 6
+
+#: the coefficients of a function field
+T = TypeVar('T')
 
 #: a polynomial over a prime field, highest degree first
 PrimePoly = list[int]
@@ -328,6 +346,71 @@ class ReducedCurve:
         self.at_N: Final[PrimePoly] = at_N
 
 
+def normal_basis_of(E: FunctionField[T]) -> tuple[list[Element[T]], list[int]]:
+    """An integral basis of ``E`` normal at infinity and its pole orders
+    there: Trager's normalisation ([Trager]_, chapter 2), the same steps
+    as :meth:`~sympy_extras.polys.functionfields.FunctionField.normal_basis`
+    (the same basis), with the coordinates of the basis in the local basis
+    at infinity computed once and updated with the basis instead of
+    computed again at every step (most of the time of the
+    normalisation). While the leading forms `x^{-k_i} w_i` at infinity
+    (`k_i` the pole orders) are linearly dependent over the constants,
+    a relation `\\sum_i c_i x^{-k_i} w_i` lowers the pole order of
+    `\\sum_i c_i x^{k - k_i} w_i` (`k` the largest `k_i` with `c_i \\ne 0`),
+    which replaces the last `w_i` of order `k` in the relation.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.polys.domains import QQ
+    >>> from sympy_extras.polys.functionfields import function_field
+    >>> from sympy_extras.integrals.curves_torsion import normal_basis_of
+    >>> x, y = symbols('x y')
+    >>> basis, orders = normal_basis_of(function_field(y**2 - x**3 - 1, x, y, QQ))
+    >>> [w.as_expr() for w in basis], orders
+    ([1, y], [0, 2])
+    """
+    basis = list(E.integral_basis())
+    local = E.local_basis_at_infinity()
+    K = E.K
+    Kx = E.Kx
+    n = E.n
+    rows = [E.coordinates(w, local) for w in basis]
+    while True:
+        orders = [_pole_order(row) for row in rows]
+        leading = [[_value_at_infinity(c, k, K) for c in row] for row, k in zip(rows, orders)]
+        transposed = [[leading[i][j] for i in range(n)] for j in range(n)]
+        kernel = K.nullspace(transposed, n)
+        if not kernel:
+            return basis, orders
+        vector = kernel[0]
+        k = max(orders[i] for i in range(n) if not K.is_zero(vector[i]))
+        replaced = max(i for i in range(n) if not K.is_zero(vector[i]) and orders[i] == k)
+        combination = E.zero()
+        row = [Kx.zero] * n
+        for i in range(n):
+            if not K.is_zero(vector[i]):
+                scale = Kx.from_ring([vector[i]] + [K.zero] * (k - orders[i]))
+                combination = combination + basis[i].scaled(scale)
+                row = [Kx.add(a, Kx.mul(scale, b)) if b.numer else a for a, b in zip(row, rows[i])]
+        basis[replaced] = combination
+        rows[replaced] = row
+
+
+def _pole_order(row: list[FracElement[T]]) -> int:
+    """The pole order at infinity of the element with the coordinates
+    ``row`` in the local basis at infinity."""
+    orders = [densebasic.dup_degree(c.numer) - densebasic.dup_degree(c.denom) for c in row if c.numer]
+    if not orders:
+        raise ValueError("the pole order of zero")
+    return max(orders)
+
+
+def _value_at_infinity(c: FracElement[T], k: int, K: Domain[T]) -> T:
+    """The value at infinity of `x^{-k} c` for `c` of degree at most `k`."""
+    if not c.numer or densebasic.dup_degree(c.numer) - densebasic.dup_degree(c.denom) < k:
+        return K.zero
+    return K.quo(c.numer[0], c.denom[0])
+
+
 def genus_of_orders(orders: list[int]) -> Optional[int]:
     """The genus `\\sum_i k_i - n + 1` of a function field from the pole
     orders `k_i` at infinity of an integral basis normal there, ``None``
@@ -366,7 +449,7 @@ def reduce_curve(curve: list[list[Fraction]], p: int) -> Optional[ReducedCurve]:
         return None
     # the genus over the rationals
     over_q = FunctionField([list(c) for c in curve], Dummy('x'), Dummy('y'), QQ)
-    genus_q = genus_of_orders(over_q.pole_orders_at_infinity(over_q.normal_basis()))
+    genus_q = genus_of_orders(normal_basis_of(over_q)[1])
     if genus_q is None:
         return None
     return _reduce(reduced, p, genus_q)
@@ -405,8 +488,8 @@ def _reduce(reduced: PrimeCurve, p: int, genus: int) -> Optional[ReducedCurve]:
         curve_z.append(total)
     try:
         E: FunctionField[int] = FunctionField(curve_z, Dummy('z'), Dummy('y'), Fp)
-        basis = E.normal_basis()
-        genus_p = genus_of_orders(E.pole_orders_at_infinity(basis))
+        basis, orders = normal_basis_of(E)
+        genus_p = genus_of_orders(orders)
         if genus_p is None or genus_p != genus:
             return None
         table = [[_polynomial_coordinates(E, w * v, basis) for v in basis] for w in basis]
@@ -590,20 +673,31 @@ def l_polynomial(curve: ReducedCurve) -> list[int]:
     return full
 
 
-def class_number(curve: list[list[Fraction]], p: int, genus: int) -> Optional[int]:
-    """The number of points of the Jacobian of the reduction modulo ``p``
-    of the curve (its coefficients in `y` from the highest degree,
-    polynomials in `x` over the rationals), `L(1)`, or ``None`` when
-    ``p`` is not a prime of good reduction or the reduction has not the
-    genus ``genus``.
+def class_number(curve: list[list[Fraction]], p: int, genus: int, f: int = 1) -> Optional[int]:
+    """The number of points over `\\mathbb{F}_{p^f}` of the Jacobian of the
+    reduction modulo ``p`` of the curve (its coefficients in `y` from the
+    highest degree, polynomials in `x` over the rationals), `L(1)` for
+    `f = 1` (:func:`jacobian_order` of the L-polynomial otherwise), or
+    ``None`` when ``p`` is not a prime of good reduction or the reduction
+    has not the genus ``genus``.
 
     >>> from fractions import Fraction
     >>> from sympy_extras.integrals.curves_torsion import class_number
     >>> y2_quintic = [[Fraction(1)], [], [Fraction(-1), Fraction(0), Fraction(0), Fraction(0), Fraction(-1),
     ...                                   Fraction(-1)]]
-    >>> class_number(y2_quintic, 5, 2)
-    36
+    >>> class_number(y2_quintic, 5, 2), class_number(y2_quintic, 5, 2, 2)
+    (36, 1296)
     """
+    L = _l_polynomial_at(curve, p, genus)
+    if L is None:
+        return None
+    return jacobian_order(L, p, f)
+
+
+def _l_polynomial_at(curve: list[list[Fraction]], p: int, genus: int) -> Optional[list[int]]:
+    """The L-polynomial of the reduction modulo ``p`` of the curve, or
+    ``None`` when ``p`` is not a prime of good reduction found here (see
+    :func:`class_number`)."""
     Fp = FiniteField(p)
     n = len(curve) - 1
     if p <= n:
@@ -619,27 +713,117 @@ def class_number(curve: list[list[Fraction]], p: int, genus: int) -> Optional[in
     data = _reduce(reduced, p, genus)
     if data is None:
         return None
-    return sum(l_polynomial(data))
+    return l_polynomial(data)
 
 
-def _has_degree_one_prime(minpoly: list[Fraction], p: int) -> bool:
-    """Whether the number field of the minimal polynomial ``minpoly``
-    (rational, highest degree first) has a prime of degree one above
-    ``p``: a simple root of the polynomial modulo ``p`` (Dedekind: the
-    local ring of the order at it is a discrete valuation ring)."""
+def jacobian_order(L: list[int], p: int, f: int) -> int:
+    """The number of points over `\\mathbb{F}_{p^f}` of the Jacobian of a
+    curve over `\\mathbb{F}_p` with the L-polynomial ``L`` (coefficients
+    from the lowest degree): `\\prod_i (1 - \\alpha_i^f)` for `L(T) =
+    \\prod_i (1 - \\alpha_i T)` ([Stichtenoth]_, 5.1.15 and 5.1.17: the
+    L-polynomial of the constant field extension of degree `f` has the
+    reciprocal roots `\\alpha_i^f`), from the power sums of the
+    `\\alpha_i` by Newton's identities, in integers.
+
+    >>> from sympy_extras.integrals.curves_torsion import jacobian_order
+    >>> jacobian_order([1, 4, 7], 7, 1), jacobian_order([1, 4, 7], 7, 2)
+    (12, 48)
+    """
+    two_g = len(L) - 1
+    if two_g == 0:
+        return 1
+    # L(T) = sum_j (-1)^j e_j T^j, e_j the elementary symmetric functions
+    e = [(-1)**j * L[j] for j in range(two_g + 1)]
+    # the power sums s_k of the alpha_i, k <= 2 g f
+    s = [two_g]
+    for k in range(1, two_g * f + 1):
+        total = (-1)**(k - 1) * k * e[k] if k <= two_g else 0
+        for i in range(1, min(k - 1, two_g) + 1):
+            total += (-1)**(i - 1) * e[i] * s[k - i]
+        s.append(total)
+    # the elementary symmetric functions of the alpha_i^f from their power
+    # sums s_(k f)
+    E = [1]
+    for k in range(1, two_g + 1):
+        total = 0
+        for i in range(1, k + 1):
+            total += (-1)**(i - 1) * E[k - i] * s[i * f]
+        if total % k:
+            raise ArithmeticError("the L-polynomial has no integral power sums")
+        E.append(total // k)
+    return sum((-1)**k * E[k] for k in range(two_g + 1))
+
+
+def residue_degree(minpoly: Optional[list[Fraction]], p: int) -> Optional[int]:
+    """The least residue degree of the primes above ``p`` of the number
+    field `K = \\mathbb{Q}(\\theta)`, `\\theta` a root of the irreducible
+    ``minpoly`` (rational coefficients, highest degree first; ``None`` or
+    a linear polynomial for the rationals, `1`), found by Dedekind and
+    Kummer: the least degree of an irreducible factor of multiplicity one
+    of the minimal polynomial modulo ``p`` (with integer coefficients, its
+    leading coefficient prime to ``p``); ``None`` when there is none (the
+    prime may ramify or divide the index of `\\mathbb{Z}[\\theta]`).
+
+    A factor `\\bar g` of multiplicity one gives the prime `\\mathfrak{q} =
+    (p, g(\\theta))` of `R = \\mathbb{Z}_{(p)}[\\theta]` (`\\theta` is
+    integral over `\\mathbb{Z}_{(p)}`): `R_{\\mathfrak{q}}/p R_{\\mathfrak{q}}`
+    is the localisation of `\\mathbb{F}_p[t]/(\\bar m)` at `\\bar g`, which
+    is the field `\\mathbb{F}_p[t]/(\\bar g)`, so the maximal ideal of the
+    one-dimensional noetherian local domain `R_{\\mathfrak{q}}` is generated
+    by `p`: it is a discrete valuation ring, the local ring of the ring of
+    integers of `K` at a prime `\\mathfrak{p}` above `p` with the residue
+    field `\\mathbb{F}_{p^{\\deg g}}` ([Neukirch]_, I.8.3 and its proof).
+
+    >>> from fractions import Fraction
+    >>> from sympy_extras.integrals.curves_torsion import residue_degree
+    >>> cyclotomic = [Fraction(1), Fraction(1), Fraction(1)]
+    >>> residue_degree(cyclotomic, 5), residue_degree(cyclotomic, 7), residue_degree(cyclotomic, 3)
+    (2, 1, None)
+    """
+    if minpoly is None or len(minpoly) <= 2:
+        return 1
     common = 1
     for c in minpoly:
         common = lcm(common, c.denominator)
-    integral = [int(c * common) for c in minpoly]
+    integral = [c.numerator * (common // c.denominator) for c in minpoly]
     if integral[0] % p == 0:
-        return False
+        return None
     Fp = FiniteField(p)
-    f = densebasic.dup_strip([c % p for c in integral], Fp)
-    derivative = densetools.dup_diff(f, 1, Fp)
-    for r in range(p):
-        if not densetools.dup_eval(f, r, Fp) and densetools.dup_eval(derivative, r, Fp):
-            return True
-    return False
+    m = densetools.dup_monic(densebasic.dup_strip([c % p for c in integral], Fp), Fp)
+    derivative = densetools.dup_diff(m, 1, Fp)
+    if not derivative:
+        return None
+    repeated = euclidtools.dup_gcd(m, derivative, Fp)
+    # the product of the irreducible factors of multiplicity prime to p, less
+    # those of multiplicity above one (they divide the gcd with m')
+    distinct = densearith.dup_quo(m, repeated, Fp)
+    simple = densearith.dup_quo(distinct, euclidtools.dup_gcd(distinct, repeated, Fp), Fp)
+    d = densebasic.dup_degree(simple)
+    if d <= 0:
+        return None
+    t: PrimePoly = [1, 0]
+    power = densearith.dup_rem(t, simple, Fp)
+    for f in range(1, d + 1):
+        # t^(p^f) modulo the simple part: its gcd with t^(p^f) - t is the
+        # product of its irreducible factors of degree dividing f
+        power = _power_modulo(power, p, simple, Fp)
+        difference = densearith.dup_sub(power, densearith.dup_rem(t, simple, Fp), Fp)
+        if not difference or densebasic.dup_degree(euclidtools.dup_gcd(simple, difference, Fp)) > 0:
+            return f
+    raise ArithmeticError("no irreducible factor found")  # pragma: no cover (the degree of a factor is at most d)
+
+
+def _power_modulo(a: PrimePoly, e: int, g: PrimePoly, K: FiniteField) -> PrimePoly:
+    """`a^e` modulo ``g`` over the prime field ``K``."""
+    result: PrimePoly = [1]
+    base = a
+    while e:
+        if e & 1:
+            result = densearith.dup_rem(densearith.dup_mul(result, base, K), g, K)
+        e >>= 1
+        if e:
+            base = densearith.dup_rem(densearith.dup_mul(base, base, K), g, K)
+    return result
 
 
 def combined_bound(orders: list[tuple[int, int]]) -> int:
@@ -683,34 +867,190 @@ def torsion_bound(curve: list[list[Fraction]], genus: int, minpoly: Optional[lis
     ``minpoly`` (``None`` for the rationals), from the class numbers of
     its reductions modulo good primes (see the module docstring); ``None``
     when fewer than two good primes are found within the limits
-    (:data:`FIELD_SIZE_LIMIT`, :data:`GOOD_PRIMES`).
+    (:data:`FIELD_SIZE_LIMIT`, :data:`PRIMES_TRIED`).
+
+    For each good prime `p` a prime `\\mathfrak{p}` of `K` above it is
+    taken, of the least residue degree `f` found by
+    :func:`residue_degree`, and the number of points of the reduced
+    Jacobian over its residue field `\\mathbb{F}_{p^f}` by
+    :func:`jacobian_order`: `J(K)` embeds into `J(K_{\\mathfrak{p}})`, the
+    Jacobian has good reduction at `\\mathfrak{p}` (it has at `p`: the
+    module docstring), so the reduction `J(K_{\\mathfrak{p}}) \\to
+    J_p(\\mathbb{F}_{p^f})` is injective on the torsion prime to `p`
+    ([Katz]_; the kernel of the reduction is the group of a formal group,
+    without torsion prime to `p`) and the order of a torsion point divides
+    `p^k \\#J_p(\\mathbb{F}_{p^f})`; :func:`combined_bound` combines the
+    primes. The primes of residue degree one come first; with other
+    degrees (a field `K` with few primes of degree one) the class numbers
+    are larger; primes are added while they lower the bound, up to
+    :data:`MAX_PRIMES` (:func:`_enough`).
 
     >>> from fractions import Fraction
     >>> from sympy_extras.integrals.curves_torsion import torsion_bound
     >>> fermat_cubic = [[Fraction(1)], [], [], [Fraction(-1), Fraction(0), Fraction(0), Fraction(-1)]]
     >>> torsion_bound(fermat_cubic, 1, None)
     3
+
+    Over the field of a root of `t^3 + t + 1`, whose primes above `5`,
+    `7`, `13`, ... have no residue degree one:
+
+    >>> elliptic = [[Fraction(1)], [], [Fraction(-1), Fraction(0), Fraction(0), Fraction(-1)]]
+    >>> torsion_bound(elliptic, 1, [Fraction(1), Fraction(0), Fraction(1), Fraction(1)])
+    6
     """
     if genus == 0:
         return 1
     n = len(curve) - 1
     orders: list[tuple[int, int]] = []
+    others: list[tuple[int, int]] = []
     p = max(2, n)
     for _ in range(PRIMES_TRIED):
         p = nextprime(p)
         if p**genus > FIELD_SIZE_LIMIT:
             break
-        if minpoly is not None and len(minpoly) > 2 and not _has_degree_one_prime(minpoly, p):
+        f = residue_degree(minpoly, p)
+        if f is None:
             continue
-        try:
-            h = class_number(curve, p, genus)
-        except ArithmeticError:
-            h = None
-        if h is None:
+        if f > 1:
+            # tried after the primes of degree one
+            others.append((f, p))
             continue
-        orders.append((p, h))
-        if len(orders) >= GOOD_PRIMES or (len(orders) >= 2 and combined_bound(orders) == 1):
+        if _with_prime(orders, curve, p, genus, 1) and _enough(orders):
+            return combined_bound(orders)
+    others.sort()
+    for f, p in others:
+        if len(orders) >= 2 and _enough(orders):
             break
+        _with_prime(orders, curve, p, genus, f)
     if len(orders) < 2:
         return None
     return combined_bound(orders)
+
+
+def _with_prime(orders: list[tuple[int, int]], curve: list[list[Fraction]], p: int, genus: int, f: int) -> bool:
+    """Adds ``(p, #J_p(F_{p^f}))`` to ``orders`` when ``p`` is a good
+    prime; whether it is."""
+    try:
+        h = class_number(curve, p, genus, f)
+    except ArithmeticError:
+        h = None
+    if h is None:
+        return False
+    orders.append((p, h))
+    return True
+
+
+def _enough(orders: list[tuple[int, int]]) -> bool:
+    """Whether the bound from ``orders`` needs no more primes: it is one,
+    :data:`MAX_PRIMES` primes are combined, or more than
+    :data:`GOOD_PRIMES` are and the last two did not lower it (a smaller
+    bound saves the search of the large multiples, the costly part)."""
+    if len(orders) < 2:
+        return False
+    bound = combined_bound(orders)
+    if bound == 1 or len(orders) >= MAX_PRIMES:
+        return True
+    return len(orders) > GOOD_PRIMES and combined_bound(orders[:-2]) == bound
+
+
+def torsion_divisors(bound: int) -> list[int]:
+    """The possible orders above one of a torsion point whose order
+    divides ``bound``: its divisors greater than one, increasing.
+
+    >>> from sympy_extras.integrals.curves_torsion import torsion_divisors
+    >>> torsion_divisors(12), torsion_divisors(1)
+    ([2, 3, 4, 6, 12], [])
+    """
+    divisors = [1]
+    for prime, exponent in factorint(bound).items():
+        divisors = [d * prime**e for d in divisors for e in range(exponent + 1)]
+    return sorted(d for d in divisors if d > 1)
+
+
+def square_root_torsion_bound(Q: list[Fraction], minpoly: Optional[list[Fraction]]) -> Optional[int]:
+    """:func:`torsion_bound` for the hyperelliptic curve `y^2 = Q(x)`
+    (``Q`` squarefree with rational coefficients, highest degree first)
+    over the number field of a root of ``minpoly`` (``None`` for the
+    rationals); `1` for genus zero, ``None`` when ``Q`` is not squarefree
+    or no bound is found.
+
+    >>> from fractions import Fraction
+    >>> from sympy_extras.integrals.curves_torsion import square_root_torsion_bound
+    >>> square_root_torsion_bound([Fraction(1), Fraction(0), Fraction(0), Fraction(1)], None)
+    6
+    """
+    Q = densebasic.dup_strip(list(Q), QQ)
+    d = densebasic.dup_degree(Q)
+    if d < 1 or densebasic.dup_degree(euclidtools.dup_gcd(Q, densetools.dup_diff(Q, 1, QQ), QQ)) > 0:
+        return None
+    genus = (d - 1) // 2
+    if genus == 0:
+        return 1
+    return torsion_bound([[Fraction(1)], [], [-c for c in Q]], genus, minpoly)
+
+
+def isolated_root(T: list[Fraction], polynomials: list[list[Fraction]]) -> bool:
+    """Whether a root `\\alpha` of the irreducible ``T`` (rational
+    coefficients, highest degree first) is outside the span over the
+    rationals of the roots of ``polynomials`` (rational coefficients, ``T``
+    may be among them) which are not rational multiples of `\\alpha`.
+
+    Then a linear form over the rationals on the span of all those roots
+    is `1` at `\\alpha` and `0` at the others; this is what makes the divisor
+    of the places of residues `q \\alpha` alone one of Trager's divisors.
+
+    The test, exact: with `N` a normal closure, `H = \\operatorname{Gal}(N /
+    \\mathbb{Q}(\\alpha))` and `\\pi = |H|^{-1} \\sum_{h \\in H} h`, a
+    linear relation `\\alpha = \\sum_i c_i \\beta_i` gives `\\alpha = \\sum_i
+    c_i \\pi(\\beta_i)`, and `\\pi(\\beta)` is the mean of the roots of the
+    minimal polynomial of `\\beta` over `\\mathbb{Q}(\\alpha)` (the orbit of
+    `\\beta` under `H`); so `\\alpha` is isolated when it is not in the span
+    of these means over the irreducible factors over
+    `\\mathbb{Q}(\\alpha)` of the ``polynomials``, other than the linear
+    factors `t - q \\alpha`, a question of linear algebra over the
+    rationals in `\\mathbb{Q}(\\alpha)`.
+
+    >>> from fractions import Fraction
+    >>> from sympy_extras.integrals.curves_torsion import isolated_root
+    >>> cubic = [Fraction(1), Fraction(0), Fraction(-1), Fraction(-1)]    # trace 0: a relation
+    >>> isolated_root(cubic, [cubic]), isolated_root([Fraction(1), Fraction(-1), Fraction(0), Fraction(-1)], [])
+    (False, True)
+    """
+    L = field_from_polynomial(T)
+    if L.degree == 1:
+        return False
+    alpha = L.alpha
+    means: list[list[Fraction]] = []
+    for P in polynomials:
+        for factor, _ in factor_over(L, [L.from_rational(c) for c in P]):
+            d = len(factor) - 1
+            if d < 1:
+                continue
+            # the factor is monic: the mean of its roots is -c_(d-1)/d
+            mean = L.mul(L.neg(factor[1]), L.from_rational(Fraction(1, d)))
+            if d == 1 and _rational_multiple(mean, alpha, L):
+                continue
+            means.append(_coordinates(mean, L))
+    target = _coordinates(alpha, L)
+    rank = _rational_rank(means)
+    return _rational_rank(means + [target]) > rank
+
+
+def _coordinates(c: list[Fraction], L: AlgebraicField) -> list[Fraction]:
+    """The rational coordinates of ``c`` in the powers of the generator of
+    ``L``, low degree first, padded to its degree."""
+    coordinates = list(reversed(c))
+    return coordinates + [Fraction(0)] * (L.degree - len(coordinates))
+
+
+def _rational_multiple(c: list[Fraction], alpha: list[Fraction], L: AlgebraicField) -> bool:
+    """Whether ``c`` is a rational multiple of ``alpha`` (nonzero)."""
+    if not c:
+        return True
+    u, v = _coordinates(c, L), _coordinates(alpha, L)
+    return all(u[i] * v[j] == u[j] * v[i] for i in range(len(u)) for j in range(i + 1, len(u)))
+
+
+def _rational_rank(vectors: list[list[Fraction]]) -> int:
+    rows = [{j: c for j, c in enumerate(v) if c} for v in vectors]
+    return len(QQ.sparse_echelon([row for row in rows if row]))

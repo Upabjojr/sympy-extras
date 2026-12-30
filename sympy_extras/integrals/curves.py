@@ -129,7 +129,7 @@ from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import log
-from sympy_extras.integrals.curves_torsion import genus_of_orders, torsion_bound
+from sympy_extras.integrals.curves_torsion import genus_of_orders, normal_basis_of, torsion_bound
 from sympy_extras.ntheory.factor_ import factorint
 from sympy_extras.polys import densearith, densebasic, densetools
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
@@ -1493,8 +1493,8 @@ def _normal_basis(E: FunctionField[Number]) -> tuple[list[Element[Number]], list
     rational is slower) and converted."""
     coefficients = [[c[0] if c else Fraction(0) for c in p] for p in E.curve]
     plain: FunctionField[Fraction] = FunctionField(coefficients, E.x, E.y, QQ)
-    basis = plain.normal_basis()
-    orders = plain.pole_orders_at_infinity(basis)
+    # (normal_basis_of: the coordinates at infinity kept along the steps)
+    basis, orders = normal_basis_of(plain)
 
     def lifted(p: list[Fraction]) -> KPoly:
         return [[c] if c else [] for c in p]
