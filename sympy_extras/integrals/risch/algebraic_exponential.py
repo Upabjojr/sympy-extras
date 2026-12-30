@@ -92,8 +92,20 @@ whose coefficient is `Dc - 2\sqrt{-1}\,j\,DV c` (the logarithm of `\theta \mp
 \sqrt{-1}` has no pole there), so the integral is elementary only if each
 equation `Dc - 2\sqrt{-1}\,j\,(DV) c = \alpha` has a solution in
 `E(\sqrt{-1})`, `j = m, \ldots, 1`; the solution and its conjugate
-remove the poles at both roots. Other denominators in `\theta` (`\cot
-V`, `1/(1 + \tan V)`) are not handled.
+remove the poles at both roots. **Other denominators** in `\theta`
+(`\cot V = 1/\theta`, `1/(1 + \tan V)`) are normal (coprime to their
+derivative and to `1 + \theta^2`): the partial fractions against the
+special part, then the Hermite reduction of [Bronstein]_ section 5.3
+(Mack's linear version) in `E[\theta]`, leave a simple part `a/d`, `d`
+squarefree; by the residue criterion (Rothstein, Trager; [Bronstein]_
+Theorem 5.6.1, ``ResidueReduce``) its integral is elementary only if the
+roots of `R(z) = \operatorname{res}_\theta(d, a - z\,Dd) \in E[z]` are
+constants, and then it is `\sum_{R(\alpha) = 0} \alpha \log \gcd(d, a
+- \alpha Dd)` plus the integral of a polynomial of degree one, which goes
+to the polynomial part. `R` is interpolated from its values at `z = 0,
+\ldots, \deg d` (resultants over the field `E` by the Euclidean
+algorithm); roots which are constant but not rational are not written
+(``None``).
 
 **Sines and cosines** of algebraic functions are written through
 `e^{\pm \sqrt{-1}\, V}`, with the constants `\mathbb{Q}(\sqrt{-1})`; for a
@@ -181,7 +193,7 @@ from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import Acoth, Atanh, Cosh, Sinh, cosh, sinh
-from sympy_extras.functions.elementary.trigonometric import Atan, Cos, Cot, Sin, Tan, cos, sin, tan
+from sympy_extras.functions.elementary.trigonometric import Atan, Cos, Cot, Sin, Tan, cos, cot, sin, tan
 from sympy_extras.polys import densebasic
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
 from sympy_extras.polys.domains.fractionfield import FracElement
@@ -375,23 +387,36 @@ class _Field:
     expressions in the same radicals. ``ValueError`` when the radicals
     have no such field (dependent radicals, other constants)."""
 
-    def __init__(self, radicals: Expr, x: Symbol, K: AlgebraicField) -> None:
+    def __init__(self, radicals: Expr, x: Symbol, K: AlgebraicField, same: Optional[_Field] = None) -> None:
         from sympy_extras.integrals.curves import AlgebraicIntegrand
-        integrand = AlgebraicIntegrand(radicals, x)
+        integrand = AlgebraicIntegrand(radicals, x) if same is None else same.integrand
         plain = integrand.field
         self.integrand: Final[AlgebraicIntegrand] = integrand
         self.K: Final[AlgebraicField] = K
         self.E: Final[FunctionField[Number]] = plain if K is RATIONALS else \
             FunctionField(plain.curve, plain.x, plain.y, K)
-        # the basis computed over the plain rationals (the arithmetic on
-        # lists of one rational is slower) and lifted
-        rational: FunctionField[Fraction] = FunctionField(
-            [[c[0] if c else Fraction(0) for c in p] for p in plain.curve], plain.x, plain.y, QQ)
-        basis = rational.normal_basis()
-        self.orders: Final[list[int]] = rational.pole_orders_at_infinity(basis)
-        self.basis: Final[list[Element[Number]]] = [
-            Element(self.E, [FracElement(_lifted(c.numer), _lifted(c.denom)) for c in w.coefficients])
-            for w in basis]
+        orders: list[int]
+        lifted: list[Element[Number]]
+        if same is not None:
+            # the basis of the same curve over other constants
+            orders = same.orders
+            lifted = [Element(self.E, list(w.coefficients)) for w in same.basis]
+        else:
+            # the basis computed over the plain rationals (the arithmetic on
+            # lists of one rational is slower) and lifted
+            rational: FunctionField[Fraction] = FunctionField(
+                [[c[0] if c else Fraction(0) for c in p] for p in plain.curve], plain.x, plain.y, QQ)
+            basis = rational.normal_basis()
+            orders = rational.pole_orders_at_infinity(basis)
+            lifted = [Element(self.E, [FracElement(_lifted(c.numer), _lifted(c.denom)) for c in w.coefficients])
+                      for w in basis]
+        self.orders: Final[list[int]] = orders
+        self.basis: Final[list[Element[Number]]] = lifted
+
+    def over(self, K: AlgebraicField) -> _Field:
+        """The same curve over the constants ``K`` (a field containing those
+        of this one)."""
+        return self if K is self.K else _Field(self.integrand.original, self.integrand.x, K, self)
 
     def embed(self, e: Element[Number]) -> Element[Number]:
         """An element of the field over the rationals in ``E`` (the
@@ -1057,6 +1082,334 @@ def _tan_fraction(e: Expr, theta: Symbol, x: Symbol, field: _Field,
     return result
 
 
+# Normal denominators in the tangent: polynomials in t over E
+
+def _pdeg(p: TanPoly) -> int:
+    return max(p) if p else -1
+
+
+def _pdivmod(p: TanPoly, q: TanPoly) -> tuple[TanPoly, TanPoly]:
+    """Quotient and remainder of ``p`` by ``q`` (``q`` not zero)."""
+    n = _pdeg(q)
+    inverse = q[n].inverse()
+    quotient: TanPoly = {}
+    rest = dict(p)
+    while rest and max(rest) >= n:
+        k = max(rest)
+        c = rest[k] * inverse
+        quotient[k - n] = c
+        rest = _poly_add(rest, _poly_scaled(q, c, k - n), -1)
+    return quotient, rest
+
+
+def _pquo(p: TanPoly, q: TanPoly) -> TanPoly:
+    """The exact quotient; ``ArithmeticError`` when it is not exact."""
+    quotient, rest = _pdivmod(p, q)
+    if rest:
+        raise ArithmeticError("inexact division of polynomials in the tangent")
+    return quotient
+
+
+def _pmonic(p: TanPoly) -> TanPoly:
+    return _poly_scaled(p, p[max(p)].inverse()) if p else p
+
+
+def _pgcd(p: TanPoly, q: TanPoly) -> TanPoly:
+    """The monic gcd (Euclid's algorithm over the field `E`)."""
+    p, q = _pmonic(p), _pmonic(q)
+    while q:
+        # monic remainders: the coefficients stay reduced fractions
+        p, q = q, _pmonic(_pdivmod(p, q)[1])
+    return p
+
+
+def _pgcdex(a: TanPoly, b: TanPoly, E: FunctionField[Number]) -> tuple[TanPoly, TanPoly, TanPoly]:
+    """``(s, t, g)`` with `s a + t b = g`, the monic gcd."""
+    r0, r1 = a, b
+    s0: TanPoly = {0: E.one()}
+    s1: TanPoly = {}
+    t0: TanPoly = {}
+    t1: TanPoly = {0: E.one()}
+    while r1:
+        quotient, rest = _pdivmod(r0, r1)
+        r0, r1 = r1, rest
+        s0, s1 = s1, _poly_add(s0, _poly_product(quotient, s1), -1)
+        t0, t1 = t1, _poly_add(t0, _poly_product(quotient, t1), -1)
+    inverse = r0[max(r0)].inverse()
+    return _poly_scaled(s0, inverse), _poly_scaled(t0, inverse), _poly_scaled(r0, inverse)
+
+
+def _pdiophantine(a: TanPoly, b: TanPoly, c: TanPoly, E: FunctionField[Number]) -> tuple[TanPoly, TanPoly]:
+    """``(s, t)`` with `s a + t b = c` and `\\deg s < \\deg b`, for ``c`` in
+    the ideal of ``a`` and ``b`` (Bronstein, section 1.3)."""
+    s, _, g = _pgcdex(a, b, E)
+    s = _poly_product(s, _pquo(c, g))
+    if s and _pdeg(s) >= _pdeg(b):
+        s = _pdivmod(s, b)[1]
+    t = _pquo(_poly_add(c, _poly_product(s, a), -1), b)
+    return s, t
+
+
+def _presultant(a: TanPoly, b: TanPoly, E: FunctionField[Number]) -> Element[Number]:
+    """The resultant over the field `E` (by the Euclidean algorithm:
+    `\\operatorname{res}(a, b) = (-1)^{\\deg a \\deg b}
+    \\operatorname{lc}(b)^{\\deg a - \\deg r} \\operatorname{res}(b, r)`,
+    `r = a \\bmod b`)."""
+    if not a or not b:
+        return E.zero()
+    result = E.one()
+    while True:
+        da, db = _pdeg(a), _pdeg(b)
+        if db == 0:
+            return result * b[0].power(da)
+        r = _pdivmod(a, b)[1]
+        if not r:
+            return E.zero()
+        result = result * b[db].power(da - _pdeg(r))
+        if da * db % 2:
+            result = -result
+        a, b = b, r
+
+
+def _hermite_reduce(a: TanPoly, d: TanPoly, DV: Element[Number], E: FunctionField[Number]
+                    ) -> tuple[TanPoly, TanPoly, TanPoly, TanPoly, TanPoly]:
+    """``(ga, gd, q, r, ds)`` with `a/d = D(ga/gd) + q + r/ds`, `ds`
+    squarefree, `\\deg r < \\deg ds`, for `d` monic and normal (coprime to
+    `1 + t^2`): Mack's linear version of ``HermiteReduce`` (Bronstein,
+    section 5.3; :func:`~.risch.hermite_reduce`), over `E[t]`."""
+    ga: TanPoly = {}
+    gd: TanPoly = {0: E.one()}
+    dm = _pgcd(d, _poly_derivative(d, DV))
+    ds = _pquo(d, dm)
+    while _pdeg(dm) > 0:
+        ddm = _poly_derivative(dm, DV)
+        dm2 = _pgcd(dm, ddm)
+        dms = _pquo(dm, dm2)
+        ds_ddm_dm = _pquo(_poly_product(ds, ddm), dm)
+        b, c = _pdiophantine(_poly_scaled(ds_ddm_dm, -E.one()), dms, a, E)
+        a = _poly_add(c, _poly_product(_poly_derivative(b, DV), _pquo(ds, dms)), -1)
+        ga = _poly_add(_poly_product(ga, dm), _poly_product(b, gd))
+        gd = _poly_product(gd, dm)
+        common = _pgcd(ga, gd)
+        if _pdeg(common) > 0:
+            ga, gd = _pquo(ga, common), _pquo(gd, common)
+        dm = dm2
+    q, r = _pdivmod(a, ds)
+    return ga, gd, q, r, ds
+
+
+def _rational_element(field: _Field, q: Fraction) -> Element[Number]:
+    """The rational number ``q`` as an element of the field."""
+    return field.constant([q]) if q else field.E.zero()
+
+
+def _constant_number(field: _Field, e: Element[Number]) -> Optional[Number]:
+    """The value of a constant element of `K` (``None`` when the element is
+    not one: not constant, or a constant of the curve outside `K`)."""
+    if not field.is_constant(e) or any(c.numer for c in e.coefficients[1:]):
+        return None
+    c = e.coefficients[0]
+    if not c.numer:
+        return field.K.zero
+    if len(c.numer) != 1 or len(c.denom) != 1:
+        return None
+    return field.K.quo(c.numer[0], c.denom[0])
+
+
+class _Residues:
+    """The result of the residue criterion on a simple `a/d`: the
+    logarithmic part `\\sum_\\alpha \\alpha \\log S_\\alpha` and the
+    polynomial `p = a/d - \\sum_\\alpha \\alpha D S_\\alpha/S_\\alpha`
+    (``elementary``), or a proof that `\\int a/d` is not elementary
+    (``elementary`` false)."""
+
+    __slots__ = ('elementary', 'logs', 'polynomial')
+
+    def __init__(self, elementary: bool, logs: list[tuple[Fraction, TanPoly]], polynomial: TanPoly) -> None:
+        self.elementary: Final[bool] = elementary
+        self.logs: Final[list[tuple[Fraction, TanPoly]]] = logs
+        self.polynomial: Final[TanPoly] = polynomial
+
+
+def _residue_criterion(a: TanPoly, d: TanPoly, DV: Element[Number], field: _Field) -> Optional[_Residues]:
+    """The residue criterion of Rothstein and Trager for `a/d`, `d` monic,
+    squarefree and normal, `\\deg a < \\deg d` (Bronstein, Theorem 5.6.1
+    and ``ResidueReduce``): `R(z) = \\operatorname{res}_t(d, a - z\\,Dd)`
+    (of degree `\\deg d` in `z`, interpolated from its values at `z = 0,
+    \\ldots, \\deg d`) has constant roots when `\\int a/d` is elementary;
+    then each root `\\alpha` contributes `\\alpha \\log \\gcd(d, a - \\alpha
+    Dd)`. ``None`` when the roots are constant but not all rational (their
+    logarithmic part is not written here)."""
+    E = field.E
+    Kx = E.Kx
+    n = _pdeg(d)
+    Dd = _poly_derivative(d, DV)
+    values: list[Element[Number]] = []
+    for k in range(n + 1):
+        values.append(_presultant(d, _poly_add(a, _poly_scaled(Dd, _rational_element(field, Fraction(k))), -1), E))
+    # Newton's divided differences at the nodes 0, ..., n, then the
+    # coefficients in z
+    differences = list(values)
+    for level in range(1, n + 1):
+        for k in range(n, level - 1, -1):
+            differences[k] = (differences[k] - differences[k - 1]).scaled(Kx.from_ring([[Fraction(1, level)]]))
+    coefficients: list[Element[Number]] = [differences[n]]
+    for j in range(n - 1, -1, -1):
+        # coefficients times (z - j), plus the difference j
+        shifted = [E.zero()] + coefficients
+        for i, c in enumerate(coefficients):
+            shifted[i] = shifted[i] - c.scaled(Kx.from_int(j))
+        shifted[0] = shifted[0] + differences[j]
+        coefficients = shifted
+    while coefficients and coefficients[-1].is_zero():
+        coefficients.pop()
+    if not coefficients:
+        raise ArithmeticError("a zero resultant for a squarefree normal denominator")
+    leading = coefficients[-1].inverse()
+    rational: list[Fraction] = []
+    for c in reversed(coefficients):
+        value = _constant_number(field, c * leading)
+        if value is None:
+            if not field.is_constant(c * leading):
+                return _Residues(False, [], {})
+            return None
+        re, im = _scalar_expr(value, field.K)
+        if im != _ZERO or not isinstance(re, Rational):
+            return None
+        rational.append(Fraction(re.p, re.q))
+    from sympy_extras.polys.domains.rationalfield import QQ as QQ_
+    from sympy_extras.polys.factortools import dup_qq_factor
+    _, factors = dup_qq_factor(rational, QQ_)
+    logs: list[tuple[Fraction, TanPoly]] = []
+    for factor, _multiplicity in factors:
+        if len(factor) != 2:
+            return None
+        alpha = -factor[1] / factor[0]
+        S = _pgcd(d, _poly_add(a, _poly_scaled(Dd, _rational_element(field, alpha)), -1))
+        if alpha and _pdeg(S) > 0:
+            logs.append((alpha, S))
+    # a/d minus the derivatives of the logarithms: a polynomial
+    numerator = a
+    for alpha, S in logs:
+        numerator = _poly_add(numerator, _poly_product(
+            _poly_scaled(_poly_derivative(S, DV), _rational_element(field, alpha)), _pquo(d, S)), -1)
+    polynomial, rest = _pdivmod(numerator, d)
+    if rest:
+        raise ArithmeticError("the residues did not remove the simple part")
+    return _Residues(True, logs, polynomial)
+
+
+def _tan_rational(e: Expr, theta: Symbol, x: Symbol, field: _Field,
+                  memo: dict[Expr, Optional[tuple[TanPoly, TanPoly]]]) -> Optional[tuple[TanPoly, TanPoly]]:
+    """``e`` as a quotient of polynomials in ``theta`` over the field
+    (``None`` when it is not a rational function of ``theta`` with
+    algebraic coefficients)."""
+    if e in memo:
+        return memo[e]
+    E = field.E
+    one: TanPoly = {0: E.one()}
+    result: Optional[tuple[TanPoly, TanPoly]] = None
+    if not e.has(theta):
+        if _is_algebraic(e, x):
+            try:
+                result = _cleaned({0: field.element(e)}), one
+            except (ValueError, ZeroDivisionError):
+                result = None
+    elif e == theta:
+        result = {1: E.one()}, one
+    elif isinstance(e, (Add, Mul)):
+        parts = [_tan_rational(as_expr(a), theta, x, field, memo) for a in e.args]
+        found = [r for r in parts if r is not None]
+        if len(found) == len(parts):
+            numerator, denominator = found[0]
+            for p, q in found[1:]:
+                if isinstance(e, Mul):
+                    numerator, denominator = _poly_product(numerator, p), _poly_product(denominator, q)
+                elif denominator == q:
+                    numerator = _poly_add(numerator, p)
+                else:
+                    numerator = _poly_add(_poly_product(numerator, q), _poly_product(p, denominator))
+                    denominator = _poly_product(denominator, q)
+            result = numerator, denominator
+    elif isinstance(e, Pow) and isinstance(e.exp, Integer):
+        base = _tan_rational(as_expr(e.base), theta, x, field, memo)
+        n = int(e.exp)
+        if base is not None and (n >= 0 or base[0]):
+            p, q = base if n >= 0 else (base[1], base[0])
+            numerator, denominator = one, one
+            for _ in range(abs(n)):
+                numerator, denominator = _poly_product(numerator, p), _poly_product(denominator, q)
+            result = numerator, denominator
+    memo[e] = result
+    return result
+
+
+class _NormalPart:
+    """The integral of the normal part of a rational function of the
+    tangent: the elementary terms (the Hermite part and the logarithms),
+    and the rest `N/(1 + t^2)^m` (``rest``), or the proof that the
+    integral is not elementary (``elementary`` false, ``rest`` the part
+    left)."""
+
+    __slots__ = ('elementary', 'terms', 'rest', 'rest_expr')
+
+    def __init__(self, elementary: bool, terms: list[Expr], rest: _TanFraction, rest_expr: Expr) -> None:
+        self.elementary: Final[bool] = elementary
+        self.terms: Final[list[Expr]] = terms
+        self.rest: Final[_TanFraction] = rest
+        self.rest_expr: Final[Expr] = rest_expr
+
+
+def _integrate_normal_part(numerator: TanPoly, denominator: TanPoly, field: _Field, DV: Element[Number],
+                           node: Expr) -> Optional[_NormalPart]:
+    """The normal part of `numerator/denominator`, a rational function of
+    `t = \\tan V` over `E` (``node`` the tangent as the answer writes it):
+    the partial fractions against the special part `(1 + t^2)^m`, the
+    Hermite reduction and the residue criterion (Bronstein, sections 5.3,
+    5.6 and ``IntegrateHypertangent`` of 5.10); the polynomial and the
+    special parts are left (``rest``). ``None`` when the residues are not
+    rational."""
+    E = field.E
+    common = _pgcd(numerator, denominator)
+    if _pdeg(common) > 0:
+        numerator, denominator = _pquo(numerator, common), _pquo(denominator, common)
+    leading = denominator[max(denominator)].inverse()
+    numerator, denominator = _poly_scaled(numerator, leading), _poly_scaled(denominator, leading)
+    special: TanPoly = {0: E.one(), 2: E.one()}
+    m = 0
+    while _pdeg(denominator) >= 2:
+        quotient, remainder = _pdivmod(denominator, special)
+        if remainder:
+            break
+        denominator, m = quotient, m + 1
+    S = _special_power(m, E)
+    if _pdeg(denominator) <= 0:
+        return _NormalPart(True, [], (numerator, m), _ZERO)
+    polynomial, remainder = _pdivmod(numerator, _poly_product(denominator, S))
+    # remainder/(denominator S) = A/S + B/denominator
+    s, t, _ = _pgcdex(denominator, S, E)
+    A = _pdivmod(_poly_product(remainder, s), S)[1]
+    B = _pdivmod(_poly_product(remainder, t), denominator)[1]
+    terms: list[Expr] = []
+    ga, gd, q, r, ds = _hermite_reduce(B, denominator, DV, E)
+    if ga:
+        terms.append(mul(_poly_expr(ga, field, node), pow(_poly_expr(gd, field, node), Integer(-1))))
+    polynomial = _poly_add(polynomial, q)
+    if r:
+        residues = _residue_criterion(r, ds, DV, field)
+        if residues is None:
+            return None
+        if not residues.elementary:
+            rest_expr = add(mul(_poly_expr(r, field, node), pow(_poly_expr(ds, field, node), Integer(-1))),
+                            _poly_expr(polynomial, field, node),
+                            mul(_poly_expr(A, field, node), pow(add(pow(node, Integer(2)), _ONE), Integer(-m))))
+            return _NormalPart(False, terms, ({}, 0), rest_expr)
+        for alpha, factor in residues.logs:
+            terms.append(mul(Rational(alpha.numerator, alpha.denominator), log(_poly_expr(factor, field, node))))
+        polynomial = _poly_add(polynomial, residues.polynomial)
+    return _NormalPart(True, terms, (_poly_add(_poly_product(polynomial, S), A), m), _ZERO)
+
+
 def _integrate_tangent(f: Expr, x: Symbol, node: Expr) -> Optional[tuple[Expr, Expr]]:
     """The integral of a rational function of ``node = tan(w)``, ``w``
     algebraic, whose denominator is a power of `1 + \\tan^2 w`: the
@@ -1068,30 +1421,50 @@ def _integrate_tangent(f: Expr, x: Symbol, node: Expr) -> Optional[tuple[Expr, E
     if not _is_algebraic(w, x) or f.has(I):
         return None
     theta = unique_dummy('tan')
-    g = _xrep(f, {node: theta})
+    g = _xrep(f, {node: theta, cot(w): pow(theta, Integer(-1))})
     radicals = _radicals_of(f, x)
     if not radicals:
         return None
-    # a denominator with the tangent: the constants Q(sqrt(-1)) of the
-    # special polynomial 1 + tan**2
-    special = any(isinstance(p, Pow) and isinstance(p.exp, Integer) and int(p.exp) < 0 and p.base.has(theta)
-                  for p in g.atoms(Pow))
+    # (the constants Q(sqrt(-1)) of the special polynomial 1 + tan**2 below,
+    # for its part only: the arithmetic over the rationals is faster)
     try:
-        field = _Field(add(*radicals), x, GAUSSIAN_RATIONALS if special else RATIONALS)
+        field = _Field(add(*radicals), x, RATIONALS)
         V = field.element(w)
         fraction = _tan_fraction(g, theta, x, field, {})
+        general = _tan_rational(g, theta, x, field, {}) if fraction is None else None
     except (ValueError, ZeroDivisionError):
         return None
-    if fraction is None:
-        return None
     E = field.E
-    Kx = E.Kx
     DV = V.derivative()
     if DV.is_zero():
         return None
+    elementary: list[Expr] = []
+    if fraction is None:
+        # other denominators: the Hermite reduction and the residue
+        # criterion on the normal part
+        if general is None or not general[1]:
+            return None
+        try:
+            normal = _integrate_normal_part(general[0], general[1], field, DV, node)
+        except (ArithmeticError, ZeroDivisionError):
+            return None
+        if normal is None:
+            return None
+        if not normal.elementary:
+            answer = add(*normal.terms)
+            if answer == _ZERO:
+                return _ZERO, NonElementaryIntegral(f, x)
+            return answer, NonElementaryIntegral(normal.rest_expr, x)
+        elementary.extend(normal.terms)
+        fraction = normal.rest
     top, m = fraction
-    if m and field.K is RATIONALS:
-        return None
+    if m:
+        field = field.over(GAUSSIAN_RATIONALS)
+        E = field.E
+        top = {k: field.embed(c) for k, c in top.items()}
+        V = field.embed(V)
+        DV = V.derivative()
+    Kx = E.Kx
     p, a = _poly_divmod(top, m, E)
     q: TanPoly = {}
     # the polynomial reduction (Bronstein, section 5.4): D(c t^(k-1)) has
@@ -1103,7 +1476,7 @@ def _integrate_tangent(f: Expr, x: Symbol, node: Expr) -> Optional[tuple[Expr, E
         p = _poly_add(p, _poly_derivative({k - 1: c}, DV), -1)
     r1 = p.get(1, E.zero())
     r0 = p.get(0, E.zero())
-    elementary: list[Expr] = [_poly_expr(q, field, node)]
+    elementary.append(_poly_expr(q, field, node))
     rest: list[Expr] = []
     # IntegrateHypertangentPolynomial (Bronstein, section 5.10): elementary
     # only if r1/(2 V') is a constant
@@ -1513,11 +1886,11 @@ def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') ->
     plain = len(bases) == 1 and all(b.is_rational_function(x) for b in bases)
     if (stage == 'first' and not plain) or (stage == 'last' and plain):
         return None
-    tangents = sorted({as_expr(a) for a in f.atoms(Tan) if a.has(x)}, key=default_sort_key)
-    if tangents:
-        if len(tangents) > 1 or any(a.has(x) for a in f.atoms(Exp, Sin, Cos, Sinh, Cosh)):
+    arguments = sorted({as_expr(a.args[0]) for a in f.atoms(Tan, Cot) if a.has(x)}, key=default_sort_key)
+    if arguments:
+        if len(arguments) > 1 or any(a.has(x) for a in f.atoms(Exp, Sin, Cos, Sinh, Cosh)):
             return None
-        return _integrate_tangent(f, x, tangents[0])
+        return _integrate_tangent(f, x, tan(arguments[0]))
     expansion = _expansion(f, x)
     if expansion is None:
         return None

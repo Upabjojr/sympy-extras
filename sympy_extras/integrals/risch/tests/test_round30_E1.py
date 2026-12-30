@@ -15,7 +15,7 @@ from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.core.symbol import Symbol
-from sympy_extras.functions import acoth, atan, atanh, cot, exp, sqrt, tan
+from sympy_extras.functions import acoth, atan, atanh, cot, exp, log, sqrt, tan
 from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate, risch_integrate_separate
 
 x = Symbol('x')
@@ -104,3 +104,43 @@ def test_exponential_of_atanh_has_no_constant_offset() -> None:
     # not reproduced (master 6f677ebd): the answer is real on (-1, 1)
     F = _check(exp(atanh(x)))
     assert not F.has(I)
+
+
+# Normal denominators in the tangent: cot(V), 1/(tan(V) + 1)
+
+def test_cotangent() -> None:
+    # 2*V'/(3*tan(V)), V = sqrt(x**3 + 1): the residue of the simple part at
+    # tan(V) = 0 is the constant 2/3 (Rothstein-Trager); it raised
+    # NotImplementedError ("Couldn't find an elementary transcendental
+    # extension")
+    F = _check(x**2*cot(Y)/Y)
+    assert F.has(tan(Y))
+    # the Hermite reduction: cot(V)**2 V'
+    _check(x**2*cot(Y)**2/Y)
+    # cot(V): the residue at tan(V) = 0 is 1/V' = 2*sqrt(x**3 + 1)/(3*x**2),
+    # not a constant: not elementary (Bronstein, Theorem 5.6.1, the residue
+    # criterion; tan(V) is a monomial over the curve, Theorem 5.10.1)
+    assert _nonelementary(cot(Y)) == cot(Y)
+
+
+def test_tangent_plus_one() -> None:
+    # x**2/(sqrt(x**3 + 1)*(tan(V) + 1)): the residue at tan(V) = -1 is 1/3
+    _check(x**2/(Y*(tan(Y) + 1)))
+    _check(diff(x/(tan(Y) + 1)**2, x) + x**2/(Y*(tan(Y) + 1)))
+    # 1/(tan(V) + 1): the residue 1/(2 V') is not constant
+    assert _nonelementary(1/(tan(Y) + 1)) == 1/(tan(Y) + 1)
+
+
+def test_tangent_rational_functions() -> None:
+    T = tan(Y)
+    # derivatives of rational functions of tan(V) and of logarithms of
+    # polynomials in it, with coefficients on the curve
+    _check(diff(log(T + x), x))
+    _check(diff(T/(T**2 - x), x))
+    _check(diff(log(T**2 + x) + T**2/(T + Y), x))
+    # a normal and a special part together
+    _check(x**2*T/(Y*(T + 1)*(1 + T**2)))
+    # the simple part integrated, the polynomial part not (tan(V) alone has
+    # no elementary integral: r1/(2 V') is not constant)
+    rest = _nonelementary(x**2*cot(Y)/Y + T)
+    assert rest.has(T) and not rest.has(cot(Y))
