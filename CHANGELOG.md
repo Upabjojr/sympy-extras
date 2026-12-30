@@ -203,6 +203,31 @@ Exponentials and tangents over an algebraic base
   the integrand missed the radical `sqrt(x**2 - 1)`; the derivatives of
   the functions with dependent radicals (`asin(x)*acosh(x**2)`) are
   refused at once instead of after a minute.
+### Integration round 30, task SF (factorisation speed for large norms)
+
+- `dup_zz_van_hoeij` and the recombination of `dup_zz_factor` from ten
+  modular factors on: van Hoeij's knapsack on the coefficients of the
+  logarithmic derivatives `(f quo g_i) g_i'` of the lifted factors, with
+  the bounds of Hart, van Hoeij and Novocin (which do not grow with the
+  leading coefficient, unlike the scaled power sums of the roots used
+  before), each coefficient fed a few bits at a time (gradual feeding) and
+  the partition read from equal columns. The norm of degree 144 of the
+  residues of `x/((x**3 + 2)*sqrt(x**2 + 3))` (a leading coefficient of
+  516 bits, 24 factors modulo 13) factors in 0.7 s of processor time
+  instead of more than six minutes; Swinnerton-Dyer polynomials of degree
+  128 and 256 in 1 s and 11 s (2.3 s and 37 s before); a product of
+  Swinnerton-Dyer polynomials of `a x + b` with leading coefficient of
+  1589 bits in 0.5 s (more than two minutes before). The factorisations
+  are unchanged (the same irreducible factors, in the same order).
+- The Hensel steps reduce their divisions modulo the current power, the
+  prime is chosen by counting the modular factors with the distinct-degree
+  factorisation, the norms of `dup_ext_sqf_norm` are tested square-free
+  through the integers, and the integral LLL of `polys.lattice` makes its
+  size reductions and exchanges without element-by-element loops: same
+  results, faster.
+- `curve_antiderivative(x/((x**3 + 2)*sqrt(x**2 + 3)), x)` now ends in
+  about 5 s (`None`: the field of the residues, of degree above 12, is too
+  large for `curves._residue_field`) instead of more than six minutes.
 
 ### Integration round, task A1
 

@@ -1,5 +1,5 @@
 r"""Factorisation of dense univariate polynomials over ``ZZ`` and ``QQ``:
-Zassenhaus' algorithm.
+Zassenhaus' algorithm, van Hoeij's recombination.
 
 For a primitive square-free $f \in \mathbb{Z}[x]$ with leading coefficient
 $l$: a prime $p$ not dividing $l$ such that $f$ stays square-free modulo
@@ -11,9 +11,12 @@ the Mignotte bound $B = \sqrt{n + 1}\, 2^n \|f\|_\infty |l|$ by quadratic
 Hensel lifting (pairs of factors, the list split in halves recursively),
 and the true factors are found by trial division of the primitive parts
 of $l \prod_{i \in S} f_i \bmod m$ (symmetric residues) for the subsets
-$S$ of increasing size up to half the remaining factors. Over $\mathbb{Q}$
-the denominators are cleared first. The square-free decomposition comes
-first, so that each square-free part is factored once.
+$S$ of increasing size up to half the remaining factors; from ten modular
+factors on, by van Hoeij's lattice reduction instead (the knapsack of the
+logarithmic derivatives of the modular factors, fed gradually: see
+:func:`dup_zz_van_hoeij`). Over $\mathbb{Q}$ the denominators are cleared
+first. The square-free decomposition comes first, so that each square-free
+part is factored once.
 
 Examples
 ========
@@ -41,6 +44,10 @@ References
        Theory 1 (1969), 291-311.
 .. [3] K. O. Geddes, S. R. Czapor, G. Labahn, *Algorithms for Computer
        Algebra*, Kluwer, 1992, Chapter 8.
+.. [4] M. van Hoeij, *Factoring polynomials and the knapsack problem*,
+       Journal of Number Theory 95 (2002), 167-189; W. Hart, M. van Hoeij,
+       A. Novocin, *Practical polynomial factoring in polynomial time*,
+       ISSAC 2011, 163-170 (see :func:`dup_zz_van_hoeij`).
 """
 from __future__ import annotations
 
@@ -57,8 +64,8 @@ from .domains.finitefield import FiniteField
 from .domains.integerring import IntegerRing, ZZ
 from .domains.rationalfield import QQ, RationalField
 from .euclidtools import dup_gcd, dup_gcdex
-from .galoistools import gf_factor_sqf
-from .lattice import hermite_normal_form, lll_reduction
+from .galoistools import gf_ddf, gf_factor_sqf
+from .lattice import lll_reduction
 from .sqfreetools import dup_sqf_list, dup_sqf_p
 
 __all__ = ['dup_zz_factor', 'dup_zz_factor_sqf', 'dup_qq_factor', 'dup_zz_mignotte_bound', 'dup_zz_hensel_step',
@@ -73,6 +80,9 @@ _KNAPSACK_THRESHOLD = 10
 #: how many times the lifting is squared before van Hoeij's recombination
 #: gives up for the subset search
 _KNAPSACK_LIFTS = 4
+#: the fewest bits of a coefficient fed to the knapsack lattice at a time
+#: (``r`` bits for ``r`` modular factors when that is more)
+_KNAPSACK_MIN_BITS = 16
 
 
 def dup_zz_mignotte_bound(f: list[int], K: IntegerRing) -> int:
@@ -101,16 +111,25 @@ def dup_zz_hensel_step(m: int, f: list[int], g: list[int], h: list[int], s: list
     the same congruences modulo ``m**2``."""
     M = m*m
     e = dup_trunc(dup_sub(f, dup_mul(g, h, ZZ), ZZ), M, ZZ)
-    q, r = dup_div(dup_mul(s, e, ZZ), h, ZZ)
-    q, r = dup_trunc(q, M, ZZ), dup_trunc(r, M, ZZ)
+    q, r = _div_trunc(dup_mul(s, e, ZZ), h, M)
     g1 = dup_trunc(dup_add(dup_add(g, dup_mul(t, e, ZZ), ZZ), dup_mul(q, g, ZZ), ZZ), M, ZZ)
     h1 = dup_trunc(dup_add(h, r, ZZ), M, ZZ)
     b = dup_trunc(dup_sub(dup_add(dup_mul(s, g1, ZZ), dup_mul(t, h1, ZZ), ZZ), [1], ZZ), M, ZZ)
-    c, d = dup_div(dup_mul(s, b, ZZ), h1, ZZ)
-    c, d = dup_trunc(c, M, ZZ), dup_trunc(d, M, ZZ)
+    c, d = _div_trunc(dup_mul(s, b, ZZ), h1, M)
     s1 = dup_trunc(dup_sub(s, d, ZZ), M, ZZ)
     t1 = dup_trunc(dup_sub(dup_sub(t, dup_mul(t, b, ZZ), ZZ), dup_mul(c, g1, ZZ), ZZ), M, ZZ)
     return g1, h1, s1, t1
+
+
+def _div_trunc(f: list[int], h: list[int], M: int) -> tuple[list[int], list[int]]:
+    """The quotient and the remainder of ``f`` by ``h`` over ``ZZ``
+    reduced modulo ``M`` (symmetric residues); reduced along the way when
+    ``h`` is monic."""
+    if h and h[0] == 1:
+        q, r = _dup_div_monic_mod(f, h, M)
+    else:
+        q, r = dup_div(f, h, ZZ)
+    return dup_trunc(q, M, ZZ), dup_trunc(r, M, ZZ)
 
 
 def _lift_pair(f: list[int], g: list[int], h: list[int], p: int, target: int) -> tuple[list[int], list[int], int]:
@@ -162,9 +181,11 @@ def dup_zz_hensel_lift(p: int, f: list[int], factors: list[list[int]], target: i
 def _good_prime(f: list[int]) -> tuple[int, list[list[int]]]:
     """A prime not dividing the leading coefficient modulo which ``f``
     stays square-free, with the modular factors; the one with the fewest
-    factors among the first few."""
+    factors among the first few (counted from the distinct-degree
+    factorisation, a tenth of the whole modular factorisation, which is
+    computed for the chosen prime only)."""
     lc = dup_LC(f, ZZ)
-    best: tuple[int, list[list[int]]] = (0, [])
+    best, fewest = 0, 0
     tried = 0
     for p in _primes():
         if lc % p == 0:
@@ -175,15 +196,17 @@ def _good_prime(f: list[int]) -> tuple[int, list[list[int]]]:
             continue
         if dup_degree(dup_gcd(fp, dup_diff(fp, 1, F), F)) > 0:
             continue
-        _, factors = gf_factor_sqf(fp, F)
-        if not best[0] or len(factors) < len(best[1]):
-            best = (p, [dup_convert(g, F, ZZ) for g in factors])
+        count = sum(dup_degree(g)//d for g, d in gf_ddf(dup_monic(fp, F), F))
+        if not best or count < fewest:
+            best, fewest = p, count
         tried += 1
-        if tried >= _PRIMES_TRIED or len(best[1]) == 1:
+        if tried >= _PRIMES_TRIED or fewest == 1:
             break
-    if not best[0]:
+    if not best:
         raise ValueError('no suitable prime found for %s' % (f,))
-    return best
+    F = FiniteField(best)
+    _, factors = gf_factor_sqf(dup_convert(f, ZZ, F), F)
+    return best, [dup_convert(g, F, ZZ) for g in factors]
 
 
 def dup_zz_cyclotomic_poly(n: int) -> list[int]:
@@ -276,172 +299,301 @@ def _candidate_factor(f: list[int], modular: list[list[int]], m: int) -> list[in
 # ---------------------------------------------------------------------------
 # van Hoeij's recombination
 
-def _root_ceiling(a: int, k: int) -> int:
-    """The smallest integer ``r >= 0`` with ``r**k >= a``."""
-    if a <= 0:
-        return 0
-    low, high = 0, 1
-    while high**k < a:
-        high *= 2
-    while high - low > 1:
-        middle = (low + high)//2
-        if middle**k >= a:
-            high = middle
-        else:
-            low = middle
-    return high
+def _dup_div_monic_mod(f: list[int], g: list[int], m: int) -> tuple[list[int], list[int]]:
+    """The quotient and the remainder of ``f`` by the monic ``g`` modulo
+    ``m``, coefficients in ``[0, m)`` (not stripped): those of the exact
+    division over ``ZZ`` reduced modulo ``m``, since dividing by a monic
+    polynomial only multiplies and subtracts. Each coefficient is reduced
+    before it is used, so that the numbers stay below ``|f| + deg(g) m
+    |g|`` (the exact quotient over ``ZZ`` grows like ``|g|**deg(f)``)."""
+    df, dg = len(f) - 1, len(g) - 1
+    if df < dg:
+        return [], [c % m for c in f]
+    remainder = list(f)
+    quotient = [0]*(df - dg + 1)
+    tail = g[1:]
+    for i in range(df - dg + 1):
+        c = remainder[i] % m
+        quotient[i] = c
+        if c:
+            for j, b in enumerate(tail, i + 1):
+                remainder[j] -= c*b
+    return quotient, [c % m for c in remainder[df - dg + 1:]]
 
 
-def _scaled_root_bound(f: list[int]) -> int:
-    """An integer ``R >= |lc(f) alpha|`` for every complex root ``alpha``
-    of ``f``: Fujiwara's bound ``2 max |c_i|**(1/i)`` for the monic
-    polynomial ``y**n + sum c_i y**(n - i)`` with the roots ``lc(f)
-    alpha``, ``c_i = f_i lc(f)**(i - 1)``."""
-    lc = abs(f[0])
-    bound = 1
-    for i in range(1, len(f)):
-        bound = max(bound, _root_ceiling(abs(f[i])*lc**(i - 1), i))
-    return 2*bound
+def _cld_bounds(f: list[int]) -> list[int]:
+    r"""Bounds ``B_j`` on the coefficient of ``x**j`` (``j = 0, ...,
+    n - 1``) of ``f g'/g``, for every factor ``g`` of ``f`` in ``ZZ[x]``
+    (in fact over ``CC``).
+
+    ``f g'/g`` is the sum over the roots ``alpha`` of ``g`` of
+    ``f/(x - alpha)``, whose coefficient of ``x**j`` is ``sum_{i > j} a_i
+    alpha**(i - j - 1)`` and, as ``f(alpha) = 0``, also ``-sum_{i <= j}
+    a_i alpha**(i - j - 1)``. For any ``r > 0`` the first sum is at most
+    ``top_j(r) = sum_{i > j} |a_i| r**(i - j - 1)`` when ``|alpha| <= r``
+    and the second at most ``bottom_j(r) = sum_{i <= j} |a_i| r**(i - j -
+    1)`` when ``|alpha| >= r``, hence ``B_j = n min_r max(top_j(r),
+    bottom_j(r))`` (the bound of Hart, van Hoeij and Novocin, see
+    :func:`dup_zz_van_hoeij`). The radii tried are powers of two near
+    the moduli of the roots read from the Newton polygon (any radius gives
+    a valid bound; the good ones a small one); ``top`` and ``bottom`` are
+    computed by Horner-like recurrences, rounded up."""
+    n = dup_degree(f)
+    a = [abs(c) for c in reversed(f)]
+    # the upper hull of the points (i, log|a_i|): its slopes are minus the
+    # logarithms of the moduli of the roots
+    points = [(i, a[i].bit_length()) for i in range(n + 1) if a[i]]
+    hull: list[tuple[int, int]] = []
+    for point in points:
+        while len(hull) >= 2:
+            (i1, l1), (i2, l2) = hull[-2], hull[-1]
+            # drop the middle point when it lies below the chord
+            if (l2 - l1)*(point[0] - i1) <= (point[1] - l1)*(i2 - i1):
+                hull.pop()
+            else:
+                break
+        hull.append(point)
+    exponents = {0}
+    for (i1, l1), (i2, l2) in zip(hull, hull[1:]):
+        centre = -((l2 - l1)//(i2 - i1))
+        exponents.update(range(centre - 3, centre + 4))
+    best: list[int] = [0]*n
+    for e in sorted(exponents):
+        top = [0]*n
+        t = a[n]
+        top[n - 1] = t
+        for j in range(n - 1, 0, -1):
+            # top_{j-1} = a_j + r top_j
+            t = a[j] + (t << e if e >= 0 else -((-t) >> -e))
+            top[j - 1] = t
+        b = 0
+        for j in range(n):
+            # bottom_j = (a_j + bottom_{j-1})/r, rounded up
+            s = a[j] + b
+            b = -((-s) >> e) if e >= 0 else s << -e
+            value = top[j] if top[j] >= b else b
+            if not best[j] or value < best[j]:
+                best[j] = value
+    return [n*v for v in best]
 
 
-def _power_sums(g: list[int], count: int, m: int) -> list[int]:
-    """The power sums ``p_1, ..., p_count`` of the roots of the monic
-    ``g`` modulo ``m`` (Newton's identities: ``p_k = -k g_k - sum_{0 < i <
-    k} g_i p_{k - i}``, without division)."""
-    d = len(g) - 1
-    sums: list[int] = []
-    for k in range(1, count + 1):
-        total = -k*g[k] if k <= d else 0
-        for i in range(1, min(k - 1, d) + 1):
-            total -= g[i]*sums[k - i - 1]
-        sums.append(total % m)
-    return sums
+def _logarithmic_derivatives(f: list[int], lifted: list[list[int]], m: int) -> list[list[int]]:
+    """For each monic factor ``g`` of ``f`` modulo ``m``, the coefficients
+    of ``(f quo g) g'`` modulo ``m`` (symmetric residues), that of
+    ``x**j`` at index ``j``: additive over products of the factors, and
+    for the modular image of a factor ``G`` of ``f`` in ``ZZ[x]`` equal
+    to ``f G'/G`` (an integer polynomial) modulo ``m``."""
+    n = dup_degree(f)
+    data: list[list[int]] = []
+    half = m//2
+    for g in lifted:
+        quotient, _ = _dup_div_monic_mod(f, g, m)
+        derivative = dup_diff(g, 1, ZZ)
+        product = [0]*(len(quotient) + len(derivative) - 1) if derivative else []
+        for i, c in enumerate(quotient):
+            if c:
+                for k, d in enumerate(derivative, i):
+                    product[k] += c*d
+        row = [0]*n
+        for k, c in enumerate(reversed(product)):
+            c %= m
+            row[k] = c - m if c > half else c
+        data.append(row)
+    return data
 
 
-def _rational_echelon(rows: list[list[int]]) -> list[list[Fraction]]:
-    """The reduced row echelon form over ``QQ`` of independent rows."""
-    work = [[Fraction(v) for v in row] for row in rows]
-    width = len(work[0]) if work else 0
-    rank = 0
-    for column in range(width):
-        pivot = next((i for i in range(rank, len(work)) if work[i][column]), -1)
-        if pivot < 0:
-            continue
-        work[rank], work[pivot] = work[pivot], work[rank]
-        inverse = 1/work[rank][column]
-        work[rank] = [v*inverse for v in work[rank]]
-        for i in range(len(work)):
-            if i != rank and work[i][column]:
-                c = work[i][column]
-                work[i] = [a - c*b for a, b in zip(work[i], work[rank])]
-        rank += 1
-    return work[:rank]
-
-
-def _partition_of(basis: list[list[int]]) -> Optional[list[list[int]]]:
-    """The partition of the modular factors a lattice basis describes:
-    when its reduced echelon form consists of 0-1 vectors with exactly
-    one 1 in every column, the index sets of the rows; ``None``
-    otherwise."""
-    echelon = _rational_echelon(basis)
-    if not echelon:
+def _column_partition(basis: list[list[int]]) -> Optional[list[list[int]]]:
+    """The partition of the modular factors which the rows of a lattice
+    basis describe, or ``None``: the indices grouped by equal columns,
+    when there are no more groups than rows. Every row is then a
+    combination of the 0-1 indicator vectors of the groups, and for
+    independent rows these span the same rational space as the rows
+    (equivalently: the reduced echelon form of the rows consists of these
+    indicator vectors); with more groups than rows that cannot be."""
+    groups: dict[tuple[int, ...], list[int]] = {}
+    width = len(basis[0])
+    for i in range(width):
+        groups.setdefault(tuple(row[i] for row in basis), []).append(i)
+    if len(groups) > len(basis):
         return None
-    width = len(echelon[0])
-    for column in range(width):
-        ones = 0
-        for row in echelon:
-            if row[column] == 1:
-                ones += 1
-            elif row[column] != 0:
-                return None
-        if ones != 1:
+    return sorted(groups.values())
+
+
+def _scaled_column(column: list[int], m: int, bits: int) -> list[int]:
+    """The nearest integers ``y_i`` to ``2**bits c_i/m``."""
+    twice = 2*m
+    return [((c << (bits + 1)) + m)//twice for c in column]
+
+
+def _knapsack_start(basis: list[list[int]], column: list[int], m: int, bits: int) -> list[list[int]]:
+    """The first reduction of van Hoeij's lattice with ``bits`` bits of a
+    coefficient of the logarithmic derivatives.
+
+    ``basis`` spans a lattice ``L`` of ``ZZ**r`` containing the 0-1
+    vectors ``v`` of the irreducible factors; ``column`` holds the
+    residues ``c_i`` modulo ``m`` of one coefficient, with ``2**bits B <=
+    m`` for its bound ``B``. With ``y_i`` the nearest integer to ``2**bits
+    c_i/m``, the vector ``(v, v.y - k 2**bits)`` lies, for some integer
+    ``k``, in the lattice ``Lambda`` spanned by the rows ``(w, w.y mod
+    2**bits)`` (``w`` in the basis) and ``(0, 2**bits)``, and has the
+    squared length at most ``r + (1 + r/2)**2`` (``v.y`` differs from
+    ``2**bits/m`` times the true coefficient of the factor by at most
+    ``r/2``, and that is at most ``1`` in absolute value). After an LLL
+    reduction, the basis vectors up to the last Gram–Schmidt vector within
+    that bound span every such vector: they are returned (rows of length
+    ``r + 1``; their projections span the new ``L``)."""
+    r = len(basis[0])
+    modulus = 1 << bits
+    half = modulus >> 1
+    y = _scaled_column(column, m, bits)
+    rows: list[list[int]] = []
+    for w in basis:
+        z = 0
+        for a, c in zip(w, y):
+            if a:
+                z += a*c
+        z %= modulus
+        rows.append(w + [z - modulus if z > half else z])
+    rows.append([0]*r + [modulus])
+    return lll_reduction(rows).short_part(_knapsack_bound(r))
+
+
+def _knapsack_refine(lattice: list[list[int]], column: list[int], m: int, bits: int, more: int) -> list[list[int]]:
+    """The reduction of :func:`_knapsack_start` continued with ``more >
+    bits`` bits of the same coefficient (gradual feeding).
+
+    With ``y'`` the column at ``more`` bits and ``delta = y' - 2**s y``,
+    ``s = more - bits``, the map ``(w, z) -> (w, 2**s z + w.delta)`` is an
+    isomorphism from the lattice of ``bits`` bits onto that of ``more``
+    bits (it maps ``(0, 2**bits)`` to ``(0, 2**more)`` and ``z = w.y mod
+    2**bits`` to ``w.y' mod 2**more``), which maps the short vector of a
+    factor to that of the factor: the images of the rows ``lattice``
+    returned by the previous reduction span the vectors of the factors.
+    Their last coordinates are only ``s`` bits longer than those the
+    reduction made small, so that the new reduction only has the new bits
+    to absorb, and the lattice keeps its rank but for the vectors now too
+    long."""
+    r = len(lattice[0]) - 1
+    s = more - bits
+    y = _scaled_column(column, m, bits)
+    delta = [b - (a << s) for a, b in zip(y, _scaled_column(column, m, more))]
+    rows: list[list[int]] = []
+    for row in lattice:
+        z = row[r] << s
+        for a, c in zip(row, delta):
+            if a:
+                z += a*c
+        rows.append(row[:r] + [z])
+    return lll_reduction(rows).short_part(_knapsack_bound(r))
+
+
+def _knapsack_bound(r: int) -> Fraction:
+    """``r + (1 + r/2)**2``: the squared length of the vectors of the
+    factors in the lattices of :func:`_knapsack_start`."""
+    return Fraction(4*r + (r + 2)**2, 4)
+
+
+def _knapsack_factors(f: list[int], lifted: list[list[int]], m: int, basis: list[list[int]],
+                      failed: set[tuple[int, ...]]) -> Optional[list[list[int]]]:
+    """The irreducible factors of ``f`` when the lattice ``L`` spanned by
+    the nonzero rows ``basis`` proves them, ``None`` otherwise.
+
+    ``L`` contains the 0-1 vectors of the irreducible factors. One row:
+    they are all multiples of it, so there is one, ``f``. Otherwise, when
+    the columns fall into groups (:func:`_column_partition`), every row is
+    constant on each group, so is every vector of ``L``: the 0-1 vector of
+    an irreducible factor is a union of groups. When each group gives a
+    factor of ``f`` by trial division (its modular factors are those of a
+    rational factor, the lifting being above twice the Mignotte bound),
+    each group is in turn a union of the sets of the irreducible factors,
+    so the groups are exactly these sets: the factors are proved
+    irreducible, whether the rows are independent or not. The groups
+    which failed are remembered in ``failed``."""
+    if len(basis) == 1:
+        return [list(f)]
+    if not basis:
+        raise ArithmeticError('the knapsack lattice lost the vector of f')
+    partition = _column_partition(basis)
+    if partition is None:
+        return None
+    factors: list[list[int]] = []
+    for subset in partition:
+        key = tuple(subset)
+        if key in failed:
             return None
-    return [[i for i in range(width) if row[i] == 1] for row in echelon]
+        candidate = _candidate_factor(f, [lifted[i] for i in subset], m)
+        if not _divides_leading(f, candidate) or _zz_trial_division(f, candidate) is None:
+            failed.add(key)
+            return None
+        factors.append(candidate)
+    factors.sort(key=lambda g: (len(g), g))
+    return factors
 
 
 def _knapsack_recombination(f: list[int], p: int, modular: list[list[int]]) -> list[list[int]]:
     """The irreducible factors of the primitive square-free ``f`` from its
-    monic irreducible factors modulo ``p``, by van Hoeij's algorithm (see
+    monic irreducible factors modulo ``p``, by van Hoeij's algorithm with
+    the logarithmic derivatives and gradual feeding (see
     :func:`dup_zz_van_hoeij`)."""
     n = dup_degree(f)
     r = len(modular)
-    lc = dup_LC(f, ZZ)
-    root_bound = _scaled_root_bound(f)
-    traces = 2
+    bounds = _cld_bounds(f)
     lifted, m = dup_zz_hensel_lift(p, f, modular, 2*dup_zz_mignotte_bound(f, ZZ) + 1)
     basis: list[list[int]] = [[1 if i == j else 0 for j in range(r)] for i in range(r)]
-    # enough digits for the Gram-Schmidt lengths of the vectors which do
-    # not come from factors to pass the bound: W**traces > bound**(r + traces)
-    window_bits = ((r + traces)*(r + 1).bit_length())//traces + 8
-    window = p
-    while window.bit_length() <= window_bits:
-        window *= p
-    k = 1
-    lifts = 0
-    sums: list[list[int]] = []
-    while True:
-        # the next traces whose digits above their bound are known
-        chosen: list[tuple[int, int]] = []
-        while k < n and len(chosen) < traces:
-            low = p
-            while low < 2*n*root_bound**k:
-                low *= p
-            if low*window <= m:
-                chosen.append((k, low))
-            k += 1
-        if not chosen:
-            if k >= n and 2*n*root_bound*p*window <= m:
-                # every trace was used: a second pass with more digits
-                window = window*window
-                k = 1
-                continue
-            lifts += 1
-            if lifts > _KNAPSACK_LIFTS:
-                return _subset_recombination(f, lifted, m)
+    failed: set[tuple[int, ...]] = set()
+    step = max(r, _KNAPSACK_MIN_BITS)
+    for lifts in range(_KNAPSACK_LIFTS + 1):
+        if lifts:
             lifted, m = dup_zz_hensel_lift(p, f, modular, m*m)
-            sums = []
-            k = 1
-            continue
-        if not sums:
-            sums = [_power_sums(g, n - 1, m) for g in lifted]
-        columns: list[list[int]] = []
-        for index, low in chosen:
-            modulus = low*window
-            scale = pow(lc, index, modulus)
-            column: list[int] = []
-            for i in range(r):
-                s = (scale*sums[i][index - 1]) % modulus
-                if 2*s > modulus:
-                    s -= modulus
-                remainder = s % low
-                if 2*remainder > low:
-                    remainder -= low
-                column.append((s - remainder)//low)
-            columns.append(column)
-        rows: list[list[int]] = []
-        for w in basis:
-            rows.append(list(w) + [sum(w[i]*column[i] for i in range(r)) for column in columns])
-        for j in range(len(columns)):
-            rows.append([0]*r + [window if i == j else 0 for i in range(len(columns))])
-        # an irreducible factor gives a 0-1 vector v with, for each trace,
-        # |sum v_i T_i - c W| <= (r + 1)/2
-        bound = Fraction(4*r + len(columns)*(r + 1)**2, 4)
-        short = lll_reduction(rows).short_part(bound)
-        basis = hermite_normal_form([row[:r] for row in short])
-        if len(basis) == 1:
-            return [list(f)]
-        partition = _partition_of(basis)
-        if partition is None:
-            continue
-        factors: list[list[int]] = []
-        for subset in partition:
-            candidate = _candidate_factor(f, [lifted[i] for i in subset], m)
-            if not _divides_leading(f, candidate) or _zz_trial_division(f, candidate) is None:
-                break
-            factors.append(candidate)
-        else:
-            factors.sort(key=lambda g: (len(g), g))
-            return factors
+        data = _logarithmic_derivatives(f, lifted, m)
+        # the bits of each coefficient above its bound: 2**k B_j <= m
+        known = [(m//bounds[j]).bit_length() - 1 for j in range(n)]
+        order = [j for j in sorted(range(n), key=lambda j: (-known[j], j)) if known[j] > 0]
+        # first each coefficient while it pays (see _column_exhausted), then
+        # every bit of every coefficient
+        for thorough in (False, True):
+            for j in order:
+                column = [data[i][j] for i in range(r)]
+                bits = min(step, known[j])
+                rank = len(basis)
+                lattice = _knapsack_start(basis, column, m, bits)
+                progressed = False
+                while True:
+                    projections = [row[:r] for row in lattice if any(row[:r])]
+                    factors = _knapsack_factors(f, lifted, m, projections, failed)
+                    if factors is not None:
+                        return factors
+                    if len(lattice) < rank:
+                        progressed = True
+                    elif not thorough and _column_exhausted(progressed, bits, len(lattice), r, step):
+                        break
+                    if bits == known[j]:
+                        break
+                    more = min(bits + step, known[j])
+                    rank = len(lattice)
+                    lattice = _knapsack_refine(lattice, column, m, bits, more)
+                    bits = more
+                # the next coefficient starts from a basis of the projections
+                basis = lll_reduction(projections).basis
+    return _subset_recombination(f, lifted, m)
+
+
+def _column_exhausted(progressed: bool, bits: int, rank: int, r: int, step: int) -> bool:
+    """Whether to leave a coefficient after ``bits`` of it have not lowered
+    the rank ``rank`` of the lattice (a heuristic: the factors found are
+    proved whatever data are fed). After a reduction which lowered the
+    rank, the next one which does not shows that the coefficient is spent
+    (the logarithmic derivatives of the conjugate modular factors are often
+    related: of an even ``f``, for instance, that of ``g(-x)`` is ``+-``
+    that of ``g(x)`` coefficient by coefficient; the leading coefficient,
+    ``lc(f) deg g``, says nothing at all). Before, the coefficient is given
+    the bits which a random one would need to remove a vector: the
+    determinant of the lattice, ``2**bits`` times that of ``L``, must pass
+    the bound ``(r/2)**(rank + 1)`` on the product of the Gram–Schmidt
+    lengths, so about ``(rank + 1) log2(r)`` bits, plus one step."""
+    if progressed:
+        return True
+    return bits >= (rank + 1)*(r.bit_length() + 1) + step
 
 
 def dup_zz_van_hoeij(f: list[int]) -> list[list[int]]:
@@ -458,30 +610,52 @@ def dup_zz_van_hoeij(f: list[int]) -> list[list[int]]:
     polynomials of sums of square roots, of degree $2^k$ with $r =
     2^{k-1}$). Van Hoeij replaces the search by a lattice reduction.
 
-    Let $f \equiv l\, g_1 \cdots g_r \pmod{p^a}$, $g_i$ monic. For a
-    monic $g$ let $S_k(g) = l^k \sum_{g(\alpha) = 0} \alpha^k$, computed
-    from the coefficients by Newton's identities. $S_k$ is additive on
-    products, and for a rational factor $G$ of $f$ it is an integer with
-    $|S_k(G)| \le n R^k$, $R$ a bound of $|l \alpha|$ over the roots of
-    $f$. So if $G \equiv \prod g_i^{v_i}$ with $v \in \{0, 1\}^r$, then
-    $\sum v_i S_k(g_i) \equiv S_k(G) \pmod{p^a}$ is small. Cutting the
-    digits below $p^b > 2 n R^k$ and above $p^b W$ leaves integers
-    $T_{ik}$ with $|\sum_i v_i T_{ik} - c W| \le (r + 1)/2$ for some
-    integer $c$: the vector $(v, \sum v_i T_{ik} - c_k W)_k$ is a short
-    vector, of squared length at most $r + s (r + 1)^2/4$ for $s$
-    traces, of the lattice spanned by the rows $(e_i, T_{i1}, \dots,
-    T_{is})$ and $(0, W e_k)$.
+    Let $f \equiv l\, g_1 \cdots g_r \pmod{m}$, $m = p^a$, $g_i$ monic,
+    and let the *logarithmic derivative* of $g_i$ be $D_i = (f \operatorname{quo}
+    g_i)\, g_i' \bmod m$, a polynomial of degree $n - 1$ (Belabas, van
+    Hoeij, Klüners, Steel). For a factor $G \in \mathbb{Z}[x]$ of $f$ with
+    $G \equiv \operatorname{lc}(G) \prod g_i^{v_i}$, $v \in \{0, 1\}^r$,
+    $\sum_i v_i D_i \equiv f G'/G \pmod m$, and $f G'/G = \sum_{G(\alpha)
+    = 0} f/(x - \alpha)$ is an integer polynomial whose coefficient of
+    $x^j$ is at most $B_j = n \min_{\rho > 0} \max(\sum_{i > j} |a_i|
+    \rho^{i-j-1}, \sum_{i \le j} |a_i| \rho^{i-j-1})$ in absolute value
+    (:func:`_cld_bounds`): unlike the power sums of the roots, these
+    bounds do not grow with the leading coefficient, and the coefficients
+    at both ends of $f G'/G$ have the smallest ones. So for every $j$,
+    $\sum v_i D_{ij}$ is congruent modulo $m$ to an integer below $B_j$:
+    with $y_i$ the nearest integer to $2^k D_{ij}/m$ and $2^k B_j \le m$,
+    $|\sum v_i y_i - c\, 2^k| \le 1 + r/2$ for some integer $c$, and $(v,
+    \sum v_i y_i - c\, 2^k)$ is a vector of squared length at most $r + (1
+    + r/2)^2$ of the lattice spanned by the rows $(w, w \cdot y)$, $w$ in
+    a basis of a lattice $L \subset \mathbb{Z}^r$ which contains the 0-1
+    vectors of the irreducible factors, and $(0, 2^k)$.
 
-    After an LLL reduction, the vectors of that length lie in the span of
+    After an LLL reduction, every vector of that length lies in the span of
     the first $t$ basis vectors, $t$ the last index with a Gram–Schmidt
-    vector within the bound. Their projections span a lattice $L \subset
-    \mathbb{Z}^r$ containing the 0-1 vectors of the irreducible factors,
-    which replaces $\mathbb{Z}^r$ for the next traces. When $L$ has rank
-    one, $f$ is irreducible; when its reduced echelon form is a
-    partition of the modular factors, the products are checked by trial
-    division, which proves the factorisation. Otherwise more traces, then
-    more digits, then a higher lifting are used (and, should all of this
-    fail, the subset search).
+    vector within the bound (exact Gram determinants: this is a proof, not
+    an estimate). Their projections span the next $L$, still containing
+    the 0-1 vectors of the irreducible factors. When $L$ has rank one,
+    $f$ is irreducible; when the columns of its basis fall into no more
+    classes of equal columns than it has rows, the classes are a
+    partition of the modular factors whose products are checked by trial
+    division, which proves the factorisation (:func:`_knapsack_factors`).
+    The bits of a coefficient are fed gradually (Hart, van Hoeij,
+    Novocin): $k$ grows by $\max(r, 16)$ bits at a time and the reduced
+    vectors of the previous lattice are mapped to the new one (the
+    isomorphism of :func:`_knapsack_refine`), so that each reduction only
+    has the new bits to absorb. The coefficients are taken in the order of
+    their known bits $\log_2(m/B_j)$, each left when a reduction stops
+    lowering the rank after one did, or after the bits a random one would
+    need (:func:`_column_exhausted`: the logarithmic derivatives of
+    conjugate factors are often related, and the leading coefficient
+    $\operatorname{lc}(f) \deg g_i$ says nothing); then every bit of every
+    coefficient is used, then the lifting is squared (and, should four
+    liftings not do, the subset search finishes). Which data are fed and
+    when only bears on the speed: the factors found are proved.
+
+    The lifting goes up to twice the Mignotte bound as for the subset
+    search, which the trial divisions need; with $m$ that large each
+    coefficient carries hundreds of bits, a few of which usually suffice.
 
     Examples
     ========
@@ -497,6 +671,15 @@ def dup_zz_van_hoeij(f: list[int]) -> list[list[int]]:
 
     .. [1] M. van Hoeij, *Factoring polynomials and the knapsack
            problem*, Journal of Number Theory 95 (2002), 167-189.
+    .. [2] K. Belabas, M. van Hoeij, J. Klüners, A. Steel, *Factoring
+           polynomials over global fields*, Journal de Théorie des Nombres
+           de Bordeaux 21 (2009), 15-39 (the logarithmic derivatives).
+    .. [3] W. Hart, M. van Hoeij, A. Novocin, *Practical polynomial
+           factoring in polynomial time*, ISSAC 2011, 163-170 (the bounds,
+           the coefficients at both ends, gradual feeding).
+    .. [4] M. van Hoeij, A. Novocin, *Gradual sub-lattice reduction and
+           a new complexity for factoring polynomials*, Algorithmica 63
+           (2012), 616-633.
     """
     if dup_degree(f) <= 1:
         return [list(f)]
@@ -622,9 +805,21 @@ def dup_ext_sqf_norm(f: list[list[Fraction]], K: AlgebraicField) -> tuple[int, l
         shift = K.mul(K.from_int(-s), K.alpha)
         g = dup_shift(f, shift, K) if s else list(f)
         norm = dup_ext_norm(g, K)
-        if dup_sqf_p(norm, QQ):
+        if _qq_sqf_p(norm):
             return s, g, norm
         s = -s if s > 0 else 1 - s
+
+
+def _qq_sqf_p(f: list[Fraction]) -> bool:
+    """Whether ``f`` over ``QQ`` is square-free, through the integers:
+    the gcd of ``F`` and ``F'``, ``F`` the polynomial with the
+    denominators cleared, has the degree of the rational gcd, and the
+    modular gcd over ``ZZ`` avoids the growth of the rational Euclidean
+    remainders (the norms of degree 144 of the residues of a curve)."""
+    if not f:
+        return False
+    _, cleared = dup_clear_denoms(f, QQ)
+    return dup_sqf_p([c.numerator for c in cleared], ZZ)
 
 
 def dup_ext_factor(f: list[list[Fraction]], K: AlgebraicField) -> tuple[list[Fraction], list[tuple[list[list[Fraction]], int]]]:
