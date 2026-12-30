@@ -181,7 +181,7 @@ class CurveIntegral:
         >>> from sympy_extras.integrals.curves_sympy import integrate_on_curve
         >>> x = symbols('x')
         >>> integrate_on_curve(sqrt(x**2 + 1)/(x**4 + 1), x).elementary_part()
-        RootSum(128*_t**4 + 16*_t**2 + 1, Lambda(_t, _t*log((-48*_t**3*x**2 - 16*_t**3 - 2*_t*x**2 + x*sqrt(x**2 + 1))/(16*_t**2*x**2 + x**2 + 1))/2))
+        RootSum(128*_t**4 + 16*_t**2 + 1, Lambda(_t, _t*log((-48*_t**3*x**2 - 16*_t**3 - 2*_t*x**2 + x*sqrt(x**2 + 1))/(16*_t**2*x**2 + x**2 + 1))))/2
         """
         return self._written(self.native.elementary_part)
 
