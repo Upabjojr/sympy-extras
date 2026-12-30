@@ -8,6 +8,41 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 30, task K1
+
+- The Risch algorithm over towers given by hand decides more Riccati and
+  other nonlinear monomials (`risch_integrate(..., extension=...)`,
+  `risch_integrate_separate`). Over `QQ(x)` the special polynomials of a
+  Riccati monomial come from Kovacic's cases 1 and 2, computed completely
+  (new module `integrals/risch/riccati.py`): `Dt = t**2 - x**2` has none,
+  so the integral of `t` is proved nonelementary; `Dt = t**2 + 2/x**2` has
+  two conjugate over `QQ(sqrt(-7))`, and `t` integrates to `(1/2 +
+  sqrt(7)*I/2)*log(x) + log((2*x*t + 1 + sqrt(7)*I)/(2*x))`; `Dt = t**2 -
+  1/(4*x) + 3/(16*x**2)` has the special polynomial `q = t**2 + t/(2*x) +
+  (1 - 4*x)/(16*x**2)`, irreducible over `Qbar(x)`, used in the
+  integration (`t` integrates to `log(x)/4 + log(q)/2`, rational functions
+  with `q` in the denominator are integrated) and in the Risch differential
+  equations of the monomials above. All raised `NotImplementedError`.
+- For `deg(Dt) >= 3` (new module `integrals/risch/algebraic_solutions.py`):
+  the residue theorem on the curve of an algebraic solution of `theta' =
+  Dt(theta)`, with the formal solutions at infinity, proves that there is
+  none for `Dt = t**3 + x`, `t**4 + x`, `t**3 + t - x`; the integrals of
+  `t`, `t**2`, `1/t` over `Dt = t**3 + x` are proved nonelementary and those
+  of `t**3`, `3*t**2*(t**3 + x)/(t**3 + 1)` computed (they raised
+  `NotImplementedError`).
+- Over fields other than `C(x)`, the free constants of the logarithms of
+  special polynomials (and of the polynomials `z` with `Dz` in `k` of a
+  linear monomial) are chosen by the parametric elementary integration over
+  `k`: with `u = exp(x**2)` and `Dt = u*(1 - t**2)`, `u*t + 2*u` integrates
+  to `-3*log(t - 1)/2 + log(t + 1)/2`; with `Dt = -2*x*t + 1`, `-2*x*t +
+  1 + u` to `t*u + t` (they raised `NotImplementedError`).
+- Fixed: over a linear monomial without a special polynomial the
+  polynomial part of an integral was assumed of degree at most that of the
+  integrand: with `Dt = t/x + 1` (`t = x*log(x)`) the integral of
+  `2*t/x**2`, `t**2/x**2`, was claimed nonelementary. Fixed: the part left
+  in `k` by `integrate_other_monomial` was back-substituted, a
+  `ValueError` at the next level down when it was not 0.
+
 ### Integration round, task A1
 
 - `risch_integrate` decides integrands with one radical whose radicand

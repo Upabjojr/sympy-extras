@@ -105,13 +105,15 @@ def test_kovacic_proves_no_special_polynomial() -> None:
         # special_denom: no special denominator at all
         assert special_denom(P(1), P(t), P(1), P(1), P(1), DE)[3] == P(1)
     # r == x**2 + 1 (exp(x**2/2)) or r == x**2 (Weber's equation): case 1
-    # is possible, nothing is excluded, and without a rational solution
-    # found the special polynomials stay unknown
+    # is possible, nothing is excluded by the necessary conditions. The
+    # special polynomials were left unknown (NotImplementedError) here in
+    # round 29; since round 30, task K1, the complete Kovacic cases 1 and 2
+    # (riccati.py, test_round30_K1.py) decide them: none for r == x**2, and
+    # for r == -2/x**2 the two primes t + (1 -+ sqrt(-7))/(2*x) of the
+    # solutions x**m, m == (1 +- sqrt(-7))/2
     assert not kovacic_excludes_degree_two(F(x**2 + 1), x)
-    raises(NotImplementedError, lambda: degree_one_special_primes(tower(t**2 - x**2)))
-    # r == -2/x**2: the solutions x**m, m == (1 +- sqrt(-7))/2, give a
-    # special polynomial of degree 2 over Q(x), which is not computed
-    raises(NotImplementedError, lambda: degree_one_special_primes(tower(t**2 + 2/x**2)))
+    assert degree_one_special_primes(tower(t**2 - x**2)) == []
+    assert len(degree_one_special_primes(tower(t**2 + 2/x**2))) == 2
 
 
 def test_constant_coefficient_specials() -> None:
