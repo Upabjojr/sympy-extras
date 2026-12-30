@@ -1479,4 +1479,92 @@ mod tests {
             )
         );
     }
+
+    fn parse(e: &str) -> Basic {
+        crate::core::parsing::parse(e, true).unwrap()
+    }
+
+    /// The integral of each `f`, with what is wrong about it: an error, or not an
+    /// elementary antiderivative by the derivative.
+    fn wrong_integrals(integrands: &[&str]) -> Vec<String> {
+        let x: Basic = parse("x");
+        let mut wrong: Vec<String> = Vec::new();
+        for f in integrands {
+            let integrand: Basic = parse(f);
+            let found =
+                super::super::risch::risch_integrate(&integrand, &x, None, "log", None, "piecewise").and_then(|g| {
+                    let checked = crate::integrals::indefinite::is_antiderivative(&g, &integrand, &x, &[])?;
+                    Ok((g, checked))
+                });
+            match found {
+                Ok((_, Some(true))) => {}
+                other => wrong.push(format!("{}: {:?}", f, other.map(|(g, c)| (g.to_string(), c)))),
+            }
+        }
+        wrong
+    }
+
+    // (`integrals/risch/tests/test_round30_C1.py`)
+    #[test]
+    fn powers_with_constant_exponents() {
+        let wrong: Vec<String> = wrong_integrals(&[
+            "x**pi",
+            "x**log(2)",
+            "x**y",
+            "x**sqrt(2)*log(x)",
+            "x**(1 + I)",
+            "(x + 1)**pi*x",
+            "x**pi/((x**pi + 1)*x)",
+            "log(x)**pi/x",
+            "exp(x)**pi",
+            "(x**2)**pi",
+            "x**pi*(2*x)**pi",
+            "x**(log(4)/log(2))",
+            "log(x**y)",
+        ]);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn hidden_relations() {
+        let wrong: Vec<String> = wrong_integrals(&[
+            "exp(x)/((exp(x) - exp(1/2))*(exp(2*x) - E))",
+            "1/((exp(x) - E)*(exp(x/2) - exp(1/2)))",
+            "1/(x*(log(x) - log(4))*(log(x) - 2*log(2)))",
+            "4**x/(2**x*log(4) - 2*log(2))",
+            "1/(x*(log(4*x) - 2*log(2))*log(x))",
+            "1/((exp(x + 1/2) - E)*(exp(2*x) - E))",
+            "GoldenRatio/((x - GoldenRatio)*(x - (1 + sqrt(5))/2))",
+        ]);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        let rule: Rule = constant_relations(&[parse("E + exp(3/2)")], &[], &[]).unwrap();
+        let value: &Basic = in_rule(&rule, &Basic::e()).unwrap();
+        assert_eq!(constant_value(value).unwrap(), Basic::e());
+        assert_ne!(*value, Basic::e());
+        assert!(constant_relations(&[parse("log(5) + log(6)")], &[], &[])
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn schanuel_conjecture() {
+        let integrands: [&str; 5] = [
+            "exp(pi*x) + exp(E*x)",
+            "exp(EulerGamma*x) + exp(x)",
+            "exp(x*log(2)**2) + exp(x*log(3))",
+            "pi**x + E**x",
+            "x**EulerGamma",
+        ];
+        // refused by default
+        assert_eq!(wrong_integrals(&integrands).len(), integrands.len());
+        let _assumed = crate::settings::configure(&crate::settings::Changes {
+            assume_schanuel: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+        let before: u64 = schanuel_uses();
+        let wrong: Vec<String> = wrong_integrals(&integrands);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert!(schanuel_uses() > before);
+    }
 }

@@ -387,7 +387,7 @@ pub fn bound_degree(
         }
         Case::Primitive => {
             let mut n: i64 = if db > da { 0.max(dc - db) } else { 0.max(dc - da + 1) };
-            let lower: Basic = de.T[de.T.len() - 2 + (de.level + 1) as usize].clone();
+            let lower: Basic = de.T[(de.T.len() as i64 + de.level - 1) as usize].clone();
             let (etaa, etad) = frac_in_pair(&de.d, &TowerPoly::one(&de.d.gen), &lower, false)?;
             let found: Option<i64> = below(de, |de| {
                 let (alphaa, alphad) = frac_in(&alpha, &de.t, false)?;
