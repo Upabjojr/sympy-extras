@@ -281,7 +281,7 @@ def test_norm_of_degree_144() -> None:
     K = AlgebraicField(norms._MINPOLY, Symbol('theta'))
     rs = rs_field.AlgebraicField(K.minpoly, K.alpha_expr)
     with time_limit(60 * settings.time_scale, native=True):
-        s, _, norm = rs_field.dup_ext_sqf_norm(norms._RESIDUES, rs)
+        s, _, norm = rs_factor.dup_ext_sqf_norm(norms._RESIDUES, rs)
         assert (s, dup_degree(norm)) == (2, 144)
         lc, factors = rs_factor.dup_qq_factor(norm, rs_domains.QQ)
     assert [dup_degree(g) for g, _ in factors] == [24, 24, 24, 24, 48]

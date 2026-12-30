@@ -5004,7 +5004,9 @@ fn sums_index_n(m: &QPoly, d: &QPoly, p: &QPoly, n: i64, k: i64, x: &Basic, big_
                 Some(values) => {
                     for value in values {
                         let at_root: Basic = expand(&replaced(&argument, &[(t.clone(), value.clone())])?)?;
-                        terms.push(mul(&[Basic::from_rational(scale.clone()), value, log(&at_root)?])?);
+                        // (the rational factor distributed over a sum first, as Python's products)
+                        let coefficient: Basic = mul(&[Basic::from_rational(scale.clone()), value])?;
+                        terms.push(mul(&[coefficient, log(&at_root)?])?);
                     }
                 }
                 None => terms.push(logsums::logarithm_sum(&h.rep, &t, &scale, &argument)?),
@@ -7079,6 +7081,86 @@ mod tests {
     }
 
     /// `a = -1` puts the pole of `1/((x - a)*(x**3 + 1))` on a ramified point.
+    /// The characteristic polynomials of `1 + 1/x` at `x**2 = 2` and of a
+    /// quotient modulo a cubic (values of the Python).
+    #[test]
+    fn norm_polynomials() {
+        let z: Basic = Symbol::new("z", &[]).0;
+        let found = norm_polynomial(&poly(&[1, 0, -2]), &poly(&[1, 1]), &poly(&[1, 0]), &z).unwrap();
+        assert_eq!(found.rep, [rat(1, 1), rat(-2, 1), rat(1, 2)]);
+        let found = norm_polynomial(&poly(&[2, 0, 1, 3]), &poly(&[1, 0, 1]), &poly(&[1, -1]), &z).unwrap();
+        assert_eq!(found.rep, [rat(1, 1), rat(-2, 3), rat(-5, 6), rat(5, 6)]);
+        assert_eq!(
+            norm_polynomial(&poly(&[1]), &poly(&[1]), &poly(&[1]), &z).unwrap().rep,
+            [rat(1, 1)]
+        );
+    }
+
+    #[test]
+    fn factors_linear_in_a_parameter() {
+        let a: Basic = Symbol::new("a", &[]).0;
+        let parameters: [Basic; 1] = [a.clone()];
+        let line = |u: i64, v: i64| add(&[mul(&[int(u), a.clone()]).unwrap(), int(v)]).unwrap();
+        assert_eq!(linear_base(&a, &parameters).unwrap(), Some((0, identity_base())));
+        assert_eq!(
+            linear_base(&line(-1, 2), &parameters).unwrap(),
+            Some((0, (Int::ONE, Int::from(-2))))
+        );
+        assert_eq!(linear_base(&pw(&a, &int(2)).unwrap(), &parameters).unwrap(), None);
+        // a**3*(a + 1)**2: the base a + 1, a into g
+        let value: Basic = mul(&[pw(&a, &int(3)).unwrap(), pw(&line(1, 1), &int(2)).unwrap()]).unwrap();
+        let parts = root_parts(&value, 3, &parameters, None).unwrap().unwrap();
+        assert_eq!(
+            (parts.constant, parts.exponents, parts.rest),
+            (Basic::one(), vec![2], a.clone())
+        );
+        assert_eq!(parts.bases, [Some((Int::ONE, Int::ONE))]);
+        // a and a + 1 both with exponents not divisible by 3: refused, and a
+        // power of a alone with the base a + 1 fixed
+        assert!(
+            root_parts(&mul(&[a.clone(), line(1, 1)]).unwrap(), 3, &parameters, None)
+                .unwrap()
+                .is_none()
+        );
+        let fixed = [Some((Int::ONE, Int::ONE))];
+        assert!(root_parts(&pw(&a, &int(2)).unwrap(), 3, &parameters, Some(&fixed))
+            .unwrap()
+            .is_none());
+    }
+
+    /// The orders on `y**3 = x**3 + 1` modulo 43 by the arithmetic of the
+    /// classes and by the linear algebra (values of the Python).
+    #[test]
+    fn orders_of_divisor_classes_modulo_a_prime() {
+        let curve: [Rat; 4] = [rat(1, 1), rat(0, 1), rat(0, 1), rat(1, 1)];
+        for (c, order) in [
+            ([1, 0, 0, -1, 0, 0], 6i64),
+            ([1, -1, 0, 0, 0, 0], 3),
+            ([1, 1, 1, -1, -1, -1], 1),
+        ] {
+            let c: Vec<Rat> = c.iter().map(|v| rat(*v, 1)).collect();
+            let found = order_above_abscissae(&curve, 3, 43, &[0, 1], &c).unwrap();
+            assert_eq!(found, (Some(Int::from(order)), Some(order)));
+        }
+        assert_eq!((arithmetic_start(4, 4, 8), arithmetic_start(3, 3, 6)), (118, 38));
+    }
+
+    /// The residues `c/3`, `c**3 = c + 1`, on `y**3 = x**2 + 1`: sums over the
+    /// roots (none before).
+    #[test]
+    fn sums_over_the_roots_of_a_cubic() {
+        let x: Basic = x();
+        let y: Basic = root(&poly(&[1, 0, 1]), 1, 3);
+        // y'*(y*p'(y)/p(y) - 3), p = c**3 - c - 1
+        let p: Basic = add(&[pw(&y, &int(3)).unwrap(), neg(&y).unwrap(), int(-1)]).unwrap();
+        let dp: Basic = add(&[mul(&[int(3), pw(&y, &int(2)).unwrap()]).unwrap(), int(-1)]).unwrap();
+        let quotient: Basic = div(&mul(&[y.clone(), dp]).unwrap(), &p).unwrap();
+        let f: Basic = mul(&[diff(&y, &x).unwrap(), sub(&quotient, &int(3)).unwrap()]).unwrap();
+        let found = trager_antiderivative_rootsum(&f, &x, None).unwrap().unwrap();
+        assert!(found.to_string().contains("RootSum"));
+        assert_eq!(is_nonelementary_algebraic(&f, &x).unwrap(), Some(false));
+    }
+
     #[test]
     fn good_specializations() {
         let (x, a): (Basic, Basic) = (x(), Symbol::new("a", &[]).0);
