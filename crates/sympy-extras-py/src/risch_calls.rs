@@ -11,8 +11,8 @@ use sympy_extras_core::integrals::risch::risch::{self, DifferentialExtension, Ex
 use sympy_extras_core::integrals::risch::tower::{RationalFunction, TowerPoly};
 use sympy_extras_core::integrals::risch::{
     algebraic, algebraic_exponential as exponential, algebraic_primitive as primitive, algebraic_solutions, arcs,
-    cancellation, constants, hyperbolic, logderivative as ld, nonlinear, parametric as elementary, prde, radical_tower,
-    ratsols, rde, riccati, specials,
+    cancellation, constants, error_functions, hyperbolic, logarithmic_integrals, logderivative as ld, nonlinear,
+    parametric as elementary, polylogarithms, prde, radical_tower, ratsols, rde, riccati, specials,
 };
 use sympy_extras_core::numbers::Rat;
 use sympy_extras_core::polys::functionfields::function_field;
@@ -444,6 +444,11 @@ fn integral(found: Option<(Basic, Basic)>) -> Basic {
     found.map_or_else(none, |(a, i)| tuple(vec![a, i]))
 }
 
+/// `Tuple(antiderivative, verdict, reason)`.
+fn decision(antiderivative: Option<Basic>, verdict: Basic, reason: &str) -> Basic {
+    tuple(vec![antiderivative.unwrap_or_else(none), verdict, symbol(reason)])
+}
+
 /// The functions without a tower: `(hyperbolic_exp_form, e)`; `(exp_to_hyperbolic,
 /// expr, Tuple(args), x, antiderivative)`; `(radicands, f, x)`; `(extension, f, x,
 /// rewrite_complex)` -> `Tuple(derivations, types, functions of x, back
@@ -469,7 +474,10 @@ fn integral(found: Option<(Basic, Basic)>) -> Basic {
 /// `(constant_relations, Tuple(exprs), Tuple(elements), Tuple(tower))` -> the pairs of the
 /// rule sorted as strings; `(constant_value, e)`; `(check_under_schanuel, f, x, used,
 /// elementary, nonelementary)` -> true when the answer passes the check (`used`: whether
-/// the conjecture was used).
+/// the conjecture was used); `(erf_integral, f, x)`, `(li_integrate, f, x)` and
+/// `(dilog_integrate, f, x)` -> `Tuple(antiderivative, verdict, reason)`, the reason as a
+/// symbol; `(square_completions, B, Tuple(variables))` -> `Tuple(Tuple(Tuple(c, k,
+/// w)...), complete)`.
 #[allow(clippy::mutable_key_type)]
 pub(crate) fn risch_forms(a: &[Basic]) -> R {
     Ok(match a[0].to_string().as_str() {
@@ -657,6 +665,35 @@ pub(crate) fn risch_forms(a: &[Basic]) -> R {
             }
             None => none(),
         },
+        "erf_integral" => {
+            let found = error_functions::erf_integral(&a[1], &a[2])?;
+            decision(
+                found.antiderivative,
+                found.verdict.map_or_else(none, boolean),
+                &found.reason,
+            )
+        }
+        "li_integrate" => {
+            let found = logarithmic_integrals::li_integrate(&a[1], &a[2])?;
+            decision(found.antiderivative, symbol(found.verdict.name()), &found.reason)
+        }
+        "dilog_integrate" => {
+            let found = polylogarithms::dilog_integrate(&a[1], &a[2])?;
+            decision(
+                found.antiderivative,
+                found.expressible.map_or_else(none, boolean),
+                &found.reason,
+            )
+        }
+        "square_completions" => {
+            let (found, complete) =
+                error_functions::square_completions(&RationalFunction::from_expr(&a[1])?, a[2].args())?;
+            let squares: Vec<Basic> = found
+                .into_iter()
+                .map(|(c, k, w)| field(&[c, k, w]))
+                .collect::<PolyResult<_>>()?;
+            tuple(vec![tuple(squares), boolean(complete)])
+        }
         "curve_rde" => {
             let field = function_field(&a[1], &a[2], &a[3], rationals())?;
             let basis = field.normal_basis()?;

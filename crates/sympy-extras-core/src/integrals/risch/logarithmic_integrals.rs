@@ -607,11 +607,7 @@ fn log_candidates(
         let Some(radical) = radical(&an, &dt, &shift, de, out)? else {
             continue;
         };
-        let Some(y) = below_t
-            .iter()
-            .rev()
-            .find(|g| radical.w1.has(std::slice::from_ref(*g)))
-        else {
+        let Some(y) = below_t.iter().rev().find(|g| radical.w1.has(std::slice::from_ref(*g))) else {
             // (a StopIteration in Python: W1 is not a constant)
             return Err(inconsistent(format!("the radical {} is a constant", radical.w1)));
         };
@@ -926,11 +922,7 @@ fn exponential_candidates(
                 let numerator: TowerPoly = TowerPoly::monomial(&b, jj as usize, &one())
                     .mul(&r.diff(None)?)?
                     .rem(&r)?;
-                let g: RationalFunction = monomial
-                    .mul(&du)?
-                    .mul(&numerator.eval(&minus_u))?
-                    .neg()
-                    .div(&value)?;
+                let g: RationalFunction = monomial.mul(&du)?.mul(&numerator.eval(&minus_u))?.neg().div(&value)?;
                 out.candidates.push(Candidate {
                     element: g.mul(&tj)?,
                     polynomial: polynomial.clone(),
@@ -962,9 +954,7 @@ fn value_at_infinity(u: &RationalFunction, de: &DifferentialExtension) -> PolyRe
         return Ok(Some(zero()));
     }
     let top: RationalFunction = TowerPoly::from_element_strict(&numerator, x)?.LC();
-    Ok(Some(
-        top.div(&TowerPoly::from_element_strict(&denominator, x)?.LC())?,
-    ))
+    Ok(Some(top.div(&TowerPoly::from_element_strict(&denominator, x)?.LC())?))
 }
 
 /// The Laurent polynomial part of `e` in all the generators `gens` (exponential
@@ -1101,9 +1091,7 @@ fn zero_families(
 
 /// `(c, v)` for a term `c*Ei(v)` with `c` free of `x` (`_ei_term`).
 fn ei_term(term: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
-    let (eis, others): (Vec<Basic>, Vec<Basic>) = factors_of(term)
-        .into_iter()
-        .partition(|f| is_fn(f, &[Function::Ei]));
+    let (eis, others): (Vec<Basic>, Vec<Basic>) = factors_of(term).into_iter().partition(|f| is_fn(f, &[Function::Ei]));
     let [found] = eis.as_slice() else {
         return Ok(None);
     };
@@ -1379,6 +1367,9 @@ mod tests {
         ] {
             assert_eq!(li_antiderivative(&parse(f), &x).unwrap(), Some(parse(answer)), "{}", f);
         }
-        assert_eq!(li_integrate(&parse("exp(x)/log(x)"), &x).unwrap().verdict, Verdict::None);
+        assert_eq!(
+            li_integrate(&parse("exp(x)/log(x)"), &x).unwrap().verdict,
+            Verdict::None
+        );
     }
 }

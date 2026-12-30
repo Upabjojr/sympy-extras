@@ -382,10 +382,7 @@ fn nodes_text(generators: &[Generator]) -> String {
 /// `f` as a polynomial in the dummies of the generators, with rational functions of `x`
 /// as coefficients (`_polynomial`).
 fn polynomial(f: &Basic, x: &Basic, generators: &[Generator]) -> Result<OrderedMap<Monomial, Basic>, Refusal> {
-    let rule: HashMap<Basic, Basic> = generators
-        .iter()
-        .map(|g| (g.node.clone(), g.symbol.clone()))
-        .collect();
+    let rule: HashMap<Basic, Basic> = generators.iter().map(|g| (g.node.clone(), g.symbol.clone())).collect();
     let replaced: Basic = f.xreplace(&rule);
     let symbols: Vec<Basic> = generators.iter().map(|g| g.symbol.clone()).collect();
     if !is_polynomial(&replaced, &symbols) {
@@ -472,10 +469,7 @@ fn common_numerators(fs: &[Basic], x: &Basic) -> PolyResult<Vec<Vec<Basic>>> {
 
 /// `cancel(a - factor*b)` entry by entry.
 fn eliminated(a: &[Basic], factor: &Basic, b: &[Basic]) -> PolyResult<Vec<Basic>> {
-    a.iter()
-        .zip(b)
-        .map(|(c, p)| cancel(&s2(c, &m2(factor, p)?)?))
-        .collect()
+    a.iter().zip(b).map(|(c, p)| cancel(&s2(c, &m2(factor, p)?)?)).collect()
 }
 
 /// A solution of `Sum(rows[i][j]*u_j) == rhs[i]` over the field of the coefficients (the
@@ -927,7 +921,10 @@ fn orbit(a: &Basic, numerator: &Basic, q: &Basic, x: &Basic) -> OptR {
             continue;
         }
         let argument: Basic = cancel(&s2(&one(), &d2(a, &c)?)?)?;
-        return Ok(Some(s2(&m2(&log(&c)?, &ratint(&g, x)?)?, &m2(&ratio, &li2(&argument)?)?)?));
+        return Ok(Some(s2(
+            &m2(&log(&c)?, &ratint(&g, x)?)?,
+            &m2(&ratio, &li2(&argument)?)?,
+        )?));
     }
     Ok(None)
 }
@@ -1098,8 +1095,8 @@ fn parameter_values(e: &Basic, x: &Basic, choice: i64) -> Vec<(Basic, Basic)> {
         let index: i64 = index as i64;
         let (p, q) = (5 + 2 * index + choice, 7 + 3 * index);
         let holds = |predicate: Predicate| is(&symbol, predicate) == Some(true);
-        let plus: bool = !holds(Predicate::negative)
-            && (holds(Predicate::positive) || holds(Predicate::nonnegative) || choice == 0);
+        let plus: bool =
+            !holds(Predicate::negative) && (holds(Predicate::positive) || holds(Predicate::nonnegative) || choice == 0);
         values.push((symbol, rational(if plus { p } else { -p }, q)));
     }
     values
@@ -1270,11 +1267,7 @@ pub fn dilog_integrate(f: &Basic, x: &Basic) -> PolyResult<DilogDecision> {
         }
     }
     if !checked(&total, f, x)? {
-        return decision(
-            None,
-            None,
-            "the antiderivative found did not pass the numerical check",
-        );
+        return decision(None, None, "the antiderivative found did not pass the numerical check");
     }
     decision(Some(total), Some(true), "found")
 }

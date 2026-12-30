@@ -460,11 +460,7 @@ fn kernels(e: &RationalFunction, x: &Basic) -> Vec<Basic> {
 /// of the variables, over the field of the algebraic numbers of `p` (an irreducible factor
 /// with a variable does not vanish at a constant); and whether there are no others (factors
 /// of a higher degree in `c` alone, whose roots are not in the field) (`_constant_roots`).
-fn constant_roots(
-    p: &RationalFunction,
-    c: &Basic,
-    variables: &[Basic],
-) -> PolyResult<(Vec<RationalFunction>, bool)> {
+fn constant_roots(p: &RationalFunction, c: &Basic, variables: &[Basic]) -> PolyResult<(Vec<RationalFunction>, bool)> {
     let numerator: RationalFunction = p.numerator()?;
     if numerator.is_zero() {
         return Ok((Vec::new(), false));
@@ -507,8 +503,11 @@ fn constant_roots(
     for (g, _) in factors {
         let mut factor: TowerPoly = TowerPoly::from_expr(&g, c)?;
         if !back.is_empty() {
-            let rep: Vec<RationalFunction> =
-                factor.rep.iter().map(|a| a.xreplace(&back)).collect::<PolyResult<_>>()?;
+            let rep: Vec<RationalFunction> = factor
+                .rep
+                .iter()
+                .map(|a| a.xreplace(&back))
+                .collect::<PolyResult<_>>()?;
             factor = TowerPoly::new(rep, &factor.gen);
         }
         if factor.degree(None) <= 0 || factor.has(variables) {
@@ -670,8 +669,10 @@ fn candidates(prepared: &Prepared, tower: &Tower) -> PolyResult<(Vec<Completion>
                 b.as_expr()?
             ));
         }
-        let mut shifted: Vec<(Square, RationalFunction)> =
-            completions.into_iter().map(|square| (square, monomial.clone())).collect();
+        let mut shifted: Vec<(Square, RationalFunction)> = completions
+            .into_iter()
+            .map(|square| (square, monomial.clone()))
+            .collect();
         // a logarithm log(p) in the exponent: the candidates with the factor p**s, u**2 == c
         // - B - s*log(p) (Knowles), for a window of shifts s (answers only: the window is not
         // proved to be enough)
@@ -735,9 +736,8 @@ fn erf_term(k: &Basic, w: &Basic) -> R {
     let holds = |e: &Basic, p: Predicate| is(e, p) == Some(true);
     let pi: Basic = Basic::pi();
     // sqrt(pi)/(2*root)*function
-    let scaled = |root: &Basic, function: Basic| -> R {
-        mul(&[sqrt(&pi)?, inverse(&mul(&[int(2), root.clone()])?)?, function])
-    };
+    let scaled =
+        |root: &Basic, function: Basic| -> R { mul(&[sqrt(&pi)?, inverse(&mul(&[int(2), root.clone()])?)?, function]) };
     if !holds(k, Predicate::positive) {
         if holds(k, Predicate::negative) {
             let root: Basic = sqrt(&neg(k)?)?;
@@ -939,9 +939,7 @@ fn prepare(f: &Basic, x: &Basic) -> PolyResult<Result<Prepared, String>> {
             .chain(&arguments)
             .any(|e| e.has(&marks) || e.has(&taus))
     {
-        return Ok(Err(
-            "the error functions are not separated from the tower".to_string()
-        ));
+        return Ok(Err("the error functions are not separated from the tower".to_string()));
     }
     let Some(symbol) = &rpi else {
         return Ok(Ok(Prepared {

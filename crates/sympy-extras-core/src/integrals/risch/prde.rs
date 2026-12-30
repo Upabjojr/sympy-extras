@@ -1561,7 +1561,11 @@ pub(super) struct StructureTower {
     has_i: bool,
 }
 
-pub(super) fn structure_tower(de: &DifferentialExtension, polys: &[&TowerPoly], unlabeled: bool) -> PolyResult<StructureTower> {
+pub(super) fn structure_tower(
+    de: &DifferentialExtension,
+    polys: &[&TowerPoly],
+    unlabeled: bool,
+) -> PolyResult<StructureTower> {
     let top: usize = current_top(de);
     if !unlabeled && (0..top).any(|i| !matches!(de.exts.get(i), Some(Some(_)))) {
         return Err(PolyError::NotImplemented(
