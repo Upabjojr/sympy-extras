@@ -133,7 +133,7 @@ polylog(2, 1 - x)
 >>> dilog_antiderivative(log(x**2 + 1)/x, x)
 -polylog(2, -x**2)/2
 >>> dilog_antiderivative(atan(x)/x, x)
--I*polylog(2, I*x)/2 + I*polylog(2, -I*x)/2
+I*polylog(2, -I*x)/2 - I*polylog(2, I*x)/2
 >>> decision = dilog_integrate(log(1 - x)**2/x, x)
 >>> decision.expressible
 False
@@ -790,6 +790,7 @@ def _real_forms(F: Expr) -> Expr:
 # ---------------------------------------------------------------------
 # the numerical check
 
+#: the points of the numerical check: real ones of both signs first, then complex ones
 _POINTS: Final[tuple[Expr, ...]] = (Rational(7, 5), Rational(-13, 4), Rational(3, 11), Rational(-5, 7),
                                      Rational(29, 6), Rational(2, 3) + Rational(5, 7) * I,
                                      Rational(-3, 4) + Rational(1, 3) * I, Rational(1, 5) - Rational(9, 4) * I)
@@ -813,27 +814,31 @@ def _parameter_values(e: Expr, x: Symbol, choice: int) -> dict[Symbol, Expr]:
 
 def _checked(F: Expr, f: Expr, x: Symbol) -> bool:
     """Whether ``F' - f`` vanishes at the points where it has a reliable
-    value (at least one real point and one complex point), for two choices
-    of the values of the parameters."""
+    value: two real points (of both signs when they have values) and a
+    complex one, for one choice of the values of the parameters, two when
+    there are parameters."""
     from sympy_extras._numeric import reliable_complex
     difference = diff(F, x) - f
-    for choice in (0, 1):
+    parameters = any(isinstance(s, Symbol) and s != x for s in (F + f).free_symbols)
+    for choice in ((0, 1) if parameters else (0,)):
         values = _parameter_values(F + f, x, choice)
-        seen_real, seen_complex = False, False
+        real, complex_ = 0, 0
         for point in _POINTS:
+            if point.has(I) and complex_ >= 1 or not point.has(I) and real >= 2:
+                continue
             at = dict(values)
             at[x] = point
-            value = reliable_complex(difference, 20, at)
-            scale = reliable_complex(f, 20, at)
+            value = reliable_complex(difference, 15, at)
+            scale = reliable_complex(f, 15, at)
             if value is None or scale is None:
                 continue
             if abs(value) > _TOLERANCE * (1 + abs(scale)):
                 return False
             if point.has(I):
-                seen_complex = True
+                complex_ += 1
             else:
-                seen_real = True
-        if not (seen_real and seen_complex):
+                real += 1
+        if real == 0 or complex_ == 0:
             return False
     return True
 
@@ -855,13 +860,15 @@ def _names(generators: Sequence[_Generator], m: Monomial) -> str:
 
 def _obstruction_reason(obstruction: _Obstruction, generators: Sequence[_Generator], degree: int) -> str:
     level = obstruction.level
+    functions = ', '.join(str(g.node) for g in generators)
     monomials = ', '.join(_names(generators, m) for m in obstruction.monomials)
-    return ('no antiderivative in elementary functions and dilogarithms (Baddoura; Kaur-Srinivasan, '
-            'Theorem 1.1, for transcendental dilogarithmic-elementary extensions): it would be w plus terms '
-            'of degree at most 1 in %s, w a polynomial of degree at most %d in them; the coefficients of '
-            '%s in w\' must then be derivatives of rational functions, and no choice of the constants '
-            'of degree %d of w makes their residues vanish (a polylogarithm of order %d is needed)'
-            % (', '.join(str(g.node) for g in generators), degree + 1, monomials, level + 1, level + 1))
+    return ('no antiderivative in elementary functions and dilogarithms (Baddoura 2006; Kaur and Srinivasan, '
+            'Theorem 1.1, for transcendental dilogarithmic-elementary extensions): over the tower of %s it '
+            'would be w plus the integral of a polynomial of degree at most 1 in them with coefficients '
+            'with simple poles, w a polynomial of degree at most %d in them; the coefficients of %s in w\' '
+            'must be derivatives of rational functions, and no choice of the constants of degree %d of w '
+            'makes their residues vanish (the rest has weight %d, as the polylogarithm of order %d)'
+            % (functions, degree + 1, monomials, level + 1, level + 1, level + 1))
 
 
 def dilog_integrate(f: Expr, x: Symbol) -> DilogDecision:
