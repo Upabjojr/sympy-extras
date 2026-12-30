@@ -104,7 +104,7 @@ from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, ex
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch,
                                                           Sech, Sinh, Tanh)
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
-from sympy_extras.functions.elementary.trigonometric import Cos, Sin, atan, cos, sin
+from sympy_extras.functions.elementary.trigonometric import Acot, Atan, Cos, Sin, atan, cos, sin
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.zeta_functions import PolyLog
 from sympy_extras.polys.domains.domain import Domain
@@ -861,14 +861,52 @@ def _polylogarithms(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Ex
     had ``-polylog(2, a*t*exp_polar(2*I*pi))``, the form of the Meijer
     route on the Riemann surface of the logarithm)."""
     from .logarithmic import logarithm_power_times_rational
+    from .risch.polylogarithms import dilog_antiderivative
+    if f.has(Log, Atan, Acot, Atanh, Acoth):
+        # Baddoura's decision procedure for elementary functions and
+        # dilogarithms (integration round 31, task S3)
+        found = attempt(lambda: dilog_antiderivative(f, x), _budget(), native=True)
+        if found is not None:
+            return found
     if not f.has(Log):
         return None
+    # (the powers of logarithms which need Li3 and higher)
     return attempt(lambda: logarithm_power_times_rational(f, x), _budget(), native=True)
 
 
 def _binomial(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     from .algebraic import binomial_hypergeometric_antiderivative
     return attempt(lambda: binomial_hypergeometric_antiderivative(f, x), _budget(), native=True)
+
+
+def _error_functions(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """Antiderivatives with erf, erfi and the Fresnel integrals (Cherry's
+    algorithm, integration round 31, task S1)."""
+    from .risch.error_functions import erf_antiderivative
+    return attempt(lambda: erf_antiderivative(f, x), _budget(), native=True)
+
+
+def _logarithmic_integrals(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """Antiderivatives with Ei, li, Si, Ci, Shi and Chi (Cherry's
+    algorithm, integration round 31, task S2)."""
+    from .risch.logarithmic_integrals import li_antiderivative
+    return attempt(lambda: li_antiderivative(f, x), _budget(), native=True)
+
+
+def _trigonometric_elliptic(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """Legendre's elliptic integrals of rational functions of sines and
+    cosines times one square root (integration round 31, task L2)."""
+    from .elliptic_trigonometric import trigonometric_elliptic_antiderivative
+    return attempt(lambda: trigonometric_elliptic_antiderivative(f, x), _long_budget(), native=True)
+
+
+def _elliptic(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """Legendre's elliptic integrals of R(x, sqrt(P)), P a cubic or a
+    quartic, by intervals (integration round 31, task L1); after the
+    binomial method, so that the integrals it writes with 2F1 keep that
+    form."""
+    from .elliptic_indefinite import elliptic_antiderivative
+    return attempt(lambda: elliptic_antiderivative(f, x, assumptions), _long_budget(), native=True)
 
 
 #: the methods tried on a rewritten form or a substituted integrand
@@ -1406,8 +1444,9 @@ METHODS: list[tuple[str, Method]] = [
     ('tangent power', _tangent_power), ('exponential sinusoid', _exponential_sinusoid), ('rational', _rational),
     ('radicals', _radicals), ('exponential', _exponential), ('trigonometric', _trigonometric),
     ('symbolic powers', _symbolic_powers), ('shifted', _shifted),
-    ('risch', _risch), ('polylogarithms', _polylogarithms), ('trager', _trager), ('binomial', _binomial),
-    ('rewriting', _rewriting), ('heurisch', _heurisch), ('rewritten heurisch', _rewritten_heurisch),
+    ('risch', _risch), ('error functions', _error_functions), ('logarithmic integrals', _logarithmic_integrals),
+    ('polylogarithms', _polylogarithms), ('trager', _trager), ('binomial', _binomial),
+    ('trigonometric elliptic', _trigonometric_elliptic), ('elliptic', _elliptic), ('rewriting', _rewriting), ('heurisch', _heurisch), ('rewritten heurisch', _rewritten_heurisch),
     ('manual', _manual), ('meijer', _meijer)]
 
 

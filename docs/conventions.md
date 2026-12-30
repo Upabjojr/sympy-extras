@@ -1563,6 +1563,13 @@ Piecewise((elliptic_f(asin(2*x), 1/4)/2, (x > -1/2) & (x < 1/2)), (-elliptic_f(a
 
 ```
 
+In `indefinite_integral` the method comes after the binomial one, which
+writes the integrals of `x**m*(a + b*x**n)**p` with Gauss's `2F1`: those
+integrals keep that form (`1/sqrt(x**3 + 1)` is `x*hyper((1/3, 1/2),
+(4/3,), -x**3)`), and the elliptic method answers the integrals which were
+left unevaluated; `elliptic_antiderivative` called by itself gives the
+elliptic form.
+
 ### A delta at an end of the range
 
 Half of a `DiracDelta` at an end of the range counts, as `Heaviside(0)` is

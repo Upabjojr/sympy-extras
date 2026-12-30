@@ -1594,6 +1594,16 @@ def _solve_operator(L: LinearOperator, f: AppliedUndef, use_kovacic: bool, use_d
         by_factors = _solve_by_factorization(L, f, use_kovacic, use_dsolve)
         if len(by_factors) > len(found):
             found = by_factors
+    if len(found) < n and n == 3:
+        # irreducible third order equations through second order ones:
+        # symmetric squares, generalized hypergeometric equations and their
+        # gauge transformations (integration round 31, task D3); imported
+        # here since third_order imports this module
+        from .third_order import third_order_solutions
+        coefficients = list(L.coefficients)
+        third = attempt(lambda: third_order_solutions(coefficients, x), settings.timeout, native=True)
+        if third:
+            found = _independent(found + third, x)
     if len(found) == 1 and n == 2:
         # the reduction of order by a known solution gives the second one
         # by quadratures; when they are evaluated Kovacic's algorithm
