@@ -132,9 +132,11 @@ from fractions import Fraction
 from math import gcd, isqrt, lcm
 from typing import Final, Literal, Optional
 
+from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import Lambda, diff, expand
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.sorting import default_sort_key
@@ -634,6 +636,183 @@ def _trager(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     return F, NonElementaryIntegral(h, x)
 
 
+def _prime_factors(n: int) -> list[int]:
+    found: list[int] = []
+    p = 2
+    while p*p <= n:
+        if n % p == 0:
+            found.append(p)
+            while n % p == 0:
+                n //= p
+        p += 1
+    if n > 1:
+        found.append(n)
+    return found
+
+
+def _is_power(q: Fraction, n: int) -> bool:
+    """Whether the positive rational ``q`` is the ``n``-th power of a
+    rational number."""
+    def root(m: int) -> bool:
+        r = round(m ** (1/n))
+        return any(c > 0 and c**n == m for c in (r - 1, r, r + 1))
+    return root(q.numerator) and root(q.denominator)
+
+
+@dataclass(frozen=True)
+class _ConstantRadical:
+    """The constant radicals ``c**(p/q)`` of an integrand as the powers
+    ``A**k`` of ``alpha = c**(1/n)`` (``n`` odd, ``A**n - c`` irreducible
+    over the rationals)."""
+    c: Fraction
+    n: int
+    A: Symbol
+    rule: dict[Basic, Basic]
+
+
+def _constant_radical(f: Expr) -> Optional[_ConstantRadical]:
+    """The radicals of one positive rational number with odd indices in
+    ``f`` (``2**(1/3)``, ``3**(2/5)``), which the field of the tower does
+    not have (it has ``I`` and the square roots of integers); ``None``
+    when there are none, several bases, or ``c**(1/n)`` has a smaller
+    degree than ``n``."""
+    nodes: list[Pow] = []
+    for node in f.atoms(Pow):
+        if isinstance(node, Pow) and isinstance(node.exp, Rational) and not isinstance(node.exp, Integer) \
+                and isinstance(node.base, Rational) and node.base.is_positive is True and node.exp.q % 2 == 1:
+            nodes.append(node)
+    bases = {p.base for p in nodes}
+    if len(bases) != 1:
+        return None
+    base = bases.pop()
+    if not isinstance(base, Rational):
+        return None
+    c = Fraction(base.p, base.q)
+    n = 1
+    for p in nodes:
+        exponent = p.exp
+        if isinstance(exponent, Rational):
+            n = lcm(n, exponent.q)
+    # Capelli: A**n - c is irreducible over QQ when c is no l-th power for
+    # the primes l dividing n (n odd)
+    if any(_is_power(c, ell) for ell in _prime_factors(n)):
+        return None
+    A = unique_dummy('alpha')
+    rule: dict[Basic, Basic] = {}
+    for p in nodes:
+        exponent = p.exp
+        if isinstance(exponent, Rational):
+            rule[p] = pow(A, Integer(exponent.p*n//exponent.q))
+    return _ConstantRadical(c, n, A, rule)
+
+
+def _in_powers(e: Expr, radical: _ConstantRadical) -> Optional[list[Expr]]:
+    """The coefficients ``[e_0, ..., e_(n-1)]``, free of ``A``, with ``e ==
+    sum e_i*A**i`` modulo ``A**n - c``; ``None`` when ``A`` is in ``e``
+    other than in sums, products and integer powers of ``A`` and of
+    polynomials in it (inside a function, a radical or a denominator)."""
+    n, A = radical.n, radical.A
+    c = Rational(radical.c.numerator, radical.c.denominator)
+    if not e.has(A):
+        return [e] + [_ZERO]*(n - 1)
+
+    def monomial(k: int) -> list[Expr]:
+        # A**k = c**(k//n)*A**(k % n)
+        found = [_ZERO]*n
+        found[k % n] = pow(c, Integer(k//n))
+        return found
+
+    def times(a: list[Expr], b: list[Expr]) -> list[Expr]:
+        found = [_ZERO]*n
+        for i, ai in enumerate(a):
+            if ai == _ZERO:
+                continue
+            for j, bj in enumerate(b):
+                if bj == _ZERO:
+                    continue
+                k = i + j
+                term = mul(ai, bj) if k < n else mul(c, ai, bj)
+                found[k % n] = add(found[k % n], term)
+        return found
+
+    if e == A:
+        return monomial(1)
+    if isinstance(e, Pow) and isinstance(e.exp, Integer):
+        if e.base == A:
+            return monomial(e.exp.p)
+        if e.exp.p < 0:
+            return None
+        inner = _in_powers(e.base, radical)
+        if inner is None:
+            return None
+        found = monomial(0)
+        for _ in range(e.exp.p):
+            found = times(found, inner)
+        return found
+    if isinstance(e, Add):
+        found = [_ZERO]*n
+        for a in e.args:
+            part = _in_powers(as_expr(a), radical)
+            if part is None:
+                return None
+            found = [add(u, v) for u, v in zip(found, part)]
+        return found
+    if isinstance(e, Mul):
+        found = monomial(0)
+        for a in e.args:
+            part = _in_powers(as_expr(a), radical)
+            if part is None:
+                return None
+            found = times(found, part)
+        return found
+    return None
+
+
+def _by_constant_radical(f: Expr, x: Symbol, handle_first: str, rewrite_complex: Optional[bool],
+                         conds: str) -> Optional[tuple[Expr, Expr]]:
+    r"""The integral of ``f`` with a constant radical ``alpha = c**(1/n)``
+    (``n`` odd) which the field of the tower does not have, from those of
+    the parts ``f_i`` of ``f = sum_i alpha**i f_i`` (``i < n``, the ``f_i``
+    free of ``alpha``).
+
+    Theorem: ``f`` has an elementary integral if and only if every ``f_i``
+    has one. The constant field ``C_0`` of the other parts (the rationals,
+    ``I``, square roots, parameters) has degree a power of two over the
+    rationals (times a purely transcendental extension), so ``alpha``,
+    of odd degree ``n`` over the rationals (Capelli), has degree ``n`` over
+    ``C_0`` and over the field ``L`` of the ``f_i`` (algebraic over the
+    constants means constant). The embeddings ``tau_k: alpha -> zeta**k
+    alpha`` over ``L`` commute with the derivation and map an elementary
+    integral of ``f`` to one of ``tau_k(f) = sum_i (zeta**k alpha)**i f_i``;
+    the Vandermonde matrix of the ``n`` distinct conjugates gives back each
+    ``f_i`` as a constant combination of the ``tau_k(f)`` (Liouville's
+    theorem: the constants enter linearly). Hence the nonelementary parts,
+    summed with their powers of ``alpha``, are not elementary."""
+    radical = _constant_radical(f)
+    if radical is None:
+        return None
+    parts = _in_powers(_xrep(f, radical.rule), radical)
+    if parts is None or any(p.has(radical.A) for p in parts):
+        return None
+    elementary: list[Expr] = []
+    rest: list[Expr] = []
+    for i, part in enumerate(parts):
+        if part == _ZERO:
+            continue
+        alpha = pow(Rational(radical.c.numerator, radical.c.denominator), Rational(i, radical.n))
+        A, I = risch_integrate_separate(part, x, None, handle_first, rewrite_complex, conds)
+        if A != _ZERO:
+            elementary.append(mul(alpha, A))
+        if isinstance(I, NonElementaryIntegral):
+            rest.append(mul(alpha, I.function))
+    result = add(*elementary)
+    if not rest:
+        return result, _ZERO
+    if result == _ZERO:
+        return _ZERO, NonElementaryIntegral(f, x)
+    return result, NonElementaryIntegral(add(*rest), x)
+
+
 def integrate_algebraic(f: Expr, x: Symbol, handle_first: str = 'log', rewrite_complex: Optional[bool] = None,
                         conds: str = 'piecewise') -> Optional[tuple[Expr, Expr]]:
     r"""The integral of ``f``, which has roots of functions of ``x``, as
@@ -665,6 +844,9 @@ def integrate_algebraic(f: Expr, x: Symbol, handle_first: str = 'log', rewrite_c
     >>> integrate_algebraic(x*sqrt(exp(x) + 1), x)
     (0, Integral(x*sqrt(exp(x) + 1), x))
     """
+    found = _by_constant_radical(f, x, handle_first, rewrite_complex, conds)
+    if found is not None:
+        return found
     radicals = _radicals(f, x)
     if not radicals:
         return None

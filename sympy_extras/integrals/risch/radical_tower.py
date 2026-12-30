@@ -143,7 +143,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 from math import gcd
-from typing import Final, Literal, Optional, Sequence
+from typing import Final, Iterator, Literal, Optional, Sequence
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
@@ -271,11 +271,20 @@ class _Tower:
     G: list[RationalFunction]
 
 
-def _tower(split: _Split, x: Symbol, handle_first: str, rewrite_complex: Optional[bool]) -> Optional[_Tower]:
-    """The tower of the components and the radicand (``None`` when the
-    radicand does not involve its top generator, or the top generator is
-    not a primitive, hyperexponential or hypertangent monomial, or the
-    multiplicities of the radicand share a factor with ``N``)."""
+@dataclass(frozen=True)
+class _Field:
+    """The radicand ``B`` and the components ``G`` of the integrand in a
+    tower ``DE`` whose top generator ``B`` involves."""
+    DE: DifferentialExtension
+    B: RationalFunction
+    G: list[RationalFunction]
+
+
+def _fields(split: _Split, x: Symbol, handle_first: str, rewrite_complex: Optional[bool]) -> Iterator[_Field]:
+    """The towers of the components and the radicand, in the orders of
+    ``handle_first`` (none when the radicand does not involve the top
+    generator, or that is not a primitive, hyperexponential or
+    hypertangent monomial)."""
     N = split.N
     Z = [unique_dummy('z') for _ in range(N)]
     W = unique_dummy('w')
@@ -296,15 +305,34 @@ def _tower(split: _Split, x: Symbol, handle_first: str, rewrite_complex: Optiona
         G = [element.diff(z) for z in Z]
         if any(g.has(*Z) or g.has(W) for g in G):
             continue
-        bn, bd = frac_in(B, t)
-        ft = bn*bd**(N - 1)
-        _, factors = ft.sqf_list()
-        common = N
+        yield _Field(DE, B, G)
+
+
+def _common_multiplicity(B: RationalFunction, t: Expr, N: int) -> int:
+    """The gcd of ``N`` and the multiplicities of the factors of the
+    numerator and the denominator of ``B`` in ``t`` (those of ``b_n
+    b_d^{N-1}``, since ``N - 1`` is prime to ``N``)."""
+    common = N
+    for part in frac_in(B, t):
+        _, factors = part.sqf_list()
         for p, m in factors:
             if p.degree() > 0:
                 common = gcd(common, m)
-        if common != 1:
+    return common
+
+
+def _tower(split: _Split, x: Symbol, handle_first: str, rewrite_complex: Optional[bool]) -> Optional[_Tower]:
+    """The tower of the components and the radicand (``None`` when the
+    radicand does not involve its top generator, or the top generator is
+    not a primitive, hyperexponential or hypertangent monomial, or the
+    multiplicities of the radicand share a factor with ``N``)."""
+    N = split.N
+    for field in _fields(split, x, handle_first, rewrite_complex):
+        DE, B, G = field.DE, field.B, field.G
+        if _common_multiplicity(B, DE.t, N) != 1:
             continue
+        bn, bd = frac_in(B, DE.t)
+        ft = bn*bd**(N - 1)
         bd_element = bd.as_element()
         return _Tower(DE, N, ft, bd, [g/bd_element**j for j, g in enumerate(G)])
     return None
@@ -876,7 +904,7 @@ def _integrate(f: Expr, x: Symbol, split: _Split, handle_first: str, rewrite_com
                conds: str) -> Optional[tuple[Expr, Expr]]:
     tower = _tower(split, x, handle_first, rewrite_complex)
     if tower is None:
-        return None
+        return _reducible(f, x, split, handle_first, rewrite_complex, conds)
     elementary: list[Expr] = []
     rest: list[Expr] = []
     if not tower.G[0].is_zero:
@@ -900,3 +928,107 @@ def _integrate(f: Expr, x: Symbol, split: _Split, handle_first: str, rewrite_com
     if result == _ZERO:
         return _ZERO, NonElementaryIntegral(f, x)
     return result, NonElementaryIntegral(add(*rest), x)
+
+
+# ---------------------------------------------------------------------
+# a reducible radicand
+
+
+def _power_part(beta: RationalFunction, n: int, gens: Sequence[Symbol]) -> Optional[RationalFunction]:
+    """``h`` with ``beta/h**n`` free of ``gens`` (a constant), ``None``
+    when ``beta`` (an element of ``k``, rational in ``gens`` over the
+    constants) is not an ``n``-th power up to a constant (a square-free
+    factor in one of ``gens`` has a multiplicity which ``n`` does not
+    divide)."""
+    root = _rf(1)
+    for v in gens:
+        rest = beta/root**n
+        if not rest.has(v):
+            continue
+        for part, sign in ((rest.numerator(), 1), (rest.denominator(), -1)):
+            p = TowerPoly.from_element_strict(part, v)
+            _, factors = p.sqf_list()
+            for factor, m in factors:
+                if factor.degree() <= 0:
+                    continue
+                if m % n:
+                    return None
+                root = root*factor.as_element()**(sign*(m//n))
+    if (beta/root**n).has(*gens):
+        return None
+    return root
+
+
+def _reducible(f: Expr, x: Symbol, split: _Split, handle_first: str, rewrite_complex: Optional[bool],
+               conds: str) -> Optional[tuple[Expr, Expr]]:
+    r"""The integral of ``f`` when ``Y**N - B`` is reducible over the tower
+    (``sqrt(log(x)**2)``): the multiplicities of the factors of ``B`` in
+    ``t`` have a common divisor ``g > 1`` with ``N``, and ``B = c*Q**g``
+    with ``c`` a constant and ``Q`` in the tower (the factors of ``B`` in
+    ``t`` to the powers ``e/g``, times ``h`` with ``h**g`` its content up to
+    the constant). With ``N' = N/g``, ``Z = Q**(1/N')`` (principal; ``Q``
+    itself when ``N' = 1``) and ``y = B**(1/N)``, the function ``s =
+    y/Z`` has ``s**N = B/Q**g = c``: it is locally constant (``Ds = 0``
+    wherever it is analytic). The integrand ``sum_j G_j y**j`` is ``sum_j
+    s**j phi_j`` with ``phi_j = G_j Z**j``, a radical of index ``N'`` whose
+    multiplicities are prime to it (or no radical), and ``sum_j s**j
+    int(phi_j)`` is an antiderivative wherever ``s`` and the parts are
+    analytic.
+
+    The ring ``K[Y]/(Y**N - B)`` is the product of the fields
+    ``K[Y]/(Y**N' - v Q)`` over the ``g``-th roots ``v`` of ``c`` (``v =
+    s**N'``, the value of ``y**N'/Q`` on a branch): when every ``phi_j``
+    has an elementary integral, the integrand has one on every branch;
+    when ``phi_j`` has none, the integrand has none on one branch at least
+    (the parts with the same ``j mod N'`` are the coefficients of the
+    powers ``v**q`` of one component of ``K(Z)``, which the values at the
+    ``g`` distinct ``v`` give back by a Vandermonde system, and the
+    components of ``K(Z)`` are independent [Bronstein90]_), and the
+    remainder ``sum s**j rest_j`` over these parts is proved not
+    elementary in that sense. ``None`` when the content is not a constant
+    times a ``g``-th power (``sqrt(x*log(x)**2)``) or a part is not
+    decided."""
+    N = split.N
+    for field in _fields(split, x, handle_first, rewrite_complex):
+        DE = field.DE
+        t = DE.t
+        g = _common_multiplicity(field.B, t, N)
+        if g == 1:
+            return None
+        bn, bd = frac_in(field.B, t)
+        Q = bn.LC()/bd.LC()
+        h = _power_part(Q, g, [v for v in DE.T if v != t])
+        if h is None:
+            return None
+        Q = h
+        for part, sign in ((bn, 1), (bd, -1)):
+            _, factors = part.sqf_list()
+            for p, m in factors:
+                if p.degree() > 0:
+                    Q = Q*p.as_element()**(sign*(m//g))
+        Np = N//g
+        Qx = _back(Q, DE)
+        Z = Qx if Np == 1 else pow(Qx, Rational(1, Np))
+        s = pow(split.base, Rational(1, N))/Z
+        elementary: list[Expr] = []
+        rest: list[Expr] = []
+        for j, G in enumerate(split.components):
+            if G == _ZERO:
+                continue
+            phi = mul(G, pow(Qx, Rational(j, Np)))
+            A, i = risch_integrate_separate(phi, x, None, handle_first, rewrite_complex, conds)
+            sj = pow(s, Integer(j))
+            if A != _ZERO:
+                elementary.append(mul(sj, A))
+            if isinstance(i, NonElementaryIntegral):
+                if A == _ZERO:
+                    rest.append(mul(G, pow(split.base, Rational(j, N))))
+                else:
+                    rest.append(mul(sj, i.function))
+        result = add(*elementary)
+        if not rest:
+            return result, _ZERO
+        if result == _ZERO:
+            return _ZERO, NonElementaryIntegral(f, x)
+        return result, NonElementaryIntegral(add(*rest), x)
+    return None
