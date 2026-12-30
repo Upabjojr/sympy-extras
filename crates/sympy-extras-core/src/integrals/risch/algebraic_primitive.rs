@@ -2282,14 +2282,14 @@ pub fn radical_classes(etas: &[Basic], g: &Basic, x: &Basic) -> PolyResult<(Basi
             if !ratio.is_int() {
                 return Err(not_a_product());
             }
-            power = power / QQ.pow_signed(&data[*i].0, small(&numer(&ratio))?)?;
+            power /= QQ.pow_signed(&data[*i].0, small(&numer(&ratio))?)?;
             others.push((*i, rat(*m, *generator)));
         }
         let mut rational: Vec<Basic> = Vec::new();
         for p in &factors {
             let mut total: Rat = rat(multiplicity(exponents, p), dependent);
             for (i, e) in &others {
-                total = total - e * rat(multiplicity(&data[*i].1, p), 1);
+                total -= e * rat(multiplicity(&data[*i].1, p), 1);
             }
             if !total.is_int() {
                 return Err(not_a_product());
@@ -2585,5 +2585,31 @@ mod tests {
         let found = isotypic_components(&g, &x()).unwrap().unwrap();
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].c.to_string(), found[1].index), ("1/x".to_string(), 2));
+    }
+
+    // (the remainder of the first one came out acosh(x)/((x - 1)*(x + 1)): the integer
+    // power of the rewritten radicand was taken for a square root)
+    #[test]
+    fn answers_of_the_python() {
+        let cases: Vec<(&str, Option<(&str, &str)>)> = vec![
+            ("sqrt(x**2 - 1)*acosh(x) + acosh(x)/(x**2 - 1)**2", Some(("sqrt(x**2 - 1)*(-x**2/4 + x*sqrt(x - 1)*sqrt(x + 1)*acosh(x)/2 - acosh(x)**2/4)/(sqrt(x - 1)*sqrt(x + 1))", "Integral(acosh(x)/(x**2 - 1)**2, x)"))),
+            ("sqrt(x)*acosh(x**2)", Some(("2*x**(3/2)*acosh(x**2)/3", "Integral(-4*x**(5/2)/(3*sqrt(x**2 - 1)*sqrt(x**2 + 1)), x)"))),
+            ("x**(1/3)*acosh(x)", Some(("3*x**(4/3)*acosh(x)/4 - 9*x**(1/3)*sqrt(x - 1)*sqrt(x + 1)/16", "Integral(-3*x**(1/3)*sqrt(x - 1)*sqrt(x + 1)/(16*(x**3 - x)), x)"))),
+            ("sqrt(2)*log(x)/sqrt(x**3 + 1) + x*log(x)/sqrt(x**3 + 1)", Some(("0", "Integral(x*log(x)/sqrt(x**3 + 1) + sqrt(2)*log(x)/sqrt(x**3 + 1), x)"))),
+            ("log(x)*((x**2 - 1)**(1/3)*(2*x**2 - 2)**(1/3) + 1)", Some(("x*log(x) - x", "Integral(2**(1/3)*(x**2 - 1)**(2/3)*log(x), x)"))),
+            ("(sqrt(x**2 - 1) + 2*sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x", Some(("0", "Integral((2*sqrt(x - 1)*sqrt(x + 1) + sqrt(x**2 - 1))*acosh(x)/x, x)"))),
+            ("(sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x", None),
+            ("(1 - x**2)**(1/3)*acosh(x) + sqrt(1 - x**2)*acosh(x)", Some(("sqrt(1 - x**2)*(-x**2/4 + x*sqrt(x - 1)*sqrt(x + 1)*acosh(x)/2 - acosh(x)**2/4)/(sqrt(x - 1)*sqrt(x + 1))", "Integral((1 - x**2)**(1/3)*acosh(x), x)"))),
+            ("sqrt(x - 1)*sqrt(x + 1)*log(x) + ((x - 1)**3)**(1/3)*acosh(x)/(x + 1)", Some(("0", "Integral(sqrt(x - 1)*sqrt(x + 1)*log(x) + ((x - 1)**3)**(1/3)*acosh(x)/(x + 1), x)"))),
+            ("asin(x)/(sqrt(x) + sqrt(x + 2))", Some(("-2*sqrt(x)*sqrt(1 - x**2)/9 + 2*sqrt(1 - x**2)*sqrt(x + 2)/9 + (-x**(3/2)/3 + (x/3 + 2/3)*sqrt(x + 2))*asin(x)", "Integral(-sqrt(x)*sqrt(1 - x**2)/(9*(x**3 - x)) + sqrt(1 - x**2)*(8*x/9 + 13/9)*sqrt(x + 2)/(x**3 + 2*x**2 - x - 2), x)"))),
+        ];
+        for (text, expected) in cases {
+            let f: Basic = parse(text, true).unwrap();
+            let found = integrate_primitive_over_curve(&f, &x(), "log", "piecewise")
+                .unwrap()
+                .map(|(a, rest)| (a.to_string(), rest.to_string()));
+            let expected = expected.map(|(a, rest)| (a.to_string(), rest.to_string()));
+            assert_eq!(found, expected, "{}", text);
+        }
     }
 }

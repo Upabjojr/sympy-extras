@@ -101,8 +101,8 @@
 //!    parameter), the truncations `p` of the `N'` expansions which make `f -
 //!    p^{N'}` a unit outside `S` give `S`-units `u = w - p`, and the
 //!    eigencomponent of `u` on an orbit is `(v - N' e)\zeta^{-j' k_0}` when
-//!    `p` begins with `\zeta^{k_0} \gamma s^e` (`v` the order of the norm `p^{N'}
-//!    - f`) and zero otherwise. When the matrix of these components has the
+//!    `p` begins with `\zeta^{k_0} \gamma s^e` (`v` the order of the norm `p^{N'} -
+//!    f`) and zero otherwise. When the matrix of these components has the
 //!    rank of the number of free orbits (exact elimination over the
 //!    constants), a basis of the units spans the eigenspace, the logarithmic
 //!    part is `\sum c_u \pi_{j'}(Du/u)` over them and the `u_\rho`, and the
@@ -847,7 +847,7 @@ fn gaussian_square_root(c: &RationalFunction) -> PolyResult<Option<RationalFunct
     }
     let sign: RationalFunction = rf(if rat_is_negative(&b) { -1 } else { 1 });
     let root: RationalFunction = parts[0].add(&i.mul(&parts[1])?.mul(&sign)?)?;
-    Ok(Some(root.clone()).filter(|_| root.pow(2).ok().as_ref() == Some(c)))
+    Ok(if root.pow(2)? == *c { Some(root) } else { None })
 }
 
 /// An `n`-th root in `k` over the algebraic closure of the constants
@@ -1751,5 +1751,34 @@ mod tests {
             a,
             crate::core::parsing::parse("(x*log(x) - x)*sqrt(log(x)**2)/log(x)", true).unwrap()
         );
+    }
+
+    // (refused before: the orbits of a tangent, cube roots, reducible radicands)
+    #[test]
+    fn answers_of_the_python() {
+        let cases: Vec<(&str, Option<(&str, &str)>)> = vec![
+            ("sqrt(tan(x))", Some(("(sqrt(2)/4 - sqrt(2)*I/4)*log((sqrt(tan(x)) - sqrt(2)/2 - sqrt(2)*I/2)/(sqrt(tan(x)) + sqrt(2)/2 + sqrt(2)*I/2)) + (sqrt(2)/4 + sqrt(2)*I/4)*log((sqrt(tan(x)) - sqrt(2)/2 + sqrt(2)*I/2)/(sqrt(tan(x)) + sqrt(2)/2 - sqrt(2)*I/2))", "0"))),
+            ("(1 + exp(x))/((x + exp(x))*(x + exp(x) + 1)**(1/3))", Some(("(-1/2 - sqrt(3)*I/2)*log((-1/2 - sqrt(3)*I/2)*(x + exp(x) + 1)**(1/3) - 1) + (-1/2 + sqrt(3)*I/2)*log((-1/2 + sqrt(3)*I/2)*(x + exp(x) + 1)**(1/3) - 1) + log((x + exp(x) + 1)**(1/3) - 1)", "0"))),
+            ("(1 + exp(x))/((x + exp(x))*(x + exp(x) + 1)**(2/3))", Some(("(-1/2 + sqrt(3)*I/2)*log((-1/2 - sqrt(3)*I/2)*(x + exp(x) + 1)**(1/3) - 1) + (-1/2 - sqrt(3)*I/2)*log((-1/2 + sqrt(3)*I/2)*(x + exp(x) + 1)**(1/3) - 1) + log((x + exp(x) + 1)**(1/3) - 1)", "0"))),
+            ("sqrt(x*log(x)**2)", Some(("sqrt(x*log(x)**2)*(2*x**(3/2)*log(x)/3 - 4*x**(3/2)/9)/(sqrt(x)*log(x))", "0"))),
+            ("(x*(exp(x) + 1)**3)**(1/3)", Some(("3*x*(x*(exp(x) + 1)**3)**(1/3)/(4*(exp(x) + 1))", "Integral((x*(exp(x) + 1)**3)**(1/3)*exp(x)/(exp(x) + 1), x)"))),
+            ("-x*((exp(x) + 3)**2)**(1/4)", Some(("0", "Integral(-x*((exp(x) + 3)**2)**(1/4), x)"))),
+            ("x*(3*tan(x) - 1)*((tan(x) - 1)**3)**(1/3)", Some(("3*x*((tan(x) - 1)**3)**(1/3)*tan(x)/(tan(x) - 1)", "Integral((-4*x*tan(x) - 2*x - 3*tan(x))*((tan(x) - 1)**3)**(1/3)/(tan(x) - 1), x)"))),
+            ("sqrt(exp(2*x) + 1)", Some(("sqrt(exp(2*x) + 1) + log((sqrt(exp(2*x) + 1) - 1)/(sqrt(exp(2*x) + 1) + 1))/2", "0"))),
+        ];
+        for (text, expected) in cases {
+            let f: Basic = crate::core::parsing::parse(text, true).unwrap();
+            let found = integrate_radical_tower(
+                &f,
+                &crate::core::symbol::Symbol::new("x", &[]).0,
+                "log",
+                None,
+                "piecewise",
+            )
+            .unwrap()
+            .map(|(a, rest)| (a.to_string(), rest.to_string()));
+            let expected = expected.map(|(a, rest)| (a.to_string(), rest.to_string()));
+            assert_eq!(found, expected, "{}", text);
+        }
     }
 }

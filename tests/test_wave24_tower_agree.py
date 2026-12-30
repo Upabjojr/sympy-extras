@@ -41,7 +41,8 @@ def _text(f: Callable[[], Basic]) -> str:
         found = f()
     except Exception as error:
         assert 'not ported' not in str(error), error
-        return type(error).__name__
+        # (a refusal of the module, for its callers, is a NotImplementedError in the Rust)
+        return type(error).__name__.replace('_Refused', 'NotImplementedError')
     return re.sub(r'\b_?([a-zA-Z]+)(_[a-z]+)?_?\d+\b', r'\1', str(found))
 
 
