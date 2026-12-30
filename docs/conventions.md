@@ -1627,30 +1627,58 @@ Integral(x**3*DiracDelta(x - 2), (x, 0, 3.0))
 ### Powers of exponentials in antiderivatives
 
 For a complex `x`, `exp(x)**x` is `exp(x*log(exp(x)))`, and `log(exp(x))` is
-`x` only for `|im(x)| < pi`. The algebraic methods take it for `x`, so an
-antiderivative of an integrand with `exp(u)**v` or `log(exp(u))` is also
-checked at complex points beyond that strip; `exp(x**2)/2` fails there for
-`x*exp(x)**x`, which is left unevaluated (sympy/sympy#13280). The same holds
-for a constant non-integer power: `sqrt(exp(x))` is `-exp(x/2)` for `pi <
-im(x) < 3*pi`, so `Ei(-x/2)` is no antiderivative of `1/(x*sqrt(exp(x)))`
-for a complex `x` (sympy/sympy#30495); the answer for a complex `x` carries
-the locally constant factor `exp(x/2)/sqrt(exp(x))`, which is `1` or `-1`
-(Cherry's method of `risch/logarithmic_integrals.py`). A variable declared
-real gets the antiderivative without it. In the same way `meijerint_indefinite`, whose expansions of
-the G-functions are written for a positive variable and positive
-parameters, checks its antiderivative at negative and complex points and
-with negative parameters, and returns `None` when it is wrong there
-(`erf(x**3)`, `(b + x)**(-a)`, sympy/sympy#30430); a positive variable
-or parameter gets it.
+`x` only for `-pi < im(x) <= pi`. In the same way `exp(u)**v` is `exp(u*v)`,
+`sqrt(x**3)` is `x**(3/2)` and `(a**w)**v` is `a**(w*v)` only on a part of
+the plane: elsewhere they are these principal forms times `exp(2*pi*I*m*v)`,
+the integer `m` constant on each region (sympy/sympy#13280,
+sympy/sympy#30495). The algebraic methods take them for their principal
+forms. `indefinite_integral` therefore writes each such node
+(`branch_nodes`) as a constant times its principal form (plus a constant
+for a logarithm), integrates, and puts the constant back as the quotient of
+the node by its principal form (their difference for a logarithm): the
+antiderivative carries the factor `exp(-3*x**2)*exp(2*x**2)**(3/2)`, which
+is 1 where the principal form holds and `exp(3*pi*I*m)` elsewhere, and its
+derivative is the integrand everywhere (by construction: the antiderivative
+of the form is checked with the constants as parameters, and the result
+only where a node is not its principal form). When the form has no
+antiderivative, the methods are tried on the integrand itself, nodes whole:
+`li(x*exp(x))` of `(x + 1)*exp(x)/log(x*exp(x))`. In the same way
+`1/(x*sqrt(exp(x)))` gets `exp(x/2)*Ei(-x/2)/sqrt(exp(x))` (Cherry's method
+of `risch/logarithmic_integrals.py`): `Ei(-x/2)` alone is wrong for
+`pi < im(x) < 3*pi`, where `sqrt(exp(x))` is `-exp(x/2)`. A variable declared real or positive,
+or the assumption `x > 0` (under which the bases are positive), gets the
+plain antiderivative. A node whose exponent varies with `x` (`exp(x)**x`) is
+left unevaluated (sympy/sympy#13280), and so are nodes nested deeper than
+four levels; a case of the methods for the parameters which depends on such
+a constant (other than as a nonzero factor of `Ne(p, 0)` or `Eq(p, 0)`)
+leaves the integral unevaluated too.
+
+`is_antiderivative` checks the derivative at points where a node is not
+its principal form (complex points when `x` is not known real), relatively
+to the integrand: `4*Ei(3*x**(9/4)/2)/9` is not an antiderivative of
+`exp(x**(9/4))**(3/2)/x`, its derivative is `-f` at `x = -236/97`. The
+logarithm `log(x**2)` is not a node: the methods keep it whole, and its
+antiderivatives such as `log(x**2)**2/4` of `log(x**2)/x` hold everywhere.
+In the same way `meijerint_indefinite`, whose expansions of the
+G-functions are written for a positive variable and positive parameters,
+checks its antiderivative at negative and complex points and with negative
+parameters, and returns `None` when it is wrong there (`erf(x**3)`, `(b +
+x)**(-a)`, sympy/sympy#30430); a positive variable or parameter gets it.
 
 ```python
->>> from sympy_extras.core import Pow
+>>> from sympy_extras.core import Pow, Rational
+>>> from sympy_extras.functions import sqrt
 >>> r = Symbol('r', real=True)
 >>> indefinite_integral(x*Pow(exp(x), x), x)
 Integral(x*exp(x)**x, x)
 >>> indefinite_integral(r*Pow(exp(r), r), r)
 exp(r**2)/2
->>> from sympy_extras.functions import sqrt
+>>> indefinite_integral(exp(2*x**2)**Rational(3, 2), x)
+sqrt(3)*sqrt(pi)*exp(-3*x**2)*exp(2*x**2)**(3/2)*erfi(sqrt(3)*x)/6
+>>> indefinite_integral(exp(2*x**2)**Rational(3, 2), x, [x > 0])
+sqrt(3)*sqrt(pi)*erfi(sqrt(3)*x)/6
+>>> indefinite_integral(sqrt(x**3), x)
+2*x*sqrt(x**3)/5
 >>> indefinite_integral(1/(x*sqrt(exp(x))), x)
 exp(x/2)*Ei(-x/2)/sqrt(exp(x))
 >>> indefinite_integral(1/(r*sqrt(exp(r))), r)
