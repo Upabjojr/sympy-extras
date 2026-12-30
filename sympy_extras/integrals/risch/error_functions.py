@@ -76,6 +76,24 @@ terms of elementary functions and error functions (in particular no
 coefficients).  Otherwise the answer is *undecided*.  The parameters are
 generic (transcendental) constants.
 
+Beyond the proofs
+=================
+
+Answers are also searched where the candidates are not proved complete
+(each is checked by differentiation): square completions ``c - B ==
+k*w**2`` with ``w`` in the whole tower (``erf(x + exp(x))``,
+``erf(log(x))``), and, with a logarithm ``log(p)`` in the exponent
+(Knowles' case: the candidates ``D(w)*p**s*exp(B)`` with ``c - B - s*log(p)
+== k*w**2`` for every integer ``s``), a window of shifts ``s``
+(:func:`_log_shifts`): ``exp(-log(x)**2)``, the lognormal distribution and
+its moments.
+
+Rational powers of a single linear function ``a*x + b`` are integrated in
+``u == (a*x + b)**(1/q)`` (:func:`_radical_substitution`): ``f`` has an
+antiderivative in terms of elementary functions and error functions
+exactly when the integrand in ``u`` has one, so the verdicts carry over
+(``exp(-x)/sqrt(x)``, ``cos(x)/sqrt(x)``; ``exp(-x)/x**(1/3)`` has none).
+
 The answers
 ===========
 
@@ -130,6 +148,7 @@ of elementary functions and error functions:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import gcd
 from typing import Final, Optional, Sequence
 
 from sympy_extras.core.add import add
@@ -452,9 +471,10 @@ def _square_completions(B: RationalFunction, variables: Sequence[Expr]
         return [], True
     v = present[-1]
     P, Q = frac_in(-B, v, cancel=True)
-    _, q_factors = Q.sqf_list()
+    q_content, q_factors = Q.sqf_list()
     if any(m % 2 for _, m in q_factors):
         return [], True
+    # Q == q_content*B0**2
     B0 = _ONE
     for g, m in q_factors:
         B0 = B0*g.as_element()**(m//2)
@@ -483,6 +503,7 @@ def _square_completions(B: RationalFunction, variables: Sequence[Expr]
         if square is None:
             continue
         k, A = square
+        k = k/q_content
         w = A/B0
         if not w.has(*variables) or not k:
             continue
@@ -524,13 +545,41 @@ def _candidates(f: RationalFunction, DE: DifferentialExtension, tower: _Tower, f
         completions, complete = _square_completions(B, variables)
         if not complete:
             reasons.append('irrational values of c in the square completion of %s' % B.as_expr())
-        for c0, k, w in completions:
-            g = derivation_element(w, DE)*monomial
+        shifted = [(c0, k, w, monomial) for c0, k, w in completions]
+        # a logarithm log(p) in the exponent: the candidates with the factor
+        # p**s, u**2 == c - B - s*log(p) (Knowles), for a window of shifts
+        # s (answers only: the window is not proved to be enough)
+        for log_index in [i for i in range(1, top) if DE.exts[i - 1] == 'log' and B.has(DE.T[i])]:
+            argument = DE.extargs[log_index - 1]
+            if argument is None:
+                continue
+            p = RationalFunction.from_expr(argument)
+            for shift in _log_shifts(f, p, x):
+                B_s = B + RationalFunction.generator(DE.T[log_index])*shift
+                for c0, k, w in _square_completions(B_s, variables)[0]:
+                    shifted.append((c0, k, w, monomial*p**shift))
+        for c0, k, w, factor in shifted:
+            g = derivation_element(w, DE)*factor
             if any(tower.shifts[top + i] == n and not (g/d).has(x, *DE.T)
                    for i, d in enumerate(derivatives)):
                 continue
             out.append(_Completion(n, c0, k, w, g))
     return out, reasons
+
+
+def _log_shifts(f: RationalFunction, p: RationalFunction, x: Symbol) -> list[int]:
+    """The shifts ``s != 0`` tried for the factor ``p**s`` of a candidate:
+    ``-2..2``, and with ``p == x`` one more than the powers of ``x`` in
+    ``f`` when its denominator is a monomial in ``x`` (``x**3*exp(-log(x)**2)``
+    is ``D(log(x) - 2)*x**4*exp(-log(x)**2)``), up to 12 in size."""
+    shifts = {-2, -1, 1, 2}
+    if p == RationalFunction.generator(x):
+        num, den = frac_in(f, x, cancel=True)
+        if den.is_monomial:
+            low = den.degree()
+            for e, _ in num.terms():
+                shifts.add(e - low + 1)
+    return sorted(s for s in shifts if s and abs(s) <= 12)
 
 
 # ---------------------------------------------------------------------
@@ -689,6 +738,69 @@ def _with_integrand(DE: DifferentialExtension, h: RationalFunction) -> Different
     return out
 
 
+def _expanded_arguments(F: Expr) -> Expr:
+    """``F`` with the arguments of its error functions expanded when that
+    is shorter (``erf(x - pi/2)``, not ``erf(pi*(2*x/pi - 1)/2)``)."""
+    rule: dict[Basic, Basic] = {}
+    for node in F.atoms(Erf, Erfi):
+        e = as_expr(node)
+        a = as_expr(e.args[0])
+        b = expand(a)
+        if b != a and len(str(b)) < len(str(a)):
+            rule[e] = erf(b) if isinstance(e, Erf) else erfi(b)
+    return F.subs(rule) if rule else F
+
+
+# ---------------------------------------------------------------------
+# radicals of a linear function
+
+def _radical_substitution(f: Expr, x: Symbol) -> Optional[tuple[Expr, Dummy, Expr]]:
+    """``(g, u, root)`` when the radicals of ``f`` are rational powers of a
+    single linear ``a*x + b``: ``g`` is the integrand in ``u == root ==
+    (a*x + b)**(1/q)`` (``x == (u**q - b)/a``, ``dx == q*u**(q - 1)*du/a``),
+    ``q`` the common denominator of the exponents; ``None`` otherwise.
+
+    The powers are principal: ``(a*x + b)**(p/q) == u**p`` holds on every
+    branch.  ``f`` has an antiderivative in terms of elementary functions
+    and error functions exactly when ``g`` has one (``u`` is algebraic over
+    ``C(x)`` and ``x`` rational in ``u``), so the verdicts carry over."""
+    powers: list[Pow] = []
+    for node in f.atoms(Pow):
+        if isinstance(node, Pow) and node.base.has(x) and isinstance(node.exp, Rational) \
+                and not isinstance(node.exp, Integer):
+            powers.append(node)
+    if not powers:
+        return None
+    bases = {node.base for node in powers}
+    if len(bases) != 1:
+        return None
+    base = bases.pop()
+    slope = base.diff(x)
+    if slope.has(x) or slope.is_zero is not False:
+        return None
+    q = 1
+    for node in powers:
+        exponent = node.exp
+        if isinstance(exponent, Rational):
+            q = q*exponent.q//gcd(q, exponent.q)
+    intercept = expand(add(base, mul(Integer(-1), slope, x)))
+    u = unique_dummy('u')
+    rule: dict[Basic, Basic] = {}
+    for node in powers:
+        exponent = node.exp
+        if isinstance(exponent, Rational):
+            rule[node] = pow(u, Integer(exponent.p*(q//exponent.q)))
+    g = f.subs(rule)
+    g = g.subs(x, mul(add(pow(u, Integer(q)), mul(Integer(-1), intercept)), pow(slope, Integer(-1))))
+    g = mul(g, Integer(q), pow(u, Integer(q - 1)), pow(slope, Integer(-1)))
+    if g.has(x):
+        return None
+    for node in g.atoms(Pow):
+        if isinstance(node, Pow) and node.base.has(u) and not isinstance(node.exp, Integer):
+            return None
+    return g, u, pow(base, Rational(1, q))
+
+
 # ---------------------------------------------------------------------
 # the decision
 
@@ -747,12 +859,36 @@ def erf_integral(f: ExprLike, x: Symbol) -> ErfIntegral:
     f_ = to_expr(f)
     if not f_.has(x):
         return ErfIntegral(mul(f_, x), True, 'a constant')
+    substitution = _radical_substitution(f_, x)
+    if substitution is None:
+        return _erf_integral(f_, x)
+    g, u, root = substitution
+    found = _erf_integral(g, u)
+    if found.antiderivative is None:
+        return ErfIntegral(None, found.verdict, '%s (in %s == %s)' % (found.reason, u, root))
+    total = found.antiderivative.subs(u, root)
+    from ..indefinite import is_antiderivative
+    if is_antiderivative(total, f_, x) is not True:
+        return ErfIntegral(None, None, 'the antiderivative found does not check: %s' % total)
+    return ErfIntegral(total, True, found.reason)
+
+
+def _erf_integral(f_: Expr, x: Symbol) -> ErfIntegral:
+    """:func:`erf_integral` of an integrand without radicals."""
     prepared, why = _prepare(f_, x)
     if prepared is None:
         return ErfIntegral(None, None, why)
     DE = prepared.DE
     tower = _Tower(DE, prepared.functions, prepared.elements)
     reasons = list(tower.reasons)
+    if prepared.rpi is not None:
+        # pi became the parameter rpi: the tower took it for independent of
+        # the other transcendental constants (E, log(2)), which no theorem
+        # proves
+        elements = [prepared.integrand, *prepared.elements, *(DE.derivation_of(i) for i in range(1, len(DE.T)))]
+        constants = {g for e in elements for g in _kernels(e, x) if g not in DE.T}
+        if constants:
+            reasons.append('pi with the constants %s' % ', '.join(sorted(str(g) for g in constants)))
     if prepared.functions:
         fa, fd = frac_in(prepared.integrand, DE.T[-1], cancel=True)
         if not all(_junk_free(coefficient, tower) for j, coefficient in fa.quo(fd).terms() if j > 0):
@@ -791,6 +927,7 @@ def erf_integral(f: ExprLike, x: Symbol) -> ErfIntegral:
         back[prepared.rpi] = pow(pi, Rational(-1, 2))
     if back:
         total = total.subs(back)
+    total = _expanded_arguments(total)
     if total.has(I) and not f_.has(I):
         real = _real_part(total, x)
         if real is not None:

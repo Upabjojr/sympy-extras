@@ -92,7 +92,7 @@ def test_gaussians() -> None:
     assert F.has(Erf) and F.has(exp(-x**2 + x))
     # w == 1/x (the square completion with a denominator), w == x + 1/x
     assert answer(exp(-1/x**2)/x**2) == -sqrt(pi)*erf(1/x)/2
-    assert answer((x**2 - 1)*exp(-(x**2 + 1)**2/x**2)/x**2) == sqrt(pi)*erf((x**2 + 1)/x)/2
+    assert answer((x**2 - 1)*exp(-(x**2 + 1)**2/x**2)/x**2) == sqrt(pi)*erf(x + 1/x)/2
     # a constant in the exponent: exp(-pi*x**2), exp(-x**2 + sqrt(2)*x)
     assert answer(exp(-pi*x**2)) == erf(sqrt(pi)*x)/2
     assert answer(exp(-x**2 + sqrt(2)*x)) == sqrt(pi)*exp(Rational(1, 2))*erf(x - sqrt(2)/2)/2
@@ -209,15 +209,26 @@ def test_parameters() -> None:
 
 
 def test_undecided() -> None:
-    # Knowles' case: a logarithm in the exponent (the answer needs the
-    # shift x == exp(log(x)), sqrt(pi)*exp(1/4)*erf(log(x) - 1/2)/2)
-    r = erf_integral(exp(-log(x)**2), x)
+    # Knowles' case, a logarithm in the exponent: the shifts x**s of the
+    # candidates are searched in a window only, no proof
+    r = erf_integral(exp(-log(x)**2)/(x + 1), x)
     assert r.verdict is None and r.antiderivative is None and 'log(x)**2' in r.reason
     # a normal denominator in the exponentials next to an error function
     r = erf_integral(exp(-x**2)*erf(x)/(exp(x) + 1), x)
     assert r.verdict is None and 'normal denominator' in r.reason
-    # algebraic integrands: no transcendental tower
-    assert erf_integral(exp(-x)/sqrt(x), x).verdict is None
+    # radicals of two bases: no transcendental tower
+    assert erf_integral(exp(-x)/(sqrt(x)*sqrt(x + 1)), x).verdict is None
+    # pi (from the derivative of erf) with another transcendental constant:
+    # their independence is not proved
+    r = erf_integral(log(2)*erf(x)/x, x)
+    assert r.verdict is None and 'log(2)' in r.reason
+    assert is_erf_elementary(erf(x)/x, x) is False
+
+
+def test_constants_in_the_arguments() -> None:
+    # the arguments of the error functions expanded: erf(x - pi/2)
+    assert answer(exp(pi*x)*erf(x)) == exp(pi*x)*erf(x)/pi - exp(pi**2/4)*erf(x - pi/2)/pi
+    assert answer(pi*exp(-x**2)*erf(x)) == pi**Rational(3, 2)*erf(x)**2/4
 
 
 def test_answers_beyond_the_proofs() -> None:
@@ -226,6 +237,47 @@ def test_answers_beyond_the_proofs() -> None:
     assert answer(exp(-log(x)**2)/x) == sqrt(pi)*erf(log(x))/2
     assert answer(log(x)*exp(-log(x)**2)/x) == -exp(-log(x)**2)/2
     assert answer((exp(x) + 1)*exp(-(x + exp(x))**2)) == sqrt(pi)*erf(x + exp(x))/2
+
+
+def test_logarithmic_exponents() -> None:
+    # the factors x**s of Knowles' candidates: exp(-log(x)**2) ==
+    # D(log(x) - 1/2)*x*exp(-log(x)**2)
+    F = answer(exp(-log(x)**2))
+    assert F == sqrt(pi)*exp(Rational(1, 4))*erf(log(x) - Rational(1, 2))/2
+    check_quadrature(F, lambda z: mpmath.exp(-mpmath.log(z)**2), (Rational(1, 3), Rational(5, 2) + I))
+    assert answer(x**3*exp(-log(x)**2)) == sqrt(pi)*exp(4)*erf(log(x) - 2)/2
+    assert answer(exp(-log(x)**2)/x**2) == sqrt(pi)*exp(Rational(1, 4))*erf(log(x) + Rational(1, 2))/2
+    answer(exp(-log(x)**2)*log(x))
+    answer(exp(-log(x + 1)**2))
+    # the lognormal distribution: its distribution function and its first
+    # moment
+    sigma, mu = Symbol('sigma', positive=True), Symbol('mu', real=True)
+    density = exp(-(log(x) - mu)**2/(2*sigma**2))/x
+    G = erf_antiderivative(density, x)
+    assert G == sqrt(2)*sqrt(pi)*sigma*erf(sqrt(2)*(log(x) - mu)/(2*sigma))/2
+    check_antiderivative(G, density, [sigma, mu])
+    G = erf_antiderivative(x*density, x)
+    assert G is not None and G.has(Erf)
+    check_antiderivative(G, x*density, [sigma, mu])
+
+
+def test_radicals() -> None:
+    # x == u**q, u == (a*x + b)**(1/q): exp(-x)/sqrt(x) == 2*exp(-u**2)
+    F = answer(exp(-x)/sqrt(x))
+    assert F == sqrt(pi)*erf(sqrt(x))
+    check_quadrature(F, lambda z: mpmath.exp(-z)/mpmath.sqrt(z), (Rational(1, 2), Rational(2) + I))
+    assert answer(sqrt(x)*exp(-x)) == -sqrt(x)*exp(-x) + sqrt(pi)*erf(sqrt(x))/2
+    assert answer(exp(-2*x - 1)/sqrt(2*x + 1)) == sqrt(pi)*erf(sqrt(2*x + 1))/2
+    F = answer(cos(x)/sqrt(x))
+    assert F == sqrt(2)*sqrt(pi)*fresnelc(sqrt(2)*sqrt(x)/sqrt(pi))
+    check_quadrature(F, lambda z: mpmath.cos(z)/mpmath.sqrt(z), (Rational(1, 4), Rational(3)))
+    F = answer(x**Rational(3, 2)*exp(-x))
+    assert F.has(erf(sqrt(x)))
+    # elementary after all
+    assert answer(exp(-sqrt(x))) == (-2*sqrt(x) - 2)*exp(-sqrt(x))
+    # the verdicts carry over: exp(-x)/x**(1/3) == 3*u*exp(-u**3) (an
+    # incomplete gamma function), proved by the theorem in u
+    proved_none(exp(-x)/x**Rational(1, 3))
 
 
 def _completions(B: Expr) -> tuple[list[tuple[Expr, Expr, Expr]], bool]:
