@@ -539,6 +539,21 @@ SymPy lacks:
   their own differential equations (`solvers.special_check`), which
   `solve_ode` uses: the derivatives of `hyper`, `meijerg` or `legendre`
   are functions of shifted parameters, which `simplify` does not reduce.
+- **Bessel and Whittaker functions of a rational argument**
+  (`solvers.special_pullbacks.pullback_solutions`): Bessel functions of
+  the square root of a rational function and Whittaker functions of a
+  rational function, by the pullbacks of Debeerst, van Hoeij and Koepf
+  and of van Hoeij and Yuan: `J_n(x**2 + 1)`, `J_n(sqrt(x**3 + x))`,
+  Whittaker's `M` of `x + 1/x`, Airy's functions as `sqrt(x)` times
+  `I_(1/3)` and `K_(1/3)` of `2*x**(3/2)/3`, the equations of integrals with a parameter
+  (`K_1(2*sqrt(x))/sqrt(x)`); the poles of the argument are found from
+  the irregular singular points, its zeros from the regular ones, and
+  every answer is checked exactly. For Bessel functions also through a
+  gauge transformation, `A*w + B*w'` of such a solution `w` (the
+  derivatives `J_nu'`), when the coefficients are rational numbers. See
+  [Bessel and Whittaker functions of a rational
+  argument](conventions.md#bessel-and-whittaker-functions-of-a-rational-argument)
+  for the choices.
 - **Second solutions and real forms** (`dsolve_linear`): the second
   solution from a polynomial one is integrated by Hermite's reduction at
   the zeros of the first, so that it comes out as an elementary part
