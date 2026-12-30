@@ -18,6 +18,8 @@ pub mod dfinite;
 pub mod dilogarithms;
 pub mod dirichlet;
 pub mod elliptic;
+pub mod elliptic_indefinite;
+pub mod elliptic_trigonometric;
 pub mod ellipticfractions;
 pub mod elliptickernels;
 pub mod evalf;

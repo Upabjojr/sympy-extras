@@ -2,9 +2,12 @@
 //! every antiderivative checked before it is returned. The typed methods
 //! are tried in a fixed order (rational functions, radicals of a
 //! quadratic, exponentials, trigonometric products, the Risch algorithm,
-//! the polylogarithms of a power of a logarithm of a linear function times
-//! a rational function with linear factors, Trager's, the binomial
-//! differentials, the rewritten forms and the
+//! Cherry's error functions and logarithmic integrals, the dilogarithms of
+//! Baddoura's algorithm and the polylogarithms of a power of a logarithm of a
+//! linear function times a rational function with linear factors, Trager's,
+//! the binomial differentials, Legendre's elliptic integrals of
+//! trigonometric functions and of the root of a cubic or quartic, the
+//! rewritten forms and the
 //! substitutions, the heuristic Risch integrator, `manualintegrate`, the
 //! Meijer G-function route), and a candidate `F` is returned only when
 //! `F' - f` cancels, vanishes in the elementary tower, simplifies to zero
@@ -598,7 +601,7 @@ pub fn conjugate_logarithms(big_f: &Basic, x: &Basic) -> R {
 // the methods
 
 /// The names of the methods, in the order they are tried (`METHODS`).
-pub const METHODS: [&str; 20] = [
+pub const METHODS: [&str; 24] = [
     "derivatives",
     "hypergeometric",
     "half angle",
@@ -611,9 +614,13 @@ pub const METHODS: [&str; 20] = [
     "symbolic powers",
     "shifted",
     "risch",
+    "error functions",
+    "logarithmic integrals",
     "polylogarithms",
     "trager",
     "binomial",
+    "trigonometric elliptic",
+    "elliptic",
     "rewriting",
     "heurisch",
     "rewritten heurisch",
@@ -664,6 +671,21 @@ const INVERSE_HYPERBOLIC: [Function; 6] = [
 /// (`_hyperbolic`).
 fn hyperbolic(f: &Basic) -> bool {
     has_heads(f, &HYPERBOLIC) && !has_heads(f, &INVERSE_HYPERBOLIC)
+}
+
+// WAVE25: owned by error (integrals/risch/error_functions.rs)
+fn erf_antiderivative(_f: &Basic, _x: &Basic) -> OptR {
+    Ok(None)
+}
+
+// WAVE25: owned by error (integrals/risch/logarithmic_integrals.rs)
+fn li_antiderivative(_f: &Basic, _x: &Basic) -> OptR {
+    Ok(None)
+}
+
+// WAVE25: owned by error (integrals/risch/polylogarithms.rs)
+fn dilog_antiderivative(_f: &Basic, _x: &Basic) -> OptR {
+    Ok(None)
 }
 
 fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
@@ -719,14 +741,36 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
             })?;
             Ok(found.filter(|v| !is_unevaluated(v)))
         }
+        // antiderivatives with erf, erfi and the Fresnel integrals (Cherry's algorithm, integration round 31, task S1)
+        // (`_error_functions`)
+        "error functions" => Ok(attempt(budget(), || erf_antiderivative(f, x))?.flatten()),
+        // antiderivatives with Ei, li, Si, Ci, Shi and Chi (Cherry's algorithm, integration round 31, task S2)
+        // (`_logarithmic_integrals`)
+        "logarithmic integrals" => Ok(attempt(budget(), || li_antiderivative(f, x))?.flatten()),
         "polylogarithms" => {
             // a power of a logarithm of a linear function times a rational function with linear factors, in
             // polylogarithms (the bug: log(t)/(t**2 - 1) had no antiderivative, and log(1 - a*t)/t had
             // -polylog(2, a*t*exp_polar(2*I*pi)), the form of the Meijer route on the Riemann surface of the
             // logarithm) (`_polylogarithms`)
+            const INVERSE: [Function; 5] = [
+                Function::Log,
+                Function::Atan,
+                Function::Acot,
+                Function::Atanh,
+                Function::Acoth,
+            ];
+            if has_heads(f, &INVERSE) {
+                // Baddoura's decision procedure for elementary functions and dilogarithms (integration round 31,
+                // task S3)
+                let found: Option<Basic> = attempt(budget(), || dilog_antiderivative(f, x))?.flatten();
+                if found.is_some() {
+                    return Ok(found);
+                }
+            }
             if !has_heads(f, &[Function::Log]) {
                 return Ok(None);
             }
+            // (the powers of logarithms which need Li3 and higher)
             Ok(attempt(budget(), || {
                 crate::integrals::logarithmic::logarithm_power_times_rational(f, x)
             })?
@@ -736,6 +780,18 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
         "trager" => Ok(attempt(budget(), || crate::integrals::trager::trager_antiderivative(f, x))?.flatten()),
         "binomial" => Ok(attempt(budget(), || {
             crate::integrals::algebraic::binomial_hypergeometric_antiderivative(f, x)
+        })?
+        .flatten()),
+        // Legendre's elliptic integrals of rational functions of sines and cosines times one square root
+        // (integration round 31, task L2) (`_trigonometric_elliptic`)
+        "trigonometric elliptic" => Ok(attempt(long_budget(), || {
+            crate::integrals::elliptic_trigonometric::trigonometric_elliptic_antiderivative(f, x)
+        })?
+        .flatten()),
+        // Legendre's elliptic integrals of R(x, sqrt(P)), P a cubic or a quartic, by intervals (integration round 31,
+        // task L1); after the binomial method, so that the integrals it writes with 2F1 keep that form (`_elliptic`)
+        "elliptic" => Ok(attempt(long_budget(), || {
+            crate::integrals::elliptic_indefinite::elliptic_antiderivative(f, x, assumptions)
         })?
         .flatten()),
         "rewriting" => rewriting(f, x, assumptions),

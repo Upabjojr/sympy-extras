@@ -10707,6 +10707,32 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     Some(found) => sympy_extras_core::core::logic::boolean(found.settled),
                     None => none(),
                 },
+                // ("indefinite", f, x, facts) -> F | NONE; ("trigonometric", f, x) -> F | NONE;
+                // ("sine_reduction", U, w, m) -> Tuple(first, second, Tuple(Tuple(c, n)...), algebraic) | NONE
+                "indefinite" => {
+                    use sympy_extras_core::integrals::elliptic_indefinite as ei;
+                    let facts: &[Basic] = a.get(3).map(|v| v.args()).unwrap_or(&[]);
+                    ei::elliptic_antiderivative(&a[1], &a[2], facts)
+                        .map_err(e)?
+                        .unwrap_or_else(none)
+                }
+                "trigonometric" => {
+                    use sympy_extras_core::integrals::elliptic_trigonometric as et;
+                    et::trigonometric_elliptic_antiderivative(&a[1], &a[2])
+                        .map_err(e)?
+                        .unwrap_or_else(none)
+                }
+                "sine_reduction" => {
+                    use sympy_extras_core::integrals::elliptic_trigonometric as et;
+                    match et::sine_reduction(&a[1], &a[2], &a[3]).map_err(e)? {
+                        Some(found) => {
+                            let third = found.third.into_iter();
+                            let pairs = third.map(|t| tuple(vec![t.coefficient, t.characteristic])).collect();
+                            tuple(vec![found.first, found.second, tuple(pairs), found.algebraic])
+                        }
+                        None => none(),
+                    }
+                }
                 "real_roots" => match el::real_roots(&a[1], &a[2], a[3].args()).map_err(e)? {
                     Some(found) => tuple(found),
                     None => none(),
