@@ -10595,8 +10595,19 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         None => none(),
                     }
                 }
-                "integral" => ind::indefinite_integral(&a[1], &a[2], &[], a[3].to_string() == "True").map_err(e)?,
-                "check" => match ind::is_antiderivative(&a[1], &a[2], &a[3], &[]).map_err(e)? {
+                "integral" => {
+                    let assumptions: &[Basic] = a.get(4).map(|v| v.args()).unwrap_or(&[]);
+                    ind::indefinite_integral(&a[1], &a[2], assumptions, a[3].to_string() == "True").map_err(e)?
+                }
+                // (branch_nodes, f, x, Tuple(assumptions)) -> Tuple(Tuple(node, principal, logarithm), ...)
+                "branch_nodes" => {
+                    let nodes = ind::branch_nodes(&a[1], &a[2], a[3].args()).map_err(e)?;
+                    let triple = |n: ind::BranchNode| Basic::new(Head::Tuple, vec![n.node, n.principal, n.logarithm]);
+                    Basic::new(Head::Tuple, nodes.into_iter().map(triple).collect())
+                }
+                "check" => match ind::is_antiderivative(&a[1], &a[2], &a[3], a.get(4).map(|v| v.args()).unwrap_or(&[]))
+                    .map_err(e)?
+                {
                     Some(b) => sympy_extras_core::core::logic::boolean(b),
                     None => none(),
                 },
@@ -10614,6 +10625,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             match a[0].to_string().as_str() {
                 "indefinite" => pair(mj::meijerint_indefinite(&a[1], &a[2]).map_err(e)?),
                 "definite" => pair(mj::meijerint_definite(&a[1], &a[2], &a[3], &a[4]).map_err(e)?),
+                "half_orders" => mj::elementary_half_orders(&a[1]).map_err(e)?,
                 "inversion" => pair(mj::meijerint_inversion(&a[1], &a[2], &a[3]).map_err(e)?),
                 // (definite_generic, f, x, a, b): without the cases of the parameters (cases=False)
                 "definite_generic" => pair(mj::meijerint_definite_with(&a[1], &a[2], &a[3], &a[4], false).map_err(e)?),

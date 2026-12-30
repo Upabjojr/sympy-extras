@@ -802,11 +802,12 @@ pub fn param_poly_risch_de(
     for gk in &g {
         h.push(alpha.mul(gk)?);
     }
-    let mut a_out: FieldMatrix = FieldMatrix::eye(m).neg();
-    for vj in &v {
-        a_out = a_out.row_join(vj)?;
-    }
-    a_out = a_out.row_join(&FieldMatrix::zeros(m, g.len()))?;
+    // (built at once: joined a column at a time, the matrix was copied each time)
+    let (minus, padding) = (FieldMatrix::eye(m).neg(), FieldMatrix::zeros(m, g.len()));
+    let mut blocks: Vec<&FieldMatrix> = vec![&minus];
+    blocks.extend(&v);
+    blocks.push(&padding);
+    let mut a_out: FieldMatrix = FieldMatrix::hstack(&blocks)?;
     a_out = a_out.col_join(&FieldMatrix::zeros(big_b.rows, m).row_join(&big_b)?)?;
     Ok((h, a_out))
 }
@@ -843,11 +844,12 @@ pub(crate) fn prde_normalized_solve(
         None => bound_degree(&a, &b, &r, de, None)?,
     };
     let (h, relation_b) = param_poly_risch_de(&a, &b, &r, n, de)?;
-    let mut relation: FieldMatrix = FieldMatrix::eye(m).neg();
-    for vj in &v {
-        relation = relation.row_join(vj)?;
-    }
-    relation = relation.row_join(&FieldMatrix::zeros(m, h.len()))?;
+    // (built at once: joined a column at a time, the matrix was copied each time)
+    let (minus, padding) = (FieldMatrix::eye(m).neg(), FieldMatrix::zeros(m, h.len()));
+    let mut blocks: Vec<&FieldMatrix> = vec![&minus];
+    blocks.extend(&v);
+    blocks.push(&padding);
+    let mut relation: FieldMatrix = FieldMatrix::hstack(&blocks)?;
     relation = relation.col_join(&FieldMatrix::zeros(relation_b.rows, m).row_join(&relation_b)?)?;
     let w: Vec<FieldMatrix> = relation.nullspace()?;
     let vlen: usize = h.len();

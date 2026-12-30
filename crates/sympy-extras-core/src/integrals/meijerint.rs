@@ -2587,8 +2587,19 @@ pub(super) fn my_unpolarify_cond(cond: &Basic) -> R {
 /// `expr` brought nearer to its principal branch by removing superfluous
 /// factors (to the principal branch with `full_pb`)
 /// (`_my_principal_branch`).
+///
+/// For a G-function of period `2*pi` (single valued, `exp(-z)`) a coefficient
+/// whose sheet is not known is written as the plain number `unpolarify(expr)`,
+/// the point of the principal sheet: the function is the same on every sheet
+/// (not in SymPy, which keeps `exp_polar(I*pi)*polar_lift(3 - p)`: the integral
+/// of `exp(-p*t)*sinh(t)**3` over `(0, oo)` had the condition `Abs(arg(3 - p) +
+/// pi) < pi/2`, false for every real `p`, where `re(p) > 3` is the condition of
+/// the integral of `exp(-(p - 3)*t)`).
 pub(super) fn my_principal_branch(expr: &Basic, period: &Basic, full_pb: bool) -> R {
     let res: Basic = crate::functions::elementary::polar::principal_branch(expr, period)?;
+    if has_heads(&res, &[Function::PrincipalBranch]) && *period == m2(&int(2), &pi())? {
+        return crate::functions::elementary::polar::unpolarify(expr, false);
+    }
     if full_pb {
         return Ok(res);
     }
@@ -4942,6 +4953,55 @@ pub(super) fn rewrite_hyperbolics_as_exp(f: &Basic) -> R {
     xreplace(f, &rule)
 }
 
+/// `f` with the Bessel functions `J`, `Y`, `I` and `K` of an order which is
+/// half an odd integer written with sines, cosines and exponentials: the
+/// recurrences in the order (`expand_func`) bring them to the orders `1/2` and
+/// `-1/2`, which are DLMF 10.16.1 and 10.39.2 (`besselj(1/2, z) =
+/// sqrt(2)*sin(z)/(sqrt(pi)*sqrt(z))`, `besselk(1/2, z) =
+/// sqrt(pi)*exp(-z)/(sqrt(2)*sqrt(z))`, principal branches)
+/// (`_elementary_half_orders`).
+pub fn elementary_half_orders(f: &Basic) -> R {
+    use crate::functions::apply_function;
+    let half_order = |node: &Basic| -> bool {
+        is_fn(
+            node,
+            &[
+                Function::BesselJ,
+                Function::BesselY,
+                Function::BesselI,
+                Function::BesselK,
+            ],
+        ) && node.args()[0]
+            .as_rational()
+            .is_some_and(|order| crate::numbers::denom(order) == Int::from(2))
+    };
+    let base = |node: &Basic| -> R {
+        let (order, z) = (&node.args()[0], &node.args()[1]);
+        let positive: bool = *order == half();
+        if !positive && *order != ng(&half())? {
+            return Ok(node.clone());
+        }
+        let root: Basic = d2(&sqrt(&int(2))?, &m2(&sqrt(&pi())?, &sqrt(z)?)?)?;
+        let (f, sign) = match node.head() {
+            Head::Function(Function::BesselJ) => (if positive { Function::Sin } else { Function::Cos }, 1),
+            Head::Function(Function::BesselY) => {
+                if positive {
+                    (Function::Cos, -1)
+                } else {
+                    (Function::Sin, 1)
+                }
+            }
+            Head::Function(Function::BesselI) => (if positive { Function::Sinh } else { Function::Cosh }, 1),
+            _ => return d2(&m2(&sqrt(&pi())?, &exp(&ng(z)?)?)?, &m2(&sqrt(&int(2))?, &sqrt(z)?)?),
+        };
+        m2(&root, &m2(&int(sign), &apply_function(f, std::slice::from_ref(z))?)?)
+    };
+    crate::core::function::replace_where(f, &half_order, &|node| {
+        let expanded: Basic = crate::functions::expand_func::expand_func(node, true)?;
+        crate::core::function::replace_where(&expanded, &half_order, &base)
+    })
+}
+
 pub(super) fn ordered_first(results: Vec<ConditionalExpr>) -> ConditionalExpr {
     let key = |r: &ConditionalExpr| (node_count(&r.0) + node_count(&r.1), sort_key(&r.0), sort_key(&r.1));
     let mut best: Option<(_, ConditionalExpr)> = None;
@@ -5698,7 +5758,10 @@ pub(super) fn with_parameters(
 /// has a closed integral (`elliptic_k(x**2)*x` over `(0, 1)`, the singular
 /// point of `K` at the end); a half line `(c, oo)` is also inverted, `x = 1/u`;
 /// and arguments which are not monomials are made monomials by the
-/// substitutions `u = (x - x0)**2 + d`, `u = 1/(x - x1)` and `u = exp(-k*x)`.
+/// substitutions `u = (x - x0)**2 + d`, `u = 1/(x - x1)` and `u = exp(-k*x)`;
+/// and the Bessel functions of an order which is half an odd integer are
+/// written with sines, cosines and exponentials when the theorems fail on them
+/// ([`elementary_half_orders`]).
 ///
 /// The isolated values of the parameters where the condition fails or the
 /// value keeps a G-function of argument 1 are integrated at the point and come
@@ -5893,6 +5956,15 @@ fn definite(
     if has_heads(f, &HYPERBOLIC) {
         if let Some(rv) = definite(&rewrite_hyperbolics_as_exp(f)?, given, lower, upper, false)? {
             return Ok(Some(collected(rv)?));
+        }
+    }
+    let elementary: Basic = elementary_half_orders(f)?;
+    if elementary != *f {
+        // (not in SymPy) the Bessel functions of half an odd integer order as sines, cosines and exponentials:
+        // the G-function of besselj(-1/2, t)**2 has parameters a1 - b1 = 1, outside the theorems, and
+        // t*exp(-s*t)*besselj(-1/2, t)**2 over (0, oo) had no value (census maxima/specint:255)
+        if let Some(rv) = definite(&elementary, given, lower, upper, substitute)? {
+            return Ok(Some(rv));
         }
     }
     if substitute {

@@ -6631,6 +6631,64 @@ impl Integrator {
         Ok(None)
     }
 
+    /// A finite range `(c*p, d*p)`, `c` and `d` real numbers, with an integrand
+    /// which depends on `x` through `x/p` only: the map `x = p*t` gives `p`
+    /// times the integral of `f(p*t)` over `(c, d)`, which is free of `p`. The
+    /// map holds for every `p`, of either sign or complex (the integral along
+    /// the segment from `c*p` to `d*p`), and at `p = 0`, where both are 0: no
+    /// condition and no case (the bug: `sqrt(1 + x**2/p**2)` over `(0, p)` for a
+    /// plain `p` spent the time limit on the limits of an antiderivative of
+    /// Euler's substitution, unevaluated, where it is
+    /// `p*(sqrt(2) + log(1 + sqrt(2)))/2`) (`_scaled_ends`).
+    #[allow(clippy::too_many_arguments)]
+    fn scaled_ends(
+        &self,
+        f: &Basic,
+        x: &Basic,
+        a: &Basic,
+        b: &Basic,
+        depth: usize,
+        fallback: bool,
+        mapped: bool,
+    ) -> OptCV {
+        if infinite(a) || infinite(b) || a.has(x) || b.has(x) {
+            return Ok(None);
+        }
+        let mut symbols: BTreeSet<Basic> = a.free_symbols();
+        symbols.extend(b.free_symbols());
+        symbols.remove(x);
+        for p in sorted_symbols(symbols) {
+            let lower: Basic = crate::polys::polytools::cancel(&d2(a, &p)?, &[])?;
+            let upper: Basic = crate::polys::polytools::cancel(&d2(b, &p)?, &[])?;
+            let real_number = |c: &Basic| -> bool {
+                crate::core::assumptions::is_number(c)
+                    && is(c, Predicate::extended_real) == Some(true)
+                    && is(c, Predicate::finite) == Some(true)
+            };
+            if !real_number(&lower) || !real_number(&upper) {
+                continue;
+            }
+            // (a positive t where the range is: sqrt(p*t) is sqrt(p)*sqrt(t))
+            let nonnegative: bool =
+                is(&lower, Predicate::nonnegative) == Some(true) && is(&upper, Predicate::nonnegative) == Some(true);
+            let sign: Predicate = if nonnegative {
+                Predicate::positive
+            } else {
+                Predicate::real
+            };
+            let t: Basic = fresh("t", &[(sign, true)]);
+            let g: Basic = subs(f, x, &m2(&p, &t)?)?;
+            if g.free_symbols().contains(&p) || !g.has(&t) {
+                continue;
+            }
+            return Ok(match self.integrate(&g, &t, &lower, &upper, depth, fallback, mapped)? {
+                None => None,
+                Some(r) => Some(r.scaled(&p)?),
+            });
+        }
+        Ok(None)
+    }
+
     /// `Integral(f, (x, a, b))` (`integrate`): without `fallback` the last
     /// method is not tried, inside a `mapped` range the slow methods are
     /// skipped.
@@ -6727,6 +6785,9 @@ impl Integrator {
                 None => None,
                 Some(r) => Some(r.scaled(&scale)?),
             });
+        }
+        if let Some(found) = self.scaled_ends(&f, x, a, b, depth, fallback, mapped)? {
+            return Ok(Some(found));
         }
         if is_parametric_complex_rational(&f, x, a, b)? {
             // complex coefficients with parameters, first: the partial

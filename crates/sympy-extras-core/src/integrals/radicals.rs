@@ -645,6 +645,16 @@ pub fn euler_substitution_antiderivative(f: &Basic, x: &Basic, assumptions: &[Ba
     let Some((a, b, c)) = quadratic_coefficients(&q, x)? else {
         return Ok(None);
     };
+    if a != int(0) {
+        let discriminant: Basic = s2(&pw(&b, &int(2))?, &m2(&m2(&int(4), &a)?, &c)?)?;
+        if crate::polys::polytools::cancel(&discriminant, &[])? == int(0) {
+            // a square times a: sqrt(Q) is sqrt(a)*(x + b/(2*a)) on one side of the root and its opposite on
+            // the other, where t = sqrt(Q) + sqrt(a)*x is constant and the substitution meaningless (the bug:
+            // the antiderivative of x**2/(b**2/(4*c) + b*x + c*x**2)**(5/2) for b, c > 0 was 0/0 for every
+            // x < -b/(2*c); the points where it was undefined were left out of the check)
+            return Ok(None);
+        }
+    }
     let t: Basic = Dummy::new("t", &[(Predicate::positive, true)]).0;
     let positive = |e: &Basic| -> PolyResult<bool> {
         Ok(is(e, Predicate::positive) == Some(true)

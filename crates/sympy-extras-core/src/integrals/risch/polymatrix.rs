@@ -5,9 +5,14 @@
 //! row echelon form and the nullspace by Gauss–Jordan elimination over the
 //! field). It takes the place of SymPy's `PolyMatrix`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::error::{value_error, PolyError, PolyResult};
 
 use super::tower::RationalFunction;
+
+/// The nonzero entries of a row by their columns.
+type SparseRow = BTreeMap<usize, RationalFunction>;
 
 /// An immutable `rows x cols` matrix over the field of the tower, stored
 /// row by row (`FieldMatrix`).
@@ -249,6 +254,27 @@ impl FieldMatrix {
         FieldMatrix::new(self.rows, self.cols + other.cols, entries)
     }
 
+    /// The blocks side by side, built at once: a [`FieldMatrix::row_join`] of
+    /// one column at a time copies the whole matrix each time (`hstack`).
+    pub fn hstack(blocks: &[&FieldMatrix]) -> PolyResult<FieldMatrix> {
+        let Some(first) = blocks.first() else {
+            return Err(value_error("hstack of no blocks".to_string()));
+        };
+        let rows: usize = first.rows;
+        if blocks.iter().any(|block| block.rows != rows) {
+            let shapes: Vec<String> = blocks.iter().map(|b| format!("({}, {})", b.rows, b.cols)).collect();
+            return Err(value_error(format!("hstack of {}", shapes.join(", "))));
+        }
+        let cols: usize = blocks.iter().map(|block| block.cols).sum();
+        let mut entries: Vec<RationalFunction> = Vec::with_capacity(rows * cols);
+        for i in 0..rows {
+            for block in blocks {
+                entries.extend_from_slice(&block.entries[i * block.cols..(i + 1) * block.cols]);
+            }
+        }
+        FieldMatrix::new(rows, cols, entries)
+    }
+
     pub fn col_join(&self, other: &FieldMatrix) -> PolyResult<FieldMatrix> {
         if self.cols != other.cols {
             if self.is_empty() && self.rows == 0 {
@@ -278,76 +304,193 @@ impl FieldMatrix {
         }
     }
 
+    /// The nonzero rows of the reduced row echelon form (of a row echelon
+    /// form with pivots 1 when not `reduced`: the entries above the pivots are
+    /// left), as maps from the columns to the nonzero entries, in the order of
+    /// their pivot columns, and the pivot columns: Gauss–Jordan elimination on
+    /// sparse rows, the pivot of a column taken in the sparsest row which has
+    /// not been a pivot row (the reduced form does not depend on the choice).
+    /// The relation matrices of the parametric problems are large and sparse
+    /// (1691 x 1697 with 2966 nonzero entries for `erf(x)*erf(2*x)`)
+    /// (`_reduced_rows`).
+    fn reduced_rows(&self, reduced: bool) -> PolyResult<(Vec<SparseRow>, Vec<usize>)> {
+        let mut rows: Vec<SparseRow> = Vec::with_capacity(self.rows);
+        let mut columns: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.cols];
+        for i in 0..self.rows {
+            let mut row: SparseRow = SparseRow::new();
+            for (j, column) in columns.iter_mut().enumerate() {
+                let e: &RationalFunction = self.at(i, j);
+                if !e.is_zero() {
+                    row.insert(j, e.clone());
+                    column.insert(i);
+                }
+            }
+            rows.push(row);
+        }
+        let mut used: Vec<bool> = vec![false; self.rows];
+        let mut pivots: Vec<usize> = Vec::new();
+        let mut pivot_rows: Vec<usize> = Vec::new();
+        for c in 0..self.cols {
+            if pivots.len() == self.rows {
+                break;
+            }
+            // (the sparsest row, then the one whose other entries start last)
+            let first_other = |i: usize| -> usize { rows[i].keys().copied().find(|j| *j != c).unwrap_or(self.cols) };
+            let Some(p) = columns[c]
+                .iter()
+                .copied()
+                .filter(|i| !used[*i])
+                .min_by_key(|i| (rows[*i].len(), std::cmp::Reverse(first_other(*i)), *i))
+            else {
+                continue;
+            };
+            used[p] = true;
+            let mut pivot: SparseRow = std::mem::take(&mut rows[p]);
+            let inverse: RationalFunction = pivot[&c].invert()?;
+            for e in pivot.values_mut() {
+                *e = e.mul(&inverse)?;
+            }
+            let targets: Vec<usize> = columns[c].iter().copied().collect();
+            for i in targets {
+                if i == p || (used[i] && !reduced) {
+                    continue;
+                }
+                let row: &mut SparseRow = &mut rows[i];
+                let factor: RationalFunction = row[&c].clone();
+                for (j, b) in &pivot {
+                    let product: RationalFunction = factor.mul(b)?;
+                    let entry: RationalFunction = match row.get(j) {
+                        None => product.neg(),
+                        Some(value) => value.sub(&product)?,
+                    };
+                    if !entry.is_zero() {
+                        row.insert(*j, entry);
+                        columns[*j].insert(i);
+                    } else if row.remove(j).is_some() {
+                        columns[*j].remove(&i);
+                    }
+                }
+            }
+            rows[p] = pivot;
+            pivots.push(c);
+            pivot_rows.push(p);
+        }
+        let found: Vec<SparseRow> = pivot_rows.iter().map(|p| std::mem::take(&mut rows[*p])).collect();
+        Ok((found, pivots))
+    }
+
     /// The reduced row echelon form and the pivot columns (Gauss–Jordan
     /// elimination over the field).
     pub fn rref(&self) -> PolyResult<(FieldMatrix, Vec<usize>)> {
-        let mut rows: Vec<Vec<RationalFunction>> = (0..self.rows)
-            .map(|i| self.entries[i * self.cols..(i + 1) * self.cols].to_vec())
-            .collect();
-        let mut pivots: Vec<usize> = Vec::new();
-        let mut r: usize = 0;
-        for c in 0..self.cols {
-            if r >= self.rows {
-                break;
+        let (reduced, pivots) = self.reduced_rows(true)?;
+        let mut entries: Vec<RationalFunction> = vec![RationalFunction::zero(); self.len()];
+        for (k, row) in reduced.into_iter().enumerate() {
+            for (j, e) in row {
+                entries[k * self.cols + j] = e;
             }
-            let Some(p) = (r..self.rows).find(|i| !rows[*i][c].is_zero()) else {
-                continue;
-            };
-            rows.swap(r, p);
-            let inverse: RationalFunction = rows[r][c].invert()?;
-            rows[r] = rows[r]
-                .iter()
-                .map(|e| if e.is_zero() { Ok(e.clone()) } else { e.mul(&inverse) })
-                .collect::<PolyResult<_>>()?;
-            for i in 0..self.rows {
-                if i != r && !rows[i][c].is_zero() {
-                    let factor: RationalFunction = rows[i][c].clone();
-                    let updated: Vec<RationalFunction> = rows[i]
-                        .iter()
-                        .zip(&rows[r])
-                        .map(|(a, b)| {
-                            if b.is_zero() {
-                                Ok(a.clone())
-                            } else {
-                                a.sub(&factor.mul(b)?)
-                            }
-                        })
-                        .collect::<PolyResult<_>>()?;
-                    rows[i] = updated;
-                }
-            }
-            pivots.push(c);
-            r += 1;
         }
-        Ok((
-            FieldMatrix::new(self.rows, self.cols, rows.into_iter().flatten().collect())?,
-            pivots,
-        ))
+        Ok((FieldMatrix::new(self.rows, self.cols, entries)?, pivots))
     }
 
     /// A basis of the column vectors `v` with `M v = 0`: one for each
     /// column without a pivot, `1` there (SymPy's basis).
+    ///
+    /// By back substitution in a row echelon form: the reduced form of a banded
+    /// matrix is dense (1691 rows of up to 1691 entries made from two each).
     pub fn nullspace(&self) -> PolyResult<Vec<FieldMatrix>> {
-        let (reduced, pivots) = self.rref()?;
+        let (echelon, pivots) = self.reduced_rows(false)?;
+        // the rows with an entry in each column, off their pivots: the rows a
+        // value of the column reaches (the row k has its entries off its pivot
+        // in the columns of the pivots of the rows after it, and in the free
+        // columns)
+        let mut users: Vec<Vec<usize>> = vec![Vec::new(); self.cols];
+        let mut is_pivot: Vec<bool> = vec![false; self.cols];
+        for (k, (c, row)) in pivots.iter().zip(&echelon).enumerate() {
+            is_pivot[*c] = true;
+            for j in row.keys().filter(|j| *j != c) {
+                users[*j].push(k);
+            }
+        }
         let mut basis: Vec<FieldMatrix> = Vec::new();
-        for free in 0..self.cols {
-            if pivots.contains(&free) {
-                continue;
+        for free in (0..self.cols).filter(|j| !is_pivot[*j]) {
+            let mut solution: SparseRow = SparseRow::from([(free, RationalFunction::one())]);
+            // the rows reached, the last first: a row is reached from the rows
+            // after it only, which are done before it
+            let mut waiting: BTreeSet<usize> = users[free].iter().copied().collect();
+            while let Some(k) = waiting.pop_last() {
+                let c: usize = pivots[k];
+                let mut total: RationalFunction = RationalFunction::zero();
+                for (j, e) in echelon[k].iter().filter(|(j, _)| **j != c) {
+                    if let Some(value) = solution.get(j) {
+                        total = total.add(&e.mul(value)?)?;
+                    }
+                }
+                if total.is_zero() {
+                    continue;
+                }
+                solution.insert(c, total.neg());
+                waiting.extend(users[c].iter().copied());
             }
             let mut v: Vec<RationalFunction> = vec![RationalFunction::zero(); self.cols];
-            v[free] = RationalFunction::one();
-            for (k, c) in pivots.iter().enumerate() {
-                let value: &RationalFunction = reduced.at(k, free);
-                if !value.is_zero() {
-                    v[*c] = value.neg();
-                }
+            for (j, e) in solution {
+                v[j] = e;
             }
-            basis.push(FieldMatrix::column(&v));
+            basis.push(FieldMatrix::new(self.cols, 1, v)?);
         }
         Ok(basis)
     }
 
     pub fn rank(&self) -> PolyResult<usize> {
         Ok(self.rref()?.1.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::numbers::Int;
+
+    fn number(n: i64) -> RationalFunction {
+        RationalFunction::from_int(&Int::from(n))
+    }
+
+    fn matrix(rows: &[&[i64]]) -> FieldMatrix {
+        FieldMatrix::from_function(rows.len(), rows[0].len(), |i, j| number(rows[i][j]))
+    }
+
+    #[test]
+    fn the_reduced_form_does_not_depend_on_the_pivot_rows() {
+        let m: FieldMatrix = matrix(&[&[2, 4, 0, 2], &[1, 2, 1, 0], &[3, 6, 1, 2]]);
+        let (reduced, pivots) = m.rref().unwrap();
+        assert_eq!(pivots, vec![0, 2]);
+        assert_eq!(reduced, matrix(&[&[1, 2, 0, 1], &[0, 0, 1, -1], &[0, 0, 0, 0]]));
+        let basis: Vec<FieldMatrix> = m.nullspace().unwrap();
+        assert_eq!(
+            basis,
+            vec![matrix(&[&[-2], &[1], &[0], &[0]]), matrix(&[&[-1], &[0], &[1], &[1]])]
+        );
+    }
+
+    /// A thousand rows with two entries each: the reduced form is dense, and
+    /// the elimination on dense rows took minutes.
+    #[test]
+    fn the_nullspace_of_a_banded_matrix() {
+        let n: usize = 1000;
+        let m: FieldMatrix =
+            FieldMatrix::from_function(n, n + 2, |i, j| number(if j == i { -1 } else { i64::from(j == i + 1) }));
+        let basis: Vec<FieldMatrix> = m.nullspace().unwrap();
+        assert_eq!(basis.len(), 2);
+        assert!(basis[0].flat()[..=n].iter().all(|e| *e == number(1)));
+        assert!(basis[0].element(n + 1).is_zero());
+        assert!(basis[1].flat()[..=n].iter().all(|e| e.is_zero()));
+    }
+
+    #[test]
+    fn blocks_side_by_side() {
+        let (eye, column) = (FieldMatrix::eye(2), matrix(&[&[3], &[4]]));
+        let joined: FieldMatrix = FieldMatrix::hstack(&[&eye, &column, &FieldMatrix::zeros(2, 1)]).unwrap();
+        assert_eq!(joined, matrix(&[&[1, 0, 3, 0], &[0, 1, 4, 0]]));
+        assert!(FieldMatrix::hstack(&[]).is_err());
+        assert!(FieldMatrix::hstack(&[&eye, &FieldMatrix::eye(3)]).is_err());
     }
 }

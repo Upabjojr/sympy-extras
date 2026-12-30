@@ -18,6 +18,7 @@
 
 #![allow(clippy::mutable_key_type)]
 
+mod branches;
 mod rational;
 
 use std::collections::HashMap;
@@ -32,6 +33,9 @@ use crate::integrals::risch::error_functions::erf_antiderivative;
 use crate::integrals::risch::logarithmic_integrals::li_antiderivative;
 use crate::integrals::risch::polylogarithms::dilog_antiderivative;
 use crate::random::PyRandom;
+
+pub use branches::{branch_nodes, BranchNode};
+use branches::{differs_on_other_branches, on_principal_branches, principal_form};
 
 type R = PolyResult<Basic>;
 type OptR = PolyResult<Option<Basic>>;
@@ -143,14 +147,18 @@ fn replaced(e: &Basic, rule: &[(Basic, Basic)]) -> R {
 /// Whether `F` is an antiderivative of `f`: `true` when `F' - f` cancels
 /// or simplifies to zero, or vanishes numerically at random points
 /// satisfying the assumptions; `false` when it does not vanish there;
-/// `None` when nothing could be decided (`is_antiderivative`).
+/// `None` when nothing could be decided (`is_antiderivative`). First, where
+/// the integrand or `F' - f` has nodes of [`branch_nodes`] (`exp(u)**v`,
+/// `sqrt(P**3)`, `log(exp(u))`), `F' - f` is evaluated at points where they are
+/// not their principal forms, complex ones when `x` is not known to be real,
+/// and a value clearly not zero relatively to `f` there gives `false`.
 pub fn is_antiderivative(big_f: &Basic, f: &Basic, x: &Basic, assumptions: &[Basic]) -> PolyResult<Option<bool>> {
     if is_unevaluated(big_f) || has_nan_zoo(big_f) {
         return Ok(None);
     }
     let derivative: Basic = crate::core::function::diff(big_f, &[(x.clone(), 1)])?;
     let difference: Basic = s2(&almost_everywhere(&derivative)?, f)?;
-    if differs_off_the_strip(&difference, f, x)? {
+    if differs_on_other_branches(&difference, f, x, assumptions)? {
         return Ok(Some(false));
     }
     let radical: bool = rational::has_radical_antiderivative(big_f, f, x);
@@ -179,77 +187,6 @@ pub fn is_antiderivative(big_f: &Basic, f: &Basic, x: &Basic, assumptions: &[Bas
     }
     let both_signs: bool = has_i(big_f) || has_heads(big_f, &[Function::ExpPolar, Function::PolarLift]);
     vanishes_on_both_sides(&difference, f, x, assumptions, both_signs)
-}
-
-/// Complex points with an imaginary part beyond `pi`, where `log(exp(x))` is
-/// no longer `x` (`_STRIP_POINTS`).
-const STRIP_POINTS: [((i64, i64), i64); 3] = [((1, 2), 4), ((-3, 2), 5), ((3, 4), -7)];
-
-/// Whether `f` has a power `exp(u)**v` depending on `x`, `v` not known to be an
-/// integer (`sqrt(exp(x))`, sympy/sympy#30495), or `log(exp(u))`, with `x` not known to be real: for a
-/// complex `x` they are `exp(v*(u - 2*pi*I*k))` and `u - 2*pi*I*k`, the
-/// integer `k` depending on the imaginary part of `u`, where the algebraic
-/// methods (the structure theorem, the Risch algorithm) take `exp(u*v)` and
-/// `u` (`_powers_of_exponentials`).
-fn powers_of_exponentials(f: &Basic, x: &Basic) -> bool {
-    if is(x, Predicate::extended_real) == Some(true) {
-        return false;
-    }
-    let exponential = |e: &Basic| is_fn(e, &[Function::Exp]);
-    has_any(f, &|node| {
-        if node.is_pow() {
-            let exponent: &Basic = &node.args()[1];
-            return exponential(&node.args()[0]) && node.has(x) && is(exponent, Predicate::integer) != Some(true);
-        }
-        is_fn(node, &[Function::Log]) && exponential(&node.args()[0]) && node.has(x)
-    })
-}
-
-/// Whether `difference`, the derivative of a candidate minus `f`, is clearly
-/// not zero at a point of [`STRIP_POINTS`] (the parameters at small rational
-/// values), for an `f` with powers of exponentials (see
-/// [`powers_of_exponentials`]), whose antiderivatives found algebraically hold
-/// on the strip `|im(x)| < pi` only: the antiderivative `exp(x**2)/2` of
-/// `x*exp(x)**x` is wrong at `x = -1 + 5*I` (sympy/sympy#13280)
-/// (`_differs_off_the_strip`).
-fn differs_off_the_strip(difference: &Basic, f: &Basic, x: &Basic) -> PolyResult<bool> {
-    use crate::core::evalf::{parts, real_int, real_rat, Complex, Real};
-    use crate::integrals::quadrature::modulus;
-    use crate::numbers::{rat_from_int, Int, Rat};
-    if !powers_of_exponentials(f, x) {
-        return Ok(false);
-    }
-    let mut parameters: Vec<Basic> = difference.free_symbols().into_iter().filter(|s| s != x).collect();
-    parameters.sort_by_key(symbol_name);
-    let values: Vec<(Basic, Basic)> = parameters
-        .into_iter()
-        .enumerate()
-        .map(|(k, s)| (s, rational(2 * k as i64 + 3, 7)))
-        .collect();
-    let tolerance: Real = real_rat(&(Rat::ONE / rat_from_int(&Int::from(10).pow(15))), 128);
-    for ((p, q), height) in STRIP_POINTS {
-        let mut at: Vec<(Basic, Basic)> = values.clone();
-        at.push((x.clone(), a2(&rational(p, q), &m2(&int(height), &imag())?)?));
-        let value = |e: &Basic| -> PolyResult<Option<Real>> {
-            let found: Option<Option<Complex>> = attempt(budget(), || Ok(crate::numeric::reliable_value(e, 30, &at)))?;
-            Ok(found.flatten().and_then(|z| {
-                let pair: (Real, Real) = parts(&z);
-                (pair.0.repr().is_finite() && pair.1.repr().is_finite()).then(|| modulus(&pair))
-            }))
-        };
-        let Some(residual) = value(difference)? else {
-            continue;
-        };
-        let Some(size) = value(f)? else {
-            continue;
-        };
-        let one: Real = real_int(&Int::ONE, 128);
-        let scale: Real = if size > one { size } else { one };
-        if residual > scale * &tolerance {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// The budget of the exact zero test of [`is_antiderivative`].
@@ -1462,6 +1399,17 @@ pub fn verified_antiderivative(
     assumptions: &[Basic],
     methods: Option<&[&str]>,
 ) -> PolyResult<Option<(Basic, String)>> {
+    if methods.is_none() {
+        if let Some(form) = principal_form(f, x, assumptions)? {
+            if let Some(principal) = on_principal_branches(f, x, assumptions, &form)? {
+                return Ok(Some(principal));
+            }
+            // (then the methods on f itself, whose antiderivatives keep the nodes whole: li(x*exp(x)) of
+            // (x + 1)*exp(x)/log(x*exp(x)) holds everywhere, where the form (x + 1)*exp(x)/(x + log(x) + c) has
+            // none; those which take exp(u)**v for exp(u*v) are refused by the check of the regions where it is
+            // not)
+        }
+    }
     for name in METHODS {
         if methods.is_some_and(|m| !m.contains(&name)) {
             continue;
@@ -1503,6 +1451,14 @@ pub fn verified_antiderivative(
 /// `Integral` when none gives an antiderivative which checks; with
 /// `special_values` the isolated values of the parameters get cases
 /// (`indefinite_integral`).
+///
+/// In an integrand with `exp(u)**v`, `sqrt(P**3)`, `log(exp(u))` (the nodes of
+/// [`branch_nodes`]) each node is written as a constant times its principal
+/// form, the integrand integrated so and the constant put back as the quotient
+/// of the node by its principal form (or their difference, for a logarithm),
+/// locally constant: the antiderivative of `exp(2*x**2)**(3/2)` is
+/// `sqrt(3)*sqrt(pi)*exp(-3*x**2)*exp(2*x**2)**(3/2)*erfi(sqrt(3)*x)/6`, and
+/// `sqrt(3)*sqrt(pi)*erfi(sqrt(3)*x)/6` for a real `x` or under `x > 0`.
 pub fn indefinite_integral(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool) -> R {
     let _evaluating = crate::core::parameters::evaluating();
     indefinite(f, x, assumptions, special_values, true)
