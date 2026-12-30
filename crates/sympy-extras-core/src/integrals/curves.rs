@@ -15,6 +15,15 @@
 //! [`TORSION_BOUND`] are tried and a divisor not found torsion leaves the
 //! question undecided.
 //!
+//! The logarithmic part of an integral found is written per class of
+//! conjugate residues ([`super::curves_logarithms`]: sums over the roots,
+//! closed forms, real forms). Otherwise the generator of the number field of
+//! the residues is written as the largest real root of its minimal
+//! polynomial (an `IndexedRoot`) or in radicals; a field without real
+//! generator and not in radicals has no expression here: the logarithms are
+//! summed over its conjugates ([`CurveIntegral::summed`]), or
+//! [`CurveIntegral::elementary_part`] takes an expression for it.
+//!
 //! With symbols other than `x` the public functions go to
 //! [`super::curves_parametric`]; the steps which hold over any field of
 //! constants ([`Algebra`], [`hermite_steps`], [`substituted_fraction`]) are
@@ -31,7 +40,9 @@
 // the matrix loops index as the Python ones do
 #![allow(clippy::needless_range_loop)]
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use crate::core::add::add;
 use crate::core::basic::{Basic, Head};
@@ -45,7 +56,8 @@ use crate::polys::domains::{AlgebraicField, Domain, FracElement, FractionField, 
 use crate::polys::functionfields::{inverse_matrix, Element, FunctionField};
 use crate::polys::puiseux::{rationals, Curve, Number};
 
-use super::curves_torsion::{genus_of_orders, torsion_bound as torsion_bound_of_curve};
+use super::curves_logarithms::{per_root_expression, real_logarithms, OrbitLogarithm};
+use super::curves_torsion::{genus_of_orders, normal_basis_of, torsion_bound as torsion_bound_of_curve};
 use super::logsums::{expression_sum, poly_over, rootsum_choice, rootsum_form, trace_of_fraction, written_explicitly};
 
 /// A polynomial over a number field, highest degree first.
@@ -1133,8 +1145,8 @@ pub fn normal_basis(field: &Field) -> PolyResult<(Vec<FieldElement>, Vec<i64>)> 
         .collect();
     let plain: FunctionField<crate::polys::domains::RationalField> =
         FunctionField::new(&coefficients, &field.x, &field.y, QQ)?;
-    let basis = plain.normal_basis()?;
-    let orders: Vec<i64> = plain.pole_orders_at_infinity(&basis)?;
+    // (normal_basis_of: the coordinates at infinity kept along the steps)
+    let (basis, orders) = normal_basis_of(&plain)?;
     let lifted = |p: &[Rat]| -> KPoly {
         p.iter()
             .map(|c| if c.is_zero() { Vec::new() } else { vec![c.clone()] })
@@ -1293,7 +1305,18 @@ pub struct Place {
     pub branch: PuiseuxExpansion,
     pub embedding: Embedding,
     pub residue: Number,
+    /// The series of the basis along the branch computed last.
+    pub(crate) series: SeriesCache,
 }
+
+/// Each element of a basis as a polynomial in `z` and `y` over a polynomial
+/// in `z` ([`basis_fractions`]).
+type BasisFractions = Rc<Vec<(Curve, KPoly)>>;
+
+/// The series of [`basis_series`] along one branch, with the basis and the
+/// order below which they are known (`_SERIES`, by the ids of the basis and
+/// the branch in Python).
+pub(crate) type SeriesCache = RefCell<Option<(BasisFractions, i64, Vec<LaurentSeries>)>>;
 
 impl Place {
     pub fn ramification(&self) -> i64 {
@@ -1371,37 +1394,48 @@ fn factors_over(p: &KPoly, k: &AlgebraicField) -> PolyResult<Vec<(KPoly, usize)>
     Ok(sorted_factors(factor_over(k, p)?, k))
 }
 
-/// The series of the basis elements along `branch`, known below
-/// `t^order` (`_basis_series`).
+/// The series of the basis elements along `branch`, known below `t^order`
+/// (`_basis_series`).
+///
+/// The numerators are evaluated with the series of `y` truncated as far as
+/// the order asked allows ([`evaluated_below`]): the branches are often known
+/// much further, for the largest multiple of a divisor, and the products of
+/// the full series were most of the time of the algorithm. The series are
+/// kept per basis and branch (`cache`, of the place of the branch): the same
+/// branch is asked again at the same or a lower order (the residue, then each
+/// multiple of a divisor), and the series known below a larger order,
+/// truncated, is the series asked.
 fn basis_series(
     field: &Field,
     basis: &[FieldElement],
     branch: &PuiseuxExpansion,
     order: i64,
+    cache: &SeriesCache,
 ) -> PolyResult<Vec<LaurentSeries>> {
-    let r = &field.r;
+    let fractions: BasisFractions = basis_fractions(field, basis)?;
+    if let Some((known, below, series)) = cache.borrow().as_ref() {
+        if Rc::ptr_eq(known, &fractions) && order <= *below {
+            return Ok(series.iter().map(|s| s.truncated(order)).collect());
+        }
+    }
+    let result: Vec<LaurentSeries> = computed_basis_series(&fractions, branch, order)?;
+    *cache.borrow_mut() = Some((fractions, order, result.clone()));
+    Ok(result)
+}
+
+/// The series of [`basis_series`], computed (`_computed_basis_series`).
+fn computed_basis_series(
+    fractions: &[(Curve, KPoly)],
+    branch: &PuiseuxExpansion,
+    order: i64,
+) -> PolyResult<Vec<LaurentSeries>> {
     let mut result: Vec<LaurentSeries> = Vec::new();
-    for w in basis {
-        let mut d: KPoly = r.one();
-        for c in &w.coefficients {
-            d = r.lcm(&d, &c.denom);
-        }
-        // the coordinates are in the powers of the integral generator a_n y,
-        // the branches are those of y
-        let mut numerator: Curve = Curve::new();
-        let mut unit_power: KPoly = r.one();
-        for (i, c) in w.coefficients.iter().enumerate() {
-            if !c.numer.is_empty() {
-                let p: KPoly = r.mul(&r.exquo(&r.mul(&c.numer, &d), &c.denom)?, &unit_power);
-                numerator.insert(i as i64, poly_terms(&p));
-            }
-            unit_power = r.mul(&unit_power, &field.unit);
-        }
-        let series_denominator: LaurentSeries = branch.evaluate(&poly_curve(&d), None)?;
+    for (numerator, d) in fractions {
+        let series_denominator: LaurentSeries = branch.evaluate(&poly_curve(d), None)?;
         let Some(v_d) = series_denominator.valuation() else {
             return Err(value_error("a denominator vanishing along the branch".to_string()));
         };
-        let series_numerator: LaurentSeries = branch.evaluate(&numerator, None)?.truncated(order + v_d);
+        let series_numerator: LaurentSeries = evaluated_below(branch, numerator, order + v_d)?;
         let relative: i64 = match series_numerator.valuation() {
             Some(v_n) => (order - (v_n - v_d) + 1).max(1),
             None => 1,
@@ -1413,6 +1447,77 @@ fn basis_series(
         );
     }
     Ok(result)
+}
+
+/// A basis, the leading coefficient of its curve, and its fractions.
+type KnownBasis = (Vec<FieldElement>, KPoly, BasisFractions);
+
+thread_local! {
+    /// The fractions of the last basis of [`basis_fractions`]
+    /// (`_BASIS_FRACTIONS`).
+    static BASIS_FRACTIONS: RefCell<Option<KnownBasis>> = const { RefCell::new(None) };
+}
+
+/// Each element of `basis` as a polynomial in `z` and `y` over a polynomial
+/// in `z` (its coordinates are in the powers of the integral generator `a_n
+/// y`, the branches are those of `y`): the same for every branch, computed
+/// once per basis (it was computed for every branch and every order)
+/// (`_basis_fractions`).
+fn basis_fractions(field: &Field, basis: &[FieldElement]) -> PolyResult<BasisFractions> {
+    let known: Option<BasisFractions> = BASIS_FRACTIONS.with(|cached| {
+        cached
+            .borrow()
+            .as_ref()
+            .filter(|(stored, unit, _)| stored.as_slice() == basis && *unit == field.unit)
+            .map(|(_, _, fractions)| fractions.clone())
+    });
+    if let Some(fractions) = known {
+        return Ok(fractions);
+    }
+    let r = &field.r;
+    let mut fractions: Vec<(Curve, KPoly)> = Vec::new();
+    for w in basis {
+        let mut d: KPoly = r.one();
+        for c in &w.coefficients {
+            d = r.lcm(&d, &c.denom);
+        }
+        let mut numerator: Curve = Curve::new();
+        let mut unit_power: KPoly = r.one();
+        for (i, c) in w.coefficients.iter().enumerate() {
+            if !c.numer.is_empty() {
+                let p: KPoly = r.mul(&r.exquo(&r.mul(&c.numer, &d), &c.denom)?, &unit_power);
+                numerator.insert(i as i64, poly_terms(&p));
+            }
+            unit_power = r.mul(&unit_power, &field.unit);
+        }
+        fractions.push((numerator, d));
+    }
+    let fractions: BasisFractions = Rc::new(fractions);
+    BASIS_FRACTIONS.with(|cached| {
+        *cached.borrow_mut() = Some((basis.to_vec(), field.unit.clone(), fractions.clone()));
+    });
+    Ok(fractions)
+}
+
+/// The polynomial `p` in `z` and `y` along `branch`, truncated below
+/// `t^target` (as `branch.evaluate(p, None).truncated(target)`): evaluated
+/// with the series of `y` truncated at `M`, from `M` = the target plus the
+/// precision the products in `y` may lose (`|v(y)|` per power for a pole),
+/// `M` raised by the deficit while the result is known below less than the
+/// target, the whole series once `M` reaches its order (`_evaluated_below`).
+fn evaluated_below(branch: &PuiseuxExpansion, p: &Curve, target: i64) -> PolyResult<LaurentSeries> {
+    let known: Option<i64> = branch.order();
+    let v_y: i64 = branch.series.valuation().unwrap_or(0);
+    let degree_y: i64 = p.keys().next_back().copied().unwrap_or(0);
+    let mut below: i64 = target + degree_y * (-v_y).max(0) + 1;
+    while known.map_or(true, |known| below < known) {
+        let value: LaurentSeries = branch.evaluate(p, Some(below))?;
+        match value.order {
+            Some(order) if order < target => below += target - order + 1,
+            _ => return Ok(value.truncated(target)),
+        }
+    }
+    Ok(branch.evaluate(p, None)?.truncated(target))
 }
 
 /// The multiplicity of `g` in the denominator of `w`
@@ -1468,7 +1573,8 @@ pub(crate) fn places_of(
             let l: &AlgebraicField = &branch.field;
             let e: i64 = branch.ramification;
             // h = S/D with D of valuation e: the coefficient of t^(-e) needs S below t^1
-            let series: Vec<LaurentSeries> = basis_series(field, basis, &branch, 1)?;
+            let cache: SeriesCache = RefCell::new(None);
+            let series: Vec<LaurentSeries> = basis_series(field, basis, &branch, 1, &cache)?;
             let mut s: LaurentSeries = LaurentSeries::constant(l, l.zero());
             for (a, w) in reduced.numerators.iter().zip(&series) {
                 s = s.add(&branch.evaluate(&poly_curve(a), None)?.mul(w).truncated(1));
@@ -1493,6 +1599,7 @@ pub(crate) fn places_of(
                 branch,
                 embedding,
                 residue,
+                series: cache,
             });
         }
     }
@@ -1543,7 +1650,7 @@ pub(crate) fn residue_field(places: &[Place]) -> PolyResult<AlgebraicField> {
 
 /// The coordinates of an element of `k` in the powers of its generator,
 /// low degree first (`_rational_coordinates`).
-fn rational_coordinates(value: &Number, k: &AlgebraicField) -> Vec<Rat> {
+pub(crate) fn rational_coordinates(value: &Number, k: &AlgebraicField) -> Vec<Rat> {
     let mut coefficients: Vec<Rat> = value.iter().rev().cloned().collect();
     while coefficients.len() < field_degree(k) {
         coefficients.push(Rat::ZERO);
@@ -1559,7 +1666,7 @@ fn sparse(v: &[Rat]) -> BTreeMap<usize, Rat> {
         .collect()
 }
 
-fn rank(vectors: &[Vec<Rat>]) -> usize {
+pub(crate) fn rank(vectors: &[Vec<Rat>]) -> usize {
     let rows: Vec<BTreeMap<usize, Rat>> = vectors.iter().map(|v| sparse(v)).collect();
     QQ.sparse_echelon(&rows).len()
 }
@@ -1671,11 +1778,17 @@ pub(crate) fn function_with_divisor(
             let next: Number = lk.mul(&theta_powers[theta_powers.len() - 1], &generator_k);
             theta_powers.push(next);
         }
-        let series: Vec<LaurentSeries> = basis_series(field, basis, branch, required)?;
+        let series: Vec<LaurentSeries> = basis_series(field, basis, branch, required, &place.series)?;
         let z_series: LaurentSeries = branch.x_series()?;
+        // the powers of z (exact: a monomial or a binomial in t) once, they
+        // were computed again for every unknown
+        let mut z_powers: Vec<LaurentSeries> = vec![LaurentSeries::constant(lk, lk.one())];
+        for s in 0..unknowns.iter().map(|(_, s)| *s as usize).max().unwrap_or(0) {
+            z_powers.push(z_powers[s].mul(&z_series));
+        }
         let mut columns: Vec<LaurentSeries> = Vec::new();
         for (i, s) in &unknowns {
-            columns.push(z_series.power(*s as u64).mul(&series[*i]).truncated(required));
+            columns.push(z_powers[*s as usize].mul(&series[*i]).truncated(required));
         }
         if columns.iter().any(|s| s.order.is_some_and(|o| o < required)) {
             return Err(value_error(
@@ -1805,17 +1918,30 @@ pub(crate) fn orders_needed(
 /// residues, the verdict (`Some(true)` proved not elementary,
 /// `Some(false)` found, `None` undecided) and the integrand left.
 ///
-/// The logarithms are written explicitly, with the expression of the
-/// generator `theta` of the field `K` of the residues, when `K` is the
-/// rationals, a quadratic field, or its generator has a short closed form
-/// ([`written_explicitly`] of its minimal polynomial); otherwise, and when
-/// `theta` has no expression (not real and not in radicals), as the mean of
-/// the logarithmic part over the conjugates of `theta`, `RootSum(m(t),
-/// Lambda(t, ...))/[K:Q]` ([`CurveIntegral::summed`]): every conjugate is an
-/// antiderivative of the same part of the integrand, which has rational
-/// coefficients, so their mean is one too. The option of [`rootsum_form`]
-/// forces either form; the explicit form of a generator without expression
-/// is a `Value` error.
+/// When the integral is found and the residues are not all rational, the
+/// logarithmic part is written per class of conjugate residues
+/// ([`super::curves_logarithms`], Trager's form): one function `v(t)` over the
+/// field of one root `alpha` of each irreducible polynomial `T` of the
+/// residues, a `RootSum(T(t), Lambda(t, t*log(v(t))/k))` when
+/// [`written_explicitly`] sums over the roots of `T`, one logarithm per root in
+/// closed form otherwise, the conjugate pairs of a real integrand in real
+/// form (logarithms of moduli and arctangents,
+/// [`super::logsums::real_logarithm`]).
+///
+/// Otherwise (a part of the integral left, or that form not found) the
+/// logarithms are written over a basis `beta_j` of the span of the residues,
+/// explicitly, with the expression of the generator `theta` of the field `K`
+/// of the residues, when `K` is the rationals, a quadratic field, or its
+/// generator has a short closed form ([`written_explicitly`] of its minimal
+/// polynomial: a binomial, an even quartic of group `V_4` or `C_4`), in real
+/// form when nothing is left; otherwise, and when `theta` has no expression
+/// (not real and not in radicals), as the mean of the logarithmic part
+/// `sum_j beta_j(theta) log u_j(theta)` over the conjugates of `theta`,
+/// `RootSum(m(t), Lambda(t, ...))/[K:Q]` ([`CurveIntegral::summed`]): every
+/// conjugate is an antiderivative of the same part of the integrand, which
+/// has rational coefficients, so their mean is one too. The option of
+/// [`rootsum_form`] forces either form; the explicit form of a generator
+/// without expression is a `Value` error.
 pub struct CurveIntegral<'a> {
     pub hermite: HermitePart<'a>,
     pub logs: Vec<LogTerm>,
@@ -1823,6 +1949,9 @@ pub struct CurveIntegral<'a> {
     pub nonelementary: Option<bool>,
     pub remainder: Option<FieldElement>,
     residue_field_function_field: Option<Field>,
+    /// The classes of conjugate residues, computed once (`None` inside when
+    /// the form per root was not found) (`curves_logarithms._CLASSES`).
+    pub(crate) classes: OnceCell<Option<Vec<OrbitLogarithm>>>,
 }
 
 fn is_symbol(e: &Basic) -> bool {
@@ -1868,18 +1997,28 @@ impl CurveIntegral<'_> {
     }
 
     /// The field in `z` of the logarithms and of the remainder.
-    fn log_field(&self) -> &Field {
+    pub(crate) fn log_field(&self) -> &Field {
         self.residue_field_function_field
             .as_ref()
             .unwrap_or(&self.hermite.transformed.field)
     }
 
     /// The logarithmic part with `generator_expr` for the generator of the
-    /// field of the residues (`_logarithms`).
-    fn logarithms(&self, generator_expr: &Basic) -> PolyResult<Basic> {
+    /// field of the residues; with `real`, the real part of the logarithms
+    /// with complex coefficients where the integrand is real
+    /// ([`real_logarithms`]), when it is found (`_logarithms`).
+    fn logarithms(&self, generator_expr: &Basic, real: bool) -> PolyResult<Basic> {
         let t = &self.hermite.transformed;
         let k = &self.residue_field;
         let x: &Basic = &t.integrand.x;
+        if real && generator_expr.has(&Basic::imaginary_unit()) {
+            // (a step which gives up leaves the complex form)
+            let found: Option<Basic> =
+                crate::timeout::attempt(|| real_logarithms(t, &self.logs, k, generator_expr))?.flatten();
+            if let Some(found) = found {
+                return Ok(found);
+            }
+        }
         let mut total: Basic = Basic::zero();
         for term in &self.logs {
             let den: Fraction = t.to_x(
@@ -1905,17 +2044,29 @@ impl CurveIntegral<'_> {
     }
 
     /// The elementary part found, in `x` and the original radicals; `theta`
-    /// is the expression of the generator of the field of the residues (by
-    /// default its own, or the mean over its conjugates,
-    /// [`CurveIntegral::summed`]; `Value` when it has no expression and the
-    /// explicit form is forced) (`elementary_part`).
+    /// is the expression of the generator of the field of the residues. By
+    /// default, when the integral is found, the logarithms per class of
+    /// conjugate residues ([`per_root_expression`]); otherwise, or with `theta`
+    /// given, over the basis of the span of the residues with the generator's
+    /// own expression (an `IndexedRoot` or radicals, in real form when nothing
+    /// is left) or the mean over its conjugates, [`CurveIntegral::summed`];
+    /// `Value` when it has no expression and the explicit form is forced
+    /// (`elementary_part`).
     pub fn elementary_part(&self, theta: Option<&Basic>) -> PolyResult<Basic> {
         let t = &self.hermite.transformed;
         let k = &self.residue_field;
+        if theta.is_none() && k.degree > 1 && self.remainder.is_none() && !self.logs.is_empty() {
+            if let Some(per_root) = per_root_expression(self)? {
+                return add(&[
+                    t.to_x_expr(&t.field, &self.hermite.reduced.g, &Basic::zero())?,
+                    per_root,
+                ]);
+            }
+        }
         if self.summed(theta) {
             let variable: Basic = crate::core::Dummy::new("t", &[]).0;
             let total: Basic = t.to_x_expr(&t.field, &self.hermite.reduced.g, &Basic::zero())?;
-            let logarithms: Basic = self.logarithms(&variable)?;
+            let logarithms: Basic = self.logarithms(&variable, false)?;
             if logarithms == Basic::zero() {
                 return Ok(total);
             }
@@ -1925,7 +2076,7 @@ impl CurveIntegral<'_> {
         let generator_expr: Basic = self.theta(theta)?;
         add(&[
             t.to_x_expr(&t.field, &self.hermite.reduced.g, &generator_expr)?,
-            self.logarithms(&generator_expr)?,
+            self.logarithms(&generator_expr, theta.is_none() && self.remainder.is_none())?,
         ])
     }
 
@@ -1956,7 +2107,7 @@ impl CurveIntegral<'_> {
 /// over the rationals: its coordinates in the powers of the integral
 /// generator (which has rational coefficients) by the trace of
 /// [`trace_of_fraction`], divided by `[K : Q]` (`_mean_over_conjugates`).
-fn mean_over_conjugates(e: &FieldElement, k: &AlgebraicField, field: &Field) -> PolyResult<FieldElement> {
+pub(crate) fn mean_over_conjugates(e: &FieldElement, k: &AlgebraicField, field: &Field) -> PolyResult<FieldElement> {
     if k.degree == 1 {
         return Ok(e.clone());
     }
@@ -1990,6 +2141,7 @@ fn plain(hermite: HermitePart<'_>, k: AlgebraicField, verdict: Option<bool>, log
         nonelementary: verdict,
         remainder,
         residue_field_function_field: None,
+        classes: OnceCell::new(),
     }
 }
 
@@ -2174,9 +2326,11 @@ pub(crate) fn unless_value_error<T>(result: PolyResult<Option<T>>) -> PolyResult
 /// not such a function (`curve_reduce`).
 ///
 /// With parameters (symbols other than `x`) the field of constants is that
-/// of the rational functions of the parameters and the logarithmic part is
-/// not computed: `F` is the elementary part of the Hermite reduction, valid
-/// for generic values of the parameters ([`super::curves_parametric`]).
+/// of the rational functions of the parameters; the logarithmic part is
+/// computed over the field of the residues when it can be
+/// ([`super::curves_parametric_logs`]), and otherwise `F` is the elementary
+/// part of the Hermite reduction. Both are valid for generic values of the
+/// parameters ([`super::curves_parametric`]).
 pub fn curve_reduce(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
     if has_parameters(f, x) {
         return super::curves_parametric::parametric_curve_reduce(f, x);
@@ -2201,9 +2355,9 @@ pub fn curve_reduce_rootsum(f: &Basic, x: &Basic, rootsum: Option<bool>) -> Poly
 /// the curve of its radicals, or `None` when the integral is not elementary,
 /// not found, or `f` is not such a function (`curve_antiderivative`).
 ///
-/// With parameters, an antiderivative only when the Hermite reduction leaves
-/// nothing to integrate (valid for the values of the parameters at which it
-/// is defined).
+/// With parameters, an antiderivative when the Hermite reduction leaves
+/// nothing to integrate or the logarithmic part is found over the field of
+/// the residues (valid for generic values of the parameters).
 pub fn curve_antiderivative(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     if has_parameters(f, x) {
         return super::curves_parametric::parametric_curve_antiderivative(f, x);
@@ -2232,8 +2386,8 @@ pub fn curve_antiderivative_rootsum(f: &Basic, x: &Basic, rootsum: Option<bool>)
 /// With parameters the verdict is for generic values of the parameters:
 /// `Some(true)` by the criterion at infinity, a nonzero differential of the
 /// first kind, or (on a curve without parameters) a divisor of the residues
-/// not torsion at a specialisation of the parameters; `None` otherwise when
-/// residues are left.
+/// not torsion at a good specialisation of the parameters; `None` when
+/// neither the logarithmic part nor a proof is found.
 pub fn is_nonelementary_on_curve(f: &Basic, x: &Basic) -> PolyResult<Option<bool>> {
     if has_parameters(f, x) {
         return super::curves_parametric::is_nonelementary_on_parametric_curve(f, x);
@@ -2274,16 +2428,25 @@ mod tests {
         let form = |rootsum| -> PolyResult<String> {
             Ok(curve_antiderivative_rootsum(&f, &x, rootsum)?.map_or("None".to_string(), |e| e.to_string()))
         };
-        assert_eq!(form(None)?, "I*log((x*sqrt(x**2 + 2) + I)/(x**2 + 1))/2");
+        assert_eq!(form(None)?, "atan(x*sqrt(x**2 + 2))/2");
         assert_eq!(
             form(Some(true))?,
-            "RootSum(4*_t**2 + 1, Lambda(_t, -_t*log((-2*_t + x*sqrt(x**2 + 2))/(x**2 + 1))/2))"
+            "RootSum(4*_t**2 + 1, Lambda(_t, _t*log((2*_t + x*sqrt(x**2 + 2))/(x**2 + 1))/2))"
         );
-        // a field of degree eight whose generator has no expression
+        // a field of degree eight whose generator has no expression: the
+        // class of the residues has roots in radicals
         let f: Basic = mul(&[radical(4, 1, -1, 1)?, radical(2, 1, 1, 2)?])?;
-        assert_eq!(curve_antiderivative_rootsum(&f, &x, Some(false))?, None);
+        let explicit: Option<Basic> = curve_antiderivative_rootsum(&f, &x, Some(false))?;
+        assert!(explicit.is_some_and(|e| !e.preorder().iter().any(|n| matches!(n.head(), Head::RootSum))));
         let summed: Option<Basic> = curve_antiderivative(&f, &x)?;
-        assert!(summed.is_some_and(|e| matches!(e.head(), Head::RootSum)));
+        assert_eq!(
+            summed.map(|e| e.to_string()),
+            Some(
+                "RootSum(128*_t**4 + 16*_t**2 + 1, Lambda(_t, _t*log((-48*_t**3*x**2 - 16*_t**3 - 2*_t*x**2 + \
+                 x*sqrt(x**2 + 1))/(16*_t**2*x**2 + x**2 + 1))/2))"
+                    .to_string()
+            )
+        );
         assert_eq!(rootsum_choice(), None);
         Ok(())
     }
