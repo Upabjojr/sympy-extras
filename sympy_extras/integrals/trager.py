@@ -809,6 +809,48 @@ def _resultant_in(F: DensePoly[T], G0: DensePoly[T], G1: DensePoly[T], power: in
     return DensePoly(resultant, K, z)
 
 
+def _norm_polynomial(D: DensePoly[Fraction], A: DensePoly[Fraction], B: DensePoly[Fraction], z: Symbol
+                     ) -> DensePoly[Fraction]:
+    """The monic polynomial in ``z`` whose roots are the values of ``A/B`` at
+    the roots of ``D`` (squarefree, ``B`` not zero there), ``Res_x(D, z*B
+    - A)`` up to a constant factor: the characteristic polynomial of the
+    multiplication by ``nu = A/B`` in ``QQ[x]/(D)``, from the traces of
+    the powers of ``nu`` (those of ``x**i`` are Newton's power sums of the
+    roots of ``D``) by Newton's identities. The resultant over ``QQ[z]``
+    swells with the degrees (30 s where this takes a fraction of one)."""
+    if D.degree == 0:
+        return DensePoly([Fraction(1)], QQ, z)
+    D = D.monic()
+    N = D.degree
+    nu = (A * _inverse(B.rem(D), D)).rem(D)
+    e = D.rep   # monic: x**N + e[1]*x**(N - 1) + ... + e[N]
+    sums: list[Fraction] = [Fraction(N)]
+    for i in range(1, 2 * N - 1):
+        total = Fraction(i) * e[i] if i <= N else Fraction(0)
+        for j in range(1, min(i, N + 1)):
+            total += e[j] * sums[i - j]
+        sums.append(-total)
+
+    def trace(p: DensePoly[Fraction]) -> Fraction:
+        degree = p.degree
+        return sum((c * sums[degree - i] for i, c in enumerate(p.rep) if c), Fraction(0))
+
+    power = D.new([Fraction(1)])
+    traces: list[Fraction] = []
+    for _ in range(N):
+        power = (power * nu).rem(D)
+        traces.append(trace(power))
+    # Newton's identities: j*e_j = sum((-1)**(i - 1)*e_(j - i)*p_i)
+    elementary: list[Fraction] = [Fraction(1)]
+    for j in range(1, N + 1):
+        total = Fraction(0)
+        for i in range(1, j + 1):
+            term = elementary[j - i] * traces[i - 1]
+            total += term if i % 2 else -term
+        elementary.append(total / j)
+    return DensePoly([c if j % 2 == 0 else -c for j, c in enumerate(elementary)], QQ, z)
+
+
 def _dense_add(f: list[T], g: list[T], K: Domain[T]) -> list[T]:
     """The sum of two dense polynomials (highest degree first)."""
     n = max(len(f), len(g))
@@ -2764,20 +2806,28 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
     :func:`~sympy_extras.integrals.superelliptic.torsion_bound` are
     tried, and without a bound (a curve of large genus) the multiples
     up to twelve, a failure being then left undecided.
+
+    When the field of all the residues is too large (degree above
+    :data:`_INDEX_N_FIELD_DEGREE`, or norms which are the roots of a
+    cubic), the logarithmic part is written as sums over the roots of the
+    residues (:func:`_sums_index_n`), or else one orbit of places may prove
+    the integral not elementary (:func:`_orbit_verdict`).
     """
     d = P.degree
     at_infinity = (d // n) * n == d
     tau = _fresh('tau')
-    R = _resultant_in(D, -(M**n), D.diff()**n * P**(n - k), 1, tau)
+    # the norms are the values of M**n/(D'**n*P**(n - k)) at the roots of D
+    R = _norm_polynomial(D, (M**n).rem(D), (D.diff()**n * P**(n - k)).rem(D), tau)
     if R.degree >= 1 and max(f.degree for f, _ in R.factor_list()[1]) > 2:
         # the n-th roots of the roots of a cubic are nested radicals of
         # Cardano's formula: their number field is beyond the bound below
-        # and its construction does not finish; an orbit of places may
-        # still prove the integral not elementary
-        return None, _orbit_verdict(M, D, P, n, k, x, R)
+        # and its construction does not finish; sums over the roots of the
+        # residues, or an orbit of places may still prove the integral not
+        # elementary
+        return _over_the_roots(M, D, P, n, k, x, R)
     norms = _residue_values(_rationals(), R, tau) if R.degree >= 1 else []
     if norms is None:
-        return None, _orbit_verdict(M, D, P, n, k, x, R)
+        return _over_the_roots(M, D, P, n, k, x, R)
     z = _fresh('z')
     zeta = _primitive_root_of_unity(n, z)
     if zeta is None:
@@ -2800,7 +2850,7 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
     distinct = sorted({g for g in generators if not isinstance(g, Rational)}, key=str)
     N = attempt(lambda: _NumberField(distinct, _INDEX_N_FIELD_DEGREE), _FIELD_SECONDS, native=True)
     if N is None or N.degree > _INDEX_N_FIELD_DEGREE:
-        return None, _orbit_verdict(M, D, P, n, k, x, R) if R.degree >= 1 else None
+        return _over_the_roots(M, D, P, n, k, x, R) if R.degree >= 1 else (None, None)
     L = _algebraic(N)
     K = N.field
     M_, D_, P_ = L.poly(M), L.poly(D), L.poly(P)
@@ -2844,6 +2894,20 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
         # else is a contradiction, left undecided)
         return None, True if _is_first_kind(difference, P_, n) else None
     return _real_logarithms(logs, L, P.to_expr(), n, x), False
+
+
+def _over_the_roots(M: DensePoly[Fraction], D: DensePoly[Fraction], P: DensePoly[Fraction], n: int, k: int,
+                    x: Symbol, R: DensePoly[Fraction]) -> tuple[Optional[Expr], Optional[bool]]:
+    """The result of :func:`_logarithms_index_n` when the field of all the
+    residues is too large: the logarithmic part as sums over the roots of
+    the residues (:func:`_sums_index_n`), or the verdict of one orbit of
+    places (:func:`_orbit_verdict`)."""
+    sums = attempt(lambda: _sums_index_n(M, D, P, n, k, x, R), _FIELD_SECONDS * 15, native=True)
+    if sums is not None and sums.found is not None:
+        return sums.found, False
+    if sums is not None and sums.nonelementary:
+        return None, True
+    return None, _orbit_verdict(M, D, P, n, k, x, R)
 
 
 #: the largest degree of the field of one orbit of residues in
@@ -2953,6 +3017,167 @@ def _orbit_is_torsion(M: DensePoly[Fraction], D: DensePoly[Fraction], P: DensePo
                 return False
             torsion = None
     return torsion
+
+
+#: the largest degree of an irreducible factor of the residue polynomial
+#: whose roots are summed over in :func:`_sums_index_n`
+_SUM_FIELD_DEGREE: Final[int] = 24
+
+#: the variable of the sums over the roots of :func:`_sums_index_n`, one
+#: for all of them, so that equal sums of two components are one term
+_SUM_VARIABLE: Final[Dummy] = Dummy('t')
+
+
+class _SumsIndexN:
+    """The logarithmic part of :func:`_sums_index_n` (``found``), or the
+    verdict without it (``nonelementary``: ``True`` when a nonzero
+    differential of the first kind is left, ``None`` otherwise)."""
+
+    def __init__(self, found: Optional[Expr], nonelementary: Optional[bool]) -> None:
+        self.found: Final[Optional[Expr]] = found
+        self.nonelementary: Final[Optional[bool]] = nonelementary
+
+
+def _sums_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: DensePoly[Fraction], n: int, k: int,
+                  x: Symbol, R: DensePoly[Fraction]) -> _SumsIndexN:
+    """The logarithmic part of ``M*y**k/(D*P) dx`` on ``y**n == P`` (simple
+    poles at the finite points, ``gcd(k, n) = 1``) as sums over the roots
+    of the irreducible factors ``h`` of the polynomial ``R(t**n)`` of the
+    residues at the finite places (``R`` that of their norms,
+    :func:`_logarithms_index_n`), when the field of all the residues is
+    too large to be built; the residues at infinity (``n`` dividing ``deg
+    P``) are those of what is left, ``M'*y**k/P dx``, whose logarithms are
+    found by :func:`_logarithms_index_n` over the small field of the
+    points at infinity.
+
+    For a root ``alpha`` of ``h`` the places ``Q_alpha`` of residue
+    ``alpha`` are those above the roots of ``G = gcd(D, M**n -
+    alpha**n*D'**n*P**(n - k))`` on the branch ``y**k = alpha*D'*P/M``,
+    defined over ``QQ(alpha) = QQ[t]/(h)``; the residues of the places above
+    one root of ``D`` are ``rho*zeta**(l*k)``, of sum zero, so that the
+    residue divisor is ``sum(alpha*E_alpha)`` with ``E_alpha = Q_alpha -
+    (deg G/g)*I``, ``I`` the sum of the ``g = gcd(n, deg P)`` points at
+    infinity. When ``E_alpha`` is torsion over ``QQ(alpha)`` (its order
+    from :class:`_TorsionSearch`, the function ``w`` of divisor ``m*E_alpha``
+    by :func:`_function_with_divisor_n`, written as a power when it is
+    one), the term of every conjugate of ``alpha`` is
+    ``alpha/m*log(w(alpha, x, y))``: the integrand has rational
+    coefficients, so the conjugate functions have the conjugate divisors
+    (Bronstein's sums over the roots, :mod:`~.logsums`). The sum of the
+    logarithmic derivatives over the roots of each ``h`` is a trace over
+    ``QQ(x)`` (:func:`~.logsums.trace_of_fraction`), compared exactly with
+    the differential: when they differ (and there is no residue at
+    infinity) the difference has no residue and simple poles at most, a
+    differential of the first kind, whose integral is not elementary when
+    it is not zero (Risch, Trager), which :func:`_is_first_kind` checks. A
+    quadratic ``h`` with real roots gives its two terms explicitly (unless
+    ``rootsum=True``), the others a ``RootSum``. ``E_alpha`` is torsion when the integral
+    is elementary and the residues of the places above different roots of
+    ``D`` are independent over the rationals, ``n`` prime; otherwise (a
+    divisor not torsion by itself, a factor of degree above
+    :data:`_SUM_FIELD_DEGREE`) nothing is decided here."""
+    none = _SumsIndexN(None, None)
+    if rootsum_choice() is False:
+        # the explicit form always: the closed forms of the residues
+        return none
+    choice = rootsum_choice()
+    d = P.degree
+    g = math.gcd(n, d)
+    a, b = _bezout(k, n)
+    t = _SUM_VARIABLE
+    y = pow(P.to_expr(), Rational(1, n))
+    Qx: FractionField[Fraction] = FractionField(PolynomialRing(QQ, x.name))
+    totals = [Qx.zero for _ in range(n)]
+    terms: list[Expr] = []
+    _, norm_factors = R.factor_list()
+    for f, _ in norm_factors:
+        if f.degree < 1 or f.TC == 0:
+            # a zero residue
+            continue
+        inner = [Fraction(0)] * (n * f.degree + 1)
+        for i, c in enumerate(f.rep):
+            inner[i * n] = c
+        _, factors = DensePoly(inner, QQ, t).factor_list()
+        for h, _ in factors:
+            if h.degree > _SUM_FIELD_DEGREE:
+                return none
+            monic = h.monic()
+            K = AlgebraicField(list(monic.rep), t)
+            alpha = K.alpha
+            M_, D_, P_ = lifted(M, K), lifted(D, K), lifted(P, K)
+            G = D_.gcd(M_**n - (D_.diff()**n * P_**(n - k)).mul_ground(K.pow(alpha, n)))
+            if G.degree == 0:
+                return none
+            W_k = (D_.diff() * P_ * _inverse(M_, G)).mul_ground(alpha).rem(G)
+            W = (_power_modulo(W_k, a, G) * _power_modulo(P_, b, G)).rem(G)
+            place = _Places(G, W, alpha, 0, P_, n)
+            rate = Fraction(G.degree, g)
+            n0 = rate.denominator
+            search = _TorsionSearch([place], [], K, P, n, x)
+            found: Optional[tuple[list[DensePoly[Number]], DensePoly[Number]]] = None
+            m = n0
+            for multiple in search.candidates([Fraction(1)], [], n0, rate).orders:
+                m = multiple * n0
+                found = _function_with_divisor_n([place], [Fraction(1)], [], [], m, P_, n, x, int(m * rate))
+                if found is not None:
+                    break
+            if found is None:
+                return none
+            w, power = _root_on_the_curve(found[0], place, m, P_, n, x)
+            w = smallest_scaling(w, K)
+            term = _LogTermN(alpha, m, w, P_.new([K.one]), power)
+            for i, R_i in enumerate(_logarithmic_difference([term], P_.new([]), D_, P_, n, k, x)):
+                if not R_i.numer:
+                    continue
+                numerator, denominator = trace_of_fraction(DensePoly(R_i.numer, K, x), DensePoly(R_i.denom, K, x), K)
+                # the difference with M = 0 is minus the logarithmic derivative
+                totals[i] = Qx.sub(totals[i], Qx.exquo(Qx.from_ring(numerator.rep), Qx.from_ring(denominator.rep)))
+            argument = add(*[poly_expr(w_i, t) * pow(y, Integer(i)) for i, w_i in enumerate(w) if not w_i.is_zero])
+            scale = Rational(power, m)
+            explicit = _explicit_roots(monic) if h.degree == 1 or (h.degree == 2 and choice is None) else None
+            if explicit is not None:
+                for value in explicit:
+                    terms.append(scale * value * log(expand(_replaced(argument, {t: value}))))
+            else:
+                terms.append(logarithm_sum(list(h.rep), t, scale, argument))
+    expected = Qx.exquo(Qx.from_ring(M.rep), Qx.from_ring((D * P).rep))
+    difference = [Qx.sub(expected, total) if i == k else Qx.neg(total) for i, total in enumerate(totals)]
+    if all(not c.numer for c in difference):
+        return _SumsIndexN(add(*terms), False)
+    if d % n == 0 and all(not c.numer for i, c in enumerate(difference) if i != k):
+        # the residues at infinity: what is left has its poles there and at
+        # the ramified points only (simple ones, with no residue), so it is
+        # M'*y**k/P dx with M' a polynomial
+        left = difference[k]
+        quotient, remainder = (DensePoly(left.numer, QQ, x) * P).div(DensePoly(left.denom, QQ, x))
+        if not remainder.is_zero:
+            return none
+        logs, verdict = _logarithms_index_n(quotient, P.new([Fraction(1)]), P, n, k, x)
+        if logs is not None:
+            return _SumsIndexN(add(*terms) + logs, False)
+        # what is left not elementary: neither is the differential
+        return _SumsIndexN(None, True if verdict else None)
+    # every residue matched: a nonzero differential of the first kind is
+    # left, whose integral is not elementary (anything else is a
+    # contradiction, left undecided)
+    return _SumsIndexN(None, True if _is_first_kind(difference, P, n) else None)
+
+
+def _explicit_roots(h: DensePoly[Fraction]) -> Optional[list[Expr]]:
+    """The roots of the monic ``h`` of degree one, or of degree two with real
+    roots, in closed form (``None`` otherwise)."""
+    if h.degree == 1:
+        c = -h.rep[1]
+        return [Rational(c.numerator, c.denominator)]
+    if h.degree != 2:
+        return None
+    _, b, c = h.rep
+    discriminant = b * b - 4 * c
+    if discriminant <= 0:
+        return None
+    root = sqrt(Rational(discriminant.numerator, discriminant.denominator))
+    middle = Rational(-b.numerator, 2 * b.denominator)
+    return [middle + root / 2, middle - root / 2]
 
 
 def _orbit_field(inner: list[int], n: int) -> Optional[tuple[AlgebraicField, Number, Number]]:
@@ -3247,7 +3472,7 @@ class _TorsionSearch:
         return self._larger
 
     def _exact_order(self, c_finite: list[Fraction], c_infinite: list[Fraction], n0: int,
-                     primes: list[_Modular]) -> Optional[int]:
+                     primes: list[_Modular], rate: Fraction) -> Optional[int]:
         """The order of ``n0*D`` reduced modulo the first of ``primes`` (then
         of the larger primes) where :func:`_modular_order` computes it (zero
         when it divides none of the possible orders), or ``None``."""
@@ -3257,7 +3482,7 @@ class _TorsionSearch:
                 if not known:
                     continue
                 exact = _modular_order(modular, c_finite, c_infinite, n0, functools.reduce(math.gcd, known), self.n,
-                                       self.x)
+                                       self.x, rate)
                 if exact is not None:
                     return exact
         return None
@@ -3276,11 +3501,13 @@ class _TorsionSearch:
         small = [t for t in orders if t <= _LARGEST_TORSION_BOUND]
         return _Candidates(small, len(small) == len(orders))
 
-    def candidates(self, c_finite: list[Fraction], c_infinite: list[Fraction], n0: int) -> _Candidates:
+    def candidates(self, c_finite: list[Fraction], c_infinite: list[Fraction], n0: int,
+                   rate: Fraction = Fraction(0)) -> _Candidates:
         """The multiples ``t`` of ``n0`` to try for ``t*n0*D`` principal over
         the field, ``D`` the divisor with the coefficients ``c_finite``,
-        ``c_infinite`` on the places (none, decisive, when ``D`` is proved
-        not torsion)."""
+        ``c_infinite`` on the places, less ``rate`` times every point at
+        infinity (``n0*rate`` an integer; none, decisive, when ``D`` is
+        proved not torsion)."""
         if not self.modular:
             return self._possible(None, n0)
         found: set[int] = set()
@@ -3288,11 +3515,12 @@ class _TorsionSearch:
         for modular in self.modular:
             possible = self._possible(modular.jacobian, n0)
             orders = [t for t in possible.orders if _system_size(
-                modular.finite, c_finite, c_infinite, t * n0, modular.P.degree, self.n) <= _LARGEST_SYSTEM]
+                modular.finite, c_finite, c_infinite, t * n0, modular.P.degree, self.n,
+                int(t * n0 * rate)) <= _LARGEST_SYSTEM]
             possible = _Candidates(orders, possible.decisive and len(orders) == len(possible.orders))
             order = next((t for t in possible.orders if _function_with_divisor_n(
                 modular.finite, c_finite, modular.infinite, c_infinite, t * n0, modular.P, self.n, self.x,
-                series=modular.series) is not None), None)
+                int(t * n0 * rate), modular.series) is not None), None)
             if order is not None:
                 found.add(order)
             elif possible.decisive:
@@ -3303,7 +3531,7 @@ class _TorsionSearch:
         if unknown:
             # possible orders beyond the linear systems: the order of the
             # reduction by the arithmetic of the divisor classes
-            exact = self._exact_order(c_finite, c_infinite, n0, unknown)
+            exact = self._exact_order(c_finite, c_infinite, n0, unknown, rate)
             if exact == 0:
                 # the order of the reduction is none of the possible orders
                 return _Candidates([], True)
@@ -3314,7 +3542,7 @@ class _TorsionSearch:
         if found:
             order = min(found)
             if _system_size(self.modular[0].finite, c_finite, c_infinite, order * n0, self.modular[0].P.degree,
-                            self.n) > _LARGEST_SYSTEM:
+                            self.n, int(order * n0 * rate)) > _LARGEST_SYSTEM:
                 # a torsion divisor of a large order (if it is torsion): the
                 # function of that divisor is beyond the linear algebra
                 return _Candidates([], False)
@@ -3339,10 +3567,11 @@ def _arithmetic_start(degree: int, n: int, more: int) -> int:
 
 
 def _modular_order(modular: _Modular, c_finite: list[Fraction], c_infinite: list[Fraction], n0: int, multiple: int,
-                   n: int, x: Symbol) -> Optional[int]:
+                   n: int, x: Symbol, rate: Fraction = Fraction(0)) -> Optional[int]:
     """The order of the class of ``E = n0*D`` reduced modulo the prime of
     ``modular`` (``D`` the divisor with the coordinates ``c_finite``,
-    ``c_infinite`` on its places) when it divides ``multiple``, zero when
+    ``c_infinite`` on its places, less ``rate`` times every point at
+    infinity) when it divides ``multiple``, zero when
     it does not; ``None`` when it is not computed (too few points over the
     prime field). The class is that of ``-E`` from ``H^0(D_0 - E)`` (the
     functions ``U/denominator`` of :func:`_divisor_system` with the
@@ -3355,14 +3584,16 @@ def _modular_order(modular: _Modular, c_finite: list[Fraction], c_infinite: list
     E_infinite = [c * n0 for c in c_infinite]
     negative = sum(-int(c) * place.G.degree for place, c in zip(modular.finite, E_finite) if c < 0)
     negative += sum(-int(c) for c in E_infinite if c < 0)
+    extra = int(n0 * rate)
+    negative += extra * math.gcd(n, modular.P.degree)
     factors = {tuple(place.G.rep) for place in modular.finite}
     excluded = [x0 for x0 in range(p) if any(_value_modulo(list(G), x0, p) == 0 for G in factors)]
     try:
         J = ModularJacobian(list(modular.P.rep), n, p, negative, excluded)
     except ValueError:
         return None
-    system = _divisor_system(modular.finite, E_finite, modular.infinite, E_infinite, 1, modular.P, n, x, J.c0,
-                             modular.series)
+    system = _divisor_system(modular.finite, E_finite, modular.infinite, E_infinite, 1, modular.P, n, x,
+                             J.c0 + extra, modular.series)
     if system is None:
         return None
     F = modular.P.domain
@@ -3446,7 +3677,9 @@ def _root_on_the_curve(V: list[DensePoly[T]], place: _Places[T], m: int, P: Dens
     ``x**2 - 3*y**2 + 3*y`` in the basis ``1, y, y**2``."""
     d = P.degree
     g = math.gcd(n, d)
-    B = (n // g) * (m // n) * place.G.degree
+    # the poles of V at each point at infinity: (n/g)*(m/n)*deg G for the
+    # orbits (m a multiple of n), m*deg G/g for one place (_sums_index_n)
+    B = m * place.G.degree // g
     for mu in sorted((mu for mu in range(2, m + 1) if m % mu == 0 and B % mu == 0), reverse=True):
         found = _function_with_divisor_n([place], [Fraction(1)], [], [], m // mu, P, n, x, B // mu)
         if found is None:
@@ -3890,11 +4123,11 @@ def _required_at_infinity(finite: list[_Places[T]], c_finite: list[Fraction], c_
 
 
 def _system_size(finite: list[_Places[T]], c_finite: list[Fraction], c_infinite: list[Fraction], m: int, d: int,
-                 n: int) -> int:
+                 n: int, extra_pole: int = 0) -> int:
     """The number of unknowns of the linear system of
     :func:`_function_with_divisor_n` for ``m*D``."""
     g = math.gcd(n, d)
-    pole = -min(_required_at_infinity(finite, c_finite, c_infinite, m, d, n))
+    pole = -min(_required_at_infinity(finite, c_finite, c_infinite, m, d, n, extra_pole))
     return sum(max((pole - i * (d // g)) // (n // g) + 1, 0) for i in range(n))
 
 

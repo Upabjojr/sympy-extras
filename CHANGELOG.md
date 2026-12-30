@@ -26,6 +26,20 @@ remove public functions. Breaking changes are listed here when they happen.
   order of the reduction of a residue divisor with it when the linear
   systems of the small orders do not decide, and a reduction whose order
   divides no possible order proves the divisor not torsion.
+- `trager_antiderivative` integrates on `y**n = P` when the field of all
+  the residues is too large (degree above 12, or norms which are the roots
+  of a cubic), which gave `None` (and the verdict `None` after up to
+  330 s): the logarithmic part is one `RootSum` for each irreducible
+  factor of the polynomial of the residues, `RootSum(27*_t**3 - 3*_t - 1,
+  Lambda(_t, _t*log(-3*_t + (x**2 + 1)**(1/3)))) + RootSum(...)` for
+  `(6*x**5 + 4*x**3 + 4*x)*(x**2 + 1)**(1/3)/(3*x**8 + 3*x**6 - 3*x**4 -
+  6*x**2 - 3)`, the residues at infinity, if any, by the orbit of the
+  points at infinity; the quadratic factors with real roots are written
+  explicitly. With `rootsum=False` these integrals stay `None`.
+- The polynomial of the norms of the residues on `y**n = P` is the
+  characteristic polynomial of a multiplication modulo the denominator
+  (traces and Newton's identities) instead of a resultant over `QQ[z]`,
+  which took 30 s for a denominator of degree 12.
 
 ### Integration round, task A1
 

@@ -2099,12 +2099,24 @@ is the only one tried over the field of the residues. The choices:
   reduction whose order (by the arithmetic of the classes) divides none
   of the possible orders proves the divisor not torsion; the order found
   there is otherwise the only one tried over the field of the residues,
-  and only when its linear system is within the sizes above. When the field of all the
-  residues has degree above 12 (or the norms of the residues are the
-  roots of a cubic), only one orbit of places is tested, over its own
-  field (of degree at most 24), when its residues are independent of the
-  others over the rationals: `True` when its divisor is not torsion,
-  `None` otherwise (the antiderivative is not computed).
+  and only when its linear system is within the sizes above.
+- **Sums over the roots when the field is large.** When the field of all
+  the residues has degree above 12 (or the norms of the residues are the
+  roots of a cubic), the logarithmic part is written as one `RootSum` for
+  each irreducible factor `h` of the polynomial of the residues (of degree
+  at most 24), `RootSum(h, Lambda(t, t/m*log(w(t, x, y))))` with `w` a
+  function over `QQ(t)` of divisor `m*(Q_t - deg(Q_t)*I/g)` (`Q_t` the
+  places of residue `t`, `I` the `g` points at infinity), the factors of
+  degree one and the quadratic ones with real roots written explicitly
+  (all the quadratic ones as sums with `rootsum=True`; with
+  `rootsum=False` the closed forms are required and the answer is
+  `None`). The sum of the logarithmic derivatives is checked exactly
+  (traces over `QQ(x)`). When one of these divisors is not torsion by
+  itself (possible for `n` not prime, or residues dependent over the
+  rationals) only one orbit of places is tested, over its own field (of
+  degree at most 24), when its residues are independent of the others
+  over the rationals: `True` when its divisor is not torsion, `None`
+  otherwise.
 - **Parameters.** With symbolic parameters the Hermite reduction runs
   over the rational functions of the parameters, and the integral is
   decided for their generic values. The logarithmic part is found when

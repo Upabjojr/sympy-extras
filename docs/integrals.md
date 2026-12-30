@@ -1194,7 +1194,14 @@ over `GF(p)`, found from the numbers of points over the fields
 `GF(p**i)`, or, at `p = 1 (mod n)`, from character sums over smaller
 fields (`superelliptic.character_l_polynomial`):
 `1/((x - 2)*(x**4 + 1)**(1/4))` is proved not elementary this way, on a
-curve of genus three whose residues generate a field of degree eight. The
+curve of genus three whose residues generate a field of degree eight.
+When the field of all the residues is too large (degree above 12, or
+norms which are the roots of a cubic), the logarithmic part is a sum over
+the roots of each irreducible factor `h` of the polynomial of the
+residues, `RootSum(h, Lambda(t, t/m*log(w(t, x, y))))`, with `w` found
+over `QQ(t)` for the places of residue `t` alone (their divisor less its
+degree spread over the points at infinity, of order `m`), the sum of the
+logarithmic derivatives checked exactly through traces. The
 module is native
 (objects of the core, no SymPy imported: dense polynomials over `QQ`,
 over the number field of a primitive element of the constants, over the
@@ -1230,6 +1237,9 @@ True
 True
 >>> is_nonelementary_algebraic(1/((x - 2)*(x**4 + 1)**Rational(1, 4)), x)
 True
+>>> f = (6*x**5 + 4*x**3 + 4*x)/(3*x**8 + 3*x**6 - 3*x**4 - 6*x**2 - 3)*(x**2 + 1)**Rational(1, 3)
+>>> trager_antiderivative(f, x)
+RootSum(27*_t**3 - 3*_t - 1, Lambda(_t, _t*log(-3*_t + (x**2 + 1)**(1/3)))) + RootSum(729*_t**6 + 81*_t**4 - 54*_t**3 + 9*_t**2 - 3*_t + 1, Lambda(_t, _t*log(-3*_t + (x**2 + 1)**(1/3))))
 >>> definite_integral((x**2 - 1)/((x**2 + 1)*sqrt(x**4 + 1)), (x, 0, 1))
 -sqrt(2)*pi/8
 

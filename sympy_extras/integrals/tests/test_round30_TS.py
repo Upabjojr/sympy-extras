@@ -27,7 +27,7 @@ from fractions import Fraction
 
 import mpmath
 
-from sympy_extras.core import Rational, Symbol
+from sympy_extras.core import I, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.core.evalf import numeric_value
@@ -39,6 +39,7 @@ from sympy_extras.ntheory.primetest import isprime
 from sympy_extras.polys.domains import QQ
 from sympy_extras.polys.domains.finitefield import FiniteField
 from sympy_extras.polys.polyclasses import DensePoly
+from sympy_extras.polys.rootoftools import RootSum
 
 x = Symbol('x')
 R = Rational
@@ -313,3 +314,109 @@ def test_elementary_integrals_on_the_fermat_quartic_still_integrate() -> None:
     assert F is not None
     assert _derivative_matches(F, f, (0.37, 1.73, 2.9))
     assert is_nonelementary_algebraic(f, x) is False
+
+
+# ---------------------------------------------------------------------------
+# sums over the roots of the residues
+
+def _number(z: complex) -> Expr:
+    return R(int(round(z.real * 1000)), 1000) + I * R(int(round(z.imag * 1000)), 1000)
+
+
+def _is_antiderivative_everywhere(F: Expr, f: Expr) -> bool:
+    """``F' == f`` at real points of both signs and at complex points (the
+    derivative of a logarithm is the same on every branch)."""
+    for point in (0.37, 1.73, -0.61, -2.3, 0.4 + 0.9j, -1.2 + 0.35j, 0.8 - 1.1j):
+        with mpmath.workdps(40):
+            derivative = numeric_value(diff(F, x).subs(x, _number(point)), 150)
+            value = numeric_value(f.subs(x, _number(point)), 150)
+        assert derivative is not None and value is not None
+        if abs(complex(derivative) - complex(value)) > 1e-25 * (1 + abs(complex(value))):
+            return False
+    return True
+
+
+def _sum_of_logarithms(P: Expr, n: int, c_polynomial: list[int]) -> Expr:
+    """The derivative of ``sum(c*log(y - c))`` over the roots ``c`` of the
+    polynomial ``p`` of coefficients ``c_polynomial``, ``y = P**(1/n)``:
+    ``y'*(y*p'(y)/p(y) - deg p)``, an integrand whose residues are the
+    roots ``c`` up to the characters (elementary by construction)."""
+    y = P**R(1, n)
+    degree = len(c_polynomial) - 1
+    p_y = sum((c * y**(degree - i) for i, c in enumerate(c_polynomial)), R(0))
+    dp_y = sum((c * (degree - i) * y**(degree - i - 1) for i, c in enumerate(c_polynomial[:-1])), R(0))
+    return diff(y, x) * (y * dp_y / p_y - degree)
+
+
+def test_cubic_norms_give_sums_over_the_roots() -> None:
+    # the bug: the norms of the residues are the roots of a cubic (the
+    # residues c/3, c**3 = c + 1, on y**3 = x**2 + 1): no antiderivative,
+    # and the verdict None after 240 s; now one sum for each irreducible
+    # factor of the polynomial of the residues, each term the logarithm of
+    # a function over QQ(t) of divisor m*(Q_t - deg(Q_t)*infinity), checked
+    # exactly by the traces of the logarithmic derivatives
+    f = 2*x*(x**2 + 1)**R(1, 3)*(2*(x**2 + 1)**R(1, 3) + 3)/(3*(x**2 + 1)*(x**2 - (x**2 + 1)**R(1, 3)))
+    with mpmath.workdps(40):
+        difference = numeric_value((f - _sum_of_logarithms(x**2 + 1, 3, [1, 0, -1, -1])).subs(x, R(3, 7)), 150)
+    assert difference is not None and abs(complex(difference)) < 1e-30
+    F = trager_antiderivative(f, x)
+    assert F is not None and F.has(RootSum)
+    assert _is_antiderivative_everywhere(F, f)
+    assert is_nonelementary_algebraic(f, x) is False
+
+
+def test_residue_fields_of_degree_above_twelve() -> None:
+    # the residues sqrt(2)/3, sqrt(3)/3, sqrt(5)/3 and their products by
+    # the cube roots of unity: a field of degree 16 (None after 330 s); the
+    # quadratic factors with real roots are written explicitly
+    f = _sum_of_logarithms(x**2 + 1, 3, [1, 0, -10, 0, 31, 0, -30])
+    F = trager_antiderivative(f, x)
+    assert F is not None and F.has(RootSum)
+    assert _is_antiderivative_everywhere(F, f)
+    # on curves of genus three: y**4 = x**3 + 1, and y**3 = x**4 + 1
+    for f in (_sum_of_logarithms(x**3 + 1, 4, [1, 0, -1, -1]), _sum_of_logarithms(x**4 + 1, 3, [1, 0, -1, -1]),
+              _sum_of_logarithms(x**2 + 3, 5, [1, 0, -1, -1])):
+        F = trager_antiderivative(f, x)
+        assert F is not None, f
+        assert _is_antiderivative_everywhere(F, f), f
+
+
+def test_sums_over_the_roots_with_residues_at_infinity() -> None:
+    # y**3 = x**3 + 2 has three points at infinity, where log(y - x) has
+    # residues: the finite places by the sums, what is left (residues at
+    # infinity only) by the orbit of the points at infinity
+    y = (x**3 + 2)**R(1, 3)
+    f = _sum_of_logarithms(x**3 + 2, 3, [1, 0, -1, -1]) + diff(log(y - x), x)
+    F = trager_antiderivative(f, x)
+    assert F is not None and F.has(RootSum)
+    assert _is_antiderivative_everywhere(F, f)
+
+
+def test_sums_over_the_roots_refused_in_the_explicit_form() -> None:
+    # rootsum=False asks for the closed forms of the residues, which the
+    # roots of a cubic times the cube roots of unity do not have within
+    # the fields built: no antiderivative
+    f = _sum_of_logarithms(x**2 + 1, 3, [1, 0, -1, -1])
+    assert trager_antiderivative(f, x, rootsum=False) is None
+
+
+def test_norm_polynomial_is_the_resultant() -> None:
+    # the characteristic polynomial of A/B modulo D by the traces of its
+    # powers is the resultant Res_x(D, z*B - A), made monic
+    generator = random.Random(3)
+    z = Symbol('z')
+    checked = 0
+    for _ in range(40):
+        degree = generator.randint(1, 6)
+        D = DensePoly([Fraction(generator.randint(1, 5))] + [Fraction(generator.randint(-5, 5), generator.randint(1, 3))
+                                                              for _ in range(degree)], QQ, x)
+        A = DensePoly([Fraction(generator.randint(-5, 5), generator.randint(1, 4)) for _ in range(generator.randint(1, 9))],
+                      QQ, x)
+        B = DensePoly([Fraction(generator.randint(1, 5))] + [Fraction(generator.randint(-5, 5), generator.randint(1, 4))
+                                                              for _ in range(generator.randint(0, 8))], QQ, x)
+        if not D.is_squarefree or D.gcd(B).degree > 0:
+            continue
+        expected = trager._resultant_in(D, -A, B, 1, z)
+        assert (trager._norm_polynomial(D, A, B, z) - expected.monic()).is_zero
+        checked += 1
+    assert checked >= 20
