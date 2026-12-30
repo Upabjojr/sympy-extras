@@ -897,7 +897,12 @@ def _square_root_classes(etas: Sequence[Expr], g: Expr, x: Symbol) -> tuple[Expr
                     *[pow(b, Rational(-1, 2)) for b in others])
         classes.append(_SquareRootClass(sigma, value, square))
         for atom in g.atoms(Pow):
-            if isinstance(atom, Pow) and atom.base == base and isinstance(atom.exp, Rational):
+            # only the powers base**(k/2) with k odd: an integer power of
+            # the radicand (its square (x**2 - 1)**(-2) next to sqrt(x**2 -
+            # 1)) is a rational function and stays as it is (Integer is a
+            # Rational: its exponent p is not a number of halves)
+            if (isinstance(atom, Pow) and atom.base == base and isinstance(atom.exp, Rational)
+                    and atom.exp.q == 2):
                 # sigma**k == sigma**(k % 2)*square**((k - k % 2)/2): no
                 # negative powers of sigma
                 k = atom.exp.p

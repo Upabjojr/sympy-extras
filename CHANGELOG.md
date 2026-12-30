@@ -8,6 +8,18 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 30, task B1
+
+- Fixed: `risch_integrate_separate(sqrt(x**2 - 1)*acosh(x) +
+  acosh(x)/(x**2 - 1)**2, x)` left the remainder
+  `Integral(acosh(x)/((x - 1)*(x + 1)), x)`: the rewrite of the square
+  roots which depend on others (`sqrt(x**2 - 1)` next to the `sqrt(x -
+  1)*sqrt(x + 1)` of the derivative of `acosh(x)`) also rewrote the integer
+  powers of the radicand, as if `(x**2 - 1)**(-2)` were `(x**2 -
+  1)**(-2/2)`, so the two parts did not add up to the integrand. Only the
+  half-odd powers are rewritten now: the remainder is
+  `Integral(acosh(x)/(x**2 - 1)**2, x)`.
+
 ### Integration round, task A1
 
 - `risch_integrate` decides integrands with one radical whose radicand
