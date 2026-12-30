@@ -50,6 +50,7 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::symbol::{Dummy, Symbol};
 use crate::error::{PolyError, PolyResult};
 use crate::integrals::expression::ex;
+use crate::integrals::logsums;
 use crate::integrals::superelliptic;
 use crate::numbers::{Int, Rat};
 use crate::polys::densebasic::dup_strip;
@@ -6085,63 +6086,6 @@ fn root_components(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, i64, Vec<B
         components.push(cancel(&kf.expr(&reduced.coeff(k))?)?);
     }
     Ok(Some((base, n, components)))
-}
-
-/// The functions of `sympy_extras/integrals/logsums.py` used here, with the
-/// signatures expected of `integrals/logsums.rs`.
-// WAVE23: owned by curves (every function of this module: to be replaced by
-// `use crate::integrals::logsums;`)
-mod logsums {
-    use super::{AlgebraicField, Basic, KPoly, PolyResult, QPoly, Rat, R};
-
-    fn missing(name: &str) -> crate::error::PolyError {
-        crate::error::not_ported(&format!("logsums.{}", name))
-    }
-
-    /// The form asked for by the enclosing `rootsum_form` (`None` without
-    /// one).
-    pub(super) fn rootsum_choice() -> Option<bool> {
-        None
-    }
-
-    /// The form asked for until the value is dropped (the context manager of
-    /// the Python).
-    pub(super) struct RootsumForm;
-
-    pub(super) fn rootsum_form(_choice: Option<bool>) -> RootsumForm {
-        RootsumForm
-    }
-
-    /// (`false` sends every factor to `root_field`, an error: a missing
-    /// function is seen)
-    pub(super) fn written_explicitly(_t: &[Rat], _choice: Option<bool>) -> bool {
-        false
-    }
-
-    pub(super) fn root_field(_t: &[Rat], _var: &Basic) -> PolyResult<AlgebraicField> {
-        Err(missing("root_field"))
-    }
-
-    pub(super) fn lifted(p: &QPoly, k: &AlgebraicField) -> KPoly {
-        let rep: Vec<Vec<Rat>> = p.rep.iter().map(|c| k.from_rational(c)).collect();
-        KPoly::new(&rep, k.clone(), p.gen.clone())
-    }
-
-    pub(super) fn smallest_scaling(_polys: Vec<KPoly>, _k: &AlgebraicField) -> PolyResult<Vec<KPoly>> {
-        Err(missing("smallest_scaling"))
-    }
-
-    pub(super) fn poly_expr(_p: &KPoly, _t: &Basic) -> R {
-        Err(missing("poly_expr"))
-    }
-
-    pub(super) fn logarithm_sum(_t: &[Rat], _var: &Basic, _scale: &Rat, _argument: &Basic) -> R {
-        Err(missing("logarithm_sum"))
-    }
-
-    pub(super) fn trace_of_fraction(_a: &KPoly, _b: &KPoly, _k: &AlgebraicField) -> PolyResult<(QPoly, QPoly)> {
-        Err(missing("trace_of_fraction"))
-    }
 }
 
 #[cfg(test)]
