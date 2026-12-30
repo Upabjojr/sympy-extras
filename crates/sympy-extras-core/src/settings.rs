@@ -54,6 +54,16 @@ pub struct Settings {
     pub groebner_direct_time: f64,
     /// The algorithm of the direct computation.
     pub groebner_algorithm: GroebnerAlgorithm,
+    /// Whether the Risch algorithm may assume Schanuel's conjecture where no
+    /// theorem decides the linear independence over the rationals of the
+    /// constants of an integrand (off by default: it then refuses). On, the
+    /// exponentials of the algebraic numbers, `pi`, the logarithms of the
+    /// primes and `log(pi)` are taken to be algebraically independent, as the
+    /// conjecture predicts, and Euler's constant and Catalan's constant to be
+    /// transcendental numbers independent of all the others (an assumption of
+    /// its own: the conjecture says nothing about them). A verdict
+    /// "nonelementary" found under it holds only if the assumptions do.
+    pub assume_schanuel: bool,
 }
 
 /// The value of `SYMPY_EXTRAS_TIME_SCALE`: `1` when it is not set or not
@@ -76,6 +86,7 @@ impl Default for Settings {
             modular_groebner: true,
             groebner_direct_time: 0.25,
             groebner_algorithm: GroebnerAlgorithm::F4,
+            assume_schanuel: false,
         }
     }
 }
@@ -101,6 +112,7 @@ pub struct Changes {
     pub groebner_direct_time: Option<f64>,
     pub groebner_algorithm: Option<String>,
     pub time_scale: Option<f64>,
+    pub assume_schanuel: Option<bool>,
 }
 
 /// The guard of [`configure`]: the previous settings come back when it is
@@ -155,6 +167,9 @@ pub fn configure(changes: &Changes) -> PolyResult<Configured> {
         if let Some(a) = algorithm {
             s.groebner_algorithm = a;
         }
+        if let Some(v) = changes.assume_schanuel {
+            s.assume_schanuel = v;
+        }
     });
     Ok(Configured { previous })
 }
@@ -170,13 +185,16 @@ mod tests {
             let _g = configure(&Changes {
                 numerical_checks: Some(false),
                 no_timeout: true,
+                assume_schanuel: Some(true),
                 ..Changes::default()
             })
             .unwrap();
             assert!(!settings().numerical_checks);
             assert_eq!(settings().timeout, None);
+            assert!(settings().assume_schanuel);
         }
         assert_eq!(settings(), before);
+        assert!(!settings().assume_schanuel);
         let bad = Changes {
             numerical_checks: Some(false),
             groebner_algorithm: Some("x".to_string()),

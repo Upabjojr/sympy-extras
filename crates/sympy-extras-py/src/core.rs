@@ -2932,6 +2932,19 @@ fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) ->
         let _unevaluated = sympy_extras_core::core::parameters::evaluate_guard(false);
         return logic_call_inner(py, &wanted, args[1..].to_vec());
     }
+    if name == "assume_schanuel" {
+        // the call named by the first argument inside `with configure(assume_schanuel=True):`
+        let wanted: String = match args.first() {
+            Some(op) => op.str()?.to_str()?.to_string(),
+            None => return Err(pyo3::exceptions::PyValueError::new_err("the name of a call")),
+        };
+        let _assumed = sympy_extras_core::settings::configure(&sympy_extras_core::settings::Changes {
+            assume_schanuel: Some(true),
+            ..Default::default()
+        })
+        .map_err(crate::convert::err)?;
+        return logic_call_inner(py, &wanted, args[1..].to_vec());
+    }
     if name == "floats" {
         // the call named by the first argument, on arguments with floats
         let wanted: String = match args.first() {
@@ -6320,8 +6333,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "settings" => {
             // no argument: the current settings; with the changes (numerical_checks, precision, timeout,
-            // no_timeout, groebner_algorithm, time_scale; an empty Tuple for None): the settings inside
-            // configure and after it
+            // no_timeout, groebner_algorithm, time_scale[, assume_schanuel]; an empty Tuple for None): the
+            // settings inside configure and after it
             use sympy_extras_core::settings as st;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let shown = |s: &st::Settings| {
@@ -6336,17 +6349,14 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     sympy_extras_core::core::logic::boolean(s.modular_groebner),
                     sympy_extras_core::core::symbol::Symbol::new(&format!("{}", s.groebner_direct_time), &[]).0,
                     sympy_extras_core::core::symbol::Symbol::new(s.groebner_algorithm.name(), &[]).0,
+                    sympy_extras_core::core::logic::boolean(s.assume_schanuel),
                 ])
             };
             if a.is_empty() {
                 shown(&st::settings())
             } else {
                 let given = |i: usize| -> Option<&Basic> {
-                    if matches!(a[i].head(), Head::Tuple) {
-                        None
-                    } else {
-                        Some(&a[i])
-                    }
+                    a.get(i).filter(|b| !matches!(b.head(), Head::Tuple))
                 };
                 let float = |b: &Basic| b.to_string().parse::<f64>().unwrap_or(f64::NAN);
                 let changes = st::Changes {
@@ -6356,6 +6366,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     no_timeout: matches!(a[3].head(), Head::BooleanTrue),
                     groebner_algorithm: given(4).map(|b| b.to_string()),
                     time_scale: given(5).map(float),
+                    assume_schanuel: given(6).map(|b| matches!(b.head(), Head::BooleanTrue)),
                     ..st::Changes::default()
                 };
                 let inside = match st::configure(&changes) {

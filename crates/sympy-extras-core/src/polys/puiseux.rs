@@ -1463,11 +1463,17 @@ fn expand(
                 });
             } else {
                 for sub in expand(&p1, &l, multiplicity as i64, false, order_x, ramification, total_offset)? {
-                    // Y = s^p (c + Y1), s = sub.scale u^sub.q
+                    // Y = s^p (c + Y1), s = sub.scale u^sub.q, so t = scale s^q = scale sub.scale^q
+                    // u^(q sub.q) and s^p = sub.scale^p u^(p sub.q) (the factor sub.scale^p was left out
+                    // before: the branch of y = sqrt(x + 1) + x**(1/4) at infinity with
+                    // sqrt(x + 1) ~ -sqrt(x) came out as the other one)
                     let deeper: &Embedding = &sub.embedding;
-                    let series: LaurentSeries = LaurentSeries::constant(&sub.field, deeper.apply(&c))
+                    let mut series: LaurentSeries = LaurentSeries::constant(&sub.field, deeper.apply(&c))
                         .add(&sub.series)
                         .shifted(pp * sub.q);
+                    if pp != 0 {
+                        series = series.scaled(&power(&sub.scale, pp, &sub.field)?);
+                    }
                     let total_scale: Number = sub.field.mul(&deeper.apply(&scale), &power(&sub.scale, q, &sub.field)?);
                     branches.push(Branch {
                         q: q * sub.q,
