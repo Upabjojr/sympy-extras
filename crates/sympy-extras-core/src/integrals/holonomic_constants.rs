@@ -842,8 +842,8 @@ fn exponential_factor(v: &Basic, range: &Range, t: &Basic, end: &End<'_>, found:
         found
             .monotone
             .push(exp(&mul(&[real.clone(), pow(anchor, &int(*k))?])?)?);
-        found.vanishes = found.vanishes
-            || negative_almost_everywhere(&cancel(&mul(&[int(i64::from(power_sign)), real])?)?, range)?;
+        found.vanishes =
+            found.vanishes || negative_almost_everywhere(&cancel(&mul(&[int(i64::from(power_sign)), real])?)?, range)?;
         return Ok(true);
     }
     let mut bounded: bool = true;
@@ -917,9 +917,7 @@ fn bounded_factor(
     }
     if f.is_function(Function::BesselJ) {
         let (nu, argument) = (&f.args()[0], &f.args()[1]);
-        if yes(nu, Predicate::extended_real)
-            && yes(nu, Predicate::nonnegative)
-            && real_on(argument, range, t, t_facts)?
+        if yes(nu, Predicate::extended_real) && yes(nu, Predicate::nonnegative) && real_on(argument, range, t, t_facts)?
         {
             // |J_nu(x)| <= 1 for real x and nu >= 0 (DLMF 10.14.1)
             if end.infinite() {
@@ -1040,9 +1038,7 @@ fn integrable_at(a: &Basic, range: &Range, end: &Basic, direction: &str) -> Poly
     let found: Option<Basic> = attempt(share(4.0), || {
         crate::assumptions::limits::limit(&weighted, x, end, direction, &range.facts_in(x)?, None)
     })?;
-    Ok(found.is_some_and(|v| {
-        !has_infinity(&v) && !has_limit(&v) && !has_piecewise(&v) && v.free_symbols().is_empty()
-    }))
+    Ok(found.is_some_and(|v| !has_infinity(&v) && !has_limit(&v) && !has_piecewise(&v) && v.free_symbols().is_empty()))
 }
 
 /// `definite_integral(f, (x, a, b), assumptions, special_values=False)` within
@@ -1417,16 +1413,7 @@ fn linear_form(e: &Basic, constants: &[Basic]) -> PolyResult<Option<Form>> {
 
 /// `I^(j)(t0)`: the integral of `d^j F/dt^j` at `t = t0` (`_value_at`).
 #[allow(clippy::too_many_arguments)]
-fn value_at(
-    f: &Basic,
-    x: &Basic,
-    a: &Basic,
-    b: &Basic,
-    t: &Basic,
-    t0: &Basic,
-    j: usize,
-    assumptions: &[Basic],
-) -> R2 {
+fn value_at(f: &Basic, x: &Basic, a: &Basic, b: &Basic, t: &Basic, t0: &Basic, j: usize, assumptions: &[Basic]) -> R2 {
     let integrand: Basic = subs(&diff(f, t, j as u64)?, t, t0)?;
     if has_head(&integrand, &|h| matches!(h, Head::NaN | Head::ComplexInfinity)) {
         return Ok(None);

@@ -746,8 +746,7 @@ fn denominator_bound(k: &Context, a: &KPoly, b: &KPoly, denominators: &[KPoly]) 
                 // was 1 + 2*x, not 1, and x**(t - 1)*(x**2 + x + 1)*exp(-x)
                 // got no first-order recurrence)
                 let cofactor: KPoly = b.quo(&d)?;
-                let residue =
-                    (|| -> PolyResult<KPoly> { a.mul(&cofactor.mul(&d.diff(1))?.invert(&d)?)?.rem(&d) })();
+                let residue = (|| -> PolyResult<KPoly> { a.mul(&cofactor.mul(&d.diff(1))?.invert(&d)?)?.rem(&d) })();
                 let residue: Option<KPoly> = match residue {
                     Ok(r) => Some(r),
                     Err(e) if polynomial_failure(&e) => None,
@@ -1263,10 +1262,7 @@ fn solve_at_points(
         };
         let mut equations: Vec<Basic> = Vec::new();
         for (j, v) in values.iter().enumerate() {
-            equations.push(sub(
-                &crate::core::subs::subs(&diff(solution, t, j as u64)?, t, t0)?,
-                v,
-            )?);
+            equations.push(sub(&crate::core::subs::subs(&diff(solution, t, j as u64)?, t, t0)?, v)?);
         }
         let Some(solved) = attempt(|| solve_constants(&equations, constants))?.flatten() else {
             continue;
@@ -1397,9 +1393,8 @@ pub(crate) fn solutions(
             terms.push(mul(&[c.clone(), y.clone()])?);
         }
         let candidate: Basic = tidy(&add(&terms)?, assumptions, &j.condition(t)?)?;
-        let kept: bool =
-            !has_infinity_or_cases(&candidate) && verified_on(&candidate, f, x, a, b, t, j, assumptions)?;
-        found.push(Some(candidate).filter(|_| kept));
+        let kept: bool = !has_infinity_or_cases(&candidate) && verified_on(&candidate, f, x, a, b, t, j, assumptions)?;
+        found.push(kept.then_some(candidate));
     }
     if found.iter().all(Option::is_none) {
         return Ok(None);
@@ -1426,10 +1421,7 @@ pub(crate) fn solutions(
         }
     }
     if let [(_, Some(value))] = joined.as_slice() {
-        return Ok(Some(ConditionalValue::new(
-            value.clone(),
-            crate::core::logic::true_(),
-        )));
+        return Ok(Some(ConditionalValue::new(value.clone(), crate::core::logic::true_())));
     }
     // one branch per value, its intervals joined
     let mut branches: Vec<(Basic, Basic)> = Vec::new();
@@ -1494,18 +1486,7 @@ fn continuous_across(
     }
     for (j, direction) in [(right, "+"), (left, "-")] {
         let behaviour = attempt(|| {
-            crate::integrals::holonomic_constants::end_behaviour(
-                f,
-                x,
-                a,
-                b,
-                t,
-                s,
-                direction,
-                j,
-                assumptions,
-                false,
-            )
+            crate::integrals::holonomic_constants::end_behaviour(f, x, a, b, t, s, direction, j, assumptions, false)
         })?;
         if behaviour.flatten().is_none() {
             return Ok(false);
@@ -2121,8 +2102,7 @@ fn shift_value(
     };
     let mut ends: Vec<Basic> = Vec::new();
     for (end, direction) in [(b, "-"), (a, "+")] {
-        let found: Option<Basic> =
-            attempt(|| crate::assumptions::limits::limit(&moved, x, end, direction, &[], None))?;
+        let found: Option<Basic> = attempt(|| crate::assumptions::limits::limit(&moved, x, end, direction, &[], None))?;
         match found {
             Some(v) if !has_infinity_or_cases(&v) && !v.has(x) => ends.push(v),
             _ => return Ok(None),

@@ -9361,12 +9361,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let (g, r) = rd::hermite_reduce(&a[1], &a[2], &a[3], t).map_err(e)?;
                     tuple(vec![g, r])
                 }
-                "shift_telescoper" => {
-                    match ts::shift_telescoper(&a[1], &a[2], &a[3], small(&a[4])).map_err(e)? {
-                        Some(t) => tuple(vec![tuple(t.coefficients), t.certificate]),
-                        None => none(),
-                    }
-                }
+                "shift_telescoper" => match ts::shift_telescoper(&a[1], &a[2], &a[3], small(&a[4])).map_err(e)? {
+                    Some(t) => tuple(vec![tuple(t.coefficients), t.certificate]),
+                    None => none(),
+                },
                 "closure" => match df::closure(&a[1], &a[2], &a[3], small(&a[4]) != 0).map_err(e)? {
                     Some((coefficient, factors)) => {
                         let mut shown: Vec<Basic> = Vec::new();
@@ -9385,10 +9383,14 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .map(|s| tuple(vec![s.integrand, s.variable, s.lower, s.upper]))
                         .collect(),
                 ),
-                "interval" | "intervals" | "parameter_domain" | "singular_points" | "asymptotic_behaviour"
-                | "end_behaviour" | "end_conditions" | "fixed_constants" => {
-                    holonomic_constants_call(&a).map_err(e)?.unwrap_or_else(none)
-                }
+                "interval"
+                | "intervals"
+                | "parameter_domain"
+                | "singular_points"
+                | "asymptotic_behaviour"
+                | "end_behaviour"
+                | "end_conditions"
+                | "fixed_constants" => holonomic_constants_call(&a).map_err(e)?.unwrap_or_else(none),
                 name => {
                     let assumptions: Vec<Basic> = a[6].args().to_vec();
                     let (f, x, lo, hi, t) = (&a[1], &a[2], &a[3], &a[4], &a[5]);
@@ -11664,9 +11666,7 @@ fn holonomic_constants_call(a: &[Basic]) -> sympy_extras_core::error::PolyResult
         "singular_points" => {
             hc::singular_points(a[1].args(), &a[2], &a[3], &hc::Interval::new(&a[4], &a[5]))?.map(tuple)
         }
-        "asymptotic_behaviour" => {
-            hc::asymptotic_behaviour(&a[1], &a[2], &a[3], &a[4], &a[5], a[6].args())?.map(shown)
-        }
+        "asymptotic_behaviour" => hc::asymptotic_behaviour(&a[1], &a[2], &a[3], &a[4], &a[5], a[6].args())?.map(shown),
         "end_behaviour" => hc::end_behaviour(
             &a[1],
             &a[2],

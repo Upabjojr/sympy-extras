@@ -1069,7 +1069,12 @@ fn by_chyzak(
         return Ok(None);
     };
     let allowed = f.free_symbols();
-    if found.value.free_symbols().iter().any(|s| !allowed.contains(s) && s != x) {
+    if found
+        .value
+        .free_symbols()
+        .iter()
+        .any(|s| !allowed.contains(s) && s != x)
+    {
         return Ok(None);
     }
     Ok(Some(found))
@@ -1169,11 +1174,7 @@ fn tangent_half_angle(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<
     } else {
         tan(&div(&lower, &int(2))?)?
     };
-    let d: Basic = if over == zero {
-        oo
-    } else {
-        tan(&div(&upper, &int(2))?)?
-    };
+    let d: Basic = if over == zero { oo } else { tan(&div(&upper, &int(2))?)? };
     let undefined = |e: &Basic| {
         e.preorder()
             .iter()
@@ -1216,8 +1217,7 @@ fn exponential_substitution(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyR
         }
         mul(&[exp(&coefficients[1])?, pow(&u, &coefficients[0])?])
     };
-    let g: Basic =
-        crate::core::function::replace_where(&rewritten, &|n: &Basic| n.is_function(Function::Exp), &power)?;
+    let g: Basic = crate::core::function::replace_where(&rewritten, &|n: &Basic| n.is_function(Function::Exp), &power)?;
     if g.has(x) {
         return Ok(None);
     }
