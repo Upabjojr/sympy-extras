@@ -553,10 +553,14 @@ def _denominator_bound(K: _Context, A: KPoly, B: KPoly, denominators: Sequence[K
             m = order_s - 1
             if k == 1:
                 # a simple pole of q with a positive integer residue rho
-                # allows a pole of order rho of R (the leading terms cancel)
+                # allows a pole of order rho of R (the leading terms cancel);
+                # the residue at a root of d is A/(cofactor*d') there (the
+                # bug: without d' the residue at the roots of x**2 + x + 1
+                # was 1 + 2*x, not 1, and x**(t - 1)*(x**2 + x + 1)*exp(-x)
+                # got no first-order recurrence)
                 cofactor = B.quo(d)
                 try:
-                    residue: Optional[KPoly] = (A*cofactor.invert(d)).rem(d)
+                    residue: Optional[KPoly] = (A*(cofactor*d.diff()).invert(d)).rem(d)
                 except _POLYNOMIAL_FAILURES:
                     residue = None
                 if residue is not None and residue.degree <= 0:

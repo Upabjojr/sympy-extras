@@ -45,6 +45,11 @@ remove public functions. Breaking changes are listed here when they happen.
   (`AccumBounds(-1/t, 1/t)` for `sin(t*x)/(x*(1 + x**2))` over `(0, oo)`)
   was taken as the right-hand side of the equation; such equations are now
   refused.
+- Fixed: the bound on the denominator of the Almkvist–Zeilberger
+  certificate took the residue of the logarithmic derivative at the roots
+  of an irreducible factor of degree two or more without the derivative of
+  the factor, and missed poles of the certificate there (no first-order
+  recurrence for `x**(t - 1)*(x**2 + x + 1)*exp(-x)`).
 
 ### Integration round 30, task C1 (constants in the Risch algorithm)
 

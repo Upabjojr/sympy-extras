@@ -191,3 +191,17 @@ def test_shift_refusals() -> None:
     assert shift_integral(x**(-t)*exp(-x)*(1 - exp(-x)), x, 0, oo, t) is None
     telescoper = shift_telescoper(x**(t - 1)*exp(-x), x, t)
     assert telescoper is not None and telescoper.coefficients == [-t, 1]
+
+
+def test_residue_at_an_irreducible_quadratic() -> None:
+    # the bug: the residue of the logarithmic derivative at the roots of
+    # x**2 + x + 1 was taken without the derivative of the factor (1 + 2*x,
+    # not 1), the bound on the denominator of the certificate missed the
+    # factor, and only a recurrence of order 3 was found
+    F = x**(t - 1)*(x**2 + x + 1)*exp(-x)
+    telescoper = shift_telescoper(F, x, t)
+    assert telescoper is not None and telescoper.order == 1
+    value = _value(shift_integral(F, x, 0, oo, t))
+    for at in _POINTS:
+        assert abs(_numeric(value - (t + 1)**2*gamma(t), at)) < 1e-20
+    _agrees(value, lambda s, c: s**(c - 1)*(s**2 + s + 1)*mpmath.exp(-s), 0, mpmath.inf, _POINTS[1:])
