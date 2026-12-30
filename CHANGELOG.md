@@ -8,6 +8,35 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 30, task TG
+
+- Fixed (wrong result): the Puiseux expansions of a deeper level of the
+  Newton polygon dropped the scale of the parameter of that level
+  (`polys/puiseux.py`), so two places of a curve could come out equal.
+  `integrate_on_curve(1/(sqrt(x + 1) + x**(1/4)), x)` said "not
+  elementary" with an elementary remainder; it is now elementary, `-4*x**(1/4)
+  + 2*sqrt(x + 1) + 2*log(...) - 4*sqrt(3)*log(...)/3`, checked by
+  differentiation (`curve_antiderivative`, `indefinite_integral`).
+- `is_nonelementary_algebraic(1/((x**3 + x + 1)*sqrt(x**3 + 1)), x)` is
+  `True` in under a second (it was `None` after a minute):
+  `curves_torsion.torsion_bound` reduces at primes of any residue degree
+  (`residue_degree` by Dedekind–Kummer, `jacobian_order` from the
+  L-polynomial over the prime field) and adds primes while they lower the
+  bound; Trager's algorithm for one square root tries the divisors of that
+  bound (up to 144) and proves the verdict when the residue is outside the
+  span of the others (`isolated_root`). New public helpers in
+  `curves_torsion`: `jacobian_order`, `residue_degree`,
+  `square_root_torsion_bound`, `isolated_root`, `torsion_divisors`,
+  `normal_basis_of`. See "Torsion bounds for a square root over a number
+  field" in `docs/conventions.md`.
+- Faster general curves: the normal basis keeps its coordinates at infinity
+  (2.2 s to 0.2 s for the curve of `sqrt(x + 1) + x**(1/4)`), the series
+  of the basis are evaluated with the branch truncated to the order needed
+  and kept per branch, the powers of `z` are computed once, and the
+  multiplication tables over the prime fields use their symmetry.
+  `integrate_on_curve(1/(sqrt(x + 1) + x**(1/4)), x)` takes about 7 s
+  (12 s before, undecided).
+
 ### Integration round, task A1
 
 - `risch_integrate` decides integrands with one radical whose radicand

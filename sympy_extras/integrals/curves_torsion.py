@@ -492,7 +492,12 @@ def _reduce(reduced: PrimeCurve, p: int, genus: int) -> Optional[ReducedCurve]:
         genus_p = genus_of_orders(orders)
         if genus_p is None or genus_p != genus:
             return None
-        table = [[_polynomial_coordinates(E, w * v, basis) for v in basis] for w in basis]
+        # the products are symmetric: each pair once
+        table: list[list[list[PrimePoly]]] = [[[] for _ in basis] for _ in basis]
+        for i, w in enumerate(basis):
+            for j in range(i, len(basis)):
+                table[i][j] = _polynomial_coordinates(E, w * basis[j], basis)
+                table[j][i] = table[i][j]
         identity_polys = _polynomial_coordinates(E, E.one(), basis)
     except (ValueError, ZeroDivisionError, ArithmeticError):
         return None
@@ -892,7 +897,7 @@ def torsion_bound(curve: list[list[Fraction]], genus: int, minpoly: Optional[lis
     3
 
     Over the field of a root of `t^3 + t + 1`, whose primes above `5`,
-    `7`, `13`, ... have no residue degree one:
+    `7` and `19` have residue degree three:
 
     >>> elliptic = [[Fraction(1)], [], [Fraction(-1), Fraction(0), Fraction(0), Fraction(-1)]]
     >>> torsion_bound(elliptic, 1, [Fraction(1), Fraction(0), Fraction(1), Fraction(1)])

@@ -15,6 +15,7 @@ import random
 from fractions import Fraction
 
 import mpmath
+import pytest
 import sympy
 
 from sympy_extras._numeric import reliable_complex
@@ -30,7 +31,8 @@ from sympy_extras.integrals.trager import is_nonelementary_algebraic, trager_ant
 from sympy_extras.polys.domains.finitefield import FiniteField
 from sympy_extras.polys.domains.galoisfield import GaloisField
 from sympy_extras.polys.galoistools import gf_factor
-from sympy_extras.polys.puiseux import puiseux_expansions
+from sympy_extras.polys.functionfields import Element, FunctionField
+from sympy_extras.polys.puiseux import LaurentSeries, Number, PuiseuxExpansion, puiseux_expansions
 
 x = Symbol('x')
 y = Symbol('y')
@@ -248,3 +250,49 @@ def test_genus_one_over_a_cubic_field_is_not_elementary() -> None:
     X = sympy.Symbol('X')
     psi12 = _division_polynomial_squares(12, 0, 1, X)
     assert sympy.gcd(sympy.Poly(psi12, X), sympy.Poly(X**3 + X + 1, X)).degree() == 0
+
+
+def test_normal_basis_with_the_coordinates_kept() -> None:
+    # normal_basis_of updates the coordinates at infinity with the basis
+    # (the speed of 1/(sqrt(x + 1) + x**(1/4))): the same basis and pole
+    # orders as FunctionField.normal_basis, over the rationals and over a
+    # prime field
+    from sympy_extras.integrals.curves_torsion import normal_basis_of
+    from sympy_extras.polys.domains import QQ
+    from sympy_extras.polys.functionfields import function_field
+    curves_ = [y**2 - x**3 - 1, RADICAL_SUM, y**3 - x**4 - 1, y**4 + x**4 - 1, y**3 - x*y - x**5 + 2,
+               y**2 - x**6 - x - 1]
+    for F in curves_:
+        E = function_field(F, x, y, QQ)
+        expected = E.normal_basis()
+        basis, orders = normal_basis_of(function_field(F, x, y, QQ))
+        assert [w.as_expr() for w in basis] == [w.as_expr() for w in expected], F
+        assert orders == E.pole_orders_at_infinity(expected), F
+        E_p = function_field(F, x, y, FiniteField(101))
+        expected_p = E_p.normal_basis()
+        basis_p, orders_p = normal_basis_of(function_field(F, x, y, FiniteField(101)))
+        assert [w.coefficients for w in basis_p] == [w.coefficients for w in expected_p], F
+        assert orders_p == E_p.pole_orders_at_infinity(expected_p), F
+
+
+def test_kept_series_are_the_series_computed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the series of the basis along a branch are kept and truncated when
+    # the branch is asked again at a lower order: equal to the series
+    # computed afresh, term by term and in the order known
+    from sympy_extras.integrals import curves
+    original = curves._basis_series
+    asked: list[int] = []
+
+    def checked(E: FunctionField[Number], basis: list[Element[Number]], branch: PuiseuxExpansion, order: int
+                ) -> list[LaurentSeries]:
+        result = original(E, basis, branch, order)
+        fresh = curves._computed_basis_series(E, basis, branch, order)
+        assert [(s.terms, s.order) for s in result] == [(s.terms, s.order) for s in fresh]
+        asked.append(order)
+        return result
+
+    curves._SERIES.clear()
+    monkeypatch.setattr(curves, '_basis_series', checked)
+    result = integrate_on_curve(1/(sqrt(x + 1) + x**Rational(1, 4)), x)
+    assert result.nonelementary is False
+    assert len(asked) > 20
