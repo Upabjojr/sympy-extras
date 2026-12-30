@@ -1923,9 +1923,11 @@ radical. The choices:
   are found (Hensel lifts, truncations of the expansions), and the units
   found on the places which split completely (above infinity, `t = 0` of
   an exponential, `t = +-I` of a tangent) have eigencomponents of full
-  rank. Otherwise `risch_integrate` raises `NotImplementedError`, never a
-  guessed verdict. The nonelementary part is the sum of the components
-  proved nonelementary, next to the integrals of the others.
+  rank. With fewer units an answer is still searched (and returned, being
+  checked exactly), but its absence is no proof. Otherwise
+  `risch_integrate` raises `NotImplementedError`, never a guessed
+  verdict. The nonelementary part is the sum of the components proved
+  nonelementary, next to the integrals of the others.
 
 ```python
 >>> from sympy_extras.functions import exp, log, sqrt

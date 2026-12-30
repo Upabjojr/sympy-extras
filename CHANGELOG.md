@@ -23,6 +23,10 @@ remove public functions. Breaking changes are listed here when they happen.
     `sqrt(tan(x))`, `x/sqrt(x**2*tan(x)**2 + x**2 + 1) + log(...)` and
     `sqrt(x**2 + tan(x)**2 + 1)`-type logarithms; square roots of Gaussian
     rationals (`sqrt(I)`) as constants;
+  - when the units found on these places do not span the eigenspace (a
+    curve of genus one over `QQ(x)`, `2**(1/3)` at `t = 0`), they are
+    still tried: an answer is returned (checked exactly), no answer stays
+    a refusal;
   - reducible radicands `c*Q**g`: `sqrt(log(x)**2)` gives
     `(x*log(x) - x)*sqrt(log(x)**2)/log(x)`, written with the locally
     constant `s = sqrt(log(x)**2)/log(x)`; a nonelementary part is a

@@ -113,7 +113,10 @@ Q`).
    `N' = 2` written `\frac{c_u}{2}\log\frac{w - p_u}{w + p_u}`, with `I c_u
    \operatorname{atan}(w/r)` for `p_u = I r`. The roots of unity `\zeta`
    of order `N' = 2, 3, 4, 6` are in `\mathbb Q(i, \sqrt 3)`; the others
-   are refused when logarithms are needed.
+   are refused when logarithms are needed. When the rank is smaller (or
+   the roots at an orbit are not in the field), the units found are still
+   tried: a solution of the parametric equation gives an antiderivative
+   (checked exactly), no solution decides nothing and is refused.
 
 **Reducible radicands.** When the multiplicities of the square-free factors
 of `f` have a common divisor `g > 1` (`\sqrt{\log(x)^2}`), `B = c Q^g` with
@@ -874,24 +877,25 @@ def _rank_basis(rows: list[list[RationalFunction]]) -> list[int]:
 
 
 def _orbit_units(ft: TowerPoly, Np: int, jp: int, ramified: TowerPoly,
-                 DE: DifferentialExtension) -> Optional[list[TowerPoly]]:
-    """``S``-units ``w - p`` whose divisors have ``zeta**jp``-components
-    spanning the ``zeta**jp``-eigenspace of the divisors on the free orbits
-    of ``S`` (each free orbit adds one dimension to it, the other places of
-    ``S`` none): the units found on every orbit, their components on every
-    orbit computed by :func:`_eigencomponent`, and a basis of rows chosen
-    when they have the full rank, the number of free orbits; ``None`` when
-    they do not (the units of a higher degree in ``w``, or a divisor of
-    infinite order on a curve of positive genus, are not searched), or a
-    root of unity or of a leading coefficient is not in the field."""
+                 DE: DifferentialExtension) -> tuple[list[TowerPoly], bool]:
+    """``S``-units ``w - p`` whose divisors have independent
+    ``zeta**jp``-components on the free orbits of ``S`` (each free orbit
+    adds one dimension to the ``zeta**jp``-eigenspace of the divisors, the
+    other places of ``S`` none): the units found on every orbit, their
+    components on every orbit computed by :func:`_eigencomponent`, and a
+    basis of rows; with ``True`` when they span the eigenspace (the rank is
+    the number of free orbits), ``False`` when they may not (the units of a
+    higher degree in ``w``, or a divisor of infinite order on a curve of
+    positive genus, are not searched; a root of unity or of a leading
+    coefficient is not in the field)."""
     orbits = _free_orbits(ft, Np, DE)
     if orbits is None:
-        return None
+        return [], False
     if not orbits:
-        return []
+        return [], True
     zeta = _zeta(Np)
     if zeta is None:
-        return None
+        return [], False
     candidates: list[TowerPoly] = []
     for orbit in orbits:
         for p in _orbit_candidates(ft, Np, orbit, ramified, DE):
@@ -899,9 +903,7 @@ def _orbit_units(ft: TowerPoly, Np: int, jp: int, ramified: TowerPoly,
                 candidates.append(p)
     rows = [[_eigencomponent(p, ft, Np, jp, orbit, zeta) for orbit in orbits] for p in candidates]
     chosen = _rank_basis(rows)
-    if len(chosen) < len(orbits):
-        return None
-    return [candidates[i] for i in chosen]
+    return [candidates[i] for i in chosen], len(chosen) == len(orbits)
 
 
 def _leading(p: TowerPoly, at_infinity: bool) -> tuple[int, RationalFunction]:
@@ -1039,19 +1041,26 @@ def _component(tower: _Tower, j: int) -> Optional[_Answer]:
         units.extend(found)
     # the units z - p for jp = 1, w - p otherwise (z - p would vanish at
     # several places of an orbit)
-    found_units = _orbit_units(Fz, Np, 1, ramified, DE) if jp == 1 else _orbit_units(ft, Np, jp, ramified, DE)
-    if found_units is None:
-        return None
+    found_units, complete = _orbit_units(Fz, Np, 1, ramified, DE) if jp == 1 \
+        else _orbit_units(ft, Np, jp, ramified, DE)
     units.extend(p.as_element() for p in found_units if p.as_element() not in units)
     if not units:
+        if not complete:
+            return None
         # Theorem (module docstring): no residue at a normal place and no
         # completely split place of S, so the logarithmic part of the
         # component is zero, and the Risch differential equation has no
         # solution in K
         return _NONELEMENTARY
     if jp == 1:
-        return _logarithmic_part(az, gz, Fz, Np, 1, units, belement, DE)
-    return _logarithmic_part(a, g, ft, Np, jp, units, _rf(1), DE)
+        answer = _logarithmic_part(az, gz, Fz, Np, 1, units, belement, DE)
+    else:
+        answer = _logarithmic_part(a, g, ft, Np, jp, units, _rf(1), DE)
+    if answer is not None and answer.nonelementary and not complete:
+        # the units found may not span the logarithmic part: an answer
+        # with them is right (checked), no answer proves nothing
+        return None
+    return answer
 
 
 def _answer_expr(answer: _Answer, tower: _Tower, j: int, base: Expr, merged: dict[Expr, RationalFunction]) -> Expr:

@@ -196,3 +196,18 @@ def test_parameter_cases() -> None:
     assert _first_case(F) == (sqrt(b)*x, Eq(a, 0)), F
     # a value where the generic answer still holds gets no case
     assert risch_integrate(E/sqrt(E + a), x) == 2*sqrt(E + a)
+
+
+def test_units_of_a_partial_basis() -> None:
+    # the units found need not span the eigenspace of the free orbits; tried
+    # anyway, they give the antiderivative (checked), while no solution is
+    # refused rather than called nonelementary.
+    # y**2 = -2*t**4 + ... (t = log(x)): the place at infinity splits
+    # (-2 = (I*sqrt(2))**2) but no unit y - p is found there (a curve of
+    # genus one over QQ(x)); the residue unit is enough
+    y = sqrt((L + 2)**2 - 2*(x + L**2)**2)
+    _check(diff(log((y - L - 2)/(y + L + 2)), x))
+    # w**3 = x*t + 2 (t = exp(x)): the place t = 0 splits, with the values
+    # 2**(1/3)*zeta**k of w, not in the field of the tower
+    w = (x*E + 2)**Rational(1, 3)
+    _check(diff(x*w**2*exp(2*x) + log(w - x), x))
