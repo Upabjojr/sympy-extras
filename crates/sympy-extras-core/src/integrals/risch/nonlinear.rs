@@ -28,29 +28,39 @@
 //!    Sum(c_i*Dp_i/p_i)` must be in `k`: a linear system over the constants for the `c_i`.
 //!    For a linear `t` the coefficients of `v` solve Risch differential equations over `k`,
 //!    from the highest degree down (in `s == t - alpha`, a hyperexponential monomial, when
-//!    `Sirr == {t - alpha}`).
+//!    `Sirr == {t - alpha}`); without a special polynomial `deg(v) <= deg(P) + 1` (`deg(Dv)
+//!    >= deg(v) - 1`, the top coefficient of degree `deg(P) + 1` a solution of the
+//!    homogeneous equation: `t == x*log(x)`, `Dt == t/x + 1`, `D(t**2/x**2) == 2*t/x**2`).
 //! 5. The remaining element `w` of `k` is returned to be integrated over `k`: `f` has an
 //!    elementary integral over `k(t)` if and only if `w + Sum(e_j*eps_j)` has one over `k`
 //!    for some constants `e_j`, where the `eps_j` in `k` are the free directions of step 4
 //!    (the combinations of the `Dp_i/p_i` in `k`, and the derivatives of the polynomials `z`
 //!    of positive degree with `Dz` in `k`). Over `k == C(x)` every element has an elementary
-//!    integral and `w` is returned as it is; over other fields the free directions must be
-//!    derivatives of elements of `k` (then the `e_j` do not matter), and
-//!    `NotImplementedError` is raised otherwise.
+//!    integral and `w` is returned as it is; over other fields the `e_j` are found, or
+//!    proved not to exist, by the parametric elementary integration over `k`
+//!    ([`elementary_space`], `NotImplementedError` for the fields it does not handle), and
+//!    `w + Sum(e_j*eps_j)` is returned.
 //!
 //! The special polynomials must be known: `NotImplementedError` (from
 //! [`super::specials::degree_one_special_primes`]) for a monomial whose special polynomials
-//! are not computed, or one of the second kind.
+//! are not computed, or one of the second kind. They are: the special polynomials of degree
+//! one; those with constant coefficients of `Dt == eta*P(t)`; for a Riccati monomial over
+//! `QQ(x)`, those of the complete Kovacic cases 1 and 2 ([`super::riccati`]), with a
+//! polynomial of degree 2 irreducible over `Qbar(x)`; for `deg(Dt) >= 3` over `QQ(x)`, none
+//! when the residue count of [`super::algebraic_solutions`] proves it (`Dt == t**3 + x`).
 //!
 //! Reference: M. Bronstein, *Symbolic Integration I: Transcendental Functions*, 2nd edition,
 //! Springer, 2005: Chapter 5.
 
 use std::collections::BTreeMap;
 
+use super::algebraic_solutions::no_algebraic_solutions;
+use super::parametric::elementary_space;
 use super::polymatrix::FieldMatrix;
 use super::prde::{constant_system, is_deriv_in_field, param_risch_de, Fraction2};
 use super::ratsols::{rational_solutions, MAX_DEGREE};
 use super::rde::below;
+use super::riccati::riccati_specials;
 use super::risch::{
     add, back, derivation, derivative_of_fraction, frac_in, fraction_expr, hermite_reduce, in_t, log, mul,
     non_elementary_integral, polynomial_reduce, quotient, ratint_pair, reduce_at_linear_special_prime,
@@ -61,7 +71,7 @@ use super::specials::{
 };
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::basic::Basic;
-use crate::error::{PolyError, PolyResult};
+use crate::error::{PolyError, PolyResult, NOT_PORTED_PREFIX};
 use crate::numbers::Int;
 
 /// The answer `(g, i, b)` of an integration over one monomial.
@@ -92,6 +102,11 @@ fn dot<'a>(pairs: impl Iterator<Item = (&'a RationalFunction, &'a RationalFuncti
 fn from_ascending(coefficients: &[RationalFunction], t: &Basic) -> TowerPoly {
     let descending: Vec<RationalFunction> = coefficients.iter().rev().cloned().collect();
     TowerPoly::from_list(&descending, t)
+}
+
+/// A `NotImplementedError` of the algorithm (a missing port goes through).
+fn not_implemented(e: &PolyError) -> bool {
+    matches!(e, PolyError::NotImplemented(m) if !m.starts_with(NOT_PORTED_PREFIX))
 }
 
 /// Whether `e` (in `k`) is `Du` for some `u` in `k` (`_is_derivative_in_k`).
@@ -160,23 +175,8 @@ pub fn integrate_other_monomial(
         .add(&quotient(&r.0, &r.1)?)?;
     let (mut ra, mut rd) = frac_in(&pe, &de.t, true)?;
     let degree: i64 = de.d.degree(None);
-    let found: Option<PrimesAndOthers> = if degree >= 2 {
-        constant_coefficient_specials(de)?
-    } else {
-        None
-    };
-    let (primes, others): PrimesAndOthers = match found {
-        Some(found) => found,
-        None if degree > 2 => {
-            return Err(PolyError::NotImplemented(format!(
-                "The special polynomials of the nonlinear monomial {} with Dt == {} are not known.",
-                de.t,
-                de.d.as_expr()?
-            )))
-        }
-        None => (degree_one_special_primes(de, &[&ra, &rd])?, Vec::new()),
-    };
-    for other in &others {
+    let ((primes, others), quadratics) = special_polynomials(de, &ra, &rd)?;
+    for other in others.iter().chain(&quadratics) {
         let Some((qa, qd, w)) = reduce_at_other_special(&ra, &rd, other, de)? else {
             // as at the primes of degree one: the principal part is unique
             return not_elementary(ans, &quotient(&ra, &rd)?, &s, de);
@@ -203,20 +203,63 @@ pub fn integrate_other_monomial(
         )));
     }
     if degree >= 2 {
-        nonlinear_polynomial(&poly, &primes, &others, ans, de, &s)
+        nonlinear_polynomial(&poly, &primes, &others, &quadratics, ans, de, &s)
     } else {
         linear_polynomial(&poly, &primes, ans, de, &s)
     }
 }
 
+/// The special irreducible polynomials of `DE.t`, all of the first kind, as `((primes,
+/// others), quadratics)`: those of degree one ([`degree_one_special_primes`]), those of
+/// higher degree with constant coefficients of `Dt == eta*P(t)` over `C(x)`
+/// ([`constant_coefficient_specials`], whose roots are constants), and the special polynomial
+/// of degree 2 of a Riccati monomial over `QQ(x)` whose roots are of degree 2 over `Qbar(x)`
+/// ([`riccati_specials`], first kind: over the field of its roots `theta1`, `theta2` the
+/// quotient `(t - theta1)/(t - theta2)` is a hyperexponential monomial). For a monomial with
+/// `deg(Dt) >= 3` whose special polynomials are not known otherwise, `Sirr` is empty when the
+/// count of the residues of [`no_algebraic_solutions`] proves it. `NotImplementedError` when
+/// they are not known (`_special_polynomials`).
+fn special_polynomials(
+    de: &mut DifferentialExtension,
+    ra: &TowerPoly,
+    rd: &TowerPoly,
+) -> PolyResult<(PrimesAndOthers, Vec<TowerPoly>)> {
+    let delta: i64 = de.d.degree(None);
+    if delta >= 2 {
+        if let Some(found) = constant_coefficient_specials(de)? {
+            return Ok((found, Vec::new()));
+        }
+    }
+    if delta > 2 {
+        if no_algebraic_solutions(de)? {
+            return Ok(((Vec::new(), Vec::new()), Vec::new()));
+        }
+        return Err(PolyError::NotImplemented(format!(
+            "The special polynomials of the nonlinear monomial {} with Dt == {} are not known.",
+            de.t,
+            de.d.as_expr()?
+        )));
+    }
+    match degree_one_special_primes(de, &[ra, rd]) {
+        Ok(primes) => Ok(((primes, Vec::new()), Vec::new())),
+        Err(e) if not_implemented(&e) && delta == 2 && is_base_level(de) => match riccati_specials(de)?.quadratic {
+            None => Err(e),
+            Some(quadratic) => Ok(((Vec::new(), Vec::new()), vec![quadratic])),
+        },
+        Err(e) => Err(e),
+    }
+}
+
 /// The solution `b` (a polynomial of degree less than `deg(p)`) of `D(b) - r*b == c` in the
-/// residue field `K == C(x)[t]/(p)` of a special irreducible `p` with constant coefficients
-/// over `C(x)`, or `None` when there is none; the solution is assumed unique (`p` of the
-/// first kind and `r == m*(Dp/p)`, `m != 0`).
+/// residue field `K == C(x)[t]/(p)` of a special irreducible `p` over `C(x)`, or `None` when
+/// there is none; the solution is assumed unique (`p` of the first kind and `r ==
+/// m*(Dp/p)`, `m != 0`).
 ///
-/// `D` acts on `K` coefficientwise (`Dt` is 0 modulo `p`), so the coefficients `beta` of `b`
-/// solve `beta' == A*beta + gamma`, `A` the matrix of the multiplication by `r` in the basis
-/// `1, t, ..., t**(deg(p) - 1)`. With the rows `R_0 == e_0`, `R_(i + 1) == R_i' + R_i*A`
+/// `D` acts on `K` (`p` divides `Dp`): `D(Sum(beta_l*t**l)) == Sum(beta_l'*t**l) +
+/// Sum(beta_l*(l*t**(l - 1)*Dt mod p))`, the second sum 0 when `p` has constant coefficients
+/// (`Dt` is then 0 modulo `p`). So the coefficients `beta` of `b` solve `beta' == A*beta +
+/// gamma`, `A` the matrix of the multiplication by `r` less that of `t**l -> l*t**(l - 1)*Dt
+/// mod p` in the basis `1, t, ..., t**(deg(p) - 1)`. With the rows `R_0 == e_0`, `R_(i + 1) == R_i' + R_i*A`
 /// (`beta_0^(i) == R_i*beta + g_i`), `R_m == Sum(lam_i*R_i)` gives the scalar equation
 /// `beta_0^(m) - Sum(lam_i*beta_0^(i)) == g_m - Sum(lam_i*g_i)`, equivalent to the system
 /// when the `R_i` (`i < m`) are independent; its rational solutions
@@ -231,9 +274,16 @@ fn residue_rde(
     let x: &Basic = &de.T[0];
     let t: &Basic = &de.t;
     let m: usize = p.degree(None) as usize;
-    // the column l: the coefficients of r*t**l modulo p
+    let dt: TowerPoly = in_t(&de.d, de)?.rem(p)?;
+    // the column l: the coefficients of r*t**l - l*t**(l - 1)*Dt modulo p
     let images: Vec<TowerPoly> = (0..m)
-        .map(|l| r.mul(&TowerPoly::monomial(t, l, &RationalFunction::one()))?.rem(p))
+        .map(|l| {
+            let mut image: TowerPoly = r.mul(&TowerPoly::monomial(t, l, &RationalFunction::one()))?;
+            if l > 0 {
+                image = image.sub(&TowerPoly::monomial(t, l - 1, &rf_int(l as i64)).mul(&dt)?)?;
+            }
+            image.rem(p)
+        })
         .collect::<PolyResult<_>>()?;
     let columns: Vec<Vec<RationalFunction>> = images
         .iter()
@@ -284,8 +334,7 @@ fn residue_rde(
         let (solved, _) = w.row_join(&FieldMatrix::column(&right))?.rref()?;
         let beta: Vec<RationalFunction> = last(&solved)?;
         let b: TowerPoly = from_ascending(&beta, t);
-        let db: Vec<RationalFunction> = beta.iter().map(|e| e.diff(x)).collect::<PolyResult<_>>()?;
-        let check: TowerPoly = from_ascending(&db, t).sub(&r.mul(&b)?.rem(p)?)?.sub(&c.rem(p)?)?;
+        let check: TowerPoly = derivation(&b, de, false)?.sub(&r.mul(&b)?)?.sub(c)?.rem(p)?;
         if !check.is_zero() {
             // a RuntimeError in Python
             return Err(PolyError::Arithmetic(
@@ -351,11 +400,20 @@ pub(crate) fn reduce_at_other_special(
 /// r)`, which span `(Dt/p)*C[t]` of degree less than `deg(p)` over the closure (Lagrange's
 /// interpolation), and over `C` itself for a right hand side over `k`; the combination
 /// `(Dt/p)*R(t)` is the derivative of the integral of `R(t)/p(t)` in `t` (`D(F(t)) ==
-/// F'(t)*Dt`), whose logarithms are those of the factors (`_nonlinear_polynomial`).
+/// F'(t)*Dt`), whose logarithms are those of the factors. `quadratics` are special
+/// polynomials irreducible over `Cbar(x)` ([`special_polynomials`]): one logarithm each.
+///
+/// Over a field `k` other than `C(x)` the combinations of the logarithms whose derivatives
+/// lie in `k` (the free directions `eps_j`) leave a choice: `f` has an elementary integral iff
+/// `w - Sum(e_j*eps_j)` has one over `k` for some constants `e_j`. The `e_j` are found, or
+/// proved not to exist, by the parametric elementary integration over `k`
+/// ([`elementary_space`]); when there are none, `w` itself has no elementary integral over
+/// `k`, and handing it down gives the right verdict (`_nonlinear_polynomial`).
 fn nonlinear_polynomial(
     p: &TowerPoly,
     primes: &[SpecialPrime],
     others: &[TowerPoly],
+    quadratics: &[TowerPoly],
     ans: Basic,
     de: &mut DifferentialExtension,
     s: &Substitutions,
@@ -371,6 +429,9 @@ fn nonlinear_polynomial(
         for j in 0..other.degree(None) as usize {
             logs.push(cofactor.mul(&TowerPoly::monomial(&t, j, &RationalFunction::one()))?);
         }
+    }
+    for q in quadratics {
+        logs.push(dlog(q, de)?);
     }
     let n: usize = logs.len();
     // sum(c_i*Dp_i/p_i) - lam*q2 has no term of positive degree
@@ -389,9 +450,12 @@ fn nonlinear_polynomial(
         return not_elementary(ans, &q2.as_element()?, s, de);
     };
     let scale: RationalFunction = particular.element(n).invert()?;
-    let c: Vec<RationalFunction> = (0..n)
+    let mut c: Vec<RationalFunction> = (0..n)
         .map(|i| particular.element(i).mul(&scale))
         .collect::<PolyResult<_>>()?;
+    if !is_base_level(de) && n > 0 {
+        c = free_directions(c, &q2, &logs, &b, de)?;
+    }
     let mut w: TowerPoly = q2;
     for (ci, dlog) in c.iter().zip(&logs) {
         if !ci.is_zero() {
@@ -414,29 +478,72 @@ fn nonlinear_polynomial(
             ans = add(&[ans, subs_seq(&part, s)?])?;
         }
     }
+    for (ci, q) in c[start..].iter().zip(quadratics) {
+        if !ci.is_zero() {
+            let logarithm: Basic = log(&back(&q.as_element()?, s)?)?;
+            ans = add(&[ans, mul(&[ci.as_expr()?, logarithm])?])?;
+        }
+    }
     if w.degree(None) > 0 {
         // a RuntimeError in Python
         return Err(PolyError::Arithmetic(
             "_nonlinear_polynomial(): the logarithmic part did not reduce q2 to k".to_string(),
         ));
     }
-    if !is_base_level(de) && n > 0 {
-        // the free directions Sum(e_i*Dp_i/p_i) in k
-        let rows: Vec<usize> = (0..b.rows).collect();
-        let cols: Vec<usize> = (0..n).collect();
-        let constants: Vec<RationalFunction> = logs.iter().map(|dlog| dlog.nth(0)).collect();
-        for v in b.submatrix(&rows, &cols).nullspace()? {
-            let eps: RationalFunction = dot(constants.iter().zip(v.flat()))?;
-            if !is_derivative_in_k(&eps, de)? {
-                return Err(PolyError::NotImplemented(format!(
-                    "integrate_other_monomial(): the logarithms of the special polynomials of {} give a free \
-                     direction {} in k which is not a derivative in k",
-                    de.t, eps
-                )));
+    // the part left in k in the symbols of the tower, as the caller reads it with frac_in()
+    // (it was back-substituted before round 30: a ValueError on the functions of the lower
+    // levels when it was not 0)
+    Ok((ans, w.nth(0).as_expr()?, true))
+}
+
+/// `Dq/q` for a special polynomial `q` (a polynomial) (`_dlog`).
+fn dlog(q: &TowerPoly, de: &DifferentialExtension) -> PolyResult<TowerPoly> {
+    derivation(q, de, false)?.exquo(q)
+}
+
+/// The coefficients `c` of the logarithms, moved along the free directions (the combinations
+/// `v` of the logarithms whose derivatives `eps_v` lie in `k`) so that the part left in `k` has
+/// an elementary integral over `k` when some choice has one (see [`nonlinear_polynomial`]). The
+/// directions which are derivatives in `k` change nothing; `NotImplementedError` from
+/// [`elementary_space`] when the parametric problem over `k` is not implemented
+/// (`_free_directions`).
+fn free_directions(
+    c: Vec<RationalFunction>,
+    q2: &TowerPoly,
+    logs: &[TowerPoly],
+    b: &FieldMatrix,
+    de: &mut DifferentialExtension,
+) -> PolyResult<Vec<RationalFunction>> {
+    let constants: Vec<RationalFunction> = logs.iter().map(|dlog| dlog.nth(0)).collect();
+    let w0: RationalFunction = q2.nth(0).sub(&dot(c.iter().zip(&constants))?)?;
+    let mut directions: Vec<Vec<RationalFunction>> = Vec::new();
+    let mut eps: Vec<RationalFunction> = Vec::new();
+    let rows: Vec<usize> = (0..b.rows).collect();
+    let cols: Vec<usize> = (0..logs.len()).collect();
+    for v in b.submatrix(&rows, &cols).nullspace()? {
+        let e: RationalFunction = dot(constants.iter().zip(v.flat()))?;
+        if !is_derivative_in_k(&e, de)? {
+            directions.push(v.flat().to_vec());
+            eps.push(e);
+        }
+    }
+    if eps.is_empty() {
+        return Ok(c);
+    }
+    let Some(space) = below(de, |de| elementary_space(&w0, &eps, de))? else {
+        // w0 - Sum(e_j*eps_j) has no elementary integral over k for any e_j: neither has w0,
+        // which the caller hands down
+        return Ok(c);
+    };
+    let mut moved: Vec<RationalFunction> = c;
+    for (ej, direction) in space.point.iter().zip(&directions) {
+        if !ej.is_zero() {
+            for (ci, vi) in moved.iter_mut().zip(direction) {
+                *ci = ci.add(&ej.mul(vi)?)?;
             }
         }
     }
-    Ok((ans, back(&w.nth(0), s)?, true))
+    Ok(moved)
 }
 
 /// Step 4 of the module documentation for a linear `t`: `v` in `k[t]` with `p - Dv` in `k`,
@@ -460,11 +567,19 @@ fn linear_polynomial(
         beta = zero();
     }
     let m: i64 = p.degree(None);
-    // the coefficients r_j of v (j == 1, ..., m), affine in the parameters lam_0 (== 1 in
+    // deg(v) <= m + 1 when Sirr is empty: deg(Dv) >= deg(v) - 1, since the top two
+    // coefficients of Dv vanish only if t + a, a == r_(n - 1)/(n*r_n), is hyperexponential
+    // (D(r_n*(t + a)**n) == n*r_n*(t + a)**(n - 1)*(D(t + a) - eta*(t + a)) when D(r_n) ==
+    // -n*eta*r_n); then r_(m + 1) solves D(r) + (m + 1)*eta*r == 0 (t == x*log(x), Dt == t/x +
+    // 1: D(t**2/x**2) == 2*t/x**2; deg(v) <= m was assumed before round 30, a wrong
+    // nonelementary verdict). In s == t - alpha, D(r*s**j) == (Dr + j*eta*r)*s**j and deg(v)
+    // <= m.
+    let top: i64 = if alpha.is_some() { m } else { m + 1 };
+    // the coefficients r_j of v (j == 1, ..., top), affine in the parameters lam_0 (== 1 in
     // the end), lam_1, ...: r[j][l] is the coefficient of lam_l
     let mut r: BTreeMap<i64, Vec<RationalFunction>> = BTreeMap::new();
     let mut nparams: usize = 1;
-    for j in (1..=m).rev() {
+    for j in (1..=top).rev() {
         crate::timeout::check()?;
         // D(r_j) + j*eta*r_j == p_j - (j + 1)*beta*r_(j + 1)
         let mut g: Vec<RationalFunction> = (0..nparams).map(|l| if l == 0 { p.nth(j) } else { zero() }).collect();
@@ -498,7 +613,8 @@ fn linear_polynomial(
         // keep lam_0 first: change the basis so that only the first vector has a nonzero
         // lam_0
         let Some(pivot) = lam0.iter().position(|l| !l.is_zero()) else {
-            // p - Dv is not in k for any v in k[t] (module documentation)
+            // p - Dv is not in k for any v in k[t] of degree top at most (module
+            // documentation)
             let rest: TowerPoly = match alpha {
                 None => p,
                 Some(alpha) => shifted_back(&p, alpha)?,
@@ -515,29 +631,52 @@ fn linear_polynomial(
             *row = changed;
         }
     }
-    if nparams > 1 && !is_base_level(de) {
-        return Err(PolyError::NotImplemented(format!(
-            "integrate_other_monomial(): a polynomial z of positive degree in {} with Dz in k (a primitive over k) \
-             makes the part in k depend on a choice",
-            t
-        )));
-    }
-    let mut ascending: Vec<RationalFunction> = vec![zero()];
-    ascending.extend((1..=m).map(|j| r.get(&j).map_or_else(zero, |row| row[0].clone())));
-    let mut v: TowerPoly = from_ascending(&ascending, &t);
-    let w: RationalFunction = p.nth(0).sub(&beta.mul(&v.nth(1))?)?;
-    if let Some(alpha) = alpha {
-        v = shifted_back(&v, alpha)?;
-        if !is_base_level(de) && !is_derivative_in_k(&eta, de)? {
-            // the logarithm of s == t - alpha: D(log(s)) == eta in k
-            return Err(PolyError::NotImplemented(format!(
-                "integrate_other_monomial(): D(log({} - alpha)) == {} is not a derivative in k",
-                t, eta
-            )));
+    // the polynomial of the coefficients of lam_l
+    let member = |l: usize| -> TowerPoly {
+        let mut ascending: Vec<RationalFunction> = vec![zero()];
+        ascending.extend((1..=top).map(|j| r.get(&j).map_or_else(zero, |row| row[l].clone())));
+        from_ascending(&ascending, &t)
+    };
+    let mut ans: Basic = ans;
+    let mut v: TowerPoly = member(0);
+    let mut w: RationalFunction = p.nth(0).sub(&beta.mul(&v.nth(1))?)?;
+    if !is_base_level(de) {
+        // the free directions (module documentation, step 5): the polynomials z_l of positive
+        // degree with D(z_l) == beta*z_l.nth(1) in k (the other vectors of the kernel), and
+        // log(s), D(log(s)) == eta, at a special prime; never derivatives in k for the z_l
+        // (z_l - y would be a new constant), changing nothing when eta is one
+        let zs: Vec<TowerPoly> = (1..nparams).map(member).collect();
+        let mut eps: Vec<RationalFunction> = zs.iter().map(|z| beta.mul(&z.nth(1))).collect::<PolyResult<_>>()?;
+        if alpha.is_some() && !is_derivative_in_k(&eta, de)? {
+            eps.push(eta.clone());
+        }
+        if eps.iter().any(|e| !e.is_zero()) {
+            // None: w - Sum(e_j*eps_j) has no elementary integral over k for any e_j, so
+            // neither has w, which is handed down
+            if let Some(space) = below(de, |de| elementary_space(&w, &eps, de))? {
+                for (j, ej) in space.point.iter().enumerate() {
+                    if ej.is_zero() {
+                        continue;
+                    }
+                    w = w.sub(&eps[j].mul(ej)?)?;
+                    if let Some(z) = zs.get(j) {
+                        v = v.add(&z.mul_ground(ej))?;
+                    } else {
+                        let shift: RationalFunction = alpha.map_or_else(zero, RationalFunction::neg);
+                        let linear: TowerPoly = TowerPoly::from_list(&[RationalFunction::one(), shift], &t);
+                        let logarithm: Basic = log(&back(&linear.as_element()?, s)?)?;
+                        ans = add(&[ans, mul(&[ej.as_expr()?, logarithm])?])?;
+                    }
+                }
+            }
         }
     }
+    if let Some(alpha) = alpha {
+        v = shifted_back(&v, alpha)?;
+    }
     let ans: Basic = add(&[ans, back(&v.as_element()?, s)?])?;
-    Ok((ans, back(&w, s)?, true))
+    // in the symbols of the tower (see nonlinear_polynomial)
+    Ok((ans, w.as_expr()?, true))
 }
 
 /// `p(t - alpha)`: a polynomial in `s == t - alpha` in `t` (`_shifted_back`).

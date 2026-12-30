@@ -44,7 +44,15 @@
 //! algebraic numbers, `log(4) == 2*log(2)`); the powers of one transcendental
 //! number. An equation which needs more (`pi` and `E`, whose linear
 //! independence over `QQ` is an open problem, Euler's constant, not known to
-//! be irrational) raises `NotImplementedError`.
+//! be irrational) raises `NotImplementedError`, unless
+//! `settings().assume_schanuel` is on (Schanuel's conjecture decides it).
+//!
+//! The hidden relations between the constants (`E == exp(1/2)**2`, `log(4) ==
+//! 2*log(2)`) are removed from `f`, the `w_j` and the derivations of the tower
+//! together before anything is factored ([`normal_tower`]), and the
+//! factorizations keep that normal form (the kernels of the constants are
+//! symbols while they go through expressions): the residues at the roots of `t -
+//! exp(1/2)` and of `t**2 - E` are then compared at the same places.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -341,6 +349,12 @@ pub fn irreducible_factors(
     algebraic: &[Basic],
 ) -> PolyResult<Vec<(TowerPoly, usize)>> {
     let t: Basic = de.t.clone();
+    // the kernels of the constants (exp(1/2), log(2)) as symbols: the
+    // factorization goes through expressions, where exp(1/2)**2 of the normal form
+    // of the constants would become the kernel E again
+    let given: &TowerPoly = p;
+    let (p, back) = protected(given)?;
+    let p: &TowerPoly = &p;
     let (numerator, _) = crate::core::expr::as_numer_denom(&p.as_expr()?)?;
     let factors: Vec<(Basic, usize)> = if !algebraic.is_empty() {
         match crate::polys::numberfieldpolys::ext_factor_list_expr(&expand_default(&numerator)?, &[], algebraic) {
@@ -381,9 +395,12 @@ pub fn irreducible_factors(
         if !g.free_symbols().contains(&t) {
             continue;
         }
-        let q: TowerPoly = TowerPoly::from_expr(&g, &t)?;
+        let mut q: TowerPoly = TowerPoly::from_expr(&g, &t)?;
         if q.degree(Some(&t)) <= 0 {
             continue;
+        }
+        if !back.is_empty() {
+            q = replaced(&q, &back)?;
         }
         out.push((q.monic()?, k));
     }
@@ -391,6 +408,8 @@ pub fn irreducible_factors(
     for (q, k) in &out {
         check = check.mul(&q.pow(*k))?;
     }
+    // (the polynomial with its kernels again)
+    let p: &TowerPoly = given;
     if check != p.monic()? {
         // a consistency check: the factors over QQ(algebraic) of the numerator,
         // with the constants of the coefficients as variables, multiply to the
@@ -406,6 +425,36 @@ pub fn irreducible_factors(
         )));
     }
     Ok(out)
+}
+
+/// `p` with the generators of its coefficients replaced.
+fn replaced(p: &TowerPoly, rule: &[(Basic, RationalFunction)]) -> PolyResult<TowerPoly> {
+    let rep: Vec<RationalFunction> = p.rep.iter().map(|c| c.xreplace(rule)).collect::<PolyResult<_>>()?;
+    Ok(TowerPoly::new(rep, &p.gen))
+}
+
+/// `p` with the generators of its coefficients which are neither symbols nor
+/// algebraic numbers replaced by dummies, and the rule which restores them
+/// (`_protected`).
+fn protected(p: &TowerPoly) -> PolyResult<(TowerPoly, Vec<(Basic, RationalFunction)>)> {
+    let kernels: BTreeSet<Basic> = p
+        .rep
+        .iter()
+        .flat_map(|c| &c.gens)
+        .filter(|g| !g.is_symbol() && !is_algebraic(g))
+        .cloned()
+        .collect();
+    if kernels.is_empty() {
+        return Ok((p.clone(), Vec::new()));
+    }
+    let mut forward: Vec<(Basic, RationalFunction)> = Vec::new();
+    let mut back: Vec<(Basic, RationalFunction)> = Vec::new();
+    for g in sorted_by_name(kernels) {
+        let d: Basic = unique_dummy("kernel");
+        forward.push((g.clone(), RationalFunction::generator(&d)));
+        back.push((d, RationalFunction::generator(&g)));
+    }
+    Ok((replaced(p, &forward)?, back))
 }
 
 /// The coefficient and the irreducible factors with their multiplicities of
@@ -519,6 +568,8 @@ pub fn log_derivative_space(
     de: &mut DifferentialExtension,
     algebraic: Option<&[Basic]>,
 ) -> PolyResult<Option<QAffine>> {
+    let (f, ws, mut copy) = normal_tower(f, ws, de)?;
+    let de: &mut DifferentialExtension = copy.as_mut().unwrap_or(de);
     let algebraic: Vec<Basic> = match algebraic {
         Some(given) => given.to_vec(),
         None => {
@@ -527,7 +578,40 @@ pub fn log_derivative_space(
             field_constants(de, &elements)
         }
     };
-    space(f, ws, de, &algebraic)
+    space(&f, &ws, de, &algebraic)
+}
+
+/// `f`, `ws` and the tower with their numerical constants in the joint normal form
+/// of [`normalize_constants`] (`E == exp(1/2)**2` next to `exp(1/2)`, `log(4) ==
+/// 2*log(2)`): the in-field algorithms factor, divide and take residues in the
+/// field, where hidden relations between its generators would be missed. The tower
+/// is `None` when the derivations of `de` do not change (`de` itself in the
+/// Python), otherwise a copy at the same level (`normal_tower`).
+#[allow(clippy::type_complexity)]
+pub fn normal_tower(
+    f: &RationalFunction,
+    ws: &[RationalFunction],
+    de: &DifferentialExtension,
+) -> PolyResult<(RationalFunction, Vec<RationalFunction>, Option<DifferentialExtension>)> {
+    let coefficients: Vec<RationalFunction> = de.D.iter().flat_map(|d| d.rep.iter().cloned()).collect();
+    let mut flat: Vec<RationalFunction> = vec![f.clone()];
+    flat.extend(ws.iter().cloned());
+    flat.extend(coefficients.iter().cloned());
+    let mut flat: Vec<RationalFunction> = normalize_constants(&flat, &de.T)?;
+    let normal: Vec<RationalFunction> = flat.split_off(ws.len() + 1);
+    let nws: Vec<RationalFunction> = flat.split_off(1);
+    let nf: RationalFunction = flat.swap_remove(0);
+    if coefficients == normal {
+        return Ok((nf, nws, None));
+    }
+    let mut derivations: Vec<TowerPoly> = Vec::new();
+    let mut rest: &[RationalFunction] = &normal;
+    for d in &de.D {
+        let (own, after) = rest.split_at(d.rep.len());
+        derivations.push(TowerPoly::new(own.to_vec(), &d.gen));
+        rest = after;
+    }
+    Ok((nf, nws, Some(de.with_derivations(derivations)?)))
 }
 
 /// A row of the linear system: the coefficients of the parameters, those of
@@ -782,6 +866,10 @@ pub fn parametric_log_deriv_complete(
 ) -> PolyResult<Option<(i64, i64, RationalFunction)>> {
     let f: RationalFunction = fa.as_element()?.div(&fd.as_element()?)?;
     let w: RationalFunction = wa.as_element()?.div(&wd.as_element()?)?;
+    // (the constants in their normal form, for the confirmation below too)
+    let (f, mut ws, mut copy) = normal_tower(&f, &[w], de)?;
+    let w: RationalFunction = ws.swap_remove(0);
+    let de: &mut DifferentialExtension = copy.as_mut().unwrap_or(de);
     let Some(s) = log_derivative_space(&f, std::slice::from_ref(&w), de, None)? else {
         return Ok(None);
     };

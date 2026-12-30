@@ -18,14 +18,17 @@ use crate::error::{value_error, PolyResult};
 use crate::numbers::{rat_floor, rat_from_int, Int, Rat};
 
 /// The data of a symbol: its name, the assumptions as given and their
-/// closure (with `commutative = true` by default), and for a
-/// [`BoundedDummy`] the open interval it lies in.
+/// closure (with `commutative = true` by default), for a [`BoundedDummy`] the
+/// open interval it lies in, and for an
+/// [`crate::integrals::risch::constants::ExponentialAtom`] the exponent of the
+/// number it stands for.
 #[derive(Debug, Clone)]
 pub struct SymbolData {
     pub name: String,
     pub given: Vec<(Predicate, bool)>,
     pub assumptions: Facts,
     pub interval: Option<(Rat, Rat)>,
+    pub exponent: Option<Basic>,
 }
 
 impl SymbolData {
@@ -40,6 +43,7 @@ impl SymbolData {
             given,
             assumptions: closed,
             interval: None,
+            exponent: None,
         }
     }
 
@@ -137,6 +141,13 @@ impl Dummy {
             Arc::new(SymbolData::new(name, assumptions)),
             index,
         )))
+    }
+
+    /// A new dummy of the given data (for the subclasses of Python's `Dummy`,
+    /// which carry data of their own).
+    pub(crate) fn from_data(data: SymbolData) -> Dummy {
+        let index: u64 = DUMMY_COUNTER.fetch_add(1, Ordering::Relaxed);
+        Dummy(Basic::atom(Head::Dummy(Arc::new(data), index)))
     }
 
     pub fn dummy_index(&self) -> u64 {

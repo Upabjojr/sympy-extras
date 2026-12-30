@@ -144,7 +144,7 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
             let name: String = ob.getattr("name")?.extract()?;
             sympy_extras_core::core::Wild::new(&name, exclude, Vec::new(), &given_assumptions(ob)?).0
         }
-        "Dummy" | "BoundedDummy" => {
+        "Dummy" | "BoundedDummy" | "ExponentialAtom" => {
             let index: i64 = ob.getattr("dummy_index")?.extract()?;
             if let Some(found) = with_dummies(|d| d.from_python.get(&index).cloned()) {
                 return Ok(found);
@@ -161,6 +161,9 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
                 let bounded = sympy_extras_core::core::symbol::BoundedDummy::new(&name, &end("low")?, &end("high")?)
                     .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))?;
                 Dummy(bounded.0)
+            } else if ob.get_type().name()? == "ExponentialAtom" {
+                let exponent: Basic = from_python(&ob.getattr("exponent")?)?;
+                Dummy(sympy_extras_core::integrals::risch::constants::ExponentialAtom::new(&exponent).0)
             } else {
                 Dummy::new(&name, &given_assumptions(ob)?)
             };
@@ -574,7 +577,13 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                         };
                         class("symbol", "BoundedDummy")?.call1((data.name.clone(), end(low)?, end(high)?))?
                     }
-                    None => class("symbol", "Dummy")?.call((data.name.clone(),), Some(&kwargs(py, &given)?))?,
+                    None => match &data.exponent {
+                        Some(exponent) => py
+                            .import("sympy_extras.integrals.risch.constants")?
+                            .getattr("ExponentialAtom")?
+                            .call1((to_python(py, exponent)?,))?,
+                        None => class("symbol", "Dummy")?.call((data.name.clone(),), Some(&kwargs(py, &given)?))?,
+                    },
                 };
                 let python_index: i64 = object.getattr("dummy_index")?.extract()?;
                 let unbound: Py<PyAny> = object.clone().unbind();

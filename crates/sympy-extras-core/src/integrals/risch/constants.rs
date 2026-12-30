@@ -73,7 +73,34 @@
 //! Other configurations are not known to be decidable: `1, E, pi` (whether
 //! `E/pi` is rational is open), `pi**2, log(2)`, `log(2)**2, log(3)`, Euler's
 //! constant (not known to be irrational). They raise `NotImplementedError` with
-//! the reason.
+//! the reason, unless `settings().assume_schanuel` is on.
+//!
+//! # Schanuel's conjecture (opt-in)
+//!
+//! With `settings().assume_schanuel` the open configurations are decided by
+//! Schanuel's conjecture: if `z_1, ..., z_n` are linearly independent over `QQ`,
+//! then `QQ(z_1, ..., z_n, exp(z_1), ..., exp(z_n))` has transcendence degree at
+//! least `n`. Its consequence used here: the exponential atoms, `pi`, the
+//! `log(p)` (`p` prime) and `log(pi)` are algebraically independent over `QQbar`
+//! (`schanuel_independent`), so distinct monomials in them are linearly
+//! independent over `QQbar`. Euler's and Catalan's constants (which Schanuel's
+//! conjecture does not cover) are taken for new indeterminates, algebraically
+//! independent of those atoms and of each other. Each decision taken that way
+//! increments [`schanuel_uses`]: the verdicts "nonelementary" which follow hold
+//! only if the conjecture does, and the antiderivatives are checked by
+//! differentiation ([`check_under_schanuel`]).
+//!
+//! # Hidden relations
+//!
+//! The field of the Risch algorithm ([`super::tower`]) takes its kernels for
+//! independent generators, which they are not when `E` and `exp(1/2)`, `log(4)`
+//! and `log(2)`, or the golden ratio and `sqrt(5)` occur together: `(t -
+//! exp(1/2))*(t**2 - E)` would be square-free. [`constant_relations`] gives the
+//! rewriting of the integrand into the normal form above, with the exponential
+//! atoms as symbols ([`ExponentialAtom`]: the core merges `exp(1/2)**2` back into
+//! `E`), and [`normalize_constants`] does it for elements of the field;
+//! [`super::logderivative::normal_tower`] applies it to a tower before the
+//! in-field algorithms factor in it.
 //!
 //! # What is assumed
 //!
@@ -94,13 +121,19 @@
 
 #![allow(clippy::mutable_key_type)]
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::risch::{add, element, exp, int, integer_lcm, log, mul, pw, unsupported_constant};
+use super::risch::{
+    add, atoms, element, exp, has_any, independent_terms, int, integer_lcm, is_fn, log, mul, pw, unsupported_constant,
+    xrep,
+};
 use super::tower::RationalFunction;
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::factors_of;
+use crate::core::symbol::{Dummy, SymbolData};
 use crate::error::{PolyError, PolyResult, PolysErrorKind};
 use crate::numbers::{denom, div_floor, div_mod_floor, numer, Int, Rat};
 
@@ -144,9 +177,58 @@ pub fn is_algebraic_generator(g: &Basic) -> bool {
 }
 
 /// A parameter: a symbol not known to be rational (generic, transcendental over
-/// the numbers) (`is_parameter`).
+/// the numbers), other than an [`ExponentialAtom`] (a number) (`is_parameter`).
 pub fn is_parameter(g: &Basic) -> bool {
-    g.is_symbol() && crate::core::expr::is(g, Predicate::rational) != Some(true)
+    g.is_symbol() && crate::core::expr::is(g, Predicate::rational) != Some(true) && atom_exponent(g).is_none()
+}
+
+/// The number of the next [`ExponentialAtom`] (`_ATOM_NUMBERS`).
+static ATOM_NUMBERS: AtomicU64 = AtomicU64::new(0);
+
+/// The number `exp(exponent)`, `exponent` a nonzero algebraic number of `QQ(I,
+/// sqrt(2), ...)`, as a symbol: the exponential atoms of the integrands whose
+/// exponentials of algebraic numbers are related ([`constant_relations`]; `E ==
+/// exp(1/2)**2`), which the core would write back as one kernel (`exp(1/2)**2`
+/// is `E`) (`ExponentialAtom`: a `Dummy` node whose data carries the exponent).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExponentialAtom(pub Basic);
+
+impl ExponentialAtom {
+    /// `ExponentialAtom(exponent)`.
+    pub fn new(exponent: &Basic) -> ExponentialAtom {
+        let k: u64 = ATOM_NUMBERS.fetch_add(1, Ordering::Relaxed);
+        // (positive for a real exponent: exp(beta) > 0)
+        let fact: Predicate = if exponent.has(&Basic::imaginary_unit()) {
+            Predicate::nonzero
+        } else {
+            Predicate::positive
+        };
+        let mut data: SymbolData = SymbolData::new(&format!("exp_atom_{}", k), &[(fact, true)]);
+        data.exponent = Some(exponent.clone());
+        ExponentialAtom(Dummy::from_data(data).0)
+    }
+}
+
+/// The exponent of an [`ExponentialAtom`], `None` for any other expression.
+pub fn atom_exponent(g: &Basic) -> Option<&Basic> {
+    match g.head() {
+        Head::Dummy(data, _) => data.exponent.as_ref(),
+        _ => None,
+    }
+}
+
+/// `e` with its [`ExponentialAtom`] written as exponentials (`constant_value`).
+pub fn constant_value(e: &Basic) -> PolyResult<Basic> {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for s in e.free_symbols() {
+        if let Some(exponent) = atom_exponent(&s) {
+            rule.push((s.clone(), exp(exponent)?));
+        }
+    }
+    if rule.is_empty() {
+        return Ok(e.clone());
+    }
+    xrep(e, &rule)
 }
 
 /// `RationalFunction::from_expr`, `None` for an `UnsupportedConstant`.
@@ -193,12 +275,16 @@ fn primes(n: &Int) -> BTreeMap<Int, u64> {
     }
 }
 
+/// The key of `log(pi)` among the primes of a logarithmic form (`_PI_KEY`).
+const PI_KEY: Int = Int::ZERO;
+
 /// The exponents of the primes and the multiple of `I*pi` of a logarithm.
 type LogForm = (BTreeMap<Int, Rat>, Rat);
 
 /// `log(a) == Sum(e_p*log(p)) + s*I*pi` (principal branch) as `({p: e_p}, s)`
-/// for `a` a product of powers of positive rationals with rational exponents
-/// and of a unit `1, I, -1, -I`; `None` otherwise (`_log_form`).
+/// for `a` a product of powers of positive rationals and of `pi` with rational
+/// exponents and of a unit `1, I, -1, -I` (`log(pi)` under the key `0`); `None`
+/// otherwise (`_log_form`).
 fn log_form(a: &Basic) -> Option<LogForm> {
     fn add_rational(exponents: &mut BTreeMap<Int, Rat>, q: &Rat, power: &Rat) {
         for (p, k) in primes(&numer(q)) {
@@ -227,10 +313,19 @@ fn log_form(a: &Basic) -> Option<LogForm> {
             }
             add_rational(&mut exponents, &q, &Rat::ONE);
         } else if factor.is_pow() {
-            match (factor.args()[0].as_rational(), factor.args()[1].as_rational()) {
+            let base: &Basic = &factor.args()[0];
+            match (base.as_rational(), factor.args()[1].as_rational()) {
                 (Some(b), Some(e)) if *b > Rat::ZERO => add_rational(&mut exponents, b, e),
+                (None, Some(e)) if matches!(base.head(), Head::Pi) => {
+                    let k: &mut Rat = exponents.entry(PI_KEY).or_insert(Rat::ZERO);
+                    *k = &*k + e;
+                }
                 _ => return None,
             }
+        } else if matches!(factor.head(), Head::Pi) {
+            // (pi > 0: log(q*pi) == log(q) + log(pi) on the principal branch)
+            let k: &mut Rat = exponents.entry(PI_KEY).or_insert(Rat::ZERO);
+            *k = &*k + Rat::ONE;
         } else {
             return None;
         }
@@ -252,7 +347,12 @@ fn log_value(form: &LogForm) -> PolyResult<RationalFunction> {
     let (exponents, s) = form;
     let mut total: RationalFunction = RationalFunction::zero();
     for (p, e) in exponents {
-        let atom: RationalFunction = RationalFunction::generator(&log(&Basic::integer(p.clone()))?);
+        let argument: Basic = if *p == PI_KEY {
+            Basic::pi()
+        } else {
+            Basic::integer(p.clone())
+        };
+        let atom: RationalFunction = RationalFunction::generator(&log(&argument)?);
         total = total.add(&atom.mul(&RationalFunction::from_fraction(e))?)?;
     }
     if *s != Rat::ZERO {
@@ -399,10 +499,14 @@ fn constant_gens(elements: &[RationalFunction], tower: &[Basic]) -> Vec<Basic> {
     found
 }
 
-/// The exponent `beta` of a kernel `exp(beta)` (`1` for `E`) (`_exp_exponent`).
+/// The exponent `beta` of a kernel `exp(beta)` (`1` for `E`, the exponent of an
+/// [`ExponentialAtom`]) (`_exp_exponent`).
 fn exp_exponent(g: &Basic) -> Option<Basic> {
     if matches!(g.head(), Head::Exp1) {
         return Some(Basic::one());
+    }
+    if let Some(exponent) = atom_exponent(g) {
+        return Some(exponent.clone());
     }
     if g.is_function(Function::Exp) {
         return Some(g.args()[0].clone());
@@ -485,6 +589,17 @@ pub fn normalize_constants(elements: &[RationalFunction], tower: &[Basic]) -> Po
         let (basis, coordinates) = lattice(&vectors)?;
         let mut atoms: Vec<RationalFunction> = Vec::new();
         for b in &basis {
+            // (an ExponentialAtom of the integrand which is a basis element stays:
+            // the caller's elements are written with it)
+            let kept: Option<&Basic> = exps
+                .iter()
+                .zip(&vectors)
+                .find(|((g, _), vector)| atom_exponent(g).is_some() && *vector == b)
+                .map(|((g, _), _)| g);
+            if let Some(g) = kept {
+                atoms.push(RationalFunction::generator(g));
+                continue;
+            }
             let mut terms: Vec<Basic> = Vec::new();
             for (q, key) in b.iter().zip(&keys) {
                 if *q == Rat::ZERO {
@@ -515,6 +630,10 @@ pub fn normalize_constants(elements: &[RationalFunction], tower: &[Basic]) -> Po
             }
         }
     }
+    // the golden ratio is the algebraic number (1 + sqrt(5))/2
+    if gens.contains(&Basic::golden_ratio()) {
+        rule.push((Basic::golden_ratio(), element(&golden_ratio_value()?)?));
+    }
     if rule.is_empty() {
         return Ok(elements.to_vec());
     }
@@ -526,6 +645,317 @@ pub fn normalize_constants(elements: &[RationalFunction], tower: &[Basic]) -> Po
             e.xreplace(&own)
         })
         .collect()
+}
+
+/// `(1 + sqrt(5))/2`.
+fn golden_ratio_value() -> PolyResult<Basic> {
+    crate::core::mul::div(&add(&[Basic::one(), pw(&int(5), &Basic::half())?])?, &int(2))
+}
+
+// ---------------------------------------------------------------------
+// the hidden relations of the constants of an integrand
+
+/// A rewriting `kernel -> value` in the order in which it was found.
+pub type Rule = Vec<(Basic, Basic)>;
+
+/// `rule[key] = value`.
+fn set_rule(rule: &mut Rule, key: Basic, value: Basic) {
+    match rule.iter_mut().find(|(k, _)| *k == key) {
+        Some(entry) => entry.1 = value,
+        None => rule.push((key, value)),
+    }
+}
+
+/// The value of `key` in the rule.
+fn in_rule<'a>(rule: &'a Rule, key: &Basic) -> Option<&'a Basic> {
+    rule.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+/// The numerical kernels of `exprs` and of the generators of `elements` which may
+/// be related: the logarithms and the exponentials of numbers, `E`, `pi`, the
+/// golden ratio and the [`ExponentialAtom`] (`_constant_kernels`).
+fn constant_kernels(exprs: &[Basic], elements: &[RationalFunction]) -> Vec<Basic> {
+    let constants: [Basic; 3] = [Basic::e(), Basic::pi(), Basic::golden_ratio()];
+    let candidate = |g: &Basic| -> bool {
+        atom_exponent(g).is_some()
+            || constants.contains(g)
+            || (is_fn(g, &[Function::Exp, Function::Log]) && g.free_symbols().is_empty())
+    };
+    let mut found: Vec<Basic> = Vec::new();
+    let mut include = |g: Basic| {
+        if !found.contains(&g) {
+            found.push(g);
+        }
+    };
+    for e in exprs {
+        atoms(e, &|n| is_fn(n, &[Function::Exp, Function::Log]))
+            .into_iter()
+            .filter(|a| candidate(a))
+            .for_each(&mut include);
+        constants.iter().filter(|c| e.has(c)).cloned().for_each(&mut include);
+        e.free_symbols()
+            .into_iter()
+            .filter(|s| atom_exponent(s).is_some())
+            .for_each(&mut include);
+    }
+    elements
+        .iter()
+        .flat_map(|r| &r.gens)
+        .filter(|g| candidate(g))
+        .cloned()
+        .for_each(&mut include);
+    found
+}
+
+/// The logarithms of rational numbers (times powers of `pi` and a unit) among
+/// `kernels` in their normal form, when they are related (linearly dependent over
+/// `QQ`, or one with an imaginary part `I*pi` next to `pi`); `None` when they are
+/// not (`_log_relations`).
+fn log_relations(kernels: &[Basic]) -> PolyResult<Option<Rule>> {
+    let mut logs: Vec<(&Basic, LogForm)> = Vec::new();
+    for g in kernels {
+        if g.is_function(Function::Log) {
+            if let Some(form) = log_form(&g.args()[0]) {
+                if !form.0.is_empty() || form.1 != Rat::ZERO {
+                    logs.push((g, form));
+                }
+            }
+        }
+    }
+    let mut related: bool = kernels.contains(&Basic::pi()) && logs.iter().any(|(_, form)| form.1 != Rat::ZERO);
+    if !related && logs.len() > 1 {
+        let keys: BTreeSet<&Int> = logs.iter().flat_map(|(_, form)| form.0.keys()).collect();
+        let vectors: Vec<QVector> = logs
+            .iter()
+            .map(|(_, (exponents, unit))| {
+                let mut vector: QVector = keys
+                    .iter()
+                    .map(|p| exponents.get(*p).cloned().unwrap_or(Rat::ZERO))
+                    .collect();
+                vector.push(unit.clone());
+                vector
+            })
+            .collect();
+        related = lattice(&vectors)?.0.len() < logs.len();
+    }
+    if !related {
+        return Ok(None);
+    }
+    let mut rule: Rule = Vec::new();
+    for (g, form) in &logs {
+        let value: Basic = log_value(form)?.as_expr()?;
+        if value != **g {
+            set_rule(&mut rule, (*g).clone(), value);
+        }
+    }
+    Ok(Some(rule))
+}
+
+/// The coordinates of `v` in the basis elements `keys`.
+fn dense(v: &ExponentVector, keys: &[(String, MonomialKey, Basic)]) -> QVector {
+    keys.iter()
+        .map(|(_, key, _)| {
+            v.iter()
+                .find(|((_, alg), _)| alg == key)
+                .map_or(Rat::ZERO, |(_, c)| c.clone())
+        })
+        .collect()
+}
+
+/// The exponentials of algebraic numbers among `kernels` as products of powers of
+/// [`ExponentialAtom`] (the exponentials of a basis of the lattice of their
+/// exponents, the atoms among `kernels` kept where they are basis elements) when
+/// the generators of the field they make (`exp(3/2)` is `exp(1/2)**3` there) are
+/// related; empty otherwise (`_exp_relations`).
+fn exp_relations(kernels: &[Basic]) -> PolyResult<Rule> {
+    let mut exps: Vec<(&Basic, ExponentVector)> = Vec::new();
+    let mut generators: Vec<(Basic, ExponentVector)> = Vec::new();
+    for g in kernels {
+        let Some(beta) = exp_exponent(g).filter(|beta| beta.free_symbols().is_empty()) else {
+            continue;
+        };
+        let algebraic: Option<RationalFunction> = algebraic_number(&beta)?.filter(|a| !a.is_zero());
+        let vector: Option<ExponentVector> = exponent_vector(&beta, &[])?.filter(|v| !v.is_empty());
+        let (Some(_), Some(vector)) = (algebraic, vector) else {
+            continue;
+        };
+        let base: Basic = if atom_exponent(g).is_some() {
+            g.clone()
+        } else {
+            crate::core::exprtools::decompose_power(g)?.0
+        };
+        let own: Option<ExponentVector> = match exp_exponent(&base) {
+            Some(gamma) => exponent_vector(&gamma, &[])?.filter(|v| !v.is_empty()),
+            None => None,
+        };
+        let own: ExponentVector = own.unwrap_or_else(|| vector.clone());
+        exps.push((g, vector));
+        match generators.iter_mut().find(|(b, _)| *b == base) {
+            Some(entry) => entry.1 = own,
+            None => generators.push((base, own)),
+        }
+    }
+    if exps.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let distinct: BTreeSet<MonomialKey> = exps
+        .iter()
+        .map(|(_, v)| v)
+        .chain(generators.iter().map(|(_, v)| v))
+        .flatten()
+        .map(|((_, alg), _)| alg.clone())
+        .collect();
+    let mut keys: Vec<(String, MonomialKey, Basic)> = Vec::new();
+    for alg in distinct {
+        let b: Basic = basis_element(&alg)?;
+        keys.push((b.to_string(), alg, b));
+    }
+    keys.sort_by(|a, b| a.0.cmp(&b.0));
+    let of_generators: Vec<QVector> = generators.iter().map(|(_, v)| dense(v, &keys)).collect();
+    if lattice(&of_generators)?.0.len() == generators.len() {
+        // the generators are the exponentials of linearly independent algebraic
+        // numbers: algebraically independent (Lindemann--Weierstrass)
+        return Ok(Vec::new());
+    }
+    let vectors: Vec<QVector> = exps.iter().map(|(_, v)| dense(v, &keys)).collect();
+    let (basis, coordinates) = lattice(&vectors)?;
+    let mut found: Vec<Basic> = Vec::new();
+    for b in &basis {
+        let reused: Option<&Basic> = exps
+            .iter()
+            .zip(&vectors)
+            .find(|((g, _), v)| atom_exponent(g).is_some() && *v == b)
+            .map(|((g, _), _)| *g);
+        if let Some(g) = reused {
+            found.push(g.clone());
+            continue;
+        }
+        let mut terms: Vec<Basic> = Vec::new();
+        for (q, (_, _, element)) in b.iter().zip(&keys) {
+            if *q != Rat::ZERO {
+                terms.push(mul(&[Basic::from_rational(q.clone()), element.clone()])?);
+            }
+        }
+        found.push(ExponentialAtom::new(&add(&terms)?).0);
+    }
+    let mut rule: Rule = Vec::new();
+    for ((g, _), coords) in exps.iter().zip(&coordinates) {
+        let mut factors: Vec<Basic> = Vec::new();
+        for (atom, k) in found.iter().zip(coords) {
+            if *k != Int::ZERO {
+                factors.push(pw(atom, &Basic::integer(k.clone()))?);
+            }
+        }
+        let value: Basic = mul(&factors)?;
+        if value != **g {
+            set_rule(&mut rule, (*g).clone(), value);
+        }
+    }
+    Ok(rule)
+}
+
+/// `(exp(beta + v), beta, v)`.
+type ExpSplit = (Basic, Basic, Basic);
+/// `(log(c*u), c, u)`.
+type LogSplit = (Basic, Basic, Basic);
+
+/// The exponentials `exp(beta + v)` of the tower with a nonzero algebraic constant
+/// part `beta`, as `(exp(beta + v), beta, v)`, and the logarithms `log(c*u)` with a
+/// rational content `c != 1` (positive) of their argument, as `(log(c*u), c, u)`:
+/// the constants which the construction of the tower takes out of them (`exp(x +
+/// 1/2)` is `exp(1/2)*exp(x)`, `log(4*x)` is `log(4) + log(x)`) (`_splits`).
+fn splits(exprs: &[Basic], tower: &[Basic]) -> PolyResult<(Vec<ExpSplit>, Vec<LogSplit>)> {
+    let mut exps: Vec<ExpSplit> = Vec::new();
+    let mut logs: Vec<LogSplit> = Vec::new();
+    if tower.is_empty() {
+        return Ok((exps, logs));
+    }
+    for a in exprs
+        .iter()
+        .flat_map(|e| atoms(e, &|n| is_fn(n, &[Function::Exp, Function::Log])))
+    {
+        let arg: Basic = a.args()[0].clone();
+        if !has_any(&arg, tower) {
+            continue;
+        }
+        if a.is_function(Function::Exp) {
+            let (beta, v) = independent_terms(&arg, tower)?;
+            if algebraic_number(&beta)?.is_some_and(|number| !number.is_zero()) {
+                exps.push((a, beta, v));
+            }
+            continue;
+        }
+        let Some(r) = supported(&arg)? else {
+            continue;
+        };
+        let (cn, cd): (Int, Int) = (
+            crate::numbers::abs(&r.numer.primitive().0),
+            crate::numbers::abs(&r.denom.primitive().0),
+        );
+        if cn == Int::ZERO || cd == Int::ZERO || cn == cd {
+            continue;
+        }
+        let c: Basic = Basic::from_rational(Rat::from(cn) / Rat::from(cd));
+        let u: Basic = mul(&[arg, pw(&c, &int(-1))?])?;
+        logs.push((a, c, u));
+    }
+    Ok((exps, logs))
+}
+
+/// The rewriting of the numerical constants of an integrand (the expressions
+/// `exprs` and the generators of `elements`) which removes their hidden algebraic
+/// relations: the field of the Risch algorithm takes its generators for
+/// independent, and `E` next to `exp(1/2)`, or `log(4)` next to `log(2)`, would
+/// make `(t - exp(1/2))*(t**2 - E)` square-free. Empty when there is no relation
+/// (nothing is rewritten then):
+///
+/// * related logarithms of rational numbers (and of powers of `pi`) become sums of
+///   `log(p)`, `log(pi)` and `I*pi` ([`normalize_constants`]);
+/// * related exponentials of algebraic numbers become products of powers of
+///   [`ExponentialAtom`] (symbols, since the core would merge `exp(1/2)**2` back
+///   into `E`), the exponentials of a basis of the lattice of their exponents;
+/// * the golden ratio next to `sqrt(5)` becomes `(1 + sqrt(5))/2`.
+///
+/// With the generators `tower` of the tower (`x`, `t0`, ...), the constants which
+/// its construction takes out of the exponentials and logarithms (`exp(x + 1/2) ==
+/// exp(1/2)*exp(x)`, `log(4*x) == log(4) + log(x)`, exact) take part too: those
+/// functions are split when their constant is related to others. The caller
+/// restores the atoms on backsubstitution ([`constant_value`])
+/// (`constant_relations`).
+pub fn constant_relations(exprs: &[Basic], elements: &[RationalFunction], tower: &[Basic]) -> PolyResult<Rule> {
+    let kernels: Vec<Basic> = constant_kernels(exprs, elements);
+    let (exp_splits, log_splits) = splits(exprs, tower)?;
+    let mut of_logs: Vec<Basic> = kernels.clone();
+    for (_, c, _) in &log_splits {
+        of_logs.push(log(c)?);
+    }
+    let mut rule: Rule = Vec::new();
+    if let Some(log_rule) = log_relations(&of_logs)? {
+        rule.extend(log_rule.iter().cloned());
+        for (node, c, u) in log_splits {
+            let lc: Basic = log(&c)?;
+            let constant: Basic = in_rule(&log_rule, &lc).cloned().unwrap_or(lc);
+            set_rule(&mut rule, node, add(&[constant, log(&u)?])?);
+        }
+    }
+    let mut of_exps: Vec<Basic> = kernels.clone();
+    for (_, beta, _) in &exp_splits {
+        of_exps.push(exp(beta)?);
+    }
+    let exp_rule: Rule = exp_relations(&of_exps)?;
+    for (g, value) in &exp_rule {
+        set_rule(&mut rule, g.clone(), value.clone());
+    }
+    for (node, beta, v) in exp_splits {
+        if let Some(value) = in_rule(&exp_rule, &exp(&beta)?) {
+            set_rule(&mut rule, node, mul(&[value.clone(), exp(&v)?])?);
+        }
+    }
+    let root: Basic = pw(&int(5), &Basic::half())?;
+    if kernels.contains(&Basic::golden_ratio()) && exprs.iter().any(|e| e.has(&root)) {
+        set_rule(&mut rule, Basic::golden_ratio(), golden_ratio_value()?);
+    }
+    Ok(rule)
 }
 
 // ---------------------------------------------------------------------
@@ -547,14 +977,19 @@ enum Kind {
     Opaque,
 }
 
-/// `_kind`.
+/// The kind of `g`. An [`ExponentialAtom`] is [`Kind::Exp`], and a kernel with
+/// atoms in it is the kernel of their values (`_kind`).
 fn kind(g: &Basic) -> PolyResult<Kind> {
     if is_algebraic_generator(g) {
         return Ok(Kind::Algebraic);
     }
+    if atom_exponent(g).is_some() {
+        return Ok(Kind::Exp);
+    }
     if g.is_symbol() {
         return Ok(if is_parameter(g) { Kind::Parameter } else { Kind::Opaque });
     }
+    let g: &Basic = &constant_value(g)?;
     if !g.free_symbols().is_empty() {
         return Ok(Kind::Generic);
     }
@@ -583,6 +1018,7 @@ fn kind(g: &Basic) -> PolyResult<Kind> {
 /// (Hermite--Lindemann) (`_known_transcendental`).
 fn known_transcendental(g: &Basic) -> PolyResult<bool> {
     let proper = |a: &RationalFunction| !a.is_zero() && !a.is_one();
+    let g: &Basic = &constant_value(g)?;
     if g.is_pow() {
         let (a, b) = (algebraic_number(&g.args()[0])?, algebraic_number(&g.args()[1])?);
         return Ok(matches!((a, b), (Some(a), Some(b)) if proper(&a) && b.as_fraction().is_none()));
@@ -612,19 +1048,140 @@ fn known_transcendental(g: &Basic) -> PolyResult<bool> {
 /// numbers, otherwise the reason why that is not known
 /// (`independence_obstacle`).
 pub fn independence_obstacle(monomials: &[MonomialKey]) -> PolyResult<Option<String>> {
-    let mut ms: Vec<&MonomialKey> = Vec::new();
+    let mut ms: Vec<MonomialKey> = Vec::new();
     for m in monomials {
-        if !ms.contains(&m) {
-            ms.push(m);
+        if !ms.contains(m) {
+            ms.push(m.clone());
         }
     }
     if ms.len() <= 1 {
         return Ok(None);
     }
+    let obstacle: Option<String> = proved_obstacle(&ms)?;
+    if obstacle.is_none() || !crate::settings::settings().assume_schanuel {
+        return Ok(obstacle);
+    }
+    if schanuel_independent(&ms)? {
+        SCHANUEL_USES.with(|uses| uses.set(uses.get() + 1));
+        return Ok(None);
+    }
+    Ok(obstacle)
+}
+
+thread_local! {
+    /// The number of the decisions taken by Schanuel's conjecture (and the
+    /// assumption on `EulerGamma` and `Catalan`) under `settings().assume_schanuel`
+    /// (`schanuel_uses`; per thread, as the settings are).
+    static SCHANUEL_USES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The number of the decisions taken by Schanuel's conjecture so far: a caller
+/// compares it before and after a computation to know whether its verdicts depend
+/// on the conjecture (`schanuel_uses`).
+pub fn schanuel_uses() -> u64 {
+    SCHANUEL_USES.with(Cell::get)
+}
+
+/// The check of an answer `elementary + nonelementary` of the Risch algorithm for
+/// the integral of `f` found with Schanuel's conjecture ([`schanuel_uses`] grew from
+/// `uses_before`): the elementary part must differentiate to `f` minus the integrand
+/// of the nonelementary part ([`crate::integrals::indefinite::is_antiderivative`]),
+/// so that the antiderivatives returned do not depend on the conjecture, only the
+/// verdicts "nonelementary" do. `NotImplementedError` when the check fails or decides
+/// nothing; nothing to do when the conjecture was not used (`uses_before` equal to
+/// the count) (`check_under_schanuel`).
+pub fn check_under_schanuel(
+    f: &Basic,
+    x: &Basic,
+    uses_before: Option<u64>,
+    elementary: &Basic,
+    nonelementary: &Basic,
+) -> PolyResult<()> {
+    // (`None`, a count which is never reached, checks the answer always: Python's -1)
+    if uses_before == Some(schanuel_uses()) {
+        return Ok(());
+    }
+    let remainder: Basic = if matches!(nonelementary.head(), Head::NonElementaryIntegral) {
+        nonelementary.args()[0].clone()
+    } else if *nonelementary == Basic::zero() {
+        Basic::zero()
+    } else {
+        return Err(PolyError::NotImplemented(format!(
+            "The nonelementary part {} was not understood.",
+            nonelementary
+        )));
+    };
+    let integrand: Basic = add(&[f.clone(), mul(&[int(-1), remainder])?])?;
+    if crate::integrals::indefinite::is_antiderivative(elementary, &integrand, x, &[])? != Some(true) {
+        return Err(PolyError::NotImplemented(format!(
+            "The antiderivative {} of {}, found with Schanuel's conjecture, failed the check by differentiation.",
+            elementary, integrand
+        )));
+    }
+    Ok(())
+}
+
+/// `EulerGamma` and `Catalan`: under `settings().assume_schanuel` transcendental
+/// numbers algebraically independent of all the other constants (an assumption of
+/// its own, beyond Schanuel's conjecture) (`_assumed_transcendental`).
+fn assumed_transcendental(g: &Basic) -> bool {
+    matches!(g.head(), Head::EulerGamma | Head::Catalan)
+}
+
+/// The atoms which Schanuel's conjecture makes algebraically independent over the
+/// algebraic numbers: the exponential atoms (the exponentials of a basis over `ZZ`
+/// of the lattice of the algebraic exponents), `pi`, the `log(p)` for the primes
+/// `p`, and `log(pi)` (`_schanuel_atom`).
+fn schanuel_atom(g: &Basic) -> PolyResult<bool> {
+    Ok(matches!(kind(g)?, Kind::Exp | Kind::Log) || *g == log(&Basic::pi())?)
+}
+
+/// Whether the distinct monomials `ms` are linearly independent over the algebraic
+/// numbers under Schanuel's conjecture and the assumption on `EulerGamma` and
+/// `Catalan`.
+///
+/// Schanuel's conjecture: if `z_1, ..., z_n` are linearly independent over `QQ`, then
+/// `QQ(z_1, ..., z_n, exp(z_1), ..., exp(z_n))` has transcendence degree at least
+/// `n`. Take the `z` the exponents `gamma_i` of the exponential atoms (algebraic, a
+/// lattice basis), the `log(p)`, `I*pi` and `log(pi)`: they are linearly independent
+/// over `QQ` (Baker's theorem for the first three kinds; a relation with `log(pi)`
+/// would make `pi` algebraic over `QQ(exp(gamma))` for an algebraic `gamma`, which
+/// the conjecture for `gamma, I*pi` excludes), and the field is
+/// `QQbar(exp(gamma_i), log(p), pi, log(pi))`: these are then algebraically
+/// independent, so their distinct monomials are linearly independent over `QQbar`.
+/// `EulerGamma` and `Catalan` are taken to be independent of everything: the
+/// monomials are grouped by their powers of them, each group decided apart
+/// (`_schanuel_independent`).
+fn schanuel_independent(ms: &[MonomialKey]) -> PolyResult<bool> {
+    if ms.iter().flatten().any(|(g, _)| assumed_transcendental(g)) {
+        let mut groups: BTreeMap<MonomialKey, Vec<MonomialKey>> = BTreeMap::new();
+        for m in ms {
+            let (key, rest): (MonomialKey, MonomialKey) =
+                m.iter().cloned().partition(|(g, _)| assumed_transcendental(g));
+            groups.entry(key).or_default().push(rest);
+        }
+        for rest in groups.values() {
+            if rest.len() > 1 && proved_obstacle(rest)?.is_some() && !schanuel_independent(rest)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    for (g, _) in ms.iter().flatten() {
+        if !schanuel_atom(g)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// [`independence_obstacle`] by the theorems only (the distinct monomials `ms`, at
+/// least two) (`_proved_obstacle`).
+fn proved_obstacle(ms: &[MonomialKey]) -> PolyResult<Option<String>> {
     let names = || -> PolyResult<String> {
         let mut found: Vec<String> = ms
             .iter()
-            .map(|m| Ok(basis_element(m)?.to_string()))
+            .map(|m| Ok(constant_value(&basis_element(m)?)?.to_string()))
             .collect::<PolyResult<_>>()?;
         found.sort();
         Ok(found.join(", "))
@@ -845,7 +1402,11 @@ pub fn rational_equations(row: &[RationalFunction], rhs: &RationalFunction) -> P
         None => independence_obstacle(&kernel_parts)?,
     };
     if let Some(obstacle) = obstacle {
-        let kernels: BTreeSet<String> = kernel_parts.iter().flatten().map(|(g, _)| g.to_string()).collect();
+        let kernels: BTreeSet<String> = kernel_parts
+            .iter()
+            .flatten()
+            .map(|(g, _)| Ok(constant_value(g)?.to_string()))
+            .collect::<PolyResult<_>>()?;
         let kernels: Vec<String> = kernels.into_iter().collect();
         return Err(PolyError::NotImplemented(format!(
             "Deciding whether the constants {} are linearly dependent over QQ: {}.",
@@ -917,5 +1478,93 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    fn parse(e: &str) -> Basic {
+        crate::core::parsing::parse(e, true).unwrap()
+    }
+
+    /// The integral of each `f`, with what is wrong about it: an error, or not an
+    /// elementary antiderivative by the derivative.
+    fn wrong_integrals(integrands: &[&str]) -> Vec<String> {
+        let x: Basic = parse("x");
+        let mut wrong: Vec<String> = Vec::new();
+        for f in integrands {
+            let integrand: Basic = parse(f);
+            let found =
+                super::super::risch::risch_integrate(&integrand, &x, None, "log", None, "piecewise").and_then(|g| {
+                    let checked = crate::integrals::indefinite::is_antiderivative(&g, &integrand, &x, &[])?;
+                    Ok((g, checked))
+                });
+            match found {
+                Ok((_, Some(true))) => {}
+                other => wrong.push(format!("{}: {:?}", f, other.map(|(g, c)| (g.to_string(), c)))),
+            }
+        }
+        wrong
+    }
+
+    // (`integrals/risch/tests/test_round30_C1.py`)
+    #[test]
+    fn powers_with_constant_exponents() {
+        let wrong: Vec<String> = wrong_integrals(&[
+            "x**pi",
+            "x**log(2)",
+            "x**y",
+            "x**sqrt(2)*log(x)",
+            "x**(1 + I)",
+            "(x + 1)**pi*x",
+            "x**pi/((x**pi + 1)*x)",
+            "log(x)**pi/x",
+            "exp(x)**pi",
+            "(x**2)**pi",
+            "x**pi*(2*x)**pi",
+            "x**(log(4)/log(2))",
+            "log(x**y)",
+        ]);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn hidden_relations() {
+        let wrong: Vec<String> = wrong_integrals(&[
+            "exp(x)/((exp(x) - exp(1/2))*(exp(2*x) - E))",
+            "1/((exp(x) - E)*(exp(x/2) - exp(1/2)))",
+            "1/(x*(log(x) - log(4))*(log(x) - 2*log(2)))",
+            "4**x/(2**x*log(4) - 2*log(2))",
+            "1/(x*(log(4*x) - 2*log(2))*log(x))",
+            "1/((exp(x + 1/2) - E)*(exp(2*x) - E))",
+            "GoldenRatio/((x - GoldenRatio)*(x - (1 + sqrt(5))/2))",
+        ]);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        let rule: Rule = constant_relations(&[parse("E + exp(3/2)")], &[], &[]).unwrap();
+        let value: &Basic = in_rule(&rule, &Basic::e()).unwrap();
+        assert_eq!(constant_value(value).unwrap(), Basic::e());
+        assert_ne!(*value, Basic::e());
+        assert!(constant_relations(&[parse("log(5) + log(6)")], &[], &[])
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn schanuel_conjecture() {
+        let integrands: [&str; 5] = [
+            "exp(pi*x) + exp(E*x)",
+            "exp(EulerGamma*x) + exp(x)",
+            "exp(x*log(2)**2) + exp(x*log(3))",
+            "pi**x + E**x",
+            "x**EulerGamma",
+        ];
+        // refused by default
+        assert_eq!(wrong_integrals(&integrands).len(), integrands.len());
+        let _assumed = crate::settings::configure(&crate::settings::Changes {
+            assume_schanuel: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+        let before: u64 = schanuel_uses();
+        let wrong: Vec<String> = wrong_integrals(&integrands);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert!(schanuel_uses() > before);
     }
 }

@@ -475,6 +475,10 @@ impl DifferentialExtension {
             atans = update_sets(&atans, &atoms(&de.newf, &|n| is_fn(n, &[Function::Atan])), &generic);
             atan_new_extension = de.atan_part(&atans)?;
         }
+        // the hidden relations between the constants of a rational function (the
+        // golden ratio next to sqrt(5)), or of those which the last pass took out of
+        // its functions (constants)
+        de.normalize_constants()?;
         let (fa, fd) = frac_in_expr(&de.newf, &de.t, false)?;
         de.fa = fa;
         de.fd = fd;
@@ -519,6 +523,18 @@ impl DifferentialExtension {
         };
         de.auto_attrs();
         de
+    }
+
+    /// A copy of the extension with other derivations of its generators, at the same
+    /// level.
+    pub(crate) fn with_derivations(&self, D: Vec<TowerPoly>) -> PolyResult<Self> {
+        let mut copy: DifferentialExtension = self.clone();
+        copy.D = D;
+        copy.auto_attrs();
+        while copy.level > self.level {
+            copy.decrement_level()?;
+        }
+        Ok(copy)
     }
 
     fn next_t(&mut self) -> Basic {
@@ -639,6 +655,9 @@ impl DifferentialExtension {
             }
         }
         self.newf = xrep(&self.newf, &subs_map)?;
+        // the hidden relations between the numerical constants (E next to exp(1/2),
+        // log(4) next to log(2)) removed before the field is built
+        self.normalize_constants()?;
         let t_list: Vec<Basic> = self.T.clone();
         let mut exps = update_sets(&exps, &atoms(&self.newf, &|n| is_fn(n, &[Function::Exp])), &|i| {
             is_rational_function(&i.args()[0], &t_list) && has_any(&i.args()[0], &t_list)
@@ -696,7 +715,185 @@ impl DifferentialExtension {
             self.newf = xrep(&self.newf, &[(old, newterm.clone())])?;
             exps.push(newterm);
         }
+
+        // Powers b**c of a function b of the tower with a constant exponent c which
+        // is not a rational number (x**pi, x**log(2), x**sqrt(2), (x + 1)**y): b**c
+        // == exp(c*log(b)), the definition of the principal power, a
+        // hyperexponential monomial over the tower with log(b) in it (built by
+        // exp_part on the next pass, which decides whether c is rational by the
+        // structure theorem)
+        // (log(b**c) is left to rewrite_logs, which writes it c*log(b))
+        let mut constpows: Vec<Basic> = Vec::new();
+        for p in smaller_first(atoms(&self.newf, &|n| n.is_pow())) {
+            if self.constant_exponent(&p)? {
+                constpows.push(p);
+            }
+        }
+        for i in &constpows {
+            if !self.outside_logs(i)?.has(i) {
+                continue;
+            }
+            let (newterm, added) = self.power_through_log(i)?;
+            if added {
+                log_new_extension = true;
+            }
+            let protected: Vec<(Basic, Basic)> = self.logs_of(i);
+            let back: Vec<(Basic, Basic)> = protected.iter().map(|(lg, d)| (d.clone(), lg.clone())).collect();
+            let hidden: Basic = xrep(&self.newf, &protected)?;
+            self.newf = xrep(&xrep(&hidden, &[(i.clone(), newterm)])?, &back)?;
+        }
+        // (the logarithms of numbers made by the powers of numbers: 4**x next to
+        // log(2))
+        if self.normalize_constants()? || !constpows.is_empty() {
+            let t_now: Vec<Basic> = self.T.clone();
+            exps = update_sets(&exps, &atoms(&self.newf, &|n| is_fn(n, &[Function::Exp])), &|e| {
+                is_rational_function(&e.args()[0], &t_now) && has_any(&e.args()[0], &t_now)
+            });
+        }
         Ok((exps, pows, numpows, sympows, log_new_extension))
+    }
+
+    /// Rewrite the numerical constants of the integrand, of the arguments and of the
+    /// derivations of the tower so that the generators of the field have no hidden
+    /// algebraic relation ([`super::constants::constant_relations`]): related
+    /// logarithms of rational numbers as sums of `log(p)` and `I*pi`, related
+    /// exponentials of algebraic numbers as products of powers of
+    /// [`super::constants::ExponentialAtom`], restored on backsubstitution. Whether
+    /// anything was rewritten (`_normalize_constants`).
+    fn normalize_constants(&mut self) -> PolyResult<bool> {
+        use super::constants::{atom_exponent, constant_relations};
+        let mut exprs: Vec<Basic> = vec![self.newf.clone()];
+        exprs.extend(self.extargs.iter().flatten().cloned());
+        let elements: Vec<RationalFunction> = self.D.iter().flat_map(|d| d.rep.iter().cloned()).collect();
+        let rule: Vec<(Basic, Basic)> = constant_relations(&exprs, &elements, &self.T)?;
+        if rule.is_empty() {
+            return Ok(false);
+        }
+        let element_rule: Vec<(Basic, RationalFunction)> = rule
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), element(v)?)))
+            .collect::<PolyResult<_>>()?;
+        self.newf = xrep(&self.newf, &rule)?;
+        for arg in self.extargs.iter_mut().flatten() {
+            *arg = xrep(arg, &rule)?;
+        }
+        for d in &mut self.D {
+            let rep: Vec<RationalFunction> = d
+                .rep
+                .iter()
+                .map(|c| c.xreplace(&element_rule))
+                .collect::<PolyResult<_>>()?;
+            *d = TowerPoly::new(rep, &d.gen);
+        }
+        for (_, value) in &rule {
+            let mut symbols: Vec<Basic> = value.free_symbols().into_iter().collect();
+            symbols.sort_by_cached_key(|s| s.to_string());
+            for s in symbols {
+                if let Some(exponent) = atom_exponent(&s) {
+                    if !self.backsubs.iter().any(|(a, _)| *a == s) {
+                        let number: Basic = exp(exponent)?;
+                        self.backsubs.push((s, number));
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The logarithms `log(p)` of the integrand, each with a new dummy.
+    fn logs_of(&self, p: &Basic) -> Vec<(Basic, Basic)> {
+        atoms(&self.newf, &|n| is_fn(n, &[Function::Log]) && n.args()[0] == *p)
+            .into_iter()
+            .map(|lg| (lg, unique_dummy("log_of_power")))
+            .collect()
+    }
+
+    /// The integrand with the logarithms `log(p)` replaced by dummies
+    /// (`_outside_logs`).
+    fn outside_logs(&self, p: &Basic) -> R {
+        xrep(&self.newf, &self.logs_of(p))
+    }
+
+    /// Whether `p` is a power `b**c` of a rational function `b` of the tower with a
+    /// constant exponent `c` which is not a rational number (a rational exponent
+    /// makes an algebraic function, which the transcendental tower does not
+    /// represent), and which the field represents (no floating point number)
+    /// (`_constant_exponent`).
+    fn constant_exponent(&self, p: &Basic) -> PolyResult<bool> {
+        if !p.is_pow() || matches!(p.args()[1].head(), Head::Rational { .. }) {
+            return Ok(false);
+        }
+        let (base, c) = (&p.args()[0], &p.args()[1]);
+        if has_any(c, &self.T) || !has_any(base, &self.T) || !is_rational_function(base, &self.T) {
+            return Ok(false);
+        }
+        if c.preorder().iter().any(Basic::is_float) {
+            return Ok(false);
+        }
+        match element(c) {
+            Ok(_) => Ok(true),
+            Err(e) if unsupported_constant(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `i == b**c` (`c` free of the tower) as `exp(c*log(b))` over the tower, with
+    /// `log(b)` written in it, and whether a new logarithmic monomial was added for
+    /// it.
+    ///
+    /// When `Db/b` is not the derivative of an element of the tower (the structure
+    /// theorem, [`super::prde::is_deriv_k`]), `log(b)` is a new logarithmic monomial
+    /// `t` and `b**c == exp(c*t)` exactly. Otherwise `log(b) == u + log(const)` up to
+    /// a locally constant term (`log(x**2) == 2*log(x)` only where `-pi/2 < arg(x) <=
+    /// pi/2`): `b**c == r*exp(c*(u + log(const)))` with the ratio `r` an opaque
+    /// constant, restored on backsubstitution, unless `u` is a logarithm of the tower
+    /// with coefficient one and `const > 0` (then `log(b) == log(const) + u`
+    /// everywhere, as in `log_part`) (`_power_through_log`).
+    fn power_through_log(&mut self, i: &Basic) -> PolyResult<(Basic, bool)> {
+        use super::prde::is_deriv_k;
+        let (base, c): (Basic, Basic) = (i.args()[0].clone(), i.args()[1].clone());
+        let mut added: bool = false;
+        let (basea, based) = frac_in_expr(&base, &self.t, false)?;
+        let mut found = is_deriv_k(&basea, &based, self)?;
+        if found.is_none() {
+            // log(b) is a new logarithmic monomial (the logarithm of x**x, of x**pi)
+            added = self.log_part(&[log(&base)?])?;
+            let (basea, based) = frac_in_expr(&base, &self.t, false)?;
+            found = is_deriv_k(&basea, &based, self)?;
+        }
+        let Some((_, u, constant)) = found else {
+            return Err(PolyError::NotImplemented(format!(
+                "The logarithm of {} was not found in the tower.",
+                base
+            )));
+        };
+        let term: Basic = exp(&mul(&[c.clone(), add(&[log(&constant)?, u.clone()])?])?)?;
+        let position: Option<usize> = if u.is_symbol() && u != self.x {
+            self.T.iter().position(|t| *t == u)
+        } else {
+            None
+        };
+        let exact: bool = match position {
+            Some(k) => {
+                crate::core::expr::is(&constant, crate::core::assumptions::Predicate::positive) == Some(true)
+                    && self.exts[k - 1] == Some(Extension::Log)
+                    && is_fn(&self.Tfuncs[k - 1].apply(&self.x)?, &[Function::Log])
+            }
+            None => false,
+        };
+        let concrete: Vec<(Basic, Basic)> = self.concrete()?;
+        let original: Basic = subs_seq(&subs_seq(i, &concrete)?, &self.backsubs)?;
+        if exact {
+            // (the notation of the integrand restored in the answer)
+            let power: Basic = exp(&mul(&[c, log(&subs_seq(&base, &concrete)?)?])?)?;
+            self.backsubs.push((power, original));
+            return Ok((term, added));
+        }
+        let ratio: Basic = unique_dummy("pow_branch");
+        let value: Basic = subs_seq(&subs_seq(&term, &concrete)?, &self.backsubs)?;
+        self.backsubs
+            .push((ratio.clone(), mul(&[original, pw(&value, &int(-1))?])?));
+        Ok((mul(&[ratio, term])?, added))
     }
 
     fn rewrite_logs(&mut self, logs: Vec<Basic>, symlogs: Vec<Basic>) -> PolyResult<(Vec<Basic>, Vec<Basic>)> {
@@ -1185,7 +1382,7 @@ impl DifferentialExtension {
 
 /// `e.as_independent(*T, as_Add=True)`: the terms free of the generators
 /// and the others.
-fn independent_terms(e: &Basic, t: &[Basic]) -> PolyResult<(Basic, Basic)> {
+pub(crate) fn independent_terms(e: &Basic, t: &[Basic]) -> PolyResult<(Basic, Basic)> {
     let terms: Vec<Basic> = crate::core::expr::terms_of(e);
     let free: Vec<Basic> = terms.iter().filter(|a| !has_any(a, t)).cloned().collect();
     let dependent: Vec<Basic> = terms.iter().filter(|a| has_any(a, t)).cloned().collect();
@@ -3225,6 +3422,26 @@ fn joined_exponentials(f: &Basic, x: &Basic) -> R {
 /// `risch_integrate_separate`: `(result, i)`, the elementary part and the
 /// part proved not elementary.
 pub fn risch_integrate_separate(
+    f: &Basic,
+    x: &Basic,
+    extension: Option<DifferentialExtension>,
+    handle_first: &str,
+    rewrite_complex: Option<bool>,
+    conds: &str,
+) -> PolyResult<(Basic, Basic)> {
+    if extension.is_none() && crate::settings::settings().assume_schanuel {
+        // the antiderivatives found with Schanuel's conjecture are checked by
+        // differentiation (constants): only the verdicts "nonelementary" depend on it
+        let uses: u64 = super::constants::schanuel_uses();
+        let (ans, rest) = integrate_separate(f, x, extension, handle_first, rewrite_complex, conds)?;
+        super::constants::check_under_schanuel(f, x, Some(uses), &ans, &rest)?;
+        return Ok((ans, rest));
+    }
+    integrate_separate(f, x, extension, handle_first, rewrite_complex, conds)
+}
+
+/// `_risch_integrate_separate`.
+fn integrate_separate(
     f: &Basic,
     x: &Basic,
     extension: Option<DifferentialExtension>,

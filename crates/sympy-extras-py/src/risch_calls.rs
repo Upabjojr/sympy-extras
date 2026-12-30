@@ -10,8 +10,9 @@ use sympy_extras_core::integrals::risch::polymatrix::FieldMatrix;
 use sympy_extras_core::integrals::risch::risch::{self, DifferentialExtension, Extension, TFunc};
 use sympy_extras_core::integrals::risch::tower::{RationalFunction, TowerPoly};
 use sympy_extras_core::integrals::risch::{
-    algebraic, algebraic_exponential as exponential, algebraic_primitive as primitive, arcs, cancellation, constants,
-    hyperbolic, logderivative as ld, nonlinear, parametric as elementary, prde, radical_tower, ratsols, rde, specials,
+    algebraic, algebraic_exponential as exponential, algebraic_primitive as primitive, algebraic_solutions, arcs,
+    cancellation, constants, hyperbolic, logderivative as ld, nonlinear, parametric as elementary, prde, radical_tower,
+    ratsols, rde, riccati, specials,
 };
 use sympy_extras_core::numbers::Rat;
 use sympy_extras_core::polys::functionfields::function_field;
@@ -301,6 +302,31 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
             specials::other_cancellation_order(&p(0)?, &p(1)?, de)?.map_or_else(none, Basic::int)
         }
         "riccati_special_primes" => primes(specials::riccati_special_primes(de)?)?,
+        // (Tuple(points), the quadratic special polynomial or NONE)
+        "riccati_specials" => {
+            let found = riccati::riccati_specials(de)?;
+            let quadratic: Basic = found.quadratic.map_or_else(|| Ok(none()), |q| q.as_expr())?;
+            tuple(vec![field(&found.points)?, quadratic])
+        }
+        "quadratic_cancellation_order" => {
+            riccati::quadratic_cancellation_order(&p(0)?, &p(1)?, de)?.map_or_else(none, Basic::int)
+        }
+        // Tuple(Tuple(mu, Tuple(coefficients of the factor), trace)...) or NONE
+        "branch_traces" => algebraic_solutions::branch_traces(de)?.map_or_else(none, |traces| {
+            tuple(
+                traces
+                    .into_iter()
+                    .map(|(mu, q, trace)| {
+                        tuple(vec![
+                            Basic::from_rational(mu),
+                            tuple(q.into_iter().map(Basic::from_rational).collect()),
+                            Basic::from_rational(trace),
+                        ])
+                    })
+                    .collect(),
+            )
+        }),
+        "no_algebraic_solutions" => boolean(algebraic_solutions::no_algebraic_solutions(de)?),
         "prde_special_denom" => {
             let (a, b, g, h) = prde::prde_special_denom(&p(0)?, &p(1)?, &p(2)?, &fractions(3)?, de, None)?;
             tuple(vec![a.as_expr()?, b.as_expr()?, pairs(&g)?, h.as_expr()?])
@@ -374,6 +400,11 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
             log_derivative(ld::parametric_log_deriv_complete(&p(0)?, &p(1)?, &p(2)?, &p(3)?, de)?)?
         }
         "log_derivative_space" => affine(ld::log_derivative_space(&element(0)?, &elements(&a[1])?, de, None)?),
+        // (f, Tuple(ws)): (f, Tuple(ws), Tuple(derivations)) in their normal form
+        "normal_tower" => {
+            let (f, ws, copy) = ld::normal_tower(&element(0)?, &elements(&a[1])?, de)?;
+            tuple(vec![f.as_expr()?, field(&ws)?, polys(&copy.as_ref().unwrap_or(de).D)?])
+        }
         // (Tuple(rows), right hand sides, number of unknowns)
         "rational_constant_solutions" => {
             let rows: Vec<Vec<RationalFunction>> = a[0].args().iter().map(elements).collect::<PolyResult<_>>()?;
@@ -433,7 +464,12 @@ fn integral(found: Option<(Basic, Basic)>) -> Basic {
 /// Tuple(operator), y, x)`; `(normalize_constants, Tuple(elements), Tuple(tower))`;
 /// `(independence_obstacle, Tuple(Tuple(Tuple(constant, exponent)...)...))` and
 /// `(generic_obstacle, Tuple(functions))` -> whether there is an obstacle;
-/// `(rational_equations, Tuple(row), rhs)`; `(kovacic_excludes_degree_two, r, x)`.
+/// `(rational_equations, Tuple(row), rhs)`; `(kovacic_excludes_degree_two, r, x)`;
+/// `(rational_riccati_solutions, r, x)` and `(symmetric_square_solutions, r, x)`;
+/// `(constant_relations, Tuple(exprs), Tuple(elements), Tuple(tower))` -> the pairs of the
+/// rule sorted as strings; `(constant_value, e)`; `(check_under_schanuel, f, x, used,
+/// elementary, nonelementary)` -> true when the answer passes the check (`used`: whether
+/// the conjecture was used).
 #[allow(clippy::mutable_key_type)]
 pub(crate) fn risch_forms(a: &[Basic]) -> R {
     Ok(match a[0].to_string().as_str() {
@@ -484,6 +520,32 @@ pub(crate) fn risch_forms(a: &[Basic]) -> R {
                 ]));
             }
             tuple(out)
+        }
+        "rational_riccati_solutions" => field(&riccati::rational_riccati_solutions(
+            &RationalFunction::from_expr(&a[1])?,
+            &a[2],
+        )?)?,
+        "symmetric_square_solutions" => field(&riccati::symmetric_square_solutions(
+            &RationalFunction::from_expr(&a[1])?,
+            &a[2],
+        )?)?,
+        "constant_relations" => {
+            let mut rule: Vec<Basic> = constants::constant_relations(a[1].args(), &elements(&a[2])?, a[3].args())?
+                .into_iter()
+                .map(|(g, value)| tuple(vec![g, value]))
+                .collect();
+            rule.sort_by_cached_key(|pair| pair.to_string());
+            tuple(rule)
+        }
+        "constant_value" => constants::constant_value(&a[1])?,
+        "check_under_schanuel" => {
+            let before: Option<u64> = if a[3] == true_() {
+                None
+            } else {
+                Some(constants::schanuel_uses())
+            };
+            constants::check_under_schanuel(&a[1], &a[2], before, &a[4], &a[5])?;
+            true_()
         }
         "kovacic_excludes_degree_two" => boolean(specials::kovacic_excludes_degree_two(
             &RationalFunction::from_expr(&a[1])?,
