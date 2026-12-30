@@ -2541,4 +2541,81 @@ mod tests {
         assert_eq!(gauge.a.to_string(), "-1/(2*x)");
         assert_eq!(gauge.b, Basic::one());
     }
+
+    /// The doctests of `pullback_solutions`: a rational argument, an integral
+    /// with a parameter, a gauge transformation, Airy's equation.
+    #[test]
+    fn solutions_of_the_reference() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let parsed = |text: &str| crate::core::parsing::parse(text, true).unwrap();
+        let cases: [([&str; 3], &str); 4] = [
+            (
+                [
+                    "x*(x**2 + 1)**2",
+                    "(x**2 - 1)*(x**2 + 1)",
+                    "4*x**3*((x**2 + 1)**2 - n**2)",
+                ],
+                "besselj(n, x**2 + 1); bessely(n, x**2 + 1)",
+            ),
+            (
+                ["x", "2", "-1"],
+                "besseli(1, 2*sqrt(x))/sqrt(x); besselk(1, 2*sqrt(x))/sqrt(x)",
+            ),
+            (
+                ["x**2*(x**2 - 1/9)", "x*(x**2 - 1/3)", "(x**2 - 1/9)**2 - x**2 - 1/9"],
+                "3*besselj(-2/3, x) - besselj(1/3, x)/x; 3*bessely(-2/3, x) - bessely(1/3, x)/x",
+            ),
+            (
+                ["1", "0", "-x"],
+                "sqrt(x)*besseli(1/3, 2*x**(3/2)/3); sqrt(x)*besselk(1/3, 2*x**(3/2)/3)",
+            ),
+        ];
+        for ([a, b, c], expected) in cases {
+            let found = pullback_solutions(&parsed(a), &parsed(b), &parsed(c), &x)
+                .unwrap()
+                .unwrap();
+            let texts: Vec<String> = found.iter().map(|s| s.to_string()).collect();
+            assert_eq!(texts.join("; "), expected);
+        }
+    }
+
+    // TEMPORARY-BEGIN
+    #[test]
+    fn temporary_cases() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let parsed = |text: &str| crate::core::parsing::parse(text, true).unwrap();
+        let cases = std::fs::read_to_string("../../target/cases.txt").unwrap();
+        let mut bad = 0;
+        for line in cases.lines() {
+            let f: Vec<&str> = line.split('|').collect();
+            let (a, b, c) = (parsed(f[2]), parsed(f[3]), parsed(f[4]));
+            let started = std::time::Instant::now();
+            let found = if f[0] == "P" {
+                pullback_solutions(&a, &b, &c, &x)
+            } else {
+                let degree: usize = f[1].parse().unwrap();
+                crate::solvers::hypergeometric_pullbacks::hypergeometric_pullback_solutions(
+                    &a, &b, &c, &x, degree, None,
+                )
+            };
+            let shown = match found {
+                Ok(None) => "NONE".to_string(),
+                Ok(Some(v)) => v.iter().map(|s| s.to_string()).collect::<Vec<_>>().join("; "),
+                Err(e) => format!("ERROR {:?}", e),
+            };
+            let same = shown == f[5];
+            println!(
+                "{} {:.2}s {}",
+                same,
+                started.elapsed().as_secs_f64(),
+                &line[..line.len().min(90)]
+            );
+            if !same {
+                bad += 1;
+                println!("   python {}\n   rust   {}", f[5], shown);
+            }
+        }
+        assert_eq!(bad, 0);
+    }
+    // TEMPORARY-END
 }

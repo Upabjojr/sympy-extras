@@ -1894,7 +1894,7 @@ fn factored(p: &[Rat], x: &Basic) -> PolyResult<(Rat, Basic)> {
     for (g, m) in factors {
         let shown: QPoly = display_coefficients(&monic(&g)?);
         for _ in 0..m {
-            kappa = kappa / &shown[0];
+            kappa /= &shown[0];
         }
         parts.push(pow(&expr_of(&shown, x)?, &int(m as i64))?);
     }
