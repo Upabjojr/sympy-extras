@@ -176,6 +176,7 @@
 
 #![allow(non_snake_case, clippy::type_complexity, clippy::too_many_arguments)]
 
+use super::algebraic::parameter_cases;
 use super::prde::param_risch_de;
 use super::rde::{rational_roots, risch_de};
 use super::risch::{
@@ -1474,21 +1475,6 @@ pub fn integrate_radical_tower(
         Err(e) if is_refusal(&e) => Ok(None),
         found => found,
     }
-}
-
-// WAVE24: owned by exponential (algebraic.rs: `pub fn parameter_cases` with this
-// signature); the stub gives the generic antiderivative without the cases of the
-// isolated values of the parameters.
-fn parameter_cases(
-    _f: &Basic,
-    _x: &Basic,
-    generic: &Basic,
-    _parts: &[Basic],
-    _handle_first: &str,
-    _rewrite_complex: Option<bool>,
-    _conds: &str,
-) -> R {
-    Ok(generic.clone())
 }
 
 /// `_integrate`.
