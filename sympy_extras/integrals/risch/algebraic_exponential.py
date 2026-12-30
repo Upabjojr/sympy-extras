@@ -107,6 +107,19 @@ to the polynomial part. `R` is interpolated from its values at `z = 0,
 algorithm); roots which are constant but not rational are not written
 (``None``).
 
+**A tangent with exponentials.** For real exponents `W`, `e^W` is a
+monomial over `E(\theta)`, `\theta = \tan V` (`W - 2\sqrt{-1}\,rV`
+is not constant), so that the theorem above holds over `E(\theta)`: each
+`Db + W'b = a_W` needs a solution `b \in E(\theta)`. For `a_W` a
+polynomial in `\theta` the solutions are polynomials of degree `\deg
+a_W - 1` (or in `E` when `a_W \in E`; none when `\deg a_W = 1`): the
+coefficient of `\theta^k` of `Db + W'b` is `b_k' + W'b_k + (k + 1) V'
+b_{k+1} + (k - 1) V' b_{k-1}`, which gives `b_n, \ldots, b_1` without
+solving anything, one condition, and one Risch differential equation on
+the curve for `b_0` ([Bronstein]_ section 6.5, the polynomial case over a
+hypertangent monomial). The coefficient without exponential is a rational
+function of `\theta`, integrated as above.
+
 **Sines and cosines** of algebraic functions are written through
 `e^{\pm \sqrt{-1}\, V}`, with the constants `\mathbb{Q}(\sqrt{-1})`; for a
 real integrand the coefficients of conjugate exponents are conjugate and
@@ -145,9 +158,10 @@ What is not done (``None``, the caller then raises
 ``NotImplementedError``): parameters and constants other than rational
 numbers (and `\sqrt{-1}` from the trigonometric functions), exponentials
 inside radicals or of transcendental functions, logarithms (task A2),
-denominators which are not monomials in the exponentials (or a constant
-times a power of `1 + \tan^2 V` in the tangent), a tangent together with
-exponentials or with another tangent, and several constant exponents of
+denominators which are not monomials in the exponentials, residues of the
+tangent which are constant but not rational, a tangent together with
+sines and cosines, with another tangent, or with exponentials whose
+coefficients have denominators in it, and several constant exponents of
 which two or more are not elementary.
 
 Examples
@@ -1557,6 +1571,197 @@ def _integrate_tangent(f: Expr, x: Symbol, node: Expr) -> Optional[tuple[Expr, E
     return answer, NonElementaryIntegral(N, x)
 
 
+# A tangent together with exponentials
+
+def _solve_tangent_rde(a: TanPoly, DW: Element[Number], DV: Element[Number], field: _Field) -> Optional[TanPoly]:
+    r"""The solution `b \in E[\theta]` of `Db + W' b = a`, `\theta = \tan V`
+    (`D\theta = V'(1 + \theta^2)`), `W` real and nonconstant, or ``None``
+    when there is none (then `\int a e^W` is not elementary).
+
+    The solutions are polynomials in `\theta`: a normal factor of the
+    denominator of `b` would remain in that of `Db + W'b` with a higher
+    multiplicity, and a power `(\theta \mp \sqrt{-1})^{-j}` has the
+    coefficient `c' + (W' \mp 2\sqrt{-1}\,j V') c` there, zero only for
+    `c = 0` (`W \mp 2\sqrt{-1}\,jV` is not constant). The coefficient of
+    `\theta^k` of `Db + W'b` is `b_k' + W' b_k + (k + 1) V' b_{k+1} + (k -
+    1) V' b_{k-1}`, so that `\deg b = \deg a - 1` when `\deg a \ge 1`
+    (the leading coefficient `n V' b_n` of degree `n + 1`; `\deg a = 1` has
+    no solution) and `b \in E` when `\deg a = 0`: the coefficients
+    `b_n, \ldots, b_1` follow from those of `\theta^{n+1}, \ldots,
+    \theta^2`, the one of `\theta` is a condition, and `b_0` solves the
+    Risch differential equation `b_0' + W' b_0 = a_0 - V' b_1` on the curve
+    (unique: `e^{-W}` is not algebraic). This is the polynomial case of
+    the Risch differential equation over a hypertangent monomial
+    ([Bronstein]_ section 6.5, `\deg D\theta = 2`)."""
+    E = field.E
+    Kx = E.Kx
+    zero = E.zero()
+    N = _pdeg(a)
+    if N < 0:
+        return {}
+    b: TanPoly = {}
+    if N == 1:
+        return None
+    if N >= 2:
+        n = N - 1
+        b[n] = a[N] * DV.scaled(Kx.from_int(n)).inverse()
+        for k in range(n, 1, -1):
+            b_k = b.get(k, zero)
+            value = a.get(k, zero) - b_k.derivative() - DW * b_k - b.get(k + 1, zero) * DV.scaled(Kx.from_int(k + 1))
+            b[k - 1] = value * DV.scaled(Kx.from_int(k - 1)).inverse()
+        b_1 = b.get(1, zero)
+        if not (b_1.derivative() + DW * b_1 + b.get(2, zero) * DV.scaled(Kx.from_int(2)) - a.get(1, zero)).is_zero():
+            return None
+    rhs = a.get(0, zero) - DV * b.get(1, zero)
+    b_0 = solve_rde_on_curve(E, field.basis, field.orders, DW, rhs)
+    if b_0 is None:
+        return None
+    b[0] = b_0
+    return _cleaned(b)
+
+
+def _integrate_exponentials_tangent(f: Expr, x: Symbol, node: Expr) -> Optional[tuple[Expr, Expr]]:
+    r"""The integral of ``f``, a Laurent polynomial in real exponentials
+    `e^{W}` of algebraic functions (``exp``, ``sinh``, ``cosh``) whose
+    coefficients are polynomials in ``node`` `= \tan V`, `V` algebraic (the
+    coefficient without exponential a rational function of it).
+
+    `e^W` is a monomial over `E(\tan V)` (`W` real: `W - 2\sqrt{-1}\,rV` is
+    not constant), so that by the theorem of the module docstring over
+    `E(\theta)` the integral is elementary exactly when each equation `Db +
+    W' b = a_W` has a solution in `E(\theta)`
+    (:func:`_solve_tangent_rde`) and the coefficient without exponential
+    has an elementary integral (:func:`_integrate_tangent`). ``None`` when
+    ``f`` is not of this form or the integral is not decided."""
+    w = as_expr(node.args[0])
+    if f.has(I) or not _is_algebraic(w, x):
+        return None
+    radicals = _radicals_of(f, x)
+    if not radicals:
+        return None
+    theta = unique_dummy('tan')
+    g = _xrep(f, {node: theta, cot(w): pow(theta, Integer(-1))})
+    expansion = _expansion(g, x)
+    if expansion is None:
+        return None
+    exponentials = expansion.exponentials
+    if any(e.imaginary != _ZERO for e in exponentials) or \
+            any(group.imaginary != _ZERO for group in expansion.groups.values()):
+        # sines and cosines with the tangent: exp(I*U) may be algebraic
+        # over E(tan V) (U = 2*k*V); not handled
+        return None
+    try:
+        field = _Field(add(*radicals), x, RATIONALS)
+        E = field.E
+        V = field.element(w)
+        exponents = [field.element(e.real) for e in exponentials]
+        # the coefficients of the exponents: polynomials in the tangent for
+        # the moving ones, expressions for the constant ones
+        moving: dict[tuple[int, ...], tuple[Element[Number], TanPoly]] = {}
+        constant: list[tuple[Element[Number], Expr]] = []
+        memo: dict[Expr, Optional[tuple[TanPoly, TanPoly]]] = {}
+        for vector, group in expansion.groups.items():
+            W = E.zero()
+            for k, U in zip(vector, exponents):
+                if k:
+                    W = W + U.scaled(E.Kx.from_int(k))
+            if field.is_constant(W):
+                for i, (U, coefficient) in enumerate(constant):
+                    if U == W:
+                        constant[i] = (U, add(coefficient, group.real))
+                        break
+                else:
+                    constant.append((W, group.real))
+                continue
+            fraction = _tan_rational(group.real, theta, x, field, memo)
+            if fraction is None or _pdeg(fraction[1]) != 0:
+                return None
+            moving[vector] = (W, _poly_scaled(fraction[0], fraction[1][0].inverse()))
+    except (ValueError, ZeroDivisionError, ArithmeticError):
+        return None
+    if not moving:
+        return None
+    DV = V.derivative()
+    if DV.is_zero():
+        return None
+    elementary: list[Expr] = []
+    rest: list[Expr] = []
+    solved: dict[tuple[int, ...], TanPoly] = {}
+    for vector, (W, a) in moving.items():
+        if not a:
+            continue
+        atoms = mul(*[pow(e.atom, Integer(k)) for k, e in zip(vector, exponentials) if k])
+        b = _solve_tangent_rde(a, W.derivative(), DV, field)
+        if b is None:
+            rest.append(mul(_poly_expr(a, field, node), atoms))
+        else:
+            solved[vector] = b
+    done: set[tuple[int, ...]] = set()
+    for vector, b in solved.items():
+        if vector in done:
+            continue
+        done.add(vector)
+        opposite = tuple(-k for k in vector)
+        used = [e for k, e in zip(vector, exponentials) if k]
+        if opposite in solved and opposite not in done and all(e.hyperbolic for e in used):
+            # b e^W + o e^-W = (b + o) cosh W + (b - o) sinh W, as the
+            # integrand has them
+            done.add(opposite)
+            other = solved[opposite]
+            argument = add(*[mul(Integer(k), e.real) for k, e in zip(vector, exponentials) if k])
+            elementary.append(add(mul(_poly_expr(_poly_add(b, other), field, node), cosh(argument)),
+                                  mul(_poly_expr(_poly_add(b, other, -1), field, node), sinh(argument))))
+            continue
+        atoms = mul(*[pow(e.atom, Integer(k)) for k, e in zip(vector, exponentials) if k])
+        elementary.append(mul(_poly_expr(b, field, node), atoms))
+    # the components with a constant exponent: kappa*alpha, kappa = exp(c)
+    pieces: list[tuple[Expr, Expr]] = []
+    for W, coefficient in constant:
+        value = _constant_number(field, W)
+        if value is None:
+            return None
+        c, _ = _scalar_expr(value, field.K)
+        alpha = _xrep(coefficient, {theta: node})
+        if alpha != _ZERO:
+            pieces.append((exp(c), alpha))
+    integrals: list[tuple[Expr, Expr]] = []
+    undecided = False
+    for kappa, alpha in pieces:
+        found: Optional[tuple[Expr, Expr]]
+        if alpha.has(node):
+            found = _integrate_tangent(alpha, x, node)
+        else:
+            try:
+                found = _integrate_algebraic_part(alpha, x)
+            except _Undecided:
+                found = None
+        if found is None:
+            undecided = True
+            break
+        A, N = found
+        if isinstance(N, NonElementaryIntegral):
+            N = N.function
+        integrals.append((mul(kappa, A), mul(kappa, N)))
+    if not undecided and sum(1 for _, N in integrals if N != _ZERO) > 1:
+        # several pieces not elementary with transcendental constants kappa
+        undecided = True
+    if undecided:
+        if not rest:
+            return None
+        rest.extend(mul(kappa, alpha) for kappa, alpha in pieces)
+    else:
+        for A, N in integrals:
+            elementary.append(A)
+            if N != _ZERO:
+                rest.append(N)
+    answer = add(*elementary)
+    if not rest:
+        return answer, _ZERO
+    if answer == _ZERO:
+        return _ZERO, NonElementaryIntegral(f, x)
+    return answer, NonElementaryIntegral(add(*rest), x)
+
+
 # Radicals hidden in transcendental functions
 
 #: the functions `L` of the exponents whose doubles have rational
@@ -1888,8 +2093,10 @@ def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') ->
         return None
     arguments = sorted({as_expr(a.args[0]) for a in f.atoms(Tan, Cot) if a.has(x)}, key=default_sort_key)
     if arguments:
-        if len(arguments) > 1 or any(a.has(x) for a in f.atoms(Exp, Sin, Cos, Sinh, Cosh)):
+        if len(arguments) > 1:
             return None
+        if any(a.has(x) for a in f.atoms(Exp, Sin, Cos, Sinh, Cosh)):
+            return _integrate_exponentials_tangent(f, x, tan(arguments[0]))
         return _integrate_tangent(f, x, tan(arguments[0]))
     expansion = _expansion(f, x)
     if expansion is None:

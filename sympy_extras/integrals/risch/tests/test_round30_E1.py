@@ -15,7 +15,7 @@ from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.core.symbol import Symbol
-from sympy_extras.functions import acoth, atan, atanh, cot, exp, log, sqrt, tan
+from sympy_extras.functions import acoth, atan, atanh, cot, exp, log, sinh, sqrt, tan
 from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate, risch_integrate_separate
 
 x = Symbol('x')
@@ -144,3 +144,31 @@ def test_tangent_rational_functions() -> None:
     # no elementary integral: r1/(2 V') is not constant)
     rest = _nonelementary(x**2*cot(Y)/Y + T)
     assert rest.has(T) and not rest.has(cot(Y))
+
+
+# A tangent together with exponentials
+
+def test_tangent_with_exponentials() -> None:
+    T = tan(Y)
+    # D(b e^W) = (Db + W' b) e^W with b a polynomial in tan(V): these raised
+    # NotImplementedError ("Couldn't find an elementary transcendental
+    # extension")
+    assert _check(diff(T*exp(x), x)) == T*exp(x)
+    _check(diff((T**2 + x)*exp(Y), x))
+    _check(diff((T**3*Y + x*T)*exp(x*Y), x))
+    # with sinh and cosh, written back with them
+    F = _check(diff(T*sinh(x), x))
+    assert F.has(sinh(x)) and not F.has(exp(x))
+    # the component without exponential through the tangent's algorithm
+    _check(diff(T*exp(x), x) + x**2*cot(Y)/Y)
+    # Db + W' b has degree deg(b) + 1 in tan(V) (the leading coefficient
+    # n V' b_n), or 0 for b in E: a = tan(V) of degree 1 has no solution
+    # (Bronstein, section 6.5; e^W a monomial over E(tan V))
+    assert _nonelementary(exp(x)*T) == exp(x)*T
+    _nonelementary(x**2*exp(Y)*T/Y)
+    # degree 2: b = b_1 tan(V) with b_1 = 1/V', and the coefficient of
+    # tan(V), b_1' + b_1 = 0, fails
+    _nonelementary(exp(x)*T**2)
+    # an exponential part integrated, the tangent alone not
+    rest = _nonelementary(x**2*exp(Y)/Y + T)
+    assert rest == T

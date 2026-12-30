@@ -264,7 +264,7 @@ def test_not_handled() -> None:
     assert integrate_algebraic_exponential(1/(exp(Y) + 1), x) is None
     # (1/tan(Y) and 1/(tan(Y) + 1) are integrated since round 30: the
     # residue criterion proves them not elementary, test_round30_E1.py)
-    assert integrate_algebraic_exponential(exp(x)*tan(Y), x) is None
+    # (exp(x)*tan(Y) is proved not elementary since round 30)
     # no radical: the transcendental algorithm's
     assert integrate_algebraic_exponential(x*exp(x), x) is None
     with raises(NotImplementedError):
