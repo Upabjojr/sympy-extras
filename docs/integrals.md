@@ -1343,6 +1343,74 @@ norms of degree a hundred and more are factored over the rationals. When
 the residues lie in a field of degree three or more, the logarithmic part
 is written as a sum over the conjugates (`RootSum`).
 
+## Elliptic integrals of trigonometric and hyperbolic functions (`sympy_extras.integrals.elliptic_trigonometric`)
+
+`trigonometric_elliptic_antiderivative(f, x)` integrates a rational
+function of `sin(u)`, `cos(u)` (or `sinh(u)`, `cosh(u)`), `u` linear in
+`x`, and of one square root `sqrt(g)` whose radicand is
+`p + q*sin(u)**2` (also written with `cos(u)**2`, `cos(2*u)`,
+`sin(u)*cos(u)`), `p + q*cos(u) + r*sin(u)`, `p + q*sinh(u)**2`,
+`p + q*cosh(u)**2` or `p + q*cosh(u)`, in Legendre's incomplete integrals
+`elliptic_f(phi, m)`, `elliptic_e(phi, m)`, `elliptic_pi(n, phi, m)` and
+elementary functions (Byrd–Friedman 280–290, DLMF 19.2, 19.7):
+
+- the radicand becomes `A + B*sin(t)**2` by `t = u`, `t = u - pi/4`, the
+  half angle `t = u/2` (after the rotation `u - atan2(r, q)` for a linear
+  combination of `cos(u)` and `sin(u)`), or the Gudermannian `t =
+  atan(sinh(u))` (`sinh(u) = tan(t)`, `cosh(u) = 1/cos(t)`, after the half
+  angle for `cosh(u)`);
+- with `s = sin(t)`, `c = cos(t)`, `D = sqrt(A + B*s**2)` the integrand is
+  `R0(s, c) + T_e(s**2)/D + s*T_o(s**2)/D + c*T_1(s)/D`: the first and the
+  odd parts are elementary (integrated in `x`, in `cos(t)`, `sin(t)` or
+  `sin(t)**2` by the indefinite integration), and `T_e(s**2)/D dt` is
+  `U(w) dw/(2*y)` on the curve `y**2 = w*(1 - w)*(1 - m*w)`, `w = s**2`,
+  reduced by Hermite's method (`sine_reduction`: a pole of order `j + 1` at
+  a point which is not a root of `h = w*(1 - w)*(1 - m*w)` lowered by
+  `(w - r)**(-j)`, every pole at a root `0`, `1`, `1/m` removed, the powers
+  of `w` above the first removed) to `s*c*sqrt(1 - m*s**2)*Q(s**2)` plus
+  `F`, `E` and one `Pi(1/r)` for each simple pole `r` left; the poles are
+  found over the rational numbers, the quadratic number field of the
+  discriminant of a quadratic factor, or the rational functions of the
+  parameters (the typed fields of `_ellipticfractions`);
+- the answer is real where the integrand is: `m = -B/A` when the radicand
+  is positive (`m < 0` kept, `elliptic_f(x, -3)` is real), the reciprocal
+  modulus with the amplitude `asin(sqrt(m)*sin(t))` and the sign
+  `cos(t)/sqrt(cos(t)**2)` when it is positive around `t = k*pi` only,
+  the same after `t -> t + pi/2` when it is positive around `t = pi/2 +
+  k*pi` only, a characteristic `n > 1` replaced by `m/n` with a logarithm
+  of a square (DLMF 19.7.9); with parameters of unknown sign the form for
+  `A > 0` with a factor constant where the integrand is analytic.
+
+Every answer is checked by differentiation at real points before it is
+returned; the tests also check it at complex points, against mpmath's
+quadrature, against the closed forms of Gradshteyn–Ryzhik 3.621.1, and its
+continuity across `pi/2 + k*pi` (see `docs/conventions.md`, *Amplitudes of
+the trigonometric elliptic integrals*).
+
+```python
+>>> import sympy_extras.core as core, sympy_extras.functions as fn
+>>> from sympy_extras.integrals.elliptic_trigonometric import trigonometric_elliptic_antiderivative
+>>> xt = core.Symbol('x')
+>>> trigonometric_elliptic_antiderivative(fn.sin(xt)**2/fn.sqrt(1 - fn.sin(xt)**2/3), xt)
+-3*elliptic_e(x, 1/3) + 3*elliptic_f(x, 1/3)
+>>> trigonometric_elliptic_antiderivative(1/((1 + fn.sin(xt)**2)*fn.sqrt(2 - fn.sin(xt)**2)), xt)
+sqrt(2)*elliptic_pi(-1, x, 1/2)/2
+>>> trigonometric_elliptic_antiderivative(1/fn.sqrt(fn.cos(xt)), xt)
+sqrt(2)*cos(x/2)*elliptic_f(asin(sqrt(2)*sin(x/2)), 1/2)/sqrt(cos(x/2)**2)
+>>> trigonometric_elliptic_antiderivative(fn.sqrt(fn.cosh(xt)), xt)
+2*sqrt(cosh(x))*tanh(x/2) - 2*elliptic_e(atan(sinh(x/2)), -1) + 2*elliptic_f(atan(sinh(x/2)), -1)
+
+```
+
+Not done: a denominator whose roots in `sin(t)**2` lie in a field of
+degree above two over the constants (`1 + sin(x)**2 + sin(x)**6`, and the
+quartics of a factor `2 + sin(x)` after a rotation); the rotation of
+`p + q*sin(u)**2 + r*sin(u)*cos(u)` with `q` and `r` both nonzero (a half
+angle of an `atan2`); `sqrt(p + q*sinh(u))` (a cubic under the root, the
+elliptic integrals of algebraic functions); the special characteristics
+`n = +-sqrt(m)` and the other torsion points, for which `Pi(n)` is `F`
+plus an elementary function, are left as `elliptic_pi`.
+
 ## Integrals over regions: `IntegralByRanges`
 
 `IntegralByRanges(f, condition)` is the integral of `f` over the region of

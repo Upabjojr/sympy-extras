@@ -727,8 +727,8 @@ def _tidy(e: Expr, s: Dummy, c: Dummy) -> Expr:
             counted.append((f, int(k)))
         pairs = _paired(_paired(counted, s, c), c, s)
         product: Expr = constant
-        for f, k in pairs:
-            product = product*f**k
+        for f, j in pairs:
+            product = product*f**j
         rebuilt.append(product)
     return as_expr(rebuilt[0]/rebuilt[1])
 

@@ -41,7 +41,7 @@ COMPLEX = [Rational(7, 10) + Rational(3, 10)*I, Rational(-13, 10) + Rational(1, 
            Rational(29, 10) + Rational(1, 10)*I]
 
 
-def _value(e: Expr, point: Expr, values: Optional[dict[Symbol, Expr]] = None) -> Optional[mpmath.mpc]:
+def _value(e: Expr, point: Expr, values: Optional[dict[Basic, Basic]] = None) -> Optional[mpmath.mpc]:
     rule: dict[Basic, Basic] = {x: point}
     if values:
         rule.update(values)
@@ -67,7 +67,7 @@ def _antiderivative(f: Expr) -> Expr:
     return F
 
 
-def _check(f: Expr, F: Expr, values: Optional[dict[Symbol, Expr]] = None, complex_points: bool = True,
+def _check(f: Expr, F: Expr, values: Optional[dict[Basic, Basic]] = None, complex_points: bool = True,
            real_answer: bool = True, step: int = 1) -> None:
     """``F' = f`` at the real points where ``f`` is finite (at least four
     of them; every ``step``-th point) and at the complex points; ``F``
@@ -211,7 +211,7 @@ def test_complete_integrals() -> None:
 # ---------------------------------------------------------------------------
 
 def test_sine_reduction_against_quadrature() -> None:
-    cases: list[tuple[Expr, Expr]] = [
+    cases: list[tuple[Expr, Rational]] = [
         (w**2, Rational(1, 2)), (w**3 + 1, Rational(-3)), (1/(w*(1 + w)), Rational(1, 2)),
         (1/(1 - w)**2, Rational(1, 3)), (1/(1 - Rational(1, 3)*w)**2, Rational(1, 3)),
         ((w + 2)/(w - 3)**3, Rational(2, 5)), (1/(1 + w + w**2), Rational(1, 2)), (1/(w**2 - 2), Rational(1, 4))]
@@ -351,7 +351,7 @@ def test_parameters() -> None:
     assert _antiderivative(1/sqrt(1 - k**2*sin(x)**2)) == elliptic_f(x, k**2)
     assert _antiderivative(sqrt(1 + k*sin(x)**2)) == elliptic_e(x, -k)
     assert _antiderivative(1/((1 + k*sin(x)**2)*sqrt(1 - sin(x)**2/2))) == elliptic_pi(-k, x, Rational(1, 2))
-    samples: list[dict[Symbol, Expr]] = [{a: Rational(1, 3), b: Rational(2, 5)}, {a: Rational(5, 2), b: Rational(-3, 7)},
+    samples: list[dict[Basic, Basic]] = [{a: Rational(1, 3), b: Rational(2, 5)}, {a: Rational(5, 2), b: Rational(-3, 7)},
                                          {a: Rational(-2), b: Rational(7, 3)}, {a: Rational(1, 2) + I/3, b: Rational(2)}]
     for f in (sqrt(a + b*sin(x)**2), sin(x)**2/sqrt(a - b*sin(x)**2), 1/sqrt(a + b*cos(x))):
         F = _antiderivative(f)

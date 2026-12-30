@@ -8,6 +8,30 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 31, task L2 (trigonometric and hyperbolic elliptic integrals)
+
+- New `sympy_extras.integrals.elliptic_trigonometric`:
+  `trigonometric_elliptic_antiderivative(f, x)` integrates rational
+  functions of `sin(u)`, `cos(u)` (or `sinh(u)`, `cosh(u)`) and of one
+  square root of `p + q*sin(u)**2`, `p + q*cos(u) + r*sin(u)`,
+  `p + q*sinh(u)**2`, `p + q*cosh(u)` (and the forms written with
+  `cos(u)**2`, `cos(2*u)`, `sin(u)*cos(u)`) in `elliptic_f`, `elliptic_e`,
+  `elliptic_pi` and elementary functions, by Hermite's reduction on the
+  curve in `sin(t)**2` (`sine_reduction`), with parameters too. Examples:
+  `sin(x)**2/sqrt(1 - sin(x)**2/3)` gives
+  `-3*elliptic_e(x, 1/3) + 3*elliptic_f(x, 1/3)`,
+  `1/((1 + sin(x)**2)*sqrt(2 - sin(x)**2))` gives
+  `sqrt(2)*elliptic_pi(-1, x, 1/2)/2`, `1/sqrt(cos(x))` and `sqrt(cosh(x))`
+  integrate (they stayed unevaluated in `manualintegrate`).
+- The answers are real where the integrand is and continuous across
+  `pi/2 + k*pi`: `1/sqrt(1 - 4*sin(x)**2)` gives
+  `cos(x)*elliptic_f(asin(2*sin(x)), 1/4)/(2*sqrt(cos(x)**2))`
+  (`manualintegrate` gives `elliptic_f(x, 4)`, complex on
+  `(5*pi/6, 7*pi/6)` where the integrand is real); a characteristic
+  `n > 1` is written through `m/n` and a logarithm of a square. The
+  choices are in `docs/conventions.md`, *Amplitudes of the trigonometric
+  elliptic integrals*.
+
 ### Integration round 30, task C1 (constants in the Risch algorithm)
 
 - `risch_integrate` builds powers with a constant irrational exponent as
