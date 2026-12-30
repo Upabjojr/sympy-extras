@@ -7,7 +7,9 @@
 use sympy_extras_core::core::basic::{Basic, Head};
 use sympy_extras_core::error::{value_error, PolyResult};
 use sympy_extras_core::solvers::linear_ode::{self, LinearOperator};
-use sympy_extras_core::solvers::{series_ode, special, special_check, third_order};
+use sympy_extras_core::solvers::{
+    hypergeometric_pullbacks, series_ode, special, special_check, special_pullbacks, third_order,
+};
 
 type R = PolyResult<Basic>;
 
@@ -38,6 +40,21 @@ fn operator(e: &Basic, x: &Basic) -> LinearOperator {
 
 fn coefficients(l: &LinearOperator) -> Basic {
     tuple(l.coefficients.clone())
+}
+
+/// A natural number.
+fn whole(e: &Basic) -> PolyResult<usize> {
+    e.to_string()
+        .parse()
+        .map_err(|_| value_error(format!("{} is no natural number", e)))
+}
+
+/// A time limit: a number of seconds, or `NONE` for that of the settings.
+fn limit(e: &Basic) -> PolyResult<Option<f64>> {
+    match given(e) {
+        None => Ok(None),
+        Some(e) => Ok(Some(whole(e)? as f64)),
+    }
 }
 
 /// The initial values `Tuple(Tuple(key, value), ...)`.
@@ -92,6 +109,15 @@ fn shown(s: &series_ode::SeriesSolution, closed: bool) -> R {
 /// (solves_by_special_odes, equation, f, value) -> yes | no;
 /// (second_order_equation, node, t), (hermite_split, v, leading, x) -> Tuple of
 /// three | NONE;
+/// (pullback_solutions, a, b, c, x), (hypergeometric_pullback_solutions, a, b, c,
+/// x, max_degree, seconds | NONE) -> Tuple | NONE;
+/// (bessel_pullback, r, x) -> Tuple(f, nu2) | NONE; (whittaker_pullback, r, x) ->
+/// Tuple(f, kappa, mu2) | NONE; (bessel_invariant, f, nu2, x),
+/// (whittaker_invariant, f, kappa, mu2, x) -> expr;
+/// (projective_gauge, r, s, x) -> Tuple(R, A, B) | NONE;
+/// (hypergeometric_pullback, r, x, max_degree, seconds | NONE) -> Tuple(f, e0,
+/// e1, einf) | NONE; (pullback_invariant, f, Tuple(e0, e1, einf), x) -> expr |
+/// NONE;
 /// (classify_point, equation, f, x0) -> the kind;
 /// (series_solution, equation, f, x0 | NONE, n, Tuple(Tuple(key, value), ...),
 /// special values, closed form, numerical checks) -> Tuple of [`shown`];
@@ -121,6 +147,43 @@ pub fn call(a: &[Basic]) -> R {
         )?)),
         "second_order_equation" => Ok(triple(special_check::second_order_equation(&a[1], &a[2])?)),
         "hermite_split" => Ok(triple(linear_ode::hermite_split(&a[1], &a[2], &a[3])?)),
+        "pullback_solutions" => Ok(list_or_none(special_pullbacks::pullback_solutions(
+            &a[1], &a[2], &a[3], &a[4],
+        )?)),
+        "bessel_pullback" => Ok(list_or_none(
+            special_pullbacks::bessel_pullback(&a[1], &a[2])?.map(|p| vec![p.f, p.nu2]),
+        )),
+        "whittaker_pullback" => Ok(list_or_none(
+            special_pullbacks::whittaker_pullback(&a[1], &a[2])?.map(|p| vec![p.f, p.kappa, p.mu2]),
+        )),
+        "bessel_invariant" => special_pullbacks::bessel_invariant(&a[1], &a[2], &a[3]),
+        "whittaker_invariant" => special_pullbacks::whittaker_invariant(&a[1], &a[2], &a[3], &a[4]),
+        "projective_gauge" => Ok(list_or_none(
+            special_pullbacks::projective_gauge(&a[1], &a[2], &a[3])?.map(|g| vec![g.r, g.a, g.b]),
+        )),
+        "hypergeometric_pullback_solutions" => {
+            let (degree, seconds) = (whole(&a[5])?, limit(&a[6])?);
+            Ok(list_or_none(
+                hypergeometric_pullbacks::hypergeometric_pullback_solutions(
+                    &a[1], &a[2], &a[3], &a[4], degree, seconds,
+                )?,
+            ))
+        }
+        "hypergeometric_pullback" => {
+            let (degree, seconds) = (whole(&a[3])?, limit(&a[4])?);
+            let found = hypergeometric_pullbacks::hypergeometric_pullback(&a[1], &a[2], degree, seconds)?;
+            Ok(list_or_none(
+                found.map(|p| vec![p.f, p.exponents.0, p.exponents.1, p.exponents.2]),
+            ))
+        }
+        "pullback_invariant" => {
+            let exponents: (Basic, Basic, Basic) = match a[2].args() {
+                [e0, e1, ei] => (e0.clone(), e1.clone(), ei.clone()),
+                _ => return Err(value_error(format!("{} are no three exponent differences", a[2]))),
+            };
+            let found = hypergeometric_pullbacks::pullback_invariant(&a[1], &exponents, &a[3])?;
+            Ok(found.unwrap_or_else(|| symbol("NONE")))
+        }
         "classify_point" => Ok(symbol(series_ode::classify_point(&a[1], &a[2], &a[3])?.name())),
         "series_solution" => {
             let _guard = sympy_extras_core::settings::configure(&sympy_extras_core::settings::Changes {

@@ -528,7 +528,7 @@ fn match_whittaker(terms: &BTreeMap<i64, Basic>, centre: &Basic) -> PolyResult<O
 /// `sqrt(value2)` with perfect squares recognised: the parameters are
 /// exponent differences, which may be taken with either sign
 /// (`_sqrt_parameter`).
-fn sqrt_parameter(value2: &Basic) -> R {
+pub(crate) fn sqrt_parameter(value2: &Basic) -> R {
     let factored: Basic = match crate::polys::polytools::factor(value2, &[], false, true) {
         Ok(f) => f,
         Err(e) if failure(&e) => value2.clone(),
@@ -570,7 +570,7 @@ fn sqrt_parameter(value2: &Basic) -> R {
 
 /// `e` without its constant factor (and the rational content of a sum)
 /// (`_without_constant`).
-fn without_constant(e: &Basic, x: &Basic) -> R {
+pub(crate) fn without_constant(e: &Basic, x: &Basic) -> R {
     let (constant, rest) = crate::core::expr::as_independent(e, x, false)?;
     let e: Basic = if constant != Basic::zero() && rest != Basic::zero() {
         rest
@@ -587,7 +587,7 @@ fn without_constant(e: &Basic, x: &Basic) -> R {
 }
 
 /// A light simplification (`_tidy`).
-fn tidy(e: &Basic) -> R {
+pub(crate) fn tidy(e: &Basic) -> R {
     let measure = |b: &Basic| crate::core::function::count_ops(b);
     match crate::simplify::powsimp::powsimp(e, false, crate::simplify::powsimp::Combine::Exp, false, &measure) {
         Ok(v) => Ok(v),
@@ -659,7 +659,7 @@ pub fn bessel_solutions(r: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>> 
 /// `W_{kappa, mu}(t)`, and `W_{-kappa, mu}(-t)` where `kappa - mu - 1/2` is a
 /// nonnegative integer (where `W_{kappa, mu}` is a multiple of `M_{kappa,
 /// mu}`) (`_whittaker_second`).
-fn whittaker_second(kappa: &Basic, mu: &Basic, t: &Basic) -> R {
+pub(crate) fn whittaker_second(kappa: &Basic, mu: &Basic, t: &Basic) -> R {
     let polynomial: Basic = in_naturals0(&normal(&sub(&sub(kappa, mu)?, &Basic::half())?)?)?;
     piecewise(&[
         (whittaker_w(&neg(kappa)?, mu, &neg(t)?)?, polynomial),
@@ -1112,7 +1112,7 @@ fn named_hyper(h: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
 
 /// `e` with its `2F1` written with named functions where they are such
 /// ([`named_hyper`]), the rational factors cancelled (`_named`).
-fn named(e: &Basic, x: &Basic) -> R {
+pub(crate) fn named(e: &Basic, x: &Basic) -> R {
     let mut rule: Vec<(Basic, Basic)> = Vec::new();
     for node in e.preorder() {
         if matches!(node.head(), Head::Hyper) && !rule.iter().any(|(n, _)| *n == node) {
@@ -1157,7 +1157,20 @@ pub fn special_solutions(equation: &Basic, f: &Basic) -> PolyResult<Option<Vec<B
         found = hypergeometric(&r, &x, &powers)?.unwrap_or_default();
     }
     if found.is_empty() {
-        return Ok(None);
+        // Bessel and Whittaker functions of a rational argument or of its
+        // square root, then Gauss's function of a rational function of
+        // degree at most 6 (integration round 31, tasks D1 and D2)
+        if let Some(pulled) = crate::solvers::special_pullbacks::pullback_solutions(a2, a1, a0, &x)? {
+            return Ok(Some(pulled));
+        }
+        return crate::solvers::hypergeometric_pullbacks::hypergeometric_pullback_solutions(
+            a2,
+            a1,
+            a0,
+            &x,
+            6,
+            Some(10.0),
+        );
     }
     let mut solutions: Vec<Basic> = Vec::new();
     for z in &found {

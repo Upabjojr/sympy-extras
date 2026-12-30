@@ -2125,7 +2125,7 @@ fn polynomial_or_none(e: &Basic, x: &Basic) -> PolyResult<Option<UPoly>> {
 /// are a number `c`: `exp(Integral(rho))` is `prod g**c * exp(Integral(rest))`
 /// without the `RootSum` of the integration of `c*g'/g` over the roots of `g`
 /// (`_logarithmic_part`).
-fn logarithmic_part(rho: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
+pub(crate) fn logarithmic_part(rho: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
     let nothing = || (Basic::one(), rho.clone());
     let (num, den) = numer_denom(&normal(rho)?)?;
     let Some(num_poly) = polynomial_or_none(&num, x)? else {
