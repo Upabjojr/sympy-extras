@@ -240,7 +240,9 @@ fn sqrt_mod(beta: &TowerPoly, h: &TowerPoly) -> PolyResult<Option<TowerPoly>> {
             };
             let w: TowerPoly = TowerPoly::from_list(&[rf_int(2), RationalFunction::from_fraction(&h1)], x);
             return Ok(Some(
-                w.invert(h)?.mul_ground(&RationalFunction::from_fraction(&root)).rem(h)?,
+                w.invert(h)?
+                    .mul_ground(&RationalFunction::from_fraction(&root))
+                    .rem(h)?,
             ));
         }
         return Err(refused(format!(
@@ -842,10 +844,7 @@ pub fn riccati_specials(de: &DifferentialExtension) -> PolyResult<RiccatiSpecial
         if let Some(phi) = phis.first() {
             let r: &RationalFunction = &normal.r;
             let square: RationalFunction = phi.mul(phi)?;
-            let delta: RationalFunction = r
-                .mul(&rf_int(4))?
-                .sub(&phi.diff(&x)?.mul(&rf_int(2))?)?
-                .sub(&square)?;
+            let delta: RationalFunction = r.mul(&rf_int(4))?.sub(&phi.diff(&x)?.mul(&rf_int(2))?)?.sub(&square)?;
             let missed = || inconsistent("case 2 gave a pair of rational solutions which case 1 missed".to_string());
             if delta.is_zero() {
                 return Err(missed());
@@ -867,10 +866,7 @@ pub fn riccati_specials(de: &DifferentialExtension) -> PolyResult<RiccatiSpecial
                         .sub(&half_p0.mul(phi)?)?
                         .add(&product)?
                         .div(&a.mul(&a)?)?;
-                    quadratic = Some(TowerPoly::from_list(
-                        &[RationalFunction::one(), sum.neg(), last],
-                        &de.t,
-                    ));
+                    quadratic = Some(TowerPoly::from_list(&[RationalFunction::one(), sum.neg(), last], &de.t));
                 }
             }
         }
@@ -958,7 +954,11 @@ fn local_constraint(
     let u: TowerPoly = n1.mul(&d2)?.rem(&modulus)?;
     let v: TowerPoly = n2.mul(&d1)?.rem(&modulus)?;
     if v.is_zero() {
-        return Ok(if u.is_zero() { Constraint::Every } else { Constraint::Never });
+        return Ok(if u.is_zero() {
+            Constraint::Every
+        } else {
+            Constraint::Never
+        });
     }
     if u.is_zero() {
         return Ok(Constraint::Only(Rat::ZERO));

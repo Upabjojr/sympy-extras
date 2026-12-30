@@ -27,10 +27,15 @@
 //! (`deg(Dt) == 2`) there are at most two of them, so `Sirr` follows from one
 //! solution in `k` ([`riccati_special_primes`]), and over `C(x)` it is empty
 //! when Kovacic's necessary conditions exclude algebraic solutions of degree 1
-//! and 2 ([`kovacic_excludes_degree_two`]). For `Dt == eta*P(t)` with `P` of
-//! constant coefficients and `eta == Du`, `u` in `C(x)`, `Sirr` is the set of
-//! the irreducible factors of `P` ([`constant_coefficient_specials`]). The other
-//! nonlinear monomials raise `NotImplementedError`.
+//! and 2 ([`kovacic_excludes_degree_two`]); over `QQ(x)` the complete Kovacic
+//! cases 1 and 2 of [`super::riccati`] decide it otherwise (two conjugate points
+//! over `QQ(sqrt(d))`, or one polynomial of degree 2 irreducible over
+//! `Qbar(x)`). For `Dt == eta*P(t)` with `P` of constant coefficients and `eta ==
+//! Du`, `u` in `C(x)`, `Sirr` is the set of the irreducible factors of `P`
+//! ([`constant_coefficient_specials`]); for other `Dt` of degree 3 or more over
+//! `QQ(x)` it is empty when the residue count of
+//! [`super::algebraic_solutions`] proves that there is no algebraic solution
+//! (`Dt == t**3 + x`). The other nonlinear monomials raise `NotImplementedError`.
 //!
 //! For the degree bound of a linear monomial ([`linear_bound_degree`]) the
 //! coefficient of `t**n` in `Dq` is `D(q_n) + n*eta*q_n`. With `a0` the degree
@@ -57,10 +62,12 @@
 use std::cell::RefCell;
 use std::fmt;
 
+use super::algebraic_solutions::no_algebraic_solutions;
 use super::cancellation::{field_has_i, special_points};
 use super::polymatrix::FieldMatrix;
 use super::prde::{is_log_deriv_k_t_radical_in_field, param_risch_de, parametric_log_deriv, Fraction2};
 use super::rde::{below, order_at, rational_roots, risch_de, Degree, OO};
+use super::riccati::{quadratic_cancellation_order, riccati_specials, RiccatiSpecials};
 use super::risch::{
     derivation, frac_in, hermite_reduce, in_t, integer_lcm, is_non_elementary, pw, Case, DifferentialExtension,
 };
@@ -125,21 +132,28 @@ pub fn has_sqrt_minus_one(de: &DifferentialExtension, polys: &[&TowerPoly]) -> b
 }
 
 /// The derivations of a tower up to a level and its generators (`TowerKey`).
-type TowerKey = (Vec<TowerPoly>, Vec<Basic>);
+pub(super) type TowerKey = (Vec<TowerPoly>, Vec<Basic>);
 
 /// The answers of a function of the tower, at most 256 (the polynomials have
 /// no hash: a search by equality).
-struct TowerCache<T>(Vec<(TowerKey, T)>);
+pub(super) struct TowerCache<T>(Vec<(TowerKey, T)>);
+
+impl<T> TowerCache<T> {
+    /// A cache with no answer.
+    pub(super) const fn empty() -> TowerCache<T> {
+        TowerCache(Vec::new())
+    }
+}
 
 impl<T: Clone> TowerCache<T> {
-    fn get(&self, key: &TowerKey) -> Option<T> {
+    pub(super) fn get(&self, key: &TowerKey) -> Option<T> {
         self.0
             .iter()
             .find(|(k, _)| k.1 == key.1 && k.0 == key.0)
             .map(|(_, v)| v.clone())
     }
 
-    fn insert(&mut self, key: TowerKey, value: T) {
+    pub(super) fn insert(&mut self, key: TowerKey, value: T) {
         if self.0.len() > 256 {
             self.0.clear();
         }
@@ -167,7 +181,7 @@ type ConstantSpecials = (Vec<RationalFunction>, Vec<TowerPoly>);
 /// The special polynomials of degree one and those of higher degree.
 pub type PrimesAndOthers = (Vec<SpecialPrime>, Vec<TowerPoly>);
 
-fn tower_key(de: &DifferentialExtension) -> TowerKey {
+pub(super) fn tower_key(de: &DifferentialExtension) -> TowerKey {
     let top: usize = (de.T.len() as i64 + de.level) as usize;
     (de.D[..=top].to_vec(), de.T[..=top].to_vec())
 }
@@ -222,8 +236,9 @@ pub fn linear_special_point(de: &mut DifferentialExtension) -> PolyResult<Option
 /// ([`riccati_special_primes`]), and for `Dt == eta*P(t)`, `P` with constant
 /// coefficients and `eta` a derivative over `C(x)`, the factors of `P` of degree
 /// one (and two, for rational coefficients: with their square roots)
-/// ([`constant_coefficient_specials`]). `NotImplementedError` for the other
-/// nonlinear monomials, whose special polynomials are not known in general, when
+/// ([`constant_coefficient_specials`]), `[]` for `deg(Dt) >= 3` when
+/// [`no_algebraic_solutions`] proves that `Sirr` is empty. `NotImplementedError` for
+/// the other nonlinear monomials, whose special polynomials are not known in general, when
 /// `P` has another irreducible factor (its roots are constants outside the
 /// field: `t**3 - 2`, `t**2 - a`), and `ValueError` for a hypertangent monomial
 /// without `sqrt(-1)`, whose special polynomial `t**2 + 1` is irreducible
@@ -265,7 +280,13 @@ fn nonlinear_degree_one_primes(de: &mut DifferentialExtension) -> PolyResult<Vec
             answer => return answer,
         }
     } else {
-        constant_coefficient_specials(de)?
+        let found: Option<PrimesAndOthers> = constant_coefficient_specials(de)?;
+        if found.is_none() && no_algebraic_solutions(de)? {
+            // no algebraic solution of theta' == Dt(theta) at all, by the residues on
+            // its curve (algebraic_solutions): Sirr is empty
+            return Ok(Vec::new());
+        }
+        found
     };
     let Some((primes, others)) = found else {
         return Err(PolyError::NotImplemented(format!(
@@ -559,12 +580,17 @@ fn riccati_point(de: &DifferentialExtension) -> PolyResult<Option<RationalFuncti
 /// Over `k == C(x)`, when the necessary conditions of Kovacic's cases 1 and 2
 /// fail for the normal form ([`kovacic_excludes_degree_two`]), there is no
 /// solution of degree 1 or 2 and `Sirr` is empty: `Dt == t**2 + x` (Airy), `t**2 +
-/// 1/x`.
+/// 1/x`. Otherwise, over `k == QQ(x)`, the complete Kovacic cases 1 and 2
+/// ([`riccati_specials`]) decide `Sirr`: empty (`Dt == t**2 - x**2`), or two points
+/// conjugate over `QQ(sqrt(d))` (`Dt == t**2 + 2/x**2`: `sqrt(-7)`), both of the
+/// first kind.
 ///
 /// `NotImplementedError` for the other nonlinear monomials, when no special
-/// polynomial of degree one is found and none is excluded (a special polynomial
-/// of degree 2 with nonconstant roots, Kovacic's case 2, is not computed), and
-/// for a special polynomial of the second kind (`riccati_special_primes`).
+/// polynomial of degree one is found above `C(x)`, when the special polynomial is of
+/// degree 2 with roots of degree 2 over `Qbar(x)` (it is not of degree one: the
+/// callers which handle it use [`riccati_specials`]), when [`super::riccati`]
+/// refuses (parameters, algebraic constants), and for a special polynomial of the
+/// second kind (`riccati_special_primes`).
 pub fn riccati_special_primes(de: &mut DifferentialExtension) -> PolyResult<Vec<SpecialPrime>> {
     let d: TowerPoly = in_t(&de.d, de)?;
     if d.degree(None) != 2 || de.case != Case::OtherNonlinear {
@@ -578,7 +604,10 @@ pub fn riccati_special_primes(de: &mut DifferentialExtension) -> PolyResult<Vec<
     if let Some(known) = RICCATI_PRIMES.with(|c| c.borrow().get(&key)) {
         return known.iter().map(|alpha| SpecialPrime::new(alpha, de)).collect();
     }
-    let Some(alpha1) = riccati_point(de)? else {
+    let point: Option<RationalFunction> = riccati_point(de)?;
+    let alpha1: RationalFunction = if let Some(alpha1) = point {
+        alpha1
+    } else {
         if is_base_level(de) && kovacic_excludes_degree_two(&riccati_normal_form(de)?, &de.T[0])? {
             // no algebraic solution of degree 1 or 2: Sirr is empty (a special
             // polynomial's roots are algebraic solutions of the Riccati equation,
@@ -586,11 +615,37 @@ pub fn riccati_special_primes(de: &mut DifferentialExtension) -> PolyResult<Vec<
             RICCATI_PRIMES.with(|c| c.borrow_mut().insert(key, Vec::new()));
             return Ok(Vec::new());
         }
-        return Err(PolyError::NotImplemented(format!(
-            "The special polynomials of the Riccati monomial {} with Dt == {} are not known: no special polynomial of degree one was found.",
-            de.t,
-            d.as_expr()?
-        )));
+        if !is_base_level(de) {
+            return Err(PolyError::NotImplemented(format!(
+                "The special polynomials of the Riccati monomial {} with Dt == {} are not known: no special polynomial of degree one was found.",
+                de.t,
+                d.as_expr()?
+            )));
+        }
+        // Kovacic's cases 1 and 2, complete over QQ (riccati): every special
+        // polynomial, or NotImplementedError
+        let mut found: RiccatiSpecials = riccati_specials(de)?;
+        if let Some(quadratic) = &found.quadratic {
+            return Err(PolyError::NotImplemented(format!(
+                "The special polynomial {} of the Riccati monomial {} has degree 2 and roots of degree 2 over Qbar(x) (riccati.riccati_specials).",
+                quadratic.as_expr()?,
+                de.t
+            )));
+        }
+        if found.points.len() != 1 {
+            // none, or two (of the first kind: (t - alpha1)/(t - alpha2) is a
+            // hyperexponential monomial over k(alpha1, alpha2))
+            let mut pair: Vec<SpecialPrime> = found
+                .points
+                .iter()
+                .map(|alpha| SpecialPrime::new(alpha, de))
+                .collect::<PolyResult<_>>()?;
+            pair.sort_by_cached_key(|q| q.p.to_string());
+            let points: Vec<RationalFunction> = pair.iter().map(|q| q.alpha.clone()).collect();
+            RICCATI_PRIMES.with(|c| c.borrow_mut().insert(key, points));
+            return Ok(pair);
+        }
+        found.points.swap_remove(0)
     };
     let (a, b) = (d.nth(2), d.nth(1));
     let first: SpecialPrime = SpecialPrime::new(&alpha1, de)?;
@@ -686,8 +741,11 @@ pub fn special_orders(
 /// All the special irreducible polynomials of `DE.t`, all of the first kind: those
 /// of degree one ([`degree_one_special_primes`]) and, for `Dt == eta*P(t)` with
 /// constant coefficients over `C(x)`, the factors of `P` whose roots are not in the
-/// field ([`constant_coefficient_specials`]). `NotImplementedError` when they are
-/// not known (`special_primes_and_others`).
+/// field ([`constant_coefficient_specials`]), or the special polynomial of degree 2 of
+/// a Riccati monomial over `QQ(x)` whose roots are of degree 2 over `Qbar(x)`
+/// ([`riccati_specials`]; its order of cancellation in [`special_orders`] is
+/// [`quadratic_cancellation_order`]). `NotImplementedError` when they are not known
+/// (`special_primes_and_others`).
 pub fn special_primes_and_others(de: &mut DifferentialExtension, polys: &[&TowerPoly]) -> PolyResult<PrimesAndOthers> {
     match degree_one_special_primes(de, polys) {
         Ok(primes) => Ok((primes, Vec::new())),
@@ -697,6 +755,17 @@ pub fn special_primes_and_others(de: &mut DifferentialExtension, polys: &[&Tower
             } else {
                 None
             };
+            if found.is_none()
+                && de.case == Case::OtherNonlinear
+                && is_base_level(de)
+                && in_t(&de.d, de)?.degree(None) == 2
+            {
+                // a Riccati monomial over QQ(x) whose special polynomial has roots of
+                // degree 2 over Qbar(x) (riccati_specials)
+                if let Some(quadratic) = riccati_specials(de)?.quadratic {
+                    return Ok((Vec::new(), vec![quadratic]));
+                }
+            }
             found.ok_or(e)
         }
         Err(e) => Err(e),
@@ -752,7 +821,9 @@ pub fn other_cancellation_order(f: &TowerPoly, p: &TowerPoly, de: &DifferentialE
 }
 
 /// [`special_orders`] at a special irreducible `p` of degree 2 or more with
-/// constant coefficients ([`other_cancellation_order`]) (`_other_orders`).
+/// constant coefficients ([`other_cancellation_order`]), or at the quadratic special
+/// polynomial of a Riccati monomial ([`quadratic_cancellation_order`])
+/// (`_other_orders`).
 fn other_orders(
     a: &TowerPoly,
     ba: &TowerPoly,
@@ -773,7 +844,14 @@ fn other_orders(
     if nb == 0 {
         // f == -b/a modulo p, through the inverse of bd*a modulo p
         let f: TowerPoly = ba.mul(&bd.mul(a)?.invert(p)?)?.neg().rem(p)?;
-        if let Some(m) = other_cancellation_order(&f, p, de)? {
+        let order: Option<i64> = if p.all_coeffs().iter().any(|c| c.has(&de.T[..1])) {
+            // the special polynomial of degree 2 of a Riccati monomial, its roots of
+            // degree 2 over Qbar(x) (riccati)
+            quadratic_cancellation_order(&f, p, de)?
+        } else {
+            other_cancellation_order(&f, p, de)?
+        };
+        if let Some(m) = order {
             n = n.min(m);
         }
     }

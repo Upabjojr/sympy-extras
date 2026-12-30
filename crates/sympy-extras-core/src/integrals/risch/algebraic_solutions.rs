@@ -166,14 +166,7 @@ fn power_series(c: &[Element]) -> Series {
 /// s**-e`, at the exponents of `s` up to `top`: `d_i(x)*theta**i == s**(-e*deg(d_i) -
 /// i*P)*D_i(s)*u**i` with `D_i(s) == Sum(d_ij*s**(e*(deg(d_i) - j)))`, a polynomial, and
 /// `u**i` a power series, both with nonnegative exponents (`_residual`).
-fn residual(
-    field: &Field,
-    coefficients: &[Vec<Rat>],
-    c: &[Element],
-    p: i64,
-    e: i64,
-    top: i64,
-) -> PolyResult<Series> {
+fn residual(field: &Field, coefficients: &[Vec<Rat>], c: &[Element], p: i64, e: i64, top: i64) -> PolyResult<Series> {
     let u: Series = power_series(c);
     let mut total: Series = Series::new();
     let mut power: Series = Series::from([(0, vec![Rat::ONE])]);
@@ -400,10 +393,23 @@ mod tests {
                 (rat(1, 3), vec![Rat::ONE, -Rat::ONE, Rat::ONE], rat(4, 9)),
             ])
         );
-        for dt in ["t**4 + x", "t**3 + x**2", "t**3 - x**3", "t**3 + t - x", "2*t**3 + x", "t**5 + x**2 + 1"] {
+        for dt in [
+            "t**4 + x",
+            "t**3 + x**2",
+            "t**3 - x**3",
+            "t**3 + t - x",
+            "2*t**3 + x",
+            "t**5 + x**2 + 1",
+        ] {
             assert!(no_algebraic_solutions(&tower(dt)).unwrap(), "{}", dt);
         }
-        for dt in ["t**3 - x**3 + 1", "t**3 - 2", "t**3 + x*t + 1", "t**3 + 1/x", "t**2 - x**2 + 1"] {
+        for dt in [
+            "t**3 - x**3 + 1",
+            "t**3 - 2",
+            "t**3 + x*t + 1",
+            "t**3 + 1/x",
+            "t**2 - x**2 + 1",
+        ] {
             assert!(!no_algebraic_solutions(&tower(dt)).unwrap(), "{}", dt);
         }
     }

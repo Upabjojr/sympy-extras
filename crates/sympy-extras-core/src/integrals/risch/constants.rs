@@ -649,10 +649,7 @@ pub fn normalize_constants(elements: &[RationalFunction], tower: &[Basic]) -> Po
 
 /// `(1 + sqrt(5))/2`.
 fn golden_ratio_value() -> PolyResult<Basic> {
-    crate::core::mul::div(
-        &add(&[Basic::one(), pw(&int(5), &Basic::half())?])?,
-        &int(2),
-    )
+    crate::core::mul::div(&add(&[Basic::one(), pw(&int(5), &Basic::half())?])?, &int(2))
 }
 
 // ---------------------------------------------------------------------
