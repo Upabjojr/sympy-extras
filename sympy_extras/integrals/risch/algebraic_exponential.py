@@ -2669,11 +2669,9 @@ def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') ->
     if not f.has(x):
         return None
     parameters = sorted(f.free_symbols - {x}, key=default_sort_key)
-    if parameters:
-        if stage == 'last' or any(a.has(x) for a in f.atoms(Tan, Cot, Log, Atanh, Acoth, Atan)):
-            return None
-        return _integrate_parametric_exponentials(f, x, parameters)
-    if stage != 'last' and f.has(Atanh, Acoth, Atan):
+    if parameters and any(a.has(x) for a in f.atoms(Tan, Cot, Log, Atanh, Acoth, Atan)):
+        return None
+    if not parameters and stage != 'last' and f.has(Atanh, Acoth, Atan):
         found = _integrate_hidden_radicals(f, x)
         if found is not None:
             return found
@@ -2684,6 +2682,8 @@ def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') ->
     plain = len(bases) == 1 and all(b.is_rational_function(x) for b in bases)
     if (stage == 'first' and not plain) or (stage == 'last' and plain):
         return None
+    if parameters:
+        return _integrate_parametric_exponentials(f, x, parameters)
     arguments = sorted({as_expr(a.args[0]) for a in f.atoms(Tan, Cot) if a.has(x)}, key=default_sort_key)
     if arguments:
         if len(arguments) > 1:
