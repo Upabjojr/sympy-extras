@@ -178,6 +178,32 @@ remove public functions. Breaking changes are listed here when they happen.
   Not searched: pullbacks over number fields, gauge transformations `y ->
   r0 y + r1 y'`, reducible Gauss equations (see `docs/conventions.md`,
   *Hypergeometric solutions by rational pullbacks*).
+### Integration round 31, task D3
+
+- New module `sympy_extras.solvers.third_order`: third order linear ODEs
+  with rational coefficients solved through second order ones.
+  `third_order_solutions(coefficients, x)` returns a basis or `None`:
+  - a symmetric square of a second order equation
+    (`symmetric_square_root`, van Hoeij's formulas): the products of its
+    solutions, e.g. `besselj(nu, x)**2, besselj(nu, x)*bessely(nu, x),
+    bessely(nu, x)**2` for the square of Bessel's equation, Clausen's
+    `3F2(1/3, 2/3, 1/2; 1, 1; x)` as `hyper((1/6, 1/3), (1,), x)**2` and
+    its companions, products of Airy functions;
+  - generalized hypergeometric equations `0F2`, `1F2`, `2F2`, `3F2` of an
+    argument `lam*(x - c)**k` or `lam/x**k` (`hypergeometric_third_order`):
+    `y''' = x*y` gives `hyper((), (1/2, 3/4), x**4/64)` and its companions;
+  - equations gauge equivalent to a symmetric square, van Hoeij's
+    ReduceOrder 3 -> 2 (ISSAC 2007): `reduce_to_second_order`, with the
+    conics over `Q(x)` solved by the lattice method of van Hoeij and
+    Cremona (`conic_point`) and the gauge transformations with their
+    inverses (`gauge_image`). Van Hoeij's example reduces to
+    `D**2 - (4*x - 2)/x`, as in the paper.
+
+  Before, no solver of the library solved these equations (`dsolve_linear`
+  finds no solution of an irreducible third order equation without
+  hyperexponential solutions); `dsolve_linear` does not call the module
+  yet. Conventions in `docs/conventions.md`, "Third order linear
+  equations".
 
 ### Integration round 30, task C1 (constants in the Risch algorithm)
 
