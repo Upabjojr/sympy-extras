@@ -18,6 +18,7 @@ use crate::core::basic::{Basic, Function, Head, RelOp, UndefinedFunction};
 use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult, NOT_PORTED_PREFIX};
 use crate::integrals::conditions::ConditionalValue;
+use crate::integrals::holonomic_constants::Interval;
 use crate::numbers::{Int, Rat};
 use crate::polys::domains::domain::Domain;
 use crate::polys::domains::gaussiandomains::{GaussianRational, GaussianRationalField, QQ_I};
@@ -111,6 +112,20 @@ fn function_of(name: &str, t: &Basic) -> R {
 }
 fn has_head(e: &Basic, pred: &dyn Fn(&Basic) -> bool) -> bool {
     e.preorder().iter().any(pred)
+}
+
+/// `e.has(nan, zoo, oo, -oo)`
+fn has_infinity(e: &Basic) -> bool {
+    has_head(e, &|n| {
+        matches!(
+            n.head(),
+            Head::NaN | Head::ComplexInfinity | Head::Infinity | Head::NegativeInfinity
+        )
+    })
+}
+/// `e.has(nan, zoo, oo, -oo, Piecewise)`
+fn has_infinity_or_cases(e: &Basic) -> bool {
+    has_infinity(e) || has_head(e, &|n| matches!(n.head(), Head::Piecewise))
 }
 
 /// The trigonometric and hyperbolic functions written as exponentials
@@ -725,9 +740,14 @@ fn denominator_bound(k: &Context, a: &KPoly, b: &KPoly, denominators: &[KPoly]) 
             m = order_s as i64 - 1;
             if order_b == 1 {
                 // a simple pole of q with a positive integer residue rho
-                // allows a pole of order rho of R
+                // allows a pole of order rho of R (the leading terms cancel);
+                // the residue at a root of d is A/(cofactor*d') there (the
+                // bug: without d' the residue at the roots of x**2 + x + 1
+                // was 1 + 2*x, not 1, and x**(t - 1)*(x**2 + x + 1)*exp(-x)
+                // got no first-order recurrence)
                 let cofactor: KPoly = b.quo(&d)?;
-                let residue = (|| -> PolyResult<KPoly> { a.mul(&cofactor.invert(&d)?)?.rem(&d) })();
+                let residue =
+                    (|| -> PolyResult<KPoly> { a.mul(&cofactor.mul(&d.diff(1))?.invert(&d)?)?.rem(&d) })();
                 let residue: Option<KPoly> = match residue {
                     Ok(r) => Some(r),
                     Err(e) if polynomial_failure(&e) => None,
@@ -790,6 +810,13 @@ fn telescope(q: &Basic, p: &Basic, x: &Basic, t: &Basic, order: usize) -> PolyRe
         let last: Basic = ps.last().expect("nonempty").clone();
         ps.push(cancel(&add(&[diff(&last, t, 1)?, mul(&[p.clone(), last])?])?)?);
     }
+    telescope_on(q, &ps, x, t)
+}
+
+/// `(a_0, ..., a_J, R)` with `R' + q R = sum_j a_j p_j` for the rational
+/// functions `p_j` (`d^j F/dt^j / F`, or `F(t + j)/F(t)` for a recurrence),
+/// `None` when there is none with a rational `R` (`_telescope_on`).
+fn telescope_on(q: &Basic, ps: &[Basic], x: &Basic, t: &Basic) -> PolyResult<Option<Telescoped>> {
     let mut exprs: Vec<Basic> = vec![q.clone()];
     exprs.extend(ps.iter().cloned());
     let Some(k) = context(&exprs, x)? else {
@@ -1007,16 +1034,19 @@ pub fn almkvist_zeilberger(
 // ---------------------------------------------------------------------------
 // the differential equation of the integral, and its solution
 
+/// The limit of the certificate at an end of a piece of the range; `None` when
+/// it is infinite or does not exist (the bug: the certificate `-sin(t*x)/t` of
+/// `sin(t*x)/(x*(1 + x**2))` oscillates at infinity, and the equation came out
+/// with the right-hand side `AccumBounds(-1/t, 1/t)`) (`_boundary`).
 fn boundary(g: &Basic, x: &Basic, point: &Basic, direction: &str, assumptions: &[Basic]) -> R2 {
     let value: Option<Basic> =
         attempt(|| crate::assumptions::limits::limit(g, x, point, direction, assumptions, None))?;
     Ok(value.filter(|v| {
-        !has_head(v, &|n| {
-            matches!(
-                n.head(),
-                Head::NaN | Head::ComplexInfinity | Head::Infinity | Head::NegativeInfinity | Head::Piecewise
-            )
-        }) && !v.has(x)
+        !has_infinity(v)
+            && !has_head(v, &|n| {
+                matches!(n.head(), Head::Piecewise | Head::AccumBounds | Head::Limit)
+            })
+            && !v.has(x)
     }))
 }
 
@@ -1210,8 +1240,304 @@ pub(crate) fn solve_constants(equations: &[Basic], constants: &[Basic]) -> PolyR
     ))
 }
 
-/// The solution of the equation of the integral with its constants fixed
-/// by the initial values (`_solve`).
+/// The solution with its constants fixed by the initial values at `t0` (`1`,
+/// `2`, `1/2`, `3`, the first at which they are found): for a parameter not
+/// known to be real, `None` when a step fails (`_solve_at_points`).
+#[allow(clippy::too_many_arguments)]
+fn solve_at_points(
+    coefficients: &[Basic],
+    general: &General,
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    t: &Basic,
+    assumptions: &[Basic],
+) -> R2 {
+    let (solution, constants) = general;
+    let order: usize = coefficients.len() - 1;
+    let points: [Basic; 4] = [int(1), int(2), Basic::half(), int(3)];
+    for t0 in &points {
+        let Some(values) = initial_values(f, x, a, b, t, t0, order, assumptions)? else {
+            continue;
+        };
+        let mut equations: Vec<Basic> = Vec::new();
+        for (j, v) in values.iter().enumerate() {
+            equations.push(sub(
+                &crate::core::subs::subs(&diff(solution, t, j as u64)?, t, t0)?,
+                v,
+            )?);
+        }
+        let Some(solved) = attempt(|| solve_constants(&equations, constants))?.flatten() else {
+            continue;
+        };
+        let assignment: HashMap<Basic, Basic> = constants.iter().cloned().zip(solved).collect();
+        return Ok(Some(crate::core::function::xreplace_evaluated(solution, &assignment)?));
+    }
+    Ok(None)
+}
+
+/// The particular solution and the basis of a general solution linear in the
+/// constants (`_split`).
+fn split(solution: &Basic, constants: &[Basic]) -> PolyResult<Option<General>> {
+    let zeros: HashMap<Basic, Basic> = constants.iter().map(|c| (c.clone(), Basic::zero())).collect();
+    let particular: Basic = crate::core::function::xreplace_evaluated(solution, &zeros)?;
+    let basis: Vec<Basic> = constants
+        .iter()
+        .map(|c| diff(solution, c, 1))
+        .collect::<PolyResult<_>>()?;
+    if basis
+        .iter()
+        .any(|y| *y == Basic::zero() || constants.iter().any(|c| y.has(c)))
+    {
+        return Ok(None);
+    }
+    Ok(Some((particular, basis)))
+}
+
+/// The integral as the solution of its equation, piece by piece: on each
+/// interval of the real parameter between the singular points of the equation
+/// the constants are fixed by
+/// [`crate::integrals::holonomic_constants::fixed_constants`] (the behaviour at
+/// the ends of the interval by dominated convergence, the values at points
+/// inside), each value tidied and checked numerically on its interval when
+/// `settings.numerical_checks` is on. An interval on which the conditions do not
+/// fix the constants is left out of the condition (a value confirmed there by
+/// quadrature would be a numerical identity only). For a parameter not known to
+/// be real the constants are fixed at one point, as before, and the value is
+/// claimed unconditionally. `None` when nothing is found (`_solutions`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solutions(
+    coefficients: &[Basic],
+    eq: &Basic,
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    t: &Basic,
+    assumptions: &[Basic],
+) -> PolyResult<Option<ConditionalValue>> {
+    use crate::integrals::holonomic_constants::{fixed_constants, intervals, parameter_domain, singular_points};
+    let rhs: Basic = eq.args()[1].clone();
+    let Some(general) = general_solution(coefficients, &rhs, t, eq)? else {
+        return Ok(None);
+    };
+    let (solution, constants) = &general;
+    let order: usize = coefficients.len() - 1;
+    if constants.len() != order {
+        return Ok(None);
+    }
+    let domain: Option<Interval> = parameter_domain(t, assumptions)?;
+    let points: Option<Vec<Basic>> = match &domain {
+        Some(d) => singular_points(coefficients, &rhs, t, d)?,
+        None => None,
+    };
+    let parts: Option<General> = if constants.is_empty() {
+        Some((solution.clone(), Vec::new()))
+    } else {
+        split(solution, constants)?
+    };
+    let (Some(domain), Some(points), Some((particular, basis))) = (domain, points, parts) else {
+        let value: Option<Basic> = if constants.is_empty() {
+            Some(solution.clone())
+        } else {
+            solve_at_points(coefficients, &general, f, x, a, b, t, assumptions)?
+        };
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        let value: Basic = tidy(&value, assumptions, &crate::core::logic::true_())?;
+        if has_infinity_or_cases(&value) || !verified(&value, f, x, a, b, assumptions)? {
+            return Ok(None);
+        }
+        return Ok(Some(ConditionalValue::new(value, crate::core::logic::true_())));
+    };
+    let pieces: Vec<Interval> = intervals(&domain, &points);
+    let mut vectors: Vec<Option<Vec<Basic>>> = Vec::new();
+    for j in &pieces {
+        vectors.push(fixed_constants(
+            &particular,
+            &basis,
+            constants,
+            f,
+            x,
+            a,
+            b,
+            t,
+            j,
+            assumptions,
+            true,
+        )?);
+    }
+    // the same solution on two intervals (its constants agree, decided as
+    // the zeros of linear algebra are): written with the simpler constants
+    // (elliptic_k(t**2) for t > 1 too, not a combination of the complete
+    // elliptic integrals at t = 2 and t = 3)
+    for i in 0..vectors.len() {
+        for k in 0..vectors.len() {
+            let (Some(vector), Some(simpler)) = (&vectors[i], &vectors[k]) else {
+                continue;
+            };
+            if i == k || size(simpler) >= size(vector) {
+                continue;
+            }
+            if same_constants(vector, simpler)? {
+                vectors[i] = vectors[k].clone();
+            }
+        }
+    }
+    let mut found: Vec<Option<Basic>> = Vec::new();
+    for (j, fixed) in pieces.iter().zip(&vectors) {
+        let Some(fixed) = fixed else {
+            found.push(None);
+            continue;
+        };
+        let mut terms: Vec<Basic> = vec![particular.clone()];
+        for (c, y) in fixed.iter().zip(&basis) {
+            terms.push(mul(&[c.clone(), y.clone()])?);
+        }
+        let candidate: Basic = tidy(&add(&terms)?, assumptions, &j.condition(t)?)?;
+        let kept: bool =
+            !has_infinity_or_cases(&candidate) && verified_on(&candidate, f, x, a, b, t, j, assumptions)?;
+        found.push(Some(candidate).filter(|_| kept));
+    }
+    if found.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    // the same value on both sides of a singular point at which it and the
+    // integral are continuous (an apparent singularity, 2*t**2 - 1 for
+    // x**2*exp(-x**2)*cos(2*t*x)) holds there too: the intervals are joined
+    let mut joined: Vec<(Interval, Option<Basic>)> = Vec::new();
+    for (j, value_on) in pieces.iter().zip(&found) {
+        let merged: Option<Interval> = match (joined.last(), value_on) {
+            (Some((previous, before)), Some(value))
+                if before.as_ref() == Some(value)
+                    && continuous_across(value, f, x, a, b, t, previous, j, assumptions)? =>
+            {
+                Some(Interval::new(&previous.lower, &j.upper))
+            }
+            _ => None,
+        };
+        if let Some(merged) = merged {
+            joined.pop();
+            joined.push((merged, value_on.clone()));
+        } else {
+            joined.push((j.clone(), value_on.clone()));
+        }
+    }
+    if let [(_, Some(value))] = joined.as_slice() {
+        return Ok(Some(ConditionalValue::new(
+            value.clone(),
+            crate::core::logic::true_(),
+        )));
+    }
+    // one branch per value, its intervals joined
+    let mut branches: Vec<(Basic, Basic)> = Vec::new();
+    for (j, value_on) in &joined {
+        let Some(value) = value_on else {
+            continue;
+        };
+        let condition: Basic = j.condition(t)?;
+        match branches.iter_mut().find(|(v, _)| v == value) {
+            Some(branch) => branch.1 = crate::core::logic::or_(&[branch.1.clone(), condition]),
+            None => branches.push((value.clone(), condition)),
+        }
+    }
+    if let [(value, condition)] = branches.as_slice() {
+        return Ok(Some(ConditionalValue::new(value.clone(), condition.clone())));
+    }
+    let mut condition: Basic = branches[0].1.clone();
+    for (_, c) in &branches[1..] {
+        condition = crate::core::logic::or_(&[condition, c.clone()]);
+    }
+    Ok(Some(ConditionalValue::new(
+        crate::functions::elementary::piecewise::piecewise(&branches)?,
+        condition,
+    )))
+}
+
+fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic) -> R {
+    crate::integrals::marichev::tidy(value, assumptions, condition, None)
+}
+
+/// Whether the value and the integral are continuous at the common end `s` of
+/// two adjacent intervals: the value finite at `s` and equal to its one-sided
+/// limits, the integral dominated on both sides
+/// ([`crate::integrals::holonomic_constants::end_behaviour`])
+/// (`_continuous_across`).
+#[allow(clippy::too_many_arguments)]
+fn continuous_across(
+    value: &Basic,
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    t: &Basic,
+    left: &Interval,
+    right: &Interval,
+    assumptions: &[Basic],
+) -> PolyResult<bool> {
+    let s: &Basic = &left.upper;
+    let at: Basic = crate::core::subs::subs(value, t, s)?;
+    if has_infinity(&at) {
+        return Ok(false);
+    }
+    for direction in ["+", "-"] {
+        let side: Option<Basic> =
+            attempt(|| crate::assumptions::limits::limit(value, t, s, direction, assumptions, None))?;
+        let Some(side) = side else {
+            return Ok(false);
+        };
+        if cancel(&sub(&side, &at)?)? != Basic::zero() {
+            return Ok(false);
+        }
+    }
+    for (j, direction) in [(right, "+"), (left, "-")] {
+        let behaviour = attempt(|| {
+            crate::integrals::holonomic_constants::end_behaviour(
+                f,
+                x,
+                a,
+                b,
+                t,
+                s,
+                direction,
+                j,
+                assumptions,
+                false,
+            )
+        })?;
+        if behaviour.flatten().is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The number of nodes of the expressions (`_size`).
+fn size(values: &[Basic]) -> usize {
+    values.iter().map(Basic::count_nodes).sum()
+}
+
+/// Whether two vectors of constants are equal (each difference zero as
+/// [`crate::solvers::recurr::is_zero`] decides) (`_same_constants`).
+fn same_constants(first: &[Basic], second: &[Basic]) -> PolyResult<bool> {
+    let equal = || -> PolyResult<bool> {
+        for (p, q) in first.iter().zip(second) {
+            if !crate::solvers::recurr::is_zero(&cancel(&sub(p, q)?)?)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    match equal() {
+        Err(e) if polynomial_failure(&e) => Ok(false),
+        other => other,
+    }
+}
+
+/// The solution of the equation of the integral (see [`solutions`]) when it
+/// holds for every value of the parameter, `None` otherwise (`_solve`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve(
     coefficients: &[Basic],
@@ -1223,36 +1549,31 @@ pub(crate) fn solve(
     t: &Basic,
     assumptions: &[Basic],
 ) -> R2 {
-    let rhs: Basic = eq.args()[1].clone();
-    let Some((solution, constants)) = general_solution(coefficients, &rhs, t, eq)? else {
-        return Ok(None);
-    };
-    let order: usize = coefficients.len() - 1;
-    if constants.len() != order {
-        return Ok(None);
+    let found = solutions(coefficients, eq, f, x, a, b, t, assumptions)?;
+    Ok(found
+        .filter(|v| matches!(v.condition.head(), Head::BooleanTrue))
+        .map(|v| v.value))
+}
+
+/// Whether the numerical check (when it is on) does not reject the value on the
+/// interval `J` of the parameter (three samples) (`_verified_on`).
+#[allow(clippy::too_many_arguments)]
+fn verified_on(
+    value: &Basic,
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    t: &Basic,
+    j: &Interval,
+    assumptions: &[Basic],
+) -> PolyResult<bool> {
+    if !crate::settings::settings().numerical_checks {
+        return Ok(true);
     }
-    if constants.is_empty() {
-        return Ok(Some(solution));
-    }
-    let points: [Basic; 4] = [int(1), int(2), Basic::half(), int(3)];
-    for t0 in &points {
-        let Some(values) = initial_values(f, x, a, b, t, t0, order, assumptions)? else {
-            continue;
-        };
-        let mut equations: Vec<Basic> = Vec::new();
-        for (j, v) in values.iter().enumerate() {
-            equations.push(sub(
-                &crate::core::subs::subs(&diff(&solution, t, j as u64)?, t, t0)?,
-                v,
-            )?);
-        }
-        let Some(solved) = attempt(|| solve_constants(&equations, &constants))?.flatten() else {
-            continue;
-        };
-        let assignment: HashMap<Basic, Basic> = constants.iter().cloned().zip(solved).collect();
-        return Ok(Some(crate::core::function::xreplace_evaluated(&solution, &assignment)?));
-    }
-    Ok(None)
+    let mut on: Vec<Basic> = vec![j.condition(t)?];
+    on.extend(assumptions.iter().cloned());
+    Ok(crate::integrals::definite::verify_numerically(value, f, x, a, b, &on, 3, &[])? != Some(false))
 }
 
 /// Whether the numerical check (when it is on) does not reject the value
@@ -1271,8 +1592,19 @@ pub(crate) fn verified(
     Ok(crate::integrals::definite::verify_numerically(value, f, x, a, b, assumptions, 2, &[])? != Some(false))
 }
 
-/// `Integral(F, (x, a, b))` as a function of the parameter `t` by the
-/// holonomic method (`holonomic_integral`).
+/// `Integral(F, (x, a, b))` as a function of the parameter `t` by the holonomic
+/// method: the differential equation of [`holonomic_ode`] (the telescoper of
+/// [`crate::integrals::reduction::reduction_telescoper`] when the ansatz finds
+/// none) solved by the linear ODE solvers, its constants fixed on each interval
+/// of the real parameter between the singular points of the equation by the
+/// behaviour of the integral at the ends of the interval (dominated convergence)
+/// and by its values at points inside computed by
+/// [`crate::integrals::definite::definite_integral`]
+/// ([`crate::integrals::holonomic_constants`]). The value is a `Piecewise` of the
+/// intervals when it differs from one to another, under the condition that the
+/// parameter lies in one which got a value; for a parameter not known to be real
+/// the constants are fixed at one point (`1`, `2`, `1/2`, `3`) and the value is
+/// unconditional (`holonomic_integral`).
 pub fn holonomic_integral(
     f: &Basic,
     x: &Basic,
@@ -1281,19 +1613,581 @@ pub fn holonomic_integral(
     t: &Basic,
     assumptions: &[Basic],
 ) -> PolyResult<Option<ConditionalValue>> {
-    let Some(telescoper) = almkvist_zeilberger(f, x, t, 4, 0)? else {
+    let mut telescoper: Option<DifferentialTelescoper> = almkvist_zeilberger(f, x, t, 4, 0)?;
+    if telescoper.is_none() {
+        telescoper = crate::integrals::reduction::reduction_telescoper(f, x, t, 6)?;
+    }
+    let Some(telescoper) = telescoper else {
         return Ok(None);
     };
     let g: Basic = mul(&[telescoper.certificate.clone(), f.clone()])?;
     let Some(eq) = equation(&telescoper.coefficients, &g, x, a, b, t, assumptions, "I")? else {
         return Ok(None);
     };
-    let Some(solution) = solve(&telescoper.coefficients, &eq, f, x, a, b, t, assumptions)? else {
-        return Ok(None);
-    };
-    let value: Basic = crate::integrals::marichev::tidy(&solution, assumptions, &crate::core::logic::true_(), None)?;
-    if !verified(&value, f, x, a, b, assumptions)? {
+    solutions(&telescoper.coefficients, &eq, f, x, a, b, t, assumptions)
+}
+
+// ---------------------------------------------------------------------------
+// recurrences in the parameter: integrals of Mellin type
+
+/// A recurrence `sum_j a_j(t) F(x, t + j) = d(R F)/dx` for an integrand
+/// hyperexponential in `x` whose quotient `sigma = F(x, t + 1)/F(x, t)` is a
+/// rational function of `x` free of `t` (the parameter in exponents: `x**(t -
+/// 1)*(1 - x)**2`); the integral then satisfies `sum_j a_j(t) I(t + j) = [R
+/// F]_a^b` (`ShiftTelescoper`).
+#[derive(Clone, Debug)]
+pub struct ShiftTelescoper {
+    pub term: Basic,
+    pub x: Basic,
+    pub t: Basic,
+    pub coefficients: Vec<Basic>,
+    pub certificate: Basic,
+}
+
+impl ShiftTelescoper {
+    /// `order`
+    pub fn order(&self) -> usize {
+        self.coefficients.len() - 1
+    }
+}
+
+/// `F = F_0(x)*prod_i b_i(x)**(k_i*t + c_i)`: the factor `F_0` free of `t`, the
+/// bases `b_i` (rational functions of `x`) with their exponents `k_i*t + c_i`
+/// (`k_i` an integer), and the logarithmic derivative `q` of `F` in `x`
+/// (`_ShiftStructure`).
+pub(crate) struct ShiftStructure {
+    rest: Basic,
+    powers: Vec<(Basic, Basic)>,
+    slopes: Vec<Basic>,
+    q: Basic,
+}
+
+impl ShiftStructure {
+    /// `sigma = F(x, t + 1)/F(x, t) = prod_i b_i**k_i` (`quotient`).
+    fn quotient(&self) -> R {
+        let factors: Vec<Basic> = self
+            .powers
+            .iter()
+            .zip(&self.slopes)
+            .map(|((b, _), k)| pow(b, k))
+            .collect::<PolyResult<_>>()?;
+        cancel(&mul(&factors)?)
+    }
+}
+
+/// The structure of an integrand in which `t` occurs only in exponents `k*t +
+/// c` of rational functions of `x`, `k` an integer, the rest hyperexponential in
+/// `x`; `None` otherwise (`_shift_structure`).
+pub(crate) fn shift_structure(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option<ShiftStructure>> {
+    let mut powers: Vec<(Basic, Basic)> = Vec::new();
+    let mut slopes: Vec<Basic> = Vec::new();
+    let mut q_terms: Vec<Basic> = Vec::new();
+    let mut rest: Vec<Basic> = Vec::new();
+    for factor in crate::core::expr::factors_of(f) {
+        if !factor.has(t) {
+            rest.push(factor);
+            continue;
+        }
+        if !factor.is_pow() {
+            return Ok(None);
+        }
+        let (base, exponent) = (factor.args()[0].clone(), factor.args()[1].clone());
+        if base.has(t) || !is_polynomial(&exponent, t) {
+            return Ok(None);
+        }
+        let k: Basic = diff(&exponent, t, 1)?;
+        if !k.is_integer_value()
+            || k == Basic::zero()
+            || !is_rational_function(&base, std::slice::from_ref(x))
+            || base.free_symbols().iter().any(|s| s != x)
+        {
+            return Ok(None);
+        }
+        q_terms.push(div(&mul(&[exponent.clone(), diff(&base, x, 1)?])?, &base)?);
+        powers.push((base, exponent));
+        slopes.push(k);
+    }
+    if powers.is_empty() {
         return Ok(None);
     }
-    Ok(Some(ConditionalValue::new(value, crate::core::logic::true_())))
+    let f_0: Basic = mul(&rest)?;
+    let q_rest: Option<Basic> = if rest.is_empty() {
+        Some(Basic::zero())
+    } else {
+        logarithmic_derivative(&f_0, x)?
+    };
+    let Some(q_rest) = q_rest else {
+        return Ok(None);
+    };
+    let mut terms: Vec<Basic> = vec![q_rest];
+    terms.extend(q_terms);
+    let q: Basic = match add(&terms).and_then(|e| cancel(&e)) {
+        Ok(q) => q,
+        Err(e) if polynomial_failure(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !is_rational_function(&q, std::slice::from_ref(x)) {
+        return Ok(None);
+    }
+    Ok(Some(ShiftStructure {
+        rest: f_0,
+        powers,
+        slopes,
+        q,
+    }))
+}
+
+/// The recurrence of least order (at most `max_order`) of [`ShiftTelescoper`]
+/// for an integrand in which `t` occurs only in exponents of rational functions
+/// of `x`, found as the Almkvist–Zeilberger certificate with `F(x, t + j)/F(x,
+/// t) = sigma**j` in place of the derivatives (the mixed discrete–continuous
+/// case of [AZ], a recurrence in `t` for an integral in `x`); `None` when there
+/// is none (`shift_telescoper`).
+pub fn shift_telescoper(f: &Basic, x: &Basic, t: &Basic, max_order: usize) -> PolyResult<Option<ShiftTelescoper>> {
+    let Some(structure) = shift_structure(f, x, t)? else {
+        return Ok(None);
+    };
+    let sigma: Basic = structure.quotient()?;
+    if !is_rational_function(&sigma, std::slice::from_ref(x)) || !sigma.has(x) {
+        return Ok(None);
+    }
+    for order in 0..=max_order {
+        let ps: Vec<Basic> = (0..=order)
+            .map(|j| cancel(&pow(&sigma, &int(j as i64))?))
+            .collect::<PolyResult<_>>()?;
+        if let Some((coefficients, certificate)) = telescope_on(&structure.q, &ps, x, t)? {
+            return Ok(Some(ShiftTelescoper {
+                term: f.clone(),
+                x: x.clone(),
+                t: t.clone(),
+                coefficients,
+                certificate,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// The leading coefficient and the roots, with multiplicity, of a polynomial in
+/// `t` which splits into linear factors over the rationals; `None` otherwise
+/// (`_linear_roots`).
+fn linear_roots(p: &Basic, t: &Basic) -> PolyResult<Option<(Basic, Vec<Rat>)>> {
+    let (constant, factors) = match crate::polys::polytools::factor_list(p, std::slice::from_ref(t)) {
+        Ok(v) => v,
+        Err(e) if polynomial_failure(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut lead: Basic = constant;
+    let mut roots: Vec<Rat> = Vec::new();
+    for (factor, power) in factors {
+        let Some(multiplicity) = integer_of(&power) else {
+            return Ok(None);
+        };
+        let coefficients =
+            crate::polys::polytools::Poly::new(&factor, std::slice::from_ref(t)).and_then(|q| q.all_coeffs());
+        let coefficients: Vec<Basic> = match coefficients {
+            Ok(c) => c,
+            Err(e) if polynomial_failure(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        lead = if coefficients.len() == 1 {
+            mul(&[lead, pow(&coefficients[0], &int(multiplicity))?])?
+        } else {
+            if coefficients.len() != 2 {
+                return Ok(None);
+            }
+            let root: Basic = cancel(&div(&neg(&coefficients[1])?, &coefficients[0])?)?;
+            let Some(root) = root.as_rational() else {
+                return Ok(None);
+            };
+            for _ in 0..multiplicity {
+                roots.push(root.clone());
+            }
+            mul(&[lead, pow(&coefficients[0], &int(multiplicity))?])?
+        };
+    }
+    Ok(Some((lead, roots)))
+}
+
+/// `h(t) = c**(t/J)*prod_i Gamma((t - alpha_i)/J)/prod_j Gamma((t -
+/// beta_j)/J)`, a solution of `h(t + J) = rho(t) h(t)` for `rho = c*prod_i (t -
+/// alpha_i)/prod_j (t - beta_j)` times a power of `J` (`_GammaSolution`).
+struct GammaSolution {
+    value: Basic,
+    step: i64,
+    alphas: Vec<Rat>,
+    betas: Vec<Rat>,
+}
+
+impl GammaSolution {
+    /// The largest real pole of `h` not above `below`: a point `alpha_i - J*n`
+    /// where more Gamma functions of the numerator than of the denominator have a
+    /// pole; `None` when there is none (`largest_pole`).
+    fn largest_pole(&self, below: &Rat) -> Option<Rat> {
+        let step: Rat = crate::numbers::rat(self.step, 1);
+        let lowest: &Rat = self.alphas.iter().chain(&self.betas).min()?;
+        let floor: Rat = lowest - &step;
+        let mut candidates: Vec<Rat> = Vec::new();
+        for alpha in &self.alphas {
+            let mut s: Rat = alpha.clone();
+            while s >= floor {
+                if s <= *below {
+                    candidates.push(s.clone());
+                }
+                s -= &step;
+            }
+        }
+        candidates.sort();
+        candidates.dedup();
+        candidates.into_iter().rev().find(|s| {
+            let count = |roots: &[Rat]| roots.iter().filter(|r| poles_at(r, s, &step)).count();
+            count(&self.alphas) > count(&self.betas)
+        })
+    }
+}
+
+/// Whether `Gamma((t - alpha)/J)` has a pole at `t = s` (`_poles_at`).
+fn poles_at(alpha: &Rat, s: &Rat, step: &Rat) -> bool {
+    let n: Rat = (alpha - s) / step;
+    crate::numbers::rat_is_integer(&n) && n >= Rat::ZERO
+}
+
+/// The solution of `h(t + step) = rho(t) h(t)` of [`GammaSolution`]; `None` when
+/// `rho` does not split over the rationals or `c` is not positive
+/// (`_gamma_solution`).
+fn gamma_solution(rho: &Basic, step: i64, t: &Basic) -> PolyResult<Option<GammaSolution>> {
+    let (numerator, denominator) = numer_denom(&together(rho)?)?;
+    let top = linear_roots(&numerator, t)?;
+    let bottom = linear_roots(&denominator, t)?;
+    let (Some((lead_top, alphas)), Some((lead_bottom, betas))) = (top, bottom) else {
+        return Ok(None);
+    };
+    let excess: i64 = alphas.len() as i64 - betas.len() as i64;
+    let mut c: Basic = cancel(&mul(&[div(&lead_top, &lead_bottom)?, pow(&int(step), &int(excess))?])?)?;
+    if is(&c, Predicate::positive) != Some(true) {
+        return Ok(None);
+    }
+    // Gauss's multiplication formula: prod_i Gamma(z + i/k) is
+    // (2*pi)**((k - 1)/2)*k**(1/2 - k z)*Gamma(k z), the constants dropped
+    // (the solution is normalised by its value at a point)
+    let mut h: Basic = Basic::one();
+    for (roots, sign) in [(&alphas, 1i64), (&betas, -1i64)] {
+        for (k, alpha) in gauss_groups(roots, step) {
+            let shifted: Basic = sub(t, &Basic::from_rational(alpha))?;
+            let argument: Basic = div(&mul(&[int(k), shifted])?, &int(step))?;
+            let gamma: Basic = crate::functions::special::gamma_functions::gamma(&argument)?;
+            h = mul(&[h, pow(&gamma, &int(sign))?])?;
+            c = mul(&[c, pow(&int(k), &int(-sign * k))?])?;
+        }
+    }
+    if c != Basic::one() {
+        h = mul(&[pow(&c, &div(t, &int(step))?)?, h])?;
+    }
+    Ok(Some(GammaSolution {
+        value: h,
+        step,
+        alphas,
+        betas,
+    }))
+}
+
+/// The roots grouped as `alpha - i*step/k` for `i < k`, the largest `k` (at most
+/// 6) first: the arguments of Gauss's multiplication formula, `(k, alpha)`; the
+/// roots left alone get `k = 1` (`_gauss_groups`).
+fn gauss_groups(roots: &[Rat], step: i64) -> Vec<(i64, Rat)> {
+    let mut left: Vec<Rat> = roots.to_vec();
+    left.sort_by(|a, b| b.cmp(a));
+    let mut groups: Vec<(i64, Rat)> = Vec::new();
+    for k in (2..=6i64).rev() {
+        let mut i: usize = 0;
+        while i < left.len() {
+            let alpha: Rat = left[i].clone();
+            let mut rest: Vec<Rat> = left.clone();
+            let mut found: bool = true;
+            for j in 0..k {
+                let member: Rat = &alpha - crate::numbers::rat(j * step, k);
+                match rest.iter().position(|r| *r == member) {
+                    Some(at) => {
+                        rest.remove(at);
+                    }
+                    None => {
+                        found = false;
+                        break;
+                    }
+                }
+            }
+            if found {
+                groups.push((k, alpha));
+                left = rest;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    groups.extend(left.into_iter().map(|alpha| (1, alpha)));
+    groups
+}
+
+/// `Integral(F, (x, a, b))` for an integrand of constant sign in which the real
+/// parameter `t` occurs only in exponents, `b_i(x)**(k_i*t + c_i)` with `b_i > 0`
+/// on the range, `k_i` an integer and `c_i` real (Mellin transforms `x**(t -
+/// 1)*g(x)`, Euler's integrals), by the recurrence of [`shift_telescoper`] when it
+/// has two terms, `I(t + J) = rho(t) I(t)`, with `rho` splitting over the
+/// rationals and no boundary term.
+///
+/// The integral converges, for every `s >= t0`, uniformly on vertical strips,
+/// when `|F(x, s)|` decreases with `s` (`sigma = F(x, t + 1)/F(x, t) <= 1` on the
+/// range) and `F(x, t0)` is absolutely integrable, or on `(0, oo)` for `x**(k*t)`
+/// with `k > 0` and a rest decaying faster than any power. Then:
+///
+/// * `h(t) = c**(t/J) prod Gamma((t - alpha_i)/J)/prod Gamma((t - beta_j)/J)`
+///   solves the recurrence, and `p = I/h` is holomorphic for large `Re t` and
+///   `J`-periodic, hence entire;
+/// * `|I(s + i y)| <= Integral(|F(x, s)|)` is bounded on the strips (`|b**(i y)| =
+///   1`), and by Stirling's formula `|1/h|` grows like `exp(pi*(m - n)|y|/(2 J))`
+///   there, `m - n` the excess of the Gamma functions of the numerator: for `m - n
+///   < 4` this is below `exp(2*pi*|y|/J)`, so that `p(t) = P(exp(2*pi*i*t/J))` with
+///   `P` holomorphic on the plane without 0 and both singularities removable: `p`
+///   is constant (the argument of the proof of Wielandt's theorem, [Andrews]
+///   1.2.2), and `I = I(t0) h(t)/h(t0)`, with `I(t0)` computed at an integer `t0`
+///   beyond the roots of `rho` by
+///   [`crate::integrals::definite::definite_integral`];
+/// * the integrand having a constant sign, the integral tends to infinity where it
+///   stops converging, `s*`, and is finite above: `s*` is the largest real pole of
+///   `h` (the integral converges on an open half line, the rest being
+///   hyperexponential). The value carries the condition `t > s*` when `s*` is
+///   inside the domain of `t`.
+///
+/// A telescoper of order zero is an antiderivative: the value is then the
+/// certificate between the bounds, a rational function of `t` whose largest real
+/// pole is `s*`. The value is checked numerically when
+/// `settings.numerical_checks` is on. `None` when a step fails
+/// (`shift_integral`).
+///
+/// [Andrews] G. E. Andrews, R. Askey, R. Roy, Special Functions, Cambridge
+/// University Press, 1999, theorems 1.2.2 (Wielandt) and 1.4.1 (Stirling).
+pub fn shift_integral(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    t: &Basic,
+    assumptions: &[Basic],
+) -> PolyResult<Option<ConditionalValue>> {
+    use crate::core::subs::subs;
+    use crate::integrals::holonomic_constants::{absolutely_integrable, parameter_domain, positive, sign_on, Range};
+    let Some(domain) = parameter_domain(t, assumptions)? else {
+        return Ok(None);
+    };
+    if domain.upper != Basic::oo() || !a.free_symbols().is_empty() || !b.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    let extended_real = |e: &Basic| is(e, Predicate::extended_real) == Some(true);
+    if !extended_real(a) || !extended_real(b) {
+        return Ok(None);
+    }
+    let Some(structure) = shift_structure(f, x, t)? else {
+        return Ok(None);
+    };
+    let range: Range = Range::new(x, a, b);
+    // positive bases and real exponents: |F(x, s + i y)| = |F(x, s)|, and F
+    // of constant sign for real t
+    for (base, exponent) in &structure.powers {
+        if !extended_real(&subs(exponent, t, &Basic::zero())?) || sign_on(base, &range, &[])? != 1 {
+            return Ok(None);
+        }
+    }
+    if sign_on(&structure.rest, &range, &[])? == 0 {
+        return Ok(None);
+    }
+    let sigma: Basic = structure.quotient()?;
+    if sign_on(&sub(&sigma, &Basic::one())?, &range, &[])? != -1 {
+        // x**(k t) on (0, oo) with the rest decaying faster than any power
+        if *a != Basic::zero()
+            || *b != Basic::oo()
+            || structure.powers.len() != 1
+            || structure.powers[0].0 != *x
+            || is(&structure.slopes[0], Predicate::positive) != Some(true)
+        {
+            return Ok(None);
+        }
+        let n: Basic = crate::core::symbol::Dummy::new("N", &[(Predicate::positive, true)]).0;
+        let tail: Option<Basic> = attempt(|| {
+            let facts: [Basic; 1] = [crate::core::relational::gt(&n, &Basic::zero())?];
+            crate::assumptions::limits::limit(&subs(f, t, &n)?, x, &Basic::oo(), "-", &facts, None)
+        })?;
+        if tail != Some(Basic::zero()) {
+            return Ok(None);
+        }
+    }
+    let Some(telescoper) = shift_telescoper(f, x, t, 4)? else {
+        return Ok(None);
+    };
+    let mut coefficients: Vec<Basic> = telescoper.coefficients.clone();
+    while coefficients.len() > 1 && coefficients.last() == Some(&Basic::zero()) {
+        coefficients.pop();
+    }
+    let order: usize = coefficients.len() - 1;
+    if order > 1 && coefficients[1..order].iter().any(|c| *c != Basic::zero()) {
+        // a recurrence with more than two terms: not solved here
+        return Ok(None);
+    }
+    let mut solution: Option<GammaSolution> = None;
+    if order > 0 {
+        let rho: Basic = cancel(&div(&neg(&coefficients[0])?, &coefficients[order])?)?;
+        solution = gamma_solution(&rho, order as i64, t)?;
+        if !solution.as_ref().is_some_and(|s| s.alphas.len() < s.betas.len() + 4) {
+            return Ok(None);
+        }
+    }
+    let mut start: Int = Int::ONE;
+    if let Some(s) = &solution {
+        for r in s.alphas.iter().chain(&s.betas) {
+            start = start.max(crate::numbers::rat_floor(r) + Int::from(2));
+        }
+    }
+    let g: Basic = mul(&[telescoper.certificate.clone(), f.clone()])?;
+    for offset in 0..3i64 {
+        let t0: Rat = crate::numbers::rat_from_int(&(&start + Int::from(offset)));
+        let at: Basic = Basic::from_rational(t0.clone());
+        if !absolutely_integrable(&subs(f, t, &at)?, &range, assumptions)? {
+            continue;
+        }
+        let found = shift_value(f, &g, x, a, b, t, &t0, &coefficients[0], solution.as_ref(), assumptions)?;
+        let Some((value, pole)) = found else {
+            continue;
+        };
+        let mut lower: Basic = domain.lower.clone();
+        if let Some(pole) = pole {
+            let pole: Basic = Basic::from_rational(pole);
+            if absolutely_integrable(&subs(f, t, &pole)?, &range, assumptions)? {
+                // the integral should diverge at the pole: something is wrong
+                return Ok(None);
+            }
+            if domain.lower == Basic::negative_oo() || positive(&sub(&pole, &domain.lower)?)? {
+                lower = pole;
+            }
+        }
+        let on: Interval = Interval::new(&lower, &Basic::oo());
+        let value: Basic = tidy(&value, assumptions, &crate::core::logic::true_())?;
+        if has_infinity_or_cases(&value) || !verified_on(&value, f, x, a, b, t, &on, assumptions)? {
+            return Ok(None);
+        }
+        let condition: Basic = if lower == domain.lower {
+            crate::core::logic::true_()
+        } else {
+            on.condition(t)?
+        };
+        return Ok(Some(ConditionalValue::new(value, condition)));
+    }
+    Ok(None)
+}
+
+/// The value of the integral for `t >= t0` and the largest real pole of it below
+/// `t0` ([`shift_integral`]), from the boundary term `G = R F` of the recurrence;
+/// `None` when a limit fails, the boundary term does not vanish for a recurrence
+/// of order one or more, or the value is not a rational function of `t` for order
+/// zero (`_shift_value`).
+#[allow(clippy::too_many_arguments)]
+fn shift_value(
+    f: &Basic,
+    g: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    t: &Basic,
+    t0: &Rat,
+    c0: &Basic,
+    solution: Option<&GammaSolution>,
+    assumptions: &[Basic],
+) -> PolyResult<Option<(Basic, Option<Rat>)>> {
+    use crate::core::subs::subs;
+    let start: Basic = Basic::from_rational(t0.clone());
+    // t = t0 + U with U > 0, the rational factors of R F factored (the
+    // limits find x**U*(U*x + x - U) -> 0 at x = 0, not the expanded form)
+    let u: Basic = crate::core::symbol::Dummy::new("U", &[(Predicate::positive, true)]).0;
+    let xt: [Basic; 2] = [x.clone(), t.clone()];
+    let (rational, others): (Vec<Basic>, Vec<Basic>) = crate::core::expr::factors_of(g)
+        .into_iter()
+        .partition(|factor| is_rational_function(factor, &xt));
+    let factored = (|| -> R {
+        let quotient: Basic = crate::polys::polytools::factor(&cancel(&mul(&rational)?)?, &[], false, true)?;
+        mul(&[quotient, mul(&others)?])
+    })();
+    let moved: Basic = match factored {
+        Ok(e) => subs(&e, t, &add(&[u.clone(), start.clone()])?)?,
+        Err(e) if polynomial_failure(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut ends: Vec<Basic> = Vec::new();
+    for (end, direction) in [(b, "-"), (a, "+")] {
+        let found: Option<Basic> =
+            attempt(|| crate::assumptions::limits::limit(&moved, x, end, direction, &[], None))?;
+        match found {
+            Some(v) if !has_infinity_or_cases(&v) && !v.has(x) => ends.push(v),
+            _ => return Ok(None),
+        }
+    }
+    let boundary: Basic = cancel(&subs(&sub(&ends[0], &ends[1])?, &u, &sub(t, &start)?)?)?;
+    let Some(solution) = solution else {
+        // an antiderivative: I(t) = [R F]_a^b/c_0 for t > t0
+        let value: Basic = cancel(&div(&boundary, c0)?)?;
+        if !is_rational_function(&value, std::slice::from_ref(t)) {
+            return Ok(None);
+        }
+        let Some((_, roots)) = linear_roots(&numer_denom(&together(&value)?)?.1, t)? else {
+            return Ok(None);
+        };
+        return Ok(Some((value, roots.into_iter().filter(|r| r <= t0).max())));
+    };
+    if boundary != Basic::zero() {
+        return Ok(None);
+    }
+    let initial: Option<Vec<Basic>> = initial_values(f, x, a, b, t, &start, 1, assumptions)?;
+    let at: Basic = subs(&solution.value, t, &start)?;
+    let Some(initial) = initial else {
+        return Ok(None);
+    };
+    if at == Basic::zero()
+        || has_head(&at, &|n| {
+            matches!(n.head(), Head::NaN | Head::ComplexInfinity | Head::Infinity)
+        })
+    {
+        return Ok(None);
+    }
+    let value: Basic = mul(&[div(&initial[0], &at)?, solution.value.clone()])?;
+    Ok(Some((value, solution.largest_pole(t0))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::numbers::rat;
+
+    #[test]
+    fn groups_of_the_multiplication_formula() {
+        // Gamma((t + 1)/2)*Gamma(t/2): one Gamma function of t + 1
+        assert_eq!(gauss_groups(&[rat(0, 1), rat(-1, 1)], 2), vec![(2, rat(0, 1))]);
+        assert_eq!(
+            gauss_groups(&[rat(1, 3), rat(1, 1)], 1),
+            vec![(1, rat(1, 1)), (1, rat(1, 3))]
+        );
+    }
+
+    #[test]
+    fn largest_poles() {
+        let h: GammaSolution = GammaSolution {
+            value: Basic::one(),
+            step: 1,
+            alphas: vec![rat(1, 1)],
+            betas: vec![],
+        };
+        assert_eq!(h.largest_pole(&rat(3, 1)), Some(rat(1, 1)));
+        // the pole at 1 cancelled by the denominator, and all those below
+        let cancelled: GammaSolution = GammaSolution {
+            betas: vec![rat(1, 1)],
+            ..h
+        };
+        assert_eq!(cancelled.largest_pole(&rat(3, 1)), None);
+    }
 }

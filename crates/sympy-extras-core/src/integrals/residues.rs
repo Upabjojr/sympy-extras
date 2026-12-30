@@ -242,7 +242,7 @@ fn expand_complex(e: &Basic) -> R {
         },
     )
 }
-fn expand_trig(e: &Basic) -> R {
+pub(crate) fn expand_trig(e: &Basic) -> R {
     crate::core::function::expand_with(
         e,
         true,

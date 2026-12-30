@@ -6943,7 +6943,10 @@ impl Integrator {
         }
         strategies.push(S::Antiderivative);
         if !mapped {
-            strategies.extend([S::Holonomic, S::Laplace, S::Parametric, S::Series, S::Dfinite]);
+            // creative telescoping before the Laplace, parametric and series
+            // methods, whose time is spent before Chyzak's algorithm is
+            // reached otherwise (integration round 31, task D4)
+            strategies.extend([S::Holonomic, S::Dfinite, S::Laplace, S::Parametric, S::Series]);
         }
         strategies.push(S::Termwise);
         if depth == 0 {
