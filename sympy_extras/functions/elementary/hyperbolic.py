@@ -630,6 +630,7 @@ _ASECH: dict[Expr, Expr] = {}
 
 # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:_acosh_table
 def _acosh_table() -> dict[Expr, Expr]:
+    global _ACOSH
     from .exponential import log
     if not _ACOSH:
         s2, s3, s5 = sqrt(Integer(2)), sqrt(Integer(3)), sqrt(Integer(5))
@@ -642,12 +643,15 @@ def _acosh_table() -> dict[Expr, Expr]:
             (-sqrt(2 + s2)/2, pi*Rational(7, 8)), (sqrt(2 - s2)/2, pi*Rational(3, 8)),
             (-sqrt(2 - s2)/2, pi*Rational(5, 8)), ((1 + s3)/(2*s2), pi/12), (-(1 + s3)/(2*s2), pi*Rational(11, 12)),
             ((s5 + 1)/4, pi/5), (-(s5 + 1)/4, pi*Rational(4, 5))]
-        _ACOSH.update(entries)
+        # built apart and published by one assignment: a time limit firing
+        # during the first build left a half-filled table for the process
+        _ACOSH = dict(entries)
     return _ACOSH
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:_acsch_table
 def _acsch_table() -> dict[Expr, Expr]:
+    global _ACSCH
     from .exponential import log
     if not _ACSCH:
         s2, s3, s5, s6 = sqrt(Integer(2)), sqrt(Integer(3)), sqrt(Integer(5)), sqrt(Integer(6))
@@ -656,12 +660,15 @@ def _acsch_table() -> dict[Expr, Expr]:
             (I*sqrt(2 + 2/s5), -pi/5), (I*s2, -pi/4), (I*(s5 - 1), -3*pi/10), (I*2/s3, -pi/3),
             (I*2/sqrt(2 + s2), -3*pi/8), (I*sqrt(2 - 2/s5), -2*pi/5), (I*(s6 - s2), -5*pi/12),
             (Integer(2), -I*log((1 + s5)/2))]
-        _ACSCH.update(entries)
+        # built apart and published by one assignment: a time limit firing
+        # during the first build left a half-filled table for the process
+        _ACSCH = dict(entries)
     return _ACSCH
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:_asech_table
 def _asech_table() -> dict[Expr, Expr]:
+    global _ASECH
     from .exponential import log
     if not _ASECH:
         s2, s3, s5, s6 = sqrt(Integer(2)), sqrt(Integer(3)), sqrt(Integer(5)), sqrt(Integer(6))
@@ -672,7 +679,9 @@ def _asech_table() -> dict[Expr, Expr]:
             (sqrt(2 + 2/s5), 3*pi/10), (-sqrt(2 + 2/s5), 7*pi/10), (Integer(2), pi/3), (Integer(-2), 2*pi/3),
             (sqrt(2*(2 + s2)), 3*pi/8), (-sqrt(2*(2 + s2)), 5*pi/8), (1 + s5, 2*pi/5), (-1 - s5, 3*pi/5),
             (s6 + s2, 5*pi/12), (-s6 - s2, 7*pi/12), (mul(I, oo), -pi*I/2), (mul(I, NegativeInfinity()), pi*I/2)]
-        _ASECH.update(entries)
+        # built apart and published by one assignment: a time limit firing
+        # during the first build left a half-filled table for the process
+        _ASECH = dict(entries)
     return _ASECH
 
 

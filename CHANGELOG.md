@@ -8,6 +8,22 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (known bugs, batch 36)
+
+- Tables built on first use are published whole: a time limit firing
+  during the first build left them half filled for the rest of the process
+  (found after the same bug in `meijerint.lookup_table`, batch 35).
+  - `tan(n*pi/10)` (`trigonometric._tan_table10`): stored one value at a
+    time; a limit after the first left `tan(3*pi/10)` raising `KeyError`.
+  - The rewrite rules of `rewrite` (`core/rewriting.py`): stored one rule at
+    a time; the missing rewrites were silently not done.
+  - The tables of special values of `asin`, `atan`, `acsc`, `acosh`,
+    `acsch`, `asech` and of `log` of algebraic tangents: their keys are
+    hashed by Python code during the update.
+  - The pairs of native and SymPy function classes of the interop.
+  - The elliptic reduction stored a dummy before its value: a limit between
+    the two left a dummy in every later answer with the same function.
+
 ### Fixed (known bugs, batch 35, KA)
 
 - `indefinite_integral` no longer returns antiderivatives which are wrong
