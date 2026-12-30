@@ -229,6 +229,14 @@ def test_bessel_gauge_transformations() -> None:
     # the apparent singular points
     A, B, C = _gauge_equation(x**2 + 1, Integer(0), x, Integer(1))
     _solves(A, B, C, pullback_solutions(A, B, C, x))
+    # the derivatives of Bessel functions: apparent singular points at +-nu
+    for nu in (Rational(1, 3), Integer(2), Rational(3, 4)):
+        A, B, C = x**2*(x**2 - nu**2), x*(x**2 - 3*nu**2), (x**2 - nu**2)**2 - x**2 - nu**2
+        _solves(A, B, C, pullback_solutions(A, B, C, x))
+    assert pullback_solutions(x**2*(x**2 - Rational(1, 9)), x*(x**2 - Rational(1, 3)),
+                              (x**2 - Rational(1, 9))**2 - x**2 - Rational(1, 9), x) == \
+        [3*besselj(Rational(-2, 3), x) - besselj(Rational(1, 3), x)/x,
+         3*bessely(Rational(-2, 3), x) - bessely(Rational(1, 3), x)/x]
     # the derivative of a pullback by sqrt(x**3 + x)
     A, B, C = _gauge_equation(x**3 + x, Rational(2, 5), Integer(0), Integer(1))
     _solves(A, B, C, pullback_solutions(A, B, C, x))

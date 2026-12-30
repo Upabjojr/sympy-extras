@@ -8,6 +8,36 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 31, task D1 (Bessel and Whittaker solutions by pullbacks)
+
+- New module `sympy_extras.solvers.special_pullbacks`:
+  `pullback_solutions(a, b, c, x)` solves `a y'' + b y' + c y = 0` with
+  rational coefficients in Bessel functions of the square root of a
+  rational function and in Whittaker functions of a rational function
+  (Debeerst, van Hoeij and Koepf, ISSAC 2008; van Hoeij and Yuan), or
+  returns `None`. Before, `solvers.special` recognised only the
+  arguments `a*(x - c)**k`. Examples: `J_n(x**2 + 1)`,
+  `J_n(sqrt(x**3 + x))` times `x**2*exp(x)`, `M_{kappa, mu}(x + 1/x)`,
+  `sqrt(x)*I_(1/3)(2*x**(3/2)/3)` for Airy's equation, the equation of
+  `Integral(exp(-x*t - 1/t), (t, 0, oo))` (`K_1(2*sqrt(x))/sqrt(x)`),
+  with parameters. The poles of the argument come from the irregular
+  singular points (summed over conjugate points), its zeros from the
+  regular ones; every answer is checked by an exact identity of the
+  invariants.
+- Gauge transformations of Bessel pullbacks, `sqrt(R)*(A*w + B*w')`, for
+  coefficients with rational numbers: the derivatives of Bessel
+  functions (`3*J_(-2/3)(x) - J_(1/3)(x)/x`), equations with apparent
+  singular points. `projective_gauge(r, s, x)` finds such a map between
+  two normal forms (an operator of order four solved at rational points
+  in exact arithmetic, checked exactly).
+- Also public: `bessel_pullback`, `whittaker_pullback` (the argument and
+  parameters of a normal form), `bessel_invariant`, `whittaker_invariant`.
+- The choices (modified functions for a negative leading coefficient,
+  the second solutions, the scope) are in `docs/conventions.md`,
+  *Bessel and Whittaker functions of a rational argument*.
+- Not yet called by `dsolve_linear`/`special_solutions`: the coordinator
+  adds the hook.
+
 ### Integration round 30, task C1 (constants in the Risch algorithm)
 
 - `risch_integrate` builds powers with a constant irrational exponent as

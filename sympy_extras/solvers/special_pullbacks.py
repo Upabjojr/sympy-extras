@@ -64,16 +64,33 @@ unknowns; the unknowns left (where zeros are invisible: Airy's equation,
 by the native ``solve_system``. Every candidate is checked by the exact
 identity `r = r_B` (`r_W`): no answer is returned without it.
 
+**Gauge transformations** (Bessel). An equation whose normal form is not
+that of a pullback can still be solved by `z = \\sqrt{R} (A w + B w')`,
+`R, A, B` rational, `w` a solution of the normal form `w'' = s w` of a
+pullback (the derivative of a Bessel function, `w + x w'`, apparent
+singular points). A gauge transformation keeps the exponential parts at
+the irregular points (the terms of `\\sqrt{-r}` below `t^{-1}`: the
+coefficients of `f` below `t^{-m/2}`, the others unknown) and the
+exponent differences modulo the integers at the regular points (those
+with a non-integer difference, or with a logarithm by Frobenius'
+recurrence, are the zeros of `f`; the others are apparent): the
+candidates `(f, \\nu)` come from these, and the map, when there is one,
+from the rational solutions of an operator of order four
+(:func:`projective_gauge`), with an exact check. Only for rational
+numbers as coefficients: with parameters or algebraic numbers this step
+is not tried (``None``). The zeros of `f` must all be seen: a zero
+where the exponent difference is an integer without a logarithm (as
+Airy's `x = 0`, `\\nu = 1/3` at a triple zero) looks like an apparent
+singular point, and is not found on this path.
+
 Scope: an equation related to a pullback by an exponential product (the
-normal forms coincide); a **gauge transformation** `y = r_0 w + r_1 w'`
-of a pullback which is not also an exponential product is not
-recognised (the shift `\\nu \\mapsto \\nu + 1` of Bessel's recurrences is
-recognised: it is again a pullback). The Whittaker pullbacks are sought
-when the poles of `f` are rational points and infinity (the polar parts
-need the square root of the leading coefficient of `r` in the residue
-field); `\\kappa = 0` is Bessel's case (`M_{0, \\mu}(f)` is `\\sqrt f
-I_\\mu(f/2)`). The module works on the objects of the core and imports no
-SymPy.
+normal forms coincide), and, for Bessel's equation with rational
+coefficients, by a gauge transformation. The Whittaker pullbacks are
+sought when the poles of `f` are rational points and infinity (the polar
+parts need the square root of the leading coefficient of `r` in the
+residue field), without gauge transformations; `\\kappa = 0` is Bessel's
+case (`M_{0, \\mu}(f)` is `\\sqrt f I_\\mu(f/2)`). The module works on the
+objects of the core and imports no SymPy.
 
 References
 ==========
@@ -1709,7 +1726,11 @@ def pullback_solutions(a: Expr, b: Expr, c: Expr, x: Symbol) -> Optional[list[Ex
     of ``-nu`` as the second solution where ``nu`` is known not to be an
     integer, ``bessely`` otherwise; ``M_{kappa, -mu}`` as the second
     Whittaker solution unless ``2 mu`` is a known integer (generic in a
-    symbolic ``mu``, as :mod:`sympy_extras.solvers.special`).
+    symbolic ``mu``, as :mod:`sympy_extras.solvers.special`); after a
+    gauge transformation, the two solutions with ``Z_nu`` and ``Z_(nu -
+    1)``, ``Z`` either ``besselj`` and ``bessely`` or ``besseli`` and
+    ``besselk`` (an integer order may come out as ``0`` and ``1``, ``J_2'``
+    written with ``J_0`` and ``J_1``).
 
     Examples
     ========
@@ -1728,6 +1749,13 @@ def pullback_solutions(a: Expr, b: Expr, c: Expr, x: Symbol) -> Optional[list[Ex
 
     >>> pullback_solutions(x, Integer(2), Integer(-1), x)
     [besseli(1, 2*sqrt(x))/sqrt(x), besselk(1, 2*sqrt(x))/sqrt(x)]
+
+    The derivative ``3 J_(1/3)'(x) = 3 J_(-2/3)(x) - J_(1/3)(x)/x``, by a
+    gauge transformation (the apparent singular points ``x = +-1/3``):
+
+    >>> nu = Rational(1, 3)
+    >>> pullback_solutions(x**2*(x**2 - nu**2), x*(x**2 - 3*nu**2), (x**2 - nu**2)**2 - x**2 - nu**2, x)
+    [3*besselj(-2/3, x) - besselj(1/3, x)/x, 3*bessely(-2/3, x) - bessely(1/3, x)/x]
     """
     try:
         p = _normal(b/a)

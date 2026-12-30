@@ -163,6 +163,7 @@ function (see AGENTS.md).
 | [Which functions write the solutions](#which-functions-write-the-solutions) | named polynomials and elliptic integrals before Liouvillian forms; `1F1` for Laguerre; `W` as a Meijer G | `hyperexpand` |
 | [Second solutions by reduction of order](#second-solutions-by-reduction-of-order) | an elementary part plus the first solution times the special functions | none |
 | [Real forms of complex solutions](#real-forms-of-complex-solutions) | sines and cosines for a real equation | none |
+| [Bessel and Whittaker functions of a rational argument](#bessel-and-whittaker-functions-of-a-rational-argument) | `besseli`, `besselk` of `sqrt(-f)` for a negative leading coefficient; `besselj(-nu)` or `bessely`; `M_{kappa, -mu}` or `W` as for `special_solutions`; gauge transformations with rational coefficients only | none |
 | [Floats in differential equations](#floats-in-differential-equations) | the rational numbers they store, the solution written back with floats | `nsimplify` the input |
 | [Products of factors, in `dsolve`](#products-of-factors-in-dsolve) | solved when every factor with a derivative is, else `[]`; the zeros of the factors polynomial in `y`, not at poles | solve the factors one by one |
 | [Equations not linear in the leading derivative, in `dsolve_lie`](#equations-not-linear-in-the-leading-derivative) | every branch of the leading derivative, or `[]` | solve one branch `y' = g_k` |
@@ -5535,6 +5536,68 @@ pair whose parts still contain `I` is kept.
 ```python
 >>> dsolve_linear(y.diff(x, 2) + 2*y.diff(x)/x + y, y)
 [cos(x)/x, sin(x)/x]
+
+```
+
+## Bessel and Whittaker functions of a rational argument (integration round 31, task D1)
+
+### Bessel and Whittaker functions of a rational argument
+
+`pullback_solutions(a, b, c, x)` (`solvers.special_pullbacks`) solves `a
+y'' + b y' + c y = 0`, with rational coefficients, in Bessel functions of
+the square root of a rational function `f` and in Whittaker functions of
+a rational function `f` (Debeerst, van Hoeij and Koepf; van Hoeij and
+Yuan). Several answers name the same solutions; the choices are these.
+
+- **Modified functions.** `besseli` and `besselk` of `sqrt(-f)` when the
+  leading coefficient of `f` (that of its numerator over that of its
+  denominator) is negative, `besselj` and `bessely` of `sqrt(f)`
+  otherwise: `K_1(2*sqrt(x))/sqrt(x)`, not `Y_1` of `2*I*sqrt(x)`. A
+  leading coefficient with a parameter counts as negative when a minus
+  sign can be extracted from it (`-a`), whatever the sign of `a`: both
+  forms are solutions for every value.
+- **The second Bessel solution** is `besselj` of `-nu` when `nu` is known
+  not to be an integer, `bessely` otherwise (a symbolic `nu` included:
+  `bessely` is a solution for every `nu`). After a gauge transformation
+  (below) the two solutions are written with `Z_nu` and `Z_(nu - 1)`,
+  with `Z` either `besselj` and `bessely` or `besseli` and `besselk`; an
+  integer order may come out as another integer (`J_2'(x)` with `J_0`
+  and `J_1`). A half-integer order (elementary functions) is still
+  written with Bessel functions here; `dsolve_linear` finds the
+  elementary forms first, by Kovacic's algorithm.
+- **Whittaker functions** are written as `special_solutions` writes them:
+  `M_{kappa, mu}(f)` as a `1F1` with the factor `exp(-f/2)*f**(mu +
+  1/2)` taken into the exponential prefactor, the second solution
+  `M_{kappa, -mu}` unless `2*mu` is a known integer, then `W_{kappa,
+  mu}(f)` as a Meijer G-function (generic in a symbolic `mu`, as in
+  [Parameters in special function solutions of linear
+  equations](#parameters-in-special-function-solutions-of-linear-equations)).
+  `kappa = 0` is left to the Bessel functions (`M_{0, mu}(f)` is `sqrt(f)
+  I_mu(f/2)`), and of `f` and `-f` (`M_{kappa, mu}(f)` and `M_{-kappa,
+  mu}(-f)` are proportional) the one of positive leading coefficient is
+  written.
+- **Scope.** Equations whose normal form is that of a pullback (related to
+  it by an exponential product `y -> exp(Integral(u))*y`), any
+  coefficients; for the Bessel functions also a gauge transformation `y =
+  sqrt(R)*(A*w + B*w')` of a pullback `w` (derivatives of Bessel
+  functions, apparent singular points), when the coefficients are
+  rational numbers: with parameters or algebraic numbers this step is not
+  tried (`None`), as the general algorithm for the map takes minutes
+  there. Whittaker pullbacks are sought when the poles of `f` are rational
+  points and infinity. `None` means that no answer was found, not that
+  there is none.
+
+```python
+>>> from sympy_extras.core import Integer, Rational, Symbol, symbols
+>>> from sympy_extras.solvers.special_pullbacks import pullback_solutions
+>>> x, n = symbols('x n')
+>>> pullback_solutions(x, Integer(2), Integer(-1), x)
+[besseli(1, 2*sqrt(x))/sqrt(x), besselk(1, 2*sqrt(x))/sqrt(x)]
+>>> pullback_solutions(x*(x**2 + 1)**2, (x**2 - 1)*(x**2 + 1), 4*x**3*((x**2 + 1)**2 - n**2), x)
+[besselj(n, x**2 + 1), bessely(n, x**2 + 1)]
+>>> nu = Rational(1, 3)
+>>> pullback_solutions(x**2*(x**2 - nu**2), x*(x**2 - 3*nu**2), (x**2 - nu**2)**2 - x**2 - nu**2, x)
+[3*besselj(-2/3, x) - besselj(1/3, x)/x, 3*bessely(-2/3, x) - bessely(1/3, x)/x]
 
 ```
 
