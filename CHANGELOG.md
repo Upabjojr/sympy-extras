@@ -8,6 +8,44 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 30, task E1
+
+Exponentials and tangents over an algebraic base
+(`integrals/risch/algebraic_exponential.py`); each of these raised
+`NotImplementedError` before:
+
+- `exp(q*atanh(u))` and `exp(q*acoth(u))` for every rational `q`: with
+  `u` rational the integrand is rational in a root `w` of `y**n = R`, `R =
+  exp(2*atanh(u))`, integrated with the principal root and written back
+  with `w` when `y**n - R` is irreducible (`exp(atanh(x)/2)` gives `(x -
+  1)*exp(atanh(x)/2)` plus logarithms and arc tangents of
+  `exp(atanh(x)/2)`), otherwise through principal powers of `1 + u` and
+  `1 - u`. `tan(k*atan(u)/2)`, `k` odd, and `exp(I*k*atan(u))` are
+  rewritten through `u/(1 + sqrt(1 + u**2))` and `(1 + I*u)/sqrt(1 +
+  u**2)` (`tan(atan(x)/2)` gives `sqrt(x**2 + 1) - log(sqrt(x**2 + 1) +
+  1)`).
+- Rational functions of `tan(V)`, `V` algebraic, with any denominator, and
+  `cot(V)`: Hermite reduction over the hypertangent monomial and the
+  residue criterion (Rothstein–Trager, Bronstein Theorem 5.6.1) with the
+  resultant over the function field of the radicals;
+  `x**2*cot(sqrt(x**3 + 1))/sqrt(x**3 + 1)` gives `2*log(tan(...))/3 -
+  log(tan(...)**2 + 1)/3`, `cot(sqrt(x**3 + 1))` and `1/(tan(sqrt(x**3 +
+  1)) + 1)` are proved nonelementary. Residues which are constant but not
+  rational are still refused.
+- A tangent together with real exponentials: the Risch differential
+  equation over `E[tan(V)]` (Bronstein section 6.5);
+  `exp(x)*tan(sqrt(x**3 + 1))` is proved nonelementary.
+- Exponentials with coefficients polynomial in independent logarithms of
+  rational functions: `log(x)*exp(sqrt(x**3 + 1))` and
+  `exp(x)*log(x)/sqrt(x**3 + 1)` are proved nonelementary, the derivative
+  of `log(x)*sin(sqrt(x**3 + 1))` integrates back.
+- Symbolic parameters in real exponentials over a curve, generic values
+  (the field of constants `Q(a, ...)`): `x**2*exp(a*sqrt(x**3 +
+  1))/sqrt(x**3 + 1)` gives `2*exp(a*sqrt(x**3 + 1))/(3*a)`,
+  `exp(a*sqrt(x**3 + 1))` is proved nonelementary for generic `a`.
+- `solve_rde_on_curve` takes any field of constants (it was over number
+  fields only).
+
 ### Integration round, task A1
 
 - `risch_integrate` decides integrands with one radical whose radicand

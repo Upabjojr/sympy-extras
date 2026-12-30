@@ -71,7 +71,11 @@ def test_exponentials_of_rational_multiples_of_atanh() -> None:
     # checks at 23/10 and -13/10 are on the cuts of atanh
     F = _check(exp(atanh(x)/2))
     assert F.has(exp(atanh(x)/2))
-    _check(x*exp(atanh(x)/2))
+    # the powers w**k, k >= 4, reduced by w**4 = (1 + x)/(1 - x), and the
+    # algebraic part collected in the powers of w: (x**2/2 + x/4 - 3/4)*w
+    F = _check(x*exp(atanh(x)/2))
+    assert not F.has(exp(5*atanh(x)/2))
+    assert F.has((x**2/2 + x/4 - Rational(3, 4))*exp(atanh(x)/2))
     _check(exp(atanh(x)/2)/x)
     _check(exp(atanh(x)/3))
     _check(exp(3*atanh(x)/2)/(1 + x))
@@ -205,3 +209,47 @@ def test_dependent_logarithms_are_refused() -> None:
     # log(x) and log(x**2) are dependent: not a tower of two monomials
     from sympy_extras.integrals.risch.algebraic_exponential import integrate_algebraic_exponential
     assert integrate_algebraic_exponential(log(x)*log(x**2)*exp(Y), x) is None
+
+
+# Parameters
+
+_a = Symbol('a')
+_b = Symbol('b')
+
+#: values of the parameters the antiderivatives are checked at
+_VALUES: Final[list[dict[Symbol, Expr]]] = [{_a: Rational(3, 7), _b: Rational(-5, 3)},
+                                            {_a: Rational(-2), _b: Rational(1, 2)}]
+
+
+def _check_parametric(f: Expr) -> Expr:
+    """The elementary antiderivative of ``f`` with parameters, checked at
+    the values of :data:`_VALUES`."""
+    F = risch_integrate(f, x)
+    assert not F.has(NonElementaryIntegral), (f, F)
+    for values in _VALUES:
+        assert _is_antiderivative(F.subs(values), f.subs(values)), (f, F, values)
+    return F
+
+
+def test_exponentials_with_parameters() -> None:
+    # these raised NotImplementedError: the Risch differential equations
+    # solved on the curve over the field Q(a, b) of the parameters (generic
+    # values, docs/conventions.md)
+    assert _check_parametric(diff((x + _a)*exp(_a*Y), x)) == (x + _a)*exp(_a*Y)
+    _check_parametric(diff(Y*exp(_a*x + Y)/(_a + 1), x))
+    assert _check_parametric(x**2*exp(_a*Y)/Y) == 2*exp(_a*Y)/(3*_a)
+    _check_parametric(diff(exp(_a*sqrt(x + _b)), x))
+    _check_parametric(exp(sqrt(x + _a)))
+    _check_parametric(diff(_a*Y*sinh(_b*Y), x))
+    # exp(a*sqrt(x**3 + 1)): b' + a Y' b = 1 has no solution on the curve
+    # over Q(a), so no elementary integral for generic a (Liouville's
+    # theorem over the constants Q(a), Bronstein section 5.9; at a = 0 the
+    # integral is x)
+    A, rest = risch_integrate_separate(exp(_a*Y), x)
+    assert A == 0 and isinstance(rest, NonElementaryIntegral)
+    # the exponential part integrated, exp(a)*x/sqrt(x**3 + 1) not
+    # (Trager, a constant factor exp(a))
+    f = diff(exp(_a*Y), x) + exp(_a)*x/Y
+    A, rest = risch_integrate_separate(f, x)
+    assert A == exp(_a*Y)
+    assert isinstance(rest, NonElementaryIntegral) and rest.function == exp(_a)*x/Y

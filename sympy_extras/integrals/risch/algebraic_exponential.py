@@ -132,6 +132,18 @@ with the right-hand side `a_\beta - \sum_i (\beta_i + 1) Dt_i
 b_{\beta + e_i}`. The coefficient without exponential, a polynomial in
 logarithms over the curve, goes to :func:`~.risch.risch_integrate_separate`.
 
+**Parameters.** With symbolic parameters `a, b, \ldots` the field of
+constants is `C = \mathbb{Q}(a, b, \ldots)` (the curve of
+:class:`~sympy_extras.integrals.curves_parametric.ParametricIntegrand`),
+and the theorem holds over it (a solution with constants algebraic over
+`C` gives one over `C`: the equations are linear over `C`). The answers
+are for generic values of the parameters, as in the Risch algorithm and
+on the curves with parameters: the elementary part is an antiderivative
+where it is defined, and a verdict *not elementary* holds for all values
+but those where a polynomial in the parameters vanishes
+(`e^{a\sqrt{x^3 + 1}}` is `1` at `a = 0`). Real exponentials only
+(``exp``, ``sinh``, ``cosh``), without tangents or logarithms.
+
 **Sines and cosines** of algebraic functions are written through
 `e^{\pm \sqrt{-1}\, V}`, with the constants `\mathbb{Q}(\sqrt{-1})`; for a
 real integrand the coefficients of conjugate exponents are conjugate and
@@ -167,8 +179,9 @@ function, the radicals being principal roots on which the derivation of
 `E` acts as the derivative does. A ``NonElementaryIntegral`` in the
 result holds the components proved not elementary (the theorem above).
 What is not done (``None``, the caller then raises
-``NotImplementedError``): parameters and constants other than rational
-numbers (and `\sqrt{-1}` from the trigonometric functions), exponentials
+``NotImplementedError``): constants other than rational numbers (and
+`\sqrt{-1}` from the trigonometric functions), parameters with sines,
+cosines, tangents or logarithms, exponentials
 inside radicals or of transcendental functions, logarithms of algebraic
 functions which are not rational, or dependent, or in the denominators,
 denominators which are not monomials in the exponentials, residues of the
@@ -207,7 +220,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 from math import gcd, lcm
-from typing import Callable, Final, Literal, Optional
+from typing import Callable, Final, Literal, Optional, TypeVar
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
@@ -221,12 +234,17 @@ from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import Acoth, Atanh, Cosh, Sinh, cosh, sinh
 from sympy_extras.functions.elementary.trigonometric import Atan, Cos, Cot, Sin, Tan, cos, cot, sin, tan
+from sympy_extras.integrals.curves_parametric import Constant, ParametricIntegrand
 from sympy_extras.polys import densebasic
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
+from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.domains.fractionfield import FracElement
 from sympy_extras.polys.domains.rationalfield import QQ
+from sympy_extras.polys.domains.sparsefractionfield import SparseFractionField
 from sympy_extras.polys.functionfields import Element, FunctionField
+from sympy_extras.polys.polytools import cancel
 from sympy_extras.polys.puiseux import RATIONALS, Number
+from sympy_extras.simplify.radsimp import fraction
 from .risch import NonElementaryIntegral, risch_integrate_separate, unique_dummy
 
 __all__ = ['integrate_algebraic_exponential', 'solve_rde_on_curve', 'GAUSSIAN_RATIONALS']
@@ -244,6 +262,9 @@ GAUSSIAN_RATIONALS: Final[AlgebraicField] = AlgebraicField([Fraction(1), Fractio
 #: a polynomial in `x` over a number field, highest degree first
 KPoly = list[Number]
 
+#: the elements of the field of constants of a function field
+T = TypeVar('T')
+
 #: an element of `K(x)`
 Fraction_ = FracElement[Number]
 
@@ -255,18 +276,18 @@ def _xrep(e: Expr, rule: dict[Basic, Basic]) -> Expr:
 
 # The Risch differential equation on the curve
 
-def _degree(p: KPoly) -> int:
+def _degree(p: list[T]) -> int:
     return densebasic.dup_degree(p)
 
 
-def _coefficient(p: KPoly, k: int, K: AlgebraicField) -> Number:
+def _coefficient(p: list[T], k: int, K: Domain[T]) -> T:
     """The coefficient of `x^k` of the dense polynomial ``p``."""
     n = len(p) - 1
     return p[n - k] if 0 <= k <= n else K.zero
 
 
-def solve_rde_on_curve(E: FunctionField[Number], basis: list[Element[Number]], orders: list[int],
-                       g: Element[Number], a: Element[Number]) -> Optional[Element[Number]]:
+def solve_rde_on_curve(E: FunctionField[T], basis: list[Element[T]], orders: list[int],
+                       g: Element[T], a: Element[T]) -> Optional[Element[T]]:
     r"""The solution `b \in E` of `b' + g b = a`, where `g = v'` for a
     nonconstant `v \in E`, or ``None`` when there is none (then `a e^v`
     has no elementary integral).
@@ -274,7 +295,8 @@ def solve_rde_on_curve(E: FunctionField[Number], basis: list[Element[Number]], o
     ``basis`` is an integral basis of ``E`` normal at infinity with the
     pole orders ``orders`` there; the solutions lie in the space of the
     bounds of the module docstring, where the equation is a linear system
-    over the constants. ``NotImplementedError`` when the solution of the
+    over the constants (a number field, or a field of rational functions
+    of parameters). ``NotImplementedError`` when the solution of the
     system does not solve the equation (an internal inconsistency).
 
     Examples
@@ -297,8 +319,6 @@ def solve_rde_on_curve(E: FunctionField[Number], basis: list[Element[Number]], o
     if a.is_zero():
         return E.zero()
     K = E.K
-    if not isinstance(K, AlgebraicField):
-        raise TypeError("a function field over a number field is expected")
     R = E.R
     Kx = E.Kx
     n = E.n
@@ -325,15 +345,15 @@ def solve_rde_on_curve(E: FunctionField[Number], basis: list[Element[Number]], o
     dQ = R.diff(Q)
     # L(w_i)/Q = (w_i' + g w_i)/Q and w_i, by their coordinates in the powers of Y
     used = sorted({i for i, _ in columns})
-    U: dict[int, list[Fraction_]] = {}
-    W: dict[int, list[Fraction_]] = {}
+    U: dict[int, list[FracElement[T]]] = {}
+    W: dict[int, list[FracElement[T]]] = {}
     inverse_Q = Kx.new(R.one, Q)
     for i in used:
         w = basis[i]
         U[i] = list((w.derivative() + g * w).scaled(inverse_Q).coefficients)
         W[i] = list(w.coefficients)
-    x_poly: KPoly = [K.one, K.zero]
-    rows: list[list[Number]] = []
+    x_poly: list[T] = [K.one, K.zero]
+    rows: list[list[T]] = []
     a_coefficients = a.coefficients
     for l in range(n):
         # the common denominator of the coordinate l of every column and of a
@@ -345,11 +365,11 @@ def solve_rde_on_curve(E: FunctionField[Number], basis: list[Element[Number]], o
                 common = R.lcm(common, R.mul(W[i][l].denom, Q2))
         if a_coefficients[l].numer:
             common = R.lcm(common, a_coefficients[l].denom)
-        numerators: list[KPoly] = []
+        numerators: list[list[T]] = []
         for i, j in columns:
             u = U[i][l]
             w_l = W[i][l]
-            total: KPoly = R.zero
+            total: list[T] = R.zero
             power = R.pow(x_poly, j)
             if u.numer:
                 total = R.add(total, R.mul(power, R.mul(u.numer, R.exquo(common, u.denom))))
@@ -361,7 +381,7 @@ def solve_rde_on_curve(E: FunctionField[Number], basis: list[Element[Number]], o
                 scale = R.exquo(common, R.mul(w_l.denom, Q2))
                 total = R.add(total, R.mul(derivative, R.mul(w_l.numer, scale)))
             numerators.append(total)
-        rhs: KPoly = R.zero
+        rhs: list[T] = R.zero
         if a_coefficients[l].numer:
             rhs = R.mul(a_coefficients[l].numer, R.exquo(common, a_coefficients[l].denom))
         top = max([_degree(p) for p in numerators] + [_degree(rhs)])
@@ -371,7 +391,7 @@ def solve_rde_on_curve(E: FunctionField[Number], basis: list[Element[Number]], o
                 rows.append(row)
     size = len(columns)
     kernel = K.nullspace(rows, size + 1)
-    solution: Optional[list[Number]] = None
+    solution: Optional[list[T]] = None
     for vector in kernel:
         if not K.is_zero(vector[size]):
             scale_ = K.invert(vector[size])
@@ -1792,7 +1812,7 @@ def _independent_logarithms(arguments: list[Expr], x: Symbol) -> bool:
     none: they are independent exactly when the vectors of the orders of
     the `u_i` at the irreducible factors over `\\mathbb{Q}` are linearly
     independent (conjugate places have the same orders)."""
-    from sympy_extras.polys.polytools import cancel, factor_list
+    from sympy_extras.polys.polytools import factor_list
     factors: list[Expr] = []
     rows: list[dict[int, Fraction]] = []
     for u in arguments:
@@ -2082,6 +2102,208 @@ def _written_exponential_terms(pool: list[tuple[tuple[int, ...], Element[Number]
     return terms
 
 
+# Parameters
+
+class _ParametricField:
+    """The function field `E` of the radicals of the integrand over `C =
+    \\mathbb{Q}(\\text{parameters})`, with an integral basis normal at
+    infinity (:class:`~sympy_extras.integrals.curves_parametric.ParametricIntegrand`
+    gives the curve of a primitive element over `C`); ``ValueError`` when
+    the radicals have none (dependent radicals, other constants)."""
+
+    def __init__(self, radicals: list[Expr], parameters: list[Symbol], x: Symbol) -> None:
+        # the parameters joined to the radicals (as rational terms) so that
+        # all of them are constants of the field
+        integrand = ParametricIntegrand(add(*radicals, *[mul(p, x) for p in parameters]), x)
+        E = integrand.field
+        basis = E.normal_basis()
+        self.integrand: Final[ParametricIntegrand] = integrand
+        self.E: Final[FunctionField[Constant]] = E
+        self.C: Final[SparseFractionField[Fraction]] = integrand.C
+        self.basis: Final[list[Element[Constant]]] = basis
+        self.orders: Final[list[int]] = E.pole_orders_at_infinity(basis)
+
+    def element(self, expr: Expr) -> Element[Constant]:
+        """The element of an expression rational in `x`, the radicals and
+        the parameters."""
+        integrand = self.integrand
+        rewritten = expr
+        for g in integrand.generators:
+            rewritten = _rewrite_radical(rewritten, g.base, g.symbol, g.q)
+        numerator, denominator = fraction(cancel(rewritten))
+        return self._polynomial(numerator) * self._polynomial(denominator).inverse()
+
+    def _polynomial(self, p: Expr) -> Element[Constant]:
+        # as ParametricIntegrand reads its integrand: the coordinates in the
+        # monomial basis of the radicals, then in the powers of `y`, then in
+        # those of the integral generator `Y = a_n y`
+        integrand = self.integrand
+        algebra = integrand.algebra
+        Kx = algebra.Kx
+        vector = algebra.vector(algebra.from_expr(p))
+        n = algebra.dimension
+        coordinates = [Kx.zero] * n
+        for i, c in enumerate(vector):
+            if not c.numer:
+                continue
+            row = integrand.power_matrix_inverse[i]
+            for j in range(n):
+                if row[j].numer:
+                    coordinates[j] = Kx.add(coordinates[j], Kx.mul(c, row[j]))
+        unit = Kx.from_ring(self.E.unit)
+        result: list[FracElement[Constant]] = []
+        scale = Kx.one
+        for c in coordinates:
+            result.append(Kx.quo(c, scale))
+            scale = Kx.mul(scale, unit)
+        return Element(self.E, result)
+
+    def expr(self, e: Element[Constant]) -> Expr:
+        """The element written in the radicals of the integrand."""
+        Kx = self.E.Kx
+        unit = Kx.from_ring(self.E.unit)
+        coordinates: list[FracElement[Constant]] = []
+        scale = Kx.one
+        for c in e.coefficients:
+            coordinates.append(Kx.mul(c, scale))
+            scale = Kx.mul(scale, unit)
+        return self.integrand.radicals_expr(coordinates)
+
+    def is_constant(self, e: Element[Constant]) -> bool:
+        return e.derivative().is_zero()
+
+    def constant_expr(self, e: Element[Constant]) -> Expr:
+        """The value of a constant element, an expression in the
+        parameters."""
+        c = e.coefficients[0] if e.coefficients else self.E.Kx.zero
+        if not c.numer:
+            return _ZERO
+        return self.integrand.constant_expr(self.C.quo(c.numer[-1], c.denom[-1]))
+
+
+def _integrate_parametric_exponentials(f: Expr, x: Symbol, parameters: list[Symbol]
+                                       ) -> Optional[tuple[Expr, Expr]]:
+    r"""The integral of ``f``, a Laurent polynomial in real exponentials
+    `e^W` (``exp``, ``sinh``, ``cosh``) of algebraic functions over `C =
+    \mathbb{Q}(\text{parameters})` with coefficients in the function field
+    `E` of the radicals over `C`: the theorem of the module docstring over
+    the constants `C` (Liouville's theorem holds over any field of
+    constants of characteristic zero; a solution of `Db + W'b = a` with
+    constants algebraic over `C` gives one in `E`, the equation being a
+    linear system over `C`), with the Risch differential equations solved
+    on the curve over `C` (:func:`solve_rde_on_curve`).
+
+    **Generic parameters**, as for the Risch algorithm and the curves with
+    parameters (``docs/conventions.md``): the computation divides by
+    rational functions of the parameters, so the elementary part is an
+    antiderivative where it is defined and a verdict *not elementary* holds
+    for all values of the parameters but those where a polynomial in them
+    vanishes (`e^{a\sqrt{x^3 + 1}}` at `a = 0`). ``None`` when ``f`` is
+    not of this form or the integral is not decided."""
+    radicals = _radicals_of(f, x)
+    if not radicals or f.has(I):
+        return None
+    expansion = _expansion(f, x)
+    if expansion is None:
+        return None
+    exponentials = expansion.exponentials
+    if any(e.imaginary != _ZERO for e in exponentials) or \
+            any(group.imaginary != _ZERO for group in expansion.groups.values()):
+        return None
+    try:
+        field = _ParametricField(radicals, parameters, x)
+        E = field.E
+        exponents = [field.element(e.real) for e in exponentials]
+        moving: list[tuple[tuple[int, ...], Element[Constant], Element[Constant]]] = []
+        constant: list[tuple[Element[Constant], Element[Constant]]] = []
+        for vector, group in expansion.groups.items():
+            W = E.zero()
+            for k, U in zip(vector, exponents):
+                if k:
+                    W = W + U.scaled(E.Kx.from_int(k))
+            a = field.element(group.real)
+            pool = constant if field.is_constant(W) else None
+            if pool is not None:
+                for i, (U, earlier) in enumerate(pool):
+                    if U == W:
+                        pool[i] = (U, earlier + a)
+                        break
+                else:
+                    pool.append((W, a))
+                continue
+            for i, (key, U, earlier) in enumerate(moving):
+                if U == W:
+                    moving[i] = (key, U, earlier + a)
+                    break
+            else:
+                moving.append((vector, W, a))
+    except (ValueError, ZeroDivisionError):
+        return None
+    moving = [(vector, W, a) for vector, W, a in moving if not a.is_zero()]
+    if not moving:
+        return None
+    solved: list[tuple[tuple[int, ...], Element[Constant], Element[Constant]]] = []
+    failed: list[tuple[tuple[int, ...], Element[Constant], Element[Constant]]] = []
+    for vector, W, a in moving:
+        b = solve_rde_on_curve(E, field.basis, field.orders, W.derivative(), a)
+        if b is None:
+            failed.append((vector, W, a))
+        else:
+            solved.append((vector, W, b))
+
+    def written(pool: list[tuple[tuple[int, ...], Element[Constant], Element[Constant]]]) -> list[Expr]:
+        # b e^W, and b e^W + c e^-W as (b + c) cosh W + (b - c) sinh W when
+        # the integrand has the exponentials through sinh and cosh only
+        terms: list[Expr] = []
+        done: set[int] = set()
+        for i, (vector, W, b) in enumerate(pool):
+            if i in done:
+                continue
+            done.add(i)
+            used = [e for k, e in zip(vector, exponentials) if k]
+            if used and all(e.hyperbolic for e in used):
+                partner = next((j for j, (_, U, _) in enumerate(pool) if j not in done and U == -W), None)
+                if partner is not None:
+                    done.add(partner)
+                    other = pool[partner][2]
+                    argument = add(*[mul(Integer(k), e.real) for k, e in zip(vector, exponentials) if k])
+                    terms.append(add(mul(field.expr(b + other), cosh(argument)),
+                                     mul(field.expr(b - other), sinh(argument))))
+                    continue
+            terms.append(mul(field.expr(b), *[pow(e.atom, Integer(k)) for k, e in zip(vector, exponentials) if k]))
+        return terms
+
+    elementary = written(solved)
+    rest = written(failed)
+    pieces = [(exp(field.constant_expr(W)), field.expr(a)) for W, a in constant if not a.is_zero()]
+    integrals: list[tuple[Expr, Expr]] = []
+    undecided = False
+    for kappa, alpha in pieces:
+        try:
+            A, N = _integrate_algebraic_part(alpha, x)
+        except _Undecided:
+            undecided = True
+            break
+        integrals.append((mul(kappa, A), mul(kappa, N)))
+    if not undecided and sum(1 for _, N in integrals if N != _ZERO) > 1:
+        undecided = True
+    if undecided:
+        if not failed:
+            return None
+        rest.extend(mul(kappa, alpha) for kappa, alpha in pieces)
+    else:
+        for A, N in integrals:
+            elementary.append(A)
+            if N != _ZERO:
+                rest.append(N)
+    answer = add(*elementary)
+    if not rest:
+        return answer, _ZERO
+    if answer == _ZERO:
+        return _ZERO, NonElementaryIntegral(f, x)
+    return answer, NonElementaryIntegral(add(*rest), x)
+
+
 # Radicals hidden in transcendental functions
 
 #: the functions `L` of the exponents whose doubles have rational
@@ -2138,7 +2360,6 @@ def _principal_product(term: _HalfLogTerm) -> Expr:
 
 def _is_rational_zero(e: Expr, x: Symbol) -> bool:
     """Whether the rational function ``e`` of ``x`` is zero."""
-    from sympy_extras.polys.polytools import cancel
     return cancel(e) == _ZERO
 
 
@@ -2148,7 +2369,7 @@ def _irreducible_radical(R: Expr, n: int, x: Symbol) -> bool:
     algebraically closed field of constants `-4 R^4` is a fourth power,
     so that this is the whole condition), that is the multiplicities of
     the factors of `R` have no common divisor with `n`."""
-    from sympy_extras.polys.polytools import cancel, sqf_list
+    from sympy_extras.polys.polytools import sqf_list
     numerator, denominator = cancel(R).as_numer_denom()
     common = n
     for part in (numerator, denominator):
@@ -2164,11 +2385,13 @@ def _irreducible_radical(R: Expr, n: int, x: Symbol) -> bool:
 def _mapped_back(e: Expr, x: Symbol, R: Expr, n: int, L: Expr) -> Optional[Expr]:
     """``e``, written in `x` and the principal powers of `R` (equal to
     ``R`` as a rational function) with exponents in `\\mathbb{Z}/n`, with
-    each power `R^{k/n}` replaced by `e^{2 k L/n}`; ``None`` when ``e``
+    each power `R^{k/n}` replaced by `e^{2 k L/n}`, that is `R^{\\lfloor
+    k/n \\rfloor} e^{2 (k \\bmod n) L/n}`; ``None`` when ``e``
     has another radical, or a function other than the logarithm, the
     arc tangent and ``atanh``, ``acoth`` (the functions whose derivatives
     are rational in their argument)."""
     rule: dict[Basic, Basic] = {}
+    allowed: set[Expr] = set()
     for node in e.atoms(Pow):
         if not isinstance(node, Pow) or isinstance(node.exp, Integer) or not node.base.has(x):
             continue
@@ -2177,9 +2400,13 @@ def _mapped_back(e: Expr, x: Symbol, R: Expr, n: int, L: Expr) -> Optional[Expr]
         k = mul(node.exp, Integer(n))
         if not isinstance(k, Integer) or not _is_rational_zero(add(node.base, mul(Integer(-1), R)), x):
             return None
-        rule[node] = exp(mul(Rational(2 * k.p, n), L))
+        # R^(k/n) = (R^(1/n))^k for the principal powers, so w^k, which is
+        # R^(k // n) w^(k % n) (w^n = R)
+        whole, part = divmod(k.p, n)
+        power = exp(mul(Rational(2 * part, n), L))
+        allowed.add(power)
+        rule[node] = mul(pow(R, Integer(whole)), power) if part else pow(R, Integer(whole))
     mapped = _xrep(e, rule) if rule else e
-    allowed = set(rule.values())
 
     def admissible(node: Expr) -> bool:
         if not node.has(x) or node == x or node in allowed:
@@ -2192,13 +2419,45 @@ def _mapped_back(e: Expr, x: Symbol, R: Expr, n: int, L: Expr) -> Optional[Expr]
             return admissible(as_expr(node.args[0]))
         return False
 
-    return _tidy(mapped, x) if admissible(mapped) else None
+    if not admissible(mapped):
+        return None
+    return _tidy(_collected(mapped, x, sorted(allowed, key=default_sort_key)), x)
+
+
+def _collected(e: Expr, x: Symbol, atoms: list[Expr]) -> Expr:
+    """``e`` with its terms rational in ``x`` and the ``atoms`` written as
+    `\\sum_m c_m(x)\\, m`, `m` the monomials in the atoms and the `c_m` in
+    lowest terms (when their common denominator is free of the atoms)."""
+    if not atoms:
+        return e
+    symbols = [unique_dummy('w') for _ in atoms]
+    rule: dict[Basic, Basic] = dict(zip(atoms, symbols))
+    replaced = _xrep(e, rule)
+    algebraic: list[Expr] = []
+    other: list[Expr] = []
+    for term in Add.make_args(replaced):
+        t = as_expr(term)
+        (algebraic if t.is_rational_function(x, *symbols) else other).append(t)
+    if not algebraic:
+        return e
+    numerator, denominator = fraction(cancel(add(*algebraic)))
+    if any(denominator.has(s) for s in symbols):
+        return e
+    groups: dict[Expr, Expr] = {}
+    for term in Add.make_args(expand(numerator)):
+        factors = [as_expr(a) for a in Mul.make_args(term)]
+        key = mul(*[a for a in factors if any(a.has(s) for s in symbols)])
+        coefficient = mul(*[a for a in factors if not any(a.has(s) for s in symbols)])
+        groups[key] = add(groups[key], coefficient) if key in groups else coefficient
+    inverse = pow(denominator, Integer(-1))
+    collected = add(*[mul(cancel(mul(c, inverse)), key) for key, c in groups.items()], *other)
+    back: dict[Basic, Basic] = dict(zip(symbols, atoms))
+    return _xrep(collected, back)
 
 
 def _tidy(e: Expr, x: Symbol) -> Expr:
     """``e`` with its largest subexpressions rational in ``x`` in lowest
     terms (``x/(1 - x) + 1 + 1/(1 - x)`` is ``2/(1 - x)``)."""
-    from sympy_extras.polys.polytools import cancel
     rule: dict[Basic, Basic] = {}
 
     def visit(node: Expr) -> None:
@@ -2209,6 +2468,15 @@ def _tidy(e: Expr, x: Symbol) -> Expr:
             if simpler != node:
                 rule[node] = simpler
             return
+        if isinstance(node, Mul):
+            # the rational factors of a product together
+            # (-2*(1/2 - x/2)*exp(atanh(x)/2) is (x - 1)*exp(atanh(x)/2))
+            factors = [as_expr(a) for a in node.args]
+            rational = [a for a in factors if a.is_rational_function(x)]
+            if len(rational) > 1 and any(a.has(x) for a in rational):
+                rule[node] = mul(cancel(mul(*rational)),
+                                 *[_tidy(a, x) for a in factors if not a.is_rational_function(x)])
+                return
         for a in node.args:
             visit(as_expr(a))
 
@@ -2398,8 +2666,13 @@ def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') ->
     >>> integrate_algebraic_exponential(x**2*sin(sqrt(x**3 + 1)), x)
     (-2*sqrt(x**3 + 1)*cos(sqrt(x**3 + 1))/3 + 2*sin(sqrt(x**3 + 1))/3, 0)
     """
-    if f.free_symbols - {x} or not f.has(x):
+    if not f.has(x):
         return None
+    parameters = sorted(f.free_symbols - {x}, key=default_sort_key)
+    if parameters:
+        if stage == 'last' or any(a.has(x) for a in f.atoms(Tan, Cot, Log, Atanh, Acoth, Atan)):
+            return None
+        return _integrate_parametric_exponentials(f, x, parameters)
     if stage != 'last' and f.has(Atanh, Acoth, Atan):
         found = _integrate_hidden_radicals(f, x)
         if found is not None:

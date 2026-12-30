@@ -54,6 +54,7 @@ function (see AGENTS.md).
 | [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
 | [Inverse functions with a square root in `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | the parameter of the conic, a case where the argument is constant | none |
 | [A radical over a tower in `risch_integrate`](#a-radical-over-a-tower-in-the-risch-algorithm) | `log((y - b)/(y + b))`, `atan(y/r)` when `b = I*r`; refused when not decided | none |
+| [`exp(q*atanh(u))` in `risch_integrate`](#exponentials-of-algebraic-functions-in-the-risch-algorithm) | written with `exp(q*atanh(u))` when the radical is irreducible, else with principal powers of `1 + u` and `1 - u` | none |
 | [Logarithms and inverse functions over a curve in `risch_integrate`](#primitive-functions-over-a-curve-in-the-risch-algorithm) | a polynomial in the user's functions; the nonelementary part the remainder of the last coefficient, or the whole integrand | none |
 | [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
 | [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
@@ -1933,13 +1934,40 @@ exp(x) + Integral(sqrt(x + exp(x)), x)
   exponential), nothing is answered (`NotImplementedError`): a
   combination with transcendental coefficients is not proved not
   elementary. One such piece is enough for a proof.
-- **Exponentials of `atanh`.** `exp(k*atanh(u))`, `k` an integer, is
-  rewritten as `(1 + u)**(k/2)*(1 - u)**(-k/2)` (the same function at
-  every point with the principal powers; `((1 + u)/(1 - u))**(k/2)`
-  differs from it for `u > 1`), so the answer is written with these
-  radicals, in Trager's complex logarithmic form. Other rational `k` are
-  not rewritten (roots of index four or more of two radicands, on which
-  the algebraic integrators spend a minute before refusing).
+- **Exponentials of `atanh` and `acoth`.** `w = exp(q*atanh(u))`, `q`
+  rational and `u` rational in `x`, is a root of `y**n = R` with `R =
+  (1 + u)/(1 - u)` (`(u + 1)/(u - 1)` for `acoth`) and `n` the
+  denominator of `q/2`. When `y**n - R` is irreducible (`n` prime to the
+  multiplicities of the factors of `R`) the answer is computed with the
+  principal root of `R` and written back with `w` itself, a conjugate of
+  that root (integration round 30): `exp(atanh(x)/2)` integrates to an
+  expression in `exp(atanh(x)/2)`, not in `((1 + x)/(1 - x))**(1/4)`,
+  which is another function for `x > 1`. Otherwise (and for several
+  such functions or `u` not rational) `exp(q*atanh(u))` is rewritten as
+  `(1 + u)**(q/2)*(1 - u)**(-q/2)`, the same function at every point
+  with the principal powers, and the answer is written with these
+  radicals, in Trager's complex logarithmic form.
+- **Half arc tangents.** `tan(k*atan(u)/2)`, `k` odd, and
+  `exp(I*k*atan(u))` are rewritten through `u/(1 + sqrt(1 + u**2))` and
+  `(1 + I*u)/sqrt(1 + u**2)`, which are the same functions off the cuts
+  of the arc tangent (`u` not in `I*(-oo, -1]` or `I*[1, oo)`); the
+  answers hold there.
+- **Tangents and cotangents.** `cot(V)` is `1/tan(V)`; a rational function
+  of `tan(V)` with any denominator is integrated by Hermite's reduction and
+  the residue criterion over the curve; residues which are constant but
+  not rational (`1/(tan(V)**2 - 2)`) are not written: `NotImplementedError`.
+  Exponentials next to a tangent need coefficients polynomial in it.
+- **Logarithms and parameters.** Polynomials in logarithms of rational
+  functions (`log(x)*exp(sqrt(x**3 + 1))`) are integrated when the
+  logarithms are independent; with dependent ones (`log(x)` and
+  `log(x**2)`) nothing is answered. Symbolic parameters are constants of
+  the field: the answers are for generic values, as in the rest of the
+  Risch algorithm ([parameters in the Risch
+  algorithm](#parameters-in-the-risch-algorithm)): `exp(a*sqrt(x**3 + 1))`
+  has no elementary integral for generic `a` (at `a = 0` it is `x`), and
+  `x**2*exp(a*sqrt(x**3 + 1))/sqrt(x**3 + 1)` integrates to
+  `2*exp(a*sqrt(x**3 + 1))/(3*a)`. Only real exponentials take
+  parameters (not `sin`, `cos`, `tan`, nor logarithms).
 - **What a `NonElementaryIntegral` holds.** The components proved not
   elementary (one Risch differential equation without solution in the
   function field, or Trager's verdict on the part without exponential);
@@ -1951,6 +1979,13 @@ exp(x) + Integral(sqrt(x + exp(x)), x)
 exp(sqrt(x**2 + 1))
 >>> risch_integrate(x**2*sinh(sqrt(x**3 + 1)), x)
 2*sqrt(x**3 + 1)*cosh(sqrt(x**3 + 1))/3 - 2*sinh(sqrt(x**3 + 1))/3
+>>> from sympy_extras.functions import atan, tan
+>>> risch_integrate(tan(atan(x)/2), x)
+sqrt(x**2 + 1) - log(sqrt(x**2 + 1) + 1)
+>>> risch_integrate(x**2*exp(y*sqrt(x**3 + 1))/sqrt(x**3 + 1), x)
+2*exp(y*sqrt(x**3 + 1))/(3*y)
+>>> risch_integrate(exp(y*sqrt(x**3 + 1)), x)
+Integral(exp(y*sqrt(x**3 + 1)), x)
 
 ```
 
