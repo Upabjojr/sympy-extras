@@ -8,6 +8,21 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Changed (Schanuel's conjecture assumed by default)
+
+- `settings.assume_schanuel` is now on by default (decision of 2026-12-30,
+  after OpenAI's published proof of the conjecture of 12 December 2026):
+  the Risch algorithm decides `pi` with `E` and degree two in several
+  logarithms instead of raising `NotImplementedError`
+  (`risch_integrate(exp(pi*x) + exp(E*x), x)` is
+  `exp(-1)*exp(E*x) + exp(pi*x)/pi`). `configure(assume_schanuel=False)`
+  restores the refusals.
+- New option `settings.assume_gamma_catalan` (off by default, also
+  `configure(assume_gamma_catalan=True)`): the assumption that Euler's and
+  Catalan's constants are independent transcendental numbers, which
+  `assume_schanuel` used to make too, is separate, since the conjecture
+  says nothing about them; by default those integrands are still refused.
+
 ### Fixed (known bugs, batch 36)
 
 - Tables built on first use are published whole: a time limit firing

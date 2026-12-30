@@ -54,19 +54,26 @@ groebner_algorithm : str
     (:mod:`sympy_extras.polys.buchberger`, a typed port of SymPy's). The
     reduced basis is the same either way.
 assume_schanuel : bool
-    Whether the Risch algorithm may assume Schanuel's conjecture where no
-    theorem decides the linear independence over the rationals of the
-    constants of an integrand (off by default: it then refuses, raising
-    ``NotImplementedError``). On, the exponentials of the algebraic
-    numbers, ``pi``, the logarithms of the primes and ``log(pi)`` are
-    taken to be algebraically independent, as the conjecture predicts
-    (``pi`` together with ``E``, ``log(2)**2`` against ``log(3)``), and
-    Euler's constant ``EulerGamma`` and Catalan's constant ``Catalan`` to
-    be transcendental numbers independent of all the others (an
-    assumption of its own: the conjecture says nothing about them). A
-    verdict "nonelementary" found under it holds only if the assumptions
-    do; the antiderivatives found are checked by differentiation (see
-    :mod:`sympy_extras.integrals.risch.constants`).
+    Whether the Risch algorithm assumes Schanuel's conjecture where no
+    classical theorem decides the linear independence over the rationals
+    of the constants of an integrand. On by default (decision of
+    2026-12-30: OpenAI published a proof of the conjecture on 12 December
+    2026, checked in Lean, not yet reviewed by mathematicians at the
+    time); off, those cases raise ``NotImplementedError`` instead. The
+    exponentials of the algebraic numbers, ``pi``, the logarithms of the
+    primes and ``log(pi)`` are then algebraically independent, as the
+    conjecture says (``pi`` together with ``E``, ``log(2)**2`` against
+    ``log(3)``). A verdict "nonelementary" found under it holds if the
+    conjecture does; the antiderivatives found are checked by
+    differentiation (see :mod:`sympy_extras.integrals.risch.constants`).
+assume_gamma_catalan : bool
+    Whether, together with ``assume_schanuel``, Euler's constant
+    ``EulerGamma`` and Catalan's constant ``Catalan`` are taken to be
+    transcendental numbers algebraically independent of all the other
+    constants and of each other. Off by default: Schanuel's conjecture
+    says nothing about them (whether ``EulerGamma`` is irrational is
+    open), so the integrands with them whose answer depends on it raise
+    ``NotImplementedError``.
 """
 from __future__ import annotations
 
@@ -99,7 +106,8 @@ class Settings:
         self.modular_groebner: bool = True
         self.groebner_direct_time: float = 0.25
         self.groebner_algorithm: str = 'f4'
-        self.assume_schanuel: bool = False
+        self.assume_schanuel: bool = True
+        self.assume_gamma_catalan: bool = False
 
     def __repr__(self) -> str:
         return "Settings(numerical_checks=%r, precision=%r, timeout=%r)" % (
@@ -116,7 +124,8 @@ def configure(numerical_checks: Optional[bool] = None, precision: Optional[int] 
               groebner_direct_time: Optional[float] = None,
               groebner_algorithm: Optional[str] = None,
               time_scale: Optional[float] = None,
-              assume_schanuel: Optional[bool] = None) -> Iterator[Settings]:
+              assume_schanuel: Optional[bool] = None,
+              assume_gamma_catalan: Optional[bool] = None) -> Iterator[Settings]:
     """Temporarily change the settings (``no_timeout=True`` removes the
     time limit, since ``timeout=None`` means "leave unchanged" here)."""
     # validated before anything changes: a failing configure changed the
@@ -129,9 +138,11 @@ def configure(numerical_checks: Optional[bool] = None, precision: Optional[int] 
     previous_groebner = (settings.modular_groebner, settings.groebner_direct_time)
     previous_algorithm = settings.groebner_algorithm
     previous_scale = settings.time_scale
-    previous_schanuel = settings.assume_schanuel
+    previous_schanuel = (settings.assume_schanuel, settings.assume_gamma_catalan)
     if assume_schanuel is not None:
         settings.assume_schanuel = assume_schanuel
+    if assume_gamma_catalan is not None:
+        settings.assume_gamma_catalan = assume_gamma_catalan
     if time_scale is not None:
         settings.time_scale = time_scale
     if numerical_checks is not None:
@@ -155,4 +166,4 @@ def configure(numerical_checks: Optional[bool] = None, precision: Optional[int] 
         settings.modular_groebner, settings.groebner_direct_time = previous_groebner
         settings.groebner_algorithm = previous_algorithm
         settings.time_scale = previous_scale
-        settings.assume_schanuel = previous_schanuel
+        settings.assume_schanuel, settings.assume_gamma_catalan = previous_schanuel
