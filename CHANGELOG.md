@@ -8,6 +8,43 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 30, task X1
+
+- Radicals over a tower (`integrals/risch/radical_tower.py`) decide more
+  integrands that raised `NotImplementedError`:
+  - logarithms for cube, fourth and sixth roots, as sums over the
+    conjugates: the derivative of `log((x*log(x) + 3*x)**(1/3) - x)` is
+    integrated back;
+  - the units of constant residues searched among Hensel lifts and the
+    truncations of the expansions at infinity and at `t = 0` (not only
+    the reduced value), for any index;
+  - every place which splits completely (`t = +-I` of a tangent included),
+    with units compared by the eigencomponents of their divisors:
+    `sqrt(tan(x))`, `x/sqrt(x**2*tan(x)**2 + x**2 + 1) + log(...)` and
+    `sqrt(x**2 + tan(x)**2 + 1)`-type logarithms; square roots of Gaussian
+    rationals (`sqrt(I)`) as constants;
+  - reducible radicands `c*Q**g`: `sqrt(log(x)**2)` gives
+    `(x*log(x) - x)*sqrt(log(x)**2)/log(x)`, written with the locally
+    constant `s = sqrt(log(x)**2)/log(x)`; a nonelementary part is a
+    verdict on one branch at least (`docs/conventions.md`).
+- Constant radicals of odd index next to the radical of the integrand
+  (`integrals/risch/algebraic.py`): the integrand is split over `1,
+  c**(1/n), ...`; `2**(1/3)*x*exp(x)` gives `2**(1/3)*(x - 1)*exp(x)`,
+  `2**(1/3)*(x*tan(x))**(2/3)` is proved nonelementary (both raised
+  `NotImplementedError`).
+- Behaviour change: an elementary answer of `risch_integrate` for a radical
+  with parameters gets a `Piecewise` case at an isolated value where the
+  radicand degenerates and the generic answer is undefined:
+  `risch_integrate(sqrt(a*exp(x) + b), x)` and `risch_integrate(sqrt(a*x +
+  b), x)` now begin with `(sqrt(b)*x, Eq(a, 0))`; new
+  `algebraic.parameter_cases`.
+- Still refused: the place at infinity of a curve of positive genus
+  which splits without a unit `w - p` (a divisor of infinite order),
+  roots of leading coefficients outside the field of the tower (a cube
+  root of 2 at `t = 0`), constant radicals of even index, of several bases
+  or in a denominator, `sqrt(x*log(x)**2)` (content not a constant times
+  a square).
+
 ### Integration round, task A1
 
 - `risch_integrate` decides integrands with one radical whose radicand

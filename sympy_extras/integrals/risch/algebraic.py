@@ -86,16 +86,41 @@ goes to :mod:`.radical_tower`: the components of the integrand in the
 powers of the radical, each one decided by a Risch differential equation
 and the residues and units of the curve `w^{N'} = f(t)`.
 
-What is not done: curves of positive genus over a transcendental tower
-whose radicand is below its top (`\log(x)/\sqrt{x^3 + 1}`), several
-radicands which mix the generators, square roots of quadratics whose Euler
-substitution needs an irrational number, the cases refused by
-:mod:`.radical_tower`, and radicals hidden in exponentials or tangents
+**Constant radicals.** A radical `\alpha = c^{1/n}` of a positive rational
+`c` with `n` odd and `X^n - c` irreducible (Capelli: `c` is no `p`-th
+power for a prime `p` dividing `n`) next to the radical of the integrand
+(`2^{1/3} (x \tan x)^{2/3}`) is not in the constant field of the tower.
+The integrand, a polynomial in `\alpha` over the tower, is written `f =
+\sum_{i<n} \alpha^i f_i` with the `f_i` free of `\alpha`. The embeddings
+`\alpha \mapsto \zeta^k \alpha` extend to automorphisms of `\bar C L`
+commuting with `D` (`\alpha` is a constant), so if `f` has an elementary
+integral so have its conjugates `\sum_i \zeta^{ik}\alpha^i f_i`, and the
+invertible Vandermonde matrix of the `\zeta^{ik}` gives each
+`\alpha^i f_i` back: **`f` has an elementary integral if and only if every
+`f_i` has one**, and the integral is `\sum_i \alpha^i \int f_i`
+[Risch]_. A radical in a denominator, of even index or of several bases
+is left to the constant field of the tower (refused there).
+
+**Isolated values of the parameters.** An elementary answer for a
+radicand with parameters holds for their generic values;
+:func:`parameter_cases` adds ``(F_v, Eq(p, v))`` for each isolated zero `p
+= v` of the determinant of a Möbius radicand (or of the leading
+coefficient of a radicand over the tower) where the generic answer is
+undefined, `F_v` the integral of the integrand at `p = v` (see
+``docs/conventions.md``).
+
+What is not done: several radicands which mix the generators, square
+roots of quadratics whose Euler substitution needs an irrational number,
+the cases refused by :mod:`.radical_tower`, and radicals hidden in
+exponentials or tangents
 (`e^{\log(x)/2}` the tower builder cannot rewrite, `\tan(\arctan(x)/2)`):
 the general algorithm (Risch, Davenport, Bronstein: integral bases over
 `K[t]` for the derivation, the residue criterion at the places above `t`,
 the Risch differential equation on an algebraic curve over `K`) is not
-implemented, and these raise ``NotImplementedError`` as before.
+implemented, and these raise ``NotImplementedError`` as before. Curves of
+positive genus below the top of the tower (`\log(x)/\sqrt{x^3 + 1}`) are
+decided by :mod:`.algebraic_primitive` (a primitive monomial over a
+curve) after this module.
 
 Examples
 ========
@@ -130,23 +155,27 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from fractions import Fraction
 from math import gcd, isqrt, lcm
-from typing import Final, Literal, Optional
+from typing import Final, Literal, Optional, Sequence
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import Lambda, diff, expand
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import Integer, Rational
+from sympy_extras.core.numbers import Integer, Rational, nan, zoo
+from sympy_extras.core.relational import eq
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
+from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.elementary.trigonometric import Atan, Tan, atan, tan
+from sympy_extras.polys.polytools import factor
 from .risch import DifferentialExtension, NonElementaryIntegral, risch_integrate_separate, unique_dummy
 from .tower import RationalFunction, TowerPoly, UnsupportedConstant
 
-__all__ = ['integrate_algebraic', 'radicands']
+__all__ = ['integrate_algebraic', 'radicands', 'parameter_cases']
 
 _ZERO: Final[Expr] = Integer(0)
 _ONE: Final[Expr] = Integer(1)
@@ -373,6 +402,9 @@ class _Parametrisation:
     N: int
     euler: Literal['moebius', 'leading', 'constant', 'root']
     alpha: Expr
+    #: ``a*d - b*c`` of a Möbius radicand ``(a*theta + b)/(c*theta + d)``
+    #: (its zeros in the parameters make the radicand constant)
+    determinant: Expr = Integer(1)
 
 
 def _coefficients(R: Expr, Theta: Symbol) -> Optional[tuple[list[RationalFunction], list[RationalFunction]]]:
@@ -415,7 +447,7 @@ def _parametrise(R: Expr, Theta: Symbol, N: int, u: Symbol) -> Optional[_Paramet
             return None
         A, B, C, D = a.as_expr(), b.as_expr(), c.as_expr(), d.as_expr()
         uN = pow(u, Integer(N))
-        return _Parametrisation((B - D*uN)/(C*uN - A), u, N, 'moebius', _ZERO)
+        return _Parametrisation((B - D*uN)/(C*uN - A), u, N, 'moebius', _ZERO, (a*d - b*c).as_expr())
     if N != 2 or len(num) != 3 or len(den) != 1:
         return None
     lead, mid, const = (k/den[0] for k in num)
@@ -596,7 +628,11 @@ def _substituted(f: Expr, x: Symbol, plan: _Plan, param: _Parametrisation, handl
         back[X] = x
     else:
         A, I = risch_integrate_separate(h, u, None, handle_first, rewrite_complex, conds)
-    return _mapped(f, x, A, I, back, U, gen)
+    elementary, rest = _mapped(f, x, A, I, back, U, gen)
+    if rest == _ZERO:
+        # the radicand is constant where the determinant vanishes
+        elementary = parameter_cases(f, x, elementary, [param.determinant], handle_first, rewrite_complex, conds)
+    return elementary, rest
 
 
 def _algebraic_in_theta(f: Expr, x: Symbol, gen: _Generator) -> Optional[tuple[Expr, Expr]]:
@@ -634,6 +670,88 @@ def _trager(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     if F == _ZERO:
         return _ZERO, NonElementaryIntegral(f, x)
     return F, NonElementaryIntegral(h, x)
+
+
+def _parameter_points(parts: Sequence[Expr], x: Symbol) -> list[tuple[Symbol, Expr]]:
+    """The isolated values ``(p, v)`` of the parameters at which a factor
+    of one of ``parts`` free of ``x`` vanishes: for each irreducible factor
+    linear in a parameter ``p`` with a numerical coefficient, ``p`` as a
+    function of the others."""
+    points: list[tuple[Symbol, Expr]] = []
+    for part in parts:
+        if not (part.free_symbols - {x}):
+            continue
+        for g in Mul.make_args(factor(part)):
+            g = as_expr(g)
+            while isinstance(g, Pow) and g.exp.is_positive is True:
+                g = g.base
+            if g.has(x):
+                continue
+            for p in sorted((s for s in g.free_symbols if isinstance(s, Symbol)), key=lambda s: s.name):
+                if not g.is_polynomial(p):
+                    continue
+                c1 = diff(g, p)
+                if c1.has(p) or not c1.is_number or c1 == _ZERO:
+                    continue
+                point = (p, expand(-(g - c1*p)/c1))
+                if point not in points:
+                    points.append(point)
+                break
+    return points
+
+
+def parameter_cases(f: Expr, x: Symbol, generic: Expr, parts: Sequence[Expr], handle_first: str = 'log',
+                    rewrite_complex: Optional[bool] = None, conds: str = 'piecewise') -> Expr:
+    r"""The antiderivative ``generic`` of ``f`` (for generic values of the
+    parameters) with a case for each isolated value of a parameter at which
+    one of ``parts`` (expressions in the parameters whose zeros change the
+    structure of the radicals: the determinant of a Möbius radicand, the
+    leading coefficient of a radicand in the top generator of the tower)
+    vanishes and ``generic`` is undefined (``zoo`` or ``nan`` after the
+    substitution) while ``f`` is defined and has an elementary integral
+    there: ``Piecewise((value, Eq(p, v)), ..., (generic, True))``. Only
+    with ``conds == 'piecewise'``; the other isolated values are left to
+    :func:`~sympy_extras.integrals.indefinite.indefinite_integral`.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import exp, sqrt
+    >>> from sympy_extras.integrals.risch.algebraic import parameter_cases
+    >>> x, a, b = symbols('x a b')
+    >>> parameter_cases(sqrt(a*exp(x) + b), x, 2*sqrt(a*exp(x) + b)
+    ...     + sqrt(b)*log((sqrt(a*exp(x) + b) - sqrt(b))/(sqrt(a*exp(x) + b) + sqrt(b))), [a])
+    Piecewise((sqrt(b)*x, Eq(a, 0)), (sqrt(b)*log((-sqrt(b) + sqrt(a*exp(x) + b))/(sqrt(b) + sqrt(a*exp(x) + b))) + 2*sqrt(a*exp(x) + b), True))
+    """
+    if conds != 'piecewise' or not (f.free_symbols - {x}):
+        return generic
+    cases: list[tuple[Expr, Boolean]] = []
+    for p, v in _parameter_points(parts, x):
+        at = generic.subs(p, v)
+        if not at.has(zoo, nan):
+            continue
+        f_at = f.subs(p, v)
+        if f_at.has(zoo, nan):
+            # the integrand is not defined there
+            continue
+        # the radicals of the parameters alone (sqrt(b)) as new constants:
+        # an antiderivative for every value of them is one for theirs
+        constants: dict[Basic, Basic] = {}
+        for node in f_at.atoms(Pow):
+            if isinstance(node, Pow) and not node.has(x) and node.free_symbols \
+                    and isinstance(node.exp, Rational) and not isinstance(node.exp, Integer):
+                constants[node] = unique_dummy('c')
+        try:
+            A, rest = risch_integrate_separate(_xrep(f_at, constants), x, None, handle_first, rewrite_complex, conds)
+        except NotImplementedError:
+            continue
+        if rest != _ZERO:
+            continue
+        A = _xrep(A, {c: node for node, c in constants.items()})
+        if A.has(zoo, nan):
+            continue
+        cases.append((A, eq(p, v)))
+    if not cases:
+        return generic
+    return piecewise(*cases, (generic, true))
 
 
 def _prime_factors(n: int) -> list[int]:

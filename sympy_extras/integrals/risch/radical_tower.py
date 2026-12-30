@@ -56,17 +56,27 @@ Q`).
    of `V` is `(A/DV)(\theta)\,z(P)` with `z(P)^{N'} = (z^{N'})(\theta)`.
    Residues of an elementary integral are constants (Liouville's theorem):
    **a residue which is not a constant proves the integral nonelementary**.
-   Nonzero constant residues (`N' = 2` only: the residues come in pairs
-   `\pm r` at the two places above `\theta`) need functions with these
-   divisors: for each rational value `\rho` of `r^2`, with `V_\rho =
-   \gcd(V, R - \rho)`, the residue `r(\theta) = r_0` at the place where
-   `z = \beta(\theta)`, `\beta = r_0 DV/A \bmod V_\rho`; when `\beta^2 -
-   z^2 = V_\rho Q` with `Q` a unit at the normal places, `u_\rho = w -
-   b\beta` vanishes at these places only (among the normal ones). Other
-   cases (an irrational `\rho`, another `Q`) are refused. After the
-   logarithms of the `u_\rho`, the residues are zero: every remaining
-   `v_i` has order zero at every normal place, an `S`-unit, `S` the places
-   above the special polynomials and above infinity.
+   Nonzero constant residues need functions with these divisors: the
+   residues above a root `\theta` of `V` are `\zeta^i r` at the `N'` places
+   (`z(P) = \zeta^i \beta(\theta)`), so they are a multiple of the
+   `\zeta`-eigencomponent of the places above `\theta`. For each rational
+   value `\rho` of `r^{N'}`, with `V_\rho = \gcd(V, R - \rho)`, `r` an
+   `N'`-th root of `\rho` in the field (a rational, or a Gaussian square
+   root `\sqrt{a + bi}` when `|a + bi|` is rational) and `\beta = r DV/A
+   \bmod V_\rho`, a polynomial `p \equiv \zeta^k \beta \bmod V_\rho` (the
+   same `k` at every root) with `p^{N'} - z^{N'} = V_\rho^m Q`, `m > 0`, `Q`
+   prime to `V_\rho` and a unit at the normal places, gives `u_\rho = z - p`
+   (for `j' = 1`; `w - p` with the value `(b\beta)^a f^{-e}` of `w`, `a j' -
+   e N' = 1`, otherwise), which vanishes at one place above each root of
+   `V_\rho` only (among the normal ones): its divisor there spans the
+   eigencomponent. The `p` are searched among `\beta`, its Hensel lifts
+   (`p^{N'} \equiv z^{N'} \bmod V_\rho^i`) and the truncations of the
+   expansions of `z` at infinity and at `t = 0` (a search for a principal
+   divisor `m D_\rho` plus places of `S`); when none is found, or a value
+   `\rho` is irrational, the integral is refused. After the logarithms of
+   the `u_\rho`, the residues are zero: every remaining `v_i` has order zero
+   at every normal place, an `S`-unit, `S` the places above the special
+   polynomials and above infinity.
 2. *The logarithmic part.* The group `U` of `S`-units modulo `\bar C^*`
    embeds `\sigma`-equivariantly into the divisors supported on `S`, and the
    component of the logarithmic part lies in the image of the
@@ -74,36 +84,68 @@ Q`).
    of `S` the permutation action of `\sigma` has the `s`-th roots of unity
    as eigenvalues, so the primitive `N'`-th roots only occur on free orbits:
    `N'` places permuted cyclically, that is a place of `S` that splits
-   completely in `L_j` (unramified, `f/p^\mu` an `N'`-th power at it). **If
-   no place of `S` splits completely, the logarithmic part of the
+   completely in `L_j` (unramified, `f/p^\mu` an `N'`-th power at it).
+   **If no place of `S` splits completely, the logarithmic part of the
    component is zero**, and the Risch differential equation without
-   solution proves the integral nonelementary. At a place which splits
-   completely, `w` has an expansion `\gamma s + \dots` (`s = t^m` at
-   infinity or at `t = 0`); when a truncation `p` of it (completing the
-   square for `N' = 2`) makes `f - p^{N'}` a unit outside `S`, the
-   `S`-unit `u = w - p` vanishes at the one place of the orbit where `p` is
-   the expansion of `w`, so its divisor has a nonzero eigencomponent on that
-   orbit. One free orbit, or the two of an exponential (`t = 0` and
-   infinity) when the unit of one of them has the same order at the two
-   places of the other (a triangular matrix), give units whose
-   eigencomponents span the eigenspace; for `N' = 2` the component
-   `\pi_1(Du/u)` of an `S`-unit depends only on the eigencomponent of its
-   divisor (a product with the zero component is a constant), so the
-   logarithmic part is `\sum c_u \pi_1(Du/u)` over these units and the
-   `u_\rho`, and the parametric Risch differential equation `Dh +
-   \frac{j}{N}\frac{Df}{f} h + \sum c_u q_u = g_j` (`q_u w = \pi_1(Du/u)`,
+   solution proves the integral nonelementary. Each free orbit adds one
+   dimension to the eigenspace. **`\pi_{j'}(Du/u)` depends only on the
+   `\zeta^{j'}`-eigencomponent of the divisor of the `S`-unit `u`** (for
+   any `N'`: write `u = \prod_i u_i^{q_i}` over a `\mathbb Q`-basis of the
+   constants in the exponents of a basis of the `S`-units; the components
+   `\pi_{j'}` of `Du_i/u_i` for the `u_i` with zero eigencomponent are the
+   logarithmic derivatives of products of `\sigma`-conjugates which are
+   constants). The places of `S` are those above infinity, above `t = 0`
+   for an exponential and above `t = \pm i` for a tangent; at a place of a
+   free orbit `w` has an expansion `\gamma s^e + \dots` (`s` a local
+   parameter), the truncations `p` of the `N'` expansions which make `f -
+   p^{N'}` a unit outside `S` give `S`-units `u = w - p`, and the
+   eigencomponent of `u` on an orbit is `(v - N' e)\zeta^{-j' k_0}` when
+   `p` begins with `\zeta^{k_0} \gamma s^e` (`v` the order of the norm `p^{N'}
+   - f`) and zero otherwise. When the matrix of these components has the
+   rank of the number of free orbits (exact elimination over the
+   constants), a basis of the units spans the eigenspace, the logarithmic
+   part is `\sum c_u \pi_{j'}(Du/u)` over them and the `u_\rho`, and the
+   parametric Risch differential equation `Dh + \frac{j}{N}\frac{Df}{f} h +
+   \sum c_u q_u = g_j` (`q_u w^{j'} = \pi_{j'}(Du/u)`,
    :func:`.prde.param_rischDE`) decides the component: no solution, a
-   nonelementary integral; a solution, the antiderivative `h w +
-   \sum \frac{c_u}{2}\log\frac{w - p_u}{w + p_u}`, with `I c_u
-   \operatorname{atan}(w/r)` for `p_u = I r`.
+   nonelementary integral; a solution, the antiderivative `h w^{j'} +
+   \sum_u \frac{c_u}{N'} \sum_k \zeta^{-j' k} \log(\zeta^k w - p_u)`, for
+   `N' = 2` written `\frac{c_u}{2}\log\frac{w - p_u}{w + p_u}`, with `I c_u
+   \operatorname{atan}(w/r)` for `p_u = I r`. The roots of unity `\zeta`
+   of order `N' = 2, 3, 4, 6` are in `\mathbb Q(i, \sqrt 3)`; the others
+   are refused when logarithms are needed.
+
+**Reducible radicands.** When the multiplicities of the square-free factors
+of `f` have a common divisor `g > 1` (`\sqrt{\log(x)^2}`), `B = c Q^g` with
+`Q \in K` and `s = B^{1/N}/Q^{g/N}` satisfies `s^N = c` wherever
+`B^{1/N}` is analytic: `s` is a locally constant function (constant on
+every region of the plane where the principal branch is analytic). The
+integrand is `\sum_j s^j G_j Q^{jg/N}` with radicals of the index `N/g`,
+each part is integrated by this module (or by the transcendental algorithm
+when `g = N`) and the answer is `\sum_j s^j A_j`. On each region it is an
+antiderivative; **a part proved nonelementary proves the whole integral
+nonelementary on at least one branch** (the values of `s` run over all the
+`N`-th roots of `c` on the branches `y^{N/g} = \zeta^{k} Q`, and the
+Vandermonde matrix of the `\zeta^{kj}` is invertible), which is the
+meaning of the verdict for such an integrand.
 
 Everything else is refused (``None``): radicands not involving the top
 generator of the tower (an algebraic base below a transcendental monomial),
 several radicands, radicals inside exponentials and logarithms, monomials
 other than primitive, hyperexponential and hypertangent ones, logarithms
-when `N' > 2`, irrational squares of residues, free orbits whose units are
-not found or not known to be independent (the places above `t = \pm I` of
-a tangent: `\sqrt{\tan x}`).
+when `N' \notin \{2, 3, 4, 6\}`, irrational `N'`-th powers of residues,
+residue units or free orbits whose units are not found (a divisor of
+infinite order on a curve of positive genus over `K`: the place at
+infinity of `y^2 = t^4 + \dots` splits, but no `w - p` has a nonzero
+eigencomponent there), roots of leading coefficients outside the field of
+the tower (`\sqrt[3]{2}` at `t = 0` of `(e^x - 2)^{1/3}`).
+
+**Isolated values of the parameters.** With parameters in the radicand
+the answer holds for their generic values; when ``conds='piecewise'``, the
+zeros of the leading (and, for an exponential, the trailing) coefficient
+of `f` in `t` where the generic answer is undefined get their own case
+(:func:`.algebraic.parameter_cases`): ``Piecewise((sqrt(b)*x, Eq(a, 0)),
+(..., True))`` for `\sqrt{a e^x + b}`.
 
 The answers are written with the radicals of the integrand: `\tilde y^j =
 b_d^j B^{j/N}` with the principal power `B^{j/N} = (B^{1/N})^j`, so that
@@ -142,7 +184,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from math import gcd
+from math import gcd, isqrt
 from typing import Final, Iterator, Literal, Optional, Sequence
 
 from sympy_extras.core.add import Add, add
@@ -154,6 +196,7 @@ from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import log
 from sympy_extras.functions.elementary.trigonometric import atan
+from .algebraic import parameter_cases
 from .prde import param_rischDE
 from .rde import _rational_roots, rischDE
 from .risch import (DifferentialExtension, NonElementaryIntegral, NonElementaryIntegralException, derivation,
@@ -435,21 +478,28 @@ def _normal_residues(H: RationalFunction, a: RationalFunction, ramified: TowerPo
     return _Residues('nonconstant')
 
 
-def _residue_units(residues: _Residues, b: TowerPoly, Fz: TowerPoly, ramified: TowerPoly,
-                   DE: DifferentialExtension) -> Optional[list[RationalFunction]]:
-    """For ``Np = 2``: ``gs = b*beta`` for each value ``r**2`` of the
-    squares of the residues, with ``u = w - gs`` (``z - beta`` up to the
-    factor ``b`` of ``K``) vanishing exactly at the places with the
-    residue ``r`` (``beta(theta) = z(P)`` there; at the other place above
-    ``theta`` it is ``-2*beta(theta)*b``, not zero) and a unit at the other
-    unramified normal places, so that a multiple of ``pi_1(Du/u)`` has the
-    residues of the integrand at these places (``u`` may vanish to a higher
-    order ``m`` there, the same at all of them: ``beta**2 - Fz`` is
-    ``Vr**m`` times a unit); ``None`` when a value is not rational, ``r``
-    is not in the field of the tower or ``beta**2 - Fz`` has other normal
-    factors."""
+def _residue_units(residues: _Residues, Fz: TowerPoly, Np: int, jp: int, b: TowerPoly, ft: TowerPoly,
+                   ramified: TowerPoly, DE: DifferentialExtension) -> Optional[list[RationalFunction]]:
+    """The polynomials ``p`` of the units ``u = z - p`` for the constant
+    residues, one for each value ``r**Np`` of the ``Np``-th powers of the
+    residues: ``u`` vanishes at the places above the roots ``theta`` of
+    ``Vr`` where the residue is ``r`` (``z(P) = beta(theta)`` there; at the
+    other places above ``theta`` it is ``(1 - zeta**k)*beta(theta)``, not
+    zero) and nowhere else among the unramified normal places, so that a
+    multiple of the component of ``Du/u`` has the residues of the integrand
+    at these places (``u`` may vanish to a higher order ``m`` there, the
+    same at all of them: ``p**Np - Fz`` is ``Vr**m`` times a unit); ``None``
+    when a value is not rational, ``r`` is not in the field of the tower or
+    no such ``p`` is found (:func:`_residue_unit`). For ``jp != 1`` the
+    units are ``w - p`` instead (``w**Np = ft``, ``z = w**jp/b``): ``z -
+    p`` would vanish at the places where ``w`` is any of the ``jp``-th
+    roots of ``b*beta``, ``w - p`` at the one where ``w = (b*beta)**a/
+    ft**e`` (``a*jp - e*Np = 1``)."""
     P, V, rho, R = residues.P, residues.V, residues.rho, residues.R
     if P is None or V is None or rho is None or R is None:
+        return None
+    zeta = _zeta(Np)
+    if zeta is None:
         return None
     t = DE.t
     values = _rational_roots(R)
@@ -461,25 +511,94 @@ def _residue_units(residues: _Residues, b: TowerPoly, Fz: TowerPoly, ramified: T
         Vr = V.gcd(rho - TowerPoly.ground(value, t))
         if Vr.degree() <= 0:
             continue
-        r = _constant_root(value, 2)
+        r = _constant_root(value, Np)
         if r is None:
             return None
         # the residue (P/DV)(theta)*z(P) is r where z(P) = r*DV(theta)/P(theta)
         beta = (DV.mul_ground(r)*P.invert(Vr)).rem(Vr)
-        # beta**2 - Fz = Vr**m*Q with Q prime to Vr: u vanishes to the
-        # same order m at the places of every root of Vr (a single unit
-        # for the residue r at all of them; when the orders differ, the
-        # function with the divisor of the residues is not w - b*beta)
-        Q, m = beta**2 - Fz, 0
-        while True:
-            quotient, remainder = Q.div(Vr)
-            if not remainder.is_zero:
-                break
-            Q, m = quotient, m + 1
-        if m == 0 or Q.gcd(Vr).degree() > 0 or not _is_S_unit(Q, DE, ramified):
+        if jp == 1:
+            p = _residue_unit(beta, Vr, Fz, Np, zeta, ramified, DE)
+        else:
+            a = next(k for k in range(1, Np) if (k*jp) % Np == 1)
+            e = (a*jp - 1)//Np
+            try:
+                target = ((b*beta)**a*(ft**e).invert(Vr)).rem(Vr)
+            except (ValueError, ZeroDivisionError):
+                return None
+            p = _residue_unit(target, Vr, ft, Np, zeta, ramified, DE)
+        if p is None:
             return None
-        units.append((beta*b).as_element())
+        units.append(p.as_element())
     return units
+
+
+def _vanishing_order(Q: TowerPoly, V: TowerPoly) -> tuple[TowerPoly, int]:
+    """``(Q/V**m, m)`` with ``m`` the largest power of ``V`` dividing ``Q``."""
+    m = 0
+    while True:
+        quotient, remainder = Q.div(V)
+        if not remainder.is_zero:
+            return Q, m
+        Q, m = quotient, m + 1
+
+
+def _residue_unit(beta: TowerPoly, Vr: TowerPoly, Fz: TowerPoly, Np: int, zeta: RationalFunction,
+                  ramified: TowerPoly, DE: DifferentialExtension) -> Optional[TowerPoly]:
+    """A polynomial ``p`` with ``p = zeta**k*beta`` modulo ``Vr`` (the same
+    ``k`` at every root) and ``p**Np - Fz = Vr**m*Q``, ``m > 0`` and ``Q``
+    prime to ``Vr`` and a unit at the unramified normal places: ``z - p``
+    vanishes to the order ``m`` at the places above the roots of ``Vr``
+    where ``z = zeta**k*beta``, and nowhere else among the unramified normal
+    places (at the other places above a root it is ``(zeta**i -
+    zeta**k)*beta(theta)``, not zero). ``None`` when none of the candidates
+    is one.
+
+    The candidates (a search for a principal divisor ``m*D_r`` plus places
+    of ``S``, of the form ``z - p``): ``beta`` itself; its Hensel lifts
+    ``beta_i`` with ``beta_i**Np = Fz`` modulo ``Vr**i`` (``p`` is
+    ``beta_i`` when ``deg p < i*deg Vr`` and ``Vr**i`` divides ``p**Np -
+    Fz``); the truncations of the expansions of ``z`` at infinity and, for
+    an exponential, at ``t = 0`` (``p**Np - Fz`` of a lower degree than
+    ``Fz``: completing the square for ``Np = 2``)."""
+    t = DE.t
+    gens = [v for v in DE.T if v != t]
+    candidates: list[TowerPoly] = [beta]
+    # Hensel's lifting: beta_(i+1) = beta_i - (beta_i**Np - Fz)/(Np*beta_i**(Np - 1))
+    # modulo Vr**(i + 1)
+    steps = min(Fz.degree()//max(Vr.degree(), 1) + 2, 12)
+    lifted, modulus = beta, Vr
+    for _ in range(steps):
+        modulus = modulus*Vr
+        try:
+            inverse = (lifted**(Np - 1)).mul_ground(Np).invert(modulus)
+        except (ValueError, ZeroDivisionError):
+            break
+        lifted = (lifted - (lifted**Np - Fz)*inverse).rem(modulus)
+        if lifted not in candidates:
+            candidates.append(lifted)
+    places: list[tuple[RationalFunction, int, bool]] = []
+    delta = Fz.degree()
+    if delta % Np == 0:
+        places.append((Fz.LC(), delta//Np, True))
+    if DE.case == 'exp':
+        low, c = _leading(Fz, False)
+        if low % Np == 0:
+            places.append((c, low//Np, False))
+    for c, order, at_infinity in places:
+        is_power, gamma = _nth_root(c, Np, gens)
+        if not is_power or gamma is None:
+            continue
+        for k in range(Np):
+            for p in _truncated_roots(Fz, Np, gamma*zeta**k, order, at_infinity, Fz.degree()):
+                if p not in candidates:
+                    candidates.append(p)
+    for p in candidates:
+        if not any((p - beta.mul_ground(zeta**k)).rem(Vr).is_zero for k in range(Np)):
+            continue
+        Q, m = _vanishing_order(p**Np - Fz, Vr)
+        if m > 0 and Q.gcd(Vr).degree() <= 0 and _is_S_unit(Q, DE, ramified):
+            return p
+    return None
 
 
 # ---------------------------------------------------------------------
@@ -490,6 +609,8 @@ def _constant_root(c: RationalFunction, n: int) -> Optional[RationalFunction]:
     """An ``n``-th root of the rational number ``c`` in the field of the
     tower (``I`` and the square roots of integers)."""
     q = c.as_fraction()
+    if q is None and n == 2:
+        return _gaussian_square_root(c)
     if q is None or q == 0:
         return None
     if n == 2:
@@ -509,6 +630,32 @@ def _constant_root(c: RationalFunction, n: int) -> Optional[RationalFunction]:
             if ca > 0 and cb > 0 and ca**n == a and cb**n == b:
                 return RationalFunction.from_fraction(sign*Fraction(ca, cb))
     return None
+
+
+def _gaussian_square_root(c: RationalFunction) -> Optional[RationalFunction]:
+    """A square root of ``c = a + b*I`` (``a``, ``b`` rational, ``b != 0``)
+    in the field of the tower: ``sqrt((m + a)/2) + I*sign(b)*sqrt((m -
+    a)/2)`` with ``m = |c|`` when ``m`` is rational (its square is ``a +
+    I*|b|*sign(b)``); ``None`` otherwise."""
+    i = RationalFunction.from_expr(I)
+    conjugate = c.conjugate_i()
+    a = ((c + conjugate)/_rf(2)).as_fraction()
+    b = ((c - conjugate)/(i*_rf(2))).as_fraction()
+    if a is None or b is None or b == 0:
+        return None
+    m2 = a*a + b*b
+    m = Fraction(isqrt(m2.numerator), isqrt(m2.denominator))
+    if m*m != m2:
+        return None
+    parts: list[RationalFunction] = []
+    for v in ((m + a)/2, (m - a)/2):
+        root = _constant_root(RationalFunction.from_fraction(v), 2) if v else _rf(0)
+        if root is None:
+            return None
+        parts.append(root)
+    sign = 1 if b > 0 else -1
+    root = parts[0] + i*parts[1]*_rf(sign)
+    return root if root**2 == c else None
 
 
 def _nth_root(beta: RationalFunction, n: int, gens: Sequence[Symbol]) -> tuple[bool, Optional[RationalFunction]]:
@@ -541,19 +688,6 @@ def _nth_root(beta: RationalFunction, n: int, gens: Sequence[Symbol]) -> tuple[b
     if c is None:
         return True, None
     return True, root*c
-
-
-@dataclass(frozen=True)
-class _Orbit:
-    """A place of ``S`` which splits completely in ``K(w)``: above a root
-    of a special polynomial (``order`` the order of ``s``, ``beta`` the
-    coefficient of ``s**Np`` in ``ft``) or above infinity (``order`` the
-    degree of ``s``); ``gs`` is the polynomial of the ``S``-unit ``w - gs``
-    (``None`` when none was found)."""
-    at_infinity: bool
-    order: int
-    beta: RationalFunction
-    gs: Optional[TowerPoly]
 
 
 def _is_S_unit(p: TowerPoly, DE: DifferentialExtension, allowed: Optional[TowerPoly] = None) -> bool:
@@ -601,80 +735,173 @@ def _truncated_roots(ft: TowerPoly, Np: int, gamma: RationalFunction, order: int
     return found
 
 
-def _orbit(ft: TowerPoly, Np: int, beta: RationalFunction, order: int, at_infinity: bool, ramified: TowerPoly,
-           DE: DifferentialExtension, gens: Sequence[Symbol]) -> Optional[_Orbit]:
-    """The free orbit above a place where ``ft`` is ``beta*s**Np`` to the
-    first order (``s = t**order``, at infinity or at ``t = 0``), ``None``
-    when the place does not split completely; its ``S``-unit ``w - p`` for
-    a truncation ``p`` of the expansion of ``w`` there with ``ft - p**Np``
-    a unit at the unramified normal places."""
-    is_power, gamma = _nth_root(beta, Np, gens)
-    if not is_power:
+@dataclass(frozen=True)
+class _Orbit:
+    """A place of ``K`` in ``S`` which splits completely in ``K(w)``: above
+    the root ``root`` of a special polynomial (``t = 0`` of an exponential,
+    ``t = +-I`` of a tangent) or above infinity (``root`` is ``None``).
+    At its ``Np`` places ``w`` is ``zeta**k*gamma*s**order + ...`` (``s =
+    t - root``, or ``1/t`` at infinity, where ``order`` is minus the degree
+    of ``ft`` over ``Np``)."""
+    root: Optional[RationalFunction]
+    order: int
+    gamma: RationalFunction
+
+
+def _shift(p: TowerPoly, rho: RationalFunction) -> TowerPoly:
+    """``p(t + rho)``."""
+    t = p.gen
+    linear = TowerPoly.from_list([_rf(1), rho], t)
+    found = TowerPoly.zero(t)
+    for c in p.all_coeffs():
+        found = found*linear + TowerPoly.ground(c, t)
+    return found
+
+
+def _valuation(p: TowerPoly, root: Optional[RationalFunction]) -> tuple[int, RationalFunction]:
+    """The order of ``p`` (nonzero) at ``t = root`` (at infinity for
+    ``None``: minus the degree) and the coefficient of its leading term
+    there."""
+    if root is None:
+        return -p.degree(), p.LC()
+    order, c = _leading(_shift(p, root), False)
+    return order, c
+
+
+def _zeta(n: int) -> Optional[RationalFunction]:
+    """A primitive ``n``-th root of unity in the field of the tower (``n =
+    2, 3, 4, 6``; ``None`` for the others)."""
+    roots: dict[int, Expr] = {2: Integer(-1), 3: (Integer(-1) + I*sqrt(Integer(3)))/2, 4: I,
+                              6: (Integer(1) + I*sqrt(Integer(3)))/2}
+    found = roots.get(n)
+    if found is None:
         return None
-    if gamma is None:
-        return _Orbit(at_infinity, order, beta, None)
-    for p in _truncated_roots(ft, Np, gamma, order, at_infinity, ft.degree()):
-        if _is_S_unit(ft - p**Np, DE, ramified):
-            return _Orbit(at_infinity, order, beta, p)
-    return _Orbit(at_infinity, order, beta, None)
+    return RationalFunction.from_expr(found)
 
 
-def _special_orbit(ft: TowerPoly, Np: int, root: RationalFunction, ramified: TowerPoly, DE: DifferentialExtension,
-                   gens: Sequence[Symbol]) -> Optional[_Orbit]:
-    """The free orbit above the root ``+-I`` of ``t**2 + 1`` (the
-    candidate ``w - gamma*(t - root)**(mu/Np)`` only)."""
-    t = DE.t
-    linear = TowerPoly.from_list([_rf(1), -root], t)
-    mu = 0
-    rest = ft
-    while True:
-        q, r = rest.div(linear)
-        if not r.is_zero:
-            break
-        rest = q
-        mu += 1
-    if mu % Np:
-        return None
-    is_power, gamma = _nth_root(rest.eval(root), Np, gens)
-    if not is_power:
-        return None
-    if gamma is None:
-        return _Orbit(False, mu//Np, rest.eval(root), None)
-    gs = (linear**(mu//Np)).mul_ground(gamma)
-    if not _is_S_unit(ft - gs**Np, DE, ramified):
-        return _Orbit(False, mu//Np, rest.eval(root), None)
-    return _Orbit(False, mu//Np, rest.eval(root), gs)
-
-
-def _free_orbits(ft: TowerPoly, Np: int, ramified: TowerPoly, DE: DifferentialExtension) -> list[_Orbit]:
+def _free_orbits(ft: TowerPoly, Np: int, DE: DifferentialExtension) -> Optional[list[_Orbit]]:
     """The places above the special polynomials and above infinity which
     split completely in ``K(w)``, ``w**Np == ft`` (Kummer theory: an
     unramified place splits completely when the leading coefficient of
-    ``ft`` there is an ``Np``-th power in the residue field)."""
+    ``ft`` there is an ``Np``-th power in the residue field); ``None`` when
+    one of these roots is not in the field of the tower."""
     t = DE.t
     gens = [v for v in DE.T if v != t]
-    orbits: list[_Orbit] = []
-    found: Optional[_Orbit]
+    places: list[tuple[Optional[RationalFunction], int, RationalFunction]] = []
     if DE.case == 'exp':
-        mu = 0
-        while ft.nth(mu).is_zero:
-            mu += 1
-        if mu % Np == 0:
-            found = _orbit(ft, Np, ft.nth(mu), mu//Np, False, ramified, DE, gens)
-            if found is not None:
-                orbits.append(found)
+        mu, c = _valuation(ft, _rf(0))
+        places.append((_rf(0), mu, c))
     elif DE.case == 'tan':
         i = RationalFunction.from_expr(I)
-        for root in (i, -i):
-            found = _special_orbit(ft, Np, root, ramified, DE, gens)
-            if found is not None:
-                orbits.append(found)
-    delta = ft.degree()
-    if delta % Np == 0:
-        found = _orbit(ft, Np, ft.LC(), delta//Np, True, ramified, DE, gens)
-        if found is not None:
-            orbits.append(found)
+        for pole in (i, -i):
+            mu, c = _valuation(ft, pole)
+            places.append((pole, mu, c))
+    mu, c = _valuation(ft, None)
+    places.append((None, mu, c))
+    orbits: list[_Orbit] = []
+    for root, mu, c in places:
+        if mu % Np:
+            continue
+        is_power, root_c = _nth_root(c, Np, gens)
+        if not is_power:
+            continue
+        if root_c is None:
+            return None
+        orbits.append(_Orbit(root, mu//Np, root_c))
     return orbits
+
+
+def _orbit_candidates(ft: TowerPoly, Np: int, orbit: _Orbit, ramified: TowerPoly,
+                      DE: DifferentialExtension) -> list[TowerPoly]:
+    """The truncations ``p`` of the expansion of ``w`` at the places of
+    ``orbit`` whose ``w - p`` is an ``S``-unit (``ft - p**Np`` a unit at
+    the unramified normal places)."""
+    found: list[TowerPoly] = []
+    if orbit.root is None:
+        truncations = _truncated_roots(ft, Np, orbit.gamma, -orbit.order, True, ft.degree())
+    else:
+        shifted = _truncated_roots(_shift(ft, orbit.root), Np, orbit.gamma, orbit.order, False, ft.degree())
+        truncations = [_shift(p, -orbit.root) for p in shifted]
+    for p in truncations:
+        if p not in found and _is_S_unit(ft - p**Np, DE, ramified):
+            found.append(p)
+    return found
+
+
+def _eigencomponent(p: TowerPoly, ft: TowerPoly, Np: int, jp: int, orbit: _Orbit,
+                    zeta: RationalFunction) -> RationalFunction:
+    """The ``zeta**jp``-component of the divisor of ``u = w - p`` on the
+    places ``P_k`` of ``orbit`` (``w = zeta**k*gamma*s**order + ...`` at
+    ``P_k``), ``sum_k zeta**(-jp*k)*ord_(P_k)(u)``. When the leading term of
+    ``p`` there is ``zeta**k0*gamma*s**order``, ``u`` has the order ``e =
+    order`` at the places ``P_k``, ``k != k0``, and ``v - (Np - 1)*e`` at
+    ``P_k0`` (``v`` the order of the norm ``p**Np - ft``): the component is
+    ``(v - Np*e)*zeta**(-jp*k0)``; otherwise the orders are all equal and
+    the component is zero."""
+    if p.is_zero:
+        return _rf(0)
+    order, c = _valuation(p, orbit.root)
+    if order != orbit.order:
+        return _rf(0)
+    norm = p**Np - ft
+    if norm.is_zero:
+        return _rf(0)
+    v, _ = _valuation(norm, orbit.root)
+    for k in range(Np):
+        if c == zeta**k*orbit.gamma:
+            return _rf(v - Np*orbit.order)*zeta**((-jp*k) % Np)
+    return _rf(0)
+
+
+def _rank_basis(rows: list[list[RationalFunction]]) -> list[int]:
+    """The indices of rows which form a basis of the span of ``rows``
+    (exact Gaussian elimination over the constants)."""
+    basis: list[list[RationalFunction]] = []
+    pivots: list[int] = []
+    chosen: list[int] = []
+    for index, row in enumerate(rows):
+        r = list(row)
+        for b, col in zip(basis, pivots):
+            if not r[col].is_zero:
+                factor = r[col]/b[col]
+                r = [u - factor*v for u, v in zip(r, b)]
+        nonzero = [k for k, u in enumerate(r) if not u.is_zero]
+        if nonzero:
+            basis.append(r)
+            pivots.append(nonzero[0])
+            chosen.append(index)
+    return chosen
+
+
+def _orbit_units(ft: TowerPoly, Np: int, jp: int, ramified: TowerPoly,
+                 DE: DifferentialExtension) -> Optional[list[TowerPoly]]:
+    """``S``-units ``w - p`` whose divisors have ``zeta**jp``-components
+    spanning the ``zeta**jp``-eigenspace of the divisors on the free orbits
+    of ``S`` (each free orbit adds one dimension to it, the other places of
+    ``S`` none): the units found on every orbit, their components on every
+    orbit computed by :func:`_eigencomponent`, and a basis of rows chosen
+    when they have the full rank, the number of free orbits; ``None`` when
+    they do not (the units of a higher degree in ``w``, or a divisor of
+    infinite order on a curve of positive genus, are not searched), or a
+    root of unity or of a leading coefficient is not in the field."""
+    orbits = _free_orbits(ft, Np, DE)
+    if orbits is None:
+        return None
+    if not orbits:
+        return []
+    zeta = _zeta(Np)
+    if zeta is None:
+        return None
+    candidates: list[TowerPoly] = []
+    for orbit in orbits:
+        for p in _orbit_candidates(ft, Np, orbit, ramified, DE):
+            if p not in candidates:
+                candidates.append(p)
+    rows = [[_eigencomponent(p, ft, Np, jp, orbit, zeta) for orbit in orbits] for p in candidates]
+    chosen = _rank_basis(rows)
+    if len(chosen) < len(orbits):
+        return None
+    return [candidates[i] for i in chosen]
 
 
 def _leading(p: TowerPoly, at_infinity: bool) -> tuple[int, RationalFunction]:
@@ -688,44 +915,21 @@ def _leading(p: TowerPoly, at_infinity: bool) -> tuple[int, RationalFunction]:
     return k, p.nth(k)
 
 
-def _independent(orbits: list[_Orbit], Np: int, case: str) -> bool:
-    """Whether the ``S``-units ``w - gs`` of the free orbits have divisors
-    whose ``zeta``-components span the ``zeta``-eigenspace of the divisors
-    on these orbits. On its own orbit ``w - gs`` vanishes at the one place
-    where ``gs`` is the expansion of ``w`` and has the order of ``s`` at the
-    others, a nonzero component; on another orbit, where ``w`` is ``zeta**k
-    gamma s'`` to the first order, its order is the same at every place
-    (a zero component) unless the leading term of ``gs`` there is one of
-    these. One free orbit, or the two of an exponential (``t = 0`` and
-    infinity) with one of the two components zero (a triangular matrix);
-    the orbits above ``t = +-I`` of a tangent are not compared."""
-    if len(orbits) <= 1:
-        return True
-    if case != 'exp' or len(orbits) != 2 or orbits[0].at_infinity == orbits[1].at_infinity:
-        return False
-    for this, other in ((orbits[0], orbits[1]), (orbits[1], orbits[0])):
-        gs = this.gs
-        if gs is None:
-            return False
-        order, c = _leading(gs, other.at_infinity)
-        if order != other.order or c**Np != other.beta:
-            return True
-    return False
-
-
 # ---------------------------------------------------------------------
 # one component
 
 
 @dataclass(frozen=True)
 class _Answer:
-    """The integral of a component: ``X*w**j'`` plus, for each ``(c, gs)``
-    of ``logs``, ``c`` times the integral of the component of ``Du/u``,
-    ``u = w - gs``; ``nonelementary`` when it is proved not to be
-    elementary."""
+    """The integral of a component: ``X*ytilde**j`` plus, for each ``(c,
+    gs)`` of ``logs``, ``c`` times the integral of the component of
+    ``Du/u``, ``u = z - gs``, ``z = ytilde**j/b`` (the generator of the
+    field of the component with ``z**Np`` in ``k[t]``); ``nonelementary``
+    when it is proved not to be elementary."""
     nonelementary: bool
     X: RationalFunction
     logs: tuple[tuple[RationalFunction, RationalFunction], ...] = ()
+    b: RationalFunction = RationalFunction.from_int(1)
 
 
 _NONELEMENTARY: Final[_Answer] = _Answer(True, RationalFunction.from_int(0))
@@ -751,18 +955,22 @@ def _solve_rde(a: RationalFunction, g: RationalFunction, DE: DifferentialExtensi
     return h
 
 
-def _logarithmic_part(a: RationalFunction, g: RationalFunction, ft: TowerPoly, Np: int, jp: int,
-                      units: list[RationalFunction], DE: DifferentialExtension) -> Optional[_Answer]:
-    """Decide ``g == Dh + a*h + sum_i c_i*q_i`` (``q_i*w**jp`` the
-    component of ``D(u_i)/u_i``, ``u_i = w - gs_i`` for ``gs_i`` in
-    ``units``) by the parametric Risch differential equation."""
+def _logarithmic_part(a: RationalFunction, g: RationalFunction, F: TowerPoly, Np: int, jp: int,
+                      units: list[RationalFunction], b: RationalFunction,
+                      DE: DifferentialExtension) -> Optional[_Answer]:
+    """Decide ``g == Dh + a*h + sum_i c_i*q_i`` (``q_i*W**jp`` the
+    component of ``D(u_i)/u_i``, ``u_i = W - gs_i`` for ``gs_i`` in
+    ``units``, ``W**Np = F``, ``D(W**jp)/W**jp = a``) by the parametric Risch
+    differential equation; the answer ``h*W**jp = (h/b)*ytilde**j``
+    (``W`` is ``z = ytilde**j/b`` for ``jp = 1``, ``w = ytilde**d`` and ``b
+    = 1`` otherwise)."""
     t = DE.t
-    f = ft.as_element()
-    df = derivation(ft, DE).as_element()
+    f = F.as_element()
+    df = derivation(F, DE).as_element()
     qs: list[RationalFunction] = []
     for gs in units:
-        # 1/u = sum_i gs**(Np - 1 - i)*w**i/(f - gs**Np) and
-        # Du = (Df/(Np*f))*w - D(gs): the coefficient of w**jp of Du/u
+        # 1/u = sum_i gs**(Np - 1 - i)*W**i/(f - gs**Np) and
+        # Du = (Df/(Np*f))*W - D(gs): the coefficient of W**jp of Du/u
         qs.append((df/(f*_rf(Np))*gs**(Np - jp) - derivation_element(gs, DE)*gs**(Np - 1 - jp))/(f - gs**Np))
     aa, ad = frac_in(a, t)
     hs, A = param_rischDE(aa, ad, [_fraction(g, DE)] + [_fraction(q, DE) for q in qs], DE)
@@ -783,10 +991,10 @@ def _logarithmic_part(a: RationalFunction, g: RationalFunction, ft: TowerPoly, N
     if not check.is_zero:
         raise NotImplementedError('the parametric Risch differential equation returned a wrong solution')
     logs = tuple((c, gs) for c, gs in zip(cs, units) if not c.is_zero)
-    if logs and Np != 2:
+    if logs and _zeta(Np) is None:
         # the logarithms need the roots of unity of order Np
         return None
-    return _Answer(False, X, logs)
+    return _Answer(False, X/b, logs, b)
 
 
 def _component(tower: _Tower, j: int) -> Optional[_Answer]:
@@ -801,8 +1009,10 @@ def _component(tower: _Tower, j: int) -> Optional[_Answer]:
     h = _solve_rde(a, g, DE)
     if h is not None:
         return _Answer(False, h)
-    # no part without logarithms: residues at the normal places, for
-    # z = w**jp/b integral over k[t], z**Np = Fz
+    # no part without logarithms: the component is (g*b)*z with z =
+    # w**jp/b integral over k[t], z**Np = Fz, a generator of K(w) (jp is
+    # prime to Np) on which sigma**jp' (jp*jp' = 1 modulo Np) acts as
+    # z -> zeta*z: residues at the normal places, units of the form z - p
     _, factors = ft.sqf_list()
     b = TowerPoly.one(DE.t)
     ramified = TowerPoly.one(DE.t)
@@ -813,7 +1023,8 @@ def _component(tower: _Tower, j: int) -> Optional[_Answer]:
     Fz = (ft**jp).exquo(b**Np)
     belement = b.as_element()
     az = a - derivation_element(belement, DE)/belement
-    residues = _normal_residues(g*belement, az, ramified, Fz, Np, DE)
+    gz = g*belement
+    residues = _normal_residues(gz, az, ramified, Fz, Np, DE)
     if residues is None:
         return None
     if residues.kind == 'nonconstant':
@@ -822,37 +1033,55 @@ def _component(tower: _Tower, j: int) -> Optional[_Answer]:
         return _NONELEMENTARY
     units: list[RationalFunction] = []
     if residues.kind == 'constant':
-        if Np != 2:
-            return None
-        found = _residue_units(residues, b, Fz, ramified, DE)
+        found = _residue_units(residues, Fz, Np, jp, b, ft, ramified, DE)
         if found is None:
             return None
         units.extend(found)
-    orbits = _free_orbits(ft, Np, ramified, DE)
-    for orbit in orbits:
-        if orbit.gs is None:
-            return None
-        units.append(orbit.gs.as_element())
-    if not _independent(orbits, Np, DE.case):
+    # the units z - p for jp = 1, w - p otherwise (z - p would vanish at
+    # several places of an orbit)
+    found_units = _orbit_units(Fz, Np, 1, ramified, DE) if jp == 1 else _orbit_units(ft, Np, jp, ramified, DE)
+    if found_units is None:
         return None
+    units.extend(p.as_element() for p in found_units if p.as_element() not in units)
     if not units:
         # Theorem (module docstring): no residue at a normal place and no
         # completely split place of S, so the logarithmic part of the
         # component is zero, and the Risch differential equation has no
         # solution in K
         return _NONELEMENTARY
-    return _logarithmic_part(a, g, ft, Np, jp, units, DE)
+    if jp == 1:
+        return _logarithmic_part(az, gz, Fz, Np, 1, units, belement, DE)
+    return _logarithmic_part(a, g, ft, Np, jp, units, _rf(1), DE)
 
 
-def _answer_expr(answer: _Answer, tower: _Tower, j: int, base: Expr) -> Expr:
-    """The integral of a component as a function of ``x``."""
+def _answer_expr(answer: _Answer, tower: _Tower, j: int, base: Expr, merged: dict[Expr, RationalFunction]) -> Expr:
+    """The integral of a component as a function of ``x``; the logarithms
+    of the conjugates ``zeta**k*w - gs`` for ``Np > 2`` are added to
+    ``merged`` (their argument and coefficient), where those of the
+    components of the same unit are collected."""
     DE, N = tower.DE, tower.N
     bd = tower.bd.as_element()
     result = _back(answer.X*bd**j, DE)*pow(base, Rational(j, N))
     i = RationalFunction.from_expr(I)
-    for c, gs in answer.logs:
+    d = gcd(j, N)
+    Np, jp = N//d, j//d
+    for c, gz in answer.logs:
+        # u = z - gz with z = ytilde**j/b for jp = 1, written b*u = w - b*gz
+        # with w = ytilde**d, the radical of the integrand; u = w - gz for
+        # jp != 1
+        gs = gz*answer.b if jp == 1 else gz
+        w = _back(bd**d, DE)*pow(base, Rational(d, N))
+        if Np != 2:
+            # c*pi_jp(Du/u) = (c/Np)*sum_k zeta**(-jp*k)*D log(zeta**k*w - gs)
+            zeta = _zeta(Np)
+            if zeta is None:
+                raise NotImplementedError('the roots of unity of order %d' % Np)
+            g = _back(gs, DE)
+            for k in range(Np):
+                argument = _back(zeta**k, DE)*w - g
+                merged[argument] = merged.get(argument, _rf(0)) + c*zeta**((-jp*k) % Np)/_rf(Np)
+            continue
         # c*pi_1(Du/u) = (c/2)*D log(u/sigma(u)), u = w - gs, sigma(u) = -w - gs
-        w = _back(bd**(N//2), DE)*sqrt(base)
         r = gs/i
         ci = c*i
         if gs.has(I) and not r.has(I) and not ci.has(I):
@@ -912,6 +1141,7 @@ def _integrate(f: Expr, x: Symbol, split: _Split, handle_first: str, rewrite_com
         elementary.append(A)
         if isinstance(i, NonElementaryIntegral):
             rest.append(i.function)
+    merged: dict[Expr, RationalFunction] = {}
     for j in range(1, split.N):
         if tower.G[j].is_zero:
             continue
@@ -921,10 +1151,18 @@ def _integrate(f: Expr, x: Symbol, split: _Split, handle_first: str, rewrite_com
         if answer.nonelementary:
             rest.append(mul(split.components[j], pow(split.base, Rational(j, split.N))))
         else:
-            elementary.append(_answer_expr(answer, tower, j, split.base))
+            elementary.append(_answer_expr(answer, tower, j, split.base, merged))
+    for argument, weight in merged.items():
+        if not weight.is_zero:
+            elementary.append(mul(_back(weight, tower.DE), log(argument)))
     result = add(*elementary)
     if not rest:
-        return result, _ZERO
+        # the isolated values of the parameters where the radicand loses
+        # its degree in t (or its order at t = 0 of an exponential)
+        parts = [_back(tower.ft.LC(), tower.DE)]
+        if tower.DE.case == 'exp':
+            parts.append(_back(_leading(tower.ft, False)[1], tower.DE))
+        return parameter_cases(f, x, result, parts, handle_first, rewrite_complex, conds), _ZERO
     if result == _ZERO:
         return _ZERO, NonElementaryIntegral(f, x)
     return result, NonElementaryIntegral(add(*rest), x)
