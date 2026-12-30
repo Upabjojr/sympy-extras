@@ -1567,8 +1567,8 @@ fn unique_symbols(name: &str, n: usize) -> Vec<Basic> {
 /// delta_d, H)`, `delta_a/delta_d` the sum of the principal parts (the part
 /// `B/F**n` of the partial fraction decomposition `A/D == B/F**n + C/E` over
 /// `k`, `D == E*F**n`) and `H` the polynomials `[H_1, ..., H_n]` of Theorem
-/// 2.7.1: at each zero `alpha` of `F`, `H_j(alpha)` is the coefficient of `1/(t
-/// - alpha)**(n - j + 1)`.
+/// 2.7.1: at each zero `alpha` of `F`, `H_j(alpha)` is the coefficient of `1/(t -
+/// alpha)**(n - j + 1)`.
 ///
 /// The Laurent series are the expansions in powers of `t - alpha` at the zeros
 /// of `F` (algebraic over the field `k` below the top of the tower), an

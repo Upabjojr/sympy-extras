@@ -636,8 +636,8 @@ impl Coefficients<'_> {
 /// Sum(ci*qi)` with `deg(q) <= n`.
 ///
 /// The coefficient of `t**e` of `Dq + b*q - Sum(ci*qi)` is `D(q_e) +
-/// Sum((j*d_(e - j + 1) + b_(e - j))*q_j) - C_e`, where the lowest index `j == e
-/// - delta + 1` has the coefficient `(j - n)*d_delta`, nonzero for `j < n`. So
+/// Sum((j*d_(e - j + 1) + b_(e - j))*q_j) - C_e`, where the lowest index `j ==
+/// e - delta + 1` has the coefficient `(j - n)*d_delta`, nonzero for `j < n`. So
 /// the equations of the degrees `n + delta - 2`, ..., `delta - 1` give `q_(n -
 /// 1)`, ..., `q_0` as linear differential expressions in `y == q_n` and the
 /// `c_i`; the equations of the degrees `delta - 2`, ..., `0` are then linear
@@ -735,8 +735,8 @@ pub fn prde_cancel_ode(
     Ok((qs, matrix))
 }
 
-/// The parametric cancellation case of a nonlinear monomial (`deg(b) == deg(Dt)
-/// - 1`, `n == -lc(b)/lc(Dt)`), as [`prde_cancel_special`] answers it: by the
+/// The parametric cancellation case of a nonlinear monomial (`deg(b) == deg(Dt) -
+/// 1`, `n == -lc(b)/lc(Dt)`), as [`prde_cancel_special`] answers it: by the
 /// projection at a constant root of `Dt` ([`special_points`]), over `C(x)` by the
 /// linear differential equation of the leading coefficient
 /// ([`prde_cancel_ode`]). `NotImplementedError` otherwise (over other fields

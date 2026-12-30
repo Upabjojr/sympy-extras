@@ -17,8 +17,8 @@
 //! Sum(c_i*log(u_i))` of `f` over `K`, the poles of `v` and the logarithms of the
 //! normal polynomials of `K` cancel, `v` is `c*t + v0` with a constant `c` in the
 //! primitive case, the `u_i` are `t**n_i*w_i` with `w_i` in `k` in the
-//! hyperexponential case, `c == Sum(c_i*n_i)`, and powers of `t + sqrt(-1)` and `t
-//! - sqrt(-1)` times elements of `k` in the hypertangent case, whose logarithmic
+//! hyperexponential case, `c == Sum(c_i*n_i)`, and powers of `t + sqrt(-1)` and `t -
+//! sqrt(-1)` times elements of `k` in the hypertangent case, whose logarithmic
 //! derivatives are `eta*(t -+ sqrt(-1))`). When `t` is a logarithm (`Dt == Da/a`),
 //! an exponential (`Dt/t == Da`) or a tangent (`Dt/(t**2 + 1) == Da`) the term
 //! `c*Dt` has an elementary integral itself and `c == 0` does; when `t` is not
@@ -727,8 +727,8 @@ fn split_i(e: &RationalFunction) -> PolyResult<(RationalFunction, RationalFuncti
 ///
 /// At the highest power `m` of `t**2 + 1` in the denominators, `p*(t**2 + 1)**m == a*t +
 /// b mod t**2 + 1` and `(c*t + d)/(t**2 + 1)**m` removes it when `Dc - 2*m*eta*d == a`
-/// and `Dd + 2*m*eta*c == b` (the coupled system (5.20)), that is `Dy + 2*m*eta*I*y == a
-/// + I*b` for `y == c + I*d` in `k(I)`: the parametric Risch differential equation over
+/// and `Dd + 2*m*eta*c == b` (the coupled system (5.20)), that is `Dy + 2*m*eta*I*y == a +
+/// I*b` for `y == c + I*d` in `k(I)`: the parametric Risch differential equation over
 /// `k(I)` (Section 7.1), whose solutions are split into their real and imaginary parts
 /// to keep the unknowns in the constants of `k` (`_hypertangent_reduced`).
 fn hypertangent_reduced(family: Family, de: &mut DifferentialExtension) -> PolyResult<Option<CAffine>> {

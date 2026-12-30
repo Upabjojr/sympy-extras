@@ -562,14 +562,14 @@ fn kind(g: &Basic) -> PolyResult<Kind> {
         return Ok(Kind::Log);
     }
     if g.is_function(Function::Log) {
-        let prime: bool = integer_of(&g.args()[0]).map_or(false, |p| {
+        let prime: bool = integer_of(&g.args()[0]).is_some_and(|p| {
             let found: BTreeMap<Int, u64> = primes(&p);
             found.len() == 1 && found.get(&p) == Some(&1)
         });
         return Ok(if prime { Kind::Log } else { Kind::Opaque });
     }
     if let Some(beta) = exp_exponent(g) {
-        if algebraic_number(&beta)?.map_or(false, |a| !a.is_zero()) {
+        if algebraic_number(&beta)?.is_some_and(|a| !a.is_zero()) {
             return Ok(Kind::Exp);
         }
     }
@@ -588,7 +588,7 @@ fn known_transcendental(g: &Basic) -> PolyResult<bool> {
         return Ok(matches!((a, b), (Some(a), Some(b)) if proper(&a) && b.as_fraction().is_none()));
     }
     if g.is_function(Function::Log) {
-        return Ok(algebraic_number(&g.args()[0])?.map_or(false, |a| proper(&a)));
+        return Ok(algebraic_number(&g.args()[0])?.is_some_and(|a| proper(&a)));
     }
     if let Some(beta) = exp_exponent(g) {
         let alpha: Basic = mul(&[beta, pw(&Basic::pi(), &int(-1))?])?;

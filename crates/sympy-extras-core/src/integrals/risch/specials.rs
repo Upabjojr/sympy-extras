@@ -299,8 +299,8 @@ pub fn is_base_level(de: &DifferentialExtension) -> bool {
 
 /// For a Riccati monomial `t` over `C(x)` (`Dt == a*t**2 + b*t + c`), the `r` of
 /// the normal form `z'' == r*z` of the second order linear equation of the
-/// Riccati equation `y' == a*y**2 + b*y + c`: `y == (p/2 - omega)/a` with `omega'
-/// + omega**2 == r`, `p == -(b + a'/a)`, `r == p**2/4 + p'/2 - a*c`. The change
+/// Riccati equation `y' == a*y**2 + b*y + c`: `y == (p/2 - omega)/a` with `omega' +
+/// omega**2 == r`, `p == -(b + a'/a)`, `r == p**2/4 + p'/2 - a*c`. The change
 /// of the unknown is affine over `C(x)`: the algebraic solutions of both Riccati
 /// equations have the same degrees over `C(x)` (`riccati_normal_form`).
 pub fn riccati_normal_form(de: &DifferentialExtension) -> PolyResult<RationalFunction> {
