@@ -55,6 +55,23 @@ remove public functions. Breaking changes are listed here when they happen.
   and a failure is `'undecided'`; integrands with parameters are not
   decided. Every answer is checked by differentiation. Not yet called by
   `indefinite_integral`.
+### Integration round 31, task S3 (dilogarithms)
+
+- New module `integrals/risch/polylogarithms.py`: Baddoura's decision
+  procedure for antiderivatives in elementary functions and dilogarithms
+  (in the criterion of Kaur and Srinivasan, Theorem 1.1 of
+  arXiv:2104.12504), for polynomials in logarithms, `atan`, `acot`,
+  `atanh` and `acoth` of rational functions. `dilog_integrate(f, x)`
+  returns a `DilogDecision` (`expressible` `True` with the antiderivative,
+  `False` with the proof that none exists, `None` outside the class or
+  for a verdict generic in parameters or radicals); `dilog_antiderivative(f, x)` the
+  antiderivative or `None`. Examples: `log(x**2 + 1)/x` integrates to
+  `-polylog(2, -x**2)/2`, `acoth(x)/x` to `(Li2(-1/x) - Li2(1/x))/2`,
+  `log(x)**2/(x - 1)**2` and `log(x)/(x**2 + x + 1)` in `Li2` (no method
+  of the Risch package answered them); `log(1 - x)**2/x`,
+  `log(x)*log(1 - x)/x` (on which the indefinite integrator spent 86 s),
+  `atan(x)**2/x` are proved to have none (they need the trilogarithm). Not
+  yet called by `indefinite_integral`.
 
 ### Integration round 30, task C1 (constants in the Risch algorithm)
 
