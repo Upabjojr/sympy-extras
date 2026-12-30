@@ -5,6 +5,21 @@
 //! integrand as an element of the function field, the expressions of the
 //! typed objects, and the change of variable `x = N + 1/z`.
 //!
+//! **The logarithmic part.** For `n = 1` and then the divisors `n` of a
+//! bound `B` on the order of the torsion of the Jacobian over the field of
+//! the residues, a function with divisor `n delta_j` is sought. The bound is
+//! Trager's torsion test (his thesis, chapter 6) by reduction modulo primes
+//! ([`super::curves_torsion`]): a divisor with no principal multiple up to
+//! `B` is not torsion, which proves the integral not elementary; when no two
+//! good primes are found within the limits, the multiples up to
+//! [`TORSION_BOUND`] are tried and a divisor not found torsion leaves the
+//! question undecided.
+//!
+//! With symbols other than `x` the public functions go to
+//! [`super::curves_parametric`]; the steps which hold over any field of
+//! constants ([`Algebra`], [`hermite_steps`], [`substituted_fraction`]) are
+//! generic in it.
+//!
 //! The rationals are the number field of degree one of
 //! [`crate::polys::puiseux`], so that every coefficient is a list of
 //! rationals.
@@ -30,27 +45,33 @@ use crate::polys::domains::{AlgebraicField, Domain, FracElement, FractionField, 
 use crate::polys::functionfields::{inverse_matrix, Element, FunctionField};
 use crate::polys::puiseux::{rationals, Curve, Number};
 
+use super::curves_torsion::{genus_of_orders, torsion_bound as torsion_bound_of_curve};
+use super::logsums::{expression_sum, poly_over, rootsum_choice, rootsum_form, trace_of_fraction, written_explicitly};
+
 /// A polynomial over a number field, highest degree first.
 pub type KPoly = Vec<Number>;
+/// A polynomial over the field of constants `K`, highest degree first.
+type Poly<K> = Vec<<K as Domain>::Elem>;
 /// An element of `K(x)`.
 pub type Fraction = FracElement<Number>;
 /// The exponents of a monomial in the radicals.
 pub type Monomial = Vec<u32>;
 /// An element of the algebra of the radicals by its monomials.
-pub type AlgebraElement = BTreeMap<Monomial, Fraction>;
+pub type AlgebraElement<T = Number> = BTreeMap<Monomial, FracElement<T>>;
 type Matrix = Vec<Vec<Fraction>>;
 
-/// The multiples of a residue divisor tried before giving up (Mazur's
-/// bound for a curve of genus one over the rationals).
+/// The multiples of a residue divisor tried before giving up when the
+/// reduction modulo primes gives no bound on the torsion (Mazur's bound for
+/// a curve of genus one over the rationals).
 pub const TORSION_BOUND: usize = 12;
 /// The degree beyond which the field of the residues is not built.
 pub const RESIDUE_FIELD_DEGREE: usize = 24;
 
-fn int(n: i64) -> Basic {
+pub(crate) fn int(n: i64) -> Basic {
     Basic::integer(n.into())
 }
 
-fn name_of(s: &Basic) -> String {
+pub(crate) fn name_of(s: &Basic) -> String {
     match s.head() {
         Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
         Head::Wild(w) => w.symbol.name.clone(),
@@ -70,22 +91,31 @@ pub struct Generator {
 }
 
 /// The algebra `QQ(x)[g_1, ..., g_m]/(g_i^q_i - base_i)` with the monomial
-/// basis `prod g_i^e_i`, `e_i < q_i` (`_Algebra`).
-pub struct Algebra {
+/// basis `prod g_i^e_i`, `e_i < q_i` (`_Algebra`), over the constants `K`:
+/// the rationals, or the rational functions of the parameters
+/// (`curves_parametric._Algebra`).
+pub struct Algebra<K: Domain = AlgebraicField> {
     pub generators: Vec<Generator>,
     pub x: Basic,
-    pub r: PolynomialRing<AlgebraicField>,
-    pub kx: FractionField<AlgebraicField>,
+    pub r: PolynomialRing<K>,
+    pub kx: FractionField<K>,
     pub names: Vec<String>,
     pub dimension: usize,
-    pub bases: Vec<AlgebraElement>,
+    pub bases: Vec<AlgebraElement<K::Elem>>,
     pub monomials: Vec<Monomial>,
     pub index: HashMap<Monomial, usize>,
 }
 
 impl Algebra {
     pub fn new(generators: Vec<Generator>, x: &Basic) -> PolyResult<Algebra> {
-        let r = PolynomialRing::new(rationals(), &name_of(x));
+        Algebra::over(generators, x, rationals())
+    }
+}
+
+impl<K: Domain> Algebra<K> {
+    /// The algebra over the field of constants `ground`.
+    pub fn over(generators: Vec<Generator>, x: &Basic, ground: K) -> PolyResult<Algebra<K>> {
+        let r = PolynomialRing::new(ground, &name_of(x));
         let kx = FractionField::new(r.clone());
         let names: Vec<String> = generators.iter().map(|g| name_of(&g.symbol)).collect();
         let dimension: usize = generators.iter().map(|g| g.q as usize).product();
@@ -104,7 +134,7 @@ impl Algebra {
             // the base in the earlier generators only: their bases are
             // already there for the reduction, as Python appends them
             let base: Basic = algebra.generators[k].base.clone();
-            let element: AlgebraElement = algebra.from_expr(&base)?;
+            let element: AlgebraElement<K::Elem> = algebra.from_expr(&base)?;
             algebra.bases.push(element);
         }
         let mut monomials: Vec<Monomial> = Vec::new();
@@ -128,22 +158,22 @@ impl Algebra {
 
     /// A polynomial in the generator symbols with coefficients rational in
     /// `x` as an element (`from_expr`).
-    pub fn from_expr(&self, expr: &Basic) -> PolyResult<AlgebraElement> {
+    pub fn from_expr(&self, expr: &Basic) -> PolyResult<AlgebraElement<K::Elem>> {
         if self.names.is_empty() {
-            let c: Fraction = self.kx.from_expr(expr)?;
+            let c: FracElement<K::Elem> = self.kx.from_expr(expr)?;
             return Ok(self.add(&AlgebraElement::new(), &AlgebraElement::from([(Vec::new(), c)])));
         }
-        let mut result: AlgebraElement = AlgebraElement::new();
+        let mut result: AlgebraElement<K::Elem> = AlgebraElement::new();
         for (monomial, coefficient) in crate::polys::polyutils::dict_from_expr(expr, &self.names, &self.kx)? {
             result = self.add(&result, &self.reduce(&AlgebraElement::from([(monomial, coefficient)])));
         }
         Ok(result)
     }
 
-    pub fn add(&self, a: &AlgebraElement, b: &AlgebraElement) -> AlgebraElement {
-        let mut result: AlgebraElement = a.clone();
+    pub fn add(&self, a: &AlgebraElement<K::Elem>, b: &AlgebraElement<K::Elem>) -> AlgebraElement<K::Elem> {
+        let mut result: AlgebraElement<K::Elem> = a.clone();
         for (monomial, c) in b {
-            let total: Fraction = self
+            let total: FracElement<K::Elem> = self
                 .kx
                 .add(&result.get(monomial).cloned().unwrap_or_else(|| self.kx.zero()), c);
             if total.numer.is_empty() {
@@ -157,9 +187,9 @@ impl Algebra {
 
     /// The element with every exponent below the index of its generator
     /// (`g_i^q_i` replaced by its base) (`reduce`).
-    pub fn reduce(&self, a: &AlgebraElement) -> AlgebraElement {
-        let mut result: AlgebraElement = AlgebraElement::new();
-        let mut pending: AlgebraElement = a.clone();
+    pub fn reduce(&self, a: &AlgebraElement<K::Elem>) -> AlgebraElement<K::Elem> {
+        let mut result: AlgebraElement<K::Elem> = AlgebraElement::new();
+        let mut pending: AlgebraElement<K::Elem> = a.clone();
         while let Some((monomial, c)) = pending.pop_last() {
             let high: Option<usize> = (0..monomial.len())
                 .rev()
@@ -178,8 +208,8 @@ impl Algebra {
         result
     }
 
-    pub fn multiply(&self, a: &AlgebraElement, b: &AlgebraElement) -> AlgebraElement {
-        let mut product: AlgebraElement = AlgebraElement::new();
+    pub fn multiply(&self, a: &AlgebraElement<K::Elem>, b: &AlgebraElement<K::Elem>) -> AlgebraElement<K::Elem> {
+        let mut product: AlgebraElement<K::Elem> = AlgebraElement::new();
         for (m1, c) in a {
             for (m2, d) in b {
                 let m: Monomial = m1.iter().zip(m2).map(|(u, v)| u + v).collect();
@@ -189,8 +219,8 @@ impl Algebra {
         self.reduce(&product)
     }
 
-    pub fn vector(&self, a: &AlgebraElement) -> Vec<Fraction> {
-        let mut row: Vec<Fraction> = vec![self.kx.zero(); self.dimension];
+    pub fn vector(&self, a: &AlgebraElement<K::Elem>) -> Vec<FracElement<K::Elem>> {
+        let mut row: Vec<FracElement<K::Elem>> = vec![self.kx.zero(); self.dimension];
         for (monomial, c) in a {
             row[self.index[monomial]] = c.clone();
         }
@@ -200,7 +230,7 @@ impl Algebra {
 
 /// Whether the expression is a rational function in `syms`
 /// (`_is_polynomial_like` with the kind `rational`).
-fn is_rational_function(e: &Basic, syms: &[Basic]) -> Option<bool> {
+pub(crate) fn is_rational_function(e: &Basic, syms: &[Basic]) -> Option<bool> {
     crate::core::expr::polynomial_like(e, syms, crate::core::expr::PolynomialKind::Rational)
 }
 
@@ -237,7 +267,7 @@ fn rewrite_radical(expr: &Basic, base: &Basic, symbol: &Basic, q: u32) -> PolyRe
 /// The radicals of `f` depending on `x`, innermost first, each a
 /// generator `base^(1/q)`, and `f` rewritten in their symbols
 /// (`_generators`).
-fn generators_of(f: &Basic, x: &Basic) -> PolyResult<(Vec<Generator>, Basic)> {
+pub(crate) fn generators_of(f: &Basic, x: &Basic) -> PolyResult<(Vec<Generator>, Basic)> {
     let mut radicals: Vec<(Basic, u32)> = Vec::new();
     for node in atoms_pow(f) {
         let (base, exponent) = (&node.args()[0], &node.args()[1]);
@@ -299,7 +329,8 @@ fn generators_of(f: &Basic, x: &Basic) -> PolyResult<(Vec<Generator>, Basic)> {
     Ok((generators, rewritten))
 }
 
-fn unit_monomial(m: usize, i: usize) -> Monomial {
+/// `_unit_monomial`.
+pub(crate) fn unit_monomial(m: usize, i: usize) -> Monomial {
     (0..m).map(|j| u32::from(j == i)).collect()
 }
 
@@ -514,13 +545,13 @@ pub fn element_expr(
 }
 
 /// `B^d p(A/B)` for `d >= deg p` (`_substituted`).
-pub fn substituted(p: &KPoly, a: &KPoly, b: &KPoly, d: usize, k: &AlgebraicField) -> KPoly {
-    let mut total: KPoly = Vec::new();
+pub fn substituted<K: Domain>(p: &Poly<K>, a: &Poly<K>, b: &Poly<K>, d: usize, k: &K) -> Poly<K> {
+    let mut total: Poly<K> = Vec::new();
     let n: usize = p.len().saturating_sub(1);
     for (i, c) in p.iter().enumerate() {
-        if !c.is_empty() {
+        if !k.is_zero(c) {
             let e: usize = n - i;
-            let term: KPoly = dup_mul(&dup_pow(a, e, k), &dup_pow(b, d - e, k), k);
+            let term: Poly<K> = dup_mul(&dup_pow(a, e, k), &dup_pow(b, d - e, k), k);
             total = dup_add(&total, &dup_mul_ground(&term, c, k), k);
         }
     }
@@ -528,21 +559,21 @@ pub fn substituted(p: &KPoly, a: &KPoly, b: &KPoly, d: usize, k: &AlgebraicField
 }
 
 /// `c(A/B)` for `c` in `K(t)`, an element of `target`
-/// (`_substituted_fraction`).
-pub fn substituted_fraction(
-    c: &Fraction,
-    a: &KPoly,
-    b: &KPoly,
-    target: &FractionField<AlgebraicField>,
-) -> PolyResult<Fraction> {
+/// (`_substituted_fraction`, here and in `curves_parametric`).
+pub fn substituted_fraction<K: Domain>(
+    c: &FracElement<K::Elem>,
+    a: &Poly<K>,
+    b: &Poly<K>,
+    target: &FractionField<K>,
+) -> PolyResult<FracElement<K::Elem>> {
     if c.numer.is_empty() {
         return Ok(target.zero());
     }
-    let k: &AlgebraicField = &target.ring.ground;
+    let k: &K = &target.ring.ground;
     let da: usize = dup_degree(&c.numer) as usize;
     let db: usize = dup_degree(&c.denom) as usize;
-    let mut numerator: KPoly = substituted(&c.numer, a, b, da, k);
-    let mut denominator: KPoly = substituted(&c.denom, a, b, db, k);
+    let mut numerator: Poly<K> = substituted(&c.numer, a, b, da, k);
+    let mut denominator: Poly<K> = substituted(&c.denom, a, b, db, k);
     if db >= da {
         numerator = dup_mul(&numerator, &dup_pow(b, db - da, k), k);
     } else {
@@ -905,7 +936,7 @@ pub struct Reduced {
     pub d: KPoly,
 }
 
-fn degree_of(p: &KPoly) -> i64 {
+pub(crate) fn degree_of<T>(p: &[T]) -> i64 {
     if p.is_empty() {
         -1
     } else {
@@ -915,23 +946,23 @@ fn degree_of(p: &KPoly) -> i64 {
 
 /// `(A, D)` with `e = sum(A_i w_i)/D`, `D` monic and coprime to the `A_i`
 /// together (`_coordinates_over_common_denominator`).
-fn coordinates_over_common_denominator(
-    field: &Field,
-    e: &FieldElement,
-    basis: &[FieldElement],
-) -> PolyResult<(Vec<KPoly>, KPoly)> {
+fn coordinates_over_common_denominator<K: Domain>(
+    field: &FunctionField<K>,
+    e: &Element<K>,
+    basis: &[Element<K>],
+) -> PolyResult<(Vec<Poly<K>>, Poly<K>)> {
     let r = &field.r;
     let k = &field.k;
-    let coordinates: Vec<Fraction> = field.coordinates(e, basis)?;
-    let mut d: KPoly = r.one();
+    let coordinates: Vec<FracElement<K::Elem>> = field.coordinates(e, basis)?;
+    let mut d: Poly<K> = r.one();
     for c in &coordinates {
         d = r.lcm(&d, &c.denom);
     }
-    let mut a: Vec<KPoly> = Vec::new();
+    let mut a: Vec<Poly<K>> = Vec::new();
     for c in &coordinates {
         a.push(r.mul(&c.numer, &r.exquo(&d, &c.denom)?));
     }
-    let mut content: KPoly = d.clone();
+    let mut content: Poly<K> = d.clone();
     for p in &a {
         content = r.gcd(&content, p);
     }
@@ -939,9 +970,9 @@ fn coordinates_over_common_denominator(
         a = a.iter().map(|p| r.exquo(p, &content)).collect::<PolyResult<_>>()?;
         d = r.exquo(&d, &content)?;
     }
-    let lc: Number = d[0].clone();
-    if lc != k.one() {
-        let inverse: KPoly = vec![k.quo(&k.one(), &lc)?];
+    let lc: K::Elem = d[0].clone();
+    if !k.is_one(&lc) {
+        let inverse: Poly<K> = vec![k.quo(&k.one(), &lc)?];
         a = a.iter().map(|p| r.mul(p, &inverse)).collect();
         d = r.mul(&d, &inverse);
     }
@@ -950,21 +981,25 @@ fn coordinates_over_common_denominator(
 
 /// `(e, M)` with `e W' = M W`, `e` a polynomial and `M` a polynomial
 /// matrix (`_derivative_matrix`).
-fn derivative_matrix(field: &Field, basis: &[FieldElement]) -> PolyResult<(KPoly, Vec<Vec<KPoly>>)> {
+#[allow(clippy::type_complexity)]
+fn derivative_matrix<K: Domain>(
+    field: &FunctionField<K>,
+    basis: &[Element<K>],
+) -> PolyResult<(Poly<K>, Vec<Vec<Poly<K>>>)> {
     let r = &field.r;
-    let mut rows: Vec<Vec<Fraction>> = Vec::new();
+    let mut rows: Vec<Vec<FracElement<K::Elem>>> = Vec::new();
     for w in basis {
         rows.push(field.coordinates(&field.derivative(w)?, basis)?);
     }
-    let mut e: KPoly = r.one();
+    let mut e: Poly<K> = r.one();
     for row in &rows {
         for c in row {
             e = r.lcm(&e, &c.denom);
         }
     }
-    let mut m: Vec<Vec<KPoly>> = Vec::new();
+    let mut m: Vec<Vec<Poly<K>>> = Vec::new();
     for row in &rows {
-        let mut line: Vec<KPoly> = Vec::new();
+        let mut line: Vec<Poly<K>> = Vec::new();
         for c in row {
             line.push(r.mul(&c.numer, &r.exquo(&e, &c.denom)?));
         }
@@ -973,9 +1008,15 @@ fn derivative_matrix(field: &Field, basis: &[FieldElement]) -> PolyResult<(KPoly
     Ok((e, m))
 }
 
-fn combination(field: &Field, a: &[KPoly], d: &KPoly, basis: &[FieldElement]) -> PolyResult<FieldElement> {
+/// `sum_i A_i w_i/D` (`_combination`).
+pub(crate) fn combination<K: Domain>(
+    field: &FunctionField<K>,
+    a: &[Poly<K>],
+    d: &Poly<K>,
+    basis: &[Element<K>],
+) -> PolyResult<Element<K>> {
     let kx = &field.kx;
-    let mut total: FieldElement = field.zero();
+    let mut total: Element<K> = field.zero();
     for (p, w) in a.iter().zip(basis) {
         if !p.is_empty() {
             total = field.add(&total, &field.scaled(w, &kx.new_element(p.clone(), d.clone())?));
@@ -985,23 +1026,23 @@ fn combination(field: &Field, a: &[KPoly], d: &KPoly, basis: &[FieldElement]) ->
 }
 
 /// `b` with `b Phi = A` modulo `V` (`_solve_modulo`).
-fn solve_modulo(
-    phi: &[Vec<KPoly>],
-    a: &[KPoly],
-    v: &KPoly,
-    r: &PolynomialRing<AlgebraicField>,
-    kx: &FractionField<AlgebraicField>,
-) -> PolyResult<Vec<KPoly>> {
+fn solve_modulo<K: Domain>(
+    phi: &[Vec<Poly<K>>],
+    a: &[Poly<K>],
+    v: &Poly<K>,
+    r: &PolynomialRing<K>,
+    kx: &FractionField<K>,
+) -> PolyResult<Vec<Poly<K>>> {
     use crate::polys::functionfields::{adjugate, determinant};
     let n: usize = a.len();
-    let phi: Vec<Vec<KPoly>> = phi.to_vec();
-    let det: KPoly = determinant(&phi, r)?;
-    let adj: Vec<Vec<KPoly>> = adjugate(&phi, r, kx)?;
-    let inverse: KPoly = crate::polys::euclidtools::dup_invert(&det, v, &r.ground)
+    let phi: Vec<Vec<Poly<K>>> = phi.to_vec();
+    let det: Poly<K> = determinant(&phi, r)?;
+    let adj: Vec<Vec<Poly<K>>> = adjugate(&phi, r, kx)?;
+    let inverse: Poly<K> = crate::polys::euclidtools::dup_invert(&det, v, &r.ground)
         .map_err(|_| value_error("the Hermite reduction step has no solution: not an integral basis".to_string()))?;
-    let mut b: Vec<KPoly> = Vec::new();
+    let mut b: Vec<Poly<K>> = Vec::new();
     for j in 0..n {
-        let mut total: KPoly = r.zero();
+        let mut total: Poly<K> = r.zero();
         for i in 0..n {
             total = r.add(&total, &r.mul(&a[i], &adj[i][j]));
         }
@@ -1013,12 +1054,25 @@ fn solve_modulo(
 /// Trager's Hermite reduction of `f` in the integral `basis`
 /// (`_hermite_reduce`).
 pub fn hermite_reduce(field: &Field, basis: &[FieldElement], f: &FieldElement) -> PolyResult<Reduced> {
+    let (g, numerators, d) = hermite_steps(field, basis, f)?;
+    Ok(Reduced { g, numerators, d })
+}
+
+/// Trager's Hermite reduction of `f` in the integral `basis` over any field
+/// of constants: `(g, A, D)` with `f = g' + sum_i A_i w_i/D`, `D` squarefree
+/// (monic, coprime to the `A_i` together) (`_hermite_steps`).
+#[allow(clippy::type_complexity)]
+pub fn hermite_steps<K: Domain>(
+    field: &FunctionField<K>,
+    basis: &[Element<K>],
+    f: &Element<K>,
+) -> PolyResult<(Element<K>, Vec<Poly<K>>, Poly<K>)> {
     let r = &field.r;
     let kx = &field.kx;
     let k = &field.k;
     let n: usize = field.n;
     let (e, m) = derivative_matrix(field, basis)?;
-    let mut g: FieldElement = field.zero();
+    let mut g: Element<K> = field.zero();
     let (mut a, mut d) = coordinates_over_common_denominator(field, f, basis)?;
     loop {
         let factors = crate::polys::sqfreetools::dup_sqf_list(&d, k).1;
@@ -1026,46 +1080,46 @@ pub fn hermite_reduce(field: &Field, basis: &[FieldElement], f: &FieldElement) -
         if top < 2 {
             break;
         }
-        let mut v: KPoly = r.one();
+        let mut v: Poly<K> = r.one();
         for (factor, multiplicity) in &factors {
             if *multiplicity == top {
                 v = r.mul(&v, factor);
             }
         }
-        let u: KPoly = r.exquo(&d, &r.pow(&v, top as u64))?;
+        let u: Poly<K> = r.exquo(&d, &r.pow(&v, top as u64))?;
         // e must divide U V: otherwise numerator and denominator are
         // multiplied by the missing part
-        let missing: KPoly = r.exquo(&e, &r.gcd(&e, &r.mul(&u, &v)))?;
+        let missing: Poly<K> = r.exquo(&e, &r.gcd(&e, &r.mul(&u, &v)))?;
         if degree_of(&missing) > 0 {
             a = a.iter().map(|p| r.mul(p, &missing)).collect();
             d = r.mul(&d, &missing);
             continue;
         }
         // b (U V M / e - (m - 1) U V' I) = A (mod V)
-        let uv_over_e: KPoly = r.exquo(&r.mul(&u, &v), &e)?;
-        let shift: KPoly = r.mul(&r.mul(&r.from_int((top - 1) as i64), &u), &r.diff(&v));
-        let mut phi: Vec<Vec<KPoly>> = Vec::new();
+        let uv_over_e: Poly<K> = r.exquo(&r.mul(&u, &v), &e)?;
+        let shift: Poly<K> = r.mul(&r.mul(&r.from_int((top - 1) as i64), &u), &r.diff(&v));
+        let mut phi: Vec<Vec<Poly<K>>> = Vec::new();
         for i in 0..n {
-            let mut row: Vec<KPoly> = Vec::new();
+            let mut row: Vec<Poly<K>> = Vec::new();
             for j in 0..n {
-                let entry: KPoly = r.mul(&uv_over_e, &m[i][j]);
+                let entry: Poly<K> = r.mul(&uv_over_e, &m[i][j]);
                 row.push(if i == j { r.sub(&entry, &shift) } else { entry });
             }
             phi.push(row);
         }
-        let b: Vec<KPoly> = solve_modulo(&phi, &a, &v, r, kx)?;
-        let mut big_b: FieldElement = field.zero();
+        let b: Vec<Poly<K>> = solve_modulo(&phi, &a, &v, r, kx)?;
+        let mut big_b: Element<K> = field.zero();
         for (b_i, w) in b.iter().zip(basis) {
             if !b_i.is_empty() {
                 big_b = field.add(&big_b, &field.scaled(w, &kx.from_ring(b_i)));
             }
         }
-        let term: FieldElement = field.scaled(&big_b, &kx.invert(&kx.from_ring(&r.pow(&v, (top - 1) as u64)))?);
+        let term: Element<K> = field.scaled(&big_b, &kx.invert(&kx.from_ring(&r.pow(&v, (top - 1) as u64)))?);
         g = field.add(&g, &term);
-        let remainder: FieldElement = field.sub(&combination(field, &a, &d, basis)?, &field.derivative(&term)?);
+        let remainder: Element<K> = field.sub(&combination(field, &a, &d, basis)?, &field.derivative(&term)?);
         (a, d) = coordinates_over_common_denominator(field, &remainder, basis)?;
     }
-    Ok(Reduced { g, numerators: a, d })
+    Ok((g, a, d))
 }
 
 /// The integral basis of `field` (over the rationals) normal at infinity,
@@ -1226,7 +1280,7 @@ use crate::polys::puiseux::{
 };
 
 /// A factor of the denominator by its coefficients (`FactorKey`).
-type FactorKey = Vec<Number>;
+pub(crate) type FactorKey = Vec<Number>;
 
 /// A place above a root of the factor `g` (over the coefficient field)
 /// of the denominator, a representative of its conjugates, with the
@@ -1392,7 +1446,7 @@ fn max_multiplicity(field: &Field, basis: &[FieldElement], g: &KPoly, k: &Algebr
 
 /// The places above one root of each irreducible factor over `k` of the
 /// denominator of the reduced integrand, with their residues (`_places`).
-fn places_of(
+pub(crate) fn places_of(
     t: &Transformed,
     basis: &[FieldElement],
     reduced: &Reduced,
@@ -1461,7 +1515,7 @@ pub struct LogTerm {
 
 /// The splitting field over the rationals of the minimal polynomials of
 /// the residues (`_residue_field`).
-fn residue_field(places: &[Place]) -> PolyResult<AlgebraicField> {
+pub(crate) fn residue_field(places: &[Place]) -> PolyResult<AlgebraicField> {
     let mut k: AlgebraicField = rationals();
     for place in places {
         let m: Vec<Rat> = minimal_polynomial_of(&place.residue, &place.branch.field);
@@ -1559,7 +1613,7 @@ fn rational_basis(values: &[Number], k: &AlgebraicField) -> PolyResult<(Vec<Numb
 /// `(N, den)` with `u = N/den` of divisor `n sum_P c_P P`, or `None`
 /// (`_function_with_divisor`).
 #[allow(clippy::too_many_arguments)]
-fn function_with_divisor(
+pub(crate) fn function_with_divisor(
     t: &Transformed,
     basis: &[FieldElement],
     orders: &[i64],
@@ -1674,12 +1728,12 @@ fn function_with_divisor(
     Ok(Some((big_n, den)))
 }
 
-type Divisors = (Vec<(Number, i64, Vec<i64>)>, Vec<Place>);
+pub(crate) type Divisors = (Vec<(Number, i64, Vec<i64>)>, Vec<Place>);
 
 /// The places and, for each element of a basis of the span of the
 /// residues over the rationals, the common denominator and the integer
 /// coefficients of its divisor (`_divisors`).
-fn divisors_of(
+pub(crate) fn divisors_of(
     t: &Transformed,
     basis: &[FieldElement],
     reduced: &Reduced,
@@ -1712,7 +1766,7 @@ fn divisors_of(
 
 /// The order (in units of `z`) to which the branches above the roots of
 /// each factor must be known (`_orders_needed`).
-fn orders_needed(
+pub(crate) fn orders_needed(
     field: &Field,
     basis: &[FieldElement],
     places: &[Place],
@@ -1750,6 +1804,18 @@ fn orders_needed(
 /// the Hermite reduction and the logarithms in `z`, the field of the
 /// residues, the verdict (`Some(true)` proved not elementary,
 /// `Some(false)` found, `None` undecided) and the integrand left.
+///
+/// The logarithms are written explicitly, with the expression of the
+/// generator `theta` of the field `K` of the residues, when `K` is the
+/// rationals, a quadratic field, or its generator has a short closed form
+/// ([`written_explicitly`] of its minimal polynomial); otherwise, and when
+/// `theta` has no expression (not real and not in radicals), as the mean of
+/// the logarithmic part over the conjugates of `theta`, `RootSum(m(t),
+/// Lambda(t, ...))/[K:Q]` ([`CurveIntegral::summed`]): every conjugate is an
+/// antiderivative of the same part of the integrand, which has rational
+/// coefficients, so their mean is one too. The option of [`rootsum_form`]
+/// forces either form; the explicit form of a generator without expression
+/// is a `Value` error.
 pub struct CurveIntegral<'a> {
     pub hermite: HermitePart<'a>,
     pub logs: Vec<LogTerm>,
@@ -1757,6 +1823,10 @@ pub struct CurveIntegral<'a> {
     pub nonelementary: Option<bool>,
     pub remainder: Option<FieldElement>,
     residue_field_function_field: Option<Field>,
+}
+
+fn is_symbol(e: &Basic) -> bool {
+    matches!(e.head(), Head::Symbol(_) | Head::Dummy(..) | Head::Wild(_))
 }
 
 impl CurveIntegral<'_> {
@@ -1768,7 +1838,7 @@ impl CurveIntegral<'_> {
         if k.degree == 1 {
             return Ok(Basic::zero());
         }
-        if matches!(k.alpha_expr.head(), Head::Symbol(_)) {
+        if is_symbol(&k.alpha_expr) {
             return Err(value_error(format!(
                 "the generator of {} has no expression (a root of its minimal polynomial which is not real and not in radicals)",
                 k.name()
@@ -1777,16 +1847,41 @@ impl CurveIntegral<'_> {
         Ok(k.alpha_expr.clone())
     }
 
-    /// The elementary part found, in `x` and the original radicals
-    /// (`elementary_part`).
-    pub fn elementary_part(&self, theta: Option<&Basic>) -> PolyResult<Basic> {
+    /// Whether [`CurveIntegral::elementary_part`] and
+    /// [`CurveIntegral::remainder_expr`] write the logarithms (and the
+    /// remainder) as their mean over the conjugates of the generator of the
+    /// field of the residues: never when the expression `theta` of the
+    /// generator is given or the field is the rationals; when the generator
+    /// has no expression, unless the explicit form is forced; otherwise by
+    /// the rule of [`written_explicitly`] on its minimal polynomial, with
+    /// the option of [`rootsum_form`] (`summed`).
+    pub fn summed(&self, theta: Option<&Basic>) -> bool {
+        let k = &self.residue_field;
+        if theta.is_some() || k.degree == 1 {
+            return false;
+        }
+        let choice: Option<bool> = rootsum_choice();
+        if is_symbol(&k.alpha_expr) {
+            return choice != Some(false);
+        }
+        !written_explicitly(&k.minpoly, choice)
+    }
+
+    /// The field in `z` of the logarithms and of the remainder.
+    fn log_field(&self) -> &Field {
+        self.residue_field_function_field
+            .as_ref()
+            .unwrap_or(&self.hermite.transformed.field)
+    }
+
+    /// The logarithmic part with `generator_expr` for the generator of the
+    /// field of the residues (`_logarithms`).
+    fn logarithms(&self, generator_expr: &Basic) -> PolyResult<Basic> {
         let t = &self.hermite.transformed;
-        let generator_expr: Basic = self.theta(theta)?;
-        let mut total: Basic = t.to_x_expr(&t.field, &self.hermite.reduced.g, &generator_expr)?;
         let k = &self.residue_field;
         let x: &Basic = &t.integrand.x;
+        let mut total: Basic = Basic::zero();
         for term in &self.logs {
-            let e_k: &Field = self.residue_field_function_field.as_ref().unwrap_or(&t.field);
             let den: Fraction = t.to_x(
                 &FracElement {
                     numer: term.den.clone(),
@@ -1795,12 +1890,12 @@ impl CurveIntegral<'_> {
                 k,
             )?;
             let quotient: Basic = mul(&[
-                t.to_x_expr(e_k, &term.numerator, &generator_expr)?,
-                pow(&fraction_expr(&den, x, k, &generator_expr)?, &int(-1))?,
+                t.to_x_expr(self.log_field(), &term.numerator, generator_expr)?,
+                pow(&fraction_expr(&den, x, k, generator_expr)?, &int(-1))?,
             ])?;
             let u: Basic = crate::polys::polytools::cancel(&quotient, &[])?;
             let coefficient: Basic = mul(&[
-                number_expr(&term.beta, &generator_expr)?,
+                number_expr(&term.beta, generator_expr)?,
                 Basic::rational(Int::ONE, Int::from(term.n * term.m))?,
             ])?;
             let logarithm: Basic = crate::functions::elementary::exponential::log(&u)?;
@@ -1809,19 +1904,81 @@ impl CurveIntegral<'_> {
         Ok(total)
     }
 
-    /// The remaining integrand in `x` (`remainder_expr`).
+    /// The elementary part found, in `x` and the original radicals; `theta`
+    /// is the expression of the generator of the field of the residues (by
+    /// default its own, or the mean over its conjugates,
+    /// [`CurveIntegral::summed`]; `Value` when it has no expression and the
+    /// explicit form is forced) (`elementary_part`).
+    pub fn elementary_part(&self, theta: Option<&Basic>) -> PolyResult<Basic> {
+        let t = &self.hermite.transformed;
+        let k = &self.residue_field;
+        if self.summed(theta) {
+            let variable: Basic = crate::core::Dummy::new("t", &[]).0;
+            let total: Basic = t.to_x_expr(&t.field, &self.hermite.reduced.g, &Basic::zero())?;
+            let logarithms: Basic = self.logarithms(&variable)?;
+            if logarithms == Basic::zero() {
+                return Ok(total);
+            }
+            let mean: Basic = mul(&[logarithms, Basic::rational(Int::ONE, Int::from(k.degree))?])?;
+            return add(&[total, expression_sum(&k.minpoly, &variable, &mean)?]);
+        }
+        let generator_expr: Basic = self.theta(theta)?;
+        add(&[
+            t.to_x_expr(&t.field, &self.hermite.reduced.g, &generator_expr)?,
+            self.logarithms(&generator_expr)?,
+        ])
+    }
+
+    /// The remaining integrand in `x` (`theta` as for
+    /// [`CurveIntegral::elementary_part`]; with the logarithms summed over
+    /// the conjugates, the mean of the remainder over them, a function with
+    /// rational coefficients) (`remainder_expr`).
     pub fn remainder_expr(&self, theta: Option<&Basic>) -> PolyResult<Basic> {
         let Some(remainder) = &self.remainder else {
             return Ok(Basic::zero());
         };
         let t = &self.hermite.transformed;
         let x: &Basic = &t.integrand.x;
-        let field: &Field = self.residue_field_function_field.as_ref().unwrap_or(&t.field);
         // the remainder is a function of z integrated in dz = -dx/(x - N)^2
-        let back: Basic = t.to_x_expr(field, remainder, &self.theta(theta)?)?;
+        let back: Basic = if self.summed(theta) {
+            let mean: FieldElement = mean_over_conjugates(remainder, &self.log_field().k, &t.field)?;
+            t.to_x_expr(&t.field, &mean, &Basic::zero())?
+        } else {
+            t.to_x_expr(self.log_field(), remainder, &self.theta(theta)?)?
+        };
         let shift: Basic = pow(&add(&[x.clone(), int(-t.n)])?, &int(-2))?;
         crate::polys::polytools::cancel(&mul(&[int(-1), back, shift])?, &[])
     }
+}
+
+/// The mean of the element `e` of a field over the number field `k` over
+/// the conjugates of `k`, an element of the field `field` of the same curve
+/// over the rationals: its coordinates in the powers of the integral
+/// generator (which has rational coefficients) by the trace of
+/// [`trace_of_fraction`], divided by `[K : Q]` (`_mean_over_conjugates`).
+fn mean_over_conjugates(e: &FieldElement, k: &AlgebraicField, field: &Field) -> PolyResult<FieldElement> {
+    if k.degree == 1 {
+        return Ok(e.clone());
+    }
+    let z = crate::core::Symbol::new("z", &[]);
+    let kz = &field.kx;
+    let scale: Rat = Rat::from_parts_signed(Int::ONE, Int::from(k.degree));
+    let mut coefficients: Vec<Fraction> = Vec::new();
+    for c in &e.coefficients {
+        if c.numer.is_empty() {
+            coefficients.push(kz.zero());
+            continue;
+        }
+        let (numerator, denominator) = trace_of_fraction(&poly_over(&c.numer, k, &z), &poly_over(&c.denom, k, &z), k)?;
+        let top: KPoly = numerator
+            .rep
+            .iter()
+            .map(|q| field.k.from_rational(&(q * &scale)))
+            .collect();
+        let bottom: KPoly = denominator.rep.iter().map(|q| field.k.from_rational(q)).collect();
+        coefficients.push(kz.mul(&kz.from_ring(&top), &kz.invert(&kz.from_ring(&bottom))?));
+    }
+    Ok(Element { coefficients })
 }
 
 fn plain(hermite: HermitePart<'_>, k: AlgebraicField, verdict: Option<bool>, logs: Vec<LogTerm>) -> CurveIntegral<'_> {
@@ -1870,9 +2027,22 @@ pub fn integrate_on_curve(integrand: &AlgebraicIntegrand, logarithms: bool) -> P
     let mut logs: Vec<LogTerm> = Vec::new();
     let mut undecided: bool = false;
     let mut precision: HashMap<FactorKey, i64> = HashMap::new();
+    // the multiples tried: 1 first, then the divisors of the bound on the
+    // order of the torsion of J(K) from the reduction modulo good primes
+    // (computed when a divisor is not principal), the fixed bound when no
+    // good prime is found (`bound`: `None` not computed, `Some(None)` no
+    // bound)
+    let mut bound: Option<Option<Int>> = None;
     for j in 0..divisors.len() {
         let mut found: Option<(FieldElement, KPoly)> = None;
-        for n in 1..=TORSION_BOUND as i64 {
+        let mut multiples: Vec<i64> = vec![1];
+        let mut tried: usize = 0;
+        while tried < multiples.len() {
+            let n: i64 = multiples[tried];
+            tried += 1;
+            // the branches known far enough for the vanishing conditions of
+            // this multiple (the places recomputed when the precision grows:
+            // their order may change, so the residues are taken again)
             let needed = orders_needed(field, basis, &support, &divisors[j].2, n, &k)?;
             if needed
                 .iter()
@@ -1896,10 +2066,22 @@ pub fn integrate_on_curve(integrand: &AlgebraicIntegrand, logarithms: bool) -> P
                 });
                 break;
             }
+            if tried == multiples.len() && n == 1 {
+                let known: Option<Int> = match &bound {
+                    Some(known) => known.clone(),
+                    None => torsion_bound(integrand, &hermite.orders, &k)?,
+                };
+                multiples.extend(multiples_after_one(known.as_ref())?);
+                bound = Some(known);
+            }
         }
-        if found.is_none() {
+        if found.is_none() && !matches!(bound, Some(Some(_))) {
             undecided = true;
         }
+        // otherwise no multiple of the divisor up to the bound B on the
+        // order of the torsion is principal: the divisor is not torsion and
+        // the integral is not elementary (Trager's theorem); the exact check
+        // below then leaves a nonzero remainder
     }
     // the exact check: h - sum beta/(n m) u'/u
     let kz = &e_k.kx;
@@ -1929,60 +2111,191 @@ pub fn integrate_on_curve(integrand: &AlgebraicIntegrand, logarithms: bool) -> P
     Ok(result)
 }
 
+/// A multiple of the order of every torsion point of the Jacobian of the
+/// curve over the field of the residues `k`, from the reductions modulo good
+/// primes ([`super::curves_torsion::torsion_bound`]; `orders` the pole
+/// orders at infinity of the basis normal there, which give the genus), or
+/// `None` when the field of constants of the curve is larger than the
+/// rationals or fewer than two good primes are found (`_torsion_bound`).
+pub(crate) fn torsion_bound(
+    integrand: &AlgebraicIntegrand,
+    orders: &[i64],
+    k: &AlgebraicField,
+) -> PolyResult<Option<Int>> {
+    let Some(genus) = genus_of_orders(orders) else {
+        return Ok(None);
+    };
+    let curve: Vec<Vec<Rat>> = integrand
+        .curve_coefficients
+        .iter()
+        .map(|p| p.iter().map(|c| c.first().cloned().unwrap_or(Rat::ZERO)).collect())
+        .collect();
+    let minpoly: Option<&[Rat]> = if k.degree > 1 { Some(&k.minpoly) } else { None };
+    torsion_bound_of_curve(&curve, genus, minpoly)
+}
+
+/// The multiples of a residue divisor tried after `1`: the divisors of the
+/// bound on the order of the torsion (the divisor is not torsion when none
+/// is principal), `2, ...,` [`TORSION_BOUND`] without a bound (the search
+/// then decides nothing when it fails) (`_multiples_after_one`).
+pub fn multiples_after_one(bound: Option<&Int>) -> PolyResult<Vec<i64>> {
+    let Some(bound) = bound else {
+        return Ok((2..=TORSION_BOUND as i64).collect());
+    };
+    let mut divisors: Vec<i64> = Vec::new();
+    for d in crate::ntheory::factor_::divisors(bound)? {
+        divisors.push(i64::try_from(&d).map_err(|_| value_error("a large multiple of a divisor".to_string()))?);
+    }
+    divisors.retain(|d| *d > 1);
+    divisors.sort_unstable();
+    Ok(divisors)
+}
+
 // ---------------------------------------------------------------------
 // The public functions
 
-/// `(F, h)` with `f == F' + h` (`curve_reduce`); `None` when `f` is not an
-/// algebraic function the parser understands.
-pub fn curve_reduce(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
-    let integrand = match AlgebraicIntegrand::new(f, x) {
-        Ok(i) => i,
-        Err(crate::error::PolyError::Value(_)) => return Ok(None),
-        Err(other) => return Err(other),
-    };
-    match integrate_on_curve(&integrand, true) {
-        Ok(result) => Ok(Some((result.elementary_part(None)?, result.remainder_expr(None)?))),
+/// Whether `f` has symbols other than `x` (`_has_parameters`).
+fn has_parameters(f: &Basic, x: &Basic) -> bool {
+    f.free_symbols().iter().any(|s| s != x)
+}
+
+/// The value, `None` for a `ValueError` (the `except ValueError: return
+/// None` of the public functions).
+pub(crate) fn unless_value_error<T>(result: PolyResult<Option<T>>) -> PolyResult<Option<T>> {
+    match result {
         Err(crate::error::PolyError::Value(_)) => Ok(None),
-        Err(other) => Err(other),
+        other => other,
     }
 }
 
-/// An antiderivative of `f` by Trager's algorithm, `None` when not
-/// elementary, not found or `f` is not such a function
-/// (`curve_antiderivative`).
+/// `(F, h)` with `f == F' + h`: the elementary part of the integral of the
+/// algebraic function `f` on the curve of its radicals and the remaining
+/// integrand (zero when the integral is elementary), or `None` when `f` is
+/// not such a function (`curve_reduce`).
+///
+/// With parameters (symbols other than `x`) the field of constants is that
+/// of the rational functions of the parameters and the logarithmic part is
+/// not computed: `F` is the elementary part of the Hermite reduction, valid
+/// for generic values of the parameters ([`super::curves_parametric`]).
+pub fn curve_reduce(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    if has_parameters(f, x) {
+        return super::curves_parametric::parametric_curve_reduce(f, x);
+    }
+    unless_value_error((|| {
+        let integrand = AlgebraicIntegrand::new(f, x)?;
+        let result = integrate_on_curve(&integrand, true)?;
+        Ok(Some((result.elementary_part(None)?, result.remainder_expr(None)?)))
+    })())
+}
+
+/// [`curve_reduce`] with the form of the logarithms forced: `Some(true)`
+/// their mean over the conjugates of the generator of the field of the
+/// residues, `Some(false)` explicit, `None` the form in force
+/// (`curve_reduce(f, x, rootsum=...)`).
+pub fn curve_reduce_rootsum(f: &Basic, x: &Basic, rootsum: Option<bool>) -> PolyResult<Option<(Basic, Basic)>> {
+    let _form = rootsum.map(|choice| rootsum_form(Some(choice)));
+    curve_reduce(f, x)
+}
+
+/// An antiderivative of the algebraic function `f` by Trager's algorithm on
+/// the curve of its radicals, or `None` when the integral is not elementary,
+/// not found, or `f` is not such a function (`curve_antiderivative`).
+///
+/// With parameters, an antiderivative only when the Hermite reduction leaves
+/// nothing to integrate (valid for the values of the parameters at which it
+/// is defined).
 pub fn curve_antiderivative(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
-    let integrand = match AlgebraicIntegrand::new(f, x) {
-        Ok(i) => i,
-        Err(crate::error::PolyError::Value(_)) => return Ok(None),
-        Err(other) => return Err(other),
-    };
-    let result = match integrate_on_curve(&integrand, true) {
-        Ok(r) => r,
-        Err(crate::error::PolyError::Value(_)) => return Ok(None),
-        Err(other) => return Err(other),
-    };
-    if result.nonelementary != Some(false) || result.remainder.is_some() {
-        return Ok(None);
+    if has_parameters(f, x) {
+        return super::curves_parametric::parametric_curve_antiderivative(f, x);
     }
-    match result.elementary_part(None) {
-        Ok(e) => Ok(Some(e)),
-        Err(crate::error::PolyError::Value(_)) => Ok(None),
-        Err(other) => Err(other),
-    }
+    unless_value_error((|| {
+        let integrand = AlgebraicIntegrand::new(f, x)?;
+        let result = integrate_on_curve(&integrand, true)?;
+        if result.nonelementary != Some(false) || result.remainder.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(result.elementary_part(None)?))
+    })())
+}
+
+/// [`curve_antiderivative`] with the form of the logarithms forced, as for
+/// [`curve_reduce_rootsum`] (`curve_antiderivative(f, x, rootsum=...)`).
+pub fn curve_antiderivative_rootsum(f: &Basic, x: &Basic, rootsum: Option<bool>) -> PolyResult<Option<Basic>> {
+    let _form = rootsum.map(|choice| rootsum_form(Some(choice)));
+    curve_antiderivative(f, x)
 }
 
 /// Whether the integral of `f` is not elementary: `Some(true)` proved,
 /// `Some(false)` found, `None` undecided or not such a function
 /// (`is_nonelementary_on_curve`).
+///
+/// With parameters the verdict is for generic values of the parameters:
+/// `Some(true)` by the criterion at infinity, a nonzero differential of the
+/// first kind, or (on a curve without parameters) a divisor of the residues
+/// not torsion at a specialisation of the parameters; `None` otherwise when
+/// residues are left.
 pub fn is_nonelementary_on_curve(f: &Basic, x: &Basic) -> PolyResult<Option<bool>> {
-    let integrand = match AlgebraicIntegrand::new(f, x) {
-        Ok(i) => i,
-        Err(crate::error::PolyError::Value(_)) => return Ok(None),
-        Err(other) => return Err(other),
-    };
-    match integrate_on_curve(&integrand, true) {
-        Ok(result) => Ok(result.nonelementary),
-        Err(crate::error::PolyError::Value(_)) => Ok(None),
-        Err(other) => Err(other),
+    if has_parameters(f, x) {
+        return super::curves_parametric::is_nonelementary_on_parametric_curve(f, x);
+    }
+    unless_value_error((|| {
+        let integrand = AlgebraicIntegrand::new(f, x)?;
+        Ok(integrate_on_curve(&integrand, true)?.nonelementary)
+    })())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `(x^n + c)^(p/q)`.
+    fn radical(n: i64, c: i64, p: i64, q: i64) -> PolyResult<Basic> {
+        let x: Basic = crate::core::Symbol::new("x", &[]).0;
+        let base: Basic = add(&[pow(&x, &int(n))?, int(c)])?;
+        pow(&base, &Basic::rational(Int::from(p), Int::from(q))?)
+    }
+
+    #[test]
+    fn a_divisor_which_is_not_torsion() -> PolyResult<()> {
+        // undecided before the reductions modulo primes
+        let x: Basic = crate::core::Symbol::new("x", &[]).0;
+        let f: Basic = mul(&[radical(1, -2, -1, 1)?, radical(3, 1, -1, 3)?])?;
+        assert_eq!(is_nonelementary_on_curve(&f, &x)?, Some(true));
+        assert_eq!(multiples_after_one(None)?, (2..=12).collect::<Vec<i64>>());
+        assert_eq!(multiples_after_one(Some(&Int::from(12)))?, vec![2, 3, 4, 6, 12]);
+        assert!(multiples_after_one(Some(&Int::ONE))?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn the_logarithms_summed_over_the_conjugates() -> PolyResult<()> {
+        let x: Basic = crate::core::Symbol::new("x", &[]).0;
+        let f: Basic = mul(&[radical(2, 1, -1, 1)?, radical(2, 2, -1, 2)?])?;
+        let form = |rootsum| -> PolyResult<String> {
+            Ok(curve_antiderivative_rootsum(&f, &x, rootsum)?.map_or("None".to_string(), |e| e.to_string()))
+        };
+        assert_eq!(form(None)?, "I*log((x*sqrt(x**2 + 2) + I)/(x**2 + 1))/2");
+        assert_eq!(
+            form(Some(true))?,
+            "RootSum(4*_t**2 + 1, Lambda(_t, -_t*log((-2*_t + x*sqrt(x**2 + 2))/(x**2 + 1))/2))"
+        );
+        // a field of degree eight whose generator has no expression
+        let f: Basic = mul(&[radical(4, 1, -1, 1)?, radical(2, 1, 1, 2)?])?;
+        assert_eq!(curve_antiderivative_rootsum(&f, &x, Some(false))?, None);
+        let summed: Option<Basic> = curve_antiderivative(&f, &x)?;
+        assert!(summed.is_some_and(|e| matches!(e.head(), Head::RootSum)));
+        assert_eq!(rootsum_choice(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_remainder_summed_over_the_conjugates() -> PolyResult<()> {
+        let x: Basic = crate::core::Symbol::new("x", &[]).0;
+        let quadratic: Basic = add(&[pow(&x, &int(2))?, x.clone(), int(1)])?;
+        let f: Basic = mul(&[pow(&quadratic, &int(-1))?, radical(3, 2, -1, 2)?])?;
+        let explicit = curve_reduce_rootsum(&f, &x, Some(false))?;
+        assert!(explicit.is_some());
+        assert_eq!(curve_reduce_rootsum(&f, &x, Some(true))?, explicit);
+        Ok(())
     }
 }
