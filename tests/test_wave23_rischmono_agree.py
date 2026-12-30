@@ -415,14 +415,23 @@ def _rationals(values: Sequence[Any]) -> Tuple:
     return Tuple(*[Rational(q.numerator, q.denominator) for q in values])
 
 
+def _any_order(equations: Basic) -> Basic:
+    return Tuple(*sorted(equations.args, key=str))
+
+
 def test_rational_equations() -> None:
+    # a set of equations: Python lists them in the order of a dict of the terms of
+    # a polynomial, Rust in the order of its sorted terms
     cases: list[tuple[list[Like], Like]] = [
         ([log(2)], log(3)), ([log(2)], log(8)), ([1], log(2)/(log(2) + I*pi)), ([pi, E], pi + 1), ([EulerGamma], 1)]
     for row, rhs in cases:
         def python() -> Basic:
             found = constants.rational_equations([_R(v) for v in row], _R(rhs))
-            return Tuple(*[Tuple(_rationals(v), _rationals([q])[0]) for v, q in found])
-        _form('rational_equations', [_tuple(row), _e(rhs)], python)
+            return _any_order(Tuple(*[Tuple(_rationals(v), _rationals([q])[0]) for v, q in found]))
+
+        def rust() -> Basic:
+            return _any_order(rc.logic_call('risch_forms', [Symbol('rational_equations'), _tuple(row), _e(rhs)]))
+        _agree(rust, python)
 
 
 def test_rational_constant_solutions() -> None:
