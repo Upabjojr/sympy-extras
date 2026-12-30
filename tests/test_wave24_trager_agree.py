@@ -227,7 +227,7 @@ def test_orders_of_divisor_classes() -> None:
             small += least is not None
             found = _curve('order_above_abscissae', _rationals([Fraction(v) for v in P]), Integer(n), Integer(p),
                            _integers(chosen), _rationals(c))
-            assert printed(found) == '(%s, %s)' % (order, least), (P, n, p, chosen, c)
+            assert str(found) == '(%s, %s)' % (order, 'NONE' if least is None else least), (P, n, p, chosen, c)
     assert small >= 1
 
 

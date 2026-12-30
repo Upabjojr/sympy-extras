@@ -3663,6 +3663,12 @@ mod tests {
         for (f, rewrite_complex, first, expected) in [
             ("2**x + 3**x", None, "log", "2**x/log(2) + 3**x/log(3)"),
             (
+                "tan(atan(x)/2)",
+                None,
+                "log",
+                "sqrt(x**2 + 1) - log(sqrt(x**2 + 1) + 1)",
+            ),
+            (
                 "exp(x*log(2))/(exp(x*log(2)) + exp(x*log(3)))",
                 None,
                 "log",
@@ -3766,7 +3772,7 @@ mod tests {
                 wrong.push(format!("{}: {}", f, text));
             }
         }
-        for f in ["exp(pi*x) + exp(E*x)", "exp(EulerGamma*x) + exp(x)", "tan(atan(x)/2)"] {
+        for f in ["exp(pi*x) + exp(E*x)", "exp(EulerGamma*x) + exp(x)"] {
             let found = risch_integrate(&parse(f).unwrap(), &x, None, "log", None, "piecewise");
             assert!(matches!(found, Err(PolyError::NotImplemented(_))), "{}", f);
         }
