@@ -50,16 +50,38 @@
 //! radical, each one decided by a Risch differential equation and the residues
 //! and units of the curve `w**N' = f(t)`.
 //!
-//! Not done (as in the Python): curves of positive genus over a transcendental
-//! tower whose radicand is below its top (`log(x)/sqrt(x**3 + 1)`), several
-//! radicands which mix the generators, square roots of quadratics whose Euler
-//! substitution needs an irrational number, the cases refused by
-//! [`super::radical_tower`], and radicals hidden in exponentials or tangents
-//! (`exp(log(x)/2)` the tower builder cannot rewrite, `tan(atan(x)/2)`): the
-//! general algorithm (Risch, Davenport, Bronstein: integral bases over `K[t]`
-//! for the derivation, the residue criterion at the places above `t`, the Risch
-//! differential equation on an algebraic curve over `K`) is not implemented, and
-//! these raise `NotImplementedError`.
+//! **Constant radicals.** A radical `alpha = c**(1/n)` of a positive rational `c`
+//! with `n` odd and `X**n - c` irreducible (Capelli: `c` is no `p`-th power for a
+//! prime `p` dividing `n`) next to the radical of the integrand
+//! (`2**(1/3)*(x*tan(x))**(2/3)`) is not in the constant field of the tower. The
+//! integrand, a polynomial in `alpha` over the tower, is written `f = sum_(i<n)
+//! alpha**i f_i` with the `f_i` free of `alpha`. The embeddings `alpha -> zeta**k
+//! alpha` extend to automorphisms commuting with `D` (`alpha` is a constant), so
+//! if `f` has an elementary integral so have its conjugates `sum_i zeta**(i*k)
+//! alpha**i f_i`, and the invertible Vandermonde matrix of the `zeta**(i*k)` gives
+//! each `alpha**i f_i` back: **`f` has an elementary integral if and only if every
+//! `f_i` has one**, and the integral is `sum_i alpha**i int f_i` (Risch). A radical
+//! in a denominator, of even index or of several bases is left to the constant
+//! field of the tower (refused there).
+//!
+//! **Isolated values of the parameters.** An elementary answer for a radicand with
+//! parameters holds for their generic values; [`parameter_cases`] adds `(F_v,
+//! Eq(p, v))` for each isolated zero `p = v` of the determinant of a Möbius
+//! radicand (or of the leading coefficient of a radicand over the tower) where the
+//! generic answer is undefined, `F_v` the integral of the integrand at `p = v`
+//! (see `docs/conventions.md`).
+//!
+//! Not done (as in the Python): several radicands which mix the generators,
+//! square roots of quadratics whose Euler substitution needs an irrational
+//! number, the cases refused by [`super::radical_tower`], and radicals hidden in
+//! exponentials or tangents (`exp(log(x)/2)` the tower builder cannot rewrite,
+//! `tan(atan(x)/2)`): the general algorithm (Risch, Davenport, Bronstein:
+//! integral bases over `K[t]` for the derivation, the residue criterion at the
+//! places above `t`, the Risch differential equation on an algebraic curve over
+//! `K`) is not implemented, and these raise `NotImplementedError`. Curves of
+//! positive genus below the top of the tower (`log(x)/sqrt(x**3 + 1)`) are
+//! decided by [`super::algebraic_primitive`] (a primitive monomial over a curve)
+//! after this module.
 //!
 //! R. H. Risch, *The problem of integration in finite terms*, Trans. AMS 139
 //! (1969); M. Bronstein, *Symbolic Integration I*, 2nd edition, Springer, 2005,
@@ -76,11 +98,13 @@ use super::risch::{
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::expr::{as_coeff_mul, is, polynomial_like, PolynomialKind};
+use crate::core::assumptions::is_number;
+use crate::core::expr::{as_coeff_mul, factors_of, is, is_integer_class, polynomial_like, PolynomialKind};
 use crate::core::function::expand_default as expand;
 use crate::core::sorting::sort_key;
 use crate::error::{PolyError, PolyResult};
-use crate::numbers::{denom, gcd, isqrt, lcm, numer, Int, Rat};
+use crate::integrals::curves::name_of;
+use crate::numbers::{denom, div_mod_floor, gcd, isqrt, lcm, numer, Int, Rat};
 
 type R = PolyResult<Basic>;
 /// An elementary part and a part proved not elementary (or 0).
@@ -369,6 +393,9 @@ struct Parametrisation {
     n: Int,
     euler: Euler,
     alpha: Basic,
+    /// `a*d - b*c` of a Möbius radicand `(a*theta + b)/(c*theta + d)` (its zeros
+    /// in the parameters make the radicand constant).
+    determinant: Basic,
 }
 
 /// The coefficients in `Theta` of the numerator and the denominator of `R`,
@@ -418,7 +445,8 @@ fn parametrise(r: &Basic, big_theta: &Basic, n: &Int, u: &Basic) -> PolyResult<O
             }
         };
         let ((a, b), (c, d)) = (pair(&num), pair(&den));
-        if a.mul(&d)?.sub(&b.mul(&c)?)?.is_zero() {
+        let determinant: RationalFunction = a.mul(&d)?.sub(&b.mul(&c)?)?;
+        if determinant.is_zero() {
             return Ok(None);
         }
         let (a, b, c, d) = (a.as_expr()?, b.as_expr()?, c.as_expr()?, d.as_expr()?);
@@ -430,6 +458,7 @@ fn parametrise(r: &Basic, big_theta: &Basic, n: &Int, u: &Basic) -> PolyResult<O
             n: n.clone(),
             euler: Euler::Moebius,
             alpha: Basic::zero(),
+            determinant: determinant.as_expr()?,
         }));
     }
     if *n != Int::from(2) || num.len() != 3 || den.len() != 1 {
@@ -465,6 +494,7 @@ fn parametrise(r: &Basic, big_theta: &Basic, n: &Int, u: &Basic) -> PolyResult<O
             n: n.clone(),
             euler: Euler::Leading,
             alpha: al,
+            determinant: Basic::one(),
         }));
     }
     if let Some(gamma) = rational_root(qc).filter(|g| !g.is_zero()) {
@@ -481,6 +511,7 @@ fn parametrise(r: &Basic, big_theta: &Basic, n: &Int, u: &Basic) -> PolyResult<O
             n: n.clone(),
             euler: Euler::Constant,
             alpha: ga,
+            determinant: Basic::one(),
         }));
     }
     if let Some(disc) = rational_root(&discriminant) {
@@ -496,6 +527,7 @@ fn parametrise(r: &Basic, big_theta: &Basic, n: &Int, u: &Basic) -> PolyResult<O
             n: n.clone(),
             euler: Euler::Root,
             alpha: r1,
+            determinant: Basic::one(),
         }));
     }
     Ok(None)
@@ -706,7 +738,13 @@ fn substituted(
         }
         None => risch_integrate_separate(&h, u, None, handle_first, rewrite_complex, conds)?,
     };
-    Ok(Some(mapped(f, x, &found, &rule, &big_u, gen)?))
+    let (mut elementary, rest) = mapped(f, x, &found, &rule, &big_u, gen)?;
+    if rest == Basic::zero() {
+        // the radicand is constant where the determinant vanishes
+        let parts: &[Basic] = std::slice::from_ref(&param.determinant);
+        elementary = parameter_cases(f, x, &elementary, parts, handle_first, rewrite_complex, conds)?;
+    }
+    Ok(Some((elementary, rest)))
 }
 
 fn is_algebraic_expr(e: &Basic, x: &Basic) -> bool {
@@ -754,6 +792,361 @@ fn trager(f: &Basic, x: &Basic) -> PolyResult<Option<Integral>> {
     Ok(Some((big_f, non_elementary_integral(&h, x)?)))
 }
 
+/// The isolated values `(p, v)` of the parameters at which a factor of one of
+/// `parts` free of `x` vanishes: for each irreducible factor linear in a parameter
+/// `p` with a numerical coefficient, `p` as a function of the others
+/// (`_parameter_points`).
+fn parameter_points(parts: &[Basic], x: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
+    let mut points: Vec<(Basic, Basic)> = Vec::new();
+    for part in parts {
+        if part.free_symbols().iter().all(|s| s == x) {
+            continue;
+        }
+        for mut g in factors_of(&crate::polys::polytools::factor(part, &[], false, true)?) {
+            while g.is_pow() && is(&g.args()[1], Predicate::positive) == Some(true) {
+                let base: Basic = g.args()[0].clone();
+                g = base;
+            }
+            if g.has(x) {
+                continue;
+            }
+            let mut symbols: Vec<Basic> = g.free_symbols().into_iter().collect();
+            symbols.sort_by_key(name_of);
+            for p in symbols {
+                if polynomial_like(&g, std::slice::from_ref(&p), PolynomialKind::Polynomial) != Some(true) {
+                    continue;
+                }
+                let c1: Basic = diff(&g, &p)?;
+                if c1.has(&p) || !is_number(&c1) || c1 == Basic::zero() {
+                    continue;
+                }
+                let value: Basic = expand(&div(&times(&int(-1), &sub(&g, &times(&c1, &p)?)?)?, &c1)?)?;
+                let point: (Basic, Basic) = (p, value);
+                if !points.contains(&point) {
+                    points.push(point);
+                }
+                break;
+            }
+        }
+    }
+    Ok(points)
+}
+
+/// The antiderivative `generic` of `f` (for generic values of the parameters) with a
+/// case for each isolated value of a parameter at which one of `parts` (expressions
+/// in the parameters whose zeros change the structure of the radicals: the
+/// determinant of a Möbius radicand, the leading coefficient of a radicand in the
+/// top generator of the tower) vanishes and `generic` is undefined (`zoo` or `nan`
+/// after the substitution) while `f` is defined and has an elementary integral
+/// there: `Piecewise((value, Eq(p, v)), ..., (generic, True))`. Only with `conds ==
+/// "piecewise"`; the other isolated values are left to `indefinite_integral`
+/// (`parameter_cases`).
+pub fn parameter_cases(
+    f: &Basic,
+    x: &Basic,
+    generic: &Basic,
+    parts: &[Basic],
+    handle_first: &str,
+    rewrite_complex: Option<bool>,
+    conds: &str,
+) -> R {
+    if conds != "piecewise" || f.free_symbols().iter().all(|s| s == x) {
+        return Ok(generic.clone());
+    }
+    let undefined = |e: &Basic| e.has(&Basic::zoo()) || e.has(&Basic::nan());
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    for (p, v) in parameter_points(parts, x)? {
+        crate::timeout::check()?;
+        if !undefined(&crate::core::subs::subs(generic, &p, &v)?) {
+            continue;
+        }
+        let f_at: Basic = crate::core::subs::subs(f, &p, &v)?;
+        if undefined(&f_at) {
+            // the integrand is not defined there
+            continue;
+        }
+        // the radicals of the parameters alone (sqrt(b)) as new constants:
+        // an antiderivative for every value of them is one for theirs
+        let mut constants: Vec<(Basic, Basic)> = Vec::new();
+        for node in atoms(&f_at, &|n| {
+            n.is_pow()
+                && !n.has(x)
+                && !n.free_symbols().is_empty()
+                && n.args()[1].as_rational().is_some()
+                && !is_integer_class(&n.args()[1])
+        }) {
+            constants.push((node, unique_dummy("c")));
+        }
+        let at: Basic = xrep(&f_at, &constants)?;
+        let (a, rest) = match risch_integrate_separate(&at, x, None, handle_first, rewrite_complex, conds) {
+            Ok(found) => found,
+            Err(e) if unsupported_constant(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        if rest != Basic::zero() {
+            continue;
+        }
+        let restore: Vec<(Basic, Basic)> = constants.into_iter().map(|(node, c)| (c, node)).collect();
+        let a: Basic = xrep(&a, &restore)?;
+        if undefined(&a) {
+            continue;
+        }
+        cases.push((a, crate::core::relational::eq(&p, &v)?));
+    }
+    if cases.is_empty() {
+        return Ok(generic.clone());
+    }
+    cases.push((generic.clone(), crate::core::logic::true_()));
+    crate::functions::elementary::piecewise::piecewise(&cases)
+}
+
+/// The primes dividing `n` (`_prime_factors`).
+fn prime_factors(mut n: i64) -> Vec<i64> {
+    let mut found: Vec<i64> = Vec::new();
+    let mut p: i64 = 2;
+    while p * p <= n {
+        if n % p == 0 {
+            found.push(p);
+            while n % p == 0 {
+                n /= p;
+            }
+        }
+        p += 1;
+    }
+    if n > 1 {
+        found.push(n);
+    }
+    found
+}
+
+/// Whether the positive rational `q` is the `n`-th power of a rational number
+/// (`_is_power`, which finds the root in floating point; the root is exact here).
+fn is_power(q: &Rat, n: i64) -> bool {
+    let root = |m: &Int| -> bool {
+        // the smallest c with c**n >= m, by bisection
+        let power = |c: &Int| c.pow(n as usize);
+        let (mut low, mut high): (Int, Int) = (Int::ONE, Int::ONE);
+        while power(&high) < *m {
+            high *= Int::from(2);
+        }
+        while low < high {
+            let middle: Int = (&low + &high) / Int::from(2);
+            if power(&middle) < *m {
+                low = middle + Int::ONE;
+            } else {
+                high = middle;
+            }
+        }
+        power(&low) == *m
+    };
+    root(&numer(q)) && root(&denom(q))
+}
+
+/// The constant radicals `c**(p/q)` of an integrand as the powers `A**k` of `alpha =
+/// c**(1/n)` (`n` odd, `A**n - c` irreducible over the rationals)
+/// (`_ConstantRadical`).
+struct ConstantRadical {
+    c: Rat,
+    n: i64,
+    a: Basic,
+    rule: Vec<(Basic, Basic)>,
+}
+
+impl ConstantRadical {
+    /// The coefficients of `A**k = c**(k//n)*A**(k % n)` (`monomial` in
+    /// `_in_powers`).
+    fn monomial(&self, k: &Int) -> PolyResult<Vec<Basic>> {
+        let (whole, part) = div_mod_floor(k, &Int::from(self.n));
+        let value: Basic = pw(&Basic::from_rational(self.c.clone()), &Basic::integer(whole))?;
+        let part: Basic = Basic::integer(part);
+        Ok((0..self.n)
+            .map(|i| if int(i) == part { value.clone() } else { Basic::zero() })
+            .collect())
+    }
+
+    /// The product modulo `A**n - c` (`times` in `_in_powers`).
+    fn times(&self, a: &[Basic], b: &[Basic]) -> PolyResult<Vec<Basic>> {
+        let zero: Basic = Basic::zero();
+        let c: Basic = Basic::from_rational(self.c.clone());
+        let n: usize = a.len();
+        let mut found: Vec<Basic> = vec![zero.clone(); n];
+        for (i, ai) in a.iter().enumerate().filter(|(_, ai)| **ai != zero) {
+            for (j, bj) in b.iter().enumerate().filter(|(_, bj)| **bj != zero) {
+                let k: usize = i + j;
+                let term: Basic = if k < n {
+                    times(ai, bj)?
+                } else {
+                    mul(&[c.clone(), ai.clone(), bj.clone()])?
+                };
+                found[k % n] = add(&[found[k % n].clone(), term])?;
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// The radicals of one positive rational number with odd indices in `f` (`2**(1/3)`,
+/// `3**(2/5)`), which the field of the tower does not have (it has `I` and the square
+/// roots of integers); `None` when there are none, several bases, or `c**(1/n)` has a
+/// smaller degree than `n` (`_constant_radical`).
+fn constant_radical(f: &Basic) -> PolyResult<Option<ConstantRadical>> {
+    let nodes: Vec<Basic> = atoms(f, &|node| {
+        node.is_pow()
+            && node.args()[0].as_rational().is_some_and(|c| *c > Rat::ZERO)
+            && node.args()[1]
+                .as_rational()
+                .map(denom)
+                .is_some_and(|q| q != Int::ONE && &q % Int::from(2) == Int::ONE)
+    });
+    let Some(c) = nodes.first().and_then(|node| node.args()[0].as_rational()).cloned() else {
+        return Ok(None);
+    };
+    if nodes.iter().any(|node| node.args()[0].as_rational() != Some(&c)) {
+        return Ok(None);
+    }
+    let mut index: Int = Int::ONE;
+    for q in nodes.iter().filter_map(|node| node.args()[1].as_rational()) {
+        index = lcm(&index, &denom(q));
+    }
+    let n: i64 =
+        i64::try_from(&index).map_err(|_| PolyError::NotImplemented(format!("the index {} is too large", index)))?;
+    // Capelli: A**n - c is irreducible over QQ when c is no l-th power for
+    // the primes l dividing n (n odd)
+    if prime_factors(n).into_iter().any(|l| is_power(&c, l)) {
+        return Ok(None);
+    }
+    let a: Basic = unique_dummy("alpha");
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for node in &nodes {
+        if let Some(q) = node.args()[1].as_rational() {
+            let k: Rat = q * Rat::from(index.clone());
+            rule.push((node.clone(), pw(&a, &Basic::integer(numer(&k)))?));
+        }
+    }
+    Ok(Some(ConstantRadical { c, n, a, rule }))
+}
+
+/// The coefficients `[e_0, ..., e_(n-1)]`, free of `A`, with `e == sum e_i*A**i` modulo
+/// `A**n - c`; `None` when `A` is in `e` other than in sums, products and integer powers
+/// of `A` and of polynomials in it (inside a function, a radical or a denominator)
+/// (`_in_powers`).
+fn in_powers(e: &Basic, radical: &ConstantRadical) -> PolyResult<Option<Vec<Basic>>> {
+    let zero: Vec<Basic> = vec![Basic::zero(); radical.n as usize];
+    if !e.has(&radical.a) {
+        let mut found: Vec<Basic> = zero;
+        found[0] = e.clone();
+        return Ok(Some(found));
+    }
+    if *e == radical.a {
+        return Ok(Some(radical.monomial(&Int::ONE)?));
+    }
+    if e.is_pow() && is_integer_class(&e.args()[1]) {
+        let base: &Basic = &e.args()[0];
+        let k: Int = e.args()[1].as_rational().map_or(Int::ZERO, numer);
+        if *base == radical.a {
+            return Ok(Some(radical.monomial(&k)?));
+        }
+        if k < Int::ZERO {
+            return Ok(None);
+        }
+        let Some(inner) = in_powers(base, radical)? else {
+            return Ok(None);
+        };
+        let mut found: Vec<Basic> = radical.monomial(&Int::ZERO)?;
+        let mut done: Int = Int::ZERO;
+        while done < k {
+            crate::timeout::check()?;
+            found = radical.times(&found, &inner)?;
+            done += Int::ONE;
+        }
+        return Ok(Some(found));
+    }
+    if e.is_add() {
+        let mut found: Vec<Basic> = zero;
+        for a in e.args() {
+            let Some(part) = in_powers(a, radical)? else {
+                return Ok(None);
+            };
+            for (u, v) in found.iter_mut().zip(part) {
+                *u = add(&[u.clone(), v])?;
+            }
+        }
+        return Ok(Some(found));
+    }
+    if e.is_mul() {
+        let mut found: Vec<Basic> = radical.monomial(&Int::ZERO)?;
+        for a in e.args() {
+            let Some(part) = in_powers(a, radical)? else {
+                return Ok(None);
+            };
+            found = radical.times(&found, &part)?;
+        }
+        return Ok(Some(found));
+    }
+    Ok(None)
+}
+
+/// The integral of `f` with a constant radical `alpha = c**(1/n)` (`n` odd) which the
+/// field of the tower does not have, from those of the parts `f_i` of `f = sum_i
+/// alpha**i f_i` (`i < n`, the `f_i` free of `alpha`) (`_by_constant_radical`).
+///
+/// Theorem: `f` has an elementary integral if and only if every `f_i` has one. The
+/// constant field `C_0` of the other parts (the rationals, `I`, square roots,
+/// parameters) has degree a power of two over the rationals (times a purely
+/// transcendental extension), so `alpha`, of odd degree `n` over the rationals
+/// (Capelli), has degree `n` over `C_0` and over the field `L` of the `f_i` (algebraic
+/// over the constants means constant). The embeddings `tau_k: alpha -> zeta**k alpha`
+/// over `L` commute with the derivation and map an elementary integral of `f` to one
+/// of `tau_k(f) = sum_i (zeta**k alpha)**i f_i`; the Vandermonde matrix of the `n`
+/// distinct conjugates gives back each `f_i` as a constant combination of the
+/// `tau_k(f)` (Liouville's theorem: the constants enter linearly). Hence the
+/// nonelementary parts, summed with their powers of `alpha`, are not elementary.
+fn by_constant_radical(
+    f: &Basic,
+    x: &Basic,
+    handle_first: &str,
+    rewrite_complex: Option<bool>,
+    conds: &str,
+) -> PolyResult<Option<Integral>> {
+    let Some(radical) = constant_radical(f)? else {
+        return Ok(None);
+    };
+    let Some(parts) = in_powers(&xrep(f, &radical.rule)?, &radical)? else {
+        return Ok(None);
+    };
+    if parts.iter().any(|p| p.has(&radical.a)) {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let mut elementary: Vec<Basic> = Vec::new();
+    let mut rest: Vec<Basic> = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        if *part == zero {
+            continue;
+        }
+        let exponent: Rat = Rat::from(Int::from(i)) / Rat::from(Int::from(radical.n));
+        let alpha: Basic = pw(
+            &Basic::from_rational(radical.c.clone()),
+            &Basic::from_rational(exponent),
+        )?;
+        let (a, n) = risch_integrate_separate(part, x, None, handle_first, rewrite_complex, conds)?;
+        if a != zero {
+            elementary.push(times(&alpha, &a)?);
+        }
+        if is_non_elementary_integral(&n) {
+            rest.push(times(&alpha, &n.args()[0])?);
+        }
+    }
+    let result: Basic = add(&elementary)?;
+    if rest.is_empty() {
+        return Ok(Some((result, zero)));
+    }
+    if result == zero {
+        return Ok(Some((zero, non_elementary_integral(f, x)?)));
+    }
+    Ok(Some((result, non_elementary_integral(&add(&rest)?, x)?)))
+}
+
 /// The integral of `f`, which has roots of functions of `x`, as
 /// [`risch_integrate_separate`] returns it: `(ans, i)` with `ans` elementary and
 /// `i` a `NonElementaryIntegral` (proved) or 0; `None` when no change of variable
@@ -774,6 +1167,9 @@ pub fn integrate_algebraic(
     rewrite_complex: Option<bool>,
     conds: &str,
 ) -> PolyResult<Option<Integral>> {
+    if let Some(found) = by_constant_radical(f, x, handle_first, rewrite_complex, conds)? {
+        return Ok(Some(found));
+    }
     let roots: Vec<(Basic, Vec<Basic>)> = radicals(f, x);
     if roots.is_empty() {
         return Ok(None);
@@ -852,5 +1248,28 @@ mod tests {
         );
         assert_eq!(rational_root(&-q), None);
         assert_eq!(rational_root(&Rat::from(Int::from(2))), None);
+    }
+
+    #[test]
+    fn powers_of_rationals() {
+        let q: Rat = Rat::from(Int::from(8)) / Rat::from(Int::from(27));
+        assert!(is_power(&q, 3));
+        assert!(!is_power(&q, 5));
+        assert!(!is_power(&Rat::from(Int::from(2)), 3));
+        assert_eq!(prime_factors(45), vec![3, 5]);
+    }
+
+    #[test]
+    fn coefficients_of_a_constant_radical() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let third = |k: i64| pw(&int(2), &crate::integrals::risch::risch::small_rational(k, 3)).unwrap();
+        // (x + 2**(1/3))**2 + 2**(2/3) == x**2 + 2*x*2**(1/3) + 2*2**(2/3)
+        let square: Basic = pw(&add(&[x.clone(), third(1)]).unwrap(), &int(2)).unwrap();
+        let f: Basic = add(&[square, third(2)]).unwrap();
+        let radical: ConstantRadical = constant_radical(&f).unwrap().unwrap();
+        let parts: Vec<Basic> = in_powers(&xrep(&f, &radical.rule).unwrap(), &radical).unwrap().unwrap();
+        let expected: Vec<Basic> = vec![pw(&x, &int(2)).unwrap(), times(&int(2), &x).unwrap(), int(2)];
+        assert_eq!(parts, expected);
+        assert!(constant_radical(&x).unwrap().is_none());
     }
 }
