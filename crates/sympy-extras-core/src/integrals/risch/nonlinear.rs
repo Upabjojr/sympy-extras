@@ -78,9 +78,7 @@ fn rf_int(n: i64) -> RationalFunction {
 }
 
 /// `Sum(a_i*b_i)` of the pairs.
-fn dot<'a>(
-    pairs: impl Iterator<Item = (&'a RationalFunction, &'a RationalFunction)>,
-) -> PolyResult<RationalFunction> {
+fn dot<'a>(pairs: impl Iterator<Item = (&'a RationalFunction, &'a RationalFunction)>) -> PolyResult<RationalFunction> {
     let mut total: RationalFunction = zero();
     for (a, b) in pairs {
         if !a.is_zero() && !b.is_zero() {
@@ -264,9 +262,7 @@ fn residue_rde(
         ));
     }
     let last = |matrix: &FieldMatrix| -> PolyResult<Vec<RationalFunction>> {
-        (0..m)
-            .map(|i| Ok(matrix.entry(i as i64, m as i64)?.clone()))
-            .collect()
+        (0..m).map(|i| Ok(matrix.entry(i as i64, m as i64)?.clone())).collect()
     };
     let lam: Vec<RationalFunction> = last(&reduced)?;
     let mut ops: Vec<RationalFunction> = lam.iter().map(RationalFunction::neg).collect();
@@ -479,15 +475,9 @@ fn linear_polynomial(
         }
         let (hs, a) = below(de, |de| {
             let (fa, fd) = frac_in(&eta.mul(&rf_int(j))?, &de.t, true)?;
-            let fractions: Vec<Fraction2> = g
-                .iter()
-                .map(|gl| frac_in(gl, &de.t, true))
-                .collect::<PolyResult<_>>()?;
+            let fractions: Vec<Fraction2> = g.iter().map(|gl| frac_in(gl, &de.t, true)).collect::<PolyResult<_>>()?;
             let (h, a) = param_risch_de(&fa, &fd, &fractions, de)?;
-            let hs: Vec<RationalFunction> = h
-                .iter()
-                .map(|(ha, hd)| quotient(ha, hd))
-                .collect::<PolyResult<_>>()?;
+            let hs: Vec<RationalFunction> = h.iter().map(|(ha, hd)| quotient(ha, hd)).collect::<PolyResult<_>>()?;
             Ok((hs, a))
         })?;
         let kernel: Vec<FieldMatrix> = a.nullspace()?;

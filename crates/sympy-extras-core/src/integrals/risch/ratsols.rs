@@ -309,7 +309,8 @@ pub fn rational_solutions(
         ));
     };
     let size: usize = order as usize + 1;
-    let with_rhs = |ops: &[RationalFunction]| -> Vec<RationalFunction> { ops.iter().chain(main_rhs).cloned().collect() };
+    let with_rhs =
+        |ops: &[RationalFunction]| -> Vec<RationalFunction> { ops.iter().chain(main_rhs).cloned().collect() };
     let q: TowerPoly = pole_bound(&cleared(&with_rhs(&main_ops[..size]), x)?[..size], x)?;
     let polys: Vec<TowerPoly> = cleared(&with_rhs(&transformed(&main_ops[..size], &q, x)?), x)?;
     let top_degree: i64 = degree_bound(&polys[..size], &polys[size..])?.max(-1);

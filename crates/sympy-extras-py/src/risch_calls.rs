@@ -451,9 +451,10 @@ pub(crate) fn risch_forms(a: &[Basic]) -> R {
             }
             tuple(out)
         }
-        "kovacic_excludes_degree_two" => {
-            boolean(specials::kovacic_excludes_degree_two(&RationalFunction::from_expr(&a[1])?, &a[2])?)
-        }
+        "kovacic_excludes_degree_two" => boolean(specials::kovacic_excludes_degree_two(
+            &RationalFunction::from_expr(&a[1])?,
+            &a[2],
+        )?),
         "extension" => {
             let de = DifferentialExtension::new(&a[1], &a[2], "log", true, rewrite_complex(&a[3]))?;
             let exts: Vec<Basic> = de.exts.iter().flatten().map(|e| symbol(e.name())).collect();

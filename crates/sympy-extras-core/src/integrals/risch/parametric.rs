@@ -88,10 +88,10 @@ use super::polymatrix::FieldMatrix;
 use super::prde::{constant_system, limited_integrate_reduce, param_risch_de, prde_normalized_solve, Fraction2};
 use super::rde::{below, order_at};
 use super::risch::{
-    add, as_poly_1t, atan, derivation, derivation_element, element, frac_in, hermite_reduce, integrate_hyperexponential,
-    integrate_hypertangent, integrate_primitive, log, mul, non_elementary_integral, polynomial_reduce, quotient,
-    ratint_pair, sqrt_minus_one_in_field, subs_seq, t2_plus_1, unsupported_constant, Case, DifferentialExtension,
-    LaurentPolynomial,
+    add, as_poly_1t, atan, derivation, derivation_element, element, frac_in, hermite_reduce,
+    integrate_hyperexponential, integrate_hypertangent, integrate_primitive, log, mul, non_elementary_integral,
+    polynomial_reduce, quotient, ratint_pair, sqrt_minus_one_in_field, subs_seq, t2_plus_1, unsupported_constant, Case,
+    DifferentialExtension, LaurentPolynomial,
 };
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::basic::{Basic, Head};
@@ -634,7 +634,10 @@ fn primitive_polynomial(family: &Family, de: &mut DifferentialExtension) -> Poly
                 .mul(&tt.pow(m + 1)?)?
                 .div(&rf_int(m + 1))?
                 .add(&v.mul(&tt.pow(m)?)?)?;
-            total.sub(&TowerPoly::from_element_strict(&derivation_element(&q, de, false)?, &t)?)
+            total.sub(&TowerPoly::from_element_strict(
+                &derivation_element(&q, de, false)?,
+                &t,
+            )?)
         };
         let new_p0: TowerPoly = new_poly(true, &found.point_c, &found.point_v)?;
         let new_ps: Vec<TowerPoly> = found
@@ -669,11 +672,7 @@ fn hyperexponential_polynomial(family: &Family, de: &mut DifferentialExtension) 
     let t: Basic = de.t.clone();
     let eta: RationalFunction = exponential_eta(de)?;
     let mut l0: LaurentPolynomial = as_poly_1t(&family.e0, &t)?;
-    let mut ls: Vec<LaurentPolynomial> = family
-        .es
-        .iter()
-        .map(|e| as_poly_1t(e, &t))
-        .collect::<PolyResult<_>>()?;
+    let mut ls: Vec<LaurentPolynomial> = family.es.iter().map(|e| as_poly_1t(e, &t)).collect::<PolyResult<_>>()?;
     let mut outer: CAffine = CAffine::full(family.es.len());
     let degrees: BTreeSet<i64> = std::iter::once(&l0)
         .chain(&ls)
@@ -764,10 +763,7 @@ fn hypertangent_reduced(family: Family, de: &mut DifferentialExtension) -> PolyR
         let n: usize = family.es.len();
         let (hs, c) = below(de, |de| {
             let (fa, fd) = frac_in(&eta.mul(&i_rf)?.mul(&rf_int(2 * m))?, &de.t, true)?;
-            let g: Vec<Fraction2> = ws
-                .iter()
-                .map(|w| frac_in(w, &de.t, true))
-                .collect::<PolyResult<_>>()?;
+            let g: Vec<Fraction2> = ws.iter().map(|w| frac_in(w, &de.t, true)).collect::<PolyResult<_>>()?;
             param_risch_de(&fa, &fd, &g, de)
         })?;
         let nh: usize = hs.len();
@@ -914,8 +910,10 @@ pub fn integrate_unlabeled(f: &Basic, de: &mut DifferentialExtension, conds: &st
         let rest: Basic = non_elementary_integral(f, &de.x)?;
         return Ok((result, rest));
     }
-    let function: Basic =
-        de.restore_hyperbolic(&de.restore_sincos(&subs_seq(&i.args()[0], &de.backsubs)?, false)?, false)?;
+    let function: Basic = de.restore_hyperbolic(
+        &de.restore_sincos(&subs_seq(&i.args()[0], &de.backsubs)?, false)?,
+        false,
+    )?;
     Ok((result, non_elementary_integral(&function, &i.args()[1])?))
 }
 

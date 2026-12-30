@@ -688,10 +688,7 @@ pub fn special_orders(
 /// constant coefficients over `C(x)`, the factors of `P` whose roots are not in the
 /// field ([`constant_coefficient_specials`]). `NotImplementedError` when they are
 /// not known (`special_primes_and_others`).
-pub fn special_primes_and_others(
-    de: &mut DifferentialExtension,
-    polys: &[&TowerPoly],
-) -> PolyResult<PrimesAndOthers> {
+pub fn special_primes_and_others(de: &mut DifferentialExtension, polys: &[&TowerPoly]) -> PolyResult<PrimesAndOthers> {
     match degree_one_special_primes(de, polys) {
         Ok(primes) => Ok((primes, Vec::new())),
         Err(e) if not_implemented(&e) => {

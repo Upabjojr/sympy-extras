@@ -1287,7 +1287,9 @@ impl Generator {
 
 /// The argument of the monomial `DE.T[i]` given by `DE.extargs` (`_extarg`).
 fn extarg(de: &DifferentialExtension, i: usize) -> Option<&Basic> {
-    i.checked_sub(1).and_then(|k| de.extargs.get(k)).and_then(Option::as_ref)
+    i.checked_sub(1)
+        .and_then(|k| de.extargs.get(k))
+        .and_then(Option::as_ref)
 }
 
 /// The tower at the level of `DE.T[i]` (below the current one), a copy
@@ -1559,11 +1561,7 @@ struct StructureTower {
     has_i: bool,
 }
 
-fn structure_tower(
-    de: &DifferentialExtension,
-    polys: &[&TowerPoly],
-    unlabeled: bool,
-) -> PolyResult<StructureTower> {
+fn structure_tower(de: &DifferentialExtension, polys: &[&TowerPoly], unlabeled: bool) -> PolyResult<StructureTower> {
     let top: usize = current_top(de);
     if !unlabeled && (0..top).any(|i| !matches!(de.exts.get(i), Some(Some(_)))) {
         return Err(PolyError::NotImplemented(

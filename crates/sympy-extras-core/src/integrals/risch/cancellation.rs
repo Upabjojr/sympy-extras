@@ -547,12 +547,7 @@ impl Affine {
     fn add(&self, other: &Affine) -> PolyResult<Affine> {
         let zero: RationalFunction = RationalFunction::zero();
         let ops: Vec<RationalFunction> = (0..self.ops.len().max(other.ops.len()))
-            .map(|l| {
-                self.ops
-                    .get(l)
-                    .unwrap_or(&zero)
-                    .add(other.ops.get(l).unwrap_or(&zero))
-            })
+            .map(|l| self.ops.get(l).unwrap_or(&zero).add(other.ops.get(l).unwrap_or(&zero)))
             .collect::<PolyResult<_>>()?;
         let cs: Vec<RationalFunction> = self
             .cs

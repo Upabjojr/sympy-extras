@@ -2278,7 +2278,11 @@ pub(crate) fn quotient(a: &TowerPoly, d: &TowerPoly) -> PolyResult<RationalFunct
     a.as_element()?.div(&d.as_element()?)
 }
 
-pub(crate) fn derivative_of_fraction(ga: &TowerPoly, gd: &TowerPoly, de: &DifferentialExtension) -> PolyResult<RationalFunction> {
+pub(crate) fn derivative_of_fraction(
+    ga: &TowerPoly,
+    gd: &TowerPoly,
+    de: &DifferentialExtension,
+) -> PolyResult<RationalFunction> {
     let top: TowerPoly = gd
         .mul(&derivation(ga, de, false)?)?
         .sub(&ga.mul(&derivation(gd, de, false)?)?)?;

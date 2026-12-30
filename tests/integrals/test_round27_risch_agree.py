@@ -317,7 +317,7 @@ def test_recognize_derivative() -> None:
         (t**2 + 1, 1, (t**2 + 1)**2, 'True'), (t**2 + 1, t, (t**2 + 1)**2, 'True'),
         (t**2 + 1, t, x*(t**2 + 1), 'False'), ((t**2 + 1)/2, 2*t, x*(t**2 + 1), 'False'),
         (t**2 + 1, x, t - I, 'True'), (t**2 + 1, 1, x*(t - I), 'False'),
-        (t + 1, 1, (t + 1)**2, 'NotImplementedError'), (t + 1/x, 1/x**2 - t - 1/x, (t + 1/x)**2, 'True'),
+        (t + 1, 1, (t + 1)**2, 'True'), (t + 1/x, 1/x**2 - t - 1/x, (t + 1/x)**2, 'True'),
         (t + 1/x, 1, (t + 1/x)**2, 'False')]
     for Dt, p, q, expected in cases:
         tower = Tower([(t, Dt)])
@@ -486,8 +486,9 @@ def _special_denom(tower: Tower, *args: Like) -> str:
 
 def test_special_denominators() -> None:
     _special_denom(TAN, 1, -x/(x**2 + 1) + (2 + 1/(x**2 + 1))*t, 1, x**2 + 2, x**2 + 1)
-    for d in (t**2 + x, t**3 + x):
-        assert _special_denom(Tower([(t, d)]), 1, t, 1, 1, 1) == 'NotImplementedError'
+    # (Airy's Riccati monomial has no special polynomial, by Kovacic's conditions)
+    assert _special_denom(Tower([(t, t**2 + x)]), 1, t, 1, 1, 1) == '(1, t, 1, 1)'
+    assert _special_denom(Tower([(t, t**3 + x)]), 1, t, 1, 1, 1) == 'NotImplementedError'
     parametric: list[tuple[Tower, Like, Like]] = [(Tower([(t, t + 1)]), t**2, t - 1), (RICCATI, t**2 + t + 2, t + 1)]
     for tower, f, g in parametric:
         def python(DE: DifferentialExtension) -> Basic:
@@ -674,10 +675,11 @@ def test_special_points() -> None:
                lambda DE: Tuple(*[alpha.as_expr() for alpha in cancellation.constant_roots(DE, *polys)]))
 
 
-def test_monomials_without_constant_roots_are_refused() -> None:
-    for Dt in (t**2 + x, t**3 - 2):
+def test_monomials_without_constant_roots() -> None:
+    # (by the linear differential equation of the coefficients)
+    for Dt, expected in ((t**2 + x, 't**2*x/3 - 2*t/3 + x**2/3'), (t**3 - 2, '-1/2')):
         tower = Tower([(t, Dt)])
         p = _P(tower, -2*t**(1 if Dt.has(x) else 2))
         c = _P(tower, t**2)
         assert _check(tower, 'solve_poly_rde', [p.as_expr(), c.as_expr(), Integer(2)],
-                      lambda DE: rde.solve_poly_rde(p, c, 2, DE).as_expr()) == 'NotImplementedError'
+                      lambda DE: rde.solve_poly_rde(p, c, 2, DE).as_expr()) == expected

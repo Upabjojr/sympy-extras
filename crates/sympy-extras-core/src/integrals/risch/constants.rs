@@ -315,9 +315,8 @@ fn lattice(vectors: &[QVector]) -> PolyResult<(Vec<QVector>, Vec<Vec<Int>>)> {
     let integral = |v: &QVector| -> Vec<Int> { v.iter().map(|entry| numer(&(entry * &scale))).collect() };
     let nonzero_row = |row: &[Int]| row.iter().any(|a| *a != Int::ZERO);
     // row - k*other
-    let reduced = |row: &[Int], k: &Int, other: &[Int]| -> Vec<Int> {
-        row.iter().zip(other).map(|(a, b)| a - k * b).collect()
-    };
+    let reduced =
+        |row: &[Int], k: &Int, other: &[Int]| -> Vec<Int> { row.iter().zip(other).map(|(a, b)| a - k * b).collect() };
     let mut rows: Vec<Vec<Int>> = vectors.iter().map(integral).filter(|row| nonzero_row(row)).collect();
     let mut basis: Vec<Vec<Int>> = Vec::new();
     let mut pivots: Vec<usize> = Vec::new();
@@ -522,7 +521,8 @@ pub fn normalize_constants(elements: &[RationalFunction], tower: &[Basic]) -> Po
     elements
         .iter()
         .map(|e| {
-            let own: Vec<(Basic, RationalFunction)> = rule.iter().filter(|(g, _)| e.gens.contains(g)).cloned().collect();
+            let own: Vec<(Basic, RationalFunction)> =
+                rule.iter().filter(|(g, _)| e.gens.contains(g)).cloned().collect();
             e.xreplace(&own)
         })
         .collect()
@@ -553,11 +553,7 @@ fn kind(g: &Basic) -> PolyResult<Kind> {
         return Ok(Kind::Algebraic);
     }
     if g.is_symbol() {
-        return Ok(if is_parameter(g) {
-            Kind::Parameter
-        } else {
-            Kind::Opaque
-        });
+        return Ok(if is_parameter(g) { Kind::Parameter } else { Kind::Opaque });
     }
     if !g.free_symbols().is_empty() {
         return Ok(Kind::Generic);
@@ -843,11 +839,7 @@ pub fn rational_equations(row: &[RationalFunction], rhs: &RationalFunction) -> P
         }
         kernel_parts.push(part);
     }
-    let gens: Vec<Basic> = groups
-        .iter()
-        .flat_map(|(key, _)| key)
-        .map(|(g, _)| g.clone())
-        .collect();
+    let gens: Vec<Basic> = groups.iter().flat_map(|(key, _)| key).map(|(g, _)| g.clone()).collect();
     let obstacle: Option<String> = match generic_obstacle(&gens)? {
         Some(obstacle) => Some(obstacle),
         None => independence_obstacle(&kernel_parts)?,
