@@ -654,21 +654,33 @@ def _add_more_entries(table: Table) -> None:
                hint=step_at_one)
 
 
-_lookup_table: Table = {}
+_lookup_table: Optional[Table] = None
 
 
 def lookup_table() -> Table:
     """The table of representations, by the types of the functions of the
     formulas (built on first use).
 
+    The table is built apart and published whole: a time limit which
+    fires during the build leaves no table behind, and the next call
+    builds it again (the bug: the table was filled in place, a limit hit
+    during the first build left 3 of its 52 kinds of entries, and the
+    Meijer G method failed for the rest of the process, on
+    ``besseli(0, x)`` among others).
+
     >>> from sympy_extras.functions import Sin
     >>> from sympy_extras.integrals.meijerint import lookup_table
     >>> lookup_table()[(Sin,)]
     [TableEntry(sin(_z**q_*p_))]
     """
-    if not _lookup_table:
-        _create_lookup_table(_lookup_table)
-    return _lookup_table
+    global _lookup_table
+    table = _lookup_table
+    if table is None:
+        table = {}
+        _create_lookup_table(table)
+        # (one assignment: a limit fires before or after it)
+        _lookup_table = table
+    return table
 
 
 # ---------------------------------------------------------------------------
@@ -1305,8 +1317,19 @@ def _is_false(cond: Boolean) -> bool:
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_my_principal_branch
 def _my_principal_branch(expr: Expr, period: Expr, full_pb: bool = False) -> Expr:
     """``expr`` brought nearer to its principal branch by removing
-    superfluous factors (to the principal branch with ``full_pb``)."""
+    superfluous factors (to the principal branch with ``full_pb``).
+
+    For a G-function of period ``2*pi`` (single valued, ``exp(-z)``) a
+    coefficient whose sheet is not known is written as the plain number
+    ``unpolarify(expr)``, the point of the principal sheet: the function
+    is the same on every sheet (not in SymPy, which keeps
+    ``exp_polar(I*pi)*polar_lift(3 - p)``: the integral of
+    ``exp(-p*t)*sinh(t)**3`` over ``(0, oo)`` had the condition
+    ``Abs(arg(3 - p) + pi) < pi/2``, false for every real ``p``, where
+    ``re(p) > 3`` is the condition of the integral of ``exp(-(p - 3)*t)``)."""
     res = principal_branch(expr, period)
+    if res.has(PrincipalBranch) and period == 2 * pi:
+        return unpolarify(expr)
     if not full_pb:
         res = _expr(res.replace(PrincipalBranch, _first_argument))
     return res
@@ -2611,6 +2634,42 @@ def _rewrite_hyperbolics_as_exp(f: Expr) -> Expr:
     return _expr(f.xreplace(rule))
 
 
+def _elementary_half_orders(f: Expr) -> Expr:
+    """``f`` with the Bessel functions ``J``, ``Y``, ``I`` and ``K`` of an
+    order which is half an odd integer written with sines, cosines and
+    exponentials: the recurrences in the order (``expand_func``) bring
+    them to the orders ``1/2`` and ``-1/2``, which are DLMF 10.16.1 and
+    10.39.2 (``besselj(1/2, z) = sqrt(2)*sin(z)/(sqrt(pi)*sqrt(z))``,
+    ``besselk(1/2, z) = sqrt(pi)*exp(-z)/(sqrt(2)*sqrt(z))``, principal
+    branches)."""
+    from sympy_extras.core.function import expand_func
+    from sympy_extras.functions.special.bessel import BesselI, BesselJ, BesselK, BesselY
+
+    def half_order(node: Basic) -> bool:
+        if not isinstance(node, (BesselJ, BesselY, BesselI, BesselK)):
+            return False
+        order = node.order
+        return isinstance(order, Rational) and order.q == 2
+
+    def base(node: Basic) -> Basic:
+        assert isinstance(node, (BesselJ, BesselY, BesselI, BesselK))
+        order, z = node.order, node.argument
+        if order not in (HALF, -HALF):
+            return node
+        root = sqrt(Integer(2)) / (sqrt(pi) * sqrt(z))
+        if isinstance(node, BesselJ):
+            return root * (sin(z) if order == HALF else cos(z))
+        if isinstance(node, BesselY):
+            return root * (-cos(z) if order == HALF else sin(z))
+        if isinstance(node, BesselI):
+            return root * (sinh(z) if order == HALF else cosh(z))
+        return sqrt(pi) * exp(-z) / (sqrt(Integer(2)) * sqrt(z))
+
+    def elementary(node: Basic) -> Basic:
+        return expand_func(_expr(node)).replace(half_order, base)
+    return _expr(f.replace(half_order, elementary))
+
+
 def _ordered_first(results: list[ConditionalExpr]) -> ConditionalExpr:
     return min(results, key=lambda r: (_node_count(r[0]) + _node_count(r[1]), default_sort_key(r[0]),
                                        default_sort_key(r[1])))
@@ -3170,9 +3229,13 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     at the points where the arguments vanish into ranges ``(0, d)``, where
     one G-function has a closed integral (``elliptic_k(x**2)*x`` over
     ``(0, 1)``, the singular point of ``K`` at the end); a half line
-    ``(c, oo)`` is also inverted, ``x = 1/u``; and arguments which are not
+    ``(c, oo)`` is also inverted, ``x = 1/u``; arguments which are not
     monomials are made monomials by the substitutions ``u = (x - x0)**2 +
-    d``, ``u = 1/(x - x1)`` and ``u = exp(-k*x)``.
+    d``, ``u = 1/(x - x1)`` and ``u = exp(-k*x)``; and the Bessel functions
+    of an order which is half an odd integer are written with sines,
+    cosines and exponentials when the theorems fail on them
+    (:func:`_elementary_half_orders`: the G-function of ``besselj(-1/2,
+    t)**2`` has parameters which differ by an integer).
 
     With ``cases`` (not in SymPy) the isolated values of the parameters
     where the condition fails or the value keeps a G-function of argument
@@ -3325,6 +3388,16 @@ def _meijerint_definite(e: Expr, x: Symbol, lower: Expr, upper: Expr, substitute
             value = factor_terms(rv[0])
             exponentials = sorted(value.atoms(Exp), key=default_sort_key)
             return collect(value, [_expr(a) for a in exponentials]), rv[1]
+    elementary = _elementary_half_orders(e_)
+    if elementary != e_:
+        # (not in SymPy) the Bessel functions of half an odd integer order
+        # as sines, cosines and exponentials: the G-function of
+        # besselj(-1/2, t)**2 has parameters a1 - b1 = 1, outside the
+        # theorems, and t*exp(-s*t)*besselj(-1/2, t)**2 over (0, oo) had
+        # no value (census maxima/specint:255)
+        rv = _meijerint_definite(elementary, x_, a_, b_, substitute)
+        if rv is not None:
+            return rv
     if substitute:
         # (not in SymPy) changes of variable which make the arguments monomials
         for _, pieces in substitutions(e_, x_, a_, b_):
