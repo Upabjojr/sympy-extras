@@ -3118,25 +3118,23 @@ def _modular_poly(G: DensePoly[Number], image: int, p: int, K: Domain[int]) -> D
 
 
 def _modular_places(finite: list[_Places[Number]], infinite: list[_PlaceAtInfinity[Number]], K: AlgebraicField,
-                    P: DensePoly[Fraction], n: int) -> list[_Modular]:
+                    P: DensePoly[Fraction], n: int, start: int = 2) -> list[_Modular]:
     """The reductions of the places modulo two primes ``p >= 3`` of ``K``
-    unramified and of residue degree one (a simple root ``r`` of the
-    minimal polynomial of the generator modulo ``p``: the generator is
-    sent to ``r``), of good reduction for the curve and the places, as
-    many as are found among the primes scanned."""
+    (above ``start``) unramified and of residue degree one (a simple root
+    ``r`` of the minimal polynomial of the generator modulo ``p``: the
+    generator is sent to ``r``), of good reduction for the curve and the
+    places, as many as are found among the primes scanned."""
     from sympy_extras.ntheory.generate import nextprime
     from sympy_extras.polys.domains.finitefield import FiniteField
-    from .superelliptic import FIELD_SIZE_LIMIT, genus, good_reduction, integral_minimal_polynomial, jacobian_order, \
-        l_polynomial
+    from .superelliptic import good_reduction, integral_minimal_polynomial, is_countable, jacobian_order, l_polynomial
     rational = [c for c in P.rep]
     if K.degree > 1:
         minimal, scale = integral_minimal_polynomial(list(K.minpoly))
     else:
         minimal, scale = [1, 0], 1
     derivative = [c * (len(minimal) - 1 - i) for i, c in enumerate(minimal[:-1])]
-    g = genus(n, P.degree)
     found: list[_Modular] = []
-    p = 2
+    p = max(start, 2)
     for _ in range(_MODULAR_PRIMES):
         if len(found) >= 2:
             break
@@ -3175,8 +3173,13 @@ def _modular_places(finite: list[_Places[Number]], infinite: list[_PlaceAtInfini
         except (ZeroDivisionError, NotInvertible, ValueError):
             continue
         jacobian: Optional[int] = None
-        if p**g <= FIELD_SIZE_LIMIT:
-            jacobian = jacobian_order(l_polynomial(rational, n, p), p, 1)
+        if is_countable(rational, n, p):
+            # the points over the fields of p**i elements, fewer by the
+            # characters when p = 1 (mod n) (superelliptic.character_l_polynomial)
+            try:
+                jacobian = jacobian_order(l_polynomial(rational, n, p), p, 1)
+            except ValueError:
+                jacobian = None
         found.append(_Modular(p, finite_p, infinite_p, P_p, P, jacobian))
     return found
 
@@ -3223,6 +3226,41 @@ class _TorsionSearch:
             found = attempt(lambda: _modular_places(finite, infinite, K, P, n), _FIELD_SECONDS * 5, native=True)
             modular = found if found is not None else []
         self.modular: Final[list[_Modular]] = modular
+        self._places: Final[tuple[list[_Places[Number]], list[_PlaceAtInfinity[Number]], AlgebraicField,
+                                  DensePoly[Fraction]]] = (finite, infinite, K, P)
+        #: the reductions at larger primes, where the curve has the points
+        #: needed by the arithmetic of the divisor classes (computed when
+        #: first needed)
+        self._larger: Optional[list[_Modular]] = None
+
+    def _larger_primes(self) -> list[_Modular]:
+        """The reductions of the places at two primes above
+        :func:`_arithmetic_start` (the curve has enough points there for
+        :func:`_modular_order`)."""
+        if self._larger is None:
+            finite, infinite, K, P = self._places
+            more = self.n * sum(place.G.degree for place in finite)
+            start = _arithmetic_start(P.degree, self.n, more)
+            found = attempt(lambda: _modular_places(finite, infinite, K, P, self.n, start), _FIELD_SECONDS * 5,
+                            native=True)
+            self._larger = found if found is not None else []
+        return self._larger
+
+    def _exact_order(self, c_finite: list[Fraction], c_infinite: list[Fraction], n0: int,
+                     primes: list[_Modular]) -> Optional[int]:
+        """The order of ``n0*D`` reduced modulo the first of ``primes`` (then
+        of the larger primes) where :func:`_modular_order` computes it (zero
+        when it divides none of the possible orders), or ``None``."""
+        for candidates in (primes, None):
+            for modular in candidates if candidates is not None else self._larger_primes():
+                known = [b for b in (self.bound, modular.jacobian) if b is not None]
+                if not known:
+                    continue
+                exact = _modular_order(modular, c_finite, c_infinite, n0, functools.reduce(math.gcd, known), self.n,
+                                       self.x)
+                if exact is not None:
+                    return exact
+        return None
 
     def _possible(self, jacobian: Optional[int], n0: int) -> _Candidates:
         """The possible orders ``t`` of a torsion divisor ``n0*D``, from the
@@ -3246,6 +3284,7 @@ class _TorsionSearch:
         if not self.modular:
             return self._possible(None, n0)
         found: set[int] = set()
+        unknown: list[_Modular] = []
         for modular in self.modular:
             possible = self._possible(modular.jacobian, n0)
             orders = [t for t in possible.orders if _system_size(
@@ -3259,11 +3298,86 @@ class _TorsionSearch:
             elif possible.decisive:
                 # the order of the reduction is none of the possible orders
                 return _Candidates([], True)
+            else:
+                unknown.append(modular)
+        if unknown:
+            # possible orders beyond the linear systems: the order of the
+            # reduction by the arithmetic of the divisor classes
+            exact = self._exact_order(c_finite, c_infinite, n0, unknown)
+            if exact == 0:
+                # the order of the reduction is none of the possible orders
+                return _Candidates([], True)
+            if exact is not None:
+                found.add(exact)
         if len(found) > 1:
             return _Candidates([], True)
         if found:
+            order = min(found)
+            if _system_size(self.modular[0].finite, c_finite, c_infinite, order * n0, self.modular[0].P.degree,
+                            self.n) > _LARGEST_SYSTEM:
+                # a torsion divisor of a large order (if it is torsion): the
+                # function of that divisor is beyond the linear algebra
+                return _Candidates([], False)
             return _Candidates(sorted(found), True)
         return _Candidates([], False)
+
+
+def _arithmetic_start(degree: int, n: int, more: int) -> int:
+    """The least ``p`` above which the curve ``y**n = P`` (``deg P =
+    degree``) has the affine points over ``GF(p)`` needed by
+    :class:`~sympy_extras.integrals.superelliptic.ModularJacobian` (``5*d_0
+    + 1 + more``): by the Weil bound, at least ``p + 1 - 2*g*sqrt(p)`` points
+    less those at infinity."""
+    from .superelliptic import genus
+    g = genus(n, degree)
+    at_infinity = math.gcd(n, degree)
+    needed = 5 * (-(-(2 * g + 1) // at_infinity) * at_infinity) + 1 + more
+    p = needed
+    while p + 1 - 2 * g * (math.isqrt(p) + 1) - at_infinity < needed:
+        p += 1
+    return p
+
+
+def _modular_order(modular: _Modular, c_finite: list[Fraction], c_infinite: list[Fraction], n0: int, multiple: int,
+                   n: int, x: Symbol) -> Optional[int]:
+    """The order of the class of ``E = n0*D`` reduced modulo the prime of
+    ``modular`` (``D`` the divisor with the coordinates ``c_finite``,
+    ``c_infinite`` on its places) when it divides ``multiple``, zero when
+    it does not; ``None`` when it is not computed (too few points over the
+    prime field). The class is that of ``-E`` from ``H^0(D_0 - E)`` (the
+    functions ``U/denominator`` of :func:`_divisor_system` with the
+    further pole ``D_0`` at infinity), in the arithmetic of
+    :class:`~sympy_extras.integrals.superelliptic.ModularJacobian`
+    (Khuri-Makdisi's linear algebra over the prime field)."""
+    from .superelliptic import ModularJacobian
+    p = modular.p
+    E_finite = [c * n0 for c in c_finite]
+    E_infinite = [c * n0 for c in c_infinite]
+    negative = sum(-int(c) * place.G.degree for place, c in zip(modular.finite, E_finite) if c < 0)
+    negative += sum(-int(c) for c in E_infinite if c < 0)
+    factors = {tuple(place.G.rep) for place in modular.finite}
+    excluded = [x0 for x0 in range(p) if any(_value_modulo(list(G), x0, p) == 0 for G in factors)]
+    try:
+        J = ModularJacobian(list(modular.P.rep), n, p, negative, excluded)
+    except ValueError:
+        return None
+    system = _divisor_system(modular.finite, E_finite, modular.infinite, E_infinite, 1, modular.P, n, x, J.c0,
+                             modular.series)
+    if system is None:
+        return None
+    F = modular.P.domain
+    if system.rows:
+        space = F.nullspace(system.rows, system.unknowns)
+    else:
+        space = [[F.one if j == i else F.zero for j in range(system.unknowns)] for i in range(system.unknowns)]
+    if len(space) != J.degree + 1 - J.genus:   # pragma: no cover (Riemann-Roch)
+        return None
+    denominators = [_modular_inverse(_value_modulo(list(system.denominator.rep), x0, p), p) for x0, _ in J.points]
+    values: list[list[int]] = []
+    for vector in space:
+        U = system.functions(vector, modular.P, x)
+        values.append([v * w % p for v, w in zip(J.values([list(U_i.rep) for U_i in U]), denominators)])
+    return J.order(J.from_space(values), multiple)
 
 
 def _orbit_logarithms(finite: list[_Places[T]], infinite: list[_PlaceAtInfinity[T]], zeta: T, P: DensePoly[T],
@@ -3616,28 +3730,35 @@ def _rational_basis_of(vectors: list[list[Fraction]]) -> Optional[tuple[list[int
     return chosen, coordinates
 
 
-def _function_with_divisor_n(finite: list[_Places[T]], c_finite: list[Fraction], infinite: list[_PlaceAtInfinity[T]],
-                             c_infinite: list[Fraction], m: int, P: DensePoly[T], n: int, x: Symbol,
-                             extra_pole: int = 0, series: Optional[Callable[[Fraction, int], list[T]]] = None
-                             ) -> Optional[tuple[list[DensePoly[T]], DensePoly[T]]]:
-    """``U, denominator`` with ``U = sum(U[i]*y**i)`` and ``U/denominator``
-    of divisor ``m*sum(c_Q*Q)`` over the places ``Q`` of ``finite`` and
-    ``infinite`` on the curve ``y**n == P``, or ``None`` when no such
-    function exists: ``denominator`` is the product of the ``G**(m*p_G)``
-    with ``p_G`` the largest pole order over the branches above ``G``,
-    ``U`` must vanish to order ``m*(c_Q + p_G)`` on each branch (a linear
-    system in the coefficients of the ``U[i]``, the branches lifted by
-    Newton's iteration) and have poles at infinity at most as the
-    denominator, less the orders prescribed there, which bounds the
-    degrees of the ``U[i]`` (the orders of ``x**a*y**i`` at a point at
-    infinity, ``-e*a - i*deg P/g`` with ``g = gcd(n, deg P)``, ``e = n/g``)
-    and, at a point at infinity with a residue, is a condition on the
-    expansion; the norm of ``U`` is checked to be the expected product.
-    ``extra_pole`` allows ``U`` a further pole of that order at every
-    point at infinity (the root of a function, :func:`_root_on_the_curve`);
-    ``series`` gives the expansions of the powers of the root at infinity
-    (:func:`_series_of_the_root` of ``P`` by default; over a finite field,
-    those of the rational radicand reduced, :meth:`_Modular.series`)."""
+class _DivisorSystem(Generic[T]):
+    """The linear system of :func:`_function_with_divisor_n`: ``rows`` on
+    the ``unknowns`` coefficients of the ``U[i]`` (degrees at most
+    ``bounds[i]``, from the position ``offsets[i]``), the ``denominator``
+    and the pole orders of the divisor above the factors ``groups``."""
+
+    def __init__(self, rows: list[list[T]], unknowns: int, bounds: list[int], offsets: list[int],
+                 denominator: DensePoly[T], pole_orders: dict[int, int], groups: dict[int, DensePoly[T]]) -> None:
+        self.rows: Final[list[list[T]]] = rows
+        self.unknowns: Final[int] = unknowns
+        self.bounds: Final[list[int]] = bounds
+        self.offsets: Final[list[int]] = offsets
+        self.denominator: Final[DensePoly[T]] = denominator
+        self.pole_orders: Final[dict[int, int]] = pole_orders
+        self.groups: Final[dict[int, DensePoly[T]]] = groups
+
+    def functions(self, vector: list[T], P: DensePoly[T], x: Symbol) -> list[DensePoly[T]]:
+        """The ``U[i]`` of a solution."""
+        K = P.domain
+        return [DensePoly(list(reversed(vector[self.offsets[i]:self.offsets[i] + self.bounds[i] + 1])), K, x)
+                if self.bounds[i] >= 0 else P.new([]) for i in range(len(self.bounds))]
+
+
+def _divisor_system(finite: list[_Places[T]], c_finite: list[Fraction], infinite: list[_PlaceAtInfinity[T]],
+                    c_infinite: list[Fraction], m: int, P: DensePoly[T], n: int, x: Symbol, extra_pole: int = 0,
+                    series: Optional[Callable[[Fraction, int], list[T]]] = None) -> Optional[_DivisorSystem[T]]:
+    """The linear system of the functions ``U/denominator`` whose divisor is
+    at least ``m*sum(c_Q*Q) - extra_pole*(the places at infinity)``
+    (:func:`_function_with_divisor_n`); ``None`` when it has no unknowns."""
     K = P.domain
     d = P.degree
     g = math.gcd(n, d)
@@ -3688,6 +3809,37 @@ def _function_with_divisor_n(finite: list[_Places[T]], c_finite: list[Fraction],
                         value = expansions[i][index] if 0 <= index <= order else K.zero
                         row.append(K.mul(K.pow(point.s, i), value))
                 rows.append(row)
+    return _DivisorSystem(rows, unknowns, bounds, offsets, denominator, pole_orders, groups)
+
+
+def _function_with_divisor_n(finite: list[_Places[T]], c_finite: list[Fraction], infinite: list[_PlaceAtInfinity[T]],
+                             c_infinite: list[Fraction], m: int, P: DensePoly[T], n: int, x: Symbol,
+                             extra_pole: int = 0, series: Optional[Callable[[Fraction, int], list[T]]] = None
+                             ) -> Optional[tuple[list[DensePoly[T]], DensePoly[T]]]:
+    """``U, denominator`` with ``U = sum(U[i]*y**i)`` and ``U/denominator``
+    of divisor ``m*sum(c_Q*Q)`` over the places ``Q`` of ``finite`` and
+    ``infinite`` on the curve ``y**n == P``, or ``None`` when no such
+    function exists: ``denominator`` is the product of the ``G**(m*p_G)``
+    with ``p_G`` the largest pole order over the branches above ``G``,
+    ``U`` must vanish to order ``m*(c_Q + p_G)`` on each branch (a linear
+    system in the coefficients of the ``U[i]``, the branches lifted by
+    Newton's iteration) and have poles at infinity at most as the
+    denominator, less the orders prescribed there, which bounds the
+    degrees of the ``U[i]`` (the orders of ``x**a*y**i`` at a point at
+    infinity, ``-e*a - i*deg P/g`` with ``g = gcd(n, deg P)``, ``e = n/g``)
+    and, at a point at infinity with a residue, is a condition on the
+    expansion; the norm of ``U`` is checked to be the expected product.
+    ``extra_pole`` allows ``U`` a further pole of that order at every
+    point at infinity (the root of a function, :func:`_root_on_the_curve`);
+    ``series`` gives the expansions of the powers of the root at infinity
+    (:func:`_series_of_the_root` of ``P`` by default; over a finite field,
+    those of the rational radicand reduced, :meth:`_Modular.series`)."""
+    K = P.domain
+    system = _divisor_system(finite, c_finite, infinite, c_infinite, m, P, n, x, extra_pole, series)
+    if system is None:
+        return None
+    rows, unknowns = system.rows, system.unknowns
+    pole_orders, groups, denominator = system.pole_orders, system.groups, system.denominator
     if not rows:
         return None
     space = K.nullspace(rows, unknowns)
@@ -3701,8 +3853,7 @@ def _function_with_divisor_n(finite: list[_Places[T]], c_finite: list[Fraction],
     if lead is None:
         return None
     vector = [K.exquo(entry, lead) for entry in vector]
-    U = [DensePoly(list(reversed(vector[offsets[i]:offsets[i] + bounds[i] + 1])), K, x)
-         if bounds[i] >= 0 else P.new([]) for i in range(n)]
+    U = system.functions(vector, P, x)
     # the norm must be a constant times prod(G**(m*(sum of the c on the
     # branches above G) + n*p_G))
     norm = _norm(U, P, n, x)

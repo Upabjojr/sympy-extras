@@ -1186,7 +1186,16 @@ the logarithmic derivatives found must vanish exactly on the curve, and
 the antiderivative is verified by differentiation; a component with a
 pole of order two or more at infinity after the reduction, a
 differential of the first kind, or a divisor not found torsion within
-the bound is left undecided, never answered. The module is native
+the bound is left undecided, never answered. A divisor is proved not
+torsion by its reduction modulo a prime of residue degree one: its order
+there (computed by Khuri-Makdisi's linear algebra on the divisor classes,
+`superelliptic.ModularJacobian`) must divide the order of the Jacobian
+over `GF(p)`, found from the numbers of points over the fields
+`GF(p**i)`, or, at `p = 1 (mod n)`, from character sums over smaller
+fields (`superelliptic.character_l_polynomial`):
+`1/((x - 2)*(x**4 + 1)**(1/4))` is proved not elementary this way, on a
+curve of genus three whose residues generate a field of degree eight. The
+module is native
 (objects of the core, no SymPy imported: dense polynomials over `QQ`,
 over the number field of a primitive element of the constants, over the
 fields of rational functions of the parameters, or `EX`);
@@ -1218,6 +1227,8 @@ log((x**4 + 1)**(1/4) - 1)/4 - log((x**4 + 1)**(1/4) + 1)/4 + atan((x**4 + 1)**(
 >>> trager_antiderivative(x/(x**3 + 1)**Rational(1, 3), x) is None
 True
 >>> is_nonelementary_algebraic(1/sqrt(x**3 + 1), x)
+True
+>>> is_nonelementary_algebraic(1/((x - 2)*(x**4 + 1)**Rational(1, 4)), x)
 True
 >>> definite_integral((x**2 - 1)/((x**2 + 1)*sqrt(x**4 + 1)), (x, 0, 1))
 -sqrt(2)*pi/8

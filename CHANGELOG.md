@@ -8,6 +8,25 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 30, task TS
+
+- `is_nonelementary_algebraic` decides integrals on the curves `y**n = P`
+  of large genus that were undecided: `1/((x - 2)*(x**4 + 1)**(1/4))`
+  (after 280 s), `1/((x - 2)*(x**4 + 1)**(1/5))`, `1/((x - 2)*(x**4 +
+  1)**(3/5))`, `1/(x*(x**4 + x + 1)**(1/5))` and `1/((x + 1)*(x**5 +
+  2)**(1/5))` gave `None` and now `True` (in 0.1 to 22 s). Two new pieces
+  in `integrals/superelliptic.py`: `character_l_polynomial` (the
+  L-polynomial at `p = 1 (mod n)` as a product over the characters of
+  order dividing `n`, from character sums over `GF(p**i)` with `i` up to
+  half the degree of each factor, each factor completed by its functional
+  equation; `l_polynomial` uses it, `counted_degree` and `is_countable`
+  tell the fields counted) and `ModularJacobian` (the divisor classes of
+  the curve over `GF(p)` by Khuri-Makdisi's linear algebra: sums,
+  negatives, zero test and the order of a class); `trager` computes the
+  order of the reduction of a residue divisor with it when the linear
+  systems of the small orders do not decide, and a reduction whose order
+  divides no possible order proves the divisor not torsion.
+
 ### Integration round, task A1
 
 - `risch_integrate` decides integrands with one radical whose radicand
