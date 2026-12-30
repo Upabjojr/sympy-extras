@@ -37,7 +37,11 @@ are written for any monomial, Sections 5.8 to 5.11 specialise the last step):
    ``k``: a linear system over the constants for the ``c_i``. For a linear
    ``t`` the coefficients of ``v`` solve Risch differential equations over
    ``k``, from the highest degree down (in ``s == t - alpha``, a
-   hyperexponential monomial, when ``Sirr == {t - alpha}``).
+   hyperexponential monomial, when ``Sirr == {t - alpha}``); without a
+   special polynomial ``deg(v) <= deg(P) + 1`` (``deg(Dv) >= deg(v) -
+   1``, the top coefficient of degree ``deg(P) + 1`` a solution of the
+   homogeneous equation: ``t == x*log(x)``, ``Dt == t/x + 1``, ``D(t**2/x**2)
+   == 2*t/x**2``).
 5. The remaining element ``w`` of ``k`` is returned to be integrated over
    ``k``: ``f`` has an elementary integral over ``k(t)`` if and only if
    ``w + Sum(e_j*eps_j)`` has one over ``k`` for some constants ``e_j``,
@@ -45,13 +49,20 @@ are written for any monomial, Sections 5.8 to 5.11 specialise the last step):
    combinations of the ``Dp_i/p_i`` in ``k``, and the derivatives of the
    polynomials ``z`` of positive degree with ``Dz`` in ``k``). Over ``k ==
    C(x)`` every element has an elementary integral and ``w`` is returned
-   as it is; over other fields the free directions must be derivatives of
-   elements of ``k`` (then the ``e_j`` do not matter), and
-   ``NotImplementedError`` is raised otherwise.
+   as it is; over other fields the ``e_j`` are found, or proved not to
+   exist, by the parametric elementary integration over ``k``
+   (:func:`~.parametric.elementary_space`, ``NotImplementedError`` for the
+   fields it does not handle), and ``w + Sum(e_j*eps_j)`` is returned.
 
 The special polynomials must be known: ``NotImplementedError`` (from
 :func:`~.specials.degree_one_special_primes`) for a monomial whose special
-polynomials are not computed, or one of the second kind.
+polynomials are not computed, or one of the second kind. They are: the
+special polynomials of degree one; those with constant coefficients of
+``Dt == eta*P(t)``; for a Riccati monomial over ``QQ(x)``, those of the
+complete Kovacic cases 1 and 2 (:mod:`.riccati`), with a polynomial of
+degree 2 irreducible over ``Qbar(x)``; for ``deg(Dt) >= 3`` over
+``QQ(x)``, none when the residue count of :mod:`.algebraic_solutions`
+proves it (``Dt == t**3 + x``).
 
 References
 ==========
@@ -157,16 +168,8 @@ def integrate_other_monomial(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
     # step 3: the special part, prime by prime
     pe = _quotient(h[0], h[1]) - _residue_derivation_element(g2, DE, z) + _quotient(r[0], r[1])
     ra, rd = frac_in(pe, DE.t, cancel=True)
-    others: list[TowerPoly] = []
-    found = constant_coefficient_specials(DE) if DE.d.degree() >= 2 else None
-    if found is None and DE.d.degree() > 2:
-        raise NotImplementedError("The special polynomials of the nonlinear monomial %s with Dt == %s are "
-                                  "not known." % (DE.t, DE.d.as_expr()))
-    if found is not None:
-        primes, others = found
-    else:
-        primes = degree_one_special_primes(DE, ra, rd)
-    for other in others:
+    primes, others, quadratics = _special_polynomials(DE, ra, rd)
+    for other in others + quadratics:
         reduced_other = _reduce_at_other_special(ra, rd, other, DE)
         if reduced_other is None:
             # as at the primes of degree one: the principal part is unique
@@ -185,21 +188,65 @@ def integrate_other_monomial(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
     if not remainder.is_zero:
         raise ValueError("%s/%s has poles at primes other than the special ones of %s" % (ra, rd, DE.t))
     if DE.d.degree() >= 2:
-        return _nonlinear_polynomial(poly, primes, others, ans, DE, s)
+        return _nonlinear_polynomial(poly, primes, others, quadratics, ans, DE, s)
     return _linear_polynomial(poly, primes, ans, DE, s)
+
+
+def _special_polynomials(DE: DifferentialExtension, ra: TowerPoly, rd: TowerPoly
+                         ) -> tuple[list[SpecialPrime], list[TowerPoly], list[TowerPoly]]:
+    """
+    The special irreducible polynomials of ``DE.t``, all of the first
+    kind, as ``(primes, others, quadratics)``: those of degree one
+    (:func:`~.specials.degree_one_special_primes`), those of higher degree
+    with constant coefficients of ``Dt == eta*P(t)`` over ``C(x)``
+    (:func:`~.specials.constant_coefficient_specials`, whose roots are
+    constants), and the special polynomial of degree 2 of a Riccati monomial
+    over ``QQ(x)`` whose roots are of degree 2 over ``Qbar(x)``
+    (:func:`~.riccati.riccati_specials`, first kind: over the field of its
+    roots ``theta1``, ``theta2`` the quotient ``(t - theta1)/(t -
+    theta2)`` is a hyperexponential monomial). For a monomial with ``deg(Dt)
+    >= 3`` whose special polynomials are not known otherwise, ``Sirr`` is
+    empty when the count of the residues of
+    :func:`~.algebraic_solutions.no_algebraic_solutions` proves it.
+    ``NotImplementedError`` when they are not known.
+    """
+    from .algebraic_solutions import no_algebraic_solutions
+    delta = DE.d.degree()
+    found = constant_coefficient_specials(DE) if delta >= 2 else None
+    if found is not None:
+        primes, others = found
+        return (primes, others, [])
+    if delta > 2:
+        if no_algebraic_solutions(DE):
+            return ([], [], [])
+        raise NotImplementedError("The special polynomials of the nonlinear monomial %s with Dt == %s are "
+                                  "not known." % (DE.t, DE.d.as_expr()))
+    try:
+        return (degree_one_special_primes(DE, ra, rd), [], [])
+    except NotImplementedError:
+        if delta != 2 or not is_base_level(DE):
+            raise
+        from .riccati import riccati_specials
+        specials = riccati_specials(DE)
+        if specials.quadratic is None:
+            raise
+        return ([], [], [specials.quadratic])
 
 
 def _residue_rde(c: TowerPoly, r: TowerPoly, p: TowerPoly, DE: DifferentialExtension) -> Optional[TowerPoly]:
     """
     The solution ``b`` (a polynomial of degree less than ``deg(p)``) of
     ``D(b) - r*b == c`` in the residue field ``K == C(x)[t]/(p)`` of a
-    special irreducible ``p`` with constant coefficients over ``C(x)``, or
-    ``None`` when there is none; the solution is assumed unique (``p`` of
-    the first kind and ``r == m*(Dp/p)``, ``m != 0``).
+    special irreducible ``p`` over ``C(x)``, or ``None`` when there is none;
+    the solution is assumed unique (``p`` of the first kind and ``r ==
+    m*(Dp/p)``, ``m != 0``).
 
-    ``D`` acts on ``K`` coefficientwise (``Dt`` is 0 modulo ``p``), so the
-    coefficients ``beta`` of ``b`` solve ``beta' == A*beta + gamma``, ``A``
-    the matrix of the multiplication by ``r`` in the basis ``1, t, ...,
+    ``D`` acts on ``K`` (``p`` divides ``Dp``): ``D(Sum(beta_l*t**l)) ==
+    Sum(beta_l'*t**l) + Sum(beta_l*(l*t**(l - 1)*Dt mod p))``, the second
+    sum 0 when ``p`` has constant coefficients (``Dt`` is then 0 modulo
+    ``p``). So the coefficients ``beta`` of ``b`` solve ``beta' == A*beta +
+    gamma``, ``A`` the matrix of the multiplication by ``r`` less that of
+    ``t**l -> l*t**(l - 1)*Dt mod p`` in the basis ``1, t, ...,
     t**(deg(p) - 1)``. With the rows ``R_0 == e_0``, ``R_(i + 1) == R_i' +
     R_i*A`` (``beta_0^(i) == R_i*beta + g_i``), ``R_m == Sum(lam_i*R_i)``
     gives the scalar equation ``beta_0^(m) - Sum(lam_i*beta_0^(i)) == g_m -
@@ -210,10 +257,14 @@ def _residue_rde(c: TowerPoly, r: TowerPoly, p: TowerPoly, DE: DifferentialExten
     are dependent.
     """
     from .ratsols import rational_solutions
+    from .risch import derivation
     x = DE.T[0]
     t = DE.t
     m = p.degree()
-    A = [[(r*TowerPoly.monomial(t, l)).rem(p).nth(j) for l in range(m)] for j in range(m)]
+    dt = _in_t(DE.d, DE).rem(p)
+    images = [(r*TowerPoly.monomial(t, l) - (TowerPoly.monomial(t, l - 1, l)*dt if l else TowerPoly.zero(t))).rem(p)
+              for l in range(m)]
+    A = [[images[l].nth(j) for l in range(m)] for j in range(m)]
     gamma = [c.nth(j) for j in range(m)]
     rows: list[list[RationalFunction]] = [[_ONE if l == 0 else _ZERO for l in range(m)]]
     shifts: list[RationalFunction] = [_ZERO]
@@ -241,7 +292,7 @@ def _residue_rde(c: TowerPoly, r: TowerPoly, p: TowerPoly, DE: DifferentialExten
         solved, _ = system.rref()
         beta = [solved[i, m] for i in range(m)]
         b = TowerPoly.from_list(list(reversed(beta)), t)
-        if not (TowerPoly.from_list([e.diff(x) for e in reversed(beta)], t) - (r*b).rem(p) - c.rem(p)).is_zero:
+        if not (derivation(b, DE) - r*b - c).rem(p).is_zero:
             raise RuntimeError("_residue_rde(): the solution of the scalar equation does not solve the system")
         return b
     return None
@@ -285,8 +336,9 @@ def _reduce_at_other_special(ra: TowerPoly, rd: TowerPoly, p: TowerPoly, DE: Dif
         ra, rd = (ra*dbd - dba*rd).cancel(rd*dbd, include=True)
 
 
-def _nonlinear_polynomial(p: TowerPoly, primes: list[SpecialPrime], others: list[TowerPoly], ans: Expr,
-                          DE: DifferentialExtension, s: Substitutions) -> tuple[Expr, Expr, bool]:
+def _nonlinear_polynomial(p: TowerPoly, primes: list[SpecialPrime], others: list[TowerPoly],
+                          quadratics: list[TowerPoly], ans: Expr, DE: DifferentialExtension, s: Substitutions
+                          ) -> tuple[Expr, Expr, bool]:
     """Step 4 of the module docstring for a nonlinear ``t``. ``others``
     are the special irreducible polynomials of degree 3 or more of a
     monomial ``Dt == eta*P(t)`` (``P`` with constant coefficients, see
@@ -297,7 +349,18 @@ def _nonlinear_polynomial(p: TowerPoly, primes: list[SpecialPrime], others: list
     interpolation), and over ``C`` itself for a right hand side over
     ``k``; the combination ``(Dt/p)*R(t)`` is the derivative of the
     integral of ``R(t)/p(t)`` in ``t`` (``D(F(t)) == F'(t)*Dt``), whose
-    logarithms are those of the factors."""
+    logarithms are those of the factors. ``quadratics`` are special
+    polynomials irreducible over ``Cbar(x)`` (:func:`_special_polynomials`):
+    one logarithm each.
+
+    Over a field ``k`` other than ``C(x)`` the combinations of the
+    logarithms whose derivatives lie in ``k`` (the free directions
+    ``eps_j``) leave a choice: ``f`` has an elementary integral iff ``w -
+    Sum(e_j*eps_j)`` has one over ``k`` for some constants ``e_j``. The
+    ``e_j`` are found, or proved not to exist, by the parametric elementary
+    integration over ``k`` (:func:`~.parametric.elementary_space`); when
+    there are none, ``w`` itself has no elementary integral over ``k``, and
+    handing it down gives the right verdict."""
     from .prde import constant_system
     from .rationaltools import ratint
     q1, q2 = polynomial_reduce(p, DE)
@@ -309,6 +372,7 @@ def _nonlinear_polynomial(p: TowerPoly, primes: list[SpecialPrime], others: list
     for other in others:
         cofactor = d.exquo(other)
         logs.extend(cofactor*TowerPoly.monomial(t, j) for j in range(other.degree()))
+    logs.extend(_dlog(q, DE) for q in quadratics)
     n = len(logs)
     # sum(c_i*Dp_i/p_i) - lam*q2 has no term of positive degree
     M = FieldMatrix.from_function(delta - 1, n + 1,
@@ -321,6 +385,8 @@ def _nonlinear_polynomial(p: TowerPoly, primes: list[SpecialPrime], others: list
         return (ans, NonElementaryIntegral(_back(q2.as_element(), s), DE.x), False)
     scale = particular[n, 0].invert()
     c = [particular[i, 0]*scale for i in range(n)]
+    if not is_base_level(DE) and n:
+        c = _free_directions(c, q2, logs, B, DE)
     w = q2
     for ci, dlog in zip(c, logs):
         if ci:
@@ -334,20 +400,59 @@ def _nonlinear_polynomial(p: TowerPoly, primes: list[SpecialPrime], others: list
         start += other.degree()
         if not R.is_zero:
             ans = add(ans, _subs(ratint((R.as_expr(), other.as_expr()), t), s))
+    for ci, q in zip(c[start:], quadratics):
+        if ci:
+            ans = add(ans, mul(ci.as_expr(), log(_back(q.as_element(), s))))
     if w.degree() > 0:
         raise RuntimeError("_nonlinear_polynomial(): the logarithmic part did not reduce q2 to k")
-    if not is_base_level(DE) and n:
-        # the free directions Sum(e_i*Dp_i/p_i) in k
-        for v in B[:, 0:n].nullspace():
-            eps = _ZERO
-            for i in range(n):
-                if v[i, 0]:
-                    eps = eps + logs[i].nth(0)*v[i, 0]
-            if not _is_derivative_in_k(eps, DE):
-                raise NotImplementedError("integrate_other_monomial(): the logarithms of the special "
-                                          "polynomials of %s give a free direction %s in k which is not "
-                                          "a derivative in k" % (DE.t, eps))
-    return (ans, _back(w.nth(0), s), True)
+    # the part left in k in the symbols of the tower, as the caller reads it
+    # with frac_in() (it was back-substituted before round 30: a ValueError
+    # on the functions of the lower levels when it was not 0)
+    return (ans, w.nth(0).as_expr(), True)
+
+
+def _dlog(q: TowerPoly, DE: DifferentialExtension) -> TowerPoly:
+    """``Dq/q`` for a special polynomial ``q`` (a polynomial)."""
+    from .risch import derivation
+    return derivation(q, DE).exquo(q)
+
+
+def _free_directions(c: list[RationalFunction], q2: TowerPoly, logs: list[TowerPoly], B: FieldMatrix,
+                     DE: DifferentialExtension) -> list[RationalFunction]:
+    """The coefficients ``c`` of the logarithms, moved along the free
+    directions (the combinations ``v`` of the logarithms whose derivatives
+    ``eps_v`` lie in ``k``) so that the part left in ``k`` has an
+    elementary integral over ``k`` when some choice has one (see
+    :func:`_nonlinear_polynomial`). The directions which are derivatives in
+    ``k`` change nothing; ``NotImplementedError`` from
+    :func:`~.parametric.elementary_space` when the parametric problem over
+    ``k`` is not implemented."""
+    from .parametric import elementary_space
+    n = len(logs)
+    w0 = q2.nth(0) - sum((ci*dlog.nth(0) for ci, dlog in zip(c, logs) if ci), _ZERO)
+    directions: list[list[RationalFunction]] = []
+    eps: list[RationalFunction] = []
+    for v in B[:, 0:n].nullspace():
+        e = _ZERO
+        for i in range(n):
+            if v[i, 0]:
+                e = e + logs[i].nth(0)*v[i, 0]
+        if not _is_derivative_in_k(e, DE):
+            directions.append([v[i, 0] for i in range(n)])
+            eps.append(e)
+    if not eps:
+        return c
+    with DecrementLevel(DE):
+        space = elementary_space(w0, eps, DE)
+    if space is None:
+        # w0 - Sum(e_j*eps_j) has no elementary integral over k for any e_j:
+        # neither has w0, which the caller hands down
+        return c
+    moved = list(c)
+    for ej, direction in zip(space.point, directions):
+        if ej:
+            moved = [ci + ej*vi for ci, vi in zip(moved, direction)]
+    return moved
 
 
 def _linear_polynomial(p: TowerPoly, primes: list[SpecialPrime], ans: Expr, DE: DifferentialExtension,
@@ -368,11 +473,20 @@ def _linear_polynomial(p: TowerPoly, primes: list[SpecialPrime], ans: Expr, DE: 
         p = shifted
         beta = _ZERO
     m = p.degree()
-    # the coefficients r_j of v (j == 1, ..., m), affine in the parameters
+    # deg(v) <= m + 1 when Sirr is empty: deg(Dv) >= deg(v) - 1, since the
+    # top two coefficients of Dv vanish only if t + a, a == r_(n - 1)/(n*r_n),
+    # is hyperexponential (D(r_n*(t + a)**n) == n*r_n*(t + a)**(n - 1)*(D(t
+    # + a) - eta*(t + a)) when D(r_n) == -n*eta*r_n); then r_(m + 1) solves
+    # D(r) + (m + 1)*eta*r == 0 (t == x*log(x), Dt == t/x + 1: D(t**2/x**2)
+    # == 2*t/x**2; deg(v) <= m was assumed before round 30, a wrong
+    # nonelementary verdict). In s == t - alpha, D(r*s**j) == (Dr +
+    # j*eta*r)*s**j and deg(v) <= m.
+    top = m if alpha is not None else m + 1
+    # the coefficients r_j of v (j == 1, ..., top), affine in the parameters
     # lam_0 (== 1 in the end), lam_1, ...: r[j][l] is the coefficient of lam_l
     r: dict[int, list[RationalFunction]] = {}
     nparams = 1
-    for j in range(m, 0, -1):
+    for j in range(top, 0, -1):
         # D(r_j) + j*eta*r_j == p_j - (j + 1)*beta*r_(j + 1)
         G = [p.nth(j) if l == 0 else _ZERO for l in range(nparams)]
         if j + 1 in r:
@@ -390,7 +504,8 @@ def _linear_polynomial(p: TowerPoly, primes: list[SpecialPrime], ans: Expr, DE: 
         # has a nonzero lam_0
         pivot = next((k for k, l0 in enumerate(lam0) if not l0.is_zero), None)
         if pivot is None:
-            # p - Dv is not in k for any v in k[t] (module docstring)
+            # p - Dv is not in k for any v in k[t] of degree top at most
+            # (module docstring)
             return (ans, NonElementaryIntegral(_back(p.as_element() if alpha is None else
                                                      _shifted_back(p, alpha, t).as_element(), s), DE.x), False)
         order = [pivot] + [k for k in range(nparams) if k != pivot]
@@ -399,20 +514,42 @@ def _linear_polynomial(p: TowerPoly, primes: list[SpecialPrime], ans: Expr, DE: 
             first = r[i][pivot]*scale
             rest = [r[i][k] - first*lam0[k] for k in order[1:]]
             r[i] = [first] + rest
-    if nparams > 1 and not is_base_level(DE):
-        raise NotImplementedError("integrate_other_monomial(): a polynomial z of positive degree in %s with Dz in "
-                                  "k (a primitive over k) makes the part in k depend on a choice" % (t,))
-    v = TowerPoly.from_list([r[j][0] if j in r else _ZERO for j in range(m, 0, -1)] + [_ZERO], t) \
-        if m > 0 else TowerPoly.zero(t)
-    w = p.nth(0) - (beta*v.nth(1) if m > 0 else _ZERO)
+    v = TowerPoly.from_list([r[j][0] if j in r else _ZERO for j in range(top, 0, -1)] + [_ZERO], t) \
+        if top > 0 else TowerPoly.zero(t)
+    w = p.nth(0) - (beta*v.nth(1) if top > 0 else _ZERO)
+    if not is_base_level(DE):
+        # the free directions (module docstring, step 5): the polynomials
+        # z_l of positive degree with D(z_l) == beta*z_l.nth(1) in k (the
+        # other vectors of the kernel), and log(s), D(log(s)) == eta, at a
+        # special prime; never derivatives in k for the z_l (z_l - y would
+        # be a new constant), changing nothing when eta is one
+        zs = [TowerPoly.from_list([r[j][l] if j in r else _ZERO for j in range(top, 0, -1)] + [_ZERO], t)
+              for l in range(1, nparams)] if top > 0 else []
+        eps = [beta*z.nth(1) for z in zs]
+        logarithm = alpha is not None and not _is_derivative_in_k(eta, DE)
+        if logarithm:
+            eps.append(eta)
+        if any(not e.is_zero for e in eps):
+            from .parametric import elementary_space
+            with DecrementLevel(DE):
+                space = elementary_space(w, eps, DE)
+            # None: w - Sum(e_j*eps_j) has no elementary integral over k for
+            # any e_j, so neither has w, which is handed down
+            if space is not None:
+                for j, ej in enumerate(space.point):
+                    if ej.is_zero:
+                        continue
+                    w = w - eps[j]*ej
+                    if j < len(zs):
+                        v = v + zs[j].mul_ground(ej)
+                    else:
+                        s_poly = TowerPoly.from_list([_ONE, -alpha if alpha is not None else _ZERO], t)
+                        ans = add(ans, mul(ej.as_expr(), log(_back(s_poly.as_element(), s))))
     if alpha is not None:
         v = _shifted_back(v, alpha, t)
-        if not is_base_level(DE) and not _is_derivative_in_k(eta, DE):
-            # the logarithm of s == t - alpha: D(log(s)) == eta in k
-            raise NotImplementedError("integrate_other_monomial(): D(log(%s - alpha)) == %s is not a derivative "
-                                      "in k" % (t, eta))
     ans = add(ans, _back(v.as_element(), s))
-    return (ans, _back(w, s), True)
+    # in the symbols of the tower (see _nonlinear_polynomial)
+    return (ans, w.as_expr(), True)
 
 
 def _shifted_back(p: TowerPoly, alpha: RationalFunction, t: Expr) -> TowerPoly:
