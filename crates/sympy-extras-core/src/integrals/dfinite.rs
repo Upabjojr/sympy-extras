@@ -1234,3 +1234,26 @@ fn exponential_substitution(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyR
         upper,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::assumptions::Predicate;
+    use crate::functions::elementary::exponential::exp;
+    use crate::functions::elementary::trigonometric::cos;
+
+    #[test]
+    fn bessel_function_by_the_half_angle_substitution() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let t: Basic = crate::core::symbol::Symbol::new("t", &[(Predicate::positive, true)]).0;
+        let f: Basic = exp(&mul(&[t.clone(), cos(&x).unwrap()]).unwrap()).unwrap();
+        let found = substitutions(&f, &x, &int(0), &Basic::pi()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((&found[0].lower, &found[0].upper), (&int(0), &Basic::oo()));
+        // pi*besseli(0, t) (DLMF 10.32.1)
+        let value: ConditionalValue = dfinite_integral(&f, &x, &int(0), &Basic::pi(), &t, &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.repr(), "ConditionalValue(pi*besseli(0, t))");
+    }
+}

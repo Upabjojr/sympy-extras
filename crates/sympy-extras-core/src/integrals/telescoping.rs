@@ -2170,4 +2170,29 @@ mod tests {
         };
         assert_eq!(cancelled.largest_pole(&rat(3, 1)), None);
     }
+
+    fn positive_symbol() -> Basic {
+        crate::core::symbol::Symbol::new("t", &[(Predicate::positive, true)]).0
+    }
+
+    #[test]
+    fn mellin_transform_of_the_exponential() {
+        let (x, t) = (symbol("x"), positive_symbol());
+        let decay: Basic = crate::functions::elementary::exponential::exp(&neg(&x).unwrap()).unwrap();
+        let power: Basic = pow(&x, &sub(&t, &int(1)).unwrap()).unwrap();
+        // x**(t - 1)*exp(-x): I(t + 1) = t*I(t), Gamma(t) for every t > 0
+        let f: Basic = mul(&[power.clone(), decay.clone()]).unwrap();
+        let telescoper: ShiftTelescoper = shift_telescoper(&f, &x, &t, 4).unwrap().unwrap();
+        assert_eq!(telescoper.coefficients, vec![neg(&t).unwrap(), int(1)]);
+        let found: ConditionalValue = shift_integral(&f, &x, &int(0), &Basic::oo(), &t, &[]).unwrap().unwrap();
+        assert_eq!(
+            found.value,
+            crate::functions::special::gamma_functions::gamma(&t).unwrap()
+        );
+        assert_eq!(found.condition, crate::core::logic::true_());
+        // the residue at the roots of x**2 + x + 1: a recurrence of order one
+        let quadratic: Basic = add(&[pow(&x, &int(2)).unwrap(), x.clone(), int(1)]).unwrap();
+        let g: Basic = mul(&[power, quadratic, decay]).unwrap();
+        assert_eq!(shift_telescoper(&g, &x, &t, 4).unwrap().unwrap().order(), 1);
+    }
 }
