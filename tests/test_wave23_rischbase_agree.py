@@ -112,7 +112,7 @@ RADICAL_TOWERS: list[Expr] = [
     x**2*sqrt(L), sqrt(atan(x)), T*(T + 1)**Rational(1, 3), x*(T + 1)**Rational(1, 3), (L + 2)**Rational(1, 3)/x,
     (L + 2)**Rational(1, 3), sqrt(T + 1)/x, exp(-x)*sqrt(T + 1), x*sqrt(T), sqrt(2*T + 3), sqrt(T + 1)*L, sqrt(1 - L),
     (T + 1)**Rational(3, 2), x/(T + 1)**Rational(3, 2),
-    # refused
+    # the logarithms of a cube root (decided since round 30), and refused ones
     (1 + T)/((x + T)*(x + T + 1)**Rational(1, 3)), sqrt(x + T)*sqrt(x + L), exp(sqrt(x + T)), sqrt(x + T)*exp(x**2),
     sqrt(x)*sqrt(T + 1)*sqrt(x + L), sqrt(x**2 + 1),
 ]
@@ -147,7 +147,7 @@ ARCS: list[Expr] = [
     sqrt(x**2 - 1)*acosh(x), x*acosh(x)/sqrt(x**2 - 1), acosh(x)/sqrt(4*x**2 - 4), x*acosh(x)**2/sqrt(x**2 - 1),
     x*sqrt(x**4 - 1)*acosh(x**2), sqrt(x**2 - 1)*acosh(x)/x,
     (sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x, pi*x*asin(x**2),
-    # refused: dependent functions, a field of degree 8
+    # dependent functions (refused), a field of degree 8 (decided since round 30)
     asin(x**2)*acos(x**2), sqrt(x)*acosh(x**2),
 ]
 
@@ -155,7 +155,7 @@ PRIMITIVES: list[Expr] = [
     log(x)/Y, log(x)*Y, x*log(x)/Y, atan(x)/Y, log(x)/(x*Y), x**2*log(x)**3/Y, diff(log(x)*Y, x),
     diff(log(x)**2*Y, x), diff(atan(x)*Y, x), x**2*log(x)/Y, log(x)*(1/x + 3*x**2/(2*Y)), log(1 + Y),
     x**2*acot(Y)/Y, sqrt(x)*atanh(x**2), I*log(x)/Y, sqrt(2)*diff(log(x)*Y, x),
-    # refused
+    # refused, but for the last one, with the constant 2**(1/3) (decided since round 30)
     1/(log(x)*Y), log(log(x))/Y, exp(x)*log(x)/Y, a*log(x)/Y, Y,
     log(x)*((x**2 - 1)**Rational(1, 3)*(2*x**2 - 2)**Rational(1, 3) + 1),
 ]

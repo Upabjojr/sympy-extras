@@ -71,22 +71,57 @@
 //! curve): its antiderivative, or a remainder proved not elementary, which
 //! is then one of `f`.
 //!
-//! **Dependent square roots.** The curve algorithm needs independent
-//! radicals; a square root of a rational function which is, up to a
-//! rational function and a constant, a product of the others
-//! (`sqrt(x**2 - 1)` next to the `sqrt(x - 1)*sqrt(x + 1)` of the
-//! derivative of `acosh(x)`) is written `sigma*r*prod(sqrt(B_i))` with
-//! `sigma = sqrt(B)/(r*prod(sqrt(B_i)))`: `sigma**2` is a rational
-//! number, so `sigma` is locally constant (it takes the values `+-sqrt(
-//! sigma**2)`, `1` for `x > 1` and `-1` for `x < -1` in the
-//! example), and the integrand is `sum_S sigma**S f_S` with the `f_S`
-//! over the independent square roots (the dependencies found by Gaussian
-//! elimination over GF(2) on the irreducible factors of odd multiplicity).
-//! Since `D sigma = 0` wherever the radicals are analytic, `sum_S
-//! sigma**S F_S` is an antiderivative when the `F_S` are; a remainder is
-//! proved nonelementary when it has one component only (`sigma**S h_S` on
-//! each region where `sigma` is constant), and two components or more are
-//! not decided (`(1 + sigma)*h` vanishes where `sigma == -1`).
+//! **Dependent radicals and irrational constants.** The curve algorithm
+//! needs independent radicals over `\mathbb{Q}`. The class of a radical
+//! `B^{1/q}` is the vector `e/q` of the exponents `e` of the irreducible
+//! factors of `B`, modulo the integers (Kummer theory over
+//! `\overline{\mathbb{Q}}(x)`); a radical whose class is a combination
+//! `\sum m_i e_i/q_i` of those of the others (`sqrt(x**2 - 1)` next to the
+//! `sqrt(x - 1)*sqrt(x + 1)` of the derivative of `acosh(x)`;
+//! `cbrt(2*x**2 - 2)` next to `cbrt(x**2 - 1)`) is written
+//! `sigma*R*prod(B_i**(m_i/q_i))` with `R` rational and `sigma**q` a
+//! rational number, so that `sigma` is locally constant (`1` for `x >
+//! 1` and `-1` for `x < -1` in the first example, `cbrt(2)` in the
+//! second). The irrational constants of the integrand (`sqrt(2)`,
+//! `2**(1/3)`, `I`) are symbols of the same kind, `tau**L` rational.
+//! The integrand is `sum_S s**S f_S` with the `f_S` over the independent
+//! radicals and the rationals, and `sum_S s**S F_S` is an antiderivative
+//! when the `F_S` are (`D s == 0` wherever the radicals are analytic). A
+//! remainder is proved nonelementary when it has one component only
+//! (`s**S h_S` on each region where the symbols are constant), or when the
+//! monomials in the symbols are linearly independent over `\mathbb{Q}` for
+//! every value they take (the characteristic polynomial of a combination of
+//! them in the algebra `\mathbb{Q}[s]/(s_j^{q_j} - c_j)` irreducible): the
+//! traces from `K(s)` to `K` then isolate each component, so `sum_S s**S
+//! h_S` has an elementary integral only when every `h_S` has one
+//! \[Bronstein\] (Liouville's theorem). Symbols whose values are rational
+//! multiples of roots of unity of order dividing 8 or 12 (`+-1` for
+//! `sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x + 1))`, the cube roots of unity for
+//! `cbrt((x - 1)**3)/(x - 1)`) are given each value in turn and the
+//! integrand, split over `\mathbb{Q}(\sqrt{2}, \sqrt{3}, i)`, integrated
+//! again; `(1 + sigma)*h`, zero where `sigma == -1`, is not decided.
+//!
+//! **Isotypic components.** The integral bases of the field of all the
+//! radicals take minutes from degree 8 on (`sqrt(x)*acosh(x**2)`, over
+//! `sqrt(x)`, `sqrt(x**2 - 1)` and `sqrt(x**2 + 1)`). When the radicals
+//! `y_i = B_i^{1/q_i}` are independent and their field regular, the Galois
+//! group `\prod \mathbb{Z}/q_i` of the field over
+//! `\overline{\mathbb{Q}}(x)` acts on the monomials `y^K` by characters, and
+//! the Hermite reduction commutes with it: the third-kind part of `\sum_K
+//! c_K y^K` is the sum of those of the `c_K y^K`, each a rational multiple
+//! of `y^K`, computed on the cyclic curve `u^L = R`, `L` the order of `K`
+//! and `y^K` a constant multiple of `u` (`x**(3/2)/(sqrt(x**2 -
+//! 1)*sqrt(x**2 + 1))` on a curve of degree 2 instead of 8). The last
+//! step, the integral of an algebraic function, works the same way
+//! (`_Tower.algebraic`): the integral of `c_K y^K` is `y^K/u` (locally
+//! constant) times that of `c_K u`, and a component without an elementary
+//! integral leaves the sum without one. A sum over independent irrational
+//! constants (`sqrt(2)*f + g`) is split by them first, in both steps
+//! (`_constant_parts`). The linear
+//! algebra over `\mathbb{Q}` uses the coordinates in the monomial basis,
+//! all multiplied by the product of the denominators (no inverse in the
+//! field). The fields of radicals are refused only above degree
+//! `MAX_DEGREE` (256), a guard.
 //!
 //! So `asin(x**2)` integrates to `x*asin(x**2)` plus the integral of
 //! `-2*x**2/sqrt(1 - x**4)`, an elliptic integral of the second kind
@@ -99,17 +134,21 @@
 //! `NotImplementedError`): integrands with `log(x)` or an arc in a
 //! denominator (the Hermite reduction and the residue criterion in
 //! `\theta` over an algebraic base), exponentials or tangents (task of
-//! `algebraic_exponential`), symbolic parameters and irrational
-//! constants (the curves of `sympy_extras.integrals.curves` are over
-//! `\mathbb{Q}`), arguments which are not algebraic functions of `x`
-//! (`log(log(x))`), algebraically dependent functions (`asin(x**2)`
-//! with `acos(x**2)`, `log(x)` with `log(2*x)`), dependent radicals
-//! other than square roots of rational functions (`cbrt(2*x**2 - 2)` next
-//! to `cbrt(x**2 - 1)`: their field has the constant `cbrt(2)`, and the
-//! linear algebra over the rationals could miss solutions; such fields are
-//! recognised by Kummer theory and refused), fields of radicals of degree
-//! above `MAX_DEGREE` (4) over `\mathbb{Q}(x)`, whose integral bases
-//! take minutes, dependent square roots in the derivatives themselves, remainders with two components or more, and
+//! `algebraic_exponential`), symbolic parameters, irrational
+//! constants other than radicals of rational numbers (`pi` as a factor of
+//! the whole integrand only), and constants in the arguments of the
+//! functions or inside the radicands (the curves of
+//! `sympy_extras.integrals.curves` are over `\mathbb{Q}`), arguments
+//! which are not algebraic functions of `x` (`log(log(x))`), algebraically
+//! dependent functions (`asin(x**2)` with `acos(x**2)`, `log(x)` with
+//! `log(2*x)`), radicals of the derivatives which depend on each other
+//! (`asin(x)*acosh(x**2)`: `sqrt(1 - x**2)` and `sqrt(x**2 - 1)`),
+//! radicals whose class has an order `d` over the others with `d` and
+//! the index over `d` not coprime (`(x**2)**(1/4)` alone, `(x**2 -
+//! 1)**(1/4)` next to `sqrt(x - 1)*sqrt(x + 1)`: nested radicals over the
+//! field of the others), remainders in several components of
+//! dependent symbols other than those of `_values` (`sigma**6 ==
+//! 8`), and
 //! the curves on which the logarithmic part of the last step is not
 //! decided.
 //!
@@ -141,7 +180,7 @@
 #![allow(non_snake_case, clippy::type_complexity, clippy::mutable_key_type)]
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::risch::{
     add, atoms, int, is_fn, is_non_elementary, mul, non_elementary_integral, pw, risch_integrate_separate,
@@ -151,12 +190,23 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{as_independent, is_integer_class, polynomial_like, PolynomialKind};
 use crate::error::{PolyError, PolyResult};
 use crate::integrals::curves::{integrate_on_curve, AlgebraicIntegrand, Fraction};
-use crate::numbers::{denom, div_mod_floor, lcm, numer, Int, Rat};
+use crate::matrices::domainmatrix::DomainMatrix;
+use crate::numbers::{
+    abs, denom, div_mod_floor, gcd, is_negative, lcm, numer, rat, rat_floor, rat_is_negative, Int, Rat,
+};
 use crate::polys::densearith::{dup_exquo, dup_mul};
-use crate::polys::domains::rationalfield::QQ;
+use crate::polys::domains::domain::Domain;
+use crate::polys::domains::fractionfield::{FracElement, FractionField};
+use crate::polys::domains::integerring::ZZ;
+use crate::polys::domains::polynomialring::PolynomialRing;
+use crate::polys::domains::rationalfield::{RationalField, QQ};
 use crate::polys::euclidtools::dup_lcm;
+use crate::polys::factortools::dup_zz_irreducible_p;
 use crate::polys::polytools::{cancel, factor_list_fraction, FactorMethod};
+use crate::polys::polyutils::dict_from_expr;
+use crate::polys::rings::Monomial;
 use crate::polys::rootoftools::polynomial_coefficients;
+use crate::polys::sqfreetools::dup_sqf_p;
 use crate::simplify::radsimp::fraction;
 
 type R = PolyResult<Basic>;
@@ -179,11 +229,12 @@ pub const PRIMITIVES: [Function; 13] = [
     Function::Acsch,
 ];
 
-/// The largest degree over `Q(x)` of the field of the radicals: the integral bases of
-/// [`crate::integrals::curves`] take minutes on fields of degree 8
-/// (`sqrt(x)*acosh(x**2)`, over `sqrt(x)`, `sqrt(x**2 - 1)` and `sqrt(x**2 + 1)`), which
-/// `risch_integrate` refused at once before (`MAX_DEGREE`).
-pub const MAX_DEGREE: i64 = 4;
+/// The largest degree over `Q(x)` of the field of the radicals: a guard only (round 29
+/// refused fields above degree 4, whose integral bases took minutes; the isotypic
+/// components work on cyclic curves of the order of one monomial, and
+/// `sqrt(x)*sqrt(x + 1)*...*sqrt(x + 5)*asinh(x)`, of degree 128, takes a second)
+/// (`MAX_DEGREE`).
+pub const MAX_DEGREE: i64 = 256;
 
 /// The exponents of a monomial in the functions `theta_j`.
 type Exponents = Vec<i64>;
@@ -191,9 +242,9 @@ type Exponents = Vec<i64>;
 type Polynomial = BTreeMap<Exponents, Basic>;
 /// A rational function of `x` over the rationals: numerator and denominator, highest
 /// degree first.
-type RationalPair = (Vec<Rat>, Vec<Rat>);
+pub type RationalPair = (Vec<Rat>, Vec<Rat>);
 /// An element of a function field by its coordinates over `Q(x)`.
-type Coordinates = Vec<RationalPair>;
+pub type Coordinates = Vec<RationalPair>;
 /// `(G, r)` of [`third_kind_part`], `None` when the integral is proved not elementary.
 type Part = Option<(Basic, Basic)>;
 
@@ -260,6 +311,10 @@ fn rational_third_kind(g: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
     Ok((add(&[p, a])?, b))
 }
 
+/// The third-kind part and what follows from it, `None` for `(False, None)` of the
+/// Python: the parts are not of the expected form.
+type ComponentsPart = Option<Part>;
+
 /// `(G, r)` with `g == G' + r` and `r dx` a differential with at most simple poles on
 /// the curve of the radicals of `g` (unique: see the module documentation), or `None`
 /// when Trager's criterion proves the integral of `g` not elementary.
@@ -283,6 +338,135 @@ pub fn third_kind_part(g: &Basic, x: &Basic) -> PolyResult<Part> {
             Err(e) => Err(e),
         };
     }
+    if let Some(parts) = constant_parts(g, x)? {
+        // g == sum_m c**m*g_m: the parts are those of the g_m (the
+        // decomposition is unique and linear over the constants), and one
+        // g_m without an elementary integral leaves g without one (the
+        // monomials c**m are independent: see independent)
+        let mut big_g: Basic = Basic::zero();
+        let mut r: Basic = Basic::zero();
+        for (value, part) in &parts {
+            crate::timeout::check()?;
+            let Some(found) = third_kind_part(part, x)? else {
+                return Ok(None);
+            };
+            big_g = add(&[big_g, mul(&[value.clone(), found.0])?])?;
+            r = add(&[r, mul(&[value.clone(), found.1])?])?;
+        }
+        return Ok(Some((big_g, r)));
+    }
+    let components: Option<Vec<Component>> = match isotypic_components(g, x) {
+        Err(e) if is_algebra_error(&e) => None,
+        found => found?,
+    };
+    if let Some(components) = components {
+        if let Some(found) = third_kind_by_components(&components, x)? {
+            return Ok(found);
+        }
+    }
+    whole_third_kind_part(g, x)
+}
+
+/// `g` as `sum_m c**m*g_m`, the `c**m` monomials in its irrational constants
+/// (`sqrt(2)`, `2**(1/3)`, `I`) linearly independent over the rationals for all their
+/// values ([`independent`]) and the `g_m` free of constants with independent radicals
+/// of a field regular over the rationals ([`radical_degree`]), as the pairs `(c**m,
+/// g_m)`; `None` when `g` is not of this kind or has no such constant
+/// (`_constant_parts`).
+fn constant_parts(g: &Basic, x: &Basic) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+    if irrational_constants(g).is_empty() {
+        return Ok(None);
+    }
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    let mut classes: Vec<RadicalClass> = Vec::new();
+    constant_classes(g, &mut rule, &mut classes)?;
+    if classes.is_empty() || !independent(&classes)? {
+        return Ok(None);
+    }
+    let symbols: Vec<Basic> = classes.iter().map(|c| c.symbol.clone()).collect();
+    let Some(polynomial) = polynomial_in(&xrep(g, &rule)?, &symbols, x)? else {
+        return Ok(None);
+    };
+    let mut found: Vec<(Basic, Basic)> = Vec::new();
+    for (powers, part) in components(&polynomial, 0, &classes)? {
+        let coefficient: Basic = part.get(&Vec::new()).cloned().unwrap_or_else(Basic::zero);
+        if !irrational_constants(&coefficient).is_empty() {
+            return Ok(None);
+        }
+        found.push((class_monomial(&classes, &powers)?, coefficient));
+    }
+    let coefficients: Vec<Basic> = found.iter().map(|(_, part)| part.clone()).collect();
+    if radical_degree(&coefficients, x)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(found))
+}
+
+/// The product of the values of the classes to the `powers`.
+fn class_monomial(classes: &[RadicalClass], powers: &[i64]) -> R {
+    let mut factors: Vec<Basic> = Vec::new();
+    for (c, k) in classes.iter().zip(powers) {
+        if *k != 0 {
+            factors.push(pw(&c.value, &int(*k))?);
+        }
+    }
+    mul(&factors)
+}
+
+/// A component `c*monomial` of an algebraic function, `c` rational, with `monomial` a
+/// locally constant multiple of `cyclic == base**(1/index)` (`_Component`; `base` and
+/// `index` are its last entry, `back`).
+#[derive(Clone, Debug)]
+pub struct Component {
+    pub c: Basic,
+    pub monomial: Basic,
+    pub cyclic: Basic,
+    pub base: Basic,
+    pub index: u32,
+}
+
+/// The [`third_kind_part`] of the sum of the components, each on the cyclic curve
+/// `u**L == base` of its monomial; `None` when a part is not of the expected form (the
+/// caller works on the whole curve) (`_third_kind_by_components`).
+fn third_kind_by_components(components: &[Component], x: &Basic) -> PolyResult<ComponentsPart> {
+    let mut big_g: Basic = Basic::zero();
+    let mut r: Basic = Basic::zero();
+    for component in components {
+        crate::timeout::check()?;
+        let rational: bool = component.monomial == Basic::one();
+        let part: Part = if rational {
+            third_kind_part(&component.c, x)?
+        } else {
+            whole_third_kind_part(&mul(&[component.c.clone(), component.cyclic.clone()])?, x)?
+        };
+        let Some(part) = part else {
+            // an isotypic component without an elementary integral: the
+            // sum has none either (the component is a combination of the
+            // conjugates of the sum)
+            return Ok(Some(None));
+        };
+        if rational {
+            big_g = add(&[big_g, part.0])?;
+            r = add(&[r, part.1])?;
+            continue;
+        }
+        // the parts of c*cyclic are rational multiples of cyclic (they are
+        // in the same isotypic component): those of c*monomial are the
+        // same multiples of monomial
+        let a: Option<Basic> = cyclic_multiple(&part.0, component, x)?;
+        let b: Option<Basic> = cyclic_multiple(&part.1, component, x)?;
+        let (Some(a), Some(b)) = (a, b) else {
+            return Ok(None);
+        };
+        big_g = add(&[big_g, mul(&[a, component.monomial.clone()])?])?;
+        r = add(&[r, mul(&[b, component.monomial.clone()])?])?;
+    }
+    Ok(Some(Some((big_g, r))))
+}
+
+/// [`third_kind_part`] on the curve of all the radicals of `g`
+/// (`_whole_third_kind_part`).
+pub fn whole_third_kind_part(g: &Basic, x: &Basic) -> PolyResult<Part> {
     let reduced = || -> PolyResult<Part> {
         let integrand: AlgebraicIntegrand = AlgebraicIntegrand::new(g, x)?;
         let result = integrate_on_curve(&integrand, false)?;
@@ -299,26 +483,226 @@ pub fn third_kind_part(g: &Basic, x: &Basic) -> PolyResult<Part> {
     }
 }
 
-/// `e` with the powers `base**(p/s)` as `symbol**(p*q/s)` (`_rewrite_radical`).
-fn rewrite_radical(e: &Basic, base: &Basic, symbol: &Basic, q: u32) -> R {
+/// `(c, q)` with `p == c*q`, `q` with coprime integer coefficients and a positive
+/// leading one (`_integer_primitive`).
+fn integer_primitive(p: &[Rat]) -> (Rat, Vec<Rat>) {
+    let mut denominator: Int = Int::ONE;
+    for c in p {
+        denominator = lcm(&denominator, &denom(c));
+    }
+    let scale: Rat = Rat::from(denominator.clone());
+    let integers: Vec<Int> = p.iter().map(|c| numer(&(c * &scale))).collect();
+    let mut content: Int = Int::ZERO;
+    for i in &integers {
+        content = gcd(&content, i);
+    }
+    if is_negative(&integers[0]) {
+        content = -content;
+    }
+    let content: Rat = Rat::from(content);
+    let primitive: Vec<Rat> = integers.into_iter().map(|i| Rat::from(i) / &content).collect();
+    (content / scale, primitive)
+}
+
+/// The bases of the `radicals` with the least common multiples of their indices, in the
+/// order of [`smaller_first`]; `None` when a radicand is nested, not rational in `x` or
+/// has irrational constants.
+fn rational_radicands(roots: Vec<Basic>, x: &Basic) -> PolyResult<Option<Vec<(Basic, u32)>>> {
+    let mut bases: Vec<(Basic, u32)> = Vec::new();
+    for radical in smaller_first(roots) {
+        let base: &Basic = &radical.args()[0];
+        if !radicals(base, x).is_empty()
+            || !is_rational(base, std::slice::from_ref(x))
+            || !irrational_constants(base).is_empty()
+        {
+            return Ok(None);
+        }
+        join_index(&mut bases, base, exponent_denominator(&radical)?);
+    }
+    Ok(Some(bases))
+}
+
+/// The denominator of the exponent of a radical.
+fn exponent_denominator(radical: &Basic) -> PolyResult<u32> {
+    let q: Int = radical.args()[1].as_rational().map_or(Int::ONE, denom);
+    u32::try_from(&q).map_err(|_| refused(format!("the index {} is too large", q)))
+}
+
+/// `indices[base] = lcm(indices.get(base, 1), q)`.
+fn join_index(indices: &mut Vec<(Basic, u32)>, base: &Basic, q: u32) {
+    match indices.iter_mut().find(|(b, _)| b == base) {
+        Some(entry) => entry.1 = small_lcm(entry.1, q),
+        None => indices.push((base.clone(), q)),
+    }
+}
+
+fn small_gcd(a: u32, b: u32) -> u32 {
+    let (mut a, mut b): (u32, u32) = (a, b);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+fn small_lcm(a: u32, b: u32) -> u32 {
+    a / small_gcd(a, b) * b
+}
+
+/// `g` as `sum_K c_K*y**K` over its radicals `y_i == B_i**(1/q_i)` (two radicands at
+/// least, independent, the field regular: the monomials are the isotypic components of
+/// the action of the Galois group `(Z/q_1) x ... x (Z/q_m)` of the field over the closure
+/// of `Q` with `x`), each monomial with its cyclic radical `u == R**(1/L)`, `L` the order
+/// of `K`, `R` with integer coefficients and `y**K == s*|C|**(1/L)*u`, `s` locally
+/// constant (`s**L == 1`) and `C` the rational content of `prod(B_i**(K_i*L/q_i))`: the
+/// Hermite reduction commutes with the Galois group, so it works on each component on
+/// the curve `u**L == R`, of degree `L` instead of `prod(q_i)`. `None` when `g` is not of
+/// this kind or a denominator is singular (`_isotypic_components`).
+pub fn isotypic_components(g: &Basic, x: &Basic) -> PolyResult<Option<Vec<Component>>> {
+    let Some(bases) = rational_radicands(radicals(g, x), x)? else {
+        return Ok(None);
+    };
+    if bases.len() < 2 {
+        return Ok(None);
+    }
+    let product: i64 = bases.iter().map(|(_, q)| i64::from(*q)).product();
+    if radical_degree(std::slice::from_ref(g), x)? != Some(product) {
+        return Ok(None);
+    }
+    let algebra: RadicalAlgebra = RadicalAlgebra::new(&bases, x)?;
+    let mut rewritten: Basic = g.clone();
+    for ((base, q), y) in bases.iter().zip(&algebra.symbols) {
+        let Some(next) = rewrite_radical(&rewritten, base, y, *q)? else {
+            return Ok(None);
+        };
+        rewritten = next;
+    }
+    let Some(element) = algebra.quotient(&rewritten, x)? else {
+        return Ok(None);
+    };
+    let k = &algebra.K;
+    let mut components: Vec<Component> = Vec::new();
+    for (monomial, c) in &element {
+        let coefficient: Basic = k.to_expr(c)?;
+        if monomial.iter().all(|e| *e == 0) {
+            components.push(Component {
+                c: coefficient,
+                monomial: Basic::one(),
+                cyclic: Basic::one(),
+                base: Basic::one(),
+                index: 1,
+            });
+            continue;
+        }
+        let mut order: u32 = 1;
+        for (e, q) in monomial.iter().zip(&algebra.indices) {
+            order = small_lcm(order, q / small_gcd(*e, *q));
+        }
+        let mut radicand: FracElement<Rat> = k.one();
+        for (i, (e, q)) in monomial.iter().zip(&algebra.indices).enumerate() {
+            radicand = k.mul(&radicand, &algebra.power(i, e * order / q)?);
+        }
+        let (c_numerator, numerator) = integer_primitive(&radicand.numer);
+        let (c_denominator, denominator) = integer_primitive(&radicand.denom);
+        let sign: Basic = int(if rat_is_negative(&(c_numerator / c_denominator)) {
+            -1
+        } else {
+            1
+        });
+        let base: Basic = mul(&[
+            sign,
+            k.ring.to_expr(&numerator)?,
+            pw(&k.ring.to_expr(&denominator)?, &int(-1))?,
+        ])?;
+        let cyclic: Basic = pw(&base, &small_rational(1, i64::from(order)))?;
+        if !cyclic.is_pow() || cyclic.args()[0] != base {
+            return Ok(None);
+        }
+        let mut factors: Vec<Basic> = Vec::new();
+        for ((b, _), (e, q)) in bases.iter().zip(monomial.iter().zip(&algebra.indices)) {
+            if *e != 0 {
+                factors.push(pw(b, &small_rational(i64::from(*e), i64::from(*q)))?);
+            }
+        }
+        components.push(Component {
+            c: coefficient,
+            monomial: mul(&factors)?,
+            cyclic,
+            base,
+            index: order,
+        });
+    }
+    Ok(Some(components))
+}
+
+/// The rational function `a` with `e == a*base**(1/L)`, `base` and `L` of the
+/// component, or `None` (`_cyclic_multiple`).
+fn cyclic_multiple(e: &Basic, back: &Component, x: &Basic) -> PolyResult<Option<Basic>> {
+    if *e == Basic::zero() {
+        return Ok(Some(Basic::zero()));
+    }
+    let coordinates = || -> PolyResult<Option<(RadicalAlgebra, AlgebraElement)>> {
+        let algebra: RadicalAlgebra = RadicalAlgebra::new(&[(back.base.clone(), back.index)], x)?;
+        let Some(rewritten) = rewrite_radical(e, &back.base, &algebra.symbols[0], back.index)? else {
+            return Ok(None);
+        };
+        let element: Option<AlgebraElement> = algebra.quotient(&rewritten, x)?;
+        Ok(element.map(|element| (algebra, element)))
+    };
+    let (algebra, element) = match coordinates() {
+        Ok(Some(found)) => found,
+        Ok(None) => return Ok(None),
+        Err(e) if is_algebra_error(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let generator: Monomial = vec![1];
+    if element.keys().any(|m| *m != generator) {
+        return Ok(None);
+    }
+    Ok(Some(match element.get(&generator) {
+        Some(c) => algebra.K.to_expr(c)?,
+        None => Basic::zero(),
+    }))
+}
+
+/// `e`, a function on the cyclic curve of an isotypic component, times the locally
+/// constant `monomial/cyclic`: `a*monomial` when `e == a*cyclic`, `a` rational
+/// (`_back_to_monomial`).
+fn back_to_monomial(e: &Basic, component: &Component, x: &Basic) -> R {
+    if let Some(multiple) = cyclic_multiple(e, component, x)? {
+        return mul(&[multiple, component.monomial.clone()]);
+    }
+    mul(&[component.monomial.clone(), pw(&component.cyclic, &int(-1))?, e.clone()])
+}
+
+/// `e` with the powers `base**(p/s)` as `symbol**(p*q/s)`: only those with a fractional
+/// exponent (an integer power of the radicand is a rational function, and the `x**2` of
+/// `sqrt(x**2 - 1)` is not to become `symbol**4` when `base` is `x`) (`_rewrite_radical`);
+/// `None` where the Python raises `_Refused`: a radical is not a power of
+/// `base**(1/q)`.
+pub fn rewrite_radical(e: &Basic, base: &Basic, symbol: &Basic, q: u32) -> PolyResult<Option<Basic>> {
     let mut rule: Vec<(Basic, Basic)> = Vec::new();
-    for node in atoms(e, &|n| n.is_pow() && n.args()[0] == *base) {
+    for node in atoms(e, &|n| {
+        n.is_pow() && n.args()[0] == *base && !is_integer_class(&n.args()[1])
+    }) {
         let Some(r) = node.args()[1].as_rational() else {
             continue;
         };
         let exponent: Rat = r * Rat::from(Int::from(q));
         if denom(&exponent) != Int::ONE {
-            return Err(refused(format!(
-                "the radical {} is not a power of {}**(1/{})",
-                node, base, q
-            )));
+            return Ok(None);
         }
         rule.push((node.clone(), pw(symbol, &Basic::integer(numer(&exponent)))?));
     }
     if rule.is_empty() {
-        return Ok(e.clone());
+        return Ok(Some(e.clone()));
     }
-    xrep(e, &rule)
+    Ok(Some(xrep(e, &rule)?))
+}
+
+/// [`rewrite_radical`], refused when a radical is not a power of `base**(1/q)`.
+fn rewrite_radical_strict(e: &Basic, base: &Basic, symbol: &Basic, q: u32) -> R {
+    rewrite_radical(e, base, symbol, q)?
+        .ok_or_else(|| refused(format!("a radical of {} is not a power of {}**(1/{})", e, base, q)))
 }
 
 /// `_fraction_pair`.
@@ -343,10 +727,13 @@ fn rational_coordinates(e: &Basic, x: &Basic) -> PolyResult<RationalPair> {
     Ok((plain(&n)?, plain(&d)?))
 }
 
-/// The coordinates of the algebraic functions `exprs` over `Q(x)` in the basis of the
-/// powers of a primitive element of the field of all their radicals
-/// ([`AlgebraicIntegrand`]) (`_coordinates`).
-fn coordinates(exprs: &[Basic], x: &Basic) -> PolyResult<Vec<Coordinates>> {
+/// The coordinates over `Q(x)` of the algebraic functions `exprs`, all multiplied by one
+/// nonzero element of their field (which keeps the linear relations over the
+/// rationals between them): in the basis of the monomials in the radicals when these
+/// are independent and their field is regular ([`RadicalAlgebra`]), else in the powers
+/// of a primitive element of the field of all the radicals ([`AlgebraicIntegrand`])
+/// (`_coordinates`).
+pub fn coordinates(exprs: &[Basic], x: &Basic) -> PolyResult<Vec<Coordinates>> {
     let mut roots: Vec<Basic> = Vec::new();
     for e in exprs {
         for r in radicals(e, x) {
@@ -357,6 +744,9 @@ fn coordinates(exprs: &[Basic], x: &Basic) -> PolyResult<Vec<Coordinates>> {
     }
     if roots.is_empty() {
         return exprs.iter().map(|e| Ok(vec![rational_coordinates(e, x)?])).collect();
+    }
+    if let Some(fast) = monomial_coordinates(exprs, &roots, x)? {
+        return Ok(fast);
     }
     let shown: String = crate::core::printing::sstr(&Basic::new(Head::Tuple, roots.clone()));
     let field: AlgebraicIntegrand = match AlgebraicIntegrand::new(&add(&smaller_first(roots))?, x) {
@@ -370,7 +760,7 @@ fn coordinates(exprs: &[Basic], x: &Basic) -> PolyResult<Vec<Coordinates>> {
     for e in exprs {
         let mut rewritten: Basic = e.clone();
         for g in &field.generators {
-            rewritten = rewrite_radical(&rewritten, &g.base, &g.symbol, g.q)?;
+            rewritten = rewrite_radical_strict(&rewritten, &g.base, &g.symbol, g.q)?;
         }
         if !is_rational(&rewritten, &symbols) {
             return Err(refused(format!("{} is not in the field of {}", e, shown)));
@@ -385,6 +775,332 @@ fn coordinates(exprs: &[Basic], x: &Basic) -> PolyResult<Vec<Coordinates>> {
         result.push(element.coefficients.iter().map(fraction_pair).collect());
     }
     Ok(result)
+}
+
+/// An element of [`RadicalAlgebra`]: its coordinates by monomial (`_AlgebraElement`).
+type AlgebraElement = BTreeMap<Monomial, FracElement<Rat>>;
+
+/// The algebra `Q(x)[y_1, ..., y_m]/(y_i^{q_i} - B_i)`, the `B_i` rational functions of
+/// `x`, with the basis of the monomials `prod y_i^{k_i}`, `k_i < q_i`: the field of the
+/// radicals `B_i^{1/q_i}` when its degree over `Q(x)` is the product of the `q_i`
+/// ([`radical_degree`]). No inverse is needed for the linear relations: the elements
+/// are multiplied by the product of the denominators (`_RadicalAlgebra`).
+struct RadicalAlgebra {
+    K: FractionField<RationalField>,
+    indices: Vec<u32>,
+    bases: Vec<FracElement<Rat>>,
+    symbols: Vec<Basic>,
+    names: Vec<String>,
+    monomials: Vec<Monomial>,
+}
+
+impl RadicalAlgebra {
+    fn new(radicands: &[(Basic, u32)], x: &Basic) -> PolyResult<RadicalAlgebra> {
+        let variable: &str = match x.head() {
+            Head::Symbol(s) | Head::Dummy(s, _) => &s.name,
+            _ => return Err(refused(format!("the variable {} is not a symbol", x))),
+        };
+        let k: FractionField<RationalField> = FractionField::new(PolynomialRing::new(QQ, variable));
+        let bases: Vec<FracElement<Rat>> = radicands
+            .iter()
+            .map(|(b, _)| k.from_expr(b))
+            .collect::<PolyResult<_>>()?;
+        let names: Vec<String> = (0..radicands.len())
+            .map(|i| format!("_radical_{}_{}", i, variable))
+            .collect();
+        let symbols: Vec<Basic> = names
+            .iter()
+            .map(|name| crate::core::symbol::Dummy::new(name, &[]).0)
+            .collect();
+        let indices: Vec<u32> = radicands.iter().map(|(_, q)| *q).collect();
+        let monomials: Vec<Monomial> = exponent_vectors(&indices);
+        Ok(RadicalAlgebra {
+            K: k,
+            indices,
+            bases,
+            symbols,
+            names,
+            monomials,
+        })
+    }
+
+    /// `B_i**k` (`power`).
+    fn power(&self, i: usize, k: u32) -> PolyResult<FracElement<Rat>> {
+        let mut result: FracElement<Rat> = self.K.one();
+        for _ in 0..k {
+            crate::timeout::check()?;
+            result = self.K.mul(&result, &self.bases[i]);
+        }
+        Ok(result)
+    }
+
+    /// Adds `c*prod(y_i**e_i)` with `y_i**q_i == B_i` (`_term`).
+    fn term(&self, monomial: &[u32], c: FracElement<Rat>, result: &mut AlgebraElement) -> PolyResult<()> {
+        let mut c: FracElement<Rat> = c;
+        let mut key: Monomial = Vec::with_capacity(monomial.len());
+        for (i, (e, q)) in monomial.iter().zip(&self.indices).enumerate() {
+            if e >= q {
+                c = self.K.mul(&c, &self.power(i, e / q)?);
+            }
+            key.push(e % q);
+        }
+        let total: FracElement<Rat> = match result.get(&key) {
+            Some(old) => self.K.add(old, &c),
+            None => c,
+        };
+        if self.K.is_zero(&total) {
+            result.remove(&key);
+        } else {
+            result.insert(key, total);
+        }
+        Ok(())
+    }
+
+    /// A polynomial in the symbols with coefficients rational in `x`
+    /// (`from_polynomial`).
+    fn from_polynomial(&self, p: &Basic) -> PolyResult<AlgebraElement> {
+        let mut result: AlgebraElement = AlgebraElement::new();
+        for (monomial, c) in dict_from_expr(p, &self.names, &self.K)? {
+            self.term(&monomial, c, &mut result)?;
+        }
+        Ok(result)
+    }
+
+    /// The element of a rational function of `x` and the symbols; `None` when `e` is not
+    /// one or its denominator has no inverse (the common part of
+    /// `_isotypic_components` and `_cyclic_multiple`).
+    fn quotient(&self, e: &Basic, x: &Basic) -> PolyResult<Option<AlgebraElement>> {
+        if !is_rational(e, &self.variables(x)) {
+            return Ok(None);
+        }
+        let (n, d) = fraction(&cancel(e, &[])?)?;
+        let Some(inverse) = self.inverse(&self.from_polynomial(&d)?)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.multiply(&self.from_polynomial(&n)?, &inverse)?))
+    }
+
+    /// `x` and the symbols.
+    fn variables(&self, x: &Basic) -> Vec<Basic> {
+        std::iter::once(x.clone()).chain(self.symbols.iter().cloned()).collect()
+    }
+
+    fn multiply(&self, a: &AlgebraElement, b: &AlgebraElement) -> PolyResult<AlgebraElement> {
+        let mut result: AlgebraElement = AlgebraElement::new();
+        for (m1, c1) in a {
+            crate::timeout::check()?;
+            for (m2, c2) in b {
+                let m: Monomial = m1.iter().zip(m2).map(|(u, v)| u + v).collect();
+                self.term(&m, self.K.mul(c1, c2), &mut result)?;
+            }
+        }
+        Ok(result)
+    }
+
+    /// The inverse of `c*prod(y_i**k_i)`: `prod(y_i**(q_i - k_i))` over `c*prod(B_i)` (the
+    /// `i` with `k_i > 0`); `None` for a sum of monomials (`monomial_inverse`).
+    fn monomial_inverse(&self, a: &AlgebraElement) -> PolyResult<Option<AlgebraElement>> {
+        let mut entries = a.iter();
+        let (Some((monomial, c)), None) = (entries.next(), entries.next()) else {
+            return Ok(None);
+        };
+        let mut scale: FracElement<Rat> = c.clone();
+        let mut inverse: Monomial = Vec::with_capacity(monomial.len());
+        for (i, (k, q)) in monomial.iter().zip(&self.indices).enumerate() {
+            if *k != 0 {
+                scale = self.K.mul(&scale, &self.bases[i]);
+                inverse.push(q - k);
+            } else {
+                inverse.push(0);
+            }
+        }
+        Ok(Some(AlgebraElement::from([(inverse, self.K.invert(&scale)?)])))
+    }
+
+    /// The inverse of `a`: at once for a monomial, else by the linear system of the
+    /// multiplication by `a` in the monomial basis (Gauss-Jordan over `Q(x)`); `None`
+    /// when it is singular (the algebra is not a field, or `a` is zero) (`inverse`).
+    fn inverse(&self, a: &AlgebraElement) -> PolyResult<Option<AlgebraElement>> {
+        let found: Option<AlgebraElement> = self.monomial_inverse(a)?;
+        if found.is_some() || a.is_empty() {
+            return Ok(found);
+        }
+        let k = &self.K;
+        let n: usize = self.monomials.len();
+        let index: HashMap<&Monomial, usize> = self.monomials.iter().enumerate().map(|(i, m)| (m, i)).collect();
+        // column j: a times the j-th monomial; the right-hand side: 1
+        let mut rows: Vec<Vec<FracElement<Rat>>> = vec![vec![k.zero(); n + 1]; n];
+        for (j, m) in self.monomials.iter().enumerate() {
+            let unit: AlgebraElement = AlgebraElement::from([(m.clone(), k.one())]);
+            for (monomial, c) in self.multiply(a, &unit)? {
+                rows[index[&monomial]][j] = c;
+            }
+        }
+        rows[index[&vec![0; self.indices.len()]]][n] = k.one();
+        for column in 0..n {
+            let Some(pivot) = (column..n).find(|i| !k.is_zero(&rows[*i][column])) else {
+                return Ok(None);
+            };
+            rows.swap(column, pivot);
+            let scale: FracElement<Rat> = k.invert(&rows[column][column])?;
+            let row: Vec<FracElement<Rat>> = rows[column].iter().map(|c| k.mul(&scale, c)).collect();
+            for (i, other) in rows.iter_mut().enumerate() {
+                if i != column && !k.is_zero(&other[column]) {
+                    crate::timeout::check()?;
+                    let factor: FracElement<Rat> = other[column].clone();
+                    *other = other
+                        .iter()
+                        .zip(&row)
+                        .map(|(c, d)| k.sub(c, &k.mul(&factor, d)))
+                        .collect();
+                }
+            }
+            rows[column] = row;
+        }
+        let mut inverse: AlgebraElement = AlgebraElement::new();
+        for (m, row) in self.monomials.iter().zip(rows) {
+            if !k.is_zero(&row[n]) {
+                inverse.insert(m.clone(), row[n].clone());
+            }
+        }
+        Ok(Some(inverse))
+    }
+
+    fn coordinates(&self, a: &AlgebraElement) -> Coordinates {
+        self.monomials
+            .iter()
+            .map(|m| match a.get(m) {
+                Some(c) => (c.numer.clone(), c.denom.clone()),
+                None => (Vec::new(), vec![Rat::ONE]),
+            })
+            .collect()
+    }
+}
+
+/// The vectors of exponents `0 <= k_i < q_i`, the last one running first.
+fn exponent_vectors(sizes: &[u32]) -> Vec<Monomial> {
+    let mut monomials: Vec<Monomial> = vec![Vec::new()];
+    for q in sizes {
+        monomials = monomials
+            .iter()
+            .flat_map(|m| {
+                (0..*q).map(move |k| {
+                    let mut next: Monomial = m.clone();
+                    next.push(k);
+                    next
+                })
+            })
+            .collect();
+    }
+    monomials
+}
+
+/// [`coordinates`] in [`RadicalAlgebra`], `None` when the radicals are not independent
+/// radicals of rational functions over the rationals (nested, dependent). Radicals of
+/// rational numbers and `I` (the curve algorithm writes `(2*x**2 - 2)**(1/3)` as
+/// `2**(1/3)*(x**2 - 1)**(1/3)`) are generators too, when the algebra of the constants is
+/// a field ([`independent`]): with the field of the radicals regular, the whole
+/// algebra is then a field (`_monomial_coordinates`).
+fn monomial_coordinates(exprs: &[Basic], roots: &[Basic], x: &Basic) -> PolyResult<Option<Vec<Coordinates>>> {
+    let Some(mut generators) = rational_radicands(roots.to_vec(), x)? else {
+        return Ok(None);
+    };
+    let product: i64 = generators.iter().map(|(_, q)| i64::from(*q)).product();
+    if radical_degree(exprs, x)? != Some(product) {
+        return Ok(None);
+    }
+    // the constants: their bases (-1 for I) and indices
+    let mut constants: Vec<(Basic, u32)> = Vec::new();
+    let mut unit: bool = false;
+    for e in exprs {
+        for node in irrational_constants(e) {
+            if node.is_pow() {
+                join_index(&mut constants, &node.args()[0], exponent_denominator(&node)?);
+            } else {
+                unit = true;
+            }
+        }
+    }
+    let mut constant_bases: Vec<Basic> = smaller_first(constants.iter().map(|(c, _)| c.clone()).collect());
+    if unit {
+        constant_bases.push(int(-1));
+        join_index(&mut constants, &int(-1), 2);
+    }
+    let mut classes: Vec<RadicalClass> = Vec::new();
+    for c in constant_bases {
+        let Some(power) = c.as_rational().cloned() else {
+            return Ok(None);
+        };
+        let index: u32 = constants.iter().find(|(b, _)| *b == c).map_or(1, |(_, q)| *q);
+        generators.push((c.clone(), index));
+        classes.push(RadicalClass::new("tau", c, i64::from(index), power));
+    }
+    if !classes.is_empty() && !independent(&classes)? {
+        return Ok(None);
+    }
+    match algebra_coordinates(exprs, &generators, unit, x) {
+        Err(e) if is_algebra_error(&e) => Ok(None),
+        found => found,
+    }
+}
+
+/// The guarded part of `_monomial_coordinates`: `exprs` in the algebra of the
+/// `generators`, the last of which is `-1` when `unit` says that `I` occurs.
+fn algebra_coordinates(
+    exprs: &[Basic],
+    generators: &[(Basic, u32)],
+    unit: bool,
+    x: &Basic,
+) -> PolyResult<Option<Vec<Coordinates>>> {
+    let algebra: RadicalAlgebra = RadicalAlgebra::new(generators, x)?;
+    let variables: Vec<Basic> = algebra.variables(x);
+    let mut numerators: Vec<AlgebraElement> = Vec::new();
+    let mut denominators: Vec<AlgebraElement> = Vec::new();
+    for e in exprs {
+        crate::timeout::check()?;
+        let mut rewritten: Basic = e.clone();
+        for ((base, q), y) in generators.iter().zip(&algebra.symbols) {
+            rewritten = rewrite_radical_strict(&rewritten, base, y, *q)?;
+        }
+        if let (true, Some(tau), Some((_, q))) = (unit, algebra.symbols.last(), generators.last()) {
+            // I == (-1)**(1/2)
+            rewritten = xrep(
+                &rewritten,
+                &[(Basic::imaginary_unit(), pw(tau, &int(i64::from(q / 2)))?)],
+            )?;
+        }
+        if !is_rational(&rewritten, &variables) {
+            return Ok(None);
+        }
+        let (n, d) = fraction(&cancel(&rewritten, &[])?)?;
+        let numerator: AlgebraElement = algebra.from_polynomial(&n)?;
+        let denominator: AlgebraElement = algebra.from_polynomial(&d)?;
+        if denominator.is_empty() {
+            return Ok(None);
+        }
+        numerators.push(numerator);
+        denominators.push(denominator);
+    }
+    // the monomial denominators inverted, the others multiplied through
+    // (their product is nonzero: the algebra is a field)
+    let inverses: Vec<Option<AlgebraElement>> = denominators
+        .iter()
+        .map(|d| algebra.monomial_inverse(d))
+        .collect::<PolyResult<_>>()?;
+    let mut result: Vec<Coordinates> = Vec::new();
+    for (k, numerator) in numerators.into_iter().enumerate() {
+        let mut element: AlgebraElement = numerator;
+        if let Some(inverse) = &inverses[k] {
+            element = algebra.multiply(&element, inverse)?;
+        }
+        for (l, (other, inverse)) in denominators.iter().zip(&inverses).enumerate() {
+            if inverse.is_none() && l != k {
+                element = algebra.multiply(&element, other)?;
+            }
+        }
+        result.push(algebra.coordinates(&element));
+    }
+    Ok(Some(result))
 }
 
 /// The coefficient of `x^k` of a dense polynomial (`_coefficient`).
@@ -762,6 +1478,75 @@ impl Tower<'_> {
         Ok(Some((sum(&result, &beta_0)?, constants[1..].to_vec())))
     }
 
+    /// `(A, h)` with `f == A' + h`, `f` an algebraic function of `x` and `h` zero or proved
+    /// to have no elementary integral. A sum over independent constants
+    /// ([`constant_parts`]) or of several isotypic components ([`isotypic_components`],
+    /// also a single one with two radicals or more) is integrated part by part, each
+    /// component `c*y**K` as `c*u` on the cyclic curve `u**L == R` of its monomial (of
+    /// degree `L` instead of `prod(q_i)`): its integral is `kappa` times that of `c*u`,
+    /// `kappa == y**K/u` locally constant, and a part without an elementary integral
+    /// leaves the sum without one (the parts are combinations of the conjugates of
+    /// the sum, see [`independent`] and [`isotypic_components`]) (`algebraic`).
+    fn algebraic(&self, f: &Basic) -> PolyResult<(Basic, Basic)> {
+        let x: &Basic = &self.x;
+        if let Some(parts) = constant_parts(f, x)?.filter(|parts| parts.len() > 1) {
+            let mut answer: Basic = Basic::zero();
+            let mut h: Basic = Basic::zero();
+            for (value, part) in &parts {
+                crate::timeout::check()?;
+                let (a, b) = self.algebraic(part)?;
+                answer = add(&[answer, mul(&[value.clone(), a])?])?;
+                h = add(&[h, mul(&[value.clone(), b])?])?;
+            }
+            return Ok((answer, h));
+        }
+        let components: Option<Vec<Component>> = match isotypic_components(f, x) {
+            Err(e) if is_algebra_error(&e) => None,
+            found => found?,
+        };
+        let components: Vec<Component> = match components {
+            Some(found) if found.len() != 1 || found[0].monomial != Basic::one() => found,
+            _ => {
+                let (ans, rest) = risch_integrate_separate(f, x, None, self.handle_first, None, self.conds)?;
+                if matches!(rest.head(), Head::NonElementaryIntegral) {
+                    return Ok((ans, rest.args()[0].clone()));
+                }
+                return Ok((ans, Basic::zero()));
+            }
+        };
+        let mut answer: Basic = Basic::zero();
+        let mut h: Basic = Basic::zero();
+        for component in &components {
+            crate::timeout::check()?;
+            let monomial: &Basic = &component.monomial;
+            let (a, b) = self.algebraic(&mul(&[component.c.clone(), component.cyclic.clone()])?)?;
+            if *monomial == Basic::one() {
+                answer = add(&[answer, a])?;
+                h = add(&[h, b])?;
+                continue;
+            }
+            if b == Basic::zero() {
+                answer = add(&[answer, back_to_monomial(&a, component, x)?])?;
+                continue;
+            }
+            let multiples = (cyclic_multiple(&a, component, x)?, cyclic_multiple(&b, component, x)?);
+            if let (Some(a), Some(b)) = multiples {
+                answer = add(&[answer, mul(&[a, monomial.clone()])?])?;
+                h = add(&[h, mul(&[b, monomial.clone()])?])?;
+            } else {
+                // the reduction on the cyclic curve left other powers of u
+                // (its integral basis is not made of powers of u): the
+                // component stays whole in the remainder
+                h = add(&[h, mul(&[component.c.clone(), monomial.clone()])?])?;
+            }
+        }
+        if answer == Basic::zero() {
+            // (nothing integrated: the remainder as the user wrote it)
+            return Ok((Basic::zero(), f.clone()));
+        }
+        Ok((answer, h))
+    }
+
     /// `(q, h)` with `f == Dq + h`, `h` zero or proved to have no elementary integral;
     /// `f` is a polynomial in the first `level` functions, `q` one in all of them, with
     /// constant coefficients for the `outer` ones (`integrate`).
@@ -771,14 +1556,8 @@ impl Tower<'_> {
             if f0 == Basic::zero() {
                 return Ok((Polynomial::new(), Polynomial::new()));
             }
-            let (ans, rest) = risch_integrate_separate(&f0, &self.x, None, self.handle_first, None, self.conds)?;
-            let q: Polynomial = self.constant(&ans);
-            if matches!(rest.head(), Head::NonElementaryIntegral) {
-                let mut h: Polynomial = Polynomial::new();
-                h.insert(vec![0; self.nodes.len()], rest.args()[0].clone());
-                return Ok((q, h));
-            }
-            return Ok((q, Polynomial::new()));
+            let (ans, rest) = self.algebraic(&f0)?;
+            return Ok((self.constant(&ans), self.constant(&rest)));
         }
         let j: usize = level - 1;
         let Some((result, beta, h)) = self.positive_powers(level, f)? else {
@@ -832,6 +1611,15 @@ fn tower_of<'a>(f: &Basic, x: &Basic, handle_first: &'a str, conds: &'a str) -> 
     }
     let rule: Vec<(Basic, Basic)> = nodes.iter().cloned().zip(symbols.iter().cloned()).collect();
     let g: Basic = xrep(f, &rule)?;
+    if dependent_radicals(&etas, x)? {
+        // (sqrt(1 - x**2) of asin(x) next to the sqrt(x**2 - 1) of
+        // acosh(x**2)): refused before the curves of the derivatives, whose
+        // common field does not exist
+        return Err(refused(format!(
+            "the radicals of the derivatives {} are dependent",
+            Basic::new(Head::Tuple, etas)
+        )));
+    }
     let mut parts: Vec<(Basic, Basic)> = Vec::new();
     for eta in &etas {
         match third_kind_part(eta, x)? {
@@ -869,6 +1657,24 @@ fn tower_of<'a>(f: &Basic, x: &Basic, handle_first: &'a str, conds: &'a str) -> 
     Ok(Some((tower, g)))
 }
 
+/// Whether the radicals of `exprs`, not nested, of rational functions over the
+/// rationals, are dependent ([`radical_degree`] below the product of the indices);
+/// `false` when they are not of that kind (`_dependent_radicals`).
+fn dependent_radicals(exprs: &[Basic], x: &Basic) -> PolyResult<bool> {
+    for e in exprs {
+        for radical in radicals(e, x) {
+            let base: &Basic = &radical.args()[0];
+            if !radicals(base, x).is_empty()
+                || !irrational_constants(base).is_empty()
+                || !is_rational(base, std::slice::from_ref(x))
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(radical_degree(exprs, x)?.is_none())
+}
+
 /// The integral of `f`, a polynomial in logarithms, arc-tangents and inverse
 /// trigonometric or hyperbolic functions of algebraic functions of `x` with algebraic
 /// coefficients, as [`risch_integrate_separate`] returns it: `(ans, i)`, `ans`
@@ -902,41 +1708,58 @@ pub fn integrate_primitive_over_curve(
     Ok(Some((scaled_answer, Basic::zero())))
 }
 
+/// What the guarded part of `_integrate` finds: the tower, the components of the
+/// integrand in the monomials of the locally constant symbols of the `classes`, and
+/// the elementary parts and the parts proved not elementary of these components.
+struct Integrated<'a> {
+    tower: Tower<'a>,
+    classes: Vec<RadicalClass>,
+    components: BTreeMap<Vec<i64>, Polynomial>,
+    answers: Vec<Basic>,
+    rests: Vec<Basic>,
+}
+
 /// [`integrate_primitive_over_curve`] without a constant factor (`_integrate`).
 fn integrate(f: &Basic, x: &Basic, handle_first: &str, conds: &str) -> PolyResult<Option<(Basic, Basic)>> {
-    let (answers, rests) = match integrate_components(f, x, handle_first, conds) {
+    let found: Integrated = match integrate_components(f, x, handle_first, conds) {
         Ok(Some(found)) => found,
         Ok(None) => return Ok(None),
         Err(e) if unsupported_constant(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
-    let ans: Basic = add(&answers)?;
-    let Some(rest) = rests.first() else {
+    let ans: Basic = add(&found.answers)?;
+    if found.rests.is_empty() {
         return Ok(Some((ans, Basic::zero())));
-    };
-    if rests.len() > 1 {
-        // sigma_1*h_1 + sigma_2*h_2 may be elementary where the locally
-        // constant sigmas take some of their values: not decided
+    }
+    if found.rests.len() > 1
+        && !independent(&found.classes)?
+        && !nonelementary_on_every_region(&found.tower, &found.components, &found.classes)?
+    {
+        // s_1*h_1 + s_2*h_2 may be elementary where the locally constant
+        // symbols take some of their values (sigma == -1 in (1 + sigma)*h):
+        // not decided
         return Ok(None);
     }
     if ans == Basic::zero() {
         return Ok(Some((ans, non_elementary_integral(f, x)?)));
     }
-    Ok(Some((ans, non_elementary_integral(rest, x)?)))
+    // one component, s**K*h with h nonelementary, or independent monomials
+    // in the constants: nonelementary on every region where they are
+    // constant (see independent)
+    Ok(Some((ans, non_elementary_integral(&add(&found.rests)?, x)?)))
 }
 
-/// The guarded part of `_integrate`: the elementary parts and the parts proved not
-/// elementary of the components in the locally constant functions `sigma`.
-fn integrate_components(
+/// The guarded part of `_integrate`.
+fn integrate_components<'a>(
     f: &Basic,
     x: &Basic,
-    handle_first: &str,
-    conds: &str,
-) -> PolyResult<Option<(Vec<Basic>, Vec<Basic>)>> {
+    handle_first: &'a str,
+    conds: &'a str,
+) -> PolyResult<Option<Integrated<'a>>> {
     let Some((tower, g)) = tower_of(f, x, handle_first, conds)? else {
         return Ok(None);
     };
-    let (g, classes) = square_root_classes(&tower.etas, &g, x)?;
+    let (g, classes) = radical_classes(&tower.etas, &g, x)?;
     let mut exprs: Vec<Basic> = tower.etas.clone();
     exprs.push(g.clone());
     let Some(degree) = radical_degree(&exprs, x)? else {
@@ -956,23 +1779,210 @@ fn integrate_components(
     let Some(polynomial) = polynomial_in(&g, &symbols, x)? else {
         return Ok(None);
     };
+    let components: BTreeMap<Vec<i64>, Polynomial> = components(&polynomial, tower.symbols.len(), &classes)?;
     let mut answers: Vec<Basic> = Vec::new();
     let mut rests: Vec<Basic> = Vec::new();
-    for (signs, component) in components(&polynomial, tower.symbols.len(), &classes)? {
-        let (q, h) = tower.integrate(tower.nodes.len(), &component, &[])?;
-        let values: Vec<Basic> = classes
-            .iter()
-            .zip(&signs)
-            .filter(|(_, k)| **k != 0)
-            .map(|(c, _)| c.value.clone())
-            .collect();
-        let factor: Basic = mul(&values)?;
+    for (powers, component) in &components {
+        let (q, h) = tower.integrate(tower.nodes.len(), component, &[])?;
+        let factor: Basic = class_monomial(&classes, powers)?;
         answers.push(mul(&[factor.clone(), tower.expr(&q)?])?);
         if !h.is_empty() {
             rests.push(mul(&[factor, tower.expr(&h)?])?);
         }
     }
-    Ok(Some((answers, rests)))
+    Ok(Some(Integrated {
+        tower,
+        classes,
+        components,
+        answers,
+        rests,
+    }))
+}
+
+/// The positive `r` with `r**q == abs(c)` when it is rational (`_rational_root`, with
+/// `_integer_root`).
+fn rational_root(c: &Rat, q: i64) -> PolyResult<Option<Rat>> {
+    if c.is_zero() {
+        return Ok(None);
+    }
+    let index: Int = Int::from(q);
+    let (p, exact_p) = crate::core::intfunc::integer_nthroot(&abs(&numer(c)), &index)?;
+    let (d, exact_d) = crate::core::intfunc::integer_nthroot(&denom(c), &index)?;
+    Ok(if exact_p && exact_d {
+        Some(Rat::from(p) / Rat::from(d))
+    } else {
+        None
+    })
+}
+
+/// An element of `Q(sqrt(2), sqrt(3), I)`: the rational coefficients of the monomials
+/// `sqrt(2)**a*sqrt(3)**b*I**c`, `a`, `b`, `c` in `{0, 1}` (`_Cyclotomic`).
+pub type Cyclotomic = BTreeMap<[i64; 3], Rat>;
+
+/// The cosine of a multiple of 30 or 45 degrees (`_cosine`, with the table
+/// `_COSINES`).
+fn cosine(degrees: i64) -> Cyclotomic {
+    let angle: i64 = degrees.rem_euclid(360);
+    let (monomial, value): ([i64; 3], Rat) = match if angle > 180 { 360 - angle } else { angle } {
+        0 => ([0, 0, 0], rat(1, 1)),
+        30 => ([0, 1, 0], rat(1, 2)),
+        45 => ([1, 0, 0], rat(1, 2)),
+        60 => ([0, 0, 0], rat(1, 2)),
+        90 => return Cyclotomic::new(),
+        120 => ([0, 0, 0], rat(-1, 2)),
+        135 => ([1, 0, 0], rat(-1, 2)),
+        150 => ([0, 1, 0], rat(-1, 2)),
+        180 => ([0, 0, 0], rat(-1, 1)),
+        other => unreachable!("the cosine of {} degrees", other),
+    };
+    Cyclotomic::from([(monomial, value)])
+}
+
+/// `exp(I*pi*degrees/180)`, `degrees` a multiple of 30 or 45 (`_unit_root`).
+fn unit_root(degrees: i64) -> Cyclotomic {
+    let mut found: Cyclotomic = cosine(degrees);
+    for ([a, b, _], c) in cosine(degrees - 90) {
+        found.insert([a, b, 1], c);
+    }
+    found
+}
+
+/// `_cyclotomic_product`.
+fn cyclotomic_product(u: &Cyclotomic, v: &Cyclotomic) -> Cyclotomic {
+    let mut found: Cyclotomic = Cyclotomic::new();
+    for ([a, b, c], p) in u {
+        for ([d, e, f], q) in v {
+            let factor: i64 =
+                (if a * d != 0 { 2 } else { 1 }) * (if b * e != 0 { 3 } else { 1 }) * (if c * f != 0 { -1 } else { 1 });
+            let value: Rat = p * q * rat(factor, 1);
+            let entry: &mut Rat = found
+                .entry([(a + d) % 2, (b + e) % 2, (c + f) % 2])
+                .or_insert(Rat::ZERO);
+            *entry = &*entry + value;
+        }
+    }
+    found.retain(|_, c| !c.is_zero());
+    found
+}
+
+/// The roots of `s**index == power` in `Q(sqrt(2), sqrt(3), I)` when `power` is
+/// `+-r**index`, `r` rational, the index 2, 3, 4 or 6 and the polynomial is reducible
+/// (`s**2 + 1`, `s**4 + 1` are irreducible: [`independent`] takes those), otherwise `None`
+/// (`_values`).
+pub fn values(c: &RadicalClass) -> PolyResult<Option<Vec<Cyclotomic>>> {
+    let q: i64 = c.index;
+    let negative: bool = rat_is_negative(&c.power);
+    let Some(r) = rational_root(&c.power, q)? else {
+        return Ok(None);
+    };
+    if !matches!(q, 2 | 3 | 4 | 6) || (negative && matches!(q, 2 | 4)) {
+        return Ok(None);
+    }
+    let shift: i64 = if negative { 180 } else { 0 };
+    Ok(Some(
+        (0..q)
+            .map(|k| {
+                unit_root((shift + 360 * k) / q)
+                    .into_iter()
+                    .map(|(m, v)| (m, &r * v))
+                    .collect()
+            })
+            .collect(),
+    ))
+}
+
+/// With remainders in two components or more and dependent symbols: whether the
+/// integral is proved nonelementary wherever the symbols are constant. The symbols
+/// whose equation `s**q == power` is reducible with roots `r*zeta`, `r` rational and
+/// `zeta` a root of unity of order dividing 12 or 8 (`sigma == +-1` for `sqrt(x**2 -
+/// 1)/(sqrt(x - 1)*sqrt(x + 1))`, the cube roots of unity for `cbrt((x - 1)**3)/(x - 1)`)
+/// take each of their values in turn (a superset of those they take on the regions):
+/// the integrand is then a sum over the other symbols and over the monomials in
+/// `sqrt(2)`, `sqrt(3)`, `I`, integrated again; it must leave a remainder for every
+/// choice, in one component or in components of independent symbols
+/// ([`independent`]). `false` otherwise (`(1 + sigma)*h` is zero where `sigma == -1`)
+/// (`_nonelementary_on_every_region`).
+fn nonelementary_on_every_region(
+    tower: &Tower,
+    components: &BTreeMap<Vec<i64>, Polynomial>,
+    classes: &[RadicalClass],
+) -> PolyResult<bool> {
+    let mut regions: Vec<usize> = Vec::new();
+    let mut choices: Vec<Vec<Cyclotomic>> = Vec::new();
+    for (j, c) in classes.iter().enumerate() {
+        if let Some(found) = values(c)? {
+            regions.push(j);
+            choices.push(found);
+        }
+    }
+    let mut count: usize = 1;
+    for v in &choices {
+        count = count.saturating_mul(v.len());
+    }
+    if regions.is_empty() || count > 36 {
+        return Ok(false);
+    }
+    let sizes: Vec<u32> = choices.iter().map(|v| v.len() as u32).collect();
+    for choice in exponent_vectors(&sizes) {
+        crate::timeout::check()?;
+        let mut specialized: BTreeMap<Vec<i64>, Polynomial> = BTreeMap::new();
+        for (powers, component) in components {
+            let mut factor: Cyclotomic = Cyclotomic::from([([0, 0, 0], Rat::ONE)]);
+            for ((j, options), chosen) in regions.iter().zip(&choices).zip(&choice) {
+                for _ in 0..powers[*j] {
+                    factor = cyclotomic_product(&factor, &options[*chosen as usize]);
+                }
+            }
+            let key: Vec<i64> = powers
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| !regions.contains(j))
+                .map(|(_, k)| *k)
+                .collect();
+            for (monomial, coefficient) in &factor {
+                let full: Vec<i64> = key.iter().chain(monomial).copied().collect();
+                let part: Polynomial = scaled(component, &Basic::from_rational(coefficient.clone()))?;
+                let entry: &mut Polynomial = specialized.entry(full).or_default();
+                *entry = sum(entry, &part)?;
+            }
+        }
+        let mut left: usize = 0;
+        let mut used: [bool; 3] = [false; 3];
+        for (key, part) in &specialized {
+            if part.is_empty() {
+                continue;
+            }
+            let (_, h) = match tower.integrate(tower.nodes.len(), part, &[]) {
+                Ok(found) => found,
+                Err(e) if unsupported_constant(&e) => return Ok(false),
+                Err(e) => return Err(e),
+            };
+            if !h.is_empty() {
+                left += 1;
+                for (flag, k) in used.iter_mut().zip(&key[key.len() - 3..]) {
+                    *flag = *flag || *k != 0;
+                }
+            }
+        }
+        let mut generators: Vec<RadicalClass> = classes
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| !regions.contains(j))
+            .map(|(_, c)| c.clone())
+            .collect();
+        // the generators sqrt(2), sqrt(3), I of Q(sqrt(2), sqrt(3), I) as
+        // classes of independent (_CYCLOTOMIC_GENERATORS)
+        for (power, u) in [2, 3, -1].into_iter().zip(used) {
+            if u {
+                generators.push(RadicalClass::new("tau", Basic::one(), 2, rat(power, 1)));
+            }
+        }
+        if left == 0 || (left > 1 && (generators.is_empty() || !independent(&generators)?)) {
+            // elementary there, or not decided
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The degree over `Q(x)` of the field of the radicals of `exprs` (not nested,
@@ -1050,14 +2060,29 @@ pub fn radical_degree(exprs: &[Basic], x: &Basic) -> PolyResult<Option<i64>> {
     })
 }
 
-/// A square root `sqrt(B)` of the integrand which is a product of others: `sqrt(B) ==
-/// sigma*r*prod(sqrt(B_i))` with `r` rational and `sigma` (the `symbol`, the expression
-/// `value`) locally constant, `sigma**2 == square` a rational number
-/// (`_SquareRootClass`).
-struct SquareRootClass {
-    symbol: Basic,
-    value: Basic,
-    square: Basic,
+/// A locally constant `symbol` standing for `value`, with `value**index == power` a
+/// nonzero rational number: an irrational constant of the integrand (`2**(1/3)`, `I`),
+/// or the ratio `sigma` of a radical which is, up to a rational function, a product of
+/// powers of the others, to that product (`sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x + 1))`,
+/// which is `1` for `x > 1` and `-1` for `x < -1`) (`_RadicalClass`).
+#[derive(Clone, Debug)]
+pub struct RadicalClass {
+    pub symbol: Basic,
+    pub value: Basic,
+    pub index: i64,
+    pub power: Rat,
+}
+
+impl RadicalClass {
+    /// A class with a new dummy of the given name.
+    pub fn new(name: &str, value: Basic, index: i64, power: Rat) -> RadicalClass {
+        RadicalClass {
+            symbol: crate::core::symbol::Dummy::new(name, &[]).0,
+            value,
+            index,
+            power,
+        }
+    }
 }
 
 /// `(c, {p: e})` with `base == c*prod(p**e)`, `c` rational and the `p` irreducible over
@@ -1090,36 +2115,66 @@ fn odd_factors(base: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Vec<(Basic,
     Ok(Some((c, exponents)))
 }
 
-/// One vector of the basis over GF(2) of the square roots: its pivot, its factors and
-/// the indices of the square roots it is the product of.
-struct BasisVector {
-    pivot: Basic,
-    vector: BTreeSet<Basic>,
-    used: BTreeSet<usize>,
+/// The powers of rational numbers with a fractional exponent (`sqrt(2)`,
+/// `(-3)**(1/3)`) and the imaginary unit of `e` (`_irrational_constants`).
+fn irrational_constants(e: &Basic) -> Vec<Basic> {
+    atoms(e, &|node| {
+        matches!(node.head(), Head::ImaginaryUnit)
+            || (node.is_pow()
+                && node.args()[0].as_rational().is_some()
+                && node.args()[1].as_rational().is_some()
+                && !is_integer_class(&node.args()[1]))
+    })
 }
 
-/// `g` with every square root of a rational function which is a product of the others
-/// (up to a rational function and a constant) written `sigma*r*prod(sqrt(B_i))`,
-/// `sigma` a locally constant symbol (`sqrt(x**2 - 1)` next to `sqrt(x - 1)` and `sqrt(x +
-/// 1)`: the curve algorithm needs independent radicals). The square roots of the
-/// derivatives come first, so that these are not rewritten (refused when they depend
-/// on each other). Unchanged when the radicals are not all square roots of rational
-/// functions (`_square_root_classes`).
-fn square_root_classes(etas: &[Basic], g: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<SquareRootClass>)> {
+/// The largest order of the group of the classes of the radicals (the degree of their
+/// field), beyond which the radicals are not sorted into classes (`_MAX_GROUP`).
+const MAX_GROUP: usize = 64;
+
+/// `q % 1`.
+fn modulo_one(q: &Rat) -> Rat {
+    q - Rat::from(rat_floor(q))
+}
+
+/// The multiplicity of the factor `p`.
+fn multiplicity(exponents: &[(Basic, i64)], p: &Basic) -> i64 {
+    exponents.iter().find(|(q, _)| q == p).map_or(0, |(_, e)| *e)
+}
+
+/// `g` with every radical which is, up to a rational function, a product of powers of
+/// the others written `sigma*R*prod(B_i**(m_i/q_i))`, `sigma` a locally constant symbol,
+/// and every irrational constant (`2**(1/3)`, `I`) as a symbol: the curve algorithm
+/// needs independent radicals over `Q` (`sqrt(x**2 - 1)` next to the `sqrt(x - 1)` and
+/// `sqrt(x + 1)` of the derivative of `acosh(x)`; `cbrt(2*x**2 - 2)` next to `cbrt(x**2 -
+/// 1)`, whose ratio is the constant `cbrt(2)`) (`_radical_classes`).
+///
+/// The classes of the radicals `B**(1/q)` are the vectors `e/q` of the exponents `e` of
+/// the irreducible factors of `B` modulo the integers (Kummer theory over the closure
+/// of `Q` with `x`): a radical whose class is a combination `sum m_i e_i/q_i` of those of
+/// the independent ones is `sigma*R*prod(B_i**(m_i/q_i))`, `R` the rational function of
+/// the integer exponents `e/q - sum m_i e_i/q_i`; then `m_i*q/q_i` is an integer (the
+/// independent classes generate a direct sum) and `sigma**q == c/prod(c_i**(m_i*q/q_i))`,
+/// the `c` the rational constants of the radicands, so `sigma` is locally constant.
+/// Only the powers with a fractional exponent are rewritten: an integer power of a
+/// radicand is a rational function. The radicals of the derivatives come first, so
+/// that these are not rewritten (refused when they depend on each other). A radical
+/// whose class has an order `d` with `1 < d < q` over the others, `d` and `e == q/d`
+/// coprime, is `B**(a/d)*(B**(1/e))**b` with `a*e + b*d == 1`: `B**(1/d)` is independent of
+/// the others and `B**(1/e)` a product of them (`(x**2 - 1)**(1/6)` next to `sqrt(x - 1)`
+/// and `sqrt(x + 1)`). Unchanged when a radicand is not a rational function over the
+/// rationals, or `d` and `e` are not coprime (then `B**(1/q)` is a nested radical over
+/// the field of the others: `(x**2 - 1)**(1/4)` next to `sqrt(x - 1)` and `sqrt(x + 1)`,
+/// refused by [`radical_degree`]).
+pub fn radical_classes(etas: &[Basic], g: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<RadicalClass>)> {
     let unchanged = || Ok((g.clone(), Vec::new()));
-    let two: Int = Int::from(2);
-    let mut bases: Vec<Basic> = Vec::new();
+    let mut radicands: Vec<(Basic, u32)> = Vec::new();
     for expression in etas.iter().chain(std::iter::once(g)) {
         for radical in smaller_first(radicals(expression, x)) {
             let base: &Basic = &radical.args()[0];
-            if radical.args()[1].as_rational().map(denom) != Some(two.clone())
-                || !is_rational(base, std::slice::from_ref(x))
-            {
+            if !is_rational(base, std::slice::from_ref(x)) || !irrational_constants(base).is_empty() {
                 return unchanged();
             }
-            if !bases.contains(base) {
-                bases.push(base.clone());
-            }
+            join_index(&mut radicands, base, exponent_denominator(&radical)?);
         }
     }
     let eta_bases: Vec<Basic> = etas
@@ -1127,103 +2182,168 @@ fn square_root_classes(etas: &[Basic], g: &Basic, x: &Basic) -> PolyResult<(Basi
         .flat_map(|eta| radicals(eta, x))
         .map(|radical| radical.args()[0].clone())
         .collect();
-    let mut data: Vec<(Basic, Vec<(Basic, i64)>)> = Vec::new();
-    for base in &bases {
-        let Some(found) = odd_factors(base, x)? else {
+    let dependent_etas = || {
+        refused(format!(
+            "the radicals of the derivatives {} are dependent",
+            Basic::new(Head::Tuple, etas.to_vec())
+        ))
+    };
+    let mut data: Vec<(Rat, Vec<(Basic, i64)>)> = Vec::new();
+    let mut factors: Vec<Basic> = Vec::new();
+    for (base, _) in &radicands {
+        let Some((c, exponents)) = odd_factors(base, x)? else {
             return unchanged();
         };
-        data.push(found);
-    }
-    // Gaussian elimination over GF(2) on the sets of the factors of odd
-    // multiplicity, each pivot in its own vector only
-    let mut basis: Vec<BasisVector> = Vec::new();
-    let mut rule: Vec<(Basic, Basic)> = Vec::new();
-    let mut classes: Vec<SquareRootClass> = Vec::new();
-    for (index, (base, (c, exponents))) in bases.iter().zip(&data).enumerate() {
-        let mut odd: BTreeSet<Basic> = exponents
-            .iter()
-            .filter(|(_, e)| e % 2 != 0)
-            .map(|(p, _)| p.clone())
-            .collect();
-        let mut combination: BTreeSet<usize> = BTreeSet::new();
-        for row in &basis {
-            if odd.contains(&row.pivot) {
-                odd = &odd ^ &row.vector;
-                combination = &combination ^ &row.used;
+        let Some(content) = c.as_rational().cloned() else {
+            return unchanged();
+        };
+        for (p, _) in &exponents {
+            if !factors.contains(p) {
+                factors.push(p.clone());
             }
         }
-        if !odd.is_empty() {
-            let pivot: Basic = smaller_first(odd.iter().cloned().collect()).swap_remove(0);
-            combination.insert(index);
-            for row in basis.iter_mut() {
-                if row.vector.contains(&pivot) {
-                    row.vector = &row.vector ^ &odd;
-                    row.used = &row.used ^ &combination;
+        data.push((content, exponents));
+    }
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    let mut classes: Vec<RadicalClass> = Vec::new();
+    // the independent radicals, each with the index of the radical of its base
+    // which generates the group (the index of the base, or the part d of the
+    // split below), and the group generated by their classes, each element with
+    // its coordinates m_i (0 <= m_i < q_i) over them
+    let mut independent: Vec<(usize, i64)> = Vec::new();
+    let mut group: BTreeMap<Vec<Rat>, Vec<i64>> = BTreeMap::from([(vec![Rat::ZERO; factors.len()], Vec::new())]);
+    for (index, ((base, q), (c, exponents))) in radicands.iter().zip(&data).enumerate() {
+        crate::timeout::check()?;
+        let q: i64 = i64::from(*q);
+        let vector: Vec<Rat> = factors
+            .iter()
+            .map(|p| modulo_one(&rat(multiplicity(exponents, p), q)))
+            .collect();
+        let times = |k: i64| -> Vec<Rat> { vector.iter().map(|v| modulo_one(&(v * rat(k, 1)))).collect() };
+        // the order d of the class over the group: q for an independent radical
+        let mut order: i64 = 1;
+        while !group.contains_key(&times(order)) {
+            order += 1;
+        }
+        // base**(1/q) == base**(a/d)*base**(b/e), q == d*e, a*e + b*d == 1
+        // (principal powers: both sides are exp(log(base)/q)); base**(1/d) is
+        // independent, base**(1/e) a product of the others when d and e are
+        // coprime ((x**2 - 1)**(1/6) next to sqrt(x - 1) and sqrt(x + 1))
+        let dependent: i64 = q / order;
+        let mut a: i64 = 0;
+        if order > 1 {
+            if small_gcd(order as u32, dependent as u32) != 1 || group.len() * order as usize > MAX_GROUP {
+                return unchanged();
+            }
+            a = (0..order)
+                .find(|j| j * dependent % order == 1)
+                .expect("an inverse modulo a coprime number");
+            let step: Vec<Rat> = times(dependent);
+            let mut larger: BTreeMap<Vec<Rat>, Vec<i64>> = BTreeMap::new();
+            for (element, m) in &group {
+                for k in 0..order {
+                    let shifted: Vec<Rat> = element
+                        .iter()
+                        .zip(&step)
+                        .map(|(u, w)| modulo_one(&(u + rat(k, 1) * w)))
+                        .collect();
+                    let mut coordinates: Vec<i64> = m.clone();
+                    coordinates.push(k);
+                    larger.insert(shifted, coordinates);
                 }
             }
-            basis.push(BasisVector {
-                pivot,
-                vector: odd,
-                used: combination,
-            });
-            continue;
+            group = larger;
+            independent.push((index, order));
+            if dependent == 1 {
+                continue;
+            }
         }
         if eta_bases.contains(base) {
-            return Err(refused(format!(
-                "the square roots of the derivatives {} are dependent",
-                Basic::new(Head::Tuple, etas.to_vec())
-            )));
+            return Err(dependent_etas());
         }
-        // base == square*r**2*prod(bases[i] for i in combination)
-        let mut square: Basic = c.clone();
-        let mut rest: Vec<(Basic, i64)> = exponents.clone();
-        for i in &combination {
-            square = mul(&[square, pw(&data[*i].0, &int(-1))?])?;
-            for (factor, multiplicity) in &data[*i].1 {
-                match rest.iter_mut().find(|(p, _)| p == factor) {
-                    Some(entry) => entry.1 -= multiplicity,
-                    None => rest.push((factor.clone(), -multiplicity)),
+        let Some(coordinates) = group.get(&times(order)) else {
+            return Err(PolyError::Value(format!("the class of {} is not in its group", base)));
+        };
+        let not_a_product = || {
+            refused(format!(
+                "the radical {}**(1/{}) is not a product of the others",
+                base, dependent
+            ))
+        };
+        // base**(1/e) == sigma*R*prod(B_i**(m_i/q_i)), sigma**e == power,
+        // e == dependent
+        let mut power: Rat = c.clone();
+        let mut others: Vec<(usize, Rat)> = Vec::new();
+        for ((i, generator), m) in independent.iter().zip(coordinates) {
+            if *m == 0 || *i == index {
+                continue;
+            }
+            let ratio: Rat = rat(m * dependent, *generator);
+            if !ratio.is_int() {
+                return Err(not_a_product());
+            }
+            power /= QQ.pow_signed(&data[*i].0, small(&numer(&ratio))?)?;
+            others.push((*i, rat(*m, *generator)));
+        }
+        let mut rational: Vec<Basic> = Vec::new();
+        for p in &factors {
+            let mut total: Rat = rat(multiplicity(exponents, p), dependent);
+            for (i, e) in &others {
+                total -= e * rat(multiplicity(&data[*i].1, p), 1);
+            }
+            if !total.is_int() {
+                return Err(not_a_product());
+            }
+            if !total.is_zero() {
+                rational.push(pw(p, &Basic::from_rational(total))?);
+            }
+        }
+        let multiple: Basic = mul(&rational)?;
+        let value: Basic =
+            if rational.is_empty() && others.len() == 1 && others[0].1 == rat(1, dependent) && !rat_is_negative(&power)
+            {
+                // base == power*B_1 with power > 0: (power*B_1)**(1/e) ==
+                // power**(1/e)*B_1**(1/e) for the principal branches
+                pw(&Basic::from_rational(power.clone()), &small_rational(1, dependent))?
+            } else {
+                let mut quotient: Vec<Basic> = vec![pw(base, &small_rational(1, dependent))?, pw(&multiple, &int(-1))?];
+                for (i, e) in &others {
+                    quotient.push(pw(&radicands[*i].0, &Basic::from_rational(-e.clone()))?);
                 }
-            }
-        }
-        let mut factors: Vec<Basic> = Vec::new();
-        for (factor, multiplicity) in &rest {
-            if *multiplicity != 0 {
-                factors.push(pw(factor, &int(multiplicity.div_euclid(2)))?);
-            }
-        }
-        let r: Basic = mul(&factors)?;
-        let sigma: Basic = crate::core::symbol::Dummy::new("sigma", &[]).0;
-        let others: Vec<&Basic> = combination.iter().map(|i| &bases[*i]).collect();
-        let mut value: Vec<Basic> = vec![pw(base, &small_rational(1, 2))?, pw(&r, &int(-1))?];
-        for b in &others {
-            value.push(pw(b, &small_rational(-1, 2))?);
-        }
-        classes.push(SquareRootClass {
-            symbol: sigma.clone(),
-            value: mul(&value)?,
-            square: square.clone(),
-        });
-        for atom in atoms(g, &|n| n.is_pow() && n.args()[0] == *base) {
+                mul(&quotient)?
+            };
+        let class: RadicalClass = RadicalClass::new("sigma", value, dependent, power.clone());
+        for atom in atoms(g, &|n| {
+            // only the powers base**(k/q) with a fractional exponent: an
+            // integer power of the radicand (the (x**2 - 1)**(-2) next to
+            // sqrt(x**2 - 1)) is a rational function and stays as it is
+            n.is_pow() && n.args()[0] == *base && !is_integer_class(&n.args()[1])
+        }) {
             let Some(exponent) = atom.args()[1].as_rational() else {
                 continue;
             };
-            // sigma**k == sigma**(k % 2)*square**((k - k % 2)/2): no
-            // negative powers of sigma
-            let k: Int = numer(exponent);
-            let (half, parity) = div_mod_floor(&k, &two);
-            let power: Basic = Basic::integer(k.clone());
-            let mut factors: Vec<Basic> = vec![
-                pw(&sigma, &Basic::integer(parity))?,
-                pw(&square, &Basic::integer(half))?,
-                pw(&r, &power)?,
+            // base**(k/q) == base**(j/d)*(base**(1/e))**n with k == j*e
+            // + n*d, 0 <= j < d (j == k*a mod d, as a*e == 1 mod d), and
+            // sigma**n == sigma**(n % e)*power**(n // e): no negative
+            // powers of sigma
+            let k: i64 = small(&numer(&(exponent * rat(q, 1))))?;
+            let j: i64 = (k % order * a).rem_euclid(order);
+            let n: i64 = (k - j * dependent).div_euclid(order);
+            let mut image: Vec<Basic> = vec![
+                pw(base, &small_rational(j, order))?,
+                pw(&class.symbol, &int(n.rem_euclid(dependent)))?,
+                pw(&Basic::from_rational(power.clone()), &int(n.div_euclid(dependent)))?,
+                pw(&multiple, &int(n))?,
             ];
-            for b in &others {
-                factors.push(pw(b, &Basic::rational(k.clone(), two.clone())?)?);
+            for (i, e) in &others {
+                image.push(pw(&radicands[*i].0, &Basic::from_rational(e * rat(n, 1)))?);
             }
-            let image: Basic = mul(&factors)?;
-            rule.push((atom.clone(), image));
+            rule.push((atom.clone(), mul(&image)?));
         }
+        classes.push(class);
+    }
+    if etas.iter().all(|eta| irrational_constants(eta).is_empty()) {
+        constant_classes(g, &mut rule, &mut classes)?;
     }
     if rule.is_empty() {
         return unchanged();
@@ -1231,18 +2351,129 @@ fn square_root_classes(etas: &[Basic], g: &Basic, x: &Basic) -> PolyResult<(Basi
     Ok((xrep(g, &rule)?, classes))
 }
 
-/// The polynomial in the functions (the first `k` exponents) and the sigmas as its
-/// components `sigma**S`, `S` a vector of zeros and ones (`sigma**2 == square`)
+/// The irrational constants of `g` (outside its radicals of the variable, whose
+/// radicands are over the rationals) as symbols: `c**(p/q)` as `tau**(k % L)*c**(k // L)`,
+/// `tau == c**(1/L)`, `L` the least common multiple of the indices of `c` and `k == p*L/q`
+/// (the principal powers satisfy `c**(k/L) == (c**(1/L))**k`), and `I` as a `tau` with
+/// `tau**2 == -1` (`_constant_classes`).
+fn constant_classes(g: &Basic, rule: &mut Vec<(Basic, Basic)>, classes: &mut Vec<RadicalClass>) -> PolyResult<()> {
+    let constants: Vec<Basic> = smaller_first(irrational_constants(g));
+    let mut indices: Vec<(Basic, u32)> = Vec::new();
+    let mut unit: bool = false;
+    for node in &constants {
+        if node.is_pow() {
+            join_index(&mut indices, &node.args()[0], exponent_denominator(node)?);
+        } else {
+            unit = true;
+        }
+    }
+    for (base, index) in &indices {
+        let Some(power) = base.as_rational() else {
+            continue;
+        };
+        let common: Int = Int::from(*index);
+        let value: Basic = pw(base, &small_rational(1, i64::from(*index)))?;
+        let class: RadicalClass = RadicalClass::new("tau", value, i64::from(*index), power.clone());
+        for node in constants.iter().filter(|n| n.is_pow() && n.args()[0] == *base) {
+            let Some(exponent) = node.args()[1].as_rational() else {
+                continue;
+            };
+            let (whole, rest) = div_mod_floor(&numer(&(exponent * Rat::from(common.clone()))), &common);
+            let image: Basic = mul(&[
+                pw(&class.symbol, &Basic::integer(rest))?,
+                pw(base, &Basic::integer(whole))?,
+            ])?;
+            rule.push((node.clone(), image));
+        }
+        classes.push(class);
+    }
+    if unit {
+        let class: RadicalClass = RadicalClass::new("tau", Basic::imaginary_unit(), 2, rat(-1, 1));
+        rule.push((Basic::imaginary_unit(), class.symbol.clone()));
+        classes.push(class);
+    }
+    Ok(())
+}
+
+/// Whether the monomials `prod(s_j**k_j)`, `0 <= k_j < index_j`, are linearly independent
+/// over the rationals for every choice of the roots `s_j` of `s**index_j == power_j` (the
+/// values the locally constant symbols take). Then a combination `sum_K s**K f_K` with
+/// the `f_K` in a field `K` regular over `Q` has an elementary integral only when every
+/// `f_K` has one: the traces from `K(s, ...)` to `K` of `s**(-J)` times a Liouville form of
+/// the integral are Liouville forms (the conjugations fix `K` and commute with the
+/// derivation), and they isolate `f_J` because the monomials are a basis of `Q(s)`
+/// \[Bronstein\] (section 5.1, Liouville's theorem) (`_independent`).
+///
+/// The algebra `A = Q[s]/(s_j^{q_j} - c_j)` has dimension `D = prod q_j`; every choice of
+/// the roots is a homomorphism `phi` to the complex numbers. When the characteristic
+/// polynomial of the multiplication by `alpha = sum t_j s_j` is irreducible over the
+/// rationals, `phi(alpha)` has degree `D`, so `Q(phi(s))`, spanned by the `D` monomials,
+/// has degree `D` and they are a basis. `false` when it is not (for the first few `t`) or
+/// `D` is above 32.
+pub fn independent(classes: &[RadicalClass]) -> PolyResult<bool> {
+    let mut sizes: Vec<u32> = Vec::new();
+    let mut dimension: i64 = 1;
+    for c in classes {
+        dimension = dimension.saturating_mul(c.index);
+        if dimension > 32 {
+            return Ok(false);
+        }
+        sizes.push(c.index as u32);
+    }
+    let size: usize = dimension as usize;
+    // s_j*b_j, b_j the denominator of the power: an integer power a_j*b_j**(q_j - 1)
+    let powers: Vec<Int> = classes
+        .iter()
+        .map(|c| numer(&c.power) * denom(&c.power).pow(c.index as usize - 1))
+        .collect();
+    let monomials: Vec<Monomial> = exponent_vectors(&sizes);
+    let position: HashMap<&Monomial, usize> = monomials.iter().enumerate().map(|(i, m)| (m, i)).collect();
+    for attempt in 0..3u32 {
+        crate::timeout::check()?;
+        let mut rows: Vec<Vec<Int>> = vec![vec![Int::ZERO; size]; size];
+        for (column, m) in monomials.iter().enumerate() {
+            for (j, (q, a)) in sizes.iter().zip(&powers).enumerate() {
+                let weight: Int = Int::from(j + 1).pow(attempt as usize + 1) + Int::from(attempt);
+                let mut image: Monomial = m.clone();
+                image[j] += 1;
+                let factor: Int = if image[j] == *q {
+                    image[j] = 0;
+                    weight * a
+                } else {
+                    weight
+                };
+                rows[position[&image]][column] += factor;
+            }
+        }
+        let chi: Vec<Int> = DomainMatrix::new(rows, ZZ, None)?.charpoly()?;
+        if dup_zz_irreducible_p(&chi, &ZZ)? {
+            return Ok(true);
+        }
+        if dup_sqf_p(&chi, &ZZ) {
+            // reducible and squarefree: some choice of the roots gives a
+            // combination of degree below D
+            return Ok(false);
+        }
+    }
+    Ok(false)
+}
+
+/// The polynomial in the functions (the first `k` exponents) and the class symbols as
+/// its components `prod(s_j**K_j)`, `0 <= K_j < index_j` (`s_j**index_j == power_j`)
 /// (`_components`).
-fn components(p: &Polynomial, k: usize, classes: &[SquareRootClass]) -> PolyResult<BTreeMap<Vec<i64>, Polynomial>> {
+fn components(p: &Polynomial, k: usize, classes: &[RadicalClass]) -> PolyResult<BTreeMap<Vec<i64>, Polynomial>> {
     let mut components: BTreeMap<Vec<i64>, Polynomial> = BTreeMap::new();
     for (exponents, c) in p {
-        let signs: Vec<i64> = exponents[k..].iter().map(|e| e.rem_euclid(2)).collect();
+        let mut powers: Vec<i64> = Vec::new();
         let mut factors: Vec<Basic> = vec![c.clone()];
         for (class, e) in classes.iter().zip(&exponents[k..]) {
-            factors.push(pw(&class.square, &int(e.div_euclid(2)))?);
+            powers.push(e.rem_euclid(class.index));
+            factors.push(pw(
+                &Basic::from_rational(class.power.clone()),
+                &int(e.div_euclid(class.index)),
+            )?);
         }
-        let part: &mut Polynomial = components.entry(signs).or_default();
+        let part: &mut Polynomial = components.entry(powers).or_default();
         accumulate(part, exponents[..k].to_vec(), &mul(&factors)?)?;
     }
     components.retain(|_, part| !part.is_empty());
@@ -1253,7 +2484,6 @@ fn components(p: &Polynomial, k: usize, classes: &[SquareRootClass]) -> PolyResu
 mod tests {
     use super::*;
     use crate::core::parsing::parse;
-    use crate::numbers::rat;
 
     fn x() -> Basic {
         crate::core::symbol::Symbol::new("x", &[]).0
@@ -1287,5 +2517,99 @@ mod tests {
         assert!(third_kind_part(&parse("x**2/sqrt(1 - x**4)", true).unwrap(), &x())
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn integer_powers_of_a_radicand_stay() {
+        let e = |t: &str| parse(t, true).unwrap();
+        // the (x**2 - 1)**(-2) next to sqrt(x**2 - 1) was rewritten too, as if
+        // it were (x**2 - 1)**(-2/2)
+        let eta: Basic = e("1/(sqrt(x - 1)*sqrt(x + 1))");
+        let (g, classes) = radical_classes(&[eta], &e("sqrt(x**2 - 1)*y + y/(x**2 - 1)**2"), &x()).unwrap();
+        assert_eq!(classes.len(), 1);
+        assert_eq!((classes[0].index, classes[0].power.clone()), (2, Rat::ONE));
+        assert!(g.has(&e("(x**2 - 1)**(-2)")) && !g.has(&e("sqrt(x**2 - 1)")));
+        let y: Basic = crate::core::symbol::Symbol::new("y", &[]).0;
+        let rewritten = rewrite_radical(&e("sqrt(x**2 - 1)*sqrt(x) + x**2"), &x(), &y, 2).unwrap();
+        assert_eq!(rewritten, Some(e("sqrt(x**2 - 1)*y + x**2")));
+    }
+
+    #[test]
+    fn independent_constants() {
+        let decide = |pairs: &[(i64, i64)]| {
+            let classes: Vec<RadicalClass> = pairs
+                .iter()
+                .map(|(q, c)| RadicalClass::new("s", int(*c), *q, rat(*c, 1)))
+                .collect();
+            independent(&classes).unwrap()
+        };
+        for pairs in [
+            &[(2, 2)][..],
+            &[(3, 2)],
+            &[(2, -1)],
+            &[(2, 2), (2, 3)],
+            &[(2, 2), (3, 3)],
+        ] {
+            assert!(decide(pairs), "{:?}", pairs);
+        }
+        for pairs in [
+            &[(2, 1)][..],
+            &[(3, 8)],
+            &[(2, 2), (2, 8)],
+            &[(2, 2), (2, 3), (2, 6)],
+            &[(3, -1)],
+        ] {
+            assert!(!decide(pairs), "{:?}", pairs);
+        }
+    }
+
+    #[test]
+    fn values_of_the_symbols() {
+        let found = |q: i64, power: Rat| values(&RadicalClass::new("s", x(), q, power)).unwrap();
+        let third = |n: i64| rat(n, 3);
+        assert_eq!(
+            found(3, rat(-8, 27)),
+            Some(vec![
+                Cyclotomic::from([([0, 0, 0], third(1)), ([0, 1, 1], third(1))]),
+                Cyclotomic::from([([0, 0, 0], third(-2))]),
+                Cyclotomic::from([([0, 0, 0], third(1)), ([0, 1, 1], third(-1))]),
+            ])
+        );
+        assert_eq!(found(4, rat(-1, 1)), None);
+        assert_eq!(found(2, rat(2, 1)), None);
+    }
+
+    #[test]
+    fn isotypic_components_of_a_sum() {
+        let g: Basic = parse("1/x + x**2/(sqrt(x)*sqrt(x**2 + 1))", true).unwrap();
+        let found = isotypic_components(&g, &x()).unwrap().unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].c.to_string(), found[1].index), ("1/x".to_string(), 2));
+    }
+
+    // (the remainder of the first one came out acosh(x)/((x - 1)*(x + 1)): the integer
+    // power of the rewritten radicand was taken for a square root)
+    #[test]
+    fn answers_of_the_python() {
+        let cases: Vec<(&str, Option<(&str, &str)>)> = vec![
+            ("sqrt(x**2 - 1)*acosh(x) + acosh(x)/(x**2 - 1)**2", Some(("sqrt(x**2 - 1)*(-x**2/4 + x*sqrt(x - 1)*sqrt(x + 1)*acosh(x)/2 - acosh(x)**2/4)/(sqrt(x - 1)*sqrt(x + 1))", "Integral(acosh(x)/(x**2 - 1)**2, x)"))),
+            ("sqrt(x)*acosh(x**2)", Some(("2*x**(3/2)*acosh(x**2)/3", "Integral(-4*x**(5/2)/(3*sqrt(x**2 - 1)*sqrt(x**2 + 1)), x)"))),
+            ("x**(1/3)*acosh(x)", Some(("3*x**(4/3)*acosh(x)/4 - 9*x**(1/3)*sqrt(x - 1)*sqrt(x + 1)/16", "Integral(-3*x**(1/3)*sqrt(x - 1)*sqrt(x + 1)/(16*(x**3 - x)), x)"))),
+            ("sqrt(2)*log(x)/sqrt(x**3 + 1) + x*log(x)/sqrt(x**3 + 1)", Some(("0", "Integral(x*log(x)/sqrt(x**3 + 1) + sqrt(2)*log(x)/sqrt(x**3 + 1), x)"))),
+            ("log(x)*((x**2 - 1)**(1/3)*(2*x**2 - 2)**(1/3) + 1)", Some(("x*log(x) - x", "Integral(2**(1/3)*(x**2 - 1)**(2/3)*log(x), x)"))),
+            ("(sqrt(x**2 - 1) + 2*sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x", Some(("0", "Integral((2*sqrt(x - 1)*sqrt(x + 1) + sqrt(x**2 - 1))*acosh(x)/x, x)"))),
+            ("(sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x", None),
+            ("(1 - x**2)**(1/3)*acosh(x) + sqrt(1 - x**2)*acosh(x)", Some(("sqrt(1 - x**2)*(-x**2/4 + x*sqrt(x - 1)*sqrt(x + 1)*acosh(x)/2 - acosh(x)**2/4)/(sqrt(x - 1)*sqrt(x + 1))", "Integral((1 - x**2)**(1/3)*acosh(x), x)"))),
+            ("sqrt(x - 1)*sqrt(x + 1)*log(x) + ((x - 1)**3)**(1/3)*acosh(x)/(x + 1)", Some(("0", "Integral(sqrt(x - 1)*sqrt(x + 1)*log(x) + ((x - 1)**3)**(1/3)*acosh(x)/(x + 1), x)"))),
+            ("asin(x)/(sqrt(x) + sqrt(x + 2))", Some(("-2*sqrt(x)*sqrt(1 - x**2)/9 + 2*sqrt(1 - x**2)*sqrt(x + 2)/9 + (-x**(3/2)/3 + (x/3 + 2/3)*sqrt(x + 2))*asin(x)", "Integral(-sqrt(x)*sqrt(1 - x**2)/(9*(x**3 - x)) + sqrt(1 - x**2)*(8*x/9 + 13/9)*sqrt(x + 2)/(x**3 + 2*x**2 - x - 2), x)"))),
+        ];
+        for (text, expected) in cases {
+            let f: Basic = parse(text, true).unwrap();
+            let found = integrate_primitive_over_curve(&f, &x(), "log", "piecewise")
+                .unwrap()
+                .map(|(a, rest)| (a.to_string(), rest.to_string()));
+            let expected = expected.map(|(a, rest)| (a.to_string(), rest.to_string()));
+            assert_eq!(found, expected, "{}", text);
+        }
     }
 }
