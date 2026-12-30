@@ -45,3 +45,14 @@ def test_pullbacks_and_third_order_equations_are_reached() -> None:
     n = Rational(1, 3)
     square = dsolve_linear(x**2*y.diff(x, 3) + 3*x*y.diff(x, 2) + (4*x**2 + 1 - 4*n**2)*y.diff(x) + 4*x*y, y)
     assert len(square) == 3 and all('besselj' in str(s) for s in square)
+
+
+def test_creative_telescoping_comes_before_the_slow_strategies() -> None:
+    # exp(t*cos(x)) over (0, pi) is pi*besseli(0, t); the Laplace, parametric
+    # and series strategies took the whole time limit before Chyzak's
+    # algorithm was reached (integration round 31, task D4)
+    from sympy_extras.core import pi
+    from sympy_extras.functions import besseli, cos
+    from sympy_extras.integrals.definite import definite_integral
+    t = Symbol('t', positive=True)
+    assert definite_integral(exp(t*cos(x)), (x, 0, pi)) == pi*besseli(0, t)
