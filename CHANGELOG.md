@@ -8,6 +8,37 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 30, task TP
+
+- The logarithmic part of Trager's algorithm on a general curve with
+  symbolic parameters (new module
+  `integrals/curves_parametric_logs.py`, called by
+  `integrate_on_parametric_curve`, so by `curve_antiderivative`,
+  `curve_reduce` and `is_nonelementary_on_curve` with parameters): the
+  residues are the eigenvalues of `A/D'` on `O/D O`, their splitting
+  field over `Q(a, ...)` is built by primitive elements (factors over it
+  by Trager's norms), the divisors of a rational basis of the residues
+  come from idempotents lifted modulo `D**r`, the functions from linear
+  algebra over that field, and the torsion order from a good
+  specialisation of the parameters (with the linear algebra reduced
+  modulo a prime there first). `1/((x - a)*sqrt(x**2 + 1))`,
+  `x/((x**2 - a)*sqrt(x**4 + 1))`, `1/(x*(x**3 + a)**(1/3))`,
+  `(x**3 + a)**(1/3)/x**2`, `sqrt(a*x**2 + x)`,
+  `a/(x*(x**3 + 1)**(1/3))` and `1/((x - a)*sqrt(x**2 + b))` now have
+  antiderivatives (they were undecided, `None`), and
+  `1/((x - 1)*sqrt(x**3 + a))` is proved nonelementary for generic `a`
+  (undecided before). The answers hold for generic values of the
+  parameters, the coefficients and arguments of the logarithms written
+  with radicals of the parameters. Undecided as before: a nonzero residue
+  at a ramified pole, a field of the residues of degree above 12, no good
+  specialisation; a field without a tower of binomials and quadratics
+  gives the verdict without an antiderivative.
+- Changed: `curve_reduce` with parameters returns the whole
+  antiderivative and `0` when the integral is elementary (it returned
+  the Hermite part and the integrand left);
+  `ParametricCurveIntegral.hermite_part` and `hermite_remainder_expr`
+  give the Hermite reduction alone.
+
 ### Integration round, task A1
 
 - `risch_integrate` decides integrands with one radical whose radicand

@@ -50,13 +50,26 @@ field of constants of characteristic zero are run over `C` [Trager]_,
    generic integral **not elementary** (Trager's theorem). Two
    specialisations are tried, each within the time limit of the package.
 
-What is not done with parameters: the logarithmic part. The residues
-are then algebraic over `C`, at places above the roots of `D` defined
-over algebraic extensions of `C` (the Puiseux expansions and the number
-fields of :mod:`sympy_extras.polys.puiseux` are over the rationals), so
-when no criterion applies the integral is left **undecided** and the
-remainder `h` returned: an elementary part found by the Hermite
-reduction with the rest to integrate.
+5. **The logarithmic part** over the field of the residues
+   (:mod:`sympy_extras.integrals.curves_parametric_logs`, integration
+   round 30, task TP): the residues at the places above the roots of `D`
+   where the curve does not ramify are the eigenvalues of `A/D'` on
+   `\mathcal{O}/D\mathcal{O}`; their splitting field `K` over `C` is built
+   by primitive elements; the divisors of a `\mathbb{Q}`-basis of the
+   residues are sums of classes of places of the same residue, found by
+   idempotents, and a function with a multiple of each divisor by linear
+   algebra over `K`. On a curve of genus zero every divisor is principal;
+   otherwise the order of each divisor is that of its reduction at a good
+   specialisation of the parameters (Trager's torsion test, bounded there
+   by the reduction modulo primes), and a divisor whose reduction is not
+   torsion proves the integral **not elementary**. The sum `\sum_j c_j
+   u_j'/u_j` is checked to be `h` exactly over `K`; the coefficients and
+   the arguments of the logarithms are then written with radicals of the
+   parameters when every step of the tower of `K` is a binomial or a
+   quadratic. When the field of the residues is too large, a pole
+   ramifies, or no good specialisation is found, the integral is left
+   **undecided** with the remainder `h`, after step 4 for the moving
+   pole.
 
 **Generic parameters.** The computation divides by rational functions
 of the parameters: the elementary part is an antiderivative for the
@@ -607,9 +620,11 @@ class ParametricCurveIntegral:
     """The pieces of the integral of an algebraic integrand with
     parameters: the elementary part `g` of the Hermite reduction, the
     verdict ``nonelementary`` (``True`` when the integral is proved not
-    elementary for generic parameters, ``False`` when ``g`` is an
-    antiderivative, ``None`` when undecided) with its reason, and the
-    integrand left (in `z`, ``None`` when nothing is left)."""
+    elementary for generic parameters, ``False`` when the elementary part
+    is an antiderivative, ``None`` when undecided) with its reason, the
+    integrand left by the Hermite reduction (in `z`, ``None`` when nothing
+    is left) and the logarithms which integrate it when the integral is
+    elementary."""
 
     def __init__(self, transformed: _Transformed, g: Element[Constant], nonelementary: Optional[bool],
                  reason: str, remainder: Optional[Element[Constant]],
@@ -622,6 +637,7 @@ class ParametricCurveIntegral:
         #: ``'not torsion'`` or ``'residues'`` (the logarithmic part
         #: undecided)
         self.reason: Final[str] = reason
+        #: what the Hermite reduction leaves (``None`` when nothing)
         self.remainder: Final[Optional[Element[Constant]]] = remainder
         #: the logarithmic part when it accounts for the whole remainder of
         #: the Hermite reduction (``None`` otherwise)
@@ -649,7 +665,14 @@ class ParametricCurveIntegral:
         return self.transformed.to_x_expr(self.g)
 
     def remainder_expr(self) -> Expr:
-        """The remaining integrand in `x`."""
+        """The integrand left in `x`: zero when the logarithms account for
+        it (see :meth:`hermite_remainder_expr`)."""
+        if self.logarithms is not None and self.nonelementary is False:
+            return Integer(0)
+        return self.hermite_remainder_expr()
+
+    def hermite_remainder_expr(self) -> Expr:
+        """The integrand left by the Hermite reduction alone, in `x`."""
         if self.remainder is None:
             return Integer(0)
         T = self.transformed
@@ -700,7 +723,7 @@ def integrate_on_parametric_curve(f: ExprLike, x: Symbol) -> ParametricCurveInte
     logarithms = attempt(lambda: logarithmic_part(E, basis, orders, A, D, remainder, integrand.curve_coefficients),
                          settings.timeout, native=True)
     if logarithms is not None and logarithms.nonelementary is False:
-        return ParametricCurveIntegral(T, g, False, 'elementary', None, logarithms)
+        return ParametricCurveIntegral(T, g, False, 'elementary', remainder, logarithms)
     if logarithms is not None and logarithms.nonelementary is True:
         return ParametricCurveIntegral(T, g, True, logarithms.reason, remainder)
     if _not_torsion_at_a_specialisation(integrand, T, basis, orders, A, D):
@@ -937,28 +960,46 @@ def _not_torsion(rational_integrand: curves.AlgebraicIntegrand, T: curves._Trans
 
 def parametric_curve_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     """``(F, h)`` with ``f == F' + h`` for an algebraic function ``f`` with
-    parameters: the elementary part of the Hermite reduction and the
-    remaining integrand (zero when the integral is elementary), or
-    ``None`` when ``f`` is not such a function.
+    parameters: the elementary part found (with the logarithms when the
+    integral is elementary) and the remaining integrand (zero when the
+    integral is elementary), or ``None`` when ``f`` is not such a
+    function. When the logarithms have coefficients without an expression
+    in radicals of the parameters, ``F`` is the Hermite part alone and
+    ``h`` what it leaves.
 
     >>> from sympy_extras.core import symbols, Rational
     >>> from sympy_extras.integrals.curves_parametric import parametric_curve_reduce
     >>> x, a = symbols('x a')
-    >>> F, h = parametric_curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
+    >>> F, h = parametric_curve_reduce((x**2 - a)**Rational(1, 3), x)
     >>> F
-    -(a + x**3)**(1/3)/x
+    3*x*(-a + x**2)**(1/3)/5
+    >>> h
+    -2*a/(5*(-a + x**2)**(2/3))
     """
     try:
         result = integrate_on_parametric_curve(f, x)
-        return result.elementary_part(), result.remainder_expr()
     except ValueError:
         return None
+    try:
+        return result.elementary_part(), result.remainder_expr()
+    except ValueError:
+        # logarithms whose coefficients have no expression in radicals of
+        # the parameters: the Hermite reduction alone
+        return result.hermite_part(), result.hermite_remainder_expr()
 
 
 def parametric_curve_antiderivative(f: ExprLike, x: Symbol) -> Optional[Expr]:
     """An antiderivative of the algebraic function ``f`` with parameters
-    when the Hermite reduction leaves nothing to integrate (valid for the
-    values of the parameters at which it is defined), or ``None``."""
+    when its integral is elementary (valid for the values of the
+    parameters at which it is defined), or ``None``.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import sqrt
+    >>> from sympy_extras.integrals.curves_parametric import parametric_curve_antiderivative
+    >>> x, a = symbols('x a')
+    >>> parametric_curve_antiderivative(1/((x - a)*sqrt(x**2 + 1)), x)
+    log((a**2*x - a*sqrt(a**2 + 1)*sqrt(x**2 + 1) + a)/(-a*sqrt(a**2 + 1) + x*sqrt(a**2 + 1)))/sqrt(a**2 + 1)
+    """
     try:
         result = integrate_on_parametric_curve(f, x)
         if result.nonelementary is not False:
@@ -974,9 +1015,19 @@ def is_nonelementary_on_parametric_curve(f: ExprLike, x: Symbol) -> Optional[boo
     ``True`` when proved (Trager's criterion at infinity, a nonzero
     differential of the first kind, or a divisor of the residues not
     torsion at a specialisation of the parameters), ``False`` when the
-    Hermite reduction
-    leaves nothing to integrate, ``None`` when undecided (residues) or
-    ``f`` is not such a function."""
+    integral is elementary (the Hermite reduction and the logarithmic
+    part over the field of the residues), ``None`` when undecided
+    (residues) or ``f`` is not such a function.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import sqrt
+    >>> from sympy_extras.integrals.curves_parametric import is_nonelementary_on_parametric_curve
+    >>> x, a = symbols('x a')
+    >>> is_nonelementary_on_parametric_curve(x/((x**2 - a)*sqrt(x**4 + 1)), x)
+    False
+    >>> is_nonelementary_on_parametric_curve(1/((x - a)*sqrt(x**3 + 1)), x)
+    True
+    """
     try:
         return integrate_on_parametric_curve(f, x).nonelementary
     except ValueError:

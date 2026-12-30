@@ -12,15 +12,16 @@ computes the rest of Trager's algorithm [Trager]_, [Bronstein]_ with the
 field of constants `C`, without the Puiseux expansions of the rational
 case (whose number fields are over the rationals):
 
-1. **Regular poles.** Let `F_Y` be the monic polynomial of the integral
-   generator `Y` over `C[z]` and `D = D_0 D_1` with `D_1 = \gcd(D,
-   \operatorname{disc} F_Y)`. Above the roots of `D_0` the plane model
-   is smooth and the places unramified, so `B = C[z]/(D_0)[Y]/(F_Y)` is
-   a product of the residue fields of those places (an étale algebra)
-   and `O/D_0^r O = C[z]/(D_0^r)[Y]/(F_Y)`. The places above the roots
-   of `D_1` (singular points or ramification) must carry no residue:
-   `A = \sum_i A_i w_i` vanishes at all of them, `A^n \in D_1 O`;
-   otherwise nothing is decided here.
+1. **Unramified poles.** Let `\Delta` be the discriminant of the
+   integral basis (`\det \operatorname{Tr}(w_i w_j)`, whose roots are
+   the branch points) and `D = D_0 D_1` with `D_1 = \gcd(D, \Delta)`.
+   Above the roots of `D_0` the places are unramified, so `B = O/D_0 O`
+   (`O = \bigoplus_i C[z] w_i`, multiplied by the table of the basis)
+   is a product of the residue fields of those places, an étale algebra,
+   and `O/D_0^r O` the product of the local rings modulo `\pi^r`. The
+   places above the roots of `D_1` must carry no residue: `A = \sum_i
+   A_i w_i` vanishes at all of them, `A^n \in D_1 O`; otherwise nothing
+   is decided here.
 2. **Residues.** At a place `P` above a root `z_0` of `D_0`, `z - z_0`
    is a local parameter and the residue of `h\,dz` is `\alpha(P)` for
    `\alpha = A/D' \bmod D_0 \in B`. The residues are the eigenvalues of
@@ -109,7 +110,7 @@ from __future__ import annotations
 import random
 from fractions import Fraction
 from math import lcm
-from typing import Final, Generic, Optional, TypeVar
+from typing import Callable, Final, Generic, Optional, TypeVar
 
 from sympy_extras.core.add import add
 from sympy_extras.core.expr import Expr
@@ -118,15 +119,18 @@ from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import pow
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.ntheory.factor_ import factorint
+from sympy_extras.ntheory.generate import nextprime
 from sympy_extras.polys import densearith, densebasic, densetools
 from sympy_extras.polys.domains.domain import Domain
+from sympy_extras.polys.domains.finitefield import FiniteField
 from sympy_extras.polys.domains.fractionfield import FracElement
 from sympy_extras.polys.domains.polynomialring import PolynomialRing
 from sympy_extras.polys.domains.quotientfield import QuotientField
 from sympy_extras.polys.domains.rationalfield import QQ
 from sympy_extras.polys.domains.sparsefractionfield import SparseFracElement, SparseFractionField
-from sympy_extras.polys.euclidtools import dup_discriminant, dup_gcd, dup_invert
+from sympy_extras.polys.euclidtools import dup_gcd, dup_invert
 from sympy_extras.polys.functionfields import Element, FunctionField
+from sympy_extras.polys.galoistools import gf_factor_sqf
 from sympy_extras.polys.polytools import cancel, factor_list
 from sympy_extras.polys.polyutils import dict_from_expr
 from sympy_extras.polys.rings import PolyElement
@@ -138,6 +142,7 @@ from .curves_torsion import genus_of_orders, torsion_bound
 __all__ = ['ResidueField', 'LogarithmicTerm', 'LogarithmicPart', 'logarithmic_part', 'RESIDUE_FIELD_DEGREE']
 
 T = TypeVar('T')
+V = TypeVar('V')
 
 #: an element of the field `C` of the parameters
 Constant = SparseFracElement[Fraction]
@@ -574,27 +579,31 @@ def splitting_field(R: CPoly, C: SparseFractionField[Fraction]) -> tuple[Residue
 # The algebra O/D^r O at the regular poles
 
 class _Algebra(Generic[T]):
-    """`F[z]/(M)[Y]/(Y^n + a_{n-1} Y^{n-1} + \\cdots + a_0)`: elements as
-    the lists of their `n` coefficients in `Y` (lowest first),
-    polynomials in `z` reduced modulo `M`."""
+    """`O/M O` for the ring `O = \\bigoplus_i F[z] w_i` of the integral
+    elements, `w_i w_j = \\sum_k m_{ijk} w_k` (``table[i][j]`` the
+    polynomials `m_{ijk}`): elements as the lists of their `n`
+    coordinates, polynomials in `z` reduced modulo `M`."""
 
-    def __init__(self, F: Domain[T], modulus: list[T], monic: list[list[T]]) -> None:
+    def __init__(self, F: Domain[T], modulus: list[T], table: list[list[list[list[T]]]], unit: list[list[T]]
+                 ) -> None:
         R: PolynomialRing[T] = PolynomialRing(F, 'z')
         self.F: Final[Domain[T]] = F
         self.R: Final[PolynomialRing[T]] = R
         self.modulus: Final[list[T]] = modulus
-        self.n: Final[int] = len(monic)
-        self.monic: Final[list[list[T]]] = [R.rem(a, modulus) for a in monic]
+        self.n: Final[int] = len(unit)
+        self.table: Final[list[list[list[list[T]]]]] = [[[R.rem(c, modulus) for c in entry] for entry in row]
+                                                        for row in table]
+        self.unit: Final[list[list[T]]] = [R.rem(c, modulus) for c in unit]
         self.size: Final[int] = densebasic.dup_degree(modulus)
 
     def reduced(self, a: list[list[T]]) -> list[list[T]]:
         return [self.R.rem(c, self.modulus) for c in a]
 
     def one(self) -> list[list[T]]:
-        return [self.R.one] + [self.R.zero] * (self.n - 1)
+        return list(self.unit)
 
     def constant(self, c: T) -> list[list[T]]:
-        return [densebasic.dup_strip([c], self.F)] + [self.R.zero] * (self.n - 1)
+        return self.scaled(self.unit, c)
 
     def add(self, a: list[list[T]], b: list[list[T]]) -> list[list[T]]:
         return [self.R.add(u, v) for u, v in zip(a, b)]
@@ -607,30 +616,28 @@ class _Algebra(Generic[T]):
 
     def mul(self, a: list[list[T]], b: list[list[T]]) -> list[list[T]]:
         R = self.R
-        n = self.n
-        product: list[list[T]] = [R.zero] * (2 * n - 1)
+        M = self.modulus
+        result: list[list[T]] = [R.zero] * self.n
         for i, u in enumerate(a):
             if not u:
                 continue
             for j, v in enumerate(b):
-                if v:
-                    product[i + j] = R.add(product[i + j], R.mul(u, v))
-        for k in range(2 * n - 2, n - 1, -1):
-            c = R.rem(product[k], self.modulus)
-            if not c:
-                continue
-            product[k] = R.zero
-            for i in range(n):
-                if self.monic[i]:
-                    product[k - n + i] = R.sub(product[k - n + i], R.mul(c, self.monic[i]))
-        return [R.rem(c, self.modulus) for c in product[:n]]
+                if not v:
+                    continue
+                product = R.rem(R.mul(u, v), M)
+                if not product:
+                    continue
+                for k, m in enumerate(self.table[i][j]):
+                    if m:
+                        result[k] = R.add(result[k], R.mul(product, m))
+        return [R.rem(c, M) for c in result]
 
     def times_z(self, a: list[list[T]]) -> list[list[T]]:
         R = self.R
         return [R.rem(R.mul(c, [self.F.one, self.F.zero]), self.modulus) if c else c for c in a]
 
     def flatten(self, a: list[list[T]]) -> list[T]:
-        """The coordinates over `F` in the basis `z^j Y^k` (index `k
+        """The coordinates over `F` in the basis `z^j w_i` (index `i
         \\deg M + j`)."""
         result: list[T] = []
         for c in a:
@@ -646,79 +653,84 @@ def _lift(p: list[T], F: Domain[T]) -> list[list[T]]:
 # The data of the logarithmic part
 
 class _Setup(Generic[T]):
-    """The curve, the basis normal at infinity with its pole orders, the
-    regular part ``D`` of the denominator and the element `\\alpha = A/D'
-    \\bmod D` of `B = F[z]/(D)[Y]/(F_Y)` whose eigenvalues are the
-    residues, over the field of constants `F` (that of the parameters, or
-    the rationals at a specialisation)."""
+    """The pole orders at infinity of the basis, its table of
+    multiplication (``table[i][j]`` the coordinates of `w_i w_j`,
+    polynomials), the coordinates of `1`, the unramified part ``D`` of the
+    denominator and the coordinates of `\\alpha = A/D' \\bmod D` in `B = O/D
+    O`, whose eigenvalues are the residues, over the field of constants
+    `F` (that of the parameters, the rationals at a specialisation, or a
+    prime field for its reduction)."""
 
-    def __init__(self, E: FunctionField[T], basis: list[Element[T]], orders: list[int], D: list[T],
-                 alpha: list[list[T]]) -> None:
-        self.E: Final[FunctionField[T]] = E
-        self.F: Final[Domain[T]] = E.K
-        self.basis: Final[list[Element[T]]] = basis
+    def __init__(self, F: Domain[T], orders: list[int], D: list[T], alpha: list[list[T]],
+                 table: list[list[list[list[T]]]], unit: list[list[T]]) -> None:
+        self.F: Final[Domain[T]] = F
+        self.R: Final[PolynomialRing[T]] = PolynomialRing(F, 'z')
         self.orders: Final[list[int]] = orders
         self.D: Final[list[T]] = D
-        self.monic: Final[list[list[T]]] = E.monic_coefficients()
         self.alpha: Final[list[list[T]]] = alpha
+        self.table: Final[list[list[list[list[T]]]]] = table
+        self.unit: Final[list[list[T]]] = unit
         self._powers: dict[int, list[T]] = {}
-        self._basis_modulo: dict[int, list[list[list[T]]]] = {}
 
     def D_power(self, r: int) -> list[T]:
         found = self._powers.get(r)
         if found is None:
-            found = self.E.R.pow(self.D, r)
+            found = self.R.pow(self.D, r)
             self._powers[r] = found
         return found
 
-    def basis_modulo(self, r: int) -> list[list[list[T]]]:
-        """The coordinates in `Y` of the basis elements modulo `D^r` (their
-        denominators are prime to `D`)."""
-        found = self._basis_modulo.get(r)
-        if found is None:
-            R = self.E.R
-            M = self.D_power(r)
-            found = []
-            for w in self.basis:
-                coordinates: list[list[T]] = []
-                for c in w.coefficients:
-                    if not c.numer:
-                        coordinates.append(R.zero)
-                        continue
-                    if densebasic.dup_degree(c.denom) > 0:
-                        inverse = dup_invert(R.rem(c.denom, M), M, self.F)
-                    else:
-                        inverse = [self.F.invert(c.denom[0])]
-                    coordinates.append(R.rem(R.mul(c.numer, inverse), M))
-                found.append(coordinates)
-            self._basis_modulo[r] = found
-        return found
+
+def _setup_on(E: FunctionField[T], basis: list[Element[T]], orders: list[int], D: list[T], alpha: list[list[T]]
+              ) -> _Setup[T]:
+    """The :class:`_Setup` of the integral ``basis`` of ``E``."""
+    n = len(basis)
+    table: list[list[list[list[T]]]] = [[[] for _ in range(n)] for _ in range(n)]
+    for i in range(n):
+        for j in range(i, n):
+            table[i][j] = table[j][i] = _polynomial_coordinates(E, basis[i] * basis[j], basis)
+    return _Setup(E.K, orders, D, alpha, table, _polynomial_coordinates(E, E.one(), basis))
 
 
-class _Divisors(Generic[T]):
+def _polynomial_coordinates(E: FunctionField[T], e: Element[T], basis: list[Element[T]]) -> list[list[T]]:
+    """The coordinates of the integral element ``e`` in the integral
+    ``basis``, polynomials."""
+    result: list[list[T]] = []
+    for c in E.coordinates(e, basis):
+        if c.numer and densebasic.dup_degree(c.denom) > 0:
+            raise ValueError("an element which is not integral")
+        result.append(densearith.dup_mul_ground(c.numer, E.K.invert(c.denom[0]), E.K) if c.numer else [])
+    return result
+
+
+class _Divisors(Generic[T, V]):
     """The classes of places of the same residue over the extension `K`
-    of the field of constants (``residues`` the distinct eigenvalues of
-    `\\alpha`, all in `K`), their idempotents in `O/D^r O \\otimes K`,
-    and the search of a function with a given divisor."""
+    of the field of constants `F` (``residues`` the distinct eigenvalues
+    of `\\alpha`, all in `K`; ``embed`` the inclusion of the polynomials
+    over `F` into those over `K`), their idempotents in `O/D^r O \\otimes
+    K`, and the search of a function with a given divisor."""
 
-    def __init__(self, setup: _Setup[T], K: QuotientField[T], residues: list[list[T]]) -> None:
+    def __init__(self, setup: _Setup[T], K: Domain[V], embed: Callable[[list[T]], list[V]], residues: list[V]
+                 ) -> None:
         self.setup: Final[_Setup[T]] = setup
-        self.K: Final[QuotientField[T]] = K
-        self.residues: Final[list[list[T]]] = residues
-        self._algebras: dict[int, _Algebra[list[T]]] = {}
-        self._idempotents: dict[tuple[int, int], list[list[list[T]]]] = {}
-        self._columns: dict[tuple[int, int], list[list[list[list[T]]]]] = {}
+        self.K: Final[Domain[V]] = K
+        self.embed: Final[Callable[[list[T]], list[V]]] = embed
+        self.residues: Final[list[V]] = residues
+        self._algebras: dict[int, _Algebra[V]] = {}
+        self._idempotents: dict[tuple[int, int], list[list[V]]] = {}
+        self._columns: dict[tuple[int, int], list[list[list[V]]]] = {}
 
-    def algebra(self, r: int) -> _Algebra[list[T]]:
+    def algebra(self, r: int) -> _Algebra[V]:
         """`O/D^r O \\otimes K`."""
         found = self._algebras.get(r)
         if found is None:
-            F = self.setup.F
-            found = _Algebra(self.K, _lift(self.setup.D_power(r), F), [_lift(a, F) for a in self.setup.monic])
+            setup = self.setup
+            embed = self.embed
+            table = [[[embed(c) for c in entry] for entry in row] for row in setup.table]
+            found = _Algebra(self.K, embed(setup.D_power(r)), table, [embed(c) for c in setup.unit])
             self._algebras[r] = found
         return found
 
-    def idempotent(self, index: int, r: int) -> list[list[list[T]]]:
+    def idempotent(self, index: int, r: int) -> list[list[V]]:
         """The idempotent of the places whose residue is
         ``residues[index]`` modulo `D^r`: Lagrange's interpolation of the
         eigenvalues of `\\alpha` modulo `D`, then Newton's iteration `e
@@ -727,13 +739,12 @@ class _Divisors(Generic[T]):
         if found is not None:
             return found
         K = self.K
-        F = self.setup.F
         precision = max((p for i, p in self._idempotents if i == index and p <= r), default=0)
         if precision:
             e = self._idempotents[(index, precision)]
         else:
             B = self.algebra(1)
-            alpha = [_lift(a, F) for a in self.setup.alpha]
+            alpha = [self.embed(a) for a in self.setup.alpha]
             rho = self.residues[index]
             e = B.one()
             for j, sigma in enumerate(self.residues):
@@ -753,19 +764,20 @@ class _Divisors(Generic[T]):
             self._idempotents[(index, precision)] = e
         return e
 
-    def columns(self, index: int, r: int) -> list[list[list[list[T]]]]:
+    def columns(self, index: int, r: int) -> list[list[list[V]]]:
         """The products `w_i e` modulo `D^r` of the basis elements and the
         idempotent of the class ``index``."""
         found = self._columns.get((index, r))
         if found is None:
             e = self.idempotent(index, r)
             B = self.algebra(r)
-            F = self.setup.F
-            found = [B.mul([_lift(c, F) for c in w], e) for w in self.setup.basis_modulo(r)]
+            K = self.K
+            n = len(self.setup.unit)
+            found = [B.mul([[K.one] if j == i else [] for j in range(n)], e) for i in range(n)]
             self._columns[(index, r)] = found
         return found
 
-    def principal_multiple(self, coefficients: list[int], n: int) -> Optional[tuple[list[list[list[T]]], int]]:
+    def principal_multiple(self, coefficients: list[int], n: int) -> Optional[tuple[list[list[V]], int]]:
         """``(N, k)`` with `u = \\sum_i N_i w_i/D^k` of divisor `n
         \\sum_\\rho c_\\rho [\\rho]` (``coefficients`` the `c_\\rho`, in the
         order of the residues), or ``None`` when that divisor is not
@@ -781,29 +793,35 @@ class _Divisors(Generic[T]):
                 unknowns.append((i, s))
         if not unknowns:
             return None
-        rows: list[dict[int, list[T]]] = []
-        for index, c in enumerate(coefficients):
+        # the equations class by class, eliminated as they come: no
+        # solution as soon as the rank is the number of unknowns
+        pivots: dict[int, dict[int, V]] = {}
+        for index, c in sorted(enumerate(coefficients), key=lambda item: -abs(item[1])):
             r = n * c + k
             if r <= 0:
                 continue
             B = self.algebra(r)
-            columns: list[list[list[T]]] = []
+            columns: list[list[V]] = []
             for i, v in enumerate(self.columns(index, r)):
                 for s in range(degree_den - setup.orders[i] + 1):
                     columns.append(B.flatten(v))
                     v = B.times_z(v)
             for p in range(len(columns[0])):
                 row = {u: column[p] for u, column in enumerate(columns) if not K.is_zero(column[p])}
-                if row:
-                    rows.append(row)
-        if not rows:
-            return None
-        echelon = K.sparse_echelon(rows)
-        if len(echelon) == len(unknowns):
-            return None
+                if not row:
+                    continue
+                reduced = K.sparse_reduce([row], pivots)
+                if not reduced:
+                    continue
+                lead = min(reduced[0])
+                inverse = K.invert(reduced[0][lead])
+                pivots[lead] = {u: K.mul(value, inverse) for u, value in reduced[0].items()}
+                if len(pivots) == len(unknowns):
+                    return None
+        echelon = K.sparse_echelon(list(pivots.values()))
         kernel = K.nullspace([[row.get(u, K.zero) for u in range(len(unknowns))] for row in echelon], len(unknowns))
         solution = kernel[0]
-        N: list[list[list[T]]] = []
+        N: list[list[V]] = []
         for i, order in enumerate(setup.orders):
             top = degree_den - order
             coefficients_i = [K.zero] * max(top + 1, 0)
@@ -916,11 +934,13 @@ def _lifted_element(e: Element[T], E_K: FunctionField[list[T]], F: Domain[T]) ->
     return Element(E_K, [_lifted_fraction(c, F) for c in e.coefficients])
 
 
-def _monic_discriminant(E: FunctionField[T]) -> list[T]:
-    """The discriminant over `F[z]` of the monic polynomial of `Y`."""
-    R = E.R
-    monic = E.monic_coefficients()
-    return dup_discriminant([R.one] + list(reversed(monic)), R)
+def _basis_discriminant(E: FunctionField[T], basis: list[Element[T]]) -> list[T]:
+    """The discriminant `\\det(\\operatorname{Tr}(w_i w_j))` of the
+    integral basis, a polynomial whose roots are the branch points."""
+    d = E.discriminant(basis)
+    if densebasic.dup_degree(d.denom) > 0:
+        raise ValueError("a basis which is not integral")
+    return d.numer
 
 
 def _vanishes_at_all_places(E: FunctionField[Constant], basis: list[Element[Constant]], A: list[CPoly],
@@ -941,40 +961,25 @@ def _vanishes_at_all_places(E: FunctionField[Constant], basis: list[Element[Cons
     return True
 
 
-def _alpha(E: FunctionField[Constant], basis: list[Element[Constant]], A: list[CPoly], D: CPoly, D0: CPoly
-           ) -> list[CPoly]:
-    """`\\alpha = A/D' \\bmod D_0` in the powers of `Y`."""
+def _alpha(E: FunctionField[Constant], A: list[CPoly], D: CPoly, D0: CPoly) -> list[CPoly]:
+    """The coordinates of `\\alpha = A/D' \\bmod D_0` in the basis."""
     R = E.R
-    C = E.K
-    inverse = dup_invert(R.rem(R.diff(D), D0), D0, C)
-    alpha: list[CPoly] = [R.zero] * E.n
-    for a, w in zip(A, basis):
-        if not a:
-            continue
-        for k, c in enumerate(w.coefficients):
-            if not c.numer:
-                continue
-            if densebasic.dup_degree(c.denom) > 0:
-                denominator = dup_invert(R.rem(c.denom, D0), D0, C)
-            else:
-                denominator = [C.invert(c.denom[0])]
-            alpha[k] = R.rem(R.add(alpha[k], R.mul(R.mul(a, c.numer), denominator)), D0)
-    return [R.rem(R.mul(c, inverse), D0) for c in alpha]
+    inverse = dup_invert(R.rem(R.diff(D), D0), D0, E.K)
+    return [R.rem(R.mul(a, inverse), D0) for a in A]
 
 
 def _residue_polynomial(setup: _Setup[Constant]) -> CPoly:
     """The squarefree part of the characteristic polynomial of the
     multiplication by `\\alpha` on `B`: the residues are its roots."""
     C = setup.F
-    R = setup.E.R
-    n = setup.E.n
-    B: _Algebra[Constant] = _Algebra(C, setup.D, setup.monic)
+    n = len(setup.unit)
+    B: _Algebra[Constant] = _Algebra(C, setup.D, setup.table, setup.unit)
     d = densebasic.dup_degree(setup.D)
     rows: Matrix[Constant] = []
-    for k in range(n):
+    for i in range(n):
         for j in range(d):
-            unit: list[CPoly] = [R.zero] * n
-            unit[k] = [C.one] + [C.zero] * j
+            unit: list[CPoly] = [[] for _ in range(n)]
+            unit[i] = [C.one] + [C.zero] * j
             rows.append(B.flatten(B.mul(setup.alpha, unit)))
     return dup_sqf_part(_charpoly(rows, C), C)
 
@@ -994,14 +999,16 @@ def logarithmic_part(E: FunctionField[Constant], basis: list[Element[Constant]],
     genus = genus_of_orders(orders)
     if genus is None:
         return _undecided('constants')
-    bad = R.gcd(D, _monic_discriminant(E))
+    # the places above the roots of the discriminant of the integral basis
+    # are those which ramify
+    bad = R.gcd(D, _basis_discriminant(E, basis))
     if densebasic.dup_degree(bad) > 0 and not _vanishes_at_all_places(E, basis, A, bad):
-        # a residue at a singular point of the model or a ramified place
-        return _undecided('singular poles')
+        # a residue at a ramified place
+        return _undecided('ramified poles')
     D0 = R.exquo(D, bad)
     if densebasic.dup_degree(D0) < 1:
         return LogarithmicPart(True, 'first kind', None, [])
-    setup: _Setup[Constant] = _Setup(E, basis, orders, D0, _alpha(E, basis, A, D, D0))
+    setup: _Setup[Constant] = _setup_on(E, basis, orders, D0, _alpha(E, A, D, D0))
     try:
         field, residues = splitting_field(_residue_polynomial(setup), C)
     except ValueError:
@@ -1020,35 +1027,50 @@ def logarithmic_part(E: FunctionField[Constant], basis: list[Element[Constant]],
         for q in fractions_:
             m = lcm(m, q.denominator)
         divisors.append((residues[nonzero[index]], m, [int(q * m) for q in fractions_]))
-    generic: _Divisors[Constant] = _Divisors(setup, K, residues)
+    generic: _Divisors[Constant, KElement] = _Divisors(setup, K, lambda p: _lift(p, C), residues)
     special: Optional[_Special] = None
-    special_known = False
+    if genus > 0:
+        special = _good_specialisation(E, basis, setup, field, residues, curve_x, genus)
     E_K: FunctionField[KElement] = FunctionField([_lift(c, C) for c in E.curve], E.x, E.y, K)
     Kz = E_K.Kx
-    terms: list[LogarithmicTerm] = []
+    # the multiples n tried: 1 on a curve of genus zero (every divisor of
+    # degree zero is principal there); otherwise those not excluded at a
+    # good specialisation (see _Special); the first of every divisor
+    # before the linear algebra over K, the slow part
+    firsts: list[int] = []
     for beta, m, c in divisors:
-        found = generic.principal_multiple(c, 1)
-        order = 1
-        if found is None:
-            if genus == 0:
-                raise ValueError("a divisor of degree zero not principal on a curve of genus zero")
-            if not special_known:
-                special = _good_specialisation(setup, field, residues, curve_x, genus)
-                special_known = True
+        first = 1 if special is None else special.candidate(c, 0)
+        if first is None:
+            if special is not None and special.bound is not None:
+                # no multiple of delta(a_0) dividing the bound on the
+                # torsion is principal: delta(a_0) is not torsion, nor is
+                # delta
+                return LogarithmicPart(True, 'not torsion', field, [])
+            return _undecided('torsion')
+        firsts.append(first)
+    terms: list[LogarithmicTerm] = []
+    for (beta, m, c), first in zip(divisors, firsts):
+        found: Optional[tuple[list[KPoly], int]] = None
+        order: Optional[int] = first
+        while order is not None:
+            found = generic.principal_multiple(c, order)
+            if found is not None:
+                break
             if special is None:
+                if genus == 0:
+                    raise ValueError("a divisor of degree zero not principal on a curve of genus zero")
                 return _undecided('torsion')
-            reduction_order = special.order(c)
-            if reduction_order is None:
-                return _undecided('torsion')
-            if reduction_order == 0:
+            if special.principal(c, order):
+                # n delta(a_0) principal: were delta torsion, its order would
+                # be that of delta(a_0) (the reduction is injective on the
+                # torsion), a divisor of n, and n delta principal
                 return LogarithmicPart(True, 'not torsion', field, [])
-            order = reduction_order
-            if order > 1:
-                found = generic.principal_multiple(c, order)
-            if found is None:
-                # the divisor would have the order of its reduction (the
-                # reduction is injective on the torsion): not torsion
+            order = special.candidate(c, order)
+        if found is None or order is None:
+            if special is not None and special.bound is not None:
+                # no multiple of delta(a_0) dividing the bound is principal
                 return LogarithmicPart(True, 'not torsion', field, [])
+            return _undecided('torsion')
         N, k = found
         u = E_K.zero()
         for N_i, w in zip(N, basis):
@@ -1114,36 +1136,72 @@ def _divisors_of(bound: int) -> list[int]:
     return sorted(divisors)
 
 
+#: the primes tried for the reduction of a specialisation (each must have
+#: a root of the minimal polynomial of the number field)
+_PRIMES_FROM: Final = 2**30
+_PRIMES_TRIED: Final = 40
+
+
 class _Special:
-    """A good specialisation of the parameters (see the module
-    docstring): the classes of places over the number field of a place of
-    `K` above it, and the bound on the torsion of the Jacobian over that
-    field (``None`` without one)."""
+    """A good specialisation `a_0` of the parameters (see the module
+    docstring): the classes of places over the number field `K_0 =
+    \\mathbb{Q}[t]/(\\varphi)` of a place of `K` above `a_0`, the bound on
+    the torsion of the Jacobian over `K_0` (``None`` without one), and the
+    reduction of the whole linear algebra modulo a prime `p` at a root of
+    `\\varphi` modulo `p` (``None`` without one). The reduction of a matrix
+    has a rank at most that of the matrix: a multiple without a principal
+    function modulo `p` has none over `K_0`."""
 
-    def __init__(self, divisors: _Divisors[Fraction], bound: Optional[int]) -> None:
-        self.divisors: Final[_Divisors[Fraction]] = divisors
+    def __init__(self, setup0: _Setup[Fraction], phi: list[Fraction], residues0: list[list[Fraction]],
+                 bound: Optional[int], modular: Optional[_Divisors[int, int]]) -> None:
+        self.setup0: Final[_Setup[Fraction]] = setup0
+        self.phi: Final[list[Fraction]] = phi
+        self.residues0: Final[list[list[Fraction]]] = residues0
         self.bound: Final[Optional[int]] = bound
+        self.modular: Final[Optional[_Divisors[int, int]]] = modular
+        self._exact: Optional[_Divisors[Fraction, list[Fraction]]] = None
 
-    def order(self, coefficients: list[int]) -> Optional[int]:
-        """The order of the reduction of the divisor `\\sum_\\rho c_\\rho
-        [\\rho]`: ``0`` when it is proved not torsion (no principal
-        multiple up to the bound), ``None`` when not found without a
-        bound."""
-        multiples = _divisors_of(self.bound) if self.bound is not None else list(range(1, TORSION_BOUND + 1))
-        for n in multiples:
-            if self.divisors.principal_multiple(coefficients, n) is not None:
+    def multiples(self) -> list[int]:
+        """The multiples `n` tried: the divisors of the bound, or all `n`
+        up to :data:`TORSION_BOUND` without one."""
+        return _divisors_of(self.bound) if self.bound is not None else list(range(1, TORSION_BOUND + 1))
+
+    def candidate(self, coefficients: list[int], after: int) -> Optional[int]:
+        """The first multiple `n > after` of the divisor `\\delta(a_0) =
+        \\sum_\\rho c_\\rho [\\rho(a_0)]` which may be principal (not
+        excluded modulo `p`), ``None`` when none is."""
+        modular = self.modular
+        for n in self.multiples():
+            if n <= after:
+                continue
+            if modular is None or modular.principal_multiple(coefficients, n) is not None:
                 return n
-        return 0 if self.bound is not None else None
+        return None
+
+    def principal(self, coefficients: list[int], n: int) -> bool:
+        """Whether `n \\delta(a_0)` is principal (over `K_0`)."""
+        if self._exact is None:
+            self._exact = _Divisors(self.setup0, QuotientField(QQ, self.phi), lambda p: _lift(p, QQ),
+                                    self.residues0)
+        return self._exact.principal_multiple(coefficients, n) is not None
 
 
-def _good_specialisation(setup: _Setup[Constant], field: ResidueField, residues: list[KElement],
-                         curve_x: list[CPoly], genus: int) -> Optional[_Special]:
+def _good_specialisation(E: FunctionField[Constant], basis: list[Element[Constant]], setup: _Setup[Constant],
+                         field: ResidueField, residues: list[KElement], curve_x: list[CPoly], genus: int
+                         ) -> Optional[_Special]:
     """The first good specialisation of the parameters among
     :data:`SPECIALISATIONS` points, ``None`` when none is."""
-    generic_degree = _total_degree(setup.E.curve)
+    Kz = E.Kx
+    # alpha as a function on the curve (integral), to be specialised and
+    # written in the integral basis at the point
+    alpha = E.zero()
+    for a, w in zip(setup.alpha, basis):
+        if a:
+            alpha = alpha + w.scaled(Kz.from_ring(a))
+    generic_degree = _total_degree(E.curve)
     for point in _points(len(field.C.names)):
         try:
-            special = _specialisation(setup, field, residues, curve_x, genus, generic_degree, point)
+            special = _specialisation(E, setup, alpha, field, residues, curve_x, genus, generic_degree, point)
         except (ValueError, ZeroDivisionError, ArithmeticError):
             special = None
         if special is not None:
@@ -1151,14 +1209,22 @@ def _good_specialisation(setup: _Setup[Constant], field: ResidueField, residues:
     return None
 
 
-def _specialisation(setup: _Setup[Constant], field: ResidueField, residues: list[KElement], curve_x: list[CPoly],
-                    genus: int, generic_degree: int, point: list[Fraction]) -> Optional[_Special]:
+def _specialised_fraction(c: FracElement[Constant], point: list[Fraction]) -> Optional[FracElement[Fraction]]:
+    numerator = _specialised_poly(c.numer, point)
+    denominator = _specialised_poly(c.denom, point)
+    if numerator is None or denominator is None or not denominator:
+        return None
+    return FracElement(numerator, denominator)
+
+
+def _specialisation(E: FunctionField[Constant], setup: _Setup[Constant], alpha: Element[Constant],
+                    field: ResidueField, residues: list[KElement], curve_x: list[CPoly], genus: int,
+                    generic_degree: int, point: list[Fraction]) -> Optional[_Special]:
     """The data of the logarithmic part at ``point`` when it is a good
     specialisation, ``None`` otherwise."""
-    E = setup.E
     curve0: list[list[Fraction]] = []
-    for c in E.curve:
-        v = _specialised_poly(c, point)
+    for coefficient in E.curve:
+        v = _specialised_poly(coefficient, point)
         if v is None:
             return None
         curve0.append(v)
@@ -1166,26 +1232,44 @@ def _specialisation(setup: _Setup[Constant], field: ResidueField, residues: list
         return None
     D0 = _specialised_poly(setup.D, point)
     minpoly0 = _specialised_poly(field.minpoly, point)
-    alpha0: list[list[Fraction]] = []
-    for a in setup.alpha:
-        v = _specialised_poly(a, point)
-        if v is None:
-            return None
-        alpha0.append(v)
     if D0 is None or minpoly0 is None:
         return None
     if densebasic.dup_degree(D0) != densebasic.dup_degree(setup.D) or not _is_squarefree(D0, QQ):
         return None
-    E0: FunctionField[Fraction] = FunctionField(curve0, E.x, E.y, QQ)
-    discriminant0 = _monic_discriminant(E0)
-    if not discriminant0 or densebasic.dup_degree(E0.R.gcd(D0, discriminant0)) > 0:
-        return None
     if not _is_squarefree(minpoly0, QQ):
+        return None
+    E0: FunctionField[Fraction] = FunctionField(curve0, E.x, E.y, QQ)
+    if not E0.unit or densebasic.dup_degree(E0.unit) != densebasic.dup_degree(E.unit):
         return None
     basis0 = E0.normal_basis()
     orders0 = E0.pole_orders_at_infinity(basis0)
+    # the same genus, and the curve still absolutely irreducible (its
+    # functions without poles the constants)
     if genus_of_orders(orders0) != genus:
         return None
+    R0 = E0.R
+    # the places above the roots of D stay unramified
+    if densebasic.dup_degree(R0.gcd(D0, _basis_discriminant(E0, basis0))) > 0:
+        return None
+    coefficients0: list[FracElement[Fraction]] = []
+    for fraction_ in alpha.coefficients:
+        if not fraction_.numer:
+            coefficients0.append(E0.Kx.zero)
+            continue
+        v0 = _specialised_fraction(fraction_, point)
+        if v0 is None:
+            return None
+        coefficients0.append(E0.Kx.new(v0.numer, v0.denom))
+    alpha0: list[list[Fraction]] = []
+    for c in E0.coordinates(Element(E0, coefficients0), basis0):
+        if not c.numer:
+            alpha0.append([])
+            continue
+        if densebasic.dup_degree(R0.gcd(c.denom, D0)) > 0:
+            return None
+        inverse = dup_invert(R0.rem(c.denom, D0), D0, QQ) if densebasic.dup_degree(c.denom) > 0 else \
+            [QQ.invert(c.denom[0])]
+        alpha0.append(R0.rem(R0.mul(c.numer, inverse), D0))
     # a place of K above the point: an irreducible factor of the minimal
     # polynomial there
     _, factors = QQ.factor_dense(minpoly0)
@@ -1201,10 +1285,65 @@ def _specialisation(setup: _Setup[Constant], field: ResidueField, residues: list
             return None
         residues0.append(reduced)
     x_curve: list[list[Fraction]] = []
-    for c in curve_x:
-        v = _specialised_poly(c, point)
+    for coefficient in curve_x:
+        v = _specialised_poly(coefficient, point)
         if v is None:
             return None
         x_curve.append(v)
     bound = torsion_bound(x_curve, genus, phi if len(phi) > 2 else None)
-    return _Special(_Divisors(_Setup(E0, basis0, orders0, D0, alpha0), K0, residues0), bound)
+    setup0 = _setup_on(E0, basis0, orders0, D0, alpha0)
+    return _Special(setup0, phi, residues0, bound, _modular_divisors(setup0, phi, residues0))
+
+
+def _identity(p: list[int]) -> list[int]:
+    return p
+
+
+def _mod(c: Fraction, Fp: FiniteField) -> int:
+    """The rational ``c`` modulo the prime (``ValueError`` when it divides
+    its denominator)."""
+    p = Fp.p
+    if c.denominator % p == 0:
+        raise ValueError("not integral at the prime")
+    return Fp.mul(c.numerator % p, Fp.invert(c.denominator % p))
+
+
+def _mod_poly(f: list[Fraction], Fp: FiniteField) -> list[int]:
+    return densebasic.dup_strip([_mod(c, Fp) for c in f], Fp)
+
+
+def _modular_divisors(setup0: _Setup[Fraction], phi: list[Fraction], residues0: list[list[Fraction]]
+                      ) -> Optional[_Divisors[int, int]]:
+    """The reduction of the linear algebra over `K_0 = \\mathbb{Q}[t]/(\\varphi)`
+    at a prime `p` and a root `r` of `\\varphi` modulo `p`: the data are
+    integral at `p` and the residues stay distinct, so that every
+    quantity computed (the idempotents, their products, the equations) is
+    the image of the one over `K_0` under the ring homomorphism `t
+    \\mapsto r` (``None`` when no prime among :data:`_PRIMES_TRIED` does)."""
+    p = _PRIMES_FROM
+    for _ in range(_PRIMES_TRIED):
+        p = nextprime(p)
+        try:
+            Fp = FiniteField(p)
+            _, factors = gf_factor_sqf(_mod_poly(phi, Fp), Fp)
+            linear = [f for f in factors if len(f) == 2]
+            if not linear:
+                continue
+            r = Fp.neg(linear[0][1])
+            residues: list[int] = []
+            for rho in residues0:
+                value = 0
+                for c in rho:
+                    value = Fp.add(Fp.mul(value, r), _mod(c, Fp))
+                if value in residues:
+                    raise ValueError("residues equal modulo the prime")
+                residues.append(value)
+            table = [[[_mod_poly(c, Fp) for c in entry] for entry in row] for row in setup0.table]
+            unit = [_mod_poly(c, Fp) for c in setup0.unit]
+            alpha = [_mod_poly(c, Fp) for c in setup0.alpha]
+            D = _mod_poly(setup0.D, Fp)
+        except ValueError:
+            continue
+        setup: _Setup[int] = _Setup(Fp, setup0.orders, D, alpha, table, unit)
+        return _Divisors(setup, Fp, _identity, residues)
+    return None

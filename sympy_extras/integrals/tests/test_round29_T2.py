@@ -238,17 +238,22 @@ def test_parametric_antiderivatives() -> None:
 
 def test_parametric_hermite_reduction() -> None:
     # Before: None. The elementary part of the Hermite reduction over
-    # Q(a) and the integrand left, f = F' + h; the residues of h are left
-    # undecided (the logarithmic part is not computed with parameters).
+    # Q(a) and the integrand left, f = F' + h. Round 30 (task TP): the
+    # logarithmic part with parameters integrates h, so these integrals
+    # are elementary (test_round30_TP.py); the Hermite part alone is still
+    # what the reduction leaves.
     for f in [pow(x**3 + a, Rational(1, 3)) / x**2, pow(x**3 + a, Rational(2, 3)) / x**3,
               sqrt(a * x**2 + x)]:
-        found = curve_reduce(f, x)
-        assert found is not None, f
-        F, h = found
+        result = integrate_on_parametric_curve(f, x)
+        F, h = result.hermite_part(), result.hermite_remainder_expr()
         assert F != 0 and h != 0
         _vanishes_for_parameters(diff(F, x) + h - f)
-        assert is_nonelementary_on_curve(f, x) is None
-        assert curve_antiderivative(f, x) is None
+        found = curve_reduce(f, x)
+        assert found is not None and found[1] == 0, f
+        assert is_nonelementary_on_curve(f, x) is False
+        antiderivative = curve_antiderivative(f, x)
+        assert antiderivative is not None
+        _vanishes_for_parameters(diff(antiderivative, x) - f)
 
 
 def test_parametric_criterion_at_infinity() -> None:
@@ -308,8 +313,10 @@ def test_parametric_divisor_not_torsion_at_a_specialisation() -> None:
         _vanishes_for_parameters(diff(result.elementary_part(), x) + result.remainder_expr() - f)
     # elementary for every a (a log of the curve plus a times another):
     # the divisors at the specialisations are torsion, nothing is proved
+    # by the specialisation; round 30 (task TP): the logarithmic part with
+    # parameters finds the logarithms
     for f in [a / (x * pow(x**3 + 1, Rational(1, 3))), (x + a) / (x * pow(x**3 + 1, Rational(1, 3)))]:
-        assert is_nonelementary_on_curve(f, x) is None, f
+        assert is_nonelementary_on_curve(f, x) is False, f
 
 
 _NATIVE = r'''
