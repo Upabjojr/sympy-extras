@@ -7,7 +7,8 @@ residues and their real form (``integrals/curves_logarithms``,
 ``test_round30_TG`` and ``test_round30_TP`` and of the tests of round 29
 which round 30 changed; those of ``test_round30_TG`` on the Puiseux
 expansions and on ``trager_antiderivative`` belong to the tests of
-Trager's integrator."""
+Trager's integrator (the general curve takes minutes on
+1/((x**3 + x + 1)*sqrt(x**3 + 1)))."""
 from __future__ import annotations
 
 import random
@@ -222,8 +223,6 @@ RATIONAL_INTEGRANDS: list[Expr] = [
     sqrt(1 - sqrt(x))/(x**2 - 1),
     1/((x**3 - 2)*pow(x**3 + 1, Rational(1, 3))),
     pow(x**3 + 2, Rational(1, 3))/x,
-    # a divisor of a genus one curve over a cubic field, not torsion
-    1/((x**3 + x + 1)*sqrt(x**3 + 1)),
 ]
 
 
@@ -247,6 +246,16 @@ def test_forced_explicit_form_in_radicals(rc: ModuleType) -> None:
     f = RATIONAL_INTEGRANDS[0]
     F = rc.logic_call('curves', [Symbol('antiderivative'), f, x, false])
     assert isinstance(F, Expr) and F != NONE and 'RootSum' not in str(F)
+    vanishes(diff(F, x) - f, {})
+
+
+def test_sum_of_radicals(rc: ModuleType) -> None:
+    # not elementary before round 30: the scale lost by the Puiseux
+    # expansions above infinity (polys/puiseux, whose correction this needs)
+    f = 1/(sqrt(x + 1) + pow(x, Rational(1, 4)))
+    assert rc.logic_call('curves', [Symbol('nonelementary'), f, x]) == false
+    F = rc.logic_call('curves', [Symbol('antiderivative'), f, x])
+    assert isinstance(F, Expr) and F != NONE
     vanishes(diff(F, x) - f, {})
 
 

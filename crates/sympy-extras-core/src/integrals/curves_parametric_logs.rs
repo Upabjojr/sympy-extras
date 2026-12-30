@@ -47,8 +47,8 @@
 //!    at the places of residue `rho` is `N e_rho = 0` in `O/D_0^r O`, a set of
 //!    linear equations over `K`. A function `u = N/D_0^k` with divisor `n
 //!    delta_j` is sought as `N = sum_i N_i w_i`, `deg N_i <= k deg D_0 - k_i`
-//!    (no pole above `z = oo`, `k_i` the pole orders of the basis there), `ord N
-//!    >= n c_{j rho} + k` at the places of residue `rho`: a nonzero solution
+//!    (no pole above `z = oo`, `k_i` the pole orders of the basis there), `N`
+//!    of order at least `n c_{j rho} + k` at the places of residue `rho`: a nonzero solution
 //!    has exactly that divisor (the degrees being zero).
 //! 5. **The torsion.** On a curve of genus zero every divisor of degree zero
 //!    over `K` is principal over `K` (Hilbert's theorem 90), so `n = 1`.

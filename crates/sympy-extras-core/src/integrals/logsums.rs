@@ -34,6 +34,8 @@
 // Symbolic integration tutorial, ISSAC 1998, section 2.4; B. M. Trager, Integration of algebraic
 // functions, PhD thesis, MIT, 1984.
 
+#![allow(clippy::mutable_key_type)]
+
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap};
 

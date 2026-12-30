@@ -1295,9 +1295,9 @@ mod tests {
         check(
             &mul(&[radical(3, &a, 1, 3)?, pow(&x, &int(-2))?])?,
             Reason::Elementary,
-            "(1/6 + sqrt(3)*I/6)*log(-sqrt(3)*I*a/3 - x**3/2 - sqrt(3)*I*x**3/2 - x**2*(a +  \
-             x**3)**(1/3)/2 + sqrt(3)*I*x**2*(a + x**3)**(1/3)/2 + x*(a + x**3)**(2/3)) - log(-a/2 -  \
-             sqrt(3)*I*a/6 - x**3/2 - sqrt(3)*I*x**3/2 - x**2*(a + x**3)**(1/3)/2 + sqrt(3)*I*x**2*(a +  \
+            "(1/6 + sqrt(3)*I/6)*log(-sqrt(3)*I*a/3 - x**3/2 - sqrt(3)*I*x**3/2 - x**2*(a + \
+             x**3)**(1/3)/2 + sqrt(3)*I*x**2*(a + x**3)**(1/3)/2 + x*(a + x**3)**(2/3)) - log(-a/2 - \
+             sqrt(3)*I*a/6 - x**3/2 - sqrt(3)*I*x**3/2 - x**2*(a + x**3)**(1/3)/2 + sqrt(3)*I*x**2*(a + \
              x**3)**(1/3)/2 + x*(a + x**3)**(2/3))/3 - (a + x**3)**(1/3)/x",
             "0",
         )?;
@@ -1320,6 +1320,30 @@ mod tests {
             "0",
             "(x**3 + 1)**(2/3)/(-a*x**3 - a + x**4 + x)",
         )
+    }
+
+    /// The logarithms over a quadratic extension of the parameters, on
+    /// curves of genus zero and one, and a divisor not torsion on a curve
+    /// with the parameter.
+    #[test]
+    fn logarithms_with_parameters() -> PolyResult<()> {
+        let (x, a) = (symbol("x"), symbol("a"));
+        let over = |p: &Basic, w: Basic| -> PolyResult<Basic> { mul(&[pow(p, &int(-1))?, w]) };
+        let minus_a: Basic = mul(&[int(-1), a.clone()])?;
+        let f: Basic = over(&add(&[x.clone(), minus_a.clone()])?, radical(2, &int(1), -1, 2)?)?;
+        let expected: &str = "log((a**2*x - a*sqrt(a**2 + 1)*sqrt(x**2 + 1) + a)/(-a*sqrt(a**2 + 1) + \
+                              x*sqrt(a**2 + 1)))/sqrt(a**2 + 1)";
+        check(&f, Reason::Elementary, expected, "0")?;
+        let shown = parametric_curve_antiderivative(&f, &x)?.map(|e| e.to_string());
+        assert_eq!(shown, Some(expected.to_string()));
+        let quartic: Basic = mul(&[
+            x.clone(),
+            over(&add(&[pow(&x, &int(2))?, minus_a])?, radical(4, &int(1), -1, 2)?)?,
+        ])?;
+        assert_eq!(is_nonelementary_on_parametric_curve(&quartic, &x)?, Some(false));
+        let cubic: Basic = over(&add(&[x.clone(), int(-1)])?, radical(3, &a, -1, 2)?)?;
+        assert_eq!(is_nonelementary_on_parametric_curve(&cubic, &x)?, Some(true));
+        Ok(())
     }
 
     #[test]

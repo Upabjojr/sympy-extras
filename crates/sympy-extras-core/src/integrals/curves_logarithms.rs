@@ -74,6 +74,7 @@
 
 // the matrix loops index as the Python ones do
 #![allow(clippy::needless_range_loop)]
+#![allow(clippy::mutable_key_type)]
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -105,7 +106,7 @@ use crate::polys::domains::{AlgebraicField, Domain, FracElement, FractionField, 
 use crate::polys::functionfields::{Element, FunctionField};
 use crate::polys::polyroots::roots_list;
 use crate::polys::puiseux::{in_subfield, minimal_polynomial_of, rationals, Embedding, Number};
-use crate::timeout::{attempt, attempt_within, remaining_time};
+use crate::timeout::{attempt_within, remaining_time};
 
 type Field = FunctionField<AlgebraicField>;
 type FieldElement = Element<AlgebraicField>;
