@@ -2635,6 +2635,45 @@ condition, which is sufficient, not necessary).
 
 ```
 
+### The sheet of a single-valued G-function
+
+The theorems on G-functions write the argument of `G(eta*x)` as a polar
+number, and their conditions bound `arg(eta)` on the Riemann surface of
+the logarithm. For a G-function of period `2*pi` (single valued, such as
+`exp(-z)`) every sheet gives the same function, and a coefficient whose
+sheet is not known (`exp_polar(I*pi)*polar_lift(1 - q)`, from `exp((1 -
+q)*x)`) is taken on the principal sheet, as the plain number `q - 1`:
+the condition is `re(q) > 1`, the half plane where the integral converges.
+SymPy keeps the polar form, and its condition `Abs(arg(1 - q) + pi) <
+pi/2` is false for every real `q`.
+
+```python
+>>> from sympy_extras.core import Integer, Symbol, oo
+>>> from sympy_extras.functions import exp
+>>> from sympy_extras.integrals.meijerint import meijerint_definite
+>>> q, u = Symbol('q'), Symbol('u')
+>>> meijerint_definite(exp(u)*exp(-q*u), u, Integer(0), oo)
+(1/(q - 1), re(q) > 1)
+
+```
+
+### A range scaled by a parameter
+
+An integral over `(c*p, d*p)`, `c` and `d` real numbers, of a function of
+`x/p` alone is `p` times the integral over `(c, d)`, by the map `x = p*t`,
+for every `p`: of either sign, complex (the integral along the segment
+from `c*p` to `d*p`), and `0`, where both are `0` although the integrand
+is not defined there. No case and no condition is added.
+
+```python
+>>> from sympy_extras.core import Integer, Symbol, sqrt
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> p, v = Symbol('p'), Symbol('v')
+>>> definite_integral(sqrt(1 + v**2/p**2), (v, Integer(0), p))
+p*(log(1 + sqrt(2)) + sqrt(2))/2
+
+```
+
 ### The derivative with respect to a function
 
 `diff(e, f(x))` takes `f(x)` as an independent variable, as in the calculus
@@ -3009,6 +3048,7 @@ sqrt(pi)*erf(sqrt(x))
 False
 >>> erf_integral(exp(-log(x)**2)/(x + 1), x).verdict is None
 True
+
 ```
 
 ### Logarithmic integrals in the Risch algorithm
@@ -3049,6 +3089,7 @@ Ci(x) - sin(x)/x
 Ei(2*log(x))
 >>> li_integrate(exp(x**2), x).verdict
 none
+
 ```
 
 ### Dilogarithms over a tower of logarithms

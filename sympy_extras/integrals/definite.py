@@ -7045,6 +7045,9 @@ class _Integrator:
             # table)
             found = self.integrate(scaled[1], x, a, b, depth, fallback, mapped)
             return None if found is None else found.scaled(scaled[0])
+        found = self._scaled_ends(f, x, a, b, depth, fallback, mapped)
+        if found is not None:
+            return found
         if _parametric_complex_rational(f, x, a, b):
             # complex coefficients with parameters, first: the partial
             # fractions with the cases of the parameters at which a pole
@@ -7253,6 +7256,34 @@ class _Integrator:
                 constant, rest = factor_terms(_subs(f, x, x / q) / q).as_independent(x, as_Add=False)
                 if rest.has(x) and p not in rest.free_symbols and rest != f:
                     return constant, rest
+        return None
+
+    def _scaled_ends(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int, fallback: bool,
+                     mapped: bool) -> Optional[ConditionalValue]:
+        """A finite range ``(c*p, d*p)``, ``c`` and ``d`` real numbers,
+        with an integrand which depends on ``x`` through ``x/p`` only: the
+        map ``x = p*t`` gives ``p`` times the integral of ``f(p*t)`` over
+        ``(c, d)``, which is free of ``p``. The map holds for every ``p``,
+        of either sign or complex (the integral along the segment from
+        ``c*p`` to ``d*p``), and at ``p = 0``, where both are 0: no
+        condition and no case (the bug: ``sqrt(1 + x**2/p**2)`` over ``(0,
+        p)`` for a plain ``p`` spent the time limit on the limits of an
+        antiderivative of Euler's substitution, unevaluated, where it is
+        ``p*(sqrt(2) + log(1 + sqrt(2)))/2``)."""
+        if a in (oo, -oo) or b in (oo, -oo) or a.has(x) or b.has(x):
+            return None
+        for p in _sorted_symbols((a.free_symbols | b.free_symbols) - {x}):
+            lower, upper = cancel(a / p), cancel(b / p)
+            if not all(c.is_number and c.is_extended_real is True and c.is_finite is True for c in (lower, upper)):
+                continue
+            # (a positive t where the range is: sqrt(p*t) is sqrt(p)*sqrt(t))
+            t = _fresh('t', positive=True) if lower.is_nonnegative is True and upper.is_nonnegative is True \
+                else _fresh('t', real=True)
+            g = _subs(f, x, p * t)
+            if p in g.free_symbols or not g.has(t):
+                continue
+            found = self.integrate(g, t, lower, upper, depth, fallback, mapped)
+            return None if found is None else found.scaled(p)
         return None
 
     # -- splitting ----------------------------------------------------------

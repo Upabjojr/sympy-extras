@@ -880,6 +880,40 @@ Exponentials and tangents over an algebraic base
   than ten minutes before), `1/(sqrt(x) + sqrt(x + 1) + sqrt(x + 2))`
   2 s.
 
+### Fixed (known bugs, batch 35, KB)
+
+- `meijerint_definite` takes the coefficient of a G-function of period
+  `2*pi` (`exp(-z)`) on the principal sheet when its sheet is not known:
+  `exp((1 - q)*t)` had the coefficient `exp_polar(I*pi)*polar_lift(1 -
+  q)`, and the condition `Abs(arg(1 - q) + pi) < pi/2`, false for every
+  real `q`; it is now `re(q) > 1`. `definite_integral(exp(-p*t)*sinh(t)**3,
+  (t, 0, oo), [p > 3])` is `6/(p**4 - 10*p**2 + 9)` (was a `Piecewise`
+  with that false condition and the unevaluated integral), and so are the
+  Laplace transforms of `sinh(a*t)**2` and of the other sums of
+  exponentials (census holpy/exp_sinh:1, maxima/specint:200). SymPy has
+  the same condition.
+- `meijerint.lookup_table()` builds the table of G-function
+  representations apart and publishes it whole: it filled the
+  module-level table in place, and a time limit which fired during the
+  first build left 3 of its 52 kinds of entries for the rest of the
+  process, in which the Meijer method failed at once (`besseli(0, x)` was
+  not integrated; census rtest14:340-349 in long-running workers).
+- `definite_integral` maps a finite range `(c*p, d*p)` of a function of
+  `x/p` alone onto `(c, d)` by `x = p*t`, first: the integral of
+  `sqrt(1 + x**2/p**2)` over `(0, p)` for a plain `p` is `p*(log(1 +
+  sqrt(2)) + sqrt(2))/2` again, in a second, for every `p` of either sign
+  or complex. It had been unevaluated since the native last method
+  replaced SymPy's `integrate` (e320b940): the time limit went on the
+  limits of an antiderivative of Euler's substitution (census
+  reduce/defint:4).
+- `meijerint_definite` writes the Bessel functions `J`, `Y`, `I`, `K` of
+  an order which is half an odd integer with sines, cosines and
+  exponentials when the theorems fail on them: the integral of
+  `t*exp(-s*t)*besselj(-1/2, t)**2` over `(0, oo)` is `2*(s**2 + 2)/(pi*s*(s**2
+  + 4))` (the G-function of `besselj(-1/2, t)**2` has two parameters which
+  differ by 1, outside the theorems; census maxima/specint:255, which only
+  SymPy's `integrate` answered while it was the last method).
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =
