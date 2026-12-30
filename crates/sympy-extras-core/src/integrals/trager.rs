@@ -50,6 +50,9 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::symbol::{Dummy, Symbol};
 use crate::error::{PolyError, PolyResult};
+use crate::integrals::curves_torsion::{
+    isolated_root, square_root_torsion_bound, torsion_divisors, LARGEST_TORSION_ORDER,
+};
 use crate::integrals::expression::ex;
 use crate::integrals::logsums;
 use crate::integrals::superelliptic;
@@ -2412,26 +2415,6 @@ fn sums_over_roots(
         contribution = Pair::new(Basic::zero(), cancel(&add(&[contribution.a1, a1])?)?, q_expr, x);
     }
     Ok(Some((explicit, terms, contribution, undecided)))
-}
-
-// WAVE24: owned by curves (integrals/curves_torsion.rs): the four items below
-// are stubs of `curves_torsion::{LARGEST_TORSION_ORDER, torsion_divisors,
-// square_root_torsion_bound, isolated_root}`, which find no bound.
-const LARGEST_TORSION_ORDER: i64 = 144;
-
-// WAVE24: owned by curves
-fn torsion_divisors(_bound: &Int) -> Vec<Int> {
-    Vec::new()
-}
-
-// WAVE24: owned by curves
-fn square_root_torsion_bound(_q: &[Rat], _minpoly: Option<&[Rat]>) -> PolyResult<Option<Int>> {
-    Ok(None)
-}
-
-// WAVE24: owned by curves
-fn isolated_root(_t: &[Rat], _polynomials: &[Vec<Rat>]) -> PolyResult<bool> {
-    Ok(false)
 }
 
 /// The logarithmic terms of the residues which are the roots of `R` written
