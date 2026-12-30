@@ -53,6 +53,20 @@ groebner_algorithm : str
     default, :mod:`sympy_extras.polys.f4`) or ``'buchberger'``
     (:mod:`sympy_extras.polys.buchberger`, a typed port of SymPy's). The
     reduced basis is the same either way.
+assume_schanuel : bool
+    Whether the Risch algorithm may assume Schanuel's conjecture where no
+    theorem decides the linear independence over the rationals of the
+    constants of an integrand (off by default: it then refuses, raising
+    ``NotImplementedError``). On, the exponentials of the algebraic
+    numbers, ``pi``, the logarithms of the primes and ``log(pi)`` are
+    taken to be algebraically independent, as the conjecture predicts
+    (``pi`` together with ``E``, ``log(2)**2`` against ``log(3)``), and
+    Euler's constant ``EulerGamma`` and Catalan's constant ``Catalan`` to
+    be transcendental numbers independent of all the others (an
+    assumption of its own: the conjecture says nothing about them). A
+    verdict "nonelementary" found under it holds only if the assumptions
+    do; the antiderivatives found are checked by differentiation (see
+    :mod:`sympy_extras.integrals.risch.constants`).
 """
 from __future__ import annotations
 
@@ -85,6 +99,7 @@ class Settings:
         self.modular_groebner: bool = True
         self.groebner_direct_time: float = 0.25
         self.groebner_algorithm: str = 'f4'
+        self.assume_schanuel: bool = False
 
     def __repr__(self) -> str:
         return "Settings(numerical_checks=%r, precision=%r, timeout=%r)" % (
@@ -100,7 +115,8 @@ def configure(numerical_checks: Optional[bool] = None, precision: Optional[int] 
               modular_groebner: Optional[bool] = None,
               groebner_direct_time: Optional[float] = None,
               groebner_algorithm: Optional[str] = None,
-              time_scale: Optional[float] = None) -> Iterator[Settings]:
+              time_scale: Optional[float] = None,
+              assume_schanuel: Optional[bool] = None) -> Iterator[Settings]:
     """Temporarily change the settings (``no_timeout=True`` removes the
     time limit, since ``timeout=None`` means "leave unchanged" here)."""
     # validated before anything changes: a failing configure changed the
@@ -113,6 +129,9 @@ def configure(numerical_checks: Optional[bool] = None, precision: Optional[int] 
     previous_groebner = (settings.modular_groebner, settings.groebner_direct_time)
     previous_algorithm = settings.groebner_algorithm
     previous_scale = settings.time_scale
+    previous_schanuel = settings.assume_schanuel
+    if assume_schanuel is not None:
+        settings.assume_schanuel = assume_schanuel
     if time_scale is not None:
         settings.time_scale = time_scale
     if numerical_checks is not None:
@@ -136,3 +155,4 @@ def configure(numerical_checks: Optional[bool] = None, precision: Optional[int] 
         settings.modular_groebner, settings.groebner_direct_time = previous_groebner
         settings.groebner_algorithm = previous_algorithm
         settings.time_scale = previous_scale
+        settings.assume_schanuel = previous_schanuel

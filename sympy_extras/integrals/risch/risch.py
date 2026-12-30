@@ -77,6 +77,7 @@ from math import lcm as integer_lcm
 from types import TracebackType
 from typing import Callable, Final, Iterable, Iterator, Literal, Optional, Sequence, TypeVar, Union
 
+from sympy_extras.settings import settings
 from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, NodePrinter
@@ -717,6 +718,10 @@ class DifferentialExtension:
                 lambda i: _is_rational_function(_arg(i), self.T) and _has(_arg(i), self.T))
             atan_new_extension = self._atan_part(atans)
 
+        # the hidden relations between the constants of a rational
+        # function (the golden ratio next to sqrt(5)), or of those which
+        # the last pass took out of its functions (constants.py)
+        self._normalize_constants()
         self.fa, self.fd = frac_in(self.newf, self.t)
         self._auto_attrs()
 
@@ -884,6 +889,10 @@ class DifferentialExtension:
                 subs_map[i] = j
         self.newf = _xrep(self.newf, subs_map)
 
+        # the hidden relations between the numerical constants (E next to
+        # exp(1/2), log(4) next to log(2)) removed before the field is built
+        self._normalize_constants()
+
         # To make the process deterministic, the args are sorted
         # so that functions with smaller op-counts are processed first.
         # Ties are broken with the default_sort_key.
@@ -954,7 +963,130 @@ class DifferentialExtension:
             self.newf = _xrep(self.newf, {old: newterm})
             exps.append(newterm)
 
+        # Powers b**c of a function b of the tower with a constant exponent
+        # c which is not a rational number (x**pi, x**log(2), x**sqrt(2),
+        # (x + 1)**y): b**c == exp(c*log(b)), the definition of the
+        # principal power, a hyperexponential monomial over the tower with
+        # log(b) in it (built by _exp_part on the next pass, which decides
+        # whether c is rational by the structure theorem)
+        # (log(b**c) is left to _rewrite_logs, which writes it c*log(b))
+        constpows = [p for p in smaller_first(self._atoms(Pow)) if self._constant_exponent(p)]
+        for i in constpows:
+            if not isinstance(i, Pow):
+                continue
+            if not self._outside_logs(i).has(i):
+                continue
+            newterm, added = self._power_through_log(i)
+            if added:
+                log_new_extension = True
+            protected: dict[Basic, Basic] = {lg: unique_dummy('log_of_power') for lg in self._atoms(Log)
+                                             if _arg(lg) == i}
+            self.newf = _xrep(_xrep(_xrep(self.newf, protected), {i: newterm}),
+                              {d: lg for lg, d in protected.items()})
+        # (the logarithms of numbers made by the powers of numbers: 4**x
+        # next to log(2))
+        if self._normalize_constants() or constpows:
+            exps = update_sets(exps, self._atoms(Exp), lambda e:
+                _is_rational_function(_arg(e), self.T) and _has(_arg(e), self.T))
+
         return exps, pows, numpows, sympows, log_new_extension
+
+    def _normalize_constants(self) -> bool:
+        """
+        Rewrite the numerical constants of the integrand, of the arguments
+        and of the derivations of the tower so that the generators of the
+        field have no hidden algebraic relation
+        (:func:`~.constants.constant_relations`): related logarithms of
+        rational numbers as sums of ``log(p)`` and ``I*pi``, related
+        exponentials of algebraic numbers as products of powers of
+        :class:`~.constants.ExponentialAtom`, restored on
+        backsubstitution.  Whether anything was rewritten.
+        """
+        from .constants import ExponentialAtom, constant_relations
+        exprs = [self.newf] + [a for a in self.extargs if a is not None]
+        rule = constant_relations(exprs, [c for d in self.D for c in d.rep], self.T)
+        if not rule:
+            return False
+        basic_rule: dict[Basic, Basic] = {k: v for k, v in rule.items()}
+        element_rule = {k: _element(v) for k, v in rule.items()}
+        self.newf = _xrep(self.newf, basic_rule)
+        self.extargs = [None if a is None else _xrep(a, basic_rule) for a in self.extargs]
+        self.D = [d.new([c.xreplace(element_rule) for c in d.rep]) for d in self.D]
+        self._elements = {}
+        known = {a for a, _ in self.backsubs}
+        for value in rule.values():
+            for s in sorted(value.free_symbols, key=str):
+                if isinstance(s, ExponentialAtom) and s not in known:
+                    known.add(s)
+                    self.backsubs.append((s, exp(s.exponent)))
+        return True
+
+    def _outside_logs(self, p: Expr) -> Expr:
+        """The integrand with the logarithms ``log(p)`` replaced by
+        dummies."""
+        return _xrep(self.newf, {lg: unique_dummy('log_of_power') for lg in self._atoms(Log) if _arg(lg) == p})
+
+    def _constant_exponent(self, p: Expr) -> bool:
+        """Whether ``p`` is a power ``b**c`` of a rational function ``b`` of
+        the tower with a constant exponent ``c`` which is not a rational
+        number (a rational exponent makes an algebraic function, which the
+        transcendental tower does not represent), and which the field
+        represents (no floating point number)."""
+        if not isinstance(p, Pow) or isinstance(p.exp, Rational):
+            return False
+        if _has(p.exp, self.T) or not _has(p.base, self.T) or not _is_rational_function(p.base, self.T):
+            return False
+        if p.exp.has(Float):
+            return False
+        try:
+            _element(p.exp)
+        except UnsupportedConstant:
+            return False
+        return True
+
+    def _power_through_log(self, i: Pow) -> tuple[Expr, bool]:
+        """
+        ``i == b**c`` (``c`` free of the tower) as ``exp(c*log(b))`` over
+        the tower, with ``log(b)`` written in it, and whether a new
+        logarithmic monomial was added for it.
+
+        When ``Db/b`` is not the derivative of an element of the tower (the
+        structure theorem, :func:`~.prde.is_deriv_k`), ``log(b)`` is a new
+        logarithmic monomial ``t`` and ``b**c == exp(c*t)`` exactly.
+        Otherwise ``log(b) == u + log(const)`` up to a locally constant term
+        (``log(x**2) == 2*log(x)`` only where ``-pi/2 < arg(x) <= pi/2``):
+        ``b**c == r*exp(c*(u + log(const)))`` with the ratio ``r`` an opaque
+        constant, restored on backsubstitution, unless ``u`` is a logarithm
+        of the tower with coefficient one and ``const > 0`` (then
+        ``log(b) == log(const) + u`` everywhere, as in :meth:`_log_part`).
+        """
+        from .prde import is_deriv_k
+        added = False
+        basea, based = frac_in(i.base, self.t)
+        A = is_deriv_k(basea, based, self)
+        if A is None:
+            # log(b) is a new logarithmic monomial (the logarithm of x**x,
+            # of x**pi)
+            added = self._log_part([log(i.base)])
+            basea, based = frac_in(i.base, self.t)
+            A = is_deriv_k(basea, based, self)
+            if A is None:
+                raise NotImplementedError("The logarithm of %s was not found in the tower." % (i.base,))
+        _, u, const = A
+        c = i.exp
+        term = exp(mul(c, add(log(const), u)))
+        exact = (isinstance(u, Symbol) and u != self.x and u in self.T and const.is_positive is True and
+                 self.exts[self.T.index(u) - 1] == 'log' and
+                 isinstance(self.Tfuncs[self.T.index(u) - 1](self.x), Log))
+        concrete = list(zip(reversed(self.T), reversed([f(self.x) for f in self.Tfuncs])))
+        original = _subs(_subs(i, concrete), self.backsubs)
+        if exact:
+            # (the notation of the integrand restored in the answer)
+            self.backsubs.append((exp(mul(c, log(_subs(i.base, concrete)))), original))
+            return term, added
+        ratio = unique_dummy('pow_branch')
+        self.backsubs.append((ratio, mul(original, pow(_subs(_subs(term, concrete), self.backsubs), Integer(-1)))))
+        return mul(ratio, term), added
 
     def _rewrite_logs(self, logs: list[Expr], symlogs: list[Expr]
             ) -> tuple[list[Expr], list[Expr]]:
@@ -3704,6 +3836,20 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
     >>> risch_integrate_separate((2*log(x)**2 - log(x) - x**2)/(log(x)**3 - x**2*log(x)), x)
     (-log(-x + log(x))/2 + log(x + log(x))/2, Integral(1/log(x), x))
     """
+    if extension is None and settings.assume_schanuel:
+        # the antiderivatives found with Schanuel's conjecture are checked
+        # by differentiation (constants.py): only the verdicts
+        # "nonelementary" depend on it
+        from . import constants
+        uses = constants.schanuel_uses
+        ans, rest = _risch_integrate_separate(f, x, extension, handle_first, rewrite_complex, conds)
+        constants.check_under_schanuel(f, x, uses, ans, rest)
+        return ans, rest
+    return _risch_integrate_separate(f, x, extension, handle_first, rewrite_complex, conds)
+
+
+def _risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[DifferentialExtension],
+        handle_first: str, rewrite_complex: Optional[bool], conds: str) -> tuple[Expr, Expr]:
     if extension is None and f.has(Float):
         # SymPy's domain RR: the floats as their decimal rationals, the
         # coefficients of the answer as floats again

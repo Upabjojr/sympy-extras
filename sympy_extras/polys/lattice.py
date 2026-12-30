@@ -56,6 +56,7 @@ References
 from __future__ import annotations
 
 from fractions import Fraction
+from operator import mul
 from typing import Final, Optional, Sequence
 
 __all__ = ['lll', 'lll_reduction', 'LatticeReduction', 'hermite_normal_form', 'is_lll_reduced', 'integer_kernel',
@@ -91,10 +92,7 @@ class LatticeReduction:
 
 
 def _dot(u: Sequence[int], v: Sequence[int]) -> int:
-    total = 0
-    for a, c in zip(u, v):
-        total += a*c
-    return total
+    return sum(map(mul, u, v))
 
 
 def hermite_normal_form(rows: Sequence[Sequence[int]]) -> list[list[int]]:
@@ -182,47 +180,65 @@ def _integral_lll(b: list[list[int]], num: int, den: int) -> tuple[bool, list[in
                     d[k + 1] = u
             if d[k + 1] == 0:
                 return False, []
-        _reduce(b, lam, d, k, k - 1)
-        l = lam[k][k - 1]
+        # the size reductions only when needed (most of them are not: the
+        # test inline saves the calls)
+        lamk = lam[k]
+        if 2*abs(lamk[k - 1]) > d[k]:
+            _reduce(b, lam, d, k, k - 1)
+        l = lamk[k - 1]
         if den*(d[k + 1]*d[k - 1] + l*l) < num*d[k]*d[k]:
             _swap(b, lam, d, k, kmax)
             k = max(1, k - 1)
         else:
             for j in range(k - 2, -1, -1):
-                _reduce(b, lam, d, k, j)
+                if 2*abs(lamk[j]) > d[j + 1]:
+                    _reduce(b, lam, d, k, j)
             k += 1
     return True, d
 
 
 def _reduce(b: list[list[int]], lam: list[list[int]], d: list[int], k: int, l: int) -> None:
-    """Size reduction of ``b_k`` against ``b_l``."""
+    """Size reduction of ``b_k`` against ``b_l`` (the updates as list
+    comprehensions, the most frequent multipliers ``+-1`` without
+    products)."""
     dl = d[l + 1]
     value = lam[k][l]
     if 2*abs(value) <= dl:
         return
     q = (2*value + dl)//(2*dl)
     bl = b[l]
-    b[k] = [a - q*c for a, c in zip(b[k], bl)]
     lamk, laml = lam[k], lam[l]
+    if q == 1:
+        b[k] = [a - c for a, c in zip(b[k], bl)]
+        if l:
+            lamk[:l] = [a - c for a, c in zip(lamk[:l], laml)]
+    elif q == -1:
+        b[k] = [a + c for a, c in zip(b[k], bl)]
+        if l:
+            lamk[:l] = [a + c for a, c in zip(lamk[:l], laml)]
+    else:
+        b[k] = [a - q*c for a, c in zip(b[k], bl)]
+        if l:
+            lamk[:l] = [a - q*c for a, c in zip(lamk[:l], laml)]
     lamk[l] = value - q*dl
-    for i in range(l):
-        lamk[i] -= q*laml[i]
 
 
 def _swap(b: list[list[int]], lam: list[list[int]], d: list[int], k: int, kmax: int) -> None:
     """Exchange ``b_k`` and ``b_{k-1}`` and update the Gram data."""
     b[k], b[k - 1] = b[k - 1], b[k]
     lamk, lamk1 = lam[k], lam[k - 1]
-    for j in range(k - 1):
-        lamk[j], lamk1[j] = lamk1[j], lamk[j]
+    if k > 1:
+        lamk[:k - 1], lamk1[:k - 1] = lamk1[:k - 1], lamk[:k - 1]
     l = lamk[k - 1]
     dk1 = d[k]
     dk = d[k + 1]
     new = (d[k - 1]*dk + l*l)//dk1
     for i in range(k + 1, kmax + 1):
-        t = lam[i][k]
-        lam[i][k] = (dk*lam[i][k - 1] - l*t)//dk1
-        lam[i][k - 1] = (new*t + l*lam[i][k])//dk
+        lami = lam[i]
+        t = lami[k]
+        u = (dk*lami[k - 1] - l*t)//dk1
+        lami[k] = u
+        lami[k - 1] = (new*t + l*u)//dk
     d[k] = new
 
 

@@ -53,12 +53,15 @@ function (see AGENTS.md).
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
 | [Inverse functions with a square root in `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | the parameter of the conic, a case where the argument is constant | none |
+| [A radical over a tower in `risch_integrate`](#a-radical-over-a-tower-in-the-risch-algorithm) | `log((y - b)/(y + b))`, `atan(y/r)` when `b = I*r`, a sum over the conjugates `zeta**k*y` for cube, fourth and sixth roots; a reducible radicand by its locally constant factor `s`; refused when not decided | none |
+| [Parameters of a radical in `risch_integrate`](#radicals-in-the-risch-algorithm) | generic, plus a case where the generic answer is undefined and the radicand degenerates | `indefinite_integral` for the other cases |
 | [A radical over a tower in `risch_integrate`](#a-radical-over-a-tower-in-the-risch-algorithm) | `log((y - b)/(y + b))`, `atan(y/r)` when `b = I*r`; refused when not decided | none |
+| [`exp(q*atanh(u))` in `risch_integrate`](#exponentials-of-algebraic-functions-in-the-risch-algorithm) | written with `exp(q*atanh(u))` when the radical is irreducible, else with principal powers of `1 + u` and `1 - u` | none |
 | [Logarithms and inverse functions over a curve in `risch_integrate`](#primitive-functions-over-a-curve-in-the-risch-algorithm) | a polynomial in the user's functions; the nonelementary part the remainder of the last coefficient, or the whole integrand | none |
 | [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
 | [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent; sums and products over at most 1000 integers written out | none |
-| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear monomials, Riccati monomials with one of degree one or none by Kovacic's conditions, and `eta*P(t)` with constant coefficients (parameters too); else `NotImplementedError` | none |
+| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear monomials, Riccati monomials (one of degree one, or over `QQ(x)` the complete Kovacic cases 1 and 2: `sqrt(d)` in the answers when two are conjugate), `eta*P(t)` with constant coefficients (parameters too), and none for `Dt` of degree 3 or more when the residue count proves it; else `NotImplementedError` | none |
 | [Which solution of a Risch differential equation](#which-solution-of-a-risch-differential-equation) | any one; `sqrt(-1)` in the field only when `I` is in the data | the parametric form for all of them |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
@@ -113,8 +116,12 @@ function (see AGENTS.md).
 | [Exponentials of slowly diverging exponents in a series](#exponentials-of-slowly-diverging-exponents-in-a-series) | `x**c*exp(r)` expanded; the function itself when slower than every power | none |
 | [Branches, signs and symbolic exponents in series](#branches-signs-and-symbolic-exponents-in-series) | the side of the cut from the next term; `sign(z) = z/abs(z)` expanded; a negative symbol taken as plain; the remainder `x**(n + m*e)` of a symbolic power | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
+| [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | refused (`NotImplementedError`): `pi` with `E`, Euler's constant, Catalan's constant, degree two in several logarithms | `settings.assume_schanuel = True`: Schanuel's conjecture; its "nonelementary" verdicts hold if the conjecture does |
+| [Powers with a constant irrational exponent in the Risch algorithm](#parameters-in-the-risch-algorithm) | `x**pi` is `exp(pi*log(x))` in the tower, exact on the principal branch | none |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
+| [Parameters on a general curve](#parameters-on-a-general-curve) | generic values, logarithms over the field of the residues; no cases at the exceptional values | substitute the value first |
 | [Non-elementary integrals on a curve of index n](#non-elementary-integrals-on-a-curve-of-index-n) | proved by reductions modulo primes; with parameters, generic, proved at one good value | none |
+| [Torsion bounds for a square root over a number field](#torsion-bounds-for-a-square-root-over-a-number-field) | proved from reductions at primes of any residue degree; multiples up to 144; an isolated residue; `None` otherwise | none |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
@@ -1846,8 +1853,27 @@ defensible alternative:
 - **Parameters.** A radicand with parameters (`sqrt(a*x + b)`) is treated
   for generic values, as the transcendental towers are: the answer
   divides by `a`, and a `NonElementaryIntegral` is a proof for the generic
-  value only (`sqrt(a*x + 1)*exp(x)` is elementary at `a = 0`).
-  `indefinite_integral` adds the cases of the isolated values.
+  value only (`sqrt(a*x + 1)*exp(x)` is elementary at `a = 0`). Since
+  round 30 (with the default `conds='piecewise'`) an elementary answer
+  gets a case of its own at each isolated value where the radicand
+  degenerates (the determinant of a Möbius radicand, the leading
+  coefficient, and for an exponential the trailing one, of the radicand
+  in the top generator) **and** the generic answer is undefined (`zoo` or
+  `nan` after the substitution): `sqrt(a*exp(x) + b)` gives
+  `Piecewise((sqrt(b)*x, Eq(a, 0)), (..., True))`. A value where the
+  generic answer stays defined gets no case even if it is not right
+  there (the alternative, a case at every zero, would put cases on most
+  answers); `indefinite_integral` adds those, and the cases of other
+  degeneracies.
+- **Constant radicals.** A radical of a rational constant of odd index
+  next to the radical of the integrand (`2**(1/3)*(x*tan(x))**(2/3)`) is
+  a generator of a number field of degree `n` (Capelli): the integrand is
+  split into its coefficients of `1, c**(1/n), ..., c**((n - 1)/n)`, each
+  integrated alone. The answer is elementary exactly when every part is
+  (the conjugates of the field act on the integrand, a Vandermonde system
+  gives the parts back), so the verdict is the same as for the whole
+  integrand. Even indices (`sqrt(2)`) and several bases are left to the
+  constant field of the tower.
 - **Branches.** The answer is written with the principal roots of the
   integrand, and for `exp(c*x)` and `tan(c*x + d)` with `x` itself where
   the integrand has `x` (never `log(exp(x))`), so that it holds at complex
@@ -1879,16 +1905,36 @@ radical. The choices:
 - **Branches.** The answer is written with the principal root of the
   integrand, `y**j = b_d**j*B**(j/N)` for `B = b_n/b_d`, so that it holds
   wherever that root is analytic.
+- **Higher roots.** For a cube, fourth or sixth root (`N' = 3, 4, 6`,
+  whose roots of unity are in `QQ(I, sqrt(3))`) the logarithm of a unit
+  `u = w - p` enters through `(c/N') sum_k zeta**(-j*k) log(zeta**k*w -
+  p)`, complex logarithms of the conjugates of `u`, with the terms of the
+  same argument from different components added together. A real form
+  (pairs of conjugates as `log|.|` and `atan`) is not attempted. Other
+  indices are refused when they need logarithms.
+- **Reducible radicands.** When the radicand is `c*Q**g` with `g` dividing
+  `N` (`sqrt(log(x)**2)`), the integrand is rewritten with `s =
+  B**(1/N)/Q**(g/N)`, a locally constant function (`s**N = c`), and the
+  answer is `sum_j s**j A_j` (`(x*log(x) - x)*sqrt(log(x)**2)/log(x)`):
+  an antiderivative on every region where the principal root is analytic,
+  not one formula with `s` simplified to a sign. A content which is no
+  power keeps its own root (`sqrt(x*log(x)**2)` is `s*log(x)*sqrt(x)`). A part proved
+  nonelementary makes the integral nonelementary on one branch at least
+  (not necessarily on the principal one), which is what the
+  `NonElementaryIntegral` means for such an integrand.
 - **Refusals.** A component is decided only when the theorems of the
   module apply: no logarithms are possible (no residue, no place which
-  splits completely), or for square roots, the residues are constants with
-  rational squares and their functions `y - b*beta` exist, and the places
-  which split completely are one, or the two of an exponential with
-  independent units. Otherwise `risch_integrate` raises
-  `NotImplementedError` (`sqrt(tan(x))` still goes through the change of
-  variable of `algebraic.py`), never a guessed verdict. The nonelementary
-  part is the sum of the components proved nonelementary, next to the
-  integrals of the others.
+  splits completely), or the residues are constants whose `N'`-th powers
+  are rational, with a root in the field (rationals, and square roots of
+  Gaussian rationals of rational modulus), and their functions `w - p`
+  are found (Hensel lifts, truncations of the expansions), and the units
+  found on the places which split completely (above infinity, `t = 0` of
+  an exponential, `t = +-I` of a tangent) have eigencomponents of full
+  rank. With fewer units an answer is still searched (and returned, being
+  checked exactly), but its absence is no proof. Otherwise
+  `risch_integrate` raises `NotImplementedError`, never a guessed
+  verdict. The nonelementary part is the sum of the components proved
+  nonelementary, next to the integrals of the others.
 
 ```python
 >>> from sympy_extras.functions import exp, log, sqrt
@@ -1933,13 +1979,40 @@ exp(x) + Integral(sqrt(x + exp(x)), x)
   exponential), nothing is answered (`NotImplementedError`): a
   combination with transcendental coefficients is not proved not
   elementary. One such piece is enough for a proof.
-- **Exponentials of `atanh`.** `exp(k*atanh(u))`, `k` an integer, is
-  rewritten as `(1 + u)**(k/2)*(1 - u)**(-k/2)` (the same function at
-  every point with the principal powers; `((1 + u)/(1 - u))**(k/2)`
-  differs from it for `u > 1`), so the answer is written with these
-  radicals, in Trager's complex logarithmic form. Other rational `k` are
-  not rewritten (roots of index four or more of two radicands, on which
-  the algebraic integrators spend a minute before refusing).
+- **Exponentials of `atanh` and `acoth`.** `w = exp(q*atanh(u))`, `q`
+  rational and `u` rational in `x`, is a root of `y**n = R` with `R =
+  (1 + u)/(1 - u)` (`(u + 1)/(u - 1)` for `acoth`) and `n` the
+  denominator of `q/2`. When `y**n - R` is irreducible (`n` prime to the
+  multiplicities of the factors of `R`) the answer is computed with the
+  principal root of `R` and written back with `w` itself, a conjugate of
+  that root (integration round 30): `exp(atanh(x)/2)` integrates to an
+  expression in `exp(atanh(x)/2)`, not in `((1 + x)/(1 - x))**(1/4)`,
+  which is another function for `x > 1`. Otherwise (and for several
+  such functions or `u` not rational) `exp(q*atanh(u))` is rewritten as
+  `(1 + u)**(q/2)*(1 - u)**(-q/2)`, the same function at every point
+  with the principal powers, and the answer is written with these
+  radicals, in Trager's complex logarithmic form.
+- **Half arc tangents.** `tan(k*atan(u)/2)`, `k` odd, and
+  `exp(I*k*atan(u))` are rewritten through `u/(1 + sqrt(1 + u**2))` and
+  `(1 + I*u)/sqrt(1 + u**2)`, which are the same functions off the cuts
+  of the arc tangent (`u` not in `I*(-oo, -1]` or `I*[1, oo)`); the
+  answers hold there.
+- **Tangents and cotangents.** `cot(V)` is `1/tan(V)`; a rational function
+  of `tan(V)` with any denominator is integrated by Hermite's reduction and
+  the residue criterion over the curve; residues which are constant but
+  not rational (`1/(tan(V)**2 - 2)`) are not written: `NotImplementedError`.
+  Exponentials next to a tangent need coefficients polynomial in it.
+- **Logarithms and parameters.** Polynomials in logarithms of rational
+  functions (`log(x)*exp(sqrt(x**3 + 1))`) are integrated when the
+  logarithms are independent; with dependent ones (`log(x)` and
+  `log(x**2)`) nothing is answered. Symbolic parameters are constants of
+  the field: the answers are for generic values, as in the rest of the
+  Risch algorithm ([parameters in the Risch
+  algorithm](#parameters-in-the-risch-algorithm)): `exp(a*sqrt(x**3 + 1))`
+  has no elementary integral for generic `a` (at `a = 0` it is `x`), and
+  `x**2*exp(a*sqrt(x**3 + 1))/sqrt(x**3 + 1)` integrates to
+  `2*exp(a*sqrt(x**3 + 1))/(3*a)`. Only real exponentials take
+  parameters (not `sin`, `cos`, `tan`, nor logarithms).
 - **What a `NonElementaryIntegral` holds.** The components proved not
   elementary (one Risch differential equation without solution in the
   function field, or Trager's verdict on the part without exponential);
@@ -1951,6 +2024,13 @@ exp(x) + Integral(sqrt(x + exp(x)), x)
 exp(sqrt(x**2 + 1))
 >>> risch_integrate(x**2*sinh(sqrt(x**3 + 1)), x)
 2*sqrt(x**3 + 1)*cosh(sqrt(x**3 + 1))/3 - 2*sinh(sqrt(x**3 + 1))/3
+>>> from sympy_extras.functions import atan, tan
+>>> risch_integrate(tan(atan(x)/2), x)
+sqrt(x**2 + 1) - log(sqrt(x**2 + 1) + 1)
+>>> risch_integrate(x**2*exp(y*sqrt(x**3 + 1))/sqrt(x**3 + 1), x)
+2*exp(y*sqrt(x**3 + 1))/(3*y)
+>>> risch_integrate(exp(y*sqrt(x**3 + 1)), x)
+Integral(exp(y*sqrt(x**3 + 1)), x)
 
 ```
 
@@ -1976,25 +2056,52 @@ coefficient a limited integration problem over the curve. The choices:
   no solution, the whole integrand is the nonelementary part
   (`log(x)/sqrt(x**3 + 1)`). Both are valid splittings; the second avoids
   a remainder with the functions in it.
-- **Dependent square roots.** A square root which is a product of the
-  others up to a rational function and a constant (`sqrt(x**2 - 1)` next
-  to the `sqrt(x - 1)*sqrt(x + 1)` of `acosh(x)`) is written through the
-  locally constant `sigma = sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x + 1))`
-  (`1` for `x > 1`, `-1` for `x < -1`), which stays in the answer: the
-  antiderivative holds on both sides. A remainder is called nonelementary
-  only when it is one `sigma` times a function over the independent roots;
-  `(sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x`, zero where
-  `sigma == -1`, is refused. Other dependent radicals
-  (`cbrt(2*x**2 - 2)` next to `cbrt(x**2 - 1)`, whose field has the
-  constant `cbrt(2)`) are refused, and so are fields of radicals of
-  degree above 4 (`MAX_DEGREE`; `sqrt(x)*acosh(x**2)`, over `sqrt(x)`,
-  `sqrt(x**2 - 1)` and `sqrt(x**2 + 1)`), whose integral bases take
-  minutes: `risch_integrate` raises `NotImplementedError` at once there,
-  as before.
-- **Refusals.** Parameters, irrational constants, functions in a
-  denominator and algebraically dependent functions (`asin(x**2)` with
-  `acos(x**2)`, whose relation needs the constant `pi/2`) are refused with
-  `NotImplementedError` rather than treated for generic values.
+- **Dependent radicals and constants.** A radical which is a product of
+  the others up to a rational function and a constant (`sqrt(x**2 - 1)`
+  next to the `sqrt(x - 1)*sqrt(x + 1)` of `acosh(x)`, `cbrt(2*x**2 - 2)`
+  next to `cbrt(x**2 - 1)`) is written through the locally constant
+  quotient, `sigma = sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x + 1))` (`1` for
+  `x > 1`, `-1` for `x < -1`), which stays in the answer: the
+  antiderivative holds on both sides. When the quotient is a positive
+  constant (`cbrt(2*x**2 - 2)/cbrt(x**2 - 1)`) it is written as that
+  constant, `2**(1/3)`. A radical which is so only in part is split:
+  `(x**2 - 1)**(1/6) == (x**2 - 1)**(2/3)/sqrt(x**2 - 1)`, the cube root
+  independent, the square root through `sigma`. The irrational constants of the integrand
+  (`sqrt(2)`, `2**(1/3)`, `I`) are treated the same way: the integrand is
+  split by the monomials in these symbols and each part integrated over
+  the rationals (integration round 30). A remainder is called
+  nonelementary when it has one component, when the monomials in the
+  symbols are linearly independent over the rationals for every value
+  the symbols take (`sqrt(2)`, `sqrt(2*x**2 - 2)/sqrt(x**2 - 1)`: their
+  parts are then nonelementary one by one), or when, for every choice
+  of the values of the symbols which are rational multiples of roots of
+  unity (`+-1`, the cube roots of unity for `cbrt((x - 1)**3)/(x - 1)`),
+  what is left still has a remainder: `(sqrt(x**2 - 1) + 2*sqrt(x - 1)*sqrt(x +
+  1))*acosh(x)/x` is nonelementary (`3*h` or `h`), while `(sqrt(x**2 -
+  1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x`, zero where `sigma == -1`,
+  is refused: a verdict for the whole plane would be wrong on one side.
+  The alternative, `Piecewise` verdicts by region, was not taken: the
+  regions are those of the branch cuts, not of conditions on `x` which
+  read naturally.
+- **Degree of the field.** Fields of radicals up to degree 256 are integrated
+  (round 29 refused those above degree 4, `MAX_DEGREE`, whose integral
+  bases took minutes): the Hermite reduction works on the isotypic
+  components `c_K*y**K` of the integrand, each on the cyclic curve of its
+  monomial (`sqrt(x)*acosh(x**2)`, degree 8, in 0.2 s instead of 20 s),
+  and so does the integral of the algebraic function of the last step:
+  the part of the answer of a component is written as a rational
+  multiple of its monomial `y**K` when it is one, else as `y**K/u`
+  times the answer on the cyclic curve `u**L == R` (with its
+  logarithms), and a component left unintegrated stays in the remainder
+  as `c_K*y**K` (the whole integrand as written when nothing is
+  integrated).
+- **Refusals.** Parameters, irrational constants other than radicals of
+  rational numbers (and those in the arguments of the functions or in
+  the radicands), functions in a denominator, derivatives with dependent
+  radicals (`asin(x)*acosh(x**2)`) and algebraically dependent functions
+  (`asin(x**2)` with `acos(x**2)`, whose relation needs the constant
+  `pi/2`) are refused with `NotImplementedError` rather than treated for
+  generic values.
 
 ```python
 >>> from sympy_extras.functions import asin
@@ -2033,11 +2140,30 @@ generic root. The rule (`written_explicitly` in
 `rootsum=False` the explicit form always (no answer when the roots have no
 closed form); the context manager `rootsum_form` sets the same option for
 a block. On a general curve (several or nested radicals,
-`sympy_extras.integrals.curves`) the rule is applied to the minimal
-polynomial of the generator of the field of all the residues, and the sum
-is the mean of the logarithmic part over the conjugates of that generator
-(always when the generator has no expression: not real and not in
-radicals). The derivative of the sum is a rational function of `x` and the
+`sympy_extras.integrals.curves`) the residues are grouped into classes of
+conjugates, the roots of irreducible polynomials `R`, and the logarithmic
+part is written per class in the same form,
+`RootSum(R(t), Lambda(t, t*log(v(t))/k))` with one function `v(t)` over
+the field of one root (`sympy_extras.integrals.curves_logarithms`;
+Trager's thesis, chapter 6), the rule applied to each `R`: the roots of a
+quadratic, a binomial or an even quartic of degree four are written in
+closed form, one logarithm per root (per pair `+-r` when `v(-t)*v(t)` is a
+constant). When the residues satisfy rational relations, the logarithms
+are written over classes which span them (by a projection which commutes
+with the conjugations), so a class may be absent from the answer. The
+coefficients of each `v` are made the shortest by a constant factor, and
+`c*log(A) - c*log(B)` is written `c*log(A/B)`: both change the answer by a
+constant on each interval. That form is used when nothing of the integrand
+is left; it is searched for within half of the time left by an enclosing
+time limit. Otherwise (a part left, or that form not found) the
+logarithms are written over a basis of the span of the residues: the rule
+is applied to the minimal polynomial of the generator of the field of all
+the residues, and the sum is the mean of the logarithmic part over the
+conjugates of that generator (always when the generator has no
+expression: not real and not in radicals). The SymPy face
+(`sympy_extras.integrals.curves_sympy`) writes the same forms; it writes
+the generator with SymPy's `CRootOf` only when the explicit form is forced
+and none of them is found. The derivative of the sum is a rational function of `x` and the
 radicals (`RootSum.diff`, by the trace over the field of the roots), and
 its numerical value the sum over the numerical roots. When that trace is
 too large to compute (its determinant could have more than twenty thousand
@@ -2050,9 +2176,15 @@ writing the sum in the coefficients first.
 
 Explicit logarithms with complex coefficients of a real integrand (one
 square root of a polynomial with rational coefficients, real somewhere on
-the real line) are written in real form: `c*log(N/d)` becomes
+the real line; on a general curve, when every radical is real and
+positive at some real point, the radicals taken as real symbols there)
+are written in real form: `c*log(N/d)` becomes
 `re(c)*log(|N|**2/|d|**2)/2 - im(c)*(arg(N) - arg(d))`, the arguments as
-arctangents. Like the complex logarithms and the sums over the roots, the
+arctangents, the logarithms of the moduli split into the factors of
+`|N|**2` and `|d|**2`. The real form is the real part of the complex one
+where the radicals are real, so its derivative is the integrand there;
+being an algebraic function of `x` and the same radicals, it is the
+integrand everywhere. Like the complex logarithms and the sums over the roots, the
 real form is an antiderivative on each interval where none of its
 logarithms and arctangents crosses a branch cut, and may jump between them
 (see [Antiderivatives may jump](#antiderivatives-may-jump)).
@@ -2068,6 +2200,12 @@ RootSum(58320*_t**6 - 3888*_t**4 + 108*_t**2 - 1, Lambda(_t, _t*log((-19440*_t**
 atan(x*sqrt(x**2 + 2))/2
 >>> trager_antiderivative(1/((x**2 + 1)*sqrt(x**2 + 2)), x, rootsum=True)
 RootSum(4*_t**2 + 1, Lambda(_t, _t*log((2*_t + x*sqrt(x**2 + 2))/(x**2 + 1))/2))
+>>> from sympy_extras.integrals.curves import curve_antiderivative
+>>> curve_antiderivative(sqrt(x**2 + 1)/(x**4 + 1), x)
+RootSum(128*_t**4 + 16*_t**2 + 1, Lambda(_t, _t*log((-48*_t**3*x**2 - 16*_t**3 - 2*_t*x**2 + x*sqrt(x**2 + 1))/(16*_t**2*x**2 + x**2 + 1))/2))
+>>> from sympy_extras.core import Rational
+>>> curve_antiderivative(1/(x*(x**3 + 1)**Rational(1, 3)), x)
+log((x**3 + 1)**(1/3) - 1)/3 - log((x**3 + 1)**(2/3) + (x**3 + 1)**(1/3) + 1)/6 + sqrt(3)*atan(sqrt(3)*(x**3 + 1)**(1/3)/((x**3 + 1)**(1/3) + 2))/3
 
 ```
 
@@ -2086,22 +2224,51 @@ is the only one tried over the field of the residues. The choices:
 
 - **Undecided rather than answered.** When the order of a reduction is
   beyond the sizes tried (orders up to 144, linear systems of 240
-  unknowns), or when the points of the curve over the prime fields are
-  too many to count (genus `g` with `p**g` beyond 200000) and no
-  reduction decides, the answer is `None`. When the field of all the
-  residues has degree above 12 (or the norms of the residues are the
-  roots of a cubic), only one orbit of places is tested, over its own
-  field (of degree at most 24), when its residues are independent of the
-  others over the rationals: `True` when its divisor is not torsion,
-  `None` otherwise (the antiderivative is not computed).
+  unknowns) and the arithmetic of the divisor classes modulo `p`
+  (Khuri-Makdisi, `superelliptic.ModularJacobian`) cannot compute it
+  either (too few points over `GF(p)`, or the order of the Jacobian
+  unknown), or when the points of the curve over the prime fields are
+  too many to count and no reduction decides, the answer is `None`. The
+  points are counted over `GF(p**i)` for `i <= g`, or, at the primes
+  `p = 1 (mod n)`, only for `i` up to half the degree of the
+  L-polynomial of a character of order dividing `n` (the L-polynomial is
+  the product over the characters, each one fixed by its functional
+  equation): the fields counted have at most 200000 elements. A
+  reduction whose order (by the arithmetic of the classes) divides none
+  of the possible orders proves the divisor not torsion; the order found
+  there is otherwise the only one tried over the field of the residues,
+  and only when its linear system is within the sizes above.
+- **Sums over the roots when the field is large.** When the field of all
+  the residues has degree above 12 (or the norms of the residues are the
+  roots of a cubic), the logarithmic part is written as one `RootSum` for
+  each irreducible factor `h` of the polynomial of the residues (of degree
+  at most 24), `RootSum(h, Lambda(t, t/m*log(w(t, x, y))))` with `w` a
+  function over `QQ(t)` of divisor `m*(Q_t - deg(Q_t)*I/g)` (`Q_t` the
+  places of residue `t`, `I` the `g` points at infinity), the factors of
+  degree one and the quadratic ones with real roots written explicitly
+  (all the quadratic ones as sums with `rootsum=True`; with
+  `rootsum=False` the closed forms are required and the answer is
+  `None`). The sum of the logarithmic derivatives is checked exactly
+  (traces over `QQ(x)`). When one of these divisors is not torsion by
+  itself (possible for `n` not prime, or residues dependent over the
+  rationals) only one orbit of places is tested, over its own field (of
+  degree at most 24), when its residues are independent of the others
+  over the rationals: `True` when its divisor is not torsion, `None`
+  otherwise.
 - **Parameters.** With symbolic parameters the Hermite reduction runs
   over the rational functions of the parameters, and the integral is
   decided for their generic values. The logarithmic part is found when
   the norms of the residues are rational functions of the parameters up
   to the powers of a parameter (`a**(1/3)` in the residues of
-  `1/(x*(x**3 + a)**(1/3))`): the antiderivative is written with the
-  principal roots of the parameters, an antiderivative for every value
-  (`a = 0` excepted, where it divides by zero). Otherwise the answer is
+  `1/(x*(x**3 + a)**(1/3))`), or of one factor `u*a + v` linear in a
+  parameter, with integers `u`, `v` (`(a + 1)**(1/3)` in those of
+  `1/(x*(x**3 + a + 1)**(1/3))`; the integral is found with `u*a + v =
+  delta**N` as a new parameter): the antiderivative is written with the
+  principal roots of the parameters or of the `u*a + v`, an
+  antiderivative for every value (`a = 0`, `u*a + v = 0` excepted, where
+  it divides by zero). Two different such factors of one parameter, or a
+  factor in two parameters (`a + b`), or norms algebraic over the
+  parameters are not taken. Otherwise the answer is
   `True` when the integral is proved not elementary at one value where
   the reduced differential specializes well (the curve and the residues
   have good reduction there, so an elementary generic integral would
@@ -2118,6 +2285,48 @@ True
 False
 >>> is_nonelementary_algebraic(x/(x**3 - a)**Rational(2, 3), x)
 False
+
+```
+
+### Torsion bounds for a square root over a number field
+
+For an integrand rational in `x` and in one square root `y = sqrt(Q)`
+(`Q` squarefree, of genus one or more), the logarithmic part needs a
+multiple `k` of each residue divisor which is principal, over the field
+`L` of the residues. The order of a torsion divisor divides a bound `B`
+computed from the reductions of the curve modulo primes `p` of good
+reduction, at a prime of `L` above `p` of residue degree `f`: the order
+of the Jacobian over `F_(p^f)`, from its L-polynomial over `F_p`, is a
+multiple of the order of every torsion point prime to `p` (the reduction
+is injective on that torsion, Katz), and two primes or more give `B`
+(`curves_torsion.torsion_bound`; the same bound serves the general curves
+of `integrals.curves`). The choices:
+
+- **Primes of any residue degree.** The primes of residue degree one come
+  first; a field with few of them among the small primes also uses
+  primes of larger degree (in the field of a root of `t**3 + t + 1` the
+  primes above `5`, `7` and `19` have residue degree three), whose bounds
+  are larger. The alternative, primes of degree one only, left such
+  fields undecided.
+- **More primes while they lower the bound.** Four primes at least (fewer
+  when the bound is one), then more until two in a row leave it
+  unchanged, six at most: a smaller bound saves the search of the large
+  multiples, which is the costly part.
+- **Multiples up to 144.** The divisors of `B` up to 144 are tried. With
+  a larger bound only those are tried, and without a bound the multiples
+  up to the former limit; the answer is then `None` when none is
+  principal.
+- **An isolated residue.** "No multiple is principal" proves the integral
+  not elementary only for a residue outside the span over the rationals
+  of the others (its divisor is then one of Trager's coordinate
+  divisors); this is decided by the means of the roots of the minimal
+  polynomials of the other residues over the field of the residue
+  (`curves_torsion.isolated_root`). Otherwise the answer is `None`.
+
+```python
+>>> from sympy_extras.functions import sqrt
+>>> is_nonelementary_algebraic(1/((x**3 + x + 1)*sqrt(x**3 + 1)), x)
+True
 
 ```
 
@@ -2363,21 +2572,59 @@ principal parts of integrals at `p` are computed in the residue field
 `C(x)[t]/(p)`, on which `D` acts coefficientwise (a linear differential
 system over `C(x)`), and the logarithms of its factors over the closure come
 from the rational integral in `t` of `R(t)/p(t)` (`log(t**2 - a)/2` for the
-integral of `t` with `Dt = t**2 - a`). For the other nonlinear monomials (`t**2 - x**2`, where Kovacic's
-case 1 is possible, `t**3 + x`, any monomial above another one), and when a
-special polynomial is of the second kind, the special part of the
-denominator raises `NotImplementedError`. It is never assumed that there is
-none, as Bronstein's `IntegrateNonLinearNoSpecial` does: its proofs of
+integral of `t` with `Dt = t**2 - a`).
+
+Over `QQ(x)` the Riccati monomials are decided completely (since round 30,
+`integrals/risch/riccati.py`): Kovacic's cases 1 and 2, computed exactly
+with the poles of `r` grouped by their irreducible factors over `QQ`, give
+every algebraic solution of degree 1 or 2 (case 3 cannot occur for a
+monomial). There may be none (`t**2 - x**2`, Weber's equation), two
+conjugate over a constant extension `QQ(sqrt(d))` (`t**2 + 2/x**2`, with
+`sqrt(-7)`), or one special polynomial of degree 2 irreducible over
+`Qbar(x)` (`t**2 - 1/(4*x) + 3/(16*x**2)`, the roots `-1/(4*x) +-
+1/(2*sqrt(x))`). In the second case the two special polynomials of degree
+one are used with `sqrt(d)` in their coefficients, and the antiderivatives
+keep it: `log(t - alpha)` with `alpha = (-1 + sqrt(-7))/(2*x)` and its
+conjugate, or rational functions with `sqrt(7)*I` whose sum is real. They
+are not rewritten into a real form. In the third case the polynomial of
+degree 2 is used as a whole, as `t**3 - 2` is above: the principal parts in
+the residue field `QQ(x)[t]/(q)` (where `D` no longer acts
+coefficientwise), one logarithm `log(q)`, and the order of cancellation of
+the Risch differential equations at `q` from a necessary condition at the
+places of the curve of `q` (a bound, looser but sound when it is not
+reached). A Riccati equation with more than two algebraic solutions does not
+define a monomial, and the tower is refused with `NotImplementedError`. For
+`deg(Dt) >= 3` over `QQ(x)`, with a rational leading coefficient and
+polynomial coefficients, `Sirr` is empty when the residue theorem on the
+curve of a would-be algebraic solution excludes it
+(`integrals/risch/algebraic_solutions.py`: every orbit of the formal
+solutions at infinity has a positive residue sum, while the poles at finite
+points contribute negative residues): `t**3 + x`, `t**4 + x`, `t**3 + t -
+x`. For the other nonlinear monomials (`t**3 + x*t + 1`, `t**3 + 1/x`,
+Riccati monomials with parameters or above another monomial without a
+special polynomial of degree one), and when a special polynomial is of the
+second kind, the special part of the denominator raises
+`NotImplementedError`. It is never assumed that there is none, as
+Bronstein's `IntegrateNonLinearNoSpecial` does: its proofs of
 nonelementarity hold only when that is true.
 
 `risch_integrate` integrates over these monomials (they come from towers
 given with `extension=`) with the special polynomials found: the
 nonelementary verdicts are proofs (Liouville's theorem, the uniqueness of the
 principal parts at special polynomials of the first kind). The part left in
-`k` is integrated over `k` with any choice of the free constants of the
-logarithms of special polynomials; over `C(x)` every choice gives an
-elementary integral, and over other fields the choice must not matter (the
-free directions are derivatives in `k`), else `NotImplementedError`.
+`k` is integrated over `k` with one choice of the free constants of the
+logarithms of special polynomials (and, for a linear monomial, of the
+polynomials `z` with `Dz` in `k`). Over `C(x)` every choice gives an
+elementary integral and none is made. Over other fields the choice is made
+by the parametric elementary integration over `k`
+(`parametric.elementary_space`): the first point of the affine space of the
+constants which give an elementary integral, when it is not empty (when it
+is, no choice does, and the verdict over `k` is the verdict over `k(t)`).
+`NotImplementedError` when `k` is a field that the parametric problem does
+not handle (its top monomial not primitive, hyperexponential or a tangent).
+An integrand of `k` itself skips the level of `t`: it is integrated over
+`k`, so `exp(x**2)` stays a nonelementary integral in a tower with `Dt =
+-2*x*t + 1` (where it is `D(exp(x**2)*t)`).
 The cancellation case of the polynomial Risch differential equation over a
 nonlinear monomial without a constant root of `Dt` is solved over `C(x)` by
 the rational solutions of linear differential equations (Abramov's
@@ -2408,9 +2655,15 @@ differential equation to be solved.
 >>> degree_one_special_primes(tower(w**2 + v))
 []
 >>> degree_one_special_primes(tower(w**2 - v**2))
+[]
+>>> degree_one_special_primes(tower(w**2 + 2/v**2))
+[SpecialPrime(TowerPoly(w + (1 + sqrt(7)*I)/(2*v), w)), SpecialPrime(TowerPoly(w + (1 - sqrt(7)*I)/(2*v), w))]
+>>> degree_one_special_primes(tower(w**3 + v))
+[]
+>>> degree_one_special_primes(tower(w**3 + v*w + 1))
 Traceback (most recent call last):
 ...
-NotImplementedError: The special polynomials of the Riccati monomial w with Dt == -v**2 + w**2 are not known: no special polynomial of degree one was found.
+NotImplementedError: The special polynomials of the nonlinear monomial w with Dt == v*w + w**3 + 1 are not known.
 
 ```
 
@@ -2483,11 +2736,72 @@ and for the parameters their transcendence (generic values). The open
 cases raise `NotImplementedError` with the reason: `pi` with `E`
 (exponentials with logarithms), Euler's constant (not known to be
 irrational), and degree two or more in several logarithms (`pi**2` with
-`log(2)`). Schanuel's conjecture is not assumed.
+`log(2)`). Schanuel's conjecture is not assumed by default.
 
 ```python
 >>> risch_integrate(2**x + 3**x, x)
 2**x/log(2) + 3**x/log(3)
+
+```
+
+The relations between the constants hidden by their notation are removed
+before the algorithm works with them, in the integrand, in the derivations
+of the tower and in the factorizations of the in-field algorithms
+(`log_derivative_space`): related logarithms of rational numbers are
+written over the primes, related exponentials of algebraic numbers as
+powers of the exponentials of a basis of their exponents (symbols in the
+computation, `exp(1/2)` and `E` the square of one), with the constants
+which the tower takes out of `exp(x + 1/2)` and `log(4*x)`. Otherwise the
+field would take `t - exp(1/2)` and `t**2 - E` for coprime, and the
+integral of their product was `nan`.
+
+```python
+>>> from sympy_extras.core import E, Rational
+>>> risch_integrate(1/(x*(log(4*x) - 2*log(2))*log(x)), x)
+-1/log(x)
+>>> F = risch_integrate(exp(x)/((exp(x) - exp(Rational(1, 2)))*(exp(2*x) - E)), x)
+>>> (F.diff(x) - exp(x)/((exp(x) - exp(Rational(1, 2)))*(exp(2*x) - E))).equals(0)
+True
+
+```
+
+`settings.assume_schanuel = True` (or `configure(assume_schanuel=True)`)
+assumes Schanuel's conjecture instead of refusing: the constants built
+from `pi`, the logarithms of algebraic numbers and the exponentials of
+algebraic numbers (and their exponentials and logarithms again) are
+algebraically independent unless the obvious relations bind them
+(`exp(log(2)) == 2`, `log(4) == 2*log(2)`, `exp(I*pi) == -1`), and Euler's
+and Catalan's constants are taken for transcendental numbers independent
+of them and of each other. The antiderivatives found under the option are
+checked by differentiation, so they do not depend on the conjecture; a
+verdict "nonelementary" which used it holds only if the conjecture does
+(`sympy_extras.integrals.risch.constants.schanuel_uses` counts the
+decisions taken by it).
+
+```python
+>>> from sympy_extras.core import EulerGamma, pi
+>>> from sympy_extras.settings import configure
+>>> with configure(assume_schanuel=True):
+...     risch_integrate(exp(pi*x) + exp(E*x), x)
+exp(-1)*exp(E*x) + exp(pi*x)/pi
+>>> with configure(assume_schanuel=True):
+...     risch_integrate(x**EulerGamma*exp(x), x)
+Integral(x**EulerGamma*exp(x), x)
+
+```
+
+A power with a constant irrational exponent, `x**pi`, `x**log(2)`,
+`(x**2 + 1)**sqrt(2)`, is the exponential `exp(c*log(b))` of the tower
+(`b**c` is that on its principal branch); where the logarithm of the base
+is a sum of logarithms of the tower only up to a locally constant term
+(`(x**2)**pi`, `x**pi*(2*x)**pi`), the ratio of the power to its
+exponential is a constant symbol until the answer is written back.
+
+```python
+>>> risch_integrate(x**pi*log(x), x)
+x**pi*(x*log(x) + pi*x*log(x) - x)/(1 + 2*pi + pi**2)
+>>> risch_integrate(x**pi*exp(x), x)
+Integral(x**pi*exp(x), x)
 
 ```
 
@@ -2539,17 +2853,31 @@ reduction is an antiderivative wherever it is defined (`1/a` below fails at
 `a = 0` only); an integral is proved not elementary by Trager's criterion at
 infinity or when what is left is a nonzero differential of the first kind,
 and these verdicts can fail at the special values (`(x**2 - a)**(1/3)` is
-`x**(2/3)` at `a = 0`). The logarithmic part is not computed with
-parameters (its residues are algebraic over the parameters). On a curve
-without parameters and with one pole which moves with them, Trager's
-torsion test runs at two specialisations of the parameters (each within
-the time limit of the package): a divisor of the residues which is not
-torsion there proves the integral not elementary for generic values
-(`1/((x - a)*(x**3 + 1)**(1/3))`, from `a = 2`); otherwise the integral is
-undecided (`None`) and `curve_reduce` returns what is left. A
-radical of the parameters alone, or a curve whose constants are larger
-than the field of the parameters (`sqrt(a*x**2)`), is refused. Substitute
-the value first to integrate at one value.
+`x**(2/3)` at `a = 0`). The logarithmic part (integration round 30, task
+TP, `sympy_extras.integrals.curves_parametric_logs`) is computed over the
+splitting field of the residues over the field of the parameters: the
+residues are algebraic functions of the parameters, their coefficients
+and the arguments of the logarithms are written with radicals of the
+parameters (`sqrt(a**2 + 1)`, `a**(1/3)`), and every verdict holds for
+generic values. Whether a divisor of the residues is torsion is read at a
+good specialisation of the parameters (same degree and genus, poles
+distinct and unramified): the order found there is the generic order
+when the divisor is torsion, and a divisor whose specialisation is not
+torsion is not torsion. The values of the parameters where the divisor
+becomes torsion (on a curve of genus one, infinitely many) get no cases:
+the answer is for generic values, as for the Risch algorithm with
+parameters. When the field of the residues has degree above 12, a pole
+with a nonzero residue ramifies, or no good specialisation is found, the
+integral is undecided (`None`) and `curve_reduce` returns the Hermite
+part with what is left; a field of the residues without a tower of
+binomials and quadratics gives the verdict only (`curve_antiderivative`
+returns `None`). On a curve without parameters and with one pole which
+moves with them, Trager's torsion test also runs at two specialisations
+of the parameters when the logarithmic part takes longer than the time
+limit (`1/((x - a)*(x**3 + 1)**(1/3))`, from `a = 2`). A radical of the
+parameters alone, or a curve whose constants are larger than the field of
+the parameters (`sqrt(a*x**2)`), is refused. Substitute the value first to
+integrate at one value.
 
 ```python
 >>> from sympy_extras.core import Rational
@@ -2561,11 +2889,15 @@ the value first to integrate at one value.
 (a*sqrt(-a + x) + a*sqrt(a + x) - x*sqrt(-a + x) + x*sqrt(a + x))/(3*a)
 >>> is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)
 True
->>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
-(-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
->>> is_nonelementary_on_curve((x**3 + a)**Rational(1, 3)/x**2, x) is None
-True
+>>> curve_reduce((x**2 - a)**Rational(1, 3), x)
+(3*x*(-a + x**2)**(1/3)/5, -2*a/(5*(-a + x**2)**(2/3)))
+>>> curve_antiderivative(1/((x - a)*sqrt(x**2 + 1)), x)
+log((a**2*x - a*sqrt(a**2 + 1)*sqrt(x**2 + 1) + a)/(-a*sqrt(a**2 + 1) + x*sqrt(a**2 + 1)))/sqrt(a**2 + 1)
+>>> is_nonelementary_on_curve(x/((x**2 - a)*sqrt(x**4 + 1)), x)
+False
 >>> is_nonelementary_on_curve(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
+True
+>>> is_nonelementary_on_curve(1/((x - 1)*sqrt(x**3 + a)), x)
 True
 
 ```

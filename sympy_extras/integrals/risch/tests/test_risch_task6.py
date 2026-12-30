@@ -192,10 +192,11 @@ def test_not_handled() -> None:
     # NotImplementedError as before (about the integrand itself, not a
     # transformed one); the polynomials in log(x) over a curve,
     # log(x)/sqrt(x**3 + 1), are decided since the round of 2026-12-29
-    # (algebraic_primitive.py, test_round29_A2.py)
-    for f in [sqrt(x + exp(x))*sqrt(x + log(x)), tan(atan(x)/2)]:
-        with raises(NotImplementedError):
-            risch_integrate(f, x)
+    # (algebraic_primitive.py, test_round29_A2.py); tan(atan(x)/2), which is
+    # x/(1 + sqrt(1 + x**2)), is integrated since round 30
+    # (algebraic_exponential.py, test_round30_E1.py)
+    with raises(NotImplementedError):
+        risch_integrate(sqrt(x + exp(x))*sqrt(x + log(x)), x)
     with raises(NotImplementedError) as e:
         # every change of variable leaves two roots the tower does not take
         # (sqrt(x)*sqrt(exp(x) + 1) is decided since 2026-12-29: after

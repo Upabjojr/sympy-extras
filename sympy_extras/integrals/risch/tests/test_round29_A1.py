@@ -187,8 +187,11 @@ def test_two_free_orbits() -> None:
         found = integrate_radical_tower(f, x)
         assert found is not None and found[1] == 0, f
         assert _is_antiderivative(found[0], f), (f, found)
-    # the two places above t = +-I of a tangent are not compared: refused
-    assert integrate_radical_tower(sqrt(tan(x)), x) is None
+    # the places above t = +-I of a tangent: since round 30 (task X1) their
+    # units are compared by the eigencomponents of their divisors
+    found = integrate_radical_tower(sqrt(tan(x)), x)
+    assert found is not None and found[1] == 0
+    assert _is_antiderivative(found[0], sqrt(tan(x)))
 
 
 def test_nonelementary() -> None:
@@ -244,11 +247,14 @@ def test_agrees_with_changes_of_variable() -> None:
 
 
 def test_refused() -> None:
-    # nonzero constant residues of a cube root (the logarithms need the
-    # roots of unity of order 3 and functions of divisors on a curve of
-    # index 3); several radicands; a radical inside an exponential; a
-    # radicand below the top of the tower
-    assert integrate_radical_tower((1 + E)/((x + E)*(x + E + 1)**Rational(1, 3)), x) is None
+    # nonzero constant residues of a cube root: decided since round 30
+    # (task X1), the logarithms of the conjugates zeta**k*y - 1
+    f = (1 + E)/((x + E)*(x + E + 1)**Rational(1, 3))
+    found = integrate_radical_tower(f, x)
+    assert found is not None and found[1] == 0
+    assert _is_antiderivative(found[0], f)
+    # several radicands; a radical inside an exponential; a radicand below
+    # the top of the tower
     assert integrate_radical_tower(sqrt(x + E)*sqrt(x + L), x) is None
     assert integrate_radical_tower(exp(sqrt(x + E)), x) is None
     assert integrate_radical_tower(sqrt(x + E)*exp(x**2), x) is None

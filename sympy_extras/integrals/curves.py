@@ -83,12 +83,17 @@ function fields, Puiseux expansions and number fields are those of
 every coefficient is a list of rationals), the expressions are cancelled
 by :func:`sympy_extras.polys.polytools.cancel`.
 :mod:`sympy_extras.integrals.curves_sympy` is its face on SymPy objects.
-The generator of the number field of the residues is written as the
-largest real root of its minimal polynomial (an
+The logarithmic part of an integral found is written per class of
+conjugate residues (:mod:`sympy_extras.integrals.curves_logarithms`:
+sums over the roots, closed forms, real forms). Otherwise the generator
+of the number field of the residues is written as the largest real root
+of its minimal polynomial (an
 :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`) or in
 radicals; a field without real generator and not in radicals has no
-expression here (:meth:`CurveIntegral.elementary_part` takes one, which
-the face gives as SymPy's ``CRootOf``).
+expression here: the logarithms are summed over its conjugates
+(:meth:`CurveIntegral.summed`), or :meth:`CurveIntegral.elementary_part`
+takes an expression for it (the face gives SymPy's ``CRootOf`` when the
+explicit form is forced).
 
 Examples
 ========
@@ -125,11 +130,11 @@ from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import Integer, Rational
+from sympy_extras.core.numbers import I, Integer, Rational
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import log
-from sympy_extras.integrals.curves_torsion import genus_of_orders, torsion_bound
+from sympy_extras.integrals.curves_torsion import genus_of_orders, normal_basis_of, torsion_bound
 from sympy_extras.ntheory.factor_ import factorint
 from sympy_extras.polys import densearith, densebasic, densetools
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
@@ -929,31 +934,108 @@ def _factors(p: KPoly, K: AlgebraicField) -> list[tuple[KPoly, int]]:
 def _basis_series(E: FunctionField[Number], basis: list[Element[Number]], branch: PuiseuxExpansion, order: int
                   ) -> list[LaurentSeries]:
     """The series of the basis elements along ``branch``, known below
-    `t^{\\text{order}}`."""
-    R = E.R
+    `t^{\\text{order}}`.
+
+    The numerators are evaluated with the series of `y` truncated as far
+    as the order asked allows (:func:`_evaluated_below`): the branches are
+    often known much further, for the largest multiple of a divisor, and
+    the products of the full series were most of the time of the
+    algorithm. The series are kept per basis and branch
+    (:data:`_SERIES`): the same branch is asked again at the same or a
+    lower order (the residue, then each multiple of a divisor), and the
+    series known below a larger order, truncated, is the series asked."""
+    key = (id(basis), id(branch))
+    found = _SERIES.get(key)
+    if found is not None and _same_list(found[0], basis) and found[1] is branch and order <= found[2]:
+        return [series.truncated(order) for series in found[3]]
+    result = _computed_basis_series(E, basis, branch, order)
+    if len(_SERIES) >= 256:
+        _SERIES.clear()
+    _SERIES[key] = (list(basis), branch, order, result)
+    return result
+
+
+#: the series of :func:`_basis_series` by the ids of the basis and the
+#: branch, with the basis (a copy of the list), the branch (kept alive,
+#: so that their ids are not reused while cached) and the order
+_SERIES: dict[tuple[int, int], tuple[list[Element[Number]], PuiseuxExpansion, int, list[LaurentSeries]]] = {}
+
+
+def _same_list(stored: list[Element[Number]], basis: list[Element[Number]]) -> bool:
+    """Whether ``basis`` holds the same elements as ``stored``."""
+    return len(stored) == len(basis) and all(a is b for a, b in zip(stored, basis))
+
+
+def _computed_basis_series(E: FunctionField[Number], basis: list[Element[Number]], branch: PuiseuxExpansion,
+                           order: int) -> list[LaurentSeries]:
+    """The series of :func:`_basis_series`, computed."""
     K = RATIONALS
     result: list[LaurentSeries] = []
+    for numerator, d in _basis_fractions(E, basis):
+        series_denominator = branch.evaluate(_poly_curve(d, K))
+        v_d = series_denominator.valuation()
+        if v_d is None:
+            raise ValueError("a denominator vanishing along the branch")
+        series_numerator = _evaluated_below(branch, numerator, order + v_d)
+        v_n = series_numerator.valuation()
+        relative = max(order - (v_n - v_d) + 1, 1) if v_n is not None else 1
+        result.append((series_numerator * series_denominator.inverse(relative)).truncated(order))
+    return result
+
+
+#: the numerators and denominators of :func:`_basis_fractions` by the id
+#: of the basis, with the basis (a copy of the list, which keeps the
+#: elements alive, so that their ids are not reused while cached)
+_BASIS_FRACTIONS: dict[int, tuple[list[Element[Number]], list[tuple[Curve, KPoly]]]] = {}
+
+
+def _basis_fractions(E: FunctionField[Number], basis: list[Element[Number]]) -> list[tuple[Curve, KPoly]]:
+    """Each element of ``basis`` as a polynomial in `z` and `y` over a
+    polynomial in `z` (its coordinates are in the powers of the integral
+    generator `a_n y`, the branches are those of `y`): the same for every
+    branch, computed once per basis (it was computed for every branch and
+    every order)."""
+    found = _BASIS_FRACTIONS.get(id(basis))
+    if found is not None and _same_list(found[0], basis):
+        return found[1]
+    R = E.R
+    K = RATIONALS
+    fractions_: list[tuple[Curve, KPoly]] = []
     for w in basis:
         d = R.one
         for c in w.coefficients:
             d = R.lcm(d, c.denom)
-        # the coordinates are in the powers of the integral generator a_n y,
-        # the branches are those of y
         numerator: Curve = {}
         unit_power = R.one
         for i, c in enumerate(w.coefficients):
             if c.numer:
                 numerator[i] = densebasic.dup_to_dict(R.mul(R.exquo(R.mul(c.numer, d), c.denom), unit_power), K)
             unit_power = R.mul(unit_power, E.unit)
-        series_denominator = branch.evaluate(_poly_curve(d, K))
-        v_d = series_denominator.valuation()
-        if v_d is None:
-            raise ValueError("a denominator vanishing along the branch")
-        series_numerator = branch.evaluate(numerator).truncated(order + v_d)
-        v_n = series_numerator.valuation()
-        relative = max(order - (v_n - v_d) + 1, 1) if v_n is not None else 1
-        result.append((series_numerator * series_denominator.inverse(relative)).truncated(order))
-    return result
+        fractions_.append((numerator, d))
+    if len(_BASIS_FRACTIONS) >= 8:
+        _BASIS_FRACTIONS.clear()
+    _BASIS_FRACTIONS[id(basis)] = (list(basis), fractions_)
+    return fractions_
+
+
+def _evaluated_below(branch: PuiseuxExpansion, p: Curve, target: int) -> LaurentSeries:
+    """The polynomial ``p`` in `z` and `y` along ``branch``, truncated
+    below `t^{\\text{target}}` (as ``branch.evaluate(p).truncated(target)``):
+    evaluated with the series of `y` truncated at `M`, from `M` = the
+    target plus the precision the products in `y` may lose (`|v(y)|` per
+    power for a pole), `M` raised by the deficit while the result is
+    known below less than the target, the whole series once `M` reaches
+    its order."""
+    known = branch.order
+    v_y = branch.series.valuation()
+    degree_y = max(p, default=0)
+    M = target + degree_y * max(0, -(v_y if v_y is not None else 0)) + 1
+    while known is None or M < known:
+        value = branch.evaluate(p, M)
+        if value.order is None or value.order >= target:
+            return value.truncated(target)
+        M += target - value.order + 1
+    return branch.evaluate(p).truncated(target)
 
 
 def _places(T: _Transformed, basis: list[Element[Number]], reduced: _Reduced, K: AlgebraicField,
@@ -1143,9 +1225,14 @@ def _function_with_divisor(T: _Transformed, basis: list[Element[Number]], orders
             theta_powers.append(LK.mul(theta_powers[-1], generator_K))
         series_basis = _basis_series(E, basis, branch, required)
         z_series = branch.x_series()
+        # the powers of z (exact: a monomial or a binomial in t) once, they
+        # were computed again for every unknown
+        z_powers = [LaurentSeries.constant(LK, LK.one)]
+        for _ in range(max(s for _, s in unknowns)):
+            z_powers.append(z_powers[-1] * z_series)
         columns: list[LaurentSeries] = []
         for i, s in unknowns:
-            columns.append((z_series.power(s) * series_basis[i]).truncated(required))
+            columns.append((z_powers[s] * series_basis[i]).truncated(required))
         for series in columns:
             if series.order is not None and series.order < required:
                 raise ValueError("insufficient precision in the divisor conditions")
@@ -1192,20 +1279,32 @@ class CurveIntegral:
     elementary, ``False`` when found, ``None`` when undecided) and the
     integrand left (in `z`, ``None`` when nothing is left).
 
-    The logarithms are written explicitly, with the expression of the
-    generator `\\theta` of the field `K` of the residues, when `K` is
-    the rationals, a quadratic field, or its generator has a short
-    closed form (:func:`~.logsums.written_explicitly` of its minimal
-    polynomial: a binomial, an even quartic of group `V_4` or `C_4`);
-    otherwise, and when `\\theta` has no expression (not real and not in
-    radicals), as the mean of the logarithmic part `\\sum_j \\beta_j(\\theta)
-    \\log u_j(\\theta)` over the conjugates of `\\theta`, ``RootSum(m(t),
-    Lambda(t, ...))/[K:Q]`` (:meth:`summed`): every conjugate is an
-    antiderivative of the same part of the integrand, which has rational
-    coefficients, so their mean is one too. The option of
-    :func:`~.logsums.rootsum_form` (``rootsum`` of the public functions)
-    forces either form; the explicit form of a generator without
-    expression is a ``ValueError``."""
+    When the integral is found and the residues are not all rational,
+    the logarithmic part is written per class of conjugate residues
+    (:mod:`sympy_extras.integrals.curves_logarithms`, Trager's form): one
+    function `v(t)` over the field of one root `\\alpha` of each
+    irreducible polynomial `T` of the residues, a ``RootSum(T(t),
+    Lambda(t, t*log(v(t))/k))`` when :func:`~.logsums.written_explicitly`
+    sums over the roots of `T`, one logarithm per root in closed form
+    otherwise, the conjugate pairs of a real integrand in real form
+    (logarithms of moduli and arctangents, :func:`~.logsums.real_logarithm`).
+
+    Otherwise (a part of the integral left, or that form not found) the
+    logarithms are written over a basis `\\beta_j` of the span of the
+    residues, explicitly, with the expression of the generator
+    `\\theta` of the field `K` of the residues, when `K` is the
+    rationals, a quadratic field, or its generator has a short closed
+    form (:func:`~.logsums.written_explicitly` of its minimal
+    polynomial: a binomial, an even quartic of group `V_4` or `C_4`),
+    in real form when nothing is left; otherwise, and when `\\theta` has
+    no expression (not real and not in radicals), as the mean of the
+    logarithmic part `\\sum_j \\beta_j(\\theta) \\log u_j(\\theta)` over the
+    conjugates of `\\theta`, ``RootSum(m(t), Lambda(t, ...))/[K:Q]``
+    (:meth:`summed`): every conjugate is an antiderivative of the same
+    part of the integrand, which has rational coefficients, so their mean
+    is one too. The option of :func:`~.logsums.rootsum_form` (``rootsum``
+    of the public functions) forces either form; the explicit form of a
+    generator without expression is a ``ValueError``."""
 
     def __init__(self, integrand: AlgebraicIntegrand, transformed: _Transformed, reduced: _Reduced,
                  logs: list[_LogTerm], residue_field: AlgebraicField, nonelementary: Optional[bool],
@@ -1247,12 +1346,22 @@ class CurveIntegral:
             return choice is not False
         return not written_explicitly(K.minpoly, choice)
 
-    def _logarithms(self, generator_expr: Expr) -> Expr:
+    def _logarithms(self, generator_expr: Expr, real: bool = False) -> Expr:
         """The logarithmic part with ``generator_expr`` for the generator
-        of the field of the residues."""
+        of the field of the residues; with ``real``, the real part of the
+        logarithms with complex coefficients where the integrand is real
+        (:func:`~.curves_logarithms.real_logarithms`), when it is found."""
         T = self.transformed
         K = self.residue_field
         x = self.integrand.x
+        if real and generator_expr.has(I):
+            from sympy_extras._timeout import attempt
+
+            from .curves_logarithms import real_logarithms
+            # (a step which gives up leaves the complex form)
+            found = attempt(lambda: real_logarithms(T, self.logs, K, generator_expr), None, native=True)
+            if found is not None:
+                return found
         total: Expr = Integer(0)
         for term in self.logs:
             den = T.to_x(FracElement(term.den, [K.one]), K)
@@ -1265,13 +1374,22 @@ class CurveIntegral:
     def elementary_part(self, theta: Optional[Expr] = None) -> Expr:
         """The elementary part found, in `x` and the original radicals;
         ``theta`` is the expression of the generator of the field of the
-        residues (by default its own: an
+        residues. By default, when the integral is found, the logarithms
+        per class of conjugate residues
+        (:func:`~.curves_logarithms.per_root_expression`); otherwise, or
+        with ``theta`` given, over the basis of the span of the residues
+        with the generator's own expression (an
         :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot` or
-        radicals, or the mean over its conjugates, :meth:`summed`;
-        ``ValueError`` when it has no expression and the explicit form is
-        forced)."""
+        radicals, in real form when nothing is left) or the mean over its
+        conjugates, :meth:`summed`; ``ValueError`` when it has no
+        expression and the explicit form is forced."""
         T = self.transformed
         K = self.residue_field
+        if theta is None and K.degree > 1 and self.remainder is None and self.logs:
+            from .curves_logarithms import per_root_expression
+            per_root = per_root_expression(self)
+            if per_root is not None:
+                return add(T.to_x_expr(self.reduced.g, Integer(0)), per_root)
         if self.summed(theta):
             t = Dummy('t')
             total = T.to_x_expr(self.reduced.g, Integer(0))
@@ -1280,7 +1398,8 @@ class CurveIntegral:
                 return total
             return add(total, expression_sum(K.minpoly, t, mul(logarithms, Rational(1, K.degree))))
         generator_expr = self._theta(theta)
-        return add(T.to_x_expr(self.reduced.g, generator_expr), self._logarithms(generator_expr))
+        return add(T.to_x_expr(self.reduced.g, generator_expr),
+                   self._logarithms(generator_expr, theta is None and self.remainder is None))
 
     def remainder_expr(self, theta: Optional[Expr] = None) -> Expr:
         """The remaining integrand in `x` (``theta`` as for
@@ -1493,8 +1612,8 @@ def _normal_basis(E: FunctionField[Number]) -> tuple[list[Element[Number]], list
     rational is slower) and converted."""
     coefficients = [[c[0] if c else Fraction(0) for c in p] for p in E.curve]
     plain: FunctionField[Fraction] = FunctionField(coefficients, E.x, E.y, QQ)
-    basis = plain.normal_basis()
-    orders = plain.pole_orders_at_infinity(basis)
+    # (normal_basis_of: the coordinates at infinity kept along the steps)
+    basis, orders = normal_basis_of(plain)
 
     def lifted(p: list[Fraction]) -> KPoly:
         return [[c] if c else [] for c in p]
@@ -1547,15 +1666,17 @@ def curve_reduce(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None) -> Opti
     (-2*sqrt(1 - x**3)/x, 2*sqrt(1 - x**3)/(x**5 - x**2))
 
     With parameters (symbols other than ``x``) the field of constants is
-    that of the rational functions of the parameters and the logarithmic
-    part is not computed: ``F`` is the elementary part of the Hermite
-    reduction, valid for generic values of the parameters
+    that of the rational functions of the parameters; the logarithmic
+    part is computed over the field of the residues when it can be
+    (:mod:`sympy_extras.integrals.curves_parametric_logs`), and otherwise
+    ``F`` is the elementary part of the Hermite reduction. Both are valid
+    for generic values of the parameters
     (:mod:`sympy_extras.integrals.curves_parametric`).
 
     >>> from sympy_extras.core import Rational
     >>> a = symbols('a')
-    >>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
-    (-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
+    >>> curve_reduce((x**2 - a)**Rational(1, 3), x)
+    (3*x*(-a + x**2)**(1/3)/5, -2*a/(5*(-a + x**2)**(2/3)))
     """
     if rootsum is not None:
         with rootsum_form(rootsum):
@@ -1584,9 +1705,9 @@ def curve_antiderivative(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None)
     >>> curve_antiderivative(1/(x*sqrt(1 - x**3)), x)
     -log((x**3 - 2*sqrt(1 - x**3) - 2)/(2*x**3))/3
 
-    With parameters, an antiderivative only when the Hermite reduction
-    leaves nothing to integrate (valid for the values of the parameters
-    at which it is defined):
+    With parameters, an antiderivative when the Hermite reduction leaves
+    nothing to integrate or the logarithmic part is found over the field
+    of the residues (valid for generic values of the parameters):
 
     >>> a = symbols('a')
     >>> curve_antiderivative(1/(sqrt(x + a) + sqrt(x - a)), x)
@@ -1624,9 +1745,8 @@ def is_nonelementary_on_curve(f: ExprLike, x: Symbol) -> Optional[bool]:
     With parameters the verdict is for generic values of the parameters:
     ``True`` by the criterion at infinity, a nonzero differential of the
     first kind, or (on a curve without parameters) a divisor of the
-    residues not torsion at a specialisation of the parameters; ``None``
-    otherwise when residues are left (the logarithmic part is not computed
-    with parameters).
+    residues not torsion at a good specialisation of the parameters;
+    ``None`` when neither the logarithmic part nor a proof is found.
 
     >>> from sympy_extras.core import Rational
     >>> a = symbols('a')

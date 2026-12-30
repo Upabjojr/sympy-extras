@@ -45,11 +45,17 @@ algebraic solutions of ``D(theta) == Dt(theta)``. For a Riccati monomial
 (``deg(Dt) == 2``) there are at most two of them, so ``Sirr`` follows from
 one solution in ``k`` (:func:`riccati_special_primes`), and over ``C(x)``
 it is empty when Kovacic's necessary conditions exclude algebraic solutions
-of degree 1 and 2 (:func:`kovacic_excludes_degree_two`). For ``Dt ==
-eta*P(t)`` with ``P`` of constant coefficients and ``eta == Du``, ``u`` in
-``C(x)``, ``Sirr`` is the set of the irreducible factors of ``P``
-(:func:`constant_coefficient_specials`). The other nonlinear monomials
-raise ``NotImplementedError``.
+of degree 1 and 2 (:func:`kovacic_excludes_degree_two`); over ``QQ(x)``
+the complete Kovacic cases 1 and 2 of :mod:`.riccati` decide it otherwise
+(two conjugate points over ``QQ(sqrt(d))``, or one polynomial of degree 2
+irreducible over ``Qbar(x)``). For ``Dt == eta*P(t)`` with ``P`` of
+constant coefficients and ``eta == Du``, ``u`` in ``C(x)``, ``Sirr`` is
+the set of the irreducible factors of ``P``
+(:func:`constant_coefficient_specials`); for other ``Dt`` of degree 3 or
+more over ``QQ(x)`` it is empty when the residue count of
+:mod:`.algebraic_solutions` proves that there is no algebraic solution
+(``Dt == t**3 + x``). The other nonlinear monomials raise
+``NotImplementedError``.
 
 For the degree bound of a linear monomial (:func:`linear_bound_degree`),
 the coefficient of ``t**n`` in ``Dq`` is ``lambda_n(q_n) == D(q_n) +
@@ -252,7 +258,9 @@ def degree_one_special_primes(DE: DifferentialExtension, *polys: TowerPoly) -> l
     ``Dt == eta*P(t)``, ``P`` with constant coefficients and ``eta`` a
     derivative over ``C(x)``, the factors of ``P`` of degree one (and two,
     for rational coefficients: with their square roots)
-    (:func:`constant_coefficient_specials`). ``NotImplementedError`` for
+    (:func:`constant_coefficient_specials`), ``[]`` for ``deg(Dt) >= 3``
+    when :func:`~.algebraic_solutions.no_algebraic_solutions` proves that
+    ``Sirr`` is empty. ``NotImplementedError`` for
     the other nonlinear monomials, whose special polynomials are not known
     in general, when ``P`` has another irreducible factor (its roots are
     constants outside the field: ``t**3 - 2``, ``t**2 - a``),
@@ -282,6 +290,12 @@ def degree_one_special_primes(DE: DifferentialExtension, *polys: TowerPoly) -> l
                 raise
     else:
         found = constant_coefficient_specials(DE)
+        if found is None:
+            # no algebraic solution of theta' == Dt(theta) at all, by the
+            # residues on its curve (algebraic_solutions.py): Sirr is empty
+            from .algebraic_solutions import no_algebraic_solutions
+            if no_algebraic_solutions(DE):
+                return []
     if found is None:
         raise NotImplementedError("The special polynomials of the nonlinear monomial %s with Dt == %s are "
                                   "not known." % (DE.t, DE.d.as_expr()))
@@ -576,11 +590,19 @@ def riccati_special_primes(DE: DifferentialExtension) -> list[SpecialPrime]:
     conditions of Kovacic's cases 1 and 2 fail for the normal form
     (:func:`kovacic_excludes_degree_two`), there is no solution of degree 1
     or 2 and ``Sirr`` is empty: ``Dt == t**2 + x`` (Airy), ``t**2 + 1/x``.
+    Otherwise, over ``k == QQ(x)``, the complete Kovacic cases 1 and 2
+    (:func:`~.riccati.riccati_specials`, since round 30) decide ``Sirr``:
+    empty (``Dt == t**2 - x**2``), or two points conjugate over
+    ``QQ(sqrt(d))`` (``Dt == t**2 + 2/x**2``: ``sqrt(-7)``), both of the
+    first kind.
 
     ``NotImplementedError`` for the other nonlinear monomials, when no
-    special polynomial of degree one is found and none is excluded (a
-    special polynomial of degree 2 with nonconstant roots, Kovacic's case 2,
-    is not computed), and for a special polynomial of the second kind.
+    special polynomial of degree one is found above ``C(x)``, when the
+    special polynomial is of degree 2 with roots of degree 2 over
+    ``Qbar(x)`` (it is not of degree one: the callers which handle it use
+    :func:`~.riccati.riccati_specials`), when :mod:`.riccati` refuses
+    (parameters, algebraic constants), and for a special polynomial of the
+    second kind.
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
@@ -608,8 +630,27 @@ def riccati_special_primes(DE: DifferentialExtension) -> list[SpecialPrime]:
                 _RICCATI_PRIMES.clear()
             _RICCATI_PRIMES[key] = []
             return []
-        raise NotImplementedError("The special polynomials of the Riccati monomial %s with Dt == %s are "
-                                  "not known: no special polynomial of degree one was found." % (DE.t, d.as_expr()))
+        if not is_base_level(DE):
+            raise NotImplementedError("The special polynomials of the Riccati monomial %s with Dt == %s are "
+                                      "not known: no special polynomial of degree one was found." %
+                                      (DE.t, d.as_expr()))
+        # Kovacic's cases 1 and 2, complete over QQ (riccati.py): every
+        # special polynomial, or NotImplementedError
+        from .riccati import riccati_specials
+        found = riccati_specials(DE)
+        if found.quadratic is not None:
+            raise NotImplementedError("The special polynomial %s of the Riccati monomial %s has degree 2 and "
+                                      "roots of degree 2 over Qbar(x) (riccati.riccati_specials)." %
+                                      (found.quadratic.as_expr(), DE.t))
+        if len(found.points) != 1:
+            # none, or two (of the first kind: (t - alpha1)/(t - alpha2) is a
+            # hyperexponential monomial over k(alpha1, alpha2))
+            pair = sorted((SpecialPrime(alpha, DE) for alpha in found.points), key=lambda q: str(q.p))
+            if len(_RICCATI_PRIMES) > 256:
+                _RICCATI_PRIMES.clear()
+            _RICCATI_PRIMES[key] = [q.alpha for q in pair]
+            return pair
+        alpha1 = found.points[0]
     a, b = d.nth(2), d.nth(1)
     first = SpecialPrime(alpha1, DE)
     # sigma0: D(sigma0) == eta*sigma0 + beta, eta == -(2*a*alpha1 + b), beta == -a
@@ -700,8 +741,12 @@ def special_primes_and_others(DE: DifferentialExtension, *polys: TowerPoly
     kind: those of degree one (:func:`degree_one_special_primes`) and, for
     ``Dt == eta*P(t)`` with constant coefficients over ``C(x)``, the factors
     of ``P`` whose roots are not in the field
-    (:func:`constant_coefficient_specials`). ``NotImplementedError`` when
-    they are not known.
+    (:func:`constant_coefficient_specials`), or the special polynomial of
+    degree 2 of a Riccati monomial over ``QQ(x)`` whose roots are of degree 2
+    over ``Qbar(x)`` (:func:`~.riccati.riccati_specials`; its order of
+    cancellation in :func:`special_orders` is
+    :func:`~.riccati.quadratic_cancellation_order`). ``NotImplementedError``
+    when they are not known.
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
@@ -716,6 +761,13 @@ def special_primes_and_others(DE: DifferentialExtension, *polys: TowerPoly
         return (degree_one_special_primes(DE, *polys), [])
     except NotImplementedError:
         found = constant_coefficient_specials(DE) if DE.case == 'other_nonlinear' else None
+        if found is None and DE.case == 'other_nonlinear' and is_base_level(DE) and _in_t(DE.d, DE).degree() == 2:
+            # a Riccati monomial over QQ(x) whose special polynomial has roots
+            # of degree 2 over Qbar(x) (riccati.riccati_specials)
+            from .riccati import riccati_specials
+            quadratic = riccati_specials(DE).quadratic
+            if quadratic is not None:
+                return ([], [quadratic])
         if found is None:
             raise
         return found
@@ -782,7 +834,9 @@ def other_cancellation_order(f: TowerPoly, p: TowerPoly, DE: DifferentialExtensi
 def _other_orders(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, cs: Sequence[Fraction2], p: TowerPoly,
                   DE: DifferentialExtension) -> tuple[Degree, Degree, Degree]:
     """:func:`special_orders` at a special irreducible ``p`` of degree 2 or
-    more with constant coefficients (:func:`other_cancellation_order`)."""
+    more with constant coefficients (:func:`other_cancellation_order`), or
+    at the quadratic special polynomial of a Riccati monomial
+    (:func:`~.riccati.quadratic_cancellation_order`)."""
     t = DE.t
     nb = order_at(ba, p, t) - order_at(bd, p, t)
     nc = min([order_at(ca, p, t) - order_at(cd, p, t) for ca, cd in cs], default=OO)
@@ -790,7 +844,13 @@ def _other_orders(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, cs: Sequence[Fract
     if nb == 0:
         # f == -b/a modulo p, through the inverse of bd*a modulo p
         f = -(ba*(bd*a).invert(p)).rem(p)
-        m = other_cancellation_order(f, p, DE)
+        if any(c.has(DE.T[0]) for c in p.all_coeffs()):
+            # the special polynomial of degree 2 of a Riccati monomial, its
+            # roots of degree 2 over Qbar(x) (riccati.py)
+            from .riccati import quadratic_cancellation_order
+            m = quadratic_cancellation_order(f, p, DE)
+        else:
+            m = other_cancellation_order(f, p, DE)
         if m is not None:
             n = min(n, m)
     return (n, nb, nc)

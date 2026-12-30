@@ -1,7 +1,6 @@
 """The SymPy face of Trager's algorithm on a general curve
 (:mod:`sympy_extras.integrals.curves`), for the code which is still
-written on SymPy (:mod:`sympy_extras.integrals.trager_sympy`, which takes
-from it the residues of the fields without radicals as ``CRootOf``).
+written on SymPy (:mod:`sympy_extras.integrals.trager_sympy`).
 
 The functions and classes take and return SymPy objects, converted by
 :mod:`sympy_extras.interop` around the native ones; nothing of the
@@ -9,9 +8,16 @@ algorithm stays on SymPy. What the face adds: the curve collected in the
 primitive element as SymPy's ``minimal_polynomial`` wrote it, the
 function field of :mod:`sympy_extras.polys.functionfields_sympy` for
 :class:`AlgebraicIntegrand`, and the number field of the residues as
-SymPy's (:func:`sympy_extras.polys.puiseux_sympy.sympy_field`): a field
-whose generator is neither real nor in radicals is written with SymPy's
-``CRootOf``, which the core does not port.
+SymPy's (:func:`sympy_extras.polys.puiseux_sympy.sympy_field`).
+
+The logarithms are written as the native module writes them: per class
+of conjugate residues, as sums over the roots (``RootSum``) or in closed
+form (radicals, real form), or as the mean over the conjugates of the
+generator of the field of the residues. Only when the explicit form is
+forced (:func:`~sympy_extras.integrals.logsums.rootsum_form` ``False``)
+and the generator of a field of residues is neither real nor in radicals
+is it written with SymPy's ``CRootOf``, which the core does not port (the
+native module raises ``ValueError`` there).
 
 Examples
 ========
@@ -26,7 +32,7 @@ True
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Callable, Optional
 
 from sympy.core.expr import Expr
 from sympy.core.symbol import Symbol
@@ -45,6 +51,7 @@ from sympy_extras.polys.puiseux import Number
 from sympy_extras.polys.puiseux_sympy import sympy_field
 
 from . import curves as native
+from .logsums import rootsum_choice
 
 __all__ = ['curve_antiderivative', 'curve_reduce', 'is_nonelementary_on_curve', 'integrate_on_curve',
            'AlgebraicIntegrand', 'CurveIntegral']
@@ -146,29 +153,41 @@ class CurveIntegral:
         nothing is left."""
         return self.native.remainder
 
-    def _theta(self) -> Optional[CoreExpr]:
+    def _written(self, part: Callable[[Optional[CoreExpr]], CoreExpr]) -> Expr:
+        """``part`` (a method of the native integral) in the native form,
+        or, when the explicit form is forced and the generator of the
+        field of the residues has no expression (the native ``ValueError``),
+        with that generator written as SymPy's ``CRootOf``."""
         K = self.native.residue_field
-        if K.degree > 1 and isinstance(K.alpha_expr, CoreSymbol):
-            return self._placeholder
-        return None
-
-    def _sympy(self, e: CoreExpr, theta: Optional[CoreExpr]) -> Expr:
-        converted = sympy_expr(e)
-        K = self.residue_field
-        if theta is None or not isinstance(K, AlgebraicField):
+        try:
+            return sympy_expr(part(None))
+        except ValueError:
+            if not (K.degree > 1 and isinstance(K.alpha_expr, CoreSymbol) and rootsum_choice() is False):
+                raise
+        converted = sympy_expr(part(self._placeholder))
+        field = self.residue_field
+        if not isinstance(field, AlgebraicField):
             return converted
-        ext = as_expr(K.ext.as_expr())
-        return as_expr(converted.xreplace({sympy_expr(theta): ext}))
+        return as_expr(converted.xreplace({sympy_expr(self._placeholder): as_expr(field.ext.as_expr())}))
 
     def elementary_part(self) -> Expr:
-        """The elementary part found, in `x` and the original radicals."""
-        theta = self._theta()
-        return self._sympy(self.native.elementary_part(theta), theta)
+        """The elementary part found, in `x` and the original radicals
+        (the logarithms as
+        :meth:`sympy_extras.integrals.curves.CurveIntegral.elementary_part`
+        writes them; ``CRootOf`` only for a generator without expression
+        when the explicit form is forced and no other form is found).
+
+        >>> from sympy import symbols, sqrt
+        >>> from sympy_extras.integrals.curves_sympy import integrate_on_curve
+        >>> x = symbols('x')
+        >>> integrate_on_curve(sqrt(x**2 + 1)/(x**4 + 1), x).elementary_part()
+        RootSum(128*_t**4 + 16*_t**2 + 1, Lambda(_t, _t*log((-48*_t**3*x**2 - 16*_t**3 - 2*_t*x**2 + x*sqrt(x**2 + 1))/(16*_t**2*x**2 + x**2 + 1))))/2
+        """
+        return self._written(self.native.elementary_part)
 
     def remainder_expr(self) -> Expr:
         """The remaining integrand in `x`."""
-        theta = self._theta()
-        return self._sympy(self.native.remainder_expr(theta), theta)
+        return self._written(self.native.remainder_expr)
 
 
 def integrate_on_curve(f: ExprLike, x: Symbol, logarithms: bool = True) -> CurveIntegral:

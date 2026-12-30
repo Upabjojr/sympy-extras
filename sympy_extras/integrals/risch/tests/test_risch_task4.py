@@ -213,11 +213,16 @@ def test_other_linear_limited_integrate_reduce() -> None:
 
 def test_nonlinear_unknown_specials() -> None:
     # A nonlinear monomial whose special polynomials are not known still
-    # raises NotImplementedError (no denominator is guessed): Dt == t**3 + x
-    # is not a Riccati monomial and its coefficients are not constant.
+    # raises NotImplementedError (no denominator is guessed): Dt == t**3 +
+    # x*t + 1 and Dt == t**3 + 1/x are not Riccati monomials, their
+    # coefficients are not constant, and the residue count of
+    # algebraic_solutions.py proves nothing (an orbit of trace 0 at
+    # infinity; a coefficient which is not a polynomial).
     # (Dt == t**2 + x, the Riccati equation of Airy's, has no special
-    # polynomial since round 29, task R1: test_round29_R1.py.)
-    for d in (t**3 + x,):
+    # polynomial since round 29, task R1: test_round29_R1.py; Dt == t**3 + x,
+    # the example here before, none since round 30, task K1:
+    # test_round30_K1.py.)
+    for d in (t**3 + x*t + 1, t**3 + 1/x):
         DE = DifferentialExtension.manual([X, P(d)])
         raises(NotImplementedError, lambda: special_denom(P(1), P(t), P(1), P(1), P(1), DE))
         raises(NotImplementedError, lambda: limited_integrate_reduce(P(t), P(1), [(P(1), P(1))], DE))

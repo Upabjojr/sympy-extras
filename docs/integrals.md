@@ -926,11 +926,19 @@ simple poles which the Hermite reduction on the curve leaves (unique: a
 pole of order `k` of `w` gives `dw` one of order `k + 1`) and Trager's
 criterion at infinity; the last coefficient is integrated on the curve.
 Both the antiderivatives and the proofs of nonelementarity are exact. A
-square root which is a product of the others (`sqrt(x**2 - 1)` next to
-the `sqrt(x - 1)*sqrt(x + 1)` of `acosh(x)`) is written through their
-locally constant quotient. Not done: the functions in a denominator,
-algebraically dependent functions (`asin(x**2)*acos(x**2)`), parameters,
-irrational constants.
+radical which is a product of the others (`sqrt(x**2 - 1)` next to the
+`sqrt(x - 1)*sqrt(x + 1)` of `acosh(x)`, `cbrt(2*x**2 - 2)` next to
+`cbrt(x**2 - 1)`) is written through their locally constant quotient, and
+the irrational constants (`sqrt(2)`, `2**(1/3)`, `I`) split the integrand
+into parts over the rationals. The Hermite reduction and the last
+coefficient work on the isotypic components `c_K*y**K` of the integrand,
+each on the cyclic curve of its monomial, so that fields of radicals of
+degree 8 and more (`sqrt(x)*acosh(x**2)`, `x**(1/3)*acosh(x)`) take a
+fraction of a second.
+Not done: the functions in a denominator, algebraically dependent
+functions (`asin(x**2)*acos(x**2)`), derivatives with dependent radicals
+(`asin(x)*acosh(x**2)`), parameters, constants other than radicals of
+rational numbers.
 
 ```python
 >>> from sympy_extras.functions import asin, acosh
@@ -1186,7 +1194,23 @@ the logarithmic derivatives found must vanish exactly on the curve, and
 the antiderivative is verified by differentiation; a component with a
 pole of order two or more at infinity after the reduction, a
 differential of the first kind, or a divisor not found torsion within
-the bound is left undecided, never answered. The module is native
+the bound is left undecided, never answered. A divisor is proved not
+torsion by its reduction modulo a prime of residue degree one: its order
+there (computed by Khuri-Makdisi's linear algebra on the divisor classes,
+`superelliptic.ModularJacobian`) must divide the order of the Jacobian
+over `GF(p)`, found from the numbers of points over the fields
+`GF(p**i)`, or, at `p = 1 (mod n)`, from character sums over smaller
+fields (`superelliptic.character_l_polynomial`):
+`1/((x - 2)*(x**4 + 1)**(1/4))` is proved not elementary this way, on a
+curve of genus three whose residues generate a field of degree eight.
+When the field of all the residues is too large (degree above 12, or
+norms which are the roots of a cubic), the logarithmic part is a sum over
+the roots of each irreducible factor `h` of the polynomial of the
+residues, `RootSum(h, Lambda(t, t/m*log(w(t, x, y))))`, with `w` found
+over `QQ(t)` for the places of residue `t` alone (their divisor less its
+degree spread over the points at infinity, of order `m`), the sum of the
+logarithmic derivatives checked exactly through traces. The
+module is native
 (objects of the core, no SymPy imported: dense polynomials over `QQ`,
 over the number field of a primitive element of the constants, over the
 fields of rational functions of the parameters, or `EX`);
@@ -1219,6 +1243,11 @@ log((x**4 + 1)**(1/4) - 1)/4 - log((x**4 + 1)**(1/4) + 1)/4 + atan((x**4 + 1)**(
 True
 >>> is_nonelementary_algebraic(1/sqrt(x**3 + 1), x)
 True
+>>> is_nonelementary_algebraic(1/((x - 2)*(x**4 + 1)**Rational(1, 4)), x)
+True
+>>> f = (6*x**5 + 4*x**3 + 4*x)/(3*x**8 + 3*x**6 - 3*x**4 - 6*x**2 - 3)*(x**2 + 1)**Rational(1, 3)
+>>> trager_antiderivative(f, x)
+RootSum(27*_t**3 - 3*_t - 1, Lambda(_t, _t*log(-3*_t + (x**2 + 1)**(1/3)))) + RootSum(729*_t**6 + 81*_t**4 - 54*_t**3 + 9*_t**2 - 3*_t + 1, Lambda(_t, _t*log(-3*_t + (x**2 + 1)**(1/3))))
 >>> definite_integral((x**2 - 1)/((x**2 + 1)*sqrt(x**4 + 1)), (x, 0, 1))
 -sqrt(2)*pi/8
 
@@ -1307,12 +1336,12 @@ field of the rational functions of the parameters
 (`sympy_extras.integrals.curves_parametric`): the Hermite reduction,
 Trager's criterion at infinity and the test for a differential of the
 first kind give answers for generic values of the parameters, and so
-does Trager's torsion test at a specialisation of the parameters when
-they are in the rational part only, with one pole moving with them
-(`1/((x - a)*(x**3 + 1)**(1/3))` is not elementary: its divisor at
-`a = 2` is not torsion); the logarithmic part is not computed with
-parameters, and the other such integrals are undecided (see "Parameters
-on a general curve" in docs/conventions.md).
+does the logarithmic part (`sympy_extras.integrals.curves_parametric_logs`),
+computed over the splitting field of the residues, which are algebraic
+functions of the parameters; the torsion of the divisors is read at a
+good specialisation of the parameters (`1/((x - a)*(x**3 + 1)**(1/3))`
+is not elementary: its divisor at `a = 2` is not torsion). See
+"Parameters on a general curve" in docs/conventions.md.
 
 ```python
 >>> from sympy_extras.integrals.curves import curve_reduce
@@ -1321,8 +1350,8 @@ on a general curve" in docs/conventions.md).
 True
 >>> is_nonelementary_on_curve(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
 True
->>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
-(-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
+>>> curve_antiderivative(x/((x**2 - a)*sqrt(x**4 + 1)), x)
+log((a**2*x**2 - a*sqrt(a**2 + 1)*sqrt(x**4 + 1) + a)/(-a*sqrt(a**2 + 1) + x**2*sqrt(a**2 + 1)))/(2*sqrt(a**2 + 1))
 
 ```
 

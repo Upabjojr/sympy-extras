@@ -498,6 +498,11 @@ sympy_extras/
                              sides (Abramov), on the field elements of the tower (native)
             nonlinear.py     integrate_other_monomial: integration over the linear and nonlinear monomials which are not
                              primitive, hyperexponential or hypertangent (Riccati, t**3 - 2) (native; Bronstein ch. 5)
+            riccati.py       the special polynomials of a Riccati monomial over QQ(x): Kovacic's cases 1 and 2 complete
+                             (rational and symmetric-square solutions, poles grouped by factors over QQ), the order of
+                             cancellation at a quadratic special polynomial (native; Kovacic 1986)
+            algebraic_solutions.py  no algebraic solution of theta' == F(x, theta), deg >= 3, by the residue theorem on
+                             its curve (Puiseux branches at infinity): Sirr empty for Dt == t**3 + x (native)
             algebraic.py     integrate_algebraic: roots of Möbius functions and square roots of quadratics of x, exp(c x),
                              log, atan, tan removed by a change of variable (the derivation D/Du), x as a stand-in
                              primitive mapped back to x; algebraic integrands to trager (native; the hook is in

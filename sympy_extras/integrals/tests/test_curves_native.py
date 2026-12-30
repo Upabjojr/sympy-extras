@@ -15,6 +15,7 @@ from sympy_extras.functions import Log, cbrt, log, sqrt
 from sympy_extras.integrals.curves import (AlgebraicIntegrand, curve_antiderivative, curve_reduce,
                                            integrate_on_curve, is_nonelementary_on_curve)
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
+from sympy_extras.polys.rootoftools import RootSum
 
 x = Symbol('x')
 
@@ -113,10 +114,13 @@ def test_a_generator_without_expression_is_given_one() -> None:
     K = result.residue_field
     assert isinstance(K, AlgebraicField) and result.nonelementary is False
     assert K.degree == 8 and K.alpha_expr.free_symbols
-    # with the explicit form forced, no answer; by default (since the
-    # integration round of 2026-12-29, task T4) the mean over the
-    # conjugates of the generator, a RootSum
-    assert curve_antiderivative(f, x, rootsum=False) is None
+    # with the explicit form forced, no answer before the integration
+    # round of 2026-12-30 (task PR); now the logarithms per class of
+    # conjugate residues, whose polynomial (128*t**4 + 16*t**2 + 1) has
+    # roots in radicals (sympy_extras/integrals/tests/test_round30_PR.py)
+    F0 = curve_antiderivative(f, x, rootsum=False)
+    assert F0 is not None and not F0.has(RootSum)
+    _vanishes(diff(F0, x) - f)
     theta = Dummy('theta')
     F = result.elementary_part(theta)
     assert theta in F.free_symbols and F.count(Log) == len(result.logs) >= 1

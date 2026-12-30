@@ -1205,9 +1205,14 @@ def _expand(P: Curve, K: AlgebraicField, follow: int, first: bool, order_x: Frac
             else:
                 for sub in _expand(P1, L, multiplicity, False, order_x, ramification, total_offset):
                     # Y = s^p (c + Y1), s = sub.scale u^sub.q, so t = scale s^q
-                    # = scale sub.scale^q u^(q sub.q)
+                    # = scale sub.scale^q u^(q sub.q) and s^p = sub.scale^p
+                    # u^(p sub.q) (the factor sub.scale^p was left out before:
+                    # the branch of y = sqrt(x + 1) + x**(1/4) at infinity with
+                    # sqrt(x + 1) ~ -sqrt(x) came out as the other one)
                     deeper = sub.embedding
                     series = (LaurentSeries.constant(sub.field, deeper(c)) + sub.series).shifted(p * sub.q)
+                    if p:
+                        series = series.scaled(_power(sub.scale, p, sub.field))
                     total_scale = sub.field.mul(deeper(scale), _power(sub.scale, q, sub.field))
                     branches.append(_Branch(q * sub.q, total_scale, series, sub.field,
                                             (len(psi) - 1) * sub.conjugates, into.then(deeper)))

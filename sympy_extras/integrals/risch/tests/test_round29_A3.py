@@ -251,21 +251,20 @@ def test_exponentials_of_atanh() -> None:
     _check(x*exp(atanh(x**2)))
     _check(exp(atanh(x))/(1 + x))
     _check(exp(-atanh(x)))
-    # other rational multiples (roots of index 4, 6 of two radicands) are
-    # still refused
-    with raises(NotImplementedError):
-        risch_integrate(exp(atanh(x)/2), x)
+    # other rational multiples were refused here (roots of index 4, 6 of two
+    # radicands); round 30 (test_round30_E1.py) integrates them
+    _check(exp(atanh(x)/2))
 
 
 def test_not_handled() -> None:
-    # parameters, logarithms, denominators which are not monomials, a
-    # cotangent: no answer here (NotImplementedError from risch_integrate)
-    assert integrate_algebraic_exponential(exp(a*Y), x) is None
-    assert integrate_algebraic_exponential(log(x)*exp(Y), x) is None
+    # denominators which are not monomials: no answer here
+    # (NotImplementedError from risch_integrate)
+    # (exp(a*Y) is proved not elementary for generic a since round 30)
+    # (log(x)*exp(Y) is proved not elementary since round 30)
     assert integrate_algebraic_exponential(1/(exp(Y) + 1), x) is None
-    assert integrate_algebraic_exponential(1/tan(Y), x) is None
-    assert integrate_algebraic_exponential(1/(tan(Y) + 1), x) is None
-    assert integrate_algebraic_exponential(exp(x)*tan(Y), x) is None
+    # (1/tan(Y) and 1/(tan(Y) + 1) are integrated since round 30: the
+    # residue criterion proves them not elementary, test_round30_E1.py)
+    # (exp(x)*tan(Y) is proved not elementary since round 30)
     # no radical: the transcendental algorithm's
     assert integrate_algebraic_exponential(x*exp(x), x) is None
     with raises(NotImplementedError):
