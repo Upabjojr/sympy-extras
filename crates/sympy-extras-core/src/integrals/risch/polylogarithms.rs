@@ -883,11 +883,12 @@ fn ratint(f: &Basic, x: &Basic) -> R {
     super::rationaltools::ratint(&Integrand::of(f)?, x, &Symbol::new("t", &[]).0, None)
 }
 
-/// `Integral(log(A)*numerator/q, x)` for an irreducible `q` when `numerator/q == lambda*(A
-/// - c)'/(A - c)` with a positive constant `c`: `log(c)*Integral(numerator/q) -
-/// lambda*Li2(1 - A/c)`, as `Li2(1 - A/c)' == -log(A/c)*(A - c)'/(A - c)` and `log(A) ==
-/// log(c) + log(A/c)`. The candidates for `c` are the value of `A` at the roots of `q`
-/// (when it is one constant) and at infinity (`_orbit`).
+/// `Integral(log(A)*numerator/q, x)` for an irreducible `q` when `numerator/q ==
+/// lambda*(A - c)'/(A - c)` with a positive constant `c`: the integral is
+/// `log(c)*Integral(numerator/q) - lambda*Li2(1 - A/c)`, as `Li2(1 - A/c)' ==
+/// -log(A/c)*(A - c)'/(A - c)` and `log(A) == log(c) + log(A/c)`. The candidates for `c`
+/// are the value of `A` at the roots of `q` (when it is one constant) and at infinity
+/// (`_orbit`).
 fn orbit(a: &Basic, numerator: &Basic, q: &Basic, x: &Basic) -> OptR {
     let mut candidates: Vec<Basic> = Vec::new();
     if degree(q, x)? == Some(1) {
