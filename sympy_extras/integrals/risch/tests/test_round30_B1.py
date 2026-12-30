@@ -28,10 +28,10 @@ from sympy_extras._numeric import reliable_complex
 from sympy_extras.core import Dummy, I, Integer, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
-from sympy_extras.functions import acosh, asin, log, sqrt
+from sympy_extras.functions import acosh, asin, asinh, log, sqrt
 from sympy_extras.integrals.risch.algebraic_primitive import (_coordinates, _independent, _isotypic_components,
                                                               _radical_classes, _RadicalClass, _rewrite_radical,
-                                                              _whole_third_kind_part,
+                                                              _values, _whole_third_kind_part,
                                                               integrate_primitive_over_curve, third_kind_part)
 from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate, risch_integrate_separate
 from sympy_extras.interop import to_sympy
@@ -286,3 +286,68 @@ def test_constants_in_the_parts_and_dependent_derivatives() -> None:
     # (it took a minute)
     for f in [sqrt(x)*acosh(x**2)*asin(x), sqrt(x + 1)*(2*x**2 - 2)**C3*acosh(x**2) + 3*acosh(x)]:
         assert integrate_primitive_over_curve(f, x) is None
+
+
+def test_radicals_dependent_in_part() -> None:
+    # sqrt(1 - x**2) and cbrt(1 - x**2) make the radical (1 - x**2)**(1/6),
+    # whose class has order 3 over those of sqrt(x - 1) and sqrt(x + 1):
+    # (1 - x**2)**(1/6) == (1 - x**2)**(2/3)/sqrt(1 - x**2), the cube root
+    # independent (it was refused)
+    F = (1 - x**2)**C3 + sqrt(1 - x**2)*acosh(x)/x
+    A = _elementary(diff(F, x))
+    _vanishes(diff(A - F, x))
+    # the square root sigma*sqrt(x - 1)*sqrt(x + 1) times acosh(x) is
+    # elementary, the cube root times acosh(x) is not: its coefficient
+    # (1 - x**2)**(1/3) is not b' + c*eta (Lemma, Bronstein 5.8)
+    f = (1 - x**2)**C3*acosh(x) + sqrt(1 - x**2)*acosh(x)
+    assert _nonelementary(f)[1] == (1 - x**2)**C3*acosh(x)
+    # (x**2 - 1)**(1/4) next to sqrt(x - 1)*sqrt(x + 1): order 2 of index 4, a
+    # nested radical over their field: still refused
+    f = diff((x**2 - 1)**Rational(1, 4)*acosh(x), x) + sqrt(x**2 - 1)*acosh(x)
+    assert integrate_primitive_over_curve(f, x) is None
+
+
+def test_regions_of_roots_of_unity() -> None:
+    # cbrt((x - 1)**3) == sigma*(x - 1), sigma**3 == 1: sigma is 1 for x > 1
+    # and a cube root of unity elsewhere; with remainders in two components
+    # the integrand is specialised to each of 1, (-1 +- sqrt(3)*I)/2 and its
+    # parts over Q(sqrt(3), I) integrated again (it was refused)
+    f = sqrt(x - 1)*sqrt(x + 1)*log(x) + ((x - 1)**3)**C3*acosh(x)/(x + 1)
+    assert risch_integrate_separate(f, x) is not None
+    assert integrate_primitive_over_curve(f, x) == (0, NonElementaryIntegral(f, x))
+    # sigma**3 == -1 next to 2**(1/3)
+    f = (1 - x**2)**C3*log(x) + 2**C3*(x**2 - 1)**Rational(2, 3)*asin(x)
+    assert integrate_primitive_over_curve(f, x) == (0, NonElementaryIntegral(f, x))
+    # an elementary component next to a nonelementary one: no region needed
+    F = ((x - 1)**3)**C3*log(x)*x
+    _vanishes(diff(_elementary(diff(F, x) + log(x)/x) - F - log(x)**2/2, x))
+    # the values: the roots of s**q == +-r**q in Q(sqrt(2), sqrt(3), I)
+    assert _values(_RadicalClass(Dummy('s'), x, 3, Fraction(-8, 27))) == [
+        {(0, 0, 0): Fraction(1, 3), (0, 1, 1): Fraction(1, 3)}, {(0, 0, 0): Fraction(-2, 3)},
+        {(0, 0, 0): Fraction(1, 3), (0, 1, 1): Fraction(-1, 3)}]
+    assert _values(_RadicalClass(Dummy('s'), x, 4, Fraction(-1))) is None
+    assert _values(_RadicalClass(Dummy('s'), x, 2, Fraction(2))) is None
+
+
+def test_constants_and_components_of_the_algebraic_parts() -> None:
+    # the third-kind part of a sum over sqrt(2), sqrt(3) is that of each
+    # part (the curve of all the radicals of degree 24 took minutes)
+    W = sqrt(x)*sqrt(x**2 + 1)
+    found = third_kind_part(sqrt(2)*diff(W, x) + sqrt(3)/x, x)
+    assert found is not None
+    _vanishes(diff(found[0] - sqrt(2)*W, x))
+    assert found[1] == sqrt(3)/x
+    # one part without an elementary integral: none for the sum (the
+    # monomials 1, sqrt(2) are independent; Trager's criterion at infinity
+    # for x**2/sqrt(1 - x**4))
+    assert third_kind_part(sqrt(2)*x**2/sqrt(1 - x**4) + 1/x, x) is None
+    # the last step, an algebraic integrand over (1 - x**2)**(1/3),
+    # sqrt(x**2 + 1), sqrt(1 - x**2) and sqrt(2*x + 2) (degree 24), by parts
+    # over sqrt(2) and isotypic components on their cyclic curves (more than
+    # two minutes, now a few seconds)
+    f = x*(1 - x**2)**C3*asinh(x) + sqrt(2*x + 2)*asin(x)
+    start = time.time()
+    A, h = _nonelementary(f)
+    assert time.time() - start < 60
+    assert not h.has(asin(x)) and not h.has(asinh(x))
+    assert h.has((1 - x**2)**C3) and h.has(sqrt(x**2 + 1))

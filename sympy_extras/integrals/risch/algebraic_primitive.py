@@ -92,10 +92,12 @@ every value they take (the characteristic polynomial of a combination of
 them in the algebra `\mathbb{Q}[s]/(s_j^{q_j} - c_j)` irreducible): the
 traces from `K(s)` to `K` then isolate each component, so ``sum_S s**S
 h_S`` has an elementary integral only when every ``h_S`` has one
-[Bronstein]_ (Liouville's theorem). Symbols of index 2 with a rational
-value ``+-r`` (``sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x + 1))``) are given each
-value in turn and the integrand integrated again; ``(1 + sigma)*h``,
-zero where ``sigma == -1``, is not decided.
+[Bronstein]_ (Liouville's theorem). Symbols whose values are rational
+multiples of roots of unity of order dividing 8 or 12 (``+-1`` for
+``sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x + 1))``, the cube roots of unity for
+``cbrt((x - 1)**3)/(x - 1)``) are given each value in turn and the
+integrand, split over `\mathbb{Q}(\sqrt{2}, \sqrt{3}, i)`, integrated
+again; ``(1 + sigma)*h``, zero where ``sigma == -1``, is not decided.
 
 **Isotypic components.** The integral bases of the field of all the
 radicals take minutes from degree 8 on (``sqrt(x)*acosh(x**2)``, over
@@ -107,7 +109,13 @@ the Hermite reduction commutes with it: the third-kind part of `\sum_K
 c_K y^K` is the sum of those of the `c_K y^K`, each a rational multiple
 of `y^K`, computed on the cyclic curve `u^L = R`, `L` the order of `K`
 and `y^K` a constant multiple of `u` (``x**(3/2)/(sqrt(x**2 -
-1)*sqrt(x**2 + 1))`` on a curve of degree 2 instead of 8). The linear
+1)*sqrt(x**2 + 1))`` on a curve of degree 2 instead of 8). The last
+step, the integral of an algebraic function, works the same way
+(:meth:`_Tower.algebraic`): the integral of `c_K y^K` is `y^K/u` (locally
+constant) times that of `c_K u`, and a component without an elementary
+integral leaves the sum without one. A sum over independent irrational
+constants (``sqrt(2)*f + g``) is split by them first, in both steps
+(:func:`_constant_parts`). The linear
 algebra over `\mathbb{Q}` uses the coordinates in the monomial basis,
 all multiplied by the product of the denominators (no inverse in the
 field). The fields of radicals are refused only above degree
@@ -133,9 +141,12 @@ which are not algebraic functions of `x` (``log(log(x))``), algebraically
 dependent functions (``asin(x**2)`` with ``acos(x**2)``, ``log(x)`` with
 ``log(2*x)``), radicals of the derivatives which depend on each other
 (``asin(x)*acosh(x**2)``: ``sqrt(1 - x**2)`` and ``sqrt(x**2 - 1)``),
-radicals whose class has an order over the others between 1 and the
-index (``(x**2)**(1/4)`` alone), remainders in several components of
-dependent symbols other than those of index 2 with rational values, and
+radicals whose class has an order ``d`` over the others with ``d`` and
+the index over ``d`` not coprime (``(x**2)**(1/4)`` alone, ``(x**2 -
+1)**(1/4)`` next to ``sqrt(x - 1)*sqrt(x + 1)``: nested radicals over the
+field of the others), remainders in several components of
+dependent symbols other than those of :func:`_values` (``sigma**6 ==
+8``), and
 the curves on which the logarithmic part of the last step is not
 decided.
 
@@ -306,15 +317,59 @@ def third_kind_part(g: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
             return _rational_third_kind(g, x)
         except (BasePolynomialError, ValueError, ArithmeticError) as e:
             raise NotImplementedError("the rational reduction of %s failed: %s" % (g, e)) from None
+    parts = _constant_parts(g, x)
+    if parts is not None:
+        # g == sum_m c**m*g_m: the parts are those of the g_m (the
+        # decomposition is unique and linear over the constants), and one
+        # g_m without an elementary integral leaves g without one (the
+        # monomials c**m are independent: see _independent)
+        G = _ZERO
+        r = _ZERO
+        for value, part in parts:
+            found = third_kind_part(part, x)
+            if found is None:
+                return None
+            G, r = add(G, mul(value, found[0])), add(r, mul(value, found[1]))
+        return G, r
     try:
         components = _isotypic_components(g, x)
-    except (ValueError, BasePolynomialError, ArithmeticError, ZeroDivisionError):
+    except (_Refused, ValueError, BasePolynomialError, ArithmeticError, ZeroDivisionError):
         components = None
     if components is not None:
         expected, found = _third_kind_by_components(components, x)
         if expected:
             return found
     return _whole_third_kind_part(g, x)
+
+
+def _constant_parts(g: Expr, x: Symbol) -> Optional[list[tuple[Expr, Expr]]]:
+    """``g`` as ``sum_m c**m*g_m``, the ``c**m`` monomials in its irrational
+    constants (``sqrt(2)``, ``2**(1/3)``, ``I``) linearly independent over
+    the rationals for all their values (:func:`_independent`) and the
+    ``g_m`` free of constants with independent radicals of a field regular
+    over the rationals (:func:`_degree`), as the pairs ``(c**m, g_m)``;
+    ``None`` when ``g`` is not of this kind or has no such constant."""
+    if not _irrational_constants(g):
+        return None
+    rule: dict[Basic, Basic] = {}
+    classes: list[_RadicalClass] = []
+    _constant_classes(g, rule, classes)
+    if not classes or not _independent(classes):
+        return None
+    symbols: list[Symbol] = [c.symbol for c in classes]
+    polynomial = _polynomial_in(as_expr(g._xreplace_evaluated(rule)), symbols, x)
+    if polynomial is None:
+        return None
+    found: list[tuple[Expr, Expr]] = []
+    for powers, part in _components(polynomial, 0, classes).items():
+        coefficient = part.get((), _ZERO)
+        if _irrational_constants(coefficient):
+            return None
+        value = mul(*[pow(c.value, Integer(k)) for c, k in zip(classes, powers)])
+        found.append((value, coefficient))
+    if _degree([part for _, part in found], x) is None:
+        return None
+    return found
 
 
 #: a component ``c*monomial`` of an algebraic function, ``c`` rational, with
@@ -471,6 +526,16 @@ def _cyclic_multiple(e: Expr, back: tuple[Expr, int], x: Symbol) -> Optional[Exp
     if set(element) - {(1,)}:
         return None
     return algebra.K.to_expr(element[(1,)]) if element else _ZERO
+
+
+def _back_to_monomial(e: Expr, monomial: Expr, cyclic: Expr, back: tuple[Expr, int], x: Symbol) -> Expr:
+    """``e``, a function on the cyclic curve of an isotypic component, times
+    the locally constant ``monomial/cyclic``: ``a*monomial`` when ``e ==
+    a*cyclic``, ``a`` rational."""
+    multiple = _cyclic_multiple(e, back, x)
+    if multiple is not None:
+        return mul(multiple, monomial)
+    return mul(monomial, pow(cyclic, Integer(-1)), e)
 
 
 def _rewrite_radical(e: Expr, base: Expr, symbol: Symbol, q: int) -> Expr:
@@ -1001,6 +1066,60 @@ class _Tower:
         result = _add(result, _shifted(_add(beta, {self.zero: constants[0]}), j, 1))
         return _add(result, beta_0), constants[1:]
 
+    def algebraic(self, f: Expr) -> tuple[Expr, Expr]:
+        """``(A, h)`` with ``f == A' + h``, ``f`` an algebraic function of
+        ``x`` and ``h`` zero or proved to have no elementary integral. A sum
+        over independent constants (:func:`_constant_parts`) or of several
+        isotypic components (:func:`_isotypic_components`, also a single
+        one with two radicals or more) is integrated part by part, each
+        component ``c*y**K`` as ``c*u`` on the cyclic
+        curve ``u**L == R`` of its monomial (of degree ``L`` instead of
+        ``prod(q_i)``): its integral is ``kappa`` times that of ``c*u``,
+        ``kappa == y**K/u`` locally constant, and a part without an
+        elementary integral leaves the sum without one (the parts are
+        combinations of the conjugates of the sum, see
+        :func:`_independent` and :func:`_isotypic_components`)."""
+        x = self.x
+        parts = _constant_parts(f, x)
+        if parts is not None and len(parts) > 1:
+            A = _ZERO
+            h = _ZERO
+            for value, part in parts:
+                a, b = self.algebraic(part)
+                A, h = add(A, mul(value, a)), add(h, mul(value, b))
+            return A, h
+        try:
+            components = _isotypic_components(f, x)
+        except (_Refused, ValueError, BasePolynomialError, ArithmeticError, ZeroDivisionError):
+            components = None
+        if components is None or (len(components) == 1 and components[0][1] == _ONE):
+            ans, nonelementary = risch_integrate_separate(f, x, None, self.handle_first, None, self.conds)
+            if isinstance(nonelementary, NonElementaryIntegral):
+                return ans, nonelementary.function
+            return ans, _ZERO
+        A = _ZERO
+        h = _ZERO
+        for c, monomial, cyclic, back in components:
+            a, b = self.algebraic(mul(c, cyclic))
+            if monomial == _ONE:
+                A, h = add(A, a), add(h, b)
+                continue
+            if b == _ZERO:
+                A = add(A, _back_to_monomial(a, monomial, cyclic, back, x))
+                continue
+            multiples = (_cyclic_multiple(a, back, x), _cyclic_multiple(b, back, x))
+            if multiples[0] is not None and multiples[1] is not None:
+                A, h = add(A, mul(multiples[0], monomial)), add(h, mul(multiples[1], monomial))
+            else:
+                # the reduction on the cyclic curve left other powers of u
+                # (its integral basis is not made of powers of u): the
+                # component stays whole in the remainder
+                h = add(h, mul(c, monomial))
+        if A == _ZERO:
+            # (nothing integrated: the remainder as the user wrote it)
+            return _ZERO, f
+        return A, h
+
     def integrate(self, level: int, f: _Polynomial, outer: list[int]) -> tuple[_Polynomial, _Polynomial]:
         """``(q, h)`` with ``f == Dq + h``, ``h`` zero or proved to have
         no elementary integral; ``f`` is a polynomial in the first ``level``
@@ -1010,11 +1129,9 @@ class _Tower:
             f0 = f.get(self.zero, _ZERO)
             if f0 == _ZERO:
                 return {}, {}
-            ans, nonelementary = risch_integrate_separate(f0, self.x, None, self.handle_first, None, self.conds)
+            ans, remainder = self.algebraic(f0)
             q: _Polynomial = {self.zero: ans} if ans != _ZERO else {}
-            if isinstance(nonelementary, NonElementaryIntegral):
-                return q, {self.zero: nonelementary.function}
-            return q, {}
+            return q, ({self.zero: remainder} if remainder != _ZERO else {})
         j = level - 1
         eta = self.etas[j]
         parts = _split(f, j)
@@ -1188,44 +1305,123 @@ def _integrate(f: Expr, x: Symbol, handle_first: str, conds: str) -> Optional[tu
     return ans, NonElementaryIntegral(add(*rests), x)
 
 
-def _rational_root(q: Fraction) -> Optional[Fraction]:
-    """The positive square root of a positive rational square, else ``None``."""
-    from math import isqrt
-    if q <= 0:
+def _integer_root(n: int, q: int) -> Optional[int]:
+    """The ``q``-th root of the integer ``n >= 0`` when it is an integer."""
+    low, high = 0, 1 << (n.bit_length() // q + 1)
+    while low < high:
+        middle = (low + high) // 2
+        if middle ** q < n:
+            low = middle + 1
+        else:
+            high = middle
+    return low if low ** q == n else None
+
+
+def _rational_root(c: Fraction, q: int) -> Optional[Fraction]:
+    """The positive ``r`` with ``r**q == abs(c)`` when it is rational."""
+    if not c:
         return None
-    p, d = isqrt(q.numerator), isqrt(q.denominator)
-    return Fraction(p, d) if p * p == q.numerator and d * d == q.denominator else None
+    p = _integer_root(abs(c.numerator), q)
+    d = _integer_root(c.denominator, q)
+    return Fraction(p, d) if p is not None and d is not None else None
+
+
+#: an element of Q(sqrt(2), sqrt(3), I): the rational coefficients of the
+#: monomials sqrt(2)**a*sqrt(3)**b*I**c, a, b, c in {0, 1}
+_Cyclotomic = dict[tuple[int, int, int], Fraction]
+
+#: the cosines of the multiples of 30 and 45 degrees from 0 to 180
+_COSINES: Final[dict[int, _Cyclotomic]] = {
+    0: {(0, 0, 0): Fraction(1)}, 30: {(0, 1, 0): Fraction(1, 2)}, 45: {(1, 0, 0): Fraction(1, 2)},
+    60: {(0, 0, 0): Fraction(1, 2)}, 90: {}, 120: {(0, 0, 0): Fraction(-1, 2)},
+    135: {(1, 0, 0): Fraction(-1, 2)}, 150: {(0, 1, 0): Fraction(-1, 2)}, 180: {(0, 0, 0): Fraction(-1)}}
+
+
+def _cosine(degrees: int) -> _Cyclotomic:
+    angle = degrees % 360
+    return _COSINES[360 - angle if angle > 180 else angle]
+
+
+def _unit_root(degrees: int) -> _Cyclotomic:
+    """``exp(I*pi*degrees/180)``, ``degrees`` a multiple of 30 or 45."""
+    found = dict(_cosine(degrees))
+    for (a, b, _), c in _cosine(degrees - 90).items():
+        found[(a, b, 1)] = c
+    return found
+
+
+def _cyclotomic_product(u: _Cyclotomic, v: _Cyclotomic) -> _Cyclotomic:
+    found: _Cyclotomic = {}
+    for (a, b, c), p in u.items():
+        for (d, e, f), q in v.items():
+            factor = p * q * (2 if a and d else 1) * (3 if b and e else 1) * (-1 if c and f else 1)
+            key = ((a + d) % 2, (b + e) % 2, (c + f) % 2)
+            found[key] = found.get(key, Fraction(0)) + factor
+    return {k: c for k, c in found.items() if c}
+
+
+def _values(c: _RadicalClass) -> Optional[list[_Cyclotomic]]:
+    """The roots of ``s**index == power`` in Q(sqrt(2), sqrt(3), I) when
+    ``power`` is ``+-r**index``, ``r`` rational, the index 2, 3, 4 or 6
+    and the polynomial is reducible (``s**2 + 1``, ``s**4 + 1`` are
+    irreducible: :func:`_independent` takes those), otherwise ``None``."""
+    q = c.index
+    r = _rational_root(c.power, q)
+    if r is None or q not in (2, 3, 4, 6) or (c.power < 0 and q in (2, 4)):
+        return None
+    shift = 0 if c.power > 0 else 180
+    return [{k: r * v for k, v in _unit_root((shift + 360 * k) // q).items()} for k in range(q)]
+
+
+#: the generators sqrt(2), sqrt(3), I of Q(sqrt(2), sqrt(3), I) as classes
+#: of :func:`_independent`
+_CYCLOTOMIC_GENERATORS: Final[tuple[tuple[int, Fraction], ...]] = ((2, Fraction(2)), (2, Fraction(3)),
+                                                                   (2, Fraction(-1)))
 
 
 def _nonelementary_on_every_region(tower: _Tower, components: dict[tuple[int, ...], _Polynomial],
                                    classes: Sequence[_RadicalClass]) -> bool:
     """With remainders in two components or more and dependent symbols:
     whether the integral is proved nonelementary wherever the symbols are
-    constant. The symbols of index 2 with a rational square for power
-    (``sigma == +-1`` for ``sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x + 1))``) take
-    each of their two rational values in turn: the integrand is then a sum
-    over the other symbols, integrated again; it must leave a remainder
-    for every choice, in one component or in components of independent
-    symbols (:func:`_independent`). ``False`` otherwise (``(1 +
-    sigma)*h`` is zero where ``sigma == -1``)."""
+    constant. The symbols whose equation ``s**q == power`` is reducible
+    with roots ``r*zeta``, ``r`` rational and ``zeta`` a root of unity of
+    order dividing 12 or 8 (``sigma == +-1`` for ``sqrt(x**2 -
+    1)/(sqrt(x - 1)*sqrt(x + 1))``, the cube roots of unity for
+    ``cbrt((x - 1)**3)/(x - 1)``) take each of their values in turn
+    (a superset of those they take on the regions): the integrand is then
+    a sum over the other symbols and over the monomials in ``sqrt(2)``,
+    ``sqrt(3)``, ``I``, integrated again; it must leave a remainder for
+    every choice, in one component or in components of independent symbols
+    (:func:`_independent`). ``False`` otherwise (``(1 + sigma)*h`` is zero
+    where ``sigma == -1``)."""
     from itertools import product
-    rational = [j for j, c in enumerate(classes) if c.index == 2 and _rational_root(c.power) is not None]
-    if not rational or len(rational) > 3:
+    regions: list[int] = []
+    values: list[list[_Cyclotomic]] = []
+    for j, c in enumerate(classes):
+        found = _values(c)
+        if found is not None:
+            regions.append(j)
+            values.append(found)
+    count = 1
+    for v in values:
+        count *= len(v)
+    if not regions or count > 36:
         return False
-    others = [c for j, c in enumerate(classes) if j not in rational]
-    independent_others = bool(others) and _independent(others)
-    for signs in product((1, -1), repeat=len(rational)):
+    others = [c for j, c in enumerate(classes) if j not in regions]
+    for choice in product(*values):
         specialized: dict[tuple[int, ...], _Polynomial] = {}
         for powers, component in components.items():
-            factor = Fraction(1)
-            for j, sign in zip(rational, signs):
-                root = _rational_root(classes[j].power)
-                if powers[j] and root is not None:
-                    factor *= sign * root
-            key = tuple(k for j, k in enumerate(powers) if j not in rational)
-            specialized[key] = _add(specialized.get(key, {}), _scaled(component, _number(factor)))
+            factor: _Cyclotomic = {(0, 0, 0): Fraction(1)}
+            for j, value in zip(regions, choice):
+                for _ in range(powers[j]):
+                    factor = _cyclotomic_product(factor, value)
+            key = tuple(k for j, k in enumerate(powers) if j not in regions)
+            for monomial, coefficient in factor.items():
+                specialized[key + monomial] = _add(specialized.get(key + monomial, {}),
+                                                   _scaled(component, _number(coefficient)))
         left = 0
-        for part in specialized.values():
+        used = [False, False, False]
+        for key, part in specialized.items():
             if not part:
                 continue
             try:
@@ -1234,7 +1430,11 @@ def _nonelementary_on_every_region(tower: _Tower, components: dict[tuple[int, ..
                 return False
             if h:
                 left += 1
-        if left == 0 or (left > 1 and not independent_others):
+                for i in range(3):
+                    used[i] = used[i] or bool(key[len(key) - 3 + i])
+        generators = list(others) + [_RadicalClass(Dummy('tau'), _ONE, index, power)
+                                     for (index, power), u in zip(_CYCLOTOMIC_GENERATORS, used) if u]
+        if left == 0 or (left > 1 and not (generators and _independent(generators))):
             # elementary there, or not decided
             return False
     return True
@@ -1362,11 +1562,16 @@ def _radical_classes(etas: Sequence[Expr], g: Expr, x: Symbol) -> tuple[Expr, li
     fractional exponent are rewritten: an integer power of a radicand is a
     rational function. The radicals of the derivatives come first, so that
     these are not rewritten (``_Refused`` when they depend on each other).
-    Unchanged when a radicand is not a rational function over the
-    rationals, or a radical has a class of order ``d`` with ``1 < d < q``
-    over the others (the field of the radicals is then of lower degree than
-    the product of the indices, and refused by :func:`_degree`)."""
-    from math import lcm
+    A radical whose class has an order ``d`` with ``1 < d < q`` over the
+    others, ``d`` and ``e == q/d`` coprime, is ``B**(a/d)*(B**(1/e))**b``
+    with ``a*e + b*d == 1``: ``B**(1/d)`` is independent of the others and
+    ``B**(1/e)`` a product of them (``(x**2 - 1)**(1/6)`` next to ``sqrt(x -
+    1)`` and ``sqrt(x + 1)``). Unchanged when a radicand is not a rational
+    function over the rationals, or ``d`` and ``e`` are not coprime (then
+    ``B**(1/q)`` is a nested radical over the field of the others:
+    ``(x**2 - 1)**(1/4)`` next to ``sqrt(x - 1)`` and ``sqrt(x + 1)``,
+    refused by :func:`_degree`)."""
+    from math import gcd, lcm
     unchanged: tuple[Expr, list[_RadicalClass]] = (g, [])
     bases: list[Expr] = []
     indices: dict[Expr, int] = {}
@@ -1399,65 +1604,84 @@ def _radical_classes(etas: Sequence[Expr], g: Expr, x: Symbol) -> tuple[Expr, li
     # element with its coordinates m_i (0 <= m_i < q_i) over them
     independent: list[int] = []
     group: dict[_Class, tuple[int, ...]] = {tuple(Fraction(0) for _ in factors): ()}
+    # the index of the radical of each independent base which generates the
+    # group (the index of the base, or the part d of the split below)
+    generators: dict[int, int] = {}
     for index, (base, (c, exponents)) in enumerate(zip(bases, data)):
         q = indices[base]
         vector: _Class = tuple(Fraction(exponents.get(p, 0), q) % 1 for p in factors)
-        if vector not in group:
-            # the order of the class over the group: q for an independent radical
-            multiple = vector
-            order = 1
-            while multiple not in group:
-                order += 1
-                multiple = tuple((a + b) % 1 for a, b in zip(multiple, vector))
-            if order < q or len(group) * q > _MAX_GROUP:
+        # the order d of the class over the group: q for an independent radical
+        multiple = vector
+        order = 1
+        while multiple not in group:
+            order += 1
+            multiple = tuple((a + b) % 1 for a, b in zip(multiple, vector))
+        # base**(1/q) == base**(a/d)*base**(b/e), q == d*e, a*e + b*d == 1
+        # (principal powers: both sides are exp(log(base)/q)); base**(1/d) is
+        # independent, base**(1/e) a product of the others when d and e are
+        # coprime ((x**2 - 1)**(1/6) next to sqrt(x - 1) and sqrt(x + 1))
+        dependent = q // order
+        a = 0
+        if order > 1:
+            if gcd(order, dependent) != 1 or len(group) * order > _MAX_GROUP:
                 return unchanged
-            group = {tuple((a + k * b) % 1 for a, b in zip(element, vector)): m + (k,)
-                     for element, m in group.items() for k in range(q)}
+            a = next(j for j in range(order) if j * dependent % order == 1)
+            step = tuple((dependent * v) % 1 for v in vector)
+            group = {tuple((u + k * w) % 1 for u, w in zip(element, step)): m + (k,)
+                     for element, m in group.items() for k in range(order)}
             independent.append(index)
-            continue
+            generators[index] = order
+            if dependent == 1:
+                continue
         if base in eta_bases:
             raise _Refused("the radicals of the derivatives %s are dependent" % (list(etas),))
-        coordinates = group[vector]
-        # base**(1/q) == sigma*R*prod(B_i**(m_i/q_i)), sigma**q == power
+        coordinates = group[tuple((order * v) % 1 for v in vector)]
+        # base**(1/e) == sigma*R*prod(B_i**(m_i/q_i)), sigma**e == power,
+        # e == dependent
         power = c
         others: list[tuple[Expr, Fraction]] = []
         for i, m in zip(independent, coordinates):
-            if not m:
+            if not m or i == index:
                 continue
-            ratio = Fraction(m * q, indices[bases[i]])
+            ratio = Fraction(m * dependent, generators[i])
             if ratio.denominator != 1:
-                raise _Refused("the radical %s**(1/%d) is not a product of the others" % (base, q))
+                raise _Refused("the radical %s**(1/%d) is not a product of the others" % (base, dependent))
             power /= data[i][0] ** ratio.numerator
-            others.append((bases[i], Fraction(m, indices[bases[i]])))
+            others.append((bases[i], Fraction(m, generators[i])))
         rational: list[tuple[Expr, int]] = []
         for p in factors:
-            total = Fraction(exponents.get(p, 0), q) - sum((e * data[bases.index(b)][1].get(p, 0) for b, e in others),
-                                                         Fraction(0))
+            total = Fraction(exponents.get(p, 0), dependent) - sum(
+                (e * data[bases.index(other)][1].get(p, 0) for other, e in others), Fraction(0))
             if total.denominator != 1:
-                raise _Refused("the radical %s**(1/%d) is not a product of the others" % (base, q))
+                raise _Refused("the radical %s**(1/%d) is not a product of the others" % (base, dependent))
             if total:
                 rational.append((p, total.numerator))
         R = mul(*[pow(p, Integer(e)) for p, e in rational])
         sigma = Dummy('sigma')
-        if not rational and len(others) == 1 and others[0][1] == Fraction(1, q) and power > 0:
-            # base == power*B_1 with power > 0: (power*B_1)**(1/q) ==
-            # power**(1/q)*B_1**(1/q) for the principal branches
-            value = pow(_number(power), Rational(1, q))
+        if not rational and len(others) == 1 and others[0][1] == Fraction(1, dependent) and power > 0:
+            # base == power*B_1 with power > 0: (power*B_1)**(1/e) ==
+            # power**(1/e)*B_1**(1/e) for the principal branches
+            value = pow(_number(power), Rational(1, dependent))
         else:
-            value = mul(pow(base, Rational(1, q)), pow(R, Integer(-1)),
-                        *[pow(b, _number(-e)) for b, e in others])
-        classes.append(_RadicalClass(sigma, value, q, power))
+            value = mul(pow(base, Rational(1, dependent)), pow(R, Integer(-1)),
+                        *[pow(other, _number(-e)) for other, e in others])
+        classes.append(_RadicalClass(sigma, value, dependent, power))
         for atom in g.atoms(Pow):
             # only the powers base**(k/q) with a fractional exponent: an
             # integer power of the radicand (the (x**2 - 1)**(-2) next to
             # sqrt(x**2 - 1)) is a rational function and stays as it is
             if (isinstance(atom, Pow) and atom.base == base and isinstance(atom.exp, Rational)
                     and not isinstance(atom.exp, Integer)):
-                # sigma**k == sigma**(k % q)*power**(k // q): no negative
+                # base**(k/q) == base**(j/d)*(base**(1/e))**n with k == j*e
+                # + n*d, 0 <= j < d (j == k*a mod d, as a*e == 1 mod d), and
+                # sigma**n == sigma**(n % e)*power**(n // e): no negative
                 # powers of sigma
                 k = atom.exp.p * (q // atom.exp.q)
-                rule[atom] = mul(pow(sigma, Integer(k % q)), pow(_number(power), Integer(k // q)),
-                                 pow(R, Integer(k)), *[pow(b, _number(k * e)) for b, e in others])
+                j = k * a % order
+                n = (k - j * dependent) // order
+                rule[atom] = mul(pow(base, Rational(j, order)),
+                                 pow(sigma, Integer(n % dependent)), pow(_number(power), Integer(n // dependent)),
+                                 pow(R, Integer(n)), *[pow(other, _number(n * e)) for other, e in others])
     if not any(_irrational_constants(eta) for eta in etas):
         _constant_classes(g, rule, classes)
     if not rule:

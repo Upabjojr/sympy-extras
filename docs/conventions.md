@@ -1984,7 +1984,9 @@ coefficient a limited integration problem over the curve. The choices:
   `x > 1`, `-1` for `x < -1`), which stays in the answer: the
   antiderivative holds on both sides. When the quotient is a positive
   constant (`cbrt(2*x**2 - 2)/cbrt(x**2 - 1)`) it is written as that
-  constant, `2**(1/3)`. The irrational constants of the integrand
+  constant, `2**(1/3)`. A radical which is so only in part is split:
+  `(x**2 - 1)**(1/6) == (x**2 - 1)**(2/3)/sqrt(x**2 - 1)`, the cube root
+  independent, the square root through `sigma`. The irrational constants of the integrand
   (`sqrt(2)`, `2**(1/3)`, `I`) are treated the same way: the integrand is
   split by the monomials in these symbols and each part integrated over
   the rationals (integration round 30). A remainder is called
@@ -1992,8 +1994,9 @@ coefficient a limited integration problem over the curve. The choices:
   symbols are linearly independent over the rationals for every value
   the symbols take (`sqrt(2)`, `sqrt(2*x**2 - 2)/sqrt(x**2 - 1)`: their
   parts are then nonelementary one by one), or when, for every choice
-  of the rational values `+-r` of the symbols of index 2, what is left
-  still has a remainder: `(sqrt(x**2 - 1) + 2*sqrt(x - 1)*sqrt(x +
+  of the values of the symbols which are rational multiples of roots of
+  unity (`+-1`, the cube roots of unity for `cbrt((x - 1)**3)/(x - 1)`),
+  what is left still has a remainder: `(sqrt(x**2 - 1) + 2*sqrt(x - 1)*sqrt(x +
   1))*acosh(x)/x` is nonelementary (`3*h` or `h`), while `(sqrt(x**2 -
   1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x`, zero where `sigma == -1`,
   is refused: a verdict for the whole plane would be wrong on one side.
@@ -2004,7 +2007,14 @@ coefficient a limited integration problem over the curve. The choices:
   (round 29 refused those above degree 4, `MAX_DEGREE`, whose integral
   bases took minutes): the Hermite reduction works on the isotypic
   components `c_K*y**K` of the integrand, each on the cyclic curve of its
-  monomial (`sqrt(x)*acosh(x**2)`, degree 8, in 0.2 s instead of 20 s).
+  monomial (`sqrt(x)*acosh(x**2)`, degree 8, in 0.2 s instead of 20 s),
+  and so does the integral of the algebraic function of the last step:
+  the part of the answer of a component is written as a rational
+  multiple of its monomial `y**K` when it is one, else as `y**K/u`
+  times the answer on the cyclic curve `u**L == R` (with its
+  logarithms), and a component left unintegrated stays in the remainder
+  as `c_K*y**K` (the whole integrand as written when nothing is
+  integrated).
 - **Refusals.** Parameters, irrational constants other than radicals of
   rational numbers (and those in the arguments of the functions or in
   the radicands), functions in a denominator, derivatives with dependent

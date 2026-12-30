@@ -33,15 +33,25 @@ remove public functions. Breaking changes are listed here when they happen.
   which is a product of the others up to a rational function and a
   constant is written through the locally constant quotient
   (`cbrt(2*x**2 - 2)` next to `cbrt(x**2 - 1)` gives `2**(1/3)` times
-  the latter; they were refused), and the constants `sqrt(2)`,
+  the latter; they were refused), a radical which is so only in part is
+  split (`cbrt(1 - x**2)` next to `sqrt(1 - x**2)` and the `sqrt(x -
+  1)*sqrt(x + 1)` of `acosh(x)`), and the constants `sqrt(2)`,
   `2**(1/3)`, `I` of an integrand split it into parts over the rationals
   (they were taken out only as a common factor). A remainder in several
   parts is proved nonelementary when the monomials in the constants are
   linearly independent over the rationals for all their values
   (`sqrt(2)*log(x)/sqrt(x**3 + 1) + x*log(x)/sqrt(x**3 + 1)`), or, for
-  quotients `+-1`, on each side in turn (`(sqrt(x**2 - 1) + 2*sqrt(x -
-  1)*sqrt(x + 1))*acosh(x)/x`); `(sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x +
+  quotients which are rational multiples of roots of unity (`+-1`, the
+  cube roots of unity of `cbrt((x - 1)**3)/(x - 1)`), for each of their
+  values in turn (`(sqrt(x**2 - 1) + 2*sqrt(x - 1)*sqrt(x +
+  1))*acosh(x)/x`); `(sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x +
   1))*acosh(x)/x`, zero for `x < -1`, is still refused.
+- The last step over an algebraic base, the integral of an algebraic
+  function, is split over independent irrational constants and by
+  isotypic components too, each component on its cyclic curve:
+  `x*atan(sqrt(x)) + sqrt(2*x + 2)*atan(x)` takes 0.2 s (more than two
+  minutes before), `x*(1 - x**2)**(1/3)*asinh(x) + sqrt(2*x + 2)*asin(x)`
+  1 s (more than two minutes), with simpler remainders.
 - Fixed (refusals only): `_rewrite_radical` turned the `x**2` of
   `sqrt(x**2 - 1)` into `y**4` when `y == sqrt(x)`, so the coordinates of
   the integrand missed the radical `sqrt(x**2 - 1)`; the derivatives of
