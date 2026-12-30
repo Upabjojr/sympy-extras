@@ -2243,3 +2243,59 @@ pub fn is_nonelementary_on_curve(f: &Basic, x: &Basic) -> PolyResult<Option<bool
         Ok(integrate_on_curve(&integrand, true)?.nonelementary)
     })())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `(x^n + c)^(p/q)`.
+    fn radical(n: i64, c: i64, p: i64, q: i64) -> PolyResult<Basic> {
+        let x: Basic = crate::core::Symbol::new("x", &[]).0;
+        let base: Basic = add(&[pow(&x, &int(n))?, int(c)])?;
+        pow(&base, &Basic::rational(Int::from(p), Int::from(q))?)
+    }
+
+    #[test]
+    fn a_divisor_which_is_not_torsion() -> PolyResult<()> {
+        // undecided before the reductions modulo primes
+        let x: Basic = crate::core::Symbol::new("x", &[]).0;
+        let f: Basic = mul(&[radical(1, -2, -1, 1)?, radical(3, 1, -1, 3)?])?;
+        assert_eq!(is_nonelementary_on_curve(&f, &x)?, Some(true));
+        assert_eq!(multiples_after_one(None)?, (2..=12).collect::<Vec<i64>>());
+        assert_eq!(multiples_after_one(Some(&Int::from(12)))?, vec![2, 3, 4, 6, 12]);
+        assert!(multiples_after_one(Some(&Int::ONE))?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn the_logarithms_summed_over_the_conjugates() -> PolyResult<()> {
+        let x: Basic = crate::core::Symbol::new("x", &[]).0;
+        let f: Basic = mul(&[radical(2, 1, -1, 1)?, radical(2, 2, -1, 2)?])?;
+        let form = |rootsum| -> PolyResult<String> {
+            Ok(curve_antiderivative_rootsum(&f, &x, rootsum)?.map_or("None".to_string(), |e| e.to_string()))
+        };
+        assert_eq!(form(None)?, "I*log((x*sqrt(x**2 + 2) + I)/(x**2 + 1))/2");
+        assert_eq!(
+            form(Some(true))?,
+            "RootSum(4*_t**2 + 1, Lambda(_t, -_t*log((-2*_t + x*sqrt(x**2 + 2))/(x**2 + 1))/2))"
+        );
+        // a field of degree eight whose generator has no expression
+        let f: Basic = mul(&[radical(4, 1, -1, 1)?, radical(2, 1, 1, 2)?])?;
+        assert_eq!(curve_antiderivative_rootsum(&f, &x, Some(false))?, None);
+        let summed: Option<Basic> = curve_antiderivative(&f, &x)?;
+        assert!(summed.is_some_and(|e| matches!(e.head(), Head::RootSum)));
+        assert_eq!(rootsum_choice(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_remainder_summed_over_the_conjugates() -> PolyResult<()> {
+        let x: Basic = crate::core::Symbol::new("x", &[]).0;
+        let quadratic: Basic = add(&[pow(&x, &int(2))?, x.clone(), int(1)])?;
+        let f: Basic = mul(&[pow(&quadratic, &int(-1))?, radical(3, 2, -1, 2)?])?;
+        let explicit = curve_reduce_rootsum(&f, &x, Some(false))?;
+        assert!(explicit.is_some());
+        assert_eq!(curve_reduce_rootsum(&f, &x, Some(true))?, explicit);
+        Ok(())
+    }
+}

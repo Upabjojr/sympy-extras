@@ -1029,3 +1029,80 @@ pub fn is_nonelementary_on_parametric_curve(f: &Basic, x: &Basic) -> PolyResult<
         Ok(integrate_on_parametric_curve(&integrand)?.nonelementary)
     })())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn symbol(name: &str) -> Basic {
+        Symbol::new(name, &[]).0
+    }
+
+    /// `(x^n + c)^(p/q)`.
+    fn radical(n: i64, c: &Basic, p: i64, q: i64) -> PolyResult<Basic> {
+        let base: Basic = add(&[pow(&symbol("x"), &int(n))?, c.clone()])?;
+        pow(&base, &Basic::rational(Int::from(p), Int::from(q))?)
+    }
+
+    fn check(f: &Basic, reason: Reason, elementary: &str, remainder: &str) -> PolyResult<()> {
+        let integrand = ParametricIntegrand::new(f, &symbol("x"))?;
+        let result = integrate_on_parametric_curve(&integrand)?;
+        assert_eq!(result.reason, reason, "{}", f);
+        assert_eq!(result.elementary_part()?.to_string(), elementary);
+        assert_eq!(result.remainder_expr()?.to_string(), remainder);
+        Ok(())
+    }
+
+    #[test]
+    fn verdicts_with_parameters() -> PolyResult<()> {
+        let (x, a) = (symbol("x"), symbol("a"));
+        let minus_a: Basic = mul(&[int(-1), a.clone()])?;
+        let sum: Basic = add(&[radical(1, &a, 1, 2)?, radical(1, &minus_a, 1, 2)?])?;
+        check(
+            &pow(&sum, &int(-1))?,
+            Reason::Elementary,
+            "(a*sqrt(-a + x) + a*sqrt(a + x) - x*sqrt(-a + x) + x*sqrt(a + x))/(3*a)",
+            "0",
+        )?;
+        check(
+            &mul(&[radical(3, &a, 1, 3)?, pow(&x, &int(-2))?])?,
+            Reason::Residues,
+            "-(a + x**3)**(1/3)/x",
+            "x/(a + x**3)**(2/3)",
+        )?;
+        check(
+            &mul(&[x.clone(), radical(4, &a, -1, 4)?])?,
+            Reason::PoleAtInfinity,
+            "(a + x**4)**(3/4)/x**2",
+            "2*a/(x**3*(a + x**4)**(1/4))",
+        )?;
+        check(
+            &radical(2, &minus_a, 1, 3)?,
+            Reason::FirstKind,
+            "3*x*(-a + x**2)**(1/3)/5",
+            "-2*a/(5*(-a + x**2)**(2/3))",
+        )?;
+        let pole: Basic = pow(&add(&[x.clone(), minus_a])?, &int(-1))?;
+        check(
+            &mul(&[pole, radical(3, &int(1), -1, 3)?])?,
+            Reason::NotTorsion,
+            "0",
+            "(x**3 + 1)**(2/3)/(-a*x**3 - a + x**4 + x)",
+        )
+    }
+
+    #[test]
+    fn refusals() -> PolyResult<()> {
+        let (x, a) = (symbol("x"), symbol("a"));
+        let half: Basic = Basic::rational(Int::ONE, Int::from(2))?;
+        // a radical of the parameter alone; constants larger than Q(a)
+        let alone: Basic = mul(&[pow(&a, &half)?, pow(&x, &half)?])?;
+        let square: Basic = pow(&mul(&[a, pow(&x, &int(2))?])?, &half)?;
+        let larger: Basic = mul(&[square, pow(&add(&[x.clone(), int(1)])?, &int(-1))?])?;
+        for f in [alone, larger] {
+            assert_eq!(parametric_curve_reduce(&f, &x)?, None);
+            assert_eq!(is_nonelementary_on_parametric_curve(&f, &x)?, None);
+        }
+        Ok(())
+    }
+}
