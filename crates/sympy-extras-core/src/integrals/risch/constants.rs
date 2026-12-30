@@ -1467,7 +1467,18 @@ mod tests {
             rational_equations(&[two], &r(&l(4))).unwrap(),
             vec![(vec![Rat::ONE], Rat::from(Int::from(2)))]
         );
-        assert!(rational_equations(&[r(&Basic::pi())], &r(&Basic::e())).is_err());
+        // c*pi == E: c == 0 and 0 == 1 by Schanuel's conjecture, refused without it
+        let (pi, e) = (r(&Basic::pi()), r(&Basic::e()));
+        let found = rational_equations(std::slice::from_ref(&pi), &e).unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found.contains(&(vec![Rat::ONE], Rat::ZERO)));
+        assert!(found.contains(&(vec![Rat::ZERO], Rat::ONE)));
+        let _off = crate::settings::configure(&crate::settings::Changes {
+            assume_schanuel: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(rational_equations(&[pi], &e).is_err());
     }
 
     #[test]
