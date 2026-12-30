@@ -22,13 +22,13 @@ from typing import Sequence, Union
 from pytest import raises
 
 from sympy_extras._numeric import reliable_complex
-from sympy_extras.core import Catalan, E, EulerGamma, GoldenRatio, I, Rational, Symbol, pi, sqrt
+from sympy_extras.core import Catalan, E, EulerGamma, GoldenRatio, I, Integer, Rational, Symbol, pi, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.functions import exp, log
 from sympy_extras.integrals.risch import constants
-from sympy_extras.integrals.risch.constants import (ExponentialAtom, constant_relations, constant_value,
-    independence_obstacle, normalize_constants)
+from sympy_extras.integrals.risch.constants import (ExponentialAtom, check_under_schanuel, constant_relations,
+    constant_value, independence_obstacle, normalize_constants)
 from sympy_extras.integrals.risch.logderivative import QAffine, irreducible_factors, log_derivative_space, normal_tower
 from sympy_extras.integrals.risch.risch import DifferentialExtension, NonElementaryIntegral, risch_integrate
 from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
@@ -155,6 +155,19 @@ def test_assume_schanuel_nonelementary() -> None:
         # x**EulerGamma*exp(x) as x**pi*exp(x) above (EulerGamma is not an
         # integer)
         assert is_nonelementary(risch_integrate(x**EulerGamma*exp(x), x))
+
+
+def test_check_under_schanuel() -> None:
+    # nothing to check when the conjecture was not used
+    check_under_schanuel(exp(pi*x), x, constants.schanuel_uses, exp(pi*x), Integer(0))
+    # used: the elementary part must differentiate to the integrand minus
+    # the integrand of the nonelementary part
+    check_under_schanuel(exp(pi*x) + exp(E*x), x, -1, exp(pi*x)/pi + exp(E*x)/E, Integer(0))
+    check_under_schanuel(exp(pi*x) + exp(E*x)/x, x, -1, exp(pi*x)/pi, NonElementaryIntegral(exp(E*x)/x, x))
+    with raises(NotImplementedError):
+        check_under_schanuel(exp(pi*x), x, -1, exp(pi*x), Integer(0))
+    with raises(NotImplementedError):
+        check_under_schanuel(exp(pi*x) + exp(E*x)/x, x, -1, exp(pi*x), NonElementaryIntegral(exp(E*x)/x, x))
 
 
 def test_independence_obstacle_under_schanuel() -> None:

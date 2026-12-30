@@ -149,7 +149,8 @@ from sympy_extras.settings import settings
 from .tower import RationalFunction, UnsupportedConstant
 
 __all__ = ['is_algebraic_generator', 'is_parameter', 'normalize_constants', 'independence_obstacle',
-           'generic_obstacle', 'rational_equations', 'ExponentialAtom', 'constant_value', 'constant_relations']
+           'generic_obstacle', 'rational_equations', 'ExponentialAtom', 'constant_value', 'constant_relations',
+           'check_under_schanuel']
 
 QVector = tuple[Fraction, ...]
 #: a monomial of a RationalFunction as the set of its (generator, exponent)
@@ -818,6 +819,42 @@ def independence_obstacle(monomials: Sequence[MonomialKey]) -> Optional[str]:
 #: since the module was loaded: a caller compares it before and after a
 #: computation to know whether its verdicts depend on the conjecture
 schanuel_uses = 0
+
+
+def check_under_schanuel(f: Expr, x: Symbol, uses_before: int, elementary: Expr, nonelementary: Expr) -> None:
+    """
+    The check of an answer ``elementary + nonelementary`` of the Risch
+    algorithm for the integral of ``f`` found with Schanuel's conjecture
+    (``schanuel_uses`` grew from ``uses_before``): the elementary part must
+    differentiate to ``f`` minus the integrand of the nonelementary part
+    (:func:`~sympy_extras.integrals.indefinite.is_antiderivative`), so that
+    the antiderivatives returned do not depend on the conjecture, only the
+    verdicts "nonelementary" do.  ``NotImplementedError`` when the check
+    fails or decides nothing; nothing to do when the conjecture was not
+    used.
+
+    >>> from sympy_extras.core import symbols, E, Integer, pi
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.integrals.risch.constants import check_under_schanuel
+    >>> x = symbols('x')
+    >>> check_under_schanuel(exp(pi*x) + exp(E*x), x, -1, exp(pi*x)/pi + exp(E*x)/E, Integer(0))
+    >>> check_under_schanuel(exp(pi*x), x, -1, exp(pi*x), Integer(0))
+    Traceback (most recent call last):
+    ...
+    NotImplementedError: The antiderivative exp(pi*x) of exp(pi*x), found with Schanuel's conjecture, failed the check by differentiation.
+    """
+    if schanuel_uses == uses_before:
+        return
+    from sympy_extras.integrals.indefinite import is_antiderivative
+    from .risch import NonElementaryIntegral
+    remainder: Expr = Integer(0)
+    if isinstance(nonelementary, NonElementaryIntegral):
+        remainder = nonelementary.function
+    elif not (isinstance(nonelementary, Integer) and nonelementary.p == 0):
+        raise NotImplementedError("The nonelementary part %s was not understood." % (nonelementary,))
+    if is_antiderivative(elementary, add(f, mul(Integer(-1), remainder)), x) is not True:
+        raise NotImplementedError("The antiderivative %s of %s, found with Schanuel's conjecture, failed the "
+                                  "check by differentiation." % (elementary, add(f, mul(Integer(-1), remainder))))
 
 
 def _assumed_transcendental(g: Expr) -> bool:
