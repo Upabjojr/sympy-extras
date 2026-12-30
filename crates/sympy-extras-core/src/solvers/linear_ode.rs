@@ -60,7 +60,7 @@ pub(crate) fn sum(terms: &[Basic]) -> R {
         add(terms)
     }
 }
-fn product(factors: &[Basic]) -> R {
+pub(crate) fn product(factors: &[Basic]) -> R {
     if factors.is_empty() {
         Ok(Basic::one())
     } else {
@@ -86,7 +86,7 @@ fn is_polynomial(e: &Basic, x: &Basic) -> bool {
         crate::core::expr::PolynomialKind::Polynomial,
     ) == Some(true)
 }
-fn is_rational_function(e: &Basic, x: &Basic) -> bool {
+pub(crate) fn is_rational_function(e: &Basic, x: &Basic) -> bool {
     crate::core::expr::polynomial_like(e, std::slice::from_ref(x), crate::core::expr::PolynomialKind::Rational)
         == Some(true)
 }
@@ -99,14 +99,14 @@ fn timeout() -> Option<f64> {
 fn attempt<T>(f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
     crate::timeout::attempt_within(timeout(), f)
 }
-fn binomial(n: usize, k: usize) -> i64 {
+pub(crate) fn binomial(n: usize, k: usize) -> i64 {
     let mut result: i64 = 1;
     for i in 0..k {
         result = result * (n - i) as i64 / (i + 1) as i64;
     }
     result
 }
-fn function_of(name: &str, x: &Basic) -> R {
+pub(crate) fn function_of(name: &str, x: &Basic) -> R {
     Arc::new(UndefinedFunction::new(name, None, &[])).apply(vec![x.clone()])
 }
 
@@ -327,7 +327,7 @@ impl UPoly {
 
 /// The native `gcd` of two polynomials in `x`, with the coefficients it
 /// cannot take as generators (`_polynomial_gcd`).
-fn polynomial_gcd(f: &Basic, g: &Basic, x: &Basic) -> R {
+pub(crate) fn polynomial_gcd(f: &Basic, g: &Basic, x: &Basic) -> R {
     match crate::polys::polytools::gcd_list(&[f.clone(), g.clone()], std::slice::from_ref(x)) {
         Ok(h) => return Ok(h),
         Err(e) if failure(&e) => {}
@@ -1241,7 +1241,7 @@ pub fn lclm(a: &LinearOperator, b: &LinearOperator) -> PolyResult<LinearOperator
 }
 
 /// The falling factorial `d (d - 1) ... (d - i + 1)` (`_falling`).
-fn falling(d: &Basic, i: usize) -> R {
+pub(crate) fn falling(d: &Basic, i: usize) -> R {
     let factors: Vec<Basic> = (0..i).map(|j| sub(d, &int(j as i64))).collect::<PolyResult<_>>()?;
     product(&factors)
 }
@@ -1450,7 +1450,7 @@ fn rat_key(r: &Rat) -> (Int, Int) {
 /// modulo the integers when `q` is not linear (conjugate points could
 /// otherwise take exponents of different classes; integer differences are
 /// taken by the polynomial of the ansatz) (`_exponents_status`).
-fn exponents_status(l: &LinearOperator, q: &UPoly) -> PolyResult<(Vec<Basic>, bool)> {
+pub(crate) fn exponents_status(l: &LinearOperator, q: &UPoly) -> PolyResult<(Vec<Basic>, bool)> {
     let indicial: UPoly = indicial_at(l, q)?;
     if indicial.is_zero() {
         return Ok((Vec::new(), false));
@@ -1638,7 +1638,7 @@ fn exponential_parts(l: &LinearOperator, depth: usize, below: Option<i64>) -> Po
 }
 
 /// `L` with polynomial coefficients (`_polynomial_operator`).
-fn polynomial_operator(l: &LinearOperator) -> PolyResult<LinearOperator> {
+pub(crate) fn polynomial_operator(l: &LinearOperator) -> PolyResult<LinearOperator> {
     if l.coefficients.iter().all(|c| is_polynomial(c, &l.x)) {
         return Ok(l.clone());
     }
@@ -1779,7 +1779,7 @@ pub fn reduce_order_linear(l: &LinearOperator, y1: &Basic) -> PolyResult<LinearO
 
 /// Drop the solutions which are constant multiples of earlier ones
 /// (`_independent`).
-fn independent(solutions: &[Basic], x: &Basic) -> PolyResult<Vec<Basic>> {
+pub(crate) fn independent(solutions: &[Basic], x: &Basic) -> PolyResult<Vec<Basic>> {
     let mut kept: Vec<Basic> = Vec::new();
     for s in solutions {
         if *s == Basic::zero() {
@@ -1883,7 +1883,7 @@ fn real_forms(found: Vec<Basic>, l: &LinearOperator) -> PolyResult<Vec<Basic>> {
 }
 
 /// The equation `L(y) = 0` in the function `y` of `x` (`_equation`).
-fn equation_of(l: &LinearOperator) -> R {
+pub(crate) fn equation_of(l: &LinearOperator) -> R {
     let y: Basic = function_of("y", &l.x)?;
     let mut terms: Vec<Basic> = Vec::new();
     for (i, c) in l.coefficients.iter().enumerate() {
@@ -1929,6 +1929,18 @@ pub(crate) fn solve_operator(
         let by_factors: Vec<Basic> = solve_by_factorization(l, f, use_kovacic, use_dsolve)?;
         if by_factors.len() > found.len() {
             found = by_factors;
+        }
+    }
+    if found.len() < n && n == 3 {
+        // irreducible third order equations through second order ones:
+        // symmetric squares, generalized hypergeometric equations and their
+        // gauge transformations (integration round 31, task D3)
+        let third: Option<Vec<Basic>> =
+            attempt(|| crate::solvers::third_order::third_order_solutions(&l.coefficients, x))?.flatten();
+        if let Some(third) = third.filter(|v| !v.is_empty()) {
+            let mut all: Vec<Basic> = found.clone();
+            all.extend(third);
+            found = independent(&all, x)?;
         }
     }
     if found.len() == 1 && n == 2 {
@@ -2163,7 +2175,7 @@ fn logarithmic_part(rho: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
 /// `exp(Integral(omega))` for a rational `omega`, up to a constant, as powers
 /// of polynomials times an exponential (`None` when the integral is not
 /// found) (`_exp_integral`).
-fn exp_integral(omega: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+pub(crate) fn exp_integral(omega: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     let (powers, rest) = logarithmic_part(omega, x)?;
     if rest == Basic::zero() {
         return Ok(Some(powers));

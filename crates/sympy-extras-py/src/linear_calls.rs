@@ -1,11 +1,13 @@
 //! The calls of the bridge on linear differential equations
 //! (`logic_call('ode', ...)`): the special functions (`solvers/special.py`), the
 //! proofs by their equations (`solvers/special_check.py`), the Hermite reduction
-//! of `solvers/linear_ode.py` and the series solutions (`solvers/series_ode.py`).
+//! of `solvers/linear_ode.py`, the series solutions (`solvers/series_ode.py`) and
+//! the third order equations (`solvers/third_order.py`).
 
 use sympy_extras_core::core::basic::{Basic, Head};
 use sympy_extras_core::error::{value_error, PolyResult};
-use sympy_extras_core::solvers::{linear_ode, series_ode, special, special_check};
+use sympy_extras_core::solvers::linear_ode::{self, LinearOperator};
+use sympy_extras_core::solvers::{series_ode, special, special_check, third_order};
 
 type R = PolyResult<Basic>;
 
@@ -27,6 +29,15 @@ fn given(b: &Basic) -> Option<&Basic> {
 
 fn list_or_none(found: Option<Vec<Basic>>) -> Basic {
     found.map_or_else(|| symbol("NONE"), tuple)
+}
+
+/// The operator with the coefficients `Tuple(a_0, ..., a_n)`.
+fn operator(e: &Basic, x: &Basic) -> LinearOperator {
+    LinearOperator::new(e.args(), x)
+}
+
+fn coefficients(l: &LinearOperator) -> Basic {
+    tuple(l.coefficients.clone())
 }
 
 /// The initial values `Tuple(Tuple(key, value), ...)`.
@@ -83,7 +94,14 @@ fn shown(s: &series_ode::SeriesSolution, closed: bool) -> R {
 /// three | NONE;
 /// (classify_point, equation, f, x0) -> the kind;
 /// (series_solution, equation, f, x0 | NONE, n, Tuple(Tuple(key, value), ...),
-/// special values, closed form, numerical checks) -> Tuple of [`shown`].
+/// special values, closed form, numerical checks) -> Tuple of [`shown`];
+/// the third order equations, an operator the Tuple of its coefficients:
+/// (symmetric_power, L, x, m) -> operator; (symmetric_square_root, L, x) ->
+/// operator | NONE; (gauge_image, L, x, R) -> Tuple(operator, operator) | NONE;
+/// (conic_point, c, d, x) -> Tuple of three | NONE; (exponents_allow_square, L,
+/// x) -> yes | no; (reduce_to_second_order, L, x) -> Tuple(operator, operator,
+/// rho) | NONE; (hypergeometric_third_order | third_order_solutions, L, x) ->
+/// Tuple | NONE.
 pub fn call(a: &[Basic]) -> R {
     let flag = |b: &Basic| b.to_string() == "yes";
     let triple = |found: Option<(Basic, Basic, Basic)>| list_or_none(found.map(|(u, v, w)| vec![u, v, w]));
@@ -119,6 +137,38 @@ pub fn call(a: &[Basic]) -> R {
                 found.iter().map(|s| shown(s, flag(&a[7]))).collect::<PolyResult<_>>()?,
             ))
         }
+        "symmetric_power" => {
+            let m: usize = a[3]
+                .to_string()
+                .parse()
+                .map_err(|_| value_error(format!("{} is no power", a[3])))?;
+            Ok(coefficients(&operator(&a[1], &a[2]).symmetric_power(m)?))
+        }
+        "symmetric_square_root" => {
+            let root = third_order::symmetric_square_root(&operator(&a[1], &a[2]))?;
+            Ok(root.map_or_else(|| symbol("NONE"), |l| coefficients(&l)))
+        }
+        "gauge_image" => {
+            let found = third_order::gauge_image(&operator(&a[1], &a[2]), &operator(&a[3], &a[2]))?;
+            Ok(list_or_none(found.map(|(image, inverse)| {
+                vec![coefficients(&image), coefficients(&inverse)]
+            })))
+        }
+        "conic_point" => Ok(list_or_none(
+            third_order::conic_point(&a[1], &a[2], &a[3])?.map(|p| p.to_vec()),
+        )),
+        "exponents_allow_square" => Ok(yes_or_no(third_order::exponents_allow_square(&operator(&a[1], &a[2]))?)),
+        "reduce_to_second_order" => {
+            let found = third_order::reduce_to_second_order(a[1].args(), &a[2])?;
+            Ok(list_or_none(found.map(|r| {
+                vec![coefficients(&r.second_order), coefficients(&r.inverse_gauge), r.rho]
+            })))
+        }
+        "hypergeometric_third_order" => Ok(list_or_none(third_order::hypergeometric_third_order(
+            a[1].args(),
+            &a[2],
+        )?)),
+        "third_order_solutions" => Ok(list_or_none(third_order::third_order_solutions(a[1].args(), &a[2])?)),
         _ => Err(value_error(format!("unknown op {}", op))),
     }
 }

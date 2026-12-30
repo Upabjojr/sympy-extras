@@ -53,6 +53,7 @@ pub mod solveset;
 pub mod special;
 pub mod special_check;
 pub mod stability;
+pub mod third_order;
 pub mod thue_equation;
 pub mod transcendental;
 pub mod undefinedpartials;
