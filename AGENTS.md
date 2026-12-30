@@ -671,6 +671,9 @@ sympy_extras/
         special_check.py     solves_by_special_odes, second_order_equation: a solution with hyper, meijerg, Bessel,
                              Whittaker, orthogonal polynomial or elliptic functions checked through their own
                              differential equations (native; the hook of ode._checkodesol)
+        hypergeometric_pullbacks.py hypergeometric_pullback_solutions, hypergeometric_pullback, pullback_invariant,
+                             HypergeometricPullback: second order equations solved by 2F1 of a rational function of
+                             degree <= 6 (Kunwar–van Hoeij, Imamoglu–van Hoeij; native, over QQ, projective equivalence)
         _special_values.py   the isolated values of the parameters of ODE solutions: general_solution_cases, basis_cases,
                              solution_cases, solution_jacobian, ode_order (native, with the native
                              sympy_extras._special_values)

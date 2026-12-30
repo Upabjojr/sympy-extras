@@ -553,6 +553,23 @@ SymPy lacks:
   derivatives `J_nu'`), when the coefficients are rational numbers. See
   [Bessel and Whittaker functions of a rational
   argument](conventions.md#bessel-and-whittaker-functions-of-a-rational-argument)
+- **Gauss hypergeometric functions of rational functions**
+  (`sympy_extras.solvers.hypergeometric_pullbacks`):
+  `hypergeometric_pullback_solutions(a, b, c, x)` solves `a y'' + b y' + c
+  y = 0` (rational coefficients over `QQ`) as `W(x) 2F1(A, B; C; f(x))`
+  with `f` a rational function of degree up to 6, when the normal form is
+  the pullback of Gauss's equation by `f` (up to factors `exp(Integral(u))`).
+  The singular points are distributed over the fibres of `0, 1, oo` by
+  their exponent differences and the Riemann–Hurwitz formula, and `f` is
+  computed as `c V0/Voo` from two fibres without regular points, or by the
+  quotient of the formal solutions at a rational singular point (Imamoglu
+  and van Hoeij) with one unknown constant, which the vanishing minors of
+  a linear system give; every `f` is checked by the identity `r = f'**2
+  R(f) - {f, x}/2`. `x**2*(3 - 2*x)` (Kunwar and van Hoeij's degree
+  three), `4*x*(1 - x)`, `x**3` (Hesse's cubics), `x**4/(4*x - 3)`, the
+  period equations of Zagier's sporadic families A (Franel's numbers), B,
+  C, E, F are found; see [Hypergeometric solutions by rational
+  pullbacks](conventions.md#hypergeometric-solutions-by-rational-pullbacks-integration-round-31-task-d2)
   for the choices.
 - **Second solutions and real forms** (`dsolve_linear`): the second
   solution from a polynomial one is integrated by Hermite's reduction at

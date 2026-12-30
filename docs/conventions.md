@@ -6068,3 +6068,60 @@ operations already followed; to count from the end, write `T.rank - 1`.
 no index -1 in a tensor of rank 2
 
 ```
+
+## Hypergeometric solutions by rational pullbacks (integration round 31, task D2)
+
+### Which pullbacks are searched
+
+`hypergeometric_pullback_solutions(a, b, c, x)` (`solvers.hypergeometric_pullbacks`)
+finds the solutions `W(x) 2F1(A, B; C; f(x))` of `a y'' + b y' + c y = 0`
+when the normal form `z'' = r z` of the equation is the pullback by `f` of
+Riemann's equation (projective equivalence: `W` is any factor with `W'/W`
+rational, an exponential included). `f` has rational coefficients and
+degree at most `max_degree` (6 by default); the exponent differences of
+Gauss's equation are rational or square roots of rationals. Not searched,
+and answered `None`: pullbacks defined only over a number field, the
+transformations `y -> r0 y + r1 y'` which change exponent differences by
+integers (an operator gauge equivalent to a pullback without being
+projectively equivalent to one), Gauss equations with reducible monodromy
+(`e0 +- e1 +- einf` an odd integer: their solutions are elementary, for
+Kovacic's algorithm). `None` therefore means that no pullback was found,
+not that the equation has no `2F1` solution. A pullback of an irreducible
+Gauss equation may still be reducible (the dihedral equations, two
+exponent differences `1/2`): the `2F1` solutions are then right, and
+Kovacic's algorithm finds elementary ones as well. The equations with
+three singular points (degree 1) are those of `special_solutions`, which
+should be tried first.
+
+### The form of the answer
+
+A pullback is found with the smallest degree; among the pullbacks of that
+degree found by the cheapest distribution of the singular points, and
+among the six forms of each (the Möbius transformations permuting `0, 1,
+oo` act on `f` and permute the exponent differences), the answer is the
+pair of solutions with the fewest factors in `W`, then `f` a polynomial,
+then a non-integer exponent difference at `0`, then the shortest. Both
+solutions are Kummer's at `0` when the exponent difference there is not
+an integer (`2F1(A, B; C; f)` and `f**(1 - C) 2F1(A - C + 1, B - C + 1; 2
+- C; f)`, up to `W`), otherwise the solution of exponent `0` at `0` and the
+one at `1` (`2F1(A, B; A + B + 1 - C; 1 - f)`); of the two forms of each
+related by Euler's transformation, the one with the simpler `W`. Different
+pullbacks of the same degree can exist (`x**2*(3 - 2*x)` and `-(1 -
+2*x)**3/(x*(3 - 2*x)**2)` for the exponent differences `(0, 0, 1/3)`;
+a degree lower than expected: the equation of `2F1(2/5, 1/15; 2/3; x**3)`
+is also a pullback of degree 2). `W` is a product of powers of
+irreducible polynomials written positive at `x = 0` (and an exponential),
+constant factors dropped, so that the solutions are real for small
+positive `x` when they are real there at all; the `2F1` with half-integer
+parameters are named with the complete elliptic integrals when that is
+shorter.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.hypergeometric_pullbacks import hypergeometric_pullback_solutions
+>>> x = Symbol('x')
+>>> hypergeometric_pullback_solutions(x*(x - 1)*(2*x - 3)*(2*x + 1), (2*x - 1)*(8*x**2 - 8*x - 3),
+...                                   8*x*(x - 1), x)
+[hyper((1/3, 2/3), (1,), x**2*(3 - 2*x)), hyper((1/3, 2/3), (1,), (1 - x)**2*(2*x + 1))]
+
+```

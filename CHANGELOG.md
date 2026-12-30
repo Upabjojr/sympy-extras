@@ -149,6 +149,35 @@ remove public functions. Breaking changes are listed here when they happen.
   *Bessel and Whittaker functions of a rational argument*.
 - Not yet called by `dsolve_linear`/`special_solutions`: the coordinator
   adds the hook.
+### Integration round 31, task D2 (Gauss hypergeometric solutions by rational pullbacks)
+
+- New module `solvers/hypergeometric_pullbacks.py`:
+  `hypergeometric_pullback_solutions(a, b, c, x)` solves `a y'' + b y' + c
+  y = 0` (rational coefficients over `QQ`) with `W(x) 2F1(A, B; C; f(x))`,
+  `f` a rational function of degree up to 6 (`max_degree`), when the
+  normal form of the equation is the pullback of Gauss's equation by `f`
+  (`W'/W` rational: radical and exponential factors). The singular points
+  are distributed over the fibres of `0, 1, oo` by their exponent
+  differences (logarithms tested by Frobenius' recurrence over `QQ[x]/(P)`)
+  and the Riemann–Hurwitz formula; `f` is `c V0/Voo` from two fibres
+  without regular points (`c` from the invariant identity at rational
+  points), or comes from the quotient of the formal solutions at a
+  rational singular point (Imamoglu and van Hoeij), `f = Phi^-1(C s(x))`,
+  the constant `C` a rational root of the minors of the linear system of
+  `f = A/B`; every `f` is checked by `r = f'**2 R(f) - {f, x}/2` exactly.
+  `hypergeometric_pullback(r, x)` gives the pullback of a normal form,
+  `pullback_invariant(f, exponents, x)` the invariant of one. Examples:
+  the equation of `2F1(1/3, 2/3; 1; x**2*(3 - 2*x))` (four logarithmic
+  points, for which `special_solutions` answered `None`), Hesse's periods
+  `(1 - x**3) y'' - 3 x**2 y' - x y = 0` (`hyper((1/3, 1/3), (2/3,),
+  x**3)`), `2F1(1/2, 1/2; 1; 4 x (1 - x))` as `elliptic_k(4*x*(1 - x))`,
+  pullbacks of degree 4 (`x**4/(4*x - 3)`) and 6 (`x**4*(3 - 2*x**2)`),
+  the period equations of five of Zagier's six sporadic Apéry-like
+  families (Franel's numbers: `hyper((1/3, 2/3), (1,), 27*x/(4*x +
+  1)**3)/(4*x + 1)`; Apéry's equation for `zeta(2)` needs degree 12).
+  Not searched: pullbacks over number fields, gauge transformations `y ->
+  r0 y + r1 y'`, reducible Gauss equations (see `docs/conventions.md`,
+  *Hypergeometric solutions by rational pullbacks*).
 
 ### Integration round 30, task C1 (constants in the Risch algorithm)
 
