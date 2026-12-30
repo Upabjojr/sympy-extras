@@ -650,6 +650,50 @@ Not implemented: van Hoeij's local method (factors from the generalised
 exponents at one singular point, much faster than the associated
 equations for high orders) and the eigenring.
 
+### Third order equations through second order ones
+
+`sympy_extras.solvers.third_order` solves irreducible third order
+equations whose solutions are written through those of a second order
+equation (Singer 1985; van Hoeij, ISSAC 2007):
+
+- a **symmetric square** of `L2 = D**2 + p D + q` (`symmetric_square_root`,
+  van Hoeij's formulas (1), (2)): the products `w1**2, w1*w2, w2**2` of a
+  basis of `L2`, solved by `dsolve_linear` (Kovacic's algorithm, the Bessel,
+  Whittaker and Gauss equations of `solvers.special`);
+- an equation **gauge equivalent** to a symmetric square (van Hoeij's
+  ReduceOrder 3 -> 2, `reduce_to_second_order`): the exponential solution
+  `u` of the symmetric square of the operator (order six), a conic over
+  `Q(x)` solved by the lattice method of van Hoeij and Cremona
+  (`conic_point`), the gauge transformation `R` it gives and its inverse
+  (`gauge_image`); the solutions are `sqrt(u)*exp(-Integral(a2/3))*S(wa*wb)`;
+- a **generalized hypergeometric** equation `0F2`, `1F2`, `2F2` or `3F2` of
+  an argument `lam*(x - c)**k` or `lam/x**k` (`hypergeometric_third_order`),
+  read from the two terms of the operator in `theta = (x - c) D`.
+
+`third_order_solutions(coefficients, x)` tries them in this order and
+returns a basis or `None`.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.third_order import third_order_solutions, reduce_to_second_order
+>>> nu = Symbol('nu')
+>>> third_order_solutions([4*x, 4*x**2 + 1 - 4*nu**2, 3*x, x**2], x)   # Bessel's equation squared
+[besselj(nu, x)**2, besselj(nu, x)*bessely(nu, x), bessely(nu, x)**2]
+>>> third_order_solutions([-x, zero, zero, one], x)                   # y''' = x y
+[x**2*hyper((), (5/4, 3/2), x**4/64), x*hyper((), (3/4, 5/4), x**4/64), hyper((), (1/2, 3/4), x**4/64)]
+>>> reduce_to_second_order([12/(x*(x - 1)), -4*(4*x**2 - 2*x + 1)/x**2, -1/(x*(x - 1)), one], x).second_order
+LinearOperator([(2 - 4*x)/x, 0, 1], x)
+
+```
+
+The last one is van Hoeij's example (ISSAC 2007, 2.3), gauge equivalent to
+the symmetric square of `D**2 - (4*x - 2)/x`, whose solutions are modified
+Bessel functions. A conic without a point over `Q(x)` because of a factor
+of degree two or more of its coefficients (`X**2 + x*Y**2 - (x**2 + 1)*Z**2`)
+is refused, as are logarithmic points of the hypergeometric equations
+(exponents differing by a multiple of `k` at both ends) and coefficients
+with algebraic numbers in the gauge case.
+
 ## Linear systems with rational coefficients
 
 `sympy_extras.solvers.linear_systems` solves `Y' = A(x) Y + b(x)` with `A`

@@ -5723,3 +5723,63 @@ operations already followed; to count from the end, write `T.rank - 1`.
 no index -1 in a tensor of rank 2
 
 ```
+
+## Third order linear equations (integration round 31, task D3)
+
+### Which form of the solutions of a third order equation
+
+`third_order_solutions` (`solvers.third_order`) tries, in this order, a
+symmetric square of a second order equation, a generalized hypergeometric
+equation (`0F2`, `1F2`, `2F2`, `3F2` of `lam*(x - c)**k` or `lam/x**k`),
+and an equation gauge equivalent to a symmetric square (van Hoeij's
+ReduceOrder 3 -> 2). An equation which is both a symmetric square and
+hypergeometric gets the products of solutions of the second order
+equation: Clausen's `3F2(2a, 2b, a + b; a + b + 1/2, 2a + 2b; x)` comes as
+`2F1(a, b; a + b + 1/2; x)**2` and its companions, and the square of
+Bessel's equation as `besselj(nu, x)**2, besselj(nu, x)*bessely(nu, x),
+bessely(nu, x)**2` (its `1F2` form is logarithmic at `0` for integer
+`2*nu`); the alternative would be the shorter `pF2` but with functions
+less known. `hypergeometric_third_order` gives the `pF2` form directly.
+An equation which is hypergeometric and only gauge equivalent to a
+symmetric square (the derivatives of the products of Airy functions,
+`y''' - 4*x*y' - 6*y = 0`) gets the `1F2` form, which is found without
+the order six computations of the gauge case.
+
+```python
+>>> from sympy_extras.core import Integer, Symbol, symbols
+>>> from sympy_extras.solvers.third_order import third_order_solutions, hypergeometric_third_order
+>>> x, nu = symbols('x nu')
+>>> third_order_solutions([4*x, 4*x**2 + 1 - 4*nu**2, 3*x, x**2], x)
+[besselj(nu, x)**2, besselj(nu, x)*bessely(nu, x), bessely(nu, x)**2]
+>>> third_order_solutions([Integer(-6), -4*x, Integer(0), Integer(1)], x)
+[x**2*hyper((7/6,), (4/3, 5/3), 4*x**3/9), x*hyper((5/6,), (2/3, 4/3), 4*x**3/9), hyper((1/2,), (1/3, 2/3), 4*x**3/9)]
+
+```
+
+### Points of the conic in the gauge case
+
+The gauge transformation of van Hoeij's ReduceOrder comes from a point of
+a conic over `Q(x)` (or `Q(parameters)(x)`). Different points give
+different second order equations, all projectively equivalent; of the
+point found by the lattice method of van Hoeij and Cremona and its sign
+changes `(+-X, +-Y, Z)`, the one whose second order operator has the
+smallest degrees is taken (van Hoeij's example gives `D**2 - (4*x - 2)/x`,
+as in the paper). A point over `Q(x)` is preferred; where a local
+condition forbids one (a square root of a constant modulo a linear factor,
+or of the leading coefficients at infinity, which is not rational) the
+constants are extended by that square root, and the second order equation
+has algebraic constants. A missing square root modulo a factor of degree
+two or more is not adjoined: the conic is refused (`conic_point` returns
+`None`, and so does `third_order_solutions` in that case) rather than
+written over a number field of higher degree.
+
+### Generic parameters in third order equations
+
+The solutions are generic in the parameters, as those of
+`special_solutions`: a symbolic exponent difference of a hypergeometric
+equation is not an integer, and the basis `x**rho*pF2(...)` of each
+exponent `rho` is returned even though two of them coincide (or one is
+undefined) where the difference is an integer. Where the difference is a
+known multiple of `k` at the point, the basis there needs logarithms and
+nothing is returned from that point. The isolated values of the
+parameters are left to the caller, as for `special_solutions`.
