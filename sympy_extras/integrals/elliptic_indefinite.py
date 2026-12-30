@@ -3,16 +3,28 @@ root of a cubic or a quartic, in Legendre's elliptic integrals.
 
 An integrand `f = A(x) + B(x) \sqrt{P(x)}` with `A`, `B` rational and `P`
 a squarefree polynomial of degree three or four with real coefficients
-is integrated in three steps:
+(or several square roots of rational functions whose product is such a
+root up to a sign, `1/(\sqrt{x}\sqrt{x^2 - 1})`, `\sqrt{(1 - x^2)/(4 -
+x^2)}`) is integrated in four steps:
 
 1. **The elementary part.** `A` is integrated by the rational algorithms
    and `B \sqrt P` goes through Trager's algorithm
-   (:func:`~sympy_extras.integrals.trager.trager_reduce`): the Hermite
-   reduction on the curve `y^2 = P` and the logarithms of the residue
-   divisors which are torsion. What is left, `h = R(x)/\sqrt{P}`, has
-   simple poles, and its integral is not elementary unless it vanishes.
+   (:func:`~sympy_extras.integrals.trager.trager_reduce`, within a quarter
+   of the time limit): the Hermite reduction on the curve `y^2 = P` and
+   the logarithms of the residue divisors which are torsion. What is
+   left, `h = R(x)/\sqrt{P}`, has simple poles, and its integral is not
+   elementary unless it vanishes.
 
-2. **A real substitution to Legendre's normal form on each cell.** The
+2. **The roots of** `P`. Its irreducible factors over the constants of
+   degree two give real roots or a complex pair; a cubic `y^3 + q` (after
+   the shift) its real cube root; a quartic is split by Ferrari's method
+   when its resolvent cubic has a positive rational root ([Cox]_), the
+   biquadratic `y^4 + p y^2 + r` always (with parameters too). Nested
+   radicals are denested when they can be ([Borodin]_). Other cubics and
+   quartics (`x^3 - 3 x + 1`, whose real roots have no real expression in
+   radicals, `x^4 + x + 1`) are refused.
+
+3. **A real substitution to Legendre's normal form on each cell.** The
    integrand is real where `P > 0`: on the *cells* of the real
    projective line between consecutive real branch points (the real
    roots of `P` and, for a cubic, the point at infinity). On a cell a
@@ -20,37 +32,41 @@ is integrated in three steps:
    (chapter 2), [DLMF]_ (19.29), takes the differential to Legendre's
    form:
 
-   * **four real branch points** (a quartic with four real roots, a cubic
-     with three): the cross ratio `s = S(x)` sends the ends `a`, `b` of
-     the cell to `0` and `1`, the branch point after `b` to `1/m` and the
-     last one to infinity, so that `0 < m < 1`, and `dx/\sqrt{P} =
-     (\sigma/\sqrt{C})\, ds/\sqrt{s (1 - s)(1 - m s)}` with `C = S'^2
-     P/(S (1 - S)(1 - m S))` a constant and `\sigma` the sign of `S'`;
-     with `s = \sin^2\varphi`, `\varphi = \arcsin\sqrt{S(x)} \in (0,
-     \pi/2)`, this is `2 (\sigma/\sqrt C)\, d\varphi/\sqrt{1 - m
-     \sin^2\varphi}` (Byrd–Friedman 230–259);
-   * **two real branch points and a complex pair** `Q_2 = (x - p)^2 +
-     q^2` (a cubic with one real root `r`, the other branch point being
-     infinity, or a quartic with two real roots `r_1 < r_2`): the map
-     `T = (B (x - r_1) \pm A (x - r_2))/(B (x - r_1) \mp A (x - r_2))`,
-     `A = \sqrt{Q_2(r_1)}`, `B = \sqrt{Q_2(r_2)}` (for the cubic `T = (x
-     - r \mp A)/(x - r \pm A)`), sends the ends of the cell to `\mp 1`
-     and the complex roots to `\pm i \gamma` on the imaginary axis (with
-     `z - r_1 = A e^{i\alpha}`, `z - r_2 = B e^{i\beta}` the value is
-     `i \tan((\alpha - \beta)/2)` or its inverse), so that `P\, dx^2 = K
-     T'^2 (1 - T^2)(1 - m + m T^2)` with a constant `K`, `m = 1/(1 +
-     \gamma^2)`, and `T = \cos\theta`, `\theta = \arccos T(x) \in (0,
-     \pi)` (Byrd–Friedman 239–241, 259–260);
+   * **an even quartic with four real roots** `\pm r_1`, `\pm r_2`, `0 <
+     r_1 < r_2`, positive between `-r_1` and `r_1`: Jacobi's `x = r_1
+     \sin\theta` on that cell and `x = r_2/\sin\theta` on the cell
+     through infinity, `m = r_1^2/r_2^2` (Byrd–Friedman 213, 219), which
+     give the classical `F(\arcsin x \mid k^2)` of `1/\sqrt{(1 - x^2)(1 -
+     k^2 x^2)}`;
+   * **four real branch points** otherwise (a quartic with four real
+     roots, a cubic with three): the cross ratio `s = S(x)` sends the
+     ends `a`, `b` of the cell to `0` and `1`, the branch point after `b`
+     to `1/m` and the last one to infinity, so that `0 < m < 1`, and
+     `dx/\sqrt{P} = ds/\sqrt{C s (1 - s)(1 - m s)}` with `C = S'^2 P/(S
+     (1 - S)(1 - m S))` a constant (`S` increases on the cell); with `s =
+     \sin^2\varphi`, `\varphi = \arcsin\sqrt{S(x)} \in (0, \pi/2)`, this
+     is `(2/\sqrt C)\, d\varphi/\sqrt{1 - m \sin^2\varphi}`
+     (Byrd–Friedman 230–259);
+   * **two real branch points and a complex pair** `Q_2` (a cubic with
+     one real root `r`, the other branch point being infinity, or a
+     quartic with two real roots `r_1 < r_2`): the map `T = (B (x - r_1)
+     \pm A (x - r_2))/(B (x - r_1) \mp A (x - r_2))`, `A =
+     \sqrt{Q_2(r_1)}`, `B = \sqrt{Q_2(r_2)}` (for the cubic `T = (x - r
+     \mp A)/(x - r \pm A)`), sends the ends of the cell to `\pm 1` and the
+     complex roots to `\pm i \gamma` on the imaginary axis, so that `P\,
+     dx^2 = K T'^2 (1 - T^2)(1 - m + m T^2)` with a constant `K`, `m = 1/(1
+     + \gamma^2)`, and `T = \cos\theta`, `\theta = \arccos T(x) \in (0,
+     \pi)` increasing on the cell (Byrd–Friedman 239–241, 259–260);
    * **two complex pairs** `Q_1`, `Q_2` (a quartic without real roots,
      positive on the line): the two degenerate members `(x - \xi_1)^2`,
      `(x - \xi_2)^2` of the pencil `Q_1 + \mu Q_2` give `T = (x -
      \xi_1)/(x - \xi_2)` (`T = x - p` for a common centre `p`), which
      sends the roots of `Q_j` to `\pm i \gamma_j`, `\gamma_1 < \gamma_2`;
      `T = \gamma_1 \tan\theta` with `m = 1 - \gamma_1^2/\gamma_2^2`
-     (Byrd–Friedman 267). The amplitude is the continuous one, `\theta =
-     2 \arctan(N/(\gamma_1 D + \sqrt{N^2 + \gamma_1^2 D^2}))` for `T =
-     N/D` with `D > 0` at the zero of `N`, which passes `\pm\pi/2` at
-     the pole of `T` without the jump of `\arctan(T/\gamma_1)`.
+     (Byrd–Friedman 267). The amplitude is `\arctan(T/\gamma_1)` when `T`
+     has no pole, the continuous `\theta = 2 \arctan(N/(\gamma_1 D +
+     \sqrt{N^2 + \gamma_1^2 D^2}))` for `T = N/D` otherwise, which passes
+     `\pm\pi/2` at the pole of `T` without a jump.
 
    The rational function `G(t) = R(X(t))` (`X` the inverse map) splits
    into its even and its odd part in `t`. The even part is a rational
@@ -58,7 +74,7 @@ is integrated in three steps:
    rational function of `v = t^2` times `dv/\sqrt{W(v)}` with `W`
    quadratic: its integral is elementary.
 
-3. **Hermite reduction on the Legendre curve** `w^2 = W(u) = u (1 - u)(1
+4. **Hermite reduction on the Legendre curve** `w^2 = W(u) = u (1 - u)(1
    - m u)`, `w = \sin\theta \cos\theta \sqrt{1 - m \sin^2\theta}`, with
    `d\theta/\sqrt{1 - m\sin^2\theta} = du/(2 w)`: the derivatives of
    `g(u) w`,
@@ -88,20 +104,35 @@ rational functions of `x` times the square root of the integrand, with
 the sign they have on the cell. The constants of a reduction (the roots,
 the radicals `A`, `B` of the maps, the modulus) are elements of the
 typed fields of :func:`~sympy_extras.integrals._ellipticfractions.constant_field`,
-the radicals adjoined as symbols with their squares. Every piece is
-checked by differentiation, numerically at points of its cell and at
-complex points next to it, and nothing is returned when a check fails.
+the radicals adjoined as symbols with their squares; the signs of
+constants with one parameter are decided on the interval which the
+assumptions give it
+(:func:`~sympy_extras.integrals._ellipticfractions.sign_on_interval`),
+with several by ``ask`` on their factors. Every piece is checked by
+differentiation, numerically at points of its cell and at complex points
+next to it (for one sample of the parameters), and nothing is returned
+when a check fails.
 
 **Domain of validity** (see ``docs/conventions.md``). The antiderivative
 of a cell is an antiderivative on that cell, real there for a real
 integrand, and on a complex neighbourhood of it, where the principal
-branches continue it analytically. It is continuous on the cell except
-at the poles of the integrand inside it: beyond such a pole the third
-kind `\Pi(n; \theta \mid m)` with `n \sin^2\theta > 1` takes the value of
-its continuation (a real part plus an imaginary constant, as ``log(x)``
-for ``x < 0``). When `P > 0` on several cells (a cubic with three real
+branches continue it analytically (for several square roots: of the
+integrand written with `\sqrt P` times the sign of the cell; the roots
+themselves may have their cuts along the cell). It is continuous on the
+cell except at the poles of the integrand inside it. A third kind
+`\Pi(n; \theta \mid m)` with `n > 1` passes its pole where `n
+\sin^2\theta = 1`: on the cross ratio this is a pole of the integrand,
+beyond which `\Pi` takes the value of its continuation (a real part plus
+an imaginary constant, as ``log(x)`` for ``x < 0``); on the other maps,
+where it may be a removable point of the integrand (the singularity
+cancels with one of the odd part), `\Pi(n)` is written in its real form
+`F - \Pi(m/n) + \log(\rho^2)/(4 p)` ([DLMF]_ 19.7.9) and the logarithms
+of the odd part as logarithms of squares, so that the sum is real and
+continuous there. When `P > 0` on several cells (a cubic with three real
 roots, a quartic with four) the answer is a ``Piecewise`` by cell, the
-last cell with the condition ``True``.
+last cell with the condition ``True``. The modulus is the one of the
+Möbius map: `x^4 + 1` gives `m = 12\sqrt 2 - 16`, not the `1/2` of the
+quadratic substitution `x = \tan(\theta/2)`.
 
 The module is native: it uses the core's expressions and the typed
 fields of constants of :mod:`sympy_extras.integrals._ellipticfractions`,
@@ -115,7 +146,9 @@ Examples
 >>> from sympy_extras.integrals.elliptic_indefinite import elliptic_antiderivative
 >>> x = symbols('x')
 >>> elliptic_antiderivative(1/sqrt(x**3 + 1), x)
--3**(3/4)*elliptic_f(acos((x - sqrt(3) + 1)/(x + 1 + sqrt(3))), sqrt(3)/4 + 1/2)/3
+3**(3/4)*elliptic_f(acos((-x - 1 + sqrt(3))/(x + 1 + sqrt(3))), sqrt(3)/4 + 1/2)/3
+>>> elliptic_antiderivative(1/sqrt((1 - x**2)*(1 - 4*x**2)), x)
+Piecewise((elliptic_f(asin(2*x), 1/4)/2, (x > -1/2) & (x < 1/2)), (-elliptic_f(asin(1/x), 1/4)/2, True))
 
 References
 ==========
@@ -130,6 +163,11 @@ References
    *Integration of Algebraic Functions*, PhD thesis, MIT, 1984.
 .. [GR] I. S. Gradshteyn, I. M. Ryzhik, *Table of Integrals, Series,
    and Products*, 7th ed., sections 2.26 and 3.13–3.17.
+.. [Cox] D. A. Cox, *Galois Theory*, 2nd ed., Wiley, 2012, section 13.4
+   (Ferrari's method and the resolvent cubic).
+.. [Borodin] A. Borodin, R. Fagin, J. E. Hopcroft, M. Tompa, Decreasing
+   the nesting depth of expressions involving square roots, *J. Symbolic
+   Computation* 1 (1985), 169–188.
 """
 from __future__ import annotations
 
@@ -171,6 +209,7 @@ _COUNTER: Final = itertools.count()
 _ZERO: Final = Integer(0)
 _ONE: Final = Integer(1)
 _TWO: Final = Integer(2)
+_HALF: Final = Rational(1, 2)
 
 #: the digits of the numerical checks and their relative tolerance
 _DIGITS: Final = 30
@@ -364,9 +403,8 @@ class _Constants:
             exact = self._square_root(square)
             if exact is not None:
                 return exact
-        field = self.field([square], [_fresh('u')])
         for symbol, known in self.squares.items():
-            ratio = field.normal(square / known)
+            ratio = self.field([square, known], [_fresh('u')]).normal(square / known)
             if isinstance(ratio, Rational) and ratio > 0:
                 root = sqrt(ratio)
                 if isinstance(root, Rational):
@@ -448,7 +486,21 @@ class _Constants:
         return None
 
     def field(self, exprs: Sequence[Expr], variables: Sequence[Symbol]) -> Fractions:
-        return constant_field(list(exprs), list(variables), dict(self.squares))
+        """The field of the constants of ``exprs`` with the radicals of the
+        maps, and with the square roots of the products of two square roots
+        of rational numbers among them: the core writes ``sqrt(2)*sqrt(65)``
+        as ``sqrt(130)``, which the results of the field may then hold."""
+        given = list(exprs)
+        roots: list[Rational] = []
+        for e in exprs:
+            for node in e.atoms(Pow):
+                if isinstance(node, Pow) and isinstance(node.base, Rational) and node.exp == _HALF \
+                        and node.base not in roots:
+                    roots.append(node.base)
+        for i, first in enumerate(roots):
+            for second in roots[i + 1:]:
+                given.append(sqrt(first * second))
+        return constant_field(given, list(variables), dict(self.squares))
 
 
 # ---------------------------------------------------------------------------
@@ -836,10 +888,11 @@ def _square_map(cell: _Cell, P: Expr, x: Symbol, constants: _Constants) -> Optio
         return None
     c, d = cell.rest
     N, D, m = _cross_ratio(cell.a, cell.b, c, d, x)
-    field = constants.field([N, D, m, P], [x, _fresh('u')])
-    m = field.normal(m)
     N, D = expand(N), expand(D)
-    determinant = field.normal(_determinant(N, D, x))
+    determinant = _determinant(N, D, x)
+    field = constants.field([N, D, m, P, determinant], [x, _fresh('u')])
+    m = field.normal(m)
+    determinant = field.normal(determinant)
     sigma = constants.sign(determinant)
     if sigma is None or sigma == 0:
         return None
@@ -881,12 +934,16 @@ def _cosine_map(cell: _Cell, radicand: _Radicand, P: Expr, x: Symbol, constants:
         else:
             N, D = B * (x - r1) + A * (x - r2), B * (x - r1) - A * (x - r2)
     N, D = expand(N), expand(D)
-    field = constants.field([N, D, P, Q], [x, _fresh('u')])
-    gamma = field.normal(_norm_at_pair(N, Q, x) / _norm_at_pair(D, Q, x))
+    # (the products of the radicals, sqrt(5)*sqrt(10) = 5*sqrt(2), are
+    # constants of the field too)
+    norms = [_norm_at_pair(N, Q, x), _norm_at_pair(D, Q, x)]
+    determinant = _determinant(N, D, x)
+    field = constants.field([N, D, P, Q, determinant] + norms, [x, _fresh('u')])
+    gamma = field.normal(norms[0] / norms[1])
     if constants.sign(gamma) != 1:
         return None
     m = field.normal(1 / (1 + gamma))
-    determinant = field.normal(_determinant(N, D, x))
+    determinant = field.normal(determinant)
     sigma = constants.sign(determinant)
     if sigma is None or sigma == 0:
         return None
@@ -976,7 +1033,10 @@ def _tangent_map(radicand: _Radicand, P: Expr, x: Symbol, constants: _Constants)
         if constants.sign(xis[0] - xis[1]) == -1:
             N, D = -N, -D
     N, D = expand(N), expand(D)
-    gammas = [field.normal(_norm_at_pair(N, Q, x) / _norm_at_pair(D, Q, x)) for Q in (Q1, Q2)]
+    norms = [_norm_at_pair(L, Q, x) for Q in (Q1, Q2) for L in (N, D)]
+    determinant = _determinant(N, D, x)
+    field = constants.field([P, Q1, Q2, N, D, determinant] + norms, [x, _fresh('u')])
+    gammas = [field.normal(norms[0] / norms[1]), field.normal(norms[2] / norms[3])]
     if any(constants.sign(g) != 1 for g in gammas):
         return None
     order = constants.sign(gammas[1] - gammas[0])
@@ -987,7 +1047,7 @@ def _tangent_map(radicand: _Radicand, P: Expr, x: Symbol, constants: _Constants)
         Q1, Q2 = Q2, Q1
     g1, g2 = gammas
     m = field.normal(1 - g1 / g2)
-    determinant = field.normal(_determinant(N, D, x))
+    determinant = field.normal(determinant)
     sigma = constants.sign(determinant)
     if sigma is None or sigma == 0:
         return None
@@ -1288,6 +1348,7 @@ def _cell_antiderivative(R: Expr, P: Expr, root: Expr, cell: _Cell, radicand: _R
     m = mapping.m
     exprs: list[Expr] = [G, m, mapping.gamma]
     exprs.extend(images)
+    exprs.extend(mapping.W)
     field = constants.field(exprs, [t, u])
     if mapping.kind == _SQUARE:
         even = _replaced(G, {t: u})
@@ -1409,20 +1470,25 @@ def _checked(F: Expr, f: Expr, g: Expr, x: Symbol, cell: _Cell, constants: _Cons
 
 def elliptic_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = None) -> Optional[Expr]:
     """An antiderivative of ``f``, rational in ``x`` and in the square root
-    of a squarefree cubic or quartic ``P`` (one root, or several whose
-    product is such a root), in Legendre's elliptic integrals
-    ``elliptic_f``, ``elliptic_e`` and ``elliptic_pi`` of an amplitude
-    which is an algebraic function of ``x``, with the elementary part of
-    Trager's algorithm; ``None`` when ``f`` is not of this kind, the
-    roots of ``P`` are not found (a factor of degree three or four
-    irreducible over the constants), the order of the real roots or a
-    sign is not decided under the ``assumptions``, or a check fails.
+    of a squarefree cubic or quartic ``P`` (one root, or several roots of
+    rational functions whose product is such a root up to a sign), in
+    Legendre's elliptic integrals ``elliptic_f``, ``elliptic_e`` and
+    ``elliptic_pi`` of an amplitude which is an algebraic function of
+    ``x``, with the elementary part of Trager's algorithm; ``None`` when
+    ``f`` is not of this kind, the roots of ``P`` are not found in real
+    radicals (an irreducible cubic other than ``y**3 + q``, a quartic
+    whose resolvent cubic has no positive rational root, a cubic or a
+    non-biquadratic quartic with parameters), the order of the real
+    roots or a sign is not decided under the ``assumptions``, ``P`` is
+    negative on the whole line, or a check fails.
 
     The answer is an antiderivative on every interval of the real line
     where ``P > 0`` (where the integrand is real for real coefficients)
     and on complex neighbourhoods of these intervals; a ``Piecewise`` by
     interval when there are several, the last with the condition
-    ``True`` (see the module docstring and ``docs/conventions.md``).
+    ``True``; the amplitude increases with ``x`` on the interval but on
+    the one through infinity of Jacobi's map. See the module docstring
+    and ``docs/conventions.md`` for the third kind beyond its pole.
 
     Examples
     ========
@@ -1432,9 +1498,11 @@ def elliptic_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = N
     >>> from sympy_extras.integrals.elliptic_indefinite import elliptic_antiderivative
     >>> x = symbols('x')
     >>> elliptic_antiderivative(sqrt(1 - x**4), x)
-    x*sqrt(1 - x**4)/3 - sqrt(2)*elliptic_f(acos(x), 1/2)/3
+    x*sqrt(1 - x**4)/3 + sqrt(2)*elliptic_f(acos(-x), 1/2)/3
     >>> elliptic_antiderivative(1/sqrt(x**3 - x), x)
     Piecewise((sqrt(2)*elliptic_f(asin(sqrt(x + 1)), 1/2), (x > -1) & (x < 0)), (sqrt(2)*elliptic_f(asin(sqrt((x - 1)/x)), 1/2), True))
+    >>> elliptic_antiderivative(1/((x - 2)*sqrt(x**3 - x)), x)
+    Piecewise((-sqrt(2)*elliptic_pi(1/3, asin(sqrt(x + 1)), 1/2)/3, (x > -1) & (x < 0)), (sqrt(2)*(-elliptic_f(asin(sqrt((x - 1)/x)), 1/2)/2 - elliptic_pi(2, asin(sqrt((x - 1)/x)), 1/2)/2), True))
     >>> elliptic_antiderivative(1/sqrt(x**5 + 1), x) is None
     True
     """
