@@ -49,6 +49,7 @@ function (see AGENTS.md).
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
 | [Creative telescoping across a singular point](#creative-telescoping-across-a-singular-point) | the certificate cut where it may jump; no value when it is infinite there; a point which moves with the parameter not cut | `definite_integral` |
+| [Constants of creative telescoping](#constants-of-creative-telescoping) | one value per interval of the real parameter between the singular points of the equation, a `Piecewise` when they differ; an interval without a proved value is left out of the condition; a non-real parameter keeps the values at points; Mellin integrals with their convergence condition | `holonomic_integral`, `dfinite_integral`, `shift_integral` |
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
@@ -1700,6 +1701,55 @@ functions do not compute: use `definite_integral`.
 None
 >>> definite_integral(s/(1 - x)**2, (x, 0, 2))
 oo
+
+```
+
+### Constants of creative telescoping
+
+`holonomic_integral`, `dfinite_integral` and `reduction_integral` solve the
+linear differential equation of the integral in the parameter `t` and fix
+its constants. When `t` is real (its assumptions say so), the real line of
+the domain of `t` is cut at the real singular points of the equation (the
+zeros of its leading coefficient, the poles of the right-hand side), and on
+each interval the constants come from the behaviour of the integral at the
+ends of the interval and from values inside it
+(`sympy_extras.integrals.holonomic_constants`): at an end where the
+integrand is dominated by an integrable function, the integral is bounded
+there and its limit is the integral of the limit (dominated convergence);
+at `+oo` the leading term of the integral (Laplace's method) scales the
+solutions. A constant is never fixed from a numerical value.
+
+* Intervals with the same constants are merged; the same value on both
+  sides of a singular point where it and the integral are continuous (an
+  apparent singularity, `t = 1/sqrt(2)` for `x**2*exp(-x**2)*cos(2*t*x)`)
+  holds at that point too.
+* When the values differ, the result is `ConditionalValue(Piecewise(...),
+  condition)`; an interval whose constants were not fixed is left out of the
+  condition (the integral there stays unevaluated): the value of another
+  interval is not carried over by a numerical agreement.
+* A parameter which is not known to be real keeps the former method: the
+  constants from values of the integral and its derivatives at a point
+  (`t = 1, 2, 1/2, 3`), the solution then continued analytically.
+
+An integrand in which `t` occurs only in exponents, `b(x)**(k*t + c)` with
+`b > 0` (`x**(t - 1)*g(x)`, Euler's integrals), is not D-finite in `t`:
+`dfinite_integral` passes it to `shift_integral`, which solves the
+recurrence `I(t + J) = rho(t) I(t)` by Gamma functions (grouped by Gauss's
+multiplication formula), unique up to a constant by its growth on vertical
+strips. The integrand having a constant sign, the integral converges on the
+half line above the largest real pole of the value: the value carries the
+condition `t > s` when that pole `s` lies inside the domain of `t`.
+
+```python
+>>> from sympy_extras.core import Symbol, pi
+>>> from sympy_extras.functions import cos, exp
+>>> from sympy_extras.integrals.dfinite import dfinite_integral
+>>> x = Symbol('x')
+>>> t = Symbol('t', positive=True)
+>>> dfinite_integral(exp(t*cos(x)), x, 0, pi, t)
+ConditionalValue(pi*besseli(0, t))
+>>> dfinite_integral(x**(t - 2)*(1 - x), x, 0, 1, t)
+ConditionalValue(1/(t*(t - 1)), t > 1)
 
 ```
 

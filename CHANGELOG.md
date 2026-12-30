@@ -8,6 +8,44 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 31, task D4 (closed forms of D-finite definite integrals)
+
+- `holonomic_integral`, `dfinite_integral` and `reduction_integral` fix the
+  constants of the solution of the equation in the parameter on each
+  interval of a real parameter between the singular points of the
+  equation, by the behaviour of the integral at the ends (dominated
+  convergence, the leading term at infinity by Laplace's method) and values
+  inside, in the new module `sympy_extras.integrals.holonomic_constants`;
+  the value is a `Piecewise` of the intervals when it differs between them.
+  `1/sqrt((1 - x**2)*(1 - t**2*x**2))` over `(0, 1)` gives
+  `elliptic_k(t**2)`, `sqrt(1 - t**2*x**2)/sqrt(1 - x**2)` gives
+  `elliptic_e(t**2)` (was a long hypergeometric expression),
+  `exp(-t*x - 1/x)` over `(0, oo)` gives `2*besselk(1, 2*sqrt(t))/sqrt(t)`
+  (constants with Bessel functions at 2 before).
+- `dfinite_integral` rewrites sines and cosines of `x` by `u = tan(x/2)`
+  and exponentials and hyperbolic functions of `x` by `u = exp(x)`
+  (`substitutions`): `exp(t*cos(x))` over `(0, pi)` gives
+  `pi*besseli(0, t)`, over `(0, 2*pi)` `2*pi*besseli(0, t)`,
+  `exp(t*cos(x))*cos(x)` `pi*besseli(1, t)`, `cos(t*sin(x))`
+  `pi*besselj(0, t)`, `exp(-t*cosh(x))` over `(0, oo)` `besselk(0, t)`
+  (all `None` before); `cos(t*x)/sqrt(1 - x**2)` over `(0, 1)` gives
+  `pi*besselj(0, t)/2` (was `None`).
+- New `shift_telescoper` and `shift_integral` in
+  `sympy_extras.integrals.telescoping`: integrands with the parameter only
+  in exponents (`x**(t - 1)*g(x)`, Euler's integrals) by a recurrence in
+  `t` solved with Gamma functions, unique by Wielandt's argument, with the
+  convergence condition: `x**(t - 1)*exp(-x**2)` over `(0, oo)` gives
+  `gamma(t/2)/2`, `x**(t + 3)*(1 - x)**(2*t)` over `(0, 1)`
+  `gamma(t + 4)*gamma(2*t + 1)/gamma(3*t + 5)`, `x**(t - 2)*(1 - x)`
+  `1/(t*(t - 1))` under `t > 1`; `dfinite_integral` uses it.
+- `holonomic_integral` falls back on the reduction-based telescoper when the
+  Almkvist–Zeilberger ansatz finds none; `chyzak` takes factors with
+  rational arguments and algebraic powers (`closure(..., rational=True)`).
+- Fixed: a boundary term of the certificate which oscillates at an end
+  (`AccumBounds(-1/t, 1/t)` for `sin(t*x)/(x*(1 + x**2))` over `(0, oo)`)
+  was taken as the right-hand side of the equation; such equations are now
+  refused.
+
 ### Integration round 30, task C1 (constants in the Risch algorithm)
 
 - `risch_integrate` builds powers with a constant irrational exponent as
