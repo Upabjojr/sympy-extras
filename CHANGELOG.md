@@ -8,6 +8,31 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 31, task S1 (antiderivatives with error functions)
+
+- New module `sympy_extras.integrals.risch.error_functions`: `erf_integral`
+  (an `ErfIntegral` with the antiderivative, the verdict and its reason),
+  `erf_antiderivative` and `is_erf_elementary` decide whether an integrand
+  of the Risch algorithm has an antiderivative in terms of elementary
+  functions and error functions (Cherry's algorithm, through the extension
+  of Liouville's theorem of Singer, Saunders and Caviness and the
+  parametric elementary integration of `risch/parametric.py`). Answers:
+  `exp(-x**2 + x)`, `x**2*exp(-x**2)`, `exp(-x**2)/x**2`, `exp(-1/x**2)/x**2`
+  (`erf`), `exp(x**2)` (`erfi`), `sin(x**2)`, `cos(x**2 + x)` (Fresnel `S`
+  and `C`, real), error functions in the integrand (`exp(-x**2)*erf(x)`,
+  `erf(x)**2`, `x*erf(x)`, `erfc(x)`), logarithms in the exponent
+  (`exp(-log(x)**2)`, the lognormal distribution and its moments),
+  rational powers of a linear function (`exp(-x)/sqrt(x)`,
+  `cos(x)/sqrt(x)`). Proofs that there is none: `exp(-x**2)/x`,
+  `exp(-x**2)*log(x)`, `exp(-x**2)/(exp(x) + 1)`, `erf(x)/x`, `erf(x)**3`,
+  `exp(-2*x**2)*erf(x)`, `exp(-x**3)`, `exp(-x)/x**(1/3)`. Before, the Risch
+  algorithm said "not elementary" only, and raised `NotImplementedError` on
+  integrands with an error function. `indefinite_integral` does not call
+  it yet. Undecided (`None`): logarithms in the exponent without an answer
+  in the window of shifts (Knowles' theorems), two error functions in the
+  integrand, normal denominators in the exponentials next to one,
+  irrational values in the square completions, other radicals.
+
 ### Integration round 30, task C1 (constants in the Risch algorithm)
 
 - `risch_integrate` builds powers with a constant irrational exponent as

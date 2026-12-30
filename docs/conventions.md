@@ -118,6 +118,8 @@ function (see AGENTS.md).
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
 | [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | refused (`NotImplementedError`): `pi` with `E`, Euler's constant, Catalan's constant, degree two in several logarithms | `settings.assume_schanuel = True`: Schanuel's conjecture; its "nonelementary" verdicts hold if the conjecture does |
 | [Powers with a constant irrational exponent in the Risch algorithm](#parameters-in-the-risch-algorithm) | `x**pi` is `exp(pi*log(x))` in the tower, exact on the principal branch | none |
+| [Antiderivatives with error functions](#antiderivatives-with-error-functions) | `erf`, `erfi`, Fresnel `S` and `C` for real integrands (the real part), `erf` of complex arguments otherwise; generic parameters; `None` when undecided | none |
+| [Verdicts of `erf_integral`](#antiderivatives-with-error-functions) | `False` only when Cherry's candidates are proved complete; logarithms in the exponent (Knowles), two error functions, normal denominators next to one: undecided | none |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values, logarithms over the field of the residues; no cases at the exceptional values | substitute the value first |
 | [Non-elementary integrals on a curve of index n](#non-elementary-integrals-on-a-curve-of-index-n) | proved by reductions modulo primes; with parameters, generic, proved at one good value | none |
@@ -2840,6 +2842,59 @@ integrand), `tan(g)` may be a rational function of the exponentials of the
 tower (`tan(x/2) == -I*(exp(I*x) - 1)/(exp(I*x) + 1)`), and `exp(I*x)`
 one of `tan(x/2)` but not of `tan(x)`: the tower is then rebuilt with
 `tan(x/2)` in the place of `tan(x)` rather than refused as algebraic.
+
+### Antiderivatives with error functions
+
+`erf_integral(f, x)` (`integrals/risch/error_functions.py`) decides whether
+an integrand of the Risch algorithm has an antiderivative in terms of
+elementary functions and error functions, by the extension of Liouville's
+theorem of Singer, Saunders and Caviness and the candidates of Cherry's
+algorithm: the candidate `D(w)*exp(B)` with `c - B == k*w**2` integrates to
+`exp(c)*sqrt(pi)*erf(sqrt(k)*w)/(2*sqrt(k))`. The choices:
+
+- *Which function.* `k > 0` gives `erf`, `k < 0` gives `erfi`, `k ==
+  -I*kappa` with a real `kappa` gives the Fresnel integrals `S` and `C`;
+  any other `k` gives `erf` of a complex argument. A real integrand (no
+  `I`) with a complex answer is given its real part, `(F + F*)/2` with the
+  conjugation `I -> -I` for a real `x` and real parameters (an
+  antiderivative of `(f + f*)/2 == f` whatever the branches); the answer
+  may still have conjugate `erf` at complex arguments
+  (`exp(-x**2)*sin(x)`).
+- *Parameters are generic*, as in the Risch algorithm: `exp(-y*x**2)` gives
+  `sqrt(pi)*erf(sqrt(y)*x)/(2*sqrt(y))`, and `exp(-y*x**2)/x` is "not
+  expressible" for a generic `y` (at `y == 0` it is `1/x`). The special
+  values are the cases of `indefinite_integral`. Under
+  `settings.assume_schanuel` the verdicts hold if the conjecture does.
+- *Verdicts.* `verdict` is `True` with an antiderivative checked by
+  differentiation, `False` only when the candidates are complete (each
+  exponential with an argument free of the exponentials, logarithms and
+  arc-tangents with derivatives free of them, at most one error function
+  in the integrand and no normal denominator in the exponentials next to
+  it, rational values of `c` in the square completions), `None`
+  (undecided) otherwise. With a logarithm in the exponent (Knowles' case,
+  `exp(-log(x)**2)`) the candidates with a factor `p**s` are tried for a
+  window of shifts `s` only: answers, no proofs.
+- *Radicals.* Rational powers of one linear `a*x + b` are integrated in `u
+  == (a*x + b)**(1/q)` (principal powers, so `(a*x + b)**(p/q) == u**p` on
+  every branch), and the verdicts carry over.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import erf, exp, log, sin, sqrt
+>>> from sympy_extras.integrals.risch.error_functions import erf_antiderivative, erf_integral
+>>> x = symbols('x')
+>>> erf_antiderivative(sin(x**2), x)
+sqrt(2)*sqrt(pi)*fresnels(sqrt(2)*x/sqrt(pi))/2
+>>> erf_antiderivative(erf(x)**2, x)
+x*erf(x)**2 - sqrt(2)*erf(sqrt(2)*x)/sqrt(pi) + 2*exp(-x**2)*erf(x)/sqrt(pi)
+>>> erf_antiderivative(exp(-x)/sqrt(x), x)
+sqrt(pi)*erf(sqrt(x))
+>>> erf_integral(exp(-x**2)*log(x), x).verdict
+False
+>>> erf_integral(exp(-log(x)**2)/(x + 1), x).verdict is None
+True
+
+```
 
 ### Parameters on a general curve
 
