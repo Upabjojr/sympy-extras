@@ -1315,12 +1315,12 @@ field of the rational functions of the parameters
 (`sympy_extras.integrals.curves_parametric`): the Hermite reduction,
 Trager's criterion at infinity and the test for a differential of the
 first kind give answers for generic values of the parameters, and so
-does Trager's torsion test at a specialisation of the parameters when
-they are in the rational part only, with one pole moving with them
-(`1/((x - a)*(x**3 + 1)**(1/3))` is not elementary: its divisor at
-`a = 2` is not torsion); the logarithmic part is not computed with
-parameters, and the other such integrals are undecided (see "Parameters
-on a general curve" in docs/conventions.md).
+does the logarithmic part (`sympy_extras.integrals.curves_parametric_logs`),
+computed over the splitting field of the residues, which are algebraic
+functions of the parameters; the torsion of the divisors is read at a
+good specialisation of the parameters (`1/((x - a)*(x**3 + 1)**(1/3))`
+is not elementary: its divisor at `a = 2` is not torsion). See
+"Parameters on a general curve" in docs/conventions.md.
 
 ```python
 >>> from sympy_extras.integrals.curves import curve_reduce
@@ -1329,8 +1329,8 @@ on a general curve" in docs/conventions.md).
 True
 >>> is_nonelementary_on_curve(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
 True
->>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
-(-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
+>>> curve_antiderivative(x/((x**2 - a)*sqrt(x**4 + 1)), x)
+log((a**2*x**2 - a*sqrt(a**2 + 1)*sqrt(x**4 + 1) + a)/(-a*sqrt(a**2 + 1) + x**2*sqrt(a**2 + 1)))/(2*sqrt(a**2 + 1))
 
 ```
 

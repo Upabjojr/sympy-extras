@@ -119,6 +119,7 @@ function (see AGENTS.md).
 | [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | refused (`NotImplementedError`): `pi` with `E`, Euler's constant, Catalan's constant, degree two in several logarithms | `settings.assume_schanuel = True`: Schanuel's conjecture; its "nonelementary" verdicts hold if the conjecture does |
 | [Powers with a constant irrational exponent in the Risch algorithm](#parameters-in-the-risch-algorithm) | `x**pi` is `exp(pi*log(x))` in the tower, exact on the principal branch | none |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
+| [Parameters on a general curve](#parameters-on-a-general-curve) | generic values, logarithms over the field of the residues; no cases at the exceptional values | substitute the value first |
 | [Non-elementary integrals on a curve of index n](#non-elementary-integrals-on-a-curve-of-index-n) | proved by reductions modulo primes; with parameters, generic, proved at one good value | none |
 | [Torsion bounds for a square root over a number field](#torsion-bounds-for-a-square-root-over-a-number-field) | proved from reductions at primes of any residue degree; multiples up to 144; an isolated residue; `None` otherwise | none |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
@@ -2792,17 +2793,31 @@ reduction is an antiderivative wherever it is defined (`1/a` below fails at
 `a = 0` only); an integral is proved not elementary by Trager's criterion at
 infinity or when what is left is a nonzero differential of the first kind,
 and these verdicts can fail at the special values (`(x**2 - a)**(1/3)` is
-`x**(2/3)` at `a = 0`). The logarithmic part is not computed with
-parameters (its residues are algebraic over the parameters). On a curve
-without parameters and with one pole which moves with them, Trager's
-torsion test runs at two specialisations of the parameters (each within
-the time limit of the package): a divisor of the residues which is not
-torsion there proves the integral not elementary for generic values
-(`1/((x - a)*(x**3 + 1)**(1/3))`, from `a = 2`); otherwise the integral is
-undecided (`None`) and `curve_reduce` returns what is left. A
-radical of the parameters alone, or a curve whose constants are larger
-than the field of the parameters (`sqrt(a*x**2)`), is refused. Substitute
-the value first to integrate at one value.
+`x**(2/3)` at `a = 0`). The logarithmic part (integration round 30, task
+TP, `sympy_extras.integrals.curves_parametric_logs`) is computed over the
+splitting field of the residues over the field of the parameters: the
+residues are algebraic functions of the parameters, their coefficients
+and the arguments of the logarithms are written with radicals of the
+parameters (`sqrt(a**2 + 1)`, `a**(1/3)`), and every verdict holds for
+generic values. Whether a divisor of the residues is torsion is read at a
+good specialisation of the parameters (same degree and genus, poles
+distinct and unramified): the order found there is the generic order
+when the divisor is torsion, and a divisor whose specialisation is not
+torsion is not torsion. The values of the parameters where the divisor
+becomes torsion (on a curve of genus one, infinitely many) get no cases:
+the answer is for generic values, as for the Risch algorithm with
+parameters. When the field of the residues has degree above 12, a pole
+with a nonzero residue ramifies, or no good specialisation is found, the
+integral is undecided (`None`) and `curve_reduce` returns the Hermite
+part with what is left; a field of the residues without a tower of
+binomials and quadratics gives the verdict only (`curve_antiderivative`
+returns `None`). On a curve without parameters and with one pole which
+moves with them, Trager's torsion test also runs at two specialisations
+of the parameters when the logarithmic part takes longer than the time
+limit (`1/((x - a)*(x**3 + 1)**(1/3))`, from `a = 2`). A radical of the
+parameters alone, or a curve whose constants are larger than the field of
+the parameters (`sqrt(a*x**2)`), is refused. Substitute the value first to
+integrate at one value.
 
 ```python
 >>> from sympy_extras.core import Rational
@@ -2814,11 +2829,15 @@ the value first to integrate at one value.
 (a*sqrt(-a + x) + a*sqrt(a + x) - x*sqrt(-a + x) + x*sqrt(a + x))/(3*a)
 >>> is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)
 True
->>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
-(-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
->>> is_nonelementary_on_curve((x**3 + a)**Rational(1, 3)/x**2, x) is None
-True
+>>> curve_reduce((x**2 - a)**Rational(1, 3), x)
+(3*x*(-a + x**2)**(1/3)/5, -2*a/(5*(-a + x**2)**(2/3)))
+>>> curve_antiderivative(1/((x - a)*sqrt(x**2 + 1)), x)
+log((a**2*x - a*sqrt(a**2 + 1)*sqrt(x**2 + 1) + a)/(-a*sqrt(a**2 + 1) + x*sqrt(a**2 + 1)))/sqrt(a**2 + 1)
+>>> is_nonelementary_on_curve(x/((x**2 - a)*sqrt(x**4 + 1)), x)
+False
 >>> is_nonelementary_on_curve(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
+True
+>>> is_nonelementary_on_curve(1/((x - 1)*sqrt(x**3 + a)), x)
 True
 
 ```
