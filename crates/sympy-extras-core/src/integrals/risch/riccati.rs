@@ -28,8 +28,8 @@
 //! `k`. This module computes, exactly over `QQ`:
 //!
 //! 1. **Case 1**: all the solutions `omega` in `QQ(x)` (Kovacic 1986, Section 3.1).
-//!    Every rational solution is `omega0 + P'/P` with `omega0 == Sum(s(c)*[sqrt(r)]_c
-//!    + alpha_c^s(c)/(x - c)) + s(oo)*[sqrt(r)]_oo` built from the local data at the
+//!    Every rational solution is `omega0 + P'/P` with `omega0 == Sum(s(c)*[sqrt(r)]_c +
+//!    alpha_c^s(c)/(x - c)) + s(oo)*[sqrt(r)]_oo` built from the local data at the
 //!    poles `c` of `r` and at infinity and `P` a polynomial solution of `P'' +
 //!    2*omega0*P' + (omega0' + omega0**2 - r)*P == 0` of degree `d == alpha_oo -
 //!    Sum(alpha_c)`. For `omega` in `QQ(x)` the residue at a pole `c` lies in `QQ(c)`
@@ -271,7 +271,7 @@ fn series(num: &[Rat], den: &[Rat], n: usize) -> Vec<Rat> {
     for k in 0..n {
         let mut value: Rat = num.get(k).cloned().unwrap_or(Rat::ZERO);
         for j in 1..=k.min(den.len() - 1) {
-            value = value - &den[j] * &result[k - j];
+            value -= &den[j] * &result[k - j];
         }
         result.push(value / &den[0]);
     }
@@ -288,7 +288,7 @@ fn series_sqrt(g: &[Rat]) -> Option<Vec<Rat>> {
     for k in 1..g.len() {
         let mut value: Rat = g[k].clone();
         for j in 1..k {
-            value = value - &s[j] * &s[k - j];
+            value -= &s[j] * &s[k - j];
         }
         s.push(value / &twice);
     }
@@ -577,7 +577,7 @@ fn case1(normal: &Normal) -> PolyResult<Vec<RationalFunction>> {
         for (polar_oo, alpha_oo) in &at_infinity {
             let mut d: Rat = alpha_oo.clone();
             for (_, option) in &choice {
-                d = d - &option.trace;
+                d -= &option.trace;
             }
             let Some(d) = whole(&d)?.filter(|d| *d >= 0) else {
                 continue;
@@ -792,8 +792,8 @@ thread_local! {
 
 /// The special irreducible polynomials of the Riccati monomial `DE.t` (`Dt == a*t**2 +
 /// b*t + c`) over `k == QQ(x)` (the first monomial above `QQ(x)`), decided by Kovacic's
-/// cases 1 and 2 (module documentation): the points `alpha` of the special polynomials `t
-/// - alpha` (in `k`, or two of them conjugate over `QQ(sqrt(d))`, with `sqrt(d)`), and
+/// cases 1 and 2 (module documentation): the points `alpha` of the special polynomials `t -
+/// alpha` (in `k`, or two of them conjugate over `QQ(sqrt(d))`, with `sqrt(d)`), and
 /// the special polynomial of degree 2 whose roots are conjugate over `Qbar(x)`, if any.
 /// `NotImplementedError` in the cases the module documentation lists. The special
 /// polynomials of degree one are of the first kind when there are two of them (`(t -

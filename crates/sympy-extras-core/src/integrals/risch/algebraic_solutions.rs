@@ -39,8 +39,8 @@
 //! polynomial, coefficients which are not polynomials (fixed singularities at finite
 //! points) or not rational, all leave the question open (`false`).
 //!
-//! `Dt == t**3 + x`: the branches at infinity are `theta == A*x**(1/3) - x**(-4/3)/(9*A**4)
-//! + ...` with `A**3 == -1`, and `theta**2` has the coefficient `rho == 2/9` of `x**-1` on
+//! `Dt == t**3 + x`: the branches at infinity are `theta == A*x**(1/3) - x**(-4/3)/(9*A**4) +
+//! ...` with `A**3 == -1`, and `theta**2` has the coefficient `rho == 2/9` of `x**-1` on
 //! each (the orbits `A == -1` and `A**2 - A + 1 == 0`): no algebraic solution, no special
 //! polynomial. `Dt == t**2 - x**2 + 1` has the solution `x`, and the orbit `A == 1` has the
 //! trace 0.
@@ -119,13 +119,13 @@ impl Field {
         for k in 1..n {
             let mut value: Rat = rat_int(-(k as i64)) * &self.q[k];
             for j in 1..k {
-                value = value - &self.q[j] * &sums[k - j];
+                value -= &self.q[j] * &sums[k - j];
             }
             sums.push(value);
         }
         let mut total: Rat = Rat::ZERO;
         for (c, s) in a.iter().rev().zip(&sums) {
-            total = total + c * s;
+            total += c * s;
         }
         total
     }

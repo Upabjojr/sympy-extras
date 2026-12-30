@@ -51,8 +51,8 @@
 //! 2*log(2)`) are removed from `f`, the `w_j` and the derivations of the tower
 //! together before anything is factored ([`normal_tower`]), and the
 //! factorizations keep that normal form (the kernels of the constants are
-//! symbols while they go through expressions): the residues at the roots of `t
-//! - exp(1/2)` and of `t**2 - E` are then compared at the same places.
+//! symbols while they go through expressions): the residues at the roots of `t -
+//! exp(1/2)` and of `t**2 - E` are then compared at the same places.
 
 #![allow(clippy::mutable_key_type)]
 
