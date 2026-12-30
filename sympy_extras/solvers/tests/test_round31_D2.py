@@ -104,13 +104,14 @@ def _solved(coefficients: tuple[Expr, Expr, Expr], points: Sequence[Expr] = _POI
 def test_cubic_transformation() -> None:
     # 2F1(1/3, 2/3; 1; x**2 (3 - 2 x)): four logarithmic singular points
     # (0, 3/2, 1, -1/2); no Möbius transformation makes it Gauss's
-    # equation, and special_solutions answered None
+    # equation, and special_solutions answered None before it called this
+    # module (the hook of the merge of round 31)
     from sympy_extras.solvers.special import special_solutions
     equation = _gauss_equation(x**2*(3 - 2*x), Rational(1, 3), Rational(2, 3), Integer(1))
     y = Function('y')(x)
     A, B, C = equation
-    assert special_solutions(A*y.diff(x, 2) + B*y.diff(x) + C*y, y) is None
     found = _solved(equation)
+    assert special_solutions(A*y.diff(x, 2) + B*y.diff(x) + C*y, y) == found
     assert found[0] == hyper([Rational(1, 3), Rational(2, 3)], [Integer(1)], x**2*(3 - 2*x))
 
 

@@ -7,7 +7,6 @@ from sympy_extras.core import I, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import exp, sqrt
 from sympy_extras.integrals.indefinite import indefinite_integral, is_antiderivative
-from sympy_extras.integrals.integral import is_unevaluated
 from sympy_extras._numeric import reliable_value
 from sympy_extras.core.evalf import numeric_value
 
@@ -25,11 +24,15 @@ def _vanishes(difference: Expr, values: dict[Symbol, Expr]) -> bool:
 def test_sympy_30495_square_root_of_an_exponential() -> None:
     # the antiderivative of 1/(x*sqrt(exp(x))) for a complex x was
     # Ei(-x/2), whose derivative exp(-x/2)/x is -1/(x*sqrt(exp(x))) for
-    # pi < im(x) < 3*pi (0.24 off at x = 1 + 5*I): left unevaluated
+    # pi < im(x) < 3*pi (0.24 off at x = 1 + 5*I); since integration round 31
+    # (Cherry's Ei method) the answer carries the locally constant factor
+    # exp(x/2)/sqrt(exp(x)) = +-1, which makes it right for every complex x
     from sympy_extras.functions import Ei
     f = 1/(x*sqrt(exp(x)))
     assert is_antiderivative(Ei(-x/2), f, x) is False
-    assert is_unevaluated(indefinite_integral(f, x))
+    found = indefinite_integral(f, x)
+    assert found == exp(x/2)*Ei(-x/2)/sqrt(exp(x))
+    assert is_antiderivative(found, f, x) is True
     # right for a real x
     r = Symbol('r', real=True)
     g = 1/(r*sqrt(exp(r)))

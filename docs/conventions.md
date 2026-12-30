@@ -1632,8 +1632,10 @@ checked at complex points beyond that strip; `exp(x**2)/2` fails there for
 `x*exp(x)**x`, which is left unevaluated (sympy/sympy#13280). The same holds
 for a constant non-integer power: `sqrt(exp(x))` is `-exp(x/2)` for `pi <
 im(x) < 3*pi`, so `Ei(-x/2)` is no antiderivative of `1/(x*sqrt(exp(x)))`
-for a complex `x` (sympy/sympy#30495). A variable declared real gets the
-antiderivative. In the same way `meijerint_indefinite`, whose expansions of
+for a complex `x` (sympy/sympy#30495); the answer for a complex `x` carries
+the locally constant factor `exp(x/2)/sqrt(exp(x))`, which is `1` or `-1`
+(Cherry's method of `risch/logarithmic_integrals.py`). A variable declared
+real gets the antiderivative without it. In the same way `meijerint_indefinite`, whose expansions of
 the G-functions are written for a positive variable and positive
 parameters, checks its antiderivative at negative and complex points and
 with negative parameters, and returns `None` when it is wrong there
@@ -1649,7 +1651,7 @@ Integral(x*exp(x)**x, x)
 exp(r**2)/2
 >>> from sympy_extras.functions import sqrt
 >>> indefinite_integral(1/(x*sqrt(exp(x))), x)
-Integral(1/(x*sqrt(exp(x))), x)
+exp(x/2)*Ei(-x/2)/sqrt(exp(x))
 >>> indefinite_integral(1/(r*sqrt(exp(r))), r)
 Ei(-r/2)
 
@@ -3009,6 +3011,7 @@ sqrt(pi)*erf(sqrt(x))
 False
 >>> erf_integral(exp(-log(x)**2)/(x + 1), x).verdict is None
 True
+
 ```
 
 ### Logarithmic integrals in the Risch algorithm
@@ -3049,6 +3052,7 @@ Ci(x) - sin(x)/x
 Ei(2*log(x))
 >>> li_integrate(exp(x**2), x).verdict
 none
+
 ```
 
 ### Dilogarithms over a tower of logarithms
