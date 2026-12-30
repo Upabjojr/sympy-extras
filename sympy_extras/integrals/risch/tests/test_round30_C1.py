@@ -267,3 +267,4 @@ def test_hidden_relations_in_field() -> None:
 
 def test_golden_ratio_normal_form() -> None:
     assert normalize_constants([R(GoldenRatio)]) == [R((1 + sqrt(5))/2)]
+

@@ -83,7 +83,39 @@ algorithm).  That is decided by :func:`independence_obstacle`:
 Other configurations are not known to be decidable: ``1, E, pi``
 (whether ``E/pi`` is rational is open), ``pi**2, log(2)``, ``log(2)**2,
 log(3)``, Euler's constant (not known to be irrational).  They raise
-``NotImplementedError`` with the reason.
+``NotImplementedError`` with the reason, unless ``settings.assume_schanuel``
+is on.
+
+Schanuel's conjecture (opt-in)
+==============================
+
+With ``settings.assume_schanuel`` the open configurations are decided by
+Schanuel's conjecture: if ``z_1, ..., z_n`` are linearly independent over
+``QQ``, then ``QQ(z_1, ..., z_n, exp(z_1), ..., exp(z_n))`` has
+transcendence degree at least ``n``.  Its consequence used here: the
+exponential atoms, ``pi``, the ``log(p)`` (``p`` prime) and ``log(pi)``
+are algebraically independent over ``QQbar`` (see
+:func:`_schanuel_independent`), so distinct monomials in them are linearly
+independent over ``QQbar``.  Euler's and Catalan's constants (which
+Schanuel's conjecture does not cover) are taken for new indeterminates,
+algebraically independent of those atoms and of each other.  Each decision
+taken that way increments ``schanuel_uses``: the verdicts "nonelementary"
+which follow hold only if the conjecture does, and the antiderivatives are
+checked by differentiation (:func:`check_under_schanuel`).
+
+Hidden relations
+================
+
+The field of the Risch algorithm (:mod:`.tower`) takes its kernels for
+independent generators, which they are not when ``E`` and ``exp(1/2)``,
+``log(4)`` and ``log(2)``, or the golden ratio and ``sqrt(5)`` occur
+together: ``(t - exp(1/2))*(t**2 - E)`` would be square-free.
+:func:`constant_relations` gives the rewriting of the integrand into the
+normal form above, with the exponential atoms as symbols
+(:class:`ExponentialAtom`: the core merges ``exp(1/2)**2`` back into
+``E``), and :func:`normalize_constants` does it for elements of the field;
+:func:`~sympy_extras.integrals.risch.logderivative.normal_tower` applies it
+to a tower before the in-field algorithms factor in it.
 
 What is assumed
 ===============

@@ -8,6 +8,41 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 30, task C1 (constants in the Risch algorithm)
+
+- `risch_integrate` builds powers with a constant irrational exponent as
+  exponentials of the tower: `x**log(2)`, `x**pi`, `x**sqrt(2)*log(x)`,
+  `(x**2 + 1)**pi*x`, `x**(log(4)/log(2))` (which is `x**2`) integrate,
+  and `x**pi*exp(x)` is proved nonelementary (they raised
+  `NotImplementedError`, "Couldn't find an elementary transcendental
+  extension"). `b**c` is `exp(c*log(b))` on the principal branch; where
+  `log(b)` is a sum of logarithms of the tower only up to a locally
+  constant term (`(x**2)**pi`, `x**pi*(2*x)**pi`), the ratio is a constant
+  of the computation, restored in the answer.
+- New option `settings.assume_schanuel` (default `False`, also
+  `configure(assume_schanuel=True)`): Schanuel's conjecture decides the
+  linear independence of constants which no theorem covers (`pi` with `E`,
+  `log(2)**2` with `log(3)`, `pi**x + E**x`), and Euler's and Catalan's
+  constants are taken for independent transcendental numbers. Under it
+  `exp(pi*x) + exp(E*x)`, `x**EulerGamma*log(x)` integrate, and a
+  "nonelementary" verdict (`x**EulerGamma*exp(x)`) holds only if the
+  conjecture does; `constants.schanuel_uses` counts its decisions and
+  `constants.check_under_schanuel` checks the antiderivatives found with
+  it by differentiation. `log(pi)` is a logarithmic atom of the normal
+  form.
+- Fixed: hidden relations between the constants of an integrand gave
+  `nan` or `ValueError`: `exp(x)/((exp(x) - exp(1/2))*(exp(2*x) - E))`,
+  `1/(x*(log(x) - log(4))*(log(x) - 2*log(2)))`,
+  `log(4)/(x*(log(x) - log(4))*(log(x) - 2*log(2)))`,
+  `1/(x*(log(4*x) - 2*log(2))*log(x))`,
+  `exp(x)/((exp(x + 1/2) - E)*(exp(x) - exp(1/2)))`. The constants are
+  normalized in the integrand, the arguments and the derivations of the
+  tower (`constants.constant_relations`, `ExponentialAtom`), and in the
+  in-field algorithms (`logderivative.normal_tower`; `irreducible_factors`
+  keeps the normal form): `log_derivative_space` finds the solution of
+  problems which mix `t - exp(1/2)` and `t**2 - E` (it answered `None`).
+  `normalize_constants` writes the golden ratio as `(1 + sqrt(5))/2`.
+
 ### Integration round, task A1
 
 - `risch_integrate` decides integrands with one radical whose radicand

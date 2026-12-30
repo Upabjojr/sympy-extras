@@ -113,6 +113,8 @@ function (see AGENTS.md).
 | [Exponentials of slowly diverging exponents in a series](#exponentials-of-slowly-diverging-exponents-in-a-series) | `x**c*exp(r)` expanded; the function itself when slower than every power | none |
 | [Branches, signs and symbolic exponents in series](#branches-signs-and-symbolic-exponents-in-series) | the side of the cut from the next term; `sign(z) = z/abs(z)` expanded; a negative symbol taken as plain; the remainder `x**(n + m*e)` of a symbolic power | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
+| [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | refused (`NotImplementedError`): `pi` with `E`, Euler's constant, Catalan's constant, degree two in several logarithms | `settings.assume_schanuel = True`: Schanuel's conjecture; its "nonelementary" verdicts hold if the conjecture does |
+| [Powers with a constant irrational exponent in the Risch algorithm](#parameters-in-the-risch-algorithm) | `x**pi` is `exp(pi*log(x))` in the tower, exact on the principal branch | none |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
 | [Non-elementary integrals on a curve of index n](#non-elementary-integrals-on-a-curve-of-index-n) | proved by reductions modulo primes; with parameters, generic, proved at one good value | none |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
@@ -2483,11 +2485,72 @@ and for the parameters their transcendence (generic values). The open
 cases raise `NotImplementedError` with the reason: `pi` with `E`
 (exponentials with logarithms), Euler's constant (not known to be
 irrational), and degree two or more in several logarithms (`pi**2` with
-`log(2)`). Schanuel's conjecture is not assumed.
+`log(2)`). Schanuel's conjecture is not assumed by default.
 
 ```python
 >>> risch_integrate(2**x + 3**x, x)
 2**x/log(2) + 3**x/log(3)
+
+```
+
+The relations between the constants hidden by their notation are removed
+before the algorithm works with them, in the integrand, in the derivations
+of the tower and in the factorizations of the in-field algorithms
+(`log_derivative_space`): related logarithms of rational numbers are
+written over the primes, related exponentials of algebraic numbers as
+powers of the exponentials of a basis of their exponents (symbols in the
+computation, `exp(1/2)` and `E` the square of one), with the constants
+which the tower takes out of `exp(x + 1/2)` and `log(4*x)`. Otherwise the
+field would take `t - exp(1/2)` and `t**2 - E` for coprime, and the
+integral of their product was `nan`.
+
+```python
+>>> from sympy_extras.core import E, Rational
+>>> risch_integrate(1/(x*(log(4*x) - 2*log(2))*log(x)), x)
+-1/log(x)
+>>> F = risch_integrate(exp(x)/((exp(x) - exp(Rational(1, 2)))*(exp(2*x) - E)), x)
+>>> (F.diff(x) - exp(x)/((exp(x) - exp(Rational(1, 2)))*(exp(2*x) - E))).equals(0)
+True
+
+```
+
+`settings.assume_schanuel = True` (or `configure(assume_schanuel=True)`)
+assumes Schanuel's conjecture instead of refusing: the constants built
+from `pi`, the logarithms of algebraic numbers and the exponentials of
+algebraic numbers (and their exponentials and logarithms again) are
+algebraically independent unless the obvious relations bind them
+(`exp(log(2)) == 2`, `log(4) == 2*log(2)`, `exp(I*pi) == -1`), and Euler's
+and Catalan's constants are taken for transcendental numbers independent
+of them and of each other. The antiderivatives found under the option are
+checked by differentiation, so they do not depend on the conjecture; a
+verdict "nonelementary" which used it holds only if the conjecture does
+(`sympy_extras.integrals.risch.constants.schanuel_uses` counts the
+decisions taken by it).
+
+```python
+>>> from sympy_extras.core import EulerGamma, pi
+>>> from sympy_extras.settings import configure
+>>> with configure(assume_schanuel=True):
+...     risch_integrate(exp(pi*x) + exp(E*x), x)
+exp(-1)*exp(E*x) + exp(pi*x)/pi
+>>> with configure(assume_schanuel=True):
+...     risch_integrate(x**EulerGamma*exp(x), x)
+Integral(x**EulerGamma*exp(x), x)
+
+```
+
+A power with a constant irrational exponent, `x**pi`, `x**log(2)`,
+`(x**2 + 1)**sqrt(2)`, is the exponential `exp(c*log(b))` of the tower
+(`b**c` is that on its principal branch); where the logarithm of the base
+is a sum of logarithms of the tower only up to a locally constant term
+(`(x**2)**pi`, `x**pi*(2*x)**pi`), the ratio of the power to its
+exponential is a constant symbol until the answer is written back.
+
+```python
+>>> risch_integrate(x**pi*log(x), x)
+x**pi*(x*log(x) + pi*x*log(x) - x)/(1 + 2*pi + pi**2)
+>>> risch_integrate(x**pi*exp(x), x)
+Integral(x**pi*exp(x), x)
 
 ```
 

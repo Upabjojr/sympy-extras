@@ -82,7 +82,15 @@ Behaviour decisions
   numbers, ``log(4) == 2*log(2)``); the powers of one transcendental
   number.  An equation which needs more (``pi`` and ``E``, whose linear
   independence over ``QQ`` is an open problem, Euler's constant, not
-  known to be irrational) raises ``NotImplementedError``.
+  known to be irrational) raises ``NotImplementedError``, unless
+  ``settings.assume_schanuel`` is on (Schanuel's conjecture decides it).
+* The hidden relations between the constants (``E == exp(1/2)**2``,
+  ``log(4) == 2*log(2)``) are removed from ``f``, the ``w_j`` and the
+  derivations of the tower together before anything is factored
+  (:func:`normal_tower`), and the factorizations keep that normal form
+  (the kernels of the constants are symbols while they go through
+  expressions): the residues at the roots of ``t - exp(1/2)`` and of
+  ``t**2 - E`` are then compared at the same places.
 
 This module is original code (no part of it is ported from SymPy).
 
