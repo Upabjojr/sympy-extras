@@ -130,7 +130,10 @@ antiderivative; **a part proved nonelementary proves the whole integral
 nonelementary on at least one branch** (the values of `s` run over all the
 `N`-th roots of `c` on the branches `y^{N/g} = \zeta^{k} Q`, and the
 Vandermonde matrix of the `\zeta^{kj}` is invertible), which is the
-meaning of the verdict for such an integrand.
+meaning of the verdict for such an integrand. When `g = N` and the content
+`R \in k` is no `N`-th power (`\sqrt{x \log(x)^2}`), `s = B^{1/N}/(Q
+R^{1/N})` and the parts carry the radical `R^{1/N}` of the field below
+`t`, removed by :mod:`.algebraic`.
 
 Everything else is refused (``None``): radicands not involving the top
 generator of the tower (an algebraic base below a transcendental monomial),
@@ -1232,9 +1235,13 @@ def _reducible(f: Expr, x: Symbol, split: _Split, handle_first: str, rewrite_com
     ``g`` distinct ``v`` give back by a Vandermonde system, and the
     components of ``K(Z)`` are independent [Bronstein90]_), and the
     remainder ``sum s**j rest_j`` over these parts is proved not
-    elementary in that sense. ``None`` when the content is not a constant
-    times a ``g``-th power (``sqrt(x*log(x)**2)``) or a part is not
-    decided."""
+    elementary in that sense. When ``g == N`` and the content ``R`` (in
+    the field below ``t``) is not a constant times an ``N``-th power
+    (``sqrt(x*log(x)**2)``), ``Z = Q*R**(1/N)`` and the parts ``phi_j =
+    G_j*Q**j*R**(j/N)`` have a radical of the field below ``t``, which
+    :mod:`.algebraic` removes (the same argument over ``K(R**(1/N))``).
+    ``None`` when the content is not a constant times a ``g``-th power for
+    ``g < N``, or a part is not decided."""
     N = split.N
     for field in _fields(split, x, handle_first, rewrite_complex):
         DE = field.DE
@@ -1243,19 +1250,27 @@ def _reducible(f: Expr, x: Symbol, split: _Split, handle_first: str, rewrite_com
         if g == 1:
             return None
         bn, bd = frac_in(field.B, t)
-        Q = bn.LC()/bd.LC()
-        h = _power_part(Q, g, [v for v in DE.T if v != t])
+        content = bn.LC()/bd.LC()
+        h = _power_part(content, g, [v for v in DE.T if v != t])
+        Np = N//g
+        # the content left under its own radical: R**(1/N), a radical of
+        # the field below t, when it is not a g-th power and g == N
+        R: Optional[Expr] = None
         if h is None:
-            return None
+            if Np != 1:
+                return None
+            R = _back(content, DE)
+            h = _rf(1)
         Q = h
         for part, sign in ((bn, 1), (bd, -1)):
             _, factors = part.sqf_list()
             for p, m in factors:
                 if p.degree() > 0:
                     Q = Q*p.as_element()**(sign*(m//g))
-        Np = N//g
         Qx = _back(Q, DE)
         Z = Qx if Np == 1 else pow(Qx, Rational(1, Np))
+        if R is not None:
+            Z = mul(Z, pow(R, Rational(1, N)))
         s = pow(split.base, Rational(1, N))/Z
         elementary: list[Expr] = []
         rest: list[Expr] = []
@@ -1263,6 +1278,8 @@ def _reducible(f: Expr, x: Symbol, split: _Split, handle_first: str, rewrite_com
             if G == _ZERO:
                 continue
             phi = mul(G, pow(Qx, Rational(j, Np)))
+            if R is not None:
+                phi = mul(phi, pow(R, Rational(j, N)))
             A, i = risch_integrate_separate(phi, x, None, handle_first, rewrite_complex, conds)
             sj = pow(s, Integer(j))
             if A != _ZERO:

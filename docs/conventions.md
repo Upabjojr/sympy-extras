@@ -1911,7 +1911,8 @@ radical. The choices:
   B**(1/N)/Q**(g/N)`, a locally constant function (`s**N = c`), and the
   answer is `sum_j s**j A_j` (`(x*log(x) - x)*sqrt(log(x)**2)/log(x)`):
   an antiderivative on every region where the principal root is analytic,
-  not one formula with `s` simplified to a sign. A part proved
+  not one formula with `s` simplified to a sign. A content which is no
+  power keeps its own root (`sqrt(x*log(x)**2)` is `s*log(x)*sqrt(x)`). A part proved
   nonelementary makes the integral nonelementary on one branch at least
   (not necessarily on the principal one), which is what the
   `NonElementaryIntegral` means for such an integrand.

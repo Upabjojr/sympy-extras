@@ -211,3 +211,18 @@ def test_units_of_a_partial_basis() -> None:
     # 2**(1/3)*zeta**k of w, not in the field of the tower
     w = (x*E + 2)**Rational(1, 3)
     _check(diff(x*w**2*exp(2*x) + log(w - x), x))
+
+
+def test_reducible_radicand_with_a_radical_below() -> None:
+    # x*log(x)**2 = R*Q**2 with R = x not a square: sqrt(x*log(x)**2) is
+    # s*log(x)*sqrt(x), s**2 == 1, and sqrt(x) is removed by algebraic
+    _check(sqrt(x*L**2))
+    _check(sqrt(x*L**2)/(x*L))
+    # s*sqrt(x)*log(x)*exp(x): the integral of sqrt(x)*log(x)*exp(x) is not
+    # elementary (the change of variable u = sqrt(x) of algebraic, then the
+    # Risch algorithm in u), so neither is the integrand on every branch
+    _nonelementary(sqrt(x*L**2)*E)
+    # (x*(exp(x) + 1)**3)**(1/3) = s*(exp(x) + 1)*x**(1/3): the part
+    # 3*x**(4/3)/4 is elementary, x**(1/3)*exp(x) is not
+    rest = _nonelementary((x*(E + 1)**3)**Rational(1, 3))
+    assert rest.function.has(E)

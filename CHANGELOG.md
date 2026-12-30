@@ -29,8 +29,9 @@ remove public functions. Breaking changes are listed here when they happen.
     a refusal;
   - reducible radicands `c*Q**g`: `sqrt(log(x)**2)` gives
     `(x*log(x) - x)*sqrt(log(x)**2)/log(x)`, written with the locally
-    constant `s = sqrt(log(x)**2)/log(x)`; a nonelementary part is a
-    verdict on one branch at least (`docs/conventions.md`).
+    constant `s = sqrt(log(x)**2)/log(x)`; with a content which is no
+    power, `sqrt(x*log(x)**2)` is `s*log(x)*sqrt(x)`; a nonelementary part
+    is a verdict on one branch at least (`docs/conventions.md`).
 - Constant radicals of odd index next to the radical of the integrand
   (`integrals/risch/algebraic.py`): the integrand is split over `1,
   c**(1/n), ...`; `2**(1/3)*x*exp(x)` gives `2**(1/3)*(x - 1)*exp(x)`,
@@ -46,8 +47,8 @@ remove public functions. Breaking changes are listed here when they happen.
   which splits without a unit `w - p` (a divisor of infinite order),
   roots of leading coefficients outside the field of the tower (a cube
   root of 2 at `t = 0`), constant radicals of even index, of several bases
-  or in a denominator, `sqrt(x*log(x)**2)` (content not a constant times
-  a square).
+  or in a denominator, reducible radicands whose content is no power and
+  which keep a radical in `t` (`(x*log(x)**2)**(1/4)`: two radicals).
 
 ### Integration round, task A1
 
