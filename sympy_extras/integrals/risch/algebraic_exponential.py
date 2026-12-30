@@ -100,12 +100,24 @@ V`, `1/(1 + \tan V)`) are not handled.
 real integrand the coefficients of conjugate exponents are conjugate and
 the answer is written back with `\cos` and `\sin`.
 
-**Exponentials of** `\operatorname{atanh}`: `e^{k \operatorname{atanh} u}`
-(`k` an integer, `u` algebraic) is the algebraic function `(1 + u)^{k/2}
-(1 - u)^{-k/2}` at every point (principal logarithms and powers), which
-the differential extension of :mod:`.risch` refuses ("Cannot integrate
-over algebraic extensions"); the integrand is rewritten so and
-integrated again.
+**Radicals hidden in transcendental functions.** `e^{q L(u)}` for a
+rational `q`, `u` algebraic and `L` one of `\operatorname{atanh}`,
+`\operatorname{acoth}` is an algebraic function (`e^{2 L(u)}` is `(1 +
+u)/(1 - u)`, `(u + 1)/(u - 1)`), which the differential extension of
+:mod:`.risch` refuses ("Cannot integrate over algebraic extensions").
+With one `L(u)`, `u` rational, the integrand is a rational function of `x`
+and of `w = e^{2 L(u)/n}`, a root of `y^n = R`, `R = e^{2 L(u)}`: it is
+integrated with the principal root `R^{1/n}` in the place of `w`, and when
+`y^n - R` is irreducible over `\overline{\mathbb{Q}}(x)` the two are
+conjugate, so that the answer (rational in `x` and the root, with
+logarithms and arc tangents) holds with `w`, written back in its place
+(`\int e^{\operatorname{atanh}(x)/2} dx` is written with
+`e^{\operatorname{atanh}(x)/2}`). Otherwise `e^{q L(u)}` is the product
+`(1 + v)^{q/2} (1 - v)^{-q/2}` of principal powers (`v = u`, or `1/u` for
+``acoth``), the same function at every point. `\tan(k \arctan(u)/2)`,
+`k` odd, is a rational function of `\tan(\arctan(u)/2) = u/(1 + \sqrt{1 +
+u^2})` and `e^{\sqrt{-1}\,k \arctan u} = ((1 + \sqrt{-1}\,u)/\sqrt{1 +
+u^2})^k`, both off the cuts of the arc tangent.
 
 **The component `a_0`** (and the remainders `r_0`) is a purely algebraic
 integrand, which :func:`~.risch.risch_integrate_separate` integrates (the
@@ -155,20 +167,21 @@ References
 from __future__ import annotations
 
 from fractions import Fraction
+from math import gcd, lcm
 from typing import Final, Literal, Optional
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
-from sympy_extras.core.function import expand
+from sympy_extras.core.function import expand, expand_trig
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Exp1, I, ImaginaryUnit, Integer, Rational
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Symbol
-from sympy_extras.functions.elementary.exponential import Exp, exp, log
-from sympy_extras.functions.elementary.hyperbolic import Atanh, Cosh, Sinh, cosh, sinh
-from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan, cos, sin
+from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
+from sympy_extras.functions.elementary.hyperbolic import Acoth, Atanh, Cosh, Sinh, cosh, sinh
+from sympy_extras.functions.elementary.trigonometric import Atan, Cos, Cot, Sin, Tan, cos, sin, tan
 from sympy_extras.polys import densebasic
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
 from sympy_extras.polys.domains.fractionfield import FracElement
@@ -1171,37 +1184,286 @@ def _integrate_tangent(f: Expr, x: Symbol, node: Expr) -> Optional[tuple[Expr, E
     return answer, NonElementaryIntegral(N, x)
 
 
-def _atanh_radicals(f: Expr, x: Symbol) -> Expr:
-    """``f`` with every `e^{c + q \\operatorname{atanh} u}`, `q` an integer
-    and `u` algebraic, written as `e^c (1 + u)^{q/2} (1 - u)^{-q/2}`: the same
-    function at every point (`\\operatorname{atanh} u = (\\log(1 + u) -
-    \\log(1 - u))/2` with the principal logarithms, and `z^r = e^{r \\log
-    z}`), an algebraic function of `u` which the differential extension
-    refuses (``Cannot integrate over algebraic extensions``). Other
-    rational `q` give roots of higher index of two radicands, on which the
-    algebraic integrators spend a minute before refusing: not rewritten."""
+# Radicals hidden in transcendental functions
+
+#: the functions `L` of the exponents whose doubles have rational
+#: exponentials: `e^{2 \operatorname{atanh} u} = (1 + u)/(1 - u)` and
+#: `e^{2 \operatorname{acoth} u} = (u + 1)/(u - 1)`, whatever the branch
+#: (`\tanh L = u` or `\coth L = u` gives them)
+_HalfLog = Atanh | Acoth
+
+
+class _HalfLogTerm:
+    """A term `q L(u)` of an exponent, `q` rational and `L` one of
+    ``atanh``, ``acoth`` of an algebraic function `u`."""
+
+    __slots__ = ('q', 'atom')
+
+    def __init__(self, q: Fraction, atom: _HalfLog) -> None:
+        self.q: Final[Fraction] = q
+        self.atom: Final[_HalfLog] = atom
+
+
+def _half_log_terms(argument: Expr, x: Symbol) -> tuple[Expr, list[_HalfLogTerm]]:
+    """The exponent split into its terms `q L(u)` and the rest."""
+    rest: list[Expr] = []
+    terms: list[_HalfLogTerm] = []
+    for term in Add.make_args(argument):
+        q, atom = term.as_coeff_Mul()
+        if isinstance(atom, (Atanh, Acoth)) and isinstance(q, Rational) and _is_algebraic(as_expr(atom.args[0]), x):
+            terms.append(_HalfLogTerm(Fraction(q.p, q.q), atom))
+        else:
+            rest.append(as_expr(term))
+    return add(*rest), terms
+
+
+def _half_log_radicand(atom: _HalfLog) -> Expr:
+    """`e^{2 L(u)}`: `(1 + u)/(1 - u)` for ``atanh``, `(u + 1)/(u - 1)` for
+    ``acoth``."""
+    u = as_expr(atom.args[0])
+    if isinstance(atom, Atanh):
+        return mul(add(_ONE, u), pow(add(_ONE, mul(Integer(-1), u)), Integer(-1)))
+    return mul(add(u, _ONE), pow(add(u, Integer(-1)), Integer(-1)))
+
+
+def _principal_product(term: _HalfLogTerm) -> Expr:
+    """`e^{q L(u)}` as a product of principal powers, the same function at
+    every point: `\\operatorname{atanh} u = (\\log(1 + u) - \\log(1 -
+    u))/2` with the principal logarithms and `\\operatorname{acoth} u =
+    \\operatorname{atanh}(1/u)` (the definitions of the numerical values,
+    mpmath's), and `z^r = e^{r \\log z}`."""
+    u = as_expr(term.atom.args[0])
+    v = u if isinstance(term.atom, Atanh) else pow(u, Integer(-1))
+    half = Rational(term.q.numerator, 2 * term.q.denominator)
+    return mul(pow(add(_ONE, v), half), pow(add(_ONE, mul(Integer(-1), v)), mul(Integer(-1), half)))
+
+
+def _is_rational_zero(e: Expr, x: Symbol) -> bool:
+    """Whether the rational function ``e`` of ``x`` is zero."""
+    from sympy_extras.polys.polytools import cancel
+    return cancel(e) == _ZERO
+
+
+def _irreducible_radical(R: Expr, n: int, x: Symbol) -> bool:
+    """Whether `y^n - R` is irreducible over `\\overline{\\mathbb{Q}}(x)`:
+    `R` is not a `p`-th power for a prime `p | n` (Kummer; over an
+    algebraically closed field of constants `-4 R^4` is a fourth power,
+    so that this is the whole condition), that is the multiplicities of
+    the factors of `R` have no common divisor with `n`."""
+    from sympy_extras.polys.polytools import cancel, sqf_list
+    numerator, denominator = cancel(R).as_numer_denom()
+    common = n
+    for part in (numerator, denominator):
+        if not part.has(x):
+            continue
+        for _, k in sqf_list(part, x)[1]:
+            if not isinstance(k, Integer):
+                return False
+            common = gcd(common, k.p)
+    return common == 1
+
+
+def _mapped_back(e: Expr, x: Symbol, R: Expr, n: int, L: Expr) -> Optional[Expr]:
+    """``e``, written in `x` and the principal powers of `R` (equal to
+    ``R`` as a rational function) with exponents in `\\mathbb{Z}/n`, with
+    each power `R^{k/n}` replaced by `e^{2 k L/n}`; ``None`` when ``e``
+    has another radical, or a function other than the logarithm, the
+    arc tangent and ``atanh``, ``acoth`` (the functions whose derivatives
+    are rational in their argument)."""
     rule: dict[Basic, Basic] = {}
+    for node in e.atoms(Pow):
+        if not isinstance(node, Pow) or isinstance(node.exp, Integer) or not node.base.has(x):
+            continue
+        if not isinstance(node.exp, Rational) or not node.base.is_rational_function(x):
+            return None
+        k = mul(node.exp, Integer(n))
+        if not isinstance(k, Integer) or not _is_rational_zero(add(node.base, mul(Integer(-1), R)), x):
+            return None
+        rule[node] = exp(mul(Rational(2 * k.p, n), L))
+    mapped = _xrep(e, rule) if rule else e
+    allowed = set(rule.values())
+
+    def admissible(node: Expr) -> bool:
+        if not node.has(x) or node == x or node in allowed:
+            return True
+        if isinstance(node, (Add, Mul)):
+            return all(admissible(as_expr(a)) for a in node.args)
+        if isinstance(node, Pow):
+            return isinstance(node.exp, Integer) and admissible(node.base)
+        if isinstance(node, (Log, Atan, Atanh, Acoth)):
+            return admissible(as_expr(node.args[0]))
+        return False
+
+    return _tidy(mapped, x) if admissible(mapped) else None
+
+
+def _tidy(e: Expr, x: Symbol) -> Expr:
+    """``e`` with its largest subexpressions rational in ``x`` in lowest
+    terms (``x/(1 - x) + 1 + 1/(1 - x)`` is ``2/(1 - x)``)."""
+    from sympy_extras.polys.polytools import cancel
+    rule: dict[Basic, Basic] = {}
+
+    def visit(node: Expr) -> None:
+        if not node.has(x) or isinstance(node, Symbol):
+            return
+        if node.is_rational_function(x):
+            simpler = cancel(node)
+            if simpler != node:
+                rule[node] = simpler
+            return
+        for a in node.args:
+            visit(as_expr(a))
+
+    visit(e)
+    return _xrep(e, rule) if rule else e
+
+
+def _integrate_single_radicand(f: Expr, x: Symbol, nodes: dict[Exp, tuple[Expr, list[_HalfLogTerm]]]
+                               ) -> Optional[tuple[Expr, Expr]]:
+    r"""The integral of ``f``, rational in `x` and in exponentials `e^{c + q
+    L(u)}` (`c` constant) of one `L(u)` with `u` rational in `x`: with `w =
+    e^{2 L(u)/n}`, a root of
+    `y^n = R` for `R = e^{2 L(u)}` rational (`n` the least common
+    denominator of the `q/2`: `e^{q L(u)} = w^{q n/2}`), ``f`` is a
+    rational function of `x` and `w`, integrated with the principal root `R^{1/n}` in the
+    place of `w` (one radicand: the changes of variable of :mod:`.algebraic`
+    and Trager's algorithm). When `y^n - R` is irreducible over
+    `\overline{\mathbb{Q}}(x)`, `w` and `R^{1/n}` are conjugate over
+    `\overline{\mathbb{Q}}(x)` (`w = \zeta R^{1/n}`, `\zeta^n = 1`, on
+    each region); an identity `D F = f` of the field and of the logarithms
+    and arc tangents of its elements holds with any conjugate, so that the
+    answer, written in the powers of `R^{1/n}`, is an antiderivative with
+    each power `R^{k/n}` replaced by `w^k = e^{2 k L(u)/n}` (and a proof
+    that the integral is not elementary is one for the conjugate). ``None``
+    when ``f`` is not of this form or the answer has other radicals."""
+    atoms = {term.atom for _, terms in nodes.values() for term in terms}
+    if len(atoms) != 1:
+        return None
+    (atom,) = atoms
+    if not as_expr(atom.args[0]).is_rational_function(x):
+        return None
+    n = 1
+    for rest, terms in nodes.values():
+        if rest.has(x):
+            return None
+        for term in terms:
+            # e^(q L) = w^(q n/2)
+            n = lcm(n, (term.q / 2).denominator)
+    R = _half_log_radicand(atom)
+    if not _irreducible_radical(R, n, x):
+        return None
+    w = unique_dummy('w')
+    rule: dict[Basic, Basic] = {}
+    for node, (rest, terms) in nodes.items():
+        k = sum((term.q * n / 2 for term in terms), Fraction(0))
+        rule[node] = mul(exp(rest), pow(w, Integer(int(k))))
+    g = _xrep(f, rule)
+    if not g.is_rational_function(x, w):
+        return None
+    root = pow(R, Rational(1, n))
+    if not (isinstance(root, Pow) and root.base == R):
+        return None
+    try:
+        A, N = risch_integrate_separate(_xrep(g, {w: root}), x)
+    except NotImplementedError:
+        return None
+    L = as_expr(atom)
+    mapped = _mapped_back(A, x, R, n, L)
+    if mapped is None:
+        return None
+    if not isinstance(N, NonElementaryIntegral):
+        return mapped, _ZERO
+    if mapped == _ZERO:
+        return _ZERO, NonElementaryIntegral(f, x)
+    rest_ = _mapped_back(N.function, x, R, n, L)
+    if rest_ is None:
+        return None
+    return mapped, NonElementaryIntegral(rest_, x)
+
+
+def _tangent_half_arcs(f: Expr, x: Symbol) -> Expr:
+    """``f`` with every `\\tan(k \\arctan(u)/2)` and `\\cot(k
+    \\arctan(u)/2)`, `k` odd and `u` algebraic, written through `\\tan(\\arctan(u)/2) =
+    u/(1 + \\sqrt{1 + u^2})` (`\\tan(a/2) = \\sin a/(1 + \\cos a)`, and
+    `\\cos \\arctan u = 1/\\sqrt{1 + u^2}`, `\\sin \\arctan u = u \\cos
+    \\arctan u` for the principal branches, equal off the cuts of the arc
+    tangent, which are those of the root), and every `e^{\\sqrt{-1}\\,k
+    \\arctan u}`, `k` an integer, as `((1 + \\sqrt{-1}\\, u)/\\sqrt{1 +
+    u^2})^k` (`\\cos a + \\sqrt{-1}\\sin a`)."""
+    rule: dict[Basic, Basic] = {}
+    for node in f.atoms(Tan, Cot):
+        if not isinstance(node, (Tan, Cot)):
+            continue
+        q, atom = as_expr(node.args[0]).as_coeff_Mul()
+        if not (isinstance(atom, Atan) and isinstance(q, Rational) and q.q == 2
+                and _is_algebraic(as_expr(atom.args[0]), x)):
+            continue
+        u = as_expr(atom.args[0])
+        half = mul(u, pow(add(_ONE, pow(add(_ONE, pow(u, Integer(2))), Rational(1, 2))), Integer(-1)))
+        y = unique_dummy('y')
+        multiple = _xrep(expand_trig(tan(mul(Integer(q.p), y))), {tan(y): half})
+        rule[node] = multiple if isinstance(node, Tan) else pow(multiple, Integer(-1))
     for node in f.atoms(Exp):
         if not isinstance(node, Exp):
             continue
-        argument = as_expr(node.args[0])
-        terms = list(argument.args) if isinstance(argument, Add) else [argument]
-        others: list[Expr] = []
-        factors: list[Expr] = []
-        for term in (as_expr(t) for t in terms):
-            q: Expr = _ONE
-            atom = term
-            if isinstance(term, Mul) and len(term.args) == 2 and isinstance(term.args[0], Rational):
-                q, atom = as_expr(term.args[0]), as_expr(term.args[1])
-            if isinstance(atom, Atanh) and isinstance(q, Integer) and _is_algebraic(as_expr(atom.args[0]), x):
-                u = as_expr(atom.args[0])
-                half = mul(q, Rational(1, 2))
-                factors.append(mul(pow(add(_ONE, u), half), pow(add(_ONE, mul(Integer(-1), u)), mul(Integer(-1), half))))
-            else:
-                others.append(term)
-        if factors:
-            rule[node] = mul(exp(add(*others)), *factors)
+        parts = _complex_parts(as_expr(node.args[0]))
+        if parts is None or parts[0] != _ZERO:
+            continue
+        q, atom = parts[1].as_coeff_Mul()
+        if not (isinstance(atom, Atan) and isinstance(q, Integer) and _is_algebraic(as_expr(atom.args[0]), x)):
+            continue
+        u = as_expr(atom.args[0])
+        unit = mul(add(_ONE, mul(I, u)), pow(add(_ONE, pow(u, Integer(2))), Rational(-1, 2)))
+        rule[node] = pow(unit, q)
     return _xrep(f, rule) if rule else f
+
+
+def _integrate_hidden_radicals(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """The integral of ``f`` with the algebraic functions written as
+    transcendental ones rewritten: the exponentials `e^{c + \\sum q_j
+    L_j(u_j)}` (`L` ``atanh`` or ``acoth``, `q_j` rational, `u_j`
+    algebraic), the tangents of half arc tangents and `e^{\\sqrt{-1}\\,k
+    \\arctan u}`, which the differential extension refuses (``Cannot
+    integrate over algebraic extensions``); ``None`` when ``f`` has none
+    of them or the rewritten integral is not decided.
+
+    One `L(u)` with `u` rational and constant `c`: the root `w = e^{2
+    L(u)/n}` of `y^n = e^{2 L(u)}` (:func:`_integrate_single_radicand`,
+    the answer written with `w`); otherwise, or when that fails, each
+    `e^{q L(u)}` as a product of principal powers of `1 \\pm u` (`1 \\pm
+    1/u` for ``acoth``), the same function at every point."""
+    tangents = _tangent_half_arcs(f, x)
+    if tangents != f:
+        try:
+            A, N = risch_integrate_separate(tangents, x)
+        except NotImplementedError:
+            return None
+        if A == _ZERO and isinstance(N, NonElementaryIntegral):
+            return _ZERO, NonElementaryIntegral(f, x)
+        return A, N
+    nodes: dict[Exp, tuple[Expr, list[_HalfLogTerm]]] = {}
+    for node in f.atoms(Exp):
+        if isinstance(node, Exp):
+            rest, terms = _half_log_terms(as_expr(node.args[0]), x)
+            if terms:
+                nodes[node] = (rest, terms)
+    if not nodes:
+        return None
+    if any(term.q.denominator != 1 for _, terms in nodes.values() for term in terms):
+        found = _integrate_single_radicand(f, x, nodes)
+        if found is not None:
+            return found
+    rule: dict[Basic, Basic] = {}
+    for node, (rest, terms) in nodes.items():
+        rule[node] = mul(exp(rest), *[_principal_product(term) for term in terms])
+    rewritten = _xrep(f, rule)
+    try:
+        A, N = risch_integrate_separate(rewritten, x)
+    except NotImplementedError:
+        return None
+    if A == _ZERO and isinstance(N, NonElementaryIntegral):
+        return _ZERO, NonElementaryIntegral(f, x)
+    return A, N
 
 
 def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') -> Optional[tuple[Expr, Expr]]:
@@ -1240,16 +1502,10 @@ def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') ->
     """
     if f.free_symbols - {x} or not f.has(x):
         return None
-    if stage != 'last' and f.has(Atanh):
-        rewritten = _atanh_radicals(f, x)
-        if rewritten != f:
-            try:
-                A, N = risch_integrate_separate(rewritten, x)
-            except NotImplementedError:
-                return None
-            if A == _ZERO and isinstance(N, NonElementaryIntegral):
-                return _ZERO, NonElementaryIntegral(f, x)
-            return A, N
+    if stage != 'last' and f.has(Atanh, Acoth, Atan):
+        found = _integrate_hidden_radicals(f, x)
+        if found is not None:
+            return found
     radicals = _radicals_of(f, x)
     if not radicals:
         return None

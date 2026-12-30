@@ -251,10 +251,9 @@ def test_exponentials_of_atanh() -> None:
     _check(x*exp(atanh(x**2)))
     _check(exp(atanh(x))/(1 + x))
     _check(exp(-atanh(x)))
-    # other rational multiples (roots of index 4, 6 of two radicands) are
-    # still refused
-    with raises(NotImplementedError):
-        risch_integrate(exp(atanh(x)/2), x)
+    # other rational multiples were refused here (roots of index 4, 6 of two
+    # radicands); round 30 (test_round30_E1.py) integrates them
+    _check(exp(atanh(x)/2))
 
 
 def test_not_handled() -> None:
