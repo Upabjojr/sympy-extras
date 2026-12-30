@@ -926,11 +926,18 @@ simple poles which the Hermite reduction on the curve leaves (unique: a
 pole of order `k` of `w` gives `dw` one of order `k + 1`) and Trager's
 criterion at infinity; the last coefficient is integrated on the curve.
 Both the antiderivatives and the proofs of nonelementarity are exact. A
-square root which is a product of the others (`sqrt(x**2 - 1)` next to
-the `sqrt(x - 1)*sqrt(x + 1)` of `acosh(x)`) is written through their
-locally constant quotient. Not done: the functions in a denominator,
-algebraically dependent functions (`asin(x**2)*acos(x**2)`), parameters,
-irrational constants.
+radical which is a product of the others (`sqrt(x**2 - 1)` next to the
+`sqrt(x - 1)*sqrt(x + 1)` of `acosh(x)`, `cbrt(2*x**2 - 2)` next to
+`cbrt(x**2 - 1)`) is written through their locally constant quotient, and
+the irrational constants (`sqrt(2)`, `2**(1/3)`, `I`) split the integrand
+into parts over the rationals. The Hermite reduction works on the
+isotypic components `c_K*y**K` of the integrand, each on the cyclic curve
+of its monomial, so that fields of radicals of degree 8 and more
+(`sqrt(x)*acosh(x**2)`, `x**(1/3)*acosh(x)`) take a fraction of a second.
+Not done: the functions in a denominator, algebraically dependent
+functions (`asin(x**2)*acos(x**2)`), derivatives with dependent radicals
+(`asin(x)*acosh(x**2)`), parameters, constants other than radicals of
+rational numbers.
 
 ```python
 >>> from sympy_extras.functions import asin, acosh

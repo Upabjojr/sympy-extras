@@ -19,6 +19,34 @@ remove public functions. Breaking changes are listed here when they happen.
   1)**(-2/2)`, so the two parts did not add up to the integrand. Only the
   half-odd powers are rewritten now: the remainder is
   `Integral(acosh(x)/(x**2 - 1)**2, x)`.
+- The primitive monomials over an algebraic base
+  (`integrals/risch/algebraic_primitive.py`) work on fields of radicals of
+  any degree up to 256 (they refused those above degree 4,
+  `MAX_DEGREE`): the Hermite reduction runs on the isotypic components
+  `c_K*y**K` of the integrand, each on the cyclic curve of its monomial,
+  and the linear algebra uses the monomial basis of the radicals instead
+  of a primitive element. `sqrt(x)*acosh(x**2)` (degree 8) takes 0.2 s
+  instead of 20 s, `x**(1/3)*acosh(x)` (degree 12) 0.5 s instead of more
+  than 4 minutes, `sqrt(x)*sqrt(x + 1)*acosh(x**2)` (degree 16) 0.4 s
+  instead of 22 s.
+- Dependent radicals of any index and irrational constants: a radical
+  which is a product of the others up to a rational function and a
+  constant is written through the locally constant quotient
+  (`cbrt(2*x**2 - 2)` next to `cbrt(x**2 - 1)` gives `2**(1/3)` times
+  the latter; they were refused), and the constants `sqrt(2)`,
+  `2**(1/3)`, `I` of an integrand split it into parts over the rationals
+  (they were taken out only as a common factor). A remainder in several
+  parts is proved nonelementary when the monomials in the constants are
+  linearly independent over the rationals for all their values
+  (`sqrt(2)*log(x)/sqrt(x**3 + 1) + x*log(x)/sqrt(x**3 + 1)`), or, for
+  quotients `+-1`, on each side in turn (`(sqrt(x**2 - 1) + 2*sqrt(x -
+  1)*sqrt(x + 1))*acosh(x)/x`); `(sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x +
+  1))*acosh(x)/x`, zero for `x < -1`, is still refused.
+- Fixed (refusals only): `_rewrite_radical` turned the `x**2` of
+  `sqrt(x**2 - 1)` into `y**4` when `y == sqrt(x)`, so the coordinates of
+  the integrand missed the radical `sqrt(x**2 - 1)`; the derivatives of
+  the functions with dependent radicals (`asin(x)*acosh(x**2)`) are
+  refused at once instead of after a minute.
 
 ### Integration round, task A1
 

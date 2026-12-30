@@ -16,15 +16,25 @@ nonelementary verdict names the theorem it rests on:
   problems f_i - (i + 1)*b_{i+1}*Dtheta == Db_i + c*Dtheta."""
 from __future__ import annotations
 
+import time
+from fractions import Fraction
 from typing import Sequence
 
+import mpmath
+import sympy
+from pytest import raises
+
 from sympy_extras._numeric import reliable_complex
-from sympy_extras.core import I, Rational, Symbol
+from sympy_extras.core import Dummy, I, Integer, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
-from sympy_extras.functions import acosh, sqrt
-from sympy_extras.integrals.risch.algebraic_primitive import _square_root_classes
-from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate_separate
+from sympy_extras.functions import acosh, asin, log, sqrt
+from sympy_extras.integrals.risch.algebraic_primitive import (_coordinates, _independent, _isotypic_components,
+                                                              _radical_classes, _RadicalClass, _rewrite_radical,
+                                                              _whole_third_kind_part,
+                                                              integrate_primitive_over_curve, third_kind_part)
+from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate, risch_integrate_separate
+from sympy_extras.interop import to_sympy
 
 x = Symbol('x')
 
@@ -43,6 +53,33 @@ def _vanishes(e: Expr, points: Sequence[Expr] = POINTS) -> None:
         assert abs(value) < 1e-15, (e, p, value)
         checked += 1
     assert checked >= 6, e
+
+
+def _quadrature(F: Expr, f: Expr, segments: Sequence[tuple[complex, complex]]) -> None:
+    """``F(b) - F(a)`` against an mpmath quadrature of ``f`` on segments
+    where both are analytic."""
+    xs = sympy.Symbol('x')
+    Fn = sympy.lambdify(xs, to_sympy(F), 'mpmath')
+    fn = sympy.lambdify(xs, to_sympy(f), 'mpmath')
+    for a, b in segments:
+        exact = Fn(mpmath.mpc(b)) - Fn(mpmath.mpc(a))
+        numeric = mpmath.quad(fn, [mpmath.mpc(a), mpmath.mpc(b)])
+        assert abs(exact - numeric) < 1e-10, (F, f, a, b, exact, numeric)
+
+
+def _elementary(f: Expr) -> Expr:
+    A, rest = risch_integrate_separate(f, x)
+    assert rest == 0, (f, A, rest)
+    _vanishes(diff(A, x) - f)
+    return A
+
+
+def _nonelementary(f: Expr) -> tuple[Expr, Expr]:
+    """The verdict and the elementary part checked: ``f == A' + h``."""
+    A, rest = risch_integrate_separate(f, x)
+    assert isinstance(rest, NonElementaryIntegral), (f, A, rest)
+    _vanishes(diff(A, x) + rest.function - f)
+    return A, rest.function
 
 
 def _separate(f: Expr) -> tuple[Expr, Expr]:
@@ -74,7 +111,178 @@ def test_integer_powers_of_a_dependent_radicand() -> None:
     # the rewrite itself: the square roots only
     theta = Symbol('theta')
     eta = 1/(sqrt(x - 1)*sqrt(x + 1))
-    g, classes = _square_root_classes([eta], sqrt(x**2 - 1)*theta + theta/(x**2 - 1)**2, x)
+    g, classes = _radical_classes([eta], sqrt(x**2 - 1)*theta + theta/(x**2 - 1)**2, x)
     assert len(classes) == 1
     assert g.has((x**2 - 1)**(-2))
     assert not g.has(sqrt(x**2 - 1))
+
+
+C3 = Rational(1, 3)
+
+
+def test_rewrites_keep_integer_powers() -> None:
+    # the same mistake in _rewrite_radical (the coordinates): the x**2 of
+    # sqrt(x**2 - 1) became y**4 with y == sqrt(x), and the radical
+    # sqrt(x**2 - 1) was not recognised any more (a refusal, or the slow
+    # field of a primitive element)
+    y = Dummy('y')
+    assert _rewrite_radical(sqrt(x**2 - 1)*sqrt(x) + x**2, x, y, 2) == sqrt(x**2 - 1)*y + x**2
+    assert _rewrite_radical(x**Rational(3, 2) + x**3, x, y, 2) == y**3 + x**3
+    # coordinates in the monomial basis of sqrt(x), sqrt(x**2 - 1): the
+    # relation 2*v - w == 0 between v and w == 2*v is found
+    v = x**Rational(3, 2)/(sqrt(x**2 - 1)*(x**2 + 1))
+    rows = _coordinates([v, 2*v, sqrt(x)], x)
+    assert len(rows[0]) == 4 and rows[1] == [([2*a for a in n], d) for n, d in rows[0]]
+
+
+def test_isotypic_components() -> None:
+    # sqrt(x)*acosh(x**2) over sqrt(x), sqrt(x**2 - 1), sqrt(x**2 + 1)
+    # (degree 8) was refused at once (MAX_DEGREE 4: the integral bases took
+    # minutes); the Hermite reduction of each component c*y**K works on the
+    # curve of y**K alone (degree 2 here), the Galois group acting on the
+    # monomials by characters
+    W = sqrt(x)*sqrt(x**2 - 1)*sqrt(x**2 + 1)
+    g = diff(W, x) + 1/x
+    components = _isotypic_components(g, x)
+    assert components is not None and len(components) == 2
+    found = third_kind_part(g, x)
+    assert found is not None
+    _vanishes(diff(found[0] - W, x))
+    assert found[1] == 1/x
+    # x**(3/2)/sqrt(x**4 - 1): on u**2 == x**3/(x**4 - 1), a pole at
+    # infinity after the reduction [Trager]
+    assert third_kind_part(x*sqrt(x)/(sqrt(x**2 - 1)*sqrt(x**2 + 1)), x) is None
+    # unique: the same parts on the whole curve (degree 4 here, to stay fast)
+    h = x/(sqrt(x - 1)*sqrt(x + 2)) + 1/(x*sqrt(x - 1)) + 3*x**2
+    by_parts, whole = third_kind_part(h, x), _whole_third_kind_part(h, x)
+    assert by_parts is not None and whole is not None
+    _vanishes(by_parts[1] - whole[1])
+    _vanishes(diff(by_parts[0] - whole[0], x))
+    # a component with a pole at infinity after the reduction: none of the
+    # sum is elementary [Trager] (the component is a combination of the
+    # conjugates of the sum)
+    assert third_kind_part(x**2/(sqrt(x - 1)*sqrt(x + 1)*sqrt(x + 2)) + sqrt(x - 1), x) is None
+    start = time.time()
+    # x*asin(x**2) ... the remainder -4*x**(5/2)/(3*sqrt(x**4 - 1)) is
+    # hyperelliptic of the second kind [Trager, Bronstein 5.8]
+    A, h1 = _nonelementary(sqrt(x)*acosh(x**2))
+    assert A == 2*x**Rational(3, 2)*acosh(x**2)/3
+    assert not risch_integrate(sqrt(x)*acosh(x**2), x).has(acosh(x**2)**2)
+    # degree 12 (x**(1/3), sqrt(x - 1), sqrt(x + 1)); it ran for minutes
+    A, h2 = _nonelementary(x**C3*acosh(x))
+    # the remainder is x**(-2/3)*(x**2 - 1)**(-1/2) up to a constant and a
+    # locally constant sign: Chebyshev's binomial differential with (m + 1)/n
+    # = 1/6, p = -1/2, (m + 1)/n + p = -1/3, none an integer
+    _vanishes(h2 + 3/(16*x**Rational(2, 3)*sqrt(x - 1)*sqrt(x + 1)))
+    # degree 16 and 32: elementary ones (derivatives) and verdicts
+    _elementary(diff(sqrt(x)*sqrt(x + 1)*acosh(x**2), x))
+    _elementary(diff(x**C3*sqrt(x + 2)*asin(x), x))
+    f = diff(log(x)*sqrt(x)*sqrt(x + 1)*sqrt(x + 2), x) + sqrt(x)/sqrt(x + 2)
+    F = _elementary(f)
+    _quadrature(F, f, [(0.5, 2.0), (1.0 + 0.5j, 2.0 + 1.0j)])
+    # the coefficient sqrt(x)*sqrt(x + 1) of acosh(x**2): its third-kind
+    # part has residues at x == 0 and none of the derivative 2*x/sqrt(x**4 -
+    # 1), which lives in another isotypic component [Lemma, Bronstein 5.8]
+    assert risch_integrate_separate(sqrt(x)*sqrt(x + 1)*acosh(x**2), x) == (
+        0, NonElementaryIntegral(sqrt(x)*sqrt(x + 1)*acosh(x**2), x))
+    # x**(1/4)*asin(x) (degree 8, 31 s before)
+    A, h3 = _nonelementary(x**Rational(1, 4)*asin(x))
+    _vanishes(h3 + 4/(25*x**Rational(3, 4)*sqrt(1 - x**2)))
+    # a denominator which is not a monomial in the radicals: inverted in
+    # the algebra of the radicals
+    _nonelementary(asin(x)/(sqrt(x) + sqrt(x + 2)))
+    assert time.time() - start < 120
+
+
+def test_independent_constants() -> None:
+    def classes(*pairs: tuple[int, int]) -> list[_RadicalClass]:
+        return [_RadicalClass(Dummy('s'), Integer(c), q, Fraction(c)) for q, c in pairs]
+    # x**2 - 2, x**3 - 2, x**2 + 1: irreducible; Q(sqrt(2), sqrt(3)) and
+    # Q(sqrt(2), I) of degree 4
+    assert _independent(classes((2, 2)))
+    assert _independent(classes((3, 2)))
+    assert _independent(classes((2, -1)))
+    assert _independent(classes((2, 2), (2, 3)))
+    assert _independent(classes((2, 2), (2, -1)))
+    assert _independent(classes((2, 2), (3, 3)))
+    # sigma**2 == 1, cbrt(8), sqrt(2) with sqrt(8), sqrt(2)*sqrt(3) with
+    # sqrt(6): some values (or all) of the symbols are dependent
+    assert not _independent(classes((2, 1)))
+    assert not _independent(classes((3, 8)))
+    assert not _independent(classes((2, 2), (2, 8)))
+    assert not _independent(classes((2, 2), (2, 3), (2, 6)))
+    # x**3 + 1: the value -1 is rational
+    assert not _independent(classes((3, -1)))
+
+
+def test_irrational_constants() -> None:
+    # cbrt(2*x**2 - 2)*cbrt(x**2 - 1) is 2**(1/3)*(x**2 - 1)**(2/3); the
+    # field of the two cube roots has the constant cbrt(2) and was refused
+    # (Kummer group order); the component of (x**2 - 1)**(2/3)*log(x) has no
+    # solution: (x**2 - 1)**(2/3) is not b' + c/x (Chebyshev: m = 0, n = 2,
+    # p = 2/3) [Lemma, Bronstein 5.8]
+    f = log(x)*((x**2 - 1)**C3*(2*x**2 - 2)**C3 + 1)
+    A, h = _nonelementary(f)
+    assert A == x*log(x) - x
+    assert h == 2**C3*(x**2 - 1)**Rational(2, 3)*log(x)
+    assert integrate_primitive_over_curve(f, x) == (A, NonElementaryIntegral(h, x))
+    # (2*x**3 + 6*x**2 + 6*x + 2)**(1/3) == sigma*(x + 1), sigma**3 == 2
+    F = _elementary((2*x**3 + 6*x**2 + 6*x + 2)**C3*log(x))
+    assert F.has(log(x))
+    # cbrt(2*x**2 - 2) next to x*cbrt(x**2 - 1): the first a component of
+    # cbrt(2), nonelementary as above; the second elementary
+    A, h = _nonelementary(log(x)*(2*x**2 - 2)**C3 + x*log(x)*(x**2 - 1)**C3)
+    _vanishes(h - 2**C3*(x**2 - 1)**C3*log(x))
+    # explicit constants: sqrt(2), I, 2**(1/3) in sums
+    F = _elementary(sqrt(2)*log(x)*sqrt(x + 1) + log(x)/sqrt(x + 1))
+    _quadrature(F, sqrt(2)*log(x)*sqrt(x + 1) + log(x)/sqrt(x + 1), [(0.5, 3.0), (1.0 + 1.0j, 2.0 - 0.5j)])
+    _elementary(diff(2**C3*x*log(x)*(x**2 - 1)**(2*C3) + sqrt(3)*log(x)*sqrt(x + 1), x))
+    # two components with remainders, the constants independent: each
+    # component is nonelementary (log(x)/sqrt(x**3 + 1) and
+    # x*log(x)/sqrt(x**3 + 1): first and second kind differentials, not
+    # b' + c/x [Lemma, Bronstein 5.8]), and so is the sum (the traces from
+    # K(sqrt(2)) to K isolate the components; Liouville's theorem)
+    Y = sqrt(x**3 + 1)
+    for f in [sqrt(2)*log(x)/Y + x*log(x)/Y, I*log(x)/Y + x*log(x)/Y, (sqrt(2) + sqrt(3))*log(x)/Y,
+              (1 + 2**C3 + 4**C3*x)*log(x)/Y]:
+        assert _nonelementary(f)[0] == 0, f
+    # sqrt(2*x**2 - 2) == sigma*sqrt(x - 1)*sqrt(x + 1), sigma == +-sqrt(2):
+    # independent of the rationals, so acosh(x)/x (dilogarithm: 1/x is not
+    # b' + c/sqrt(x**2 - 1)) and the sigma component are nonelementary apart
+    f = sqrt(2*x**2 - 2)*acosh(x)/x + acosh(x)/x
+    assert risch_integrate_separate(f, x) == (0, NonElementaryIntegral(f, x))
+
+
+def test_regions_of_rational_values() -> None:
+    # sigma == sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x + 1)) is 1 or -1: the
+    # integrand is 3*h or h with h == sqrt(x - 1)*sqrt(x + 1)*acosh(x)/x,
+    # nonelementary on both sides (its coefficient of acosh(x) is not b' +
+    # c/sqrt(x**2 - 1) [Lemma, Bronstein 5.8]); it was refused
+    f = (sqrt(x**2 - 1) + 2*sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x
+    assert risch_integrate_separate(f, x) == (0, NonElementaryIntegral(f, x))
+    # with sqrt(2*x**2 - 2) too: (2 + tau)*h or tau*h, tau == +-sqrt(2)
+    # independent
+    f = (sqrt(x - 1)*sqrt(x + 1) + sqrt(x**2 - 1) + sqrt(2*x**2 - 2))*acosh(x)/x
+    assert risch_integrate_separate(f, x) == (0, NonElementaryIntegral(f, x))
+    # (1 + sigma)*h is zero where sigma == -1 (x < -1): no verdict for the
+    # whole plane, as before
+    f = (sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x
+    assert integrate_primitive_over_curve(f, x) is None
+    raises(NotImplementedError, lambda: risch_integrate(f, x))
+
+
+def test_constants_in_the_parts_and_dependent_derivatives() -> None:
+    # the curve algorithm writes the third-kind part of (2*x**2 -
+    # 2)**(1/3)/(x + 1) with 2**(1/3)*(x**2 - 1)**(-2/3): the coordinates
+    # take the constant as a generator (it made the linear algebra refuse);
+    # that coefficient of log(x) is not b' + c/x [Lemma, Bronstein 5.8]
+    f = (2*x**2 - 2)**C3*log(x)/(x + 1)
+    assert risch_integrate_separate(f, x) == (0, NonElementaryIntegral(f, x))
+    f = sqrt(1 - x**2)*log(x) + (2*x**2 - 2)**C3*log(x + 1)/(x + 1)
+    assert _nonelementary(f)[0] == 0
+    assert _elementary(diff((2*x**2 - 2)**C3*log(x)*x, x)) == 2**C3*x*(x**2 - 1)**C3*log(x)
+    # derivatives with dependent radicals (sqrt(1 - x**2) and sqrt(x**2 - 1),
+    # sqrt(x - 1)*sqrt(x + 1) and sqrt(x**2 - 1)): refused before their curves
+    # (it took a minute)
+    for f in [sqrt(x)*acosh(x**2)*asin(x), sqrt(x + 1)*(2*x**2 - 2)**C3*acosh(x**2) + 3*acosh(x)]:
+        assert integrate_primitive_over_curve(f, x) is None
