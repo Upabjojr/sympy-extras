@@ -42,10 +42,10 @@
 //! `pi` and the logarithms of rational numbers, in linear forms (Baker's
 //! theorem: `log(2)`, `log(3)` and `pi` are linearly independent over the
 //! algebraic numbers, `log(4) == 2*log(2)`); the powers of one transcendental
-//! number. An equation which needs more (`pi` and `E`, whose linear
-//! independence over `QQ` is an open problem, Euler's constant, not known to
-//! be irrational) raises `NotImplementedError`, unless
-//! `settings().assume_schanuel` is on (Schanuel's conjecture decides it).
+//! number. An equation which needs more (`pi` and `E`) is decided by Schanuel's
+//! conjecture, assumed by default (`settings().assume_schanuel`); without it,
+//! and for Euler's constant (not known to be irrational), it raises
+//! `NotImplementedError`.
 //!
 //! The hidden relations between the constants (`E == exp(1/2)**2`, `log(4) ==
 //! 2*log(2)`) are removed from `f`, the `w_j` and the derivations of the tower

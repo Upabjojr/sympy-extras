@@ -3772,6 +3772,20 @@ mod tests {
                 wrong.push(format!("{}: {}", f, text));
             }
         }
+        let found = risch_integrate(
+            &parse("exp(pi*x) + exp(E*x)").unwrap(),
+            &x,
+            None,
+            "log",
+            None,
+            "piecewise",
+        );
+        assert_eq!(found.unwrap().to_string(), "exp(-1)*exp(E*x) + exp(pi*x)/pi");
+        let _off = crate::settings::configure(&crate::settings::Changes {
+            assume_schanuel: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
         for f in ["exp(pi*x) + exp(E*x)", "exp(EulerGamma*x) + exp(x)"] {
             let found = risch_integrate(&parse(f).unwrap(), &x, None, "log", None, "piecewise");
             assert!(matches!(found, Err(PolyError::NotImplemented(_))), "{}", f);

@@ -1117,8 +1117,9 @@ fn cached(f: Function, args: &[Basic]) -> R {
         return Ok(value);
     }
     let symbol: Basic = fresh(function_name(f, args.len()), &[]);
-    FUNCTION_DUMMIES.with(|d| d.borrow_mut().insert(key, symbol.clone()));
+    // the value first: a dummy without a value would stay in the answers
     FUNCTION_VALUES.with(|v| v.borrow_mut().push((symbol.clone(), value)));
+    FUNCTION_DUMMIES.with(|d| d.borrow_mut().insert(key, symbol.clone()));
     Ok(symbol)
 }
 

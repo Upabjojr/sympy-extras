@@ -54,16 +54,23 @@ pub struct Settings {
     pub groebner_direct_time: f64,
     /// The algorithm of the direct computation.
     pub groebner_algorithm: GroebnerAlgorithm,
-    /// Whether the Risch algorithm may assume Schanuel's conjecture where no
-    /// theorem decides the linear independence over the rationals of the
-    /// constants of an integrand (off by default: it then refuses). On, the
-    /// exponentials of the algebraic numbers, `pi`, the logarithms of the
-    /// primes and `log(pi)` are taken to be algebraically independent, as the
-    /// conjecture predicts, and Euler's constant and Catalan's constant to be
-    /// transcendental numbers independent of all the others (an assumption of
-    /// its own: the conjecture says nothing about them). A verdict
-    /// "nonelementary" found under it holds only if the assumptions do.
+    /// Whether the Risch algorithm assumes Schanuel's conjecture where no
+    /// classical theorem decides the linear independence over the rationals of
+    /// the constants of an integrand. On by default (decision of 2026-12-30:
+    /// OpenAI published a proof of the conjecture on 12 December 2026, checked
+    /// in Lean, not yet reviewed by mathematicians at the time); off, those
+    /// cases are refused. The exponentials of the algebraic numbers, `pi`, the
+    /// logarithms of the primes and `log(pi)` are then algebraically
+    /// independent, as the conjecture says. A verdict "nonelementary" found
+    /// under it holds if the conjecture does; the antiderivatives found are
+    /// checked by differentiation.
     pub assume_schanuel: bool,
+    /// Whether, together with `assume_schanuel`, Euler's constant and Catalan's
+    /// constant are taken to be transcendental numbers algebraically independent
+    /// of all the other constants and of each other. Off by default: Schanuel's
+    /// conjecture says nothing about them (whether `EulerGamma` is irrational is
+    /// open), so the integrands whose answer depends on it are refused.
+    pub assume_gamma_catalan: bool,
 }
 
 /// The value of `SYMPY_EXTRAS_TIME_SCALE`: `1` when it is not set or not
@@ -86,7 +93,8 @@ impl Default for Settings {
             modular_groebner: true,
             groebner_direct_time: 0.25,
             groebner_algorithm: GroebnerAlgorithm::F4,
-            assume_schanuel: false,
+            assume_schanuel: true,
+            assume_gamma_catalan: false,
         }
     }
 }
@@ -113,6 +121,7 @@ pub struct Changes {
     pub groebner_algorithm: Option<String>,
     pub time_scale: Option<f64>,
     pub assume_schanuel: Option<bool>,
+    pub assume_gamma_catalan: Option<bool>,
 }
 
 /// The guard of [`configure`]: the previous settings come back when it is
@@ -170,6 +179,9 @@ pub fn configure(changes: &Changes) -> PolyResult<Configured> {
         if let Some(v) = changes.assume_schanuel {
             s.assume_schanuel = v;
         }
+        if let Some(v) = changes.assume_gamma_catalan {
+            s.assume_gamma_catalan = v;
+        }
     });
     Ok(Configured { previous })
 }
@@ -185,16 +197,19 @@ mod tests {
             let _g = configure(&Changes {
                 numerical_checks: Some(false),
                 no_timeout: true,
-                assume_schanuel: Some(true),
+                assume_schanuel: Some(false),
+                assume_gamma_catalan: Some(true),
                 ..Changes::default()
             })
             .unwrap();
             assert!(!settings().numerical_checks);
             assert_eq!(settings().timeout, None);
-            assert!(settings().assume_schanuel);
+            assert!(!settings().assume_schanuel);
+            assert!(settings().assume_gamma_catalan);
         }
         assert_eq!(settings(), before);
-        assert!(!settings().assume_schanuel);
+        assert!(settings().assume_schanuel);
+        assert!(!settings().assume_gamma_catalan);
         let bad = Changes {
             numerical_checks: Some(false),
             groebner_algorithm: Some("x".to_string()),

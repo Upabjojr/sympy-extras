@@ -399,7 +399,7 @@ def test_independence_theorems() -> None:
     ES: Monomial = [(exp(sqrt(2)), 1)]
     cases: list[tuple[list[Monomial], bool]] = [
         ([one, L2, L3, PI], False), ([PI + L2, PI + L3, PI], False), ([one, L2, [(log(2), 2)]], False),
-        ([L2, [(pi, 2)]], True), ([one, EE, ES, EE + ES], False), ([L2 + EE, L2 + ES], False), ([one, EE, PI], True),
+        ([L2, [(pi, 2)]], False), ([one, EE, ES, EE + ES], False), ([L2 + EE, L2 + ES], False), ([one, EE, PI], False),
         ([one, [(2**sqrt(2), 1)]], False), ([one, [(exp(pi), 1)]], False), ([one, [(exp(I*pi/3), 1)]], True),
         ([one, [(EulerGamma, 1)]], True)]
     for monomials, obstacle in cases:
@@ -575,7 +575,7 @@ CONSTANTS: list[Expr] = [
     2**x + 3**x, exp(x*log(2))/(exp(x*log(2)) + exp(x*log(3))), exp(x*log(2)) + exp(I*pi*x),
     exp(pi*x) + exp(x*log(2)), exp(x/log(2)) + exp(x/log(3)), exp(E*x) + exp(exp(Rational(1, 2))*x),
     exp(2**sqrt(2)*x) + exp(x), exp(x*exp(y)) + exp(x),
-    # refused: open problems
+    # by Schanuel's conjecture, and refused
     exp(pi*x) + exp(E*x), exp(EulerGamma*x) + exp(x), asin(x**2)*acos(x**2), tan(atan(x)/2)]
 
 

@@ -73,19 +73,24 @@
 //! Other configurations are not known to be decidable: `1, E, pi` (whether
 //! `E/pi` is rational is open), `pi**2, log(2)`, `log(2)**2, log(3)`, Euler's
 //! constant (not known to be irrational). They raise `NotImplementedError` with
-//! the reason, unless `settings().assume_schanuel` is on.
+//! the reason when `settings().assume_schanuel` is off.
 //!
-//! # Schanuel's conjecture (opt-in)
+//! # Schanuel's conjecture (on by default)
 //!
-//! With `settings().assume_schanuel` the open configurations are decided by
+//! `settings().assume_schanuel` is on by default since 2026-12-30 (OpenAI
+//! published a proof of the conjecture on 12 December 2026, checked in Lean and
+//! not yet reviewed by mathematicians then; `false` restores the refusals). The
+//! open configurations are decided by
 //! Schanuel's conjecture: if `z_1, ..., z_n` are linearly independent over `QQ`,
 //! then `QQ(z_1, ..., z_n, exp(z_1), ..., exp(z_n))` has transcendence degree at
 //! least `n`. Its consequence used here: the exponential atoms, `pi`, the
 //! `log(p)` (`p` prime) and `log(pi)` are algebraically independent over `QQbar`
 //! (`schanuel_independent`), so distinct monomials in them are linearly
-//! independent over `QQbar`. Euler's and Catalan's constants (which Schanuel's
-//! conjecture does not cover) are taken for new indeterminates, algebraically
-//! independent of those atoms and of each other. Each decision taken that way
+//! independent over `QQbar`. Euler's and Catalan's constants, which Schanuel's
+//! conjecture does not cover, are taken for new indeterminates, algebraically
+//! independent of those atoms and of each other, only when
+//! `settings().assume_gamma_catalan` is on too (off by default: the integrands
+//! whose answer depends on them are refused). Each decision taken that way
 //! increments [`schanuel_uses`]: the verdicts "nonelementary" which follow hold
 //! only if the conjecture does, and the antiderivatives are checked by
 //! differentiation ([`check_under_schanuel`]).
@@ -1045,7 +1050,8 @@ fn known_transcendental(g: &Basic) -> PolyResult<bool> {
 /// `None` when the numbers `monomials` (monomials in the exponential,
 /// logarithmic and opaque atoms of the normal form, each given as the set of its
 /// `(atom, exponent)`) are proved linearly independent over the algebraic
-/// numbers, otherwise the reason why that is not known
+/// numbers (by Schanuel's conjecture too, under `settings().assume_schanuel`, on
+/// by default), otherwise the reason why that is not known
 /// (`independence_obstacle`).
 pub fn independence_obstacle(monomials: &[MonomialKey]) -> PolyResult<Option<String>> {
     let mut ms: Vec<MonomialKey> = Vec::new();
@@ -1069,8 +1075,9 @@ pub fn independence_obstacle(monomials: &[MonomialKey]) -> PolyResult<Option<Str
 }
 
 thread_local! {
-    /// The number of the decisions taken by Schanuel's conjecture (and the
-    /// assumption on `EulerGamma` and `Catalan`) under `settings().assume_schanuel`
+    /// The number of the decisions taken by Schanuel's conjecture under
+    /// `settings().assume_schanuel` (and by the assumption on `EulerGamma` and
+    /// `Catalan` under `settings().assume_gamma_catalan`)
     /// (`schanuel_uses`; per thread, as the settings are).
     static SCHANUEL_USES: Cell<u64> = const { Cell::new(0) };
 }
@@ -1121,11 +1128,13 @@ pub fn check_under_schanuel(
     Ok(())
 }
 
-/// `EulerGamma` and `Catalan`: under `settings().assume_schanuel` transcendental
-/// numbers algebraically independent of all the other constants (an assumption of
-/// its own, beyond Schanuel's conjecture) (`_assumed_transcendental`).
+/// `EulerGamma` and `Catalan` when `settings().assume_gamma_catalan` is on:
+/// transcendental numbers algebraically independent of all the other constants (an
+/// assumption of its own, beyond Schanuel's conjecture; off by default, and then
+/// they are no atom of the conjecture, so the monomials with them are not decided)
+/// (`_assumed_transcendental`).
 fn assumed_transcendental(g: &Basic) -> bool {
-    matches!(g.head(), Head::EulerGamma | Head::Catalan)
+    crate::settings::settings().assume_gamma_catalan && matches!(g.head(), Head::EulerGamma | Head::Catalan)
 }
 
 /// The atoms which Schanuel's conjecture makes algebraically independent over the
@@ -1470,8 +1479,16 @@ mod tests {
             independence_obstacle(&[key(&[]), key(&[(two, 1)]), key(&[(Basic::pi(), 1)])]).unwrap(),
             None
         );
+        // Schanuel's conjecture, by default
+        let open: [MonomialKey; 3] = [key(&[]), key(&[(Basic::e(), 1)]), key(&[(Basic::pi(), 1)])];
+        assert_eq!(independence_obstacle(&open).unwrap(), None);
+        let _off = crate::settings::configure(&crate::settings::Changes {
+            assume_schanuel: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
         assert_eq!(
-            independence_obstacle(&[key(&[]), key(&[(Basic::e(), 1)]), key(&[(Basic::pi(), 1)])]).unwrap(),
+            independence_obstacle(&open).unwrap(),
             Some(
                 "the linear independence of 1, E, pi over QQ is not known (no theorem covers exponentials and \
                  logarithms together)"
@@ -1548,23 +1565,33 @@ mod tests {
 
     #[test]
     fn schanuel_conjecture() {
-        let integrands: [&str; 5] = [
+        let decided: [&str; 3] = [
             "exp(pi*x) + exp(E*x)",
-            "exp(EulerGamma*x) + exp(x)",
             "exp(x*log(2)**2) + exp(x*log(3))",
             "pi**x + E**x",
-            "x**EulerGamma",
         ];
-        // refused by default
-        assert_eq!(wrong_integrals(&integrands).len(), integrands.len());
-        let _assumed = crate::settings::configure(&crate::settings::Changes {
-            assume_schanuel: Some(true),
-            ..Default::default()
-        })
-        .unwrap();
+        // (the conjecture says nothing about Euler's and Catalan's constants)
+        let beyond: [&str; 3] = ["exp(EulerGamma*x) + exp(x)", "exp(Catalan*x) + exp(x)", "x**EulerGamma"];
+        let configured = |schanuel: bool, gamma_catalan: bool| {
+            crate::settings::configure(&crate::settings::Changes {
+                assume_schanuel: Some(schanuel),
+                assume_gamma_catalan: Some(gamma_catalan),
+                ..Default::default()
+            })
+            .unwrap()
+        };
         let before: u64 = schanuel_uses();
-        let wrong: Vec<String> = wrong_integrals(&integrands);
+        let wrong: Vec<String> = wrong_integrals(&decided);
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         assert!(schanuel_uses() > before);
+        assert_eq!(wrong_integrals(&beyond).len(), beyond.len());
+        {
+            let _off = configured(false, true);
+            assert_eq!(wrong_integrals(&decided).len(), decided.len());
+            assert_eq!(wrong_integrals(&beyond).len(), beyond.len());
+        }
+        let _both = configured(true, true);
+        let wrong: Vec<String> = wrong_integrals(&beyond);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

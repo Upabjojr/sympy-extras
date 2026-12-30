@@ -295,26 +295,35 @@ def test_constant_exponents_answers() -> None:
 # ---------------------------------------------------------------------------
 # Schanuel's conjecture
 
-REFUSED: list[Expr] = [
-    exp(pi*x) + exp(E*x), exp(EulerGamma*x) + exp(x), exp(Catalan*x) + exp(x), exp(x*log(2)**2) + exp(x*log(3)),
-    pi**x + E**x, x**EulerGamma]
-ASSUMED: list[Expr] = REFUSED + [
-    exp(pi*x)/(exp(pi*x) + exp(E*x)), x**EulerGamma*log(x), exp(x*pi**2) + exp(x*E),
-    exp(x*(pi + EulerGamma)) + exp(x), exp((E + pi)*x)/(exp(E*x) + 1), x**EulerGamma*exp(x),
-    exp(pi*x) + exp(E*x)/x]
+DECIDED: list[Expr] = [
+    exp(pi*x) + exp(E*x), exp(x*log(2)**2) + exp(x*log(3)), pi**x + E**x, exp(pi*x)/(exp(pi*x) + exp(E*x)),
+    exp(x*pi**2) + exp(x*E), exp((E + pi)*x)/(exp(E*x) + 1), exp(pi*x) + exp(E*x)/x]
+BEYOND: list[Expr] = [
+    exp(EulerGamma*x) + exp(x), exp(Catalan*x) + exp(x), x**EulerGamma, x**EulerGamma*log(x),
+    exp(x*(pi + EulerGamma)) + exp(x), x**EulerGamma*exp(x)]
 
 
-@pytest.mark.parametrize('f', REFUSED, ids=str)
-def test_refused_by_default(f: Expr) -> None:
-    assert _integrate(f) == 'NotImplementedError'
-
-
-@pytest.mark.parametrize('f', ASSUMED, ids=str)
+@pytest.mark.parametrize('f', DECIDED, ids=str)
 def test_integrals_under_schanuel(f: Expr) -> None:
+    assert not _integrate(f).endswith('Error')
+
+
+@pytest.mark.parametrize('f', DECIDED + BEYOND, ids=str)
+def test_refused_without_schanuel(f: Expr) -> None:
     def python() -> Basic:
-        with configure(assume_schanuel=True):
+        with configure(assume_schanuel=False):
             return risch_integrate(f, x)
-    text = _agree(lambda: rc.logic_call('assume_schanuel', [Symbol('risch_integrate'), f, x]), python)
+    _agree(lambda: rc.logic_call('without_schanuel', [Symbol('risch_integrate'), f, x]), python)
+
+
+@pytest.mark.parametrize('f', BEYOND, ids=str)
+def test_integrals_with_euler_and_catalan_constants(f: Expr) -> None:
+    _integrate(f)
+
+    def python() -> Basic:
+        with configure(assume_gamma_catalan=True):
+            return risch_integrate(f, x)
+    text = _agree(lambda: rc.logic_call('assume_gamma_catalan', [Symbol('risch_integrate'), f, x]), python)
     assert not text.endswith('Error')
 
 
@@ -340,21 +349,25 @@ def test_independence_obstacle() -> None:
     one: Monomial = ()
     e1, p1, l2, l3 = [(E, 1)], [(pi, 1)], [(log(2), 2)], [(log(3), 1)]
     g, g2 = [(EulerGamma, 1)], [(EulerGamma, 2)]
-    cases: list[tuple[list[Monomial], str, str]] = [
-        ([one, e1, p1], 'True', 'False'), ([l2, l3], 'True', 'False'), ([one, g], 'True', 'False'),
-        ([one, g, g2, [(EulerGamma, 1), (pi, 1)]], 'True', 'False'),
-        ([one, [(log(pi), 1)], p1, e1], 'True', 'False'),
-        ([one, [(2**sqrt(2), 1)], [(log(2), 1)]], 'True', 'True')]
-    for monomials, proved, assumed in cases:
+    # (without the conjecture, by default, with the assumption on the two constants)
+    cases: list[tuple[list[Monomial], str, str, str]] = [
+        ([one, e1, p1], 'True', 'False', 'False'), ([l2, l3], 'True', 'False', 'False'),
+        ([one, g], 'True', 'True', 'False'),
+        ([one, g, g2, [(EulerGamma, 1), (pi, 1)]], 'True', 'True', 'False'),
+        ([one, [(log(pi), 1)], p1, e1], 'True', 'False', 'False'),
+        ([one, [(2**sqrt(2), 1)], [(log(2), 1)]], 'True', 'True', 'True')]
+    for monomials, proved, default, assumed in cases:
         given = Tuple(*[Tuple(*[Tuple(b, Integer(k)) for b, k in m]) for m in monomials])
 
-        def python(schanuel: bool) -> Basic:
-            with configure(assume_schanuel=schanuel):
+        def python(schanuel: bool = True, gamma_catalan: bool = False) -> Basic:
+            with configure(assume_schanuel=schanuel, assume_gamma_catalan=gamma_catalan):
                 return _truth(constants.independence_obstacle([frozenset(m) for m in monomials]) is not None)
         name = Symbol('independence_obstacle')
-        assert _form('independence_obstacle', [given], lambda: python(False)) == proved
-        assert _agree(lambda: rc.logic_call('assume_schanuel', [Symbol('risch_forms'), name, given]),
-                      lambda: python(True)) == assumed
+        assert _form('independence_obstacle', [given], lambda: python()) == default
+        assert _agree(lambda: rc.logic_call('without_schanuel', [Symbol('risch_forms'), name, given]),
+                      lambda: python(schanuel=False)) == proved
+        assert _agree(lambda: rc.logic_call('assume_gamma_catalan', [Symbol('risch_forms'), name, given]),
+                      lambda: python(gamma_catalan=True)) == assumed
 
 
 # ---------------------------------------------------------------------------
