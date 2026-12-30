@@ -13,6 +13,7 @@ use sympy_extras_core::integrals::risch::{
     algebraic, algebraic_exponential as exponential, algebraic_primitive as primitive, arcs, cancellation, constants,
     hyperbolic, logderivative as ld, nonlinear, parametric as elementary, prde, radical_tower, ratsols, rde, specials,
 };
+use sympy_extras_core::numbers::Rat;
 use sympy_extras_core::polys::functionfields::function_field;
 use sympy_extras_core::polys::puiseux::rationals;
 
@@ -394,6 +395,19 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
     })
 }
 
+/// The class of a symbol with `s**index == power`.
+fn radical_class(index: &Basic, power: &Basic) -> PolyResult<primitive::RadicalClass> {
+    let Some(q) = power.as_rational() else {
+        return Err(PolyError::Type(format!("a rational number is expected, got {}", power)));
+    };
+    Ok(primitive::RadicalClass::new(
+        "s",
+        power.clone(),
+        small(index)?,
+        q.clone(),
+    ))
+}
+
 /// `(ans, i)` as a tuple, `NONE` when the integral is not decided.
 fn integral(found: Option<(Basic, Basic)>) -> Basic {
     found.map_or_else(none, |(a, i)| tuple(vec![a, i]))
@@ -407,7 +421,13 @@ fn integral(found: Option<(Basic, Basic)>) -> Basic {
 /// `(algebraic, f, x)`, `(by_conic, f, x)`, `(primitive_over_curve, f, x)`,
 /// `(algebraic_exponential, f, x, stage)` -> `Tuple(ans, i)`; `(third_kind_part, g, x)`,
 /// `(limited_integrate, g, Tuple(etas), x)` -> `Tuple(b, Tuple(c))`, `(radical_degree,
-/// Tuple(exprs), x)` and `(curve_rde, F, x, y, v, a)`: `b' + v' b = a` on the curve `F = 0`.
+/// Tuple(exprs), x)`, `(whole_third_kind_part, g, x)`, `(rewrite_radical, e, base, symbol, q)`,
+/// `(radical_coordinates, Tuple(exprs), x)` -> the pairs `Tuple(Tuple(numerator),
+/// Tuple(denominator))` of every expression, `(isotypic_components, g, x)` ->
+/// `Tuple(Tuple(c, monomial, cyclic, base, index)...)`, `(radical_classes, Tuple(etas), g, x)`
+/// -> `Tuple(g, Tuple(Tuple(symbol, value, index, power)...))`, `(independent_radicals,
+/// Tuple(Tuple(index, power)...))`, `(radical_values, index, power)` -> for every root the
+/// `Tuple(a, b, c, coefficient)` of its monomials, and `(curve_rde, F, x, y, v, a)`: `b' + v' b = a` on the curve `F = 0`.
 /// `(rational_solutions,
 /// Tuple(Tuple(Tuple(operator), Tuple(right hand sides))...), m, x)`; `(apply_operator,
 /// Tuple(operator), y, x)`; `(normalize_constants, Tuple(elements), Tuple(tower))`;
@@ -516,6 +536,62 @@ pub(crate) fn risch_forms(a: &[Basic]) -> R {
             None => none(),
         },
         "radical_degree" => primitive::radical_degree(a[1].args(), &a[2])?.map_or_else(none, Basic::int),
+        "whole_third_kind_part" => integral(primitive::whole_third_kind_part(&a[1], &a[2])?),
+        "rewrite_radical" => {
+            primitive::rewrite_radical(&a[1], &a[2], &a[3], small(&a[4])? as u32)?.unwrap_or_else(none)
+        }
+        "radical_coordinates" => {
+            let rationals = |v: &[Rat]| tuple(v.iter().cloned().map(Basic::from_rational).collect());
+            let mut out: Vec<Basic> = Vec::new();
+            for coordinates in primitive::coordinates(a[1].args(), &a[2])? {
+                let pairs = coordinates.iter().map(|(n, d)| tuple(vec![rationals(n), rationals(d)]));
+                out.push(tuple(pairs.collect()));
+            }
+            tuple(out)
+        }
+        "isotypic_components" => match primitive::isotypic_components(&a[1], &a[2])? {
+            Some(components) => tuple(
+                components
+                    .into_iter()
+                    .map(|c| tuple(vec![c.c, c.monomial, c.cyclic, c.base, Basic::int(i64::from(c.index))]))
+                    .collect(),
+            ),
+            None => none(),
+        },
+        "radical_classes" => {
+            let (g, classes) = primitive::radical_classes(a[1].args(), &a[2], &a[3])?;
+            let shown = classes.into_iter().map(|c| {
+                tuple(vec![
+                    c.symbol,
+                    c.value,
+                    Basic::int(c.index),
+                    Basic::from_rational(c.power),
+                ])
+            });
+            tuple(vec![g, tuple(shown.collect())])
+        }
+        "independent_radicals" => {
+            let classes: Vec<primitive::RadicalClass> = a[1]
+                .args()
+                .iter()
+                .map(|c| radical_class(&c.args()[0], &c.args()[1]))
+                .collect::<PolyResult<_>>()?;
+            boolean(primitive::independent(&classes)?)
+        }
+        "radical_values" => match primitive::values(&radical_class(&a[1], &a[2])?)? {
+            Some(values) => {
+                let shown = |value: primitive::Cyclotomic| {
+                    let terms = value.into_iter().map(|(m, c)| {
+                        let mut term: Vec<Basic> = m.iter().map(|k| Basic::int(*k)).collect();
+                        term.push(Basic::from_rational(c));
+                        tuple(term)
+                    });
+                    tuple(terms.collect())
+                };
+                tuple(values.into_iter().map(shown).collect())
+            }
+            None => none(),
+        },
         "curve_rde" => {
             let field = function_field(&a[1], &a[2], &a[3], rationals())?;
             let basis = field.normal_basis()?;
