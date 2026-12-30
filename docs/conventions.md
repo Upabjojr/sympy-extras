@@ -53,7 +53,8 @@ function (see AGENTS.md).
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
 | [Inverse functions with a square root in `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | the parameter of the conic, a case where the argument is constant | none |
-| [A radical over a tower in `risch_integrate`](#a-radical-over-a-tower-in-the-risch-algorithm) | `log((y - b)/(y + b))`, `atan(y/r)` when `b = I*r`; refused when not decided | none |
+| [A radical over a tower in `risch_integrate`](#a-radical-over-a-tower-in-the-risch-algorithm) | `log((y - b)/(y + b))`, `atan(y/r)` when `b = I*r`, a sum over the conjugates `zeta**k*y` for cube, fourth and sixth roots; a reducible radicand by its locally constant factor `s`; refused when not decided | none |
+| [Parameters of a radical in `risch_integrate`](#radicals-in-the-risch-algorithm) | generic, plus a case where the generic answer is undefined and the radicand degenerates | `indefinite_integral` for the other cases |
 | [Logarithms and inverse functions over a curve in `risch_integrate`](#primitive-functions-over-a-curve-in-the-risch-algorithm) | a polynomial in the user's functions; the nonelementary part the remainder of the last coefficient, or the whole integrand | none |
 | [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
 | [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
@@ -1848,8 +1849,27 @@ defensible alternative:
 - **Parameters.** A radicand with parameters (`sqrt(a*x + b)`) is treated
   for generic values, as the transcendental towers are: the answer
   divides by `a`, and a `NonElementaryIntegral` is a proof for the generic
-  value only (`sqrt(a*x + 1)*exp(x)` is elementary at `a = 0`).
-  `indefinite_integral` adds the cases of the isolated values.
+  value only (`sqrt(a*x + 1)*exp(x)` is elementary at `a = 0`). Since
+  round 30 (with the default `conds='piecewise'`) an elementary answer
+  gets a case of its own at each isolated value where the radicand
+  degenerates (the determinant of a Möbius radicand, the leading
+  coefficient, and for an exponential the trailing one, of the radicand
+  in the top generator) **and** the generic answer is undefined (`zoo` or
+  `nan` after the substitution): `sqrt(a*exp(x) + b)` gives
+  `Piecewise((sqrt(b)*x, Eq(a, 0)), (..., True))`. A value where the
+  generic answer stays defined gets no case even if it is not right
+  there (the alternative, a case at every zero, would put cases on most
+  answers); `indefinite_integral` adds those, and the cases of other
+  degeneracies.
+- **Constant radicals.** A radical of a rational constant of odd index
+  next to the radical of the integrand (`2**(1/3)*(x*tan(x))**(2/3)`) is
+  a generator of a number field of degree `n` (Capelli): the integrand is
+  split into its coefficients of `1, c**(1/n), ..., c**((n - 1)/n)`, each
+  integrated alone. The answer is elementary exactly when every part is
+  (the conjugates of the field act on the integrand, a Vandermonde system
+  gives the parts back), so the verdict is the same as for the whole
+  integrand. Even indices (`sqrt(2)`) and several bases are left to the
+  constant field of the tower.
 - **Branches.** The answer is written with the principal roots of the
   integrand, and for `exp(c*x)` and `tan(c*x + d)` with `x` itself where
   the integrand has `x` (never `log(exp(x))`), so that it holds at complex
@@ -1881,16 +1901,36 @@ radical. The choices:
 - **Branches.** The answer is written with the principal root of the
   integrand, `y**j = b_d**j*B**(j/N)` for `B = b_n/b_d`, so that it holds
   wherever that root is analytic.
+- **Higher roots.** For a cube, fourth or sixth root (`N' = 3, 4, 6`,
+  whose roots of unity are in `QQ(I, sqrt(3))`) the logarithm of a unit
+  `u = w - p` enters through `(c/N') sum_k zeta**(-j*k) log(zeta**k*w -
+  p)`, complex logarithms of the conjugates of `u`, with the terms of the
+  same argument from different components added together. A real form
+  (pairs of conjugates as `log|.|` and `atan`) is not attempted. Other
+  indices are refused when they need logarithms.
+- **Reducible radicands.** When the radicand is `c*Q**g` with `g` dividing
+  `N` (`sqrt(log(x)**2)`), the integrand is rewritten with `s =
+  B**(1/N)/Q**(g/N)`, a locally constant function (`s**N = c`), and the
+  answer is `sum_j s**j A_j` (`(x*log(x) - x)*sqrt(log(x)**2)/log(x)`):
+  an antiderivative on every region where the principal root is analytic,
+  not one formula with `s` simplified to a sign. A content which is no
+  power keeps its own root (`sqrt(x*log(x)**2)` is `s*log(x)*sqrt(x)`). A part proved
+  nonelementary makes the integral nonelementary on one branch at least
+  (not necessarily on the principal one), which is what the
+  `NonElementaryIntegral` means for such an integrand.
 - **Refusals.** A component is decided only when the theorems of the
   module apply: no logarithms are possible (no residue, no place which
-  splits completely), or for square roots, the residues are constants with
-  rational squares and their functions `y - b*beta` exist, and the places
-  which split completely are one, or the two of an exponential with
-  independent units. Otherwise `risch_integrate` raises
-  `NotImplementedError` (`sqrt(tan(x))` still goes through the change of
-  variable of `algebraic.py`), never a guessed verdict. The nonelementary
-  part is the sum of the components proved nonelementary, next to the
-  integrals of the others.
+  splits completely), or the residues are constants whose `N'`-th powers
+  are rational, with a root in the field (rationals, and square roots of
+  Gaussian rationals of rational modulus), and their functions `w - p`
+  are found (Hensel lifts, truncations of the expansions), and the units
+  found on the places which split completely (above infinity, `t = 0` of
+  an exponential, `t = +-I` of a tangent) have eigencomponents of full
+  rank. With fewer units an answer is still searched (and returned, being
+  checked exactly), but its absence is no proof. Otherwise
+  `risch_integrate` raises `NotImplementedError`, never a guessed
+  verdict. The nonelementary part is the sum of the components proved
+  nonelementary, next to the integrals of the others.
 
 ```python
 >>> from sympy_extras.functions import exp, log, sqrt
