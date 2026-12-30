@@ -83,12 +83,17 @@ function fields, Puiseux expansions and number fields are those of
 every coefficient is a list of rationals), the expressions are cancelled
 by :func:`sympy_extras.polys.polytools.cancel`.
 :mod:`sympy_extras.integrals.curves_sympy` is its face on SymPy objects.
-The generator of the number field of the residues is written as the
-largest real root of its minimal polynomial (an
+The logarithmic part of an integral found is written per class of
+conjugate residues (:mod:`sympy_extras.integrals.curves_logarithms`:
+sums over the roots, closed forms, real forms). Otherwise the generator
+of the number field of the residues is written as the largest real root
+of its minimal polynomial (an
 :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`) or in
 radicals; a field without real generator and not in radicals has no
-expression here (:meth:`CurveIntegral.elementary_part` takes one, which
-the face gives as SymPy's ``CRootOf``).
+expression here: the logarithms are summed over its conjugates
+(:meth:`CurveIntegral.summed`), or :meth:`CurveIntegral.elementary_part`
+takes an expression for it (the face gives SymPy's ``CRootOf`` when the
+explicit form is forced).
 
 Examples
 ========
@@ -125,7 +130,7 @@ from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import Integer, Rational
+from sympy_extras.core.numbers import I, Integer, Rational
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import log
@@ -1274,20 +1279,32 @@ class CurveIntegral:
     elementary, ``False`` when found, ``None`` when undecided) and the
     integrand left (in `z`, ``None`` when nothing is left).
 
-    The logarithms are written explicitly, with the expression of the
-    generator `\\theta` of the field `K` of the residues, when `K` is
-    the rationals, a quadratic field, or its generator has a short
-    closed form (:func:`~.logsums.written_explicitly` of its minimal
-    polynomial: a binomial, an even quartic of group `V_4` or `C_4`);
-    otherwise, and when `\\theta` has no expression (not real and not in
-    radicals), as the mean of the logarithmic part `\\sum_j \\beta_j(\\theta)
-    \\log u_j(\\theta)` over the conjugates of `\\theta`, ``RootSum(m(t),
-    Lambda(t, ...))/[K:Q]`` (:meth:`summed`): every conjugate is an
-    antiderivative of the same part of the integrand, which has rational
-    coefficients, so their mean is one too. The option of
-    :func:`~.logsums.rootsum_form` (``rootsum`` of the public functions)
-    forces either form; the explicit form of a generator without
-    expression is a ``ValueError``."""
+    When the integral is found and the residues are not all rational,
+    the logarithmic part is written per class of conjugate residues
+    (:mod:`sympy_extras.integrals.curves_logarithms`, Trager's form): one
+    function `v(t)` over the field of one root `\\alpha` of each
+    irreducible polynomial `T` of the residues, a ``RootSum(T(t),
+    Lambda(t, t*log(v(t))/k))`` when :func:`~.logsums.written_explicitly`
+    sums over the roots of `T`, one logarithm per root in closed form
+    otherwise, the conjugate pairs of a real integrand in real form
+    (logarithms of moduli and arctangents, :func:`~.logsums.real_logarithm`).
+
+    Otherwise (a part of the integral left, or that form not found) the
+    logarithms are written over a basis `\\beta_j` of the span of the
+    residues, explicitly, with the expression of the generator
+    `\\theta` of the field `K` of the residues, when `K` is the
+    rationals, a quadratic field, or its generator has a short closed
+    form (:func:`~.logsums.written_explicitly` of its minimal
+    polynomial: a binomial, an even quartic of group `V_4` or `C_4`),
+    in real form when nothing is left; otherwise, and when `\\theta` has
+    no expression (not real and not in radicals), as the mean of the
+    logarithmic part `\\sum_j \\beta_j(\\theta) \\log u_j(\\theta)` over the
+    conjugates of `\\theta`, ``RootSum(m(t), Lambda(t, ...))/[K:Q]``
+    (:meth:`summed`): every conjugate is an antiderivative of the same
+    part of the integrand, which has rational coefficients, so their mean
+    is one too. The option of :func:`~.logsums.rootsum_form` (``rootsum``
+    of the public functions) forces either form; the explicit form of a
+    generator without expression is a ``ValueError``."""
 
     def __init__(self, integrand: AlgebraicIntegrand, transformed: _Transformed, reduced: _Reduced,
                  logs: list[_LogTerm], residue_field: AlgebraicField, nonelementary: Optional[bool],
@@ -1329,12 +1346,22 @@ class CurveIntegral:
             return choice is not False
         return not written_explicitly(K.minpoly, choice)
 
-    def _logarithms(self, generator_expr: Expr) -> Expr:
+    def _logarithms(self, generator_expr: Expr, real: bool = False) -> Expr:
         """The logarithmic part with ``generator_expr`` for the generator
-        of the field of the residues."""
+        of the field of the residues; with ``real``, the real part of the
+        logarithms with complex coefficients where the integrand is real
+        (:func:`~.curves_logarithms.real_logarithms`), when it is found."""
         T = self.transformed
         K = self.residue_field
         x = self.integrand.x
+        if real and generator_expr.has(I):
+            from sympy_extras._timeout import attempt
+
+            from .curves_logarithms import real_logarithms
+            # (a step which gives up leaves the complex form)
+            found = attempt(lambda: real_logarithms(T, self.logs, K, generator_expr), None, native=True)
+            if found is not None:
+                return found
         total: Expr = Integer(0)
         for term in self.logs:
             den = T.to_x(FracElement(term.den, [K.one]), K)
@@ -1347,13 +1374,22 @@ class CurveIntegral:
     def elementary_part(self, theta: Optional[Expr] = None) -> Expr:
         """The elementary part found, in `x` and the original radicals;
         ``theta`` is the expression of the generator of the field of the
-        residues (by default its own: an
+        residues. By default, when the integral is found, the logarithms
+        per class of conjugate residues
+        (:func:`~.curves_logarithms.per_root_expression`); otherwise, or
+        with ``theta`` given, over the basis of the span of the residues
+        with the generator's own expression (an
         :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot` or
-        radicals, or the mean over its conjugates, :meth:`summed`;
-        ``ValueError`` when it has no expression and the explicit form is
-        forced)."""
+        radicals, in real form when nothing is left) or the mean over its
+        conjugates, :meth:`summed`; ``ValueError`` when it has no
+        expression and the explicit form is forced."""
         T = self.transformed
         K = self.residue_field
+        if theta is None and K.degree > 1 and self.remainder is None and self.logs:
+            from .curves_logarithms import per_root_expression
+            per_root = per_root_expression(self)
+            if per_root is not None:
+                return add(T.to_x_expr(self.reduced.g, Integer(0)), per_root)
         if self.summed(theta):
             t = Dummy('t')
             total = T.to_x_expr(self.reduced.g, Integer(0))
@@ -1362,7 +1398,8 @@ class CurveIntegral:
                 return total
             return add(total, expression_sum(K.minpoly, t, mul(logarithms, Rational(1, K.degree))))
         generator_expr = self._theta(theta)
-        return add(T.to_x_expr(self.reduced.g, generator_expr), self._logarithms(generator_expr))
+        return add(T.to_x_expr(self.reduced.g, generator_expr),
+                   self._logarithms(generator_expr, theta is None and self.remainder is None))
 
     def remainder_expr(self, theta: Optional[Expr] = None) -> Expr:
         """The remaining integrand in `x` (``theta`` as for

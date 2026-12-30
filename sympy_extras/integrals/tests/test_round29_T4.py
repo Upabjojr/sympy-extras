@@ -23,7 +23,7 @@ from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.functions.elementary.trigonometric import Atan
 from sympy_extras.integrals.curves import curve_antiderivative, integrate_on_curve
 from sympy_extras.integrals.definite import _numeric_function
-from sympy_extras.integrals.logsums import rootsum_choice, rootsum_form, written_explicitly
+from sympy_extras.integrals.logsums import expression_sum, rootsum_choice, rootsum_form, written_explicitly
 from sympy_extras.integrals.trager import is_nonelementary_algebraic, trager_antiderivative, trager_reduce
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.polys.rootoftools import RootSum
@@ -213,16 +213,17 @@ def test_a_field_of_residues_without_generator_expression_on_a_curve() -> None:
     # of degree eight whose generator is not real and not in radicals; the
     # native integrator gave no answer (None); now the mean of the
     # logarithmic part over the conjugates of the generator, a RootSum
+    # (since the integration round of 2026-12-30, task PR, the sum per
+    # class of conjugate residues, one logarithm in it, which the forced
+    # explicit form writes in radicals: test_round30_PR.py)
     f = sqrt(x**2 + 1) / (x**4 + 1)
     result = integrate_on_curve(f, x)
     assert result.residue_field.degree == 8 and result.summed()
     F = attempt(lambda: curve_antiderivative(f, x), 60)
-    assert F is not None and isinstance(F, RootSum) and F.fun.expr.count(Log) == len(result.logs)
+    assert F is not None and isinstance(F, RootSum) and F.fun.expr.count(Log) >= 1
     _differentiates_back(F, f)
     # (a logarithm of the sum crosses its branch cut near x = -0.3)
     _matches_quadrature(F, f, [(Rational(0), Rational(3)), (Rational(-3), Rational(-1, 2))])
-    # the explicit form forced: no expression, no answer
-    assert curve_antiderivative(f, x, rootsum=False) is None
 
 
 def test_short_radicals_stay_explicit_on_a_curve() -> None:
@@ -269,12 +270,24 @@ def test_large_sums_over_the_roots_stay_nodes() -> None:
     # fractions are put together, and the derivative stays a sum over the
     # roots), and its values at points went through the same evaluation
     # (they are now taken at the numerical roots)
+    # (since the integration round of 2026-12-30, task PR, the answer is a
+    # sum per class of conjugate residues, over the roots of a quartic,
+    # whose derivative is short and written out; the mean over the
+    # conjugates of the generator of the field of the residues, the former
+    # answer, is built below to keep the case of the large sum)
     x = Symbol('x')
     f = sqrt(1 - sqrt(x))/(x**2 - 1)
     F = attempt(lambda: trager_antiderivative(f, x), 120.0)
     assert isinstance(F, Expr) and F.has(RootSum)
-    derivative = attempt(lambda: diff(F, x), 20.0)
-    assert isinstance(derivative, Expr) and derivative.has(RootSum)
-    for point in (Rational(3, 10), Rational(-2, 5) + I/7, Rational(5, 2) - I):
-        value = attempt(lambda: reliable_complex(derivative - f, 30, {x: point}), 20.0)
-        assert isinstance(value, complex) and abs(value) < 1e-20
+    result = integrate_on_curve(f, x)
+    K = result.residue_field
+    assert K.degree == 8
+    theta = Symbol('theta')
+    mean = expression_sum(K.minpoly, theta, result._logarithms(theta)/K.degree)
+    for G in (F, mean):
+        derivative = attempt(lambda: diff(G, x), 20.0)
+        assert isinstance(derivative, Expr)
+        assert G is F or derivative.has(RootSum)
+        for point in (Rational(3, 10), Rational(-2, 5) + I/7, Rational(5, 2) - I):
+            value = attempt(lambda: reliable_complex(derivative - f, 30, {x: point}), 20.0)
+            assert isinstance(value, complex) and abs(value) < 1e-20

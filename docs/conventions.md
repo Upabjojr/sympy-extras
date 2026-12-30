@@ -2140,11 +2140,30 @@ generic root. The rule (`written_explicitly` in
 `rootsum=False` the explicit form always (no answer when the roots have no
 closed form); the context manager `rootsum_form` sets the same option for
 a block. On a general curve (several or nested radicals,
-`sympy_extras.integrals.curves`) the rule is applied to the minimal
-polynomial of the generator of the field of all the residues, and the sum
-is the mean of the logarithmic part over the conjugates of that generator
-(always when the generator has no expression: not real and not in
-radicals). The derivative of the sum is a rational function of `x` and the
+`sympy_extras.integrals.curves`) the residues are grouped into classes of
+conjugates, the roots of irreducible polynomials `R`, and the logarithmic
+part is written per class in the same form,
+`RootSum(R(t), Lambda(t, t*log(v(t))/k))` with one function `v(t)` over
+the field of one root (`sympy_extras.integrals.curves_logarithms`;
+Trager's thesis, chapter 6), the rule applied to each `R`: the roots of a
+quadratic, a binomial or an even quartic of degree four are written in
+closed form, one logarithm per root (per pair `+-r` when `v(-t)*v(t)` is a
+constant). When the residues satisfy rational relations, the logarithms
+are written over classes which span them (by a projection which commutes
+with the conjugations), so a class may be absent from the answer. The
+coefficients of each `v` are made the shortest by a constant factor, and
+`c*log(A) - c*log(B)` is written `c*log(A/B)`: both change the answer by a
+constant on each interval. That form is used when nothing of the integrand
+is left; it is searched for within half of the time left by an enclosing
+time limit. Otherwise (a part left, or that form not found) the
+logarithms are written over a basis of the span of the residues: the rule
+is applied to the minimal polynomial of the generator of the field of all
+the residues, and the sum is the mean of the logarithmic part over the
+conjugates of that generator (always when the generator has no
+expression: not real and not in radicals). The SymPy face
+(`sympy_extras.integrals.curves_sympy`) writes the same forms; it writes
+the generator with SymPy's `CRootOf` only when the explicit form is forced
+and none of them is found. The derivative of the sum is a rational function of `x` and the
 radicals (`RootSum.diff`, by the trace over the field of the roots), and
 its numerical value the sum over the numerical roots. When that trace is
 too large to compute (its determinant could have more than twenty thousand
@@ -2157,9 +2176,15 @@ writing the sum in the coefficients first.
 
 Explicit logarithms with complex coefficients of a real integrand (one
 square root of a polynomial with rational coefficients, real somewhere on
-the real line) are written in real form: `c*log(N/d)` becomes
+the real line; on a general curve, when every radical is real and
+positive at some real point, the radicals taken as real symbols there)
+are written in real form: `c*log(N/d)` becomes
 `re(c)*log(|N|**2/|d|**2)/2 - im(c)*(arg(N) - arg(d))`, the arguments as
-arctangents. Like the complex logarithms and the sums over the roots, the
+arctangents, the logarithms of the moduli split into the factors of
+`|N|**2` and `|d|**2`. The real form is the real part of the complex one
+where the radicals are real, so its derivative is the integrand there;
+being an algebraic function of `x` and the same radicals, it is the
+integrand everywhere. Like the complex logarithms and the sums over the roots, the
 real form is an antiderivative on each interval where none of its
 logarithms and arctangents crosses a branch cut, and may jump between them
 (see [Antiderivatives may jump](#antiderivatives-may-jump)).
@@ -2175,6 +2200,12 @@ RootSum(58320*_t**6 - 3888*_t**4 + 108*_t**2 - 1, Lambda(_t, _t*log((-19440*_t**
 atan(x*sqrt(x**2 + 2))/2
 >>> trager_antiderivative(1/((x**2 + 1)*sqrt(x**2 + 2)), x, rootsum=True)
 RootSum(4*_t**2 + 1, Lambda(_t, _t*log((2*_t + x*sqrt(x**2 + 2))/(x**2 + 1))/2))
+>>> from sympy_extras.integrals.curves import curve_antiderivative
+>>> curve_antiderivative(sqrt(x**2 + 1)/(x**4 + 1), x)
+RootSum(128*_t**4 + 16*_t**2 + 1, Lambda(_t, _t*log((-48*_t**3*x**2 - 16*_t**3 - 2*_t*x**2 + x*sqrt(x**2 + 1))/(16*_t**2*x**2 + x**2 + 1))/2))
+>>> from sympy_extras.core import Rational
+>>> curve_antiderivative(1/(x*(x**3 + 1)**Rational(1, 3)), x)
+log((x**3 + 1)**(1/3) - 1)/3 - log((x**3 + 1)**(2/3) + (x**3 + 1)**(1/3) + 1)/6 + sqrt(3)*atan(sqrt(3)*(x**3 + 1)**(1/3)/((x**3 + 1)**(1/3) + 2))/3
 
 ```
 

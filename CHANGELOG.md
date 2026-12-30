@@ -286,6 +286,42 @@ Exponentials and tangents over an algebraic base
   the Hermite part and the integrand left);
   `ParametricCurveIntegral.hermite_part` and `hermite_remainder_expr`
   give the Hermite reduction alone.
+### Integration round 30, task PR
+
+- On a general curve (several or nested radicals, `curve_antiderivative`,
+  `trager_antiderivative`) the logarithmic part is written per class of
+  conjugate residues, Trager's form `RootSum(R(t), Lambda(t,
+  t*log(v(t))/k))` with one function over the field of one root (new
+  module `integrals/curves_logarithms.py`), instead of the mean over the
+  conjugates of the generator of the field of all the residues: Kauers'
+  `sqrt(x**2 + 1)/(x**4 + 1)` gives one logarithm over `128*t**4 +
+  16*t**2 + 1` (two over a polynomial of degree eight before), and
+  `rootsum=False` writes its roots in radicals (no answer before);
+  `1/((x**2 + 1)*(sqrt(x + 1) + sqrt(x - 1)))` has one logarithm over
+  `4096*t**8 + 384*t**4 + 1` (four before); `sqrt(1 - sqrt(x))/(x**2 -
+  1)` gives an explicit logarithm and a sum over a quartic (a sum over a
+  polynomial of degree eight whose derivative could not be written out).
+  The roots of quadratics, binomials and even quartics of degree four are
+  written in closed form.
+- The logarithms with complex coefficients of a real integrand on a
+  general curve are written in real form (logarithms of moduli and
+  arctangents) when every radical is real and positive somewhere on the
+  real line: `1/((x**2 + 1)*sqrt(x**2 + 2))` gives `atan(x*sqrt(x**2 +
+  2))/2` on the curve (`I*log((x*sqrt(x**2 + 2) + I)/(x**2 + 1))/2`
+  before), the derivative of `atan(sqrt(x) + sqrt(x + 1))` gives
+  `-atan(1/sqrt(x))/2`, `1/(x*(x**3 + 1)**(1/3))` and `1/((x**3 -
+  2)*(x**3 + 1)**(1/3))` have real logarithms and arctangents (complex
+  cube roots of unity and powers of the generator of a field of degree
+  six before). Each arctangent is the one of a few rotations of its
+  argument which changes sign the fewest times on the real domain
+  (`RealRadicals.arctangent`, read at sample points; the former test by
+  the real solver took seconds and often did not decide).
+- The SymPy face `curves_sympy` writes the logarithms as the native module
+  does (a `RootSum`, radicals, real form); SymPy's `CRootOf` only when the
+  explicit form is forced and none is found.
+- New helpers in `integrals/logsums.py`: `normal_radicals`
+  (`18**(1/3)` and `2**(1/3)*3**(2/3)` written alike), `RealRadicals`,
+  `real_logarithm`.
 
 ### Integration round, task A1
 
