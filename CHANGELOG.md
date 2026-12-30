@@ -8,6 +8,245 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 31, task S1 (antiderivatives with error functions)
+
+- New module `sympy_extras.integrals.risch.error_functions`: `erf_integral`
+  (an `ErfIntegral` with the antiderivative, the verdict and its reason),
+  `erf_antiderivative` and `is_erf_elementary` decide whether an integrand
+  of the Risch algorithm has an antiderivative in terms of elementary
+  functions and error functions (Cherry's algorithm, through the extension
+  of Liouville's theorem of Singer, Saunders and Caviness and the
+  parametric elementary integration of `risch/parametric.py`). Answers:
+  `exp(-x**2 + x)`, `x**2*exp(-x**2)`, `exp(-x**2)/x**2`, `exp(-1/x**2)/x**2`
+  (`erf`), `exp(x**2)` (`erfi`), `sin(x**2)`, `cos(x**2 + x)` (Fresnel `S`
+  and `C`, real), error functions in the integrand (`exp(-x**2)*erf(x)`,
+  `erf(x)**2`, `x*erf(x)`, `erfc(x)`), logarithms in the exponent
+  (`exp(-log(x)**2)`, the lognormal distribution and its moments),
+  rational powers of a linear function (`exp(-x)/sqrt(x)`,
+  `cos(x)/sqrt(x)`). Proofs that there is none: `exp(-x**2)/x`,
+  `exp(-x**2)*log(x)`, `exp(-x**2)/(exp(x) + 1)`, `erf(x)/x`, `erf(x)**3`,
+  `exp(-2*x**2)*erf(x)`, `exp(-x**3)`, `exp(-x)/x**(1/3)`. Before, the Risch
+  algorithm said "not elementary" only, and raised `NotImplementedError` on
+  integrands with an error function. `indefinite_integral` does not call
+  it yet. Undecided (`None`): logarithms in the exponent without an answer
+  in the window of shifts (Knowles' theorems), two error functions in the
+  integrand, normal denominators in the exponentials next to one,
+  irrational values in the square completions, other radicals.
+### Integration round 31, task S2 (logarithmic integrals)
+
+- New module `integrals/risch/logarithmic_integrals.py`: `li_integrate(f,
+  x)` decides whether `f`, in a tower of exponentials and logarithms over
+  `C(x)` (trigonometric and hyperbolic functions through exponentials), has
+  an antiderivative in elementary functions and logarithmic integrals, and
+  `li_antiderivative(f, x)` returns it (`None` otherwise). Cherry's
+  procedure on the theorem of Singer, Saunders and Caviness: the candidate
+  arguments `z` of `Ei(z)` are found level by level (from the residues over
+  a logarithm, from the zeros of `u + b` at the poles of the coefficients
+  and at infinity over an exponential) and their coefficients by the
+  parametric elementary integration of `parametric.py`. `exp(x)/x**2`,
+  `1/log(x)**2`, `exp(x)*log(x)`, `exp(2*x)/(x + 1)`, `exp(1/x)`,
+  `(x + 1)*exp(x)/(x + log(x))`, `log(log(x))`, `exp(x)/(x**3 + x + 1)`
+  (a `RootSum`) integrate; `sin(x)/x`, `cos(x)**3/x`, `sin(x)/x**2`,
+  `sinh(x)/x` give `Si`, `Ci`, `Shi`; `exp(x)/(x**2 + 1)` gives `Ei` of
+  complex arguments (documented decision). Proved to have no such
+  antiderivative: `exp(x)/log(x)`, `log(x)/(x + 1)`, `exp(x**2)`,
+  `1/log(log(x))`, `tan(x)/x`. Over an exponential of a non-rational
+  argument (`exp(exp(x))`, `x**x`) the candidates are not proved to be all
+  and a failure is `'undecided'`; integrands with parameters are not
+  decided. Every answer is checked by differentiation. Not yet called by
+  `indefinite_integral`.
+### Integration round 31, task S3 (dilogarithms)
+
+- New module `integrals/risch/polylogarithms.py`: Baddoura's decision
+  procedure for antiderivatives in elementary functions and dilogarithms
+  (in the criterion of Kaur and Srinivasan, Theorem 1.1 of
+  arXiv:2104.12504), for polynomials in logarithms, `atan`, `acot`,
+  `atanh` and `acoth` of rational functions. `dilog_integrate(f, x)`
+  returns a `DilogDecision` (`expressible` `True` with the antiderivative,
+  `False` with the proof that none exists, `None` outside the class or
+  for a verdict generic in parameters or radicals); `dilog_antiderivative(f, x)` the
+  antiderivative or `None`. Examples: `log(x**2 + 1)/x` integrates to
+  `-polylog(2, -x**2)/2`, `acoth(x)/x` to `(Li2(-1/x) - Li2(1/x))/2`,
+  `log(x)**2/(x - 1)**2` and `log(x)/(x**2 + x + 1)` in `Li2` (no method
+  of the Risch package answered them); `log(1 - x)**2/x`,
+  `log(x)*log(1 - x)/x` (on which the indefinite integrator spent 86 s),
+  `atan(x)**2/x` are proved to have none (they need the trilogarithm). Not
+  yet called by `indefinite_integral`.
+### Integration round 31, task L1 (indefinite elliptic integrals)
+
+- New module `integrals/elliptic_indefinite.py` with
+  `elliptic_antiderivative(f, x, assumptions=None)`: the indefinite
+  integral of a rational function of `x` and of the square root of a
+  squarefree cubic or quartic in Legendre's `elliptic_f`, `elliptic_e` and
+  `elliptic_pi`, where Trager's algorithm proves there is no elementary
+  one (they had no antiderivative; `indefinite_integral` does not call it
+  yet). `1/sqrt(x**3 + 1)` gives
+  `3**(3/4)*elliptic_f(acos((-x - 1 + sqrt(3))/(x + 1 + sqrt(3))), sqrt(3)/4 + 1/2)/3`,
+  `1/sqrt((1 - x**2)*(1 - k**2*x**2))` under `k < 1` gives
+  `elliptic_f(asin(x), k**2)` on `(-1, 1)`, `sqrt(1 - x**4)` gives
+  `x*sqrt(1 - x**4)/3 + sqrt(2)*elliptic_f(acos(-x), 1/2)/3`,
+  `1/((x - 2)*sqrt(x**3 - x))` a third kind. Trager's reduction splits off
+  the elementary part, a real Möbius map of each interval where the
+  radicand is positive (Jacobi's for even quartics, the cross ratio, the
+  cosine and tangent maps of Byrd–Friedman) and a Hermite reduction on
+  Legendre's curve give the rest; all configurations of the roots, roots
+  in radicals (cube roots, Ferrari's method when the resolvent cubic has a
+  rational root, biquadratics), symbolic coefficients with the signs
+  decided under the assumptions, several square roots whose product is
+  the root of a cubic or quartic. Every answer is checked by
+  differentiation on each interval. The answer is a `Piecewise` by
+  interval; see "Indefinite elliptic integrals by interval" in
+  `docs/conventions.md`.
+### Integration round 31, task L2 (trigonometric and hyperbolic elliptic integrals)
+
+- New `sympy_extras.integrals.elliptic_trigonometric`:
+  `trigonometric_elliptic_antiderivative(f, x)` integrates rational
+  functions of `sin(u)`, `cos(u)` (or `sinh(u)`, `cosh(u)`) and of one
+  square root of `p + q*sin(u)**2`, `p + q*cos(u) + r*sin(u)`,
+  `p + q*sinh(u)**2`, `p + q*cosh(u)` (and the forms written with
+  `cos(u)**2`, `cos(2*u)`, `sin(u)*cos(u)`) in `elliptic_f`, `elliptic_e`,
+  `elliptic_pi` and elementary functions, by Hermite's reduction on the
+  curve in `sin(t)**2` (`sine_reduction`), with parameters too. Examples:
+  `sin(x)**2/sqrt(1 - sin(x)**2/3)` gives
+  `-3*elliptic_e(x, 1/3) + 3*elliptic_f(x, 1/3)`,
+  `1/((1 + sin(x)**2)*sqrt(2 - sin(x)**2))` gives
+  `sqrt(2)*elliptic_pi(-1, x, 1/2)/2`, `1/sqrt(cos(x))` and `sqrt(cosh(x))`
+  integrate (they stayed unevaluated in `manualintegrate`).
+- The answers are real where the integrand is and continuous across
+  `pi/2 + k*pi`: `1/sqrt(1 - 4*sin(x)**2)` gives
+  `cos(x)*elliptic_f(asin(2*sin(x)), 1/4)/(2*sqrt(cos(x)**2))`
+  (`manualintegrate` gives `elliptic_f(x, 4)`, complex on
+  `(5*pi/6, 7*pi/6)` where the integrand is real); a characteristic
+  `n > 1` is written through `m/n` and a logarithm of a square. The
+  choices are in `docs/conventions.md`, *Amplitudes of the trigonometric
+  elliptic integrals*.
+### Integration round 31, task D1 (Bessel and Whittaker solutions by pullbacks)
+
+- New module `sympy_extras.solvers.special_pullbacks`:
+  `pullback_solutions(a, b, c, x)` solves `a y'' + b y' + c y = 0` with
+  rational coefficients in Bessel functions of the square root of a
+  rational function and in Whittaker functions of a rational function
+  (Debeerst, van Hoeij and Koepf, ISSAC 2008; van Hoeij and Yuan), or
+  returns `None`. Before, `solvers.special` recognised only the
+  arguments `a*(x - c)**k`. Examples: `J_n(x**2 + 1)`,
+  `J_n(sqrt(x**3 + x))` times `x**2*exp(x)`, `M_{kappa, mu}(x + 1/x)`,
+  `sqrt(x)*I_(1/3)(2*x**(3/2)/3)` for Airy's equation, the equation of
+  `Integral(exp(-x*t - 1/t), (t, 0, oo))` (`K_1(2*sqrt(x))/sqrt(x)`),
+  with parameters. The poles of the argument come from the irregular
+  singular points (summed over conjugate points), its zeros from the
+  regular ones; every answer is checked by an exact identity of the
+  invariants.
+- Gauge transformations of Bessel pullbacks, `sqrt(R)*(A*w + B*w')`, for
+  coefficients with rational numbers: the derivatives of Bessel
+  functions (`3*J_(-2/3)(x) - J_(1/3)(x)/x`), equations with apparent
+  singular points. `projective_gauge(r, s, x)` finds such a map between
+  two normal forms (an operator of order four solved at rational points
+  in exact arithmetic, checked exactly).
+- Also public: `bessel_pullback`, `whittaker_pullback` (the argument and
+  parameters of a normal form), `bessel_invariant`, `whittaker_invariant`.
+- The choices (modified functions for a negative leading coefficient,
+  the second solutions, the scope) are in `docs/conventions.md`,
+  *Bessel and Whittaker functions of a rational argument*.
+- Not yet called by `dsolve_linear`/`special_solutions`: the coordinator
+  adds the hook.
+### Integration round 31, task D2 (Gauss hypergeometric solutions by rational pullbacks)
+
+- New module `solvers/hypergeometric_pullbacks.py`:
+  `hypergeometric_pullback_solutions(a, b, c, x)` solves `a y'' + b y' + c
+  y = 0` (rational coefficients over `QQ`) with `W(x) 2F1(A, B; C; f(x))`,
+  `f` a rational function of degree up to 6 (`max_degree`), when the
+  normal form of the equation is the pullback of Gauss's equation by `f`
+  (`W'/W` rational: radical and exponential factors). The singular points
+  are distributed over the fibres of `0, 1, oo` by their exponent
+  differences (logarithms tested by Frobenius' recurrence over `QQ[x]/(P)`)
+  and the Riemann–Hurwitz formula; `f` is `c V0/Voo` from two fibres
+  without regular points (`c` from the invariant identity at rational
+  points), or comes from the quotient of the formal solutions at a
+  rational singular point (Imamoglu and van Hoeij), `f = Phi^-1(C s(x))`,
+  the constant `C` a rational root of the minors of the linear system of
+  `f = A/B`; every `f` is checked by `r = f'**2 R(f) - {f, x}/2` exactly.
+  `hypergeometric_pullback(r, x)` gives the pullback of a normal form,
+  `pullback_invariant(f, exponents, x)` the invariant of one. Examples:
+  the equation of `2F1(1/3, 2/3; 1; x**2*(3 - 2*x))` (four logarithmic
+  points, for which `special_solutions` answered `None`), Hesse's periods
+  `(1 - x**3) y'' - 3 x**2 y' - x y = 0` (`hyper((1/3, 1/3), (2/3,),
+  x**3)`), `2F1(1/2, 1/2; 1; 4 x (1 - x))` as `elliptic_k(4*x*(1 - x))`,
+  pullbacks of degree 4 (`x**4/(4*x - 3)`) and 6 (`x**4*(3 - 2*x**2)`),
+  the period equations of five of Zagier's six sporadic Apéry-like
+  families (Franel's numbers: `hyper((1/3, 2/3), (1,), 27*x/(4*x +
+  1)**3)/(4*x + 1)`; Apéry's equation for `zeta(2)` needs degree 12).
+  Not searched: pullbacks over number fields, gauge transformations `y ->
+  r0 y + r1 y'`, reducible Gauss equations (see `docs/conventions.md`,
+  *Hypergeometric solutions by rational pullbacks*).
+### Integration round 31, task D3
+
+- New module `sympy_extras.solvers.third_order`: third order linear ODEs
+  with rational coefficients solved through second order ones.
+  `third_order_solutions(coefficients, x)` returns a basis or `None`:
+  - a symmetric square of a second order equation
+    (`symmetric_square_root`, van Hoeij's formulas): the products of its
+    solutions, e.g. `besselj(nu, x)**2, besselj(nu, x)*bessely(nu, x),
+    bessely(nu, x)**2` for the square of Bessel's equation, Clausen's
+    `3F2(1/3, 2/3, 1/2; 1, 1; x)` as `hyper((1/6, 1/3), (1,), x)**2` and
+    its companions, products of Airy functions;
+  - generalized hypergeometric equations `0F2`, `1F2`, `2F2`, `3F2` of an
+    argument `lam*(x - c)**k` or `lam/x**k` (`hypergeometric_third_order`):
+    `y''' = x*y` gives `hyper((), (1/2, 3/4), x**4/64)` and its companions;
+  - equations gauge equivalent to a symmetric square, van Hoeij's
+    ReduceOrder 3 -> 2 (ISSAC 2007): `reduce_to_second_order`, with the
+    conics over `Q(x)` solved by the lattice method of van Hoeij and
+    Cremona (`conic_point`) and the gauge transformations with their
+    inverses (`gauge_image`). Van Hoeij's example reduces to
+    `D**2 - (4*x - 2)/x`, as in the paper.
+
+  Before, no solver of the library solved these equations (`dsolve_linear`
+  finds no solution of an irreducible third order equation without
+  hyperexponential solutions); `dsolve_linear` does not call the module
+  yet. Conventions in `docs/conventions.md`, "Third order linear
+  equations".
+### Integration round 31, task D4 (closed forms of D-finite definite integrals)
+
+- `holonomic_integral`, `dfinite_integral` and `reduction_integral` fix the
+  constants of the solution of the equation in the parameter on each
+  interval of a real parameter between the singular points of the
+  equation, by the behaviour of the integral at the ends (dominated
+  convergence, the leading term at infinity by Laplace's method) and values
+  inside, in the new module `sympy_extras.integrals.holonomic_constants`;
+  the value is a `Piecewise` of the intervals when it differs between them.
+  `1/sqrt((1 - x**2)*(1 - t**2*x**2))` over `(0, 1)` gives
+  `elliptic_k(t**2)`, `sqrt(1 - t**2*x**2)/sqrt(1 - x**2)` gives
+  `elliptic_e(t**2)` (was a long hypergeometric expression),
+  `exp(-t*x - 1/x)` over `(0, oo)` gives `2*besselk(1, 2*sqrt(t))/sqrt(t)`
+  (constants with Bessel functions at 2 before).
+- `dfinite_integral` rewrites sines and cosines of `x` by `u = tan(x/2)`
+  and exponentials and hyperbolic functions of `x` by `u = exp(x)`
+  (`substitutions`): `exp(t*cos(x))` over `(0, pi)` gives
+  `pi*besseli(0, t)`, over `(0, 2*pi)` `2*pi*besseli(0, t)`,
+  `exp(t*cos(x))*cos(x)` `pi*besseli(1, t)`, `cos(t*sin(x))`
+  `pi*besselj(0, t)`, `exp(-t*cosh(x))` over `(0, oo)` `besselk(0, t)`
+  (all `None` before); `cos(t*x)/sqrt(1 - x**2)` over `(0, 1)` gives
+  `pi*besselj(0, t)/2` (was `None`).
+- New `shift_telescoper` and `shift_integral` in
+  `sympy_extras.integrals.telescoping`: integrands with the parameter only
+  in exponents (`x**(t - 1)*g(x)`, Euler's integrals) by a recurrence in
+  `t` solved with Gamma functions, unique by Wielandt's argument, with the
+  convergence condition: `x**(t - 1)*exp(-x**2)` over `(0, oo)` gives
+  `gamma(t/2)/2`, `x**(t + 3)*(1 - x)**(2*t)` over `(0, 1)`
+  `gamma(t + 4)*gamma(2*t + 1)/gamma(3*t + 5)`, `x**(t - 2)*(1 - x)`
+  `1/(t*(t - 1))` under `t > 1`; `dfinite_integral` uses it.
+- `holonomic_integral` falls back on the reduction-based telescoper when the
+  Almkvist–Zeilberger ansatz finds none; `chyzak` takes factors with
+  rational arguments and algebraic powers (`closure(..., rational=True)`).
+- Fixed: a boundary term of the certificate which oscillates at an end
+  (`AccumBounds(-1/t, 1/t)` for `sin(t*x)/(x*(1 + x**2))` over `(0, oo)`)
+  was taken as the right-hand side of the equation; such equations are now
+  refused.
+- Fixed: the bound on the denominator of the Almkvist–Zeilberger
+  certificate took the residue of the logarithmic derivative at the roots
+  of an irreducible factor of degree two or more without the derivative of
+  the factor, and missed poles of the certificate there (no first-order
+  recurrence for `x**(t - 1)*(x**2 + x + 1)*exp(-x)`).
+
 ### Integration round 30, task C1 (constants in the Risch algorithm)
 
 - `risch_integrate` builds powers with a constant irrational exponent as

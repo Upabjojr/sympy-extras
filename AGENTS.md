@@ -472,6 +472,12 @@ sympy_extras/
         validated_sympy.py   the SymPy face of validated, used by definite
         risch/               the transcendental Risch algorithm ported from Aaron Meurer's SymPy pull requests (exports
                              nothing: import the modules)
+            error_functions.py erf_integral, erf_antiderivative, is_erf_elementary: antiderivatives with erf, erfi and
+                             Fresnel integrals, or proofs that none exist (Cherry; Singer–Saunders–Caviness; native)
+            logarithmic_integrals.py li_integrate, li_antiderivative: antiderivatives with Ei, li, Si, Ci, Shi, Chi or
+                             proofs that none exist (Cherry; Singer–Saunders–Caviness; native)
+            polylogarithms.py dilog_integrate, dilog_antiderivative: elementary functions and dilogarithms over
+                             towers of log/atan/atanh (Baddoura; Kaur–Srinivasan; native)
             tower.py         RationalFunction (C(x, t1, ..., tn) over QQ(I, sqrt(p)), canonical fractions), TowerPoly
                              (k[t] dense, SymPy's Poly interface), TowerDomain: the arithmetic of the tower (native)
             risch.py         DifferentialExtension (manual towers by .manual), derivation, hermite_reduce, residue_reduce,
@@ -584,6 +590,10 @@ sympy_extras/
                              QQ(r), the square roots of the maps adjoined), the partial fractions by Taylor
                              coefficients at the known roots (decompose), sign_on_interval (the sign of an
                              element on an interval of the one parameter, by real root isolation)
+        elliptic_indefinite.py elliptic_antiderivative: indefinite R(x, sqrt(P)), P a cubic or quartic, by intervals in
+                             Legendre's F, E, Pi (native)
+        elliptic_trigonometric.py trigonometric_elliptic_antiderivative, sine_reduction: R(sin, cos) times one square
+                             root (also sinh, cosh) in F, E, Pi with real amplitudes (native)
         elliptic_sympy.py    the SymPy face of elliptic, used by definite
         tests/
     solvers/                 solvers extending sympy.solvers (exports nothing: import the modules)
@@ -671,6 +681,14 @@ sympy_extras/
         special_check.py     solves_by_special_odes, second_order_equation: a solution with hyper, meijerg, Bessel,
                              Whittaker, orthogonal polynomial or elliptic functions checked through their own
                              differential equations (native; the hook of ode._checkodesol)
+        special_pullbacks.py pullback_solutions, bessel_pullback, whittaker_pullback, projective_gauge: Bessel and
+                             Whittaker functions of a rational argument or its square root, with gauge transformations
+                             (Debeerst–van Hoeij–Koepf, van Hoeij–Yuan; native)
+        third_order.py       third_order_solutions, symmetric_square_root, reduce_to_second_order: third order
+                             equations through second order ones, 0F2..3F2 (van Hoeij 2007; native)
+        hypergeometric_pullbacks.py hypergeometric_pullback_solutions, hypergeometric_pullback, pullback_invariant,
+                             HypergeometricPullback: second order equations solved by 2F1 of a rational function of
+                             degree <= 6 (Kunwar–van Hoeij, Imamoglu–van Hoeij; native, over QQ, projective equivalence)
         _special_values.py   the isolated values of the parameters of ODE solutions: general_solution_cases, basis_cases,
                              solution_cases, solution_jacobian, ode_order (native, with the native
                              sympy_extras._special_values)

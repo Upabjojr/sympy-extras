@@ -910,7 +910,12 @@ def special_solutions(equation: Basic, f: AppliedUndef) -> Optional[list[Expr]]:
     powers, exponent = prefactor
     found = _bessel(r, x) or _whittaker(r, x) or _hypergeometric(r, x, powers)
     if not found:
-        return None
+        # Bessel and Whittaker functions of a rational argument or of its
+        # square root, then Gauss's function of a rational function of
+        # degree at most 6 (integration round 31, tasks D1 and D2)
+        from .hypergeometric_pullbacks import hypergeometric_pullback_solutions
+        from .special_pullbacks import pullback_solutions
+        return pullback_solutions(a2, a1, a0, x) or hypergeometric_pullback_solutions(a2, a1, a0, x, seconds=10)
     solutions: list[Expr] = []
     for z in found:
         moved = z.times(powers, exponent)

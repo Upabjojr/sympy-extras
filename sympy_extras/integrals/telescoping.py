@@ -99,6 +99,7 @@ References
 """
 from __future__ import annotations
 
+import math
 from fractions import Fraction
 from typing import Final, Optional, Sequence
 
@@ -107,11 +108,12 @@ from sympy_extras.assumptions.ask import Assumptions
 from sympy_extras.assumptions.limits import limit
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.logic import Boolean, BooleanTrue, to_boolean
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Function, diff, expand
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, NaN, ComplexInfinity, Number, Rational, nan, oo, zoo
-from sympy_extras.core.power import Pow
+from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp
@@ -129,9 +131,11 @@ from sympy_extras.polys.rings import PolyElement, PolyRing
 from sympy_extras.settings import settings
 from sympy_extras.simplify.simplify import simplify
 from .conditions import ConditionalValue
+from .holonomic_constants import Interval
 
 __all__ = ['DifferentialTelescoper', 'logarithmic_derivative', 'is_hyperexponential',
-           'almkvist_zeilberger', 'holonomic_ode', 'holonomic_integral']
+           'almkvist_zeilberger', 'holonomic_ode', 'holonomic_integral', 'ShiftTelescoper', 'shift_telescoper',
+           'shift_integral']
 
 _ZERO = Integer(0)
 _ONE = Integer(1)
@@ -549,10 +553,14 @@ def _denominator_bound(K: _Context, A: KPoly, B: KPoly, denominators: Sequence[K
             m = order_s - 1
             if k == 1:
                 # a simple pole of q with a positive integer residue rho
-                # allows a pole of order rho of R (the leading terms cancel)
+                # allows a pole of order rho of R (the leading terms cancel);
+                # the residue at a root of d is A/(cofactor*d') there (the
+                # bug: without d' the residue at the roots of x**2 + x + 1
+                # was 1 + 2*x, not 1, and x**(t - 1)*(x**2 + x + 1)*exp(-x)
+                # got no first-order recurrence)
                 cofactor = B.quo(d)
                 try:
-                    residue: Optional[KPoly] = (A*cofactor.invert(d)).rem(d)
+                    residue: Optional[KPoly] = (A*(cofactor*d.diff()).invert(d)).rem(d)
                 except _POLYNOMIAL_FAILURES:
                     residue = None
                 if residue is not None and residue.degree <= 0:
@@ -601,7 +609,15 @@ def _telescope(q: Expr, p: Expr, x: Symbol, t: Symbol, order: int) -> Optional[t
     ps: list[Expr] = [_ONE]
     for _ in range(order):
         ps.append(cancel(diff(ps[-1], t) + p*ps[-1]))
-    K = _context([q] + ps, x)
+    return _telescope_on(q, ps, x, t)
+
+
+def _telescope_on(q: Expr, ps: Sequence[Expr], x: Symbol, t: Symbol) -> Optional[tuple[list[Expr], Expr]]:
+    """``(a_0, ..., a_J, R)`` with ``R' + q R = sum_j a_j p_j`` for the
+    rational functions ``p_j`` (``d^j F/dt^j / F``, or ``F(t + j)/F(t)``
+    for a recurrence), ``None`` when there is none with a rational
+    ``R``."""
+    K = _context([q] + list(ps), x)
     if K is None:
         return None
     try:
@@ -760,8 +776,16 @@ def almkvist_zeilberger(F: ExprLike, x: Symbol, t: Symbol, max_order: int = 4,
 # The differential equation of the integral, and its solution
 
 def _boundary(G: Expr, x: Symbol, point: Expr, direction: str, assumptions: Assumptions) -> Optional[Expr]:
+    """The limit of the certificate at an end of a piece of the range;
+    ``None`` when it is infinite or does not exist (the bug: the
+    certificate ``-sin(t*x)/t`` of ``sin(t*x)/(x*(1 + x**2))`` oscillates at
+    infinity, and the equation came out with the right-hand side
+    ``AccumBounds(-1/t, 1/t)``)."""
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.core.limits import Limit
     value = attempt(lambda: limit(G, x, point, direction, assumptions), settings.timeout, native=True)
-    if value is None or value.has(nan, zoo, oo, -oo, NaN, ComplexInfinity, Piecewise) or value.has(x):
+    if value is None or value.has(nan, zoo, oo, -oo, NaN, ComplexInfinity, Piecewise, AccumBounds, Limit) \
+            or value.has(x):
         return None
     return value
 
@@ -902,21 +926,14 @@ def _solve_constants(equations: list[Expr], constants: list[Symbol]) -> Optional
     return [reduced[i][-1] for i in range(len(constants))]
 
 
-def _solve(coefficients: Sequence[Expr], equation: Eq, F: Expr, x: Symbol, a: Expr, b: Expr, t: Symbol,
-           assumptions: Assumptions) -> Optional[Expr]:
-    """The solution of the equation of the integral with its constants
-    fixed by the initial values at ``t0`` (``1``, ``2``, ``1/2``, ``3``,
-    the first at which they are found), ``None`` when a step fails."""
-    rhs = as_expr(equation.rhs)
-    general = _general_solution(coefficients, rhs, t, equation)
-    if general is None:
-        return None
+def _solve_at_points(coefficients: Sequence[Expr], general: tuple[Expr, list[Symbol]], F: Expr, x: Symbol,
+                     a: Expr, b: Expr, t: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """The solution with its constants fixed by the initial values at
+    ``t0`` (``1``, ``2``, ``1/2``, ``3``, the first at which they are
+    found): for a parameter not known to be real, ``None`` when a step
+    fails."""
     solution, constants = general
     order = len(coefficients) - 1
-    if len(constants) != order:
-        return None
-    if not constants:
-        return solution
     for t0 in (_ONE, Integer(2), Rational(1, 2), Integer(3)):
         values = _initial_values(F, x, a, b, t, t0, order, assumptions)
         if values is None:
@@ -928,6 +945,179 @@ def _solve(coefficients: Sequence[Expr], equation: Eq, F: Expr, x: Symbol, a: Ex
         assignment: dict[Basic, Basic] = dict(zip(constants, solved))
         return as_expr(solution._xreplace_evaluated(assignment))
     return None
+
+
+def _split(solution: Expr, constants: Sequence[Symbol]) -> Optional[tuple[Expr, list[Expr]]]:
+    """The particular solution and the basis of a general solution linear
+    in the constants."""
+    zeros: dict[Basic, Basic] = {c: _ZERO for c in constants}
+    particular = as_expr(solution._xreplace_evaluated(zeros))
+    basis = [diff(solution, c) for c in constants]
+    if any(y.has(*constants) or y == _ZERO for y in basis):
+        return None
+    return particular, basis
+
+
+def _solutions(coefficients: Sequence[Expr], equation: Eq, F: Expr, x: Symbol, a: Expr, b: Expr, t: Symbol,
+               assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """The integral as the solution of its equation, piece by piece: on
+    each interval of the real parameter between the singular points of
+    the equation the constants are fixed by
+    :func:`~sympy_extras.integrals.holonomic_constants.fixed_constants`
+    (the behaviour at the ends of the interval by dominated convergence,
+    the values at points inside), each value tidied and checked
+    numerically on its interval when ``settings.numerical_checks`` is on.
+    An interval on which the conditions do not fix the constants is left
+    out of the condition (a value confirmed there by quadrature would be a
+    numerical identity only). For a parameter not known
+    to be real the constants are fixed at one point, as before, and the
+    value is claimed unconditionally. ``None`` when nothing is found."""
+    from .holonomic_constants import fixed_constants, intervals, parameter_domain, singular_points
+    from .marichev import tidy
+    from sympy_extras.core.logic import or_
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    rhs = as_expr(equation.rhs)
+    general = _general_solution(coefficients, rhs, t, equation)
+    if general is None:
+        return None
+    solution, constants = general
+    order = len(coefficients) - 1
+    if len(constants) != order:
+        return None
+    domain = parameter_domain(t, assumptions)
+    points = None if domain is None else singular_points(coefficients, rhs, t, domain)
+    split = _split(solution, constants) if constants else (solution, [])
+    if domain is None or points is None or split is None:
+        if not constants:
+            value: Optional[Expr] = solution
+        else:
+            value = _solve_at_points(coefficients, general, F, x, a, b, t, assumptions)
+        if value is None:
+            return None
+        value = tidy(value, assumptions)
+        if value.has(nan, zoo, oo, -oo, Piecewise) or not _verified(value, F, x, a, b, assumptions):
+            return None
+        return ConditionalValue(value)
+    particular, basis = split
+    pieces = intervals(domain, points)
+    vectors: list[Optional[list[Expr]]] = [fixed_constants(particular, basis, constants, F, x, a, b, t, J, assumptions)
+                                           for J in pieces]
+    # the same solution on two intervals (its constants agree, decided as
+    # the zeros of linear algebra are): written with the simpler constants
+    # (elliptic_k(t**2) for t > 1 too, not a combination of the complete
+    # elliptic integrals at t = 2 and t = 3)
+    for i, vector in enumerate(vectors):
+        for j, simpler in enumerate(vectors):
+            if vector is None or simpler is None or i == j or _size(simpler) >= _size(vector):
+                continue
+            if _same_constants(vector, simpler):
+                vectors[i] = vector = simpler
+    found: list[Optional[Expr]] = []
+    for J, fixed in zip(pieces, vectors):
+        candidate: Optional[Expr] = None
+        if fixed is not None:
+            raw = add(particular, *[mul(c, y) for c, y in zip(fixed, basis)])
+            candidate = tidy(raw, assumptions, J.condition(t))
+            if candidate.has(nan, zoo, oo, -oo, Piecewise) or not _verified_on(candidate, F, x, a, b, t, J,
+                                                                                 assumptions):
+                candidate = None
+        found.append(candidate)
+    if all(v is None for v in found):
+        return None
+    # the same value on both sides of a singular point at which it and the
+    # integral are continuous (an apparent singularity, 2*t**2 - 1 for
+    # x**2*exp(-x**2)*cos(2*t*x)) holds there too: the intervals are joined
+    joined: list[tuple[Interval, Optional[Expr]]] = [(pieces[0], found[0])]
+    for J, value_on in zip(pieces[1:], found[1:]):
+        previous, value_before = joined[-1]
+        if value_on is not None and value_on == value_before and \
+                _continuous_across(value_on, F, x, a, b, t, previous, J, assumptions):
+            joined[-1] = (Interval(previous.lower, J.upper), value_on)
+        else:
+            joined.append((J, value_on))
+    if len(joined) == 1 and joined[0][1] is not None:
+        return ConditionalValue(joined[0][1])
+    # one branch per value, its intervals joined
+    branches: list[tuple[Expr, Boolean]] = []
+    for J, value_on in joined:
+        if value_on is None:
+            continue
+        for i, (v, c) in enumerate(branches):
+            if v == value_on:
+                branches[i] = (v, or_(c, J.condition(t)))
+                break
+        else:
+            branches.append((value_on, J.condition(t)))
+    if len(branches) == 1:
+        return ConditionalValue(branches[0][0], branches[0][1])
+    condition: Boolean = branches[0][1]
+    for _, c in branches[1:]:
+        condition = or_(condition, c)
+    return ConditionalValue(piecewise(*branches), condition)
+
+
+def _continuous_across(value: Expr, F: Expr, x: Symbol, a: Expr, b: Expr, t: Symbol, left: Interval,
+                       right: Interval, assumptions: Assumptions) -> bool:
+    """Whether the value and the integral are continuous at the common end
+    ``s`` of two adjacent intervals: the value finite at ``s`` and equal to
+    its one-sided limits, the integral dominated on both sides
+    (:func:`~sympy_extras.integrals.holonomic_constants.end_behaviour`)."""
+    from .holonomic_constants import end_behaviour
+    s = left.upper
+    at = as_expr(value.subs(t, s))
+    if at.has(nan, zoo, oo, -oo):
+        return False
+    for direction in '+-':
+        side = attempt(lambda: limit(value, t, s, direction, assumptions), settings.timeout, native=True)
+        if side is None or cancel(side - at) != _ZERO:
+            return False
+    for J, direction in ((right, '+'), (left, '-')):
+        if attempt(lambda: end_behaviour(F, x, a, b, t, s, direction, J, assumptions, value=False),
+                   settings.timeout, native=True) is None:
+            return False
+    return True
+
+
+def _size(values: Sequence[Expr]) -> int:
+    """The number of nodes of the expressions."""
+    from sympy_extras.core.basic import preorder_traversal
+    return sum(1 for v in values for _ in preorder_traversal(v))
+
+
+def _same_constants(first: Sequence[Expr], second: Sequence[Expr]) -> bool:
+    """Whether two vectors of constants are equal (each difference zero
+    as :func:`~sympy_extras.solvers.recurr._is_zero` decides)."""
+    from sympy_extras.solvers.recurr import _is_zero
+    try:
+        return all(_is_zero(cancel(p - q)) for p, q in zip(first, second))
+    except _POLYNOMIAL_FAILURES:
+        return False
+
+
+def _solve(coefficients: Sequence[Expr], equation: Eq, F: Expr, x: Symbol, a: Expr, b: Expr, t: Symbol,
+           assumptions: Assumptions) -> Optional[Expr]:
+    """The solution of the equation of the integral (see
+    :func:`_solutions`) when it holds for every value of the parameter,
+    ``None`` otherwise."""
+    found = _solutions(coefficients, equation, F, x, a, b, t, assumptions)
+    if found is None or not isinstance(found.condition, BooleanTrue):
+        return None
+    return found.value
+
+
+def _verified_on(value: Expr, F: Expr, x: Symbol, a: Expr, b: Expr, t: Symbol, J: Interval,
+                 assumptions: Assumptions) -> bool:
+    """Whether the numerical check (when it is on) does not reject the
+    value on the interval ``J`` of the parameter (three samples)."""
+    if not settings.numerical_checks:
+        return True
+    from .definite import verify_numerically
+    on: list[Boolean] = [J.condition(t)]
+    if isinstance(assumptions, (Boolean, bool)):
+        on.append(to_boolean(assumptions))
+    elif assumptions is not None:
+        on.extend(to_boolean(c) for c in assumptions)
+    return verify_numerically(value, F, x, a, b, on, samples=3) is not False
 
 
 def _verified(value: Expr, F: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> bool:
@@ -943,11 +1133,19 @@ def holonomic_integral(F: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, t: Symb
                        assumptions: Assumptions = None) -> Optional[ConditionalValue]:
     """``Integral(F, (x, a, b))`` as a function of the parameter ``t`` by
     the holonomic method: the differential equation of
-    :func:`holonomic_ode` solved by the linear ODE solvers (SymPy's
-    ``dsolve`` when they do not solve it), its constants fixed by the
-    values of the integral and its derivatives at a point ``t0`` (``1``,
-    ``2``, ``1/2``, ``3``, the first at which
-    :func:`~sympy_extras.integrals.definite.definite_integral` gives them).
+    :func:`holonomic_ode` (the telescoper of
+    :func:`~sympy_extras.integrals.reduction.reduction_telescoper` when the
+    ansatz finds none) solved by the linear ODE solvers, its constants
+    fixed on each interval of the real parameter between the singular
+    points of the equation by the behaviour of the integral at the ends of
+    the interval (dominated convergence) and by its values at points
+    inside computed by
+    :func:`~sympy_extras.integrals.definite.definite_integral`
+    (:mod:`~sympy_extras.integrals.holonomic_constants`). The value is a
+    ``Piecewise`` of the intervals when it differs from one to another,
+    under the condition that the parameter lies in one which got a value;
+    for a parameter not known to be real the constants are fixed at one
+    point (``1``, ``2``, ``1/2``, ``3``) and the value is unconditional.
 
     The value holds where the integral converges and may be
     differentiated under the integral sign; it is checked numerically
@@ -960,7 +1158,7 @@ def holonomic_integral(F: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, t: Symb
     ========
 
     >>> from sympy_extras.core import symbols, oo
-    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.functions import exp, sqrt
     >>> from sympy_extras.integrals.telescoping import holonomic_integral
     >>> from sympy_extras.settings import configure
     >>> x = symbols('x')
@@ -968,21 +1166,453 @@ def holonomic_integral(F: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, t: Symb
     >>> with configure(numerical_checks=False):
     ...     holonomic_integral(x*exp(-t*x**2), x, 0, oo, t)
     ConditionalValue(1/(2*t))
+    >>> holonomic_integral(exp(t*x)/sqrt(1 - x**2), x, -1, 1, t)
+    ConditionalValue(pi*besseli(0, t))
     """
-    from .marichev import tidy
     F_ = to_expr(F)
     a_, b_ = to_expr(a), to_expr(b)
     telescoper = almkvist_zeilberger(F_, x, t)
+    if telescoper is None:
+        from .reduction import reduction_telescoper
+        telescoper = reduction_telescoper(F_, x, t)
     if telescoper is None:
         return None
     equation = _equation(telescoper.coefficients, telescoper.certificate*F_, x, a_, b_, t, assumptions, 'I')
     if equation is None:
         return None
-    solution = _solve(telescoper.coefficients, equation, F_, x, a_, b_, t, assumptions)
-    if solution is None:
-        return None
-    value = tidy(solution, assumptions)
-    if not _verified(value, F_, x, a_, b_, assumptions):
-        return None
-    return ConditionalValue(value)
+    return _solutions(telescoper.coefficients, equation, F_, x, a_, b_, t, assumptions)
 
+
+# ---------------------------------------------------------------------------
+# Recurrences in the parameter: integrals of Mellin type
+
+class ShiftTelescoper:
+    """A recurrence ``sum_j a_j(t) F(x, t + j) = d(R F)/dx`` for an
+    integrand hyperexponential in ``x`` whose quotient
+    ``sigma = F(x, t + 1)/F(x, t)`` is a rational function of ``x`` free of
+    ``t`` (the parameter in exponents: ``x**(t - 1)*(1 - x)**2``); the
+    integral then satisfies ``sum_j a_j(t) I(t + j) = [R F]_a^b``.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.integrals.telescoping import shift_telescoper
+    >>> x, t = symbols('x t')
+    >>> shift_telescoper(x**(t - 1)*exp(-x), x, t)
+    ShiftTelescoper([-t, 1], -x)
+    """
+
+    def __init__(self, term: Expr, x: Symbol, t: Symbol, coefficients: Sequence[Expr], certificate: Expr) -> None:
+        self.term: Final[Expr] = term
+        self.x: Final[Symbol] = x
+        self.t: Final[Symbol] = t
+        self.coefficients: Final[list[Expr]] = list(coefficients)
+        self.certificate: Final[Expr] = certificate
+
+    @property
+    def order(self) -> int:
+        return len(self.coefficients) - 1
+
+    def __repr__(self) -> str:
+        return "ShiftTelescoper(%s, %s)" % (self.coefficients, self.certificate)
+
+
+class _ShiftStructure:
+    """``F = F_0(x)*prod_i b_i(x)**(k_i*t + c_i)``: the factor ``F_0`` free
+    of ``t``, the bases ``b_i`` (rational functions of ``x``) with their
+    exponents ``k_i*t + c_i`` (``k_i`` an integer), and the logarithmic
+    derivative ``q`` of ``F`` in ``x``."""
+
+    def __init__(self, rest: Expr, powers: list[tuple[Expr, Expr]], slopes: list[Integer], q: Expr) -> None:
+        self.rest: Final[Expr] = rest
+        self.powers: Final[list[tuple[Expr, Expr]]] = powers
+        self.slopes: Final[list[Integer]] = slopes
+        self.q: Final[Expr] = q
+
+    def quotient(self) -> Expr:
+        """``sigma = F(x, t + 1)/F(x, t) = prod_i b_i**k_i``."""
+        return cancel(mul(*[pow(b, k) for (b, _), k in zip(self.powers, self.slopes)]))
+
+
+def _shift_structure(F: Expr, x: Symbol, t: Symbol) -> Optional[_ShiftStructure]:
+    """The structure of an integrand in which ``t`` occurs only in
+    exponents ``k*t + c`` of rational functions of ``x``, ``k`` an integer,
+    the rest hyperexponential in ``x``; ``None`` otherwise."""
+    powers: list[tuple[Expr, Expr]] = []
+    slopes: list[Integer] = []
+    q_terms: list[Expr] = []
+    rest: list[Expr] = []
+    for factor in Mul.make_args(F):
+        if not isinstance(factor, Expr):
+            return None
+        if not factor.has(t):
+            rest.append(factor)
+            continue
+        if not isinstance(factor, Pow) or factor.base.has(t) or factor.exp.is_polynomial(t) is not True:
+            return None
+        base, exponent = factor.base, factor.exp
+        k = diff(exponent, t)
+        if not isinstance(k, Integer) or k == _ZERO or base.is_rational_function(x) is not True \
+                or base.free_symbols - {x}:
+            return None
+        powers.append((base, exponent))
+        slopes.append(k)
+        q_terms.append(exponent*diff(base, x)/base)
+    if not powers:
+        return None
+    F_0 = mul(*rest)
+    q_rest = logarithmic_derivative(F_0, x) if rest else _ZERO
+    if q_rest is None:
+        return None
+    try:
+        q = cancel(add(q_rest, *q_terms))
+    except _POLYNOMIAL_FAILURES:
+        return None
+    if q.is_rational_function(x) is not True:
+        return None
+    return _ShiftStructure(F_0, powers, slopes, q)
+
+
+def shift_telescoper(F: ExprLike, x: Symbol, t: Symbol, max_order: int = 4) -> Optional[ShiftTelescoper]:
+    """The recurrence of least order (at most ``max_order``) of
+    :class:`ShiftTelescoper` for an integrand in which ``t`` occurs only in
+    exponents of rational functions of ``x``, found as the
+    Almkvist–Zeilberger certificate with ``F(x, t + j)/F(x, t) = sigma**j``
+    in place of the derivatives (the mixed discrete–continuous case of
+    [AZ]_, a recurrence in ``t`` for an integral in ``x``); ``None`` when
+    there is none.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.integrals.telescoping import shift_telescoper
+    >>> x, t = symbols('x t')
+    >>> shift_telescoper(x**(t - 1)*exp(-x**2), x, t).coefficients
+    [-t, 0, 2]
+
+    A telescoper of order zero is an antiderivative:
+
+    >>> shift_telescoper(x*(1 - x**2)**(t - 1), x, t)
+    ShiftTelescoper([1], (x**2 - 1)/(2*t*x))
+    """
+    F_ = to_expr(F)
+    structure = _shift_structure(F_, x, t)
+    if structure is None:
+        return None
+    sigma = structure.quotient()
+    if sigma.is_rational_function(x) is not True or not sigma.has(x):
+        return None
+    for order in range(max_order + 1):
+        ps = [cancel(sigma**j) for j in range(order + 1)]
+        found = _telescope_on(structure.q, ps, x, t)
+        if found is not None:
+            coefficients, certificate = found
+            return ShiftTelescoper(F_, x, t, coefficients, certificate)
+    return None
+
+
+def _linear_roots(p: Expr, t: Symbol) -> Optional[tuple[Expr, list[Fraction]]]:
+    """The leading coefficient and the roots, with multiplicity, of a
+    polynomial in ``t`` which splits into linear factors over the
+    rationals; ``None`` otherwise."""
+    from sympy_extras.polys.polytools import factor_list
+    try:
+        constant, factors = factor_list(p, t)
+    except _POLYNOMIAL_FAILURES:
+        return None
+    lead: Expr = constant
+    roots: list[Fraction] = []
+    for factor, power in factors:
+        if not isinstance(power, Integer):
+            return None
+        multiplicity = int(power)
+        try:
+            coefficients = Poly(factor, t).all_coeffs()
+        except _POLYNOMIAL_FAILURES:
+            return None
+        if len(coefficients) == 1:
+            lead = lead*coefficients[0]**multiplicity
+            continue
+        root = cancel(-coefficients[1]/coefficients[0]) if len(coefficients) == 2 else None
+        if not isinstance(root, Rational):
+            return None
+        lead = lead*coefficients[0]**multiplicity
+        roots.extend([Fraction(root.p, root.q)]*multiplicity)
+    return lead, roots
+
+
+class _GammaSolution:
+    """``h(t) = c**(t/J)*prod_i Gamma((t - alpha_i)/J)/prod_j
+    Gamma((t - beta_j)/J)``, a solution of ``h(t + J) = rho(t) h(t)`` for
+    ``rho = c*prod_i (t - alpha_i)/prod_j (t - beta_j)`` times a power of
+    ``J``."""
+
+    def __init__(self, value: Expr, step: int, alphas: list[Fraction], betas: list[Fraction]) -> None:
+        self.value: Final[Expr] = value
+        self.step: Final[int] = step
+        self.alphas: Final[list[Fraction]] = alphas
+        self.betas: Final[list[Fraction]] = betas
+
+    def largest_pole(self, below: Fraction) -> Optional[Fraction]:
+        """The largest real pole of ``h`` not above ``below``: a point
+        ``alpha_i - J*n`` where more Gamma functions of the numerator than
+        of the denominator have a pole; ``None`` when there is none."""
+        J = self.step
+        everything = self.alphas + self.betas
+        if not everything:
+            return None
+        floor_ = min(everything) - J
+        candidates: set[Fraction] = set()
+        for alpha in self.alphas:
+            s = alpha
+            while s >= floor_:
+                if s <= below:
+                    candidates.add(s)
+                s = s - J
+        for s in sorted(candidates, reverse=True):
+            order = sum(1 for alpha in self.alphas if _poles_at(alpha, s, J)) - \
+                sum(1 for beta in self.betas if _poles_at(beta, s, J))
+            if order > 0:
+                return s
+        return None
+
+
+def _poles_at(alpha: Fraction, s: Fraction, J: int) -> bool:
+    """Whether ``Gamma((t - alpha)/J)`` has a pole at ``t = s``."""
+    n = (alpha - s)/J
+    return n.denominator == 1 and n >= 0
+
+
+def _gamma_solution(rho: Expr, step: int, t: Symbol) -> Optional[_GammaSolution]:
+    """The solution of ``h(t + step) = rho(t) h(t)`` of
+    :class:`_GammaSolution`; ``None`` when ``rho`` does not split over the
+    rationals or ``c`` is not positive."""
+    from sympy_extras.functions.special.gamma_functions import gamma
+    numerator, denominator = together(rho).as_numer_denom()
+    top = _linear_roots(numerator, t)
+    bottom = _linear_roots(denominator, t)
+    if top is None or bottom is None:
+        return None
+    (lead_top, alphas), (lead_bottom, betas) = top, bottom
+    c = cancel(lead_top/lead_bottom*Integer(step)**(len(alphas) - len(betas)))
+    if c.is_positive is not True:
+        return None
+    # Gauss's multiplication formula: prod_i Gamma(z + i/k) is
+    # (2*pi)**((k - 1)/2)*k**(1/2 - k z)*Gamma(k z), the constants dropped
+    # (the solution is normalised by its value at a point)
+    h: Expr = _ONE
+    for roots, sign in ((alphas, 1), (betas, -1)):
+        for k, alpha in _gauss_groups(roots, step):
+            argument = Integer(k)*(t - Rational(alpha.numerator, alpha.denominator))/step
+            h = h*gamma(argument)**sign
+            c = c*Integer(k)**(-sign*k)
+    if c != _ONE:
+        h = c**(t/step)*h
+    return _GammaSolution(h, step, alphas, betas)
+
+
+def _gauss_groups(roots: list[Fraction], step: int) -> list[tuple[int, Fraction]]:
+    """The roots grouped as ``alpha - i*step/k`` for ``i < k``, the largest
+    ``k`` (at most 6) first: the arguments of Gauss's multiplication
+    formula, ``(k, alpha)``; the roots left alone get ``k = 1``."""
+    left = sorted(roots, reverse=True)
+    groups: list[tuple[int, Fraction]] = []
+    for k in range(6, 1, -1):
+        i = 0
+        while i < len(left):
+            alpha = left[i]
+            members = [alpha - Fraction(j*step, k) for j in range(k)]
+            rest = list(left)
+            found = True
+            for m in members:
+                if m in rest:
+                    rest.remove(m)
+                else:
+                    found = False
+                    break
+            if found:
+                groups.append((k, alpha))
+                left = rest
+            else:
+                i += 1
+    return groups + [(1, alpha) for alpha in left]
+
+
+def shift_integral(F: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, t: Symbol,
+                   assumptions: Assumptions = None) -> Optional[ConditionalValue]:
+    """``Integral(F, (x, a, b))`` for an integrand of constant sign in
+    which the real parameter ``t`` occurs only in exponents,
+    ``b_i(x)**(k_i*t + c_i)`` with ``b_i > 0`` on the range, ``k_i`` an
+    integer and ``c_i`` real (Mellin transforms ``x**(t - 1)*g(x)``,
+    Euler's integrals), by the recurrence of :func:`shift_telescoper`
+    when it has two terms, ``I(t + J) = rho(t) I(t)``, with ``rho``
+    splitting over the rationals and no boundary term.
+
+    The integral converges, for every ``s >= t0``, uniformly on vertical
+    strips, when ``|F(x, s)|`` decreases with ``s`` (``sigma = F(x, t +
+    1)/F(x, t) <= 1`` on the range) and ``F(x, t0)`` is absolutely
+    integrable, or on ``(0, oo)`` for ``x**(k*t)`` with ``k > 0`` and a rest
+    decaying faster than any power. Then:
+
+    * ``h(t) = c**(t/J) prod Gamma((t - alpha_i)/J)/prod Gamma((t -
+      beta_j)/J)`` solves the recurrence, and ``p = I/h`` is holomorphic for
+      large ``Re t`` and ``J``-periodic, hence entire;
+    * ``|I(s + i y)| <= Integral(|F(x, s)|)`` is bounded on the strips
+      (``|b**(i y)| = 1``), and by Stirling's formula ``|1/h|`` grows like
+      ``exp(pi*(m - n)|y|/(2 J))`` there, ``m - n`` the excess of the Gamma
+      functions of the numerator: for ``m - n < 4`` this is below
+      ``exp(2*pi*|y|/J)``, so that ``p(t) = P(exp(2*pi*i*t/J))`` with
+      ``P`` holomorphic on the plane without 0 and both singularities
+      removable: ``p`` is constant (the argument of the proof of
+      Wielandt's theorem, [Andrews]_ 1.2.2), and ``I = I(t0) h(t)/h(t0)``,
+      with ``I(t0)`` computed at an integer ``t0`` beyond the roots of
+      ``rho`` by :func:`~sympy_extras.integrals.definite.definite_integral`;
+    * the integrand having a constant sign, the integral tends to infinity
+      where it stops converging, ``s*``, and is finite above: ``s*`` is the
+      largest real pole of ``h`` (the integral converges on an open half
+      line, the rest being hyperexponential). The value carries the
+      condition ``t > s*`` when ``s*`` is inside the domain of ``t``.
+
+    A telescoper of order zero is an antiderivative: the value is then
+    the certificate between the bounds, a rational function of ``t``
+    whose largest real pole is ``s*``. The value is checked numerically
+    when ``settings.numerical_checks`` is on. ``None`` when a step fails.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols, oo
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.integrals.telescoping import shift_integral
+    >>> x = symbols('x')
+    >>> t = symbols('t', positive=True)
+    >>> shift_integral(x**(t - 1)*exp(-x), x, 0, oo, t)
+    ConditionalValue(gamma(t))
+    >>> shift_integral(x**(t - 2)*(1 - x), x, 0, 1, t)
+    ConditionalValue(1/(t*(t - 1)), t > 1)
+
+    References
+    ==========
+
+    .. [Andrews] G. E. Andrews, R. Askey, R. Roy, Special Functions,
+       Cambridge University Press, 1999, theorems 1.2.2 (Wielandt) and
+       1.4.1 (Stirling).
+    """
+    from .holonomic_constants import _absolutely_integrable, _Range, _sign_on, parameter_domain
+    from .marichev import tidy
+    F_ = to_expr(F)
+    a_, b_ = to_expr(a), to_expr(b)
+    domain = parameter_domain(t, assumptions)
+    if domain is None or domain.upper != oo or a_.free_symbols or b_.free_symbols:
+        return None
+    if a_.is_extended_real is not True or b_.is_extended_real is not True:
+        return None
+    structure = _shift_structure(F_, x, t)
+    if structure is None:
+        return None
+    R = _Range(x, a_, b_)
+    # positive bases and real exponents: |F(x, s + i y)| = |F(x, s)|, and F
+    # of constant sign for real t
+    for base, exponent in structure.powers:
+        if as_expr(exponent.subs(t, 0)).is_extended_real is not True or _sign_on(base, R, []) != 1:
+            return None
+    if _sign_on(structure.rest, R, []) == 0:
+        return None
+    sigma = structure.quotient()
+    if _sign_on(sigma - 1, R, []) != -1:
+        # x**(k t) on (0, oo) with the rest decaying faster than any power
+        if a_ != _ZERO or b_ != oo or len(structure.powers) != 1 or structure.powers[0][0] != x \
+                or structure.slopes[0].is_positive is not True:
+            return None
+        N = Dummy('N', positive=True)
+        tail = attempt(lambda: limit(F_.subs(t, N), x, oo, '-', [N > 0]), settings.timeout, native=True)
+        if tail is None or tail != _ZERO:
+            return None
+    telescoper = shift_telescoper(F_, x, t)
+    if telescoper is None:
+        return None
+    coefficients = list(telescoper.coefficients)
+    while len(coefficients) > 1 and coefficients[-1] == _ZERO:
+        coefficients.pop()
+    J = len(coefficients) - 1
+    if any(c != _ZERO for c in coefficients[1:J]):
+        # a recurrence with more than two terms: not solved here
+        return None
+    solution: Optional[_GammaSolution] = None
+    if J > 0:
+        solution = _gamma_solution(cancel(-coefficients[0]/coefficients[J]), J, t)
+        if solution is None or len(solution.alphas) - len(solution.betas) >= 4:
+            return None
+    roots = [] if solution is None else solution.alphas + solution.betas
+    start = max([1] + [math.floor(r) + 2 for r in roots])
+    G = telescoper.certificate*F_
+    for t0 in range(start, start + 3):
+        if not _absolutely_integrable(as_expr(F_.subs(t, t0)), R, assumptions):
+            continue
+        found = _shift_value(F_, G, x, a_, b_, t, t0, coefficients[0], solution, assumptions)
+        if found is None:
+            continue
+        value, fraction = found
+        pole = None if fraction is None else Rational(fraction.numerator, fraction.denominator)
+        if pole is not None and _absolutely_integrable(as_expr(F_.subs(t, pole)), R, assumptions):
+            # the integral should diverge at the pole: something is wrong
+            return None
+        lower = domain.lower if pole is None or (domain.lower != -oo and not _positive(pole - domain.lower)) \
+            else pole
+        on = Interval(lower, oo)
+        value = tidy(value, assumptions)
+        if value.has(nan, zoo, oo, -oo, Piecewise) or not _verified_on(value, F_, x, a_, b_, t, on, assumptions):
+            return None
+        if lower == domain.lower:
+            return ConditionalValue(value)
+        return ConditionalValue(value, on.condition(t))
+    return None
+
+
+def _positive(e: Expr) -> bool:
+    """Whether a real number is positive."""
+    from .holonomic_constants import _positive as positive
+    return positive(e)
+
+
+def _shift_value(F: Expr, G: Expr, x: Symbol, a: Expr, b: Expr, t: Symbol, t0: int, c0: Expr,
+                 solution: Optional[_GammaSolution], assumptions: Assumptions
+                 ) -> Optional[tuple[Expr, Optional[Fraction]]]:
+    """The value of the integral for ``t >= t0`` and the largest real pole
+    of it below ``t0`` (:func:`shift_integral`), from the boundary term
+    ``G = R F`` of the recurrence; ``None`` when a limit fails, the
+    boundary term does not vanish for a recurrence of order one or more,
+    or the value is not a rational function of ``t`` for order zero."""
+    from sympy_extras.polys.polytools import factor as factor_
+    # t = t0 + U with U > 0, the rational factors of R F factored (the
+    # limits find x**U*(U*x + x - U) -> 0 at x = 0, not the expanded form)
+    U = Dummy('U', positive=True)
+    rational = [f for f in Mul.make_args(G) if isinstance(f, Expr) and f.is_rational_function(x, t) is True]
+    others = [f for f in Mul.make_args(G) if isinstance(f, Expr) and f.is_rational_function(x, t) is not True]
+    try:
+        G_ = factor_(cancel(mul(*rational)))*mul(*others)
+    except _POLYNOMIAL_FAILURES:
+        return None
+    G_ = as_expr(G_.subs(t, U + t0))
+    ends: list[Expr] = []
+    for end, direction in ((b, '-'), (a, '+')):
+        found = attempt(lambda: limit(G_, x, end, direction), settings.timeout, native=True)
+        if found is None or found.has(nan, zoo, oo, -oo, NaN, ComplexInfinity, Piecewise, x):
+            return None
+        ends.append(found)
+    boundary = cancel(as_expr((ends[0] - ends[1]).subs(U, t - t0)))
+    if solution is None:
+        # an antiderivative: I(t) = [R F]_a^b/c_0 for t > t0
+        value = cancel(boundary/c0)
+        if value.is_rational_function(t) is not True:
+            return None
+        denominator = _linear_roots(together(value).as_numer_denom()[1], t)
+        if denominator is None:
+            return None
+        poles = [r for r in denominator[1] if r <= t0]
+        return value, max(poles) if poles else None
+    if boundary != _ZERO:
+        return None
+    initial = _initial_values(F, x, a, b, t, Integer(t0), 1, assumptions)
+    at = as_expr(solution.value.subs(t, t0))
+    if initial is None or at == _ZERO or at.has(nan, zoo, oo):
+        return None
+    return initial[0]/at*solution.value, solution.largest_pole(Fraction(t0))
