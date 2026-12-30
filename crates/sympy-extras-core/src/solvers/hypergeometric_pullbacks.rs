@@ -2110,11 +2110,6 @@ mod tests {
         values.iter().map(|v| Rat::from(*v)).collect()
     }
 
-    fn cubic() -> Rf {
-        // x**2 (3 - 2 x)
-        Rf::new(high(&[-2, 3, 0, 0]), high(&[1])).unwrap()
-    }
-
     #[test]
     fn series_of_rationals() {
         // (1 + x)**(1/2), exp(x), and the inverse of t*(1 + t) of Catalan's numbers
@@ -2141,15 +2136,27 @@ mod tests {
         assert_eq!(cpoly_det(&swapped).unwrap(), high(&[-1, 0]));
     }
 
-    /// The invariant of the pullback by `x**2 (3 - 2 x)` gives it back.
+    /// The invariants of pullbacks and the forms given back, those of the
+    /// Python: the squares of the exponent differences may be irrational.
     #[test]
-    fn search_of_a_cubic() {
-        let e2: Squares = (Rat::ZERO, Rat::ZERO, rat(1, 9));
-        let r: Rf = pullback(&cubic(), &e2).unwrap();
-        assert_eq!(places_of(&r).unwrap().unwrap().len(), 4);
-        let found = search(&r, 6, Some(30.0)).unwrap();
-        let shown = presentation(&found[0]).unwrap();
-        assert_eq!((shown.f, shown.e2), (cubic(), e2));
+    fn pullbacks_of_invariants() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let parsed = |text: &str| crate::core::parsing::parse(text, true).unwrap();
+        let cases: [(&str, [&str; 3], &str, &str); 5] = [
+            ("x**2*(3 - 2*x)", ["0", "0", "1/3"], "(-3*x**4/4 + 3*x**3/2 - 3*x**2/4 - 9/64)/(x**8 - 4*x**7 + 9*x**6/2 + x**5/2 - 47*x**4/16 + 3*x**3/8 + 9*x**2/16)", "x**2*(3 - 2*x); 0; 0; 1/3"),
+            ("(x**2 + 1)/x", ["1/5", "1/4", "1/7"], "(-12*x**12/49 + 19641*x**11/78400 + 3981*x**10/1225 - 529323*x**9/78400 + 19851*x**8/1225 - 685959*x**7/39200 + 26436*x**6/1225 - 685959*x**5/39200 + 19851*x**4/1225 - 529323*x**3/78400 + 3981*x**2/1225 + 19641*x/78400 - 12/49)/(x**14 - 2*x**13 + 3*x**12 - 2*x**11 - x**10 + 4*x**9 - 6*x**8 + 4*x**7 - x**6 - 2*x**5 + 3*x**4 - 2*x**3 + x**2)", "x/(x**2 + 1); 1/7; 1/4; 1/5"),
+            ("x**4/(4*x - 3)", ["1/7", "1/2", "1/3"], "(3*x**4/8 - 3231*x**3/784 - 6453*x**2/3136 + 891*x/1568 - 2673/3136)/(x**8 + 5*x**7/2 + 73*x**6/16 - 3*x**5/4 - 27*x**4/8 - 27*x**3/4 + 81*x**2/16)", "-(3 - 4*x)/x**4; 1/3; 1/2; 1/7"),
+            ("x**3", ["1/3", "1/5", "1/3"], "-54*x/(25*(x**6 - 2*x**3 + 1))", "4*(x**2 + x + 1)/(1 - x)**2; 1/5; 1/2; 1/10"),
+            ("x**2", ["1/2", "sqrt(3)", "1/3"], "(77/36 - 5*x**2/36)/(x**4 - 2*x**2 + 1)", "x/2 + 1/2; sqrt(3); sqrt(3); 2/3"),
+        ];
+        for (f, [e0, e1, ei], invariant, shown) in cases {
+            let exponents = (parsed(e0), parsed(e1), parsed(ei));
+            let r: Basic = pullback_invariant(&parsed(f), &exponents, &x).unwrap().unwrap();
+            assert_eq!(r.to_string(), invariant);
+            let found = hypergeometric_pullback(&r, &x, 6, Some(60.0)).unwrap().unwrap();
+            let (e0, e1, ei) = &found.exponents;
+            assert_eq!(format!("{}; {}; {}; {}", found.f, e0, e1, ei), shown);
+        }
     }
 
     /// The doctests of the Python module.

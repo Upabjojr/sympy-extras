@@ -2578,44 +2578,4 @@ mod tests {
             assert_eq!(texts.join("; "), expected);
         }
     }
-
-    // TEMPORARY-BEGIN
-    #[test]
-    fn temporary_cases() {
-        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
-        let parsed = |text: &str| crate::core::parsing::parse(text, true).unwrap();
-        let cases = std::fs::read_to_string("../../target/cases.txt").unwrap();
-        let mut bad = 0;
-        for line in cases.lines() {
-            let f: Vec<&str> = line.split('|').collect();
-            let (a, b, c) = (parsed(f[2]), parsed(f[3]), parsed(f[4]));
-            let started = std::time::Instant::now();
-            let found = if f[0] == "P" {
-                pullback_solutions(&a, &b, &c, &x)
-            } else {
-                let degree: usize = f[1].parse().unwrap();
-                crate::solvers::hypergeometric_pullbacks::hypergeometric_pullback_solutions(
-                    &a, &b, &c, &x, degree, None,
-                )
-            };
-            let shown = match found {
-                Ok(None) => "NONE".to_string(),
-                Ok(Some(v)) => v.iter().map(|s| s.to_string()).collect::<Vec<_>>().join("; "),
-                Err(e) => format!("ERROR {:?}", e),
-            };
-            let same = shown == f[5];
-            println!(
-                "{} {:.2}s {}",
-                same,
-                started.elapsed().as_secs_f64(),
-                &line[..line.len().min(90)]
-            );
-            if !same {
-                bad += 1;
-                println!("   python {}\n   rust   {}", f[5], shown);
-            }
-        }
-        assert_eq!(bad, 0);
-    }
-    // TEMPORARY-END
 }
