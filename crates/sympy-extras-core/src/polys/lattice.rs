@@ -186,24 +186,37 @@ fn integral_lll(b: &mut [Vector], num: &Int, den: &Int) -> Option<Vec<Int>> {
     Some(d)
 }
 
-/// Size reduction of `b_k` against `b_l`.
+/// `u -= q v`, the most frequent multipliers `+-1` without products.
+fn subtract_multiple(u: &mut [Int], q: &Int, v: &[Int]) {
+    if q.is_one() {
+        for (a, c) in u.iter_mut().zip(v) {
+            *a -= c;
+        }
+    } else if (-q).is_one() {
+        for (a, c) in u.iter_mut().zip(v) {
+            *a += c;
+        }
+    } else {
+        for (a, c) in u.iter_mut().zip(v) {
+            *a -= q * c;
+        }
+    }
+}
+
+/// Size reduction of `b_k` against `b_l`, `l < k` (`_reduce`; the callers of
+/// the Python make the test inline to save the call, here it is made once).
 fn reduce(b: &mut [Vector], lam: &mut [Vec<Int>], d: &[Int], k: usize, l: usize) {
     let dl: &Int = &d[l + 1];
-    let value: Int = lam[k][l].clone();
-    if Int::from(2) * abs(&value) <= *dl {
+    if Int::from(2) * abs(&lam[k][l]) <= *dl {
         return;
     }
+    let value: Int = lam[k][l].clone();
     let q: Int = div_floor(&(Int::from(2) * &value + dl), &(Int::from(2) * dl));
-    let bl: Vector = b[l].clone();
-    for (a, c) in b[k].iter_mut().zip(&bl) {
-        *a -= &q * c;
-    }
-    lam[k][l] = value - &q * dl;
-    // l < k: the row l is in the lower part
+    let (below, above) = b.split_at_mut(k);
+    subtract_multiple(&mut above[0], &q, &below[l]);
     let (low, high) = lam.split_at_mut(k);
-    for (a, c) in high[0].iter_mut().zip(&low[l]).take(l) {
-        *a -= &q * c;
-    }
+    subtract_multiple(&mut high[0][..l], &q, &low[l][..l]);
+    lam[k][l] = value - &q * dl;
 }
 
 /// Exchange `b_k` and `b_{k-1}` and update the Gram data.
