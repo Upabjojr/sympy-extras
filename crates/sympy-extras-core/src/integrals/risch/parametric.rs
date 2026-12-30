@@ -200,7 +200,7 @@ impl fmt::Display for CAffine {
 /// The constant solutions `c` of `Sum(rows[i][j]*c_j) == rhs[i]` over the field of
 /// the current level (`ConstantSystem`, Section 7.1), `None` when there is none
 /// (`_constant_solutions`).
-fn constant_solutions(
+pub(super) fn constant_solutions(
     rows: &[Vector],
     rhs: &[RationalFunction],
     n: usize,
@@ -252,9 +252,9 @@ fn constant_solutions(
 }
 
 /// The solutions with `c_0 == 1` of a homogeneous parametric problem.
-struct NullspaceSlice {
-    point_c: Vector,
-    basis_c: Vec<Vector>,
+pub(super) struct NullspaceSlice {
+    pub(super) point_c: Vector,
+    pub(super) basis_c: Vec<Vector>,
     point_d: Vector,
     basis_d: Vec<Vector>,
 }
@@ -263,7 +263,7 @@ struct NullspaceSlice {
 /// parametric problem, those with `c_0 == 1`: `(point_c, basis_c, point_d, basis_d)`
 /// with `c == (c_1, ..., c_m)`; `None` when `c_0` vanishes on all of them
 /// (`_nullspace_slice`).
-fn nullspace_slice(w: &[FieldMatrix], m: usize) -> PolyResult<Option<NullspaceSlice>> {
+pub(super) fn nullspace_slice(w: &[FieldMatrix], m: usize) -> PolyResult<Option<NullspaceSlice>> {
     let Some(position) = w.iter().position(|v| !v.element(0).is_zero()) else {
         return Ok(None);
     };
@@ -304,25 +304,25 @@ fn nullspace_slice(w: &[FieldMatrix], m: usize) -> PolyResult<Option<NullspaceSl
 
 /// The elements `e0 + Sum(u_k*es[k])` of the field, affine in the unknown constants
 /// `u` (`_Family`).
-struct Family {
-    e0: RationalFunction,
-    es: Vec<RationalFunction>,
+pub(super) struct Family {
+    pub(super) e0: RationalFunction,
+    pub(super) es: Vec<RationalFunction>,
 }
 
 impl Family {
     /// The family of a nonempty list `e0, es...`.
-    fn of(mut elements: Vec<RationalFunction>) -> Family {
+    pub(super) fn of(mut elements: Vec<RationalFunction>) -> Family {
         let e0: RationalFunction = elements.remove(0);
         Family { e0, es: elements }
     }
 
-    fn elements(&self) -> Vec<&RationalFunction> {
+    pub(super) fn elements(&self) -> Vec<&RationalFunction> {
         std::iter::once(&self.e0).chain(&self.es).collect()
     }
 
     /// The family in the coordinates `lam` of `u == point + Sum(lam_i*basis_i)`
     /// (`_Family.substitute`).
-    fn substitute(&self, s: &CAffine) -> PolyResult<Family> {
+    pub(super) fn substitute(&self, s: &CAffine) -> PolyResult<Family> {
         let zero: RationalFunction = zero();
         Ok(Family {
             e0: combine(&self.e0, &self.es, &s.point)?,
@@ -353,12 +353,12 @@ fn labeled(de: &DifferentialExtension, index: usize) -> bool {
 }
 
 /// `_current_index`.
-fn current_index(de: &DifferentialExtension) -> usize {
+pub(super) fn current_index(de: &DifferentialExtension) -> usize {
     (de.T.len() as i64 + de.level).max(0) as usize
 }
 
 /// `Dt/t` of a hyperexponential monomial `t`.
-fn exponential_eta(de: &DifferentialExtension) -> PolyResult<RationalFunction> {
+pub(super) fn exponential_eta(de: &DifferentialExtension) -> PolyResult<RationalFunction> {
     de.d.quo(&TowerPoly::monomial(&de.t, 1, &RationalFunction::one()))?
         .as_element()
 }
@@ -371,7 +371,7 @@ fn tangent_eta(de: &DifferentialExtension) -> PolyResult<RationalFunction> {
 /// The `Dt` (primitive), `Dt/t` (hyperexponential) or `Dt/(t**2 + 1)` (hypertangent)
 /// of the monomial `t` of the current level when it is not labeled (the term `c*Dt`
 /// of the module documentation), `None` otherwise (`_direction`).
-fn direction(de: &DifferentialExtension) -> PolyResult<Option<RationalFunction>> {
+pub(super) fn direction(de: &DifferentialExtension) -> PolyResult<Option<RationalFunction>> {
     if labeled(de, current_index(de)) {
         return Ok(None);
     }
@@ -543,18 +543,18 @@ fn down(family: &Family, de: &mut DifferentialExtension) -> PolyResult<Option<CA
 
 /// The solutions of a limited integration problem, `c` and `v` affine in the same
 /// parameters.
-struct LimitedSpace {
-    point_c: Vector,
-    basis_c: Vec<Vector>,
-    point_v: RationalFunction,
-    basis_v: Vec<RationalFunction>,
+pub(super) struct LimitedSpace {
+    pub(super) point_c: Vector,
+    pub(super) basis_c: Vec<Vector>,
+    pub(super) point_v: RationalFunction,
+    pub(super) basis_v: Vec<RationalFunction>,
 }
 
 /// All the solutions of the limited integration problem `f == Dv + Sum(c_i*ws[i])`
 /// (Section 7.2) over the field of the current level: `(point_c, basis_c, point_v,
 /// basis_v)`, `c` and `v` affine in the same parameters; `None` when there is none
 /// (`_limited_space`).
-fn limited_space(
+pub(super) fn limited_space(
     f: &RationalFunction,
     ws: &[RationalFunction],
     de: &mut DifferentialExtension,
@@ -850,7 +850,7 @@ fn hypertangent_reduced(family: Family, de: &mut DifferentialExtension) -> PolyR
 
 /// `L0 + Sum(c_k*Ls[k])` (without `L0` if not `origin`) without its term in `t**j`
 /// (`_laurent_combination`).
-fn laurent_combination(
+pub(super) fn laurent_combination(
     l0: &LaurentPolynomial,
     ls: &[LaurentPolynomial],
     c: &Vector,
@@ -922,7 +922,7 @@ fn is_integral(i: &Basic) -> bool {
 }
 
 /// `(ans, i)` for `fa/fd` over the field of the current level (`_integrate`).
-fn integrate(
+pub(super) fn integrate(
     fa: &TowerPoly,
     fd: &TowerPoly,
     de: &mut DifferentialExtension,
