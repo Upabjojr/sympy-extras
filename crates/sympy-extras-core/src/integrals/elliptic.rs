@@ -370,11 +370,11 @@ struct Decided {
 /// rational ends (`None` for an infinite one) which is all that the
 /// assumptions say of it, and the radicals `(A, N)` of their facts `Eq(A**2,
 /// N)` in the expression ([`interval_of`]).
-struct Interval {
+pub(crate) struct Interval {
     parameter: Basic,
-    lower: Option<Rat>,
-    upper: Option<Rat>,
-    squares: Vec<(Basic, Basic)>,
+    pub(crate) lower: Option<Rat>,
+    pub(crate) upper: Option<Rat>,
+    pub(crate) squares: Vec<(Basic, Basic)>,
 }
 
 impl Interval {
@@ -393,7 +393,7 @@ impl Interval {
 
 /// The [`Interval`] of the one real parameter of `difference`; `None` when
 /// the expression or the assumptions are not of this kind (`_interval_of`).
-fn interval_of(difference: &Basic, assumptions: &[Basic]) -> PolyResult<Option<Interval>> {
+pub(crate) fn interval_of(difference: &Basic, assumptions: &[Basic]) -> PolyResult<Option<Interval>> {
     let statements: Vec<Basic> = flat(assumptions);
     let mut squares: Vec<(Basic, Basic)> = Vec::new();
     let mut others: Vec<Basic> = Vec::new();
