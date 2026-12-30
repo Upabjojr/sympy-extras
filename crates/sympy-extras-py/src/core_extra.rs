@@ -566,11 +566,18 @@ fn call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult<Obj<'py
 /// `(genus, n, d)`, `(good_reduction, P, n, p)`, `(point_counts, P, n, p,
 /// count)`, `(l_polynomial, P, n, p)`, `(jacobian_order, L, p, f)`,
 /// `(integral_minimal_polynomial, minpoly)`, `(residue_degree, minpoly, p)`,
-/// `(torsion_bound, P, n[, minpoly])`, `(torsion_orders, bound)`; lists are
-/// `Tuple`s, `NONE` stands for `None`.
+/// `(torsion_bound, P, n[, minpoly])`, `(torsion_orders, bound)`,
+/// `(l_polynomial_by_counts | character_l_polynomial, P, n, p)`,
+/// `(counted_degree, n, d, p)`, `(is_countable, P, n, p)`; and of
+/// `integrals/trager.py`: `(order_above_abscissae, P, n, p, abscissae,
+/// coefficients)` (`_modular_order`, and the least multiple by the linear
+/// algebra), `(norm_polynomial, D, A, B)`, `(root_parts, value, n,
+/// parameters[, bases])` (a base `()` or `(u, v)` for each parameter); lists
+/// are `Tuple`s, `NONE` stands for `None`.
 pub(crate) fn superelliptic(a: &[Basic]) -> PyResult<Basic> {
     use sympy_extras_core::core::basic::Head;
-    use sympy_extras_core::integrals::superelliptic as se;
+    use sympy_extras_core::integrals::{superelliptic as se, trager as tg};
+    use sympy_extras_core::polys::{domains::QQ, polyclasses::DensePoly};
     let wrong = |v: &Basic| PyTypeError::new_err(format!("{} is not of the expected kind", v));
     let at = |i: usize| a.get(i).ok_or_else(|| PyTypeError::new_err("an argument is missing"));
     let natural = |i: usize| -> PyResult<u64> {
@@ -586,6 +593,7 @@ pub(crate) fn superelliptic(a: &[Basic]) -> PyResult<Basic> {
     };
     let integers = |v: &[Int]| Basic::new(Head::Tuple, v.iter().cloned().map(Basic::integer).collect());
     let none = || rc::symbol::Symbol::new("NONE", &[]).0;
+    let truth = |b: bool| if b { rc::logic::true_() } else { rc::logic::false_() };
     let operation: String = at(0)?.to_string();
     Ok(match operation.as_str() {
         "genus" => Basic::integer(Int::from(se::genus(natural(1)?, natural(2)?))),
@@ -598,6 +606,82 @@ pub(crate) fn superelliptic(a: &[Basic]) -> PyResult<Basic> {
             integers(&counts.map_err(err)?.into_iter().map(Int::from).collect::<Vec<Int>>())
         }
         "l_polynomial" => integers(&se::l_polynomial(&rationals(1)?, natural(2)?, natural(3)?).map_err(err)?),
+        "l_polynomial_by_counts" => {
+            integers(&se::l_polynomial_by_counts(&rationals(1)?, natural(2)?, natural(3)?).map_err(err)?)
+        }
+        "character_l_polynomial" => se::character_l_polynomial(&rationals(1)?, natural(2)?, natural(3)?)
+            .map_err(err)?
+            .map(|l| integers(&l))
+            .unwrap_or_else(none),
+        "counted_degree" => Basic::integer(Int::from(se::counted_degree(natural(1)?, natural(2)?, natural(3)?))),
+        "is_countable" => truth(se::is_countable(&rationals(1)?, natural(2)?, natural(3)?)),
+        "order_above_abscissae" => {
+            let abscissae: Vec<u64> = at(4)?
+                .args()
+                .iter()
+                .map(|v| v.to_string().parse::<u64>().map_err(|_| wrong(v)))
+                .collect::<PyResult<Vec<u64>>>()?;
+            let (order, least) =
+                tg::order_above_abscissae(&rationals(1)?, natural(2)?, natural(3)?, &abscissae, &rationals(5)?)
+                    .map_err(err)?;
+            Basic::new(
+                Head::Tuple,
+                vec![
+                    order.map(Basic::integer).unwrap_or_else(none),
+                    least.map(|m| Basic::integer(Int::from(m))).unwrap_or_else(none),
+                ],
+            )
+        }
+        "norm_polynomial" => {
+            let x = rc::symbol::Symbol::new("x", &[]);
+            let z: Basic = rc::symbol::Symbol::new("z", &[]).0;
+            let p = |i: usize| -> PyResult<_> { Ok(DensePoly::new(&rationals(i)?, QQ, x.clone())) };
+            let found = tg::norm_polynomial(&p(1)?, &p(2)?, &p(3)?, &z).map_err(err)?;
+            Basic::new(Head::Tuple, found.rep.into_iter().map(Basic::from_rational).collect())
+        }
+        "root_parts" => {
+            let base = |pair: &Basic| -> PyResult<Option<tg::LinearBase>> {
+                match pair.args() {
+                    [] => Ok(None),
+                    [u, v] => {
+                        let part = |c: &Basic| -> PyResult<Int> {
+                            c.as_rational()
+                                .map(sympy_extras_core::numbers::numer)
+                                .ok_or_else(|| wrong(c))
+                        };
+                        Ok(Some((part(u)?, part(v)?)))
+                    }
+                    _ => Err(wrong(pair)),
+                }
+            };
+            let fixed: Option<Vec<Option<tg::LinearBase>>> = match a.get(4) {
+                Some(bases) => Some(bases.args().iter().map(base).collect::<PyResult<_>>()?),
+                None => None,
+            };
+            match tg::root_parts(at(1)?, natural(2)? as i64, at(3)?.args(), fixed.as_deref()).map_err(err)? {
+                Some(parts) => {
+                    let exponents: Vec<Int> = parts.exponents.iter().map(|e| Int::from(*e)).collect();
+                    let bases: Vec<Basic> = parts
+                        .bases
+                        .iter()
+                        .map(|base| match base {
+                            Some((u, v)) => integers(&[u.clone(), v.clone()]),
+                            None => integers(&[]),
+                        })
+                        .collect();
+                    Basic::new(
+                        Head::Tuple,
+                        vec![
+                            parts.constant,
+                            integers(&exponents),
+                            parts.rest,
+                            Basic::new(Head::Tuple, bases),
+                        ],
+                    )
+                }
+                None => none(),
+            }
+        }
         "jacobian_order" => {
             let l: Vec<Int> = rationals(1)?.iter().map(sympy_extras_core::numbers::numer).collect();
             Basic::integer(se::jacobian_order(&l, natural(3)? as usize))

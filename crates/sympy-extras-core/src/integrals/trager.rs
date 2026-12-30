@@ -43,6 +43,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::core::assumptions::Predicate;
@@ -1021,6 +1022,68 @@ pub fn resultant_in<D: Domain>(
     let f_: Vec<Vec<D::Elem>> = lifted(f);
     let resultant: Vec<D::Elem> = dup_resultant(&f_, &g, &kz);
     DensePoly::new(&resultant, k.clone(), Symbol(z.clone()))
+}
+
+/// The monic polynomial in `z` whose roots are the values of `A/B` at the
+/// roots of `D` (squarefree, `B` not zero there), `Res_x(D, z*B - A)` up to a
+/// constant factor: the characteristic polynomial of the multiplication by `nu
+/// = A/B` in `QQ[x]/(D)`, from the traces of the powers of `nu` (those of
+/// `x**i` are Newton's power sums of the roots of `D`) by Newton's identities.
+/// The resultant over `QQ[z]` swells with the degrees (30 s where this takes a
+/// fraction of one) (`_norm_polynomial`).
+pub fn norm_polynomial(d: &QPoly, a: &QPoly, b: &QPoly, z: &Basic) -> PolyResult<QPoly> {
+    let qq = crate::polys::domains::QQ;
+    let gen: Symbol = Symbol(z.clone());
+    if d.degree() == 0 {
+        return Ok(DensePoly::new(&[Rat::ONE], qq, gen));
+    }
+    let d: QPoly = d.monic()?;
+    let count: usize = d.degree() as usize;
+    let nu: QPoly = a.mul(&inverse(&b.rem(&d)?, &d)?)?.rem(&d)?;
+    // monic: x**N + e[1]*x**(N - 1) + ... + e[N]
+    let e: &[Rat] = &d.rep;
+    let mut sums: Vec<Rat> = vec![Rat::from(Int::from(count))];
+    for i in 1..2 * count - 1 {
+        let mut total: Rat = if i <= count {
+            Rat::from(Int::from(i)) * &e[i]
+        } else {
+            Rat::ZERO
+        };
+        for j in 1..i.min(count + 1) {
+            total += &e[j] * &sums[i - j];
+        }
+        sums.push(-total);
+    }
+    let trace = |p: &QPoly| -> Rat {
+        let mut total: Rat = Rat::ZERO;
+        for (c, power) in p.rep.iter().rev().zip(&sums) {
+            total += c * power;
+        }
+        total
+    };
+    let mut power: QPoly = one_like(&d);
+    let mut traces: Vec<Rat> = Vec::with_capacity(count);
+    for _ in 0..count {
+        crate::timeout::check()?;
+        power = power.mul(&nu)?.rem(&d)?;
+        traces.push(trace(&power));
+    }
+    // Newton's identities: j*e_j = sum((-1)**(i - 1)*e_(j - i)*p_i)
+    let mut elementary: Vec<Rat> = vec![Rat::ONE];
+    for j in 1..=count {
+        let mut total: Rat = Rat::ZERO;
+        for i in 1..=j {
+            let term: Rat = &elementary[j - i] * &traces[i - 1];
+            total = if i % 2 == 1 { total + term } else { total - term };
+        }
+        elementary.push(total / Rat::from(Int::from(j)));
+    }
+    let rep: Vec<Rat> = elementary
+        .into_iter()
+        .enumerate()
+        .map(|(j, c)| if j % 2 == 0 { c } else { -c })
+        .collect();
+    Ok(DensePoly::new(&rep, qq, gen))
 }
 
 fn dense_add<D: Domain>(f: &[D::Elem], g: &[D::Elem], k: &D) -> Vec<D::Elem> {
@@ -2176,6 +2239,14 @@ fn ratio_of(t: &QPoly, s: &QPoly) -> Option<Rat> {
 /// integrand has rational coefficients). An even `T` has `-alpha` among its
 /// roots, of the same class, so that the sum counts each class twice: `kappa =
 /// 2`, `1` otherwise. `None` when every factor is written explicitly.
+///
+/// The multiples of the divisor tried are the divisors of a proved bound on
+/// the order of the torsion of the Jacobian over `QQ(alpha)`
+/// ([`square_root_torsion_bound`]); when none is principal and `alpha` is
+/// outside the span over the rationals of the other residues
+/// ([`isolated_root`]), the class is proved not torsion and its part is left
+/// in the remainder (the integral is not elementary); otherwise a class
+/// without a function found leaves the question undecided.
 fn sums_over_roots(
     big_r: &QPoly,
     r: &QPoly,
@@ -2248,15 +2319,63 @@ fn sums_over_roots(
         let n0: i64 = i64::try_from(cls.denominator()).unwrap_or(i64::MAX);
         let mut found: Option<(KPoly, KPoly)> = None;
         let mut n: i64 = n0;
-        for k in 1..=TORSION_BOUND {
+        // the multiples k of the integral divisor D0 = cls.denominator*Delta(alpha)
+        // tried: 1, then the divisors of a proved bound B on the order of the
+        // torsion of the Jacobian over QQ(alpha) (from its reductions at primes
+        // of any residue degree: square_root_torsion_bound), those up to
+        // LARGEST_TORSION_ORDER when B is larger (then not a proof), 2, ..., 12
+        // when no bound is found
+        let mut bound: Option<Int> = None;
+        let mut multiples: Vec<i64> = vec![1];
+        let mut position: usize = 0;
+        while position < multiples.len() {
+            let k: i64 = multiples[position];
+            position += 1;
             n = k * n0;
             found = function_with_divisor(&cls, n, &q_l, None, &xs)?;
             if found.is_some() {
                 break;
             }
+            if position == 1 {
+                bound = square_root_torsion_bound(&q.rep, Some(&t_.rep))?;
+                match &bound {
+                    None => multiples.extend(2..=TORSION_BOUND),
+                    Some(bound) => multiples.extend(
+                        torsion_divisors(bound)
+                            .iter()
+                            .filter_map(|k| i64::try_from(k).ok())
+                            .filter(|k| *k <= LARGEST_TORSION_ORDER),
+                    ),
+                }
+            }
         }
         let Some((u, v)) = found else {
-            undecided = true;
+            // No multiple k | B of D0 is principal over QQ(alpha), nor then over
+            // the algebraic closure (Hilbert 90: D0 is defined over QQ(alpha)), so
+            // D0 is not torsion: the order of a torsion point of J(QQ(alpha))
+            // divides B (good reduction at the primes used, and the reduction
+            // injective on the torsion prime to p: curves_torsion::torsion_bound).
+            // When alpha is outside the span over the rationals of the other
+            // residues (isolated_root; the residues are the roots of R and, for an
+            // even degree of Q, at the two places at infinity opposite rational
+            // multiples of sqrt(lc(Q)): at a ramified place the residue is its own
+            // opposite, zero), the linear form "coordinate of alpha" on the span of
+            // the residues gives Delta(alpha) as one of Trager's divisors, which
+            // must be torsion if the integral is elementary (Liouville: h = v' +
+            // sum c_i u_i'/u_i, the residues sum c_i ord_P(u_i)): not elementary.
+            // The part of the class stays in the remainder, which the explicit
+            // logarithms then leave nonzero: the verdict true. Otherwise undecided.
+            let mut residues: Vec<Vec<Rat>> = factors.iter().map(|(f, _)| f.rep.clone()).collect();
+            if q.degree() % 2 == 0 {
+                residues.push(vec![Rat::ONE, Rat::ZERO, -q.LC()]);
+            }
+            let proved: bool = match &bound {
+                Some(bound) if *bound <= Int::from(LARGEST_TORSION_ORDER) => isolated_root(&t_.rep, &residues)?,
+                _ => false,
+            };
+            if !proved {
+                undecided = true;
+            }
             continue;
         };
         let scaled: Vec<KPoly> = logsums::smallest_scaling(vec![u, v], &l)?;
@@ -2293,6 +2412,26 @@ fn sums_over_roots(
         contribution = Pair::new(Basic::zero(), cancel(&add(&[contribution.a1, a1])?)?, q_expr, x);
     }
     Ok(Some((explicit, terms, contribution, undecided)))
+}
+
+// WAVE24: owned by curves (integrals/curves_torsion.rs): the four items below
+// are stubs of `curves_torsion::{LARGEST_TORSION_ORDER, torsion_divisors,
+// square_root_torsion_bound, isolated_root}`, which find no bound.
+const LARGEST_TORSION_ORDER: i64 = 144;
+
+// WAVE24: owned by curves
+fn torsion_divisors(_bound: &Int) -> Vec<Int> {
+    Vec::new()
+}
+
+// WAVE24: owned by curves
+fn square_root_torsion_bound(_q: &[Rat], _minpoly: Option<&[Rat]>) -> PolyResult<Option<Int>> {
+    Ok(None)
+}
+
+// WAVE24: owned by curves
+fn isolated_root(_t: &[Rat], _polynomials: &[Vec<Rat>]) -> PolyResult<bool> {
+    Ok(false)
 }
 
 /// The logarithmic terms of the residues which are the roots of `R` written
@@ -2640,6 +2779,19 @@ pub fn trager_reduce(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>>
             }
         }
     }
+    if result.nonelementary.is_none() && symbols(f).iter().any(|s| s != x) {
+        // still undecided with parameters: the logarithmic part over the field
+        // of the residues of the parameters, on the general curve
+        // (curves_parametric_logs), exact there
+        let on_curve =
+            crate::timeout::attempt_within(settings_timeout(), || crate::integrals::curves::curve_reduce(f, x))?
+                .flatten();
+        if let Some((antiderivative, rest)) = on_curve {
+            if rest == Basic::zero() {
+                return Ok(Some((antiderivative, rest)));
+            }
+        }
+    }
     let mut p: Basic = result.p.clone();
     let mut big_f: Basic = restored(&original_roots(&result.elementary()?, &g, x, &p)?, &rational_roots)?;
     let mut h: Basic = restored(&original_roots(&result.remainder_expr()?, &g, x, &p)?, &rational_roots)?;
@@ -2739,6 +2891,14 @@ pub fn is_nonelementary_algebraic(f: &Basic, x: &Basic) -> PolyResult<Option<boo
         } else {
             None
         });
+    }
+    if result.nonelementary.is_none() && symbols(f).iter().any(|s| s != x) {
+        // with parameters: the verdict on the general curve, whose
+        // logarithmic part is computed over the field of the residues
+        let verdict = crate::timeout::attempt_within(settings_timeout(), || {
+            crate::integrals::curves::is_nonelementary_on_curve(f, x)
+        })?;
+        return Ok(verdict.flatten());
     }
     Ok(result.nonelementary)
 }
@@ -3356,9 +3516,10 @@ type ParametricPoly = DensePoly<Parametric>;
 /// `a0` at which the integral is proved not elementary
 /// ([`logarithms_index_n`]) proves the generic integral not elementary. The
 /// generic logarithmic part is computed when the residues are rational in the
-/// parameters up to algebraic constants and `n`-th roots of the parameters
-/// ([`parametric_logarithms`]); the integral is otherwise left undecided
-/// unless a specialization proves it not elementary.
+/// parameters up to algebraic constants and `n`-th roots of the parameters, or
+/// of one factor `u*a + v` linear in a parameter ([`parametric_logarithms`]);
+/// the integral is otherwise left undecided unless a specialization proves it
+/// not elementary.
 fn parametric_component(
     a: &Basic,
     base: &Basic,
@@ -3424,11 +3585,13 @@ fn parametric_component(
 /// rationals, when the norms `rho**n` of the residues are rational functions
 /// of the parameters whose `n`-th roots are rational after `a = delta**N` (`N`
 /// the least such power for each parameter `a` appearing in a norm with an
-/// exponent not divisible by `n`): the residues are then in `K(delta, ...)`
-/// with `K` the number field of `zeta` and of the roots of rational constants,
+/// exponent not divisible by `n`), or after `u*a + v = delta**N` when the factor
+/// of the norms with such an exponent is `u*a + v` rather than `a`
+/// ([`root_parts`]; `a = (delta**N - v)/u` is a polynomial in `delta`): the
+/// residues are then in `K(delta, ...)` with `K` the number field of `zeta` and of the roots of rational constants,
 /// where the places and the functions are found. The antiderivative in `delta`
 /// holds for every `delta` (an identity in `delta`), so `delta = a**(1/N)`
-/// gives the antiderivative in `a`. The orders of the residue divisors are
+/// (`(u*a + v)**(1/N)`) gives the antiderivative in `a`. The orders of the residue divisors are
 /// those of their specializations at a value of the `delta` where the curve,
 /// the differential and the places have good reduction (the specialization is
 /// injective on the torsion of the Jacobian, which is étale in characteristic
@@ -3479,9 +3642,25 @@ fn parametric_logarithms(
     if at_infinity {
         radicands.push(f.expr(&p.LC())?);
     }
+    // the base u*a + v of each parameter a whose powers in the norms are not
+    // n-th powers (a itself, or one linear factor), the same for all norms
+    let mut bases: Vec<Option<LinearBase>> = vec![None; parameters.len()];
+    for value in &radicands {
+        let Some(found) = root_parts(value, n, parameters, None)? else {
+            return Ok(undecided);
+        };
+        for (chosen, pair) in bases.iter_mut().zip(found.bases) {
+            let Some(pair) = pair else {
+                continue;
+            };
+            if *chosen.get_or_insert_with(|| pair.clone()) != pair {
+                return Ok(undecided);
+            }
+        }
+    }
     let mut splits: Vec<RootParts> = Vec::new();
     for value in &radicands {
-        let Some(split) = root_parts(value, n, parameters)? else {
+        let Some(split) = root_parts(value, n, parameters, Some(&bases))? else {
             return Ok(undecided);
         };
         splits.push(split);
@@ -3495,13 +3674,19 @@ fn parametric_logarithms(
         })
         .collect();
     let deltas: Vec<Basic> = parameters.iter().map(|p| fresh(&name_of(p), false, true)).collect();
+    // a = delta**N, or u*a + v = delta**N: a rational function of delta
     let mut to_delta: Vec<(Basic, Basic)> = Vec::new();
     let mut back: Vec<(Basic, Basic)> = Vec::new();
-    for ((parameter, delta), power) in parameters.iter().zip(&deltas).zip(&powers) {
-        to_delta.push((parameter.clone(), pw(delta, &int(*power))?));
+    for (((parameter, delta), power), base) in parameters.iter().zip(&deltas).zip(&powers).zip(&bases) {
+        let (u, v) = base.clone().unwrap_or_else(identity_base);
+        let (u, v): (Basic, Basic) = (Basic::integer(u), Basic::integer(v));
+        to_delta.push((parameter.clone(), div(&sub(&pw(delta, &int(*power))?, &v)?, &u)?));
         back.push((
             delta.clone(),
-            pw(parameter, &Basic::from_rational(crate::numbers::rat(1, *power)))?,
+            pw(
+                &add(&[mul(&[u, parameter.clone()])?, v])?,
+                &Basic::from_rational(crate::numbers::rat(1, *power)),
+            )?,
         ));
     }
     let z: Basic = fresh("z", false, false);
@@ -3567,7 +3752,7 @@ fn parametric_logarithms(
         return Ok((None, first_kind_verdict(&difference, &p_, nu)?));
     }
     let Some((finite0, infinite0, p0)) =
-        special_places(&finite, &infinite, &[m, d, p], f, field, parameters, &powers, x)?
+        special_places(&finite, &infinite, &[m, d, p], f, field, parameters, &powers, x, &bases)?
     else {
         return Ok(undecided);
     };
@@ -3598,22 +3783,39 @@ fn parametric_logarithms(
     ))
 }
 
-/// `value == constant*prod(a**exponents[a])*rest**n`, the exponents in the
-/// order of the parameters.
-struct RootParts {
-    constant: Basic,
-    exponents: Vec<i64>,
-    rest: Basic,
+/// The integers `u > 0`, `v` of a factor `u*a + v` linear in a parameter `a`.
+pub type LinearBase = (Int, Int);
+
+/// The base `a` itself, `u = 1`, `v = 0`.
+fn identity_base() -> LinearBase {
+    (Int::ONE, Int::ZERO)
 }
 
-/// `c, exponents, g` with `value == c*prod(a**exponents[a])*g**n`, `c` rational
-/// and `g` a rational function of the parameters, or `None` when a factor
-/// other than a parameter has an exponent not divisible by `n` (`_root_parts`).
-fn root_parts(value: &Basic, n: i64, parameters: &[Basic]) -> PolyResult<Option<RootParts>> {
+/// `value == constant*prod(B_a**exponents[a])*rest**n`, `B_a = u*a + v` for the
+/// base `u, v` of `a` (`a` itself without one), the exponents and the bases in
+/// the order of the parameters.
+pub struct RootParts {
+    pub constant: Basic,
+    pub exponents: Vec<i64>,
+    pub rest: Basic,
+    pub bases: Vec<Option<LinearBase>>,
+}
+
+/// `c, exponents, g, bases` with `value == c*prod(B_a**exponents[a])*g**n`,
+/// `B_a = u*a + v` for `u, v` the base of `a` (`fixed` when given: the bases
+/// chosen for all the norms), `c` rational and `g` a rational function of the
+/// parameters, or `None` when a factor other than the `B_a` has an exponent not
+/// divisible by `n`, or two factors linear in the same parameter do
+/// (`_root_parts`).
+pub fn root_parts(
+    value: &Basic,
+    n: i64,
+    parameters: &[Basic],
+    fixed: Option<&[Option<LinearBase>]>,
+) -> PolyResult<Option<RootParts>> {
     let (numerator, denominator) = fraction(&cancel(value)?)?;
     let mut constant: Basic = Basic::one();
-    let mut exponents: Vec<i64> = vec![0; parameters.len()];
-    let mut rest: Basic = Basic::one();
+    let mut linear: Vec<(Basic, i64, Option<(usize, LinearBase)>)> = Vec::new();
     for (part, sign) in [(numerator, 1i64), (denominator, -1)] {
         let Some((coefficient, factors)) = caught(crate::polys::polytools::factor_list(&part, &[]))? else {
             return Ok(None);
@@ -3627,23 +3829,84 @@ fn root_parts(value: &Basic, n: i64, parameters: &[Basic]) -> PolyResult<Option<
             else {
                 return Ok(None);
             };
-            if let Some(i) = parameters.iter().position(|p| *p == factor) {
-                exponents[i] += sign * e;
-            } else if e % n == 0 {
-                rest = mul(&[rest, pw(&factor, &int(sign * e / n))?])?;
-            } else {
-                return Ok(None);
-            }
+            let base = linear_base(&factor, parameters)?;
+            linear.push((factor, sign * e, base));
         }
     }
     if constant.as_rational().is_none() {
         return Ok(None);
     }
+    let mut bases: Vec<Option<LinearBase>> = match fixed {
+        Some(fixed) => fixed.to_vec(),
+        None => vec![None; parameters.len()],
+    };
+    if fixed.is_none() {
+        for (_, e, base) in &linear {
+            if let Some((i, pair)) = base {
+                if e % n != 0 && bases[*i].get_or_insert_with(|| pair.clone()) != pair {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    let mut exponents: Vec<i64> = vec![0; parameters.len()];
+    let mut rest: Basic = Basic::one();
+    for (factor, e, base) in &linear {
+        let of_the_base: Option<usize> = base
+            .as_ref()
+            .filter(|(i, pair)| bases[*i].clone().unwrap_or_else(identity_base) == *pair)
+            .map(|(i, _)| *i);
+        if let Some(i) = of_the_base {
+            exponents[i] += e;
+        } else if e % n == 0 {
+            rest = mul(&[rest, pw(factor, &int(e / n))?])?;
+        } else {
+            return Ok(None);
+        }
+    }
+    let bases: Vec<Option<LinearBase>> = bases
+        .into_iter()
+        .map(|base| base.filter(|pair| *pair != identity_base()))
+        .collect();
     Ok(Some(RootParts {
         constant,
         exponents,
         rest,
+        bases,
     }))
+}
+
+/// The index of `a` and `u, v` when the irreducible factor `f` is `u*a + v`,
+/// `a` a parameter, `u` and `v` integers (`u` positive) (`_linear_base`).
+fn linear_base(f: &Basic, parameters: &[Basic]) -> PolyResult<Option<(usize, LinearBase)>> {
+    if let Some(i) = parameters.iter().position(|p| p == f) {
+        return Ok(Some((i, identity_base())));
+    }
+    let present: Vec<usize> = (0..parameters.len())
+        .filter(|i| symbols(f).contains(&parameters[*i]))
+        .collect();
+    let &[i] = present.as_slice() else {
+        return Ok(None);
+    };
+    if !is_polynomial(f, std::slice::from_ref(&parameters[i])) {
+        return Ok(None);
+    }
+    let Some(coefficients) = caught(powers_of(f, &parameters[i]))? else {
+        return Ok(None);
+    };
+    if power_degree(&coefficients) != 1 {
+        return Ok(None);
+    }
+    let integer = |k: i64| -> Option<Int> {
+        power_get(&coefficients, k)
+            .as_rational()
+            .filter(|q| q.is_int())
+            .map(crate::numbers::numer)
+    };
+    let (Some(u), Some(v)) = (integer(1), integer(0)) else {
+        return Ok(None);
+    };
+    Ok(Some((i, if u < Int::ZERO { (-u, -v) } else { (u, v) })))
 }
 
 /// The coordinates over the rationals of elements of `N(delta, ...)`: over a
@@ -3757,8 +4020,8 @@ impl<D: Domain> Collected<D> {
 
 type SpecialPlaces = (Vec<Places<AlgebraicField>>, Vec<PlaceAtInfinity<AlgebraicField>>, QPoly);
 
-/// The places at `delta = delta0` (`a = delta0**N`) for the first values of
-/// [`POSITIVE_VALUES`] where the reduced differential (`polys`: `M`, `D`, `P`)
+/// The places at `delta = delta0` (`a = delta0**N`, or `u*a + v = delta0**N`
+/// with `u, v` the base of `a`) for the first values of [`POSITIVE_VALUES`] where the reduced differential (`polys`: `M`, `D`, `P`)
 /// specializes well ([`good_specialization`]) and the places keep their
 /// degrees, stay squarefree, distinct and off the ramified points, with the
 /// radicand there; `None` without such values (`_special_places`).
@@ -3771,6 +4034,7 @@ fn special_places(
     parameters: &[Basic],
     powers: &[i64],
     x: &Basic,
+    bases: &[Option<LinearBase>],
 ) -> PolyResult<Option<SpecialPlaces>> {
     let xs: Symbol = Symbol(x.clone());
     let count: usize = POSITIVE_VALUES.len();
@@ -3782,7 +4046,15 @@ fn special_places(
             .iter()
             .zip(&deltas)
             .zip(powers)
-            .map(|((p, v), power)| (p.clone(), Basic::integer(Int::from(*v).pow(*power as usize))))
+            .zip(bases)
+            .map(|(((p, delta), power), base)| {
+                let (u, v) = base.clone().unwrap_or_else(identity_base);
+                let value: Int = Int::from(*delta).pow(*power as usize) - v;
+                (
+                    p.clone(),
+                    Basic::from_rational(crate::numbers::rat_from_parts(value, u)),
+                )
+            })
             .collect();
         let Some(special) = specialized(polys, f, &values, x)? else {
             continue;
@@ -4202,7 +4474,7 @@ fn basis_or_verdict<D: Domain>(
 ///
 /// The residue at the place `(a, y_a)` above a root `a` of `D` is
 /// `M(a)*y_a**k/(D'(a)*P(a))`, so the norms `rho**n` of the residues are the
-/// roots of [`residue_norms`]. The logarithms are searched by orbits first
+/// roots of [`norm_polynomial`]. The logarithms are searched by orbits first
 /// ([`orbit_logarithms`]), then over a basis `beta_j` of the rational span of
 /// the residues ([`basis_logarithms`]), over which the residue divisor is
 /// `sum(beta_j D_j)`: each `D_j` with `m_j*D_j` principal contributes
@@ -4222,6 +4494,12 @@ fn basis_or_verdict<D: Domain>(
 /// divisors of the bound of [`superelliptic::torsion_bound`] are tried, and
 /// without a bound (a curve of large genus) the multiples up to twelve, a
 /// failure being then left undecided.
+///
+/// When the field of all the residues is too large (degree above
+/// [`INDEX_N_FIELD_DEGREE`], or norms which are the roots of a cubic), the
+/// logarithmic part is written as sums over the roots of the residues
+/// ([`sums_index_n`]), or else one orbit of places may prove the integral not
+/// elementary ([`orbit_verdict`]).
 fn logarithms_index_n(
     m: &QPoly,
     d: &QPoly,
@@ -4234,20 +4512,27 @@ fn logarithms_index_n(
     let at_infinity: bool = p.degree() as i64 % n == 0;
     let tau: Basic = fresh("tau", false, false);
     let nu: usize = n as usize;
-    let big_r: QPoly = residue_norms(m, d, p, n, k, &tau)?;
+    // the norms are the values of M**n/(D'**n*P**(n - k)) at the roots of D
+    let big_r: QPoly = norm_polynomial(
+        d,
+        &m.pow(nu).rem(d)?,
+        &d.diff(1).pow(nu).mul(&p.pow((n - k) as usize))?.rem(d)?,
+        &tau,
+    )?;
     let mut norms: Vec<Basic> = Vec::new();
     if big_r.degree() >= 1 {
         let (_, factors) = big_r.factor_list()?;
         if factors.iter().map(|(f, _)| f.degree()).max().unwrap_or(0) > 2 {
             // the n-th roots of the roots of a cubic are nested radicals of
             // Cardano's formula: their number field is beyond the bound below
-            // and its construction does not finish; an orbit of places may
-            // still prove the integral not elementary
-            return Ok((None, orbit_verdict(m, d, p, n, k, x, &big_r)?));
+            // and its construction does not finish; sums over the roots of the
+            // residues, or an orbit of places may still prove the integral not
+            // elementary
+            return over_the_roots(m, d, p, n, k, x, &big_r);
         }
         match residue_values(&rationals(), &big_r, &tau)? {
             Some(values) => norms = values,
-            None => return Ok((None, orbit_verdict(m, d, p, n, k, x, &big_r)?)),
+            None => return over_the_roots(m, d, p, n, k, x, &big_r),
         }
     }
     let z: Basic = fresh("z", false, false);
@@ -4285,7 +4570,7 @@ fn logarithms_index_n(
     distinct.sort_by_key(|g| g.to_string());
     let Some(nf) = index_n_field(&distinct)? else {
         if big_r.degree() >= 1 {
-            return Ok((None, orbit_verdict(m, d, p, n, k, x, &big_r)?));
+            return over_the_roots(m, d, p, n, k, x, &big_r);
         }
         return Ok((None, None));
     };
@@ -4335,6 +4620,31 @@ fn logarithms_index_n(
         Ok(logs) => Ok((Some(real_logarithms(&logs, &l, &p_expr, nu, x)?), Some(false))),
         Err(verdict) => Ok((None, verdict)),
     }
+}
+
+/// The result of [`logarithms_index_n`] when the field of all the residues is
+/// too large: the logarithmic part as sums over the roots of the residues
+/// ([`sums_index_n`]), or the verdict of one orbit of places
+/// ([`orbit_verdict`]) (`_over_the_roots`).
+fn over_the_roots(
+    m: &QPoly,
+    d: &QPoly,
+    p: &QPoly,
+    n: i64,
+    k: i64,
+    x: &Basic,
+    big_r: &QPoly,
+) -> PolyResult<(Option<Basic>, Option<bool>)> {
+    let sums = crate::timeout::attempt_within(Some(FIELD_SECONDS * 15.0), || sums_index_n(m, d, p, n, k, x, big_r))?;
+    if let Some(sums) = sums {
+        if sums.found.is_some() {
+            return Ok((sums.found, Some(false)));
+        }
+        if sums.nonelementary == Some(true) {
+            return Ok((None, Some(true)));
+        }
+    }
+    Ok((None, orbit_verdict(m, d, p, n, k, x, big_r)?))
 }
 
 /// The largest degree of the field of one orbit of residues in
@@ -4484,7 +4794,7 @@ fn orbit_is_torsion(m: &QPoly, d: &QPoly, p: &QPoly, n: i64, k: i64, x: &Basic, 
     for j in 0..chosen.len() {
         let c_finite: Vec<Rat> = coordinates.iter().map(|row| row[j].clone()).collect();
         let n0: i64 = common_denominator(&c_finite);
-        let candidates: Candidates = search.candidates(&c_finite, &[], n0)?;
+        let candidates: Candidates = search.candidates(&c_finite, &[], n0, &Rat::ZERO)?;
         let mut principal: bool = false;
         for t in &candidates.orders {
             if function_with_divisor_n(&places, &c_finite, &[], &[], t * n0, &p_, nu, &xs, 0, None)?.is_some() {
@@ -4508,6 +4818,264 @@ fn common_denominator(values: &[Rat]) -> i64 {
         .iter()
         .fold(Int::ONE, |n0, c| crate::numbers::lcm(&n0, &crate::numbers::denom(c)));
     i64::try_from(&n0).unwrap_or(i64::MAX)
+}
+
+/// The largest degree of an irreducible factor of the residue polynomial whose
+/// roots are summed over in [`sums_index_n`].
+const SUM_FIELD_DEGREE: isize = 24;
+
+thread_local! {
+    /// The variable of the sums over the roots of [`sums_index_n`], one for all
+    /// of them, so that equal sums of two components are one term
+    /// (`_SUM_VARIABLE`).
+    static SUM_VARIABLE: Basic = Dummy::new("t", &[]).0;
+}
+
+/// The logarithmic part of [`sums_index_n`] (`found`), or the verdict without
+/// it (`nonelementary`: `true` when a nonzero differential of the first kind is
+/// left, `None` otherwise) (`_SumsIndexN`).
+struct SumsIndexN {
+    found: Option<Basic>,
+    nonelementary: Option<bool>,
+}
+
+impl SumsIndexN {
+    fn found(e: Basic) -> SumsIndexN {
+        SumsIndexN {
+            found: Some(e),
+            nonelementary: Some(false),
+        }
+    }
+
+    fn left(nonelementary: Option<bool>) -> SumsIndexN {
+        SumsIndexN {
+            found: None,
+            nonelementary,
+        }
+    }
+}
+
+/// The logarithmic part of `M*y**k/(D*P) dx` on `y**n == P` (simple poles at
+/// the finite points, `gcd(k, n) = 1`) as sums over the roots of the
+/// irreducible factors `h` of the polynomial `R(t**n)` of the residues at the
+/// finite places (`R` that of their norms, [`logarithms_index_n`]), when the
+/// field of all the residues is too large to be built; the residues at infinity
+/// (`n` dividing `deg P`) are those of what is left, `M'*y**k/P dx`, whose
+/// logarithms are found by [`logarithms_index_n`] over the small field of the
+/// points at infinity (`_sums_index_n`).
+///
+/// For a root `alpha` of `h` the places `Q_alpha` of residue `alpha` are those
+/// above the roots of `G = gcd(D, M**n - alpha**n*D'**n*P**(n - k))` on the
+/// branch `y**k = alpha*D'*P/M`, defined over `QQ(alpha) = QQ[t]/(h)`; the
+/// residues of the places above one root of `D` are `rho*zeta**(l*k)`, of sum
+/// zero, so that the residue divisor is `sum(alpha*E_alpha)` with `E_alpha =
+/// Q_alpha - (deg G/g)*I`, `I` the sum of the `g = gcd(n, deg P)` points at
+/// infinity. When `E_alpha` is torsion over `QQ(alpha)` (its order from
+/// [`TorsionSearch`], the function `w` of divisor `m*E_alpha` by
+/// [`function_with_divisor_n`], written as a power when it is one), the term of
+/// every conjugate of `alpha` is `alpha/m*log(w(alpha, x, y))`: the integrand
+/// has rational coefficients, so the conjugate functions have the conjugate
+/// divisors (Bronstein's sums over the roots, [`logsums`]). The sum of the
+/// logarithmic derivatives over the roots of each `h` is a trace over `QQ(x)`
+/// ([`logsums::trace_of_fraction`]), compared exactly with the differential:
+/// when they differ (and there is no residue at infinity) the difference has no
+/// residue and simple poles at most, a differential of the first kind, whose
+/// integral is not elementary when it is not zero (Risch, Trager), which
+/// [`is_first_kind`] checks. A quadratic `h` with real roots gives its two
+/// terms explicitly (unless `rootsum=True`), the others a `RootSum`. `E_alpha`
+/// is torsion when the integral is elementary and the residues of the places
+/// above different roots of `D` are independent over the rationals, `n` prime;
+/// otherwise (a divisor not torsion by itself, a factor of degree above
+/// [`SUM_FIELD_DEGREE`]) nothing is decided here.
+fn sums_index_n(m: &QPoly, d: &QPoly, p: &QPoly, n: i64, k: i64, x: &Basic, big_r: &QPoly) -> PolyResult<SumsIndexN> {
+    let choice: Option<bool> = logsums::rootsum_choice();
+    if choice == Some(false) {
+        // the explicit form always: the closed forms of the residues
+        return Ok(SumsIndexN::left(None));
+    }
+    let qq = crate::polys::domains::QQ;
+    let xs: Symbol = Symbol(x.clone());
+    let (nu, ku): (usize, usize) = (n as usize, k as usize);
+    let degree: i64 = p.degree() as i64;
+    let g: i64 = gcd_i64(n, degree);
+    let (a, b) = bezout(k, n);
+    let t: Basic = SUM_VARIABLE.with(|t| t.clone());
+    let y: Basic = pw(&p.to_expr()?, &Basic::from_rational(crate::numbers::rat(1, n)))?;
+    let qx: FractionField<Rationals> = FractionField::new(PolynomialRing::new(qq, &name_of(x)));
+    let mut totals: Vec<FracElement<Rat>> = vec![qx.zero(); nu];
+    let mut terms: Vec<Basic> = Vec::new();
+    let (_, norm_factors) = big_r.factor_list()?;
+    for (f, _) in &norm_factors {
+        if f.degree() < 1 || f.TC().is_zero() {
+            // a zero residue
+            continue;
+        }
+        let mut inner: Vec<Rat> = vec![Rat::ZERO; nu * f.degree() as usize + 1];
+        for (i, c) in f.rep.iter().enumerate() {
+            inner[i * nu] = c.clone();
+        }
+        let (_, factors) = DensePoly::new(&inner, qq, Symbol(t.clone())).factor_list()?;
+        for (h, _) in &factors {
+            crate::timeout::check()?;
+            if h.degree() > SUM_FIELD_DEGREE {
+                return Ok(SumsIndexN::left(None));
+            }
+            let monic: QPoly = h.monic()?;
+            let field: AlgebraicField = logsums::root_field(&monic.rep, &t)?;
+            let alpha: Number = field.alpha();
+            let (m_, d_, p_) = (
+                logsums::lifted(m, &field),
+                logsums::lifted(d, &field),
+                logsums::lifted(p, &field),
+            );
+            let dd: KPoly = d_.diff(1);
+            let norm_: Number = field.pow(&alpha, n as u64);
+            let big_g: KPoly = d_.gcd(
+                &m_.pow(nu)
+                    .sub(&dd.pow(nu).mul(&p_.pow((n - k) as usize))?.mul_ground(&norm_))?,
+            )?;
+            if big_g.degree() == 0 {
+                return Ok(SumsIndexN::left(None));
+            }
+            let w_k: KPoly = dd
+                .mul(&p_)?
+                .mul(&inverse(&m_, &big_g)?)?
+                .mul_ground(&alpha)
+                .rem(&big_g)?;
+            let w: KPoly = power_modulo(&w_k, a, &big_g)?
+                .mul(&power_modulo(&p_, b, &big_g)?)?
+                .rem(&big_g)?;
+            let rate: Rat = crate::numbers::rat(big_g.degree() as i64, g);
+            let place: [Places<AlgebraicField>; 1] = [Places::new(big_g, w, alpha.clone(), 0, p_.clone(), nu)?];
+            let n0: i64 = common_denominator(std::slice::from_ref(&rate));
+            let search: TorsionSearch = TorsionSearch::new(&place, &[], &field, p, nu, &xs)?;
+            let mut found: Option<(Vec<KPoly>, KPoly)> = None;
+            let mut order: i64 = n0;
+            for multiple in search.candidates(&[Rat::ONE], &[], n0, &rate)?.orders {
+                order = multiple * n0;
+                let extra: i64 = int_of_rat_toward_zero(&(&rate * Rat::from(order)));
+                found = function_with_divisor_n(&place, &[Rat::ONE], &[], &[], order, &p_, nu, &xs, extra, None)?;
+                if found.is_some() {
+                    break;
+                }
+            }
+            let Some((function, _)) = found else {
+                return Ok(SumsIndexN::left(None));
+            };
+            let (function, power) = root_on_the_curve(&function, &place[0], order as usize, &p_, nu, &xs)?;
+            let function: Vec<KPoly> = logsums::smallest_scaling(function, &field)?;
+            let term: LogTermN<AlgebraicField> = LogTermN {
+                beta: alpha.clone(),
+                m: order,
+                u: function.clone(),
+                denominator: one_like(&p_),
+                power,
+            };
+            let zero: KPoly = p_.with_rep(Vec::new());
+            let derivative = logarithmic_difference(&[term], &zero, &d_, &p_, nu, ku, &xs)?;
+            for (total, r_i) in totals.iter_mut().zip(&derivative) {
+                if r_i.numer.is_empty() {
+                    continue;
+                }
+                let (numerator, denominator) = logsums::trace_of_fraction(
+                    &p_.with_rep(r_i.numer.clone()),
+                    &p_.with_rep(r_i.denom.clone()),
+                    &field,
+                )?;
+                // the difference with M = 0 is minus the logarithmic derivative
+                let quotient: FracElement<Rat> =
+                    qx.exquo(&qx.from_ring(&numerator.rep), &qx.from_ring(&denominator.rep))?;
+                *total = qx.sub(total, &quotient);
+            }
+            let mut parts: Vec<Basic> = Vec::new();
+            for (i, w_i) in function.iter().enumerate() {
+                if !w_i.is_zero() {
+                    parts.push(mul(&[logsums::poly_expr(w_i, &t)?, pw(&y, &int(i as i64))?])?);
+                }
+            }
+            let argument: Basic = add(&parts)?;
+            let scale: Rat = crate::numbers::rat(power, order);
+            let explicit: Option<Vec<Basic>> = if h.degree() == 1 || (h.degree() == 2 && choice.is_none()) {
+                explicit_roots(&monic)?
+            } else {
+                None
+            };
+            match explicit {
+                Some(values) => {
+                    for value in values {
+                        let at_root: Basic = expand(&replaced(&argument, &[(t.clone(), value.clone())])?)?;
+                        // (the rational factor distributed over a sum first, as Python's products)
+                        let coefficient: Basic = mul(&[Basic::from_rational(scale.clone()), value])?;
+                        terms.push(mul(&[coefficient, log(&at_root)?])?);
+                    }
+                }
+                None => terms.push(logsums::logarithm_sum(&h.rep, &t, &scale, &argument)?),
+            }
+        }
+    }
+    let expected: FracElement<Rat> = qx.exquo(&qx.from_ring(&m.rep), &qx.from_ring(&d.mul(p)?.rep))?;
+    let difference: Vec<FracElement<Rat>> = totals
+        .iter()
+        .enumerate()
+        .map(|(i, total)| {
+            if i == ku {
+                qx.sub(&expected, total)
+            } else {
+                qx.neg(total)
+            }
+        })
+        .collect();
+    if difference.iter().all(|c| c.numer.is_empty()) {
+        return Ok(SumsIndexN::found(add(&terms)?));
+    }
+    if degree % n == 0
+        && difference
+            .iter()
+            .enumerate()
+            .all(|(i, c)| i == ku || c.numer.is_empty())
+    {
+        // the residues at infinity: what is left has its poles there and at
+        // the ramified points only (simple ones, with no residue), so it is
+        // M'*y**k/P dx with M' a polynomial
+        let left: &FracElement<Rat> = &difference[ku];
+        let (quotient, remainder) = p
+            .with_rep(left.numer.clone())
+            .mul(p)?
+            .div(&p.with_rep(left.denom.clone()))?;
+        if !remainder.is_zero() {
+            return Ok(SumsIndexN::left(None));
+        }
+        let (logs, verdict) = logarithms_index_n(&quotient, &one_like(p), p, n, k, x)?;
+        if let Some(logs) = logs {
+            terms.push(logs);
+            return Ok(SumsIndexN::found(add(&terms)?));
+        }
+        // what is left not elementary: neither is the differential
+        return Ok(SumsIndexN::left(verdict.filter(|v| *v)));
+    }
+    // every residue matched: a nonzero differential of the first kind is left,
+    // whose integral is not elementary (anything else is a contradiction, left
+    // undecided)
+    Ok(SumsIndexN::left(first_kind_verdict(&difference, p, nu)?))
+}
+
+/// The roots of the monic `h` of degree one, or of degree two with real roots,
+/// in closed form (`None` otherwise) (`_explicit_roots`).
+fn explicit_roots(h: &QPoly) -> PolyResult<Option<Vec<Basic>>> {
+    if h.degree() == 1 {
+        return Ok(Some(vec![Basic::from_rational(-&h.rep[1])]));
+    }
+    if h.degree() != 2 {
+        return Ok(None);
+    }
+    let (b, c) = (&h.rep[1], &h.rep[2]);
+    let discriminant: Rat = b * b - Rat::from(4) * c;
+    if discriminant <= Rat::ZERO {
+        return Ok(None);
+    }
+    let half: Basic = mul(&[Basic::half(), sqrt(&Basic::from_rational(discriminant))?])?;
+    let middle: Basic = Basic::from_rational(-b / Rat::from(2));
+    Ok(Some(vec![add(&[middle.clone(), half.clone()])?, sub(&middle, &half)?]))
 }
 
 /// `QQ(zeta, alpha)` with `zeta` a primitive `n`-th root of unity and `alpha` a
@@ -4727,8 +5295,8 @@ fn modular_poly(g: &KPoly, image: u64, field: &FiniteField) -> PolyResult<DenseP
     Ok(DensePoly::new(&rep, *field, g.gen.clone()))
 }
 
-/// The reductions of the places modulo two primes `p >= 3` of `K` unramified
-/// and of residue degree one (a simple root `r` of the minimal polynomial of
+/// The reductions of the places modulo two primes `p >= 3` of `K` (above
+/// `start`) unramified and of residue degree one (a simple root `r` of the minimal polynomial of
 /// the generator modulo `p`: the generator is sent to `r`), of good reduction
 /// for the curve and the places, as many as are found among the primes scanned
 /// (`_modular_places`).
@@ -4738,6 +5306,7 @@ fn modular_places(
     k: &AlgebraicField,
     big_p: &QPoly,
     n: usize,
+    start: u64,
 ) -> PolyResult<Vec<Modular>> {
     let (minimal, scale): (Vec<Int>, Int) = if k.degree > 1 {
         superelliptic::integral_minimal_polynomial(&k.minpoly)?
@@ -4749,9 +5318,8 @@ fn modular_places(
         .enumerate()
         .map(|(i, c)| c * Int::from(minimal.len() - 1 - i))
         .collect();
-    let g: u64 = superelliptic::genus(n as u64, big_p.degree() as u64);
     let mut found: Vec<Modular> = Vec::new();
-    let mut p: u64 = 2;
+    let mut p: u64 = start.max(2);
     for _ in 0..MODULAR_PRIMES {
         if found.len() >= 2 {
             break;
@@ -4799,9 +5367,14 @@ fn modular_places(
             Err(e) if is_bad_reduction(&e) => continue,
             Err(e) => return Err(e),
         };
-        let jacobian: Option<Int> = if superelliptic::within_field_limit(p, g) {
-            let l = superelliptic::l_polynomial(&big_p.rep, n as u64, p)?;
-            Some(superelliptic::jacobian_order(&l, 1))
+        let jacobian: Option<Int> = if superelliptic::is_countable(&big_p.rep, n as u64, p) {
+            // the points over the fields of p**i elements, fewer by the
+            // characters when p = 1 (mod n) (superelliptic::character_l_polynomial)
+            match superelliptic::l_polynomial(&big_p.rep, n as u64, p) {
+                Ok(l) => Some(superelliptic::jacobian_order(&l, 1)),
+                Err(PolyError::Value(_)) => None,
+                Err(e) => return Err(e),
+            }
         } else {
             None
         };
@@ -4841,35 +5414,107 @@ struct Candidates {
 /// much slower, and decides. Without such a prime, the divisors of `M` are
 /// tried over `K` (decisive), and without `M`, the multiples up to
 /// [`TORSION_BOUND`] (not decisive).
-struct TorsionSearch {
+struct TorsionSearch<'a> {
     bound: Option<Int>,
     n: usize,
     x: Symbol,
     modular: Vec<Modular>,
+    finite: &'a [Places<AlgebraicField>],
+    infinite: &'a [PlaceAtInfinity<AlgebraicField>],
+    k: &'a AlgebraicField,
+    p: &'a QPoly,
+    /// The reductions at larger primes, where the curve has the points needed
+    /// by the arithmetic of the divisor classes (computed when first needed).
+    larger: std::cell::RefCell<Option<Rc<Vec<Modular>>>>,
 }
 
-impl TorsionSearch {
+impl<'a> TorsionSearch<'a> {
     fn new(
-        finite: &[Places<AlgebraicField>],
-        infinite: &[PlaceAtInfinity<AlgebraicField>],
-        k: &AlgebraicField,
-        p: &QPoly,
+        finite: &'a [Places<AlgebraicField>],
+        infinite: &'a [PlaceAtInfinity<AlgebraicField>],
+        k: &'a AlgebraicField,
+        p: &'a QPoly,
         n: usize,
         x: &Symbol,
-    ) -> PolyResult<TorsionSearch> {
+    ) -> PolyResult<TorsionSearch<'a>> {
         let bound: Option<Int> = torsion_bound(p, n, k)?;
         let modular: Vec<Modular> = if bound == Some(Int::ONE) {
             Vec::new()
         } else {
-            crate::timeout::attempt_within(Some(FIELD_SECONDS * 5.0), || modular_places(finite, infinite, k, p, n))?
-                .unwrap_or_default()
+            crate::timeout::attempt_within(Some(FIELD_SECONDS * 5.0), || {
+                modular_places(finite, infinite, k, p, n, 2)
+            })?
+            .unwrap_or_default()
         };
         Ok(TorsionSearch {
             bound,
             n,
             x: x.clone(),
             modular,
+            finite,
+            infinite,
+            k,
+            p,
+            larger: std::cell::RefCell::new(None),
         })
+    }
+
+    /// The reductions of the places at two primes above [`arithmetic_start`]
+    /// (the curve has enough points there for [`modular_order`])
+    /// (`_larger_primes`).
+    fn larger_primes(&self) -> PolyResult<Rc<Vec<Modular>>> {
+        if let Some(known) = self.larger.borrow().as_ref() {
+            return Ok(known.clone());
+        }
+        let degrees: usize = self.finite.iter().map(|place| place.g.degree() as usize).sum();
+        let start: u64 = arithmetic_start(self.p.degree() as u64, self.n as u64, (self.n * degrees) as u64);
+        let found: Vec<Modular> = crate::timeout::attempt_within(Some(FIELD_SECONDS * 5.0), || {
+            modular_places(self.finite, self.infinite, self.k, self.p, self.n, start)
+        })?
+        .unwrap_or_default();
+        let found: Rc<Vec<Modular>> = Rc::new(found);
+        *self.larger.borrow_mut() = Some(found.clone());
+        Ok(found)
+    }
+
+    /// The greatest common divisor of the bound `M` and of the order of a
+    /// reduction of the Jacobian, those which are known.
+    fn known_multiple(&self, jacobian: Option<&Int>) -> Option<Int> {
+        [self.bound.as_ref(), jacobian]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .reduce(|a, b| crate::numbers::gcd(&a, &b))
+    }
+
+    /// The order of `n0*D` reduced modulo the first of `primes` (then of the
+    /// larger primes) where [`modular_order`] computes it (zero when it divides
+    /// none of the possible orders), or `None` (`_exact_order`).
+    fn exact_order(
+        &self,
+        c_finite: &[Rat],
+        c_infinite: &[Rat],
+        n0: i64,
+        primes: &[&Modular],
+        rate: &Rat,
+    ) -> PolyResult<Option<Int>> {
+        let order_at = |modular: &Modular| -> PolyResult<Option<Int>> {
+            match self.known_multiple(modular.jacobian.as_ref()) {
+                Some(known) => modular_order(modular, c_finite, c_infinite, n0, &known, self.n, &self.x, rate),
+                None => Ok(None),
+            }
+        };
+        for modular in primes {
+            if let Some(exact) = order_at(modular)? {
+                return Ok(Some(exact));
+            }
+        }
+        for modular in self.larger_primes()?.iter() {
+            if let Some(exact) = order_at(modular)? {
+                return Ok(Some(exact));
+            }
+        }
+        Ok(None)
     }
 
     /// The possible orders `t` of a torsion divisor `n0*D`, from the bound `M`
@@ -4878,12 +5523,7 @@ impl TorsionSearch {
     /// [`LARGEST_TORSION_BOUND`] or they are unknown (`_possible`, whose
     /// argument `n0` is not used).
     fn possible(&self, jacobian: Option<&Int>) -> PolyResult<Candidates> {
-        let known: Option<Int> = [self.bound.as_ref(), jacobian]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .reduce(|a, b| crate::numbers::gcd(&a, &b));
-        let Some(known) = known else {
+        let Some(known) = self.known_multiple(jacobian) else {
             return Ok(Candidates {
                 orders: (1..=TORSION_BOUND).collect(),
                 decisive: false,
@@ -4904,24 +5544,30 @@ impl TorsionSearch {
 
     /// The multiples `t` of `n0` to try for `t*n0*D` principal over the field,
     /// `D` the divisor with the coefficients `c_finite`, `c_infinite` on the
-    /// places (none, decisive, when `D` is proved not torsion).
-    fn candidates(&self, c_finite: &[Rat], c_infinite: &[Rat], n0: i64) -> PolyResult<Candidates> {
-        let not_torsion = Candidates {
+    /// places, less `rate` times every point at infinity (`n0*rate` an integer;
+    /// none, decisive, when `D` is proved not torsion) (`candidates`).
+    fn candidates(&self, c_finite: &[Rat], c_infinite: &[Rat], n0: i64, rate: &Rat) -> PolyResult<Candidates> {
+        let none = |decisive: bool| Candidates {
             orders: Vec::new(),
-            decisive: true,
+            decisive,
         };
         if self.modular.is_empty() {
             return self.possible(None);
         }
-        let mut found: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+        let extra = |t: i64| -> i64 { int_of_rat_toward_zero(&(rate * Rat::from(Int::from(t) * Int::from(n0)))) };
+        let size = |modular: &Modular, t: i64| -> i64 {
+            let d: i64 = modular.p.degree() as i64;
+            system_size(&modular.finite, c_finite, c_infinite, t * n0, d, self.n, extra(t))
+        };
+        let mut found: std::collections::BTreeSet<Int> = std::collections::BTreeSet::new();
+        let mut unknown: Vec<&Modular> = Vec::new();
         for modular in &self.modular {
             let possible: Candidates = self.possible(modular.jacobian.as_ref())?;
-            let d: i64 = modular.p.degree() as i64;
             let orders: Vec<i64> = possible
                 .orders
                 .iter()
                 .copied()
-                .filter(|t| system_size(&modular.finite, c_finite, c_infinite, t * n0, d, self.n) <= LARGEST_SYSTEM)
+                .filter(|t| size(modular, *t) <= LARGEST_SYSTEM)
                 .collect();
             let decisive: bool = possible.decisive && orders.len() == possible.orders.len();
             let series = |exponent: &Rat, order: usize| modular.series(exponent, order);
@@ -4936,7 +5582,7 @@ impl TorsionSearch {
                     &modular.p,
                     self.n,
                     &self.x,
-                    0,
+                    extra(t),
                     Some(&series),
                 )?;
                 if function.is_some() {
@@ -4946,22 +5592,217 @@ impl TorsionSearch {
             }
             match order {
                 Some(order) => {
-                    found.insert(order);
+                    found.insert(Int::from(order));
                 }
                 // the order of the reduction is none of the possible orders
-                None if decisive => return Ok(not_torsion),
-                None => {}
+                None if decisive => return Ok(none(true)),
+                None => unknown.push(modular),
+            }
+        }
+        if !unknown.is_empty() {
+            // possible orders beyond the linear systems: the order of the
+            // reduction by the arithmetic of the divisor classes
+            if let Some(exact) = self.exact_order(c_finite, c_infinite, n0, &unknown, rate)? {
+                if exact.is_zero() {
+                    // the order of the reduction is none of the possible orders
+                    return Ok(none(true));
+                }
+                found.insert(exact);
             }
         }
         if found.len() > 1 {
-            return Ok(not_torsion);
+            return Ok(none(true));
         }
-        let decisive: bool = !found.is_empty();
-        Ok(Candidates {
-            orders: found.into_iter().collect(),
-            decisive,
-        })
+        let Some(order) = found.into_iter().next() else {
+            return Ok(none(false));
+        };
+        // (an order beyond 32 bits is beyond the linear systems too)
+        match i32::try_from(&order).ok().map(i64::from) {
+            Some(order) if size(&self.modular[0], order) <= LARGEST_SYSTEM => Ok(Candidates {
+                orders: vec![order],
+                decisive: true,
+            }),
+            // a torsion divisor of a large order (if it is torsion): the
+            // function of that divisor is beyond the linear algebra
+            _ => Ok(none(false)),
+        }
     }
+}
+
+/// The least `p` above which the curve `y**n = P` (`deg P = degree`) has the
+/// affine points over the field of `p` elements needed by
+/// [`superelliptic::ModularJacobian`] (`5*d_0 + 1 + more`): by the Weil bound,
+/// at least `p + 1 - 2*g*sqrt(p)` points less those at infinity
+/// (`_arithmetic_start`).
+fn arithmetic_start(degree: u64, n: u64, more: u64) -> u64 {
+    let g: u64 = superelliptic::genus(n, degree);
+    let at_infinity: u64 = gcd_i64(n as i64, degree as i64) as u64;
+    // ceil((2*g + 1)/at_infinity)*at_infinity
+    let needed: u64 = 5 * ((2 * g + at_infinity) / at_infinity * at_infinity) + 1 + more;
+    let root =
+        |p: u64| u64::try_from(&crate::numbers::isqrt(&Int::from(p))).expect("a square root of a machine integer");
+    let mut p: u64 = needed;
+    while p + 1 < needed + 2 * g * (root(p) + 1) + at_infinity {
+        p += 1;
+    }
+    p
+}
+
+/// The order of the class of `E = n0*D` reduced modulo the prime of `modular`
+/// (`D` the divisor with the coordinates `c_finite`, `c_infinite` on its
+/// places, less `rate` times every point at infinity) when it divides
+/// `multiple`, zero when it does not; `None` when it is not computed (too few
+/// points over the prime field). The class is that of `-E` from `H^0(D_0 - E)`
+/// (the functions `U/denominator` of [`divisor_system`] with the further pole
+/// `D_0` at infinity), in the arithmetic of [`superelliptic::ModularJacobian`]
+/// (Khuri-Makdisi's linear algebra over the prime field) (`_modular_order`).
+fn modular_order(
+    modular: &Modular,
+    c_finite: &[Rat],
+    c_infinite: &[Rat],
+    n0: i64,
+    multiple: &Int,
+    n: usize,
+    x: &Symbol,
+    rate: &Rat,
+) -> PolyResult<Option<Int>> {
+    let field: &FiniteField = &modular.p.domain;
+    let p: u64 = field.p();
+    let scaled = |c: &Rat| -> Rat { c * Rat::from(n0) };
+    let e_finite: Vec<Rat> = c_finite.iter().map(scaled).collect();
+    let e_infinite: Vec<Rat> = c_infinite.iter().map(scaled).collect();
+    let poles = |c: &Rat| -> i64 { (-int_of_rat_toward_zero(c)).max(0) };
+    let extra: i64 = int_of_rat_toward_zero(&scaled(rate));
+    let mut negative: i64 = extra * gcd_i64(n as i64, modular.p.degree() as i64);
+    for (place, c) in modular.finite.iter().zip(&e_finite) {
+        negative += poles(c) * place.g.degree() as i64;
+    }
+    negative += e_infinite.iter().map(poles).sum::<i64>();
+    let factors: std::collections::BTreeSet<&Vec<u64>> = modular.finite.iter().map(|place| &place.g.rep).collect();
+    let excluded: std::collections::BTreeSet<u64> = (0..p)
+        .filter(|x0| factors.iter().any(|g| value_modulo(g, *x0, p) == 0))
+        .collect();
+    let radicand: Vec<Int> = modular.p.rep.iter().map(|c| Int::from(*c)).collect();
+    let jacobian =
+        match superelliptic::ModularJacobian::new(&radicand, n as u64, p, negative.max(0) as usize, &excluded) {
+            Ok(jacobian) => jacobian,
+            Err(PolyError::Value(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+    let series = |exponent: &Rat, order: usize| modular.series(exponent, order);
+    let Some(system) = divisor_system(
+        &modular.finite,
+        &e_finite,
+        &modular.infinite,
+        &e_infinite,
+        1,
+        &modular.p,
+        n,
+        x,
+        jacobian.c0 as i64 + extra,
+        Some(&series),
+    )?
+    else {
+        return Ok(None);
+    };
+    let space: Vec<Vec<u64>> = if system.rows.is_empty() {
+        (0..system.unknowns)
+            .map(|i| (0..system.unknowns).map(|j| u64::from(i == j)).collect())
+            .collect()
+    } else {
+        field.nullspace(&system.rows, system.unknowns)?
+    };
+    if space.len() != jacobian.degree + 1 - jacobian.genus {
+        // (Riemann-Roch)
+        return Ok(None);
+    }
+    let denominators: Vec<u64> = jacobian
+        .points
+        .iter()
+        .map(|(x0, _)| modular_inverse(value_modulo(&system.denominator.rep, *x0, p), p))
+        .collect();
+    let mut values: Vec<Vec<u64>> = Vec::new();
+    for vector in &space {
+        let u: Vec<Vec<u64>> = system
+            .functions(vector, &modular.p, x)
+            .into_iter()
+            .map(|u_i| u_i.rep)
+            .collect();
+        values.push(
+            jacobian
+                .values(&u)
+                .iter()
+                .zip(&denominators)
+                .map(|(v, w)| product_mod(*v, *w, p))
+                .collect(),
+        );
+    }
+    Ok(Some(jacobian.order(&jacobian.from_space(&values)?, multiple)?))
+}
+
+/// The order of the class of `sum(c_Q*Q)` on `y**n = P` modulo the prime `p`,
+/// `Q` the `n` places above each of `abscissae` (all rational), in the order of
+/// the abscissae and of `y`: `(by the divisor class arithmetic, the least m <=
+/// 12 with a function of divisor m*D by the linear algebra)`, for the tests
+/// which compare [`modular_order`] with Python (the helpers `_places` and
+/// `_modular` of `test_round30_TS.py`).
+pub fn order_above_abscissae(
+    big_p: &[Rat],
+    n: u64,
+    p: u64,
+    abscissae: &[u64],
+    c_finite: &[Rat],
+) -> PolyResult<(Option<Int>, Option<i64>)> {
+    let Some(reduced) = superelliptic::good_reduction(big_p, n, p)? else {
+        return Err(PolyError::Value(format!("the curve has bad reduction at {}", p)));
+    };
+    let x: Symbol = Symbol(Dummy::new("x", &[]).0);
+    let field: FiniteField = FiniteField::new(p)?;
+    let radicand: DensePoly<FiniteField> = DensePoly::new(&reduced, field, x.clone());
+    let mut finite: Vec<Places<FiniteField>> = Vec::new();
+    for (group, a) in abscissae.iter().enumerate() {
+        let value: u64 = value_modulo(&reduced, *a, p);
+        for b in (0..p).filter(|b| power_mod(*b, n, p) == value) {
+            finite.push(Places::new(
+                radicand.with_rep(vec![1, (p - a % p) % p]),
+                radicand.with_rep(vec![b]),
+                0,
+                group,
+                radicand.clone(),
+                n as usize,
+            )?);
+        }
+    }
+    if finite.len() != c_finite.len() {
+        return Err(PolyError::Value(format!("{} places", finite.len())));
+    }
+    let jacobian: Int = superelliptic::jacobian_order(&superelliptic::l_polynomial(big_p, n, p)?, 1);
+    let modular: Modular = Modular {
+        finite,
+        infinite: Vec::new(),
+        p: radicand,
+        p_rational: DensePoly::new(big_p, crate::polys::domains::QQ, x.clone()),
+        jacobian: Some(jacobian.clone()),
+    };
+    let order: Option<Int> = modular_order(&modular, c_finite, &[], 1, &jacobian, n as usize, &x, &Rat::ZERO)?;
+    for m in 1..=12 {
+        let function = function_with_divisor_n(
+            &modular.finite,
+            c_finite,
+            &[],
+            &[],
+            m,
+            &modular.p,
+            n as usize,
+            &x,
+            0,
+            None,
+        )?;
+        if function.is_some() {
+            return Ok((order, Some(m)));
+        }
+    }
+    Ok((order, None))
 }
 
 /// The logarithmic terms `rho_l/m*log(v(x, zeta**l*y))` over each orbit `Q_0,
@@ -5008,7 +5849,7 @@ fn orbit_logarithms<D: Domain>(
         let points: Vec<&PlaceAtInfinity<D>> = points_.iter().map(|i| &infinite[*i]).collect();
         let mut found: Option<(Vec<DensePoly<D>>, DensePoly<D>)> = None;
         let mut m: usize = n;
-        for multiple in search.candidates(&c_finite, &c_infinite, n as i64)?.orders {
+        for multiple in search.candidates(&c_finite, &c_infinite, n as i64, &Rat::ZERO)?.orders {
             m = multiple as usize * n;
             found = function_with_divisor_n(finite, &c_finite, infinite, &c_infinite, m as i64, p, n, x, 0, None)?;
             if found.is_some() {
@@ -5076,7 +5917,9 @@ fn root_on_the_curve<D: Domain>(
 ) -> PolyResult<(Vec<DensePoly<D>>, i64)> {
     let d: usize = p.degree() as usize;
     let g: usize = gcd_i64(n as i64, d as i64) as usize;
-    let big_b: usize = n / g * (m / n) * place.g.degree() as usize;
+    // the poles of V at each point at infinity: (n/g)*(m/n)*deg G for the
+    // orbits (m a multiple of n), m*deg G/g for one place (sums_index_n)
+    let big_b: usize = m * place.g.degree() as usize / g;
     let mut candidates: Vec<usize> = (2..=m).filter(|mu| m % mu == 0 && big_b % mu == 0).collect();
     candidates.sort_by(|a, b| b.cmp(a));
     for mu in candidates {
@@ -5178,7 +6021,7 @@ fn basis_logarithms<D: Domain>(
         let (c_finite, c_infinite) = column.split_at(finite.len());
         let mut found: Option<(Vec<DensePoly<D>>, DensePoly<D>)> = None;
         let mut m: i64 = n0;
-        let candidates: Candidates = search.candidates(c_finite, c_infinite, n0)?;
+        let candidates: Candidates = search.candidates(c_finite, c_infinite, n0, &Rat::ZERO)?;
         for multiple in &candidates.orders {
             m = multiple * n0;
             found = function_with_divisor_n(finite, c_finite, infinite, c_infinite, m, p, n, x, 0, None)?;
@@ -5503,9 +6346,17 @@ fn required_at_infinity<D: Domain>(
 
 /// The number of unknowns of the linear system of [`function_with_divisor_n`]
 /// for `m*D` (`_system_size`).
-fn system_size<D: Domain>(finite: &[Places<D>], c_finite: &[Rat], c_infinite: &[Rat], m: i64, d: i64, n: usize) -> i64 {
+fn system_size<D: Domain>(
+    finite: &[Places<D>],
+    c_finite: &[Rat],
+    c_infinite: &[Rat],
+    m: i64,
+    d: i64,
+    n: usize,
+    extra_pole: i64,
+) -> i64 {
     let g: i64 = gcd_i64(n as i64, d);
-    let required: Vec<i64> = required_at_infinity(finite, c_finite, c_infinite, m, d, n, 0);
+    let required: Vec<i64> = required_at_infinity(finite, c_finite, c_infinite, m, d, n, extra_pole);
     let pole: i64 = -required.iter().min().copied().unwrap_or(0);
     (0..n as i64)
         .map(|i| ((pole - i * (d / g)).div_euclid(n as i64 / g) + 1).max(0))
@@ -5516,20 +6367,55 @@ fn system_size<D: Domain>(finite: &[Places<D>], c_finite: &[Rat], c_infinite: &[
 /// [`function_with_divisor_n`] (the exponent and the order).
 type RootSeries<'a, D> = &'a dyn Fn(&Rat, usize) -> PolyResult<Vec<<D as Domain>::Elem>>;
 
-/// A function `U/denominator`, `U = sum U_i y**i`, with the divisor
-/// `m (sum c_j Q_j)` at the places and points, or `None` when no such function
-/// exists: `denominator` is the product of the `G**(m*p_G)` with `p_G` the
-/// largest pole order over the branches above `G`, `U` must vanish to order
-/// `m*(c_Q + p_G)` on each branch (a linear system in the coefficients of the
-/// `U_i`, the branches lifted by Newton's iteration) and have poles at
-/// infinity at most as the denominator, less the orders prescribed there; the
-/// norm of `U` is checked to be the expected product. `extra_pole` allows `U`
-/// a further pole of that order at every point at infinity (the root of a
-/// function, [`root_on_the_curve`]); `series` gives the expansions of the
-/// powers of the root at infinity ([`series_of_the_root`] of `P` by default;
-/// over a finite field, those of the rational radicand reduced,
-/// [`Modular::series`]) (`_function_with_divisor_n`).
-fn function_with_divisor_n<D: Domain>(
+/// The linear system of [`function_with_divisor_n`]: `rows` on the `unknowns`
+/// coefficients of the `U_i` (degrees at most `bounds[i]`, from the position
+/// `offsets[i]`), the `denominator` and the pole orders of the divisor above
+/// the factors `groups` (by the index of the group) (`_DivisorSystem`).
+struct DivisorSystem<D: Domain> {
+    rows: Vec<Vec<D::Elem>>,
+    unknowns: usize,
+    bounds: Vec<i64>,
+    offsets: Vec<usize>,
+    denominator: DensePoly<D>,
+    pole_orders: Vec<(usize, i64)>,
+    groups: Vec<(usize, DensePoly<D>)>,
+}
+
+/// The pole order above the group `gr`, zero without one.
+fn order_of_group(pole_orders: &[(usize, i64)], gr: usize) -> i64 {
+    pole_orders
+        .iter()
+        .find(|(g_, _)| *g_ == gr)
+        .map(|(_, o)| *o)
+        .unwrap_or(0)
+}
+
+impl<D: Domain> DivisorSystem<D> {
+    /// The `U_i` of a solution (`functions`).
+    fn functions(&self, vector: &[D::Elem], p: &DensePoly<D>, x: &Symbol) -> Vec<DensePoly<D>> {
+        self.bounds
+            .iter()
+            .zip(&self.offsets)
+            .map(|(bound, offset)| {
+                if *bound < 0 {
+                    return p.with_rep(Vec::new());
+                }
+                let slice: Vec<D::Elem> = vector[*offset..offset + *bound as usize + 1]
+                    .iter()
+                    .rev()
+                    .cloned()
+                    .collect();
+                DensePoly::new(&slice, p.domain.clone(), x.clone())
+            })
+            .collect()
+    }
+}
+
+/// The linear system of the functions `U/denominator` whose divisor is at least
+/// `m*sum(c_Q*Q) - extra_pole*(the places at infinity)`
+/// ([`function_with_divisor_n`]); `None` when it has no unknowns
+/// (`_divisor_system`).
+fn divisor_system<D: Domain>(
     finite: &[Places<D>],
     c_finite: &[Rat],
     infinite: &[PlaceAtInfinity<D>],
@@ -5540,7 +6426,7 @@ fn function_with_divisor_n<D: Domain>(
     x: &Symbol,
     extra_pole: i64,
     series: Option<RootSeries<D>>,
-) -> PolyResult<Option<(Vec<DensePoly<D>>, DensePoly<D>)>> {
+) -> PolyResult<Option<DivisorSystem<D>>> {
     crate::timeout::check()?;
     let k: &D = &p.domain;
     let d: i64 = p.degree() as i64;
@@ -5573,16 +6459,9 @@ fn function_with_divisor_n<D: Domain>(
     if unknowns == 0 {
         return Ok(None);
     }
-    let order_of = |gr: usize| -> i64 {
-        pole_orders
-            .iter()
-            .find(|(g_, _)| *g_ == gr)
-            .map(|(_, o)| *o)
-            .unwrap_or(0)
-    };
     let mut rows: Vec<Vec<D::Elem>> = Vec::new();
     for (place, c) in finite.iter().zip(c_finite) {
-        let big_n: i64 = int_of_rat_toward_zero(&(c * Rat::from(m))) + order_of(place.group);
+        let big_n: i64 = int_of_rat_toward_zero(&(c * Rat::from(m))) + order_of_group(&pole_orders, place.group);
         if big_n <= 0 {
             continue;
         }
@@ -5643,10 +6522,51 @@ fn function_with_divisor_n<D: Domain>(
             }
         }
     }
-    if rows.is_empty() {
+    Ok(Some(DivisorSystem {
+        rows,
+        unknowns,
+        bounds,
+        offsets,
+        denominator,
+        pole_orders,
+        groups,
+    }))
+}
+
+/// A function `U/denominator`, `U = sum U_i y**i`, with the divisor
+/// `m (sum c_j Q_j)` at the places and points, or `None` when no such function
+/// exists: `denominator` is the product of the `G**(m*p_G)` with `p_G` the
+/// largest pole order over the branches above `G`, `U` must vanish to order
+/// `m*(c_Q + p_G)` on each branch (a linear system in the coefficients of the
+/// `U_i`, the branches lifted by Newton's iteration) and have poles at
+/// infinity at most as the denominator, less the orders prescribed there; the
+/// norm of `U` is checked to be the expected product. `extra_pole` allows `U`
+/// a further pole of that order at every point at infinity (the root of a
+/// function, [`root_on_the_curve`]); `series` gives the expansions of the
+/// powers of the root at infinity ([`series_of_the_root`] of `P` by default;
+/// over a finite field, those of the rational radicand reduced,
+/// [`Modular::series`]) (`_function_with_divisor_n`).
+fn function_with_divisor_n<D: Domain>(
+    finite: &[Places<D>],
+    c_finite: &[Rat],
+    infinite: &[PlaceAtInfinity<D>],
+    c_infinite: &[Rat],
+    m: i64,
+    p: &DensePoly<D>,
+    n: usize,
+    x: &Symbol,
+    extra_pole: i64,
+    series: Option<RootSeries<D>>,
+) -> PolyResult<Option<(Vec<DensePoly<D>>, DensePoly<D>)>> {
+    let k: &D = &p.domain;
+    let system = divisor_system(finite, c_finite, infinite, c_infinite, m, p, n, x, extra_pole, series)?;
+    let Some(system) = system else {
+        return Ok(None);
+    };
+    if system.rows.is_empty() {
         return Ok(None);
     }
-    let space: Vec<Vec<D::Elem>> = k.nullspace(&rows, unknowns)?;
+    let space: Vec<Vec<D::Elem>> = k.nullspace(&system.rows, system.unknowns)?;
     let Some(mut vector) = space.into_iter().next() else {
         return Ok(None);
     };
@@ -5657,19 +6577,7 @@ fn function_with_divisor_n<D: Domain>(
         .iter()
         .map(|entry| k.exquo(entry, &lead))
         .collect::<PolyResult<_>>()?;
-    let mut u: Vec<DensePoly<D>> = Vec::new();
-    for i in 0..n {
-        if bounds[i] >= 0 {
-            let slice: Vec<D::Elem> = vector[offsets[i]..offsets[i] + bounds[i] as usize + 1]
-                .iter()
-                .rev()
-                .cloned()
-                .collect();
-            u.push(DensePoly::new(&slice, k.clone(), x.clone()));
-        } else {
-            u.push(p.with_rep(Vec::new()));
-        }
-    }
+    let u: Vec<DensePoly<D>> = system.functions(&vector, p, x);
     let big_norm: DensePoly<D> = norm(&u, p, n)?;
     let mut expected: DensePoly<D> = one_like(p);
     let mut exponents: Vec<(usize, Rat)> = Vec::new();
@@ -5679,13 +6587,14 @@ fn function_with_divisor_n<D: Domain>(
             None => exponents.push((place.group, c.clone())),
         }
     }
-    for (group, gp) in &groups {
+    for (group, gp) in &system.groups {
         let total: Rat = exponents
             .iter()
             .find(|(g_, _)| g_ == group)
             .map(|(_, r)| r.clone())
             .unwrap_or(Rat::ZERO);
-        let exponent_: i64 = int_of_rat_toward_zero(&(total * Rat::from(m))) + n as i64 * order_of(*group);
+        let exponent_: i64 =
+            int_of_rat_toward_zero(&(total * Rat::from(m))) + n as i64 * order_of_group(&system.pole_orders, *group);
         expected = expected.mul(&gp.pow(exponent_.max(0) as usize))?;
     }
     if big_norm.is_zero()
@@ -5694,7 +6603,7 @@ fn function_with_divisor_n<D: Domain>(
     {
         return Ok(None);
     }
-    Ok(Some((u, denominator)))
+    Ok(Some((u, system.denominator)))
 }
 
 /// Whether the sum of the logarithmic derivatives is the differential
@@ -6172,6 +7081,86 @@ mod tests {
     }
 
     /// `a = -1` puts the pole of `1/((x - a)*(x**3 + 1))` on a ramified point.
+    /// The characteristic polynomials of `1 + 1/x` at `x**2 = 2` and of a
+    /// quotient modulo a cubic (values of the Python).
+    #[test]
+    fn norm_polynomials() {
+        let z: Basic = Symbol::new("z", &[]).0;
+        let found = norm_polynomial(&poly(&[1, 0, -2]), &poly(&[1, 1]), &poly(&[1, 0]), &z).unwrap();
+        assert_eq!(found.rep, [rat(1, 1), rat(-2, 1), rat(1, 2)]);
+        let found = norm_polynomial(&poly(&[2, 0, 1, 3]), &poly(&[1, 0, 1]), &poly(&[1, -1]), &z).unwrap();
+        assert_eq!(found.rep, [rat(1, 1), rat(-2, 3), rat(-5, 6), rat(5, 6)]);
+        assert_eq!(
+            norm_polynomial(&poly(&[1]), &poly(&[1]), &poly(&[1]), &z).unwrap().rep,
+            [rat(1, 1)]
+        );
+    }
+
+    #[test]
+    fn factors_linear_in_a_parameter() {
+        let a: Basic = Symbol::new("a", &[]).0;
+        let parameters: [Basic; 1] = [a.clone()];
+        let line = |u: i64, v: i64| add(&[mul(&[int(u), a.clone()]).unwrap(), int(v)]).unwrap();
+        assert_eq!(linear_base(&a, &parameters).unwrap(), Some((0, identity_base())));
+        assert_eq!(
+            linear_base(&line(-1, 2), &parameters).unwrap(),
+            Some((0, (Int::ONE, Int::from(-2))))
+        );
+        assert_eq!(linear_base(&pw(&a, &int(2)).unwrap(), &parameters).unwrap(), None);
+        // a**3*(a + 1)**2: the base a + 1, a into g
+        let value: Basic = mul(&[pw(&a, &int(3)).unwrap(), pw(&line(1, 1), &int(2)).unwrap()]).unwrap();
+        let parts = root_parts(&value, 3, &parameters, None).unwrap().unwrap();
+        assert_eq!(
+            (parts.constant, parts.exponents, parts.rest),
+            (Basic::one(), vec![2], a.clone())
+        );
+        assert_eq!(parts.bases, [Some((Int::ONE, Int::ONE))]);
+        // a and a + 1 both with exponents not divisible by 3: refused, and a
+        // power of a alone with the base a + 1 fixed
+        assert!(
+            root_parts(&mul(&[a.clone(), line(1, 1)]).unwrap(), 3, &parameters, None)
+                .unwrap()
+                .is_none()
+        );
+        let fixed = [Some((Int::ONE, Int::ONE))];
+        assert!(root_parts(&pw(&a, &int(2)).unwrap(), 3, &parameters, Some(&fixed))
+            .unwrap()
+            .is_none());
+    }
+
+    /// The orders on `y**3 = x**3 + 1` modulo 43 by the arithmetic of the
+    /// classes and by the linear algebra (values of the Python).
+    #[test]
+    fn orders_of_divisor_classes_modulo_a_prime() {
+        let curve: [Rat; 4] = [rat(1, 1), rat(0, 1), rat(0, 1), rat(1, 1)];
+        for (c, order) in [
+            ([1, 0, 0, -1, 0, 0], 6i64),
+            ([1, -1, 0, 0, 0, 0], 3),
+            ([1, 1, 1, -1, -1, -1], 1),
+        ] {
+            let c: Vec<Rat> = c.iter().map(|v| rat(*v, 1)).collect();
+            let found = order_above_abscissae(&curve, 3, 43, &[0, 1], &c).unwrap();
+            assert_eq!(found, (Some(Int::from(order)), Some(order)));
+        }
+        assert_eq!((arithmetic_start(4, 4, 8), arithmetic_start(3, 3, 6)), (118, 38));
+    }
+
+    /// The residues `c/3`, `c**3 = c + 1`, on `y**3 = x**2 + 1`: sums over the
+    /// roots (none before).
+    #[test]
+    fn sums_over_the_roots_of_a_cubic() {
+        let x: Basic = x();
+        let y: Basic = root(&poly(&[1, 0, 1]), 1, 3);
+        // y'*(y*p'(y)/p(y) - 3), p = c**3 - c - 1
+        let p: Basic = add(&[pw(&y, &int(3)).unwrap(), neg(&y).unwrap(), int(-1)]).unwrap();
+        let dp: Basic = add(&[mul(&[int(3), pw(&y, &int(2)).unwrap()]).unwrap(), int(-1)]).unwrap();
+        let quotient: Basic = div(&mul(&[y.clone(), dp]).unwrap(), &p).unwrap();
+        let f: Basic = mul(&[diff(&y, &x).unwrap(), sub(&quotient, &int(3)).unwrap()]).unwrap();
+        let found = trager_antiderivative_rootsum(&f, &x, None).unwrap().unwrap();
+        assert!(found.to_string().contains("RootSum"));
+        assert_eq!(is_nonelementary_algebraic(&f, &x).unwrap(), Some(false));
+    }
+
     #[test]
     fn good_specializations() {
         let (x, a): (Basic, Basic) = (x(), Symbol::new("a", &[]).0);

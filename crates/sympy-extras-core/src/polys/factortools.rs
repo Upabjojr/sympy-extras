@@ -1,6 +1,6 @@
 //! Port of `sympy_extras/polys/factortools.py` (the part over `ZZ` and
 //! `QQ`): factorisation of dense univariate polynomials, Zassenhaus'
-//! algorithm.
+//! algorithm and van Hoeij's recombination.
 //!
 //! For a primitive square-free `f` in `ZZ[x]` with leading coefficient `l`:
 //! a prime `p` not dividing `l` such that `f` stays square-free modulo `p`
@@ -11,8 +11,9 @@
 //! list split in halves recursively), and the true factors are found by
 //! trial division of the primitive parts of `l prod_{i in S} f_i mod m`
 //! (symmetric residues) for the subsets `S` of increasing size up to half
-//! the remaining factors. From ten modular factors on, van Hoeij's knapsack
-//! recombination ([`dup_zz_van_hoeij`]) replaces the subset search. Over
+//! the remaining factors; from ten modular factors on, by van Hoeij's lattice
+//! reduction instead (the knapsack of the logarithmic derivatives of the
+//! modular factors, fed gradually: see [`dup_zz_van_hoeij`]). Over
 //! `QQ` the denominators are cleared first. The square-free decomposition
 //! comes first.
 //!
@@ -31,8 +32,14 @@
 //!    1 (1969), 291-311.
 //! 3. K. O. Geddes, S. R. Czapor, G. Labahn, *Algorithms for Computer
 //!    Algebra*, Kluwer, 1992, Chapter 8.
+//! 4. M. van Hoeij, *Factoring polynomials and the knapsack problem*,
+//!    Journal of Number Theory 95 (2002), 167-189; W. Hart, M. van Hoeij,
+//!    A. Novocin, *Practical polynomial factoring in polynomial time*,
+//!    ISSAC 2011, 163-170 (see [`dup_zz_van_hoeij`]).
 
-use crate::error::{value_error, PolyResult};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::error::{arithmetic_error, value_error, PolyResult};
 use crate::numbers::*;
 
 use super::densearith::{dup_add, dup_div, dup_max_norm, dup_mul, dup_mul_ground, dup_sub};
@@ -43,8 +50,8 @@ use super::densetools::{
 use super::domains::algebraicfield::{AlgebraicElement, AlgebraicField};
 use super::domains::{Domain, FiniteField, IntegerRing, RationalField, QQ, ZZ};
 use super::euclidtools::{dup_gcd, dup_gcdex};
-use super::galoistools::gf_factor_sqf;
-use super::lattice::{default_delta, hermite_normal_form, lll_reduction};
+use super::galoistools::{gf_ddf, gf_factor_sqf};
+use super::lattice::{default_delta, lll_reduction};
 use super::sqfreetools::{dup_sqf_list, dup_sqf_p, Factor};
 
 /// How many good primes are tried, keeping the one with the fewest factors.
@@ -55,6 +62,9 @@ const KNAPSACK_THRESHOLD: usize = 10;
 /// How many times the lifting is squared before van Hoeij's recombination
 /// gives up for the subset search.
 const KNAPSACK_LIFTS: usize = 4;
+/// The fewest bits of a coefficient fed to the knapsack lattice at a time
+/// (`r` bits for `r` modular factors when that is more).
+const KNAPSACK_MIN_BITS: usize = 16;
 
 fn trunc(f: &[Int], m: &Int) -> Vec<Int> {
     dup_trunc(f, m, &ZZ).expect("a nonzero modulus")
@@ -114,8 +124,7 @@ pub fn dup_zz_hensel_step(
     let k: &IntegerRing = &ZZ;
     let big_m: Int = m * m;
     let e: Vec<Int> = trunc(&dup_sub(f, &dup_mul(g, h, k), k), &big_m);
-    let (q, r) = div_monic(&dup_mul(s, &e, k), h);
-    let (q, r) = (trunc(&q, &big_m), trunc(&r, &big_m));
+    let (q, r) = div_trunc(&dup_mul(s, &e, k), h, &big_m);
     let g1: Vec<Int> = trunc(
         &dup_add(&dup_add(g, &dup_mul(t, &e, k), k), &dup_mul(&q, g, k), k),
         &big_m,
@@ -125,14 +134,24 @@ pub fn dup_zz_hensel_step(
         &dup_sub(&dup_add(&dup_mul(s, &g1, k), &dup_mul(t, &h1, k), k), &[Int::ONE], k),
         &big_m,
     );
-    let (c, d) = div_monic(&dup_mul(s, &b, k), &h1);
-    let (c, d) = (trunc(&c, &big_m), trunc(&d, &big_m));
+    let (c, d) = div_trunc(&dup_mul(s, &b, k), &h1, &big_m);
     let s1: Vec<Int> = trunc(&dup_sub(s, &d, k), &big_m);
     let t1: Vec<Int> = trunc(
         &dup_sub(&dup_sub(t, &dup_mul(t, &b, k), k), &dup_mul(&c, &g1, k), k),
         &big_m,
     );
     (g1, h1, s1, t1)
+}
+
+/// The quotient and the remainder of `f` by `h` over `ZZ` reduced modulo `m`
+/// (symmetric residues); reduced along the way when `h` is monic.
+pub fn div_trunc(f: &[Int], h: &[Int], m: &Int) -> (Vec<Int>, Vec<Int>) {
+    let (q, r) = if h.first().is_some_and(|c| c.is_one()) {
+        dup_div_monic_mod(f, h, m)
+    } else {
+        div_monic(f, h)
+    };
+    (trunc(&q, m), trunc(&r, m))
 }
 
 /// `f = g h` modulo `p` lifted to modulus `m = p**(2**j) >= target`; `h`
@@ -194,10 +213,13 @@ pub fn dup_zz_hensel_lift(p: u64, f: &[Int], factors: &[Vec<Int>], target: &Int)
 
 /// A prime not dividing the leading coefficient modulo which `f` stays
 /// square-free, with the modular factors; the one with the fewest factors
-/// among the first few.
-fn good_prime(f: &[Int]) -> PolyResult<(u64, Vec<Vec<Int>>)> {
+/// among the first few (counted from the distinct-degree factorisation, a
+/// tenth of the whole modular factorisation, which is computed for the
+/// chosen prime only).
+pub fn good_prime(f: &[Int]) -> PolyResult<(u64, Vec<Vec<Int>>)> {
     let lc: &Int = &f[0];
-    let mut best: (u64, Vec<Vec<Int>>) = (0, Vec::new());
+    // the best prime with its number of factors
+    let mut best: Option<(u64, usize)> = None;
     let mut tried: usize = 0;
     for p in primes() {
         if mod_floor(lc, &Int::from(p)).is_zero() {
@@ -211,19 +233,28 @@ fn good_prime(f: &[Int]) -> PolyResult<(u64, Vec<Vec<Int>>)> {
         if dup_degree(&dup_gcd(&fp, &dup_diff(&fp, 1, &field), &field)) > 0 {
             continue;
         }
-        let (_, factors) = gf_factor_sqf(&fp, &field);
-        if best.0 == 0 || factors.len() < best.1.len() {
-            best = (p, factors.iter().map(|g| from_field(g, &field)).collect());
-        }
+        let count: usize = gf_ddf(&dup_monic(&fp, &field)?, &field)
+            .iter()
+            .map(|(g, d)| (g.len() - 1) / d)
+            .sum();
+        let fewest: usize = match best {
+            Some((_, fewest)) if count >= fewest => fewest,
+            _ => {
+                best = Some((p, count));
+                count
+            }
+        };
         tried += 1;
-        if tried >= PRIMES_TRIED || best.1.len() == 1 {
+        if tried >= PRIMES_TRIED || fewest == 1 {
             break;
         }
     }
-    if best.0 == 0 {
+    let Some((p, _)) = best else {
         return Err(value_error(format!("no suitable prime found for {:?}", f)));
-    }
-    Ok(best)
+    };
+    let field: FiniteField = FiniteField::new(p)?;
+    let (_, factors) = gf_factor_sqf(&to_field(f, &field), &field);
+    Ok((p, factors.iter().map(|g| from_field(g, &field)).collect()))
 }
 
 /// The `n`-th cyclotomic polynomial: `x**n - 1` divided by the cyclotomic
@@ -379,127 +410,311 @@ fn candidate_factor(f: &[Int], modular: &[Vec<Int>], m: &Int) -> Vec<Int> {
 // ---------------------------------------------------------------------------
 // van Hoeij's recombination
 
-/// The smallest integer `r >= 0` with `r**k >= a`.
-fn root_ceiling(a: &Int, k: usize) -> Int {
-    if *a <= Int::ZERO {
-        return Int::ZERO;
+/// The quotient and the remainder of `f` by the monic `g` modulo `m`,
+/// coefficients in `0..m` (not stripped): those of the exact division over
+/// `ZZ` reduced modulo `m`, since dividing by a monic polynomial only
+/// multiplies and subtracts. Each coefficient is reduced before it is used,
+/// so that the numbers stay below `|f| + deg(g) m |g|` (the exact quotient
+/// over `ZZ` grows like `|g|**deg(f)`).
+fn dup_div_monic_mod(f: &[Int], g: &[Int], m: &Int) -> (Vec<Int>, Vec<Int>) {
+    if f.len() < g.len() {
+        return (Vec::new(), f.iter().map(|c| mod_floor(c, m)).collect());
     }
-    let (mut low, mut high): (Int, Int) = (Int::ZERO, Int::ONE);
-    while high.pow(k) < *a {
-        high *= Int::from(2u8);
-    }
-    while &high - &low > Int::ONE {
-        let middle: Int = div_floor(&(&low + &high), &Int::from(2u8));
-        if middle.pow(k) >= *a {
-            high = middle;
-        } else {
-            low = middle;
-        }
-    }
-    high
-}
-
-/// An integer `R >= |lc(f) alpha|` for every complex root `alpha` of `f`:
-/// Fujiwara's bound `2 max |c_i|**(1/i)` for the monic polynomial
-/// `y**n + sum c_i y**(n - i)` with the roots `lc(f) alpha`,
-/// `c_i = f_i lc(f)**(i - 1)`.
-fn scaled_root_bound(f: &[Int]) -> Int {
-    let lc: Int = abs(&f[0]);
-    let mut bound: Int = Int::ONE;
-    for (i, c) in f.iter().enumerate().skip(1) {
-        let candidate: Int = root_ceiling(&(abs(c) * lc.pow(i - 1)), i);
-        if candidate > bound {
-            bound = candidate;
-        }
-    }
-    Int::from(2u8) * bound
-}
-
-/// The power sums `p_1, ..., p_count` of the roots of the monic `g` modulo
-/// `m` (Newton's identities: `p_k = -k g_k - sum_{0 < i < k} g_i p_{k - i}`,
-/// without division).
-fn power_sums(g: &[Int], count: usize, m: &Int) -> Vec<Int> {
-    let d: usize = g.len() - 1;
-    let mut sums: Vec<Int> = Vec::new();
-    for k in 1..=count {
-        let mut total: Int = if k <= d { -Int::from(k) * &g[k] } else { Int::ZERO };
-        for i in 1..=std::cmp::min(k - 1, d) {
-            total -= &g[i] * &sums[k - i - 1];
-        }
-        sums.push(mod_floor(&total, m));
-    }
-    sums
-}
-
-/// The reduced row echelon form over `QQ` of independent rows.
-fn rational_echelon(rows: &[Vec<Int>]) -> Vec<Vec<Rat>> {
-    let mut work: Vec<Vec<Rat>> = rows.iter().map(|row| row.iter().map(rat_from_int).collect()).collect();
-    let width: usize = work.first().map_or(0, |row| row.len());
-    let mut rank: usize = 0;
-    for column in 0..width {
-        let Some(pivot) = (rank..work.len()).find(|&i| !work[i][column].is_zero()) else {
-            continue;
-        };
-        work.swap(rank, pivot);
-        let inverse: Rat = recip(&work[rank][column]);
-        work[rank] = work[rank].iter().map(|v| v * &inverse).collect();
-        for i in 0..work.len() {
-            if i != rank && !work[i][column].is_zero() {
-                let c: Rat = work[i][column].clone();
-                let top: Vec<Rat> = work[rank].clone();
-                work[i] = work[i].iter().zip(&top).map(|(a, b)| a - &c * b).collect();
+    let steps: usize = f.len() - g.len() + 1;
+    let mut remainder: Vec<Int> = f.to_vec();
+    let mut quotient: Vec<Int> = Vec::with_capacity(steps);
+    for i in 0..steps {
+        let c: Int = mod_floor(&remainder[i], m);
+        if !c.is_zero() {
+            for (value, b) in remainder[i + 1..].iter_mut().zip(&g[1..]) {
+                *value -= &c * b;
             }
         }
-        rank += 1;
+        quotient.push(c);
     }
-    work.truncate(rank);
-    work
+    let rest: Vec<Int> = remainder[steps..].iter().map(|c| mod_floor(c, m)).collect();
+    (quotient, rest)
 }
 
-/// The partition of the modular factors a lattice basis describes: when its
-/// reduced echelon form consists of 0-1 vectors with exactly one 1 in every
-/// column, the index sets of the rows; `None` otherwise.
-fn partition_of(basis: &[Vec<Int>]) -> Option<Vec<Vec<usize>>> {
-    let echelon: Vec<Vec<Rat>> = rational_echelon(basis);
-    if echelon.is_empty() {
+/// `ceil(2**e a)` for `a >= 0`.
+fn shift_up(a: &Int, e: i64) -> Int {
+    let k: usize = e.unsigned_abs() as usize;
+    if e >= 0 {
+        a << k
+    } else {
+        (a + (Int::ONE << k) - Int::ONE) >> k
+    }
+}
+
+/// Bounds `B_j` on the coefficient of `x**j` (`j = 0, ..., n - 1`) of
+/// `f g'/g`, for every factor `g` of `f` in `ZZ[x]` (in fact over `CC`).
+///
+/// `f g'/g` is the sum over the roots `alpha` of `g` of `f/(x - alpha)`,
+/// whose coefficient of `x**j` is `sum_{i > j} a_i alpha**(i - j - 1)` and,
+/// as `f(alpha) = 0`, also `-sum_{i <= j} a_i alpha**(i - j - 1)`. For any
+/// `r > 0` the first sum is at most `top_j(r) = sum_{i > j} |a_i| r**(i - j -
+/// 1)` when `|alpha| <= r` and the second at most `bottom_j(r) = sum_{i <= j}
+/// |a_i| r**(i - j - 1)` when `|alpha| >= r`, hence `B_j = n min_r
+/// max(top_j(r), bottom_j(r))` (the bound of Hart, van Hoeij and Novocin, see
+/// [`dup_zz_van_hoeij`]). The radii tried are powers of two near the moduli of
+/// the roots read from the Newton polygon (any radius gives a valid bound; the
+/// good ones a small one); `top` and `bottom` are computed by Horner-like
+/// recurrences, rounded up.
+pub fn cld_bounds(f: &[Int]) -> Vec<Int> {
+    let n: usize = f.len() - 1;
+    let a: Vec<Int> = f.iter().rev().map(abs).collect();
+    // the upper hull of the points (i, log|a_i|): its slopes are minus the
+    // logarithms of the moduli of the roots
+    let mut hull: Vec<(i64, i64)> = Vec::new();
+    for (i, c) in a.iter().enumerate() {
+        if c.is_zero() {
+            continue;
+        }
+        let point: (i64, i64) = (i as i64, bits(c) as i64);
+        while hull.len() >= 2 {
+            let ((i1, l1), (i2, l2)) = (hull[hull.len() - 2], hull[hull.len() - 1]);
+            // drop the middle point when it lies below the chord
+            if (l2 - l1) * (point.0 - i1) <= (point.1 - l1) * (i2 - i1) {
+                hull.pop();
+            } else {
+                break;
+            }
+        }
+        hull.push(point);
+    }
+    let mut exponents: BTreeSet<i64> = BTreeSet::from([0]);
+    for pair in hull.windows(2) {
+        let ((i1, l1), (i2, l2)) = (pair[0], pair[1]);
+        // the floor of the quotient, the divisor being positive
+        let centre: i64 = -(l2 - l1).div_euclid(i2 - i1);
+        exponents.extend(centre - 3..centre + 4);
+    }
+    let mut best: Vec<Int> = vec![Int::ZERO; n];
+    for &e in &exponents {
+        let mut top: Vec<Int> = vec![Int::ZERO; n];
+        let mut t: Int = a[n].clone();
+        for j in (0..n).rev() {
+            if j < n - 1 {
+                // top_j = a_{j+1} + r top_{j+1}
+                t = &a[j + 1] + shift_up(&t, e);
+            }
+            top[j] = t.clone();
+        }
+        let mut b: Int = Int::ZERO;
+        for j in 0..n {
+            // bottom_j = (a_j + bottom_{j-1})/r, rounded up
+            b = shift_up(&(&a[j] + &b), -e);
+            let value: &Int = if top[j] >= b { &top[j] } else { &b };
+            if best[j].is_zero() || *value < best[j] {
+                best[j] = value.clone();
+            }
+        }
+    }
+    best.iter().map(|v| Int::from(n) * v).collect()
+}
+
+/// For each monic factor `g` of `f` modulo `m`, the coefficients of `(f quo
+/// g) g'` modulo `m` (symmetric residues), that of `x**j` at index `j`:
+/// additive over products of the factors, and for the modular image of a
+/// factor `G` of `f` in `ZZ[x]` equal to `f G'/G` (an integer polynomial)
+/// modulo `m`.
+pub fn logarithmic_derivatives(f: &[Int], lifted: &[Vec<Int>], m: &Int) -> Vec<Vec<Int>> {
+    let n: usize = f.len() - 1;
+    let half: Int = m >> 1usize;
+    let mut data: Vec<Vec<Int>> = Vec::with_capacity(lifted.len());
+    for g in lifted {
+        let (quotient, _) = dup_div_monic_mod(f, g, m);
+        let derivative: Vec<Int> = dup_diff(g, 1, &ZZ);
+        let mut product: Vec<Int> = if derivative.is_empty() {
+            Vec::new()
+        } else {
+            vec![Int::ZERO; quotient.len() + derivative.len() - 1]
+        };
+        for (i, c) in quotient.iter().enumerate() {
+            if !c.is_zero() {
+                for (value, d) in product[i..].iter_mut().zip(&derivative) {
+                    *value += c * d;
+                }
+            }
+        }
+        let mut row: Vec<Int> = vec![Int::ZERO; n];
+        for (value, c) in row.iter_mut().zip(product.iter().rev()) {
+            let c: Int = mod_floor(c, m);
+            *value = if c > half { c - m } else { c };
+        }
+        data.push(row);
+    }
+    data
+}
+
+/// The partition of the modular factors which the rows of a lattice basis
+/// describe, or `None`: the indices grouped by equal columns, when there are
+/// no more groups than rows. Every row is then a combination of the 0-1
+/// indicator vectors of the groups, and for independent rows these span the
+/// same rational space as the rows (equivalently: the reduced echelon form of
+/// the rows consists of these indicator vectors); with more groups than rows
+/// that cannot be.
+pub fn column_partition(basis: &[Vec<Int>]) -> Option<Vec<Vec<usize>>> {
+    let mut groups: BTreeMap<Vec<&Int>, Vec<usize>> = BTreeMap::new();
+    for i in 0..basis[0].len() {
+        groups
+            .entry(basis.iter().map(|row| &row[i]).collect())
+            .or_default()
+            .push(i);
+    }
+    if groups.len() > basis.len() {
         return None;
     }
-    let one: Rat = Rat::ONE;
-    let width: usize = echelon[0].len();
-    for column in 0..width {
-        let mut ones: usize = 0;
-        for row in &echelon {
-            if row[column] == one {
-                ones += 1;
-            } else if !row[column].is_zero() {
-                return None;
-            }
-        }
-        if ones != 1 {
-            return None;
-        }
-    }
-    Some(
-        echelon
-            .iter()
-            .map(|row| (0..width).filter(|&i| row[i] == one).collect())
-            .collect(),
-    )
+    let mut partition: Vec<Vec<usize>> = groups.into_values().collect();
+    partition.sort();
+    Some(partition)
 }
 
-/// `a**e mod m` in `0..m` (Python's `pow(a, e, m)`).
-fn pow_mod(a: &Int, e: usize, m: &Int) -> Int {
-    let mut result: Int = mod_floor(&Int::ONE, m);
-    let mut base: Int = mod_floor(a, m);
-    let mut e: usize = e;
-    while e > 0 {
-        if e & 1 == 1 {
-            result = mod_floor(&(&result * &base), m);
+/// The nearest integers `y_i` to `2**bits c_i/m`.
+fn scaled_column(column: &[Int], m: &Int, bits: usize) -> Vec<Int> {
+    let twice: Int = m << 1usize;
+    column
+        .iter()
+        .map(|c| div_floor(&((c << (bits + 1)) + m), &twice))
+        .collect()
+}
+
+/// `z + sum w_i c_i`.
+fn add_products(z: Int, w: &[Int], c: &[Int]) -> Int {
+    let mut total: Int = z;
+    for (a, b) in w.iter().zip(c) {
+        if !a.is_zero() {
+            total += a * b;
         }
-        base = mod_floor(&(&base * &base), m);
-        e >>= 1;
     }
-    result
+    total
+}
+
+/// The first reduction of van Hoeij's lattice with `bits` bits of a
+/// coefficient of the logarithmic derivatives.
+///
+/// `basis` spans a lattice `L` of `ZZ**r` containing the 0-1 vectors `v` of
+/// the irreducible factors; `column` holds the residues `c_i` modulo `m` of
+/// one coefficient, with `2**bits B <= m` for its bound `B`. With `y_i` the
+/// nearest integer to `2**bits c_i/m`, the vector `(v, v.y - k 2**bits)` lies,
+/// for some integer `k`, in the lattice `Lambda` spanned by the rows `(w, w.y
+/// mod 2**bits)` (`w` in the basis) and `(0, 2**bits)`, and has the squared
+/// length at most `r + (1 + r/2)**2` (`v.y` differs from `2**bits/m` times the
+/// true coefficient of the factor by at most `r/2`, and that is at most `1` in
+/// absolute value). After an LLL reduction, the basis vectors up to the last
+/// Gram–Schmidt vector within that bound span every such vector: they are
+/// returned (rows of length `r + 1`; their projections span the new `L`).
+fn knapsack_start(basis: &[Vec<Int>], column: &[Int], m: &Int, bits: usize) -> PolyResult<Vec<Vec<Int>>> {
+    let r: usize = basis[0].len();
+    let modulus: Int = Int::ONE << bits;
+    let half: Int = &modulus >> 1usize;
+    let y: Vec<Int> = scaled_column(column, m, bits);
+    let mut rows: Vec<Vec<Int>> = Vec::with_capacity(basis.len() + 1);
+    for w in basis {
+        let mut z: Int = mod_floor(&add_products(Int::ZERO, w, &y), &modulus);
+        if z > half {
+            z -= &modulus;
+        }
+        let mut row: Vec<Int> = w.clone();
+        row.push(z);
+        rows.push(row);
+    }
+    let mut last: Vec<Int> = vec![Int::ZERO; r];
+    last.push(modulus);
+    rows.push(last);
+    Ok(lll_reduction(&rows, &default_delta())?.short_part(&knapsack_bound(r)))
+}
+
+/// The reduction of [`knapsack_start`] continued with `more > bits` bits of
+/// the same coefficient (gradual feeding).
+///
+/// With `y'` the column at `more` bits and `delta = y' - 2**s y`, `s = more -
+/// bits`, the map `(w, z) -> (w, 2**s z + w.delta)` is an isomorphism from the
+/// lattice of `bits` bits onto that of `more` bits (it maps `(0, 2**bits)` to
+/// `(0, 2**more)` and `z = w.y mod 2**bits` to `w.y' mod 2**more`), which maps
+/// the short vector of a factor to that of the factor: the images of the rows
+/// `lattice` returned by the previous reduction span the vectors of the
+/// factors. Their last coordinates are only `s` bits longer than those the
+/// reduction made small, so that the new reduction only has the new bits to
+/// absorb, and the lattice keeps its rank but for the vectors now too long.
+fn knapsack_refine(
+    lattice: &[Vec<Int>],
+    column: &[Int],
+    m: &Int,
+    bits: usize,
+    more: usize,
+) -> PolyResult<Vec<Vec<Int>>> {
+    let r: usize = lattice[0].len() - 1;
+    let s: usize = more - bits;
+    let y: Vec<Int> = scaled_column(column, m, bits);
+    let delta: Vec<Int> = y
+        .iter()
+        .zip(&scaled_column(column, m, more))
+        .map(|(a, b)| b - (a << s))
+        .collect();
+    let rows: Vec<Vec<Int>> = lattice
+        .iter()
+        .map(|row| {
+            let mut image: Vec<Int> = row[..r].to_vec();
+            image.push(add_products(&row[r] << s, &row[..r], &delta));
+            image
+        })
+        .collect();
+    Ok(lll_reduction(&rows, &default_delta())?.short_part(&knapsack_bound(r)))
+}
+
+/// `r + (1 + r/2)**2`: the squared length of the vectors of the factors in
+/// the lattices of [`knapsack_start`].
+fn knapsack_bound(r: usize) -> Rat {
+    rat_from_parts(Int::from(4 * r + (r + 2) * (r + 2)), Int::from(4u8))
+}
+
+/// The irreducible factors of `f` when the lattice `L` spanned by the nonzero
+/// rows `basis` proves them, `None` otherwise.
+///
+/// `L` contains the 0-1 vectors of the irreducible factors. One row: they are
+/// all multiples of it, so there is one, `f`. Otherwise, when the columns fall
+/// into groups ([`column_partition`]), every row is constant on each group, so
+/// is every vector of `L`: the 0-1 vector of an irreducible factor is a union
+/// of groups. When each group gives a factor of `f` by trial division (its
+/// modular factors are those of a rational factor, the lifting being above
+/// twice the Mignotte bound), each group is in turn a union of the sets of the
+/// irreducible factors, so the groups are exactly these sets: the factors are
+/// proved irreducible, whether the rows are independent or not. The groups
+/// which failed are remembered in `failed`.
+fn knapsack_factors(
+    f: &[Int],
+    lifted: &[Vec<Int>],
+    m: &Int,
+    basis: &[Vec<Int>],
+    failed: &mut BTreeSet<Vec<usize>>,
+) -> PolyResult<Option<Vec<Vec<Int>>>> {
+    if basis.len() == 1 {
+        return Ok(Some(vec![f.to_vec()]));
+    }
+    if basis.is_empty() {
+        return Err(arithmetic_error(
+            "the knapsack lattice lost the vector of f".to_string(),
+        ));
+    }
+    let Some(partition) = column_partition(basis) else {
+        return Ok(None);
+    };
+    let mut factors: Vec<Vec<Int>> = Vec::new();
+    for subset in partition {
+        if failed.contains(&subset) {
+            return Ok(None);
+        }
+        let chosen: Vec<Vec<Int>> = subset.iter().map(|&i| lifted[i].clone()).collect();
+        let candidate: Vec<Int> = candidate_factor(f, &chosen, m);
+        if !divides_leading(f, &candidate) || zz_trial_division(f, &candidate).is_none() {
+            failed.insert(subset);
+            return Ok(None);
+        }
+        factors.push(candidate);
+    }
+    factors.sort_by(by_degree_then_coefficients);
+    Ok(Some(factors))
 }
 
 /// The number of bits of a machine integer (Python's `int.bit_length`).
@@ -508,141 +723,136 @@ fn bit_length(n: usize) -> usize {
 }
 
 /// The irreducible factors of the primitive square-free `f` from its monic
-/// irreducible factors modulo `p`, by van Hoeij's algorithm (see
-/// [`dup_zz_van_hoeij`]).
-fn knapsack_recombination(f: &[Int], p: u64, modular: &[Vec<Int>]) -> PolyResult<Vec<Vec<Int>>> {
-    let n: usize = dup_degree(f) as usize;
+/// irreducible factors modulo `p`, by van Hoeij's algorithm with the
+/// logarithmic derivatives and gradual feeding (see [`dup_zz_van_hoeij`]).
+pub fn knapsack_recombination(f: &[Int], p: u64, modular: &[Vec<Int>]) -> PolyResult<Vec<Vec<Int>>> {
     let r: usize = modular.len();
-    let lc: Int = dup_LC(f, &ZZ);
-    let root_bound: Int = scaled_root_bound(f);
-    let traces: usize = 2;
-    let p_int: Int = Int::from(p);
-    let n_int: Int = Int::from(n);
+    let bounds: Vec<Int> = cld_bounds(f);
     let target: Int = Int::from(2u8) * dup_zz_mignotte_bound(f, &ZZ) + Int::ONE;
     let (mut lifted, mut m) = dup_zz_hensel_lift(p, f, modular, &target)?;
     let mut basis: Vec<Vec<Int>> = (0..r)
         .map(|i| (0..r).map(|j| if i == j { Int::ONE } else { Int::ZERO }).collect())
         .collect();
-    // enough digits for the Gram-Schmidt lengths of the vectors which do not
-    // come from factors to pass the bound: W**traces > bound**(r + traces)
-    let window_bits: u64 = (((r + traces) * bit_length(r + 1)) / traces + 8) as u64;
-    let mut window: Int = p_int.clone();
-    while bits(&window) <= window_bits {
-        window *= &p_int;
-    }
-    let mut k: usize = 1;
-    let mut lifts: usize = 0;
-    let mut sums: Vec<Vec<Int>> = Vec::new();
-    loop {
-        // the next traces whose digits above their bound are known
-        let mut chosen: Vec<(usize, Int)> = Vec::new();
-        while k < n && chosen.len() < traces {
-            let mut low: Int = p_int.clone();
-            let needed: Int = Int::from(2u8) * &n_int * root_bound.pow(k);
-            while low < needed {
-                low *= &p_int;
+    let mut failed: BTreeSet<Vec<usize>> = BTreeSet::new();
+    let step: usize = r.max(KNAPSACK_MIN_BITS);
+    for lifts in 0..KNAPSACK_LIFTS + 1 {
+        if lifts > 0 {
+            (lifted, m) = dup_zz_hensel_lift(p, f, modular, &(&m * &m))?;
+        }
+        let data: Vec<Vec<Int>> = logarithmic_derivatives(f, &lifted, &m);
+        // the bits of each coefficient above its bound, 2**k B_j <= m, those
+        // with none left out: the pairs (k, j), the largest k first
+        let mut order: Vec<(usize, usize)> = bounds
+            .iter()
+            .enumerate()
+            .map(|(j, bound)| ((bits(&div_floor(&m, bound)) as usize).saturating_sub(1), j))
+            .filter(|(known, _)| *known > 0)
+            .collect();
+        order.sort_by_key(|&(known, j)| (std::cmp::Reverse(known), j));
+        // first each coefficient while it pays (see column_exhausted), then
+        // every bit of every coefficient
+        for thorough in [false, true] {
+            for &(known, j) in &order {
+                let column: Vec<Int> = data.iter().map(|row| row[j].clone()).collect();
+                let mut fed: usize = step.min(known);
+                let mut rank: usize = basis.len();
+                let mut lattice: Vec<Vec<Int>> = knapsack_start(&basis, &column, &m, fed)?;
+                let mut progressed: bool = false;
+                let projections: Vec<Vec<Int>> = loop {
+                    let projections: Vec<Vec<Int>> = lattice
+                        .iter()
+                        .filter(|row| row[..r].iter().any(|v| !v.is_zero()))
+                        .map(|row| row[..r].to_vec())
+                        .collect();
+                    if let Some(factors) = knapsack_factors(f, &lifted, &m, &projections, &mut failed)? {
+                        return Ok(factors);
+                    }
+                    if lattice.len() < rank {
+                        progressed = true;
+                    } else if !thorough && column_exhausted(progressed, fed, lattice.len(), r, step) {
+                        break projections;
+                    }
+                    if fed == known {
+                        break projections;
+                    }
+                    let more: usize = known.min(fed + step);
+                    rank = lattice.len();
+                    lattice = knapsack_refine(&lattice, &column, &m, fed, more)?;
+                    fed = more;
+                };
+                // the next coefficient starts from a basis of the projections
+                basis = lll_reduction(&projections, &default_delta())?.basis;
             }
-            if &low * &window <= m {
-                chosen.push((k, low));
-            }
-            k += 1;
-        }
-        if chosen.is_empty() {
-            if k >= n && Int::from(2u8) * &n_int * &root_bound * &p_int * &window <= m {
-                // every trace was used: a second pass with more digits
-                window = &window * &window;
-                k = 1;
-                continue;
-            }
-            lifts += 1;
-            if lifts > KNAPSACK_LIFTS {
-                return Ok(subset_recombination(f, lifted, &m));
-            }
-            let squared: Int = &m * &m;
-            let (next, next_m) = dup_zz_hensel_lift(p, f, modular, &squared)?;
-            lifted = next;
-            m = next_m;
-            sums = Vec::new();
-            k = 1;
-            continue;
-        }
-        if sums.is_empty() {
-            sums = lifted.iter().map(|g| power_sums(g, n - 1, &m)).collect();
-        }
-        let mut columns: Vec<Vec<Int>> = Vec::new();
-        for (index, low) in &chosen {
-            let modulus: Int = low * &window;
-            let scale: Int = pow_mod(&lc, *index, &modulus);
-            let mut column: Vec<Int> = Vec::new();
-            for sum in sums.iter().take(r) {
-                let mut s: Int = mod_floor(&(&scale * &sum[index - 1]), &modulus);
-                if Int::from(2u8) * &s > modulus {
-                    s -= &modulus;
-                }
-                let mut remainder: Int = mod_floor(&s, low);
-                if Int::from(2u8) * &remainder > *low {
-                    remainder -= low;
-                }
-                column.push(div_floor(&(&s - &remainder), low));
-            }
-            columns.push(column);
-        }
-        let mut rows: Vec<Vec<Int>> = Vec::new();
-        for w in &basis {
-            let mut row: Vec<Int> = w.clone();
-            for column in &columns {
-                let mut total: Int = Int::ZERO;
-                for i in 0..r {
-                    total += &w[i] * &column[i];
-                }
-                row.push(total);
-            }
-            rows.push(row);
-        }
-        for j in 0..columns.len() {
-            let mut row: Vec<Int> = vec![Int::ZERO; r];
-            row.extend((0..columns.len()).map(|i| if i == j { window.clone() } else { Int::ZERO }));
-            rows.push(row);
-        }
-        // an irreducible factor gives a 0-1 vector v with, for each trace,
-        // |sum v_i T_i - c W| <= (r + 1)/2
-        let bound: Rat = rat_from_parts(Int::from(4 * r + columns.len() * (r + 1) * (r + 1)), Int::from(4u8));
-        let short: Vec<Vec<Int>> = lll_reduction(&rows, &default_delta())?.short_part(&bound);
-        let projected: Vec<Vec<Int>> = short.iter().map(|row| row[..r].to_vec()).collect();
-        basis = hermite_normal_form(&projected)?;
-        if basis.len() == 1 {
-            return Ok(vec![f.to_vec()]);
-        }
-        let Some(partition) = partition_of(&basis) else {
-            continue;
-        };
-        let mut factors: Vec<Vec<Int>> = Vec::new();
-        let mut proved: bool = true;
-        for subset in &partition {
-            let chosen_factors: Vec<Vec<Int>> = subset.iter().map(|&i| lifted[i].clone()).collect();
-            let candidate: Vec<Int> = candidate_factor(f, &chosen_factors, &m);
-            if !divides_leading(f, &candidate) || zz_trial_division(f, &candidate).is_none() {
-                proved = false;
-                break;
-            }
-            factors.push(candidate);
-        }
-        if proved {
-            factors.sort_by(by_degree_then_coefficients);
-            return Ok(factors);
         }
     }
+    Ok(subset_recombination(f, lifted, &m))
 }
 
-/// The irreducible factors (primitive, positive leading coefficient,
-/// sorted) of a primitive square-free `f` with positive leading
-/// coefficient, by van Hoeij's knapsack algorithm: the traces
-/// `S_k(g) = l**k sum alpha**k` of the modular factors, cut to the digits
-/// between `p**b > 2 n R**k` and `p**b W`, make the 0-1 vectors of the true
-/// factors short vectors of a lattice; LLL reduction shrinks the lattice of
-/// candidate vectors until its echelon form is a partition of the modular
-/// factors, proved by trial division (M. van Hoeij, *Factoring polynomials
-/// and the knapsack problem*, J. Number Theory 95 (2002), 167-189).
+/// Whether to leave a coefficient after `bits` of it have not lowered the
+/// rank `rank` of the lattice (a heuristic: the factors found are proved
+/// whatever data are fed). After a reduction which lowered the rank, the next
+/// one which does not shows that the coefficient is spent (the logarithmic
+/// derivatives of the conjugate modular factors are often related: of an even
+/// `f`, for instance, that of `g(-x)` is `+-` that of `g(x)` coefficient by
+/// coefficient; the leading coefficient, `lc(f) deg g`, says nothing at all).
+/// Before, the coefficient is given the bits which a random one would need to
+/// remove a vector: the determinant of the lattice, `2**bits` times that of
+/// `L`, must pass the bound `(r/2)**(rank + 1)` on the product of the
+/// Gram–Schmidt lengths, so about `(rank + 1) log2(r)` bits, plus one step.
+fn column_exhausted(progressed: bool, bits: usize, rank: usize, r: usize, step: usize) -> bool {
+    progressed || bits >= (rank + 1) * (bit_length(r) + 1) + step
+}
+
+/// The irreducible factors (primitive, positive leading coefficient, sorted)
+/// of a primitive square-free `f` with positive leading coefficient, by van
+/// Hoeij's knapsack algorithm.
+///
+/// Zassenhaus' subset search takes `2**(r - 1)` trials for an irreducible `f`
+/// with `r` modular factors (the Swinnerton-Dyer polynomials). Van Hoeij
+/// replaces the search by a lattice reduction.
+///
+/// Let `f = l g_1 ... g_r (mod m)`, `m = p**a`, `g_i` monic, and let the
+/// *logarithmic derivative* of `g_i` be `D_i = (f quo g_i) g_i' mod m`, a
+/// polynomial of degree `n - 1` (Belabas, van Hoeij, Klüners, Steel). For a
+/// factor `G` in `ZZ[x]` of `f` with `G = lc(G) prod g_i**v_i`, `v` a 0-1
+/// vector, `sum v_i D_i = f G'/G (mod m)`, and `f G'/G` is an integer
+/// polynomial whose coefficient of `x**j` is at most `B_j` in absolute value
+/// ([`cld_bounds`]): unlike the power sums of the roots, these bounds do not
+/// grow with the leading coefficient, and the coefficients at both ends have
+/// the smallest ones. So with `y_i` the nearest integer to `2**k D_ij/m` and
+/// `2**k B_j <= m`, `|sum v_i y_i - c 2**k| <= 1 + r/2` for some integer `c`,
+/// and `(v, sum v_i y_i - c 2**k)` is a short vector of the lattice spanned by
+/// the rows `(w, w.y)`, `w` in a basis of a lattice `L` of `ZZ**r` which
+/// contains the 0-1 vectors of the irreducible factors, and `(0, 2**k)`.
+///
+/// After an LLL reduction, every vector of that length lies in the span of
+/// the first `t` basis vectors, `t` the last index with a Gram–Schmidt vector
+/// within the bound (exact Gram determinants: this is a proof, not an
+/// estimate). Their projections span the next `L`. When `L` has rank one, `f`
+/// is irreducible; when the columns of its basis fall into no more classes of
+/// equal columns than it has rows, the classes are a partition of the modular
+/// factors whose products are checked by trial division, which proves the
+/// factorisation ([`knapsack_factors`]). The bits of a coefficient are fed
+/// gradually (Hart, van Hoeij, Novocin): `k` grows by `max(r, 16)` bits at a
+/// time and the reduced vectors are mapped to the new lattice
+/// ([`knapsack_refine`]). The coefficients are taken in the order of their
+/// known bits, each left when it stops paying ([`column_exhausted`]); then
+/// every bit of every coefficient is used, then the lifting is squared (and,
+/// should four liftings not do, the subset search finishes). Which data are
+/// fed and when only bears on the speed: the factors found are proved.
+///
+/// The lifting goes up to twice the Mignotte bound as for the subset search,
+/// which the trial divisions need.
+///
+/// References: M. van Hoeij, *Factoring polynomials and the knapsack
+/// problem*, J. Number Theory 95 (2002), 167-189; K. Belabas, M. van Hoeij,
+/// J. Klüners, A. Steel, *Factoring polynomials over global fields*, J. Théor.
+/// Nombres Bordeaux 21 (2009), 15-39 (the logarithmic derivatives); W. Hart,
+/// M. van Hoeij, A. Novocin, *Practical polynomial factoring in polynomial
+/// time*, ISSAC 2011, 163-170 (the bounds, the coefficients at both ends,
+/// gradual feeding); M. van Hoeij, A. Novocin, *Gradual sub-lattice reduction
+/// and a new complexity for factoring polynomials*, Algorithmica 63 (2012),
+/// 616-633.
 pub fn dup_zz_van_hoeij(f: &[Int]) -> PolyResult<Vec<Vec<Int>>> {
     if dup_degree(f) <= 1 {
         return Ok(vec![f.to_vec()]);
@@ -788,11 +998,25 @@ pub fn dup_ext_sqf_norm(f: &[AlgebraicElement], k: &AlgebraicField) -> (i64, Vec
         let shift: AlgebraicElement = k.mul(&k.from_int(-s), &k.alpha());
         let g: Vec<AlgebraicElement> = if s != 0 { dup_shift(f, &shift, k) } else { f.to_vec() };
         let norm: Vec<Rat> = dup_ext_norm(&g, k);
-        if dup_sqf_p(&norm, &QQ) {
+        if qq_sqf_p(&norm) {
             return (s, g, norm);
         }
         s = if s > 0 { -s } else { 1 - s };
     }
+}
+
+/// Whether `f` over `QQ` is square-free, through the integers: the gcd of `F`
+/// and `F'`, `F` the polynomial with the denominators cleared, has the degree
+/// of the rational gcd, and the modular gcd over `ZZ` avoids the growth of the
+/// rational Euclidean remainders (the norms of degree 144 of the residues of a
+/// curve).
+pub fn qq_sqf_p(f: &[Rat]) -> bool {
+    if f.is_empty() {
+        return false;
+    }
+    let (_, cleared) = dup_clear_denoms(f, &QQ);
+    let integers: Vec<Int> = cleared.iter().map(numer).collect();
+    dup_sqf_p(&integers, &ZZ)
 }
 
 /// The leading coefficient and the monic irreducible factors over
@@ -881,5 +1105,40 @@ mod tests {
             factors,
             vec![(zz(&[2, 5]), 1), (zz(&[1, 0, -3]), 1), (zz(&[1, 0, -10, 0, 1]), 1)]
         );
+    }
+
+    #[test]
+    fn van_hoeij_by_logarithmic_derivatives() {
+        // the Swinnerton-Dyer polynomial of sqrt(2), sqrt(3), sqrt(5): irreducible, 4 modular factors at
+        // least; its product with a shifted copy
+        let sd: Vec<Int> = zz(&[1, 0, -40, 0, 352, 0, -960, 0, 576]);
+        assert_eq!(dup_zz_van_hoeij(&sd).unwrap(), vec![sd.clone()]);
+        let shifted: Vec<Int> = dup_shift(&sd, &int(1), &ZZ);
+        let product: Vec<Int> = dup_mul(&sd, &shifted, &ZZ);
+        let mut expected: Vec<Vec<Int>> = vec![sd, shifted];
+        expected.sort_by(by_degree_then_coefficients);
+        assert_eq!(dup_zz_van_hoeij(&product).unwrap(), expected);
+    }
+
+    #[test]
+    fn logarithmic_derivatives_are_bounded() {
+        // f = (x - 3)(2 x + 5)(x**2 + 1): f g'/g within the bounds for g = 2 x + 5
+        let g: Vec<Int> = zz(&[2, 5]);
+        let rest: Vec<Int> = dup_mul(&zz(&[1, -3]), &zz(&[1, 0, 1]), &ZZ);
+        let f: Vec<Int> = dup_mul(&g, &rest, &ZZ);
+        let bounds: Vec<Int> = cld_bounds(&f);
+        for (bound, c) in bounds.iter().zip(rest.iter().rev()) {
+            assert!(abs(&(Int::from(2u8) * c)) <= *bound);
+        }
+        assert_eq!(shift_up(&int(5), -1), int(3));
+        assert_eq!(shift_up(&int(5), 1), int(10));
+        assert_eq!(
+            column_partition(&[zz(&[1, 2, 1]), zz(&[0, 3, 0])]),
+            Some(vec![vec![0, 2], vec![1]])
+        );
+        assert_eq!(column_partition(&[zz(&[1, 2, 3]), zz(&[0, 3, 0])]), None);
+        // the division modulo m is the exact one reduced
+        let (q, r) = dup_div_monic_mod(&zz(&[2, 0, -8]), &zz(&[1, 3]), &int(7));
+        assert_eq!((q, r), (zz(&[2, 1]), zz(&[3])));
     }
 }
