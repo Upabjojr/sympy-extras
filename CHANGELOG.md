@@ -72,6 +72,31 @@ remove public functions. Breaking changes are listed here when they happen.
   `log(x)*log(1 - x)/x` (on which the indefinite integrator spent 86 s),
   `atan(x)**2/x` are proved to have none (they need the trilogarithm). Not
   yet called by `indefinite_integral`.
+### Integration round 31, task L1 (indefinite elliptic integrals)
+
+- New module `integrals/elliptic_indefinite.py` with
+  `elliptic_antiderivative(f, x, assumptions=None)`: the indefinite
+  integral of a rational function of `x` and of the square root of a
+  squarefree cubic or quartic in Legendre's `elliptic_f`, `elliptic_e` and
+  `elliptic_pi`, where Trager's algorithm proves there is no elementary
+  one (they had no antiderivative; `indefinite_integral` does not call it
+  yet). `1/sqrt(x**3 + 1)` gives
+  `3**(3/4)*elliptic_f(acos((-x - 1 + sqrt(3))/(x + 1 + sqrt(3))), sqrt(3)/4 + 1/2)/3`,
+  `1/sqrt((1 - x**2)*(1 - k**2*x**2))` under `k < 1` gives
+  `elliptic_f(asin(x), k**2)` on `(-1, 1)`, `sqrt(1 - x**4)` gives
+  `x*sqrt(1 - x**4)/3 + sqrt(2)*elliptic_f(acos(-x), 1/2)/3`,
+  `1/((x - 2)*sqrt(x**3 - x))` a third kind. Trager's reduction splits off
+  the elementary part, a real Möbius map of each interval where the
+  radicand is positive (Jacobi's for even quartics, the cross ratio, the
+  cosine and tangent maps of Byrd–Friedman) and a Hermite reduction on
+  Legendre's curve give the rest; all configurations of the roots, roots
+  in radicals (cube roots, Ferrari's method when the resolvent cubic has a
+  rational root, biquadratics), symbolic coefficients with the signs
+  decided under the assumptions, several square roots whose product is
+  the root of a cubic or quartic. Every answer is checked by
+  differentiation on each interval. The answer is a `Piecewise` by
+  interval; see "Indefinite elliptic integrals by interval" in
+  `docs/conventions.md`.
 
 ### Integration round 30, task C1 (constants in the Risch algorithm)
 

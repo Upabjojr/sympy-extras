@@ -101,6 +101,7 @@ function (see AGENTS.md).
 | [The form of a root of a composite polynomial](#the-form-of-a-root-of-a-composite-polynomial) | the form `rootof` gives for its irreducible factor | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 | [Logarithmic parts of algebraic integrals](#logarithmic-parts-of-algebraic-integrals) | a `RootSum` over residues of degree three or more without short radicals; explicit and real otherwise | `rootsum=True` / `rootsum=False` |
+| [Indefinite elliptic integrals by interval](#indefinite-elliptic-integrals-by-interval) | a `Piecewise` by interval where the radicand is positive, the amplitude increasing on it; the third kind in real form where its pole may be a removable point | none |
 | [Derivatives in a tower of the Risch algorithm](#derivatives-in-a-tower-of-the-risch-algorithm) | `recognize_derivative`: up to a polynomial in `t` | none |
 | [Laurent series in a tower](#laurent-series-in-a-tower) | in powers of `t - alpha`, at all the zeros | none |
 | [Undefined functions in definite integrals](#undefined-functions-in-definite-integrals) | smooth: `f(b) - f(a)` for `f'` | none |
@@ -1515,6 +1516,51 @@ between them. The definite integral cuts the range at the jumps.
 An antiderivative is checked at points where the integrand is **real**. Where
 the integrand is complex it may be wrong on one side of a branch cut. This is a
 limit of the check, not a convention.
+
+### Indefinite elliptic integrals by interval
+
+`elliptic_antiderivative` (`integrals/elliptic_indefinite.py`) writes the
+integral of a rational function of `x` and of the square root of a cubic or
+quartic `P` with Legendre's `elliptic_f`, `elliptic_e` and `elliptic_pi` of
+an amplitude which is an algebraic function of `x`. The substitution to
+Legendre's form is real on an interval where `P > 0`, between two
+consecutive real branch points (through infinity for a cubic, or for the
+outer interval of a quartic), and each interval gets its own antiderivative:
+the answer is a `Piecewise` by interval when there are several, the last
+with the condition `True`. Each piece is an antiderivative on its interval
+and on a complex neighbourhood of it; a single expression for the whole line
+would need the continuation of the elliptic integrals across their branch
+points, which the principal branches do not give. The amplitude increases
+with `x` on its interval (`acos(-x)` rather than `acos(x)` with the opposite
+sign), but on the interval through infinity of Jacobi's map `x =
+r2/sin(theta)`.
+
+A third kind `elliptic_pi(n, theta, m)` with `n > 1` has a pole where `n
+sin(theta)**2 = 1`. On the cross ratio of four real branch points this is a
+pole of the integrand, and beyond it `elliptic_pi` takes the value of its
+continuation, a real part plus an imaginary constant, as `log(x)` does for
+`x < 0` (the antiderivative jumps there, as it must at a pole). On the other
+maps the point may be a removable one of the integrand, the singularity
+cancelling with a logarithm of the odd part: there `elliptic_pi(n)` is
+written in its real form `F - Pi(m/n) + log(rho**2)/(4*p)` (DLMF 19.7.9)
+and the logarithms of the odd part as logarithms of squares, so that the
+antiderivative is real and continuous through the point.
+
+The modulus is that of the Möbius map, without a Landen or quadratic
+transformation: `1/sqrt(x**4 + 1)` gets `m = 12*sqrt(2) - 16`, not the `1/2`
+of `x = tan(theta/2)`.
+
+```python
+>>> from sympy_extras.core import symbols as elliptic_symbols
+>>> from sympy_extras.functions import sqrt as elliptic_sqrt
+>>> from sympy_extras.integrals.elliptic_indefinite import elliptic_antiderivative
+>>> ex = elliptic_symbols('x')
+>>> elliptic_antiderivative(1/elliptic_sqrt((1 - ex**2)*(1 - 4*ex**2)), ex)
+Piecewise((elliptic_f(asin(2*x), 1/4)/2, (x > -1/2) & (x < 1/2)), (-elliptic_f(asin(1/x), 1/4)/2, True))
+>>> elliptic_antiderivative(1/elliptic_sqrt(ex**3 + 1), ex)
+3**(3/4)*elliptic_f(acos((-x - 1 + sqrt(3))/(x + 1 + sqrt(3))), sqrt(3)/4 + 1/2)/3
+
+```
 
 ### A delta at an end of the range
 
