@@ -1061,10 +1061,9 @@ def param_poly_rischDE(a: TowerPoly, b: TowerPoly, q: list[TowerPoly], n: Degree
     h = f + [alpha*gk for gk in g]
 
     # Build combined relation matrix.
-    A = -eye(m)
-    for vj in V:
-        A = A.row_join(vj)
-    A = A.row_join(zeros(m, len(g)))
+    # (built at once: joined a column at a time, the matrix was copied
+    # each time)
+    A = FieldMatrix.hstack([-eye(m), *V, zeros(m, len(g))])
     A = A.col_join(zeros(B.rows, m).row_join(B))
 
     return h, A
@@ -1159,10 +1158,9 @@ def _prde_normalized_solve(A: TowerPoly, B: TowerPoly, G: list[Fraction2], gamma
 
     ## Build combined relation matrix with m + u + v columns.
 
-    relation = -eye(m)
-    for vj in V:
-        relation = relation.row_join(vj)
-    relation = relation.row_join(zeros(m, len(h)))
+    # (built at once: joined a column at a time, the matrix was copied
+    # each time, 15 of the 17 seconds of erf(x)*erf(2*x))
+    relation = FieldMatrix.hstack([-eye(m), *V, zeros(m, len(h))])
     relation = relation.col_join(zeros(relation_B.rows, m).row_join(relation_B))
 
     ## Eliminate d1, ..., du.
