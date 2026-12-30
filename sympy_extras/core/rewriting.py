@@ -112,6 +112,7 @@ def _name_key(t: Union[type, str]) -> str:
 
 
 def _rules() -> dict[tuple[type, str], Rule]:
+    global _RULES
     if not _RULES:
         from sympy_extras.functions.combinatorial._rewrites import rules as combinatorial_rules
         from sympy_extras.functions.elementary._rewrites import rules
@@ -120,20 +121,30 @@ def _rules() -> dict[tuple[type, str], Rule]:
         from sympy_extras.functions.special._rewrites_bessel import rules as bessel_rules
         from sympy_extras.functions.special._rewrites_polynomials import rules as polynomial_rules
         from sympy_extras.functions.special._rewrites_mb import rules as struve_kelvin_whittaker_rules
+        found: dict[tuple[type, str], Rule] = {}
         for table in (rules(), combinatorial_rules(), special_rules(), bessel_rules(), polynomial_rules(),
                       misc_rules(), struve_kelvin_whittaker_rules()):
             for (cls, t), rule in table.items():
-                _RULES[(cls, _name_key(t))] = rule
+                found[(cls, _name_key(t))] = rule
+        # built apart and published by one assignment: a time limit firing
+        # during the first build left a half-filled table for the process
+        # (the rewrites missing from it were silently not done)
+        _RULES = found
     return _RULES
 
 
 def _node_rules() -> dict[tuple[type, str], NodeRule]:
+    global _NODE_RULES
     if not _NODE_RULES:
         from sympy_extras.functions._rewrites_misc import node_rules
         from sympy_extras.functions.special._rewrites import node_rules as special_node_rules
+        found: dict[tuple[type, str], NodeRule] = {}
         for table in (node_rules(), special_node_rules()):
             for (cls, t), rule in table.items():
-                _NODE_RULES[(cls, _name_key(t))] = rule
+                found[(cls, _name_key(t))] = rule
+        # built apart and published by one assignment: a time limit firing
+        # during the first build left a half-filled table for the process
+        _NODE_RULES = found
     return _NODE_RULES
 
 

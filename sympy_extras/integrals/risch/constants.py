@@ -83,22 +83,27 @@ algorithm).  That is decided by :func:`independence_obstacle`:
 Other configurations are not known to be decidable: ``1, E, pi``
 (whether ``E/pi`` is rational is open), ``pi**2, log(2)``, ``log(2)**2,
 log(3)``, Euler's constant (not known to be irrational).  They raise
-``NotImplementedError`` with the reason, unless ``settings.assume_schanuel``
-is on.
+``NotImplementedError`` with the reason when ``settings.assume_schanuel``
+is off.
 
-Schanuel's conjecture (opt-in)
-==============================
+Schanuel's conjecture (on by default)
+=====================================
 
-With ``settings.assume_schanuel`` the open configurations are decided by
+``settings.assume_schanuel`` is on by default since 2026-12-30 (OpenAI
+published a proof of the conjecture on 12 December 2026, checked in Lean
+and not yet reviewed by mathematicians then; ``assume_schanuel=False``
+restores the refusals). The open configurations are decided by
 Schanuel's conjecture: if ``z_1, ..., z_n`` are linearly independent over
 ``QQ``, then ``QQ(z_1, ..., z_n, exp(z_1), ..., exp(z_n))`` has
 transcendence degree at least ``n``.  Its consequence used here: the
 exponential atoms, ``pi``, the ``log(p)`` (``p`` prime) and ``log(pi)``
 are algebraically independent over ``QQbar`` (see
 :func:`_schanuel_independent`), so distinct monomials in them are linearly
-independent over ``QQbar``.  Euler's and Catalan's constants (which
-Schanuel's conjecture does not cover) are taken for new indeterminates,
-algebraically independent of those atoms and of each other.  Each decision
+independent over ``QQbar``.  Euler's and Catalan's constants, which
+Schanuel's conjecture does not cover, are taken for new indeterminates,
+algebraically independent of those atoms and of each other, only when
+``settings.assume_gamma_catalan`` is on too (off by default: the
+integrands whose answer depends on them are refused).  Each decision
 taken that way increments ``schanuel_uses``: the verdicts "nonelementary"
 which follow hold only if the conjecture does, and the antiderivatives are
 checked by differentiation (:func:`check_under_schanuel`).
@@ -821,7 +826,9 @@ def independence_obstacle(monomials: Sequence[MonomialKey]) -> Optional[str]:
     ``None`` when the numbers ``monomials`` (monomials in the exponential,
     logarithmic and opaque atoms of the normal form, each given as the set
     of its ``(atom, exponent)``) are proved linearly independent over the
-    algebraic numbers, otherwise the reason why that is not known.
+    algebraic numbers (by Schanuel's conjecture too, under
+    ``settings.assume_schanuel``, on by default), otherwise the reason why
+    that is not known.
 
     >>> from sympy_extras.core import pi, E, Rational
     >>> from sympy_extras.functions import log, exp
@@ -831,6 +838,10 @@ def independence_obstacle(monomials: Sequence[MonomialKey]) -> Optional[str]:
     >>> independence_obstacle([frozenset({(E, 1)}), frozenset({(exp(Rational(1, 3)), 1)})]) is None
     True
     >>> print(independence_obstacle([frozenset(), frozenset({(E, 1)}), frozenset({(pi, 1)})]))
+    None
+    >>> from sympy_extras.settings import configure
+    >>> with configure(assume_schanuel=False):
+    ...     print(independence_obstacle([frozenset(), frozenset({(E, 1)}), frozenset({(pi, 1)})]))
     the linear independence of 1, E, pi over QQ is not known (no theorem covers exponentials and logarithms together)
     """
     ms = list(dict.fromkeys(monomials))
@@ -846,8 +857,9 @@ def independence_obstacle(monomials: Sequence[MonomialKey]) -> Optional[str]:
     return obstacle
 
 
-#: the number of the decisions taken by Schanuel's conjecture (and the
-#: assumption on EulerGamma and Catalan) under ``settings.assume_schanuel``
+#: the number of the decisions taken by Schanuel's conjecture under
+#: ``settings.assume_schanuel`` (and by the assumption on EulerGamma and
+#: Catalan under ``settings.assume_gamma_catalan``)
 #: since the module was loaded: a caller compares it before and after a
 #: computation to know whether its verdicts depend on the conjecture
 schanuel_uses = 0
@@ -890,10 +902,12 @@ def check_under_schanuel(f: Expr, x: Symbol, uses_before: int, elementary: Expr,
 
 
 def _assumed_transcendental(g: Expr) -> bool:
-    """``EulerGamma`` and ``Catalan``: under ``settings.assume_schanuel``
-    transcendental numbers algebraically independent of all the other
-    constants (an assumption of its own, beyond Schanuel's conjecture)."""
-    return g == EulerGamma or g == Catalan
+    """``EulerGamma`` and ``Catalan`` when ``settings.assume_gamma_catalan``
+    is on: transcendental numbers algebraically independent of all the
+    other constants (an assumption of its own, beyond Schanuel's
+    conjecture; off by default, and then they are no atom of the
+    conjecture, so the monomials with them are not decided)."""
+    return settings.assume_gamma_catalan and (g == EulerGamma or g == Catalan)
 
 
 def _schanuel_atom(g: Expr) -> bool:
@@ -1053,6 +1067,10 @@ def rational_equations(row: Sequence[RationalFunction], rhs: RationalFunction
     >>> sorted(rational_equations([R(1 + y), R(sqrt(2))], R(3 + 2*y)))
     [([Fraction(0, 1), Fraction(1, 1)], Fraction(0, 1)), ([Fraction(1, 1), Fraction(0, 1)], Fraction(2, 1)), ([Fraction(1, 1), Fraction(0, 1)], Fraction(3, 1))]
     >>> rational_equations([R(pi)], R(E))
+    [([Fraction(1, 1)], Fraction(0, 1)), ([Fraction(0, 1)], Fraction(1, 1))]
+    >>> from sympy_extras.settings import configure
+    >>> with configure(assume_schanuel=False):
+    ...     rational_equations([R(pi)], R(E))
     Traceback (most recent call last):
     ...
     NotImplementedError: Deciding whether the constants E, pi are linearly dependent over QQ: the linear independence of E, pi over QQ is not known (no theorem covers exponentials and logarithms together).

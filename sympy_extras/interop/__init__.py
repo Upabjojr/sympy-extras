@@ -1538,9 +1538,14 @@ def _fill_function_tables() -> None:
     from sympy.series.formal import Coeff as SymPyCoeff
     from sympy_extras.series import formal
     pairs.append((formal.Coeff, SymPyCoeff))
-    for native, counterpart in pairs:
-        _NATIVE_TO_SYMPY[native] = counterpart
-        _SYMPY_TO_NATIVE[counterpart] = native
+    # built apart and published by two updates of plain classes (C code,
+    # which a time limit does not interrupt), the table tested for emptiness
+    # last: filled pair by pair, a limit firing meanwhile left half the
+    # classes without their SymPy counterparts for the process
+    to_sympy_table = {native: counterpart for native, counterpart in pairs}
+    to_native_table = {counterpart: native for native, counterpart in pairs}
+    _SYMPY_TO_NATIVE.update(to_native_table)
+    _NATIVE_TO_SYMPY.update(to_sympy_table)
 
 
 def _native_to_sympy() -> dict[type[DefinedFunction], type[SymPyFunctionClass]]:

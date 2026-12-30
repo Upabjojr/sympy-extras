@@ -907,6 +907,7 @@ _LOG_ATAN: dict[Expr, Expr] = {}
 def _log_atan_table() -> dict[Expr, Expr]:
     """``tan(a) -> a`` for the angles of the first quadrant with algebraic
     tangents."""
+    global _LOG_ATAN
     if not _LOG_ATAN:
         from sympy_extras.core.power import sqrt
         s2, s3, s5 = sqrt(Integer(2)), sqrt(Integer(3)), sqrt(Integer(5))
@@ -921,7 +922,9 @@ def _log_atan_table() -> dict[Expr, Expr]:
             ((s2 + sqrt(Integer(10))) / (2 * sqrt(5 - s5)), pi * Rational(3, 10)), (2 - s3, pi / 12),
             ((-1 + s3) / (1 + s3), pi / 12), (2 + s3, pi * Rational(5, 12)),
             ((1 + s3) / (-1 + s3), pi * Rational(5, 12))]
-        _LOG_ATAN.update(entries)
+        # built apart and published by one assignment: a time limit firing
+        # during the first build left a half-filled table for the process
+        _LOG_ATAN = dict(entries)
     return _LOG_ATAN
 
 

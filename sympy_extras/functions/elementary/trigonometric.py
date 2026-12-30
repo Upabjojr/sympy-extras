@@ -491,12 +491,16 @@ _TAN_TENTHS: dict[int, Expr] = {}
 
 def _tan_table10(n: int) -> Expr:
     """``tan(n*pi/10)`` for ``n = 1, ..., 4`` (SymPy's table)."""
+    global _TAN_TENTHS
     if not _TAN_TENTHS:
         five = sqrt(Integer(5))
-        _TAN_TENTHS[1] = sqrt(add(Integer(1), mul(Rational(-2, 5), five)))
-        _TAN_TENTHS[2] = sqrt(add(Integer(5), mul(Integer(-2), five)))
-        _TAN_TENTHS[3] = sqrt(add(Integer(1), mul(Rational(2, 5), five)))
-        _TAN_TENTHS[4] = sqrt(add(Integer(5), mul(Integer(2), five)))
+        # built apart and published by one assignment: a time limit firing
+        # during the first build left a half-filled table for the process
+        # (an entry missing raised KeyError on every later call)
+        _TAN_TENTHS = {1: sqrt(add(Integer(1), mul(Rational(-2, 5), five))),
+                       2: sqrt(add(Integer(5), mul(Integer(-2), five))),
+                       3: sqrt(add(Integer(1), mul(Rational(2, 5), five))),
+                       4: sqrt(add(Integer(5), mul(Integer(2), five)))}
     return _TAN_TENTHS[n]
 
 
@@ -980,6 +984,7 @@ _ACSC: dict[Expr, Expr] = {}
 
 # PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:InverseTrigonometricFunction._asin_table
 def _asin_table() -> dict[Expr, Expr]:
+    global _ASIN
     if not _ASIN:
         s2, s3, s5, s6 = sqrt(Integer(2)), sqrt(Integer(3)), sqrt(Integer(5)), sqrt(Integer(6))
         half = Rational(1, 2)
@@ -991,24 +996,30 @@ def _asin_table() -> dict[Expr, Expr]:
             ((s5 + 1)/4, pi*Rational(3, 10)), (s6/4 - s2/4, pi/12), (-s6/4 + s2/4, -pi/12),
             ((s3 - 1)/sqrt(Integer(8)), pi/12), ((1 - s3)/sqrt(Integer(8)), -pi/12), (s6/4 + s2/4, pi*Rational(5, 12)),
             ((1 + s3)/sqrt(Integer(8)), pi*Rational(5, 12))]
-        _ASIN.update(entries)
+        # built apart and published by one assignment: a time limit firing
+        # during the first build left a half-filled table for the process
+        _ASIN = dict(entries)
     return _ASIN
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:InverseTrigonometricFunction._atan_table
 def _atan_table() -> dict[Expr, Expr]:
+    global _ATAN
     if not _ATAN:
         s2, s3, s5 = sqrt(Integer(2)), sqrt(Integer(3)), sqrt(Integer(5))
         entries: list[tuple[Expr, Expr]] = [
             (s3/3, pi/6), (1/s3, pi/6), (s3, pi/3), (s2 - 1, pi/8), (1 - s2, -pi/8), (1 + s2, pi*Rational(3, 8)),
             (sqrt(5 - 2*s5), pi/5), (sqrt(5 + 2*s5), pi*Rational(2, 5)), (sqrt(1 - 2*s5/5), pi/10),
             (sqrt(1 + 2*s5/5), pi*Rational(3, 10)), (2 - s3, pi/12), (-2 + s3, -pi/12), (2 + s3, pi*Rational(5, 12))]
-        _ATAN.update(entries)
+        # built apart and published by one assignment: a time limit firing
+        # during the first build left a half-filled table for the process
+        _ATAN = dict(entries)
     return _ATAN
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:InverseTrigonometricFunction._acsc_table
 def _acsc_table() -> dict[Expr, Expr]:
+    global _ACSC
     if not _ACSC:
         s2, s3, s5, s6 = sqrt(Integer(2)), sqrt(Integer(3)), sqrt(Integer(5)), sqrt(Integer(6))
         entries: list[tuple[Expr, Expr]] = [
@@ -1018,7 +1029,9 @@ def _acsc_table() -> dict[Expr, Expr]:
             (2/sqrt(2 + s2), pi*Rational(3, 8)), (1 + s5, pi/10), (s5 - 1, pi*Rational(3, 10)),
             (-(s5 - 1), pi*Rational(-3, 10)), (s6 + s2, pi/12), (s6 - s2, pi*Rational(5, 12)),
             (-(s6 - s2), pi*Rational(-5, 12))]
-        _ACSC.update(entries)
+        # built apart and published by one assignment: a time limit firing
+        # during the first build left a half-filled table for the process
+        _ACSC = dict(entries)
     return _ACSC
 
 
