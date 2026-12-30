@@ -2479,6 +2479,66 @@ periods).
 
 ```
 
+### Amplitudes of the trigonometric elliptic integrals
+
+`trigonometric_elliptic_antiderivative` (and the indefinite integration
+through it) writes `Integral(R(sin(t), cos(t), sqrt(A + B*sin(t)**2)), t)`
+so that the answer is real where the integrand is, by the signs of `A` and
+`A + B`, the values of the radicand at `t = 0` and `t = pi/2`:
+
+- both positive: the amplitude is `t`, the parameter `m = -B/A < 1`. A
+  negative `m` is kept (`elliptic_f(x, -3)`, as Mathematica writes it):
+  the imaginary-modulus transformation (DLMF 19.7.5) would give a
+  parameter in `(0, 1)` but an amplitude `atan(sqrt(1 - m)*tan(t))`
+  which jumps at `t = pi/2 + k*pi`, while `elliptic_f(t, m)` is real and
+  continuous on the whole real line;
+- `A > 0 > A + B`: the integrand is real around `t = k*pi` only. The
+  reciprocal modulus (DLMF 19.7.4), amplitude `asin(sqrt(m)*sin(t))` and
+  parameter `1/m`, times `cos(t)/sqrt(cos(t)**2)`, the sign of `cos(t)`,
+  which is constant on each of these intervals and analytic next to them
+  (`sign(cos(t))` is not analytic off the real line). The alternative,
+  `elliptic_f(t, m)` with `m > 1`, is an antiderivative too, complex on
+  every interval but the one around `0` (`manualintegrate` gives it);
+- `A < 0 < A + B`: the same after `t = t' + pi/2`, amplitude
+  `-asin(sqrt(m')*cos(t))`, the sign `sin(t)/sqrt(sin(t)**2)`;
+- both negative: the integrand is imaginary on the real line; the answer
+  for `-A - B*sin(t)**2` times `sqrt(-A - B*sin(t)**2)/sqrt(A +
+  B*sin(t)**2)`, constant where the integrand is analytic;
+- a characteristic `n > 1`, a pole of the integrand on the real line:
+  `elliptic_pi(n, t, m)` has a constant imaginary part beyond the first
+  pole; it is replaced by `F - Pi(m/n) + log(Q**2)/(4*p)`, `Q = (c*Delta
+  + p*s)/(c*Delta - p*s)`, `p = sqrt((n - 1)*(n - m)/n)`: the logarithm
+  of the square is real on the real line and continuous across `t = pi/2
+  + k*pi` (the logarithm of `Q`, negative between the two poles around
+  `pi/2`, would add `I*pi/(2*p)` there);
+- parameters of unknown signs: the form of the first case, with
+  `1/sqrt(A)` for an `A` known positive and `sqrt(1 - m*sin(t)**2)/sqrt(A
+  + B*sin(t)**2)` otherwise; an antiderivative wherever the integrand is
+  analytic, complex on some intervals for some values. The zeros of the
+  coefficients are the special values of the parameters
+  (`indefinite_integral` gives them their cases).
+
+Where the integrand is real and continuous, the answer is continuous on
+the real line, across `t = pi/2 + k*pi` too, except at the poles of the
+integrand and at the jumps the indefinite integration writes in the
+elementary terms of the odd parts (an `atan` of a `tan`). A pole of the
+integrand in `sin(t)**2` whose roots are complex gives two conjugate
+`elliptic_pi` with complex characteristics, whose sum is real.
+
+```python
+>>> from sympy_extras.functions import sin, sqrt
+>>> from sympy_extras.integrals.elliptic_trigonometric import trigonometric_elliptic_antiderivative
+>>> trigonometric_elliptic_antiderivative(1/sqrt(1 + 3*sin(x)**2), x)
+elliptic_f(x, -3)
+>>> trigonometric_elliptic_antiderivative(1/sqrt(1 - 4*sin(x)**2), x)
+cos(x)*elliptic_f(asin(2*sin(x)), 1/4)/(2*sqrt(cos(x)**2))
+>>> trigonometric_elliptic_antiderivative(1/sqrt(3*sin(x)**2 - 1), x)
+-sqrt(3)*sin(x)*elliptic_f(asin(sqrt(6)*cos(x)/2), 2/3)/(3*sqrt(sin(x)**2))
+>>> trigonometric_elliptic_antiderivative(1/((1 - 2*sin(x)**2)*sqrt(1 - sin(x)**2/3)), x)
+sqrt(30)*log((sqrt(1 - sin(x)**2/3)*cos(x) + sqrt(30)*sin(x)/6)**2/(sqrt(1 - sin(x)**2/3)*cos(x) - sqrt(30)*sin(x)/6)**2)/20 + elliptic_f(x, 1/3) - elliptic_pi(1/6, x, 1/3)
+
+```
+
 ### Conditions of measure zero in a definite integral
 
 A case `Eq(x, c)` of the integrand (from an inner integral, such as the case
