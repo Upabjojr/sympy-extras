@@ -8,6 +8,30 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 31, task S2 (logarithmic integrals)
+
+- New module `integrals/risch/logarithmic_integrals.py`: `li_integrate(f,
+  x)` decides whether `f`, in a tower of exponentials and logarithms over
+  `C(x)` (trigonometric and hyperbolic functions through exponentials), has
+  an antiderivative in elementary functions and logarithmic integrals, and
+  `li_antiderivative(f, x)` returns it (`None` otherwise). Cherry's
+  procedure on the theorem of Singer, Saunders and Caviness: the candidate
+  arguments `z` of `Ei(z)` are found level by level (from the residues over
+  a logarithm, from the zeros of `u + b` at the poles of the coefficients
+  and at infinity over an exponential) and their coefficients by the
+  parametric elementary integration of `parametric.py`. `exp(x)/x**2`,
+  `1/log(x)**2`, `exp(x)*log(x)`, `exp(2*x)/(x + 1)`, `exp(1/x)`,
+  `(x + 1)*exp(x)/(x + log(x))`, `log(log(x))`, `exp(x)/(x**3 + x + 1)`
+  (a `RootSum`) integrate; `sin(x)/x`, `cos(x)**3/x`, `sin(x)/x**2`,
+  `sinh(x)/x` give `Si`, `Ci`, `Shi`; `exp(x)/(x**2 + 1)` gives `Ei` of
+  complex arguments (documented decision). Proved to have no such
+  antiderivative: `exp(x)/log(x)`, `log(x)/(x + 1)`, `exp(x**2)`,
+  `1/log(log(x))`, `tan(x)/x`. Over an exponential of a non-rational
+  argument (`exp(exp(x))`, `x**x`) the candidates are not proved to be all
+  and a failure is `'undecided'`; integrands with parameters are not
+  decided. Every answer is checked by differentiation. Not yet called by
+  `indefinite_integral`.
+
 ### Integration round 30, task C1 (constants in the Risch algorithm)
 
 - `risch_integrate` builds powers with a constant irrational exponent as

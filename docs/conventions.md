@@ -179,6 +179,7 @@ function (see AGENTS.md).
 | [Non-elementary integrals in Riccati solutions](#non-elementary-integrals-in-riccati-solutions) | an integral which Risch's algorithm proves not elementary is tried for a tenth of the time limit | raise `settings.timeout` |
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
 | [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
+| [Logarithmic integrals of complex arguments](#logarithmic-integrals-in-the-risch-algorithm) | `Ei` of complex arguments for real integrands (`exp(x)/(x**2 + 1)`); `Si`, `Ci`, `Shi`, `Chi`, `li` for the pairs of conjugate and opposite arguments | none |
 
 ## Undefined points
 
@@ -2811,6 +2812,46 @@ integrand), `tan(g)` may be a rational function of the exponentials of the
 tower (`tan(x/2) == -I*(exp(I*x) - 1)/(exp(I*x) + 1)`), and `exp(I*x)`
 one of `tan(x/2)` but not of `tan(x)`: the tower is then rebuilt with
 `tan(x/2)` in the place of `tan(x)` rather than refused as algebraic.
+
+### Logarithmic integrals in the Risch algorithm
+
+`li_integrate` and `li_antiderivative`
+(`sympy_extras.integrals.risch.logarithmic_integrals`, integration round 31,
+task S2) look for an antiderivative `elementary + Sum(c*Ei(z))` and decide
+when there is none (Cherry's procedure on the theorem of Singer, Saunders
+and Caviness). Choices:
+
+- `Ei` of complex arguments is part of the class: a real integrand may get
+  a sum of complex conjugates, real on the real line, rather than no
+  answer. Refusing it would make the answer depend on the field of the
+  constants.
+- The pairs `c1*Ei(I*u) + c2*Ei(-I*u)` are written with `Si(u)` and `Ci(u)`,
+  the pairs `c1*Ei(u) + c2*Ei(-u)` with `Shi(u)` and `Chi(u)`, and
+  `Ei(log(w))` as `li(w)`: the same derivatives. Other arguments keep `Ei`:
+  `Ei(2*log(x))` rather than `li(x**2)`, an antiderivative of `x/log(x)`
+  for all complex `x`, where `li(x**2)` is one for `x > 0` only.
+- Integrands with parameters are not decided (`'undecided'`): `Ei(a*x)` is
+  wrong at `a == 0`, and the answers of the special values would need
+  cases of their own.
+- The verdict `'none'` is a proof only over the towers where the
+  candidates are proved to be all: logarithms over anything, exponentials
+  of rational functions over exponentials of rational functions. Elsewhere
+  (`exp(exp(x))`, `x**x`) some candidates are tried and a failure is
+  `'undecided'`.
+
+```python
+>>> from sympy_extras.functions import exp, log, sin
+>>> from sympy_extras.integrals.risch.logarithmic_integrals import li_antiderivative, li_integrate
+>>> li_antiderivative(exp(x)/(x**2 + 1), x)
+-I*exp(I)*Ei(x - I)/2 + I*exp(-I)*Ei(x + I)/2
+>>> li_antiderivative(sin(x)/x**2, x)
+Ci(x) - sin(x)/x
+>>> li_antiderivative(x/log(x), x)
+Ei(2*log(x))
+>>> li_integrate(exp(x**2), x).verdict
+none
+
+```
 
 ### Parameters on a general curve
 

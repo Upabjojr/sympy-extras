@@ -269,9 +269,6 @@ def _li_space(F: _Family, DE: DifferentialExtension, out: _Collector, extend: bo
     if kind is None:
         raise NotImplementedError('the monomial %s (D%s == %s) is neither a labeled exponential nor a labeled '
                                   'logarithm' % (DE.t, DE.t, DE.d.as_expr()))
-    if kind == 'exp' and extend and not _exponential_level_complete(DE, index):
-        out.incomplete('the exponential %s is not over C(x) through exponentials of rational functions only'
-                       % DE.Tfuncs[index - 1](DE.x))
     t = DE.t
     elements = [F.e0] + list(F.es)
     if not any(e.has(t) for e in elements):
@@ -396,6 +393,12 @@ def _li_hyperexponential_polynomial(F: _Family, DE: DifferentialExtension, out: 
     L0 = as_poly_1t(F.e0, t)
     Ls = [as_poly_1t(e, t) for e in F.es]
     degrees = sorted({j for L in [L0] + Ls for j in L.coefficients if j})
+    index = _current_index(DE)
+    if degrees and not _exponential_level_complete(DE, index):
+        # (the residues at the normal poles were decided: the terms of the
+        # logarithmic integrals are in the Laurent part)
+        out.incomplete('the exponential %s is not over C(x) through exponentials of rational functions only'
+                       % DE.Tfuncs[index - 1](DE.x))
     for j in degrees:
         for g in _exponential_candidates([L.nth(j) for L in [L0] + Ls], j, DE, out):
             Ls.append(LaurentPolynomial({j: -g}, t))
@@ -455,7 +458,7 @@ def _log_candidates(rho: Sequence[TowerPoly], d: TowerPoly, DE: DifferentialExte
         radical = _radical(an, Dt, shift, DE, out)
         if radical is None:
             continue
-        r0, W1, Z = radical
+        r0, W1, Z, powers = radical
         y = next(g for g in reversed(below) if W1.has(g))
         bound = 0
         for piece in pieces:
@@ -473,7 +476,11 @@ def _log_candidates(rho: Sequence[TowerPoly], d: TowerPoly, DE: DifferentialExte
             R = r0*r
             R_expr = Rational(R.numerator, R.denominator)
             W = W1**r
-            kappa = mul(W.as_expr(), exp(mul(Integer(-1), R_expr, s_expr)))
+            # the constant W*exp(-R*s), the exponentials of the tower in one
+            # exp (exp(x)*exp(-x - 1) == exp(-1))
+            radicals = [pow(base.as_expr(), Integer(k*r)) for base, k, arg in powers if arg is None]
+            exponent = add(*[mul(Integer(k*r), arg.as_expr()) for base, k, arg in powers if arg is not None])
+            kappa = mul(*radicals, exp(add(exponent, mul(Integer(-1), R_expr, s_expr))))
             body = mul(kappa, exp(mul(R_expr, gamma)), Ei(mul(R_expr, add(s_expr, mul(Integer(-1), gamma)))))
             family = out.family()
             for j in range(m):
@@ -484,15 +491,20 @@ def _log_candidates(rho: Sequence[TowerPoly], d: TowerPoly, DE: DifferentialExte
     return found
 
 
+_Powers = list[tuple[RationalFunction, int, Optional[RationalFunction]]]
+
+
 def _radical(an: RationalFunction, Dt: RationalFunction, shift: RationalFunction, DE: DifferentialExtension,
-             out: _Collector) -> Optional[tuple[Fraction, RationalFunction, RationalFunction]]:
-    """``(r0, W1, Z)`` for the logarithm ``t == log(an)`` of the current
-    level and the shift ``sigma/m`` of the roots of a factor: ``Z == D(t -
-    shift)``, ``r0`` the least positive rational with ``exp(r0*(t -
-    shift))`` in ``k`` up to a constant and ``W1`` that element; ``None``
-    when there is none (``shift`` is not in the span of the logarithms and
-    of the arguments of the exponentials of ``k`` and the constants, by the
-    structure theorem)."""
+             out: _Collector) -> Optional[tuple[Fraction, RationalFunction, RationalFunction, _Powers]]:
+    """``(r0, W1, Z, powers)`` for the logarithm ``t == log(an)`` of the
+    current level and the shift ``sigma/m`` of the roots of a factor: ``Z
+    == D(t - shift)``, ``r0`` the least positive rational with ``exp(r0*(t
+    - shift))`` in ``k`` up to a constant and ``W1`` that element, the
+    product of the ``base**k`` of ``powers`` (``(base, k, a)``, with ``a``
+    the argument of ``base == exp(a)`` for the exponentials of the tower);
+    ``None`` when there is none (``shift`` is not in the span of the
+    logarithms and of the arguments of the exponentials of ``k`` and the
+    constants, by the structure theorem)."""
     with DecrementLevel(DE):
         dshift = derivation_element(shift, DE)
         E, L, T, A, has_i = _structure_tower(DE, unlabeled=True)
@@ -505,48 +517,54 @@ def _radical(an: RationalFunction, Dt: RationalFunction, shift: RationalFunction
         # exp(R*(t - shift)) == an**R*prod(m_i**(-R*u_i)) up to a constant,
         # m_i the multiplicative terms (arguments of the logarithms,
         # exponentials themselves)
-        bases: list[tuple[RationalFunction, Fraction]] = []
+        bases: list[tuple[RationalFunction, Fraction, Optional[RationalFunction]]] = []
         _add_factors(bases, an, Fraction(1), DE)
         for g, ui in zip(generators, us):
             if ui == 0:
                 continue
             if g.kind == 'exp':
-                _add_base(bases, RationalFunction.generator(DE.T[g.index]), -ui, DE)
+                _add_base(bases, RationalFunction.generator(DE.T[g.index]), -ui, g.additive_element(DE), DE)
             elif g.kind == 'log':
                 _add_factors(bases, g.multiplicative_element(DE), -ui, DE)
             else:
                 raise NotImplementedError('the generator %s of the structure theorem' % g.kind)
-        exponents = [e for _, e in bases if e != 0]
+        exponents = [e for _, e, _ in bases if e != 0]
         if not exponents:
             out.incomplete('a logarithm of the tower differs from %s by a constant' % shift.as_expr())
             return None
         r0 = Fraction(lcm(*[e.denominator for e in exponents]), gcd(*[e.numerator for e in exponents]))
         W1 = _ONE
-        for base, e in bases:
+        powers: _Powers = []
+        for base, e, arg in bases:
             k = r0*e
             if k.denominator != 1:
                 raise RuntimeError('the exponent %s is not an integer' % k)
             if k.numerator:
                 W1 = W1*base**k.numerator
+                powers.append((base, k.numerator, arg))
         Z = Dt - dshift
         if not (derivation_element(W1, DE) - W1*Z*RationalFunction.from_fraction(r0)).is_zero:
-            raise RuntimeError('the radical %s of the logarithm is wrong' % W1.as_expr())
-    return r0, W1, Z
+            # (D(an)/an != Dt: a logarithm of the tower which is not
+            # log(an) itself)
+            raise NotImplementedError('the logarithm %s of the tower is not log(%s)'
+                                      % (DE.T[_current_index(DE) + 1], an.as_expr()))
+    return r0, W1, Z, powers
 
 
-def _add_base(bases: list[tuple[RationalFunction, Fraction]], base: RationalFunction, e: Fraction,
-              DE: DifferentialExtension) -> None:
+def _add_base(bases: list[tuple[RationalFunction, Fraction, Optional[RationalFunction]]], base: RationalFunction,
+              e: Fraction, arg: Optional[RationalFunction], DE: DifferentialExtension) -> None:
     """``base**e`` into the product ``bases`` (a base equal to one there up
-    to a constant factor adds its exponent to it)."""
-    for i, (b, f) in enumerate(bases):
+    to a constant factor adds its exponent to it); ``arg`` the argument of
+    ``base == exp(arg)`` for an exponential of the tower."""
+    for i, (b, f, a) in enumerate(bases):
         if not (base/b).has(*DE.T):
-            bases[i] = (b, f + e)
+            bases[i] = (b, f + e, a)
             return
-    bases.append((base, e))
+    bases.append((base, e, arg))
 
 
-def _add_factors(bases: list[tuple[RationalFunction, Fraction]], a: RationalFunction, e: Fraction,
-                 DE: DifferentialExtension) -> None:
+def _add_factors(bases: list[tuple[RationalFunction, Fraction, Optional[RationalFunction]]], a: RationalFunction,
+                 e: Fraction, DE: DifferentialExtension) -> None:
     """``a**e`` into the product ``bases``, through the irreducible
     factors of ``a`` (constants left out)."""
     for part, sign in ((a.numerator(), 1), (a.denominator(), -1)):
@@ -556,8 +574,9 @@ def _add_factors(bases: list[tuple[RationalFunction, Fraction]], a: RationalFunc
         for factor, k in factors:
             P = RationalFunction.from_expr(factor)
             if P.has(*DE.T):
-                multiplicity = k.p if isinstance(k, Integer) else 1
-                _add_base(bases, P, e*sign*multiplicity, DE)
+                if not isinstance(k, Integer):
+                    raise RuntimeError('the multiplicity %s of a factor is not an integer' % k)
+                _add_base(bases, P, e*sign*k.p, None, DE)
 
 
 # ---------------------------------------------------------------------
@@ -584,6 +603,10 @@ def _exponential_candidates(coefficients: Sequence[RationalFunction], j: int, DE
         for q, cq in _laurent_parts(c, gens).items():
             if not cq.is_zero:
                 parts.setdefault(q, []).append(cq)
+        if not complete:
+            # u not in C(x): the poles of the whole coefficient
+            # (exp(exp(x))*exp(x)/(exp(x) + 1), Ei(exp(x) + 1))
+            parts.setdefault(tuple(0 for _ in gens), []).append(c)
     b = unique_dummy('b')
     tj = RationalFunction.generator(t)**j
     found: list[RationalFunction] = []
@@ -810,6 +833,8 @@ def _undecided(reason: str) -> LiIntegral:
 
 
 def _li_integrate(f: Expr, x: Symbol) -> LiIntegral:
+    if any(s != x for s in f.free_symbols):
+        return _undecided('parameters: the special values of a parameter need cases of their own')
     trigonometric = any(f.has(c) for c in _TRIGONOMETRIC)
     try:
         DE = DifferentialExtension(f, x, handle_first='exp', dummy=True,
