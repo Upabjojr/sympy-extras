@@ -28,6 +28,7 @@ pub mod expression;
 pub mod extrapolation;
 pub mod foxh;
 pub mod heurisch;
+pub mod holonomic_constants;
 pub mod indefinite;
 pub mod integral;
 pub mod laplace;

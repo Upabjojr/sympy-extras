@@ -14,7 +14,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::core::basic::{Basic, Function, Head};
 use crate::error::{PolyError, PolyResult};
 use crate::integrals::conditions::ConditionalValue;
-use crate::integrals::telescoping::{equation, polynomial_failure, solve, verified, Context, Element, KPoly};
+use crate::integrals::telescoping::{
+    equation, holonomic_integral, is_hyperexponential, polynomial_failure, shift_integral, shift_structure, solutions,
+    Context, Element, KPoly,
+};
 use crate::orderedmap::OrderedMap;
 use crate::polys::domains::domain::Domain;
 
@@ -565,9 +568,12 @@ fn dfinite_factor(f: &Basic, x: &Basic, t: &Basic, rational: bool, depth: usize)
 }
 
 /// The integrand as a rational coefficient times D-finite factors
-/// (`closure`).
-pub fn closure(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option<(Basic, Vec<Factor>)>> {
-    closure_of(f, x, t, false, 0)
+/// `f_i(argument_i)` (the argument polynomial in `x` and `t`; with `rational` a
+/// rational function, and the powers `b**r` of rational functions with a
+/// constant exponent are factors of order one, with `b*f' = r*b'*f`), or `None`
+/// when a factor is not of this kind (`closure`).
+pub fn closure(f: &Basic, x: &Basic, t: &Basic, rational: bool) -> PolyResult<Option<(Basic, Vec<Factor>)>> {
+    closure_of(f, x, t, rational, 0)
 }
 
 fn closure_of(
@@ -937,7 +943,10 @@ pub fn chyzak(
     max_order: usize,
     max_degree: usize,
 ) -> PolyResult<Option<DFiniteTelescoper>> {
-    let Some((coefficient, factors)) = closure(f, x, t)? else {
+    // the rational arguments and the algebraic powers too: the derivatives
+    // of the factors stay in the closure with rational coefficients (the
+    // complete elliptic integrals, exp(-t*x - 1/x), 1/sqrt(1 - x**2))
+    let Some((coefficient, factors)) = closure(f, x, t, true)? else {
         return Ok(None);
     };
     let closure_data: ClosureData = ClosureData::new(f, x, t, &coefficient, &factors)?;
@@ -977,7 +986,23 @@ pub fn dfinite_ode(
 }
 
 /// `Integral(F, (x, a, b))` as a function of the parameter `t` by Chyzak's
-/// algorithm (`dfinite_integral`).
+/// algorithm: the equation of [`dfinite_ode`] solved by the linear ODE solvers,
+/// its constants fixed on each interval of the real parameter between the
+/// singular points of the equation by the behaviour of the integral at the ends
+/// of the interval (dominated convergence) and its values at points inside
+/// ([`crate::integrals::holonomic_constants`]); checked numerically when
+/// `settings.numerical_checks` is on. The value is a `Piecewise` of the intervals
+/// when it differs from one to another, under the condition that the parameter
+/// lies in one which got a value.
+///
+/// An integrand whose factors are not D-finite of rational arguments because `x`
+/// occurs in sines and cosines (`exp(t*cos(x))`) or in exponentials and
+/// hyperbolic functions (`exp(-t*cosh(x))`) is first rewritten by `u = tan(x/2)`
+/// or `u = exp(x)` ([`substitutions`]). An integrand in which `t` occurs only in
+/// exponents of rational functions of `x` (the Mellin transforms `x**(t -
+/// 1)*g(x)`) satisfies a recurrence in `t` instead of a differential equation: it
+/// goes to [`crate::integrals::telescoping::shift_integral`]. `None` when a step
+/// fails (`dfinite_integral`).
 pub fn dfinite_integral(
     f: &Basic,
     x: &Basic,
@@ -999,6 +1024,40 @@ pub fn dfinite_integral(
     if integer {
         return Ok(None);
     }
+    if shift_structure(f, x, t)?.is_some() {
+        // t only in exponents (x**(t - 1)*g(x)): not D-finite in t, a
+        // recurrence in t instead
+        let shifted: Option<ConditionalValue> = shift_integral(f, x, a, b, t, assumptions)?;
+        if shifted.is_some() {
+            return Ok(shifted);
+        }
+    }
+    if closure(f, x, t, true)?.is_some() {
+        return by_chyzak(f, x, a, b, t, assumptions);
+    }
+    for s in substitutions(f, x, a, b)? {
+        let mut found: Option<ConditionalValue> = None;
+        if is_hyperexponential(&s.integrand, &s.variable, t)? {
+            found = holonomic_integral(&s.integrand, &s.variable, &s.lower, &s.upper, t, assumptions)?;
+        } else if closure(&s.integrand, &s.variable, t, true)?.is_some() {
+            found = by_chyzak(&s.integrand, &s.variable, &s.lower, &s.upper, t, assumptions)?;
+        }
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+/// [`dfinite_integral`] of an integrand in the closure (`_by_chyzak`).
+fn by_chyzak(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    t: &Basic,
+    assumptions: &[Basic],
+) -> PolyResult<Option<ConditionalValue>> {
     let Some(telescoper) = chyzak(f, x, t, 3, 6)? else {
         return Ok(None);
     };
@@ -1006,22 +1065,195 @@ pub fn dfinite_integral(
     let Some(eq) = equation(&telescoper.coefficients, &g, x, a, b, t, assumptions, "I")? else {
         return Ok(None);
     };
-    let Some(solution) = solve(&telescoper.coefficients, &eq, f, x, a, b, t, assumptions)? else {
+    let Some(found) = solutions(&telescoper.coefficients, &eq, f, x, a, b, t, assumptions)? else {
         return Ok(None);
     };
     let allowed = f.free_symbols();
-    if solution.free_symbols().iter().any(|s| !allowed.contains(s) && s != x) {
+    if found
+        .value
+        .free_symbols()
+        .iter()
+        .any(|s| !allowed.contains(s) && s != x)
+    {
         return Ok(None);
     }
-    let value: Basic = crate::integrals::marichev::tidy(&solution, assumptions, &crate::core::logic::true_(), None)?;
-    let bad: bool = value.preorder().iter().any(|n| {
-        matches!(
-            n.head(),
-            Head::NaN | Head::ComplexInfinity | Head::Infinity | Head::NegativeInfinity | Head::Piecewise
-        )
-    });
-    if bad || !verified(&value, f, x, a, b, assumptions)? {
+    Ok(Some(found))
+}
+
+/// An integral rewritten by a change of variable: the integrand in the new
+/// variable, the variable, the bounds (`Substituted`).
+#[derive(Clone, Debug)]
+pub struct Substituted {
+    pub integrand: Basic,
+    pub variable: Basic,
+    pub lower: Basic,
+    pub upper: Basic,
+}
+
+/// `Integral(F, (x, a, b))` rewritten by the changes of variable which make the
+/// arguments of the factors rational (`substitutions`):
+///
+/// * `u = tan(x/2)` when `x` occurs only in sines and cosines of its integer
+///   multiples, `sin(x) = 2*u/(1 + u**2)`, `cos(x) = (1 - u**2)/(1 + u**2)`, `dx =
+///   2*du/(1 + u**2)`, over a range of one period (`u` over the real line) or
+///   inside `[-pi, pi]` up to a period;
+/// * `u = exp(x)` when `x` occurs only in exponentials of its integer multiples
+///   (the hyperbolic functions rewritten), `dx = du/u`.
+pub fn substitutions(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Vec<Substituted>> {
+    let mut found: Vec<Substituted> = Vec::new();
+    if !a.free_symbols().is_empty() || !b.free_symbols().is_empty() {
+        return Ok(found);
+    }
+    let has = |functions: &[Function]| f.preorder().iter().any(|n| functions.iter().any(|g| n.is_function(*g)));
+    if has(&[Function::Sin, Function::Cos]) {
+        found.extend(tangent_half_angle(f, x, a, b)?);
+    }
+    if has(&[Function::Exp, Function::Sinh, Function::Cosh]) {
+        found.extend(exponential_substitution(f, x, a, b)?);
+    }
+    Ok(found)
+}
+
+/// `u = tan(x/2)`: see [`substitutions`] (`_tangent_half_angle`).
+fn tangent_half_angle(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<Substituted>> {
+    use crate::core::assumptions::Predicate;
+    use crate::core::expr::is;
+    use crate::functions::elementary::trigonometric::{cos, sin, tan};
+    let zero: Basic = Basic::zero();
+    let pi: Basic = Basic::pi();
+    let two_pi: Basic = mul(&[int(2), pi.clone()])?;
+    let u: Basic = fresh("u");
+    let expanded: Basic = crate::integrals::residues::expand_trig(f)?;
+    let square: Basic = pow(&u, &int(2))?;
+    let quadratic: Basic = add(&[int(1), square.clone()])?;
+    let rule: HashMap<Basic, Basic> = HashMap::from([
+        (sin(x)?, div(&mul(&[int(2), u.clone()])?, &quadratic)?),
+        (cos(x)?, div(&sub(&int(1), &square)?, &quadratic)?),
+    ]);
+    let g: Basic = crate::core::function::xreplace_evaluated(&expanded, &rule)?;
+    if g.has(x) {
         return Ok(None);
     }
-    Ok(Some(ConditionalValue::new(value, crate::core::logic::true_())))
+    let scaled: Basic = div(&mul(&[g.clone(), int(2)])?, &quadratic)?;
+    let integrand: Basic = if is_rational_function(&g, std::slice::from_ref(&u)) {
+        cancel(&scaled)?
+    } else {
+        scaled
+    };
+    let (oo, negative_oo) = (Basic::oo(), Basic::negative_oo());
+    if cancel(&sub(&sub(b, a)?, &two_pi)?)? == zero {
+        // a whole period: (-pi, pi) by periodicity
+        return Ok(Some(Substituted {
+            integrand,
+            variable: u,
+            lower: negative_oo,
+            upper: oo,
+        }));
+    }
+    let shift = add(&[a.clone(), pi.clone()])
+        .and_then(|e| div(&e, &two_pi))
+        .and_then(|e| crate::functions::elementary::integers::floor(&e));
+    let shift: Basic = match shift {
+        Ok(n) if n.is_integer_value() => n,
+        Ok(_) => return Ok(None),
+        Err(e) if polynomial_failure(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let moved: Basic = mul(&[two_pi, shift])?;
+    let (lower, upper) = (cancel(&sub(a, &moved)?)?, cancel(&sub(b, &moved)?)?);
+    let over: Basic = cancel(&sub(&upper, &pi)?)?;
+    let from_the_left: Basic = add(&[lower.clone(), pi])?;
+    let at_the_left: bool = cancel(&from_the_left)? == zero;
+    if !(over == zero || is(&over, Predicate::negative) == Some(true))
+        || !(at_the_left || is(&from_the_left, Predicate::positive) == Some(true))
+    {
+        return Ok(None);
+    }
+    let c: Basic = if at_the_left {
+        negative_oo
+    } else {
+        tan(&div(&lower, &int(2))?)?
+    };
+    let d: Basic = if over == zero { oo } else { tan(&div(&upper, &int(2))?)? };
+    let undefined = |e: &Basic| {
+        e.preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
+    };
+    if undefined(&c) || undefined(&d) {
+        return Ok(None);
+    }
+    Ok(Some(Substituted {
+        integrand,
+        variable: u,
+        lower: c,
+        upper: d,
+    }))
+}
+
+/// `u = exp(x)`: see [`substitutions`] (`_exponential_substitution`).
+fn exponential_substitution(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<Substituted>> {
+    use crate::functions::elementary::exponential::exp;
+    let u: Basic = fresh("u");
+    let rewritten: Basic = crate::core::function::replace_where(
+        f,
+        &|n: &Basic| (n.is_function(Function::Sinh) || n.is_function(Function::Cosh)) && n.has(x),
+        &|n: &Basic| crate::core::rewriting::rewrite(n, &[], "exp", &Default::default()),
+    )?;
+    let power = |node: &Basic| -> R {
+        let argument: &Basic = &node.args()[0];
+        if !argument.has(x) || !is_polynomial(argument, std::slice::from_ref(x)) {
+            return Ok(node.clone());
+        }
+        let coefficients =
+            crate::polys::polytools::Poly::new(argument, std::slice::from_ref(x)).and_then(|p| p.all_coeffs());
+        let coefficients: Vec<Basic> = match coefficients {
+            Ok(c) => c,
+            Err(e) if polynomial_failure(&e) => return Ok(node.clone()),
+            Err(e) => return Err(e),
+        };
+        if coefficients.len() != 2 || !coefficients[0].is_integer_value() {
+            return Ok(node.clone());
+        }
+        mul(&[exp(&coefficients[1])?, pow(&u, &coefficients[0])?])
+    };
+    let g: Basic = crate::core::function::replace_where(&rewritten, &|n: &Basic| n.is_function(Function::Exp), &power)?;
+    if g.has(x) {
+        return Ok(None);
+    }
+    let lower: Basic = if *a == Basic::negative_oo() {
+        Basic::zero()
+    } else {
+        exp(a)?
+    };
+    let upper: Basic = if *b == Basic::oo() { Basic::oo() } else { exp(b)? };
+    Ok(Some(Substituted {
+        integrand: div(&g, &u)?,
+        variable: u,
+        lower,
+        upper,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::assumptions::Predicate;
+    use crate::functions::elementary::exponential::exp;
+    use crate::functions::elementary::trigonometric::cos;
+
+    #[test]
+    fn bessel_function_by_the_half_angle_substitution() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let t: Basic = crate::core::symbol::Symbol::new("t", &[(Predicate::positive, true)]).0;
+        let f: Basic = exp(&mul(&[t.clone(), cos(&x).unwrap()]).unwrap()).unwrap();
+        let found = substitutions(&f, &x, &int(0), &Basic::pi()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((&found[0].lower, &found[0].upper), (&int(0), &Basic::oo()));
+        // pi*besseli(0, t) (DLMF 10.32.1)
+        let value: ConditionalValue = dfinite_integral(&f, &x, &int(0), &Basic::pi(), &t, &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.repr(), "ConditionalValue(pi*besseli(0, t))");
+    }
 }

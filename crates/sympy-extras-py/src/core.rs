@@ -9320,8 +9320,12 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // Tuple(Tuple(a_j), certificate) | NONE; (annihilators, f, x, t, ...) -> Tuple(Tuple(L_x),
             // Tuple(L_t)) | NONE; (hermite_reduce, p, q, x, t | NONE, ...) -> Tuple(g, r);
             // (holonomic_ode | reduction_ode | dfinite_ode | holonomic_integral | reduction_integral |
-            // dfinite_integral, f, x, a, b, t,
-            // Tuple(assumptions), _) -> Eq | Tuple(value, condition) | NONE
+            // dfinite_integral | shift_integral, f, x, a, b, t,
+            // Tuple(assumptions), _) -> Eq | Tuple(value, condition) | NONE;
+            // (shift_telescoper, f, x, t, max_order) -> Tuple(Tuple(a_j), certificate) | NONE;
+            // (closure, f, x, t, rational 0 | 1) -> Tuple(coefficient, Tuple(Tuple(factor, order), ...)) | NONE;
+            // (substitutions, f, x, a, b) -> Tuple(Tuple(G, u, c, d), ...); the functions of
+            // integrals/holonomic_constants: see holonomic_constants_call
             use sympy_extras_core::integrals::{dfinite as df, reduction as rd, telescoping as ts};
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
@@ -9357,10 +9361,41 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let (g, r) = rd::hermite_reduce(&a[1], &a[2], &a[3], t).map_err(e)?;
                     tuple(vec![g, r])
                 }
+                "shift_telescoper" => match ts::shift_telescoper(&a[1], &a[2], &a[3], small(&a[4])).map_err(e)? {
+                    Some(t) => tuple(vec![tuple(t.coefficients), t.certificate]),
+                    None => none(),
+                },
+                "closure" => match df::closure(&a[1], &a[2], &a[3], small(&a[4]) != 0).map_err(e)? {
+                    Some((coefficient, factors)) => {
+                        let mut shown: Vec<Basic> = Vec::new();
+                        for factor in &factors {
+                            let order: Basic = Basic::int(factor.order() as i64);
+                            shown.push(tuple(vec![factor.derivative(0).map_err(e)?, order]));
+                        }
+                        tuple(vec![coefficient, tuple(shown)])
+                    }
+                    None => none(),
+                },
+                "substitutions" => tuple(
+                    df::substitutions(&a[1], &a[2], &a[3], &a[4])
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|s| tuple(vec![s.integrand, s.variable, s.lower, s.upper]))
+                        .collect(),
+                ),
+                "interval"
+                | "intervals"
+                | "parameter_domain"
+                | "singular_points"
+                | "asymptotic_behaviour"
+                | "end_behaviour"
+                | "end_conditions"
+                | "fixed_constants" => holonomic_constants_call(&a).map_err(e)?.unwrap_or_else(none),
                 name => {
                     let assumptions: Vec<Basic> = a[6].args().to_vec();
                     let (f, x, lo, hi, t) = (&a[1], &a[2], &a[3], &a[4], &a[5]);
                     match name {
+                        "shift_integral" => cv(ts::shift_integral(f, x, lo, hi, t, &assumptions).map_err(e)?),
                         "holonomic_ode" => ts::holonomic_ode(f, x, lo, hi, t, &assumptions, "I")
                             .map_err(e)?
                             .unwrap_or_else(none),
@@ -11623,6 +11658,77 @@ fn fourier_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extr
         }
         _ => unary(&inner),
     }
+}
+
+/// The functions of `integrals/holonomic_constants` for `logic_call("telescoping",
+/// ...)`, an interval by its two ends, a direction as `1` (`'+'`) or `-1` (`'-'`),
+/// an unknown value as the symbol `NONE`, `None` for the `None` of the Python:
+/// `(interval, l, h, t, p)` -> `Tuple(condition, contains)`; `(intervals, l, h,
+/// Tuple(points))`, `(parameter_domain, t, Tuple(assumptions))` -> `Tuple(l, h)`;
+/// `(singular_points, Tuple(a_k), rhs, t, l, h)`; `(asymptotic_behaviour, F, x, a, b,
+/// t, Tuple(assumptions))` and `(end_behaviour, F, x, a, b, t, end, direction, l, h,
+/// Tuple(assumptions), value 0 | 1)` -> `Tuple(value, scale)`; `(end_conditions,
+/// Tuple(functions), t, end, direction, value, scale)` -> the forms;
+/// `(fixed_constants, particular, Tuple(basis), Tuple(constants), F, x, a, b, t, l, h,
+/// Tuple(assumptions), ends 0 | 1)` -> the constants.
+fn holonomic_constants_call(a: &[Basic]) -> sympy_extras_core::error::PolyResult<Option<Basic>> {
+    use sympy_extras_core::integrals::holonomic_constants as hc;
+    let none: Basic = sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+    let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+    let ends = |j: hc::Interval| tuple(vec![j.lower, j.upper]);
+    let direction = |d: &Basic| if *d == Basic::one() { "+" } else { "-" };
+    let shown = |b: hc::EndBehaviour| tuple(vec![b.value.unwrap_or_else(|| none.clone()), b.scale]);
+    Ok(match a[0].to_string().as_str() {
+        "interval" => {
+            let j: hc::Interval = hc::Interval::new(&a[1], &a[2]);
+            let inside: Basic = sympy_extras_core::core::logic::boolean(j.contains(&a[4])?);
+            Some(tuple(vec![j.condition(&a[3])?, inside]))
+        }
+        "intervals" => {
+            let pieces: Vec<hc::Interval> = hc::intervals(&hc::Interval::new(&a[1], &a[2]), a[3].args());
+            Some(tuple(pieces.into_iter().map(ends).collect()))
+        }
+        "parameter_domain" => hc::parameter_domain(&a[1], a[2].args())?.map(ends),
+        "singular_points" => {
+            hc::singular_points(a[1].args(), &a[2], &a[3], &hc::Interval::new(&a[4], &a[5]))?.map(tuple)
+        }
+        "asymptotic_behaviour" => hc::asymptotic_behaviour(&a[1], &a[2], &a[3], &a[4], &a[5], a[6].args())?.map(shown),
+        "end_behaviour" => hc::end_behaviour(
+            &a[1],
+            &a[2],
+            &a[3],
+            &a[4],
+            &a[5],
+            &a[6],
+            direction(&a[7]),
+            &hc::Interval::new(&a[8], &a[9]),
+            a[10].args(),
+            a[11] != Basic::zero(),
+        )?
+        .map(shown),
+        "end_conditions" => {
+            let behaviour: hc::EndBehaviour = hc::EndBehaviour {
+                value: Some(a[5].clone()).filter(|v| *v != none),
+                scale: a[6].clone(),
+            };
+            let forms: Vec<hc::Form> = hc::end_conditions(a[1].args(), &a[2], &a[3], direction(&a[4]), &behaviour)?;
+            Some(tuple(forms.into_iter().map(tuple).collect()))
+        }
+        _ => hc::fixed_constants(
+            &a[1],
+            a[2].args(),
+            a[3].args(),
+            &a[4],
+            &a[5],
+            &a[6],
+            &a[7],
+            &a[8],
+            &hc::Interval::new(&a[9], &a[10]),
+            a[11].args(),
+            a[12] != Basic::zero(),
+        )?
+        .map(tuple),
+    })
 }
 
 /// The holonomic sequences for `logic_call("holonomic", ...)`: a sequence is
