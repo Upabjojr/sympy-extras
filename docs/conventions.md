@@ -2829,7 +2829,8 @@ and Caviness). Choices:
   the pairs `c1*Ei(u) + c2*Ei(-u)` with `Shi(u)` and `Chi(u)`, and
   `Ei(log(w))` as `li(w)`: the same derivatives. Other arguments keep `Ei`:
   `Ei(2*log(x))` rather than `li(x**2)`, an antiderivative of `x/log(x)`
-  for all complex `x`, where `li(x**2)` is one for `x > 0` only.
+  for all complex `x`, where `li(x**2)` is one only where `log(x**2) ==
+  2*log(x)`.
 - Integrands with parameters are not decided (`'undecided'`): `Ei(a*x)` is
   wrong at `a == 0`, and the answers of the special values would need
   cases of their own.

@@ -61,10 +61,15 @@ step and adds the candidates of each level to the family of integrands):
   when ``u + b`` vanishes where ``c`` has no pole (a simple pole which
   ``Dy + Du*y`` cannot make), so the ``b`` are the roots of the resultants
   ``res_x(P, numer(u) + b*denom(u))`` over the irreducible factors ``P``
-  of the denominator of ``c``: complete.  In the other towers (an
-  exponential over a logarithm, ``exp(exp(x))``) the same resultants and
-  the term ``b == 0`` (a zero of ``u`` on a special polynomial, as
-  ``Ei(exp(x))`` has) are tried, and a failure is no proof.
+  of the denominator of ``c``, and ``-u(oo)`` when ``u + b`` has no finite
+  zero (``Ei(1/x)``): complete.  The residues at the normal poles are those
+  of the elementary integrals (the terms of the logarithmic integrals are
+  in the Laurent part), a proof over any ``k``.  In the other towers (an
+  exponential over a logarithm or over an exponential of an exponential,
+  ``exp(exp(x))``) the same resultants, those of the whole coefficients
+  and the term ``b == 0`` (a zero of ``u`` on a special polynomial, as
+  ``Ei(exp(x))`` has) are tried, and a failure in the Laurent part is no
+  proof.
 - **The base field** ``C(x)``: every rational function has an elementary
   integral.
 
@@ -86,8 +91,11 @@ Behaviour decisions
   the class depend on the field of the constants.
 - ``Ei(z)`` is used rather than ``li(exp(z))``: ``Ei(2*log(x))`` is an
   antiderivative of ``x/log(x)`` for every complex ``x``, where
-  ``li(x**2)`` is one for ``x > 0`` only.  ``Ei(log(w))`` is written
+  ``li(x**2)`` is one only where ``log(x**2) == 2*log(x)``.  ``Ei(log(w))`` is written
   ``li(w)`` (``D(li(w)) == Dw/log(w)`` exactly).
+- Integrands with parameters are not decided (``'undecided'``):
+  ``Ei(a*x)`` is wrong at ``a == 0``, and the special values of the
+  parameters would need cases of their own.
 - Trigonometric integrands are rewritten through complex exponentials
   (the tower of ``exp(I*x)``), the hyperbolic ones through real ones;
   tangents and arc-tangents as monomials, algebraic functions and
