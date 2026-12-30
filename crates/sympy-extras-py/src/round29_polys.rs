@@ -14,7 +14,7 @@ use sympy_extras_core::core::basic::Basic;
 use sympy_extras_core::numbers::{Int, Rat};
 use sympy_extras_core::polys::domains::algebraicfield::kronecker_product as kronecker;
 use sympy_extras_core::polys::domains::rationalfield::QQ;
-use sympy_extras_core::polys::domains::{Domain, FracElement, FractionField, PolynomialRing, RationalField, ZZ};
+use sympy_extras_core::polys::domains::{FracElement, FractionField, PolynomialRing, RationalField, ZZ};
 use sympy_extras_core::polys::functionfields as ff;
 use sympy_extras_core::polys::numberfields::{modgcd, norms};
 use sympy_extras_core::polys::puiseux as px;
@@ -147,6 +147,7 @@ fn out_series<'py>(py: Python<'py>, s: &px::LaurentSeries) -> PyResult<Obj<'py>>
 
 /// The product of the series of `terms_a` and `terms_b` over `K`.
 #[pyfunction]
+#[pyo3(signature = (K, terms_a, order_a, terms_b, order_b))]
 #[allow(non_snake_case)]
 fn series_product<'py>(
     py: Python<'py>,
@@ -161,6 +162,7 @@ fn series_product<'py>(
 
 /// The inverse of the series of `terms` over `K`, `order` terms.
 #[pyfunction]
+#[pyo3(signature = (K, terms, known, order))]
 #[allow(non_snake_case)]
 fn series_inverse<'py>(
     py: Python<'py>,

@@ -1872,6 +1872,22 @@ mod tests {
         assert_eq!(shown(&integral_basis(&hyperbola, &x, &y).unwrap()), vec!["1", "x*y"]);
     }
 
+    /// The bases of the curves of three square roots, of `sqrt` and a
+    /// fourth root, and of a square root and a cube root, as in Python.
+    #[test]
+    fn bases_of_degree_six_and_eight() {
+        use crate::core::parsing::parse;
+        let (x, y): (Basic, Basic) = (parse("x", true).unwrap(), parse("y", true).unwrap());
+        for (curve, expected) in [
+            ("9*x**4 - 28*x**3*y**2 + 36*x**3 + 30*x**2*y**4 - 84*x**2*y**2 + 30*x**2 - 12*x*y**6 + 60*x*y**4 - 68*x*y**2 - 12*x + y**8 - 12*y**6 + 38*y**4 - 12*y**2 + 1", "[1, y**2, y**3, y**4, y**5, y**6, (-9*x*y**7/256 - 27*x*y**3/16 - 9*y**7/256 + 9*y**5/16 - 27*y**3/16 + y)/(x**2 + 2*x - 1/3), y**7]"),
+            ("x**4 - 4*x**3*y**2 + 2*x**3 + 6*x**2*y**4 - 24*x**2*y**2 + 3*x**2 - 4*x*y**6 + 10*x*y**4 - 24*x*y**2 + 2*x + y**8 - 4*y**6 + 6*y**4 - 4*y**2 + 1", "[y**2, y**3, y**4, y**5, (4*x*y**6/5 - 4*x*y**4/5 + 76*x*y**2/25 + 29*y**6/25 - 9*y**4/5 + 19*y**2/5 + 1)/(x**2 + 9*x/4 + 1), y**6, (439*x**3*y**7/500 - 31*x**3*y**5/25 + 76*x**3*y**3/25 + 4427*x**2*y**7/2000 - 359*x**2*y**5/100 + 956*x**2*y**3/125 + 4427*x*y**7/2000 - 96*x*y**5/25 + 3949*x*y**3/500 + 699*y**7/500 - 13*y**5/5 + 576*y**3/125 + y)/(x**4 + 13*x**3/4 + 17*x**2/4 + 13*x/4 + 1), y**7]"),
+            ("-x**3 + 3*x**2*y**2 - 6*x**2*y + x**2 - 3*x*y**4 - 2*x*y**3 - 6*x*y + 2*x + y**6 - 2*y**3 + 1", "[y, y**2, y**3, y**4, (8*x**2*y**5/9 - 128*x**2*y**4/273 + 80*x**2*y**3/91 - 128*x**2*y**2/63 + 424*x**2*y/273 + 81*x*y**5/728 + 10*x*y**4/273 - 185*x*y**3/364 - 6*x*y**2/7 - 1961*x*y/2184 + 657*y**5/728 - 27*y**4/91 + 5*y**3/4 - 12*y**2/7 + 477*y/728 + 1)/(x**3 + 27*x**2/64 + 27*x/32 + 27/64), y**5]"),
+        ] {
+            let basis: Vec<Basic> = integral_basis(&parse(curve, true).unwrap(), &x, &y).unwrap();
+            assert_eq!(format!("[{}]", shown(&basis).join(", ")), expected);
+        }
+    }
+
     /// The Gaussian elimination over `K[x]/(D)` with the splittings of `D`
     /// and the Chinese remainder theorem give the Hermite normal form of the
     /// Euclidean algorithm (it is unique).

@@ -1198,3 +1198,68 @@ pub fn print(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
     let (f, var, body, _) = parts(e);
     format!("RootSum({}, Lambda({}, {}))", doprint(f), doprint(var), doprint(body))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::parsing::parse;
+    use crate::core::printing::sstr;
+
+    fn sum(f: &str, body: &str) -> (Basic, Basic) {
+        let (t, x): (Basic, Basic) = (parse("t", true).unwrap(), parse("x", true).unwrap());
+        (node(&parse(f, true).unwrap(), &t, &parse(body, true).unwrap(), &t), x)
+    }
+
+    /// The derivatives of sums of logarithms of algebraic functions, as in
+    /// Python.
+    #[test]
+    fn typed_traces() {
+        for (f, body, expected) in [
+            (
+                "t**3 - t - 1",
+                "t*log(x + t*sqrt(x**2 + 1))",
+                "(2*x**3/sqrt(x**2 + 1) - 2*x*sqrt(x**2 + 1) + 3)/(x**3 - x*(x**2 + 1) + (x**2 + 1)**(3/2))",
+            ),
+            (
+                "3*t**3 - t + 1",
+                "t*log(sqrt(x**2 + 1) + t)",
+                "(-2*x - 3*x/sqrt(x**2 + 1))/(3*(x**2 + 1)**(3/2) - sqrt(x**2 + 1) - 1)",
+            ),
+            (
+                "t**4 + 1",
+                "log(x - t*sqrt(x**2 + 1))",
+                "(4*x**3 + 4*x*(x**2 + 1))/(x**4 + (x**2 + 1)**2)",
+            ),
+            (
+                "961*t**6 - 279*t**4 + 28*t**2 - 1",
+                "t*log(sqrt(x**2 + 1) + t*x)/2",
+                "(-3*x**6/sqrt(x**2 + 1) + 59*x**4*sqrt(x**2 + 1) - 335*x**2*(x**2 + 1)**(3/2) + 279*(x**2 + 1)**(5/2))/(-x**6 + 28*x**4*(x**2 + 1) - 279*x**2*(x**2 + 1)**2 + 961*(x**2 + 1)**3)",
+            ),
+        ] {
+            let (s, x) = sum(f, body);
+            assert_eq!(sstr(&crate::core::function::derivative(&s, &x).unwrap()), expected);
+        }
+    }
+
+    /// A sum whose trace is a determinant with too many terms stays a node,
+    /// also when its variables get values.
+    #[test]
+    fn large_sums_stay_nodes() {
+        let (s, x) = sum(
+            "t**8 - t**3 + 2",
+            "t*log(t**5*x**(3/2) + x**2*(1 - sqrt(x))**(3/2) + sqrt(1 - sqrt(x))*(t**3*sqrt(x) + t*sqrt(1 - sqrt(x)) + x) + 1)",
+        );
+        let derivative: Basic = crate::core::function::derivative(&s, &x).unwrap();
+        assert!(derivative.preorder().iter().any(|n| matches!(n.head(), Head::RootSum)));
+        let rule: HashMap<Basic, Basic> = [(x, Basic::from_rational(rat(3, 10)))].into_iter().collect();
+        let value: Basic = crate::numeric::substituted(&s, &rule, &mut HashMap::new()).unwrap();
+        assert!(matches!(value.head(), Head::RootSum) && value.free_symbols().is_empty());
+        let (re, im) = crate::numeric::reliable_complex(
+            &derivative,
+            15,
+            &[(parse("x", true).unwrap(), Basic::from_rational(rat(3, 10)))],
+        )
+        .unwrap();
+        assert!((re - 3.0538636580283938).abs() < 1e-12 && im.abs() < 1e-12);
+    }
+}
