@@ -16,19 +16,22 @@ constants of the Risch algorithm.
   they gave wrong answers (``nan``) before."""
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import Sequence, Union
 
 from pytest import raises
 
 from sympy_extras._numeric import reliable_complex
-from sympy_extras.core import Catalan, E, EulerGamma, I, Rational, Symbol, pi, sqrt
+from sympy_extras.core import Catalan, E, EulerGamma, GoldenRatio, I, Rational, Symbol, pi, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.functions import exp, log
 from sympy_extras.integrals.risch import constants
-from sympy_extras.integrals.risch.constants import independence_obstacle, normalize_constants
-from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate
-from sympy_extras.integrals.risch.tower import RationalFunction
+from sympy_extras.integrals.risch.constants import (ExponentialAtom, constant_relations, constant_value,
+    independence_obstacle, normalize_constants)
+from sympy_extras.integrals.risch.logderivative import QAffine, irreducible_factors, log_derivative_space, normal_tower
+from sympy_extras.integrals.risch.risch import DifferentialExtension, NonElementaryIntegral, risch_integrate
+from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.settings import configure, settings
 
@@ -176,3 +179,78 @@ def test_independence_obstacle_under_schanuel() -> None:
 def test_log_pi_normal_form() -> None:
     # log(2*pi) == log(2) + log(pi), log(-pi) == log(pi) + I*pi
     assert normalize_constants([R(log(2*pi)), R(log(-pi))]) == [R(log(2) + log(pi)), R(log(pi) + I*pi)]
+
+
+# ---------------------------------------------------------------------
+# hidden relations between the constants
+
+h = exp(Rational(1, 2))
+
+
+def test_hidden_relations_of_the_integrand() -> None:
+    # these gave nan, or raised ValueError: the field took E and exp(1/2)
+    # (log(4) and log(2)) for independent generators, and
+    # (t - exp(1/2))*(t**2 - E) for square-free
+    for f in [exp(x)/((exp(x) - h)*(exp(2*x) - E)), 1/((exp(x) - h)*(exp(2*x) - E)),
+              1/((exp(x) - E)*(exp(x/2) - h)), 1/(x*(log(x) - log(4))*(log(x) - 2*log(2))),
+              log(4)/(x*(log(x) - log(4))*(log(x) - 2*log(2))), 1/(x*(log(x) - log(2))*(log(x)**2 - log(4)**2)),
+              4**x/(2**x*log(4) - 2*log(2))]:
+        check_antiderivative(risch_integrate(f, x), f)
+    assert risch_integrate(1/(x*(log(x) - log(4))*(log(x) - 2*log(2))), x) == -1/(log(x) - 2*log(2))
+    # the exponential atoms do not stay in the answer
+    F = risch_integrate(exp(x)/((exp(x) - h)*(exp(2*x) - E)), x)
+    assert not any(isinstance(s, ExponentialAtom) for s in F.free_symbols)
+
+
+def test_hidden_relations_taken_out_of_the_functions() -> None:
+    # the constants taken out of exp(x + 1/2) and log(4*x) while the tower
+    # is built, after the last normalization of the constants: nan before
+    for f in [1/(x*(log(4*x) - 2*log(2))*log(x)), log(x)/x + 1/(x*(log(4*x) - 2*log(2))*log(x)),
+              exp(x)/((exp(x + Rational(1, 2)) - E)*(exp(x) - h)),
+              1/((exp(x + Rational(1, 2)) - E)*(exp(2*x) - E))]:
+        check_antiderivative(risch_integrate(f, x), f)
+    assert risch_integrate(1/(x*(log(4*x) - 2*log(2))*log(x)), x) == -1/log(x)
+
+
+def test_constant_relations() -> None:
+    rule = constant_relations([1/(x*(log(x) - log(4))*(log(x) - 2*log(2)))])
+    assert rule == {log(4): 2*log(2)}
+    # no relation, nothing rewritten
+    assert constant_relations([exp(x)/(exp(x) - E)]) == {}
+    assert constant_relations([log(5) + log(6)]) == {}
+    assert constant_relations([log(2) + log(3) + log(6)]) == {log(6): log(2) + log(3)}
+    # E and exp(3/2) as powers of one atom exp(1/2)
+    rule = constant_relations([E + exp(Rational(3, 2))])
+    s = rule[E].as_base_exp()[0]
+    assert isinstance(s, ExponentialAtom) and s.exponent == Rational(1, 2)
+    assert rule == {E: s**2, exp(Rational(3, 2)): s**3}
+    assert constant_value(rule[E]) == E
+    # the atoms of an earlier pass are kept where they are basis elements
+    assert constant_relations([s + E]) == {E: s**2}
+    # the golden ratio next to sqrt(5)
+    assert constant_relations([GoldenRatio + sqrt(5)*x]) == {GoldenRatio: (1 + sqrt(5))/2}
+    # the constants taken out of the functions of the tower
+    assert constant_relations([1/(x*(log(4*x) - 2*log(2))*log(x))], tower=[x]) == \
+        {log(4): 2*log(2), log(4*x): log(x) + 2*log(2)}
+
+
+def test_hidden_relations_in_field() -> None:
+    # sqrt(2)*(D(t - h)/(t - h) - D(t + h)/(t + h)) - c*w, w the same
+    # function written with t**2 - E, is a logarithmic derivative of a
+    # radical exactly for c == 1: None before (the residues sqrt(2) at the
+    # roots of (t - h)*(t + h) were taken apart from the pole of w at the
+    # "irreducible" t**2 - E)
+    t = Symbol('t')
+    DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(t, t)], exts=['exp'],
+                                      extargs=[x])
+    f = R(sqrt(2)*t/(t - h) - sqrt(2)*t/(t + h))
+    w = R(2*sqrt(2)*h*t/(t**2 - E))
+    assert log_derivative_space(f, [w], DE) == QAffine(1, (Fraction(1),), ())
+    # the factorization keeps the normal form: t**2 - exp(1/2)**2 splits
+    _, (p,), DE2 = normal_tower(R(h), [R(t**2 - E)], DE)
+    factors = irreducible_factors(TowerPoly.from_element_strict(p, t), DE2, ())
+    assert sorted(str(q.as_expr()) for q, _ in factors) == ['t + exp(1/2)', 't - exp(1/2)']
+
+
+def test_golden_ratio_normal_form() -> None:
+    assert normalize_constants([R(GoldenRatio)]) == [R((1 + sqrt(5))/2)]

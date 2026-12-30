@@ -884,6 +884,10 @@ class DifferentialExtension:
                 subs_map[i] = j
         self.newf = _xrep(self.newf, subs_map)
 
+        # the hidden relations between the numerical constants (E next to
+        # exp(1/2), log(4) next to log(2)) removed before the field is built
+        self._normalize_constants()
+
         # To make the process deterministic, the args are sorted
         # so that functions with smaller op-counts are processed first.
         # Ties are broken with the default_sort_key.
@@ -974,11 +978,43 @@ class DifferentialExtension:
                                              if _arg(lg) == i}
             self.newf = _xrep(_xrep(_xrep(self.newf, protected), {i: newterm}),
                               {d: lg for lg, d in protected.items()})
-        if constpows:
+        # (the logarithms of numbers made by the powers of numbers: 4**x
+        # next to log(2))
+        if self._normalize_constants() or constpows:
             exps = update_sets(exps, self._atoms(Exp), lambda e:
                 _is_rational_function(_arg(e), self.T) and _has(_arg(e), self.T))
 
         return exps, pows, numpows, sympows, log_new_extension
+
+    def _normalize_constants(self) -> bool:
+        """
+        Rewrite the numerical constants of the integrand, of the arguments
+        and of the derivations of the tower so that the generators of the
+        field have no hidden algebraic relation
+        (:func:`~.constants.constant_relations`): related logarithms of
+        rational numbers as sums of ``log(p)`` and ``I*pi``, related
+        exponentials of algebraic numbers as products of powers of
+        :class:`~.constants.ExponentialAtom`, restored on
+        backsubstitution.  Whether anything was rewritten.
+        """
+        from .constants import ExponentialAtom, constant_relations
+        exprs = [self.newf] + [a for a in self.extargs if a is not None]
+        rule = constant_relations(exprs, [c for d in self.D for c in d.rep], self.T)
+        if not rule:
+            return False
+        basic_rule: dict[Basic, Basic] = {k: v for k, v in rule.items()}
+        element_rule = {k: _element(v) for k, v in rule.items()}
+        self.newf = _xrep(self.newf, basic_rule)
+        self.extargs = [None if a is None else _xrep(a, basic_rule) for a in self.extargs]
+        self.D = [d.new([c.xreplace(element_rule) for c in d.rep]) for d in self.D]
+        self._elements = {}
+        known = {a for a, _ in self.backsubs}
+        for value in rule.values():
+            for s in sorted(value.free_symbols, key=str):
+                if isinstance(s, ExponentialAtom) and s not in known:
+                    known.add(s)
+                    self.backsubs.append((s, exp(s.exponent)))
+        return True
 
     def _outside_logs(self, p: Expr) -> Expr:
         """The integrand with the logarithms ``log(p)`` replaced by

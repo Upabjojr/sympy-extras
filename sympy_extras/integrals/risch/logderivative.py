@@ -121,13 +121,14 @@ from typing import Final, Optional, Sequence
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import I, ImaginaryUnit, Integer
 from sympy_extras.core.power import Pow
+from sympy_extras.core.symbol import Symbol
 from .polymatrix import FieldMatrix
 from .risch import (DecrementLevel, DifferentialExtension, derivation, frac_in, splitfactor, unique_dummy)
 from .constants import is_algebraic_generator, normalize_constants, rational_equations as _rational_equations
 from .tower import RationalFunction, TowerPoly
 
 __all__ = ['QAffine', 'rational_equations', 'rational_constant_solutions', 'field_constants', 'irreducible_factors',
-           'field_factors', 'log_derivative_space', 'parametric_log_deriv_complete']
+           'field_factors', 'log_derivative_space', 'normal_tower', 'parametric_log_deriv_complete']
 
 Fraction2 = tuple[TowerPoly, TowerPoly]
 QVector = tuple[Fraction, ...]
@@ -382,6 +383,10 @@ def irreducible_factors(p: TowerPoly, DE: DifferentialExtension, algebraic: Sequ
     [(TowerPoly(x, x), 1), (TowerPoly(x - I, x), 1), (TowerPoly(x + I, x), 1)]
     """
     t = DE.t
+    # the kernels of the constants (exp(1/2), log(2)) as symbols: the
+    # factorization goes through expressions, where exp(1/2)**2 of the
+    # normal form of the constants would become the kernel E again
+    p, back = _protected(p)
     numer, _ = p.as_expr().as_numer_denom()
     factors: list[tuple[Expr, int]]
     if algebraic:
@@ -412,10 +417,14 @@ def irreducible_factors(p: TowerPoly, DE: DifferentialExtension, algebraic: Sequ
         q = TowerPoly.from_expr(g, t)
         if q.degree(t) <= 0:
             continue
+        if back:
+            q = q.new([c.xreplace(back) for c in q.rep])
         out.append((q.monic(), k))
     check = TowerPoly.one(t)
     for q, k in out:
         check = check*q**k
+    if back:
+        p = p.new([c.xreplace(back) for c in p.rep])
     if check != p.monic():
         # a consistency check: the factors over QQ(algebraic) of the
         # numerator, with the constants of the coefficients as variables,
@@ -423,6 +432,20 @@ def irreducible_factors(p: TowerPoly, DE: DifferentialExtension, algebraic: Sequ
         raise NotImplementedError('the factorization of %s over the tower failed: the product of the factors %s '
                                   'is not the polynomial' % (p, [q.as_expr() for q, _ in out]))
     return out
+
+
+def _protected(p: TowerPoly) -> tuple[TowerPoly, dict[Expr, RationalFunction]]:
+    """``p`` with the generators of its coefficients which are neither
+    symbols nor algebraic numbers replaced by dummies, and the rule which
+    restores them."""
+    kernels = sorted({g for c in p.rep for g in c.gens if not isinstance(g, Symbol) and not _is_algebraic(g)},
+                     key=str)
+    if not kernels:
+        return p, {}
+    dummies = [unique_dummy('kernel') for _ in kernels]
+    forward = {g: RationalFunction.generator(d) for g, d in zip(kernels, dummies)}
+    back: dict[Expr, RationalFunction] = {d: RationalFunction.generator(g) for g, d in zip(kernels, dummies)}
+    return p.new([c.xreplace(forward) for c in p.rep]), back
 
 
 def field_factors(e: Expr) -> tuple[Expr, list[tuple[Expr, Expr]]]:
@@ -561,9 +584,52 @@ def log_derivative_space(f: RationalFunction, ws: Sequence[RationalFunction], DE
     >>> log_derivative_space(R(1/x + 2*y/x), [R(1/x), R(y/x)], DE)
     QAffine(point=(1, 2), basis=((1, 0),))
     """
+    f, nws, DE = normal_tower(f, ws, DE)
     if algebraic is None:
-        algebraic = field_constants(DE, [f] + list(ws))
-    return _space(f, list(ws), DE, tuple(algebraic))
+        algebraic = field_constants(DE, [f] + nws)
+    return _space(f, nws, DE, tuple(algebraic))
+
+
+def normal_tower(f: RationalFunction, ws: Sequence[RationalFunction], DE: DifferentialExtension
+                 ) -> tuple[RationalFunction, list[RationalFunction], DifferentialExtension]:
+    """
+    ``f``, ``ws`` and the tower with their numerical constants in the joint
+    normal form of :func:`~sympy_extras.integrals.risch.constants.normalize_constants`
+    (``E == exp(1/2)**2`` next to ``exp(1/2)``, ``log(4) == 2*log(2)``): the
+    in-field algorithms factor, divide and take residues in the field, where
+    hidden relations between its generators would be missed.  The tower is
+    ``DE`` itself when its derivations do not change, otherwise a copy at
+    the same level.
+
+    >>> from sympy_extras.core import symbols, E, Rational
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+    >>> from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
+    >>> from sympy_extras.integrals.risch.logderivative import normal_tower
+    >>> x, t = symbols('x t')
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(E*t, t)])
+    >>> f, ws, DE2 = normal_tower(RationalFunction.from_expr(exp(Rational(1, 2))), [], DE)
+
+    ``Dt == E*t`` becomes ``Dt == exp(1/2)**2*t`` (printed ``E*t``):
+
+    >>> DE.D[1].LC().gens, DE2.D[1].LC().gens
+    ((E,), (exp(1/2),))
+    """
+    coefficients = [c for d in DE.D for c in d.rep]
+    flat = normalize_constants([f] + list(ws) + coefficients, DE.T)
+    nf, nws, normal = flat[0], flat[1:len(ws) + 1], flat[len(ws) + 1:]
+    if all(a == b for a, b in zip(coefficients, normal)):
+        return nf, nws, DE
+    D: list[TowerPoly] = []
+    k = 0
+    for d in DE.D:
+        D.append(d.new(normal[k:k + len(d.rep)]))
+        k += len(d.rep)
+    copy = DifferentialExtension.manual(D, exts=DE.exts, extargs=DE.extargs, Tfuncs=DE.Tfuncs,
+                                        backsubs=DE.backsubs, x=DE.x, T=DE.T)
+    while copy.level > DE.level:
+        copy.decrement_level()
+    return nf, nws, copy
 
 
 def _space(f: RationalFunction, ws: list[RationalFunction], DE: DifferentialExtension,
@@ -737,6 +803,8 @@ def parametric_log_deriv_complete(fa: TowerPoly, fd: TowerPoly, wa: TowerPoly, w
     from .prde import is_log_deriv_k_t_radical_in_field
     f = fa.as_element()/fd.as_element()
     w = wa.as_element()/wd.as_element()
+    # (the constants in their normal form, for the confirmation below too)
+    f, (w,), DE = normal_tower(f, [w], DE)
     S = log_derivative_space(f, [w], DE)
     if S is None:
         return None

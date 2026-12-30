@@ -132,21 +132,24 @@ c*log(2)`` the solution ``c == 2``:
 from __future__ import annotations
 
 from fractions import Fraction
+from itertools import count
 from math import lcm as ilcm
-from typing import Optional, Sequence
+from typing import Final, Optional, Sequence
 
 from sympy_extras.core.add import add
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.basic import Basic
+from sympy_extras.core.expr import Expr, as_expr
+from sympy_extras.core.exprtools import decompose_power
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import Catalan, E, EulerGamma, I, ImaginaryUnit, Integer, Rational, pi
-from sympy_extras.core.power import Pow, pow
-from sympy_extras.core.symbol import Symbol
+from sympy_extras.core.numbers import Catalan, E, EulerGamma, GoldenRatio, I, ImaginaryUnit, Integer, Rational, pi
+from sympy_extras.core.power import Pow, pow, sqrt
+from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.settings import settings
 from .tower import RationalFunction, UnsupportedConstant
 
 __all__ = ['is_algebraic_generator', 'is_parameter', 'normalize_constants', 'independence_obstacle',
-           'generic_obstacle', 'rational_equations']
+           'generic_obstacle', 'rational_equations', 'ExponentialAtom', 'constant_value', 'constant_relations']
 
 QVector = tuple[Fraction, ...]
 #: a monomial of a RationalFunction as the set of its (generator, exponent)
@@ -168,8 +171,48 @@ def is_algebraic_generator(g: Expr) -> bool:
 
 def is_parameter(g: Expr) -> bool:
     """A parameter: a symbol not known to be rational (generic,
-    transcendental over the numbers)."""
-    return isinstance(g, Symbol) and g.is_rational is not True
+    transcendental over the numbers), other than an
+    :class:`ExponentialAtom` (a number)."""
+    return isinstance(g, Symbol) and g.is_rational is not True and not isinstance(g, ExponentialAtom)
+
+
+_ATOM_NUMBERS = count()
+
+
+class ExponentialAtom(Dummy):
+    """
+    The number ``exp(exponent)``, ``exponent`` a nonzero algebraic number of
+    ``QQ(I, sqrt(2), ...)``, as a symbol: the exponential atoms of the
+    integrands whose exponentials of algebraic numbers are related
+    (:func:`constant_relations`; ``E == exp(1/2)**2``), which the core would
+    write back as one kernel (``exp(1/2)**2`` is ``E``).
+
+    >>> from sympy_extras.core import Rational
+    >>> from sympy_extras.integrals.risch.constants import ExponentialAtom, constant_value
+    >>> s = ExponentialAtom(Rational(1, 2))
+    >>> s.exponent, constant_value(s**2), s.is_positive
+    (1/2, E, True)
+    """
+
+    __slots__ = ('exponent',)
+
+    def __init__(self, exponent: Expr, dummy_index: Optional[int] = None) -> None:
+        self.exponent: Final[Expr] = exponent
+        # (positive for a real exponent: exp(beta) > 0)
+        real = not exponent.has(I)
+        if real:
+            Dummy.__init__(self, 'exp_atom_%d' % next(_ATOM_NUMBERS), dummy_index, positive=True)
+        else:
+            Dummy.__init__(self, 'exp_atom_%d' % next(_ATOM_NUMBERS), dummy_index, nonzero=True)
+
+
+def constant_value(e: Expr) -> Expr:
+    """``e`` with its :class:`ExponentialAtom` written as exponentials."""
+    atoms = [s for s in e.free_symbols if isinstance(s, ExponentialAtom)]
+    if not atoms:
+        return e
+    rule: dict[Basic, Basic] = {a: exp(a.exponent) for a in atoms}
+    return as_expr(e._xreplace_evaluated(rule))
 
 
 def _algebraic_number(e: Expr) -> Optional[RationalFunction]:
@@ -377,9 +420,12 @@ def _constant_gens(elements: Sequence[RationalFunction], tower: Sequence[Expr]) 
 
 
 def _exp_exponent(g: Expr) -> Optional[Expr]:
-    """The exponent ``beta`` of a kernel ``exp(beta)`` (``1`` for ``E``)."""
+    """The exponent ``beta`` of a kernel ``exp(beta)`` (``1`` for ``E``, the
+    exponent of an :class:`ExponentialAtom`)."""
     if g == E:
         return Integer(1)
+    if isinstance(g, ExponentialAtom):
+        return g.exponent
     if isinstance(g, Exp):
         arg = g.args[0]
         if isinstance(arg, Expr):
@@ -446,6 +492,12 @@ def normalize_constants(elements: Sequence[RationalFunction], tower: Sequence[Ex
         basis, coordinates = _lattice(vectors)
         atoms: list[RationalFunction] = []
         for b in basis:
+            # (an ExponentialAtom of the integrand which is a basis element
+            # stays: the caller's elements are written with it)
+            kept = [g for (g, _), vec in zip(exps, vectors) if isinstance(g, ExponentialAtom) and vec == b]
+            if kept:
+                atoms.append(RationalFunction.generator(kept[0]))
+                continue
             gamma = add(*[mul(Rational(q.numerator, q.denominator),
                               *[pow(params[i], Integer(k)) for i, k in enumerate(keys[j][0]) if k],
                               _basis_element(keys[j][1]))
@@ -458,9 +510,221 @@ def normalize_constants(elements: Sequence[RationalFunction], tower: Sequence[Ex
                     value = value*atom**k
             if value != RationalFunction.generator(g):
                 rule[g] = value
+    # the golden ratio is the algebraic number (1 + sqrt(5))/2
+    if GoldenRatio in gens:
+        rule[GoldenRatio] = RationalFunction.from_expr((1 + sqrt(Integer(5)))/2)
     if not rule:
         return list(elements)
     return [e.xreplace({g: v for g, v in rule.items() if g in e.gens}) for e in elements]
+
+
+# ---------------------------------------------------------------------
+# the hidden relations of the constants of an integrand
+
+def _constant_kernels(exprs: Sequence[Expr], elements: Sequence[RationalFunction]) -> list[Expr]:
+    """The numerical kernels of ``exprs`` and of the generators of
+    ``elements`` which may be related: the logarithms and the
+    exponentials of numbers, ``E``, ``pi``, the golden ratio and the
+    :class:`ExponentialAtom`."""
+    found: dict[Expr, None] = {}
+
+    def candidate(g: Expr) -> bool:
+        if isinstance(g, ExponentialAtom) or g == E or g == pi or g == GoldenRatio:
+            return True
+        return isinstance(g, (Exp, Log)) and not g.free_symbols
+
+    for e in exprs:
+        for a in e.atoms(Exp, Log):
+            if isinstance(a, Expr) and candidate(a):
+                found[a] = None
+        for c in (E, pi, GoldenRatio):
+            if e.has(c):
+                found[c] = None
+        for s in e.free_symbols:
+            if isinstance(s, ExponentialAtom):
+                found[s] = None
+    for r in elements:
+        for g in r.gens:
+            if candidate(g):
+                found[g] = None
+    return list(found)
+
+
+def _log_relations(kernels: Sequence[Expr]) -> Optional[dict[Expr, Expr]]:
+    """The logarithms of rational numbers (times powers of ``pi`` and a
+    unit) among ``kernels`` in their normal form, when they are related
+    (linearly dependent over ``QQ``, or one with an imaginary part ``I*pi``
+    next to ``pi``); ``None`` when they are not."""
+    logs: list[tuple[Expr, tuple[dict[int, Fraction], Fraction]]] = []
+    for g in kernels:
+        if isinstance(g, Log):
+            arg = g.args[0]
+            form = _log_form(arg) if isinstance(arg, Expr) else None
+            if form is not None and (form[0] or form[1]):
+                logs.append((g, form))
+    has_pi = pi in kernels
+    related = has_pi and any(form[1] for _, form in logs)
+    if not related and len(logs) > 1:
+        keys = sorted({p for _, (primes, _) in logs for p in primes})
+        vectors = [[primes.get(p, Fraction(0)) for p in keys] + [unit] for _, (primes, unit) in logs]
+        related = len(_lattice(vectors)[0]) < len(logs)
+    if not related:
+        return None
+    rule: dict[Expr, Expr] = {}
+    for g, form in logs:
+        value = _log_value(form).as_expr()
+        if value != g:
+            rule[g] = value
+    return rule
+
+
+def _exp_relations(kernels: Sequence[Expr]) -> dict[Expr, Expr]:
+    """The exponentials of algebraic numbers among ``kernels`` as products
+    of powers of :class:`ExponentialAtom` (the exponentials of a basis of
+    the lattice of their exponents, the atoms among ``kernels`` kept where
+    they are basis elements) when the generators of the field they make
+    (``exp(3/2)`` is ``exp(1/2)**3`` there) are related; empty otherwise."""
+    exps: list[tuple[Expr, dict[tuple[tuple[int, ...], MonomialKey], Fraction]]] = []
+    generators: dict[Expr, dict[tuple[tuple[int, ...], MonomialKey], Fraction]] = {}
+    for g in kernels:
+        beta = _exp_exponent(g)
+        if beta is None or beta.free_symbols:
+            continue
+        a = _algebraic_number(beta)
+        vec = _exponent_vector(beta, [])
+        if a is None or a.is_zero or not vec:
+            continue
+        exps.append((g, vec))
+        base = g if isinstance(g, ExponentialAtom) else decompose_power(g)[0]
+        gamma = _exp_exponent(base)
+        gvec = _exponent_vector(gamma, []) if gamma is not None else None
+        generators[base] = gvec if gvec else vec
+    if len(exps) < 2:
+        return {}
+    keys = sorted({k for _, v in exps for k in v} | {k for v in generators.values() for k in v},
+                  key=lambda k: (-sum(k[0]), k[0], str(_basis_element(k[1]))))
+
+    def dense(v: dict[tuple[tuple[int, ...], MonomialKey], Fraction]) -> list[Fraction]:
+        return [v.get(k, Fraction(0)) for k in keys]
+
+    if len(_lattice([dense(v) for v in generators.values()])[0]) == len(generators):
+        # the generators are the exponentials of linearly independent
+        # algebraic numbers: algebraically independent (Lindemann--Weierstrass)
+        return {}
+    basis, coordinates = _lattice([dense(v) for _, v in exps])
+    atoms: list[Expr] = []
+    for b in basis:
+        reused = [g for g, v in exps if isinstance(g, ExponentialAtom) and dense(v) == b]
+        if reused:
+            atoms.append(reused[0])
+            continue
+        gamma = add(*[mul(Rational(q.numerator, q.denominator), _basis_element(keys[j][1]))
+                      for j, q in enumerate(b) if q])
+        atoms.append(ExponentialAtom(gamma))
+    rule: dict[Expr, Expr] = {}
+    for (g, _), coords in zip(exps, coordinates):
+        value = mul(*[pow(atom, Integer(k)) for atom, k in zip(atoms, coords) if k])
+        if value != g:
+            rule[g] = value
+    return rule
+
+
+def _splits(exprs: Sequence[Expr], tower: Sequence[Expr]) -> tuple[list[tuple[Expr, Expr, Expr]],
+                                                                   list[tuple[Expr, Rational, Expr]]]:
+    """The exponentials ``exp(beta + v)`` of the tower with a nonzero
+    algebraic constant part ``beta``, as ``(exp(beta + v), beta, v)``, and
+    the logarithms ``log(c*u)`` with a rational content ``c != 1`` (positive)
+    of their argument, as ``(log(c*u), c, u)``: the constants which the
+    construction of the tower takes out of them (``exp(x + 1/2)`` is
+    ``exp(1/2)*exp(x)``, ``log(4*x)`` is ``log(4) + log(x)``)."""
+    exps: list[tuple[Expr, Expr, Expr]] = []
+    logs: list[tuple[Expr, Rational, Expr]] = []
+    if not tower:
+        return exps, logs
+    for e in exprs:
+        for a in e.atoms(Exp, Log):
+            if not isinstance(a, Expr):
+                continue
+            arg = a.args[0]
+            if not isinstance(arg, Expr) or not any(arg.has(v) for v in tower):
+                continue
+            if isinstance(a, Exp):
+                beta, v = arg.as_independent(*tower, as_Add=True)
+                number = _algebraic_number(beta)
+                if number is not None and not number.is_zero:
+                    exps.append((a, beta, v))
+                continue
+            try:
+                r = RationalFunction.from_expr(arg)
+            except UnsupportedConstant:
+                continue
+            cn, _ = r.numer.primitive()
+            cd, _ = r.denom.primitive()
+            c = Rational(abs(cn), abs(cd)) if cn and cd else Integer(1)
+            if c != Integer(1):
+                logs.append((a, c, mul(arg, pow(c, Integer(-1)))))
+    return exps, logs
+
+
+def constant_relations(exprs: Sequence[Expr], elements: Sequence[RationalFunction] = (),
+                       tower: Sequence[Expr] = ()) -> dict[Expr, Expr]:
+    """
+    The rewriting of the numerical constants of an integrand (the
+    expressions ``exprs`` and the generators of ``elements``) which removes
+    their hidden algebraic relations: the field of the Risch algorithm
+    takes its generators for independent, and ``E`` next to ``exp(1/2)``, or
+    ``log(4)`` next to ``log(2)``, would make ``(t - exp(1/2))*(t**2 - E)``
+    square-free.  Empty when there is no relation (nothing is rewritten
+    then):
+
+    * related logarithms of rational numbers (and of powers of ``pi``)
+      become sums of ``log(p)``, ``log(pi)`` and ``I*pi``
+      (:func:`normalize_constants`);
+    * related exponentials of algebraic numbers become products of powers
+      of :class:`ExponentialAtom` (symbols, since the core would merge
+      ``exp(1/2)**2`` back into ``E``), the exponentials of a basis of the
+      lattice of their exponents;
+    * the golden ratio next to ``sqrt(5)`` becomes ``(1 + sqrt(5))/2``.
+
+    With the generators ``tower`` of the tower (``x``, ``t0``, ...), the
+    constants which its construction takes out of the exponentials and
+    logarithms (``exp(x + 1/2) == exp(1/2)*exp(x)``, ``log(4*x) == log(4) +
+    log(x)``, exact) take part too: those functions are split when their
+    constant is related to others.  The caller restores the atoms on
+    backsubstitution (:func:`constant_value`).
+
+    >>> from sympy_extras.core import symbols, E, Rational
+    >>> from sympy_extras.functions import exp, log
+    >>> from sympy_extras.integrals.risch.constants import constant_relations
+    >>> x = symbols('x')
+    >>> constant_relations([1/(x*(log(x) - log(4))*(log(x) - 2*log(2)))])
+    {log(4): 2*log(2)}
+    >>> rule = constant_relations([exp(x)/((exp(x) - exp(Rational(1, 2)))*(exp(2*x) - E))])
+    >>> sorted((str(k), v.as_base_exp()[1]) for k, v in rule.items())
+    [('E', 2), ('exp(1/2)', 1)]
+    >>> constant_relations([exp(x)/(exp(x) - E)])
+    {}
+    >>> constant_relations([1/(x*(log(4*x) - 2*log(2))*log(x))], tower=[x])
+    {log(4): 2*log(2), log(4*x): log(x) + 2*log(2)}
+    """
+    kernels = _constant_kernels(exprs, elements)
+    exp_splits, log_splits = _splits(exprs, tower)
+    log_rule = _log_relations(kernels + [log(c) for _, c, _ in log_splits])
+    rule: dict[Expr, Expr] = {}
+    if log_rule is not None:
+        rule.update(log_rule)
+        for node, c, u in log_splits:
+            lc = log(c)
+            rule[node] = add(log_rule.get(lc, lc), log(u))
+    exp_rule = _exp_relations(kernels + [exp(beta) for _, beta, _ in exp_splits])
+    rule.update(exp_rule)
+    for node, beta, v in exp_splits:
+        eb = exp(beta)
+        if eb in exp_rule:
+            rule[node] = mul(exp_rule[eb], exp(v))
+    if GoldenRatio in kernels and any(e.has(sqrt(Integer(5))) for e in exprs):
+        rule[GoldenRatio] = (1 + sqrt(Integer(5)))/2
+    return rule
 
 
 # ---------------------------------------------------------------------
@@ -470,11 +734,16 @@ def _kind(g: Expr) -> str:
     """The kind of a constant generator after the normalization:
     'parameter', 'algebraic', 'generic' (a kernel with a parameter in
     it), 'exp' (the exponential of an algebraic number), 'log' (``pi`` or
-    ``log(p)``) or 'opaque' (another number)."""
+    ``log(p)``) or 'opaque' (another number).  An
+    :class:`ExponentialAtom` is 'exp', and a kernel with atoms in it is the
+    kernel of their values."""
     if is_algebraic_generator(g):
         return 'algebraic'
+    if isinstance(g, ExponentialAtom):
+        return 'exp'
     if isinstance(g, Symbol):
         return 'parameter' if is_parameter(g) else 'opaque'
+    g = constant_value(g)
     if g.free_symbols:
         return 'generic'
     if g == pi:
@@ -498,6 +767,7 @@ def _known_transcendental(g: Expr) -> bool:
     (Gelfond--Schneider), ``exp(pi*alpha)`` with ``alpha`` algebraic and
     ``-I*alpha`` irrational (Gelfond--Schneider for ``(-1)**(-I*alpha)``),
     ``log(a)`` for an algebraic ``a != 0, 1`` (Hermite--Lindemann)."""
+    g = constant_value(g)
     if isinstance(g, Pow):
         a, b = _algebraic_number(g.base), _algebraic_number(g.exp)
         return a is not None and b is not None and not a.is_zero and not a.is_one and b.as_fraction() is None
@@ -601,7 +871,7 @@ def _proved_obstacle(ms: Sequence[MonomialKey]) -> Optional[str]:
     """:func:`independence_obstacle` by the theorems only (the distinct
     monomials ``ms``, at least two)."""
     def names() -> str:
-        return ', '.join(sorted(str(_basis_element(m)) for m in ms))
+        return ', '.join(sorted(str(constant_value(_basis_element(m))) for m in ms))
 
     opaque = {g for m in ms for g, _ in m if _kind(g) == 'opaque'}
     if opaque:
@@ -756,7 +1026,7 @@ def rational_equations(row: Sequence[RationalFunction], rhs: RationalFunction
     obstacle = generic_obstacle([g for key, vec in groups.items() if any(vec) for g, _ in key]) or \
         independence_obstacle(kernel_parts)
     if obstacle is not None:
-        kernels = sorted({str(g) for part in kernel_parts for g, _ in part})
+        kernels = sorted({str(constant_value(g)) for part in kernel_parts for g, _ in part})
         raise NotImplementedError('Deciding whether the constants %s are linearly dependent over QQ: %s.'
                                   % (', '.join(kernels), obstacle))
     return [(vec[:n], vec[n]) for vec in groups.values() if any(vec)]
