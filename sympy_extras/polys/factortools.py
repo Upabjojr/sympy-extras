@@ -15,8 +15,8 @@ $S$ of increasing size up to half the remaining factors; from ten modular
 factors on, by van Hoeij's lattice reduction instead (the knapsack of the
 logarithmic derivatives of the modular factors, fed gradually: see
 :func:`dup_zz_van_hoeij`). Over $\mathbb{Q}$ the denominators are cleared
-first. The square-free decomposition comes
-first, so that each square-free part is factored once.
+first. The square-free decomposition comes first, so that each square-free
+part is factored once.
 
 Examples
 ========
@@ -304,8 +304,8 @@ def _dup_div_monic_mod(f: list[int], g: list[int], m: int) -> tuple[list[int], l
     ``m``, coefficients in ``[0, m)`` (not stripped): those of the exact
     division over ``ZZ`` reduced modulo ``m``, since dividing by a monic
     polynomial only multiplies and subtracts. Each coefficient is reduced
-    before it is used, so that the numbers stay below ``deg(g) m**2``
-    (the exact quotient over ``ZZ`` grows like ``|g|**deg(f)``)."""
+    before it is used, so that the numbers stay below ``|f| + deg(g) m
+    |g|`` (the exact quotient over ``ZZ`` grows like ``|g|**deg(f)``)."""
     df, dg = len(f) - 1, len(g) - 1
     if df < dg:
         return [], [c % m for c in f]
@@ -635,16 +635,23 @@ def dup_zz_van_hoeij(f: list[int]) -> list[list[int]]:
     vector within the bound (exact Gram determinants: this is a proof, not
     an estimate). Their projections span the next $L$, still containing
     the 0-1 vectors of the irreducible factors. When $L$ has rank one,
-    $f$ is irreducible; when the columns of its basis fall into as many
-    classes of equal columns as its rank, the classes are a partition of
-    the modular factors whose products are checked by trial division,
-    which proves the factorisation. The bits of a coefficient are fed
-    gradually (Hart, van Hoeij, Novocin): $k$ grows by $\max(r, 16)$ bits
-    at a time, so that each reduction starts from a basis which is reduced
-    but for those bits and only has their information to absorb; the
-    coefficients are taken in the order of their known bits $\log_2(m/B_j)$,
-    then the lifting is squared (and, should four liftings not do, the
-    subset search finishes).
+    $f$ is irreducible; when the columns of its basis fall into no more
+    classes of equal columns than it has rows, the classes are a
+    partition of the modular factors whose products are checked by trial
+    division, which proves the factorisation (:func:`_knapsack_factors`).
+    The bits of a coefficient are fed gradually (Hart, van Hoeij,
+    Novocin): $k$ grows by $\max(r, 16)$ bits at a time and the reduced
+    vectors of the previous lattice are mapped to the new one (the
+    isomorphism of :func:`_knapsack_refine`), so that each reduction only
+    has the new bits to absorb. The coefficients are taken in the order of
+    their known bits $\log_2(m/B_j)$, each left when a reduction stops
+    lowering the rank after one did, or after the bits a random one would
+    need (:func:`_column_exhausted`: the logarithmic derivatives of
+    conjugate factors are often related, and the leading coefficient
+    $\operatorname{lc}(f) \deg g_i$ says nothing); then every bit of every
+    coefficient is used, then the lifting is squared (and, should four
+    liftings not do, the subset search finishes). Which data are fed and
+    when only bears on the speed: the factors found are proved.
 
     The lifting goes up to twice the Mignotte bound as for the subset
     search, which the trial divisions need; with $m$ that large each

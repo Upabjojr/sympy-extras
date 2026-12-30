@@ -129,17 +129,29 @@ The last line is the gcd of `(x + y)(x - y)` and `(x + y)**2` in `ZZ[y][x]`.
   (`dup_zz_van_hoeij`): the subset search costs `2**(r - 1)` trial
   divisions on a polynomial with `r` modular factors and few rational
   ones (the Swinnerton-Dyer polynomials, the resolvents and minimal
-  polynomials of sums of roots), the knapsack lattice a few LLL
-  reductions in dimension `r + 2`. The scaled power sums of the roots
-  `S_k(g) = lc**k sum alpha**k` of the lifted factors are additive, and
-  integers of bounded size on the rational factors; their middle `p`-adic
-  digits make a lattice in which the 0-1 vectors of the rational factors
-  are short, and the LLL-reduced basis vectors whose Gram–Schmidt length
-  passes the bound are discarded until the rest is a partition of the
-  modular factors, proved by trial division (rank one: irreducible).
-  The Swinnerton-Dyer polynomial of degree 32 takes 0.04 s instead of
-  2 s, those of degree 64 and 128 (out of reach of the subset search)
-  0.2 s and 2 s.
+  polynomials of sums of roots, the norms of the residues of algebraic
+  integrands), the knapsack lattice a few LLL reductions in dimension
+  `r + 1`. The data are the coefficients of the logarithmic derivatives
+  `(f quo g_i) g_i'` of the lifted factors (Belabas, van Hoeij, Klüners,
+  Steel): additive, and on the modular factors of a rational factor `G`
+  the integer polynomial `f G'/G`, whose coefficients have bounds which do
+  not grow with the leading coefficient (Hart, van Hoeij, Novocin; the
+  power sums of the roots used before needed `lc**k` and stalled on the
+  norms of leading coefficients of hundreds of digits). Each coefficient is
+  fed `max(r, 16)` bits at a time (gradual feeding: the previous reduced
+  basis mapped to the lattice with more bits, so that each reduction only
+  absorbs the new bits) and left when it stops lowering the rank; the
+  basis vectors whose Gram–Schmidt length passes the bound are discarded
+  (exact Gram determinants) until the columns of the rest fall into as
+  many groups as rows, a partition of the modular factors proved by trial
+  division (rank one: irreducible). The Swinnerton-Dyer polynomials of
+  degree 64, 128 and 256 take 0.15 s, 1 s and 11 s of processor time
+  (0.25 s, 2.3 s and 37 s with the power sums), the norm of degree 144 of
+  the residues of `x/((x**3 + 2)*sqrt(x**2 + 3))` (24 modular factors, a
+  leading coefficient of 516 bits) 0.7 s instead of more than six minutes.
+  The prime is the one with the fewest modular factors among five, counted
+  by the distinct-degree factorisation; the Hensel steps reduce their
+  divisions modulo the current power along the way.
 - `lattice`: the LLL algorithm in de Weger's all-integer form (`lll`,
   `lll_reduction` with the Gram determinants, from which the
   Gram–Schmidt lengths and `short_part`, the vectors spanning everything
@@ -538,6 +550,13 @@ gcd over `ZZ` (the heuristic gcd) and over `GF(p)`.
   polynomial complex root isolation*, ISSAC '92, 189-194.
 - M. van Hoeij, *Factoring polynomials and the knapsack problem*, Journal
   of Number Theory 95 (2002), 167-189.
+- K. Belabas, M. van Hoeij, J. Klüners, A. Steel, *Factoring polynomials
+  over global fields*, Journal de Théorie des Nombres de Bordeaux 21
+  (2009), 15-39.
+- W. Hart, M. van Hoeij, A. Novocin, *Practical polynomial factoring in
+  polynomial time*, ISSAC 2011, 163-170.
+- M. van Hoeij, A. Novocin, *Gradual sub-lattice reduction and a new
+  complexity for factoring polynomials*, Algorithmica 63 (2012), 616-633.
 - A. K. Lenstra, H. W. Lenstra, L. Lovász, *Factoring polynomials with
   rational coefficients*, Mathematische Annalen 261 (1982), 515-534.
 - H. Cohen, *A Course in Computational Algebraic Number Theory*, Springer,
