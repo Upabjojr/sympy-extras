@@ -48,8 +48,9 @@ integrand becomes ``R0(s, c) + T(s, c)/D``, ``R0`` and ``T`` rational, and
   ``-2*j*h(r)``), a pole of order ``j >= 1`` at a root ``0, 1, 1/m`` of
   ``h`` disappears (``(1 - 2*j)*h'(r)``), and a power ``w**(k + 2)`` by ``Q
   = w**k`` (``(2*k + 3)*m``) [Bronstein, section 3 of the tutorial;
-  Byrd–Friedman 336, 361]. What is left is ``alpha*F + beta*(F - E)/m -
-  sum_r gamma_r/r*Pi(1/r)`` (Byrd–Friedman 110.02, 110.04, 110.06).
+  the recurrences of Byrd–Friedman 280-290 in one]. What is left is
+  ``alpha*F + beta*(F - E)/m - sum_r gamma_r/r*Pi(1/r)`` (Legendre's
+  forms, Byrd–Friedman 110).
   The poles ``r`` are found in the field of the constants
   (:func:`~._ellipticfractions.constant_field`: the rational numbers, the
   number field of the square roots of the discriminants of the quadratic
@@ -81,12 +82,14 @@ real where the integrand is (DLMF 19.7):
   the answer of ``-A - B*s**2`` times ``sqrt(-A - B*s**2)/sqrt(A +
   B*s**2)``, constant on each region where the integrand is analytic;
 * a characteristic ``n > 1`` (a pole of the integrand on the real line)
-  is replaced by ``m/n`` (DLMF 19.7.8):
-  ``Pi(n) = F - Pi(m/n) + log((c*Delta + p*s)/(c*Delta - p*s))/(2*p)``,
-  ``p = sqrt((n - 1)*(n - m)/n)``, real on the intervals around ``t =
-  k*pi`` and with the constant imaginary part ``i*pi/(2*p)`` between the
-  two poles around ``t = pi/2 + k*pi`` (``elliptic_pi(n, t, m)`` itself has
-  a constant imaginary part beyond the first pole);
+  is replaced by ``m/n`` (the relation of DLMF 19.7.9, with the logarithm
+  checked here by differentiation): ``Pi(n) = F - Pi(m/n) +
+  log(((c*Delta + p*s)/(c*Delta - p*s))**2)/(4*p)``, ``p = sqrt((n -
+  1)*(n - m)/n)``. The square is positive on the real line, so that the
+  logarithm is real there and analytic next to it, continuous across
+  ``t = pi/2 + k*pi`` (``elliptic_pi(n, t, m)`` itself, and the logarithm
+  of the quotient, have a constant imaginary part beyond the first
+  pole);
 * with parameters whose signs are not known the form of the first case is
   kept, ``m = -B/A`` and the factor ``sqrt(1 - m*s**2)/sqrt(A + B*s**2)``
   (``1/sqrt(A)`` for ``A > 0``), which is constant on each region where the
@@ -107,20 +110,22 @@ Examples
 >>> trigonometric_elliptic_antiderivative(sqrt(1 - sin(x)**2/2), x)
 elliptic_e(x, 1/2)
 >>> trigonometric_elliptic_antiderivative(sin(x)**2/sqrt(1 - sin(x)**2/3), x)
-3*elliptic_f(x, 1/3) - 3*elliptic_e(x, 1/3)
+-3*elliptic_e(x, 1/3) + 3*elliptic_f(x, 1/3)
 >>> trigonometric_elliptic_antiderivative(1/((1 + sin(x)**2)*sqrt(2 - sin(x)**2)), x)
 sqrt(2)*elliptic_pi(-1, x, 1/2)/2
+>>> trigonometric_elliptic_antiderivative(sqrt(cosh(x)), x)
+2*sqrt(cosh(x))*tanh(x/2) - 2*elliptic_e(atan(sinh(x/2)), -1) + 2*elliptic_f(atan(sinh(x/2)), -1)
 
 References
 ==========
 
 .. [BF] P. F. Byrd, M. D. Friedman, *Handbook of Elliptic Integrals for
    Engineers and Scientists*, 2nd ed., Springer, 1971, 110 (Legendre's
-   forms), 280-290 (integrals of ``sin`` and ``cos``), 336 and 361 (the
-   recurrences of the powers).
+   forms), 280-290 (integrals of ``sin`` and ``cos``).
 .. [DLMF] NIST Digital Library of Mathematical Functions, 19.2 (the
    definitions), 19.6 (the special cases ``n = m``, ``n = 1``), 19.7.4
-   (the reciprocal modulus), 19.7.8 (``n`` and ``m/n``).
+   (the reciprocal modulus), 19.7.9 (the characteristics ``n`` and
+   ``m/n``).
 .. [Br] M. Bronstein, *Symbolic Integration Tutorial*, ISSAC 1998,
    section 3 (Hermite's reduction on an algebraic curve).
 """
@@ -145,6 +150,7 @@ from sympy_extras.core.numbers import Integer, NegativeInfinity, Rational, nan, 
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.functions.elementary.complexes import atan2
 from sympy_extras.functions.elementary.exponential import log
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Csch, Sech, Sinh, Tanh, cosh, sinh, tanh
 from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, asin, atan, cos, sin
@@ -153,7 +159,7 @@ from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly, cancel, factor_list
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
-from sympy_extras.simplify.radsimp import fraction
+from sympy_extras.simplify.radsimp import fraction, radsimp
 
 from ._ellipticfractions import Fractions, constant_field
 
@@ -271,10 +277,15 @@ def sine_reduction(U: ExprLike, w: Symbol, m: ExprLike) -> Optional[SineReductio
     >>> w = symbols('w')
     >>> r = sine_reduction(w**2, w, Rational(1, 2))
     >>> r.first, r.second, r.third, r.algebraic
-    (8/3, -8/3, (), 2/3)
+    (10/3, -4, (), 2/3)
     >>> r = sine_reduction(1/(w*(1 + w)), w, Rational(1, 2))
     >>> r.first, r.second, r.third, r.algebraic
-    (0, -1, ((1, -1),), -1/w)
+    (1, -1, ((-1, -1),), -1/w)
+
+    The first is ``Integral(sin(t)**4/sqrt(1 - sin(t)**2/2), t) =
+    2*sin(t)*cos(t)*sqrt(1 - sin(t)**2/2)/3 + 10*elliptic_f(t, 1/2)/3 -
+    4*elliptic_e(t, 1/2)``, the second has ``-cos(t)*sqrt(1 -
+    sin(t)**2/2)/sin(t) - elliptic_pi(-1, t, 1/2)``.
     """
     U_, m_ = to_expr(U), to_expr(m)
     if m_.is_zero is True or (m_ - 1).is_zero is True:
@@ -586,6 +597,15 @@ def _substitution(g: Expr, angle: _Angle, S_: Dummy, C_: Dummy, s: Dummy, c: Dum
     if z1 and z2 and z3 and not z4:
         v = u - pi/4
         return _Substitution((s + c)/sqrt(2), (c - s)/sqrt(2), 1/a, S.One, p0 + p4/2, -p4, v, sin(v), cos(v))
+    if z3 and z4 and not z1 and not z2 and _sign(p1) is not None and _sign(p2) is not None:
+        # p1*sin(u) + p2*cos(u) = R*cos(u - delta), cos(delta) = p2/R, sin(delta) = p1/R: the half
+        # angle t = (u - delta)/2, sin(u) = sin(2*t + delta), cos(u) = cos(2*t + delta)
+        R = sqrt(p1**2 + p2**2)
+        delta = atan2(p1, p2)
+        sin2, cos2 = 2*s*c, 1 - 2*s**2
+        v = (u - delta)/2
+        return _Substitution(sin2*p2/R + cos2*p1/R, cos2*p2/R - sin2*p1/R, 2/a, S.One, p0 + R, -2*R, v, sin(v),
+                             cos(v))
     return None
 
 
@@ -614,6 +634,14 @@ class _Form:
     real: bool
 
 
+def _constant(e: Expr) -> Expr:
+    """The constant ``e`` in a short form: with the radicals out of the
+    denominators for a number, cancelled with parameters."""
+    if e.free_symbols:
+        return cancel(e)
+    return radsimp(e)
+
+
 def _sign(e: Expr) -> Optional[int]:
     """The sign of a real number ``e``, ``None`` when unknown or not real."""
     if e.free_symbols or e.is_extended_real is not True:
@@ -635,27 +663,27 @@ def _forms(U: Expr, w: Symbol, A: Expr, B: Expr, t: Expr, s: Dummy, c: Dummy, r:
         return None
     sine, cosine = _replaced(s, values), _replaced(c, values)
     if first == 1 and last == 1:
-        m = cancel(-B/A)
+        m = _constant(-B/A)
         return _Form(U, m, t, 1/sqrt(A), S.One, s, c*r/sqrt(A), True)
     if first == 1 and last == -1:
         # DLMF 19.7.4, sin(phi) = sqrt(m)*sin(t): sqrt(1 - sin(phi)**2/m) = |cos(t)|
-        m = cancel(-B/A)
+        m = _constant(-B/A)
         U_ = cancel(_replaced(U, {w: w/m}))
-        return _Form(U_, cancel(1/m), asin(sqrt(m)*sine), 1/(sqrt(A)*sqrt(m)), c/sqrt(c**2), sqrt(m)*s,
+        return _Form(U_, _constant(1/m), asin(sqrt(m)*sine), 1/(sqrt(A)*sqrt(m)), c/sqrt(c**2), sqrt(m)*s,
                      c*r/sqrt(A), True)
     if first == -1 and last == 1:
         # t = t' + pi/2: sin(t') = -cos(t), cos(t') = sin(t), the radicand A + B - B*sin(t')**2
         A_, B_ = A + B, -B
-        m = cancel(-B_/A_)
+        m = _constant(-B_/A_)
         U_ = cancel(_replaced(U, {w: 1 - w/m}))
-        return _Form(U_, cancel(1/m), asin(-sqrt(m)*cosine), 1/(sqrt(A_)*sqrt(m)), s/sqrt(s**2), -sqrt(m)*c,
+        return _Form(U_, _constant(1/m), asin(-sqrt(m)*cosine), 1/(sqrt(A_)*sqrt(m)), s/sqrt(s**2), -sqrt(m)*c,
                      s*r/sqrt(A_), True)
     if first == -1 and last == -1:
-        m = cancel(-B/A)
+        m = _constant(-B/A)
         opposite = sqrt(-A - B*s**2)
         return _Form(U, m, t, opposite/(r*sqrt(-A)), S.One, s, c*opposite/sqrt(-A), True)
     if A.free_symbols or B.free_symbols:
-        m = cancel(-B/A)
+        m = _constant(-B/A)
         if A.is_positive is True:
             return _Form(U, m, t, 1/sqrt(A), S.One, s, c*r/sqrt(A), False)
         delta = sqrt(1 - m*s**2)
@@ -713,12 +741,12 @@ def _legendre(form: _Form, reduction: SineReduction, w: Symbol, s: Dummy, c: Dum
     logarithms: list[Expr] = []
     for coefficient, n in reduction.third:
         if form.real and _sign(n - 1) == 1 and _sign(m - 1) == -1:
-            # DLMF 19.7.8: Pi(n) + Pi(m/n) = F + log((c*Delta + p*s)/(c*Delta - p*s))/(2*p); the
+            # DLMF 19.7.9: Pi(n) + Pi(m/n) = F + log((c*Delta + p*s)/(c*Delta - p*s))/(2*p); the
             # logarithm of the square, positive on the real line, is real there and analytic next to it
             # (the quotient is negative between the poles); the sign of the form is taken out of the
             # logarithm: the quotient with -c is the inverse
-            p = sqrt(cancel((n - 1)*(n - m)/n))
-            integrals.append(coefficient*(elliptic_f(phi, m) - elliptic_pi(cancel(m/n), phi, m)))
+            p = sqrt(_constant((n - 1)*(n - m)/n))
+            integrals.append(coefficient*(elliptic_f(phi, m) - elliptic_pi(_constant(m/n), phi, m)))
             quotient = (form.product + p*form.sine)/(form.product - p*form.sine)
             logarithms.append(coefficient*log(quotient**2)/(4*p))
         else:
