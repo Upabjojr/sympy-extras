@@ -10,6 +10,8 @@ the parameters (docs/conventions.md, "Parameters on a general curve")."""
 from __future__ import annotations
 
 import random
+import subprocess
+import sys
 
 from sympy_extras._numeric import reliable_complex
 from sympy_extras.core import Rational, Symbol
@@ -215,3 +217,24 @@ def test_public_functions() -> None:
     # a differential of the first kind is left as it was
     reduced = parametric_curve_reduce(pow(x**2 - a, Rational(1, 3)), x)
     assert reduced is not None and reduced[1] != 0
+
+
+_NATIVE = r'''
+import sys
+from sympy_extras.core import symbols, Rational
+from sympy_extras.functions import sqrt
+from sympy_extras.integrals.curves import curve_antiderivative, is_nonelementary_on_curve
+x, a = symbols('x a')
+assert curve_antiderivative(1/((x - a)*sqrt(x**2 + 1)), x) is not None
+assert curve_antiderivative(1/(x*(x**3 + a)**Rational(1, 3)), x) is not None
+assert is_nonelementary_on_curve(1/((x - 1)*sqrt(x**3 + a)), x) is True
+print('SYMPY' if 'sympy' in sys.modules else 'FREE')
+'''
+
+
+def test_native_module_does_not_load_sympy() -> None:
+    # curves_parametric_logs is native: the residues, their field, the
+    # divisors and the expressions in radicals run without SymPy
+    out = subprocess.run([sys.executable, '-c', _NATIVE], capture_output=True, text=True, timeout=900)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == 'FREE', out.stdout
