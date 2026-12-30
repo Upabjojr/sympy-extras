@@ -1906,6 +1906,13 @@ def _trager_reduce(f_: Expr, x: Symbol, curve: CurveReducer) -> Optional[tuple[E
                 rational_roots = [(expand(_replaced(product, dict(substitution))), _replaced(y, dict(substitution)))
                                   for product, y in rational_roots]
                 back = dict(back_)
+    if result.nonelementary is None and [s for s in _symbols(f_) if s != x]:
+        # still undecided with parameters: the logarithmic part over the
+        # field of the residues of the parameters, on the general curve
+        # (curves_parametric_logs), exact there
+        on_curve = attempt(lambda: curve(f_, x), settings.timeout, native=True)
+        if on_curve is not None and on_curve[1] == 0:
+            return on_curve
     P = result.P
     F = _restored(_original_roots(result.elementary(), g, x, P), rational_roots)
     h = _restored(_original_roots(result.remainder_expr(), g, x, P), rational_roots)
@@ -4335,4 +4342,8 @@ def _is_nonelementary_algebraic(f_: Expr, x: Symbol, curve: CurveReducer) -> Opt
     if result.nonelementary is False:
         # the antiderivative is kept only when it checks
         return False if _trager_antiderivative(f_, x, curve) is not None else None
+    if result.nonelementary is None and [s for s in _symbols(f_) if s != x]:
+        # with parameters: the verdict on the general curve, whose
+        # logarithmic part is computed over the field of the residues
+        return attempt(lambda: is_nonelementary_on_curve(f_, x), settings.timeout, native=True)
     return result.nonelementary

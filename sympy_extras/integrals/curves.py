@@ -1666,15 +1666,17 @@ def curve_reduce(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None) -> Opti
     (-2*sqrt(1 - x**3)/x, 2*sqrt(1 - x**3)/(x**5 - x**2))
 
     With parameters (symbols other than ``x``) the field of constants is
-    that of the rational functions of the parameters and the logarithmic
-    part is not computed: ``F`` is the elementary part of the Hermite
-    reduction, valid for generic values of the parameters
+    that of the rational functions of the parameters; the logarithmic
+    part is computed over the field of the residues when it can be
+    (:mod:`sympy_extras.integrals.curves_parametric_logs`), and otherwise
+    ``F`` is the elementary part of the Hermite reduction. Both are valid
+    for generic values of the parameters
     (:mod:`sympy_extras.integrals.curves_parametric`).
 
     >>> from sympy_extras.core import Rational
     >>> a = symbols('a')
-    >>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
-    (-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
+    >>> curve_reduce((x**2 - a)**Rational(1, 3), x)
+    (3*x*(-a + x**2)**(1/3)/5, -2*a/(5*(-a + x**2)**(2/3)))
     """
     if rootsum is not None:
         with rootsum_form(rootsum):
@@ -1703,9 +1705,9 @@ def curve_antiderivative(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None)
     >>> curve_antiderivative(1/(x*sqrt(1 - x**3)), x)
     -log((x**3 - 2*sqrt(1 - x**3) - 2)/(2*x**3))/3
 
-    With parameters, an antiderivative only when the Hermite reduction
-    leaves nothing to integrate (valid for the values of the parameters
-    at which it is defined):
+    With parameters, an antiderivative when the Hermite reduction leaves
+    nothing to integrate or the logarithmic part is found over the field
+    of the residues (valid for generic values of the parameters):
 
     >>> a = symbols('a')
     >>> curve_antiderivative(1/(sqrt(x + a) + sqrt(x - a)), x)
@@ -1743,9 +1745,8 @@ def is_nonelementary_on_curve(f: ExprLike, x: Symbol) -> Optional[bool]:
     With parameters the verdict is for generic values of the parameters:
     ``True`` by the criterion at infinity, a nonzero differential of the
     first kind, or (on a curve without parameters) a divisor of the
-    residues not torsion at a specialisation of the parameters; ``None``
-    otherwise when residues are left (the logarithmic part is not computed
-    with parameters).
+    residues not torsion at a good specialisation of the parameters;
+    ``None`` when neither the logarithmic part nor a proof is found.
 
     >>> from sympy_extras.core import Rational
     >>> a = symbols('a')
