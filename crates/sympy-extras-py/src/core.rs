@@ -7354,8 +7354,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         "curves" => {
             // (reduce | antiderivative | nonelementary, f, x, rootsum: True / False / NONE) -> Tuple(F, h) | F |
             // True / False, or NONE; (parametric, f, x) -> Tuple(elementary part, remainder, verdict or NONE,
-            // reason, curve, y, Tuple(parameters))
-            use sympy_extras_core::integrals::{curves as cu, curves_parametric as cp};
+            // reason, curve, y, Tuple(parameters)); (parametric_hermite, f, x) -> Tuple(Hermite part, remainder);
+            // (logarithmic_part, f, x) -> Tuple(verdict or NONE, reason, degree of the field of the residues or
+            // NONE, number of logarithms); (splitting_field, Tuple(coefficients), Tuple(parameters)) ->
+            // Tuple(degree, Tuple(roots, NONE without an expression)); (combined_logarithms, e)
+            use sympy_extras_core::integrals::{
+                curves as cu, curves_logarithms as cl, curves_parametric as cp, curves_parametric_logs as cl_p,
+            };
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let verdict = |v: Option<bool>| v.map(sympy_extras_core::core::logic::boolean).unwrap_or_else(none);
@@ -7369,6 +7374,41 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .map_err(e)?
                     .unwrap_or_else(none),
                 "nonelementary" => verdict(cu::is_nonelementary_on_curve(&a[1], &a[2]).map_err(e)?),
+                "combined_logarithms" => cl::combined_logarithms(&a[1]).map_err(e)?,
+                "logarithmic_part" => {
+                    let integrand = cp::ParametricIntegrand::new(&a[1], &a[2]).map_err(e)?;
+                    let part = cp::logarithmic_part_alone(&integrand).map_err(e)?;
+                    tuple(vec![
+                        verdict(part.nonelementary),
+                        sympy_extras_core::core::Symbol::new(part.reason.name(), &[]).0,
+                        part.field.map(|k| Basic::int(k.degree as i64)).unwrap_or_else(none),
+                        Basic::int(part.terms.len() as i64),
+                    ])
+                }
+                "splitting_field" => {
+                    use sympy_extras_core::polys::domains::{Domain, SparseFractionField, SparsePolynomialRing, QQ};
+                    let names: Vec<String> = a[2].args().iter().map(|p| p.to_string()).collect();
+                    let c = SparseFractionField::new(SparsePolynomialRing::sympy(QQ, names));
+                    let coefficients = a[1]
+                        .args()
+                        .iter()
+                        .map(|q| c.from_expr(q).map_err(e))
+                        .collect::<PyResult<Vec<_>>>()?;
+                    let (field, roots) = cl_p::splitting_field(&coefficients, &c).map_err(e)?;
+                    let mut shown: Vec<Basic> = Vec::new();
+                    for root in &roots {
+                        shown.push(field.expression(root).map_err(e)?.unwrap_or_else(none));
+                    }
+                    tuple(vec![Basic::int(field.degree as i64), tuple(shown)])
+                }
+                "parametric_hermite" => {
+                    let integrand = cp::ParametricIntegrand::new(&a[1], &a[2]).map_err(e)?;
+                    let result = cp::integrate_on_parametric_curve(&integrand).map_err(e)?;
+                    tuple(vec![
+                        result.hermite_part().map_err(e)?,
+                        result.hermite_remainder_expr().map_err(e)?,
+                    ])
+                }
                 _ => {
                     let integrand = cp::ParametricIntegrand::new(&a[1], &a[2]).map_err(e)?;
                     let result = cp::integrate_on_parametric_curve(&integrand).map_err(e)?;
@@ -7386,11 +7426,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "curves_torsion" => {
             // a curve is the Tuple of its coefficients in y, Tuples of rationals, highest degree first:
-            // (class_number, curve, p, genus) | (l_polynomial, curve, p) | (rational_places, curve, p, k) |
+            // (class_number, curve, p, genus[, f]) | (l_polynomial, curve, p) | (rational_places, curve, p, k) |
             // (reduce_curve, curve, p) -> Tuple(N, genus, identity, equation at N) |
             // (torsion_bound, curve, genus, minimal polynomial or NONE) | (combined_bound, Tuple(Tuple(p, h), ...)) |
             // (genus_of_orders, Tuple) | (multiples, bound or NONE) | (logarithms, p, k, a, b) -> Tuple(q, a + b,
-            // a - b, a*b, -a); NONE for None
+            // a - b, a*b, -a) | (jacobian_order, Tuple(L-polynomial), f) | (residue_degree, minimal polynomial or
+            // NONE, p) | (square_root_torsion_bound, radicand, minimal polynomial or NONE) | (torsion_divisors, n) |
+            // (isolated_root, polynomial, Tuple(polynomials)) | (normal_basis, curve, p or 0 for QQ) ->
+            // Tuple(Tuple(elements: Tuples of the coefficients Tuple(numerator, denominator)), Tuple(pole
+            // orders)); NONE for None
             use sympy_extras_core::integrals::{curves as cu, curves_torsion as ct};
             use sympy_extras_core::polys::domains::Domain;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
@@ -7403,7 +7447,68 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let integer = |n: Option<Int>| n.map(Basic::integer).unwrap_or_else(none);
             match a[0].to_string().as_str() {
                 "class_number" => {
-                    integer(ct::class_number(&curve(&a[1]), small(&a[2]) as u64, small(&a[3])).map_err(e)?)
+                    let f: usize = a.get(4).map_or(1, |f| small(f) as usize);
+                    integer(ct::class_number(&curve(&a[1]), small(&a[2]) as u64, small(&a[3]), f).map_err(e)?)
+                }
+                "jacobian_order" => {
+                    let l: Vec<Int> = list(&a[1]).iter().map(|c| c.numerator().clone()).collect();
+                    Basic::integer(ct::jacobian_order(&l, small(&a[2]) as usize).map_err(e)?)
+                }
+                "residue_degree" => {
+                    let minpoly: Option<Vec<Rat>> = if is_none(&a[1]) { None } else { Some(list(&a[1])) };
+                    ct::residue_degree(minpoly.as_deref(), small(&a[2]) as u64)
+                        .map_err(e)?
+                        .map(|d| Basic::int(d as i64))
+                        .unwrap_or_else(none)
+                }
+                "square_root_torsion_bound" => {
+                    let minpoly: Option<Vec<Rat>> = if is_none(&a[2]) { None } else { Some(list(&a[2])) };
+                    integer(ct::square_root_torsion_bound(&list(&a[1]), minpoly.as_deref()).map_err(e)?)
+                }
+                "torsion_divisors" => tuple(
+                    ct::torsion_divisors(&Int::from(small(&a[1])))
+                        .into_iter()
+                        .map(Basic::integer)
+                        .collect(),
+                ),
+                "isolated_root" => {
+                    sympy_extras_core::core::logic::boolean(ct::isolated_root(&list(&a[1]), &curve(&a[2])).map_err(e)?)
+                }
+                "normal_basis" => {
+                    use sympy_extras_core::polys::domains::{FiniteField, QQ};
+                    use sympy_extras_core::polys::functionfields::FunctionField;
+                    let symbol = |s: &str| sympy_extras_core::core::Symbol::new(s, &[]).0;
+                    let (x, y) = (symbol("x"), symbol("y"));
+                    let coefficients = curve(&a[1]);
+                    let p = small(&a[2]) as u64;
+                    let numbers = |v: &[Rat]| tuple(v.iter().map(|c| Basic::from_rational(c.clone())).collect());
+                    let (basis, orders): (Vec<Basic>, Vec<i64>) = if p == 0 {
+                        let field = FunctionField::new(&coefficients, &x, &y, QQ).map_err(e)?;
+                        let (basis, orders) = ct::normal_basis_of(&field).map_err(e)?;
+                        let shown = basis.iter().map(|w| {
+                            let parts = w.coefficients.iter();
+                            tuple(
+                                parts
+                                    .map(|c| tuple(vec![numbers(&c.numer), numbers(&c.denom)]))
+                                    .collect(),
+                            )
+                        });
+                        (shown.collect(), orders)
+                    } else {
+                        let k = FiniteField::new(p).map_err(e)?;
+                        let reduced: Vec<Vec<u64>> = coefficients
+                            .iter()
+                            .map(|q| q.iter().map(|c| k.from_integer(c.numerator())).collect())
+                            .collect();
+                        let field = FunctionField::new(&reduced, &x, &y, k).map_err(e)?;
+                        let (basis, orders) = ct::normal_basis_of(&field).map_err(e)?;
+                        let shown = basis.iter().map(|w| {
+                            let parts = w.coefficients.iter();
+                            tuple(parts.map(|c| tuple(vec![words(&c.numer), words(&c.denom)])).collect())
+                        });
+                        (shown.collect(), orders)
+                    };
+                    tuple(vec![tuple(basis), tuple(orders.into_iter().map(Basic::int).collect())])
                 }
                 "torsion_bound" => {
                     let minpoly: Option<Vec<Rat>> = if is_none(&a[3]) { None } else { Some(list(&a[3])) };
@@ -7468,12 +7573,29 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // the elements of QQ(t) are Tuples of rationals, the polynomials in x Tuples of elements, highest
             // degree first: (explicit, T, True / False / NONE) | (logarithm_sum, T, t, scale, argument) |
             // (trace, T, t, A, B, x) -> Tuple(numerator, denominator) | (scaling, T, t, Tuple(polynomials), x) ->
-            // Tuple(expressions)
+            // Tuple(expressions) | (normal_radicals, e) | (real_logarithm, c, U, V, x, X, Tuple(Tuple(W, base, q,
+            // original), ...)) -> the real part or NONE
             use sympy_extras_core::integrals::logsums as ls;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let list = |b: &Basic| -> Vec<Rat> { b.args().iter().filter_map(|c| c.as_rational().cloned()).collect() };
             let coefficients: Vec<Rat> = list(&a[1]);
             match a[0].to_string().as_str() {
+                "normal_radicals" => ls::normal_radicals(&a[1]).map_err(e)?,
+                "real_logarithm" => {
+                    let mut radicals: Vec<ls::RealRadical> = Vec::new();
+                    for row in a[6].args() {
+                        radicals.push(ls::RealRadical {
+                            symbol: row.args()[0].clone(),
+                            base: row.args()[1].clone(),
+                            q: row.args()[2].to_string().parse().unwrap_or(2),
+                            original: row.args()[3].clone(),
+                        });
+                    }
+                    let real = ls::RealRadicals::new(a[4].clone(), a[5].clone(), radicals);
+                    ls::real_logarithm(&a[1], &a[2], &a[3], &real)
+                        .map_err(e)?
+                        .unwrap_or_else(|| sympy_extras_core::core::Symbol::new("NONE", &[]).0)
+                }
                 "explicit" => sympy_extras_core::core::logic::boolean(ls::written_explicitly(
                     &coefficients,
                     sympy_extras_core::core::logic::truth(&a[2]),

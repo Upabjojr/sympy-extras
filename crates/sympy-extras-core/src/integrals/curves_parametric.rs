@@ -662,7 +662,7 @@ impl<'a> Transformed<'a> {
 /// An integer which is neither a pole of the integrand nor a root of the
 /// discriminant of the curve, as rational functions of the parameters
 /// (`_regular_integer`).
-fn regular_integer(integrand: &ParametricIntegrand) -> PolyResult<i64> {
+pub(crate) fn regular_integer(integrand: &ParametricIntegrand) -> PolyResult<i64> {
     let c: &ConstantField = &integrand.c;
     let mut polynomials: Vec<CPoly> = vec![dup_discriminant(&integrand.curve_coefficients, &integrand.algebra.r)];
     polynomials.extend(integrand.element.coefficients.iter().map(|q| q.denom.clone()));
@@ -879,6 +879,27 @@ pub fn integrate_on_parametric_curve(integrand: &ParametricIntegrand) -> PolyRes
         remainder: Some(remainder),
         logarithms,
     })
+}
+
+/// The logarithmic part of the integrand itself, without the criteria which
+/// [`integrate_on_parametric_curve`] applies before it nor the test at a
+/// specialisation after it.
+pub fn logarithmic_part_alone(integrand: &ParametricIntegrand) -> PolyResult<LogarithmicPart> {
+    let transformed: Transformed = Transformed::new(integrand, regular_integer(integrand)?)?;
+    let field = &transformed.field;
+    let basis: Vec<CElement> = field.normal_basis()?;
+    let orders: Vec<i64> = field.pole_orders_at_infinity(&basis)?;
+    let (_, a, d) = hermite_steps(field, &basis, &transformed.integrand_element)?;
+    let remainder: CElement = combination(field, &a, &d, &basis)?;
+    logarithmic_part(
+        field,
+        &basis,
+        &orders,
+        &a,
+        &d,
+        &remainder,
+        &integrand.curve_coefficients,
+    )
 }
 
 /// Whether `A = sum_i A_i w_i` vanishes at every place above the roots of

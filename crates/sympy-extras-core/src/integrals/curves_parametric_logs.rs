@@ -1812,6 +1812,8 @@ fn reduction_at(
 
 #[cfg(test)]
 mod tests {
+    use super::super::curves::hermite_steps;
+    use super::super::curves_parametric::{regular_integer, ParametricIntegrand, Transformed};
     use super::*;
     use crate::polys::domains::{SparseFractionField, SparsePolynomialRing};
 
@@ -1858,6 +1860,46 @@ mod tests {
         for root in &roots {
             assert_eq!(k.pow(root, 3), field.constant(&a));
         }
+        Ok(())
+    }
+
+    /// The multiples excluded modulo a prime are not principal over the
+    /// number field of the specialisation, and those principal there are not
+    /// excluded: `x/((x - a) (x^3 + 1)^(1/3))`, where the three points at
+    /// infinity are flexes (their differences of order 3).
+    #[test]
+    fn modular_exclusion_agrees_with_the_number_field() -> PolyResult<()> {
+        let (x, a) = (Symbol::new("x", &[]).0, Symbol::new("a", &[]).0);
+        let shift: Basic = add(&[x.clone(), mul(&[int(-1), a])?])?;
+        let cubic: Basic = add(&[pow(&x, &int(3))?, int(1)])?;
+        let third: Basic = Basic::rational(Int::from(-1), Int::from(3))?;
+        let f: Basic = mul(&[x.clone(), pow(&shift, &int(-1))?, pow(&cubic, &third)?])?;
+        let integrand = ParametricIntegrand::new(&f, &x)?;
+        let t = Transformed::new(&integrand, regular_integer(&integrand)?)?;
+        let e: &CField = &t.field;
+        let basis: Vec<CElement> = e.normal_basis()?;
+        let orders: Vec<i64> = e.pole_orders_at_infinity(&basis)?;
+        let (_, numerators, d) = hermite_steps(e, &basis, &t.integrand_element)?;
+        let bad: CPoly = e.r.gcd(&d, &basis_discriminant(e, &basis)?);
+        let d_0: CPoly = e.r.exquo(&d, &bad)?;
+        let alpha: Vec<CPoly> = alpha_of(e, &numerators, &d, &d_0)?;
+        let setup = setup_on(e, &basis, &orders, d_0, alpha)?;
+        let (field, residues) = splitting_field(&residue_polynomial(&setup)?, &e.k)?;
+        let special = good_specialisation(e, &basis, &setup, &field, &residues, &integrand.curve_coefficients, 1)?
+            .expect("a good specialisation");
+        assert_eq!(special.bound, Some(Int::from(9)));
+        let modular = special.modular.as_ref().expect("a reduction modulo a prime");
+        let mut principal_somewhere: bool = false;
+        for j in 1..residues.len() {
+            let mut c: Vec<i64> = vec![0; residues.len()];
+            (c[0], c[j]) = (1, -1);
+            for n in [1, 3] {
+                let exact: bool = special.principal(&c, n)?;
+                assert!(!exact || modular.principal_multiple(&c, n)?.is_some());
+                principal_somewhere = principal_somewhere || exact;
+            }
+        }
+        assert!(principal_somewhere);
         Ok(())
     }
 }
