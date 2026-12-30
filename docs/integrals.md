@@ -432,8 +432,12 @@ The driver tries, after the Mellin method and the residues:
   `sum(a_j I^(j)) = [R F]` between the bounds. `holonomic_ode` returns the
   equation, `holonomic_integral` solves it with the linear ODE solvers of
   `sympy_extras.solvers.linear_ode` (SymPy's `dsolve` when they leave it
-  unsolved) and fixes the constants at a value of the parameter where the
-  integral is computed directly. This is the continuous analogue of Zeilberger's algorithm of
+  unsolved) and fixes the constants on each interval of the real
+  parameter between the singular points of the equation, from the
+  behaviour of the integral at the ends of the interval (dominated
+  convergence, Laplace's method at infinity) and its values inside
+  (`sympy_extras.integrals.holonomic_constants`; the convention is in
+  `conventions.md`, "Constants of creative telescoping"). This is the continuous analogue of Zeilberger's algorithm of
   `sympy_extras.concrete.zeilberger`. `sympy_extras.integrals.reduction`
   finds the same telescopers by Hermite reduction (Bostan, Chen, Chyzak, Li
   and Xin): the reduced forms are canonical, so the order is minimal and no
@@ -623,6 +627,15 @@ The driver tries, after the Mellin method and the residues:
   Koutschan's ansatz on the closure of the factors; `dfinite_ode` gives
   the equation of the parametric integral and `dfinite_integral` solves
   it (`exp(-t*x)*besselj(0, x)` over `(0, oo)` gives `1/sqrt(1 + t**2)`).
+  Sines and cosines of `x` are first rewritten by `u = tan(x/2)`, and
+  exponentials and hyperbolic functions of `x` by `u = exp(x)`
+  (`substitutions`): `exp(t*cos(x))` over `(0, pi)` gives
+  `pi*besseli(0, t)`, `cos(t*sin(x))` gives `pi*besselj(0, t)`. An
+  integrand with the parameter in exponents only (`x**(t - 1)*g(x)`) goes
+  to `shift_integral` of `sympy_extras.integrals.telescoping`: a
+  recurrence in `t` solved by Gamma functions,
+  `x**(t - 1)*(1 - x)**(t + 1)` over `(0, 1)` giving
+  `gamma(t)*gamma(t + 2)/gamma(2*t + 2)`.
 - **Differentiation under the integral sign**
   (`sympy_extras.integrals.parametric`): `I'(p)` is a simpler integral
   (a factor `1/x` disappears against `exp(-p x)`, a logarithm against
@@ -949,6 +962,45 @@ rational numbers.
 True
 >>> risch_integrate(acosh(x)/sqrt(x - 1), x)
 2*sqrt(x - 1)*acosh(x) - 4*sqrt(x + 1)
+
+```
+
+Dilogarithms (`risch/polylogarithms.py`, original): Baddoura's
+theorem, in the criterion of Kaur and Srinivasan (Theorem 1.1 of
+arXiv:2104.12504), decides whether an integrand has an antiderivative in
+elementary functions and dilogarithms. For a polynomial `f` in logarithms,
+`atan`, `acot`, `atanh` and `acoth` of rational functions of `x` (their
+derivatives linearly independent), such an antiderivative is `w +
+Integral(Sum(t_k*G_k) + G_0)` with `w` a polynomial in the functions `t_k`
+and `G_k`, `G_0` rational functions with simple poles: the coefficients of
+degree at least 2 of `w'` must be derivatives of rational functions, a
+linear condition on the constants of `w`, solved degree by degree from the
+top. When it has no solution the integral is proved to need more (the
+trilogarithm for `log(1 - x)**2/x`); otherwise every `t_k*G_k` is
+integrated in `Li2` by partial fractions (`log(A)*G` with `G` a multiple
+of `(A - c)'/(A - c)` for a constant `c > 0` is `-Li2(1 - A/c)` up to
+`log(c)` times a logarithm: `-Li2(-x**2)/2` for `log(x**2 + 1)/x`).
+`dilog_integrate` returns the decision (`expressible` `True`, `False` or
+`None` outside the class, with the reason), `dilog_antiderivative` the
+antiderivative or `None`. Not done: logarithms of logarithms, functions in
+a denominator, exponentials and radicals, dependent logarithms
+(`log(x)*log(2*x)`), and a proof with parameters or radicals in the
+coefficients (generic only).
+
+```python
+>>> from sympy_extras.functions import atanh
+>>> from sympy_extras.integrals.risch.polylogarithms import dilog_antiderivative, dilog_integrate
+>>> dilog_antiderivative(log(x**2 + 1)/x, x)
+-polylog(2, -x**2)/2
+>>> dilog_antiderivative(atanh(x)/x, x)
+-polylog(2, -x)/2 + polylog(2, x)/2
+>>> dilog_antiderivative(log(x)**2/(x - 1)**2, x)
+-log(x)**2 - 2*polylog(2, 1 - x) - log(x)**2/(x - 1)
+>>> d = dilog_integrate(log(x)*log(1 - x)/x, x)
+>>> d.expressible
+False
+>>> 'order 3' in d.reason
+True
 
 ```
 
@@ -1363,6 +1415,74 @@ integers. What stays slow is a field of residues of large degree, whose
 norms of degree a hundred and more are factored over the rationals. When
 the residues lie in a field of degree three or more, the logarithmic part
 is written as a sum over the conjugates (`RootSum`).
+
+## Elliptic integrals of trigonometric and hyperbolic functions (`sympy_extras.integrals.elliptic_trigonometric`)
+
+`trigonometric_elliptic_antiderivative(f, x)` integrates a rational
+function of `sin(u)`, `cos(u)` (or `sinh(u)`, `cosh(u)`), `u` linear in
+`x`, and of one square root `sqrt(g)` whose radicand is
+`p + q*sin(u)**2` (also written with `cos(u)**2`, `cos(2*u)`,
+`sin(u)*cos(u)`), `p + q*cos(u) + r*sin(u)`, `p + q*sinh(u)**2`,
+`p + q*cosh(u)**2` or `p + q*cosh(u)`, in Legendre's incomplete integrals
+`elliptic_f(phi, m)`, `elliptic_e(phi, m)`, `elliptic_pi(n, phi, m)` and
+elementary functions (Byrd–Friedman 280–290, DLMF 19.2, 19.7):
+
+- the radicand becomes `A + B*sin(t)**2` by `t = u`, `t = u - pi/4`, the
+  half angle `t = u/2` (after the rotation `u - atan2(r, q)` for a linear
+  combination of `cos(u)` and `sin(u)`), or the Gudermannian `t =
+  atan(sinh(u))` (`sinh(u) = tan(t)`, `cosh(u) = 1/cos(t)`, after the half
+  angle for `cosh(u)`);
+- with `s = sin(t)`, `c = cos(t)`, `D = sqrt(A + B*s**2)` the integrand is
+  `R0(s, c) + T_e(s**2)/D + s*T_o(s**2)/D + c*T_1(s)/D`: the first and the
+  odd parts are elementary (integrated in `x`, in `cos(t)`, `sin(t)` or
+  `sin(t)**2` by the indefinite integration), and `T_e(s**2)/D dt` is
+  `U(w) dw/(2*y)` on the curve `y**2 = w*(1 - w)*(1 - m*w)`, `w = s**2`,
+  reduced by Hermite's method (`sine_reduction`: a pole of order `j + 1` at
+  a point which is not a root of `h = w*(1 - w)*(1 - m*w)` lowered by
+  `(w - r)**(-j)`, every pole at a root `0`, `1`, `1/m` removed, the powers
+  of `w` above the first removed) to `s*c*sqrt(1 - m*s**2)*Q(s**2)` plus
+  `F`, `E` and one `Pi(1/r)` for each simple pole `r` left; the poles are
+  found over the rational numbers, the quadratic number field of the
+  discriminant of a quadratic factor, or the rational functions of the
+  parameters (the typed fields of `_ellipticfractions`);
+- the answer is real where the integrand is: `m = -B/A` when the radicand
+  is positive (`m < 0` kept, `elliptic_f(x, -3)` is real), the reciprocal
+  modulus with the amplitude `asin(sqrt(m)*sin(t))` and the sign
+  `cos(t)/sqrt(cos(t)**2)` when it is positive around `t = k*pi` only,
+  the same after `t -> t + pi/2` when it is positive around `t = pi/2 +
+  k*pi` only, a characteristic `n > 1` replaced by `m/n` with a logarithm
+  of a square (DLMF 19.7.9); with parameters of unknown sign the form for
+  `A > 0` with a factor constant where the integrand is analytic.
+
+Every answer is checked by differentiation at real points before it is
+returned; the tests also check it at complex points, against mpmath's
+quadrature, against the closed forms of Gradshteyn–Ryzhik 3.621.1, and its
+continuity across `pi/2 + k*pi` (see `docs/conventions.md`, *Amplitudes of
+the trigonometric elliptic integrals*).
+
+```python
+>>> import sympy_extras.core as core, sympy_extras.functions as fn
+>>> from sympy_extras.integrals.elliptic_trigonometric import trigonometric_elliptic_antiderivative
+>>> xt = core.Symbol('x')
+>>> trigonometric_elliptic_antiderivative(fn.sin(xt)**2/fn.sqrt(1 - fn.sin(xt)**2/3), xt)
+-3*elliptic_e(x, 1/3) + 3*elliptic_f(x, 1/3)
+>>> trigonometric_elliptic_antiderivative(1/((1 + fn.sin(xt)**2)*fn.sqrt(2 - fn.sin(xt)**2)), xt)
+sqrt(2)*elliptic_pi(-1, x, 1/2)/2
+>>> trigonometric_elliptic_antiderivative(1/fn.sqrt(fn.cos(xt)), xt)
+sqrt(2)*cos(x/2)*elliptic_f(asin(sqrt(2)*sin(x/2)), 1/2)/sqrt(cos(x/2)**2)
+>>> trigonometric_elliptic_antiderivative(fn.sqrt(fn.cosh(xt)), xt)
+2*sqrt(cosh(x))*tanh(x/2) - 2*elliptic_e(atan(sinh(x/2)), -1) + 2*elliptic_f(atan(sinh(x/2)), -1)
+
+```
+
+Not done: a denominator whose roots in `sin(t)**2` lie in a field of
+degree above two over the constants (`1 + sin(x)**2 + sin(x)**6`, and the
+quartics of a factor `2 + sin(x)` after a rotation); the rotation of
+`p + q*sin(u)**2 + r*sin(u)*cos(u)` with `q` and `r` both nonzero (a half
+angle of an `atan2`); `sqrt(p + q*sinh(u))` (a cubic under the root, the
+elliptic integrals of algebraic functions); the special characteristics
+`n = +-sqrt(m)` and the other torsion points, for which `Pi(n)` is `F`
+plus an elementary function, are left as `elliptic_pi`.
 
 ## Integrals over regions: `IntegralByRanges`
 

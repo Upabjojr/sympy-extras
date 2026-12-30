@@ -49,6 +49,7 @@ function (see AGENTS.md).
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
 | [Creative telescoping across a singular point](#creative-telescoping-across-a-singular-point) | the certificate cut where it may jump; no value when it is infinite there; a point which moves with the parameter not cut | `definite_integral` |
+| [Constants of creative telescoping](#constants-of-creative-telescoping) | one value per interval of the real parameter between the singular points of the equation, a `Piecewise` when they differ; an interval without a proved value is left out of the condition; a non-real parameter keeps the values at points; Mellin integrals with their convergence condition | `holonomic_integral`, `dfinite_integral`, `shift_integral` |
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
@@ -101,6 +102,7 @@ function (see AGENTS.md).
 | [The form of a root of a composite polynomial](#the-form-of-a-root-of-a-composite-polynomial) | the form `rootof` gives for its irreducible factor | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 | [Logarithmic parts of algebraic integrals](#logarithmic-parts-of-algebraic-integrals) | a `RootSum` over residues of degree three or more without short radicals; explicit and real otherwise | `rootsum=True` / `rootsum=False` |
+| [Indefinite elliptic integrals by interval](#indefinite-elliptic-integrals-by-interval) | a `Piecewise` by interval where the radicand is positive, the amplitude increasing on it; the third kind in real form where its pole may be a removable point | none |
 | [Derivatives in a tower of the Risch algorithm](#derivatives-in-a-tower-of-the-risch-algorithm) | `recognize_derivative`: up to a polynomial in `t` | none |
 | [Laurent series in a tower](#laurent-series-in-a-tower) | in powers of `t - alpha`, at all the zeros | none |
 | [Undefined functions in definite integrals](#undefined-functions-in-definite-integrals) | smooth: `f(b) - f(a)` for `f'` | none |
@@ -118,10 +120,13 @@ function (see AGENTS.md).
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
 | [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | refused (`NotImplementedError`): `pi` with `E`, Euler's constant, Catalan's constant, degree two in several logarithms | `settings.assume_schanuel = True`: Schanuel's conjecture; its "nonelementary" verdicts hold if the conjecture does |
 | [Powers with a constant irrational exponent in the Risch algorithm](#parameters-in-the-risch-algorithm) | `x**pi` is `exp(pi*log(x))` in the tower, exact on the principal branch | none |
+| [Antiderivatives with error functions](#antiderivatives-with-error-functions) | `erf`, `erfi`, Fresnel `S` and `C` for real integrands (the real part), `erf` of complex arguments otherwise; generic parameters; `None` when undecided | none |
+| [Verdicts of `erf_integral`](#antiderivatives-with-error-functions) | `False` only when Cherry's candidates are proved complete; logarithms in the exponent (Knowles), two error functions, normal denominators next to one: undecided | none |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values, logarithms over the field of the residues; no cases at the exceptional values | substitute the value first |
 | [Non-elementary integrals on a curve of index n](#non-elementary-integrals-on-a-curve-of-index-n) | proved by reductions modulo primes; with parameters, generic, proved at one good value | none |
 | [Torsion bounds for a square root over a number field](#torsion-bounds-for-a-square-root-over-a-number-field) | proved from reductions at primes of any residue degree; multiples up to 144; an isolated residue; `None` otherwise | none |
+| [Dilogarithms over a tower of logarithms](#dilogarithms-over-a-tower-of-logarithms) | `dilog_integrate`: an answer only when its roots are found in radicals (else `expressible` without one); a proof of "none" only for rational coefficients and transcendental extensions; complex `Li2` kept for inverse tangents | none |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
@@ -163,6 +168,7 @@ function (see AGENTS.md).
 | [Which functions write the solutions](#which-functions-write-the-solutions) | named polynomials and elliptic integrals before Liouvillian forms; `1F1` for Laguerre; `W` as a Meijer G | `hyperexpand` |
 | [Second solutions by reduction of order](#second-solutions-by-reduction-of-order) | an elementary part plus the first solution times the special functions | none |
 | [Real forms of complex solutions](#real-forms-of-complex-solutions) | sines and cosines for a real equation | none |
+| [Bessel and Whittaker functions of a rational argument](#bessel-and-whittaker-functions-of-a-rational-argument) | `besseli`, `besselk` of `sqrt(-f)` for a negative leading coefficient; `besselj(-nu)` or `bessely`; `M_{kappa, -mu}` or `W` as for `special_solutions`; gauge transformations with rational coefficients only | none |
 | [Floats in differential equations](#floats-in-differential-equations) | the rational numbers they store, the solution written back with floats | `nsimplify` the input |
 | [Products of factors, in `dsolve`](#products-of-factors-in-dsolve) | solved when every factor with a derivative is, else `[]`; the zeros of the factors polynomial in `y`, not at poles | solve the factors one by one |
 | [Equations not linear in the leading derivative, in `dsolve_lie`](#equations-not-linear-in-the-leading-derivative) | every branch of the leading derivative, or `[]` | solve one branch `y' = g_k` |
@@ -179,6 +185,7 @@ function (see AGENTS.md).
 | [Non-elementary integrals in Riccati solutions](#non-elementary-integrals-in-riccati-solutions) | an integral which Risch's algorithm proves not elementary is tried for a tenth of the time limit | raise `settings.timeout` |
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
 | [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
+| [Logarithmic integrals of complex arguments](#logarithmic-integrals-in-the-risch-algorithm) | `Ei` of complex arguments for real integrands (`exp(x)/(x**2 + 1)`); `Si`, `Ci`, `Shi`, `Chi`, `li` for the pairs of conjugate and opposite arguments | none |
 
 ## Undefined points
 
@@ -1512,6 +1519,58 @@ An antiderivative is checked at points where the integrand is **real**. Where
 the integrand is complex it may be wrong on one side of a branch cut. This is a
 limit of the check, not a convention.
 
+### Indefinite elliptic integrals by interval
+
+`elliptic_antiderivative` (`integrals/elliptic_indefinite.py`) writes the
+integral of a rational function of `x` and of the square root of a cubic or
+quartic `P` with Legendre's `elliptic_f`, `elliptic_e` and `elliptic_pi` of
+an amplitude which is an algebraic function of `x`. The substitution to
+Legendre's form is real on an interval where `P > 0`, between two
+consecutive real branch points (through infinity for a cubic, or for the
+outer interval of a quartic), and each interval gets its own antiderivative:
+the answer is a `Piecewise` by interval when there are several, the last
+with the condition `True`. Each piece is an antiderivative on its interval
+and on a complex neighbourhood of it; a single expression for the whole line
+would need the continuation of the elliptic integrals across their branch
+points, which the principal branches do not give. The amplitude increases
+with `x` on its interval (`acos(-x)` rather than `acos(x)` with the opposite
+sign), but on the interval through infinity of Jacobi's map `x =
+r2/sin(theta)`.
+
+A third kind `elliptic_pi(n, theta, m)` with `n > 1` has a pole where `n
+sin(theta)**2 = 1`. On the cross ratio of four real branch points this is a
+pole of the integrand, and beyond it `elliptic_pi` takes the value of its
+continuation, a real part plus an imaginary constant, as `log(x)` does for
+`x < 0` (the antiderivative jumps there, as it must at a pole). On the other
+maps the point may be a removable one of the integrand, the singularity
+cancelling with a logarithm of the odd part: there `elliptic_pi(n)` is
+written in its real form `F - Pi(m/n) + log(rho**2)/(4*p)` (DLMF 19.7.9)
+and the logarithms of the odd part as logarithms of squares, so that the
+antiderivative is real and continuous through the point.
+
+The modulus is that of the Möbius map, without a Landen or quadratic
+transformation: `1/sqrt(x**4 + 1)` gets `m = 12*sqrt(2) - 16`, not the `1/2`
+of `x = tan(theta/2)`.
+
+```python
+>>> from sympy_extras.core import symbols as elliptic_symbols
+>>> from sympy_extras.functions import sqrt as elliptic_sqrt
+>>> from sympy_extras.integrals.elliptic_indefinite import elliptic_antiderivative
+>>> ex = elliptic_symbols('x')
+>>> elliptic_antiderivative(1/elliptic_sqrt((1 - ex**2)*(1 - 4*ex**2)), ex)
+Piecewise((elliptic_f(asin(2*x), 1/4)/2, (x > -1/2) & (x < 1/2)), (-elliptic_f(asin(1/x), 1/4)/2, True))
+>>> elliptic_antiderivative(1/elliptic_sqrt(ex**3 + 1), ex)
+3**(3/4)*elliptic_f(acos((-x - 1 + sqrt(3))/(x + 1 + sqrt(3))), sqrt(3)/4 + 1/2)/3
+
+```
+
+In `indefinite_integral` the method comes after the binomial one, which
+writes the integrals of `x**m*(a + b*x**n)**p` with Gauss's `2F1`: those
+integrals keep that form (`1/sqrt(x**3 + 1)` is `x*hyper((1/3, 1/2),
+(4/3,), -x**3)`), and the elliptic method answers the integrals which were
+left unevaluated; `elliptic_antiderivative` called by itself gives the
+elliptic form.
+
 ### A delta at an end of the range
 
 Half of a `DiracDelta` at an end of the range counts, as `Heaviside(0)` is
@@ -1574,8 +1633,10 @@ checked at complex points beyond that strip; `exp(x**2)/2` fails there for
 `x*exp(x)**x`, which is left unevaluated (sympy/sympy#13280). The same holds
 for a constant non-integer power: `sqrt(exp(x))` is `-exp(x/2)` for `pi <
 im(x) < 3*pi`, so `Ei(-x/2)` is no antiderivative of `1/(x*sqrt(exp(x)))`
-for a complex `x` (sympy/sympy#30495). A variable declared real gets the
-antiderivative. In the same way `meijerint_indefinite`, whose expansions of
+for a complex `x` (sympy/sympy#30495); the answer for a complex `x` carries
+the locally constant factor `exp(x/2)/sqrt(exp(x))`, which is `1` or `-1`
+(Cherry's method of `risch/logarithmic_integrals.py`). A variable declared
+real gets the antiderivative without it. In the same way `meijerint_indefinite`, whose expansions of
 the G-functions are written for a positive variable and positive
 parameters, checks its antiderivative at negative and complex points and
 with negative parameters, and returns `None` when it is wrong there
@@ -1591,7 +1652,7 @@ Integral(x*exp(x)**x, x)
 exp(r**2)/2
 >>> from sympy_extras.functions import sqrt
 >>> indefinite_integral(1/(x*sqrt(exp(x))), x)
-Integral(1/(x*sqrt(exp(x))), x)
+exp(x/2)*Ei(-x/2)/sqrt(exp(x))
 >>> indefinite_integral(1/(r*sqrt(exp(r))), r)
 Ei(-r/2)
 
@@ -1700,6 +1761,55 @@ functions do not compute: use `definite_integral`.
 None
 >>> definite_integral(s/(1 - x)**2, (x, 0, 2))
 oo
+
+```
+
+### Constants of creative telescoping
+
+`holonomic_integral`, `dfinite_integral` and `reduction_integral` solve the
+linear differential equation of the integral in the parameter `t` and fix
+its constants. When `t` is real (its assumptions say so), the real line of
+the domain of `t` is cut at the real singular points of the equation (the
+zeros of its leading coefficient, the poles of the right-hand side), and on
+each interval the constants come from the behaviour of the integral at the
+ends of the interval and from values inside it
+(`sympy_extras.integrals.holonomic_constants`): at an end where the
+integrand is dominated by an integrable function, the integral is bounded
+there and its limit is the integral of the limit (dominated convergence);
+at `+oo` the leading term of the integral (Laplace's method) scales the
+solutions. A constant is never fixed from a numerical value.
+
+* Intervals with the same constants are merged; the same value on both
+  sides of a singular point where it and the integral are continuous (an
+  apparent singularity, `t = 1/sqrt(2)` for `x**2*exp(-x**2)*cos(2*t*x)`)
+  holds at that point too.
+* When the values differ, the result is `ConditionalValue(Piecewise(...),
+  condition)`; an interval whose constants were not fixed is left out of the
+  condition (the integral there stays unevaluated): the value of another
+  interval is not carried over by a numerical agreement.
+* A parameter which is not known to be real keeps the former method: the
+  constants from values of the integral and its derivatives at a point
+  (`t = 1, 2, 1/2, 3`), the solution then continued analytically.
+
+An integrand in which `t` occurs only in exponents, `b(x)**(k*t + c)` with
+`b > 0` (`x**(t - 1)*g(x)`, Euler's integrals), is not D-finite in `t`:
+`dfinite_integral` passes it to `shift_integral`, which solves the
+recurrence `I(t + J) = rho(t) I(t)` by Gamma functions (grouped by Gauss's
+multiplication formula), unique up to a constant by its growth on vertical
+strips. The integrand having a constant sign, the integral converges on the
+half line above the largest real pole of the value: the value carries the
+condition `t > s` when that pole `s` lies inside the domain of `t`.
+
+```python
+>>> from sympy_extras.core import Symbol, pi
+>>> from sympy_extras.functions import cos, exp
+>>> from sympy_extras.integrals.dfinite import dfinite_integral
+>>> x = Symbol('x')
+>>> t = Symbol('t', positive=True)
+>>> dfinite_integral(exp(t*cos(x)), x, 0, pi, t)
+ConditionalValue(pi*besseli(0, t))
+>>> dfinite_integral(x**(t - 2)*(1 - x), x, 0, 1, t)
+ConditionalValue(1/(t*(t - 1)), t > 1)
 
 ```
 
@@ -2429,6 +2539,66 @@ periods).
 
 ```
 
+### Amplitudes of the trigonometric elliptic integrals
+
+`trigonometric_elliptic_antiderivative` (and the indefinite integration
+through it) writes `Integral(R(sin(t), cos(t), sqrt(A + B*sin(t)**2)), t)`
+so that the answer is real where the integrand is, by the signs of `A` and
+`A + B`, the values of the radicand at `t = 0` and `t = pi/2`:
+
+- both positive: the amplitude is `t`, the parameter `m = -B/A < 1`. A
+  negative `m` is kept (`elliptic_f(x, -3)`, as Mathematica writes it):
+  the imaginary-modulus transformation (DLMF 19.7.5) would give a
+  parameter in `(0, 1)` but an amplitude `atan(sqrt(1 - m)*tan(t))`
+  which jumps at `t = pi/2 + k*pi`, while `elliptic_f(t, m)` is real and
+  continuous on the whole real line;
+- `A > 0 > A + B`: the integrand is real around `t = k*pi` only. The
+  reciprocal modulus (DLMF 19.7.4), amplitude `asin(sqrt(m)*sin(t))` and
+  parameter `1/m`, times `cos(t)/sqrt(cos(t)**2)`, the sign of `cos(t)`,
+  which is constant on each of these intervals and analytic next to them
+  (`sign(cos(t))` is not analytic off the real line). The alternative,
+  `elliptic_f(t, m)` with `m > 1`, is an antiderivative too, complex on
+  every interval but the one around `0` (`manualintegrate` gives it);
+- `A < 0 < A + B`: the same after `t = t' + pi/2`, amplitude
+  `-asin(sqrt(m')*cos(t))`, the sign `sin(t)/sqrt(sin(t)**2)`;
+- both negative: the integrand is imaginary on the real line; the answer
+  for `-A - B*sin(t)**2` times `sqrt(-A - B*sin(t)**2)/sqrt(A +
+  B*sin(t)**2)`, constant where the integrand is analytic;
+- a characteristic `n > 1`, a pole of the integrand on the real line:
+  `elliptic_pi(n, t, m)` has a constant imaginary part beyond the first
+  pole; it is replaced by `F - Pi(m/n) + log(Q**2)/(4*p)`, `Q = (c*Delta
+  + p*s)/(c*Delta - p*s)`, `p = sqrt((n - 1)*(n - m)/n)`: the logarithm
+  of the square is real on the real line and continuous across `t = pi/2
+  + k*pi` (the logarithm of `Q`, negative between the two poles around
+  `pi/2`, would add `I*pi/(2*p)` there);
+- parameters of unknown signs: the form of the first case, with
+  `1/sqrt(A)` for an `A` known positive and `sqrt(1 - m*sin(t)**2)/sqrt(A
+  + B*sin(t)**2)` otherwise; an antiderivative wherever the integrand is
+  analytic, complex on some intervals for some values. The zeros of the
+  coefficients are the special values of the parameters
+  (`indefinite_integral` gives them their cases).
+
+Where the integrand is real and continuous, the answer is continuous on
+the real line, across `t = pi/2 + k*pi` too, except at the poles of the
+integrand and at the jumps the indefinite integration writes in the
+elementary terms of the odd parts (an `atan` of a `tan`). A pole of the
+integrand in `sin(t)**2` whose roots are complex gives two conjugate
+`elliptic_pi` with complex characteristics, whose sum is real.
+
+```python
+>>> from sympy_extras.functions import sin, sqrt
+>>> from sympy_extras.integrals.elliptic_trigonometric import trigonometric_elliptic_antiderivative
+>>> trigonometric_elliptic_antiderivative(1/sqrt(1 + 3*sin(x)**2), x)
+elliptic_f(x, -3)
+>>> trigonometric_elliptic_antiderivative(1/sqrt(1 - 4*sin(x)**2), x)
+cos(x)*elliptic_f(asin(2*sin(x)), 1/4)/(2*sqrt(cos(x)**2))
+>>> trigonometric_elliptic_antiderivative(1/sqrt(3*sin(x)**2 - 1), x)
+-sqrt(3)*sin(x)*elliptic_f(asin(sqrt(6)*cos(x)/2), 2/3)/(3*sqrt(sin(x)**2))
+>>> trigonometric_elliptic_antiderivative(1/((1 - 2*sin(x)**2)*sqrt(1 - sin(x)**2/3)), x)
+sqrt(30)*log((sqrt(1 - sin(x)**2/3)*cos(x) + sqrt(30)*sin(x)/6)**2/(sqrt(1 - sin(x)**2/3)*cos(x) - sqrt(30)*sin(x)/6)**2)/20 + elliptic_f(x, 1/3) - elliptic_pi(1/6, x, 1/3)
+
+```
+
 ### Conditions of measure zero in a definite integral
 
 A case `Eq(x, c)` of the integrand (from an inner integral, such as the case
@@ -2840,6 +3010,151 @@ integrand), `tan(g)` may be a rational function of the exponentials of the
 tower (`tan(x/2) == -I*(exp(I*x) - 1)/(exp(I*x) + 1)`), and `exp(I*x)`
 one of `tan(x/2)` but not of `tan(x)`: the tower is then rebuilt with
 `tan(x/2)` in the place of `tan(x)` rather than refused as algebraic.
+
+### Antiderivatives with error functions
+
+`erf_integral(f, x)` (`integrals/risch/error_functions.py`) decides whether
+an integrand of the Risch algorithm has an antiderivative in terms of
+elementary functions and error functions, by the extension of Liouville's
+theorem of Singer, Saunders and Caviness and the candidates of Cherry's
+algorithm: the candidate `D(w)*exp(B)` with `c - B == k*w**2` integrates to
+`exp(c)*sqrt(pi)*erf(sqrt(k)*w)/(2*sqrt(k))`. The choices:
+
+- *Which function.* `k > 0` gives `erf`, `k < 0` gives `erfi`, `k ==
+  -I*kappa` with a real `kappa` gives the Fresnel integrals `S` and `C`;
+  any other `k` gives `erf` of a complex argument. A real integrand (no
+  `I`) with a complex answer is given its real part, `(F + F*)/2` with the
+  conjugation `I -> -I` for a real `x` and real parameters (an
+  antiderivative of `(f + f*)/2 == f` whatever the branches); the answer
+  may still have conjugate `erf` at complex arguments
+  (`exp(-x**2)*sin(x)`).
+- *Parameters are generic*, as in the Risch algorithm: `exp(-y*x**2)` gives
+  `sqrt(pi)*erf(sqrt(y)*x)/(2*sqrt(y))`, and `exp(-y*x**2)/x` is "not
+  expressible" for a generic `y` (at `y == 0` it is `1/x`). The special
+  values are the cases of `indefinite_integral`. Under
+  `settings.assume_schanuel` the verdicts hold if the conjecture does.
+- *Verdicts.* `verdict` is `True` with an antiderivative checked by
+  differentiation, `False` only when the candidates are complete (each
+  exponential with an argument free of the exponentials, logarithms and
+  arc-tangents with derivatives free of them, at most one error function
+  in the integrand and no normal denominator in the exponentials next to
+  it, rational values of `c` in the square completions), `None`
+  (undecided) otherwise. With a logarithm in the exponent (Knowles' case,
+  `exp(-log(x)**2)`) the candidates with a factor `p**s` are tried for a
+  window of shifts `s` only: answers, no proofs.
+- *Radicals.* Rational powers of one linear `a*x + b` are integrated in `u
+  == (a*x + b)**(1/q)` (principal powers, so `(a*x + b)**(p/q) == u**p` on
+  every branch), and the verdicts carry over.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import erf, exp, log, sin, sqrt
+>>> from sympy_extras.integrals.risch.error_functions import erf_antiderivative, erf_integral
+>>> x = symbols('x')
+>>> erf_antiderivative(sin(x**2), x)
+sqrt(2)*sqrt(pi)*fresnels(sqrt(2)*x/sqrt(pi))/2
+>>> erf_antiderivative(erf(x)**2, x)
+x*erf(x)**2 - sqrt(2)*erf(sqrt(2)*x)/sqrt(pi) + 2*exp(-x**2)*erf(x)/sqrt(pi)
+>>> erf_antiderivative(exp(-x)/sqrt(x), x)
+sqrt(pi)*erf(sqrt(x))
+>>> erf_integral(exp(-x**2)*log(x), x).verdict
+False
+>>> erf_integral(exp(-log(x)**2)/(x + 1), x).verdict is None
+True
+
+```
+
+### Logarithmic integrals in the Risch algorithm
+
+`li_integrate` and `li_antiderivative`
+(`sympy_extras.integrals.risch.logarithmic_integrals`, integration round 31,
+task S2) look for an antiderivative `elementary + Sum(c*Ei(z))` and decide
+when there is none (Cherry's procedure on the theorem of Singer, Saunders
+and Caviness). Choices:
+
+- `Ei` of complex arguments is part of the class: a real integrand may get
+  a sum of complex conjugates, real on the real line, rather than no
+  answer. Refusing it would make the answer depend on the field of the
+  constants.
+- The pairs `c1*Ei(I*u) + c2*Ei(-I*u)` are written with `Si(u)` and `Ci(u)`,
+  the pairs `c1*Ei(u) + c2*Ei(-u)` with `Shi(u)` and `Chi(u)`, and
+  `Ei(log(w))` as `li(w)`: the same derivatives. Other arguments keep `Ei`:
+  `Ei(2*log(x))` rather than `li(x**2)`, an antiderivative of `x/log(x)`
+  for all complex `x`, where `li(x**2)` is one only where `log(x**2) ==
+  2*log(x)`.
+- Integrands with parameters are not decided (`'undecided'`): `Ei(a*x)` is
+  wrong at `a == 0`, and the answers of the special values would need
+  cases of their own.
+- The verdict `'none'` is a proof only over the towers where the
+  candidates are proved to be all: logarithms over anything, exponentials
+  of rational functions over exponentials of rational functions. Elsewhere
+  (`exp(exp(x))`, `x**x`) some candidates are tried and a failure is
+  `'undecided'`.
+
+```python
+>>> from sympy_extras.functions import exp, log, sin
+>>> from sympy_extras.integrals.risch.logarithmic_integrals import li_antiderivative, li_integrate
+>>> li_antiderivative(exp(x)/(x**2 + 1), x)
+-I*exp(I)*Ei(x - I)/2 + I*exp(-I)*Ei(x + I)/2
+>>> li_antiderivative(sin(x)/x**2, x)
+Ci(x) - sin(x)/x
+>>> li_antiderivative(x/log(x), x)
+Ei(2*log(x))
+>>> li_integrate(exp(x**2), x).verdict
+none
+
+```
+
+### Dilogarithms over a tower of logarithms
+
+`dilog_integrate(f, x)` (`integrals/risch/polylogarithms.py`) decides
+whether a polynomial in logarithms, `atan`, `acot`, `atanh` and `acoth` of
+rational functions of `x` has an antiderivative in elementary functions and
+dilogarithms (Baddoura's theorem in the form of Kaur and Srinivasan). Its
+choices:
+
+- an antiderivative is written only when the roots it needs (of the
+  denominators and of the arguments of the logarithms) are found in
+  radicals; otherwise the decision is `expressible == True` with
+  `antiderivative == None` (an irreducible quintic denominator), since the
+  theorem proves that one exists;
+- "no antiderivative" (`expressible == False`) is a proof only when the
+  coefficients are rational numbers: with parameters, radicals or other
+  constants (`pi`, `log(2)`) the linear system is solved over a field in
+  which they are independent indeterminates, which proves the verdict only
+  for generic values (at `a == 0` the integrand `log(x)*log(1 - a*x)/x`
+  vanishes), and the decision is `expressible == None` with the generic
+  verdict in `reason`;
+- the theorem is the one for *transcendental* dilogarithmic-elementary
+  extensions (no algebraic step); Hebisch extends the principle to
+  algebraic extensions, which the procedure does not decide;
+- inverse tangents keep `I*Li2(I*X)` terms: the inverse tangent integral
+  `(Li2(I*x) - Li2(-I*x))/(2*I)` has no form in dilogarithms of real
+  arguments; the pairs which have one are put back together
+  (`log(1 - I*X) + log(1 + I*X) == log(1 + X**2)`, `log(1 + I*X) -
+  log(1 - I*X) == 2*I*atan(X)`, `Li2(I*X) + Li2(-I*X) == Li2(-X**2)/2`,
+  identities of the principal branches on the whole plane);
+- `log(A)/(x - b)` with `c = A(b) > 0` is written `log(c)*log(x - b) -
+  Li2(1 - A/c)` (exact, since `log(A) == log(c) + log(A/c)` for `c > 0`),
+  otherwise, for a linear `A`, `log(A)*log(1 - A/c) + Li2(A/c)`; both are
+  identities of derivatives at every point where the functions are
+  analytic, so no branch is chosen, and the answer may jump by a constant
+  across a cut, as any antiderivative with logarithms.
+
+```python
+>>> from sympy_extras.functions import atan, log
+>>> from sympy_extras.integrals.risch.polylogarithms import dilog_integrate
+>>> dilog_integrate(log(x)/(x - 2), x).antiderivative
+log(2)*log(x - 2) - polylog(2, 1 - x/2)
+>>> dilog_integrate(atan(x)/x, x).antiderivative
+I*polylog(2, -I*x)/2 - I*polylog(2, I*x)/2
+>>> d = dilog_integrate(log(x)/(x**5 - x - 1), x)
+>>> d.expressible, d.antiderivative
+(True, None)
+>>> dilog_integrate(log(x)*log(1 - y*x)/x, x).expressible is None
+True
+
+```
 
 ### Parameters on a general curve
 
@@ -5567,6 +5882,68 @@ pair whose parts still contain `I` is kept.
 
 ```
 
+## Bessel and Whittaker functions of a rational argument (integration round 31, task D1)
+
+### Bessel and Whittaker functions of a rational argument
+
+`pullback_solutions(a, b, c, x)` (`solvers.special_pullbacks`) solves `a
+y'' + b y' + c y = 0`, with rational coefficients, in Bessel functions of
+the square root of a rational function `f` and in Whittaker functions of
+a rational function `f` (Debeerst, van Hoeij and Koepf; van Hoeij and
+Yuan). Several answers name the same solutions; the choices are these.
+
+- **Modified functions.** `besseli` and `besselk` of `sqrt(-f)` when the
+  leading coefficient of `f` (that of its numerator over that of its
+  denominator) is negative, `besselj` and `bessely` of `sqrt(f)`
+  otherwise: `K_1(2*sqrt(x))/sqrt(x)`, not `Y_1` of `2*I*sqrt(x)`. A
+  leading coefficient with a parameter counts as negative when a minus
+  sign can be extracted from it (`-a`), whatever the sign of `a`: both
+  forms are solutions for every value.
+- **The second Bessel solution** is `besselj` of `-nu` when `nu` is known
+  not to be an integer, `bessely` otherwise (a symbolic `nu` included:
+  `bessely` is a solution for every `nu`). After a gauge transformation
+  (below) the two solutions are written with `Z_nu` and `Z_(nu - 1)`,
+  with `Z` either `besselj` and `bessely` or `besseli` and `besselk`; an
+  integer order may come out as another integer (`J_2'(x)` with `J_0`
+  and `J_1`). A half-integer order (elementary functions) is still
+  written with Bessel functions here; `dsolve_linear` finds the
+  elementary forms first, by Kovacic's algorithm.
+- **Whittaker functions** are written as `special_solutions` writes them:
+  `M_{kappa, mu}(f)` as a `1F1` with the factor `exp(-f/2)*f**(mu +
+  1/2)` taken into the exponential prefactor, the second solution
+  `M_{kappa, -mu}` unless `2*mu` is a known integer, then `W_{kappa,
+  mu}(f)` as a Meijer G-function (generic in a symbolic `mu`, as in
+  [Parameters in special function solutions of linear
+  equations](#parameters-in-special-function-solutions-of-linear-equations)).
+  `kappa = 0` is left to the Bessel functions (`M_{0, mu}(f)` is `sqrt(f)
+  I_mu(f/2)`), and of `f` and `-f` (`M_{kappa, mu}(f)` and `M_{-kappa,
+  mu}(-f)` are proportional) the one of positive leading coefficient is
+  written.
+- **Scope.** Equations whose normal form is that of a pullback (related to
+  it by an exponential product `y -> exp(Integral(u))*y`), any
+  coefficients; for the Bessel functions also a gauge transformation `y =
+  sqrt(R)*(A*w + B*w')` of a pullback `w` (derivatives of Bessel
+  functions, apparent singular points), when the coefficients are
+  rational numbers: with parameters or algebraic numbers this step is not
+  tried (`None`), as the general algorithm for the map takes minutes
+  there. Whittaker pullbacks are sought when the poles of `f` are rational
+  points and infinity. `None` means that no answer was found, not that
+  there is none.
+
+```python
+>>> from sympy_extras.core import Integer, Rational, Symbol, symbols
+>>> from sympy_extras.solvers.special_pullbacks import pullback_solutions
+>>> x, n = symbols('x n')
+>>> pullback_solutions(x, Integer(2), Integer(-1), x)
+[besseli(1, 2*sqrt(x))/sqrt(x), besselk(1, 2*sqrt(x))/sqrt(x)]
+>>> pullback_solutions(x*(x**2 + 1)**2, (x**2 - 1)*(x**2 + 1), 4*x**3*((x**2 + 1)**2 - n**2), x)
+[besselj(n, x**2 + 1), bessely(n, x**2 + 1)]
+>>> nu = Rational(1, 3)
+>>> pullback_solutions(x**2*(x**2 - nu**2), x*(x**2 - 3*nu**2), (x**2 - nu**2)**2 - x**2 - nu**2, x)
+[3*besselj(-2/3, x) - besselj(1/3, x)/x, 3*bessely(-2/3, x) - bessely(1/3, x)/x]
+
+```
+
 ## Nonlinear ODEs of order two and more (ODE round, task OB)
 
 ### The order of the reductions
@@ -5752,3 +6129,119 @@ operations already followed; to count from the end, write `T.rank - 1`.
 no index -1 in a tensor of rank 2
 
 ```
+
+## Hypergeometric solutions by rational pullbacks (integration round 31, task D2)
+
+### Which pullbacks are searched
+
+`hypergeometric_pullback_solutions(a, b, c, x)` (`solvers.hypergeometric_pullbacks`)
+finds the solutions `W(x) 2F1(A, B; C; f(x))` of `a y'' + b y' + c y = 0`
+when the normal form `z'' = r z` of the equation is the pullback by `f` of
+Riemann's equation (projective equivalence: `W` is any factor with `W'/W`
+rational, an exponential included). `f` has rational coefficients and
+degree at most `max_degree` (6 by default); the exponent differences of
+Gauss's equation are rational or square roots of rationals. Not searched,
+and answered `None`: pullbacks defined only over a number field, the
+transformations `y -> r0 y + r1 y'` which change exponent differences by
+integers (an operator gauge equivalent to a pullback without being
+projectively equivalent to one), Gauss equations with reducible monodromy
+(`e0 +- e1 +- einf` an odd integer: their solutions are elementary, for
+Kovacic's algorithm). `None` therefore means that no pullback was found,
+not that the equation has no `2F1` solution. A pullback of an irreducible
+Gauss equation may still be reducible (the dihedral equations, two
+exponent differences `1/2`): the `2F1` solutions are then right, and
+Kovacic's algorithm finds elementary ones as well. The equations with
+three singular points (degree 1) are those of `special_solutions`, which
+should be tried first.
+
+### The form of the answer
+
+A pullback is found with the smallest degree; among the pullbacks of that
+degree found by the cheapest distribution of the singular points, and
+among the six forms of each (the Möbius transformations permuting `0, 1,
+oo` act on `f` and permute the exponent differences), the answer is the
+pair of solutions with the fewest factors in `W`, then `f` a polynomial,
+then a non-integer exponent difference at `0`, then the shortest. Both
+solutions are Kummer's at `0` when the exponent difference there is not
+an integer (`2F1(A, B; C; f)` and `f**(1 - C) 2F1(A - C + 1, B - C + 1; 2
+- C; f)`, up to `W`), otherwise the solution of exponent `0` at `0` and the
+one at `1` (`2F1(A, B; A + B + 1 - C; 1 - f)`); of the two forms of each
+related by Euler's transformation, the one with the simpler `W`. Different
+pullbacks of the same degree can exist (`x**2*(3 - 2*x)` and `-(1 -
+2*x)**3/(x*(3 - 2*x)**2)` for the exponent differences `(0, 0, 1/3)`;
+a degree lower than expected: the equation of `2F1(2/5, 1/15; 2/3; x**3)`
+is also a pullback of degree 2). `W` is a product of powers of
+irreducible polynomials written positive at `x = 0` (and an exponential),
+constant factors dropped, so that the solutions are real for small
+positive `x` when they are real there at all; the `2F1` with half-integer
+parameters are named with the complete elliptic integrals when that is
+shorter.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.hypergeometric_pullbacks import hypergeometric_pullback_solutions
+>>> x = Symbol('x')
+>>> hypergeometric_pullback_solutions(x*(x - 1)*(2*x - 3)*(2*x + 1), (2*x - 1)*(8*x**2 - 8*x - 3),
+...                                   8*x*(x - 1), x)
+[hyper((1/3, 2/3), (1,), x**2*(3 - 2*x)), hyper((1/3, 2/3), (1,), (1 - x)**2*(2*x + 1))]
+
+```
+## Third order linear equations (integration round 31, task D3)
+
+### Which form of the solutions of a third order equation
+
+`third_order_solutions` (`solvers.third_order`) tries, in this order, a
+symmetric square of a second order equation, a generalized hypergeometric
+equation (`0F2`, `1F2`, `2F2`, `3F2` of `lam*(x - c)**k` or `lam/x**k`),
+and an equation gauge equivalent to a symmetric square (van Hoeij's
+ReduceOrder 3 -> 2). An equation which is both a symmetric square and
+hypergeometric gets the products of solutions of the second order
+equation: Clausen's `3F2(2a, 2b, a + b; a + b + 1/2, 2a + 2b; x)` comes as
+`2F1(a, b; a + b + 1/2; x)**2` and its companions, and the square of
+Bessel's equation as `besselj(nu, x)**2, besselj(nu, x)*bessely(nu, x),
+bessely(nu, x)**2` (its `1F2` form is logarithmic at `0` for integer
+`2*nu`); the alternative would be the shorter `pF2` but with functions
+less known. `hypergeometric_third_order` gives the `pF2` form directly.
+An equation which is hypergeometric and only gauge equivalent to a
+symmetric square (the derivatives of the products of Airy functions,
+`y''' - 4*x*y' - 6*y = 0`) gets the `1F2` form, which is found without
+the order six computations of the gauge case.
+
+```python
+>>> from sympy_extras.core import Integer, Symbol, symbols
+>>> from sympy_extras.solvers.third_order import third_order_solutions, hypergeometric_third_order
+>>> x, nu = symbols('x nu')
+>>> third_order_solutions([4*x, 4*x**2 + 1 - 4*nu**2, 3*x, x**2], x)
+[besselj(nu, x)**2, besselj(nu, x)*bessely(nu, x), bessely(nu, x)**2]
+>>> third_order_solutions([Integer(-6), -4*x, Integer(0), Integer(1)], x)
+[x**2*hyper((7/6,), (4/3, 5/3), 4*x**3/9), x*hyper((5/6,), (2/3, 4/3), 4*x**3/9), hyper((1/2,), (1/3, 2/3), 4*x**3/9)]
+
+```
+
+### Points of the conic in the gauge case
+
+The gauge transformation of van Hoeij's ReduceOrder comes from a point of
+a conic over `Q(x)` (or `Q(parameters)(x)`). Different points give
+different second order equations, all projectively equivalent; of the
+point found by the lattice method of van Hoeij and Cremona and its sign
+changes `(+-X, +-Y, Z)`, the one whose second order operator has the
+smallest degrees is taken (van Hoeij's example gives `D**2 - (4*x - 2)/x`,
+as in the paper). A point over `Q(x)` is preferred; where a local
+condition forbids one (a square root of a constant modulo a linear factor,
+or of the leading coefficients at infinity, which is not rational) the
+constants are extended by that square root, and the second order equation
+has algebraic constants. A missing square root modulo a factor of degree
+two or more is not adjoined: the conic is refused (`conic_point` returns
+`None`, and so does `third_order_solutions` in that case) rather than
+written over a number field of higher degree.
+
+### Generic parameters in third order equations
+
+The solutions are generic in the parameters, as those of
+`special_solutions`: a symbolic exponent difference of a hypergeometric
+equation is not an integer, and the basis `x**rho*pF2(...)` of each
+exponent `rho` is returned even though two of them coincide (or one is
+undefined) where the difference is an integer. Where the difference is a
+known multiple of `k` at the point, the basis there needs logarithms and
+nothing is returned from that point. The isolated values of the
+parameters are left to the caller, as for `special_solutions`.

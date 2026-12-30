@@ -7210,7 +7210,10 @@ class _Integrator:
         if not mapped:
             # the methods which work on the original form only, and the
             # slow ones: not inside a mapped range
-            strategies += [self._holonomic, self._laplace, self._parametric, self._series, self._dfinite]
+            # creative telescoping before the Laplace, parametric and series
+            # methods, whose time is spent before Chyzak's algorithm is
+            # reached otherwise (integration round 31, task D4)
+            strategies += [self._holonomic, self._dfinite, self._laplace, self._parametric, self._series]
         strategies.append(self._termwise)
         if depth == 0:
             # the heuristics last, on the integral as given only (a quarter

@@ -539,6 +539,38 @@ SymPy lacks:
   their own differential equations (`solvers.special_check`), which
   `solve_ode` uses: the derivatives of `hyper`, `meijerg` or `legendre`
   are functions of shifted parameters, which `simplify` does not reduce.
+- **Bessel and Whittaker functions of a rational argument**
+  (`solvers.special_pullbacks.pullback_solutions`): Bessel functions of
+  the square root of a rational function and Whittaker functions of a
+  rational function, by the pullbacks of Debeerst, van Hoeij and Koepf
+  and of van Hoeij and Yuan: `J_n(x**2 + 1)`, `J_n(sqrt(x**3 + x))`,
+  Whittaker's `M` of `x + 1/x`, Airy's functions as `sqrt(x)` times
+  `I_(1/3)` and `K_(1/3)` of `2*x**(3/2)/3`, the equations of integrals with a parameter
+  (`K_1(2*sqrt(x))/sqrt(x)`); the poles of the argument are found from
+  the irregular singular points, its zeros from the regular ones, and
+  every answer is checked exactly. For Bessel functions also through a
+  gauge transformation, `A*w + B*w'` of such a solution `w` (the
+  derivatives `J_nu'`), when the coefficients are rational numbers. See
+  [Bessel and Whittaker functions of a rational
+  argument](conventions.md#bessel-and-whittaker-functions-of-a-rational-argument)
+- **Gauss hypergeometric functions of rational functions**
+  (`sympy_extras.solvers.hypergeometric_pullbacks`):
+  `hypergeometric_pullback_solutions(a, b, c, x)` solves `a y'' + b y' + c
+  y = 0` (rational coefficients over `QQ`) as `W(x) 2F1(A, B; C; f(x))`
+  with `f` a rational function of degree up to 6, when the normal form is
+  the pullback of Gauss's equation by `f` (up to factors `exp(Integral(u))`).
+  The singular points are distributed over the fibres of `0, 1, oo` by
+  their exponent differences and the Riemann–Hurwitz formula, and `f` is
+  computed as `c V0/Voo` from two fibres without regular points, or by the
+  quotient of the formal solutions at a rational singular point (Imamoglu
+  and van Hoeij) with one unknown constant, which the vanishing minors of
+  a linear system give; every `f` is checked by the identity `r = f'**2
+  R(f) - {f, x}/2`. `x**2*(3 - 2*x)` (Kunwar and van Hoeij's degree
+  three), `4*x*(1 - x)`, `x**3` (Hesse's cubics), `x**4/(4*x - 3)`, the
+  period equations of Zagier's sporadic families A (Franel's numbers), B,
+  C, E, F are found; see [Hypergeometric solutions by rational
+  pullbacks](conventions.md#hypergeometric-solutions-by-rational-pullbacks-integration-round-31-task-d2)
+  for the choices.
 - **Second solutions and real forms** (`dsolve_linear`): the second
   solution from a polynomial one is integrated by Hermite's reduction at
   the zeros of the first, so that it comes out as an elementary part
@@ -649,6 +681,50 @@ no hyperexponential solution to reduce the order with.
 Not implemented: van Hoeij's local method (factors from the generalised
 exponents at one singular point, much faster than the associated
 equations for high orders) and the eigenring.
+
+### Third order equations through second order ones
+
+`sympy_extras.solvers.third_order` solves irreducible third order
+equations whose solutions are written through those of a second order
+equation (Singer 1985; van Hoeij, ISSAC 2007):
+
+- a **symmetric square** of `L2 = D**2 + p D + q` (`symmetric_square_root`,
+  van Hoeij's formulas (1), (2)): the products `w1**2, w1*w2, w2**2` of a
+  basis of `L2`, solved by `dsolve_linear` (Kovacic's algorithm, the Bessel,
+  Whittaker and Gauss equations of `solvers.special`);
+- an equation **gauge equivalent** to a symmetric square (van Hoeij's
+  ReduceOrder 3 -> 2, `reduce_to_second_order`): the exponential solution
+  `u` of the symmetric square of the operator (order six), a conic over
+  `Q(x)` solved by the lattice method of van Hoeij and Cremona
+  (`conic_point`), the gauge transformation `R` it gives and its inverse
+  (`gauge_image`); the solutions are `sqrt(u)*exp(-Integral(a2/3))*S(wa*wb)`;
+- a **generalized hypergeometric** equation `0F2`, `1F2`, `2F2` or `3F2` of
+  an argument `lam*(x - c)**k` or `lam/x**k` (`hypergeometric_third_order`),
+  read from the two terms of the operator in `theta = (x - c) D`.
+
+`third_order_solutions(coefficients, x)` tries them in this order and
+returns a basis or `None`.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.third_order import third_order_solutions, reduce_to_second_order
+>>> nu = Symbol('nu')
+>>> third_order_solutions([4*x, 4*x**2 + 1 - 4*nu**2, 3*x, x**2], x)   # Bessel's equation squared
+[besselj(nu, x)**2, besselj(nu, x)*bessely(nu, x), bessely(nu, x)**2]
+>>> third_order_solutions([-x, zero, zero, one], x)                   # y''' = x y
+[x**2*hyper((), (5/4, 3/2), x**4/64), x*hyper((), (3/4, 5/4), x**4/64), hyper((), (1/2, 3/4), x**4/64)]
+>>> reduce_to_second_order([12/(x*(x - 1)), -4*(4*x**2 - 2*x + 1)/x**2, -1/(x*(x - 1)), one], x).second_order
+LinearOperator([(2 - 4*x)/x, 0, 1], x)
+
+```
+
+The last one is van Hoeij's example (ISSAC 2007, 2.3), gauge equivalent to
+the symmetric square of `D**2 - (4*x - 2)/x`, whose solutions are modified
+Bessel functions. A conic without a point over `Q(x)` because of a factor
+of degree two or more of its coefficients (`X**2 + x*Y**2 - (x**2 + 1)*Z**2`)
+is refused, as are logarithmic points of the hypergeometric equations
+(exponents differing by a multiple of `k` at both ends) and coefficients
+with algebraic numbers in the gauge case.
 
 ## Linear systems with rational coefficients
 
