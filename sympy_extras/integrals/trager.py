@@ -2268,7 +2268,8 @@ def _parametric_component(A: Expr, base: Expr, n: int, k: int, x: Symbol, parame
     (:func:`_logarithms_index_n`) proves the generic integral not
     elementary. The generic logarithmic part is computed when the
     residues are rational in the parameters up to algebraic constants and
-    ``n``-th roots of the parameters (:func:`_parametric_logarithms`);
+    ``n``-th roots of the parameters, or of one factor ``u*a + v`` linear
+    in a parameter (:func:`_parametric_logarithms`);
     the integral is otherwise left undecided unless a specialization
     proves it not elementary."""
     F = _parametric(parameters)
@@ -2320,12 +2321,15 @@ def _parametric_logarithms(M: DensePoly[SparseFracElement[Fraction]], D: DensePo
     ``rho**n`` of the residues are rational functions of the parameters
     whose ``n``-th roots are rational after ``a = delta**N`` (``N`` the
     least such power for each parameter ``a`` appearing in a norm with an
-    exponent not divisible by ``n``): the residues are then in ``K(delta,
+    exponent not divisible by ``n``), or after ``u*a + v = delta**N`` when
+    the factor of the norms with such an exponent is ``u*a + v`` rather
+    than ``a`` (:func:`_root_parts`; ``a = (delta**N - v)/u`` is a
+    polynomial in ``delta``): the residues are then in ``K(delta,
     ...)`` with ``K`` the number field of ``zeta`` and of the roots of
     rational constants, where the places and the functions are found.
     The antiderivative in ``delta`` holds for every ``delta`` (an identity
-    in ``delta``), so ``delta = a**(1/N)`` gives the antiderivative in
-    ``a``. The orders of the residue divisors are those of their
+    in ``delta``), so ``delta = a**(1/N)`` (``(u*a + v)**(1/N)``) gives
+    the antiderivative in ``a``. The orders of the residue divisors are those of their
     specializations at a value of the ``delta`` where the curve, the
     differential and the places have good reduction (the specialization
     is injective on the torsion of the Jacobian, which is étale in
@@ -2352,17 +2356,32 @@ def _parametric_logarithms(M: DensePoly[SparseFracElement[Fraction]], D: DensePo
     radicands = list(norms)
     if not F.domain.is_zero(kappa):
         radicands.append(F.expr(P.LC))
+    # the base u*a + v of each parameter a whose powers in the norms are not
+    # n-th powers (a itself, or one linear factor), the same for all norms
+    bases: dict[Symbol, tuple[int, int]] = {}
+    for value in radicands:
+        found_parts = _root_parts(value, n, parameters)
+        if found_parts is None:
+            return None, None
+        for p, pair in found_parts[3].items():
+            if bases.setdefault(p, pair) != pair:
+                return None, None
     splits: list[tuple[Rational, dict[Symbol, int], Expr]] = []
     for value in radicands:
-        split = _root_parts(value, n, parameters)
-        if split is None:
+        found_parts = _root_parts(value, n, parameters, bases)
+        if found_parts is None:
             return None, None
-        splits.append(split)
+        splits.append(found_parts[:3])
     powers = {p: math.lcm(1, *[n // math.gcd(exponents.get(p, 0), n) for _, exponents, _ in splits])
               for p in parameters}
     deltas = [_fresh(p.name, positive=True) for p in parameters]
-    to_delta: dict[Basic, Basic] = {p: pow(delta, Integer(powers[p])) for p, delta in zip(parameters, deltas)}
-    back: dict[Basic, Basic] = {delta: pow(p, Rational(1, powers[p])) for p, delta in zip(parameters, deltas)}
+    # a = delta**N, or u*a + v = delta**N: a rational function of delta
+    to_delta: dict[Basic, Basic] = {}
+    back: dict[Basic, Basic] = {}
+    for p, delta in zip(parameters, deltas):
+        u_, v_ = bases.get(p, (1, 0))
+        to_delta[p] = (pow(delta, Integer(powers[p])) - v_) / u_
+        back[delta] = pow(u_ * p + v_, Rational(1, powers[p]))
     z = _fresh('z')
     zeta = _primitive_root_of_unity(n, z)
     if zeta is None:
@@ -2397,7 +2416,7 @@ def _parametric_logarithms(M: DensePoly[SparseFracElement[Fraction]], D: DensePo
         infinite = _infinite_places(values[-1], L.element(_replaced(F.expr(kappa), to_delta)), n, k, zeta_, K)
     if not finite and not infinite:
         return None, True if _is_first_kind(_logarithmic_difference([], M_, D_, P_, n, k, x), P_, n) else None
-    special = _special_places(finite, infinite, M, D, P, F, N.field, parameters, powers, x)
+    special = _special_places(finite, infinite, M, D, P, F, N.field, parameters, powers, x, bases)
     if special is None:
         return None, None
     finite0, infinite0, P0 = special
@@ -2420,15 +2439,18 @@ def _parametric_logarithms(M: DensePoly[SparseFracElement[Fraction]], D: DensePo
     return _replaced(_real_logarithms(logs, L, P_delta, n, x), back), False
 
 
-def _root_parts(value: Expr, n: int, parameters: list[Symbol]) -> Optional[tuple[Rational, dict[Symbol, int], Expr]]:
-    """``c, exponents, g`` with ``value == c*prod(a**exponents[a])*g**n``,
-    ``c`` rational and ``g`` a rational function of the parameters, or
-    ``None`` when a factor other than a parameter has an exponent not
-    divisible by ``n``."""
+def _root_parts(value: Expr, n: int, parameters: list[Symbol], fixed: Optional[dict[Symbol, tuple[int, int]]] = None
+                ) -> Optional[tuple[Rational, dict[Symbol, int], Expr, dict[Symbol, tuple[int, int]]]]:
+    """``c, exponents, g, bases`` with ``value ==
+    c*prod(B_a**exponents[a])*g**n``, ``B_a = u*a + v`` for ``u, v =
+    bases.get(a, (1, 0))`` (``fixed`` when given: the bases chosen for all
+    the norms), ``c`` rational and ``g`` a rational function of the
+    parameters, or ``None`` when a factor other than the ``B_a`` has an
+    exponent not divisible by ``n``, or two factors linear in the same
+    parameter do."""
     numerator, denominator = fraction(cancel(value))
     c: Expr = _ONE
-    exponents: dict[Symbol, int] = {}
-    g: Expr = _ONE
+    factors_of: list[tuple[Expr, int]] = []
     for part, sign_ in ((numerator, 1), (denominator, -1)):
         try:
             coefficient, factors = factor_list(part)
@@ -2438,16 +2460,52 @@ def _root_parts(value: Expr, n: int, parameters: list[Symbol]) -> Optional[tuple
         for f, multiplicity in factors:
             if not isinstance(multiplicity, Integer):
                 return None
-            e = multiplicity.p
-            if isinstance(f, Symbol) and f in parameters:
-                exponents[f] = exponents.get(f, 0) + sign_ * e
-            elif e % n == 0:
-                g = g * pow(f, Integer(sign_ * e // n))
-            else:
-                return None
+            factors_of.append((f, sign_ * multiplicity.p))
     if not isinstance(c, Rational):
         return None
-    return c, exponents, g
+    linear = [(f, e, _linear_base(f, parameters)) for f, e in factors_of]
+    bases: dict[Symbol, tuple[int, int]] = {}
+    if fixed is not None:
+        bases = dict(fixed)
+    else:
+        for _, e, base in linear:
+            if base is not None and e % n:
+                p, u, v = base
+                if bases.setdefault(p, (u, v)) != (u, v):
+                    return None
+    g: Expr = _ONE
+    exponents: dict[Symbol, int] = {}
+    for f, e, base in linear:
+        if base is not None and bases.get(base[0], (1, 0)) == (base[1], base[2]):
+            exponents[base[0]] = exponents.get(base[0], 0) + e
+        elif e % n == 0:
+            g = g * pow(f, Integer(e // n))
+        else:
+            return None
+    return c, exponents, g, {p: base for p, base in bases.items() if base != (1, 0)}
+
+
+def _linear_base(f: Expr, parameters: list[Symbol]) -> Optional[tuple[Symbol, int, int]]:
+    """``a, u, v`` when the irreducible factor ``f`` is ``u*a + v``, ``a`` a
+    parameter, ``u`` and ``v`` integers (``u`` positive)."""
+    if isinstance(f, Symbol) and f in parameters:
+        return f, 1, 0
+    present = [p for p in parameters if f.has(p)]
+    if len(present) != 1:
+        return None
+    p = present[0]
+    try:
+        coefficients = Poly(f, p).all_coeffs()
+    except _FAILURES:
+        return None
+    if len(coefficients) != 2 or not all(isinstance(c, Integer) for c in coefficients):
+        return None
+    u, v = coefficients
+    if not isinstance(u, Integer) or not isinstance(v, Integer):
+        return None
+    if u.p < 0:
+        return p, -u.p, -v.p
+    return p, u.p, v.p
 
 
 def _parametric_vectors(values: list[SparseFracElement[Number]], ring: SparsePolynomialRing[Number],
@@ -2490,17 +2548,22 @@ def _special_places(finite: list[_Places[SparseFracElement[Number]]],
                     infinite: list[_PlaceAtInfinity[SparseFracElement[Number]]], M: DensePoly[SparseFracElement[Fraction]],
                     D: DensePoly[SparseFracElement[Fraction]], P: DensePoly[SparseFracElement[Fraction]],
                     F: _Field[SparseFracElement[Fraction]], N: AlgebraicField, parameters: list[Symbol],
-                    powers: dict[Symbol, int], x: Symbol
+                    powers: dict[Symbol, int], x: Symbol, bases: Optional[dict[Symbol, tuple[int, int]]] = None
                     ) -> Optional[tuple[list[_Places[Number]], list[_PlaceAtInfinity[Number]], DensePoly[Fraction]]]:
-    """The places at ``delta = delta0`` (``a = delta0**N``) for the first
-    values of :data:`_SPECIAL_VALUES` where the reduced differential
-    specializes well (:func:`_good_specialization`) and the places keep
-    their degrees, stay squarefree, distinct and off the ramified points,
-    with the radicand there; ``None`` without such values."""
+    """The places at ``delta = delta0`` (``a = delta0**N``, or ``u*a + v =
+    delta0**N`` with ``u, v = bases[a]``) for the first values of
+    :data:`_SPECIAL_VALUES` where the reduced differential specializes well
+    (:func:`_good_specialization`) and the places keep their degrees, stay
+    squarefree, distinct and off the ramified points, with the radicand
+    there; ``None`` without such values."""
     count = len(_POSITIVE_VALUES)
+    shifts = bases if bases is not None else {}
     for i in range(count):
         deltas = [_POSITIVE_VALUES[(i + j) % count] for j in range(len(parameters))]
-        values: dict[Basic, Basic] = {p: Integer(v**powers[p]) for p, v in zip(parameters, deltas)}
+        values: dict[Basic, Basic] = {}
+        for p, v in zip(parameters, deltas):
+            u_, v_ = shifts.get(p, (1, 0))
+            values[p] = Rational(v**powers[p] - v_, u_)
         special = _specialized([M, D, P], F, values, x)
         if special is None or not _good_specialization(special, P.degree, D.degree):
             continue

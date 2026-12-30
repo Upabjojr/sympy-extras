@@ -40,6 +40,12 @@ remove public functions. Breaking changes are listed here when they happen.
   characteristic polynomial of a multiplication modulo the denominator
   (traces and Newton's identities) instead of a resultant over `QQ[z]`,
   which took 30 s for a denominator of degree 12.
+- `trager_antiderivative` integrates on `y**n = P` with parameters whose
+  residues are roots of a factor linear in a parameter: `1/(x*(x**3 + a +
+  1)**(1/3))`, `1/(x*(x**4 + 2*a - 1)**(1/4))`, `1/(x*(x**5 + a +
+  2)**(1/5))` gave `None` (and the verdict `None`); `u*a + v = delta**N`
+  is taken as the new parameter, and the answer is written with
+  `(u*a + v)**(1/N)` (`u*a + v = 0` excepted).
 
 ### Integration round, task A1
 

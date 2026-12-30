@@ -2122,9 +2122,15 @@ is the only one tried over the field of the residues. The choices:
   decided for their generic values. The logarithmic part is found when
   the norms of the residues are rational functions of the parameters up
   to the powers of a parameter (`a**(1/3)` in the residues of
-  `1/(x*(x**3 + a)**(1/3))`): the antiderivative is written with the
-  principal roots of the parameters, an antiderivative for every value
-  (`a = 0` excepted, where it divides by zero). Otherwise the answer is
+  `1/(x*(x**3 + a)**(1/3))`), or of one factor `u*a + v` linear in a
+  parameter, with integers `u`, `v` (`(a + 1)**(1/3)` in those of
+  `1/(x*(x**3 + a + 1)**(1/3))`; the integral is found with `u*a + v =
+  delta**N` as a new parameter): the antiderivative is written with the
+  principal roots of the parameters or of the `u*a + v`, an
+  antiderivative for every value (`a = 0`, `u*a + v = 0` excepted, where
+  it divides by zero). Two different such factors of one parameter, or a
+  factor in two parameters (`a + b`), or norms algebraic over the
+  parameters are not taken. Otherwise the answer is
   `True` when the integral is proved not elementary at one value where
   the reduced differential specializes well (the curve and the residues
   have good reduction there, so an elementary generic integral would

@@ -420,3 +420,60 @@ def test_norm_polynomial_is_the_resultant() -> None:
         assert (trager._norm_polynomial(D, A, B, z) - expected.monic()).is_zero
         checked += 1
     assert checked >= 20
+
+
+# ---------------------------------------------------------------------------
+# parameters: residues with roots of a linear factor u*a + v
+
+a = Symbol('a')
+
+
+def _is_parametric_antiderivative(F: Expr, f: Expr) -> bool:
+    """``F' == f`` at values of ``a`` (positive, negative, rational,
+    complex) and of ``x`` (real of both signs and complex)."""
+    derivative = diff(F, x)
+    for value in (R(2), R(-3), R(1, 3), 1 + 2*I):
+        for point in (0.37, -0.61, 1.73, 0.4 + 0.9j):
+            values = {x: _number(point), a: value}
+            with mpmath.workdps(40):
+                left = numeric_value(derivative.subs(values), 150)
+                right = numeric_value(f.subs(values), 150)
+            assert left is not None and right is not None
+            if abs(complex(left) - complex(right)) > 1e-25 * (1 + abs(complex(right))):
+                return False
+    return True
+
+
+def test_parametric_residues_with_roots_of_a_linear_factor() -> None:
+    # the bug: the residues (a + 1)**(-1/3), (2*a - 1)**(-1/4), ... are not
+    # rational after a = delta**N, and the integrals were undecided (None,
+    # None); now u*a + v = delta**N is the new parameter, a = (delta**N -
+    # v)/u, and the antiderivative is written with (u*a + v)**(1/N)
+    for f in (1/(x*(x**3 + a + 1)**R(1, 3)), 1/(x*(x**4 + 2*a - 1)**R(1, 4)),
+              1/(x*(x**3 + 2*a + 3)**R(1, 3)) + 1/(x*(x**3 + 2*a + 3)**R(2, 3)), 1/(x*(x**5 + a + 2)**R(1, 5))):
+        F = trager_antiderivative(f, x)
+        assert F is not None, f
+        assert _is_parametric_antiderivative(F, f), f
+        assert is_nonelementary_algebraic(f, x) is False, f
+    # and not elementary: the divisor of the places above x = 1 is not
+    # torsion at the specialization (Davenport's argument)
+    assert is_nonelementary_algebraic(1/((x - 1)*(x**3 + a + 1)**R(1, 3)), x) is True
+    assert is_nonelementary_algebraic(1/((x - 2)*(x**4 + a)**R(1, 4)), x) is True
+
+
+def test_root_parts_with_linear_factors() -> None:
+    parameters = [a]
+    # a**3*(a + 1)**2 = (a + 1)**2 * a**3: the base a + 1, a into g
+    found = trager._root_parts(a**3*(a + 1)**2, 3, parameters)
+    assert found is not None
+    c, exponents, g, bases = found
+    assert c == 1 and exponents == {a: 2} and g == a and bases == {a: (1, 1)}
+    # a and a + 1 both with exponents not divisible by 3: refused
+    assert trager._root_parts(a*(a + 1), 3, parameters) is None
+    # with the base fixed by another norm, a power of a alone is refused
+    assert trager._root_parts(a**2, 3, parameters, {a: (1, 1)}) is None
+    # 2 - a is the base (1, -2) with the sign in the constant
+    found = trager._root_parts(2 - a, 3, parameters)
+    assert found is not None and found[3] == {a: (1, -2)} and found[0] == -1
+    b = Symbol('b')
+    assert trager._root_parts(a + b, 3, [a, b]) is None
