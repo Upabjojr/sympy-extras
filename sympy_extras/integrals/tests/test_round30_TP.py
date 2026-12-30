@@ -132,6 +132,18 @@ def test_parameters_in_the_rational_part() -> None:
     _elementary(a / (x * pow(x**3 + 1, Rational(1, 3))), [a])
 
 
+def _logarithmic_part(f: Expr) -> logs.LogarithmicPart:
+    """The logarithmic part of ``f`` itself (not round 29's test at a
+    specialisation, which integrate_on_parametric_curve runs after it)."""
+    integrand = ParametricIntegrand(f, x)
+    T = _Transformed(integrand, _regular_integer(integrand))
+    E = T.field
+    basis = E.normal_basis()
+    orders = E.pole_orders_at_infinity(basis)
+    _, A, D = _hermite_steps(E, basis, T.integrand_element)
+    return logs.logarithmic_part(E, basis, orders, A, D, _combination(E, A, D, basis), integrand.curve_coefficients)
+
+
 def test_not_torsion_by_the_logarithmic_part() -> None:
     # Already True by round 29's test at a specialisation; now also by the
     # logarithmic part itself: at a good specialisation of a the reduction
@@ -140,16 +152,42 @@ def test_not_torsion_by_the_logarithmic_part() -> None:
     # reduction is injective on the torsion (a smooth family of curves, a
     # place of residue characteristic zero), so the generic divisor is
     # not torsion and the integral not elementary (Trager's theorem).
-    f = 1 / ((x - a) * sqrt(x**3 + 1))
+    for f in [1 / ((x - a) * sqrt(x**3 + 1)), x / ((x - a) * pow(x**3 + 1, Rational(1, 3)))]:
+        found = _logarithmic_part(f)
+        assert found.nonelementary is True and found.reason == 'not torsion', f
+        assert is_nonelementary_on_curve(f, x) is True
+
+
+def test_modular_exclusion_agrees_with_the_number_field() -> None:
+    # The multiples excluded modulo a prime are not principal over the
+    # number field of the specialisation (the reduction of a matrix has a
+    # rank at most that of the matrix), and the multiples principal there
+    # are not excluded. On x**3 + y**3 = 1 the three points at infinity are
+    # flexes: their differences are of order 3.
+    f = x / ((x - a) * pow(x**3 + 1, Rational(1, 3)))
     integrand = ParametricIntegrand(f, x)
     T = _Transformed(integrand, _regular_integer(integrand))
     E = T.field
     basis = E.normal_basis()
     orders = E.pole_orders_at_infinity(basis)
     _, A, D = _hermite_steps(E, basis, T.integrand_element)
-    found = logs.logarithmic_part(E, basis, orders, A, D, _combination(E, A, D, basis), integrand.curve_coefficients)
-    assert found.nonelementary is True and found.reason == 'not torsion'
-    assert is_nonelementary_on_curve(f, x) is True
+    C = E.K
+    assert isinstance(C, SparseFractionField)
+    D0 = E.R.exquo(D, E.R.gcd(D, logs._basis_discriminant(E, basis)))
+    setup = logs._setup_on(E, basis, orders, D0, logs._alpha(E, A, D, D0))
+    field, residues = logs.splitting_field(logs._residue_polynomial(setup), C)
+    special = logs._good_specialisation(E, basis, setup, field, residues, integrand.curve_coefficients, 1)
+    assert special is not None and special.modular is not None and special.bound == 9
+    principal_somewhere = False
+    for j in range(1, len(residues)):
+        c = [0] * len(residues)
+        c[0], c[j] = 1, -1
+        for n in [1, 3]:
+            modular = special.modular.principal_multiple(c, n) is not None
+            exact = special.principal(c, n)
+            assert exact <= modular, (c, n)
+            principal_somewhere = principal_somewhere or exact
+    assert principal_somewhere
 
 
 def test_curve_with_the_parameter_not_torsion() -> None:
