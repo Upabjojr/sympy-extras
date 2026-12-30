@@ -261,8 +261,10 @@ EXPONENTIALS: list[Expr] = [
     diff(W**3 + x/(1 + W**2), x) + W,
     # exponentials of atanh
     exp(atanh(x)), x*exp(atanh(x**2)), exp(atanh(x))/(1 + x), exp(-atanh(x)), exp(atanh(x)/2),
+    # proved not elementary since round 30 (refused before)
+    exp(a*Y), log(x)*exp(Y), 1/tan(Y), 1/(tan(Y) + 1), exp(x)*tan(Y),
     # not handled
-    exp(a*Y), log(x)*exp(Y), 1/(exp(Y) + 1), 1/tan(Y), 1/(tan(Y) + 1), exp(x)*tan(Y), x*exp(x),
+    1/(exp(Y) + 1), x*exp(x),
 ]
 
 

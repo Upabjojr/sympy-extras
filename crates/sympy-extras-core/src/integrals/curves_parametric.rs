@@ -376,7 +376,9 @@ impl ParametricIntegrand {
         poly_expr(p, x, &self.c, &self.restore)
     }
 
-    fn to_field(&self, rewritten: &Basic) -> PolyResult<CElement> {
+    /// The element of an expression rational in `x`, the generator symbols and
+    /// the parameters (`_to_field`).
+    pub(crate) fn to_field(&self, rewritten: &Basic) -> PolyResult<CElement> {
         let (numerator, denominator) = fraction(&cancel(rewritten, &[])?)?;
         let top: CElement = self.polynomial_to_field(&numerator)?;
         let bottom: CElement = self.polynomial_to_field(&denominator)?;

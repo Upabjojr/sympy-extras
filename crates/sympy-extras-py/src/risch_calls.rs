@@ -404,7 +404,7 @@ fn integral(found: Option<(Basic, Basic)>) -> Basic {
 /// rewrite_complex)` -> `Tuple(derivations, types, functions of x, back
 /// substitutions, hyperbolic arguments)`; `(field_factors, e)`. The integrators over
 /// radicals: `(radical_tower, f, x, handle_first, rewrite_complex, conds)`,
-/// `(algebraic, f, x)`, `(by_conic, f, x)`, `(primitive_over_curve, f, x)`,
+/// `(algebraic, f, x)`, `(parameter_cases, f, x, generic, Tuple(parts), conds)`, `(by_conic, f, x)`, `(primitive_over_curve, f, x)`,
 /// `(algebraic_exponential, f, x, stage)` -> `Tuple(ans, i)`; `(third_kind_part, g, x)`,
 /// `(limited_integrate, g, Tuple(etas), x)` -> `Tuple(b, Tuple(c))`, `(radical_degree,
 /// Tuple(exprs), x)` and `(curve_rde, F, x, y, v, a)`: `b' + v' b = a` on the curve `F = 0`.
@@ -494,6 +494,9 @@ pub(crate) fn risch_forms(a: &[Basic]) -> R {
             &a[5].to_string(),
         )?),
         "algebraic" => integral(algebraic::integrate_algebraic(&a[1], &a[2], "log", None, "piecewise")?),
+        "parameter_cases" => {
+            algebraic::parameter_cases(&a[1], &a[2], &a[3], a[4].args(), "log", None, &a[5].to_string())?
+        }
         "by_conic" => integral(Some(arcs::integrate_by_conic(&a[1], &a[2], "log", None, "piecewise")?)),
         "primitive_over_curve" => integral(primitive::integrate_primitive_over_curve(
             &a[1],

@@ -1193,7 +1193,7 @@ fn independent_terms(e: &Basic, t: &[Basic]) -> PolyResult<(Basic, Basic)> {
 }
 
 /// The trigonometric functions of sums and multiples expanded (`expand_trig`).
-fn expand_trig(e: &Basic) -> R {
+pub(crate) fn expand_trig(e: &Basic) -> R {
     let mut hints = crate::core::function::Hints::DEFAULT;
     hints.mul = false;
     hints.multinomial = false;

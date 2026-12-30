@@ -96,9 +96,9 @@ use super::risch::{
     risch_integrate_separate, tan, unique_dummy, unsupported_constant, xrep, DifferentialExtension, Extension, TFunc,
 };
 use super::tower::{RationalFunction, TowerPoly};
+use crate::core::assumptions::is_number;
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::assumptions::is_number;
 use crate::core::expr::{as_coeff_mul, factors_of, is, is_integer_class, polynomial_like, PolynomialKind};
 use crate::core::function::expand_default as expand;
 use crate::core::sorting::sort_key;
@@ -922,23 +922,7 @@ fn prime_factors(mut n: i64) -> Vec<i64> {
 /// Whether the positive rational `q` is the `n`-th power of a rational number
 /// (`_is_power`, which finds the root in floating point; the root is exact here).
 fn is_power(q: &Rat, n: i64) -> bool {
-    let root = |m: &Int| -> bool {
-        // the smallest c with c**n >= m, by bisection
-        let power = |c: &Int| c.pow(n as usize);
-        let (mut low, mut high): (Int, Int) = (Int::ONE, Int::ONE);
-        while power(&high) < *m {
-            high *= Int::from(2);
-        }
-        while low < high {
-            let middle: Int = (&low + &high) / Int::from(2);
-            if power(&middle) < *m {
-                low = middle + Int::ONE;
-            } else {
-                high = middle;
-            }
-        }
-        power(&low) == *m
-    };
+    let root = |m: &Int| -> bool { m.nth_root(n as usize).pow(n as usize) == *m };
     root(&numer(q)) && root(&denom(q))
 }
 
