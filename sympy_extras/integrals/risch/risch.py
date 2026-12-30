@@ -954,7 +954,98 @@ class DifferentialExtension:
             self.newf = _xrep(self.newf, {old: newterm})
             exps.append(newterm)
 
+        # Powers b**c of a function b of the tower with a constant exponent
+        # c which is not a rational number (x**pi, x**log(2), x**sqrt(2),
+        # (x + 1)**y): b**c == exp(c*log(b)), the definition of the
+        # principal power, a hyperexponential monomial over the tower with
+        # log(b) in it (built by _exp_part on the next pass, which decides
+        # whether c is rational by the structure theorem)
+        # (log(b**c) is left to _rewrite_logs, which writes it c*log(b))
+        constpows = [p for p in smaller_first(self._atoms(Pow)) if self._constant_exponent(p)]
+        for i in constpows:
+            if not isinstance(i, Pow):
+                continue
+            if not self._outside_logs(i).has(i):
+                continue
+            newterm, added = self._power_through_log(i)
+            if added:
+                log_new_extension = True
+            protected: dict[Basic, Basic] = {lg: unique_dummy('log_of_power') for lg in self._atoms(Log)
+                                             if _arg(lg) == i}
+            self.newf = _xrep(_xrep(_xrep(self.newf, protected), {i: newterm}),
+                              {d: lg for lg, d in protected.items()})
+        if constpows:
+            exps = update_sets(exps, self._atoms(Exp), lambda e:
+                _is_rational_function(_arg(e), self.T) and _has(_arg(e), self.T))
+
         return exps, pows, numpows, sympows, log_new_extension
+
+    def _outside_logs(self, p: Expr) -> Expr:
+        """The integrand with the logarithms ``log(p)`` replaced by
+        dummies."""
+        return _xrep(self.newf, {lg: unique_dummy('log_of_power') for lg in self._atoms(Log) if _arg(lg) == p})
+
+    def _constant_exponent(self, p: Expr) -> bool:
+        """Whether ``p`` is a power ``b**c`` of a rational function ``b`` of
+        the tower with a constant exponent ``c`` which is not a rational
+        number (a rational exponent makes an algebraic function, which the
+        transcendental tower does not represent), and which the field
+        represents (no floating point number)."""
+        if not isinstance(p, Pow) or isinstance(p.exp, Rational):
+            return False
+        if _has(p.exp, self.T) or not _has(p.base, self.T) or not _is_rational_function(p.base, self.T):
+            return False
+        if p.exp.has(Float):
+            return False
+        try:
+            _element(p.exp)
+        except UnsupportedConstant:
+            return False
+        return True
+
+    def _power_through_log(self, i: Pow) -> tuple[Expr, bool]:
+        """
+        ``i == b**c`` (``c`` free of the tower) as ``exp(c*log(b))`` over
+        the tower, with ``log(b)`` written in it, and whether a new
+        logarithmic monomial was added for it.
+
+        When ``Db/b`` is not the derivative of an element of the tower (the
+        structure theorem, :func:`~.prde.is_deriv_k`), ``log(b)`` is a new
+        logarithmic monomial ``t`` and ``b**c == exp(c*t)`` exactly.
+        Otherwise ``log(b) == u + log(const)`` up to a locally constant term
+        (``log(x**2) == 2*log(x)`` only where ``-pi/2 < arg(x) <= pi/2``):
+        ``b**c == r*exp(c*(u + log(const)))`` with the ratio ``r`` an opaque
+        constant, restored on backsubstitution, unless ``u`` is a logarithm
+        of the tower with coefficient one and ``const > 0`` (then
+        ``log(b) == log(const) + u`` everywhere, as in :meth:`_log_part`).
+        """
+        from .prde import is_deriv_k
+        added = False
+        basea, based = frac_in(i.base, self.t)
+        A = is_deriv_k(basea, based, self)
+        if A is None:
+            # log(b) is a new logarithmic monomial (the logarithm of x**x,
+            # of x**pi)
+            added = self._log_part([log(i.base)])
+            basea, based = frac_in(i.base, self.t)
+            A = is_deriv_k(basea, based, self)
+            if A is None:
+                raise NotImplementedError("The logarithm of %s was not found in the tower." % (i.base,))
+        _, u, const = A
+        c = i.exp
+        term = exp(mul(c, add(log(const), u)))
+        exact = (isinstance(u, Symbol) and u != self.x and u in self.T and const.is_positive is True and
+                 self.exts[self.T.index(u) - 1] == 'log' and
+                 isinstance(self.Tfuncs[self.T.index(u) - 1](self.x), Log))
+        concrete = list(zip(reversed(self.T), reversed([f(self.x) for f in self.Tfuncs])))
+        original = _subs(_subs(i, concrete), self.backsubs)
+        if exact:
+            # (the notation of the integrand restored in the answer)
+            self.backsubs.append((exp(mul(c, log(_subs(i.base, concrete)))), original))
+            return term, added
+        ratio = unique_dummy('pow_branch')
+        self.backsubs.append((ratio, mul(original, pow(_subs(_subs(term, concrete), self.backsubs), Integer(-1)))))
+        return mul(ratio, term), added
 
     def _rewrite_logs(self, logs: list[Expr], symlogs: list[Expr]
             ) -> tuple[list[Expr], list[Expr]]:

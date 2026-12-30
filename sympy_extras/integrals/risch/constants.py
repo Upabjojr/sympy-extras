@@ -138,10 +138,11 @@ from typing import Optional, Sequence
 from sympy_extras.core.add import add
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import E, I, ImaginaryUnit, Integer, Rational, pi
+from sympy_extras.core.numbers import Catalan, E, EulerGamma, I, ImaginaryUnit, Integer, Rational, pi
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
+from sympy_extras.settings import settings
 from .tower import RationalFunction, UnsupportedConstant
 
 __all__ = ['is_algebraic_generator', 'is_parameter', 'normalize_constants', 'independence_obstacle',
@@ -210,11 +211,15 @@ def _primes(n: int) -> dict[int, int]:
     return factorint(n) if n > 1 else {}
 
 
+#: the key of log(pi) among the primes of a logarithmic form
+_PI_KEY = 0
+
+
 def _log_form(a: Expr) -> Optional[tuple[dict[int, Fraction], Fraction]]:
     """``log(a) == Sum(e_p*log(p)) + s*I*pi`` (principal branch) as
     ``({p: e_p}, s)`` for ``a`` a product of powers of positive rationals
-    with rational exponents and of a unit ``1, I, -1, -I``; ``None``
-    otherwise."""
+    and of ``pi`` with rational exponents and of a unit ``1, I, -1, -I``
+    (``log(pi)`` under the key ``0``); ``None`` otherwise."""
     primes: dict[int, Fraction] = {}
     unit = 0          # the unit is I**unit
 
@@ -236,6 +241,11 @@ def _log_form(a: Expr) -> Optional[tuple[dict[int, Fraction], Fraction]]:
         elif isinstance(factor, Pow) and isinstance(factor.base, Rational) and isinstance(factor.exp, Rational) \
                 and factor.base.p > 0:
             add_rational(factor.base, Fraction(factor.exp.p, factor.exp.q))
+        elif factor == pi:
+            # (pi > 0: log(q*pi) == log(q) + log(pi) on the principal branch)
+            primes[_PI_KEY] = primes.get(_PI_KEY, Fraction(0)) + 1
+        elif isinstance(factor, Pow) and factor.base == pi and isinstance(factor.exp, Rational):
+            primes[_PI_KEY] = primes.get(_PI_KEY, Fraction(0)) + Fraction(factor.exp.p, factor.exp.q)
         else:
             return None
     # the principal argument of I**unit
@@ -247,7 +257,8 @@ def _log_value(form: tuple[dict[int, Fraction], Fraction]) -> RationalFunction:
     primes, s = form
     total = _ZERO
     for p in sorted(primes):
-        total = total + RationalFunction.generator(log(Integer(p)))*RationalFunction.from_fraction(primes[p])
+        atom = log(pi) if p == _PI_KEY else log(Integer(p))
+        total = total + RationalFunction.generator(atom)*RationalFunction.from_fraction(primes[p])
     if s:
         total = total + RationalFunction.from_expr(mul(Rational(s.numerator, s.denominator), I, pi))
     return total
@@ -522,7 +533,73 @@ def independence_obstacle(monomials: Sequence[MonomialKey]) -> Optional[str]:
     ms = list(dict.fromkeys(monomials))
     if len(ms) <= 1:
         return None
+    obstacle = _proved_obstacle(ms)
+    if obstacle is None or not settings.assume_schanuel:
+        return obstacle
+    if _schanuel_independent(ms):
+        global schanuel_uses
+        schanuel_uses += 1
+        return None
+    return obstacle
 
+
+#: the number of the decisions taken by Schanuel's conjecture (and the
+#: assumption on EulerGamma and Catalan) under ``settings.assume_schanuel``
+#: since the module was loaded: a caller compares it before and after a
+#: computation to know whether its verdicts depend on the conjecture
+schanuel_uses = 0
+
+
+def _assumed_transcendental(g: Expr) -> bool:
+    """``EulerGamma`` and ``Catalan``: under ``settings.assume_schanuel``
+    transcendental numbers algebraically independent of all the other
+    constants (an assumption of its own, beyond Schanuel's conjecture)."""
+    return g == EulerGamma or g == Catalan
+
+
+def _schanuel_atom(g: Expr) -> bool:
+    """The atoms which Schanuel's conjecture makes algebraically independent
+    over the algebraic numbers: the exponential atoms (the exponentials of
+    a basis over ``ZZ`` of the lattice of the algebraic exponents), ``pi``,
+    the ``log(p)`` for the primes ``p``, and ``log(pi)``."""
+    return _kind(g) in ('exp', 'log') or g == log(pi)
+
+
+def _schanuel_independent(ms: Sequence[MonomialKey]) -> bool:
+    """Whether the distinct monomials ``ms`` are linearly independent over
+    the algebraic numbers under Schanuel's conjecture and the assumption
+    on ``EulerGamma`` and ``Catalan``.
+
+    Schanuel's conjecture: if ``z_1, ..., z_n`` are linearly independent over
+    ``QQ``, then ``QQ(z_1, ..., z_n, exp(z_1), ..., exp(z_n))`` has
+    transcendence degree at least ``n``.  Take the ``z`` the exponents
+    ``gamma_i`` of the exponential atoms (algebraic, a lattice basis), the
+    ``log(p)``, ``I*pi`` and ``log(pi)``: they are linearly independent over
+    ``QQ`` (Baker's theorem for the first three kinds; a relation with
+    ``log(pi)`` would make ``pi`` algebraic over ``QQ(exp(gamma))`` for an
+    algebraic ``gamma``, which the conjecture for ``gamma, I*pi`` excludes),
+    and the field is ``QQbar(exp(gamma_i), log(p), pi, log(pi))``: these
+    are then algebraically independent, so their distinct monomials are
+    linearly independent over ``QQbar``.  ``EulerGamma`` and ``Catalan`` are
+    taken to be independent of everything: the monomials are grouped by
+    their powers of them, each group decided apart.
+    """
+    assumed = {g for m in ms for g, _ in m if _assumed_transcendental(g)}
+    if assumed:
+        groups: dict[MonomialKey, list[MonomialKey]] = {}
+        for m in ms:
+            key = frozenset((g, k) for g, k in m if g in assumed)
+            groups.setdefault(key, []).append(frozenset((g, k) for g, k in m if g not in assumed))
+        for rest in groups.values():
+            if len(rest) > 1 and _proved_obstacle(rest) is not None and not _schanuel_independent(rest):
+                return False
+        return True
+    return all(_schanuel_atom(g) for m in ms for g, _ in m)
+
+
+def _proved_obstacle(ms: Sequence[MonomialKey]) -> Optional[str]:
+    """:func:`independence_obstacle` by the theorems only (the distinct
+    monomials ``ms``, at least two)."""
     def names() -> str:
         return ', '.join(sorted(str(_basis_element(m)) for m in ms))
 
