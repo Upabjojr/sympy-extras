@@ -2224,22 +2224,51 @@ is the only one tried over the field of the residues. The choices:
 
 - **Undecided rather than answered.** When the order of a reduction is
   beyond the sizes tried (orders up to 144, linear systems of 240
-  unknowns), or when the points of the curve over the prime fields are
-  too many to count (genus `g` with `p**g` beyond 200000) and no
-  reduction decides, the answer is `None`. When the field of all the
-  residues has degree above 12 (or the norms of the residues are the
-  roots of a cubic), only one orbit of places is tested, over its own
-  field (of degree at most 24), when its residues are independent of the
-  others over the rationals: `True` when its divisor is not torsion,
-  `None` otherwise (the antiderivative is not computed).
+  unknowns) and the arithmetic of the divisor classes modulo `p`
+  (Khuri-Makdisi, `superelliptic.ModularJacobian`) cannot compute it
+  either (too few points over `GF(p)`, or the order of the Jacobian
+  unknown), or when the points of the curve over the prime fields are
+  too many to count and no reduction decides, the answer is `None`. The
+  points are counted over `GF(p**i)` for `i <= g`, or, at the primes
+  `p = 1 (mod n)`, only for `i` up to half the degree of the
+  L-polynomial of a character of order dividing `n` (the L-polynomial is
+  the product over the characters, each one fixed by its functional
+  equation): the fields counted have at most 200000 elements. A
+  reduction whose order (by the arithmetic of the classes) divides none
+  of the possible orders proves the divisor not torsion; the order found
+  there is otherwise the only one tried over the field of the residues,
+  and only when its linear system is within the sizes above.
+- **Sums over the roots when the field is large.** When the field of all
+  the residues has degree above 12 (or the norms of the residues are the
+  roots of a cubic), the logarithmic part is written as one `RootSum` for
+  each irreducible factor `h` of the polynomial of the residues (of degree
+  at most 24), `RootSum(h, Lambda(t, t/m*log(w(t, x, y))))` with `w` a
+  function over `QQ(t)` of divisor `m*(Q_t - deg(Q_t)*I/g)` (`Q_t` the
+  places of residue `t`, `I` the `g` points at infinity), the factors of
+  degree one and the quadratic ones with real roots written explicitly
+  (all the quadratic ones as sums with `rootsum=True`; with
+  `rootsum=False` the closed forms are required and the answer is
+  `None`). The sum of the logarithmic derivatives is checked exactly
+  (traces over `QQ(x)`). When one of these divisors is not torsion by
+  itself (possible for `n` not prime, or residues dependent over the
+  rationals) only one orbit of places is tested, over its own field (of
+  degree at most 24), when its residues are independent of the others
+  over the rationals: `True` when its divisor is not torsion, `None`
+  otherwise.
 - **Parameters.** With symbolic parameters the Hermite reduction runs
   over the rational functions of the parameters, and the integral is
   decided for their generic values. The logarithmic part is found when
   the norms of the residues are rational functions of the parameters up
   to the powers of a parameter (`a**(1/3)` in the residues of
-  `1/(x*(x**3 + a)**(1/3))`): the antiderivative is written with the
-  principal roots of the parameters, an antiderivative for every value
-  (`a = 0` excepted, where it divides by zero). Otherwise the answer is
+  `1/(x*(x**3 + a)**(1/3))`), or of one factor `u*a + v` linear in a
+  parameter, with integers `u`, `v` (`(a + 1)**(1/3)` in those of
+  `1/(x*(x**3 + a + 1)**(1/3))`; the integral is found with `u*a + v =
+  delta**N` as a new parameter): the antiderivative is written with the
+  principal roots of the parameters or of the `u*a + v`, an
+  antiderivative for every value (`a = 0`, `u*a + v = 0` excepted, where
+  it divides by zero). Two different such factors of one parameter, or a
+  factor in two parameters (`a + b`), or norms algebraic over the
+  parameters are not taken. Otherwise the answer is
   `True` when the integral is proved not elementary at one value where
   the reduced differential specializes well (the curve and the residues
   have good reduction there, so an elementary generic integral would

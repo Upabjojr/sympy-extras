@@ -322,6 +322,44 @@ Exponentials and tangents over an algebraic base
 - New helpers in `integrals/logsums.py`: `normal_radicals`
   (`18**(1/3)` and `2**(1/3)*3**(2/3)` written alike), `RealRadicals`,
   `real_logarithm`.
+### Integration round 30, task TS
+
+- `is_nonelementary_algebraic` decides integrals on the curves `y**n = P`
+  of large genus that were undecided: `1/((x - 2)*(x**4 + 1)**(1/4))`
+  (after 280 s), `1/((x - 2)*(x**4 + 1)**(1/5))`, `1/((x - 2)*(x**4 +
+  1)**(3/5))`, `1/(x*(x**4 + x + 1)**(1/5))` and `1/((x + 1)*(x**5 +
+  2)**(1/5))` gave `None` and now `True` (in 0.1 to 22 s). Two new pieces
+  in `integrals/superelliptic.py`: `character_l_polynomial` (the
+  L-polynomial at `p = 1 (mod n)` as a product over the characters of
+  order dividing `n`, from character sums over `GF(p**i)` with `i` up to
+  half the degree of each factor, each factor completed by its functional
+  equation; `l_polynomial` uses it, `counted_degree` and `is_countable`
+  tell the fields counted) and `ModularJacobian` (the divisor classes of
+  the curve over `GF(p)` by Khuri-Makdisi's linear algebra: sums,
+  negatives, zero test and the order of a class); `trager` computes the
+  order of the reduction of a residue divisor with it when the linear
+  systems of the small orders do not decide, and a reduction whose order
+  divides no possible order proves the divisor not torsion.
+- `trager_antiderivative` integrates on `y**n = P` when the field of all
+  the residues is too large (degree above 12, or norms which are the roots
+  of a cubic), which gave `None` (and the verdict `None` after up to
+  330 s): the logarithmic part is one `RootSum` for each irreducible
+  factor of the polynomial of the residues, `RootSum(27*_t**3 - 3*_t - 1,
+  Lambda(_t, _t*log(-3*_t + (x**2 + 1)**(1/3)))) + RootSum(...)` for
+  `(6*x**5 + 4*x**3 + 4*x)*(x**2 + 1)**(1/3)/(3*x**8 + 3*x**6 - 3*x**4 -
+  6*x**2 - 3)`, the residues at infinity, if any, by the orbit of the
+  points at infinity; the quadratic factors with real roots are written
+  explicitly. With `rootsum=False` these integrals stay `None`.
+- The polynomial of the norms of the residues on `y**n = P` is the
+  characteristic polynomial of a multiplication modulo the denominator
+  (traces and Newton's identities) instead of a resultant over `QQ[z]`,
+  which took 30 s for a denominator of degree 12.
+- `trager_antiderivative` integrates on `y**n = P` with parameters whose
+  residues are roots of a factor linear in a parameter: `1/(x*(x**3 + a +
+  1)**(1/3))`, `1/(x*(x**4 + 2*a - 1)**(1/4))`, `1/(x*(x**5 + a +
+  2)**(1/5))` gave `None` (and the verdict `None`); `u*a + v = delta**N`
+  is taken as the new parameter, and the answer is written with
+  `(u*a + v)**(1/N)` (`u*a + v = 0` excepted).
 
 ### Integration round, task A1
 
