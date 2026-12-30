@@ -1067,4 +1067,83 @@ mod tests {
         assert_eq!(ans, parse("t1*x/4 + t2*x**2/2 - t2/4"));
         assert_eq!(rest, Basic::zero());
     }
+
+    /// The types of the monomials `t1` and `t2` (not labeled), their derivatives and the
+    /// argument of `t1`.
+    type Given = (Extension, &'static str, &'static str, &'static str);
+
+    const ERF: Given = (Extension::Exp, "-2*x*t1", "t1", "-x**2");
+    const EI: Given = (Extension::Exp, "t1", "t1/x", "x");
+    const LI: Given = (Extension::Log, "1/x", "1/t1", "x");
+    const SI: Given = (Extension::Tan, "(1 + t1**2)/2", "2*t1/(x*(1 + t1**2))", "x/2");
+    const TAN: Given = (Extension::Exp, "t1", "t1/x*(1 + t2**2)", "x");
+    const EXP: Given = (Extension::Exp, "2*x*t1", "t1*t2", "x**2");
+
+    // (the answers of the Python for `integrals/risch/tests/test_round29_R2.py`)
+    #[test]
+    fn integrals_over_unlabeled_monomials() {
+        let mut wrong: Vec<String> = Vec::new();
+        for ((ext, d1, d2, arg), f, answer, rest) in [
+            (ERF, "t2*x", "t1*x/4 + t2*x**2/2 - t2/4", "0"),
+            (ERF, "t1*x**2", "-t1*x/2 + t2/2", "0"),
+            (ERF, "t1", "t2", "0"),
+            (ERF, "t2*x**3", "t1*(2*x**3 + 3*x)/16 + t2*x**4/4 - 3*t2/16", "0"),
+            (ERF, "t2", "t1/2 + t2*x", "0"),
+            (ERF, "t1*t2", "t2**2/2", "0"),
+            (ERF, "t1/x", "0", "Integral(t1/x, x)"),
+            (ERF, "t2/x**2", "-t2/x", "Integral(t1/x, x)"),
+            (ERF, "t2**2", "t1*t2 + t2**2*x", "Integral(-t1**2, x)"),
+            (EI, "t1/x", "t2", "0"),
+            (EI, "t1/x**2", "-t1/x + t2", "0"),
+            (EI, "t2", "-t1 + t2*x", "0"),
+            (EI, "t1**2/x", "0", "Integral(t1**2/x, x)"),
+            (LI, "1/t1", "t2", "0"),
+            (LI, "t1**(-2)", "t2 - x/t1", "0"),
+            (LI, "t2/x", "t1*t2 - x", "0"),
+            (LI, "t2", "t2*x", "Integral(-x/t1, x)"),
+            (SI, "2*t1/(x*(t1**2 + 1))", "t2", "0"),
+            (SI, "t2", "t2*x + 2/(t1**2 + 1)", "0"),
+            (SI, "t2*x", "t2*x**2/2 - x/2 + (-t1 + x)/(t1**2 + 1)", "0"),
+            (
+                SI,
+                "2*t1/(x*(t1**2 + 1)) + (1 - t1**2)/(t1**2 + 1)",
+                "2*t1/(t1**2 + 1) + t2",
+                "0",
+            ),
+            (
+                SI,
+                "2*t1/(x**2*(t1**2 + 1))",
+                "0",
+                "Integral(2*t1/(x**2*(t1**2 + 1)), x)",
+            ),
+            (
+                SI,
+                "(1 - t1**2)/(x*(t1**2 + 1))",
+                "0",
+                "Integral((1 - t1**2)/(x*(t1**2 + 1)), x)",
+            ),
+            (TAN, "t1/x", "atan(t2)", "0"),
+            (TAN, "t1*t2**2/x", "t2 - atan(t2)", "0"),
+            (EXP, "t1 + 1", "x + log(t2)", "0"),
+            (EXP, "t1*t2", "t2", "0"),
+            (EXP, "t1**2*x", "t1**2/4", "0"),
+            (EXP, "t1/x", "0", "Integral(t1/x, x)"),
+        ] {
+            let (fa, fd) = frac_in(&element(&parse(f)).unwrap(), &parse("t2"), true).unwrap();
+            let mut de: DifferentialExtension = DifferentialExtension::manual(
+                vec![poly("1", "x"), poly(d1, "t1"), poly(d2, "t2")],
+                vec![Some(ext), None],
+                vec![Some(parse(arg)), None],
+                None,
+                Some(fa),
+                Some(fd),
+            );
+            let found = integrate_unlabeled(&parse(f), &mut de, "piecewise");
+            let text: String = found.map_or_else(|e| format!("{:?}", e), |(a, i)| format!("({}, {})", a, i));
+            if text != format!("({}, {})", answer, rest) {
+                wrong.push(format!("{} {}: {}", d2, f, text));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 }

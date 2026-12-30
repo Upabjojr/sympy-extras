@@ -401,6 +401,7 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
 /// `(independence_obstacle, Tuple(Tuple(Tuple(constant, exponent)...)...))` and
 /// `(generic_obstacle, Tuple(functions))` -> whether there is an obstacle;
 /// `(rational_equations, Tuple(row), rhs)`; `(kovacic_excludes_degree_two, r, x)`.
+#[allow(clippy::mutable_key_type)]
 pub(crate) fn risch_forms(a: &[Basic]) -> R {
     Ok(match a[0].to_string().as_str() {
         "hyperbolic_exp_form" => hyperbolic::hyperbolic_exp_form(&a[1])?,

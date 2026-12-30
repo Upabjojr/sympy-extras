@@ -3457,4 +3457,122 @@ mod tests {
             assert_eq!(found.to_string(), expected);
         }
     }
+
+    // (the answers of the Python for `integrals/risch/tests/test_round29_R2.py`)
+    #[test]
+    fn constants_and_tangents_through_exponentials() {
+        let x: Basic = parse("x").unwrap();
+        let mut wrong: Vec<String> = Vec::new();
+        for (f, rewrite_complex, first, expected) in [
+            ("2**x + 3**x", None, "log", "2**x/log(2) + 3**x/log(3)"),
+            (
+                "exp(x*log(2))/(exp(x*log(2)) + exp(x*log(3)))",
+                None,
+                "log",
+                "-x*log(3)/(-log(3) + log(2)) + log(exp(x*log(2)) + exp(x*log(3)))/(-log(3) + log(2))",
+            ),
+            (
+                "exp(x*log(2)) + exp(I*pi*x)",
+                None,
+                "log",
+                "exp(x*log(2))/log(2) - I*exp(I*pi*x)/pi",
+            ),
+            (
+                "exp(pi*x) + exp(x*log(2))",
+                None,
+                "log",
+                "exp(pi*x)/pi + exp(x*log(2))/log(2)",
+            ),
+            (
+                "exp(x/log(2)) + exp(x/log(3))",
+                None,
+                "log",
+                "exp(x/log(2))*log(2) + exp(x/log(3))*log(3)",
+            ),
+            (
+                "exp(E*x) + exp(x*exp(1/2))",
+                None,
+                "log",
+                "exp(-1)*exp(E*x) + exp(-1/2)*exp(x*exp(1/2))",
+            ),
+            (
+                "exp(x) + exp(2**(sqrt(2))*x)",
+                None,
+                "log",
+                "exp(x) + exp(2**(sqrt(2))*x)/2**(sqrt(2))",
+            ),
+            ("exp(x) + exp(x*exp(y))", None, "log", "exp(x) + exp(-y)*exp(x*exp(y))"),
+            (
+                "exp(I*x)*tan(x)",
+                Some(false),
+                "log",
+                "-exp(I*x) + RootSum(_i**2 + 1, Lambda(_i, _i*log(_i + exp(I*x))))",
+            ),
+            (
+                "exp(I*x)*tan(x)",
+                Some(false),
+                "exp",
+                "-exp(I*x) + RootSum(_i**2 + 1, Lambda(_i, _i*log(_i + exp(I*x))))",
+            ),
+            (
+                "exp(I*x)*tan(x)**2",
+                Some(false),
+                "log",
+                "I*exp(I*x) - log(exp(I*x) - I) + log(exp(I*x) + I) + 2*I*exp(I*x)/(exp(2*I*x) + 1)",
+            ),
+            (
+                "exp(I*x)*tan(x)**2",
+                Some(false),
+                "exp",
+                "I*exp(I*x) - log(exp(I*x) - I) + log(exp(I*x) + I) + 2*I*exp(I*x)/(exp(2*I*x) + 1)",
+            ),
+            (
+                "exp(I*x) + tan(x)",
+                Some(false),
+                "log",
+                "I*x - I*exp(I*x) - log(exp(2*I*x) + 1)",
+            ),
+            (
+                "exp(I*x) + tan(x)",
+                Some(false),
+                "exp",
+                "I*x - I*exp(I*x) - log(exp(2*I*x) + 1)",
+            ),
+            (
+                "exp(I*x/2)*tan(x)",
+                Some(false),
+                "log",
+                "-2*exp(I*x/2) + RootSum(_i**4 + 1, Lambda(_i, _i*log(_i + exp(I*x/2))))",
+            ),
+            (
+                "exp(I*x/2)*tan(x)",
+                Some(false),
+                "exp",
+                "-2*exp(I*x/2) + RootSum(_i**4 + 1, Lambda(_i, _i*log(_i + exp(I*x/2))))",
+            ),
+            (
+                "exp(I*x)*tan(2*x)",
+                Some(false),
+                "log",
+                "-exp(I*x) + RootSum(16*_i**4 + 1, Lambda(_i, _i*log(2*_i + exp(I*x))))",
+            ),
+            (
+                "exp(I*x)*tan(2*x)",
+                Some(false),
+                "exp",
+                "-exp(I*x) + RootSum(16*_i**4 + 1, Lambda(_i, _i*log(2*_i + exp(I*x))))",
+            ),
+        ] {
+            let found = risch_integrate(&parse(f).unwrap(), &x, None, first, rewrite_complex, "piecewise");
+            let text: String = found.map_or_else(|e| format!("{:?}", e), |e| e.to_string());
+            if text != expected {
+                wrong.push(format!("{}: {}", f, text));
+            }
+        }
+        for f in ["exp(pi*x) + exp(E*x)", "exp(EulerGamma*x) + exp(x)", "tan(atan(x)/2)"] {
+            let found = risch_integrate(&parse(f).unwrap(), &x, None, "log", None, "piecewise");
+            assert!(matches!(found, Err(PolyError::NotImplemented(_))), "{}", f);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 }

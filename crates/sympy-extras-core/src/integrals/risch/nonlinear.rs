@@ -581,4 +581,68 @@ mod tests {
     fn shifts() {
         assert_eq!(shifted_back(&poly("t**2"), &rf_int(1)).unwrap(), poly("(t - 1)**2"));
     }
+
+    // (the answers of the Python for `integrals/risch/tests/test_round29_R1.py`)
+    #[test]
+    fn integrals_over_other_monomials() {
+        let x: Basic = parse("x");
+        let mut wrong: Vec<String> = Vec::new();
+        for (dt, f, answer, rest) in [
+            ("1 - t**2", "t", "-x - log(t - 1)", "0"),
+            ("1 - t**2", "1/(t - 1)", "-x/2 + 1/(2*t - 2)", "0"),
+            ("1 - t**2", "(t - 1)**(-2)", "x/4 + (2 - t)/(4*t**2 - 8*t + 4)", "0"),
+            ("1 - t**2", "t**3 + t", "-t**2/2 - 2*x - 2*log(t - 1)", "0"),
+            ("t**2 - 2", "t", "sqrt(2)*x + log(t + sqrt(2))", "0"),
+            ("-t**2 + x**2 + 1", "t", "-x**2/2 - log(t - x)", "0"),
+            ("-t**2 + x**2 + 1", "t + (t + x)/(t - x)", "-x**2/2 - log(t - x) - 1/(-t + x)", "0"),
+            ("t**2 + 1/x", "t**2 + 1/x", "t", "0"),
+            ("t**2", "t", "log(x) + log((t*x + 1)/x)", "0"),
+            ("t**3 - 2", "t", "2**(2/3)*log(t - 2**(1/3))/6 - 2**(2/3)*log(t**2 + 2**(1/3)*t + 2**(2/3))/12 + 2**(2/3)*sqrt(3)*atan(2**(2/3)*sqrt(3)*t/3 + sqrt(3)/3)/6", "0"),
+            ("t**3 - 2", "3*t**2*(t**3 - 2) + x", "t**3 + x**2/2", "0"),
+            ("t**3 - 2", "t**2 + 2*t + 1/x", "log(x) + (1/3 - 2**(2/3)/6)*log(t**2 + 2**(1/3)*t + 2**(2/3)) + (1/3 + 2**(2/3)/3)*log(t - 9*(1/3 + 2**(2/3)/3)**2/2 + 1/2 + 2**(2/3)) + 2**(2/3)*sqrt(3)*atan(2**(2/3)*sqrt(3)*t/3 + sqrt(3)/3)/3", "0"),
+            ("t**3 - 2", "1/(t**3 - 2)", "-t/(6*t**3 - 12) - x/3", "0"),
+            ("t**3 - 2", "x/(t**3 - 2)", "-x**2/6 + (-t**2 - 6*t*x)/(36*t**3 - 72) - 2**(2/3)*log(t - 2**(1/3))/216 + 2**(2/3)*log(t**2 + 2**(1/3)*t + 2**(2/3))/432 - 2**(2/3)*sqrt(3)*atan(2**(2/3)*sqrt(3)*t/3 + sqrt(3)/3)/216", "0"),
+            ("-a + t**2", "1/(-a + t**2)", "-t/(-2*a**2 + 2*a*t**2) - x/(2*a)", "0"),
+            ("-a + t**2", "x/(-a + t**2)", "(-2*t*x - 1)/(-4*a**2 + 4*a*t**2) - x**2/(4*a)", "0"),
+            ("t**3 - 2", "x/(t**3 - 2)**2 + (t**2 - 2*x)/(t**3 - 2)", "29*x**2/72 + 31*2**(2/3)*log(t - 2**(1/3))/2592 - 31*2**(2/3)*log(t**2 + 2**(1/3)*t + 2**(2/3))/5184 + 31*2**(2/3)*sqrt(3)*atan(2**(2/3)*sqrt(3)*t/3 + sqrt(3)/3)/2592 + (31*t**5 + 174*t**4*x - 144*t**3 - 65*t**2 - 384*t*x + 288)/(432*t**6 - 1728*t**3 + 1728)", "0"),
+            ("-a + t**2", "t", "log(-a + t**2)/2", "0"),
+            ("-a + t**2", "t**3", "a*log(-a + t**2)/2 + t**2/2", "0"),
+            ("-a + t**2", "1/(t - 1)", "x/(a - 1) + log(-a + t**2)/(2*(a - 1)) - log(t - 1)/(a - 1)", "0"),
+            ("-a**2 + t**2", "(-a + t)**(-2)", "(-2*a + t)/(4*a**4 - 8*a**3*t + 4*a**2*t**2) + x/(4*a**2)", "0"),
+            ("-a**2 + t**2", "t", "-a*x + log(-a + t)", "0"),
+            ("(-a + t)*(-b + t)*(t + 1)", "t", "a*x + log(-b + t)/(b + 1) - log(t + 1)/(b + 1)", "0"),
+            ("-a + t**3", "t", "RootSum(27*_t**3*a - 1, Lambda(_t, _t*log(-9*_t**2*a + t)))", "0"),
+            ("t + x", "t", "t - x**2/2 + 1", "0"),
+            ("t + x", "1/(t + x + 1)", "-1/(t + x + 1)", "0"),
+            ("t + x", "t**2 + t*x", "t**2/2 - 1/2", "0"),
+            ("t + x", "t + (t + x + 1)**(-2)", "t - x**2/2 + 1 - 1/(2*t**2 + 4*t*x + 4*t + 2*x**2 + 4*x + 2)", "0"),
+            ("t/x + 1", "t", "t*x/2 - x**2/4", "0"),
+            ("t/x + 1", "t**2", "t**2*x/3 - 2*t*x**2/9 + 2*x**3/27", "0"),
+            ("t + 1/x", "t", "t - log(x)", "0"),
+            ("-t**2 + x**2 + 1", "(t - x)**(-2)", "0", "Integral((t - x)**(-2), x)"),
+            ("-t**2 + x", "t*x + 1", "0", "Integral(t*x + 1, x)"),
+            ("-t**2 + x", "-t**2 + 2*t + x", "t", "Integral(2*t, x)"),
+            ("-t**2 + x", "1/(t + x)", "0", "Integral(1/(t + x), x)"),
+            ("2*x*(t - 1)*(t**3 - 2)", "1/(t - 1)", "0", "Integral(1/(t - 1), x)"),
+            ("t + 1/x", "t**2", "0", "Integral(t**2, x)"),
+            ("t**3 - 2", "t*x", "0", "Integral(t*x, x)"),
+            ("t**3 - 2", "1/(x*(t**3 - 2))", "0", "Integral(1/(x*(t**3 - 2)), x)"),
+            ("x*(t**3 - 2)", "1/(t**3 - 2)", "0", "Integral(1/(t**3 - 2), x)"),
+            ("x*(-a + t**2)", "t", "0", "Integral(t, x)"),
+            ("t + x", "1/(x*(t + x + 1))", "0", "Integral(1/(x*(t + x + 1)), x)"),
+            ("t + 1/x", "t*x + 1/(t + 1)", "0", "Integral(t*x + 1/(t + 1), x)"),
+        ] {
+            let dx: TowerPoly = TowerPoly::from_expr(&Basic::one(), &x).unwrap();
+            let integrand: RationalFunction = RationalFunction::from_expr(&parse(f)).unwrap();
+            let (fa, fd) = frac_in(&integrand, &parse("t"), true).unwrap();
+            let de: DifferentialExtension =
+                DifferentialExtension::manual(vec![dx, poly(dt)], Vec::new(), Vec::new(), None, Some(fa), Some(fd));
+            let found = super::super::risch::risch_integrate_separate(&parse(f), &x, Some(de), "log", None, "piecewise");
+            let text: String = found.map_or_else(|e| format!("{:?}", e), |(a, i)| format!("({}, {})", a, i));
+            if text != format!("({}, {})", answer, rest) {
+                wrong.push(format!("{} {}: {}", dt, f, text));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 }
