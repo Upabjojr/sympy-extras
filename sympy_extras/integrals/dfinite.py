@@ -108,6 +108,7 @@ from typing import Callable, Final, Optional, Sequence
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions
 from sympy_extras.core.add import Add, add
+from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Application, Derivative, Function, diff, expand_func
 from sympy_extras.core.mul import Mul, mul
@@ -117,7 +118,6 @@ from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, Log
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
-from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.functions.elementary.trigonometric import Cos, Sin
 from sympy_extras.functions.special.bessel import (AiryAi, AiryAiPrime, AiryBi, AiryBiPrime, BesselI, BesselJ, BesselK,
                                                     BesselY, Hankel1, Hankel2)
@@ -127,10 +127,10 @@ from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 from sympy_extras.simplify.simplify import simplify
 from .conditions import ConditionalValue
-from .telescoping import _POLYNOMIAL_FAILURES, Element, _Context, _equation, _solve, _verified
+from .telescoping import _POLYNOMIAL_FAILURES, Element, _Context, _equation, _solutions
 
 __all__ = ['Annihilator', 'DFiniteTelescoper', 'Factor', 'annihilators', 'normal_form', 'closure', 'chyzak',
-           'dfinite_ode', 'dfinite_integral']
+           'dfinite_ode', 'dfinite_integral', 'substitutions']
 
 _ZERO = Integer(0)
 _ONE = Integer(1)
@@ -569,22 +569,26 @@ def _dfinite_factor(f: Expr, x: Symbol, t: Symbol, rational: bool = False, depth
     return Factor(function, u, argument, reduction)
 
 
-def closure(F: ExprLike, x: Symbol, t: Symbol) -> Optional[tuple[Expr, list[Factor]]]:
+def closure(F: ExprLike, x: Symbol, t: Symbol, rational: bool = False) -> Optional[tuple[Expr, list[Factor]]]:
     """The integrand as a rational coefficient times D-finite factors
-    ``f_i(argument_i)`` (the argument polynomial in ``x`` and ``t``), or
-    ``None`` when a factor is not of this kind.
+    ``f_i(argument_i)`` (the argument polynomial in ``x`` and ``t``; with
+    ``rational`` a rational function, and the powers ``b**r`` of rational
+    functions with a constant exponent are factors of order one, with
+    ``b*f' = r*b'*f``), or ``None`` when a factor is not of this kind.
 
     Examples
     ========
 
     >>> from sympy_extras.core import symbols
-    >>> from sympy_extras.functions import exp, besselj
+    >>> from sympy_extras.functions import exp, besselj, sqrt
     >>> from sympy_extras.integrals.dfinite import closure
     >>> x, t = symbols('x t')
     >>> closure(x*exp(-x**2)*besselj(0, t*x), x, t)
     (x, [Factor(besselj(0, t*x), 2), Factor(exp(-x**2), 1)])
+    >>> closure(exp(-t*x - 1/x)/sqrt(1 - x**2), x, t, rational=True)
+    (1, [Factor(1/sqrt(1 - x**2), 1), Factor(exp(-t*x - 1/x), 1)])
     """
-    return _closure_of(to_expr(F), x, t, False, 0)
+    return _closure_of(to_expr(F), x, t, rational, 0)
 
 
 def _closure_of(F: Expr, x: Symbol, t: Symbol, rational: bool, depth: int) -> Optional[tuple[Expr, list[Factor]]]:
@@ -804,7 +808,10 @@ def chyzak(F: ExprLike, x: Symbol, t: Symbol, max_order: int = 3, max_degree: in
     [1, 2*t]
     """
     F_ = to_expr(F)
-    found = closure(F_, x, t)
+    # the rational arguments and the algebraic powers too: the derivatives
+    # of the factors stay in the closure with rational coefficients (the
+    # complete elliptic integrals, exp(-t*x - 1/x), 1/sqrt(1 - x**2))
+    found = closure(F_, x, t, rational=True)
     if found is None:
         return None
     coefficient, factors = found
@@ -855,28 +862,44 @@ def dfinite_integral(F: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, t: Symbol
                      assumptions: Assumptions = None) -> Optional[ConditionalValue]:
     """``Integral(F, (x, a, b))`` as a function of the parameter ``t`` by
     Chyzak's algorithm: the equation of :func:`dfinite_ode` solved by the
-    linear ODE solvers (SymPy's ``dsolve`` when they do not solve it), its
-    constants fixed by the values of the integral and its derivatives at
-    a point (``1``, ``2``, ``1/2``, ``3``) computed by
-    :func:`~sympy_extras.integrals.definite.definite_integral`; checked
-    numerically when ``settings.numerical_checks`` is on. ``None`` when
-    a step fails.
+    linear ODE solvers, its constants fixed on each interval of the real
+    parameter between the singular points of the equation by the
+    behaviour of the integral at the ends of the interval (dominated
+    convergence) and its values at points inside
+    (:mod:`~sympy_extras.integrals.holonomic_constants`); checked
+    numerically when ``settings.numerical_checks`` is on. The value is a
+    ``Piecewise`` of the intervals when it differs from one to another,
+    under the condition that the parameter lies in one which got a value.
+
+    An integrand whose factors are not D-finite of rational arguments
+    because ``x`` occurs in sines and cosines (``exp(t*cos(x))``) or in
+    exponentials and hyperbolic functions (``exp(-t*cosh(x))``) is first
+    rewritten by ``u = tan(x/2)`` or ``u = exp(x)``
+    (:func:`substitutions`). An integrand in which ``t`` occurs only in
+    exponents of rational functions of ``x`` (the Mellin transforms
+    ``x**(t - 1)*g(x)``) satisfies a recurrence in ``t`` instead of a
+    differential equation: it goes to
+    :func:`~sympy_extras.integrals.telescoping.shift_integral`. ``None``
+    when a step fails.
 
     Examples
     ========
 
-    >>> from sympy_extras.core import symbols, oo
-    >>> from sympy_extras.functions import exp, besselj
+    >>> from sympy_extras.core import symbols, oo, pi
+    >>> from sympy_extras.functions import exp, besselj, cos, sin
     >>> from sympy_extras.integrals.dfinite import dfinite_integral
     >>> x = symbols('x')
     >>> t = symbols('t', positive=True)
     >>> dfinite_integral(x*exp(-x**2)*besselj(0, t*x), x, 0, oo, t)
     ConditionalValue(exp(-t**2/4)/2)
+    >>> dfinite_integral(exp(t*cos(x)), x, 0, pi, t)
+    ConditionalValue(pi*besseli(0, t))
+    >>> dfinite_integral(x**(t - 1)*exp(-x**2), x, 0, oo, t)
+    ConditionalValue(gamma(t/2)/2)
     """
     from sympy_extras.assumptions.ask import ask
     from sympy_extras.assumptions.facts import element
     from sympy_extras.sets import Integers
-    from .marichev import tidy
     if t.is_integer or ask(element(t, Integers), assumptions) is True:
         # the differential equation in t holds for a continuous parameter:
         # its solution at the integers lost the cases where the generic
@@ -885,20 +908,143 @@ def dfinite_integral(F: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, t: Symbol
         return None
     F_ = to_expr(F)
     a_, b_ = to_expr(a), to_expr(b)
-    telescoper = chyzak(F_, x, t)
+    from .telescoping import _shift_structure, holonomic_integral, is_hyperexponential, shift_integral
+    if _shift_structure(F_, x, t) is not None:
+        # t only in exponents (x**(t - 1)*g(x)): not D-finite in t, a
+        # recurrence in t instead
+        shifted = shift_integral(F_, x, a_, b_, t, assumptions)
+        if shifted is not None:
+            return shifted
+    if closure(F_, x, t, rational=True) is not None:
+        return _by_chyzak(F_, x, a_, b_, t, assumptions)
+    for G, u, c, d in substitutions(F_, x, a_, b_):
+        found: Optional[ConditionalValue] = None
+        if is_hyperexponential(G, u, t):
+            found = holonomic_integral(G, u, c, d, t, assumptions)
+        elif closure(G, u, t, rational=True) is not None:
+            found = _by_chyzak(G, u, c, d, t, assumptions)
+        if found is not None:
+            return found
+    return None
+
+
+def _by_chyzak(F: Expr, x: Symbol, a: Expr, b: Expr, t: Symbol, assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """:func:`dfinite_integral` of an integrand in the closure."""
+    telescoper = chyzak(F, x, t)
     if telescoper is None:
         return None
-    equation = _equation(telescoper.coefficients, telescoper.function().doit(), x, a_, b_, t, assumptions, 'I')
+    equation = _equation(telescoper.coefficients, telescoper.function().doit(), x, a, b, t, assumptions, 'I')
     if equation is None:
         return None
-    solution = _solve(telescoper.coefficients, equation, F_, x, a_, b_, t, assumptions)
-    if solution is None:
+    found = _solutions(telescoper.coefficients, equation, F, x, a, b, t, assumptions)
+    if found is None or found.value.free_symbols - F.free_symbols - {x}:
         return None
-    if solution.free_symbols - F_.free_symbols - {x}:
+    return found
+
+
+#: an integral rewritten by a change of variable: the integrand in the new
+#: variable, the variable, the bounds
+Substituted = tuple[Expr, Symbol, Expr, Expr]
+
+
+def substitutions(F: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> list[Substituted]:
+    """``Integral(F, (x, a, b))`` rewritten by the changes of variable which
+    make the arguments of the factors rational:
+
+    * ``u = tan(x/2)`` when ``x`` occurs only in sines and cosines of its
+      integer multiples, ``sin(x) = 2*u/(1 + u**2)``,
+      ``cos(x) = (1 - u**2)/(1 + u**2)``, ``dx = 2*du/(1 + u**2)``, over a
+      range of one period (``u`` over the real line) or inside
+      ``[-pi, pi]`` up to a period;
+    * ``u = exp(x)`` when ``x`` occurs only in exponentials of its integer
+      multiples (the hyperbolic functions rewritten), ``dx = du/u``.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols, oo, pi
+    >>> from sympy_extras.functions import exp, cos, cosh
+    >>> from sympy_extras.integrals.dfinite import substitutions
+    >>> x, t = symbols('x t')
+    >>> [(G.subs(u, symbols('u')), c, d) for G, u, c, d in substitutions(exp(t*cos(x)), x, 0, pi)]
+    [(2*exp(t*(1 - u**2)/(u**2 + 1))/(u**2 + 1), 0, oo)]
+    >>> [(G.subs(u, symbols('u')), c, d) for G, u, c, d in substitutions(exp(-t*cosh(x)), x, 0, oo)]
+    [(exp(-t*(u/2 + 1/(2*u)))/u, 1, oo)]
+    """
+    F_, a_, b_ = to_expr(F), to_expr(a), to_expr(b)
+    found: list[Substituted] = []
+    if a_.free_symbols or b_.free_symbols:
+        return found
+    if F_.has(Sin, Cos):
+        half = _tangent_half_angle(F_, x, a_, b_)
+        if half is not None:
+            found.append(half)
+    if F_.has(Exp, Sinh, Cosh):
+        exponential = _exponential_substitution(F_, x, a_, b_)
+        if exponential is not None:
+            found.append(exponential)
+    return found
+
+
+def _tangent_half_angle(F: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[Substituted]:
+    """``u = tan(x/2)``: see :func:`substitutions`."""
+    from sympy_extras.core.function import expand_trig
+    from sympy_extras.core.numbers import pi
+    from sympy_extras.functions.elementary.integers import floor
+    from sympy_extras.functions.elementary.trigonometric import cos, sin, tan
+    u = _fresh('u')
+    expanded = expand_trig(F)
+    rule: dict[Basic, Basic] = {sin(x): 2*u/(1 + u**2), cos(x): (1 - u**2)/(1 + u**2)}
+    G = as_expr(expanded._xreplace_evaluated(rule))
+    if G.has(x):
         return None
-    value = tidy(solution, assumptions)
-    if value.has(nan, zoo, oo, -oo, Piecewise):
+    G = cancel(G*2/(1 + u**2)) if G.is_rational_function(u) is True else G*2/(1 + u**2)
+    if cancel(b - a - 2*pi) == _ZERO:
+        # a whole period: (-pi, pi) by periodicity
+        return G, u, -oo, oo
+    try:
+        shift = floor((a + pi)/(2*pi))
+    except _POLYNOMIAL_FAILURES:
         return None
-    if not _verified(value, F_, x, a_, b_, assumptions):
+    if not isinstance(shift, Integer):
         return None
-    return ConditionalValue(value)
+    lower, upper = cancel(a - 2*pi*shift), cancel(b - 2*pi*shift)
+    over = cancel(upper - pi)
+    if not (over == _ZERO or over.is_negative is True) or not (cancel(lower + pi) == _ZERO or
+                                                               (lower + pi).is_positive is True):
+        return None
+    c = -oo if cancel(lower + pi) == _ZERO else tan(lower/2)
+    d = oo if over == _ZERO else tan(upper/2)
+    if c.has(nan, zoo) or d.has(nan, zoo):
+        return None
+    return G, u, c, d
+
+
+def _exponential_substitution(F: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[Substituted]:
+    """``u = exp(x)``: see :func:`substitutions`."""
+    from sympy_extras.functions.elementary.exponential import exp
+    u = _fresh('u')
+    rewritten = F.replace(lambda n: isinstance(n, (Sinh, Cosh)) and n.has(x), lambda n: n.rewrite(Exp))
+    if not isinstance(rewritten, Expr):
+        return None
+
+    def power(node: Basic) -> Basic:
+        if not isinstance(node, Exp):
+            return node
+        argument = node.args[0]
+        if not isinstance(argument, Expr) or not argument.has(x) or argument.is_polynomial(x) is not True:
+            return node
+        try:
+            coefficients = Poly(argument, x).all_coeffs()
+        except _POLYNOMIAL_FAILURES:
+            return node
+        if len(coefficients) != 2 or not isinstance(coefficients[0], Integer):
+            return node
+        return mul(exp(coefficients[1]), pow(u, coefficients[0]))
+
+    G = as_expr(rewritten.replace(lambda n: isinstance(n, Exp), power))
+    if G.has(x):
+        return None
+    c = _ZERO if a == -oo else exp(a)
+    d = oo if b == oo else exp(b)
+    return G/u, u, c, d

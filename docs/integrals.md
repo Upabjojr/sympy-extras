@@ -432,8 +432,12 @@ The driver tries, after the Mellin method and the residues:
   `sum(a_j I^(j)) = [R F]` between the bounds. `holonomic_ode` returns the
   equation, `holonomic_integral` solves it with the linear ODE solvers of
   `sympy_extras.solvers.linear_ode` (SymPy's `dsolve` when they leave it
-  unsolved) and fixes the constants at a value of the parameter where the
-  integral is computed directly. This is the continuous analogue of Zeilberger's algorithm of
+  unsolved) and fixes the constants on each interval of the real
+  parameter between the singular points of the equation, from the
+  behaviour of the integral at the ends of the interval (dominated
+  convergence, Laplace's method at infinity) and its values inside
+  (`sympy_extras.integrals.holonomic_constants`; the convention is in
+  `conventions.md`, "Constants of creative telescoping"). This is the continuous analogue of Zeilberger's algorithm of
   `sympy_extras.concrete.zeilberger`. `sympy_extras.integrals.reduction`
   finds the same telescopers by Hermite reduction (Bostan, Chen, Chyzak, Li
   and Xin): the reduced forms are canonical, so the order is minimal and no
@@ -623,6 +627,15 @@ The driver tries, after the Mellin method and the residues:
   Koutschan's ansatz on the closure of the factors; `dfinite_ode` gives
   the equation of the parametric integral and `dfinite_integral` solves
   it (`exp(-t*x)*besselj(0, x)` over `(0, oo)` gives `1/sqrt(1 + t**2)`).
+  Sines and cosines of `x` are first rewritten by `u = tan(x/2)`, and
+  exponentials and hyperbolic functions of `x` by `u = exp(x)`
+  (`substitutions`): `exp(t*cos(x))` over `(0, pi)` gives
+  `pi*besseli(0, t)`, `cos(t*sin(x))` gives `pi*besselj(0, t)`. An
+  integrand with the parameter in exponents only (`x**(t - 1)*g(x)`) goes
+  to `shift_integral` of `sympy_extras.integrals.telescoping`: a
+  recurrence in `t` solved by Gamma functions,
+  `x**(t - 1)*(1 - x)**(t + 1)` over `(0, 1)` giving
+  `gamma(t)*gamma(t + 2)/gamma(2*t + 2)`.
 - **Differentiation under the integral sign**
   (`sympy_extras.integrals.parametric`): `I'(p)` is a simpler integral
   (a factor `1/x` disappears against `exp(-p x)`, a logarithm against
