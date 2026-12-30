@@ -23,6 +23,7 @@ from sympy_extras.integrals.risch.risch import (DifferentialExtension, NonElemen
     frac_in, risch_integrate)
 from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
 from sympy_extras.polys.polytools import cancel
+from sympy_extras.settings import configure
 
 x, y, t, t1, t2 = Symbol('x'), Symbol('y'), Symbol('t'), Symbol('t1'), Symbol('t2')
 
@@ -174,9 +175,13 @@ def test_rational_constant_solutions() -> None:
     # NotImplementedError), log(6) == log(2) + log(3)
     S = rational_constant_solutions([[R(log(2)), R(log(3))]], [R(log(6))], 2, DE)
     assert S is not None and S.point == (Fraction(1), Fraction(1)) and S.basis == ()
-    # pi and E: their linear independence over QQ is an open problem
-    raises(NotImplementedError, lambda: rational_constant_solutions(
-        [[R(pi), R(E)]], [R(pi + 1)], 2, DE))
+    # pi and E: decided by Schanuel's conjecture (assumed by default since
+    # 2026-12-30): 1, E, pi are linearly independent, so pi*c1 + E*c2 ==
+    # pi + 1 has no rational solution; without it the question is open
+    assert rational_constant_solutions([[R(pi), R(E)]], [R(pi + 1)], 2, DE) is None
+    with configure(assume_schanuel=False):
+        raises(NotImplementedError, lambda: rational_constant_solutions(
+            [[R(pi), R(E)]], [R(pi + 1)], 2, DE))
 
 
 def test_factors_over_number_fields() -> None:

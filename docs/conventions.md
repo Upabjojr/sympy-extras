@@ -118,7 +118,7 @@ function (see AGENTS.md).
 | [Exponentials of slowly diverging exponents in a series](#exponentials-of-slowly-diverging-exponents-in-a-series) | `x**c*exp(r)` expanded; the function itself when slower than every power | none |
 | [Branches, signs and symbolic exponents in series](#branches-signs-and-symbolic-exponents-in-series) | the side of the cut from the next term; `sign(z) = z/abs(z)` expanded; a negative symbol taken as plain; the remainder `x**(n + m*e)` of a symbolic power | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
-| [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | refused (`NotImplementedError`): `pi` with `E`, Euler's constant, Catalan's constant, degree two in several logarithms | `settings.assume_schanuel = True`: Schanuel's conjecture; its "nonelementary" verdicts hold if the conjecture does |
+| [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | decided by Schanuel's conjecture (`pi` with `E`, degree two in several logarithms), whose proof was published in December 2026 (decision of 2026-12-30); Euler's and Catalan's constants refused (`NotImplementedError`) | `settings.assume_schanuel = False`: refuse those too; `settings.assume_gamma_catalan = True`: take Euler's and Catalan's constants for independent transcendental numbers |
 | [Powers with a constant irrational exponent in the Risch algorithm](#parameters-in-the-risch-algorithm) | `x**pi` is `exp(pi*log(x))` in the tower, exact on the principal branch | none |
 | [Antiderivatives with error functions](#antiderivatives-with-error-functions) | `erf`, `erfi`, Fresnel `S` and `C` for real integrands (the real part), `erf` of complex arguments otherwise; generic parameters; `None` when undecided | none |
 | [Verdicts of `erf_integral`](#antiderivatives-with-error-functions) | `False` only when Cherry's candidates are proved complete; logarithms in the exponent (Knowles), two error functions, normal denominators next to one: undecided | none |
@@ -2969,11 +2969,13 @@ independence over the rationals is then decided by the theorems which
 cover it: Baker's (`1`, `pi` and the logarithms of multiplicatively
 independent algebraic numbers), Lindemann–Weierstrass (the exponentials of
 distinct algebraic numbers), Gelfond–Schneider (`2**sqrt(2)`, `exp(pi)`),
-and for the parameters their transcendence (generic values). The open
-cases raise `NotImplementedError` with the reason: `pi` with `E`
-(exponentials with logarithms), Euler's constant (not known to be
-irrational), and degree two or more in several logarithms (`pi**2` with
-`log(2)`). Schanuel's conjecture is not assumed by default.
+and for the parameters their transcendence (generic values). The cases
+which these theorems leave open, `pi` with `E` (exponentials with
+logarithms) and degree two or more in several logarithms (`pi**2` with
+`log(2)`), are decided by Schanuel's conjecture, assumed by default (see
+below). Euler's and Catalan's constants, about which the conjecture says
+nothing (whether Euler's constant is irrational is open), raise
+`NotImplementedError` with the reason.
 
 ```python
 >>> risch_integrate(2**x + 3**x, x)
@@ -3002,26 +3004,34 @@ True
 
 ```
 
-`settings.assume_schanuel = True` (or `configure(assume_schanuel=True)`)
-assumes Schanuel's conjecture instead of refusing: the constants built
-from `pi`, the logarithms of algebraic numbers and the exponentials of
-algebraic numbers (and their exponentials and logarithms again) are
+`settings.assume_schanuel` is on by default (decision of 2026-12-30:
+OpenAI published a proof of Schanuel's conjecture on 12 December 2026,
+checked in Lean and not yet reviewed by mathematicians at the time; before,
+the option was off and these cases were refused). Under it the constants
+built from `pi`, the logarithms of algebraic numbers and the exponentials
+of algebraic numbers (and their exponentials and logarithms again) are
 algebraically independent unless the obvious relations bind them
-(`exp(log(2)) == 2`, `log(4) == 2*log(2)`, `exp(I*pi) == -1`), and Euler's
-and Catalan's constants are taken for transcendental numbers independent
-of them and of each other. The antiderivatives found under the option are
-checked by differentiation, so they do not depend on the conjecture; a
-verdict "nonelementary" which used it holds only if the conjecture does
-(`sympy_extras.integrals.risch.constants.schanuel_uses` counts the
-decisions taken by it).
+(`exp(log(2)) == 2`, `log(4) == 2*log(2)`, `exp(I*pi) == -1`).
+`configure(assume_schanuel=False)` restores the refusals. Euler's and
+Catalan's constants are taken for transcendental numbers independent of
+them and of each other only with `settings.assume_gamma_catalan = True`
+(off by default: an assumption of its own, beyond the conjecture). The
+antiderivatives found are checked by differentiation, so they do not
+depend on the conjecture; a verdict "nonelementary" which used it holds if
+the conjecture does (`sympy_extras.integrals.risch.constants.schanuel_uses`
+counts the decisions taken by it).
 
 ```python
 >>> from sympy_extras.core import EulerGamma, pi
 >>> from sympy_extras.settings import configure
->>> with configure(assume_schanuel=True):
-...     risch_integrate(exp(pi*x) + exp(E*x), x)
+>>> risch_integrate(exp(pi*x) + exp(E*x), x)
 exp(-1)*exp(E*x) + exp(pi*x)/pi
->>> with configure(assume_schanuel=True):
+>>> with configure(assume_schanuel=False):
+...     risch_integrate(exp(pi*x) + exp(E*x), x)
+Traceback (most recent call last):
+...
+NotImplementedError: Deciding whether the constants E, pi are linearly dependent over QQ: the linear independence of E, pi over QQ is not known (no theorem covers exponentials and logarithms together).
+>>> with configure(assume_gamma_catalan=True):
 ...     risch_integrate(x**EulerGamma*exp(x), x)
 Integral(x**EulerGamma*exp(x), x)
 
@@ -3099,7 +3109,7 @@ algorithm: the candidate `D(w)*exp(B)` with `c - B == k*w**2` integrates to
   `sqrt(pi)*erf(sqrt(y)*x)/(2*sqrt(y))`, and `exp(-y*x**2)/x` is "not
   expressible" for a generic `y` (at `y == 0` it is `1/x`). The special
   values are the cases of `indefinite_integral`. Under
-  `settings.assume_schanuel` the verdicts hold if the conjecture does.
+  `settings.assume_schanuel` (on by default) the verdicts hold if the conjecture does.
 - *Verdicts.* `verdict` is `True` with an antiderivative checked by
   differentiation, `False` only when the candidates are complete (each
   exponential with an argument free of the exponentials, logarithms and
