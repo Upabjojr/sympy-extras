@@ -77,6 +77,7 @@ from math import lcm as integer_lcm
 from types import TracebackType
 from typing import Callable, Final, Iterable, Iterator, Literal, Optional, Sequence, TypeVar, Union
 
+from sympy_extras.settings import settings
 from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, NodePrinter
@@ -717,6 +718,10 @@ class DifferentialExtension:
                 lambda i: _is_rational_function(_arg(i), self.T) and _has(_arg(i), self.T))
             atan_new_extension = self._atan_part(atans)
 
+        # the hidden relations between the constants of a rational
+        # function (the golden ratio next to sqrt(5)), or of those which
+        # the last pass took out of its functions (constants.py)
+        self._normalize_constants()
         self.fa, self.fd = frac_in(self.newf, self.t)
         self._auto_attrs()
 
@@ -3831,6 +3836,20 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
     >>> risch_integrate_separate((2*log(x)**2 - log(x) - x**2)/(log(x)**3 - x**2*log(x)), x)
     (-log(-x + log(x))/2 + log(x + log(x))/2, Integral(1/log(x), x))
     """
+    if extension is None and settings.assume_schanuel:
+        # the antiderivatives found with Schanuel's conjecture are checked
+        # by differentiation (constants.py): only the verdicts
+        # "nonelementary" depend on it
+        from . import constants
+        uses = constants.schanuel_uses
+        ans, rest = _risch_integrate_separate(f, x, extension, handle_first, rewrite_complex, conds)
+        constants.check_under_schanuel(f, x, uses, ans, rest)
+        return ans, rest
+    return _risch_integrate_separate(f, x, extension, handle_first, rewrite_complex, conds)
+
+
+def _risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[DifferentialExtension],
+        handle_first: str, rewrite_complex: Optional[bool], conds: str) -> tuple[Expr, Expr]:
     if extension is None and f.has(Float):
         # SymPy's domain RR: the floats as their decimal rationals, the
         # coefficients of the answer as floats again

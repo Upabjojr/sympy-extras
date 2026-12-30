@@ -30,7 +30,8 @@ from sympy_extras.integrals.risch import constants
 from sympy_extras.integrals.risch.constants import (ExponentialAtom, check_under_schanuel, constant_relations,
     constant_value, independence_obstacle, normalize_constants)
 from sympy_extras.integrals.risch.logderivative import QAffine, irreducible_factors, log_derivative_space, normal_tower
-from sympy_extras.integrals.risch.risch import DifferentialExtension, NonElementaryIntegral, risch_integrate
+from sympy_extras.integrals.risch.risch import (DifferentialExtension, NonElementaryIntegral, risch_integrate,
+    risch_integrate_separate)
 from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.settings import configure, settings
@@ -268,3 +269,27 @@ def test_hidden_relations_in_field() -> None:
 def test_golden_ratio_normal_form() -> None:
     assert normalize_constants([R(GoldenRatio)]) == [R((1 + sqrt(5))/2)]
 
+
+# ---------------------------------------------------------------------
+# with the hook C1_hook.patch (DifferentialExtension.__init__ and
+# risch_integrate_separate)
+
+def test_hidden_relations_of_a_rational_function() -> None:
+    # ValueError "[-4, 0] and [1, 0, zoo] are not coprime": the golden
+    # ratio and (1 + sqrt(5))/2 were independent generators
+    f = GoldenRatio/((x - GoldenRatio)*(x - (1 + sqrt(5))/2))
+    F = risch_integrate(f, x)
+    check_antiderivative(F, f)
+    assert not F.has(GoldenRatio)
+    f = 1/((x - GoldenRatio)*(x - (1 + sqrt(5))/2)*(x - 1))
+    check_antiderivative(risch_integrate(f, x), f)
+
+
+def test_answers_under_schanuel_are_checked() -> None:
+    # risch_integrate_separate calls check_under_schanuel when the
+    # conjecture took a decision: right answers pass it
+    with configure(assume_schanuel=True):
+        before = constants.schanuel_uses
+        F, rest = risch_integrate_separate(exp(pi*x) + exp(E*x)/x, x)
+        assert constants.schanuel_uses > before
+        assert F == exp(pi*x)/pi and rest == NonElementaryIntegral(exp(E*x)/x, x)
