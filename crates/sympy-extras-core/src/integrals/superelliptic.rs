@@ -415,7 +415,7 @@ pub fn l_polynomial(big_p: &[Rat], n: u64, p: u64) -> PolyResult<Vec<Int>> {
 
 /// [`l_polynomial`] from the numbers of points over the fields of `p**i`
 /// elements, `i <= g` (`_l_polynomial_by_counts`).
-fn l_polynomial_by_counts(big_p: &[Rat], n: u64, p: u64) -> PolyResult<Vec<Int>> {
+pub fn l_polynomial_by_counts(big_p: &[Rat], n: u64, p: u64) -> PolyResult<Vec<Int>> {
     let d: u64 = big_p.len() as u64 - 1;
     let g: usize = genus(n, d) as usize;
     let counts: Vec<i64> = point_counts(big_p, n, p, g)?;

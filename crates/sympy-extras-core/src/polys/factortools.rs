@@ -145,7 +145,7 @@ pub fn dup_zz_hensel_step(
 
 /// The quotient and the remainder of `f` by `h` over `ZZ` reduced modulo `m`
 /// (symmetric residues); reduced along the way when `h` is monic.
-fn div_trunc(f: &[Int], h: &[Int], m: &Int) -> (Vec<Int>, Vec<Int>) {
+pub fn div_trunc(f: &[Int], h: &[Int], m: &Int) -> (Vec<Int>, Vec<Int>) {
     let (q, r) = if h.first().is_some_and(|c| c.is_one()) {
         dup_div_monic_mod(f, h, m)
     } else {
@@ -216,7 +216,7 @@ pub fn dup_zz_hensel_lift(p: u64, f: &[Int], factors: &[Vec<Int>], target: &Int)
 /// among the first few (counted from the distinct-degree factorisation, a
 /// tenth of the whole modular factorisation, which is computed for the
 /// chosen prime only).
-fn good_prime(f: &[Int]) -> PolyResult<(u64, Vec<Vec<Int>>)> {
+pub fn good_prime(f: &[Int]) -> PolyResult<(u64, Vec<Vec<Int>>)> {
     let lc: &Int = &f[0];
     // the best prime with its number of factors
     let mut best: Option<(u64, usize)> = None;
@@ -460,7 +460,7 @@ fn shift_up(a: &Int, e: i64) -> Int {
 /// the roots read from the Newton polygon (any radius gives a valid bound; the
 /// good ones a small one); `top` and `bottom` are computed by Horner-like
 /// recurrences, rounded up.
-fn cld_bounds(f: &[Int]) -> Vec<Int> {
+pub fn cld_bounds(f: &[Int]) -> Vec<Int> {
     let n: usize = f.len() - 1;
     let a: Vec<Int> = f.iter().rev().map(abs).collect();
     // the upper hull of the points (i, log|a_i|): its slopes are minus the
@@ -518,7 +518,7 @@ fn cld_bounds(f: &[Int]) -> Vec<Int> {
 /// additive over products of the factors, and for the modular image of a
 /// factor `G` of `f` in `ZZ[x]` equal to `f G'/G` (an integer polynomial)
 /// modulo `m`.
-fn logarithmic_derivatives(f: &[Int], lifted: &[Vec<Int>], m: &Int) -> Vec<Vec<Int>> {
+pub fn logarithmic_derivatives(f: &[Int], lifted: &[Vec<Int>], m: &Int) -> Vec<Vec<Int>> {
     let n: usize = f.len() - 1;
     let half: Int = m >> 1usize;
     let mut data: Vec<Vec<Int>> = Vec::with_capacity(lifted.len());
@@ -554,7 +554,7 @@ fn logarithmic_derivatives(f: &[Int], lifted: &[Vec<Int>], m: &Int) -> Vec<Vec<I
 /// same rational space as the rows (equivalently: the reduced echelon form of
 /// the rows consists of these indicator vectors); with more groups than rows
 /// that cannot be.
-fn column_partition(basis: &[Vec<Int>]) -> Option<Vec<Vec<usize>>> {
+pub fn column_partition(basis: &[Vec<Int>]) -> Option<Vec<Vec<usize>>> {
     let mut groups: BTreeMap<Vec<&Int>, Vec<usize>> = BTreeMap::new();
     for i in 0..basis[0].len() {
         groups
@@ -725,7 +725,7 @@ fn bit_length(n: usize) -> usize {
 /// The irreducible factors of the primitive square-free `f` from its monic
 /// irreducible factors modulo `p`, by van Hoeij's algorithm with the
 /// logarithmic derivatives and gradual feeding (see [`dup_zz_van_hoeij`]).
-fn knapsack_recombination(f: &[Int], p: u64, modular: &[Vec<Int>]) -> PolyResult<Vec<Vec<Int>>> {
+pub fn knapsack_recombination(f: &[Int], p: u64, modular: &[Vec<Int>]) -> PolyResult<Vec<Vec<Int>>> {
     let r: usize = modular.len();
     let bounds: Vec<Int> = cld_bounds(f);
     let target: Int = Int::from(2u8) * dup_zz_mignotte_bound(f, &ZZ) + Int::ONE;
@@ -1010,7 +1010,7 @@ pub fn dup_ext_sqf_norm(f: &[AlgebraicElement], k: &AlgebraicField) -> (i64, Vec
 /// of the rational gcd, and the modular gcd over `ZZ` avoids the growth of the
 /// rational Euclidean remainders (the norms of degree 144 of the residues of a
 /// curve).
-fn qq_sqf_p(f: &[Rat]) -> bool {
+pub fn qq_sqf_p(f: &[Rat]) -> bool {
     if f.is_empty() {
         return false;
     }

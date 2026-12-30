@@ -1031,7 +1031,7 @@ pub fn resultant_in<D: Domain>(
 /// `x**i` are Newton's power sums of the roots of `D`) by Newton's identities.
 /// The resultant over `QQ[z]` swells with the degrees (30 s where this takes a
 /// fraction of one) (`_norm_polynomial`).
-fn norm_polynomial(d: &QPoly, a: &QPoly, b: &QPoly, z: &Basic) -> PolyResult<QPoly> {
+pub fn norm_polynomial(d: &QPoly, a: &QPoly, b: &QPoly, z: &Basic) -> PolyResult<QPoly> {
     let qq = crate::polys::domains::QQ;
     let gen: Symbol = Symbol(z.clone());
     if d.degree() == 0 {
@@ -3784,7 +3784,7 @@ fn parametric_logarithms(
 }
 
 /// The integers `u > 0`, `v` of a factor `u*a + v` linear in a parameter `a`.
-type LinearBase = (Int, Int);
+pub type LinearBase = (Int, Int);
 
 /// The base `a` itself, `u = 1`, `v = 0`.
 fn identity_base() -> LinearBase {
@@ -3794,11 +3794,11 @@ fn identity_base() -> LinearBase {
 /// `value == constant*prod(B_a**exponents[a])*rest**n`, `B_a = u*a + v` for the
 /// base `u, v` of `a` (`a` itself without one), the exponents and the bases in
 /// the order of the parameters.
-struct RootParts {
-    constant: Basic,
-    exponents: Vec<i64>,
-    rest: Basic,
-    bases: Vec<Option<LinearBase>>,
+pub struct RootParts {
+    pub constant: Basic,
+    pub exponents: Vec<i64>,
+    pub rest: Basic,
+    pub bases: Vec<Option<LinearBase>>,
 }
 
 /// `c, exponents, g, bases` with `value == c*prod(B_a**exponents[a])*g**n`,
@@ -3807,7 +3807,7 @@ struct RootParts {
 /// parameters, or `None` when a factor other than the `B_a` has an exponent not
 /// divisible by `n`, or two factors linear in the same parameter do
 /// (`_root_parts`).
-fn root_parts(
+pub fn root_parts(
     value: &Basic,
     n: i64,
     parameters: &[Basic],
@@ -5736,6 +5736,71 @@ fn modular_order(
         );
     }
     Ok(Some(jacobian.order(&jacobian.from_space(&values)?, multiple)?))
+}
+
+/// The order of the class of `sum(c_Q*Q)` on `y**n = P` modulo the prime `p`,
+/// `Q` the `n` places above each of `abscissae` (all rational), in the order of
+/// the abscissae and of `y`: `(by the divisor class arithmetic, the least m <=
+/// 12 with a function of divisor m*D by the linear algebra)`, for the tests
+/// which compare [`modular_order`] with Python (the helpers `_places` and
+/// `_modular` of `test_round30_TS.py`).
+pub fn order_above_abscissae(
+    big_p: &[Rat],
+    n: u64,
+    p: u64,
+    abscissae: &[u64],
+    c_finite: &[Rat],
+) -> PolyResult<(Option<Int>, Option<i64>)> {
+    let Some(reduced) = superelliptic::good_reduction(big_p, n, p)? else {
+        return Err(PolyError::Value(format!("the curve has bad reduction at {}", p)));
+    };
+    let x: Symbol = Symbol(Dummy::new("x", &[]).0);
+    let field: FiniteField = FiniteField::new(p)?;
+    let radicand: DensePoly<FiniteField> = DensePoly::new(&reduced, field, x.clone());
+    let mut finite: Vec<Places<FiniteField>> = Vec::new();
+    for (group, a) in abscissae.iter().enumerate() {
+        let value: u64 = value_modulo(&reduced, *a, p);
+        for b in (0..p).filter(|b| power_mod(*b, n, p) == value) {
+            finite.push(Places::new(
+                radicand.with_rep(vec![1, (p - a % p) % p]),
+                radicand.with_rep(vec![b]),
+                0,
+                group,
+                radicand.clone(),
+                n as usize,
+            )?);
+        }
+    }
+    if finite.len() != c_finite.len() {
+        return Err(PolyError::Value(format!("{} places", finite.len())));
+    }
+    let jacobian: Int = superelliptic::jacobian_order(&superelliptic::l_polynomial(big_p, n, p)?, 1);
+    let modular: Modular = Modular {
+        finite,
+        infinite: Vec::new(),
+        p: radicand,
+        p_rational: DensePoly::new(big_p, crate::polys::domains::QQ, x.clone()),
+        jacobian: Some(jacobian.clone()),
+    };
+    let order: Option<Int> = modular_order(&modular, c_finite, &[], 1, &jacobian, n as usize, &x, &Rat::ZERO)?;
+    for m in 1..=12 {
+        let function = function_with_divisor_n(
+            &modular.finite,
+            c_finite,
+            &[],
+            &[],
+            m,
+            &modular.p,
+            n as usize,
+            &x,
+            0,
+            None,
+        )?;
+        if function.is_some() {
+            return Ok((order, Some(m)));
+        }
+    }
+    Ok((order, None))
 }
 
 /// The logarithmic terms `rho_l/m*log(v(x, zeta**l*y))` over each orbit `Q_0,

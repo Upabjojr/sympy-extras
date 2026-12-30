@@ -243,6 +243,69 @@ fn dup_zz_van_hoeij<'py>(py: Python<'py>, f: &Bound<'py, PyAny>) -> PyResult<Bou
     int_polys(py, &ft::dup_zz_van_hoeij(&int_poly(f)?).map_err(err)?)
 }
 
+// the pieces of van Hoeij's recombination (`_div_trunc`, `_good_prime`, ...), for the agree tests
+
+#[pyfunction]
+fn div_trunc<'py>(
+    py: Python<'py>,
+    f: &Bound<'py, PyAny>,
+    h: &Bound<'py, PyAny>,
+    m: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let (q, r) = ft::div_trunc(&int_poly(f)?, &int_poly(h)?, &extract_int(m)?);
+    tuple(
+        py,
+        vec![out_poly(&IntegerRing, py, &q)?, out_poly(&IntegerRing, py, &r)?],
+    )
+}
+
+#[pyfunction]
+fn good_prime<'py>(py: Python<'py>, f: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let (p, factors) = ft::good_prime(&int_poly(f)?).map_err(err)?;
+    tuple(py, vec![out_int(py, &Int::from(p))?, int_polys(py, &factors)?])
+}
+
+#[pyfunction]
+fn cld_bounds<'py>(py: Python<'py>, f: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    out_poly(&IntegerRing, py, &ft::cld_bounds(&int_poly(f)?))
+}
+
+#[pyfunction]
+fn logarithmic_derivatives<'py>(
+    py: Python<'py>,
+    f: &Bound<'py, PyAny>,
+    lifted: &Bound<'py, PyAny>,
+    m: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    int_polys(
+        py,
+        &ft::logarithmic_derivatives(&int_poly(f)?, &int_poly_list(lifted)?, &extract_int(m)?),
+    )
+}
+
+#[pyfunction]
+fn column_partition(basis: &Bound<'_, PyAny>) -> PyResult<Option<Vec<Vec<usize>>>> {
+    Ok(ft::column_partition(&int_poly_list(basis)?))
+}
+
+#[pyfunction]
+fn knapsack_recombination<'py>(
+    py: Python<'py>,
+    f: &Bound<'py, PyAny>,
+    p: u64,
+    modular: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    int_polys(
+        py,
+        &ft::knapsack_recombination(&int_poly(f)?, p, &int_poly_list(modular)?).map_err(err)?,
+    )
+}
+
+#[pyfunction]
+fn qq_sqf_p(f: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(ft::qq_sqf_p(&poly(&RationalField, f)?))
+}
+
 #[pyfunction]
 fn dup_zz_cyclotomic_poly<'py>(py: Python<'py>, n: i64) -> PyResult<Bound<'py, PyAny>> {
     out_poly(&IntegerRing, py, &ft::dup_zz_cyclotomic_poly(n).map_err(err)?)
@@ -303,6 +366,13 @@ pub fn register_factortools(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dup_zz_hensel_lift, m)?)?;
     m.add_function(wrap_pyfunction!(dup_zz_zassenhaus, m)?)?;
     m.add_function(wrap_pyfunction!(dup_zz_van_hoeij, m)?)?;
+    m.add_function(wrap_pyfunction!(div_trunc, m)?)?;
+    m.add_function(wrap_pyfunction!(good_prime, m)?)?;
+    m.add_function(wrap_pyfunction!(cld_bounds, m)?)?;
+    m.add_function(wrap_pyfunction!(logarithmic_derivatives, m)?)?;
+    m.add_function(wrap_pyfunction!(column_partition, m)?)?;
+    m.add_function(wrap_pyfunction!(knapsack_recombination, m)?)?;
+    m.add_function(wrap_pyfunction!(qq_sqf_p, m)?)?;
     m.add_function(wrap_pyfunction!(dup_zz_cyclotomic_poly, m)?)?;
     m.add_function(wrap_pyfunction!(dup_zz_cyclotomic_factor, m)?)?;
     m.add_function(wrap_pyfunction!(dup_zz_factor_sqf, m)?)?;

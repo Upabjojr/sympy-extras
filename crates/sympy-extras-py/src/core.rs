@@ -10416,16 +10416,21 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "indefinite" => {
-            // (verified, f, x) -> Tuple(F, method) or NONE; (integral, f, x, special_values) -> the value;
+            // (verified, f, x[, Tuple(assumptions)[, method]]) -> Tuple(F, method) or NONE; (integral, f, x, special_values) -> the value;
             // (check, F, f, x) -> True | False | NONE; (real_form, F, f, x); (conjugate, F, x)
             use sympy_extras_core::integrals::indefinite as ind;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let sym = |s: &str| sympy_extras_core::core::Symbol::new(s, &[]).0;
             match a[0].to_string().as_str() {
-                "verified" => match ind::verified_antiderivative(&a[1], &a[2], &[], None).map_err(e)? {
-                    Some((v, name)) => Basic::new(Head::Tuple, vec![v, sym(&name.replace(' ', "_"))]),
-                    None => none(),
-                },
+                "verified" => {
+                    let assumptions: &[Basic] = a.get(3).map(|v| v.args()).unwrap_or(&[]);
+                    let method: Option<String> = a.get(4).map(|v| v.to_string().replace('_', " "));
+                    let methods: Option<Vec<&str>> = method.as_deref().map(|m| vec![m]);
+                    match ind::verified_antiderivative(&a[1], &a[2], assumptions, methods.as_deref()).map_err(e)? {
+                        Some((v, name)) => Basic::new(Head::Tuple, vec![v, sym(&name.replace(' ', "_"))]),
+                        None => none(),
+                    }
+                }
                 "integral" => ind::indefinite_integral(&a[1], &a[2], &[], a[3].to_string() == "True").map_err(e)?,
                 "check" => match ind::is_antiderivative(&a[1], &a[2], &a[3], &[]).map_err(e)? {
                     Some(b) => sympy_extras_core::core::logic::boolean(b),
