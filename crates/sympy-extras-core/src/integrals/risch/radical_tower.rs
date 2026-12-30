@@ -126,7 +126,7 @@
 //!   2nd edition, Springer, 2009, Proposition 3.7.3 (the places of a Kummer
 //!   extension: ramification and splitting).
 
-#![allow(non_snake_case, clippy::type_complexity)]
+#![allow(non_snake_case, clippy::type_complexity, clippy::too_many_arguments)]
 
 use super::prde::param_risch_de;
 use super::rde::{rational_roots, risch_de};

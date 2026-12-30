@@ -241,7 +241,7 @@ pub fn solve_rde_on_curve(
     if e.is_zero(a) {
         return Ok(Some(e.zero()));
     }
-    let (k_field, r, kx, n) = (&e.k, &e.r, &e.kx, e.n);
+    let (k_field, r, kx) = (&e.k, &e.r, &e.kx);
     let coordinates: Vec<Fraction> = e.coordinates(a, basis)?;
     let mut d_a: KPoly = r.one();
     for c in &coordinates {
@@ -288,9 +288,8 @@ pub fn solve_rde_on_curve(
     }
     let x_poly: KPoly = vec![k_field.one(), k_field.zero()];
     let mut rows: Vec<Vec<Number>> = Vec::new();
-    for l in 0..n {
+    for (l, a_l) in a.coefficients.iter().enumerate() {
         crate::timeout::check()?;
-        let a_l: &Fraction = &a.coefficients[l];
         // the common denominator of the coordinate l of every column and of a
         let mut common: KPoly = r.one();
         for i in &used {

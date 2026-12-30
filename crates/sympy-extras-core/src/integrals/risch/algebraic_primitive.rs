@@ -984,8 +984,8 @@ fn integrate_components(
 /// radicands (in their irreducible factors over the rationals, which have distinct
 /// roots) in `(Z/N)^P`; it is at most the degree over `Q(x)`, itself at most the product
 /// of the indices, and the three are equal exactly when the radicals are independent
-/// and the field is regular. A constant such as `cbrt(2)`, the quotient of `cbrt(2*x**2
-/// - 2)` and `cbrt(x**2 - 1)`, would make the linear algebra over the rationals miss
+/// and the field is regular. A constant such as `cbrt(2)`, the quotient of
+/// `cbrt(2*x**2 - 2)` and `cbrt(x**2 - 1)`, would make the linear algebra over the rationals miss
 /// solutions.
 pub fn radical_degree(exprs: &[Basic], x: &Basic) -> PolyResult<Option<i64>> {
     let mut indices: Vec<(Basic, Int)> = Vec::new();
