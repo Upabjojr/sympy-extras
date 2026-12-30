@@ -6355,9 +6355,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             if a.is_empty() {
                 shown(&st::settings())
             } else {
-                let given = |i: usize| -> Option<&Basic> {
-                    a.get(i).filter(|b| !matches!(b.head(), Head::Tuple))
-                };
+                let given = |i: usize| -> Option<&Basic> { a.get(i).filter(|b| !matches!(b.head(), Head::Tuple)) };
                 let float = |b: &Basic| b.to_string().parse::<f64>().unwrap_or(f64::NAN);
                 let changes = st::Changes {
                     numerical_checks: given(0).map(|b| matches!(b.head(), Head::BooleanTrue)),

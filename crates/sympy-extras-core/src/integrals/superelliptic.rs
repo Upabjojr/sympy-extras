@@ -461,7 +461,7 @@ fn character_degrees(n: u64, d: u64) -> Vec<usize> {
 fn character_depth(n: u64, d: u64) -> u64 {
     character_degrees(n, d)
         .into_iter()
-        .map(|degree| (degree as u64 + 1) / 2)
+        .map(|degree| (degree as u64).div_ceil(2))
         .max()
         .unwrap_or(0)
 }
@@ -1445,7 +1445,7 @@ mod tests {
         for (p, n, prime) in [
             (quartic.clone(), 4, 13),
             (rationals(&[2, 0, 1, 0, 3]), 4, 5),
-            (rationals(&[3, 1, 0, 1]), 3, 13),
+            (rationals(&[3, 1, 0, 1]), 3, 7),
             (rationals(&[1, 0, 2, 1, 1]), 3, 7),
         ] {
             assert_eq!(
