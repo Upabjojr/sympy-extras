@@ -101,27 +101,32 @@ Examples
 """
 from __future__ import annotations
 
+import math
+from fractions import Fraction
 from itertools import product as cartesian
 from typing import Callable, Final, Optional, Sequence
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
+from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.function import expand
-from sympy_extras.core.mul import mul
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import sqrt
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Log, exp
 from sympy_extras.functions.special.bessel import besseli, besselj, besselk, bessely
 from sympy_extras.functions.special.hyper import hyper
+from sympy_extras.polys.euclidtools import dup_qq_gcd
 from sympy_extras.polys.polytools import sqf_list
 
 from .kovacic import normal_form
-from .linear_ode import _FAILURES, UPoly, _factor_list, _normal, _replaced
+from .linear_ode import _FAILURES, UPoly, _factor_list, _logarithmic_part, _normal, _replaced
 from .special import _sqrt_parameter, _tidy, _whittaker_second, _without_constant
 
-__all__ = ['pullback_solutions', 'bessel_pullback', 'whittaker_pullback', 'BesselPullback', 'WhittakerPullback']
+__all__ = ['pullback_solutions', 'bessel_pullback', 'whittaker_pullback', 'BesselPullback', 'WhittakerPullback',
+           'bessel_invariant', 'whittaker_invariant', 'projective_gauge', 'Gauge']
 
 _ZERO: Final[Expr] = Integer(0)
 _ONE: Final[Expr] = Integer(1)
@@ -887,19 +892,653 @@ def whittaker_pullback(r: Expr, x: Symbol) -> Optional[WhittakerPullback]:
 
 
 # ---------------------------------------------------------------------------
+# gauge transformations
+
+def _logarithmic(invariant: _Invariant, singular: _Singular, delta: int) -> Optional[bool]:
+    """Whether the solutions of ``z'' = r z`` have a logarithm at a
+    regular singular point with the integer exponent difference ``delta >=
+    0`` (Frobenius: the recurrence of the smaller exponent `(1 -
+    \\delta)/2` is obstructed at the step ``delta``); ``None`` when the
+    expansion fails."""
+    if singular.order == 1 or delta == 0:
+        return True
+    place = singular.place
+    found = _laurent(invariant.num, invariant.den, place, -4 if place.at_infinity else 0, delta + 1)
+    if found is None or found[0] != -2:
+        return None
+    r = found[1]
+    rho = Rational(1 - delta, 2)
+    c: list[Expr] = [_ONE]
+    for k in range(1, delta + 1):
+        rhs = _normal(add(*[place.mul(r[i], c[k - i]) for i in range(1, k + 1)]))
+        if k == delta:
+            return not place.is_zero(rhs)
+        inverse = place.inverse((rho + k)*(rho + k - 1) - r[0])
+        if inverse is None:
+            return None
+        c.append(place.mul(rhs, inverse))
+    return None
+
+
+def _integer(e: Expr) -> bool:
+    return isinstance(_normal(e), Integer)
+
+
+def _exponent_difference(singular: _Singular) -> Optional[Expr]:
+    if singular.A is None:
+        return None
+    return _sqrt_parameter(_normal(1 + 4*singular.A))
+
+
+def _bessel_gauge_candidates(invariant: _Invariant) -> list[tuple[Expr, Expr]]:
+    """Candidates ``(f, nu)`` for an equation gauge equivalent to the
+    pullback of Bessel's equation by ``sqrt(f)``, from what a gauge
+    transformation keeps: the exponential parts at the irregular points
+    (the terms of ``sqrt(-r)`` below ``t**-1``: the coefficients of ``f``
+    below ``t**(-m/2)``, the others unknown) and the exponent differences
+    modulo the integers at the zeros of ``f`` (the regular singular points
+    of a non-integer exponent difference, or of a logarithm: then ``nu``
+    is an integer); the unknowns from the zeros, which must account for
+    all the poles of ``f``."""
+    x = invariant.x
+    parts: list[Expr] = []
+    unknowns: list[Symbol] = []
+    den = UPoly({0: _ONE}, x)
+    total = 0
+    for singular in invariant.irregular:
+        place = singular.place
+        m = singular.order - 2
+        total += m*place.degree
+        top = (m + 1)//2
+        found = invariant.expansion(singular, top)
+        if found is None:
+            return []
+        rho = [place.reduce(-v) for v in found]
+        c = rho[0]
+        inverse = place.inverse(c)
+        if inverse is None:
+            return []
+        sigma = _sqrt_series([_ZERO] + [place.mul(rho[j], inverse) for j in range(1, top)], place)
+        a = {j: place.reduce(2*sigma[j]/(2*j - m)) for j in range(top)}
+        known: dict[int, Expr] = {}
+        for s in range(top):
+            known[s - m] = place.mul(c, add(*[place.mul(a[i], a[s - i]) for i in range(s + 1)]))
+        parts.append(place.polar_sum(known))
+        for e in range(-(m//2), 0):
+            us = [Dummy('u') for _ in range(place.degree)]
+            unknowns.extend(us)
+            coefficient: Expr = add(*[us[i]*place.theta**i for i in range(place.degree)]) \
+                if place.modulus is not None else us[0]
+            parts.append(place.polar_sum({e: coefficient}))
+        if place.q is not None:
+            den = _times(den, _power(place.q, m))
+    if not parts:
+        return []
+    c0 = Dummy('c0')
+    unknowns.append(c0)
+    ansatz = _Ansatz(add(*parts) + c0, den, unknowns, x)
+    zeros: list[tuple[_Singular, Expr]] = []
+    for singular in invariant.regular:
+        delta = _exponent_difference(singular)
+        if delta is None:
+            return []
+        if singular.order == 1:
+            zeros.append((singular, _ONE))
+            continue
+        d = _normal(delta)
+        if isinstance(d, Integer):
+            logarithm = _logarithmic(invariant, singular, abs(int(d)))
+            if logarithm is None:
+                return []
+            if not logarithm:
+                continue      # an apparent singularity
+        zeros.append((singular, d))
+    if not zeros:
+        return []
+    candidates: list[tuple[Expr, Expr]] = []
+    ranges = [range(1, total//s.place.degree + 1) for s, _ in zeros]
+    for orders in cartesian(*ranges):
+        if sum(k*s.place.degree for k, (s, _) in zip(orders, zeros)) != total:
+            continue
+        integral = [d for (s, d) in zeros if isinstance(d, Integer)]
+        nus: list[Expr]
+        if integral:
+            nus = [_ZERO]
+        else:
+            k0, d0 = orders[0], zeros[0][1]
+            nus = [_normal((d0 + j)/k0) for j in range(k0)]
+        for nu in nus:
+            if not all(_integer(k*nu - d) or _integer(k*nu + d) for k, (_, d) in zip(orders, zeros)):
+                continue
+            equations: list[Expr] = []
+            for k, (point, _) in zip(orders, zeros):
+                equations.extend(_zero_conditions(ansatz, point, k))
+            solution = _linear_solution(equations, ansatz.unknowns)
+            if solution is None:
+                continue
+            f = _normal(_replaced(ansatz.f, {u: v for u, v in solution.items()}))
+            if any(u in f.free_symbols for u in ansatz.unknowns) or _is_constant(f, x):
+                continue
+            candidates.append((f, nu))
+    return candidates
+
+
+def _local_square_residue(invariant: _Invariant, singular: _Singular) -> Optional[Expr]:
+    """The square of the coefficient of ``t**-1`` in ``sqrt(r)`` at an
+    irregular point of even order (the exponents of the formal solutions
+    are it plus ``order/4``)."""
+    place = singular.place
+    n = singular.order
+    found = invariant.expansion(singular, n//2)
+    if found is None:
+        return None
+    inverse = place.inverse(found[0])
+    if inverse is None:
+        return None
+    sigma = _sqrt_series([_ZERO] + [place.mul(found[j], inverse) for j in range(1, n//2)], place)
+    value = place.mul(found[0], place.mul(sigma[-1], sigma[-1]))
+    return None if value.has(place.theta) else value
+
+
+class _LocalPair:
+    """The local exponents at a place of ``z'' = r z`` and ``w'' = s w``:
+    the exponent differences at a regular (or ordinary) point, or the
+    order ``n`` and the absolute values of the coefficients of ``t**-1`` in
+    ``sqrt(r)`` and ``sqrt(s)`` at an irregular point (the formal
+    solutions are ``exp(+-Q) t**(+-c + n/4)``)."""
+
+    def __init__(self, irregular: bool, order: int, first: Expr, second: Expr) -> None:
+        self.irregular: Final[bool] = irregular
+        self.order: Final[int] = order
+        self.first: Final[Expr] = first
+        self.second: Final[Expr] = second
+
+    def sums(self) -> list[Expr]:
+        """The exponents of the products ``z_i w_j`` (those whose
+        exponential parts cancel at an irregular point; a lower bound of
+        them at a point of odd order, where they are in ``t**(1/2)``)."""
+        if self.irregular:
+            half = Rational(self.order, 2)
+            if self.order % 2:
+                return [half]
+            return [_normal(half + a*self.first + b*self.second) for a in (1, -1) for b in (1, -1)]
+        return [_normal(1 + (a*self.first + b*self.second)/2) for a in (1, -1) for b in (1, -1)]
+
+    def shifts(self) -> list[Expr]:
+        """The shifts ``e`` in ``{0, 1/2}`` with an integer exponent of
+        ``B = (z_i w_j)/sqrt(R)``, ``R`` of order ``2 e`` here."""
+        if self.irregular and self.order % 2:
+            return [_ZERO, _HALF]
+        return [e for e in (_ZERO, _HALF) if any(_integer(v - e) for v in self.sums())]
+
+    def bound(self, shift: Expr) -> Optional[int]:
+        """A lower bound of the order of ``B`` for the order ``shift`` of
+        ``1/sqrt(R)`` (the integer exponents; at an irregular point of
+        odd order, the floor of the exponent of the products); ``None``
+        when no exponent of ``B`` can be an integer. An exponent with a
+        parameter is not an integer (parameters are generic)."""
+        values: list[int] = []
+        for v in self.sums():
+            w = _normal(v + shift)
+            if not isinstance(w, Rational):
+                continue
+            if self.irregular and self.order % 2:
+                values.append(int(math.floor(w)))
+            elif isinstance(w, Integer):
+                values.append(int(w))
+        return min(values) if values else None
+
+
+def _local_pair(r_invariant: _Invariant, at_r: Optional[_Singular], s_invariant: _Invariant,
+                at_s: Optional[_Singular]) -> Optional[_LocalPair]:
+    irregular_r = at_r is not None and at_r in r_invariant.irregular
+    irregular_s = at_s is not None and at_s in s_invariant.irregular
+    if irregular_r or irregular_s:
+        if not (irregular_r and irregular_s) or at_r is None or at_s is None or at_r.order != at_s.order:
+            return None
+        if at_r.order % 2:
+            return _LocalPair(True, at_r.order, _ZERO, _ZERO)
+        square_r = _local_square_residue(r_invariant, at_r)
+        square_s = _local_square_residue(s_invariant, at_s)
+        if square_r is None or square_s is None:
+            return None
+        return _LocalPair(True, at_r.order, _sqrt_parameter(square_r), _sqrt_parameter(square_s))
+    deltas: list[Expr] = []
+    for point in (at_r, at_s):
+        if point is None:
+            deltas.append(_ONE)
+            continue
+        delta = _exponent_difference(point)
+        if delta is None:
+            return None
+        deltas.append(delta)
+    return _LocalPair(False, 2, deltas[0], deltas[1])
+
+
+def _local_pairs(r_invariant: _Invariant, s_invariant: _Invariant
+                 ) -> Optional[tuple[list[tuple[UPoly, _LocalPair]], _LocalPair]]:
+    """The local exponents at the finite singular places of ``r`` or ``s``
+    and at infinity; ``None`` when they cannot be equivalent (an
+    irregular point of one only, or of different orders)."""
+    places: dict[Expr, tuple[UPoly, Optional[_Singular], Optional[_Singular]]] = {}
+    at_infinity: list[Optional[_Singular]] = [None, None]
+    for which, invariant in ((0, r_invariant), (1, s_invariant)):
+        for singular in invariant.irregular + invariant.regular:
+            q = singular.place.q
+            if q is None:
+                at_infinity[which] = singular
+                continue
+            entry = places.get(q.as_expr(), (q, None, None))
+            places[q.as_expr()] = (q, singular, entry[2]) if which == 0 else (q, entry[1], singular)
+    found: list[tuple[UPoly, _LocalPair]] = []
+    for q, at_r, at_s in places.values():
+        pair = _local_pair(r_invariant, at_r, s_invariant, at_s)
+        if pair is None or not pair.shifts():
+            return None
+        found.append((q, pair))
+    infinity = _local_pair(r_invariant, at_infinity[0], s_invariant, at_infinity[1])
+    if infinity is None:
+        return None
+    return found, infinity
+
+
+class Gauge:
+    """``z = sqrt(R) (A w + B w')`` with ``R, A, B`` rational: a solution of
+    ``z'' = r z`` for each solution ``w`` of ``w'' = s w``."""
+
+    def __init__(self, R: Expr, A: Expr, B: Expr) -> None:
+        self.R: Final[Expr] = R
+        self.A: Final[Expr] = A
+        self.B: Final[Expr] = B
+
+    def __repr__(self) -> str:
+        return "Gauge(%s, %s, %s)" % (self.R, self.A, self.B)
+
+
+def _binomial(n: int, k: int) -> int:
+    value = 1
+    for i in range(k):
+        value = value*(n - i)//(i + 1)
+    return value
+
+
+# exact rational arithmetic at sample points (the coefficients rational numbers)
+
+_Series = list[Fraction]
+
+
+def _fractions(p: UPoly) -> Optional[list[Fraction]]:
+    """The coefficients of ``p`` from the constant term, as fractions."""
+    found: list[Fraction] = []
+    for k in range(p.degree() + 1):
+        c = p.coeff(k)
+        if not isinstance(c, Rational):
+            return None
+        numerator, denominator = c.as_numer_denom()
+        if not isinstance(numerator, Integer) or not isinstance(denominator, Integer):
+            return None
+        found.append(Fraction(int(numerator), int(denominator)))
+    return found
+
+
+def _shifted(p: Sequence[Fraction], x0: Fraction, length: int) -> _Series:
+    """The first coefficients of ``p(x0 + t)``."""
+    coefficients = list(p)
+    found: _Series = []
+    for _ in range(length):
+        # one synthetic division by (x - x0): the remainder is the next coefficient
+        remainder = Fraction(0)
+        quotient: list[Fraction] = []
+        for c in reversed(coefficients):
+            remainder = remainder*x0 + c
+            quotient.append(remainder)
+        found.append(quotient[-1] if quotient else Fraction(0))
+        coefficients = list(reversed(quotient[:-1]))
+    return found
+
+
+def _series_product(a: _Series, b: _Series, length: int) -> _Series:
+    return [sum((a[i]*b[k - i] for i in range(k + 1) if i < len(a) and k - i < len(b)), Fraction(0))
+            for k in range(length)]
+
+
+def _series_quotient(a: _Series, b: _Series, length: int) -> Optional[_Series]:
+    if not b or b[0] == 0:
+        return None
+    found: _Series = []
+    for k in range(length):
+        value = a[k] if k < len(a) else Fraction(0)
+        for i in range(1, min(k, len(b) - 1) + 1):
+            value -= b[i]*found[k - i]
+        found.append(value/b[0])
+    return found
+
+
+def _series_derivative(a: _Series) -> _Series:
+    return [k*a[k] for k in range(1, len(a))]
+
+
+_Poly = list[Fraction]
+
+
+def _trim(p: _Poly) -> _Poly:
+    while p and p[-1] == 0:
+        p = p[:-1]
+    return p
+
+
+def _poly_add(a: _Poly, b: _Poly) -> _Poly:
+    n = max(len(a), len(b))
+    return _trim([(a[i] if i < len(a) else Fraction(0)) + (b[i] if i < len(b) else Fraction(0)) for i in range(n)])
+
+
+def _poly_scale(a: _Poly, c: Fraction) -> _Poly:
+    return _trim([c*v for v in a])
+
+
+def _poly_mul(a: _Poly, b: _Poly) -> _Poly:
+    if not a or not b:
+        return []
+    found = [Fraction(0)]*(len(a) + len(b) - 1)
+    for i, u in enumerate(a):
+        if u:
+            for j, v in enumerate(b):
+                found[i + j] += u*v
+    return _trim(found)
+
+
+def _poly_diff(a: _Poly) -> _Poly:
+    return _trim([k*a[k] for k in range(1, len(a))])
+
+
+def _poly_divmod(a: _Poly, b: _Poly) -> tuple[_Poly, _Poly]:
+    remainder = list(a)
+    if len(remainder) < len(b):
+        return [], _trim(remainder)
+    quotient = [Fraction(0)]*(len(remainder) - len(b) + 1)
+    lead = b[-1]
+    for k in range(len(quotient) - 1, -1, -1):
+        c = remainder[k + len(b) - 1]/lead
+        quotient[k] = c
+        if c:
+            for i, v in enumerate(b):
+                remainder[k + i] -= c*v
+    return _trim(quotient), _trim(remainder[:len(b) - 1])
+
+
+def _poly_gcd(a: _Poly, b: _Poly) -> _Poly:
+    """The monic gcd (modular, through the integers)."""
+    if len(a) <= 1 or len(b) <= 1:
+        return [Fraction(1)] if a or b else []
+    return list(reversed(dup_qq_gcd(list(reversed(a)), list(reversed(b)))))
+
+
+class _RationalFunction:
+    """A rational function with rational coefficients (lists of fractions
+    from the constant term, the denominator monic and prime to the
+    numerator): exact arithmetic and Taylor expansions at rational
+    points."""
+
+    def __init__(self, num: _Poly, den: _Poly) -> None:
+        num, den = _trim(num), _trim(den)
+        if not num:
+            den = [Fraction(1)]
+        else:
+            g = _poly_gcd(num, den)
+            if len(g) > 1:
+                num, den = _poly_divmod(num, g)[0], _poly_divmod(den, g)[0]
+        lead = den[-1]
+        self.num: Final[_Poly] = _poly_scale(num, 1/lead)
+        self.den: Final[_Poly] = _poly_scale(den, 1/lead)
+
+    @staticmethod
+    def of(e: Expr, x: Symbol) -> Optional[_RationalFunction]:
+        num, den = _normal(e).as_numer_denom()
+        try:
+            a, b = _fractions(_upoly(num, x)), _fractions(_upoly(den, x))
+        except ValueError:
+            return None
+        return None if a is None or b is None or not _trim(b) else _RationalFunction(a, b)
+
+    @staticmethod
+    def constant(c: Fraction) -> _RationalFunction:
+        return _RationalFunction([c], [Fraction(1)])
+
+    def __add__(self, other: _RationalFunction) -> _RationalFunction:
+        if self.den == other.den:
+            return _RationalFunction(_poly_add(self.num, other.num), self.den)
+        return _RationalFunction(_poly_add(_poly_mul(self.num, other.den), _poly_mul(other.num, self.den)),
+                                 _poly_mul(self.den, other.den))
+
+    def __neg__(self) -> _RationalFunction:
+        return _RationalFunction(_poly_scale(self.num, Fraction(-1)), self.den)
+
+    def __sub__(self, other: _RationalFunction) -> _RationalFunction:
+        return self + (-other)
+
+    def __mul__(self, other: _RationalFunction) -> _RationalFunction:
+        return _RationalFunction(_poly_mul(self.num, other.num), _poly_mul(self.den, other.den))
+
+    def scaled(self, c: Fraction) -> _RationalFunction:
+        return _RationalFunction(_poly_scale(self.num, c), self.den)
+
+    def inverse(self) -> _RationalFunction:
+        return _RationalFunction(self.den, self.num)
+
+    def diff(self) -> _RationalFunction:
+        return _RationalFunction(_poly_add(_poly_mul(_poly_diff(self.num), self.den),
+                                           _poly_scale(_poly_mul(self.num, _poly_diff(self.den)), Fraction(-1))),
+                                 _poly_mul(self.den, self.den))
+
+    @property
+    def is_zero(self) -> bool:
+        return not self.num
+
+    def as_expr(self, x: Symbol) -> Expr:
+        def expression(p: _Poly) -> Expr:
+            return add(*[Rational(c.numerator, c.denominator)*x**k for k, c in enumerate(p)])
+        return _normal(expression(self.num)/expression(self.den))
+
+    def taylor(self, x0: Fraction, length: int) -> Optional[_Series]:
+        return _series_quotient(_shifted(self.num, x0, length), _shifted(self.den, x0, length), length)
+
+
+def _rational_gauge(r: _RationalFunction, s: _RationalFunction, R: _RationalFunction,
+                    B: _RationalFunction) -> Optional[tuple[_RationalFunction, _RationalFunction]]:
+    """``(A, B)`` of the map with ``B`` (with ``A`` from it), when it is one,
+    in exact rational arithmetic: the two equations of
+    :func:`_checked_gauge` hold and the determinant is nonzero."""
+    d = s - r
+    if d.is_zero:
+        return None
+    sigma = r + s
+    rho = R.diff()*R.inverse().scaled(Fraction(1, 2))
+    Y = [_RationalFunction.constant(Fraction(1))]
+    for _ in range(3):
+        Y.append(Y[-1].diff() + rho*Y[-1])
+    B1 = B.diff()
+    B2 = B1.diff()
+    B3 = B2.diff()
+    three = Fraction(3)
+    T = B3 + Y[1]*B2.scaled(three) + Y[2]*B1.scaled(three) + Y[3]*B \
+        - sigma*(B1 + Y[1]*B).scaled(Fraction(2)) - sigma.diff()*B
+    A = (B1 + Y[1]*B).scaled(Fraction(-1, 2)) + T*d.inverse().scaled(Fraction(1, 2))
+    A1 = A.diff()
+    first = (A1 + rho*A).scaled(Fraction(2)) + B*s + B2 + rho*B1.scaled(Fraction(2)) + Y[2]*B - r*B
+    if not first.is_zero:
+        return None
+    second = A1.diff() + rho*A1.scaled(Fraction(2)) + Y[2]*A + B1*s + B*s.diff() + rho*B*s \
+        + (A + B1 + rho*B)*s - r*A
+    if not second.is_zero:
+        return None
+    if (A*(A + B1 + rho*B) - B*(A1 + rho*A + B*s)).is_zero:
+        return None
+    return A, B
+
+
+def _sample_points(count: int, avoid: Sequence[_RationalFunction]) -> list[Fraction]:
+    points: list[Fraction] = []
+    k = 0
+    while len(points) < count:
+        k += 1
+        x0 = Fraction(k, 7) - Fraction(3, 2) if k % 2 else Fraction(-k, 11) + Fraction(2, 3)
+        if all(_shifted(f.den, x0, 1)[0] != 0 for f in avoid):
+            points.append(x0)
+    return points
+
+
+def _rational_gauge_numerators(rf: _RationalFunction, sf: _RationalFunction, R: Expr, Q: Expr, degree: int,
+                               x: Symbol) -> Optional[list[list[Fraction]]]:
+    """The polynomials ``P`` of degree at most ``degree`` (coefficient
+    lists) with ``B = P/Q`` a solution of the operator of order four
+    divided by ``sqrt(R)``, on rational coefficients, from its values at
+    enough rational points computed exactly (the candidates are checked
+    exactly afterwards); ``None`` when a coefficient is not rational."""
+    rhof, qf = _RationalFunction.of(R.diff(x)/(2*R), x), _RationalFunction.of(_ONE/Q, x)
+    if rhof is None or qf is None:
+        return None
+    unknowns = degree + 1
+    rows: list[list[Fraction]] = []
+    for x0 in _sample_points(2*unknowns + 12, [rf, sf, rhof, qf]):
+        tr, ts, trho, tq = rf.taylor(x0, 4), sf.taylor(x0, 4), rhof.taylor(x0, 5), qf.taylor(x0, 6)
+        if tr is None or ts is None or trho is None or tq is None:
+            return None
+        sigma = [tr[k] + ts[k] for k in range(3)]
+        sigma = [sigma[0], sigma[1], 2*sigma[2]]          # values of sigma, sigma', sigma''
+        d = [ts[0] - tr[0], ts[1] - tr[1]]                 # values of d, d'
+        # Y_k = g^(k)/g as series: Y_0 = 1, Y_(k+1) = Y_k' + rho Y_k
+        Y: list[_Series] = [[Fraction(1)] + [Fraction(0)]*5]
+        for _ in range(4):
+            Y.append([a + b for a, b in zip(_series_derivative(Y[-1]) + [Fraction(0)],
+                                            _series_product(trho, Y[-1], 6))])
+        y = [series[0] for series in Y]
+        row: list[Fraction] = []
+        power: _Series = [Fraction(1)] + [Fraction(0)]*5            # x**j at x0 + t
+        for j in range(unknowns):
+            series = _series_product(power, tq, 6)
+            b = [series[k]*math.factorial(k) for k in range(5)]
+            beta = [sum((_binomial(k, l)*y[l]*b[k - l] for l in range(k + 1)), Fraction(0)) for k in range(5)]
+            value = d[0]*(beta[4] - 2*sigma[0]*beta[2] - 3*sigma[1]*beta[1] - sigma[2]*beta[0]) \
+                - d[1]*(beta[3] - 2*sigma[0]*beta[1] - sigma[1]*beta[0]) + d[0]**3*beta[0]
+            row.append(value)
+            power = _series_product(power, [x0, Fraction(1)], 6)
+        rows.append(row)
+    return _fraction_nullspace(rows, unknowns)
+
+
+def _fraction_nullspace(rows: list[list[Fraction]], columns: int) -> list[list[Fraction]]:
+    rows = [list(row) for row in rows]
+    pivots: list[int] = []
+    rank = 0
+    for column in range(columns):
+        found = next((i for i in range(rank, len(rows)) if rows[i][column] != 0), None)
+        if found is None:
+            continue
+        rows[rank], rows[found] = rows[found], rows[rank]
+        lead = rows[rank][column]
+        rows[rank] = [v/lead for v in rows[rank]]
+        for i in range(len(rows)):
+            if i != rank and rows[i][column] != 0:
+                factor = rows[i][column]
+                rows[i] = [a - factor*b for a, b in zip(rows[i], rows[rank])]
+        pivots.append(column)
+        rank += 1
+    basis: list[list[Fraction]] = []
+    for free in range(columns):
+        if free in pivots:
+            continue
+        vector = [Fraction(0)]*columns
+        vector[free] = Fraction(1)
+        for i, column in enumerate(pivots):
+            vector[column] = -rows[i][free]
+        basis.append(vector)
+    return basis
+
+
+def projective_gauge(r: Expr, s: Expr, x: Symbol) -> Optional[Gauge]:
+    """A map ``w -> sqrt(R) (A w + B w')`` from the solutions of ``w'' = s
+    w`` onto those of ``z'' = r z`` (``R, A, B`` rational), or ``None``.
+
+    ``B_1 = sqrt(R) B`` is a combination of the products ``z_i w_j`` of
+    the solutions: it solves the operator of order four `d (T B_1)' - d'
+    T B_1 + d^3 B_1 = 0`, `T B = B''' - 2 \\sigma B' - \\sigma' B`, `d = s - r`,
+    `\\sigma = r + s` (from `2 A' + B s + B'' = r B` and `A'' + (B s)' + (A
+    + B') s = r A` for `z = A w + B w'`), and `A_1 = -B_1'/2 + T B_1/(2 d)`.
+    The exponents of ``B_1`` at a point are the sums of those of the two
+    equations (of the formal solutions with opposite exponential parts at
+    an irregular point): they decide where ``R`` has a factor (where they
+    are integers plus a half; both are tried where both are possible) and
+    bound the orders of ``B``, its denominator ``Q`` and the degree of its
+    numerator ``P``, which comes from the exact values of the operator at
+    enough rational points (a linear system over the rationals; every
+    solution is then checked exactly, in rational arithmetic, with its
+    determinant `A (A + B') - B (A' + B s)` (times `R`) nonzero).
+
+    Only for ``r`` and ``s`` with rational numbers for coefficients:
+    ``None`` with parameters or algebraic numbers (the general algorithm,
+    :func:`~sympy_extras.solvers.linear_ode.rational_solutions` of the
+    operator, takes minutes there).
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.solvers.special_pullbacks import projective_gauge
+    >>> x = Symbol('x')
+    >>> projective_gauge(-1 + 3/(4*x**2), -1 - 1/(4*x**2), x)    # J_1 and J_0
+    Gauge(1, -1/(2*x), 1)
+    """
+    if _normal(s - r) == _ZERO:
+        return Gauge(_ONE, _ONE, _ZERO)
+    r_invariant, s_invariant = _Invariant(r, x), _Invariant(s, x)
+    if not r_invariant.valid or not s_invariant.valid:
+        return None
+    local = _local_pairs(r_invariant, s_invariant)
+    if local is None:
+        return None
+    finite, infinity = local
+    rf, sf = _RationalFunction.of(r, x), _RationalFunction.of(s, x)
+    if rf is None or sf is None:
+        return None
+    for combination in cartesian(*[pair.shifts() for _, pair in finite]):
+        R: Expr = mul(*[q.as_expr() for (q, _), e in zip(finite, combination) if e != _ZERO])
+        degree_R = sum(q.degree() for (q, _), e in zip(finite, combination) if e != _ZERO)
+        Q: Expr = _ONE
+        lower_bounds = [pair.bound(-e) for (_, pair), e in zip(finite, combination)]
+        at_infinity = infinity.bound(Rational(degree_R, 2))
+        if at_infinity is None or any(lower is None for lower in lower_bounds):
+            continue
+        for (q, _), lower in zip(finite, lower_bounds):
+            if lower is not None and lower < 0:
+                Q = Q*q.as_expr()**(-lower)
+        Q = expand(Q)
+        degree = _upoly(Q, x).degree() - (at_infinity - 2)
+        if degree < 0:
+            continue
+        numerators = _rational_gauge_numerators(rf, sf, R, Q, degree, x)
+        Rf, Qf = _RationalFunction.of(R, x), _RationalFunction.of(Q, x)
+        if numerators is None or Rf is None or Qf is None:
+            continue
+        for vector in numerators:
+            mapped = _rational_gauge(rf, sf, Rf, _RationalFunction(vector, Qf.num))
+            if mapped is not None:
+                return Gauge(R, mapped[0].as_expr(x), mapped[1].as_expr(x))
+    return None
+
+
+# ---------------------------------------------------------------------------
 # the solutions
 
 def _exp_integral(h: Expr, x: Symbol) -> Optional[Expr]:
     """``exp(Integral(h))`` up to a constant for a rational ``h``: the
-    logarithms of the antiderivative as powers."""
+    logarithms of the antiderivative as powers (those of the irreducible
+    factors of the denominator with a numeric residue first, without
+    their ``RootSum``)."""
     from sympy_extras.integrals.indefinite import closed_antiderivative
-    h = _normal(h)
+    first, h = _logarithmic_part(_normal(h), x)
     if h == _ZERO:
-        return _ONE
+        return first
     integral = closed_antiderivative(h, x)
     if integral is None:
         return None
-    powers: list[Expr] = []
+    powers: list[Expr] = [first]
     rest: list[Expr] = []
     for term in Add.make_args(expand(integral)):
         coefficient, factor = term.as_independent(x, as_Add=False)
@@ -980,6 +1619,53 @@ def bessel_solutions_of(found: BesselPullback, p: Expr, x: Symbol) -> Optional[l
     return [_finished(prefactor*s, x) for s in pair]
 
 
+
+def _rational_part(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
+    """``(R, E)`` with ``e = R*E``, ``R`` the product of the factors of
+    ``e`` rational in ``x`` (normalised together with other rational
+    functions, which ``cancel`` does not do across powers of ``x``
+    with fractional exponents)."""
+    rational: list[Expr] = []
+    rest: list[Expr] = []
+    for factor in Mul.make_args(e):
+        (rational if factor.is_rational_function(x) else rest).append(factor)
+    return mul(*rational), mul(*rest)
+
+
+def _bessel_gauge_solutions(f: Expr, nu: Expr, gauge: Gauge, p: Expr, x: Symbol) -> Optional[list[Expr]]:
+    """``exp(-Integral(p)/2) sqrt(R) (A w + B w')`` for the normal form
+    solutions ``w = sqrt(f/f') Z_nu(sqrt(f))``: ``Z_nu' = Z_(nu - 1) -
+    nu/t Z_nu`` (``J``, ``Y``, ``I``; ``-K_(nu - 1) - nu/t K_nu``) gives
+    ``E (P Z_nu(t) +- Q t Z_(nu - 1)(t))``, ``P = A + B (lambda - nu
+    f'/(2 f))``, ``Q = B f'/(2 f)``, ``lambda = (f'/f - f''/f')/2``."""
+    f1 = f.diff(x)
+    lam = (f1/f - f1.diff(x)/f1)/2
+    slope = f1/(2*f)
+    R = gauge.R
+    prefactor = _exp_integral(-p/2 + R.diff(x)/(2*R) + lam, x)
+    if prefactor is None:
+        return None
+    P = _normal(gauge.A + gauge.B*(lam - nu*slope))
+    Q = _normal(gauge.B*slope)
+    if _negative(f, x):
+        t = _square_root(-f, x)
+        pairs = [(besseli(nu, t), besseli(nu - 1, t)), (besselk(nu, t), -besselk(nu - 1, t))]
+    else:
+        t = _square_root(f, x)
+        pairs = [(besselj(nu, t), besselj(nu - 1, t)), (bessely(nu, t), bessely(nu - 1, t))]
+    rational, rest = _rational_part(prefactor, x)
+    rational_t, rest_t = _rational_part(t, x)
+    found: list[Expr] = []
+    for first, second in pairs:
+        terms = rest*add(_normal(rational*P)*first, _normal(rational*Q*rational_t)*rest_t*second)
+        try:
+            terms = factor_terms(terms)
+        except (*_FAILURES, ArithmeticError):
+            pass
+        found.append(_without_constant(terms, x))
+    return found
+
+
 def whittaker_solutions_of(found: WhittakerPullback, p: Expr, x: Symbol) -> Optional[list[Expr]]:
     """The two solutions ``exp(Integral(h)) M_{kappa, +-mu}(f)`` (``W``
     for the second where ``2 mu`` is an integer; see the module) of ``y''
@@ -1055,4 +1741,22 @@ def pullback_solutions(a: Expr, b: Expr, c: Expr, x: Symbol) -> Optional[list[Ex
     whittaker = whittaker_pullback(r, x)
     if whittaker is not None:
         return whittaker_solutions_of(whittaker, p, x)
+    from sympy_extras._timeout import attempt
+    from sympy_extras.settings import settings
+    return attempt(lambda: _gauge_solutions(r, p, x), settings.timeout, native=True)
+
+
+def _gauge_solutions(r: Expr, p: Expr, x: Symbol) -> Optional[list[Expr]]:
+    """The solutions through a gauge transformation of a pullback of
+    Bessel's equation."""
+    if _RationalFunction.of(r, x) is None:
+        return None
+    invariant = _Invariant(r, x)
+    if not invariant.valid:
+        return None
+    for f, nu in _bessel_gauge_candidates(invariant):
+        s = bessel_invariant(f, _normal(nu**2), x)
+        gauge = projective_gauge(r, s, x)
+        if gauge is not None:
+            return _bessel_gauge_solutions(f, nu, gauge, p, x)
     return None

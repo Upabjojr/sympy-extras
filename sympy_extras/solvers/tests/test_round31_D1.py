@@ -12,7 +12,7 @@ from typing import Optional
 
 import mpmath
 
-from sympy_extras.core import Integer, Rational, Symbol
+from sympy_extras.core import Integer, Rational, Symbol, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import Float, I
@@ -20,8 +20,8 @@ from sympy_extras.functions import exp
 from sympy_extras.functions.special.bessel import BesselJ, besseli, besselj, besselk, bessely
 from sympy_extras.solvers.linear_ode import _normal
 from sympy_extras.solvers.special_pullbacks import (BesselPullback, WhittakerPullback, bessel_invariant,
-                                                    bessel_pullback, pullback_solutions, whittaker_invariant,
-                                                    whittaker_pullback)
+                                                    bessel_pullback, projective_gauge, pullback_solutions,
+                                                    whittaker_invariant, whittaker_pullback)
 
 x = Symbol('x')
 a, b, n = (Symbol(name) for name in ('a', 'b', 'n'))
@@ -195,6 +195,55 @@ def test_whittaker_pullbacks() -> None:
     # parameters: x**2 y'' + a x y' + (b x**2 + a x + 1) y = 0, f = 2*sqrt(-b)*x
     A, B, C = x**2, a*x, b*x**2 + a*x + 1
     _solves(A, B, C, pullback_solutions(A, B, C, x), points=_POINTS[:2] + _POINTS[3:])
+
+
+# ---------------------------------------------------------------------------
+# gauge transformations: y = A w + B w' of a pullback w
+
+def _gauge_equation(f: Expr, nu: Expr, A: Expr, B: Expr) -> tuple[Expr, Expr, Expr]:
+    """The equation of ``A w + B w'`` for the solutions ``w`` of the normal
+    form of the pullback of Bessel's equation by ``sqrt(f)``."""
+    s = bessel_invariant(f, nu**2, x)
+    C = A.diff(x) + B*s
+    D = A + B.diff(x)
+    E1 = C.diff(x) + D*s
+    E2 = C + D.diff(x)
+    determinant = C*B - D*A
+    return Integer(1), _normal((A*E2 - B*E1)/determinant), _normal((D*E1 - C*E2)/determinant)
+
+
+def test_bessel_gauge_transformations() -> None:
+    # J_(1/3)(x) and its derivative: no pullback of a Bessel equation (the
+    # exponents at infinity are those of no such pullback), one up to w -> w + x w'
+    A, B, C = _gauge_equation(x**2, Rational(1, 3), Integer(1), x)
+    found = pullback_solutions(A, B, C, x)
+    _solves(A, B, C, found)
+    assert found is not None and found[0].has(BesselJ)
+    # modified Bessel functions of 2*sqrt(x), an apparent singular point of degree 4
+    A, B, C = _gauge_equation(-4*x, Integer(1), x, x**2 + 1)
+    found = pullback_solutions(A, B, C, x)
+    _solves(A, B, C, found)
+    assert found == [x**Rational(3, 2)*besseli(1, 2*sqrt(x)) + (x**2 + 1)*besseli(0, 2*sqrt(x)),
+                     -x**Rational(3, 2)*besselk(1, 2*sqrt(x)) + (x**2 + 1)*besselk(0, 2*sqrt(x))]
+    # integer order: the logarithms at the zeros of x**2 + 1 tell them from
+    # the apparent singular points
+    A, B, C = _gauge_equation(x**2 + 1, Integer(0), x, Integer(1))
+    _solves(A, B, C, pullback_solutions(A, B, C, x))
+    # the derivative of a pullback by sqrt(x**3 + x)
+    A, B, C = _gauge_equation(x**3 + x, Rational(2, 5), Integer(0), Integer(1))
+    _solves(A, B, C, pullback_solutions(A, B, C, x))
+
+
+def test_projective_gauge() -> None:
+    # J_1 to J_0: J_1 = -J_0', the normal forms of sqrt(x) J_nu(x)
+    r, s = -1 + Rational(3, 4)/x**2, -1 - Rational(1, 4)/x**2
+    gauge = projective_gauge(r, s, x)
+    assert gauge is not None and (gauge.R, gauge.A, gauge.B) == (Integer(1), -1/(2*x), Integer(1))
+    # orders 1/3 and 1/4 are not equivalent
+    assert projective_gauge(bessel_invariant(x**2, Rational(1, 9), x), bessel_invariant(x**2, Rational(1, 16), x),
+                            x) is None
+    # with a parameter: not tried
+    assert projective_gauge(-1 + (4*n**2 - 1)/(4*x**2), -1 + (4*(n + 1)**2 - 1)/(4*x**2), x) is None
 
 
 # ---------------------------------------------------------------------------
