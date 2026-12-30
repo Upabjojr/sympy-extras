@@ -31,7 +31,8 @@ Examples
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Callable, Final, Iterator, Sequence, Union, overload
+import heapq
+from typing import Callable, Final, Iterator, Sequence, TypeGuard, Union, overload
 
 from .tower import RationalFunction
 
@@ -51,6 +52,18 @@ _ZERO = RationalFunction.from_int(0)
 _ONE = RationalFunction.from_int(1)
 
 
+def _all_fields(entries: Sequence[Entry]) -> TypeGuard[Sequence[RationalFunction]]:
+    """Whether every entry is already an element of the field (a test at
+    the speed of the interpreter's own loops): the conversion of every
+    entry of every intermediate matrix, one call each, took two thirds of
+    the time of the parametric problems of ``erf(x)*erf(2*x)``, whose
+    relation matrices have millions of entries."""
+    return set(map(type, entries)) <= _FIELD_TYPES
+
+
+_FIELD_TYPES: Final[frozenset[type]] = frozenset({RationalFunction})
+
+
 class FieldMatrix:
     """An immutable ``rows x cols`` matrix over the field of the tower,
     stored row by row."""
@@ -62,7 +75,8 @@ class FieldMatrix:
             raise ValueError('%d entries for a %dx%d matrix' % (len(entries), rows, cols))
         self.rows: Final[int] = rows
         self.cols: Final[int] = cols
-        self._entries: Final[tuple[RationalFunction, ...]] = tuple(_entry(e) for e in entries)
+        self._entries: Final[tuple[RationalFunction, ...]] = (
+            tuple(entries) if _all_fields(entries) else tuple(_entry(e) for e in entries))
 
     # -- construction
 
@@ -218,59 +232,156 @@ class FieldMatrix:
             entries.extend(other._entries[i*other.cols:(i + 1)*other.cols])
         return FieldMatrix(self.rows, self.cols + other.cols, entries)
 
+    @staticmethod
+    def hstack(blocks: Sequence[FieldMatrix]) -> FieldMatrix:
+        """The blocks side by side, built at once: a ``row_join`` of one
+        column at a time copies the whole matrix each time (the bug: the
+        relation matrices of :mod:`.prde` with a hundred columns, joined so,
+        took 15 of the 17 seconds of ``erf(x)*erf(2*x)``).
+
+        >>> from sympy_extras.integrals.risch.polymatrix import FieldMatrix
+        >>> FieldMatrix.hstack([FieldMatrix.eye(2), FieldMatrix.column([3, 4]), FieldMatrix.zeros(2, 1)])
+        FieldMatrix([[1, 0, 3, 0], [0, 1, 4, 0]])
+        """
+        if not blocks:
+            raise ValueError('hstack of no blocks')
+        rows = blocks[0].rows
+        if any(block.rows != rows for block in blocks):
+            raise ValueError('hstack of %s' % ', '.join(str(block.shape) for block in blocks))
+        entries: list[RationalFunction] = []
+        for i in range(rows):
+            for block in blocks:
+                entries.extend(block._entries[i*block.cols:(i + 1)*block.cols])
+        return FieldMatrix(rows, sum(block.cols for block in blocks), entries)
+
     def col_join(self, other: FieldMatrix) -> FieldMatrix:
         if self.cols != other.cols:
             if not len(self) and not self.rows:
                 return other
             raise ValueError('col_join of %s and %s' % (self.shape, other.shape))
-        return FieldMatrix(self.rows + other.rows, self.cols, list(self._entries) + list(other._entries))
+        return FieldMatrix(self.rows + other.rows, self.cols, self._entries + other._entries)
 
     def applyfunc(self, f: Callable[[RationalFunction], RationalFunction]) -> FieldMatrix:
         return FieldMatrix(self.rows, self.cols, [f(e) for e in self._entries])
 
     def transpose(self) -> FieldMatrix:
-        return FieldMatrix(self.cols, self.rows, [self.entry(i, j) for j in range(self.cols) for i in range(self.rows)])
+        return FieldMatrix(self.cols, self.rows, [self._entries[i*self.cols + j]
+                                                  for j in range(self.cols) for i in range(self.rows)])
 
     # -- linear algebra over the field
+
+    def _reduced_rows(self, reduced: bool = True) -> tuple[list[dict[int, RationalFunction]], tuple[int, ...]]:
+        """The nonzero rows of the reduced row echelon form (of a row
+        echelon form with pivots 1 when not ``reduced``: the entries above
+        the pivots are left), as maps from the columns to the nonzero
+        entries, in the order of their pivot columns, and the pivot
+        columns: Gauss–Jordan elimination on sparse rows, the pivot of a
+        column taken in the sparsest row which has not been a pivot row
+        (the reduced form does not depend on the choice). The relation
+        matrices of the parametric problems are large and sparse (1691 x
+        1697 with 2966 nonzero entries for ``erf(x)*erf(2*x)``): the
+        elimination on dense rows took 600 million tests of entries, and 9
+        seconds for that one."""
+        rows: list[dict[int, RationalFunction]] = []
+        columns: list[set[int]] = [set() for _ in range(self.cols)]
+        for i in range(self.rows):
+            row: dict[int, RationalFunction] = {}
+            for j, e in enumerate(self._entries[i*self.cols:(i + 1)*self.cols]):
+                if e is not _ZERO and e:
+                    row[j] = e
+                    columns[j].add(i)
+            rows.append(row)
+        used = [False]*self.rows
+        pivots: list[int] = []
+        pivot_rows: list[int] = []
+        for c in range(self.cols):
+            if len(pivots) == self.rows:
+                break
+            candidates = [i for i in columns[c] if not used[i]]
+            if not candidates:
+                continue
+            p = min(candidates, key=lambda i: (len(rows[i]), -min((j for j in rows[i] if j != c), default=self.cols), i))
+            used[p] = True
+            pivot = rows[p]
+            inverse = pivot[c].invert()
+            for j in pivot:
+                pivot[j] = pivot[j]*inverse
+            for i in sorted(columns[c]):
+                if i == p or (used[i] and not reduced):
+                    continue
+                row = rows[i]
+                factor = row[c]
+                for j, b in pivot.items():
+                    value = row.get(j)
+                    entry = -(factor*b) if value is None else value - factor*b
+                    if entry:
+                        row[j] = entry
+                        columns[j].add(i)
+                    elif value is not None:
+                        del row[j]
+                        columns[j].discard(i)
+            pivots.append(c)
+            pivot_rows.append(p)
+        return [rows[p] for p in pivot_rows], tuple(pivots)
 
     def rref(self) -> tuple[FieldMatrix, tuple[int, ...]]:
         """The reduced row echelon form and the pivot columns (Gauss–Jordan
         elimination over the field)."""
-        rows = [list(self._entries[i*self.cols:(i + 1)*self.cols]) for i in range(self.rows)]
-        pivots: list[int] = []
-        r = 0
-        for c in range(self.cols):
-            if r >= self.rows:
-                break
-            p = next((i for i in range(r, self.rows) if rows[i][c]), None)
-            if p is None:
-                continue
-            rows[r], rows[p] = rows[p], rows[r]
-            inverse = rows[r][c].invert()
-            rows[r] = [e*inverse if e else e for e in rows[r]]
-            for i in range(self.rows):
-                if i != r and rows[i][c]:
-                    factor = rows[i][c]
-                    rows[i] = [a - factor*b if b else a for a, b in zip(rows[i], rows[r])]
-            pivots.append(c)
-            r += 1
-        return FieldMatrix(self.rows, self.cols, [e for row in rows for e in row]), tuple(pivots)
+        reduced, pivots = self._reduced_rows()
+        entries = [_ZERO]*(self.rows*self.cols)
+        for k, row in enumerate(reduced):
+            for j, e in row.items():
+                entries[k*self.cols + j] = e
+        return FieldMatrix(self.rows, self.cols, entries), pivots
 
     def nullspace(self) -> list[FieldMatrix]:
         """A basis of the column vectors ``v`` with ``M v = 0``: one for
         each column without a pivot, ``1`` there (SymPy's basis)."""
-        R, pivots = self.rref()
+        # by back substitution in a row echelon form: the reduced form of
+        # a banded matrix is dense (1691 rows of up to 1691 entries made
+        # from two each), and its elimination was most of the time of
+        # erf(x)*erf(2*x)
+        echelon, pivots = self._reduced_rows(reduced=False)
+        pivot_set = set(pivots)
+        # the rows with an entry in each column, off their pivots: the
+        # rows a value of the column reaches (the row k has its entries
+        # off its pivot in the columns of the pivots of the rows after it,
+        # and in the free columns)
+        users: dict[int, list[int]] = {}
+        for k, (c, row) in enumerate(zip(pivots, echelon)):
+            for j in row:
+                if j != c:
+                    users.setdefault(j, []).append(k)
         basis: list[FieldMatrix] = []
         for free in range(self.cols):
-            if free in pivots:
+            if free in pivot_set:
                 continue
+            solution: dict[int, RationalFunction] = {free: _ONE}
+            # the rows reached, the last first: a row is reached from the
+            # rows after it only, which are done before it
+            waiting = [-k for k in users.get(free, [])]
+            heapq.heapify(waiting)
+            seen = set(waiting)
+            while waiting:
+                k = -heapq.heappop(waiting)
+                c, row = pivots[k], echelon[k]
+                total = _ZERO
+                for j, e in row.items():
+                    if j != c:
+                        value = solution.get(j)
+                        if value is not None:
+                            total = total + e*value
+                if not total:
+                    continue
+                solution[c] = -total
+                for user in users.get(c, []):
+                    if -user not in seen:
+                        seen.add(-user)
+                        heapq.heappush(waiting, -user)
             v = [_ZERO]*self.cols
-            v[free] = _ONE
-            for k, c in enumerate(pivots):
-                value = R.entry(k, free)
-                if value:
-                    v[c] = -value
-            basis.append(FieldMatrix.column(v))
+            for j, e in solution.items():
+                v[j] = e
+            basis.append(FieldMatrix(self.cols, 1, v))
         return basis
 
     def rank(self) -> int:

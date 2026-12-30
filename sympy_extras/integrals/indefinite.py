@@ -75,6 +75,7 @@ from __future__ import annotations
 import itertools
 import math
 import random
+from dataclasses import dataclass
 from fractions import Fraction
 from typing import Callable, Final, Optional
 
@@ -86,24 +87,25 @@ from sympy_extras.core._precision import working_precision
 from sympy_extras._numeric import reliable_value
 from sympy_extras._special_values import Point, defined_problem, replaced_at_point, with_kernel_values, with_special_values
 from sympy_extras._timeout import attempt
-from sympy_extras.assumptions.ask import Assumptions
+from sympy_extras.assumptions.ask import Assumptions, ask
+from sympy_extras.assumptions.facts import element
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Derivative, Subs, diff, expand, expand_log
-from sympy_extras.core.logic import Boolean, BooleanFalse, and_, to_boolean, true
-from sympy_extras.core.mul import Mul
+from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, to_boolean, true
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, nan, oo, zoo
-from sympy_extras.core.power import Pow, sqrt as sqrt_
-from sympy_extras.core.relational import gt
+from sympy_extras.core.power import Pow, pow as power, sqrt as sqrt_
+from sympy_extras.core.relational import Eq, Ne, eq, ge, gt, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import PolarLift, Sign, im
 from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch,
                                                           Sech, Sinh, Tanh)
-from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise, piecewise, piecewise_fold
 from sympy_extras.functions.elementary.trigonometric import Acot, Atan, Cos, Sin, atan, cos, sin
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.zeta_functions import PolyLog
@@ -111,6 +113,7 @@ from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly, cancel, gcd
+from sympy_extras.sets.sets import Reals
 from sympy_extras.simplify.fu import TR8
 from sympy_extras.simplify.radsimp import fraction
 from sympy_extras.settings import settings
@@ -164,7 +167,14 @@ def is_antiderivative(F: ExprLike, f: ExprLike, x: Symbol, assumptions: Assumpti
     left out: ``True`` says nothing about them
     (``2*sqrt(x)*log(x) - 4*sqrt(x)`` passes for ``sqrt(1/x)*log(x)`` and
     is wrong for ``x < 0``; :func:`indefinite_integral` gives
-    ``2*x*sqrt(1/x)*log(x) - 4*x*sqrt(1/x)``, right on both sides).
+    ``2*x*sqrt(1/x)*log(x) - 4*x*sqrt(1/x)``, right on both sides). First,
+    where the integrand or ``F' - f`` has nodes of :func:`branch_nodes`
+    (``exp(u)**v``, ``sqrt(P**3)``, ``log(exp(u))``), ``F' - f`` is evaluated
+    at points where they are not their principal forms, complex ones when
+    ``x`` is not known to be real, and a value clearly not zero relatively
+    to ``f`` there gives ``False``: ``4*Ei(3*x**(9/4)/2)/9`` is not an
+    antiderivative of ``exp(x**(9/4))**(3/2)/x`` (its derivative is
+    ``-f`` at ``x = -236/97``).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import log, sin
@@ -179,7 +189,7 @@ def is_antiderivative(F: ExprLike, f: ExprLike, x: Symbol, assumptions: Assumpti
     if is_unevaluated(F_) or F_.has(nan, zoo):
         return None
     difference = _almost_everywhere(F_.diff(x)) - f_
-    if _differs_off_the_strip(difference, f_, x):
+    if _differs_on_other_branches(difference, f_, x, assumptions):
         return False
     radical = _radical_rational_antiderivative(F_, f_, x)
     reduced = attempt(lambda: cancel(difference), _QUICK_SECONDS if radical else _budget(), native=True)
@@ -214,56 +224,258 @@ def is_antiderivative(F: ExprLike, f: ExprLike, x: Symbol, assumptions: Assumpti
                                    both_signs=F_.has(I, ExpPolar, PolarLift))
 
 
-#: complex points with an imaginary part beyond ``pi``, where
-#: ``log(exp(x))`` is no longer ``x``
-_STRIP_POINTS: Final[tuple[Expr, ...]] = (Rational(1, 2) + 4*I, Rational(-3, 2) + 5*I, Rational(3, 4) - 7*I)
+@dataclass(frozen=True)
+class BranchNode:
+    """A power ``B**v`` (``v`` not known to be an integer) or a logarithm
+    ``log(B)`` whose base ``B`` is a product with a factor ``exp(u)`` or
+    ``P**n`` (an integer ``|n| >= 2``) varying with the variable, and not
+    known to be a nonnegative real number: ``log(B)`` is ``logarithm +
+    2*pi*I*m``, ``logarithm`` the sum of the ``u``, of the ``n*log(P)``
+    and of the logarithms of the other factors, and ``m`` an integer
+    constant on each region where no factor crosses its cut, but not the
+    same on all of them (:func:`branch_nodes`)."""
+    node: Expr
+    base: Expr
+    #: ``v`` of a power, ``None`` for a logarithm
+    exponent: Optional[Expr]
+    logarithm: Expr
+    #: ``B**v`` as the product of the principal powers of the factors
+    #: (``exp(v*u)``, ``P**(n*v)``, ``k**v``), or ``logarithm`` for a
+    #: logarithm: the node is ``exp(2*pi*I*m*v)`` times it, or it plus
+    #: ``2*pi*I*m``
+    principal: Expr
 
 
-def _powers_of_exponentials(f: Expr, x: Symbol) -> bool:
-    """Whether ``f`` has a power ``exp(u)**v`` depending on ``x``, ``v`` not
-    known to be an integer (``sqrt(exp(x))``, sympy/sympy#30495), or ``log(exp(u))``, with ``x`` not
-    known to be real: for a complex ``x`` they are ``exp(v*(u - 2*pi*I*k))``
-    and ``u - 2*pi*I*k``, the integer ``k`` depending on the imaginary part
-    of ``u``, where the algebraic methods (the structure theorem, the
-    Risch algorithm) take ``exp(u*v)`` and ``u``."""
-    if x.is_extended_real is True:
-        return False
-    for node in f.atoms(Pow, Log):
-        if isinstance(node, Pow) and isinstance(node.base, Exp) and node.has(x) \
-                and node.exp.is_integer is not True:
+def _special_factor(factor: Expr, x: Symbol) -> bool:
+    """Whether ``factor`` is ``exp(u)``, ``P**n`` (an integer ``|n| >= 2``)
+    or ``P**w`` (``w`` varying with ``x``, ``a**(c*x)`` among them) varying
+    with ``x``: the logarithm of a product with such a factor is not the
+    sum of the logarithms of the factors (``log(P**w)`` is ``w*log(P)``
+    only where the imaginary part of the latter is in ``(-pi, pi]``)."""
+    if isinstance(factor, Exp):
+        return factor.has(x)
+    if isinstance(factor, Pow):
+        exponent = factor.exp
+        if exponent.has(x):
             return True
-        if isinstance(node, Log) and isinstance(node.args[0], Exp) and node.has(x):
-            return True
+        return factor.base.has(x) and isinstance(exponent, Integer) and abs(exponent.p) >= 2
     return False
 
 
-def _differs_off_the_strip(difference: Expr, f: Expr, x: Symbol) -> bool:
-    """Whether ``difference``, the derivative of a candidate minus ``f``, is
-    clearly not zero at a point of :data:`_STRIP_POINTS` (the parameters at
-    small rational values), for an ``f`` with powers of exponentials (see
-    :func:`_powers_of_exponentials`), whose antiderivatives found
-    algebraically hold on the strip ``|im(x)| < pi`` only: the
-    antiderivative ``exp(x**2)/2`` of ``x*exp(x)**x`` is wrong at ``x = -1
-    + 5*I`` (sympy/sympy#13280)."""
-    if not _powers_of_exponentials(f, x):
+def _known_nonnegative(base: Expr, assumptions: Assumptions) -> bool:
+    """Whether ``base`` is known to be a nonnegative real number: by the
+    flags of its symbols, or by ``ask`` under the assumptions (the
+    arguments of its exponential factors real, the rest real and
+    nonnegative)."""
+    if base.is_nonnegative is True:
+        return True
+    facts = _items(assumptions)
+    if not facts:
         return False
-    parameters = sorted((s for s in difference.free_symbols if s != x), key=lambda s: s.name)
-    values: dict[Symbol, Expr] = {s: Rational(2 * k + 3, 7) for k, s in enumerate(parameters)}
-    for point in _STRIP_POINTS:
-        at = dict(values)
-        at[x] = point
-        number = attempt(lambda: reliable_value(difference, 30, at), _budget(), native=True)
-        if number is None or number.has(nan, zoo, oo, NegativeInfinity):
+    statements: list[Boolean] = []
+    others: list[Expr] = []
+    for factor in Mul.make_args(base):
+        if isinstance(factor, Exp):
+            statements.append(element(as_expr(factor.args[0]), Reals))
+        else:
+            others.append(factor)
+    rest = mul(*others)
+    if rest != S.One:
+        statements += [element(rest, Reals), ge(rest, S.Zero)]
+    answer = attempt(lambda: ask(and_(*statements), facts), _QUICK_SECONDS, native=True)
+    return answer is True
+
+
+def branch_nodes(f: Expr, x: Symbol, assumptions: Assumptions = None) -> list[BranchNode]:
+    """The powers ``B**v`` and the logarithms ``log(B)`` of ``f`` whose
+    value is not the one the algebraic methods take: with ``B = k*exp(u)*P**n``,
+    ``log(B)`` is ``log(k) + u + n*log(P) + 2*pi*I*m`` and ``B**v`` is
+    ``k**v*exp(v*u)*P**(n*v)*exp(2*pi*I*m*v)``, the integer ``m``
+    depending on the region of the plane (``exp(u)**v`` is ``exp(u*v)``
+    only where ``-pi < im(u) <= pi``, ``sqrt(x**3)`` is ``x**(3/2)`` only
+    where ``-pi/3 < arg(x) <= pi/3``, ``(a**x)**v`` is ``a**(v*x)`` only
+    where ``-pi < im(x*log(a)) <= pi``); a base known to be a nonnegative
+    real number (``exp(u)`` with ``u`` real) leaves them equal. The
+    logarithms are nodes only with a factor ``exp(u)`` or ``a**w`` in
+    ``B``: ``log(x**2)`` is not ``2*log(x)`` either, but the methods keep it
+    whole (and its antiderivative ``log(x**2)**2/4`` of ``log(x**2)/x``
+    holds everywhere).
+
+    >>> from sympy_extras.core import symbols, sqrt
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.integrals.indefinite import branch_nodes
+    >>> x = symbols('x')
+    >>> [(b.node, b.principal) for b in branch_nodes(sqrt(exp(x)) + sqrt(x**3), x)]
+    [(sqrt(exp(x)), exp(x/2)), (sqrt(x**3), x**(3/2))]
+    >>> branch_nodes(sqrt(exp(x)), x, [x > 0])
+    []
+    """
+    found: list[BranchNode] = []
+    for node in sorted(f.atoms(Pow, Log), key=str):
+        exponent: Optional[Expr]
+        if isinstance(node, Pow):
+            base, exponent = node.base, node.exp
+            if exponent.is_integer is True:
+                continue
+        elif isinstance(node, Log):
+            base, exponent = as_expr(node.args[0]), None
+        else:
             continue
+        factors = Mul.make_args(base)
+        if not base.has(x) or not any(_special_factor(factor, x) for factor in factors):
+            continue
+        if exponent is None and not any((isinstance(factor, Exp) or isinstance(factor, Pow) and factor.exp.has(x))
+                                        and factor.has(x) for factor in factors):
+            # (see the docstring: log(x**2) is kept whole)
+            continue
+        if _known_nonnegative(base, assumptions):
+            continue
+        terms: list[Expr] = []
+        powers: list[Expr] = []
+        for factor in factors:
+            if isinstance(factor, Exp) and factor.has(x):
+                argument = as_expr(factor.args[0])
+                terms.append(argument)
+                if exponent is not None:
+                    powers.append(exp(exponent * argument))
+            elif isinstance(factor, Pow) and _special_factor(factor, x):
+                terms.append(factor.exp * log(factor.base))
+                if exponent is not None:
+                    powers.append(power(factor.base, factor.exp * exponent))
+            else:
+                terms.append(log(factor))
+                if exponent is not None:
+                    powers.append(power(factor, exponent))
+        logarithm = add(*terms)
+        principal = logarithm if exponent is None else mul(*powers)
+        found.append(BranchNode(node, base, exponent, logarithm, principal))
+    return found
+
+
+def _branch_points(count: int, real: bool) -> tuple[Expr, ...]:
+    """Points of both signs at several scales (``1/2`` to ``27``), off the
+    axes at the angles ``k*pi/6 + 1/7`` unless ``real``, the nearest
+    first: where a candidate built on the principal branches meets the
+    others."""
+    radii = (Rational(1, 2), Integer(1), Rational(19, 10), Rational(7, 2), Rational(13, 2), Integer(12), Integer(27))
+    points: list[Expr] = []
+    for radius in radii[:count]:
+        if real:
+            points += [radius + Rational(1, 13), -radius - Rational(1, 11)]
+            continue
+        for k in range(12):
+            angle = k * math.pi / 6 + 1 / 7
+            points.append(radius * (Rational(round(100 * math.cos(angle)), 100)
+                                    + I * Rational(round(100 * math.sin(angle)), 100)))
+    return tuple(points)
+
+
+#: the points of :func:`_differs_on_other_branches`
+_REAL_BRANCH_POINTS: Final = _branch_points(7, True)
+_COMPLEX_BRANCH_POINTS: Final = _branch_points(7, False)
+
+#: the values of the parameters at which :func:`_differs_on_other_branches`
+#: tests, none an integer (an exponent at an integer has no other branch)
+_BRANCH_VALUES: Final[tuple[Rational, ...]] = (
+    Rational(3, 7), Rational(5, 6), Rational(7, 5), Rational(9, 8), Rational(4, 9), Rational(13, 10), Rational(5, 7),
+    Rational(11, 6), Rational(13, 8), Rational(7, 4), Rational(8, 11), Rational(3, 5))
+
+
+def _off_principal(node: BranchNode, at: dict[Basic, Basic]) -> bool:
+    """Whether ``node`` at the point ``at`` is not its principal form: the
+    integer ``m`` of :class:`BranchNode` is not 0 there, and for a power
+    ``exp(2*pi*I*m*v)`` is not 1."""
+    with working_precision(64):
+        base = numeric_value(_replaced(node.base, at), 64)
+        logarithm = numeric_value(_replaced(node.logarithm, at), 64)
+        if base is None or logarithm is None or base == 0 or not mpmath.isfinite(logarithm):
+            return False
+        turns = mpmath.im(mpmath.log(base) - logarithm) / (2 * mpmath.pi)
+        m = int(mpmath.nint(turns))
+        if m == 0 or abs(turns - m) > mpmath.mpf(10)**-6:
+            return False
+        if node.exponent is None:
+            return True
+        exponent = numeric_value(_replaced(node.exponent, at), 64)
+        if exponent is None:
+            return False
+        return bool(abs(mpmath.exp(2j * mpmath.pi * m * exponent) - 1) > mpmath.mpf(10)**-3)
+
+
+def _branch_values(parameters: list[Symbol], assumptions: Assumptions) -> Optional[dict[Symbol, Expr]]:
+    """Values of the parameters for :func:`_differs_on_other_branches`: those of
+    :data:`_BRANCH_VALUES`, or a sample under the assumptions when these
+    contradict them."""
+    values: dict[Symbol, Expr] = {s: _BRANCH_VALUES[k % len(_BRANCH_VALUES)] + k // len(_BRANCH_VALUES)
+                                  for k, s in enumerate(parameters)}
+    facts = _items(assumptions)
+    rule: dict[Basic, Basic] = {s: v for s, v in values.items()}
+    if any(not isinstance(fact._xreplace_evaluated(rule), BooleanTrue)
+           for fact in facts if fact.free_symbols & set(parameters)):
+        return sample_values(parameters, assumptions, random.Random('branches'))
+    return values
+
+
+def _differs_on_other_branches(difference: Expr, f: Expr, x: Symbol, assumptions: Assumptions) -> bool:
+    """Whether ``difference``, the derivative of a candidate minus ``f``, is
+    clearly not zero, relatively to ``f``, at a point where a node of
+    :func:`branch_nodes` of ``f`` or of the difference is not its
+    principal form: complex points when ``x`` is not known to be real,
+    real ones of both signs otherwise. The algebraic methods (the
+    structure theorem, the Risch algorithm, the rewritten forms) take
+    ``exp(u)**v`` for ``exp(u*v)`` and ``sqrt(P**3)`` for ``P**(3/2)``: the
+    antiderivative ``exp(x**2)/2`` of ``x*exp(x)**x`` is wrong at ``x = -1
+    + 5*I`` (sympy/sympy#13280), ``4*Ei(3*x**(9/4)/2)/9`` of
+    ``exp(x**(9/4))**(3/2)/x`` at ``x = -236/97``.
+
+    The comparison is relative to ``f``: at the fixed points of the first
+    version of the check, ``(1/2 + 4*I, ...)``, the integrand
+    ``exp(2*x**2)**(3/2)`` was ``1e-21`` and the wrong ``erfi`` passed."""
+    nodes = branch_nodes(f, x, assumptions)
+    known = {node.node for node in nodes}
+    nodes += [node for node in branch_nodes(difference, x, assumptions) if node.node not in known]
+    if not nodes:
+        return False
+    parameters = sorted((s for s in (difference.free_symbols | f.free_symbols) if s != x), key=lambda s: s.name)
+    values = _branch_values(parameters, assumptions)
+    if values is None:
+        return False
+    facts = _items(assumptions)
+    real = x.is_extended_real is True or (bool(facts) and attempt(
+        lambda: ask(element(x, Reals), facts), _QUICK_SECONDS, native=True) is True)
+    tested = 0
+    # (the points tested: up to 3 where a node is off its principal form,
+    # and more until each node which is off somewhere has been off at one
+    # of them: at the points where sqrt(x**2) only is off, the wrong
+    # antiderivative of (a**(c*sqrt(x**2)))**v passes)
+    uncovered = set(range(len(nodes)))
+    for point in _REAL_BRANCH_POINTS if real else _COMPLEX_BRANCH_POINTS:
+        rule: dict[Basic, Basic] = {s: v for s, v in values.items()}
+        rule[x] = point
+        if any(isinstance(fact._xreplace_evaluated(rule), BooleanFalse) for fact in facts):
+            continue
+        off = {k for k, node in enumerate(nodes) if _off_principal(node, rule)}
+        if not off or tested >= 3 and not off & uncovered:
+            continue
+        at: dict[Symbol, Expr] = dict(values)
+        at[x] = point
         scale = attempt(lambda: reliable_value(f, 30, at), _budget(), native=True)
         if scale is None or scale.has(nan, zoo, oo, NegativeInfinity):
             continue
+        number = attempt(lambda: reliable_value(difference, 30, at), _budget(), native=True)
+        if number is None or number.has(nan, zoo, oo, NegativeInfinity):
+            continue
         with working_precision(128):
             residual, size = numeric_value(number, 128), numeric_value(scale, 128)
-            if residual is None or size is None or not (mpmath.isfinite(residual) and mpmath.isfinite(size)):
+            if residual is None or size is None or not (mpmath.isfinite(residual) and mpmath.isfinite(size)) \
+                    or size == 0:
                 continue
-            if abs(residual) > max(mpmath.mpf(1), abs(size)) / mpmath.mpf(10)**15:
+            if abs(residual) > abs(size) / mpmath.mpf(10)**12:
                 return True
+        tested += 1
+        uncovered -= off
+        if tested >= 3 and not uncovered or tested >= 3 + len(nodes):
+            break
     return False
 
 
@@ -1465,6 +1677,16 @@ def verified_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = N
     (x*exp(x) - exp(x), 'exponential')
     """
     f_ = to_expr(f)
+    form = _principal_form(f_, x, assumptions) if methods is None else None
+    if form is not None:
+        principal = _on_principal_branches(f_, x, assumptions, form)
+        if principal is not None:
+            return principal
+        # (then the methods on f itself, whose antiderivatives keep the
+        # nodes whole: li(x*exp(x)) of (x + 1)*exp(x)/log(x*exp(x)) holds
+        # everywhere, where the form (x + 1)*exp(x)/(x + log(x) + c) has
+        # none; those which take exp(u)**v for exp(u*v) are refused by
+        # the check of the regions where it is not)
     for name, method in METHODS:
         if methods is not None and name not in methods:
             continue
@@ -1491,6 +1713,186 @@ def verified_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = N
     return None
 
 
+#: how deep the nodes of :func:`branch_nodes` are nested in one another at
+#: most, for :func:`_principal_form`
+_NESTING: Final = 4
+
+
+class _ConstantInCondition(Exception):
+    """A condition of a ``Piecewise`` of :func:`_on_principal_branches`
+    depends on one of its constants."""
+
+
+def _principal_form(f: Expr, x: Symbol, assumptions: Assumptions
+                    ) -> Optional[tuple[Expr, list[dict[Basic, Basic]]]]:
+    """``f`` with its nodes of :func:`branch_nodes` written as new constants
+    times (or plus, for a logarithm) their principal forms, the innermost
+    first (``(a**(c*sqrt(x**2)))**v`` is ``k2*a**(c*v*k1*x)``), and the
+    values of the constants, a map for each level of nesting; ``None``
+    when ``f`` has no such node, a node has an exponent which varies with
+    ``x`` (``exp(x)**x``), or the nodes are nested deeper than
+    :data:`_NESTING`."""
+    g = f
+    backs: list[dict[Basic, Basic]] = []
+    for _ in range(_NESTING):
+        nodes = branch_nodes(g, x, assumptions)
+        if not nodes:
+            return (g, backs) if backs else None
+        if any(node.exponent is not None and node.exponent.has(x) for node in nodes):
+            return None
+        inner = [node for node in nodes if not any(other.node != node.node and node.node.has(other.node)
+                                                   for other in nodes)]
+        forward: dict[Basic, Basic] = {}
+        back: dict[Basic, Basic] = {}
+        for node in inner:
+            if node.exponent is None:
+                constant = _fresh('c')
+                forward[node.node] = node.principal + constant
+                back[constant] = node.node - node.principal
+            else:
+                constant = _fresh('c', nonzero=True)
+                forward[node.node] = constant * node.principal
+                back[constant] = node.node / node.principal
+        g = _replaced(g, forward)
+        backs.append(back)
+    return None
+
+
+def _constants_out_of_conditions(F: Expr, constants: set[Basic]) -> Optional[Expr]:
+    """``F`` with the nonzero ``constants`` of :func:`_principal_form` (of
+    the powers) taken out of the products of the conditions ``Eq(p, 0)``
+    and ``Ne(p, 0)`` of its ``Piecewise`` (the cases of the methods for the
+    parameters: ``Ne(c*k*log(a), 0)`` is ``Ne(c*log(a), 0)``); ``None`` when a
+    condition still depends on a constant (put back, it would depend on
+    ``x``: ``Ne(c*sqrt(x**2)*log(a)/x, 0)``)."""
+    if not F.has(Piecewise):
+        return F
+    nonzero = {c for c in constants if isinstance(c, Expr) and c.is_nonzero is True}
+
+    def plain(relation: Basic) -> Basic:
+        if not isinstance(relation, (Eq, Ne)):
+            return relation
+        if relation.rhs == S.Zero:
+            side = relation.lhs
+        elif relation.lhs == S.Zero:
+            side = relation.rhs
+        else:
+            return relation
+        factors = [factor for factor in Mul.make_args(side)
+                   if not (factor in nonzero or isinstance(factor, Pow) and factor.base in nonzero)]
+        reduced = mul(*factors)
+        return eq(reduced, S.Zero) if isinstance(relation, Eq) else ne(reduced, S.Zero)
+
+    def rebuilt(node: Basic) -> Basic:
+        if not isinstance(node, Piecewise):
+            return node
+        pairs: list[tuple[Expr, Boolean]] = []
+        for pair in node.args:
+            if not isinstance(pair, ExprCondPair):
+                return node
+            condition = to_boolean(pair.cond.replace(lambda n: isinstance(n, (Eq, Ne)), plain))
+            if condition.has(*constants):
+                raise _ConstantInCondition
+            pairs.append((pair.expr, condition))
+        return piecewise(*pairs)
+
+    try:
+        return as_expr(F.replace(lambda n: isinstance(n, Piecewise), rebuilt))
+    except _ConstantInCondition:
+        return None
+
+
+def _linear_parts(g: Expr, constants: set[Basic]) -> Optional[list[tuple[Optional[Basic], Expr]]]:
+    """``g`` as ``Sum(c_i*h_i) + h_0``, each constant a factor of its terms
+    and the ``h`` free of the constants, as the pairs ``(c_i, h_i)`` and
+    ``(None, h_0)``; ``None`` when a term has two constants or one inside
+    another factor (``(x + c)*x``, ``a**(c*x)``)."""
+    groups: dict[Optional[Basic], list[Expr]] = {}
+    for term in Add.make_args(g):
+        found: Optional[Basic] = None
+        rest: list[Expr] = []
+        for factor in Mul.make_args(term):
+            if factor in constants:
+                if found is not None:
+                    return None
+                found = factor
+            elif factor.has(*constants):
+                return None
+            else:
+                rest.append(factor)
+        groups.setdefault(found, []).append(mul(*rest))
+    return [(c, add(*terms)) for c, terms in groups.items()]
+
+
+def _integrated_parts(parts: list[tuple[Optional[Basic], Expr]], x: Symbol,
+                      assumptions: Assumptions) -> Optional[tuple[Expr, str]]:
+    """The antiderivative of :func:`_linear_parts` term by term, with the
+    names of the methods; ``None`` when a part has none."""
+    total: Expr = S.Zero
+    names: list[str] = []
+    for constant, h in parts:
+        found = verified_antiderivative(h, x, assumptions)
+        if found is None:
+            return None
+        total = total + (found[0] if constant is None else as_expr(constant) * found[0])
+        if found[1] not in names:
+            names.append(found[1])
+    return total, ' and '.join(names)
+
+
+def _on_principal_branches(f: Expr, x: Symbol, assumptions: Assumptions,
+                           form: tuple[Expr, list[dict[Basic, Basic]]]) -> Optional[tuple[Expr, str]]:
+    """An antiderivative of ``f`` with the nodes of :func:`branch_nodes`
+    written as constants times their principal forms, with the name of
+    the method which integrated that form: ``exp(u)**v`` is ``c*exp(u*v)``,
+    ``c = exp(2*pi*I*m*v)`` constant on each region of the plane,
+    integrated as a parameter and put back as ``exp(u)**v*exp(-u*v)``
+    (``sqrt(x**3)`` is ``c*x**(3/2)``, ``c = sqrt(x**3)/x**(3/2)``), and
+    ``log(exp(u))`` is ``u + c``, ``c = log(exp(u)) - u``. The
+    antiderivative holds on every region, where the methods on ``f``
+    itself, which take ``exp(u)**v`` for ``exp(u*v)``, find one which holds
+    where ``m = 0`` only (on the real line for a real ``u``):
+    ``exp(2*x**2)**(3/2)`` gives
+    ``sqrt(3)*sqrt(pi)*exp(-3*x**2)*exp(2*x**2)**(3/2)*erfi(sqrt(3)*x)/6``.
+    ``form`` is :func:`_principal_form` of ``f``; ``None`` when it has no
+    antiderivative which checks, or one with a case which depends on a
+    constant (other than as a factor of a product, see
+    :func:`_constants_out_of_conditions`). A form linear in the constants
+    is integrated term by term, without them (:func:`_linear_parts`): a
+    constant more changed the samples of the numerical checks of the
+    methods, and the antiderivative ``z*hyper((1/r,), (1 + 1/r,),
+    c*v*z**r)`` of ``exp(c*v*z**r)`` was refused for ``k*exp(c*v*z**r)``
+    (a sample at ``r = -1/4``, where it is not defined)."""
+    g, backs = form
+    constants: set[Basic] = {c for back in backs for c in back}
+    parts = _linear_parts(g, constants)
+    found = _integrated_parts(parts, x, assumptions) if parts is not None else None
+    if found is None and (parts is None or len(parts) > 1):
+        # (the parts together: their antiderivatives may need each other)
+        found = verified_antiderivative(g, x, assumptions)
+    if found is None:
+        return None
+    F = _constants_out_of_conditions(found[0], constants)
+    if F is None:
+        return None
+    for back in reversed(backs):
+        F = _replaced(F, back)
+    if F.has(Piecewise):
+        # (the quotients inside the cases: a Piecewise times a factor got
+        # its special values in another form than a Piecewise)
+        F = piecewise_fold(F)
+    # F' is f by construction: the antiderivative of the form holds for
+    # every value of the constants (it was checked with them as
+    # parameters), and the quotient of a node by its principal form (the
+    # difference, for a logarithm) is constant on each region; the check
+    # left is that of the regions where a node is not its principal form
+    # (the whole check of is_antiderivative took a minute more on the
+    # long logarithmic forms of sqrt((a + b*x + c*x**2)**3)/x**2)
+    if _differs_on_other_branches(_almost_everywhere(F.diff(x)) - f, f, x, assumptions):
+        return None
+    return (F, found[1])
+
+
 @evaluating
 def indefinite_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
                         special_values: bool = True) -> Expr:
@@ -1501,11 +1903,20 @@ def indefinite_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
 
     The antiderivative may jump at points where the integrand is
     continuous (``tan(x/2)`` at its poles): it is one on each interval
-    between them, and the definite integral cuts its range there. An
-    integrand with ``exp(u)**v`` or ``log(exp(u))`` and an ``x`` not known
-    real has its antiderivative checked at complex points too, where
-    ``log(exp(x))`` is not ``x`` (``x*exp(x)**x`` stays unevaluated, its
-    ``exp(x**2)/2`` holds for a real ``x``). A series with an order term
+    between them, and the definite integral cuts its range there. In an
+    integrand with ``exp(u)**v``, ``sqrt(P**3)``, ``log(exp(u))`` (the
+    nodes of :func:`branch_nodes`, whose principal value is not
+    ``exp(u*v)``, ``P**(3/2)``, ``u`` everywhere), each node is written as a
+    constant times its principal form, the integrand integrated so and the
+    constant put back as the quotient of the node by its principal form
+    (or their difference, for a logarithm), locally constant: the
+    antiderivative of ``exp(2*x**2)**(3/2)`` is
+    ``sqrt(3)*sqrt(pi)*exp(-3*x**2)*exp(2*x**2)**(3/2)*erfi(sqrt(3)*x)/6``,
+    and ``sqrt(3)*sqrt(pi)*erfi(sqrt(3)*x)/6`` for a real ``x`` or under
+    ``x > 0``. A node whose exponent varies with ``x`` leaves the integral
+    unevaluated (``x*exp(x)**x``: its ``exp(x**2)/2`` holds for a real
+    ``x``), and every antiderivative is checked where a node is not its
+    principal form (:func:`is_antiderivative`). A series with an order term
     in ``x`` is integrated term by term: ``O(x**n)`` at 0 gives
     ``O(x**(n + 1))`` for ``n > -1``, ``O(x**n, (x, oo))`` gives
     ``O(x**(n + 1), (x, oo))`` for ``n < -1``, and the integral of any other

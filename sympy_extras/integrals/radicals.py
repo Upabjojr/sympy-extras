@@ -563,6 +563,14 @@ def euler_substitution_antiderivative(f: Expr, x: Symbol, assumptions: Assumptio
     if abc is None:
         return None
     a, b, c = abc
+    if a != 0 and cancel(b**2 - 4*a*c) == 0:
+        # a square times a: sqrt(Q) is sqrt(a)*(x + b/(2*a)) on one side of
+        # the root and its opposite on the other, where t = sqrt(Q) +
+        # sqrt(a)*x is constant and the substitution meaningless (the bug:
+        # the antiderivative of x**2/(b**2/(4*c) + b*x + c*x**2)**(5/2) for
+        # b, c > 0 was 0/0 for every x < -b/(2*c); the points where it
+        # was undefined were left out of the check)
+        return None
     t = Dummy('t', positive=True)
 
     def positive(e: Expr) -> bool:
