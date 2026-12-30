@@ -104,11 +104,11 @@ from __future__ import annotations
 from itertools import product as cartesian
 from typing import Callable, Final, Optional, Sequence
 
-from sympy_extras.core.add import Add
+from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import expand
-from sympy_extras.core.mul import Mul
+from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import sqrt
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -254,7 +254,7 @@ class _Place:
                 if j > 1:
                     partial = partial.diff(x, j - 1)*Integer(-1)**(j - 1)/_factorial(j - 1)
                 terms.append(partial)
-        return Add(*terms) if terms else _ZERO
+        return add(*terms) if terms else _ZERO
 
 
 def _factorial(n: int) -> Expr:
@@ -432,7 +432,7 @@ def _bessel_polar(invariant: _Invariant, singular: _Singular) -> Optional[tuple[
     polar: dict[int, Expr] = {}
     for s in range(m):
         total = [place.mul(a[i], a[s - i]) for i in range(s + 1) if i in a and s - i in a]
-        polar[s - m] = place.mul(c, Add(*total)) if total else _ZERO
+        polar[s - m] = place.mul(c, add(*total)) if total else _ZERO
     unknown: dict[int, Expr] = {}
     if m % 2 == 0:
         for j in range(m//2):
@@ -458,13 +458,13 @@ def _bessel_ansatz(invariant: _Invariant) -> Optional[_Ansatz]:
         if unknown:
             hs = [Dummy('h') for _ in range(place.degree)]
             unknowns.extend(hs)
-            h: Expr = Add(*[hs[i]*place.theta**i for i in range(place.degree)]) if place.modulus is not None else hs[0]
+            h: Expr = add(*[hs[i]*place.theta**i for i in range(place.degree)]) if place.modulus is not None else hs[0]
             parts.append(place.polar_sum({e: place.mul(h, v) for e, v in unknown.items()}))
         if place.q is not None:
             den = _times(den, _power(place.q, singular.order - 2))
     c0 = Dummy('c0')
     unknowns.append(c0)
-    return _Ansatz(Add(*parts) + c0, den, unknowns, x)
+    return _Ansatz(add(*parts) + c0, den, unknowns, x)
 
 
 def _whittaker_polar(invariant: _Invariant, singular: _Singular) -> Optional[tuple[dict[int, Expr], Expr]]:
@@ -754,8 +754,12 @@ def _completed(ansatz: _Ansatz, equations: list[Expr], residual: _Residual, x: S
     solved = attempt(lambda: solve_system(system, free), settings.timeout, native=True)
     candidates: list[Expr] = []
     for values in solved or []:
-        # a family (the zeros of f unseen and free): one member
-        rule: dict[Basic, Basic] = {u: values.get(u, _ZERO) for u in free}
+        # a family (the zeros of f unseen and free): one member, the
+        # unknowns left free taken 0
+        unset: dict[Basic, Basic] = {u: _ZERO for u in free if u not in values}
+        rule: dict[Basic, Basic] = dict(unset)
+        for u, v in values.items():
+            rule[u] = _replaced(v, unset) if unset else v
         candidates.append(_normal(_replaced(f, rule)))
     return candidates
 
@@ -862,7 +866,7 @@ def whittaker_pullback(r: Expr, x: Symbol) -> Optional[WhittakerPullback]:
         if kappa == _ZERO:
             continue
         parts = [place.polar_sum({e: sign*v for e, v in polar.items()}) for sign, (polar, _, place) in zip(signs, polars)]
-        ansatz = _Ansatz(Add(*parts) + c0, den, [c0], x)
+        ansatz = _Ansatz(add(*parts) + c0, den, [c0], x)
         for lam2, kinds in _assignments(invariant.regular, total):
             equations = _conditions(ansatz, kinds, _normal(-1/kappa))
             if equations is None:
@@ -903,17 +907,18 @@ def _exp_integral(h: Expr, x: Symbol) -> Optional[Expr]:
             powers.append(factor.args[0]**coefficient)
         elif term.has(x):
             rest.append(term)
-    value: Expr = Mul(*powers) if powers else _ONE
+    value: Expr = mul(*powers) if powers else _ONE
     if rest:
-        value = value*exp(Add(*rest))
+        value = value*exp(add(*rest))
     return value
 
 
 def _square_root(g: Expr, x: Symbol) -> Expr:
-    """A square root of the rational ``g``: the square root of its
-    constant times ``h**(m/2)`` for its squarefree factors ``h`` of
-    multiplicity ``m`` (``x**(3/2)`` rather than ``sqrt(x**3)``, a
-    rational function when ``g`` is a square)."""
+    """A square root of the rational ``g``: of its numerator and
+    denominator, ``E*sqrt(S)`` with ``E**2*S`` the part, ``E`` the product
+    of the squarefree factors to half their multiplicities (``x**(3/2)``
+    rather than ``sqrt(x**3)``, a rational function when ``g`` is a
+    square, ``2*sqrt(a*x)`` for ``4*a*x``)."""
     g = _normal(g)
     roots: list[Expr] = []
     for part in g.as_numer_denom():
@@ -921,12 +926,15 @@ def _square_root(g: Expr, x: Symbol) -> Expr:
             constant, factors = sqf_list(part, x)
         except _FAILURES:
             return sqrt(g)
-        root: Expr = _sqrt_parameter(constant)
+        outside: Expr = _ONE
+        inside: Expr = constant
         for factor, multiplicity in factors:
             if not isinstance(multiplicity, Integer):
                 return sqrt(g)
-            root = root*factor**Rational(int(multiplicity), 2)
-        roots.append(root)
+            outside = outside*factor**(int(multiplicity)//2)
+            if int(multiplicity) % 2:
+                inside = inside*factor
+        roots.append(outside*(_sqrt_parameter(inside) if not inside.has(x) else sqrt(inside)))
     return roots[0]/roots[1]
 
 
