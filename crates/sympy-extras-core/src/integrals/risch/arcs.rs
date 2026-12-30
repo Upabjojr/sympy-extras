@@ -43,9 +43,17 @@
 //! `k1`, `k2` odd is rational on the conic (`(v - 1)**((k1 - k2)/2)*r**k2`, an
 //! identity of principal powers).
 //!
-//! Not done (`NotImplementedError`, as in the Python): arguments which are not
-//! Moebius functions of `x`, several conics in one integrand, and square roots
-//! other than the one of the conic.
+//! Outside the conics (the general algebraic case of the Risch algorithm):
+//! arguments which are not Moebius functions of `x` (`asin(x**2)`: an elliptic
+//! curve), several conics in one integrand (`asin(x)*asinh(x)`,
+//! `asin(x)*asin(2*x)`), and square roots other than the one of the conic (up to a
+//! positive constant factor; for `acosh`, a lone `sqrt(v - 1)` or `sqrt(v**2 -
+//! 1)`, which are not rational on the conic of `sqrt(v - 1)*sqrt(v + 1)`). When
+//! the integrand is a polynomial in the functions with algebraic coefficients,
+//! these go to [`super::algebraic_primitive`] (primitive monomials over the curve
+//! of all the radicals, any genus), which decides them or raises
+//! `NotImplementedError` (the functions in a denominator, dependent functions,
+//! parameters, an undecided logarithmic part).
 //!
 //! M. Bronstein, *Symbolic Integration I*, 2nd edition, Springer, 2005 (Section
 //! 5.1); B. M. Trager, *Integration of Algebraic Functions*, PhD thesis, MIT,
@@ -54,6 +62,7 @@
 
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
+use super::algebraic_primitive::integrate_primitive_over_curve;
 use super::hyperbolic::{dependent_factor, independent_factors};
 use super::risch::{
     add, atan, atoms, int, is_fn, is_rational_function, log, mul, non_elementary_integral, pw,
@@ -597,15 +606,32 @@ fn split_logs(ans: &Basic, x: &Basic) -> R {
 }
 
 /// The integral of `f`, with asin, acos, asinh, acosh (asec, acsc, asech, acsch) of
-/// one Moebius function of `x`, as `(ans, i)` ([`risch_integrate_separate`]): `ans`
+/// algebraic functions of `x`, as `(ans, i)` ([`risch_integrate_separate`]): `ans`
 /// elementary and `i` a proven nonelementary integral or 0 (`integrate_by_conic`).
 ///
-/// The integrand is integrated in the parameter of the conic of the functions (see
-/// the module documentation) and the answer written back. `NotImplementedError`
-/// when the arguments are not one Moebius function of `x` (up to sign, for asin,
-/// acos and asinh), or when the integrand has another square root than the one of
-/// the conic, or when the transcendental algorithm gives up.
+/// With one Moebius function of `x` (up to sign, for asin, acos and asinh) and no
+/// square root other than the one of the conic, the integrand is integrated in the
+/// parameter of the conic of the functions (see the module documentation) and the
+/// answer written back. Otherwise (other arguments, several conics, other
+/// radicals), or when the transcendental algorithm in the parameter gives up, a
+/// polynomial in the functions with algebraic coefficients is integrated by
+/// [`integrate_primitive_over_curve`] (primitive monomials over the curve of the
+/// radicals). `NotImplementedError` when neither decides.
 pub fn integrate_by_conic(
+    f: &Basic,
+    x: &Basic,
+    handle_first: &str,
+    rewrite_complex: Option<bool>,
+    conds: &str,
+) -> PolyResult<(Basic, Basic)> {
+    match by_conic(f, x, handle_first, rewrite_complex, conds) {
+        Err(e) if unsupported_constant(&e) => integrate_primitive_over_curve(f, x, handle_first, conds)?.ok_or(e),
+        found => found,
+    }
+}
+
+/// [`integrate_by_conic`] in the parameter of the conic only (`_by_conic`).
+fn by_conic(
     f: &Basic,
     x: &Basic,
     handle_first: &str,

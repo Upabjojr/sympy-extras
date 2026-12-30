@@ -44,10 +44,22 @@
 //! (`NotImplementedError`). Several radicands are removed one after the other,
 //! the innermost first.
 //!
-//! Not done (as in the Python): radicands which are not rational in one such
-//! `theta`, curves of positive genus over a transcendental tower, square roots
-//! of quadratics whose Euler substitution needs an irrational number, and
-//! radicals hidden in exponentials or tangents.
+//! One radicand which is not rational in one such `theta` but depends on the top
+//! generator `t` of the tower (`sqrt(x + exp(x))`, `(x + log(x))**(1/3)`) goes to
+//! [`super::radical_tower`]: the components of the integrand in the powers of the
+//! radical, each one decided by a Risch differential equation and the residues
+//! and units of the curve `w**N' = f(t)`.
+//!
+//! Not done (as in the Python): curves of positive genus over a transcendental
+//! tower whose radicand is below its top (`log(x)/sqrt(x**3 + 1)`), several
+//! radicands which mix the generators, square roots of quadratics whose Euler
+//! substitution needs an irrational number, the cases refused by
+//! [`super::radical_tower`], and radicals hidden in exponentials or tangents
+//! (`exp(log(x)/2)` the tower builder cannot rewrite, `tan(atan(x)/2)`): the
+//! general algorithm (Risch, Davenport, Bronstein: integral bases over `K[t]`
+//! for the derivation, the residue criterion at the places above `t`, the Risch
+//! differential equation on an algebraic curve over `K`) is not implemented, and
+//! these raise `NotImplementedError`.
 //!
 //! R. H. Risch, *The problem of integration in finite terms*, Trans. AMS 139
 //! (1969); M. Bronstein, *Symbolic Integration I*, 2nd edition, Springer, 2005,
@@ -56,6 +68,7 @@
 
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
+use super::radical_tower::integrate_radical_tower;
 use super::risch::{
     add, atan, atoms, exp, int, is_fn, is_rational_function, log, mul, non_elementary_integral, pw, ratio,
     risch_integrate_separate, tan, unique_dummy, unsupported_constant, xrep, DifferentialExtension, Extension, TFunc,
@@ -63,7 +76,7 @@ use super::risch::{
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::expr::{is, polynomial_like, PolynomialKind};
+use crate::core::expr::{as_coeff_mul, is, polynomial_like, PolynomialKind};
 use crate::core::function::expand_default as expand;
 use crate::core::sorting::sort_key;
 use crate::error::{PolyError, PolyResult};
@@ -544,6 +557,21 @@ fn patched(de: &mut DifferentialExtension, stand: &Basic, target: &Basic, kind: 
     Ok(accounted)
 }
 
+/// `(node, sign)` with `stand == sign*node` and `node` the `log` or `atan` node the tower
+/// sees: the core writes `atan(-u**2)` as `-atan(u**2)` (an odd function), so the node of
+/// the stand-in is `atan(u**2)` with the sign -1; `None` for another form
+/// (`_stand_node`).
+fn stand_node(stand: &Basic) -> Option<(Basic, i64)> {
+    if is_fn(stand, &[Function::Log, Function::Atan]) {
+        return Some((stand.clone(), 1));
+    }
+    let (coeff, rest) = as_coeff_mul(stand);
+    if coeff == int(-1) && is_fn(&rest, &[Function::Atan]) {
+        return Some((rest, -1));
+    }
+    None
+}
+
 /// `e` with the parameters replaced by their functions of `x`; for `theta =
 /// atan(L)`, `tan(atan(L))` written `L` (the core leaves it, where SymPy evaluates
 /// it) (`_back`).
@@ -643,9 +671,13 @@ fn substituted(
     }
     let f1: Basic = xrep(f, &rule)?;
     let (xs, stand) = gen.inverse(s)?;
-    if stand.as_ref().is_some_and(|stand| f1.has(stand)) {
-        // the stand-in would be ambiguous
-        return Ok(None);
+    let mut node: Option<(Basic, i64)> = None;
+    if let Some(stand) = &stand {
+        node = stand_node(stand).filter(|(node, _)| !f1.has(node));
+        if node.is_none() {
+            // the stand-in is not a node of its own, or it would be ambiguous
+            return Ok(None);
+        }
     }
     let h: Basic = times(
         &times(&xrep(&f1, &[(x.clone(), xs)])?, &gen.dx_dtheta(s)?)?,
@@ -656,8 +688,8 @@ fn substituted(
     }
     let big_u: Basic = parameter_of_x(gen, param, &plan.base)?;
     let mut rule: Vec<(Basic, Basic)> = vec![(u.clone(), big_u.clone())];
-    let found: Integral = match stand.filter(|stand| h.has(stand)) {
-        Some(stand) => {
+    let found: Integral = match node.filter(|(node, _)| h.has(node)) {
+        Some((node, sign)) => {
             let kind: Extension = if gen.kind == Kind::Exp {
                 Extension::Log
             } else {
@@ -665,7 +697,8 @@ fn substituted(
             };
             let big_x: Basic = unique_dummy("x");
             let mut de: DifferentialExtension = DifferentialExtension::new(&h, u, handle_first, true, rewrite_complex)?;
-            if !patched(&mut de, &stand, &gen.target(&big_x)?, kind)? {
+            // node == sign*stand, and the stand-in stands for the target
+            if !patched(&mut de, &node, &times(&int(sign), &gen.target(&big_x)?)?, kind)? {
                 return Ok(None);
             }
             rule.push((big_x, x.clone()));
@@ -788,7 +821,9 @@ pub fn integrate_algebraic(
     if !algebraic_tried && is_algebraic_expr(f, x) {
         return trager(f, x);
     }
-    Ok(None)
+    // one radicand which mixes the generators of the tower (sqrt(x +
+    // exp(x))): the components in the powers of the radical
+    integrate_radical_tower(f, x, handle_first, rewrite_complex, conds)
 }
 
 #[cfg(test)]
