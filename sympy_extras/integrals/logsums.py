@@ -81,6 +81,7 @@ from typing import Final, Optional, Sequence
 import mpmath
 
 from sympy_extras._numeric import reliable_complex
+from sympy_extras.core._precision import working_digits
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
@@ -554,7 +555,7 @@ class RealRadicals:
             return None
         runs: list[list[list[mpmath.mpf]]] = []
         run: list[list[mpmath.mpf]] = []
-        with mpmath.workdps(30):
+        with working_digits(30):
             for point in _sign_points():
                 try:
                     inside = all(_positive(r(point)) for r in radicals)

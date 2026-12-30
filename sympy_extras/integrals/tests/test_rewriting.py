@@ -230,7 +230,10 @@ def test_identities_valid_on_the_positive_axis_only_need_the_assumption() -> Non
     # exponential module with (z**r)**(1/r) in it holds everywhere
     found = verified_antiderivative(exp_(c * (z**r)**(1 / r))**v, z)
     assert found is not None and found[0].has((z**r)**(1 / r)) and not found[0].has(exp_(c * v * z))
-    found = verified_antiderivative(exp_(c * (z**r)**(1 / r))**v, z, [z > 0])
+    # (the Risch algorithm integrates it first since integration round 30,
+    # with the case c*v = 0 and the nested power kept: the rewriting, which
+    # uses z > 0, is asked for by name)
+    found = verified_antiderivative(exp_(c * (z**r)**(1 / r))**v, z, [z > 0], methods=['rewriting'])
     assert found is not None and found[0] == exp_(c * v * z) / (c * v)
     # exp(acosh(z)) is z + sqrt(z - 1)*sqrt(z + 1) for every z, and the
     # answer in the product of the two roots (Trager's combined roots)

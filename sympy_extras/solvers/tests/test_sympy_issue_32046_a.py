@@ -148,11 +148,13 @@ def test_df3_integro_differential_equation() -> None:
 def test_df12_quadrature_of_a_separable_equation() -> None:
     # sympy/sympy#32046 DF12: SymPy raised TypeError; the implicit
     # quadrature x = C1 + Integral(-y'/(y - y**n), x) is a relation between
-    # x and y (the integral of g(y)*y' is a function of y)
+    # x and y (the integral of g(y)*y' is a function of y); since integration
+    # round 30 the integral has the case n = 1 (y' = 0, y = C1) of its own,
+    # so the relation is an implicit Piecewise equal to 0
     n = Symbol('n')
     equation = d + y - y**n
     [relation] = solve_ode(equation, y)
-    assert relation.lhs == x and len(_constants(relation)) == 1
+    assert len(_constants(relation)) == 1
     assert check_ode_solution(equation, relation, y) is True
 
 
