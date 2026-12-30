@@ -122,6 +122,7 @@ function (see AGENTS.md).
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values, logarithms over the field of the residues; no cases at the exceptional values | substitute the value first |
 | [Non-elementary integrals on a curve of index n](#non-elementary-integrals-on-a-curve-of-index-n) | proved by reductions modulo primes; with parameters, generic, proved at one good value | none |
 | [Torsion bounds for a square root over a number field](#torsion-bounds-for-a-square-root-over-a-number-field) | proved from reductions at primes of any residue degree; multiples up to 144; an isolated residue; `None` otherwise | none |
+| [Dilogarithms over a tower of logarithms](#dilogarithms-over-a-tower-of-logarithms) | `dilog_integrate`: an answer only when its roots are found in radicals (else `expressible` without one); a proof of "none" only for rational coefficients and transcendental extensions; complex `Li2` kept for inverse tangents | none |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
@@ -2811,6 +2812,57 @@ integrand), `tan(g)` may be a rational function of the exponentials of the
 tower (`tan(x/2) == -I*(exp(I*x) - 1)/(exp(I*x) + 1)`), and `exp(I*x)`
 one of `tan(x/2)` but not of `tan(x)`: the tower is then rebuilt with
 `tan(x/2)` in the place of `tan(x)` rather than refused as algebraic.
+
+### Dilogarithms over a tower of logarithms
+
+`dilog_integrate(f, x)` (`integrals/risch/polylogarithms.py`) decides
+whether a polynomial in logarithms, `atan`, `acot`, `atanh` and `acoth` of
+rational functions of `x` has an antiderivative in elementary functions and
+dilogarithms (Baddoura's theorem in the form of Kaur and Srinivasan). Its
+choices:
+
+- an antiderivative is written only when the roots it needs (of the
+  denominators and of the arguments of the logarithms) are found in
+  radicals; otherwise the decision is `expressible == True` with
+  `antiderivative == None` (an irreducible quintic denominator), since the
+  theorem proves that one exists;
+- "no antiderivative" (`expressible == False`) is a proof only when the
+  coefficients are rational numbers: with parameters, radicals or other
+  constants (`pi`, `log(2)`) the linear system is solved over a field in
+  which they are independent indeterminates, which proves the verdict only
+  for generic values (at `a == 0` the integrand `log(x)*log(1 - a*x)/x`
+  vanishes), and the decision is `expressible == None` with the generic
+  verdict in `reason`;
+- the theorem is the one for *transcendental* dilogarithmic-elementary
+  extensions (no algebraic step); Hebisch extends the principle to
+  algebraic extensions, which the procedure does not decide;
+- inverse tangents keep `I*Li2(I*X)` terms: the inverse tangent integral
+  `(Li2(I*x) - Li2(-I*x))/(2*I)` has no form in dilogarithms of real
+  arguments; the pairs which have one are put back together
+  (`log(1 - I*X) + log(1 + I*X) == log(1 + X**2)`, `log(1 + I*X) -
+  log(1 - I*X) == 2*I*atan(X)`, `Li2(I*X) + Li2(-I*X) == Li2(-X**2)/2`,
+  identities of the principal branches on the whole plane);
+- `log(A)/(x - b)` with `c = A(b) > 0` is written `log(c)*log(x - b) -
+  Li2(1 - A/c)` (exact, since `log(A) == log(c) + log(A/c)` for `c > 0`),
+  otherwise, for a linear `A`, `log(A)*log(1 - A/c) + Li2(A/c)`; both are
+  identities of derivatives at every point where the functions are
+  analytic, so no branch is chosen, and the answer may jump by a constant
+  across a cut, as any antiderivative with logarithms.
+
+```python
+>>> from sympy_extras.functions import atan, log
+>>> from sympy_extras.integrals.risch.polylogarithms import dilog_integrate
+>>> dilog_integrate(log(x)/(x - 2), x).antiderivative
+log(2)*log(x - 2) - polylog(2, 1 - x/2)
+>>> dilog_integrate(atan(x)/x, x).antiderivative
+I*polylog(2, -I*x)/2 - I*polylog(2, I*x)/2
+>>> d = dilog_integrate(log(x)/(x**5 - x - 1), x)
+>>> d.expressible, d.antiderivative
+(True, None)
+>>> dilog_integrate(log(x)*log(1 - y*x)/x, x).expressible is None
+True
+
+```
 
 ### Parameters on a general curve
 

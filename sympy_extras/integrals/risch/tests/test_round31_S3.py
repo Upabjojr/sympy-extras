@@ -33,7 +33,7 @@ import sympy
 from sympy_extras._numeric_sympy import sympy_expr
 from sympy_extras.core import I, Rational, Symbol, pi
 from sympy_extras.core.expr import Expr
-from sympy_extras.functions import acot, acoth, atan, atanh, exp, log
+from sympy_extras.functions import acot, acoth, atan, atanh, exp, log, sqrt
 from sympy_extras.functions.special.zeta_functions import PolyLog, polylog
 from sympy_extras.integrals.logarithmic import logarithm_power_times_rational
 from sympy_extras.integrals.risch.polylogarithms import DilogDecision, dilog_antiderivative, dilog_integrate
@@ -177,6 +177,14 @@ def test_parameters_and_constants() -> None:
     # generic verdict (at a == 0 the integrand vanishes)
     decision = dilog_integrate(log(x)*log(1 - a*x)/x, x)
     assert decision.expressible is None and 'generic' in decision.reason
+    # radicals: cancel may miss a relation between them, no proof either
+    decision = dilog_integrate(sqrt(2)*log(x)*log(1 - x)/x, x)
+    assert decision.expressible is None and 'generic' in decision.reason
+    decision = dilog_integrate(log(x)*log(1 - sqrt(3)*x)/x, x)
+    assert decision.expressible is None and 'generic' in decision.reason
+    F = dilog_antiderivative(log(1 + sqrt(2)*x)/x, x)
+    assert F is not None
+    check(F, log(1 + sqrt(2)*x)/x)
 
 
 def test_outside_the_class() -> None:

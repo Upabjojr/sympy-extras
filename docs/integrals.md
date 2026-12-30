@@ -952,6 +952,45 @@ True
 
 ```
 
+Dilogarithms (`risch/polylogarithms.py`, original): Baddoura's
+theorem, in the criterion of Kaur and Srinivasan (Theorem 1.1 of
+arXiv:2104.12504), decides whether an integrand has an antiderivative in
+elementary functions and dilogarithms. For a polynomial `f` in logarithms,
+`atan`, `acot`, `atanh` and `acoth` of rational functions of `x` (their
+derivatives linearly independent), such an antiderivative is `w +
+Integral(Sum(t_k*G_k) + G_0)` with `w` a polynomial in the functions `t_k`
+and `G_k`, `G_0` rational functions with simple poles: the coefficients of
+degree at least 2 of `w'` must be derivatives of rational functions, a
+linear condition on the constants of `w`, solved degree by degree from the
+top. When it has no solution the integral is proved to need more (the
+trilogarithm for `log(1 - x)**2/x`); otherwise every `t_k*G_k` is
+integrated in `Li2` by partial fractions (`log(A)*G` with `G` a multiple
+of `(A - c)'/(A - c)` for a constant `c > 0` is `-Li2(1 - A/c)` up to
+`log(c)` times a logarithm: `-Li2(-x**2)/2` for `log(x**2 + 1)/x`).
+`dilog_integrate` returns the decision (`expressible` `True`, `False` or
+`None` outside the class, with the reason), `dilog_antiderivative` the
+antiderivative or `None`. Not done: logarithms of logarithms, functions in
+a denominator, exponentials and radicals, dependent logarithms
+(`log(x)*log(2*x)`), and a proof with parameters or radicals in the
+coefficients (generic only).
+
+```python
+>>> from sympy_extras.functions import atanh
+>>> from sympy_extras.integrals.risch.polylogarithms import dilog_antiderivative, dilog_integrate
+>>> dilog_antiderivative(log(x**2 + 1)/x, x)
+-polylog(2, -x**2)/2
+>>> dilog_antiderivative(atanh(x)/x, x)
+-polylog(2, -x)/2 + polylog(2, x)/2
+>>> dilog_antiderivative(log(x)**2/(x - 1)**2, x)
+-log(x)**2 - 2*polylog(2, 1 - x) - log(x)**2/(x - 1)
+>>> d = dilog_integrate(log(x)*log(1 - x)/x, x)
+>>> d.expressible
+False
+>>> 'order 3' in d.reason
+True
+
+```
+
 ## Indefinite integration (`sympy_extras.integrals.indefinite`)
 
 `indefinite_integral(f, x)` is the antiderivative by the typed methods

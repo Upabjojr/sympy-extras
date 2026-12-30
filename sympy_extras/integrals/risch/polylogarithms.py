@@ -109,11 +109,11 @@ Behaviour decisions (also in ``docs/conventions.md``): an answer is
 returned only when the roots it needs are found in radicals (degree 2,
 binomials); otherwise :func:`dilog_integrate` says that an antiderivative
 *exists* (``expressible == True``) without giving it.  A proof that none
-exists is given only for coefficients which are algebraic numbers: with
-parameters or transcendental constants (``pi``, ``log(2)``) the linear
-system is solved over a field where they are independent indeterminates,
-and its verdict is only generic; such inputs are ``expressible == None``
-when the system fails.  The proof is the theorem above, for *transcendental*
+exists is given only for rational coefficients: with parameters, radicals
+or other constants (``pi``, ``log(2)``) the linear system is solved over a
+field where they are independent indeterminates (a relation between
+radicals may be missed), and its verdict is only generic; such inputs are
+``expressible == None`` when the system fails.  The proof is the theorem above, for *transcendental*
 extensions (Hebisch [Hebisch]_ extends Baddoura's principle to algebraic
 ones, with arguments algebraic over ``F``, which this module does not
 decide).  The integrand must be a polynomial in the functions; logarithms
@@ -306,15 +306,15 @@ def _polynomial(f: Expr, x: Symbol, generators: Sequence[_Generator]) -> dict[Mo
     return coefficients
 
 
-def _algebraic(e: Basic, allowed: set[Basic]) -> bool:
-    """Whether ``e`` is built from rational numbers, ``I``, radicals and the
-    ``allowed`` symbols only."""
+def _rational(e: Basic, x: Symbol) -> bool:
+    """Whether ``e`` is a rational function of ``x`` with rational
+    coefficients: a linear system over ``QQ(x)`` is solved exactly by
+    :func:`cancel`, which may miss a relation between radicals (a pivot
+    which is zero), so only these systems give proofs."""
     for node in preorder_traversal(e):
-        if isinstance(node, (Number, ImaginaryUnit)) and not isinstance(node, Float):
+        if isinstance(node, Rational) or node == x or isinstance(node, (Add, Mul)):
             continue
-        if node in allowed or isinstance(node, (Add, Mul)):
-            continue
-        if isinstance(node, Pow) and isinstance(node.exp, Rational):
+        if isinstance(node, Pow) and isinstance(node.exp, Integer):
             continue
         return False
     return True
@@ -931,9 +931,8 @@ def dilog_integrate(f: Expr, x: Symbol) -> DilogDecision:
     reduced = _reduce(coefficients, derivatives, x)
     if isinstance(reduced, _Obstruction):
         degree = max(sum(m) for m in coefficients)
-        allowed: set[Basic] = {x}
-        if all(_algebraic(c, allowed) for c in coefficients.values()) and \
-                all(_algebraic(_argument(g.node), allowed) for g in generators):
+        if all(_rational(c, x) for c in coefficients.values()) and \
+                all(_rational(_argument(g.node), x) for g in generators):
             return DilogDecision(None, False, _obstruction_reason(reduced, generators, degree))
         return DilogDecision(None, None, 'for generic values of the parameters or constants: '
                              + _obstruction_reason(reduced, generators, degree))
