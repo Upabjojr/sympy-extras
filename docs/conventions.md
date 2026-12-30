@@ -2054,25 +2054,52 @@ coefficient a limited integration problem over the curve. The choices:
   no solution, the whole integrand is the nonelementary part
   (`log(x)/sqrt(x**3 + 1)`). Both are valid splittings; the second avoids
   a remainder with the functions in it.
-- **Dependent square roots.** A square root which is a product of the
-  others up to a rational function and a constant (`sqrt(x**2 - 1)` next
-  to the `sqrt(x - 1)*sqrt(x + 1)` of `acosh(x)`) is written through the
-  locally constant `sigma = sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x + 1))`
-  (`1` for `x > 1`, `-1` for `x < -1`), which stays in the answer: the
-  antiderivative holds on both sides. A remainder is called nonelementary
-  only when it is one `sigma` times a function over the independent roots;
-  `(sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x`, zero where
-  `sigma == -1`, is refused. Other dependent radicals
-  (`cbrt(2*x**2 - 2)` next to `cbrt(x**2 - 1)`, whose field has the
-  constant `cbrt(2)`) are refused, and so are fields of radicals of
-  degree above 4 (`MAX_DEGREE`; `sqrt(x)*acosh(x**2)`, over `sqrt(x)`,
-  `sqrt(x**2 - 1)` and `sqrt(x**2 + 1)`), whose integral bases take
-  minutes: `risch_integrate` raises `NotImplementedError` at once there,
-  as before.
-- **Refusals.** Parameters, irrational constants, functions in a
-  denominator and algebraically dependent functions (`asin(x**2)` with
-  `acos(x**2)`, whose relation needs the constant `pi/2`) are refused with
-  `NotImplementedError` rather than treated for generic values.
+- **Dependent radicals and constants.** A radical which is a product of
+  the others up to a rational function and a constant (`sqrt(x**2 - 1)`
+  next to the `sqrt(x - 1)*sqrt(x + 1)` of `acosh(x)`, `cbrt(2*x**2 - 2)`
+  next to `cbrt(x**2 - 1)`) is written through the locally constant
+  quotient, `sigma = sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x + 1))` (`1` for
+  `x > 1`, `-1` for `x < -1`), which stays in the answer: the
+  antiderivative holds on both sides. When the quotient is a positive
+  constant (`cbrt(2*x**2 - 2)/cbrt(x**2 - 1)`) it is written as that
+  constant, `2**(1/3)`. A radical which is so only in part is split:
+  `(x**2 - 1)**(1/6) == (x**2 - 1)**(2/3)/sqrt(x**2 - 1)`, the cube root
+  independent, the square root through `sigma`. The irrational constants of the integrand
+  (`sqrt(2)`, `2**(1/3)`, `I`) are treated the same way: the integrand is
+  split by the monomials in these symbols and each part integrated over
+  the rationals (integration round 30). A remainder is called
+  nonelementary when it has one component, when the monomials in the
+  symbols are linearly independent over the rationals for every value
+  the symbols take (`sqrt(2)`, `sqrt(2*x**2 - 2)/sqrt(x**2 - 1)`: their
+  parts are then nonelementary one by one), or when, for every choice
+  of the values of the symbols which are rational multiples of roots of
+  unity (`+-1`, the cube roots of unity for `cbrt((x - 1)**3)/(x - 1)`),
+  what is left still has a remainder: `(sqrt(x**2 - 1) + 2*sqrt(x - 1)*sqrt(x +
+  1))*acosh(x)/x` is nonelementary (`3*h` or `h`), while `(sqrt(x**2 -
+  1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x`, zero where `sigma == -1`,
+  is refused: a verdict for the whole plane would be wrong on one side.
+  The alternative, `Piecewise` verdicts by region, was not taken: the
+  regions are those of the branch cuts, not of conditions on `x` which
+  read naturally.
+- **Degree of the field.** Fields of radicals up to degree 256 are integrated
+  (round 29 refused those above degree 4, `MAX_DEGREE`, whose integral
+  bases took minutes): the Hermite reduction works on the isotypic
+  components `c_K*y**K` of the integrand, each on the cyclic curve of its
+  monomial (`sqrt(x)*acosh(x**2)`, degree 8, in 0.2 s instead of 20 s),
+  and so does the integral of the algebraic function of the last step:
+  the part of the answer of a component is written as a rational
+  multiple of its monomial `y**K` when it is one, else as `y**K/u`
+  times the answer on the cyclic curve `u**L == R` (with its
+  logarithms), and a component left unintegrated stays in the remainder
+  as `c_K*y**K` (the whole integrand as written when nothing is
+  integrated).
+- **Refusals.** Parameters, irrational constants other than radicals of
+  rational numbers (and those in the arguments of the functions or in
+  the radicands), functions in a denominator, derivatives with dependent
+  radicals (`asin(x)*acosh(x**2)`) and algebraically dependent functions
+  (`asin(x**2)` with `acos(x**2)`, whose relation needs the constant
+  `pi/2`) are refused with `NotImplementedError` rather than treated for
+  generic values.
 
 ```python
 >>> from sympy_extras.functions import asin

@@ -268,17 +268,14 @@ def test_refused() -> None:
     # no function of the kind: not this module's
     assert integrate_primitive_over_curve(Y, x) is None
     # cbrt(2*x**2 - 2)/cbrt(x**2 - 1) is the constant cbrt(2): the field of
-    # the two cube roots has more constants than the rationals (the linear
-    # algebra over QQ could miss solutions; the integral basis of the
-    # degree-9 algebra ran for minutes), refused at once
+    # the two cube roots has more constants than the rationals, and _degree
+    # says so (the integrands are decided since integration round 30,
+    # task B1, through the locally constant quotient: test_round30_B1.py)
     assert _degree([x*(x**2 - 1)**Rational(1, 3)], x) == 3
     assert _degree([(x**2 - 1)**Rational(1, 3)*(2*x**2 - 2)**Rational(1, 3)], x) is None
     assert _degree([(2*x**3 + 2)**Rational(1, 3)], x) == 3
     assert _degree([(2*x**3 + 6*x**2 + 6*x + 2)**Rational(1, 3)], x) is None
     assert _degree([sqrt(x)*asin(x), 1/sqrt(1 - x**2)], x) == 4
-    assert integrate_primitive_over_curve(log(x)*((x**2 - 1)**Rational(1, 3)*(2*x**2 - 2)**Rational(1, 3) + 1), x) is None
-    # fields of degree 8 (sqrt(x), sqrt(x**2 - 1), sqrt(x**2 + 1)) take
-    # minutes in the integral bases of curves.py: refused at once, as before
+    # fields of degree 8 (sqrt(x), sqrt(x**2 - 1), sqrt(x**2 + 1)): refused
+    # in round 29, decided since round 30 (isotypic components)
     assert _degree([sqrt(x)/(sqrt(x**2 - 1)*sqrt(x**2 + 1))], x) == 8
-    assert integrate_primitive_over_curve(sqrt(x)*acosh(x**2), x) is None
-    raises(NotImplementedError, lambda: risch_integrate(sqrt(x)*acosh(x**2), x))

@@ -154,6 +154,55 @@ Exponentials and tangents over an algebraic base
   `exp(a*sqrt(x**3 + 1))` is proved nonelementary for generic `a`.
 - `solve_rde_on_curve` takes any field of constants (it was over number
   fields only).
+### Integration round 30, task B1
+
+- Fixed: `risch_integrate_separate(sqrt(x**2 - 1)*acosh(x) +
+  acosh(x)/(x**2 - 1)**2, x)` left the remainder
+  `Integral(acosh(x)/((x - 1)*(x + 1)), x)`: the rewrite of the square
+  roots which depend on others (`sqrt(x**2 - 1)` next to the `sqrt(x -
+  1)*sqrt(x + 1)` of the derivative of `acosh(x)`) also rewrote the integer
+  powers of the radicand, as if `(x**2 - 1)**(-2)` were `(x**2 -
+  1)**(-2/2)`, so the two parts did not add up to the integrand. Only the
+  half-odd powers are rewritten now: the remainder is
+  `Integral(acosh(x)/(x**2 - 1)**2, x)`.
+- The primitive monomials over an algebraic base
+  (`integrals/risch/algebraic_primitive.py`) work on fields of radicals of
+  any degree up to 256 (they refused those above degree 4,
+  `MAX_DEGREE`): the Hermite reduction runs on the isotypic components
+  `c_K*y**K` of the integrand, each on the cyclic curve of its monomial,
+  and the linear algebra uses the monomial basis of the radicals instead
+  of a primitive element. `sqrt(x)*acosh(x**2)` (degree 8) takes 0.2 s
+  instead of 20 s, `x**(1/3)*acosh(x)` (degree 12) 0.5 s instead of more
+  than 4 minutes, `sqrt(x)*sqrt(x + 1)*acosh(x**2)` (degree 16) 0.4 s
+  instead of 22 s.
+- Dependent radicals of any index and irrational constants: a radical
+  which is a product of the others up to a rational function and a
+  constant is written through the locally constant quotient
+  (`cbrt(2*x**2 - 2)` next to `cbrt(x**2 - 1)` gives `2**(1/3)` times
+  the latter; they were refused), a radical which is so only in part is
+  split (`cbrt(1 - x**2)` next to `sqrt(1 - x**2)` and the `sqrt(x -
+  1)*sqrt(x + 1)` of `acosh(x)`), and the constants `sqrt(2)`,
+  `2**(1/3)`, `I` of an integrand split it into parts over the rationals
+  (they were taken out only as a common factor). A remainder in several
+  parts is proved nonelementary when the monomials in the constants are
+  linearly independent over the rationals for all their values
+  (`sqrt(2)*log(x)/sqrt(x**3 + 1) + x*log(x)/sqrt(x**3 + 1)`), or, for
+  quotients which are rational multiples of roots of unity (`+-1`, the
+  cube roots of unity of `cbrt((x - 1)**3)/(x - 1)`), for each of their
+  values in turn (`(sqrt(x**2 - 1) + 2*sqrt(x - 1)*sqrt(x +
+  1))*acosh(x)/x`); `(sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x +
+  1))*acosh(x)/x`, zero for `x < -1`, is still refused.
+- The last step over an algebraic base, the integral of an algebraic
+  function, is split over independent irrational constants and by
+  isotypic components too, each component on its cyclic curve:
+  `x*atan(sqrt(x)) + sqrt(2*x + 2)*atan(x)` takes 0.2 s (more than two
+  minutes before), `x*(1 - x**2)**(1/3)*asinh(x) + sqrt(2*x + 2)*asin(x)`
+  1 s (more than two minutes), with simpler remainders.
+- Fixed (refusals only): `_rewrite_radical` turned the `x**2` of
+  `sqrt(x**2 - 1)` into `y**4` when `y == sqrt(x)`, so the coordinates of
+  the integrand missed the radical `sqrt(x**2 - 1)`; the derivatives of
+  the functions with dependent radicals (`asin(x)*acosh(x**2)`) are
+  refused at once instead of after a minute.
 
 ### Integration round, task A1
 
