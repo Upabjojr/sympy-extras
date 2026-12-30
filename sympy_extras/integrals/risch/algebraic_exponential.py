@@ -120,6 +120,18 @@ the curve for `b_0` ([Bronstein]_ section 6.5, the polynomial case over a
 hypertangent monomial). The coefficient without exponential is a rational
 function of `\theta`, integrated as above.
 
+**Logarithms in the coefficients.** Logarithms `t_i = \log u_i` of
+rational functions `u_i` whose orders at the irreducible factors are
+linearly independent are independent primitive monomials over `E`
+(Kolchin–Ostrowski, with traces down to `\mathbb{Q}(x)`), and `e^W` stays
+a monomial over `E(t_1, \ldots, t_k)`; for coefficients `a_W` polynomial
+in the `t_i` the solutions of `Db + W'b = a_W` are polynomials of total
+degree at most that of `a_W`, each coefficient `b_\beta` (from the top
+degree down) the solution of a Risch differential equation on the curve
+with the right-hand side `a_\beta - \sum_i (\beta_i + 1) Dt_i
+b_{\beta + e_i}`. The coefficient without exponential, a polynomial in
+logarithms over the curve, goes to :func:`~.risch.risch_integrate_separate`.
+
 **Sines and cosines** of algebraic functions are written through
 `e^{\pm \sqrt{-1}\, V}`, with the constants `\mathbb{Q}(\sqrt{-1})`; for a
 real integrand the coefficients of conjugate exponents are conjugate and
@@ -157,7 +169,8 @@ result holds the components proved not elementary (the theorem above).
 What is not done (``None``, the caller then raises
 ``NotImplementedError``): parameters and constants other than rational
 numbers (and `\sqrt{-1}` from the trigonometric functions), exponentials
-inside radicals or of transcendental functions, logarithms (task A2),
+inside radicals or of transcendental functions, logarithms of algebraic
+functions which are not rational, or dependent, or in the denominators,
 denominators which are not monomials in the exponentials, residues of the
 tangent which are constant but not rational, a tangent together with
 sines and cosines, with another tangent, or with exponentials whose
@@ -194,7 +207,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 from math import gcd, lcm
-from typing import Final, Literal, Optional
+from typing import Callable, Final, Literal, Optional
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
@@ -1762,6 +1775,313 @@ def _integrate_exponentials_tangent(f: Expr, x: Symbol, node: Expr) -> Optional[
     return answer, NonElementaryIntegral(add(*rest), x)
 
 
+# Logarithms in the coefficients of the exponentials
+
+#: a polynomial in the logarithms over the field, by the vectors of the
+#: exponents of its monomials
+LogPoly = dict[tuple[int, ...], Element[Number]]
+
+
+def _independent_logarithms(arguments: list[Expr], x: Symbol) -> bool:
+    """Whether the logarithms of the rational functions ``arguments`` of
+    ``x`` are algebraically independent over the curve `E`: their
+    derivatives `u_i'/u_i` have no combination `\\sum c_i u_i'/u_i = w'`
+    with `w \\in E` (Kolchin–Ostrowski), and taking traces `w` may be taken
+    in `\\mathbb{Q}(x)`, where a logarithmic derivative has simple poles
+    with the residues `\\sum_i c_i \\operatorname{ord}_p u_i` and `w'`
+    none: they are independent exactly when the vectors of the orders of
+    the `u_i` at the irreducible factors over `\\mathbb{Q}` are linearly
+    independent (conjugate places have the same orders)."""
+    from sympy_extras.polys.polytools import cancel, factor_list
+    factors: list[Expr] = []
+    rows: list[dict[int, Fraction]] = []
+    for u in arguments:
+        numerator, denominator = cancel(u).as_numer_denom()
+        row: dict[int, Fraction] = {}
+        for part, sign in ((numerator, 1), (denominator, -1)):
+            if not part.has(x):
+                continue
+            for p, k in factor_list(part, x)[1]:
+                if not p.has(x) or not isinstance(k, Integer):
+                    continue
+                if p in factors:
+                    index = factors.index(p)
+                elif mul(Integer(-1), p) in factors:
+                    index = factors.index(mul(Integer(-1), p))
+                else:
+                    factors.append(p)
+                    index = len(factors) - 1
+                row[index] = row.get(index, Fraction(0)) + sign * k.p
+        rows.append(row)
+    # the rank of the rows by Gaussian elimination
+    pivots: list[tuple[int, dict[int, Fraction]]] = []
+    for row in rows:
+        row = {j: c for j, c in row.items() if c}
+        for column, pivot in pivots:
+            if column in row:
+                scale = row[column] / pivot[column]
+                for j, c in pivot.items():
+                    row[j] = row.get(j, Fraction(0)) - scale * c
+                row = {j: c for j, c in row.items() if c}
+        if not row:
+            return False
+        pivots.append((min(row), row))
+    return True
+
+
+def _solve_logarithmic_rde(a: LogPoly, DW: Element[Number], Dt: list[Element[Number]], field: _Field
+                           ) -> Optional[LogPoly]:
+    r"""The solution `b \in E[t_1, \ldots, t_k]` of `Db + W' b = a`, `t_i`
+    independent logarithms over `E` (`D t_i \in E`) and `W \in E`
+    nonconstant, or ``None`` when there is none (then `\int a e^W` is not
+    elementary).
+
+    The solutions are polynomials (a factor of the denominator of `b`
+    remains in that of `Db + W'b`, with a higher multiplicity: the
+    primitive monomials have no special polynomials), of total degree at
+    most that of `a`: the coefficient of `t^\beta` of `Db + W'b` is
+    `b_\beta' + W' b_\beta + \sum_i (\beta_i + 1)\, Dt_i\, b_{\beta + e_i}`,
+    so that from the top degree down each `b_\beta` solves a Risch
+    differential equation on the curve (with a unique solution: `e^{-W}`
+    is not algebraic)."""
+    E = field.E
+    k = len(Dt)
+    degree = max((sum(beta) for beta in a), default=-1)
+    b: LogPoly = {}
+    zero = E.zero()
+
+    def indices(total: int, length: int) -> list[tuple[int, ...]]:
+        if length == 1:
+            return [(total,)]
+        return [(i,) + rest for i in range(total, -1, -1) for rest in indices(total - i, length - 1)]
+
+    for total in range(degree, -1, -1):
+        for beta in indices(total, k):
+            rhs = a.get(beta, zero)
+            for i in range(k):
+                above = tuple(c + 1 if j == i else c for j, c in enumerate(beta))
+                if above in b:
+                    rhs = rhs - (Dt[i] * b[above]).scaled(E.Kx.from_int(beta[i] + 1))
+            if rhs.is_zero():
+                continue
+            solution = solve_rde_on_curve(E, field.basis, field.orders, DW, rhs)
+            if solution is None:
+                return None
+            b[beta] = solution
+    return b
+
+
+def _integrate_exponentials_logarithms(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    r"""The integral of ``f``, a Laurent polynomial in exponentials `e^W` of
+    algebraic functions (``exp``, ``sin``, ``cos``, ``sinh``, ``cosh``)
+    whose coefficients are polynomials in logarithms `\log u_i` of rational
+    functions `u_i` of `x`, with coefficients on the curve of the radicals.
+
+    The logarithms are independent monomials over `E` when the orders of
+    the `u_i` are (:func:`_independent_logarithms`), and `e^W`, `W \in E`
+    not constant, is a monomial over `E(t_1, \ldots, t_k)` (a relation `n
+    W' = u'/u` would need `u \in E` up to a constant, the primitive
+    monomials having no special polynomials, and `n\,dW` has no simple
+    pole); so by the theorem of the module docstring the integral is
+    elementary exactly when each equation `Db + W'b = a_W` has a solution
+    (:func:`_solve_logarithmic_rde`) and the coefficient without
+    exponential has an elementary integral (by
+    :func:`~.risch.risch_integrate_separate`). ``None`` when ``f`` is not
+    of this form or the integral is not decided."""
+    nodes = sorted({as_expr(a) for a in f.atoms(Log) if a.has(x)}, key=default_sort_key)
+    if not nodes:
+        return None
+    arguments = [as_expr(node.args[0]) for node in nodes]
+    if not all(u.is_rational_function(x) for u in arguments) or not _independent_logarithms(arguments, x):
+        return None
+    radicals = _radicals_of(f, x)
+    if not radicals:
+        return None
+    symbols = [unique_dummy('log') for _ in nodes]
+    g = _xrep(f, dict(zip(nodes, symbols)))
+    expansion = _expansion(g, x)
+    if expansion is None:
+        return None
+    exponentials = expansion.exponentials
+    complex_ = any(e.imaginary != _ZERO for e in exponentials) or \
+        any(group.imaginary != _ZERO for group in expansion.groups.values())
+    K = GAUSSIAN_RATIONALS if complex_ else RATIONALS
+    index: dict[Symbol, int] = {s: i for i, s in enumerate(symbols)}
+
+    def log_polynomial(e: Expr) -> Optional[LogPoly]:
+        laurent = _laurent(e, index)
+        if laurent is None or any(k < 0 for key in laurent for k in key):
+            return None
+        return {key: field.element(c) for key, c in laurent.items() if c != _ZERO}
+
+    try:
+        field = _Field(add(*radicals), x, K)
+        E = field.E
+        i_unit = field.constant([Fraction(1), Fraction(0)]) if complex_ else E.zero()
+        Dt = [field.element(u).derivative() * field.element(u).inverse() for u in arguments]
+        exponents: list[Element[Number]] = []
+        for e in exponentials:
+            W = field.element(e.real)
+            if e.imaginary != _ZERO:
+                W = W + i_unit * field.element(e.imaginary)
+            exponents.append(W)
+        moving: dict[tuple[int, ...], tuple[Element[Number], LogPoly]] = {}
+        constant: list[tuple[Element[Number], Expr]] = []
+        for vector, group in expansion.groups.items():
+            W = E.zero()
+            for k, U in zip(vector, exponents):
+                if k:
+                    W = W + U.scaled(E.Kx.from_int(k))
+            coefficient = add(group.real, mul(I, group.imaginary))
+            if field.is_constant(W):
+                for i, (U, earlier) in enumerate(constant):
+                    if U == W:
+                        constant[i] = (U, add(earlier, coefficient))
+                        break
+                else:
+                    constant.append((W, coefficient))
+                continue
+            real = log_polynomial(group.real)
+            imaginary = log_polynomial(group.imaginary) if group.imaginary != _ZERO else {}
+            if real is None or imaginary is None:
+                return None
+            a = dict(real)
+            for key, c in imaginary.items():
+                a[key] = a[key] + i_unit * c if key in a else i_unit * c
+            for U, sum_ in moving.values():
+                if U == W:
+                    for key, c in a.items():
+                        sum_[key] = sum_[key] + c if key in sum_ else c
+                    break
+            else:
+                moving[vector] = (W, a)
+    except (ValueError, ZeroDivisionError):
+        return None
+    if not moving:
+        return None
+    restore: dict[Basic, Basic] = dict(zip(symbols, nodes))
+
+    def log_expr(p: LogPoly) -> Expr:
+        return add(*[mul(field.expr(c), *[pow(node, Integer(k)) for k, node in zip(key, nodes) if k])
+                     for key, c in p.items() if not c.is_zero()])
+
+    solved: list[tuple[tuple[int, ...], Element[Number], LogPoly]] = []
+    failed: list[tuple[tuple[int, ...], Element[Number], LogPoly]] = []
+    for vector, (W, a) in moving.items():
+        a = {key: c for key, c in a.items() if not c.is_zero()}
+        if not a:
+            continue
+        solution = _solve_logarithmic_rde(a, W.derivative(), Dt, field)
+        if solution is None:
+            failed.append((vector, W, a))
+        else:
+            solved.append((vector, W, solution))
+    real_integrand = not f.has(I)
+    elementary = _written_exponential_terms(solved, exponentials, field, real_integrand, log_expr)
+    rest = _written_exponential_terms(failed, exponentials, field, real_integrand, log_expr)
+    if elementary is None or rest is None:
+        return None
+    pieces: list[tuple[Expr, Expr]] = []
+    for W, coefficient in constant:
+        value = _constant_number(field, W)
+        if value is None:
+            return None
+        re_c, im_c = _scalar_expr(value, field.K)
+        alpha = _xrep(coefficient, restore)
+        if alpha != _ZERO:
+            pieces.append((exp(add(re_c, mul(I, im_c))), alpha))
+    integrals: list[tuple[Expr, Expr]] = []
+    undecided = False
+    for kappa, alpha in pieces:
+        try:
+            A, N = _integrate_algebraic_part(alpha, x)
+        except _Undecided:
+            undecided = True
+            break
+        integrals.append((mul(kappa, A), mul(kappa, N)))
+    if not undecided and sum(1 for _, N in integrals if N != _ZERO) > 1:
+        undecided = True
+    if undecided:
+        if not rest:
+            return None
+        rest.extend(mul(kappa, alpha) for kappa, alpha in pieces)
+    else:
+        for A, N in integrals:
+            elementary.append(A)
+            if N != _ZERO:
+                rest.append(N)
+    answer = add(*elementary)
+    if not rest:
+        return answer, _ZERO
+    if answer == _ZERO:
+        return _ZERO, NonElementaryIntegral(f, x)
+    return answer, NonElementaryIntegral(add(*rest), x)
+
+
+def _written_exponential_terms(pool: list[tuple[tuple[int, ...], Element[Number], LogPoly]],
+                               exponentials: list[_Exponential], field: _Field, real: bool,
+                               coefficient_expr: Callable[[LogPoly], Expr]) -> Optional[list[Expr]]:
+    """The terms `b\\,e^W` of the classes ``(vector, W, b)``, for a real
+    integrand in the real form: `b e^{W} + \\bar b e^{\\bar W}` as `2
+    e^{\\operatorname{Re} W} (\\operatorname{Re} b \\cos \\operatorname{Im}
+    W - \\operatorname{Im} b \\sin \\operatorname{Im} W)`, and the pairs of
+    opposite exponents of ``sinh``, ``cosh`` with them (``None`` when the
+    coefficients of conjugate exponents are not conjugate)."""
+    terms: list[Expr] = []
+    done: set[int] = set()
+
+    def conjugate(p: LogPoly) -> LogPoly:
+        return {key: _conjugate(c) for key, c in p.items()}
+
+    def real_part(p: LogPoly) -> LogPoly:
+        return {key: _real_imaginary(c)[0] for key, c in p.items()}
+
+    def imaginary_part(p: LogPoly) -> LogPoly:
+        return {key: _real_imaginary(c)[1] for key, c in p.items()}
+
+    def is_zero(p: LogPoly) -> bool:
+        return all(c.is_zero() for c in p.values())
+
+    def same(p: LogPoly, q: LogPoly) -> bool:
+        return is_zero({key: p.get(key, field.E.zero()) - q.get(key, field.E.zero()) for key in set(p) | set(q)})
+
+    for i, (vector, W, b) in enumerate(pool):
+        if i in done:
+            continue
+        done.add(i)
+        used = [e for k, e in zip(vector, exponentials) if k]
+        if real and used and all(e.hyperbolic for e in used):
+            partner = next((j for j, (_, U, _) in enumerate(pool) if j not in done and U == -W), None)
+            if partner is not None:
+                done.add(partner)
+                other = pool[partner][2]
+                keys = set(b) | set(other)
+                zero = field.E.zero()
+                even = {key: b.get(key, zero) + other.get(key, zero) for key in keys}
+                odd = {key: b.get(key, zero) - other.get(key, zero) for key in keys}
+                argument = add(*[mul(Integer(k), e.real) for k, e in zip(vector, exponentials) if k])
+                terms.append(add(mul(coefficient_expr(even), cosh(argument)), mul(coefficient_expr(odd), sinh(argument))))
+                continue
+        if not real or field.K is RATIONALS:
+            terms.append(mul(coefficient_expr(b), *[pow(e.atom, Integer(k)) for k, e in zip(vector, exponentials) if k]))
+            continue
+        growth = mul(*[pow(exp(e.real), Integer(k)) for k, e in zip(vector, exponentials) if k and e.real != _ZERO])
+        angle = add(*[mul(Integer(k), e.imaginary) for k, e in zip(vector, exponentials) if k and e.imaginary != _ZERO])
+        target = _conjugate(W)
+        if target == W:
+            if not is_zero(imaginary_part(b)):
+                return None
+            terms.append(mul(coefficient_expr(real_part(b)), growth))
+            continue
+        partner = next((j for j, (_, U, _) in enumerate(pool) if j not in done and U == target), None)
+        if partner is None or not same(pool[partner][2], conjugate(b)):
+            return None
+        done.add(partner)
+        terms.append(mul(Integer(2), growth, add(mul(coefficient_expr(real_part(b)), cos(angle)),
+                                                 mul(Integer(-1), coefficient_expr(imaginary_part(b)), sin(angle)))))
+    return terms
+
+
 # Radicals hidden in transcendental functions
 
 #: the functions `L` of the exponents whose doubles have rational
@@ -2098,6 +2418,8 @@ def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') ->
         if any(a.has(x) for a in f.atoms(Exp, Sin, Cos, Sinh, Cosh)):
             return _integrate_exponentials_tangent(f, x, tan(arguments[0]))
         return _integrate_tangent(f, x, tan(arguments[0]))
+    if any(a.has(x) for a in f.atoms(Log)):
+        return _integrate_exponentials_logarithms(f, x)
     expansion = _expansion(f, x)
     if expansion is None:
         return None

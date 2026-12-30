@@ -260,7 +260,7 @@ def test_not_handled() -> None:
     # parameters, logarithms, denominators which are not monomials, a
     # cotangent: no answer here (NotImplementedError from risch_integrate)
     assert integrate_algebraic_exponential(exp(a*Y), x) is None
-    assert integrate_algebraic_exponential(log(x)*exp(Y), x) is None
+    # (log(x)*exp(Y) is proved not elementary since round 30)
     assert integrate_algebraic_exponential(1/(exp(Y) + 1), x) is None
     # (1/tan(Y) and 1/(tan(Y) + 1) are integrated since round 30: the
     # residue criterion proves them not elementary, test_round30_E1.py)

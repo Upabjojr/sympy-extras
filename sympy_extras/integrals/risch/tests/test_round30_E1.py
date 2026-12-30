@@ -15,7 +15,7 @@ from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.core.symbol import Symbol
-from sympy_extras.functions import acoth, atan, atanh, cot, exp, log, sinh, sqrt, tan
+from sympy_extras.functions import acoth, atan, atanh, cot, exp, log, sin, sinh, sqrt, tan
 from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate, risch_integrate_separate
 
 x = Symbol('x')
@@ -172,3 +172,36 @@ def test_tangent_with_exponentials() -> None:
     # an exponential part integrated, the tangent alone not
     rest = _nonelementary(x**2*exp(Y)/Y + T)
     assert rest == T
+
+
+# Logarithms in the coefficients of the exponentials
+
+def test_exponentials_with_logarithms() -> None:
+    # these raised NotImplementedError ("Couldn't find an elementary
+    # transcendental extension"): b' + W' b = a over E[log(x), ...], from
+    # the top degree down, one Risch differential equation on the curve per
+    # coefficient
+    assert _check(diff(log(x)*exp(Y), x)) == log(x)*exp(Y)
+    _check(diff((log(x)**2 + x*log(x + 1))*exp(Y), x))
+    _check(diff(log(x)*exp(sqrt(x)), x))
+    # sines and sinh, written back with them
+    assert _check(diff(log(x)*sin(Y), x)) == log(x)*sin(Y)
+    assert _check(diff(log(x)*sinh(Y), x)) == log(x)*sinh(Y)
+    # the component without exponential through the primitive case
+    _check(diff(log(x)*exp(Y), x) + log(x))
+    # log(x)*exp(sqrt(x**3 + 1)): b = b_1 log(x) + b_0 with b_1' + W' b_1 =
+    # 1 without solution on the curve (as for exp(sqrt(x**3 + 1))): not
+    # elementary (Liouville's theorem over E(log(x)), Bronstein section
+    # 5.9; e^W a monomial over it, the primitive monomials having no
+    # special polynomials)
+    assert _nonelementary(log(x)*exp(Y)) == log(x)*exp(Y)
+    _nonelementary(log(x)*exp(sqrt(x)))
+    # the exponential part integrated, log(x)/sqrt(x**3 + 1) not (Trager)
+    rest = _nonelementary(diff(log(x)*exp(Y), x) + log(x)/Y)
+    assert rest == log(x)/Y
+
+
+def test_dependent_logarithms_are_refused() -> None:
+    # log(x) and log(x**2) are dependent: not a tower of two monomials
+    from sympy_extras.integrals.risch.algebraic_exponential import integrate_algebraic_exponential
+    assert integrate_algebraic_exponential(log(x)*log(x**2)*exp(Y), x) is None
