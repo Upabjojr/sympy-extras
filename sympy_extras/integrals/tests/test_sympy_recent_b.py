@@ -7,7 +7,6 @@ from sympy_extras.core import I, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import exp, sqrt
 from sympy_extras.integrals.indefinite import indefinite_integral, is_antiderivative
-from sympy_extras.integrals.integral import is_unevaluated
 from sympy_extras._numeric import reliable_value
 from sympy_extras.core.evalf import numeric_value
 
@@ -29,7 +28,12 @@ def test_sympy_30495_square_root_of_an_exponential() -> None:
     from sympy_extras.functions import Ei
     f = 1/(x*sqrt(exp(x)))
     assert is_antiderivative(Ei(-x/2), f, x) is False
-    assert is_unevaluated(indefinite_integral(f, x))
+    # (batch 35: Ei(-x/2) times sqrt(exp(x))/exp(x/2), which is 1 or -1 on
+    # each strip of the plane)
+    E = indefinite_integral(f, x)
+    assert E == exp(x/2)*Ei(-x/2)/sqrt(exp(x))
+    for z in (1 + 5*I, Rational(-3, 2) + 5*I, Rational(3, 4) - 7*I, Rational(1, 2) + I):
+        assert _vanishes(E.diff(x) - f, {x: z})
     # right for a real x
     r = Symbol('r', real=True)
     g = 1/(r*sqrt(exp(r)))
