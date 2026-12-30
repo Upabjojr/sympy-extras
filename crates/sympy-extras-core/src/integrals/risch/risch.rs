@@ -990,7 +990,7 @@ impl DifferentialExtension {
                     // the field, -I*(u - 1)/(u + 1) for an exponential u)
                     let mut n: Int = Int::from(1);
                     for (_, r) in &terms {
-                        n = integer_lcm(&n, &r.denominator());
+                        n = integer_lcm(&n, &crate::numbers::denom(r));
                     }
                     if n != Int::from(1) {
                         return Err(PolyError::NotImplemented(format!(
@@ -1689,9 +1689,14 @@ pub fn laurent_series(
 ///    `sqrt(-1)` in `k` the Risch differential equations at the two primes `t -+
 ///    sqrt(-1)`.
 ///
-/// `NotImplementedError` when the special part is not 0 in a monomial other
-/// than `exp` and `tan`, and when the solver of the Risch differential
-/// equation raises it.
+/// For the other monomials the special primes are those of
+/// [`super::specials::special_primes_and_others`] (all of the first kind), with
+/// the Risch differential equations `Db - m*u(beta)*b == a_m`, `u == Dp/p`, at
+/// each `p == t - beta`, and in the residue field at a special polynomial of
+/// higher degree with constant coefficients (`t**3 - 2`).
+///
+/// `NotImplementedError` when the special polynomials of the monomial are not
+/// known, and when the solver of the Risch differential equation raises it.
 pub fn recognize_derivative(a: &TowerPoly, d: &TowerPoly, de: &mut DifferentialExtension) -> PolyResult<bool> {
     let (a, d) = (in_t(a, de)?, in_t(d, de)?);
     let (a, d) = a.cancel(&d)?;
@@ -3404,6 +3409,12 @@ mod tests {
             let found = recognize_derivative(&poly(a), &poly(d), &mut tower(dt));
             assert_eq!(found, Ok(expected), "{} {} {}", dt, a, d);
         }
+    }
+
+    #[test]
+    fn a_special_factor_making_the_monomial_algebraic() {
+        let found = special_part_is_derivative(&poly("1"), &poly("t - 1"), &mut tower("t"));
+        assert!(matches!(found, Err(PolyError::Value(_))));
     }
 
     #[test]

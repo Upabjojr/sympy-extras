@@ -10,7 +10,8 @@ use sympy_extras_core::integrals::risch::polymatrix::FieldMatrix;
 use sympy_extras_core::integrals::risch::risch::{self, DifferentialExtension, Extension, TFunc};
 use sympy_extras_core::integrals::risch::tower::{RationalFunction, TowerPoly};
 use sympy_extras_core::integrals::risch::{
-    algebraic, cancellation, hyperbolic, logderivative as ld, prde, rde, specials,
+    algebraic, cancellation, constants, hyperbolic, logderivative as ld, nonlinear, parametric as elementary, prde,
+    ratsols, rde, specials,
 };
 
 type R = PolyResult<Basic>;
@@ -84,12 +85,27 @@ fn affine(space: Option<ld::QAffine>) -> Basic {
     })
 }
 
+/// The elements of the field as a tuple of expressions.
+fn field(v: &[RationalFunction]) -> R {
+    Ok(tuple(
+        v.iter().map(RationalFunction::as_expr).collect::<PolyResult<_>>()?,
+    ))
+}
+
+/// The polynomials of the special primes and the special ones of higher degree.
+fn primes_and_others(found: &specials::PrimesAndOthers) -> R {
+    let primes: Vec<TowerPoly> = found.0.iter().map(|prime| prime.p.clone()).collect();
+    Ok(tuple(vec![polys(&primes)?, polys(&found.1)?]))
+}
+
 fn elements(e: &Basic) -> PolyResult<Vec<RationalFunction>> {
     e.args().iter().map(RationalFunction::from_expr).collect()
 }
 
 /// `Tuple(Tuple(generators), Tuple(derivations), Tuple(types), Tuple(arguments),
-/// Tuple(functions))`, the functions as expressions of the first generator.
+/// Tuple(functions))`, the functions as expressions of the first generator; the type
+/// `NONE` and the argument `NONE` stand for Python's `None` (a monomial which is not
+/// labeled).
 fn tower(e: &Basic) -> PolyResult<DifferentialExtension> {
     let part = |k: usize| e.args()[k].args();
     let gens: &[Basic] = part(0);
@@ -101,6 +117,10 @@ fn tower(e: &Basic) -> PolyResult<DifferentialExtension> {
     let mut exts: Vec<Option<Extension>> = Vec::new();
     for name in part(2) {
         exts.push(Some(match name.to_string().as_str() {
+            "NONE" => {
+                exts.push(None);
+                continue;
+            }
             "exp" => Extension::Exp,
             "log" => Extension::Log,
             "tan" => Extension::Tan,
@@ -108,7 +128,7 @@ fn tower(e: &Basic) -> PolyResult<DifferentialExtension> {
             other => return Err(PolyError::Value(format!("unknown extension {}", other))),
         }));
     }
-    let extargs: Vec<Option<Basic>> = part(3).iter().cloned().map(Some).collect();
+    let extargs: Vec<Option<Basic>> = part(3).iter().map(|e| (*e != none()).then(|| e.clone())).collect();
     let mut de: DifferentialExtension = DifferentialExtension::manual(derivations, exts, extargs, None, None, None);
     if !part(4).is_empty() {
         de.Tfuncs = part(4)
@@ -167,6 +187,30 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
             let x: Basic = de.x.clone();
             risch::risch_integrate(&f, &x, Some(de), "log", None, "piecewise")?
         }
+        // (a, d): (elementary part, the part proved not elementary or 0)
+        "integrate_separate" | "integrate_unlabeled" => {
+            de.fa = p(0)?;
+            de.fd = p(1)?;
+            let f: Basic = de.fa.as_element()?.div(&de.fd.as_element()?)?.as_expr()?;
+            let (answer, rest) = if name == "integrate_unlabeled" {
+                elementary::integrate_unlabeled(&f, de, "piecewise")?
+            } else {
+                risch::risch_integrate_separate(&f, &de.x, Some(de.clone()), "log", None, "piecewise")?
+            };
+            tuple(vec![answer, rest])
+        }
+        "integrate_other_monomial" => {
+            let (answer, rest, b) = nonlinear::integrate_other_monomial(&p(0)?, &p(1)?, de, None)?;
+            tuple(vec![answer, rest, boolean(b)])
+        }
+        "has_unlabeled_monomials" => boolean(elementary::has_unlabeled_monomials(de)),
+        "elementary_space" => match elementary::elementary_space(&element(0)?, &elements(&a[1])?, de)? {
+            Some(space) => tuple(vec![
+                field(&space.point)?,
+                tuple(space.basis.iter().map(|v| field(v)).collect::<PolyResult<_>>()?),
+            ]),
+            None => none(),
+        },
         "laurent_series" => {
             let (da, dd, h) = risch::laurent_series(&p(0)?, &p(1)?, &p(2)?, n(3)? as usize, de)?;
             tuple(vec![da.as_expr()?, dd.as_expr()?, polys(&h)?])
@@ -240,6 +284,19 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
             let given: Vec<&TowerPoly> = given.iter().collect();
             primes(specials::degree_one_special_primes(de, &given)?)?
         }
+        "constant_coefficient_specials" => match specials::constant_coefficient_specials(de)? {
+            Some(found) => primes_and_others(&found)?,
+            None => none(),
+        },
+        "special_primes_and_others" => {
+            let given: Vec<TowerPoly> = list(0)?;
+            let given: Vec<&TowerPoly> = given.iter().collect();
+            primes_and_others(&specials::special_primes_and_others(de, &given)?)?
+        }
+        "riccati_normal_form" => specials::riccati_normal_form(de)?.as_expr()?,
+        "other_cancellation_order" => {
+            specials::other_cancellation_order(&p(0)?, &p(1)?, de)?.map_or_else(none, Basic::int)
+        }
         "riccati_special_primes" => primes(specials::riccati_special_primes(de)?)?,
         "prde_special_denom" => {
             let (a, b, g, h) = prde::prde_special_denom(&p(0)?, &p(1)?, &p(2)?, &fractions(3)?, de, None)?;
@@ -259,6 +316,9 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
         "prde_cancel_tan_projected" => {
             parametric(cancellation::prde_cancel_tan_projected(&p(0)?, &list(1)?, n(2)?, de)?)?
         }
+        "prde_cancel_ode" => parametric(cancellation::prde_cancel_ode(&p(0)?, &list(1)?, n(2)?, de)?)?,
+        "prde_cancel_nonlinear" => parametric(cancellation::prde_cancel_nonlinear(&p(0)?, &list(1)?, n(2)?, de)?)?,
+        "cancel_nonlinear" => cancellation::cancel_nonlinear(&p(0)?, &p(1)?, n(2)?, de)?.as_expr()?,
         "prde_cancel_special" => parametric(cancellation::prde_cancel_special(
             &p(0)?,
             &list(1)?,
@@ -274,6 +334,25 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
         }
         "is_log_deriv_k_t_radical" => radical(prde::is_log_deriv_k_t_radical(&p(0)?, &p(1)?, de)?),
         "is_log_deriv_k_t_radical_tan" => radical(prde::is_log_deriv_k_t_radical_tan(&p(0)?, &p(1)?, de)?),
+        // ((tan(theta_i), r_i)..., constant)
+        "tangent_terms" => match prde::tangent_terms(&p(0)?, &p(1)?, de)? {
+            Some((found, constant)) => tuple(vec![
+                tuple(
+                    found
+                        .into_iter()
+                        .map(|(value, r)| tuple(vec![value, Basic::from_rational(r)]))
+                        .collect(),
+                ),
+                constant,
+            ]),
+            None => none(),
+        },
+        "exp_radical_tangents" => tuple(
+            prde::exp_radical_tangents(&p(0)?, &p(1)?, de)?
+                .into_iter()
+                .map(|(i, m)| tuple(vec![Basic::int(i as i64), Basic::from_rational(m.into())]))
+                .collect(),
+        ),
         "is_log_deriv_k_t_radical_in_field" => {
             match prde::is_log_deriv_k_t_radical_in_field(&p(0)?, &p(1)?, de, None)? {
                 Some((n, u)) => tuple(vec![Basic::int(n), u.as_expr()?]),
@@ -316,7 +395,12 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
 /// The functions without a tower: `(hyperbolic_exp_form, e)`; `(exp_to_hyperbolic,
 /// expr, Tuple(args), x, antiderivative)`; `(radicands, f, x)`; `(extension, f, x,
 /// rewrite_complex)` -> `Tuple(derivations, types, functions of x, back
-/// substitutions, hyperbolic arguments)`; `(field_factors, e)`.
+/// substitutions, hyperbolic arguments)`; `(field_factors, e)`; `(rational_solutions,
+/// Tuple(Tuple(Tuple(operator), Tuple(right hand sides))...), m, x)`; `(apply_operator,
+/// Tuple(operator), y, x)`; `(normalize_constants, Tuple(elements), Tuple(tower))`;
+/// `(independence_obstacle, Tuple(Tuple(Tuple(constant, exponent)...)...))` and
+/// `(generic_obstacle, Tuple(functions))` -> whether there is an obstacle;
+/// `(rational_equations, Tuple(row), rhs)`; `(kovacic_excludes_degree_two, r, x)`.
 pub(crate) fn risch_forms(a: &[Basic]) -> R {
     Ok(match a[0].to_string().as_str() {
         "hyperbolic_exp_form" => hyperbolic::hyperbolic_exp_form(&a[1])?,
@@ -328,6 +412,47 @@ pub(crate) fn risch_forms(a: &[Basic]) -> R {
                 c,
                 tuple(factors.into_iter().map(|(q, k)| tuple(vec![q, k])).collect()),
             ])
+        }
+        "rational_solutions" => {
+            let equations: Vec<ratsols::OperatorEquation> = a[1]
+                .args()
+                .iter()
+                .map(|e| Ok((elements(&e.args()[0])?, elements(&e.args()[1])?)))
+                .collect::<PolyResult<_>>()?;
+            let mut out: Vec<Basic> = Vec::new();
+            for (c, y) in ratsols::rational_solutions(&equations, small(&a[2])? as usize, &a[3], ratsols::MAX_DEGREE)? {
+                out.push(tuple(vec![field(&c)?, y.as_expr()?]));
+            }
+            tuple(out)
+        }
+        "apply_operator" => {
+            ratsols::apply_operator(&elements(&a[1])?, &RationalFunction::from_expr(&a[2])?, &a[3])?.as_expr()?
+        }
+        "normalize_constants" => field(&constants::normalize_constants(&elements(&a[1])?, a[2].args())?)?,
+        "independence_obstacle" => {
+            let mut monomials: Vec<constants::MonomialKey> = Vec::new();
+            for monomial in a[1].args() {
+                let mut key: constants::MonomialKey = constants::MonomialKey::new();
+                for factor in monomial.args() {
+                    key.insert((factor.args()[0].clone(), small(&factor.args()[1])? as u32));
+                }
+                monomials.push(key);
+            }
+            boolean(constants::independence_obstacle(&monomials)?.is_some())
+        }
+        "generic_obstacle" => boolean(constants::generic_obstacle(a[1].args())?.is_some()),
+        "rational_equations" => {
+            let mut out: Vec<Basic> = Vec::new();
+            for (row, rhs) in constants::rational_equations(&elements(&a[1])?, &RationalFunction::from_expr(&a[2])?)? {
+                out.push(tuple(vec![
+                    tuple(row.into_iter().map(Basic::from_rational).collect()),
+                    Basic::from_rational(rhs),
+                ]));
+            }
+            tuple(out)
+        }
+        "kovacic_excludes_degree_two" => {
+            boolean(specials::kovacic_excludes_degree_two(&RationalFunction::from_expr(&a[1])?, &a[2])?)
         }
         "extension" => {
             let de = DifferentialExtension::new(&a[1], &a[2], "log", true, rewrite_complex(&a[3]))?;
