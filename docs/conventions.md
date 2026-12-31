@@ -21,6 +21,7 @@ function (see AGENTS.md).
 | [Limits under assumptions with no assumption on a parameter](#limits-under-assumptions-with-parameters-of-unknown-sign) | real parameters, cases of every sign and of the degenerate values | state the assumptions |
 | [Powers of sines and cosines with symbolic exponents](#powers-of-sines-and-cosines-with-symbolic-exponents) | `2F1` in `sin(u)**2`, cases for negative odd exponents | none |
 | [Limits of functions growing faster than their argument](#limits-of-functions-of-unknown-growth) | unevaluated | none |
+| [A limit at a floating point number](#a-limit-at-a-floating-point-number) | the point read exactly as the floats of the expression; a float of the point's precision | an exact point |
 | [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
 | [Limits in an integer variable of its integer parts, without a limit](#integer-parts-and-powers-of-zero-in-limits) | unevaluated | `limit_seq` |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
@@ -547,6 +548,28 @@ Limit((2*pi)**(2*k)*bernoulli(2*k)/factorial(2*k), k, oo, dir='-')
 1/sqrt(pi)
 
 ```
+
+### A limit at a floating point number
+
+When the expression has floating point numbers, `limit` reads them as the
+exact numbers they print as (`nsimplify`), and it reads a floating point
+point the same way, so that `limit(x - 0.1, x, 0.1)` is `0`; reading only
+the expression gave `5.55e-18`, the difference between `1/10` and the binary
+value of `0.1`. The value found is given back as a float of the precision of
+the point:
+
+```python
+>>> from sympy_extras.core import Float, Symbol
+>>> from sympy_extras.core.limits import limit
+>>> from sympy_extras.functions import sin
+>>> x = Symbol('x')
+>>> limit(x - Float('0.1'), x, Float('0.1'))
+0
+>>> limit((x - Float('0.1'))/sin(x - Float('0.1')), x, Float('0.1'))
+1.00000000000000
+```
+
+An exact point keeps the exact reading of the expression.
 
 ### Integer parts and powers of zero in limits
 

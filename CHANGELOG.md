@@ -8,6 +8,18 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (known bugs, batch 38)
+
+- The series of a logarithm of a quotient with floating point coefficients
+  kept only its constant term: the rounding residue (about `1e-16`) of the
+  coefficients was taken for the leading term of the argument, so
+  `log((x + 0.491)/(0.509 - x)).series(x, 0, 3)` was `-0.036 + O(x**3)`.
+  SymPy 1.14 has the bug too.
+- `limit` at a floating point point of an expression with floats read the
+  expression's floats exactly but not the point: `limit(x - 0.1, x, 0.1)` was
+  `5.55e-18`; it is `0` (see "A limit at a floating point number" in
+  `docs/conventions.md`).
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

@@ -1332,6 +1332,15 @@ class Limit(Expr):
         if e.has(Float):
             from sympy_extras.simplify.simplify import nsimplify
             e = nsimplify(e)
+            if isinstance(z0, Float):
+                # the point read exactly as the floats of the expression are: x - 0.1 at 0.1 was 5.55e-18, the
+                # expression's 0.1 made 1/10 and the point left at the binary value of 0.1; the limit is given back
+                # as a float of the precision of the point
+                point = z0
+                through = Limit(e, z, nsimplify(point), dir)._doit(deep)
+                if isinstance(through, Limit):
+                    return self
+                return through.evalf(point.dps) if through.is_number else through
         e = _set_signs(e, z, z0, dir)
         if dir == '-' and z0.is_finite is True and (_special_function_at_infinity(e, z, z0) or _roots_inside(e, z, z0)):
             # the orders of the terms are compared from the right: airybi(-1/x) vanishes there, and the limit of

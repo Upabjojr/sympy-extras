@@ -59,8 +59,8 @@ from sympy_extras.core.expr import COMMUTING_WITH_ARGS, Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction, ExpandHints, expand_mul
 from sympy_extras.core.kind import Kind, NumberKind
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import (ComplexInfinity, E, Exp1, I, Infinity, Integer, NaN, NegativeInfinity, Rational,
-                                       nan, number_from_fraction, oo, pi, zoo)
+from sympy_extras.core.numbers import (ComplexInfinity, E, Exp1, Float, I, Infinity, Integer, NaN, NegativeInfinity,
+                                       Rational, nan, number_from_fraction, oo, pi, zoo)
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Symbol
 
@@ -749,6 +749,11 @@ class Log(DefinedFunction):
         # the operators, as SymPy (the accumulation bounds absorb real factors)
         p = (z / (a * t**b) - 1).cancel()
         p = p._eval_nseries(t, _ceiling_int(nn), logx, Integer(1))
+        if isinstance(p, Add) and p.has(Float):
+            # z/(a*t**b) - 1 tends to 0: a constant term is the rounding residue of Float coefficients (the series of
+            # log((x + 0.491)/(0.509 - x)) was its constant term alone, the residue -2.2e-16 taken for the leading
+            # term of p; SymPy has the bug too)
+            p = add(*[term for term in p.args if not (term.is_number and term.has(Float))])
         if p.has(Exp):
             p = logcombine(p)
         if isinstance(p, Order):
