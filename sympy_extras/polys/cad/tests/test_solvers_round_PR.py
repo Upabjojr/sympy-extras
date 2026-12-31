@@ -21,10 +21,11 @@ from sympy_extras.core.numbers import Integer
 from sympy_extras.core.relational import Eq, Ne
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.polys.cad.cylindrical import cylindrical_cases, cylindrical_counts
+from sympy_extras.polys.cad.indexedroot import IndexedRoot, indexed_root
 from sympy_extras.polys.cad.samplepoints import real_roots_of
 from sympy_extras.polys.numberfields.qqbar import Algebraic
 from sympy_extras.polys.polytools import Poly
-from sympy_extras.sets.sets import FiniteSet, PointSet, Reals, Set, finite_set
+from sympy_extras.sets.sets import FiniteSet, PointSet, Reals, Set, finite_set, interval
 from sympy_extras.solvers.rootclassification import real_solution_classification
 
 a, b, c, p, q, x, y = (Symbol(name) for name in 'abcpqxy')
@@ -64,10 +65,10 @@ def _holding(cases: Sequence[tuple[Boolean, Set]], point: dict[Symbol, Expr]) ->
     return found
 
 
-def _check_cases(f: Expr, parameters: Sequence[Symbol], values: Sequence[Expr]) -> None:
+def _check_cases(f: Expr, parameters: Sequence[Symbol], values: Sequence[Expr], radicals: bool = False) -> None:
     """At every point of the grid ``values`` of the parameters, at most
     one case holds, and its solutions are the real roots of ``f``."""
-    cases = cylindrical_cases(Eq(f, 0), list(parameters), [x])
+    cases = cylindrical_cases(Eq(f, 0), list(parameters), [x], radicals=radicals)
     for coordinates in product(values, repeat=len(parameters)):
         point = dict(zip(parameters, coordinates))
         holding = _holding(cases, point)
@@ -173,3 +174,39 @@ def test_counts_of_the_real_solutions() -> None:
         roots = _roots(x**4 + a*x**2 + b, point)
         assert roots is not None and count == len(roots), (point, count)
 
+
+def test_roots_by_radicals_on_request() -> None:
+    # a binomial, a polynomial in x**2 and one in x**3 had IndexedRoot bounds only
+    assert cylindrical_cases(Eq(x**3, a), [a], [x]) == [(True, finite_set(indexed_root(a - x**3, x, 0)))]
+    assert cylindrical_cases(Eq(x**3, a), [a], [x], radicals=True) == [
+        (a <= 0, finite_set(-(-a)**Rational(1, 3))), (a > 0, finite_set(a**Rational(1, 3)))]
+    assert cylindrical_cases(Eq(x**4, a), [a], [x], radicals=True) == [
+        (a >= 0, finite_set(-a**Rational(1, 4), a**Rational(1, 4)))]
+    _check_cases(x**3 - a, [a], GRID, radicals=True)
+    _check_cases(x**4 + a, [a], GRID, radicals=True)
+    _check_cases(x**4 + a*x**2 + 1, [a], GRID + [Rational(-5, 2), Integer(-3)], radicals=True)
+    _check_cases(x**6 + a*x**3 + 1, [a], GRID + [Rational(-5, 2), Integer(3)], radicals=True)
+    _check_cases(x**4 - a*x**2 + b, [a, b], GRID, radicals=True)
+    for f in [x**3 - a, x**4 + a, x**4 + a*x**2 + 1, x**6 + a*x**3 + 1, x**4 - a*x**2 + b]:
+        assert not any(solutions.has(IndexedRoot) for _, solutions in
+                       cylindrical_cases(Eq(f, 0), sorted(f.free_symbols - {x}, key=str), [x], radicals=True))
+
+
+def test_a_root_which_vanishes_on_a_cell_is_zero() -> None:
+    # at b = 0 the root 0 of x**4 - a*x**2 + b was IndexedRoot(a*x**2 - x**4, x, 1)
+    cases = cylindrical_cases(Eq(x**4 - a*x**2 + b, 0), [a, b], [x])
+    assert (and_(Eq(b, 0), a <= 0), finite_set(0)) in cases
+    _check_cases(x**4 - a*x**2 + b, [a, b], GRID)
+
+
+def test_a_bound_inside_a_sector_is_no_section() -> None:
+    # at a = 3 the points 1 and 5 of a = 1 and a = 5 are not roots: the run x = 1
+    # met the sector 0 < x < 2 only at its sample point 1, and a = 3 joined {1, 5}
+    formula = ((Eq(a, 1) | Eq(a, 5)) & Eq((x - a)*(x + a - 6), 0)) | (Eq(a, 3) & (x > 0) & (x < 2))
+    assert cylindrical_cases(formula, [a], [x]) == [
+        (Eq(a, 1) | Eq(a, 5), finite_set(1, 5)), (Eq(a, 3), interval(0, 2, True, True))]
+    # at a = b = 0 the root 0 of a*x**6 - b is no root: every x is a solution
+    for radicals in (False, True):
+        assert (and_(Eq(a, 0), Eq(b, 0)), Reals) in cylindrical_cases(Eq(a*x**6 - b, 0), [a, b], [x],
+                                                                      radicals=radicals)
+        _check_cases(a*x**6 - b, [a, b], GRID, radicals=radicals)

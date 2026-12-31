@@ -27,6 +27,15 @@ remove public functions. Breaking changes are listed here when they happen.
   coefficients), and a point which closes a region joins it. The output of
   these functions changed accordingly (same sets, other case splits); the
   rule is in `docs/conventions.md`, "Cases over the reals".
+- New option `radicals=True` of `cylindrical_cases`, `cylindrical_formula`
+  and `cylindrical_set`: a root of a polynomial which is `h(x**m)` over a
+  cell, `h` of degree one or two, is written by radicals instead of as an
+  `IndexedRoot` (`x**3 = a`: `-(-a)**(1/3)` for `a <= 0`, `a**(1/3)` for
+  `a > 0`; `x**4 + a*x**2 + 1 = 0`: four roots
+  `+-sqrt(-a/2 +- sqrt(a**2 - 4)/2)` for `a <= -2`). The default stays
+  `IndexedRoot`. A root which is 0 on a whole cell is written 0 in both
+  modes (`x**4 - a*x**2 + b` at `b = 0`, `a <= 0`: `{0}`, was
+  `{IndexedRoot(a*x**2 - x**4, x, 0)}`).
 - New `cylindrical_counts` (`polys.cad.cylindrical`) and
   `real_solution_classification` (`solvers.rootclassification`): the
   number of real solutions of a system of polynomial equations and

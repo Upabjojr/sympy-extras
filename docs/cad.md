@@ -382,7 +382,15 @@ outermost first.
   the root functions are continuous over a cell. The condition is the
   shorter of the cylindrical description of the cells and a formula in
   the signs of the projection factors (prime implicants), counted in
-  polynomials and then in `IndexedRoot`s.
+  polynomials and then in `IndexedRoot`s. A bound which is 0 over a whole
+  cell is written 0. With `radicals=True` (also an option of
+  `cylindrical_formula` and `cylindrical_set`) a root of a polynomial
+  which is `h(x**m)` over the cell, `h` of degree one or two, is written
+  by radicals instead of as an `IndexedRoot`: `x**3 = a` gives
+  `-(-a)**(1/3)` for `a <= 0` and `a**(1/3)` for `a > 0`. Cardano's and
+  Ferrari's formulas are not used: for three real roots they go through
+  complex numbers, and they would need a case split by the sign of the
+  discriminant anyway.
 - `cylindrical_counts(formula, parameters, unknowns, method=None, partial=True)`: the
   number of real solutions for every real value of the parameters, `None`
   where there are infinitely many, with conditions as above.

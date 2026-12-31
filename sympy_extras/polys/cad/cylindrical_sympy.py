@@ -46,7 +46,7 @@ def _sympy_set(s: CoreSet) -> Set:
 
 def cylindrical_formula(formula: Union[Basic, bool], gens: Sequence[Symbol],
                         quantifiers: QuantifierSpec = (), method: Optional[str] = None,
-                        partial: bool = True) -> Boolean:
+                        partial: bool = True, radicals: bool = False) -> Boolean:
     """:func:`~sympy_extras.polys.cad.cylindrical.cylindrical_formula` on
     SymPy formulas.
 
@@ -64,12 +64,12 @@ def cylindrical_formula(formula: Union[Basic, bool], gens: Sequence[Symbol],
     """
     with _errors():
         result = native.cylindrical_formula(core_formula(formula), core_symbols(list(gens)),
-                                            core_quantifiers(quantifiers), method, partial)
+                                            core_quantifiers(quantifiers), method, partial, radicals)
     return sympy_formula(result)
 
 
 def cylindrical_set(formula: Union[Basic, bool], gens: Sequence[Symbol], method: Optional[str] = None,
-                    partial: bool = True) -> Set:
+                    partial: bool = True, radicals: bool = False) -> Set:
     """:func:`~sympy_extras.polys.cad.cylindrical.cylindrical_set` on
     SymPy formulas.
 
@@ -86,12 +86,14 @@ def cylindrical_set(formula: Union[Basic, bool], gens: Sequence[Symbol], method:
     EmptySet
     """
     with _errors():
-        result = native.cylindrical_set(core_formula(formula), core_symbols(list(gens)), method, partial)
+        result = native.cylindrical_set(core_formula(formula), core_symbols(list(gens)), method, partial,
+                                        radicals=radicals)
     return _sympy_set(result)
 
 
 def cylindrical_cases(formula: Union[Basic, bool], parameters: Sequence[Symbol], unknowns: Sequence[Symbol],
-                      method: Optional[str] = None, partial: bool = True) -> list[tuple[Boolean, Set]]:
+                      method: Optional[str] = None, partial: bool = True,
+                      radicals: bool = False) -> list[tuple[Boolean, Set]]:
     """:func:`~sympy_extras.polys.cad.cylindrical.cylindrical_cases` on
     SymPy formulas.
 
@@ -105,8 +107,10 @@ def cylindrical_cases(formula: Union[Basic, bool], parameters: Sequence[Symbol],
     [(a >= 0, Interval(-sqrt(a), sqrt(a)))]
     >>> cylindrical_cases(Eq(a*x, 1), [a], [x])
     [(Ne(a, 0), {1/a})]
+    >>> cylindrical_cases(Eq(x**3, a), [a], [x], radicals=True)
+    [(a <= 0, {-(-a)**(1/3)}), (a > 0, {a**(1/3)})]
     """
     with _errors():
         found = native.cylindrical_cases(core_formula(formula), core_symbols(list(parameters)),
-                                         core_symbols(list(unknowns)), method, partial)
+                                         core_symbols(list(unknowns)), method, partial, radicals=radicals)
     return [(sympy_formula(condition), _sympy_set(solutions)) for condition, solutions in found]

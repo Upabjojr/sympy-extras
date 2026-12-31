@@ -18,6 +18,7 @@ function (see AGENTS.md).
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
 | [Special values not reached in time, in `rsolve_linear`](#isolated-values-of-the-parameters) | no solution (`None`) | a larger `timeout` |
 | [Cases over the reals, in `solve(..., cases=True)`](#cases-over-the-reals) | a value of the parameters joins the case next to it whose formula holds there; the shorter condition | `cylindrical_formula` with the parameters first |
+| [Real roots of degree above two, in `cylindrical_cases`](#cases-over-the-reals) | `IndexedRoot` | `radicals=True` for `h(x**m)`, `h` of degree one or two |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
 | [Limits under assumptions with no assumption on a parameter](#limits-under-assumptions-with-parameters-of-unknown-sign) | real parameters, cases of every sign and of the degenerate values | state the assumptions |
 | [Powers of sines and cosines with symbolic exponents](#powers-of-sines-and-cosines-with-symbolic-exponents) | `2F1` in `sin(u)**2`, cases for negative odd exponents | none |
@@ -417,6 +418,26 @@ Union(ConditionSet(x, (a <= 1/4) & Ne(a, 0), {(-sqrt(1 - 4*a) - 1)/(2*a), (sqrt(
 >>> from sympy_extras.polys.cad.cylindrical import cylindrical_formula
 >>> cylindrical_formula(Eq(a*x**2 + x + 1, 0), [a, x])
 (Eq(a, 0) & Eq(x, -1)) | ((a < 0) & (Eq(x, (sqrt(1 - 4*a) - 1)/(2*a)) | Eq(x, (-sqrt(1 - 4*a) - 1)/(2*a)))) | ((a <= 1/4) & (a > 0) & (Eq(x, (sqrt(1 - 4*a) - 1)/(2*a)) | Eq(x, (-sqrt(1 - 4*a) - 1)/(2*a))))
+
+```
+
+A root of a polynomial of degree above two in the unknown is an
+`IndexedRoot` (the `k`-th real root, from 0), as Mathematica's `Root`;
+`cylindrical_cases(..., radicals=True)` (and `cylindrical_formula`,
+`cylindrical_set`) writes it by radicals where the polynomial is
+`h(x**m)` over the cell with `h` of degree one or two, and the cases
+follow the formulas: `x**3 = a` is one case with `IndexedRoot`s and two
+with radicals, since the real cube root is `-(-a)**(1/3)` for a negative
+`a`. Reason: one root function for all the values of the parameters, and
+no nested radicals unless asked for. A root which is 0 on a whole cell is
+0 in both. Cardano's formulas are not used.
+
+```python
+>>> from sympy_extras.polys.cad.cylindrical import cylindrical_cases
+>>> cylindrical_cases(Eq(x**3, a), [a], [x])
+[(True, {IndexedRoot(a - x**3, x, 0)})]
+>>> cylindrical_cases(Eq(x**3, a), [a], [x], radicals=True)
+[(a <= 0, {-(-a)**(1/3)}), (a > 0, {a**(1/3)})]
 
 ```
 

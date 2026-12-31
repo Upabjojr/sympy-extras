@@ -54,12 +54,13 @@ from fractions import Fraction
 from typing import Callable, Optional, Sequence, Union
 
 from sympy_extras._timeout import attempt
+from sympy_extras.core.add import add
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import expand
 from sympy_extras.core.logic import And, Boolean, BooleanLike, Not, Or, and_, false, or_, true
-from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity, Rational, oo
+from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, oo
 from sympy_extras.core.power import sqrt
 from sympy_extras.core.relational import Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.symbol import Symbol
@@ -110,16 +111,30 @@ class _Bound:
     one root of a polynomial of degree one (``'linear'``), the double root
     ``-b/(2*a)`` of a quadratic one (``'double'``), the root
     ``(-b + selector*sqrt(b**2 - 4*a*c))/(2*a)`` of a quadratic one
-    (``'quadratic'``) or the ``selector``-th distinct real root
-    (``'indexed'``, an :class:`IndexedRoot`)."""
+    (``'quadratic'``), the ``selector``-th distinct real root
+    (``'indexed'``, an :class:`IndexedRoot`), or a root by radicals of a
+    polynomial ``h(x**power)`` with ``h`` of the ``degree`` one or two
+    (``'radical'``, :func:`_radical_root`): ``sign*(inner_sign*u)**(1/power)``
+    with ``u`` the root of ``deflated`` (``h``, or ``h/u`` when it is
+    ``reduced``) given by its ``form``, ``'linear'``, ``'double'`` or
+    ``'quadratic'`` with the branch ``selector``; or the root 0 of a
+    polynomial whose constant coefficient vanishes (``'zero'``)."""
 
-    __slots__ = ('poly', 'kind', 'selector', 'value')
+    __slots__ = ('poly', 'kind', 'selector', 'value', 'power', 'form', 'sign', 'inner_sign', 'deflated', 'degree',
+                 'reduced')
 
     def __init__(self, poly: Optional[Poly], kind: str, selector: int, value: Optional[Algebraic]) -> None:
         self.poly = poly
         self.kind = kind
         self.selector = selector
         self.value = value
+        self.power = 1
+        self.form = ''
+        self.sign = 1
+        self.inner_sign = 1
+        self.deflated: Optional[Poly] = None
+        self.degree = 1
+        self.reduced = False
 
 
 #: the coefficients of the projection factors in their last generator,
@@ -186,11 +201,206 @@ def _root_sequence(parent: CADCell, polys: Sequence[Poly], gens: Sequence[Expr])
             for group in _order([root.value for root in found])]
 
 
-def _root_function(root: _Root, parent: CADCell, gens: Sequence[Expr]) -> tuple[Expr, _Bound]:
+#: the monic forms of the projection factors of the levels up to a cell's,
+#: as expressions in the variables of the cell (:func:`_known_factors`)
+_KNOWN: dict[tuple[tuple[tuple[Poly, ...], ...], tuple[Expr, ...]], set[Expr]] = {}
+
+
+def _monic(poly: Poly, gens: Sequence[Expr]) -> Expr:
+    f = as_poly(poly.as_expr(), gens)
+    return expand(f.as_expr()/f.LC())
+
+
+def _known_factors(projection: Sequence[Sequence[Poly]], gens: Sequence[Expr]) -> set[Expr]:
+    """The projection factors of the levels of the variables ``gens``,
+    monic, kept for the decomposition."""
+    key = (tuple(tuple(level) for level in projection[:len(gens)]), tuple(gens))
+    found = _KNOWN.get(key)
+    if found is None:
+        found = {_monic(f, gens) for level in projection[:len(gens)] for f in level}
+        if len(_KNOWN) >= _KEPT_COEFFICIENTS:
+            _KNOWN.clear()
+        _KNOWN[key] = found
+    return found
+
+
+def _vanishes_on(c: Poly, cell: CADCell, gens: Sequence[Expr], projection: Sequence[Sequence[Poly]]) -> bool:
+    """Whether the polynomial ``c`` in the variables ``gens`` of ``cell``
+    vanishes on the whole cell: it vanishes at the sample point, and the
+    cell is a point, or ``c`` is zero, or each irreducible factor of ``c``
+    is a projection factor (on which the decomposition is sign-invariant)
+    and one of them vanishes at the sample point."""
+    if cell.sample.sign(c, list(gens)) != 0:
+        return False
+    if cell.dimension == 0 or c.is_zero:
+        return True
+    known = _known_factors(projection, gens)
+    _, factors = c.factor_list()
+    for f, _ in factors:
+        if f.is_ground:
+            continue
+        if _monic(f, gens) not in known:
+            return False
+    return True
+
+
+def _power_form(poly: Poly, cell: CADCell, gens: Sequence[Expr], projection: Sequence[Sequence[Poly]],
+                wanted: Optional[tuple[int, int]] = None) -> Optional[tuple[int, int, list[Poly]]]:
+    """``(m, d, h)`` when the polynomial is ``h(x**m)`` over the whole
+    cell, ``h`` of degree ``d`` (one or two) and ``m >= 2``, with the
+    coefficients of ``h`` from degree ``d`` down to 0 (those of the
+    polynomial at ``d*m``, ..., ``m``, 0); ``None`` otherwise, also when a
+    coefficient which vanishes at the sample point is not known to vanish
+    on the whole cell (:func:`_vanishes_on`). With ``wanted``, whether it
+    is of that form ``(m, d)`` (a coefficient of ``h`` other than the
+    leading one may vanish too)."""
+    coefficients = _coefficients(poly, gens)
+    lower = list(gens[:-1])
+    top = len(coefficients) - 1
+    exponents: list[int] = []
+    for i, c in enumerate(coefficients):
+        if c.is_zero:
+            continue
+        if cell.sample.sign(c, lower) != 0:
+            exponents.append(top - i)
+        elif not _vanishes_on(c, cell, lower, projection):
+            return None
+    if not exponents:
+        return None
+    degree = max(exponents)
+    if wanted is not None:
+        m, d = wanted
+        if degree != m*d or any(e % m for e in exponents):
+            return None
+    elif degree > 2 and all(e in (0, degree) for e in exponents):
+        m, d = degree, 1
+    elif degree > 2 and degree % 2 == 0 and all(e in (0, degree//2, degree) for e in exponents):
+        m, d = degree//2, 2
+    else:
+        return None
+    return m, d, [coefficients[top - k*m] for k in range(d, -1, -1)]
+
+
+def _deflated(h: Sequence[Poly], gens: Sequence[Expr]) -> Poly:
+    """The polynomial ``h`` in the last generator, from its coefficients."""
+    x = gens[-1]
+    d = len(h) - 1
+    return as_poly(add(*[c.as_expr()*x**(d - k) for k, c in enumerate(h)]), gens)
+
+
+def _zero_root(root: _Root, parent: CADCell, gens: Sequence[Expr],
+               projection: Sequence[Sequence[Poly]]) -> bool:
+    """Whether the root is 0 over the whole cell: it is 0 at the sample
+    point and the constant coefficient of its polynomial vanishes on the
+    cell."""
+    if root.value.sign() != 0:
+        return False
+    constant = _coefficients(root.poly, gens)[-1]
+    return constant.is_zero or _vanishes_on(constant, parent, gens[:-1], projection)
+
+
+def _radical_root(root: _Root, parent: CADCell, gens: Sequence[Expr],
+                  projection: Sequence[Sequence[Poly]]) -> Optional[tuple[Expr, _Bound]]:
+    """The root by radicals when its polynomial is ``h(x**m)`` over the
+    cell with ``h`` of degree one or two: ``s*(sigma*u)**(1/m)`` with ``u``
+    the root of ``h`` (by the quadratic formula, or ``-B/A`` when the
+    constant coefficient of ``h = A*u**2 + B*u + C`` vanishes on the cell
+    and ``u`` is not 0), ``sigma`` the sign of ``u`` and ``s`` that of the
+    root (``u`` is ``x**m``, the values are compared exactly)."""
+    form = _power_form(root.poly, parent, gens, projection)
+    if form is None:
+        return None
+    m, d, h = form
+    lower = list(gens[:-1])
+    u_value = root.value**m
+    sign = -1 if root.value.sign() < 0 else 1
+    sigma = -1 if u_value.sign() < 0 else 1
+    reduced = d == 2 and _vanishes_on(h[2], parent, lower, projection)
+    used = h[:2] if reduced else h
+    deflated = _deflated(used, gens)
+    u_roots = parent.sample.real_roots(deflated, gens)
+    if u_roots is None:
+        return None  # pragma: no cover
+    matching = [k for k, u in enumerate(u_roots) if u == u_value]
+    if len(matching) != 1:
+        return None
+    u = matching[0]
+    coefficients = [c.as_expr() for c in used]
+    if len(used) == 2:
+        value: Expr = -coefficients[1]/coefficients[0]
+        kind, branch = 'linear', 0
+    elif len(u_roots) == 1:
+        a, b, c = coefficients
+        value = -b/(2*a)
+        kind, branch = 'double', 0
+    else:
+        a, b, c = coefficients
+        lead = parent.sample.sign(used[0], lower)
+        branch = (-1 if lead > 0 else 1)*(1 if u == 0 else -1)
+        value = (-b + branch*sqrt(factor_terms(expand(b**2 - 4*a*c))))/(2*a)
+        kind = 'quadratic'
+    radical = Integer(sign)*(Integer(sigma)*value)**Rational(1, m)
+    bound = _Bound(root.poly, 'radical', branch, None)
+    bound.power, bound.form, bound.sign, bound.inner_sign = m, kind, sign, sigma
+    bound.deflated, bound.degree, bound.reduced = deflated, d, reduced
+    return radical, bound
+
+
+def _radical_value(bound: _Bound, cell: CADCell, gens: Sequence[Expr],
+                   projection: Sequence[Sequence[Poly]]) -> Optional[Algebraic]:
+    """The value of a root function of :func:`_radical_root` at the sample
+    point of ``cell``: the real root of the polynomial of the sign
+    ``bound.sign`` whose ``m``-th power is the root of ``h`` which the
+    formula selects, when the polynomial has the same form there."""
+    poly, deflated = bound.poly, bound.deflated
+    if poly is None or deflated is None:
+        return None  # pragma: no cover
+    m = bound.power
+    form = _power_form(poly, cell, gens, projection, (m, bound.degree))
+    if form is None:
+        return None
+    lower = list(gens[:-1])
+    if bound.reduced and not _vanishes_on(form[2][2], cell, lower, projection):
+        return None
+    u_roots = cell.sample.real_roots(deflated, gens)
+    x_roots = cell.sample.real_roots(poly, gens)
+    if u_roots is None or x_roots is None:
+        return None  # pragma: no cover
+    if bound.form == 'linear' or bound.form == 'double':
+        if len(u_roots) != 1:
+            return None
+        u_value = u_roots[0]
+    elif len(u_roots) == 1:
+        u_value = u_roots[0]
+    elif len(u_roots) == 2:
+        lead = cell.sample.sign(form[2][0], lower)
+        u_value = u_roots[1] if bound.selector*lead > 0 else u_roots[0]
+    else:
+        return None
+    sigma = u_value.sign()
+    if sigma != 0 and sigma != bound.inner_sign:
+        return None
+    for x_value in x_roots:
+        if sigma == 0:
+            if x_value.sign() == 0:
+                return x_value
+        elif x_value.sign() == bound.sign and x_value**m == u_value:
+            return x_value
+    return None  # pragma: no cover
+
+
+def _root_function(root: _Root, parent: CADCell, gens: Sequence[Expr], projection: Sequence[Sequence[Poly]],
+                   radicals: bool = False) -> tuple[Expr, _Bound]:
     """The root as an expression in the variables of the parent cell, and
     its meaning. Over a cell of dimension 0 (a point: the first level, or
     the values of the parameters at which a case is isolated) it is the
-    number itself, in radicals when they exist."""
+    number itself, in radicals when they exist. Over a larger cell a root
+    of a polynomial of degree one or two is written by radicals, and one of
+    a higher degree as an :class:`IndexedRoot`, or with ``radicals`` by
+    radicals when the polynomial is ``h(x**m)`` with ``h`` of degree one or
+    two there (:func:`_radical_root`); a root which is 0 on the whole cell
+    is 0 (the ``projection`` factors tell which coefficients vanish on the
+    cell)."""
     x = _symbol(gens[-1])
     if len(gens) == 1 or parent.dimension == 0:
         return real_number(root.value, x.name), _Bound(None, 'number', 0, root.value)
@@ -206,10 +416,17 @@ def _root_function(root: _Root, parent: CADCell, gens: Sequence[Expr]) -> tuple[
         # the smaller root has the sign of -a before its square root
         branch = (-1 if signs[0] > 0 else 1)*(1 if root.index == 0 else -1)
         return (-b + branch*sqrt(factor_terms(expand(b**2 - 4*a*c))))/(2*a), _Bound(root.poly, 'quadratic', branch, None)
+    if _zero_root(root, parent, gens, projection):
+        return Integer(0), _Bound(root.poly, 'zero', 0, None)
+    if radicals:
+        found = _radical_root(root, parent, gens, projection)
+        if found is not None:
+            return found
     return indexed_root(root.poly.as_expr(), x, root.index), _Bound(root.poly, 'indexed', root.index, None)
 
 
-def _bound_value(bound: _Bound, cell: CADCell, gens: Sequence[Expr]) -> Optional[Algebraic]:
+def _bound_value(bound: _Bound, cell: CADCell, gens: Sequence[Expr],
+                 projection: Sequence[Sequence[Poly]]) -> Optional[Algebraic]:
     """The value of the root function ``bound`` (a function of the
     variables ``gens[:-1]``) at the sample point of ``cell``, as its
     formula gives it there; ``None`` where the formula is not defined or
@@ -232,6 +449,15 @@ def _bound_value(bound: _Bound, cell: CADCell, gens: Sequence[Expr]) -> Optional
     poly = bound.poly
     if poly is None:
         return None  # pragma: no cover
+    if bound.kind == 'radical':
+        return _radical_value(bound, cell, gens, projection)
+    if bound.kind == 'zero':
+        # a root, not a polynomial which vanishes identically over the cell
+        coefficients = _coefficients(poly, gens)
+        if all(cell.sample.sign(c, list(gens[:-1])) == 0 for c in coefficients):
+            return None
+        vanishes = coefficients[-1].is_zero or _vanishes_on(coefficients[-1], cell, gens[:-1], projection)
+        return Algebraic.from_rational(0) if vanishes else None
     degree, _, signs = _degree_over(poly, cell, gens)
     roots = cell.sample.real_roots(poly, gens)
     if not roots:
@@ -296,7 +522,7 @@ class _Context:
     built later for comparisons join)."""
 
     def __init__(self, cad: CAD, truth: dict[CADCell, bool], last: int,
-                 children: Optional[dict[CADCell, list[CADCell]]] = None) -> None:
+                 children: Optional[dict[CADCell, list[CADCell]]] = None, radicals: bool = False) -> None:
         self.cad = cad
         self.truth = truth
         self.last = last
@@ -307,6 +533,7 @@ class _Context:
                     assert cell.parent is not None
                     children.setdefault(cell.parent, []).append(cell)
         self.children = children
+        self.radicals = radicals
         root = cad.cells_at(1)[0].parent
         assert root is not None
         self.root: CADCell = root
@@ -332,7 +559,7 @@ class _Context:
         """:func:`_bound_value` over ``cell``, kept."""
         key = (bound, cell)
         if key not in self._values:
-            self._values[key] = _bound_value(bound, cell, self.cad.gens[:cell.level + 1])
+            self._values[key] = _bound_value(bound, cell, self.cad.gens[:cell.level + 1], self.cad.projection)
         return self._values[key]
 
 
@@ -374,7 +601,14 @@ def _same_over(first: _Description, second: _Description, cell: CADCell, ctx: _C
     above them, up to the last level) are each in the same run of both
     descriptions, or in none, and their bounds are equal at the sample
     points, hence on the cells. A description written for another cell
-    which is the same over ``cell`` as its own is valid there."""
+    which is the same over ``cell`` as its own is valid there.
+
+    The value of every bound over ``cell`` must be a section of the stack:
+    the runs are then unions of cells of the stack, whose sample points
+    decide. A number written over another point of the parameters, or the
+    root 0 of a polynomial which vanishes identically over ``cell``, may
+    fall inside a sector, whose sample point alone tells nothing (``x = 1``
+    and ``0 < x < 2`` agree at the sample point 1)."""
     if isinstance(first, bool) and isinstance(second, bool):
         return first == second
     if _key(first) == _key(second):
@@ -382,6 +616,19 @@ def _same_over(first: _Description, second: _Description, cell: CADCell, ctx: _C
     stack = ctx.stack(cell)
     if stack is None:
         return False
+    sections = [child.point[-1] for child in stack if child.is_section]
+    for description in (first, second):
+        if isinstance(description, bool):
+            continue
+        for run in description:
+            for written, bound in ((run.lower, run.lower_bound), (run.upper, run.upper_bound)):
+                if written is None:
+                    continue
+                if bound is None:
+                    return False  # pragma: no cover
+                value = ctx.value(bound, cell)
+                if value is None or not any(compare_real(value, section) == 0 for section in sections):
+                    return False
     for child in stack:
         one, other = _inner_at(first, child, cell, ctx), _inner_at(second, child, cell, ctx)
         if one is None or other is None:
@@ -474,7 +721,7 @@ def _stack(ctx: _Context, parent: CADCell, level: int) -> _Description:
     def bound(position: int) -> tuple[Expr, _Bound]:
         # the section at ``position`` of the stack (the odd positions, from 0)
         if position not in functions:
-            functions[position] = _root_function(roots[(position - 1)//2], parent, gens)
+            functions[position] = _root_function(roots[(position - 1)//2], parent, gens, cad.projection, ctx.radicals)
         return functions[position]
 
     # a section whose description is that of a neighbour, its bounds taken
@@ -543,13 +790,15 @@ def _formula(description: _Description, gens: Sequence[Symbol], level: int) -> B
 
 
 def cylindrical_formula(formula: BooleanLike, gens: Sequence[Symbol], quantifiers: QuantifierSpec = (),
-                        method: Optional[str] = None, partial: bool = True) -> Boolean:
+                        method: Optional[str] = None, partial: bool = True, radicals: bool = False) -> Boolean:
     """A cylindrical description of the set of the real points
     ``gens`` at which the formula (with its ``quantifiers``, over other
     variables) holds: a disjunction of conjunctions which bound the first
     variable by numbers, the second by root functions of the first, and so
     on; ``true`` for the whole space and ``false`` for the empty set. The
-    counterpart of Mathematica's ``CylindricalDecomposition``.
+    counterpart of Mathematica's ``CylindricalDecomposition``. A root
+    function of degree above two is an :class:`IndexedRoot`, or with
+    ``radicals=True`` radicals where :func:`cylindrical_cases` explains.
 
     Examples
     ========
@@ -574,25 +823,26 @@ def cylindrical_formula(formula: BooleanLike, gens: Sequence[Symbol], quantifier
     >>> cylindrical_formula((y**3 - 3*y + x > 0) & (x > 1), [x, y])
     (Eq(x, 2) & ((y > 1) | ((y > -2) & (y < 1)))) | ((x > 2) & (y > IndexedRoot(x + y**3 - 3*y, y, 0))) | ((x > 1) & (x < 2) & ((y > IndexedRoot(x + y**3 - 3*y, y, 2)) | ((y > IndexedRoot(x + y**3 - 3*y, y, 0)) & (y < IndexedRoot(x + y**3 - 3*y, y, 1)))))
     """
-    free, description = _description(formula, gens, quantifiers, method, partial)
+    free, description = _description(formula, gens, quantifiers, method, partial, radicals)
     return _formula(description, free, 1)
 
 
 def _description(formula: BooleanLike, gens: Sequence[Symbol], quantifiers: QuantifierSpec,
-                 method: Optional[str], partial: bool = True) -> tuple[list[Symbol], _Description]:
+                 method: Optional[str], partial: bool = True, radicals: bool = False
+                 ) -> tuple[list[Symbol], _Description]:
     variables = [_symbol(g) for g in gens]
     # a cell over which the formula has one truth value is not lifted: the
     # description of the stack over it is that truth value
     cad, free, _, cells = _truth_values(formula, variables, quantifiers, method, partial, 'both')
     if not free:
         raise ValueError("the formula has no free variable among %s" % (variables,))
-    return free, _described(cad, len(free), cells)
+    return free, _described(cad, len(free), cells, radicals)
 
 
-def _described(cad: CAD, last: int, cells: Sequence[CellTruth]) -> _Description:
+def _described(cad: CAD, last: int, cells: Sequence[CellTruth], radicals: bool = False) -> _Description:
     """The description of the true cells of the space of the first
     ``last`` variables of a decomposition."""
-    ctx = _Context(cad, {cell: value for cell, value in cells}, last)
+    ctx = _Context(cad, {cell: value for cell, value in cells}, last, None, radicals)
     return _stack(ctx, ctx.root, 1)
 
 
@@ -656,7 +906,7 @@ def _space(n: int) -> Set:
 
 
 def cylindrical_set(formula: BooleanLike, gens: Sequence[Symbol], method: Optional[str] = None,
-                    partial: bool = True, quantifiers: QuantifierSpec = ()) -> Set:
+                    partial: bool = True, quantifiers: QuantifierSpec = (), radicals: bool = False) -> Set:
     """The set of the real points ``gens`` at which the formula holds:
     its isolated points with algebraic coordinates as a finite set, and
     the rest as a condition set with the cylindrical description of
@@ -678,7 +928,7 @@ def cylindrical_set(formula: BooleanLike, gens: Sequence[Symbol], method: Option
     >>> cylindrical_set(x**2 + y**2 < 0, [x, y])
     EmptySet
     """
-    free, description = _description(formula, gens, quantifiers, method, partial)
+    free, description = _description(formula, gens, quantifiers, method, partial, radicals)
     space = _space(len(free))
     if description is True:
         return space
@@ -825,7 +1075,7 @@ def _constant_values(ctx: _Context, cell: CADCell, names: Sequence[Symbol]) -> d
             gens = ctx.cad.gens[:level]
             for root in _root_sequence(current.parent, ctx.cad.projection[level - 1], gens):
                 if compare_real(root.value, current.point[-1]) == 0:
-                    value = _root_function(root, current.parent, gens)[0]
+                    value = _root_function(root, current.parent, gens, ctx.cad.projection, ctx.radicals)[0]
                     if not value.free_symbols:
                         values[names[level - 1]] = value
                     break
@@ -895,7 +1145,7 @@ def _condition(ctx: _Context, members: set[CADCell], cells: Sequence[tuple[CADCe
     rather than ``4*a**3 + 27 < 0``)."""
     k = len(names)
     truth = [(cell, cell in members) for cell, _ in cells]
-    region = _Context(ctx.cad, dict(truth), k, ctx.children)
+    region = _Context(ctx.cad, dict(truth), k, ctx.children, ctx.radicals)
     candidates: list[Boolean] = [_formula(_stack(region, region.root, 1), names, 1)]
     if all(cell.level == k for cell, _ in cells):
         signs = _sign_formula(ctx.cad, truth, k)
@@ -905,7 +1155,7 @@ def _condition(ctx: _Context, members: set[CADCell], cells: Sequence[tuple[CADCe
 
 
 def _decomposed(formula: BooleanLike, parameters: Sequence[Symbol], unknowns: Sequence[Symbol],
-                method: Optional[str], partial: bool, quantifiers: QuantifierSpec
+                method: Optional[str], partial: bool, quantifiers: QuantifierSpec, radicals: bool = False
                 ) -> tuple[list[Symbol], list[Symbol], _Context]:
     """The parameters, the unknowns and the (partial) decomposition of
     their space, the parameters first."""
@@ -917,12 +1167,12 @@ def _decomposed(formula: BooleanLike, parameters: Sequence[Symbol], unknowns: Se
     cad, free, _, truth_values = _truth_values(formula, gens, quantifiers, method, partial, 'both')
     if free != gens:
         raise ValueError("the parameters and the unknowns are the symbols of the formula")  # pragma: no cover
-    return names, variables, _Context(cad, {cell: value for cell, value in truth_values}, len(gens))
+    return names, variables, _Context(cad, {cell: value for cell, value in truth_values}, len(gens), None, radicals)
 
 
 def cylindrical_cases(formula: BooleanLike, parameters: Sequence[Symbol], unknowns: Sequence[Symbol],
                       method: Optional[str] = None, partial: bool = True,
-                      quantifiers: QuantifierSpec = ()) -> list[CylindricalCase]:
+                      quantifiers: QuantifierSpec = (), radicals: bool = False) -> list[CylindricalCase]:
     """The real solutions in the ``unknowns`` of a formula in polynomial
     relations, for every real value of its ``parameters``: pairs of a
     condition on the parameters and of the set of the solutions under it,
@@ -941,7 +1191,12 @@ def cylindrical_cases(formula: BooleanLike, parameters: Sequence[Symbol], unknow
     of its cells and of a formula in the signs of the projection factors
     of the parameters (:func:`_condition`). Where all the parameters are
     numbers (an isolated case) the solutions are numbers, in radicals when
-    their minimal polynomials allow.
+    their minimal polynomials allow. Elsewhere a root of a polynomial of
+    degree one or two in the unknown is written by radicals, one of a
+    higher degree as an :class:`IndexedRoot` (Mathematica's ``Root``), or
+    with ``radicals=True`` by radicals when the polynomial is ``h(x**m)``
+    over the cell with ``h`` of degree one or two (Cardano's formulas are
+    not used); a root which is 0 on a whole cell is 0.
 
     Examples
     ========
@@ -971,8 +1226,17 @@ def cylindrical_cases(formula: BooleanLike, parameters: Sequence[Symbol], unknow
     >>> t, y = symbols('t y')
     >>> cylindrical_cases(Eq(y**2 + a*y, t), [a], [t], quantifiers=[('exists', y)])
     [(True, Interval(-a**2/4, oo))]
+
+    The real cube root, as an :class:`IndexedRoot` and by radicals:
+
+    >>> cylindrical_cases(Eq(x**3, a), [a], [x])
+    [(True, {IndexedRoot(a - x**3, x, 0)})]
+    >>> cylindrical_cases(Eq(x**3, a), [a], [x], radicals=True)
+    [(a <= 0, {-(-a)**(1/3)}), (a > 0, {a**(1/3)})]
+    >>> cylindrical_cases(Eq(x**4 + a*x**2 + 1, 0), [a], [x], radicals=True)
+    [(a <= -2, {-sqrt(-a/2 - sqrt(a**2 - 4)/2), sqrt(-a/2 - sqrt(a**2 - 4)/2), -sqrt(-a/2 + sqrt(a**2 - 4)/2), sqrt(-a/2 + sqrt(a**2 - 4)/2)})]
     """
-    names, variables, ctx = _decomposed(formula, parameters, unknowns, method, partial, quantifiers)
+    names, variables, ctx = _decomposed(formula, parameters, unknowns, method, partial, quantifiers, radicals)
     if not names:
         found = _as_set(_stack(ctx, ctx.root, 1), variables)
         return [] if found is EmptySet else [(true, found)]
