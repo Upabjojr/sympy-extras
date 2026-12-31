@@ -34,6 +34,7 @@ function (see AGENTS.md).
 | [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
 | [Limits in an integer variable of its integer parts, without a limit](#integer-parts-and-powers-of-zero-in-limits) | unevaluated | `limit_seq` |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
+| [Pivots of the LU decomposition of floats](#pivots-of-the-lu-decomposition-of-floats) | the entry of largest modulus (exact matrices: the first nonzero one) | `lu(exact_matrix(M))` |
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
@@ -2584,6 +2585,36 @@ sqrt(3)*sqrt(pi)*erfi(sqrt(3)*x)/6
 exp(x/2)*Ei(-x/2)/sqrt(exp(x))
 >>> indefinite_integral(1/(r*sqrt(exp(r))), r)
 Ei(-r/2)
+
+```
+
+### Pivots of the LU decomposition of floats
+
+`lu` exchanges the rows of an exact matrix only when the entry in the pivot
+position is zero, so that `P` is the identity whenever it can be. A matrix
+with floats is decomposed exactly too, as the rational numbers they store,
+but its factors are rounded to floats; there the pivot is the entry of
+largest modulus in its column (partial pivoting), and the entries of `L` have
+modulus at most 1. The first nonzero entry may be the rounding residue of a
+cancellation: for `[[1.2, 0.9, 0.3], [0.4, 0.3, 0.9], [0.1, 0.2, 0.3]]` it is
+`-4.6e-17`, and the factors of that pivot (`2.2e15` in `U`), each rounded
+right, multiplied back to a matrix 0.145 away from the input
+(sympy/sympy#32190 MS3). The alternative, the first nonzero pivot, is
+`lu(exact_matrix(M))` (exact factors; `exact_matrix` is in
+`sympy_extras.matrices.linalg`). `ldl` and `cholesky` have no
+permutation to choose: their factors of a matrix of floats are the unique
+ones, rounded.
+
+```python
+>>> from sympy_extras.core import Float
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.matrices.decompositions import lu
+>>> A_lu = ExprMatrix.from_rows([[Float(v) for v in row] for row in [[1.2, 0.9, 0.3], [0.4, 0.3, 0.9], [0.1, 0.2, 0.3]]])
+>>> F_lu = lu(A_lu)
+>>> F_lu.permutation, max(abs(complex(e)) for e in (F_lu.P*A_lu - F_lu.L*F_lu.U).entries) < 1e-15
+((0, 2, 1), True)
+>>> lu(ExprMatrix.from_rows([[1, 1], [4, 5]])).permutation
+(0, 1)
 
 ```
 

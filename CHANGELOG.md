@@ -8,6 +8,16 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32190, group B)
+
+- `lu` of a matrix with floats takes the pivot of largest modulus in its
+  column (partial pivoting). The first nonzero entry could be a rounding
+  residue: for `[[1.2, 0.9, 0.3], [0.4, 0.3, 0.9], [0.1, 0.2, 0.3]]` it was
+  `-4.6e-17`, and the factors, exact but rounded to floats, multiplied back
+  to a matrix 0.145 away from the input (MS3). Exact matrices keep their
+  rows where the pivot is not zero (see "Pivots of the LU decomposition of
+  floats" in `docs/conventions.md`).
+
 ### Fixed (known bugs, batch 38)
 
 - The series of a logarithm of a quotient with floating point coefficients

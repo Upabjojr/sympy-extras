@@ -460,7 +460,9 @@ decided by the size of a number or by a rounding error during the
 elimination: the rank, the pivots, the existence of solutions of a
 system, the multiplicities of the eigenvalues, the dimensions of the
 eigenspaces and the Jordan structure are those of the matrix *as stored*.
-A zero which is exact in the result stays the integer `0`.
+A zero which is exact in the result stays the integer `0`. (Size only
+chooses among nonzero pivots, in `lu`: its factors are rounded to floats,
+and those of a tiny pivot would not multiply back to the matrix.)
 
 ```python
 >>> from sympy_extras.core import Float
@@ -551,7 +553,8 @@ ExprMatrix([[2, 0, 0], [1, 2, 0], [1, 1, 2]])
 
 * `lu` takes any shape and rank: $P M = L U$ with $U$ in row echelon
   form, and a row is moved only when the entry at the pivot position is
-  zero.
+  zero; with floats, whose factors are rounded, the pivot is the entry of
+  largest modulus (partial pivoting, sympy/sympy#32190 MS3).
 * `ldl` ($M = L D L^*$) needs nonzero leading principal minors;
   `cholesky` multiplies $L$ by the square roots of the pivots, and
   rejects a rational pivot which is not positive.
