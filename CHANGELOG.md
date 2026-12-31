@@ -8,6 +8,49 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Series round, task LM (limits in complex directions, exact bounds of oscillations)
+
+- `limit(e, z, z0, d)` and `Limit` take a nonzero number `d` as the
+  direction: the limit along `z0 + d*t`, `t -> 0+`, on and off the branch
+  cuts (`limit(log(x), x, -1, I)` is `I*pi`, with `-I` it is `-I*pi`;
+  Mathematica's `Direction -> -d`); a real `d` is the side `'+'` or `'-'`.
+  It raised `ValueError` before.
+- The bounds of an oscillating limit are exact or the limit stays
+  unevaluated: the extremes of rational functions of waves whose critical
+  points are not in radicals by a resultant (`sin(x) + sin(2*x)` at `oo`:
+  `AccumBounds(-2, 2)` before, now `+-sqrt(207/128 + 33*sqrt(33)/128)`),
+  `Max`/`Min` of waves by their crossings (`Max(sin(x), cos(x))`:
+  `AccumBounds(-sqrt(2)/2, 1)`), `floor`, `ceiling` and `frac` of a wave;
+  the bounds of interval arithmetic are kept only where they are values
+  (`exp(sin(x))*cos(x)` was `AccumBounds(-E, E)`, `floor(x) - x + frac(x)`,
+  which is 0, was `AccumBounds(-1, 1)`: both are unevaluated now).
+- Waves of rational multiples of `pi` in an integer variable go through
+  `limit_seq` (`sin(pi*n/3)**2` is `AccumBounds(0, 3/4)`, it was
+  `AccumBounds(0, 1)`).
+- An infinity times an oscillation of exact range: `x*log(sin(x) + 1)` is
+  `AccumBounds(-oo, oo)`, `(sin(x) + 1)**x` and `x**sin(x)` are
+  `AccumBounds(0, oo)` (unevaluated, `NotImplementedError` after 20 s and
+  90 s before).
+- Bessel functions `J` and `Y` of a real order at infinity by Hankel's
+  expansions: `sqrt(x)*besselj(0, x)` is `AccumBounds(-sqrt(2)/sqrt(pi),
+  sqrt(2)/sqrt(pi))`, `x*(besselj(0, x)**2 + bessely(0, x)**2)` is `2/pi`
+  (both unevaluated before).
+- A complex oscillation has bounds only when its values lie on a segment
+  (`I*sin(x)` at `oo` is `I*AccumBounds(-1, 1)`): `cos(x) + I*sin(x)` was
+  `AccumBounds(-2, 2)`, `sin(x) + I*sin(2*x)` was `(1 + I)*AccumBounds(-1,
+  1)`; both stay unevaluated. Exponentials of imaginary arguments are
+  written in their waves when nothing else is found (`(exp(x) +
+  exp(-x))/2` at `oo*I` is `AccumBounds(-1, 1)`, unevaluated before).
+- Functions of one wave with `Abs` by the extremes on `[-1, 0]` and `[0,
+  1]` (`Abs(sin(x))**3 - sin(x)/2` is `AccumBounds(-sqrt(6)/18, 3/2)`).
+- Two-sided limits through the steps of each side (`sin(1/x)**2 +
+  cos(1/x)**2` from both sides is 1); products of bounds evaluated
+  (`AccumBounds(-1, 1)/pi` is `AccumBounds(-1/pi, 1/pi)`); the side of the
+  argument of `floor` and `ceiling` given by the sign of a parameter is a
+  case of `cases=True` (`ceiling(a*x)` at `0+` is `Piecewise((1, a > 0),
+  (0, True))`; `NotImplementedError` before, `UnknownSignError` without
+  cases).
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

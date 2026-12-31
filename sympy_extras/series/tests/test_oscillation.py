@@ -140,8 +140,10 @@ def test_poles_on_the_way() -> None:
 
 def test_jumps_stay() -> None:
     # 0 at an end of the bounds of the argument: the sign may be 0, or the other one, on the way
-    for e in (sign(sin(x)**2 - 1/x), floor(sin(x))):
-        assert not isinstance(limit(e, x, oo), AccumBounds)
+    assert not isinstance(limit(sign(sin(x)**2 - 1/x), x, oo), AccumBounds)
+    # floor(sin(x)) takes -1, 0 and 1 (at pi/2 + 2*pi*k), its accumulation values: the hull is exact (series round,
+    # task LM; it was floor(AccumBounds(-1, 1)))
+    assert limit(floor(sin(x)), x, oo) == AccumBounds(-1, 1)
 
 
 def test_waves_inside_functions_with_a_vanishing_term() -> None:
