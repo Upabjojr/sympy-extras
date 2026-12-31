@@ -8,6 +8,48 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Series round, task FPS (formal power series)
+
+- `fps` refuses a function with an essential singularity at the point
+  (a function other than `log` and the inverse trigonometric and
+  hyperbolic functions of an argument which is not bounded there, a
+  power with such an exponent): `fps(exp(-x), x, oo)` was the zero series,
+  `fps(exp(-1/x) + x)` the series `x`, `fps(erf(x), x, oo)` the series
+  `1` (SymPy's, the asymptotic expansion along the real axis with its
+  exponentially small part dropped); they are returned unevaluated now
+  (docs/conventions.md).
+- `fps` gives the general term of functions whose coefficients are no
+  hypergeometric terms or which it refused: `tan`, `cot`, `sec`, `csc`, their
+  hyperbolic counterparts and the squares of `sec`, `csc`, `sech`, `csch`
+  (Bernoulli and Euler numbers, Laurent series included:
+  `fps(1/sin(x))` is `1/x + x/6 + 7*x**3/360 + ...`), `1/(exp(c*x) -+ 1)`,
+  `log(cos(x))`, `log(cosh(x))`; `besselj` and `besseli` of any order,
+  a symbol included (`x**nu` times a series in `x**2`), `hyper` (any
+  `pFq` of `c*x**m`), `lowergamma` and `uppergamma` (generic `a`),
+  `loggamma`, `digamma`, `polygamma` at `1 + c*x**m` (zeta values),
+  `H(LambertW(c*x**m))` by the Lagrange-Bürmann formula
+  (`fps(LambertW(x))` has the coefficient `(-k)**(k - 1)/k!`), and `erf`,
+  `erfc`, `erfi` at a point other than 0 by the Hermite polynomials
+  (`fps(erf(x), x, 1)` has the coefficient
+  `2*(-1)**(k - 1)*hermite(k - 1, 1)*exp(-1)/(sqrt(pi)*k!)` of `(x - 1)**k`;
+  it was unevaluated).
+- `fps` follows the holonomic route when the equations of SymPy's
+  algorithm are not found: the differential equation of least order in
+  the closure of the D-finite functions (`dfinite.annihilators`), its
+  recurrence solved with two terms or by `rsolve_linear`; the products of
+  Bessel functions (`besselj(0, x)**2`, `besselj(0, x)*besseli(0, x)`)
+  have their general terms.
+- `fps` returns within `settings.timeout` (the function unevaluated when
+  no formula is found in time; `besselk(0, x)` took a minute to be
+  refused), each step of the hypergeometric algorithm within a third of
+  it; the coefficients of the d'Alembertian solutions are written out at
+  each index (the `x**2` term of `atan(x)**2` was
+  `x**2*(lerchphi(-1, 1, 2)/2 + log(2)/2 + 1/2)`), and products of
+  rational functions of the parameters are not multiplied out (the
+  terms of `hyper([a, b], [c], x)` up to `x**12` took 46 s).
+- `a*fps(f)` and `a - fps(f)` for a symbol `a` are formal power series
+  (`FormalPowerSeries._op_priority`, as SymPy's `SeriesBase`).
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,
