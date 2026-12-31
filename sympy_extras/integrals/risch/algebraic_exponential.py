@@ -2665,7 +2665,26 @@ def integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage = 'any') ->
     (0, Integral(exp(x)/sqrt(x**3 + 1), x))
     >>> integrate_algebraic_exponential(x**2*sin(sqrt(x**3 + 1)), x)
     (-2*sqrt(x**3 + 1)*cos(sqrt(x**3 + 1))/3 + 2*sin(sqrt(x**3 + 1))/3, 0)
+
+    At the stages ``'last'`` and ``'any'``, an integrand none of these
+    methods takes goes on to :mod:`.mixed_exponential`: radicals of
+    several radicands mixing ``x`` with the top of the tower
+    (:func:`~.mixed_exponential.integrate_mixed_radicals`), and
+    exponentials of a radical whose radicand mixes ``x`` with an
+    exponential (:func:`~.mixed_exponential.integrate_exponential_of_radical`).
     """
+    found = _integrate_algebraic_exponential(f, x, stage)
+    if found is None and stage != 'first':
+        from .mixed_exponential import integrate_exponential_of_radical, integrate_mixed_radicals
+        found = integrate_mixed_radicals(f, x)
+        if found is None:
+            found = integrate_exponential_of_radical(f, x)
+    return found
+
+
+def _integrate_algebraic_exponential(f: Expr, x: Symbol, stage: Stage) -> Optional[tuple[Expr, Expr]]:
+    """:func:`integrate_algebraic_exponential` without
+    :mod:`.mixed_exponential`."""
     if not f.has(x):
         return None
     parameters = sorted(f.free_symbols - {x}, key=default_sort_key)
