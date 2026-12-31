@@ -97,14 +97,15 @@ from sympy_extras.core.logic import (ITE, And, Boolean, BooleanFalse, BooleanTru
     Xor, and_, false, or_, true)
 from sympy_extras.core.mod import mod
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, oo, pi
+from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, nan, oo, pi, zoo
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.relational import Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, Arg, Atan2, Im, Re, Sign, abs_
+from sympy_extras.functions.elementary.integers import ceiling, floor
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, lambertw, log
-from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Sinh,
-    Tanh, cosh, coth, csch, sech, sinh, tanh)
+from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch,
+    Sech, Sinh, Tanh, acosh, acoth, asinh, atanh, cosh, coth, csch, sech, sinh, tanh)
 from sympy_extras.functions.elementary.miscellaneous import Max, Min
 from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise
 from sympy_extras.functions.elementary.trigonometric import (Acos, Acot, Acsc, Asec, Asin, Atan, Cos, Cot, Csc, Sec, Sin,
@@ -114,15 +115,16 @@ from sympy_extras.polys.cad.qe import solution_set
 from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.polys.roots import in_radicals
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
-from sympy_extras.sets.fancysets import ImageSet, Integers, image_set
-from sympy_extras.sets.sets import (Contains, EmptySet, EmptySetClass, FiniteSet, Intersection, Interval, Reals,
-    RealsClass, Set, Union as SetUnion, contains, finite_set, intersection, interval, union)
+from sympy_extras.sets.fancysets import ImageSet, Integers, Naturals, Naturals0, image_set
+from sympy_extras.sets.sets import (Contains, EmptySet, EmptySetClass, FiniteSet, Intersection, Interval,
+    Reals, RealsClass, Set, Union as SetUnion, complement, contains, finite_set, intersection, interval, union)
 from sympy_extras.settings import settings
 from sympy_extras.solvers.inequalities import denominators
 from sympy_extras.solvers.domainrule import DomainRule, pieces_by_domain_rule
 
 __all__ = ['solve_transcendental', 'polynomialize', 'Reduction', 'Solver', 'Decider', 'interval_cases',
-           'restricted_to', 'truth_alone', 'alternatives', 'parameter_condition']
+           'restricted_to', 'truth_alone', 'alternatives', 'parameter_condition', 'solve_complex_exponential',
+           'merged_families']
 
 #: solves a formula, polynomial in the given variable, for it (``None``
 #: when it cannot)
@@ -393,6 +395,9 @@ def polynomialize(formula: Boolean, x: Symbol) -> Optional[Reduction]:
             shifted = _shifts_expanded(rewritten, kernels, x)
             if shifted is not None:
                 return polynomialize(shifted, x)
+        if family == 'exp':
+            # (several bases, 4**x + 6**x = 9**x: left unsolved)
+            return _divided_by_exponential(rewritten, kernels, x)
         return None
     u, multiples = common
     if family == 'exp':
@@ -418,11 +423,87 @@ def polynomialize(formula: Boolean, x: Symbol) -> Optional[Reduction]:
         reduced = _xreplace(reduced, {k: image})
     if reduced.has(x):
         return None
+    # (a condition on the parameters at the points missed, -b = c for a*sin(x) + b*cos(x) = c: that formula was
+    # left unsolved)
     special = _xreplace(reduced, {c: Integer(-1), s: Integer(0)})
     if not isinstance(special, (BooleanTrue, BooleanFalse)):
-        return None
+        if special.has(zoo, nan, oo, NegativeInfinity()):
+            # (undefined at these points: a*cot(x) = b at x = pi)
+            special = false
+        elif special.has(c, s):
+            return None
     reduced = _xreplace(reduced, {c: (1 - w**2)/(1 + w**2), s: 2*w/(1 + w**2)})
     return _clear(reduced, w, 'trig', u, special=special)
+
+
+def _prime_logarithms(e: Expr) -> Expr:
+    """``e`` with the logarithms of positive rational numbers written with
+    those of primes (``log(6)`` as ``log(2) + log(3)``), so that the
+    exponents of ``4**x``, ``6**x`` and ``9**x`` are combinations of
+    ``log(2)`` and ``log(3)``."""
+    from sympy_extras.ntheory.factor_ import factorint
+
+    def rational(a: Basic) -> bool:
+        if not isinstance(a, Log) or not isinstance(a.args[0], Rational):
+            return False
+        r = a.args[0]
+        return isinstance(r, Rational) and r.p > 0 and r != 1 and max(abs(r.p), r.q) < 10**12
+
+    def split(a: Basic) -> Expr:
+        r = a.args[0]
+        if not isinstance(r, Rational):
+            raise TypeError("expected a rational number, got %s" % (r,))
+        terms: list[Expr] = []
+        for n, sign in ((int(r.p), 1), (int(r.q), -1)):
+            if n > 1:
+                terms.extend(Integer(sign*m)*log(Integer(p)) for p, m in factorint(n).items())
+        return add(*terms)
+
+    return expand(as_expr(e.replace(rational, split)))
+
+
+def _divided_by_exponential(formula: Boolean, kernels: list[Expr], x: Symbol) -> Optional[Reduction]:
+    """The reduction of a formula whose relations are sums of terms with
+    one exponential ``exp(u_i)`` each, divided by one of them,
+    ``exp(u_r)`` (positive), when the differences ``u_i - u_r`` are
+    integer multiples ``m_i*u`` of one ``u``: ``4**x + 6**x - 9**x`` is
+    ``9**x*(t**2 + t - 1)`` with ``t = exp(x*(log(2) - log(3)))``.
+    ``None`` when no exponential gives such differences, or a term has no
+    exponential."""
+    if len(kernels) < 2:
+        return None
+    arguments = [_prime_logarithms(as_expr(k.args[0])) for k in kernels]
+    E = Dummy('E', positive=True)
+    t = Dummy('t', positive=True)
+    for r in range(len(kernels)):
+        differences = [expand(u - arguments[r]) for u in arguments]
+        nonzero = [d for d in differences if d != 0]
+        common = _common_argument(nonzero) if nonzero else None
+        if common is None:
+            continue
+        u, _ = common
+        rule: dict[Basic, Basic] = {}
+        for k, d in zip(kernels, differences):
+            m = _ratio(d, u) if d != 0 else Integer(0)
+            if not isinstance(m, Integer):
+                break
+            rule[k] = pow(t, int(m.p))*E
+        else:
+            def divided(atom: Relational) -> Boolean:
+                g = expand(as_expr((atom.lhs - atom.rhs)._xreplace_evaluated(rule)))
+                coefficients = _coefficients(g, E)
+                if coefficients is None or set(coefficients) - {1}:
+                    raise _NotPolynomial()
+                return _relation(atom.rel_op, coefficients.get(1, Integer(0)), Integer(0))
+
+            try:
+                reduced = _map_atoms(formula, divided)
+            except _NotPolynomial:
+                continue
+            if reduced.has(x):
+                continue
+            return _clear(reduced, t, 'exp', u)
+    return None
 
 
 def _shifts_expanded(formula: Boolean, kernels: list[Expr], x: Symbol) -> Optional[Boolean]:
@@ -630,8 +711,8 @@ def _kernel_preimage(reduction: Reduction, values: Set, ctx: _Context) -> Option
         result = _trig_preimage(values, ctx)
         if result is None:
             return None
-        if reduction.special is true:
-            result.append((_image(pi + 2*pi*k, k), true))
+        if reduction.special is not false:
+            result.append((_image(pi + 2*pi*k, k), reduction.special))
         return result
     if isinstance(values, EmptySetClass):
         return []
@@ -876,6 +957,10 @@ def _trig_preimage(values: Set, ctx: _Context) -> Optional[list[Conditioned]]:
         return _intersected([_trig_preimage(_set(a), ctx) for a in values.args if not isinstance(a, RealsClass)])
     if isinstance(values, ConditionSet):
         return _under_condition(values, _trig_preimage(values.base_set, ctx))
+    if isinstance(values, RealsClass):
+        # every value of tan(u/2): every u but the odd multiples of pi (a*sin(x) + b*cos(x) = c at a = b = c = 0)
+        k = _integer('k')
+        return [(complement(Reals, _image(pi + 2*pi*k, k)), true)]
     if isinstance(values, FiniteSet):
         k = _integer('k')
         found = [(as_expr(v), _real_value(as_expr(v), ctx)) for v in values.args]
@@ -888,6 +973,63 @@ def _trig_preimage(values: Set, ctx: _Context) -> Optional[list[Conditioned]]:
     return None
 
 
+def _membership_condition(d: Expr, values: Set) -> Optional[Boolean]:
+    """The condition on the parameters under which the real number ``d``
+    is one of the values: a finite set, or the images ``p*k + q`` of the
+    integers ``k``; ``None`` for other sets."""
+    if isinstance(values, FiniteSet):
+        return or_(*[_relation('==', d, as_expr(v)) for v in values.args])
+    if isinstance(values, ImageSet):
+        variables, image = values.variables, values.image
+        if len(variables) != 1 or values.base_sets != (Integers,) or not isinstance(image, Expr):
+            return None
+        line = _coefficients(image, variables[0])
+        if line is None or set(line) != {0, 1} and set(line) != {1}:
+            return None
+        p, q = line[1], line.get(0, Integer(0))
+        if p.is_number is not True or p.is_zero is not False:
+            return None
+        return contains(cancel((d - q)/p), Integers)
+    return None
+
+
+def _vanishing_slope(u: Expr, x: Symbol, values: Set, ctx: _Context) -> Optional[Set]:
+    """The ``x`` at which ``u = s*x + d`` takes one of the values (a finite
+    set or the images of the integers), for a real slope ``s`` with
+    parameters which may vanish: ``(v - d)/s`` where ``s != 0``, and every
+    real ``x`` where ``s = 0`` and ``d`` is one of the values. (The bug:
+    the real solutions of ``sin(a*x) = 0`` were the images ``pi*k/a``
+    alone, without the whole real line at ``a = 0``.) ``None`` for another
+    argument, or a slope which is a number or not real."""
+    line = _coefficients(u, x)
+    if line is None or set(line) - {0, 1} or 1 not in line:
+        return None
+    s, d = line[1], line.get(0, Integer(0))
+    if s.is_number or s.is_real is not True or d.is_real is not True:
+        return None
+    nonzero = ctx.truth(ne(s, 0))
+    if nonzero is True:
+        return None
+    if isinstance(values, FiniteSet):
+        generic: Set = finite_set(*[_simplify(cancel((as_expr(v) - d)/s)) for v in values.args])
+    elif isinstance(values, ImageSet) and len(values.variables) == 1 and values.base_sets == (Integers,) \
+            and isinstance(values.image, Expr):
+        k = values.variables[0]
+        generic = image_set(Tuple(k), cancel((values.image - d)/s), Integers)
+    else:
+        return None
+    member = _membership_condition(d, values)
+    if member is None:
+        return None
+    pieces: list[Set] = []
+    if nonzero is None:
+        pieces.append(condition_set(x, ne(s, 0), generic))
+    at_zero = and_(eq(s, 0), member)
+    if ctx.truth(at_zero) is not False and at_zero is not false:
+        pieces.append(condition_set(x, at_zero, Reals))
+    return union(*pieces) if pieces else EmptySet
+
+
 def _argument_preimage(u: Expr, x: Symbol, values: Set, ctx: _Context) -> Optional[Set]:
     """The set of ``x`` with ``u(x)`` in the set of values."""
     if u == x:
@@ -896,6 +1038,10 @@ def _argument_preimage(u: Expr, x: Symbol, values: Set, ctx: _Context) -> Option
         return values
     if isinstance(values, EmptySetClass):
         return EmptySet
+    if isinstance(values, (FiniteSet, ImageSet)):
+        sloped = _vanishing_slope(u, x, values, ctx)
+        if sloped is not None:
+            return sloped
     if isinstance(values, (SetUnion, Intersection)):
         members: list[Set] = []
         for a in values.args:
@@ -907,7 +1053,11 @@ def _argument_preimage(u: Expr, x: Symbol, values: Set, ctx: _Context) -> Option
     if isinstance(values, FiniteSet):
         pieces: list[Set] = []
         for v in values.args:
-            piece = _solve_real(eq(u, as_expr(v)), x, ctx)
+            relation = eq(u, as_expr(v))
+            # (sin(x) = log(2) for exp(sin(x)) = 2 by asin, not by the arctangent of half the angle)
+            piece = _inverse_function(relation, x, ctx) if isinstance(u, (Sin, Cos, Tan, Cot)) else None
+            if piece is None:
+                piece = _solve_real(relation, x, ctx)
             if piece is None:
                 return None
             if isinstance(piece, FiniteSet):
@@ -950,13 +1100,79 @@ def _where_real(u: Expr, x: Symbol, ctx: _Context) -> Optional[Set]:
 
 
 def _real_condition(e: Expr, k: Symbol) -> Boolean:
-    """A condition on ``k`` for ``e`` to be real."""
+    """A condition on ``k`` for ``e`` to be real: ``b >= 0`` for a real
+    nonzero number times the square root of ``b`` (``-sqrt(2)*sqrt(k)*sqrt(pi)``:
+    its condition was written ``-oo < -sqrt(2)*sqrt(k)*sqrt(pi) < oo``, which
+    is no condition on a number which is not real)."""
     base, power = e.as_base_exp()
     if e.could_extract_minus_sign():
         base, power = (-e).as_base_exp()
     if isinstance(power, Rational) and power.q == 2 and not base.has(I):
         return base >= 0
+    factor, dependent = e.as_independent(k, as_Add=False)
+    if factor.is_number and factor.is_real is True and factor.is_zero is False and dependent != e:
+        return _real_condition(dependent, k)
     return contains(e, Reals)
+
+
+def _integer_bounds(condition: Boolean, k: Symbol) -> Optional[tuple[Optional[int], Optional[int]]]:
+    """The least and the greatest integer ``k`` at which a conjunction of
+    inequalities linear in ``k`` with real numbers for coefficients holds
+    (``None`` for no bound); ``None`` for another condition."""
+    low: Optional[int] = None
+    high: Optional[int] = None
+    for c in (condition.args if isinstance(condition, And) else (condition,)):
+        if not isinstance(c, Relational) or c.rel_op not in ('<', '<=', '>', '>=') or c.free_symbols != {k}:
+            return None
+        line = _coefficients(c.lhs - c.rhs, k)
+        if line is None or set(line) - {0, 1} or 1 not in line:
+            return None
+        p, q = line[1], line.get(0, Integer(0))
+        if not (p.is_number and q.is_number and p.is_real is True and q.is_real is True) or p.is_zero is not False:
+            return None
+        op = c.rel_op if p.is_positive is True else _FLIPPED[c.rel_op]
+        bound = -q/p
+        rounded = floor(bound) if op in ('>', '<=') else ceiling(bound)
+        if not isinstance(rounded, Integer):
+            return None
+        value = int(rounded.p)
+        if op == '>':
+            low = value + 1 if low is None else max(low, value + 1)
+        elif op == '>=':
+            low = value if low is None else max(low, value)
+        elif op == '<':
+            high = value - 1 if high is None else min(high, value - 1)
+        else:
+            high = value if high is None else min(high, value)
+    return low, high
+
+
+def _integer_images(image: Expr, k: Symbol, condition: Boolean) -> Set:
+    """The images of the integers ``k`` at which the condition holds: a
+    half-line of them as the natural numbers (``log(2*pi*k)`` for ``k >=
+    1`` over ``Naturals``, shifted otherwise), a bounded range as a finite
+    set, ``ConditionSet(k, condition, Integers)`` for another condition."""
+    if condition is true:
+        return image_set(Tuple(k), image, Integers)
+    if condition is false:
+        return EmptySet
+    bounds = _integer_bounds(condition, k)
+    if bounds is None:
+        return image_set(Tuple(k), image, condition_set(k, condition, Integers))
+    low, high = bounds
+    if low is not None and high is not None:
+        if high < low:
+            return EmptySet
+        if high - low <= 32:
+            return finite_set(*[as_expr(image._xreplace_evaluated({k: Integer(i)})) for i in range(low, high + 1)])
+        return image_set(Tuple(k), image, condition_set(k, condition, Integers))
+    if low is not None:
+        if low in (0, 1):
+            return image_set(Tuple(k), image, Naturals0 if low == 0 else Naturals)
+        return image_set(Tuple(k), as_expr(image._xreplace_evaluated({k: k + low})), Naturals0)
+    if high is not None:
+        return image_set(Tuple(k), as_expr(image._xreplace_evaluated({k: high - k})), Naturals0)
+    return image_set(Tuple(k), image, Integers)
 
 
 def _parametric_union(solutions: Set, k: Symbol) -> Optional[Set]:
@@ -973,6 +1189,12 @@ def _parametric_union(solutions: Set, k: Symbol) -> Optional[Set]:
                 return None
             members.append(member)
         return union(*members)
+    if isinstance(solutions, ConditionSet) and solutions.condition.free_symbols <= {k} \
+            and isinstance(solutions.base_set, FiniteSet):
+        # (the values for some integers only: exp(x) = 2*pi*k for k > 0, for sin(exp(x)) = 0, which was
+        # left unsolved)
+        condition = solutions.condition
+        return union(*[_integer_images(as_expr(e), k, condition) for e in solutions.base_set.args])
     if isinstance(solutions, Intersection) and len(solutions.args) == 2 and Reals in solutions.args:
         other = _set([a for a in solutions.args if a != Reals][0])
         if isinstance(other, FiniteSet):
@@ -980,9 +1202,7 @@ def _parametric_union(solutions: Set, k: Symbol) -> Optional[Set]:
             images: list[Set] = []
             for e in other.args:
                 e_ = as_expr(e)
-                condition = _real_condition(e_, k)
-                base: Set = Integers if condition is true else condition_set(k, condition, Integers)
-                images.append(image_set(Tuple(k), e_, base))
+                images.append(_integer_images(e_, k, _real_condition(e_, k)))
             return union(*images)
     return None
 
@@ -1653,6 +1873,47 @@ def _higher_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[S
     return None
 
 
+def _with_vanishing_lead(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of a polynomial equation in ``x`` whose leading
+    coefficient has parameters and may vanish: those of the solver of the
+    context where it does not, and those of the equation of the lower
+    degree where it does, down to an equation free of ``x`` (every real
+    ``x`` where its coefficients vanish). The solver of the context gives
+    the generic solutions only: the kernel equation ``(b + c)*w**2 -
+    2*a*w + c - b = 0`` of ``a*sin(x) + b*cos(x) = c`` lost the cases
+    ``b + c = 0``. ``None`` for another formula, or a leading coefficient
+    which is not zero."""
+    if not isinstance(formula, Relational) or formula.rel_op != '==' or ctx.solver is None:
+        return None
+    coefficients = _coefficients(formula.lhs - formula.rhs, x)
+    if not coefficients or max(coefficients) == 0:
+        return None
+    degree = max(coefficients)
+    lead = coefficients[degree]
+    if lead.is_number or lead.is_real is not True or ctx.truth(ne(lead, 0)) is True:
+        return None
+    lower = {d: c for d, c in coefficients.items() if d != degree}
+    generic = ctx.solver(formula, x)
+    if generic is None:
+        return None
+    pieces: list[Set] = [condition_set(x, ne(lead, 0), generic)]
+    vanishing = eq(lead, 0)
+    if ctx.truth(vanishing) is not False:
+        rest: Optional[Set]
+        if not lower or max(lower) == 0:
+            constant = lower.get(0, Integer(0))
+            rest = condition_set(x, eq(constant, 0), Reals) if constant != 0 else Reals
+        else:
+            relation = eq(_polynomial_expr(lower, x), 0)
+            rest = _with_vanishing_lead(relation, x, ctx) if isinstance(relation, Relational) else None
+            if rest is None:
+                rest = _solve_real(relation, x, ctx)
+        if rest is None:
+            return None
+        pieces.append(condition_set(x, vanishing, rest))
+    return union(*pieces)
+
+
 def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     """The real solutions of a formula in ``x``: by the cylindrical
     algebraic decomposition when polynomial with rational coefficients,
@@ -1679,6 +1940,9 @@ def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
         if higher is not None:
             return higher
         if ctx.solver is not None:
+            vanishing = _with_vanishing_lead(formula, x, ctx)
+            if vanishing is not None:
+                return vanishing
             return ctx.solver(formula, x)
         if isinstance(formula, Relational):
             linear = _linear_solution(formula, x)
@@ -1804,6 +2068,22 @@ def _taken_at(g: Expr, v: Expr) -> list[Boolean]:
     return [_relation('==', g, v)]
 
 
+def _one_trigonometric_kernel(formula: Boolean, x: Symbol) -> bool:
+    """Whether ``formula`` is an equation with parameters in which ``x``
+    occurs only in one sine, cosine, tangent or cotangent ``g(u)``
+    (``sin(x)**2 = a``), or hyperbolic one (``cosh(x) = a``): solved for
+    ``g`` first by :func:`_composed`, and then ``g(u) = v`` by the inverse
+    function (``acosh(a)`` rather than ``log(a + sqrt(a**2 - 1))`` under
+    ``a + sqrt((a - 1)*(a + 1)) > 0``)."""
+    if not isinstance(formula, Relational) or formula.rel_op != '==' or not formula.free_symbols - {x}:
+        return False
+    kernels = [a for a in formula.atoms(Sin, Cos, Tan, Cot, Sinh, Cosh, Tanh, Coth) if a.has(x)]
+    if len(kernels) != 1:
+        return False
+    outer = _xreplace(formula, {kernels[0]: Dummy('t')})
+    return isinstance(outer, Relational) and not outer.has(x)
+
+
 def _composed(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     """A formula in which ``x`` occurs only in one trigonometric or
     hyperbolic function ``g(x)`` (or an inverse one), not polynomial in it
@@ -1817,7 +2097,9 @@ def _composed(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     if ctx.depth > 3:
         return None
     kernels = [as_expr(a) for a in formula.atoms(*_COMPOSED) if a.has(x)]
-    if formula.has(Exp, Log):
+    if any(e.has(x) for e in formula.atoms(Exp, Log)):
+        # (an exponential or logarithm of x, not a constant: exp(-x**2) > 1/2 has exp(-log(2)) among its
+        # relations, and the powers of x taken for kernels looped until the time limit; found by task IN)
         kernels.extend(p for p in formula.atoms(Pow) if isinstance(p, Pow) and p.base.has(x)
                        and isinstance(p.exp, Integer) and p.exp.p > 1)
     for g in sorted(kernels, key=lambda a: (-_operations(a), str(a))):
@@ -1829,38 +2111,57 @@ def _composed(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
         if values is None:
             return None
         pieces: list[Set] = []
-        for piece in (values.args if isinstance(values, SetUnion) else (values,)):
-            relations: list[Boolean]
-            if isinstance(piece, EmptySetClass):
-                continue
-            if isinstance(piece, FiniteSet):
-                relations = []
-                for v in piece.args:
-                    relations.extend(_taken_at(g, as_expr(v)))
-            elif isinstance(piece, Interval):
-                # a monotone inverse function: its argument in an interval (acoth(x) > 0 at x > 1)
-                arguments = _monotone_preimage(g, piece)
-                if arguments is not None:
-                    pulled = _pulled_back(as_expr(g.args[0]), x, [(arguments, true)], ctx.deeper())
-                    if pulled is None:
-                        return None
-                    pieces.append(pulled)
-                    continue
-                relations = [_xreplace(piece.as_relational(t), {t: g})]
-            else:
-                return None
-            for relation in relations:
-                if isinstance(relation, BooleanFalse):
-                    continue
-                # (asin(v) rather than the arctangent of half the angle)
-                found = _inverse_function(relation, x, ctx.deeper())
-                if found is None:
-                    found = _solve_real(relation, x, ctx.deeper())
-                if found is None:
+        conditioned: list[tuple[Set, Boolean]] = []
+        for member in (values.args if isinstance(values, SetUnion) else (values,)):
+            # (the values of g under conditions on the parameters: t**2 = a for sin(x)**2 = a)
+            condition: Boolean = true
+            while isinstance(member, ConditionSet):
+                if member.sym != t or t in member.condition.free_symbols:
                     return None
-                pieces.append(found)
+                condition = and_(condition, member.condition)
+                member = member.base_set
+            for inner in (member.args if isinstance(member, SetUnion) else (member,)):
+                conditioned.append((_set(inner), condition))
+        for piece, condition in conditioned:
+            found = _composed_piece(g, t, piece, x, ctx)
+            if found is None:
+                return None
+            pieces.append(found if condition is true else condition_set(x, condition, found))
         return union(*pieces)
     return None
+
+
+def _composed_piece(g: Expr, t: Symbol, piece: Set, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real ``x`` at which ``g(x)`` takes a value of the piece (a
+    finite set or an interval) of the solutions in ``t`` of
+    :func:`_composed`."""
+    relations: list[Boolean]
+    if isinstance(piece, EmptySetClass):
+        return EmptySet
+    if isinstance(piece, FiniteSet):
+        relations = []
+        for v in piece.args:
+            relations.extend(_taken_at(g, as_expr(v)))
+    elif isinstance(piece, Interval):
+        # a monotone inverse function: its argument in an interval (acoth(x) > 0 at x > 1)
+        arguments = _monotone_preimage(g, piece)
+        if arguments is not None:
+            return _pulled_back(as_expr(g.args[0]), x, [(arguments, true)], ctx.deeper())
+        relations = [_xreplace(piece.as_relational(t), {t: g})]
+    else:
+        return None
+    pieces: list[Set] = []
+    for relation in relations:
+        if isinstance(relation, BooleanFalse):
+            continue
+        # (asin(v) rather than the arctangent of half the angle)
+        found = _inverse_function(relation, x, ctx.deeper())
+        if found is None:
+            found = _solve_real(relation, x, ctx.deeper())
+        if found is None:
+            return None
+        pieces.append(found)
+    return union(*pieces) if pieces else EmptySet
 
 
 def _lambert(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
@@ -1873,7 +2174,12 @@ def _lambert(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     e = formula.lhs - formula.rhs
     if e.free_symbols - {x}:
         return None
-    if not (e.has(Exp) or e.has(Log)):
+    exponentials = [p for p in e.atoms(Pow) if isinstance(p, Pow) and p.exp.has(x)]
+    if any(p.base.has(x) or p.base.is_positive is not True for p in exponentials):
+        # (a power of a negative base is real at integers only: (-1)**x = 1 is no Lambert equation, and
+        # its candidate 0 alone was the answer)
+        return None
+    if not (e.has(Exp) or e.has(Log) or exponentials):
         return None
     if any(a.has(x) for a in e.atoms(*_COMPOSED)):
         # (the candidates invert these on their principal range only)
@@ -1884,24 +2190,81 @@ def _lambert(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
         return None
     candidates: list[Expr] = []
     for v in found:
-        if v.has(x) or not v.has(LambertW):
+        if v.has(x):
+            continue
+        if not v.has(LambertW):
+            # (a root without Lambert's function, exactly a root: 2 of x = 2**(x/2), whose other root
+            # -2*LambertW(-log(2)/2, -1)/log(2) alone was one fewer than the isolated ones)
+            if _vanishes(as_expr(e._xreplace_evaluated({x: v}))) is True and v not in candidates:
+                candidates.append(v)
             continue
         # SymPy returns the principal branch only; the branch -1 is real
         # too for arguments in [-1/e, 0) and gives the second real root
         for candidate in _lambert_branches(v):
             if _real_root(e, x, candidate) is not False and candidate not in candidates:
                 candidates.append(candidate)
+    from .isolation import isolate_real_roots
     if not candidates:
-        return None
+        # (no real root, when the isolation proves it: x = exp(x/2), one of the two equations of
+        # x**2 = exp(x), was left unsolved)
+        none = attempt(lambda: isolate_real_roots(e, x), settings.timeout, native=True)
+        return EmptySet if none is not None and len(none) == 0 else None
     # the patterns take logarithms of powers and invert on principal
     # branches: the candidates are all the real roots when the isolation
     # finds no other one (the bug: (x - 1)**4*exp((x - 1)**4) = 1 had the
     # root 1 + exp(-LambertW(1)/4) only)
-    from .isolation import isolate_real_roots
     isolated = attempt(lambda: isolate_real_roots(e, x), settings.timeout, native=True)
     if isolated is not None and len(isolated) > len(candidates):
         return None
     return finite_set(*candidates)
+
+
+def _parametric_lambert(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of ``(p*x + q)*exp(r*x + s) = c``, or of
+    ``c*exp(r*x + s) + p*x + q = 0`` (multiplied by ``exp(-r*x - s)``),
+    with real parameters in ``q``, ``s``, ``c`` and nonzero real numbers
+    ``p``, ``r``: with ``t = r*x + r*q/p`` it is ``t*exp(t) = z``, ``z =
+    c*r/p*exp(r*q/p - s)``, whose real solutions are ``W(z)`` for ``z >=
+    -1/e`` and ``W(z, -1)`` for ``-1/e <= z < 0`` (the two branches agree
+    at ``-1/e``). The numerical candidates of :func:`_lambert` take no
+    parameters (``x*exp(x) = a`` was the real members of the images
+    ``LambertW(a, n)`` of the integers)."""
+    if not ctx.lambert or not isinstance(formula, Relational) or formula.rel_op != '==':
+        return None
+    f = as_expr(formula.lhs - formula.rhs)
+    parameters = f.free_symbols - {x}
+    if not parameters or any(p.is_real is not True for p in parameters):
+        return None
+    form = _product_form(f, x)
+    g = f if form is None else form
+    exponentials = [a for a in g.atoms(Exp) if a.has(x)]
+    if len(exponentials) != 1:
+        return None
+    E = as_expr(exponentials[0])
+    T = Dummy('T')
+    split = _coefficients(as_expr(g._xreplace_evaluated({E: T})), T)
+    if split is None or set(split) != {0, 1}:
+        return None
+    A, C = split[1], split[0]
+    line, exponent = _coefficients(A, x), _coefficients(as_expr(E.args[0]), x)
+    if C.has(x) or line is None or exponent is None or set(line) - {0, 1} or set(exponent) - {0, 1} \
+            or 1 not in line or 1 not in exponent:
+        return None
+    p_, q = line[1], line.get(0, Integer(0))
+    r, s_ = exponent[1], exponent.get(0, Integer(0))
+    if not all(v.is_number and v.is_real is True and v.is_zero is False for v in (p_, r)):
+        return None
+    z = cancel(-C*r/p_*exp(r*q/p_ - s_))
+    shift = r*q/p_
+    floor_ = -exp(Integer(-1))
+    found: list[Conditioned] = [
+        (finite_set((lambertw(z) - shift)/r), z >= floor_),
+        (finite_set((lambertw(z, Integer(-1)) - shift)/r), and_(z >= floor_, z < 0)),
+    ]
+    pieces: list[Set] = []
+    for values, condition in _decided([(v, c) for v, c in found if c is not false], ctx):
+        pieces.append(values if condition is true else condition_set(x, condition, values))
+    return union(*pieces) if pieces else EmptySet
 
 
 def _lambert_branches(v: Expr) -> list[Expr]:
@@ -2065,7 +2428,20 @@ def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] =
         return union(*parts)
     ctx = _Context(solver, decide, 0, lambert)
     found = _with_real_sides(formula, x, ctx)
-    return _solve_transcendental(formula, x, ctx) if found is None else found
+    if found is None:
+        found = _solve_transcendental(formula, x, ctx)
+    # (2*pi*k and 2*pi*k + pi as pi*k)
+    return None if found is None else _merged_deep(found)
+
+
+def _merged_deep(s: Set) -> Set:
+    """:func:`merged_families` of a union and of the sets under the
+    conditions of its members."""
+    if isinstance(s, ConditionSet):
+        return condition_set(s.sym, s.condition, _merged_deep(s.base_set))
+    if isinstance(s, SetUnion):
+        return merged_families(union(*[_merged_deep(_set(a)) for a in s.args]))
+    return s
 
 
 def _with_real_sides(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
@@ -2491,6 +2867,324 @@ def _cleared(formula: Boolean, x: Symbol) -> Optional[Boolean]:
     return _xreplace(formula, cleared)
 
 
+def _sample_point(piece: Interval) -> Optional[Expr]:
+    """A rational point inside an interval with exact ends."""
+    start, end = piece.start, piece.end
+    if start.is_infinite is True and end.is_infinite is True:
+        return Integer(0)
+    from sympy_extras.solvers.isolation import point_between
+    if start.is_infinite is True:
+        return as_expr(floor(end) - 1)
+    if end.is_infinite is True:
+        return as_expr(ceiling(start) + 1)
+    return point_between(start, end)
+
+
+def _vanishes(value: Expr) -> Truth:
+    """Whether the number is zero: proved zero, or of a certified sign."""
+    from sympy_extras._numeric import proved_zero
+    from sympy_extras.assumptions.analysis import certified_sign
+    if proved_zero(value):
+        return True
+    sign = certified_sign(value)
+    if sign is None:
+        return None
+    return sign == 0
+
+
+def _constant_function(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of an equation ``f = 0`` without parameters
+    whose derivative is zero (``asin(x) + acos(x) = pi/2``: left unsolved):
+    ``f`` is constant on each interval of its domain, so that the
+    solutions are the intervals at a point of which ``f`` is zero (its
+    value decided exactly), and the ends of the domain which belong to it
+    where ``f`` is zero there. ``None`` for another equation, or when a
+    value is not decided."""
+    from sympy_extras.polys.rationaltools import together
+    if not isinstance(formula, Relational) or formula.rel_op != '==' or formula.free_symbols != {x}:
+        return None
+    f = as_expr(formula.lhs - formula.rhs)
+    derivative = f.diff(x)
+    if derivative != 0 and cancel(together(expand(derivative))) != 0:
+        return None
+    domain = _where_defined(Reals, formula, x, ctx)
+    if domain is None:
+        return None
+    pieces = domain.args if isinstance(domain, SetUnion) else (domain,)
+    members: list[Set] = []
+    for piece in pieces:
+        if isinstance(piece, FiniteSet):
+            points = [as_expr(p) for p in piece.args]
+            kept: list[Expr] = []
+            for point in points:
+                zero = _vanishes(as_expr(f._xreplace_evaluated({x: point})))
+                if zero is None:
+                    return None
+                if zero:
+                    kept.append(point)
+            members.append(finite_set(*kept))
+            continue
+        if not isinstance(piece, Interval):
+            return None
+        sample = _sample_point(piece)
+        if sample is None:
+            return None
+        zero = _vanishes(as_expr(f._xreplace_evaluated({x: sample})))
+        if zero is None:
+            return None
+        if zero:
+            members.append(piece)
+    return union(*members) if members else EmptySet
+
+
+def _inverse_trigonometric(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of ``f = 0`` for an ``f`` without parameters
+    which is a sum of integer multiples of inverse sines, cosines,
+    tangents and cotangents of algebraic functions of ``x`` and a
+    constant (``atan(x) + atan(2*x) = pi/4``: a numerical root): ``f`` is
+    an integer multiple of ``pi`` where ``sin(f)``, an algebraic function
+    of ``x`` by the addition formulas, is zero, and that multiple is 0
+    where a numerical value of ``f`` is less than ``pi/2`` (a rounding
+    error cannot change an integer multiple of ``pi`` so). ``None`` for
+    another equation, when ``sin(f) = 0`` is not solved in finitely many
+    points, or when a value is not decided."""
+    from sympy_extras._numeric import reliable_value
+    from sympy_extras.core.function import expand_trig
+    if not isinstance(formula, Relational) or formula.rel_op != '==' or ctx.depth > 3 \
+            or formula.free_symbols != {x}:
+        return None
+    f = as_expr(formula.lhs - formula.rhs)
+    kernels = [a for a in f.atoms(Asin, Acos, Atan, Acot) if a.has(x)]
+    if not kernels or any(not as_expr(k.args[0]).is_algebraic_expr(x) for k in kernels):
+        return None
+    stands = [Dummy('t') for _ in kernels]
+    linear = _coefficients(as_expr(f._xreplace_evaluated(dict(zip(kernels, stands)))), *stands) \
+        if len(stands) == 1 else None
+    if len(stands) > 1:
+        g = as_expr(f._xreplace_evaluated(dict(zip(kernels, stands))))
+        if g.has(x) or not all(_is_integer_linear(g, t) for t in stands):
+            return None
+    elif linear is None or set(linear) - {0, 1} or linear.get(0, Integer(0)).has(x) \
+            or not isinstance(linear.get(1, Integer(0)), Integer):
+        return None
+    sine = cancel(expand_trig(sin(f)))
+    if sine.has(Sin, Cos, Tan, Cot, Asin, Acos, Atan, Acot):
+        return None
+    candidates = _solve_real(eq(sine, 0), x, ctx.deeper())
+    exact = True
+    if not isinstance(candidates, FiniteSet):
+        # (the zeros of sin(f) among those of a polynomial without the square roots, then checked:
+        # asin(2*x) = acos(x))
+        norm = _radical_norm(sine, x)
+        if norm is None or norm == 0:
+            return None
+        candidates = _solve_real(eq(norm, 0), x, ctx.deeper())
+        if not isinstance(candidates, FiniteSet):
+            return None
+        exact = False
+    roots: list[Expr] = []
+    for c in candidates.args:
+        if not exact:
+            # outside the domain, or a zero of a conjugate only
+            at = as_expr(sine._xreplace_evaluated({x: as_expr(c)}))
+            if at.is_real is False or _vanishes(at) is not True:
+                continue
+        value = reliable_value(as_expr(f._xreplace_evaluated({x: as_expr(c)})), 30)
+        if value is None or not value.is_number or value.is_real is not True:
+            return None
+        if (abs_(value) < Rational(3, 2)) is true:
+            roots.append(as_expr(c))
+        elif (abs_(value) > Rational(3, 2)) is not true:
+            return None
+    return _where_defined(finite_set(*roots), formula, x, ctx)
+
+
+def _radical_norm(e: Expr, x: Symbol) -> Optional[Expr]:
+    """A polynomial in ``x`` which is zero where the rational function
+    ``e`` of ``x`` and square roots ``sqrt(R)`` of polynomials is: the
+    resultants of its numerator with ``s**2 - R`` in the symbols ``s``
+    standing for the roots. ``None`` for another expression."""
+    from sympy_extras.polys.polytools import resultant
+    from sympy_extras.polys.rationaltools import together
+    bases: list[Expr] = []
+    for p in e.atoms(Pow):
+        if isinstance(p, Pow) and p.has(x) and isinstance(p.exp, Rational) and p.exp.q == 2 and p.base not in bases:
+            bases.append(as_expr(p.base))
+    if not bases or len(bases) > 4 or any(b.is_polynomial(x) is not True for b in bases):
+        return None
+    stands = [Dummy('s') for _ in bases]
+
+    def standing(p: Basic) -> bool:
+        return isinstance(p, Pow) and p.base in bases and isinstance(p.exp, Rational) and p.exp.q == 2
+
+    def replaced(p: Basic) -> Expr:
+        if not isinstance(p, Pow) or not isinstance(p.exp, Rational):
+            raise TypeError("expected a power, got %s" % (p,))
+        return pow(stands[bases.index(as_expr(p.base))], int(p.exp.p))
+
+    numerator, _ = together(as_expr(e.replace(standing, replaced))).as_numer_denom()
+    norm = expand(numerator)
+    if norm.is_polynomial(x, *stands) is not True:
+        return None
+    for s_, b in zip(stands, bases):
+        if norm.has(s_):
+            norm = expand(resultant(norm, s_**2 - b, s_))
+    return None if norm.has(*stands) else norm
+
+
+def _is_integer_linear(g: Expr, t: Symbol) -> bool:
+    """Whether ``g`` is ``m*t + r`` with an integer ``m``."""
+    line = _coefficients(g, t)
+    return line is not None and not set(line) - {0, 1} and isinstance(line.get(1, Integer(0)), Integer)
+
+
+def _logarithm_of_sides(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of an equation ``A = B`` between products of
+    positive numbers and powers ``u**v`` of bases ``u`` positive where the
+    equation is defined, one of them with ``x`` in the base and the
+    exponent (``x**log(x) = x**2``, ``x**x = x**2``: left unsolved): the
+    equation of the logarithms, ``log(x)**2 = 2*log(x)``. A power with
+    ``x`` in its exponent is defined at a positive base only
+    (:func:`~sympy_extras.solvers.domainrule.defined_where`), which the
+    caller keeps. ``None`` for another equation, or when that one is not
+    solved."""
+    from sympy_extras.solvers.domainrule import defined_where
+    if not isinstance(formula, Relational) or formula.rel_op != '==' or ctx.depth > 3:
+        return None
+    real = {x} | {s for s in formula.free_symbols if isinstance(s, Symbol) and s.is_extended_real is True}
+    positive: list[Expr] = []
+    for c in defined_where(as_expr(formula.lhs - formula.rhs), real):
+        if isinstance(c, Relational) and c.rel_op == '>' and c.rhs == 0 and c.lhs.has(x):
+            positive.append(as_expr(c.lhs))
+    if not positive:
+        return None
+    both = [False]
+    at = Dummy('p', positive=True)
+
+    def real_exponent(v: Expr) -> bool:
+        # (real at a positive x: log(x), sqrt(x); where it is not, neither is the power, nor its logarithm)
+        return v.is_real is True or as_expr(v._xreplace_evaluated({x: at})).is_real is True
+
+    def logarithm(side: Expr) -> Optional[Expr]:
+        terms: list[Expr] = []
+        for m in (side.args if isinstance(side, Mul) else (side,)):
+            factor = as_expr(m)
+            if not factor.has(x):
+                if not (factor.is_number and factor.is_positive is True):
+                    return None
+                terms.append(log(factor))
+            elif isinstance(factor, Exp):
+                terms.append(as_expr(factor.args[0]))
+            elif isinstance(factor, Pow) and factor.base in positive and real_exponent(as_expr(factor.exp)):
+                terms.append(factor.exp*log(factor.base))
+                if factor.exp.has(x):
+                    both[0] = True
+            elif factor in positive:
+                terms.append(log(factor))
+            else:
+                return None
+        return add(*terms)
+
+    lhs, rhs = _two_sides(formula)
+    left, right = logarithm(lhs), logarithm(rhs)
+    if left is None or right is None or not both[0]:
+        return None
+    return _solve_real(eq(left, right), x, ctx.deeper())
+
+
+def _two_sides(formula: Relational) -> tuple[Expr, Expr]:
+    """The sides of an equation, those of ``A - B = 0`` as ``A`` and ``B``
+    for a difference of two terms."""
+    lhs, rhs = as_expr(formula.lhs), as_expr(formula.rhs)
+    if rhs == 0 and isinstance(lhs, Add) and len(lhs.args) == 2:
+        first, second = lhs.args
+        return as_expr(first), -as_expr(second)
+    if lhs == 0 and isinstance(rhs, Add) and len(rhs.args) == 2:
+        first, second = rhs.args
+        return as_expr(first), -as_expr(second)
+    return lhs, rhs
+
+
+def _positive_root(e: Expr, n: int, x: Symbol) -> Optional[Expr]:
+    """The positive ``n``-th root of a product ``e`` of positive numbers,
+    exponentials and powers of positive numbers with ``x`` in their
+    exponents (``2**(x/2)`` for ``2**x`` and ``n = 2``), ``None`` for
+    another expression."""
+    factors: list[Expr] = []
+    for m in (e.args if isinstance(e, Mul) else (e,)):
+        factor = as_expr(m)
+        if not factor.has(x):
+            if not (factor.is_number and factor.is_positive is True):
+                return None
+            factors.append(pow(factor, Rational(1, n)))
+        elif isinstance(factor, Exp) and as_expr(factor.args[0]).is_polynomial(x) is True:
+            factors.append(exp(as_expr(factor.args[0])/n))
+        elif isinstance(factor, Pow) and not factor.base.has(x) and factor.base.is_positive is True \
+                and factor.exp.is_polynomial(x) is True:
+            factors.append(pow(factor.base, factor.exp/n))
+        else:
+            return None
+    return mul(*factors)
+
+
+def _even_power_roots(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of ``u**n = B`` for an even ``n`` and a positive
+    ``B`` made of exponentials (``x**2 = 2**x``: the negative root was a
+    numerical root): those of ``u = B**(1/n)`` and ``u = -B**(1/n)``, each
+    in closed form by Lambert's function. ``None`` for another equation,
+    or when one of the two is not solved."""
+    if not isinstance(formula, Relational) or formula.rel_op != '==' or ctx.depth > 3:
+        return None
+    lhs, rhs = _two_sides(formula)
+    for power, other in ((lhs, rhs), (rhs, lhs)):
+        if not (isinstance(power, Pow) and isinstance(power.exp, Integer) and power.exp.p >= 2
+                and power.exp.p % 2 == 0 and power.base.has(x) and other.has(x)):
+            continue
+        root = _positive_root(other, int(power.exp.p), x)
+        if root is None:
+            continue
+        parts: list[Set] = []
+        for sign in (1, -1):
+            part = _solve_real(eq(power.base, sign*root), x, ctx.deeper())
+            if part is None:
+                return None
+            parts.append(part)
+        return union(*parts)
+    return None
+
+
+def _by_factors(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real zeros of the factors of the numerator of an equation
+    ``p/q = 0`` with more than one factor in ``x`` or a denominator with
+    ``x``, each factor solved on its own (``sin(x)/x = 0``, ``x*sin(x) =
+    0``: left unsolved); the caller removes the points where the equation
+    is not defined. ``None`` for another formula, or when a factor is not
+    solved."""
+    from sympy_extras.polys.rationaltools import together
+    if not isinstance(formula, Relational) or formula.rel_op != '==' or ctx.depth > 3:
+        return None
+    numerator, denominator = together(formula.lhs - formula.rhs).as_numer_denom()
+    factors: list[Expr] = []
+    for m in (numerator.args if isinstance(numerator, Mul) else (numerator,)):
+        factor = as_expr(m)
+        if isinstance(factor, Pow) and isinstance(factor.exp, Integer) and factor.exp.p > 0:
+            factor = factor.base
+        if not factor.has(x) and ctx.truth(ne(factor, 0)) is not True:
+            # (a*x*sin(x) = 0 holds everywhere at a = 0: left to the other methods)
+            return None
+        if factor.has(x) and factor not in factors:
+            factors.append(factor)
+    if not factors or (len(factors) < 2 and not denominator.has(x)):
+        return None
+    parts: list[Set] = []
+    for factor in factors:
+        part = _solve_real(eq(factor, 0), x, ctx.deeper())
+        if part is None:
+            return None
+        parts.append(part)
+    return union(*parts)
+
+
 def _solve_transcendental(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     found = _quadratic_inequality(formula, x, ctx)
     if found is None:
@@ -2527,8 +3221,109 @@ def _where_defined(found: Set, original: Boolean, x: Symbol, ctx: _Context) -> O
                 conditions.append(c)
     if not conditions or isinstance(found, EmptySetClass):
         return found
-    where = _solve_transcendental(and_(*conditions), x, ctx)
+    # (the zeros of a denominator removed from the solutions: pi*k for k != 0 for sin(x)/x = 0, rather than
+    # the families met with (-oo, 0) and (0, oo))
+    others: list[Boolean] = []
+    for c in conditions:
+        if isinstance(c, Relational) and c.rel_op == '!=' and not found.free_symbols - {x}:
+            zeros = _solve_real(eq(c.lhs - c.rhs, 0), x, ctx)
+            removed = None if zeros is None else _without(found, zeros)
+            if removed is not None:
+                found = removed
+                continue
+        others.append(c)
+    if not others:
+        return found
+    where = _solve_transcendental(and_(*others), x, ctx)
     return None if where is None else intersection(found, where)
+
+
+def _differ(u: Expr, v: Expr) -> Truth:
+    """Whether the numbers ``u`` and ``v`` differ, exactly."""
+    d = cancel(expand(u - v))
+    if d == 0:
+        return False
+    if d.is_number and d.is_zero is False:
+        return True
+    return None
+
+
+def _without(found: Set, removed: Set) -> Optional[Set]:
+    """``found`` (finite sets and images ``p*k + q`` of the integers,
+    without parameters) without the points of ``removed``: a point which
+    is the image of ``k = m`` takes ``m`` out of the integers. ``None`` when
+    the difference is not decided so."""
+    if isinstance(removed, EmptySetClass) or isinstance(found, EmptySetClass):
+        return found
+    if isinstance(found, SetUnion):
+        members: list[Set] = []
+        for a in found.args:
+            member = _without(_set(a), removed)
+            if member is None:
+                return None
+            members.append(member)
+        return union(*members)
+    if not isinstance(removed, FiniteSet):
+        if isinstance(removed, (ImageSet, SetUnion)) and isinstance(found, FiniteSet):
+            kept: list[Expr] = []
+            for e in found.args:
+                inside = _member_of(as_expr(e), removed)
+                if inside is None:
+                    return None
+                if not inside:
+                    kept.append(as_expr(e))
+            return finite_set(*kept)
+        return None
+    points = [as_expr(v) for v in removed.args]
+    if isinstance(found, FiniteSet):
+        kept_: list[Expr] = []
+        for e in found.args:
+            verdicts = [_differ(as_expr(e), v) for v in points]
+            if None in verdicts:
+                return None
+            if all(verdicts):
+                kept_.append(as_expr(e))
+        return finite_set(*kept_)
+    if isinstance(found, ImageSet) and len(found.variables) == 1 and found.base_sets == (Integers,) \
+            and isinstance(found.image, Expr):
+        k = found.variables[0]
+        line = _coefficients(found.image, k)
+        if line is None or set(line) - {0, 1} or 1 not in line:
+            return None
+        p, q = line[1], line.get(0, Integer(0))
+        indices: list[Expr] = []
+        for v in points:
+            m = cancel((v - q)/p)
+            if isinstance(m, Integer):
+                indices.append(m)
+            elif not (m.is_number and m.is_integer is False):
+                return None
+        if not indices:
+            return found
+        return image_set(Tuple(k), found.image, complement(Integers, finite_set(*indices)))
+    return None
+
+
+def _member_of(e: Expr, s: Set) -> Truth:
+    """Whether the number ``e`` is a member of a union of finite sets and
+    images ``p*k + q`` of the integers, exactly."""
+    if isinstance(s, SetUnion):
+        verdicts = [_member_of(e, _set(a)) for a in s.args]
+        if True in verdicts:
+            return True
+        return None if None in verdicts else False
+    if isinstance(s, FiniteSet):
+        verdicts_ = [_differ(e, as_expr(v)) for v in s.args]
+        if False in verdicts_:
+            return True
+        return None if None in verdicts_ else False
+    if isinstance(s, ImageSet):
+        condition = _membership_condition(e, s)
+        if isinstance(condition, BooleanTrue):
+            return True
+        if isinstance(condition, BooleanFalse):
+            return False
+    return None
 
 
 def _solve_reduced(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
@@ -2547,10 +3342,40 @@ def _solve_reduced(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     if rational is not None and _polynomial(rational, x):
         # a rational formula (after the absolute values): 1/c > 1
         return _where_defined(in_radicals(_cad_set(rational, x)), original, x, ctx)
+    rewritten = _map_atoms(formula, lambda a: _relation(a.rel_op, _rewrite(a.lhs, x), _rewrite(a.rhs, x)))
+    if isinstance(rewritten, BooleanFalse):
+        # (decided once the functions are exponentials: sinh(x) = cosh(x) is -exp(-x) = 0, left unsolved)
+        return EmptySet
+    if isinstance(rewritten, BooleanTrue):
+        return _where_defined(Reals, original, x, ctx)
+    if _one_trigonometric_kernel(formula, x):
+        # (an equation in sin(x) alone with a parameter, sin(x)**2 = a: the kernel tan(x/2) gave a quartic,
+        # whose roots in radicals with a parameter lost the solutions pi/2 + pi*k at a = 1)
+        composed = _composed(formula, x, ctx)
+        if composed is not None:
+            return composed
     reduction = polynomialize(formula, x)
     if reduction is None:
+        factored = _by_factors(formula, x, ctx)
+        if factored is not None:
+            return _where_defined(factored, original, x, ctx)
         composed = _composed(formula, x, ctx)
-        return composed if composed is not None else _lambert(formula, x, ctx)
+        if composed is not None:
+            return composed
+        constant = _constant_function(formula, x, ctx)
+        if constant is not None:
+            return constant
+        inverse = _inverse_trigonometric(formula, x, ctx)
+        if inverse is not None:
+            return inverse
+        logarithms = _logarithm_of_sides(formula, x, ctx)
+        if logarithms is not None:
+            return _where_defined(logarithms, original, x, ctx)
+        roots = _even_power_roots(formula, x, ctx)
+        if roots is not None:
+            return roots
+        lambert = _lambert(formula, x, ctx)
+        return lambert if lambert is not None else _parametric_lambert(formula, x, ctx)
     side: Boolean = true
     if reduction.family == 'exp':
         side = reduction.variable > 0
@@ -2758,9 +3583,11 @@ def _function_values(g: Expr, c: Expr, x: Symbol, ctx: _Context,
     unit: Callable[[Expr], Boolean] = lambda t: and_(-1 <= t, t <= 1)
     within: Callable[[Expr], Boolean]
     if isinstance(g, Pow):
+        if not g.base.has(x) and g.exp.has(x):
+            return _exponential_values(g, c, ctx)
         return _power_values(g, c, x, ctx, stand)
     if not isinstance(g, (Asin, Acos, Atan, Acot, Asec, Acsc, Asinh, Acosh, Atanh, Acoth, Asech, Acsch, Abs,
-                          LambertW, Sin, Cos, Tan, Cot)):
+                          LambertW, Sin, Cos, Tan, Cot, Sinh, Cosh, Tanh, Coth)):
         return None
     u = as_expr(g.args[0])
     k = _integer('k')
@@ -2822,6 +3649,17 @@ def _function_values(g: Expr, c: Expr, x: Symbol, ctx: _Context,
     elif isinstance(g, Tan):
         inverse, within = atan, always
         values = _image(stand.value(inverse) + pi*k, k)
+    elif isinstance(g, Sinh):
+        inverse, within = asinh, always
+    elif isinstance(g, Cosh):
+        # (the two values +-acosh(c), one at c = 1)
+        inverse, within = acosh, lambda t: t >= 1
+        value = stand.value(inverse)
+        values = finite_set(value, -value)
+    elif isinstance(g, Tanh):
+        inverse, within = atanh, lambda t: and_(-1 < t, t < 1)
+    elif isinstance(g, Coth):
+        inverse, within = acoth, lambda t: or_(t < -1, t > 1)
     else:
         inverse, within = acot, always
         values = _image(stand.value(inverse) + pi*k, k)
@@ -2839,6 +3677,43 @@ def _decided(found: list[Conditioned], ctx: _Context) -> list[Conditioned]:
         if truth is not False:
             result.append((values, true if truth is True else condition))
     return result
+
+
+def _exponential_values(g: Pow, c: Expr, ctx: _Context) -> Optional[tuple[Expr, list[Conditioned]]]:
+    """``a**u = c`` for a real base ``a`` with parameters (``a**x = b``:
+    left unsolved) and a real ``c``: the real ``u`` by the sign of ``a``.
+    For ``a > 0``, ``a != 1``: ``u = log(c)/log(a)`` where ``c > 0``; for
+    ``a = 1`` every ``u`` where ``c = 1``. For ``a = 0``: ``0**u`` is ``0``
+    for ``u > 0``, ``1`` at ``u = 0`` and not a number for ``u < 0``. For
+    ``a < 0`` the principal power ``|a|**u*exp(I*pi*u)`` is real at the
+    integers ``u`` only, where it is ``(-1)**u*|a|**u``: ``u =
+    log(|c|)/log(-a)`` when it is an integer, even for ``c > 0`` and odd
+    for ``c < 0`` (``a != -1``); the even integers for ``a = -1``,
+    ``c = 1``, the odd ones for ``c = -1``. Mathematica's ``Reduce`` over
+    the reals takes the same real powers."""
+    a, u = g.base, g.exp
+    if a.is_real is not True or c.is_real is not True or a.is_positive is True:
+        return None
+    k = _integer('k')
+    zero, one = Integer(0), Integer(1)
+
+    def ratio(e: Expr) -> Expr:
+        # (log(4)/(2*log(2)) is 1 with the logarithms of primes: the condition is decided at numbers)
+        return cancel(_prime_logarithms(e)) if e.is_number else e
+
+    found: list[Conditioned] = [
+        (finite_set(ratio(log(c)/log(a))), and_(a > 0, ne(a, 1), c > 0)),
+        (Reals, and_(eq(a, 1), eq(c, 1))),
+        (interval(zero, oo, True, True), and_(eq(a, 0), eq(c, 0))),
+        (finite_set(zero), and_(eq(a, 0), eq(c, 1))),
+        (finite_set(ratio(log(c)/log(-a))),
+         and_(a < 0, ne(a, -1), c > 0, contains(ratio(log(c)/(2*log(-a))), Integers))),
+        (finite_set(ratio(log(-c)/log(-a))),
+         and_(a < 0, ne(a, -1), c < 0, contains(ratio((log(-c)/log(-a) - one)/2), Integers))),
+        (_image(2*k, k), and_(eq(a, -1), eq(c, 1))),
+        (_image(2*k + 1, k), and_(eq(a, -1), eq(c, -1))),
+    ]
+    return u, _decided([(values, condition) for values, condition in found if condition is not false], ctx)
 
 
 def _power_values(g: Pow, c: Expr, x: Symbol, ctx: _Context,
@@ -3757,3 +4632,222 @@ def _inverse_function(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Se
     u, conditioned = found
     solutions = _pulled_back(u, x, conditioned, ctx.deeper())
     return None if solutions is None else stand.restored(solutions)
+
+
+# ---------------------------------------------------------------------------
+# the complex solutions of exponential polynomials in disguise
+
+#: the trigonometric and hyperbolic functions written with exponentials by
+#: :func:`solve_complex_exponential`
+_EXPONENTIAL_FAMILY = (Sin, Cos, Tan, Cot, Sec, Csc, Sinh, Cosh, Tanh, Coth, Sech, Csch)
+
+
+def _in_exponentials(f: Expr, x: Symbol) -> Expr:
+    """``f`` with its trigonometric and hyperbolic functions of ``x``
+    written with exponentials (the functions alone, not their arguments)."""
+    def applied(a: Basic) -> bool:
+        return isinstance(a, _EXPONENTIAL_FAMILY) and a.has(x)
+
+    def rewritten(a: Basic) -> Expr:
+        t = Dummy('t')
+        alone = as_expr(as_expr(a.func(t)).rewrite(Exp))
+        return as_expr(alone._xreplace_evaluated({t: as_expr(a.args[0])}))
+
+    return as_expr(f.replace(applied, rewritten))
+
+
+def _product_form(f: Expr, x: Symbol) -> Optional[Expr]:
+    """``f = c*exp(u) + p`` with one exponential ``exp(u)``, ``c`` free of
+    ``x`` and ``p`` a polynomial of degree one in ``x``, as ``c + p*exp(-u)``
+    (the same zeros: an exponential is never zero), Lambert's form
+    ``(a*x + b)*exp(c*x + d) + e`` (``exp(x) = x + 2``); ``None`` for
+    another ``f``."""
+    exponentials = [a for a in f.atoms(Exp) if a.has(x)]
+    if len(exponentials) != 1:
+        return None
+    e = as_expr(exponentials[0])
+    T = Dummy('T')
+    g = as_expr(f._xreplace_evaluated({e: T}))
+    if g.has(x) is False:
+        return None
+    coefficients = _coefficients(g, T)
+    if coefficients is None or set(coefficients) != {0, 1}:
+        return None
+    c, p = coefficients[1], coefficients[0]
+    if c.has(x) or c.is_zero is not False:
+        return None
+    line = _coefficients(p, x)
+    if line is None or set(line) - {0, 1} or 1 not in line:
+        return None
+    return as_expr(c + p*exp(-as_expr(e.args[0])))
+
+
+def solve_complex_exponential(f: Expr, x: Symbol) -> Optional[Set]:
+    """The complex solutions of ``f = 0`` for ``f`` rational in
+    trigonometric and hyperbolic functions and exponentials of arguments
+    linear in ``x`` (``sin(x) + cos(x) = 1``, ``cos(x) = cos(2*x)``,
+    ``sin(x)**2 = -1``), or of the form ``c*exp(u) + a*x + b``
+    (``exp(x) = x + 2``); ``None`` for another ``f`` or when it is not
+    solved.
+
+    The functions are written with exponentials, so that ``f`` is rational
+    in ``t = exp(s*x)`` for the common measure ``s`` of the slopes of the
+    exponents, and the native ``solveset`` over the complex numbers
+    (:func:`~sympy_extras.solvers.solveset.solveset`) solves it: every root
+    ``r`` of the rational equation in ``t`` gives the images ``(log(r) +
+    2*pi*I*n)/s`` of the integers, and the poles of ``f`` (the zeros of
+    the denominator in ``t``) are no solutions. An equation
+    ``c*exp(u) = -(a*x + b)`` is multiplied by ``exp(-u)``, which has no
+    zeros, into Lambert's form ``(a*x + b)*exp(-u) + c = 0``, whose
+    solutions are the values of every branch of Lambert's function.
+    ``solveset`` over the complex numbers does not rewrite the
+    trigonometric functions of a sum (the hook which calls this function
+    is in :func:`~sympy_extras.solvers.solveset.solveset`'s complex
+    solver).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import sin, cos, exp
+    >>> from sympy_extras.solvers.transcendental import solve_complex_exponential
+    >>> x = Symbol('x')
+    >>> solve_complex_exponential(sin(x) - cos(x), x)
+    ImageSet(Lambda(_n, _n*pi + pi/4), Integers)
+    >>> solve_complex_exponential(exp(x) - x - 2, x)
+    ImageSet(Lambda(_n, -LambertW(-exp(-2), _n) - 2), Integers)
+    """
+    from .solveset import solveset
+    from sympy_extras.sets.fancysets import Complexes
+    if not f.has(x):
+        return None
+    g: Optional[Expr]
+    if any(a.has(x) for a in f.atoms(*_EXPONENTIAL_FAMILY)):
+        rewritten = _in_exponentials(f, x)
+        # (exp(x) + sinh(x) = x + 2 is Lambert's form once rewritten)
+        lambert = _product_form(rewritten, x)
+        g = rewritten if lambert is None else lambert
+    else:
+        g = _product_form(f, x)
+    if g is None:
+        return None
+    candidate = g
+    found = attempt(lambda: solveset(eq(candidate, 0), x, Complexes), settings.timeout, native=True)
+    if found is None or any(isinstance(c, ConditionSet) and x in c.condition.free_symbols
+                            for c in found.atoms(ConditionSet)):
+        return None
+    return _merged_deep(found)
+
+
+# ---------------------------------------------------------------------------
+# families of solutions joined
+
+#: a family ``step*k + offset`` of the integers ``k``: the symbol, the step and the offset
+_Family = tuple[Symbol, Expr, Expr]
+
+
+def _family(s: Set) -> Optional[_Family]:
+    """``(k, p, q)`` for the images ``p*k + q`` of the integers with real
+    numbers ``p != 0`` and ``q``."""
+    if not isinstance(s, ImageSet) or len(s.variables) != 1 or s.base_sets != (Integers,) \
+            or not isinstance(s.image, Expr):
+        return None
+    k = s.variables[0]
+    line = _coefficients(s.image, k)
+    if line is None or set(line) - {0, 1} or 1 not in line:
+        return None
+    p, q = line[1], line.get(0, Integer(0))
+    if not (p.is_number and q.is_number and p.is_real is True and q.is_real is True and p.is_zero is False):
+        return None
+    if p.is_negative is True:
+        p = -p
+    return k, p, q
+
+
+def _reduced_offset(q: Expr, p: Expr) -> Optional[Expr]:
+    """``q`` modulo ``p > 0``, in ``[0, p)``."""
+    n = floor(q/p)
+    if not isinstance(n, Integer):
+        return None
+    return expand(q - n*p)
+
+
+def merged_families(s: Set) -> Set:
+    """The images ``p*k + q`` of the integers in a union joined into fewer
+    families with a smaller step where their offsets make up the residues
+    of one: ``2*pi*k`` and ``2*pi*k + pi`` are ``pi*k``, the four families
+    ``2*pi*k + pi/4 + j*pi/2`` are ``pi*k/2 + pi/4`` (with a positive step
+    and the offset reduced into ``[0, step)``). The points of a finite set
+    without parameters which are in a family are left out of it; the
+    other members are left as they are.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol, Tuple, pi
+    >>> from sympy_extras.sets import Integers, image_set, union
+    >>> from sympy_extras.solvers.transcendental import merged_families
+    >>> k = Symbol('k', integer=True)
+    >>> merged_families(union(image_set(Tuple(k), 2*k*pi, Integers), image_set(Tuple(k), 2*k*pi + pi, Integers)))
+    ImageSet(Lambda(k, pi*k), Integers)
+    """
+    if not isinstance(s, SetUnion):
+        return s
+    groups: list[tuple[Expr, Symbol, list[Expr]]] = []
+    others: list[Set] = []
+    for a in s.args:
+        member = _set(a)
+        family = _family(member)
+        if family is None:
+            others.append(member)
+            continue
+        k, p, q = family
+        reduced = _reduced_offset(q, p)
+        if reduced is None:
+            others.append(member)
+            continue
+        for step, _, offsets in groups:
+            if step == p:
+                if all(_differ(reduced, o) is True for o in offsets):
+                    offsets.append(reduced)
+                break
+        else:
+            groups.append((p, k, [reduced]))
+    members: list[Set] = []
+    for step, k, offsets in groups:
+        left = list(offsets)
+        families: list[tuple[Expr, Expr]] = []
+        for n in range(len(left), 1, -1):
+            sub = step/n
+            i = 0
+            while i < len(left):
+                q0 = left[i]
+                cosets: list[Expr] = []
+                for j in range(1, n):
+                    target = _reduced_offset(q0 + j*sub, step)
+                    match = None if target is None else next((o for o in left if _differ(o, target) is False), None)
+                    if match is None:
+                        break
+                    cosets.append(match)
+                else:
+                    for o in cosets:
+                        left.remove(o)
+                    left.remove(q0)
+                    offset = _reduced_offset(q0, sub)
+                    families.append((sub, q0 if offset is None else offset))
+                    continue
+                i += 1
+        families.extend((step, q) for q in left)
+        members.extend(image_set(Tuple(k), cancel(p_*k) + q_, Integers) for p_, q_ in families)
+    if members:
+        # (the points of a finite set which a family has: 0 of {0} and pi*k)
+        joined = union(*members)
+        kept: list[Set] = []
+        for other in others:
+            if isinstance(other, FiniteSet) and not other.free_symbols:
+                outside = _without(other, joined)
+                kept.append(other if outside is None else outside)
+            else:
+                kept.append(other)
+        others = kept
+    return union(*(members + others))

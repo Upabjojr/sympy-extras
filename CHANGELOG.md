@@ -8,6 +8,34 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Solvers round, task TE
+
+- Fixed: `solve(Eq(sin(a*x), 0), x, domain=Reals)` lacked the case `a = 0`
+  (every real `x`); a linear argument whose slope may vanish gets its case.
+- `solve` over the reals now solves (all were unevaluated or numerical
+  before): `a*sin(x) + b*cos(x) = c` with every parameter case;
+  `sin(x)**2 = a`; `a**x = b` by the sign of `a` (a negative base at the
+  integers only: `(-1)**x = 1` is the even integers, `(-2)**x = 4` is
+  `{2}`); `x*exp(x) = a` by the branches `W_0` and `W_(-1)` under
+  conditions; exponentials of several bases (`4**x + 6**x = 9**x`,
+  `2**x = 3**(x - 1)`); `2**x - 3**x = 1` (no root: the isolation divides by
+  an exponential before differentiating); `sinh(x) = cosh(x)`;
+  `sin(x)/x = 0` (`pi*k`, `k != 0`); `sin(exp(x)) = 0` (families over the
+  natural numbers); `asin(x) + acos(x) = pi/2` (`[-1, 1]`);
+  `x**log(x) = x**2` and `x**x = x**2` (logarithms of both sides).
+- Closed forms instead of numerical roots: `atan(x) + atan(2*x) = pi/4` is
+  `(sqrt(17) - 3)/4`, `asin(2*x) = acos(x)` is `sqrt(5)/5`, the negative root
+  of `2**x = x**2` is `-2*LambertW(log(2)/2)/log(2)`; `exp(sin(x)) = 2` by
+  `asin(log(2))`; `sinh(x) = a` is `asinh(a)`, `cosh(x) = a` is
+  `+-acosh(a)` for `a >= 1`.
+- Families of solutions over the integers are joined (`tan(x) = sin(x)` is
+  `pi*k`, `sin(x)**4 + cos(x)**4 = 1/2` is `pi*k/2 + pi/4`):
+  `transcendental.merged_families`.
+- New `transcendental.solve_complex_exponential(f, x)`: the complex
+  solutions of trigonometric and hyperbolic sums rewritten as exponentials
+  (`sin(x) = cos(x)`, `sin(x)**2 = -1`) and of `exp(x) = x + 2` by every
+  branch of Lambert's function, for `solveset` over the complex numbers.
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

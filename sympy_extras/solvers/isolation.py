@@ -811,6 +811,45 @@ def _monotone_on(f: Expr, x: Symbol, a: Point, b: Point) -> Optional[bool]:
     return True
 
 
+def _exponential_slope(term: Expr, x: Symbol) -> Optional[Expr]:
+    """The real number ``s`` with ``term = c*exp(s*x)`` for a ``c`` free of
+    ``x`` (``exp(2*x)``, ``3**x``), ``None`` for another term."""
+    from sympy_extras.functions.elementary.exponential import Exp, log
+    _, dependent = term.as_independent(x, as_Add=False)
+    exponent: Expr
+    if isinstance(dependent, Exp):
+        exponent = as_expr(dependent.args[0])
+    elif isinstance(dependent, Pow) and not dependent.base.has(x) and dependent.base.is_positive is True:
+        exponent = dependent.exp*log(dependent.base)
+    else:
+        return None
+    slope = exponent.diff(x)
+    if slope.has(x) or not slope.is_number or slope.is_real is not True or slope.is_zero is not False:
+        return None
+    return slope
+
+
+def _rolle_derivative(f: Expr, x: Symbol) -> Expr:
+    """A function whose zeros bound those of ``f`` by Rolle's theorem:
+    ``f' - s*f``, the derivative of ``f*exp(-s*x)`` times ``exp(s*x)``, for
+    the slope ``s`` of an exponential term ``c*exp(s*x)`` of a sum ``f``
+    without a constant term (``f*exp(-s*x)`` has the zeros and the signs of
+    ``f``, and between two consecutive zeros of its derivative it is
+    monotone), the derivative ``f'`` otherwise. Each step removes a term of
+    an exponential polynomial: the derivatives of ``2**x - 3**x - 1`` keep
+    two exponential terms each, and the isolation gave up at its depth."""
+    from sympy_extras.core.add import Add
+    derivative = f.diff(x)
+    terms = f.args if isinstance(f, Add) else (f,)
+    if len(terms) < 2 or any(not t.has(x) for t in terms):
+        return derivative
+    for t in terms:
+        slope = _exponential_slope(as_expr(t), x)
+        if slope is not None:
+            return expand(derivative - slope*f)
+    return derivative
+
+
 def _roots_between(f: Expr, x: Symbol, a: Point, b: Point, depth: int) -> Optional[list[Expr]]:
     """The roots of ``f`` in the open interval ``(a, b)``, in increasing
     order, or ``None``."""
@@ -828,7 +867,7 @@ def _roots_between(f: Expr, x: Symbol, a: Point, b: Point, depth: int) -> Option
         return exact
     if depth <= 0:
         return None
-    critical = _roots_between(f.diff(x), x, a, b, depth - 1)
+    critical = _roots_between(_rolle_derivative(f, x), x, a, b, depth - 1)
     if critical is None:
         if _monotone_on(f, x, a, b) is not True:
             return None
