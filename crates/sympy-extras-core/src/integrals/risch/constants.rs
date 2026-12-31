@@ -1068,7 +1068,7 @@ pub fn independence_obstacle(monomials: &[MonomialKey]) -> PolyResult<Option<Str
         return Ok(obstacle);
     }
     if schanuel_independent(&ms)? {
-        SCHANUEL_USES.with(|uses| uses.set(uses.get() + 1));
+        count_schanuel_use();
         return Ok(None);
     }
     Ok(obstacle)
@@ -1087,6 +1087,12 @@ thread_local! {
 /// on the conjecture (`schanuel_uses`).
 pub fn schanuel_uses() -> u64 {
     SCHANUEL_USES.with(Cell::get)
+}
+
+/// One more decision taken by Schanuel's conjecture (`schanuel_uses += 1` of the callers
+/// in Python).
+pub(super) fn count_schanuel_use() {
+    SCHANUEL_USES.with(|uses| uses.set(uses.get() + 1));
 }
 
 /// The check of an answer `elementary + nonelementary` of the Risch algorithm for
@@ -1141,7 +1147,7 @@ fn assumed_transcendental(g: &Basic) -> bool {
 /// algebraic numbers: the exponential atoms (the exponentials of a basis over `ZZ`
 /// of the lattice of the algebraic exponents), `pi`, the `log(p)` for the primes
 /// `p`, and `log(pi)` (`_schanuel_atom`).
-fn schanuel_atom(g: &Basic) -> PolyResult<bool> {
+pub(super) fn schanuel_atom(g: &Basic) -> PolyResult<bool> {
     Ok(matches!(kind(g)?, Kind::Exp | Kind::Log) || *g == log(&Basic::pi())?)
 }
 

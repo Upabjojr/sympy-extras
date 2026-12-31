@@ -619,11 +619,6 @@ fn hyperbolic(f: &Basic) -> bool {
     has_heads(f, &HYPERBOLIC) && !has_heads(f, &INVERSE_HYPERBOLIC)
 }
 
-// WAVE28: owned by exponential (`crate::integrals::risch::risch::risch_integrate_partial`)
-fn risch_integrate_partial(_f: &Basic, _x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
-    Err(crate::error::not_ported("risch_integrate_partial"))
-}
-
 /// An antiderivative of `f` by the method `name` of [`METHODS`], not checked.
 fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
     match name {
@@ -1614,7 +1609,10 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
 /// most) and the unevaluated `Integral` of the others; `None` when the Risch
 /// algorithm splits nothing off (`_risch_partial`).
 fn risch_partial(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
-    let split: Option<(Basic, Basic)> = attempt(budget(), || risch_integrate_partial(f, x))?.flatten();
+    let split: Option<(Basic, Basic)> = attempt(budget(), || {
+        crate::integrals::risch::risch::risch_integrate_partial(f, x)
+    })?
+    .flatten();
     let Some((g, h)) = split else {
         return Ok(None);
     };

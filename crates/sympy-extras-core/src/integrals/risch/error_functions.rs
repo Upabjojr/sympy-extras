@@ -60,33 +60,93 @@
 //!    the theorem on the weight `n` (the powers of the exponentials, level by
 //!    level), the candidates of a weight outside the Laurent support of `f`
 //!    add up to an elementary integral and may be dropped.  The support is
-//!    computed level by level (`_support`); an error function `erf(u)`
-//!    of the integrand is a primitive monomial `tau` on top of the tower with
-//!    `D(tau) == 2*D(u)*exp(-u**2)/sqrt(pi)` (`erfi(u)` with `exp(u**2)`),
-//!    whose polynomial reduction shifts the weights of its coefficients by the
-//!    weight `m` of `exp(-u**2)` (`b*D(tau)`): the support is closed under
-//!    these shifts.
+//!    computed level by level (`_support`).
 //!
-//! When every step is complete (the conditions above, at most one error
-//! function in the integrand and its coefficients free of normal denominators
-//! in the exponentials, the values `c` in the constant field, at most one
-//! transcendental constant such as `pi` besides the parameters), the
-//! absence of constants `d_j` is a proof that `f` has no antiderivative in
-//! terms of elementary functions and error functions (in particular no
-//! `erf`, `erfi`, `erfc`, Fresnel `S` and `C` with elementary
-//! coefficients).  Otherwise the answer is *undecided*.  The parameters are
-//! generic (transcendental) constants.
+//! # Error functions in the integrand
+//!
+//! An error function `erf(u)` of the integrand (`u` in the tower) is a
+//! primitive monomial `tau` on top of the tower with `D(tau) ==
+//! 2*D(u)*exp(-u**2)/sqrt(pi) == b*Prod(t_j**m_j)` (`erfi(u)` with
+//! `exp(u**2)`), `b` free of the exponentials; `erfc(u)` is `1 -
+//! erf(u)`.  Any number of them:
+//!
+//! 4. *the candidates do not change*: an element `w` of the tower with the
+//!    error functions on top and `D(w)/w == -D(u**2)` lies below them (a
+//!    factor of positive degree in a primitive monomial would leave a simple
+//!    pole in `D(w)/w`), so `D(u**2)` lies there too, `u**2 ==
+//!    Sum(c_j*tau_j) + v`, `c_j == 0` (a square has an even degree in each
+//!    `tau_j`) and `u` lies below the error functions;
+//! 5. *the weights*: with `tau_j` of the weight `m_j`, the derivation is
+//!    homogeneous of weight zero on the polynomials in the `tau_j` over the
+//!    Laurent polynomials in the exponentials (`D(a*tau**k) ==
+//!    D(a)*tau**k + k*a*b*Prod(t_j**m_j)*tau**(k - 1)`).  The projection on
+//!    the polynomial parts in the `tau_j` commutes with the derivation (the
+//!    proper fractions in a primitive monomial stay proper under it and under
+//!    products with elements below it), and so does the projection on the
+//!    Laurent parts in the exponentials when the coefficients of the
+//!    monomials `tau**alpha`, `alpha != 0`, of `f` have no normal
+//!    denominator in the exponentials `t_j` with `m_j != 0`: by induction
+//!    from the highest `alpha` down, the parts of `v0` normal in those
+//!    exponentials, the only ones whose products with `Prod(t_j**m_j)` leak
+//!    into the Laurent parts, vanish (a normal part with a zero derivative is
+//!    zero).  The logarithmic derivatives have the weight zero, so step 3
+//!    holds with the weight `Sum(alpha_j*m_j) + n` of `a*t**n*tau**alpha`;
+//! 6. *the error functions are monomials*: no combination
+//!    `Sum(c_j*D(tau_j))` is the derivative of an element below them
+//!    (checked by [`elementary_space`], `_independent`).
+//!
+//! The Fresnel integrals of the integrand are error functions of complex
+//! arguments (`_fresnel_rule`): `S(z) == ((1 + I)*E(1 + I) + (1 -
+//! I)*E(1 - I))/4` and `C(z) == ((1 - I)*E(1 + I) + (1 + I)*E(1 -
+//! I))/4`, `E(a) == erf(a*sqrt(pi)*z/2)`; the answers are written back
+//! with `S` and `C`.
+//!
+//! When every step is complete (the conditions above, the values `c` in the
+//! constant field, at most one transcendental constant such as `pi` besides
+//! the parameters), the absence of constants `d_j` is a proof that `f`
+//! has no antiderivative in terms of elementary functions and error functions
+//! (in particular no `erf`, `erfi`, `erfc`, Fresnel `S` and `C`
+//! with elementary coefficients).  Otherwise the answer is *undecided*.  The
+//! parameters are generic (transcendental) constants.
+//!
+//! # Knowles' case: logarithms in the exponents
+//!
+//! With a logarithm `log(p)` in the exponents the candidates are
+//! `D(w)*p**s*exp(B)` with `c - B - s*log(p) == k*w**2` for every integer
+//! `s` (`exp(-log(x)**2) == D(log(x) - 1/2)*x*exp(-log(x)**2)`), infinitely
+//! many.  Two ways bound them when the logarithms are logarithms of one
+//! linear `p == a*x + b` (up to constant factors) [Knowles]:
+//!
+//! - *the substitution* `p == exp(y)` (`_logarithmic_substitution`):
+//!   the field and its derivations `d/dx` and `d/dy == (p/a)*d/dx` have
+//!   the same constants and the same elementary and error-function
+//!   extensions, so `f` has an antiderivative with error functions exactly
+//!   when `p*f/a` has one in `y`.  There the powers `p**s` are the
+//!   exponentials `exp(s*y)`, whose weights step 3 bounds, and the
+//!   exponents polynomials in `y` (`exp(-1/log(x))/x`,
+//!   `exp(-log(x)**2)/(x*log(x))`: `Ei`, no error function;
+//!   `exp(-log(x + 1)**2)/(x + 2)`);
+//! - *the degree in x* (`_knowles_shifts`, `p == x`): when the arguments of the
+//!   exponentials and of the error functions are polynomials in `L ==
+//!   log(x)` with constant coefficients and `L` is the only logarithm,
+//!   the derivation is homogeneous of degree `-1` on the Laurent
+//!   polynomials in `x` over `C[L, t_j, 1/t_j, tau_j]`, and the
+//!   candidate of the shift `s` has the degree `s - 1`: only the `s`
+//!   with `s - 1` a degree of the Laurent part of `f` in `x`, or
+//!   `-1`, matter (the logarithmic derivatives have the degree `-1`, and
+//!   the normal parts in `x` leak into it only: `N/x == N(0)/x + ...`),
+//!   provided `f` has no pole at a polynomial in `L` next to an
+//!   exponential or an error function (`L*R` with a proper `R` leaks into
+//!   the polynomial parts): `exp(-log(x)**4)` and `exp(-log(x)**2)/(x +
+//!   1)` have no antiderivative with error functions.
 //!
 //! # Beyond the proofs
 //!
 //! Answers are also searched where the candidates are not proved complete
 //! (each is checked by differentiation): square completions `c - B ==
-//! k*w**2` with `w` in the whole tower (`erf(x + exp(x))`,
-//! `erf(log(x))`), and, with a logarithm `log(p)` in the exponent
-//! (Knowles' case: the candidates `D(w)*p**s*exp(B)` with `c - B - s*log(p)
-//! == k*w**2` for every integer `s`), a window of shifts `s`
-//! (`_log_shifts`): `exp(-log(x)**2)`, the lognormal distribution and
-//! its moments.
+//! k*w**2` with `w` in the whole tower (`erf(x + exp(x))`), and, with a
+//! logarithm `log(p)` in the exponent outside the two cases above, a window
+//! of shifts `s` (`_log_shifts`): `exp(-log(x + 1)**2)`.
 //!
 //! Rational powers of a single linear function `a*x + b` are integrated in
 //! `u == (a*x + b)**(1/q)` (`_radical_substitution`): `f` has an
@@ -116,8 +176,10 @@
 //! - [Knowles] P. H. Knowles, "Integration of a class of transcendental
 //!   Liouvillian functions with error-functions, Part I", J. Symbolic
 //!   Comput. 13 (1992) 525-543; Part II, J. Symbolic Comput. 16 (1993)
-//!   227-241 (the logarithms in the arguments of the exponentials, not
-//!   decided here).
+//!   227-241 (Cherry's procedure on a larger class of transcendental
+//!   Liouvillian integrands, logarithms in the exponents among them; the
+//!   bounds used here are proved in this documentation, not transcribed from
+//!   the papers).
 //! - [Bronstein] M. Bronstein, *Symbolic Integration I: Transcendental
 //!   Functions*, 2nd edition, Springer, 2005 (Chapters 5 and 9, the
 //!   structure theorems).
@@ -127,10 +189,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::super::manualintegrate::{f1, sqrt, subs, subs_list, subs_map};
+use super::constants::{constant_value, count_schanuel_use, schanuel_atom};
 use super::logderivative::{field_factors, is_algebraic};
 use super::parametric::{elementary_space, integrate_unlabeled, CAffine};
 use super::risch::{
-    add, atoms, derivation_element, exp, frac_in, int, is_fn, mul, pw, small_rational, unique_dummy, Case,
+    add, atoms, derivation_element, exp, frac_in, int, is_fn, log, mul, pw, small_rational, unique_dummy, Case,
     DifferentialExtension, Extension, TFunc,
 };
 use super::tower::{RationalFunction, TowerPoly};
@@ -144,6 +207,7 @@ use crate::error::{PolyError, PolyResult};
 use crate::functions::elementary::trigonometric::{cos, sin};
 use crate::functions::special::error_functions::{erf, erfi};
 use crate::numbers::{denom, numer, Int};
+use crate::simplify::powsimp::powsimp_default;
 
 type R = PolyResult<Basic>;
 
@@ -306,9 +370,6 @@ impl Tower {
                 }
             }
         }
-        if functions.len() > 1 {
-            reasons.push("more than one error function in the integrand".to_string());
-        }
         let mut tower: Tower = Tower {
             positions,
             arguments,
@@ -409,31 +470,188 @@ fn support(
         }
         return Ok(out);
     };
-    // an error function: b*D(tau) in the reduction of the polynomial part
-    for kk in 0..q.degree(None) + 2 {
-        out.insert(times(shift, kk));
-    }
+    // an error function tau with D(tau) == b*t**m: the weight of a*tau**j is the one of a
+    // plus j*m (the derivation is homogeneous of weight zero when tau has the weight m)
     for (j, coefficient) in q.terms() {
         for w in support(&coefficient, index - 1, de, tower)? {
-            for kk in 0..=j as i64 {
-                out.insert(plus(&w, &times(shift, kk)));
-            }
+            out.insert(plus(&w, &times(shift, j as i64)));
         }
     }
     Ok(out)
 }
 
-/// Whether the denominator of `h` is a monomial in each exponential (no normal
-/// denominator, whose products with the monomials `t**m` of the derivatives of the error
-/// functions would leak into the Laurent parts) (`_junk_free`).
+/// The coefficients of the polynomial part of `h` in the error functions `taus` (the top
+/// of the tower, the last one first), by their exponents: the polynomial part in the top
+/// one, then in the next one of each coefficient, and so on (`_polynomial_parts`).
+fn polynomial_parts(h: &RationalFunction, taus: &[Basic]) -> PolyResult<Vec<(Vec<usize>, RationalFunction)>> {
+    let Some((last, others)) = taus.split_last() else {
+        return Ok(vec![(Vec::new(), h.clone())]);
+    };
+    let (num, den) = frac_in(h, last, true)?;
+    let mut out: Vec<(Vec<usize>, RationalFunction)> = Vec::new();
+    for (j, coefficient) in num.quo(&den)?.terms() {
+        for (mut alpha, c) in polynomial_parts(&coefficient, others)? {
+            alpha.push(j);
+            out.push((alpha, c));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the denominator of `h` is a monomial in each exponential `t` of the
+/// derivatives `b*Prod(t_j**m_j)` of the error functions (no normal denominator in `t`,
+/// whose products with `t**m` would leak into the Laurent parts; the normal parts in the
+/// other exponentials stay normal: their products with `b*Prod(t_j**m_j)` are products
+/// with elements of the coefficient field, or with monomials below them) (`_junk_free`).
 fn junk_free(h: &RationalFunction, tower: &Tower) -> PolyResult<bool> {
     let den: RationalFunction = h.denominator()?;
-    for t in &tower.exponentials {
-        if !frac_in(&den, t, false)?.0.is_monomial() {
+    for (i, t) in tower.exponentials.iter().enumerate() {
+        let used: bool = tower.shifts.values().any(|shift| shift[i] != 0);
+        if used && !frac_in(&den, t, false)?.0.is_monomial() {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+// ---------------------------------------------------------------------
+// Knowles' case: a logarithm log(x) in the exponents
+
+/// The terms `(j, a_j)` of the Laurent part of `h` in `t` (the part `Sum(a_j*t**j)` of `h
+/// == Sum(a_j*t**j) + B/d`, `d` coprime to `t` and `deg(B) < deg(d)`) (`_laurent_part`).
+fn laurent_part(h: &RationalFunction, t: &Basic) -> PolyResult<Vec<(i64, RationalFunction)>> {
+    let (num, den) = frac_in(h, t, true)?;
+    let e: usize = den.rep.iter().rev().take_while(|c| c.is_zero()).count();
+    let te: TowerPoly = TowerPoly::monomial(t, e, &one());
+    let den1: TowerPoly = if e > 0 { den.exquo(&te)? } else { den };
+    let (mut q, r) = num.div(&den1)?;
+    if e > 0 && !r.is_zero() {
+        q = q.add(&r.mul(&den1.invert(&te)?)?.rem(&te)?)?;
+    }
+    Ok(q.terms().into_iter().map(|(j, c)| (j as i64 - e as i64, c)).collect())
+}
+
+/// The monomial `L == log(x)` when the tower is *homogeneous* in `x` (Knowles' case, module
+/// documentation): `L` its only logarithm, the arguments of the exponentials and of the
+/// error functions polynomials in `L` with constant coefficients, no other monomial;
+/// `None` otherwise. Then the derivation is homogeneous of degree `-1` on the Laurent
+/// polynomials in `x` over `C[L, t_j, 1/t_j, tau_j]` (`x` of degree one, the monomials of
+/// degree zero): `D(L) == 1/x`, `D(t_j) == D(a_j)*t_j` and `D(tau_j) ==
+/// 2*D(u_j)*exp(-+u_j**2)/sqrt(pi)` with `D(a_j)` and `D(u_j)` in `C[L]/x`
+/// (`_logarithm_of_x`).
+fn logarithm_of_x(
+    de: &DifferentialExtension,
+    tower: &Tower,
+    arguments: &[RationalFunction],
+) -> PolyResult<Option<Basic>> {
+    let x: &Basic = &de.x;
+    let mut logarithm: Option<Basic> = None;
+    let top: usize = de.T.len() - arguments.len();
+    for i in 1..top {
+        match de.exts.get(i - 1).copied().flatten() {
+            Some(Extension::Log) => {
+                let Some(argument) = de.extargs[i - 1].as_ref().filter(|_| logarithm.is_none()) else {
+                    return Ok(None);
+                };
+                if RationalFunction::from_expr(argument)? != RationalFunction::generator(x) {
+                    return Ok(None);
+                }
+                logarithm = Some(de.T[i].clone());
+            }
+            Some(Extension::Exp) => {}
+            _ => return Ok(None),
+        }
+    }
+    let Some(l) = logarithm else {
+        return Ok(None);
+    };
+    let mut others: Vec<Basic> = vec![x.clone()];
+    others.extend(de.T[1..].iter().filter(|t| **t != l).cloned());
+    for a in tower.arguments.iter().chain(arguments) {
+        if a.has(&others) || !a.denominator()?.is_number() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(l))
+}
+
+/// The walk of [`knowles_shifts`] down the levels of the tower: the degrees in `x` of the
+/// Laurent parts.
+struct Degrees<'a> {
+    de: &'a DifferentialExtension,
+    logarithm: Basic,
+    taus: &'a [Basic],
+    degrees: BTreeSet<i64>,
+}
+
+impl Degrees<'_> {
+    /// `false` for a pole at a polynomial in the logarithm next to an exponential or an
+    /// error function (`walk`).
+    fn walk(&mut self, g: &RationalFunction, index: usize, zero: bool) -> PolyResult<bool> {
+        if g.is_zero() {
+            return Ok(true);
+        }
+        if index == 0 {
+            let found: Vec<(i64, RationalFunction)> = laurent_part(g, &self.de.x)?;
+            self.degrees.extend(found.into_iter().map(|(j, _)| j));
+            return Ok(true);
+        }
+        let t: Basic = self.de.T[index].clone();
+        if !g.has(std::slice::from_ref(&t)) {
+            return self.walk(g, index - 1, zero);
+        }
+        let parts: Vec<(i64, RationalFunction)> = if self.taus.contains(&t) || t == self.logarithm {
+            let (num, den) = frac_in(g, &t, true)?;
+            let (q, r) = num.div(&den)?;
+            if t == self.logarithm && !r.is_zero() && !zero {
+                // a pole at a polynomial in L next to an exponential or an error function:
+                // its derivative leaks into the polynomial parts (L*R)
+                return Ok(false);
+            }
+            q.terms().into_iter().map(|(j, c)| (j as i64, c)).collect()
+        } else {
+            laurent_part(g, &t)?
+        };
+        for (j, c) in parts {
+            if !self.walk(&c, index - 1, zero && (j == 0 || t == self.logarithm))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// The shifts `s` of Knowles' candidates `D(w)*x**s*Prod(t_j**n_j)` (`c - B_n - s*log(x) ==
+/// k*w**2`) which matter for `h` (module documentation, Knowles' case), or `None` when the
+/// tower is not homogeneous in `x` or `h` has a pole at a polynomial in `log(x)` in a
+/// component of the Laurent parts other than `t**0*tau**0`.
+///
+/// The derivation being homogeneous of degree `-1` in `x`, the candidate of the shift `s`
+/// (of degree `s - 1`) matters only when `s - 1` is a degree of the Laurent part in `x` of
+/// `h` or `-1` (the degree of the logarithmic derivatives, and of what the normal parts in
+/// `x` leave in the Laurent parts: `N/x == N(0)/x + ...`) (`_knowles_shifts`).
+fn knowles_shifts(
+    h: &RationalFunction,
+    de: &DifferentialExtension,
+    tower: &Tower,
+    arguments: &[RationalFunction],
+) -> PolyResult<Option<BTreeSet<i64>>> {
+    let Some(logarithm) = logarithm_of_x(de, tower, arguments)? else {
+        return Ok(None);
+    };
+    let n: usize = de.T.len();
+    let mut found: Degrees = Degrees {
+        de,
+        logarithm,
+        taus: &de.T[n - arguments.len()..],
+        degrees: BTreeSet::new(),
+    };
+    if !found.walk(h, n - 1, true)? {
+        return Ok(None);
+    }
+    let mut shifts: BTreeSet<i64> = found.degrees.into_iter().map(|d| d + 1).collect();
+    shifts.insert(0);
+    Ok(Some(shifts))
 }
 
 // ---------------------------------------------------------------------
@@ -559,6 +777,35 @@ fn constant_times_square(
     Ok(Some((k, a.mul(&w)?)))
 }
 
+/// The `c` (free of `v`, the generator of `P`) with `c*Q + P == LC(P)*w**2` for a monic
+/// polynomial `w` in `v`, `Q` free of `v`; `None` when there is none (`deg(P)` odd, or the
+/// remainder of the square root of `P/LC(P)` not of degree zero) (`_square_root_constant`).
+fn square_root_constant(p: &TowerPoly, q: &TowerPoly) -> PolyResult<Option<RationalFunction>> {
+    let d: i64 = p.degree(None);
+    if d % 2 != 0 {
+        return Ok(None);
+    }
+    let m: usize = (d / 2) as usize;
+    let lc: RationalFunction = p.LC();
+    let monic: Vec<RationalFunction> = p.all_coeffs().iter().map(|a| a.div(&lc)).collect::<PolyResult<_>>()?;
+    // w == v**m + Sum(w[i]*v**(m - i)): the coefficient of v**(2*m - i) of w**2 is 2*w[i] +
+    // Sum(w[j]*w[i - j], 0 < j < i)
+    let mut w: Vec<RationalFunction> = vec![one()];
+    for i in 1..=m {
+        let mut total: RationalFunction = monic[i].clone();
+        for j in 1..i {
+            total = total.sub(&w[j].mul(&w[i - j])?)?;
+        }
+        w.push(total.div(&rf_int(2))?);
+    }
+    let root: TowerPoly = TowerPoly::from_list(&w, &p.gen);
+    let rest: TowerPoly = p.sub(&root.mul(&root)?.mul_ground(&lc))?;
+    if rest.degree(None) > 0 {
+        return Ok(None);
+    }
+    Ok(Some(rest.nth(0).neg().div(&q.nth(0))?))
+}
+
 /// The `(c, k, w)` with `c - B == k*w**2`, `w` not constant in the field of `variables` (`x`
 /// and the generators of the tower, the constants of the others) and `k` a constant (module
 /// documentation, step 2), and whether they are all found. In the last variable `v` of `-B
@@ -590,7 +837,15 @@ pub fn square_completions(b: &RationalFunction, variables: &[Basic]) -> PolyResu
         }
     }
     let wronskian: TowerPoly = p.diff(None)?.mul(&q)?.sub(&p.mul(&q.diff(None)?)?)?;
-    if wronskian.degree(None) > 0 {
+    if q.degree(None) <= 0 && p.degree(None) > 0 {
+        // B a polynomial in v: c*Q + P == k*w**2 with w a polynomial in v, whose monic part
+        // is the square root of P/LC(P) to the degree deg(P)/2 (its coefficients are fixed
+        // by the upper half of those of P, which c does not touch), and c by the remainder,
+        // of degree zero
+        if let Some(c0) = square_root_constant(&p, &q)?.filter(|c0| !c0.has(variables)) {
+            roots.push(c0);
+        }
+    } else if wronskian.degree(None) > 0 {
         // a numerator with roots in v: they are double roots of c*Q + P, roots of W
         let c: Basic = unique_dummy("c");
         let f: TowerPoly = q.mul_ground(&RationalFunction::generator(&c)).add(&p)?;
@@ -634,6 +889,7 @@ fn candidates(prepared: &Prepared, tower: &Tower) -> PolyResult<(Vec<Completion>
     let weights: BTreeSet<Weight> = support(f, de.T.len() - 1, de, tower)?;
     let top: usize = de.T.len() - prepared.functions.len();
     let variables: &[Basic] = &de.T[..top];
+    let knowles: Option<BTreeSet<i64>> = knowles_shifts(f, de, tower, &prepared.arguments)?;
     let mut everything: Vec<Basic> = vec![x.clone()];
     everything.extend(de.T.iter().cloned());
     let mut out: Vec<Completion> = Vec::new();
@@ -651,9 +907,10 @@ fn candidates(prepared: &Prepared, tower: &Tower) -> PolyResult<(Vec<Completion>
                 monomial = monomial.mul(&RationalFunction::generator(&de.T[*index]).pow(power)?)?;
             }
         }
-        if b.gens.iter().any(|g| g != x && de.T.contains(g)) {
-            // exp(-log(x)**2): the shifts x**s of Knowles' theorems are not searched (the
-            // arguments of the exponentials with an exponential are refused by Tower)
+        if knowles.is_none() && b.gens.iter().any(|g| g != x && de.T.contains(g)) {
+            // exp(-log(x)**2) outside Knowles' case: the shifts x**s are searched in a
+            // window only (the arguments of the exponentials with an exponential are
+            // refused by Tower)
             reasons.push(format!(
                 "the exponent {} is not a rational function of x",
                 in_x(&b.as_expr()?, de)?
@@ -685,7 +942,11 @@ fn candidates(prepared: &Prepared, tower: &Tower) -> PolyResult<(Vec<Completion>
                 continue;
             };
             let p: RationalFunction = RationalFunction::from_expr(argument)?;
-            for shift in log_shifts(f, &p, x)? {
+            let shifts: Vec<i64> = match &knowles {
+                Some(shifts) => shifts.iter().copied().filter(|s| *s != 0).collect(),
+                None => log_shifts(f, &p, x)?,
+            };
+            for shift in shifts {
                 let b_s: RationalFunction =
                     b.add(&RationalFunction::generator(&de.T[log_index]).mul(&rf_int(shift))?)?;
                 for square in square_completions(&b_s, variables)?.0 {
@@ -789,8 +1050,11 @@ fn real_and_imaginary(e: &Basic) -> PolyResult<(Basic, Basic)> {
 /// constant; `None` otherwise (`_real_part`).
 fn real_part(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     let i: Basic = Basic::imaginary_unit();
+    // one exponential in each term (exp(I*a)*exp(I*b) is exp(I*(a + b)), not a product of
+    // sines and cosines whose imaginary parts cancel by trigonometric identities only)
+    let f: Basic = powsimp_default(&expand(f)?)?;
     let mut rule: Vec<(Basic, Basic)> = Vec::new();
-    for e in atoms(f, &|n| is_fn(n, &[Function::Exp])) {
+    for e in atoms(&f, &|n| is_fn(n, &[Function::Exp])) {
         let a: Basic = e.args()[0].clone();
         if !a.has(&i) {
             continue;
@@ -800,9 +1064,9 @@ fn real_part(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         rule.push((e, mul(&[exp(&re)?, turn])?));
     }
     let e: Basic = if rule.is_empty() {
-        expand(f)?
+        expand(&f)?
     } else {
-        expand(&replaced(f, &rule)?)?
+        expand(&replaced(&f, &rule)?)?
     };
     let (real, imaginary) = real_and_imaginary(&e)?;
     if imaginary.has(x) {
@@ -818,8 +1082,8 @@ fn real_part(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
 // the integrand on the tower
 
 /// The integrand on its tower: `integrand` in the field of `de` (the error functions
-/// `functions` on top), the symbol standing for `1/sqrt(pi)` when there are error functions
-/// (`_Prepared`).
+/// `functions` on top), the symbol standing for `1/sqrt(pi)` when there are error functions,
+/// and `base`, the tower below the error functions (`_Prepared`).
 struct Prepared {
     de: DifferentialExtension,
     integrand: RationalFunction,
@@ -827,6 +1091,8 @@ struct Prepared {
     derivatives: Vec<RationalFunction>,
     elements: Vec<RationalFunction>,
     rpi: Option<Basic>,
+    base: DifferentialExtension,
+    arguments: Vec<RationalFunction>,
 }
 
 const TRIGONOMETRIC: [Function; 6] = [
@@ -860,6 +1126,56 @@ fn tower_like(
     Ok(out)
 }
 
+/// The rule and the values of [`fresnel_rule`].
+type FresnelRule = (Vec<(Basic, Basic)>, Vec<(Basic, Basic)>);
+
+/// The Fresnel integrals of `f` through error functions of complex arguments, and the
+/// values of those in terms of the Fresnel integrals (`None` when an error function does
+/// not stay one): with `E(a) == erf(a*sqrt(pi)*z/2)`, `E(1 - I) == (1 - I)*(C(z) + I*S(z))`
+/// and `E(1 + I) == (1 + I)*(C(z) - I*S(z))` (`C(z) + I*S(z)` is the integral of
+/// `exp(I*pi*t**2/2)` from `0` to `z`), so:
+///
+/// ```text
+/// S(z) == ((1 + I)*E(1 + I) + (1 - I)*E(1 - I))/4
+/// C(z) == ((1 - I)*E(1 + I) + (1 + I)*E(1 - I))/4
+/// ```
+///
+/// (`_fresnel_rule`).
+fn fresnel_rule(f: &Basic, x: &Basic) -> PolyResult<Option<FresnelRule>> {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    let mut values: Vec<(Basic, Basic)> = Vec::new();
+    let i: Basic = Basic::imaginary_unit();
+    let minus_unit: Basic = neg(&i)?;
+    let plus_i: Basic = add(&[int(1), i.clone()])?;
+    let minus_i: Basic = add(&[int(1), minus_unit.clone()])?;
+    let quarter: Basic = small_rational(1, 4);
+    for e in atoms(f, &|n| is_fn(n, &[Function::FresnelS, Function::FresnelC])) {
+        if !e.has(x) {
+            continue;
+        }
+        let z: &Basic = &e.args()[0];
+        let root_pi: Basic = sqrt(&Basic::pi())?;
+        let plus: Basic = erf(&mul(&[plus_i.clone(), root_pi.clone(), z.clone(), Basic::half()])?)?;
+        let minus: Basic = erf(&mul(&[minus_i.clone(), root_pi, z.clone(), Basic::half()])?)?;
+        if !is_fn(&plus, &[Function::Erf]) || !is_fn(&minus, &[Function::Erf]) {
+            return Ok(None);
+        }
+        let (s, c) = (f1(Function::FresnelS, z)?, f1(Function::FresnelC, z)?);
+        let below: Basic = add(&[c.clone(), mul(&[minus_unit.clone(), s.clone()])?])?;
+        let above: Basic = add(&[c, mul(&[i.clone(), s])?])?;
+        values.push((plus.clone(), mul(&[plus_i.clone(), below])?));
+        values.push((minus.clone(), mul(&[minus_i.clone(), above])?));
+        let (first, second): (&Basic, &Basic) = if is_fn(&e, &[Function::FresnelS]) {
+            (&plus_i, &minus_i)
+        } else {
+            (&minus_i, &plus_i)
+        };
+        let sum: Basic = add(&[mul(&[first.clone(), plus])?, mul(&[second.clone(), minus])?])?;
+        rule.push((e, mul(&[quarter.clone(), sum])?));
+    }
+    Ok(Some((rule, values)))
+}
+
 /// The tower of `f` (module documentation), or the reason why there is none (`_prepare`).
 fn prepare(f: &Basic, x: &Basic) -> PolyResult<Result<Prepared, String>> {
     let nodes_of = |e: &Basic, fs: &[Function]| -> Vec<Basic> {
@@ -873,6 +1189,14 @@ fn prepare(f: &Basic, x: &Basic) -> PolyResult<Result<Prepared, String>> {
     }
     if !complementary.is_empty() {
         f = subs_map(&f, &complementary)?;
+    }
+    let Some((fresnel, values)) = fresnel_rule(&f, x)? else {
+        return Ok(Err(
+            "a Fresnel integral whose error functions do not separate".to_string()
+        ));
+    };
+    if !fresnel.is_empty() {
+        f = f.xreplace(&fresnel.into_iter().collect());
     }
     let mut nodes: Vec<Basic> = nodes_of(&f, &[Function::Erf, Function::Erfi]);
     nodes.sort_by_cached_key(sort_key);
@@ -891,8 +1215,9 @@ fn prepare(f: &Basic, x: &Basic) -> PolyResult<Result<Prepared, String>> {
             let argument: Basic = subs_map(&node.args()[0], &to_rpi)?;
             let sign: i64 = if is_fn(&node, &[Function::Erf]) { -1 } else { 1 };
             replacements.push((node.clone(), symbol.clone()));
+            let written: Option<Basic> = values.iter().find(|(e, _)| *e == node).map(|(_, value)| value.clone());
             functions.push(ErrorFunction {
-                node,
+                node: written.unwrap_or(node),
                 symbol,
                 argument,
                 sign,
@@ -943,6 +1268,8 @@ fn prepare(f: &Basic, x: &Basic) -> PolyResult<Result<Prepared, String>> {
     }
     let Some(symbol) = &rpi else {
         return Ok(Ok(Prepared {
+            base: de.clone(),
+            arguments: Vec::new(),
             de,
             integrand: element,
             functions,
@@ -978,6 +1305,26 @@ fn prepare(f: &Basic, x: &Basic) -> PolyResult<Result<Prepared, String>> {
         derivatives,
         elements: exponentials,
         rpi,
+        base: de,
+        arguments,
+    }))
+}
+
+/// Whether the error functions of the integrand are algebraically independent over the
+/// tower below them, so that they are monomials: no constants `c_j`, not all zero, with
+/// `Sum(c_j*D(tau_j))` the derivative of an element of that tower (a primitive `tau` with
+/// `D(tau) == D(y)` is `y` up to a constant, and elements `tau_j` of derivatives in a
+/// field `K` are algebraically dependent over `K` only through such a relation, by the
+/// theorem of Ostrowski and Kolchin). Tested with the elementary integrals, a larger set:
+/// `false` means undecided (`_independent`).
+fn independent(prepared: &Prepared) -> PolyResult<bool> {
+    let mut base: DifferentialExtension = with_integrand(&prepared.base, &zero())?;
+    let space: Option<CAffine> = elementary_space(&zero(), &prepared.derivatives, &mut base)?;
+    Ok(space.is_some_and(|s| {
+        s.point
+            .iter()
+            .chain(s.basis.iter().flatten())
+            .all(RationalFunction::is_zero)
     }))
 }
 
@@ -1087,6 +1434,81 @@ fn radical_substitution(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic
     Ok(Some((g, u, root)))
 }
 
+/// Whether the error functions of the integrand `f` are proved independent, `None` when `f`
+/// has no tower (`_independent(_prepare(f, x))`, for the comparison tests).
+pub fn independent_error_functions(f: &Basic, x: &Basic) -> PolyResult<Option<bool>> {
+    match prepare(f, x)? {
+        Ok(prepared) => independent(&prepared).map(Some),
+        Err(_) => Ok(None),
+    }
+}
+
+// ---------------------------------------------------------------------
+// logarithms of x: x == exp(y)
+
+/// `(g, y, log(p))` when the logarithms of `f` are logarithms of `c*p`, `p == a*x + b` one
+/// linear function and `c` constants, and the powers of `p` (or of `x` when `b == 0`) with
+/// exponents which are not integers are powers of `p` itself: `g` is the integrand in `y ==
+/// log(p)` (`x == (exp(y) - b)/a`, `dx == exp(y)*dy/a`, `log(c*p) == log(c) + y`, `p**r ==
+/// exp(r*y)`); `None` otherwise.
+///
+/// The fields `C(x, log(p), ...)` with `D == d/dx` and `C(exp(y), y, ...)` with `d/dy ==
+/// (p/a)*d/dx` are the same field, with the same constants and the same exponential,
+/// logarithmic and error-function extensions (`d/dy(theta) == (p/a)*d/dx(theta)`), so `f`
+/// has an antiderivative in terms of elementary functions and error functions exactly when
+/// `g == p*f/a` has one in `y`: the verdicts carry over. In `y` the exponents `-log(x)**2`
+/// of Knowles' case are polynomials in `y` and the powers `p**s` of his candidates the
+/// exponentials `exp(s*y)`, whose weights the theorem of the module documentation bounds
+/// (`_logarithmic_substitution`).
+fn logarithmic_substitution(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic, Basic)>> {
+    let mut logs: Vec<Basic> = atoms(f, &|n| is_fn(n, &[Function::Log]));
+    logs.retain(|e| e.has(x));
+    logs.sort_by_cached_key(sort_key);
+    let Some(first_log) = logs.first() else {
+        return Ok(None);
+    };
+    let not_zero = |e: &Basic| is(e, Predicate::zero) == Some(false);
+    let first: Basic = expand(&first_log.args()[0])?;
+    let slope: Basic = crate::core::function::diff(&first, &[(x.clone(), 1)])?;
+    if slope.has(x) || !not_zero(&slope) {
+        return Ok(None);
+    }
+    // p == x + b/a, the monic linear function: log(first) == log(a) + y
+    let p: Basic = expand(&mul(&[first, inverse(&slope)?])?)?;
+    let y: Basic = unique_dummy("y");
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in logs {
+        let c: Basic = mul(&[node.args()[0].clone(), inverse(&p)?])?;
+        if c.has(x) || !not_zero(&c) {
+            return Ok(None);
+        }
+        let value: Basic = if c == int(1) {
+            y.clone()
+        } else {
+            add(&[log(&c)?, y.clone()])?
+        };
+        rule.insert(node, value);
+    }
+    for power in atoms(f, &|n| {
+        n.is_pow() && n.args()[0].has(x) && !n.args()[1].is_integer_value()
+    }) {
+        let (base, exponent) = (&power.args()[0], &power.args()[1]);
+        if exponent.has(x) || expand(base)? != p {
+            return Ok(None);
+        }
+        let value: Basic = exp(&mul(&[exponent.clone(), y.clone()])?)?;
+        rule.insert(power.clone(), value);
+    }
+    let g: Basic = f.xreplace(&rule);
+    let intercept: Basic = expand(&add(&[p.clone(), neg(x)?])?)?;
+    let power: Basic = exp(&y)?;
+    let g: Basic = mul(&[subs(&g, x, &add(&[power.clone(), neg(&intercept)?])?)?, power])?;
+    if g.has(x) {
+        return Ok(None);
+    }
+    Ok(Some((g, y, log(&p)?)))
+}
+
 // ---------------------------------------------------------------------
 // the decision
 
@@ -1112,15 +1534,30 @@ pub fn erf_integral(f: &Basic, x: &Basic) -> PolyResult<ErfIntegral> {
             "a constant".to_string(),
         ));
     }
-    let Some((g, u, root)) = radical_substitution(f, x)? else {
-        return erf_integral_without_radicals(f, x);
+    let found: ErfIntegral = substituted(f, x, radical_substitution(f, x)?)?;
+    if found.verdict.is_none() {
+        // Knowles' case: log(x) in the exponents, decided in y == log(x)
+        let logarithmic: ErfIntegral = substituted(f, x, logarithmic_substitution(f, x)?)?;
+        if logarithmic.verdict.is_some() {
+            return Ok(logarithmic);
+        }
+    }
+    Ok(found)
+}
+
+/// [`integral_on_tower`] of `f`, or of `g` in `u` for the substitution `(g, u, value)` (`u
+/// == value`, a function of `x`, `g*du == f*dx`), the antiderivative brought back and
+/// checked (`_substituted`).
+fn substituted(f: &Basic, x: &Basic, substitution: Option<(Basic, Basic, Basic)>) -> PolyResult<ErfIntegral> {
+    let Some((g, u, value)) = substitution else {
+        return integral_on_tower(f, x);
     };
-    let found: ErfIntegral = erf_integral_without_radicals(&g, &u)?;
+    let found: ErfIntegral = integral_on_tower(&g, &u)?;
     let Some(antiderivative) = found.antiderivative else {
-        let reason: String = format!("{} (in {} == {})", found.reason, u, root);
+        let reason: String = format!("{} (in {} == {})", found.reason, u, value);
         return Ok(ErfIntegral::without(found.verdict, reason));
     };
-    checked(subs(&antiderivative, &u, &root)?, f, x, found.reason)
+    checked(subs(&antiderivative, &u, &value)?, f, x, found.reason)
 }
 
 /// The antiderivative `total` of `f` once it is verified.
@@ -1132,8 +1569,8 @@ fn checked(total: Basic, f: &Basic, x: &Basic, reason: String) -> PolyResult<Erf
     Ok(ErfIntegral::found(total, reason))
 }
 
-/// [`erf_integral`] of an integrand without radicals (`_erf_integral`).
-fn erf_integral_without_radicals(f: &Basic, x: &Basic) -> PolyResult<ErfIntegral> {
+/// [`erf_integral`] on the tower of the integrand (`_erf_integral`).
+fn integral_on_tower(f: &Basic, x: &Basic) -> PolyResult<ErfIntegral> {
     let undecided = |reason: String| Ok(ErfIntegral::without(None, reason));
     let mut prepared: Prepared = match prepare(f, x)? {
         Ok(prepared) => prepared,
@@ -1143,7 +1580,10 @@ fn erf_integral_without_radicals(f: &Basic, x: &Basic) -> PolyResult<ErfIntegral
     let mut reasons: Vec<String> = tower.reasons.clone();
     if prepared.rpi.is_some() {
         // pi became the parameter rpi: the tower took it for independent of the other
-        // transcendental constants (E, log(2)), which no theorem proves
+        // transcendental constants (E, log(2)), which no theorem proves; Schanuel's
+        // conjecture does when they are exponentials of algebraic numbers or logarithms of
+        // primes (with I*pi, they are the exponentials and the logarithms of Q-linearly
+        // independent numbers: settings.assume_schanuel, on by default)
         let de: &DifferentialExtension = &prepared.de;
         let mut elements: Vec<RationalFunction> = vec![prepared.integrand.clone()];
         elements.extend(prepared.elements.iter().cloned());
@@ -1156,27 +1596,50 @@ fn erf_integral_without_radicals(f: &Basic, x: &Basic) -> PolyResult<ErfIntegral
             .filter(|g| !de.T.contains(g))
             .collect();
         if !constants.is_empty() {
-            let mut names: Vec<String> = constants.iter().map(Basic::to_string).collect();
-            names.sort();
-            reasons.push(format!("pi with the constants {}", names.join(", ")));
+            let mut assumed: bool = crate::settings::settings().assume_schanuel;
+            for g in &constants {
+                assumed = assumed && schanuel_atom(g)?;
+            }
+            if assumed {
+                count_schanuel_use();
+            } else {
+                let mut names: Vec<String> = constants.iter().map(Basic::to_string).collect();
+                names.sort();
+                reasons.push(format!("pi with the constants {}", names.join(", ")));
+            }
         }
     }
-    if let Some(function) = prepared.functions.last() {
-        let (fa, fd) = frac_in(&prepared.integrand, &function.symbol, true)?;
-        for (j, coefficient) in fa.quo(&fd)?.terms() {
-            if j > 0 && !junk_free(&coefficient, &tower)? {
+    if !prepared.functions.is_empty() {
+        let taus: Vec<Basic> = prepared
+            .functions
+            .iter()
+            .map(|function| function.symbol.clone())
+            .collect();
+        for (alpha, coefficient) in polynomial_parts(&prepared.integrand, &taus)? {
+            if alpha.iter().any(|k| *k > 0) && !junk_free(&coefficient, &tower)? {
                 reasons.push("a normal denominator in the exponentials next to the error function".to_string());
                 break;
             }
         }
     }
-    let decided: PolyResult<(Vec<Completion>, Option<CAffine>)> =
-        candidates(&prepared, &tower).and_then(|(found, more)| {
-            reasons.extend(more);
-            let gs: Vec<RationalFunction> = found.iter().map(|c| c.g.clone()).collect();
-            let space: Option<CAffine> = elementary_space(&prepared.integrand, &gs, &mut prepared.de)?;
-            Ok((found, space))
-        });
+    let decided: PolyResult<(Vec<Completion>, Option<CAffine>)> = (|| {
+        if !prepared.functions.is_empty() && !independent(&prepared)? {
+            let names: Vec<String> = prepared
+                .functions
+                .iter()
+                .map(|function| function.node.to_string())
+                .collect();
+            reasons.push(format!(
+                "the error functions {} are not proved independent",
+                names.join(", ")
+            ));
+        }
+        let (found, more) = candidates(&prepared, &tower)?;
+        reasons.extend(more);
+        let gs: Vec<RationalFunction> = found.iter().map(|c| c.g.clone()).collect();
+        let space: Option<CAffine> = elementary_space(&prepared.integrand, &gs, &mut prepared.de)?;
+        Ok((found, space))
+    })();
     let (found, space) = match decided {
         Ok(decided) => decided,
         Err(error) if refused(&error) => return undecided(format!("the parametric integration failed: {}", error)),
@@ -1223,7 +1686,9 @@ fn erf_integral_without_radicals(f: &Basic, x: &Basic) -> PolyResult<ErfIntegral
         return undecided("the elementary part was not integrated".to_string());
     }
     terms.insert(0, ans);
-    let mut total: Basic = add(&terms)?;
+    // (the exponentials of numbers as numbers: the ExponentialAtom of the constants of the
+    // parametric problem, exp(1/4) in the coefficient of erf(sqrt(2)*x + 1/2))
+    let mut total: Basic = constant_value(&add(&terms)?)?;
     let mut back: Vec<(Basic, Basic)> = prepared
         .functions
         .iter()
@@ -1278,6 +1743,15 @@ mod tests {
         assert_eq!(completed("-x**2 + x").0, "(1/4, 1, x - 1/2)");
         assert_eq!(completed("-x**3"), (String::new(), true));
         assert_eq!(completed("-x**2 + 1/x"), (String::new(), true));
+        // the square root of a polynomial of degree 4 (irrational roots of the resultant)
+        assert_eq!(completed("-x**4 + x"), (String::new(), true));
+        assert_eq!(completed("3 - (x**2 + x)**2"), ("(3, 1, x**2 + x)".to_string(), true));
+    }
+
+    #[test]
+    fn error_functions_are_independent() {
+        let f: Basic = parse("erf(x)*erf(2*x)*erf(x + 1)");
+        assert_eq!(independent_error_functions(&f, &parse("x")).unwrap(), Some(true));
     }
 
     #[test]
@@ -1290,6 +1764,14 @@ mod tests {
         ] {
             assert_eq!(erf_antiderivative(&parse(f), &x).unwrap(), Some(parse(answer)), "{}", f);
         }
-        assert_eq!(is_erf_elementary(&parse("exp(-x**2)/x"), &x).unwrap(), Some(false));
+        // several error functions, and Knowles' case (log(x) in the exponents)
+        for f in [
+            "exp(-x**2)/x",
+            "x*erf(x)*erf(2*x)",
+            "exp(-log(x)**2)/(x + 1)",
+            "exp(-log(x)**4)",
+        ] {
+            assert_eq!(is_erf_elementary(&parse(f), &x).unwrap(), Some(false), "{}", f);
+        }
     }
 }

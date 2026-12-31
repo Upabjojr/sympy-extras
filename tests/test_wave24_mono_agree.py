@@ -177,14 +177,15 @@ def test_expected_special_polynomials() -> None:
     assert primes(t**2 - x**2) == '()'
     assert primes(t**2 + 2/x**2).count('t') == 2 + primes(t**2 + 2/x**2).count('sqrt')
     assert primes(t**3 + x) == '()'
-    for Dt in (t**3 + x*t + 1, t**3 + 1/x):
-        assert primes(Dt) == 'NotImplementedError'
+    # (none since round 32: specials.no_algebraic_solution_orbits)
+    assert primes(t**3 + x*t + 1) == '()'
+    assert primes(t**3 + 1/x) == 'NotImplementedError'
     assert _check(_over(t**3 + x), 'branch_traces', [], _traces) == \
         '((1/3, (1, 1), 2/9), (1/3, (1, -1, 1), 4/9))'
 
 
 def test_unknown_specials_are_refused() -> None:
-    for Dt in (t**3 + x*t + 1, t**3 + 1/x):
+    for Dt in (t**3 + 1/x,):
         tower = _over(Dt)
         one, middle = tower.poly(1), tower.poly(t)
         assert _check(tower, 'special_denom', [Integer(1), t, Integer(1), Integer(1), Integer(1)],
