@@ -20,7 +20,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.relational import gt, lt
-from sympy_extras.functions import (Abs, acosh, acoth, asin, asinh, atan, cos, exp, hermite, log, polylog, sin,
+from sympy_extras.functions import (Abs, acosh, asin, asinh, atan, cos, exp, hermite, log, polylog, sin,
                                     sqrt)
 from sympy_extras.integrals._ellipticfractions import (Bound, constant_field, rational_between, real_roots_between,
                                                        region_sign)
@@ -348,7 +348,7 @@ def test_orders_of_index_two_against_cantor() -> None:
 METHODS: Final[list[tuple[Expr, str]]] = [
     (x/((x**3 + 2)*sqrt(x**2 + 3)), 'trager sums'), (sqrt(1 - x**2), 'trager sums'),
     (sqrt(x)*asin(x), 'elliptic by parts'), (sqrt(x), 'elliptic by parts'),
-    (x*acoth(x)*log(x), 'primitive by parts'), (asin(x)*log(x), 'primitive by parts'),
+    (asin(x**2), 'primitive by parts'), (asin(x)*log(x), 'primitive by parts'),
     (polylog(2, x)/x, 'polylogarithms'), (log(1 - x)*log(x)/x, 'polylogarithms'), (atan(x)/x, 'polylogarithms'),
     (1/sqrt(x**4 + a*x**2 + 1), 'elliptic')]
 
@@ -368,7 +368,8 @@ INDEFINITE: Final[list[Expr]] = [
     # Ei(log(w)) written li(w)
     (x + 1)*exp(x)/log(x*exp(x)),
     # the elementary part which the Risch algorithm splits off
-    exp(x)*(1 + x*log(x))/x + exp(x**2)/x**2, exp(exp(x)) + exp(x), (2*x**2 + 1)*exp(x**2) + 1/log(x), x**x]
+    exp(x)*log(x) + exp(x)/x + exp(exp(x**2)), log(x) + exp(exp(x))/x, exp(x)*(1 + x*log(x))/x + exp(x**2)/x**2,
+    (2*x**2 + 1)*exp(x**2) + 1/log(x), x**x]
 
 
 @pytest.mark.parametrize('case', range(len(INDEFINITE)))
