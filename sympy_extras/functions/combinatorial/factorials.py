@@ -33,6 +33,7 @@ Examples
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from typing import Optional, Sequence
 
 import mpmath
@@ -43,14 +44,30 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction, expand
 from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import (Infinity, Integer, NaN, NegativeInfinity, Rational, nan,
-                                       oo, zoo)
+                                       number_from_fraction, oo, zoo)
 from sympy_extras.core.power import pow
 
 __all__ = ['Factorial', 'Binomial', 'RisingFactorial', 'FallingFactorial', 'Subfactorial', 'Factorial2', 'factorial',
-           'binomial', 'rf', 'ff', 'subfactorial', 'factorial2']
+           'binomial', 'rf', 'ff', 'subfactorial', 'factorial2', 'EXACT_FACTORIAL_LIMIT',
+           'EXACT_PRODUCT_LIMIT']
 
 ONE = Integer(1)
 ZERO = Integer(0)
+
+#: the largest integer whose factorial is computed exactly when the
+#: function is built: beyond it (hundreds of thousands of digits, seconds
+#: for each, and ``math.factorial`` raises for the integers beyond 2**63)
+#: ``factorial(n)`` stays, with its numerical value (``binomial(10**20 +
+#: 1/2, 7/2)`` raised OverflowError through ``gamma(10**20 - 2)``,
+#: sympy/sympy#32168 EC23)
+EXACT_FACTORIAL_LIMIT = 10**5
+
+#: the largest number of factors of ``rf(x, k)``, ``ff(x, k)`` and of the
+#: numerator of ``binomial(n, k)`` multiplied out when the function is
+#: built: beyond it the function stays (``expand_func(gamma(10**20 + 1/2))``,
+#: which is ``gamma(1/2)*rf(1/2, 10**20)``, multiplied 10**20 factors,
+#: sympy/sympy#32168 EC23)
+EXACT_PRODUCT_LIMIT = 10**4
 
 
 def _int(e: Expr) -> Optional[int]:
@@ -69,7 +86,9 @@ def _gamma_numeric(z: mpmath.mpc) -> Optional[mpmath.mpc]:
 
 # PORTED FROM SYMPY: sympy/functions/combinatorial/factorials.py:factorial
 class Factorial(DefinedFunction):
-    """``n!``, unevaluated (``factorial`` evaluates)."""
+    """``n!``, unevaluated (``factorial`` evaluates); an integer up to
+    ``EXACT_FACTORIAL_LIMIT`` is evaluated exactly, a larger one stays
+    (sympy/sympy#32168 EC23; docs/conventions.md)."""
 
     function_name = 'factorial'
 
@@ -84,7 +103,7 @@ class Factorial(DefinedFunction):
         if value is not None:
             if value < 0:
                 return zoo
-            return Integer(math.factorial(value))
+            return Integer(math.factorial(value)) if value <= EXACT_FACTORIAL_LIMIT else None
         return None
 
     def fdiff(self, argindex: int) -> Expr:
@@ -115,7 +134,9 @@ class Factorial(DefinedFunction):
 # PORTED FROM SYMPY: sympy/functions/combinatorial/factorials.py:binomial
 class Binomial(DefinedFunction):
     """The binomial coefficient ``binomial(n, k)``, unevaluated
-    (``binomial`` evaluates)."""
+    (``binomial`` evaluates); of a number ``n`` and an integer ``k`` it is
+    exact up to ``EXACT_PRODUCT_LIMIT`` factors, and stays beyond
+    (sympy/sympy#32168 EC23; docs/conventions.md)."""
 
     function_name = 'binomial'
     generic_nseries = True
@@ -131,12 +152,12 @@ class Binomial(DefinedFunction):
             return None
         nn = _int(n)
         if nn is not None and nn >= 0:
-            return ZERO if kk > nn else Integer(math.comb(nn, kk))
-        d: Expr = sub(n, k)
-        result: Expr = ONE
-        for _ in range(1, kk + 1):
-            d = add(d, ONE)
-            result = mul(result, d)
+            if kk > nn:
+                return ZERO
+            return Integer(math.comb(nn, kk)) if min(kk, nn - kk) <= EXACT_PRODUCT_LIMIT else None
+        if kk > EXACT_PRODUCT_LIMIT:
+            return None
+        result = _product(sub(n, k), range(1, kk + 1), 1)
         return mul(result, pow(Integer(math.factorial(kk)), Integer(-1)))
 
     @classmethod
@@ -198,9 +219,23 @@ class Binomial(DefinedFunction):
         return facts
 
 
+def _integer_product(first: int, step: int, count: int) -> int:
+    """``first*(first + step)*...*(first + (count - 1)*step)`` by binary
+    splitting."""
+    if count <= 8:
+        return math.prod(first + i*step for i in range(count))
+    half = count//2
+    return _integer_product(first, step, half)*_integer_product(first + half*step, step, count - half)
+
+
 def _product(x: Expr, offsets: range, sign: int) -> Expr:
     """``(x + sign*i)`` multiplied over ``i`` in ``offsets``, evaluated as
-    SymPy's ``reduce`` does it."""
+    SymPy's ``reduce`` does it (a rational ``x`` by binary splitting: ten
+    thousand factors took minutes one at a time)."""
+    if isinstance(x, Rational) and len(offsets) > 8:
+        p, q = x.as_fraction().numerator, x.as_fraction().denominator
+        numerator = _integer_product(p + sign*offsets.start*q, sign*q, len(offsets))
+        return number_from_fraction(Fraction(numerator, q**len(offsets)))
     result: Expr = ONE
     for i in offsets:
         result = mul(result, add(x, Integer(sign*i)))
@@ -215,6 +250,8 @@ def _factorial_power(x: Expr, k: Expr, rising: bool) -> Optional[Expr]:
         return None
     if kk == 0:
         return ONE
+    if abs(kk) > EXACT_PRODUCT_LIMIT and not isinstance(x, (Infinity, NegativeInfinity)):
+        return None
     if kk > 0:
         if isinstance(x, Infinity):
             return oo
@@ -242,7 +279,13 @@ def _factorial_power_facts(args: tuple[Expr, ...]) -> dict[str, bool]:
 # PORTED FROM SYMPY: sympy/functions/combinatorial/factorials.py:RisingFactorial
 class RisingFactorial(DefinedFunction):
     """The rising factorial ``x*(x + 1)*...*(x + k - 1)``, unevaluated
-    (``rf`` evaluates)."""
+    (``rf`` evaluates).
+
+    Of an integer ``k`` it is multiplied out up to ``EXACT_PRODUCT_LIMIT``
+    factors (EC23); of a ``k`` which is no integer it is ``gamma(x +
+    k)/gamma(x)``: 0 at an integer ``x <= 0``, ``zoo`` where only ``x + k``
+    is an integer ``<= 0`` (sympy/sympy#32168 EC16; SymPy keeps the node;
+    docs/conventions.md)."""
 
     function_name = 'RisingFactorial'
     generic_nseries = True
@@ -259,8 +302,15 @@ class RisingFactorial(DefinedFunction):
         value = _factorial_power(x, k, True)
         if value is not None:
             return value
-        if k.is_integer is False and x.is_integer and x.is_negative:
-            return ZERO
+        if k.is_integer is False:
+            # gamma(x + k)/gamma(x) for a k which is no integer: zero at a pole of gamma(x) (x + k is then no
+            # integer), zoo at a pole of gamma(x + k) (not SymPy's, which leaves rf(1/3, -7/3) and returns the
+            # rounding noise of mpmath around the pole, sympy/sympy#32168 EC16)
+            if x.is_integer and (x.is_negative or (x.is_zero and k.is_finite)):
+                return ZERO
+            shifted = add(x, k)
+            if x.is_integer is False and k.is_finite and shifted.is_integer and shifted.is_nonpositive:
+                return zoo
         return None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
@@ -276,7 +326,13 @@ class RisingFactorial(DefinedFunction):
 # PORTED FROM SYMPY: sympy/functions/combinatorial/factorials.py:FallingFactorial
 class FallingFactorial(DefinedFunction):
     """The falling factorial ``x*(x - 1)*...*(x - k + 1)``, unevaluated
-    (``ff`` evaluates)."""
+    (``ff`` evaluates).
+
+    Of an integer ``k`` it is multiplied out up to ``EXACT_PRODUCT_LIMIT``
+    factors (EC23); of a finite ``k`` which is no integer it is ``gamma(x +
+    1)/gamma(x - k + 1)``: ``zoo`` at an integer ``x <= -1``, 0 where only
+    ``x - k + 1`` is an integer ``<= 0`` (sympy/sympy#32168 EC16; SymPy
+    keeps the node; docs/conventions.md)."""
 
     function_name = 'FallingFactorial'
     generic_nseries = True
@@ -290,7 +346,19 @@ class FallingFactorial(DefinedFunction):
             return nan
         if k.is_integer and x == k:
             return factorial(x)
-        return _factorial_power(x, k, False)
+        value = _factorial_power(x, k, False)
+        if value is not None or k.is_integer is not False:
+            return value
+        # gamma(x + 1)/gamma(x - k + 1) for a k which is no integer: zoo at a pole of gamma(x + 1), zero at a
+        # pole of gamma(x - k + 1) (ff(1/3, 7/3) was 1.4e-22, sympy/sympy#32168 EC16)
+        if not k.is_finite:
+            return None
+        if x.is_integer and add(x, ONE).is_nonpositive:
+            return zoo
+        shifted = add(sub(x, k), ONE)
+        if x.is_integer is False and shifted.is_integer and shifted.is_nonpositive:
+            return ZERO
+        return None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         try:

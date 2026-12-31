@@ -218,7 +218,10 @@ class Lucas(DefinedFunction):
 # PORTED FROM SYMPY: sympy/functions/combinatorial/numbers.py:harmonic
 class Harmonic(DefinedFunction):
     """The harmonic numbers ``harmonic(n)`` and ``harmonic(n, m) =
-    sum(1/k**m, k = 1..n)``, unevaluated (``harmonic`` evaluates)."""
+    sum(1/k**m, k = 1..n)``, unevaluated (``harmonic`` evaluates); exact
+    up to ``n = EXACT_TERMS_LIMIT`` (and the Bernoulli numbers of a negative
+    order up to ``EXACT_BERNOULLI_LIMIT``), unevaluated beyond
+    (sympy/sympy#32168 EC23; docs/conventions.md)."""
 
     function_name = 'harmonic'
     generic_nseries = True
@@ -227,11 +230,11 @@ class Harmonic(DefinedFunction):
 
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:
-        from fractions import Fraction
         from sympy_extras.core.numbers import Infinity, nan, number_from_fraction, oo, zoo
         from sympy_extras.core.relational import gt, le
         from sympy_extras.core.logic import true
-        from sympy_extras.functions.special.zeta_functions import zeta
+        from sympy_extras.functions.special.zeta_functions import (EXACT_BERNOULLI_LIMIT, EXACT_TERMS_LIMIT,
+                                                                   harmonic_number, zeta)
         n = args[0]
         given: Optional[Expr] = args[1] if len(args) > 1 else None
         if given is not None and given == Integer(1):
@@ -251,6 +254,8 @@ class Harmonic(DefinedFunction):
             return None
         order = _integer(m)
         if order is not None and order <= 0:
+            if 1 - order > EXACT_BERNOULLI_LIMIT:
+                return None
             degree = Integer(1 - order)
             return div(sub(bernoulli(degree, add(n, Integer(1))), bernoulli(degree)), degree)
         k = _integer(n)
@@ -258,10 +263,12 @@ class Harmonic(DefinedFunction):
             return None
         if k < 0 and (m.is_integer is False or m.is_nonpositive is False):
             return zoo if m == Integer(1) else nan
+        if k > EXACT_TERMS_LIMIT:
+            # (no exact value of a size beyond the limit: harmonic(10**6) took minutes)
+            return None
         if k >= 0:
             if order is not None:
-                return number_from_fraction(sum((Fraction(1) / Fraction(j)**order for j in range(1, k + 1)),
-                                                Fraction(0)))
+                return number_from_fraction(harmonic_number(k, order))
             return add(*[pow(Integer(j), mul(Integer(-1), m)) for j in range(1, k + 1)])
         return None
 
@@ -274,14 +281,22 @@ class Harmonic(DefinedFunction):
         return DefinedFunction.fdiff(self, argindex)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
+        from sympy_extras.core.evalf import record_cancellation
         n = values[0]
         m = values[1] if len(values) > 1 else mpmath.mpc(1)
+        # digamma(n + 1) + EulerGamma and zeta(m) - zeta(m, n + 1) cancel for a small n (mpmath's harmonic
+        # sums the first at the working precision: harmonic(1e-20) had the wrong sign, sympy/sympy#32168
+        # EC11): the bits lost are recorded, for evalf to raise the working precision
         try:
             if m == 1:
-                return mpmath.mpc(mpmath.harmonic(n))
-            return mpmath.mpc(mpmath.zeta(m) - mpmath.zeta(m, n + 1))
+                parts = [mpmath.mpc(mpmath.digamma(n + 1)), mpmath.mpc(mpmath.euler)]
+            else:
+                parts = [mpmath.mpc(mpmath.zeta(m)), mpmath.mpc(-mpmath.zeta(m, n + 1))]
         except (ValueError, ZeroDivisionError):
             return None
+        total = mpmath.mpc(parts[0] + parts[1])
+        record_cancellation(parts, total, int(mpmath.mp.prec))
+        return total
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -291,7 +306,8 @@ class Harmonic(DefinedFunction):
 class Bernoulli(DefinedFunction):
     """The Bernoulli numbers ``bernoulli(n)`` (``B_1 = 1/2``) and
     polynomials ``bernoulli(n, x)``, unevaluated (``bernoulli``
-    evaluates)."""
+    evaluates); exact up to ``n = EXACT_BERNOULLI_LIMIT``, unevaluated
+    beyond (sympy/sympy#32168 EC23; docs/conventions.md)."""
 
     function_name = 'bernoulli'
     generic_nseries = True
@@ -301,7 +317,8 @@ class Bernoulli(DefinedFunction):
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:
         from sympy_extras.core.numbers import Rational as R, nan, number_from_fraction
-        from sympy_extras.functions.special.zeta_functions import bernoulli_number, bernoulli_polynomial
+        from sympy_extras.functions.special.zeta_functions import (EXACT_BERNOULLI_LIMIT, bernoulli_number,
+                                                                   bernoulli_polynomial)
         n = args[0]
         x: Optional[Expr] = args[1] if len(args) > 1 else None
         if x is not None and x == Integer(1):
@@ -313,6 +330,9 @@ class Bernoulli(DefinedFunction):
                 return nan
             return None
         k = _integer(n)
+        if k is not None and k > EXACT_BERNOULLI_LIMIT:
+            # (no exact value of a size beyond the limit: bernoulli(10**20) never returned)
+            k = None
         if x is None:
             if n == Integer(1):
                 return R(1, 2)
@@ -362,6 +382,13 @@ def bernoulli(n: ExprLike, x: Optional[ExprLike] = None) -> Expr:
     if x is None:
         return Bernoulli.apply(to_expr(n))
     return Bernoulli.apply(to_expr(n), to_expr(x))
+
+
+def _bernoulli_limit() -> int:
+    """The largest index of a Bernoulli polynomial computed exactly
+    (:data:`~sympy_extras.functions.special.zeta_functions.EXACT_BERNOULLI_LIMIT`)."""
+    from sympy_extras.functions.special.zeta_functions import EXACT_BERNOULLI_LIMIT
+    return EXACT_BERNOULLI_LIMIT
 
 
 def _bernoulli_coefficients(n: int) -> list[Fraction]:
@@ -462,7 +489,7 @@ class Euler(DefinedFunction):
             if k is not None:
                 return Integer(int(mpmath.eulernum(k, exact=True)))
             return None
-        if k is not None:
+        if k is not None and k < _bernoulli_limit():
             return _polynomial(_euler_coefficients(k), x)
         return None
 
@@ -541,7 +568,7 @@ class Genocchi(DefinedFunction):
             if k is not None:
                 return mul(Integer(2), sub(Integer(1), pow(Integer(2), n)), bernoulli(n))
             return None
-        if k is not None:
+        if k is not None and k <= _bernoulli_limit():
             return _polynomial(_genocchi_coefficients(k), x)
         return None
 

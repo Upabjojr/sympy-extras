@@ -51,6 +51,13 @@ def test_facts_and_parts_agree_with_sympy() -> None:
                         (Erfi(a), sympy.erfi(sympy_value(a), evaluate=False))]:
             for name in ['real', 'extended_real', 'finite', 'zero', 'positive', 'negative']:
                 got = node._ask(name)
+                if isinstance(node, Erfc) and a.is_real and name in ('zero', 'positive', 'negative'):
+                    # sympy/sympy#32168 EC21: erfc of a real argument is positive (SymPy does not say;
+                    # erfc(10**400) > 0 raised through mpmath's OverflowError)
+                    assert {'zero': s.is_zero, 'positive': s.is_positive, 'negative': s.is_negative}[name] in \
+                        (None, name == 'positive'), (node, name)
+                    assert got == (name == 'positive'), (node, name)
+                    continue
                 if got is not None:
                     assert got == getattr(s, 'is_' + name), (node, name)
     for e in [erf(x + I*y), erfc(r), erfi(2 + I*r), erf(I*x)]:

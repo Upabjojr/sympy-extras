@@ -1206,7 +1206,7 @@ def besselsimp(expr: ExprLike) -> Expr:
     >>> from sympy_extras.simplify.simplify import besselsimp
     >>> z, nu = Symbol('z'), Symbol('nu')
     >>> besselsimp(besselj(nu, z*I)), besselsimp(besseli(nu, z*(-1)))
-    (besselj(nu, I*z), (-z)**nu*besseli(nu, z)/z**nu)
+    (besselj(nu, I*z), besseli(nu, -z))
     >>> besselsimp(besselj(S(1)/2, z))
     sqrt(2)*sin(z)/(sqrt(pi)*sqrt(z))
     """
@@ -1240,6 +1240,10 @@ def besselsimp(expr: ExprLike) -> Expr:
 
     def tominus(fro: BesselFunction) -> BesselFunction:
         def tofunc(nu: Expr, z: Expr) -> Expr:
+            if not nu.is_integer and z.is_zero is not False:
+                # (the branch factor z**nu*(-z)**(-nu) is 0/0 where z vanishes: the function stays, as besselj
+                # and besseli leave it; found while fixing sympy/sympy#32168)
+                return fro(nu, z)
             return exp(I*pi*nu) * fro(nu, exp_polar(-I*pi) * z)
         return tofunc
 

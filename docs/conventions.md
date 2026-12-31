@@ -205,6 +205,11 @@ function (see AGENTS.md).
 | [Residues at `oo`](#residues-at-branch-points-and-at-infinity) | the point at infinity of the Riemann sphere, `-Res_0 f(1/w)/w**2`, for `oo`, `-oo` and `zoo` | none |
 | [Residues at essential singularities without a closed form](#residues-at-essential-singularities) | the convergent series as a `Sum` | none |
 | [Residues at a symbolic point](#residues-at-a-symbolic-point) | generic (no pole) unless the point is declared an integer; an integer of unknown sign is refused | declare the symbol |
+| [Exact values of large arguments](#exact-values-of-large-arguments) | computed up to a size (`EXACT_BERNOULLI_LIMIT`, `EXACT_TERMS_LIMIT`, `EXACT_PRODUCT_LIMIT`, `EXACT_FACTORIAL_LIMIT`), unevaluated beyond | `bernoulli_number`, `harmonic_number`, `math.factorial` |
+| [`rf` and `ff` of a non-integer order at a pole](#factorial-powers-of-a-non-integer-order-at-a-pole) | `zoo` or 0 by the gamma quotient | none |
+| [`gamma` of a large integer-valued float](#gamma-of-a-large-integer-valued-float) | `factorial(x - 1)` only where `x - 1` is exact, else unevaluated | `factorial(x - 1)` |
+| [Numerical values which mpmath does not confirm](#values-which-mpmath-does-not-confirm) | no value; small `hyper` values which keep shrinking are 0 | `hyperexpand` |
+| [The sign of the argument of `besselj` and `besseli`](#the-sign-of-the-argument-of-besselj-and-besseli) | `(-1)**nu` for an integer order; the branch factor only for a nonzero argument | state that the argument is nonzero |
 
 ## Undefined points
 
@@ -7139,5 +7144,122 @@ on it.
 >>> n = Symbol('n', integer=True, nonnegative=True)
 >>> residue(gamma(x), x, -n), residue(gamma(x), x, Symbol('b'))
 ((-1)**n/gamma(n + 1), 0)
+```
+
+## Numerical values of special functions (SymPy #32168, group C)
+
+### Exact values of large arguments
+
+The exact values which grow with the argument are computed up to a size
+only: Bernoulli numbers and `zeta` at even integers and negative integers
+up to an index of `10**4` (`zeta_functions.EXACT_BERNOULLI_LIMIT`), the
+sums of `harmonic`, `digamma` of a rational and the shift of `zeta(s, a)`
+and of `gamma` at a half-integer up to `10**4` terms
+(`zeta_functions.EXACT_TERMS_LIMIT`), `rf`, `ff` and `binomial` of an
+integer order up to `10**4` factors (`factorials.EXACT_PRODUCT_LIMIT`),
+and `factorial` up to `10**5` (`factorials.EXACT_FACTORIAL_LIMIT`).
+Beyond, the function stays unevaluated, and its numerical value comes from
+mpmath: the exact value of `gamma(10**20 + 1/2)` has about `2*10**21`
+digits and was built term by term without end, and `expand_func` of it
+multiplied `10**20` factors (sympy/sympy#32168 EC23). SymPy computes them
+without a bound, and so does an explicit call of the function which
+writes the value (`zeta_functions.bernoulli_number`,
+`zeta_functions.harmonic_number`, `math.factorial`).
+
+```python
+>>> from sympy_extras.core import Rational, expand_func
+>>> from sympy_extras.functions import gamma, harmonic
+>>> gamma(Rational(7, 2))
+15*sqrt(pi)/8
+>>> gamma(10**20 + Rational(1, 2))
+gamma(200000000000000000001/2)
+>>> harmonic(10**5).evalf()
+12.0901461298634
+>>> expand_func(gamma(10**20 + Rational(1, 2)))
+sqrt(pi)*RisingFactorial(1/2, 100000000000000000000)
+
+```
+
+### Factorial powers of a non-integer order at a pole
+
+`rf(x, k) = gamma(x + k)/gamma(x)` and `ff(x, k) = gamma(x + 1)/gamma(x -
+k + 1)` of an order `k` which is not an integer are `zoo` where only the
+numerator has a pole and 0 where only the denominator has one (SymPy
+keeps the node, and its `evalf` gave a wrong finite value: sympy/sympy#32168
+EC16). Where both have one, the quotient is the limit along the argument
+and stays unevaluated. The node itself is `RisingFactorial(x, k)` or
+`FallingFactorial(x, k)`.
+
+```python
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras.functions import ff, rf
+>>> rf(Rational(1, 3), Rational(-7, 3)), rf(-2, Rational(1, 3))
+(zoo, 0)
+>>> ff(Rational(1, 3), Rational(7, 3)), ff(-2, Rational(1, 2))
+(0, zoo)
+
+```
+
+### `gamma` of a large integer-valued float
+
+`gamma(x)` of a float which is an integer is `factorial(x - 1)` only when
+`x - 1` is exact in the precision of `x`: `gamma(1.0e16)` stays
+unevaluated, since `1.0e16 - 1` rounds to `1.0e16` and `factorial(1.0e16)`
+is `1.0e16` times too large (sympy/sympy#32168 EC7). SymPy gives
+`factorial(1.0e16)`.
+
+```python
+>>> from sympy_extras.core import Float
+>>> from sympy_extras.functions import gamma
+>>> gamma(Float(1e16)), gamma(Float(1e15))
+(gamma(1.0e+16), factorial(999999999999999.0))
+
+```
+
+### Values which mpmath does not confirm
+
+Where a single call of mpmath is known to lose digits silently (`zeta(s,
+a)` of a complex shift, `elliptic_k` and `elliptic_e` of a complex modulus,
+`fresnels` and `fresnelc` of a large argument, the small values of
+`hyper`), the value is computed again at a higher precision until two
+agree (`functions._confirmed.confirmed`); a value which does not settle
+within five doublings is no value, and `evalf` leaves the function
+unevaluated rather than returning digits which may be wrong
+(sympy/sympy#32168 EC8, EC13, EC14). A value of `hyper` far below its
+first term which keeps shrinking as the precision grows, down to
+`2**-1000`, is 0, the convention of `_numeric_zeros.value_or_zero`
+(EC20): `hyperexpand` gives the exact value where it is needed.
+
+```python
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras.functions import hyper
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> hyper([Rational(4, 3)], [Rational(1, 3)], Rational(-1, 3)).evalf()
+0.0
+>>> hyperexpand(hyper([Rational(4, 3)], [Rational(1, 3)], Rational(-1, 3)))
+0
+
+```
+
+### The sign of the argument of `besselj` and `besseli`
+
+A minus sign is taken out of the argument of `besselj` and `besseli` as
+`(-1)**nu*f(nu, -z)` for an integer order, and as SymPy's branch factor
+`z**nu*(-z)**(-nu)*f(nu, -z)` for another order only where `z` is known
+not to be zero; otherwise the function stays. SymPy writes the branch
+factor for every order, which is `0/0` where the argument vanishes:
+`besselj(1, 1 - x)` was `(1 - x)*besselj(1, x - 1)/(x - 1)`, `nan` at
+`x = 1` where the value is 0 (found while fixing sympy/sympy#32168).
+
+```python
+>>> from sympy_extras.core import Rational, Symbol
+>>> from sympy_extras.functions import besselj
+>>> x, n = Symbol('x'), Symbol('n', integer=True)
+>>> besselj(1, 1 - x), besselj(1, 1 - x).subs(x, 1)
+(-besselj(1, x - 1), 0)
+>>> besselj(n, -x)
+(-1)**n*besselj(n, x)
+>>> besselj(Rational(1, 3), 1 - x)
+besselj(1/3, 1 - x)
 
 ```

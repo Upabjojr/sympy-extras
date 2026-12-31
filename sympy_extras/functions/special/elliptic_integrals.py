@@ -46,6 +46,7 @@ from sympy_extras.core.numbers import (ComplexInfinity, I, Infinity, Integer, Ne
                                        zoo)
 from sympy_extras.core.power import pow, sqrt
 from sympy_extras.core.symbol import Symbol
+from sympy_extras.functions._confirmed import confirmed
 
 __all__ = ['EllipticK', 'EllipticF', 'EllipticE', 'EllipticPi', 'elliptic_k', 'elliptic_f', 'elliptic_e',
            'elliptic_pi']
@@ -128,7 +129,12 @@ class EllipticK(DefinedFunction):
         return elliptic_k(conjugate(m)) if _off_cut(m) else None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return None if values[0] == 1 else mpmath.mpc(mpmath.ellipk(values[0]))
+        m = values[0]
+        if m == 1:
+            return None
+        # (confirmed at twice the precision: mpmath's value at a complex m next to 1 has no right digit,
+        # sympy/sympy#32168 EC13)
+        return confirmed(lambda: mpmath.ellipk(m)) if mpmath.im(m) != 0 else mpmath.mpc(mpmath.ellipk(m))
 
     def _eval_facts(self) -> dict[str, bool]:
         facts: dict[str, bool] = {'commutative': True}
@@ -247,6 +253,11 @@ class EllipticE(DefinedFunction):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         try:
+            if mpmath.im(values[-1]) != 0:
+                # (mpmath's value at a complex m next to 1 had no right digit: elliptic_e(1 + I/10**25) was
+                # 0.99999999867 + 3.2e-5*I for 1.0 - 1.48e-24*I, sympy/sympy#32168 EC13; confirmed at
+                # twice the precision)
+                return confirmed(lambda: mpmath.ellipe(*values))
             return mpmath.mpc(mpmath.ellipe(*values))
         except (ValueError, ZeroDivisionError):
             return None

@@ -343,6 +343,44 @@ remove public functions. Breaking changes are listed here when they happen.
   `0.533288722365201` for `8/15` (found with EB12). Such nested integrals
   are slower (a few seconds) and left unevaluated where the inner
   quadrature does not reach the precision.
+### Fixed (SymPy #32168, group C)
+
+- Numerical values of special functions which lost digits silently are
+  now right to the digits shown: `hn1`/`hn2` off the real axis
+  (`hn1(0, 20*I)` had 5 right digits; EC4), `fresnels`/`fresnelc` of
+  large arguments (EC8), `polygamma` next to its poles and far left of 0
+  by the reflection formula (`polygamma(1, -1 + 10**-20)` was 1.0095e+40,
+  `polygamma(1, 1/2 - 10**10)` never returned; EC9), `dirichlet_eta` of a
+  float next to 1 (EC10), `harmonic` of small arguments (EC11),
+  `elliptic_k`/`elliptic_e` of a complex modulus next to 1 (EC13),
+  `zeta(s, a)` of a complex shift (EC14), `polylog(1, z)` of a small `z`
+  (EC15). The new helper `functions._confirmed.confirmed` evaluates a
+  value again at a higher precision until two agree, and gives no value
+  otherwise.
+- `hyper(...).evalf()` at an exact zero gives `0.0`, not rounding noise
+  (`hyper([4/3], [1/3], -1/3)` was 3.3e-23) or no value (EC20).
+- `erfc` of an argument beyond `1e155` no longer raises `OverflowError`
+  (asymptotic series), and `erfc` of a real argument is positive (EC21).
+- `gamma(1.0e16)` is no longer `factorial(1.0e16)` (EC7).
+- `besselj(1, 1 - x)` is `-besselj(1, x - 1)`, not `(1 - x)*besselj(1, x -
+  1)/(x - 1)` (`nan` at `x = 1`): the sign of the argument of `besselj` and
+  `besseli` is taken out as `(-1)**nu` for an integer order, and with the
+  branch factor for another order only where the argument is not zero.
+  The Bessel and Airy functions of a real argument are evaluated by
+  mpmath's real code, and small values of `bessely` are confirmed
+  (`besselj(0, 2.40482555769577)` and `bessely(0, 0.893576966279167)` had
+  12 right digits; found while fixing #32168).
+- `rf(x, k)` and `ff(x, k)` of a non-integer `k` are `zoo` or 0 at the
+  poles of the gamma quotient (`rf(1/3, -7/3)` is `zoo`; EC16).
+- Exact values of large arguments no longer hang (EC23): Bernoulli
+  numbers by mpmath's `bernfrac`, harmonic sums by binary splitting, and
+  size limits beyond which `bernoulli`, `zeta`, `harmonic`, `digamma`,
+  `gamma` of a half-integer, `rf`/`ff`/`binomial` and `factorial` stay
+  unevaluated (`zeta_functions.EXACT_BERNOULLI_LIMIT`,
+  `EXACT_TERMS_LIMIT`, `factorials.EXACT_PRODUCT_LIMIT`,
+  `EXACT_FACTORIAL_LIMIT`: `factorial(n)` above `10**5` now stays).
+  `expand_func(gamma(10**20 + 1/2))` is
+  `sqrt(pi)*RisingFactorial(1/2, 10**20)`.
 
 ### Changed (Schanuel's conjecture assumed by default)
 

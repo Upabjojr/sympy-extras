@@ -115,6 +115,18 @@ def _numeric_list(parameters: Sequence[Expr], prec: int) -> Optional[list[mpmath
 #: the degree up to which a terminating series is summed exactly
 _EXACT_DEGREE = 1000
 
+#: the size, in bits below the first term 1, under which a value of the
+#: series which keeps shrinking as the precision grows is zero (that of
+#: :func:`~sympy_extras.functions._numeric_zeros.value_or_zero`)
+_ZERO_BITS = 1000
+
+
+def _parts_agree(a: mpmath.mpc, b: mpmath.mpc, bits: int) -> bool:
+    """Whether the real parts and the imaginary parts of ``a`` and ``b``
+    agree to ``bits`` bits relative to the modulus of ``b``."""
+    size = mpmath.ldexp(abs(b), -bits)
+    return bool(mpmath.fabs(mpmath.re(a) - mpmath.re(b)) <= size and mpmath.fabs(mpmath.im(a) - mpmath.im(b)) <= size)
+
 
 def _exact_terminating_value(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr) -> Optional[tuple[int, int]]:
     """The numerator and the denominator of the polynomial ``hyper(ap, bq,
@@ -1545,17 +1557,61 @@ class Hyper(Expr):
         integral comes first for ``p = q + 1 >= 3`` near ``z = 1`` (not
         at 1), where mpmath's sums take tens of seconds or do not converge
         (``hyper([1/2, 1/2, 1/2], [1, 1], exp(I*pi/100))``: 45 s, then
-        ``NoConvergence``)."""
+        ``NoConvergence``).
+
+        A value far below the first term of the series, 1, is a sum which
+        has cancelled: of the parameters and the argument rounded to the
+        working precision, so that mpmath's value, right for them, was the
+        rounding noise around an exact zero (``hyper([4/3], [1/3], -1/3)``,
+        which is 0, was 3.3e-23; sympy/sympy#32168 EC20). It is evaluated
+        again with the parameters and the argument at twice the precision
+        until two values agree; a value which keeps shrinking with the
+        precision down to ``2**-1000`` (the bound of
+        :func:`~sympy_extras.functions._numeric_zeros.value_or_zero`) is 0,
+        a sum which a precision of mpmath's own does not settle either
+        (``ValueError``) is summed once more with mpmath's ``zeroprec``."""
+        value = self._value_at(prec)
+        if value is None or value == 0 or not mpmath.isfinite(value):
+            return value
+        with working_precision(prec):
+            if abs(value) >= mpmath.ldexp(1, -(prec//2)):
+                return value
+        work, previous = prec, value
+        while work < max(_ZERO_BITS, 8*prec):
+            work *= 2
+            # (not by the Mellin-Barnes integral, a minute at a few hundred bits: a small value which mpmath's
+            # sums do not confirm has no value)
+            again = self._value_at(work, False)
+            if again is None or not mpmath.isfinite(again):
+                return None
+            with working_precision(prec):
+                if again == 0 or abs(again) <= mpmath.ldexp(abs(previous), -(work//4)):
+                    # (shrinking with the precision)
+                    previous = again
+                    continue
+                if _parts_agree(previous, again, prec):
+                    return mpmath.mpc(again)
+            previous = again
+        # a value which never settled: zero when it kept shrinking, else none
+        with working_precision(prec):
+            return mpmath.mpc(0) if abs(previous) <= mpmath.ldexp(1, -_ZERO_BITS) else None
+
+    def _value_at(self, prec: int, integral: bool = True) -> Optional[mpmath.mpc]:
+        """The value of :meth:`_numeric_node` with the parameters and the
+        argument at ``prec`` bits, mpmath at that precision (by mpmath's
+        sums only when ``integral`` is false)."""
         from sympy_extras.core.evalf import numeric_value
         from ._meijerg_numeric import hyper_by_mellin_barnes
         exact = _exact_terminating_value(self._ap, self._bq, self._z)
         if exact is not None:
             with working_precision(prec):
                 return mpmath.mpc(mpmath.mpf(exact[0])/exact[1])
-        ap, bq, z = _numeric_list(self._ap, prec), _numeric_list(self._bq, prec), numeric_value(self._z, prec)
+        with working_precision(prec):
+            # (the parameters as mpmath numbers at that precision, not at the precision found)
+            ap, bq, z = _numeric_list(self._ap, prec), _numeric_list(self._bq, prec), numeric_value(self._z, prec)
         if ap is None or bq is None or z is None:
             return None
-        integral = not any(_nonpositive_integer(b) for b in self._bq)
+        integral = integral and not any(_nonpositive_integer(b) for b in self._bq)
         if integral and len(ap) == len(bq) + 1 >= 3 and 0 < abs(z - 1) < mpmath.mpf(1)/4:
             integral = False
             try:
@@ -1567,6 +1623,13 @@ class Hyper(Expr):
         try:
             with working_precision(prec):
                 return mpmath.mpc(mpmath.hyper(ap, bq, z))
+        except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
+            pass
+        try:
+            # (a sum which mpmath finds to cancel to the last digit, also at a precision of its own: zero below
+            # 2**-1000 times its terms, hyper([-1/2, 3/2], [1/2], 1/2) and hyper([3/2], [1/2], -1/2))
+            with working_precision(prec):
+                return mpmath.mpc(mpmath.hyper(ap, bq, z, zeroprec=max(_ZERO_BITS, 8*prec)))
         except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
             pass
         if not integral:
