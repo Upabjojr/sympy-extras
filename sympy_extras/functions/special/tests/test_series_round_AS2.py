@@ -220,6 +220,29 @@ def test_besselk_helper_at_a_finite_point_in_gruntz() -> None:
         assert abs(value - 1) < 0.01
 
 
+def test_mellin_strip_of_besselj_minus_one() -> None:
+    # was unevaluated: since besselj has its expansion at oo, the series of besselj(0, 1/y) at 0 has
+    # oscillating factors (it raised PoleError before) and the order of decay at oo of besselj(0, x) - 1, which
+    # the Mellin transform of a sum needs, was not found; it is the bound 3/2 of the oscillation, 0 for the sum
+    from sympy_extras.functions.elementary.piecewise import piecewise_fold
+    from sympy_extras.integrals.brackets import _order_at_infinity
+    from sympy_extras.integrals.definite import definite_integral
+    from sympy_extras.integrals.marichev import _decay
+    t = Symbol('t', positive=True)
+    s = Symbol('s')
+    assert _order_at_infinity(besselj(0, t), t) == Rational(3, 2)
+    assert _decay(besselj(0, t) - 1, t) == 0
+    value = definite_integral(t**(s - 1)*(besselj(0, t) - 1), (t, 0, oo))
+    point = Rational(-1, 3)
+    number = numeric_value(piecewise_fold(value.xreplace({s: point})), 80)
+    assert number is not None
+    with working_digits(30):
+        p = mpmath.mpf(-1)/3
+        expected = (mpmath.quad(lambda u: u**(p - 1)*(mpmath.besselj(0, u) - 1), [0, 1])
+                    + mpmath.quadosc(lambda u: u**(p - 1)*mpmath.besselj(0, u), [1, mpmath.inf], omega=1) + 1/p)
+        assert abs(mpmath.mpc(number) - expected) < 1e-12
+
+
 def test_square_root_argument() -> None:
     _agrees(besselj(0, sqrt(x)).series(x, oo, 2), lambda t: mpmath.besselj(0, mpmath.sqrt(t)),
             lambda t: t**(-0.25), points=(400, 1600), order=1)
