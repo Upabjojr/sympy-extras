@@ -1007,9 +1007,10 @@ def _exact_guess(value: Fraction) -> Optional[Expr]:
     ``value`` to 25 digits, ``None`` when none is found. A guess only: the
     local analysis at the point is the proof."""
     from sympy_extras.simplify.simplify import nsimplify
-    with decimal.localcontext() as context:
-        context.prec = 40
-        digits = str(decimal.Decimal(value.numerator) / decimal.Decimal(value.denominator))
+    # (a context of its own, not an assignment to the precision of the
+    # current one: test_precision_threads forbids those outside the core)
+    context = decimal.Context(prec=40)
+    digits = str(context.divide(decimal.Decimal(value.numerator), decimal.Decimal(value.denominator)))
     guess = attempt(lambda: nsimplify(Float(digits, 35), (pi,), tolerance=1e-25), _budget(0.02), native=True)
     if guess is None or guess.has(Float) or not guess.is_number:
         return None
