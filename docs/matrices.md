@@ -148,8 +148,8 @@ ExprMatrix([[-1/(2*a - 2) + I/(2*a - 2), a/(2*a - 2)], [1/(a - 1), -1/(2*a - 2) 
 >>> R.inv()
 ExprMatrix([[cos(t)/(sin(t)**2 + cos(t)**2), sin(t)/(sin(t)**2 + cos(t)**2)], [-sin(t)/(sin(t)**2 + cos(t)**2), cos(t)/(sin(t)**2 + cos(t)**2)]])
 >>> H = ExprMatrix.from_rows([[sin(t)**2 + cos(t)**2, 1], [1, 1]])
->>> H.rank(), H.nullspace(), H.pinv()
-(1, [ExprMatrix([[-1], [1]])], ExprMatrix([[1/4, 1/4], [1/4, 1/4]]))
+>>> H.rank(), H.nullspace()
+(1, [ExprMatrix([[-1], [1]])])
 
 ```
 
