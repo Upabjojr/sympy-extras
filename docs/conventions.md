@@ -247,6 +247,8 @@ function (see AGENTS.md).
 | [Symbols which do not commute, in the solvers](#symbols-which-do-not-commute-in-the-solvers) | `NotImplementedError` (`solve`), `None` (`solve_equation`, `solve_system`, `solve_linear_unique`) | none |
 | [The flags of the unknowns, in `solve_system` and with floats](#the-flags-of-the-unknowns-in-solve_system-and-with-floats) | a solution contradicting them is dropped, as in SymPy; with floats, checked at the exact roots | none |
 | [`nsimplify` of floats of more than 15 digits](#nsimplify-of-floats-of-more-than-15-digits) | the least precise float sets the tolerance (`1.00000000000000000001` of 30 digits is not 1) | `tolerance=1e-15` |
+| [Relations with an infinite coefficient](#relations-with-an-infinite-coefficient) | no term moves across; `Eq(oo*x, 1)` is `False` | none |
+| [A substitution which leaves the reals, in `And`](#a-substitution-which-leaves-the-reals-in-the-simplification-of-and) | the relation is kept | none |
 | [Conditions of a `Piecewise` which hold at isolated points](#the-conditions-of-a-piecewise-which-hold-at-isolated-points) | simplified one by one, not as intervals | none |
 | [`simplify(..., doit=False)` and derivatives](#simplify-doitfalse-and-derivatives) | derivatives and `Subs` stay (not those with a bound variable around them) | `doit=True` |
 
@@ -9065,6 +9067,41 @@ digits is still recognised. To get SymPy's answer, pass `tolerance=1e-15`.
 A number with an infinite part (`oo*I`, `1 + oo*I`, `oo + I`) keeps it,
 with its floats made rational, as `oo` and `-oo` are kept (SymPy returns
 `zoo`, which has no direction: SI8).
+
+### Relations with an infinite coefficient
+
+`simplify` moves no term of a relation across it when a side contains
+`oo`, `-oo`, `zoo` or `nan`: the coefficient `oo` of `oo*x` belongs to the
+term, and `oo*x - oo` is `nan` or `-oo`, never 0, where `Eq(oo*x, oo)`
+holds for every `x > 0` (SymPy gives `False`: SI4). An equation between a
+side which is never finite (an infinity, a product with an infinite
+number, a sum with such a term) and a finite one is decided: `Eq(oo*x, 1)`
+is `False` (`oo*x` is `oo`, `-oo` or `nan`), and `And` does not solve it
+for `x` (SymPy's `Eq(x, 0)`: SI5).
+
+```python
+>>> from sympy_extras.core import Eq, Symbol, oo
+>>> x = Symbol('x', real=True)
+>>> Eq(oo*x, oo).simplify(), Eq(oo*x, 1).simplify()
+(Eq(oo*x, oo), False)
+
+```
+
+### A substitution which leaves the reals, in the simplification of `And`
+
+The equations of an `And` solved for a symbol are substituted into its
+other relations; a relation which becomes one between numbers that are
+not real (`1/x > 1` at `x = 0`, `sqrt(x) < y` at `x = -1`) or which gets
+an undefined side (`sin(1/x) > 0` at `x = 0` is not `0 < nan`) is kept as
+it was, rather than read as false: SymPy raises `TypeError` (SI12).
+
+```python
+>>> from sympy_extras.core import And, Eq, Gt, Symbol
+>>> x = Symbol('x', real=True)
+>>> And(Eq(x, 0), Gt(1/x, 1)).simplify()
+Eq(x, 0) & (1/x > 1)
+
+```
 
 ### The conditions of a `Piecewise` which hold at isolated points
 

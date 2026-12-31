@@ -15,6 +15,13 @@ remove public functions. Breaking changes are listed here when they happen.
   was 1, and its `rational=True` conversion cut `1.23456789012345678901`
   to 15 digits; SI7). A number with an infinite part (`oo*I`, `1 + oo*I`)
   is kept instead of raising `ValueError` (SI8).
+- `simplify` of a relation with an infinite coefficient no longer moves
+  terms across it: `Eq(oo*x, oo)` was `Eq(x, nan)`, false everywhere
+  (SI4); `Eq(oo*x, 1)` is `False`, and `And` no longer solves it for `x`
+  (SI5).
+- The simplification of an `And` keeps a relation which a solved value
+  makes non-real or undefined (`Eq(x, 0) & (1/x > 1)` raised `TypeError`;
+  SI12; `sin(1/x) > 0` at `x = 0` became `0 < nan`).
 - `simplify` of a `Piecewise` keeps the isolated points where a
   non-strict condition holds (`Piecewise((1, Abs(x) <= 0), (3, True))` was
   3; SI2), and no longer raises `TypeError` for a later condition against

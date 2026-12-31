@@ -819,6 +819,31 @@ def _measure(b: Boolean) -> int:
     return value.p if isinstance(value, Integer) else 0
 
 
+def _has_infinite_number(r: Relational) -> bool:
+    """Whether a side of ``r`` contains ``oo``, ``-oo``, ``zoo`` or ``nan``:
+    a coefficient ``oo`` of ``oo*x`` belongs to the term, which cannot move
+    to the other side (SymPy's trackers of the terms which may be
+    infinite look at the symbols only)."""
+    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
+    return r.lhs.has(Infinity, NegativeInfinity, ComplexInfinity, NaN) or r.rhs.has(
+        Infinity, NegativeInfinity, ComplexInfinity, NaN)
+
+
+def _never_finite(e: Expr) -> bool:
+    """Whether ``e`` is never a finite number: an infinity or ``nan``, a
+    product with an infinite number (``oo*x`` is ``oo``, ``-oo`` or, at
+    ``x = 0``, ``nan``), a sum with such a term (``oo + w`` is infinite or
+    ``nan`` for every ``w``)."""
+    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
+    if isinstance(e, (Infinity, NegativeInfinity, ComplexInfinity, NaN)):
+        return True
+    if isinstance(e, Mul):
+        return any(isinstance(a, (Infinity, NegativeInfinity, ComplexInfinity, NaN)) for a in e.args)
+    if isinstance(e, Add):
+        return any(_never_finite(as_expr(a)) for a in e.args)
+    return False
+
+
 # PORTED FROM SYMPY: sympy/core/relational.py:Relational._eval_simplify
 def simplify_relational(r0: Relational, ratio: float, rational: Optional[bool], inverse: bool,
                         doit: bool) -> Boolean:
@@ -829,7 +854,11 @@ def simplify_relational(r0: Relational, ratio: float, rational: Optional[bool], 
     a linear relation in several symbols made coprime; the result kept
     when it is shorter than ``ratio`` times the relation (by
     ``count_ops``). The difference is decided exactly by the evaluating
-    relation, where SymPy compares its value to two digits."""
+    relation, where SymPy compares its value to two digits. No term moves
+    across a relation with ``oo``, ``-oo``, ``zoo`` or ``nan`` in a side
+    (``Eq(oo*x, oo)`` stays), and an equation between a side which is never
+    finite and a finite one is decided (``Eq(oo*x, 1)`` is false; see
+    ``docs/conventions.md``)."""
     from sympy_extras._numeric import reliable_value
     from sympy_extras.core.add import add
     from sympy_extras.core.power import pow
@@ -843,8 +872,16 @@ def simplify_relational(r0: Relational, ratio: float, rational: Optional[bool], 
     lhs = simplify(r0.lhs, ratio=ratio, rational=rational, inverse=inverse, doit=doit)
     rhs = simplify(r0.rhs, ratio=ratio, rational=rational, inverse=inverse, doit=doit)
     r = built(r0, lhs, rhs)
-    if isinstance(r, Relational) and share_an_infinity(r.lhs, r.rhs):
-        # no term goes to the other side: r < r + 1 is not 0 < 1 at r = oo
+    if isinstance(r, Relational) and (share_an_infinity(r.lhs, r.rhs) or _has_infinite_number(r)):
+        # no term goes to the other side: r < r + 1 is not 0 < 1 at r = oo,
+        # and oo*x - oo is nan or -oo, never 0, where Eq(oo*x, oo) holds for
+        # every x > 0 (it was solved as Eq(x, nan): sympy/sympy#32180 SI4)
+        if isinstance(r, (Equality, Unequality)) and (
+                (_never_finite(r.lhs) and r.rhs.is_finite is True)
+                or (_never_finite(r.rhs) and r.lhs.is_finite is True)):
+            # a side which is never finite and one which is: Eq(oo*x, 1) is
+            # false for every x (SI5)
+            return false if isinstance(r, Equality) else true
         r = r.canonical
         return r if _measure(r) < ratio*_measure(r0) else r0
     if isinstance(r, Relational):
