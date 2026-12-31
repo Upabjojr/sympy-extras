@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import threading
 from fractions import Fraction
-from typing import Callable, Final, Optional, Sequence
+from typing import Callable, Final, Optional, Sequence, TypeVar
 
 import mpmath
 
@@ -27,6 +27,8 @@ from .numbers import (AlgebraicNumber, CatalanType, EulerGammaType, Exp1, Float,
 
 __all__ = ['evalf', 'N', 'to_float', 'to_complex', 'numeric_value', 'mpf_to_fraction', 'PrecisionExhausted',
            'floats_at', 'has_float_value']
+
+_T = TypeVar('_T')
 
 _GUARD_BITS = 20
 #: the most bits which the size of the terms of a cancelling sum adds to
@@ -195,10 +197,14 @@ def _numeric_value_at(e: Expr, prec: int) -> Optional[mpmath.mpc]:
         known = [v for v in values if v is not None]
         if len(known) != len(values) or any(_beyond_reach(v) for v in known):
             return None
-        first = _function_value(e, known, prec)
+        first, inner = _with_losses(lambda: _function_value(e, known, prec))
         if not refine:
             return first
-        return _refined(e, known, first, prec, lost, lambda values, p: _function_value(e, values, p))
+        # (the bits which the rule of the function has lost itself, as
+        # erf2's erf(y) - erf(x) or harmonic's digamma(x + 1) + EulerGamma,
+        # are those of the arguments too: the evaluation around raises the
+        # precision of both)
+        return _refined(e, known, first, prec, max(lost, inner), lambda values, p: _function_value(e, values, p))
     own = _without_refinement(lambda: e._numeric_node(prec))
     if own is not None:
         return own
@@ -257,12 +263,19 @@ def _operand_values(operands: Sequence[Basic], prec: int) -> tuple[list[Optional
     """The values of the arguments of a node at ``prec`` bits, and the
     largest number of bits their sums have lost (added to the count of the
     evaluation around)."""
+    return _with_losses(lambda: [_numeric_value_at(a, prec) if isinstance(a, Expr) else None for a in operands])
+
+
+def _with_losses(compute: Callable[[], _T]) -> tuple[_T, int]:
+    """``compute()`` and the largest number of bits which the sums inside
+    it have lost (:func:`record_cancellation`, added to the count of the
+    evaluation around)."""
     state = _STATE
     outer, outer_top = state.bits, state.top
     state.bits, state.top = 0, 0
     try:
-        values = [_numeric_value_at(a, prec) if isinstance(a, Expr) else None for a in operands]
-        return values, state.bits
+        value = compute()
+        return value, state.bits
     finally:
         if state.bits < outer:
             state.bits, state.top = outer, outer_top
@@ -291,25 +304,33 @@ def _refined(e: Expr, coarse: Sequence[mpmath.mpc], first: Optional[mpmath.mpc],
              apply: Callable[[Sequence[mpmath.mpc], int], Optional[mpmath.mpc]]) -> Optional[mpmath.mpc]:
     """The value ``first`` of a function or a power ``e`` computed at
     ``prec`` bits from the values ``coarse`` of its arguments at ``prec``
-    bits, confirmed by its values (``apply``, at ``prec`` bits too) at the
-    arguments evaluated with more bits: a function is evaluated once at the
-    working precision (a special function at a higher one costs a
-    computation of its own), but an argument rounded to it can be wrong by
-    more than its rounding error in the value. ``gamma(-10 + 10**-12)``
+    bits, confirmed by its values (``apply``) computed at a higher
+    precision from its arguments evaluated at that precision: a function
+    evaluated at the working precision, its arguments rounded to it, can
+    be wrong by more than their rounding error. ``gamma(-10 + 10**-12)``
     had 9 right digits of 15, ``besselj(0, 10**10 + 1/3)`` 11,
     ``zeta(1 + 10**-20)`` and ``airyai(-10**22 - 1/7)`` none
     (sympy/sympy#32168 EA2).
 
-    The arguments are evaluated again with the bits before their point and
-    ``max(prec, 64)`` more bits, then with twice as many more, until two
-    values agree to ``prec - 10`` bits (two zeros at arguments which
-    still change do not agree: ``acos(1 - 10**-40)`` rounds its argument
-    to 1); a value which never agrees is no value, except a zero at every
-    precision, which is 0. Arguments which lost bits to a cancellation
-    keep ``first``: the evaluation around raises the precision. Arguments
-    held exactly need no second value."""
+    The arguments and the function are evaluated again with the bits
+    before the point of the arguments, those after the point which tell a
+    number given from the integer next to it (``1 - 10**-200`` is 1 to 664
+    bits) and ``max(prec, 64)`` more bits, then with twice as many more, until two values agree
+    to ``prec - 10`` bits. Two zeros agree at arguments which have changed
+    (``RisingFactorial(-26, -19/3)``, whose ``gamma(-26)`` in the
+    denominator makes it 0 at every value of the second argument), or at
+    the same arguments at precisions far apart (no number given whose
+    rounding is that argument), not at the same arguments otherwise
+    (``acos(1 - 10**-40)`` rounds its argument to 1). A value which never
+    agrees is no value. Arguments which, or a rule of the function which,
+    lost more than a few bits to a cancellation keep ``first``: the
+    evaluation around raises the precision. Arguments held exactly need
+    no second value."""
     if lost > _GUARD_BITS // 2 or all(_exact_operand(a, v) for a, v in zip(e.args, coarse)):
         return first
+    resolution = max(_resolution(a) for a in e.args)
+    if resolution > _RESOLUTION_BITS:
+        return None
     state = _STATE
     best, previous_arguments = first, list(coarse)
     reduction = 0
@@ -322,16 +343,21 @@ def _refined(e: Expr, coarse: Sequence[mpmath.mpc], first: Optional[mpmath.mpc],
     state.refine = False
     try:
         for _ in range(_DOUBLINGS + 1):
-            finer = prec + extra + reduction
+            finer = prec + extra + reduction + resolution
             arguments = [numeric_value(a, finer) if isinstance(a, Expr) else None for a in e.args]
             known = [v for v in arguments if v is not None]
             if len(known) != len(arguments) or any(_beyond_reach(v) for v in known):
                 return None
-            again = apply(known, finer)
+            # (at the higher precision: a rule which rounds its arguments
+            # to the precision of mpmath, besselj's real values, or which
+            # cancels, erf2's erf(y) - erf(x), loses their bits otherwise)
+            with working_precision(finer):
+                again = apply(known, finer)
             if again is not None and best is not None:
                 if best == 0 and again == 0:
-                    if known == previous_arguments and extra >= 4*max(prec, 64):
-                        # the same arguments at precisions far apart: a zero
+                    changed = all(_exact_operand(a, v) or v != w
+                                  for a, v, w in zip(e.args, known, previous_arguments))
+                    if changed or (known == previous_arguments and extra >= 4*max(prec, 64)):
                         return again
                 elif _agree(best, again, prec - _GUARD_BITS//2):
                     return again
@@ -341,6 +367,36 @@ def _refined(e: Expr, coarse: Sequence[mpmath.mpc], first: Optional[mpmath.mpc],
     finally:
         state.refine = True
         state.bits, state.top = outer, outer_top
+
+
+#: the most bits which :func:`_refined` adds to tell a number given from
+#: the integer next to it (:func:`_resolution`): ``gamma(-10 + 10**-300)``
+#: takes 1 s at 1100 bits (mpmath's Taylor coefficients of gamma),
+#: ``gamma(-10 + 10**-1000)`` 12 s; beyond it the function has no value
+_RESOLUTION_BITS = 2**10
+
+
+def _resolution(a: Basic) -> int:
+    """The bits after the point which tell the number ``a`` from the
+    integer next to it, where a function can have a pole, a zero or a
+    branch point (``1 - 10**-200``, 1 to 664 bits, needs 665; ``1/3`` 2),
+    0 for another argument and a number next to 0 (held with all its bits
+    by a float)."""
+    if not isinstance(a, Number):
+        return 0
+    exact = a.exact_value()
+    if exact is None:
+        return 0
+    nearest = round(exact)
+    distance = abs(exact - nearest)
+    if nearest == 0 or distance == 0:
+        return 0
+    return max(0, -_magnitude(distance))
+
+
+def _magnitude(x: Fraction) -> int:
+    """An integer within 1 of ``log2(abs(x))``, ``x`` not zero."""
+    return abs(x.numerator).bit_length() - x.denominator.bit_length()
 
 
 #: the bits within the working precision which a sum must keep not to be

@@ -13,8 +13,8 @@ import pytest
 
 from sympy_extras.core import Expr, Float, I, Integer, Number, Pow, Rational, nan, oo, pi, sqrt, zoo
 from sympy_extras.core._precision import working_digits
-from sympy_extras.functions import (Abs, Ci, acos, airyai, atan, besselj, cos, elliptic_k, erf, exp, gamma, li, log,
-    loggamma, sin, sinh, zeta)
+from sympy_extras.functions import (Abs, Ci, RisingFactorial, acos, airyai, atan, besselj, cos, elliptic_k, erf, erf2,
+    exp, gamma, harmonic, li, log, loggamma, sin, sinh, zeta)
 
 Reference = Callable[[], mpmath.mpc]
 
@@ -75,6 +75,38 @@ def test_special_functions_of_rounded_arguments() -> None:
     _assert_digits(besselj(0, 10**10 + Rational(1, 3)), cases[1][1], 30)
     # exact arguments and well conditioned functions are unchanged
     _assert_digits(gamma(Rational(1, 3)) + besselj(0, 3), lambda: mpmath.gamma(mpf(1)/3) + mpmath.besselj(0, 3))
+
+
+def test_special_functions_refined_at_the_higher_precision() -> None:
+    # sympy/sympy#32168 EA2, the refinement itself: the function was
+    # evaluated at the working precision with the arguments of more bits.
+    # A rule which rounds its arguments to the precision of mpmath (besselj
+    # takes the real values as mpmath reals) lost them: besselj(0, 10**10 +
+    # 1/3) had 12 right digits of 15, 17 of 20
+    mpf = mpmath.mpf
+    for digits in (15, 20, 30):
+        _assert_digits(besselj(0, 10**10 + Rational(1, 3)), lambda: mpmath.besselj(0, mpf(10)**10 + mpf(1)/3), digits)
+    # a rule which cancels, erf2's erf(y) - erf(x) or harmonic's
+    # digamma(x + 1) + EulerGamma, gave noise at every refinement, so no
+    # value: its lost bits are left to the evaluation around
+    _assert_digits(erf2(Rational(1, 3), Rational(1, 3) + Rational(1, 10**30)),
+                   lambda: mpmath.erf(mpf(1)/3 + mpf(10)**-30) - mpmath.erf(mpf(1)/3), 20, 100)
+    _assert_digits(harmonic(Rational(1, 10**40)), lambda: mpmath.harmonic(mpf(10)**-40), 15, 100)
+    # a zero at arguments which change is 0: RisingFactorial(-26, -19/3)
+    # has gamma(-26) in its denominator (no value, complex() raised)
+    assert _is_float_zero(RisingFactorial(-26, Rational(-19, 3)).evalf())
+    assert complex(RisingFactorial(-26, Rational(-19, 3))) == 0
+    # a number next to an integer is evaluated with the bits which tell it
+    # from the integer: acos(1 - 10**-200)*erf(1) was 0.0, li(1 + 10**-100)
+    # and gamma(-10 + 10**-300) had no value
+    _assert_digits(acos(1 - Rational(1, 10**200)) * erf(1), lambda: mpmath.acos(1 - mpf(10)**-200) * mpmath.erf(1),
+                   15, 400)
+    _assert_digits(li(1 + Rational(1, 10**100)), lambda: mpmath.li(1 + mpf(10)**-100), 15, 200)
+    _assert_digits(gamma(-10 + Rational(1, 10**300)), lambda: mpmath.gamma(-10 + mpf(10)**-300), 15, 400)
+    # beyond 1024 bits after the point (mpmath's gamma takes seconds there):
+    # no value, not a wrong one
+    far = gamma(-10 + Rational(1, 10**1000))
+    assert far.evalf().has(far.args[0])
 
 
 def test_logarithm_of_an_argument_next_to_one() -> None:

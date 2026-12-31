@@ -1195,7 +1195,13 @@ remove public functions. Breaking changes are listed here when they happen.
   `li(1 + 10**-20)`, `Ci(10**30 + 1/3)`, `airyai(-10**22 - 1/7)` and
   `sin(10**30 + 1/3)*gamma(1/3)` to none; `gamma(-10 + 10**-30)` and
   `elliptic_k(1 - 10**-25)` have a value now (EA2). Such evaluations cost
-  about twice as much.
+  about twice as much. The function is evaluated again at the higher
+  precision too (a rule which rounds its arguments to mpmath's precision,
+  or cancels as `erf2` does, lost their bits), with the bits which tell a
+  number from the integer next to it (`acos(1 - 10**-200)*erf(1)` was
+  `0.0`, `li(1 + 10**-100)` had no value; beyond 1024 bits after the point
+  there is no value); a zero at arguments which change is 0
+  (`RisingFactorial(-26, -19/3)`).
 - `log(1 + 10**-130).evalf()` (also `log(1 + exp(-300))`, `log(1 - 10**-125)`)
   was `0.0`: two zeros at two precisions were taken for an agreement (EA4).
 - `evalf` of a number which is 0 at every precision tried (a hidden zero
