@@ -227,3 +227,14 @@ def test_sums_with_a_named_function() -> None:
     # fps(exp(x) + tan(x)) was exp(x) + tan(x) unevaluated (tan(x) had no formula)
     f = exp(x) + tan(x)
     assert _coefficients(_series(fps(f, x)), 12) == _taylor(f, 12)
+
+
+def test_exponentials_of_exponentials_by_bell_polynomials() -> None:
+    # exp(exp(x) - 1) was unevaluated: its coefficients are bell(k)/k! (a recurrence over all the earlier terms)
+    for f in (exp(exp(x) - 1), exp(2*exp(-3*x**2)), x*exp(exp(x)/2)):
+        assert _coefficients(_series(fps(f, x)), 12) == _taylor(f, 12), f
+    a = Symbol('a')
+    s = _series(fps(exp(a*(exp(x) - 1)), x))
+    for v in (Integer(-2), Rational(1, 3)):
+        p = expand(s.polynomial(8).subs(a, v))
+        assert all(expand(p.coeff(x, i) - t) == 0 for i, t in enumerate(_taylor(exp(v*(exp(x) - 1)), 8))), v

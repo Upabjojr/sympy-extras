@@ -48,8 +48,10 @@ counterparts, the squares of ``sec`` and ``csc`` and ``1/(exp(u) -+ 1)`` by
 the Bernoulli and Euler numbers (Laurent series included), ``log(cos(u))``
 and ``log(cosh(u))``, ``besselj`` and ``besseli`` of any order, ``hyper``,
 ``lowergamma`` and ``uppergamma``, ``loggamma``, ``digamma`` and
-``polygamma`` at ``1 + u`` [DLMF]_, for ``u = c*x**m``; a function
-``H(LambertW(u))`` by the Lagrange-Bürmann formula
+``polygamma`` at ``1 + u`` [DLMF]_, ``exp(a*exp(u))`` by the Bell
+polynomials, for ``u = c*x**m``; ``erf``, ``erfc``, ``erfi`` of ``a + c*x``
+by the Hermite polynomials; a function ``H(LambertW(u))`` by the
+Lagrange-Bürmann formula
 ``[z**n] H(W(z)) = [w**(n - 1)] H'(w)*exp(-n*w)/n`` ([Comtet]_ 3.8),
 whose right-hand side is again a formal power series. When no simple
 differential equation is found, the *holonomic route* takes the
@@ -1173,6 +1175,27 @@ def _error_function_family(F: Expr, x: Symbol, j: Symbol) -> Optional[_Family]:
     return _Family(term, j, 1, _ONE, _ZERO, value)
 
 
+def _touchard_family(F: Expr, x: Symbol, j: Symbol) -> Optional[_Family]:
+    """The series of ``exp(a*exp(u))``, ``u = c*x**m``, by the Bell
+    (Touchard) polynomials: ``exp(a*(exp(u) - 1)) = sum B_j(a) u**j/j!``
+    (Comtet 3.3); ``exp(exp(x) - 1)`` has the coefficients
+    ``bell(k)/k!``. A recurrence with a sum over all the earlier terms,
+    out of reach of the hypergeometric algorithm."""
+    from sympy_extras.functions.combinatorial.numbers import bell
+    from sympy_extras.functions.elementary.exponential import Exp, exp
+    if not isinstance(F, Exp):
+        return None
+    inner = [t for t in factors_of(as_expr(F.args[0])) if isinstance(t, Exp)]
+    if len(inner) != 1:
+        return None
+    a = as_expr(F.args[0]) / inner[0]
+    found = _monomial(as_expr(inner[0].args[0]), x)
+    if found is None or a.has(x) or a == 0:
+        return None
+    c, m = found
+    return _Family(exp(a) * bell(j, a) * c**j / factorial(j), j, 0, m, _ZERO, _ZERO)
+
+
 def _family(F: Expr, x: Symbol) -> Optional[_Family]:
     """The series of the named function ``F`` of ``c*x**m`` (``x > 0``):
     the Bernoulli and Euler families, the Bessel functions ``J`` and
@@ -1180,8 +1203,8 @@ def _family(F: Expr, x: Symbol) -> Optional[_Family]:
     incomplete gamma functions (8.7.1, 8.4.15 generic ``a``), ``log`` of
     ``cos`` and ``cosh`` (4.19.4 integrated), ``loggamma``, ``digamma``
     and ``polygamma`` at ``1 + c*x**m`` (5.7.3, 5.15.1), ``erf``, ``erfc``
-    and ``erfi`` of ``a + c*x`` (Hermite polynomials); ``None`` for
-    another function."""
+    and ``erfi`` of ``a + c*x`` (Hermite polynomials), ``exp(a*exp(u))``
+    (Bell polynomials); ``None`` for another function."""
     from sympy_extras.core.numbers import EulerGamma
     from sympy_extras.functions.combinatorial.numbers import bernoulli
     from sympy_extras.functions.elementary.hyperbolic import Cosh
@@ -1206,6 +1229,9 @@ def _family(F: Expr, x: Symbol) -> Optional[_Family]:
         sign: Expr = (-1)**j if isinstance(F, BesselJ) else _ONE
         return _Family(sign * (c / 2)**(2 * j + nu) / (factorial(j) * gamma(j + nu + 1)), j, 0, 2 * m, m * nu, _ZERO)
     family = _error_function_family(F, x, j)
+    if family is not None:
+        return family
+    family = _touchard_family(F, x, j)
     if family is not None:
         return family
     if isinstance(F, Hyper):

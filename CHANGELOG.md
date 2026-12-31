@@ -32,7 +32,8 @@ remove public functions. Breaking changes are listed here when they happen.
   `erfc`, `erfi` at a point other than 0 by the Hermite polynomials
   (`fps(erf(x), x, 1)` has the coefficient
   `2*(-1)**(k - 1)*hermite(k - 1, 1)*exp(-1)/(sqrt(pi)*k!)` of `(x - 1)**k`;
-  it was unevaluated).
+  it was unevaluated), and `exp(a*exp(c*x**m))` by the Bell polynomials
+  (`fps(exp(exp(x) - 1))` has the coefficient `bell(k, 1)/k!`).
 - `fps` follows the holonomic route when the equations of SymPy's
   algorithm are not found: the differential equation of least order in
   the closure of the D-finite functions (`dfinite.annihilators`), its
