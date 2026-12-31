@@ -213,7 +213,7 @@ from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand, expand_power_base
 from sympy_extras.core.logic import And, Boolean, and_, false, to_boolean, true
-from sympy_extras.core.mul import Mul
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Float, I, Infinity, Integer, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne
@@ -237,7 +237,7 @@ from ._ellipticfractions import (VARIES, Fractions, _coefficients, _expr, _facto
 from .conditions import ConditionalValue, plain_symbols, with_symbol_facts
 
 __all__ = ['elliptic_integral', 'radicand', 'real_roots', 'legendre_reduction', 'Reduction', 'cosine_substitution',
-           'quadratic_cube_root']
+           'sine_substitution', 'quadratic_cube_root']
 
 _TRIGONOMETRIC = (Sin, Cos, Tan, Cot, Sec, Csc)
 
@@ -1576,7 +1576,10 @@ def elliptic_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     finally:
         _EXCEPTIONAL.remove(collector)
     if found is None:
-        return _by_a_quadratic_root(f_, x, a_, b_, assumptions)
+        found = _by_a_quadratic_root(f_, x, a_, b_, assumptions)
+        # (Legendre's normal forms whose roots the reductions cannot order,
+        # a modulus with parameters, by x = sin(theta))
+        return found if found is not None else sine_substitution(f_, x, a_, b_, assumptions)
     # the isolated values of the parameter at which a quantity of the
     # reduction is not defined (a pole of the integrand sent to
     # infinity by the substitution): the value holds off them
@@ -3289,6 +3292,94 @@ def cosine_substitution(f: Expr, x: Symbol, a: Expr, b: Expr,
     if g.has(x):
         return None
     return (g / sqrt(1 - u**2), u, cos(b_), cos(a_))
+
+
+def _without_one_minus_square(base: Expr, x: Symbol) -> tuple[Expr, int]:
+    """``(B, k)`` with ``base == (1 - x**2)**k * B``, ``k`` as large as it
+    goes, ``B`` a polynomial in ``x``."""
+    k = 0
+    one_minus_square = 1 - x**2
+    while True:
+        quotient = cancel(base / one_minus_square)
+        if not quotient.is_polynomial(x):
+            return base, k
+        base, k = quotient, k + 1
+
+
+def sine_substitution(f: Expr, x: Symbol, a: Expr, b: Expr,
+                      assumptions: Assumptions = None) -> Optional[ConditionalValue]:
+    """``Integral(f, (x, 0, b))`` with ``0 < b <= 1`` for an integrand with
+    the square root of ``1 - x**2`` in it, by ``x = sin(theta)``: the
+    Legendre normal forms ``R(x**2) (1 - m x**2)**(+-1/2) / sqrt(1 - x**2)``
+    become ``Q(sin(theta)**2) (1 - m sin(theta)**2)**(+-1/2)`` over ``(0,
+    asin(b))``, read by the trigonometric route, which needs no order of
+    the roots of the radicand: the modulus ``m`` may be any expression
+    (the bug: with a plain ``t`` the integral of ``sqrt(1 -
+    t**2*x**2)/sqrt(1 - x**2)`` over ``(0, 1)`` had the value
+    ``elliptic_e(t**2)`` under ``|arg(-t**2)| < pi``, the condition of the
+    G-function of ``(1 - t**2 x**2)**(1/2)``, which shuts out every real
+    ``t``). A square root of a product with the factor ``1 - x**2`` is
+    split, ``sqrt((1 - x**2) B) = sqrt(1 - x**2) sqrt(B)``, which holds on
+    the range, where ``1 - x**2 > 0``, and ``sqrt(1 - x**2)`` is
+    ``cos(theta) > 0``. The value of the complete integrals,
+    ``elliptic_k(m)``, ``elliptic_e(m)`` and ``elliptic_pi(n, m)``, holds
+    for every complex ``m``: both sides are analytic in ``m`` off the ray
+    ``m >= 1`` and agree for ``0 < m < 1``, and on the ray the principal
+    square root of the integrand is the limit from ``Im m < 0``, the side
+    of the values of the functions there (mpmath's ``ellipk``,
+    ``ellipe``, ``ellippi``). ``None`` when the integrand is not of this
+    form or the trigonometric route has no value.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols, sqrt, Integer
+    >>> from sympy_extras.integrals.elliptic import sine_substitution
+    >>> x, t = symbols('x t')
+    >>> sine_substitution(sqrt(1 - t**2*x**2)/sqrt(1 - x**2), x, Integer(0), Integer(1))
+    ConditionalValue(elliptic_e(t**2))
+    >>> sine_substitution(1/sqrt((1 - x**2)*(1 - t*x**2)), x, Integer(0), Integer(1))
+    ConditionalValue(elliptic_k(t))
+    """
+    if a != 0 or b.has(x) or not f.has(x):
+        return None
+    if b != 1 and (_ask(b > 0, assumptions) is not True or _ask(b <= 1, assumptions) is not True):
+        return None
+    theta = _fresh('theta', real=True)
+    sine = sin(theta)
+    # (the exponent of 1 - x**2, of cos(theta)**2 after the substitution)
+    exponent: Expr = Integer(0)
+    rest: list[Expr] = []
+    for factor_ in Mul.make_args(f):
+        if isinstance(factor_, Pow) and isinstance(factor_.exp, Rational) and factor_.exp.q == 2 \
+                and factor_.base.has(x):
+            base = factor_.base
+            if not base.is_polynomial(x):
+                return None
+            remaining, k = _without_one_minus_square(base, x)
+            exponent = exponent + k * factor_.exp
+            if remaining.has(x):
+                rest.append(pow(remaining.subs(x, sine), factor_.exp))
+            elif remaining != 1:
+                # (a constant left: the square root of a negative number
+                # splits only for a positive one, and the trigonometric
+                # route reads its constants itself)
+                return None
+        elif factor_.has(x):
+            if not factor_.is_rational_function(x):
+                return None
+            rest.append(factor_.subs(x, sine))
+        else:
+            rest.append(factor_)
+    if exponent == 0:
+        return None
+    # dx = cos(theta) dtheta and (1 - x**2)**exponent = cos(theta)**(2*exponent)
+    power = 2 * exponent + 1
+    if not isinstance(power, Integer) or power.p % 2:
+        return None
+    integrand = mul(*rest, pow(1 - sine**2, Integer(power.p // 2)))
+    upper = pi / 2 if b == 1 else asin(b)
+    return _trigonometric_squares(integrand, theta, Integer(0), upper, assumptions)
 
 
 def _trigonometric_squares(f: Expr, x: Symbol, a: Expr, b: Expr,

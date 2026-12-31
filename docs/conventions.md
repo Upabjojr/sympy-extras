@@ -48,10 +48,13 @@ function (see AGENTS.md).
 | [Divergent integrals over regions](#divergent-integrals-over-regions) | `oo` or `-oo` for an integrand of one sign, unevaluated otherwise | none |
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
+| [Legendre's normal forms with a modulus in a parameter](#legendres-normal-forms-with-a-parameter) | `elliptic_k`, `elliptic_e`, `elliptic_pi` of the parameter with no condition, the values on the cut `m > 1` from `Im m < 0` | none |
+| [Odd integrands over a symmetric range](#odd-integrands-over-a-symmetric-range) | `0` where both halves converge, exact conditions for rational integrands; no principal value | `principal_value=True` (poles inside a finite range) |
 | [Creative telescoping across a singular point](#creative-telescoping-across-a-singular-point) | the certificate cut where it may jump; no value when it is infinite there; a point which moves with the parameter not cut | `definite_integral` |
 | [Constants of creative telescoping](#constants-of-creative-telescoping) | one value per interval of the real parameter between the singular points of the equation, a `Piecewise` when they differ; an interval without a proved value is left out of the condition; a non-real parameter keeps the values at points; Mellin integrals with their convergence condition | `holonomic_integral`, `dfinite_integral`, `shift_integral` |
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
+| [Bessel functions of the second kind in antiderivatives](#bessel-functions-of-the-second-kind-in-antiderivatives) | Struve functions for `bessely` and `besselk` of integer order; hypergeometric forms for `besselj` and `besseli`; Hankel functions not integrated | none |
 | [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
 | [Inverse functions with a square root in `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | the parameter of the conic, a case where the argument is constant | none |
 | [A radical over a tower in `risch_integrate`](#a-radical-over-a-tower-in-the-risch-algorithm) | `log((y - b)/(y + b))`, `atan(y/r)` when `b = I*r`, a sum over the conjugates `zeta**k*y` for cube, fourth and sixth roots; a reducible radicand by its locally constant factor `s`; refused when not decided | none |
@@ -1765,6 +1768,60 @@ Piecewise((-2*Si(pi/2), Eq(a + pi/2, 0)), ((I*(-Si(a) + Si(a + pi)) + (I*(Si(a) 
 
 ```
 
+### Legendre's normal forms with a parameter
+
+The integrals over `(0, 1)` of `R(x**2)*(1 - m*x**2)**(1/2)/sqrt(1 - x**2)` and
+`R(x**2)/(sqrt(1 - m*x**2)*sqrt(1 - x**2))` with a modulus `m` in the
+parameters are written by `x = sin(theta)` as Legendre's trigonometric forms
+and reduced to `elliptic_k(m)`, `elliptic_e(m)` and `elliptic_pi(n, m)`
+(`elliptic.sine_substitution`), with no condition on `m`: both sides are
+analytic in `m` off the ray `m >= 1` and agree for `0 < m < 1`, and on the ray
+the principal square root of the integrand is the limit from `Im m < 0`, the
+side of the values of the three functions there (those of mpmath's `ellipk`,
+`ellipe`, `ellippi`). The Mellin method, tried after it, had the condition
+`|arg(-m)| < pi` of the G-function of `(1 - m*x**2)**(1/2)`, which shuts out
+every real `t` for `m = t**2` (known bugs, batch 37). The third kind with a
+characteristic `n` in a parameter needs the pole `x = 1/sqrt(n)` placed out of
+the range: `n < 1` from the assumptions; without them the integral is left
+unevaluated (it diverges for every real `n >= 1`).
+
+```python
+>>> from sympy_extras.core import Symbol, sqrt
+>>> tm = Symbol('t')
+>>> definite_integral(sqrt(1 - tm**2*x**2)/sqrt(1 - x**2), (x, 0, 1))
+elliptic_e(t**2)
+>>> definite_integral(1/((1 - x**2/2)*sqrt(1 - tm**2*x**2)*sqrt(1 - x**2)), (x, 0, 1))
+elliptic_pi(1/2, t**2)
+
+```
+
+### Odd integrands over a symmetric range
+
+An odd integrand over `(-c, c)` or the real line is `0` where the integral
+converges, both halves converging on their own: the principal value of a
+divergent integral is not taken, and `x/(x**2 + 1)` over the line stays
+unevaluated (`principal_value=True` gives `0` for the poles inside a finite
+range, `x/(x**2 - 1)` over `(-2, 2)`). For a rational integrand the
+condition is exact: no pole on the closed range, and a degree gap of two over
+the line; elsewhere the integral is left unevaluated, as a `Piecewise` with
+the unevaluated integral as the last branch. A parameter, or a function of
+parameters such as `sin(a)`, not known to be real is split into its real and
+imaginary parts, and the condition comes from a quantifier elimination over
+them, written with `re` and `im` (it holds for every value of these parts, so
+the relations between such functions, `sin(a)` and `cos(a)`, need not be
+known). Other odd integrands are left to the other methods (known bugs, batch
+37: the example below was unevaluated after two minutes; it is `0` unless
+`sin(a)` is real with `|sin(a)| >= 1`, where a pole lies on the real line).
+
+```python
+>>> from sympy_extras.functions import sin
+>>> definite_integral(-2*x*sin(a)/((x**2 - 2*x*sin(a) + 1)*(x**2 + 2*x*sin(a) + 1)), (x, -oo, oo)).args[0]
+(0, Ne(im(sin(a)), 0) | (re(sin(a))**2 - im(sin(a))**2 < 1))
+>>> definite_integral(x/(x**2 + 1), (x, -oo, oo))
+Integral(x/(x**2 + 1), (x, -oo, oo))
+
+```
+
 ### Creative telescoping across a singular point
 
 `holonomic_integral`, `reduction_integral`, `dfinite_integral` and their
@@ -1933,6 +1990,30 @@ positive `x` keeps the forms of the positive axis.
 (x*Ei(-x) + exp(-x), True)
 >>> meijerint_indefinite(erf(x**3), x)[0]
 -x**4*lowergamma(2/3, x**6)/(sqrt(pi)*(x**6)**(2/3)) + x*erf(x**3)
+
+```
+
+### Bessel functions of the second kind in antiderivatives
+
+`indefinite_integral` writes the antiderivatives of `bessely(n, x)` and
+`besselk(n, x)` of integer order (with a linear argument and constant factors)
+in Struve functions, DLMF 10.22.2 and 10.43.2 and the recurrences of the
+orders (`integrals.cylinderfunctions`). They hold on the whole plane cut along
+the negative real axis and on both sides of `0` for a real `x`, where the
+G-function forms `x*meijerg(..., x**2/4)/2`, right for `re(x) > 0` only, are
+refused (known bugs, batch 37: the integrals were unevaluated). The functions
+of the first kind keep the hypergeometric forms of the Meijer route,
+`x*hyper((1/2,), (1, 3/2), -x**2/4)` for `besselj(0, x)`, which are entire.
+The Hankel functions are not integrated: their values on the real line are
+complex, and the check of the antiderivatives tests real points.
+
+```python
+>>> from sympy_extras.functions import bessely, besselk
+>>> from sympy_extras.integrals.indefinite import indefinite_integral
+>>> indefinite_integral(besselk(0, x), x)
+pi*x*(besselk(0, x)*struvel(-1, x) + besselk(1, x)*struvel(0, x))/2
+>>> indefinite_integral(bessely(3, x), x)
+-bessely(0, x) - 2*bessely(2, x)
 
 ```
 
