@@ -454,6 +454,21 @@ The driver tries, after the Mellin method and the residues:
   transforms), each piece transformed by the other methods. The module
   is native, on the core; `sympy_extras.integrals.laplace_sympy` is its
   face on SymPy objects.
+- **Families of symbolic order** (`sympy_extras.integrals.symbolic_order`):
+  `C*x**beta*exp(-p*x)*F(x)` over `(0, oo)` for `F` a Hermite or Laguerre
+  polynomial of symbolic degree (`hermite(2*n, sqrt(t))`, A&S 29.3.46), a
+  Bessel function `J` or `I` of any order (A&S 29.3.50-29.3.53 with a
+  symbolic order) or a product of two of one argument (DLMF 10.8.3,
+  `besseli(1/2, t)**2`), a Bessel `Y` or `K` of order `n + 1/2` (`K` a
+  terminating series in `1/x`), integrated termwise as a hypergeometric
+  series and closed by `hyperexpand`; and `sin(a*t)**m`, `sinh`, `cos`, `cosh` with a
+  symbolic integer `m >= 0`, a binomial sum of exponentials summed by the
+  Chu–Vandermonde identity: `(2n)!/(4**n*s*rf(1 + I*s/(2*a), n)*rf(1 -
+  I*s/(2*a), n))` for `sin(a*t)**(2*n)`. The conditions are those of
+  convergence, the boundary of the half plane in `p` left out
+  (`conventions.md`, "Laplace transforms of families of symbolic order").
+  `elementary_bessel` writes the Bessel functions of half-odd-integer order
+  as elementary functions on the principal branches. Native, on the core.
 - **More contours** (`sympy_extras.integrals.contours`): the rectangle of
   height `2*pi/c` for `x**n*exp(k*x)*R(exp(c*x))` over the real line
   (`x**2/cosh(x)` is `pi**3/4`, `exp(a*x)/(1 + exp(x))` is `pi/sin(pi*a)`),

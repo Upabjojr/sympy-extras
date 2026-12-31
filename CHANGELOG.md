@@ -428,6 +428,32 @@ remove public functions. Breaking changes are listed here when they happen.
   (`x/((x**3 + a)*sqrt(x**2 + 1))`), and elementary integrals whose
   residues are independent over the rationals and not rational multiples
   of one another (`sqrt(2)*log(...) + log(...)`), as before.
+### Integration round 32, task MG2 (Laplace transforms of families of symbolic order)
+
+- New module `sympy_extras.integrals.symbolic_order` (native):
+  `symbolic_order_integral(f, x, 0, oo, assumptions)` integrates
+  `C*x**beta*exp(-p*x)*F(x)` (and sums of such terms) for `F` a Hermite or
+  Laguerre polynomial of symbolic degree, a Bessel function `J` or `I` of
+  any order, a product of two of them with one argument, a Bessel `Y` or
+  `K` of order `n + 1/2` with a symbolic integer `n >= 0`, or a power of
+  symbolic integer exponent of `sin`, `cos`, `sinh`, `cosh`, with the
+  condition of convergence. Termwise integration of the hypergeometric
+  series of `F`, closed by `hyperexpand`; the powers as binomial sums of
+  exponentials (Chu–Vandermonde), written as real products of rising
+  factorials for the exponents `2*n` and `2*n + 1`. Maxima's `specint`
+  tests (`rtest_hypgeo`) 64 and 65 (Hermite of degree `2*n`, `2*n + 1`;
+  before, a value for `s >= 1` only), 179 and 180 (`sin(a*t)**(2*n)`,
+  `**(2*n + 1)`), 252 (`besseli(1/2, t)**2`), 68 and 71 (`besseli` of
+  symbolic order) get their values, and 69 its value for `a < b` too.
+  `sqrt(x)*exp(-x)*besselk(1/2, x)` and `x**2*exp(-x)*besselk(3/2, x)`
+  over `(0, oo)`, which `definite_integral` gives as `0` on master (the
+  Marichev–Adamchik method), are `sqrt(2*pi)/4` and `7*pi/32` here.
+- `elementary_bessel` writes the Bessel functions `J`, `Y`, `I`, `K` of
+  half-odd-integer order as elementary functions on the principal branches
+  (`sqrt(2/pi)*sin(z)/sqrt(z)`, not `sqrt(2/(pi*z))*sin(z)`);
+  `half_integer_bessel_integral` integrates the rewritten integrand.
+- `definite_integral` does not call them yet (the hook is added at the
+  merge of the round).
 
 ### Integration round 31, task S1 (antiderivatives with error functions)
 

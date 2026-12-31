@@ -2055,6 +2055,60 @@ ConditionalValue(1/(t*(t - 1)), t > 1)
 
 ```
 
+### Laplace transforms of families of symbolic order
+
+`symbolic_order_integral` (`sympy_extras.integrals.symbolic_order`)
+integrates `C*x**beta*exp(-p*x)*F(x)` over `(0, oo)` for the families of
+symbolic order. Its choices:
+
+* A degree or an exponent must be proved a nonnegative integer from the
+  assumptions (`n` an integer with `n >= 0`, `m = 2*n + 1`), and the parity
+  of the degree of a Hermite polynomial must be known (its series is in
+  `u**2`): otherwise the function gives `None` and the other methods take
+  the integral. The order of `J` and `I` may be any number which is not
+  proved a negative integer; one which may be (a plain `nu`) gives `None`.
+  `Y` and `K` are taken for the orders `n + 1/2` and `-n - 1/2` only, `n`
+  proved a nonnegative integer, where they are finite sums (`K(c*x)` for
+  `re(c) > 0` only).
+* The condition is that of convergence at both ends, with the boundary of
+  the half plane in `p` left out: `exp(-x)*x**(mu - 1)*besseli(nu, x)`
+  converges for `re(mu + nu) > 0` and `re(mu) < 1/2` on that boundary
+  (`p = c`), but the value is given for `re(p) > abs(re(c))` only, the
+  integral staying unevaluated on the boundary. For `sin(c*x)**m` and the
+  other powers the condition is exact (a sum of exponentials with distinct
+  exponents).
+* Principal branches throughout, so that a power of a quotient keeps its
+  phase: Maxima's test 68 of `rtest_hypgeo` (A&S 29.3.50), the transform of
+  `sqrt(pi)*(t/(a - b))**(k - 1/2)*exp(-(a + b)*t/2)*besseli(k - 1/2, (a -
+  b)*t/2)`, is `gamma(k)/((s + a)**k*(s + b)**k)` for `a > b` only; for
+  `a < b` the integrand, and the value, carry `exp(2*I*pi*(k - 1/2))`
+  (written `(a - b)**(k - 1/2)*(1/(a - b))**(k - 1/2)`). Maxima's answer
+  drops it.
+* `cos(c*x)**m` and `cosh(c*x)**m` have no product formula: their
+  transform is the terminating `2F1(-m, w; w + 1; -1)` it is, and so is any
+  terminating series `hyperexpand` does not close (`hermite(2*n, sqrt(t))`
+  times a power other than `t**(-1/2)`). These are exact values with `n`
+  terms, not approximations.
+* The value at `c = 0` (`sin(0*x)**m`) is not part of the formula, which
+  divides by `c`: the condition says `Ne(c, 0)` and the isolated value gets
+  its own case from `definite_integral`.
+
+```python
+>>> from sympy_extras.core import Symbol, oo, Rational, pi, sqrt
+>>> from sympy_extras.functions import exp, sin
+>>> from sympy_extras.functions.special.bessel import besseli
+>>> from sympy_extras.integrals.symbolic_order import symbolic_order_integral
+>>> t, s, a = Symbol('t'), Symbol('s', positive=True), Symbol('a', positive=True)
+>>> n = Symbol('n', integer=True, nonnegative=True)
+>>> symbolic_order_integral(exp(-s*t)*sin(a*t)**(2*n), t, 0, oo)
+ConditionalValue(factorial(2*n)/(4**n*s*RisingFactorial(1 - I*s/(2*a), n)*RisingFactorial(1 + I*s/(2*a), n)))
+>>> print(symbolic_order_integral(exp(-s*t)*sin(a*t)**Symbol('m'), t, 0, oo))
+None
+>>> symbolic_order_integral(exp(-s*t)*besseli(Rational(1, 2), t)**2, t, 0, oo)
+ConditionalValue(-log(1 - 4/s**2)/(2*pi), s - 2 > 0)
+
+```
+
 ### The series of an indefinite integral
 
 `Integral(f, x).series(x, x0)` integrates the terms of the series of `f` at
