@@ -246,6 +246,7 @@ function (see AGENTS.md).
 | [A coefficient which is zero without being written 0](#coefficients-which-are-zero-without-being-written-0) | proved zero: no coefficient (`((1 + I)**2 - 2*I)*x = 1` has no solution); not decided: no answer | none |
 | [Symbols which do not commute, in the solvers](#symbols-which-do-not-commute-in-the-solvers) | `NotImplementedError` (`solve`), `None` (`solve_equation`, `solve_system`, `solve_linear_unique`) | none |
 | [The flags of the unknowns, in `solve_system` and with floats](#the-flags-of-the-unknowns-in-solve_system-and-with-floats) | a solution contradicting them is dropped, as in SymPy; with floats, checked at the exact roots | none |
+| [Complex exponents in `powdenest(force=True)`](#complex-exponents-in-powdenestforcetrue) | `(b**e1)**e2` denested only for an inner exponent real once the symbols are positive: `sqrt(x**I)` stays | none |
 
 ## Undefined points
 
@@ -9034,5 +9035,30 @@ as a root of `p**2 = 16.0` (sympy/sympy#32176 SP8) while it drops `4` for
 >>> p = Symbol('p', prime=True)
 >>> solve_equation(p**2 - Float(16.0), p), solve_system([p**2 - 16, y - p], [p, y])
 ([], [])
+
+```
+
+## Powers, radicals and `collect` (SymPy #32180, group B)
+
+### Complex exponents in `powdenest(force=True)`
+
+`force=True` makes the symbols behave as positive numbers. A power of a
+power `(b**e1)**e2` of a positive `b` is `b**(e1*e2)` when `e1` is real;
+for a complex `e1` it is not: `sqrt(x**I)` is `exp(I*log(x)/2)` up to the
+sign `(-1)**k`, with `k` the number of times `log(x)/(2*pi)` passes a
+half-integer, and at `x = 30` it is `-30**(I/2)`. So with `force` the
+inner exponent must be real once the symbols are taken positive: `x**y`
+under a square root is denested, `x**I` and `exp(I*x)` are not. SymPy
+denested every power of a power of a base not known negative
+(sympy/sympy#32180 SW3). The other behaviour, a formal rewriting, is
+`x**(I/2)` typed directly.
+
+```python
+>>> from sympy_extras.core import I, Symbol
+>>> from sympy_extras.functions import exp, sqrt
+>>> from sympy_extras.simplify.powsimp import powdenest
+>>> x, y = Symbol('x'), Symbol('y')
+>>> powdenest(sqrt(x**I), force=True), powdenest(sqrt(exp(I*x)), force=True), powdenest(sqrt(x**y), force=True)
+(sqrt(x**I), sqrt(exp(I*x)), x**(y/2))
 
 ```

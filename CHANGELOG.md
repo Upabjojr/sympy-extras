@@ -8,6 +8,15 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32180, group B)
+
+- `powdenest`, `powsimp` and `simplify`: `(exp(sqrt(2))*x**2)**y` was
+  `2**(y/2)` (the first term of a logarithm read as its argument; SW1).
+- `powdenest(force=True)` denests `(b**e1)**e2` only for an inner exponent
+  which is real once the symbols are positive: `sqrt(x**I)` and
+  `sqrt(exp(I*x))` were `x**(I/2)` and `exp(I*x/2)`, wrong at `x = 30` and
+  `x = 4` (SW3).
+
 ### Fixed (known bugs, batch 38)
 
 - The series of a logarithm of a quotient with floating point coefficients

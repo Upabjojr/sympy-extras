@@ -198,7 +198,12 @@ def _denest_pow(eq: Expr) -> Expr:
             cg, rg = g.as_coeff_Mul()
             glogb = _keep_coeff(cg, mul(rg, add(*[mul(a, pow(g, Integer(-1))) for a in args])))
     if _is_log(glogb) or not isinstance(glogb, Mul):
-        inner = _expr(glogb.args[0]) if glogb.args else glogb
+        # only the argument of a logarithm is a base: SymPy also read the first term of a sum
+        # whose terms have no common factor, so that (exp(sqrt(2))*x**2)**y, with the
+        # logarithm sqrt(2) + log(x**2), became 2**(y/2) (sympy/sympy#32180 SW1)
+        if not _is_log(glogb):
+            return eq
+        inner = _expr(glogb.args[0])
         if isinstance(inner, Pow) or _is_exp(inner):
             denested = _denest_pow(inner)
             db, de = denested.as_base_exp()
@@ -238,6 +243,17 @@ def powdenest(eq: ExprLike, force: bool = False, polar: bool = False) -> Expr:
     >>> from sympy_extras.functions import log
     >>> powdenest(sqrt(x**2)), powdenest((x**2*y**6)**Symbol('i', integer=True)), powdenest(exp(3*y*log(x)))
     (x, (x*y**3)**(2*i), x**(3*y))
+
+    With ``force`` the symbols are taken positive, and ``(b**e1)**e2`` is
+    ``b**(e1*e2)`` only for an inner exponent ``e1`` which is then real:
+    ``sqrt(x**I)`` stays, since for ``x = 30`` it is not ``30**(I/2)``
+    (SymPy denested it; see ``docs/conventions.md``, "Complex exponents in
+    ``powdenest(force=True)``").
+
+    >>> from sympy_extras.core import I
+    >>> z = Symbol('z')
+    >>> powdenest(sqrt(z**I), force=True), powdenest(sqrt(z**y), force=True)
+    (sqrt(z**I), z**(y/2))
     """
     from .simplify import posify
     e = to_expr(eq)
@@ -246,6 +262,11 @@ def powdenest(eq: ExprLike, force: bool = False, polar: bool = False) -> Expr:
             if not (isinstance(b, Pow) or _is_exp(b)):
                 return b.is_positive, Pow(b, ex)
             bb, be = b.as_base_exp()
+            # (b**e1)**e2 is b**(e1*e2) for a positive b only when e1 is real, with the symbols
+            # taken positive as force says: SymPy denested sqrt(p**I) to p**(I/2), whose sign is
+            # wrong at p = 30 (sympy/sympy#32180 SW3)
+            if posify(be)[0].is_extended_real is not True:
+                return False, Pow(b, ex)
             return denest(bb, mul(be, ex))
         reps: dict[Basic, Basic] = {}
         for p in e.atoms(Pow):
