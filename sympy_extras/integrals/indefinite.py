@@ -14,6 +14,11 @@ is returned.
 
 The order of the methods:
 
+0. the Bessel functions of the second kind ``bessely(n, u)`` and
+   ``besselk(n, u)`` of integer order and linear argument, in Struve
+   functions (:mod:`.cylinderfunctions`), right on the whole cut plane
+   where the G-function forms of the Meijer route hold for
+   `\operatorname{Re} u > 0` only;
 1. rational functions by Hermite reduction and the Lazard–Rioboo–Trager
    logarithmic part (:mod:`.risch.rationaltools`);
 2. radicals of a quadratic, `x^n Q^{m/2}` (:mod:`.radicals`);
@@ -1645,6 +1650,11 @@ def _exponential_sinusoid(f: Expr, x: Symbol, assumptions: Assumptions) -> Optio
     return constant * exp(q) * add(*found)
 
 
+def _cylinder_functions(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    from .cylinderfunctions import cylinder_antiderivative
+    return cylinder_antiderivative(f, x)
+
+
 def _meijer(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     from .meijerint import meijer_antiderivative
     return attempt(lambda: meijer_antiderivative(f, x), _long_budget(), native=True)
@@ -1652,7 +1662,8 @@ def _meijer(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
 
 #: the methods in the order they are tried
 METHODS: list[tuple[str, Method]] = [
-    ('derivatives', _derivatives), ('hypergeometric', _hypergeometric_power), ('half angle', _half_angle_radical),
+    ('derivatives', _derivatives), ('cylinder functions', _cylinder_functions),
+    ('hypergeometric', _hypergeometric_power), ('half angle', _half_angle_radical),
     ('tangent power', _tangent_power), ('exponential sinusoid', _exponential_sinusoid), ('rational', _rational),
     ('radicals', _radicals), ('exponential', _exponential), ('trigonometric', _trigonometric),
     ('symbolic powers', _symbolic_powers), ('shifted', _shifted),
@@ -1916,7 +1927,11 @@ def indefinite_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
     ``x > 0``. A node whose exponent varies with ``x`` leaves the integral
     unevaluated (``x*exp(x)**x``: its ``exp(x**2)/2`` holds for a real
     ``x``), and every antiderivative is checked where a node is not its
-    principal form (:func:`is_antiderivative`). A series with an order term
+    principal form (:func:`is_antiderivative`). The functions ``bessely``
+    and ``besselk`` of integer order have antiderivatives in Struve
+    functions, right on the whole cut plane (``besselj`` and ``besseli``
+    keep the hypergeometric forms of the Meijer route; the Hankel functions
+    are not integrated). A series with an order term
     in ``x`` is integrated term by term: ``O(x**n)`` at 0 gives
     ``O(x**(n + 1))`` for ``n > -1``, ``O(x**n, (x, oo))`` gives
     ``O(x**(n + 1), (x, oo))`` for ``n < -1``, and the integral of any other

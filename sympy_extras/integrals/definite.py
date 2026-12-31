@@ -370,7 +370,12 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     ``(0, oo)``, and infinities of both signs, ``1/x`` over ``(-1, 1)``,
     are left unevaluated), or the unevaluated
     :class:`~sympy_extras.integrals.integral.Integral` when no method
-    applies.
+    applies. An odd rational integrand over ``(-c, c)`` or the real line is
+    ``0`` under the exact condition that both halves converge (no
+    principal value: ``x/(x**2 + 1)`` over the line stays unevaluated), and
+    Legendre's normal forms over ``(0, 1)`` with a modulus ``m`` in the
+    parameters are ``elliptic_k(m)``, ``elliptic_e(m)``, ``elliptic_pi(n,
+    m)`` with no condition on ``m``; see ``docs/conventions.md``.
 
     Examples
     ========
@@ -1251,6 +1256,16 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
         return integrator._last(f, x, a, b)
     if a == b:
         return ConditionalValue(S.Zero)
+    if not (principal_value or finite_part or regularize):
+        # an odd rational integrand over a symmetric range: 0 where it
+        # converges, under the exact condition (known bugs, batch 37: the
+        # integral of -2*x*sin(a)/((x**2 - 2*x*sin(a) + 1)*(x**2 + 2*x*sin(a)
+        # + 1)) over the real line spent two minutes on the cases of the
+        # parameter and stayed unevaluated)
+        from .oddintegrands import odd_rational_integral
+        odd = odd_rational_integral(f, x, a, b, assumptions)
+        if odd is not None:
+            return odd
     # a singularity or a kink whose position against the endpoints the
     # assumptions do not settle: the cases of the parameters get the whole
     # time limit, and SymPy's integrate is not asked on the whole range
@@ -7149,7 +7164,7 @@ class _Integrator:
             return found
         strategies: list[Callable[[Expr, Symbol, Expr, Expr, int], Optional[ConditionalValue]]] = [
             self._table, self._table_termwise, self._elliptic_kernel, self._dirichlet, self._radicals,
-            self._quick_antiderivative, self._canonical,
+            self._quick_antiderivative, self._sine_elliptic, self._canonical,
             self._regularized_termwise,
             self._mean_value, self._elliptic, self._trigonometric, self._logarithm_over_poles]
         if _has_trigonometric(f) and _whole_periods(a, b):
@@ -9354,6 +9369,20 @@ class _Integrator:
         if value is None:
             value = beta_weight_integral(f, x, a, b)
         return None if value is None else self._finish(ConditionalValue(value))
+
+    def _sine_elliptic(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        """Legendre's normal forms over ``(0, b)``, ``0 < b <= 1``, with a
+        modulus in the parameters, by ``x = sin(theta)``
+        (:func:`.elliptic.sine_substitution`), before the Mellin method,
+        whose condition on the G-function of ``(1 - m x**2)**(+-1/2)``,
+        ``|arg(-m)| < pi``, shuts out every real ``m`` (known bugs, batch
+        37: the integral of ``sqrt(1 - t**2*x**2)/sqrt(1 - x**2)`` over
+        ``(0, 1)`` was ``elliptic_e(t**2)`` under that condition, and the
+        unevaluated integral for every real ``t``)."""
+        if a != 0 or not (f.free_symbols - {x}) or not f.has(Pow):
+            return None
+        from .elliptic import sine_substitution
+        return self._finish(sine_substitution(f, x, a, b, self.assumptions))
 
     def _elliptic(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
         """Square roots of cubics and quartics reduced to Legendre's
