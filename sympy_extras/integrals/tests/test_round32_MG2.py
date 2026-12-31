@@ -277,6 +277,49 @@ def test_bessel_families() -> None:
                  {p: Integer(4), c: HALF + I/3, nu: Rational(7, 4), mu: Integer(2), beta: HALF}])
 
 
+def test_bessel_k_of_half_odd_order() -> None:
+    # definite_integral gives 0 for both on master (Marichev-Adamchik)
+    x = Symbol('x')
+    found = _found(symbolic_order_integral(sqrt(x)*exp(-x)*besselk(HALF, x), x, 0, oo))
+    assert abs(complex(found.value.evalf(30)) - float(mpmath.sqrt(2*mpmath.pi)/4)) < 1e-13
+    found = _found(symbolic_order_integral(x**2*exp(-x)*besselk(Rational(3, 2), x), x, 0, oo))
+    assert found.value == 7*pi/32
+    # symbolic order: a terminating 2F1 in 1/x, K_{n+1/2}(c*x) ~ x**(-n - 1/2)
+    # at 0, so that t**2*K is integrable for n <= 2 only
+    for order in (n + HALF, -n - HALF):
+        found = _found(symbolic_order_integral(t**2*exp(-p*t)*besselk(order, c*t), t, 0, oo, _COUNT + [c > 0]))
+        for m in (0, 1, 2):
+            _agrees(found, lambda u, v: u**2*mpmath.exp(-v[p]*u)*mpmath.besselk(_integer(v, n) + 0.5, v[c]*u),
+                    [{n: Integer(m), p: Integer(2), c: Integer(1)},
+                     {n: Integer(m), p: -HALF + 2*I, c: Integer(1)},
+                     {n: Integer(m), p: Integer(3), c: Rational(7, 3)}])
+        assert not _holds(found.condition, {n: Integer(3), p: Integer(2), c: Integer(1)})
+    # the conditions at both ends, just inside and just outside
+    found = _found(symbolic_order_integral(t**beta*exp(-p*t)*besselk(HALF, t), t, 0, oo))
+    values: dict[Symbol, Expr] = {beta: Integer(0)}
+    assert _holds(found.condition, _at(values, p, Rational(-99, 100)))
+    assert not _holds(found.condition, _at(values, p, Rational(-101, 100)))
+    values = {p: Integer(1)}
+    assert _holds(found.condition, _at(values, beta, Rational(-49, 100)))
+    assert not _holds(found.condition, _at(values, beta, Rational(-51, 100)))
+    # K is not a polynomial in 1/x for another order, nor for re(c) <= 0
+    assert symbolic_order_integral(exp(-p*t)*besselk(nu, t), t, 0, oo) is None
+    assert symbolic_order_integral(exp(-p*t)*besselk(HALF, c*t), t, 0, oo) is None
+
+
+def test_bessel_y_of_half_odd_order() -> None:
+    for order, numeric in ((n + HALF, 0.5), (-n - HALF, -0.5)):
+        found = _found(symbolic_order_integral(t**2*exp(-p*t)*bessely(order, c*t), t, 0, oo, _COUNT))
+        sign = 1 if numeric > 0 else -1
+        for m in (0, 1, 2):
+            _agrees(found, lambda u, v: u**2*mpmath.exp(-v[p]*u)*mpmath.bessely(sign*(_integer(v, n) + 0.5),
+                                                                              v[c]*u),
+                    [{n: Integer(m), p: Integer(2), c: Integer(1)},
+                     {n: Integer(m), p: Integer(3), c: Rational(-4, 3)}])
+    found = _found(symbolic_order_integral(sqrt(t)*exp(-s*t)*bessely(HALF, t), t, 0, oo))
+    assert (found.value - (-sqrt(2)*s/(sqrt(pi)*(s**2 + 1)))).simplify() == 0
+
+
 def test_bessel_conditions_just_inside_and_outside() -> None:
     found = _found(symbolic_order_integral(exp(-p*t)*besseli(nu, c*t), t, 0, oo, [nu > -1]))
     values: dict[Symbol, Expr] = {c: Integer(2), nu: HALF}

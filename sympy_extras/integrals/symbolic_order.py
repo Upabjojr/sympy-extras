@@ -1,7 +1,8 @@
 r"""Laplace transforms of families of symbolic order: integrals over
 `(0, \infty)` of `C x^{\beta} e^{-p x} f(x)` where `f` is an orthogonal
 polynomial of symbolic degree, a Bessel function or a product of two of
-them, or a power of symbolic exponent of a sine or a hyperbolic sine.
+them, `Y` and `K` of half-odd-integer order `\pm(n + 1/2)`, or a power of
+symbolic exponent of a sine, a cosine or a hyperbolic function.
 
 **Termwise integration of a hypergeometric series.** Each family is a
 hypergeometric series in a power of `x`,
@@ -29,8 +30,7 @@ closed by :func:`~sympy_extras.simplify.hyperexpand.hyperexpand` where it
 can be (a terminating series with a symbolic number of terms is left as
 it is otherwise: it is the exact value). The series of the families:
 
-* Hermite of even and odd degree (DLMF 18.5.? in the form of [AS]_ 22.5.56,
-  22.5.57): `H_{2n}(u) = (-1)^n \frac{(2n)!}{n!}\, {}_1F_1(-n; \tfrac12; u^2)`,
+* Hermite of even and odd degree ([AS]_ 22.5.56, 22.5.57): `H_{2n}(u) = (-1)^n \frac{(2n)!}{n!}\, {}_1F_1(-n; \tfrac12; u^2)`,
   `H_{2n+1}(u) = (-1)^n \frac{(2n+1)!}{n!}\, 2u\, {}_1F_1(-n; \tfrac32; u^2)`,
   for `u = c x^{1/2}` or `u = c x`;
 * Laguerre (DLMF 18.5.12): `L_m^{(\alpha)}(u) = \frac{(\alpha + 1)_m}{m!}\,
@@ -43,7 +43,20 @@ it is otherwise: it is the exact value). The series of the families:
   `J_\mu(u) J_\nu(u) = \frac{(u/2)^{\mu + \nu}}{\Gamma(\mu + 1)\Gamma(\nu +
   1)}\, {}_2F_3(\tfrac{\mu + \nu + 1}{2}, \tfrac{\mu + \nu + 2}{2}; \mu + 1,
   \nu + 1, \mu + \nu + 1; -u^2)`, and `I_\mu I_\nu` with `+u^2` (the
-  series of the product of the two series, whose inner sums are the same).
+  series of the product of the two series, whose inner sums are the same);
+* `Y_{\pm(n + 1/2)}` for an integer `n \ge 0`, symbolic: `Y_{n + 1/2} =
+  (-1)^{n + 1} J_{-n - 1/2}` and `Y_{-n - 1/2} = (-1)^n J_{n + 1/2}`
+  (DLMF 10.2.3, the cosine of the order being zero);
+* `K_{\pm(n + 1/2)}(c x)`, `\operatorname{Re} c > 0`, a terminating series
+  in `1/x` (DLMF 10.49.12 with the coefficients 10.49.1):
+  `K_{n + 1/2}(z) = \sqrt{\pi/(2z)}\, e^{-z} \sum_{j=0}^{n} \frac{(-n)_j
+  (n + 1)_j}{j!} \bigl(-\tfrac{1}{2z}\bigr)^j`, whose moments
+  `\Gamma(\mu - j)/(p + c)^{\mu - j} = \Gamma(\mu) (-1)^j (p +
+  c)^{j - \mu}/(1 - \mu)_j` give `\Gamma(\mu) (p + c)^{-\mu}\, {}_2F_1(-n, n
+  + 1; 1 - \mu; -(p + c)/(2c))`, `\mu = \beta + 1/2`, for `\operatorname{Re}
+  (\mu - n) > 0` (the finite sum itself for a numeric `n`, also when `1 -
+  \mu` is a nonpositive integer; a symbolic `n` with such a `\mu` is
+  refused).
 
 A terminating series (the Hermite and Laguerre polynomials, `a_1 = -n`
 with `n` a nonnegative integer, proved from the assumptions) is a finite
@@ -97,7 +110,8 @@ the condition `\operatorname{Re}(p - \alpha) > 0`, `\operatorname{Re}(p -
 `0`, the first term of the series being nonzero) and `\operatorname{Re}(p
 - \rho) > 0` for the exponential rates `\rho` of the family (`0` for a
 polynomial or a function of `x^{1/2}`, `\pm c` for `I_\nu(c x)`, `\pm i c`
-for `J_\nu(c x)`, twice these for a product); the boundary of that half
+for `J_\nu(c x)` and `Y_\nu(c x)`, `-c` for `K_\nu(c x)`, twice these for
+a product; `\operatorname{Re}(\mu - n) > 0` for `K_{n + 1/2}`); the boundary of that half
 plane, where some of these integrals converge conditionally, is left out
 (the integral stays unevaluated there). A sum of such terms is integrated
 term by term, under the conjunction of their conditions.
@@ -133,14 +147,18 @@ ConditionalValue((-1)**n*sqrt(pi)*(1 - 1/s)**n*factorial(2*n)/(sqrt(s)*factorial
 ConditionalValue(factorial(2*n)/(4**n*s*RisingFactorial(1 - I*s/(2*a), n)*RisingFactorial(1 + I*s/(2*a), n)))
 >>> symbolic_order_integral(exp(-s*t)*besselj(0, a*t)**2, t, 0, oo)
 ConditionalValue(2*elliptic_k(-4*a**2/s**2)/(pi*s))
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras.functions.special.bessel import besselk
+>>> symbolic_order_integral(t**2*exp(-t)*besselk(Rational(3, 2), t), t, 0, oo)
+ConditionalValue(7*pi/32)
 
 References
 ==========
 
 .. [AS] M. Abramowitz, I. A. Stegun, *Handbook of Mathematical
    Functions*, Dover, 1965, sections 22.5 and 29.3.
-.. [DLMF] *NIST Digital Library of Mathematical Functions*, sections 10.2,
-   10.8, 10.16, 10.25, 10.39, 15.4, 18.5.
+.. [DLMF] *NIST Digital Library of Mathematical Functions*, sections
+   10.2, 10.8, 10.16, 10.25, 10.39, 10.47, 10.49, 15.4, 18.5.
 """
 from __future__ import annotations
 
@@ -150,6 +168,7 @@ from typing import Final, Optional
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
+from sympy_extras.assumptions.refine import refine
 from sympy_extras.core.add import Add, add, sub
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
@@ -198,9 +217,11 @@ class _Kernel:
 
 @dataclass(frozen=True)
 class _Series:
-    """``lead*x**power*sum_j prod((upper)_j)/(prod((lower)_j)*j!)*(argument*x**step)**j``,
+    """``lead*x**power*exp(-shift*x)*sum_j prod((upper)_j)/(prod((lower)_j)*j!)*(argument*x**step)**j``,
     with the exponential rates of the function at infinity: it is
-    ``O(exp(max Re(rate)*x))`` there, and no smaller bound holds."""
+    ``O(exp(max Re(rate)*x))`` there, and no smaller bound holds. A negative
+    ``step`` (``-1``, a series in ``1/x``) comes with the index ``last`` of
+    its last term (a terminating series)."""
     lead: Expr
     power: Expr
     upper: tuple[Expr, ...]
@@ -208,6 +229,8 @@ class _Series:
     argument: Expr
     step: int
     rates: tuple[Expr, ...]
+    shift: Expr = S.Zero
+    last: Optional[Expr] = None
 
 
 def _linear(e: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
@@ -289,7 +312,7 @@ def _hermite(m: Expr, u: Expr, x: Symbol, assumptions: Assumptions) -> Optional[
         return None
     c, r = found
     step = mul(TWO, r)
-    if not (isinstance(step, Integer) and 1 <= step <= 2):
+    if not (isinstance(step, Integer) and int(step) in (1, 2)):
         return None
     for parity in (0, 1):
         n = div(sub(m, parity), TWO)
@@ -347,6 +370,45 @@ def _bessel(kind: type[Basic], nu: Expr, u: Expr, x: Symbol, assumptions: Assump
     return _Series(lead, mul(r, nu), (), (lower,), argument, step, rates)
 
 
+def _half_odd_order(nu: Expr, assumptions: Assumptions) -> Optional[Expr]:
+    """``n >= 0`` with ``nu = n + 1/2`` or ``nu = -n - 1/2``, proved."""
+    for n in (sub(nu, HALF), sub(neg(nu), HALF)):
+        if _nonnegative_integer(n, assumptions):
+            return n
+    return None
+
+
+def _bessel_k(nu: Expr, u: Expr, x: Symbol, assumptions: Assumptions) -> Optional[_Series]:
+    """``besselk(n + 1/2, c*x)`` for an integer ``n >= 0`` (``K`` is even in
+    the order) and ``re(c) > 0``: ``sqrt(pi/(2*z))*exp(-z)*2F0(-n, n + 1;;
+    -1/(2*z))``, a terminating series in ``1/x`` (DLMF 10.49.12, 10.47.9,
+    the coefficients 10.49.1)."""
+    found = monomial(u, x)
+    n = _half_odd_order(nu, assumptions)
+    if found is None or found[1] != 1 or n is None:
+        return None
+    c = found[0]
+    if not (_true(gt(c, 0), assumptions) or _true(gt(re(c), 0), assumptions)):
+        return None
+    return _Series(sqrt(div(pi, mul(TWO, c))), neg(HALF), (neg(n), add(n, ONE)), (),
+                   neg(div(ONE, mul(TWO, c))), -1, (neg(c),), c, n)
+
+
+def _bessel_y(nu: Expr, u: Expr, x: Symbol, assumptions: Assumptions) -> Optional[_Series]:
+    """``bessely(n + 1/2, z) = (-1)**(n + 1)*besselj(-n - 1/2, z)`` and
+    ``bessely(-n - 1/2, z) = (-1)**n*besselj(n + 1/2, z)`` (DLMF 10.2.3, the
+    cosine of the order zero) for an integer ``n >= 0``."""
+    for n, sign in ((sub(nu, HALF), ONE), (sub(neg(nu), HALF), Integer(-1))):
+        if _nonnegative_integer(n, assumptions):
+            series = _bessel(BesselJ, neg(nu), u, x, assumptions)
+            if series is None:
+                return None
+            factor = mul(pow(Integer(-1), n), neg(sign))
+            return _Series(mul(factor, series.lead), series.power, series.upper, series.lower, series.argument,
+                           series.step, series.rates)
+    return None
+
+
 def _bessel_product(kind: type[Basic], mu: Expr, nu: Expr, u: Expr, x: Symbol,
                     assumptions: Assumptions) -> Optional[_Series]:
     """``besselj(mu, u)*besselj(nu, u)`` or the same with ``besseli`` for
@@ -397,6 +459,10 @@ def _series(factors: tuple[Expr, ...], x: Symbol, assumptions: Assumptions) -> O
             return _laguerre(as_expr(f.args[0]), as_expr(f.args[1]), as_expr(f.args[2]), x, assumptions)
         if isinstance(f, (BesselJ, BesselI)):
             return _bessel(type(f), as_expr(f.args[0]), as_expr(f.args[1]), x, assumptions)
+        if isinstance(f, BesselK):
+            return _bessel_k(as_expr(f.args[0]), as_expr(f.args[1]), x, assumptions)
+        if isinstance(f, BesselY):
+            return _bessel_y(as_expr(f.args[0]), as_expr(f.args[1]), x, assumptions)
         if isinstance(f, Pow) and f.exp == 2 and isinstance(f.base, (BesselJ, BesselI)):
             nu = as_expr(f.base.args[0])
             return _bessel_product(type(f.base), nu, nu, as_expr(f.base.args[1]), x, assumptions)
@@ -426,15 +492,50 @@ def _closed(e: Expr) -> Expr:
     return e if expanded.has(ExpPolar) else expanded
 
 
-def _transform(series: _Series, kernel: _Kernel) -> ConditionalValue:
-    """The termwise Laplace transform of the series times the kernel."""
-    p = kernel.rate
+def _right_half_plane(e: Expr, assumptions: Assumptions) -> Boolean:
+    """``re(e) > 0``, the real part simplified under the assumptions
+    (``re(s - I*(2*n + 1)*a)`` is ``s`` for real ``s``, ``a`` and ``n``)."""
+    return gt(as_expr(refine(re(e), assumptions)), 0)
+
+
+def _coefficient(series: _Series, j: int) -> Expr:
+    """The coefficient of ``x**(power + step*j)`` in the series."""
+    J = Integer(j)
+    return mul(*[rf(a, J) for a in series.upper], *[pow(rf(b, J), -1) for b in series.lower],
+               pow(factorial(J), -1), pow(series.argument, J))
+
+
+def _transform(series: _Series, kernel: _Kernel, assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """The termwise Laplace transform of the series times the kernel: the
+    moments ``gamma(mu + r*j)/P**(mu + r*j)`` of ``x**(mu - 1 + r*j)*exp(-P*x)``,
+    ``P = p + shift``; for ``r = -1``, ``gamma(mu - j) = gamma(mu)*(-1)**j/(1 -
+    mu)_j``, the term ``j`` integrable at 0 when ``re(mu - j) > 0``."""
+    P = add(kernel.rate, series.shift)
     mu = add(kernel.power, series.power, ONE)
     r = series.step
-    upper = series.upper + tuple(div(add(mu, Integer(i)), Integer(r)) for i in range(r))
-    z = mul(series.argument, Integer(r**r), pow(p, Integer(-r)))
-    value = mul(kernel.constant, series.lead, gamma(mu), pow(p, neg(mu)), _closed(hyper(upper, series.lower, z)))
-    condition = and_(gt(re(mu), 0), *[gt(re(sub(p, rate)), 0) for rate in series.rates])
+    lowest = mu
+    if r > 0:
+        upper = series.upper + tuple(div(add(mu, Integer(i)), Integer(r)) for i in range(r))
+        lower = series.lower
+        z = mul(series.argument, Integer(r**r), pow(P, Integer(-r)))
+    elif r == -1 and series.last is not None:
+        lowest = sub(mu, series.last)
+        if isinstance(series.last, Integer):
+            # a finite sum, also when 1 - mu is a pole of the series
+            total = add(*[mul(_coefficient(series, j), gamma(sub(mu, Integer(j))), pow(P, sub(Integer(j), mu)))
+                          for j in range(int(series.last) + 1)])
+            condition = and_(_right_half_plane(lowest, assumptions),
+                             *[_right_half_plane(sub(kernel.rate, rate), assumptions) for rate in series.rates])
+            return ConditionalValue(mul(kernel.constant, series.lead, total), condition)
+        if not _not_a_pole(sub(ONE, mu), assumptions):
+            return None
+        upper, lower = series.upper, series.lower + (sub(ONE, mu),)
+        z = neg(mul(series.argument, P))
+    else:
+        return None
+    value = mul(kernel.constant, series.lead, gamma(mu), pow(P, neg(mu)), _closed(hyper(upper, lower, z)))
+    condition = and_(_right_half_plane(lowest, assumptions),
+                     *[_right_half_plane(sub(kernel.rate, rate), assumptions) for rate in series.rates])
     return ConditionalValue(value, condition)
 
 
@@ -504,14 +605,14 @@ def _binomial_exponentials(kernel: _Kernel, x: Symbol, assumptions: Assumptions)
             value = mul(pow(lead, m), factorial(m), pow(mul(shifted, rf(add(w, ONE), m)), -1))
     else:
         value = mul(pow(lead, m), div(_closed(hyper((neg(m), w), (add(w, ONE),), Integer(-zeta))), shifted))
-    condition = and_(ne(c, 0), gt(re(shifted), 0), gt(re(add(p, alpha)), 0))
+    condition = and_(ne(c, 0), _right_half_plane(shifted, assumptions), _right_half_plane(add(p, alpha), assumptions))
     return ConditionalValue(mul(kernel.constant, value), condition)
 
 
 def _families(f: Expr, x: Symbol) -> bool:
     """Whether ``f`` has a factor of one of the families."""
     for node in preorder_traversal(f):
-        if isinstance(node, (Hermite, Laguerre, AssocLaguerre, BesselJ, BesselI)) and node.has(x):
+        if isinstance(node, (Hermite, Laguerre, AssocLaguerre, BesselJ, BesselI, BesselK, BesselY)) and node.has(x):
             return True
         if isinstance(node, Pow) and type(node.base) in _BINOMIALS and not node.exp.is_number and node.has(x):
             return True
@@ -528,7 +629,7 @@ def _term_integral(term: Expr, x: Symbol, assumptions: Assumptions) -> Optional[
     series = _series(kernel.factors, x, assumptions)
     if series is None:
         return None
-    return _transform(series, kernel)
+    return _transform(series, kernel, assumptions)
 
 
 def symbolic_order_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
