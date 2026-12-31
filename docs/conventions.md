@@ -208,6 +208,9 @@ function (see AGENTS.md).
 | [Families of solutions inside other families](#families-of-solutions-inside-other-families) | dropped (`(1, 0, z)` beside `(1, y, z)`) | none |
 | [Zeros at the poles of a denominator](#zeros-at-the-poles-of-a-denominator) | solutions (`1/tan(c) = 0` at `pi/2`); not a root of a factor at a pole of another | none |
 | [Transcendental equations in `solve_system`; roots refuted by positive parameters](#the-substitution-method-of-solve_system-and-its-options) | only complete answers; SymPy's choice with `cases=False` | `principal=True`; `every_branch=True` |
+| [A coefficient which is zero without being written 0](#coefficients-which-are-zero-without-being-written-0) | proved zero: no coefficient (`((1 + I)**2 - 2*I)*x = 1` has no solution); not decided: no answer | none |
+| [Symbols which do not commute, in the solvers](#symbols-which-do-not-commute-in-the-solvers) | `NotImplementedError` (`solve`), `None` (`solve_equation`, `solve_system`, `solve_linear_unique`) | none |
+| [The flags of the unknowns, in `solve_system` and with floats](#the-flags-of-the-unknowns-in-solve_system-and-with-floats) | a solution contradicting them is dropped, as in SymPy; with floats, checked at the exact roots | none |
 
 ## Undefined points
 
@@ -7150,5 +7153,83 @@ ImageSet(Lambda(_n, (4*_n*pi, 4*_n*pi)), Integers)
 {(-2*I*pi, -2*I*pi), (2*I*pi, 2*I*pi)}
 >>> solve([exp(x) - 1, x*y - 2*pi*I], [x, y])
 ImageSet(Lambda(_n, (2*_n*I*pi, 1/_n)), Complement(Integers, {0}))
+```
+
+
+## Linear systems and coefficients (SymPy #32176, group A)
+
+### Coefficients which are zero without being written 0
+
+A coefficient in which the unknowns do not occur may be zero without being
+written `0`: `(1 + I)**2 - 2*I`, `sin(1)**2 + cos(1)**2 - 1`, `sin(2) -
+2*sin(1)*cos(1)`, `(a + 1)**2 - a**2 - 2*a - 1`. Before a solver divides by
+such a coefficient, or drops it as a factor, it asks
+`sympy_extras._numeric.vanishes`, which is the core's `equals(0)` under the
+time limit: a coefficient proved zero is no coefficient (the term goes, the
+degree drops), one shown not to be identically zero (a value at a point of
+its symbols well above the noise) is divided by, and when neither is shown
+the equation is left unsolved rather than answered with a division by zero
+(`zoo`, or the root `-1/0`) or a lost family. An equation which is zero
+identically has every number for solution in `solve`; `solve_equation`
+answers `[]` for it, as for `0 = 0` (SymPy's convention for an identity).
+
+```python
+>>> from sympy_extras.core import I, symbols
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.assumptions.solve import solve
+>>> from sympy_extras.solvers.solvers import solve_equation, solve_system
+>>> x, y, a = symbols('x y a')
+>>> solve(((1 + I)**2 - 2*I)*x - 1, x), solve(((a + 1)**2 - a**2 - 2*a - 1)*x, x)
+(EmptySet, Complexes)
+>>> solve([sin(1)*x + sin(2)*y - 1, x + 2*cos(1)*y - 1], [x, y])
+EmptySet
+>>> solve_system([x + y - 1, x + (sin(a)**2 + cos(a)**2)*y - 1], [x, y])
+[{x: 1 - y}]
+>>> solve_equation(((a + 1)**2 - a**2 - 2*a - 1)*x, x)
+[]
+
+```
+
+The alternative, taking every coefficient which is not written `0` for a
+nonzero one (SymPy's `solve_linear`, `linsolve`), divides by zero on these
+inputs (sympy/sympy#32176 SL3, SL5, SL6); a coefficient with parameters
+which is shown not to be identically zero is still divided by, as in any
+generic answer (`a*x = 1` has the solution `1/a`; `cases=True` gives the
+case `a = 0`).
+
+### Symbols which do not commute, in the solvers
+
+The solvers work over the complex numbers, where the factors of a product
+commute: an equation with symbols which do not commute (`A*X*B = 1` with
+`Symbol('X', commutative=False)`) is not solved. `solve` raises
+`NotImplementedError`, and `solve_equation`, `solve_system` and
+`solve_linear_unique` return `None`. They used to take the factors for
+commuting ones: `solve` answered `EmptySet` for `A*X*B = 1`, which
+`X = A**(-1)*B**(-1)` solves, and `solve_linear_unique` gave `B*A**(-1)`
+for `A*X = B` (sympy/sympy#32176 SL8; SymPy's `linear_coeffs` reorders
+the factors likewise).
+
+```python
+>>> A, B, X = symbols('A B X', commutative=False)
+>>> solve_equation(A*X - B, X) is None
+True
+
+```
+
+### The flags of the unknowns, in `solve_system` and with floats
+
+As SymPy's `solve`, `solve_system` drops a solution which contradicts the
+assumptions of an unknown: `p**2 = 16` has no solution for a prime `p`.
+With floats, the flags are checked at the exact roots of the equation
+whose floats are the rational numbers they store, then the roots are
+written with floats: `4.0` is not known not to be prime, so SymPy keeps it
+as a root of `p**2 = 16.0` (sympy/sympy#32176 SP8) while it drops `4` for
+`p**2 = 16`.
+
+```python
+>>> from sympy_extras.core import Float, Symbol
+>>> p = Symbol('p', prime=True)
+>>> solve_equation(p**2 - Float(16.0), p), solve_system([p**2 - 16, y - p], [p, y])
+([], [])
 
 ```

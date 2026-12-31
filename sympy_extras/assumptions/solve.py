@@ -4028,6 +4028,14 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     (docs/conventions.md, "Systems and single equations (SymPy #32176,
     group B)").
 
+    A coefficient which is zero without being written ``0``
+    (``(1 + I)**2 - 2*I``, ``sin(1)**2 + cos(1)**2 - 1``) is no coefficient:
+    ``((1 + I)**2 - 2*I)*x = 1`` has no solution, and an equation left
+    unsolved where this is not decided. Symbols which do not commute
+    (``Symbol('X', commutative=False)``) raise ``NotImplementedError``
+    (docs/conventions.md, "Coefficients which are zero without being
+    written 0", "Symbols which do not commute, in the solvers").
+
     Only exact solutions are returned: ``solve`` never gives a decimal
     approximation of a root, and it may leave a problem unsolved (an
     exception, an unevaluated set) even when numerical solutions exist. The
@@ -4170,6 +4178,11 @@ def _solve(equations: Union[Statement, Sequence[Statement]],
         unknowns = list(symbols)
     if not unknowns:
         raise ValueError("no unknown to solve for")
+    if any(u.is_commutative is False for u in unknowns) or any(
+            isinstance(item, Basic) and any(s.is_commutative is False for s in item.free_symbols) for item in items):
+        # (the products of non-commutative symbols were taken for numbers: A*X*B = 1 had no solution,
+        # sympy/sympy#32176 SL8)
+        raise NotImplementedError("symbols which do not commute are not supported")
     digits = _float_digits(statements)
     if digits is not None:
         # a float is the rational number it stores (the policy of the matrices): the exact statements

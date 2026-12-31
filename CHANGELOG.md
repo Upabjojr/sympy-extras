@@ -32,6 +32,38 @@ remove public functions. Breaking changes are listed here when they happen.
   images.
 - Behaviour decisions in `docs/conventions.md` ("Systems and single
   equations (SymPy #32176, group B)").
+### Fixed (SymPy #32176, group A)
+
+- A coefficient which is zero without being written `0` (`(1 + I)**2 -
+  2*I`, `sin(1)**2 + cos(1)**2 - 1`, `sin(2) - 2*sin(1)*cos(1)`, `log(6) -
+  log(2) - log(3)`, `(a + 1)**2 - a**2 - 2*a - 1`, a polynomial in a
+  Cardano root which vanishes) is no coefficient for `solve`,
+  `solve_equation`, `solve_system` and `solveset_rational`: they divided
+  by it or dropped it as a factor. `solve(((1 + I)**2 - 2*I)*x - 1, x)`
+  raised `ZeroDivisionError` (now `EmptySet`), `solve(H*x, x)` was `{0}`
+  for `H = (a + 1)**2 - a**2 - 2*a - 1` (now `Complexes`), the
+  inconsistent system `[sin(1)*x + sin(2)*y - 1, x + 2*cos(1)*y - 1]` had
+  the solution `(zoo, zoo)` (now `EmptySet`), and `[x + y - 1, x + (sin(a)**2
+  + cos(a)**2)*y - 1]` the point `(1, 0)` for the line `(1 - y, y)`. The
+  test is the new `sympy_extras._numeric.vanishes` (the core's
+  `equals(0)`; for a number with functions, `cos(2*pi/9)`, the minimal
+  polynomial first); where it decides nothing the equation is left
+  unsolved (sympy/sympy#32176 SL3, SL5, SL6).
+- Symbols which do not commute: `solve` raises `NotImplementedError` (it
+  answered `EmptySet` for `A*X*B = 1`), `solve_equation`, `solve_system`
+  and `solve_linear_unique` return `None` (the last gave `B*A**(-1)` for
+  `A*X = B`; the others raised `AttributeError`) (SL8).
+- `solve_system` drops the solutions which contradict the assumptions of
+  an unknown, as SymPy's `solve` does (`p = 4` solved `p**2 = 16` for a
+  prime `p`); `solve_equation` with floats checks them at the exact roots
+  (`4.0` was kept for `p**2 = 16.0`) (SP8).
+- `solve_system` writes a value proved zero as `0` and gives a point
+  once: the 9 points of `[(y**3 - 3*y + 1)*(y**3 - 4*y + 1), (y**3 - 4*y +
+  1)*(x**2 - 1), (y**3 - 3*y + 1)*x, x*(x**2 - 1)]` were 12, `x = 0` being
+  written `sqrt(h)` and `-sqrt(h)` for a vanishing polynomial `h` in a
+  Cardano root (SP1).
+- Behaviour decisions in `docs/conventions.md` ("Linear systems and
+  coefficients").
 
 ### Solvers round, task PC (parametric cases over the complex numbers)
 
