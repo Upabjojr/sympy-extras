@@ -532,6 +532,11 @@ class Exp(DefinedFunction):
         return None
 
     def as_numer_denom(self) -> tuple[Expr, Expr]:
+        # PORTED FROM SYMPY: sympy/functions/elementary/exponential.py:ExpBase.as_numer_denom
+        # (a noncommutative exponential is no denominator: exp(-a)*b was b/exp(a), recombined as b*exp(-a)
+        # by normal and radsimp, sympy/sympy#32180 ST2 and ST5)
+        if self.is_commutative is False:
+            return (self, Integer(1))
         arg = self.args[0]
         # (not the sign of a positive argument: for a negative symbol g, exp(g) was 1/exp(-g) and exp(-g)
         # was 1/exp(g) again, and abs_(exp(g)) never ended)
