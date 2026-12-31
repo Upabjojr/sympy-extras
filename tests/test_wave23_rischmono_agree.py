@@ -334,8 +334,9 @@ def test_not_elementary_over_other_monomials(Dt: Expr, f: Expr) -> None:
 
 
 def test_unknown_special_polynomials_are_refused() -> None:
-    # (t**3 + x, the example before round 30, is decided: algebraic_solutions.py)
-    assert _separate(_over(t**3 + x*t + 1), t) == 'NotImplementedError'
+    # (t**3 + x, the example before round 30, is decided: algebraic_solutions.py;
+    # t**3 + x*t + 1 since round 32: specials.no_algebraic_solution_orbits)
+    assert _separate(_over(t**3 + 1/x), t) == 'NotImplementedError'
 
 
 def test_integrate_other_monomial() -> None:

@@ -96,10 +96,12 @@ ERF_FOUND: Final[Sequence[Expr]] = (
 ERF_NONE: Final[Sequence[Expr]] = (
     exp(-x**2)/x, exp(-x**2)*log(x), exp(-x**2)/(exp(x) + 1), x**2*exp(-x**2)*log(x), exp(x)*exp(-x**2)/x**2,
     x*exp(-x**2)/(x**2 + 1), exp(-x**2)*atan(x), exp(-x**2)*tan(x), exp(-x**3), exp(x)/x, 1/log(x), erf(x)/x,
-    erf(x)/x**2, erf(x)**3, exp(-2*x**2)*erf(x), exp(-x**2)*erf(x)/x, exp(-y*x**2)/x, exp(-x)/x**Rational(1, 3))
+    erf(x)/x**2, erf(x)**3, exp(-2*x**2)*erf(x), exp(-x**2)*erf(x)/x, exp(-y*x**2)/x, exp(-x)/x**Rational(1, 3),
+    # undecided before round 32
+    exp(-log(x)**2)/(x + 1), exp(-x**2)*erf(x)/(exp(x) + 1), log(2)*erf(x)/x)
 
 ERF_UNDECIDED: Final[Sequence[Expr]] = (
-    exp(-log(x)**2)/(x + 1), exp(-x**2)*erf(x)/(exp(x) + 1), exp(-x)/(sqrt(x)*sqrt(x + 1)), log(2)*erf(x)/x)
+    exp(-log(x)**2)*log(x + 1), exp(-x**2)*erf(x)/(exp(-x**2) + 1), exp(-x)/(sqrt(x)*sqrt(x + 1)))
 
 
 @pytest.mark.parametrize('f', ERF_FOUND, ids=str)

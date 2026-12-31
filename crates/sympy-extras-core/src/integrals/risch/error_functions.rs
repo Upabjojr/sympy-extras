@@ -1320,7 +1320,12 @@ fn prepare(f: &Basic, x: &Basic) -> PolyResult<Result<Prepared, String>> {
 fn independent(prepared: &Prepared) -> PolyResult<bool> {
     let mut base: DifferentialExtension = with_integrand(&prepared.base, &zero())?;
     let space: Option<CAffine> = elementary_space(&zero(), &prepared.derivatives, &mut base)?;
-    Ok(space.is_some_and(|s| s.point.iter().chain(s.basis.iter().flatten()).all(RationalFunction::is_zero)))
+    Ok(space.is_some_and(|s| {
+        s.point
+            .iter()
+            .chain(s.basis.iter().flatten())
+            .all(RationalFunction::is_zero)
+    }))
 }
 
 /// `e` with the generators of the tower replaced by their functions of `x`, and the
@@ -1427,6 +1432,15 @@ fn radical_substitution(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic
     }
     let root: Basic = pw(&base, &inverse(&degree)?)?;
     Ok(Some((g, u, root)))
+}
+
+/// Whether the error functions of the integrand `f` are proved independent, `None` when `f`
+/// has no tower (`_independent(_prepare(f, x))`, for the comparison tests).
+pub fn independent_error_functions(f: &Basic, x: &Basic) -> PolyResult<Option<bool>> {
+    match prepare(f, x)? {
+        Ok(prepared) => independent(&prepared).map(Some),
+        Err(_) => Ok(None),
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1736,8 +1750,8 @@ mod tests {
 
     #[test]
     fn independent_error_functions() {
-        let prepared = prepare(&parse("erf(x)*erf(2*x)*erf(x + 1)"), &parse("x")).unwrap();
-        assert!(independent(&prepared.unwrap_or_else(|why| panic!("{}", why))).unwrap());
+        let f: Basic = parse("erf(x)*erf(2*x)*erf(x + 1)");
+        assert_eq!(independent_error_functions(&f, &parse("x")).unwrap(), Some(true));
     }
 
     #[test]

@@ -236,7 +236,13 @@ fn split(f: &Basic, x: &Basic) -> PolyResult<Option<Radicals>> {
     }
     let elements = || -> PolyResult<(RationalFunction, Vec<RationalFunction>)> {
         let r: RationalFunction = RationalFunction::from_expr(&h)?;
-        Ok((r, bases.iter().map(RationalFunction::from_expr).collect::<PolyResult<_>>()?))
+        Ok((
+            r,
+            bases
+                .iter()
+                .map(RationalFunction::from_expr)
+                .collect::<PolyResult<_>>()?,
+        ))
     };
     let (mut r, bs) = match elements() {
         Ok(found) => found,
@@ -782,9 +788,7 @@ fn split_exponentials(
             }
         }
     }
-    let r: Basic = reference
-        .div(&RationalFunction::from_int(&denominator))?
-        .as_expr()?;
+    let r: Basic = reference.div(&RationalFunction::from_int(&denominator))?.as_expr()?;
     Ok(Some(ExponentialSplit { base, n, s, r, terms }))
 }
 
@@ -1394,10 +1398,7 @@ fn rde_in_kummer(field: &KummerField, m: i64, a: &[RationalFunction]) -> PolyRes
         let mut polys: Vec<TowerPoly> = Vec::new();
         for e in entries {
             let Some(cleared) = TowerPoly::from_element(&e.mul(&common)?, t)? else {
-                return Err(PolyError::Value(format!(
-                    "the common denominator does not clear {}",
-                    e
-                )));
+                return Err(PolyError::Value(format!("the common denominator does not clear {}", e)));
             };
             polys.push(cleared);
         }
@@ -1468,10 +1469,7 @@ fn integrate_exponential(f: &Basic, x: &Basic, split: &ExponentialSplit) -> Poly
     };
     let n: i64 = field.n as i64;
     let y: Basic = pw(&split.base, &small_rational(1, n))?;
-    let v: Basic = mul(&[
-        split.r.clone(),
-        pw(&split.base, &small_rational(split.s as i64, n))?,
-    ])?;
+    let v: Basic = mul(&[split.r.clone(), pw(&split.base, &small_rational(split.s as i64, n))?])?;
     let theta = |m: i64| -> R { exp(&mul(&[int(m), v.clone()])?) };
     // the coefficient of theta**m as it is written in the integrand
     let coefficient = |m: i64| -> R {

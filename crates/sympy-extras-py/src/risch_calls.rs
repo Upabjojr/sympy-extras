@@ -11,8 +11,9 @@ use sympy_extras_core::integrals::risch::risch::{self, DifferentialExtension, Ex
 use sympy_extras_core::integrals::risch::tower::{RationalFunction, TowerPoly};
 use sympy_extras_core::integrals::risch::{
     algebraic, algebraic_exponential as exponential, algebraic_primitive as primitive, algebraic_solutions, arcs,
-    cancellation, constants, error_functions, hyperbolic, logarithmic_integrals, logderivative as ld, nonlinear,
-    parametric as elementary, polylogarithms, prde, radical_tower, ratsols, rde, riccati, specials,
+    cancellation, constants, error_functions, hyperbolic, logarithmic_integrals, logderivative as ld,
+    mixed_exponential, nonlinear, parametric as elementary, polylogarithms, prde, radical_tower, ratsols, rde, riccati,
+    specials,
 };
 use sympy_extras_core::numbers::Rat;
 use sympy_extras_core::polys::functionfields::function_field;
@@ -326,6 +327,9 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
                     .collect(),
             )
         }),
+        "no_algebraic_solution_orbits" => boolean(specials::no_algebraic_solution_orbits(de)?),
+        // (the index of a monomial of the tower)
+        "is_liouvillian_level" => boolean(specials::is_liouvillian_level(de, n(0)? as usize)?),
         "no_algebraic_solutions" => boolean(algebraic_solutions::no_algebraic_solutions(de)?),
         "prde_special_denom" => {
             let (a, b, g, h) = prde::prde_special_denom(&p(0)?, &p(1)?, &p(2)?, &fractions(3)?, de, None)?;
@@ -455,7 +459,9 @@ fn decision(antiderivative: Option<Basic>, verdict: Basic, reason: &str) -> Basi
 /// substitutions, hyperbolic arguments)`; `(field_factors, e)`. The integrators over
 /// radicals: `(radical_tower, f, x, handle_first, rewrite_complex, conds)`,
 /// `(algebraic, f, x)`, `(parameter_cases, f, x, generic, Tuple(parts), conds)`, `(by_conic, f, x)`, `(primitive_over_curve, f, x)`,
-/// `(algebraic_exponential, f, x, stage)` -> `Tuple(ans, i)`; `(third_kind_part, g, x)`,
+/// `(algebraic_exponential, f, x, stage)`, `(mixed_radicals, f, x)`, `(exponential_of_radical,
+/// f, x)`, `(risch_integrate_partial, f, x)` -> `Tuple(ans, i)`;
+/// `(mixed_exponential_antiderivative, f, x)`; `(independent_error_functions, f, x)`; `(third_kind_part, g, x)`,
 /// `(limited_integrate, g, Tuple(etas), x)` -> `Tuple(b, Tuple(c))`, `(radical_degree,
 /// Tuple(exprs), x)`, `(whole_third_kind_part, g, x)`, `(rewrite_radical, e, base, symbol, q)`,
 /// `(radical_coordinates, Tuple(exprs), x)` -> the pairs `Tuple(Tuple(numerator),
@@ -602,6 +608,22 @@ pub(crate) fn risch_forms(a: &[Basic]) -> R {
                 other => return Err(PolyError::Value(format!("unknown stage {}", other))),
             };
             integral(exponential::integrate_algebraic_exponential(&a[1], &a[2], stage)?)
+        }
+        "mixed_radicals" => integral(mixed_exponential::integrate_mixed_radicals(
+            &a[1],
+            &a[2],
+            "log",
+            None,
+            "piecewise",
+        )?),
+        "exponential_of_radical" => integral(mixed_exponential::integrate_exponential_of_radical(&a[1], &a[2])?),
+        "mixed_exponential_antiderivative" => {
+            mixed_exponential::mixed_exponential_antiderivative(&a[1], &a[2])?.unwrap_or_else(none)
+        }
+        "risch_integrate_partial" => integral(risch::risch_integrate_partial(&a[1], &a[2])?),
+        // whether the error functions of the integrand are proved independent (NONE: no tower)
+        "independent_error_functions" => {
+            error_functions::independent_error_functions(&a[1], &a[2])?.map_or_else(none, boolean)
         }
         "third_kind_part" => integral(primitive::third_kind_part(&a[1], &a[2])?),
         "limited_integrate" => match primitive::limited_integrate_on_curve(&a[1], a[2].args(), &a[3])? {
