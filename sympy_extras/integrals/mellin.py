@@ -92,7 +92,7 @@ from sympy_extras.core.numbers import Integer, Rational, oo, pi
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.complexes import abs_ as Abs, arg as arg_
+from sympy_extras.functions.elementary.complexes import abs_ as Abs, arg as arg_, re
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import Acosh, Asinh, Cosh, Sinh
 from sympy_extras.functions.elementary.miscellaneous import max_ as Max, min_ as Min
@@ -222,10 +222,19 @@ class GammaQuotient:
             bases.append((base, coefficient * q_))
         numerator = [(a + b * p_, b * q_) for a, b in self.numerator]
         denominator = [(a + b * p_, b * q_) for a, b in self.denominator]
+        # the strip is one of Re s: it moves by the real part of p, and an
+        # infinite end stays infinite (the bug: x**b*exp(-x) with a complex
+        # b had the strip (-b, -b + oo), sympy/sympy#32173 MH10)
+        shift = re(p_)
+
+        def moved(end: Expr) -> Expr:
+            if end == oo or end == -oo:
+                return end if q_.p > 0 else -end
+            return (end - shift) / q_
         if q_.p > 0:
-            lower, upper = (self.lower - p_) / q_, (self.upper - p_) / q_
+            lower, upper = moved(self.lower), moved(self.upper)
         else:
-            lower, upper = (self.upper - p_) / q_, (self.lower - p_) / q_
+            lower, upper = moved(self.upper), moved(self.lower)
         return GammaQuotient(constant, bases, numerator, denominator, lower, upper,
                              self.condition, _replaced(self.extra, _S, p_ + q_ * _S))
 
@@ -1296,7 +1305,10 @@ def mellin_transform(f: ExprLike, x: Symbol, s: Symbol) -> Optional[MellinTransf
         if len(steps) == 1 and len(factors) == 2:
             [kernel] = [factor for factor in factors if factor != steps[0]]
             match = mellin_kernel(kernel, x, cutoff=cutoff)
-            if match is not None:
+            # only a kernel which carries the cut itself: exp(-c*x) beside
+            # Heaviside(x - 1) was given the transform of exp(-c*x) alone,
+            # gamma(s)/c**s for c**(-s)*uppergamma(s, c) (sympy/sympy#32173 MH8)
+            if match is not None and match.cutoff:
                 cut = match.quotient()
                 return MellinTransform(constant*cut.as_expr(s), cut.strip, cut.condition)
     product = decompose_integrand(f_, x)
