@@ -45,7 +45,11 @@ integer, or each value of a parameter which makes a term degenerate
 ($\cos ax$ at $a = n$), gets its own case, ``Eq(n, 1)`` first, the value
 computed at the point rather than taken as a limit; the values of $n$
 which are not integers ($\sin(x/2)$: $n = 1/2$) need none. The mean
-$a_0$ is computed separately, with its cases on the parameters.
+$a_0$ is computed separately, with its cases on the parameters. The
+coefficients are given in normal form; the exponentials at the ends of a
+symmetric interval, which come in pairs $e^{\pm pL}$, are written with
+$\cosh pL$ and $\sinh pL$ when that is shorter ($2\sinh(\pi)/\pi$ for
+$e^x$ on $(-\pi, \pi)$).
 
 At a point of discontinuity the series converges to the mean of the
 one-sided limits of the periodic extension (Dirichlet; at the ends of
@@ -688,7 +692,30 @@ def _simplified(e: Expr) -> Expr:
         return piecewise(*pairs)
     if e.has(Piecewise):
         return e
-    return _presented(normal_form(e))
+    plain = _presented(normal_form(e))
+    hyperbolic = _hyperbolic(e)
+    if hyperbolic is None:
+        return plain
+    rewritten = _presented(normal_form(hyperbolic))
+    return rewritten if len(str(rewritten)) < len(str(plain)) else plain
+
+
+def _hyperbolic(e: Expr) -> Optional[Expr]:
+    """``e`` with ``exp(u) = cosh(u) + sinh(u)`` when its exponentials come
+    in pairs ``exp(u)``, ``exp(-u)`` (the ends of a symmetric interval:
+    ``exp(pi) - exp(-pi)`` is ``2*sinh(pi)``), ``None`` otherwise."""
+    from sympy_extras.core.numbers import E
+    from sympy_extras.functions.elementary.hyperbolic import cosh, sinh
+    powers: dict[Basic, Expr] = {node: as_expr(node.args[0]) for node in e.atoms(Exp) if isinstance(node, Exp)}
+    if e.has(E):
+        powers[E] = Integer(1)
+    if not powers:
+        return None
+    exponents = {expand(u) for u in powers.values()}
+    if any(expand(-u) not in exponents for u in exponents):
+        return None
+    rules: dict[Basic, Basic] = {node: cosh(u) + sinh(u) for node, u in powers.items()}
+    return as_expr(e._xreplace_evaluated(rules))
 
 
 def _presented(e: Expr) -> Expr:

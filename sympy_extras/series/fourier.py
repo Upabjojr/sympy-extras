@@ -687,6 +687,24 @@ def _times_wave(coefficient: Expr, wave: Expr) -> Expr:
     return piecewise(*pairs)
 
 
+def _factored(e: Expr) -> Expr:
+    """``e`` with the common factors of its numerator taken out, branch by
+    branch in a ``Piecewise`` (the forms of the definite integrals:
+    ``2*(-1)**n*(6 - pi**2*n**2)/(pi**3*n**3)``)."""
+    from sympy_extras.core.exprtools import factor_terms
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    if isinstance(e, Piecewise):
+        pairs: list[tuple[Expr, Boolean]] = []
+        for pair in e.args:
+            value, condition = pair.args
+            if not isinstance(value, Expr) or not isinstance(condition, Boolean):
+                raise TypeError('invalid Piecewise %s' % (e,))
+            pairs.append((_factored(value), condition))
+        return piecewise(*pairs)
+    numerator, denominator = e.as_numer_denom()
+    return as_expr(factor_terms(numerator))/denominator
+
+
 def _closed_form(f: Expr, lims: Tuple, n: Dummy) -> Optional[FourierSeries]:
     """The series from the coefficients of
     :func:`~sympy_extras.series.fouriercoefficients.fourier_coefficients`
@@ -707,12 +725,12 @@ def _closed_form(f: Expr, lims: Tuple, n: Dummy) -> Optional[FourierSeries]:
     if reflected is not None and f == -reflected:
         an = SeqFormula(_ZERO, (1, oo))
     else:
-        an = SeqFormula(_times_wave(found.an, cos(angle)), (n, 1, oo))
+        an = SeqFormula(_times_wave(_factored(found.an), cos(angle)), (n, 1, oo))
     if reflected is not None and f == reflected and f != -reflected:
         bn = SeqFormula(_ZERO, (1, oo))
     else:
-        bn = SeqFormula(_times_wave(found.bn, sin(angle)), (n, 1, oo))
-    return FourierSeries(f, lims, (found.a0/2, an, bn))
+        bn = SeqFormula(_times_wave(_factored(found.bn), sin(angle)), (n, 1, oo))
+    return FourierSeries(f, lims, (_factored(found.a0)/2, an, bn))
 
 
 # PORTED FROM SYMPY: sympy/series/fourier.py:fourier_series

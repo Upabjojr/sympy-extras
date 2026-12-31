@@ -211,6 +211,16 @@ def test_fourier_coefficients_with_a_parameter_in_the_frequency() -> None:
 def test_fourier_coefficients_of_exponentials_and_hyperbolic_functions() -> None:
     # NotImplementedError ("not a polynomial") before
     check_coefficients(fourier_coefficients(exp(x), x, (-pi, pi)), mpmath.exp, -float(mpmath.pi), float(mpmath.pi))
+    # the exponentials at the ends of a symmetric interval in hyperbolic form, as from the definite integrals
+    assert fourier_coefficients(exp(x), x, (-pi, pi)).a0 == 2*sinh(pi)/pi
+    assert fourier_coefficients(cosh(x), x, (-1, 1)).a0 == 2*sinh(1)
+    hyperbolic = fourier_series(exp(x), (x, -pi, pi))
+    assert isinstance(hyperbolic, FourierSeries)
+    assert hyperbolic.truncate(2) == sinh(pi)/pi + sin(x)*sinh(pi)/pi - cos(x)*sinh(pi)/pi
+    # the numerators with their common factors taken out, as from the definite integrals
+    cubic = fourier_series(x**3, (x, -1, 1))
+    assert isinstance(cubic, FourierSeries)
+    assert str(cubic.truncate(1)) == '-2*(6 - pi**2)*sin(pi*x)/pi**3'
     check_coefficients(fourier_coefficients(sinh(2*x), x, (0, 1)), lambda t: mpmath.sinh(2*t), 0.0, 1.0)
     check_coefficients(fourier_coefficients(cos(x)**3*exp(x), x, (-pi, pi)), lambda t: mpmath.cos(t)**3*mpmath.exp(t),
                        -float(mpmath.pi), float(mpmath.pi))

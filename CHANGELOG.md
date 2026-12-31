@@ -21,11 +21,15 @@ remove public functions. Breaking changes are listed here when they happen.
   bounded by `x > c` as well as `x < c` (Piecewise writes `x < c` as `c >
   x`, which was refused), breakpoints with parameters (`Min`/`Max` when
   their order is not decided, or `assumptions=[c < 2*pi]`). It only took
-  polynomials before (whose coefficients keep their forms).
+  polynomials before (whose coefficients keep their forms); the
+  exponentials at the ends of a symmetric interval are written with `sinh`
+  and `cosh` (`exp(x)` on `(-pi, pi)`: `a0 = 2*sinh(pi)/pi`).
 - `fourier_series` uses these closed forms first: `x*sin(x)`,
   `abs(sin(x))`, `cos(a*x)`, `x**2*sin(x)` came back after about 100 s
   with an unevaluated `Integral` in the coefficients, and now in a second
   with their cases; other functions still go through `definite_integral`.
+  The series which worked before keep their terms (the Rust agree tests
+  pass unchanged).
 - New: `half_range_coefficients`, `fourier_sine_series`,
   `fourier_cosine_series` (the half-range series on `(0, L)`),
   `fourier_sum_at` and `FourierSeries.sum_at` (the sum of the series at a
