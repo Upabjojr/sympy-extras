@@ -31,7 +31,7 @@ from typing import Callable, Optional
 
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.numbers import EulerGamma, I, Integer, Rational, pi
+from sympy_extras.core.numbers import ComplexInfinity, EulerGamma, I, Integer, Rational, pi
 from sympy_extras.core.symbol import Symbol
 
 __all__ = ['rules']
@@ -480,6 +480,12 @@ def _li(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optiona
         if z.is_extended_real is True and c.is_negative is True or _negative_on_the_side(z - 1, x, cdir):
             loglog = log(-log(z))
         return _ns(EulerGamma + loglog + add(*s), x, n, logx, cdir) + order(log(z)**terms, x)
+    if z0.is_finite is False and not isinstance(z0, ComplexInfinity):
+        # not SymPy's (the function itself): li(z) = Ei(log(z)) at an infinite argument, on the scale of log(z)
+        from sympy_extras.functions._asymptotic_rules import li_at_infinity
+        found = li_at_infinity(z, z0, n, x)
+        if found is not None:
+            return found
     if z0.is_zero is True or z0.is_finite is not True:
         return f
     return _generic(f, x, n, logx, cdir)
@@ -909,6 +915,96 @@ def _trig(name: str) -> Callable[[Expr], Expr]:
     return table[name]
 
 
+# own code: the beta function at a pole of gamma (DLMF 5.12.1)
+def _beta(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """``beta(a, b) = gamma(a)*gamma(b)/gamma(a + b)`` where ``a``, ``b`` or
+    ``a + b`` tends to ``0, -1, ...`` (SymPy: PoleError, as for ``beta(x,
+    2)`` at 0, which is ``1/x - 1 + ...``); ``None`` elsewhere."""
+    from sympy_extras.functions._leading_terms import _at_a_pole
+    from sympy_extras.functions.special.gamma_functions import gamma
+    a, b = _arg(f), _arg(f, len(f.args) - 1)
+    if not any(_at_a_pole(e, x, cdir) for e in (a, b, a + b)):
+        return None
+    from sympy_extras.core.function import expand
+    found = _ns(gamma(a) * gamma(b) / gamma(a + b), x, n, logx, cdir)
+    o = found.getO()
+    # (the coefficients of the product of three series, expanded: x*((1 - EulerGamma)**2 - EulerGamma*(-1 +
+    # EulerGamma) + EulerGamma) is x)
+    return expand(found.removeO()) + (o if o is not None else Integer(0))
+
+
+# own code: the Taylor series next to a branch cut, from the side whose value the function does not take on it
+#: the cuts of the functions: the index of the argument, the ends of the cut (``None`` for an infinite end) and
+#: the side whose value the function takes on it (1 from above, -1 from below, 0 the mean of both, which is real)
+_CUTS: dict[str, tuple[tuple[int, Optional[Expr], Optional[Expr], int], ...]] = {
+    'EiNode': ((0, None, ZERO, 0),), 'LiNode': ((0, None, ZERO, 1), (0, ZERO, Integer(1), 0)),
+    'LogGamma': ((0, None, ZERO, 1),), 'Expint': ((1, None, ZERO, 1),), 'LowerGamma': ((1, None, ZERO, 1),),
+    'UpperGamma': ((1, None, ZERO, 1),), 'CiNode': ((0, None, ZERO, 1),), 'ChiNode': ((0, None, ZERO, 1),),
+    'Zeta': ((1, None, ZERO, 1),), 'PolyLog': ((1, Integer(1), None, -1),), 'LerchPhi': ((0, Integer(1), None, -1),),
+}
+
+
+def beside_cut(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """The series of ``f`` where its argument tends to an inner point of
+    its cut from the side whose value ``f`` does not take there (``None``
+    elsewhere): the generic expansion is the one of the side taken,
+    through the value at the point (``Ei(-1 + I*x)`` had the constant
+    ``Ei(-1)``, which is real, for ``Ei(-1) + I*pi``, ``polylog(2, 2 +
+    I*x)`` that of ``polylog(2, 2 - I*x)``). By Schwarz' reflection
+    ``f(conjugate(z)) = conjugate(f(z))``, the other parameters real,
+    from the series of the other side; for a function which takes the
+    mean of both sides (``Ei``, ``li`` on ``(0, 1)``) the jump ``I*pi``
+    is added (DLMF 6.2.6, 6.2.8)."""
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.functions.elementary._series import approach_side
+    from sympy_extras.functions.elementary.complexes import conjugate, im
+    args = [_e(a) for a in f.args]
+    for index, low, high, convention in _CUTS.get(type(f).__name__, ()):
+        if index >= len(args):
+            continue
+        z = args[index]
+        if not z.has(x) or any(a.has(x) or a.is_extended_real is not True for j, a in enumerate(args) if j != index):
+            continue
+        z0 = _limit_dir(z, x, cdir)
+        if not (z0.is_number and z0.is_extended_real is True and z0.is_finite is True
+                and (low is None or (z0 - low).is_positive is True)
+                and (high is None or (high - z0).is_positive is True)):
+            continue
+        side = approach_side(z, x, cdir, im)
+        if side is None or side == 0 or side == convention:
+            return None
+        if convention == 0:
+            mean = _generic(f, x, n, logx, cdir)
+            return None if mean is None else mean + side*I*pi
+        t = Dummy('t', positive=True)
+        reflected_args = list(args)
+        reflected_args[index] = _e(conjugate(_e(z.subs(x, t))).subs(t, x))
+        series = _ns(_e(f._evaluated(tuple(reflected_args))), x, n, logx, cdir)
+        o = series.getO()
+        body = series.removeO()
+        back: dict[Basic, Basic] = {t: x}
+        moved: dict[Basic, Basic] = {x: t}
+        if logx is not None:
+            # (logx stands for log(x), real)
+            real_log = Dummy('L', real=True)
+            moved[logx] = real_log
+            back[real_log] = logx
+        conjugated = _e(conjugate(_e(body.subs(moved))).subs(back))
+        return conjugated if o is None else conjugated + o
+    return None
+
+
+def _with_cuts(rule: Rule) -> Rule:
+    def checked(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+        found = beside_cut(f, x, n, logx, cdir)
+        return found if found is not None else rule(f, x, n, logx, cdir)
+    return checked
+
+
+def _no_rule(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    return None
+
+
 def rules() -> dict[str, Rule]:
     """The series rules by class name."""
     found: dict[str, Rule] = {
@@ -922,10 +1018,12 @@ def rules() -> dict[str, Rule]:
         'Frac': _frac, 'PolyLog': _polylog, 'LowerGamma': _lowergamma, 'UpperGamma': _uppergamma,
         'BesselJ': lambda f, x, n, logx, cdir: _bessel_ji(f, x, n, logx, cdir, False),
         'BesselI': lambda f, x, n, logx, cdir: _bessel_ji(f, x, n, logx, cdir, True),
-        'BesselY': _bessel_y, 'BesselK': _bessel_k,
+        'BesselY': _bessel_y, 'BesselK': _bessel_k, 'Beta': _beta,
     }
     for name in ('SiNode', 'CiNode', 'ShiNode', 'ChiNode'):
         found[name] = _trig_integral_rule(_trig(name))
+    for name in _CUTS:
+        found[name] = _with_cuts(found.get(name, _no_rule))
     return found
 
 

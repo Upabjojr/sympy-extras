@@ -268,6 +268,9 @@ class Zeta(DefinedFunction):
         expanded = self._at_infinity(x, 0, cdir)
         if expanded is not None:
             return expanded[0].as_leading_term(x, logx=logx, cdir=cdir)
+        hurwitz = self._symbolic_order_at_infinity(x, cdir)
+        if hurwitz is not None:
+            return hurwitz.as_leading_term(x, logx=logx, cdir=cdir)
         vanishing = self._first_term_at_a_zero(x)
         if vanishing is not None:
             return vanishing.as_leading_term(x, logx=logx, cdir=cdir)
@@ -303,6 +306,28 @@ class Zeta(DefinedFunction):
             terms.append(term)
             rising = mul(rising, add(s, Integer(2*k - 1)), add(s, Integer(2*k)))
             k += 1
+
+    def _symbolic_order_at_infinity(self, x: Symbol, cdir: Expr) -> Optional[Expr]:
+        """``a**(1 - s)/(s - 1)``, the first term of DLMF 25.11.43, where
+        ``a`` goes to an infinity off the negative axis and ``s`` (not 1)
+        is not a rational number (``_at_infinity`` takes those); ``None``
+        otherwise (task AS1)."""
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.core.limits import limit
+        from sympy_extras.functions._asymptotic_rules import ray
+        if len(self._args) < 2:
+            return None
+        s, a = self._args[0], self._args[1]
+        if isinstance(s, Rational) or x in s.free_symbols or x not in a.free_symbols or sub(s, ONE).is_zero is True:
+            return None
+        try:
+            point = limit(a, x, ZERO, '-' if cdir.is_negative is True else '+')
+        except (NotImplementedError, PoleError, ValueError):
+            return None
+        r = ray(point)
+        if r is None or r.compare(ONE) != -1:
+            return None
+        return div(pow(a, sub(ONE, s)), sub(s, ONE))
 
     def _first_term_at_a_zero(self, x: Symbol) -> Optional[Expr]:
         """The first term of Taylor's series in ``a`` which is not zero,
@@ -360,6 +385,22 @@ class Zeta(DefinedFunction):
                 constant = mul(Integer(-1), digamma(a))
             parts.append(div(mul(Integer((-1)**k), constant, pow(distance, Integer(k))), Integer(integer_factorial(k))))
         return add(add(*parts)._eval_nseries(x, n, logx, cdir), order(pow(x, Integer(n)), x))
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """DLMF 25.11.43 as ``a`` goes to an infinity off the negative axis
+        with ``s`` not 1 (not SymPy's, which has none; a rational ``s`` and
+        the positive direction are expanded by :meth:`_eval_nseries` first;
+        :func:`~sympy_extras.functions._asymptotic_rules.hurwitz_at_infinity`),
+        the Dirichlet series of ``zeta(s)`` as ``s`` goes to ``+oo``
+        (:func:`~sympy_extras.functions._asymptotic_rules.riemann_at_infinity`)."""
+        from sympy_extras.functions._asymptotic_rules import hurwitz_at_infinity, riemann_at_infinity
+        found: Optional[Expr] = None
+        if len(self._args) == 2 and x in self._args[1].free_symbols:
+            found = hurwitz_at_infinity(self._args[0], self._args[1], args0[1], n, x, logx)
+        elif len(self._args) == 1 or self._args[1] == ONE:
+            # (and the Dirichlet series as s goes to +oo)
+            found = riemann_at_infinity(self._args[0], args0[0], n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         s = values[0]
@@ -722,6 +763,12 @@ class PolyLog(DefinedFunction):
         if x in z.free_symbols:
             at = limit(z, x, Integer(0), '-' if cdir.is_negative is True else '+')
             if at.is_finite is not True:
+                # (for a positive integer order, the polynomial in log(-z) of the inversion formula; task AS1)
+                from sympy_extras.functions._asymptotic_rules import polylog_at_infinity
+                s0 = self._args[0]
+                expansion = None if s0.has(x) else polylog_at_infinity(s0, z, at, 1, x, logx)
+                if expansion is not None:
+                    return expansion.removeO().as_leading_term(x, logx=logx, cdir=cdir)
                 raise NotImplementedError('polylog has no leading term where its argument is infinite')
         # not SymPy's: at the argument 1 the function is zeta(s) for re(s) > 1 only (polylog(1/2, x) had the
         # limit zeta(1/2) = -1.46 at 1 from below, where it grows like sqrt(pi)/sqrt(1 - x))
@@ -786,6 +833,15 @@ class PolyLog(DefinedFunction):
         if argindex == 2:
             return div(polylog(sub(s, ONE), z), z)
         return DefinedFunction.fdiff(self, argindex)
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The inversion formula for a positive integer order as the
+        argument goes to an infinity (not SymPy's, which has none;
+        :func:`~sympy_extras.functions._asymptotic_rules.polylog_at_infinity`)."""
+        from sympy_extras.functions._asymptotic_rules import polylog_at_infinity
+        s, z = self._args
+        found = None if s.has(x) else polylog_at_infinity(s, z, args0[1], n, x, logx)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         s, z = values
@@ -940,6 +996,17 @@ class LerchPhi(DefinedFunction):
                 return leading
         if self._vanishing_argument(x):
             return pow(a, mul(Integer(-1), s))
+        if x in a.free_symbols and not z.has(x) and not s.has(x):
+            # (as a goes to oo: a**(-s)/(1 - z), the first term of the binomial series; task AS1)
+            from sympy_extras.core.coreerrors import PoleError
+            from sympy_extras.core.limits import limit
+            from sympy_extras.functions._asymptotic_rules import lerch_at_infinity
+            try:
+                point = limit(a, x, ZERO, '-' if cdir.is_negative is True else '+')
+            except (NotImplementedError, PoleError, ValueError):
+                point = ZERO
+            if lerch_at_infinity(z, s, a, point, 1, x, logx) is not None:
+                return mul(pow(a, mul(Integer(-1), s)), div(ONE, sub(ONE, z))).as_leading_term(x, logx=logx, cdir=cdir)
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
     def _vanishing_argument(self, x: Symbol) -> bool:
@@ -968,6 +1035,15 @@ class LerchPhi(DefinedFunction):
                 whole = mul(pow(z, mul(Integer(-1), a)), expansion)
                 return add(whole._eval_nseries(x, n, logx, cdir), order(pow(x, Integer(n)), x))
         return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The binomial series in ``1/a`` as ``a`` goes to ``oo`` with
+        ``|z| <= 1``, ``z != 1`` (not SymPy's, which has none;
+        :func:`~sympy_extras.functions._asymptotic_rules.lerch_at_infinity`)."""
+        from sympy_extras.functions._asymptotic_rules import lerch_at_infinity
+        z, s, a = self._args
+        found = lerch_at_infinity(z, s, a, args0[2], n, x, logx)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         try:

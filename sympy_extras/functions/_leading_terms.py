@@ -206,6 +206,11 @@ def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         # x*(digamma(I*x) - log(x) - I*pi/2) at oo was -oo*I, it is I/2)
         if (c.is_positive is True or (c.is_number and c.is_extended_real is False)) and ex == n_o:
             return log(c) + n_o * lx
+        if c.is_extended_negative is True:
+            # not SymPy's: on the negative axis digamma(z) = digamma(1 - z) - pi*cot(pi*z) has the poles of the
+            # cotangent, and no leading term (digamma(-1/x) had -log(x))
+            from sympy_extras.core.coreerrors import PoleError
+            raise PoleError('%s has no leading term on the negative axis' % (f,))
         return n_o * lx
     at = _at_zero(_arg(f, 1), x, cdir)
     if isinstance(n, Integer) and n >= 0 and isinstance(at, Integer) and at <= 0:
@@ -261,6 +266,13 @@ def _erf(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
             return Integer(1)
         if within_sector(-arg0, Rational(1, 4), closed=True):
             return Integer(-1)
+        # not SymPy's (erf(oo*I), the value oo*I): between those sectors exp(-z**2) grows, -exp(-z**2)/(sqrt(pi)*z)
+        # leads (DLMF 7.12.1)
+        from sympy_extras.functions._asymptotic_rules import ray
+        r = ray(arg0)
+        if r is not None and r.compare(Rational(1, 4)) == 1 and r.compare(Rational(3, 4)) == -1:
+            from sympy_extras.functions.elementary.exponential import exp
+            return -exp(-_arg(f)**2) / (sqrt(pi) * arg)
     return _same(f, arg0)
 
 
@@ -390,6 +402,19 @@ def _ei(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         if c.is_positive is True and ex.is_integer is True and cdir.is_negative is True:
             return term - ex * I * pi
         return term - (I * pi if _re_negative(direction) else Integer(0))
+    from sympy_extras.functions._asymptotic_rules import ray
+    r = ray(x0)
+    if r is not None and r.upper() in (1, -1):
+        # not SymPy's (the function itself): off the real axis Ei(z) = I*pi*sign(im(z)) - E1(-z), whose constant
+        # leads in the left half-plane and on the imaginary axis (Ei(I/x) tends to I*pi), exp(z)/z in the right
+        # one (DLMF 6.12.2)
+        side = r.upper()
+        position = r.compare(Rational(1, 2))
+        if position is not None and side is not None:
+            if position >= 0:
+                return side * I * pi
+            from sympy_extras.functions.elementary.exponential import exp
+            return exp(_arg(f)) / arg
     assert isinstance(f, DefinedFunction)
     return _generic_leading_term(f, x, logx, cdir)
 
@@ -426,6 +451,12 @@ def _even_integral(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr
     if arg0.is_zero is True:
         return _log_term(arg, x, logx)
     if arg0.is_finite is True:
+        # not SymPy's: on the cut (-oo, 0) from below the value is the conjugate of the one taken there
+        # (Ci(-1 - I*x) had Ci(-1), Ci(-1) - 2*I*pi is the limit; task AS1)
+        from sympy_extras.functions._series_rules import beside_cut
+        other_side = beside_cut(f, x, 1, logx, cdir)
+        if other_side is not None and other_side.removeO().is_zero is not True:
+            return other_side.removeO()
         return _same(f, arg0)
     return f
 
@@ -735,6 +766,43 @@ def singularity_side_positive(d: Expr, x: Symbol, cdir: Expr) -> bool:
     if cdir == -1:
         coefficient = coefficient * Integer(-1)**exponent
     return coefficient.is_negative is not True
+
+
+def _at_a_pole(e: Expr, x: Symbol, cdir: Expr) -> bool:
+    """Whether ``e`` tends to ``0, -1, -2, ...`` at ``x = 0``, a pole of ``gamma``."""
+    from sympy_extras.core.coreerrors import PoleError
+    if not e.has(x):
+        return False
+    try:
+        at = _limit_dir(e, x, _re_negative(cdir))
+    except (NotImplementedError, PoleError, ValueError):
+        return False
+    return isinstance(at, Integer) and at.p <= 0
+
+
+# own code: the beta function at a pole and at infinity (DLMF 5.12.1, 5.11.12)
+def beta_leading_term(a: Expr, b: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """The leading term of ``beta(a, b)``: that of
+    ``gamma(a)*gamma(b)/gamma(a + b)`` where an argument or their sum tends
+    to a pole of ``gamma``, ``gamma(b)*a**(-b)`` where ``a`` goes to an
+    infinity off the negative axis with ``b`` fixed; ``None`` otherwise."""
+    from sympy_extras.functions._asymptotic_rules import ray
+    from sympy_extras.functions.special.gamma_functions import gamma
+    if any(_at_a_pole(e, x, cdir) for e in (a, b, a + b)):
+        return (gamma(a) * gamma(b) / gamma(a + b)).as_leading_term(x, logx=logx, cdir=cdir)
+    if x in b.free_symbols and x not in a.free_symbols:
+        a, b = b, a
+    if x in b.free_symbols or x not in a.free_symbols:
+        return None
+    from sympy_extras.core.coreerrors import PoleError
+    try:
+        point = _limit_dir(a, x, _re_negative(cdir))
+    except (NotImplementedError, PoleError, ValueError):
+        return None
+    r = ray(point)
+    if r is None or r.compare(Integer(1)) != -1:
+        return None
+    return gamma(b) * _lead(a**(-b), x, logx, cdir)
 
 
 def rules() -> dict[str, Rule]:

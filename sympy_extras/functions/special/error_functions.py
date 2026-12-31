@@ -118,6 +118,13 @@ def _erf_aseries(f: DefinedFunction, n: int, args0: Sequence[Expr], x: Symbol, l
             # (not SymPy's, which has 1 at -oo too: (erf(1/x) + 1)/x had the limit -oo at 0 from the left)
             end = ONE if isinstance(args0[0], Infinity) else MINUS_ONE
             return end - (exp(-z**2) / sqrt(pi)) * add(*s, order(1 / z**newn, x))
+    # not SymPy's (PoleError): the other directions, erf = 1 - erfc with the constant of the sector
+    from sympy_extras.functions._asymptotic_rules import erfc_at_infinity
+    z = f.args[0]
+    assert isinstance(z, Expr)
+    found = erfc_at_infinity(z, args0[0], n, x)
+    if found is not None:
+        return ONE - found
     return DefinedFunction._eval_aseries(f, n, args0, x, logx)
 
 
@@ -258,11 +265,18 @@ class Erfi(_ErrorFunction):
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
         from sympy_extras.core.order import order
         from sympy_extras.functions.combinatorial.factorials import factorial2
+        z = self._args[0]
         if isinstance(args0[0], (Infinity, NegativeInfinity)):
-            # (the function is odd; SymPy has the expansion at oo only)
-            z = self._args[0]
+            # (the function is odd; SymPy has the expansion at oo only, with the constant -I of the sector
+            # above the real axis: on the axis, where the function is real, the constant is 0, the one of
+            # erfc(I*y) = 1 - I*erfi(y) on its Stokes line, see _asymptotic_rules)
             s = [factorial2(Integer(2 * k - 1)) / (Integer(2)**k * z**(2 * k + 1)) for k in range(n)]
-            return (-I if isinstance(args0[0], Infinity) else I) + (exp(z**2) / sqrt(pi)) * add(*s, order(1 / z**n, x))
+            return (exp(z**2) / sqrt(pi)) * add(*s, order(1 / z**n, x))
+        # not SymPy's (PoleError): erfi(z) = -I*erf(I*z) in the other directions
+        from sympy_extras.functions._asymptotic_rules import erfc_at_infinity
+        found = erfc_at_infinity(mul(I, z), mul(I, args0[0]), n, x)
+        if found is not None:
+            return mul(MINUS_ONE, I, sub(ONE, found))
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
 
     def fdiff(self, argindex: int) -> Expr:
@@ -489,7 +503,10 @@ class Expint(DefinedFunction):
             nu, z = self._args
             s = [MINUS_ONE**k * rf(nu, Integer(k)) / z**k for k in range(n)]
             return (exp(-z) / z) * add(*s, order(1 / z**n, x))
-        return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        # not SymPy's (PoleError): the same series in the other directions of the principal sheet (DLMF 8.20.2)
+        from sympy_extras.functions._asymptotic_rules import expint_at_infinity
+        found = expint_at_infinity(self._args[0], self._args[1], args0[1], n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def fdiff(self, argindex: int) -> Expr:
         nu, z = self.args
@@ -570,9 +587,12 @@ class EiNode(DefinedFunction):
                             s = [factorial(Integer(k)) / zp**k for k in range(n)]
                             return add(mul(side, I, pi), (exp(zp) / zp) * add(*s, order(1 / zp**n, x)))
                 raise PoleError('Asymptotic expansion of Ei of the polar number %s is not implemented.' % (z,))
-            s = [factorial(Integer(k)) / z**k for k in range(n)]
-            return (exp(z) / z) * add(*s, order(1 / z**n, x))
-        return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        # (not SymPy's: the constant I*pi*sign(im(z)) beside the cut and off the real axis, where it leads in
+        # the left half-plane: Ei(-x + I) had no constant at oo, and tends to I*pi; the other directions
+        # raised PoleError)
+        from sympy_extras.functions._asymptotic_rules import ei_at_infinity
+        found = ei_at_infinity(self._args[0], args0[0], n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def fdiff(self, argindex: int) -> Expr:
         z = self.args[0]
@@ -790,7 +810,10 @@ class CiNode(TrigonometricIntegral):
             if isinstance(point, NegativeInfinity):
                 result += I * pi
             return result
-        return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        # not SymPy's (PoleError): Ci(I*y) = Chi(y) + I*pi/2 on the imaginary axis
+        from sympy_extras.functions._asymptotic_rules import ci_on_imaginary_axis
+        found = ci_on_imaginary_axis(self._args[0], point, n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return None if values[0] == 0 else mpmath.mpc(mpmath.ci(values[0]))
@@ -828,6 +851,14 @@ class ShiNode(TrigonometricIntegral):
         from sympy_extras.functions.elementary.hyperbolic import sinh
         return sinh(z)
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The asymptotic series along the real axis, from those of ``Ei``
+        and ``E1`` (not SymPy's, which has none: the series at ``oo`` was the
+        function itself; :mod:`sympy_extras.functions._asymptotic_rules`)."""
+        from sympy_extras.functions._asymptotic_rules import hyperbolic_integral_at_infinity
+        found = hyperbolic_integral_at_infinity(True, self._args[0], args0[0], n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mpmath.mpc(mpmath.shi(values[0]))
 
@@ -864,6 +895,14 @@ class ChiNode(TrigonometricIntegral):
     def integrand(cls, z: Expr) -> Expr:
         from sympy_extras.functions.elementary.hyperbolic import cosh
         return cosh(z)
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The asymptotic series along the real axis, from those of ``Ei``
+        and ``E1`` (not SymPy's, which has none: the series at ``oo`` was the
+        function itself; :mod:`sympy_extras.functions._asymptotic_rules`)."""
+        from sympy_extras.functions._asymptotic_rules import hyperbolic_integral_at_infinity
+        found = hyperbolic_integral_at_infinity(False, self._args[0], args0[0], n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return None if values[0] == 0 else mpmath.mpc(mpmath.chi(values[0]))
