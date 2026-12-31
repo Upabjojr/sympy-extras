@@ -142,11 +142,26 @@ which Trager's criterion proves not elementary, and ``log(x)/sqrt(x**3 +
 ``log(x)``) is not the derivative of a function of the curve plus a
 constant times ``1/x``.
 
+**A function in a denominator** with rational coefficients
+(``sqrt(x**3 + 1)/log(x)``, ``1/(x*sqrt(x**3 + 1)*(log(x)**2 + 1))``):
+the Hermite reduction in that function and the residue criterion over the
+others and `E`, then the polynomial reduction above for the polynomial
+part (:mod:`.primitive_fractions`, round 32, task RTL).
+
+**Radicands which mix** ``x`` with the inverse functions of one conic
+(``sqrt(x + asin(x))``) and square roots dependent on the conic's through
+a locally constant sign (``sqrt(x**2 - 1)`` next to ``acosh(x)``): the
+integrands which are not polynomials in the functions go to
+:mod:`.mixed_primitive` (the conic's parametrisation and
+:mod:`.radical_tower`).
+
 What is not done (``None``, so that the caller raises
 ``NotImplementedError``): integrands with ``log(x)`` or an arc in a
-denominator (the Hermite reduction and the residue criterion in
-`\theta` over an algebraic base), exponentials or tangents (task of
-:mod:`.algebraic_exponential`), symbolic parameters, irrational
+denominator whose coefficients are not rational numbers (``1/(x +
+log(x))`` over a curve: the gcds and the normal and special parts in
+`E[\theta]`), or with two functions in denominators, exponentials or
+tangents (task of :mod:`.algebraic_exponential`), symbolic parameters,
+irrational
 constants other than radicals of rational numbers (``pi`` as a factor of
 the whole integrand only), and constants in the arguments of the
 functions or inside the radicands (the curves of
@@ -1022,6 +1037,123 @@ def _polynomial_in(e: Expr, symbols: Sequence[Symbol], x: Symbol) -> Optional[_P
     return None
 
 
+#: a polynomial over the rationals in one function, highest degree first
+_Dense = list[Fraction]
+
+#: a fraction with a denominator in one function: the numerator, the
+#: denominator and the index of its function (``None`` for a denominator 1)
+_Fraction = tuple[_Polynomial, _Dense, Optional[int]]
+
+
+def _fraction_in(e: Expr, symbols: Sequence[Symbol], count: int, x: Symbol
+                 ) -> Optional[tuple[int, _Polynomial, _Dense]]:
+    """``(k, N, V)`` with ``e == N/V(theta_k)``, ``N`` a polynomial in the
+    ``symbols`` (the first ``count`` the functions, the others the
+    symbols of the classes) with algebraic coefficients and ``V`` a
+    polynomial with rational coefficients in the function ``k``; ``None``
+    when ``e`` is not of this form (two functions in denominators,
+    coefficients which are not rational numbers)."""
+    found = _as_fraction(e, symbols, count, x)
+    if found is None or found[2] is None:
+        return None
+    return found[2], found[0], found[1]
+
+
+def _merged(a: Optional[int], b: Optional[int]) -> tuple[bool, Optional[int]]:
+    if a is None or b is None or a == b:
+        return True, a if a is not None else b
+    return False, None
+
+
+def _dense_theta(q: _Dense, k: int, n: int) -> _Polynomial:
+    degree = len(q) - 1
+    return {tuple(degree - i if j == k else 0 for j in range(n)): _number(c) for i, c in enumerate(q) if c}
+
+
+def _as_fraction(e: Expr, symbols: Sequence[Symbol], count: int, x: Symbol) -> Optional[_Fraction]:
+    from sympy_extras.polys.densearith import dup_quo
+    n = len(symbols)
+    one: _Dense = [Fraction(1)]
+    if not e.has(*symbols) or e in symbols:
+        polynomial = _polynomial_in(e, symbols, x)
+        return None if polynomial is None else (polynomial, one, None)
+    if isinstance(e, Add):
+        parts: list[_Fraction] = []
+        k: Optional[int] = None
+        for a in e.args:
+            part = _as_fraction(as_expr(a), symbols, count, x)
+            if part is None:
+                return None
+            ok, k = _merged(k, part[2])
+            if not ok:
+                return None
+            parts.append(part)
+        common: _Dense = one
+        for _, d, _ in parts:
+            common = dup_lcm(common, d, QQ)
+        total: _Polynomial = {}
+        for top, d, _ in parts:
+            factor = dup_quo(common, d, QQ)
+            total = _add(total, top if k is None else _product(top, _dense_theta(factor, k, n)))
+        return total, common, k
+    if isinstance(e, Mul):
+        numerator: _Polynomial = {(0,) * n: Integer(1)}
+        denominator: _Dense = one
+        k = None
+        for a in e.args:
+            part = _as_fraction(as_expr(a), symbols, count, x)
+            if part is None:
+                return None
+            ok, k = _merged(k, part[2])
+            if not ok:
+                return None
+            numerator = _product(numerator, part[0])
+            denominator = dup_mul(denominator, part[1], QQ)
+        return numerator, denominator, k
+    if isinstance(e, Pow) and isinstance(e.exp, Integer) and e.exp.p != 0:
+        base = _as_fraction(e.base, symbols, count, x)
+        if base is None:
+            return None
+        numerator, denominator, k = base
+        if e.exp.p < 0:
+            # the base N/d with N == c*P(theta_j), c in E and P over the
+            # rationals: its inverse is (d/c)/P
+            inverted = _rational_in_one(numerator, count, x)
+            if inverted is None:
+                return None
+            j, c, P = inverted
+            numerator = _scaled(_dense_theta(denominator, k, n) if k is not None else {(0,) * n: Integer(1)},
+                                pow(c, Integer(-1)))
+            denominator, k = P, j
+        power_n: _Polynomial = {(0,) * n: Integer(1)}
+        power_d: _Dense = one
+        for _ in range(abs(e.exp.p)):
+            power_n = _product(power_n, numerator)
+            power_d = dup_mul(power_d, denominator, QQ)
+        return power_n, power_d, k
+    return None
+
+
+def _rational_in_one(p: _Polynomial, count: int, x: Symbol) -> Optional[tuple[int, Expr, _Dense]]:
+    """``(j, c, P)`` with ``p == c*P(theta_j)``, ``c`` free of the symbols
+    and ``P`` of a positive degree with rational coefficients, or ``None``."""
+    used = {i for e in p for i, a in enumerate(e) if a}
+    if len(used) != 1:
+        return None
+    (j,) = used
+    if j >= count:
+        return None
+    degree = max(e[j] for e in p)
+    c = p[tuple(degree if i == j else 0 for i in range(len(next(iter(p)))))]
+    P: _Dense = [Fraction(0)] * (degree + 1)
+    for e, a in p.items():
+        ratio = cancel(mul(a, pow(c, Integer(-1))))
+        if not isinstance(ratio, Rational):
+            return None
+        P[degree - e[j]] = Fraction(ratio.p, ratio.q)
+    return j, c, P
+
+
 class _Tower:
     """The functions `\\theta_j` (as the placeholders ``symbols``), their
     derivatives and the third-kind parts of the derivatives."""
@@ -1352,14 +1484,27 @@ def _integrate(f: Expr, x: Symbol, handle_first: str, conds: str) -> Optional[tu
             raise _Refused("the field of the radicals of %s has degree %d" % (f, degree))
         sigmas = [c.symbol for c in classes]
         polynomial = _polynomial_in(g, tower.symbols + sigmas, x)
+        fraction_of: Optional[tuple[int, _Dense]] = None
         if polynomial is None:
-            return None
+            # a function in a denominator with rational coefficients
+            # (primitive_fractions.py, round 32, task RTL)
+            found_fraction = _fraction_in(g, tower.symbols + sigmas, len(tower.symbols), x)
+            if found_fraction is None:
+                return None
+            polynomial, fraction_of = found_fraction[1], (found_fraction[0], found_fraction[2])
         components = _components(polynomial, len(tower.symbols), classes)
         answers: list[Expr] = []
         rests: list[Expr] = []
         for powers, component in sorted(components.items()):
-            q, h = tower.integrate(len(tower.nodes), component, [])
             factor = mul(*[pow(c.value, Integer(k)) for c, k in zip(classes, powers) if k])
+            if fraction_of is not None:
+                from .primitive_fractions import integrate_fraction
+                A, H = integrate_fraction(tower, fraction_of[0], component, fraction_of[1])
+                answers.append(_distributed(factor, A))
+                if H != _ZERO:
+                    rests.append(_distributed(factor, H))
+                continue
+            q, h = tower.integrate(len(tower.nodes), component, [])
             answers.append(_distributed(factor, tower.expr(q)))
             if h:
                 rests.append(_distributed(factor, tower.expr(h)))
@@ -1368,6 +1513,10 @@ def _integrate(f: Expr, x: Symbol, handle_first: str, conds: str) -> Optional[tu
     ans = add(*answers)
     if not rests:
         return ans, _ZERO
+    if len(rests) > 1 and fraction_of is not None and not _independent(classes):
+        # (the regions of _nonelementary_on_every_region integrate
+        # polynomials only)
+        return None
     if len(rests) > 1 and not _independent(classes) and not _nonelementary_on_every_region(tower, components,
                                                                                             classes):
         # s_1*h_1 + s_2*h_2 may be elementary where the locally constant

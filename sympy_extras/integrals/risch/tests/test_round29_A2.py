@@ -256,12 +256,17 @@ def test_limited_integration() -> None:
 
 
 def test_refused() -> None:
-    # asin and acos of one argument are dependent; a logarithm in a
-    # denominator, a logarithm of a logarithm, a parameter:
-    # NotImplementedError as before
-    for f in [asin(x**2)*acos(x**2), 1/(log(x)*Y), log(log(x))/Y, Symbol('a')*log(x)/Y]:
+    # asin and acos of one argument are dependent; a logarithm of a
+    # logarithm, a parameter: NotImplementedError as before (a logarithm in
+    # a denominator, 1/(log(x)*Y), is decided since round 32, task RTL:
+    # see test_round32_RTL.py)
+    for f in [asin(x**2)*acos(x**2), log(log(x))/Y, Symbol('a')*log(x)/Y]:
         assert integrate_primitive_over_curve(f, x) is None, f
         raises(NotImplementedError, lambda: risch_integrate(f, x))
+    # a denominator whose coefficients are not rational numbers
+    f = 1/((x + log(x))*Y)
+    assert integrate_primitive_over_curve(f, x) is None
+    raises(NotImplementedError, lambda: risch_integrate(f, x))
     # with an exponential: not this module's (exp(x)*log(x)/Y is proved not
     # elementary by algebraic_exponential.py since round 30, task E1)
     assert integrate_primitive_over_curve(exp(x)*log(x)/Y, x) is None

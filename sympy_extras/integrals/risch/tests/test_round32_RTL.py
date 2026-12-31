@@ -37,7 +37,7 @@ from sympy_extras._numeric import reliable_complex
 from sympy_extras.core import I, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
-from sympy_extras.functions import acos, acosh, asin, asinh, log, sqrt
+from sympy_extras.functions import acos, acosh, asin, asinh, atan, log, sqrt
 from sympy_extras.integrals.risch.algebraic_primitive import integrate_primitive_over_curve
 from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate_separate
 from sympy_extras.interop import to_sympy
@@ -196,3 +196,56 @@ def test_square_roots_dependent_on_the_conic() -> None:
     # (the integrand where sigma is 1, respectively -1)
     f = sqrt(acosh(x))*(1 + x/sqrt(x**2 - 1))
     assert risch_integrate_separate(f, x) == (0, NonElementaryIntegral(f, x))
+
+
+# F4: a function in a denominator with rational coefficients
+# (primitive_fractions.py)
+
+def test_functions_in_denominators() -> None:
+    # refused before (risch raised NotImplementedError): the Hermite
+    # reduction in the function over the curve
+    for F in [sqrt(x**3 + 1)/log(x), sqrt(x**4 + 1)/atan(x), log(x)/asin(x**2),
+              sqrt(x**3 + 1)*log(x)/(log(x)**2 + 1), sqrt(x**3 + 1)/(log(x) + 1)**3,
+              sqrt(x**3 + 1)/log(x)**2 + log(log(x))]:
+        f = diff(F, x)
+        start = time.time()
+        A, h = _checked(f, risch_integrate_separate(f, x))
+        assert time.time() - start < 20
+        assert h == 0
+        _vanishes(diff(A - F, x))
+    F = sqrt(x**3 + 1)*log(x)/(log(x)**2 + 1)
+    _quadrature(F, diff(F, x), [(0.5, 2.0), (2.0, 3.5), (0.3 + 0.4j, 1.5 + 1.0j)])
+    # the residue at acosh(x**2) == 0 is the locally constant
+    # sqrt(x**4 - 1)/(2*sqrt(x**2 - 1)*sqrt(x**2 + 1)) (the symbol of the
+    # class of sqrt(x**4 - 1))
+    f = x/(sqrt(x**4 - 1)*acosh(x**2))
+    A, h = _checked(f, risch_integrate_separate(f, x))
+    assert h == 0 and A.has(log(acosh(x**2)))
+    # (segments on which sqrt(x**4 - 1), in f and in A, has no cut)
+    _quadrature(A, f, [(1.2, 3.0), (-3.0, -1.2), (1.2 + 0.1j, 2.0 + 0.5j)])
+
+
+def test_functions_in_denominators_nonelementary() -> None:
+    # [Bronstein 5.6.1, the residue criterion]: the residue of R/W at a root
+    # c of W in the function theta is R(c)/(eta*W'(c)); one which is not a
+    # constant leaves no elementary integral (the polynomial part does not
+    # change it). sqrt(x**3 + 1)/log(x): x*sqrt(x**3 + 1) at log(x) == 0;
+    # 1/(sqrt(x**3 + 1)*log(x)): x/sqrt(x**3 + 1); at log(x) == +-I,
+    # 1/(x*sqrt(x**3 + 1)*(log(x)**2 + 1)): -+I/(2*sqrt(x**3 + 1));
+    # sqrt(x)/asin(x): sqrt(x)*sqrt(1 - x**2) at asin(x) == 0
+    for f in [sqrt(x**3 + 1)/log(x), 1/(sqrt(x**3 + 1)*log(x)), 1/(x*sqrt(x**3 + 1)*(log(x)**2 + 1)),
+              sqrt(x)/asin(x)]:
+        start = time.time()
+        A, rest = risch_integrate_separate(f, x)
+        assert time.time() - start < 20
+        assert A == 0 and isinstance(rest, NonElementaryIntegral)
+        _vanishes(rest.function - f)
+    # after the Hermite reduction: -x**2*sqrt(x**3 + 1)/log(x) and the
+    # simple part (3*x**4/(2*sqrt(x**3 + 1)) + 2*x*sqrt(x**3 + 1))/log(x),
+    # whose residue x*(3*x**4/(2*sqrt(x**3 + 1)) + 2*x*sqrt(x**3 + 1)) is
+    # not a constant
+    f = x*sqrt(x**3 + 1)/log(x)**2
+    found = risch_integrate_separate(f, x)
+    assert isinstance(found[1], NonElementaryIntegral)
+    A, h = _checked(f, found)
+    assert A == -x**2*sqrt(x**3 + 1)/log(x)
