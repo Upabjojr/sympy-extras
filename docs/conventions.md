@@ -4539,7 +4539,14 @@ For the limits, the Gruntz algorithm takes `whitw`, `pcfd`, `hankel1` and
 `hankel2` of a real argument going to `oo` as an exponential (`exp(-z/2)`,
 `exp(-z**2/4)`, `exp(+-I*z)`) times a helper `_confluenttail` with a power
 series in `1/z`; only there (elsewhere the functions are left to the
-algorithm as they are, in the class of their argument).
+algorithm as they are, in the class of their argument). The helpers
+`_besseli(nu, z) = exp(-z)*besseli(nu, z)` and `_besselk(nu, z) =
+exp(z)*besselk(nu, z)` have the leading term of the function written out
+only where `z` tends to 0 (or may), where they are singular; at a finite
+point other than 0 they stay helpers, so that a leading coefficient keeps
+`_besselk(0, x)` and not `besselk(0, x)`, whose growth the algorithm
+does not take from a coefficient (`exp(2*x)*(besselk(0, x - exp(-x)) -
+besselk(0, x))*sqrt(2*x/pi)` at `oo` is 1).
 
 ```python
 >>> from sympy_extras.core import I, Rational, Symbol, oo

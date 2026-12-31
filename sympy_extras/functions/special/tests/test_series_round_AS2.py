@@ -8,15 +8,17 @@ from typing import Callable
 import mpmath
 
 from sympy_extras.core import I, Integer, Rational, Symbol, oo, pi
+from sympy_extras.core._precision import working_digits
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
+from sympy_extras.core.gruntz import gruntz
 from sympy_extras.core.order import Order
 from sympy_extras.functions import (
     airyaiprime, airybi, airybiprime, angerj, ber, besseli, besselj, besselk, bessely, exp, hankel1, hankel2,
     elliptic_pi, hyper, jn, ker, lommels1, meijerg, pcfd, pcfu, pcfv, sqrt, struveh, struvel, webere, whitm, whitw,
     yn)
-from sympy_extras.functions.special.bessel import BesselJ, besselks
+from sympy_extras.functions.special.bessel import BesselI, BesselJ, BesselK, besselis, besselks
 
 x = Symbol('x')
 a = Symbol('a')
@@ -199,6 +201,23 @@ def test_besselk_helper_leading_term() -> None:
     assert value is not None
     expected = mpmath.gamma(1.25)/2*(mpmath.mpf(10)**6*2)**1.25
     assert abs(mpmath.mpc(value) - expected) < 1e-10*abs(expected)
+
+
+def test_besselk_helper_at_a_finite_point_in_gruntz() -> None:
+    # was PoleError "besselk(0, X) oscillates in the leading coefficient": the leading term of the helper
+    # _besselk(0, X - w), w = exp(-X), was written out as exp(X)*besselk(0, X), the exp(X) went into the power of
+    # w and gruntz met besselk(0, X) in the coefficient. At a point which is not 0 the helpers stay (K_0 of a
+    # positive argument going to oo decays as sqrt(pi/(2*X))*exp(-X), it does not oscillate)
+    X = Symbol('X', positive=True)
+    w = Symbol('w', positive=True)
+    for helper in (besselks(0, X - w), besselis(0, X - w)):
+        assert not helper.as_leading_term(w).has(BesselK, BesselI)
+    assert gruntz(exp(2*X)*(besselk(0, X - exp(-X)) - besselk(0, X))*sqrt(2*X/pi), X, oo) == 1
+    with working_digits(120):
+        t = mpmath.mpf(100)
+        difference = mpmath.besselk(0, t - mpmath.exp(-t)) - mpmath.besselk(0, t)
+        value = mpmath.exp(2*t)*difference*mpmath.sqrt(2*t/mpmath.pi)
+        assert abs(value - 1) < 0.01
 
 
 def test_square_root_argument() -> None:

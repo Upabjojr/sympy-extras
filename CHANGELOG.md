@@ -197,8 +197,11 @@ remove public functions. Breaking changes are listed here when they happen.
   the lines `|arg(z)| = delta*pi` too (`meijerg([], [], [0], [], I*x)` at
   `oo`).
 - The Gruntz helpers `_besseli`/`_besselk` have a leading term where their
-  argument stays finite (`besselks(nu, x).as_leading_term(x)` was a
-  `NotImplementedError`).
+  argument tends to 0 (`besselks(nu, x).as_leading_term(x)` was a
+  `NotImplementedError`); at a finite point other than 0 the helper stays,
+  so that `gruntz` does not meet `besselk(0, x)` in a leading coefficient
+  (`exp(2*x)*(besselk(0, x - exp(-x)) - besselk(0, x))*sqrt(2*x/pi)` at
+  `oo` is 1).
 - `elliptic_pi(n, 1 - x)` at 0 (was a `PoleError`) and `elliptic_pi(-x, m)`
   at `oo`: new module `functions/special/_elliptic_asymptotics.py`.
 - `hyper([a, b], [a + b], x)` at `x = 1` with symbolic parameters (was
