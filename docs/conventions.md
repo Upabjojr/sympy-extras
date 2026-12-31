@@ -1628,6 +1628,13 @@ radicand (`sqrt(1 - k**2*x**2)/sqrt(1 - x**2)`), the sign of that product on
 a cell is read at one value of the parameters of its region: the radicands
 do not vanish on the cell while the parameters stay in the region.
 
+`elliptic_by_parts(f, x)` (same module) integrates `A(x)*T(u(x))`, `T` an
+inverse trigonometric or hyperbolic function or `log`, as `G*T(u) - H`
+where `G` is an algebraic antiderivative of `A` and `H` the elliptic one of
+`G*T(u)'`: `sqrt(x)*asin(x)`. The answer keeps the convention of `H`: right
+on the intervals where the radicand of `H` is positive (`(0, 1)` and
+`(-oo, -1)` for `sqrt(x)*asin(x)`), not where the integrand is not real.
+
 ### A delta at an end of the range
 
 Half of a `DiracDelta` at an end of the range counts, as `Heaviside(0)` is
