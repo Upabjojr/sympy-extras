@@ -781,3 +781,91 @@ pub(crate) fn symbolic_order(a: &[Basic]) -> PyResult<Basic> {
         None => rc::symbol::Symbol::new("NONE", &[]).0,
     })
 }
+
+/// A rule for `Integral(f, (x, a, b))` under assumptions.
+type PlainRule =
+    fn(
+        &Basic,
+        &Basic,
+        &Basic,
+        &Basic,
+        &[Basic],
+    ) -> sympy_extras_core::error::PolyResult<Option<sympy_extras_core::integrals::conditions::ConditionalValue>>;
+
+/// The definite integrals with plain (complex) parameters and ends:
+/// `(definite, plain, name, args...)` of `logic_call`. The rules
+/// `exponential_polynomial`, `gaussian`, `exponential_substitution`,
+/// `plain_parameter`, `continued` and `segment_rational` take `(f, x, a, b,
+/// Tuple(assumptions))` and give `Tuple(value, condition)` or `NONE`;
+/// `checked_on_segment` takes `(value, condition, f, x, a, b,
+/// Tuple(assumptions))`; `analytic_on_tube` takes `(e, Tuple(variables),
+/// Tuple(Tuple(Tuple(coefficients), constant), ...))`, a coefficient for each
+/// variable.
+pub(crate) fn plain_integrals(a: &[Basic]) -> PyResult<Basic> {
+    use sympy_extras_core::core::basic::Head;
+    use sympy_extras_core::integrals::conditions::ConditionalValue;
+    use sympy_extras_core::integrals::{definite, plainparameters as pp, segments as sg};
+    let none = || rc::Symbol::new("NONE", &[]).0;
+    let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+    let truth = rc::logic::boolean;
+    let name: String = a[0].to_string();
+    let b: &[Basic] = &a[1..];
+    let rule: Option<PlainRule> = match name.as_str() {
+        "exponential_polynomial" => Some(pp::exponential_polynomial_integral),
+        "gaussian" => Some(pp::gaussian_integral),
+        "exponential_substitution" => Some(pp::exponential_substitution_integral),
+        "plain_parameter" => Some(pp::plain_parameter_integral),
+        "segment_rational" => Some(sg::segment_rational_integral),
+        _ => None,
+    };
+    let value = |found: Option<ConditionalValue>| match found {
+        None => none(),
+        Some(c) => tuple(vec![c.value, c.condition]),
+    };
+    if let Some(rule) = rule {
+        return Ok(value(rule(&b[0], &b[1], &b[2], &b[3], b[4].args()).map_err(err)?));
+    }
+    Ok(match name.as_str() {
+        "continued" => {
+            let integrate = |g: &Basic, y: &Basic, lower: &Basic, upper: &Basic, at: &[Basic]| {
+                definite::conditional_integral(g, y, lower, upper, at, false, false, false)
+            };
+            value(pp::continued_integral(&b[0], &b[1], &b[2], &b[3], b[4].args(), &integrate).map_err(err)?)
+        }
+        "checked_on_segment" => {
+            let found = ConditionalValue::new(b[0].clone(), b[1].clone());
+            value(sg::checked_on_segment(Some(found), &b[2], &b[3], &b[4], &b[5], b[6].args()).map_err(err)?)
+        }
+        // (e, x, Tuple(assumptions)); (Tuple(expressions), Tuple(assumptions)); (f, x, a, b)
+        "plain_parameters" => tuple(pp::plain_parameters(&b[0], &b[1], b[2].args()).map_err(err)?),
+        "positive_real_parts" => pp::positive_real_parts(b[0].args(), b[1].args()).map_err(err)?,
+        "divergent" => truth(pp::divergent_exponential_polynomial(&b[0], &b[1], &b[2], &b[3]).map_err(err)?),
+        "analytic_on_tube" => {
+            let variables: &[Basic] = b[1].args();
+            let mut inequalities: Vec<pp::Inequality> = Vec::new();
+            for item in b[2].args() {
+                let mut coefficients: Vec<(Basic, Rat)> = Vec::new();
+                for (q, c) in variables.iter().zip(item.args()[0].args()) {
+                    let c: &Rat = c
+                        .as_rational()
+                        .ok_or_else(|| PyTypeError::new_err("a rational coefficient is expected"))?;
+                    if *c != Rat::ZERO {
+                        coefficients.push((q.clone(), c.clone()));
+                    }
+                }
+                inequalities.push((coefficients, item.args()[1].clone()));
+            }
+            truth(pp::analytic_on_tube(&b[0], &pp::Tube::new(variables, inequalities)).map_err(err)?)
+        }
+        // (x, a, b, Tuple(assumptions)); (s, a, b, Tuple(plain)); (f, x)
+        "end_parameters" => tuple(sg::end_parameters(&b[0], &b[1], &b[2], b[3].args()).map_err(err)?),
+        "not_on_segment" => sg::not_on_segment(&b[0], &b[1], &b[2], b[3].args())
+            .map_err(err)?
+            .unwrap_or_else(none),
+        "singular_points" => sg::singular_points(&b[0], &b[1])
+            .map_err(err)?
+            .map(tuple)
+            .unwrap_or_else(none),
+        _ => return Err(PyTypeError::new_err(format!("no function {} of plain_integrals", name))),
+    })
+}
