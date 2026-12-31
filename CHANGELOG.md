@@ -38,6 +38,24 @@ remove public functions. Breaking changes are listed here when they happen.
 - The image of an empty set is `EmptySet` and contains nothing (TI5:
   `ImageSet(Lambda((x, y), x), Integers, EmptySet)` stayed unevaluated;
   SymPy says it contains 3).
+- `assumptions.intervals.monotone_range` took a corner at an open end of
+  a range for an attained one when a partial derivative vanished on the
+  box: `x*y` on `[0, 1] x (-1, 0]` was `Interval(-1, 0)`, now
+  `Interval.Lopen(-1, 0)` (TI8, the mirror image of SymPy's `SetExpr`
+  product). The attainment is decided on the face and the segments
+  through the corner, and `None` is returned when it is not decided;
+  `signs_multivariate(x*y - 1)` under `0 <= x <= 1, 0 <= y < 1` is `{-1}`
+  (it was `{-1, 0}`).
+- `monotone_range` and `corner_signs` took a function with a jump or a
+  pole on the box for a monotone one when its derivative had a sign
+  (TI10, the jump of `acot` that SymPy's `imageset` misses):
+  `monotone_range(acot(x))` on `[-1, 1]` and `monotone_range(tan(x))` on
+  `[1, 2]` were `EmptySet`, `arg(x)` on `[-1, 1]` was `{pi}`, and
+  `decide_relational(acot(x) + y > 0)` under `-1 <= x <= 1, 0 <= y <=
+  1/10` was `True` (it fails at `x = -1, y = 0`). The function must now be
+  continuous on the box as its nodes show (poles and real domains of
+  powers, `log`, `tan`, `cot`, `coth`, `acot`, `asin`, ... checked; `floor`,
+  `sign`, `arg` and the functions not listed refused).
 
 ### Series round, task GR (Gruntz's algorithm)
 
