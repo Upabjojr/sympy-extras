@@ -68,7 +68,7 @@ An error function ``erf(u)`` of the integrand (``u`` in the tower) is a
 primitive monomial ``tau`` on top of the tower with ``D(tau) ==
 2*D(u)*exp(-u**2)/sqrt(pi) == b*Prod(t_j**m_j)`` (``erfi(u)`` with
 ``exp(u**2)``), ``b`` free of the exponentials; ``erfc(u)`` is ``1 -
-erf(u)``.  Any number of them (Knowles [Knowles]_, Part II):
+erf(u)``.  Any number of them:
 
 4. *the candidates do not change*: an element ``w`` of the tower with the
    error functions on top and ``D(w)/w == -D(u**2)`` lies below them (a
@@ -180,9 +180,10 @@ References
 .. [Knowles] P. H. Knowles, "Integration of a class of transcendental
    Liouvillian functions with error-functions, Part I", J. Symbolic
    Comput. 13 (1992) 525-543; Part II, J. Symbolic Comput. 16 (1993)
-   227-241 (the logarithms in the arguments of the exponentials, the
-   error functions in the integrand; the bounds here are proved in the
-   module docstring, not transcribed from the papers).
+   227-241 (Cherry's procedure on a larger class of transcendental
+   Liouvillian integrands, logarithms in the exponents among them; the
+   bounds used here are proved in this docstring, not transcribed from the
+   papers).
 .. [Bronstein] M. Bronstein, *Symbolic Integration I: Transcendental
    Functions*, 2nd edition, Springer, 2005 (Chapters 5 and 9, the
    structure theorems).

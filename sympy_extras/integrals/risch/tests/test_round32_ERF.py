@@ -224,6 +224,8 @@ def test_knowles_proved() -> None:
     # a logarithm of a linear p == x + 1: y == log(x + 1), x == exp(y) - 1
     proved_none(exp(-log(x + 1)**2)/(x + 2))
     proved_none(erf(log(x + 1))/x)
+    # a power of x: sqrt(x) == exp(y/2)
+    proved_none(sqrt(x)*exp(-log(x)**2)/(x + 1))
 
 
 def test_knowles_answered() -> None:
@@ -239,6 +241,8 @@ def test_knowles_answered() -> None:
     assert F == sqrt(pi)*exp(Rational(1, 16))*erf(log(x + 1) - Rational(1, 4))/2
     check_quadrature(answer(exp(-log(2*x + 1)**2)), lambda s: mpmath.exp(-mpmath.log(2*s + 1)**2),
                      (Rational(0), Rational(3, 2)))
+    F = answer(x**Rational(1, 3)*erf(log(x)), points=(Rational(7, 10), Rational(1, 2) + Rational(3, 4)*I))
+    assert F == 3*x**Rational(4, 3)*erf(log(x))/4 - 3*exp(Rational(4, 9))*erf(log(x) - Rational(2, 3))/4
     F = answer(x*erf(log(x)))
     check_quadrature(F, lambda s: s*mpmath.erf(mpmath.log(s)), (Rational(1, 2), Rational(3)))
     # derivatives of known antiderivatives
