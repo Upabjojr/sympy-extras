@@ -140,6 +140,36 @@ remove public functions. Breaking changes are listed here when they happen.
   `erf(x)*erf(2*x)` is now integrated in error functions within the time
   limit of that method: it used to need 95 s, and now needs 5 s.
 
+### Integration round 32, task PL (polylogarithms of weight 3 and more, logarithmic integrals with parameters)
+
+- New module `integrals/risch/higher_polylogarithms.py` (original):
+  antiderivatives in logarithms and `polylog(k, g)` of any order for
+  polynomials in logarithms, `atan`, `acot`, `atanh`, `acoth` and
+  polylogarithms of rational functions with rational coefficients. A
+  Hermite reduction by weight, then undetermined coefficients in a free
+  differential ring of literal logarithms and polylogarithms of the
+  cross-ratios of the letters (exact on the whole plane: no identity
+  between values of logarithms). `polylog_integrate(f, x)` and
+  `polylog_antiderivative(f, x)` in `integrals/risch/polylogarithms.py`
+  run the dilogarithm decision, then this search, and give the weight.
+  Examples (unevaluated before, after 60 to 120 s):
+  `log(x)*log(1 - x)/x` is `polylog(3, x) - log(x)*polylog(2, x)`,
+  `log(x)**2*log(1 - x)/x` is `-log(x)**2*polylog(2, x) +
+  2*log(x)*polylog(3, x) - 2*polylog(4, x)`, `polylog(2, x)/(1 - x)`,
+  `atan(x)*log(x)/x` (in `polylog(3, +-I*x)`), `log(1 - x)*polylog(2,
+  x)/x` is `-polylog(2, x)**2/2`. No verdict beyond the weight 2 (no
+  Liouville theorem is known for `Li_n`, `n >= 3`): an integrand not found
+  is left undecided. Not yet called by `indefinite_integral`.
+- `li_integrate` and `li_antiderivative` integrate integrands with
+  parameters (they were refused): the generic answer with `Piecewise`
+  cases at the isolated values where it is undefined
+  (`exp(a*x)*log(x)` gives `Piecewise((exp(a*x)*log(x)/a - Ei(a*x)/a,
+  Ne(a, 0)), (x*log(x) - x, True))`); the verdict `'none'` only without
+  parameters (`exp(a*x)/log(x)` is `'undecided'`: `li(x)` at `a == 0`).
+  The pairs `Ei(I*u)`, `Ei(-I*u)` with parameters in `u` are written with
+  `Si`, `Ci` and real coefficients (`sin(a*x)/(x + b)` is
+  `cos(a*b)*Si(a*b + a*x) - sin(a*b)*Ci(a*b + a*x)`).
+
 ### Integration round 31, task S1 (antiderivatives with error functions)
 
 - New module `sympy_extras.integrals.risch.error_functions`: `erf_integral`

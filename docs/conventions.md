@@ -130,6 +130,8 @@ function (see AGENTS.md).
 | [Non-elementary integrals on a curve of index n](#non-elementary-integrals-on-a-curve-of-index-n) | proved by reductions modulo primes; with parameters, generic, proved at one good value | none |
 | [Torsion bounds for a square root over a number field](#torsion-bounds-for-a-square-root-over-a-number-field) | proved from reductions at primes of any residue degree; multiples up to 144; an isolated residue; `None` otherwise | none |
 | [Dilogarithms over a tower of logarithms](#dilogarithms-over-a-tower-of-logarithms) | `dilog_integrate`: an answer only when its roots are found in radicals (else `expressible` without one); a proof of "none" only for rational coefficients and transcendental extensions; complex `Li2` kept for inverse tangents | none |
+| [Polylogarithms of weight 3 and more](#polylogarithms-of-weight-3-and-more) | `polylog_integrate`: answers only (no verdict beyond the weight 2); exact on the whole plane, so `log(-x)` and `polylog(3, x + 1)` may appear; complex `Li_n(I*X)` for inverse tangents; short, not shortest | none |
+| [Logarithmic integrals with parameters](#logarithmic-integrals-in-the-risch-algorithm) | `li_integrate`: generic answer with the cases of the isolated values; `'none'` only without parameters | none |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
@@ -3279,9 +3281,15 @@ and Caviness). Choices:
   `Ei(2*log(x))` rather than `li(x**2)`, an antiderivative of `x/log(x)`
   for all complex `x`, where `li(x**2)` is one only where `log(x**2) ==
   2*log(x)`.
-- Integrands with parameters are not decided (`'undecided'`): `Ei(a*x)` is
-  wrong at `a == 0`, and the answers of the special values would need
-  cases of their own.
+- Integrands with parameters (integration round 32, task PL) are integrated
+  for generic values (the parameters are transcendental constants of the
+  field), and the isolated values where the answer is undefined while the
+  integrand is not get `Piecewise` cases, the integrand integrated again
+  there (`exp(a*x)/x` gives `Piecewise((Ei(a*x), Ne(a, 0)), (log(x),
+  True))`), as everywhere in the package. The verdict `'none'` needs
+  every value: with parameters it is `'undecided'` (`exp(a*x)/log(x)` has
+  none for `a != 0` and `li(x)` at `a == 0`; the values where one appears
+  are not looked for). Before, integrands with parameters were refused.
 - The verdict `'none'` is a proof only over the towers where the
   candidates are proved to be all: logarithms over anything, exponentials
   of rational functions over exponentials of rational functions. Elsewhere
@@ -3299,6 +3307,11 @@ Ci(x) - sin(x)/x
 Ei(2*log(x))
 >>> li_integrate(exp(x**2), x).verdict
 none
+>>> a = symbols('a')
+>>> li_antiderivative(exp(a*x)*log(x), x)
+Piecewise((exp(a*x)*log(x)/a - Ei(a*x)/a, Ne(a, 0)), (x*log(x) - x, True))
+>>> li_integrate(exp(a*x)/log(x), x).verdict
+undecided
 
 ```
 
@@ -3350,6 +3363,63 @@ I*polylog(2, -I*x)/2 - I*polylog(2, I*x)/2
 (True, None)
 >>> dilog_integrate(log(x)*log(1 - y*x)/x, x).expressible is None
 True
+
+```
+
+### Polylogarithms of weight 3 and more
+
+`polylog_integrate(f, x)` (`integrals/risch/polylogarithms.py`, integration
+round 32, task PL) runs the dilogarithm decision and then
+`higher_polylog_integrate` (`integrals/risch/higher_polylogarithms.py`),
+which looks for an antiderivative in logarithms and `polylog(k, g)` of any
+order. Its choices:
+
+- *No verdict beyond the weight 2.* Baddoura's theorem decides the
+  dilogarithms; for `Li_n`, `n >= 3`, no Liouville theorem is known over a
+  tower of logarithms (Hebisch, arXiv:1810.05865, proves the principle for
+  the dilogarithm, and for the polylogarithms only the descent through
+  exponentials), and Goncharov's criteria on the symbol decide a pure
+  function modulo products, not an integral in elementary functions and
+  polylogarithms. An answer not found (`log(x)*log(1 - x)*log(1 + x)/x`)
+  is `None` with `dilogarithmic == False`: the weight 3 is proved needed,
+  nothing more. The alternative, a verdict relative to the candidates
+  (cross-ratios of the letters), would be a statement about the search,
+  not about the integral.
+- *Exact on the whole plane.* The answer is found in a free differential
+  ring whose generators are literal nodes: `log(x + 1)`, `log(-x)` and
+  `log(x/(x + 1))` are three independent generators, and no identity
+  between values of logarithms (`log(x/(x + 1)) == log(x) - log(x + 1)`,
+  false for `-1 < x < 0` on one side of the cut) is used; the identities of
+  the ring are those of the derivatives, which hold on every branch. So the
+  answer may contain `log(-x)` and `polylog(3, x + 1)` (complex for `x > 0`,
+  real for `-1 < x < 0`) where a form real for `x > 0` exists only on part
+  of the plane; it is an antiderivative everywhere, up to a constant on
+  each region the cuts cut out. The alternative, real forms on an interval,
+  needs the region of the user.
+- *Complex arguments.* An inverse tangent is written `I*(log(1 - I*z) -
+  log(1 + I*z))/2` (principal branches) and its integrals keep
+  `polylog(n, I*z)` and `polylog(n, -I*z)`: `Im(polylog(3, I*x))` (the
+  inverse tangent integral) has no form in polylogarithms of real
+  arguments. The pairs `polylog(n, I*X) + polylog(n, -I*X)` are written
+  `2**(1 - n)*polylog(n, -X**2)`.
+- *The shortest answer of the first ansatz.* The candidates are tried by
+  stages (the polylogarithms of the integrand, of the arguments of its
+  logarithms and of the real polynomials `(x - a)/(b - a)` first, then the
+  real cross-ratios, then the complex ones; the logarithms `log(1 - g)`
+  which are no logarithm of the integrand or of a letter last), and the
+  unknowns of a solution are dropped one at a time while one remains: the
+  answer is short, not the shortest.
+
+```python
+>>> from sympy_extras.functions import atan, log, polylog
+>>> from sympy_extras.integrals.risch.polylogarithms import polylog_integrate
+>>> polylog_integrate(log(1 + x)**2/x, x).antiderivative
+log(-x)*log(x + 1)**2 + 2*log(x + 1)*polylog(2, x + 1) - 2*polylog(3, x + 1)
+>>> polylog_integrate(atan(x)*log(x)/x, x).antiderivative
+I*log(x)*polylog(2, -I*x)/2 - I*log(x)*polylog(2, I*x)/2 - I*polylog(3, -I*x)/2 + I*polylog(3, I*x)/2
+>>> d = polylog_integrate(log(x)*log(1 - x)*log(1 + x)/x, x)
+>>> d.dilogarithmic, d.antiderivative
+(False, None)
 
 ```
 
