@@ -225,7 +225,12 @@ def _multiplication_rule(f: Expr, t: Symbol, s: Expr, assumptions: Assumptions) 
         return None
     u = _fresh('u', positive=True)
     value = transform(h, t, u, _renamed(assumptions, s, u))
-    if value is None:
+    if value is None or value.has(oo, S.NegativeInfinity, S.ComplexInfinity, S.NaN) or u not in value.free_symbols:
+        # the transform of h must exist as a function of u: an infinite one
+        # (h not integrable at 0) has the derivative 0 (the bug: the integral
+        # of t**2*exp(-t)*besselk(3/2, t) over (0, oo), 7*pi/32, was 0, from
+        # the transform oo of besselk(3/2, t)); a nonzero constant is no
+        # transform at all
         return None
     derivative = value.diff((u, n)) * S.NegativeOne**n
     return ConditionalValue(derivative.subs(u, s))
