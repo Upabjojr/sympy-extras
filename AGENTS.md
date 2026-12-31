@@ -374,6 +374,9 @@ sympy_extras/
                              isolated_value_cases, sign_cases: meijerint_definite over (0, B) by the incomplete Mellin
                              transform of one G-function, finite ranges and half lines split at the points, the changes of
                              variable u = (x - x0)**2 + d, 1/(x - x1), exp(-k*x), the cases of the parameters (native)
+        meijer_sheets.py     sheet_condition, sector, cut_arguments: the condition on the parameters under which the
+                             hyperexpanded value of a G-function integral is on the sheet of the G-function (the sector of
+                             its cuts, checked at samples of complex parameters) (native)
         meijer_series.py     meijerint_series, zeta_mellin_transform, exponential_series, series_sum, lerch_sum,
                              dirichlet_beta_value: integrals over (0, oo) of a factor expanded as a series of exponentials
                              (1/cosh, 1/(exp(x) + 1), log(1 - exp(-x)), ...), term by term by meijerint, summed into zeta,

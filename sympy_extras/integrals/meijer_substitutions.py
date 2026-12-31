@@ -106,6 +106,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
 
+from sympy_extras._numeric import reliable_complex
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
@@ -114,7 +115,7 @@ from sympy_extras.core.function import expand, expand_mul
 from sympy_extras.core.logic import Boolean, and_, false, or_, to_boolean, true
 from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import Pow, sqrt
-from sympy_extras.core.relational import Ne, eq, gt, lt
+from sympy_extras.core.relational import Eq, Ne, eq, gt, lt
 from sympy_extras.core.sorting import SortKey, default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import abs_, re, unbranched_argument, unpolarify
@@ -127,6 +128,7 @@ from sympy_extras.polys.polytools import cancel
 from sympy_extras.settings import settings
 from sympy_extras.simplify.hyperexpand import hyperexpand
 from sympy_extras.simplify.powsimp import powdenest
+from sympy_extras.simplify.sqrtdenest import sqrtdenest
 
 from .conditions import lower_parameters_defined
 from .meijerint import (ConditionalExpr, _CoeffExpValueError, _dummy, _expr, _flip_g, _g, _get_coeff_exp,
@@ -815,6 +817,11 @@ def _roots_in(e: Expr, p: Symbol) -> list[Expr]:
         return []
     kept: list[Expr] = []
     for value in roots:
+        if value.is_number and value.has(Pow):
+            # (sympy/sympy#32178, LT3 of sympy/sympy#32173: the root 1 - I/2
+            # of s**2 + (1/2 + I)**2 was -(-24 + 32*I)*sqrt(1200 + 1600*I)/1600,
+            # whose Eq with a number is not decided)
+            value = expand(sqrtdenest(value))
         if p.is_extended_positive is True and value.is_extended_positive is not True:
             continue
         if p.is_extended_negative is True and value.is_extended_negative is not True:
@@ -845,6 +852,27 @@ def _isolated_equations(value: Expr, condition: Boolean) -> list[Expr]:
     return found
 
 
+def _numbers_decided(condition: Boolean) -> Boolean:
+    """``condition`` with its equations and inequations between numbers
+    decided: exactly when the difference expands to 0, numerically when it
+    is reliably not 0 (sympy/sympy#32178, LT3 of sympy/sympy#32173: the
+    integral of ``bessely(0, (1/2 + I)*x)*exp(-s*x)`` at its isolated
+    value ``s = 1 - I/2``, where it diverges, kept the condition
+    ``Ne((-1 + I/2)**2/(1/2 + I)**2, -1)``, which is false)."""
+    rule: dict[Basic, Basic] = {}
+    for node in condition.atoms(Eq, Ne):
+        if not isinstance(node, (Eq, Ne)) or node.free_symbols:
+            continue
+        difference = expand(node.lhs - node.rhs)
+        if difference == 0:
+            rule[node] = to_boolean(isinstance(node, Eq))
+            continue
+        number = reliable_complex(difference, 15, {})
+        if number is not None and abs(number) > 1e-10:
+            rule[node] = to_boolean(isinstance(node, Ne))
+    return to_boolean(condition.subs(rule)) if rule else condition
+
+
 def isolated_value_cases(found: ConditionalExpr, parameters: Sequence[Symbol], integrate: Integrator,
                          limit: int = 2) -> ConditionalExpr:
     """``found`` with the cases of the isolated values of the parameters
@@ -867,7 +895,7 @@ def isolated_value_cases(found: ConditionalExpr, parameters: Sequence[Symbol], i
                 seen.add((p, root))
                 rule: dict[Basic, Basic] = {p: root}
                 got = attempt(lambda: integrate(rule), _case_budget(), native=True)
-                if got is None or _is_false(got[1]) or got[0].has(MeijerG):
+                if got is None or _is_false(_numbers_decided(got[1])) or got[0].has(MeijerG):
                     continue
                 pairs.append((got[0], eq(p, root)))
                 conditions.append(and_(eq(p, root), got[1]))

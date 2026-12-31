@@ -1855,9 +1855,14 @@ def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_int0oo
-def _int0oo(g1: MeijerG, g2: MeijerG, x: Symbol) -> Expr:
+def _int0oo(g1: MeijerG, g2: MeijerG, x: Symbol, polar: bool = False) -> Expr:
     """The integral of ``g1*g2`` over ``(0, oo)`` as a G-function, the
-    conditions assumed ([L], section 5.6.2, equation (1)).
+    conditions assumed ([L], section 5.6.2, equation (1)). With ``polar``
+    (not in SymPy) the argument is the quotient of the polar coefficients,
+    on its sheet: the coefficients of the single valued G-functions are
+    plain numbers (:func:`_my_principal_branch`), and ``a*c``, the quotient
+    for ``exp(-a*x)/(x + c)``, is on the principal sheet where ``arg(a) +
+    arg(c)`` is beyond ``pi`` (sympy/sympy#32178 MD2).
 
     >>> from sympy_extras.core import symbols, S
     >>> from sympy_extras.integrals.meijerint import _g, _int0oo
@@ -1876,6 +1881,8 @@ def _int0oo(g1: MeijerG, g2: MeijerG, x: Symbol) -> Expr:
     a2 = list(g2.aother) + neg(g1.bother)
     b1 = neg(g1.an) + list(g2.bm)
     b2 = list(g2.bother) + neg(g1.aother)
+    if polar:
+        return _g(a1, a2, b1, b2, polar_lift(omega) / polar_lift(eta)) / eta
     return _g(a1, a2, b1, b2, omega / eta) / eta
 
 
@@ -3305,6 +3312,15 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     inside branched functions (:func:`_principal_arguments`); those on
     other sheets stay (``docs/conventions.md``).
 
+    Not in SymPy (sympy/sympy#32178 MD1, MD2): the expansion of the
+    G-functions by ``hyperexpand`` is written with principal functions,
+    right for positive parameters; it is compared with the G-functions at
+    samples of complex parameters and, where they differ, its condition is
+    restricted to the sector of its cuts, the principal sheets of the
+    G-functions or the positive parameters (:func:`.meijer_sheets.sheet_condition`,
+    ``docs/conventions.md``): ``exp(a*c)*expint(1, a*c)``, the integral of
+    ``exp(-a*x)/(x + c)``, holds for ``|arg(a) + arg(c)| < pi``.
+
     Examples
     ========
 
@@ -3582,12 +3598,15 @@ def _meijerint_definite_4(f: Expr, x: Symbol, only_double: bool = False) -> Opti
                     break
             cond = _my_unpolarify_cond(cond)
             if not _is_false(cond):
-                return _my_unpolarify(hyperexpand(res)), cond
+                found = _on_its_sheet(_my_unpolarify(hyperexpand(res)), res, cond)
+                if found is not None:
+                    return found
     gs2 = _rewrite2(f, x)
     if gs2 is not None:
         for full_pb in [False, True]:
             fac, po, g1, g2, cond = gs2
             res = ZERO
+            exact: Expr = ZERO
             done = False
             for C1, s1, f1 in g1:
                 for C2, s2, f2 in g2:
@@ -3601,14 +3620,36 @@ def _meijerint_definite_4(f: Expr, x: Symbol, only_double: bool = False) -> Opti
                         done = True
                         break
                     res = res + C * _int0oo(f1_, f2_, x)
+                    exact = exact + C * _int0oo(f1_, f2_, x, True)
                 if done:
                     break
             cond = _my_unpolarify_cond(cond)
             if not _is_false(cond):
                 if only_double:
                     return res, cond
-                return _my_unpolarify(hyperexpand(named_g_functions(res))), cond
+                found = _on_its_sheet(_my_unpolarify(hyperexpand(named_g_functions(res))), exact, cond)
+                if found is not None:
+                    return found
     return None
+
+
+def _on_its_sheet(value: Expr, res: Expr, cond: Boolean) -> Optional[ConditionalExpr]:
+    """``value``, the expansion of the G-functions ``res``, under
+    ``cond`` and the condition on the parameters which keeps ``value`` on
+    the sheet of ``res`` (:func:`.meijer_sheets.sheet_condition`; not in
+    SymPy, where the expansion of ``meijerg(..., exp_polar(2*I*pi)*
+    polar_lift(b)**2/4)`` gave the integral of ``exp(b*x**2 - x**4)`` for
+    ``b > 0`` under no condition, sympy/sympy#32178 MD1); ``None`` when no
+    such condition is found."""
+    from .meijer_sheets import sheet_condition
+    extra = sheet_condition(value, res, cond)
+    if extra is None:
+        return None
+    if extra is not true:
+        cond = _condsimp(and_(cond, extra))
+        if _is_false(cond):
+            return None
+    return value, cond
 
 
 def named_g_functions(e: Expr) -> Expr:
@@ -3776,10 +3817,28 @@ def _check_antecedents_inversion(g: MeijerG, x: Symbol) -> Boolean:
     def E(zz: Expr) -> Boolean:
         return and_(*[_statement(a - 1, ZERO, ZERO, zz, x) for a in g.an])
 
+    # (not in SymPy) the theorems are for a positive coefficient b of the
+    # argument b*x**e. For another one the Mellin-Barnes integral of the
+    # G-function converges on the Bromwich line, where |arg(x)| < pi/2,
+    # when |arg(b)| + e*pi/2 <= delta*pi (sympy/sympy#32178 MD5: the
+    # inverse transform of exp(a**2*x**2)*erfc(a*x) was given for every a,
+    # it holds for |arg(a)| <= pi/4); for p >= q, whose G-functions are
+    # pieces of a function (log(b*x) = G(b*x) - G(b*x), each vanishing on
+    # one side of |b*x| = 1), the coefficient positive (log(b*x)/x was
+    # inverted for every b, its cut crosses the right half-plane for
+    # re(b) < 0)
+    coefficient, _ = _get_coeff_exp(zarg, x)
+    sector: Boolean = true
+    if coefficient.free_symbols:
+        if pi_ >= qi:
+            sector = eq(unbranched_argument(coefficient), 0)
+        else:
+            sector = le(abs_(unbranched_argument(coefficient)), (delta - e / 2) * pi)
+
     # p >= q: the asymptotic Slater expansion ([L], 5.2 (11)), which holds
     # even when parameters differ by integers
     if pi_ >= qi:
-        return E(zarg)
+        return and_(sector, E(zarg))
 
     theta = (Rational(1 - (qi - pi_), 2) + bq_sum - ap_sum) / sigma
 
@@ -3815,7 +3874,7 @@ def _check_antecedents_inversion(g: MeijerG, x: Symbol) -> Boolean:
     # the trivial case
     conds.append(to_boolean(mi == 0))
     # not done (in SymPy either): theorem 5 (general) and 6 (q = p + 1)
-    return or_(*conds)
+    return and_(sector, or_(*conds))
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_int_inversion
@@ -4163,6 +4222,14 @@ def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[Condition
     SymPy returns a ``Piecewise`` whose last piece is an unevaluated
     ``InverseLaplaceTransform``; here the pair of the value and its
     condition, as :func:`meijerint_definite`.
+
+    Not in SymPy (sympy/sympy#32178 MD5): the theorems of [L] 5.10 are for
+    a positive coefficient ``b`` of the argument ``b*x**e`` of the
+    G-function; another one is accepted where the Mellin-Barnes integral
+    converges on the Bromwich line, ``|arg(b)| + e*pi/2 <= delta*pi``, and
+    a G-function with ``p >= q`` (a piece of a logarithm) needs ``b > 0``
+    (``docs/conventions.md``): ``exp(a**2*x**2)*erfc(a*x)`` is inverted for
+    ``|arg(a)| <= pi/4``, ``log(b*x)/x`` for ``b > 0``.
 
     Examples
     ========

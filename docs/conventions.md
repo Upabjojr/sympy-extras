@@ -148,6 +148,7 @@ function (see AGENTS.md).
 | [Polar numbers in the values of `meijerint`](#polar-numbers-in-the-values-of-meijerint) | plain numbers on the principal sheet off the cut, kept elsewhere | none |
 | [Laplace transforms of the census left without a value](#laplace-transforms-left-without-a-value) | `asin` over `(0, oo)` (the side of its cut on `(1, oo)`) and the divergent oscillating integrals (`x**2*besselj(2, x)`, `cos(x)*Si(x)`) are unevaluated, not their Abel sums | none |
 | [Kernels of a scale squared](#kernels-of-a-scale-squared) | `erf(sqrt(w)*sqrt(t))/sqrt(w)` and the even kernels of a real scale `b` of unknown sign are functions of `w`, `b**2`: one value for both signs | none |
+| [Values of `meijerint` on the sheets of the parameters](#values-of-meijerint-on-the-sheets-of-the-parameters) | the expanded value where it agrees with the G-functions on samples of complex parameters; else restricted to the sector of its cuts, the principal sheets of the G-functions or positive parameters; `None` otherwise | none |
 | [The numerical check of oscillating integrands](#the-numerical-check-of-oscillating-integrands) | the period of the asymptotically linear argument of `sin` or `cos` | none |
 | [Integrals of series of exponentials](#integrals-of-series-of-exponentials) | Abel sums where the termwise series diverges; sufficient conditions; `lerchphi` for a symbolic exponent | none |
 | [Inverse Laplace transforms of growing exponentials](#inverse-laplace-transforms-of-growing-exponentials) | no inverse; a condition `c >= 0` for `exp(-c*x)` | none |
@@ -1547,6 +1548,8 @@ Divergence(oscillation at oo: the integrand is periodic with period 2*pi and not
 >>> integral_divergence(va*sin(vx) + vb*cos(vx), (vx, -oo, 1)).condition
 Ne(a, 0) | Ne(b, 0)
 >>> integral_divergence(sin(vx)/vx, (vx, 0, oo)) is None
+True
+
 ```
 
 ### Principal values (a decision still to be made)
@@ -7265,5 +7268,43 @@ of a real scale `b` of unknown sign (`cos(b*t)`) is written with
 >>> t, p, w = Symbol('t'), Symbol('p', positive=True), Symbol('w')
 >>> table_integral(exp(-p*t)*erf(sqrt(w)*sqrt(t))/sqrt(w), t, 0, oo, [p + w > 0])
 ConditionalValue(1/(p*sqrt(p + w)))
+
+```
+
+## Values of `meijerint` on the sheets of the parameters
+
+(SymPy #32178, group A.) The integral of `meijerint_definite` is a
+G-function of a polar argument, `meijerg(..., a*polar_lift(c))`, right on
+every sheet; its expansion by `hyperexpand` is written with principal
+functions (`expint(1, a*c)`, `sqrt(b)`, `besseli(1/4, b**2/8)`), which agree
+with it for positive parameters only. Where the parameters are not known to
+be positive the expansion is compared numerically with the G-functions at
+samples of complex values (`sympy_extras.integrals.meijer_sheets`): when
+they agree everywhere it is returned under the condition of the integral;
+otherwise the condition is restricted, in this order, to the sector where
+the arguments of the cuts of the expansion keep an angle in `(-pi, pi)` (its
+continuation from the positive parameters, `Abs(arg(a) + arg(c)) < pi`
+here), to the principal sheets of the G-functions whose series have
+logarithms (whose values off that sheet are not trusted), or to the positive
+parameters, the first in which the expansion is right at the samples; when
+none is, the Meijer route gives no value. A real parameter has no sector:
+its value for negative values comes from the cases of the parameters
+(above). The inversion theorems ([L] 5.10) are for a positive coefficient
+in the argument of the G-function; another one is accepted when the
+Mellin–Barnes integral converges on the Bromwich line,
+`|arg(b)| + e*pi/2 <= delta*pi`, and a positive one is required for the
+G-functions with `p >= q` (pieces of a logarithm). Alternative: the value
+under the condition of the G-function integral alone, wrong off the
+principal sheets (`expint(1, a*c)` at `a = 1 + 2*I`, `c = -2 + I`).
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.functions import erfc, exp
+>>> from sympy_extras.integrals.meijerint import meijerint_definite, meijerint_inversion
+>>> x, s, t, a, c = Symbol('x'), Symbol('s'), Symbol('t'), Symbol('a'), Symbol('c')
+>>> meijerint_definite(exp(-a*x)/(x + c), x, 0, oo)[1]
+(Abs(arg(1/c)) < pi) & (Abs(arg(a) + arg(c)) < pi) & ((re(a) > 0) | (Ne(a, 0) & Eq(re(a), 0)))
+>>> meijerint_inversion(exp(a**2*s**2)*erfc(a*s), s, t)
+(exp(-t**2/(4*a**2))*Heaviside(t)/(sqrt(pi)*a), Abs(arg(a)) <= pi/4)
 
 ```
