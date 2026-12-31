@@ -177,6 +177,34 @@ remove public functions. Breaking changes are listed here when they happen.
   in under a second. `complex_valued(f, x, a, b)` tells whether an
   integrand takes values off the real line in the range. `definite_integral`
   does not call them yet.
+### Integration round 32, task MG1 (Meijer G and Mellin table entries)
+
+- `definite_integral` answers more Laplace transforms of Maxima's `specint`
+  tests (census, each checked against mpmath quadrature):
+  `t**(n - 1)*exp(-a/t)*exp(-s*t)` for an integer `n` is
+  `2*a**(n/2)*besselk(n, 2*sqrt(a)*sqrt(s))/s**(n/2)` (it was unevaluated:
+  Slater's sum of the G-function had `factorial(-n)`; the new
+  `meijerint.named_g_functions` writes `G^{2,0}_{0,2}` of a symbolic order as
+  Bessel's `K` for every order); `(cos(a*t) - cos(b*t))*exp(-s*t)/(b**2 - a**2)`
+  for real `a`, `b` of any sign is `s/((a**2 + s**2)*(b**2 + s**2))`;
+  `(exp(-b*t) - exp(-a*t))*exp(-s*t)/t**(3/2)`, whose terms diverge apart,
+  is `2*sqrt(pi)*(sqrt(a + s) - sqrt(b + s))` (a Mellin kernel for the sums of
+  exponentials whose coefficients add up to 0, `mellin.EXPONENTIAL_SUM`);
+  `(cos(t)*Si(t) - sin(t)*Ci(t))*exp(-s*t)` and
+  `-(sin(t)*Si(t) + cos(t)*Ci(t))*exp(-s*t)` are `log(s)/(s**2 + 1)` and
+  `s*log(s)/(s**2 + 1)` (Mellin kernels of these combinations, the
+  auxiliary functions of the sine and cosine integrals, and the table entries
+  AS 29.3.101-102); `exp(-p*t)*erf(sqrt(w)*sqrt(t))/sqrt(w)` is
+  `1/(p*sqrt(p + w))` for both signs of `w`; `exp(-s*t)*besselk(0, a*t)` is
+  `acosh(s/a)/sqrt(s**2 - a**2)` at once (a minute before), `acos(s/a)/sqrt(a**2 - s**2)`
+  for `-a < s < a` and `1/a` at `s = a`.
+- `meijerint_definite(exp(-a*exp(u))*exp(-u*v), u, 0, oo)` is
+  `a**v*uppergamma(-v, a)` (it had `lowergamma(v*exp_polar(I*pi), a)`):
+  `meijerint.upper_gamma_sums` makes the polar orders of the incomplete gamma
+  functions plain and writes `gamma(s) - lowergamma(s, z)` as `uppergamma(s, z)`.
+- Behaviour decisions (`docs/conventions.md`): `exp(-s*t)*asin(t)` over
+  `(0, oo)` (the cut of `asin`) and the divergent `x**2*besselj(2, x)` and
+  `cos(x)*Si(x)` over `(0, oo)` stay unevaluated.
 
 ### Changed (Schanuel's conjecture assumed by default)
 

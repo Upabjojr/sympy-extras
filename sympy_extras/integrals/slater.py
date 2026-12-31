@@ -96,7 +96,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, PolarLift, abs_, arg as arg_, im, re
 from sympy_extras.functions.elementary.exponential import ExpPolar, exp
 from sympy_extras.functions.elementary.piecewise import piecewise
-from sympy_extras.functions.special.gamma_functions import gamma, lowergamma
+from sympy_extras.functions.special.gamma_functions import LowerGamma, gamma, lowergamma
 from sympy_extras.functions.special.hyper import Hyper, MeijerG as MeijerGFunction, hyper, meijerg
 from sympy_extras.sets import Reals
 from sympy_extras.settings import settings
@@ -301,6 +301,14 @@ def _slater_series(g: MeijerG) -> Optional[Expr]:
 
 
 def _logarithmic_case(g: MeijerG, coincident: list[int]) -> Optional[Expr]:
+    if any((g.bm[i] - b).free_symbols for i in coincident for b in g.bm):
+        # an integer difference which is a symbol (n for an integer n): the
+        # limit of the perturbed sum puts epsilon = 0 into its gamma
+        # functions, poles at every such n (the bug: factorial(-n) in the
+        # value of t**(n - 1)*exp(-a/t)*exp(-s*t) over (0, oo), census
+        # maxima/specint:174); the closed forms which hold for every value
+        # of the parameters only (integration round 32, task MG1)
+        return _named_function(g)
     # an irrational perturbation, so that the moved parameters do not
     # differ by integers any more
     epsilon = Dummy('epsilon', positive=True, rational=False)
@@ -356,6 +364,15 @@ def _limit_from_inside(series: Expr, w: Symbol, z: Expr) -> Optional[Expr]:
     return value
 
 
+def _named_function(g: MeijerG) -> Optional[Expr]:
+    """``g`` as a named function by a formula which holds for every value
+    of its parameters (:func:`.meijerint.named_g_functions`), ``None``
+    when it has none."""
+    from .meijerint import named_g_functions  # meijerint imports this module
+    named = named_g_functions(g.as_expr())
+    return None if named.has(MeijerGFunction) else named
+
+
 def _hyperexpand(e: Expr) -> Expr:
     try:
         expanded = attempt(lambda: hyperexpand(e), settings.timeout, native=True)
@@ -366,6 +383,13 @@ def _hyperexpand(e: Expr) -> Expr:
     result = e if expanded is None else expanded
     if result.has(Hyper):
         result = _incomplete_gamma_forms(result)
+    if result.has(LowerGamma) and result.has(ExpPolar):
+        # lowergamma(exp_polar(I*pi)*v, a), the polar order which no later
+        # step accepted, made plain, and gamma(s) - lowergamma(s, z) written
+        # uppergamma(s, z) (the integral of exp(-a*x)*x**(-v - 1) over (1, oo),
+        # census maxima/laplace:43; integration round 32, task MG1)
+        from .meijerint import upper_gamma_sums  # meijerint imports this module
+        result = upper_gamma_sums(result)
     return result
 
 
@@ -401,6 +425,11 @@ def _expand_function(g: MeijerG) -> Expr:
     ``Integral(1/(t**2 - a), (t, 0, 1))`` at ``-a`` was expanded on the
     sheet ``arg(-a) = 2*pi`` for ``-1 < a < 0``, and the integral came out
     ``-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)``, negative)."""
+    named = _named_function(g)
+    if named is not None:
+        # (hyperexpand writes G^{2,0}_{0,2} of a symbolic integer order as
+        # Slater's sum, with poles at the integers)
+        return named
     if _principal_as_written(g.z):
         return _hyperexpand(g.as_expr())
     w = Dummy('w')

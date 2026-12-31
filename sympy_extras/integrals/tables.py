@@ -57,16 +57,16 @@ from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.logic import Boolean, BooleanLike, and_, to_boolean, true
 from sympy_extras.core.numbers import Catalan, EulerGamma, I, Integer, Rational, oo, pi
 from sympy_extras.core.power import Pow, pow, sqrt
-from sympy_extras.core.relational import ne
+from sympy_extras.core.relational import eq, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol, Wild
 from sympy_extras.functions.combinatorial.factorials import factorial
 from sympy_extras.functions.elementary.exponential import exp, log
-from sympy_extras.functions.elementary.hyperbolic import cosh, coth, sinh, tanh
+from sympy_extras.functions.elementary.hyperbolic import acosh, cosh, coth, sinh, tanh
 from sympy_extras.functions.elementary.miscellaneous import min_
-from sympy_extras.functions.elementary.trigonometric import atan, cos, cot, sin, tan
+from sympy_extras.functions.elementary.trigonometric import acos, atan, cos, cot, sin, tan
 from sympy_extras.functions.special.bessel import besseli, besselj, besselk
-from sympy_extras.functions.special.error_functions import Ei, erf, erfc
+from sympy_extras.functions.special.error_functions import Ci, Ei, Si, erf, erfc
 from sympy_extras.functions.special.gamma_functions import gamma, loggamma
 from sympy_extras.functions.special.zeta_functions import zeta
 from sympy_extras.sets.fancysets import Naturals0
@@ -313,6 +313,43 @@ TABLE: list[TableEntry] = [
                exp(-K * (A + sqrt(A**2 - C))) / (sqrt(A**2 - C) * (sqrt(A**2 - C) + A)),
                (C < A**2) & (K > 0) & (A > 0), 'AS 29.3.89',
                ({A: Integer(1), C: Integer(-2), K: Integer(1)}, {A: Integer(2), C: Integer(3), K: _HALF})),
+    # exp(-p*t)*erf(a*sqrt(t)), the transform of Kummer's function (DLMF 13.10.3, with erf(z) = 2*z*
+    # M(1/2, 3/2, -z**2)/sqrt(pi), DLMF 13.6.7): a/(p*sqrt(p + a**2)) for Re p > 0 and Re(p + a**2) > 0, so
+    # that a**2 may be negative (erf(I*k*sqrt(t)) = I*erfi(k*sqrt(t)) grows like exp(k**2*t)); the value is
+    # a times a function of a**2, like the integrand, for both roots a of a**2 (the constant factor B: the
+    # census integrand erf(sqrt(b - a)*sqrt(t))/sqrt(b - a) of maxima/specint:54, with b < a in its samples;
+    # integration round 32, task MG1)
+    TableEntry(exp(C * X) * erf(A * sqrt(X)) * B, 0, oo, A * B / (-C * sqrt(A**2 - C)), (C < 0) & (A**2 - C > 0),
+               'DLMF 13.10.3', ({A: Integer(2), B: Integer(1), C: Integer(-3)},
+                                {A: I / 2, B: -2 * I, C: Rational(-1, 2)})),
+    # exp(-s*t)*besselk(0, a*t): the value of the Marichev method (the Parseval integral of Gamma(z)*s**(-z)
+    # and 2**(z - 2)*Gamma(z/2)**2/a**z, a G-function with a double pole, whose expansions on the two sides of
+    # |s/a| = 1 are these), at once: that method spent a minute on its logarithmic case and on the choice of
+    # the side (census maxima/specint:247; integration round 32, task MG1); s = a apart, where both are 0/0
+    TableEntry(exp(C * X) * besselk(0, A * X), 0, oo, acosh(-C / A) / sqrt(C**2 - A**2), (A > 0) & (C + A < 0),
+               'Laplace transform of K_0', ({A: Integer(1), C: Integer(-3)}, {A: Rational(7, 2), C: Integer(-15)})),
+    TableEntry(exp(C * X) * besselk(0, A * X), 0, oo, 1 / A, (A > 0) & eq(C + A, 0),
+               'Laplace transform of K_0', ({A: Integer(2), C: Integer(-2)},)),
+    TableEntry(exp(C * X) * besselk(0, A * X), 0, oo, acos(-C / A) / sqrt(A**2 - C**2),
+               (A > 0) & (C + A > 0) & (C < A), 'Laplace transform of K_0',
+               ({A: Integer(2), C: Integer(-1)}, {A: Integer(1), C: Rational(1, 2)})),
+    # ------------------------------------------------- the sine and cosine integrals, AS 29.3.101-102
+    # (the auxiliary functions f = (pi/2) cos(x) - (cos(x) Si(x) - sin(x) Ci(x)) and g = (pi/2) sin(x) -
+    # (sin(x) Si(x) + cos(x) Ci(x)), AS 5.2.6, 5.2.7, are the Laplace transforms of 1/(1 + v**2) and
+    # v/(1 + v**2): their transforms are rational integrals; scaled by b and written with c = -s; each also
+    # negated, as the integrands come; integration round 32, task MG1, census maxima/specint:119, :120)
+    TableEntry(exp(C * X) * (cos(B * X) * Si(B * X) - sin(B * X) * Ci(B * X)), 0, oo,
+               B * log(-C / B) / (B**2 + C**2), (C < 0) & (B > 0), 'AS 29.3.101',
+               ({B: Integer(1), C: Rational(-3, 5)}, {B: Integer(2), C: Integer(-5)})),
+    TableEntry(exp(C * X) * (sin(B * X) * Ci(B * X) - cos(B * X) * Si(B * X)), 0, oo,
+               -B * log(-C / B) / (B**2 + C**2), (C < 0) & (B > 0), 'AS 29.3.101',
+               ({B: Integer(1), C: Rational(-3, 5)}, {B: Rational(1, 2), C: Integer(-2)})),
+    TableEntry(exp(C * X) * (-sin(B * X) * Si(B * X) - cos(B * X) * Ci(B * X)), 0, oo,
+               -C * log(-C / B) / (B**2 + C**2), (C < 0) & (B > 0), 'AS 29.3.102',
+               ({B: Integer(1), C: Rational(-9, 2)}, {B: Integer(3), C: Integer(-1)})),
+    TableEntry(exp(C * X) * (sin(B * X) * Si(B * X) + cos(B * X) * Ci(B * X)), 0, oo,
+               C * log(-C / B) / (B**2 + C**2), (C < 0) & (B > 0), 'AS 29.3.102',
+               ({B: Integer(1), C: Rational(-9, 2)}, {B: Rational(1, 3), C: Integer(-2)})),
     # ------------------------------------------------- inverse trigonometric, GR 4.5
     TableEntry(atan(X) / X, 0, 1, Catalan, true, 'GR 4.531.1'),
     # Ahmed's integral (American Mathematical Monthly 109, 2002, problem

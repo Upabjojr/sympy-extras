@@ -87,7 +87,7 @@ from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.function import DefinedFunction, expand
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanLike, BooleanTrue, and_, to_boolean, true
-from sympy_extras.core.mul import Mul
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, Rational, oo, pi
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.singleton import S
@@ -811,6 +811,29 @@ def _elliptic_e_lower_kernel() -> Kernel:
                   (), _positive_real(BETA))
 
 
+def _si_ci_cosine_kernel() -> Kernel:
+    # Si(x) cos(x) - Ci(x) sin(x) = (pi/2) cos(x) - f(x), f the auxiliary function of the sine and cosine
+    # integrals (AS 5.2.6, 5.2.12: f(x) = Integral(exp(-x t)/(1 + t**2), (t, 0, oo)), whose transform is
+    # pi Gamma(s)/(2 cos(pi s/2))): (pi/2) Gamma(s) (cos(pi s/2) - 1/cos(pi s/2))
+    # = -pi**(3/2) 2**s Gamma(1/2 + s/2)**2 Gamma(1/2 - s/2) / (4 Gamma(s/2) Gamma(1 - s/2)**2), -1 < Re s < 1
+    # (x log(x) at 0, (pi/2) cos(x) at infinity; integration round 32, task MG1)
+    return Kernel('Si*cos - Ci*sin', GammaQuotient(-pi**Rational(3, 2) / 4, [(2, 1)],
+                                                    [(_HALF, _HALF), (_HALF, _HALF), (_HALF, -_HALF)],
+                                                    [(0, _HALF), (1, -_HALF), (1, -_HALF)], -1, 1),
+                  (), _positive_real(BETA))
+
+
+def _si_ci_sine_kernel() -> Kernel:
+    # Si(x) sin(x) + Ci(x) cos(x) = (pi/2) sin(x) - g(x) (AS 5.2.7, 5.2.13: g(x) = Integral(t exp(-x t)/(1 + t**2),
+    # (t, 0, oo)), of transform pi Gamma(s)/(2 sin(pi s/2))): (pi/2) Gamma(s) (sin(pi s/2) - 1/sin(pi s/2))
+    # = -pi**(3/2) 2**s Gamma(s/2)**2 Gamma(1 - s/2) / (4 Gamma(1/2 + s/2) Gamma(1/2 - s/2)**2), 0 < Re s < 1
+    # (log(x) at 0, (pi/2) sin(x) at infinity)
+    return Kernel('Si*sin + Ci*cos', GammaQuotient(-pi**Rational(3, 2) / 4, [(2, 1)],
+                                                    [(0, _HALF), (0, _HALF), (1, -_HALF)],
+                                                    [(_HALF, _HALF), (_HALF, -_HALF), (_HALF, -_HALF)], 0, 1),
+                  (), _positive_real(BETA))
+
+
 #: the kernels without parameters, by the head of the expression they match
 KERNELS: dict[str, Kernel] = {k.name: k for k in [
     _exp_kernel(), _exp_minus_one_kernel(), _log1p_kernel(), _sin_kernel(), _sin_minus_x_kernel(),
@@ -819,7 +842,8 @@ KERNELS: dict[str, Kernel] = {k.name: k for k in [
     _theta_upper_kernel(), _bose_kernel(), _fermi_kernel(), _csch_kernel(), _sech_kernel(),
     _csch_squared_kernel(), _sech_squared_kernel(), _airyai_kernel(), _fresnels_kernel(), _fresnelc_kernel(), _erfc_exp_kernel(),
     _acot_kernel(), _asinh_kernel(), _acosh_upper_kernel(), _acos_lower_kernel(), _airyai_prime_kernel(),
-    _elliptic_k_negative_kernel(), _elliptic_k_lower_kernel(), _elliptic_e_lower_kernel()]}
+    _elliptic_k_negative_kernel(), _elliptic_k_lower_kernel(), _elliptic_e_lower_kernel(),
+    _si_ci_cosine_kernel(), _si_ci_sine_kernel()]}
 
 
 # ---------------------------------------------------------------------------
@@ -864,14 +888,22 @@ class Match:
             raise ValueError("the power of x must be a nonzero rational number, got %s" % (g,))
         beta, constant = self.beta, self.constant
         condition = _replaced_boolean(self.kernel.scale_condition, BETA, beta)
+        base: tuple[Expr, Expr] = (beta, -1 / g)
         if self.kernel.parity != 0 and ask(beta > 0, assumptions) is not True \
                 and (beta.is_extended_real or ask(element(beta, Reals), assumptions) is True):
             if self.kernel.parity < 0:
-                constant = constant * beta / Abs(beta)
-            beta = Abs(beta)
+                # sign(beta) as beta/sqrt(beta**2), which cancels with the base below
+                constant = constant * beta / sqrt(beta**2)
+            # |beta|**(-s/g) as (beta**2)**(-s/(2 g)): the expansions of the
+            # G-function on both sides of its unit circle are then the same
+            # expression, where Abs(b)**2 and Abs(b**2) stayed apart (the bug:
+            # the Laplace transform of cos(a*t) - cos(b*t) for real a, b of
+            # unknown sign was a Piecewise on |b| < s, census
+            # maxima/specint:29; integration round 32, task MG1)
+            base = (beta**2, -1 / (2 * g))
             condition = true
         q = self.kernel.quotient.compose(0, 1 / g)
-        q = GammaQuotient(q.constant * constant / Abs(g), q.bases + ((beta, -1 / g),),
+        q = GammaQuotient(q.constant * constant / Abs(g), q.bases + (base,),
                           q.numerator, q.denominator, q.lower, q.upper,
                           and_(q.condition, condition), q.extra)
         return q
@@ -1133,12 +1165,58 @@ _SHIFTED: dict[str, tuple[str, Expr]] = {
     'atan': ('atan - pi/2', -pi / 2), 'Si': ('Si - pi/2', -pi / 2)}
 
 
+def _si_ci_product(term: Expr, x: Symbol) -> Optional[tuple[Expr, type[DefinedFunction], type[DefinedFunction], Expr]]:
+    """``(c, S, T, u)`` for ``term == c*S(u)*T(u)`` with ``S`` the sine or
+    cosine integral and ``T`` the sine or cosine."""
+    c, dependent = term.as_independent(x, as_Add=False)
+    if not isinstance(dependent, Mul) or len(dependent.args) != 2:
+        return None
+    first, second = (as_expr(a) for a in dependent.args)
+    if isinstance(second, (SiNode, CiNode)):
+        first, second = second, first
+    if not isinstance(first, (SiNode, CiNode)) or not isinstance(second, (Sin, Cos)) \
+            or len(first.args) != 1 or first.args != second.args:
+        return None
+    return c, type(first), type(second), as_expr(first.args[0])
+
+
+def _match_si_ci(f: Add, x: Symbol) -> Optional[Match]:
+    """``c*(Si(u)*cos(u) - Ci(u)*sin(u))`` and ``c*(Si(u)*sin(u) +
+    Ci(u)*cos(u))``, ``u = b x^g``: the kernels of the auxiliary functions
+    of the sine and cosine integrals (the bug: the Laplace transforms of
+    these combinations, ``log(s)/(s**2 + 1)`` and ``s*log(s)/(s**2 + 1)``,
+    census ``maxima/specint:119``, ``:120``, were unevaluated or a sum of
+    logarithms at ``s +- I``)."""
+    first, second = (_si_ci_product(as_expr(t), x) for t in f.args)
+    if first is None or second is None or first[3] != second[3]:
+        return None
+    if first[1] is CiNode:
+        first, second = second, first
+    c1, special1, trig1, u = first
+    c2, special2, trig2, _ = second
+    if special1 is not SiNode or special2 is not CiNode:
+        return None
+    found = _positive_monomial(u, x)
+    if found is None:
+        return None
+    if trig1 is Cos and trig2 is Sin and expand(c1 + c2) == 0:
+        return Match(KERNELS['Si*cos - Ci*sin'], found[0], found[1], c1)
+    if trig1 is Sin and trig2 is Cos and expand(c1 - c2) == 0:
+        return Match(KERNELS['Si*sin + Ci*cos'], found[0], found[1], c1)
+    return None
+
+
 def _match_add(f: Add, x: Symbol) -> Optional[Match]:
     """The kernels which are differences: ``exp(-b x^g) - 1``,
     ``cos(b x^g) - 1``, ``sin(b x^g) - b x^g``, ``atan(b x^g) - pi/2`` and
-    ``Si(b x^g) - pi/2``, each also with the opposite sign."""
+    ``Si(b x^g) - pi/2``, each also with the opposite sign; and the
+    combinations of the sine and cosine integrals with the sine and cosine
+    of :func:`_match_si_ci`."""
     if len(f.args) != 2:
         return None
+    combination = _match_si_ci(f, x)
+    if combination is not None:
+        return combination
     for sign_ in (S.One, S.NegativeOne):
         terms = [sign_ * as_expr(t) for t in f.args]
         for constant, function in ((terms[0], terms[1]), (terms[1], terms[0])):
@@ -1390,6 +1468,98 @@ def _shifted_roots(factors: list[Expr], x: Symbol) -> tuple[list[Expr], Optional
     return factors, None
 
 
+def _split_powers_of_sums(f: Expr, x: Symbol) -> list[Expr]:
+    """The factors of ``f``, an integer power of a sum with a common
+    factor of its terms (``factor_terms``) written as the powers of the
+    factors: ``1/(b**2*exp(s*x) - a**2*exp(s*x))`` is ``exp(-s*x)`` times
+    the constant ``1/(b**2 - a**2)`` (the bug: the distribution of a
+    product over a sum, ``expand_mul``, puts ``exp(-s*t)`` into the
+    denominator so, and the Laplace transform of ``(cos(a*t) -
+    cos(b*t))/(b**2 - a**2)`` was left unevaluated, census
+    ``maxima/specint:29``; integration round 32, task MG1)."""
+    factors: list[Expr] = []
+    for factor in (f.args if isinstance(f, Mul) else (f,)):
+        e = as_expr(factor)
+        if isinstance(e, Pow) and isinstance(e.base, Add) and isinstance(e.exp, Integer) and e.has(x):
+            common = factor_terms(e.base)
+            if isinstance(common, Mul):
+                factors.extend(as_expr(part)**e.exp for part in common.args)
+                continue
+        factors.append(e)
+    return factors
+
+
+#: the name of the kernel of a sum of exponentials whose coefficients add up to 0
+EXPONENTIAL_SUM = 'sum(c_k*exp(-p_k*x)), sum(c_k) = 0'
+
+
+def _exponential_sum_kernel(terms: Sequence[tuple[Expr, Expr]], constant: Expr) -> Kernel:
+    """The kernel ``sum(c_k*exp(-p_k*x)) + c_0`` for the pairs ``(c_k, p_k)``
+    and ``c_0 = constant``, the coefficients adding up to 0: the transform
+    ``Gamma(s)*sum(c_k*p_k**(-s))`` (the transforms of the terms, continued
+    analytically, [Erdelyi]_ 6.1 (1)), in ``-1 < Re s`` (the sum vanishes
+    at 0, and the pole of ``Gamma(s)`` at 0 is cancelled by ``sum(c_k) =
+    0``), up to ``Re s < 0`` with a constant term, which does not decay,
+    and on ``Re p_k > 0``. The sum of the transforms is the transform of
+    the sum on the common strip of the terms where it exists, and on the
+    whole strip of the sum by the analytic continuation of both sides (the
+    pieces over ``(0, 1)`` and ``(1, oo)`` of each term continue apart: the
+    first has the poles ``c_k*(-p_k)**j/(j!*(s + j))``, which add up to 0
+    at ``j = 0``)."""
+    extra = add(*[c * p**(-_S) for c, p in terms])
+    condition = and_(*[_right_half_plane(p) for _, p in terms])
+    return Kernel(EXPONENTIAL_SUM, GammaQuotient(1, [], [(0, 1)], [], -1, oo if constant == 0 else 0, condition, extra))
+
+
+def _exponential_sums(factors: list[Expr], x: Symbol) -> tuple[list[Expr], Optional[Match]]:
+    """A sum of exponentials ``c_k*exp(-p_k*x**g)`` (and a constant)
+    whose coefficients add up to 0, with the exponential factors
+    ``exp(-q*x**g)`` multiplied in, taken out of the factors as the kernel
+    of :func:`_exponential_sum_kernel` in ``x**g``: the factors left and
+    the match (``None`` when there is none). The terms of such a sum
+    diverge apart where the sum converges (the bug: ``(exp(-b*t) -
+    exp(-a*t))*exp(-s*t)/t**(3/2)`` over ``(0, oo)``, census
+    ``maxima/specint:45``, had no value; integration round 32, task MG1)."""
+    for i, factor in enumerate(factors):
+        if not isinstance(factor, Add) or not factor.has(x):
+            continue
+        g: Optional[Expr] = None
+        pairs: list[tuple[Expr, Expr]] = []
+        constant: Expr = S.Zero
+        for term in factor.args:
+            c, dependent = as_expr(term).as_independent(x, as_Add=False)
+            if dependent == 1:
+                constant = constant + c
+                continue
+            found = monomial(-as_expr(dependent.args[0]), x) if isinstance(dependent, Exp) else None
+            if found is None or (g is not None and found[1] != g):
+                break
+            g = found[1]
+            pairs.append((c, found[0]))
+        else:
+            if g is None or not g.is_positive or not pairs:
+                continue
+            rest: list[Expr] = []
+            shift: Expr = S.Zero
+            for j, other in enumerate(factors):
+                if j == i:
+                    continue
+                found = monomial(-as_expr(other.args[0]), x) if isinstance(other, Exp) else None
+                if found is not None and found[1] == g:
+                    shift = shift + found[0]
+                else:
+                    rest.append(other)
+            if shift != 0:
+                pairs = [(c, p + shift) for c, p in pairs]
+                if constant != 0:
+                    pairs.append((constant, shift))
+                    constant = S.Zero
+            if expand(add(*[c for c, _ in pairs]) + constant) != 0:
+                continue
+            return rest, Match(_exponential_sum_kernel(pairs, constant), S.One, g)
+    return factors, None
+
+
 def decompose_integrand(f: Expr, x: Symbol, cutoff: Optional[str] = None) -> Optional[Product]:
     """``f`` split into a constant, a power of ``x``, a power of ``log(x)``
     and kernel factors; ``None`` when a factor is not recognised or there
@@ -1415,7 +1585,7 @@ def decompose_integrand(f: Expr, x: Symbol, cutoff: Optional[str] = None) -> Opt
     one_minus_power = 0
     matches: list[Match] = []
     factors: list[Expr] = []
-    for factor in (f.args if isinstance(f, Mul) else (f,)):
+    for factor in _split_powers_of_sums(f, x):
         e = as_expr(factor)
         # an integer power of a function is that many factors
         if isinstance(e, Pow) and isinstance(e.exp, Integer) and e.exp.p > 1 and e.base.is_Function \
@@ -1444,6 +1614,18 @@ def decompose_integrand(f: Expr, x: Symbol, cutoff: Optional[str] = None) -> Opt
         if not e.has(x):
             constant = constant * e
             continue
+        if cutoff is None and isinstance(e, Add) and not combined and mellin_kernel(e, x) is None:
+            # a sum of exponentials which diverge apart, the exponentials
+            # among the factors multiplied in (a kernel of the table read
+            # first, exp(-x) - 1 among them)
+            others = [other for other in factors if other is not e]
+            left, found_sum = _exponential_sums([e] + others, x)
+            if found_sum is None:
+                return None
+            rest_product = decompose_integrand(mul(*left), x, cutoff)
+            if rest_product is None or rest_product.matches:
+                return None
+            return Product(rest_product.constant, rest_product.alpha, rest_product.log_power, [found_sum])
         if e == x:
             alpha = alpha + 1
             continue

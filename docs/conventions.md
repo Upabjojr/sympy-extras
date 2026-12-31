@@ -143,6 +143,8 @@ function (see AGENTS.md).
 | [Meijer G-functions at 1](#meijer-g-functions-at-1) | for `p = q` and `c* > 0`, the limit from inside or one `3F2` at 1, checked numerically; else unexpanded | none |
 | [Hypergeometric expansions at a power of the variable](#hypergeometric-expansions-at-a-power-of-the-variable) | the expansion at the whole argument, right on every sheet | none |
 | [Polar numbers in the values of `meijerint`](#polar-numbers-in-the-values-of-meijerint) | plain numbers on the principal sheet off the cut, kept elsewhere | none |
+| [Laplace transforms of the census left without a value](#laplace-transforms-left-without-a-value) | `asin` over `(0, oo)` (the side of its cut on `(1, oo)`) and the divergent oscillating integrals (`x**2*besselj(2, x)`, `cos(x)*Si(x)`) are unevaluated, not their Abel sums | none |
+| [Kernels of a scale squared](#kernels-of-a-scale-squared) | `erf(sqrt(w)*sqrt(t))/sqrt(w)` and the even kernels of a real scale `b` of unknown sign are functions of `w`, `b**2`: one value for both signs | none |
 | [The numerical check of oscillating integrands](#the-numerical-check-of-oscillating-integrands) | the period of the asymptotically linear argument of `sin` or `cos` | none |
 | [Integrals of series of exponentials](#integrals-of-series-of-exponentials) | Abel sums where the termwise series diverges; sufficient conditions; `lerchphi` for a symbolic exponent | none |
 | [Inverse Laplace transforms of growing exponentials](#inverse-laplace-transforms-of-growing-exponentials) | no inverse; a condition `c >= 0` for `exp(-c*x)` | none |
@@ -6882,3 +6884,58 @@ undefined) where the difference is an integer. Where the difference is a
 known multiple of `k` at the point, the basis there needs logarithms and
 nothing is returned from that point. The isolated values of the
 parameters are left to the caller, as for `special_solutions`.
+
+
+## Laplace transforms left without a value
+
+(Integration round 32, task MG1.) Two kinds of integrals of the Maxima and
+REDUCE tests are left unevaluated on purpose.
+
+`exp(-s*t)*asin(t)` and `exp(-s*t)*asin(1/sqrt(t))` over `(0, oo)`: the
+argument of `asin` crosses its cut `(1, oo)`, where the value depends on
+the side from which the cut is approached (`pi/2 - I*acosh(t)` from below,
+SymPy's and this library's value on the cut, `pi/2 + I*acosh(t)` from above,
+mpmath's). Maxima's own tests expect the unevaluated form; the Meijer G
+table has `asin(t)*Heaviside(1 - t)` (the range `(0, 1)`), where the
+function is real.
+
+`x**2*besselj(2, x)` and `cos(x)*Si(x)` over `(0, oo)` diverge (the first
+oscillates with the growing amplitude `x**(3/2)`, the integral of the
+second to `X` is `sin(X)*Si(X) - Integral(sin(x)**2/x, (x, 0, X))`, which
+goes to `-oo`). The Mellin formula of the first gives its Abel sum `3`
+(the limit of the integral of `exp(-e*x)*x**2*besselj(2, x)` as `e -> 0`);
+that is not the value of the integral, and no value is returned (REDUCE
+returns both unevaluated as well).
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.functions import besselj
+>>> from sympy_extras.integrals.meijerint import meijerint_definite
+>>> x = Symbol('x')
+>>> meijerint_definite(x**2*besselj(2, x), x, 0, oo) is None
+True
+
+```
+
+## Kernels of a scale squared
+
+(Integration round 32, task MG1.) An odd function divided by its scale is a
+function of the square of the scale: `erf(sqrt(w)*sqrt(t))/sqrt(w)` is
+`2*sqrt(t)*hyper((1/2,), (3/2,), -w*t)/sqrt(pi)` for every `w`. Its Laplace
+transform `1/(p*sqrt(p + w))` is taken for both signs of `w` (for `w < 0`
+the integrand is `erfi(sqrt(-w*t))/sqrt(-w)`, which grows like
+`exp(-w*t)`), under `re(p) > 0` and `re(p + w) > 0`, the exact region of
+convergence (DLMF 13.10.3). Likewise the Mellin transform of an even kernel
+of a real scale `b` of unknown sign (`cos(b*t)`) is written with
+`(b**2)**(-z/2)` rather than `Abs(b)**(-z)`, so that the value is
+`s/(b**2 + s**2)`, one formula on both sides of `|b| = s`.
+
+```python
+>>> from sympy_extras.core import Symbol, oo, sqrt
+>>> from sympy_extras.functions import erf, exp
+>>> from sympy_extras.integrals.tables import table_integral
+>>> t, p, w = Symbol('t'), Symbol('p', positive=True), Symbol('w')
+>>> table_integral(exp(-p*t)*erf(sqrt(w)*sqrt(t))/sqrt(w), t, 0, oo, [p + w > 0])
+ConditionalValue(1/(p*sqrt(p + w)))
+
+```
