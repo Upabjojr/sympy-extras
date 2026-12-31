@@ -1653,6 +1653,17 @@ def _absolute_value_orders(f: Expr, x: Symbol, a: Expr, b: Expr,
     return ConditionalValue(Piecewise(*cases[:-1], (cases[-1][0], true)))
 
 
+def _relations_in(condition: Boolean, x: Symbol) -> bool:
+    """Whether every part of ``condition`` with ``x`` is a relation or a
+    connective of such (``Contains(x, Interval(0, 1))`` is not: the
+    branch it gives changes where no relation says)."""
+    if isinstance(condition, Relational) or x not in condition.free_symbols:
+        return True
+    if isinstance(condition, (And, Or, Not)):
+        return all(isinstance(a, Boolean) and _relations_in(a, x) for a in condition.args)
+    return False
+
+
 def _decided(condition: Boolean, known: Sequence[Boolean]) -> Optional[bool]:
     """Whether ``condition`` holds under ``known``, relation by relation
     (``ask`` leaves a conjunction undecided whose one relation is
@@ -7751,6 +7762,13 @@ class _Integrator:
             if not isinstance(node, Piecewise):
                 continue
             for _, condition in _pairs(node):
+                if not _relations_in(condition, x):
+                    # (a condition in x which is not made of relations has no
+                    # zeros to cut at: Contains(x, Interval(0, 1)) was decided
+                    # at the midpoint of (0, 2) for the whole range, the
+                    # integral of Piecewise((1, Contains(x, Interval(0, 1))),
+                    # (0, True)) 2 for 1, sympy/sympy#32181 PC13)
+                    return None
                 for atom in condition.atoms(Relational):
                     if isinstance(atom, Relational):
                         arguments.append(atom.lhs - atom.rhs)
