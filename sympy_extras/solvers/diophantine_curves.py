@@ -52,10 +52,9 @@ first replaced by an equivalent one with a small leading coefficient
 ``F(u, v)``. When that fails and the form has one real root, the
 fundamental unit and the elements of the norm are found by a walk along the
 units (:func:`_walk_along_units`, Voronoi's chain of relative minima done
-with LLL), up to a logarithm of 236, beyond which the floating point
-constants of the solver's reduction step overflow; then
-``NotImplementedError`` (for instance ``k = 264``, ``278``, and about half
-of the ``k`` near 1000 which the first search does not solve).
+with LLL), up to a logarithm of 1000 (:data:`_WALK_LIMIT`); then
+``NotImplementedError``. ``k = 278`` (a unit of logarithm 309), ``901``
+(725) and ``1000`` (396) are solved so.
 
 **Cubics.** ``alpha*u**2 + beta(v)*u + gamma(v) = 0`` with ``alpha`` a
 nonzero integer becomes ``W**2 = g(v)`` with ``W = 2*alpha*u + beta(v)``
@@ -63,11 +62,50 @@ and ``g = beta**2 - 4*alpha*gamma``. For a cubic ``g = a*v**3 + b*v**2 +
 c*v + d`` with ``b**2 = 3*a*c``, ``g = a*(v + e)**3 + k0``; the
 substitutions ``X = nu*(s*v + r)``, ``Y = mu*s**2*W`` (``e = r/s``,
 ``a*s*mu**2 = nu**3``) give Mordell's equation, and the solutions are
-mapped back with their congruence conditions. ``W**2 = a*(v + e)**3``
-(``k0 = 0``, a cusp) has the families ``X = n**2``, ``Y = n**3`` restricted
-to the residues of ``n`` where the values are integers. The other cubics
-(``y**2 = x**3 + p*x + q`` with ``p != 0``) need elliptic logarithms or the
+mapped back with their congruence conditions. When ``alpha`` is a
+polynomial ``alpha(v)``, ``W = 2*alpha(v)*u + beta(v)`` and ``u`` is kept
+where ``2*alpha(v)`` divides ``W - beta(v)`` (finite sets of ``(v, W)``
+only); at the integer roots of ``alpha`` the equation is linear in ``u``.
+
+**Square factors** (curves of genus 0, :func:`_root_points`). With ``g =
+h**2*k`` (``k`` squarefree), a solution with ``h(v) != 0`` has ``k(v) =
+(W/h(v))**2``, the square of a rational number which is an integer, so
+``W = z*h(v)`` with ``z**2 = k(v)``; the others are the integer roots of
+``h`` with ``W = 0``. For ``k`` linear ``v = (n**2 - k0)/k1``, ``W =
+n*h(v)`` is a family (the node ``y**2 = x**2*(x + 1)`` gives ``(n**2 - 1,
+n**3 - n)``, the cusp ``y**2 = x**3`` gives ``(n**2, n**3)``), restricted to
+the residues of ``n`` where the values are integers; for a constant ``k =
+r**2`` the families ``W = +-r*h(n)``; for a quadratic ``k`` the solver of
+binary quadratic equations when the solutions are finitely many (Pell's
+families are refused); for a cubic or a higher degree the methods below.
+A point which lies on a family is not listed apart (the double point of the
+node is ``n = 1``).
+
+**Rational points of order 2** (:func:`_two_torsion_points`): a cubic
+``k = (q*v - r)*k2(v)`` with a rational root. A prime dividing ``q*v - r``
+and ``k2(v)`` divides ``R = q**2*k2(r/q)``, so ``q*v - r = delta*s**2``
+and ``k2(v) = delta*w**2`` with ``delta`` a squarefree divisor of ``R``
+(with a sign), and ``(q*w)**2 = P_delta(s) = A*s**4 + B*s**2 + R/delta``.
+For ``A`` negative or a square these quartics are solved by the sign or by
+Runge's method; for ``A`` positive and not a square, by a local test
+modulo small numbers or by :func:`_even_quartic_points`: ``X = 2*A*s**2 +
+B`` and ``Y = 2*w`` solve ``X**2 - A*Y**2 = B**2 - 4*A*C``, whose solutions
+are ``+-(X1 + Y1*sqrt(A))*eps**rho*(p + q*sqrt(A))**2`` (the fundamental
+solutions, ``rho`` in ``{0, 1}``, ``p**2 - A*q**2 = 1``); the rational part
+gives a ternary quadratic form in ``(p, q, s)``, whose zeros are families
+``k*(F1, F2, F3)(m, n)`` (:func:`~sympy_extras.solvers.conics.cone_families`),
+and ``p**2 - A*q**2 = 1`` becomes the quartic Thue equation ``F1**2 -
+A*F2**2 = 1`` (:func:`_form_points_one`). This route runs under the time
+limit of the settings, after which it gives up. The cubics without a
+rational root (``y**2 = x**3 + x + 1``) need elliptic logarithms or the
 class groups of cubic fields and raise ``NotImplementedError``.
+
+**Linear in one unknown** (:func:`_linear_route`): ``alpha(v)*u +
+beta(v) = 0``. For a constant ``alpha`` the families ``(n, -beta(n)/alpha)``
+at the residues of ``n`` where the value is an integer; otherwise
+``alpha(v)`` divides ``beta(v)`` and hence their resultant ``N``, an
+integer combination of the two, and ``v`` is an integer root of one of the
+``alpha - d``, ``d`` dividing ``N``.
 
 **Runge's method** for ``Z**m = F(x)`` (:func:`superelliptic`), when some
 ``m1 >= 2`` divides ``m`` and ``deg F`` and the leading coefficient of
@@ -108,8 +146,10 @@ for the equations of two unknowns which are not a binary form plus a
 constant.
 
 Behaviour decisions (also in ``docs/conventions.md``): the families of
-the cusp ``y**2 = x**3`` and of the cubics reducing to it are written in
-the parameter ``t`` (or the ``param`` given); a curve of positive genus
+the curves of genus 0 (the cusp ``y**2 = x**3``, the node ``y**2 = x**2*(x
++ 1)``, the curves linear in one unknown) are written in the parameter
+``t`` (or the ``param`` given), and a point on a family is not listed
+apart; a curve of positive genus
 which none of the methods covers raises ``NotImplementedError`` instead of
 returning the solutions of a search in a box; a bound which asks to
 examine more than :data:`ENUMERATION_LIMIT` values of ``x`` raises
@@ -127,6 +167,10 @@ Examples
 [(-1, -1), (-1, 1), (0, -1), (0, 1)]
 >>> sorted(diop_curve(y**3 - x**2 - 2*x))
 [(-4, 2), (-2, 0), (-1, -1), (0, 0), (2, 2)]
+>>> diop_curve(y**2 - x**3 - x**2)
+{(t**2 - 1, t**3 - t)}
+>>> sorted(diop_curve(y**2 - x*(x + 1)*(x + 2)))
+[(-2, 0), (-1, 0), (0, 0)]
 
 References
 ==========
@@ -142,6 +186,12 @@ References
 .. [GPZ] J. Gebel, A. Pethő, H. G. Zimmer, *On Mordell's equation*,
    Compositio Mathematica 110 (1998), 335-367 (the tables of solutions
    used by the tests).
+.. [Smart] N. P. Smart, *The Algorithmic Resolution of Diophantine
+   Equations*, Cambridge University Press, 1998, chapters VII-VIII (the
+   descent through a rational point of order 2 and the reduction of
+   ``w**2 = quartic`` to Thue equations).
+.. [Nagell] T. Nagell, *Introduction to Number Theory*, Wiley, 1951,
+   section 57 (the fundamental solutions of ``x**2 - D*y**2 = N``).
 """
 from __future__ import annotations
 
@@ -163,11 +213,14 @@ from sympy_extras.ntheory.factor_ import divisors, factorint
 from sympy_extras.polys.densearith import dup_add, dup_div, dup_mul, dup_mul_ground, dup_pow, dup_sub
 from sympy_extras.polys.densebasic import dup_strip
 from sympy_extras.polys.densetools import dup_compose, dup_eval
+from sympy_extras.polys.euclidtools import dup_resultant
 from sympy_extras.polys.domains import QQ, ZZ
 from sympy_extras.polys.factortools import dup_zz_factor
 from sympy_extras.polys.polytools import Poly
 from sympy_extras.polys.rootisolation import dup_count_real_roots, dup_isolate_real_roots
 from sympy_extras.solvers.diophantine import DiophantineEquation, Solution, _parameter, _solve
+from sympy_extras.settings import settings
+from sympy_extras._timeout import attempt as within_time_limit
 from sympy_extras.solvers.thue_equation import (OrderElement, ThueEquation, _normalized, _Order, at_precision, lll,
                                                  short_vectors)
 
@@ -542,10 +595,11 @@ def _locally_unsolvable(form: CubicForm) -> bool:
 
 #: the scale of the rounded Minkowski coordinates in the walk along the units
 _WALK_SCALE: Final = 10**20
-#: the largest logarithm of a fundamental unit looked for by the walk: the
-#: Thue solver keeps ``exp(3*(log|eta| + c))`` as a float in its reduction
-#: step, which overflows beyond about 236
-_WALK_LIMIT: Final = 240
+#: the largest logarithm of a fundamental unit looked for by the walk (240
+#: until the Thue solver's constant ``K1``, which overflowed a float beyond
+#: about 236, was kept by its logarithm; the walk to 1000 takes a few
+#: minutes)
+_WALK_LIMIT: Final = 1000
 
 
 def _combine(coefficients: Sequence[int], elements: Sequence[OrderElement]) -> OrderElement:
@@ -1014,62 +1068,438 @@ def superelliptic(f: ExprLike, x: Symbol, m: int) -> list[Point]:
 # ---------------------------------------------------------------------------
 # the curves
 
-def _quadratic_route(terms: Terms, t: Symbol) -> Optional[set[tuple[Expr, Expr]]]:
-    """``alpha*u**2 + beta(v)*u + gamma(v) = 0`` (``u`` the second unknown,
-    ``alpha`` an integer): ``W**2 = g(v)`` for ``W = 2*alpha*u +
-    beta(v)``."""
-    if max(j for _, j in terms) != 2 or any(j == 2 and i > 0 for i, j in terms):
+#: a family of integer points: rational polynomials ``(v(n), W(n))`` in an integer ``n`` (dense, highest first)
+PolynomialFamily = tuple[list[Fraction], list[Fraction]]
+
+
+def _square_split(g: Sequence[int]) -> tuple[list[int], list[int]]:
+    """``(h, k)`` with ``g = h**2*k``, ``k`` squarefree (up to its content,
+    which is squarefree too) and ``h`` with a positive leading
+    coefficient, for a nonzero integer polynomial ``g``."""
+    content, factors = dup_zz_factor(dup_strip(list(g), ZZ), ZZ)
+    s = _square_part(content)
+    h: list[int] = [s]
+    k: list[int] = [content//(s*s)]
+    for f, e in factors:
+        if e//2:
+            h = dup_mul(h, dup_pow(f, e//2, ZZ), ZZ)
+        if e % 2:
+            k = dup_mul(k, f, ZZ)
+    return h, k
+
+
+def _on_family(v0: int, w0: int, families: Sequence[PolynomialFamily]) -> bool:
+    """Whether ``(v0, w0) = (v(n), W(n))`` for an integer ``n`` and one of
+    the families."""
+    for v, w in families:
+        difference = dup_strip(dup_sub(v, [Fraction(v0)], QQ), QQ)
+        if not difference:
+            continue
+        common = lcm(*(c.denominator for c in difference))
+        for n in _integer_roots([int(c*common) for c in difference]):
+            if dup_eval(w, Fraction(n), QQ) == w0:
+                return True
+    return False
+
+
+def _root_points(g: Sequence[int]) -> Optional[tuple[list[Point], list[PolynomialFamily]]]:
+    """The integer solutions ``(v, W)`` of ``W**2 = g(v)`` for a nonzero
+    integer polynomial ``g``: finitely many points and polynomial families
+    ``(v(n), W(n))``, together all of them, every point in one family or
+    listed once; ``None`` when no method applies.
+
+    With ``g = h**2*k`` (:func:`_square_split`), a solution with ``h(v)
+    != 0`` has ``k(v) = (W/h(v))**2``, the square of a rational number
+    which is an integer, hence ``W = z*h(v)`` with ``z**2 = k(v)``; the
+    others are the integer roots of ``h`` with ``W = 0``. ``z**2 = k(v)``:
+    for a constant ``k = r**2`` the families ``(n, +-r*h(n))``; for ``k =
+    k1*v + k0`` the family ``v = (n**2 - k0)/k1``, ``z = n``; for a
+    quadratic ``k`` the solver of binary quadratic equations, when it
+    finds finitely many solutions (``None`` for Pell's families); for a
+    cubic Mordell's equation (:func:`_cubic_points`) and for degree four
+    and more Runge's method (:func:`_power_points`)."""
+    G = dup_strip(list(g), ZZ)
+    if not G:
         return None
-    if terms[(0, 2)] < 0:
+    h, k = _square_split(G)
+    degree = len(k) - 1
+    points: list[Point] = []
+    families: list[PolynomialFamily] = []
+    hq = [Fraction(c) for c in h]
+    if degree == 0:
+        r = _nth_root(k[0], 2)
+        if r is not None:
+            for sign in sorted({r, -r}):
+                families.append(([Fraction(1), Fraction(0)], [sign*c for c in hq]))
+    elif degree == 1:
+        k1, k0 = k
+        v_n = [Fraction(1, k1), Fraction(0), Fraction(-k0, k1)]
+        families.append((v_n, dup_mul([Fraction(1), Fraction(0)], dup_compose(hq, v_n, QQ), QQ)))
+    else:
+        found: Optional[list[Point]]
+        if degree == 2:
+            found = _conic_points(k)
+        elif degree == 3:
+            cubic = _cubic_points(k)
+            found = None if isinstance(cubic, _Cusp) else cubic
+            if found is None:
+                # the quartic Thue equations may take long: a time limit, after which the route gives up
+                found = within_time_limit(lambda: _two_torsion_points(k), settings.timeout, native=True)
+        else:
+            found = _power_points(k, 2)
+        if found is None:
+            return None
+        points.extend((v, z*dup_eval(h, v, ZZ)) for v, z in found)
+    if len(h) > 1:
+        points.extend((v, 0) for v in _integer_roots(h))
+    kept = sorted({p for p in points if not _on_family(p[0], p[1], families)})
+    return kept, families
+
+
+#: the moduli of the local test of ``w**2 = P(s)``
+_LOCAL_MODULI: Final = (3, 5, 7, 8, 9, 11, 13, 16, 17, 19, 23, 25, 27, 29, 31, 32, 37, 41, 43, 47, 49, 64)
+
+
+def _locally_insoluble(P: Sequence[int]) -> bool:
+    """Whether ``w**2 = P(s)`` has no solution modulo one of
+    :data:`_LOCAL_MODULI` (then none in integers)."""
+    for m in _LOCAL_MODULI:
+        squares = {w*w % m for w in range(m)}
+        if not any(dup_eval(list(P), s, ZZ) % m in squares for s in range(m)):
+            return True
+    return False
+
+
+def _form_locally_insoluble(form: Sequence[int]) -> bool:
+    """Whether ``F(u, v) = 1`` has no solution modulo one of
+    :data:`_LOCAL_MODULI` (then none in integers)."""
+    n = len(form) - 1
+    for m in _LOCAL_MODULI:
+        if not any(sum(c*pow(u, n - i, m)*pow(v, i, m) for i, c in enumerate(form)) % m == 1 % m
+                   for u in range(m) for v in range(m)):
+            return True
+    return False
+
+
+def _form_points_one(form: Sequence[int]) -> Optional[list[Point]]:
+    """All ``(u, v)`` with ``F(u, v) = 1`` for a binary form of degree ``n
+    >= 3`` (the coefficients of ``X**n, X**(n-1)*Y, ..., Y**n``); ``None``
+    when the solvers do not conclude.
+
+    A form with a content other than 1 has no such point; a linear factor
+    ``L`` takes the value ``+-1``, a line whose points are the integer
+    roots of a polynomial; an irreducible form goes to the Thue solver
+    after a change of variables of ``SL_2(Z)`` which makes the leading
+    coefficient the smallest value ``F(u, v)`` found (as
+    :func:`_thue_one`: the order ``Z[a0*theta]`` of the solver then has
+    smaller units); the other forms go to the binary form solver of
+    :mod:`~sympy_extras.solvers.diophantine`."""
+    F = list(form)
+    n = len(F) - 1
+    if _content(F) != 1 or _form_locally_insoluble(F):
+        return []
+    stripped = dup_strip(F, ZZ)
+    factors = dup_zz_factor(stripped, ZZ)[1] if len(stripped) > 1 else []
+    linear = [f for f, _ in factors if len(f) == 2]
+    if F[0] == 0 or linear:
+        alpha, beta = (linear[0][0], linear[0][1]) if F[0] != 0 else (0, 1)
+        s, r, _ = igcdex(alpha, beta)
+        points: list[Point] = []
+        for e in (1, -1):
+            u0, v0 = e*s, e*r
+            values = dup_sub(_form_on_line(F, u0, beta, v0, -alpha), [1], ZZ)
+            if not dup_strip(values, ZZ):
+                return None
+            for t in _integer_roots(values):
+                points.append((u0 + beta*t, v0 - alpha*t))
+        return points
+    if len(factors) == 1 and factors[0][1] == 1 and len(factors[0][0]) == n + 1:
+        candidates: list[tuple[int, int, int]] = []
+        for u in range(0, 21):
+            for v in range(-20, 21):
+                if gcd(u, v) == 1 and (u > 0 or v == 1):
+                    value = abs(sum(c*u**(n - i)*v**i for i, c in enumerate(F)))
+                    if value:
+                        candidates.append((value, u, v))
+        candidates.sort()
+        for _, u, v in candidates[:4]:
+            s, minus_q, _ = igcdex(u, v)
+            q = -minus_q
+            G = _form_on_line(F, q, u, s, v)
+            G = [0]*(n + 1 - len(G)) + G
+            try:
+                solutions = ThueEquation(G, 1).solve()
+            except NotImplementedError:
+                continue
+            return [(u*X + q*Y, v*X + s*Y) for X, Y in solutions]
+        return None
+    m_, n_ = Symbol('m', integer=True), Symbol('n', integer=True)
+    G_expr = add(*[mul(Integer(c), power(m_, Integer(n - i)), power(n_, Integer(i))) for i, c in enumerate(F) if c],
+                 Integer(-1))
+    try:
+        found = _solve(DiophantineEquation(G_expr, [m_, n_]), Symbol('t', integer=True))
+    except NotImplementedError:
+        return None
+    result: list[Point] = []
+    for a, b in found:
+        if not isinstance(a, Integer) or not isinstance(b, Integer):
+            return None
+        result.append((a.p, b.p))
+    return result
+
+
+def _reduced_binary_quadratic(a: int, b: int, c: int) -> tuple[tuple[int, int, int], tuple[int, int, int, int]]:
+    """An equivalent form ``(a', b', c')`` of ``a*p**2 + b*p*q + c*q**2``
+    with ``|b'| <= |a'| <= |c'|`` (or ``a' = 0``) and the matrix ``(m11,
+    m12, m21, m22)`` of ``SL_2(Z)`` with ``(p, q) = (m11*p' + m12*q',
+    m21*p' + m22*q')``: Gauss's steps, the translation ``p -> p - k*q``
+    which puts ``b`` in ``(-|a|, |a|]`` and the exchange ``(p, q) -> (-q,
+    p)`` while ``|c| < |a|`` (``|a|`` decreases at every exchange)."""
+    m11, m12, m21, m22 = 1, 0, 0, 1
+    while a != 0:
+        # p = p' - k*q': a, b - 2*k*a, c - k*b + k**2*a
+        k = (b + abs(a))//(2*abs(a)) if a > 0 else -((b + abs(a))//(2*abs(a)))
+        if b - 2*k*a <= -abs(a):
+            k -= 1 if a > 0 else -1
+        a, b, c = a, b - 2*k*a, c - k*b + k*k*a
+        m12, m22 = m12 - k*m11, m22 - k*m21
+        if abs(c) >= abs(a):
+            break
+        # p = -q', q = p': c, -b, a
+        a, b, c = c, -b, a
+        m11, m12, m21, m22 = m12, -m11, m22, -m21
+    return (a, b, c), (m11, m12, m21, m22)
+
+
+def _even_quartic_points(A: int, B: int, C: int) -> Optional[list[Point]]:
+    """All the integer solutions ``(s, w)`` of ``w**2 = A*s**4 + B*s**2 +
+    C`` for ``A > 0`` not a square and ``C != 0``, by quartic Thue
+    equations; ``None`` when a step does not conclude.
+
+    With ``X = 2*A*s**2 + B`` and ``Y = 2*w``: ``X**2 - A*Y**2 = N =
+    B**2 - 4*A*C``. Every solution of this norm equation is ``(X1 +
+    Y1*sqrt(A))*(p + q*sqrt(A))**2`` with ``(X1, Y1)`` a fundamental
+    solution (:func:`~sympy_extras.ntheory.quadratic_forms.pell_fundamental_solutions`),
+    its negative, or one of them times the least unit ``eps`` of norm 1,
+    and ``p**2 - A*q**2 = 1`` (the even and the odd powers of ``eps``).
+    Comparing the rational parts, ``X - B = 2*A*s**2`` reads ``(X1 -
+    B)*p**2 + 2*A*Y1*p*q + A*(X1 + B)*q**2 = 2*A*s**2`` (``B`` written
+    ``B*(p**2 - A*q**2)``), a ternary quadratic form in ``(p, q, s)``
+    whose integer zeros are the families ``k*(F1, F2, F3)(m, n)``
+    (:func:`~sympy_extras.solvers.conics.cone_families`); ``p**2 - A*q**2
+    = 1`` gives ``k = +-1`` and the quartic Thue equation ``F1**2 -
+    A*F2**2 = 1`` in ``(m, n)`` (:func:`_form_points_one`)."""
+    from sympy_extras.ntheory.quadratic_forms import pell_fundamental_solutions
+    from sympy_extras.solvers.conics import cone_families
+    N = B*B - 4*A*C
+    if N == 0 or C == 0:
+        return None
+    units = pell_fundamental_solutions(A, 1)
+    if not units:
+        return None
+    e1, e2 = units[0]
+    candidates: set[int] = set()
+    solved: dict[tuple[int, ...], Optional[list[Point]]] = {}
+    for X0, Y0 in pell_fundamental_solutions(A, N):
+        for sign in (1, -1):
+            for odd in (False, True):
+                X1, Y1 = sign*X0, sign*Y0
+                if odd:
+                    X1, Y1 = X1*e1 + A*Y1*e2, X1*e2 + Y1*e1
+                # the binary part reduced by (p, q) = M (p', q'), M of SL_2(Z), keeps the coefficients small
+                (a, b, c), (m11, m12, m21, m22) = _reduced_binary_quadratic(X1 - B, 2*A*Y1, A*(X1 + B))
+                content = _content([a, b, c, 2*A])
+                families = cone_families((a//content, c//content, -2*A//content, b//content, 0, 0))
+                if families is None:
+                    return None
+                for E1, E2, F3 in families:
+                    F1 = [m11*u + m12*v for u, v in zip(E1, E2)]
+                    F2 = [m21*u + m22*v for u, v in zip(E1, E2)]
+                    q1, q2 = dup_strip(F1, ZZ), dup_strip(F2, ZZ)
+                    G = dup_sub(dup_mul(q1, q1, ZZ), dup_mul_ground(dup_mul(q2, q2, ZZ), A, ZZ), ZZ)
+                    G = [0]*(5 - len(G)) + dup_strip(G, ZZ)
+                    key = tuple(G)
+                    if key not in solved:
+                        solved[key] = _form_points_one(G)
+                    solutions = solved[key]
+                    if solutions is None:
+                        return None
+                    for a, b in solutions:
+                        value = F3[0]*a*a + F3[1]*a*b + F3[2]*b*b
+                        candidates.update((value, -value))
+    points: list[Point] = []
+    for v in sorted(candidates):
+        for w in _all_nth_roots(A*v**4 + B*v*v + C, 2):
+            points.append((v, w))
+    return points
+
+
+def _two_torsion_points(k: Sequence[int]) -> Optional[list[Point]]:
+    """All ``(v, W)`` with ``W**2 = k(v)`` for a squarefree cubic ``k``
+    with a rational root ``r/q`` (a rational point of order 2), by the
+    descent over the rationals; ``None`` when it does not conclude.
+
+    ``k = L*k2`` with ``L = q*v - r`` and ``k2`` quadratic with integer
+    coefficients. A prime dividing ``L(v)`` and ``k2(v)`` divides the
+    integer ``R = q**2*k2(r/q)`` (``q*v = r`` modulo it), so that for ``L !=
+    0`` the squarefree part ``delta`` of ``L`` divides ``R`` (with a sign),
+    ``L = delta*s**2`` and ``k2(v) = delta*w**2`` (``W = delta*s*w``).
+    With ``v = (delta*s**2 + r)/q`` and ``w' = q*w``: ``w'**2 = P(s) =
+    k2_2*delta*s**4 + (2*k2_2*r + k2_1*q)*s**2 + R/delta``, a quartic
+    whose integer points are finite and found by Runge's method when its
+    leading coefficient is a square, by the sign when it is negative
+    (:func:`_power_points`), or are none when it has no solution modulo
+    a small number (:func:`_locally_insoluble`). Every rational root is
+    tried until one concludes for all ``delta``."""
+    k = dup_strip(list(k), ZZ)
+    for root in _rational_roots([Fraction(c) for c in k]):
+        r, q = root.numerator, root.denominator
+        k2, remainder = dup_div(k, [q, -r], ZZ)
+        if remainder or len(k2) != 3:
+            continue
+        a2, a1, a0 = k2
+        R = a2*r*r + a1*r*q + a0*q*q
+        if R == 0:
+            # the root is double: k is not squarefree
+            return None
+        points: set[Point] = set()
+        if r % q == 0:
+            points.add((r//q, 0))
+        complete = True
+        radical = [p for p in factorint(abs(R)) if p > 1]
+        for subset in range(1 << len(radical)):
+            d = 1
+            for i, p in enumerate(radical):
+                if subset >> i & 1:
+                    d *= p
+            for delta in (d, -d):
+                P = [a2*delta, 0, 2*a2*r + a1*q, 0, R//delta]
+                found: Optional[list[Point]]
+                if a2*delta > 0 and _nth_root(a2*delta, 2) is None:
+                    if _locally_insoluble(P):
+                        continue
+                    found = _even_quartic_points(a2*delta, 2*a2*r + a1*q, R//delta)
+                else:
+                    found = _power_points(P, 2)
+                if found is None:
+                    complete = False
+                    break
+                for s_, w_ in found:
+                    numerator = delta*s_*s_ + r
+                    if numerator % q or (delta*s_*w_) % q:
+                        continue
+                    points.add((numerator//q, delta*s_*w_//q))
+            if not complete:
+                break
+        if complete:
+            return sorted(points)
+    return None
+
+
+def _conic_points(k: Sequence[int]) -> Optional[list[Point]]:
+    """The integer solutions ``(v, z)`` of ``z**2 = k(v)`` for a quadratic
+    ``k``, by the solver of binary quadratic equations; ``None`` when they
+    are infinitely many (Pell's families) or not found."""
+    v, z = Symbol('v', integer=True), Symbol('z', integer=True)
+    k2, k1, k0 = k
+    equation = DiophantineEquation(add(mul(Integer(k2), power(v, Integer(2))), mul(Integer(k1), v), Integer(k0),
+                                       mul(Integer(-1), power(z, Integer(2)))), [v, z])
+    try:
+        solutions = _solve(equation, Symbol('t', integer=True))
+    except NotImplementedError:
+        return None
+    points: list[Point] = []
+    for a, b in solutions:
+        if not isinstance(a, Integer) or not isinstance(b, Integer):
+            return None
+        points.append((a.p, b.p))
+    return points
+
+
+def _quadratic_route(terms: Terms, t: Symbol) -> Optional[set[tuple[Expr, Expr]]]:
+    """``alpha(v)*u**2 + beta(v)*u + gamma(v) = 0`` (``u`` the second
+    unknown): ``W**2 = g(v)`` for ``W = 2*alpha(v)*u + beta(v)`` and ``g =
+    beta**2 - 4*alpha*gamma`` (:func:`_root_points`), ``u = (W -
+    beta(v))/(2*alpha(v))`` where it is an integer; at the integer roots
+    of a polynomial ``alpha`` the equation is linear in ``u``. The
+    families of ``W**2 = g(v)`` are kept for a constant ``alpha`` only
+    (for another one the problem is ``None``)."""
+    if max(j for _, j in terms) != 2:
+        return None
+    alpha = _column(terms, 2)
+    if alpha[0] < 0:
         terms = {key: -c for key, c in terms.items()}
-    alpha = terms[(0, 2)]
+        alpha = _column(terms, 2)
     beta = _column(terms, 1)
     gamma = _column(terms, 0)
-    g = dup_strip(dup_sub(dup_mul(beta, beta, ZZ), dup_mul_ground(gamma, 4*alpha, ZZ), ZZ), ZZ)
-    degree = len(g) - 1
-    points: Optional[list[Point]]
-    if degree == 3:
-        cubic = _cubic_points(g)
-        if isinstance(cubic, _Cusp):
-            # u = (W - beta(v))/(2*alpha)
-            beta_q = [Fraction(c) for c in beta]
-            u = dup_sub(cubic.w, dup_compose(beta_q, cubic.v, QQ), QQ)
-            u = [c/(2*alpha) for c in u]
-            families = _families([cubic.v, dup_strip(u, QQ)], t)
-            if families is None:
-                return None
-            return {(f[0], f[1]) for f in families}
-        points = cubic
-    elif degree >= 4:
-        points = _power_points(g, 2)
-    elif degree == 1:
-        # W**2 = c1*v + c0: W = w0 + |c1|*n for the square roots w0 of c0 modulo c1, v = (W**2 - c0)/c1
-        c1, c0 = g
-        found: set[tuple[Expr, Expr]] = set()
-        beta_q = [Fraction(c) for c in beta]
-        for w0 in range(abs(c1)):
-            if (w0*w0 - c0) % c1:
-                continue
-            w_n = [Fraction(abs(c1)), Fraction(w0)]
-            v_n = [c/c1 for c in dup_sub(dup_mul(w_n, w_n, QQ), [Fraction(c0)], QQ)]
-            u_n = [c/(2*alpha) for c in dup_sub(w_n, dup_compose(beta_q, v_n, QQ), QQ)]
-            families = _families([v_n, dup_strip(u_n, QQ)], t)
-            if families is None:
-                return None
-            found.update((f[0], f[1]) for f in families)
-        return found
-    elif degree == 0 and g and _nth_root(g[0], 2) is None:
-        # W**2 is a constant which is no square
-        return set()
-    else:
+    g = dup_strip(dup_sub(dup_mul(beta, beta, ZZ), dup_mul_ground(dup_mul(alpha, gamma, ZZ), 4, ZZ), ZZ), ZZ)
+    if not g:
+        # W = 0: u = -beta(v)/(2*alpha(v)), a rational function; the curve is a double line
         return None
-    if points is None:
+    found = _root_points(g)
+    if found is None:
+        return None
+    points, families = found
+    result: set[tuple[Expr, Expr]] = set()
+    if families:
+        if len(alpha) > 1:
+            return None
+        a = alpha[0]
+        beta_q = [Fraction(c) for c in beta]
+        for v_n, w_n in families:
+            u_n = dup_strip([c/(2*a) for c in dup_sub(w_n, dup_compose(beta_q, v_n, QQ), QQ)], QQ)
+            expressions = _families([v_n, u_n], t)
+            if expressions is None:
+                return None
+            result.update((f[0], f[1]) for f in expressions)
+    for v, W in points:
+        denominator = 2*dup_eval(alpha, v, ZZ)
+        if denominator == 0:
+            continue
+        numerator = W - dup_eval(beta, v, ZZ)
+        if numerator % denominator == 0:
+            result.add((Integer(v), Integer(numerator//denominator)))
+    if len(alpha) > 1:
+        for v in _integer_roots(alpha):
+            b, c = dup_eval(beta, v, ZZ), dup_eval(gamma, v, ZZ)
+            if b == 0:
+                if c == 0:
+                    # the line v = const is a component
+                    return None
+                continue
+            if c % b == 0:
+                result.add((Integer(v), Integer(-c//b)))
+    return result
+
+
+def _linear_route(terms: Terms, t: Symbol) -> Optional[set[tuple[Expr, Expr]]]:
+    """``alpha(v)*u + beta(v) = 0`` (``u`` the second unknown): for a
+    constant ``alpha`` the families ``(n, -beta(n)/alpha)`` at the ``n``
+    where the value is an integer; otherwise ``alpha(v)`` divides
+    ``beta(v)``, hence the resultant ``N`` of ``alpha`` and ``beta`` (an
+    integer combination ``S*alpha + T*beta``), so that ``v`` is an integer
+    root of one of the ``alpha - d`` for the divisors ``d`` of ``N``
+    (``None`` when ``N = 0``: a common factor, a line component)."""
+    if max(j for _, j in terms) != 1:
+        return None
+    alpha = _column(terms, 1)
+    beta = _column(terms, 0)
+    if len(alpha) == 1:
+        a = alpha[0]
+        expressions = _families([[Fraction(1), Fraction(0)], dup_strip([Fraction(-c, a) for c in beta], QQ)], t)
+        if expressions is None:
+            return None
+        return {(f[0], f[1]) for f in expressions}
+    N = dup_resultant(alpha, beta, ZZ) if beta else 0
+    if N == 0 or abs(N) > 10**60:
         return None
     result: set[tuple[Expr, Expr]] = set()
-    for v, W in points:
-        numerator = W - dup_eval(beta, v, ZZ)
-        if numerator % (2*alpha) == 0:
-            result.add((Integer(v), Integer(numerator//(2*alpha))))
+    for d in divisors(abs(N)):
+        for value in (d, -d):
+            for v in _integer_roots(dup_sub(alpha, [value], ZZ)):
+                b = dup_eval(beta, v, ZZ)
+                if b % value == 0:
+                    result.add((Integer(v), Integer(-b//value)))
     return result
 
 
@@ -1330,7 +1760,9 @@ def _solve_terms(terms: Terms, x: Symbol, y: Symbol, t: Symbol) -> Optional[set[
         return found
     for swap in (False, True):
         oriented = _swapped(terms) if swap else terms
-        result = _quadratic_route(oriented, t)
+        result = _linear_route(oriented, t)
+        if result is None:
+            result = _quadratic_route(oriented, t)
         if result is None:
             result = _separated_route(oriented)
         if result is not None:

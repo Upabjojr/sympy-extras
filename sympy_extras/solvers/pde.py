@@ -1,5 +1,16 @@
-"""Partial differential equations: point symmetries and similarity
-reductions.
+"""Partial differential equations: the solver :func:`pdsolve`, point
+symmetries and similarity reductions.
+
+:func:`pdsolve` dispatches to the methods of the modules ``pde_*``: the
+method of characteristics for first order linear and quasilinear
+equations and their Cauchy problems
+(:mod:`~sympy_extras.solvers.pde_first_order`), Charpit's complete
+integrals of nonlinear first order equations
+(:mod:`~sympy_extras.solvers.charpit`), the factorisation of linear
+operators with constant coefficients
+(:mod:`~sympy_extras.solvers.pde_constant`), the canonical forms of second
+order equations in two variables (:mod:`~sympy_extras.solvers.pde_second_order`);
+separation of variables is :mod:`~sympy_extras.solvers.pde_separation`.
 
 SymPy's :func:`sympy.solvers.pde.pdsolve` handles first order linear
 equations and separation of variables. Here the point symmetries of a
@@ -42,7 +53,7 @@ from ._names import Aside, free_name, is_constant_name, names_in
 from .lie import Equation, JetSpace, Symmetry, symmetries, _as_zero, _polynomial_terms, _replaced
 from .undefinedpartials import UndefinedPartials
 
-__all__ = ['pde_symmetries', 'similarity_reduction', 'pdsolve_lie', 'Reduction', 'check_pde_solution']
+__all__ = ['pde_symmetries', 'similarity_reduction', 'pdsolve_lie', 'Reduction', 'check_pde_solution', 'pdsolve']
 
 #: the default ``timeout`` argument: the value of
 #: :data:`sympy_extras.settings.settings.timeout` at call time
@@ -477,3 +488,84 @@ def pdsolve_lie(pde: Equation, u: AppliedUndef, symmetries_: Optional[Sequence[S
                 continue
             solutions.append(Eq(u, value))
     return solutions
+
+
+def pdsolve(equation: Equation, u: AppliedUndef, ics: Optional[dict[Expr, Expr]] = None,
+            timeout: Optional[float] = DEFAULT_TIMEOUT) -> list[Eq]:
+    """The general solution of a partial differential equation, ``[]``
+    when none of the methods applies (an equation solved by no method is
+    not an equation without solutions).
+
+    The methods, tried in this order:
+
+    * a first order quasilinear equation: the method of characteristics
+      (:func:`~sympy_extras.solvers.pde_first_order.pdsolve_first_order`),
+      in any number of variables, with an arbitrary function ``F`` of the
+      first integrals; with ``ics`` (``{u(x, 0): g(x)}``, data on a
+      manifold of dimension `n - 1`), the solution of the Cauchy problem
+      (:func:`~sympy_extras.solvers.pde_first_order.cauchy_problem`);
+    * a nonlinear first order equation in two variables: a complete
+      integral by Charpit's method, with the constants ``a``, ``b``
+      (:func:`~sympy_extras.solvers.charpit.complete_integral`);
+    * a linear equation with constant coefficients whose operator is a
+      product of first order factors: the sum of their kernels plus a
+      particular solution
+      (:func:`~sympy_extras.solvers.pde_constant.pdsolve_constant`);
+    * a linear second order equation in two variables whose canonical form
+      is factorable (a Laplace invariant zero) or an ordinary differential
+      equation (:func:`~sympy_extras.solvers.pde_second_order.pdsolve_second_order`).
+
+    Every solution is verified by substitution. Initial conditions are
+    taken for first order equations only (``NotImplementedError``
+    otherwise).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Function, symbols
+    >>> from sympy_extras.functions import sin
+    >>> from sympy_extras.solvers.pde import pdsolve
+    >>> x, y, t, c = symbols('x y t c')
+    >>> u = Function('u')(x, t)
+    >>> pdsolve(u.diff(t) + c*u.diff(x), u)
+    [Eq(u(x, t), F(-c*t + x))]
+    >>> pdsolve(u.diff(t) + c*u.diff(x), u, ics={u.subs(t, 0): sin(x)})
+    [Eq(u(x, t), -sin(c*t - x))]
+    >>> pdsolve(u.diff(t, 2) - c**2*u.diff(x, 2), u)
+    [Eq(u(x, t), F(c*t + x) + G(-c*t + x))]
+    >>> v = Function('v')(x, y)
+    >>> pdsolve(v.diff(x)*v.diff(y) - v, v)
+    [Eq(v(x, y), (a*y + b + x)**2/(4*a))]
+    """
+    from .pde_common import JetEquation
+    timeout = _limit(timeout)
+    from .ode import at_other_arguments
+    if at_other_arguments(equation, u):
+        return []
+    jet = JetEquation(equation, u)
+    if jet.order == 1:
+        from .pde_first_order import cauchy_problem, pdsolve_first_order, quasilinear_equation
+        if quasilinear_equation(equation, u) is not None:
+            if ics:
+                return cauchy_problem(equation, u, ics, timeout)
+            return pdsolve_first_order(equation, u, timeout)
+        if ics:
+            raise NotImplementedError("initial conditions of a nonlinear first order equation")
+        if len(jet.variables) == 2:
+            from .charpit import complete_integral
+            found = attempt(lambda: complete_integral(equation, u), timeout, native=True)
+            return [found] if found is not None else []
+        return []
+    if ics:
+        raise NotImplementedError("initial conditions are taken for first order equations only")
+    from .pde_constant import constant_coefficient_equation, pdsolve_constant
+    if constant_coefficient_equation(equation, u) is not None:
+        found_constant = pdsolve_constant(equation, u)
+        if found_constant:
+            return found_constant
+    if jet.order == 2 and len(jet.variables) == 2:
+        from .pde_second_order import pdsolve_second_order
+        found_second = attempt(lambda: pdsolve_second_order(equation, u), timeout, native=True)
+        if found_second:
+            return found_second
+    return []

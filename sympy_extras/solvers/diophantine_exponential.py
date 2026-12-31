@@ -34,6 +34,37 @@ sum of terms ``c * y**d * b**(a*n + e)`` and solves these shapes:
     ``W = b**q`` (:func:`~sympy_extras.solvers.diophantine.diophantine`,
     :func:`~sympy_extras.solvers.thue_equation.thue`);
 
+* **a polynomial in one unknown equal to a sum of powers** in other
+  unknowns, ``P(y) = sum_i r_i prod_k b_ik**n_k`` (``2**x + 3**y = z**2``,
+  ``2**x*3**y + 1 = z**2``, ``y = 2**x + 3**z``):
+
+  - the negative exponents are bounded by valuations: the sum is an
+    integer, so a term whose valuation at a prime is negative and below
+    those of all the others cannot occur; a bound found for one exponent
+    serves for the next (``10**x + 5**z``), and where two valuations can
+    tie (``3**x + 3**z``) the tie ``x = z`` is solved apart, with one
+    unknown less; each exponent below 0 is fixed in turn;
+  - ``P`` linear: the powers modulo the leading coefficient are
+    eventually periodic, families in residue classes of the exponents;
+  - ``P`` quadratic: ``Y**2 = sum`` after completing the square. A sieve
+    by congruences modulo prime powers (the method of Bertók and Hajdu
+    [1]_ with the values of ``P`` in place of zero) shows that the
+    exponents above a threshold lie in parity classes in which one of two
+    terms is a square ``V**2`` (or, at a prime, in which the valuation of
+    the sum is odd wherever one term has the least valuation: then only
+    the ties of two valuations are left, solved apart); then ``(Y - V)(Y +
+    V) = W``, each factor
+    a signed divisor of the coefficient times powers of the primes of
+    ``W``, and their difference ``2 V`` is a three-term S-unit equation
+    (:func:`~sympy_extras.solvers.exponential_diophantine.power_sum_solutions`);
+    the exponents below the threshold are fixed one at a time;
+  - higher degrees: the sieve must exclude every class of large
+    exponents;
+
+* **a definite binary quadratic form equal to a power**, ``Q(x, z) =
+  r*b**y`` (``x**2 + z**2 = 2**y``): when ``p**2 | Q`` forces ``p | x, z``
+  at every prime ``p`` of ``b``, the solutions are ``b**t`` times those of
+  the two least exponents (families);
 * **a quadratic form which splits into two linear factors equal to a
   power** of a prime power ``b``, ``L1(x, z)*L2(x, z) = r*b**y`` (``z**2 -
   x**2 = 2**y``): each factor is a signed divisor of ``r`` times a power
@@ -58,7 +89,9 @@ Behaviour decisions (also in ``docs/conventions.md``):
   unknown which the equation leaves free (``x`` even in ``(-1)**x + y**2
   = 5``) has a parameter ``n1, n2, ...``, as in ``diophantine``;
 * ``NotImplementedError`` for the equations of other shapes and when the
-  congruences do not bound the exponents, never an incomplete answer.
+  congruences do not bound the exponents, never an incomplete answer;
+* a point which one of the families contains is not listed (every
+  solution in one member of the answer where possible).
 
 Examples
 ========
@@ -74,6 +107,8 @@ Examples
 [(0, -2), (0, 2)]
 >>> sorted(diophantine(2**x + 2**y - 2**z), key=str)
 [(t, t, t + 1)]
+>>> sorted(diophantine(2**x*3**y + 1 - z**2))           # Stormer: z**2 - 1 is 3-smooth
+[(0, 1, -2), (0, 1, 2), (3, 0, -3), (3, 0, 3), (3, 1, -5), (3, 1, 5), (4, 1, -7), (4, 1, 7), (5, 2, -17), (5, 2, 17)]
 >>> sorted(diophantine(x**2 + 2**y - z**2), key=str)    # z**2 - x**2 = 2**y
 [(-2**t_0 + 2**t_1, t_0 + t_1 + 2, 2**t_0 + 2**t_1), (0, 0, -1), (0, 0, 1), (2**t_0 - 2**t_1, t_0 + t_1 + 2, -2**t_0 - 2**t_1)]
 
@@ -94,7 +129,8 @@ from __future__ import annotations
 
 from fractions import Fraction
 from itertools import product
-from math import comb, gcd
+from functools import lru_cache
+from math import comb, gcd, isqrt
 from typing import Final, Optional, Sequence
 
 from sympy_extras.core.add import Add, add
@@ -106,14 +142,14 @@ from sympy_extras.core.power import Pow, pow as power
 from sympy_extras.core.basic import preorder_traversal
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Symbol
-from sympy_extras.ntheory import divisors, factorint, perfect_power
+from sympy_extras.ntheory import divisors, factorint, perfect_power, primerange
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly, factor_list
 from sympy_extras.solvers.diophantine import _contradicts, diophantine
-from sympy_extras.solvers.exponential_diophantine import (Bounds, ExponentialTerm, RationalPowerTerm,
-                                                          _evaluate, _exponent_of, _integer_roots, _valuation,
-                                                          exponential_polynomial_roots, power_sum_solutions,
-                                                          ramanujan_nagell)
+from sympy_extras.solvers.exponential_diophantine import (Bounds, ExponentialTerm, Exponents, RationalPowerTerm,
+                                                          _evaluate, _exponent_of, _integer_linear_solution,
+                                                          _integer_roots, _order_of, _valuation, exponential_polynomial_roots,
+                                                          power_sum_solutions, ramanujan_nagell)
 
 __all__ = ['diop_exponential', 'has_exponential']
 
@@ -317,7 +353,42 @@ def diop_exponential(eq: Expr, unknowns: Sequence[Symbol]) -> set[Solution]:
     if not any(b != 1 or s for t in terms for b, s in zip(t.bases, t.signs)):
         raise ValueError('no unknown in an exponent')
     bounds = [_bounds(s) for s in unknowns]
-    return _kept(_solve(terms, list(unknowns), bounds), unknowns)
+    return _without_covered_points(_kept(_solve(terms, list(unknowns), bounds), unknowns))
+
+
+def _family_member(point: Solution, family: Solution) -> bool:
+    """Whether the ``point`` is a member of the ``family``: its parameters
+    are read off the values which are linear in one parameter."""
+    parameters = sorted({s for v in family for s in v.free_symbols}, key=default_sort_key)
+    values: dict[Symbol, Expr] = {}
+    for v, target in zip(family, point):
+        free = [p for p in parameters if p in v.free_symbols]
+        if len(free) != 1 or free[0] in values or not isinstance(target, Integer):
+            continue
+        try:
+            poly = Poly(v, free[0])
+        except BasePolynomialError:
+            continue
+        a, b = poly.coeff_monomial((0,)), poly.coeff_monomial((1,))
+        if poly.degree() != 1 or not isinstance(a, Integer) or not isinstance(b, Integer):
+            continue
+        if (target.p - a.p) % b.p:
+            return False
+        t = (target.p - a.p)//b.p
+        if t < 0 and free[0].is_nonnegative:
+            return False
+        values[free[0]] = Integer(t)
+    if set(values) != set(parameters):
+        return False
+    return all(expand(v.subs(values)) == target for v, target in zip(family, point))
+
+
+def _without_covered_points(solutions: set[Solution]) -> set[Solution]:
+    """The solutions without the points which a family contains, so that
+    every solution is in one member of the answer where possible."""
+    families = [s for s in solutions if any(v.free_symbols for v in s)]
+    return {s for s in solutions if any(v.free_symbols for v in s)
+            or not any(_family_member(s, family) for family in families)}
 
 
 def _solve(terms: list[_Term], unknowns: list[Symbol], bounds: list[Bounds]) -> set[Solution]:
@@ -340,6 +411,8 @@ def _solve(terms: list[_Term], unknowns: list[Symbol], bounds: list[Bounds]) -> 
         return _sum_of_powers(terms, unknowns, bounds)
     if len(polynomial) == 1 and len(exponents) == 1:
         return _polynomial_and_power(terms, unknowns, bounds, polynomial.pop(), exponents.pop())
+    if len(polynomial) == 1:
+        return _polynomial_and_powers(terms, unknowns, bounds, polynomial.pop(), sorted(exponents))
     if len(polynomial) == 2 and len(exponents) == 1:
         return _form_and_power(terms, unknowns, bounds, sorted(polynomial), exponents.pop())
     raise NotImplementedError('no method for this exponential Diophantine equation')
@@ -777,7 +850,7 @@ def _polynomial_and_power(terms: list[_Term], unknowns: list[Symbol], bounds: li
             powers[term.bases[ix]] = powers.get(term.bases[ix], Fraction(0)) - term.coefficient
     powers = {b: c for b, c in powers.items() if c}
     if len(powers) != 1:
-        raise NotImplementedError('a polynomial equal to a sum of powers of different bases')
+        return _polynomial_and_powers(terms, unknowns, bounds, iy, [ix])
     (B, r), = powers.items()
     top = max(e for e, c in polynomial.items() if c)
     P = [polynomial.get(e, Fraction(0)) for e in range(top, -1, -1)]
@@ -789,6 +862,831 @@ def _polynomial_and_power(terms: list[_Term], unknowns: list[Symbol], bounds: li
         values[ix] = Integer(start) if step == 0 else add(Integer(start), mul(Integer(step), t))
         solutions.add(tuple(values))
     return solutions
+
+
+# ---------------------------------------------------------------------------
+# a polynomial equal to a sum of powers
+
+#: a term ``c * prod_k b_k**n_k`` of the side of the powers, with an integer
+#: coefficient and integer bases (1 for an exponent which is absent)
+_IntegralPowerTerm = tuple[int, tuple[int, ...]]
+
+#: the periods of the exponents tried by the sieve of the values of a
+#: polynomial
+_VALUE_SIEVE_PERIODS: Final = (2, 4, 6, 8, 12, 16, 24, 36, 48, 60, 72, 120, 144, 180, 240, 360, 720)
+#: the thresholds ``T`` of the sieve: the exponents below ``T`` are fixed
+#: one at a time
+_VALUE_SIEVE_THRESHOLDS: Final = (2, 3, 5)
+#: the most residue vectors the sieve examines at one period
+_VALUE_SIEVE_VECTORS: Final = 200000
+#: the largest modulus ``q**e`` and the largest prime ``q`` of the sieve
+_VALUE_SIEVE_MODULUS: Final = 4096
+_VALUE_SIEVE_PRIME: Final = 400
+#: the most residue classes of the exponents of a linear polynomial
+_LINEAR_CLASSES: Final = 4096
+#: the widest finite range of an exponent which is tried value by value
+_FINITE_RANGE: Final = 2000
+
+
+def _fixed_unknown(terms: Sequence[_Term], k: int, value: int) -> list[_Term]:
+    """The terms with the ``k``-th unknown replaced by ``value`` and
+    removed."""
+    result: list[_Term] = []
+    for t in terms:
+        coefficient = t.coefficient*t.bases[k]**value*Fraction(value)**t.degrees[k]
+        if t.signs[k] and value % 2:
+            coefficient = -coefficient
+        result.append(_Term(coefficient, t.degrees[:k] + t.degrees[k + 1:], t.bases[:k] + t.bases[k + 1:],
+                            t.signs[:k] + t.signs[k + 1:]))
+    return result
+
+
+def _solve_fixed(terms: Sequence[_Term], unknowns: list[Symbol], bounds: list[Bounds], k: int,
+                 value: int) -> set[Solution]:
+    """The solutions with the ``k``-th unknown equal to ``value``."""
+    if not _in_bounds(value, bounds[k]):
+        return set()
+    found = _solve(_fixed_unknown(terms, k, value), unknowns[:k] + unknowns[k + 1:], bounds[:k] + bounds[k + 1:])
+    return {solution[:k] + (Integer(value),) + solution[k:] for solution in found}
+
+
+def _negative_exponent_bound(terms: Sequence[_Term], exps: Sequence[int], k: int, scale: int,
+                             known: dict[int, int]) -> Optional[int]:
+    """A lower bound for the exponent ``n_k`` of ``P(y) = sum_i r_i prod_j
+    b_ij**n_j`` (integer bases, ``scale`` times the coefficients integers,
+    ``n_j >= known[j]``), or ``None``. ``P(y)`` is an integer, so at every
+    prime ``p`` the sum of the powers has a nonnegative valuation: a term
+    whose valuation is below ``0`` and below those of all the others
+    cannot be. For a term in which only ``n_k`` has a base divisible by
+    ``p``, its valuation ``v_p(c) + n_k v_p(b)`` is therefore at least
+    ``min(0, lower bounds of the valuations of the other terms)``."""
+    best: Optional[int] = None
+    powered = [t for t in terms if any(t.bases[j] != 1 for j in exps)]
+    for i, t in enumerate(powered):
+        if t.bases[k] == 1:
+            continue
+        for p in factorint(t.bases[k].numerator):
+            if any(t.bases[j].numerator % p == 0 for j in exps if j != k):
+                continue
+            floor_value: Optional[int] = 0
+            for m, other in enumerate(powered):
+                if m == i or floor_value is None:
+                    continue
+                lower = _valuation((other.coefficient*scale).numerator, p)
+                for j in exps:
+                    v = _valuation(other.bases[j].numerator, p)
+                    if not v:
+                        continue
+                    if j not in known:
+                        floor_value = None
+                        break
+                    lower += known[j]*v
+                if floor_value is not None:
+                    floor_value = min(floor_value, lower)
+            if floor_value is None:
+                continue
+            c = t.coefficient*scale
+            bound = _ceil_div(floor_value - _valuation(c.numerator, p), _valuation(t.bases[k].numerator, p))
+            best = bound if best is None else max(best, bound)
+    return best
+
+
+#: a tie of the valuations of two terms at a prime: ``n_a = a0 + alpha*t``
+#: and ``n_b = b0 + beta*t`` for an integer ``t`` (``a == b``: ``n_a = a0``)
+_Tie = tuple[int, int, int, int, int, int]
+
+
+def _tie_cases(terms: Sequence[_Term], exps: Sequence[int], k: int, scale: int
+               ) -> Optional[tuple[dict[int, int], list[_Tie]]]:
+    """When no bound of :func:`_negative_exponent_bound` applies to
+    ``n_k``: a prime ``p`` of a base of ``n_k`` for which every term with a
+    base divisible by ``p`` has one such base only, ``v_p`` of the term
+    ``v_p(c_i) + n_(k_i) v_i``. The sum of these terms is ``p``-integral,
+    so either all their valuations are at least 0 (lower bounds for the
+    ``n_(k_i)``), or the least valuation, below 0, is that of two terms
+    (a linear equation in two exponents, or a value of one). The bounds of
+    the first case and the ties of the second; ``None`` when no prime
+    serves."""
+    powered = [t for t in terms if any(t.bases[j] != 1 for j in exps)]
+    candidates = sorted({p for t in powered if t.bases[k] != 1 for p in factorint(t.bases[k].numerator)})
+    for p in candidates:
+        group: list[tuple[int, int, int]] = []
+        usable = True
+        for t in powered:
+            divisible = [j for j in exps if t.bases[j].numerator % p == 0]
+            if not divisible:
+                continue
+            if len(divisible) > 1:
+                usable = False
+                break
+            j = divisible[0]
+            group.append((j, _valuation((t.coefficient*scale).numerator, p), _valuation(t.bases[j].numerator, p)))
+        if not usable:
+            continue
+        lower: dict[int, int] = {}
+        for j, c, v in group:
+            bound = _ceil_div(-c, v)
+            lower[j] = max(lower.get(j, bound), bound)
+        ties: list[_Tie] = []
+        for i1 in range(len(group)):
+            for i2 in range(i1 + 1, len(group)):
+                (a, ca, va), (b, cb, vb) = group[i1], group[i2]
+                if a == b:
+                    if va == vb:
+                        if ca == cb:
+                            usable = False
+                        continue
+                    if (cb - ca) % (va - vb) == 0:
+                        ties.append((a, a, (cb - ca)//(va - vb), 0, 0, 0))
+                    continue
+                # ca + va*n_a = cb + vb*n_b
+                g = gcd(va, vb)
+                if (cb - ca) % g:
+                    continue
+                u, w = _bezout(va//g, vb//g)
+                q = (cb - ca)//g
+                # va*(q u) - vb*(-q w) = cb - ca
+                ties.append((a, b, q*u, vb//g, -q*w, va//g))
+        if usable:
+            return lower, ties
+    return None
+
+
+def _solve_on_tie(terms: Sequence[_Term], unknowns: list[Symbol], bounds: list[Bounds], tie: _Tie
+                  ) -> set[Solution]:
+    """The solutions with ``n_a = a0 + alpha*t`` and ``n_b = b0 + beta*t``
+    for an integer ``t`` (a new unknown in place of ``n_a``, ``n_b``
+    removed), or with ``n_a = a0`` when ``a == b``."""
+    a, b, a0, alpha, b0, beta = tie
+    if a == b:
+        return _solve_fixed(terms, unknowns, bounds, a, a0)
+    joined: list[_Term] = []
+    for t in terms:
+        coefficient = t.coefficient*t.bases[a]**a0*t.bases[b]**b0
+        bases = list(t.bases)
+        bases[a] = t.bases[a]**alpha*t.bases[b]**beta
+        joined.append(_Term(coefficient, tuple(v for j, v in enumerate(t.degrees) if j != b),
+                            tuple(v for j, v in enumerate(bases) if j != b),
+                            tuple(v for j, v in enumerate(t.signs) if j != b)))
+    low: Optional[int] = None
+    high: Optional[int] = None
+    for start, step, (lo, hi) in ((a0, alpha, bounds[a]), (b0, beta, bounds[b])):
+        if lo is not None:
+            value = _ceil_div(lo - start, step)
+            low = value if low is None else max(low, value)
+        if hi is not None:
+            value = (hi - start)//step
+            high = value if high is None else min(high, value)
+    if low is not None and high is not None and low > high:
+        return set()
+    t_symbol = Symbol('_t', integer=True)
+    rest_unknowns = [t_symbol if j == a else s for j, s in enumerate(unknowns) if j != b]
+    rest_bounds = [(low, high) if j == a else v for j, v in enumerate(bounds) if j != b]
+    solutions: set[Solution] = set()
+    for found in _solve(joined, rest_unknowns, rest_bounds):
+        values = list(found)
+        t_value = values[a if a < b else a - 1]
+        n_a = expand(add(Integer(a0), mul(Integer(alpha), t_value)))
+        n_b = expand(add(Integer(b0), mul(Integer(beta), t_value)))
+        values[a if a < b else a - 1] = n_a
+        values.insert(b, n_b)
+        solutions.add(tuple(values))
+    return solutions
+
+
+@lru_cache(maxsize=4096)
+def _polynomial_values(P: tuple[int, ...], modulus: int) -> frozenset[int]:
+    """The values of the polynomial ``P`` (highest degree first) modulo
+    ``modulus``."""
+    values: set[int] = set()
+    for y in range(modulus):
+        total = 0
+        for c in P:
+            total = (total*y + c) % modulus
+        values.add(total)
+    return frozenset(values)
+
+
+class _ValueModulus:
+    """A modulus ``q**e`` of the sieve of the values of a polynomial: the
+    terms which do not vanish modulo it with the powers of their bases,
+    and the values of the polynomial."""
+
+    def __init__(self, modulus: int, values: frozenset[int], tables: list[tuple[int, list[tuple[int, list[int]]]]]
+                 ) -> None:
+        self.modulus: Final[int] = modulus
+        self.values: Final[frozenset[int]] = values
+        self.tables: Final[list[tuple[int, list[tuple[int, list[int]]]]]] = tables
+
+    def allows(self, residues: Sequence[int]) -> bool:
+        """Whether the sum of the powers can be a value of the polynomial
+        modulo :attr:`modulus` for exponents with these residues."""
+        total = 0
+        for c, tables in self.tables:
+            value = c
+            for k, table in tables:
+                value = value*table[residues[k] % len(table)]
+            total += value
+        return total % self.modulus in self.values
+
+
+def _value_moduli(P: Sequence[int], power_terms: Sequence[_IntegralPowerTerm], threshold: int,
+                  period: int) -> list[_ValueModulus]:
+    """For each prime ``q`` the largest modulus ``q**e`` at which the
+    powers are periodic with a period dividing ``period``, once every
+    exponent is at least ``threshold`` (a term with a base divisible by
+    ``q`` must vanish modulo ``q**e``), and at which the polynomial does
+    not take every value; the most selective first."""
+    result: list[_ValueModulus] = []
+    for q in primerange(2, _VALUE_SIEVE_PRIME):
+        best: Optional[_ValueModulus] = None
+        e = 1
+        while q**e <= _VALUE_SIEVE_MODULUS:
+            modulus = q**e
+            tables: list[tuple[int, list[tuple[int, list[int]]]]] = []
+            usable = True
+            for c, bases in power_terms:
+                divisible = [k for k, b in enumerate(bases) if b != 1 and b % q == 0]
+                if divisible:
+                    if _valuation(c, q) + threshold*sum(_valuation(bases[k], q) for k in divisible) >= e:
+                        continue
+                    usable = False
+                    break
+                if c % modulus == 0:
+                    continue
+                powers: list[tuple[int, list[int]]] = []
+                for k, b in enumerate(bases):
+                    if b == 1:
+                        continue
+                    order = _order_of(b % modulus, q, e)
+                    if period % order:
+                        usable = False
+                        break
+                    powers.append((k, [pow(b, i, modulus) for i in range(order)]))
+                if not usable:
+                    break
+                tables.append((c % modulus, powers))
+            if usable:
+                values = _polynomial_values(tuple(P), modulus)
+                if len(values) < modulus:
+                    best = _ValueModulus(modulus, values, tables)
+            e += 1
+        if best is not None:
+            result.append(best)
+    result.sort(key=lambda m: len(m.values)/m.modulus)
+    return result
+
+
+def _value_sieve(P: Sequence[int], power_terms: Sequence[_IntegralPowerTerm], threshold: int,
+                 acceptable: set[tuple[int, ...]]) -> Optional[set[tuple[int, ...]]]:
+    """The parities of the exponents ``n >= threshold`` at which ``P(y) =
+    sum_i c_i prod_k b_ik**n_k`` is possible modulo every modulus of the
+    sieve, when all of them are ``acceptable``; ``None`` when no period of
+    :data:`_VALUE_SIEVE_PERIODS` shows it. The residues of the powers
+    modulo ``q**e`` depend only on the exponents modulo the period, so a
+    residue vector of the exponents which fails at one modulus has no
+    solution (the sieve of Bertók and Hajdu [1]_ with the values of a
+    polynomial in place of zero)."""
+    d = len(power_terms[0][1])
+    for period in _VALUE_SIEVE_PERIODS:
+        if period**d > _VALUE_SIEVE_VECTORS:
+            break
+        moduli = _value_moduli(P, power_terms, threshold, period)
+        if not moduli:
+            continue
+        survivors: set[tuple[int, ...]] = set()
+        accepted = True
+        for residues in product(range(period), repeat=d):
+            if all(m.allows(residues) for m in moduli):
+                parity = tuple(r % 2 for r in residues)
+                if parity not in acceptable:
+                    accepted = False
+                    break
+                survivors.add(parity)
+        if accepted:
+            return survivors
+    return None
+
+
+def _integer_power(value: Fraction) -> int:
+    if value.denominator != 1:
+        raise ArithmeticError('a power which should be an integer is not')
+    return value.numerator
+
+
+def _power_sum_value(power_terms: Sequence[_IntegralPowerTerm], n: Sequence[int]) -> int:
+    total = 0
+    for c, bases in power_terms:
+        value = c
+        for b, e in zip(bases, n):
+            value *= b**e
+        total += value
+    return total
+
+
+def _linear_classes(alpha: int, beta: int, power_terms: Sequence[_IntegralPowerTerm], d: int,
+                    parameters: Sequence[Symbol]) -> list[tuple[Expr, tuple[Expr, ...]]]:
+    """``alpha*y + beta = sum_i c_i prod_k b_ik**n_k``, ``n >= 0``: ``y``
+    is an integer when the sum is ``beta`` modulo ``alpha``; the powers of
+    every base modulo ``alpha`` are periodic from a preperiod on, so this
+    holds in classes ``n_k = start + step*t_k`` (``t_k >= 0``), or at
+    single values (``step = 0``). The pairs ``(y, n)``."""
+    modulus = abs(alpha)
+    classes: list[list[tuple[int, int]]] = []
+    for k in range(d):
+        pre, period = 0, 1
+        for _, bases in power_terms:
+            if bases[k] == 1:
+                continue
+            p0, p1 = _eventual_period(bases[k], modulus)
+            pre, period = max(pre, p0), period*p1//gcd(period, p1)
+        classes.append([(v, 0) for v in range(pre)] + [(v, period) for v in range(pre, pre + period)])
+    total = 1
+    for c in classes:
+        total *= len(c)
+    if total > _LINEAR_CLASSES:
+        raise NotImplementedError('too many residue classes of the exponents')
+    result: list[tuple[Expr, tuple[Expr, ...]]] = []
+    for choice in product(*classes):
+        if (_power_sum_value(power_terms, [start for start, _ in choice]) - beta) % modulus:
+            continue
+        exponents = tuple(Integer(start) if step == 0 else add(Integer(start), mul(Integer(step), parameter))
+                          for (start, step), parameter in zip(choice, parameters))
+        powers = [mul(Integer(c), *[power(Integer(b), e) for b, e in zip(bases, exponents) if b != 1])
+                  for c, bases in power_terms]
+        y = expand(mul(Rational(1, alpha), add(*powers, Integer(-beta))))
+        result.append((y, exponents))
+    return result
+
+
+#: the side of the powers after completing the square, ``Y**2 = sum_j
+#: c_j prod_k b_jk**n_k`` (a constant has the bases 1), and how ``y`` is
+#: recovered: ``y = (Y - shift)/divisor``
+_CompletedSquare = tuple[list[_IntegralPowerTerm], int, int]
+
+
+def _completed_square(P: Sequence[int], power_terms: Sequence[_IntegralPowerTerm]) -> _CompletedSquare:
+    """``A*y**2 + B*y + C = S`` as ``Y**2 = A*S - A*C`` with ``Y = A*y``
+    when ``B = 0``, as ``Y**2 = 4*A*S + B**2 - 4*A*C`` with ``Y = 2*A*y +
+    B`` otherwise."""
+    A, B, C = P
+    d = len(power_terms[0][1])
+    factor, constant, shift, divisor = (A, -A*C, 0, A) if B == 0 else (4*A, B*B - 4*A*C, B, 2*A)
+    merged: dict[tuple[int, ...], int] = {}
+    for c, bases in power_terms:
+        merged[bases] = merged.get(bases, 0) + factor*c
+    ones = tuple(1 for _ in range(d))
+    merged[ones] = merged.get(ones, 0) + constant
+    return [(c, bases) for bases, c in merged.items() if c], shift, divisor
+
+
+def _class_coefficient(term: _IntegralPowerTerm, parity: Sequence[int]) -> int:
+    """The coefficient of a term with ``n_k = 2*m_k + parity_k``, as a
+    term in the ``m_k`` with the bases squared."""
+    c, bases = term
+    for b, s in zip(bases, parity):
+        c *= b**s
+    return c
+
+
+def _square_root(n: int) -> Optional[int]:
+    if n <= 0:
+        return None
+    return _kth_root(n, 2)
+
+
+def _factorable(rhs: Sequence[_IntegralPowerTerm], parity: Sequence[int]) -> Optional[int]:
+    """The index of a term of ``Y**2 = rhs`` which is a nonzero square in
+    the parity class, when ``rhs`` has two terms; ``None`` otherwise."""
+    if len(rhs) != 2:
+        return None
+    for j, term in enumerate(rhs):
+        if _square_root(_class_coefficient(term, parity)) is not None:
+            return j
+    return None
+
+
+def _y_value(Y: int, shift: int, divisor: int) -> Optional[int]:
+    if (Y - shift) % divisor:
+        return None
+    return (Y - shift)//divisor
+
+
+def _factored_class(P: Sequence[int], power_terms: Sequence[_IntegralPowerTerm], square: _CompletedSquare,
+                    parity: tuple[int, ...], parameter: Symbol) -> list[tuple[Expr, tuple[Expr, ...]]]:
+    """The solutions ``(y, n)`` with ``n = parity`` modulo 2 of ``Y**2 =
+    V**2 + W``, the term ``V**2 = u**2 prod_k b_k**(2 m_k)`` a square in
+    the class (``n_k = 2*m_k + parity_k``): ``(Y - V)*(Y + V) = W``. With
+    ``S`` the primes of the bases of ``W`` and ``r`` the part of its
+    coefficient prime to them, ``Y - V = sigma*delta*prod_(p in S)
+    p**e_p`` with ``delta`` dividing ``r``, and ``Y + V = W/(Y - V)``;
+    their difference ``2 V`` is a three-term S-unit equation, solved by
+    :func:`~sympy_extras.solvers.exponential_diophantine.power_sum_solutions`.
+    When ``V`` and ``W`` have no exponent in common, ``Y + V =
+    sigma*(+-r/delta)*prod p**g_p`` with ``g_p`` independent of ``e_p``
+    (the exponents of ``W`` are recovered from ``e_p + g_p``), so that
+    the congruences see that ``Y - V`` and ``Y + V`` have no large common
+    factor; otherwise the unknowns are the ``m_k`` and the ``e_p``. A
+    half-line of solutions of the S-unit equation (bases of one prime,
+    ``y**2 = 2**x + 2**z``) is a family in ``parameter >= 0`` when ``y =
+    ±Y``. The pairs ``(y, n)``."""
+    rhs, shift, divisor = square
+    d = len(parity)
+    j = _factorable(rhs, parity)
+    if j is None:
+        raise ArithmeticError('the class is not factorable')
+    u = _square_root(_class_coefficient(rhs[j], parity))
+    if u is None:
+        raise ArithmeticError('the class is not factorable')
+    v_bases = rhs[j][1]
+    other = rhs[1 - j]
+    w = _class_coefficient(other, parity)
+    w_bases = tuple(b*b for b in other[1])
+    primes = sorted({p for b in other[1] if b != 1 for p in factorint(b)})
+    r = abs(w)
+    for p in primes:
+        r //= p**_valuation(w, p)
+    in_v = [k for k in range(d) if v_bases[k] != 1]
+    in_w = [k for k in range(d) if w_bases[k] != 1]
+    separate = not set(in_v) & set(in_w)
+    e_count = len(primes)
+    one = Fraction(1)
+    solutions: set[tuple[int, tuple[int, ...]]] = set()
+    families: list[tuple[Expr, tuple[Expr, ...]]] = []
+    rows = [[2*_valuation(other[1][k], p) for k in in_w] for p in primes]
+    for delta in divisors(r):
+        for sigma in (1, -1):
+            # d1 = sigma*delta*prod p**e_p, d2 = W/d1, d2 - d1 - 2 V = 0
+            terms: list[RationalPowerTerm]
+            if separate:
+                # unknowns: m_k (k in V), e_p, g_p
+                sign = sigma if w > 0 else -sigma
+                ones = tuple(one for _ in in_v)
+                terms = [(Fraction(sign*r, delta), ones + tuple(one for _ in primes) + tuple(Fraction(p) for p in primes)),
+                         (Fraction(-sigma*delta), ones + tuple(Fraction(p) for p in primes) + tuple(one for _ in primes)),
+                         (Fraction(-2*u), tuple(Fraction(v_bases[k]) for k in in_v) + tuple(one for _ in range(2*e_count)))]
+                count = len(in_v) + 2*e_count
+            else:
+                # unknowns: m_k (all k), e_p
+                terms = [(Fraction(w, sigma*delta), tuple(Fraction(b) for b in w_bases) + tuple(one/p for p in primes)),
+                         (Fraction(-sigma*delta), tuple(one for _ in range(d)) + tuple(Fraction(p) for p in primes)),
+                         (Fraction(-2*u), tuple(Fraction(b) for b in v_bases) + tuple(one for _ in primes))]
+                count = d + e_count
+            points, lines = power_sum_solutions(terms, [(0, None)]*count)
+            for offset, directions, nonnegative in lines:
+                if not separate or len(directions) != 1 or not nonnegative:
+                    raise NotImplementedError('a square equal to a sum of powers with infinitely many solutions')
+                families += _factored_family(P, power_terms, (sigma*delta, u, w, v_bases), (primes, rows, in_v, in_w),
+                                             (offset, directions[0]), parity, square, parameter)
+            for point in points:
+                m: list[int]
+                if separate:
+                    e = point[len(in_v):len(in_v) + e_count]
+                    g = point[len(in_v) + e_count:]
+                    # 2*sum_k v_p(b_k) m_k = e_p + g_p - v_p(w) for k in W
+                    values = [ep + gp - _valuation(w, p) for p, ep, gp in zip(primes, e, g)]
+                    found = _integer_linear_solution(rows, values) if in_w else ([], [])
+                    if found is None:
+                        continue
+                    particular, kernel = found
+                    if kernel:
+                        raise NotImplementedError('a power of dependent bases equal to a product of factors')
+                    if any(v < 0 for v in particular):
+                        continue
+                    m = [0]*d
+                    for k, v in zip(in_v, point[:len(in_v)]):
+                        m[k] = v
+                    for k, v in zip(in_w, particular):
+                        m[k] = v
+                else:
+                    m, e = list(point[:d]), point[d:]
+                d1 = sigma*delta
+                for p, ep in zip(primes, e):
+                    d1 *= p**ep
+                W = Fraction(w)
+                for b, mk in zip(w_bases, m):
+                    W *= b**mk
+                d2 = W/d1
+                if d2.denominator != 1:
+                    continue
+                V = u
+                for b, mk in zip(v_bases, m):
+                    V *= b**mk
+                if d2 - d1 != 2*V:
+                    continue
+                n = tuple(2*mk + s for mk, s in zip(m, parity))
+                for Y in (d1 + V, -(d1 + V)):
+                    y = _y_value(Y, shift, divisor)
+                    if y is not None and _value_at(P, Fraction(y)) == _power_sum_value(power_terms, n):
+                        solutions.add((y, n))
+    points_found: list[tuple[Expr, tuple[Expr, ...]]] = [(Integer(y), tuple(Integer(v) for v in n))
+                                                         for y, n in sorted(solutions)]
+    return points_found + families
+
+
+#: the factorisation of a class: ``sigma*delta``, ``u``, ``w`` and the bases
+#: of ``V``; the primes ``S``, the rows ``2 v_p(b_k)`` of the exponents of
+#: ``W``, and the exponents of ``V`` and of ``W``
+_Factorisation = tuple[int, int, int, tuple[int, ...]]
+_FactorShape = tuple[list[int], list[list[int]], list[int], list[int]]
+
+
+def _factored_family(P: Sequence[int], power_terms: Sequence[_IntegralPowerTerm], factorisation: _Factorisation,
+                     shape: _FactorShape, line: tuple[Exponents, Exponents], parity: tuple[int, ...],
+                     square: _CompletedSquare, parameter: Symbol) -> list[tuple[Expr, tuple[Expr, ...]]]:
+    """The family of :func:`_factored_class` along the half-line ``offset
+    + t*direction`` (``t >= 0``) of the S-unit equation in ``(m_V, e,
+    g)``: the exponents ``m_W`` from ``e + g`` (affine in ``t``),
+    ``Y = d1 + V`` a sum of powers with exponents affine in ``t``."""
+    signed_delta, u, w, v_bases = factorisation
+    primes, rows, in_v, in_w = shape
+    offset, direction = line
+    _, shift, divisor = square
+    if shift or abs(divisor) != 1:
+        raise NotImplementedError('a multiple of a square equal to a sum of powers with infinitely many solutions')
+    d = len(parity)
+    e_count = len(primes)
+    nv = len(in_v)
+    m0, m1 = [0]*d, [0]*d
+    for k, a, b in zip(in_v, offset[:nv], direction[:nv]):
+        m0[k], m1[k] = a, b
+    if in_w:
+        start = _integer_linear_solution(rows, [offset[nv + i] + offset[nv + e_count + i] - _valuation(w, p)
+                                                for i, p in enumerate(primes)])
+        step = _integer_linear_solution(rows, [direction[nv + i] + direction[nv + e_count + i]
+                                               for i in range(e_count)])
+        if start is None or step is None:
+            return []
+        if start[1] or step[1]:
+            raise NotImplementedError('a power of dependent bases equal to a product of factors')
+        for k, a, b in zip(in_w, start[0], step[0]):
+            m0[k], m1[k] = a, b
+    if any(a < 0 or b < 0 for a, b in zip(m0, m1)):
+        raise NotImplementedError('a family of exponents which leaves the range')
+
+    def affine(a: int, b: int) -> Expr:
+        return add(Integer(a), mul(Integer(b), parameter))
+
+    d1 = mul(Integer(signed_delta), *[power(Integer(p), affine(offset[nv + i], direction[nv + i]))
+                                      for i, p in enumerate(primes)])
+    V = mul(Integer(u), *[power(Integer(b), affine(m0[k], m1[k])) for k, b in enumerate(v_bases) if b != 1])
+    n = tuple(expand(affine(2*a + s, 2*b)) for a, b, s in zip(m0, m1, parity))
+    result: list[tuple[Expr, tuple[Expr, ...]]] = []
+    for sign in (1, -1):
+        y = expand(mul(Integer(sign*divisor), add(d1, V)))
+        # the family solves the equation (an exact check at a few values)
+        for t in range(4):
+            yt = y.subs(parameter, Integer(t))
+            nt = [v.subs(parameter, Integer(t)) for v in n]
+            if not isinstance(yt, Integer) or not all(isinstance(v, Integer) for v in nt):
+                raise ArithmeticError('a family of a factorisation is not integral')
+            if _value_at(P, Fraction(yt.p)) != _power_sum_value(power_terms, [v.p for v in nt if isinstance(v, Integer)]):
+                raise ArithmeticError('a family of a factorisation does not solve the equation')
+        result.append((y, n))
+    return result
+
+
+def _square_classes(power_terms: Sequence[_IntegralPowerTerm], square: _CompletedSquare, d: int,
+                    parameters: Sequence[Symbol]) -> list[tuple[Expr, tuple[Expr, ...]]]:
+    """``Y**2 = c prod_k b_k**n_k`` (one term): in each parity class ``n_k
+    = 2*m_k + s_k`` with ``c prod_k b_k**s_k = u**2``, ``Y = ±u prod_k
+    b_k**m_k`` for every ``m >= 0``; ``y = Y/divisor`` must be an integer
+    (only ``divisor = ±1`` gives families here)."""
+    rhs, shift, divisor = square
+    (c, bases), = rhs
+    if abs(divisor) != 1 or shift:
+        raise NotImplementedError('a multiple of a square equal to a product of powers')
+    result: list[tuple[Expr, tuple[Expr, ...]]] = []
+    for parity in product((0, 1), repeat=d):
+        u = _square_root(_class_coefficient((c, bases), parity))
+        if u is None:
+            continue
+        exponents = tuple(add(Integer(s), mul(Integer(2), parameter)) for s, parameter in zip(parity, parameters))
+        Y = mul(Integer(u), *[power(Integer(b), parameter) for b, parameter in zip(bases, parameters)])
+        for sign in (1, -1):
+            result.append((expand(mul(Integer(sign*divisor), Y)), exponents))
+    return result
+
+
+def _valuation_classes(rhs: Sequence[_IntegralPowerTerm], d: int, p: int
+                       ) -> Optional[tuple[set[tuple[int, ...]], list[_Tie]]]:
+    """The parity classes of the exponents (``n >= 0``) which the
+    ``p``-adic valuation excludes from ``Y**2 = sum_j c_j prod_k
+    b_jk**n_k``, and the ties to be solved apart. When every term has at
+    most one exponent whose base ``p`` divides, its valuation is
+    ``v_p(c_j) + n_(k_j) v_j``; where one term has the least valuation,
+    that is the valuation of ``Y**2``, an even number, a condition on the
+    parity of ``n_(k_j)``; a class in which no term may be the least is
+    left only with the ties, where two valuations are equal (a line of two
+    exponents, or a value of one). ``None`` when a term has two such
+    exponents or two valuations are always equal (``2**x + 2**z = y**2``:
+    the class of odd ``x`` and ``z`` holds only ``x = z``)."""
+    shapes: list[tuple[Optional[int], int, int]] = []
+    for c, bases in rhs:
+        divisible = [k for k in range(d) if bases[k] != 1 and bases[k] % p == 0]
+        if len(divisible) > 1:
+            return None
+        if divisible:
+            k = divisible[0]
+            shapes.append((k, _valuation(c, p), _valuation(bases[k], p)))
+        else:
+            shapes.append((None, _valuation(c, p), 0))
+    if all(k is None for k, _, _ in shapes):
+        return None
+    ties: list[_Tie] = []
+    for i in range(len(shapes)):
+        for j in range(i + 1, len(shapes)):
+            (a, ca, va), (b, cb, vb) = shapes[i], shapes[j]
+            if a is None and b is None:
+                if ca == cb:
+                    return None
+                continue
+            if a is None or b is None or a == b:
+                # one exponent: ca + va*n = cb + vb*n (an absent exponent has v = 0)
+                unknown = a if a is not None else b
+                if unknown is None:
+                    continue
+                slope = va - vb if a == b else (va if a is not None else -vb)
+                if slope == 0:
+                    if ca == cb:
+                        return None
+                    continue
+                if (cb - ca) % slope == 0 and (cb - ca)//slope >= 0:
+                    ties.append((unknown, unknown, (cb - ca)//slope, 0, 0, 0))
+                continue
+            g = gcd(va, vb)
+            if (cb - ca) % g:
+                continue
+            u, w = _bezout(va//g, vb//g)
+            q = (cb - ca)//g
+            ties.append((a, b, q*u, vb//g, -q*w, va//g))
+    excluded: set[tuple[int, ...]] = set()
+    for parity in product((0, 1), repeat=d):
+        if not any((c + (parity[k]*v if k is not None else 0)) % 2 == 0 for k, c, v in shapes):
+            excluded.add(parity)
+    return excluded, ties
+
+
+def _polynomial_and_powers(terms: list[_Term], unknowns: list[Symbol], bounds: list[Bounds], iy: int,
+                           exps: list[int]) -> set[Solution]:
+    """``P(y) = sum_i r_i prod_k b_ik**n_k``, a polynomial in one unknown
+    equal to a sum of powers of integers in other unknowns:
+
+    * the negative exponents are bounded by the valuation at a prime of
+      one base only (the sum must be an integer), and each exponent below
+      0 or below the threshold of the sieve is fixed, an equation with one
+      unknown less;
+    * ``P`` linear: residue classes of the exponents, families;
+    * ``P`` quadratic: ``Y**2 = sum`` after completing the square; a sieve
+      by congruences (:func:`_value_sieve`) leaves only parity classes in
+      which one of two terms is a square, ``V**2``, and then ``(Y - V)(Y +
+      V)`` is the other term, an S-unit equation (:func:`_factored_class`);
+      ``2**x + 3**y = z**2``;
+    * higher degrees: the sieve must exclude every class of large
+      exponents.
+
+    ``NotImplementedError`` when the sieve leaves other classes."""
+    for t in terms:
+        if any(t.bases[k] != 1 for k in exps) and t.degrees[iy]:
+            raise NotImplementedError('a product of a power and a polynomial in another unknown')
+    flipped: set[int] = set()
+    for k in exps:
+        sides = {t.bases[k] > 1 for t in terms if t.bases[k] != 1}
+        if len(sides) != 1:
+            raise NotImplementedError('an exponent of bases on both sides of 1')
+        if sides == {False}:
+            flipped.add(k)
+    if flipped:
+        turned = [_Term(t.coefficient, t.degrees, tuple(1/b if k in flipped else b for k, b in enumerate(t.bases)),
+                        t.signs) for t in terms]
+        turned_bounds = [(None if high is None else -high, None if low is None else -low) if k in flipped
+                         else (low, high) for k, (low, high) in enumerate(bounds)]
+        found = _polynomial_and_powers(turned, unknowns, turned_bounds, iy, exps)
+        return {tuple(expand(mul(Integer(-1), v)) if k in flipped else v for k, v in enumerate(solution))
+                for solution in found}
+    if any(t.bases[k].denominator != 1 for t in terms for k in exps):
+        raise NotImplementedError('a power of a rational number which is not an integer')
+    scale = 1
+    for t in terms:
+        scale = scale*t.coefficient.denominator//gcd(scale, t.coefficient.denominator)
+    result: set[Solution] = set()
+    # the lower bounds of the exponents in the region still to be solved
+    known: dict[int, int] = {}
+    for k in exps:
+        low = bounds[k][0]
+        if low is not None:
+            known[k] = low
+    lows: dict[int, int] = {}
+    while len(lows) < len(exps):
+        progress = False
+        for k in exps:
+            if k in lows:
+                continue
+            bound = _negative_exponent_bound(terms, exps, k, scale, known)
+            if bound is not None and (k not in known or bound > known[k]):
+                known[k] = bound
+            if k not in known:
+                continue
+            low, high = known[k], bounds[k][1]
+            if high is not None:
+                if high - low > _FINITE_RANGE:
+                    raise NotImplementedError('a wide finite range of an exponent')
+                for value in range(low, high + 1):
+                    result |= _solve_fixed(terms, unknowns, bounds, k, value)
+                return result
+            for value in range(low, 0):
+                result |= _solve_fixed(terms, unknowns, bounds, k, value)
+            lows[k] = known[k] = max(low, 0)
+            progress = True
+        if progress:
+            continue
+        k = next(j for j in exps if j not in lows)
+        cases = _tie_cases(terms, exps, k, scale)
+        if cases is None:
+            raise NotImplementedError('negative exponents which no valuation bounds')
+        lower, ties = cases
+        for tie in ties:
+            result |= _solve_on_tie(terms, unknowns, bounds, tie)
+        for j, bound in lower.items():
+            if j not in lows and (j not in known or bound > known[j]):
+                known[j] = bound
+        if k not in known:
+            raise NotImplementedError('negative exponents which no valuation bounds')
+    # n_k = lows[k] + n'_k with n'_k >= 0: P(y) = sum c * prod b**n'
+    polynomial: dict[int, int] = {}
+    merged: dict[tuple[int, ...], int] = {}
+    for t in terms:
+        c = t.coefficient*scale
+        if all(t.bases[k] == 1 for k in exps):
+            polynomial[t.degrees[iy]] = polynomial.get(t.degrees[iy], 0) + int(c)
+            continue
+        bases = tuple(int(t.bases[k]) for k in exps)
+        for b, k in zip(bases, exps):
+            c *= b**lows[k]
+        merged[bases] = merged.get(bases, 0) - int(c)
+    power_terms = [(c, bases) for bases, c in merged.items() if c]
+    degree = max((e for e, c in polynomial.items() if c), default=0)
+    P = [polynomial.get(e, 0) for e in range(degree, -1, -1)]
+    d = len(exps)
+    if degree == 0 or not power_terms:
+        raise ArithmeticError('no polynomial or no power after collecting the terms')
+    names = ['t'] if d == 1 else ['t_%d' % j for j in range(d)]
+    parameters = [_parameter(name, unknowns, True) for name in names]
+    pairs: list[tuple[Expr, tuple[Expr, ...]]] = []
+    if degree == 1:
+        pairs = _linear_classes(P[0], P[1], power_terms, d, parameters)
+    else:
+        square = _completed_square(P, power_terms) if degree == 2 else None
+        if square is not None and len(square[0]) == 1 and all(b != 1 for b in square[0][0][1]):
+            pairs = _square_classes(power_terms, square, d, parameters)
+        else:
+            acceptable: set[tuple[int, ...]] = set()
+            if square is not None:
+                acceptable = {parity for parity in product((0, 1), repeat=d)
+                              if _factorable(square[0], parity) is not None}
+            classes: Optional[set[tuple[int, ...]]] = None
+            threshold = 0
+            for threshold in _VALUE_SIEVE_THRESHOLDS:
+                classes = _value_sieve(P, power_terms, threshold, acceptable)
+                if classes is not None:
+                    break
+            valuation_ties: list[_Tie] = []
+            if classes is None and square is not None:
+                # the valuation of Y**2 is even: classes left only with ties
+                for p in sorted({q for _, bases in square[0] for b in bases if b != 1 for q in factorint(b)}):
+                    split = _valuation_classes(square[0], d, p)
+                    if split is None or not split[0]:
+                        continue
+                    excluded, p_ties = split
+                    for threshold in _VALUE_SIEVE_THRESHOLDS:
+                        classes = _value_sieve(P, power_terms, threshold, acceptable | excluded)
+                        if classes is not None:
+                            break
+                    if classes is not None:
+                        classes -= excluded
+                        valuation_ties = p_ties
+                        break
+            if classes is None:
+                raise NotImplementedError('no congruence leaves only factorable classes of the exponents')
+            for k in exps:
+                for value in range(threshold):
+                    result |= _solve_fixed(terms, unknowns, bounds, k, lows[k] + value)
+            for a, b, a0, alpha, b0, beta in valuation_ties:
+                ka, kb = exps[a], exps[b]
+                if a == b:
+                    result |= _solve_fixed(terms, unknowns, bounds, ka, lows[ka] + a0)
+                else:
+                    result |= _solve_on_tie(terms, unknowns, bounds, (ka, kb, lows[ka] + a0, alpha, lows[kb] + b0, beta))
+            if square is not None:
+                for parity in sorted(classes):
+                    pairs += _factored_class(P, power_terms, square, parity, parameters[0])
+    for y_expr, n_exprs in pairs:
+        values: list[Expr] = [Integer(0)]*len(unknowns)
+        values[iy] = y_expr
+        for k, e in zip(exps, n_exprs):
+            values[k] = expand(add(Integer(lows[k]), e))
+        result.add(tuple(values))
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -872,6 +1770,12 @@ def _form_and_power(terms: list[_Term], unknowns: list[Symbol], bounds: list[Bou
     flip = B < 1
     if flip:
         B, low, high = 1/B, (None if high is None else -high), (None if low is None else -low)
+    form = [Fraction(0)]*3
+    for term in terms:
+        if term.bases[ix] == 1:
+            form[term.degrees[i2]] += term.coefficient
+    if form[1]*form[1] - 4*form[0]*form[2] < 0:
+        return _definite_form_and_power((form[0], form[1], form[2]), r, B, (low, high), unknowns, (i1, i2, ix), flip)
     found = perfect_power(B.numerator) if B.denominator == 1 else None
     root, e = found if found is not None else (B.numerator, 1)
     if B.denominator != 1 or len(factorint(root)) != 1:
@@ -944,6 +1848,130 @@ def _form_and_power(terms: list[_Term], unknowns: list[Symbol], bounds: list[Bou
                         n_expr = add(Integer((i0 + j0 - w)//e), mul(Integer(p//e), s_param),
                                      mul(Integer(q//e), t_param))
                         emit(v1, v2, n_expr)
+    return solutions
+
+
+#: the largest prime of the base at which the descent is checked, and the
+#: largest square of the second unknown searched for the representations
+_DESCENT_PRIME: Final = 2000
+_REPRESENTATION_SEARCH: Final = 10**7
+
+
+def _descends(a: int, b: int, c: int, p: int) -> bool:
+    """Whether ``p**2`` dividing ``Q = a*x**2 + b*x*y + c*y**2`` (a
+    primitive form) forces ``p`` to divide ``x`` and ``y``: no zero
+    ``(x, y) != (0, 0)`` modulo ``p`` lifts to a zero modulo ``p**2``. Up to
+    a unit the zeros are ``(1, y)`` and ``(0, 1)``; by Taylor ``Q(v + p w) =
+    Q(v) + p grad Q(v).w (mod p**2)``, so a zero lifts exactly when its
+    gradient is nonzero modulo ``p`` or ``Q(v) = 0 (mod p**2)``. True for
+    the primes which are inert, false for those which split; the ramified
+    ones depend on the form (``x**2 + y**2`` at 2: yes)."""
+    modulus = p*p
+    for x, y in [(0, 1)] + [(1, y) for y in range(p)]:
+        value = a*x*x + b*x*y + c*y*y
+        if value % p:
+            continue
+        if value % modulus == 0 or (2*a*x + b*y) % p or (b*x + 2*c*y) % p:
+            return False
+    return True
+
+
+def _representations(a: int, b: int, c: int, N: int) -> list[tuple[int, int]]:
+    """The integer ``(x, y)`` with ``a*x**2 + b*x*y + c*y**2 = N`` for a
+    positive definite form: ``4 a Q = (2 a x + b y)**2 + D y**2``, ``D =
+    4 a c - b**2``, bounds ``y``."""
+    if N < 0:
+        return []
+    D = 4*a*c - b*b
+    top = 4*a*N//D
+    if top > _REPRESENTATION_SEARCH:
+        raise NotImplementedError('too many values to search for the representations by a form')
+    found: list[tuple[int, int]] = []
+    for y in range(-isqrt(top), isqrt(top) + 1):
+        disc = 4*a*N - D*y*y
+        if disc < 0:
+            continue
+        root = isqrt(disc)
+        if root*root != disc:
+            continue
+        for sign in ((1, -1) if root else (1,)):
+            numerator = -b*y + sign*root
+            if numerator % (2*a) == 0:
+                found.append((numerator//(2*a), y))
+    return found
+
+
+def _definite_form_and_power(form: tuple[Fraction, Fraction, Fraction], r: Fraction, B: Fraction, bounds: Bounds,
+                             unknowns: list[Symbol], indices: tuple[int, int, int], flip: bool) -> set[Solution]:
+    """``Q(x1, x2) = r*B**n`` for a positive or negative definite binary
+    quadratic form ``Q`` and an integer ``B >= 2`` (``x**2 + y**2 =
+    2**n``). When ``p**2 | Q(x1, x2)`` forces ``p | x1, x2`` at every
+    prime ``p`` of ``B`` (:func:`_descends`: the primes of ``B`` are inert
+    or suitably ramified for ``Q``), every solution with ``n >= 2`` is
+    ``B`` times one with ``n - 2``: the solutions are the families
+    ``B**t*(x0, y0)``, ``n = n0 + 2 t``, over the finitely many
+    representations ``Q(x0, y0) = r B**n0`` with ``n0`` the two least
+    exponents, and the points of the negative ``n`` for which ``r B**n``
+    is an integer. ``NotImplementedError`` when a prime splits (``x**2 +
+    y**2 = 5**n`` has more and more solutions)."""
+    i1, i2, ix = indices
+    low, high = bounds
+    if B.denominator != 1:
+        raise NotImplementedError('a definite form equal to a power of a rational number')
+    base = B.numerator
+    scale = 1
+    for value in form:
+        scale = scale*value.denominator//gcd(scale, value.denominator)
+    # the form a*x1**2 + b*x1*x2 + c*x2**2, primitive with a > 0
+    a, b, c = (int(value*scale) for value in form)
+    content = gcd(gcd(a, b), c)
+    if a < 0:
+        content = -content
+    a, b, c = a//content, b//content, c//content
+    rho = r*scale/content
+    primes = list(factorint(base))
+    if any(p > _DESCENT_PRIME for p in primes) or not all(_descends(a, b, c, p) for p in primes):
+        raise NotImplementedError('a definite form equal to a power of a prime which splits')
+    if any(base % p for p in factorint(rho.denominator)):
+        return set()
+    solutions: set[Solution] = set()
+
+    def emit(v1: Expr, v2: Expr, n: Expr) -> None:
+        values: list[Expr] = [Integer(0)]*len(unknowns)
+        values[i1], values[i2] = expand(v1), expand(v2)
+        values[ix] = expand(mul(Integer(-1), n)) if flip else expand(n)
+        solutions.add(tuple(values))
+
+    def points(n: int) -> None:
+        N = rho*Fraction(base)**n
+        if N.denominator != 1:
+            return
+        for x0, y0 in _representations(a, b, c, N.numerator):
+            emit(Integer(x0), Integer(y0), Integer(n))
+
+    # the least n at which rho*B**n is an integer
+    start = 0
+    while (rho*Fraction(base)**start).denominator != 1:
+        start += 1
+    n = start - 1
+    while (rho*Fraction(base)**n).denominator == 1:
+        if _in_bounds(n, (low, high)):
+            points(n)
+        n -= 1
+    if high is not None:
+        if high - max(start, low if low is not None else start) > _FINITE_RANGE:
+            raise NotImplementedError('a wide finite range of an exponent')
+        for n in range(max(start, low if low is not None else start), high + 1):
+            points(n)
+        return solutions
+    t = _parameter('t', unknowns, True)
+    for n0 in (start, start + 1):
+        N = rho*Fraction(base)**n0
+        shift = 0 if low is None or n0 >= low else _ceil_div(low - n0, 2)
+        for x0, y0 in _representations(a, b, c, N.numerator):
+            m = add(t, Integer(shift))
+            scale_expr = power(Integer(base), m)
+            emit(mul(Integer(x0), scale_expr), mul(Integer(y0), scale_expr), add(Integer(n0), mul(Integer(2), m)))
     return solutions
 
 

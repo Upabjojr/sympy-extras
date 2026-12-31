@@ -1487,7 +1487,12 @@ sympy_extras/
         exponential.py       powers times exponentials of powers by the incomplete gamma function, exponential-rational integrands
     solvers/
         lie.py               jet spaces, prolongation, determining equations, symmetries
-        pde.py               pde_symmetries, similarity_reduction, pdsolve_lie
+        pde.py               pdsolve, pde_symmetries, similarity_reduction, pdsolve_lie
+        pde_first_order.py   first order linear and quasilinear PDEs by characteristics
+        pde_constant.py      linear PDEs with constant coefficients
+        pde_second_order.py  classification, canonical forms, d'Alembert
+        pde_separation.py    separation of variables
+        pde_common.py        steps shared by the PDE solvers
         ode.py               ode_symmetries, canonical_coordinates, reduce_order, dsolve_lie, solve_ode
         integers.py          Hermite normal form, Contejean-Devie, Cooper's algorithm
         transcendental.py    transcendental equations reduced to polynomial ones

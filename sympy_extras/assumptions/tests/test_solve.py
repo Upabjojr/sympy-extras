@@ -22,7 +22,8 @@ def test_solve_univariate_polynomial() -> None:
         Union(Interval.open(-S.Infinity, -sqrt(2)), Interval.open(sqrt(2), 3))
     assert solve(x**2 - 2 > 0, x, x > 0) == Interval.open(sqrt(2), S.Infinity)
     assert solve(x**3 - x - 1, x, domain=S.Reals) == FiniteSet(CRootOf(x**3 - x - 1, 0))
-    assert solve(x**2 < 10, x, domain=S.Integers) == Range(-3, 4)
+    # (bounded sets of integers are listed: solvers round, task IN)
+    assert solve(x**2 < 10, x, domain=S.Integers) == FiniteSet(*range(-3, 4))
     assert solve(x**2 < 10, x, domain=S.Naturals) == Range(1, 4)
     assert solve(x**2 - 4, x, element(x, S.Naturals)) == FiniteSet(2)
     assert solve((x - 1)*(x - 2)*(x - 3), x, (x > 1) & (x < 3)) == FiniteSet(2)
@@ -47,7 +48,9 @@ def test_solve_transcendental() -> None:
     assert result == FiniteSet(pi) or pi in result
     assert solve(exp(x) > 2, x, domain=S.Reals) == Interval.open(log(2), S.Infinity)
     result = solve(sin(x), x, domain=S.Reals)
-    assert isinstance(result, Union) and all(isinstance(s, ImageSet) for s in result.args)
+    # (the families 2*k*pi and 2*k*pi + pi are joined into k*pi: solvers round, task TE)
+    assert isinstance(result, ImageSet) or (isinstance(result, Union) and all(isinstance(s, ImageSet) for s in result.args))
+    assert result.contains(-2*pi) is S.true and result.contains(3*pi) is S.true and result.contains(1) is S.false
 
 
 def test_solve_systems() -> None:
@@ -103,13 +106,11 @@ def test_two_curves_crossing_at_an_irrational_point() -> None:
     # (found.contains((2, 4)) still fails in SymPy for the same reason; subs does not reach the variable)
     found = solve(Eq((y - x**2)*(y**3 + y - x), 0), [x, y], domain=S.Reals)
     r = CRootOf(x**3 + x**2 - 1, 0)
-    assert isinstance(found, Union)
-    curves = [s for s in found.args if isinstance(s, ConditionSet)]
-    points = [s for s in found.args if isinstance(s, FiniteSet)]
-    assert len(curves) == 1 and points == [FiniteSet((0, 0), (r, r**2))]
-    condition = curves[0].condition
+    # (one cylindrical description, the crossing points inside it: solvers round, task PR)
+    assert isinstance(found, ConditionSet)
+    condition = found.condition
     assert condition.subs({x: 2, y: 4}) is S.true and condition.subs({x: 10, y: 2}) is S.true
-    assert condition.subs({x: 2, y: 5}) is S.false and condition.subs({x: r, y: r**2}) is S.false
+    assert condition.subs({x: 2, y: 5}) is S.false and condition.subs({x: 0, y: 0}) is S.true
 
 
 def test_solve_errors() -> None:
@@ -154,7 +155,7 @@ def test_solve_periodic_inequality() -> None:
         [-6, -5, -4, 1, 2, 3, 7, 8, 9, 13, 14, 15]
     # equations keep the periodic family of image sets solveset returns
     roots = solve(Eq(sin(x), 0), x, domain=S.Reals)
-    assert isinstance(roots, Union) and all(isinstance(part, ImageSet) for part in roots.args)
+    assert isinstance(roots, ImageSet) or (isinstance(roots, Union) and all(isinstance(part, ImageSet) for part in roots.args))
     assert roots.contains(-2*pi) is S.true and roots.contains(pi) is S.true
 
 
@@ -247,8 +248,9 @@ def test_the_cases_of_the_parameters() -> None:
     assert isinstance(quadratic, Union) and len(quadratic.args) == 3
     assert ConditionSet(x, And(Eq(a, 0), Ne(b, 0)), FiniteSet(-c/b)) in quadratic.args
     system = solve([a*x + y - 1, x + a*y - 1], [x, y], cases=True)
+    # (disjoint cases: the point of a = 1 is in its family: solvers round, task PC)
     assert system == Union(ConditionSet((x, y), Eq(a, 1), FiniteSet((1 - y, y))),
-                           ConditionSet((x, y), Ne(a + 1, 0), FiniteSet((1/(a + 1), 1/(a + 1)))))
+                           ConditionSet((x, y), Ne(a - 1, 0) & Ne(a + 1, 0), FiniteSet((1/(a + 1), 1/(a + 1)))))
     # no parameter: as without cases
     assert solve(x**2 - 2, x, cases=True) == FiniteSet(-sqrt(2), sqrt(2))
 
@@ -261,11 +263,15 @@ def test_the_cases_of_real_parameters() -> None:
     assert solve(Eq(x**2, a), x, a < 0, domain=S.Reals, cases=True) == S.EmptySet
     b = symbols('b')
     assert solve(Eq(a*x, b), x, domain=S.Reals, cases=True) == Union(
-        ConditionSet(x, Or(a > 0, a < 0), FiniteSet(b/a)), ConditionSet(x, And(Eq(a, 0), Eq(b, 0)), S.Reals))
+        ConditionSet(x, Ne(a, 0), FiniteSet(b/a)), ConditionSet(x, And(Eq(a, 0), Eq(b, 0)), S.Reals))
     found = solve([Eq(x*y, a), Eq(x + y, 1)], [x, y], domain=S.Reals, cases=True)
     assert isinstance(found, Union)
-    assert ConditionSet((x, y), Eq(a, Rational(1, 4)), FiniteSet((Rational(1, 2), Rational(1, 2)))) in found.args
+    # (a = 1/4, where the two points meet, is in the case of the formulas, which hold there: solvers round, task PR;
+    # a = 0, where the formulas are 0/0, keeps a case of its own)
+    assert found.xreplace({a: Rational(1, 4)}) == FiniteSet((Rational(1, 2), Rational(1, 2)))
     assert ConditionSet((x, y), Eq(a, 0), FiniteSet((0, 1), (1, 0))) in found.args
+    assert found.xreplace({a: -2}) == FiniteSet((-1, 2), (2, -1))
+    assert found.xreplace({a: 1}) == S.EmptySet
 
 
 def test_the_cases_of_real_parameters_beyond_the_projection_factors() -> None:

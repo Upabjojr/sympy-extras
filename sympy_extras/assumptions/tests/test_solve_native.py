@@ -244,14 +244,25 @@ def test_systems_by_factors_and_substitution() -> None:
     assert solve([Eq(exp(x), 2), Eq(y, log(x - 1))], [x, y], domain=Reals) == EmptySet
     assert solve([Eq(x*exp(y), 0), Eq(x + y, 1), x > 0], [x, y]) == EmptySet
     assert solve([Eq(exp(x) + y, 0), Eq(exp(x) + y, 1)], [x, y]) == EmptySet
-    # a factor which is solved and one which is not
+    # a factor which is solved and one which was not: since the solvers round, task SY, y + exp(y) = 0 is
+    # solved by Lambert's function over the complex numbers, y = -W_n(1), x = 1 + W_n(1)
     mixed = solve([Eq(y*(x - exp(y) - 1), 0), Eq(x + y, 1)], [x, y])
     assert isinstance(mixed, Union) and point_set(Tuple(Integer(1), Integer(0))) in mixed.sets
-    assert any(isinstance(s, ConditionSet) for s in mixed.sets)
     # (a point which the set of the other factor contains is in its union with it, as in SymPy's unions of
-    # finite sets: (1, 0) solves x = exp(y) too, known bugs batch 33)
+    # finite sets: (1, 0) solves x = exp(y) too, known bugs batch 33; x = exp(y) = 1 - y is x = W_n(E), the
+    # point at n = 0)
     absorbed = solve([Eq(y*(x - exp(y)), 0), Eq(x + y, 1)], [x, y])
-    assert isinstance(absorbed, ConditionSet) and absorbed.contains(Tuple(Integer(1), Integer(0))) is true
+    for found, other in ((mixed, x - exp(y) - 1), (absorbed, x - exp(y))):
+        assert isinstance(found, Union)
+        families = [part for part in found.sets if isinstance(part, ImageSet)]
+        assert len(families) == 1 and len(found.sets) == 2
+        image = families[0].image
+        assert isinstance(image, Tuple)
+        for k in range(-2, 3):
+            values: dict[Basic, Basic] = {x: as_expr(image.args[0]).subs(families[0].variables[0], k),
+                                          y: as_expr(image.args[1]).subs(families[0].variables[0], k)}
+            assert _vanishes(other, values) and _vanishes(x + y - 1, values)
+    assert point_set(Tuple(Integer(1), Integer(0))) in absorbed.sets
 
 
 def test_equations_with_float_coefficients_keep_their_solutions() -> None:

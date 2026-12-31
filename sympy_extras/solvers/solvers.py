@@ -18,7 +18,10 @@ when no method applies. The steps of SymPy's ``_solve`` are kept:
   equations ``g(x) = t``;
 * radicals of one base removed (SymPy's ``unrad`` for one radical): the
   resultant of the polynomial in the radical with its defining
-  equation;
+  equation; radicals of several bases (with rational coefficients and no
+  parameter) by iterated resultants, each root of the eliminant kept where
+  the principal branch of the powers is proved to vanish
+  (:func:`_unrad_several`, original code, not SymPy's ``unrad``);
 * the transcendental equations (SymPy's ``_tsolve``): the inversion of
   the outer functions (:func:`invert`, SymPy's ``_invert``), a factored
   or log-combined left side, and the Lambert W forms of
@@ -115,14 +118,18 @@ Examples
 # Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 # see sympy_extras/LICENSE-SymPy.
 # Changes: strict typing, one equation in one unknown; None instead of
-# NotImplementedError; unrad for radicals of one base only; the checks
-# by the native assumptions and reliable numerical values.
+# NotImplementedError; unrad for radicals of one base only (several bases
+# by original code); the checks by the native assumptions and reliable
+# numerical values.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
 import math
-from typing import Callable, Optional, Sequence
+from typing import Callable, Final, Optional, Sequence
 
+import mpmath
+
+from sympy_extras._numeric import vanishes
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
@@ -137,10 +144,11 @@ from sympy_extras.core.relational import Ne, eq
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, log
+from sympy_extras.polys.polytools import Poly
 from sympy_extras.settings import settings
 
 __all__ = ['solve_equation', 'solve_system', 'invert', 'checksol', 'zero_truth', 'real_condition', 'radical_real_condition',
-           'root_equation']
+           'root_equation', 'contained_family', 'poles_as_zeros']
 
 #: the depth of the recursive calls (equations for the generators, the
 #: inverse functions, the Lambert forms) after which a solve gives up
@@ -235,6 +243,22 @@ def _zeroes_denominator(denominator: Expr, x: Symbol, v: Expr) -> bool:
     return checksol(denominator, x, v) is True
 
 
+def _pole_value(e: Basic) -> bool:
+    """Whether ``e`` is ``nan`` or an infinity."""
+    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
+    return isinstance(e, (ComplexInfinity, Infinity, NegativeInfinity, NaN))
+
+
+def _pole_at(e: Expr, x: Symbol, v: Expr) -> bool:
+    """Whether ``e`` at ``x = v`` evaluates exactly to an infinity or to
+    ``nan`` (``cot(x)`` at ``0``)."""
+    try:
+        value = e._xreplace_evaluated({x: v})
+    except (ArithmeticError, TypeError, ValueError):
+        return False
+    return _pole_value(value)
+
+
 # ---------------------------------------------------------------------------
 # polynomials
 
@@ -252,7 +276,9 @@ def _coefficients(e: Expr, v: Symbol) -> Optional[dict[int, Expr]]:
     result: dict[int, Expr] = {}
     for degree, cs in gathered.items():
         coefficient = add(*cs)
-        if coefficient != _ZERO:
+        # (a coefficient which is zero without being written 0 is none: sin(1)**2 + cos(1)**2 - 1 was the
+        # leading coefficient of a linear equation, whose root was zoo, sympy/sympy#32176 SL5)
+        if coefficient != _ZERO and (coefficient.has(v) or vanishes(coefficient) is not True):
             result[degree] = coefficient
     return result
 
@@ -407,6 +433,65 @@ def _inverse(f: Expr) -> Optional[Callable[[Expr], Expr]]:
         if isinstance(f, cls):
             return function
     return None
+
+
+def _pole_functions() -> list[tuple[type[Expr], Callable[[Expr], Expr], Callable[[Expr], Expr]]]:
+    """The trigonometric and hyperbolic functions with poles, each with its
+    reciprocal and its quotient of sines and cosines (or of their
+    hyperbolic counterparts)."""
+    from sympy_extras.functions.elementary import hyperbolic as h
+    from sympy_extras.functions.elementary import trigonometric as t
+    return [
+        (t.Tan, t.cot, lambda u: t.sin(u)/t.cos(u)), (t.Cot, t.tan, lambda u: t.cos(u)/t.sin(u)),
+        (t.Sec, t.cos, lambda u: 1/t.cos(u)), (t.Csc, t.sin, lambda u: 1/t.sin(u)),
+        (h.Tanh, h.coth, lambda u: h.sinh(u)/h.cosh(u)), (h.Coth, h.tanh, lambda u: h.cosh(u)/h.sinh(u)),
+        (h.Sech, h.cosh, lambda u: 1/h.cosh(u)), (h.Csch, h.sinh, lambda u: 1/h.sinh(u))]
+
+
+def poles_as_zeros(f: Expr, unknowns: Sequence[Symbol]) -> Expr:
+    """``f`` with the functions of the ``unknowns`` which have poles written so that the zeros
+    of ``f`` at those poles are zeros of a numerator: ``1/tan(u)**k`` is
+    ``cot(u)**k`` (and ``1/sec(u)`` is ``cos(u)``, ...), and such a function
+    inside another denominator is its quotient of sines and cosines
+    (``1/(tan(u) + 1)`` is ``cos(u)/(sin(u) + cos(u))``). An identity of the
+    extended functions (``1/tan(pi/2) = 0 = cot(pi/2)``); the zeros were lost,
+    the numerator of ``1/tan(c)`` being ``1`` (found by the initial value
+    problems: ``1/tan(c) = 0`` had no solution).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import tan
+    >>> from sympy_extras.solvers.solvers import poles_as_zeros
+    >>> x, y = symbols('x y')
+    >>> poles_as_zeros(x/tan(x*y), [x, y])
+    x*cot(x*y)
+    """
+    table = _pole_functions()
+    if not unknowns:
+        return f
+    rule: dict[Basic, Basic] = {}
+    for p in f.atoms(Pow):
+        if not isinstance(p, Pow) or not isinstance(p.base, Expr) or not isinstance(p.exp, Integer) \
+                or p.exp.is_negative is not True or not p.base.has(*unknowns):
+            continue
+        base = p.base
+        replaced: Optional[Expr] = None
+        for cls, reciprocal, _ in table:
+            if isinstance(base, cls):
+                replaced = pow(reciprocal(as_expr(base.args[0])), -p.exp)
+                break
+        if replaced is None:
+            inner: dict[Basic, Basic] = {}
+            for g in base.atoms(*[cls for cls, _, _ in table]):
+                for cls, _, quotient in table:
+                    if isinstance(g, cls) and g.has(*unknowns):
+                        inner[g] = quotient(as_expr(g.args[0]))
+            if not inner:
+                continue
+            replaced = pow(as_expr(base._xreplace_evaluated(inner)), p.exp)
+        rule[p] = replaced
+    if not rule:
+        return f
+    return as_expr(f._xreplace_evaluated(rule))
 
 
 # ---------------------------------------------------------------------------
@@ -568,7 +653,7 @@ def _unrad(numerator: Expr, x: Symbol, depth: int, keep: bool = False) -> Option
             bases.append(b)
         q = math.lcm(q, int(g.exp.q))
     if len(bases) != 1:
-        return None
+        return _unrad_several(numerator, x, gens)
     base = bases[0]
     t = Dummy('t')
     rule: dict[Basic, Basic] = {}
@@ -659,6 +744,297 @@ def _square_eliminated(polynomial: Expr, t: Symbol, n: Expr, d: Expr) -> Optiona
         (odd if degree % 2 else even).append(term)
     A, B = add(*even), add(*odd)
     return expand(d*A**2 - n*B**2)
+
+
+# ---------------------------------------------------------------------------
+# radicals of several bases
+
+#: the most radical bases which :func:`_unrad_several` eliminates, and the
+#: largest number of the branches of their powers (the product of the
+#: indices)
+_MAX_RADICAL_BASES = 4
+_MAX_BRANCHES = 64
+
+#: the working precision (bits) of the branch verdicts of
+#: :func:`_unrad_several`; each is computed again at twice this precision
+_BRANCH_PRECISION = 256
+
+
+class _Radicals:
+    """The numerator ``N`` of an equation in ``x`` written with one
+    variable ``t_i = b_i**(1/q_i)`` per base ``b_i = n_i/d_i`` (a rational
+    function of ``x`` with rational coefficients) of its rational powers:
+    ``N = F(x, t)/(D(x)*t**a)``, ``F`` (:attr:`polynomial`) and ``D``
+    (:attr:`cleared`) polynomials with rational coefficients, ``a``
+    (:attr:`pole_powers`) the powers of the ``t_i`` which were cleared."""
+
+    def __init__(self, x: Symbol, variables: Sequence[Dummy], indices: Sequence[int],
+                 bases: Sequence[tuple[Poly, Poly]], polynomial: Poly, cleared: Poly,
+                 pole_powers: Sequence[int]) -> None:
+        self.x: Final[Symbol] = x
+        self.variables: Final[tuple[Dummy, ...]] = tuple(variables)
+        self.indices: Final[tuple[int, ...]] = tuple(indices)
+        self.bases: Final[tuple[tuple[Poly, Poly], ...]] = tuple(bases)
+        self.polynomial: Final[Poly] = polynomial
+        self.cleared: Final[Poly] = cleared
+        self.pole_powers: Final[tuple[int, ...]] = tuple(pole_powers)
+
+
+def _radicals_of(numerator: Expr, x: Symbol, gens: Sequence[Expr]) -> Optional[_Radicals]:
+    """The numerator written with one variable per base of its rational
+    powers (:class:`_Radicals`), ``None`` when it has parameters, other
+    coefficients than rational numbers, other generators, fewer than two
+    bases or too many branches."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    if numerator.free_symbols != {x}:
+        return None
+    bases: list[Expr] = []
+    indices: list[int] = []
+    for g in gens:
+        if not isinstance(g, Pow) or not isinstance(g.exp, Rational) or isinstance(g.exp, Integer) \
+                or not isinstance(g.base, Expr):
+            return None
+        if g.base in bases:
+            i = bases.index(g.base)
+            indices[i] = math.lcm(indices[i], int(g.exp.q))
+        else:
+            bases.append(g.base)
+            indices.append(int(g.exp.q))
+    if not 2 <= len(bases) <= _MAX_RADICAL_BASES or math.prod(indices) > _MAX_BRANCHES:
+        return None
+    variables = [Dummy('t%d' % i) for i in range(len(bases))]
+    rule: dict[Basic, Basic] = {}
+    for g in gens:
+        if not isinstance(g, Pow) or not isinstance(g.exp, Rational):
+            return None
+        i = bases.index(_expr(g.base))
+        k = g.exp*indices[i]
+        if not isinstance(k, Integer):
+            return None
+        rule[g] = pow(variables[i], k)
+    top, bottom = fraction(together(_expr(numerator.xreplace(rule))))
+    generators: list[Expr] = [x, *variables]
+    try:
+        polynomial = Poly(expand(top), *generators)
+        cleared = Poly(expand(bottom), *generators)
+        base_polys: list[tuple[Poly, Poly]] = []
+        for b in bases:
+            n, d = fraction(together(b))
+            base_polys.append((Poly(expand(n), x), Poly(expand(d), x)))
+    except (BasePolynomialError, ValueError, TypeError):
+        return None
+    if any(p.domain not in ('ZZ', 'QQ') for p in [polynomial, cleared] + [p for pair in base_polys for p in pair]):
+        return None
+    if any(n.degree() < 1 for n, _ in base_polys):
+        return None
+    # D(x)*t**a: one monomial in the t_i
+    powers = {m[1:] for m, _ in cleared.terms()}
+    if len(powers) != 1:
+        return None
+    pole_powers = powers.pop()
+    cleared_x = Poly(add(*[c*pow(x, Integer(m[0])) for m, c in cleared.terms()]), x)
+    return _Radicals(x, variables, indices, base_polys, polynomial, cleared_x, pole_powers)
+
+
+def _unrad_several(numerator: Expr, x: Symbol, gens: Sequence[Expr]) -> Optional[list[Expr]]:
+    """The solutions of ``numerator = 0`` when ``x`` occurs in polynomials
+    and in rational powers of several bases ``b_i = n_i/d_i``, rational
+    functions of ``x`` with rational coefficients (``sqrt(2*x + 3) -
+    sqrt(x + 1) - 1``), the powers taking their principal values; ``None``
+    when they are not all found and decided.
+
+    With ``t_i = b_i**(1/q_i)`` the numerator is ``F(x, t)/(D(x)*t**a)``
+    with ``F`` a polynomial (:func:`_radicals_of`). The iterated resultant
+    ``R(x)`` of ``F`` and the polynomials ``d_i*t_i**q_i - n_i`` in the
+    ``t_i`` is, up to powers of the ``d_i``, the product of ``F(x, t)`` over
+    all the branches ``t`` of the powers (the resultant as a norm,
+    Poisson's formula, the defining polynomials keeping their degree
+    ``q_i`` where ``d_i`` is not zero): a solution is a root of ``R``, and a
+    root ``x0`` of ``R`` is one exactly when the principal branch is one at
+    which ``F`` vanishes. For each irreducible factor of ``R`` and each of
+    its roots, ``F`` is evaluated at every branch
+    (:func:`_principal_branch_vanishes`): the root is no solution when the
+    value at the principal branch is clearly not zero, and it is one when
+    the values at all the other branches are clearly not zero (``R(x0) =
+    0`` leaves the principal branch alone to vanish). A root not decided so
+    leaves the equation unsolved (``None``), and so do ``R = 0``,
+    parameters, coefficients which are not rational numbers and more than
+    :data:`_MAX_RADICAL_BASES` bases. The numerical checks are needed
+    (``settings.numerical_checks``).
+
+    The roots of the quadratic and binomial factors are written in
+    radicals, the others as ``CRootOf`` (:func:`_exact_roots`). A factor which divides the
+    denominator of a base or of the numerator (a pole) gives no solution;
+    at the roots of a factor which divides the numerator of a base, the
+    power of that base is zero on every branch.
+
+    References
+    ==========
+
+    .. [1] H. Cohen, A Course in Computational Algebraic Number Theory,
+       Springer, 1993, section 3.3.2 (the resultant as a product over the
+       roots).
+    """
+    from functools import partial
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly, factor_list, resultant
+    if not settings.numerical_checks:
+        return None
+    radicals = _radicals_of(numerator, x, gens)
+    if radicals is None:
+        return None
+    eliminated = radicals.polynomial.as_expr()
+    for t, (n, d), q in zip(radicals.variables, radicals.bases, radicals.indices):
+        defining = expand(d.as_expr()*pow(t, Integer(q)) - n.as_expr())
+        try:
+            found = attempt(partial(resultant, eliminated, defining, t), settings.timeout, native=True)
+        except (BasePolynomialError, ValueError, TypeError):
+            return None
+        if found is None:
+            return None
+        eliminated = expand(found)
+    if eliminated == _ZERO or eliminated.free_symbols - {x}:
+        # (a branch vanishes everywhere: no finite set of candidates)
+        return None
+    if not eliminated.has(x):
+        return []
+    try:
+        _, factors = factor_list(eliminated, x)
+    except (BasePolynomialError, ValueError, TypeError):
+        return None
+    solutions: list[Expr] = []
+    for factor_, _ in factors:
+        q_ = Poly(factor_, x)
+        if q_.degree() < 1:
+            continue
+        if radicals.cleared.rem(q_).is_zero or any(d.rem(q_).is_zero for _, d in radicals.bases):
+            continue   # poles
+        zero = [n.rem(q_).is_zero for n, _ in radicals.bases]
+        if any(z and a > 0 for z, a in zip(zero, radicals.pole_powers)):
+            continue   # a power of a base which vanishes there in a denominator
+        roots = _exact_roots(factor_, x)
+        if roots is None:
+            return None
+        for proxy, root in roots:
+            verdict = _principal_branch_vanishes(radicals, zero, proxy)
+            if verdict is None:
+                return None
+            if verdict:
+                solutions.append(root)
+    return solutions
+
+
+def _exact_roots(factor_: Expr, x: Symbol) -> Optional[list[tuple[Expr, Expr]]]:
+    """The roots of an irreducible polynomial with rational coefficients,
+    each as a ``CRootOf`` (to evaluate) and in the form to return, both in
+    SymPy's order: in radicals for a quadratic or a binomial, the
+    ``CRootOf`` itself otherwise (:func:`~sympy_extras.polys.complexrootof.all_roots`).
+
+    The roots of the cubic and quartic factors are not written with the
+    formulas of Cardano and Ferrari: the nested roots of complex numbers
+    they give for ``sqrt(x) + sqrt(x + 7) + sqrt(x + 15) = 8`` took the
+    zero tests of the callers (minimal polynomials) over two minutes,
+    against three seconds for the ``CRootOf``."""
+    from sympy_extras.polys.complexrootof import all_roots
+    proxies = attempt(lambda: all_roots(factor_, x, radicals=False), settings.timeout, native=True)
+    written = attempt(lambda: all_roots(factor_, x), settings.timeout, native=True)
+    if proxies is None or written is None or len(proxies) != len(written):
+        return None
+    return list(zip(proxies, written))
+
+
+def _principal_branch_vanishes(radicals: _Radicals, zero: Sequence[bool], proxy: Expr) -> Optional[bool]:
+    """Whether ``F`` vanishes at the principal branch of the powers at the
+    root ``proxy`` of the resultant (see :func:`_unrad_several`), from the
+    values at every branch, at two precisions which must agree; ``None``
+    when this is not decided."""
+    first = _branch_verdict(radicals, zero, proxy, _BRANCH_PRECISION)
+    if first is None:
+        return None
+    second = _branch_verdict(radicals, zero, proxy, 2*_BRANCH_PRECISION)
+    return first if first == second else None
+
+
+def _poly_value(p: Poly, point: mpmath.mpc) -> mpmath.mpc:
+    """The value of a polynomial in one variable with rational coefficients
+    at a point, at the working precision."""
+    total = mpmath.mpc(0)
+    for c in p.all_coeffs():
+        if not isinstance(c, Rational):
+            raise TypeError("a rational coefficient is expected, got %s" % (c,))
+        total = total*point + mpmath.mpf(c.p)/c.q
+    return total
+
+
+def _branch_verdict(radicals: _Radicals, zero: Sequence[bool], proxy: Expr, precision: int) -> Optional[bool]:
+    """The verdict of :func:`_principal_branch_vanishes` at a working
+    precision (bits): a value is clearly not zero when it exceeds the sum
+    of the absolute values of its terms times ``2**(-precision/2)``. The
+    principal power of a base on the negative real axis is that of
+    ``arg = pi``; a base which is not proved real (the root is not real)
+    and which is near the axis leaves the verdict undecided."""
+    from itertools import product
+    from sympy_extras.core._precision import working_precision
+    from sympy_extras.core.evalf import numeric_value
+    with working_precision(precision):
+        found = numeric_value(proxy, precision + 32)
+        if found is None:
+            return None
+        real = proxy.is_real is True
+        point = mpmath.mpc(found.real, 0) if real else mpmath.mpc(found)
+        tolerance = mpmath.ldexp(mpmath.mpf(1), -(precision//2))
+        principal: list[mpmath.mpc] = []
+        units: list[mpmath.mpc] = []
+        for (n, d), q, z in zip(radicals.bases, radicals.indices, zero):
+            units.append(mpmath.exp(mpmath.mpc(0, 2*mpmath.pi/q)))
+            if z:
+                principal.append(mpmath.mpc(0))
+                continue
+            b = _poly_value(n, point)/_poly_value(d, point)
+            if real:
+                b = mpmath.mpc(b.real, 0)
+            elif b.real < 0 and abs(b.imag) <= tolerance*abs(b):
+                return None
+            principal.append(mpmath.exp(mpmath.log(b)/q))
+        terms: list[tuple[tuple[int, ...], mpmath.mpf]] = []
+        for monomial, c in radicals.polynomial.terms():
+            if not isinstance(c, Rational):
+                return None
+            terms.append((tuple(monomial), mpmath.mpf(c.p)/c.q))
+        # the branches at which the monomials of F take their values at another branch times one root of
+        # unity are one class, F being that root of unity times its value there: t1*t2 - 1 at (t1, t2) and
+        # (-t1, -t2), t1 - t2 at (t1, t2) and (-t1, -t2); their F vanish together
+        lcm = math.lcm(*radicals.indices)
+        classes: dict[tuple[int, ...], tuple[int, ...]] = {}
+        for choice in product(*[range(1) if z else range(q) for q, z in zip(radicals.indices, zero)]):
+            turns = [sum(j*k*(lcm//q) for j, k, q in zip(choice, monomial[1:], radicals.indices))
+                     for monomial, _ in terms]
+            classes.setdefault(tuple((turn - turns[0]) % lcm for turn in turns), choice)
+        principal_zero: Optional[bool] = None
+        others_nonzero = True
+        for choice in classes.values():
+            values = [p*u**j for p, u, j in zip(principal, units, choice)]
+            total = mpmath.mpc(0)
+            scale = mpmath.mpf(0)
+            for monomial, c in terms:
+                term = c*point**monomial[0]
+                for v, k in zip(values, monomial[1:]):
+                    term = term*v**k
+                total += term
+                scale += abs(term)
+            nonzero = abs(total) > tolerance*scale
+            if not any(choice):
+                principal_zero = not nonzero
+            elif not nonzero:
+                others_nonzero = False
+    if principal_zero is None:
+        return None
+    if not principal_zero:
+        return False
+    return True if others_nonzero else None
 
 
 # ---------------------------------------------------------------------------
@@ -812,6 +1188,14 @@ def _solve(f: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[
             if not factor_.has(x):
                 if factor_.is_infinite is True:
                     return []
+                zero = vanishes(factor_)
+                if zero is None:
+                    return None
+                if zero:
+                    # f is 0 without being written 0: no solution as for 0 = 0, SymPy's convention (the roots
+                    # of the other factors were the solutions: 0 for ((a + 1)**2 - a**2 - 2*a - 1)*x,
+                    # sympy/sympy#32176 SL3)
+                    return []
                 continue
             if isinstance(factor_, Pow) and isinstance(factor_.exp, Expr) and factor_.exp.is_negative is True \
                     and not factor_.exp.has(x):
@@ -823,7 +1207,11 @@ def _solve(f: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[
         # SymPy's checkdens: no root of a denominator
         denominators = [_expr(m.base) for m in f.args if isinstance(m, Pow) and isinstance(m.exp, Expr)
                         and m.exp.is_negative is True and isinstance(m.base, Expr) and m.base.has(x)]
-        return [v for v in _distinct(found) if not any(_zeroes_denominator(d, x, v) for d in denominators)]
+        # nor a root of a factor at a pole of another one: 0*cot(0) is nan (x*cot(x) had the root 0, and
+        # sin(x)*cot(x) the roots 0 and pi)
+        factors = [_expr(m) for m in f.args if _expr(m).has(x)]
+        return [v for v in _distinct(found) if not any(_zeroes_denominator(d, x, v) for d in denominators)
+                and not any(_pole_at(m, x, v) for m in factors)]
     from sympy_extras.polys.rationaltools import together
     from sympy_extras.simplify.radsimp import fraction
     numerator, denominator = fraction(together(f))
@@ -833,9 +1221,13 @@ def _solve(f: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[
     coefficients = _coefficients(numerator, x)
     checked = True
     if coefficients is not None and not any(c.has(x) for c in coefficients.values()):
+        if not coefficients:
+            return []   # every coefficient is zero without being written 0: as for 0 = 0
         degree = max(coefficients)
         if degree == 0:
             return []
+        if vanishes(coefficients[degree]) is None:
+            return None   # a leading coefficient which may be zero: no root is told
         candidates = _polynomial_roots(_expr(add(*[c*pow(x, Integer(k)) for k, c in coefficients.items()])), x,
                                        degree)
         checked = candidates is None
@@ -859,10 +1251,12 @@ def _solve(f: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[
     return result
 
 
-def solve_equation(f: Expr, x: Symbol, cases: bool = True, lead_cases: bool = True) -> Optional[list[Expr]]:
+def solve_equation(f: Expr, x: Symbol, cases: bool = True, lead_cases: bool = True,
+                   every_branch: bool = False) -> Optional[list[Expr]]:
     """The solutions of ``f = 0`` for ``x`` (SymPy's ``solve(f, x)``), in
     the order of :func:`~sympy_extras.core.sorting.default_sort_key`;
-    ``None`` when no method applies (see the module).
+    ``None`` when no method applies (see the module), and for symbols
+    which do not commute.
 
     Two solutions or fewer are simplified, as SymPy's ``solve`` does; the
     solutions contradicting the assumptions of ``x`` (an integer ``x``)
@@ -877,7 +1271,12 @@ def solve_equation(f: Expr, x: Symbol, cases: bool = True, lead_cases: bool = Tr
     ``solve`` returns it, without its condition: a candidate, for a
     caller which verifies what it makes of the roots (the complete
     integrals of ``charpit``) or wants every branch (the explicit
-    solutions of a differential equation).
+    solutions of a differential equation). SymPy's ``solve`` drops a root
+    which positive values of the parameters refute (``a**2`` for
+    ``sqrt(x) + a = 0``, a root where ``a = 0`` or ``-pi/2 < arg(-a) <=
+    pi/2``), and so does ``cases=False``; ``every_branch=True`` adds those
+    roots too, without their condition (for the initial value problems,
+    whose constants are found from such equations and checked).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import exp
@@ -899,6 +1298,8 @@ def solve_equation(f: Expr, x: Symbol, cases: bool = True, lead_cases: bool = Tr
     [Piecewise((exp(a), (im(a) <= pi) & (-pi < im(a))), (nan, True))]
     >>> solve_equation(log(x) - a, x, cases=False)
     [exp(a)]
+    >>> solve_equation(sqrt(x) + a, x, cases=False), solve_equation(sqrt(x) + a, x, cases=False, every_branch=True)
+    ([], [a**2])
 
     The roots of a polynomial whose leading coefficient vanishes for some
     values of the parameters come with the cases of those values, where
@@ -910,6 +1311,18 @@ def solve_equation(f: Expr, x: Symbol, cases: bool = True, lead_cases: bool = Tr
     Piecewise((-1, Eq(a, 0)), ((-sqrt(1 - 4*a) - 1)/(2*a), Ne(a, 0)), (nan, True))
     """
     from sympy_extras.core.assumptions import check_assumptions
+    if f.is_commutative is not True or x.is_commutative is not True:
+        # (no method for non-commutative symbols: they were collected as numbers and failed,
+        # sympy/sympy#32176 SL8)
+        return None
+    digits = _float_digits([f])
+    if digits is not None and set(x.given_assumptions) - {'commutative'}:
+        # a float is the rational number it stores: the flags of the unknown are checked at the exact roots,
+        # which are then written with floats (the root 4.0 of p**2 = 16.0 was not told not to be prime, and was
+        # kept for a prime p, sympy/sympy#32176 SP8)
+        exact = solve_equation(_without_floats(f), x, cases, lead_cases, every_branch)
+        return None if exact is None else sorted([v.evalf(digits) for v in exact], key=default_sort_key)
+    f = poles_as_zeros(f, [x])
     solved = _solve(f, x, 0)
     if solved is None:
         return None
@@ -936,6 +1349,19 @@ def solve_equation(f: Expr, x: Symbol, cases: bool = True, lead_cases: bool = Tr
                         found.append(recovered)
         if lead_cases:
             found = _with_degree_cases(f, x, found)
+    elif every_branch and f.free_symbols - {x} and _has_branch_of(f, x):
+        # (the same roots as above, without their conditions: -sqrt(2*C1) - c = 0 had no root, and c**2/2 is
+        # one where c <= 0)
+        kept = _solve(f, x, 0, True)
+        if kept is not None:
+            kept = [v for v in kept if v not in solved]
+            if len(kept) <= 2:
+                kept = _distinct([_simplified(v) for v in kept])
+            for v in kept:
+                if v in found or not v.free_symbols or check_assumptions(v, x) is False:
+                    continue
+                if _under_its_condition(f, x, v, True) is not None:
+                    found.append(v)
     return sorted(found, key=default_sort_key)
 
 
@@ -2103,12 +2529,15 @@ def _choice(equations: list[Expr], unknowns: list[Symbol]) -> Optional[tuple[int
         present = _unknowns_in(e, unknowns)
         for u in present:
             coefficients = _coefficients(e, u)
-            if coefficients is None or any(c.has(u) for c in coefficients.values()):
+            if not coefficients or any(c.has(u) for c in coefficients.values()):
                 continue
             degree = max(coefficients)
             if degree < 1:
                 continue
             lead = coefficients[degree]
+            if not _unknowns_in(lead, unknowns) and vanishes(lead) is None:
+                # (a leading coefficient which may be zero: no division by it, sympy/sympy#32176 SL5)
+                continue
             constrained = 1 if any(lead.has(v) for v in present) else 0
             key = (constrained, degree, len(present))
             if best is None or key < best[0]:
@@ -2123,6 +2552,7 @@ def _numerators(equations: Sequence[Expr]) -> list[Expr]:
     from sympy_extras.simplify.radsimp import fraction
     result: list[Expr] = []
     for e in equations:
+        e = poles_as_zeros(e, [x for x in e.free_symbols if isinstance(x, Symbol)])
         n = expand(fraction(together(e))[0])
         if n != _ZERO and n not in result:
             result.append(n)
@@ -2162,26 +2592,58 @@ def _substitute(equations: list[Expr], u: Symbol, value: Expr) -> list[Expr]:
     return _numerators(replaced)
 
 
-def _branches(equations: list[Expr], unknowns: list[Symbol], depth: int, out: list[Solution]) -> bool:
+def _without_vanishing_terms(e: Expr, unknowns: Sequence[Symbol]) -> Expr:
+    """``e`` without its terms in the unknowns whose coefficients are zero
+    without being written 0 (:func:`~sympy_extras._numeric.vanishes`):
+    ``(2*sin(1)*cos(1) - sin(2))*y + 1 - sin(1)`` is ``1 - sin(1)``, an
+    equation without solution, and ``(sin(a)**2 + cos(a)**2 - 1)*y`` is
+    ``0``, which holds for every ``y`` (sympy/sympy#32176 SL5: these were
+    solved for ``y``, dividing by zero)."""
+    for u in unknowns:
+        if not e.has(u):
+            continue
+        coefficients = _coefficients(e, u)
+        if coefficients is None:
+            continue
+        rebuilt = add(*[c*pow(u, Integer(k)) for k, c in coefficients.items()])
+        if rebuilt != e:
+            e = _expr(expand(rebuilt))
+    return e
+
+
+def _branches(equations: list[Expr], unknowns: list[Symbol], depth: int, out: list[Solution],
+              principal: bool = False) -> bool:
     """Solve by substitution, appending the solutions (in the unknowns
     solved, in terms of the free ones) to ``out``; ``False`` when an
     equation cannot be solved."""
     if depth > 3*len(unknowns) + 6 or len(out) > 200:
         return False
-    equations = _numerators(equations)
+    if any(_pole_value(e) for e in equations):
+        return True    # inconsistent: an equation is nan or infinite after the substitution
+    equations = [_without_vanishing_terms(e, unknowns) for e in _numerators(equations)]
     # an equation left without unknowns is a number which no expansion may write 0 (a cube root of a
     # radical substituted into the remaining equation of a triangular system); the zero test decides:
     # refuted, the branch is inconsistent, otherwise the equation holds or is left to the final check.
-    # One with parameters holds for some values of them only: inconsistent for generic ones
-    if any(_nonzero_constant(e, unknowns) and (not e.is_number or zero_truth(e) is False) for e in equations):
-        return True    # inconsistent
+    # One with parameters holds for some values of them only: inconsistent for generic ones, unless it is
+    # zero for every value of them without being written 0 (sin(a)**2 + cos(a)**2 - 1, sympy/sympy#32176
+    # SL5: it holds), or this is not told (then the system is not solved)
+    for e in equations:
+        if not _nonzero_constant(e, unknowns):
+            continue
+        zero = zero_truth(e) if e.is_number else vanishes(e)
+        if zero is False:
+            return True    # inconsistent
+        if zero is None and not e.is_number:
+            return False
     equations = [e for e in equations if _unknowns_in(e, unknowns)]
     if not equations:
         out.append({})
         return True
     choice = _choice(equations, unknowns)
     if choice is None:
-        return False
+        if any(_coefficients(e, u) is not None for e in equations for u in _unknowns_in(e, unknowns)):
+            return False   # (polynomial in an unknown, with a leading coefficient which may be zero)
+        return _transcendental_branches(equations, unknowns, depth, out, principal)
     index, u, coefficients = choice
     e = equations[index]
     others = equations[:index] + equations[index + 1:]
@@ -2194,7 +2656,7 @@ def _branches(equations: list[Expr], unknowns: list[Symbol], depth: int, out: li
     complete = True
     for value in values:
         sub: list[Solution] = []
-        if not _branches(_substitute(others, u, value), remaining, depth + 1, sub):
+        if not _branches(_substitute(others, u, value), remaining, depth + 1, sub, principal):
             complete = False
             continue
         for s in sub:
@@ -2210,11 +2672,61 @@ def _branches(equations: list[Expr], unknowns: list[Symbol], depth: int, out: li
         # the branch where the leading coefficient vanishes
         sub_: list[Solution] = []
         if _branches(others + [lead, add(*[c*pow(u, Integer(k)) for k, c in coefficients.items() if k != degree])],
-                     unknowns, depth + 1, sub_):
+                     unknowns, depth + 1, sub_, principal):
             out.extend(sub_)
         else:
             complete = False
     return complete
+
+
+def _transcendental_branches(equations: list[Expr], unknowns: list[Symbol], depth: int, out: list[Solution],
+                             principal: bool) -> bool:
+    """Solve by substitution when no equation is a polynomial in an
+    unknown: an equation in one unknown whose solutions over the complex
+    numbers are a finite set (all of them, by ``solveset``), or, with
+    ``principal``, an equation solved for one of its unknowns by
+    :func:`solve_equation` (the principal values only). ``False`` when no
+    equation is solved."""
+    from sympy_extras.polys.polytools import cancel
+    from sympy_extras.sets.fancysets import Complexes
+    from sympy_extras.sets.sets import EmptySetClass, FiniteSet
+    from .solveset import solveset
+    order = sorted(range(len(equations)), key=lambda i: len(_unknowns_in(equations[i], unknowns)))
+    for index in order:
+        e = equations[index]
+        present = _unknowns_in(e, unknowns)
+        for u in present:
+            values: Optional[list[Expr]] = None
+            if len(present) == 1:
+                found = attempt(lambda: solveset(e, u, Complexes), settings.timeout, native=True)
+                if isinstance(found, FiniteSet):
+                    values = list(found.elements)
+                elif isinstance(found, EmptySetClass) and e.free_symbols == {u}:
+                    values = []
+            if values is None and principal:
+                values = attempt(lambda: solve_equation(e, u, cases=False, lead_cases=False), settings.timeout,
+                                 native=True)
+                if values is not None and (not values or any(v.has(u) for v in values)):
+                    values = None
+            if values is None:
+                continue
+            others = equations[:index] + equations[index + 1:]
+            remaining = [v for v in unknowns if v != u]
+            complete = True
+            for value in values:
+                sub: list[Solution] = []
+                if not _branches(_substitute(others, u, value), remaining, depth + 1, sub, principal):
+                    complete = False
+                    continue
+                for solved in sub:
+                    v = value
+                    for w, wv in solved.items():
+                        v = _subs(v, w, wv)
+                    solution = dict(solved)
+                    solution[u] = cancel(v) if not v.has(Application) else v
+                    out.append(solution)
+            return complete
+    return False
 
 
 def _solve_low(coefficients: dict[int, Expr], u: Symbol) -> Optional[list[Expr]]:
@@ -2394,11 +2906,28 @@ def _logarithms_of_binomials(equations: Sequence[Expr], unknowns: Sequence[Symbo
     return found if transcendental else None
 
 
-def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optional[list[Solution]]:
+def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol],
+                 principal: bool = False) -> Optional[list[Solution]]:
     """The solutions of the equations (each ``= 0``) for the unknowns, as
     SymPy's ``solve(equations, unknowns, dict=True)``: a list of
     dictionaries, the unknowns missing from one free; ``None`` when an
-    equation met cannot be solved (see the module).
+    equation met cannot be solved (see the module), and for symbols which
+    do not commute. As SymPy's ``solve`` does, a solution contradicting the
+    assumptions of an unknown (``Symbol('p', prime=True)``) is dropped.
+    A value proved zero is written ``0``, and a point is given once, in
+    the first of its forms.
+
+    An equation which is no polynomial in any unknown is solved when it
+    has one unknown and finitely many solutions, all of them
+    (``log(-x) - log(1 - x) + log(2) = 0``: ``x = -1``); the answers are
+    complete except for the generic values of the parameters, and the front
+    end ``solve`` relies on that. With ``principal=True`` such an equation
+    is also solved for one of its unknowns by
+    :func:`solve_equation` (``cases=False``), whose roots are the principal
+    values of the periodic inverses, as SymPy's ``solve`` gives them: a
+    subset of the solutions, for a caller which wants some (the constants
+    of an initial value problem). ``cot(x*y) = 0`` gives ``x =
+    pi/(2*y)``.
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.solvers.solvers import solve_system
@@ -2409,21 +2938,30 @@ def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optio
     [{x: a - y}]
     >>> solve_system([x**2 + 1, x - 1], [x])
     []
+    >>> from sympy_extras.functions import sin, tan
+    >>> solve_system([-x/tan(x*y), x**2/sin(x*y)**2 - 1], [x, y], principal=True)
+    [{x: -1, y: -pi/2}, {x: 1, y: pi/2}]
     """
+    if any(e.is_commutative is not True for e in equations) or any(u.is_commutative is not True for u in unknowns):
+        return None   # (non-commutative symbols, sympy/sympy#32176 SL8)
     digits = _float_digits(equations)
     if digits is not None:
         # a float is the rational number it stores (the policy of the matrices): the exact system is
         # solved and checked, the solutions are written with floats. A float root substituted into the
         # equations leaves a rounding error, and every solution of [y**2 - 2.0, x] was refuted
         # (sympy/sympy#31275 V254)
-        exact = solve_system([_without_floats(e) for e in equations], unknowns)
+        exact = solve_system([_without_floats(e) for e in equations], unknowns, principal)
         if exact is None:
             return None
         return [{u: v.evalf(digits) for u, v in s.items()} for s in exact]
     unknowns_ = list(unknowns)
+    if any(_pole_value(e) for e in equations):
+        # (an equation which is nan holds nowhere: [nan] had the solution {}, every point, and [nan, x - 1]
+        # the solution x = 1; the initial value problems substitute values which make an equation nan)
+        return []
     logarithmic = _logarithms_of_binomials(equations, unknowns_)
     if logarithmic is not None:
-        return solve_system(logarithmic, unknowns_)
+        return solve_system(logarithmic, unknowns_, principal)
     system = _numerators(equations)
     basis = _groebner(system, unknowns_)
     shaped: Optional[list[Solution]] = None
@@ -2435,20 +2973,112 @@ def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optio
     out: list[Solution] = []
     if shaped is not None:
         out = shaped
-    elif not _branches(system, unknowns_, 0, out):
+    elif not _branches(system, unknowns_, 0, out, principal):
         return None
     # the solutions of a basis in shape position are those of the numerators by construction: only a
     # vanishing denominator is left to check
     by_construction = shaped is not None and not any(_has_denominator(e) for e in equations)
     result: list[Solution] = []
     keys: list[str] = []
+    from sympy_extras.core.assumptions import check_assumptions
     for s in out:
         if not by_construction and not _verified(s, equations):
+            continue
+        if any(check_assumptions(v, u) is False for u, v in s.items()):
+            # (as SymPy's solve: p = 4 for a prime p was a solution of p**2 = 16, sympy/sympy#32176 SP8)
             continue
         key = str(sorted((str(k), str(v)) for k, v in s.items()))
         if key in keys:
             continue
         keys.append(key)
         result.append({u: s[u] for u in unknowns_ if u in s})
+    result = _distinct_points(result)
     result.sort(key=lambda s: [default_sort_key(s.get(u, u)) for u in unknowns_])
-    return result
+    # (a family inside another one: {x: 1, y: 0} beside {x: 1} for [y*(x - 1), z*(x - 1)])
+    points = [[s.get(u, u) for u in unknowns_] for s in result]
+    return [s for i, s in enumerate(result)
+            if not any(j != i and contained_family(points[i], points[j], unknowns_) for j in range(len(points)))]
+
+
+def _distinct_points(solutions: list[Solution]) -> list[Solution]:
+    """``solutions`` with a value which is zero written ``0``, and without
+    a point given again in another form. The points of
+    ``[(y**3 - 3*y + 1)*(y**3 - 4*y + 1), (y**3 - 4*y + 1)*(x**2 - 1),
+    (y**3 - 3*y + 1)*x, x*(x**2 - 1)]`` with ``x = 0`` came twice, as
+    ``x = sqrt(h)`` and ``x = -sqrt(h)`` for ``h`` a polynomial in a
+    Cardano root which vanishes (sympy/sympy#32176 SP1). A value is zero,
+    and two solutions are the same point, when it is so to 6 digits (the
+    value of a zero under a root is the root of the noise) and proved
+    (:func:`~sympy_extras._numeric.vanishes`); otherwise the values and
+    the solutions are kept as they are."""
+    from sympy_extras.core.evalf import numeric_value
+    tolerance = mpmath.mpf(10)**-6
+    points: list[Solution] = []
+    values: list[dict[Symbol, Optional[mpmath.mpc]]] = []
+    for solution in solutions:
+        point: Solution = {}
+        found: dict[Symbol, Optional[mpmath.mpc]] = {}
+        for u, v in solution.items():
+            value = numeric_value(v, 100) if v.is_number else None
+            if value is not None and v != _ZERO and abs(value) <= tolerance and vanishes(v) is True:
+                v, value = _ZERO, mpmath.mpc(0)
+            point[u] = v
+            found[u] = value
+        points.append(point)
+        values.append(found)
+
+    def same(i: int, j: int) -> bool:
+        s, t = points[i], points[j]
+        if s.keys() != t.keys():
+            return False
+        for u, v in s.items():
+            if v == t[u]:
+                continue
+            a, b = values[i][u], values[j][u]
+            if a is None or b is None or abs(a - b) > tolerance*(1 + abs(a)):
+                return False
+        return all(v == t[u] or vanishes(_expr(v - t[u])) is True for u, v in s.items())
+
+    kept: list[int] = []
+    for i in range(len(points)):
+        if not any(same(i, j) for j in kept):
+            kept.append(i)
+    return [points[i] for i in kept]
+
+
+def contained_family(p: Sequence[Expr], q: Sequence[Expr], unknowns: Sequence[Symbol]) -> bool:
+    """Whether the points ``p`` (coordinates of the ``unknowns``, an unknown
+    standing for itself is free, as in the answers of ``nonlinsolve``) are
+    all points of the family ``q``, which differs from ``p``: ``q`` with its
+    free unknowns given the coordinates of ``p`` is ``p``, exactly (the
+    differences cancel to zero). ``(1, 0, z)`` is in ``(1, y, z)``, ``(0, y)``
+    is not in ``(x, 1/x)``. A family without a free unknown is a point, and
+    contains nothing else (two spellings of one point are not compared).
+
+    >>> from sympy_extras.core import Integer, symbols
+    >>> from sympy_extras.solvers.solvers import contained_family
+    >>> x, y, z = symbols('x y z')
+    >>> one, zero = Integer(1), Integer(0)
+    >>> contained_family([one, zero, z], [one, y, z], [x, y, z])
+    True
+    >>> contained_family([one, y, z], [one, zero, z], [x, y, z])
+    False
+    """
+    from sympy_extras.polys.polytools import cancel
+    if list(p) == list(q):
+        return False
+    free = [u for u, c in zip(unknowns, q) if c == u]
+    # (a point contains no other point: the differences of two solutions in radicals are not expanded, which
+    # took minutes for the four solutions of two quadrics)
+    if not free or any(c.free_symbols & (set(unknowns) - set(free)) for c in q):
+        return False
+    given: dict[Basic, Basic] = {u: p[i] for i, u in enumerate(unknowns) if u in free}
+    for cp, cq in zip(p, q):
+        try:
+            difference = attempt(lambda: cancel(expand(_expr(cq._xreplace_evaluated(given)) - cp)), settings.timeout,
+                                 native=True)
+        except (TypeError, ValueError, ZeroDivisionError):
+            return False
+        if difference is None or difference != _ZERO:
+            return False
+    return True

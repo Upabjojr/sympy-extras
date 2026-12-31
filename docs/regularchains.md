@@ -387,8 +387,10 @@ reals.
   variables, and parameters are not supported in `solve` through chains.
 - The real points of a chain without free variables are selected
   (`solutions(real=True)`); semi-algebraic systems (`RealTriangularize`),
-  sample points of the real components of positive dimension and the
-  comprehensive triangular decomposition are not implemented.
+  sample points of the real components of positive dimension are not
+  implemented. The comprehensive triangular decomposition over the complex
+  numbers is in `sympy_extras.solvers.parametric.parametric_cases` (see
+  `docs/solvers.md`).
 
 ## References
 

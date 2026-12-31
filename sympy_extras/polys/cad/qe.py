@@ -469,7 +469,7 @@ def _partial_truth_values(compiled: _Compiled, polys: list[Poly], gens: Sequence
             if m == methods[-1]:
                 raise
             continue
-        return CAD(gens, polys, projection, m, lifting.levels()), free, value, cells
+        return CAD(gens, polys, projection, m, lifting.levels(), lifting), free, value, cells
     raise RuntimeError("unreachable")  # pragma: no cover
 
 

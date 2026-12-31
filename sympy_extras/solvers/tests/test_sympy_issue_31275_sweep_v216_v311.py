@@ -7,9 +7,8 @@ from __future__ import annotations
 
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import Eq, Function, I, Integer, Rational, Symbol, Tuple, expand, nan, pi, root, sqrt
-from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import false, true
-from sympy_extras.functions import Abs, LambertW, Piecewise, atan, cos, exp, log, sin, tan, tanh
+from sympy_extras.core.expr import Expr, as_expr
+from sympy_extras.functions import Abs, LambertW, Piecewise, arg, atan, cos, exp, log, sin, tan, tanh
 from sympy_extras.sets import (Complexes, ConditionSet, EmptySet, FiniteSet, ImageSet, Integers, PointSet,
                                Reals, Set, Union)
 from sympy_extras.solvers.lie import JetSpace, Symmetry, check_symmetry
@@ -171,13 +170,20 @@ def test_principal_roots_of_opposite_half_planes() -> None:
     # the candidate of SymPy is no root for a generic x, and is not listed as one; it is the root y = 0
     # at x = 0, where both roots vanish (the equation holds at x = 0, y = 0), and [] with EmptySet, which
     # were returned when no sample value of x made it a root, lost that solution: it is a case under the
-    # statement of its residual, and the set is left unsolved
+    # statement of its residual (since the solvers round, task SY, solveset gives that case: the candidate
+    # under the equation at the candidate, which holds at x = 0 and fails at x = 1; it was left unsolved)
     assert equation.subs(y, Integer(0)).subs(x, Integer(0)) == 0
     roots = solve_equation(equation, y)
     assert roots is not None and len(roots) == 1 and isinstance(roots[0], Piecewise)
     assert roots[0].subs(x, Integer(0)) == 0 and roots[0].subs(x, Integer(1)) == nan
     assert solve_equation(equation, y, cases=False) == []
-    _unsolved(solveset(Eq(equation, 0), y, Complexes), equation, y, Complexes)
+    found = solveset(Eq(equation, 0), y, Complexes)
+    assert isinstance(found, ConditionSet) and found.sym == y and found.base_set == FiniteSet(wrong)
+    condition = found.condition
+    assert isinstance(condition, Eq) and not condition.has(y)
+    assert expand(condition.lhs - condition.rhs - equation.subs(y, wrong)) == 0
+    assert found.subs(x, Integer(0)) == FiniteSet(Integer(0))
+    assert abs(complex((condition.lhs - condition.rhs).subs(x, Integer(1)).evalf())) > 1
 
 
 def test_principal_cube_roots_have_no_real_root_solutions() -> None:
@@ -188,7 +194,10 @@ def test_principal_cube_roots_have_no_real_root_solutions() -> None:
     assert solveset(Eq(first, 0), x, Reals) == EmptySet
     assert abs(complex(first.subs(x, Rational(1, 3)).evalf()) - complex(1, 3**-0.5)) < 1e-12
     second = root(x + 1, 3) + root(x**2 - 2, 5) + 1
-    assert solve_equation(second, x) is None
+    # (no solution over the complex numbers either, with the principal roots: u = (x + 1)**(1/3) is a root of
+    # -(1 + u)**5 - (u**3 - 1)**2 + 2, and at none of its six roots is u the principal cube root and -1 - u the
+    # principal fifth root; it was None before the solvers round, task SY)
+    assert solve_equation(second, x) == []
     # (no solution: the real part is at least 1)
     assert solveset(Eq(second, 0), x, Reals) == EmptySet
     assert abs(complex(second.subs(x, -1).evalf())) > 1
@@ -233,7 +242,15 @@ def test_square_root_with_a_complex_parameter() -> None:
     # sympy/sympy#31275 V261
     # 1/a**2 solves 4*x*(1 - a*sqrt(x)) = 0 only when sqrt(1/a**2) = 1/a: not at a = -1
     equation = 4*x*(1 - a*sqrt(x))
-    _unsolved(solveset(Eq(equation, 0), x, Complexes), equation, x, Complexes)
+    # (since the solvers round, task SY, 1/a**2 under its exact condition, -pi/2 <= arg(a) < pi/2, that is
+    # arg(1/a) in (-pi/2, pi/2]; the equation was left unsolved)
+    found = solveset(Eq(equation, 0), x, Complexes)
+    assert found == Union(ConditionSet(x, (-pi/2 <= arg(a)) & (arg(a) < pi/2), FiniteSet(a**(-2))),
+                          FiniteSet(Integer(0)))
+    assert found.subs(a, Integer(-1)) == FiniteSet(Integer(0))
+    assert found.subs(a, I) == FiniteSet(Integer(0))
+    assert found.subs(a, -I) == FiniteSet(Integer(-1), Integer(0))
+    assert found.subs(a, Integer(2)) == FiniteSet(Integer(0), Rational(1, 4))
     assert solveset(Eq(equation.subs(a, -1), 0), x, Complexes) == FiniteSet(Integer(0))
     assert solveset(Eq(equation.subs(a, 2), 0), x, Complexes) == FiniteSet(Integer(0), Rational(1, 4))
 
@@ -351,13 +368,24 @@ def test_trigonometric_system_keeps_its_coupling() -> None:
     # sympy/sympy#31275 V265
     # x + y = pi/2, sin(x) + sin(y) = 1: (pi/2 + 2*n*pi, -2*n*pi) and (2*n*pi, pi/2 - 2*n*pi), not
     # the product of two image sets, which contains (3*pi/2, -pi)
+    # (since the solvers round, task SY, these two families: sin(x) + cos(x) = 1, that is sin(x + pi/4) =
+    # sqrt(2)/2, whose complex solutions are x + pi/4 = pi/4 or 3*pi/4 plus 2*n*pi; it was the ConditionSet of
+    # the system)
     found = solve([x + y - pi/2, sin(x) + sin(y) - 1], [x, y])
-    assert isinstance(found, ConditionSet) and found.sym == Tuple(x, y)
-    condition = found.condition
-    assert condition.subs(x, pi/2).subs(y, 0) == true
-    assert condition.subs(x, 0).subs(y, pi/2) == true
-    assert condition.subs(x, 5*pi/2).subs(y, -2*pi) == true
-    assert condition.subs(x, 3*pi/2).subs(y, -pi) == false
+    assert isinstance(found, Union) and len(found.args) == 2
+    points: list[Tuple] = []
+    for part in found.args:
+        assert isinstance(part, ImageSet) and part.base_sets == (Integers,)
+        for k in range(-3, 4):
+            point = part.image.subs(part.variables[0], Integer(k))
+            assert isinstance(point, Tuple)
+            u, v = as_expr(point.args[0]), as_expr(point.args[1])
+            assert expand(u + v - pi/2) == 0
+            assert expand(sin(u) + sin(v) - 1) == 0
+            points.append(point)
+    for wanted in ((pi/2, Integer(0)), (Integer(0), pi/2), (5*pi/2, -2*pi)):
+        assert Tuple(*wanted) in points
+    assert Tuple(3*pi/2, -pi) not in points
 
 
 def test_transcendental_equation_in_two_real_unknowns() -> None:

@@ -1,4 +1,4 @@
-# Differential equations: Lie point symmetries, linear equations, first order PDEs, and solving with assumptions
+# Differential equations: Lie point symmetries, linear equations, PDEs, and solving with assumptions
 
 Modules: `sympy_extras.solvers` and `sympy_extras.assumptions.solve` (native,
 on the core) with its SymPy face `sympy_extras.assumptions.solve_sympy`.
@@ -165,7 +165,7 @@ Union(ConditionSet(x, Eq(a, 0), {0}), ConditionSet(x, a > 0, Interval(-a**(1/4),
 >>> solve(a*x**3 > 1, x, domain=Reals)
 Union(ConditionSet(x, a > 0, Interval.open((1/a)**(1/3), oo)), ConditionSet(x, a < 0, Interval.open(-oo, -(-1/a)**(1/3))))
 >>> solve(x**3 - x > a, x, x > 1, domain=Reals)
-Union(ConditionSet(x, (a > 0) & (a < 2*sqrt(3)/9), Interval.open(IndexedRoot(a - x**3 + x, x, 2), oo)), ConditionSet(x, Eq(a, 2*sqrt(3)/9), Interval.open(IndexedRoot(-x**3 + x + 2*sqrt(3)/9, x, 1), oo)), ConditionSet(x, a <= 0, Interval.open(1, oo)), ConditionSet(x, a > 2*sqrt(3)/9, Interval.open(IndexedRoot(a - x**3 + x, x, 0), oo)))
+Union(ConditionSet(x, (a > 0) & (a < 2*sqrt(3)/9), Interval.open(IndexedRoot(a - x**3 + x, x, 2), oo)), ConditionSet(x, Eq(a, 2*sqrt(3)/9), Interval.open(2*sqrt(3)/3, oo)), ConditionSet(x, a <= 0, Interval.open(1, oo)), ConditionSet(x, a > 2*sqrt(3)/9, Interval.open(IndexedRoot(a - x**3 + x, x, 0), oo)))
 
 ```
 
@@ -400,36 +400,77 @@ Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Complexes), ConditionSet(x, Ne(a, 0),
 >>> solve(a*x - b, x, a > 0, cases=True)
 {b/a}
 >>> solve([a*x + y - 1, x + a*y - 1], [x, y], cases=True)
-Union(ConditionSet((x, y), Eq(a, 1), {(1 - y, y)}), ConditionSet((x, y), Ne(a + 1, 0), {(1/(a + 1), 1/(a + 1))}))
+Union(ConditionSet((x, y), Ne(a - 1, 0) & Ne(a + 1, 0), {(1/(a + 1), 1/(a + 1))}), ConditionSet((x, y), Eq(a, 1), {(1 - y, y)}))
+>>> solve(x*(x - a), x, cases=True)
+{0, a}
 >>> solve(x**2 <= a, x, domain=Reals, cases=True)
 ConditionSet(x, a >= 0, Interval(-sqrt(a), sqrt(a)))
 
 ```
 
-Over the complex numbers (equations and inequations) the cases are read
-from a triangular decomposition in the sense of Lazard with the parameters
-as the smallest variables (`sympy_extras.solvers.parametric.parametric_cases`,
+Over the complex numbers (equations and inequations) the cases are a
+comprehensive triangular decomposition (Chen, Golubitsky, Lemaire, Moreno
+Maza, Pan, CASC 2007; `sympy_extras.solvers.parametric.parametric_cases`,
 on `sympy_extras.polys.regularchains`, both native; their SymPy faces are
-`solvers.parametric_sympy` and `polys.regularchains_sympy`): the zeros of the system are the
-union of the quasi-components of the regular chains, and in a chain the
-polynomials in the parameters alone are the equations of the case, the
-initials its inequations, and the polynomials in the unknowns give them
-one after the other (a division for degree one, the quadratic formula for
-degree two; a chain with a polynomial of higher degree in an unknown is
-left as its equations, and an unknown which the chain does not constrain
-stands for itself, as in `nonlinsolve`). An inequation in the unknowns
-which the rest of its case implies is not written; one in the parameters
-always is, since the written solution `1/(a + 1)` needs it even when the
-equations imply it. The cases may overlap, and their number depends on the
-order of the variables.
+`solvers.parametric_sympy` and `polys.regularchains_sympy`): the space of
+the parameters is cut into disjoint cells `E = 0, N != 0` over which the
+regular chains of a triangular decomposition of the system (in the sense of
+Lazard, the parameters as the smallest variables) *specialise well*; a
+cell is cut again (as Kapur, Sun and Wang cut a comprehensive Gröbner
+system) at the polynomials of the parameters where the description changes:
+the initials of the chains and their iterated resultants with the
+polynomials below (the border polynomials), the inequations of the system,
+and the polynomials at which the formulas of a cubic or a quartic
+degenerate. Every value of the parameters is in at most one case, and in
+none where the system has no solution. The cells with the same solutions
+are joined, so that `x*(x - a)` has one case and `a*x = b` the case
+`a != 0` with `b = 0` inside it; the condition of a joined case is a
+conjunction when one separates it from the other cells, a disjunction of
+the conditions of its cells otherwise.
+
+The unknowns are written one after the other: a division for degree one,
+the quadratic formula for degree two, the formulas of Cardano and Ferrari
+for degree three and four, in cases cut where they degenerate (`x**3 + p*x
++ q` has the cases `p != 0`, Cardano's formula, and `p = 0`, the cube roots
+of `-q`). `parametric_cases(..., radicals=False)` keeps the cubics and the
+quartics as their equations (`solutions` is `None`), as for the degree five
+and more and for the polynomials whose coefficients involve other unknowns;
+a case whose parameters are fixed rational numbers gets the exact roots of
+its system (radicals, `IndexedRoot`, `CRootOf`). There is no root object
+with parameters over the complex numbers: the complex roots of a polynomial
+cannot be numbered continuously in its coefficients. An unknown which a
+chain does not constrain stands for itself, as in `nonlinsolve` (a family
+of positive dimension parametrised by it), and an inequation in the
+unknowns which its initials need is in the condition of the case; a cell
+with several such families gives one case for each, with the same
+condition on the parameters. When the decomposition needs more than 400
+cells the cases are read from one triangular decomposition, as before:
+they cover the solutions but may overlap.
 
 Over the reals (`domain=Reals`; the parameters are real too), with
 inequalities as well, they are the cells of a cylindrical decomposition
-with the parameters first (`sympy_extras.polys.cad.cylindrical_sympy.cylindrical_cases`):
-the conditions bound the first parameter by numbers and the next ones by
-functions of those before, the solutions of one unknown are intervals and
-points with endpoints in the parameters, and the cases with the same
-solutions are joined.
+with the parameters first (`sympy_extras.polys.cad.cylindrical_sympy.cylindrical_cases`).
+The cells of the parameters with the same solutions are joined, and a cell
+joins a larger one next to it when the formula of the larger one gives its
+solutions too (the quadratic formula gives the double root, so the zero of
+the discriminant is no case of its own; the zero of the leading
+coefficient, where the formula is `0/0`, is). The solutions of one
+unknown are intervals and points whose ends are radicals in the parameters
+where the polynomial has degree one or two in the unknown, `IndexedRoot`s
+where it has a higher degree, and numbers at isolated values of the
+parameters. The condition of a case is the shorter of a cylindrical one
+(the first parameter bounded by numbers and the next ones by functions of
+those before) and a formula in the signs of the polynomials of the
+decomposition (prime implicants), counted in polynomials and then in
+`IndexedRoot`s; see `docs/conventions.md`.
+
+```python
+>>> solve(a*x**2 + x + 1, x, domain=Reals, cases=True)
+Union(ConditionSet(x, (a <= 1/4) & Ne(a, 0), {(-sqrt(1 - 4*a) - 1)/(2*a), (sqrt(1 - 4*a) - 1)/(2*a)}), ConditionSet(x, Eq(a, 0), {-1}))
+>>> solve([Eq(x**2 + y**2, 1), Eq(y, a*x + b)], [x, y], domain=Reals, cases=True)
+ConditionSet((x, y), a**2 - b**2 + 1 >= 0, {((-2*a*b - 2*sqrt(a**2 - b**2 + 1))/(2*a**2 + 2), a*(-2*a*b - 2*sqrt(a**2 - b**2 + 1))/(2*a**2 + 2) + b), ((-2*a*b + 2*sqrt(a**2 - b**2 + 1))/(2*a**2 + 2), a*(-2*a*b + 2*sqrt(a**2 - b**2 + 1))/(2*a**2 + 2) + b)})
+
+```
 
 Verified by substitution (at rational values of the parameters the points
 of the cases which hold are the solutions of the system with the values
@@ -1310,15 +1351,88 @@ runs under the time limit of the settings; a field with a rational first
 integral of high degree, whose Darboux polynomials come in families,
 is the expensive case.
 
-## First order nonlinear PDEs
+## Partial differential equations: `pdsolve`
+
+`sympy_extras.solvers.pde.pdsolve(eq, u, ics=None)` gives the general
+solution of a partial differential equation, with arbitrary functions named
+`F, G, H, K, ...` (letters the equation does not use), and dispatches to:
+
+- **first order linear and quasilinear equations** in any number of
+  variables (`pde_first_order.pdsolve_first_order`): the method of
+  characteristics. The first integrals come from integrating the
+  characteristic system along a variable (ordinary differential equations
+  solved by `dsolve`, the constants of the earlier integrals substituted)
+  or, when it is coupled, from the polynomial first integrals of degree at
+  most three (linear algebra: Lagrange's multipliers). The solution is
+  explicit when `n - 1` integrals are free of `u`, implicit otherwise
+  (`Eq(u, F(x - y*u))` for `u u_x + u_y = 0`);
+- **Cauchy problems** of those equations (`ics={u(x, 0): g(x)}`, or data on
+  any parametrized curve or manifold, `pde_first_order.cauchy_problem`):
+  the data inverted along the characteristics, the solution returned only
+  when it is verified in the equation and in the data;
+- **nonlinear first order equations** in two variables: a complete integral
+  by Charpit's method (`charpit.complete_integral`, below);
+- **linear equations with constant coefficients** whose operator is a
+  product of first order factors (`pde_constant.pdsolve_constant`; any
+  order and number of variables): the sum of the kernels of the factors,
+  `e^{-c x_j/a_j} sum x_j^r F_r(invariants)` for `(a.grad + c)^m`, and a
+  particular solution of a right side made of polynomials, exponentials,
+  sines and cosines (undetermined coefficients, resonant cases included),
+  or of any right side by inverting the factors along their
+  characteristics;
+- **linear second order equations in two variables** with variable
+  coefficients (`pde_second_order.pdsolve_second_order`): the canonical
+  form, integrated twice when a Laplace invariant vanishes, or as an
+  ordinary differential equation for a parabolic form without `v_xi`.
+
+Every solution is verified by substitution. Beyond `pdsolve`:
+`classify_pde` (the type by regions, simplified by quantifier elimination;
+in more variables with constant coefficients, by the exact signature),
+`canonical_form`, `exponential_solutions`, `particular_solution`,
+`linear_factors`, `separate_variables` and `product_solutions`
+(separation of variables, multiplicative or additive, in any number of
+variables; the product solutions with the cases of the isolated values of
+the separation constants).
+
+```python
+>>> from sympy_extras.core import Function, Symbol, symbols
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.solvers.pde import pdsolve
+>>> x, y, t = symbols('x y t')
+>>> c = Symbol('c', positive=True)
+>>> u = Function('u')(x, t)
+>>> pdsolve(u.diff(t) + u*u.diff(x), u)
+[Eq(u(x, t), F(t*u(x, t) - x))]
+>>> pdsolve(u.diff(t) + u*u.diff(x), u, ics={u.subs(t, 0): x})
+[Eq(u(x, t), x/(t + 1))]
+>>> pdsolve(u.diff(t, 2) - c**2*u.diff(x, 2) - sin(x), u)
+[Eq(u(x, t), F(c*t + x) + G(-c*t + x) + sin(x)/c**2)]
+>>> v = Function('v')(x, y)
+>>> pdsolve(v.diff(x, 2) + v.diff(y, 2), v)
+[Eq(v(x, y), F(x + I*y) + G(x - I*y))]
+>>> pdsolve(x**2*v.diff(x, 2) - y**2*v.diff(y, 2), v)
+[Eq(v(x, y), sqrt(x*y)*(F(y/x) + G(x*y)))]
+>>> from sympy_extras.solvers.pde_second_order import classify_pde, canonical_form
+>>> classify_pde(v.diff(x, 2) + x*v.diff(y, 2), v)
+Classification(hyperbolic: x < 0, parabolic: Eq(x, 0), elliptic: x > 0)
+>>> from sympy_extras.solvers.pde_separation import separate_variables
+>>> separate_variables(u.diff(t) - u.diff(x, 2), u).equations
+[lambda*X(x) + Derivative(X(x), (x, 2)), -lambda*T(t) - Derivative(T(t), t)]
+
+```
+
+### First order nonlinear PDEs
 
 `sympy_extras.solvers.charpit.complete_integral` finds complete
 integrals (solutions with two arbitrary constants) of
 `F(x, y, u, u_x, u_y) = 0` by Charpit's method: the standard first
 integrals of the characteristic system (`F(p, q) = 0`, `F(u, p, q) = 0`,
 separable and Clairaut equations, `p = a` or `q = a` when they are first
-integrals) and the integration of `du = p dx + q dy`. SymPy's `pdsolve`
-handles first order linear equations only.
+integrals), otherwise a first integral of the characteristic system
+restricted to `F = 0` found by the characteristics machinery above (`p/x`
+for `p q = x y`); then `du = p dx + q dy` is integrated, as a total
+differential or by Mayer's method when `p` and `q` depend on `u`. SymPy's
+`pdsolve` handles first order linear equations only.
 
 ```python
 >>> from sympy_extras.core import Eq, Function, symbols
@@ -1329,6 +1443,10 @@ handles first order linear equations only.
 Eq(u(x, y), a*x + b + y/a)
 >>> complete_integral(Eq(u, u.diff(x)*x + u.diff(y)*y + u.diff(x)*u.diff(y)), u)
 Eq(u(x, y), a*b + a*x + b*y)
+>>> complete_integral(u.diff(x)*u.diff(y) - x*y, u)
+Eq(u(x, y), a*y**2/2 + b + x**2/(2*a))
+>>> complete_integral(x*y*u.diff(x) + u.diff(x)*u.diff(y) + y*u.diff(y) - y*u, u)
+Eq(u(x, y), a*x + b*exp(-a*log(a + y) + y))
 
 ```
 
@@ -1457,20 +1575,29 @@ solutions which satisfy them (`sympy_extras.solvers.ivp`):
   eigenvalue problems of Sturm–Liouville type come out with their
   eigenvalues; a case without solution is `nan`; the constants left free
   are kept (infinitely many solutions). A parameter under a square root
-  (`exp(x*sqrt(-lam))`) is solved for through the root;
+  (`exp(x*sqrt(-lam))`) is solved for through the root, and the
+  eigenfunctions written with `sqrt(lam)` (`C1*cos(sqrt(lam)*x)` where
+  `sqrt(lam)` is an integer); symbolic exponents (`x**k`, `exp(k*x)`) at a
+  singular point or at infinity split on `re(k)`;
 - another solution gives the members of its family which satisfy the
   conditions, by the native `solve_system` (several when there are
   several), each checked; an implicit solution gives its relation with the
-  constants found;
+  constants found; a branch (`+-sqrt(...)`) through a symbolic initial
+  value comes with the condition on the data where it takes the value,
+  and a radical vanishing at the point is replaced by its analytic
+  branches (`y*y' = x` with `y(0) = 0`: `x` and `-x`);
 - a condition at a point where the solution is not defined, or at `oo`,
   is a condition on the limit (at a finite point from the side of the other
   conditions, from the right when there are some on both sides): the
   parts of the solution are compared by their orders of growth, the
   divergent combinations must vanish, and periodic parts at infinity too;
-- for a nonlinear equation, when no member of the families fits, the
+- for a nonlinear equation, when no member of the families fits, or when
+  the initial value problem is not analytic at its data (its solution may
+  not be unique: `y' = 3*y**(2/3)` with `y(0) = 0` has `0` and `x**3`), the
   limits of a family as its constant grows and the constant solutions are
   tried (`y' = y**2` with `y(0) = 0` has the solution `0`, the limit of
-  `1/(-C1 - x)`).
+  `1/(-C1 - x)`); an analytic initial value problem has a solution, and
+  raises `NotImplementedError` rather than giving `[]` when none is found.
 
 Every case is checked against the conditions at a value of the parameters
 inside it. `[]` says that no solution satisfies the conditions (for a
@@ -1489,7 +1616,7 @@ be applied raises `NotImplementedError`, as with SymPy's `dsolve`.
 >>> solve_ode(x*y(x).diff(x) + y(x) - cos(x), y(x), ics={y(0): 1})
 [Eq(y(x), sin(x)/x)]
 >>> solve_ode(y(x).diff(x, 2) + lam*y(x), y(x), ics={y(x).diff(x).subs(x, 0): 0, y(x).diff(x).subs(x, pi): 0})
-[Eq(y(x), Piecewise((C1, Eq(lam, 0)), (C1*cosh(x*sqrt(-lam)), Contains(I*sqrt(-lam), Integers)), (0, True)))]
+[Eq(y(x), Piecewise((C1, Eq(lam, 0)), (C1*cos(sqrt(lam)*x), Contains(sqrt(lam), Integers)), (0, True)))]
 >>> solve_ode(y(x) - x*y(x).diff(x) - y(x).diff(x)**2, y(x), ics={y(0): 1})
 [Eq(y(x), 1 - x), Eq(y(x), x + 1)]
 
@@ -1716,6 +1843,25 @@ at which the degree drops are part of the answer.
 [((p >= 0) | (4*p**3 + 27*q**2 > 0), 1), (Ne(p, 0) & Eq(4*p**3 + 27*q**2, 0), 2), (4*p**3 + 27*q**2 < 0, 3)]
 >>> real_root_classification(a*x**2 + x + 1, x)
 [(a > 1/4, 0), (Eq(a, 0) | Eq(a, 1/4), 1), ((a < 0) | ((a > 0) & (a < 1/4)), 2)]
+
+```
+
+For a system of equations and inequalities (the problem of Yang and Xia),
+`real_solution_classification(system, unknowns, parameters=None)` gives
+the number of real solutions for every real value of the parameters,
+`None` where there are infinitely many. It counts the solutions in the
+cells of a cylindrical decomposition with the parameters first
+(`sympy_extras.polys.cad.cylindrical.cylindrical_counts`), and the
+conditions of each count are written as those of `cylindrical_cases`.
+Verified at a grid of rational parameters against the real roots of the
+system with the values put in.
+
+```python
+>>> from sympy_extras.solvers.rootclassification import real_solution_classification
+>>> real_solution_classification([y - x**2 - a, x - y**2 - a], [x, y])
+[(a > 1/4, 0), (Eq(a, 1/4), 1), ((a >= -3/4) & (a < 1/4), 2), (a < -3/4, 4)]
+>>> real_solution_classification([x**2 + y**2 - a], [x, y])
+[(a < 0, 0), (Eq(a, 0), 1), (a > 0, None)]
 
 ```
 

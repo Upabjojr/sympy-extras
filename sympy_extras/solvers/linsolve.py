@@ -42,8 +42,12 @@ __all__ = ['solve_linear_unique', 'linear_root', 'solve_one', 'numeric_linear_so
 def solve_linear_unique(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optional[list[Expr]]:
     """The values of ``unknowns`` (in their order) solving the linear
     ``equations`` (each ``= 0``), when they are unique; ``None`` otherwise
-    (see the module)."""
+    (see the module), and for equations or unknowns which do not commute."""
     if not unknowns:
+        return None
+    if any(e.is_commutative is not True for e in equations) or any(u.is_commutative is not True for u in unknowns):
+        # (the unknown of A*X = B with non-commutative symbols has no coefficient taken out of the product:
+        # its solution came as B*A**(-1), sympy/sympy#32176 SL8)
         return None
     unknown_set = set(unknowns)
     others = sorted({s for e in equations for s in e.free_symbols if isinstance(s, Symbol) and s not in unknown_set},

@@ -731,6 +731,386 @@ remove public functions. Breaking changes are listed here when they happen.
   x, 0, oo)` is `ConditionalValue(1/a, re(a) > 0)`), and they are open:
   the boundary of the region is left unevaluated (docs/conventions.md,
   "Plain parameters in the conditions of definite integrals").
+### Fixed (SymPy #32176, group B)
+
+- `solve` of a system: a point with an infinite coordinate or where an
+  equation is undefined is no solution (`[x**2 - 1, y - cot(pi*x)]` gave
+  `(1, zoo)`, `(-1, zoo)`; SN1). The equations left in the integer
+  parameters of a family by the substitution method are solved over the
+  integers: `[sin(x), cos(x/2) - 1, y - x]` is `(4*n*pi, 4*n*pi)`,
+  `[exp(x) - 1, exp(y) - 1, x*y + 4*pi**2]` is `{(2*I*pi, 2*I*pi),
+  (-2*I*pi, -2*I*pi)}`, `[exp(x) - 1, sin(x), y - 1]` is `{(0, 1)}`
+  (all `EmptySet` before; SN3, SN4); a slope in them gets its case
+  (SN7); polynomial equations are split by their factors
+  (`[x**2 - y**2, x*y - z, sin(z)]` raised `NotImplementedError`). A
+  system of identities is the product of the domain, a false one
+  `EmptySet` (`NotImplementedError` before; SN8).
+- `solveset`: the zeros of a numerator at the zeros of the denominator
+  are no solutions (`(1 - cos(x)**2)/sin(x) = 0` gave `2*k*pi`,
+  `(cosh(x)**2 - 1)/sinh(x) = 0` over the reals `{0}`; SS2). A real
+  equation in a periodic or hyperbolic function of an argument which is
+  not real is solved over the complex numbers or by its real and
+  imaginary parts (`cos(x + I) = cos(I)` gave `EmptySet` for `2*k*pi`;
+  SS3), and `g(u) = g(c)` over the complex numbers by `c` and its mirror
+  images.
+- Behaviour decisions in `docs/conventions.md` ("Systems and single
+  equations (SymPy #32176, group B)").
+### Fixed (SymPy #32176, group A)
+
+- A coefficient which is zero without being written `0` (`(1 + I)**2 -
+  2*I`, `sin(1)**2 + cos(1)**2 - 1`, `sin(2) - 2*sin(1)*cos(1)`, `log(6) -
+  log(2) - log(3)`, `(a + 1)**2 - a**2 - 2*a - 1`, a polynomial in a
+  Cardano root which vanishes) is no coefficient for `solve`,
+  `solve_equation`, `solve_system` and `solveset_rational`: they divided
+  by it or dropped it as a factor. `solve(((1 + I)**2 - 2*I)*x - 1, x)`
+  raised `ZeroDivisionError` (now `EmptySet`), `solve(H*x, x)` was `{0}`
+  for `H = (a + 1)**2 - a**2 - 2*a - 1` (now `Complexes`), the
+  inconsistent system `[sin(1)*x + sin(2)*y - 1, x + 2*cos(1)*y - 1]` had
+  the solution `(zoo, zoo)` (now `EmptySet`), and `[x + y - 1, x + (sin(a)**2
+  + cos(a)**2)*y - 1]` the point `(1, 0)` for the line `(1 - y, y)`. The
+  test is the new `sympy_extras._numeric.vanishes` (the core's
+  `equals(0)`; for a number with functions, `cos(2*pi/9)`, the minimal
+  polynomial first); where it decides nothing the equation is left
+  unsolved (sympy/sympy#32176 SL3, SL5, SL6).
+- Symbols which do not commute: `solve` raises `NotImplementedError` (it
+  answered `EmptySet` for `A*X*B = 1`), `solve_equation`, `solve_system`
+  and `solve_linear_unique` return `None` (the last gave `B*A**(-1)` for
+  `A*X = B`; the others raised `AttributeError`) (SL8).
+- `solve_system` drops the solutions which contradict the assumptions of
+  an unknown, as SymPy's `solve` does (`p = 4` solved `p**2 = 16` for a
+  prime `p`); `solve_equation` with floats checks them at the exact roots
+  (`4.0` was kept for `p**2 = 16.0`) (SP8).
+- `solve_system` writes a value proved zero as `0` and gives a point
+  once: the 9 points of `[(y**3 - 3*y + 1)*(y**3 - 4*y + 1), (y**3 - 4*y +
+  1)*(x**2 - 1), (y**3 - 3*y + 1)*x, x*(x**2 - 1)]` were 12, `x = 0` being
+  written `sqrt(h)` and `-sqrt(h)` for a vanishing polynomial `h` in a
+  Cardano root (SP1).
+- Behaviour decisions in `docs/conventions.md` ("Linear systems and
+  coefficients").
+
+### Solvers round, task PC (parametric cases over the complex numbers)
+
+- `parametric_cases` (and `solve(..., cases=True)` over the complex
+  numbers) computes a comprehensive triangular decomposition (Chen,
+  Golubitsky, Lemaire, Moreno Maza, Pan, CASC 2007): the cases are
+  disjoint, every value of the parameters in at most one, and the cells
+  with the same solutions are joined. Before, `a*x + y - 1, x + a*y - 1`
+  had `a = 1` in both of its cases, `x*(x - a)` had two cases `True`, and
+  the 2x2 linear system in six parameters nine overlapping cases; now
+  Cramer's formula is the case `Ne(a*e - b*d, 0)`. A condition may be a
+  disjunction when no conjunction separates the cells. Above 400 cells
+  the old overlapping cases are returned.
+- Cubics and quartics in the parameters are solved by Cardano's and
+  Ferrari's formulas, with the cases cut where they degenerate
+  (`x**3 + p*x + q`: `p != 0` and `p = 0`); they were left as equations.
+  `parametric_cases(..., radicals=False)` keeps them as equations. Cases
+  whose parameters are all fixed rational numbers get the exact roots of
+  their system.
+- `ParametricCase.systems`: the polynomials of every chain of a case of
+  several chains; `as_formula` is their disjunction (it used the first
+  chain only).
+- Behaviour decisions in `docs/conventions.md` ("Parametric cases over the
+  complex numbers").
+### Solvers round, task DE (exponential Diophantine equations)
+
+- `diophantine` solves a polynomial in one unknown equal to a sum of
+  powers in several unknowns: `2**x + 3**y = z**2` (Bennett-type, the
+  points (0, 1, ±2), (3, 0, ±3), (4, 2, ±5)), `3**x - 2**y = z**2`,
+  `2**x*3**y + 1 = z**2` (Størmer's consecutive 3-smooth numbers),
+  `y**2 = 3**x + 3**z` (families), `y = 2**x + 3**z` and
+  `3*y = 2**x + 5**z + 1` (families in residue classes), `2**n + 3**n =
+  y**2` (no solution). The negative exponents are bounded by valuations
+  one unknown after another (`y**2 + 2 = 10**x + 5**z` over all the
+  integers), or split at the ties of two valuations (`x = z` in
+  `3**x + 3**z`); a sieve by congruences (Bertók–Hajdu with the values of
+  the polynomial) leaves the parity classes in which one of two terms is a
+  square, and `(Y - V)(Y + V) = W` turns those into S-unit equations
+  solved by `power_sum_solutions`. Before: `NotImplementedError`.
+- `diophantine` solves `2**x + 2**z = y**2` (families, and `(-1, ±1, -1)`
+  over all the integers): a class of exponents in which the valuation of
+  the sum at a prime is odd except at a tie of two valuations is left to
+  the ties.
+- `diophantine` solves a definite binary quadratic form equal to a power,
+  `x**2 + y**2 = 2**n`, `x**2 + x*y + y**2 = 3**n`, when the primes of the
+  base force the descent `p**2 | Q(x, y)` → `p | x, y` (families
+  `B**t*(x0, y0)`); before: `NotImplementedError` ("a quadratic form which
+  does not split").
+- The answer of `diophantine` for unknowns in exponents no longer lists a
+  point which one of its families contains.
+### Solvers round, task IN
+
+- New `sympy_extras.solvers.inequalities.inequality_set(formula, x,
+  domain=Reals)`, and SymPy's `solve_univariate_inequality` and
+  `reduce_inequalities`, native: `solve` with the forms which it leaves
+  unsolved solved by the new modules below, and over the integers the
+  bounded sets listed (`x**2 < 10` gives `{-3, ..., 3}`) and the unbounded
+  ones as ranges with integer ends (`2**x < 100` gives
+  `Intersection(Integers, Interval(-oo, 6))`; `solve` gave
+  `Interval.open(-oo, 2*log(10)/log(2))` intersected with the integers).
+- `solvers.inequalities_floor.solve_floor_relations`: `floor`, `ceiling`,
+  `frac` and `Mod` of the unknown, which `solve` left as a `ConditionSet`
+  of the formula. One floor of any argument by the integer ranges of its
+  value (`floor(x)**2 - 3*floor(x) + 2 <= 0` is `[1, 3)`, `Eq(floor(log(x)),
+  0)` is `[1, E)`); floors of linear arguments by the cells of the period of
+  their jumps, periodic parts as `Contains(Mod(x, P), S)` (`frac(2*x) >=
+  1/2`), the others by the cylindrical description in the integer part and
+  the fractional one (`floor(x) > x/2` is `[1, oo)`, `x*floor(x) < 3` is
+  `(-3/2, 2)`).
+- `solvers.inequalities_cases.solve_by_cases_of_extrema`: `Max` and `Min`
+  of the unknown case by case with rational and periodic regions
+  (`Max(x, 1/x) > 2` is `(0, 1/2) | (2, oo)`, `Min(sin(x), cos(x)) > 0` is
+  `Mod(x, 2*pi)` in `(0, pi/2)`); both were unevaluated.
+- `solvers.inequalities_logarithmic`: products of positive powers through
+  their logarithms (`2**x > 3**x` is `x < 0`, 17 s and unevaluated before;
+  `x**x > 1` is `x > 1`; `Abs(x)**x > 1` is `(-1, 0) | (1, oo)`), and sums
+  of logarithms with commensurable coefficients through the logarithm of
+  their product (`log(x, 2) + log(x - 2, 2) < 3` is `(2, 4)`, it was
+  `(2, TranscendentalRoot(...))` after 13 s).
+- `solve` itself reaches these methods only through a hook in
+  `assumptions/solve.py` (see the report of the round); without it they
+  are called from `inequality_set` and the functions above.
+### Solvers round, task DC (Diophantine curves and systems)
+
+- `thue` solves the equations whose linear forms in logarithms are
+  degenerate, as happens in Galois fields: `x**3 - 3*x*y**2 - y**3 = 3`
+  (cyclic cubic field, the element of norm 3 with associated conjugates)
+  gives `[(-1, -1), (-1, 2), (2, -1)]` and `x**4 - 10*x**2*y**2 + y**4 = 1`
+  (in `Q(sqrt(2), sqrt(3))`) gives the four units, where both raised
+  `NotImplementedError`: the relations among the logarithms found by LLL
+  eliminate unknowns, and the nearest lattice point of the inhomogeneous
+  term is checked apart.
+- `diophantine` solves the curves `W**2 = h(v)**2*k(v)` with a square
+  factor: the node `y**2 = x**3 + x**2` gives `{(t**2 - 1, t**3 - t)}`
+  (its double point is not listed apart), `y**2 = (x - 1)**2*(x + 1)` a
+  family and the point `(1, 0)`; the curves linear in one unknown
+  (`(x**2 - 1)*y = x` gives `{(0, 0)}`, `3*y = x**3 + x` the family `(3*t,
+  9*t**3 + t)`); the quadratic ones with a polynomial coefficient of the
+  square (`x**2*y**2 = x**2 + y**2` gives `{(0, 0)}`). All were refused.
+- `diophantine` solves the elliptic curves `y**2 = cubic` whose cubic has a
+  rational root (`y**2 = x**3 - x`, `y**2 = (x - 2)*(x**2 + 7)` with the
+  point `(13, 44)`), by the descent through the point of order 2 and
+  quartic Thue equations, within `settings.timeout`; beyond it, and for
+  the cubics without a rational root, `NotImplementedError` as before.
+- `thue(x**5 - 2*y**5, 1, x, y)` gives `[(-1, -1), (1, 0)]` instead of
+  hanging: the search for p-th powers among the units factored `x**5 - 2`
+  modulo 5, where it is `(x - 2)**5`, as if it were square-free.
+- `mordell` (and `diophantine` on `y**2 = x**3 + k`) looks for the
+  fundamental units up to a logarithm of 1000 instead of 240, a limit left
+  from a float overflow fixed since: `k = 278` gives `[]` and `k = 1000`
+  gives `(-10, 0), (-6, +-28), (65, +-525)`, where both were refused.
+- `diophantine_system` no longer lists a point which lies on one of the
+  families (`(0, 0, 0)` beside `(t, t, t)` for `x**2 + y**2 = 2*z**2, x + y
+  = 2*z`).
+### Added (solvers round, task PDE)
+
+- `sympy_extras.solvers.pde.pdsolve(eq, u, ics=None)`: general solutions
+  of partial differential equations with arbitrary functions `F, G, ...`,
+  every one verified by substitution:
+  first order linear and quasilinear equations in any number of variables
+  by characteristics (`pde_first_order`: `pdsolve_first_order`,
+  `first_integrals`, `polynomial_first_integrals`), explicit or as the
+  implicit relation `Eq(u, F(t*u - x))` for `u_t + u u_x = 0`;
+  Cauchy problems with data on a curve (`cauchy_problem`,
+  `pdsolve(u_t + u u_x, u, ics={u(x, 0): x})` is `x/(t + 1)`);
+  linear equations with constant coefficients of any order whose symbol
+  splits into linear factors, with particular solutions of polynomial,
+  exponential and trigonometric right sides (`pde_constant`:
+  `pdsolve_constant`, `linear_factors`, `exponential_solutions`,
+  `particular_solution`; the biharmonic equation, `u_tt - c**2 u_xx =
+  sin(x)`); linear second order equations in two variables with variable
+  coefficients through their canonical forms and Laplace invariants
+  (`pde_second_order`: `classify_pde` by regions, `canonical_form`,
+  `pdsolve_second_order`; `x**2 u_xx - y**2 u_yy` gives
+  `sqrt(x*y)*(F(y/x) + G(x*y))`); separation of variables
+  (`pde_separation`: `separate_variables`, `product_solutions`; heat, wave,
+  Laplace in Cartesian and polar coordinates). Before, `pdsolve_lie` gave
+  only the invariant solutions of a symmetry.
+- `complete_integral` (Charpit) finds a first integral of the
+  characteristic system on `F = 0` when no standard form applies (`p q =
+  x y`, Sneddon's `x y p + p q + q y = y u`), integrates `du = p dx + q dy`
+  by Mayer's method when `p, q` depend on `u` (`x p**2 + y q**2 = u`), and
+  no longer takes minutes on `p**2 + q**2 = u**2`.
+### Solvers round, task DQ (quadratic Diophantine equations)
+
+- `diophantine` solves every quadratic cone in four unknowns (a form that
+  vanishes at its rational centre, diagonal or not, with content, shifted
+  by a linear part): a finite set of families in `p, q, r, s` (and `k`)
+  that together give every integer solution, or `{(0, 0, 0, 0)}` (or the
+  centre) when the form is anisotropic; any class number of the binary
+  form left by a hyperbolic plane (`x**2 + y**2 + z**2 = 5*w**2`, class
+  number 2: six families). `x*y - z*w` is
+  `{(p*r, p*s, q*r, q*s)}`; `x**2 + y**2 - z**2 - w**2` and
+  `x**2 + y**2 + z**2 - w**2` are two families each. These used to raise
+  `NotImplementedError` (non-diagonal and mixed-sign forms) or, for the
+  general Pythagorean kind, return SymPy's family, which misses
+  `(1, 2, 2, 3)` and all the solutions that are not its values.
+  Method: a primitive zero, a unimodular basis that makes the form
+  `u*W - S(y3, y4)`, then the four-number lemma (square discriminant) or
+  the Gaussian-integer lemma in a maximal order of class number one, or
+  its version with ideals and one representative of each ideal class, and
+  the classes of the parameters that give integers grouped into lattices.
+- General Pythagorean equations in five or more unknowns now raise
+  `NotImplementedError` (SymPy's family is not complete);
+  `diop_general_pythagorean` still returns it on request.
+- Not done: cones in five or more unknowns and indefinite non-cones in
+  three or more unknowns are still refused; quadratic equations with
+  parameters in the coefficients (every symbol is an unknown).
+### Solvers round, task IVP
+
+- Initial values on a family with several branches: each branch comes
+  with the condition on the data where it takes the value
+  (`solve_ode(y' - x/y, ics={y(0): c})` gave `sqrt(c**2 + x**2)` for every
+  `c`; now `-sqrt(c**2 + x**2)` where `c < 0`, the exact principal-root
+  condition for complex data), with cases at the branch points of the data
+  and where a member is undefined (`riccati` `y' = y**2`, `y(0) = c`: the
+  case `c = 0`).
+- A radical vanishing at the point of the condition is replaced by its
+  analytic branches (`y*y' = x`, `y(0) = 0`: `[-x, x]`); where the problem
+  is not analytic the constant solutions and the limits of the families are
+  kept (`y' = 3*y**(2/3)`, `y(0) = 0`: `[0, x**3]`, `0` was lost); where it
+  is analytic, `NotImplementedError` instead of `[]` when no member is
+  found, and the equations of the constants are retried in sines and
+  cosines (`y' = y**2 - 1`, `y(0) = 0`: `-tanh(x)`, was `[]`).
+- Conditions at a singular point or at infinity with a symbolic exponent
+  or rate split on `re(e)`, for systems too (`x*y' = k*y`, `y(0) = 0` gave
+  `0`; `y'' = k**2*y`, `y(oo) = 0` and `X' = -a*X` with `X(oo) = 0`
+  raised).
+- The equations of the constants: an unsolved remainder is no longer taken
+  for "no solution" (`y'' + y'**2 = 0`, `y(0) = 0`, `y(1) = log(2)` gave
+  `[]`, now `log(x + 1)`).
+- Conditions `y(x).diff(x).subs(x, k)` at a symbolic point (a
+  `Derivative(y(k), k)`) accepted (ValueError before).
+- Eigenfunctions as `C1*sin(sqrt(lam)*x)` where `sqrt(lam)` is an integer.
+- `dsolve_laplace`, `dsolve_laplace_system`: cases at the real values of
+  the parameters where the generic solution is undefined (`a = 0` in
+  `y'' + a**2*y = Heaviside(t - 1)`); a mass `DiracDelta(t - a)` is no
+  longer multiplied by `Heaviside(t - a)`.
+### Solvers round, task PR (cases of real parameters)
+
+- `solve(..., domain=Reals, cases=True)` and `cylindrical_cases` give fewer
+  and simpler cases. A cell of the parameters joins a larger case next to
+  it when that case's formula gives its solutions too, compared exactly as
+  root functions at a point of every cell (sound by delineability): the
+  quadratic formula covers the zero of its discriminant and `b = 0`
+  (`a*x**2 + b*x + c` has three cases, was five), the line `y = a*x + b`
+  meets the unit circle under the one condition `a**2 - b**2 + 1 >= 0`
+  (was thirteen cases). The condition of a case is the shorter of its
+  cylindrical description and a formula in the signs of the projection
+  factors: `Ne(a, -1) & Ne(a, 1)` instead of `(a > 1) | (a < -1) | ((a >
+  -1) & (a < 1))` for `(a**2 - 1)*x = a - 1`, `4*p**3 + 27*q**2 < 0`
+  instead of bounds on `q` in `sqrt(-p**3)`.
+  The points at isolated values of the parameters are numbers
+  (`{-2**(2/3), 2**(2/3)/2}` instead of `IndexedRoot`s with radical
+  coefficients), and a point which closes a region joins it. The output of
+  these functions changed accordingly (same sets, other case splits); the
+  rule is in `docs/conventions.md`, "Cases over the reals".
+- New option `radicals=True` of `cylindrical_cases`, `cylindrical_formula`
+  and `cylindrical_set`: a root of a polynomial which is `h(x**m)` over a
+  cell, `h` of degree one or two, is written by radicals instead of as an
+  `IndexedRoot` (`x**3 = a`: `-(-a)**(1/3)` for `a <= 0`, `a**(1/3)` for
+  `a > 0`; `x**4 + a*x**2 + 1 = 0`: four roots
+  `+-sqrt(-a/2 +- sqrt(a**2 - 4)/2)` for `a <= -2`). The default stays
+  `IndexedRoot`. A root which is 0 on a whole cell is written 0 in both
+  modes (`x**4 - a*x**2 + b` at `b = 0`, `a <= 0`: `{0}`, was
+  `{IndexedRoot(a*x**2 - x**4, x, 0)}`).
+- New `cylindrical_counts` (`polys.cad.cylindrical`) and
+  `real_solution_classification` (`solvers.rootclassification`): the
+  number of real solutions of a system of polynomial equations and
+  inequalities for every real value of its parameters (Yang and Xia's
+  problem), `None` where there are infinitely many:
+  `real_solution_classification([y - x**2 - a, x - y**2 - a], [x, y])` is
+  `[(a > 1/4, 0), (Eq(a, 1/4), 1), ((a >= -3/4) & (a < 1/4), 2), (a < -3/4, 4)]`.
+### Solvers round, task TE
+
+- Fixed: `solve(Eq(sin(a*x), 0), x, domain=Reals)` lacked the case `a = 0`
+  (every real `x`); a linear argument whose slope may vanish gets its case.
+- `solve` over the reals now solves (all were unevaluated or numerical
+  before): `a*sin(x) + b*cos(x) = c` with every parameter case;
+  `sin(x)**2 = a`; `a**x = b` by the sign of `a` (a negative base at the
+  integers only: `(-1)**x = 1` is the even integers, `(-2)**x = 4` is
+  `{2}`); `x*exp(x) = a` by the branches `W_0` and `W_(-1)` under
+  conditions; exponentials of several bases (`4**x + 6**x = 9**x`,
+  `2**x = 3**(x - 1)`); `2**x - 3**x = 1` (no root: the isolation divides by
+  an exponential before differentiating); `sinh(x) = cosh(x)`;
+  `sin(x)/x = 0` (`pi*k`, `k != 0`); `sin(exp(x)) = 0` (families over the
+  natural numbers); `asin(x) + acos(x) = pi/2` (`[-1, 1]`);
+  `x**log(x) = x**2` and `x**x = x**2` (logarithms of both sides).
+- Closed forms instead of numerical roots: `atan(x) + atan(2*x) = pi/4` is
+  `(sqrt(17) - 3)/4`, `asin(2*x) = acos(x)` is `sqrt(5)/5`, the negative root
+  of `2**x = x**2` is `-2*LambertW(log(2)/2)/log(2)`; `exp(sin(x)) = 2` by
+  `asin(log(2))`; `sinh(x) = a` is `asinh(a)`, `cosh(x) = a` is
+  `+-acosh(a)` for `a >= 1`.
+- Families of solutions over the integers are joined (`tan(x) = sin(x)` is
+  `pi*k`, `sin(x)**4 + cos(x)**4 = 1/2` is `pi*k/2 + pi/4`):
+  `transcendental.merged_families`.
+- New `transcendental.solve_complex_exponential(f, x)`: the complex
+  solutions of trigonometric and hyperbolic sums rewritten as exponentials
+  (`sin(x) = cos(x)`, `sin(x)**2 = -1`) and of `exp(x) = x + 2` by every
+  branch of Lambert's function, for `solveset` over the complex numbers.
+### Solvers round, task SY (the solve front end and systems)
+
+- Equations with rational powers of several bases are solved over the
+  complex numbers (`solve_equation`, `solveset`, `solve`): the iterated
+  resultant of the equation and the definitions of the powers gives the
+  candidates, and a root of the eliminant is kept where the principal
+  branch of the powers is proved to be the one which vanishes (the values
+  at every other class of branches clearly not zero, at two precisions).
+  `sqrt(2*x + 3) - sqrt(x + 1) = 1` is `{-1, 3}`, `sqrt(x) - sqrt(x - 1) =
+  2` has no solution, `(x + 1)**(1/3) - (x - 1)**(1/3) = 1` is
+  `{2*sqrt(21)/9}`, `x**(1/3) + (x - 2)**(1/3) = 0` has none (the cube
+  root of `-1` is not real); these were `ConditionSet`s. The roots of
+  cubic and quartic factors of the eliminant are `CRootOf`.
+- Systems with radicals of the unknowns over the complex numbers: an
+  unknown for each base, the polynomial system by regular chains, the
+  principal roots kept (`[sqrt(x) + sqrt(y) - 3, sqrt(x) - sqrt(y) - 1]`
+  raised `NotImplementedError`; `[sqrt(x) + y - 1, sqrt(y) + x - 1]` is
+  `{(0, 1), (1, 0), (3/2 - sqrt(5)/2, 3/2 - sqrt(5)/2)}`).
+- Over the complex numbers: `a*x + b + B*exp(c*x + d) = 0` by the branches
+  of Lambert's function (`x + exp(x) = 2`, and so the system `exp(x) = y,
+  x + y = 2`); equations rational in trigonometric and hyperbolic
+  functions of linear arguments through exponentials (SymPy's
+  `_solve_trig1`: `sin(x) = cos(x)`, `tan(x) + cot(x) = 2`, `sin(x/2) =
+  cos(x/3)`); sums of logarithms (`log(x) + log(5/2 - x) = 0` is `{1/2,
+  2}`, `log(x) + log(x + 1) = log(6)` is `{2}`); a root which holds for some
+  values of the parameters only is a `ConditionSet` of the root under its
+  condition (`sqrt(x) = a`: `a**2` where `a = 0` or `-pi/2 < arg(a) <=
+  pi/2`; `4*x*(1 - a*sqrt(x)) = 0`: `0`, and `1/a**2` where `-pi/2 <=
+  arg(a) < pi/2`), not the unsolved equation; where the condition has no
+  closed form it is the equation at the root. The system `x + y = pi/2,
+  sin(x) + sin(y) = 1` is the two families `(2*n*pi, pi/2 - 2*n*pi)` and
+  `(pi/2 + 2*n*pi, -2*n*pi)` (it was unsolved), and `(x + 1)**(1/3) + (x**2
+  - 2)**(1/5) + 1 = 0` has no solution (`solve_equation` gave `None`).
+  `y*(x - exp(y) - 1) = 0, x + y = 1` has the family `(1 + W_n(1),
+  -W_n(1))` beside `(1, 0)` (it was a `ConditionSet`). The assertions of
+  `test_conditional_roots.py`, `test_sympy_issue_31275_sweep_v216_v311.py`
+  and `test_solve_native.py` which asked for the unsolved forms now check
+  these answers.
+- Zeros at the poles of a denominator (found by task IVP): `1/tan(c) = 0`
+  is `pi/2` (`[]` before), `1/tanh(c) = 0` is `I*pi/2`; a root of a factor
+  at a pole of another factor is dropped (`x*cot(x)` had the root `0`,
+  `sin(x)*cot(x)` the roots `0` and `pi`); the system `[-C1/tan(C1*C2),
+  C1**2/sin(C1*C2)**2 - 1]` was `[]` in `solve_system` and `EmptySet` in
+  `solve` (wrong: `(1, pi/2)` is a solution), now `None` and the unsolved
+  `ConditionSet`, and `solve_system(..., principal=True)` gives the
+  principal values `[{C1: -1, C2: -pi/2}, {C1: 1, C2: pi/2}]` as SymPy's
+  `solve` does. New `solvers.solvers.poles_as_zeros`.
+- An equation which is `nan` holds nowhere in `solve_system` (`[nan]` had
+  the solution `{}`, `[nan, x - 1]` the solution `x = 1`, and a value which
+  made an equation `nan` after the substitution was taken as solving it:
+  the initial value problem `y'' = 2*y*y'`, `y(0) = 0`, `y'(0) = 1` lost
+  `tan(x)` after the zeros at poles above).
+- `solve_system` solves an equation which is no polynomial when it has one
+  unknown and finitely many solutions (`[C2 + log(-C1), C2 + log(1 - C1) -
+  log(2)]` is `C1 = -1, C2 = 0`, `None` before); new options
+  `solve_system(..., principal=True)` and `solve_equation(...,
+  cases=False, every_branch=True)` (`-sqrt(2*C1) - c = 0` gives `c**2/2`,
+  the root where `c <= 0`, which `cases=False` drops as SymPy does).
+- The families of solutions of a system which lie inside another one are
+  dropped (`(1, 0, z)` beside `(1, y, z)` for `[(x - 1)*y, (x - 1)*z]`, in
+  `solve` and `solve_system`; new `solvers.solvers.contained_family`), and
+  a real cylindrical description which pins every unknown is a set of
+  points (`{(1, 1, 1)}` for `x**2 + y**2 + z**2 = 3, x + y + z = 3, x*y +
+  y*z + z*x = 3` over the reals).
 
 ### Changed (Schanuel's conjecture assumed by default)
 

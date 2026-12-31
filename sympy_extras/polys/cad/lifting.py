@@ -146,7 +146,10 @@ class CAD:
     """
 
     def __init__(self, gens: Sequence[Expr], polys: list[Poly], projection: list[list[Poly]],
-                 method: str, levels: list[list[CADCell]]) -> None:
+                 method: str, levels: list[list[CADCell]], lifting: Optional[Lifting] = None) -> None:
+        #: the lifting which built the cells, for the stacks which a partial
+        #: decomposition did not build (``None`` when it is not kept)
+        self.lifting: Optional[Lifting] = lifting
         self.gens: tuple[Expr, ...] = tuple(gens)
         self.polys: list[Poly] = polys
         self.projection: list[list[Poly]] = projection

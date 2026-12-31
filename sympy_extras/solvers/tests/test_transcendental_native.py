@@ -127,9 +127,14 @@ def test_unreducible_native() -> None:
 def test_negative_bases_are_not_exponentials() -> None:
     # (-1)**x was rewritten exp(x*log(-1)) = exp(I*pi*x): the solutions of
     # (-1)**x = 1 came out as {0}, without 2, 4, ..., and (-2)**x = 4 had
-    # none (x = 2 is one); a power of a negative base is not reduced
-    assert solve_transcendental(Eq((-1)**x - 1, 0), x) is None
-    assert solve_transcendental(Eq((-2)**x - 4, 0), x) is None
+    # none (x = 2 is one); a power of a negative base is not reduced as an
+    # exponential, it is real at the integers only (solvers round, task TE:
+    # these were left unsolved, None)
+    found = solve_transcendental(Eq((-1)**x - 1, 0), x)
+    assert isinstance(found, ImageSet) and found.base_sets == (Integers,)
+    assert found.image == 2*found.variables[0]
+    assert solve_transcendental(Eq((-2)**x - 4, 0), x) == finite_set(Integer(2))
+    assert solve_transcendental(Eq((-2)**x - 8, 0), x) == EmptySet
     assert solve_transcendental(Eq(2**x - 4, 0), x) == finite_set(Integer(2))
 
 

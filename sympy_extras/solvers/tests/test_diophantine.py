@@ -289,10 +289,11 @@ def test_general_pythagorean() -> None:
     a, b, c, d = [Symbol(name, integer=True) for name in 'abcd']
     family = diop_general_pythagorean(a**2 + b**2 + c**2 - d**2)
     assert to_sympy(family[0]) == sympy_dio.diop_general_pythagorean(to_sympy(a**2 + b**2 + c**2 - d**2))[0]
+    # diophantine gives the complete families of the quaternary cone (solvers round, task DQ), not SymPy's
+    # (each family solves the equation identically; the completeness is checked in test_solvers_round_DQ.py)
     for eq in [x**2 + 4*y**2 + 9*z**2 - w**2, 4*x**2 + y**2 + z**2 - w**2]:
-        (solution,) = diophantine(eq)
-        for v in instances(solution, 2):
-            assert integer(to_expr(eq.subs(dict(zip((w, x, y, z), map(Integer, v)))))) == 0
+        for solution in diophantine(eq):
+            assert expand(to_expr(eq.subs(dict(zip((w, x, y, z), solution))))) == 0
 
 
 def test_univariate_and_denominators() -> None:
@@ -504,15 +505,15 @@ def test_assumptions_on_projective_families() -> None:
     assert all(a*a + a*b - c*c == 0 for a, b, c in found)
     positive = {(a, b, c) for a, b, c in product(range(1, 11), repeat=3) if a*a + a*b == c*c}
     assert (1, 3, 2) in positive and positive <= found
-    # the same filter on SymPy's general Pythagorean family, which has no such factor: with d < 0 the
-    # family d = m1**2 + m2**2 + m3**2 was dropped and (1, 2, 2, -3) lost
+    # SymPy's general Pythagorean family had no such factor: with d < 0 the family d = m1**2 + m2**2 + m3**2 was
+    # dropped and (1, 2, 2, -3) lost; the quaternary cone families (solvers round, task DQ) have a free sign
     a, b, c = [Symbol(name, integer=True) for name in 'abc']
     dn = Symbol('d', integer=True, negative=True)
-    (family,) = diophantine(a**2 + b**2 + c**2 - dn**2)
-    assert family[3].is_nonpositive
-    assert (1, 2, 2, -3) in set(instances(family, 3)) or (2, 1, 2, -3) in set(instances(family, 3))
-    for v in instances(family, 3):
-        assert v[0]**2 + v[1]**2 + v[2]**2 == v[3]**2
+    families = diophantine(a**2 + b**2 + c**2 - dn**2)
+    assert any((1, 2, 2, -3) in set(instances(family, 3)) for family in families)
+    for family in families:
+        for v in instances(family, 2):
+            assert v[0]**2 + v[1]**2 + v[2]**2 == v[3]**2
 
 
 def test_parameters_avoid_every_unknown() -> None:

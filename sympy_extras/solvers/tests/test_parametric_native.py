@@ -74,7 +74,9 @@ def test_the_cases_of_a_linear_and_of_a_quadratic_equation() -> None:
 
 def test_systems() -> None:
     cases = parametric_cases([a*x + y - 1, x + a*y - 1], [x, y])
-    assert str(cases) == '[ParametricCase(Eq(a, 1), {(1 - y, y)}), ParametricCase(Ne(a + 1, 0), {(1/(a + 1), 1/(a + 1))})]'
+    # the cases are disjoint (solvers round, task PC): a = 1 is not in the case of the point any more
+    assert str(cases) == \
+        '[ParametricCase(Ne(a - 1, 0) & Ne(a + 1, 0), {(1/(a + 1), 1/(a + 1))}), ParametricCase(Eq(a, 1), {(1 - y, y)})]'
     _check([a*x + y - 1, x + a*y - 1], [x, y], [a])
     _check([x**2 - a, x*y - b], [x, y], [a, b])
     _check([a*x*y - 1, x - b*y], [x, y], [a, b])
@@ -83,9 +85,13 @@ def test_systems() -> None:
 def test_inequations_and_higher_degrees() -> None:
     [case] = parametric_cases([a*x - b], [x], inequations=[b])
     assert str(case.condition) == 'Ne(a, 0) & Ne(b, 0)' and str(case.solutions) == '{(b/a,)}'
-    [cubic] = parametric_cases([x**3 - a], [x])
+    # a cubic is solved by radicals (solvers round, task PC); radicals=False keeps the equation
+    [cubic] = parametric_cases([x**3 - a], [x], radicals=False)
     assert cubic.solutions is None and cubic.equations == [x**3 - a]
     assert str(cubic) == 'ParametricCase(True, [Eq(-a + x**3, 0)])' and str(cubic.as_formula()) == 'Eq(-a + x**3, 0)'
+    [cubic] = parametric_cases([x**3 - a], [x])
+    assert str(cubic) == 'ParametricCase(True, {(a**(1/3),), (a**(1/3)*(-1/2 - sqrt(3)*I/2),), ' \
+        '(a**(1/3)*(-1/2 + sqrt(3)*I/2),)})'
     # the parameters given: the other symbols are unknowns' coefficients no more
     cases = parametric_cases([a*x - b], [x], parameters=[a, b])
     assert all(isinstance(case, ParametricCase) for case in cases) and len(cases) == 2
