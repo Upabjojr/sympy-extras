@@ -120,21 +120,25 @@ Examples
 >>> from sympy_extras.integrals.divergence import integral_divergence
 >>> x, a, b = symbols('x a b')
 >>> integral_divergence(1/x, (x, -1, 1))
-Divergence(singularity at x = 0 from the left: the integrand is -1/x, ...)
+Divergence(singularity at 0 from the right: the integrand is asymptotic to 1/x)
 >>> integral_divergence(cos(x), (x, 0, oo)).kind
-'oscillation'
+oscillation
 >>> integral_divergence(a*sin(x) + b*cos(x), (x, -oo, 1)).condition
-...
+Ne(a, 0) | Ne(b, 0)
 >>> integral_divergence(sin(x)/x, (x, 0, oo)) is None
 True
 """
 from __future__ import annotations
 
+import decimal
 import math
+from fractions import Fraction
 from typing import Final, Optional, Sequence
 
+import mpmath
+
 from sympy_extras._numeric import reliable_complex
-from sympy_extras._timeout import attempt
+from sympy_extras._timeout import attempt, clock
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
 from sympy_extras.calculus.util import periodicity
@@ -147,16 +151,17 @@ from sympy_extras.core.function import diff, expand, expand_log
 from sympy_extras.core.limits import limit
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, or_, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import I, Integer, Rational, nan, oo, zoo
+from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.numbers import Float, I, Integer, Rational, nan, number_from_fraction, oo, pi, zoo
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import eq, ge, gt, ne
+from sympy_extras.core.relational import Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import re
 from sympy_extras.functions.elementary.exponential import Exp, exp, log
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
 from sympy_extras.functions.elementary.piecewise import Piecewise
-from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly
@@ -304,20 +309,20 @@ def _log_polynomial(coefficient: Expr, h: Symbol) -> Optional[tuple[Expr, int]]:
         return coefficient, 0
     expanded = expand_log(coefficient, force=True)
     marker = Dummy('L')
-    replaced = expanded.xreplace({log(h): marker})
+    replaced = _replaced(expanded, {log(h): marker})
     if replaced.has(h) or replaced.has(AccumBounds):
         return None
+    numerator, denominator = together(replaced).as_numer_denom()
     try:
-        poly = Poly(expand(replaced), marker)
+        above, below = Poly(expand(numerator), marker), Poly(expand(denominator), marker)
     except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
         return None
-    k = poly.degree()
-    if k < 0:
+    if above.degree() < 0 or below.degree() < 0:
         return None
-    top = poly.LC()
+    top = above.LC() / below.LC()
     if top.has(h) or top == S.Zero:
         return None
-    return top, k
+    return top, above.degree() - below.degree()
 
 
 def _core_leading(e: Expr, h: Symbol) -> Optional[tuple[Expr, Expr, int]]:
@@ -502,8 +507,43 @@ def _amplitude(lam: Expr, R: Expr, u: Symbol, assumptions: Assumptions) -> Optio
         exponent_denominator = together(found[1]).as_numer_denom()[1]
         valid = and_(ne(numerator, 0), ne(denominator, 0), ne(exponent_denominator, 0))
     c, p, k = coefficient, found[1], found[2]
+    if p.is_number and not isinstance(re(p), Rational):
+        # an exponent whose real part is not a rational number: its
+        # comparisons with 0 and -1 would rest on a numerical value
+        return None
     # R(u) = c*h**p*log(h)**k with h = 1/u: c*(-1)**k*u**(-p)*log(u)**k
     return _Term(lam, c * Integer(-1)**k, -p, k, valid)
+
+
+def _decided_numbers(amplitudes: Sequence[_Term]) -> Optional[list[_Term]]:
+    """The terms with their numerical data proved: a coefficient which is a
+    number proved not zero (a term proved zero is dropped), the real part
+    of a numerical ``lam`` either structurally ``0`` or of a proved sign,
+    and two numerical ``lam`` proved different; ``None`` when a hidden
+    zero could decide the verdict (``sin(1)**2 + cos(1)**2 - 1``)."""
+    kept: list[_Term] = []
+    for term in amplitudes:
+        if term.coefficient.is_number:
+            value = reliable_complex(term.coefficient, 20)
+            if value is None:
+                return None
+            if value == 0:
+                continue
+        if term.lam.is_number:
+            real = re(term.lam)
+            if real != S.Zero and not isinstance(real, Rational):
+                value = reliable_complex(real, 20)
+                if value is None or value == 0:
+                    return None
+        kept.append(term)
+    for i, first in enumerate(kept):
+        for second in kept[i + 1:]:
+            difference = expand(first.lam - second.lam)
+            if difference.is_number:
+                value = reliable_complex(difference, 20)
+                if value is None or value == 0:
+                    return None
+    return kept
 
 
 def _strong(term: _Term) -> Boolean:
@@ -535,6 +575,29 @@ def _bad(term: _Term) -> Boolean:
     return or_(gt(lam_real, 0), and_(eq(lam_real, 0), oscillating), and_(eq(term.lam, 0), level))
 
 
+_RELATIONS: Final = {'==': eq, '!=': ne, '<': lt, '<=': le, '>': gt, '>=': ge}
+_FLIPPED: Final = {'==': '==', '!=': '!=', '<': '>', '<=': '>=', '>': '<', '>=': '<='}
+
+
+def _tidy(condition: Boolean) -> Boolean:
+    """The relations of a condition written with the numbers on the right
+    and no leading minus sign: ``re(v) <= 7`` for ``re(v) - 7 <= 0``."""
+    rule: dict[Basic, Basic] = {}
+    for node in condition.atoms(Relational):
+        if not isinstance(node, Relational):
+            continue
+        difference = expand(node.lhs - node.rhs)
+        number, rest = difference.as_coeff_Add()
+        constant: Expr = number
+        if rest == S.Zero:
+            continue
+        op = node.rel_op
+        if rest.could_extract_minus_sign():
+            rest, constant, op = -rest, -constant, _FLIPPED[op]
+        rule[node] = _RELATIONS[op](rest, -constant)
+    return _replaced_boolean(condition, rule) if rule else condition
+
+
 def _simplified(condition: Boolean, assumptions: Assumptions) -> Optional[Boolean]:
     """The condition decided or simplified under the assumptions: ``true``,
     ``None`` for ``false``, or the simplest form found."""
@@ -550,16 +613,30 @@ def _simplified(condition: Boolean, assumptions: Assumptions) -> Optional[Boolea
     if isinstance(simpler, Boolean) and not isinstance(simpler, BooleanTrue):
         if isinstance(simpler, BooleanFalse):
             return None
-        return simpler
-    return condition
+        return _tidy(simpler)
+    return _tidy(condition)
 
 
-def _nonzero(coefficients: Sequence[Expr]) -> Boolean:
-    """The statement that some coefficient is not zero: ``Ne(p, 0)`` for
-    one of the parameters when the coefficients are linear forms in them
-    with numerical coefficients of full rank (their only common zero is
-    the origin: ``b + I*a`` and ``b - I*a``), the disjunction of the
-    ``Ne(c, 0)`` otherwise."""
+def _nonzero(coefficients: Sequence[Expr]) -> Optional[Boolean]:
+    """The statement that some coefficient is not zero: ``true`` when a
+    number among them is proved not zero (``None`` when a number is not
+    decided), ``Ne(p, 0)`` for one of the parameters when the coefficients
+    are linear forms in them with numerical coefficients of full rank
+    (their only common zero is the origin: ``b + I*a`` and ``b - I*a``),
+    the disjunction of the ``Ne(c, 0)`` otherwise."""
+    symbolic: list[Expr] = []
+    for c in coefficients:
+        if c.is_number:
+            value = reliable_complex(c, 20)
+            if value is None:
+                return None
+            if value != 0:
+                return true
+        else:
+            symbolic.append(c)
+    coefficients = symbolic
+    if not coefficients:
+        return None
     parameters = sorted({s for c in coefficients for s in c.free_symbols if isinstance(s, Symbol)},
                         key=lambda symbol: symbol.name)
     direct = or_(*[ne(c, 0) for c in coefficients])
@@ -596,12 +673,18 @@ def _trigonometric_condition(g: Expr, u: Symbol, terms: Sequence[tuple[Expr, Exp
         base = factor.base if isinstance(factor, Pow) and isinstance(factor.exp, Integer) \
             and factor.exp.p > 0 else factor
         if not base.has(u):
-            statements.append(ne(base, 0))
+            constant = _nonzero([base])
+            if constant is None:
+                return None
+            statements.append(constant)
             continue
         parts = _exponential_terms(base, u)
         if parts is None or any(R.has(u) for _, R in parts):
             return None
-        statements.append(_nonzero([R for _, R in parts]))
+        statement = _nonzero([R for _, R in parts])
+        if statement is None:
+            return None
+        statements.append(statement)
     return and_(*statements)
 
 
@@ -620,6 +703,10 @@ def _exponential_verdict(g: Expr, u: Symbol, assumptions: Assumptions,
         if term is None:
             return None
         amplitudes.append(term)
+    decided = _decided_numbers(amplitudes)
+    if not decided:
+        return None
+    amplitudes = decided
     statements: list[Boolean] = []
     for i, first in enumerate(amplitudes):
         for second in amplitudes[i + 1:]:
@@ -664,9 +751,10 @@ def _comparison_verdict(g: Expr, u: Symbol) -> Optional[_Verdict]:
             continue
         for weight, text in ((u, 'u'), (u * log(u), 'u*log(u)')):
             weighted = weight * part
-            found = attempt(lambda: limit(weighted, u, oo), _budget(0.1), native=True)
+            found = attempt(lambda: limit(weighted, u, oo), _budget(0.05), native=True)
             if found is None or found.free_symbols or found.has(AccumBounds, nan, zoo):
-                continue
+                # no limit (or none found): the weight log(u) does not help
+                break
             if found == S.Zero:
                 continue
             if found in (oo, -oo):
@@ -838,19 +926,122 @@ def _inside(p: Expr, a: Expr, b: Expr, assumptions: Assumptions) -> bool:
     return _is_true(and_(element(t, Reals), gt(t, 0), gt(1 - t, 0)), assumptions)
 
 
+def _exact_guess(value: Fraction) -> Optional[Expr]:
+    """An exact number (rational, radical, multiple of ``pi``) equal to
+    ``value`` to 25 digits, ``None`` when none is found. A guess only: the
+    local analysis at the point is the proof."""
+    from sympy_extras.simplify.simplify import nsimplify
+    with decimal.localcontext() as context:
+        context.prec = 40
+        digits = str(decimal.Decimal(value.numerator) / decimal.Decimal(value.denominator))
+    guess = attempt(lambda: nsimplify(Float(digits, 35), (pi,), tolerance=1e-25), _budget(0.02), native=True)
+    if guess is None or guess.has(Float) or not guess.is_number:
+        return None
+    exact = reliable_complex(guess, 20)
+    approximate = float(value)
+    if exact is None or abs(exact - approximate) > 1e-12 * max(1.0, abs(approximate)):
+        return None
+    return guess
+
+
+def _sign_changes(base: Expr, x: Symbol, lower: float, upper: float) -> list[Expr]:
+    """Exact guesses of the zeros of a real function without parameters
+    at which it changes sign in ``(lower, upper)``: brackets on a grid,
+    bisection on exact rationals evaluated at 128 bits, :func:`_exact_guess`."""
+    count = 96
+
+    def value_at(point: Fraction, bits: int) -> Optional[float]:
+        found = numeric_value(_replaced(base, {x: number_from_fraction(point)}), bits)
+        if found is None or not math.isfinite(abs(complex(found))) \
+                or abs(mpmath.im(found)) > 1e-12 * (1 + abs(found)):
+            return None
+        return float(mpmath.sign(mpmath.re(found)))
+
+    span = Fraction(upper) - Fraction(lower)
+    points = [Fraction(lower) + span * (2 * i + 1) / (2 * count) for i in range(count)]
+    signs = [value_at(point, 64) for point in points]
+    guesses: list[Expr] = []
+    for i in range(count - 1):
+        left, right = signs[i], signs[i + 1]
+        if left is None or right is None or left * right >= 0:
+            continue
+        lo, hi = points[i], points[i + 1]
+        for _ in range(96):
+            middle = (lo + hi) / 2
+            sign = value_at(middle, 128)
+            if sign is None:
+                break
+            if sign == left:
+                lo = middle
+            else:
+                hi = middle
+        guess = _exact_guess((lo + hi) / 2)
+        if guess is not None and guess not in guesses:
+            guesses.append(guess)
+    return guesses
+
+
+def _pole_guesses(f: Expr, x: Symbol, a: Expr, b: Expr) -> list[Expr]:
+    """Exact guesses of the poles of ``f`` without parameters inside a
+    finite range: the sign changes of the bases of its negative powers,
+    the trigonometric functions written in sines and cosines."""
+    if f.free_symbols != {x} or not (a.is_number and b.is_number):
+        return []
+    ends = [reliable_complex(end, 15) for end in (a, b)]
+    if any(end is None or end.imag != 0 for end in ends):
+        return []
+    lower, upper = sorted(end.real for end in ends if end is not None)
+    written = f.rewrite(Sec, Csc, Cot, Tan, Cos)
+    guesses: list[Expr] = []
+    for node in written.atoms(Pow):
+        if not isinstance(node, Pow) or not node.base.has(x) or not (node.exp.is_number and node.exp.is_negative):
+            continue
+        for guess in _sign_changes(node.base, x, lower, upper):
+            if guess not in guesses:
+                guesses.append(guess)
+    return guesses
+
+
 def _interior_points(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> list[Expr]:
+    """Points strictly inside the range where ``f`` may not be integrable:
+    the singularities of :func:`.antiderivative.singularities` (floats
+    among them replaced by exact guesses) and the poles guessed
+    numerically. Whether ``f`` diverges there is for the local analysis
+    to prove."""
     from .antiderivative import singularities
-    facts: list[Boolean] = [] if assumptions is None else _listed(assumptions)
+    facts: list[Boolean] = _listed(assumptions)
     if a.is_extended_real and b.is_extended_real:
         lower, upper = (a, b) if _is_true(gt(b, a), assumptions) else (b, a)
         if lower != -oo:
             facts.append(gt(x, lower))
         if upper != oo:
             facts.append(gt(upper, x))
-    found = attempt(lambda: singularities(f, x, facts), _budget(0.1), native=True)
+    found = attempt(lambda: singularities(f, x, facts), _budget(0.05), native=True)
+    candidates: list[Expr] = []
+    for p in found or []:
+        if p.has(x):
+            continue
+        if p.has(Float):
+            # a root found numerically: an exact guess at its digits
+            from sympy_extras.simplify.simplify import nsimplify
+            point = p
+            guess = attempt(lambda: nsimplify(point, (pi,)), _budget(0.02), native=True)
+            if guess is None or guess.has(Float) or not guess.is_number:
+                continue
+            p = guess
+        if p not in candidates:
+            candidates.append(p)
     if found is None:
-        return []
-    return [p for p in found if not p.has(x) and _inside(p, a, b, assumptions)]
+        for p in attempt(lambda: _pole_guesses(f, x, a, b), _budget(0.05), native=True) or []:
+            if p not in candidates:
+                candidates.append(p)
+    inside = [p for p in candidates if _inside(p, a, b, assumptions)]
+    # the numbers in increasing order (the order of singularities is that of
+    # its sets), the others as found
+    numbers = [(value.real, p) for p in inside if p.is_number
+               for value in [reliable_complex(p, 15)] if value is not None and value.imag == 0]
+    return [p for _, p in sorted(numbers, key=lambda pair: pair[0])] \
+        + [p for p in inside if p not in [q for _, q in numbers]]
 
 
 def _listed(assumptions: Assumptions) -> list[Boolean]:
@@ -901,12 +1092,31 @@ def _points(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> l
     return points
 
 
+def _collect(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions, first: bool) -> list[Divergence]:
+    """The proofs found point by point, within half the time limit; with
+    ``first``, up to the first one without a condition."""
+    if a == b or f == S.Zero:
+        return []
+    found: list[Divergence] = []
+    started = clock()
+    total = _budget(0.5)
+    for point, side, direction in _points(f, x, a, b, assumptions):
+        if total is not None and clock() - started > total:
+            break
+        verdict = local_divergence(f, x, point, side, assumptions, direction)
+        if verdict is None:
+            continue
+        found.append(verdict)
+        if first and isinstance(verdict.condition, BooleanTrue):
+            break
+    return found
+
+
 def divergences(f: ExprLike, limits: tuple[Symbol, ExprLike, ExprLike],
-                assumptions: Assumptions = None, first: bool = False) -> list[Divergence]:
+                assumptions: Assumptions = None) -> list[Divergence]:
     """The proofs found that ``Integral(f, limits)`` diverges, one for each
     point of the range at which it diverges (see the module docstring),
-    each with the condition on the parameters under which it holds;
-    with ``first``, the first proof without a condition only.
+    each with the condition on the parameters under which it holds.
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.integrals.divergence import divergences
@@ -914,21 +1124,7 @@ def divergences(f: ExprLike, limits: tuple[Symbol, ExprLike, ExprLike],
     >>> [(d.point, d.side) for d in divergences(1/((x - 1)*(x - 2)), (x, 0, 3))]
     [(1, '+'), (1, '-'), (2, '+'), (2, '-')]
     """
-    x, a, b = limits[0], to_expr(limits[1]), to_expr(limits[2])
-    f_ = to_expr(f)
-    if a == b or not f_.has(x) and f_ == S.Zero:
-        return []
-    found: list[Divergence] = []
-    for point, side, direction in _points(f_, x, a, b, assumptions):
-        verdict = local_divergence(f_, x, point, side, assumptions, direction)
-        if verdict is None:
-            continue
-        found.append(verdict)
-        if first and isinstance(verdict.condition, BooleanTrue):
-            return [verdict]
-    if first:
-        return []
-    return found
+    return _collect(to_expr(f), limits[0], to_expr(limits[1]), to_expr(limits[2]), assumptions, False)
 
 
 def integral_divergence(f: ExprLike, limits: tuple[Symbol, ExprLike, ExprLike],
@@ -936,7 +1132,7 @@ def integral_divergence(f: ExprLike, limits: tuple[Symbol, ExprLike, ExprLike],
     """A proof that ``Integral(f, limits)`` diverges under the assumptions,
     or ``None`` (it converges, or no proof was found).
 
-    The verdict returned holds without a condition where one exists;
+    The verdict returned holds without a condition where one is found;
     otherwise it is the first one found, whose ``condition`` says where it
     holds (``a*sin(x) + b*cos(x)`` over ``(0, oo)`` diverges unless ``a =
     b = 0``); :func:`divergence_condition` joins the conditions of all the
@@ -947,7 +1143,7 @@ def integral_divergence(f: ExprLike, limits: tuple[Symbol, ExprLike, ExprLike],
     >>> from sympy_extras.integrals.divergence import integral_divergence
     >>> x, v = symbols('x v')
     >>> integral_divergence(log(x)**2, (x, -oo, oo)).kind
-    'growth'
+    growth
     >>> integral_divergence(exp(I*x)*sin(x)/x, (x, -oo, oo)).point
     oo
     >>> integral_divergence(exp(-v*x)*cosh(7*x), (x, 0, oo)).condition
@@ -955,10 +1151,10 @@ def integral_divergence(f: ExprLike, limits: tuple[Symbol, ExprLike, ExprLike],
     >>> integral_divergence(exp(-v*x)*cosh(7*x), (x, 0, oo), [v > 7]) is None
     True
     """
-    unconditional = divergences(f, limits, assumptions, first=True)
-    if unconditional:
-        return unconditional[0]
-    found = divergences(f, limits, assumptions)
+    found = _collect(to_expr(f), limits[0], to_expr(limits[1]), to_expr(limits[2]), assumptions, True)
+    for verdict in found:
+        if isinstance(verdict.condition, BooleanTrue):
+            return verdict
     return found[0] if found else None
 
 
@@ -974,7 +1170,7 @@ def divergence_condition(f: ExprLike, limits: tuple[Symbol, ExprLike, ExprLike],
     >>> from sympy_extras.integrals.divergence import divergence_condition
     >>> x, a, b = symbols('x a b')
     >>> divergence_condition(a*sin(5*x) + b*cos(7*x), (x, -oo, 1))
-    ...
+    Ne(a, 0) | Ne(b, 0)
     """
     found = divergences(f, limits, assumptions)
     return or_(*[verdict.condition for verdict in found])
