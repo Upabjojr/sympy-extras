@@ -1144,7 +1144,7 @@ impl PieceForm {
             known.push((p.to_string().chars().count(), false, p));
         }
         // (the longest first, in the order they were found)
-        known.sort_by(|u, v| v.0.cmp(&u.0));
+        known.sort_by_key(|u| std::cmp::Reverse(u.0));
         for (_, positive, p) in known {
             if p.has(&self.t) && e.has(p) {
                 let kind: Predicate = if positive {
