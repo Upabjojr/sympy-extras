@@ -24,7 +24,8 @@ from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, to
 from sympy_extras.core.relational import gt, ne
 from sympy_extras.functions import Si, bessely, cos, erfc, exp, expint, hyper, log
 from sympy_extras.integrals.conditions import ConditionalValue
-from sympy_extras.integrals.definite import _Integrator, _powers_of_zero
+from sympy_extras.integrals.definite import _Integrator, _powers_of_zero, definite_integral
+from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.meijer_sheets import sector
 from sympy_extras.integrals.meijer_substitutions import _numbers_decided, _roots_in
 from sympy_extras.integrals.meijerint import meijerint_definite, meijerint_inversion
@@ -86,6 +87,22 @@ def test_MD1_quartic_gaussian_of_a_plain_parameter() -> None:
         value = _value(found, {b: v})
         assert value is None or _close(value, expected), (v, value, expected)
     assert _value(found, {b: Integer(1)}) is not None
+
+
+def test_MD1_quartic_gaussian_by_definite_integral() -> None:
+    # sympy/sympy#32178 MD1: definite_integral with a plain b had the continuation for re(b) < 0 and the value of
+    # the theorems under no condition (wrong at b = -I); with that value restricted to re(b) > 0 both are kept,
+    # each where its condition holds
+    b, xr = Symbol('b'), Symbol('x', real=True)
+    found = definite_integral(exp(b*xr**2 - xr**4), (xr, -oo, oo))
+    for v in (Integer(1), Integer(-1), -I, 2 - 3*I):
+        bv = complex(v)
+        expected = 2*_quad(lambda u: mpmath.exp(bv*u**2 - u**4), [0, 1, mpmath.inf])
+        at = as_expr(found.subs(b, v))
+        if v in (Integer(1), Integer(-1), 2 - 3*I):
+            assert not at.has(Integral), (v, at)
+        value = numeric_value(at, 80)
+        assert value is not None and _close(complex(value), expected), (v, value, expected)
 
 
 def test_MD1_cubic_exponent_of_a_real_parameter() -> None:
