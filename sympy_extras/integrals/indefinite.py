@@ -1078,11 +1078,12 @@ def _polylogarithms(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Ex
     had ``-polylog(2, a*t*exp_polar(2*I*pi))``, the form of the Meijer
     route on the Riemann surface of the logarithm)."""
     from .logarithmic import logarithm_power_times_rational
-    from .risch.polylogarithms import dilog_antiderivative
-    if f.has(Log, Atan, Acot, Atanh, Acoth):
+    from .risch.polylogarithms import polylog_antiderivative
+    if f.has(Log, Atan, Acot, Atanh, Acoth, PolyLog):
         # Baddoura's decision procedure for elementary functions and
-        # dilogarithms (integration round 31, task S3)
-        found = attempt(lambda: dilog_antiderivative(f, x), _budget(), native=True)
+        # dilogarithms (integration round 31, task S3), then the
+        # polylogarithms of higher weight (round 32, task PL)
+        found = attempt(lambda: polylog_antiderivative(f, x), _budget(), native=True)
         if found is not None:
             return found
     if not f.has(Log):
@@ -1115,6 +1116,15 @@ def _trigonometric_elliptic(f: Expr, x: Symbol, assumptions: Assumptions) -> Opt
     cosines times one square root (integration round 31, task L2)."""
     from .elliptic_trigonometric import trigonometric_elliptic_antiderivative
     return attempt(lambda: trigonometric_elliptic_antiderivative(f, x), _long_budget(), native=True)
+
+
+def _primitive_by_parts(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """The elementary part of the Risch algorithm plus a remainder in
+    special functions, for logarithms and inverse trigonometric or
+    hyperbolic functions times algebraic functions (integration round 32,
+    task RTL)."""
+    from .primitive_parts import primitive_by_parts
+    return attempt(lambda: primitive_by_parts(f, x, assumptions), _long_budget(), native=True)
 
 
 def _elliptic(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
@@ -1669,7 +1679,7 @@ METHODS: list[tuple[str, Method]] = [
     ('symbolic powers', _symbolic_powers), ('shifted', _shifted),
     ('risch', _risch), ('error functions', _error_functions), ('logarithmic integrals', _logarithmic_integrals),
     ('polylogarithms', _polylogarithms), ('trager', _trager), ('binomial', _binomial),
-    ('trigonometric elliptic', _trigonometric_elliptic), ('elliptic', _elliptic), ('rewriting', _rewriting), ('heurisch', _heurisch), ('rewritten heurisch', _rewritten_heurisch),
+    ('trigonometric elliptic', _trigonometric_elliptic), ('elliptic', _elliptic), ('primitive by parts', _primitive_by_parts), ('rewriting', _rewriting), ('heurisch', _heurisch), ('rewritten heurisch', _rewritten_heurisch),
     ('manual', _manual), ('meijer', _meijer)]
 
 
@@ -2017,7 +2027,15 @@ def _indefinite(f: Expr, x: Symbol, assumptions: Assumptions, special_values: bo
         return with_order
     found = verified_antiderivative(f, x, assumptions)
     if found is None:
-        return Integral(f, x)
+        # the elementary part which the Risch algorithm splits off a
+        # nonelementary integral, and the rest by the methods or left
+        # unevaluated (integration round 32, task RX)
+        split = _risch_partial(f, x, assumptions)
+        if split is None:
+            return Integral(f, x)
+        if is_unevaluated(split):
+            return split
+        found = (split, 'risch partial')
     if not special_values:
         return found[0]
     parameters = sorted((s for s in f.free_symbols if s != x), key=lambda s: s.name)
@@ -2039,6 +2057,44 @@ def _indefinite(f: Expr, x: Symbol, assumptions: Assumptions, special_values: bo
     return with_kernel_values(value, [f], parameters, assumptions,
                               lambda at, statements: _indefinite(at[0], x, statements, True, False),
                               lambda at: defined_problem(at[0], [x]), sympy_style=sympy_style, keep_unevaluated=False)
+
+
+def _risch_partial(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """When no method integrates ``f``: ``g + G`` with ``(g, h)`` the split
+    of :func:`~.risch.risch.risch_integrate_partial` (``f == D(g) + h``,
+    ``h`` proved to have no elementary integral) and ``G`` the
+    antiderivative of ``h`` by the methods (special functions), checked
+    against ``f``; otherwise ``g`` plus the antiderivatives of the terms of
+    ``h`` which the methods find (four terms at most) and the unevaluated
+    ``Integral`` of the others; ``None`` when the Risch algorithm splits
+    nothing off."""
+    from .risch.risch import risch_integrate_partial
+    split = attempt(lambda: risch_integrate_partial(f, x), _budget(), native=True)
+    if split is None:
+        return None
+    g, h = split
+    rest = verified_antiderivative(h, x, assumptions)
+    if rest is not None:
+        total = add(g, rest[0])
+        if is_antiderivative(total, f, x, assumptions) is True:
+            return total
+    # the terms of h which the methods integrate (exp(x**2) in erfi), the
+    # others unevaluated
+    terms = Add.make_args(h)
+    found: list[Expr] = []
+    left: list[Expr] = []
+    for term in terms if 1 < len(terms) <= 4 else ():
+        antiderivative = verified_antiderivative(as_expr(term), x, assumptions)
+        if antiderivative is None:
+            left.append(as_expr(term))
+        else:
+            found.append(antiderivative[0])
+    if not found:
+        return add(g, Integral(h, x))
+    if not left:
+        total = add(g, *found)
+        return total if is_antiderivative(total, f, x, assumptions) is True else add(g, Integral(h, x))
+    return add(g, *found, Integral(add(*left), x))
 
 
 def _vanishing_leading_coefficients(e: Expr, x: Symbol) -> list[Expr]:

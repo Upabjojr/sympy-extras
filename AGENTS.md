@@ -436,6 +436,11 @@ sympy_extras/
         transformations.py   frullani, glasser, transformation_integral: Frullani's theorem, Glasser's master theorem
                              (native: the native limits and partial fractions; the transformed integral by definite)
         transformations_sympy.py the SymPy face of transformations
+        branchcuts.py        cut_arguments, cut_points, side_limit, continuous_definite_integral, complex_valued:
+                             complex integrands over a real range, the antiderivative made continuous along the
+                             range at the exact crossings of its branch cuts (Jeffrey's rectification; native)
+        primitive_parts.py   primitive_by_parts: the elementary part of the Risch algorithm plus a remainder in
+                             special functions (asin(x**2), sqrt(x)*asin(x)) (native; a method of indefinite)
         antiderivative.py    antiderivative_integral, principal_value_integral, finite_part_integral, singularities,
                              discontinuities, one_sided_limit: antiderivatives evaluated by one-sided limits at every
                              discontinuity (native: the native solve, ask and limits; the antiderivative a typed step,
@@ -525,6 +530,17 @@ sympy_extras/
             radical_tower.py integrate_radical_tower: one radical whose radicand mixes the generators (sqrt(x + exp(x))):
                              the components in its powers, a Risch DE each, logarithms of residues and S-units for
                              square roots, nonelementary proofs (native; called by integrate_algebraic)
+            mixed_exponential.py integrate_mixed_radicals, integrate_exponential_of_radical,
+                             mixed_exponential_antiderivative: several radicands mixing x with the top monomial
+                             (Kummer components); exp(r*y**s) over a Kummer field, a Risch DE in L (native; called
+                             by algebraic_exponential)
+            mixed_primitive.py integrate_mixed_arcs: inverse trigonometric and hyperbolic functions of different
+                             arguments together, radicals of the primitive towers (native)
+            primitive_fractions.py integrate_fraction: the fractions of a primitive level with radicals in the
+                             tower (native; used by mixed_primitive)
+            higher_polylogarithms.py higher_polylog_integrate, higher_polylog_antiderivative, real_forms:
+                             antiderivatives with Li3 and higher (answers only, no verdict beyond weight 2)
+                             (native; called by polylogarithms.polylog_integrate)
             polymatrix.py    FieldMatrix: immutable matrices over the field of the tower, rref, nullspace (native)
             hyperbolic.py    the exponential forms of sinh, cosh, tanh, ... for the tower and the rewriting of an
                              antiderivative back through them (native)

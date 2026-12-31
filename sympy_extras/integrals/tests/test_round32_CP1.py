@@ -207,3 +207,16 @@ def test_complex_valued() -> None:
     assert not complex_valued(atan(z)/(z*sqrt(z*(z + 1))), z, S.Zero, S.One)
     assert not complex_valued(acoth(z), z, Integer(2), oo)
     assert not complex_valued(log(z + Symbol('a')), z, S.Zero, S.One)
+
+
+def test_antiderivative_integral_of_a_complex_integrand() -> None:
+    # the bugs: antiderivative_integral missed the cut of asinh(z - 2*I) at
+    # 0 and gave asinh(1 - 2*I) + asinh(1 + 2*I), about 2.94, for the
+    # integral over (-1, 1), whose value is 0.3048; and a finite value for
+    # the divergent integral of in1638a (the limit of atan at its branch
+    # point I was taken finite)
+    from sympy_extras.integrals.antiderivative import antiderivative_integral
+    found = antiderivative_integral(1/sqrt(1 - (I*z + 2)**2), z, -S.One, S.One)
+    assert found is not None
+    _close(found.value, 0.304787694886737)
+    assert antiderivative_integral(-z/((z - 1)*sqrt(-I*z + 1)), z, S.Zero, S.One) is None

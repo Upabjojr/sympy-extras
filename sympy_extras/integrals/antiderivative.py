@@ -1297,6 +1297,19 @@ def antiderivative_integral(f: Expr, x: Symbol, a: ExprLike, b: ExprLike,
     prepared = _prepared(f, x, a_, b_, assumptions, late, known, step)
     if prepared is None:
         return None
+    if not (f.free_symbols - {x}) and a_.is_number and b_.is_number:
+        from .branchcuts import complex_valued, continuous_definite_integral
+        if complex_valued(f, x, a_, b_):
+            # a complex integrand over a real range: the branch cuts of its
+            # antiderivative, crossed along the range, are found exactly
+            # and the antiderivative is made continuous (integration round
+            # 32, task CP1; the bugs: asinh(1 - 2*I) + asinh(1 + 2*I), about
+            # 2.94, for 1/sqrt(1 - (I*x + 2)**2) over (-1, 1), whose value
+            # is 0.3048, the cut of asinh at 0 missed; a finite value for the
+            # divergent -x/((x - 1)*sqrt(1 - I*x)) over (0, 1), the limit
+            # of atan at its branch point I taken finite)
+            value = continuous_definite_integral(f, x, a_, b_, prepared, assumptions)
+            return None if value is None else ConditionalValue(value)
     F = real_logarithms(_on_the_real_line(prepared, x, a_, b_), x)
     more = _cut_points(f, F, x, a_, b_, assumptions)
     if more is None:
