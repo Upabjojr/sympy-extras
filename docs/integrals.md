@@ -741,6 +741,27 @@ The driver tries, after the Mellin method and the residues:
   value (Hardy, *Divergent series*, ch. 4-5). The module is native, on
   the core; `sympy_extras.integrals.summability_sympy` is its face on
   SymPy objects.
+- **Proofs of divergence** (`sympy_extras.integrals.divergence`, native on
+  the core, not a method of the driver: see `conventions.md`, "Proved
+  divergence verdicts"): `integral_divergence(f, (x, a, b), assumptions)`
+  proves that an integral diverges and says where and how (a
+  `Divergence` with the point, the side, the kind `'singularity'`,
+  `'growth'` or `'oscillation'`, the condition on the parameters and the
+  leading behaviour), or gives `None`; it never calls a convergent integral
+  divergent, `sin(x)/x` over `(0, oo)` included. Each end and each
+  singularity inside the range is moved to a tail `Integral(g(u), (u, U,
+  oo))`, `g` is written as a sum of `exp(lam*u)*R(u)` with `R` of leading
+  term `c*u**alpha*log(u)**k`, and the integral diverges exactly when some
+  term has `re(lam) > 0`, or `re(lam) = 0` and `(re(alpha), k) >= (0, 0)`,
+  or `lam = 0` and `re(alpha) >= -1` (`alpha = -1` with `k >= -1`): the
+  increments over `[X, X + t]` of the dominant terms do not tend to 0
+  (Cauchy's criterion), the others converge (Dirichlet's test).
+  `cos(x)`, `a*sin(x) + b*cos(x)` (unless `a = b = 0`), `x**2*sin(x)**2/(x**2
+  + 1)`, `exp(-v*x)*cosh(7*x)` for `re(v) <= 7`, `1/(sin(z) - 1/2)` over
+  `(0, 1)` and `exp(1/x)` near `0` diverge; periodic integrands which are
+  not zero (`atan(tan(x))`) and comparisons with `1/u` and `1/(u*log(u))`
+  by Gruntz's limits cover the rest. `divergences` lists every point,
+  `divergence_condition` joins their conditions.
 - **Radicals of quadratics** (`sympy_extras.integrals.radicals`, native on
   the core; its SymPy face `sympy_extras.integrals.radicals_sympy`): the
   real antiderivatives of `x**n * Q**(m/2)`, `Q` a quadratic and `m` odd,

@@ -553,6 +553,10 @@ sympy_extras/
         summability.py       summable_integral, oscillatory_tail: Abel, Cesàro and Gaussian means of divergent
                              oscillatory integrals (native: the native limits; the regularised integrals by definite)
         summability_sympy.py the SymPy face of summability
+        divergence.py        integral_divergence, divergences, local_divergence, divergence_condition, Divergence: proofs
+                             that a definite integral diverges (the point, the side, the kind, the condition on the
+                             parameters), by the exponential terms of the tail at each point, periodicity and Gruntz
+                             comparisons; not called by definite (native)
         axisymmetric.py      region integrals with a rotational symmetry (bodies and surfaces of revolution) reduced to their
                              profile (native: the native cancel, numerical comparison and Gram–Schmidt process, PORTED FROM
                              SYMPY; the profile integral by the native regions, with the integrator given)
