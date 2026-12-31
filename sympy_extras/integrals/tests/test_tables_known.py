@@ -20,7 +20,8 @@ x = symbols('x')
 
 def _frequency(entry: TableEntry, sample: dict[Wild, Expr]) -> float:
     """The largest scale of the oscillation, for ``quadosc``."""
-    scales = [abs(float(v)) for v in sample.values() if as_expr(v).is_number] + [1.0]
+    # (a sample may be imaginary: erf(I*k*sqrt(x)), integration round 32, task MG1)
+    scales = [abs(complex(v)) for v in sample.values() if as_expr(v).is_number] + [1.0]
     return max(scales)
 
 

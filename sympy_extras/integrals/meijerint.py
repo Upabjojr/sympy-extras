@@ -3653,7 +3653,11 @@ def named_g_functions(e: Expr) -> Expr:
         assert isinstance(node, MeijerG)
         b1, b2 = node.bm
         z = _expr(unpolarify(node.argument))
-        return 2 * z**((b1 + b2) / 2) * besselk(b1 - b2, 2 * sqrt(z))
+        # K is even in its order (DLMF 10.27.3): the order without a minus sign
+        order = _expr(b1 - b2)
+        if order.could_extract_minus_sign():
+            order = -order
+        return 2 * z**((b1 + b2) / 2) * besselk(order, 2 * sqrt(z))
     return _expr(e.replace(query, value))
 
 

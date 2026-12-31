@@ -892,7 +892,8 @@ class Match:
         if self.kernel.parity != 0 and ask(beta > 0, assumptions) is not True \
                 and (beta.is_extended_real or ask(element(beta, Reals), assumptions) is True):
             if self.kernel.parity < 0:
-                constant = constant * beta / Abs(beta)
+                # sign(beta) as beta/sqrt(beta**2), which cancels with the base below
+                constant = constant * beta / sqrt(beta**2)
             # |beta|**(-s/g) as (beta**2)**(-s/(2 g)): the expansions of the
             # G-function on both sides of its unit circle are then the same
             # expression, where Abs(b)**2 and Abs(b**2) stayed apart (the bug:
