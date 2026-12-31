@@ -48,6 +48,7 @@ function (see AGENTS.md).
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
 | [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
 | [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
+| [The accuracy of `Integral.evalf`](#the-accuracy-of-integralevalf) | each part right to the digits given, relative to itself; an inner integral checked as the outer one | SymPy's absolute error, `mpmath.quad` for an inner integral |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable (and the Meijer G antiderivatives for negative parameters) | a real variable, positive parameters |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
 | [Divergent integrals over regions](#divergent-integrals-over-regions) | `oo` or `-oo` for an integrand of one sign, unevaluated otherwise | none |
@@ -1933,6 +1934,41 @@ integrate the delta.
 Integral(x**3*DiracDelta(x - 2), (x, 0, 3.0))
 >>> Integral(x**3*DiracDelta(x - 2), x, 0, 3).doit()
 8
+
+```
+
+### The accuracy of `Integral.evalf`
+
+The value of `Integral.evalf` has the digits asked for, relative to the
+size of each part (a part below `2**-prec` times the modulus counts as
+rounding noise of the other, the convention of the core's `evalf`). mpmath's
+tanh-sinh quadrature stops at an absolute error `2**-prec` and caps its
+error estimate at 1, and SymPy takes that absolute error for a relative
+accuracy: a value of `10**-60` had 7 right digits of 15, and SymPy gives
+`50!` without a digit (sympy/sympy#32168 EB1). Here each part is integrated
+on its own, the integrand scaled by a power of two to a value of about 1
+(its size estimated by a quadrature of low degree, whose nodes the full
+quadrature reuses), and the confirmation at a higher precision compares the
+parts relatively. When the precision cannot be reached the integral is left
+unevaluated, as before.
+
+A definite integral inside the integrand of another, depending on the
+outer variable, is computed at each node by the same quadrature (its kinks
+as nodes, its accuracy estimated), its confirmation being that of the outer
+integral; where it has no accurate value the outer integral has none.
+SymPy's `lambdify` (and this library before) used a plain `mpmath.quad`
+with no check, by which
+`Integral(Integral(sqrt(Abs(y - x)), (y, 0, 1)), (x, 0, 1)).evalf()` was
+`0.533288722365201` for `8/15`. The alternative, faster but wrong at a kink
+of the inner integrand, is that plain quadrature.
+
+```python
+>>> from sympy_extras.functions import exp
+>>> from sympy_extras.integrals.integral import Integral
+>>> Integral(exp(-x**2)/10**60, x, 0, 2).evalf()
+8.82081390762422e-61
+>>> Integral(exp(-x)*x**50, x, 0, oo).evalf(20)
+3.0414093201713378044e+64
 
 ```
 

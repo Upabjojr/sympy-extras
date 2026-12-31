@@ -6,7 +6,10 @@ integrand evaluated by the numerical rules of the core's nodes, at
 increasing working precision until the accuracy estimated from the
 largest value of the integrand and the error of the quadrature reaches
 the precision asked for (or the largest precision, twice the asked one
-and at least 333 bits, SymPy's ``maxprec`` of ``evalf``).
+and at least 333 bits, SymPy's ``maxprec`` of ``evalf``). Unlike SymPy,
+the accuracy is relative to each part of the value (SymPy takes mpmath's
+absolute error for a relative accuracy, sympy/sympy#32168 EB1), each part
+integrated on its own with the integrand scaled to a value of about 1.
 
 References
 ==========
@@ -20,7 +23,8 @@ References
 # see sympy_extras/LICENSE-SymPy.
 # Changes: strict typing; mpmath numbers instead of SymPy's mpf tuples;
 # the integrand compiled by the numerical rules of the core's nodes; no
-# oscillatory quadrature option (``quad='osc'``); None when not evaluable.
+# oscillatory quadrature option (``quad='osc'``); None when not evaluable;
+# the accuracy relative to each part, the parts integrated apart, scaled.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
@@ -165,12 +169,17 @@ def _kinks(f: Expr, x: Symbol, prec: int, lo: mpmath.mpf, hi: mpmath.mpf) -> lis
     return points
 
 
-def _quadrature(h: Callable[[mpmath.mpf], mpmath.mpc], nodes: list[mpmath.mpf]) -> Optional[tuple[mpmath.mpc, mpmath.mpf]]:
+def _quadrature(h: Callable[[mpmath.mpf], mpmath.mpc], nodes: list[mpmath.mpf],
+                maxdegree: Optional[int] = None) -> Optional[tuple[mpmath.mpc, mpmath.mpf]]:
     """mpmath's tanh-sinh quadrature of ``h`` over the pieces between the
-    ``nodes`` with its error estimate; ``None`` when ``h`` fails at a point
-    or the value is not finite."""
+    ``nodes`` with its error estimate (of degree at most ``maxdegree``,
+    mpmath's own limit when ``None``); ``None`` when ``h`` fails at a
+    point or the value is not finite."""
     try:
-        result, error = mpmath.quad(h, nodes, method='tanh-sinh', error=True)
+        if maxdegree is None:
+            result, error = mpmath.quad(h, nodes, method='tanh-sinh', error=True)
+        else:
+            result, error = mpmath.quad(h, nodes, method='tanh-sinh', error=True, maxdegree=maxdegree)
     except (ValueError, TypeError, ZeroDivisionError, OverflowError, NotImplementedError,
             mpmath.libmp.NoConvergence):
         return None
@@ -180,11 +189,64 @@ def _quadrature(h: Callable[[mpmath.mpf], mpmath.mpc], nodes: list[mpmath.mpf]) 
     return value, mpmath.mpf(abs(error))
 
 
+#: the degree of the first, coarse quadrature, which estimates the size of
+#: the value (its nodes are among those of the full quadrature)
+_COARSE_DEGREE = 3
+
+#: the bits by which the size of a part of the value may differ from 1
+#: before its quadrature is done on the integrand scaled to about 1
+_SCALE_BITS = 4
+
+
+def _scale(part: mpmath.mpf) -> int:
+    """The exponent ``m`` by which a part of the value is scaled, ``2**-m``
+    times the part being of about 1 (0 for a part near 1 or zero)."""
+    m = _fastlog(part)
+    return 0 if m == _MINUS_INF or abs(m) <= _SCALE_BITS else m
+
+
+def _part_quadrature(h: Callable[[mpmath.mpf], mpmath.mpc], nodes: list[mpmath.mpf], imaginary: bool,
+                     guess: mpmath.mpf) -> Optional[tuple[mpmath.mpf, mpmath.mpf]]:
+    """The quadrature of the real (imaginary) part of ``h`` with its
+    absolute error estimate, the integrand scaled by a power of two to a
+    value of about 1, ``guess`` the size expected (mpmath stops at an
+    absolute error ``2**-prec`` and caps its estimate at 1: a value of
+    ``10**-30`` was right to five digits, one of ``10**64`` estimated
+    its error to 1 whatever it was, sympy/sympy#32168 EB1). The scale is
+    corrected, at most twice, when the value is not of the size guessed."""
+    m = _scale(guess)
+    for _ in range(3):
+        k = m
+
+        def scaled(t: mpmath.mpf) -> mpmath.mpf:
+            value = h(t)
+            return mpmath.ldexp(mpmath.im(value) if imaginary else mpmath.re(value), -k)
+        found = _quadrature(scaled, nodes)
+        if found is None:
+            return None
+        part, error = mpmath.ldexp(mpmath.re(found[0]), k), mpmath.ldexp(found[1], k)
+        m = _scale(part)
+        if m == k:
+            break
+    return part, error
+
+
 # PORTED FROM SYMPY: sympy/core/evalf.py:do_integral
 def do_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, prec: int) -> Optional[Quadrature]:
     """The quadrature of ``f`` over ``(lower, upper)`` at ``prec`` bits with
     its estimated accuracy (SymPy's ``re_acc``/``im_acc``, the smaller);
-    ``None`` when the integrand or the ends are not evaluable."""
+    ``None`` when the integrand or the ends are not evaluable.
+
+    The accuracy of a part is relative to the part (its bits right), as
+    in SymPy's ``evalf``; that of a part below ``2**-prec`` times the
+    modulus of the value relative to ``2**-prec`` times the modulus (the
+    rounding error of a part which is exactly zero). SymPy subtracts the
+    absolute error of mpmath without the size of the value: a value of
+    ``10**-30`` claimed all of its bits with five right, a value of
+    ``50!`` none (sympy/sympy#32168 EB1). Each part is integrated on its
+    own, scaled to a size of about 1 (:func:`_part_quadrature`), its size
+    estimated by a first quadrature of low degree; the values of the
+    integrand are computed once."""
     if lower == upper:
         return mpmath.mpc(0), prec
     with working_precision(prec + 5):
@@ -195,18 +257,23 @@ def do_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, prec: int) -> Opti
         if g is None:
             return None
         largest = [_MINUS_INF, _MINUS_INF]
+        known: dict[mpmath.mpf, mpmath.mpc] = {}
 
         def h(t: mpmath.mpf) -> mpmath.mpc:
+            cached = known.get(t)
+            if cached is not None:
+                return cached
             value = g(mpmath.mpc(t))
             largest[0] = max(largest[0], _fastlog(mpmath.re(value)))
             largest[1] = max(largest[1], _fastlog(mpmath.im(value)))
+            known[t] = value
             return value
         nodes = _subdivision(lo, hi)
         kinks = [k for k in _kinks(f, x, prec + 15, lo, hi) if min(lo, hi) < k < max(lo, hi) and k not in nodes]
         if kinks:
             nodes = sorted(nodes + kinks, reverse=bool(hi < lo))
-        found = _quadrature(h, nodes)
-        if found is None and len(nodes) <= 64:
+        coarse = _quadrature(h, nodes, _COARSE_DEGREE)
+        if coarse is None and len(nodes) <= 64:
             # a removable singularity at the centre of a piece, where the
             # tanh-sinh rule evaluates the integrand (sin(x)/x at 0 over
             # (-1, 1), sympy/sympy#4706): the pieces halved, the point an
@@ -218,31 +285,53 @@ def do_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, prec: int) -> Opti
                 halved.append(right)
             if len(halved) > len(nodes):
                 largest[0], largest[1] = _MINUS_INF, _MINUS_INF
-                found = _quadrature(h, halved)
-        if found is None:
+                known.clear()
+                nodes = halved
+                coarse = _quadrature(h, nodes, _COARSE_DEGREE)
+        if coarse is None:
             return None
-        value, error = found
-        quadrature_error = _fastlog(mpmath.mpf(abs(error)))
+        # the real part (zero at every point when its largest value is
+        # still -oo: exact), then the imaginary part, present if a point
+        # of either quadrature has one
+        parts: list[Optional[tuple[mpmath.mpf, mpmath.mpf]]] = [None, None]
+        for k in (0, 1):
+            if k == 1 and largest[1] == _MINUS_INF:
+                break
+            found = _part_quadrature(h, nodes, k == 1, mpmath.im(coarse[0]) if k else mpmath.re(coarse[0]))
+            if found is None:
+                return None
+            parts[k] = found
+        re_part, im_part = parts
+        value = mpmath.mpc(re_part[0] if re_part is not None else 0, im_part[0] if im_part is not None else 0)
+        size = _fastlog(abs(value))
     accuracies: list[int] = []
-    for part, big in ((mpmath.re(value), largest[0]), (mpmath.im(value), largest[1])):
-        if big == _MINUS_INF:
+    for found, big in ((re_part, largest[0]), (im_part, largest[1])):
+        if found is None or big == _MINUS_INF:
             continue  # the part is zero all along: exact
+        part, error = found
         if part == 0:
             accuracies.append(-1)
-        else:
-            accuracies.append(int(-max(big - _fastlog(part) - prec, quadrature_error)))
+            continue
+        # (the rounding error of the values of the integrand, of their
+        # largest size, and the error of the quadrature, both absolute,
+        # against the size of the part, or 2**-prec times the modulus)
+        reference = max(_fastlog(part), size - prec)
+        accuracies.append(int(reference - max(big - prec, _fastlog(error))))
     return value, min(accuracies) if accuracies else prec
 
 
 # PORTED FROM SYMPY: sympy/core/evalf.py:evalf_integral
-def evalf_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, prec: int) -> Optional[mpmath.mpc]:
+def evalf_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, prec: int,
+                   confirm: bool = True) -> Optional[mpmath.mpc]:
     """The value of ``Integral(f, (x, lower, upper))`` at ``prec`` bits,
     the working precision raised until the estimated accuracy reaches
-    ``prec`` and the value is confirmed at a higher precision; ``None``
-    when not evaluable or not accurate (SymPy returns such a value with
-    the digits it trusts; a value of the core has no accuracy, so a value
-    not accurate is none: the quadrature of ``sin(x)/x`` over ``(0, oo)``
-    is not decided by tanh-sinh).
+    ``prec`` and the value is confirmed at a higher precision (unless
+    ``confirm`` is false: an integral inside the integrand of another,
+    confirmed with the outer one, whose confirmation computes it again
+    at the higher precision); ``None`` when not evaluable or not accurate
+    (SymPy returns such a value with the digits it trusts; a value of the
+    core has no accuracy, so a value not accurate is none: the quadrature
+    of ``sin(x)/x`` over ``(0, oo)`` is not decided by tanh-sinh).
 
     Examples
     ========
@@ -271,7 +360,7 @@ def evalf_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, prec: int) -> O
             # estimate is optimistic for an algebraic decay: x**(-3/2)
             # over (161, oo) at 90 bits estimates 98 bits of accuracy and
             # has 53)
-            if previous is not None and _agree(previous, result, prec):
+            if not confirm or (previous is not None and _agree(previous, result, prec)):
                 return result
             previous = result
             if workprec >= maxprec:
@@ -291,5 +380,18 @@ def evalf_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, prec: int) -> O
 
 
 def _agree(a: mpmath.mpc, b: mpmath.mpc, prec: int) -> bool:
+    """Whether the real parts and the imaginary parts of ``a`` and ``b``
+    agree to ``prec`` bits relative to the part of ``b``, a part below
+    ``2**-prec`` times the modulus of ``b`` to ``2**(-2*prec)`` times the
+    modulus (the convention of the core's ``evalf``; an absolute floor
+    ``2**-prec`` let two values of ``10**-60`` agree on no digit,
+    sympy/sympy#32168 EB1)."""
     with working_precision(prec + 20):
-        return bool(abs(a - b) <= mpmath.mpf(2) ** (-prec) * max(abs(b), mpmath.mpf(2) ** (-prec)))
+        size = mpmath.ldexp(abs(b), -prec)
+        for part_of in (mpmath.re, mpmath.im):
+            u, v = part_of(a), part_of(b)
+            if u == v:
+                continue
+            if abs(u - v) > mpmath.ldexp(max(abs(v), size), -prec):
+                return False
+        return True
