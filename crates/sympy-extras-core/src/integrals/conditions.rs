@@ -348,7 +348,7 @@ fn has_re_im(e: &Basic) -> bool {
         .any(|n| matches!(n.head(), Head::Function(Function::Re | Function::Im)))
 }
 
-fn real_part(e: &Basic, assumptions: &[Basic]) -> R {
+pub(crate) fn real_part(e: &Basic, assumptions: &[Basic]) -> R {
     use crate::functions::elementary::complexes::re;
     let part: Basic = re(e)?;
     if !has_re_im(&part) {
