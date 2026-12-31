@@ -88,7 +88,11 @@ Two other proofs are tried where the sum does not apply:
   range, where the integral diverges anyway). The integral diverges
   (``atan(tan(x))``, ``sqrt((sin(x) + 1)*(cos(x) + 1))`` over ``(0, oo)``);
   this route is used for integrands without parameters only;
-* **comparison with** `1/u` and `1/(u \\log u)` for the real and the
+* **comparison with** `1/u` and `1/(u \\log u)` for `g` itself (a limit
+  `L` of `u g(u)` or `u \\log(u) g(u)` which is a number not zero or one
+  of `\\pm\\infty`, `\\pm i\\infty`: the part of `g` along the part of `L`
+  which is not zero keeps a sign and is at least `c/u` or `c/(u \\log
+  u)`), then for the real and the
   imaginary part `P` of `g`: if `u P(u)` or `u \\log(u) P(u)` tends to a
   nonzero number or to a signed infinity (Gruntz's algorithm,
   :func:`~sympy_extras.core.limits.limit`), then `P` keeps a sign and is
@@ -765,11 +769,56 @@ def _numeric_sign(e: Expr, u: Symbol, value: Expr) -> Optional[float]:
     return found.real
 
 
+def _direct_comparison(g: Expr, u: Symbol) -> tuple[Optional[_Verdict], bool]:
+    """``w*g(u) -> L`` for the weights ``w = u`` and ``u*log(u)``, with ``L`` a
+    number not zero or one of ``oo``, ``-oo``, ``I*oo``, ``-I*oo``: the real
+    (or imaginary) part of ``w*g`` has then eventually the sign of that of
+    ``L`` and is at least half of it (or tends to infinity), so that part
+    of ``g`` is of one sign and at least of the order of ``1/w``, whose
+    integral diverges. The flag says that ``u*log(u)*g(u) -> 0``: the
+    real and imaginary parts then tend to 0 too, and their comparisons
+    can give nothing."""
+    for weight, text in ((u, 'u'), (u * log(u), 'u*log(u)')):
+        weighted = weight * g
+        found = attempt(lambda: limit(weighted, u, oo), _budget(0.05), native=True)
+        if found is None or found.free_symbols or found.has(AccumBounds, nan, zoo):
+            return None, False
+        if found == S.Zero:
+            continue
+        expected: Optional[complex] = None
+        if found in (oo, -oo):
+            expected = 1.0 if found == oo else -1.0
+        elif found in (I * oo, -I * oo):
+            expected = 1j if found == I * oo else -1j
+        elif found.is_number and not found.has(oo, -oo):
+            value = reliable_complex(found, 20)
+            if value is None or value == 0:
+                return None, False
+            expected = complex(value)
+        if expected is None:
+            return None, False
+        if settings.numerical_checks:
+            sample = reliable_complex(weighted, 15, {u: Integer(10**12)})
+            if sample is not None:
+                # the part of L which is not zero has the sign of L's at the
+                # sample point (a failed limit would show here)
+                if expected.real != 0 and sample.real * expected.real < 0:
+                    return None, False
+                if expected.real == 0 and sample.imag * expected.imag < 0:
+                    return None, False
+        return _Verdict(true, 'growth', (), '%s*g(u) -> %s as u -> oo' % (text, found)), False
+    return None, True
+
+
 def _comparison_verdict(g: Expr, u: Symbol) -> Optional[_Verdict]:
-    """Comparison of the real and the imaginary part of ``g`` with ``1/u`` and
-    ``1/(u*log(u))`` by Gruntz's limits, for ``g`` without parameters."""
+    """Comparison of ``g``, then of its real and imaginary parts, with ``1/u``
+    and ``1/(u*log(u))`` by Gruntz's limits, for ``g`` without
+    parameters."""
     if g.free_symbols - {u}:
         return None
+    direct, vanishing = _direct_comparison(g, u)
+    if direct is not None or vanishing:
+        return direct
     parts = attempt(lambda: g.as_real_imag(), _budget(0.05), native=True)
     if parts is None:
         return None
