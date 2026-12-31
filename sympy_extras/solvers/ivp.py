@@ -1140,7 +1140,7 @@ def _nonlinear_solutions(u: Expr, constants: Sequence[Symbol], conditions: Seque
         rule: dict[Basic, Basic] = {c: v for c, v in solution.items()}
         if any(_undefined(v) or v.has(Piecewise) for v in solution.values()):
             continue
-        value = _expr(u._xreplace_evaluated(rule))
+        value = _reciprocals_tidied(_expr(u._xreplace_evaluated(rule)))
         if _undefined(value):
             continue
         # (each solution checked: a branch -sqrt(...) takes no positive value, and solve_system may give it one)
@@ -1162,6 +1162,20 @@ def _solved_constants(equations: Sequence[Expr], unknowns: list[Symbol], seconds
     ``solve_equation`` (its candidates, the radicals of the solutions
     of a nonlinear equation) and the value substituted in the others;
     ``None`` when they are not solved."""
+    found = _solved_constants_as_given(equations, unknowns, seconds)
+    if found:
+        return found
+    # (the bug: y' = y**2 - 1 with y(0) = 0, whose family is 1/tanh(C1 - x), had no solution: the solvers
+    # return [] for 1/tanh(C1) = 0, which cosh(C1)/sinh(C1) = 0 solves at C1 = I*pi/2)
+    rewritten = [_in_sines_and_cosines(e) for e in equations]
+    if rewritten == list(equations):
+        return found
+    again = _solved_constants_as_given(rewritten, unknowns, seconds)
+    return again if again or found is None else found
+
+
+def _solved_constants_as_given(equations: Sequence[Expr], unknowns: list[Symbol], seconds: Optional[float]
+                               ) -> Optional[list[Assignment]]:
     from .solvers import solve_equation, solve_system
     found = attempt(lambda: solve_system(list(equations), unknowns), seconds, native=True)
     if isinstance(found, list):
@@ -1194,6 +1208,55 @@ def _solved_constants(equations: Sequence[Expr], unknowns: list[Symbol], seconds
                     out.append(assignment)
             return out
     return None
+
+
+def _in_sines_and_cosines(e: Expr) -> Expr:
+    """``e`` with ``tan``, ``cot``, ``tanh`` and ``coth`` written as
+    quotients of sines and cosines, in lowest terms: the zeros of
+    ``1/tan(u)`` are the poles of ``tan``, which the solvers do not see,
+    and those of ``cos(u)/sin(u)`` they find."""
+    from sympy_extras.functions.elementary.hyperbolic import Coth, cosh, sinh
+    from sympy_extras.functions.elementary.trigonometric import Cot
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(e):
+        if not isinstance(node, (Tan, Cot, Tanh, Coth)):
+            continue
+        argument = _expr(node.args[0])
+        if isinstance(node, Tan):
+            rule[node] = sin(argument)/cos(argument)
+        elif isinstance(node, Cot):
+            rule[node] = cos(argument)/sin(argument)
+        elif isinstance(node, Tanh):
+            rule[node] = sinh(argument)/cosh(argument)
+        else:
+            rule[node] = cosh(argument)/sinh(argument)
+    return _normal(_expr(e._xreplace_evaluated(rule))) if rule else e
+
+
+def _reciprocals_tidied(e: Expr) -> Expr:
+    """``e`` with the negative powers of ``tan``, ``cot``, ``tanh`` and
+    ``coth`` written as positive powers of their reciprocals (``1/cot(x)``
+    is ``tan(x)``)."""
+    from sympy_extras.functions.elementary.hyperbolic import Coth, coth, tanh
+    from sympy_extras.functions.elementary.trigonometric import Cot, cot, tan
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(e):
+        if not isinstance(node, Pow) or not isinstance(node.exp, Integer) or not node.exp < 0:
+            continue
+        base = node.base
+        if not isinstance(base, (Tan, Cot, Tanh, Coth)):
+            continue
+        argument = _expr(base.args[0])
+        if isinstance(base, Tan):
+            inverse = cot(argument)
+        elif isinstance(base, Cot):
+            inverse = tan(argument)
+        elif isinstance(base, Tanh):
+            inverse = coth(argument)
+        else:
+            inverse = tanh(argument)
+        rule[node] = inverse**(-node.exp)
+    return _expr(e._xreplace_evaluated(rule)) if rule else e
 
 
 def _implicit_solutions(relation: Expr, y: AppliedUndef, constants: Sequence[Symbol],
@@ -1745,6 +1808,12 @@ def _apply(solutions: Sequence[Eq], ode: Equation, y: AppliedUndef, conditions: 
         raise NotImplementedError("the conditions %s could not be applied to %s" % (conditions, list(solutions)))
     if not found and not linear:
         found = [Eq(y, w) for w in _rescued(equation, y, families, conditions, constant_sets, seconds)]
+        # (the bug: y'' = 2*y*y' with y(0) = 0, y'(0) = 1 gave [], the equations of the constants of its family
+        # -C1/tan(C1*(C2 + x)) not being solved; the theorem of Cauchy (Picard and Lindelöf) gives the
+        # problem a solution, so that no solution found is no proof of none)
+        if not found and _unique_solution(equation, y, conditions):
+            raise NotImplementedError("the initial value problem %s, %s has a solution (its equation is analytic at "
+                                      "the point), which was not found in %s" % (ode, conditions, list(solutions)))
     return sorted(_renumbered(found, taken), key=default_sort_key)
 
 
