@@ -8,6 +8,24 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (solvers round, task DE)
+
+- `diophantine` solves a polynomial in one unknown equal to a sum of
+  powers in several unknowns: `2**x + 3**y = z**2` (Bennett-type, the
+  points (0, 1, ±2), (3, 0, ±3), (4, 2, ±5)), `3**x - 2**y = z**2`,
+  `2**x*3**y + 1 = z**2` (Størmer's consecutive 3-smooth numbers),
+  `y**2 = 3**x + 3**z` (families), `y = 2**x + 3**z` and
+  `3*y = 2**x + 5**z + 1` (families in residue classes), `2**n + 3**n =
+  y**2` (no solution). The negative exponents are bounded by valuations
+  one unknown after another (`y**2 + 2 = 10**x + 5**z` over all the
+  integers), or split at the ties of two valuations (`x = z` in
+  `3**x + 3**z`); a sieve by congruences (Bertók–Hajdu with the values of
+  the polynomial) leaves the parity classes in which one of two terms is a
+  square, and `(Y - V)(Y + V) = W` turns those into S-unit equations
+  solved by `power_sum_solutions`. Before: `NotImplementedError`.
+- The answer of `diophantine` for unknowns in exponents no longer lists a
+  point which one of its families contains.
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

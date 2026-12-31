@@ -4712,6 +4712,30 @@ partial answer.
 
 ```
 
+A polynomial in one unknown equal to a sum of powers
+(`2**x + 3**y = z**2`, `y = 2**x + 3**z`) is solved only when the method
+proves the answer complete: negative exponents are bounded by valuations
+(the sum must be an integer), the exponents above a small threshold by
+congruences which leave only the parity classes in which one of two terms
+is a square, and those by the factorisation `(Y - V)(Y + V) = W` into an
+S-unit equation. Three terms after completing the square
+(`1 + 2**n + 2**(2*n + 1) = y**2`), or a class which no congruence
+excludes and no factorisation covers (`2**x + 2**z = y**2`, whose class of
+odd exponents holds `x = z`), raise `NotImplementedError`; a search would
+find their solutions but not prove that there are no others. A point which
+a family contains is not listed again (`y**2 = 3**x + 3**z` is four
+families, without the points `(0, ±2, 1)` and `(1, ±2, 0)` of the
+families at `t = 0`); the alternative, the points and the families as
+each method found them, listed some solutions twice.
+
+```python
+>>> sorted(diophantine(2**ex + 3**ez - ey**2, syms=(ex, ey, ez)))
+[(0, -2, 1), (0, 2, 1), (3, -3, 0), (3, 3, 0), (4, -5, 2), (4, 5, 2)]
+>>> diophantine(ey - 2**ex - 3**ez, syms=(ex, ey, ez))
+{(t_0, 2**t_0 + 3**t_1, t_1)}
+
+```
+
 ### Systems of Diophantine equations
 
 `diophantine_system` (`sympy_extras.solvers.diophantine_systems`) returns
