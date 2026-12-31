@@ -178,6 +178,9 @@ function (see AGENTS.md).
 | [Integro-differential equations](#integro-differential-equations) | `[]` from the symmetry method | none |
 | [The indices of a tensor by components](#the-indices-of-a-tensor-by-components) | `0, ..., rank - 1`; a negative index raises `IndexError` | none |
 | [Ends where an inverse function is infinite, in inequalities](#inequalities-with-inverse-functions) | no solution: `acoth(x) > 0` is `(1, oo)` | none |
+| [Periodic solutions of rounding functions, in `inequality_set`](#inequalities-in-rounding-functions) | the whole line, `Contains(Mod(x, P), S)` with `S` in `[0, P)` | intersect with `Interval.Ropen(0, P)` |
+| [Integer solutions, in `inequality_set`](#integer-solutions-of-inequalities) | a finite set up to 1000 elements, else ranges with integer ends | `solve(..., domain=Integers)` |
+| [Powers of the unknown in its exponent, in inequalities](#powers-of-the-unknown-in-its-exponent) | where `defined_where` puts them: `x > 0` for `x**x` | none |
 | [The integral of an order term](#the-integral-of-an-order-term) | `O(x**(n + 1))` at 0 for `n > -1` and at `oo` for `n < -1`; unevaluated otherwise | none |
 | [The target of `rewrite`](#the-target-of-rewrite) | a class, a node, a name or an evaluating function; `TypeError` for anything else | none |
 | [`sinh` and `cosh` of `acoth`](#compositions-with-inverse-functions) | forms right on the whole plane (SymPy's have the wrong sign on `(-1, 0)`) | none |
@@ -299,6 +302,61 @@ real on `[-1, 1]`.
 (Interval.open(1, oo), Interval.open(-oo, -1))
 >>> solve(atanh(x) >= 1, x, domain=Reals)
 Interval.Ropen(tanh(1), 1)
+
+```
+
+### Inequalities in rounding functions
+
+`inequality_set` (and `solve_univariate_inequality`, `reduce_inequalities`)
+solves a formula in `floor`, `ceiling`, `frac` and `Mod` of the unknown
+over the whole real line, as `solve` does with a periodic one: a solution
+which repeats with the period `P` of the jumps is written
+`ConditionSet(x, Contains(Mod(x, P), S), Reals)` with `S` inside `[0, P)`,
+a part which does not repeat as intervals. `frac(x)` is `x - floor(x)`, in
+`[0, 1)` also for a negative `x`, and `Mod(x, c)` has the sign of `c`. The
+other choice, SymPy's `solve_univariate_inequality` over one period, is
+the intersection of the answer with `Interval.Ropen(0, P)`.
+
+```python
+>>> from sympy_extras.core import Mod, Rational
+>>> from sympy_extras.functions import floor, frac
+>>> from sympy_extras.solvers.inequalities import inequality_set
+>>> inequality_set(frac(x) > Rational(1, 2), x)
+ConditionSet(x, Contains(Mod(x, 1), Interval.open(1/2, 1)), Reals)
+>>> inequality_set(floor(x) > x/2 + Rational(1, 4), x), inequality_set(Mod(2*x, 3) >= 1, x)
+(Union(Interval.Ropen(1, 3/2), Interval(2, oo)), ConditionSet(x, Contains(Mod(x, 3/2), Interval.Ropen(1/2, 3/2)), Reals))
+
+```
+
+### Integer solutions of inequalities
+
+Over the integers, `inequality_set` lists a bounded set of solutions of up
+to 1000 elements, and writes an unbounded one (or a longer one) as ranges
+`Intersection(Integers, Interval(m, n))` with integer ends, both closed.
+`solve(..., domain=Integers)` keeps the real ends of the intervals
+(`Intersection(Integers, Interval.open(-sqrt(10), sqrt(10)))`), which is
+the same set.
+
+```python
+>>> from sympy_extras.sets import Integers
+>>> inequality_set(x**2 < 10, x, Integers), inequality_set(2**x < 100, x, Integers)
+({-3, -2, -1, 0, 1, 2, 3}, Intersection(Integers, Interval(-oo, 6)))
+
+```
+
+### Powers of the unknown in its exponent
+
+An inequality in powers with the unknown in the exponent (`2**x > 3**x`,
+`x**x > 1`, `Abs(x)**x > 1`) is solved through the logarithms of the
+powers, where `sympy_extras.solvers.domainrule.defined_where` says the
+powers are defined: `x**x` for `x > 0` only, `Abs(x)**x` for `x != 0`. The
+negative integers, where `x**x` is a real number too, are no solutions of
+`x**x <= 1`: as for `x**(1/3)`, a power with a non-integer exponent is
+taken on a positive base only. There is no option for the other reading.
+
+```python
+>>> inequality_set(x**x <= 1, x), inequality_set(2**x > 3**x, x)
+(Interval.Lopen(0, 1), Interval.open(-oo, 0))
 
 ```
 

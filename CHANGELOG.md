@@ -57,6 +57,38 @@ remove public functions. Breaking changes are listed here when they happen.
   does not split").
 - The answer of `diophantine` for unknowns in exponents no longer lists a
   point which one of its families contains.
+### Solvers round, task IN
+
+- New `sympy_extras.solvers.inequalities.inequality_set(formula, x,
+  domain=Reals)`, and SymPy's `solve_univariate_inequality` and
+  `reduce_inequalities`, native: `solve` with the forms which it leaves
+  unsolved solved by the new modules below, and over the integers the
+  bounded sets listed (`x**2 < 10` gives `{-3, ..., 3}`) and the unbounded
+  ones as ranges with integer ends (`2**x < 100` gives
+  `Intersection(Integers, Interval(-oo, 6))`; `solve` gave
+  `Interval.open(-oo, 2*log(10)/log(2))` intersected with the integers).
+- `solvers.inequalities_floor.solve_floor_relations`: `floor`, `ceiling`,
+  `frac` and `Mod` of the unknown, which `solve` left as a `ConditionSet`
+  of the formula. One floor of any argument by the integer ranges of its
+  value (`floor(x)**2 - 3*floor(x) + 2 <= 0` is `[1, 3)`, `Eq(floor(log(x)),
+  0)` is `[1, E)`); floors of linear arguments by the cells of the period of
+  their jumps, periodic parts as `Contains(Mod(x, P), S)` (`frac(2*x) >=
+  1/2`), the others by the cylindrical description in the integer part and
+  the fractional one (`floor(x) > x/2` is `[1, oo)`, `x*floor(x) < 3` is
+  `(-3/2, 2)`).
+- `solvers.inequalities_cases.solve_by_cases_of_extrema`: `Max` and `Min`
+  of the unknown case by case with rational and periodic regions
+  (`Max(x, 1/x) > 2` is `(0, 1/2) | (2, oo)`, `Min(sin(x), cos(x)) > 0` is
+  `Mod(x, 2*pi)` in `(0, pi/2)`); both were unevaluated.
+- `solvers.inequalities_logarithmic`: products of positive powers through
+  their logarithms (`2**x > 3**x` is `x < 0`, 17 s and unevaluated before;
+  `x**x > 1` is `x > 1`; `Abs(x)**x > 1` is `(-1, 0) | (1, oo)`), and sums
+  of logarithms with commensurable coefficients through the logarithm of
+  their product (`log(x, 2) + log(x - 2, 2) < 3` is `(2, 4)`, it was
+  `(2, TranscendentalRoot(...))` after 13 s).
+- `solve` itself reaches these methods only through a hook in
+  `assumptions/solve.py` (see the report of the round); without it they
+  are called from `inequality_set` and the functions above.
 
 ### Changed (Schanuel's conjecture assumed by default)
 
