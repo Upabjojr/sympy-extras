@@ -8,6 +8,17 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32180, group C)
+
+- `nsimplify` keeps the digits of a float of more than 15 digits: the
+  least precise float sets the tolerance (`nsimplify(Float('1.00000000000000000001', 30))`
+  was 1, and its `rational=True` conversion cut `1.23456789012345678901`
+  to 15 digits; SI7). A number with an infinite part (`oo*I`, `1 + oo*I`)
+  is kept instead of raising `ValueError` (SI8).
+- `logcombine(zoo*log(p))` no longer raises `KeyError` (SI13).
+- `simplify(..., doit=False)` keeps derivatives and `Subs` (they were
+  differentiated and substituted, also in commutative products; SI17).
+
 ### Fixed (known bugs, batch 38)
 
 - The series of a logarithm of a quotient with floating point coefficients

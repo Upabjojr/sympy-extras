@@ -246,6 +246,8 @@ function (see AGENTS.md).
 | [A coefficient which is zero without being written 0](#coefficients-which-are-zero-without-being-written-0) | proved zero: no coefficient (`((1 + I)**2 - 2*I)*x = 1` has no solution); not decided: no answer | none |
 | [Symbols which do not commute, in the solvers](#symbols-which-do-not-commute-in-the-solvers) | `NotImplementedError` (`solve`), `None` (`solve_equation`, `solve_system`, `solve_linear_unique`) | none |
 | [The flags of the unknowns, in `solve_system` and with floats](#the-flags-of-the-unknowns-in-solve_system-and-with-floats) | a solution contradicting them is dropped, as in SymPy; with floats, checked at the exact roots | none |
+| [`nsimplify` of floats of more than 15 digits](#nsimplify-of-floats-of-more-than-15-digits) | the least precise float sets the tolerance (`1.00000000000000000001` of 30 digits is not 1) | `tolerance=1e-15` |
+| [`simplify(..., doit=False)` and derivatives](#simplify-doitfalse-and-derivatives) | derivatives and `Subs` stay (not those with a bound variable around them) | `doit=True` |
 
 ## Undefined points
 
@@ -9034,5 +9036,53 @@ as a root of `p**2 = 16.0` (sympy/sympy#32176 SP8) while it drops `4` for
 >>> p = Symbol('p', prime=True)
 >>> solve_equation(p**2 - Float(16.0), p), solve_system([p**2 - 16, y - p], [p, y])
 ([], [])
+
+```
+
+## Simplification (SymPy #32180, group C)
+
+### `nsimplify` of floats of more than 15 digits
+
+The least precise float of the input sets the tolerance, as the docstring
+of SymPy's `nsimplify` says: a float of 30 digits is read to 30 digits,
+also in the base-10 conversion of `rational=True`. SymPy caps the default
+tolerance at `1e-15`, so that its `nsimplify` of `1.00000000000000000001`
+of 30 digits is `1`, and of `0.33333333333333333333` is `1/3`
+(sympy/sympy#32180 SI7). A float which is `1/3` or `sqrt(2)` to all its
+digits is still recognised. To get SymPy's answer, pass `tolerance=1e-15`.
+
+```python
+>>> from sympy_extras.core import Float
+>>> from sympy_extras.simplify.simplify import nsimplify
+>>> nsimplify(Float('1.00000000000000000001', 30)), nsimplify(Float('0.333333333333333333333333333333', 30))
+(100000000000000000001/100000000000000000000, 1/3)
+>>> nsimplify(Float('1.00000000000000000001', 30), tolerance=1e-15)
+1
+
+```
+
+A number with an infinite part (`oo*I`, `1 + oo*I`, `oo + I`) keeps it,
+with its floats made rational, as `oo` and `-oo` are kept (SymPy returns
+`zoo`, which has no direction: SI8).
+
+### `simplify(..., doit=False)` and derivatives
+
+With `doit=False` the derivatives and the substitutions (`Subs`) stay:
+they are simplified as symbols, and their own arguments apart. In the
+core a rebuilt `Derivative` is differentiated (its evaluation is its
+`doit`), so that the other steps of `simplify` evaluated it, also in a
+commutative product (SymPy evaluates it in a product which does not
+commute, SI17). A derivative which contains the index of a sum or the
+variable of an integral around it is not hidden from it, and may still be
+evaluated. To evaluate them, keep the default `doit=True`: with it the
+derivatives in the pieces of a `Piecewise` are evaluated too, as they were
+here before (SymPy simplifies the pieces with `doit=False` and keeps them).
+
+```python
+>>> from sympy_extras.core import Derivative, Symbol
+>>> from sympy_extras.simplify.simplify import simplify
+>>> x, A = Symbol('x'), Symbol('A', commutative=False)
+>>> simplify(A*Derivative(x**2, x) + A, doit=False), simplify(A*Derivative(x**2, x) + A)
+(Derivative(x**2, x)*A + A, 2*x*A + A)
 
 ```
