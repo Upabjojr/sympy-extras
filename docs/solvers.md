@@ -400,28 +400,52 @@ Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Complexes), ConditionSet(x, Ne(a, 0),
 >>> solve(a*x - b, x, a > 0, cases=True)
 {b/a}
 >>> solve([a*x + y - 1, x + a*y - 1], [x, y], cases=True)
-Union(ConditionSet((x, y), Eq(a, 1), {(1 - y, y)}), ConditionSet((x, y), Ne(a + 1, 0), {(1/(a + 1), 1/(a + 1))}))
+Union(ConditionSet((x, y), Ne(a - 1, 0) & Ne(a + 1, 0), {(1/(a + 1), 1/(a + 1))}), ConditionSet((x, y), Eq(a, 1), {(1 - y, y)}))
+>>> solve(x*(x - a), x, cases=True)
+{0, a}
 >>> solve(x**2 <= a, x, domain=Reals, cases=True)
 ConditionSet(x, a >= 0, Interval(-sqrt(a), sqrt(a)))
 
 ```
 
-Over the complex numbers (equations and inequations) the cases are read
-from a triangular decomposition in the sense of Lazard with the parameters
-as the smallest variables (`sympy_extras.solvers.parametric.parametric_cases`,
+Over the complex numbers (equations and inequations) the cases are a
+comprehensive triangular decomposition (Chen, Golubitsky, Lemaire, Moreno
+Maza, Pan, CASC 2007; `sympy_extras.solvers.parametric.parametric_cases`,
 on `sympy_extras.polys.regularchains`, both native; their SymPy faces are
-`solvers.parametric_sympy` and `polys.regularchains_sympy`): the zeros of the system are the
-union of the quasi-components of the regular chains, and in a chain the
-polynomials in the parameters alone are the equations of the case, the
-initials its inequations, and the polynomials in the unknowns give them
-one after the other (a division for degree one, the quadratic formula for
-degree two; a chain with a polynomial of higher degree in an unknown is
-left as its equations, and an unknown which the chain does not constrain
-stands for itself, as in `nonlinsolve`). An inequation in the unknowns
-which the rest of its case implies is not written; one in the parameters
-always is, since the written solution `1/(a + 1)` needs it even when the
-equations imply it. The cases may overlap, and their number depends on the
-order of the variables.
+`solvers.parametric_sympy` and `polys.regularchains_sympy`): the space of
+the parameters is cut into disjoint cells `E = 0, N != 0` over which the
+regular chains of a triangular decomposition of the system (in the sense of
+Lazard, the parameters as the smallest variables) *specialise well*; a
+cell is cut again (as Kapur, Sun and Wang cut a comprehensive Gröbner
+system) at the polynomials of the parameters where the description changes:
+the initials of the chains and their iterated resultants with the
+polynomials below (the border polynomials), the inequations of the system,
+and the polynomials at which the formulas of a cubic or a quartic
+degenerate. Every value of the parameters is in at most one case, and in
+none where the system has no solution. The cells with the same solutions
+are joined, so that `x*(x - a)` has one case and `a*x = b` the case
+`a != 0` with `b = 0` inside it; the condition of a joined case is a
+conjunction when one separates it from the other cells, a disjunction of
+the conditions of its cells otherwise.
+
+The unknowns are written one after the other: a division for degree one,
+the quadratic formula for degree two, the formulas of Cardano and Ferrari
+for degree three and four, in cases cut where they degenerate (`x**3 + p*x
++ q` has the cases `p != 0`, Cardano's formula, and `p = 0`, the cube roots
+of `-q`). `parametric_cases(..., radicals=False)` keeps the cubics and the
+quartics as their equations (`solutions` is `None`), as for the degree five
+and more and for the polynomials whose coefficients involve other unknowns;
+a case whose parameters are fixed rational numbers gets the exact roots of
+its system (radicals, `IndexedRoot`, `CRootOf`). There is no root object
+with parameters over the complex numbers: the complex roots of a polynomial
+cannot be numbered continuously in its coefficients. An unknown which a
+chain does not constrain stands for itself, as in `nonlinsolve` (a family
+of positive dimension parametrised by it), and an inequation in the
+unknowns which its initials need is in the condition of the case; a cell
+with several such families gives one case for each, with the same
+condition on the parameters. When the decomposition needs more than 400
+cells the cases are read from one triangular decomposition, as before:
+they cover the solutions but may overlap.
 
 Over the reals (`domain=Reals`; the parameters are real too), with
 inequalities as well, they are the cells of a cylindrical decomposition

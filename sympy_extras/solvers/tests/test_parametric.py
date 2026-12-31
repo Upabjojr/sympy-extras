@@ -27,8 +27,9 @@ def test_an_inequation_in_the_parameters_stays_when_the_chain_implies_it() -> No
     # a + 1 != 0 is implied by its equations, and was not written: but the
     # solution 1/(a + 1) was written for every a
     cases = parametric_cases([a*x + y - 1, x + a*y - 1], [x, y])
+    # the cases are disjoint (solvers round, task PC): a = 1 is not in the case of the point any more
     assert [(case.condition, case.solutions) for case in cases] == [
-        (Eq(a, 1), FiniteSet((1 - y, y))), (Ne(a + 1, 0), FiniteSet((1/(a + 1), 1/(a + 1))))]
+        (And(Ne(a - 1, 0), Ne(a + 1, 0)), FiniteSet((1/(a + 1), 1/(a + 1)))), (Eq(a, 1), FiniteSet((1 - y, y)))]
     assert parametric_cases([a*x*y - 1, x - y], [x, y])[0].condition == Ne(a, 0)
     # one in the unknowns which is implied is not written: y != 0 with a*y**2 = 1
     [case] = parametric_cases([x**2 - a, x*y - 1], [x, y])
@@ -39,7 +40,8 @@ def test_an_inequation_in_the_parameters_stays_when_the_chain_implies_it() -> No
 def test_inequations_and_higher_degrees() -> None:
     [case] = parametric_cases([a*x - b], [x], inequations=[b])
     assert case.condition == And(Ne(a, 0), Ne(b, 0)) and case.solutions == FiniteSet((b/a,))
-    [cubic] = parametric_cases([x**3 - a], [x])
+    # a cubic is solved by radicals (solvers round, task PC); radicals=False keeps the equation
+    [cubic] = parametric_cases([x**3 - a], [x], radicals=False)
     assert cubic.solutions is None and cubic.equations == [x**3 - a]
 
 

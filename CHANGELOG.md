@@ -8,6 +8,30 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Solvers round, task PC (parametric cases over the complex numbers)
+
+- `parametric_cases` (and `solve(..., cases=True)` over the complex
+  numbers) computes a comprehensive triangular decomposition (Chen,
+  Golubitsky, Lemaire, Moreno Maza, Pan, CASC 2007): the cases are
+  disjoint, every value of the parameters in at most one, and the cells
+  with the same solutions are joined. Before, `a*x + y - 1, x + a*y - 1`
+  had `a = 1` in both of its cases, `x*(x - a)` had two cases `True`, and
+  the 2x2 linear system in six parameters nine overlapping cases; now
+  Cramer's formula is the case `Ne(a*e - b*d, 0)`. A condition may be a
+  disjunction when no conjunction separates the cells. Above 400 cells
+  the old overlapping cases are returned.
+- Cubics and quartics in the parameters are solved by Cardano's and
+  Ferrari's formulas, with the cases cut where they degenerate
+  (`x**3 + p*x + q`: `p != 0` and `p = 0`); they were left as equations.
+  `parametric_cases(..., radicals=False)` keeps them as equations. Cases
+  whose parameters are all fixed rational numbers get the exact roots of
+  their system.
+- `ParametricCase.systems`: the polynomials of every chain of a case of
+  several chains; `as_formula` is their disjunction (it used the first
+  chain only).
+- Behaviour decisions in `docs/conventions.md` ("Parametric cases over the
+  complex numbers").
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

@@ -189,6 +189,8 @@ function (see AGENTS.md).
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
 | [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
 | [Logarithmic integrals of complex arguments](#logarithmic-integrals-in-the-risch-algorithm) | `Ei` of complex arguments for real integrands (`exp(x)/(x**2 + 1)`); `Si`, `Ci`, `Shi`, `Chi`, `li` for the pairs of conjugate and opposite arguments | none |
+| [The cases of a polynomial system with parameters over C](#disjoint-and-joined-cases) | disjoint cells, those with the same solutions joined; a disjunction when no conjunction separates them | none (above 400 cells: the old overlapping cases) |
+| [Cubics and quartics with parameters](#cubics-and-quartics-with-parameters) | Cardano and Ferrari, cut where they degenerate | `radicals=False` (the equations) |
 
 ## Undefined points
 
@@ -6403,3 +6405,61 @@ undefined) where the difference is an integer. Where the difference is a
 known multiple of `k` at the point, the basis there needs logarithms and
 nothing is returned from that point. The isolated values of the
 parameters are left to the caller, as for `special_solutions`.
+
+## Parametric cases over the complex numbers (solvers round, task PC)
+
+### Disjoint and joined cases
+
+`parametric_cases` (and `solve(..., cases=True)` over the complex numbers)
+gives a comprehensive triangular decomposition: every value of the
+parameters is in at most one case, and in none where the system has no
+solution. The cells of the decomposition which have the same solutions are
+joined, also when one formula holds on a smaller cell only after its
+parameters are put in (`b/a` at `b = 0` is the solution `0` of the cell
+`b = 0, a != 0`). The condition of a joined case is one conjunction when
+one is found which holds on its cells and on no other one, and the
+disjunction of the conditions of its cells otherwise. The alternative, the
+overlapping cases of one triangular decomposition (as before), is what is
+returned when the decomposition needs more than 400 cells. One exception
+to the disjointness: a cell with several families of solutions of which
+one has an inequation in the unknowns (or is not solved) gives one case
+for each family, with the same condition on the parameters, since the
+inequation is part of the condition.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.solvers.parametric import parametric_cases
+>>> a, b, p, q, x, y = symbols('a b p q x y')
+>>> parametric_cases([a*x - b], [x])
+[ParametricCase(Ne(a, 0), {(b/a,)}), ParametricCase(Eq(a, 0) & Eq(b, 0), {(x,)})]
+>>> parametric_cases([x*(x - a)], [x])
+[ParametricCase(True, {(0,), (a,)})]
+>>> parametric_cases([a*x + y - 1, x + a*y - 1], [x, y])
+[ParametricCase(Ne(a - 1, 0) & Ne(a + 1, 0), {(1/(a + 1), 1/(a + 1))}), ParametricCase(Eq(a, 1), {(1 - y, y)})]
+
+```
+
+### Cubics and quartics with parameters
+
+An unknown whose polynomial in a case has degree three or four, with
+coefficients in the parameters only, is written by the formulas of Cardano
+and Ferrari, and the case is cut where the formula changes: `3*c3*c1 -
+c2**2` for a cubic (Cardano's formula divides by its cube root), the
+coefficient `Q` of the depressed quartic (`Q = 0`: a quadratic in `x**2`)
+and the condition of the resolvent cubic. The formulas hold for every
+branch of the roots. With `radicals=False` the equations are kept
+(`solutions` is `None`), except in the cases where every parameter has a
+fixed rational value, which get the exact roots of their system as a
+system without parameters does. Root objects with parameters
+(`CRootOf(x**3 + p*x + q, k)`) are not used over the complex numbers: the
+complex roots cannot be numbered continuously in the coefficients (going
+round a branch point permutes them), and `IndexedRoot` numbers real roots
+only (see the real cases of `cylindrical_cases`).
+
+```python
+>>> [str(case.condition) for case in parametric_cases([x**3 + p*x + q], [x])]
+['Ne(p, 0)', 'Eq(p, 0)']
+>>> parametric_cases([x**3 - a], [x], radicals=False)
+[ParametricCase(True, [Eq(-a + x**3, 0)])]
+
+```
