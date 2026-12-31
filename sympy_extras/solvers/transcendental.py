@@ -3413,7 +3413,15 @@ def _family_without(found: ImageSet, removed: Set) -> Optional[Set]:
         if other is None or set(other) - {0, 1} or 1 not in other:
             return None
         r, s = cancel(p/other[1]), cancel((q - other.get(0, Integer(0)))/other[1])
-        if not (isinstance(r, Rational) and isinstance(s, Rational)):
+        if not isinstance(r, Rational):
+            return None
+        if not isinstance(s, Rational):
+            # r*k + s ranges over s + Z/d (r = c/d in lowest terms), which meets the integers only when d*s is
+            # an integer: a number d*s certified away from the integers takes out no k (the family 4*pi*k +
+            # 4*atan(w), w a root of a polynomial of degree 16, against the poles 2*pi*m of cot(x/2) was
+            # given up, and the equation cos(x/2)*cos(x + pi/4)*cot(x/2) = 2 left unsolved)
+            if _away_from_the_integers(Integer(int(r.q))*s):
+                continue
             return None
         d = int(r.q)
         classes.append((d, {k0 for k0 in range(d) if isinstance(r*k0 + s, Integer)}))
@@ -3427,7 +3435,7 @@ def _family_without(found: ImageSet, removed: Set) -> Optional[Set]:
         m = cancel((v - q)/p)
         if isinstance(m, Integer):
             indices.append(int(m))
-        elif not (m.is_number and m.is_integer is False):
+        elif not (m.is_number and (m.is_integer is False or _away_from_the_integers(m))):
             return None
     j = Dummy(k.name)
     pieces: list[Set] = []
@@ -3439,6 +3447,21 @@ def _family_without(found: ImageSet, removed: Set) -> Optional[Set]:
         pieces.append(image_set(Tuple(j), image, complement(Integers, finite_set(*excluded)) if excluded
                                 else Integers))
     return union(*pieces) if pieces else EmptySet
+
+
+def _away_from_the_integers(e: Expr) -> bool:
+    """Whether the number ``e`` is certified not to be an integer: its
+    value to 15 reliable digits (:func:`~sympy_extras._numeric.
+    reliable_complex`) has an imaginary part, or a real part farther from
+    the nearest integer than its error; ``False`` when not decided."""
+    from sympy_extras._numeric import reliable_complex
+    if not e.is_number:
+        return False
+    z = reliable_complex(e, 15)
+    if z is None:
+        return False
+    scale = max(1.0, abs(z))
+    return abs(z.imag) > 1e-12*scale or abs(z.real - round(z.real)) > 1e-12*scale
 
 
 def _member_of(e: Expr, s: Set) -> Truth:

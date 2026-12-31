@@ -82,6 +82,12 @@ def test_SS2_family_without_family() -> None:
     assert isinstance(found, ImageSet) and isinstance(found.base_sets[0], Complement)
     # incommensurable steps: not decided here
     assert _family_without(ImageSet(Tuple(k), pi*k, Integers), _family(Integer(1), Integer(0))) is None
+    # an offset which is no rational multiple of the step: 2*k*pi + 1 meets the poles m*pi only if 1/pi is an
+    # integer, and 1/pi is certified away from the integers, so the family stays whole (it was given up, and
+    # cos(x/2)*cos(x + pi/4)*cot(x/2) = 2 over the reals was left unsolved, the family 4*k*pi + 4*atan(w) of a root w
+    # of degree 16 against the poles 2*m*pi of cot(x/2))
+    found = _family_without(ImageSet(Tuple(k), 2*pi*k + 1, Integers), _family(pi, Integer(0)))
+    assert found is not None and _same_family(found, 2*pi, Integer(1))
 
 
 def test_SS3_arguments_which_are_not_real() -> None:

@@ -88,3 +88,13 @@ def test_constant_factor_stays_out() -> None:
     assert _power_antiderivative((a + 1)/v, v) == (a + 1)*log(v)
     assert _power_antiderivative(3*v**2 + a, v) == expand(v**3 + a*v)
     assert _power_antiderivative(v**Symbol('n'), v) is None
+
+
+def test_common_factors_taken_out_of_the_complete_integral() -> None:
+    # since the solvers round Charpit's method gave (a**2 + 1)*(a*y + b + x)**2/(-2*a**2 - 2)**2 for
+    # p**2 + q**2 = u, the same value with the factor a**2 + 1 left in numerator and denominator
+    solution = complete_integral(p**2 + q**2 - u, u)
+    assert isinstance(solution, Eq)
+    assert str(solution.rhs) == '(a*y + b + x)**2/(4*(a**2 + 1))'
+    assert simplify(solution.rhs - (a*y + b + x)**2/(4*a**2 + 4)) == 0
+    assert check_complete_integral(p**2 + q**2 - u, u, solution)

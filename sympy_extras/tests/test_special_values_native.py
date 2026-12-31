@@ -441,3 +441,17 @@ def test_real_roots_of_a_reducible_polynomial_with_a_casus_irreducibilis_factor(
     found = _factor_zeros(expand((a - 2)*(a**3 - 3*a + 1)), [a], _Deadline(None))
     assert sorted(str(point[a]) for point in found) == sorted(
         str(v) for v in [Integer(2), -2*cos(pi/9), 2*cos(2*pi/9), 2*cos(4*pi/9)])
+
+
+def test_zeros_written_as_the_integers_inside_a_window() -> None:
+    # the bug: since the solvers round the zeros of sin(pi*a) are Integers itself, not a union of two
+    # images of the integers; the window -1 <= a <= 1 then had no candidates, and the value
+    # pi*(2**a - 1)/sin(pi*a) of the integral of x**a/((x + 1)*(x + 2)) over (0, oo) was nan at a = 0
+    from sympy_extras._special_values import _solutions_inside
+    from sympy_extras.sets.fancysets import Integers, image_set
+    from sympy_extras.sets.sets import Union
+    assert _solutions_inside(Integers, (-1.0, 1.0)) == [Integer(-1), Integer(0), Integer(1)]
+    assert _solutions_inside(Integers, (0.5, 0.75)) == []
+    j = Dummy('j')
+    odd = image_set(j, 2*j + 1, Integers)
+    assert _solutions_inside(Union(odd, Integers), (-1.0, 1.0)) == [Integer(-1), Integer(0), Integer(1)]
