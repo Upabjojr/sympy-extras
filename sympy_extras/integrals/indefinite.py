@@ -1127,6 +1127,14 @@ def _trigonometric_elliptic(f: Expr, x: Symbol, assumptions: Assumptions) -> Opt
     return attempt(lambda: trigonometric_elliptic_antiderivative(f, x), _long_budget(), native=True)
 
 
+def _elliptic_by_parts(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """``A(x)*T(u(x))`` by parts, ``T`` an inverse trigonometric or
+    hyperbolic function or a logarithm, when the rest is an elliptic
+    integral (integration round 32, task EL)."""
+    from .elliptic_indefinite import elliptic_by_parts
+    return attempt(lambda: elliptic_by_parts(f, x, assumptions), _long_budget(), native=True)
+
+
 def _primitive_by_parts(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     """The elementary part of the Risch algorithm plus a remainder in
     special functions, for logarithms and inverse trigonometric or
@@ -1688,7 +1696,8 @@ METHODS: list[tuple[str, Method]] = [
     ('symbolic powers', _symbolic_powers), ('shifted', _shifted),
     ('risch', _risch), ('error functions', _error_functions), ('logarithmic integrals', _logarithmic_integrals),
     ('polylogarithms', _polylogarithms), ('trager', _trager), ('binomial', _binomial),
-    ('trigonometric elliptic', _trigonometric_elliptic), ('elliptic', _elliptic), ('primitive by parts', _primitive_by_parts), ('rewriting', _rewriting), ('heurisch', _heurisch), ('rewritten heurisch', _rewritten_heurisch),
+    ('trigonometric elliptic', _trigonometric_elliptic), ('elliptic', _elliptic), ('elliptic by parts', _elliptic_by_parts),
+    ('primitive by parts', _primitive_by_parts), ('rewriting', _rewriting), ('heurisch', _heurisch), ('rewritten heurisch', _rewritten_heurisch),
     ('manual', _manual), ('meijer', _meijer)]
 
 
