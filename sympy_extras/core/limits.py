@@ -67,10 +67,15 @@ def _positive_number(e: Expr) -> bool:
 
 # PORTED FROM SYMPY: sympy/series/limits.py:limit
 @evaluating
-def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: str = "+", cases: bool = False) -> Expr:
+def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: Union[str, ExprLike] = "+", cases: bool = False) -> Expr:
     """The limit of ``e`` as ``z`` goes to ``z0`` (from the right with
     ``dir='+'``, from the left with ``'-'``, both with ``'+-'``); the
-    unevaluated ``Limit`` when it is not found.
+    unevaluated ``Limit`` when it is not found. A number ``dir = d`` off
+    the real axis is the limit along ``z0 + d*t`` as ``t -> 0+`` (a
+    positive real ``d`` is ``'+'``, a negative one ``'-'``; Mathematica's
+    ``Direction -> d`` is ``-d`` here, docs/conventions.md, *Limits in a
+    direction of the complex plane*): ``limit(log(x), x, -1, -I)`` is
+    ``-I*pi``, from below the cut.
 
     The limit is the generic one, for the values of the parameters in
     general position, as in SymPy and Mathematica: ``limit(x/(x + b), x,
@@ -144,8 +149,50 @@ def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: str = "+", cases: bool = Fa
     (1, ceiling(r) - 1)
     >>> limit(Piecewise((1, x < r), (2, True)), x, 0, '+', cases=True)
     Piecewise((1, r > 0), (2, True))
+    >>> from sympy_extras.core import I
+    >>> limit(log(x), x, -1, I), limit(log(x), x, -1, -I), limit(exp(1/x), x, 0, I)
+    (I*pi, -I*pi, Limit(exp(1/x), x, 0, dir=I))
     """
     return Limit(e, z, z0, dir).doit(deep=False, cases=cases)
+
+
+def _as_asked(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """The limit of ``e`` with every step of a limit asked for (those of
+    the outermost limit: the oscillations, the rules), from inside another
+    limit; ``None`` when it is not found or has ``z``."""
+    nesting, rules = _NESTING.depth, _RULES.depth
+    try:
+        _NESTING.depth, _RULES.depth = 0, 0
+        found = limit(e, z, z0, dir)
+    except (NotImplementedError, ValueError, TypeError, PoleError):
+        return None
+    finally:
+        _NESTING.depth, _RULES.depth = nesting, rules
+    return None if isinstance(found, Limit) or found.has(z) else found
+
+
+def _direction_of_a_number(d: Expr, point: Expr) -> tuple[str, Optional[Expr]]:
+    """The side (``'+'``, ``'-'``) of a real direction ``d``, or the
+    printed form and ``d`` itself for a direction off the real axis, in
+    which a finite ``point`` is approached along ``point + d*t``, ``t ->
+    0+``. ``ValueError`` for a direction which is not a nonzero finite
+    number, or which is given with an infinite point (the point is its
+    direction)."""
+    if not d.is_number or d.has(oo, -oo, zoo, nan) or d.is_zero is not False:
+        raise ValueError("direction must be one of '+', '-' or '+-', or a nonzero number, not %s" % (d,))
+    real = d.is_extended_real
+    if real is True:
+        positive = d.is_extended_positive
+        if positive is None:
+            raise ValueError("the sign of the direction %s is not decided" % (d,))
+        return ('+' if positive else '-'), None
+    if real is None:
+        from sympy_extras.functions.elementary.complexes import im
+        if im(d).is_zero is not False:
+            raise ValueError("the direction %s is not decided to be real or not" % (d,))
+    if point.is_infinite is True:
+        raise ValueError("a direction off the real axis is for a finite point, not %s" % (point,))
+    return str(d), d
 
 
 def _unevaluated_nodes(e: Basic, z: Symbol) -> list[Expr]:
@@ -467,14 +514,21 @@ def _rounded_at_parameters(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[E
             continue
         try:
             a0 = limit(a, z, z0, dir)
-            if isinstance(a0, Limit) or not a0.free_symbols or a0.has(z) or a0.is_extended_real is not True \
-                    or a0.is_finite is not True:
+            if isinstance(a0, Limit) or a0.has(z) or a0.is_extended_real is not True or a0.is_finite is not True:
                 continue
             side = limit(sign(a - a0), z, z0, dir)
         except (NotImplementedError, ValueError, TypeError, PoleError):
             continue
         if not (isinstance(side, Integer) and side.p in (-1, 1)):
+            # the side from which the argument comes is the sign of an expression of real parameters (a*x at 0 from
+            # the right: sign(a)): the limit depends on it, which cases=True splits (it raised "Not sure of the side
+            # from which _w*a tends to 0", which the cases did not split)
+            undecided = _sign_argument(side)
+            if undecided is not None:
+                raise UnknownSignError("Not sure of sign of %s" % (undecided,))
             continue
+        if not a0.free_symbols:
+            continue  # (the series has the rules of a number)
         below = floor(a0) if side.p == 1 else ceiling(a0) - 1
         if isinstance(node, Floor):
             rules[node] = below
@@ -485,6 +539,18 @@ def _rounded_at_parameters(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[E
     if not rules:
         return None
     return as_expr(e._xreplace_evaluated(rules))
+
+
+def _sign_argument(side: Expr) -> Optional[Expr]:
+    """``u`` for ``side = sign(u)`` or ``-sign(u)`` with ``u`` an
+    expression of real parameters; ``None`` otherwise."""
+    from sympy_extras.functions.elementary.complexes import Sign
+    for candidate in (side, -side):
+        if isinstance(candidate, Sign):
+            u = as_expr(candidate.args[0])
+            if u.free_symbols and all(s.is_extended_real is True for s in u.free_symbols):
+                return u
+    return None
 
 
 def _same_whatever_the_sign(e: Expr, node: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
@@ -734,15 +800,19 @@ class Limit(Expr):
     (Limit(sin(x)/x, x, 0, dir='+'), 1, (1/x, x, oo, -))
     """
 
-    __slots__ = ('_expr', '_z', '_z0', '_dir')
+    __slots__ = ('_expr', '_z', '_z0', '_dir', '_cdir')
 
-    def __init__(self, e: ExprLike, z: Symbol, z0: ExprLike, dir: Union[str, Symbol] = "+") -> None:
+    def __init__(self, e: ExprLike, z: Symbol, z0: ExprLike, dir: Union[str, ExprLike] = "+") -> None:
         self._expr: Final[Expr] = to_expr(e)
         point = to_expr(z0)
         if isinstance(dir, Symbol):
             # the direction as the node stores it among its arguments (as SymPy's Limit does), so that
             # ``e.func(*e.args)`` and the tree printed by ``srepr`` rebuild the limit (they raised ValueError)
             dir = dir.name
+        complex_direction: Optional[Expr] = None
+        if not isinstance(dir, str):
+            # a number: the point is approached along z0 + dir*t, t -> 0+ (a real one is a side)
+            dir, complex_direction = _direction_of_a_number(to_expr(dir), point)
         if isinstance(point, Infinity) or point == I * oo:
             dir = "-"
         elif isinstance(point, NegativeInfinity) or point == I * (-oo):
@@ -750,16 +820,23 @@ class Limit(Expr):
         if point.has(z):
             raise NotImplementedError("Limits approaching a variable point are not supported (%s -> %s)"
                                       % (z, point))
-        if dir not in ('+', '-', '+-'):
-            raise ValueError("direction must be one of '+', '-' or '+-', not %s" % dir)
+        if complex_direction is None and dir not in ('+', '-', '+-'):
+            raise ValueError("direction must be one of '+', '-' or '+-', or a nonzero number, not %s" % dir)
         self._z: Final[Symbol] = z
         self._z0: Final[Expr] = point
         self._dir: Final[str] = dir
+        #: the direction ``d`` of an approach along ``z0 + d*t``, ``t -> 0+``, off the real axis (``None`` for
+        #: the sides ``'+'``, ``'-'`` and ``'+-'``; ``_dir`` is then its printed form)
+        self._cdir: Final[Optional[Expr]] = complex_direction
         Basic.__init__(self)
+
+    def _direction_argument(self) -> Union[str, Expr]:
+        """The direction as the constructor takes it."""
+        return self._dir if self._cdir is None else self._cdir
 
     @property
     def args(self) -> tuple[Basic, ...]:
-        return (self._expr, self._z, self._z0, Symbol(self._dir))
+        return (self._expr, self._z, self._z0, Symbol(self._dir) if self._cdir is None else self._cdir)
 
     @property
     def expr(self) -> Expr:
@@ -775,7 +852,15 @@ class Limit(Expr):
 
     @property
     def direction(self) -> str:
+        """``'+'``, ``'-'``, ``'+-'``, or the printed form of a direction off the real axis
+        (:attr:`complex_direction`)."""
         return self._dir
+
+    @property
+    def complex_direction(self) -> Optional[Expr]:
+        """The number ``d`` of an approach along ``z0 + d*t``, ``t -> 0+``, which is not real; ``None`` for the
+        sides of the real axis."""
+        return self._cdir
 
     @property
     def kind(self) -> Kind:
@@ -798,7 +883,7 @@ class Limit(Expr):
     def _rename_bound(self, rule: Mapping[Basic, Basic]) -> Basic:
         variable = rule.get(self._z, self._z)
         assert isinstance(variable, Symbol)
-        return Limit(as_expr(self._expr._xreplace_evaluated(rule)), variable, self._z0, self._dir)
+        return Limit(as_expr(self._expr._xreplace_evaluated(rule)), variable, self._z0, self._direction_argument())
 
     def _scopes(self) -> Iterable[tuple[Basic, frozenset[Symbol]]]:
         bound = frozenset((self._z,))
@@ -810,9 +895,9 @@ class Limit(Expr):
 
     def _rebuild(self, args: tuple[Basic, ...]) -> Basic:
         e, z, z0, d = args
-        if not (isinstance(e, Expr) and isinstance(z, Symbol) and isinstance(z0, Expr) and isinstance(d, Symbol)):
+        if not (isinstance(e, Expr) and isinstance(z, Symbol) and isinstance(z0, Expr) and isinstance(d, Expr)):
             raise TypeError("a limit of an expression is expected")
-        return Limit(e, z, z0, d.name)
+        return Limit(e, z, z0, d.name if isinstance(d, Symbol) else d)
 
     def _evaluated(self, args: tuple[Basic, ...]) -> Basic:
         return self._rebuild(args)
@@ -821,6 +906,9 @@ class Limit(Expr):
         return {}
 
     def _sympystr(self, printer: NodePrinter) -> str:
+        if self._cdir is not None:
+            return "Limit(%s, %s, %s, dir=%s)" % (printer.doprint(self._expr), printer.doprint(self._z),
+                                                  printer.doprint(self._z0), printer.doprint(self._cdir))
         return "Limit(%s, %s, %s, dir='%s')" % (printer.doprint(self._expr), printer.doprint(self._z),
                                                 printer.doprint(self._z0), self._dir)
 
@@ -854,6 +942,8 @@ class Limit(Expr):
         """The limit (the node itself when it is not found); with
         ``cases=True`` the cases of the isolated values of the parameters
         at which it is another one (:func:`limit`)."""
+        if self._cdir is not None:
+            return self._doit_in_direction(deep, cases)
         if cases:
             return self._doit_with_cases(deep)
         if _zoo_times_zero(self._expr, self._z):
@@ -894,6 +984,11 @@ class Limit(Expr):
                     kept = _without_reciprocal_gammas(self._expr, self._z, self._z0)
                     if kept != self._expr:
                         return limit(kept, self._z, self._z0, self._dir)
+                fewer = _fractional_parts_cancelled(self._expr, self._z)
+                if fewer is not None:
+                    # (floor(x) - x + frac(x) is 0: its limit was AccumBounds(-1, 1), the sum of the bounds of the
+                    # terms)
+                    return limit(fewer, self._z, self._z0, self._dir)
                 parts = _rounded_parts(self._expr, self._z, self._z0, self._dir)
                 if parts is not None:
                     if parts[0] is None:
@@ -913,6 +1008,12 @@ class Limit(Expr):
                         except (NotImplementedError, ValueError, PoleError):
                             return self
                         return self if isinstance(through, Limit) or through.has(self._z) else through
+            if _NESTING.depth == 1 and self._z.is_integer is True and self._z0.is_infinite is True \
+                    and _periodic_waves(self._expr, self._z):
+                # a wave of a rational multiple of pi in an integer variable takes finitely many values, which are
+                # not those of the phase over a period (sin(pi*n/3)**2 at oo is 0 or 3/4, its limit was
+                # AccumBounds(0, 1)): the bounds of the terms by their residue classes
+                return self._doit_as_a_sequence()
             if _NESTING.depth == 1 and _has_waves(self._expr, self._z) and self._dir != '+-':
                 found = self._doit_with_waves(deep)
             else:
@@ -922,6 +1023,29 @@ class Limit(Expr):
                     if _NESTING.depth > 1:
                         raise
                     return self  # (the series of catalan(x - 2) asks for this limit again)
+                except (NotImplementedError, PoleError) as error:
+                    if _NESTING.depth > 1 or self._dir == '+-' or isinstance(error, UnknownSignError):
+                        raise
+                    waved = self._doit_with_exponential_waves()
+                    if waved is None:
+                        raise
+                    found = waved
+            if _NESTING.depth == 1 and isinstance(found, Limit) and self._dir != '+-':
+                # Bessel functions at infinity in the waves of Hankel's expansions (sqrt(x)*besselj(0, x) at oo
+                # accumulates on [-sqrt(2/pi), sqrt(2/pi)]; it stayed unevaluated)
+                from sympy_extras.series.oscillation import bessel_in_waves
+                waves = bessel_in_waves(self._expr, self._z, self._z0, self._dir)
+                if waves is not None:
+                    try:
+                        through = Limit(waves, self._z, self._z0, self._dir)._doit_with_waves(False)
+                    except (NotImplementedError, ValueError, PoleError):
+                        through = self
+                    if not isinstance(through, Limit) and not through.has(self._z):
+                        found = through
+            if _NESTING.depth == 1 and isinstance(found, Limit) and self._dir != '+-':
+                waved = self._doit_with_exponential_waves()
+                if waved is not None:
+                    found = waved
             if _NESTING.depth == 1 and not isinstance(found, Limit) and (
                     _function_at_infinity(found)
                     or not found.free_symbols <= self._expr.free_symbols | self._z0.free_symbols
@@ -951,9 +1075,55 @@ class Limit(Expr):
                     # where the value found is the limit from the other side (log(t + I*x) at 0 from the left was
                     # log(t)): the limit depends on the sign of that point, which cases=True splits
                     raise UnknownSignError("Not sure of sign of %s" % (undecided,))
+            if _NESTING.depth == 1 and found.has(AccumBounds) and not isinstance(found, AccumBounds):
+                # the products and sums of bounds and numbers evaluated (x*(fresnelc(x) - 1/2) at oo was
+                # AccumBounds(-1, 1)/pi)
+                from sympy_extras.series.oscillation import evaluated_bounds
+                found = evaluated_bounds(found)
             return found
         finally:
             _NESTING.depth = outside
+
+    def _doit_with_exponential_waves(self) -> Optional[Expr]:
+        """The limit with the exponentials of imaginary arguments which
+        tend to an infinity written in their waves (``cosh(x)`` written in
+        exponentials at ``oo*I``, ``exp(I*x) + exp(-I*x)`` at ``oo``: both
+        unevaluated before; ``AccumBounds(-1, 1)`` and ``AccumBounds(-2,
+        2)``); ``None`` when there is no such exponential or no limit."""
+        turned = _exponentials_as_waves(self._expr, self._z, self._z0, self._dir)
+        if turned is None:
+            return None
+        moved, t, at, side = turned
+        try:
+            through = Limit(moved, t, at, side)._doit_with_waves(False)
+        except (NotImplementedError, ValueError, PoleError):
+            return None
+        return None if isinstance(through, Limit) or through.has(t) else through
+
+    def _doit_as_a_sequence(self) -> Expr:
+        """The limit at an infinity in an integer variable by
+        :func:`sympy_extras.series.limitseq.limit_seq` (the node itself when
+        it is not found)."""
+        from sympy_extras.series.limitseq import limit_seq
+        n = Dummy(self._z.name, integer=True, positive=True)
+        moved = as_expr(self._expr.subs(self._z, n if isinstance(self._z0, Infinity) else -n))
+        found = limit_seq(moved, n)
+        return self if found is None or found.has(n) else found
+
+    def _doit_in_direction(self, deep: bool, cases: bool) -> Expr:
+        """The limit along ``z0 + d*t`` as ``t -> 0+`` for a direction ``d``
+        off the real axis: the limit from the right of the expression in
+        ``t``, by definition (the node itself when it is not found)."""
+        assert self._cdir is not None
+        t = Dummy('t', positive=True)
+        moved = as_expr(self._expr.subs(self._z, self._z0 + self._cdir*t))
+        inner = Limit(moved, t, Integer(0), '+')
+        found = inner.doit(deep, cases)
+        if found.has(t):
+            # (an unevaluated case of a Piecewise: this limit there)
+            back: dict[Basic, Basic] = {inner: self}
+            found = as_expr(found.xreplace(back))
+        return self if isinstance(found, Limit) or found.has(t) else found
 
     def _doit_with_cases(self, deep: bool) -> Expr:
         """The limit with the cases of :func:`limit` with ``cases=True``."""
@@ -1010,8 +1180,9 @@ class Limit(Expr):
         if isinstance(z0, ComplexInfinity) or not self._expr.has(z):
             return self.doit(deep)
         nodes = _unevaluated_nodes(self._expr, z)
-        if dir == '+-' and (nodes or _conditions_in_the_variable(self._expr, z)):
-            # each side by the steps below (the pieces which hold there, the nodes evaluated)
+        if dir == '+-':
+            # each side by the steps below (the pieces which hold there, the nodes evaluated, the oscillations of the
+            # limit asked for: sin(1/x)**2 + cos(1/x)**2 at 0 from both sides stayed unevaluated, each side is 1)
             right = Limit(self._expr, z, z0, '+')._doit_with_rules(deep)
             left = Limit(self._expr, z, z0, '-')._doit_with_rules(deep)
             return _two_sided(self, right, left)
@@ -1082,8 +1253,9 @@ class Limit(Expr):
         (:func:`sympy_extras.series.oscillation.oscillation_limit`,
         ``sin(x)**2 + cos(x)**2`` at infinity is 1, not ``AccumBounds(0,
         2)``), and are not an answer where a pole at their end is crossed."""
-        from sympy_extras.series.oscillation import (evaluated_bounds, leaves_the_bounds, misses_the_waves, one_sided,
-                                                     oscillation_limit, sine_integrals_in_waves)
+        from sympy_extras.series.oscillation import (bounds_are_values, evaluated_bounds, leaves_the_bounds,
+                                                     misses_the_waves, one_sided, oscillation_limit,
+                                                     sine_integrals_in_waves)
         from sympy_extras.functions.elementary._bounds import function_of_bounds
         from sympy_extras.functions.elementary.exponential import Exp, exp, log
         from sympy_extras.functions.elementary.hyperbolic import Asinh, Tanh
@@ -1120,6 +1292,13 @@ class Limit(Expr):
                 over = exp(inner) if isinstance(e, Exp) else function_of_bounds(type(e), (inner,))
                 if over is not None:
                     return over
+        if isinstance(e, Pow) and e.exp.has(self._z) and e.base.has(self._z):
+            # by the logarithm, as a limit asked for (with the oscillations of its own): (sin(x) + 1)**x accumulates
+            # on AccumBounds(0, oo), x*log(sin(x) + 1) on the whole line; the series raised after 20 s, and took 90 s
+            # for x**sin(x)
+            power = _as_asked(e.exp*log(e.base), self._z, self._z0, self._dir)
+            if power is not None:
+                return exp(power)
         try:
             found = self._doit_or_rewrite(deep, True)
         except NotImplementedError as error:
@@ -1151,6 +1330,10 @@ class Limit(Expr):
             return self  # (a pole which the value found leaves out)
         found = evaluated_bounds(found)
         if leaves_the_bounds(e, found, self._z, self._z0, self._dir):
+            return self
+        if not bounds_are_values(e, found, self._z, self._z0, self._dir):
+            # bounds of interval arithmetic which are not the accumulation points (exp(sin(x))*cos(x) at oo had
+            # AccumBounds(-E, E), the values are within +-1.46)
             return self
         return one_sided(e, found, self._z, self._z0, self._dir) if isinstance(found, AccumBounds) else found
 
@@ -1695,9 +1878,33 @@ def _bounds_of_several_terms(e: Expr, z: Symbol, cdir: Expr) -> bool:
                 lead = term.as_leading_term(z, cdir=cdir)
             except (ValueError, NotImplementedError, PoleError):
                 return True
-            if lead.has(AccumBounds):
+            if lead.has(AccumBounds) or _rounds_without_bound(term, z, cdir):
                 oscillating += 1
         if oscillating >= 2:
+            return True
+    return False
+
+
+def _rounds_without_bound(e: Expr, z: Symbol, cdir: Expr) -> bool:
+    """Whether ``e`` has ``floor``, ``ceiling``, ``frac`` or ``Mod`` of an
+    argument which is not bounded next to ``z = 0``: its series has bounds
+    below the leading term (``floor(1/z) = 1/z + AccumBounds(-1, 0)``), so
+    that a sum with another such term adds bounds as if they were
+    independent (``floor(x) - x + frac(x)``, which is 0, had the limit
+    ``AccumBounds(-1, 1)`` at ``oo``)."""
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
+    from .mod import Mod
+    for node in e.atoms(Floor, Ceiling, Frac, Mod):
+        if not isinstance(node, (Floor, Ceiling, Frac, Mod)) or not node.has(z):
+            continue
+        argument = node.args[0]
+        if not isinstance(argument, Expr) or not argument.has(z):
+            continue
+        try:
+            exponent = argument.as_leading_term(z, cdir=cdir).as_coeff_exponent(z)[1]
+        except (ValueError, NotImplementedError, PoleError):
+            return True
+        if exponent.is_negative is not False:
             return True
     return False
 
@@ -1773,6 +1980,84 @@ def _has_waves(e: Expr, z: Symbol) -> bool:
     """Whether a trigonometric function of ``z`` occurs in ``e``."""
     from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
     return any(node.has(z) for kind in (Sin, Cos, Tan, Cot, Sec, Csc) for node in e.atoms(kind))
+
+
+def _exponentials_as_waves(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[Expr, Dummy, Expr, str]]:
+    """``e`` on the path of the limit, ``z = z0 + t`` or ``z0 - t`` with
+    ``t -> 0+`` at a finite point, ``z = d*t`` with ``t -> oo`` at the
+    infinity ``d*oo``, with every exponential whose argument has an
+    imaginary part in ``t`` written ``exp(re)*(cos(im) + I*sin(im))``; the
+    expression, ``t``, the point and the side of ``t``. ``None`` when there
+    is no such exponential."""
+    from sympy_extras.functions.elementary.complexes import sign
+    from sympy_extras.functions.elementary.exponential import Exp, exp
+    from sympy_extras.functions.elementary.trigonometric import cos, sin
+    t = Dummy('t', positive=True)
+    at: Expr
+    if isinstance(z0, ComplexInfinity):
+        return None
+    if z0.is_infinite is True:
+        d = sign(z0)
+        if not d.is_number or d.is_zero is not False:
+            return None
+        moved, at, side = e.subs(z, d*t), oo, '-'
+    elif dir in ('+', '-'):
+        moved, at, side = e.subs(z, z0 + t if dir == '+' else z0 - t), Integer(0), '+'
+    else:
+        return None
+    rule: dict[Basic, Basic] = {}
+    for node in moved.atoms(Exp):
+        argument = node.args[0]
+        if not isinstance(argument, Expr) or not argument.has(t):
+            continue
+        real, imaginary = argument.as_real_imag()
+        if imaginary.has(t):
+            rule[node] = exp(real)*(cos(imaginary) + I*sin(imaginary))
+    if not rule:
+        return None
+    return as_expr(moved.xreplace(rule)), t, at, side
+
+
+def _fractional_parts_cancelled(e: Expr, z: Symbol) -> Optional[Expr]:
+    """``e`` with every ``frac(u)`` written ``u - floor(u)`` when this
+    leaves fewer integer parts of ``z`` (``floor(x) - x + frac(x)`` is
+    0); ``None`` otherwise."""
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac, floor
+    nodes = [node for node in e.atoms(Frac) if node.has(z)]
+    if not nodes:
+        return None
+    rule: dict[Basic, Basic] = {}
+    for node in nodes:
+        u = as_expr(node.args[0])
+        rule[node] = u - floor(u)
+    rewritten = as_expr(e.xreplace(rule))
+
+    def parts(f: Expr) -> int:
+        return sum(1 for node in f.atoms(Floor, Ceiling, Frac) if node.has(z))
+    return rewritten if parts(rewritten) < parts(e) else None
+
+
+def _periodic_waves(e: Expr, z: Symbol) -> bool:
+    """Whether a trigonometric function in ``e`` has an argument ``a*z +
+    b`` with ``a`` a rational multiple of ``pi``."""
+    from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
+    from sympy_extras.polys.polyerrors import PolynomialError
+    from sympy_extras.polys.polytools import Poly, degree
+    from .numbers import pi
+    for kind in (Sin, Cos, Tan, Cot, Sec, Csc):
+        for node in e.atoms(kind):
+            argument = node.args[0]
+            if not isinstance(argument, Expr) or not argument.has(z):
+                continue
+            try:
+                if degree(argument, z) != 1:
+                    continue
+                slope = as_expr(Poly(argument, z).LC())
+            except PolynomialError:
+                continue
+            if (slope/pi).is_rational is True:
+                return True
+    return False
 
 
 def _has_hypergeometric(e: Expr) -> bool:

@@ -19,6 +19,7 @@ function (see AGENTS.md).
 | [Special values not reached in time, in `rsolve_linear`](#isolated-values-of-the-parameters) | no solution (`None`) | a larger `timeout` |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
 | [Limits under assumptions with no assumption on a parameter](#limits-under-assumptions-with-parameters-of-unknown-sign) | real parameters, cases of every sign and of the degenerate values | state the assumptions |
+| [The direction of a limit in the complex plane](#limits-in-a-direction-of-the-complex-plane) | `dir=d`: along `z0 + d*t`, `t -> 0+` (Mathematica's `Direction -> -d`) | none |
 | [Powers of sines and cosines with symbolic exponents](#powers-of-sines-and-cosines-with-symbolic-exponents) | `2F1` in `sin(u)**2`, cases for negative odd exponents | none |
 | [Limits of functions growing faster than their argument](#limits-of-functions-of-unknown-growth) | unevaluated | none |
 | [A limit at a floating point number](#a-limit-at-a-floating-point-number) | the point read exactly as the floats of the expression; a float of the point's precision | an exact point |
@@ -429,6 +430,28 @@ number. The alternative, the generic value only, is `core.limits.limit`.
 
 ```
 
+### Limits in a direction of the complex plane
+
+`limit(e, z, z0, d)` with a number `d` off the real axis is the limit of
+`e` along the ray `z0 + d*t` as `t -> 0+`: by definition the limit from
+the right of `e(z0 + d*t)` in `t`, so the side of a cut on which the ray
+lies decides the branch. A positive real `d` is `'+'` and a negative one
+`'-'`, as in SymPy's `cdir` of the series. Mathematica's `Direction -> d`
+approaches from the opposite side (`Direction -> -1` is `"FromAbove"`, our
+`'+'`), so its `Direction -> I` is our `-I`; the sign here was chosen to
+agree with `'+'`, `'-'` and the series. A point at infinity has its own
+direction (`I*oo`, `oo*(1 + I)`), and a complex `d` with it raises
+`ValueError`. The unevaluated `Limit` keeps `d` among its arguments
+(`Limit(exp(1/x), x, 0, dir=I)`, where the values turn on a circle).
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.functions import asin, log
+>>> limit(log(x), x, -1, I), limit(log(x), x, -1, -I), limit(asin(x), x, 2, -I)
+(I*pi, -I*pi, asin(2))
+
+```
+
 ### Limits with unevaluated objects, pieces and cuts
 
 `limit` evaluates the sums, integrals, products and limits in its variable
@@ -504,6 +527,53 @@ above is that of `-sin(x)/x`, 0 (known bugs, batch 31).
 >>> from sympy_extras.functions import Si, cos, sin
 >>> limit(x*(Si(x) - pi/2) + cos(x), x, oo), limit(x*(Si(x) - pi/2) + sin(x), x, oo)
 (0, AccumBounds(-sqrt(2), sqrt(2)))
+
+```
+
+The bounds are exact or there are none (series round, task LM). In one
+phase the extremes of a rational function of `sin(k*theta)` and
+`cos(k*theta)`, and of `Max` and `Min` of such functions, are at the
+critical points and the crossings in `t = tan(theta/2)`; where these are
+not in radicals the extreme values are the roots of the resultant
+`res_t(p - v*q, f)` of the numerator, the denominator and the factor of the
+derivative which vanishes there, chosen by their numerical values and
+written in radicals when that factor has them, as `CRootOf` otherwise.
+`floor`, `ceiling` and `frac` of such a function take the integers, or the
+fractional parts, of its closed range. The bounds which interval arithmetic
+gives are kept only where they are values: one oscillating function, or two
+waves `sin(a*x + b)`, `sin(c*x + d)` with `a/c` irrational, each once
+(Kronecker's theorem), or an infinity times an oscillation which takes both
+signs; else the limit stays unevaluated (`exp(sin(x))*cos(x)`, whose
+values lie within `+-1.46`, was `AccumBounds(-E, E)`; `frac(x) +
+frac(-x)`, 0 or 1, stays unevaluated). `frac(u)` is written `u - floor(u)`
+where this cancels an integer part (`floor(x) - x + frac(x)` is 0, it was
+`AccumBounds(-1, 1)`). A factor which tends to an
+infinity times an oscillation of range `[m, M]` accumulates on the whole
+line when `m < 0 < M` and on a half line when `m = 0`. In an integer
+variable a wave of a rational multiple of `pi` takes finitely many values:
+the limit is that of `limit_seq`, the bounds of its residue classes. The
+alternative, SymPy's sums of bounds, is a bound of the values only.
+A complex oscillation has bounds only when it is `c + d*h` with `h` real,
+whose values lie on a segment (`I*sin(x)` at `oo` is `I*AccumBounds(-1,
+1)`); `cos(x) + I*sin(x)`, which runs over the unit circle, stays
+unevaluated (it was `AccumBounds(-2, 2)`). Exponentials of imaginary
+arguments which tend to an infinity are written in their waves when the
+usual route finds nothing (`(exp(x) + exp(-x))/2` at `oo*I` is
+`AccumBounds(-1, 1)`), and the Bessel functions `J` and `Y` of a real order
+at infinity by Hankel's expansions, with the remainder proved to vanish
+(`sqrt(x)*besselj(0, x)` accumulates on `[-sqrt(2/pi), sqrt(2/pi)]`).
+
+```python
+>>> from sympy_extras.functions import exp, floor, frac, max_
+>>> limit(sin(x) + sin(2*x), x, oo)
+AccumBounds(-sqrt(33*sqrt(33)/128 + 207/128), sqrt(33*sqrt(33)/128 + 207/128))
+>>> limit(max_(sin(x), cos(x)), x, oo), limit(floor(sin(x)), x, oo)
+(AccumBounds(-sqrt(2)/2, 1), AccumBounds(-1, 1))
+>>> limit(exp(sin(x))*cos(x), x, oo)
+Limit(exp(sin(x))*cos(x), x, oo, dir='-')
+>>> m = Symbol('m', integer=True)
+>>> limit(sin(pi*m/3)**2, m, oo), limit((sin(x) + 1)**x, x, oo)
+(AccumBounds(0, 3/4), AccumBounds(0, oo))
 
 ```
 
