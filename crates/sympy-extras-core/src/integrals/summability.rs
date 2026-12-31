@@ -230,7 +230,7 @@ fn regularised_limit(
 /// where `g > 0`; as `R -> oo` it holds for every large `R` when `c > 0` and
 /// for none when `c < 0` (the bug: the mean of `sin(k*x)` was `None` once the
 /// inner integral had its exact condition) (`_near_the_point`).
-fn near_the_point(condition: &Basic, regulator: &Basic, point: &Basic) -> PolyResult<Option<Basic>> {
+pub fn near_the_point(condition: &Basic, regulator: &Basic, point: &Basic) -> PolyResult<Option<Basic>> {
     use crate::core::add::sub;
     use crate::core::basic::RelOp;
     use crate::core::expr::is;

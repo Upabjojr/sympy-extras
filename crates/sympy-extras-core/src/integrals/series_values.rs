@@ -291,8 +291,7 @@ fn closed(term: &Basic, k: &Basic, start: i64, modulus: i64, assumptions: &[Basi
     if modulus > MOST_RESIDUES {
         return Ok(None);
     }
-    let t: Basic =
-        crate::integrals::series::fresh("t", &[(Predicate::integer, true), (Predicate::nonnegative, true)]);
+    let t: Basic = crate::integrals::series::fresh("t", &[(Predicate::integer, true), (Predicate::nonnegative, true)]);
     let mut parts: Vec<Basic> = Vec::new();
     for r in 0..modulus {
         let at: Basic = plus(&plus(&times(&int(modulus), &t)?, &int(start))?, &int(r))?;
@@ -476,10 +475,7 @@ pub fn exponential_log_series(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assump
     // check, which finds no sample in that region)
     let at_zero: Basic = if m == 1 { plus(&beta, c)? } else { beta.clone() };
     let factor: Basic = if m == 0 { exp(c)? } else { one.clone() };
-    let numerator: Basic = times(
-        &times(&times(&constant, &factor)?, &sign_of(p))?,
-        &factorial(&int(p))?,
-    )?;
+    let numerator: Basic = times(&times(&times(&constant, &factor)?, &sign_of(p))?, &factorial(&int(p))?)?;
     let zero_value: Basic = over(&numerator, &pow(&plus(&at_zero, &one)?, &int(p + 1))?)?;
     let vanishes: Basic = crate::core::relational::eq(alpha, &zero)?;
     Ok(Some(ConditionalValue::new(
