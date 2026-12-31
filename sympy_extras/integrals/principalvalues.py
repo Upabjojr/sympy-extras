@@ -158,6 +158,7 @@ References
 """
 from __future__ import annotations
 
+import itertools
 from typing import Callable, Final, Optional
 
 from sympy_extras._numeric import proved_zero, reliable_complex
@@ -176,10 +177,10 @@ from sympy_extras.core.numbers import I, Integer, nan, oo, pi, zoo
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.relational import eq, gt, lt, ne
 from sympy_extras.core.singleton import S
-from sympy_extras.core.symbol import Symbol
+from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import factorial
-from sympy_extras.functions.elementary.complexes import im
-from sympy_extras.functions.elementary.exponential import Exp, exp, log
+from sympy_extras.functions.elementary.complexes import Im, Re, im, re
+from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.elementary.trigonometric import Cos, Sin
 from sympy_extras.functions.special.error_functions import Chi, ChiNode, Ci, CiNode
@@ -189,8 +190,8 @@ from sympy_extras.sets.sets import Reals
 from sympy_extras.settings import settings
 from .conditions import ConditionalValue
 from .integral import Integral
-from .residues import (_divide, _Fraction, _fresh, _is_bad, _numerically, _part, _Pole, _principal_part, _replace,
-                       _residue, _tidy, _with_facts, poles, rational_function)
+from .residues import (_divide, _Fraction, _fresh, _is_bad, _light, _numerically, _part, _Pole, _principal_part,
+                       _replace, _residue, _tidy, _with_facts, poles, rational_function)
 
 __all__ = ['cauchy_principal_value', 'rational_principal_value', 'fourier_principal_value',
            'symmetric_principal_value', 'subtracted_principal_value']
@@ -198,6 +199,8 @@ __all__ = ['cauchy_principal_value', 'rational_principal_value', 'fourier_princi
 #: where a pole lies with respect to the path: off its closure, inside it,
 #: or at an end
 _OFF: Final = 'off'
+#: the names of the dummies of the parameters
+_COUNTER = itertools.count()
 #: the most parameters of frequencies split into the cases of their signs
 _MAX_CASES: Final = 2
 _INSIDE: Final = 'inside'
@@ -250,6 +253,34 @@ def _is_zero(c: Expr) -> Optional[bool]:
 # ---------------------------------------------------------------------------
 # Positions of the poles
 
+def _signed_part(e: Expr, real: bool, assumptions: Assumptions) -> Optional[Expr]:
+    """The real (or imaginary) part of ``e`` for the values of its
+    parameters which the assumptions allow, each replaced by a dummy with
+    the sign the assumptions give it (positive, negative or real), so that
+    ``log(I*b)`` is ``log(b) + I*pi/2`` for ``b > 0``; ``None`` when a
+    parameter is not known real or the part keeps ``re``, ``im`` or ``I``
+    (the residues' ``_part`` with real dummies only)."""
+    rule: dict[Basic, Basic] = {}
+    for s in sorted(e.free_symbols, key=lambda t: str(t)):
+        if not isinstance(s, Symbol):
+            return None
+        name = '%s_%d' % (s.name, next(_COUNTER))
+        if s.is_positive or ask(gt(s, 0), assumptions) is True:
+            rule[s] = Dummy(name, positive=True)
+        elif s.is_negative or ask(lt(s, 0), assumptions) is True:
+            rule[s] = Dummy(name, negative=True)
+        elif s.is_extended_real or ask(element(s, Reals), assumptions) is True:
+            rule[s] = Dummy(name, real=True)
+        else:
+            return None
+    back: dict[Basic, Basic] = {d: s for s, d in rule.items()}
+    replaced = _replace(e, rule)
+    found = attempt(lambda: expand(re(replaced) if real else im(replaced), complex=True), _budget(), native=True)
+    if found is None or found.has(Re, Im, I):
+        return None
+    return _replace(found, back)
+
+
 class _Placer:
     """Decides the positions of the poles: questions about numbers by
     their reliable values (:func:`.residues._numerically`), about
@@ -275,6 +306,12 @@ class _Placer:
             return True
         if _is_zero(e) is True:
             return False
+        # a real or an imaginary part known not to vanish (b + sqrt(-c**2),
+        # the distance of two poles, for b > 0 and c > 0)
+        for real in (True, False):
+            part = _signed_part(e, real, self.assumptions)
+            if part is not None and part != 0 and self.decide(ne(part, 0)) is True:
+                return True
         # a number times a product of powers of parameters is zero where
         # one of them is: Ne(b, 0) for 2*b, Ne(b, 0) & Ne(c, 0) for b*c**2
         _, rest = e.as_coeff_Mul()
@@ -320,7 +357,7 @@ class _Placer:
             return 0
         imaginary: Optional[Expr] = None
         if point.free_symbols:
-            imaginary = _part(point, False, self.assumptions)
+            imaginary = _signed_part(point, False, self.assumptions)
         if imaginary is None:
             imaginary = im(point)
         if imaginary == 0:
@@ -618,7 +655,7 @@ def rational_principal_value(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     >>> from sympy_extras.integrals.principalvalues import rational_principal_value
     >>> x, a = symbols('x a')
     >>> rational_principal_value(1/((x - 2)*(x - 1)), x, Integer(0), Integer(3))
-    ConditionalValue(-log(4))
+    ConditionalValue(-2*log(2))
     >>> rational_principal_value(1/(x - a), x, a - 1, a + 1)
     ConditionalValue(0)
     >>> rational_principal_value(x/(x**2 + 1), x, -oo, oo)
@@ -811,6 +848,17 @@ def _principal_branches(value: Expr) -> Expr:
     return as_expr(value.replace(query, rewritten))
 
 
+def _tidied(value: Expr, assumptions: Assumptions) -> Expr:
+    """The value tidied: by the residues' ``_tidy`` (``simplify`` under a
+    budget), except for a number with logarithms, which ``radsimp`` and
+    ``cancel`` tidy (``simplify`` spent minutes in ``logcombine`` on the
+    logarithms of the large rationals of the partial fractions of a quintic
+    over a cubic, out of reach of the time limit)."""
+    if value.free_symbols or not value.has(Log):
+        return _tidy(value, assumptions)
+    return _light(value)
+
+
 def _real_value(value: Expr, e: Expr, x: Symbol, assumptions: Assumptions) -> Expr:
     """The real part of ``value`` when the integrand ``e`` is real for real
     ``x`` and the real values of its parameters (the principal value over
@@ -821,7 +869,7 @@ def _real_value(value: Expr, e: Expr, x: Symbol, assumptions: Assumptions) -> Ex
     if imaginary is None or imaginary != 0:
         return value
     value = _principal_branches(value)
-    found = _part(value, True, assumptions)
+    found = _signed_part(value, True, assumptions)
     return value if found is None else found
 
 
@@ -832,7 +880,7 @@ def _finished(value: Expr, e: Expr, x: Symbol, real_path: bool, locator: _Placer
         return None
     if real_path:
         value = _real_value(value, e, x, locator.assumptions)
-    return ConditionalValue(_tidy(value, locator.assumptions), and_(*locator.conditions))
+    return ConditionalValue(_tidied(value, locator.assumptions), and_(*locator.conditions))
 
 
 def _sign_cases(e: Expr, x: Symbol, lower: Expr, upper: Expr, assumptions: Assumptions, s: Symbol,
@@ -970,7 +1018,7 @@ def symmetric_principal_value(f: ExprLike, x: Symbol, assumptions: Assumptions =
         if jump is None or jump.has(oo, -oo, zoo, nan, Limit) or jump.has(epsilon):
             return None
         total = _difference(total, jump)
-    return ConditionalValue(_tidy(_real_value(total, e, x, assumptions), assumptions))
+    return ConditionalValue(_tidied(_real_value(total, e, x, assumptions), assumptions))
 
 
 # ---------------------------------------------------------------------------
@@ -1079,7 +1127,7 @@ def subtracted_principal_value(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     value = attempt(lambda: integrator(regular, x, lower, upper, assumptions), _budget(), native=True)
     if value is None or value.has(Integral, oo, S.NegativeInfinity, zoo, nan, Limit):
         return None
-    return ConditionalValue(_tidy(_real_value(add(value, correction), e, x, assumptions), assumptions))
+    return ConditionalValue(_tidied(_real_value(add(value, correction), e, x, assumptions), assumptions))
 
 
 # ---------------------------------------------------------------------------
@@ -1128,7 +1176,7 @@ def cauchy_principal_value(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     constant, rest = e.as_independent(x, as_Add=False)
     if constant != 1:
         found = cauchy_principal_value(rest, x, lower, upper, assumptions)
-        return None if found is None else ConditionalValue(_tidy(mul(constant, found.value), assumptions),
+        return None if found is None else ConditionalValue(_tidied(mul(constant, found.value), assumptions),
                                                            found.condition)
     if rest.is_rational_function(x) is True:
         return rational_principal_value(rest, x, lower, upper, assumptions)

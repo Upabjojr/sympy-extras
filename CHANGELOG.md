@@ -29,7 +29,10 @@ remove public functions. Breaking changes are listed here when they happen.
   subtracted, the regular part integrated by `definite_integral`
   (`subtracted_principal_value`: `sin(x)/(x - 1)` over `(0, 2)`). The
   values of the parameters at which two poles meet are excluded by the
-  condition; a real frequency of unknown sign gives the cases of its sign.
+  condition; a real frequency of unknown sign gives the cases of its sign;
+  the real part of the value of a real integrand is taken with the signs
+  the assumptions give the parameters (`1/(x**4 - b**4)` over `(0, oo)` is
+  `-pi/(4*b**3)` for `b > 0`).
 - `definite_integral` is unchanged: the principal value is opt-in, and the
   default (unevaluated) is a decision still to be made, see "Principal
   values" in `docs/conventions.md`.

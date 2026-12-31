@@ -7,8 +7,9 @@ symmetric holes: around each real pole ``p`` the integrand is folded,
 the real line the two tails are folded too, ``int_M^oo (f(t) + f(-t))
 dt``, the symmetric limit at infinity; ``quadosc`` for the oscillatory
 tails. The folded integrand is bounded, and its part over ``(0,
-10**-15)`` is left out (``p + t`` rounds to ``p`` there). The census entries (maxima/rtestint, maxima/wester, holpy) were
-unevaluated before, also with ``principal_value=True``.
+10**-15)`` is left out (``p + t`` rounds to ``p`` there). The census
+entries (maxima/rtestint, maxima/wester, holpy) were unevaluated before,
+also with ``principal_value=True``.
 """
 from __future__ import annotations
 
@@ -113,7 +114,7 @@ def test_reciprocal_over_the_line() -> None:
 def test_two_poles_inside() -> None:
     # maxima/rtestint:131
     found = cauchy_principal_value(1/((x - 2)*(x - 1)), x, Integer(0), Integer(3))
-    assert found == ConditionalValue(-log(4))
+    assert found == ConditionalValue(-2*log(2))
     _close(_value(found), _pv(lambda t: 1/((t - 2)*(t - 1)), 0, 3, [1, 2]))
 
 
@@ -353,3 +354,65 @@ def test_face() -> None:
     found = face(sympy.cos(t)/(1 - t**2), t, -sympy.oo, sympy.oo)
     assert found is not None
     assert found.value == sympy.pi*sympy.sin(1)
+
+
+# ---------------------------------------------------------------------------
+# Parameters
+
+c = Symbol('c')
+
+
+@pytest.mark.parametrize('values', [(Integer(1), Integer(1), Integer(2)), (Rational(5, 2), Rational(1, 3), Integer(1)),
+                                    (Rational(1, 5), Integer(3), Rational(7, 4))])
+def test_parametric_cosine_with_two_real_poles(values: tuple[Rational, Rational, Rational]) -> None:
+    found = cauchy_principal_value(cos(a*x)/((x - b)*(x + c)), x, -oo, oo, [a > 0, b > 0, c > 0])
+    assert found is not None and found.condition == S.true
+    A, B, C = (_mp(v) for v in values)
+    numeric = _pv(lambda t: mpmath.cos(A*t)/((t - B)*(t + C)), -mpmath.inf, mpmath.inf, [-C, B], omega=A)
+    _close(_value(found, dict(zip((a, b, c), values))), numeric)
+
+
+@pytest.mark.parametrize('values', [(Integer(1), Integer(2)), (Rational(1, 3), Rational(5, 2))])
+def test_parametric_rational_with_the_half_circle(values: tuple[Rational, Rational]) -> None:
+    # deg Q = deg P + 1: the half circle at infinity contributes -pi*I*c
+    found = cauchy_principal_value(x**3/((x**2 - b**2)*(x**2 + c**2)), x, -oo, oo, [b > 0, c > 0])
+    assert found == ConditionalValue(0)
+    # a polynomial part (the constant 1) has no principal value
+    assert cauchy_principal_value((x**3 + 1)/((x - b)*(x**2 + c**2)), x, -oo, oo, [b > 0, c > 0]) is None
+    f = (x**3 + 1)/((x - b)*(x**2 + c**2)) - 1
+    found = cauchy_principal_value(f, x, -oo, oo, [b > 0, c > 0])
+    assert found is not None
+    B, C = (_mp(v) for v in values)
+    # (the same function over one denominator: the difference with 1 loses
+    # every digit at the large nodes of the tail)
+    numeric = _pv(lambda t: (B*t**2 - C**2*t + 1 + B*C**2)/((t - B)*(t**2 + C**2)), -mpmath.inf, mpmath.inf, [B])
+    _close(_value(found, dict(zip((b, c), values))), numeric)
+
+
+@pytest.mark.parametrize('bv', [Integer(1), Rational(1, 3), Integer(5)])
+def test_parametric_half_line(bv: Rational) -> None:
+    found = cauchy_principal_value(1/(x**4 - b**4), x, S.Zero, oo, b > 0)
+    assert found == ConditionalValue(-pi/(4*b**3))
+    B = _mp(bv)
+    _close(_value(found, {b: bv}), _pv(lambda t: 1/(t**4 - B**4), 0, mpmath.inf, [B]))
+
+
+def test_pole_off_the_line_on_either_side() -> None:
+    assert cauchy_principal_value(1/(x - I*c), x, -oo, oo, c > 0) == ConditionalValue(I*pi)
+    assert cauchy_principal_value(1/(x - I*c), x, -oo, oo, c < 0) == ConditionalValue(-I*pi)
+    for cv in (Rational(1, 2), Rational(-3, 2)):
+        C = _mp(cv)
+        numeric = _pv(lambda t: 1/(t - 1j*C), -mpmath.inf, mpmath.inf, [])
+        expected = mpmath.pi*1j if cv > 0 else -mpmath.pi*1j
+        _close(complex(expected), numeric)
+
+
+def test_sign_cases_of_an_exponential() -> None:
+    s = Symbol('s', real=True)
+    found = cauchy_principal_value(exp(I*s*x)/(x - 1), x, -oo, oo)
+    assert found is not None
+    for sv in (Integer(2), Rational(-1, 2)):
+        S_ = _mp(sv)
+        numeric = _pv(lambda t: mpmath.exp(1j*S_*t)/(t - 1), -mpmath.inf, mpmath.inf, [1], omega=abs(S_))
+        _close(_value(found, {s: sv}), numeric)
+    assert found.value.subs({s: 0}) == 0
