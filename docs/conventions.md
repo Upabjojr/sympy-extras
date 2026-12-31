@@ -4776,7 +4776,14 @@ mpmath fails or has `nan`, and first near the circle `|z| = 1` of a
 error estimate of the quadrature is below the precision. On the edge
 `|arg(z)| = delta*pi` of a function with `p = q` the integral is refused.
 Pairs `a = b` of `aother` and `bm` (and of `an` and `bother`) cancel first
-(mpmath's perturbation of the parameters breaks them).
+(mpmath's perturbation of the parameters breaks them). A `G`-function with
+`p = q` and `|z| > 1` is the sum of the residues at the poles of
+`gamma(1 - a_j + s)`, `j <= n` (mpmath's `series=2`), on every sheet: the
+loop around them is the only contour of its definition which converges
+there (DLMF 16.17). mpmath's default takes it only for `m + n = p` and
+otherwise continues the series at 0 on its principal branch, which gave
+values where the function is 0 (`n = 0`) and lost the sheet of a polar
+argument beyond `|arg(z)| = delta*pi` (sympy/sympy#32178 HG6).
 
 ```python
 >>> from sympy_extras.core import Rational, Symbol, oo
