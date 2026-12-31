@@ -8,6 +8,23 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32168, group B)
+
+- `Integral.evalf` gives each part of the value to the digits asked for,
+  relative to its size: mpmath's absolute error was taken for a relative
+  accuracy (as in SymPy), so that `Integral(exp(-x**2)/10**60, (x, 0,
+  2)).evalf()` was `8.82081265511050e-61` for `8.82081390762422e-61`
+  (EB1). Each part is integrated on its own, scaled to a size of about 1,
+  and the confirmation at a higher precision is relative. Large values are
+  faster (`x**50*exp(-x)` over `(0, oo)`: 14 s to 0.7 s).
+- An integral inside the integrand of another, depending on the outer
+  variable, is computed by the checked quadrature of `Integral.evalf`
+  instead of a plain `mpmath.quad`:
+  `Integral(Integral(sqrt(Abs(y - x)), (y, 0, 1)), (x, 0, 1)).evalf()` was
+  `0.533288722365201` for `8/15` (found with EB12). Such nested integrals
+  are slower (a few seconds) and left unevaluated where the inner
+  quadrature does not reach the precision.
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

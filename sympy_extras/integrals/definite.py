@@ -5832,16 +5832,28 @@ def _function(node: DefinedFunction, parts: list[_Numeric]) -> _Numeric:
 
 def _numeric_integral(integrand: Expr, u: Symbol, lower: Expr, upper: Expr, x: Symbol) -> _Numeric:
     """A definite integral in ``u`` inside an integrand of ``x`` (an
-    unevaluated ``Integral``, native or SymPy's), by mpmath's quadrature
-    at each value of ``x`` (what lambdify does with ``Integral``)."""
+    unevaluated ``Integral``, native or SymPy's), at each value of ``x``
+    by the quadrature of ``Integral.evalf``
+    (:func:`sympy_extras.integrals._evalf.evalf_integral`: its kinks and
+    jumps as nodes, its accuracy estimated; its confirmation at a higher
+    precision is that of the outer quadrature), ``ValueError`` where it
+    has no value. lambdify's plain ``mpmath.quad`` of the inner integral, with no
+    check, made ``Integral(Integral(sqrt(Abs(y - x)), (y, 0, 1)), (x, 0,
+    1)).evalf()`` ``0.533288722365201`` for ``8/15`` (sympy/sympy#32168
+    EB12)."""
+    from sympy_extras.integrals._evalf import evalf_integral
     lo, hi = _numeric_function(lower, x), _numeric_function(upper, x)
 
     def evaluate(z: mpmath.mpc) -> mpmath.mpc:
         a, b = lo(z), hi(z)
         if mpmath.im(a) != 0 or mpmath.im(b) != 0:
             raise ValueError("a complex bound of an inner integral")
-        g = _numeric_function(_subs(integrand, x, _number_of(z)), u)
-        return mpmath.mpc(mpmath.quad(lambda w: g(mpmath.mpc(w)), [mpmath.re(a), mpmath.re(b)]))
+        point = _number_of(z)
+        ends = [_subs(e, x, point) if e.has(x) else e for e in (lower, upper)]
+        value = evalf_integral(_subs(integrand, x, point), u, ends[0], ends[1], int(mpmath.mp.prec), confirm=False)
+        if value is None:
+            raise ValueError("no accurate value of an inner integral")
+        return mpmath.mpc(value)
     return evaluate
 
 
