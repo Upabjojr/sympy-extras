@@ -107,6 +107,31 @@ remove public functions. Breaking changes are listed here when they happen.
   `erf(x)*erf(2*x)` is now integrated in error functions within the time
   limit of that method: it used to need 95 s, and now needs 5 s.
 
+### Integration round 32, task RTE (algebraic functions over exponential towers)
+
+- New module `sympy_extras.integrals.risch.mixed_exponential`, reached by
+  `risch_integrate` (and `indefinite_integral`) through
+  `integrate_algebraic_exponential`:
+  - `integrate_mixed_radicals`: radicals of several radicands, one of them
+    involving the top exponential of the tower. `sqrt(exp(x) -
+    x)*sqrt(exp(x) + x)`, `sqrt(exp(x) + x) + sqrt(exp(x) - x)`,
+    `sqrt(exp(x) + x)*(exp(x) - x)**(1/3)` are proved nonelementary; the
+    derivatives of `sqrt(exp(x) + x)*sqrt(exp(x) - x)*exp(-x)`,
+    `log(sqrt(exp(x) + x) + sqrt(exp(x) - x))` and `atan(sqrt(exp(x) +
+    x)/sqrt(exp(x) - x))` are integrated; also with a logarithm beside the
+    exponential (`sqrt(x + exp(x))*sqrt(x + log(x))`, `sqrt(x)*sqrt(exp(x) +
+    1)*sqrt(x + log(x))`: proved nonelementary). Before,
+    `NotImplementedError`; dependent radicals (`sqrt(exp(x) +
+    x)*sqrt(x**2*exp(x) + x**3)`) still raise it.
+  - `integrate_exponential_of_radical`: exponentials of a radical whose
+    radicand mixes `x` with an exponential. `exp(sqrt(x + exp(x)))`,
+    `exp(sqrt(x + exp(x)))/sqrt(x + exp(x))`, `exp((x + exp(x))**(1/3))`,
+    `exp(sqrt(1 + x*exp(x)))` are proved nonelementary; `(1 +
+    exp(x))*exp(sqrt(x + exp(x)))/sqrt(x + exp(x))` gives `2*exp(sqrt(x +
+    exp(x)))`. Before, `NotImplementedError`.
+  - `mixed_exponential_antiderivative`: the elementary antiderivative by
+    either, or `None`.
+
 ### Integration round 31, task S1 (antiderivatives with error functions)
 
 - New module `sympy_extras.integrals.risch.error_functions`: `erf_integral`

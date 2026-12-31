@@ -187,23 +187,24 @@ def test_parameters() -> None:
 
 
 def test_not_handled() -> None:
-    # two radicands which are not rational in one generator (one of them,
-    # sqrt(x + exp(x)), is decided by radical_tower.py since 2026-12-29):
-    # NotImplementedError as before (about the integrand itself, not a
-    # transformed one); the polynomials in log(x) over a curve,
-    # log(x)/sqrt(x**3 + 1), are decided since the round of 2026-12-29
-    # (algebraic_primitive.py, test_round29_A2.py); tan(atan(x)/2), which is
-    # x/(1 + sqrt(1 + x**2)), is integrated since round 30
-    # (algebraic_exponential.py, test_round30_E1.py)
-    with raises(NotImplementedError):
-        risch_integrate(sqrt(x + exp(x))*sqrt(x + log(x)), x)
+    # several radicands which are not rational in one generator are
+    # decided since integration round 32 when the radicals are independent
+    # (mixed_exponential.py, test_round32_RTE.py: sqrt(x + exp(x))*sqrt(x +
+    # log(x)) and sqrt(x)*sqrt(exp(x) + 1)*sqrt(x + log(x)) are proved
+    # nonelementary); dependent radicals are not: NotImplementedError as
+    # before (about the integrand itself, not a transformed one); the
+    # polynomials in log(x) over a curve, log(x)/sqrt(x**3 + 1), are decided
+    # since the round of 2026-12-29 (algebraic_primitive.py,
+    # test_round29_A2.py); tan(atan(x)/2), which is x/(1 + sqrt(1 + x**2)),
+    # is integrated since round 30 (algebraic_exponential.py,
+    # test_round30_E1.py)
+    assert isinstance(risch_integrate(sqrt(x + exp(x))*sqrt(x + log(x)), x), NonElementaryIntegral)
+    assert isinstance(risch_integrate(sqrt(x)*sqrt(exp(x) + 1)*sqrt(x + log(x)), x), NonElementaryIntegral)
     with raises(NotImplementedError) as e:
-        # every change of variable leaves two roots the tower does not take
-        # (sqrt(x)*sqrt(exp(x) + 1) is decided since 2026-12-29: after
-        # u = sqrt(x), radical_tower.py proves 2*u**2*sqrt(exp(u**2) + 1)
-        # nonelementary)
-        risch_integrate(sqrt(x)*sqrt(exp(x) + 1)*sqrt(x + log(x)), x)
-    assert 'sqrt(x)*sqrt(x + log(x))*sqrt(exp(x) + 1)' in str(e.value)
+        # sqrt(x + exp(x))*sqrt(x**3 + x**2*exp(x)) is +-x*(x + exp(x)):
+        # every change of variable leaves dependent roots
+        risch_integrate(sqrt(x)*sqrt(exp(x) + x)*sqrt(x**2*exp(x) + x**3), x)
+    assert 'sqrt(x)*sqrt(x + exp(x))*sqrt(x**3 + x**2*exp(x))' in str(e.value)
     # no roots: not this module's
     assert integrate_algebraic(exp(x), x) is None
 

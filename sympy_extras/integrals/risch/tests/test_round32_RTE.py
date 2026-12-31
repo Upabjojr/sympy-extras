@@ -1,5 +1,6 @@
 """Algebraic functions over exponential towers (integration round 32,
-task RTE): radicals of several radicands mixing ``x`` with ``exp(x)``
+task RTE): radicals of several radicands mixing ``x`` with ``exp(x)``, and
+exponentials of a radical whose radicand mixes them
 (:mod:`..mixed_exponential`). Every integrand here made ``risch_integrate``
 raise ``NotImplementedError`` ("Couldn't find an elementary transcendental
 extension") before. Each antiderivative is checked by differentiation,
@@ -16,7 +17,8 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions import atan, exp, log, sqrt
-from sympy_extras.integrals.risch.mixed_exponential import integrate_mixed_radicals, mixed_exponential_antiderivative
+from sympy_extras.integrals.risch.mixed_exponential import (integrate_exponential_of_radical, integrate_mixed_radicals,
+                                                             mixed_exponential_antiderivative)
 from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate, risch_integrate_separate
 
 x = Symbol('x')
@@ -104,3 +106,79 @@ def test_dependent_radicals_are_refused() -> None:
     # radicals are dependent and the decomposition into components is not
     # unique, so nothing is decided by it
     assert integrate_mixed_radicals(sqrt(E + x)*sqrt(x**2*E + x**3), x) is None
+
+
+Y: Final[Expr] = sqrt(x + E)
+
+
+def test_exponential_of_radical_nonelementary() -> None:
+    # theta = exp(y), y**2 = x + t, t = exp(x), is a monomial over L =
+    # QQ(x, t)(y) (y has a pole above t = oo, so Dy is no logarithmic
+    # derivative), and by Liouville's theorem in the form of Risch (1969,
+    # the exponential case, valid over any differential field of
+    # characteristic 0) int(sum a_m*theta**m) is elementary iff every
+    # D(b) + m*D(v)*b = a_m (m != 0) has a solution b in L and int(a_0) is
+    # elementary. For exp(y): a solution of D(b) + D(y)*b = 1 has no pole
+    # at a finite place (none in the data, and D(y) regular there) and
+    # vanishes above t = oo (there D(y) has a pole of order 1/2 and
+    # dominates: nu(b) = nu(1) - nu(D(y)) = 1/2), so b = 0, which is no
+    # solution
+    assert isinstance(risch_integrate(exp(Y), x), NonElementaryIntegral)
+    _nonelementary(exp(Y))
+    # D(b) + D(y)*b = 1/y: the same bounds, nu(b) >= 1 above t = oo
+    _nonelementary(exp(Y)/Y)
+    _nonelementary(exp(Y) + exp(-Y))
+    _nonelementary(exp((x + E)**Rational(1, 3)))
+    _nonelementary(exp(sqrt(1 + x*E)))
+    _nonelementary(exp(1/Y))
+    # y**2 = (t + 2)/(t + 1): y has a pole (ramified) above t = -1, so
+    # exp(y) is a monomial; the bounds leave b = c0 + c1*y with c0, c1 in
+    # QQ(x), and D(b) + D(y)*b = 1 reads c0' + c1*D(B)/2 = 1 (so c1 = 0,
+    # c0 = x) and c1' + (c0 + c1)*D(B)/(2*B) = 0 (so c0 = 0): no solution
+    _nonelementary(exp(sqrt(1 + 1/(E + 1))))
+    # the elementary coefficient of theta is integrated, the rest proved
+    # nonelementary (1/y: radical_tower's verdict over QQ(x, t)(y))
+    A, rest = risch_integrate_separate(diff(exp(Y), x) + 1/Y, x)
+    assert A == exp(Y) and isinstance(rest, NonElementaryIntegral) and rest.function == 1/Y
+    assert integrate_exponential_of_radical(exp(Y), x) == (0, NonElementaryIntegral(exp(Y), x))
+
+
+def test_exponential_of_radical_elementary() -> None:
+    for F in [exp(Y), x*exp(Y), Y*exp(Y), exp(2*Y)/(x + 1), E*exp(-Y), exp(1/Y), exp((x + E)**Rational(1, 3))*x,
+              x*exp(sqrt(1 + x*E)), exp(x*sqrt(E + 1)), E*exp(sqrt(exp(2*x) + x))]:
+        f = diff(F, x)
+        found = integrate_exponential_of_radical(f, x)
+        assert found is not None and found[1] == 0, (F, found)
+        assert _is_antiderivative(found[0], f), (F, found)
+        _check(f)
+    assert _check((1 + E)*exp(Y)/Y) == 2*exp(Y)
+
+
+def test_exponential_of_radical_cancellation() -> None:
+    # solutions with a pole above t = 0 (or oo) where the leading terms of
+    # D(b) and m*D(v)*b cancel. With y**2 = t + x**2/4 and v = 2*y, at the
+    # place above t = 0 where y = x/2: b = 1/(x*(y - x/2)) = (y +
+    # x/2)/(x*t) has the leading coefficient c = 1, and D(c) - mu*c +
+    # D(vbar)*c = 0 for mu = 1 (vbar = x): the order bound min(0, nu(a))
+    # alone would exclude b and prove a wrong verdict. Likewise a cube
+    # root, the square of the first, and a pole above t = oo
+    # (v = x*w/t, w**2 = t**2 + t)
+    y2 = sqrt(E + x**2/4)
+    w = sqrt(exp(2*x) + E)
+    z = (E + x**3/27)**Rational(1, 3)
+    for F in [exp(2*y2)/(x*(y2 - x/2)), exp(-2*y2)/(x*(y2 + x/2)), exp(3*z)/(x**2*(z - x/3)), (E - w)*exp(x*w/E),
+              exp(4*y2)/(x*(y2 - x/2))**2, exp(2*y2)*(1/(x*(y2 - x/2)) + x)]:
+        f = diff(F, x)
+        found = integrate_exponential_of_radical(f, x)
+        assert found is not None and found[1] == 0, (F, found)
+        assert _is_antiderivative(found[0], f), (F, found)
+        _check(f)
+
+
+def test_exponential_of_radical_refusals() -> None:
+    # not decided here (None), never guessed: a parameter, exp(v) in a
+    # denominator, two radicands
+    a = Symbol('a')
+    assert integrate_exponential_of_radical(exp(a*Y), x) is None
+    assert integrate_exponential_of_radical(exp(Y)/(1 + exp(Y)), x) is None
+    assert integrate_exponential_of_radical(exp(Y)*sqrt(E - x), x) is None

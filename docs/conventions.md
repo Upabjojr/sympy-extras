@@ -2167,6 +2167,37 @@ exp(x) + Integral(sqrt(x + exp(x)), x)
 
 ```
 
+### Several radicals and exponentials of a radical over an exponential
+
+`risch_integrate` decides integrands with radicals of several radicands
+mixing `x` with an exponential `t` (`sqrt(exp(x) - x)*sqrt(exp(x) + x)`)
+and exponentials of one radical whose radicand mixes them
+(`exp(sqrt(x + exp(x)))`), in `integrals/risch/mixed_exponential.py`. The
+choices:
+
+- **Independent radicals only.** The components `g_a*z_a` are kept apart
+  by the automorphisms of the radicals only when no product `z_a` is in
+  the field up to a constant (`sqrt(exp(x) + x)*sqrt(x**2*exp(x) +
+  x**3)` is `+-x*(exp(x) + x)`); dependent radicals are refused (`None`,
+  so `NotImplementedError` from `risch_integrate`), not simplified to one
+  branch.
+- **Branches.** `z_a` is written as the product of the principal
+  radicals of the integrand, and its component's answer with that
+  product, so it holds wherever the radicals are analytic.
+- **The nonelementary part.** It is the sum of the components (of the
+  coefficients of the powers of `exp(v)`) proved nonelementary, next to
+  the integrals of the others: the integral of the whole is elementary
+  exactly when that of each part is.
+- **Exponentials of a radical.** Only one radicand with one exponential
+  `t = exp(u)` over `QQ(x)`, the exponents of the radical rational
+  multiples of one `r*y**s` up to terms of the field (`exp(x +
+  sqrt(x + exp(x)))` is `t*exp(sqrt(x + exp(x)))`), no `exp(v)` in a
+  denominator, no parameter. Not decided (`None`), never guessed: a
+  bound space of more than 20 unknowns (or of a linear system too large
+  for the elimination over `QQ(x)`: unknowns times one more than the
+  degree in `x` of its entries above 140), an elimination ending in two
+  or more coupled differential equations.
+
 ### Exponentials of algebraic functions in the Risch algorithm
 
 `risch_integrate` integrates `exp`, `sin`, `cos`, `sinh`, `cosh` and

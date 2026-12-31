@@ -892,6 +892,44 @@ True
 
 ```
 
+Several radicals over an exponential, and exponentials of a radical
+(`risch/mixed_exponential.py`, original; reached from
+`algebraic_exponential.py` when nothing before takes the integrand). With
+radicals `y_i = B_i**(1/n_i)` of several radicands, one of which involves
+the top `t = exp(u)` of the tower (`sqrt(exp(x) - x)*sqrt(exp(x) + x)`),
+the integrand is a sum of components `g_a*z_a`, `z_a` the products
+`y_1**a_1*...*y_r**a_r`; when the radicals are independent (no product is
+in the field up to a constant, Kummer theory: a multiplicity prime to the
+index) the automorphisms `y_i -> zeta_i*y_i` keep the components apart and
+each is an integral over the field of the one radical `z_a`, decided by
+`radical_tower.py`. An exponential `exp(v)` of a radical `v = r*y**s`
+(`exp(sqrt(x + exp(x)))`) is a monomial over `L = QQ(x, t)(y)` when `v`
+has a pole somewhere, and the integral of `sum a_m*exp(m*v)` is elementary
+exactly when every `D(b) + m*D(v)*b = a_m` has a solution `b` in `L` and
+the part without `exp(v)` has an elementary integral (Liouville, in the
+form of Risch, 1969). The equation is solved in the components of `b` in
+the powers of `y`: the orders of a solution at the places of `QQ(x)(t)`
+are bounded (from those of `a_m` and `D(v)`; above `t = 0` and infinity
+also by the one order at which the leading terms of `D(b)` and
+`m*D(v)*b` can cancel, which needs `exp(mu*u/e - m*v(P))` algebraic,
+`v(P)` the value of `v` there), and the coefficients of `b` in `QQ(x)`
+solve a linear differential system, reduced by elimination to a Risch
+differential equation over `QQ(x)`; no solution proves the integral
+nonelementary.
+
+```python
+>>> from sympy_extras.core.function import diff
+>>> risch_integrate(diff(sqrt(exp(x) + x)*sqrt(exp(x) - x)*exp(-x), x), x)
+sqrt(-x + exp(x))*sqrt(x + exp(x))*exp(-x)
+>>> isinstance(risch_integrate(sqrt(exp(x) - x)*sqrt(exp(x) + x), x), NonElementaryIntegral)
+True
+>>> risch_integrate((1 + exp(x))*exp(sqrt(x + exp(x)))/sqrt(x + exp(x)), x)
+2*exp(sqrt(x + exp(x)))
+>>> isinstance(risch_integrate(exp(sqrt(x + exp(x))), x), NonElementaryIntegral)
+True
+
+```
+
 Exponentials and tangents of algebraic functions
 (`risch/algebraic_exponential.py`, original): when the radicals are of
 functions of `x` only, on a curve of any genus (`exp(sqrt(x**3 + 1))`,
