@@ -619,16 +619,6 @@ fn hyperbolic(f: &Basic) -> bool {
     has_heads(f, &HYPERBOLIC) && !has_heads(f, &INVERSE_HYPERBOLIC)
 }
 
-// WAVE28: owned by primitive (`crate::integrals::risch::polylogarithms::polylog_antiderivative`)
-fn polylog_antiderivative(_f: &Basic, _x: &Basic) -> OptR {
-    Err(crate::error::not_ported("polylog_antiderivative"))
-}
-
-// WAVE28: owned by primitive (`crate::integrals::primitive_parts::primitive_by_parts`)
-fn primitive_by_parts(_f: &Basic, _x: &Basic, _assumptions: &[Basic]) -> OptR {
-    Err(crate::error::not_ported("primitive_by_parts"))
-}
-
 // WAVE28: owned by exponential (`crate::integrals::risch::risch::risch_integrate_partial`)
 fn risch_integrate_partial(_f: &Basic, _x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
     Err(crate::error::not_ported("risch_integrate_partial"))
@@ -712,7 +702,10 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
             if has_heads(f, &INVERSE) {
                 // Baddoura's decision procedure for elementary functions and dilogarithms (integration round 31,
                 // task S3), then the polylogarithms of higher weight (round 32, task PL)
-                let found: Option<Basic> = attempt(budget(), || polylog_antiderivative(f, x))?.flatten();
+                let found: Option<Basic> = attempt(budget(), || {
+                    crate::integrals::risch::polylogarithms::polylog_antiderivative(f, x)
+                })?
+                .flatten();
                 if found.is_some() {
                     return Ok(found);
                 }
@@ -757,7 +750,10 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
         // the elementary part of the Risch algorithm plus a remainder in special functions, for logarithms and inverse
         // trigonometric or hyperbolic functions times algebraic functions (integration round 32, task RTL)
         // (`_primitive_by_parts`)
-        "primitive by parts" => Ok(attempt(long_budget(), || primitive_by_parts(f, x, assumptions))?.flatten()),
+        "primitive by parts" => Ok(attempt(long_budget(), || {
+            crate::integrals::primitive_parts::primitive_by_parts(f, x, assumptions)
+        })?
+        .flatten()),
         "rewriting" => rewriting(f, x, assumptions),
         "rewritten heurisch" => rewritten_heurisch(f, x, assumptions),
         "manual" => {
