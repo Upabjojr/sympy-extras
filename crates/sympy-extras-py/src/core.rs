@@ -9230,6 +9230,35 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "fourier_integral" => {
                     cv(se::fourier_integral(&a[1], &a[2], &a[3], &a[4], &assumptions, expand).map_err(e)?)
                 }
+                "direct_sum" => {
+                    // (direct_sum, f, i, start, prec, Tuple(), NONE) -> Tuple(real, imaginary) (exact) | NONE
+                    let small = |b: &Basic| -> i64 { b.to_string().parse().unwrap_or(0) };
+                    match sympy_extras_core::concrete::evalf::direct_sum(
+                        &a[1],
+                        &a[2],
+                        small(&a[3]),
+                        small(&a[4]) as usize,
+                    )
+                    .map_err(e)?
+                    {
+                        Some(z) => {
+                            let (x, y) = parts(&z);
+                            let exact =
+                                |v| sympy_extras_core::core::evalf::real_to_fraction(v).map(Basic::from_rational);
+                            tuple(vec![exact(&x).map_err(e)?, exact(&y).map_err(e)?])
+                        }
+                        None => none(),
+                    }
+                }
+                name @ ("series_value" | "exponential_log_series" | "exponential_polynomial_series") => {
+                    use sympy_extras_core::integrals::series_values as sv;
+                    let by = match name {
+                        "series_value" => sv::series_value,
+                        "exponential_log_series" => sv::exponential_log_series,
+                        _ => sv::exponential_polynomial_series,
+                    };
+                    cv(by(&a[1], &a[2], &a[3], &a[4], &assumptions).map_err(e)?)
+                }
                 _ => cv(se::series_integral(&a[1], &a[2], &a[3], &a[4], &assumptions, expand).map_err(e)?),
             }
         }
@@ -9960,6 +9989,34 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 "oscillatory_tail" => {
                     value(sm::oscillatory_tail(&a[1], &a[2], &a[3], &a[6].to_string(), assumptions).map_err(e)?)
+                }
+                // (near_the_point, condition, regulator, point, _, _, _) -> condition | NONE
+                "near_the_point" => sm::near_the_point(&a[1], &a[2], &a[3]).map_err(e)?.unwrap_or_else(none),
+                name @ ("integral_divergence" | "divergences" | "divergence_condition" | "local_divergence") => {
+                    // (name, f, x, a, b, Tuple(assumptions), _) -> Tuple(point, side, kind, condition, reason) |
+                    // NONE, a Tuple of them, or the condition; local_divergence: (name, f, x, point, direction,
+                    // Tuple(assumptions), side)
+                    use sympy_extras_core::integrals::divergence as dv;
+                    let text = |s: &str| sympy_extras_core::core::Symbol::new(s, &[]).0;
+                    let shown = |d: dv::Divergence| {
+                        let (side, kind, reason) = (text(&d.side), text(&d.kind), text(&d.reason));
+                        Basic::new(Head::Tuple, vec![d.point, side, kind, d.condition, reason])
+                    };
+                    match name {
+                        "integral_divergence" => dv::integral_divergence(&a[1], &a[2], &a[3], &a[4], assumptions)
+                            .map_err(e)?
+                            .map_or_else(none, shown),
+                        "local_divergence" => {
+                            dv::local_divergence(&a[1], &a[2], &a[3], &a[6].to_string(), assumptions, &a[4])
+                                .map_err(e)?
+                                .map_or_else(none, shown)
+                        }
+                        "divergences" => {
+                            let found = dv::divergences(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?;
+                            Basic::new(Head::Tuple, found.into_iter().map(shown).collect())
+                        }
+                        _ => dv::divergence_condition(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?,
+                    }
                 }
                 "to_laurent" => pd::to_laurent(&a[1], &a[2], &a[3]).map_err(e)?.unwrap_or_else(none),
                 "laurent_coefficient" => pd::laurent_coefficient(&a[1], &a[2], &a[3])

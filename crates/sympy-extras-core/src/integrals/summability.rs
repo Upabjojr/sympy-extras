@@ -195,12 +195,14 @@ fn regularised_limit(
     }) {
         return Ok(None);
     }
-    let Some(condition) = crate::integrals::conditions::decide(&inner.condition, &facts)? else {
+    let mut condition: Option<Basic> = crate::integrals::conditions::decide(&inner.condition, &facts)?;
+    if let Some(stated) = condition.as_ref().filter(|c| c.has(regulator)) {
+        condition = near_the_point(stated, regulator, point)?;
+    }
+    let Some(condition) = condition.filter(|c| *c != crate::core::logic::false_()) else {
+        // (exp(x): the inner integral converges for eps > 1 only)
         return Ok(None);
     };
-    if condition.has(regulator) {
-        return Ok(None);
-    }
     let value: Option<Basic> = crate::timeout::attempt_within(timeout, || {
         crate::assumptions::limits::limit(&inner.value, regulator, point, direction, &facts, None)
     })?;
@@ -214,6 +216,70 @@ fn regularised_limit(
         return Ok(None);
     }
     Ok(Some(ConditionalValue::new(value, without(&condition, regulator))))
+}
+
+/// The values of the parameters at which `condition` holds for every
+/// value of the regulator near `point` (`0` from above, or `oo`), or `None`
+/// when a conjunct is not linear in the regulator.
+///
+/// The exact condition of convergence of the regularised integral may
+/// involve the regulator: the Abel kernel `exp(-eps*t)` makes `sin(k*t)`
+/// integrable where `eps > Abs(im(k))`, which holds for every small `eps`
+/// exactly where `im(k) = 0`. A conjunct `c*eps + g > 0` (or `>=`) with a
+/// number `c > 0` holds for every small `eps > 0` where `g >= 0`, with `c < 0`
+/// where `g > 0`; as `R -> oo` it holds for every large `R` when `c > 0` and
+/// for none when `c < 0` (the bug: the mean of `sin(k*x)` was `None` once the
+/// inner integral had its exact condition) (`_near_the_point`).
+pub fn near_the_point(condition: &Basic, regulator: &Basic, point: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::add::sub;
+    use crate::core::basic::RelOp;
+    use crate::core::expr::is;
+    use crate::core::relational::{ge, gt};
+    if *condition == crate::core::logic::true_() {
+        return Ok(Some(crate::core::logic::true_()));
+    }
+    let parts: Vec<Basic> = if matches!(condition.head(), Head::And) {
+        condition.args().to_vec()
+    } else {
+        vec![condition.clone()]
+    };
+    let mut kept: Vec<Basic> = Vec::new();
+    for part in parts {
+        if !part.has(regulator) {
+            kept.push(part);
+            continue;
+        }
+        let d: Basic = match part.head() {
+            Head::Relational(RelOp::Gt | RelOp::Ge) => sub(&part.args()[0], &part.args()[1])?,
+            Head::Relational(RelOp::Lt | RelOp::Le) => sub(&part.args()[1], &part.args()[0])?,
+            _ => return Ok(None),
+        };
+        let c: Basic = crate::core::function::diff(&d, &[(regulator.clone(), 1)])?;
+        if c.has(regulator)
+            || !crate::core::assumptions::is_number(&c)
+            || is(&c, Predicate::zero) != Some(false)
+            || is(&c, Predicate::extended_real) != Some(true)
+        {
+            return Ok(None);
+        }
+        let g: Basic = sub(&d, &mul(&[c.clone(), regulator.clone()])?)?;
+        if g.has(regulator) {
+            return Ok(None);
+        }
+        let rising: bool = is(&c, Predicate::positive) == Some(true);
+        if *point == oo() {
+            if rising {
+                continue;
+            }
+            return Ok(None);
+        }
+        kept.push(if rising {
+            ge(&g, &Basic::zero())?
+        } else {
+            gt(&g, &Basic::zero())?
+        });
+    }
+    Ok(Some(crate::core::logic::and_(&kept)))
 }
 
 /// The conjuncts of `condition` free of the regulator (`_without`).

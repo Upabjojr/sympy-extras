@@ -185,7 +185,7 @@ static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// A dummy with a name of its own (`_fresh`): the typed polynomials map
 /// their symbols by name.
-fn fresh(name: &str, assumptions: &[(Predicate, bool)]) -> Basic {
+pub(crate) fn fresh(name: &str, assumptions: &[(Predicate, bool)]) -> Basic {
     let number: usize = COUNTER.fetch_add(1, Ordering::SeqCst);
     crate::core::symbol::Dummy::new(&format!("{}{}", name, number), assumptions).0
 }
