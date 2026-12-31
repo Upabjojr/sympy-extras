@@ -49,6 +49,7 @@ from typing import Final, Optional
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import AppliedUndef, Derivative, diff, expand, expand_power_base
 from sympy_extras.core.mul import Mul, mul
@@ -511,4 +512,6 @@ def complete_integral(equation: Basic, f: AppliedUndef, constants: tuple[Symbol,
     solution = _first_integral(e, a, b)
     if solution is None:
         return None
-    return Eq(f, solution)
+    # common factors taken out (Charpit's method gives (a**2 + 1)*(a*y + b + x)**2/(-2*a**2 - 2)**2 for
+    # p**2 + q**2 = u, which is (a*y + b + x)**2/(4*(a**2 + 1))); the value is the same
+    return Eq(f, factor_terms(solution))

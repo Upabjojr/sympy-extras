@@ -357,12 +357,12 @@ def is_solved(s: Set) -> bool:
     ``sin(x) > 0`` so), none holds the formula left unsolved.
 
     >>> from sympy_extras.core import Symbol
-    >>> from sympy_extras.functions import Min, cos, sin
+    >>> from sympy_extras.functions import cos, sin
     >>> from sympy_extras.sets import Reals
     >>> from sympy_extras.assumptions.solve import solve
     >>> from sympy_extras.solvers.inequalities import is_solved
     >>> x = Symbol('x', real=True)
-    >>> is_solved(solve(sin(x) > 0, x, domain=Reals)), is_solved(solve(Min(sin(x), cos(x)) > 0, x, domain=Reals))
+    >>> is_solved(solve(sin(x) > 0, x, domain=Reals)), is_solved(solve(sin(x) + cos(x**2) > 0, x, domain=Reals))
     (True, False)
     """
     from sympy_extras.core.mod import Mod
