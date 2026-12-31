@@ -1547,6 +1547,7 @@ Divergence(oscillation at oo: the integrand is periodic with period 2*pi and not
 >>> integral_divergence(va*sin(vx) + vb*cos(vx), (vx, -oo, 1)).condition
 Ne(a, 0) | Ne(b, 0)
 >>> integral_divergence(sin(vx)/vx, (vx, 0, oo)) is None
+True
 ```
 
 ### Principal values (a decision still to be made)
