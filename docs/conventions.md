@@ -6403,3 +6403,80 @@ undefined) where the difference is an integer. Where the difference is a
 known multiple of `k` at the point, the basis there needs logarithms and
 nothing is returned from that point. The isolated values of the
 parameters are left to the caller, as for `special_solutions`.
+
+## The `solve` front end and systems (solvers round, task SY)
+
+### Radicals of several bases take their principal values
+
+An equation with rational powers of several bases (`sqrt(2*x + 3) -
+sqrt(x + 1) = 1`) is solved over the complex numbers with every power at
+its principal value, as `sqrt` and `**` evaluate: the candidates are the
+roots of the eliminant (the iterated resultant of the equation and the
+definitions `t**q = b` of the powers), and a candidate is kept only where
+the branch of the powers which vanishes there is the principal one
+(`solvers.solvers._unrad_several`). `(-1)**(1/3)` is `exp(I*pi/3)`, so
+`x**(1/3) + (x - 2)**(1/3) = 0` has no solution, although `x = 1` is one
+for the real cube roots; those are `real_root` (or `domain=Reals`, where
+the powers of negative numbers are not real).
+
+```
+>>> from sympy_extras.core import Rational, sqrt, symbols
+>>> from sympy_extras.assumptions.solve import solve
+>>> x, y, a = symbols('x y a')
+>>> solve(sqrt(2*x + 3) - sqrt(x + 1) - 1, x)
+{-1, 3}
+>>> solve(x**Rational(1, 3) + (x - 2)**Rational(1, 3), x)
+EmptySet
+>>> solve(sqrt(x) + sqrt(x + 7) + sqrt(x + 15) - 8, x)
+{4*CRootOf(9*x**4 - 382*x**3 + 5313*x**2 - 24696*x + 7056, 0)}
+```
+
+The roots of the cubic and quartic factors of the eliminant are written as
+`CRootOf`, not with the formulas of Cardano and Ferrari: the nested roots of
+complex numbers which these give for the last equation took the zero tests
+of the answer over two minutes, against three seconds. A root is not kept
+when this is not decided (two branches vanish at once for no structural
+reason, a base on the cut of its root which no exact argument places):
+the equation is then left unsolved, as before.
+
+A system with radicals of its unknowns gets an unknown for each base and is
+solved by regular chains, the principal roots kept the same way:
+
+```
+>>> solve([sqrt(x) + y - 1, sqrt(y) + x - 1], [x, y])
+{(0, 1), (1, 0), (3/2 - sqrt(5)/2, 3/2 - sqrt(5)/2)}
+```
+
+### A root under a condition on the parameters
+
+Over the complex numbers, a root which solves the equation for some values
+of the parameters only is returned under its exact condition, as
+Mathematica's `ConditionalExpression` (the equation was left unsolved
+before): `sqrt(x) = a` has the solution `a**2` where `a = 0` or `-pi/2 <
+arg(a) <= pi/2`, and none elsewhere.
+
+```
+>>> solve(sqrt(x) - a, x)
+Union(ConditionSet(x, (arg(a) <= pi/2) & (-pi/2 < arg(a)), {a**2}), ConditionSet(x, Eq(a, 0), {a**2}))
+```
+
+Where the condition is not found in a closed form, it is the equation at
+the root (`ConditionSet(x, Eq(residual, 0), {root})`), which is exact but
+not simpler; SymPy's `solve` returns such roots without a condition.
+
+### Families of solutions inside other families
+
+A family of solutions of a system which lies inside another one is
+dropped: `[(x - 1)*y, (x - 1)*z]` has the families `(1, y, z)` and `(x, 0,
+0)`, and `(1, 0, z)`, which the substitution method finds too, is not
+listed. Families which overlap without one containing the other (`(1, y,
+z)` and `(x, 0, 0)` meet at `(1, 0, 0)`) are both kept: a point may be in
+two families, as in SymPy's `nonlinsolve`. A real solution set which the
+cylindrical decomposition describes by an equation for every unknown is a
+set of points.
+
+```
+>>> z = symbols('z')
+>>> solve([(x - 1)*y, (x - 1)*z], [x, y, z])
+{(1, y, z), (x, 0, 0)}
+```

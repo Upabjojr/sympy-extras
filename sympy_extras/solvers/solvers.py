@@ -121,7 +121,9 @@ Examples
 from __future__ import annotations
 
 import math
-from typing import Callable, Optional, Sequence
+from typing import Callable, Final, Optional, Sequence
+
+import mpmath
 
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
@@ -137,10 +139,11 @@ from sympy_extras.core.relational import Ne, eq
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, log
+from sympy_extras.polys.polytools import Poly
 from sympy_extras.settings import settings
 
 __all__ = ['solve_equation', 'solve_system', 'invert', 'checksol', 'zero_truth', 'real_condition', 'radical_real_condition',
-           'root_equation']
+           'root_equation', 'contained_family']
 
 #: the depth of the recursive calls (equations for the generators, the
 #: inverse functions, the Lambert forms) after which a solve gives up
@@ -568,7 +571,7 @@ def _unrad(numerator: Expr, x: Symbol, depth: int, keep: bool = False) -> Option
             bases.append(b)
         q = math.lcm(q, int(g.exp.q))
     if len(bases) != 1:
-        return None
+        return _unrad_several(numerator, x, gens)
     base = bases[0]
     t = Dummy('t')
     rule: dict[Basic, Basic] = {}
@@ -659,6 +662,297 @@ def _square_eliminated(polynomial: Expr, t: Symbol, n: Expr, d: Expr) -> Optiona
         (odd if degree % 2 else even).append(term)
     A, B = add(*even), add(*odd)
     return expand(d*A**2 - n*B**2)
+
+
+# ---------------------------------------------------------------------------
+# radicals of several bases
+
+#: the most radical bases which :func:`_unrad_several` eliminates, and the
+#: largest number of the branches of their powers (the product of the
+#: indices)
+_MAX_RADICAL_BASES = 4
+_MAX_BRANCHES = 64
+
+#: the working precision (bits) of the branch verdicts of
+#: :func:`_unrad_several`; each is computed again at twice this precision
+_BRANCH_PRECISION = 256
+
+
+class _Radicals:
+    """The numerator ``N`` of an equation in ``x`` written with one
+    variable ``t_i = b_i**(1/q_i)`` per base ``b_i = n_i/d_i`` (a rational
+    function of ``x`` with rational coefficients) of its rational powers:
+    ``N = F(x, t)/(D(x)*t**a)``, ``F`` (:attr:`polynomial`) and ``D``
+    (:attr:`cleared`) polynomials with rational coefficients, ``a``
+    (:attr:`pole_powers`) the powers of the ``t_i`` which were cleared."""
+
+    def __init__(self, x: Symbol, variables: Sequence[Dummy], indices: Sequence[int],
+                 bases: Sequence[tuple[Poly, Poly]], polynomial: Poly, cleared: Poly,
+                 pole_powers: Sequence[int]) -> None:
+        self.x: Final[Symbol] = x
+        self.variables: Final[tuple[Dummy, ...]] = tuple(variables)
+        self.indices: Final[tuple[int, ...]] = tuple(indices)
+        self.bases: Final[tuple[tuple[Poly, Poly], ...]] = tuple(bases)
+        self.polynomial: Final[Poly] = polynomial
+        self.cleared: Final[Poly] = cleared
+        self.pole_powers: Final[tuple[int, ...]] = tuple(pole_powers)
+
+
+def _radicals_of(numerator: Expr, x: Symbol, gens: Sequence[Expr]) -> Optional[_Radicals]:
+    """The numerator written with one variable per base of its rational
+    powers (:class:`_Radicals`), ``None`` when it has parameters, other
+    coefficients than rational numbers, other generators, fewer than two
+    bases or too many branches."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    if numerator.free_symbols != {x}:
+        return None
+    bases: list[Expr] = []
+    indices: list[int] = []
+    for g in gens:
+        if not isinstance(g, Pow) or not isinstance(g.exp, Rational) or isinstance(g.exp, Integer) \
+                or not isinstance(g.base, Expr):
+            return None
+        if g.base in bases:
+            i = bases.index(g.base)
+            indices[i] = math.lcm(indices[i], int(g.exp.q))
+        else:
+            bases.append(g.base)
+            indices.append(int(g.exp.q))
+    if not 2 <= len(bases) <= _MAX_RADICAL_BASES or math.prod(indices) > _MAX_BRANCHES:
+        return None
+    variables = [Dummy('t%d' % i) for i in range(len(bases))]
+    rule: dict[Basic, Basic] = {}
+    for g in gens:
+        if not isinstance(g, Pow) or not isinstance(g.exp, Rational):
+            return None
+        i = bases.index(_expr(g.base))
+        k = g.exp*indices[i]
+        if not isinstance(k, Integer):
+            return None
+        rule[g] = pow(variables[i], k)
+    top, bottom = fraction(together(_expr(numerator.xreplace(rule))))
+    generators: list[Expr] = [x, *variables]
+    try:
+        polynomial = Poly(expand(top), *generators)
+        cleared = Poly(expand(bottom), *generators)
+        base_polys: list[tuple[Poly, Poly]] = []
+        for b in bases:
+            n, d = fraction(together(b))
+            base_polys.append((Poly(expand(n), x), Poly(expand(d), x)))
+    except (BasePolynomialError, ValueError, TypeError):
+        return None
+    if any(p.domain not in ('ZZ', 'QQ') for p in [polynomial, cleared] + [p for pair in base_polys for p in pair]):
+        return None
+    if any(n.degree() < 1 for n, _ in base_polys):
+        return None
+    # D(x)*t**a: one monomial in the t_i
+    powers = {m[1:] for m, _ in cleared.terms()}
+    if len(powers) != 1:
+        return None
+    pole_powers = powers.pop()
+    cleared_x = Poly(add(*[c*pow(x, Integer(m[0])) for m, c in cleared.terms()]), x)
+    return _Radicals(x, variables, indices, base_polys, polynomial, cleared_x, pole_powers)
+
+
+def _unrad_several(numerator: Expr, x: Symbol, gens: Sequence[Expr]) -> Optional[list[Expr]]:
+    """The solutions of ``numerator = 0`` when ``x`` occurs in polynomials
+    and in rational powers of several bases ``b_i = n_i/d_i``, rational
+    functions of ``x`` with rational coefficients (``sqrt(2*x + 3) -
+    sqrt(x + 1) - 1``), the powers taking their principal values; ``None``
+    when they are not all found and decided.
+
+    With ``t_i = b_i**(1/q_i)`` the numerator is ``F(x, t)/(D(x)*t**a)``
+    with ``F`` a polynomial (:func:`_radicals_of`). The iterated resultant
+    ``R(x)`` of ``F`` and the polynomials ``d_i*t_i**q_i - n_i`` in the
+    ``t_i`` is, up to powers of the ``d_i``, the product of ``F(x, t)`` over
+    all the branches ``t`` of the powers (the resultant as a norm,
+    Poisson's formula, the defining polynomials keeping their degree
+    ``q_i`` where ``d_i`` is not zero): a solution is a root of ``R``, and a
+    root ``x0`` of ``R`` is one exactly when the principal branch is one at
+    which ``F`` vanishes. For each irreducible factor of ``R`` and each of
+    its roots, ``F`` is evaluated at every branch
+    (:func:`_principal_branch_vanishes`): the root is no solution when the
+    value at the principal branch is clearly not zero, and it is one when
+    the values at all the other branches are clearly not zero (``R(x0) =
+    0`` leaves the principal branch alone to vanish). A root not decided so
+    leaves the equation unsolved (``None``), and so do ``R = 0``,
+    parameters, coefficients which are not rational numbers and more than
+    :data:`_MAX_RADICAL_BASES` bases. The numerical checks are needed
+    (``settings.numerical_checks``).
+
+    The roots of the quadratic and binomial factors are written in
+    radicals, the others as ``CRootOf`` (:func:`_exact_roots`). A factor which divides the
+    denominator of a base or of the numerator (a pole) gives no solution;
+    at the roots of a factor which divides the numerator of a base, the
+    power of that base is zero on every branch.
+
+    References
+    ==========
+
+    .. [1] H. Cohen, A Course in Computational Algebraic Number Theory,
+       Springer, 1993, section 3.3.2 (the resultant as a product over the
+       roots).
+    """
+    from functools import partial
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly, factor_list, resultant
+    if not settings.numerical_checks:
+        return None
+    radicals = _radicals_of(numerator, x, gens)
+    if radicals is None:
+        return None
+    eliminated = radicals.polynomial.as_expr()
+    for t, (n, d), q in zip(radicals.variables, radicals.bases, radicals.indices):
+        defining = expand(d.as_expr()*pow(t, Integer(q)) - n.as_expr())
+        try:
+            found = attempt(partial(resultant, eliminated, defining, t), settings.timeout, native=True)
+        except (BasePolynomialError, ValueError, TypeError):
+            return None
+        if found is None:
+            return None
+        eliminated = expand(found)
+    if eliminated == _ZERO or eliminated.free_symbols - {x}:
+        # (a branch vanishes everywhere: no finite set of candidates)
+        return None
+    if not eliminated.has(x):
+        return []
+    try:
+        _, factors = factor_list(eliminated, x)
+    except (BasePolynomialError, ValueError, TypeError):
+        return None
+    solutions: list[Expr] = []
+    for factor_, _ in factors:
+        q_ = Poly(factor_, x)
+        if q_.degree() < 1:
+            continue
+        if radicals.cleared.rem(q_).is_zero or any(d.rem(q_).is_zero for _, d in radicals.bases):
+            continue   # poles
+        zero = [n.rem(q_).is_zero for n, _ in radicals.bases]
+        if any(z and a > 0 for z, a in zip(zero, radicals.pole_powers)):
+            continue   # a power of a base which vanishes there in a denominator
+        roots = _exact_roots(factor_, x)
+        if roots is None:
+            return None
+        for proxy, root in roots:
+            verdict = _principal_branch_vanishes(radicals, zero, proxy)
+            if verdict is None:
+                return None
+            if verdict:
+                solutions.append(root)
+    return solutions
+
+
+def _exact_roots(factor_: Expr, x: Symbol) -> Optional[list[tuple[Expr, Expr]]]:
+    """The roots of an irreducible polynomial with rational coefficients,
+    each as a ``CRootOf`` (to evaluate) and in the form to return, both in
+    SymPy's order: in radicals for a quadratic or a binomial, the
+    ``CRootOf`` itself otherwise (:func:`~sympy_extras.polys.complexrootof.all_roots`).
+
+    The roots of the cubic and quartic factors are not written with the
+    formulas of Cardano and Ferrari: the nested roots of complex numbers
+    they give for ``sqrt(x) + sqrt(x + 7) + sqrt(x + 15) = 8`` took the
+    zero tests of the callers (minimal polynomials) over two minutes,
+    against three seconds for the ``CRootOf``."""
+    from sympy_extras.polys.complexrootof import all_roots
+    proxies = attempt(lambda: all_roots(factor_, x, radicals=False), settings.timeout, native=True)
+    written = attempt(lambda: all_roots(factor_, x), settings.timeout, native=True)
+    if proxies is None or written is None or len(proxies) != len(written):
+        return None
+    return list(zip(proxies, written))
+
+
+def _principal_branch_vanishes(radicals: _Radicals, zero: Sequence[bool], proxy: Expr) -> Optional[bool]:
+    """Whether ``F`` vanishes at the principal branch of the powers at the
+    root ``proxy`` of the resultant (see :func:`_unrad_several`), from the
+    values at every branch, at two precisions which must agree; ``None``
+    when this is not decided."""
+    first = _branch_verdict(radicals, zero, proxy, _BRANCH_PRECISION)
+    if first is None:
+        return None
+    second = _branch_verdict(radicals, zero, proxy, 2*_BRANCH_PRECISION)
+    return first if first == second else None
+
+
+def _poly_value(p: Poly, point: mpmath.mpc) -> mpmath.mpc:
+    """The value of a polynomial in one variable with rational coefficients
+    at a point, at the working precision."""
+    total = mpmath.mpc(0)
+    for c in p.all_coeffs():
+        if not isinstance(c, Rational):
+            raise TypeError("a rational coefficient is expected, got %s" % (c,))
+        total = total*point + mpmath.mpf(c.p)/c.q
+    return total
+
+
+def _branch_verdict(radicals: _Radicals, zero: Sequence[bool], proxy: Expr, precision: int) -> Optional[bool]:
+    """The verdict of :func:`_principal_branch_vanishes` at a working
+    precision (bits): a value is clearly not zero when it exceeds the sum
+    of the absolute values of its terms times ``2**(-precision/2)``. The
+    principal power of a base on the negative real axis is that of
+    ``arg = pi``; a base which is not proved real (the root is not real)
+    and which is near the axis leaves the verdict undecided."""
+    from itertools import product
+    from sympy_extras.core._precision import working_precision
+    from sympy_extras.core.evalf import numeric_value
+    with working_precision(precision):
+        found = numeric_value(proxy, precision + 32)
+        if found is None:
+            return None
+        real = proxy.is_real is True
+        point = mpmath.mpc(found.real, 0) if real else mpmath.mpc(found)
+        tolerance = mpmath.ldexp(mpmath.mpf(1), -(precision//2))
+        principal: list[mpmath.mpc] = []
+        units: list[mpmath.mpc] = []
+        for (n, d), q, z in zip(radicals.bases, radicals.indices, zero):
+            units.append(mpmath.exp(mpmath.mpc(0, 2*mpmath.pi/q)))
+            if z:
+                principal.append(mpmath.mpc(0))
+                continue
+            b = _poly_value(n, point)/_poly_value(d, point)
+            if real:
+                b = mpmath.mpc(b.real, 0)
+            elif b.real < 0 and abs(b.imag) <= tolerance*abs(b):
+                return None
+            principal.append(mpmath.exp(mpmath.log(b)/q))
+        terms: list[tuple[tuple[int, ...], mpmath.mpf]] = []
+        for monomial, c in radicals.polynomial.terms():
+            if not isinstance(c, Rational):
+                return None
+            terms.append((tuple(monomial), mpmath.mpf(c.p)/c.q))
+        # the branches at which the monomials of F take their values at another branch times one root of
+        # unity are one class, F being that root of unity times its value there: t1*t2 - 1 at (t1, t2) and
+        # (-t1, -t2), t1 - t2 at (t1, t2) and (-t1, -t2); their F vanish together
+        lcm = math.lcm(*radicals.indices)
+        classes: dict[tuple[int, ...], tuple[int, ...]] = {}
+        for choice in product(*[range(1) if z else range(q) for q, z in zip(radicals.indices, zero)]):
+            turns = [sum(j*k*(lcm//q) for j, k, q in zip(choice, monomial[1:], radicals.indices))
+                     for monomial, _ in terms]
+            classes.setdefault(tuple((turn - turns[0]) % lcm for turn in turns), choice)
+        principal_zero: Optional[bool] = None
+        others_nonzero = True
+        for choice in classes.values():
+            values = [p*u**j for p, u, j in zip(principal, units, choice)]
+            total = mpmath.mpc(0)
+            scale = mpmath.mpf(0)
+            for monomial, c in terms:
+                term = c*point**monomial[0]
+                for v, k in zip(values, monomial[1:]):
+                    term = term*v**k
+                total += term
+                scale += abs(term)
+            nonzero = abs(total) > tolerance*scale
+            if not any(choice):
+                principal_zero = not nonzero
+            elif not nonzero:
+                others_nonzero = False
+    if principal_zero is None:
+        return None
+    if not principal_zero:
+        return False
+    return True if others_nonzero else None
 
 
 # ---------------------------------------------------------------------------
@@ -2451,4 +2745,39 @@ def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optio
         keys.append(key)
         result.append({u: s[u] for u in unknowns_ if u in s})
     result.sort(key=lambda s: [default_sort_key(s.get(u, u)) for u in unknowns_])
-    return result
+    # (a family inside another one: {x: 1, y: 0} beside {x: 1} for [y*(x - 1), z*(x - 1)])
+    points = [[s.get(u, u) for u in unknowns_] for s in result]
+    return [s for i, s in enumerate(result)
+            if not any(j != i and contained_family(points[i], points[j], unknowns_) for j in range(len(points)))]
+
+
+def contained_family(p: Sequence[Expr], q: Sequence[Expr], unknowns: Sequence[Symbol]) -> bool:
+    """Whether the points ``p`` (coordinates of the ``unknowns``, an unknown
+    standing for itself is free, as in the answers of ``nonlinsolve``) are
+    all points of the family ``q``, which differs from ``p``: ``q`` with its
+    free unknowns given the coordinates of ``p`` is ``p``, exactly (the
+    differences cancel to zero). ``(1, 0, z)`` is in ``(1, y, z)``, ``(0, y)``
+    is not in ``(x, 1/x)``.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.solvers.solvers import contained_family
+    >>> x, y, z = symbols('x y z')
+    >>> contained_family([1, 0, z], [1, y, z], [x, y, z]), contained_family([1, y, z], [1, 0, z], [x, y, z])
+    (True, False)
+    """
+    from sympy_extras.polys.polytools import cancel
+    if list(p) == list(q):
+        return False
+    free = [u for u, c in zip(unknowns, q) if c == u]
+    if any(c.free_symbols & (set(unknowns) - set(free)) for c in q):
+        return False
+    given: dict[Basic, Basic] = {u: p[i] for i, u in enumerate(unknowns) if u in free}
+    for cp, cq in zip(p, q):
+        try:
+            difference = attempt(lambda: cancel(expand(_expr(cq._xreplace_evaluated(given)) - cp)), settings.timeout,
+                                 native=True)
+        except (TypeError, ValueError, ZeroDivisionError):
+            return False
+        if difference is None or difference != _ZERO:
+            return False
+    return True
