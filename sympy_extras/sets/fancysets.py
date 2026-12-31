@@ -31,7 +31,7 @@ Examples
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Final, Iterable, Mapping, Optional, Union as TUnion
+from typing import Final, Iterable, Mapping, Optional, Sequence, Union as TUnion
 
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.containers import Tuple
@@ -43,6 +43,11 @@ from sympy_extras.core.sorting import ClassKey
 from sympy_extras.core.symbol import Symbol
 
 from .sets import Set, SetLike
+
+#: the signature of the function of an image set: a symbol, or a tuple of
+#: signatures which unpacks a tuple (SymPy's ``Lambda(((x, y),), x)``
+#: takes one argument, a pair)
+Signature = TUnion[Symbol, Tuple, tuple['Signature', ...]]
 
 __all__ = ['NaturalsClass', 'Naturals0Class', 'IntegersClass', 'RationalsClass', 'ComplexesClass',
            'Naturals', 'Naturals0', 'Integers', 'Rationals', 'Complexes', 'ImageSet', 'image_set']
@@ -281,7 +286,28 @@ class ImageSet(Set):
         # ported)
         if not isinstance(self._image, Tuple) or len(self._image.args) != len(other.args):
             return false
+        # a coordinate which is a tuple or a set is no value of a coordinate which is a number (SymPy raised
+        # AttributeError on ((1, 2), 3) in the image of (a, b) on the integers, sympy/sympy#32183 TA21)
+        for value, given in zip(self._image.args, other.args):
+            if isinstance(given, (Tuple, Set)) and isinstance(value, Expr) and self._never_equal(value, given):
+                return false
         return None
+
+    def _never_equal(self, value: Expr, given: TUnion[Tuple, Set]) -> bool:
+        """Whether the coordinate ``value`` of the image never equals the
+        tuple or set ``given``: a variable on a base set of numbers (an
+        interval, a named set, a finite set of expressions which are not
+        symbols standing for tuples) is a number; a symbol which is not a
+        variable is no set and may stand for a tuple (SymPy's ``Eq``,
+        :func:`~sympy_extras.sets.sets._may_be_a_tuple`); an expression of
+        another kind (a sum, a product, a number) is a number."""
+        from .sets import FiniteSet, Interval, _may_be_a_tuple
+        if isinstance(value, Symbol) and value in self.variables:
+            base = self._base_sets[self.variables.index(value)]
+            if isinstance(base, (Interval, _NamedSet)):
+                return True
+            return isinstance(base, FiniteSet) and not any(_may_be_a_tuple(e) for e in base.elements)
+        return isinstance(given, Set) or not _may_be_a_tuple(value)
 
 
 def _image_set_args(args: tuple[Basic, ...]) -> tuple[Tuple, Basic, list[Set]]:
@@ -379,8 +405,7 @@ def _monotone_image(t: Symbol, f: Expr, base: Set) -> Optional[Set]:
     return condition_set(Dummy('t'), L <= U, found)
 
 
-def image_set(variables: TUnion[Tuple, Symbol, tuple[Symbol, ...]], image: TUnion[Basic, ExprLike, tuple[ExprLike, ...]],
-              *base_sets: SetLike) -> Set:
+def image_set(variables: Signature, image: TUnion[Basic, ExprLike, tuple[ExprLike, ...]], *base_sets: SetLike) -> Set:
     """The image of the base sets, evaluated as SymPy's ``ImageSet``
     constructor does: the base set itself for the identity, a single
     point for a constant function. Not SymPy's: the image of a closed
@@ -393,11 +418,27 @@ def image_set(variables: TUnion[Tuple, Symbol, tuple[Symbol, ...]], image: TUnio
     a base set a Python set or frozenset, the finite set of its elements
     (known bugs, batch 34: they raised ``AttributeError``).
 
+    A variable which is a tuple of symbols unpacks the tuples of its base
+    set, as in SymPy's ``Lambda(((x, y),), x)``: on a product of as many
+    sets, it is a variable on each factor (the image of a set of pairs
+    being the image of the pairs of its factors); on a finite set of
+    points, the union of the images at the points; on a union, the union
+    of the images; another set of tuples raises ``NotImplementedError``.
+    Not SymPy's either: the image under the projection to one variable
+    is its base set when the other base sets are not empty (SymPy leaves
+    ``ImageSet(Lambda((x, y), x), A, B)`` unevaluated, and took the
+    projection ``Lambda(((x, y),), x)`` for the identity: the image of
+    ``{1, 2} x {5, 6}`` was the product itself, sympy/sympy#32183 TA3).
+
     >>> from sympy_extras.core import Symbol
-    >>> from sympy_extras.sets import image_set, interval
-    >>> x = Symbol('x')
+    >>> from sympy_extras.sets import Integers, Naturals, finite_set, image_set, interval, product_set
+    >>> x, y = Symbol('x'), Symbol('y')
     >>> image_set(x, x**2, interval(0, 2)), image_set((x,), (x, 2*x), {1})
     (Interval(0, 4), ImageSet(Lambda(x, (x, 2*x)), {1}))
+    >>> image_set(((x, y),), x, product_set(finite_set(1, 2), finite_set(5, 6)))
+    {1, 2}
+    >>> image_set((x, y), x, Integers, Naturals), image_set(((x, y),), x + y, finite_set((1, 2), (3, 5)))
+    (Integers, {3, 8})
     """
     from .sets import _to_set
     if isinstance(variables, Tuple):
@@ -420,8 +461,19 @@ def _image_set(variables: Tuple, image: Basic, *base_sets: Set) -> Set:
     from .sets import EmptySet, finite_set, point_set
     if len(variables.args) != len(base_sets):
         raise ValueError('Incompatible signature')
+    if any(isinstance(v, Tuple) for v in variables.args):
+        return _unpacked_image(variables, image, base_sets)
+    if not all(isinstance(v, Symbol) for v in variables.args):
+        raise TypeError('the variables of an ImageSet are symbols or tuples of them, got %s' % (variables,))
     if len(base_sets) == 1 and variables.args == (image,):
         return base_sets[0]
+    if isinstance(image, Symbol) and image in variables.args:
+        # (the projection to one variable: its base set, when none of the others is empty)
+        position = variables.args.index(image)
+        if all(s.is_empty is False for i, s in enumerate(base_sets) if i != position):
+            return base_sets[position]
+        if any(s.is_empty is True for s in base_sets):
+            return EmptySet
     if len(base_sets) == 1 and isinstance(variables.args[0], Symbol) and isinstance(image, Expr):
         monotone = _monotone_image(variables.args[0], image, base_sets[0])
         if monotone is not None:
@@ -436,3 +488,63 @@ def _image_set(variables: Tuple, image: Basic, *base_sets: Set) -> Set:
             if isinstance(image, Expr):
                 return finite_set(image)
     return ImageSet(variables, image, *base_sets)
+
+
+def _unpacked_image(variables: Tuple, image: Basic, base_sets: Sequence[Set]) -> Set:
+    """The image under a function whose signature unpacks tuples (SymPy's
+    ``Lambda(((x, y),), x)``): the first variable which is a tuple of
+    signatures, on a product of as many sets, becomes a variable on each
+    factor; on a finite set of points, the image is the union of the
+    images with the coordinates of each point put in; on a union, the
+    union of the images; the image of an empty base set is empty.
+    ``ValueError`` for a point or a product of another length (no element
+    matches the signature), ``NotImplementedError`` for another set."""
+    from .sets import EmptySet, PointSet, ProductSet, Union, finite_set, point_set, union
+    position = next(i for i, v in enumerate(variables.args) if isinstance(v, Tuple))
+    unpacked = variables.args[position]
+    base = base_sets[position]
+    assert isinstance(unpacked, Tuple)
+    before, after = list(variables.args[:position]), list(variables.args[position + 1:])
+    sets_before, sets_after = list(base_sets[:position]), list(base_sets[position + 1:])
+    if base.is_empty is True:
+        return EmptySet
+    if isinstance(base, ProductSet):
+        if len(base.sets) != len(unpacked.args):
+            raise ValueError('Incompatible signature: %s on %s' % (unpacked, base))
+        return _image_set(Tuple(*(before + list(unpacked.args) + after)), image,
+                          *(sets_before + list(base.sets) + sets_after))
+    if isinstance(base, Union):
+        return union(*[_image_set(variables, image, *(sets_before + [member] + sets_after)) for member in base.sets])
+    if isinstance(base, PointSet):
+        images: list[Set] = []
+        for point in base.points:
+            rule = _bound_values(unpacked, point)
+            value = image._xreplace_evaluated(rule)
+            if before or after:
+                images.append(_image_set(Tuple(*(before + after)), value, *(sets_before + sets_after)))
+            elif isinstance(value, Tuple):
+                images.append(point_set(value))
+            elif isinstance(value, Expr):
+                images.append(finite_set(value))
+            else:
+                raise TypeError('the image of an ImageSet is an expression or a tuple of them, got %s' % (value,))
+        return union(*images)
+    raise NotImplementedError('the image of %s under a signature which unpacks tuples, %s' % (base, variables))
+
+
+def _bound_values(signature: Tuple, point: Tuple) -> dict[Basic, Basic]:
+    """The values of the symbols of a signature (a tuple of symbols and
+    signatures) at a point of the same shape (``ValueError`` otherwise)."""
+    if len(signature.args) != len(point.args):
+        raise ValueError('Incompatible signature: %s at %s' % (signature, point))
+    rule: dict[Basic, Basic] = {}
+    for v, c in zip(signature.args, point.args):
+        if isinstance(v, Tuple):
+            if not isinstance(c, Tuple):
+                raise ValueError('Incompatible signature: %s at %s' % (signature, point))
+            rule.update(_bound_values(v, c))
+        elif isinstance(v, Symbol):
+            rule[v] = c
+        else:
+            raise TypeError('the variables of an ImageSet are symbols or tuples of them, got %s' % (signature,))
+    return rule
