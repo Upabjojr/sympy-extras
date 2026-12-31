@@ -1879,6 +1879,18 @@ def _integrated_parts(parts: list[tuple[Optional[Basic], Expr]], x: Symbol,
     return total, ' and '.join(names)
 
 
+def _li_of_logarithms(F: Expr) -> Expr:
+    """``F`` with ``Ei(log(w))`` written ``li(w)``: the same function on
+    the principal branches, for every complex ``w`` (a node put back into
+    the antiderivative ``Ei(t)`` of its form gave ``Ei(log(x*exp(x)))``
+    for ``(x + 1)*exp(x)/log(x*exp(x))``, whose antiderivative is
+    ``li(x*exp(x))``)."""
+    from sympy_extras.functions.special.error_functions import EiNode, li
+    found = {e: li(e.args[0].args[0]) for e in F.atoms(EiNode)
+             if isinstance(e.args[0], Log) and len(e.args[0].args) == 1}
+    return F.xreplace(found) if found else F
+
+
 def _on_principal_branches(f: Expr, x: Symbol, assumptions: Assumptions,
                            form: tuple[Expr, list[dict[Basic, Basic]]]) -> Optional[tuple[Expr, str]]:
     """An antiderivative of ``f`` with the nodes of :func:`branch_nodes`
@@ -1916,6 +1928,7 @@ def _on_principal_branches(f: Expr, x: Symbol, assumptions: Assumptions,
         return None
     for back in reversed(backs):
         F = _replaced(F, back)
+    F = _li_of_logarithms(F)
     if F.has(Piecewise):
         # (the quotients inside the cases: a Piecewise times a factor got
         # its special values in another form than a Piecewise)
