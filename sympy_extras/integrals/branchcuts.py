@@ -141,7 +141,7 @@ from sympy_extras.polys.rationaltools import together
 from sympy_extras.sets import Reals
 from sympy_extras.settings import settings
 
-__all__ = ['cut_arguments', 'cut_points', 'side_limit', 'continuous_definite_integral']
+__all__ = ['cut_arguments', 'cut_points', 'side_limit', 'continuous_definite_integral', 'complex_valued']
 
 
 #: a rule giving the cut arguments of a function of one argument ``v``
@@ -1120,6 +1120,40 @@ def _quadrature_agrees(f: Expr, x: Symbol, bounds: Sequence[Expr], value: Expr) 
 
 # ---------------------------------------------------------------------------
 # The integral
+
+
+def complex_valued(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> bool:
+    """Whether the integrand ``f`` without parameters has values which are
+    not real on the finite real range ``(a, b)``: ``I`` in ``f``, or a value
+    with an imaginary part at one of three inner points (``acoth(x)`` on
+    ``(0, 1)``). ``False`` for an infinite range without ``I``, and when the
+    values are not found; a test for :func:`continuous_definite_integral`
+    to be tried first.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol, I, S
+    >>> from sympy_extras.functions import acoth, log
+    >>> from sympy_extras.integrals.branchcuts import complex_valued
+    >>> x = Symbol('x')
+    >>> complex_valued(log(I*x - 1), x, -S.One, S.One), complex_valued(acoth(x), x, S.Zero, S.One)
+    (True, True)
+    >>> complex_valued(acoth(x), x, S(2), S(3))
+    False
+    """
+    f_, a_, b_ = to_expr(f), to_expr(a), to_expr(b)
+    if f_.free_symbols - {x} or a_.free_symbols or b_.free_symbols:
+        return False
+    if f_.has(ImaginaryUnit):
+        return True
+    if a_ in (oo, -oo) or b_ in (oo, -oo):
+        return False
+    for t in (Rational(2371, 10000), Rational(1, 2), Rational(7713, 10000)):
+        value = _number(as_expr(f_.xreplace({x: a_ + (b_ - a_) * t})))
+        if value is not None and abs(mpmath.im(value)) > _MARGIN * (1 + abs(value)):
+            return True
+    return False
 
 
 def continuous_definite_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,

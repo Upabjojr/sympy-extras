@@ -8,6 +8,33 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 32, task CP1 (complex integrands over a real range)
+
+- New module `sympy_extras.integrals.branchcuts`: definite integrals of
+  integrands with complex coefficients over a real range, by an
+  antiderivative made continuous along the range (Jeffrey's rectification).
+  `cut_points(F, x, a, b)` finds exactly the points of `(a, b)` where an
+  antiderivative may jump: every logarithm, fractional power and inverse
+  function is reduced to a cut argument (`cut_arguments`), and for an
+  algebraic one the radicals and `I` are eliminated by resultants, the
+  points being among the real roots of a leading coefficient, a constant
+  term and discriminants. `side_limit(F, x, c, side)` takes one-sided limits
+  node by node, the side of a cut chosen among exact candidates.
+  `continuous_definite_integral(f, x, a, b)` adds the limits over the
+  pieces; it integrates the terms of a sum one by one when the sum has no
+  antiderivative, writes `|u|` without the absolute value between the
+  zeros of `u`, integrates an inverse function of an algebraic argument
+  times an algebraic function by parts, and refuses a divergent integral
+  (a pole of order one in the range is seen at once). Every limit and the
+  value are checked against mpmath. 30 of the 31 convergent census
+  entries of the task get their value (`log(I*x - 1)` over `(-1, 1)` is
+  `-2 + log(2) + pi/2`; `1/sqrt(1 - (I*x + 2)**2)`, where
+  `antiderivative_integral` gives the wrong `asinh(1 - 2*I) +
+  asinh(1 + 2*I)`, has the right value), the 15 divergent ones are refused
+  in under a second. `complex_valued(f, x, a, b)` tells whether an
+  integrand takes values off the real line in the range. `definite_integral`
+  does not call them yet.
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

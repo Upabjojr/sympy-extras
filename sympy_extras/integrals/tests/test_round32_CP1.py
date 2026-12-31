@@ -21,7 +21,8 @@ from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import (Abs, acos, acot, acoth, acosh, asec, asinh, atan, cos, exp, log, sec, sin, sqrt,
                                     tan)
-from sympy_extras.integrals.branchcuts import continuous_definite_integral, cut_arguments, cut_points, side_limit
+from sympy_extras.integrals.branchcuts import (complex_valued, continuous_definite_integral, cut_arguments, cut_points,
+                                               side_limit)
 from sympy_extras.settings import configure
 
 z = Symbol('z')
@@ -147,6 +148,10 @@ def test_divergent_integral_is_refused() -> None:
     # value at 1 (antiderivative_integral gave a finite number)
     assert continuous_definite_integral(-z/((z - 1)*sqrt(-I*z + 1)), z, S.Zero, S.One) is None
     assert continuous_definite_integral(1/(z - Rational(1, 2)), z, S.Zero, S.One) is None
+    # in1636a, in1869a: simple poles at 1 with nonzero residues as well (the
+    # radical of in1869a is also singular at 0, where it is integrable)
+    assert continuous_definite_integral(-z/((z - 1)*sqrt(1/(z - I))), z, S.Zero, S.One) is None
+    assert continuous_definite_integral(sqrt(1 - 1/sqrt(I*z))/(z**2 - 1), z, S.Zero, S.One) is None
 
 
 def test_divergent_integral_without_numerical_checks() -> None:
@@ -192,3 +197,13 @@ def test_without_numerical_checks() -> None:
     with configure(numerical_checks=False):
         _close(continuous_definite_integral(sqrt(I*z - 1), z, -S.One, S.One),
                _quadrature(lambda t: _sqrt(1j*t - 1), [-1, 0, 1]))
+
+
+def test_complex_valued() -> None:
+    # the test of the hook in definite_integral: I in the integrand, or a
+    # value off the real line inside the range (in2201a has no I)
+    assert complex_valued(log(I*z - 1), z, -S.One, S.One)
+    assert complex_valued(acoth(z) - asec(z - 1) + pi, z, S.Zero, S.One)
+    assert not complex_valued(atan(z)/(z*sqrt(z*(z + 1))), z, S.Zero, S.One)
+    assert not complex_valued(acoth(z), z, Integer(2), oo)
+    assert not complex_valued(log(z + Symbol('a')), z, S.Zero, S.One)

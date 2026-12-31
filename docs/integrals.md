@@ -1685,6 +1685,52 @@ of the polynomials do not. An unevaluated `IntegralByRanges` is an
 ordinary expression: its integration variables are bound, and it can be
 substituted, copied and pickled.
 
+## Complex integrands over a real range (`sympy_extras.integrals.branchcuts`)
+
+An antiderivative of an integrand with complex coefficients is in general
+discontinuous on the real line: the argument of a logarithm or of a
+fractional power crosses the negative axis, the argument of `atan` crosses
+the imaginary axis above `I`. `continuous_definite_integral(f, x, a, b)`
+evaluates the integral over a real range without parameters by Jeffrey's
+rectification: the range is cut at the points where the antiderivative may
+jump and the one-sided limits at the ends of the pieces are added. Only a
+finite superset of the jumps is needed, since a point where the
+antiderivative is continuous adds nothing.
+
+- `cut_arguments(F, x)` reduces every function with a cut to a cut
+  argument `u` whose cut is `u <= 0` (`log(v)`, `v**c`: `v`; `asin`, `acos`,
+  `atanh`: `1 - v**2`; `atan`, `asinh`: `1 + v**2`; `acosh`: `v - 1`, ...),
+  and lists the expressions whose zeros are poles.
+- `cut_points(F, x, a, b)` finds the points exactly. For an algebraic `u`
+  the radicals and `I` are eliminated by resultants into `S(x, T)` with
+  `S(x, u(x)) = 0`; between the real roots of its leading coefficient, of
+  `S(x, 0)` and of its discriminants, every root `T(x)` is analytic and
+  either never real or real of one sign, so `u` stays off its cut. A
+  transcendental `u` gives the zeros of its imaginary part by `solve`.
+- `side_limit(F, x, c, side)` takes the limit node by node: a function
+  continuous at the limit of its argument takes its value there, one whose
+  cut argument tends to a point of the cut takes the value of the side it
+  comes from, chosen among exact candidates (`P`, `conjugate(P)`,
+  `P + 2*pi*I`, `P*exp(2*pi*I*c)`, ...) by the value next to the point.
+
+Every limit is compared with the antiderivative next to its point and the
+value with mpmath's quadrature over the pieces, when the numerical checks
+are on. `complex_valued(f, x, a, b)` tells whether an integrand without
+parameters takes values off the real line in the range (`I` in it, or
+`acoth(x)` on `(0, 1)`): the integrals for which this method comes first.
+
+```python
+>>> from sympy_extras.core import I, S, Symbol
+>>> from sympy_extras.functions import asinh, sqrt
+>>> from sympy_extras.integrals.branchcuts import continuous_definite_integral, cut_points
+>>> z = Symbol('z')
+>>> cut_points(asinh(z - 2*I), z, -S.One, S.One)
+[0]
+>>> continuous_definite_integral(1/sqrt(1 - (I*z + 2)**2), z, -S.One, S.One)
+-I*asin(2) + asinh(1 - 2*I) + asinh(1 + 2*I) + I*conjugate(asin(2))
+
+```
+
 ## What is not done
 
 Tracked in issue #53 of the repository, with the alternatives worth adding.
