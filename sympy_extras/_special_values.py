@@ -1058,18 +1058,22 @@ def _windows(conditions: Sequence[Boolean], parameters: Sequence[Symbol]) -> Win
 
 def _solutions_inside(solutions: Set, window: tuple[float, float]) -> Optional[list[Expr]]:
     """The elements in the closed ``window`` of a union of images of the
-    integers under linear maps ``c1*k + c0`` (the zeros of ``sin(pi*a)``),
-    at most ``_MAX_POINTS`` of them; ``None`` for a set of another form."""
+    integers under linear maps ``c1*k + c0`` (the zeros of ``sin(pi*a)``,
+    which the solvers may write as ``Integers`` itself, the image of
+    ``k -> k``), at most ``_MAX_POINTS`` of them; ``None`` for a set of
+    another form."""
     parts = list(solutions.args) if isinstance(solutions, Union) else [solutions]
     lo, hi = window
     found: list[Expr] = []
     for part in parts:
         if isinstance(part, FiniteSet):
             members = [v for v in part.args if isinstance(v, Expr)]
-        elif isinstance(part, ImageSet) and len(part.variables) == 1 and part.base_sets == (Integers,) \
-                and isinstance(part.image, Expr):
-            k = part.variables[0]
-            image = expand(part.image)
+        elif part == Integers or (isinstance(part, ImageSet) and len(part.variables) == 1
+                                  and part.base_sets == (Integers,) and isinstance(part.image, Expr)):
+            k: Symbol = Dummy('k')
+            image: Expr = k
+            if isinstance(part, ImageSet) and isinstance(part.image, Expr):
+                k, image = part.variables[0], expand(part.image)
             coefficients = _coefficients(image, k)
             if coefficients is None or max(coefficients, default=0) != 1 \
                     or any(c.free_symbols for c in coefficients.values()):
