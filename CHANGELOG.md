@@ -8,6 +8,32 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32178, group C)
+
+- `hyperexpand` of `hyper` with an argument which is not a monomial expands
+  it as a whole first: `hyper([-1/2], [], 1 - x**2)` is `sqrt(x**2)` (was
+  `x`), `hyper([1, 1/2], [2], 1 - x**2)`, `hyper([1], [4/3], 1/x)` and
+  `x/(x - 1)` are right for negative `x` (HH1); the series convergent at 1
+  `hyper([3, -1/2, -1/2], [1/2, 2], 1)` is `5*pi/8` (was `nan`, HH2).
+- `hyperexpand` of `meijerg` lifts the argument once, its numbers as one
+  number on the principal sheet: `meijerg([], [], [1/3], [], I)`,
+  `meijerg([1/3], [], [], [], -I)`, the arguments `-x` expanded at infinity
+  and `-I*x` (HG1-HG3), a symbol declared negative (HG8) were on another
+  sheet; `2*exp_polar(I*pi)` was taken for a negative number (`3*I*pi` for
+  `log(1 + z)` there, HG6). On the edge `|arg z| = delta*pi` of the
+  sector only the series which converges there is used (the conjugate
+  value at `z = -2/5` of a `p = q` function, HG8). The value at 1 of
+  `meijerg([], [a], [0], [], 1)` is `Piecewise((0, re(a) > 1),
+  (meijerg(...), True))`, not 0 (HG5); the Mellin transforms of
+  `meijerint` add that condition to their strip.
+- `hyperexpand` of functions with float parameters expands the rationals
+  they stand for (`hyper([1, 1.0], [2], z)` was `nan`, HG12).
+- `meijerg(...).evalf()` with `p = q` and `|z| > 1` sums the residues of the
+  expansion at infinity (mpmath's `series=2`): 0.00236 where the function
+  is 0, `log(3)` for `log(1 + z)` at `2*exp_polar(2*I*pi)` (HG6).
+- `hyper(ap, bq, x*log(x)).series(x)` puts the argument into the series term
+  by term (raised `PoleError`, HH4).
+
 ### Integration round 32, task RTL (algebraic functions over primitive towers)
 
 - `risch_integrate` decides integrands whose derivatives of the functions

@@ -144,7 +144,9 @@ function (see AGENTS.md).
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
 | [Meijer G and hypergeometric functions at 0 and infinity](#meijer-g-and-hypergeometric-functions-at-0-and-infinity) | generic parameters; on the cut the value from below; `0` where no residue; the exponential kept | none |
 | [Meijer G-functions at 1](#meijer-g-functions-at-1) | for `p = q` and `c* > 0`, the limit from inside or one `3F2` at 1, checked numerically; else unexpanded | none |
-| [Hypergeometric expansions at a power of the variable](#hypergeometric-expansions-at-a-power-of-the-variable) | the expansion at the whole argument, right on every sheet | none |
+| [Hypergeometric expansions at a power of the variable](#hypergeometric-expansions-at-a-power-of-the-variable) | the expansion at the whole argument, right on every sheet; first for an argument which is not a monomial | none |
+| [The argument of a Meijer G-function in `hyperexpand`](#the-argument-of-a-meijer-g-function-in-hyperexpand) | numbers on their principal sheet, lifted as one; negative symbols of argument `pi`; on the edge of the sector only the series which converges; `re(nu) < -1` as the condition at 1 when undecided | `exp_polar` factors |
+| [Floats as parameters of `hyperexpand`](#floats-as-parameters-of-hyperexpand) | expanded as the rationals written, numbers evaluated to the floats' precision; else unexpanded | `nsimplify` the parameters first |
 | [Polar numbers in the values of `meijerint`](#polar-numbers-in-the-values-of-meijerint) | plain numbers on the principal sheet off the cut, kept elsewhere | none |
 | [Laplace transforms of the census left without a value](#laplace-transforms-left-without-a-value) | `asin` over `(0, oo)` (the side of its cut on `(1, oo)`) and the divergent oscillating integrals (`x**2*besselj(2, x)`, `cos(x)*Si(x)`) are unevaluated, not their Abel sums | none |
 | [Kernels of a scale squared](#kernels-of-a-scale-squared) | `erf(sqrt(w)*sqrt(t))/sqrt(w)` and the even kernels of a real scale `b` of unknown sign are functions of `w`, `b**2`: one value for both signs | none |
@@ -4841,6 +4843,14 @@ are those of `x**k` itself, `(x**6)**(-2/3)`, right for every complex `x`.
 The expansion in `x` had `x**(-4)`, which agrees on the sector
 `|arg(x)| < pi/6` only.
 
+An argument which is not a monomial (`1 - x**2`, `x/(x - 1)`) is expanded
+as a whole first, and the expansion in `x` is taken only where it agrees
+with it at the sample points (real ones among them, for a symbol which may
+be complex): with polar symbols `sqrt(x**2)` became `x`, which leaves no
+branched power to show that its sheet is wrong, and
+`hyperexpand(hyper([-1/2], [], 1 - x**2))` was `x`, wrong for `x < 0`
+(sympy/sympy#32178 HH1).
+
 ```python
 >>> from sympy_extras.core import Rational, Symbol
 >>> from sympy_extras.functions import hyper
@@ -4848,6 +4858,75 @@ The expansion in `x` had `x**(-4)`, which agrees on the sector
 >>> x = Symbol('x')
 >>> hyperexpand(hyper([Rational(2, 3)], [Rational(5, 3)], -x**6))
 2*lowergamma(2/3, x**6)/(3*(x**6)**(2/3))
+>>> hyperexpand(hyper([-Rational(1, 2)], [], 1 - x**2))
+sqrt(x**2)
+
+```
+
+### The argument of a Meijer G-function in `hyperexpand`
+
+The argument of `meijerg` is a point of the Riemann surface of the
+logarithm. `hyperexpand` lifts it once, before Slater's series multiply it
+by the polar `-1` or invert it: its numerical factors as one number on its
+principal sheet (`-I*x` is `exp_polar(-I*pi/2)*x`, `-2` is
+`2*exp_polar(I*pi)`), its polar factors (`exp_polar(I*pi)`, `polar_lift(b)`)
+as they are, its symbols taken for polar numbers as in SymPy, except a
+symbol known to be negative, which has the argument `pi`. SymPy multiplied
+or inverted the plain argument first and lifted its factors one by one:
+`1/(-x)` was on the sheet of `arg(z) = -pi`, `-I*x` on that of `3*pi/2`,
+and a polar number such as `2*exp_polar(I*pi)` was taken for a negative
+one and lifted once more (sympy/sympy#32178 HG1-HG3, HG6, HG8).
+
+Slater's expansions of a function with `p = q` and `delta = m + n - p > 0`
+are its analytic continuation in the sector `|arg(z)| < delta*pi`. A
+number on the edge of the sector, or beyond it, is not reached by the
+continuation of the series which diverges there: inside the unit circle
+only the expansion at 0 is used, outside it only the one at infinity, and
+the function stays unexpanded when that one is not found (the expansion at
+infinity of `meijerg([-1/2], [0, 1/2], [0, -2, 1], [], z)` put
+`elliptic_k(5/2)` on its cut at `z = -2/5` and gave the complex conjugate
+of the value). On the unit circle neither series converges and the
+continuation is kept (`meijerg([0, 1/2, 1/2], [], [0], [-1, 0], -1)` is
+4). At `z = 1`, a function with `p = q` and `delta = 0` is
+continuous where `re(nu) < -1`, `nu` the sum of the `b` less that of the
+`a`; a condition which is not decided is the condition of the value, not
+taken as satisfied (SymPy gives 0 for every `a` below; the value at 1 is
+unbounded for `a = 1/2`, sympy/sympy#32178 HG5).
+
+```python
+>>> from sympy_extras.core import I, Rational, Symbol
+>>> from sympy_extras.functions import meijerg
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> x, a = Symbol('x'), Symbol('a')
+>>> hyperexpand(meijerg([Rational(1, 3)], [], [], [], -x))
+exp(1/x)*exp(-2*I*pi/3)/x**(2/3)
+>>> hyperexpand(meijerg([], [], [Rational(1, 3)], [], I))
+exp(-I)*exp(I*pi/6)
+>>> hyperexpand(meijerg([], [a], [0], [], 1))
+Piecewise((0, re(a) > 1), (meijerg(((), (a,)), ((0,), ()), 1), True))
+
+```
+
+### Floats as parameters of `hyperexpand`
+
+A function with floats among its parameters is expanded as the function of
+the rational numbers they stand for (`nsimplify`: `1.0` is 1, `1.1` is
+`11/10`), and the numbers of the expansion are evaluated to the precision
+of the floats; where it is not expanded, the function stays with its
+floats. SymPy compares a float parameter with the exact one of a formula of
+its table (`Float(2.0) != 2`) and shifts it past it: `ValueError: Cannot
+decrement unit lower index.`; here `hyper([1, 1.0], [2], z)` was `nan`
+(sympy/sympy#32178 HG12).
+
+```python
+>>> from sympy_extras.core import Float, Symbol
+>>> from sympy_extras.functions import hyper, meijerg
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> z = Symbol('z')
+>>> hyperexpand(meijerg([1.0, 1.0], [], [1.0], [0.0], z)), hyperexpand(hyper([1, 1.0], [2], z))
+(log(z + 1), -log(1 - z)/z)
+>>> hyperexpand(meijerg([], [], [0.5], [0.0], z))
+0.564189583547756*sin(2*sqrt(z))
 
 ```
 
