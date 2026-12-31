@@ -248,7 +248,7 @@ def test_special_leading_terms_match_sympy() -> None:
     assert isinstance(ox, OurSymbol)
     cases = [sympy.LambertW(sx), sympy.LambertW(2*sx + 1), sympy.LambertW(sx, 2), sympy.factorial(sx),
              sympy.factorial(sx + 3), sympy.factorial(1/sx), sympy.binomial(sx, 2), sympy.gamma(sx), sympy.gamma(sx - 2),
-             sympy.gamma(sx + 3), sympy.gamma(1/sx), sympy.polygamma(0, 1/sx), sympy.polygamma(0, -1/sx),
+             sympy.gamma(sx + 3), sympy.gamma(1/sx), sympy.polygamma(0, 1/sx),
              sympy.polygamma(2, sx + 1), sympy.trigamma(sx + 1), sympy.zeta(sx),
              sympy.erf(sx), sympy.erf(1/sx), sympy.erfc(2*sx), sympy.erfi(sx), sympy.erfi(sx + 1),
              sympy.Ei(sx), sympy.Ei(sx + 1), sympy.Si(sx), sympy.Si(1/sx), sympy.Shi(2*sx),
@@ -261,6 +261,13 @@ def test_special_leading_terms_match_sympy() -> None:
     assert str(to_sympy(expr_from_sympy(sympy.zeta(2, 1/sx)).as_leading_term(ox), evaluate=False)) == 'x'
     # (nor digamma(x), where SymPy has the function itself, so that limit(gamma(2*x - 1)/digamma(-x - 2), x, 0) was 0;
     # nor Ei(-x), where it has I*pi more: the limit of log(x) + expint(1, x) at 0 was -EulerGamma - I*pi)
+    # (nor digamma(-1/x), where SymPy has -log(x): digamma(-y) = digamma(1 + y) + pi*cot(pi*y) has poles at the
+    # integers and no leading term, PoleError; series round, task AS1)
+    try:
+        expr_from_sympy(sympy.polygamma(0, -1/sx)).as_leading_term(ox)
+        raise AssertionError('digamma(-1/x) has no leading term')
+    except PoleError:
+        pass
     for text, leading in ((sympy.digamma(sx), '-1/x'), (sympy.digamma(2*sx - 3), '-1/(2*x)'),
                           (sympy.polygamma(2, sx), '-2/x**3'), (sympy.Ei(-sx), 'log(x) + EulerGamma')):
         assert str(to_sympy(expr_from_sympy(text).as_leading_term(ox), evaluate=False)) == leading, text

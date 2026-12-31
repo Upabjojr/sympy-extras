@@ -36,9 +36,10 @@ The formulas, from the *NIST Digital Library of Mathematical Functions*:
   ``|arg(z)| < 3*pi/2`` (8.20.2); ``Ei(z) = -E1(-z) + I*pi*sign(im(z))``
   off the real axis (6.2.6 with the principal logarithms of the series
   6.6.1), ``Ei(x)`` real on the real axis (6.12.2);
-- ``Shi(z) = (Ei(z) + E1(z))/2``, ``Chi(z) = (Ei(z) - E1(z))/2`` (6.2.15,
-  6.2.16 with 6.6.1), ``Ci(I*y) = Chi(y) + I*pi/2`` (6.5.?, the series
-  6.6.6 and 6.6.?);
+- ``Shi(z) = (Ei(z) + E1(z))/2``, ``Chi(z) = (Ei(z) - E1(z))/2`` for
+  ``z > 0`` (DLMF section 6.2 with the power series of section 6.6),
+  ``Ci(I*y) = Chi(y) + I*pi/2`` for ``y > 0`` (the same power series:
+  ``log(I*y) = log(y) + I*pi/2``);
 - ``li(z) = Ei(log(z))`` (6.2.8): ``z/log(z)*sum(k!/log(z)**k)``;
 - the Hurwitz zeta ``zeta(s, a) = a**(1 - s)*(1/(s - 1) + 1/(2*a) +
   sum(B_2k*rf(s, 2k - 1)/((2k)!*a**(2k))))`` for ``|arg(a)| < pi`` and
@@ -81,11 +82,11 @@ from sympy_extras.core.numbers import (I, Infinity, Integer, NegativeInfinity, R
 from sympy_extras.core.power import pow, sqrt
 from sympy_extras.core.symbol import Dummy, Symbol
 
-__all__ = ['Ray', 'ray', 'stirling_coefficients', 'gamma_at_infinity', 'polygamma_on_negative_axis',
-           'uppergamma_at_infinity', 'lowergamma_at_infinity', 'erfc_at_infinity', 'expint_at_infinity',
-           'ei_at_infinity', 'hyperbolic_integral_at_infinity', 'ci_on_imaginary_axis', 'li_at_infinity',
-           'hurwitz_at_infinity', 'riemann_at_infinity', 'polylog_at_infinity', 'lerch_at_infinity',
-           'incomplete_gamma_leading', 'beta_at_infinity']
+__all__ = ['Ray', 'ray', 'stirling_coefficients', 'gamma_at_infinity', 'loggamma_on_negative_axis',
+           'polygamma_on_negative_axis', 'uppergamma_at_infinity', 'lowergamma_at_infinity', 'erfc_at_infinity',
+           'expint_at_infinity', 'expint_large_order', 'ei_at_infinity', 'hyperbolic_integral_at_infinity',
+           'ci_on_imaginary_axis', 'li_at_infinity', 'hurwitz_at_infinity', 'riemann_at_infinity',
+           'polylog_at_infinity', 'lerch_at_infinity', 'incomplete_gamma_leading', 'beta_at_infinity']
 
 ZERO = Integer(0)
 ONE = Integer(1)
@@ -252,6 +253,31 @@ def polygamma_on_negative_axis(m: Integer, z: Expr, n: int, x: Symbol, logx: Opt
     return sub(mul(Integer((-1)**m.p), series), mul(pi, reflected))
 
 
+def loggamma_on_negative_axis(z: Expr, n: int, x: Symbol, logx: Optional[Expr]) -> Optional[Expr]:
+    """``loggamma(z)`` as ``z`` goes to ``-oo`` from above (below) the
+    axis: Stirling's series and ``-log(1 - exp(2*pi*I*z))`` (``-log(1 -
+    exp(-2*pi*I*z))``), a bounded oscillating term, which with the series
+    of ``loggamma(1 - z)`` is the reflection formula (DLMF 5.5.3, 5.11.1);
+    the branch is the principal one, continuous above (below) the cut.
+    ``None`` on the axis, where the poles leave no expansion."""
+    from sympy_extras.core.order import order
+    from sympy_extras.functions.elementary._series import approach_side
+    from sympy_extras.functions.elementary.complexes import im
+    from sympy_extras.functions.elementary.exponential import exp, log
+    from sympy_extras.functions.special.zeta_functions import bernoulli_number
+    side = approach_side(z, x, ONE, im)
+    if side not in (1, -1):
+        return None
+    count = max(n, 1)
+    terms: list[Expr] = [sub(mul(sub(z, HALF), log(z)), z), div(log(mul(Integer(2), pi)), Integer(2))]
+    for k in range(1, count):
+        terms.append(div(number_from_fraction(bernoulli_number(2*k)),
+                         mul(Integer(2*k*(2*k - 1)), pow(z, Integer(2*k - 1)))))
+    stirling = add(*terms)._eval_nseries(x, count, logx, ZERO).removeO()
+    oscillating = log(sub(ONE, exp(mul(Integer(2*side), pi, I, z))))
+    return add(stirling, mul(MINUS_ONE, oscillating), order(pow(z, Integer(-count)), x))
+
+
 def uppergamma_at_infinity(a: Expr, z: Expr, point: Expr, n: int, x: Symbol, logx: Optional[Expr]) -> Optional[Expr]:
     """``uppergamma(a, z)`` as ``z`` goes to ``point`` with ``a`` fixed:
     ``z**(a - 1)*exp(-z)*sum(u_k/z**k)`` (DLMF 8.11.2, every direction of
@@ -336,6 +362,38 @@ def expint_at_infinity(nu: Expr, z: Expr, point: Expr, n: int, x: Symbol) -> Opt
     return mul(div(exp(mul(MINUS_ONE, z)), z), add(*terms, order(pow(z, Integer(-max(n, 1))), x)))
 
 
+def expint_large_order(nu: Expr, z: Expr, n: int, x: Symbol, logx: Optional[Expr]) -> Optional[Expr]:
+    """``expint(nu, z)`` as the order ``nu`` goes to ``+oo`` with ``z``
+    fixed, ``re(z) > 0``: ``exp(-z)*sum(T_k(-z)/(nu - 1)**(k + 1))``, with
+    the Touchard polynomials ``T_k`` (``exp(y*(exp(u) - 1)) =
+    sum(T_k(y)*u**k/k!)``). Watson's lemma on ``expint(nu, z) =
+    integral(exp(-z*exp(u) - (nu - 1)*u), (u, 0, oo))`` (DLMF 8.19.3 with
+    ``t = exp(u)``); ``None`` for another ``z``.
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions._asymptotic_rules import expint_large_order
+    >>> x = Symbol('x')
+    >>> expint_large_order(1/x, 1, 3, x, None)
+    (x + O(x**4))*exp(-1)
+    """
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions.elementary.exponential import exp
+    from sympy_extras.functions.combinatorial.factorials import binomial
+    if x in z.free_symbols or not z.is_number:
+        return None
+    value = numeric_value(z, 60)
+    if value is None or not value.real > 0:
+        return None
+    count = max(n, 1)
+    touchard: list[Expr] = [ONE]
+    for k in range(count - 1):
+        step = add(*[mul(binomial(Integer(k), Integer(j)), touchard[j]) for j in range(k + 1)])
+        touchard.append(mul(MINUS_ONE, z, step).expand())
+    q = sub(nu, ONE)
+    terms = [div(c, pow(q, Integer(k + 1))) for k, c in enumerate(touchard)]
+    return mul(exp(mul(MINUS_ONE, z)), _series_in(terms, q, count + 1, x, logx))
+
+
 def ei_at_infinity(z: Expr, point: Expr, n: int, x: Symbol) -> Optional[Expr]:
     """``Ei(z)`` as ``z`` goes to ``point``: ``exp(z)/z*sum(k!/z**k)`` plus
     ``I*pi*sign(im(z))`` (DLMF 6.12.2, and ``Ei(z) = -E1(-z) +-
@@ -381,7 +439,7 @@ def hyperbolic_integral_at_infinity(sine: bool, z: Expr, point: Expr, n: int, x:
 
 def ci_on_imaginary_axis(z: Expr, point: Expr, n: int, x: Symbol) -> Optional[Expr]:
     """``Ci(z)`` as ``z`` goes to ``+-I*oo``: ``Chi(-+I*z) +- I*pi/2``,
-    from the series of ``Ci`` and ``Chi`` (DLMF 6.6.6, 6.6.?); ``None``
+    from the series of ``Ci`` and ``Chi`` (DLMF section 6.6); ``None``
     elsewhere."""
     r = ray(point)
     if r is None or r.turn is None or abs(r.turn) != HALF:

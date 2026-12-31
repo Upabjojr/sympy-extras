@@ -649,6 +649,60 @@ exponentials and helpers with asymptotic series. Here:
 
 ```
 
+### Asymptotic expansions of special functions
+
+The expansions at infinity of the gamma, error, exponential-integral, zeta
+and beta families (`sympy_extras.functions._asymptotic_rules`, series round
+task AS1) are given along every ray where they hold, and the choices which
+Poincaré's definition leaves open are made as follows.
+
+- The constants which are exponentially small next to the other terms in a
+  sector are those of the exponentially improved expansions (Berry's
+  smoothing of the Stokes phenomenon: half the jump on a Stokes line). They
+  are exact where a function is real or imaginary: `erfi(x)` at `oo` has no
+  constant term (SymPy has `-I`, the constant of the sector above the real
+  axis, whose real part is wrong for a real `x`); `erfc(I*x)` has 1, its real
+  part; `Ei(z)` has `I*pi*sign(im(z))` off the real axis. The alternative,
+  SymPy's constant of one side, is not wrong to Poincaré but gives a complex
+  value to a real function.
+- On the negative axis `gamma(z)` is `pi/(sin(pi*z)*gamma(1 - z))` with
+  Stirling's series of `1/gamma(1 - z)` and the factor `1/sin(pi*z)` kept
+  whole, since it has the poles; `polygamma(m, z)` keeps the derivative of
+  `pi*cot(pi*z)` likewise (DLMF 5.5.3, 5.15.6), and `loggamma(z)` beside the
+  axis (`z = -x + I`) the bounded oscillating term `-log(1 - exp(2*pi*I*z))`
+  (`exp(-2*pi*I*z)` below the axis). On the axis itself `loggamma` has no
+  expansion, and `digamma(-1/x)` no leading term (it was `-log(x)`):
+  `PoleError`.
+- On a branch cut a function takes the value of one side (from above for
+  `loggamma`, `expint`, `uppergamma`, `lowergamma`, `Ci`, `Chi`, `zeta(s, a)`
+  with `a < 0`; from below for `polylog(s, z)` and `lerchphi(z, s, a)` with
+  `z > 1`, as mpmath; the mean of both, which is real, for `Ei` on the
+  negative axis and `li` on `(0, 1)`). A series at a point of the cut follows
+  the side from which the argument comes: from the other side it is the
+  conjugate of the series of the conjugate argument (Schwarz's reflection,
+  the other parameters real), and `Ei` and `li` add the half jump `+-I*pi`.
+  The alternative, the Taylor series through the value on the cut, is the
+  one of the wrong side (it was the result before).
+- `polylog(m, z)` at infinity, for a positive integer `m`, is the polynomial
+  in the principal `log(-z)` of the inversion formula, which gives the value
+  from below on the cut `z > 1`, that of the function there. Other orders
+  stay unexpanded.
+- `li(z)` at `oo` is on the scale of `log(z)`: `z/log(z)*(1 + 1/log(z) + ...)`.
+  The series of `li(z)` at 0 stays unexpanded (a standing decision).
+
+```python
+>>> from sympy_extras.core import I, Symbol, oo
+>>> from sympy_extras.functions import Ei, erfi, polylog
+>>> x = Symbol('x')
+>>> erfi(x).series(x, oo, 3)
+(1/x + O(x**(-3), (x, oo)))*exp(x**2)/sqrt(pi)
+>>> Ei(-1 + I*x).series(x, 0, 2)
+I*pi + Ei(-1) - I*x*exp(-1) + O(x**2)
+>>> polylog(2, 2 - I*x).series(x, 0, 2)
+-I*pi*log(2) + pi**2/4 - I*x*polylog(1, 2)/2 + O(x**2)
+
+```
+
 ### Matrices are generic
 
 `rank`, `rref`, `linear_solve`, the decompositions and the eigenvalues give

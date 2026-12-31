@@ -721,6 +721,11 @@ def _nseries_at_one(s: Expr, a: Expr, w: Expr, x: Symbol, n: int, logx: Optional
         # the function is -log(1 - w): whole, so that it cancels where it is subtracted
         return mul(Integer(-1), log(sub(ONE, w)))
     expansion = lerch_expansion_at_one(s, a, w, terms)
+    from sympy_extras.functions.elementary.exponential import Exp
+    if expansion is not None and isinstance(w, Exp):
+        # (task AS1: mu = log(exp(e)) is e itself as e tends to 0; expanded as the logarithm of the series of
+        # the exponential, polylog(2, exp(I*x)).series(x, 0, 3) took minutes)
+        expansion = expansion.subs(log(w), w._args[0])
     if expansion is None:
         excess = sub(re(s), ONE)
         if a.is_positive is True and excess.is_positive is None and excess.is_negative is None \

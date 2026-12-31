@@ -31,7 +31,7 @@ from typing import Callable, Optional
 
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.numbers import ComplexInfinity, EulerGamma, I, Integer, Rational, pi
+from sympy_extras.core.numbers import ComplexInfinity, EulerGamma, I, Integer, NaN, Rational, pi
 from sympy_extras.core.symbol import Symbol
 
 __all__ = ['rules']
@@ -965,7 +965,11 @@ def beside_cut(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> 
         z = args[index]
         if not z.has(x) or any(a.has(x) or a.is_extended_real is not True for j, a in enumerate(args) if j != index):
             continue
-        z0 = _limit_dir(z, x, cdir)
+        # (the value at 0 first, the limit only where it is undefined: this runs at every expansion of the
+        # functions)
+        z0 = _e(z.subs(x, ZERO))
+        if isinstance(z0, NaN):
+            z0 = _limit_dir(z, x, cdir)
         if not (z0.is_number and z0.is_extended_real is True and z0.is_finite is True
                 and (low is None or (z0 - low).is_positive is True)
                 and (high is None or (high - z0).is_positive is True)):

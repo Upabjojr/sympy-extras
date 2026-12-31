@@ -14,6 +14,7 @@ from typing import Callable
 import mpmath
 import pytest
 
+from sympy_extras._timeout import clock
 from sympy_extras.core import I, Integer, Rational, Symbol, oo, pi
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.coreerrors import PoleError
@@ -23,8 +24,9 @@ from sympy_extras.core.function import diff
 from sympy_extras.core.order import Order
 from sympy_extras.core.symbol import Dummy
 from sympy_extras.functions import (
-    Chi, Ci, Ei, Shi, beta, digamma, erf, erfc, erfi, expint, gamma, lerchphi, li, loggamma, lowergamma,
-    polygamma, polylog, uppergamma, zeta)
+    Chi, Ci, Ei, Shi, beta, digamma, erf, erfc, erfi, exp, expint, gamma, lerchphi, li, loggamma, lowergamma,
+    log, polygamma, polylog, uppergamma, zeta)
+from sympy_extras.settings import settings
 
 x = Symbol('x')
 a = Symbol('a')
@@ -90,6 +92,11 @@ EXPANSIONS: list[tuple[str, Callable[[], Expr], Reference, list[Expr]]] = [
     ('gamma(I*x)', lambda: gamma(I*x), lambda t: mpmath.gamma(1j*t), AT_INFINITY),
     # on the negative axis Stirling's series and the reflection formula, 1/sin(pi*z) kept whole
     ('gamma(-x + I)', lambda: gamma(-x + I), lambda t: mpmath.gamma(-t + 1j), AT_INFINITY),
+    # beside the negative axis: Stirling's series and the oscillating -log(1 - exp(2*pi*I*z))
+    ('loggamma(-x + I)', lambda: loggamma(-x + I), lambda t: mpmath.loggamma(-t + 1j),
+     [Integer(2)**6 + HALF, Integer(2)**10 + HALF]),
+    ('loggamma(-x - 2*I)', lambda: loggamma(-x - 2*I), lambda t: mpmath.loggamma(-t - 2j),
+     [Integer(2)**6 + HALF, Integer(2)**10 + HALF]),
     ('digamma(-x)', lambda: polygamma(0, -x), lambda t: mpmath.digamma(-t),
      [Integer(2)**5 + THIRD, Integer(2)**8 + THIRD]),
     ('uppergamma(a, x)', lambda: uppergamma(a, x), lambda t: mpmath.gammainc(mpmath.mpf(37)/100, t), AT_INFINITY),
@@ -104,7 +111,13 @@ EXPANSIONS: list[tuple[str, Callable[[], Expr], Reference, list[Expr]]] = [
     # between the Stokes lines of erfc, and on its anti-Stokes line
     ('erfc((1 + I)*x/2)', lambda: erfc((1 + I)*x/2), lambda t: mpmath.erfc((1 + 1j)*t/2), AT_INFINITY),
     ('erf(I*x)', lambda: erf(I*x), lambda t: mpmath.erf(1j*t), AT_INFINITY),
+    # the order going to oo (Watson's lemma, Touchard polynomials)
+    ('expint(x, 1)', lambda: expint(x, 1), lambda t: mpmath.expint(t, 1), AT_INFINITY),
+    ('expint(x, 3)', lambda: expint(x, 3), lambda t: mpmath.expint(t, 3), AT_INFINITY),
     ('Ei(I*x)', lambda: Ei(I*x), lambda t: mpmath.ei(1j*t), AT_INFINITY),
+    # beside the negative axis Ei tends to +-I*pi (the constant was missing: wrong)
+    ('Ei(-x + I)', lambda: Ei(-x + I), lambda t: mpmath.ei(-t + 1j), AT_INFINITY),
+    ('Ei(-x - I)', lambda: Ei(-x - I), lambda t: mpmath.ei(-t - 1j), AT_INFINITY),
     ('expint(1, I*x)', lambda: expint(1, I*x), lambda t: mpmath.expint(1, 1j*t), AT_INFINITY),
     # on the cut, the value from above
     ('expint(1, -x)', lambda: expint(1, -x), lambda t: mpmath.expint(1, mpmath.mpc(-t, 0)), AT_INFINITY),
@@ -186,6 +199,17 @@ BESIDE_CUTS: list[tuple[str, Callable[[], Expr], Reference]] = [
 @pytest.mark.parametrize('name,make,reference', BESIDE_CUTS, ids=[case[0] for case in BESIDE_CUTS])
 def test_series_beside_a_cut(name: str, make: Callable[[], Expr], reference: Reference) -> None:
     _check(make().series(x, 0, 2), reference, AT_ZERO)
+
+
+def test_polylog_at_one_along_the_unit_circle() -> None:
+    # polylog(s, exp(e)) is expanded in mu = e itself, not in log(exp(e)) expanded as the logarithm of the series
+    # of the exponential: polylog(2, exp(I*x)).series(x, 0, 3) took minutes
+    start = clock()
+    found = polylog(2, exp(I*x)).series(x, 0, 3)
+    assert clock() - start < 10*settings.time_scale
+    assert found == pi**2/6 + x*(-I*log(x) - pi/2 + I) + x**2/4 + Order(x**3, x)
+    _check(found, lambda t: mpmath.polylog(2, mpmath.exp(1j*t)), AT_ZERO)
+    _check(polylog(HALF, exp(I*x)).series(x, 0, 3), lambda t: mpmath.polylog(0.5, mpmath.exp(1j*t)), AT_ZERO)
 
 
 def _close(e: Expr, value: mpmath.mpc) -> bool:

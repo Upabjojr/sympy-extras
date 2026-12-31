@@ -8,6 +8,38 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Series round, task AS1
+
+- Asymptotic expansions at infinity along every ray where they hold
+  (new module `functions._asymptotic_rules`): `gamma` off the positive axis
+  and on the negative one (`gamma(I*x)`, `gamma(-x + I)`), `loggamma` beside
+  the negative axis (with the oscillating `-log(1 - exp(2*pi*I*z))`),
+  `polygamma` on the negative axis, `uppergamma(a, z)` and
+  `lowergamma(a, z)` in `z` (symbolic `a` too) and `uppergamma(z, c)` in `z`,
+  `erf`, `erfc`, `erfi` between and on the Stokes lines, `expint(nu, z)` in
+  `z` and in `nu` (Touchard polynomials), `Ei`, `Shi`, `Chi`, `Ci` on the
+  imaginary axis, `li` on the scale of `log(z)`, `zeta(s, a)` in `a` for a
+  symbolic `s`, `zeta(s)` as `s` goes to `oo`, `polylog(m, z)` for a positive
+  integer `m`, `lerchphi(z, s, a)` in `a`, `beta` in one argument. They
+  raised `PoleError` or were unevaluated.
+- `beta` at the poles of `gamma` (`beta(x, x)` at 0 is
+  `2/x - pi**2*x/3 + 4*zeta(3)*x**2 + O(x**3)`; was `PoleError`).
+- Wrong series at a point of a branch cut approached from the side whose
+  value the function does not take there: `polylog(2, 2 + I*x)`,
+  `loggamma(-1/2 - I*x)`, `uppergamma(1/3, -1 - I*x)`, `expint(1, -1 - I*x)`,
+  `Ei(-1 +- I*x)`, `Ci(-1 - I*x)`, `Chi(-1 - I*x)`, `li(1/2 - I*x)`,
+  `lerchphi(2 + I*x, 2, 1/2)` started from the value on the cut.
+- `Ei(-x + I).series(x, oo)` lacked the constant `I*pi` (and `Ei(-x - I)`
+  the constant `-I*pi`), to which the function tends.
+- Leading terms: `erf(I/x)` (was `oo*I`), `Ei(I/x)` (`I*pi`), `Ci` and `Chi`
+  beside their cut (were the value of the other side), the incomplete gamma
+  functions, `beta`, `polylog`, `zeta(s, a)` and `lerchphi` at infinity;
+  `digamma(-1/x)` raises `PoleError` (it was `-log(x)`, but the function has
+  poles at the integers).
+- Changed: `erfi(x).series(x, oo)` has no constant `-I` (the function is
+  real); see "Asymptotic expansions of special functions" in
+  `docs/conventions.md`.
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

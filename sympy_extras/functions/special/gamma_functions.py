@@ -177,6 +177,13 @@ class LogGamma(DefinedFunction):
         from sympy_extras.core.order import order
         from sympy_extras.functions.combinatorial.numbers import bernoulli
         if not _stirling_ray(args0[0]):
+            if isinstance(args0[0], NegativeInfinity):
+                # not SymPy's (PoleError): beside the negative axis, with the oscillating term of the reflection
+                # formula (task AS1)
+                from sympy_extras.functions._asymptotic_rules import loggamma_on_negative_axis
+                found = loggamma_on_negative_axis(self._args[0], n, x, logx)
+                if found is not None:
+                    return found
             return DefinedFunction._eval_aseries(self, n, args0, x, logx)
         z = self.args[0]
         assert isinstance(z, Expr)

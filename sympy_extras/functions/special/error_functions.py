@@ -503,9 +503,14 @@ class Expint(DefinedFunction):
             nu, z = self._args
             s = [MINUS_ONE**k * rf(nu, Integer(k)) / z**k for k in range(n)]
             return (exp(-z) / z) * add(*s, order(1 / z**n, x))
-        # not SymPy's (PoleError): the same series in the other directions of the principal sheet (DLMF 8.20.2)
-        from sympy_extras.functions._asymptotic_rules import expint_at_infinity
-        found = expint_at_infinity(self._args[0], self._args[1], args0[1], n, x)
+        # not SymPy's (PoleError): the same series in the other directions of the principal sheet (DLMF 8.20.2),
+        # and the series in 1/(nu - 1) as the order goes to oo with the argument fixed
+        from sympy_extras.functions._asymptotic_rules import expint_at_infinity, expint_large_order
+        found: Optional[Expr] = None
+        if isinstance(args0[0], Infinity) and x not in self._args[1].free_symbols:
+            found = expint_large_order(self._args[0], self._args[1], n, x, logx)
+        else:
+            found = expint_at_infinity(self._args[0], self._args[1], args0[1], n, x)
         return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def fdiff(self, argindex: int) -> Expr:
