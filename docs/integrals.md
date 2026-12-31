@@ -402,6 +402,37 @@ ConditionalValue(2*atan((q - 1)*tan(1/2)/sqrt(q**2 - 1))/sqrt(q**2 - 1))
 
 ```
 
+Over the real line, and over `(0, oo)` for an even integrand, a rational
+function times a product of `exp(I*k*x + c)`, `sin` and `cos` of affine
+arguments (and their powers) is a sum of exponentials, each closed in its
+own half plane by Jordan's lemma. Real poles are allowed where the whole
+integrand is regular: the line is indented above them, which makes every
+term an ordinary contour integral (no principal values). A frequency of
+undecided sign splits the value into its cases, joined into `sign` and
+`Abs` when they allow it, and a parameter of a frequency which is not known
+to be real gets the condition that it is (the integral diverges
+otherwise). Rational functions whose poles move between the half planes
+with the parameters (complex parameters included) get the cases of the
+signs of the imaginary parts of the poles, and `log(x)**n` times a
+rational function over `(0, oo)` is either `0` by the substitution
+`x -> 1/x` or the keyhole with `log(z)**(n + 1)`:
+
+```python
+>>> from sympy_extras.core import I, Symbol, oo
+>>> from sympy_extras.functions import exp, log, sin
+>>> from sympy_extras.integrals.residues import residue_integral
+>>> s, w, c = Symbol('s'), Symbol('w'), Symbol('c')
+>>> residue_integral(exp(-I*s)*sin(s)/(s**2 + 1), s, -oo, oo)
+ConditionalValue(I*pi*(1 - exp(2))*exp(-2)/2)
+>>> residue_integral(sin(w*s)/s, s, 0, oo)
+ConditionalValue(pi*sign(w)/2, Contains(w, Reals))
+>>> residue_integral(1/(s**2 + w**2), s, -oo, oo)
+ConditionalValue(Piecewise((pi/w, re(w) > 0), (-pi/w, re(w) < 0)), (re(w) > 0) | (re(w) < 0))
+>>> residue_integral(log(s)/(s**2 - c*s + 1), s, 0, oo, [c > -2, c < 2])
+ConditionalValue(0)
+
+```
+
 `floor`, `ceiling` and `frac` of a function of the variable are
 integrated piece by piece between the points where their argument takes
 an integer value.

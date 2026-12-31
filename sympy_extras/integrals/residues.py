@@ -66,6 +66,29 @@ under which the contour integral equals the real integral:
    the principal logarithm is continuous there and the difference of
    the two logarithms is the logarithm of the quotient.
 
+7. **Products of oscillatory factors** (:func:`oscillatory_integral`):
+   `R(x)` times a product of `e^{ikx + c}`, `\\sin(kx + c)`, `\\cos(kx + c)`
+   and their powers is `R(x) \\sum_k c_k e^{ikx}`; each term is closed in
+   its own half plane by Jordan's lemma (the constant term needs
+   `\\deg Q \\ge \\deg P + 2`). Real poles of `R` at which the whole
+   integrand is regular are passed above, so that every term is an
+   integral along a path clear of its poles: they count for the negative
+   frequencies only. Frequencies of undecided sign give cases.
+
+8. **Poles which change half plane with the parameters**
+   (:func:`crossing_poles_integral`): with the trigonometric and
+   hyperbolic functions of the parameters written through `e^{iv}`, the
+   denominator splits over `\\mathbb{Q}(i)`, the imaginary part of each
+   pole is a positive factor times a real kernel, and each case of the
+   signs of the kernels has its own residues in the upper half plane.
+
+The logarithmic family of 3. with an integer power uses the keyhole with
+`L(z)^{n + 1}` rather than the derivative of the power formula: the two
+edges give `-\\sum_{j \\le n} \\binom{n+1}{j} (2\\pi i)^{n+1-j} I_j = 2\\pi i
+\\sum \\operatorname{Res} R L^{n+1}`, a triangular system for the integrals
+`I_j` with `\\log^j x`; and when `x \\to 1/x` maps the integrand to minus
+itself (`R(1/x)/x^2 = \\pm R(x)`) the integral is `0` wherever it converges.
+
 The poles are the roots of the denominators (the native
 :func:`~sympy_extras.polys.polyroots.roots`, the irrational constants of
 the coefficients held by placeholders, since the typed polynomials have
@@ -128,6 +151,7 @@ References
 from __future__ import annotations
 
 import itertools
+import math
 import random
 from fractions import Fraction
 from typing import Callable, Final, Iterable, Optional, Sequence
@@ -152,15 +176,17 @@ from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import (ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, Rational,
                                        oo, pi)
 from sympy_extras.core.power import Pow, pow, sqrt
-from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, gt, lt, ne
+from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.combinatorial.factorials import factorial
-from sympy_extras.functions.elementary.complexes import Im, Re, abs_, arg, im, re
+from sympy_extras.functions.combinatorial.factorials import binomial, factorial
+from sympy_extras.functions.elementary.complexes import Arg, Atan2, Im, Re, abs_, arg, im, re
+from sympy_extras.functions.elementary.complexes import sign as sign_function
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
+from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.elementary.integers import ceiling, floor
-from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, atan, cos, sin, tan
+from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, acos, atan, cos, sin, tan
 from sympy_extras.polys.complexrootof import ComplexRootOf, all_roots
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
 from sympy_extras.polys.partfrac import apart
@@ -176,7 +202,7 @@ from .conditions import ConditionalValue, plain_symbols, sample_values, with_sym
 
 __all__ = ['residue_integral', 'rational_function', 'poles', 'real_line_integral',
            'fourier_integral', 'keyhole_integral', 'period_integral', 'partial_period_integral',
-           'finite_rational_integral']
+           'finite_rational_integral', 'oscillatory_integral', 'crossing_poles_integral']
 
 #: the trigonometric functions (SymPy's ``TrigonometricFunction``)
 _TRIGONOMETRIC: Final[tuple[type, ...]] = (Sin, Cos, Tan, Cot, Sec, Csc)
@@ -1047,7 +1073,7 @@ def real_line_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None) 
     if total is None:
         return None
     return _checked(ConditionalValue(_tidy(mul(Integer(2), pi, I, total), assumptions)),
-                    e, x, S.NegativeInfinity, oo, assumptions, locator)
+                    e, x, S.NegativeInfinity, oo, assumptions, locator, fraction.denominator)
 
 
 def _fourier_factor(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr, str]]:
@@ -1205,7 +1231,7 @@ def fourier_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
     if half:
         value = mul(value, S.Half)
     return _checked(ConditionalValue(_tidy(value, assumptions), condition), e, x,
-                    S.Zero if half else S.NegativeInfinity, oo, assumptions, locator)
+                    S.Zero if half else S.NegativeInfinity, oo, assumptions, locator, fraction.denominator)
 
 
 # ---------------------------------------------------------------------------
@@ -1330,6 +1356,13 @@ def keyhole_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None) ->
     condition = and_(lower_bound, upper_bound)
     if isinstance(condition, BooleanFalse):
         return None
+    if isinstance(alpha, Integer) and alpha.p >= 0:
+        # an integer power: the substitution x -> 1/x, then the keyhole
+        # with log(z)**(n + 1) (integration round 32, task CR1)
+        folded = _Fraction(fraction.numerator.times_power(alpha.p), fraction.denominator, x)
+        found_logs = _integer_power_logs(folded, n, locator, z, e, x, assumptions)
+        if found_logs is not None:
+            return found_logs
     if n > 0:
         return _keyhole_with_logs(fraction, alpha, n, locator, z, condition, e, x, assumptions)
     if alpha.is_integer:
@@ -1347,14 +1380,246 @@ def keyhole_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None) ->
         total = _log_sum(folded, locator, z)
         if total is None:
             return None
-        return _checked(ConditionalValue(_tidy(total, assumptions)), e, x, S.Zero, oo, assumptions, locator)
+        return _checked(ConditionalValue(_tidy(total, assumptions)), e, x, S.Zero, oo, assumptions, locator,
+                        folded.denominator, True)
     total = _keyhole_sum(fraction, alpha, locator, z)
     if total is None:
         return None
     value = mul(Integer(2), pi, I, total, pow(add(S.One, mul(Integer(-1), exp(mul(Integer(2), pi, I, alpha)))),
                                               Integer(-1)))
     return _checked(ConditionalValue(_tidy(value, assumptions), condition), e, x, S.Zero, oo,
-                    assumptions, locator)
+                    assumptions, locator, fraction.denominator, True)
+
+
+def _inversion_parity(fraction: _Fraction) -> Optional[int]:
+    """``e`` with ``R(1/x)/x**2 == e*R(x)``, ``1`` or ``-1``; ``None`` when
+    there is none."""
+    x = fraction.x
+    r = fraction.as_expr()
+    inverted = mul(_replace(r, {x: pow(x, Integer(-1))}), pow(x, Integer(-2)))
+    for parity in (1, -1):
+        difference = attempt(lambda: cancel(add(inverted, mul(Integer(-parity), r))), _budget(), native=True)
+        if difference is not None and difference == 0:
+            return parity
+    return None
+
+
+def _crossing_excluded(q: _Polynomial, half_line: bool, assumptions: Assumptions) -> bool:
+    """Whether the assumptions describe a convex (hence connected) region of
+    real parameters in which ``q`` has no root on the real line (on
+    ``[0, oo)`` with ``half_line``): the poles then never reach the path,
+    and a place read at one sample holds on the whole region."""
+    if any(c.has(I) for c in q.coefficients) or not _convex_region(assumptions):
+        return False
+    if half_line:
+        return _no_root_on_half_line(q, assumptions)
+    if any(not (s.is_extended_real or ask(element(s, Reals), assumptions))
+           for c in q.coefficients for s in c.free_symbols):
+        return False
+    t = _fresh('t', real=True)
+    verdict = attempt(lambda: satisfiable(eq(_replace(q.as_expr(), {q.x: t}), 0), assumptions), _budget(),
+                      native=True)
+    return verdict is False
+
+
+def _no_root_on_half_line(q: _Polynomial, assumptions: Assumptions) -> bool:
+    """Whether ``q`` has no root in ``[0, oo)`` for any real value of the
+    parameters allowed by the assumptions (all of them real): the formula
+    ``q(t) = 0 & t >= 0`` refuted by :func:`~sympy_extras.assumptions.sat.satisfiable`
+    (a cylindrical decomposition for polynomial coefficients)."""
+    if any(not (s.is_extended_real or ask(element(s, Reals), assumptions))
+           for c in q.coefficients for s in c.free_symbols):
+        return False
+    t = _fresh('t', real=True)
+    formula = and_(eq(_replace(q.as_expr(), {q.x: t}), 0), t >= 0)
+    verdict = attempt(lambda: satisfiable(formula, assumptions), _budget(), native=True)
+    return verdict is False
+
+
+def _log_keyhole(fraction: _Fraction, n: int, locator: _Locator, z: Symbol) -> Optional[Expr]:
+    """``Integral(F(x)*log(x)**n, (x, 0, oo))`` for a rational ``F`` regular
+    at ``0`` with ``deg Q >= deg P + 2`` and no pole on the positive real
+    axis, by the keyhole contour with ``L(z)**(n + 1)``, ``L`` the
+    logarithm with ``0 < arg z < 2 pi``: the two edges of the cut give
+    ``-sum_{j <= n} C(n + 1, j) (2 pi i)**(n + 1 - j) I_j = 2 pi i S_{n + 1}``
+    with ``S_m`` the sum of the residues of ``F L**m`` and ``I_j`` the
+    integral with ``log(x)**j``, a triangular system solved from
+    ``I_0 = -S_1`` ([Ahlfors]_, 4.5.3, example 3, with a power of the
+    logarithm in place of ``z**alpha``); no limit in the exponent is
+    taken, unlike :func:`_keyhole_with_logs`."""
+    found = poles(fraction.denominator)
+    if found is None:
+        return None
+    placed: list[tuple[_Pole, Expr]] = []
+    for pole in found:
+        parts: Optional[tuple[Expr, Expr]] = None
+        s: Optional[int] = None
+        if pole.point.free_symbols:
+            # the side of the axis proved from the imaginary part, never
+            # read at a sample: a sample of the parameters can miss the
+            # values where a pole reaches the positive axis and the integral
+            # diverges (log(x)/(x**2 - b*x + 1) under -2 < b < 3 got a value
+            # for every b, checked at two samples below 2)
+            parts = _cartesian(pole.point, locator)
+            s = None if parts is None else _proved_sign(parts[1], locator)
+            if s is None or s == 0:
+                return None
+        else:
+            s = _place_off_axis(pole, locator)
+        if s is None:
+            return None
+        placed.append((pole, _keyhole_log(pole.point, s, locator, parts)))
+    branch = _fresh('L')
+    sums: list[Expr] = []
+    for m in range(1, n + 2):
+        total: Expr = S.Zero
+        for pole, logarithm in placed:
+            value = _residue(fraction, pole, pow(branch, Integer(m)), z, branch)
+            if value is None:
+                return None
+            total = add(total, _replace(value, {branch: logarithm}))
+        sums.append(total)
+    turn = mul(Integer(2), pi, I)
+    integrals: list[Expr] = []
+    for j in range(n + 1):
+        accumulated = mul(Integer(-1), sums[j])
+        for i in range(j):
+            accumulated = add(accumulated, mul(Integer(-1), binomial(Integer(j + 1), Integer(i)),
+                                               pow(turn, Integer(j - i)), integrals[i]))
+        integrals.append(mul(accumulated, Rational(1, j + 1)))
+    return integrals[n]
+
+
+def _cartesian(point: Expr, locator: _Locator) -> Optional[tuple[Expr, Expr]]:
+    """``(u, v)`` with ``point == u + I*v`` and ``u``, ``v`` proved real
+    under the assumptions, the square roots of bases negative under them
+    written through the positive ones first (``sqrt(b**2 - 4)`` is
+    ``I*sqrt(4 - b**2)`` for ``-2 < b < 2``); ``None`` otherwise."""
+    w = _fresh('w')
+    coefficients = _coefficients(expand(_replace(_positive_radicands(point, locator.assumptions), {I: w})), w)
+    if coefficients is None or any(c.has(I) for c in coefficients.values()):
+        return None
+    u: Expr = S.Zero
+    v: Expr = S.Zero
+    for k, c in coefficients.items():
+        term = mul(Integer(-1 if k % 4 in (2, 3) else 1), c)
+        if k % 2 == 0:
+            u = add(u, term)
+        else:
+            v = add(v, term)
+    for part in (u, v):
+        if part.free_symbols and ask(element(part, Reals), locator.assumptions) is not True:
+            return None
+        if not part.free_symbols and not _real_number(part):
+            return None
+    return (u, v)
+
+
+def _positive_radicands(e: Expr, assumptions: Assumptions) -> Expr:
+    """``e`` with the half-integer powers of bases negative under the
+    assumptions written through the positive ones: ``sqrt(b**2 - 4)`` is
+    ``I*sqrt(4 - b**2)`` for ``-2 < b < 2``."""
+    rule: dict[Basic, Basic] = {}
+    for node in e.atoms(Pow):
+        if isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.q == 2 \
+                and node.base.free_symbols and ask(lt(node.base, 0), assumptions) is True:
+            rule[node] = mul(pow(I, Integer(node.exp.p)), pow(mul(Integer(-1), node.base), node.exp))
+    return _replace(e, rule)
+
+
+def _proved_sign(e: Expr, locator: _Locator) -> Optional[int]:
+    """The sign of the real ``e`` proved without a sample: factor by
+    factor, a square root of a base ``ask`` proves positive being
+    positive (``ask`` on the root itself took seconds), ``ask`` on the
+    whole otherwise."""
+    if e == 0:
+        return 0
+    sign = 1
+    for part in Mul.make_args(e):
+        if part.is_number:
+            if part.is_positive:
+                continue
+            if part.is_negative:
+                sign = -sign
+                continue
+            return None
+        if isinstance(part, Pow) and isinstance(part.exp, Rational) and part.exp.q == 2 \
+                and ask(gt(part.base, 0), locator.assumptions) is True:
+            continue
+        if ask(gt(part, 0), locator.assumptions) is True:
+            continue
+        if ask(lt(part, 0), locator.assumptions) is True:
+            sign = -sign
+            continue
+        return None
+    return sign
+
+
+def _without_imaginary_unit(value: Expr) -> Expr:
+    """``u`` when ``value == u + I*v`` (``I`` read as a symbol with
+    ``I**2 = -1``) with ``v`` expanding to zero; ``value`` otherwise. No
+    assumption is needed: the identity is algebraic."""
+    w = _fresh('w')
+    coefficients = _coefficients(expand(_replace(value, {I: w})), w)
+    if coefficients is None or any(c.has(I) for c in coefficients.values()):
+        return value
+    u: Expr = S.Zero
+    v: Expr = S.Zero
+    for k, c in coefficients.items():
+        term = mul(Integer(-1 if k % 4 in (2, 3) else 1), c)
+        if k % 2 == 0:
+            u = add(u, term)
+        else:
+            v = add(v, term)
+    return u if expand(v) == 0 else value
+
+
+def _keyhole_log(point: Expr, imaginary_sign: int, locator: _Locator,
+                 parts: Optional[tuple[Expr, Expr]]) -> Expr:
+    """``log|point| + i theta`` with ``0 < theta < 2 pi`` as
+    :func:`_branch_log` gives it, but for a pole ``u + I*v`` of the
+    parameters with ``u`` and ``v`` proved real, as ``log(u**2 + v**2)/2``
+    and ``theta = acos(u/sqrt(u**2 + v**2))`` (or ``2*pi`` minus it below
+    the axis), which simplify where ``Abs`` and ``arg`` of the radicals do
+    not (``|p| = 1`` and ``theta = acos(b/2)`` for the roots of
+    ``x**2 - b*x + 1`` with ``-2 < b < 2``)."""
+    if imaginary_sign == 0 or not point.free_symbols or parts is None or parts[1] == 0:
+        return _branch_log(point, imaginary_sign)
+    u, v = parts
+    squared = attempt(lambda: cancel(expand(add(pow(u, Integer(2)), pow(v, Integer(2))))), _budget(), native=True)
+    if squared is None:
+        return _branch_log(point, imaginary_sign)
+    theta = acos(mul(u, pow(squared, Rational(-1, 2))))
+    if imaginary_sign < 0:
+        theta = add(mul(Integer(2), pi), mul(Integer(-1), theta))
+    return add(mul(log(squared), S.Half), mul(I, theta))
+
+
+def _integer_power_logs(fraction: _Fraction, n: int, locator: _Locator, z: Symbol, f: Expr, x: Symbol,
+                        assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """``Integral(F(x)*log(x)**n, (x, 0, oo))`` for a rational ``F`` (the
+    integer power of ``x`` folded in) regular at ``0`` and decaying like
+    ``x**-2``: ``0`` when ``x -> 1/x`` maps the integrand to minus itself
+    (``F(1/x)/x**2 = e*F(x)`` with ``e*(-1)**n = -1``: ``log(x)/(x**2 - b*x
+    + 1)`` for ``-2 < b < 2``) and ``F`` is proved to have no pole on
+    ``[0, oo)``; the keyhole with ``log(z)**(n + 1)`` (:func:`_log_keyhole`)
+    for ``n > 0`` otherwise."""
+    if fraction.excess < 2 or fraction.denominator.is_zero or fraction.denominator.coefficients[-1] == 0:
+        return None
+    parity = _inversion_parity(fraction)
+    if parity is not None and parity * (-1)**n == -1 and _no_root_on_half_line(fraction.denominator, assumptions):
+        return ConditionalValue(S.Zero)
+    if n == 0:
+        return None
+    total = _log_keyhole(fraction, n, locator, z)
+    if total is None or _is_bad(total):
+        return None
+    # the imaginary unit of the logarithms cancels algebraically: the
+    # expansion of the real part with acos(b/2) and the radicals as real
+    # symbols took most of the time limit in _tidy
+    total = _without_imaginary_unit(_positive_radicands(total, assumptions))
+    return _checked(ConditionalValue(_tidy(total, assumptions)), f, x, S.Zero, oo, assumptions, locator,
+                    fraction.denominator, True)
 
 
 def _keyhole_with_logs(fraction: _Fraction, alpha: Expr, n: int, locator: _Locator, z: Symbol,
@@ -1378,7 +1643,7 @@ def _keyhole_with_logs(fraction: _Fraction, alpha: Expr, n: int, locator: _Locat
     else:
         value = _replace(value, {a: alpha})
     return _checked(ConditionalValue(_tidy(value, assumptions), condition), f, x, S.Zero, oo,
-                    assumptions, locator)
+                    assumptions, locator, fraction.denominator, True)
 
 
 # ---------------------------------------------------------------------------
@@ -3543,12 +3808,24 @@ def _verified(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: As
 
 
 def _checked(result: ConditionalValue, f: Expr, x: Symbol, a: Expr, b: Expr,
-             assumptions: Assumptions, locator: _Locator) -> Optional[ConditionalValue]:
+             assumptions: Assumptions, locator: _Locator, denominator: Optional[_Polynomial] = None,
+             half_line: bool = False) -> Optional[ConditionalValue]:
     """The result, verified numerically when a pole was placed by
     sampling (the numerical checks are then on): by the native
-    quadratures, else by those of :mod:`.definite` through the face."""
+    quadratures, else by those of :mod:`.definite` through the face.
+    With the ``denominator`` of the rational part, a placement read at a
+    sample also needs the proof that no pole reaches the real line (the
+    half line ``[0, oo)`` with ``half_line``) for any value of the
+    parameters in a convex region of the assumptions
+    (:func:`_crossing_excluded`): two samples can miss the values where a
+    pole crosses and the integral diverges (the bug:
+    ``1/(x**2 - b*x + 1)`` over ``(0, oo)`` under ``-2 < b < 3`` had a
+    value for every ``b``, the samples below ``b = 2``)."""
     if not locator.sampled:
         return result
+    if denominator is not None and any(c.free_symbols for c in denominator.coefficients) \
+            and not _crossing_excluded(denominator, half_line, assumptions):
+        return None
     verdict = _verified(result.value, f, x, a, b, assumptions)
     if verdict is None:
         from .definite import verify_numerically
@@ -3566,6 +3843,824 @@ def _confirmed(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: A
         from .definite import verify_numerically
         verdict = verify_numerically(value, f, x, a, b, assumptions)
     return verdict is True
+
+
+# ---------------------------------------------------------------------------
+# 7.: products of oscillatory factors (integration round 32, task CR1)
+
+#: the most frequencies of undecided sign split into cases
+_MAX_FREQUENCY_SPLITS: Final = 2
+
+#: the depth of the cases where a frequency is zero, each substituted and
+#: integrated again
+_MAX_FREQUENCY_DEPTH: Final = 2
+
+
+def _affine(u: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(alpha, beta)`` with ``u == alpha*x + beta``, both free of ``x``."""
+    alpha = expand(u.diff(x))
+    if alpha.has(x):
+        return None
+    beta = expand(add(u, mul(Integer(-1), alpha, x)))
+    if beta.has(x):
+        return None
+    return (alpha, beta)
+
+
+def _times(first: dict[Expr, Expr], second: dict[Expr, Expr]) -> dict[Expr, Expr]:
+    """The product of two sums ``sum_k c_k exp(I*k*x)`` given as
+    ``{k: c_k}``."""
+    product: dict[Expr, Expr] = {}
+    for k1, c1 in first.items():
+        for k2, c2 in second.items():
+            k = expand(add(k1, k2))
+            product[k] = add(product.get(k, S.Zero), mul(c1, c2))
+    return product
+
+
+def _spectrum(e: Expr, x: Symbol) -> Optional[dict[Expr, Expr]]:
+    """The factor ``e`` -- ``exp``, ``sin`` or ``cos`` of an affine function
+    of ``x``, or a positive integer power of one -- as a sum
+    ``sum_k c_k exp(I*k*x)``, ``{k: c_k}``; ``None`` for another factor."""
+    if isinstance(e, Pow) and isinstance(e.exp, Integer) and e.exp.p > 0:
+        base = _spectrum(e.base, x)
+        if base is None:
+            return None
+        result: dict[Expr, Expr] = {S.Zero: S.One}
+        for _ in range(e.exp.p):
+            result = _times(result, base)
+        return result
+    if not isinstance(e, (Exp, Sin, Cos)):
+        return None
+    found = _affine(_expr(e.args[0]), x)
+    if found is None:
+        return None
+    alpha, beta = found
+    if isinstance(e, Exp):
+        return {expand(mul(Integer(-1), I, alpha)): exp(beta)}
+    plus, minus = exp(mul(I, beta)), exp(mul(Integer(-1), I, beta))
+    negative = expand(mul(Integer(-1), alpha))
+    if isinstance(e, Cos):
+        return {alpha: mul(plus, S.Half), negative: mul(minus, S.Half)}
+    half_i = pow(mul(Integer(2), I), Integer(-1))
+    return {alpha: mul(plus, half_i), negative: mul(Integer(-1), minus, half_i)}
+
+
+def _oscillation(f: Expr, x: Symbol) -> Optional[tuple[dict[Expr, Expr], Expr, bool]]:
+    """``(spectrum, R, oscillating)`` with ``f == R(x) * sum_k c_k exp(I*k*x)``,
+    the spectrum ``{k: c_k}`` without the zero coefficients, and whether
+    ``f`` had an oscillatory factor at all."""
+    spectrum: dict[Expr, Expr] = {S.Zero: S.One}
+    oscillating = False
+    rest: list[Expr] = []
+    for part in Mul.make_args(f):
+        found = _spectrum(part, x) if part.has(x) else None
+        if found is None:
+            rest.append(part)
+            continue
+        oscillating = True
+        spectrum = _times(spectrum, found)
+    cleaned: dict[Expr, Expr] = {}
+    for k, c in spectrum.items():
+        coefficient = expand(c)
+        if coefficient != 0:
+            cleaned[k] = coefficient
+    return (cleaned, mul(*rest), oscillating)
+
+
+def _real_number(c: Expr) -> bool:
+    """Whether ``c`` is a real number."""
+    if c.free_symbols or not c.is_number:
+        return False
+    if isinstance(c, Rational) or c.is_extended_real is True:
+        return True
+    return im(c) == 0
+
+
+def _linear_form(k: Expr) -> Optional[tuple[Expr, list[tuple[Symbol, Expr]]]]:
+    """``(constant, [(s, c_s)])`` with ``k == constant + sum c_s*s`` for real
+    numbers ``constant`` and ``c_s``; ``None`` when ``k`` is not of this
+    form."""
+    pairs: list[tuple[Symbol, Expr]] = []
+    rest = k
+    for s in _sorted_symbols(k.free_symbols):
+        c = expand(k.diff(s))
+        if not _real_number(c):
+            return None
+        pairs.append((s, c))
+        rest = add(rest, mul(Integer(-1), c, s))
+    constant = expand(rest)
+    if not _real_number(constant):
+        return None
+    return (constant, pairs)
+
+
+def _rank(rows: Sequence[Sequence[Fraction]]) -> int:
+    """The rank of a matrix of rationals (Gaussian elimination)."""
+    matrix = [list(row) for row in rows]
+    rank = 0
+    columns = len(matrix[0]) if matrix else 0
+    for column in range(columns):
+        pivot = next((i for i in range(rank, len(matrix)) if matrix[i][column] != 0), None)
+        if pivot is None:
+            continue
+        matrix[rank], matrix[pivot] = matrix[pivot], matrix[rank]
+        for i in range(len(matrix)):
+            if i != rank and matrix[i][column] != 0:
+                factor = matrix[i][column] / matrix[rank][column]
+                matrix[i] = [u - factor * v for u, v in zip(matrix[i], matrix[rank])]
+        rank += 1
+    return rank
+
+
+def _reality(spectrum: dict[Expr, Expr], assumptions: Assumptions) -> Optional[list[Boolean]]:
+    """The facts ``element(s, Reals)`` for the parameters of the
+    frequencies not known to be real, when every frequency is a real
+    linear form in the parameters and all of them are real exactly when
+    these parameters are (the rational coefficients of the parameters
+    not known to be real have full rank); ``[]`` when every frequency is
+    known to be real, ``None`` otherwise."""
+    forms: list[list[tuple[Symbol, Expr]]] = []
+    for k in spectrum:
+        found = _linear_form(k)
+        if found is None:
+            return None
+        forms.append(found[1])
+    unknown: list[Symbol] = []
+    for pairs in forms:
+        for s, _ in pairs:
+            if s not in unknown and not (s.is_extended_real or ask(element(s, Reals), assumptions)):
+                unknown.append(s)
+    if not unknown:
+        return []
+    rows: list[list[Fraction]] = []
+    for pairs in forms:
+        coefficients = dict(pairs)
+        row: list[Fraction] = []
+        for s in unknown:
+            c = coefficients.get(s, S.Zero)
+            if not isinstance(c, Rational):
+                return None
+            row.append(Fraction(c.p, c.q))
+        rows.append(row)
+    if _rank(rows) != len(unknown):
+        return None
+    return [element(s, Reals) for s in _sorted_symbols(unknown)]
+
+
+def _frequency_sign(k: Expr, assumptions: Assumptions) -> Optional[int]:
+    """The sign of the real frequency ``k`` under the assumptions, or
+    ``None``."""
+    if k == 0:
+        return 0
+    if not k.free_symbols:
+        if k.is_positive:
+            return 1
+        if k.is_negative:
+            return -1
+        verdict = _numerically(gt(k, 0))
+        if verdict is None:
+            return None
+        return 1 if verdict else -1
+    if ask(gt(k, 0), assumptions) is True:
+        return 1
+    if ask(lt(k, 0), assumptions) is True:
+        return -1
+    if ask(Eq(k, 0), assumptions) is True:
+        return 0
+    return None
+
+
+def _monic(k: Expr) -> tuple[Expr, Expr]:
+    """``(c, lambda)`` with ``k == c*lambda``, ``lambda`` a linear form whose
+    first parameter (by name) has the coefficient 1."""
+    found = _linear_form(k)
+    assert found is not None and found[1]
+    c = found[1][0][1]
+    return (c, expand(mul(k, pow(c, Integer(-1)))))
+
+
+def _vanishes(e: Expr) -> bool:
+    """Whether ``e`` is identically zero (expansion, then ``simplify`` under
+    an eighth of the time limit)."""
+    expanded = expand(e)
+    if expanded == 0:
+        return True
+    budget = None if settings.timeout is None else settings.timeout / 8
+    simplified = attempt(lambda: simplify(expanded), budget, native=True)
+    return simplified is not None and simplified == 0
+
+
+def _even_spectrum(spectrum: dict[Expr, Expr], fraction: _Fraction) -> bool:
+    """Whether ``R(x) sum_k c_k exp(I*k*x)`` is even: ``R(-x) = e R(x)`` and
+    ``c_{-k} = e c_k`` with ``e = 1`` or ``-1``."""
+    x = fraction.x
+    r = fraction.as_expr()
+    mirrored = _replace(r, {x: mul(Integer(-1), x)})
+    for parity in (1, -1):
+        same = attempt(lambda: cancel(add(mirrored, mul(Integer(-parity), r))), _budget(), native=True)
+        if same is None or same != 0:
+            continue
+        for k, c in spectrum.items():
+            other = spectrum.get(expand(mul(Integer(-1), k)), S.Zero)
+            if not _vanishes(add(other, mul(Integer(-parity), c))):
+                return False
+        return True
+    return False
+
+
+def _spectrum_value(spectrum: dict[Expr, Expr], fraction: _Fraction, signs: dict[Expr, int],
+                    locator: _Locator) -> Optional[Expr]:
+    """``Integral(R(x) sum_k c_k exp(I*k*x), (x, -oo, oo))`` for frequencies of
+    the given signs, along the real line indented above the real poles of
+    ``R``: closed upwards for ``k >= 0``, downwards for ``k < 0`` (Jordan's
+    lemma), so that a real pole counts for the negative frequencies only.
+    ``None`` when the integrand is singular at a real pole (the sum does
+    not vanish there to the order of the pole), when it does not decay
+    (``deg Q - deg P`` below 1, or below 2 with a constant term), or a
+    pole cannot be placed."""
+    if fraction.numerator.is_zero:
+        return S.Zero
+    excess = fraction.excess
+    constant = spectrum.get(S.Zero, S.Zero)
+    if constant != 0 and excess < 2:
+        return None
+    if excess < 1:
+        return None
+    found = poles(fraction.denominator)
+    if found is None:
+        return None
+    placed: list[tuple[_Pole, int]] = []
+    for pole in found:
+        s = locator.imaginary_sign(pole)
+        if s is None:
+            return None
+        if s == 0:
+            # the integrand regular at the real pole: the sum of the
+            # exponentials vanishes there to the order of the pole
+            for j in range(pole.multiplicity):
+                derivative = add(*[mul(c, pow(mul(I, k), Integer(j)), exp(mul(I, k, pole.point)))
+                                   for k, c in spectrum.items()])
+                if not _vanishes(derivative):
+                    return None
+        placed.append((pole, s))
+    z = _fresh('z')
+    total: Expr = S.Zero
+    for k, c in spectrum.items():
+        direction = signs[k]
+        if direction == 0 and k != 0:
+            return None
+        factor = exp(mul(I, k, z))
+        part: Expr = S.Zero
+        for pole, s in placed:
+            if (direction >= 0 and s > 0) or (direction < 0 and s <= 0):
+                value = _residue(fraction, pole, factor, z)
+                if value is None or _is_bad(value):
+                    return None
+                part = add(part, value)
+        total = add(total, mul(c, part) if direction >= 0 else mul(Integer(-1), c, part))
+    return mul(Integer(2), pi, I, total)
+
+
+def oscillatory_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
+                         assumptions: Assumptions = None) -> Optional[ConditionalValue]:
+    """``Integral(R(x) * g(x), (x, -oo, oo))`` for a rational ``R`` and a
+    product ``g`` of factors ``exp(I*k*x + c)``, ``sin(k*x + c)``,
+    ``cos(k*x + c)`` and their powers, with real frequencies; over
+    ``(0, oo)`` for an even integrand.
+
+    The product is the sum ``sum_k c_k exp(I*k*x)`` of its frequencies
+    and each term is closed in its own half plane by Jordan's lemma
+    ([Ahlfors]_, 4.5.3): the upper one for ``k > 0`` (and for the
+    constant term, which needs ``deg Q >= deg P + 2``), the lower one for
+    ``k < 0``. Real poles of ``R`` are allowed where the whole integrand
+    is regular (the sum of the exponentials vanishes there to the order
+    of the pole, as for ``sin(x)**2/x**2``): the real line is then
+    indented above them, which leaves the integral of the regular
+    integrand unchanged and makes each term an integral along a path
+    clear of its poles, so the real poles count for the negative
+    frequencies only (no principal values are involved).
+
+    A frequency whose sign the assumptions do not settle splits the
+    integral into the cases ``k > 0``, ``k < 0`` and ``k = 0`` (the last
+    one by substitution), joined into ``sign`` and ``Abs`` when the
+    values are odd or even in the parameter. A parameter of a frequency
+    which is not known to be real must be real for the integral to
+    converge (a frequency with a nonzero imaginary part makes the
+    integrand grow exponentially at one end): it gets the condition
+    ``element(s, Reals)``.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols, oo, I
+    >>> from sympy_extras.functions import exp, sin
+    >>> from sympy_extras.integrals.residues import oscillatory_integral
+    >>> x, a = symbols('x a')
+    >>> oscillatory_integral(exp(-I*x)*sin(x)/(x**2 + 1), x, -oo, oo)
+    ConditionalValue(I*pi*(1 - exp(2))*exp(-2)/2)
+    >>> oscillatory_integral(sin(x)**2/x**2, x, 0, oo)
+    ConditionalValue(pi/2)
+    >>> oscillatory_integral(sin(a*x)/x, x, 0, oo)
+    ConditionalValue(pi*sign(a)/2, Contains(a, Reals))
+    """
+    e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
+    if not (lower == S.NegativeInfinity and upper == oo) and not (lower == 0 and upper == oo):
+        return None
+    found = _oscillation(e, x)
+    if found is None or not found[2]:
+        return None
+    return _oscillatory(e, x, lower == 0, assumptions, 0)
+
+
+def _oscillatory(e: Expr, x: Symbol, half: bool, assumptions: Assumptions,
+                 depth: int) -> Optional[ConditionalValue]:
+    """:func:`oscillatory_integral` at the depth ``depth`` of the cases of a
+    zero frequency."""
+    if e == 0:
+        return ConditionalValue(S.Zero)
+    found = _oscillation(e, x)
+    if found is None:
+        return None
+    spectrum, r, _ = found
+    fraction = rational_function(r, x)
+    if fraction is None:
+        return None
+    if not spectrum:
+        return ConditionalValue(S.Zero)
+    reality = _reality(spectrum, assumptions)
+    if reality is None:
+        return None
+    if half and not _even_spectrum(spectrum, fraction):
+        return None
+    facts = _with_facts(assumptions, reality)
+    signs: dict[Expr, int] = {}
+    undecided: list[Expr] = []
+    for k in spectrum:
+        direction = _frequency_sign(k, facts)
+        if direction is not None:
+            signs[k] = direction
+            continue
+        if not k.free_symbols:
+            return None
+        _, normal = _monic(k)
+        if normal not in undecided:
+            undecided.append(normal)
+    if len(undecided) > _MAX_FREQUENCY_SPLITS:
+        return None
+    cases: list[tuple[Expr, Boolean]] = []
+    for choice in itertools.product((1, -1, 0), repeat=len(undecided)):
+        conditions: list[Boolean] = []
+        for normal, direction in zip(undecided, choice):
+            conditions.append(_frequency_condition(normal, direction))
+        condition = and_(*reality, *conditions)
+        if isinstance(condition, BooleanFalse):
+            continue
+        if undecided:
+            feasible = attempt(lambda: satisfiable(condition, assumptions), _budget(), native=True)
+            if feasible is False:
+                continue
+        case_facts = _with_facts(assumptions, list(reality) + conditions)
+        if 0 in choice:
+            value = _zero_frequency_case(e, x, half, undecided, choice, case_facts, depth)
+        else:
+            value = _signed_case(spectrum, fraction, undecided, choice, signs, half, case_facts, e, x)
+        if value is None:
+            if undecided and 0 in choice:
+                # an isolated value of the parameters left out: the
+                # integral stays unevaluated there
+                continue
+            return None
+        cases.append((value, _pruned(condition, assumptions)))
+    if not cases:
+        return None
+    return _joined_cases(cases, undecided, reality, assumptions)
+
+
+def _pruned(condition: Boolean, assumptions: Assumptions) -> Boolean:
+    """The conjunction without the relations which the others imply under
+    the assumptions (``a > 1`` for ``a > -1 & a > 1``); the memberships
+    in the reals are kept, which the relations imply for the assumptions
+    but which say that a complex value is outside the case."""
+    if not isinstance(condition, And):
+        return condition
+    kept = [to_boolean(p) for p in condition.args]
+    for part in list(kept):
+        if not isinstance(part, Relational):
+            continue
+        others = [q for q in kept if q != part]
+        if others and ask(part, _with_facts(assumptions, others)) is True:
+            kept = others
+    return and_(*kept)
+
+
+def _frequency_condition(normal: Expr, direction: int) -> Boolean:
+    """``lambda > 0``, ``< 0`` or ``= 0`` for the linear form ``lambda = s +
+    rest``, written ``s > -rest`` (``a > b`` rather than ``a - b > 0``)."""
+    found = _linear_form(normal)
+    assert found is not None and found[1]
+    s = found[1][0][0]
+    other = expand(add(s, mul(Integer(-1), normal)))
+    if direction > 0:
+        return gt(s, other)
+    if direction < 0:
+        return lt(s, other)
+    return Eq(s, other)
+
+
+def _signed_case(spectrum: dict[Expr, Expr], fraction: _Fraction, undecided: Sequence[Expr],
+                 choice: Sequence[int], signs: dict[Expr, int], half: bool, facts: list[Boolean],
+                 e: Expr, x: Symbol) -> Optional[Expr]:
+    """The value in the case where the undecided frequencies have the signs
+    ``choice`` (none of them zero)."""
+    case_signs = dict(signs)
+    for k in spectrum:
+        if k in case_signs:
+            continue
+        c, normal = _monic(k)
+        direction = choice[undecided.index(normal)]
+        case_signs[k] = direction if c.is_positive else -direction
+    locator = _Locator(facts)
+    value = _spectrum_value(spectrum, fraction, case_signs, locator)
+    if value is None:
+        return None
+    if half:
+        value = mul(value, S.Half)
+    checked = _checked(ConditionalValue(_tidy(value, facts)), e, x, S.Zero if half else S.NegativeInfinity, oo,
+                       facts, locator, fraction.denominator)
+    return None if checked is None else checked.value
+
+
+def _zero_frequency_case(e: Expr, x: Symbol, half: bool, undecided: Sequence[Expr], choice: Sequence[int],
+                         facts: list[Boolean], depth: int) -> Optional[Expr]:
+    """The value in a case where some undecided frequencies are zero: each
+    solved for its first parameter, substituted, and the integral
+    computed again (the other signs of the case among the facts)."""
+    if depth >= _MAX_FREQUENCY_DEPTH:
+        return None
+    current = e
+    for normal, direction in zip(undecided, choice):
+        if direction != 0:
+            continue
+        found = _linear_form(normal)
+        if found is None or not found[1]:
+            return None
+        s = found[1][0][0]
+        solution = expand(add(s, mul(Integer(-1), normal)))
+        current = _replace(current, {s: solution})
+        facts = [_replace_boolean(fact, {s: solution}) for fact in facts]
+    if _is_bad(current):
+        return None
+    if not current.has(x):
+        return None if current != 0 else S.Zero
+    value = _oscillatory(current, x, half, facts, depth + 1)
+    if value is None or not isinstance(value.condition, BooleanTrue):
+        return None
+    return value.value
+
+
+def _joined_cases(cases: list[tuple[Expr, Boolean]], undecided: Sequence[Expr], reality: Sequence[Boolean],
+                  assumptions: Assumptions) -> ConditionalValue:
+    """The cases of the signs of the frequencies as one value: ``V(|s|)``
+    when the frequency is one parameter ``s`` and the value is even in it,
+    ``sign(s)*V(|s|)`` when it is odd, a ``Piecewise`` otherwise."""
+    merged: list[tuple[Expr, Boolean]] = []
+    for value, condition in cases:
+        for n, (other, other_condition) in enumerate(merged):
+            if other == value:
+                # one case for one value: a >= b rather than a > b and a = b
+                merged[n] = (value, _union(other_condition, condition))
+                break
+        else:
+            merged.append((value, condition))
+    if len(merged) < len(cases) and len(merged) == 1:
+        return ConditionalValue(merged[0][0], merged[0][1])
+    covered = or_(*[c for _, c in cases])
+    if len(cases) == 1:
+        return ConditionalValue(cases[0][0], cases[0][1])
+    if len(undecided) == 1 and isinstance(undecided[0], Symbol) and len(cases) == 3:
+        s = undecided[0]
+        values = {direction: value for (value, _), direction in zip(cases, (1, -1, 0))}
+        positive = values[1]
+        mirrored = _replace(positive, {s: mul(Integer(-1), s)})
+        at_zero = _replace(positive, {s: S.Zero})
+        facts = _with_facts(assumptions, list(reality))
+        if not _is_bad(at_zero):
+            negative_facts = _with_facts(facts, [lt(s, 0)])
+            zero_facts = _with_facts(facts, [Eq(s, 0)])
+            if _same(values[-1], mirrored, negative_facts) and _same(values[0], at_zero, zero_facts):
+                return ConditionalValue(_replace(positive, {s: abs_(s)}), and_(*reality))
+            if _same(values[-1], mul(Integer(-1), mirrored), negative_facts) and _same(values[0], S.Zero, zero_facts):
+                return ConditionalValue(mul(sign_function(s), _replace(positive, {s: abs_(s)})), and_(*reality))
+    if len(merged) < len(cases):
+        return ConditionalValue(piecewise(*merged), or_(*[c for _, c in merged]))
+    return ConditionalValue(piecewise(*cases), covered)
+
+
+def _union(first: Boolean, second: Boolean) -> Boolean:
+    """``first | second``, with ``s > t | Eq(s, t)`` (inside conjunctions with
+    the same other members) written ``s >= t``."""
+    first_parts = [to_boolean(p) for p in first.args] if isinstance(first, And) else [first]
+    second_parts = [to_boolean(p) for p in second.args] if isinstance(second, And) else [second]
+    common = [p for p in first_parts if p in second_parts]
+    one = [p for p in first_parts if p not in common]
+    other = [p for p in second_parts if p not in common]
+    if len(one) == 1 and len(other) == 1:
+        strict, equal = (one[0], other[0]) if isinstance(other[0], Eq) else (other[0], one[0])
+        if isinstance(equal, Eq) and isinstance(strict, (Gt, Lt)) and equal.args == strict.args:
+            lhs, rhs = _expr(strict.args[0]), _expr(strict.args[1])
+            joined = ge(lhs, rhs) if isinstance(strict, Gt) else le(lhs, rhs)
+            return and_(*common, joined)
+    return or_(first, second)
+
+
+# ---------------------------------------------------------------------------
+# 8.: poles which change half plane with the parameters (round 32, task CR1)
+
+#: the most distinct signs of imaginary parts of poles split into cases
+_MAX_KERNELS: Final = 2
+
+
+class _Angles:
+    """The trigonometric and hyperbolic functions of the parameters in the
+    coefficients of a rational function written through ``W = exp(I*g*v)``
+    (``H = exp(g*v)`` for the hyperbolic ones), ``g`` the greatest common
+    rational divisor of the multiples of one argument ``v``: ``cos(2*a)`` is
+    ``(W**2 + W**-2)/2`` with ``W = exp(I*a)``, so that the polynomials
+    factor over ``QQ(I)[W]`` where their roots in ``cos(2*a)`` are nested
+    radicals."""
+
+    def __init__(self) -> None:
+        self.forward: Final[dict[Basic, Basic]] = {}
+        self.back: Final[dict[Basic, Basic]] = {}
+
+    @staticmethod
+    def of(coefficients: Sequence[Expr]) -> Optional[_Angles]:
+        nodes: list[Expr] = []
+        for c in coefficients:
+            for node in c.atoms(Sin, Cos, Sinh, Cosh):
+                if isinstance(node, Expr) and node not in nodes:
+                    nodes.append(node)
+        multiples: dict[tuple[bool, Expr], list[Fraction]] = {}
+        parts: dict[Expr, tuple[bool, Expr, Fraction]] = {}
+        for node in nodes:
+            coefficient, v = _expr(node.args[0]).as_coeff_Mul()
+            if not isinstance(coefficient, Rational) or coefficient == 0 or not v.free_symbols or v.has(I):
+                return None
+            trigonometric = isinstance(node, (Sin, Cos))
+            multiple = Fraction(coefficient.p, coefficient.q)
+            multiples.setdefault((trigonometric, v), []).append(multiple)
+            parts[node] = (trigonometric, v, multiple)
+        angles = _Angles()
+        bases: dict[tuple[bool, Expr], tuple[Dummy, Fraction]] = {}
+        for key, found in multiples.items():
+            g = Fraction(0)
+            for multiple in found:
+                g = Fraction(math.gcd(g.numerator * multiple.denominator, multiple.numerator * g.denominator),
+                             g.denominator * multiple.denominator)
+            # half the common angle: the roots of x**4 + 2*x**2*cos(2*a) + 1
+            # are I*exp(I*a) and its relatives, rational in exp(I*a) but not
+            # in exp(2*I*a)
+            g = g / 2
+            w = _fresh('w')
+            bases[key] = (w, g)
+            trigonometric, v = key
+            exponent = mul(Rational(g.numerator, g.denominator), v)
+            angles.back[w] = exp(mul(I, exponent)) if trigonometric else exp(exponent)
+        for node, (trigonometric, v, multiple) in parts.items():
+            w, g = bases[(trigonometric, v)]
+            ratio = multiple / g
+            assert ratio.denominator == 1
+            n = ratio.numerator
+            up, down = pow(w, Integer(n)), pow(w, Integer(-n))
+            if isinstance(node, (Cos, Cosh)):
+                angles.forward[node] = mul(add(up, down), S.Half)
+            elif isinstance(node, Sin):
+                angles.forward[node] = mul(add(up, mul(Integer(-1), down)), pow(mul(Integer(2), I), Integer(-1)))
+            else:
+                angles.forward[node] = mul(add(up, mul(Integer(-1), down)), S.Half)
+        return angles
+
+
+def _split_poles(q: _Polynomial) -> Optional[list[_Pole]]:
+    """The roots of ``q`` from its factors over ``QQ(I)`` with the
+    parameters among the coefficients: linear factors and quadratics
+    (whose discriminant is left under a square root); ``None`` for a
+    higher factor or when the factorisation fails."""
+    x = q.x
+    factored = attempt(lambda: factor(q.as_expr(), gaussian=True), _budget(), native=True)
+    if factored is None:
+        return None
+    found: list[_Pole] = []
+    for part in Mul.make_args(factored):
+        base, multiplicity = part, 1
+        if isinstance(part, Pow) and isinstance(part.exp, Integer) and part.exp.p > 0:
+            base, multiplicity = part.base, part.exp.p
+        if not base.has(x):
+            continue
+        p = _Polynomial.from_expr(base, x)
+        if p is None or p.degree() > 2:
+            return None
+        if p.degree() == 1:
+            c1, c0 = p.coefficients
+            found.append(_Pole(cancel(mul(Integer(-1), c0, pow(c1, Integer(-1)))), multiplicity))
+            continue
+        c2, c1, c0 = p.coefficients
+        root = sqrt(expand(add(pow(c1, Integer(2)), mul(Integer(-4), c2, c0))))
+        for s in (1, -1):
+            found.append(_Pole(cancel(mul(add(mul(Integer(-1), c1), mul(Integer(s), root)),
+                                          pow(mul(Integer(2), c2), Integer(-1)))), multiplicity))
+    if sum(p.multiplicity for p in found) != q.degree():
+        return None
+    return found
+
+
+def _clean(e: Expr) -> bool:
+    """Whether ``e`` is free of ``I``, of ``arg`` and ``atan2`` (the sign of
+    the imaginary part of ``sqrt(b**2 - 1)`` came out as
+    ``sin(atan2(0, b**2 - 1)/2)``, undefined at ``b = 1``) and of
+    ``re``/``im`` of anything but a symbol."""
+    if e.has(I) or e.has(Arg) or e.has(Atan2):
+        return False
+    for node in e.atoms(Re, Im):
+        if not isinstance(node.args[0], Symbol):
+            return False
+    return True
+
+
+def _positive_factor(e: Expr, assumptions: Assumptions) -> bool:
+    """Whether the factor ``e`` of a product is positive for every value of
+    the parameters: a positive number, the exponential of a real
+    expression, or proved so by ``ask``."""
+    if e.is_number:
+        return bool(e.is_positive)
+    if isinstance(e, Exp) and _clean(_expr(e.args[0])):
+        return True
+    return ask(gt(e, 0), assumptions) is True
+
+
+def _imaginary_kernel(point: Expr, angles: _Angles, assumptions: Assumptions) -> Optional[tuple[int, Expr]]:
+    """``(s, kappa)`` with ``Im(point) = s * kappa * (a positive factor)``,
+    ``kappa`` a real expression of the parameters (the real ones as they
+    are, the others through ``re`` and ``im``) or ``1``; ``None`` when no
+    such form is found."""
+    value = _replace(point, angles.back)
+    parameters = _sorted_symbols(value.free_symbols)
+    reals: dict[Basic, Basic] = {}
+    for s in parameters:
+        if s.is_extended_real or ask(element(s, Reals), assumptions):
+            reals[s] = _fresh(s.name, real=True)
+    back: dict[Basic, Basic] = {d: s for s, d in reals.items()}
+    replaced = _replace(value, reals)
+    budget = None if settings.timeout is None else settings.timeout / 8
+    imaginary = attempt(lambda: expand(im(replaced), complex=True), budget, native=True)
+    if imaginary is None or not _clean(imaginary):
+        return None
+    current = imaginary
+    simpler = attempt(lambda: simplify(trigsimp(current)), budget, native=True)
+    if simpler is not None and _size(simpler) <= _size(imaginary):
+        imaginary = simpler
+    if not _clean(imaginary):
+        return None
+    if imaginary == 0:
+        return (0, S.One)
+    numerator, denominator = imaginary.as_numer_denom()
+    sign = 1
+    kept: list[Expr] = []
+    for factor_ in list(Mul.make_args(numerator)) + list(Mul.make_args(denominator)):
+        if factor_.is_number:
+            if factor_.is_negative:
+                sign = -sign
+            elif not factor_.is_positive:
+                return None
+            continue
+        if _positive_factor(factor_, assumptions):
+            continue
+        kept.append(factor_)
+    kernel = _replace(mul(*kept), back)
+    if kernel.could_extract_minus_sign():
+        kernel, sign = mul(Integer(-1), kernel), -sign
+    return (sign, kernel)
+
+
+def _angle_value(value: Expr, angles: _Angles, assumptions: Assumptions) -> Expr:
+    """The value back in the parameters, the exponentials of the angles
+    rewritten as trigonometric functions when that is smaller."""
+    restored = _replace(value, angles.back)
+    if not angles.back:
+        return _tidy(restored, assumptions)
+    budget = None if settings.timeout is None else settings.timeout / 8
+    rewritten = attempt(lambda: simplify(restored.rewrite(Cos)), budget, native=True)
+    if rewritten is not None and _size(rewritten) <= _size(restored):
+        restored = rewritten
+    return _tidy(restored, assumptions)
+
+
+def crossing_poles_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
+                            assumptions: Assumptions = None) -> Optional[ConditionalValue]:
+    """``Integral(R(x), (x, -oo, oo))`` for a rational ``R`` with
+    ``deg Q >= deg P + 2`` whose poles move between the half planes with
+    the parameters (which may be complex), as cases of the signs of the
+    imaginary parts of the poles; over ``(0, oo)`` for an even ``R``.
+
+    The trigonometric and hyperbolic functions of the parameters in the
+    coefficients are written through ``W = exp(I*v)`` first, so that the
+    denominator splits over ``QQ(I)[W]`` (``x**4 + 2*x**2*cos(2*a) + 1``
+    is ``(x - I*W)*(x + I*W)*(W*x - I)*(W*x + I)``). The imaginary part of
+    each pole is a positive factor times a real kernel (``cos(re(a))``
+    for ``I*exp(I*a)``), and in each case of the signs of the kernels the
+    poles of the upper half plane are known: the value there is
+    ``2*pi*I`` times the sum of their residues ([Ahlfors]_, 4.5.3). The
+    cases cover every value of the parameters except those where a pole
+    is real, where the integral diverges (the condition is exactly the
+    convergence of the integral).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols, oo
+    >>> from sympy_extras.functions import cos
+    >>> from sympy_extras.integrals.residues import crossing_poles_integral
+    >>> x, a = symbols('x a')
+    >>> crossing_poles_integral(x**2/(x**4 + 2*x**2*cos(2*a) + 1), x, 0, oo)
+    ConditionalValue(Piecewise((pi/(4*cos(a)), cos(re(a)) > 0), (-pi/(4*cos(a)), cos(re(a)) < 0)), (cos(re(a)) > 0) | (cos(re(a)) < 0))
+    >>> crossing_poles_integral(1/(x**2 + a**2), x, -oo, oo)
+    ConditionalValue(Piecewise((pi/a, re(a) > 0), (-pi/a, re(a) < 0)), (re(a) > 0) | (re(a) < 0))
+    """
+    e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
+    half = lower == 0 and upper == oo
+    if not half and not (lower == S.NegativeInfinity and upper == oo):
+        return None
+    fraction = rational_function(e, x)
+    if fraction is None or fraction.excess < 2 or not fraction.denominator.coeffs():
+        return None
+    if not any(c.free_symbols for c in fraction.denominator.coefficients):
+        return None
+    if half:
+        r = fraction.as_expr()
+        mirrored = _replace(r, {x: mul(Integer(-1), x)})
+        even = attempt(lambda: cancel(add(mirrored, mul(Integer(-1), r))), _budget(), native=True)
+        if even is None or even != 0:
+            return None
+    angles = _Angles.of(fraction.numerator.coefficients + fraction.denominator.coefficients)
+    if angles is None:
+        return None
+    converted = rational_function(_replace(fraction.as_expr(), angles.forward), x)
+    if converted is None:
+        return None
+    found = _split_poles(converted.denominator)
+    if found is None:
+        return None
+    kernels: list[Expr] = []
+    placed: list[tuple[_Pole, int, int]] = []
+    for pole in found:
+        kernel = _imaginary_kernel(pole.point, angles, assumptions)
+        if kernel is None:
+            return None
+        s, kappa = kernel
+        if s == 0:
+            # a pole on the real line for every value of the parameters
+            return None
+        if kappa == 1:
+            placed.append((pole, s, -1))
+            continue
+        index = next((i for i, k in enumerate(kernels) if k == kappa), None)
+        if index is None:
+            kernels.append(kappa)
+            index = len(kernels) - 1
+        placed.append((pole, s, index))
+    if len(kernels) > _MAX_KERNELS or not kernels:
+        return None
+    z = _fresh('z')
+    residues: list[Expr] = []
+    for pole, _, _ in placed:
+        value = _residue(converted, pole, S.One, z)
+        if value is None or _is_bad(value):
+            return None
+        residues.append(value)
+    cases: list[tuple[Expr, Boolean]] = []
+    for choice in itertools.product((1, -1), repeat=len(kernels)):
+        conditions = [gt(k, 0) if c > 0 else lt(k, 0) for k, c in zip(kernels, choice)]
+        condition = and_(*conditions)
+        if isinstance(condition, BooleanFalse) or ask(condition, assumptions) is False:
+            continue
+        total: Expr = S.Zero
+        for (pole, s, index), residue_ in zip(placed, residues):
+            if s * (1 if index < 0 else choice[index]) > 0:
+                total = add(total, residue_)
+        value = mul(Integer(2), pi, I, total)
+        if half:
+            value = mul(value, S.Half)
+        current = value
+        cancelled = attempt(lambda: cancel(current), _budget(), native=True)
+        cases.append((_angle_value(value if cancelled is None else cancelled, angles,
+                                   _with_facts(assumptions, conditions)), condition))
+    if not cases:
+        return None
+    covered = or_(*[c for _, c in cases])
+    if len(cases) == 1 or all(value == cases[0][0] for value, _ in cases[1:]):
+        return ConditionalValue(cases[0][0], covered)
+    return ConditionalValue(piecewise(*cases), covered)
 
 
 def residue_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
@@ -3618,16 +4713,33 @@ def residue_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     if constant != 1:
         found = residue_integral(rest, x, lower, upper, assumptions)
         return None if found is None else found.scaled(constant)
+    oscillating = any(node.has(x) for node in rest.atoms(Exp, Sin, Cos))
     if lower == S.NegativeInfinity and upper == oo:
-        if rest.has(Exp, Sin, Cos):
-            return fourier_integral(rest, x, assumptions)
-        return real_line_integral(rest, x, assumptions)
+        if oscillating:
+            found = fourier_integral(rest, x, assumptions)
+            if found is None:
+                found = oscillatory_integral(rest, x, lower, upper, assumptions)
+            return found
+        found = real_line_integral(rest, x, assumptions)
+        if found is None:
+            found = crossing_poles_integral(rest, x, lower, upper, assumptions)
+        return found
     if lower == 0 and upper == oo:
-        if rest.has(Exp, Sin, Cos):
-            return fourier_integral(rest, x, assumptions, half=True)
+        if oscillating:
+            found = fourier_integral(rest, x, assumptions, half=True)
+            if found is None:
+                found = oscillatory_integral(rest, x, lower, upper, assumptions)
+            return found
         if rest.has(*_TRIGONOMETRIC):
+            # trigonometric functions of the parameters only: poles which
+            # change half plane with them
+            if rest.is_rational_function(x) is True:
+                return crossing_poles_integral(rest, x, lower, upper, assumptions)
             return None
-        return keyhole_integral(rest, x, assumptions)
+        found = keyhole_integral(rest, x, assumptions)
+        if found is None:
+            found = crossing_poles_integral(rest, x, lower, upper, assumptions)
+        return found
     if lower.is_number and upper.is_number and lower.is_finite and upper.is_finite \
             and rest.is_rational_function(x) is True:
         return finite_rational_integral(rest, x, lower, upper, assumptions)

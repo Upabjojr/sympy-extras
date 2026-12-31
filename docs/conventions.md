@@ -1502,6 +1502,40 @@ IntegralByRanges(y, Eq(x, 0), (x, y), hausdorff)
 
 ```
 
+### Complex parameters in a frequency or in the place of a pole
+
+A parameter which is not known to be real is taken as complex. In an
+oscillatory integrand over the real line (or over `(0, oo)` for an even one)
+a frequency which is not real makes the integrand grow exponentially at one
+end, so the residues give the value under the condition that the parameters
+of the frequencies are real (`Contains(a, Reals)`), and the integral stays
+unevaluated for the other values; the cases of the sign of the frequency are
+joined into `sign` and `Abs` when the values are odd or even in it
+(`pi*sign(a)/2` for `sin(a*x)/x` over `(0, oo)`, `pi*exp(-Abs(a))` for
+`cos(a*x)/(x**2 + 1)` over the real line), and kept as a `Piecewise`
+otherwise. The alternative, the conditions `a > 0` and `a < 0` alone, is
+what the sign cases of a real parameter give; a complex value then has no
+branch at all, which reads the same but hides why.
+
+A rational function whose poles move between the half planes with complex
+parameters gets one case per sign of the imaginary parts of the poles,
+written through `re` and `im` of the parameters (`cos(re(a)) > 0` for the
+poles `+-I*exp(+-I*a)` of `x**4 + 2*x**2*cos(2*a) + 1`); the values are not
+merged into one formula with a branch of a square root
+(`pi/(4*sqrt(cos(a)**2))` is the same value for every `a` with
+`cos(re(a)) != 0`, but its equality with the cases is a fact about the
+principal branch which the reader would have to check). No case is given
+where a pole is real: the integral diverges there.
+
+```python
+>>> from sympy_extras.functions import cos
+>>> from sympy_extras.integrals.residues import residue_integral
+>>> pa = Symbol('a')
+>>> residue_integral(x**2/(x**4 + 2*x**2*cos(2*pa) + 1), x, 0, oo).as_piecewise(0)
+Piecewise((pi/(4*cos(a)), cos(re(a)) > 0), (-pi/(4*cos(a)), cos(re(a)) < 0), (0, True))
+
+```
+
 ### Antiderivatives may jump
 
 An antiderivative written with `tan(x/2)` jumps at the poles of the tangent,
