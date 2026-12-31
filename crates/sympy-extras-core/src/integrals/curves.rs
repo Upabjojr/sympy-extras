@@ -1134,19 +1134,65 @@ pub fn hermite_steps<K: Domain>(
     Ok((g, a, d))
 }
 
+/// An integral basis normal at infinity of a curve over the rationals, with
+/// the key of the curve: its coefficients and its symbols.
+struct KnownNormalBasis {
+    curve: Vec<Vec<Rat>>,
+    x: Basic,
+    y: Basic,
+    basis: Rc<(Vec<Element<crate::polys::domains::RationalField>>, Vec<i64>)>,
+}
+
+thread_local! {
+    /// The integral bases normal at infinity of the last curves over the
+    /// rationals ([`normal_basis`]; the integral and its logarithmic part ask
+    /// for the same one), the oldest first (`_NORMAL_BASES`).
+    static NORMAL_BASES: RefCell<Vec<KnownNormalBasis>> = const { RefCell::new(Vec::new()) };
+}
+
+/// (`_NORMAL_BASES_KEPT`)
+const NORMAL_BASES_KEPT: usize = 8;
+
 /// The integral basis of `field` (over the rationals) normal at infinity,
 /// with its pole orders there, computed over the plain rationals and
-/// converted (`_normal_basis`).
+/// converted; kept for the last [`NORMAL_BASES_KEPT`] curves
+/// (`_normal_basis`).
 pub fn normal_basis(field: &Field) -> PolyResult<(Vec<FieldElement>, Vec<i64>)> {
     let coefficients: Vec<Vec<Rat>> = field
         .curve
         .iter()
         .map(|p| p.iter().map(|c| c.first().cloned().unwrap_or(Rat::ZERO)).collect())
         .collect();
-    let plain: FunctionField<crate::polys::domains::RationalField> =
-        FunctionField::new(&coefficients, &field.x, &field.y, QQ)?;
-    // (normal_basis_of: the coordinates at infinity kept along the steps)
-    let (basis, orders) = normal_basis_of(&plain)?;
+    let known = NORMAL_BASES.with(|bases| {
+        bases
+            .borrow()
+            .iter()
+            .find(|b| b.curve == coefficients && b.x == field.x && b.y == field.y)
+            .map(|b| Rc::clone(&b.basis))
+    });
+    let found = match known {
+        Some(found) => found,
+        None => {
+            let plain: FunctionField<crate::polys::domains::RationalField> =
+                FunctionField::new(&coefficients, &field.x, &field.y, QQ)?;
+            // (normal_basis_of: the coordinates at infinity kept along the steps)
+            let found = Rc::new(normal_basis_of(&plain)?);
+            NORMAL_BASES.with(|bases| {
+                let mut bases = bases.borrow_mut();
+                if bases.len() >= NORMAL_BASES_KEPT {
+                    bases.remove(0);
+                }
+                bases.push(KnownNormalBasis {
+                    curve: coefficients,
+                    x: field.x.clone(),
+                    y: field.y.clone(),
+                    basis: Rc::clone(&found),
+                });
+            });
+            found
+        }
+    };
+    let (basis, orders) = (&found.0, found.1.clone());
     let lifted = |p: &[Rat]| -> KPoly {
         p.iter()
             .map(|c| if c.is_zero() { Vec::new() } else { vec![c.clone()] })

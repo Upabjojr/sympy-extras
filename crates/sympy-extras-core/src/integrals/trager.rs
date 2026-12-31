@@ -4,6 +4,23 @@
 //! with a given divisor), and the roots of index `n >= 3` by components on
 //! the curve `y**n = P`.
 //!
+//! Residues of the square root which are not rational multiples of one
+//! another are first treated as independent classes. When that leaves the
+//! integral undecided (a class without a function within twelve multiples,
+//! residues dependent over the rationals), the remainder, rational
+//! coefficients, goes to the algorithm of the roots of index `n` below with
+//! `n = 2` ([`square_root_as_index_two`]): Trager's general form over a basis
+//! of the span of the residues, with the orders of the divisors found by their
+//! reductions modulo primes, which decides the torsion. The closed forms of
+//! the residues there have ten seconds (fields of degree twelve from nested
+//! radicals); residues without closed forms in a field of degree at most
+//! twelve are taken over the exact splitting field of the residue polynomial
+//! ([`splitting_verdict`], degree at most 24), where a divisor which is not
+//! torsion, or a torsion one with a nonzero differential of the first kind,
+//! proves the integral nonelementary. Integrands with parameters go through
+//! the Hermite reduction, and their logarithmic part through the general
+//! curves.
+//!
 //! **The torsion test** (`y**n = P`). A divisor reduced modulo a prime `p >=
 //! 3` of the field of the residues, unramified and of residue degree one,
 //! where the curve and the places have good reduction, has the order of the
@@ -1988,8 +2005,83 @@ fn integrate_over<D: Domain>(
         let verdict: Option<bool> = if reduction.r.is_zero() { Some(false) } else { None };
         return Ok(done(terms, Vec::new(), remainder, verdict, Vec::new()));
     }
-    let (logs, remainder, verdict, generators) = logarithmic_part(f, &reduction, q, x, remainder, &radical.w()?)?;
+    let w: Basic = radical.w()?;
+    let (mut logs, mut remainder, mut verdict, generators) = logarithmic_part(f, &reduction, q, x, remainder, &w)?;
+    if verdict.is_none() && f.rationals && !remainder.is_zero() {
+        // undecided: the remainder as the differential of index two on
+        // w**2 == Q, where the torsion of the residue divisors is decided by
+        // their reductions modulo primes (logarithms_index_n)
+        let q_rational: QPoly = rationals().poly(q)?;
+        let found = crate::timeout::attempt_within(Some(FIELD_SECONDS * 15.0), || {
+            square_root_as_index_two(&remainder, &q_rational, x, &w)
+        })?;
+        match found {
+            Some((Some(value), _)) => {
+                logs.push(LogarithmTerm::expression(value, &w));
+                remainder = Pair::new(Basic::zero(), Basic::zero(), &q_expr, x);
+                verdict = Some(false);
+            }
+            Some((None, Some(true))) => verdict = Some(true),
+            _ => {}
+        }
+    }
     Ok(done(terms, logs, remainder, verdict, generators))
+}
+
+/// The logarithmic part of the reduced differential `a1*w dx` (`remainder`,
+/// simple poles at the finite points, `w**2 == Q` squarefree over the
+/// rationals) by the algorithm of the roots of index `n` with `n = 2`
+/// ([`logarithms_index_n`]): over a basis of the span of the residues over the
+/// rationals, each divisor `D_j` is proved torsion or not by its reductions
+/// modulo primes of the field of the residues (their orders, found by the
+/// linear algebra or by the arithmetic of the divisor classes over `GF(p)`,
+/// are those of `D_j` when it is torsion: Katz), without the bound of twelve
+/// multiples of the square-root path. `(logs, Some(false))` with the
+/// logarithms in `w`, `(None, Some(true))` when the integral is proved not
+/// elementary, `(None, None)` when it stays undecided
+/// (`_square_root_as_index_two`).
+fn square_root_as_index_two(
+    remainder: &Pair,
+    q: &QPoly,
+    x: &Basic,
+    w: &Basic,
+) -> PolyResult<(Option<Basic>, Option<bool>)> {
+    let Some((terms, m, d)) = hermite_index_n(&remainder.a1, q, 2, 1, x, &rationals())? else {
+        // a pole of order two or more at infinity which no function of the
+        // curve removes (Trager)
+        return Ok((None, Some(true)));
+    };
+    let q_expr: Basic = q.to_expr()?;
+    let y: Basic = sqrt(&q_expr)?;
+    let mut parts: Vec<Basic> = Vec::new();
+    for (s, t) in &terms {
+        parts.push(mul(&[div(&s.to_expr()?, &t.to_expr()?)?, y.clone()])?);
+    }
+    let exact: Basic = add(&parts)?;
+    let found: Basic = if m.is_zero() {
+        exact
+    } else {
+        let (logs, verdict) = logarithms_index_n(&m, &d, q, 2, 1, x)?;
+        let Some(logs) = logs else {
+            return Ok((None, verdict));
+        };
+        add(&[exact, logs])?
+    };
+    Ok((Some(in_the_radical(&found, &q_expr, w)?), Some(false)))
+}
+
+/// `e` with the powers `Q**(j/2)` written in `w`, `w**2 == Q` (`Q**(j/2) =
+/// Q**((j - 1)/2)*w` for odd `j`) (`_in_the_radical`).
+fn in_the_radical(e: &Basic, q: &Basic, w: &Basic) -> R {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for node in pows(e) {
+        if node.args()[0] == *q && half_integer(&node) {
+            let whole: Rat = exponent(&node)? - crate::numbers::rat(1, 2);
+            let value: Basic = mul(&[pw(q, &Basic::from_rational(whole))?, w.clone()])?;
+            rule.push((node, value));
+        }
+    }
+    replaced(e, &rule)
 }
 
 /// The logarithms, the remainder, the verdict and the generators of the
@@ -2037,8 +2129,19 @@ fn logarithmic_part<D: Domain>(
             remainder = remainder.sub(&contribution)?;
         }
     }
-    let (mut logs, remainder, mut decision, generators) =
-        explicit_logarithms(f, reduction, q, x, remainder, w, &big_r, &z)?;
+    let (mut logs, remainder, mut decision, generators) = if f.rationals {
+        // the closed forms of the residues can be slow (fields of degree 12
+        // from nested radicals, expressions expanded in their generator):
+        // beyond the budget the integral is left undecided here, and decided
+        // by the reductions of the divisors over the splitting field of the
+        // residues (square_root_as_index_two)
+        let closed = crate::timeout::attempt_within(Some(FIELD_SECONDS * 5.0), || {
+            explicit_logarithms(f, reduction, q, x, remainder.clone(), w, &big_r, &z)
+        })?;
+        closed.unwrap_or_else(|| (Vec::new(), remainder, None, Vec::new()))
+    } else {
+        explicit_logarithms(f, reduction, q, x, remainder, w, &big_r, &z)?
+    };
     if f.rationals && logs.iter().any(has_imaginary_unit) {
         logs = real_logarithms_of(logs, &rationals().poly(q)?, w, x)?;
     }
@@ -2828,6 +2931,59 @@ pub fn trager_antiderivative(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> 
     Ok(Some(big_f))
 }
 
+/// The antiderivative of [`trager_antiderivative`] of `f`, a rational function
+/// of `x` and of the square root of a polynomial of degree one or two with
+/// rational coefficients, when its logarithmic part is a sum over the roots of
+/// a residue polynomial (a `RootSum`, `docs/conventions.md`, "Logarithmic parts
+/// of algebraic integrals"); `None` otherwise, and without trying when no
+/// irreducible factor of degree three or more of the denominator of `f` is
+/// prime to the radicand (the residues are then rational or quadratic).
+///
+/// The integrals of these radicands are also found by the Euler substitutions
+/// of [`crate::integrals::radicals`], which write the roots of the residue
+/// polynomial by Cardano's formulas (nested complex radicals, slow to check):
+/// the sum over the roots is the form of the algebraic integrals of the
+/// library, found in a fraction of a second (`rootsum_antiderivative`).
+pub fn rootsum_antiderivative(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let Some(parsed) = parse(f, x)? else {
+        return Ok(None);
+    };
+    if symbols(f).iter().any(|s| s != x) {
+        return Ok(None);
+    }
+    let rationals_: Field<Rationals> = rationals();
+    let read = || -> PolyResult<(QPoly, Vec<QPoly>)> {
+        let radicand: QPoly = rationals_.from_expr(&parsed.base, x)?;
+        let mut denominators: Vec<QPoly> = Vec::new();
+        for part in [&parsed.a, &parsed.b] {
+            denominators.push(rationals_.from_expr(&fraction(&cancel(part)?)?.1, x)?);
+        }
+        Ok((radicand, denominators))
+    };
+    let (radicand, denominators) = match read() {
+        Ok(found) => found,
+        Err(PolyError::Value(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !matches!(radicand.degree(), 1 | 2) {
+        return Ok(None);
+    }
+    let mut higher: bool = false;
+    'denominators: for denominator in &denominators {
+        for (factor_, _) in &denominator.factor_list()?.1 {
+            if factor_.degree() >= 3 && factor_.gcd(&radicand)?.degree() == 0 {
+                higher = true;
+                break 'denominators;
+            }
+        }
+    }
+    if !higher {
+        return Ok(None);
+    }
+    let found: Option<Basic> = trager_antiderivative(f, x)?;
+    Ok(found.filter(|e| e.preorder().iter().any(|node| matches!(node.head(), Head::RootSum))))
+}
+
 /// The Hermite reduction `(g, h)` with `f = g' + h`, `h` with simple poles
 /// only, verified (`hermite_reduce_algebraic`).
 pub fn hermite_reduce_algebraic(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
@@ -2846,11 +3002,16 @@ pub fn hermite_reduce_algebraic(f: &Basic, x: &Basic) -> PolyResult<Option<(Basi
 /// (`is_nonelementary_algebraic`): `Some(true)` when the reduced integrand
 /// keeps a pole of order two or more at infinity, on a curve of genus one
 /// over the rationals with rational residues when the residue divisor is not
-/// torsion (Mazur's bound), and on a curve `y**n == P` (`n >= 3`) when a
+/// torsion (Mazur's bound), and on a curve `y**n == P` (`n >= 2`) when a
 /// residue divisor is proved not torsion by the reductions of the curve
 /// modulo primes or a differential of the first kind is left, for the generic
 /// values of the parameters when there are some (proved at one value where the
-/// curve and the residues have good reduction, [`parametric_component`]).
+/// curve and the residues have good reduction, [`parametric_component`]);
+/// `None` when the question is not settled (orders of the reductions not
+/// computed, the logarithmic part of a parametric integrand, fields of
+/// residues too large). The divisor of the residues `+-1/sqrt(2)` of `1/((x -
+/// 1)*sqrt(x**3 + 1))` is not torsion (its reductions modulo primes of
+/// `QQ(sqrt(2))` have different orders).
 pub fn is_nonelementary_algebraic(f: &Basic, x: &Basic) -> PolyResult<Option<bool>> {
     if let Some(binomial) = crate::integrals::algebraic::binomial_exponents(f, x)? {
         if symbols(f).iter().all(|s| s == x) {
@@ -4526,7 +4687,9 @@ fn logarithms_index_n(
     let mut principal_roots: Vec<Basic> = Vec::new();
     for value in &norms {
         let Some(root) = preferably_real_root(value, n, &z)? else {
-            return Ok((None, None));
+            // the residues are not written in radicals (the square roots of
+            // irrational norms, for n = 2)
+            return over_the_roots(m, d, p, n, k, x, &big_r);
         };
         principal_roots.push(root.clone());
         generators.push(root);
@@ -4551,6 +4714,10 @@ fn logarithms_index_n(
         }
     }
     distinct.sort_by_key(|g| g.to_string());
+    if distinct.is_empty() {
+        // (n = 2 with rational residues: the field is that of the rationals)
+        distinct.push(Basic::one());
+    }
     let Some(nf) = index_n_field(&distinct)? else {
         if big_r.degree() >= 1 {
             return over_the_roots(m, d, p, n, k, x, &big_r);
@@ -4606,9 +4773,10 @@ fn logarithms_index_n(
 }
 
 /// The result of [`logarithms_index_n`] when the field of all the residues is
-/// too large: the logarithmic part as sums over the roots of the residues
-/// ([`sums_index_n`]), or the verdict of one orbit of places
-/// ([`orbit_verdict`]) (`_over_the_roots`).
+/// too large or not written in radicals: the logarithmic part as sums over the
+/// roots of the residues ([`sums_index_n`]), or the verdict of one orbit of
+/// places ([`orbit_verdict`]), or that of all the residues over their
+/// splitting field ([`splitting_verdict`]) (`_over_the_roots`).
 fn over_the_roots(
     m: &QPoly,
     d: &QPoly,
@@ -4627,7 +4795,176 @@ fn over_the_roots(
             return Ok((None, Some(true)));
         }
     }
-    Ok((None, orbit_verdict(m, d, p, n, k, x, big_r)?))
+    let verdict: Option<bool> = orbit_verdict(m, d, p, n, k, x, big_r)?;
+    if verdict.is_some() {
+        return Ok((None, verdict));
+    }
+    let found = crate::timeout::attempt_within(Some(FIELD_SECONDS * 15.0), || {
+        splitting_verdict(m, d, p, n, k, x, big_r)
+    })?
+    .flatten();
+    Ok((None, found.filter(|v| *v)))
+}
+
+/// The largest degree of the splitting field of the residues in
+/// [`splitting_verdict`] (`_SPLITTING_FIELD_DEGREE`).
+const SPLITTING_FIELD_DEGREE: usize = 24;
+
+/// The coefficients of a rational polynomial in the number field `k`.
+fn rational_in(k: &AlgebraicField, f: &[Rat]) -> Vec<Number> {
+    f.iter().map(|c| k.from_rational(c)).collect()
+}
+
+/// The splitting field over the rationals of the product of `polynomials`
+/// (rational coefficients, highest degree first), built exactly by primitive
+/// elements (`puiseux::adjoin_root`: no root is evaluated numerically), as a
+/// field whose elements have no sign (`AlgebraicField::unordered`); `None`
+/// when its degree exceeds `bound` (`_splitting_field`).
+fn splitting_field(polynomials: &[Vec<Rat>], bound: usize) -> PolyResult<Option<AlgebraicField>> {
+    use crate::polys::puiseux::{adjoin_root, factor_over};
+    let mut k: AlgebraicField = crate::polys::puiseux::rationals();
+    for f in polynomials {
+        loop {
+            crate::timeout::check()?;
+            // (the first of the least length)
+            let least: Option<Vec<Number>> = factor_over(&k, &rational_in(&k, f))?
+                .into_iter()
+                .map(|(g, _)| g)
+                .filter(|g| g.len() > 2)
+                .min_by_key(|g| g.len());
+            let Some(g) = least else {
+                break;
+            };
+            if k.degree * (g.len() - 1) > bound {
+                return Ok(None);
+            }
+            (k, _, _) = adjoin_root(&k, &g)?;
+        }
+    }
+    if k.degree == 1 {
+        return Ok(None);
+    }
+    AlgebraicField::unordered(k.minpoly.clone(), k.alpha_expr.clone()).map(Some)
+}
+
+/// The roots in `k` of the polynomial `f` with rational coefficients (those of
+/// its linear factors over `k`) (`_roots_in`).
+fn roots_in(k: &AlgebraicField, f: &[Rat]) -> PolyResult<Vec<Number>> {
+    let mut found: Vec<Number> = Vec::new();
+    for (g, _) in crate::polys::puiseux::factor_over(k, &rational_in(k, f))? {
+        if g.len() == 2 {
+            found.push(k.neg(&k.quo(&g[1], &g[0])?));
+        }
+    }
+    Ok(found)
+}
+
+/// `t**n - c` (highest degree first).
+fn pure_binomial(n: usize, c: &Rat) -> Vec<Rat> {
+    let mut f: Vec<Rat> = vec![Rat::ZERO; n + 1];
+    f[0] = Rat::ONE;
+    f[n] = -c;
+    f
+}
+
+/// The verdict on `M*y**k/(D*P) dx` on `y**n == P` over the splitting field
+/// `K` of the residues (degree at most [`SPLITTING_FIELD_DEGREE`]), when they
+/// have no closed form or their field is too large for the closed forms: the
+/// places of [`finite_places`] and [`infinite_places`] over `K`, Trager's
+/// divisors over a basis of the rational span of all the residues
+/// ([`basis_logarithms`], the orders of [`TorsionSearch`]). `Some(true)` when
+/// one of them is proved not torsion, or every one is torsion and a nonzero
+/// differential of the first kind is left (Risch, Trager); `Some(false)` when
+/// the logarithmic derivatives found account for the whole differential
+/// (elementary, without the expressions of the logarithms over `K`); `None`
+/// otherwise (`_splitting_verdict`).
+///
+/// The residues at the places above the roots of `D` are the roots of
+/// `R(t**n)` (`R` the polynomial of their `n`-th powers), those at infinity
+/// `-(s*zeta**l)**k*kappa` with `s**n == lc(P)`: `K` is the splitting field of
+/// `R(t**n)*(t**n - lc(P))*(t**n - 1)`, which contains them all and the `n`-th
+/// roots of unity, so that no residue is left out of the span (a basis of a
+/// smaller span would decide nothing).
+fn splitting_verdict(
+    m: &QPoly,
+    d: &QPoly,
+    p: &QPoly,
+    n: i64,
+    k: i64,
+    x: &Basic,
+    big_r: &QPoly,
+) -> PolyResult<Option<bool>> {
+    let xs: Symbol = Symbol(x.clone());
+    let nu: usize = n as usize;
+    let mut stretched: Vec<Vec<Rat>> = Vec::new();
+    let (_, factors) = big_r.factor_list()?;
+    for (f, _) in &factors {
+        if f.degree() >= 1 && !f.TC().is_zero() {
+            let mut inner: Vec<Rat> = vec![Rat::ZERO; nu * f.degree() as usize + 1];
+            for (i, c) in f.rep.iter().enumerate() {
+                inner[i * nu] = c.clone();
+            }
+            stretched.push(inner);
+        }
+    }
+    let kappa: Rat = if p.degree() as i64 % n == 0 {
+        residue_at_infinity(m, d, p, n, k)?
+    } else {
+        Rat::ZERO
+    };
+    let leading: Vec<Rat> = pure_binomial(nu, &p.LC());
+    let of_unity: Vec<Rat> = pure_binomial(nu, &Rat::ONE);
+    let mut polynomials: Vec<Vec<Rat>> = stretched.clone();
+    if !kappa.is_zero() {
+        polynomials.push(leading.clone());
+    }
+    polynomials.push(of_unity.clone());
+    let Some(kf) = splitting_field(&polynomials, SPLITTING_FIELD_DEGREE)? else {
+        return Ok(None);
+    };
+    let is_primitive =
+        |r: &Number| -> bool { (1..nu).filter(|d| nu % d == 0).all(|d| kf.pow(r, d as u64) != kf.one()) };
+    let Some(zeta) = roots_in(&kf, &of_unity)?.into_iter().find(is_primitive) else {
+        return Ok(None);
+    };
+    let mut rhos: Vec<Number> = Vec::new();
+    let mut norms: Vec<Number> = Vec::new();
+    for f in &stretched {
+        for rho in roots_in(&kf, f)? {
+            let norm_: Number = kf.pow(&rho, n as u64);
+            if !norms.contains(&norm_) {
+                norms.push(norm_);
+                rhos.push(rho);
+            }
+        }
+    }
+    let over = |q: &QPoly| -> KPoly { DensePoly::new(&rational_in(&kf, &q.rep), kf.clone(), xs.clone()) };
+    let (m_, d_, p_) = (over(m), over(d), over(p));
+    let Some(finite) = finite_places(&m_, &d_, &p_, n, k, &rhos, &zeta)? else {
+        return Ok(None);
+    };
+    let mut infinite: Vec<PlaceAtInfinity<AlgebraicField>> = Vec::new();
+    if !kappa.is_zero() {
+        let Some(s) = roots_in(&kf, &leading)?.into_iter().next() else {
+            return Ok(None);
+        };
+        infinite = infinite_places(&s, &kf.from_rational(&kappa), n, k, &zeta, &kf);
+    }
+    if finite.is_empty() && infinite.is_empty() {
+        return Ok(None);
+    }
+    let search: TorsionSearch = TorsionSearch::new(&finite, &infinite, &kf, p, nu, &xs)?;
+    let vectors: Vec<Vec<Rat>> = number_vectors(&residues_of(&finite, &infinite), &kf);
+    // (a divisor of the basis is not principal at any of its possible orders:
+    // not torsion, the integral is not elementary)
+    Ok(
+        match basis_or_verdict(
+            &finite, &infinite, &vectors, &m_, &d_, &p_, nu, k as usize, &xs, &search,
+        )? {
+            Ok(_) => Some(false),
+            Err(verdict) => verdict,
+        },
+    )
 }
 
 /// The largest degree of the field of one orbit of residues in
@@ -6043,6 +6380,9 @@ fn preferably_real_root(value: &Basic, n: i64, z: &Basic) -> PolyResult<Option<B
         }
         sorted_by_str(found.into_iter().map(|(r, _)| r).collect())
     } else {
+        if let Some(root) = root_of_imaginary(value, n, z)? {
+            return Ok(Some(root));
+        }
         let binomial: Option<Vec<Basic>> = if n != 2 { binomial_roots(value, n, z)? } else { None };
         let Some(b) = binomial else {
             return Ok(None);
@@ -6055,6 +6395,45 @@ fn preferably_real_root(value: &Basic, n: i64, z: &Basic) -> PolyResult<Option<B
         }
     }
     Ok(candidates.into_iter().next())
+}
+
+/// A root of `z**n - c*I` (`value`, `c` real and nonzero) written with real
+/// radicals and `I`: `|c|**(1/n)*u` with `u = exp(+-I*pi/(2*n))` in closed form
+/// (a root of `z**(4*n) - 1`), so that the expressions in the field of the
+/// residues separate into real and imaginary parts (`I**(1/3)` is `(sqrt(3) +
+/// I)/2`); `None` when `value` is not of that form or the root of unity has no
+/// closed form (`_root_of_imaginary`).
+fn root_of_imaginary(value: &Basic, n: i64, z: &Basic) -> PolyResult<Option<Basic>> {
+    let i: Basic = Basic::imaginary_unit();
+    let c: Basic = expand(&mul(&[value.clone(), neg(&i)?])?)?;
+    if !c.free_symbols().is_empty() || c.has(&i) || crate::core::expr::is(&c, Predicate::real) != Some(true) {
+        return Ok(None);
+    }
+    let numeric = |e: &Basic| -> Option<(f64, f64)> {
+        let (re, im) = crate::core::evalf::parts(&crate::core::evalf::numeric_value(e, 80)?);
+        Some((re.to_f64().value(), im.to_f64().value()))
+    };
+    let Some(sign_) = numeric(&c).filter(|s| s.0.hypot(s.1) >= 1e-10) else {
+        return Ok(None);
+    };
+    let positive: bool = sign_.0 > 0.0;
+    let Some(unity) = roots_of(&sub(&pw(z, &int(4 * n))?, &int(1))?, z)? else {
+        return Ok(None);
+    };
+    if unity.iter().map(|(_, k)| *k as i64).sum::<i64>() != 4 * n {
+        return Ok(None);
+    }
+    let angle: f64 = std::f64::consts::PI / (2.0 * n as f64) * if positive { 1.0 } else { -1.0 };
+    let target: (f64, f64) = (angle.cos(), angle.sin());
+    for (u, _) in unity {
+        // (the roots of unity of order 4*n are at least pi/(2*n) apart)
+        if numeric(&u).is_some_and(|v| (v.0 - target.0).hypot(v.1 - target.1) < 1e-10) {
+            let modulus: Basic = if positive { c } else { neg(&c)? };
+            let root: Basic = pw(&modulus, &Basic::from_rational(crate::numbers::rat(1, n)))?;
+            return crate::core::function::expand_mul(&mul(&[root, u])?, true).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 /// A primitive `n`-th root of unity in closed form
