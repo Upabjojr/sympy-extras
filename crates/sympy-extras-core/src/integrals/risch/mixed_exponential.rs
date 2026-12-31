@@ -150,7 +150,7 @@ use super::risch::{
 };
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::expr::{is_integer_class, polynomial_like, PolynomialKind};
+use crate::core::expr::{polynomial_like, PolynomialKind};
 use crate::core::sorting::sort_key;
 use crate::error::{PolyError, PolyResult};
 use crate::numbers::{denom, lcm, numer, rat, rat_ceil, Int, Rat};

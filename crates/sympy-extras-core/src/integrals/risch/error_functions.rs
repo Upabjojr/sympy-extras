@@ -1749,7 +1749,7 @@ mod tests {
     }
 
     #[test]
-    fn independent_error_functions() {
+    fn error_functions_are_independent() {
         let f: Basic = parse("erf(x)*erf(2*x)*erf(x + 1)");
         assert_eq!(independent_error_functions(&f, &parse("x")).unwrap(), Some(true));
     }
