@@ -32,8 +32,8 @@
 //!    limit of the sum at the poles of the gamma functions which cancel. Over
 //!    `(c, oo)` and `(-oo, c)` the same for a polynomial times exponentials,
 //!    by the shift `x = c +- y`; over `(c, oo)` with `c > 0` and no
-//!    logarithm, `Integral(x**alpha exp(beta x), (x, c, oo)) = (-beta)**(-alpha
-//!    - 1) uppergamma(alpha + 1, -beta c)` (the incomplete gamma function is
+//!    logarithm, the integral of `x**alpha exp(beta x)` is
+//!    `(-beta)**(-alpha - 1) uppergamma(alpha + 1, -beta c)` (the incomplete gamma function is
 //!    entire in `alpha` and analytic in `beta` off its cut, which `Re beta <
 //!    0` avoids). An exponential of `log(x)` is a power. Exponentials of
 //!    exponentials, `exp(-a*exp(u) - v*u)` over `(c, oo)` or the real line,

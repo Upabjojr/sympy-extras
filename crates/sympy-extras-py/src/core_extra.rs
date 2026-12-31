@@ -711,6 +711,16 @@ pub(crate) fn superelliptic(a: &[Basic]) -> PyResult<Basic> {
     })
 }
 
+/// A rule for `Integral(f, (x, a, b))` under assumptions.
+type PlainRule =
+    fn(
+        &Basic,
+        &Basic,
+        &Basic,
+        &Basic,
+        &[Basic],
+    ) -> sympy_extras_core::error::PolyResult<Option<sympy_extras_core::integrals::conditions::ConditionalValue>>;
+
 /// The definite integrals with plain (complex) parameters and ends:
 /// `(definite, plain, name, args...)` of `logic_call`. The rules
 /// `exponential_polynomial`, `gaussian`, `exponential_substitution`,
@@ -729,7 +739,7 @@ pub(crate) fn plain_integrals(a: &[Basic]) -> PyResult<Basic> {
     let truth = rc::logic::boolean;
     let name: String = a[0].to_string();
     let b: &[Basic] = &a[1..];
-    let rule: Option<fn(&Basic, &Basic, &Basic, &Basic, &[Basic]) -> _> = match name.as_str() {
+    let rule: Option<PlainRule> = match name.as_str() {
         "exponential_polynomial" => Some(pp::exponential_polynomial_integral),
         "gaussian" => Some(pp::gaussian_integral),
         "exponential_substitution" => Some(pp::exponential_substitution_integral),
