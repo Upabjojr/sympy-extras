@@ -35,6 +35,7 @@ function (see AGENTS.md).
 | [Limits in an integer variable of its integer parts, without a limit](#integer-parts-and-powers-of-zero-in-limits) | unevaluated | `limit_seq` |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
 | [Pivots of the LU decomposition of floats](#pivots-of-the-lu-decomposition-of-floats) | the entry of largest modulus (exact matrices: the first nonzero one) | `lu(exact_matrix(M))` |
+| [Relations between the kernels of a matrix](#relations-between-the-kernels-of-a-matrix) | the rank and pivots of the functions; the entries in the kernels of the input, unsimplified | simplify the entries first |
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
@@ -2615,6 +2616,40 @@ ones, rounded.
 ((0, 2, 1), True)
 >>> lu(ExprMatrix.from_rows([[1, 1], [4, 5]])).permutation
 (0, 1)
+
+```
+
+### Relations between the kernels of a matrix
+
+The linear algebra of `sympy_extras.matrices.linalg` reads the entries as
+fractions of polynomials in their kernels (`sin(t)`, `cos(t)`). When a pivot
+of that elimination is proved zero by a relation between the kernels
+(`sin(t)**2 + cos(t)**2 = 1`), `rank`, `rref`, `nullspace`, `inverse`,
+`linear_solve` and `pseudoinverse` take the pivots which the functions have
+(found over the field of the structure theorem) instead of raising
+`NotImplementedError`: `[[1, 1], [1, sin(t)**2 + cos(t)**2]]` has rank 1 and
+no inverse (SymPy's `inv(method='ADJ')` divided by the determinant
+`sin(t)**2 + cos(t)**2 - 1`, sympy/sympy#32190 MS8), and the pseudoinverse
+of a vector which is zero by a relation is zero (MS12). The entries of the
+results keep the kernels of the input and are not simplified by the
+relations, except where the structure theorem proves an entry a rational
+number; the alternative, simplifying the entries before (`canonical_form`
+writes them with exponentials, `trigsimp`), is left to the caller. The
+decompositions (`lu`, `ldl`, `qr`) still raise `NotImplementedError` for
+such a pivot.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.matrices.linalg import nullspace, pseudoinverse, rank
+>>> theta = Symbol('theta')
+>>> C_rel = ExprMatrix.from_rows([[1, 1], [1, sin(theta)**2 + cos(theta)**2]])
+>>> rank(C_rel), nullspace(C_rel)
+(1, [ExprMatrix([[-1], [1]])])
+>>> s_rel = sin(theta)**2 + cos(theta)**2 - 1
+>>> pseudoinverse(ExprMatrix.from_rows([[s_rel, s_rel]]))
+ExprMatrix([[0], [0]])
 
 ```
 

@@ -26,8 +26,29 @@ rational functions $K$, for the primes $p_j$ involved
 it is with the real roots $r^q$ of positive rationals of any index
 (``2**(1/3)`` and ``2**(2/3)``, in $K(2^{1/3})$). With
 other kernels each pivot of the elimination is submitted to the zero test
-of :mod:`sympy_extras.simplify.structure`, and ``NotImplementedError`` is
-raised unless all are proved nonzero.
+of :mod:`sympy_extras.simplify.structure`. When one is proved zero, by a
+relation between the kernels which the ring does not know
+(``sin(t)**2 + cos(t)**2 = 1``), the pivots are found again by Gaussian
+elimination over the field of an elementary tower of that module, whose
+generators are algebraically independent, so that an entry is zero there
+exactly when it vanishes as a function; with the rows $S$ and the columns
+$P$ of these pivots, the reduced row echelon form is
+$M[S, P]^{-1} M[S, :]$ and the inverse $\operatorname{adj}(M)/\det M$,
+written with adjugates and determinants, which are polynomial identities
+in the entries and hold whatever the relations (sympy/sympy#32190 MS8,
+MS12). The entries keep the kernels of the input, unsimplified by the
+relations, except those which the structure theorem proves rational
+numbers. ``NotImplementedError`` is raised when a pivot is neither proved
+zero nor proved nonzero.
+
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import sin, cos
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.matrices.linalg import rank, rref
+>>> t = Symbol('t')
+>>> C = ExprMatrix.from_rows([[1, 2], [sin(t)**2 + cos(t)**2, 2]])
+>>> rank(C), rref(C)
+(1, (ExprMatrix([[1, 2], [0, 0]]), (0,)))
 
 **Floating point entries.** A :class:`~sympy_extras.core.numbers.Float`
 is a dyadic rational number, stored exactly. Every function of this
@@ -328,9 +349,16 @@ def _pivot_message(pivot: Expr, value: Expr) -> str:
     return 'the pivot %s is not proved nonzero: simplify the entries of the matrix first' % (value,)
 
 
+class _ProvedZero(NotImplementedError):
+    """A pivot of the elimination over the ring of the kernels is proved
+    zero by the zero test: the kernels satisfy a relation which the ring
+    does not know (:func:`_relation_echelon` finds the pivots then)."""
+
+
 def _certify(lift: _Lift[T], pivots: Sequence[T]) -> None:
     """The pivots of an elimination are nonzero quantities, or
-    ``NotImplementedError``."""
+    ``NotImplementedError`` (:class:`_ProvedZero` for a pivot proved
+    zero)."""
     if lift.exact:
         return
     from sympy_extras.simplify.structure import is_zero
@@ -338,8 +366,132 @@ def _certify(lift: _Lift[T], pivots: Sequence[T]) -> None:
         e = lift.expr(value)
         if isinstance(e, Rational) and e.p != 0:
             continue
-        if is_zero(e) is not False:
+        verdict = is_zero(e)
+        if verdict is True:
+            raise _ProvedZero(_pivot_message(lift.expr_unevaluated(value), e))
+        if verdict is not False:
             raise NotImplementedError(_pivot_message(lift.expr_unevaluated(value), e))
+
+
+class _Echelon:
+    """The pivots of a row echelon form of a matrix: pivot ``k`` is in
+    column ``columns[k]`` and comes from row ``rows[k]`` of the matrix
+    (so that the submatrix of these rows and columns is invertible)."""
+
+    __slots__ = ('rows', 'columns')
+
+    def __init__(self, rows: Sequence[int], columns: Sequence[int]) -> None:
+        self.rows: Final[tuple[int, ...]] = tuple(rows)
+        self.columns: Final[tuple[int, ...]] = tuple(columns)
+
+
+def _relation_echelon(M: ExprMatrix) -> Optional[_Echelon]:
+    """The pivots of ``M`` found by Gaussian elimination over the field of
+    an elementary tower (:mod:`sympy_extras.simplify.structure`), whose
+    generators are proved algebraically independent: there an entry is
+    zero exactly when it vanishes as a function, so that the relations
+    between the kernels (``sin(x)**2 + cos(x)**2 = 1``) are taken into
+    account. ``None`` when an entry is not elementary, when a candidate
+    pivot is neither proved zero nor proved nonzero, or after the time
+    limit of the settings."""
+    from sympy_extras._timeout import attempt
+    from sympy_extras.settings import settings
+    from sympy_extras.simplify.structure import ElementaryTower
+
+    def eliminate() -> Optional[_Echelon]:
+        tower = ElementaryTower()
+        rows = [[tower.element(e) for e in M.row(i)] for i in range(M.rows)]
+        order = list(range(M.rows))
+        columns: list[int] = []
+        r = 0
+        for column in range(M.cols):
+            if r == M.rows:
+                break
+            chosen: Optional[int] = None
+            for i in range(r, M.rows):
+                if tower.vanishes(rows[i][column]):
+                    continue
+                if not tower.certifies(rows[i][column]):
+                    return None
+                chosen = i
+                break
+            if chosen is None:
+                continue
+            rows[r], rows[chosen] = rows[chosen], rows[r]
+            order[r], order[chosen] = order[chosen], order[r]
+            pivot_row = rows[r]
+            for i in range(r + 1, M.rows):
+                if tower.vanishes(rows[i][column]):
+                    continue
+                factor = rows[i][column] / pivot_row[column]
+                rows[i] = [a - factor*b for a, b in zip(rows[i], pivot_row)]
+            columns.append(column)
+            r += 1
+        return _Echelon(order[:r], columns)
+
+    return attempt(eliminate, settings.timeout, native=True)
+
+
+def _settled(e: Expr) -> Expr:
+    """``e``, or its value when the structure theorem proves it a rational
+    number (``2/(4 - 3*sin(x)**2 - 3*cos(x)**2)`` is 2)."""
+    if isinstance(e, Rational):
+        return e
+    from sympy_extras._timeout import attempt
+    from sympy_extras.settings import settings
+    from sympy_extras.simplify.structure import canonical_form
+    value = attempt(lambda: canonical_form(e), settings.timeout, native=True)
+    return value if isinstance(value, Rational) else e
+
+
+def _echelon_or_raise(M: ExprMatrix, error: NotImplementedError) -> _Echelon:
+    echelon = _relation_echelon(M)
+    if echelon is None:
+        raise error
+    return echelon
+
+
+def _reduced_rows(M: ExprMatrix, echelon: _Echelon) -> list[list[Expr]]:
+    """The nonzero rows of the reduced row echelon form of ``M``, whose
+    pivots are ``echelon``: ``B**-1 * M[S, :]`` for the rows ``S`` and the
+    columns ``P`` of the pivots and ``B = M[S, P]``, written with the
+    adjugate and the determinant of ``B``, which are polynomial identities
+    in the entries and hold whatever the relations between their kernels.
+    The entries which the form makes 0 (before and above the pivots) are
+    written ``0``, the others in lowest terms (:func:`normal`)."""
+    r = len(echelon.columns)
+    if r == 0:
+        return []
+    B = ExprMatrix(r, r, [M[i, j] for i in echelon.rows for j in echelon.columns])
+    selected = ExprMatrix(r, M.cols, [M[i, j] for i in echelon.rows for j in range(M.cols)])
+    determinant = det(B)
+    product = adjugate(B) * selected
+    zero: Expr = Integer(0)
+    reduced: list[list[Expr]] = []
+    for k in range(r):
+        line: list[Expr] = []
+        for j in range(M.cols):
+            if j in echelon.columns:
+                line.append(Integer(1) if j == echelon.columns[k] else zero)
+            elif j < echelon.columns[k]:
+                line.append(zero)
+            else:
+                line.append(_settled(normal(product[k, j] / determinant)))
+        reduced.append(line)
+    return reduced
+
+
+def _nullspace_of_reduced(reduced: Sequence[Sequence[Expr]], pivots: Sequence[int], ncols: int) -> list[ExprMatrix]:
+    basis: list[ExprMatrix] = []
+    for free in range(ncols):
+        if free in pivots:
+            continue
+        vector: list[Expr] = [Integer(0)] * ncols
+        vector[free] = Integer(1)
+        for i, column in enumerate(pivots):
+            vector[column] = -reduced[i][free]
+        basis.append(ExprMatrix.column(vector))
+    return basis
 
 
 def _square(M: ExprMatrix) -> int:
@@ -853,7 +1005,19 @@ def inverse(M: ExprMatrix) -> ExprMatrix:
     gaussian = _complex_lift(kernels)
     if gaussian is not None:
         return gaussian.expr_matrix(gaussian.matrix(M).inv())
-    return _inverse(_PolynomialLift(kernels), M) if kernels else _inverse(_IntegerLift(), M)
+    if not kernels:
+        return _inverse(_IntegerLift(), M)
+    try:
+        return _inverse(_PolynomialLift(kernels), M)
+    except _ProvedZero as error:
+        # a pivot is zero by a relation between the kernels (sympy/sympy#32190 MS8): the rank over the field of
+        # the structure theorem, then the adjugate over the determinant, which hold whatever the relations
+        n = M.rows
+        if len(_echelon_or_raise(M, error).columns) < n:
+            raise ValueError('the matrix is singular') from None
+        determinant = det(M)
+        adjugated = adjugate(M)
+        return ExprMatrix(n, n, [_settled(normal(e / determinant)) for e in adjugated.entries])
 
 
 def rank(M: ExprMatrix) -> int:
@@ -875,7 +1039,12 @@ def rank(M: ExprMatrix) -> int:
     gaussian = _complex_lift(kernels)
     if gaussian is not None:
         return gaussian.matrix(M).rank()
-    return _rank(_PolynomialLift(kernels), M) if kernels else _rank(_IntegerLift(), M)
+    if not kernels:
+        return _rank(_IntegerLift(), M)
+    try:
+        return _rank(_PolynomialLift(kernels), M)
+    except _ProvedZero as error:
+        return len(_echelon_or_raise(M, error).columns)
 
 
 def rref(M: ExprMatrix) -> tuple[ExprMatrix, tuple[int, ...]]:
@@ -901,7 +1070,15 @@ def rref(M: ExprMatrix) -> tuple[ExprMatrix, tuple[int, ...]]:
     if gaussian is not None:
         echelon, columns = gaussian.matrix(M).rref()
         return gaussian.expr_matrix(echelon), tuple(columns)
-    return _rref(_PolynomialLift(kernels), M) if kernels else _rref(_IntegerLift(), M)
+    if not kernels:
+        return _rref(_IntegerLift(), M)
+    try:
+        return _rref(_PolynomialLift(kernels), M)
+    except _ProvedZero as error:
+        found = _echelon_or_raise(M, error)
+        reduced = _reduced_rows(M, found)
+        rows = reduced + [[Integer(0)] * M.cols for _ in range(M.rows - len(reduced))]
+        return ExprMatrix(M.rows, M.cols, [e for line in rows for e in line]), found.columns
 
 
 def nullspace(M: ExprMatrix) -> list[ExprMatrix]:
@@ -923,7 +1100,13 @@ def nullspace(M: ExprMatrix) -> list[ExprMatrix]:
     if gaussian is not None:
         echelon, columns = gaussian.matrix(M).rref()
         return gaussian.nullspace(echelon, columns, M.cols)
-    return _nullspace(_PolynomialLift(kernels), M) if kernels else _nullspace(_IntegerLift(), M)
+    if not kernels:
+        return _nullspace(_IntegerLift(), M)
+    try:
+        return _nullspace(_PolynomialLift(kernels), M)
+    except _ProvedZero as error:
+        pivots = _echelon_or_raise(M, error)
+        return _nullspace_of_reduced(_reduced_rows(M, pivots), pivots.columns, M.cols)
 
 
 def linear_solve(A: ExprMatrix, B: ExprMatrix) -> Optional[LinearSolution]:
@@ -966,7 +1149,23 @@ def linear_solve(A: ExprMatrix, B: ExprMatrix) -> Optional[LinearSolution]:
             solution[column] = [gaussian.expr(a) for a in echelon.rows[i][A.cols:]]
         particular = ExprMatrix(A.cols, B.cols, [e for line in solution for e in line])
         return LinearSolution(particular, gaussian.nullspace(echelon, columns, A.cols))
-    return _linear_solve(_PolynomialLift(kernels), A, B) if kernels else _linear_solve(_IntegerLift(), A, B)
+    if not kernels:
+        return _linear_solve(_IntegerLift(), A, B)
+    try:
+        return _linear_solve(_PolynomialLift(kernels), A, B)
+    except _ProvedZero as error:
+        # the augmented matrix over the field of the structure theorem (sympy/sympy#32190 MS8)
+        augmented = ExprMatrix(A.rows, A.cols + B.cols, [e for i in range(A.rows) for e in A.row(i) + B.row(i)])
+        pivots = _echelon_or_raise(augmented, error)
+        if any(column >= A.cols for column in pivots.columns):
+            return None
+        reduced = _reduced_rows(augmented, pivots)
+        rows: list[list[Expr]] = [[Integer(0)] * B.cols for _ in range(A.cols)]
+        for i, column in enumerate(pivots.columns):
+            rows[column] = reduced[i][A.cols:]
+        particular = ExprMatrix(A.cols, B.cols, [e for line in rows for e in line])
+        return LinearSolution(particular, _nullspace_of_reduced([line[:A.cols] for line in reduced], pivots.columns,
+                                                                A.cols))
 
 
 def conjugate_transpose(M: ExprMatrix) -> ExprMatrix:
