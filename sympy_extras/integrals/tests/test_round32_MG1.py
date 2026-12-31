@@ -20,7 +20,7 @@ from sympy_extras.assumptions.facts import element
 from sympy_extras.functions import (Ci, Si, besselj, besselk, cos, erf, exp, exp_polar, gamma, log, lowergamma,
                                     meijerg, sin, uppergamma)
 from sympy_extras.sets import Reals
-from sympy_extras.integrals.marichev import mellin_integrate
+from sympy_extras.integrals.marichev import integrate_product, mellin_integrate, tidy
 from sympy_extras.integrals.meijerint import meijerint_definite, named_g_functions, upper_gamma_sums
 from sympy_extras.integrals.mellin import (EXPONENTIAL_SUM, KERNELS, decompose_integrand, mellin_transform,
                                            poles_separated)
@@ -116,6 +116,26 @@ def test_even_kernel_of_real_scale_of_unknown_sign() -> None:
     q = Symbol('q')
     found = mellin_integrate(exp(-s * t) * cos(q * t), t, [s > 0, element(q, Reals)])
     assert found is not None and found.value == s / (q**2 + s**2) and found.condition is true
+
+
+def test_no_reflection_poles_with_the_squared_scale() -> None:
+    # with (b**2)**(-z/2) the simplification of the value of
+    # x**(a - 1)*exp(-x)*cos(b*x) is shorter than the value and has
+    # sin(pi*a/2)*cos(pi*a/2)*gamma(1 - a) in its denominator, nan at the
+    # integers: tidy keeps the value without those poles
+    x = Symbol('x', positive=True)
+    p, q = Symbol('p'), Symbol('q')
+    facts = [p > 0, element(q, Reals)]
+    product = decompose_integrand(x**(p - 1) * exp(-x) * cos(q * x), x)
+    assert product is not None
+    raw = integrate_product(product, facts)
+    assert raw is not None
+    value = tidy(raw.value, facts, raw.condition)
+    mpmath.mp.dps = 20
+    for k in (1, 2, 4, 5):
+        expected = mpmath.gamma(k) * mpmath.cos(k * mpmath.atan(1.5)) / (1 + mpmath.mpf(1.5)**2)**(mpmath.mpf(k) / 2)
+        _close(value, {p: Integer(k), q: Rational(3, 2)}, expected)
+        _close(value, {p: Integer(k), q: Rational(-3, 2)}, expected)
 
 
 # ---------------------------------------------------------------------------

@@ -33,6 +33,10 @@ remove public functions. Breaking changes are listed here when they happen.
   `a**v*uppergamma(-v, a)` (it had `lowergamma(v*exp_polar(I*pi), a)`):
   `meijerint.upper_gamma_sums` makes the polar orders of the incomplete gamma
   functions plain and writes `gamma(s) - lowergamma(s, z)` as `uppergamma(s, z)`.
+- `marichev.tidy` no longer takes a simplification which has poles the
+  value has not (the reflection formula's `sin(pi*a/2)*gamma(1 - a)` in a
+  denominator), whatever its size: the integral of
+  `x**(a - 1)*exp(-x)*cos(b*x)` stays defined at the integers `a`.
 - Behaviour decisions (`docs/conventions.md`): `exp(-s*t)*asin(t)` over
   `(0, oo)` (the cut of `asin`) and the divergent `x**2*besselj(2, x)` and
   `cos(x)*Si(x)` over `(0, oo)` stay unevaluated.
