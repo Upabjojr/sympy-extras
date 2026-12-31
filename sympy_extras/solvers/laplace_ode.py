@@ -66,7 +66,7 @@ Eq(y(t), C1*(2*exp(t) - 1)*exp(-2*t) + C2*(exp(t) - 1)*exp(-2*t) + (exp(t) - E)*
 from __future__ import annotations
 
 from math import factorial
-from typing import Final, Mapping, Optional, Sequence
+from typing import Callable, Final, Mapping, Optional, Sequence, Union
 
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
@@ -75,10 +75,11 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import AppliedUndef, Derivative, diff, expand
 from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import I, Integer
+from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.trigonometric import cos, sin
-from sympy_extras.functions.special.delta_functions import dirac_delta, heaviside
+from sympy_extras.functions.special.delta_functions import DiracDelta, dirac_delta, heaviside
 from sympy_extras.settings import settings
 
 from .distributional import Mass, StepForm, family, step_form, _compare, _tidy, _written
@@ -316,8 +317,18 @@ def _inverse(terms: Sequence[Shifted], s: Symbol, t: Symbol) -> Optional[Expr]:
         if a == _ZERO:
             parts.append(r)
             continue
-        shifted = _expr(r._xreplace_evaluated({t: t - a}))
-        parts.append(mul(shifted, heaviside(t - a)))
+        # (a mass delta^(k)(t - a) is not cut by the step at its own point: the bug, the transform s*exp(-s)/(s + 1)
+        # gave DiracDelta(t - 1)*Heaviside(t - 1), for DiracDelta(t - 1) - exp(1 - t)*Heaviside(t - 1))
+        masses: list[Expr] = []
+        smooth: list[Expr] = []
+        for term in Add.make_args(r):
+            if not isinstance(term, Expr):
+                return None
+            shifted = _expr(term._xreplace_evaluated({t: t - a}))
+            (masses if term.has(DiracDelta) else smooth).append(shifted)
+        parts.extend(masses)
+        if smooth:
+            parts.append(mul(add(*smooth), heaviside(t - a)))
     return add(*parts)
 
 
@@ -554,7 +565,69 @@ def dsolve_laplace(equation: Basic, f: AppliedUndef, ics: Optional[Mapping[Basic
     parsed = _linear_parts(e, [f], t)
     like = _ZERO if parsed is None else -parsed[1]
     constants = _new_constants(found, {s.name for s in e.free_symbols if isinstance(s, Symbol)})
-    return Eq(f, _presented(found[0], t, like, constants))
+    value = _presented(found[0], t, like, constants)
+    cased = _parameter_cases([value], [e], ics, t, constants,
+                             lambda es, at_ics: _values_of(dsolve_laplace(es[0], f, at_ics)))
+    return Eq(f, cased[0])
+
+
+def _values_of(found: Union[Eq, list[Eq], None]) -> Optional[list[Expr]]:
+    """The right-hand sides of a solution or of a family."""
+    if found is None:
+        return None
+    equations = found if isinstance(found, list) else [found]
+    if not all(isinstance(q.rhs, Expr) for q in equations):
+        return None
+    return [_expr(q.rhs) for q in equations]
+
+
+def _parameter_cases(values: list[Expr], equations: Sequence[Expr], ics: Optional[Mapping[Basic, ExprLike]],
+                     t: Symbol, constants: Sequence[Symbol],
+                     again: Callable[[list[Expr], Optional[dict[Basic, ExprLike]]], Optional[list[Expr]]]
+                     ) -> list[Expr]:
+    """The solution with a case of its own, first, for each isolated real
+    value of the parameters (of the equations and of the initial values)
+    where it is undefined (``(1 - cos(a*(t - 1)))/a**2`` at ``a = 0``),
+    solved again there (:func:`~sympy_extras._special_values.special_points`);
+    the generic solution alone when there is none, or when a case is not
+    solved."""
+    from sympy_extras._special_values import point_condition, special_points, undefined_at
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    names = {c.name for c in constants}
+    symbols: set[Symbol] = set()
+    for e in equations:
+        symbols |= {s for s in e.free_symbols if isinstance(s, Symbol)}
+    for value in (ics or {}).values():
+        symbols |= {s for s in to_expr(value).free_symbols if isinstance(s, Symbol)}
+    parameters = sorted((s for s in symbols if s != t and s.name not in names), key=lambda s: s.name)
+    if not parameters:
+        return values
+    points: list[dict[Symbol, Expr]] = []
+    for value in values:
+        for point in special_points(value, parameters, seconds=settings.timeout/10 if settings.timeout else None):
+            if any(v.has(t) for v in point.values()) or point in points:
+                continue
+            if undefined_at(value, point):
+                points.append(dict(point))
+    if not points:
+        return values
+    cases: list[tuple[list[Expr], Boolean]] = []
+    for point in points:
+        rule: dict[Basic, Basic] = {k: v for k, v in point.items()}
+        at_equations = [_expr(e._xreplace_evaluated(rule)) for e in equations]
+        at_ics: Optional[dict[Basic, ExprLike]] = None
+        if ics is not None:
+            at_ics = {k: _expr(to_expr(v)._xreplace_evaluated(rule)) for k, v in ics.items()}
+        found = again(at_equations, at_ics)
+        if found is None or len(found) != len(values):
+            return values
+        cases.append((found, point_condition(point)))
+    out: list[Expr] = []
+    for j, value in enumerate(values):
+        pairs: list[tuple[Expr, Boolean]] = [(found[j], condition) for found, condition in cases]
+        pairs.append((value, true))
+        out.append(piecewise(*pairs))
+    return out
 
 
 def dsolve_laplace_system(equations: Sequence[Basic], functions: Sequence[AppliedUndef],
@@ -597,4 +670,7 @@ def dsolve_laplace_system(equations: Sequence[Basic], functions: Sequence[Applie
             rests.append(-parsed[1])
     like = add(*rests)
     constants = _new_constants(found, {s.name for e in es for s in e.free_symbols if isinstance(s, Symbol)})
-    return [Eq(f, _presented(value, t, like, constants)) for f, value in zip(functions, found)]
+    values = [_presented(value, t, like, constants) for value in found]
+    cased = _parameter_cases(values, es, ics, t, constants,
+                             lambda at, at_ics: _values_of(dsolve_laplace_system(at, functions, at_ics)))
+    return [Eq(f, value) for f, value in zip(functions, cased)]

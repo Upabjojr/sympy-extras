@@ -53,24 +53,218 @@ def _rhs(solutions: list[Eq]) -> list[Expr]:
 # ---------------------------------------------------------------------------
 # solutions lost: the equations of the constants not solved, [] taken for a proof
 
-def test_coth_family_at_a_pole():
+def test_coth_family_at_a_pole() -> None:
     # y' = y**2 - 1 has the family 1/tanh(C1 - x): y(0) = 0 needs tanh(C1) infinite, C1 = I*pi/2; [] before
     found = _rhs(solve_ode(y.diff(x) - y**2 + 1, y, ics={f(0): 0}))
     assert len(found) == 1 and _same(found[0], -tanh(x))
 
 
-def test_autonomous_second_order_cot_family():
+def test_autonomous_second_order_cot_family() -> None:
     # y'' = 2*y*y' (y' = y**2 + c): the family -C1/tan(C1*(C2 + x)); y(0) = 0, y'(0) = 1 is tan(x); [] before
     found = _rhs(solve_ode(y.diff(x, 2) - 2*y*y.diff(x), y, ics={f(0): 0, d(1, 0): 1}))
     assert len(found) == 1 and _same(found[0], tan(x))
 
 
-def test_unique_problem_never_empty():
+def test_unique_problem_never_empty() -> None:
     # an initial value problem analytic at its point has a solution (Cauchy): not finding it is no proof of none
     from sympy_extras.functions import exp
     from sympy_extras.solvers.ivp import apply_conditions
     C1 = Symbol('C1')
     # (a family which misses the solution tan(x) of y' = 1 + y**2 through y(0) = 0, standing for a solver
     # whose family has no member through the point: [] before)
-    with raises(NotImplementedError):
-        apply_conditions([Eq(y, exp(C1) + x)], y.diff(x) - 1 - y**2, y, {f(0): 0})
+    raises(NotImplementedError, lambda: apply_conditions([Eq(y, exp(C1) + x)], y.diff(x) - 1 - y**2, y, {f(0): 0}))
+
+
+# ---------------------------------------------------------------------------
+# branches of a multivalued general solution: the branch through the point, with the condition on the data
+
+def _decided(rhs: Expr, values: dict[Symbol, Expr]) -> Optional[Expr]:
+    """The value of a ``Piecewise`` in the parameters at ``values``
+    (``None`` for ``nan``: no solution there)."""
+    from sympy_extras.core.logic import BooleanTrue
+    from sympy_extras.core.numbers import nan
+    from sympy_extras.functions import Piecewise
+    e = rhs.subs(values)
+    if isinstance(e, Piecewise):
+        for p in e.args:
+            if isinstance(p.cond, BooleanTrue):
+                e = p.expr
+                break
+        else:
+            raise AssertionError("undecided %s" % (e,))
+    return None if e == nan else e
+
+
+def _solutions_at(found: list[Eq], values: dict[Symbol, Expr]) -> list[Expr]:
+    out: list[Expr] = []
+    for rhs in _rhs(found):
+        v = _decided(rhs, values)
+        if v is not None:
+            out.append(v)
+    return out
+
+
+def test_branch_with_symbolic_initial_value() -> None:
+    # y' = x/y with y(0) = c: sqrt(c**2 + x**2) was returned for every c (checked at a positive c only)
+    from sympy_extras.core import I, Integer, sqrt
+    c = Symbol('c')
+    found = solve_ode(y.diff(x) - x/y, y, ics={f(0): c})
+    for value, expected in [(Integer(2), [sqrt(x**2 + 4)]), (Integer(-2), [-sqrt(x**2 + 4)]),
+                            (I, [sqrt(x**2 - 1)]), (-I, [-sqrt(x**2 - 1)]), (Integer(0), [x, -x])]:
+        got = _solutions_at(found, {c: value})
+        assert len(got) == len(expected), (value, got)
+        assert all(any(_same(g, e) for g in got) for e in expected), (value, got)
+
+
+def test_branch_with_real_initial_value() -> None:
+    # with a real datum the condition is its sign; y' = y**3 with y(0) = c is c/sqrt(1 - 2*c**2*x), 0 at c = 0
+    from sympy_extras.core import Integer, sqrt
+    c = Symbol('c', real=True)
+    found = solve_ode(y.diff(x) - y**3, y, ics={f(0): c})
+    assert len(found) == 1
+    for value, expected in [(Integer(1), 1/sqrt(1 - 2*x)), (Integer(-1), -1/sqrt(1 - 2*x)), (Integer(0), Integer(0))]:
+        got = _solutions_at(found, {c: value})
+        assert len(got) == 1 and _same(got[0], expected, (Rational(1, 3), Rational(-2, 5))), (value, got)
+
+
+def test_symbolic_initial_value_undefined_member() -> None:
+    # y' = y**2 with y(0) = c: 1/(1/c - x) is undefined at c = 0, where the solution is 0
+    from sympy_extras.core import Integer
+    from sympy_extras.functions import Piecewise
+    c = Symbol('c')
+    found = _rhs(solve_ode(y.diff(x) - y**2, y, ics={f(0): c}))
+    assert len(found) == 1 and isinstance(found[0], Piecewise)
+    assert found[0].args[0].cond == Eq(c, 0) and found[0].args[0].expr == 0
+    assert _same(_decided(found[0], {c: Integer(3)}) or Integer(0), 3/(1 - 3*x), (Rational(1, 5), Rational(-2, 5)))
+
+
+def test_point_on_the_branch_locus() -> None:
+    # y*y' = x with y(0) = 0: +-sqrt(x**2) (that is +-Abs(x), not differentiable at 0) before; x and -x
+    found = _rhs(solve_ode(y*y.diff(x) - x, y, ics={f(0): 0}))
+    assert len(found) == 2
+    assert any(_same(g, x) for g in found) and any(_same(g, -x) for g in found)
+
+
+def test_nonunique_problem_keeps_the_constant_solution() -> None:
+    # y' = 3*y**(2/3) with y(0) = 0: x**3 only before; the solution 0 was lost
+    found = _rhs(solve_ode(y.diff(x) - 3*y**Rational(2, 3), y, ics={f(0): 0}))
+    assert 0 in found and any(_same(g, x**3, (Rational(1, 3), Rational(3, 7))) for g in found)
+
+
+# ---------------------------------------------------------------------------
+# conditions at a singular point where the exponents are symbolic: cases on their real parts
+
+def test_symbolic_exponent_at_singular_point() -> None:
+    # x*y' = k*y with y(0) = 0: 0 before; every C1*x**k for re(k) > 0
+    from sympy_extras.core import Integer
+    from sympy_extras.functions import Piecewise
+    k = Symbol('k')
+    found = _rhs(solve_ode(x*y.diff(x) - k*y, y, ics={f(0): 0}))
+    assert len(found) == 1 and isinstance(found[0], Piecewise)
+    C1 = Symbol('C1')
+    assert _decided(found[0], {k: Integer(2)}) == C1*x**2
+    assert _decided(found[0], {k: Rational(1, 2)}) == C1*x**Rational(1, 2)
+    assert _decided(found[0], {k: Integer(-1)}) == 0
+    assert _decided(found[0], {k: Integer(0)}) == 0
+
+
+def test_euler_equation_symbolic_exponents() -> None:
+    # x**2*y'' + x*y' - k**2*y = 0: C1*x**k + C2/x**k; y(0) = 0 keeps the part which tends to 0
+    from sympy_extras.core import I, Integer
+    k = Symbol('k')
+    C1 = Symbol('C1')
+    found = _rhs(solve_ode(x**2*y.diff(x, 2) + x*y.diff(x) - k**2*y, y, ics={f(0): 0}))
+    assert len(found) == 1
+    assert _decided(found[0], {k: Integer(2)}) == C1*x**2
+    assert _decided(found[0], {k: Integer(-2)}) == C1*x**2
+    assert _decided(found[0], {k: Integer(0)}) == 0
+    assert _decided(found[0], {k: I}) == 0
+    # y(0) = 1: only k = 0 (the constant 1)
+    found = _rhs(solve_ode(x**2*y.diff(x, 2) + x*y.diff(x) - k**2*y, y, ics={f(0): 1}))
+    assert _decided(found[0], {k: Integer(0)}) == 1 and _decided(found[0], {k: Integer(3)}) is None
+    # a condition on the derivative: x*y' = k*y with y'(0) = 1 is x at k = 1, and has no solution otherwise
+    found = _rhs(solve_ode(x*y.diff(x) - k*y, y, ics={d(1, 0): 1}))
+    assert _decided(found[0], {k: Integer(1)}) == x
+    assert all(_decided(found[0], {k: v}) is None for v in (Integer(0), Integer(2), Rational(1, 2), Integer(-1)))
+
+
+def test_symbolic_rate_at_infinity() -> None:
+    # y'' = k**2*y with y(0) = 1, y(oo) = 0: NotImplementedError before; exp(-k*x) for re(k) > 0,
+    # exp(k*x) for re(k) < 0, no solution on the imaginary axis
+    from sympy_extras.core import I, Integer, oo
+    from sympy_extras.functions import exp
+    k = Symbol('k')
+    found = _rhs(solve_ode(y.diff(x, 2) - k**2*y, y, ics={f(0): 1, f(oo): 0}))
+    assert len(found) == 1
+    assert _same(_decided(found[0], {k: Integer(2)}) or Integer(0), exp(-2*x))
+    assert _same(_decided(found[0], {k: Integer(-2)}) or Integer(0), exp(-2*x))
+    assert _decided(found[0], {k: Integer(0)}) is None and _decided(found[0], {k: I}) is None
+
+
+# ---------------------------------------------------------------------------
+# conditions written at a symbolic point
+
+def test_derivative_condition_at_a_symbol() -> None:
+    # y(x).diff(x).subs(x, k) is Derivative(y(k), k): ValueError before
+    from sympy_extras.core import Integer, pi
+    from sympy_extras.functions import cos, sin
+    k, L = Symbol('k'), Symbol('L')
+    found = _rhs(solve_ode(y.diff(x, 2) + y, y, ics={f(0): 0, y.diff(x).subs(x, k): 1}))
+    assert len(found) == 1
+    assert _same(_decided(found[0], {k: Integer(1)}) or Integer(0), sin(x)/cos(1))
+    assert _decided(found[0], {k: pi/2}) is None
+    found = _rhs(solve_ode(y.diff(x, 2) + y, y, ics={d(1, 0): 0, y.diff(x).subs(x, L): 0}))
+    C1 = Symbol('C1')
+    assert _decided(found[0], {L: pi}) == C1*cos(x) and _decided(found[0], {L: Integer(1)}) == 0
+
+
+# ---------------------------------------------------------------------------
+# the Laplace transform method
+
+def test_laplace_mass_not_cut_by_its_step() -> None:
+    # y' + y = DiracDelta'(t - 1): DiracDelta(t - 1)*Heaviside(t - 1) before (a mass times the step at its point)
+    from sympy_extras.functions import DiracDelta, Heaviside, exp
+    from sympy_extras.solvers.laplace_ode import dsolve_laplace
+    t = Symbol('t')
+    w = Function('w')(t)
+    found = dsolve_laplace(w.diff(t) + w - DiracDelta(t - 1).diff(t), w, {w.subs(t, 0): 0})
+    assert found is not None
+    assert found.rhs == DiracDelta(t - 1) - exp(1 - t)*Heaviside(t - 1)
+
+
+def test_laplace_parameter_cases() -> None:
+    # y'' + a**2*y = Heaviside(t - 1): the generic solution divides by a**2; nan at a = 0 before
+    from sympy_extras.core import Integer
+    from sympy_extras.functions import Heaviside, Piecewise, cos
+    from sympy_extras.solvers.laplace_ode import dsolve_laplace
+    t, a = Symbol('t'), Symbol('a')
+    w = Function('w')(t)
+    found = dsolve_laplace(w.diff(t, 2) + a**2*w - Heaviside(t - 1), w, {w.subs(t, 0): 0, w.diff(t).subs(t, 0): 0})
+    assert found is not None
+    rhs = found.rhs
+    assert isinstance(rhs, Piecewise) and rhs.args[0].cond == Eq(a, 0)
+    assert rhs.args[0].expr == (t - 1)**2*Heaviside(t - 1)/2
+    generic = rhs.args[1].expr
+    assert isinstance(generic, Expr)
+    for p in (Rational(3, 2), Rational(5, 2)):
+        v = _value((generic - (1 - cos(a*(t - 1)))/a**2).subs({a: Integer(3), t: p}))
+        assert v is not None and abs(v) < 1e-20
+
+
+# ---------------------------------------------------------------------------
+# eigenvalue problems
+
+def test_eigenfunctions_written_with_sqrt_lam() -> None:
+    # y'' + lam*y = 0, y(0) = y(pi) = 0: C1*sinh(x*sqrt(-lam)) where I*sqrt(-lam) is an integer before
+    from sympy_extras.core import Integer, pi, sqrt
+    from sympy_extras.functions import Piecewise, sin
+    from sympy_extras.sets.fancysets import Integers
+    from sympy_extras.sets.sets import Contains
+    lam = Symbol('lam')
+    C1 = Symbol('C1')
+    found = _rhs(solve_ode(y.diff(x, 2) + lam*y, y, ics={f(0): 0, f(pi): 0}))
+    assert len(found) == 1 and isinstance(found[0], Piecewise)
+    assert found[0].args[1].expr == C1*sin(sqrt(lam)*x)
+    assert found[0].args[1].cond == Contains(sqrt(lam), Integers)
+    assert _decided(found[0], {lam: Integer(4)}) == C1*sin(2*x)
+    assert _decided(found[0], {lam: Integer(2)}) == 0
