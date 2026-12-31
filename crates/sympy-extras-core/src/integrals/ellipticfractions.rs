@@ -2718,6 +2718,335 @@ pub fn zeros_on_interval(
 }
 
 // ---------------------------------------------------------------------------
+// Signs on an interval with algebraic ends, and where they change
+// (integration round 32, task EL: the regions of a parameter)
+
+/// An end of an open interval of the parameter: a real algebraic number,
+/// `None` at infinity (`Bound`).
+pub type Bound = Option<Algebraic>;
+
+/// `f` with integer coefficients, primitive, the leading one positive (a
+/// minimal polynomial of [`Algebraic`] when `f` is irreducible)
+/// (`_integer_polynomial`).
+fn integer_polynomial(f: &[Rat]) -> Vec<Int> {
+    let mut denominator: Int = Int::from(1);
+    for c in f {
+        denominator = crate::numbers::lcm(&denominator, &denom(c));
+    }
+    let integers: Vec<Int> = f.iter().map(|c| numer(c) * (&denominator / denom(c))).collect();
+    let mut content: Int = Int::ZERO;
+    for n in &integers {
+        content = crate::numbers::gcd(&content, n);
+    }
+    if content == Int::ZERO {
+        return integers;
+    }
+    if integers[0] < Int::ZERO {
+        content = -content;
+    }
+    integers.iter().map(|n| n / &content).collect()
+}
+
+/// The distinct real numbers in increasing order (`_increasing`).
+pub fn increasing(values: &[Algebraic]) -> PolyResult<Vec<Algebraic>> {
+    let mut result: Vec<Algebraic> = Vec::new();
+    'values: for value in values {
+        let mut position: usize = 0;
+        for other in &result {
+            match value.compare(other)? {
+                0 => continue 'values,
+                order if order > 0 => position += 1,
+                _ => {}
+            }
+        }
+        result.insert(position, value.clone());
+    }
+    Ok(result)
+}
+
+/// Whether `lower < point < upper`.
+pub fn is_between(point: &Algebraic, lower: &Bound, upper: &Bound) -> PolyResult<bool> {
+    if let Some(l) = lower {
+        if l.compare(point)? >= 0 {
+            return Ok(false);
+        }
+    }
+    if let Some(u) = upper {
+        if point.compare(u)? >= 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The distinct real roots of the `polynomials` (rational coefficients,
+/// highest degree first) in the open interval `(lower, upper)`, in
+/// increasing order, as exact real algebraic numbers (an irreducible factor
+/// and an isolating interval each) (`real_roots_between`).
+pub fn real_roots_between(polynomials: &[Vec<Rat>], lower: &Bound, upper: &Bound) -> PolyResult<Vec<Algebraic>> {
+    let mut found: Vec<Algebraic> = Vec::new();
+    let mut seen: HashSet<Vec<Int>> = HashSet::new();
+    for polynomial in polynomials {
+        if dup_degree(polynomial) < 1 {
+            continue;
+        }
+        for (factor, _multiplicity) in dup_qq_factor(polynomial, &QQ)?.1 {
+            let integers: Vec<Int> = integer_polynomial(&factor);
+            if !seen.insert(integers.clone()) {
+                continue;
+            }
+            let mut roots: Vec<Algebraic> = Vec::new();
+            if integers.len() == 2 {
+                roots.push(Algebraic::from_rational(&crate::numbers::rat_from_parts(
+                    -&integers[1],
+                    integers[0].clone(),
+                )));
+            } else {
+                let coefficients: Vec<Rat> = integers.iter().map(|c| Rat::from(c.clone())).collect();
+                for interval in dup_isolate_real_roots_sqf(&coefficients, None) {
+                    roots.push(Algebraic::real(integers.clone(), interval));
+                }
+            }
+            for root in roots {
+                if is_between(&root, lower, upper)? {
+                    found.push(root);
+                }
+            }
+        }
+    }
+    increasing(&found)
+}
+
+fn floor(q: &Rat) -> Int {
+    crate::numbers::div_floor(&numer(q), &denom(q))
+}
+
+/// The rational number with the least denominator in the open interval `(p,
+/// q)`, `p < q`, the one of least modulus among them (by continued fractions)
+/// (`_simplest_between`).
+fn simplest_between(p: &Rat, q: &Rat) -> Rat {
+    if *p < Rat::ZERO && Rat::ZERO < *q {
+        return Rat::ZERO;
+    }
+    if *q <= Rat::ZERO {
+        return -simplest_between(&-q, &-p);
+    }
+    let one: Rat = Rat::from(Int::from(1));
+    let n: Rat = Rat::from(floor(p));
+    if &n + &one < *q {
+        return &n + &one;
+    }
+    if *p == n {
+        return &n + &one / Rat::from(floor(&(&one / (q - &n))) + Int::from(1));
+    }
+    &n + &one / simplest_between(&(&one / (q - &n)), &(&one / (p - &n)))
+}
+
+/// A simple rational number inside the open interval `(lower, upper)` (not
+/// empty), away from its ends: in the middle third of a bounded interval, at a
+/// distance of one at least from the end of an unbounded one, `0` when it can
+/// be (`rational_between`).
+pub fn rational_between(lower: &Bound, upper: &Bound) -> PolyResult<Rat> {
+    let one: Int = Int::from(1);
+    match (lower, upper) {
+        (None, None) => Ok(Rat::ZERO),
+        (None, Some(upper)) => {
+            let (low, _) = upper.real_interval()?;
+            Ok(Rat::from(std::cmp::min(Int::ZERO, floor(&low) - one)))
+        }
+        (Some(lower), None) => {
+            let (_, high) = lower.real_interval()?;
+            Ok(Rat::from(std::cmp::max(Int::ZERO, floor(&high) + one)))
+        }
+        (Some(lower), Some(upper)) => loop {
+            crate::timeout::check()?;
+            let (_, below) = lower.real_interval()?;
+            let (above, _) = upper.real_interval()?;
+            if below < above {
+                let third: Rat = (&above - &below) / Rat::from(Int::from(3));
+                return Ok(simplest_between(&(&below + &third), &(&above - &third)));
+            }
+            lower.refine_real()?;
+            upper.refine_real()?;
+        },
+    }
+}
+
+/// Whether `e` is defined and not zero at the real algebraic `root` of the
+/// parameter: evaluated there (a rational root) or next to it, at two working
+/// precisions which must agree (as [`undefined_at`]) (`_defined_at`).
+fn defined_at(e: &Basic, parameter: &Basic, root: &Algebraic, squares: &[(Basic, Basic)]) -> PolyResult<bool> {
+    let (low, high, _, _) = root.enclosure(&root_width())?;
+    let point: Rat = (low + high) / Rat::from(Int::from(2));
+    let value: Option<f64> = value_at(e, parameter, &point, squares, 4 * SIGN_PRECISION)?;
+    let again: Option<f64> = value_at(e, parameter, &point, squares, 8 * SIGN_PRECISION)?;
+    Ok(match (value, again) {
+        (Some(value), Some(again)) => {
+            !(value.abs() < LEAST || value.abs() > 1.0 / LEAST || (value - again).abs() > 1e-9 * value.abs())
+        }
+        _ => false,
+    })
+}
+
+/// A sign on an interval of the parameter and the points where it changes
+/// (the answer of [`region_sign`]).
+#[derive(Debug, Clone)]
+pub struct RegionSign {
+    pub sign: Option<i64>,
+    pub points: Vec<Algebraic>,
+}
+
+impl RegionSign {
+    fn undecided() -> RegionSign {
+        RegionSign {
+            sign: None,
+            points: Vec::new(),
+        }
+    }
+}
+
+/// The key of the signs of [`region_sign`]: the function, the parameter, the
+/// radicals and the minimal polynomials of the ends (the ends themselves are
+/// compared by [`same_bound`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RegionKey {
+    e: Basic,
+    parameter: Basic,
+    lower: Option<Vec<Int>>,
+    upper: Option<Vec<Int>>,
+    squares: Vec<(Basic, Basic)>,
+}
+
+/// A known answer of [`region_sign`] with the ends of its interval.
+struct KnownRegion {
+    lower: Bound,
+    upper: Bound,
+    found: RegionSign,
+}
+
+thread_local! {
+    /// The answers of [`region_sign`] (`_REGION_SIGNS`).
+    static REGION_SIGNS: RefCell<HashMap<RegionKey, Vec<KnownRegion>>> = RefCell::new(HashMap::new());
+}
+
+/// Whether two ends are equal.
+fn same_bound(a: &Bound, b: &Bound) -> PolyResult<bool> {
+    match (a, b) {
+        (None, None) => Ok(true),
+        (Some(a), Some(b)) => a.equals(b),
+        _ => Ok(false),
+    }
+}
+
+/// The sign of `e` on the open interval `(lower, upper)` of the real
+/// `parameter`, whose ends are real algebraic numbers, and the points of the
+/// interval where it changes: the sign `1`, `-1` or `0` (zero everywhere) off
+/// the points, or [`VARIES`], and the points (exact real algebraic numbers, in
+/// increasing order) at which `e` vanishes, is not defined, or takes different
+/// signs on the two sides; `None` without points when this function does not
+/// tell. `e` and `squares` are as for [`sign_on_interval`], whose method this
+/// is: the sign is constant between consecutive real roots of the critical
+/// polynomials of `e` and is read at a rational point there; at a root it is
+/// evaluated (next to it, at two precisions, for an irrational one)
+/// (`region_sign`).
+pub fn region_sign(
+    e: &Basic,
+    parameter: &Basic,
+    lower: &Bound,
+    upper: &Bound,
+    squares: &[(Basic, Basic)],
+) -> PolyResult<RegionSign> {
+    let key: RegionKey = RegionKey {
+        e: e.clone(),
+        parameter: parameter.clone(),
+        lower: lower.as_ref().map(Algebraic::minpoly),
+        upper: upper.as_ref().map(Algebraic::minpoly),
+        squares: squares.to_vec(),
+    };
+    let known: Option<RegionSign> = REGION_SIGNS.with(|signs| -> PolyResult<Option<RegionSign>> {
+        for known in signs.borrow().get(&key).into_iter().flatten() {
+            if same_bound(&known.lower, lower)? && same_bound(&known.upper, upper)? {
+                return Ok(Some(known.found.clone()));
+            }
+        }
+        Ok(None)
+    })?;
+    if let Some(found) = known {
+        return Ok(found);
+    }
+    let found: RegionSign = region_sign_(e, parameter, lower, upper, squares)?;
+    REGION_SIGNS.with(|signs| {
+        let mut signs = signs.borrow_mut();
+        if signs.len() > 512 {
+            signs.clear();
+        }
+        signs.entry(key).or_default().push(KnownRegion {
+            lower: lower.clone(),
+            upper: upper.clone(),
+            found: found.clone(),
+        });
+    });
+    Ok(found)
+}
+
+/// [`region_sign`], computed (`_region_sign`).
+fn region_sign_(
+    e: &Basic,
+    parameter: &Basic,
+    lower: &Bound,
+    upper: &Bound,
+    squares: &[(Basic, Basic)],
+) -> PolyResult<RegionSign> {
+    if let (Some(l), Some(u)) = (lower, upper) {
+        if l.compare(u)? >= 0 {
+            return Ok(RegionSign::undecided());
+        }
+    }
+    let found = match critical_of(FunctionConstants::new(RationalConstants::new(), parameter), squares, e) {
+        Ok(found) => found,
+        Err(err) if failure(&err) => return Ok(RegionSign::undecided()),
+        Err(err) => return Err(err),
+    };
+    let Some(found) = found else {
+        return Ok(RegionSign::undecided());
+    };
+    if found.zero {
+        return Ok(RegionSign {
+            sign: Some(0),
+            points: Vec::new(),
+        });
+    }
+    let roots: Vec<Algebraic> = match real_roots_between(&found.polynomials, lower, upper) {
+        Ok(roots) => roots,
+        Err(err) if failure(&err) => return Ok(RegionSign::undecided()),
+        Err(err) => return Err(err),
+    };
+    let mut marks: Vec<Bound> = vec![lower.clone()];
+    marks.extend(roots.iter().cloned().map(Some));
+    marks.push(upper.clone());
+    let mut signs: Vec<i64> = Vec::new();
+    for ends in marks.windows(2) {
+        let point: Rat = rational_between(&ends[0], &ends[1])?;
+        let value: Option<f64> = value_at(e, parameter, &point, squares, SIGN_PRECISION)?;
+        let Some(value) = value.filter(|v| v.abs() >= LEAST) else {
+            return Ok(RegionSign::undecided());
+        };
+        signs.push(if value > 0.0 { 1 } else { -1 });
+    }
+    let mut points: Vec<Algebraic> = Vec::new();
+    for (i, root) in roots.iter().enumerate() {
+        if signs[i] != signs[i + 1] || !defined_at(e, parameter, root, squares)? {
+            points.push(root.clone());
+        }
+    }
+    let constant: bool = signs.iter().all(|sign| *sign == signs[0]);
+    Ok(RegionSign {
+        sign: Some(if constant { signs[0] } else { VARIES }),
+        points,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // The choice of the field
 
 /// The constants of `e` which are not rational numbers, symbols, sums,
@@ -2836,12 +3165,18 @@ pub struct AlgebraicRoot {
 /// `sqrt(N)` with `N` in the field. `algebraic` is a symbol standing for a
 /// root of a monic irreducible polynomial with rational coefficients: when
 /// it is the only symbol and there is no other constant, the field is the
-/// number field of that root (`constant_field`).
+/// number field of that root. Over several parameters the radicals are
+/// independent symbols unless `reduced` (then the field is `K(A_1)...(A_k)`
+/// with `A_i**2 = N_i` over the rational functions of the parameters, in which
+/// an element which is zero is seen to be: the maps of
+/// [`crate::integrals::elliptic_indefinite`] compare constants read at two
+/// points) (`constant_field`).
 pub fn constant_field(
     exprs: &[Basic],
     variables: &[Basic],
     squares: &[(Basic, Basic)],
     algebraic: Option<&AlgebraicRoot>,
+    reduced: bool,
 ) -> PolyResult<Box<dyn Fractions>> {
     let s: &Basic = variables.last().expect("a variable");
     let mut scanned: Vec<Basic> = exprs.to_vec();
@@ -2868,7 +3203,7 @@ pub fn constant_field(
         .cloned()
         .collect();
     parameters.sort_by_key(symbol_name);
-    if parameters.len() > 1 {
+    if parameters.len() > 1 && !reduced {
         // over several symbols the reduced forms modulo A**2 = N are the
         // larger ones (every inverse is rationalised): the radicals stay
         // symbols, as the parameters are
@@ -2910,4 +3245,42 @@ pub fn constant_field(
     every.extend(adjoined.iter().map(|(symbol, _)| symbol.clone()));
     every.extend(atoms);
     Ok(Box::new(TypedFractions::new(SymbolConstants::new(&every), s)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q(p: i64, d: i64) -> Rat {
+        crate::numbers::rat(p, d)
+    }
+
+    #[test]
+    fn simple_rational_numbers_inside_an_interval() {
+        assert_eq!(simplest_between(&q(-1, 2), &q(1, 3)), q(0, 1));
+        assert_eq!(simplest_between(&q(1, 3), &q(1, 2)), q(2, 5));
+        assert_eq!(simplest_between(&q(-1, 2), &q(-1, 3)), q(-2, 5));
+        assert_eq!(simplest_between(&q(2, 1), &q(9, 4)), q(11, 5));
+        assert_eq!(simplest_between(&q(1, 1), &q(3, 1)), q(2, 1));
+        let two: Algebraic = Algebraic::from_rational(&q(2, 1));
+        assert_eq!(rational_between(&None, &None).unwrap(), q(0, 1));
+        assert_eq!(rational_between(&Some(two.clone()), &None).unwrap(), q(3, 1));
+        assert_eq!(rational_between(&None, &Some(two.neg())).unwrap(), q(-3, 1));
+        let root: Algebraic = two.nth_root(2).unwrap();
+        assert_eq!(rational_between(&Some(root), &Some(two)).unwrap(), q(7, 4));
+    }
+
+    #[test]
+    fn the_real_roots_inside_an_interval() {
+        // x**2 - 8 and x - 2 below 2*sqrt(2)
+        let end: Algebraic = Algebraic::from_rational(&q(8, 1)).nth_root(2).unwrap();
+        let polynomials: [Vec<Rat>; 2] = [vec![q(1, 1), q(0, 1), q(-8, 1)], vec![q(1, 1), q(-2, 1)]];
+        let found = real_roots_between(&polynomials, &None, &Some(end)).unwrap();
+        let shown: Vec<String> = found.iter().map(|v| v.repr().unwrap()).collect();
+        assert_eq!(shown, ["Algebraic([1, 0, -8], -2.828427125)", "Algebraic([1, -2], 2)"]);
+        assert_eq!(
+            integer_polynomial(&[q(-1, 2), q(3, 4)]),
+            vec![Int::from(2), Int::from(-3)]
+        );
+    }
 }

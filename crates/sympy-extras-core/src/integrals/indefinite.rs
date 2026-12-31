@@ -2,13 +2,15 @@
 //! every antiderivative checked before it is returned. The typed methods
 //! are tried in a fixed order (the Bessel functions of the second kind of
 //! integer order in Struve functions, rational functions, radicals of a
-//! quadratic, exponentials, trigonometric products, the Risch algorithm,
+//! quadratic (as sums over the roots of a residue polynomial when it has
+//! degree three or more), exponentials, trigonometric products, the Risch algorithm,
 //! Cherry's error functions and logarithmic integrals, the dilogarithms of
 //! Baddoura's algorithm and the polylogarithms of a power of a logarithm of a
 //! linear function times a rational function with linear factors, Trager's,
 //! the binomial differentials, Legendre's elliptic integrals of
 //! trigonometric functions and of the root of a cubic or quartic, the
-//! rewritten forms and the
+//! integration by parts of an inverse function with an elliptic or special
+//! rest, the rewritten forms and the
 //! substitutions, the heuristic Risch integrator, `manualintegrate`, the
 //! Meijer G-function route), and a candidate `F` is returned only when
 //! `F' - f` cancels, vanishes in the elementary tower, simplifies to zero
@@ -32,7 +34,6 @@ use crate::core::symbol::Dummy;
 use crate::error::{PolyError, PolyResult};
 use crate::integrals::risch::error_functions::erf_antiderivative;
 use crate::integrals::risch::logarithmic_integrals::li_antiderivative;
-use crate::integrals::risch::polylogarithms::dilog_antiderivative;
 use crate::random::PyRandom;
 
 pub use branches::{branch_nodes, BranchNode};
@@ -542,7 +543,7 @@ pub fn conjugate_logarithms(big_f: &Basic, x: &Basic) -> R {
 // the methods
 
 /// The names of the methods, in the order they are tried (`METHODS`).
-pub const METHODS: [&str; 25] = [
+pub const METHODS: [&str; 28] = [
     "derivatives",
     "cylinder functions",
     "hypergeometric",
@@ -550,6 +551,7 @@ pub const METHODS: [&str; 25] = [
     "tangent power",
     "exponential sinusoid",
     "rational",
+    "trager sums",
     "radicals",
     "exponential",
     "trigonometric",
@@ -563,6 +565,8 @@ pub const METHODS: [&str; 25] = [
     "binomial",
     "trigonometric elliptic",
     "elliptic",
+    "elliptic by parts",
+    "primitive by parts",
     "rewriting",
     "heurisch",
     "rewritten heurisch",
@@ -615,6 +619,22 @@ fn hyperbolic(f: &Basic) -> bool {
     has_heads(f, &HYPERBOLIC) && !has_heads(f, &INVERSE_HYPERBOLIC)
 }
 
+// WAVE28: owned by primitive (`crate::integrals::risch::polylogarithms::polylog_antiderivative`)
+fn polylog_antiderivative(_f: &Basic, _x: &Basic) -> OptR {
+    Err(crate::error::not_ported("polylog_antiderivative"))
+}
+
+// WAVE28: owned by primitive (`crate::integrals::primitive_parts::primitive_by_parts`)
+fn primitive_by_parts(_f: &Basic, _x: &Basic, _assumptions: &[Basic]) -> OptR {
+    Err(crate::error::not_ported("primitive_by_parts"))
+}
+
+// WAVE28: owned by exponential (`crate::integrals::risch::risch::risch_integrate_partial`)
+fn risch_integrate_partial(_f: &Basic, _x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    Err(crate::error::not_ported("risch_integrate_partial"))
+}
+
+/// An antiderivative of `f` by the method `name` of [`METHODS`], not checked.
 fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
     match name {
         "derivatives" => derivatives(f, x, assumptions),
@@ -681,17 +701,18 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
             // polylogarithms (the bug: log(t)/(t**2 - 1) had no antiderivative, and log(1 - a*t)/t had
             // -polylog(2, a*t*exp_polar(2*I*pi)), the form of the Meijer route on the Riemann surface of the
             // logarithm) (`_polylogarithms`)
-            const INVERSE: [Function; 5] = [
+            const INVERSE: [Function; 6] = [
                 Function::Log,
                 Function::Atan,
                 Function::Acot,
                 Function::Atanh,
                 Function::Acoth,
+                Function::PolyLog,
             ];
             if has_heads(f, &INVERSE) {
                 // Baddoura's decision procedure for elementary functions and dilogarithms (integration round 31,
-                // task S3)
-                let found: Option<Basic> = attempt(budget(), || dilog_antiderivative(f, x))?.flatten();
+                // task S3), then the polylogarithms of higher weight (round 32, task PL)
+                let found: Option<Basic> = attempt(budget(), || polylog_antiderivative(f, x))?.flatten();
                 if found.is_some() {
                     return Ok(found);
                 }
@@ -707,6 +728,10 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
         }
         "heurisch" => Ok(attempt(budget(), || crate::integrals::heurisch::heurisch_cases(f, x))?.flatten()),
         "trager" => Ok(attempt(budget(), || crate::integrals::trager::trager_antiderivative(f, x))?.flatten()),
+        // a square root of a linear or quadratic radicand over QQ times a rational function with a denominator factor
+        // of degree 3 or more, as a RootSum of logarithms instead of nested radicals (integration round 32, task TR)
+        // (`_trager_sums`)
+        "trager sums" => Ok(attempt(budget(), || crate::integrals::trager::rootsum_antiderivative(f, x))?.flatten()),
         "binomial" => Ok(attempt(budget(), || {
             crate::integrals::algebraic::binomial_hypergeometric_antiderivative(f, x)
         })?
@@ -723,6 +748,16 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
             crate::integrals::elliptic_indefinite::elliptic_antiderivative(f, x, assumptions)
         })?
         .flatten()),
+        // A(x)*T(u(x)) by parts, T an inverse trigonometric or hyperbolic function or a logarithm, when the rest is an
+        // elliptic integral (integration round 32, task EL) (`_elliptic_by_parts`)
+        "elliptic by parts" => Ok(attempt(long_budget(), || {
+            crate::integrals::elliptic_indefinite::elliptic_by_parts(f, x, assumptions)
+        })?
+        .flatten()),
+        // the elementary part of the Risch algorithm plus a remainder in special functions, for logarithms and inverse
+        // trigonometric or hyperbolic functions times algebraic functions (integration round 32, task RTL)
+        // (`_primitive_by_parts`)
+        "primitive by parts" => Ok(attempt(long_budget(), || primitive_by_parts(f, x, assumptions))?.flatten()),
         "rewriting" => rewriting(f, x, assumptions),
         "rewritten heurisch" => rewritten_heurisch(f, x, assumptions),
         "manual" => {
@@ -1495,11 +1530,23 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
     if let Some(with_order) = with_order_term(f, x, assumptions, special_values, sympy_style)? {
         return Ok(with_order);
     }
-    let Some(found) = verified_antiderivative(f, x, assumptions, None)? else {
-        return crate::integrals::integral::integral(f, x, None);
+    let found: Basic = match verified_antiderivative(f, x, assumptions, None)? {
+        Some((found, _)) => found,
+        None => {
+            // the elementary part which the Risch algorithm splits off a
+            // nonelementary integral, and the rest by the methods or left
+            // unevaluated (integration round 32, task RX)
+            let Some(split) = risch_partial(f, x, assumptions)? else {
+                return crate::integrals::integral::integral(f, x, None);
+            };
+            if is_unevaluated(&split) {
+                return Ok(split);
+            }
+            split
+        }
     };
     if !special_values {
-        return Ok(found.0);
+        return Ok(found);
     }
     let mut parameters: Vec<Basic> = f.free_symbols().into_iter().filter(|s| s != x).collect();
     parameters.sort_by_key(symbol_name);
@@ -1528,7 +1575,7 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
         }
     };
     let value: R = crate::special_values::with_special_values_and_algebraic_points(
-        &found.0,
+        &found,
         &parameters,
         assumptions,
         &at_point,
@@ -1561,6 +1608,52 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
         None,
         false,
     )
+}
+
+/// When no method integrates `f`: `g + G` with `(g, h)` the split of
+/// `risch_integrate_partial` (`f == D(g) + h`, `h` proved to have no
+/// elementary integral) and `G` the antiderivative of `h` by the methods
+/// (special functions), checked against `f`; otherwise `g` plus the
+/// antiderivatives of the terms of `h` which the methods find (four terms at
+/// most) and the unevaluated `Integral` of the others; `None` when the Risch
+/// algorithm splits nothing off (`_risch_partial`).
+fn risch_partial(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
+    let split: Option<(Basic, Basic)> = attempt(budget(), || risch_integrate_partial(f, x))?.flatten();
+    let Some((g, h)) = split else {
+        return Ok(None);
+    };
+    let left_over = |e: &Basic| -> R { crate::integrals::integral::integral(e, x, None) };
+    if let Some((rest, _)) = verified_antiderivative(&h, x, assumptions, None)? {
+        let total: Basic = a2(&g, &rest)?;
+        if is_antiderivative(&total, f, x, assumptions)? == Some(true) {
+            return Ok(Some(total));
+        }
+    }
+    // the terms of h which the methods integrate (exp(x**2) in erfi), the
+    // others unevaluated
+    let terms: Vec<Basic> = crate::core::expr::terms_of(&h);
+    let mut found: Vec<Basic> = vec![g.clone()];
+    let mut left: Vec<Basic> = Vec::new();
+    if terms.len() > 1 && terms.len() <= 4 {
+        for term in terms {
+            match verified_antiderivative(&term, x, assumptions, None)? {
+                None => left.push(term),
+                Some((antiderivative, _)) => found.push(antiderivative),
+            }
+        }
+    }
+    if found.len() == 1 {
+        return a2(&g, &left_over(&h)?).map(Some);
+    }
+    if left.is_empty() {
+        let total: Basic = crate::core::add::add(&found)?;
+        if is_antiderivative(&total, f, x, assumptions)? == Some(true) {
+            return Ok(Some(total));
+        }
+        return a2(&g, &left_over(&h)?).map(Some);
+    }
+    found.push(left_over(&crate::core::add::add(&left)?)?);
+    crate::core::add::add(&found).map(Some)
 }
 
 #[cfg(test)]

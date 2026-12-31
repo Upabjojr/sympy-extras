@@ -1547,6 +1547,7 @@ pub fn legendre_reduction(reduction: &Reduction, assumptions: &[Basic]) -> OptR 
         std::slice::from_ref(s),
         &[],
         None,
+        false,
     )?;
     if *lower == int(0) && pole_at_zero(q, s, field.as_ref())? {
         return Ok(None);
@@ -3073,9 +3074,9 @@ fn complex_reduction(
             Some(known) => (known.field, known.images),
             None => {
                 let field: Rc<dyn Fractions> = Rc::from(if related {
-                    constant_field(&exprs, &variables, &mapping.squares, factors.algebraic.as_ref())?
+                    constant_field(&exprs, &variables, &mapping.squares, factors.algebraic.as_ref(), false)?
                 } else {
-                    constant_field(&exprs, &variables, &[], None)?
+                    constant_field(&exprs, &variables, &[], None, false)?
                 });
                 // the poles of G: the images of those of R, and t = -1 (x infinite)
                 let mut images: Vec<Basic> = vec![int(-1), int(1)];
@@ -4103,6 +4104,7 @@ fn two_pairs_reduction(
         std::slice::from_ref(&s),
         &[],
         None,
+        false,
     )?;
     let parts_ = TangentParts {
         field,
