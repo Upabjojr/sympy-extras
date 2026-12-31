@@ -8880,6 +8880,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "superelliptic" => crate::core_extra::superelliptic(&a)?,
+        "realparts" => crate::realparts_calls::realparts(&a)?,
+        "gaussian_laurent" => crate::realparts_calls::gaussian_laurent(&a)?,
         "manualintegrate" => {
             // (integrate, f, x) -> the antiderivative; (steps, f, x) -> the tree of the rule names
             use sympy_extras_core::integrals::manualintegrate as mi;
