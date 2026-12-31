@@ -298,15 +298,19 @@ def test_hypergeometric_function_at_one_only_where_it_converges() -> None:
 def test_no_unevaluated_limit_of_a_mellin_transform() -> None:
     # sin(a*x)*sin(b*x)/x over (0, oo) was the Limit at 1 of a Piecewise in
     # the variable of a Mellin transform, a value with -I*pi/2 besides
-    # log((a + b)/(a - b))/2 for |a| > |b|
+    # log((a + b)/(a - b))/2 for |a| > |b|. The value is compared as a
+    # number: which method answers first decides its form (log(3)/2 or the
+    # equal atanh(1/2)), so a structural comparison failed under load
+    from sympy_extras._numeric import reliable_value
     from sympy_extras.assumptions.facts import element
     from sympy_extras.core.limits import Limit
-    from sympy_extras.functions import log
     from sympy_extras.sets import Reals
     p, q = Symbol('p'), Symbol('q')
     value = definite_integral(sin(p * x) * sin(q * x) / x, (x, 0, oo), element(p, Reals) & element(q, Reals))
     assert not value.has(Limit), value
-    for at, expected in (({p: Integer(2), q: Integer(1)}, log(Integer(3)) / 2),
-                         ({p: Integer(-1), q: Rational(1, 2)}, -log(Integer(3)) / 2)):
+    for at, expected in (({p: Integer(2), q: Integer(1)}, mpmath.log(3) / 2),
+                         ({p: Integer(-1), q: Rational(1, 2)}, -mpmath.log(3) / 2)):
         found = value.subs(at)
-        assert found.has(Integral) or found == expected, (value, at, found)
+        if not found.has(Integral):
+            number = reliable_value(found, 30)
+            assert number is not None and abs(complex(number) - complex(expected)) < 1e-20, (value, at, found)

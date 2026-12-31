@@ -23,6 +23,37 @@ remove public functions. Breaking changes are listed here when they happen.
   `assume_schanuel` used to make too, is separate, since the conjecture
   says nothing about them; by default those integrands are still refused.
 
+### Fixed (known bugs, batch 37)
+
+- `indefinite_integral` gives the antiderivatives of `bessely(n, x)` and
+  `besselk(n, x)` for every integer `n`, with a linear argument and constant
+  factors too, in Struve functions (DLMF 10.22.2 and 10.43.2, then the
+  recurrences): `bessely(0, x)` gives
+  `pi*x*(bessely(0, x)*struveh(-1, x) + bessely(1, x)*struveh(0, x))/2`, right
+  on the whole cut plane and on both sides of 0 for a real `x`. They were
+  unevaluated: the G-function candidates hold for `re(x) > 0` only. The new
+  module `integrals.cylinderfunctions` (`cylinder_antiderivative`) is the
+  method `'cylinder functions'` of `indefinite.METHODS`.
+- `definite_integral` of Legendre's normal forms over `(0, 1)` with a
+  modulus in a parameter: `sqrt(1 - t**2*x**2)/sqrt(1 - x**2)` gives
+  `elliptic_e(t**2)` for every `t`. It was a `Piecewise` under
+  `Abs(arg(-t**2)) < pi`, the condition of the G-function of the Mellin
+  method, and so unevaluated for every real `t`. The same holds for the
+  forms of `elliptic_k(t**2)`, of `x**2`, and of `elliptic_pi(n, t**2)` for a
+  number `n < 1`, which was unevaluated after three minutes. The new
+  `elliptic.sine_substitution` (`x = sin(theta)`, then the trigonometric
+  Legendre reduction) is tried before the Mellin method for integrands with
+  parameters, and by `elliptic_integral` when the other reductions fail.
+- `definite_integral` of an odd rational integrand over `(-c, c)` or the real
+  line is `0` under the exact condition of convergence (no pole on the
+  closed range, and a degree gap of two over the line), with the unevaluated
+  integral otherwise. The integral of
+  `-2*x*sin(a)/((x**2 - 2*x*sin(a) + 1)*(x**2 + 2*x*sin(a) + 1))` over the
+  real line (holpy partialFraction03:5) is `0` unless `sin(a)` is real with
+  `|sin(a)| >= 1`. It stayed unevaluated after two minutes. The condition comes
+  from the quantifier elimination of `polys.cad.qe` on the real and
+  imaginary parts of the parameters (new module `integrals.oddintegrands`).
+
 ### Fixed (known bugs, batch 36)
 
 - Tables built on first use are published whole: a time limit firing
