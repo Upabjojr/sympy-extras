@@ -1355,6 +1355,10 @@ def _solved_constants_as_given(equations: Sequence[Expr], unknowns: list[Symbol]
         return []
     if not left:
         return [{}]
+    # (a route whose other equations are not solved is incomplete, not a proof that there is no solution: y'' + y'**2
+    # = 0 with y(0) = 0, y(1) = log(2) gave [], C1 = -exp(-C2) leaving an equation in C2 unsolved, where C2 =
+    # -log(-C1) leaves log(1 - C1) - log(-C1) = log(2), C1 = -1; the first complete route, else the first members)
+    partial: Optional[list[Assignment]] = None
     for e in left:
         for u in unknowns:
             if not e.has(u):
@@ -1370,6 +1374,7 @@ def _solved_constants_as_given(equations: Sequence[Expr], unknowns: list[Symbol]
             if not isinstance(values, list):
                 continue
             out: list[Assignment] = []
+            complete = True
             others = [w for w in unknowns if w != u]
             for v in values:
                 if _undefined(v):
@@ -1377,14 +1382,18 @@ def _solved_constants_as_given(equations: Sequence[Expr], unknowns: list[Symbol]
                 rest = [_normal(_expr(g._xreplace_evaluated({u: v}))) for g in left if g is not e]
                 inner = _solved_constants(rest, others, seconds) if rest else [{}]
                 if inner is None:
+                    complete = False
                     continue
                 for solution in inner:
                     rule: dict[Basic, Basic] = {w: value for w, value in solution.items()}
                     assignment: Assignment = dict(solution)
                     assignment[u] = _expr(v._xreplace_evaluated(rule))
                     out.append(assignment)
-            return out
-    return None
+            if complete:
+                return out
+            if out and partial is None:
+                partial = out
+    return partial
 
 
 def _case_candidates(values: Sequence[Basic]) -> list[Expr]:
@@ -1745,24 +1754,9 @@ def _explicit_cases(u: Expr, constants: Sequence[Symbol], conditions: Sequence[C
             if len(branches) > 1:
                 return None
             return _nonlinear_solutions(expr, constants, conditions, x, seconds)
-        # (the conditions at a point where a part is a power (x - x0)**e with a symbolic exponent split on the
-        # sign of re(e): the bug, x*y' = k*y with y(0) = 0 gave 0, its part x**k taken for the number 0**k)
-        alternatives: list[tuple[Boolean, list[Row]]] = [(true, [])]
-        for c in conditions:
-            split = _exponent_split(parts, c, x) if cases else None
-            if split is None:
-                found = _condition_rows(parts, c, x)
-                if found is None:
-                    return None
-                alternatives = [(k, rows + found) for k, rows in alternatives]
-                continue
-            joined: list[tuple[Boolean, list[Row]]] = []
-            for k, rows in alternatives:
-                for k2, rows2 in split:
-                    both = and_(k, k2)
-                    if not isinstance(both, BooleanFalse):
-                        joined.append((both, rows + rows2))
-            alternatives = joined
+        alternatives = _condition_alternatives([(parts, c) for c in conditions], x, cases)
+        if alternatives is None:
+            return None
         for index, (exponent_case, rows) in enumerate(alternatives):
             # (the cases of the exponents partition the parameters: the last is what the others leave)
             last = index == len(alternatives) - 1
@@ -1784,6 +1778,33 @@ def _explicit_cases(u: Expr, constants: Sequence[Symbol], conditions: Sequence[C
         earlier.append(branch_condition)
     combined = _combined([_imaginary_root_case(value, condition, constants) for value, condition in pairs])
     return [] if combined is None else [combined]
+
+
+def _condition_alternatives(applied: Sequence[tuple[Sequence[Expr], Condition]], x: Symbol, cases: bool
+                            ) -> Optional[list[tuple[Boolean, list[Row]]]]:
+    """The rows of the conditions, each on the affine parts of a solution
+    (or of a component), for each case of the symbolic exponents of the
+    parts (:func:`_exponent_split`, with ``cases``), the last case being
+    what the others leave; ``None`` when a condition is not applied."""
+    # (the conditions at a point where a part is a power (x - x0)**e with a symbolic exponent split on the sign of
+    # re(e): the bug, x*y' = k*y with y(0) = 0 gave 0, its part x**k taken for the number 0**k)
+    alternatives: list[tuple[Boolean, list[Row]]] = [(true, [])]
+    for parts, c in applied:
+        split = _exponent_split(parts, c, x) if cases else None
+        if split is None:
+            found = _condition_rows(parts, c, x)
+            if found is None:
+                return None
+            alternatives = [(k, rows + found) for k, rows in alternatives]
+            continue
+        joined: list[tuple[Boolean, list[Row]]] = []
+        for k, rows in alternatives:
+            for k2, rows2 in split:
+                both = and_(k, k2)
+                if not isinstance(both, BooleanFalse) and not _impossible(both):
+                    joined.append((both, rows + rows2))
+        alternatives = joined
+    return alternatives
 
 
 def _imaginary_root_case(value: Expr, condition: Boolean, constants: Sequence[Symbol]) -> tuple[Expr, Boolean]:
@@ -1983,6 +2004,18 @@ def _exponential_form(g: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     return rate, mul(*rest) if rest else _ONE
 
 
+def _symbolic_exponent(g: Expr, x: Symbol, infinite: bool) -> bool:
+    """Whether ``g`` has a power of an expression in ``x`` whose exponent
+    has a parameter (an exponential ``exp(e*x)`` whose rate has one, when
+    ``infinite``)."""
+    for n in preorder_traversal(g):
+        if infinite and isinstance(n, Exp) and n.has(x) and n.free_symbols - {x}:
+            return True
+        if not infinite and isinstance(n, Pow) and n.base.has(x) and n.exp.free_symbols - {x}:
+            return True
+    return False
+
+
 def _exponent_split(parts: Sequence[Expr], condition: Condition, x: Symbol
                     ) -> Optional[list[tuple[Boolean, list[Row]]]]:
     """The equations of a condition at a point ``x0`` for the solution
@@ -2007,6 +2040,9 @@ def _exponent_split(parts: Sequence[Expr], condition: Condition, x: Symbol
     point = condition.point
     infinite = point in (oo, -oo)
     if not infinite and (point.has(oo, -oo, zoo) or point.free_symbols):
+        return None
+    if not any(_symbolic_exponent(p, x, infinite) for p in parts):
+        # (the forms below cost a zero test for each factor)
         return None
     m = len(parts) - 1
     derivatives = [_derivative(p, x, condition.order) for p in parts]
@@ -2751,24 +2787,35 @@ def _system_cases(components: list[Expr], constants: list[Symbol], indexed: list
             if len(branches) > 1:
                 raise NotImplementedError("a family with cases which is not affine in its constants")
             return _system_members(values, constants, indexed, x, seconds)
-        rows: list[Row] = []
+        applied: list[tuple[Sequence[Expr], Condition]] = []
         for i, c in indexed:
             part = parts[i]
             assert part is not None
-            more = _condition_rows(part, c, x)
-            if more is None:
-                raise NotImplementedError("the condition %s could not be applied to %s" % (c, values[i]))
-            rows.extend(more)
-        for assignment, condition in _linear_cases(rows, constants, parameters, cases, seconds):
-            if _shadowed(condition, earlier):
-                continue
-            for i, v in enumerate(values):
-                if assignment is None:
-                    pairs[i].append((nan, and_(branch_condition, condition)))
+            applied.append((part, c))
+        # (with the cases of symbolic exponents and rates: X' = -a*X with X(oo) = 0 raised)
+        alternatives = _condition_alternatives(applied, x, cases)
+        if alternatives is None:
+            for (component_parts, c), (i, _) in zip(applied, indexed):
+                if _condition_rows(component_parts, c, x) is None:
+                    raise NotImplementedError("the condition %s could not be applied to %s" % (c, values[i]))
+            raise NotImplementedError("the conditions %s could not be applied to %s" % ([c for _, c in indexed], values))
+        for index, (exponent_case, rows) in enumerate(alternatives):
+            last = index == len(alternatives) - 1
+            for assignment, condition in _linear_cases(rows, constants, parameters, cases, seconds):
+                if _shadowed(condition, earlier):
                     continue
-                substituted: dict[Basic, Basic] = {c: w for c, w in assignment.items()}
-                pairs[i].append((_normal_component(_expr(v._xreplace_evaluated(substituted)), constants),
-                                 and_(branch_condition, condition)))
+                where = and_(branch_condition, condition) if last else and_(branch_condition, exponent_case, condition)
+                if isinstance(where, BooleanFalse) or _impossible(where):
+                    continue
+                for i, v in enumerate(values):
+                    if assignment is None:
+                        pairs[i].append((nan, where))
+                        continue
+                    substituted: dict[Basic, Basic] = {c: w for c, w in assignment.items()}
+                    value = _normal_component(_expr(v._xreplace_evaluated(substituted)), constants)
+                    if not last:
+                        value = _at_points_of(value, exponent_case)
+                    pairs[i].append((value, where))
         earlier.append(branch_condition)
     combined = [_combined(p) for p in pairs]
     if any(c is None for c in combined):

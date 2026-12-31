@@ -268,3 +268,42 @@ def test_eigenfunctions_written_with_sqrt_lam() -> None:
     assert found[0].args[1].cond == Contains(sqrt(lam), Integers)
     assert _decided(found[0], {lam: Integer(4)}) == C1*sin(2*x)
     assert _decided(found[0], {lam: Integer(2)}) == 0
+
+
+# ---------------------------------------------------------------------------
+# equations of the constants solved by another route
+
+def test_boundary_value_problem_with_logarithms() -> None:
+    # y'' + y'**2 = 0, y(0) = 0, y(1) = log(2): [] before (C1 = -exp(-C2) left an equation in C2 unsolved, taken for
+    # a proof of no solution); the general solution is log(A*x + B)
+    from sympy_extras.functions import log
+    found = _rhs(solve_ode(y.diff(x, 2) + y.diff(x)**2, y, ics={f(0): 0, f(1): log(2)}))
+    assert len(found) == 1
+    assert _same(found[0], log(1 + x), (Rational(1, 3), Rational(-2, 5), Rational(3, 7)))
+
+
+# ---------------------------------------------------------------------------
+# systems
+
+def test_system_condition_at_infinity_with_a_symbolic_rate() -> None:
+    # X' = -a*X, Y' = X, X(0) = 1, X(oo) = 0, Y(0) = 0: NotImplementedError before
+    from sympy_extras.core import Integer, oo
+    from sympy_extras.functions import Piecewise, exp
+    from sympy_extras.solvers.ode_systems import solve_ode_system
+    t, a = Symbol('t'), Symbol('a')
+    X, Y = Function('X'), Function('Y')
+    found = solve_ode_system([X(t).diff(t) + a*X(t), Y(t).diff(t) - X(t)], [X(t), Y(t)],
+                             ics={X(0): 1, X(oo): 0, Y(0): 0})
+    assert len(found) == 1
+    family = found[0]
+    assert isinstance(family, list)
+    u, v = family[0].rhs, family[1].rhs
+    assert isinstance(u, Piecewise) and isinstance(v, Piecewise)
+    assert _decided(u, {a: Integer(2)}) == exp(-2*t)
+    w = _decided(v, {a: Integer(2)})
+    assert w is not None
+    for p in (Rational(1, 3), Rational(5, 2)):
+        r = _value((w - (1 - exp(-2*t))/2).subs(t, p))
+        assert r is not None and abs(r) < 1e-20
+    # (no solution where X does not decay)
+    assert _decided(u, {a: Integer(-1)}) is None

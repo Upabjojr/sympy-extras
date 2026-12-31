@@ -5696,7 +5696,10 @@ for an exponential) and has no limit otherwise, where its coefficient must
 vanish. The cases are written with `re` (exact for complex parameters;
 the conditions of a real symbol read `k > 0`). Before, `0**k` was taken
 for a number and `x*y' = k*y` with `y(0) = 0` gave `0`; `y'' = k**2*y` with
-`y(0) = 1`, `y(oo) = 0` raised. Contradictory cases are dropped.
+`y(0) = 1`, `y(oo) = 0` raised. The components of a system with
+conditions split in the same way (`X' = -a*X`, `Y' = X` with `X(0) = 1`,
+`X(oo) = 0` raised; now `exp(-a*t)` where `re(a) > 0`, `nan` elsewhere).
+Contradictory cases are dropped.
 
 ```python
 >>> k = Symbol('k')

@@ -8,6 +8,37 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Solvers round, task IVP
+
+- Initial values on a family with several branches: each branch comes
+  with the condition on the data where it takes the value
+  (`solve_ode(y' - x/y, ics={y(0): c})` gave `sqrt(c**2 + x**2)` for every
+  `c`; now `-sqrt(c**2 + x**2)` where `c < 0`, the exact principal-root
+  condition for complex data), with cases at the branch points of the data
+  and where a member is undefined (`riccati` `y' = y**2`, `y(0) = c`: the
+  case `c = 0`).
+- A radical vanishing at the point of the condition is replaced by its
+  analytic branches (`y*y' = x`, `y(0) = 0`: `[-x, x]`); where the problem
+  is not analytic the constant solutions and the limits of the families are
+  kept (`y' = 3*y**(2/3)`, `y(0) = 0`: `[0, x**3]`, `0` was lost); where it
+  is analytic, `NotImplementedError` instead of `[]` when no member is
+  found, and the equations of the constants are retried in sines and
+  cosines (`y' = y**2 - 1`, `y(0) = 0`: `-tanh(x)`, was `[]`).
+- Conditions at a singular point or at infinity with a symbolic exponent
+  or rate split on `re(e)`, for systems too (`x*y' = k*y`, `y(0) = 0` gave
+  `0`; `y'' = k**2*y`, `y(oo) = 0` and `X' = -a*X` with `X(oo) = 0`
+  raised).
+- The equations of the constants: an unsolved remainder is no longer taken
+  for "no solution" (`y'' + y'**2 = 0`, `y(0) = 0`, `y(1) = log(2)` gave
+  `[]`, now `log(x + 1)`).
+- Conditions `y(x).diff(x).subs(x, k)` at a symbolic point (a
+  `Derivative(y(k), k)`) accepted (ValueError before).
+- Eigenfunctions as `C1*sin(sqrt(lam)*x)` where `sqrt(lam)` is an integer.
+- `dsolve_laplace`, `dsolve_laplace_system`: cases at the real values of
+  the parameters where the generic solution is undefined (`a = 0` in
+  `y'' + a**2*y = Heaviside(t - 1)`); a mass `DiracDelta(t - a)` is no
+  longer multiplied by `Heaviside(t - a)`.
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

@@ -38,9 +38,12 @@ constants ``C1, C2, ...`` are `y(0^-), y'(0^-), \\dots` when not given),
 so that a delta at `t = 0` acts on them, and the solution is the one of
 `t > 0` (at `t = 0` too when the right-hand side has no mass there). It
 is written in the family of the right-hand side
-(:func:`~sympy_extras.solvers.distributional.family`). The parameters get
-no cases: the solution is the generic one, as SymPy's
-``inverse_laplace_transform`` gives it.
+(:func:`~sympy_extras.solvers.distributional.family`). The solution is
+the generic one in the parameters, as SymPy's ``inverse_laplace_transform``
+gives it, with a case of its own, first, at each isolated real value of
+the parameters where it is undefined, solved again there (``a = 0`` in
+``y'' + a**2*y = Heaviside(t - 1)``). A mass ``DiracDelta(t - a)`` of the
+solution is not cut by the step ``Heaviside(t - a)`` of its smooth part.
 
 The module works on the objects of the core and imports no SymPy.
 
