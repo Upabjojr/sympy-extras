@@ -247,6 +247,7 @@ function (see AGENTS.md).
 | [Symbols which do not commute, in the solvers](#symbols-which-do-not-commute-in-the-solvers) | `NotImplementedError` (`solve`), `None` (`solve_equation`, `solve_system`, `solve_linear_unique`) | none |
 | [The flags of the unknowns, in `solve_system` and with floats](#the-flags-of-the-unknowns-in-solve_system-and-with-floats) | a solution contradicting them is dropped, as in SymPy; with floats, checked at the exact roots | none |
 | [`nsimplify` of floats of more than 15 digits](#nsimplify-of-floats-of-more-than-15-digits) | the least precise float sets the tolerance (`1.00000000000000000001` of 30 digits is not 1) | `tolerance=1e-15` |
+| [Conditions of a `Piecewise` which hold at isolated points](#the-conditions-of-a-piecewise-which-hold-at-isolated-points) | simplified one by one, not as intervals | none |
 | [`simplify(..., doit=False)` and derivatives](#simplify-doitfalse-and-derivatives) | derivatives and `Subs` stay (not those with a bound variable around them) | `doit=True` |
 
 ## Undefined points
@@ -9064,6 +9065,28 @@ digits is still recognised. To get SymPy's answer, pass `tolerance=1e-15`.
 A number with an infinite part (`oo*I`, `1 + oo*I`, `oo + I`) keeps it,
 with its floats made rational, as `oo` and `-oo` are kept (SymPy returns
 `zoo`, which has no direction: SI8).
+
+### The conditions of a `Piecewise` which hold at isolated points
+
+The conditions of a `Piecewise` in one variable are rewritten as disjoint
+intervals of it only when no relation holds at isolated points: the
+intervals of `Abs(x) <= 0` or `(x - 3)*(x - 1)**2 >= 0` would lose `x = 0`
+and `x = 1` (SymPy's `simplify` gives `3` for `Piecewise((1, Abs(x) <= 0),
+(3, True))`: SI2), and the conditions are then simplified one by one, as
+when a bound of a later condition is another symbol, where SymPy raises
+`TypeError` (SI11).
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import Abs, piecewise
+>>> from sympy_extras.simplify.simplify import simplify
+>>> x, y = Symbol('x', real=True), Symbol('y', real=True)
+>>> simplify(piecewise((1, Abs(x) <= 0), (3, True)))
+Piecewise((1, Abs(x) <= 0), (3, True))
+>>> simplify(piecewise((1, x > 2), (2, x >= y), (0, True)))
+Piecewise((1, x > 2), (2, x >= y), (0, True))
+
+```
 
 ### `simplify(..., doit=False)` and derivatives
 
