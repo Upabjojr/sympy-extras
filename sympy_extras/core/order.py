@@ -156,7 +156,19 @@ class Order(Expr):
     def contains(self, expr: ExprLike) -> Optional[bool]:
         """``True`` when ``expr`` belongs to this order term, ``False``
         when this order term belongs to ``expr``, ``None`` when it cannot
-        be decided.
+        be decided. When the answer depends on the sign of an expression of
+        symbols which their assumptions do not decide (``O(x**a, x)`` and
+        ``x**b``: the sign of ``re(a - b)``), ``UnknownSignError`` (a
+        ``NotImplementedError``) is raised rather than ``None``: the leading
+        terms of sums and Gruntz's algorithm refuse by it (``log(n**a +
+        n**b)/log(n)`` at ``oo``) where ``None`` would let them go on with a
+        term which may not be the leading one.
+
+        In several variables, which go to the point together, a quotient
+        ``expr/self`` which is a monomial is decided by the signs of its
+        exponents; a sum is not decided by its terms alone (``x*y`` is in
+        ``O(x**2 + y**2, x, y)``, in neither ``O(x**2, x, y)`` nor ``O(y**2,
+        x, y)``).
 
         Examples
         ========
@@ -165,8 +177,31 @@ class Order(Expr):
         >>> x, y = symbols('x y')
         >>> order(x).contains(x**2), order(x**2).contains(x), order(x).contains(order(y))
         (True, False, None)
+        >>> order(x**2*y, x, y).contains(x**3*y**2), order(x*y**2).contains(order(x**2*y))
+        (True, None)
         """
         return _contains(self, to_expr(expr))
+
+    # PORTED FROM SYMPY: sympy/series/order.py:Order.__contains__
+    def __contains__(self, other: object) -> bool:
+        """``other in O(...)``: :meth:`contains` as a truth value,
+        ``TypeError`` when it is not decided (SymPy's ``in``).
+
+        Examples
+        ========
+
+        >>> from sympy_extras.core import symbols, order
+        >>> x = symbols('x')
+        >>> x**2 in order(x), order(1, x) in order(x)
+        (True, False)
+        """
+        from fractions import Fraction
+        if not isinstance(other, (Expr, int, float, Fraction)):
+            raise TypeError("an expression is expected, got %s" % (other,))
+        result = self.contains(other)
+        if result is None:
+            raise TypeError('contains did not evaluate to a bool')
+        return result
 
     def _subs(self, old: Basic, new: Basic) -> Basic:
         if self == old:
@@ -486,7 +521,14 @@ def _limit_is_nonzero(ratio: Expr, s: Symbol, point: Expr) -> Optional[bool]:
     when the limit is not found."""
     from .limits import Limit
     from .accumbounds import AccumBounds
-    from .numbers import ComplexInfinity, Infinity, NegativeInfinity
+    from .numbers import ComplexInfinity, Float, Infinity, NegativeInfinity
+    if point.is_finite is True and not _is_zero_number(point) and point.has(Float):
+        # the limit at a float point rationalises it, and x - 0.1 at x = 1/10 is 5.6e-18: moved to 0 (the
+        # series of exp(x) at 0.1 was O((x - 0.1)**3, (x, 0.1)), every term found O((x - 0.1)**3) there)
+        from .add import add
+        from .symbol import Dummy
+        t = Dummy('t')
+        ratio, s, point = ratio.subs(s, add(t, point)), t, Integer(0)
     try:
         value = Limit(ratio, s, point).doit()
     except NotImplementedError:
@@ -587,6 +629,54 @@ def _power_rule(self: Order, other_expr: Expr, point: Expr) -> Optional[bool]:
     return None
 
 
+def _monomial_rule(quotient: Expr, symbols: tuple[Symbol, ...], point: Expr) -> Optional[bool]:
+    """Whether ``O(f)`` contains ``g`` in several variables going to ``0``
+    (or all to ``oo``) together, for a quotient ``g/f`` which is a monomial
+    ``c*x**a*y**b*...`` (``c`` free of the variables): bounded, so
+    contained, when every exponent is nonnegative (nonpositive at
+    ``oo``); ``False`` when every one is of the other sign, one of them
+    strictly (``f/g`` bounded, ``g`` unbounded); ``None`` for exponents of
+    both signs (``y/x``) or of unknown sign, and for other quotients
+    (``O(x**2*y, x, y)`` contains ``x**3*y**2``: the ratio was asked of
+    the limits in each variable alone, ``1/x`` and ``1/y``, which have no
+    sign)."""
+    from .mul import Mul
+    from .power import Pow
+    from .numbers import Infinity
+    from sympy_extras.simplify.powsimp import powsimp
+    if point.is_zero is True:
+        at_zero = True
+    elif isinstance(point, Infinity):
+        at_zero = False
+    else:
+        return None
+    exponents: dict[Symbol, Expr] = {s: Integer(0) for s in symbols}
+    for factor in Mul.make_args(powsimp(quotient)):
+        if not isinstance(factor, Expr):
+            return None
+        if not factor.has(*symbols):
+            if factor.is_zero is not False:
+                return None
+            continue
+        if isinstance(factor, Symbol) and factor in exponents:
+            exponents[factor] = add_all(exponents[factor], Integer(1))
+        elif isinstance(factor, Pow) and isinstance(factor.base, Symbol) and factor.base in exponents \
+                and not factor.exp.has(*symbols):
+            exponents[factor.base] = add_all(exponents[factor.base], factor.exp)
+        else:
+            return None
+    values = list(exponents.values())
+    if any(e.is_extended_real is not True for e in values):
+        return None
+    # bounded in each variable: nonnegative exponents at 0, nonpositive ones at oo
+    if all((e.is_nonnegative if at_zero else e.is_nonpositive) is True for e in values):
+        return True
+    if all((e.is_nonpositive if at_zero else e.is_nonnegative) is True for e in values) \
+            and any((e.is_negative if at_zero else e.is_positive) is True for e in values):
+        return False
+    return None
+
+
 # PORTED FROM SYMPY: sympy/series/order.py:Order.contains
 @cacheit
 def _contains(self: Order, expr: Expr) -> Optional[bool]:
@@ -610,8 +700,13 @@ def _contains(self: Order, expr: Expr) -> Optional[bool]:
             # (at another point the terms of x - 1 are not of its order: O(sqrt(x - 1), (x, 1)) did not contain it)
             return all(self.contains(t) for t in expr.expr.args if isinstance(t, Expr))
         if isinstance(self.expr, Add) and point.is_zero is True:
-            return any(_order_contains_or_none(_order(t, self._limits, True), expr)
-                       for t in self.expr.args if isinstance(t, Expr))
+            found = [_order_contains_or_none(_order(t, self._limits, True), expr)
+                     for t in self.expr.args if isinstance(t, Expr)]
+            if any(f is True for f in found):
+                return True
+            # in several variables a sum is larger than each of its terms where they take turns: x*y is in
+            # O(x**2 + y**2, x, y) and in neither O(x**2, x, y) nor O(y**2, x, y) (False was returned)
+            return False if len(self.variables) == 1 and all(f is False for f in found) else None
         common_symbols: tuple[Symbol, ...]
         if self.variables and expr.variables:
             common_symbols = tuple(s for s in self.variables if s in expr.variables)
@@ -630,10 +725,18 @@ def _contains(self: Order, expr: Expr) -> Optional[bool]:
             rv = _power_rule(self, expr.expr, point)
             if rv is not None:
                 return rv
+        if len(common_symbols) > 1 and set(self.variables) == set(expr.variables) == set(common_symbols):
+            rv = _monomial_rule(mul(expr.expr, pow(self.expr, Integer(-1))), common_symbols, point)
+            if rv is not None:
+                return rv
         r: Optional[bool] = None
         ratio = powsimp(mul(self.expr, pow(expr.expr, Integer(-1))), deep=True, combine='exp')
         for s in common_symbols:
             l = _limit_is_nonzero(ratio, s, point)
+            if l is None:
+                # undecided in one variable: undecided (the limit of y/x is oo*sign(y) as x goes to 0, 0 as y
+                # does, and O(x*y**2).contains(O(x**2*y)) was False, the second limit only being used)
+                return None
             if r is None:
                 r = l
             elif r != l:
@@ -675,7 +778,8 @@ def _subs_variable(self: Order, old: Symbol, new: Expr) -> Optional[Expr]:
                 solution = _solve_for(add_neg(old, new.subs(var, d)), d)
                 if solution is None:
                     return None
-                point = solution.limit(old, self.point[i])
+                linear = _linear_value(solution, old, self.point[i])
+                point = linear if linear is not None else solution.limit(old, self.point[i])
                 if not _definite_point(point, var):
                     # O(1/x**2, (x, oo)).subs(x, x*y): x goes to oo*sign(y), a point which the sign of y
                     # decides; the order term became 0 (SymPy raised ValueError on the nan it made of it,
@@ -714,6 +818,23 @@ def _subs_variable(self: Order, old: Symbol, new: Expr) -> Optional[Expr]:
 
 def _is_zero_number(e: Expr) -> bool:
     return e.is_Number and e == 0
+
+
+def _linear_value(solution: Expr, old: Symbol, p0: Expr) -> Optional[Expr]:
+    """The value at a finite point ``p0`` of a ``solution`` linear in
+    ``old`` (``old + 0.1`` for the shift ``x -> x - 0.1`` of a series at
+    ``0.1``), by substitution; ``None`` otherwise. The limit which the
+    other solutions take rationalises the floats: the point ``0.1`` became
+    ``1/10``, where every term in ``x - 0.1`` is ``O(1)``, and the series of
+    ``sqrt(1 - x**2)`` at ``0.1`` was ``O(1, (x, 1/10))`` (sympy/sympy#23727)."""
+    from .function import diff
+    if p0.is_finite is not True:
+        return None
+    slope = diff(solution, old)
+    if slope.has(old) or slope.is_zero is not False:
+        return None
+    value = solution.subs(old, p0)
+    return value if value.is_finite is True else None
 
 
 def _definite_point(point: Expr, var: Symbol) -> bool:

@@ -798,6 +798,8 @@ def asin_acos_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr]
     from sympy_extras.core.symbol import Dummy
     from sympy_extras.functions.elementary.complexes import im
     arg0 = node.args[0].subs(x, Integer(0))
+    if _tends_to_infinity(node.args[0], x, arg0):
+        return _at_infinity_by_log(node, x, n, logx, cdir)
     for point in (1, -1):
         if not _is_number(arg0, point):
             continue
@@ -1017,6 +1019,36 @@ def _log_ns(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdir: Ex
     return _rewrite_log(node)._eval_nseries(x, n, logx, cdir)
 
 
+def _tends_to_infinity(arg: Expr, x: Symbol, arg0: Expr) -> bool:
+    """Whether the argument ``arg`` tends to infinity at ``x = 0``: its
+    value ``arg0`` there is an infinity (``zoo`` for ``1/x``, ``I/x``,
+    ``log(x)``), or ``nan`` (``1/x**2 + 1/x``) for a leading term which is
+    a negative power of ``x``."""
+    if isinstance(arg0, (ComplexInfinity, Infinity, NegativeInfinity)) or arg0.is_infinite is True:
+        return True
+    if not isinstance(arg0, NaN):
+        return False
+    try:
+        c, p = arg.as_leading_term(x).as_coeff_exponent(x)
+    except (PoleError, NotImplementedError, ValueError, TypeError):
+        return False
+    return not c.has(x) and p.is_negative is True
+
+
+def _at_infinity_by_log(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+    """The series of ``asin``, ``acos``, ``asinh``, ``acosh`` or ``atanh``
+    of an argument which tends to infinity, from the logarithmic form
+    (``acosh(z) = log(z + sqrt(z + 1)*sqrt(z - 1))``, ``asin(z) =
+    -I*log(I*z + sqrt(1 - z**2))``, ...), which is the principal value for
+    every ``z`` and on the cuts the value the functions take there
+    (``asin(1/x)`` is ``pi/2 - I*log(2/x) + ...`` for ``x > 0``, as
+    ``asin(2)`` is ``pi/2 - I*acosh(2)``). The classes raised PoleError
+    ("Asymptotic expansion of Acosh around [oo] is not implemented"; SymPy
+    1.14 too): ``acosh(x).series(x, oo)`` is ``log(2*x) - 1/(4*x**2) + ...``
+    (DLMF §4.38(i)); the logarithmic forms are DLMF §4.37(iv)."""
+    return _log_ns(node, x, n, logx, cdir)
+
+
 def _generic_ns(node: Application, x: Symbol, n: int, logx: Optional[Expr]) -> Expr:
     return Application._eval_nseries(node, x, n, logx, Integer(0))
 
@@ -1093,6 +1125,10 @@ def asec_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdi
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
+    if _tends_to_infinity(arg, x, arg0):
+        # asec(z) = acos(1/z), regular where 1/z goes to 0 (a PoleError, SymPy 1.14 too)
+        from sympy_extras.functions.elementary.trigonometric import Acos
+        return asin_acos_nseries(Acos(pow(arg, Integer(-1))), x, n, logx, cdir, True)
     if _is_number(arg0, 1):
         return branch_point_nseries(node, x, n, logx, cdir, lambda t: Integer(1) + t**2, arg - Integer(1), None)
     if _is_number(arg0, -1):
@@ -1154,6 +1190,10 @@ def acsc_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdi
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
+    if _tends_to_infinity(arg, x, arg0):
+        # acsc(z) = asin(1/z)
+        from sympy_extras.functions.elementary.trigonometric import Asin
+        return asin_acos_nseries(Asin(pow(arg, Integer(-1))), x, n, logx, cdir, False)
     if _is_number(arg0, 1):
         return branch_point_nseries(node, x, n, logx, cdir, lambda t: Integer(1) + t**2, arg - Integer(1), None)
     if _is_number(arg0, -1):
@@ -1284,6 +1324,8 @@ def asinh_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     from sympy_extras.functions.elementary.complexes import im, re
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
+    if _tends_to_infinity(arg, x, arg0):
+        return _at_infinity_by_log(node, x, n, logx, cdir)
     if arg0 in (I, -I):
         # asinh(z) = -I*asin(I*z), whose square roots at the branch points keep the side of the cut
         return _by_asin(I * arg, x, n, logx, cdir)
@@ -1343,6 +1385,8 @@ def acosh_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
+    if _tends_to_infinity(arg, x, arg0):
+        return _at_infinity_by_log(node, x, n, logx, cdir)
     if _is_number(arg0, -1):
         # acosh(z) = I*acos(z) above the real axis and on it to the left of 1, -I*acos(z) below
         side = approach_side(arg, x, cdir, im)
@@ -1401,7 +1445,7 @@ def atanh_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
-    if arg0 in (Integer(1), Integer(-1)):
+    if arg0 in (Integer(1), Integer(-1)) or _tends_to_infinity(arg, x, arg0):
         return _log_ns(node, x, n, logx, cdir)
     again = _expanded_series(node, x, n, logx, cdir)
     if again is not None:
@@ -1454,6 +1498,10 @@ def acoth_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
+    if _tends_to_infinity(arg, x, arg0):
+        # acoth(z) = atanh(1/z), regular where 1/z goes to 0 (a PoleError, SymPy 1.14 too)
+        from sympy_extras.functions.elementary.hyperbolic import Atanh
+        return atanh_nseries(Atanh(pow(arg, Integer(-1))), x, n, logx, cdir)
     if arg0 in (Integer(1), Integer(-1)):
         return _log_ns(node, x, n, logx, cdir)
     again = _expanded_series(node, x, n, logx, cdir)
@@ -1517,6 +1565,10 @@ def asech_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
+    if _tends_to_infinity(arg, x, arg0):
+        # asech(z) = acosh(1/z)
+        from sympy_extras.functions.elementary.hyperbolic import Acosh
+        return acosh_nseries(Acosh(pow(arg, Integer(-1))), x, n, logx, cdir)
     if _is_number(arg0, 1):
         return branch_point_nseries(node, x, n, logx, cdir, lambda t: Integer(1) - t**2, Integer(1) - arg, Integer(0))
     if _is_number(arg0, -1):
@@ -1583,6 +1635,10 @@ def acsch_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     from sympy_extras.functions.elementary.complexes import im, re
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
+    if _tends_to_infinity(arg, x, arg0):
+        # acsch(z) = asinh(1/z)
+        from sympy_extras.functions.elementary.hyperbolic import Asinh
+        return asinh_nseries(Asinh(pow(arg, Integer(-1))), x, n, logx, cdir)
     if arg0 in (I, -I):
         # acsch(z) = asinh(1/z) = -I*asin(I/z) (SymPy expands to the right of the cut and has that series on
         # both sides: acsch(I*exp(-x)) had the wrong sign of the square roots)
