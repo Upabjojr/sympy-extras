@@ -371,6 +371,11 @@ remove public functions. Breaking changes are listed here when they happen.
   `ConditionSet`, and `solve_system(..., principal=True)` gives the
   principal values `[{C1: -1, C2: -pi/2}, {C1: 1, C2: pi/2}]` as SymPy's
   `solve` does. New `solvers.solvers.poles_as_zeros`.
+- An equation which is `nan` holds nowhere in `solve_system` (`[nan]` had
+  the solution `{}`, `[nan, x - 1]` the solution `x = 1`, and a value which
+  made an equation `nan` after the substitution was taken as solving it:
+  the initial value problem `y'' = 2*y*y'`, `y(0) = 0`, `y'(0) = 1` lost
+  `tan(x)` after the zeros at poles above).
 - `solve_system` solves an equation which is no polynomial when it has one
   unknown and finitely many solutions (`[C2 + log(-C1), C2 + log(1 - C1) -
   log(2)]` is `C1 = -1, C2 = 0`, `None` before); new options
