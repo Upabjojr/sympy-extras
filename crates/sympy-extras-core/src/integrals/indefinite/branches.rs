@@ -586,6 +586,7 @@ pub(super) fn on_principal_branches(
     for back in backs.iter().rev() {
         big_f = replaced(&big_f, back)?;
     }
+    big_f = li_of_logarithms(&big_f)?;
     if has_piecewise(&big_f) {
         // (the quotients inside the cases: a Piecewise times a factor got its
         // special values in another form than a Piecewise)
@@ -603,6 +604,31 @@ pub(super) fn on_principal_branches(
         return Ok(None);
     }
     Ok(Some((big_f, name)))
+}
+
+/// `big_f` with `Ei(log(w))` written `li(w)`: the same function on the
+/// principal branches, for every complex `w` (a node put back into the
+/// antiderivative `Ei(t)` of its form gave `Ei(log(x*exp(x)))` for `(x +
+/// 1)*exp(x)/log(x*exp(x))`, whose antiderivative is `li(x*exp(x))`)
+/// (`_li_of_logarithms`).
+fn li_of_logarithms(big_f: &Basic) -> R {
+    let mut found: Vec<(Basic, Basic)> = Vec::new();
+    for node in big_f.preorder() {
+        if !is_fn(&node, &[Function::Ei]) || found.iter().any(|(e, _)| *e == node) {
+            continue;
+        }
+        let logarithm: Basic = node.args()[0].clone();
+        if is_fn(&logarithm, &[Function::Log]) && logarithm.args().len() == 1 {
+            let li: Basic = crate::functions::apply_function(Function::LogIntegral, &[logarithm.args()[0].clone()])?;
+            found.push((node, li));
+        }
+    }
+    // (F.xreplace: structural)
+    Ok(if found.is_empty() {
+        big_f.clone()
+    } else {
+        big_f.xreplace(&found.into_iter().collect())
+    })
 }
 
 #[cfg(test)]

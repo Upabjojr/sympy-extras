@@ -315,7 +315,7 @@ fn split_field(u: &Basic, w: &Basic, m: &Basic) -> PolyResult<Option<SplitField>
     for round in 0..2 {
         let mut exprs: Vec<Basic> = vec![u.clone(), m.clone()];
         exprs.extend(extra.iter().cloned());
-        let field: Box<dyn Fractions> = constant_field(&exprs, std::slice::from_ref(w), &[], None)?;
+        let field: Box<dyn Fractions> = constant_field(&exprs, std::slice::from_ref(w), &[], None, false)?;
         if let Some(parts) = field.partial_fractions(u)? {
             let mut poles: Vec<Pole> = Vec::new();
             for part in &parts.poles {
