@@ -42,6 +42,7 @@ function (see AGENTS.md).
 | [Proved divergence verdicts](#proved-divergence-verdicts) | the integral unevaluated, the proof from `integral_divergence` (decision pending) | an explicit divergence result (proposed) |
 | [Principal values](#principal-values-a-decision-still-to-be-made) | not taken by default: an integral with infinities of both signs at a pole, or at the two ends of the line, stays unevaluated (decision still open) | `cauchy_principal_value`, `principal_value=True` |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
+| [Complex integrands over a real range](#complex-integrands-over-a-real-range) | principal branches at every point of the range; divergent ones refused; parameters refused | none |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
 | [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
 | [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
@@ -1641,6 +1642,40 @@ between them. The definite integral cuts the range at the jumps.
 An antiderivative is checked at points where the integrand is **real**. Where
 the integrand is complex it may be wrong on one side of a branch cut. This is a
 limit of the check, not a convention.
+
+### Complex integrands over a real range
+
+`continuous_definite_integral` (`integrals/branchcuts.py`) integrates an
+integrand with complex coefficients over a real range by an antiderivative
+made continuous along the range: the points where it may jump (where an
+argument of a logarithm, a fractional power, `atan`, `acoth`, ... meets its
+cut) are found exactly, and the one-sided limits there are added (Jeffrey's
+rectification). The decisions:
+
+- The integrand is its principal branch at every point of the range, also
+  where it jumps itself (`sqrt(I*x - 1)` jumps at `x = 0`: the integral is
+  the sum of the integrals over the two sides).
+- A divergent integral is refused (`None`), not `oo` or a principal value:
+  a complex integrand has no sign, and the principal value is not taken
+  silently (see [Divergent integrals](#divergent-integrals)). A pole of
+  order one in the range is seen before any antiderivative is sought.
+- The value is exact; it is expanded when that makes it smaller and
+  simplified only when that halves it, so forms such as
+  `log(2 + I + 2*sqrt(I))` or `conjugate(asin(2))` may stay.
+- Integrands with parameters are refused: the points and the sides of the
+  cuts are decided by numbers.
+
+```python
+>>> from sympy_extras.core import I, Rational, S, Symbol
+>>> from sympy_extras.functions import log, sqrt
+>>> from sympy_extras.integrals.branchcuts import continuous_definite_integral
+>>> z = Symbol('z')
+>>> continuous_definite_integral(log(I*z - 1), z, -S.One, S.One)
+-2 + log(2) + pi/2
+>>> continuous_definite_integral(1/(z - Rational(1, 2)), z, S.Zero, S.One) is None
+True
+
+```
 
 ### Indefinite elliptic integrals by interval
 
