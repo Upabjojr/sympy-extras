@@ -280,6 +280,41 @@ remove public functions. Breaking changes are listed here when they happen.
   The pairs `Ei(I*u)`, `Ei(-I*u)` with parameters in `u` are written with
   `Si`, `Ci` and real coefficients (`sin(a*x)/(x + b)` is
   `cos(a*b)*Si(a*b + a*x) - sin(a*b)*Ci(a*b + a*x)`).
+### Integration round 32, task ERF (products of error functions, Knowles)
+
+- `erf_integral` (`integrals/risch/error_functions.py`) decides integrands
+  with any number of error functions: the weights of `erf(u_j)` (those of
+  `exp(-u_j**2)`) make the derivation homogeneous, so only the weights of
+  the integrand need candidates. `x*erf(x)*erf(2*x)`, `erf(x)*erf(x + 1)`
+  and `x*erf(x)*erfi(x)` are proved to have no antiderivative with error
+  functions (they were undecided, and `indefinite_integral` spent 16 s on
+  the first); normal denominators in exponentials other than those of the
+  derivatives of the error functions no longer block the proof
+  (`exp(-x**2)*erf(x)/(exp(x) + 1)`: none).
+- Fresnel integrals in the integrand, as error functions of complex
+  arguments, the answers written back with `S` and `C`:
+  `fresnels(x)**2` gives `x*fresnels(x)**2 + 2*cos(pi*x**2/2)*fresnels(x)/pi
+  - sqrt(2)*fresnels(sqrt(2)*x)/(2*pi)` (method `'error functions'`; it was
+  `'meijer'` with a ratio of gamma functions), `fresnelc(x)*fresnels(x)`
+  (unevaluated before) and `fresnelc(x)**2` are answered, `fresnels(x)/x` and
+  `x*fresnels(x)**2` proved to have none.
+- Knowles' case, logarithms of one linear `p` in the exponents: decided
+  through the substitution `p == exp(y)` and, for `p == x`, by the degree
+  in `x`, which bounds the shifts `p**s` of the candidates.
+  `exp(-log(x)**2)/(x + 1)`, `exp(-log(x)**4)`, `exp(-log(x)**2)/(x*log(x))`,
+  `erf(log(x))/(x + 1)` and `exp(-log(x + 1)**2)/(x + 2)` have none (they
+  were undecided); `exp(-log(x + 1)**2)/sqrt(x + 1)` is answered.
+- Polynomial exponents of any even degree are completed to squares by the
+  square root of the polynomial (`exp(-x**4 + x)`: none; it was undecided,
+  "irrational values of c").
+- Under `settings.assume_schanuel` (on by default) `pi` is taken to be
+  independent of the exponentials of algebraic numbers and the logarithms
+  of primes: `log(2)*erf(x)/x` and `E*erf(x)/x` are proved to have no
+  antiderivative with error functions (they were undecided).
+- Fixed: the numbers `exp(c)` of the coefficients of the parametric problem
+  came back as the symbols `_exp_atom_k` and the answer did not check
+  (`erf(x + 1) + 2*x*exp(-(x + 1)**2)/sqrt(pi) + ...`, the derivative of
+  `x*erf(x + 1) + erf(sqrt(2)*x + 1/2)`, was undecided).
 
 ### Integration round 31, task S1 (antiderivatives with error functions)
 
