@@ -247,6 +247,7 @@ function (see AGENTS.md).
 | [Symbols which do not commute, in the solvers](#symbols-which-do-not-commute-in-the-solvers) | `NotImplementedError` (`solve`), `None` (`solve_equation`, `solve_system`, `solve_linear_unique`) | none |
 | [The flags of the unknowns, in `solve_system` and with floats](#the-flags-of-the-unknowns-in-solve_system-and-with-floats) | a solution contradicting them is dropped, as in SymPy; with floats, checked at the exact roots | none |
 | [Complex exponents in `powdenest(force=True)`](#complex-exponents-in-powdenestforcetrue) | `(b**e1)**e2` denested only for an inner exponent real once the symbols are positive: `sqrt(x**I)` stays | none |
+| [Order terms in `collect`](#order-terms-in-collect) | distributed into the coefficients only when free of the symbols of the patterns; else a term of its own (key `1`) | none |
 
 ## Undefined points
 
@@ -9060,5 +9061,31 @@ denested every power of a power of a base not known negative
 >>> x, y = Symbol('x'), Symbol('y')
 >>> powdenest(sqrt(x**I), force=True), powdenest(sqrt(exp(I*x)), force=True), powdenest(sqrt(x**y), force=True)
 (sqrt(x**I), sqrt(exp(I*x)), x**(y/2))
+
+```
+
+### Order terms in `collect`
+
+`collect` returns an expression equal to its input, and `collect_dict`
+a dictionary whose products `key*value` add up to it. An `Order` term is
+added to every coefficient, as in SymPy, only when it is free of the
+symbols of the patterns (then `x*O(y**2)` is `O(y**2)` and nothing
+changes); otherwise it stays a term of its own, under the key `1` of
+`collect_dict`, also with `distribute_order_term=False`. SymPy replaced a
+pattern such as `x**2` by a symbol inside the `Order` too (`O(x**4)`
+became `O(1)`, which absorbed every term: the result was `0`), and moved
+`O(x**3)` into the coefficient of `x**2`, which claims `O(x**5)`; an input
+of `Order` terms only was `0` (sympy/sympy#32180 SR1, SR5, SR6). The other
+behaviour, the `Order` in a chosen coefficient, is written by hand.
+
+```python
+>>> from sympy_extras.core import O
+>>> from sympy_extras.functions import cos
+>>> from sympy_extras.simplify.radsimp import collect, collect_dict
+>>> a, b = Symbol('a'), Symbol('b')
+>>> collect(cos(x).series(x, 0, 4), x**2), collect(a*x**2 + b*x**2 + O(x**3), x**2)
+(1 - x**2/2 + O(x**4), x**2*(a + b) + O(x**3))
+>>> collect_dict(a*x**2 + b*x**2 + O(x**3), x**2), collect(x + x*y + O(y**2), x), collect(O(y**2), x)
+({x**2: a + b, 1: O(x**3)}, x*(1 + y + O(y**2)), O(y**2))
 
 ```

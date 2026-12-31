@@ -17,8 +17,12 @@ from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import Function, expand
+from sympy_extras.core.mul import mul
+from sympy_extras.core.order import O
+from sympy_extras.core.symbol import Wild
 from sympy_extras.functions import cos, exp, sin, sqrt
 from sympy_extras.simplify.powsimp import powdenest, powsimp
+from sympy_extras.simplify.radsimp import collect, collect_dict
 from sympy_extras.simplify.simplify import simplify
 
 R = Rational
@@ -117,6 +121,63 @@ def test_powdenest_force_keeps_a_complex_inner_exponent() -> None:
     assert powdenest((x**y)**z, force=True) == x**(y*z)
     assert powdenest(sqrt(x**2), force=True) == x
     assert powdenest(sqrt(sin(x)**2), force=True) == sin(x)
+
+
+# SR1, SR5, SR6 ------------------------------------------------------------
+
+def _reassembled(d: dict[Expr, Expr]) -> Expr:
+    return add(*[mul(key, value) for key, value in d.items()])
+
+
+def test_collect_keeps_the_order_term() -> None:
+    # sympy/sympy#32180 SR1: an Order term in the variable of a pattern which is not a symbol was rewritten
+    # with the Dummy of the pattern (O(x**4) became O(1)), and every term was lost: 0
+    cases: list[tuple[Expr, Expr]] = [
+        (1 + a*x**2 + b*x**2 + O(x**4), x**2),
+        (1 + x + O(x**2), x**2),
+        (a*x*y + b*x*y + O(x**2*y**2), x*y),
+        (a*x + b*x + O(x**4), x**2),
+        (cos(x).series(x, 0, 4), x**2),
+        (sin(x).series(x, 0, 6), x**3),
+        # (TypeError: Variables are not symbols)
+        (a/x + b/x + O(x**2), 1/x),
+        (a*sqrt(x) + b*sqrt(x) + O(x**2), sqrt(x)),
+        # sympy/sympy#32180 SR5: the Order went into the coefficients and was strengthened: O(x**5)
+        (a*x**2 + b*x**2 + O(x**3), x**2),
+        (a*sin(x) + b*sin(x) + O(x**2), sin(x)),
+        (a*x + b*x + O(x**2), -x),
+        (a*x + b*x + O(x**2), x),
+        # sympy/sympy#32180 SR6: 0 for Order terms only
+        (O(y**2), x),
+        (O(x**2), y),
+        (y + O(y**2), x),
+    ]
+    for e, pattern in cases:
+        found = collect(e, pattern)
+        assert found.getO() == e.getO(), (e, pattern, found)
+        assert expand(found) == expand(e), (e, pattern, found)
+        d = collect_dict(e, pattern)
+        assert expand(_reassembled(d)) == expand(e), (e, pattern, d)
+        assert collect(e, pattern, distribute_order_term=False).getO() == e.getO()
+    assert collect(1 + a*x**2 + b*x**2 + O(x**4), x**2) == 1 + x**2*(a + b) + O(x**4)
+    assert collect_dict(a*x**2 + b*x**2 + O(x**3), x**2) == {x**2: a + b, Integer(1): O(x**3)}
+    assert collect_dict(O(y**2), x) == {Integer(1): O(y**2)}
+    # an Order term free of the collected symbols is distributed, as in SymPy: x*O(y**2) is O(y**2)
+    assert collect(x + x*y + O(y**2), x) == x*(1 + y + O(y**2))
+
+
+# SR7 ----------------------------------------------------------------------
+
+def test_collect_with_a_wild_keeps_the_constant_term() -> None:
+    # sympy/sympy#32180 SR7: the rest overwrote what the Wild had collected under the key 1:
+    # collect(1 + 1/a, w, exact=True) was 1/a
+    w = Wild('w')
+    assert collect(1 + 1/a, w, exact=True) == 1 + 1/a
+    assert collect_dict(1 + 1/a, w, exact=True) == {Integer(1): 1 + 1/a}
+    e = a + 1 + 1/a + 2/x**2
+    d = collect_dict(e, w, exact=True)
+    assert expand(_reassembled(d)) == e
+    assert collect(1 + 1/a, w, exact=None) == 1 + 1/a
 
 
 # SW7, SW8 -----------------------------------------------------------------

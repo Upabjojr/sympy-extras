@@ -18,6 +18,14 @@ remove public functions. Breaking changes are listed here when they happen.
   `x = 4` (SW3).
 - `simplify(..., doit=False)` of sums keeps the order of noncommutative
   factors: `Sum(f(k)*B, (k, 1, m))*A + x` had `A*B` (SW2).
+- `collect` keeps an `Order` term in the variables of the patterns as a
+  term of its own: `collect(1 + a*x**2 + b*x**2 + O(x**4), x**2)` and
+  `collect(cos(x).series(x, 0, 4), x**2)` were 0, `1/x` and `sqrt(x)`
+  patterns raised `TypeError`, `O(x**3)` went into the coefficient of
+  `x**2` (claiming `O(x**5)`), and `collect(O(y**2), x)` was 0 (SR1, SR5,
+  SR6). With a bare `Wild`, the remaining terms are added to what was
+  collected under the key `1` (`collect(1 + 1/a, w, exact=True)` was
+  `1/a`; SR7).
 
 ### Fixed (known bugs, batch 38)
 
