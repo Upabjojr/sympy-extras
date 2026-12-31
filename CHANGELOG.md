@@ -8,6 +8,30 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Solvers round, task DQ (quadratic Diophantine equations)
+
+- `diophantine` solves every quadratic cone in four unknowns (a form that
+  vanishes at its rational centre, diagonal or not, with content, shifted
+  by a linear part): a finite set of families in `p, q, r, s` (and `k`)
+  that together give every integer solution, or `{(0, 0, 0, 0)}` (or the
+  centre) when the form is anisotropic. `x*y - z*w` is
+  `{(p*r, p*s, q*r, q*s)}`; `x**2 + y**2 - z**2 - w**2` and
+  `x**2 + y**2 + z**2 - w**2` are two families each. These used to raise
+  `NotImplementedError` (non-diagonal and mixed-sign forms) or, for the
+  general Pythagorean kind, return SymPy's family, which misses
+  `(1, 2, 2, 3)` and all the solutions that are not its values.
+  Method: a primitive zero, a unimodular basis that makes the form
+  `u*W - S(y3, y4)`, then the four-number lemma (square discriminant) or
+  the Gaussian-integer lemma in a maximal order of class number one, and
+  the classes of the parameters that give integers grouped into lattices.
+- General Pythagorean equations in five or more unknowns now raise
+  `NotImplementedError` (SymPy's family is not complete);
+  `diop_general_pythagorean` still returns it on request.
+- Not done: cones whose binary part is a norm form of class number above
+  one or not equivalent to the principal form are still refused, and so
+  are cones in five or more unknowns and indefinite non-cones in three or
+  more unknowns; quadratic equations with parameters in the coefficients.
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,
