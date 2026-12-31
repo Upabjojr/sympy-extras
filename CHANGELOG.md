@@ -8,6 +8,32 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Solvers round, task DC (Diophantine curves and systems)
+
+- `thue` solves the equations whose linear forms in logarithms are
+  degenerate, as happens in Galois fields: `x**3 - 3*x*y**2 - y**3 = 3`
+  (cyclic cubic field, the element of norm 3 with associated conjugates)
+  gives `[(-1, -1), (-1, 2), (2, -1)]` and `x**4 - 10*x**2*y**2 + y**4 = 1`
+  (in `Q(sqrt(2), sqrt(3))`) gives the four units, where both raised
+  `NotImplementedError`: the relations among the logarithms found by LLL
+  eliminate unknowns, and the nearest lattice point of the inhomogeneous
+  term is checked apart.
+- `diophantine` solves the curves `W**2 = h(v)**2*k(v)` with a square
+  factor: the node `y**2 = x**3 + x**2` gives `{(t**2 - 1, t**3 - t)}`
+  (its double point is not listed apart), `y**2 = (x - 1)**2*(x + 1)` a
+  family and the point `(1, 0)`; the curves linear in one unknown
+  (`(x**2 - 1)*y = x` gives `{(0, 0)}`, `3*y = x**3 + x` the family `(3*t,
+  9*t**3 + t)`); the quadratic ones with a polynomial coefficient of the
+  square (`x**2*y**2 = x**2 + y**2` gives `{(0, 0)}`). All were refused.
+- `diophantine` solves the elliptic curves `y**2 = cubic` whose cubic has a
+  rational root (`y**2 = x**3 - x`, `y**2 = (x - 2)*(x**2 + 7)` with the
+  point `(13, 44)`), by the descent through the point of order 2 and
+  quartic Thue equations, within `settings.timeout`; beyond it, and for
+  the cubics without a rational root, `NotImplementedError` as before.
+- `diophantine_system` no longer lists a point which lies on one of the
+  families (`(0, 0, 0)` beside `(t, t, t)` for `x**2 + y**2 = 2*z**2, x + y
+  = 2*z`).
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,
