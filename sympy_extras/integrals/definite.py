@@ -394,6 +394,16 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     oo
     """
     x, a, b = limits[0], to_expr(limits[1]), to_expr(limits[2])
+    if a.has(x) or b.has(x):
+        # an end with the variable itself, Integral(1/z, (z, 1, z)): the
+        # bound variable renamed, the z of the end being free (integration
+        # round 32, task CP2; it gave log(Abs(z)) for every z before the
+        # segment convention of task DP)
+        from .realparts import bound_variable_renamed
+        renamed = bound_variable_renamed(f, x, a, b)
+        if renamed is not None:
+            return definite_integral(renamed[0], (renamed[1], a, b), assumptions, conds, recognize, principal_value,
+                                     finite_part, numeric, digits, regularize, summability, special_values)
     f_ = _null_conditions_dropped(_finite_sums_written_out(to_expr(f), x), x)
     f_ = _cosine_integrals_as_series(f_, x, to_expr(limits[1]), to_expr(limits[2]))
     if isinstance(f_, Piecewise) and not a.has(x) and not b.has(x) \
@@ -1176,6 +1186,14 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     """
     assumptions = _listed_assumptions(assumptions)
     f, a, b = _with_equalities(to_expr(f), to_expr(a), to_expr(b), x, assumptions)
+    if principal_value and not (finite_part or regularize):
+        # the principal value, asked for: the limits of the symmetric
+        # excisions at the poles inside the range and at the infinite ends
+        # (integration round 32, task CR2)
+        from .principalvalues import cauchy_principal_value
+        value = attempt(lambda: cauchy_principal_value(f, x, a, b, assumptions), settings.timeout, native=True)
+        if value is not None:
+            return value
     if not (principal_value or finite_part or regularize):
         smooth = _of_undefined_functions(f, x, a, b, assumptions)
         if smooth is not None:
@@ -1264,6 +1282,17 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     return found
 
 
+def _real_parts_value(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
+                      negative_bases: bool) -> Optional[ConditionalValue]:
+    """:func:`.realparts.real_parts_integral` under half the time limit,
+    when :func:`.realparts.needs_real_parts` says it applies."""
+    from .realparts import needs_real_parts, real_parts_integral
+    if not needs_real_parts(f, x, a, b, negative_bases):
+        return None
+    budget = None if settings.timeout is None else settings.timeout / 2
+    return attempt(lambda: real_parts_integral(f, x, a, b, assumptions), budget, native=True)
+
+
 def _complex_rational(f: Expr, x: Symbol, a: Expr, b: Expr) -> bool:
     """Whether ``f`` is a rational function of ``x`` with numbers for
     coefficients, ``I`` among them, over a finite range with numerical
@@ -1303,6 +1332,13 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
     is given, the equalities of the assumptions applied."""
     integrator = _Integrator(assumptions, principal_value=principal_value, finite_part=finite_part,
                              regularize=regularize)
+    if not (principal_value or finite_part or regularize):
+        # re, im, conjugate, Abs, sign or arg of complex functions of x, on
+        # a real range or a segment: the pieces where they are analytic
+        # (integration round 32, task CP2)
+        parts = _real_parts_value(f, x, a, b, assumptions, False)
+        if parts is not None:
+            return parts
     if _real_bounds(a, b) and _nested_complex_powers(f) and not (principal_value or finite_part or regularize):
         unwrapped = _branchwise(integrator, f, x, a, b)
         if unwrapped is not None:
@@ -1416,6 +1452,13 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
         # for 1/(x - 1/2 - a*I) over (0, 1)): the last method's value there
         # cannot be checked, and it was I*pi at a = 0
         return found
+    if found is None and not (principal_value or finite_part or regularize):
+        # powers of bases which are negative on the range, on their
+        # principal branches: (sin(z)/(cos(z) - 1))**(1/3) over (0, pi)
+        # (integration round 32, task CP2)
+        parts = _real_parts_value(f, x, a, b, assumptions, True)
+        if parts is not None:
+            return parts
     fallback = _guarded(integrator._last(f, x, a, b), guard, assumptions)
     if fallback is not None and found is not None and fallback.condition is true and settings.numerical_checks \
             and not _holds_outside(fallback.value, found.condition, f, x, a, b, assumptions):
@@ -7222,6 +7265,28 @@ class _Integrator:
             self._quick_antiderivative, self._sine_elliptic, self._canonical,
             self._regularized_termwise,
             self._mean_value, self._elliptic, self._trigonometric, self._logarithm_over_poles]
+        # integrals of erf(beta/x)*exp(-(alpha*x)**2) times a Laurent
+        # polynomial by their antiderivative (integration round 32, task SE)
+        strategies.insert(strategies.index(self._quick_antiderivative), self._gaussian_laurent)
+        if (a == 0 or a == -oo) and b == oo and any(e.has(x) for e in f.atoms(Exp, Sin, Cos)):
+            # products of oscillatory factors and rational functions by the
+            # residues, before Dirichlet's integral and the canonical forms,
+            # which have sin(a*x)/x for a > 0 alone (integration round 32,
+            # task CR1)
+            strategies.insert(strategies.index(self._dirichlet), self._oscillatory)
+        if (a, b) == (S.Zero, oo):
+            # Laplace transforms of families of symbolic order, hermite(2*n,
+            # x), sin(a*x)**(2*n), before the tables, which have numerical
+            # orders only (integration round 32, task MG2)
+            strategies.insert(0, self._symbolic_order)
+        if depth == 0 and not mapped:
+            from .branchcuts import complex_valued
+            if complex_valued(f, x, a, b):
+                # a complex integrand without parameters: the antiderivative
+                # made continuous along the range across the branch cuts,
+                # first (integration round 32, task CP1; the substitutions
+                # spent the budget before the antiderivative was reached)
+                strategies.insert(0, self._branch_cuts)
         if _has_trigonometric(f) and _whole_periods(a, b):
             # a rational function of sin and cos over whole periods by the
             # residues inside the unit circle, before the range is cut into
@@ -7293,6 +7358,14 @@ class _Integrator:
             # of the limit on every piece of every range ate the budget of
             # log(sin(x)/x) over (0, pi/2) before the splitting of the log)
             strategies.append(self._late_antiderivative)
+            # a convergent series summed in closed form (integration round
+            # 32, task SE): only a closed form, never an unevaluated Sum
+            strategies.append(self._series_values)
+            if (a, b) == (S.Zero, oo):
+                # Bessel functions of half-odd-integer order written out,
+                # last: in front of the other methods besselj(3/2, x)**2/x
+                # lost its value (integration round 32, task MG2)
+                strategies.append(self._half_integer_bessel)
         for strategy in [self._residues] if complex_rational else strategies:
             try:
                 found = strategy(f, x, a, b, depth)
@@ -9148,6 +9221,39 @@ class _Integrator:
         if total is None or total.value.has(oo, -oo, zoo, nan):
             return None
         return self._finish(total)
+
+    def _branch_cuts(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        from .branchcuts import continuous_definite_integral
+
+        def compute() -> Optional[ConditionalValue]:
+            value = continuous_definite_integral(f, x, a, b, None, self.assumptions)
+            return None if value is None else ConditionalValue(value)
+        return self._finish(self._under_budget(compute))
+
+    def _oscillatory(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        from .residues import oscillatory_integral
+        return self._finish(self._under_budget(lambda: oscillatory_integral(f, x, a, b, self.assumptions)))
+
+    def _symbolic_order(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        from .symbolic_order import symbolic_order_integral
+        return self._finish(self._under_budget(lambda: symbolic_order_integral(f, x, a, b, self.assumptions)))
+
+    def _half_integer_bessel(self, f: Expr, x: Symbol, a: Expr, b: Expr,
+                             depth: int) -> Optional[ConditionalValue]:
+        from .symbolic_order import half_integer_bessel_integral
+        return self._finish(self._under_budget(lambda: half_integer_bessel_integral(f, x, a, b, self.assumptions), 4))
+
+    def _gaussian_laurent(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        from .gaussian_laurent import gaussian_laurent_integral
+        return self._finish(self._under_budget(lambda: gaussian_laurent_integral(f, x, a, b, self.assumptions)))
+
+    def _series_values(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        from sympy_extras.concrete.expr_with_limits import Sum
+        from .series_values import series_value
+        found = self._finish(self._under_budget(lambda: series_value(f, x, a, b, self.assumptions), 4))
+        # an unevaluated Sum is not a closed form: definite_integral does
+        # not return one (an open question of behaviour, docs/conventions.md)
+        return None if found is None or found.value.has(Sum) else found
 
     def _late_antiderivative(self, f: Expr, x: Symbol, a: Expr, b: Expr,
                              depth: int) -> Optional[ConditionalValue]:
