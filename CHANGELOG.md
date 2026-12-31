@@ -31,14 +31,13 @@ remove public functions. Breaking changes are listed here when they happen.
   its G-function: `exp(a**2*s**2)*erfc(a*s)` is inverted for
   `|arg(a)| <= pi/4` only (it was for every `a`), `log(b*s)/s` for `b > 0`
   (MD5).
-- `definite_integral` keeps both values when the methods of the package and
-  the last method (the Meijer theorems) each give one under a condition:
-  `exp(b*x**2 - x**4)` over the real line with a plain `b` has the
-  continuation for `re(b) < 0` and the value of the theorems for `re(b) > 0`
-  (it was that value under no condition, wrong at `b = -I`). The Fourier
-  integrals of `exp(-x**2)/sqrt(Abs(x))`, `exp(-x**2)*sqrt(Abs(x))` and
-  `exp(-Abs(x)**3)` with a real frequency are right for both signs and at 0
-  (the last was nan at 0) (MD1, FT3).
+- `definite_integral(exp(b*x**2 - x**4), (x, -oo, oo))` with a plain `b` is
+  the continuation for `re(b) < 0` and unevaluated elsewhere (the value of the
+  theorems was given under no condition, wrong at `b = -I`; restricted to
+  `re(b) > 0`, it is dropped when another method has a conditional value).
+  The Fourier integrals of `exp(-x**2)/sqrt(Abs(x))`, `exp(-x**2)*sqrt(Abs(x))`
+  and `exp(-Abs(x)**3)` with a real frequency are right for both signs and
+  at 0 (the last was nan at 0) (MD1, FT3).
 - `definite_integral(x**(s - 1)*exp(x), (x, 0, 1))` holds for `re(s) > 0`
   (it was under `Ne(s, floor(s)) | (re(s) > -1)` with a `0**s` term): a power
   `0**e` of an antiderivative at an end of the range is `0` under

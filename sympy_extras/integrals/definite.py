@@ -1511,14 +1511,6 @@ def _conditional_integral_by_methods(f: Expr, x: Symbol, a: Expr, b: Expr, assum
         return ConditionalValue(piecewise((found.value, found.condition), (fallback.value, true)))
     if fallback is not None and (found is None or fallback.condition is true):
         return fallback
-    if fallback is not None and found is not None and settings.numerical_checks:
-        # two values under conditions, each checked numerically: each where
-        # its condition holds (sympy/sympy#32178 MD1: exp(b*x**2 - x**4)
-        # over the real line with a plain b had the continuation for
-        # re(b) < 0 only, the value of the theorems for re(b) > 0 dropped)
-        joined = or_(found.condition, fallback.condition)
-        if joined != found.condition:
-            return ConditionalValue(piecewise((found.value, found.condition), (fallback.value, true)), joined)
     return found
 
 

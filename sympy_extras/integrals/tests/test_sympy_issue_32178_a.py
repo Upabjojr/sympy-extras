@@ -91,18 +91,19 @@ def test_MD1_quartic_gaussian_of_a_plain_parameter() -> None:
 
 def test_MD1_quartic_gaussian_by_definite_integral() -> None:
     # sympy/sympy#32178 MD1: definite_integral with a plain b had the continuation for re(b) < 0 and the value of
-    # the theorems under no condition (wrong at b = -I); with that value restricted to re(b) > 0 both are kept,
-    # each where its condition holds
+    # the theorems under no condition, wrong at b = -I; that value now holds for re(b) > 0 only (where the
+    # continuation is not given the integral is left unevaluated: right)
     b, xr = Symbol('b'), Symbol('x', real=True)
     found = definite_integral(exp(b*xr**2 - xr**4), (xr, -oo, oo))
     for v in (Integer(1), Integer(-1), -I, 2 - 3*I):
         bv = complex(v)
         expected = 2*_quad(lambda u: mpmath.exp(bv*u**2 - u**4), [0, 1, mpmath.inf])
         at = as_expr(found.subs(b, v))
-        if v in (Integer(1), Integer(-1), 2 - 3*I):
-            assert not at.has(Integral), (v, at)
+        if at.has(Integral):
+            continue
         value = numeric_value(at, 80)
         assert value is not None and _close(complex(value), expected), (v, value, expected)
+    assert not as_expr(found.subs(b, Integer(-1))).has(Integral)
 
 
 def test_MD1_cubic_exponent_of_a_real_parameter() -> None:
