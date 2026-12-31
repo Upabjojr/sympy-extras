@@ -8,6 +8,34 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32178, group A)
+
+- `meijerint_definite` no longer gives the expansion of its G-functions,
+  written with principal functions, where it is not the integral: the new
+  `meijer_sheets.sheet_condition` compares it with the G-functions at samples
+  of complex parameters and restricts the condition to the sector of its
+  cuts, the principal sheets of the G-functions or the positive parameters
+  (`docs/conventions.md`). `exp(b*x**2 - x**4)` over the real line with a
+  real `b` has the cases `b > 0`, `b < 0`, `b = 0` (it was the formula of
+  `b > 0`, `2.7613*I` at `b = -1`); with a plain `b` it holds for
+  `re(b) > 0`; `exp(-a*x)/(x + c)` holds for `|arg(a) + arg(c)| < pi` (MD1,
+  MD2); `exp(-x**2)/sqrt(x)*exp(-2*I*pi*x*kr)` with a real `kr` has the cases
+  `kr < 0`, `kr = 0` (FT3); `cos(a*x**2)*cos(w*x)` with a plain `a` needs
+  `|arg(a)| < pi` (FT5); the Laplace transform of `exp(-t**3)` holds for
+  `arg(s) < pi/3` (it was wrong at `s = -11/10`), that of
+  `bessely(0, (1/2 + I)*t)` on the principal sheet of its G-function (it was
+  wrong at `s = 18/5 - 19*I/10`) (LT6, LT3); the integral of
+  `exp(I*a*x)*Si(x)`, wrong at `a = -1 + 2*I`, is left to the other methods
+  (MD3).
+- `meijerint_inversion` checks the sign of the coefficient of the argument of
+  its G-function: `exp(a**2*s**2)*erfc(a*s)` is inverted for
+  `|arg(a)| <= pi/4` only (it was for every `a`), `log(b*s)/s` for `b > 0`
+  (MD5).
+- `definite_integral(x**(s - 1)*exp(x), (x, 0, 1))` holds for `re(s) > 0`
+  (it was under `Ne(s, floor(s)) | (re(s) > -1)` with a `0**s` term): a power
+  `0**e` of an antiderivative at an end of the range is `0` under
+  `re(e) > 0` (MH3).
+
 ### Integration round 32, task RTL (algebraic functions over primitive towers)
 
 - `risch_integrate` decides integrands whose derivatives of the functions
