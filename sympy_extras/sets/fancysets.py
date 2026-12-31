@@ -35,7 +35,7 @@ from typing import Final, Iterable, Mapping, Optional, Union as TUnion
 
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.containers import Tuple
-from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.fuzzy import fuzzy_or
 from sympy_extras.core.logic import Boolean, false, true
 from sympy_extras.core.numbers import Integer, NegativeInfinity, oo
@@ -268,8 +268,25 @@ class ImageSet(Set):
                                                  ', '.join(printer.doprint(s) for s in self._base_sets))
 
     def _contains(self, other: Expr) -> Optional[Boolean]:
-        # SymPy solves the equation of the image: not ported
-        return None
+        # SymPy solves the equation of the image: not ported, but for an
+        # image p*k + q of one set with numbers p != 0 and q, where the
+        # equation is linear: (other - q)/p in the set (0 and pi/2 in the
+        # families pi*k and 2*pi*k + pi/2 were left undecided)
+        variables = self.variables
+        if len(variables) != 1 or len(self._base_sets) != 1 or not isinstance(self._image, Expr) \
+                or not other.is_number or other.free_symbols:
+            return None
+        k = variables[0]
+        image = self._image
+        q = as_expr(image._xreplace_evaluated({k: Integer(0)}))
+        p = as_expr(image._xreplace_evaluated({k: Integer(1)})) - q
+        if not (p.is_number and q.is_number) or p.is_zero is not False \
+                or (image - (p*k + q)).expand() != 0:
+            return None
+        from sympy_extras.polys.polytools import cancel
+        from .sets import contains
+        found = contains(cancel((other - q)/p), self._base_sets[0])
+        return found if found is true or found is false else None
 
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         # the images are expressions or tuples of them

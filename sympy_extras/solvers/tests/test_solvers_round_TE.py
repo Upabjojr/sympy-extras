@@ -453,3 +453,36 @@ def test_constant_exponentials_choose_no_kernel() -> None:
     assert solve(exp(-x**2) > Rational(1, 2), x, domain=Reals) == Interval(-sqrt(log(Integer(2))),
                                                                           sqrt(log(Integer(2))), True, True)
     assert time.perf_counter() - start < 10*settings.time_scale
+
+
+def test_lambert_roots_of_two_to_the_sine_written_exactly() -> None:
+    # (coordinator follow-up, test_known_bugs_solving.py::test_equations_in_the_cosine) 2**t = t + 1 has the roots
+    # 0 and 1; the Lambert route gave -1 - LambertW(-log(2)/2, -1)/log(2) for 1, and the solutions of
+    # 2**sin(x) = sin(x) + 1 had undecided conditions; LambertW(-log(2)/2, -1) is -2*log(2) exactly
+    from sympy_extras.core import Tuple
+    from sympy_extras.sets import image_set
+    from sympy_extras.solvers.solveset import solveset
+    from sympy_extras.solvers.transcendental import solve_transcendental
+    t = Symbol('t')
+    assert solve_transcendental(Eq(2**t, t + 1), t) == finite_set(Integer(0), Integer(1))
+    found = solveset(Eq(2**sin(x), sin(x) + 1), x, Reals)
+    assert found.contains(Integer(0)) is true and found.contains(pi/2) is true
+    assert found.contains(Integer(1)) is not true
+    # an image p*k + q of the integers decides its numbers (it was Contains(0, ImageSet(...)))
+    k = Symbol('k', integer=True)
+    family = image_set(Tuple(k), 2*k*pi + pi/2, Integers)
+    assert family.contains(pi/2) is true and family.contains(-3*pi/2) is true
+    assert family.contains(Integer(0)) is not true
+
+
+def test_signs_of_lambert_roots_proved() -> None:
+    # (coordinator follow-up, sweep v216-v311, V264) x**(6/5) = (6/5)**x over the reals was
+    # Intersection({...LambertW...}, Interval(0, oo)): the signs of the values of Lambert's function are now
+    # proved by interval arithmetic on enclosures checked by the sign of t*exp(t) - z; 6/5 is exact
+    from sympy_extras.solvers.solveset import solveset
+    base = Rational(6, 5)
+    found = solveset(Eq(x**base - base**x, 0), x, Reals)
+    assert isinstance(found, FiniteSet) and len(found.args) == 2 and Rational(6, 5) in found.args
+    other = [as_expr(e) for e in found.args if e != Rational(6, 5)][0]
+    assert abs(_value(other) - 19.5763172597577) < 1e-12
+    assert abs(_value(other**base - base**other)) < 1e-20
