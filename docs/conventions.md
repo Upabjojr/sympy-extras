@@ -16,6 +16,9 @@ function (see AGENTS.md).
 | [A coefficient of unknown sign in `solve_inequality`](#a-coefficient-of-unknown-sign-in-solve_inequality) | not divided out | state its sign |
 | [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
+| [A slope which may vanish, in a real transcendental equation](#transcendental-equations-over-the-reals) | a case of its own (`sin(a*x) = 0` is every `x` at `a = 0`) | state `Ne(a, 0)` |
+| [Real powers of a negative base](#transcendental-equations-over-the-reals) | at the integers only (`(-2)**x = 4` at `x = 2`) | state `a > 0` |
+| [Families of solutions over the integers](#transcendental-equations-over-the-reals) | joined into one with the smallest step; the natural numbers where the values are defined; excluded indices for the zeros of a denominator | none |
 | [Special values not reached in time, in `rsolve_linear`](#isolated-values-of-the-parameters) | no solution (`None`) | a larger `timeout` |
 | [Cases over the reals, in `solve(..., cases=True)`](#cases-over-the-reals) | a value of the parameters joins the case next to it whose formula holds there; the shorter condition | `cylindrical_formula` with the parameters first |
 | [Real roots of degree above two, in `cylindrical_cases`](#cases-over-the-reals) | `IndexedRoot` | `radicals=True` for `h(x**m)`, `h` of degree one or two |
@@ -363,6 +366,56 @@ taken on a positive base only. There is no option for the other reading.
 ```python
 >>> inequality_set(x**x <= 1, x), inequality_set(2**x > 3**x, x)
 (Interval.Lopen(0, 1), Interval.open(-oo, 0))
+```
+
+### Transcendental equations over the reals
+
+Over the reals the parameters of a transcendental equation get their cases,
+as `a*x = b` does there (`solve(Eq(a*x, b), x, domain=Reals)` has the case
+`Eq(a, 0) & Eq(b, 0)`): where the slope of a linear argument may vanish,
+`sin(a*x) = 0` holds for every real `x` at `a = 0` (the images `pi*k/a`
+alone were the answer before the solvers round). The alternative, the
+generic answer, is had by stating `Ne(a, 0)`.
+
+```python
+>>> from sympy_extras.functions import sin, tan, exp, asin, acos
+>>> from sympy_extras.core import pi
+>>> solve(Eq(sin(a*x), 0), x, domain=Reals).args[0]
+ConditionSet(x, Eq(a, 0), Reals)
+
+```
+
+A power `a**x` of a negative base is real at the integers `x` only, where
+it is `(-1)**x*(-a)**x`; those points are solutions (`(-2)**x = 4` at `x =
+2`), as in Mathematica's `Reduce` over the reals. With a parameter in the
+base the cases are `a > 0`, `a = 1`, `a = 0`, `a = -1` and `a < 0` with an
+integer condition. The alternative, positive bases only, is had by stating
+`a > 0`.
+
+```python
+>>> solve(Eq((-2)**x, 4), x, domain=Reals), solve(Eq((-2)**x, 8), x, domain=Reals)
+({2}, EmptySet)
+
+```
+
+The families of solutions over the integers are joined into one with the
+smallest step where their offsets make up its residues (`2*pi*k` and
+`2*pi*k + pi` are `pi*k`); a family whose values are defined for some
+integers only is written over the natural numbers (`exp(x) = pi*k` has a
+real solution for `k >= 1`); the zeros of a denominator are taken out of a
+family by its indices (`sin(x)/x = 0` is `2*pi*k` for `k != 0` and `2*pi*k +
+pi`). An equation whose function is constant on the intervals of its
+domain holds on the intervals where it holds at a point.
+
+```python
+>>> solve(Eq(tan(x), sin(x)), x, domain=Reals)
+ImageSet(Lambda(_k, _k*pi), Integers)
+>>> solve(Eq(sin(x)/x, 0), x, domain=Reals)
+Union(ImageSet(Lambda(_k, 2*_k*pi + pi), Integers), ImageSet(Lambda(_k, 2*_k*pi), Complement(Integers, {0})))
+>>> solve(Eq(sin(exp(x)), 0), x, domain=Reals)
+Union(ImageSet(Lambda(_k, log(2*_k*pi + pi)), Naturals0), ImageSet(Lambda(_k, log(2*_k*pi)), Naturals))
+>>> solve(Eq(asin(x) + acos(x), pi/2), x, domain=Reals)
+Interval(-1, 1)
 
 ```
 
