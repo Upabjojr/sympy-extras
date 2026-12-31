@@ -150,7 +150,7 @@ from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq,
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import factorial
-from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, PolarLift, Re, Sign, abs_, im, sign
+from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, PolarLift, Re, Sign, abs_, im, re, sign
 from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch,
                                                           Sech, Sinh, Tanh)
@@ -9900,15 +9900,41 @@ class _Integrator:
                 return ConditionalValue((_subs(F, x, b) if top is None else top)
                                         - (_subs(F, x, a) if bottom is None else bottom))
         values: list[Expr] = []
+        conditions: list[Boolean] = []
         for point, direction in ((b, '-'), (a, '+')):
             value = _endpoint(F, x, point, direction)
             if value is None:
                 return None
+            value, condition = _powers_of_zero(value)
             values.append(value)
+            conditions.append(condition)
         total = values[0] - values[1]
         if total.has(oo, -oo):
             return None
-        return ConditionalValue(total)
+        return ConditionalValue(total, and_(*conditions))
+
+
+def _powers_of_zero(value: Expr) -> tuple[Expr, Boolean]:
+    """``value``, an antiderivative at an endpoint, with its powers
+    ``0**e`` of an exponent which is not a number written ``0``, and the
+    condition ``re(e) > 0`` under which ``x**e`` tends to ``0`` there
+    (MH3 of sympy/sympy#32173, known bugs batch 39: the integral of
+    ``x**(s - 1)*exp(x)`` over ``(0, 1)`` was ``-0**s*hyper((s,), (s + 1,),
+    0)/s + hyper((s,), (s + 1,), 1)/s`` under ``Ne(s, floor(s)) | (re(s) >
+    -1)``, which takes in the divergent ``re(s) <= 0``).
+
+    >>> from sympy_extras.core import Integer, symbols
+    >>> from sympy_extras.integrals.definite import _powers_of_zero
+    >>> s = symbols('s')
+    >>> _powers_of_zero(1 + Integer(0)**s)
+    (1, re(s) > 0)
+    """
+    powers = [node for node in value.atoms(Pow)
+              if isinstance(node, Pow) and node.base == 0 and node.exp.is_number is not True]
+    if not powers:
+        return value, true
+    rule: dict[Basic, Basic] = {node: Integer(0) for node in powers}
+    return as_expr(value.subs(rule)), and_(*[gt(re(node.exp), 0) for node in powers])
 
 
 def _endpoint(F: Expr, x: Symbol, point: Expr, direction: str) -> Optional[Expr]:
