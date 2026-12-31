@@ -45,7 +45,7 @@ from sympy_extras.core.symbol import Symbol
 from sympy_extras.sets.sets import Set
 
 __all__ = ['solve_inequality', 'denominators', 'solve_univariate_inequality', 'reduce_inequalities', 'inequality_set',
-           'solve_unsolved_univariate', 'unsolved_by_solve']
+           'solve_unsolved_univariate', 'unsolved_by_solve', 'is_solved']
 
 
 def _degree(e: Expr, s: Symbol) -> Optional[int]:
@@ -326,7 +326,9 @@ def solve_unsolved_univariate(formula: Boolean, x: Symbol) -> Optional[Set]:
     (:func:`~sympy_extras.solvers.inequalities_cases.solve_by_cases_of_extrema`),
     products of positive powers by their logarithms and sums of logarithms
     by the logarithm of a product
-    (:mod:`~sympy_extras.solvers.inequalities_logarithmic`). ``None`` when
+    (:mod:`~sympy_extras.solvers.inequalities_logarithmic`), sides
+    constant on each interval of their domain
+    (:func:`~sympy_extras.solvers.inequalities_cases.solve_by_constant_pieces`). ``None`` when
     none of them applies or solves it.
 
     >>> from sympy_extras.core import Rational, Symbol
@@ -336,16 +338,40 @@ def solve_unsolved_univariate(formula: Boolean, x: Symbol) -> Optional[Set]:
     >>> solve_unsolved_univariate(floor(x)**2 - 3*floor(x) + 2 <= 0, x), solve_unsolved_univariate(2**x > 3**x, x)
     (Interval.Ropen(1, 3), Interval.open(-oo, 0))
     """
-    from .inequalities_cases import solve_by_cases_of_extrema
+    from .inequalities_cases import solve_by_cases_of_extrema, solve_by_constant_pieces
     from .inequalities_floor import solve_floor_relations
     from .inequalities_logarithmic import solve_by_combined_logarithms, solve_by_logarithms
     if formula.free_symbols != {x}:
         return None
-    for method in (solve_floor_relations, solve_by_cases_of_extrema, solve_by_logarithms, solve_by_combined_logarithms):
+    for method in (solve_floor_relations, solve_by_cases_of_extrema, solve_by_logarithms, solve_by_combined_logarithms,
+                   solve_by_constant_pieces):
         found = method(formula, x)
         if found is not None:
             return found
     return None
+
+
+def is_solved(s: Set) -> bool:
+    """Whether a solution set is explicit: every ``ConditionSet`` in it
+    is a periodic one, ``Contains(Mod(x, P), S)`` (``solve`` writes
+    ``sin(x) > 0`` so), none holds the formula left unsolved.
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import Min, cos, sin
+    >>> from sympy_extras.sets import Reals
+    >>> from sympy_extras.assumptions.solve import solve
+    >>> from sympy_extras.solvers.inequalities import is_solved
+    >>> x = Symbol('x', real=True)
+    >>> is_solved(solve(sin(x) > 0, x, domain=Reals)), is_solved(solve(Min(sin(x), cos(x)) > 0, x, domain=Reals))
+    (True, False)
+    """
+    from sympy_extras.core.mod import Mod
+    from sympy_extras.sets.conditionset import ConditionSet
+    for c in s.atoms(ConditionSet):
+        assert isinstance(c, ConditionSet)
+        if not any(m.args[0] == c.sym for m in c.condition.atoms(Mod)):
+            return False
+    return True
 
 
 def inequality_set(formula: Boolean, x: Symbol, domain: Optional[Set] = None) -> Set:
@@ -368,25 +394,25 @@ def inequality_set(formula: Boolean, x: Symbol, domain: Optional[Set] = None) ->
     Intersection(Integers, Interval(3, oo))
     """
     from sympy_extras.assumptions.solve import solve
-    from sympy_extras.sets.conditionset import ConditionSet
     from sympy_extras.sets.fancysets import IntegersClass
     from sympy_extras.sets.sets import Reals, RealsClass
-    from sympy_extras.solvers.isolation import TranscendentalRoot
     from .inequalities_integers import integer_points
     where = Reals if domain is None else domain
+    # (the unknown made real for the methods, and back unevaluated: a
+    # periodic answer is Contains(Mod(x, P), S) for a plain x too)
     real = Symbol(x.name, real=True)
     plain = _boolean(formula._xreplace_evaluated({x: real}))
     if isinstance(where, RealsClass) and unsolved_by_solve(plain, real):
         found = solve_unsolved_univariate(plain, real)
         if found is not None:
-            return _set(found._xreplace_evaluated({real: x}))
+            return _set(found.xreplace({real: x}))
     result = solve(formula, x, domain=where)
     if isinstance(where, IntegersClass):
         return integer_points(result)
-    if isinstance(where, RealsClass) and result.has(ConditionSet, TranscendentalRoot):
+    if isinstance(where, RealsClass) and not is_solved(result):
         found = solve_unsolved_univariate(plain, real)
-        if found is not None and not found.has(ConditionSet, TranscendentalRoot):
-            return _set(found._xreplace_evaluated({real: x}))
+        if found is not None and is_solved(found):
+            return _set(found.xreplace({real: x}))
     return result
 
 
@@ -413,13 +439,12 @@ def solve_univariate_inequality(expr: Boolean, gen: Symbol, domain: Optional[Set
     >>> solve_univariate_inequality(Abs(x - 1) + Abs(x + 2) < 5, x)
     (-3 < x) & (x < 2)
     """
-    from sympy_extras.core.mod import Mod
     from sympy_extras.sets.conditionset import ConditionSet
     found = inequality_set(expr, gen, domain)
     from sympy_extras.core.logic import or_
     from sympy_extras.sets.sets import RealsClass
     parts = _subsets(found)
-    if any(isinstance(c, ConditionSet) and c.condition.has(c.sym) and not c.condition.has(Mod) for c in parts):
+    if not is_solved(found):
         raise NotImplementedError("The inequality %s cannot be solved for %s" % (expr, gen))
     relations: list[Boolean] = []
     for part in parts:

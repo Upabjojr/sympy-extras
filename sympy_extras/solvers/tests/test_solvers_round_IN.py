@@ -236,3 +236,79 @@ def test_extrema_case_by_case() -> None:
                'ConditionSet(x, Contains(Mod(x, 2*pi), Interval.open(0, pi/2)), Reals)')
     assert _is(solve_by_cases_of_extrema(Max(x**2, 2 - x, 1) <= 4, x), 'Interval(-2, 2)')
     assert solve_by_cases_of_extrema(x > 1, x) is None
+
+
+def test_periodic_answer_for_a_plain_symbol() -> None:
+    from sympy_extras.solvers.inequalities import inequality_set
+    u = Symbol('u')
+    # the answer for the real symbol renamed back without evaluation (it became two relations in Mod(u, 1))
+    assert _is(inequality_set(frac(u) > half, u), 'ConditionSet(u, Contains(Mod(u, 1), Interval.open(1/2, 1)), Reals)')
+
+
+def test_integer_points_of_regions_bounded_over_the_integers() -> None:
+    from sympy_extras.solvers.inequalities_integers import solve_over_integers, tightened_over_integers
+    u, v, w = Symbol('u'), Symbol('v'), Symbol('w')
+    # solve over the integers left x > 0, y > 0, x*y < 6 as a ConditionSet: unbounded over the reals
+    assert str(tightened_over_integers((u > 0) & (v > 0) & (u*v < 6), [u, v])) == '(u >= 1) & (v >= 1) & (u*v <= 5)'
+    assert _is(solve_over_integers((u > 0) & (v > 0) & (u*v < 6), [u, v]),
+               '{(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 1), (2, 2), (3, 1), (4, 1), (5, 1)}')
+    assert _is(solve_over_integers((u > 0) & (v > 0) & (w > 0) & (u + v + w < 5), [u, v, w]),
+               '{(1, 1, 1), (1, 1, 2), (1, 2, 1), (2, 1, 1)}')
+    assert _is(solve_over_integers(u**3 < 30, [u]), 'Intersection(Integers, Interval(-oo, 3))')
+    # not polynomial, or a parameter
+    assert solve_over_integers(2**u < 10, [u]) is None and solve_over_integers(u*v < 1, [u]) is None
+
+
+def test_sides_constant_on_each_interval() -> None:
+    from sympy_extras.functions import acos, acot, asin, atan
+    from sympy_extras.solvers.inequalities import inequality_set
+    from sympy_extras.solvers.inequalities_cases import solve_by_constant_pieces
+    # atan(x) + atan(1/x) > 0 was a union of ConditionSets of the formula
+    assert _is(solve_by_constant_pieces(atan(x) + atan(1/x) > 0, x), 'Interval.open(0, oo)')
+    assert _is(inequality_set(atan(x) + atan(1/x) > 0, x), 'Interval.open(0, oo)')
+    assert _is(solve_by_constant_pieces(Eq(asin(x) + acos(x), pi/2), x), 'Interval(-1, 1)')
+    assert _is(solve_by_constant_pieces(Eq(atan(x) - atan((x - 1)/(x + 1)), pi/4), x), 'Interval.open(-1, oo)')
+    assert _is(solve_by_constant_pieces(atan(x) - atan((x - 1)/(x + 1)) < 0, x), 'Interval.open(-oo, -1)')
+    # acot jumps at 0, where it is defined: atan(x) + acot(x) is pi/2 on [0, oo) and -pi/2 before
+    assert solve_by_constant_pieces(atan(x) + acot(x) > 0, x) is None
+    assert solve_by_constant_pieces(x**2 > 1, x) is None
+
+
+_NATIVE = r'''
+import sys
+from sympy_extras.core import Symbol, Rational
+from sympy_extras.functions import Max, atan, floor, frac
+from sympy_extras.sets import Integers
+from sympy_extras.solvers.inequalities import inequality_set, reduce_inequalities, solve_univariate_inequality
+from sympy_extras.solvers.inequalities_integers import solve_over_integers
+x, y = Symbol('x'), Symbol('y')
+assert str(inequality_set(floor(x) > x/2, x)) == 'Interval(1, oo)'
+assert str(inequality_set(frac(x) > Rational(1, 2), x)) == \
+    'ConditionSet(x, Contains(Mod(x, 1), Interval.open(1/2, 1)), Reals)'
+assert str(inequality_set(2**x > 3**x, x)) == 'Interval.open(-oo, 0)'
+assert str(inequality_set(Max(x, 1/x) > 2, x)) == 'Union(Interval.open(0, 1/2), Interval.open(2, oo))'
+assert str(inequality_set(atan(x) + atan(1/x) > 0, x)) == 'Interval.open(0, oo)'
+assert str(inequality_set(x**2 < 10, x, Integers)) == '{-3, -2, -1, 0, 1, 2, 3}'
+assert str(solve_over_integers((x > 0) & (y > 0) & (x*y < 3), [x, y])) == '{(1, 1), (1, 2), (2, 1)}'
+assert str(solve_univariate_inequality(x**2 < 4, x)) == '(-2 < x) & (x < 2)'
+assert str(reduce_inequalities([x + y < 1, x > 0, y > 0], [x, y])) == '(x > 0) & (y > 0) & (x < 1) & (y < 1 - x)'
+print('SYMPY' if 'sympy' in sys.modules else 'FREE')
+'''
+
+
+def test_native_inequalities_do_not_load_sympy() -> None:
+    import subprocess
+    import sys
+    out = subprocess.run([sys.executable, '-c', _NATIVE], capture_output=True, text=True, timeout=900)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == 'FREE'
+
+
+def test_periodic_answers_count_as_solved() -> None:
+    from sympy_extras.functions import Min, cos, sin
+    from sympy_extras.sets import ConditionSet, Reals
+    from sympy_extras.solvers.inequalities import inequality_set, is_solved
+    # a periodic answer (a ConditionSet in Mod(x, 2*pi)) was taken for an unsolved one and dropped
+    assert _is(inequality_set(Min(sin(x), cos(x)) > 0, x),
+               'ConditionSet(x, Contains(Mod(x, 2*pi), Interval.open(0, pi/2)), Reals)')
+    assert not is_solved(ConditionSet(x, Min(sin(x), cos(x)) > 0, Reals))

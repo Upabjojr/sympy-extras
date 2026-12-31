@@ -32,14 +32,17 @@ from __future__ import annotations
 import math
 from typing import Optional, Sequence
 
+from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import false, true
+from sympy_extras.core.logic import Boolean, false, true
 from sympy_extras.core.numbers import Integer, NegativeInfinity, oo
+from sympy_extras.core.symbol import Symbol
 from sympy_extras.sets.fancysets import Integers, IntegersClass
 from sympy_extras.sets.sets import (Complement, EmptySet, EmptySetClass, FiniteSet, Intersection, Interval, Set, Union,
                                     finite_set, union)
 
-__all__ = ['integer_bounds', 'integer_ranges', 'integer_points', 'range_set', 'MAX_LISTED']
+__all__ = ['integer_bounds', 'integer_ranges', 'integer_points', 'range_set', 'MAX_LISTED',
+           'tightened_over_integers', 'solve_over_integers']
 
 #: the most integers listed for a bounded set
 MAX_LISTED = 1000
@@ -275,3 +278,81 @@ def integer_points(s: Set) -> Set:
         return s
     return union(*[range_set(r) for r in ranges]) if ranges else EmptySet
 
+
+
+def _tightened_relation(relation: Boolean, unknowns: frozenset[Symbol]) -> Optional[Boolean]:
+    from sympy_extras.core.function import expand
+    from sympy_extras.core.numbers import Rational
+    from sympy_extras.core.relational import Relational, eq, ge, le, ne
+    if not isinstance(relation, Relational):
+        return None
+    d = expand(relation.lhs - relation.rhs)
+    if not d.free_symbols <= unknowns or not d.is_polynomial(*sorted(unknowns, key=str)):
+        return None
+    if not all(isinstance(c, Rational) for c in d.as_coefficients_dict().values()):
+        return None
+    _, p = d.as_content_primitive()
+    c, q = p.as_independent(*unknowns, as_Add=True)
+    op = relation.rel_op
+    if op == '>':
+        return ge(q, 1 - c)
+    if op == '<':
+        return le(q, -1 - c)
+    return {'>=': ge, '<=': le, '==': eq, '!=': ne}[op](q, -c)
+
+
+def tightened_over_integers(formula: Boolean, unknowns: Sequence[Symbol]) -> Optional[Boolean]:
+    """The formula with its strict polynomial relations made non-strict,
+    true at the same integer points: a polynomial ``p`` with integer
+    coefficients is an integer at an integer point, so ``p > 0`` is ``p >=
+    1`` there (rational coefficients are cleared first, by the content of
+    ``p``). Over the reals the new formula may describe a bounded set where
+    the old one did not: ``x > 0, y > 0, x*y < 6`` is unbounded, ``x >= 1,
+    y >= 1, x*y <= 5`` is not. ``None`` when a relation is not polynomial
+    with rational coefficients in the unknowns.
+
+    >>> from sympy_extras.core import Rational, symbols
+    >>> from sympy_extras.solvers.inequalities_integers import tightened_over_integers
+    >>> x, y = symbols('x y')
+    >>> tightened_over_integers((x > 0) & (y > 0) & (x*y < 6), [x, y])
+    (x >= 1) & (y >= 1) & (x*y <= 5)
+    >>> tightened_over_integers(x/2 + y/3 > 1, [x, y])
+    3*x + 2*y >= 7
+    """
+    from sympy_extras.core.relational import Relational
+    known = frozenset(unknowns)
+    if not formula.free_symbols <= known:
+        return None
+    rule: dict[Basic, Basic] = {}
+    for atom in formula.atoms(Relational):
+        assert isinstance(atom, Relational)
+        new = _tightened_relation(atom, known)
+        if new is None:
+            return None
+        rule[atom] = new
+    found = formula._xreplace_evaluated(rule)
+    assert isinstance(found, Boolean)
+    return found
+
+
+def solve_over_integers(formula: Boolean, unknowns: Sequence[Symbol]) -> Optional[Set]:
+    """The integer solutions of a formula in polynomial relations with
+    rational coefficients: :func:`~sympy_extras.assumptions.solve.solve`
+    over the integers of the formula :func:`tightened_over_integers`,
+    whose real solutions may be bounded where those of the formula are
+    not (bounded sets of integer points are listed), and
+    :func:`integer_points` of the answer in one unknown. ``None`` when the
+    formula is not of that kind.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.solvers.inequalities_integers import solve_over_integers
+    >>> x, y = symbols('x y')
+    >>> solve_over_integers((x > 0) & (y > 0) & (x*y < 4), [x, y])
+    {(1, 1), (1, 2), (1, 3), (2, 1), (3, 1)}
+    """
+    from sympy_extras.assumptions.solve import solve
+    tight = tightened_over_integers(formula, unknowns)
+    if tight is None:
+        return None
+    found = solve(tight, list(unknowns), domain=Integers)
+    return integer_points(found) if len(unknowns) == 1 else found

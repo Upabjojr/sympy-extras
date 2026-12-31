@@ -16,6 +16,15 @@ Each disjunct is equivalent to the formula on its case (the arguments
 are defined wherever ``Max`` is, and the cases need nothing else), so
 the union is exact; a disjunct which is not solved makes the whole
 refused (``None``).
+
+:func:`solve_by_constant_pieces` solves a relation ``f(x) op 0`` whose
+side ``f`` has the derivative zero (as a rational function of its atoms):
+``f`` is constant on each interval of its domain where it is continuous,
+which it is on the whole of its domain when it is built from functions
+continuous where they are defined (no ``floor``, ``sign``, ``acot``, which
+jumps at 0 though defined there), so the relation holds on a whole
+interval of the domain or nowhere on it, decided at one rational point.
+``atan(x) + atan(1/x) > 0`` is ``x > 0``.
 """
 from __future__ import annotations
 
@@ -29,7 +38,7 @@ from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.miscellaneous import Max, Min
 from sympy_extras.sets.sets import Reals, Set, union
 
-__all__ = ['solve_by_cases_of_extrema']
+__all__ = ['solve_by_cases_of_extrema', 'solve_by_constant_pieces']
 
 #: the most disjuncts solved
 _MAX_CASES = 16
@@ -146,3 +155,138 @@ def _joined(s: Set, x: Symbol) -> Set:
             others.append(part)
     joined = [condition_set(x, Contains(Mod(x, period), union(*sets)), Reals) for period, sets in by_period.items()]
     return union(*joined, *others)
+
+
+def _continuous_where_defined(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is built from functions which are continuous on the
+    set where :func:`~sympy_extras.solvers.domainrule.defined_where` says
+    they are defined, by sums, products, powers with a constant exponent
+    or a positive constant base."""
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.power import Pow
+    from sympy_extras.functions.elementary.complexes import Abs
+    from sympy_extras.functions.elementary.exponential import Exp, Log
+    from sympy_extras.functions.elementary.hyperbolic import Acosh, Asinh, Atanh, Cosh, Sinh, Tanh
+    from sympy_extras.functions.elementary.trigonometric import Acos, Asin, Atan, Cos, Sin
+    if not e.has(x) or e == x:
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(_continuous_where_defined(as_expr(a), x) for a in e.args)
+    if isinstance(e, Pow):
+        if e.exp.has(x) and not (not e.base.has(x) and e.base.is_positive is True):
+            return False
+        return _continuous_where_defined(e.base, x) and _continuous_where_defined(e.exp, x)
+    # (not tan: its domain is no finite union of intervals)
+    if isinstance(e, (Exp, Log, Abs, Sin, Cos, Asin, Acos, Atan, Sinh, Cosh, Tanh, Asinh, Acosh, Atanh)):
+        return all(_continuous_where_defined(as_expr(a), x) for a in e.args)
+    return False
+
+
+def _inside(part: Set) -> Optional[Expr]:
+    """A rational point inside an interval with constant ends."""
+    from fractions import Fraction
+    from sympy_extras.core.logic import true
+    from sympy_extras.core.numbers import Integer, NegativeInfinity, Rational
+    from sympy_extras.core.numbers import Infinity
+    from sympy_extras.sets.sets import Interval
+    from .inequalities_integers import _approximate
+    if not isinstance(part, Interval):
+        return None
+    low = None if isinstance(part.start, NegativeInfinity) else _approximate(part.start)
+    high = None if isinstance(part.end, Infinity) else _approximate(part.end)
+    if (low is None and not isinstance(part.start, NegativeInfinity)) or \
+            (high is None and not isinstance(part.end, Infinity)):
+        return None
+    candidates: list[Expr] = []
+    if low is None and high is None:
+        candidates.append(Integer(0))
+    elif low is None:
+        assert high is not None
+        candidates.append(Integer(int(high) - 2))
+    elif high is None:
+        candidates.append(Integer(int(low) + 2))
+    else:
+        for denominator in (2, 10, 1000, 10**6, 10**12):
+            f = Fraction((low + high)/2).limit_denominator(denominator)
+            candidates.append(Rational(f.numerator, f.denominator))
+    for c in candidates:
+        if part.contains(c) is true:
+            return c
+    return None
+
+
+def _sign_at(f: Expr, x: Symbol, point: Expr) -> Optional[int]:
+    from sympy_extras._numeric import proved_zero
+    from sympy_extras.core.numbers import Integer
+    from .inequalities_integers import _approximate
+    value = as_expr(f._xreplace_evaluated({x: point}))
+    if value == Integer(0) or proved_zero(value):
+        return 0
+    approximate = _approximate(value)
+    if approximate is None or abs(approximate) < 1e-25:
+        return None
+    return 1 if approximate > 0 else -1
+
+
+def _holds(op: str, sign: int) -> bool:
+    return {'<': sign < 0, '<=': sign <= 0, '>': sign > 0, '>=': sign >= 0, '==': sign == 0, '!=': sign != 0}[op]
+
+
+def solve_by_constant_pieces(formula: Boolean, x: Symbol) -> Optional[Set]:
+    """The real solutions of a relation ``f op g`` in one unknown when
+    ``f - g`` is constant on each interval of its domain (its derivative
+    is zero as a rational function, and its functions are continuous
+    where they are defined); ``None`` otherwise, or when the domain is
+    not a finite union of intervals and points, or a sign is not decided.
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import asin, acos, atan
+    >>> from sympy_extras.solvers.inequalities_cases import solve_by_constant_pieces
+    >>> x = Symbol('x', real=True)
+    >>> solve_by_constant_pieces(atan(x) + atan(1/x) > 0, x)
+    Interval.open(0, oo)
+    >>> solve_by_constant_pieces(asin(x) + acos(x) >= 1, x)
+    Interval(-1, 1)
+    """
+    from sympy_extras.assumptions.solve import solve
+    from sympy_extras.core.function import diff
+    from sympy_extras.core.relational import Relational
+    from sympy_extras.polys.polytools import cancel
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.sets.sets import FiniteSet, Interval
+    from sympy_extras.sets.sets import Union as SetUnion
+    from sympy_extras.solvers.domainrule import defined_where
+    if not isinstance(formula, Relational) or formula.free_symbols != {x}:
+        return None
+    f = formula.lhs - formula.rhs
+    if not f.has(x) or not _continuous_where_defined(f, x):
+        return None
+    try:
+        if cancel(together(diff(f, x))) != 0:
+            return None
+        domain = solve(and_(*defined_where(f, {x})), x, domain=Reals)
+    except (NotImplementedError, ValueError, TypeError, ZeroDivisionError):
+        return None
+    parts = [a for a in domain.args] if isinstance(domain, SetUnion) else [domain]
+    kept: list[Set] = []
+    for part in parts:
+        if isinstance(part, FiniteSet):
+            points = [as_expr(p) for p in part.args]
+            signs = [_sign_at(f, x, p) for p in points]
+            if any(sign is None for sign in signs):
+                return None
+            kept.extend(FiniteSet(p) for p, sign in zip(points, signs) if sign is not None
+                        and _holds(formula.rel_op, sign))
+            continue
+        if not isinstance(part, Interval):
+            return None
+        point = _inside(part)
+        if point is None:
+            return None
+        sign = _sign_at(f, x, point)
+        if sign is None:
+            return None
+        if _holds(formula.rel_op, sign):
+            kept.append(part)
+    return union(*kept)
