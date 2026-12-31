@@ -365,6 +365,41 @@ remove public functions. Breaking changes are listed here when they happen.
     exp(x)))`. Before, `NotImplementedError`.
   - `mixed_exponential_antiderivative`: the elementary antiderivative by
     either, or `None`.
+### Integration round 32, task TR (Trager on curves)
+
+- Square roots over the rationals: residues the classes of rational
+  multiples leave undecided (no function within twelve multiples, bounds
+  above 144, residues dependent over the rationals) now go to the general
+  algorithm of the roots of index `n` with `n = 2`: residue divisors over
+  a basis of the span of the residues, their orders found by reductions
+  modulo primes of good reduction (Katz). Nonelementary now (`None`
+  before): `1/((x - 1)*sqrt(x**3 + 1))`, `1/(x*sqrt(x**5 + x + 1))`,
+  `1/((x - 1)*sqrt(x**6 + 1))`, `1/((x**2 - 2)*sqrt(x**4 + 1))`,
+  `1/((x**3 - 2)*sqrt(x**3 + 1))` (dependent residues: over the exact
+  splitting field of the residue polynomial, new `_splitting_verdict`,
+  12 s instead of an undecided minute). Each verdict checked by an
+  independent oracle (Cantor's algorithm on the Mumford representation,
+  in `test_round32_TR.py`).
+- New `rootsum_antiderivative(f, x)` in `sympy_extras.integrals.trager`:
+  Trager's antiderivative of a rational function of `x` and the square
+  root of a polynomial of degree one or two when its logarithmic part is a
+  sum over the roots (`x/((x**3 + 2)*sqrt(x**2 + 3))`: a `RootSum` in a
+  fraction of a second; the Euler substitutions take 39 s and write six
+  logarithms of nested complex radicals). `indefinite_integral` does not
+  call it yet.
+- Roots of index three and more: residues whose `n`-th power is imaginary
+  are written with real radicals (`I**(1/3)` was kept), so that the
+  conjugate logarithms have a real form: `1/((x**2 + x + 1)*(x**3 + 1)**(1/3))`
+  is integrated in 5 s (26 s) with logarithms and arctangents.
+- General curves: the normal basis of a curve is computed once per
+  integral (it was computed again for the logarithms per root).
+- Undecided still: residues over fields of degree above twelve on general
+  curves (`1/((x**2 - 2)*sqrt(x + sqrt(x)))`), dependent residues over a
+  field of degree twelve on general curves
+  (`1/((x - 2)*sqrt(x)*(x + 1)**(1/3))`), parametric cubic residues
+  (`x/((x**3 + a)*sqrt(x**2 + 1))`), and elementary integrals whose
+  residues are independent over the rationals and not rational multiples
+  of one another (`sqrt(2)*log(...) + log(...)`), as before.
 
 ### Integration round 31, task S1 (antiderivatives with error functions)
 
