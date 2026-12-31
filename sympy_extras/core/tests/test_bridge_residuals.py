@@ -137,7 +137,12 @@ def test_asymptotic_series_need_no_bridge() -> None:
     w = s.Symbol('w', positive=True)
     variable = expr_from_sympy(w)
     assert isinstance(variable, Symbol)
-    for e in [s.erf(1 / w), s.erfc(1 / w), s.erfi(1 / w), s.Ei(1 / w), s.Ei(-1 / w), s.Si(1 / w), s.Ci(1 / w),
+    # (erfi(1/w): SymPy's series has the constant -I of the sector above the real axis, ours none, the function
+    # being real there; series round, task AS1, docs/conventions.md)
+    erfi_native = expr_from_sympy(s.erfi(1 / w))
+    assert isinstance(erfi_native, Expr)
+    _same(s.erfi(1 / w).nseries(w, n=4) + s.I, lambda: erfi_native.nseries(variable, n=4))
+    for e in [s.erf(1 / w), s.erfc(1 / w), s.Ei(1 / w), s.Ei(-1 / w), s.Si(1 / w), s.Ci(1 / w),
               _erfs(1 / w), _eis(1 / w), _eis(-1 / w),
               s.Si((2 * w + 1) / w), s.erf(1 / w + 1 / w**2), _erfs(s.I / w),
               _eis(w), _erfs(w)]:

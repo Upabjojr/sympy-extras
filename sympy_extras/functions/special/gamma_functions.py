@@ -114,6 +114,15 @@ class Gamma(DefinedFunction):
     def fdiff(self, argindex: int) -> Expr:
         return mul(gamma(self.args[0]), polygamma(ZERO, self.args[0]))
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """Stirling's series for ``|arg(z)| < pi``, through the reflection
+        formula on the negative axis (not SymPy's, which has none:
+        ``gamma(1/x)`` and ``gamma(I*x)`` at ``oo`` raised PoleError;
+        :func:`~sympy_extras.functions._asymptotic_rules.gamma_at_infinity`)."""
+        from sympy_extras.functions._asymptotic_rules import gamma_at_infinity
+        found = gamma_at_infinity(self._args[0], args0[0], n, x, logx)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
+
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
         return gamma(conjugate(self.args[0]))
@@ -168,6 +177,13 @@ class LogGamma(DefinedFunction):
         from sympy_extras.core.order import order
         from sympy_extras.functions.combinatorial.numbers import bernoulli
         if not _stirling_ray(args0[0]):
+            if isinstance(args0[0], NegativeInfinity):
+                # not SymPy's (PoleError): beside the negative axis, with the oscillating term of the reflection
+                # formula (task AS1)
+                from sympy_extras.functions._asymptotic_rules import loggamma_on_negative_axis
+                found = loggamma_on_negative_axis(self._args[0], n, x, logx)
+                if found is not None:
+                    return found
             return DefinedFunction._eval_aseries(self, n, args0, x, logx)
         z = self.args[0]
         assert isinstance(z, Expr)
@@ -338,6 +354,10 @@ class PolyGamma(DefinedFunction):
         from sympy_extras.functions.combinatorial.numbers import bernoulli
         order_, z = self.args
         assert isinstance(order_, Expr) and isinstance(z, Expr)
+        if isinstance(args0[1], NegativeInfinity) and isinstance(order_, Integer) and order_.p >= 0:
+            # not SymPy's: the reflection formula, the poles in the exact cotangent (PoleError before)
+            from sympy_extras.functions._asymptotic_rules import polygamma_on_negative_axis
+            return polygamma_on_negative_axis(order_, z, n, x, logx)
         if not _stirling_ray(args0[1]) or not (isinstance(order_, Integer) and order_.p >= 0):
             return DefinedFunction._eval_aseries(self, n, args0, x, logx)
         N = order_
@@ -622,7 +642,33 @@ class LowerGamma(DefinedFunction):
             sum_expr = add(*[z**k / rf(s, Integer(k + 1)) for k in range(n - 1)])
             # SymPy's O with the free symbols of the expression
             return coeff * sum_expr + order(z**s * s**(-n))
+        if not s.has(x):
+            # not SymPy's: the argument going to an infinity, gamma(s) - uppergamma(s, z) (PoleError before)
+            from sympy_extras.functions._asymptotic_rules import lowergamma_at_infinity
+            found = lowergamma_at_infinity(s, z, args0[1], n, x, logx)
+            if found is not None:
+                return found
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """Where the argument goes to an infinity with ``a`` fixed:
+        :func:`~sympy_extras.functions._asymptotic_rules.incomplete_gamma_leading`
+        (not SymPy's, which had the function itself); elsewhere the rule of
+        functions."""
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.core.limits import limit
+        from sympy_extras.functions._asymptotic_rules import incomplete_gamma_leading
+        a, z = self._args
+        if z.has(x) and not a.has(x):
+            try:
+                point = limit(z, x, ZERO, '-' if cdir.is_negative is True else '+')
+            except (NotImplementedError, PoleError, ValueError):
+                point = ZERO
+            if point.is_infinite is True:
+                found = incomplete_gamma_leading(True, a, z, point, x)
+                if found is not None:
+                    return found
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         s, z = mpmath.mpc(values[0]), mpmath.mpc(values[1])
@@ -740,6 +786,41 @@ class UpperGamma(DefinedFunction):
         from sympy_extras.functions.elementary.complexes import conjugate
         a, z = self.args
         return uppergamma(conjugate(a), conjugate(z)) if _off_negative_axis(z) else None
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The asymptotic series as the argument goes to an infinity with
+        ``a`` fixed (DLMF 8.11.2), and as ``a`` goes to ``oo`` with ``z``
+        fixed: Stirling's series of ``gamma(a)``, ``lowergamma(a, z)`` being
+        smaller than every term (not SymPy's, which has none;
+        :mod:`sympy_extras.functions._asymptotic_rules`)."""
+        from sympy_extras.functions._asymptotic_rules import gamma_at_infinity, uppergamma_at_infinity
+        a, z = self._args
+        found: Optional[Expr] = None
+        if not a.has(x):
+            found = uppergamma_at_infinity(a, z, args0[1], n, x, logx)
+        elif not z.has(x) and isinstance(args0[0], Infinity):
+            found = gamma_at_infinity(a, args0[0], n, x, logx)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """Where the argument goes to an infinity with ``a`` fixed:
+        :func:`~sympy_extras.functions._asymptotic_rules.incomplete_gamma_leading`
+        (not SymPy's, which had the function itself); elsewhere the rule of
+        functions."""
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.core.limits import limit
+        from sympy_extras.functions._asymptotic_rules import incomplete_gamma_leading
+        a, z = self._args
+        if z.has(x) and not a.has(x):
+            try:
+                point = limit(z, x, ZERO, '-' if cdir.is_negative is True else '+')
+            except (NotImplementedError, PoleError, ValueError):
+                point = ZERO
+            if point.is_infinite is True:
+                found = incomplete_gamma_leading(False, a, z, point, x)
+                if found is not None:
+                    return found
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         if values[1] == 0 and mpmath.re(values[0]) <= 0:

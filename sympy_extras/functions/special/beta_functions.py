@@ -39,6 +39,7 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction
 from sympy_extras.core.mul import div, mul
 from sympy_extras.core.numbers import Integer, Number, zoo
+from sympy_extras.core.symbol import Symbol
 
 __all__ = ['Beta', 'BetaInc', 'BetaIncRegularized', 'beta', 'betainc', 'betainc_regularized']
 
@@ -116,6 +117,24 @@ class Beta(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
         return beta(*[conjugate(a) for a in self.args])
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """``gamma(b)*exp(loggamma(a) - loggamma(a + b))`` as ``a`` goes to
+        an infinity off the negative axis with ``b`` fixed (any branch of
+        ``loggamma`` is a logarithm of ``gamma``), expanded by Stirling's
+        series (not SymPy's, which has none; task AS1)."""
+        from sympy_extras.functions._asymptotic_rules import beta_at_infinity
+        found = beta_at_infinity(self._args[0], self._args[-1], args0[0], args0[-1], n, x, logx)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """At a pole the leading term of ``gamma(a)*gamma(b)/gamma(a + b)``,
+        as ``a`` goes to an infinity off the negative axis ``gamma(b)*a**(-b)``
+        (DLMF 5.11.12; not SymPy's: NotImplementedError at a pole, the
+        function itself at infinity)."""
+        from sympy_extras.functions._leading_terms import beta_leading_term
+        found = beta_leading_term(self._args[0], self._args[-1], x, logx, cdir)
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir) if found is None else found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         x, y = values[0], values[-1]
