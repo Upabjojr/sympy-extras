@@ -1004,6 +1004,42 @@ True
 
 ```
 
+Polylogarithms of weight 3 and more (`risch/higher_polylogarithms.py`,
+original, integration round 32): when the dilogarithm decision proves that
+the weight 2 is not enough, or the integrand has polylogarithms itself
+(`polylog(2, x)/(1 - x)`), the antiderivative is sought in logarithms and
+`polylog(k, g)` of any order. A Hermite reduction by weight (logarithms
+weigh 1, `polylog(k, h)` weighs `k`) leaves an elementary part with
+rational coefficients and a pure part `Sum(T**m*B_m)`, `B_m` with simple
+poles; the pure part is integrated in a free differential ring whose
+generators are the logarithms of the integrand and of the letters (the
+roots of the denominators and of the arguments), the logarithms `log(1 -
+g)` as these very nodes and `polylog(k, g)` for the cross-ratios `g` of
+the letters and of infinity (and for the arguments of the logarithms of
+the integrand, `polylog(3, x**2 + 1)`): undetermined coefficients with an
+integer matrix, weight by weight, the smaller ansatz first. No identity
+between values of logarithms is used, so an answer is right on the whole
+plane off its cuts. `polylog_integrate` (`risch/polylogarithms.py`) runs
+the dilogarithm decision, then this search, and gives the weight of the
+answer. No verdict beyond the weight 2: no Liouville theorem is known for
+`Li_n`, `n >= 3`, over a tower of logarithms (Hebisch proves the principle
+for the dilogarithm and the descent through exponentials only), so an
+integrand not found (`log(x)*log(1 - x)*log(1 + x)/x`, which may need a
+multiple polylogarithm) is left undecided.
+
+```python
+>>> from sympy_extras.functions import polylog
+>>> from sympy_extras.integrals.risch.polylogarithms import polylog_integrate
+>>> d = polylog_integrate(log(x)*log(1 - x)/x, x)
+>>> d.dilogarithmic, d.weight, d.antiderivative
+(False, 3, -log(x)*polylog(2, x) + polylog(3, x))
+>>> polylog_integrate(log(1 - x)*polylog(2, x)/x, x).antiderivative
+-polylog(2, x)**2/2
+>>> polylog_integrate(log(x**2 + 1)**2/x, x).antiderivative
+log(-x**2)*log(x**2 + 1)**2/2 + log(x**2 + 1)*polylog(2, x**2 + 1) - polylog(3, x**2 + 1)
+
+```
+
 ## Indefinite integration (`sympy_extras.integrals.indefinite`)
 
 `indefinite_integral(f, x)` is the antiderivative by the typed methods

@@ -19,7 +19,7 @@ the tests of the cases not found check that nothing is claimed.
 """
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Callable, Mapping, Optional
 
 import mpmath
 import sympy
@@ -28,10 +28,14 @@ from sympy_extras._numeric_sympy import sympy_expr
 from sympy_extras.core import I, Integer, Rational, Symbol
 from sympy_extras.core._precision import working_digits
 from sympy_extras.core.expr import Expr
-from sympy_extras.functions import atan, atanh, exp, log
+from sympy_extras.core.relational import Ne
+from sympy_extras.functions import atan, atanh, exp, log, sin
+from sympy_extras.functions.elementary.piecewise import Piecewise
+from sympy_extras.functions.special.error_functions import CiNode, Ei, SiNode, li
 from sympy_extras.functions.special.zeta_functions import PolyLog, polylog
 from sympy_extras.integrals.risch.higher_polylogarithms import (higher_polylog_antiderivative,
                                                                 higher_polylog_integrate, real_forms)
+from sympy_extras.integrals.risch.logarithmic_integrals import li_integrate
 from sympy_extras.integrals.risch.polylogarithms import dilog_integrate, polylog_antiderivative, polylog_integrate
 
 x = Symbol('x')
@@ -42,14 +46,14 @@ COMPLEX: list[complex] = [0.4 + 0.9j, -0.7 - 0.45j, 1.3 - 0.6j]
 REAL: list[float] = [0.35, 0.8, 2.7, -0.6, -3.4]
 
 
-def numerical(e: Expr, values: Optional[dict[Symbol, Expr]] = None) -> Callable[[mpmath.mpc], mpmath.mpc]:
+def numerical(e: Expr, values: Optional[Mapping[Symbol, Expr]] = None) -> Callable[[mpmath.mpc], mpmath.mpc]:
     """``e`` as a function of ``x`` evaluated by mpmath (through SymPy)."""
     replaced = e if values is None else e.xreplace(dict(values))
     function: Callable[[mpmath.mpc], mpmath.mpc] = sympy.lambdify(sympy.Symbol('x'), sympy_expr(replaced), 'mpmath')
     return function
 
 
-def check(F: Expr, f: Expr, values: Optional[dict[Symbol, Expr]] = None, real: int = 1) -> None:
+def check(F: Expr, f: Expr, values: Optional[Mapping[Symbol, Expr]] = None, real: int = 1) -> None:
     """``F' == f`` by mpmath, independently of the core: at the complex
     points, and at the real points where ``f`` is real; ``F(b) - F(a)``
     against the quadrature of ``f`` on a short segment around each."""
@@ -215,3 +219,64 @@ def test_real_forms() -> None:
     with working_digits(30):
         z = mpmath.mpf('0.7')
         assert abs(numerical(G)(z) - numerical(real_forms(G))(z)) < mpmath.mpf(10)**-25
+
+
+# ---------------------------------------------------------------------
+# logarithmic integrals with parameters
+
+b = Symbol('b')
+
+
+def li_found(f: Expr) -> Expr:
+    """The antiderivative of ``f`` by :func:`li_integrate`, which must be
+    found."""
+    decision = li_integrate(f, x)
+    assert decision.verdict == 'found', decision
+    assert decision.antiderivative is not None
+    return decision.antiderivative
+
+
+def test_li_with_parameters_and_cases() -> None:
+    """Before: ``'undecided'`` for every integrand with a parameter."""
+    F = li_found(exp(a*x)/x)
+    assert F == Piecewise((Ei(a*x), Ne(a, 0)), (log(x), True))
+    for value in (Rational(3, 2), Rational(-2, 3), Integer(0)):
+        check(F, exp(a*x)/x, {a: value})
+    check(F, exp(a*x)/x, {a: 1 + 2*I}, real=0)
+    F = li_found(exp(x)/(x**2 - a))
+    assert F.has(Piecewise) and F.args[-1].args[0] == Ei(x) - exp(x)/x
+    for value in (Integer(2), Integer(-3), Integer(0)):
+        check(F, exp(x)/(x**2 - a), {a: value})
+    F = li_found(exp(a*x)*log(x))
+    for value in (Rational(5, 4), Rational(-1, 2), Integer(0)):
+        check(F, exp(a*x)*log(x), {a: value})
+
+
+def test_li_two_parameters() -> None:
+    f = exp(a*x)/(x*(x + b))
+    F = li_found(f)
+    for values in ({a: Rational(3, 2), b: Rational(1, 3)}, {a: Rational(-2, 3), b: Rational(-5, 4)},
+                   {a: Integer(0), b: Rational(1, 3)}, {a: Rational(3, 2), b: Integer(0)},
+                   {a: Integer(0), b: Integer(0)}):
+        check(F, f, values)
+
+
+def test_li_sine_integral_with_parameters() -> None:
+    """The pairs ``Ei(I*u)``, ``Ei(-I*u)`` with parameters in ``u`` are
+    paired (``-I*a*b - I*a*x`` is the negative of ``I*a*b + I*a*x`` only
+    once expanded) and their coefficients written with sines and cosines."""
+    f = sin(a*x)/(x + b)
+    F = li_found(f)
+    assert not F.has(I) and F.has(SiNode) and F.has(CiNode)
+    for values in ({a: Rational(3, 2), b: Rational(1, 3)}, {a: Rational(-2, 3), b: Rational(-5, 4)},
+                   {a: Integer(0), b: Rational(1, 3)}):
+        check(F, f, values)
+
+
+def test_li_no_verdict_with_parameters() -> None:
+    """``exp(a*x)/log(x)``: no antiderivative for ``a != 0``, ``li(x)`` at
+    ``a == 0``; the verdict ``'none'`` was false before (with the refusal
+    lifted) and is ``'undecided'``."""
+    assert li_integrate(exp(a*x)/log(x), x).verdict == 'undecided'
+    assert li_integrate(exp(x)/log(x), x).verdict == 'none'
+    assert li_integrate(1/log(x), x).antiderivative == li(x)
