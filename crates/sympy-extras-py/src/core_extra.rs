@@ -710,3 +710,74 @@ pub(crate) fn superelliptic(a: &[Basic]) -> PyResult<Basic> {
         }
     })
 }
+
+fn missing(name: &str, i: usize) -> PyErr {
+    PyTypeError::new_err(format!("{}: argument {} is missing", name, i))
+}
+
+/// The calls on `integrals/branchcuts.py` (`logic_call('antiderivative',
+/// ['branchcuts', ...])`): (cut_arguments, F, x) -> Tuple(Tuple, Tuple) or NONE;
+/// (cut_points, F, x, a, b) -> Tuple or NONE; (side_limit, F, x, point, 1 | -1) and
+/// (integral, f, x, a, b[, antiderivative]) -> the value or NONE; (complex_valued,
+/// f, x, a, b) -> bool; (without_checks, ...) the same with
+/// `configure(numerical_checks=False)`.
+pub(crate) fn branchcuts(a: &[Basic]) -> PyResult<Basic> {
+    use sympy_extras_core::core::basic::Head;
+    use sympy_extras_core::integrals::branchcuts as bc;
+    let none = || rc::symbol::Symbol::new("NONE", &[]).0;
+    let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+    let at = |i: usize| a.get(i).ok_or_else(|| missing("branchcuts", i));
+    Ok(match at(0)?.to_string().as_str() {
+        "without_checks" => {
+            let _guard = sympy_extras_core::settings::configure(&sympy_extras_core::settings::Changes {
+                numerical_checks: Some(false),
+                ..Default::default()
+            })
+            .map_err(err)?;
+            branchcuts(&a[1..])?
+        }
+        "cut_arguments" => bc::cut_arguments(at(1)?, at(2)?)
+            .map_err(err)?
+            .map(|(cuts, zeros)| tuple(vec![tuple(cuts), tuple(zeros)]))
+            .unwrap_or_else(none),
+        "cut_points" => bc::cut_points(at(1)?, at(2)?, at(3)?, at(4)?)
+            .map_err(err)?
+            .map(tuple)
+            .unwrap_or_else(none),
+        "side_limit" => {
+            let side: i32 = if *at(4)? == Basic::one() { 1 } else { -1 };
+            bc::side_limit(at(1)?, at(2)?, at(3)?, side, &[])
+                .map_err(err)?
+                .unwrap_or_else(none)
+        }
+        "complex_valued" => rc::logic::boolean(bc::complex_valued(at(1)?, at(2)?, at(3)?, at(4)?).map_err(err)?),
+        "integral" => bc::continuous_definite_integral(at(1)?, at(2)?, at(3)?, at(4)?, a.get(5), &[])
+            .map_err(err)?
+            .unwrap_or_else(none),
+        other => {
+            return Err(PyTypeError::new_err(format!("no function {} of branchcuts", other)));
+        }
+    })
+}
+
+/// The calls on `integrals/symbolic_order.py` (`logic_call('antiderivative',
+/// ['symbolic_order', ...])`): (integral | half_integer, f, x, a, b,
+/// Tuple(assumptions)) -> Tuple(value, condition) or NONE; (elementary, f).
+pub(crate) fn symbolic_order(a: &[Basic]) -> PyResult<Basic> {
+    use sympy_extras_core::core::basic::Head;
+    use sympy_extras_core::integrals::symbolic_order as so;
+    let at = |i: usize| a.get(i).ok_or_else(|| missing("symbolic_order", i));
+    let found = match at(0)?.to_string().as_str() {
+        "elementary" => return so::elementary_bessel(at(1)?).map_err(err),
+        "integral" => so::symbolic_order_integral(at(1)?, at(2)?, at(3)?, at(4)?, at(5)?.args()),
+        "half_integer" => so::half_integer_bessel_integral(at(1)?, at(2)?, at(3)?, at(4)?, at(5)?.args()),
+        other => {
+            return Err(PyTypeError::new_err(format!("no function {} of symbolic_order", other)));
+        }
+    }
+    .map_err(err)?;
+    Ok(match found {
+        Some(c) => Basic::new(Head::Tuple, vec![c.value, c.condition]),
+        None => rc::symbol::Symbol::new("NONE", &[]).0,
+    })
+}
