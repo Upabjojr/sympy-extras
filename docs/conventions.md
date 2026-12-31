@@ -203,6 +203,11 @@ function (see AGENTS.md).
 | [Logarithmic integrals of complex arguments](#logarithmic-integrals-in-the-risch-algorithm) | `Ei` of complex arguments for real integrands (`exp(x)/(x**2 + 1)`); `Si`, `Ci`, `Shi`, `Chi`, `li` for the pairs of conjugate and opposite arguments | none |
 | [The cases of a polynomial system with parameters over C](#disjoint-and-joined-cases) | disjoint cells, those with the same solutions joined; a disjunction when no conjunction separates them | none (above 400 cells: the old overlapping cases) |
 | [Cubics and quartics with parameters](#cubics-and-quartics-with-parameters) | Cardano and Ferrari, cut where they degenerate | `radicals=False` (the equations) |
+| [Radicals of several bases in `solve`](#radicals-of-several-bases-take-their-principal-values) | principal values of every power (`x**(1/3) + (x - 2)**(1/3) = 0` has no solution); a root not decided leaves the equation unsolved | `real_root`, or `domain=Reals` |
+| [A root under a condition on the parameters, over C](#a-root-under-a-condition-on-the-parameters) | a `ConditionSet` of the root under its condition (`sqrt(x) = a`) | `solve_equation`: the root as a `Piecewise` |
+| [Families of solutions inside other families](#families-of-solutions-inside-other-families) | dropped (`(1, 0, z)` beside `(1, y, z)`) | none |
+| [Zeros at the poles of a denominator](#zeros-at-the-poles-of-a-denominator) | solutions (`1/tan(c) = 0` at `pi/2`); not a root of a factor at a pole of another | none |
+| [Transcendental equations in `solve_system`; roots refuted by positive parameters](#the-substitution-method-of-solve_system-and-its-options) | only complete answers; SymPy's choice with `cases=False` | `principal=True`; `every_branch=True` |
 
 ## Undefined points
 
@@ -6916,3 +6921,127 @@ for every sign: the complete integral is returned only when it is verified
 by substitution, and it may be written for one sign of a variable
 (`y*sqrt(1/y)`, which is `sqrt(y)` for `y > 0`, in the complete integral of
 `x u_x**2 + y u_y**2 = u`).
+## The `solve` front end and systems (solvers round, task SY)
+
+### Radicals of several bases take their principal values
+
+An equation with rational powers of several bases (`sqrt(2*x + 3) -
+sqrt(x + 1) = 1`) is solved over the complex numbers with every power at
+its principal value, as `sqrt` and `**` evaluate: the candidates are the
+roots of the eliminant (the iterated resultant of the equation and the
+definitions `t**q = b` of the powers), and a candidate is kept only where
+the branch of the powers which vanishes there is the principal one
+(`solvers.solvers._unrad_several`). `(-1)**(1/3)` is `exp(I*pi/3)`, so
+`x**(1/3) + (x - 2)**(1/3) = 0` has no solution, although `x = 1` is one
+for the real cube roots; those are `real_root` (or `domain=Reals`, where
+the powers of negative numbers are not real).
+
+```python
+>>> from sympy_extras.core import Rational, sqrt, symbols
+>>> from sympy_extras.assumptions.solve import solve
+>>> x, y, a = symbols('x y a')
+>>> solve(sqrt(2*x + 3) - sqrt(x + 1) - 1, x)
+{-1, 3}
+>>> solve(x**Rational(1, 3) + (x - 2)**Rational(1, 3), x)
+EmptySet
+>>> solve(sqrt(x) + sqrt(x + 7) + sqrt(x + 15) - 8, x)
+{4*CRootOf(9*x**4 - 382*x**3 + 5313*x**2 - 24696*x + 7056, 0)}
+
+```
+
+The roots of the cubic and quartic factors of the eliminant are written as
+`CRootOf`, not with the formulas of Cardano and Ferrari: the nested roots of
+complex numbers which these give for the last equation took the zero tests
+of the answer over two minutes, against three seconds. A root is not kept
+when this is not decided (two branches vanish at once for no structural
+reason, a base on the cut of its root which no exact argument places):
+the equation is then left unsolved, as before.
+
+A system with radicals of its unknowns gets an unknown for each base and is
+solved by regular chains, the principal roots kept the same way:
+
+```python
+>>> solve([sqrt(x) + y - 1, sqrt(y) + x - 1], [x, y])
+{(0, 1), (1, 0), (3/2 - sqrt(5)/2, 3/2 - sqrt(5)/2)}
+
+```
+
+### A root under a condition on the parameters
+
+Over the complex numbers, a root which solves the equation for some values
+of the parameters only is returned under its exact condition, as
+Mathematica's `ConditionalExpression` (the equation was left unsolved
+before): `sqrt(x) = a` has the solution `a**2` where `a = 0` or `-pi/2 <
+arg(a) <= pi/2`, and none elsewhere.
+
+```python
+>>> solve(sqrt(x) - a, x)
+Union(ConditionSet(x, (arg(a) <= pi/2) & (-pi/2 < arg(a)), {a**2}), ConditionSet(x, Eq(a, 0), {a**2}))
+
+```
+
+Where the condition is not found in a closed form, it is the equation at
+the root (`ConditionSet(x, Eq(residual, 0), {root})`), which is exact but
+not simpler; SymPy's `solve` returns such roots without a condition.
+`solvers.solvers.solve_equation` gives the same root as a `Piecewise` of
+the root under its condition and `nan`.
+
+### Families of solutions inside other families
+
+A family of solutions of a system which lies inside another one is
+dropped: `[(x - 1)*y, (x - 1)*z]` has the families `(1, y, z)` and `(x, 0,
+0)`, and `(1, 0, z)`, which the substitution method finds too, is not
+listed. Families which overlap without one containing the other (`(1, y,
+z)` and `(x, 0, 0)` meet at `(1, 0, 0)`) are both kept: a point may be in
+two families, as in SymPy's `nonlinsolve`. A real solution set which the
+cylindrical decomposition describes by an equation for every unknown is a
+set of points.
+
+```python
+>>> z = symbols('z')
+>>> solve([(x - 1)*y, (x - 1)*z], [x, y, z])
+{(1, y, z), (x, 0, 0)}
+
+```
+
+### Zeros at the poles of a denominator
+
+`1/tan(c)` is `0` at `c = pi/2`, where `tan` has a pole (`1/zoo` is `0`, as
+`cot(pi/2)` is): these points are solutions of `1/tan(c) = 0`, and a root
+of a factor at a pole of another factor is not one (`x*cot(x)` is `nan` at
+`0`). The reciprocals of the functions with poles are written as the
+functions which vanish there before the numerator is taken
+(`solvers.solvers.poles_as_zeros`). The alternative, a point where a
+subexpression is undefined is no solution, would contradict the value
+which the expression has there.
+
+```python
+>>> from sympy_extras.functions import cot, sin, tan
+>>> from sympy_extras.solvers.solvers import solve_equation, solve_system
+>>> solve_equation(1/tan(x), x), solve_equation(x*cot(x), x)
+([pi/2], [pi/2])
+
+```
+
+### The substitution method of `solve_system` and its options
+
+`solve_system` (SymPy's `solve` of a system, with dictionaries) answers
+an equation which is no polynomial in any unknown only when it has one
+unknown and finitely many solutions, all of them: its answers are
+complete for generic parameters, and the front end `solve` uses them as
+such. `principal=True` solves such an equation for one of its unknowns
+with the principal values of the inverse functions, as SymPy does (a
+subset of the solutions). Likewise `solve_equation(..., cases=False)`
+drops a root which positive values of the parameters refute, as SymPy's
+`solve` does (`a**2` for `sqrt(x) + a = 0`, a root where `-pi/2 < arg(-a)
+<= pi/2`), and `every_branch=True` keeps it, without its condition.
+
+```python
+>>> solve_system([sin(x), y - x], [x, y]) is None
+True
+>>> solve_system([sin(x), y - x], [x, y], principal=True)
+[{x: 0, y: 0}, {x: pi, y: pi}]
+>>> solve_equation(sqrt(x) + a, x, cases=False), solve_equation(sqrt(x) + a, x, cases=False, every_branch=True)
+([], [a**2])
+
+```

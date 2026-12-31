@@ -29,16 +29,23 @@ of SymPy's ``_solveset`` which the callers of this package meet:
   ``u(x) = v + n*p`` solved as an equation of its own, so that
   ``exp(exp(x)) = 1`` gives the images ``log(2*I*pi*n) + 2*I*pi*k`` of
   the pairs of integers with ``n != 0``; ``tan`` and ``tanh`` do not
-  take the values ``±I`` and ``±1``), an equation ``(a*x + b)*exp(c*x + d) + e = 0``
-  by all the branches of Lambert's function (not SymPy's, which leaves a
-  ``ConditionSet``), and an algebraic equation by
-  :func:`~sympy_extras.solvers.solvers.solve_equation` with the
-  candidates which provably fail dropped.
+  take the values ``±I`` and ``±1``), an equation rational in
+  trigonometric and hyperbolic functions of linear arguments written with
+  exponentials (SymPy's ``_solve_trig1``: ``sin(x) = cos(x)``), an
+  equation ``(a*x + b)*exp(c*x + d) + e = 0`` or ``a*x + b + e*exp(c*x +
+  d) = 0`` by all the branches of Lambert's function (not SymPy's, which
+  leaves a ``ConditionSet``), a sum of logarithms of rational functions
+  (the roots of their product at which the principal logarithms add up to
+  the right side, not to it plus ``2*I*pi*k``), and an algebraic equation
+  by :func:`~sympy_extras.solvers.solvers.solve_equation` with the
+  candidates which provably fail dropped (rational powers of several bases
+  among them, with their principal values).
 
 A root which ``solve_equation`` gives under a condition on the
-parameters (``exp(a)`` for ``log(x) = a``, a root where ``-pi < im(a) <=
-pi`` only) is not listed: the equation is left unsolved, as a
-``ConditionSet``.
+parameters (``a**2`` for ``sqrt(x) = a``, where ``a = 0`` or ``-pi/2 <
+arg(a) <= pi/2``) is the ``ConditionSet`` of that root under its
+condition, as Mathematica's ``ConditionalExpression`` (the equation was
+left unsolved before, docs/conventions.md).
 
 Over the reals the functions are the real ones (the logarithm of a
 positive number, the root of a nonnegative one), and a value which they
@@ -90,7 +97,8 @@ ConditionSet(x, Eq(x, cos(x)), Reals)
 # see sympy_extras/LICENSE-SymPy.
 # Changes: strict typing; one relation; the real roots told apart by
 # reliable values; the transcendental relations by the native
-# solve_transcendental; a ConditionSet instead of NotImplementedError.
+# solve_transcendental; a ConditionSet instead of NotImplementedError;
+# _solve_trig1 through the native exponential polynomials.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
@@ -111,7 +119,7 @@ from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Eq, Ne, Relational, eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, log
-from sympy_extras.functions.elementary.piecewise import Piecewise
+from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise
 from sympy_extras.sets.conditionset import condition_set
 from sympy_extras.sets.fancysets import Complexes, ComplexesClass, Integers, IntegersClass, image_set
 from sympy_extras.sets.sets import (EmptySet, Reals, RealsClass, Set, finite_set, intersection,
@@ -1594,7 +1602,7 @@ def _periodic_real(f: Expr, x: Symbol, generic: bool = False) -> Optional[Set]:
     return _with_vanishing_slope(f, x, slope, found, Reals) if not slope.has(x) and not generic else found
 
 
-def _lambert(f: Expr, x: Symbol) -> Optional[Set]:
+def _lambert(f: Expr, x: Symbol, depth: int = 0) -> Optional[Set]:
     """``(a*x + b)*exp(c*x + d) + e = 0`` with ``a``, ``c`` and ``e`` not
     zero and no ``x`` in the coefficients: with ``t = c*x + c*b/a`` it is
     ``t*exp(t) = z``, ``z = -(c*e/a)*exp(c*b/a - d)``, whose solutions are
@@ -1602,6 +1610,8 @@ def _lambert(f: Expr, x: Symbol) -> Optional[Set]:
     ``x = (W_n(z) - c*b/a)/c`` for the integers ``n`` (the branches are
     distinct and ``z`` is not zero). The exponentials of the terms may
     differ by factors free of ``x`` (``exp(2*x)`` and ``exp(2*x + y)``).
+    An equation ``a*x + b + B*exp(c*x + d) = 0`` is this one times
+    ``exp(-c*x)``, which does not vanish.
     """
     from sympy_extras.core.function import expand
     from sympy_extras.functions.elementary.exponential import exp, lambertw
@@ -1625,6 +1635,10 @@ def _lambert(f: Expr, x: Symbol) -> Optional[Set]:
     e = _expr(g.subs(t, _ZERO))
     slope = expand(g - e)
     linear = cancel(slope/t)
+    if e.has(x) and not linear.has(x) and not linear.has(t) and linear != _ZERO and depth == 0:
+        # g = (a*x + b) + B*t: divided by the exponential, which does not vanish, it is (a*x + b)*exp(-c*x) + B
+        # (x + exp(x) = 2 was left unsolved over the complex numbers; its solutions are 2 - W_n(exp(2)))
+        return _lambert(expand(e*exp(-c*x)) + linear, x, 1)
     if e.has(x) or e == _ZERO or linear.has(t) or expand(linear*t - slope) != _ZERO:
         return None
     b = _expr(linear.subs(x, _ZERO))
@@ -1781,6 +1795,42 @@ def _exponential_polynomial(f: Expr, x: Symbol) -> Optional[Set]:
     return union(*images) if images else EmptySet
 
 
+# PORTED FROM SYMPY: sympy/solvers/solveset.py:_solve_trig1
+def _in_exponentials(f: Expr, x: Symbol) -> Optional[Set]:
+    """``f = 0`` over the complex numbers for ``f`` rational in
+    trigonometric and hyperbolic functions of arguments linear in ``x``
+    (and in exponentials): each function written with exponentials
+    (``sin(u) = -I*(exp(I*u) - exp(-I*u))/2``, ``tanh(u) = (exp(u) -
+    exp(-u))/(exp(u) + exp(-u))``) and the equation solved by
+    :func:`_exponential_polynomial` (SymPy's ``_solve_trig1``): ``sin(x)
+    = cos(x)`` has the solutions ``pi/4 + 2*pi*n`` and ``-3*pi/4 +
+    2*pi*n``. The poles of the functions (``tan``, ``sec``, ...) are roots
+    of the denominator in the exponentials, which are no solutions.
+    ``None`` when ``x`` occurs elsewhere, in an argument which is not
+    linear, or the slopes of the arguments are not rational multiples of
+    one another."""
+    from sympy_extras.functions.elementary import hyperbolic, trigonometric
+    kinds = (trigonometric.Sin, trigonometric.Cos, trigonometric.Tan, trigonometric.Cot, trigonometric.Sec,
+             trigonometric.Csc, hyperbolic.Sinh, hyperbolic.Cosh, hyperbolic.Tanh, hyperbolic.Coth, hyperbolic.Sech,
+             hyperbolic.Csch)
+    atoms = [a for a in f.atoms(*kinds) if isinstance(a, Application) and a.has(x)]
+    if not atoms:
+        return None
+    t = Dummy('t')
+    rule: dict[Basic, Basic] = {}
+    for a in atoms:
+        if len(a.args) != 1:
+            return None
+        argument = _expr(a.args[0])
+        if diff(argument, x).has(x):
+            return None
+        alone = _expr(_expr(a.func(t)).rewrite(Exp))
+        if alone.has(*kinds):
+            return None
+        rule[a] = alone._xreplace_evaluated({t: argument})
+    return _exponential_polynomial(_expr(f._xreplace_evaluated(rule)), x)
+
+
 def _exponential_term(term: Expr, x: Symbol) -> Optional[tuple[Expr, Expr, Expr, list[Expr]]]:
     """``(k, s, d, bases)`` with ``term = k*exp(s*x + d)``, a product of
     exponentials and of powers ``b**(c*x + e)``: the bases with symbols,
@@ -1862,6 +1912,58 @@ def _logarithmic(f: Expr, x: Symbol) -> Optional[Set]:
     open_ = [b for b in bounds if not isinstance(b, BooleanTrue)]
     found = condition_set(x, and_(*open_), solved) if open_ else solved
     return _with_vanishing_divisors(f, x, divisors, found, Complexes)
+
+
+def _complex_logarithm_sum(f: Expr, x: Symbol) -> Optional[Set]:
+    """The complex solutions of ``c_1 log(u_1) + ... + c_n log(u_n) + r =
+    0`` with integers ``c_i``, rational functions ``u_i`` of ``x`` and a
+    number ``r``, the logarithms principal: a solution is a root of
+    ``u_1**c_1 ... u_n**c_n = exp(-r)``, at which the left side is ``2*I*pi*k``
+    for an integer ``k``, and it is one exactly when ``k = 0``, which its
+    reliable value decides (the values are ``2*pi`` apart). ``log(x) +
+    log(5/2 - x) = 0`` has the roots ``1/2`` and ``2``; ``log(x) = log(2*x
+    - 1)`` the root ``1``. ``None`` when a value is not decided or the
+    equation is not of this kind."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.core.mul import mul
+    from sympy_extras.core.power import pow
+    from sympy_extras.functions.elementary.exponential import Log, exp
+    from sympy_extras.sets.sets import FiniteSet
+    if f.free_symbols != {x}:
+        return None
+    product: Expr = _ONE
+    rest: Expr = _ZERO
+    logarithms = 0
+    for term in Add.make_args(f):
+        if not term.has(x):
+            rest = rest + _expr(term)
+            continue
+        coefficient, logarithm = _expr(term).as_independent(x, as_Add=False)
+        if not (isinstance(logarithm, Log) and isinstance(coefficient, Integer)):
+            return None
+        u = _expr(logarithm.args[0])
+        if not u.is_rational_function(x):
+            return None
+        product = mul(product, pow(u, coefficient))
+        logarithms += 1
+    if logarithms < 2:
+        return None
+    from sympy_extras.polys.rationaltools import together
+    numerator, denominator = _fraction(together(product - exp(-rest)))
+    solved = _solve_complex(numerator, x)
+    if solved is None or solved == EmptySet:
+        return solved
+    if not isinstance(solved, FiniteSet):
+        return None
+    kept: list[Expr] = []
+    for v in solved.args:
+        value = reliable_complex(_expr(f.subs(x, _expr(v))), max(settings.precision, 15)) \
+            if _pole_truth(_expr(denominator.subs(x, _expr(v)))) is False else None
+        if value is None or not math.isfinite(value.real) or not math.isfinite(value.imag):
+            return None
+        if abs(value.imag) < math.pi:
+            kept.append(_expr(v))
+    return finite_set(*kept) if kept else EmptySet
 
 
 def _exponentials_only(e: Expr, x: Symbol) -> bool:
@@ -1982,6 +2084,9 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
     periodic = _periodic(f, x, not generic_only)
     if periodic is not None:
         return periodic
+    trigonometric = _in_exponentials(f, x)
+    if trigonometric is not None:
+        return trigonometric
     exponential = _exponential_polynomial(f, x)
     if exponential is not None:
         return exponential
@@ -1991,6 +2096,9 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
     logarithmic = _logarithmic(f, x)
     if logarithmic is not None:
         return logarithmic
+    logarithms = _complex_logarithm_sum(f, x)
+    if logarithms is not None:
+        return logarithms
     # (a denominator which is a product of exponentials does not vanish: x*exp(-x) = 6, brought together
     # as (x - 6*exp(x))/exp(x), was left unsolved)
     family = _lambert(numerator, x) if not denominator.has(x) else \
@@ -2001,19 +2109,44 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
         return EmptySet
     if _algebraic(f, x):
         candidates = attempt(lambda: solve_equation(f, x, lead_cases=False), settings.timeout, native=True)
-        if candidates is None or any(isinstance(v, Piecewise) for v in candidates):
-            # (a root under a condition on the parameters: unsolved)
+        if candidates is None:
             return None
         kept_: list[Expr] = []
+        conditional: list[Set] = []
         for v in candidates:
+            if isinstance(v, Piecewise):
+                # a root under its exact condition on the parameters (solve_equation's cases): a**2 where
+                # a = 0 or -pi/2 < arg(a) <= pi/2 for sqrt(x) = a, which was left unsolved
+                pair = _conditional_root(v)
+                if pair is None:
+                    return None
+                conditional.append(condition_set(x, pair[1], finite_set(pair[0])))
+                continue
             verdict = checksol(f, x, v)
             if verdict is False:
                 continue
             if verdict is None:
                 return None
             kept_.append(v)
-        return finite_set(*kept_) if kept_ else EmptySet
+        return union(finite_set(*kept_) if kept_ else EmptySet, *conditional)
     return None
+
+
+def _conditional_root(v: Piecewise) -> Optional[tuple[Expr, Boolean]]:
+    """The root and its condition of ``Piecewise((root, condition), (nan,
+    True))``, the form of the roots of
+    :func:`~sympy_extras.solvers.solvers.solve_equation` which hold for
+    some values of the parameters only; ``None`` for another form."""
+    pieces = v.args
+    if len(pieces) != 2:
+        return None
+    first, last = pieces
+    if not isinstance(first, ExprCondPair) or not isinstance(last, ExprCondPair) \
+            or not isinstance(last.expr, NaN) or not isinstance(last.cond, BooleanTrue):
+        return None
+    if isinstance(first.expr, Piecewise) or first.expr.has(NaN):
+        return None
+    return first.expr, first.cond
 
 
 # ---------------------------------------------------------------------------

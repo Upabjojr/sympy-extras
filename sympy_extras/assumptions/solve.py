@@ -2698,6 +2698,10 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
         # the points of nonlinsolve are substituted back, and a system they
         # do not satisfy goes through the chains, with their families
         solutions = _by_regular_chains(equations, symbols, real, False)
+        if solutions is None and isinstance(dom, ComplexesClass):
+            # (rational powers of the unknowns: an unknown for each base, then the principal roots; the system
+            # [sqrt(x) + sqrt(y) - 3, sqrt(x) - sqrt(y) - 1] raised NotImplementedError)
+            solutions = attempt(lambda: _by_radical_unknowns(equations, symbols), settings.timeout, native=True)
         if solutions is None:
             if unsolved and not refuted:
                 split = _by_splitting(equations, symbols, dom, condition, facts)
@@ -2725,6 +2729,13 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
             kept.append(point)
         elif value is None:
             undecided.append(point)
+    if len(kept) > 1:
+        # (a family inside another one: (1, 0, z) beside (1, y, z) for [(x - 1)*y, (x - 1)*z])
+        from sympy_extras.solvers.solvers import contained_family
+        coordinates = [[as_expr(c) for c in point.args] for point in kept]
+        kept = [point for i, point in enumerate(kept)
+                if not any(j != i and contained_family(coordinates[i], coordinates[j], symbols)
+                           for j in range(len(kept)))]
     result: Set = point_set(*kept) if kept else EmptySet
     if undecided:
         # the memberships in the domain are those of the unknowns, which the
@@ -2911,9 +2922,13 @@ def _by_splitting(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set
     ``nonlinsolve`` returns ``(x, 0)`` and a free ``y``,
     sympy/sympy#31275 V276).
     """
+    from sympy_extras.solvers.solvers import poles_as_zeros
     if not isinstance(dom, (ComplexesClass, RealsClass)):
         return None
-    branches = attempt(lambda: _split(list(equations), list(symbols), dom, 0), settings.timeout, native=True)
+    # (the zeros at the poles of a denominator are those of a numerator: 1/tan(u) is cot(u), whose factors
+    # have the zeros of the cosine; -C1/tan(C1*C2) had the factor C1 alone)
+    written = [poles_as_zeros(e, symbols) for e in equations]
+    branches = attempt(lambda: _split(written, list(symbols), dom, 0), settings.timeout, native=True)
     if branches is None or (branches and all(not branch.values for branch in branches)):
         return None
     inside = true if isinstance(dom, ComplexesClass) else and_(*[_membership(v, dom) for v in symbols])
@@ -2924,6 +2939,10 @@ def _by_splitting(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set
     pieces: list[Set] = []
     for branch in branches:
         point = Tuple(*[branch.values.get(v, v) for v in symbols])
+        if _undefined_at(equations, symbols, point):
+            # (a root of a factor at a pole of another one or of a denominator: C1 = 0 for -C1/tan(C1*C2),
+            # where the equation is nan, made (0, C2) a solution)
+            continue
         if branch.condition is not true and branch.parameters and not branch.condition.free_symbols & set(symbols):
             # (a family under a condition on the parameters alone, Ne(a, 0) for exp(x) = a)
             # (the memberships of the unknowns in the complex numbers hold for every point of the family)
@@ -2950,6 +2969,140 @@ def _by_splitting(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set
         elif point not in points:
             points.append(point)
     return (point_set(*points) if points else EmptySet), (union(*pieces) if pieces else EmptySet)
+
+
+def _undefined_at(equations: Sequence[Expr], symbols: Sequence[Symbol], point: Tuple) -> bool:
+    """Whether an equation at the point (whose coordinates may have
+    parameters and free unknowns) evaluates exactly to ``nan`` or to an
+    infinity: the point is no solution."""
+    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
+    values: dict[Basic, Basic] = {v: c for v, c in zip(symbols, point.args) if c != v}
+    if not values:
+        return False
+    for e in equations:
+        try:
+            value = e._xreplace_evaluated(values)
+        except (ArithmeticError, TypeError, ValueError):
+            continue
+        if isinstance(value, (ComplexInfinity, Infinity, NegativeInfinity, NaN)):
+            return True
+    return False
+
+
+#: the most bases of rational powers which :func:`_by_radical_unknowns` makes unknowns
+_MAX_RADICAL_UNKNOWNS = 4
+
+
+def _by_radical_unknowns(equations: Sequence[Expr], symbols: Sequence[Symbol]) -> Optional[Set]:
+    """The solutions over the complex numbers of a system of equations
+    rational in the unknowns and in rational powers of rational functions
+    of them (``sqrt(x) + sqrt(y) = 3``, ``sqrt(x) - sqrt(y) = 1``), with
+    rational coefficients and finitely many solutions, the powers taking
+    their principal values; ``None`` otherwise.
+
+    Each base ``b_i = n_i/d_i`` gets an unknown ``u_i`` with ``d_i*u_i**q_i
+    = n_i`` (``q_i`` the least common denominator of its exponents), and
+    the polynomial system in the unknowns and the ``u_i`` is solved by
+    regular chains: exactly, with all its solutions. A solution of it is
+    one of the system where ``u_i`` is the principal root of ``b_i``: as
+    ``u_i`` is one of the ``q_i`` roots, it is the principal one exactly
+    when it is nearer to its reliable value
+    (:func:`~sympy_extras._numeric.reliable_complex`, which refuses a
+    value on a cut decided by a rounding error) than a quarter of the
+    distance between two roots. A point where a base or a denominator of
+    the system is zero (proved) is no solution; one at which a value is
+    not decided leaves the system unsolved (``None``).
+    """
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    unknowns = set(symbols)
+    if not all(e.free_symbols <= unknowns for e in equations):
+        return None
+    roots: list[Pow] = []
+    for e in equations:
+        for p in e.atoms(Pow):
+            if isinstance(p, Pow) and isinstance(p.exp, Rational) and not isinstance(p.exp, Integer) \
+                    and isinstance(p.base, Expr) and p.base.free_symbols & unknowns and p not in roots:
+                roots.append(p)
+    if not roots:
+        return None
+    bases: list[Expr] = []
+    indices: list[int] = []
+    for p in roots:
+        base = as_expr(p.base)
+        if any(isinstance(a, Pow) and not isinstance(a.exp, Integer) for a in base.atoms(Pow)) \
+                or base.is_rational_function(*symbols) is not True:
+            return None
+        q = p.exp.q if isinstance(p.exp, Rational) else 1
+        if base in bases:
+            indices[bases.index(base)] = math.lcm(indices[bases.index(base)], int(q))
+        else:
+            bases.append(base)
+            indices.append(int(q))
+    if len(bases) > _MAX_RADICAL_UNKNOWNS:
+        return None
+    variables: list[Symbol] = [Dummy('u%d' % i) for i in range(len(bases))]
+    rule: dict[Basic, Basic] = {}
+    for p in roots:
+        i = bases.index(as_expr(p.base))
+        k = as_expr(p.exp)*indices[i]
+        if not isinstance(k, Integer):
+            return None
+        rule[p] = variables[i]**k
+    system: list[Expr] = []
+    denominators: list[Expr] = []
+    for e in equations:
+        top, bottom = fraction(together(as_expr(e._xreplace_evaluated(rule))))
+        if top.has(*roots) or bottom.has(*roots):
+            return None
+        system.append(top)
+        denominators.append(bottom)
+    base_denominators: list[Expr] = []
+    for base, u, q in zip(bases, variables, indices):
+        n, d = fraction(together(base))
+        system.append(as_expr(d*u**q - n))
+        base_denominators.append(d)
+    generators: list[Expr] = [*symbols, *variables]
+    try:
+        if any(Poly(e, *generators).domain not in ('ZZ', 'QQ') for e in system + denominators):
+            return None
+    except (BasePolynomialError, ValueError, TypeError):
+        return None
+    found = _by_regular_chains(system, list(symbols) + variables, False, True)
+    if not isinstance(found, (PointSet, EmptySetClass)):
+        return None
+    digits = max(settings.precision, 30)
+    kept: list[Tuple] = []
+    for point in (found.points if isinstance(found, PointSet) else ()):
+        values: dict[Basic, Basic] = {s: v for s, v in zip(list(symbols) + variables, point.args)}
+        at = {s: v for s, v in values.items() if s in unknowns}
+        verdicts: list[Optional[bool]] = []
+        for d in base_denominators + [as_expr(b._xreplace_evaluated(values)) for b in denominators]:
+            value = reliable_complex(as_expr(d._xreplace_evaluated(values)), digits)
+            verdicts.append(None if value is None else value != 0)
+        if any(v is False for v in verdicts):
+            continue   # a pole
+        if any(v is None for v in verdicts):
+            return None
+        principal = True
+        for base, u, q in zip(bases, variables, indices):
+            root = reliable_complex(as_expr(Pow(as_expr(base._xreplace_evaluated(at)), Rational(1, q))), digits)
+            value = reliable_complex(as_expr(values[u]), digits)
+            if root is None or value is None:
+                return None
+            # the roots of the base are root*w**j, two of them abs(root)*abs(1 - w) apart at least (all zero
+            # where the base is: the bug dropped (0, 1) of sqrt(x) + y = 1, sqrt(y) + x = 1)
+            if root != 0 and abs(value - root) >= abs(root)*abs(1 - complex(math.cos(2*math.pi/q),
+                                                                             math.sin(2*math.pi/q)))/4:
+                principal = False
+                break
+        if principal:
+            projected = Tuple(*[values[s] for s in symbols])
+            if projected not in kept:
+                kept.append(projected)
+    return point_set(*kept) if kept else EmptySet
 
 
 def _nonlinsolve(equations: Sequence[Expr], symbols: Sequence[Symbol]) -> Optional[Set]:
@@ -3074,7 +3227,7 @@ def _cylindrical(equations: Sequence[Expr], conditions: Sequence[Boolean], symbo
 
     def decompose() -> Set:
         if not parameters:
-            return cylindrical_set(system, names)
+            return _pinned_points(cylindrical_set(system, names), names)
         formula = cylindrical_formula(and_(system, *hypotheses), parameters + names)
         if formula == false:
             return EmptySet
@@ -3082,6 +3235,61 @@ def _cylindrical(equations: Sequence[Expr], conditions: Sequence[Boolean], symbo
 
     found = attempt(decompose, settings.timeout, native=True)
     return None if found is None else numbers.met_with(found)
+
+
+def _pinned_points(found: Set, names: Sequence[Symbol]) -> Set:
+    """``found`` with the alternatives of its condition sets over the
+    ``names`` which give every unknown a value (``Eq(x, 1) & Eq(y, 1) &
+    Eq(z, 2 - y)``, the values of the later ones in terms of the earlier
+    ones) written as points: the real solutions of ``x**2 + y**2 + z**2 =
+    3``, ``x + y + z = 3``, ``x*y + y*z + z*x = 3`` were such a condition
+    set, for the point ``(1, 1, 1)``."""
+    if isinstance(found, SetUnion):
+        return union(*[_pinned_points(part, names) for part in found.sets])
+    if not isinstance(found, ConditionSet) or not isinstance(found.sym, Tuple) \
+            or list(found.sym.args) != list(names):
+        return found
+    condition = found.condition
+    alternatives = list(condition.args) if isinstance(condition, Or) else [condition]
+    points: list[Tuple] = []
+    rest: list[Boolean] = []
+    for alternative in alternatives:
+        point = _pinned_point(alternative, names) if isinstance(alternative, Boolean) else None
+        if point is None:
+            if isinstance(alternative, Boolean):
+                rest.append(alternative)
+        else:
+            points.append(point)
+    if not points:
+        return found
+    pinned = point_set(*points)
+    return union(pinned, condition_set(found.sym, or_(*rest), found.base_set)) if rest else pinned
+
+
+def _pinned_point(alternative: Boolean, names: Sequence[Symbol]) -> Optional[Tuple]:
+    """The point which a conjunction of equations ``Eq(name, value)``
+    gives the ``names``, each value in terms of the names already given,
+    ``None`` for another formula."""
+    given: dict[Symbol, Expr] = {}
+    for c in conjuncts(alternative):
+        if not isinstance(c, Eq):
+            return None
+        if isinstance(c.lhs, Symbol) and c.lhs in names and c.lhs not in given:
+            given[c.lhs] = as_expr(c.rhs)
+        elif isinstance(c.rhs, Symbol) and c.rhs in names and c.rhs not in given:
+            given[c.rhs] = as_expr(c.lhs)
+        else:
+            return None
+    if set(given) != set(names):
+        return None
+    values: dict[Basic, Basic] = {}
+    while len(values) < len(names):
+        ready = [n for n in names if n not in values and given[n].free_symbols <= set(values)]
+        if not ready:
+            return None
+        for n in ready:
+            values[n] = as_expr(given[n]._xreplace_evaluated(values))
+    return Tuple(*[values[n] for n in names])
 
 
 def _refuted(solutions: PointSet, equations: Sequence[Expr], symbols: Sequence[Symbol]) -> bool:
