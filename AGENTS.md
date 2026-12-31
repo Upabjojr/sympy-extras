@@ -385,8 +385,9 @@ sympy_extras/
                              and products integrated by parts for meijerint_indefinite (native)
         meijer_transforms.py laplace_inversion_rules, inverse_mellin_transform, hankel_transform, sine_transform,
                              cosine_transform (and their inverses): the rules of the inverse Laplace transform which
-                             meijerint_inversion tries when the rewriting fails (powers, shifts, completed squares,
-                             partial fractions, gamma quotients as Mellin transforms over (0, 1), the derivative rule),
+                             meijerint_inversion tries around the rewriting (coefficients proved zero, (s**m)**r,
+                             powers, shifts, completed squares, partial fractions, shifted radicands, gamma
+                             quotients as Mellin transforms over (0, 1), the derivative rule),
                              the inverse Mellin transform over a strip as residues on both sides, the Hankel, sine and
                              cosine transforms by meijerint_definite (native)
         foxh.py              foxh_integrate, integrate_product, integrate_single, mellin_transform_foxh, ScaledH: integrals

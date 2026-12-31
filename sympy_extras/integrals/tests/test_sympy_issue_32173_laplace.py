@@ -10,11 +10,12 @@ from typing import Callable, Sequence
 
 import mpmath
 
-from sympy_extras.core import Expr, Integer, Rational, Symbol, pi, sqrt
+from sympy_extras.core import Derivative, Expr, Float, I, Integer, Rational, Symbol, pi, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import to_complex
 from sympy_extras.core.logic import true
-from sympy_extras.functions import cos, sin
+from sympy_extras.functions import DiracDelta, cos, heaviside, sin
+from sympy_extras.integrals.laplace import transform
 from sympy_extras.integrals.meijerint import meijerint_inversion
 
 s, t = Symbol('s'), Symbol('t')
@@ -87,3 +88,39 @@ def test_LI2_shifted_square_root() -> None:
         return 1 / ((z + 2) * mpmath.sqrt(z + 1))
     for tv in (R(1, 2), R(13, 5)):
         _close(_value(found[0], {t: tv}), _talbot(G, float(tv)))
+
+
+def test_LT16_derivatives_of_steps_and_deltas() -> None:
+    u = Symbol('u', positive=True)
+    # sympy/sympy#32173 LT16: the unevaluated Derivative(Heaviside(t - 1), t) gave 0, the branches 0 and 1
+    # of the step being put inside the Derivative; it is DiracDelta(t - 1), whose transform is exp(-u) by
+    # the sifting property, and the one at t = 0 is half of the delta (docs/conventions.md)
+    shifted = transform(Derivative(heaviside(t - 1), t), t, u)
+    assert shifted is not None
+    for uv in (R(1, 2), R(13, 10), Integer(3)):
+        _close(_value(shifted, {u: uv}), complex(mpmath.exp(-float(uv))))
+    assert transform(Derivative(heaviside(t), t), t, u) == R(1, 2)
+    # DiracDelta(t, 1) at the end of the range gave u/2 - DiracDelta(0), its antiderivative evaluated at
+    # t = 0, a meaningless value: half of it diverges, so it has no transform under that convention
+    found = transform(DiracDelta(t, 1), t, u)
+    assert found is None or not found.has(DiracDelta)
+
+
+def test_LI7_nested_power_of_the_variable() -> None:
+    # sympy/sympy#32173 LI7: SymPy inverted sqrt(s**2)/(sqrt(s) + 1)**3 as sqrt(s)/(sqrt(s) + 1)**3; here
+    # it was not inverted. sqrt(s**2) is s on re(s) > 0, which determines the transform: the forward
+    # transform of the result at s = 3 and s = 2 + I must be F there (3/(sqrt(3) + 1)**3 = 0.1471...)
+    F = sqrt(s**2) / (sqrt(s) + 1)**3
+    found = meijerint_inversion(F, s, t)
+    assert found is not None and found[1] is true
+    f = found[0]
+
+    def at(time: mpmath.mpf) -> mpmath.mpc:
+        return mpmath.mpc(_value(f, {t: Float(float(time))}))
+    for point in (Integer(3), 2 + I):
+        z = complex(to_complex(point))
+        forward = complex(mpmath.quad(lambda u: at(u) * mpmath.exp(-z * u), [0, 1, 5, 20, mpmath.inf]))
+        _close(forward, _value(F, {s: point}), 1e-7)
+    # (s**3)**(1/2) has its cuts on the rays arg(s) = +-pi/3, inside every right half-plane: no transform,
+    # and not the inverse of sqrt(s)**3/(sqrt(s) + 1)**3
+    assert meijerint_inversion((s**3)**R(1, 2) / (sqrt(s) + 1)**3, s, t) is None

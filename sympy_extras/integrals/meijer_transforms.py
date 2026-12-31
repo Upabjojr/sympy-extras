@@ -18,7 +18,9 @@ The inverse Laplace transform (:func:`laplace_inversion_rules`) of
   `e^{-3t}` times the transform of a rational function of `\\sqrt{x}`;
 * a polynomial in `x` with a coefficient which vanishes without being
   `0` (`1 - \\sin^2 w - \\cos^2 w`, proved zero by the structure theorem
-  of :mod:`sympy_extras.simplify.structure`) is written without it first;
+  of :mod:`sympy_extras.simplify.structure`) is written without it first,
+  and a power `(x^m)^r`, `0 < |m| \\le 2`, as `x^{mr}`, which it is on
+  `\\operatorname{Re} x > 0`;
 * a rational function is the sum of the transforms of its partial
   fractions;
 * a quotient of gamma functions of `x` all of whose poles lie left of a
@@ -213,6 +215,26 @@ def _hidden_zeros_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> Optio
     if simpler == e or simpler.has(zoo, S.NaN):
         return None
     return invert(simpler)
+
+
+def _nested_powers_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> Optional[ConditionalExpr]:
+    """``(x**m)**r`` with a rational ``m``, ``0 < |m| <= 2``, is
+    ``x**(m*r)`` on the half-plane ``re(x) > 0`` (``|m*arg(x)| < pi``
+    there), which determines the transform: ``sqrt(x**2)/(sqrt(x) + 1)**3``
+    is that of ``x/(sqrt(x) + 1)**3`` (sympy/sympy#32173 LI7: SymPy took it
+    for ``sqrt(x)/(sqrt(x) + 1)**3``). ``(x**3)**(1/2)`` has its cuts on the
+    rays ``arg(x) = +-pi/3``, inside every right half-plane: no Laplace
+    transform, left alone."""
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(e):
+        if isinstance(node, Pow) and isinstance(node.base, Pow) and node.base.base == x and not node.exp.has(x):
+            m = node.base.exp
+            if isinstance(m, Rational) and m.p != 0 and abs(m.p) <= 2 * m.q:
+                rule[node] = x**(m * node.exp)
+    if not rule:
+        return None
+    simpler = _expr(e.xreplace(rule))
+    return None if simpler == e else invert(simpler)
 
 
 def _invert_terms(pieces: list[Expr], invert: Inverter) -> Optional[ConditionalExpr]:
@@ -515,7 +537,7 @@ def rotate_bessel(e: Expr) -> Expr:
 
 
 #: the rules tried before the rewriting as G-functions
-_EARLY_RULES: tuple[InversionRule, ...] = (_hidden_zeros_rule, _power_rule, _shifts_rule)
+_EARLY_RULES: tuple[InversionRule, ...] = (_hidden_zeros_rule, _nested_powers_rule, _power_rule, _shifts_rule)
 
 #: the rules tried after it, in this order
 _LATE_RULES: tuple[InversionRule, ...] = (_completed_square_rule, _partial_fractions_rule, _square_root_rule,

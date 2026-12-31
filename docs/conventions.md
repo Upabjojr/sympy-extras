@@ -1930,6 +1930,32 @@ get the whole of it.
 
 ```
 
+The Laplace transforms of `sympy_extras.integrals.laplace.transform`
+follow it: `DiracDelta(t)` gives `1/2`, `DiracDelta(t)*Heaviside(t)` gives
+`1/4` (half of the delta, times `Heaviside(0) = 1/2`), and a step at an
+inner delta gives `1/2` of it however it is written
+(`DiracDelta(t - 1)*Heaviside(t - 1)`, `*Heaviside(2*t - 2)`,
+`*Heaviside(1 - t)`: `exp(-s)/2`, sympy/sympy#32173 LT15). An unevaluated
+derivative of a known function is evaluated first,
+`Derivative(Heaviside(t - 1), t)` being `DiracDelta(t - 1)`. The derivative
+`DiracDelta(t, 1)` at the end `t = 0` has no transform under this
+convention (half of it diverges): `transform` returns `None` rather than
+the `u/2 - DiracDelta(0)` of the antiderivative at the end (LT16). The
+tables, which start at `0-`, give `1`, `1/2` and `s`; move the end to get
+those.
+
+```python
+>>> from sympy_extras.core import Derivative, Symbol
+>>> from sympy_extras.functions import DiracDelta, heaviside
+>>> from sympy_extras.integrals.laplace import transform
+>>> t, u = Symbol('t'), Symbol('u', positive=True)
+>>> transform(Derivative(heaviside(t), t), t, u), transform(Derivative(heaviside(t - 1), t), t, u)
+(1/2, exp(-u))
+>>> transform(DiracDelta(t, 1), t, u) is None
+True
+
+```
+
 ### Decimals in a definite integral
 
 A definite integral without parameters whose integrand or bounds have
