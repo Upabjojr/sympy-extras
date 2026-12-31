@@ -2295,8 +2295,10 @@ refused with `NotImplementedError` when it does not decide them. The
 values of the parameters where the argument is constant are a case.
 
 ```python
+>>> from sympy_extras.core import symbols
 >>> from sympy_extras.functions import asin, exp, cosh, sinh, tanh
 >>> from sympy_extras.integrals.risch.risch import risch_integrate
+>>> x, a = symbols('x a')
 >>> risch_integrate(x*sinh(x), x), risch_integrate(tanh(x), x)
 (x*cosh(x) - sinh(x), log(cosh(x)))
 >>> risch_integrate(exp(x)*cosh(x), x)
