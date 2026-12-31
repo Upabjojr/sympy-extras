@@ -26,9 +26,9 @@ remove public functions. Breaking changes are listed here when they happen.
   `docs/conventions.md`.
 - Poles in a parameter: `1/((x**2 + p)*sqrt(x**3 + 1))` under `p > 0` or
   `p < -8` (the poles `+-sqrt(-p)` are constants of the field with the
-  parameter) was refused; without assumptions it is cut at `p = -1` and
-  `p = -4 +- 2*sqrt(3)` and takes minutes (refused within the default time
-  limit).
+  parameter) was refused; without assumptions it is still refused (cut at
+  `p = -1` and `p = -4 +- 2*sqrt(3)`, the integral at `p = -4 + 2*sqrt(3)`,
+  with coefficients in `QQ(sqrt(3))`, is not found within the time limit).
 - New `elliptic_by_parts(f, x, assumptions=None)` in
   `integrals/elliptic_indefinite.py`: `A(x)*T(u(x))`, `T` an inverse
   trigonometric or hyperbolic function or `log`, by parts when `A` has an
