@@ -73,10 +73,16 @@ def test_classical_exp_log_cases() -> None:
 
 
 def test_gives_up_quietly() -> None:
-    # two radicands which mix the generators of the tower: outside the
-    # algorithm (one radicand, sqrt(x + exp(x)), is decided since the
-    # integration round of 2026-12-29: radical_tower.py)
+    # two radicands which mix the generators of the tower are decided
+    # since integration round 32 (mixed_exponential.py: the component
+    # sqrt(x + exp(x))*sqrt(x + log(x)) is an integral on the curve of one
+    # radical, sqrt((x + exp(x))*(x + log(x))), not elementary by
+    # radical_tower.py); dependent radicals (sqrt(x + exp(x))*sqrt(x**3 +
+    # x**2*exp(x)) is +-x*(x + exp(x))) are still outside the algorithm
     f = sqrt(x + exp(x))*sqrt(x + log(x))
+    assert risch_antiderivative(f, x) is None
+    assert is_nonelementary(f, x) is True
+    f = sqrt(x + exp(x))*sqrt(x**2*exp(x) + x**3)
     assert risch_antiderivative(f, x) is None
     assert is_nonelementary(f, x) is None
     # (a root of x is: u = sqrt(x); the algorithm gave up on it before)

@@ -177,7 +177,8 @@ from sympy_extras.polys.polytools import Poly, cancel, factor_list
 from sympy_extras.simplify.radsimp import fraction, radsimp
 from .rationaltools import polynomial_part, ratint, ratint_ratpart
 
-__all__ = ['DilogDecision', 'dilog_integrate', 'dilog_antiderivative']
+__all__ = ['DilogDecision', 'dilog_integrate', 'dilog_antiderivative', 'PolylogDecision', 'polylog_integrate',
+           'polylog_antiderivative']
 
 #: an exponent vector of a monomial in the functions ``t_k``
 Monomial = tuple[int, ...]
@@ -977,3 +978,76 @@ def dilog_antiderivative(f: Expr, x: Symbol) -> Optional[Expr]:
     True
     """
     return dilog_integrate(f, x).antiderivative
+
+
+@dataclass(frozen=True)
+class PolylogDecision:
+    """The result of :func:`polylog_integrate`: an ``antiderivative`` in
+    logarithms and polylogarithms (``None`` when none is found) and its
+    ``weight``; ``dilogarithmic`` is the verdict of :func:`dilog_integrate`
+    (``False`` proves that no antiderivative in elementary functions and
+    dilogarithms exists, so that one found has the weight 3 at least);
+    ``reason`` says what was found or what failed."""
+    antiderivative: Optional[Expr]
+    weight: Optional[int]
+    dilogarithmic: Optional[bool]
+    reason: str
+
+
+def polylog_integrate(f: Expr, x: Symbol) -> PolylogDecision:
+    """An antiderivative of ``f`` in elementary functions and polylogarithms:
+    Baddoura's decision procedure for the dilogarithms
+    (:func:`dilog_integrate`) first, then, when it proves that the weight 2
+    is not enough or the integrand is outside its class (polylogarithms in
+    the integrand), the search of
+    :func:`~.higher_polylogarithms.higher_polylog_integrate` among the
+    polylogarithms of any order of the cross-ratios of the letters.
+
+    No verdict is given beyond the weight 2: no Liouville theorem for the
+    polylogarithms of order 3 and more is known over towers of logarithms
+    (Hebisch, arXiv:1810.05865, proves one for the dilogarithm and only the
+    descent through exponentials for the higher orders), so an integrand
+    with ``dilogarithmic == False`` and no antiderivative found is left
+    undecided (see ``docs/conventions.md``).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import log, polylog
+    >>> from sympy_extras.integrals.risch.polylogarithms import polylog_integrate
+    >>> x = symbols('x')
+    >>> d = polylog_integrate(log(x)*log(1 - x)/x, x)
+    >>> d.dilogarithmic, d.weight, d.antiderivative
+    (False, 3, -log(x)*polylog(2, x) + polylog(3, x))
+    >>> polylog_integrate(polylog(2, x)/(1 - x), x).weight
+    3
+    """
+    from .higher_polylogarithms import higher_polylog_integrate
+    decision = dilog_integrate(f, x)
+    if decision.antiderivative is not None:
+        return PolylogDecision(decision.antiderivative, 2 if decision.antiderivative.has(PolyLog) else 1, True,
+                               decision.reason)
+    if decision.expressible is True:
+        return PolylogDecision(None, None, True, decision.reason)
+    higher = higher_polylog_integrate(f, x)
+    if higher.antiderivative is not None:
+        return PolylogDecision(higher.antiderivative, higher.weight, decision.expressible, higher.reason)
+    return PolylogDecision(None, None, decision.expressible, '%s; %s' % (decision.reason, higher.reason))
+
+
+def polylog_antiderivative(f: Expr, x: Symbol) -> Optional[Expr]:
+    """The antiderivative of :func:`polylog_integrate`, ``None`` when none
+    is found.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import log, atan
+    >>> from sympy_extras.integrals.risch.polylogarithms import polylog_antiderivative
+    >>> x = symbols('x')
+    >>> polylog_antiderivative(log(x)**2*log(1 - x)/x, x)
+    -log(x)**2*polylog(2, x) + 2*log(x)*polylog(3, x) - 2*polylog(4, x)
+    """
+    return polylog_integrate(f, x).antiderivative

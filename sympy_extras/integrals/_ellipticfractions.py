@@ -78,6 +78,7 @@ References
 from __future__ import annotations
 
 import itertools
+import math
 from fractions import Fraction
 from typing import Final, Generic, Optional, Sequence, TypeVar
 
@@ -112,7 +113,7 @@ from sympy_extras.polys.polytools import factor_list
 
 __all__ = ['Fractions', 'PartialFractions', 'Constants', 'RationalConstants', 'AlgebraicConstants',
            'SymbolConstants', 'FunctionConstants', 'RadicalConstants', 'constant_field', 'constant_signature', 'decompose',
-           'sign_on_interval', 'VARIES']
+           'sign_on_interval', 'VARIES', 'Bound', 'real_roots_between', 'rational_between', 'region_sign']
 
 T = TypeVar('T')
 
@@ -1606,6 +1607,221 @@ def zeros_on_interval(e: Expr, parameter: Symbol, lower: Optional[Fraction], upp
 
 
 # ---------------------------------------------------------------------------
+# Signs on an interval with algebraic ends, and where they change
+# (integration round 32, task EL: the regions of a parameter)
+
+#: an end of an open interval of the parameter: a real algebraic number,
+#: ``None`` at infinity
+Bound = Optional[Algebraic]
+
+
+def _integer_polynomial(f: Sequence[Fraction]) -> list[int]:
+    """``f`` with integer coefficients, primitive, the leading one
+    positive (a minimal polynomial of :class:`Algebraic` when ``f`` is
+    irreducible)."""
+    denominator = 1
+    for c in f:
+        denominator = denominator * c.denominator // math.gcd(denominator, c.denominator)
+    integers = [int(c * denominator) for c in f]
+    content = 0
+    for n in integers:
+        content = math.gcd(content, n)
+    if content == 0:
+        return integers
+    if integers[0] < 0:
+        content = -content
+    return [n // content for n in integers]
+
+
+def _increasing(values: list[Algebraic]) -> list[Algebraic]:
+    """The distinct real numbers in increasing order."""
+    result: list[Algebraic] = []
+    for value in values:
+        position = 0
+        duplicate = False
+        for other in result:
+            if value == other:
+                duplicate = True
+                break
+            if value > other:
+                position += 1
+        if not duplicate:
+            result.insert(position, value)
+    return result
+
+
+def real_roots_between(polynomials: Sequence[list[Fraction]], lower: Bound, upper: Bound) -> list[Algebraic]:
+    """The distinct real roots of the ``polynomials`` (rational
+    coefficients, highest degree first) in the open interval ``(lower,
+    upper)``, in increasing order, as exact real algebraic numbers (an
+    irreducible factor and an isolating interval each).
+
+    >>> from fractions import Fraction
+    >>> from sympy_extras.polys.numberfields.qqbar import Algebraic
+    >>> from sympy_extras.integrals._ellipticfractions import real_roots_between
+    >>> two = Algebraic.from_rational(2)
+    >>> real_roots_between([[Fraction(1), Fraction(0), Fraction(-8)], [Fraction(1), Fraction(-2)]], None, two.nth_root(2) * 2)
+    [Algebraic([1, 0, -8], -2.828427125), Algebraic([1, -2], 2)]
+    """
+    found: list[Algebraic] = []
+    seen: set[tuple[int, ...]] = set()
+    for polynomial in polynomials:
+        if dup_degree(polynomial) < 1:
+            continue
+        for factor_, _multiplicity in dup_qq_factor(polynomial, QQ)[1]:
+            integers = _integer_polynomial(factor_)
+            if tuple(integers) in seen:
+                continue
+            seen.add(tuple(integers))
+            roots: list[Algebraic] = []
+            if len(integers) == 2:
+                roots.append(Algebraic.from_rational(Fraction(-integers[1], integers[0])))
+            else:
+                for interval in dup_isolate_real_roots_sqf([Fraction(c) for c in integers]):
+                    roots.append(Algebraic(integers, interval, None))
+            for root in roots:
+                if (lower is None or lower < root) and (upper is None or root < upper):
+                    found.append(root)
+    return _increasing(found)
+
+
+def _simplest_between(p: Fraction, q: Fraction) -> Fraction:
+    """The rational number with the least denominator in the open
+    interval ``(p, q)``, ``p < q``, the one of least modulus among them
+    (by continued fractions)."""
+    if p < 0 < q:
+        return Fraction(0)
+    if q <= 0:
+        return -_simplest_between(-q, -p)
+    n = math.floor(p)
+    if n + 1 < q:
+        return Fraction(n + 1)
+    if p == n:
+        return n + Fraction(1, math.floor(1 / (q - n)) + 1)
+    return n + 1 / _simplest_between(1 / (q - n), 1 / (p - n))
+
+
+def rational_between(lower: Bound, upper: Bound) -> Fraction:
+    """A simple rational number inside the open interval ``(lower,
+    upper)`` (not empty), away from its ends: in the middle third of a
+    bounded interval, at a distance of one at least from the end of an
+    unbounded one, ``0`` when it can be.
+
+    >>> from sympy_extras.polys.numberfields.qqbar import Algebraic
+    >>> from sympy_extras.integrals._ellipticfractions import rational_between
+    >>> two = Algebraic.from_rational(2)
+    >>> rational_between(None, None), rational_between(-two, two), rational_between(two.nth_root(2), two)
+    (Fraction(0, 1), Fraction(0, 1), Fraction(7, 4))
+    >>> rational_between(two, None), rational_between(None, -two)
+    (Fraction(3, 1), Fraction(-3, 1))
+    """
+    if lower is None and upper is None:
+        return Fraction(0)
+    if lower is None:
+        assert upper is not None
+        low, _ = upper.real_interval()
+        return Fraction(min(0, math.floor(low) - 1))
+    if upper is None:
+        _, high = lower.real_interval()
+        return Fraction(max(0, math.floor(high) + 1))
+    while True:
+        _, below = lower.real_interval()
+        above, _ = upper.real_interval()
+        if below < above:
+            third = (above - below) / 3
+            return _simplest_between(below + third, above - third)
+        lower.refine_real()
+        upper.refine_real()
+
+
+def _defined_at(e: Expr, parameter: Symbol, root: Algebraic, squares: Sequence[tuple[Symbol, Expr]]) -> bool:
+    """Whether ``e`` is defined and not zero at the real algebraic
+    ``root`` of the parameter: evaluated there (a rational root) or next
+    to it, at two working precisions which must agree (as
+    :func:`_undefined_at`)."""
+    low, high, _, _ = root.enclosure(_ROOT_WIDTH)
+    point = (low + high) / 2
+    value = _value_at(e, parameter, point, squares, 4 * _SIGN_PRECISION)
+    again = _value_at(e, parameter, point, squares, 8 * _SIGN_PRECISION)
+    return not (value is None or again is None or abs(value) < _LEAST or abs(value) > 1 / _LEAST
+                or abs(value - again) > 1e-9 * abs(value))
+
+
+#: the answers of :func:`region_sign`, by the function, the interval and
+#: the radicals
+_REGION_SIGNS: dict[tuple[Expr, Symbol, Bound, Bound, tuple[tuple[Symbol, Expr], ...]],
+                    tuple[Optional[int], tuple[Algebraic, ...]]] = {}
+
+
+def region_sign(e: Expr, parameter: Symbol, lower: Bound, upper: Bound,
+                squares: Sequence[tuple[Symbol, Expr]]) -> tuple[Optional[int], list[Algebraic]]:
+    """The sign of ``e`` on the open interval ``(lower, upper)`` of the
+    real ``parameter``, whose ends are real algebraic numbers, and the
+    points of the interval where it changes: ``(sign, points)`` with the
+    sign ``1``, ``-1`` or ``0`` (zero everywhere) off the points, or
+    :data:`VARIES`, and the points (exact real algebraic numbers, in
+    increasing order) at which ``e`` vanishes, is not defined, or takes
+    different signs on the two sides; ``(None, [])`` when this function
+    does not tell. ``e`` and ``squares`` are as for
+    :func:`sign_on_interval`, whose method this is: the sign is constant
+    between consecutive real roots of the critical polynomials of ``e``
+    and is read at a rational point there; at a root it is evaluated
+    (next to it, at two precisions, for an irrational one).
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.polys.numberfields.qqbar import Algebraic
+    >>> from sympy_extras.integrals._ellipticfractions import region_sign
+    >>> a = Symbol('a')
+    >>> region_sign(a**2 - 4, a, None, None, [])
+    (2, [Algebraic([1, 2], -2), Algebraic([1, -2], 2)])
+    >>> region_sign(a**2 - 4, a, Algebraic.from_rational(2), None, [])
+    (1, [])
+    >>> region_sign((a - 1)**2, a, None, None, [])
+    (1, [Algebraic([1, -1], 1)])
+    """
+    key = (e, parameter, lower, upper, tuple(squares))
+    if key not in _REGION_SIGNS:
+        found = _region_sign(e, parameter, lower, upper, squares)
+        if len(_REGION_SIGNS) > 512:
+            _REGION_SIGNS.clear()
+        _REGION_SIGNS[key] = (found[0], tuple(found[1]))
+    sign, points = _REGION_SIGNS[key]
+    return sign, list(points)
+
+
+def _region_sign(e: Expr, parameter: Symbol, lower: Bound, upper: Bound,
+                 squares: Sequence[tuple[Symbol, Expr]]) -> tuple[Optional[int], list[Algebraic]]:
+    """:func:`region_sign`, computed."""
+    if lower is not None and upper is not None and not lower < upper:
+        return None, []
+    try:
+        found = _critical_of(FunctionConstants(RationalConstants(), parameter), squares, e)
+    except _FAILURES:
+        return None, []
+    if found is None:
+        return None, []
+    zero, polynomials = found
+    if zero:
+        return 0, []
+    try:
+        roots = real_roots_between(polynomials, lower, upper)
+    except _FAILURES:
+        return None, []
+    marks: list[Bound] = [lower]
+    marks.extend(roots)
+    marks.append(upper)
+    signs: list[int] = []
+    for low, high in zip(marks[:-1], marks[1:]):
+        value = _value_at(e, parameter, rational_between(low, high), squares)
+        if value is None or abs(value) < _LEAST:
+            return None, []
+        signs.append(1 if value > 0 else -1)
+    points = [root for i, root in enumerate(roots)
+              if signs[i] != signs[i + 1] or not _defined_at(e, parameter, root, squares)]
+    return (signs[0] if all(sign == signs[0] for sign in signs) else VARIES), points
+
+
+# ---------------------------------------------------------------------------
 # The choice of the field
 
 def _constants_of(e: Expr, variables: Sequence[Symbol], found: dict[Expr, bool]) -> None:
@@ -1667,7 +1883,7 @@ def _with_radicals(base: Constants[T], radicals: Sequence[tuple[Symbol, Expr]], 
 
 def constant_field(exprs: Sequence[Expr], variables: Sequence[Symbol],
                    squares: Optional[dict[Symbol, Expr]] = None,
-                   algebraic: Optional[tuple[Symbol, list[Fraction]]] = None) -> Fractions:
+                   algebraic: Optional[tuple[Symbol, list[Fraction]]] = None, reduced: bool = False) -> Fractions:
     """The field of the constants of the expressions ``exprs`` (rational
     functions of the ``variables``, the last of which is the variable
     ``s`` of the partial fractions): the rational numbers, a number
@@ -1679,7 +1895,13 @@ def constant_field(exprs: Sequence[Expr], variables: Sequence[Symbol],
     field. ``algebraic`` is a symbol standing for a root of a monic
     irreducible polynomial with rational coefficients (dense, highest
     degree first): when it is the only symbol and there is no other
-    constant, the field is the number field of that root.
+    constant, the field is the number field of that root. Over several
+    parameters the radicals are independent symbols unless ``reduced``
+    (then the field is ``K(A_1)...(A_k)`` with ``A_i**2 = N_i`` over the
+    rational functions of the parameters, in which an element which is
+    zero is seen to be: the maps of
+    :mod:`~sympy_extras.integrals.elliptic_indefinite` compare constants
+    read at two points).
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.integrals._ellipticfractions import constant_field
@@ -1699,7 +1921,7 @@ def constant_field(exprs: Sequence[Expr], variables: Sequence[Symbol],
     adjoined = [(symbol, square) for symbol, square in roots.items() if symbol in symbols]
     hidden = {symbol for symbol, _ in adjoined} | set(variables)
     parameters = sorted((symbol for symbol in symbols if symbol not in hidden), key=lambda symbol: symbol.name)
-    if len(parameters) > 1:
+    if len(parameters) > 1 and not reduced:
         # over several symbols the reduced forms modulo A**2 = N are the
         # larger ones (every inverse is rationalised): the radicals stay
         # symbols, as the parameters are

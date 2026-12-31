@@ -113,7 +113,7 @@ def conditional_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     >>> from sympy_extras.integrals.definite_sympy import conditional_integral
     >>> x, a = symbols('x a')
     >>> conditional_integral(exp(-a*x), x, 0, oo)
-    ConditionalValue(1/a, Abs(arg(a)) < pi/2)
+    ConditionalValue(1/a, re(a) > 0)
     """
     return _conditional(native.conditional_integral(_core(f), _core_symbol(x), _core(a), _core(b),
                                                     core_assumptions(assumptions), principal_value, finite_part,

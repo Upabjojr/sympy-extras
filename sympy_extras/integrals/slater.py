@@ -96,7 +96,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, PolarLift, abs_, arg as arg_, im, re
 from sympy_extras.functions.elementary.exponential import ExpPolar, exp
 from sympy_extras.functions.elementary.piecewise import piecewise
-from sympy_extras.functions.special.gamma_functions import gamma, lowergamma
+from sympy_extras.functions.special.gamma_functions import LowerGamma, gamma, lowergamma
 from sympy_extras.functions.special.hyper import Hyper, MeijerG as MeijerGFunction, hyper, meijerg
 from sympy_extras.sets import Reals
 from sympy_extras.settings import settings
@@ -301,6 +301,14 @@ def _slater_series(g: MeijerG) -> Optional[Expr]:
 
 
 def _logarithmic_case(g: MeijerG, coincident: list[int]) -> Optional[Expr]:
+    if any((g.bm[i] - b).free_symbols for i in coincident for b in g.bm):
+        # an integer difference which is a symbol (n for an integer n): the
+        # limit of the perturbed sum puts epsilon = 0 into its gamma
+        # functions, poles at every such n (the bug: factorial(-n) in the
+        # value of t**(n - 1)*exp(-a/t)*exp(-s*t) over (0, oo), census
+        # maxima/specint:174); the closed forms which hold for every value
+        # of the parameters only (integration round 32, task MG1)
+        return _named_function(g)
     # an irrational perturbation, so that the moved parameters do not
     # differ by integers any more
     epsilon = Dummy('epsilon', positive=True, rational=False)
@@ -331,6 +339,40 @@ def _logarithmic_case(g: MeijerG, coincident: list[int]) -> Optional[Expr]:
     return direct
 
 
+def _xreplace_expr(e: Expr, rule: dict[Basic, Basic]) -> Expr:
+    replaced = e.xreplace(rule)
+    assert isinstance(replaced, Expr)
+    return replaced
+
+
+def _limit_from_inside(series: Expr, w: Symbol, z: Expr) -> Optional[Expr]:
+    """The limit of the Slater ``series`` in ``w``, expanded by hyperexpand,
+    as ``w`` tends to the point ``z`` of the unit circle along its radius
+    from inside, where the series converges: the value of the G-function
+    at ``z`` when its Mellin-Barnes integral converges there (the terms
+    are singular at ``z`` one by one, their sum is not); ``None`` when a
+    hypergeometric function stays or the limit is not finite."""
+    expanded = _hyperexpand(series)
+    if expanded.has(Hyper, MeijerGFunction):
+        return None
+    epsilon = Dummy('epsilon', positive=True)
+    radial = _xreplace_expr(expanded, {w: z * (1 - epsilon)})
+    budget = None if settings.timeout is None else settings.timeout / 8
+    value = attempt(lambda: limit(radial, epsilon, 0, '+'), budget, native=True)
+    if value is None or value.has(S.Infinity, S.NegativeInfinity, S.ComplexInfinity, S.NaN, Limit):
+        return None
+    return value
+
+
+def _named_function(g: MeijerG) -> Optional[Expr]:
+    """``g`` as a named function by a formula which holds for every value
+    of its parameters (:func:`.meijerint.named_g_functions`), ``None``
+    when it has none."""
+    from .meijerint import named_g_functions  # meijerint imports this module
+    named = named_g_functions(g.as_expr())
+    return None if named.has(MeijerGFunction) else named
+
+
 def _hyperexpand(e: Expr) -> Expr:
     try:
         expanded = attempt(lambda: hyperexpand(e), settings.timeout, native=True)
@@ -341,6 +383,13 @@ def _hyperexpand(e: Expr) -> Expr:
     result = e if expanded is None else expanded
     if result.has(Hyper):
         result = _incomplete_gamma_forms(result)
+    if result.has(LowerGamma) and result.has(ExpPolar):
+        # lowergamma(exp_polar(I*pi)*v, a), the polar order which no later
+        # step accepted, made plain, and gamma(s) - lowergamma(s, z) written
+        # uppergamma(s, z) (the integral of exp(-a*x)*x**(-v - 1) over (1, oo),
+        # census maxima/laplace:43; integration round 32, task MG1)
+        from .meijerint import upper_gamma_sums  # meijerint imports this module
+        result = upper_gamma_sums(result)
     return result
 
 
@@ -376,6 +425,11 @@ def _expand_function(g: MeijerG) -> Expr:
     ``Integral(1/(t**2 - a), (t, 0, 1))`` at ``-a`` was expanded on the
     sheet ``arg(-a) = 2*pi`` for ``-1 < a < 0``, and the integral came out
     ``-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)``, negative)."""
+    named = _named_function(g)
+    if named is not None:
+        # (hyperexpand writes G^{2,0}_{0,2} of a symbolic integer order as
+        # Slater's sum, with poles at the integers)
+        return named
     if _principal_as_written(g.z):
         return _hyperexpand(g.as_expr())
     w = Dummy('w')
@@ -482,14 +536,28 @@ def _expand_meijerg(g: MeijerG, assumptions: Assumptions) -> Optional[Conditiona
             # only where every term is regular: at z = 1 itself a 2F1 with
             # Re(sum b - sum a) <= 0 is singular, the Gauss summation of it
             # meaningless, and the singularities of the terms cancel in the
-            # sum (the bug: Integral(airyai(x)**2, (x, 0, oo)) came out as zoo)
-            series = _slater_series(g)
-            if series is not None:
-                if not all(_converges_on_the_circle(h, assumptions) for h in series.atoms(Hyper)):
-                    return None
-                series = _hyperexpand(series)
+            # sum (the bug: Integral(airyai(x)**2, (x, 0, oo)) came out as zoo).
+            # The terms are built at a symbol and checked one by one: at z
+            # itself two singular terms can be equal and cancel before any
+            # check (the bug: G^{2,2}_{2,2}(1 | 3/4, 5/4; 3/4, 5/4), pi/2, the
+            # Parseval integrand of sqrt(t)*exp(-t)*besselk(1/2, t) over
+            # (0, oo), was 0 as pi*hyper((1,), (), 1) - pi*hyper((1,), (), 1))
+            # When there is no series (the logarithmic case), the expansion of
+            # the function below, as before (the bug of a refusal here: the
+            # integral of x**(p - 1)*log(x + 1)/(x + 1)**q over (0, oo) had
+            # no value)
+            w = Dummy('w')
+            symbolic = _slater_series(MeijerG(g.prefactor, g.an, g.ap, g.bm, g.bq, w))
+            if symbolic is None:
+                series = None
+            elif all(_converges_on_the_circle(h, assumptions, _xreplace_expr(h.argument, {w: g.z}))
+                     for h in symbolic.atoms(Hyper) if isinstance(h, Hyper)):
+                series = _hyperexpand(_xreplace_expr(symbolic, {w: g.z}))
                 if series.has(Hyper) or series.has(S.ComplexInfinity, S.NaN):
                     return None
+            else:
+                value = _limit_from_inside(symbolic, w, g.z)
+                return None if value is None else ConditionalValue(g.prefactor * value)
         else:
             small = _slater_series(g)
             large = _slater_series(g.reflected())
@@ -563,14 +631,16 @@ def _unit_argument_condition(e: Expr, assumptions: Assumptions) -> Optional[Bool
     return and_(*conditions)
 
 
-def _converges_on_the_circle(h: Basic, assumptions: Assumptions) -> bool:
+def _converges_on_the_circle(h: Basic, assumptions: Assumptions, argument: Optional[Expr] = None) -> bool:
     """Whether the hypergeometric function is regular at its argument on
-    ``|z| = 1``, so that the value ``hyperexpand`` gives there is its
-    analytic continuation: ``pFq`` with ``p = q + 1`` is analytic off
-    ``[1, oo)``, and at ``z = 1`` itself needs ``Re(sum(b) - sum(a)) > 0``
-    (a polynomial, one of the ``a`` a non-positive integer, always is)."""
+    ``|z| = 1`` (or at ``argument`` instead), so that the value
+    ``hyperexpand`` gives there is its analytic continuation: ``pFq`` with
+    ``p = q + 1`` is analytic off ``[1, oo)``, and at ``z = 1`` itself
+    needs ``Re(sum(b) - sum(a)) > 0`` (a polynomial, one of the ``a`` a
+    non-positive integer, always is)."""
     if not isinstance(h, Hyper):
         return True
+    at = h.argument if argument is None else argument
     ap = list(h.ap)
     bq = list(h.bq)
     if any(a.is_integer and a.is_nonpositive for a in ap):
@@ -579,7 +649,7 @@ def _converges_on_the_circle(h: Basic, assumptions: Assumptions) -> bool:
         return True
     if len(ap) > len(bq) + 1:
         return False
-    if h.argument != 1:
+    if at != 1:
         return True
     excess = re(add(*bq) - add(*ap))
     return excess.is_positive is True or ask(excess > 0, assumptions) is True

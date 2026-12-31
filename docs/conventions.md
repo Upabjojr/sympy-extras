@@ -44,18 +44,24 @@ function (see AGENTS.md).
 | [Hypergeometric sums in factorials and binomials](#hypergeometric-sums-in-factorials-and-binomials) | factorials and binomials of integers known nonnegative, gamma elsewhere | `.rewrite(Gamma)` |
 | [Terminating hypergeometric series at numbers](#hypergeometric-sums-in-factorials-and-binomials) | their rational value | `Hyper(ap, bq, z)` (the node) |
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
+| [Proved divergence verdicts](#proved-divergence-verdicts) | the integral unevaluated, the proof from `integral_divergence` (decision pending) | an explicit divergence result (proposed) |
+| [Principal values](#principal-values-a-decision-still-to-be-made) | not taken by default: an integral with infinities of both signs at a pole, or at the two ends of the line, stays unevaluated (decision still open) | `cauchy_principal_value`, `principal_value=True` |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
+| [Complex integrands over a real range](#complex-integrands-over-a-real-range) | principal branches at every point of the range; divergent ones refused; parameters refused | none |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
 | [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
 | [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
 | [The accuracy of `Integral.evalf`](#the-accuracy-of-integralevalf) | each part right to the digits given, relative to itself; an inner integral checked as the outer one | SymPy's absolute error, `mpmath.quad` for an inner integral |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable (and the Meijer G antiderivatives for negative parameters) | a real variable, positive parameters |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
+| [Series as values of definite integrals](#series-as-values-of-definite-integrals) | a convergent `Sum` with a closed-form summand, the interchange of sum and integral proved, when no closed form is found | none: test the value for `Sum` |
 | [Divergent integrals over regions](#divergent-integrals-over-regions) | `oo` or `-oo` for an integrand of one sign, unevaluated otherwise | none |
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
 | [Legendre's normal forms with a modulus in a parameter](#legendres-normal-forms-with-a-parameter) | `elliptic_k`, `elliptic_e`, `elliptic_pi` of the parameter with no condition, the values on the cut `m > 1` from `Im m < 0` | none |
 | [Odd integrands over a symmetric range](#odd-integrands-over-a-symmetric-range) | `0` where both halves converge, exact conditions for rational integrands; no principal value | `principal_value=True` (poles inside a finite range) |
+| [Ends not known to be real](#ends-not-known-to-be-real) | the integral along the straight segment, where it avoids the singular points; forms of the real line refused | real ends (`Symbol('b', real=True)`) |
+| [Plain parameters in the conditions of definite integrals](#plain-parameters-in-the-conditions-of-definite-integrals) | the open region of absolute convergence, written with `re` and `im`; its boundary and the isolated zeros of the coefficients outside it unevaluated | real or positive parameters |
 | [Creative telescoping across a singular point](#creative-telescoping-across-a-singular-point) | the certificate cut where it may jump; no value when it is infinite there; a point which moves with the parameter not cut | `definite_integral` |
 | [Constants of creative telescoping](#constants-of-creative-telescoping) | one value per interval of the real parameter between the singular points of the equation, a `Piecewise` when they differ; an interval without a proved value is left out of the condition; a non-real parameter keeps the values at points; Mellin integrals with their convergence condition | `holonomic_integral`, `dfinite_integral`, `shift_integral` |
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
@@ -71,7 +77,8 @@ function (see AGENTS.md).
 | [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
 | [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent; sums and products over at most 1000 integers written out | none |
-| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear monomials, Riccati monomials (one of degree one, or over `QQ(x)` the complete Kovacic cases 1 and 2: `sqrt(d)` in the answers when two are conjugate), `eta*P(t)` with constant coefficients (parameters too), and none for `Dt` of degree 3 or more when the residue count proves it; else `NotImplementedError` | none |
+| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear monomials, Riccati monomials (one of degree one, or over `QQ(x)` the complete Kovacic cases 1 and 2: `sqrt(d)` in the answers when two are conjugate; with coefficients in `QQ(x)` also over Liouvillian towers), `eta*P(t)` with constant coefficients (parameters too), and none for `Dt` of degree 3 or more when the residues and the degrees of the divisors at infinity prove it; else `NotImplementedError`; a level of the tower is skipped only when that is exact | none |
+| [The elementary part of a nonelementary integral](#the-elementary-part-of-a-nonelementary-integral) | `risch_integrate_partial`: level by level, the parts where the algorithm fails are kept, the part in the field below integrated on | `risch_integrate` (the whole integral unevaluated) |
 | [Which solution of a Risch differential equation](#which-solution-of-a-risch-differential-equation) | any one; `sqrt(-1)` in the field only when `I` is in the data | the parametric form for all of them |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
@@ -131,12 +138,14 @@ function (see AGENTS.md).
 | [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | decided by Schanuel's conjecture (`pi` with `E`, degree two in several logarithms), whose proof was published in December 2026 (decision of 2026-12-30); Euler's and Catalan's constants refused (`NotImplementedError`) | `settings.assume_schanuel = False`: refuse those too; `settings.assume_gamma_catalan = True`: take Euler's and Catalan's constants for independent transcendental numbers |
 | [Powers with a constant irrational exponent in the Risch algorithm](#parameters-in-the-risch-algorithm) | `x**pi` is `exp(pi*log(x))` in the tower, exact on the principal branch | none |
 | [Antiderivatives with error functions](#antiderivatives-with-error-functions) | `erf`, `erfi`, Fresnel `S` and `C` for real integrands (the real part), `erf` of complex arguments otherwise; generic parameters; `None` when undecided | none |
-| [Verdicts of `erf_integral`](#antiderivatives-with-error-functions) | `False` only when Cherry's candidates are proved complete; logarithms in the exponent (Knowles), two error functions, normal denominators next to one: undecided | none |
+| [Verdicts of `erf_integral`](#antiderivatives-with-error-functions) | `False` only when the candidates are proved complete: any number of error and Fresnel functions, `log(x)` in the exponents (Knowles, through `x == exp(y)` or the degree in `x`); other logarithms in the exponents, normal denominators in the exponentials of the error functions next to them: undecided | none |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values, logarithms over the field of the residues; no cases at the exceptional values | substitute the value first |
 | [Non-elementary integrals on a curve of index n](#non-elementary-integrals-on-a-curve-of-index-n) | proved by reductions modulo primes; with parameters, generic, proved at one good value | none |
 | [Torsion bounds for a square root over a number field](#torsion-bounds-for-a-square-root-over-a-number-field) | proved from reductions at primes of any residue degree; multiples up to 144; an isolated residue; `None` otherwise | none |
 | [Dilogarithms over a tower of logarithms](#dilogarithms-over-a-tower-of-logarithms) | `dilog_integrate`: an answer only when its roots are found in radicals (else `expressible` without one); a proof of "none" only for rational coefficients and transcendental extensions; complex `Li2` kept for inverse tangents | none |
+| [Polylogarithms of weight 3 and more](#polylogarithms-of-weight-3-and-more) | `polylog_integrate`: answers only (no verdict beyond the weight 2); exact on the whole plane, so `log(-x)` and `polylog(3, x + 1)` may appear; complex `Li_n(I*X)` for inverse tangents; short, not shortest | none |
+| [Logarithmic integrals with parameters](#logarithmic-integrals-in-the-risch-algorithm) | `li_integrate`: generic answer with the cases of the isolated values; `'none'` only without parameters | none |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
@@ -144,6 +153,8 @@ function (see AGENTS.md).
 | [Meijer G-functions at 1](#meijer-g-functions-at-1) | for `p = q` and `c* > 0`, the limit from inside or one `3F2` at 1, checked numerically; else unexpanded | none |
 | [Hypergeometric expansions at a power of the variable](#hypergeometric-expansions-at-a-power-of-the-variable) | the expansion at the whole argument, right on every sheet | none |
 | [Polar numbers in the values of `meijerint`](#polar-numbers-in-the-values-of-meijerint) | plain numbers on the principal sheet off the cut, kept elsewhere | none |
+| [Laplace transforms of the census left without a value](#laplace-transforms-left-without-a-value) | `asin` over `(0, oo)` (the side of its cut on `(1, oo)`) and the divergent oscillating integrals (`x**2*besselj(2, x)`, `cos(x)*Si(x)`) are unevaluated, not their Abel sums | none |
+| [Kernels of a scale squared](#kernels-of-a-scale-squared) | `erf(sqrt(w)*sqrt(t))/sqrt(w)` and the even kernels of a real scale `b` of unknown sign are functions of `w`, `b**2`: one value for both signs | none |
 | [The numerical check of oscillating integrands](#the-numerical-check-of-oscillating-integrands) | the period of the asymptotically linear argument of `sin` or `cos` | none |
 | [Integrals of series of exponentials](#integrals-of-series-of-exponentials) | Abel sums where the termwise series diverges; sufficient conditions; `lerchphi` for a symbolic exponent | none |
 | [Inverse Laplace transforms of growing exponentials](#inverse-laplace-transforms-of-growing-exponentials) | no inverse; a condition `c >= 0` for `exp(-c*x)` | none |
@@ -195,6 +206,7 @@ function (see AGENTS.md).
 | [SymPy's spellings of equations, points and sets](#sympys-spellings-of-equations-points-and-sets) | a bare expression in `solveset` is `expr = 0`; SymPy's `FiniteSet` of elements of several kinds is the union of a native set of each kind, and back; a Python tuple is a point and a Python set a finite set in the functions and the methods of the sets (not in the unevaluated classes) | write the relation, `Tuple`, `finite_set` |
 | [The domain of `Poly.monic` over `ZZ[a]`](#the-domain-of-polymonic) | `QQ[a]` for a numeric leading coefficient (SymPy: `ZZ(a)`) | build the `Poly` over `ZZ(a)` |
 | [Non-elementary integrals in Riccati solutions](#non-elementary-integrals-in-riccati-solutions) | an integral which Risch's algorithm proves not elementary is tried for a tenth of the time limit | raise `settings.timeout` |
+| [`evalf` of a series by its terms at the integers](#numerical-values-of-series-by-their-terms-at-the-integers) | terms decreasing geometrically or faster are added at the integers only, the tail bounded by the ratios of the largest terms of blocks of 8 | none |
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
 | [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
 | [Logarithmic integrals of complex arguments](#logarithmic-integrals-in-the-risch-algorithm) | `Ei` of complex arguments for real integrands (`exp(x)/(x**2 + 1)`); `Si`, `Ci`, `Shi`, `Chi`, `li` for the pairs of conjugate and opposite arguments | none |
@@ -1512,6 +1524,34 @@ True
 
 ```
 
+### Numerical values of series by their terms at the integers
+
+`Sum.evalf` of an infinite series which is not hypergeometric adds its
+terms at the integers one by one when they decrease geometrically or faster
+(`concrete._evalf.direct_sum`), before Euler and Maclaurin's formula, which
+evaluates the summand between the integers: there `(-1)**n` is not real
+(Bernoulli's `Sum((-1)**(n + 1)/n**n, (n, 1, oo))` stayed unevaluated) and
+mpmath's `hermite(2*n, 1)` does not converge (the Hermite series of
+`exp(-x**4 - (1 - x)**2)` over the line raised `NoConvergence`). The terms
+are taken in blocks of 8, and the tail is bounded by the geometric series
+of the largest terms of the blocks once those decrease by a ratio of at
+most `3/4` which does not grow over four blocks; the sum ends when that
+bound is below `2**-(prec + 10)` times the sum. The bound extrapolates the
+ratios seen: it is not a proof. A series whose block ratios grow towards
+`1` (`1/n**2`) is left to Euler and Maclaurin as before, and one which
+cancels more than 20 bits is not summed here. A value of mpmath which does
+not converge at a point between the integers makes Euler and Maclaurin's
+summation give no value instead of raising.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> jt = Symbol('jt', integer=True, positive=True)
+>>> Sum((-1)**(jt + 1)/jt**jt, (jt, 1, oo)).evalf()
+0.783430510712134
+
+```
+
 ### Numerical values of sums with a closed form
 
 `evalf` (and `N`) of a `Sum` without free symbols evaluates its closed form
@@ -1796,6 +1836,122 @@ silently.
 
 ```
 
+### Proved divergence verdicts
+
+`definite_integral` returns a divergent integral unevaluated unless it
+diverges with one sign (above). Whether an unevaluated integral diverges
+or was not found is told by `integral_divergence` (module
+`integrals.divergence`), a separate function which proves divergence and
+says why, or gives `None`; it never calls a convergent integral divergent.
+The verdict has the point and the side where the integral diverges, the
+kind (`'singularity'`: a point of the range where the integrand is not
+integrable; `'growth'`: an infinite end where it does not decay fast
+enough; `'oscillation'`: an infinite end where it oscillates without
+decaying) and the condition on the parameters under which the proof holds.
+
+```python
+>>> from sympy_extras.core import oo, symbols
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> from sympy_extras.integrals.divergence import integral_divergence
+>>> vx, va, vb = symbols('x a b')
+>>> definite_integral(cos(vx), (vx, 0, oo))
+Integral(cos(x), (x, 0, oo))
+>>> integral_divergence(cos(vx), (vx, 0, oo))
+Divergence(oscillation at oo: the integrand is periodic with period 2*pi and not zero)
+>>> integral_divergence(va*sin(vx) + vb*cos(vx), (vx, -oo, 1)).condition
+Ne(a, 0) | Ne(b, 0)
+>>> integral_divergence(sin(vx)/vx, (vx, 0, oo)) is None
+True
+```
+
+### Principal values (a decision still to be made)
+
+An integral which diverges at a pole inside the range with infinities of both
+signs (`1/x` over `(-1, 1)`, `cos(a*x)/(b**2 - x**2)` over the line), or at
+the two ends of the real line (`1/x`, `sin(x)**2/x` over the line), is left
+unevaluated by `definite_integral`. Its Cauchy principal value is opt-in:
+`cauchy_principal_value(f, x, a, b, assumptions)` in
+`sympy_extras.integrals.principalvalues`, and `definite_integral(...,
+principal_value=True)`. The principal value is the limit of the integral with
+symmetric holes `(p - epsilon, p + epsilon)` around the poles `p` inside the
+range, and over the whole real line the limit of the integral over `(-R, R)`;
+it is the integral itself where that converges. Some choices in it:
+
+- the symmetric limit at infinity is taken over the whole line only: over a
+  half line an integral which diverges at its infinite end has no principal
+  value (`1/(x + 1)` over `(0, oo)` is refused);
+- a pole at an end of the range has none (`1/x` over `(0, 1)`), nor a pole
+  with a term of even order (`1/x**2` over `(-1, 1)`, which diverges to `oo`:
+  `finite_part=True` gives Hadamard's finite part); a pole with terms of odd
+  orders only has one (`1/x**3` over `(-1, 2)` is `3/8`);
+- the path between two finite ends which are not real is the straight
+  segment, the holes symmetric along it (`1/(x - a)` over `(a - 1, a + 1)` is
+  `0` for every complex `a`);
+- the values of the parameters at which two poles meet are excluded by the
+  condition (`1/(x**2 - b**2)` over the line is `0` for real `b != 0`, and
+  has no principal value at `b = 0`); a frequency `c*s` of a real `s` of
+  unknown sign gives the cases `Eq(s, 0)`, `s > 0`, `s < 0`.
+
+```python
+>>> from sympy_extras.core import symbols, oo, Integer, I
+>>> from sympy_extras.functions import cos, exp, sin
+>>> from sympy_extras.integrals.principalvalues import cauchy_principal_value
+>>> px = symbols('x')
+>>> pa, pb = symbols('a b', positive=True)
+>>> cauchy_principal_value(1/px, px, -oo, oo)
+ConditionalValue(0)
+>>> cauchy_principal_value(exp(I*px)*sin(px)/px, px, -oo, oo)
+ConditionalValue(pi/2)
+>>> cauchy_principal_value(cos(pa*px)/(pb**2 - px**2), px, -oo, oo)
+ConditionalValue(pi*sin(a*b)/b)
+>>> cauchy_principal_value(1/px**2, px, Integer(-1), Integer(1)) is None
+True
+
+```
+
+The conditions are sufficient: the integral diverges wherever the condition
+holds. They are exact where the integrand near the point is a sum of
+exponentials `exp(lam*u)` with algebraic-logarithmic amplitudes, the
+equality of two `lam` and the vanishing of a leading coefficient which is
+not a constant factor excepted (`exp(-u*v)*exp(a*b*u)*cosh(a*u)` gets the
+condition `Ne(a, 0)` with its others, although at `a = 0` the integral
+diverges for `re(v) <= 0`).
+
+**A decision for the maintainer** (integration round 32): keep returning
+the unevaluated integral and offer the verdict (the behaviour now), or
+return an explicit divergence result. The second would put the verdict
+into `definite_integral` where every method has failed: at its last
+`return Integral(f_, x, a, b)` (no value found) a verdict without
+condition would give the result, and one with a condition `C` would give
+`Piecewise((result, C), (Integral(...), True))`; the cells of the
+parameters in which no value was found (`_with_open_cases`) would get the
+result where `divergence_condition` holds. The result could be `nan`
+(SymPy's `integrate(1/x, (x, -1, 1))`; but `nan` marks a failed value
+inside the driver, so it can only be put in at the end) or a node of its
+own. `oo` and `-oo` stay for the integrals which diverge with one sign.
+The verdict costs at most half the time limit and comes after the
+methods, so that it never replaces a value or a signed infinity.
+The choice of the default is still open (integration round 32). The
+alternatives:
+
+1. as now: unevaluated by default, the principal value on request. A value
+   is never given to a divergent integral without being asked for, as in
+   Mathematica (`PrincipalValue -> False` by default);
+2. the principal value by default, as Maxima's `integrate` returns it (with
+   a message "Principal Value"): convenient for the classical tables, but a
+   divergent integral then has a value, and a user who adds two such
+   integrals, or changes the variable non-linearly, gets wrong results
+   without a warning;
+3. an explicit verdict that the integral diverges by default (the work of
+   the divergence verdicts of the same round), the principal value on
+   request.
+
+The recommendation is the first or the third: the principal value is a
+regularisation, which depends on the choice of the symmetric holes (the
+holes `(-epsilon, 2*epsilon)` give `-log(2)` for `1/x` over `(-1, 1)`, not
+`0`), so it should be asked for by name.
+
 ### Divergent integrals over regions
 
 `integrate_by_ranges` follows the same rule cell by cell: an integrand which
@@ -1817,6 +1973,80 @@ IntegralByRanges(y, Eq(x, 0), (x, y), hausdorff)
 
 ```
 
+### Complex parameters in a frequency or in the place of a pole
+
+A parameter which is not known to be real is taken as complex. In an
+oscillatory integrand over the real line (or over `(0, oo)` for an even one)
+a frequency which is not real makes the integrand grow exponentially at one
+end, so the residues give the value under the condition that the parameters
+of the frequencies are real (`Contains(a, Reals)`), and the integral stays
+unevaluated for the other values; the cases of the sign of the frequency are
+joined into `sign` and `Abs` when the values are odd or even in it
+(`pi*sign(a)/2` for `sin(a*x)/x` over `(0, oo)`, `pi*exp(-Abs(a))` for
+`cos(a*x)/(x**2 + 1)` over the real line), and kept as a `Piecewise`
+otherwise. The alternative, the conditions `a > 0` and `a < 0` alone, is
+what the sign cases of a real parameter give; a complex value then has no
+branch at all, which reads the same but hides why.
+
+A rational function whose poles move between the half planes with complex
+parameters gets one case per sign of the imaginary parts of the poles,
+written through `re` and `im` of the parameters (`cos(re(a)) > 0` for the
+poles `+-I*exp(+-I*a)` of `x**4 + 2*x**2*cos(2*a) + 1`); the values are not
+merged into one formula with a branch of a square root
+(`pi/(4*sqrt(cos(a)**2))` is the same value for every `a` with
+`cos(re(a)) != 0`, but its equality with the cases is a fact about the
+principal branch which the reader would have to check). No case is given
+where a pole is real: the integral diverges there.
+
+```python
+>>> from sympy_extras.functions import cos
+>>> from sympy_extras.integrals.residues import residue_integral
+>>> pa = Symbol('a')
+>>> residue_integral(x**2/(x**4 + 2*x**2*cos(2*pa) + 1), x, 0, oo).as_piecewise(0)
+Piecewise((pi/(4*cos(a)), cos(re(a)) > 0), (-pi/(4*cos(a)), cos(re(a)) < 0), (0, True))
+
+```
+
+### Series as values of definite integrals
+
+Some definite integrals have no closed form in the standard functions but a
+value given by a convergent series whose terms have one: Bernoulli's
+*sophomore's dream* `Integral(x**x, (x, 0, 1)) = Sum((-1)**(n + 1)*n**(-n),
+(n, 1, oo))`. Such a series is an answer: it is exact, and it evaluates to
+any precision (`Sum.evalf` adds the terms at the integers, see "Numerical
+values of series by their terms at the integers").
+`series_value` (`sympy_extras.integrals.series_values`) gives the unevaluated
+`Sum` with the summand in closed form when the interchange of the sum and the
+integral is proved by the theorem on series of integrable functions (the
+series of the integrals of the absolute values converges, Rudin's *Real and
+Complex Analysis* 1.38) and the condition is exactly where the integral
+converges; a series which a summation algorithm closes is summed first. It
+is the last method of `definite_integral`, called only when no other method
+has a closed form, so that a closed form is always preferred. The two
+families are `x**beta*log(x)**p*exp(c*x**alpha*log(x)**m)` over `(0, 1)`
+(`alpha > 0`) and `x**beta*exp(Q(x))` with a polynomial `Q` over the half
+lines and the line, the exponential of the terms below the leading one
+expanded (a single term, or a pair `p*x**i + q*x**(2*i)` by Hermite's
+generating function). A user who wants closed forms only tests the value
+for `Sum`. The alternative, leaving the integral unevaluated, hides a value
+which is known exactly.
+
+```python
+>>> from sympy_extras.core import Symbol, oo, sqrt
+>>> from sympy_extras.functions import exp
+>>> from sympy_extras.integrals.series_values import series_value
+>>> sx = Symbol('x')
+>>> series_value(sx**sx, sx, 0, 1)
+ConditionalValue(Sum((-1)**(n + 1)/n**n, (n, 1, oo)))
+>>> series_value(exp(-sx**4 - (1 - sx)**2), sx, -oo, oo)
+ConditionalValue(exp(-1)*Sum(gamma(n/2 + 1/4)*hermite(2*n, 1)/(2*factorial(2*n)), (n, 0, oo)))
+
+```
+
+A symbolic exponent `alpha` which may be `0` gets the case `Eq(alpha, 0)`
+inside the value (`x**(beta + c)` there), with the condition the disjunction
+of the two convergence conditions; a negative `alpha` is not claimed.
+
 ### Antiderivatives may jump
 
 An antiderivative written with `tan(x/2)` jumps at the poles of the tangent,
@@ -1836,6 +2066,40 @@ between them. The definite integral cuts the range at the jumps.
 An antiderivative is checked at points where the integrand is **real**. Where
 the integrand is complex it may be wrong on one side of a branch cut. This is a
 limit of the check, not a convention.
+
+### Complex integrands over a real range
+
+`continuous_definite_integral` (`integrals/branchcuts.py`) integrates an
+integrand with complex coefficients over a real range by an antiderivative
+made continuous along the range: the points where it may jump (where an
+argument of a logarithm, a fractional power, `atan`, `acoth`, ... meets its
+cut) are found exactly, and the one-sided limits there are added (Jeffrey's
+rectification). The decisions:
+
+- The integrand is its principal branch at every point of the range, also
+  where it jumps itself (`sqrt(I*x - 1)` jumps at `x = 0`: the integral is
+  the sum of the integrals over the two sides).
+- A divergent integral is refused (`None`), not `oo` or a principal value:
+  a complex integrand has no sign, and the principal value is not taken
+  silently (see [Divergent integrals](#divergent-integrals)). A pole of
+  order one in the range is seen before any antiderivative is sought.
+- The value is exact; it is expanded when that makes it smaller and
+  simplified only when that halves it, so forms such as
+  `log(2 + I + 2*sqrt(I))` or `conjugate(asin(2))` may stay.
+- Integrands with parameters are refused: the points and the sides of the
+  cuts are decided by numbers.
+
+```python
+>>> from sympy_extras.core import I, Rational, S, Symbol
+>>> from sympy_extras.functions import log, sqrt
+>>> from sympy_extras.integrals.branchcuts import continuous_definite_integral
+>>> z = Symbol('z')
+>>> continuous_definite_integral(log(I*z - 1), z, -S.One, S.One)
+-2 + log(2) + pi/2
+>>> continuous_definite_integral(1/(z - Rational(1, 2)), z, S.Zero, S.One) is None
+True
+
+```
 
 ### Indefinite elliptic integrals by interval
 
@@ -1888,6 +2152,84 @@ integrals keep that form (`1/sqrt(x**3 + 1)` is `x*hyper((1/3, 1/2),
 (4/3,), -x**3)`), and the elliptic method answers the integrals which were
 left unevaluated; `elliptic_antiderivative` called by itself gives the
 elliptic form.
+
+### Indefinite elliptic integrals with parameters
+
+The substitution to Legendre's form depends on the order of the real roots
+of the radicand and on the signs of constants (a discriminant, the leading
+coefficient, the position of a pole), which depend on the parameters. A
+parameter about which nothing is assumed is taken for a real one, and the
+answer is a `Piecewise` by region of the parameters (integration round 32,
+task EL; before, the integral was refused unless assumptions decided every
+sign):
+
+* **one parameter**: the interval of the assumptions (the whole line for a
+  plain symbol) is cut at the points where a sign which the reduction needs
+  changes, the constant vanishes or is not defined (the real roots of its
+  critical polynomials, exact algebraic numbers: `a = 2*sqrt(2)` for
+  `x**4 + a*x**2 + 2`), and each region is integrated and checked on its
+  own;
+* **several parameters**: the regions are conjunctions of signs of the
+  polynomials in the parameters which the assumptions do not decide (`a >
+  0`, `b > 0`, `a - b < 0` for `x*(x - a)*(x - b)`), each kept when it is not
+  empty;
+* **the cut points** (or the zero set `s = v(others)` of such a polynomial
+  linear in a parameter `s` with a numerical coefficient) get their own
+  cases, first, computed at the point: by the same method when the
+  integral is still elliptic there, by `indefinite_integral` when the
+  radicand has a double root (`1/sqrt((x**2 - 1)**2)` at `a = -2` above). A
+  zero set of another form (`a**2 + b**2 = 1`) gets no case, as in
+  `_special_values`;
+* the regions come in increasing order of the parameter (in the order of
+  the splits for several), each with the conditions of its cuts only (not
+  those of the assumptions), the cells of the variable inside; **the last
+  region has the condition `True`**: for a complex value of the parameter
+  it is that formula which is taken, an antiderivative near the real values
+  of its region (by analytic continuation), not on the whole complex plane;
+* a cubic `y**3 + q` whose real root is the cube root of `alpha*c + beta`
+  (`x**3 + c`) is integrated in that real cube root `rho`, which is rational
+  in the root, and cut at `rho = 0`: the answer has `c**(1/3)` for `c > 0`
+  and `-(-c)**(1/3)` for `c < 0`, the real cube root on each side;
+* more than 16 regions and points, a cut point which is an algebraic
+  number of degree three or more, a region where the radicand is negative
+  on the whole line, or a case whose integral is not found: the integral is
+  refused (`None`).
+
+```python
+>>> pc = elliptic_symbols('c')
+>>> elliptic_antiderivative(1/elliptic_sqrt(ex**3 + pc), ex)
+Piecewise((-2*x/sqrt(x**3), Eq(c, 0)), (3**(3/4)*elliptic_f(acos((-x + (-c)**(1/3) + sqrt(3)*(-c)**(1/3))/(x - (-c)**(1/3) + sqrt(3)*(-c)**(1/3))), 1/2 - sqrt(3)/4)/(3*(-c)**(1/6)), c < 0), (3**(3/4)*elliptic_f(acos((-c**(1/3) + sqrt(3)*c**(1/3) - x)/(c**(1/3) + sqrt(3)*c**(1/3) + x)), sqrt(3)/4 + 1/2)/(3*c**(1/6)), True))
+
+```
+
+The conditions on `x` are defined at every real value of the parameters,
+so that a value can be put in the answer (by `subs`, or by an evaluation
+which builds every condition before it drops those whose region does not
+hold): an end of a cell is real in its region but may be imaginary or
+infinite outside it, so
+
+* a radicand `N` in the parameters which the assumptions do not prove
+  positive is written `Abs(N)`, the same in the region where `N > 0`:
+  `x > -sqrt(Abs(2*a + 4*sqrt(Abs(a**2/4 - 1))))/2` for
+  `1/sqrt(x**4 + a*x**2 + 1)` when `a < -2`;
+* an end `N/D` with `D` in the parameters is compared as `D*x` with `N`,
+  the relation turned where `D < 0`: `(k < -1) & (k*x > -1) & (k*x < 1)`
+  rather than `x > 1/k`, which is `x > zoo` at the cut point `k = 0`.
+
+An answer found under assumptions is defined at the values which satisfy
+them (`sqrt(c)` is kept under `c > 0`).
+
+With several square roots whose product is the square root of the
+radicand (`sqrt(1 - k**2*x**2)/sqrt(1 - x**2)`), the sign of that product on
+a cell is read at one value of the parameters of its region: the radicands
+do not vanish on the cell while the parameters stay in the region.
+
+`elliptic_by_parts(f, x)` (same module) integrates `A(x)*T(u(x))`, `T` an
+inverse trigonometric or hyperbolic function or `log`, as `G*T(u) - H`
+where `G` is an algebraic antiderivative of `A` and `H` the elliptic one of
+`G*T(u)'`: `sqrt(x)*asin(x)`. The answer keeps the convention of `H`: right
+on the intervals where the radicand of `H` is positive (`(0, 1)` and
+`(-oo, -1)` for `sqrt(x)*asin(x)`), not where the integrand is not real.
 
 ### A delta at an end of the range
 
@@ -2172,6 +2514,94 @@ Integral(x/(x**2 + 1), (x, -oo, oo))
 
 ```
 
+### Ends not known to be real
+
+An end with no assumption (`Symbol('b')`) may be complex, and
+`Integral(f, (x, a, b))` is then the integral along the straight segment
+from `a` to `b` (the usual one when `b` is real). A rational integrand is
+integrated by partial fractions over the roots of its denominator, the
+logarithms written `log((b - r)/(a - r))`, which is right exactly when the
+segment avoids the pole `r`: the condition `(re(z) > 0) | Ne(im(z), 0)`
+for `z = (b - r)/(a - r)`. The values of the other methods, which read the
+range as real, are kept under the condition that the segment avoids every
+singular point of the integrand (poles, branch points, the zeros of the
+arguments of logarithms) and after a check by quadrature along the
+segment at complex values of the end; a value with `Abs`, `arg`, `re`,
+`im`, `sign`, `Heaviside` or `floor` of the parameters of the ends, the
+forms of the real line, is refused (the bug: `1/x` over `(1, b)` was
+`log(Abs(b))` for every `b`). The singular point at an end is left to the
+methods; a segment through a branch point, where the integral may
+converge (`log(x)` over `(1, b)` for a negative `b`), is left unevaluated.
+The divergent integrals of one sign keep their signed infinities.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import log
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> x, b = symbols('x b')
+>>> definite_integral(1/x, (x, 1, b))
+Piecewise((log(b), (re(b) > 0) | Ne(im(b), 0)), (Integral(1/x, (x, 1, b)), True))
+>>> definite_integral(log(x)/x, (x, 1, b)).args[0]
+(log(b)**2/2, (re(b) > 0) | Ne(im(b), 0))
+
+```
+
+### Plain parameters in the conditions of definite integrals
+
+A parameter with no assumption (`Symbol('v')`) is a complex number. For
+the integrands of three classes, `definite_integral` gives the value under
+the exact condition of absolute convergence, written with `re` and `im` of
+the parameters rather than as sectors (`Abs(arg(v - 7)) < pi/2`) or as
+relations between non-real expressions (`I*v > -1`, which holds for no
+`v`):
+
+- sums of `x**alpha*log(x)**m*exp(beta*x)` over `(0, oo)` (`cosh`, `sinh`,
+  `cos` and `sin` of linear arguments as exponentials; over `(c, oo)`,
+  `c > 0`, in incomplete gamma functions): the condition is
+  `re(-beta) > 0` for every exponential and `re(alpha) + j + 1 > 0` at 0,
+  `j` the order of the first term of the sum which does not cancel there;
+- Gaussians `P(x)*exp(-A*x**2 + B*x + C)` over the real line or a half
+  line: `re(A) > 0`;
+- exponentials of exponentials, `exp(-a*exp(u) - v*u)`, by `w = exp(u)`.
+
+The region is open: on its boundary the integral may converge
+conditionally (`exp(-u*v)*sin(u)/u` at `v = 0`) or diverge, and it is left
+to the cases of the isolated values of `definite_integral` and otherwise
+to the unevaluated integral, as everywhere outside the region. The
+condition holds whatever the coefficients: at an isolated value where the
+coefficient of a divergent exponential vanishes (`(a - 1)*exp(u*v)`), the
+integral may converge outside the region, and it is not a case of these
+rules. A redundant inequality is dropped, and each one is written with
+its leading parameter alone on the left (`re(s) > 2*re(a)`).
+
+When the other methods have no value for an integrand
+`h*exp(sum(p*g))` with plain parameters `p`, `g` real and `h` of one sign
+on the range, the integral is found for `p = sigma*q`, each `q` positive
+and each `sigma = 1` or `-1` (the sign of decay at an infinite end). When
+the condition on `q` is a set of strict linear inequalities, the value is
+continued analytically to the tube of the complex `p` whose real parts
+satisfy them, after checking that it is analytic there (no logarithm,
+power or Bessel function of the second kind crosses its cut, no
+denominator vanishes). This region lies in the orthant of the signs of
+decay and may be smaller than the one where the integral converges, which
+is why it comes last. Other integrals with plain parameters are left to
+the other methods, under their conditions, which may be sufficient only.
+
+```python
+>>> from sympy_extras.core import symbols, oo, I
+>>> from sympy_extras.functions import exp, log, sinh
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> from sympy_extras.integrals.plainparameters import exponential_polynomial_integral
+>>> u, v, s, t, p = symbols('u v s t p')
+>>> definite_integral(exp(-u*v)*log(u), (u, 0, oo))
+Piecewise(((-log(v) - EulerGamma)/v, re(v) > 0), (Integral(exp(-u*v)*log(u), (u, 0, oo)), True))
+>>> exponential_polynomial_integral(exp(-p*t)*sinh(t)**3, t, 0, oo)
+ConditionalValue(6/(p**4 - 10*p**2 + 9), re(p) > 3)
+>>> exponential_polynomial_integral(t**(I*v)*exp(-s*t), t, 0, oo)
+ConditionalValue(s**(-I*v - 1)*gamma(I*v + 1), (re(s) > 0) & (im(v) < 1))
+
+```
+
 ### Creative telescoping across a singular point
 
 `holonomic_integral`, `reduction_integral`, `dfinite_integral` and their
@@ -2245,6 +2675,60 @@ condition `t > s` when that pole `s` lies inside the domain of `t`.
 ConditionalValue(pi*besseli(0, t))
 >>> dfinite_integral(x**(t - 2)*(1 - x), x, 0, 1, t)
 ConditionalValue(1/(t*(t - 1)), t > 1)
+
+```
+
+### Laplace transforms of families of symbolic order
+
+`symbolic_order_integral` (`sympy_extras.integrals.symbolic_order`)
+integrates `C*x**beta*exp(-p*x)*F(x)` over `(0, oo)` for the families of
+symbolic order. Its choices:
+
+* A degree or an exponent must be proved a nonnegative integer from the
+  assumptions (`n` an integer with `n >= 0`, `m = 2*n + 1`), and the parity
+  of the degree of a Hermite polynomial must be known (its series is in
+  `u**2`): otherwise the function gives `None` and the other methods take
+  the integral. The order of `J` and `I` may be any number which is not
+  proved a negative integer; one which may be (a plain `nu`) gives `None`.
+  `Y` and `K` are taken for the orders `n + 1/2` and `-n - 1/2` only, `n`
+  proved a nonnegative integer, where they are finite sums (`K(c*x)` for
+  `re(c) > 0` only).
+* The condition is that of convergence at both ends, with the boundary of
+  the half plane in `p` left out: `exp(-x)*x**(mu - 1)*besseli(nu, x)`
+  converges for `re(mu + nu) > 0` and `re(mu) < 1/2` on that boundary
+  (`p = c`), but the value is given for `re(p) > abs(re(c))` only, the
+  integral staying unevaluated on the boundary. For `sin(c*x)**m` and the
+  other powers the condition is exact (a sum of exponentials with distinct
+  exponents).
+* Principal branches throughout, so that a power of a quotient keeps its
+  phase: Maxima's test 68 of `rtest_hypgeo` (A&S 29.3.50), the transform of
+  `sqrt(pi)*(t/(a - b))**(k - 1/2)*exp(-(a + b)*t/2)*besseli(k - 1/2, (a -
+  b)*t/2)`, is `gamma(k)/((s + a)**k*(s + b)**k)` for `a > b` only; for
+  `a < b` the integrand, and the value, carry `exp(2*I*pi*(k - 1/2))`
+  (written `(a - b)**(k - 1/2)*(1/(a - b))**(k - 1/2)`). Maxima's answer
+  drops it.
+* `cos(c*x)**m` and `cosh(c*x)**m` have no product formula: their
+  transform is the terminating `2F1(-m, w; w + 1; -1)` it is, and so is any
+  terminating series `hyperexpand` does not close (`hermite(2*n, sqrt(t))`
+  times a power other than `t**(-1/2)`). These are exact values with `n`
+  terms, not approximations.
+* The value at `c = 0` (`sin(0*x)**m`) is not part of the formula, which
+  divides by `c`: the condition says `Ne(c, 0)` and the isolated value gets
+  its own case from `definite_integral`.
+
+```python
+>>> from sympy_extras.core import Symbol, oo, Rational, pi, sqrt
+>>> from sympy_extras.functions import exp, sin
+>>> from sympy_extras.functions.special.bessel import besseli
+>>> from sympy_extras.integrals.symbolic_order import symbolic_order_integral
+>>> t, s, a = Symbol('t'), Symbol('s', positive=True), Symbol('a', positive=True)
+>>> n = Symbol('n', integer=True, nonnegative=True)
+>>> symbolic_order_integral(exp(-s*t)*sin(a*t)**(2*n), t, 0, oo)
+ConditionalValue(factorial(2*n)/(4**n*s*RisingFactorial(1 - I*s/(2*a), n)*RisingFactorial(1 + I*s/(2*a), n)))
+>>> print(symbolic_order_integral(exp(-s*t)*sin(a*t)**Symbol('m'), t, 0, oo))
+None
+>>> symbolic_order_integral(exp(-s*t)*besseli(Rational(1, 2), t)**2, t, 0, oo)
+ConditionalValue(-log(1 - 4/s**2)/(2*pi), s - 2 > 0)
 
 ```
 
@@ -2343,6 +2827,50 @@ positive `x` keeps the forms of the positive axis.
 
 ```
 
+### Real parts, principal branches and segments in definite integrals
+
+`sympy_extras.integrals.realparts` integrates over a real range the
+integrands with `re`, `im`, `conjugate`, `Abs`, `sign` or `arg` of a
+complex function, principal powers and logarithms of negative or complex
+bases, and inverse trigonometric functions of trigonometric ones. Its
+choices:
+
+- Every power and logarithm is the principal one, `z**w = exp(w*log(z))`
+  with `arg(z)` in `(-pi, pi]` (DLMF 4.2), as in the core and in mpmath: a
+  negative base has the phase `pi`, so `(-1)**z` is `exp(I*pi*z)` and
+  `(x - 2)**(1/3)` on `(0, 1)` is `(2 - x)**(1/3)*exp(I*pi/3)`, not the real
+  cube root.
+- A power of a power `(B**a)**(1/a)` with a symbolic exponent is written
+  with its phase reduced to `(-pi, pi]` by a `ceiling`, which needs the
+  exponent real: the value holds under the condition `Contains(a, Reals)`
+  and the integral stays unevaluated for the other values (`a` complex).
+- `atanh(B)` and `acoth(B)` of a real `B` are their definitions
+  `(log(1 + B) - log(1 - B))/2` and `(log(1 + 1/B) - log(1 - 1/B))/2`,
+  which hold on their cuts too: `acoth(x)` on `(0, 1)` is
+  `atanh(x) - I*pi/2`, the core's value there.
+- Complex ends are joined by the straight segment `x = a + (b - a)*t`,
+  `0 < t < 1`, as for the other integrands of the definite integrator; for
+  an analytic integrand the path does not matter, for `re`, `im`, `Abs`,
+  ... it does, and the segment is the convention.
+- A piece of the range on which the rewritten integrand diverges is not
+  integrated: the integral stays unevaluated (the divergence verdicts are
+  another module's).
+
+```python
+>>> from sympy_extras.core import I, Rational, Symbol, oo, pi
+>>> from sympy_extras.functions import cos, exp
+>>> from sympy_extras.functions.elementary.complexes import im
+>>> from sympy_extras.integrals.realparts import real_parts_integral
+>>> z, a = Symbol('z'), Symbol('a')
+>>> real_parts_integral(z**Rational(1, 6)*im(z), z, -I, I)
+ConditionalValue(-3*sqrt(6)/13 + 3*sqrt(2)/13)
+>>> real_parts_integral((-1)**z*exp(-z), z, 0, oo)
+ConditionalValue(I/(pi + I))
+>>> real_parts_integral((cos(z)**a)**(1/a), z, 0, pi)
+ConditionalValue(exp(I*pi*(a - 2*ceiling((a - 1)/2))/a) + 1, Contains(a, Reals))
+
+```
+
 ### Bessel functions of the second kind in antiderivatives
 
 `indefinite_integral` writes the antiderivatives of `bessely(n, x)` and
@@ -2390,8 +2918,10 @@ refused with `NotImplementedError` when it does not decide them. The
 values of the parameters where the argument is constant are a case.
 
 ```python
+>>> from sympy_extras.core import symbols
 >>> from sympy_extras.functions import asin, exp, cosh, sinh, tanh
 >>> from sympy_extras.integrals.risch.risch import risch_integrate
+>>> x, a = symbols('x a')
 >>> risch_integrate(x*sinh(x), x), risch_integrate(tanh(x), x)
 (x*cosh(x) - sinh(x), log(cosh(x)))
 >>> risch_integrate(exp(x)*cosh(x), x)
@@ -2516,6 +3046,37 @@ log((sqrt(x + exp(x) + 1) - 1)/(sqrt(x + exp(x) + 1) + 1))
 exp(x) + Integral(sqrt(x + exp(x)), x)
 
 ```
+
+### Several radicals and exponentials of a radical over an exponential
+
+`risch_integrate` decides integrands with radicals of several radicands
+mixing `x` with an exponential `t` (`sqrt(exp(x) - x)*sqrt(exp(x) + x)`)
+and exponentials of one radical whose radicand mixes them
+(`exp(sqrt(x + exp(x)))`), in `integrals/risch/mixed_exponential.py`. The
+choices:
+
+- **Independent radicals only.** The components `g_a*z_a` are kept apart
+  by the automorphisms of the radicals only when no product `z_a` is in
+  the field up to a constant (`sqrt(exp(x) + x)*sqrt(x**2*exp(x) +
+  x**3)` is `+-x*(exp(x) + x)`); dependent radicals are refused (`None`,
+  so `NotImplementedError` from `risch_integrate`), not simplified to one
+  branch.
+- **Branches.** `z_a` is written as the product of the principal
+  radicals of the integrand, and its component's answer with that
+  product, so it holds wherever the radicals are analytic.
+- **The nonelementary part.** It is the sum of the components (of the
+  coefficients of the powers of `exp(v)`) proved nonelementary, next to
+  the integrals of the others: the integral of the whole is elementary
+  exactly when that of each part is.
+- **Exponentials of a radical.** Only one radicand with one exponential
+  `t = exp(u)` over `QQ(x)`, the exponents of the radical rational
+  multiples of one `r*y**s` up to terms of the field (`exp(x +
+  sqrt(x + exp(x)))` is `t*exp(sqrt(x + exp(x)))`), no `exp(v)` in a
+  denominator, no parameter. Not decided (`None`), never guessed: a
+  bound space of more than 20 unknowns (or of a linear system too large
+  for the elimination over `QQ(x)`: unknowns times one more than the
+  degree in `x` of its entries above 140), an elimination ending in two
+  or more coupled differential equations.
 
 ### Exponentials of algebraic functions in the Risch algorithm
 
@@ -2664,13 +3225,52 @@ coefficient a limited integration problem over the curve. The choices:
   logarithms), and a component left unintegrated stays in the remainder
   as `c_K*y**K` (the whole integrand as written when nothing is
   integrated).
+- **Dependent radicals in the derivatives** (round 32, task RTL). The
+  function whose derivative is `s**S*e` (`s` the locally constant symbols
+  of the classes, `e` in the field of the independent radicals) is
+  integrated as `theta/s**S` and written back as `theta` times the
+  inverse of the value of `s**S`: `asin(x)*acosh(x**2)` gives
+  `x*acosh(x**2)*asin(x) + sqrt(1 - x**2)*acosh(x**2)` plus a remainder
+  with `sqrt(x**2 - 1)/sqrt(1 - x**2)` in it, valid on every region. The
+  alternative, `acosh(x**2)` rewritten as `I*asin(x**2)` plus a constant
+  of each region, would need `Piecewise` constants.
+- **Functions in a denominator** (round 32). A denominator with rational
+  coefficients in one function (`log(x)**2 + 1`) is integrated by the
+  Hermite reduction in that function and the residue criterion; the
+  logarithmic part is written as the integral of a rational function of
+  the function (`log(asin(x**2) - sqrt(2))`, `atan(acosh(x**2))` times
+  the locally constant symbol), and the nonelementary part is the simple
+  part whose residues are not constants plus what the polynomial part
+  leaves (`-x**2*sqrt(x**3 + 1)/log(x)` and the integral of
+  `(3*x**4/(2*sqrt(x**3 + 1)) + 2*x*sqrt(x**3 + 1))/log(x)` for
+  `x*sqrt(x**3 + 1)/log(x)**2`).
+- **Radicands mixing `x` and an arc** (round 32, `mixed_primitive.py`).
+  The integrand is integrated in the parameter of the conic and written
+  back; a square root `sqrt(lambda*R)` of the conic's radicand `R` times a
+  rational number (`sqrt(x**2 - 1)` next to `acosh(x)`, `sqrt(x**2 - 1)`
+  next to `asin(x)`) is `sigma*sqrt(lambda)*r` with `sigma == +-1` locally
+  constant, kept in the answer as `sqrt(lambda*R)/(sqrt(lambda)*r)`:
+  `1/(sqrt(x**2 - 1)*sqrt(acosh(x)))` gives
+  `2*sqrt(x**2 - 1)*sqrt(acosh(x))/(sqrt(x - 1)*sqrt(x + 1))`, right for
+  `x > 1` and `x < -1`. When both components in `sigma` leave a
+  remainder, the verdict is given only if the integrand is nonelementary
+  for `sigma == 1` and for `sigma == -1` (refused otherwise, as above).
+- **Nonelementary remainders in special functions** (round 32,
+  `integrals/primitive_parts.py`). For `indefinite_integral`, an
+  algebraic remainder proved nonelementary is integrated by the binomial
+  or elliptic method and added to the elementary part, which stays as the
+  Risch algorithm writes it: `asin(x**2)` gives `x*asin(x**2) -
+  2*x**3*hyper((1/2, 3/4), (7/4,), x**4)/3`, and `sqrt(x)*asin(x)` the
+  binomial method's `Piecewise` for a real `x` (a case for `x < -1`). A
+  remainder with the functions in it (`log(x)/sqrt(x**3 + 1)`) is left to
+  the Meijer route rather than integrated by parts a second time.
 - **Refusals.** Parameters, irrational constants other than radicals of
   rational numbers (and those in the arguments of the functions or in
-  the radicands), functions in a denominator, derivatives with dependent
-  radicals (`asin(x)*acosh(x**2)`) and algebraically dependent functions
+  the radicands), denominators whose coefficients are not rational numbers
+  or which have two functions, and algebraically dependent functions
   (`asin(x**2)` with `acos(x**2)`, whose relation needs the constant
-  `pi/2`) are refused with `NotImplementedError` rather than treated for
-  generic values.
+  `pi/2`; `asin(x)` with `acosh(x)`) are refused with
+  `NotImplementedError` rather than treated for generic values.
 
 ```python
 >>> from sympy_extras.functions import asin
@@ -2743,6 +3343,17 @@ coefficients. Numerical values of a sum over the roots, the checks of
 antiderivatives included, are always taken at the numerical roots, without
 writing the sum in the coefficients first.
 
+The radicands of degree one and two are also integrated by the Euler
+substitutions of `sympy_extras.integrals.radicals`, which write the roots
+of the residue polynomial explicitly (Cardano's formulas for a cubic
+factor, nested complex radicals). `rootsum_antiderivative` (in
+`sympy_extras.integrals.trager`) gives Trager's antiderivative of such an
+integrand when its logarithmic part is a sum over the roots, so that the
+rule above holds for these radicands too: `x/((x**3 + 2)*sqrt(x**2 + 3))`
+gives `RootSum(90396*_t**6 + 2916*_t**4 - 1, ...)`, not six logarithms of
+nested radicals; the integrands whose residues are rational or quadratic
+keep the forms of the Euler substitutions (arcsines, real logarithms).
+
 Explicit logarithms with complex coefficients of a real integrand (one
 square root of a polynomial with rational coefficients, real somewhere on
 the real line; on a general curve, when every radical is real and
@@ -2757,6 +3368,14 @@ integrand everywhere. Like the complex logarithms and the sums over the roots, t
 real form is an antiderivative on each interval where none of its
 logarithms and arctangents crosses a branch cut, and may jump between them
 (see [Antiderivatives may jump](#antiderivatives-may-jump)).
+
+On the curves `y**n = P`, a residue whose `n`-th power is imaginary,
+`c*I` with `c` real, is written `|c|**(1/n)*u` with `u = exp(+-I*pi/(2*n))`
+in real radicals (`(sqrt(3) + I)/2` for `n = 3`), not with `I**(1/n)`
+(the principal root, whose real and imaginary parts are not separated):
+then the conjugate logarithms have a real form.
+`1/((x**2 + x + 1)*(x**3 + 1)**(1/3))` gives logarithms and arctangents
+with `2**(2/3)` and `sqrt(3)` only.
 
 ```python
 >>> from sympy_extras.core import symbols
@@ -2892,9 +3511,43 @@ of `integrals.curves`). The choices:
   polynomials of the other residues over the field of the residue
   (`curves_torsion.isolated_root`). Otherwise the answer is `None`.
 
+- **The orders of the reductions, when the classes are undecided.** When
+  the classes of rational multiples above leave the integral undecided (no
+  function within twelve multiples of a residue which is not summed over,
+  a bound above 144, residues dependent over the rationals), the reduced
+  differential goes to the algorithm of the curves `y**n = P` with `n = 2`
+  (the section above): Trager's divisors over a basis of the span of the
+  residues, each reduced modulo primes of the field of the residues
+  (unramified, of residue degree one, of good reduction), its order there
+  computed by the linear algebra or by Khuri-Makdisi's arithmetic of the
+  divisor classes; two reductions of different orders, or an order which
+  is not principal over the field, prove the divisor not torsion. The
+  integral is then `True` without a bound on the torsion
+  (`1/((x - 1)*sqrt(x**3 + 1))`, `1/(x*sqrt(x**5 + x + 1))`,
+  `1/((x**2 - 2)*sqrt(x**4 + 1))`, undecided before), and an
+  antiderivative found there is written in the square root of the
+  integrand. The alternative, the multiples up to a fixed number, leaves
+  these integrals undecided.
+- **The closed forms of the residues within a time limit.** Writing the
+  residues of a square root in radicals (the explicit logarithms) has ten
+  seconds; beyond them the same reduction decides the integral. Residues
+  whose closed forms do not give a field of degree at most twelve, or
+  which are dependent over the rationals (`1/((x**3 - 2)*sqrt(x**3 + 1))`,
+  residues `a_k` with `a_0 + a_1 + a_2 = 0`), are taken over the exact
+  splitting field of the residue polynomial (built root by root, degree at
+  most 24): the places, the residue divisors over a basis of their span,
+  and their reductions as above. A non-torsion divisor, or a torsion one
+  whose differential of the first kind does not vanish, proves the
+  integral nonelementary; otherwise it stays undecided (an elementary
+  integral there is not written).
+
 ```python
 >>> from sympy_extras.functions import sqrt
 >>> is_nonelementary_algebraic(1/((x**3 + x + 1)*sqrt(x**3 + 1)), x)
+True
+>>> is_nonelementary_algebraic(1/((x - 1)*sqrt(x**3 + 1)), x)
+True
+>>> is_nonelementary_algebraic(1/((x**3 - 2)*sqrt(x**3 + 1)), x)
 True
 
 ```
@@ -3268,11 +3921,30 @@ curve of a would-be algebraic solution excludes it
 (`integrals/risch/algebraic_solutions.py`: every orbit of the formal
 solutions at infinity has a positive residue sum, while the poles at finite
 points contribute negative residues): `t**3 + x`, `t**4 + x`, `t**3 + t -
-x`. For the other nonlinear monomials (`t**3 + x*t + 1`, `t**3 + 1/x`,
-Riccati monomials with parameters or above another monomial without a
-special polynomial of degree one), and when a special polynomial is of the
-second kind, the special part of the denominator raises
-`NotImplementedError`. It is never assumed that there is none, as
+x`. Since round 32 the orbits of the formal solutions at infinity are
+taken in every union (the branches of an algebraic solution and its
+conjugates over `QQ(x)` make one), with two conditions: the sum of their
+traces is minus the number of poles at finite points (the residue theorem),
+so an integer `<= 0`, and it is at most the sum of the exponents `mu` of
+their leading terms, since the divisor of the solution has degree 0 (its
+zeros at finite points number that difference). `Dt = t**3 + x*t + 1` has
+the orbits `theta = -1/x + ...` (trace 0, `mu = -1`, excluded by the
+second condition) and `theta = +-I*sqrt(x) + ...` (trace 1): no special
+polynomial. A Riccati monomial whose derivative has its coefficients in
+`QQ(x)` above a Liouvillian tower (primitive, hyperexponential,
+hypertangent and linear monomials, and Riccati monomials with a special
+polynomial of degree one: `Dt = t**2 + x` over `QQ(x, exp(x))`) has the
+special polynomials it has over `QQ(x)`, plus at most one found over `k`
+when there is a single one over `QQ(x)`: an algebraic solution over `k`
+would be Liouvillian over `C(x)`, and Kovacic's theorem bounds the degree
+over `C(x)` of the logarithmic derivative of a Liouvillian solution of `z''
+= r*z` by 2 for a monomial (a special polynomial of degree 2 irreducible
+over `Qbar(x)` is used over `QQ(x)` only: above it, `NotImplementedError`).
+For the other nonlinear monomials (`t**3 + 1/x`,
+`x*t**3 + 1`, Riccati monomials with parameters, with coefficients outside
+`QQ(x)` such as `t**2 + exp(x)`, or above a monomial which is not
+Liouvillian such as Airy's), and when a special polynomial is of the second
+kind, the special part of the denominator raises `NotImplementedError`. It is never assumed that there is none, as
 Bronstein's `IntegrateNonLinearNoSpecial` does: its proofs of
 nonelementarity hold only when that is true.
 
@@ -3290,9 +3962,22 @@ constants which give an elementary integral, when it is not empty (when it
 is, no choice does, and the verdict over `k` is the verdict over `k(t)`).
 `NotImplementedError` when `k` is a field that the parametric problem does
 not handle (its top monomial not primitive, hyperexponential or a tangent).
-An integrand of `k` itself skips the level of `t`: it is integrated over
-`k`, so `exp(x**2)` stays a nonelementary integral in a tower with `Dt =
--2*x*t + 1` (where it is `D(exp(x**2)*t)`).
+An integrand of `k` skips the level of `t` only when that is exact: a
+monomial labeled as an exponential, a logarithm, a tangent or an
+arc-tangent of an element of `k` (Liouville's theorem), and a linear or
+nonlinear monomial just above `C(x)`, over which every rational function
+has an elementary integral. Otherwise it is integrated over `k(t)` all the
+same, for the free directions of `t` (since round 32): `exp(x**2)` is
+`D(exp(x**2)*t)` in a tower with `Dt = -2*x*t + 1`. Below a linear or
+nonlinear monomial the levels which are primitive, hyperexponential or
+hypertangent with one not labeled (`erf`, `Ei`, given by hand) go to the
+parametric integration, which finds the constant of their `c*Dt`
+(`exp(-x**2)` is `D(t2)` with `D(t2) = exp(-x**2)` under Airy's monomial). A
+nonelementary verdict reached past a level which could not be decided so
+(an unlabeled monomial with a linear or nonlinear one below it, a monomial
+whose special polynomials are not known when the integrand is in `k`)
+proves nothing over the tower, and raises `NotImplementedError` (before
+round 32 such verdicts were returned, wrong ones among them).
 The cancellation case of the polynomial Risch differential equation over a
 nonlinear monomial without a constant root of `Dt` is solved over `C(x)` by
 the rational solutions of linear differential equations (Abramov's
@@ -3329,9 +4014,48 @@ differential equation to be solved.
 >>> degree_one_special_primes(tower(w**3 + v))
 []
 >>> degree_one_special_primes(tower(w**3 + v*w + 1))
+[]
+>>> degree_one_special_primes(tower(w**3 + 1/v))
 Traceback (most recent call last):
 ...
-NotImplementedError: The special polynomials of the nonlinear monomial w with Dt == v*w + w**3 + 1 are not known.
+NotImplementedError: The special polynomials of the nonlinear monomial w with Dt == w**3 + 1/v are not known.
+
+```
+
+### The elementary part of a nonelementary integral
+
+`risch_integrate` and `risch_integrate_separate` return the whole remainder
+as the nonelementary integral once a level of the tower proves the
+integral not elementary: `risch_integrate(exp(x)*log(x) + exp(x)/x +
+exp(exp(x**2)), x)` is the unevaluated integral of all of it.
+`risch_integrate_partial` (round 32) goes on below that level: the parts
+of the remainder at which the algorithm failed there are kept (a simple
+part with residues which are not constants; the coefficients `p_i*t**i` of
+an exponential whose Risch differential equations have no solution, each
+term of their expanded sum tried alone; the leading coefficient of a
+primitive polynomial which fails the limited integration problem, with its
+power of `t`; the term `r1*t` of a tangent), and the part in the field
+below is integrated on. The answer `(g, h)` has `f = D(g) + h`, `g`
+checked by differentiation, and `h` has no elementary integral because `f`
+has none. The split is not canonical (`h` may take any derivative of the
+tower, and which terms of a coefficient fail depends on how it is
+written), so it is a separate function: the forms of `risch_integrate`
+stay those of SymPy's. A tangent whose coupled differential system fails
+as a whole is not split (the parts would mix sines and cosines), nor an
+exponential whose exponent may vanish for a value of a parameter.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import exp, log
+>>> from sympy_extras.integrals.risch.risch import risch_integrate, risch_integrate_partial
+>>> x = symbols('x')
+>>> f = exp(x)*log(x) + exp(x)/x + exp(exp(x**2))
+>>> risch_integrate(f, x)
+Integral(exp(x)*log(x) + exp(exp(x**2)) + exp(x)/x, x)
+>>> risch_integrate_partial(f, x)
+(exp(x)*log(x), exp(exp(x**2)))
+>>> risch_integrate_partial(x*exp(x) + exp(x)/x, x)
+((x - 1)*exp(x), exp(x)/x)
 
 ```
 
@@ -3540,16 +4264,32 @@ algorithm: the candidate `D(w)*exp(B)` with `c - B == k*w**2` integrates to
   `sqrt(pi)*erf(sqrt(y)*x)/(2*sqrt(y))`, and `exp(-y*x**2)/x` is "not
   expressible" for a generic `y` (at `y == 0` it is `1/x`). The special
   values are the cases of `indefinite_integral`. Under
-  `settings.assume_schanuel` (on by default) the verdicts hold if the conjecture does.
+  `settings.assume_schanuel` (on by default) the verdicts hold if the conjecture does;
+  it makes `pi` (of the derivatives of `erf`) independent of `E` and
+  `log(2)` too, so `log(2)*erf(x)/x` is decided (undecided without it;
+  `EulerGamma*erf(x)/x` stays undecided).
 - *Verdicts.* `verdict` is `True` with an antiderivative checked by
   differentiation, `False` only when the candidates are complete (each
   exponential with an argument free of the exponentials, logarithms and
-  arc-tangents with derivatives free of them, at most one error function
-  in the integrand and no normal denominator in the exponentials next to
-  it, rational values of `c` in the square completions), `None`
-  (undecided) otherwise. With a logarithm in the exponent (Knowles' case,
-  `exp(-log(x)**2)`) the candidates with a factor `p**s` are tried for a
-  window of shifts `s` only: answers, no proofs.
+  arc-tangents with derivatives free of them, the error functions of the
+  integrand independent and no normal denominator next to them in the
+  exponentials of their derivatives, the values of `c` in the square
+  completions in the field of the constants), `None` (undecided)
+  otherwise. Any number of error functions may be in the integrand
+  (`x*erf(x)*erf(2*x)` has no antiderivative with error functions); the
+  Fresnel integrals of the integrand are error functions of complex
+  arguments, the answer written back with `S` and `C`. With logarithms of
+  one linear `p == a*x + b` in the exponent (Knowles' case,
+  `exp(-log(x)**2)`) the shifts `p**s` of the candidates are bounded by the
+  substitution `p == exp(y)` (the verdicts carry over: `d/dy ==
+  (p/a)*d/dx` gives the same field, constants and extensions) or, for `p
+  == x`, by the degree in `x`, so `exp(-log(x)**2)/(x + 1)` is proved to
+  have none; with logarithms of two bases in the exponent
+  (`exp(-log(x + 1)**2)*log(x)`) the shifts are tried in a window only:
+  answers, no proofs. The integrand is decided in `x` first and in `y ==
+  log(p)` when that is undecided (`x` keeps the cases which the
+  substitution would put into the exponents, `exp(-x**2)` becoming
+  `exp(-exp(2*y))`).
 - *Radicals.* Rational powers of one linear `a*x + b` are integrated in `u
   == (a*x + b)**(1/q)` (principal powers, so `(a*x + b)**(p/q) == u**p` on
   every branch), and the verdicts carry over.
@@ -3567,8 +4307,10 @@ x*erf(x)**2 - sqrt(2)*erf(sqrt(2)*x)/sqrt(pi) + 2*exp(-x**2)*erf(x)/sqrt(pi)
 sqrt(pi)*erf(sqrt(x))
 >>> erf_integral(exp(-x**2)*log(x), x).verdict
 False
->>> erf_integral(exp(-log(x)**2)/(x + 1), x).verdict is None
-True
+>>> erf_integral(exp(-log(x)**2)/(x + 1), x).verdict
+False
+>>> erf_integral(x*erf(x)*erf(2*x), x).verdict
+False
 
 ```
 
@@ -3590,9 +4332,15 @@ and Caviness). Choices:
   `Ei(2*log(x))` rather than `li(x**2)`, an antiderivative of `x/log(x)`
   for all complex `x`, where `li(x**2)` is one only where `log(x**2) ==
   2*log(x)`.
-- Integrands with parameters are not decided (`'undecided'`): `Ei(a*x)` is
-  wrong at `a == 0`, and the answers of the special values would need
-  cases of their own.
+- Integrands with parameters (integration round 32, task PL) are integrated
+  for generic values (the parameters are transcendental constants of the
+  field), and the isolated values where the answer is undefined while the
+  integrand is not get `Piecewise` cases, the integrand integrated again
+  there (`exp(a*x)/x` gives `Piecewise((Ei(a*x), Ne(a, 0)), (log(x),
+  True))`), as everywhere in the package. The verdict `'none'` needs
+  every value: with parameters it is `'undecided'` (`exp(a*x)/log(x)` has
+  none for `a != 0` and `li(x)` at `a == 0`; the values where one appears
+  are not looked for). Before, integrands with parameters were refused.
 - The verdict `'none'` is a proof only over the towers where the
   candidates are proved to be all: logarithms over anything, exponentials
   of rational functions over exponentials of rational functions. Elsewhere
@@ -3610,6 +4358,11 @@ Ci(x) - sin(x)/x
 Ei(2*log(x))
 >>> li_integrate(exp(x**2), x).verdict
 none
+>>> a = symbols('a')
+>>> li_antiderivative(exp(a*x)*log(x), x)
+Piecewise((exp(a*x)*log(x)/a - Ei(a*x)/a, Ne(a, 0)), (x*log(x) - x, True))
+>>> li_integrate(exp(a*x)/log(x), x).verdict
+undecided
 
 ```
 
@@ -3661,6 +4414,63 @@ I*polylog(2, -I*x)/2 - I*polylog(2, I*x)/2
 (True, None)
 >>> dilog_integrate(log(x)*log(1 - y*x)/x, x).expressible is None
 True
+
+```
+
+### Polylogarithms of weight 3 and more
+
+`polylog_integrate(f, x)` (`integrals/risch/polylogarithms.py`, integration
+round 32, task PL) runs the dilogarithm decision and then
+`higher_polylog_integrate` (`integrals/risch/higher_polylogarithms.py`),
+which looks for an antiderivative in logarithms and `polylog(k, g)` of any
+order. Its choices:
+
+- *No verdict beyond the weight 2.* Baddoura's theorem decides the
+  dilogarithms; for `Li_n`, `n >= 3`, no Liouville theorem is known over a
+  tower of logarithms (Hebisch, arXiv:1810.05865, proves the principle for
+  the dilogarithm, and for the polylogarithms only the descent through
+  exponentials), and Goncharov's criteria on the symbol decide a pure
+  function modulo products, not an integral in elementary functions and
+  polylogarithms. An answer not found (`log(x)*log(1 - x)*log(1 + x)/x`)
+  is `None` with `dilogarithmic == False`: the weight 3 is proved needed,
+  nothing more. The alternative, a verdict relative to the candidates
+  (cross-ratios of the letters), would be a statement about the search,
+  not about the integral.
+- *Exact on the whole plane.* The answer is found in a free differential
+  ring whose generators are literal nodes: `log(x + 1)`, `log(-x)` and
+  `log(x/(x + 1))` are three independent generators, and no identity
+  between values of logarithms (`log(x/(x + 1)) == log(x) - log(x + 1)`,
+  false for `-1 < x < 0` on one side of the cut) is used; the identities of
+  the ring are those of the derivatives, which hold on every branch. So the
+  answer may contain `log(-x)` and `polylog(3, x + 1)` (complex for `x > 0`,
+  real for `-1 < x < 0`) where a form real for `x > 0` exists only on part
+  of the plane; it is an antiderivative everywhere, up to a constant on
+  each region the cuts cut out. The alternative, real forms on an interval,
+  needs the region of the user.
+- *Complex arguments.* An inverse tangent is written `I*(log(1 - I*z) -
+  log(1 + I*z))/2` (principal branches) and its integrals keep
+  `polylog(n, I*z)` and `polylog(n, -I*z)`: `Im(polylog(3, I*x))` (the
+  inverse tangent integral) has no form in polylogarithms of real
+  arguments. The pairs `polylog(n, I*X) + polylog(n, -I*X)` are written
+  `2**(1 - n)*polylog(n, -X**2)`.
+- *The shortest answer of the first ansatz.* The candidates are tried by
+  stages (the polylogarithms of the integrand, of the arguments of its
+  logarithms and of the real polynomials `(x - a)/(b - a)` first, then the
+  real cross-ratios, then the complex ones; the logarithms `log(1 - g)`
+  which are no logarithm of the integrand or of a letter last), and the
+  unknowns of a solution are dropped one at a time while one remains: the
+  answer is short, not the shortest.
+
+```python
+>>> from sympy_extras.functions import atan, log, polylog
+>>> from sympy_extras.integrals.risch.polylogarithms import polylog_integrate
+>>> polylog_integrate(log(1 + x)**2/x, x).antiderivative
+log(-x)*log(x + 1)**2 + 2*log(x + 1)*polylog(2, x + 1) - 2*polylog(3, x + 1)
+>>> polylog_integrate(atan(x)*log(x)/x, x).antiderivative
+I*log(x)*polylog(2, -I*x)/2 - I*log(x)*polylog(2, I*x)/2 - I*polylog(3, -I*x)/2 + I*polylog(3, I*x)/2
+>>> d = polylog_integrate(log(x)*log(1 - x)*log(1 + x)/x, x)
+>>> d.dilogarithmic, d.antiderivative
+(False, None)
 
 ```
 
@@ -7261,5 +8071,59 @@ factor for every order, which is `0/0` where the argument vanishes:
 (-1)**n*besselj(n, x)
 >>> besselj(Rational(1, 3), 1 - x)
 besselj(1/3, 1 - x)
+```
+
+
+## Laplace transforms left without a value
+
+(Integration round 32, task MG1.) Two kinds of integrals of the Maxima and
+REDUCE tests are left unevaluated on purpose.
+
+`exp(-s*t)*asin(t)` and `exp(-s*t)*asin(1/sqrt(t))` over `(0, oo)`: the
+argument of `asin` crosses its cut `(1, oo)`, where the value depends on
+the side from which the cut is approached (`pi/2 - I*acosh(t)` from below,
+SymPy's and this library's value on the cut, `pi/2 + I*acosh(t)` from above,
+mpmath's). Maxima's own tests expect the unevaluated form; the Meijer G
+table has `asin(t)*Heaviside(1 - t)` (the range `(0, 1)`), where the
+function is real.
+
+`x**2*besselj(2, x)` and `cos(x)*Si(x)` over `(0, oo)` diverge (the first
+oscillates with the growing amplitude `x**(3/2)`, the integral of the
+second to `X` is `sin(X)*Si(X) - Integral(sin(x)**2/x, (x, 0, X))`, which
+goes to `-oo`). The Mellin formula of the first gives its Abel sum `3`
+(the limit of the integral of `exp(-e*x)*x**2*besselj(2, x)` as `e -> 0`);
+that is not the value of the integral, and no value is returned (REDUCE
+returns both unevaluated as well).
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.functions import besselj
+>>> from sympy_extras.integrals.meijerint import meijerint_definite
+>>> x = Symbol('x')
+>>> meijerint_definite(x**2*besselj(2, x), x, 0, oo) is None
+True
+
+```
+
+## Kernels of a scale squared
+
+(Integration round 32, task MG1.) An odd function divided by its scale is a
+function of the square of the scale: `erf(sqrt(w)*sqrt(t))/sqrt(w)` is
+`2*sqrt(t)*hyper((1/2,), (3/2,), -w*t)/sqrt(pi)` for every `w`. Its Laplace
+transform `1/(p*sqrt(p + w))` is taken for both signs of `w` (for `w < 0`
+the integrand is `erfi(sqrt(-w*t))/sqrt(-w)`, which grows like
+`exp(-w*t)`), under `re(p) > 0` and `re(p + w) > 0`, the exact region of
+convergence (DLMF 13.10.3). Likewise the Mellin transform of an even kernel
+of a real scale `b` of unknown sign (`cos(b*t)`) is written with
+`(b**2)**(-z/2)` rather than `Abs(b)**(-z)`, so that the value is
+`s/(b**2 + s**2)`, one formula on both sides of `|b| = s`.
+
+```python
+>>> from sympy_extras.core import Symbol, oo, sqrt
+>>> from sympy_extras.functions import erf, exp
+>>> from sympy_extras.integrals.tables import table_integral
+>>> t, p, w = Symbol('t'), Symbol('p', positive=True), Symbol('w')
+>>> table_integral(exp(-p*t)*erf(sqrt(w)*sqrt(t))/sqrt(w), t, 0, oo, [p + w > 0])
+ConditionalValue(1/(p*sqrt(p + w)))
 
 ```

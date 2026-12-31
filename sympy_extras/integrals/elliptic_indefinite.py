@@ -138,6 +138,25 @@ put it). The modulus is the one of the
 Möbius map: `x^4 + 1` gives `m = 12\sqrt 2 - 16`, not the `1/2` of the
 quadratic substitution `x = \tan(\theta/2)`.
 
+**Parameters** (integration round 32, task EL; see
+``docs/conventions.md``). The signs which choose the substitution depend
+on the parameters, which are taken for real ones (a plain symbol too).
+With one parameter, its interval (the whole line, or that of the
+assumptions) is cut at the points where such a sign changes or the
+constant vanishes or is not defined: the real roots of the critical
+polynomials of the constant in the parameter (the norms down the tower of
+radicals, :func:`~sympy_extras.integrals._ellipticfractions.region_sign`,
+[BPR]_ 2.2), exact algebraic numbers, and each region is integrated and
+checked by itself. With several, a polynomial in the parameters whose sign
+``ask`` does not decide under the conditions of the region splits it into
+two (``g > 0``, ``g < 0``, kept when satisfiable), the signs of constants
+with radicals reduced to those of polynomials by ``sign(u + v A) =
+sign(u) sign(u**2 - v**2 A**2)`` when ``u`` and ``v`` differ in sign. The cut
+points (the zero sets solved for a parameter) are cases of their own,
+computed there. A cubic whose real root is the cube root of a linear
+function ``alpha*c + beta`` of the parameter is integrated in that cube
+root (rational in it), the regions mapped back.
+
 The module is native: it uses the core's expressions and the typed
 fields of constants of :mod:`sympy_extras.integrals._ellipticfractions`,
 and imports no SymPy.
@@ -172,6 +191,8 @@ References
 .. [Borodin] A. Borodin, R. Fagin, J. E. Hopcroft, M. Tompa, Decreasing
    the nesting depth of expressions involving square roots, *J. Symbolic
    Computation* 1 (1985), 169–188.
+.. [BPR] S. Basu, R. Pollack, M.-F. Roy, *Algorithms in Real Algebraic
+   Geometry*, 2nd ed., Springer, 2006, section 2.2 (signs and real roots).
 """
 from __future__ import annotations
 
@@ -187,26 +208,29 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import expand
-from sympy_extras.core.logic import Boolean, and_, or_, true
-from sympy_extras.core.mul import Mul
+from sympy_extras.core.logic import And, Boolean, Or, and_, false, or_, to_boolean, true
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Rational
 from sympy_extras.core.power import Pow, pow, sqrt
-from sympy_extras.core.relational import gt, lt
+from sympy_extras.core.relational import Gt, Lt, eq, gt, lt
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.exponential import log
+from sympy_extras.functions.elementary.complexes import abs_
+from sympy_extras.functions.elementary.exponential import Log, log
+from sympy_extras.functions.elementary.hyperbolic import Acosh, Acoth, Asinh, Atanh
 from sympy_extras.functions.elementary.piecewise import piecewise
-from sympy_extras.functions.elementary.trigonometric import acos, asin, atan
+from sympy_extras.functions.elementary.trigonometric import Acos, Acot, Asin, Atan, acos, asin, atan
 from sympy_extras.functions.special.elliptic_integrals import elliptic_e, elliptic_f, elliptic_pi
+from sympy_extras.polys.numberfields.qqbar import Algebraic
 from sympy_extras.polys.polytools import cancel, factor
 from sympy_extras.settings import settings
 from sympy_extras.simplify.radsimp import fraction
 from sympy_extras.simplify.sqrtdenest import sqrtdenest
 
-from ._ellipticfractions import (Fractions, PartialFractions, _coefficients, _factor_list, constant_field,
-                                 sign_on_interval)
+from ._ellipticfractions import (Bound, Fractions, PartialFractions, _coefficients, _factor_list, constant_field,
+                                 rational_between, region_sign)
 from .elliptic import _interval_of
 
-__all__ = ['elliptic_antiderivative']
+__all__ = ['elliptic_antiderivative', 'elliptic_by_parts']
 
 _COUNTER: Final = itertools.count()
 
@@ -365,23 +389,79 @@ def _denested_root(square: Expr) -> Optional[Expr]:
     return root
 
 
+#: an open interval of the one parameter, its ends real algebraic
+#: numbers (``None`` at infinity)
+Region = tuple[Bound, Bound]
+
+
+class _Split(Exception):
+    """The sign of a constant changes on the region of the parameter, or
+    the constant vanishes or is not defined at isolated points of it:
+    the region is cut at these points (exact real algebraic numbers)."""
+
+    def __init__(self, points: list[Algebraic]) -> None:
+        super().__init__('the region of the parameter is cut')
+        self.points: Final[list[Algebraic]] = points
+
+
+class _SplitOn(Exception):
+    """With several parameters: the sign of the polynomial ``factor`` in
+    them is not decided under the conditions of the region; the region is
+    split by it."""
+
+    def __init__(self, factor_: Expr) -> None:
+        super().__init__('the region of the parameters is split')
+        self.factor: Final[Expr] = factor_
+
+
+def _statements(assumptions: Assumptions) -> list[Boolean]:
+    if assumptions is None:
+        return []
+    if isinstance(assumptions, (Basic, bool)):
+        return [to_boolean(assumptions)]
+    return [to_boolean(item) for item in assumptions]
+
+
+def _assumed_region(parameter: Symbol, assumptions: Assumptions, plain: bool) -> Optional[Region]:
+    """The open interval with rational ends to which the assumptions
+    (and the flags of the symbol) restrict the real ``parameter``; with
+    ``plain``, the whole line for a parameter about which nothing is
+    assumed (a plain symbol, taken for a real one: the cases are written
+    for real values, see :func:`elliptic_antiderivative`); ``None`` when
+    the assumptions are not of this kind."""
+    found = _interval_of(parameter, assumptions)
+    if found is not None:
+        if found[3]:
+            return None
+        lower, upper = found[1], found[2]
+        return (None if lower is None else Algebraic.from_rational(lower),
+                None if upper is None else Algebraic.from_rational(upper))
+    if not plain or parameter.is_extended_real is False or parameter.is_extended_real is True:
+        return None
+    if any(parameter in statement.free_symbols for statement in _statements(assumptions)):
+        return None
+    return (None, None)
+
+
 class _Constants:
     """The square roots which the maps introduce, as dummies with their
     squares (in the earlier dummies), and the decisions on the signs of
     constants: numerically at sixty digits without parameters, by
     ``ask`` under the assumptions with them."""
 
-    def __init__(self, parameters: list[Symbol], assumptions: Assumptions) -> None:
+    def __init__(self, parameters: list[Symbol], assumptions: Assumptions, region: Optional[Region] = None,
+                 splitting: bool = False) -> None:
         self.parameters: Final[list[Symbol]] = parameters
         self.assumptions: Final[Assumptions] = assumptions
         self.squares: Final[dict[Symbol, Expr]] = {}
-        interval: Optional[tuple[Optional[Fraction], Optional[Fraction]]] = None
-        if len(parameters) == 1:
-            found = _interval_of(parameters[0], assumptions)
-            if found is not None and not found[3]:
-                interval = (found[1], found[2])
-        #: the open interval of the one parameter which the assumptions give
-        self.interval: Final[Optional[tuple[Optional[Fraction], Optional[Fraction]]]] = interval
+        if region is None and len(parameters) == 1:
+            region = _assumed_region(parameters[0], assumptions, False)
+        #: the open interval of the one parameter (its ends real algebraic
+        #: numbers) on which the signs are decided
+        self.region: Final[Optional[Region]] = region
+        #: whether a sign which changes on the region raises :class:`_Split`
+        #: (rather than being undecided)
+        self.splitting: Final[bool] = splitting
 
     def restore(self, e: Expr) -> Expr:
         """``e`` with the dummies written as square roots."""
@@ -450,11 +530,78 @@ class _Constants:
             if abs(z.real) < 1e-45:
                 return 0 if value == 0 else None
             return 1 if z.real > 0 else -1
-        if self.interval is not None:
-            lower, upper = self.interval
-            sign = sign_on_interval(e, self.parameters[0], lower, upper, list(self.squares.items()))
-            if sign in (1, -1, 0):
+        if value.has(I):
+            # (a constant which is not real, the image of a complex pole:
+            # no sign; the factorisation over QQ(I) with parameters took
+            # minutes to tell nothing)
+            return None
+        if self.region is not None:
+            lower, upper = self.region
+            sign, points = region_sign(e, self.parameters[0], lower, upper, self.needed(e))
+            if points:
+                if self.splitting:
+                    raise _Split(points)
+            elif sign in (1, -1, 0):
                 return sign
+        elif len(self.parameters) > 1 and any(e.has(symbol) for symbol in self.squares):
+            towered = self._tower_sign(e, len(self.squares) + 1)
+            if towered is not None:
+                return towered
+        return self._plain_sign(value)
+
+    def _tower_sign(self, e: Expr, depth: int) -> Optional[int]:
+        """The sign of ``e``, a rational function of the parameters and of
+        the radicals, by the last radical ``A`` (square ``N``) in it: the
+        numerator and the denominator written ``u + v A`` with ``u``, ``v``
+        free of ``A``, whose sign is that of ``u`` and ``v`` when they agree
+        (or one is zero), that of ``u`` times that of ``u**2 - v**2 N``
+        otherwise (``A > 0``) [Basu-Pollack-Roy, 2.2], in turn down to the
+        parameters, whose signs are asked (and split on)."""
+        present = [symbol for symbol in self.squares if e.has(symbol)]
+        if not present:
+            return self._plain_sign(self.restore(e))
+        if depth == 0:
+            return None
+        A = present[-1]
+        N = self.squares[A]
+        numerator, denominator = fraction(cancel(e))
+        total = 1
+        for part in (numerator, denominator):
+            c = _coefficients(expand(part), A)
+            if c is None:
+                return None
+            u = add(*[coefficient * N**(k // 2) for k, coefficient in c.items() if k % 2 == 0])
+            v = add(*[coefficient * N**(k // 2) for k, coefficient in c.items() if k % 2 == 1])
+            su = self._tower_sign(u, depth - 1) if u != 0 else 0
+            sv = self._tower_sign(v, depth - 1) if v != 0 else 0
+            if su is None or sv is None:
+                return None
+            if sv == 0 or su == sv:
+                sign = su
+            elif su == 0:
+                sign = sv
+            else:
+                norm = self._tower_sign(expand(u**2 - v**2 * N), depth - 1)
+                if norm is None:
+                    return None
+                sign = su * norm
+            if sign == 0 and part is denominator:
+                return None
+            total *= sign
+        return total
+
+    def _plain_sign(self, value: Expr) -> Optional[int]:
+        """The sign of ``value`` (without radicals of the maps) by ``ask``,
+        whole or factor by factor; with several parameters and
+        ``splitting``, :class:`_SplitOn` a polynomial factor whose sign
+        is not decided."""
+        if not value.free_symbols:
+            z = reliable_complex(value, 60)
+            if z is None or abs(z.imag) > 1e-40 * max(1.0, abs(z.real)):
+                return None
+            if abs(z.real) < 1e-45:
+                return 0 if value == 0 else None
+            return 1 if z.real > 0 else -1
         found = self._asked(value)
         if found is not None:
             return found
@@ -468,14 +615,28 @@ class _Constants:
             base, exponent = (part.base, part.exp) if isinstance(part, Pow) else (part, Integer(1))
             if isinstance(exponent, Integer) and exponent.p % 2 == 0:
                 sign = self._asked(base)
+                if sign is None:
+                    self._split_on(base)
                 if sign is None or sign == 0:
                     return None
                 continue
             sign = self._asked(as_expr(part))
             if sign is None:
+                self._split_on(base)
                 return None
             total *= sign
         return total
+
+    def _split_on(self, factor_: Expr) -> None:
+        """With several parameters and ``splitting``: :class:`_SplitOn` the
+        polynomial ``factor_`` in the parameters whose sign the conditions
+        do not decide."""
+        if not self.splitting or self.region is not None or len(self.parameters) < 2:
+            return
+        if not factor_.free_symbols or not factor_.free_symbols <= set(self.parameters) \
+                or not factor_.is_polynomial(*self.parameters):
+            return
+        raise _SplitOn(factor_)
 
     def _asked(self, value: Expr) -> Optional[int]:
         """The sign of ``value`` by ``ask``."""
@@ -488,6 +649,30 @@ class _Constants:
         if negative is True:
             return -1
         return None
+
+    def needed(self, e: Expr) -> list[tuple[Symbol, Expr]]:
+        """The radicals of ``e`` with their squares, and those of their
+        squares, in the order made (each square holds earlier radicals
+        only): each radical adjoined to the field of the signs raises the
+        degree of its critical polynomials, and those which ``e`` does not
+        hold took minutes for nothing (``1/((x**2 + p)*sqrt(x**3 + 1))``)."""
+        wanted: set[Basic] = set(e.free_symbols)
+        for symbol, square in reversed(list(self.squares.items())):
+            if symbol in wanted:
+                wanted |= square.free_symbols
+        return [(symbol, square) for symbol, square in self.squares.items() if symbol in wanted]
+
+    def sample(self, seed: str) -> Optional[dict[Symbol, Expr]]:
+        """Values of the parameters on the region (a simple rational point
+        inside it), or under the assumptions (``None`` when none is
+        found)."""
+        if not self.parameters:
+            return {}
+        if self.region is not None:
+            point = rational_between(*self.region)
+            return {self.parameters[0]: Rational(point.numerator, point.denominator)}
+        from .conditions import sample_values
+        return sample_values(self.parameters, self.assumptions, random.Random(seed))
 
     def field(self, exprs: Sequence[Expr], variables: Sequence[Symbol]) -> Fractions:
         """The field of the constants of ``exprs`` with the radicals of the
@@ -504,7 +689,7 @@ class _Constants:
         for i, first in enumerate(roots):
             for second in roots[i + 1:]:
                 given.append(sqrt(first * second))
-        return constant_field(given, list(variables), dict(self.squares))
+        return constant_field(given, list(variables), dict(self.squares), reduced=len(self.parameters) > 1)
 
 
 # ---------------------------------------------------------------------------
@@ -598,9 +783,12 @@ def _split(factor_: Expr, x: Symbol, constants: _Constants) -> Optional[list[Exp
     if degree == 3:
         # y**3 + p y + q with x = y - shift
         q3 = cancel(a[0] - a[2] * a[1] / 3 + 2 * a[2]**3 / 27)
-        if cancel(a[1] - a[2]**2 / 3) != 0 or not isinstance(q3, Rational):
+        if cancel(a[1] - a[2]**2 / 3) != 0:
             return None
-        rho = -_real_cube_root(Fraction(q3.p, q3.q))
+        root = _cube_root(q3)
+        if root is None:
+            return None
+        rho = -root
         return [y - rho, expand(y**2 + rho * y + rho**2)]
     if degree != 4:
         return None
@@ -682,6 +870,29 @@ def _divisors(n: int) -> list[int]:
                 result.append(n // d)
         d += 1
     return result
+
+
+def _cube_root(q: Expr) -> Optional[Expr]:
+    """The real cube root of the real constant ``q``: of a rational
+    number, or of ``k*g**3`` with ``k`` rational and ``g`` a rational
+    function of the parameters (``cbrt(k)*g``: the real cube root is
+    multiplicative); ``None`` otherwise."""
+    if isinstance(q, Rational):
+        return _real_cube_root(Fraction(q.p, q.q))
+    factored = attempt(lambda: factor(q), _budget(), native=True)
+    if factored is None:
+        return None
+    number: Fraction = Fraction(1)
+    parts: list[Expr] = []
+    for part in Mul.make_args(factored):
+        if isinstance(part, Rational):
+            number *= Fraction(part.p, part.q)
+            continue
+        base, exponent = (part.base, part.exp) if isinstance(part, Pow) else (part, Integer(1))
+        if not isinstance(exponent, Integer) or exponent.p % 3 != 0 or isinstance(base, Rational):
+            return None
+        parts.append(pow(base, Integer(exponent.p // 3)))
+    return _real_cube_root(number) * _product(parts)
 
 
 def _real_cube_root(q: Fraction) -> Expr:
@@ -1229,7 +1440,9 @@ def _third_kind(n: Expr, mapping: _Map, root: Expr, constants: _Constants, field
     p = constants.radical(square, 'p')
     u = mapping.u
     denominator = (1 - n * u) * (1 - m * u / n)
-    rho = cancel(((1 - u) * (1 - m * u) + square * u) / denominator) + cancel(2 * p * mapping.w_r / denominator) * root
+    few = bool(constants.parameters)
+    rho = _tidy(((1 - u) * (1 - m * u) + square * u) / denominator, few) + \
+        _tidy(2 * p * mapping.w_r / denominator, few) * root
     return elliptic_f(theta, m) - elliptic_pi(field.normal(m / n), theta, m) + log(rho**2) / (4 * p)
 
 
@@ -1276,7 +1489,8 @@ def _elementary_terms(reduction: _Reduction, mapping: _Map, root: Expr, constant
             terms.append(c * atan((2 * Wp + dWp * (v - p)) / (2 * r * Y)) / (2 * r))
             continue
         r = sqrt(Wp)
-        argument = cancel((2 * Wp + dWp * (v - p)) / (v - p)) + cancel(2 * r * mapping.Y_r / (v - p)) * root
+        few = bool(constants.parameters)
+        argument = _tidy((2 * Wp + dWp * (v - p)) / (v - p), few) + _tidy(2 * r * mapping.Y_r / (v - p), few) * root
         inside = constants.sign(p) == 1 and (mapping.kind == _TANGENT or constants.sign(1 - p) == 1)
         if inside:
             terms.append(-c * log(argument**2) / (4 * r))
@@ -1288,10 +1502,13 @@ def _elementary_terms(reduction: _Reduction, mapping: _Map, root: Expr, constant
 # ---------------------------------------------------------------------------
 # A cell
 
-def _poles(R: Expr, x: Symbol) -> Optional[list[Expr]]:
+def _poles(R: Expr, x: Symbol, constants: _Constants) -> Optional[list[Expr]]:
     """The poles of the rational function ``R`` in closed form (the
-    roots of the linear and quadratic factors of its denominator);
-    ``None`` when a factor is of a higher degree."""
+    roots of the linear and quadratic factors of its denominator, the
+    square root of a discriminant with parameters a radical of the
+    constants, times ``I`` when it is negative); ``None`` when a factor
+    is of a higher degree or the sign of such a discriminant is not
+    decided."""
     _, denominator = fraction(cancel(R))
     if not denominator.has(x):
         return []
@@ -1310,7 +1527,17 @@ def _poles(R: Expr, x: Symbol) -> Optional[list[Expr]]:
             result.append(cancel(-c.get(0, _ZERO) / c[1]))
         elif d == 2:
             a, b, e = c[2], c.get(1, _ZERO), c.get(0, _ZERO)
-            root = sqrt(expand(b**2 - 4 * a * e))
+            discriminant = cancel(b**2 - 4 * a * e)
+            if discriminant.free_symbols:
+                # (integration round 32, task EL: sqrt(-p) of the poles of
+                # 1/(x**2 + p) was a constant outside the field)
+                sign = constants.sign(discriminant)
+                if sign is None or sign == 0:
+                    return None
+                root = constants.radical(discriminant, 'R') if sign > 0 else \
+                    I * constants.radical(cancel(-discriminant), 'R')
+            else:
+                root = sqrt(expand(discriminant))
             result.extend([(-b - root) / (2 * a), (-b + root) / (2 * a)])
         else:
             return None
@@ -1333,7 +1560,7 @@ def _cell_antiderivative(R: Expr, P: Expr, root: Expr, cell: _Cell, radicand: _R
             mapping = _square_map(cell, P, x, constants)
     if mapping is None:
         return None
-    poles = _poles(R, x)
+    poles = _poles(R, x, constants)
     if poles is None:
         return None
     t, u = _fresh('t'), _fresh('u')
@@ -1442,24 +1669,21 @@ def _checked(F: Expr, f: Expr, g: Expr, x: Symbol, cell: _Cell, constants: _Cons
     root; for several, whose product is ``sqrt(P)`` times a sign on the
     cell only, ``g`` is that sign times the form in ``sqrt(P)``), for one
     sample of the parameters."""
-    derivative = F.diff(x)
-    values: dict[Basic, Basic] = {}
-    if constants.parameters:
-        from .conditions import sample_values
-        found = sample_values(constants.parameters, constants.assumptions, random.Random(str(f)))
-        if found is None:
-            return False
-        values = {s: v for s, v in found.items()}
+    found = constants.sample(str(f))
+    if found is None:
+        return False
+    values: dict[Basic, Basic] = {s: v for s, v in found.items()}
     points = _points(cell, values, constants)
     if points is None:
         return False
+    # (the parameters replaced before the derivative, whose size with
+    # them took most of the time of a region: 1/((x**2 + p)*sqrt(x**3 + 1)))
+    derivative = (_replaced(F, values) if values else F).diff(x)
+    f_, g_ = (_replaced(f, values), _replaced(g, values)) if values else (f, g)
     tested = 0
     for point in points:
         at: dict[Symbol, Expr] = {x: point}
-        for s, v in values.items():
-            if isinstance(s, Symbol) and isinstance(v, Expr):
-                at[s] = v
-        expected = reliable_complex(f if point.is_extended_real else g, _DIGITS, at)
+        expected = reliable_complex(f_ if point.is_extended_real else g_, _DIGITS, at)
         got = reliable_complex(derivative, _DIGITS, at)
         if expected is None or got is None:
             continue
@@ -1494,6 +1718,22 @@ def elliptic_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = N
     the one through infinity of Jacobi's map. See the module docstring
     and ``docs/conventions.md`` for the third kind beyond its pole.
 
+    The parameters are taken for real ones: when the substitution depends
+    on their signs, the answer is a ``Piecewise`` by region of the
+    parameters, the cases of the points cut between the regions first
+    (computed there), the regions in increasing order, the last with the
+    condition ``True`` (the formula taken for complex values of the
+    parameters, right near the real values of its region). The conditions
+    on ``x`` are defined at every real value of the parameters (at those
+    of the assumptions when there are some): the radicands of the ends
+    which may be negative outside their region are written ``Abs(N)``, an
+    end ``N/D`` is compared as ``D*x`` with ``N`` (:func:`_real_condition`,
+    :func:`_restored_condition`), so that a value can be put in the
+    answer. ``None`` when
+    there are more than 16 regions and points, a point cut is an
+    algebraic number of degree three or more, or one region or case has
+    no answer.
+
     Examples
     ========
 
@@ -1509,6 +1749,9 @@ def elliptic_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = N
     Piecewise((-sqrt(2)*elliptic_pi(1/3, asin(sqrt(x + 1)), 1/2)/3, (x > -1) & (x < 0)), (sqrt(2)*(-elliptic_f(asin(sqrt((x - 1)/x)), 1/2)/2 - elliptic_pi(2, asin(sqrt((x - 1)/x)), 1/2)/2), True))
     >>> elliptic_antiderivative(1/sqrt(x**5 + 1), x) is None
     True
+    >>> a = symbols('a')
+    >>> elliptic_antiderivative(1/sqrt((x**2 + 1)*(x**2 + a)), x)
+    Piecewise((-x*sqrt(x**2 + 1)*log((2*sqrt(x**2 + 1) + 2)/x)/sqrt(x**2*(x**2 + 1)), Eq(a, 0)), ((x**2 + 1)*atan(x)/sqrt((x**2 + 1)**2), Eq(a, 1)), (elliptic_f(acos(sqrt(-a)/x), -1/(a - 1))/sqrt(1 - a), a < 0), (elliptic_f(atan(x/sqrt(a)), 1 - a), (a > 0) & (a < 1)), (elliptic_f(atan(x), (a - 1)/a)/sqrt(a), True))
     """
     f_ = to_expr(f)
     found = attempt(lambda: _antiderivative(f_, x, assumptions), _budget(), native=True)
@@ -1525,37 +1768,212 @@ def _antiderivative(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Ex
 
 
 def _plain_antiderivative(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
-    from .risch.rationaltools import ratint
-    from .trager import trager_reduce
     parsed = _parse(f, x)
     if parsed is None:
         return None
     parameters = sorted((s for s in f.free_symbols if isinstance(s, Symbol) and s != x), key=lambda s: s.name)
-    constants = _Constants(parameters, assumptions)
+    if len(parameters) == 1:
+        region = _assumed_region(parameters[0], assumptions, True)
+        if region is not None:
+            return _by_regions(f, x, parameters[0], region, parsed, _statements(assumptions))
+    if len(parameters) > 1:
+        return _by_conditions(f, x, parameters, assumptions, parsed)
+    problem = _Problem(f, x, parsed)
+    answer = _region_answer(problem, _Constants(parameters, assumptions))
+    return None if answer is None else _assembled([], [(true, answer)], x, _statements(assumptions))
+
+
+def _by_conditions(f: Expr, x: Symbol, parameters: list[Symbol], assumptions: Assumptions,
+                   parsed: _Integrand) -> Optional[Expr]:
+    """:func:`elliptic_antiderivative` with several real parameters: the
+    regions are the conjunctions of signs of the polynomials in the
+    parameters which the reduction needs and the assumptions do not
+    decide (:class:`_SplitOn`), each kept when it is not empty
+    (:func:`~sympy_extras.integrals.conditions.satisfiable_region`); the
+    zero set of such a polynomial linear in a parameter with a numerical
+    coefficient is a case of its own, the problem with that parameter
+    substituted (other zero sets get no case, as in
+    :mod:`sympy_extras._special_values`)."""
+    from .conditions import satisfiable_region
+    base = _statements(assumptions)
+    if any(not isinstance(s, Symbol) or s.is_extended_real is False for s in parameters):
+        return None
+    problem = _Problem(f, x, parsed)
+    pending: list[list[Boolean]] = [[]]
+    answers: list[tuple[list[Boolean], _Answer]] = []
+    cases: list[tuple[Expr, Boolean]] = []
+    while pending:
+        if len(answers) + len(pending) + len(cases) > _MOST_REGIONS:
+            return None
+        conditions = pending.pop(0)
+        constants = _Constants(parameters, base + conditions, None, True)
+        try:
+            answer = _region_answer(problem, constants)
+        except _SplitOn as split:
+            factor_ = split.factor
+            branches: list[list[Boolean]] = []
+            for relation in (gt(factor_, _ZERO), lt(factor_, _ZERO)):
+                branch = conditions + [_normalised(relation, parameters)]
+                found = satisfiable_region(parameters, base + branch)
+                if found is None:
+                    return None
+                if found:
+                    branches.append(branch)
+            if len(branches) < 2:
+                # (the conditions decide the sign which ask did not)
+                return None
+            pending[0:0] = branches
+            case = _on_zero_set(f, x, parameters, factor_, base, conditions)
+            if case is None:
+                return None
+            cases.extend(case)
+            continue
+        if answer is None:
+            return None
+        answers.append((conditions, answer))
+    regions = [(and_(*conditions) if conditions else true, answer) for conditions, answer in answers]
+    return _assembled(cases, regions, x, base)
+
+
+def _normalised(relation: Boolean, parameters: list[Symbol]) -> Boolean:
+    """``g > 0`` or ``g < 0`` written ``s > v`` or ``s < v`` when ``g`` is
+    linear in one parameter ``s`` with a numerical coefficient and no
+    other (the form of the intervals of :func:`_assumed_region`)."""
+    if not isinstance(relation, (Gt, Lt)):
+        return relation
+    g = relation.lhs - relation.rhs
+    if len(g.free_symbols) != 1:
+        return relation
+    s = next(iter(parameters_ for parameters_ in parameters if parameters_ in g.free_symbols))
+    c = _coefficients(g, s)
+    if c is None or max(c) != 1 or not isinstance(c[1], Rational) or not isinstance(c.get(0, _ZERO), Rational):
+        return relation
+    value = -c.get(0, _ZERO) / c[1]
+    above = isinstance(relation, Gt) == (c[1] > 0)
+    return gt(s, value) if above else lt(s, value)
+
+
+def _on_zero_set(f: Expr, x: Symbol, parameters: list[Symbol], factor_: Expr, base: list[Boolean],
+                 conditions: list[Boolean]) -> Optional[list[tuple[Expr, Boolean]]]:
+    """The case of the zero set of the polynomial ``factor_`` in the
+    region of the ``conditions``: none when it is not of the form ``s =
+    v(other parameters)`` (linear in ``s`` with a numerical coefficient),
+    when it is empty or the problem is not defined there; ``None`` when
+    the antiderivative there is not found."""
+    from sympy_extras._special_values import defined_problem
+    from .conditions import satisfiable_region
+    for s in parameters:
+        c = _coefficients(factor_, s)
+        if c is None or max(c) != 1 or not isinstance(c[1], Rational):
+            continue
+        value = cancel(-c.get(0, _ZERO) / c[1])
+        rule: dict[Basic, Basic] = {s: value}
+        others = [p for p in parameters if p != s]
+        assumed = [to_boolean(statement._xreplace_evaluated(rule)) for statement in base + conditions]
+        assumed = [_normalised(statement, others) for statement in assumed if statement != true]
+        if any(statement == false for statement in assumed):
+            return []
+        found = satisfiable_region(others, assumed)
+        if found is None:
+            return None
+        if not found:
+            return []
+        g = _replaced(f, rule)
+        if not defined_problem(g, [x]):
+            return []
+        computed = _plain_antiderivative(g, x, assumed)
+        if computed is None:
+            from .indefinite import indefinite_integral
+            from .integral import is_unevaluated
+            # (with the cases of the parameters left: 1/sqrt(x**2*(x - a))
+            # at b = 0 has its own at a = 0)
+            computed = attempt(lambda: indefinite_integral(g, x, assumed), _budget(), native=True)
+            if computed is None or is_unevaluated(computed):
+                return None
+        condition = and_(eq(s, value), *conditions) if conditions else eq(s, value)
+        return [(computed, condition)]
+    return []
+
+
+class _Problem:
+    """The integrand split once for all the regions of the parameter, ``f
+    = A + B*root``, and Trager's reduction of ``B*root``, computed when it
+    is first needed."""
+
+    def __init__(self, f: Expr, x: Symbol, parsed: _Integrand) -> None:
+        self.f: Final[Expr] = f
+        self.x: Final[Symbol] = x
+        self.parsed: Final[_Integrand] = parsed
+        # the integrand in the one square root sqrt(P) (times a sign on
+        # each cell for several roots)
+        self.root: Final[Expr] = parsed.root if parsed.single else sqrt(parsed.P)
+        self.algebraic: Final[Expr] = parsed.B * self.root
+        self._reduced: Optional[tuple[Expr, Expr, Expr]] = None
+        self._reduced_done = False
+
+    def reduced(self) -> Optional[tuple[Expr, Expr, Expr]]:
+        """``(rational, elementary, R)``: the integral of ``A``, the
+        elementary part of ``B*root`` and the rest ``R/root``; ``None`` when
+        the rest is not of this form."""
+        if not self._reduced_done:
+            self._reduced_done = True
+            self._reduced = self._reduce()
+        return self._reduced
+
+    def _reduce(self) -> Optional[tuple[Expr, Expr, Expr]]:
+        from .risch.rationaltools import ratint
+        from .trager import trager_reduce
+        parsed, x, algebraic = self.parsed, self.x, self.algebraic
+        rational = ratint(parsed.A, x) if parsed.A != 0 else _ZERO
+        elementary: Expr = _ZERO
+        rest = algebraic
+        reduced = attempt(lambda: trager_reduce(algebraic, x), _quarter(), native=True)
+        if reduced is not None:
+            again = _parse(reduced[1], x) if reduced[1] != 0 else None
+            if reduced[1] == 0 or (again is not None and again.A == 0 and expand(again.P - parsed.P) == 0):
+                elementary, rest = reduced
+        R: Expr = _ZERO
+        if rest != 0:
+            again = _parse(rest, x)
+            if again is None:
+                return None
+            R = cancel(again.B * parsed.P)
+        return rational, elementary, R
+
+
+class _Answer:
+    """The antiderivative on a region of the parameters: ``common`` (the
+    same on every cell) plus the piece of the cell, ``pieces`` by cell
+    with their conditions (that of the last cell is not used: it is the
+    rest of the line)."""
+
+    __slots__ = ('common', 'pieces')
+
+    def __init__(self, common: Expr, pieces: list[tuple[Expr, Boolean]]) -> None:
+        self.common: Final[Expr] = common
+        self.pieces: Final[list[tuple[Expr, Boolean]]] = pieces
+
+    def replaced(self, rule: dict[Basic, Basic]) -> _Answer:
+        return _Answer(_replaced(self.common, rule),
+                       [(_replaced(piece, rule), to_boolean(condition._xreplace_evaluated(rule)))
+                        for piece, condition in self.pieces])
+
+
+def _region_answer(problem: _Problem, constants: _Constants) -> Optional[_Answer]:
+    """The antiderivative on the cells of the region of ``constants``
+    (:class:`_Split` when a sign changes on it); ``None`` when the
+    integrand is not of this kind or a check fails."""
+    parsed, x, root, algebraic, f = problem.parsed, problem.x, problem.root, problem.algebraic, problem.f
     radicand = _radicand(parsed.P, x, constants)
     if radicand is None:
         return None
     cells = _cells(radicand, constants)
     if not cells:
         return None
-    rational = ratint(parsed.A, x) if parsed.A != 0 else _ZERO
-    # the integrand in the one square root sqrt(P) (times a sign on each
-    # cell for several roots)
-    root = parsed.root if parsed.single else sqrt(parsed.P)
-    algebraic = parsed.B * root
-    elementary: Expr = _ZERO
-    rest = algebraic
-    reduced = attempt(lambda: trager_reduce(algebraic, x), _quarter(), native=True)
-    if reduced is not None:
-        again = _parse(reduced[1], x) if reduced[1] != 0 else None
-        if reduced[1] == 0 or (again is not None and again.A == 0 and expand(again.P - parsed.P) == 0):
-            elementary, rest = reduced
-    R: Expr = _ZERO
-    if rest != 0:
-        again = _parse(rest, x)
-        if again is None:
-            return None
-        R = cancel(again.B * parsed.P)
+    reduced = problem.reduced()
+    if reduced is None:
+        return None
+    rational, elementary, R = reduced
     pieces: list[tuple[Expr, Boolean]] = []
     for cell in cells:
         piece = elementary
@@ -1563,12 +1981,14 @@ def _plain_antiderivative(f: Expr, x: Symbol, assumptions: Assumptions) -> Optio
             found = _cell_antiderivative(R, parsed.P, root, cell, radicand, x, constants)
             if found is None:
                 return None
-            piece = piece + constants.restore(found[0]) + _simplified(constants.restore(found[1])) * root
+            piece = piece + constants.restore(found[0]) + \
+                _simplified(constants.restore(found[1]), bool(constants.parameters)) * root
         # several roots: their product is sqrt(P) times a sign which may
         # change at infinity (sqrt(x)*sqrt(x**3 + 1) on x > 0 and x < -1)
         parts = [cell]
         if not parsed.single and cell.wraps:
             parts = [_Cell(cell.a, None, [], False), _Cell(None, cell.b, [], False)]
+        signs: list[int] = []
         for part in parts:
             sign = 1
             if not parsed.single:
@@ -1576,19 +1996,310 @@ def _plain_antiderivative(f: Expr, x: Symbol, assumptions: Assumptions) -> Optio
                 if decided is None:
                     return None
                 sign = decided
+            signs.append(sign)
+        if len(parts) == 2 and signs[0] == signs[1]:
+            # (the same sign on both sides of infinity: one piece)
+            parts, signs = [cell], signs[:1]
+        for part, sign in zip(parts, signs):
             if not _checked(sign * piece, f - parsed.A, sign * algebraic, x, part, constants):
                 return None
             pieces.append((sign * piece, _restored_condition(part, x, constants)))
     if parsed.single:
         # the elementary part is the same on every cell
-        pieces = [(piece - elementary, condition) for piece, condition in pieces]
-    if len(pieces) == 1:
-        body = pieces[0][0]
+        return _Answer(rational + elementary, [(piece - elementary, condition) for piece, condition in pieces])
+    return _Answer(rational, pieces)
+
+
+def _assembled(cases: list[tuple[Expr, Boolean]], regions: list[tuple[Boolean, _Answer]], x: Symbol,
+               statements: list[Boolean]) -> Expr:
+    """The ``Piecewise`` of the values at the isolated points of the
+    parameter, then of the regions by cell, the last region the rest (its
+    last cell with the condition ``True``); the part common to every
+    cell and region written once. The ends of the cells are written by
+    :func:`_real_condition`: real for every real value of the
+    parameters."""
+    commons = [answer.common for _, answer in regions]
+    shared: Expr = commons[0] if not cases and all(c == commons[0] for c in commons) else _ZERO
+    flat: list[tuple[Expr, Boolean]] = list(cases)
+    for i, (condition, answer) in enumerate(regions):
+        last_region = i == len(regions) - 1
+        for j, (piece, cell_) in enumerate(answer.pieces):
+            last_cell = j == len(answer.pieces) - 1
+            cell = _real_condition(cell_, x, statements)
+            value = piece + answer.common - shared
+            if last_region:
+                flat.append((value, true if last_cell else cell))
+            else:
+                flat.append((value, condition if last_cell else and_(condition, cell)))
+    if len(flat) == 1:
+        return shared + flat[0][0]
+    return shared + piecewise(*flat)
+
+
+def _real_condition(condition: Boolean, x: Symbol, statements: list[Boolean]) -> Boolean:
+    """The condition of a cell, ``x`` compared with ends which are real
+    in the region of the parameters, with every radicand ``N`` in the
+    parameters whose positivity the ``statements`` do not imply written
+    ``Abs(N)``: the same in the region (where ``N > 0``), and real
+    outside it, so that the condition is defined at every real value of
+    the parameters. ``x > -sqrt(-2*a - 4*sqrt(a**2/4 - 1))/2`` (a cell of
+    ``1/sqrt(x**4 + a*x**2 + 1)`` for ``a < -2``) raised
+    ``NonRealComparison`` when ``a = 3`` was put in the answer, by an
+    evaluation which builds every condition before it drops the pairs
+    whose region does not hold."""
+    if isinstance(condition, And):
+        return and_(*[_real_condition(arg, x, statements) for arg in condition.args if isinstance(arg, Boolean)])
+    if isinstance(condition, Or):
+        return or_(*[_real_condition(arg, x, statements) for arg in condition.args if isinstance(arg, Boolean)])
+    if isinstance(condition, (Gt, Lt)):
+        lhs, rhs = condition.lhs, condition.rhs
+        if not isinstance(lhs, Expr) or not isinstance(rhs, Expr):
+            return condition
+        sides = (_real_form(lhs, x, statements), _real_form(rhs, x, statements))
+        return gt(*sides) if isinstance(condition, Gt) else lt(*sides)
+    return condition
+
+
+def _real_form(e: Expr, x: Symbol, statements: list[Boolean]) -> Expr:
+    """``e`` with ``Abs`` around the radicands in the parameters (see
+    :func:`_real_condition`)."""
+    if not e.free_symbols - {x}:
+        return e
+    if isinstance(e, Pow):
+        base = _real_form(e.base, x, statements)
+        exponent = e.exp
+        if isinstance(exponent, Rational) and not isinstance(exponent, Integer) and not base.has(x) \
+                and not (statements and ask(gt(base, _ZERO), statements) is True):
+            return pow(abs_(base), exponent)
+        return pow(base, exponent)
+    if isinstance(e, Add):
+        return add(*[_real_form(arg, x, statements) for arg in e.args])
+    if isinstance(e, Mul):
+        return mul(*[_real_form(arg, x, statements) for arg in e.args])
+    return e
+
+
+#: the most regions and isolated points of a parameter
+_MOST_REGIONS: Final = 16
+
+
+def _by_regions(f: Expr, x: Symbol, parameter: Symbol, region: Region, parsed: _Integrand,
+                statements: list[Boolean]) -> Optional[Expr]:
+    """:func:`elliptic_antiderivative` with one real parameter on the
+    interval ``region``, which is cut where a sign which the reduction
+    needs changes: a ``Piecewise`` by region of the parameter, with the
+    values at the points cut first (computed there). A cubic whose real
+    root is the cube root of ``alpha*parameter + beta`` is integrated in
+    that cube root ``rho`` (``parameter = (rho**3 - beta)/alpha``), cut at
+    ``rho = 0``."""
+    substitution = _cube_root_substitution(parsed.P, x, parameter)
+    answers: list[tuple[Region, _Answer]] = []
+    points: list[Algebraic] = []
+    if substitution is None:
+        found = _regions(f, x, parameter, region, [])
+        if found is None:
+            return None
+        answers, points = found
     else:
-        body = piecewise(*[(p, c) for p, c in pieces[:-1]], (pieces[-1][0], true))
-    if parsed.single:
-        return rational + elementary + body
-    return rational + body
+        alpha, beta = substitution
+        if not isinstance(alpha, Rational) or not isinstance(beta, Rational) or alpha == 0:
+            return None
+        a, b = Fraction(alpha.p, alpha.q), Fraction(beta.p, beta.q)
+        rho = _fresh('rho')
+        g = _replaced(f, {parameter: (rho**3 - beta) / alpha})
+        ends = [None if end is None else _real_cube(end * a + b) for end in region]
+        rho_region: Region = (ends[0], ends[1]) if a > 0 else (ends[1], ends[0])
+        found = _regions(g, x, rho, rho_region, [Algebraic.from_rational(0)])
+        if found is None:
+            return None
+        L = alpha * parameter + beta
+        for (lower, upper), answer in found[0]:
+            positive = (lower is not None and lower.sign() >= 0)
+            value = pow(L, Rational(1, 3)) if positive else -pow(-L, Rational(1, 3))
+            back = [None if end is None else (end**3 - b) / a for end in (lower, upper)]
+            mapped: Region = (back[0], back[1]) if a > 0 else (back[1], back[0])
+            answers.append((mapped, answer.replaced({rho: value})))
+        points = [(point**3 - b) / a for point in found[1]]
+        answers.sort(key=lambda item: _RegionKey(item[0]))
+        points = _increasing_points(points)
+    cases: list[tuple[Expr, Boolean]] = []
+    for point in points:
+        value_ = _algebraic_expression(point)
+        if value_ is None:
+            return None
+        computed = _at_point(f, x, parameter, value_)
+        if computed is None:
+            return None
+        if computed[0]:
+            cases.append((computed[1], eq(parameter, value_)))
+    regions: list[tuple[Boolean, _Answer]] = []
+    for (lower, upper), answer in answers:
+        condition: Boolean = true
+        for end, above in ((lower, True), (upper, False)):
+            if end is None or not any(end == point for point in points):
+                continue
+            expressed = _algebraic_expression(end)
+            if expressed is None:
+                return None
+            condition = and_(condition, gt(parameter, expressed) if above else lt(parameter, expressed))
+        regions.append((condition, answer))
+    return _assembled(cases, regions, x, statements)
+
+
+def _regions(f: Expr, x: Symbol, parameter: Symbol, region: Region,
+             forced: list[Algebraic]) -> Optional[tuple[list[tuple[Region, _Answer]], list[Algebraic]]]:
+    """The antiderivatives on the regions into which ``region`` is cut,
+    in increasing order, and the points cut (``forced`` ones among
+    them); ``None`` when a region has none, or there are more than
+    :data:`_MOST_REGIONS` of them."""
+    parsed = _parse(f, x)
+    if parsed is None:
+        return None
+    problem = _Problem(f, x, parsed)
+    points = [point for point in forced if _inside(point, region)]
+    marks: list[Bound] = [region[0]]
+    marks.extend(points)
+    marks.append(region[1])
+    pending: list[Region] = list(zip(marks[:-1], marks[1:]))
+    answers: list[tuple[Region, _Answer]] = []
+    while pending:
+        if len(answers) + len(pending) + len(points) > _MOST_REGIONS:
+            return None
+        current = pending.pop(0)
+        constants = _Constants([parameter], None, current, True)
+        try:
+            answer = _region_answer(problem, constants)
+        except _Split as split:
+            inside = [point for point in split.points if _inside(point, current)]
+            if not inside:
+                return None
+            cuts: list[Bound] = [current[0]]
+            cuts.extend(inside)
+            cuts.append(current[1])
+            pending[0:0] = list(zip(cuts[:-1], cuts[1:]))
+            points.extend(inside)
+            continue
+        if answer is None:
+            return None
+        answers.append((current, answer))
+    return answers, _increasing_points(points)
+
+
+def _inside(point: Algebraic, region: Region) -> bool:
+    lower, upper = region
+    return (lower is None or lower < point) and (upper is None or point < upper)
+
+
+def _increasing_points(points: list[Algebraic]) -> list[Algebraic]:
+    result: list[Algebraic] = []
+    for point in points:
+        if any(point == other for other in result):
+            continue
+        position = sum(1 for other in result if point > other)
+        result.insert(position, point)
+    return result
+
+
+class _RegionKey:
+    """Sorting key of the regions: by their lower ends (``None`` first)."""
+
+    def __init__(self, region: Region) -> None:
+        self.lower: Final[Bound] = region[0]
+
+    def __lt__(self, other: _RegionKey) -> bool:
+        if self.lower is None:
+            return other.lower is not None
+        return other.lower is not None and self.lower < other.lower
+
+
+def _real_cube(v: Algebraic) -> Algebraic:
+    """The real cube root of the real number ``v``."""
+    if v.is_zero:
+        return v
+    if v.sign() > 0:
+        return v.nth_root(3)
+    return -((-v).nth_root(3))
+
+
+def _algebraic_expression(v: Algebraic) -> Optional[Expr]:
+    """The real algebraic number ``v`` as an expression: a rational
+    number or a quadratic irrationality; ``None`` for a higher degree."""
+    if v.is_rational:
+        q = v.rational_value()
+        return Rational(q.numerator, q.denominator)
+    if v.degree != 2:
+        return None
+    a, b, c = v.minpoly
+    root = sqrt(Integer(b * b - 4 * a * c))
+    centre = Fraction(-b, 2 * a)
+    return (-b + root) / (2 * a) if v > centre else (-b - root) / (2 * a)
+
+
+def _cube_root_substitution(P: Expr, x: Symbol, parameter: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(alpha, beta)`` when an irreducible cubic factor of ``P`` is ``y**3
+    + q`` after the shift with ``q = k*(alpha*parameter + beta)**e*g**3``
+    (``k`` rational, ``e`` not a multiple of three, ``g`` a rational
+    function of the parameter): its real root is a rational function of
+    the real cube root of ``alpha*parameter + beta``; ``None`` otherwise."""
+    found = _factor_list(P, x)
+    if found is None:
+        return None
+    for factor_, _ in found[1]:
+        c = _coefficients(factor_, x)
+        if c is None or not c or max(c) != 3:
+            continue
+        a = [cancel(c.get(j, _ZERO) / c[3]) for j in range(4)]
+        if cancel(a[1] - a[2]**2 / 3) != 0:
+            return None
+        q = cancel(a[0] - a[2] * a[1] / 3 + 2 * a[2]**3 / 27)
+        if not q.has(parameter) or _cube_root(q) is not None:
+            continue
+        factored = attempt(lambda: factor(q), _budget(), native=True)
+        if factored is None:
+            return None
+        linear: Optional[Expr] = None
+        for part in Mul.make_args(factored):
+            base, exponent = (part.base, part.exp) if isinstance(part, Pow) else (part, Integer(1))
+            if not base.has(parameter):
+                continue
+            if not isinstance(exponent, Integer):
+                return None
+            if exponent.p % 3 == 0:
+                continue
+            coefficients = _coefficients(base, parameter)
+            if coefficients is None or max(coefficients) != 1 or (linear is not None and expand(linear - base) != 0):
+                return None
+            linear = base
+        if linear is None:
+            return None
+        coefficients = _coefficients(linear, parameter)
+        if coefficients is None:
+            return None
+        return coefficients[1], coefficients.get(0, _ZERO)
+    return None
+
+
+def _at_point(f: Expr, x: Symbol, parameter: Symbol, value: Expr) -> Optional[tuple[bool, Expr]]:
+    """``(defined, F)``: whether the integrand is defined at the value of
+    the parameter (``False``: no case there, as for
+    :func:`~sympy_extras._special_values.with_special_values`), and its
+    antiderivative there: in elliptic integrals when it still is one of
+    them, by :func:`~sympy_extras.integrals.indefinite.indefinite_integral`
+    otherwise (a radicand with a double root); ``None`` when none is
+    found."""
+    from sympy_extras._special_values import defined_problem
+    g = _replaced(f, {parameter: value})
+    if not defined_problem(g, [x]):
+        return False, _ZERO
+    found = _plain_antiderivative(g, x, None)
+    if found is not None:
+        return True, found
+    from .indefinite import indefinite_integral
+    from .integral import is_unevaluated
+    computed = attempt(lambda: indefinite_integral(g, x, special_values=False), _budget(), native=True)
+    if computed is None or is_unevaluated(computed):
+        return None
+    return True, computed
 
 
 def _quarter() -> Optional[float]:
@@ -1599,29 +2310,92 @@ def _quarter() -> Optional[float]:
     return None if settings.timeout is None else settings.timeout / 4
 
 
-def _simplified(e: Expr) -> Expr:
+def _simplified(e: Expr, few: bool = False) -> Expr:
     """The rational function ``e`` of ``x`` with algebraic coefficients
-    in lowest terms."""
-    found = attempt(lambda: cancel(e, extension=True), _budget(), native=True)
+    in lowest terms (within :func:`_short_budget`)."""
+    found = attempt(lambda: cancel(e, extension=True), _short_budget(few), native=True)
     if found is not None:
         return found
-    return cancel(e)
+    return _tidy(e, few)
+
+
+def _short_budget(few: bool) -> Optional[float]:
+    """A tenth of the time limit for the cosmetic cancellations, a
+    hundredth with parameters (``few``)."""
+    return None if settings.timeout is None else settings.timeout / (100 if few else 10)
+
+
+def _tidy(e: Expr, few: bool = False) -> Expr:
+    """The rational function ``e`` cancelled, or as it is when that takes
+    longer than :func:`_short_budget`, or with parameters (``few``: the
+    multivariate gcds over the Gaussian rationals took minutes for
+    ``1/((x**2 + p)*sqrt(x**3 + 1))``, for a cosmetic change)."""
+    if few:
+        return e
+    found = attempt(lambda: cancel(e), _short_budget(few), native=True)
+    return e if found is None else found
 
 
 def _restored_condition(cell: _Cell, x: Symbol, constants: _Constants) -> Boolean:
-    ends = [None if end is None else constants.restore(end) for end in (cell.a, cell.b)]
-    return _Cell(ends[0], ends[1], [], cell.wraps).condition(x)
+    """The condition of the cell on ``x``, its ends restored; an end
+    ``N/D`` with ``D`` in the parameters is compared as ``D*x`` with ``N``
+    (the relation turned when ``D < 0`` in the region), defined at the
+    values of the parameters where ``D`` vanishes (``x < 1/k`` was ``x <
+    zoo`` at ``k = 0``, a cut point of ``sqrt(1 - k**2*x**2)/sqrt(1 -
+    x**2)`` whose case comes first, but whose other conditions are built
+    too when the value is put in)."""
+    a, b = cell.a, cell.b
+    if a is None and b is None:
+        return true
+    if a is None:
+        assert b is not None
+        return _end_relation(x, b, False, constants)
+    if b is None:
+        return _end_relation(x, a, True, constants)
+    if cell.wraps:
+        return or_(_end_relation(x, a, True, constants), _end_relation(x, b, False, constants))
+    return and_(_end_relation(x, a, True, constants), _end_relation(x, b, False, constants))
+
+
+def _end_relation(x: Symbol, end: Expr, above: bool, constants: _Constants) -> Boolean:
+    """``x > end`` (``above``) or ``x < end``, ``end`` a constant of
+    ``constants``, as in :func:`_restored_condition`."""
+    plain = constants.restore(end)
+    if not constants.parameters:
+        return gt(x, plain) if above else lt(x, plain)
+    numerator, denominator = fraction(cancel(end))
+    if not (denominator.free_symbols & set(constants.parameters)) and \
+            not any(denominator.has(symbol) for symbol in constants.squares):
+        return gt(x, plain) if above else lt(x, plain)
+    try:
+        sign = constants.sign(denominator)
+    except (_Split, _SplitOn):
+        sign = None
+    if sign not in (1, -1):
+        return gt(x, plain) if above else lt(x, plain)
+    left = mul(constants.restore(denominator), x)
+    right = constants.restore(numerator)
+    return gt(left, right) if above == (sign == 1) else lt(left, right)
 
 
 def _cell_sign(product: Expr, root: Expr, cell: _Cell, x: Symbol, constants: _Constants) -> Optional[int]:
     """The constant sign of ``product/root`` on the cell (both square
     roots of ``P``)."""
-    values: dict[Basic, Basic] = {}
-    points = _points(cell, values, constants)
-    if points is None or constants.parameters:
+    # (the radicands have constant signs on the cell, for every value of
+    # the parameters in their region: the sign at one point is that of
+    # the whole cell)
+    found = constants.sample(str(product))
+    if found is None:
         return None
-    z1 = reliable_complex(product, _DIGITS, {x: points[1]})
-    z2 = reliable_complex(root, _DIGITS, {x: points[1]})
+    values: dict[Basic, Basic] = {s: v for s, v in found.items()}
+    points = _points(cell, values, constants)
+    if points is None:
+        return None
+    at: dict[Symbol, Expr] = {x: points[1]}
+    for s, v in found.items():
+        at[s] = v
+    z1 = reliable_complex(product, _DIGITS, at)
+    z2 = reliable_complex(root, _DIGITS, at)
     if z1 is None or z2 is None or abs(z2) < 1e-20:
         return None
     ratio = z1 / z2
@@ -1630,3 +2404,83 @@ def _cell_sign(product: Expr, root: Expr, cell: _Cell, x: Symbol, constants: _Co
     if abs(ratio + 1) < 1e-15:
         return -1
     return None
+
+
+#: the functions ``T`` of :func:`elliptic_by_parts`, whose derivatives are
+#: algebraic
+_PARTS: Final[tuple[type[Basic], ...]] = (Asin, Acos, Atan, Acot, Asinh, Acosh, Atanh, Acoth, Log)
+
+
+def _is_algebraic(e: Basic, x: Symbol) -> bool:
+    """Whether ``e`` is built from ``x`` and constants by sums, products
+    and rational powers."""
+    if not e.has(x):
+        return True
+    if e == x:
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(_is_algebraic(arg, x) for arg in e.args)
+    if isinstance(e, Pow):
+        return isinstance(e.exp, Rational) and _is_algebraic(e.base, x)
+    return False
+
+
+def elliptic_by_parts(f: ExprLike, x: Symbol, assumptions: Assumptions = None) -> Optional[Expr]:
+    """The antiderivative of ``A(x)*T(u(x))`` by parts, ``T`` an inverse
+    trigonometric or hyperbolic function or ``log``, when ``A`` has an
+    algebraic antiderivative ``G`` and ``G*T(u)'`` an elliptic one ``H``
+    (:func:`elliptic_antiderivative`): ``G*T(u) - H``. ``None`` otherwise.
+
+    ``sqrt(x)*asin(x)`` (integration round 32, task EL) is
+    ``2*x**(3/2)*asin(x)/3`` minus the integral of
+    ``2*x**(3/2)/(3*sqrt(1 - x**2))``, an elliptic one: the answer is a
+    ``Piecewise`` by the intervals of that integral, right on each of them
+    (``(0, 1)``, and ``(-oo, -1)`` where the integrand is real too), not
+    on ``(-1, 0)`` and ``(1, oo)`` where it is not real (the convention of
+    :func:`elliptic_antiderivative`: right where the radicand of ``H`` is
+    positive). The derivative is checked at real points.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import asin, sqrt
+    >>> from sympy_extras.integrals.elliptic_indefinite import elliptic_by_parts
+    >>> x = symbols('x')
+    >>> elliptic_by_parts(sqrt(x)*asin(x), x)
+    2*x**(3/2)*asin(x)/3 - Piecewise((-4*sqrt(-x**3 + x)/9 + 2*sqrt(2)*elliptic_f(asin(sqrt(2)*sqrt(x/(x + 1))), 1/2)/9, (x > 0) & (x < 1)), (4*sqrt(-x**3 + x)/9 - 2*sqrt(2)*elliptic_f(asin(sqrt(2)*sqrt(-1/(x - 1))), 1/2)/9, True))
+    """
+    from sympy_extras._numeric import reliable_complex as value_of
+    from .indefinite import indefinite_integral
+    from .integral import is_unevaluated
+    e = to_expr(f)
+    factors = Mul.make_args(e)
+    candidates = [part for part in factors if isinstance(part, _PARTS) and part.has(x)]
+    if len(candidates) != 1:
+        return None
+    T = candidates[0]
+    argument = T.args[0]
+    if not isinstance(argument, Expr) or not _is_algebraic(argument, x):
+        return None
+    A = cancel(e / T)
+    if not _is_algebraic(A, x):
+        return None
+    G = attempt(lambda: indefinite_integral(A, x, assumptions), _budget(), native=True)
+    if G is None or is_unevaluated(G) or not _is_algebraic(G, x):
+        return None
+    rest = G * T.diff(x)
+    H = elliptic_antiderivative(rest, x, assumptions)
+    if H is None:
+        return None
+    F = G * T - H
+    # the derivative checked at real points where the integrand is real
+    # (G comes from another method)
+    derivative = F.diff(x)
+    checked = 0
+    for k in range(-40, 41, 3):
+        point = Rational(k, 8) + Rational(1, 53)
+        expected = value_of(e, 30, {x: point})
+        if expected is None or abs(expected.imag) > 1e-20 * max(1.0, abs(expected.real)):
+            continue
+        got = value_of(derivative, 30, {x: point})
+        if got is None or abs(got - expected) > 1e-12 * max(1.0, abs(expected)):
+            return None
+        checked += 1
+    return F if checked else None

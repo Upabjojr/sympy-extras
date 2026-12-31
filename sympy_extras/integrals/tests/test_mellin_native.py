@@ -133,8 +133,9 @@ def test_scale_conditions() -> None:
     found = mellin_kernel(sin(a * x), x)
     assert found is not None
     q = found.quotient(element(a, Reals))
-    assert q.condition == S.true and q.constant == sqrt(pi) * a / (2 * Abs(a))
-    assert q.bases[-1][0] == Abs(a)
+    assert q.condition == S.true and q.constant == sqrt(pi) * a / (2 * sqrt(a**2))
+    # |a|**(-s) written (a**2)**(-s/2) (integration round 32, task MG1)
+    assert q.bases[-1] == (a**2, -S.Half)
 
 
 def _quadrature(f: Callable[[mpmath.mpf], mpmath.mpf], point: float, cuts: list[object]) -> complex:

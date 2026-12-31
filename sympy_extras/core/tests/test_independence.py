@@ -1145,7 +1145,7 @@ p = decompose_integrand(x*besselk(Integer(0), x)**2, x)
 assert [m.kernel.name for m in p.matches] == ['besselk*besselk']
 assert [m.kernel.name for m in decompose_integrand(erfc(x), x, 'lower').matches] == ['erfc', 'theta(1 - x)']
 q = mellin_kernel(sin(a*x), x).quotient(element(a, Reals))
-assert q.bases[-1][0] == Abs(a)
+assert q.bases[-1] == (a**2, -S.Half)  # the sign of an odd kernel as a/sqrt(a**2) (round 32, MG1)
 q = GammaQuotient(1, [(2, -1)], [(0, S.One)], [], 0, oo).compose(1, -2)
 assert str(q.as_expr(s)) == '2**(2*s)*gamma(1 - 2*s)/2' and q.strip == (-oo, S.Half)
 assert all(poles_separated(k.quotient) for k in KERNELS.values())

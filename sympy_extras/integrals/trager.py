@@ -43,11 +43,22 @@ three steps of Trager's algorithm on the curve `w^2 = Q(x)`
    times the denominator by Mazur's theorem, and its failure proves the
    integral not elementary.
 
-Integrands with parameters go through the Hermite reduction only;
-residues which are not rational multiples of one another are treated as
-independent classes (which may miss an elementary integral when three
-or more residues are linearly dependent over the rationals, but never
-returns a wrong value: every antiderivative is verified numerically).
+Residues which are not rational multiples of one another are first
+treated as independent classes. When that leaves the integral undecided
+(a class without a function within twelve multiples, residues dependent
+over the rationals), the remainder, rational coefficients, goes to the
+algorithm of the roots of index `n` below with `n = 2`
+(:func:`_square_root_as_index_two`): Trager's general form over a basis
+of the span of the residues, with the orders of the divisors found by
+their reductions modulo primes, which decides the torsion. The closed
+forms of the residues there have ten seconds (fields of degree twelve
+from nested radicals); residues without closed forms in a field of degree
+at most twelve are taken over the exact splitting field of the residue
+polynomial (:func:`_splitting_verdict`, degree at most 24), where a divisor
+which is not torsion, or a torsion one with a nonzero differential of the
+first kind, proves the integral nonelementary. Integrands with
+parameters go through the Hermite reduction, and their logarithmic part
+through the general curves.
 
 **Roots of index** `n \geq 3`, `y = P^{1/n}` with `P` squarefree over the
 rationals, are integrated by components: `\{1, y, \ldots, y^{n-1}\}` is
@@ -225,7 +236,8 @@ from sympy_extras.simplify.radsimp import fraction
 from .logsums import (lifted, logarithm_sum, poly_expr, root_field, rootsum_choice, rootsum_form, smallest_scaling,
                       trace_of_fraction, written_explicitly)
 
-__all__ = ['trager_antiderivative', 'trager_reduce', 'hermite_reduce_algebraic', 'is_nonelementary_algebraic']
+__all__ = ['trager_antiderivative', 'trager_reduce', 'hermite_reduce_algebraic', 'is_nonelementary_algebraic',
+           'rootsum_antiderivative']
 
 T = TypeVar('T')
 U = TypeVar('U')
@@ -1401,8 +1413,64 @@ def _integrate_over(F: _Field[T], parsed: _Parsed, x: Symbol, logarithms: bool) 
         return _Result(x, radical.P_expr, radical.d_expr, Q_expr, rational_part, rational_logs, terms, [], remainder,
                        False if r.is_zero else None)
     logs, remainder, nonelementary, generators = _logarithmic_part(F, reduction, Q, x, remainder, radical.w)
+    if nonelementary is None and F.rationals and not remainder.is_zero():
+        # undecided: the remainder as the differential of index two on
+        # w**2 == Q, where the torsion of the residue divisors is decided by
+        # their reductions modulo primes (_logarithms_index_n)
+        rationals = _rationals()
+        Q_rational = rationals.poly(Q)
+        found = attempt(lambda: _square_root_as_index_two(remainder, Q_rational, x, radical.w), _FIELD_SECONDS * 15,
+                        native=True)
+        if found is not None and found[0] is not None:
+            logs = logs + [_ExpressionTerm(found[0], radical.w)]
+            remainder, nonelementary = _Pair(_ZERO, _ZERO, Q_expr, x), False
+        elif found is not None and found[1] is True:
+            nonelementary = True
     return _Result(x, radical.P_expr, radical.d_expr, Q_expr, rational_part, rational_logs, terms, logs, remainder,
                    nonelementary, generators)
+
+
+def _square_root_as_index_two(remainder: _Pair, Q: DensePoly[Fraction], x: Symbol, w: Expr
+                              ) -> tuple[Optional[Expr], Optional[bool]]:
+    """The logarithmic part of the reduced differential ``a1*w dx``
+    (``remainder``, simple poles at the finite points, ``w**2 == Q``
+    squarefree over the rationals) by the algorithm of the roots of index
+    ``n`` with ``n = 2`` (:func:`_logarithms_index_n`): over a basis of the
+    span of the residues over the rationals, each divisor ``D_j`` is
+    proved torsion or not by its reductions modulo primes of the field of
+    the residues (their orders, found by the linear algebra or by the
+    arithmetic of the divisor classes over ``GF(p)``, are those of
+    ``D_j`` when it is torsion: Katz), without the bound of twelve
+    multiples of the square-root path. ``(logs, False)`` with the
+    logarithms in ``w``, ``(None, True)`` when the integral is proved not
+    elementary, ``(None, None)`` when it stays undecided."""
+    reduced = _hermite_index_n(remainder.a1, Q, 2, 1, x)
+    if reduced is None:
+        # a pole of order two or more at infinity which no function of
+        # the curve removes (Trager)
+        return None, True
+    terms, M, D = reduced
+    y = sqrt(Q.to_expr())
+    exact: Expr = add(*[S_.to_expr() / T_.to_expr() * y for S_, T_ in terms])
+    if M.is_zero:
+        found: Optional[Expr] = exact
+        verdict: Optional[bool] = False
+    else:
+        logs, verdict = _logarithms_index_n(M, D, Q, 2, 1, x)
+        found = None if logs is None else exact + logs
+    if found is None:
+        return None, verdict
+    return _in_the_radical(found, Q.to_expr(), w), False
+
+
+def _in_the_radical(e: Expr, Q: Expr, w: Expr) -> Expr:
+    """``e`` with the powers ``Q**(j/2)`` written in ``w``, ``w**2 == Q``
+    (``Q**(j/2) = Q**((j - 1)/2)*w`` for odd ``j``)."""
+    rule: dict[Basic, Basic] = {}
+    for node in _pows(e):
+        if node.base == Q and isinstance(node.exp, Rational) and node.exp.q == 2:
+            rule[node] = mul(pow(Q, Rational(node.exp.p - 1, 2)), w)
+    return _replaced(e, rule)
 
 
 #: the logarithmic terms (expressions), the remainder, the decision and
@@ -1434,7 +1502,18 @@ def _logarithmic_part(F: _Field[T], reduction: _Reduction[T], Q: DensePoly[T], x
             explicit, sums, contribution, sums_undecided = found
             R = F.poly(explicit)
             remainder = remainder - contribution
-    logs, remainder, decision, generators = _explicit_logarithms(F, reduction, Q, x, remainder, w, R, z)
+    if F.rationals:
+        # the closed forms of the residues can be slow (fields of degree 12
+        # from nested radicals, expressions expanded in their generator):
+        # beyond the budget the integral is left undecided here, and
+        # decided by the reductions of the divisors over the splitting field
+        # of the residues (_square_root_as_index_two)
+        undecided: _Logs = ([], remainder, None, [])
+        closed = attempt(lambda: _explicit_logarithms(F, reduction, Q, x, remainder, w, R, z), _FIELD_SECONDS * 5,
+                         native=True)
+        logs, remainder, decision, generators = closed if closed is not None else undecided
+    else:
+        logs, remainder, decision, generators = _explicit_logarithms(F, reduction, Q, x, remainder, w, R, z)
     if F.rationals and any(term.coefficient.has(I) or term.u.has(I) or term.v.has(I) or term.denominator.has(I)
                            for term in logs):
         logs = _real_logarithms_of(logs, _rationals().poly(Q), w, x)
@@ -2955,7 +3034,9 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
     for value in norms:
         root = _preferably_real_root(value, n, z)
         if root is None:
-            return None, None
+            # the residues are not written in radicals (the square roots
+            # of irrational norms, for n = 2)
+            return _over_the_roots(M, D, P, n, k, x, R)
         principal_roots.append(root)
         generators.append(root)
     kappa = _residue_at_infinity(M, D, P, n, k) if at_infinity else Fraction(0)
@@ -2965,14 +3046,14 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
         if s0 is None:
             return None, None
         generators.append(s0)
-    distinct = sorted({g for g in generators if not isinstance(g, Rational)}, key=str)
+    distinct = sorted({g for g in generators if not isinstance(g, Rational)}, key=str) or [_ONE]
     N = attempt(lambda: _NumberField(distinct, _INDEX_N_FIELD_DEGREE), _FIELD_SECONDS, native=True)
     if N is None or N.degree > _INDEX_N_FIELD_DEGREE:
         return _over_the_roots(M, D, P, n, k, x, R) if R.degree >= 1 else (None, None)
     L = _algebraic(N)
     K = N.field
     M_, D_, P_ = L.poly(M), L.poly(D), L.poly(P)
-    zeta_ = N.coordinates[zeta]
+    zeta_ = L.element(zeta) if isinstance(zeta, Rational) else N.coordinates[zeta]
     rhos = [L.element(root) if isinstance(root, Rational) else N.coordinates[root] for root in principal_roots]
     found_places = _finite_places(M_, D_, P_, n, k, rhos, zeta_)
     if found_places is None:
@@ -3017,15 +3098,134 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
 def _over_the_roots(M: DensePoly[Fraction], D: DensePoly[Fraction], P: DensePoly[Fraction], n: int, k: int,
                     x: Symbol, R: DensePoly[Fraction]) -> tuple[Optional[Expr], Optional[bool]]:
     """The result of :func:`_logarithms_index_n` when the field of all the
-    residues is too large: the logarithmic part as sums over the roots of
-    the residues (:func:`_sums_index_n`), or the verdict of one orbit of
-    places (:func:`_orbit_verdict`)."""
+    residues is too large or not written in radicals: the logarithmic part
+    as sums over the roots of the residues (:func:`_sums_index_n`), or the
+    verdict of one orbit of places (:func:`_orbit_verdict`), or that of all
+    the residues over their splitting field (:func:`_splitting_verdict`)."""
     sums = attempt(lambda: _sums_index_n(M, D, P, n, k, x, R), _FIELD_SECONDS * 15, native=True)
     if sums is not None and sums.found is not None:
         return sums.found, False
     if sums is not None and sums.nonelementary:
         return None, True
-    return None, _orbit_verdict(M, D, P, n, k, x, R)
+    verdict = _orbit_verdict(M, D, P, n, k, x, R)
+    if verdict is not None:
+        return None, verdict
+    found = attempt(lambda: _splitting_verdict(M, D, P, n, k, x, R), _FIELD_SECONDS * 15, native=True)
+    return None, True if found is True else None
+
+
+#: the largest degree of the splitting field of the residues in
+#: :func:`_splitting_verdict`
+_SPLITTING_FIELD_DEGREE: Final[int] = 24
+
+
+def _splitting_field(polynomials: list[list[Fraction]], bound: int) -> Optional[AlgebraicField]:
+    """The splitting field over the rationals of the product of
+    ``polynomials`` (rational coefficients, highest degree first), built
+    exactly by primitive elements (:func:`~sympy_extras.polys.puiseux.adjoin_root`:
+    no root is evaluated numerically), as a field whose elements have no
+    sign (:class:`_UnorderedField`); ``None`` when its degree exceeds
+    ``bound``."""
+    from sympy_extras.polys.puiseux import RATIONALS, adjoin_root, factor_over
+    K = RATIONALS
+    for f in polynomials:
+        while True:
+            factors = [g for g, _ in factor_over(K, [K.from_rational(c) for c in f]) if len(g) > 2]
+            if not factors:
+                break
+            g = min(factors, key=len)
+            if K.degree * (len(g) - 1) > bound:
+                return None
+            K, _, _ = adjoin_root(K, g)
+    if K.degree == 1:
+        return None
+    return _UnorderedField(list(K.minpoly), K.alpha_expr)
+
+
+def _roots_in(K: AlgebraicField, f: list[Fraction]) -> list[Number]:
+    """The roots in ``K`` of the polynomial ``f`` with rational
+    coefficients (those of its linear factors over ``K``)."""
+    from sympy_extras.polys.puiseux import factor_over
+    return [K.neg(K.quo(g[1], g[0])) for g, _ in factor_over(K, [K.from_rational(c) for c in f]) if len(g) == 2]
+
+
+def _splitting_verdict(M: DensePoly[Fraction], D: DensePoly[Fraction], P: DensePoly[Fraction], n: int, k: int,
+                       x: Symbol, R: DensePoly[Fraction]) -> Optional[bool]:
+    """The verdict on ``M*y**k/(D*P) dx`` on ``y**n == P`` over the splitting
+    field ``K`` of the residues (degree at most :data:`_SPLITTING_FIELD_DEGREE`),
+    when they have no closed form or their field is too large for the
+    closed forms: the places of :func:`_finite_places` and
+    :func:`_infinite_places` over ``K``, Trager's divisors over a basis of
+    the rational span of all the residues (:func:`_basis_logarithms`, the
+    orders of :class:`_TorsionSearch`). ``True`` when one of them is proved
+    not torsion, or every one is torsion and a nonzero differential of the
+    first kind is left (Risch, Trager); ``False`` when the logarithmic
+    derivatives found account for the whole differential (elementary,
+    without the expressions of the logarithms over ``K``); ``None``
+    otherwise.
+
+    The residues at the places above the roots of ``D`` are the roots of
+    ``R(t**n)`` (``R`` the polynomial of their ``n``-th powers), those at
+    infinity ``-(s*zeta**l)**k*kappa`` with ``s**n == lc(P)``: ``K`` is the
+    splitting field of ``R(t**n)*(t**n - lc(P))*(t**n - 1)``, which
+    contains them all and the ``n``-th roots of unity, so that no residue
+    is left out of the span (a basis of a smaller span would decide
+    nothing)."""
+    polynomials: list[list[Fraction]] = []
+    _, factors = R.factor_list()
+    for f, _ in factors:
+        if f.degree >= 1 and f.TC != 0:
+            stretched = [Fraction(0)] * (n * f.degree + 1)
+            for i, c in enumerate(f.rep):
+                stretched[i * n] = c
+            polynomials.append(stretched)
+    kappa = _residue_at_infinity(M, D, P, n, k) if P.degree % n == 0 else Fraction(0)
+    if kappa != 0:
+        polynomials.append([Fraction(1)] + [Fraction(0)] * (n - 1) + [-P.LC])
+    polynomials.append([Fraction(1)] + [Fraction(0)] * (n - 1) + [Fraction(-1)])
+    K = _splitting_field(polynomials, _SPLITTING_FIELD_DEGREE)
+    if K is None:
+        return None
+    unity = _roots_in(K, [Fraction(1)] + [Fraction(0)] * (n - 1) + [Fraction(-1)])
+    zeta = next((r for r in unity if all(K.pow(r, d) != K.one for d in range(1, n) if n % d == 0)), None)
+    if zeta is None:
+        return None
+    rhos: list[Number] = []
+    norms: list[Number] = []
+    for stretched in polynomials[:len(polynomials) - (2 if kappa != 0 else 1)]:
+        for rho in _roots_in(K, stretched):
+            norm = K.pow(rho, n)
+            if norm not in norms:
+                norms.append(norm)
+                rhos.append(rho)
+    M_, D_, P_ = (DensePoly([K.from_rational(c) for c in p.rep], K, x) for p in (M, D, P))
+    finite = _finite_places(M_, D_, P_, n, k, rhos, zeta)
+    if finite is None:
+        return None
+    infinite: list[_PlaceAtInfinity[Number]] = []
+    if kappa != 0:
+        s = next(iter(_roots_in(K, polynomials[-2])), None)
+        if s is None:
+            return None
+        infinite = _infinite_places(s, K.from_rational(kappa), n, k, zeta, K)
+    if not finite and not infinite:
+        return None
+    search = _TorsionSearch(finite, infinite, K, P, n, x)
+    residues = [place.rho for place in finite] + [point.rho for point in infinite]
+    basis = _basis_logarithms(finite, infinite, _number_vectors(residues, K), P_, n, x, search)
+    if basis is None:
+        return None
+    logs, torsion = basis
+    if torsion is False:
+        # a divisor of the basis is not principal at any of its possible
+        # orders: not torsion, the integral is not elementary
+        return True
+    if torsion is None:
+        return None
+    difference = _logarithmic_difference(logs, M_, D_, P_, n, k, x)
+    if any(c.numer for c in difference):
+        return True if _is_first_kind(difference, P_, n) else None
+    return False
 
 
 #: the largest degree of the field of one orbit of residues in
@@ -3878,6 +4078,9 @@ def _preferably_real_root(value: Expr, n: int, z: Symbol) -> Optional[Expr]:
             return None
         candidates = sorted((r for r in found if isinstance(r, Expr)), key=str)
     else:
+        imaginary = _root_of_imaginary(value, n, z)
+        if imaginary is not None:
+            return imaginary
         binomial = _binomial_roots(value, n, z) if n != 2 else None
         if binomial is None:
             return None
@@ -3886,6 +4089,36 @@ def _preferably_real_root(value: Expr, n: int, z: Symbol) -> Optional[Expr]:
         if root.is_real is True:
             return root
     return candidates[0]
+
+
+def _root_of_imaginary(value: Expr, n: int, z: Symbol) -> Optional[Expr]:
+    """A root of ``z**n - c*I`` (``value``, ``c`` real and nonzero) written
+    with real radicals and ``I``: ``|c|**(1/n)*u`` with ``u =
+    exp(+-I*pi/(2*n))`` in closed form (a root of ``z**(4*n) - 1``), so that
+    the expressions in the field of the residues separate into real and
+    imaginary parts (``I**(1/3)`` is ``(sqrt(3) + I)/2``); ``None`` when
+    ``value`` is not of that form or the root of unity has no closed
+    form."""
+    c = expand(value * -I)
+    if c.free_symbols or c.has(I) or not c.is_real:
+        return None
+    sign_ = numeric_value(c, 80)
+    if sign_ is None or abs(sign_) < 1e-10:
+        return None
+    positive = mpmath.re(sign_) > 0
+    unity = roots(pow(z, Integer(4 * n)) - 1, z)
+    if not isinstance(unity, dict) or sum(unity.values()) != 4 * n:
+        return None
+    target = mpmath.exp((1 if positive else -1) * mpmath.mpc(0, 1) * mpmath.pi / (2 * n))
+    for u in unity:
+        if not isinstance(u, Expr):
+            continue
+        # (the roots of unity of order 4*n are at least pi/(2*n) apart)
+        numeric = numeric_value(u, 80)
+        if numeric is not None and abs(numeric - target) < 1e-10:
+            modulus = c if positive else -c
+            return expand_mul(pow(modulus, Rational(1, n)) * u)
+    return None
 
 
 def _primitive_root_of_unity(n: int, z: Symbol) -> Optional[Expr]:
@@ -4680,6 +4913,54 @@ def trager_antiderivative(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None
         return _trager_antiderivative(f_, x, _curve_reduce)
 
 
+def rootsum_antiderivative(f: ExprLike, x: Symbol) -> Optional[Expr]:
+    """The antiderivative of :func:`trager_antiderivative` of ``f``, a
+    rational function of ``x`` and of the square root of a polynomial of
+    degree one or two with rational coefficients, when its logarithmic
+    part is a sum over the roots of a residue polynomial (a ``RootSum``,
+    ``docs/conventions.md``, "Logarithmic parts of algebraic integrals");
+    ``None`` otherwise, and without trying when no irreducible factor of
+    degree three or more of the denominator of ``f`` is prime to the
+    radicand (the residues are then rational or quadratic).
+
+    The integrals of these radicands are also found by the Euler
+    substitutions of :mod:`sympy_extras.integrals.radicals`, which write
+    the roots of the residue polynomial by Cardano's formulas (nested
+    complex radicals, slow to check): the sum over the roots is the
+    form of the algebraic integrals of the library, found in a fraction of
+    a second.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import sqrt
+    >>> from sympy_extras.integrals.trager import rootsum_antiderivative
+    >>> x = symbols('x')
+    >>> rootsum_antiderivative(1/((x**3 - 2)*sqrt(x**2 + 1)), x)
+    RootSum(58320*_t**6 - 3888*_t**4 + 108*_t**2 - 1, Lambda(_t, _t*log((-19440*_t**5 + 756*_t**3 - 6*_t*x - 12*_t + sqrt(x**2 + 1))/(-3240*_t**4 + 216*_t**2 + x - 4))/2))
+    >>> rootsum_antiderivative(1/((x**2 - 2)*sqrt(x**2 + 1)), x) is None
+    True
+    """
+    from sympy_extras.polys.rootoftools import RootSum
+    f_ = to_expr(f)
+    parsed = _parse(f_, x)
+    if parsed is None or [s for s in _symbols(f_) if s != x]:
+        return None
+    rationals = _rationals()
+    try:
+        radicand = rationals.from_expr(parsed.base, x)
+        denominators = [rationals.from_expr(fraction(cancel(part))[1], x) for part in (parsed.A, parsed.B)]
+    except ValueError:
+        return None
+    if radicand.degree not in (1, 2):
+        return None
+    if not any(factor_.degree >= 3 and factor_.gcd(radicand).degree == 0
+               for denominator in denominators for factor_, _ in denominator.factor_list()[1]):
+        return None
+    found = trager_antiderivative(f_, x)
+    if found is None or not found.has(RootSum):
+        return None
+    return found
+
+
 def _trager_antiderivative(f: Expr, x: Symbol, curve: CurveReducer) -> Optional[Expr]:
     found = _trager_reduce(f, x, curve)
     if found is None:
@@ -4724,17 +5005,16 @@ def is_nonelementary_algebraic(f: ExprLike, x: Symbol) -> Optional[bool]:
     two or more at infinity (which no function of the field removes),
     on a curve of genus one over the rationals with rational residues
     when the residue divisor is not torsion (Mazur's bound), and on a
-    curve ``y**n == P`` (``n >= 3``) when a residue divisor is proved not
+    curve ``y**n == P`` (``n >= 2``) when a residue divisor is proved not
     torsion by the reductions of the curve modulo primes or a
     differential of the first kind is left (see the module docstring),
     for the generic values of the parameters when there are some (proved
     at one value where the curve and the residues have good reduction,
     see :func:`_parametric_component` and ``docs/conventions.md``);
     ``False`` when an antiderivative is found; ``None`` when the question
-    is not settled (residues linearly dependent over the rationals on a
-    square root of higher genus, the logarithmic part of a parametric
-    integrand, fields of residues too large) or ``f`` is not such a
-    function.
+    is not settled (orders of the reductions not computed, the
+    logarithmic part of a parametric integrand, fields of residues too
+    large) or ``f`` is not such a function.
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import sqrt
@@ -4747,6 +5027,13 @@ def is_nonelementary_algebraic(f: ExprLike, x: Symbol) -> Optional[bool]:
     >>> is_nonelementary_algebraic(x/sqrt(x**3 + 1), x)
     True
     >>> is_nonelementary_algebraic((2*x**2 + 1)/((x**2 + 1)*sqrt(x**4 + x**2 + 1)), x)
+    True
+
+    The divisor of the residues ``+-1/sqrt(2)`` of ``1/((x - 1)*sqrt(x**3 +
+    1))`` is not torsion (its reductions modulo primes of ``QQ(sqrt(2))``
+    have different orders):
+
+    >>> is_nonelementary_algebraic(1/((x - 1)*sqrt(x**3 + 1)), x)
     True
 
     On ``y**3 == x**3 + x + 1`` the residue divisor of ``1/(x*y)`` is not

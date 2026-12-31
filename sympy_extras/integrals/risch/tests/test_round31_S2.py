@@ -170,8 +170,10 @@ def test_undecided() -> None:
     # all
     result = li_integrate(x**x/log(x), x)
     assert result.verdict == 'undecided' and result.antiderivative is None
-    # parameters: Ei(a*x) is wrong at a == 0
-    result = li_integrate(exp(a*x)/x, x)
+    # parameters: no 'none' (li(x) at a == 0); since integration round 32,
+    # task PL, the generic answers are given with the cases of the special
+    # values (test_round32_PL.py)
+    result = li_integrate(exp(a*x)/log(x), x)
     assert result.verdict == 'undecided' and 'parameter' in result.reason
     # arc-tangents
     assert li_integrate(exp(x)*atan(x), x).verdict == 'undecided'

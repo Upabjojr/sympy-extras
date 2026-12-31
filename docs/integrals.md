@@ -402,6 +402,37 @@ ConditionalValue(2*atan((q - 1)*tan(1/2)/sqrt(q**2 - 1))/sqrt(q**2 - 1))
 
 ```
 
+Over the real line, and over `(0, oo)` for an even integrand, a rational
+function times a product of `exp(I*k*x + c)`, `sin` and `cos` of affine
+arguments (and their powers) is a sum of exponentials, each closed in its
+own half plane by Jordan's lemma. Real poles are allowed where the whole
+integrand is regular: the line is indented above them, which makes every
+term an ordinary contour integral (no principal values). A frequency of
+undecided sign splits the value into its cases, joined into `sign` and
+`Abs` when they allow it, and a parameter of a frequency which is not known
+to be real gets the condition that it is (the integral diverges
+otherwise). Rational functions whose poles move between the half planes
+with the parameters (complex parameters included) get the cases of the
+signs of the imaginary parts of the poles, and `log(x)**n` times a
+rational function over `(0, oo)` is either `0` by the substitution
+`x -> 1/x` or the keyhole with `log(z)**(n + 1)`:
+
+```python
+>>> from sympy_extras.core import I, Symbol, oo
+>>> from sympy_extras.functions import exp, log, sin
+>>> from sympy_extras.integrals.residues import residue_integral
+>>> s, w, c = Symbol('s'), Symbol('w'), Symbol('c')
+>>> residue_integral(exp(-I*s)*sin(s)/(s**2 + 1), s, -oo, oo)
+ConditionalValue(I*pi*(1 - exp(2))*exp(-2)/2)
+>>> residue_integral(sin(w*s)/s, s, 0, oo)
+ConditionalValue(pi*sign(w)/2, Contains(w, Reals))
+>>> residue_integral(1/(s**2 + w**2), s, -oo, oo)
+ConditionalValue(Piecewise((pi/w, re(w) > 0), (-pi/w, re(w) < 0)), (re(w) > 0) | (re(w) < 0))
+>>> residue_integral(log(s)/(s**2 - c*s + 1), s, 0, oo, [c > -2, c < 2])
+ConditionalValue(0)
+
+```
+
 `floor`, `ceiling` and `frac` of a function of the variable are
 integrated piece by piece between the points where their argument takes
 an integer value.
@@ -454,6 +485,43 @@ The driver tries, after the Mellin method and the residues:
   transforms), each piece transformed by the other methods. The module
   is native, on the core; `sympy_extras.integrals.laplace_sympy` is its
   face on SymPy objects.
+- **Families of symbolic order** (`sympy_extras.integrals.symbolic_order`):
+  `C*x**beta*exp(-p*x)*F(x)` over `(0, oo)` for `F` a Hermite or Laguerre
+  polynomial of symbolic degree (`hermite(2*n, sqrt(t))`, A&S 29.3.46), a
+  Bessel function `J` or `I` of any order (A&S 29.3.50-29.3.53 with a
+  symbolic order) or a product of two of one argument (DLMF 10.8.3,
+  `besseli(1/2, t)**2`), a Bessel `Y` or `K` of order `n + 1/2` (`K` a
+  terminating series in `1/x`), integrated termwise as a hypergeometric
+  series and closed by `hyperexpand`; and `sin(a*t)**m`, `sinh`, `cos`, `cosh` with a
+  symbolic integer `m >= 0`, a binomial sum of exponentials summed by the
+  Chu–Vandermonde identity: `(2n)!/(4**n*s*rf(1 + I*s/(2*a), n)*rf(1 -
+  I*s/(2*a), n))` for `sin(a*t)**(2*n)`. The conditions are those of
+  convergence, the boundary of the half plane in `p` left out
+  (`conventions.md`, "Laplace transforms of families of symbolic order").
+  `elementary_bessel` writes the Bessel functions of half-odd-integer order
+  as elementary functions on the principal branches. Native, on the core.
+- **Plain parameters** (`sympy_extras.integrals.plainparameters`), tried
+  by `conditional_integral` when a parameter not known to be real occurs
+  in the exponents, the exact rules before the other methods and the
+  continuation after them: sums of `x**alpha*log(x)**m*exp(beta*x)` over
+  `(0, oo)` by `Gamma(alpha + 1)*(-beta)**(-alpha - 1)` and its derivatives
+  in `alpha` (the terms which cancel at 0 expanded together, the limit at
+  the poles of the gamma functions which cancel: Frullani's integrals),
+  Gaussians times polynomials by completing the square, exponentials of
+  exponentials by `w = exp(u)`, and other integrands `h*exp(p*g)` with `g`
+  real by the value for a positive `p` continued analytically to the tube
+  of the complex `p` where it is proved analytic (`exp(-t*cosh(x))` is
+  `besselk(0, t)` for `re(t) > 0`). The condition is the open region of
+  absolute convergence, written with `re` and `im` (`conventions.md`,
+  "Plain parameters in the conditions of definite integrals"). The module
+  is native.
+- **Ends not known to be real** (`sympy_extras.integrals.segments`): the
+  integral along the straight segment; rational integrands by partial
+  fractions with the logarithms `log((b - r)/(a - r))`, right exactly where
+  the segment avoids the pole `r`, and the values of the other methods
+  under the condition that the segment avoids the singular points of the
+  integrand, checked by quadrature along it (`conventions.md`, "Ends not
+  known to be real"). The module is native.
 - **More contours** (`sympy_extras.integrals.contours`): the rectangle of
   height `2*pi/c` for `x**n*exp(k*x)*R(exp(c*x))` over the real line
   (`x**2/cosh(x)` is `pi**3/4`, `exp(a*x)/(1 + exp(x))` is `pi/sin(pi*a)`),
@@ -463,6 +531,21 @@ The driver tries, after the Mellin method and the residues:
   theorem integrators it builds on (`sympy_extras.integrals.residues`)
   are native, on the core; `contours_sympy` and `residues_sympy` are
   their faces on SymPy objects.
+- **Cauchy principal values** (`sympy_extras.integrals.principalvalues`,
+  `cauchy_principal_value`): the limit of the integral with symmetric holes
+  around the poles inside the range, and over the real line the symmetric
+  limit at infinity. Rational functions over any segment (complex and
+  symbolic ends, the straight path), the line and half lines by their
+  partial fractions and the half residues of the indented contour; sums of
+  rational functions times `exp(I*k*x)` (sines, cosines) by Jordan's lemma,
+  the even orders of the Laurent expansions checked to cancel between the
+  terms (`sin(x)**2/x**2`, `exp(I*x)*sin(x)/x` is `pi/2`,
+  `cos(a*x)/(b**2 - x**2)` is `pi*sin(a*b)/b`); an antiderivative with the
+  symmetric limits; the poles subtracted and the regular part integrated
+  by `definite_integral`. Opt-in: `definite_integral` leaves these
+  integrals unevaluated (`docs/conventions.md`, "Principal values"). The
+  module is native, on the core; `principalvalues_sympy` is its face on
+  SymPy objects.
 - **Frullani's theorem and Glasser's master theorem**
   (`sympy_extras.integrals.transformations`): `(f(a x) - f(b x))/x` over
   `(0, oo)` is `(f(0) - f(oo)) log(b/a)`, and `F(x - sum(a_i/(x - b_i)))`
@@ -495,6 +578,25 @@ The driver tries, after the Mellin method and the residues:
   the negative axis), `(x - x**2)**k` as `x**k (1 - x)**k`. The squares
   are rewritten before the other methods, the rest after those which read
   a radicand whole (the radical table, the elliptic reductions).
+- **Real parts, absolute values, principal branches and segments**
+  (`sympy_extras.integrals.realparts`, native): an integrand with `re`,
+  `im`, `conjugate`, `Abs`, `sign` or `arg` of a complex function, a
+  principal power or logarithm of a negative or complex base, or an
+  inverse trigonometric function of a trigonometric one, is rewritten on
+  each piece of the range cut at the real zeros and poles of its real
+  factors: each complex base is put in the polar form `c*prod(F_i**k_i)`
+  with real `F_i` of constant sign, whose phase is then constant, so that
+  `B**s = |c|**s*prod(|F_i|**(k_i*s))*exp(I*s*theta)` with `theta` in
+  `(-pi, pi]` (DLMF 4.2), and `re`, `im`, `Abs`, ... of it are read off;
+  the bases with no such form go through their real and imaginary parts.
+  `acos(sin(2*x))`, `atan(tan(x))`, `atan(sin(x)/(cos(x) + 1))` are linear
+  between the multiples of a quarter period, with the zeros of the
+  trigonometric factors found exactly by the Weierstrass substitution.
+  A periodic integrand times a decaying exponential over a half-line is
+  `Integral(f, (x, a, a + T))/(1 - q)` with `f(x + T) = q*f(x)`. Complex
+  ends are joined by the straight segment `x = a + (b - a)*t`. Every
+  piece goes back to the definite integrator, and the value is checked
+  against a quadrature split at the ends of the pieces.
 - **The mean value of a periodic integrand** (`sympy_extras.integrals.periodic`):
   `Integral(f, (x, c, c + 2*pi*k))` is `2*pi*k` times the constant
   Laurent coefficient of `f` written in `z = exp(I*x)`, read off or summed
@@ -621,6 +723,27 @@ The driver tries, after the Mellin method and the residues:
   `sympy_extras.concrete`, or a hypergeometric closed form; the interchange
   is justified by absolute convergence or checked numerically.
   `Integral(log(x)*log(1 - x), (x, 0, 1))` gives `2 - pi**2/6`.
+- **Convergent series as values** (`sympy_extras.integrals.series_values`,
+  native): when no method has a closed form, the integrals whose series of
+  integrated terms converges with a proof of the interchange are given as
+  an unevaluated `Sum` (see `docs/conventions.md`): Bernoulli's
+  `Integral(x**x, (x, 0, 1)) = Sum((-1)**(n + 1)*n**(-n), (n, 1, oo))` and
+  the family `x**beta*log(x)**p*exp(c*x**alpha*log(x)**m)` over `(0, 1)`;
+  `x**beta*exp(Q(x))` over the half lines and the line, the kernel
+  `exp(c_d*x**d)` kept and the exponential of the lower terms expanded
+  (one term, summed into hypergeometric functions by the residue classes
+  of the index; a pair `p*x**i + q*x**(2*i)` by Hermite's generating
+  function: `exp(-x**4 - (1 - x)**2)` over the line is
+  `exp(-1)*Sum(hermite(2*n, 1)*gamma(n/2 + 1/4)/(2*(2*n)!))`).
+- **Even Laurent polynomials times `exp(a*x**2 + b/x**2)`**
+  (`sympy_extras.integrals.gaussian_laurent`, native): the antiderivative
+  in `exp` and the two error functions `erf(alpha*x +- beta/x)`, `alpha**2
+  = -a`, `beta**2 = -b`, the even powers reduced by parts to `x**0` and
+  `x**(-2)`; definite integrals over ranges not containing `0`, with the
+  limits at `0` and infinity (`x**2*exp(x**2 - 1/x**2)` over `(1/2, 1)`,
+  Maxima's 0.1374323924182213). A coefficient `a` or `b` not known to be
+  nonzero gets the case of its value `0` (`erf(beta/x)`, `erf(alpha*x)`,
+  or the Laurent polynomial alone).
 - **Chyzak's algorithm** (`sympy_extras.integrals.dfinite`): creative
   telescoping for D-finite integrands beyond the hyperexponential ones
   (Bessel functions, orthogonal polynomials, their products), by
@@ -722,6 +845,27 @@ The driver tries, after the Mellin method and the residues:
   value (Hardy, *Divergent series*, ch. 4-5). The module is native, on
   the core; `sympy_extras.integrals.summability_sympy` is its face on
   SymPy objects.
+- **Proofs of divergence** (`sympy_extras.integrals.divergence`, native on
+  the core, not a method of the driver: see `conventions.md`, "Proved
+  divergence verdicts"): `integral_divergence(f, (x, a, b), assumptions)`
+  proves that an integral diverges and says where and how (a
+  `Divergence` with the point, the side, the kind `'singularity'`,
+  `'growth'` or `'oscillation'`, the condition on the parameters and the
+  leading behaviour), or gives `None`; it never calls a convergent integral
+  divergent, `sin(x)/x` over `(0, oo)` included. Each end and each
+  singularity inside the range is moved to a tail `Integral(g(u), (u, U,
+  oo))`, `g` is written as a sum of `exp(lam*u)*R(u)` with `R` of leading
+  term `c*u**alpha*log(u)**k`, and the integral diverges exactly when some
+  term has `re(lam) > 0`, or `re(lam) = 0` and `(re(alpha), k) >= (0, 0)`,
+  or `lam = 0` and `re(alpha) >= -1` (`alpha = -1` with `k >= -1`): the
+  increments over `[X, X + t]` of the dominant terms do not tend to 0
+  (Cauchy's criterion), the others converge (Dirichlet's test).
+  `cos(x)`, `a*sin(x) + b*cos(x)` (unless `a = b = 0`), `x**2*sin(x)**2/(x**2
+  + 1)`, `exp(-v*x)*cosh(7*x)` for `re(v) <= 7`, `1/(sin(z) - 1/2)` over
+  `(0, 1)` and `exp(1/x)` near `0` diverge; periodic integrands which are
+  not zero (`atan(tan(x))`) and comparisons with `1/u` and `1/(u*log(u))`
+  by Gruntz's limits cover the rest. `divergences` lists every point,
+  `divergence_condition` joins their conditions.
 - **Radicals of quadratics** (`sympy_extras.integrals.radicals`, native on
   the core; its SymPy face `sympy_extras.integrals.radicals_sympy`): the
   real antiderivatives of `x**n * Q**(m/2)`, `Q` a quadratic and `m` odd,
@@ -845,6 +989,19 @@ True
 
 ```
 
+When the integral is not elementary, `risch_integrate` leaves all of it
+unevaluated; `risch_integrate_partial` (integration round 32) returns the
+part which the algorithm integrates level by level and the rest, `f ==
+D(g) + h` (see `docs/conventions.md`, "The elementary part of a
+nonelementary integral"):
+
+```python
+>>> from sympy_extras.integrals.risch.risch import risch_integrate_partial
+>>> risch_integrate_partial(log(x) + exp(exp(x))/x, x)
+(x*log(x) - x, exp(exp(x))/x)
+
+```
+
 Radicals inside the tower (`risch/algebraic.py`, original): a root of a
 Möbius function of `theta = x`, `exp(c*x)`, `log(a*x + b)`,
 `atan(a*x + b)` or `tan(c*x + d)` (of any index), or the square root of a
@@ -888,6 +1045,44 @@ such as `log(x)/sqrt(x**3 + 1)`, are decided by `algebraic_primitive.py`
 >>> risch_integrate((1 + x)/(x*sqrt(1 + x*exp(x))), x)
 log((sqrt(x*exp(x) + 1) - 1)/(sqrt(x*exp(x) + 1) + 1))
 >>> isinstance(risch_integrate(sqrt(x + exp(x)), x), NonElementaryIntegral)
+True
+
+```
+
+Several radicals over an exponential, and exponentials of a radical
+(`risch/mixed_exponential.py`, original; reached from
+`algebraic_exponential.py` when nothing before takes the integrand). With
+radicals `y_i = B_i**(1/n_i)` of several radicands, one of which involves
+the top `t = exp(u)` of the tower (`sqrt(exp(x) - x)*sqrt(exp(x) + x)`),
+the integrand is a sum of components `g_a*z_a`, `z_a` the products
+`y_1**a_1*...*y_r**a_r`; when the radicals are independent (no product is
+in the field up to a constant, Kummer theory: a multiplicity prime to the
+index) the automorphisms `y_i -> zeta_i*y_i` keep the components apart and
+each is an integral over the field of the one radical `z_a`, decided by
+`radical_tower.py`. An exponential `exp(v)` of a radical `v = r*y**s`
+(`exp(sqrt(x + exp(x)))`) is a monomial over `L = QQ(x, t)(y)` when `v`
+has a pole somewhere, and the integral of `sum a_m*exp(m*v)` is elementary
+exactly when every `D(b) + m*D(v)*b = a_m` has a solution `b` in `L` and
+the part without `exp(v)` has an elementary integral (Liouville, in the
+form of Risch, 1969). The equation is solved in the components of `b` in
+the powers of `y`: the orders of a solution at the places of `QQ(x)(t)`
+are bounded (from those of `a_m` and `D(v)`; above `t = 0` and infinity
+also by the one order at which the leading terms of `D(b)` and
+`m*D(v)*b` can cancel, which needs `exp(mu*u/e - m*v(P))` algebraic,
+`v(P)` the value of `v` there), and the coefficients of `b` in `QQ(x)`
+solve a linear differential system, reduced by elimination to a Risch
+differential equation over `QQ(x)`; no solution proves the integral
+nonelementary.
+
+```python
+>>> from sympy_extras.core.function import diff
+>>> risch_integrate(diff(sqrt(exp(x) + x)*sqrt(exp(x) - x)*exp(-x), x), x)
+sqrt(-x + exp(x))*sqrt(x + exp(x))*exp(-x)
+>>> isinstance(risch_integrate(sqrt(exp(x) - x)*sqrt(exp(x) + x), x), NonElementaryIntegral)
+True
+>>> risch_integrate((1 + exp(x))*exp(sqrt(x + exp(x)))/sqrt(x + exp(x)), x)
+2*exp(sqrt(x + exp(x)))
+>>> isinstance(risch_integrate(exp(sqrt(x + exp(x))), x), NonElementaryIntegral)
 True
 
 ```
@@ -948,10 +1143,27 @@ coefficient work on the isotypic components `c_K*y**K` of the integrand,
 each on the cyclic curve of its monomial, so that fields of radicals of
 degree 8 and more (`sqrt(x)*acosh(x**2)`, `x**(1/3)*acosh(x)`) take a
 fraction of a second.
-Not done: the functions in a denominator, algebraically dependent
-functions (`asin(x**2)*acos(x**2)`), derivatives with dependent radicals
-(`asin(x)*acosh(x**2)`), parameters, constants other than radicals of
-rational numbers.
+Derivatives with dependent radicals (`asin(x)*acosh(x**2)`: `sqrt(x**2 -
+1)` is `sigma*sqrt(1 - x**2)`, `sigma**2 == -1` locally constant) are
+integrated in the functions divided by the monomials of the symbols,
+`acosh(x**2)/sigma` having the derivative of `-asin(x**2)` (round 32).
+A function in a denominator with rational coefficients
+(`risch/primitive_fractions.py`, round 32: `sqrt(x**3 + 1)/log(x)`,
+`1/(x*sqrt(x**3 + 1)*(log(x)**2 + 1))`) goes through the Hermite reduction
+in that function over the curve and the residue criterion (Symbolic
+Integration I, theorem 5.6.1): a residue `R(c)/(eta*W'(c))` at a root of
+the denominator which is not a constant proves the integral
+nonelementary, constant ones give logarithms and arc-tangents of the
+function; the polynomial part goes to the reduction above. Radicands which
+mix `x` with the functions of one conic (`sqrt(x + asin(x))`) and square
+roots dependent on the conic's through a locally constant sign
+(`sqrt(x**2 - 1)` next to `acosh(x)`) are integrated in the conic's
+parameter (`risch/mixed_primitive.py`, round 32), where the radical is one
+over a transcendental tower (`radical_tower.py`).
+Not done: algebraically dependent functions (`asin(x**2)*acos(x**2)`,
+`asin(x)*acosh(x)`), denominators whose coefficients are not rational
+numbers (`1/(x + log(x))` over a curve of positive genus) or with two
+functions, parameters, constants other than radicals of rational numbers.
 
 ```python
 >>> from sympy_extras.functions import asin, acosh
@@ -962,6 +1174,32 @@ rational numbers.
 True
 >>> risch_integrate(acosh(x)/sqrt(x - 1), x)
 2*sqrt(x - 1)*acosh(x) - 4*sqrt(x + 1)
+>>> risch_integrate_separate(asin(x)*acosh(x**2), x)[0]
+x*acosh(x**2)*asin(x) + sqrt(1 - x**2)*acosh(x**2)
+>>> isinstance(risch_integrate(sqrt(x**3 + 1)/log(x), x), NonElementaryIntegral)
+True
+>>> risch_integrate(3*x**2/(2*sqrt(x**3 + 1)*log(x)) - sqrt(x**3 + 1)/(x*log(x)**2), x)
+sqrt(x**3 + 1)/log(x)
+>>> isinstance(risch_integrate(sqrt(x + asin(x)), x), NonElementaryIntegral)
+True
+>>> risch_integrate(1/(sqrt(x**2 - 1)*sqrt(acosh(x))), x)
+2*sqrt(x**2 - 1)*sqrt(acosh(x))/(sqrt(x - 1)*sqrt(x + 1))
+
+```
+
+When the nonelementary remainder is an algebraic function (`asin(x**2)`,
+`sqrt(x)*asin(x)`: the polynomial reduction is an integration by parts
+which leaves the last coefficient), `integrals/primitive_parts.py`
+(`primitive_by_parts`, round 32) adds its antiderivative by the binomial
+(Gauss's hypergeometric function) or elliptic (Legendre's integrals)
+methods to the elementary part, the form of Mathematica's
+(`2*sqrt(x)*(3*x*asin(x) + 2*sqrt(1 - x**2) - 2*hyper((1/4, 1/2), (5/4,),
+x**2))/9`); `indefinite_integral` checks the sum like any other answer.
+
+```python
+>>> from sympy_extras.integrals.primitive_parts import primitive_by_parts
+>>> primitive_by_parts(asin(x**2), x)
+-2*x**3*hyper((1/2, 3/4), (7/4,), x**4)/3 + x*asin(x**2)
 
 ```
 
@@ -1001,6 +1239,42 @@ coefficients (generic only).
 False
 >>> 'order 3' in d.reason
 True
+
+```
+
+Polylogarithms of weight 3 and more (`risch/higher_polylogarithms.py`,
+original, integration round 32): when the dilogarithm decision proves that
+the weight 2 is not enough, or the integrand has polylogarithms itself
+(`polylog(2, x)/(1 - x)`), the antiderivative is sought in logarithms and
+`polylog(k, g)` of any order. A Hermite reduction by weight (logarithms
+weigh 1, `polylog(k, h)` weighs `k`) leaves an elementary part with
+rational coefficients and a pure part `Sum(T**m*B_m)`, `B_m` with simple
+poles; the pure part is integrated in a free differential ring whose
+generators are the logarithms of the integrand and of the letters (the
+roots of the denominators and of the arguments), the logarithms `log(1 -
+g)` as these very nodes and `polylog(k, g)` for the cross-ratios `g` of
+the letters and of infinity (and for the arguments of the logarithms of
+the integrand, `polylog(3, x**2 + 1)`): undetermined coefficients with an
+integer matrix, weight by weight, the smaller ansatz first. No identity
+between values of logarithms is used, so an answer is right on the whole
+plane off its cuts. `polylog_integrate` (`risch/polylogarithms.py`) runs
+the dilogarithm decision, then this search, and gives the weight of the
+answer. No verdict beyond the weight 2: no Liouville theorem is known for
+`Li_n`, `n >= 3`, over a tower of logarithms (Hebisch proves the principle
+for the dilogarithm and the descent through exponentials only), so an
+integrand not found (`log(x)*log(1 - x)*log(1 + x)/x`, which may need a
+multiple polylogarithm) is left undecided.
+
+```python
+>>> from sympy_extras.functions import polylog
+>>> from sympy_extras.integrals.risch.polylogarithms import polylog_integrate
+>>> d = polylog_integrate(log(x)*log(1 - x)/x, x)
+>>> d.dilogarithmic, d.weight, d.antiderivative
+(False, 3, -log(x)*polylog(2, x) + polylog(3, x))
+>>> polylog_integrate(log(1 - x)*polylog(2, x)/x, x).antiderivative
+-polylog(2, x)**2/2
+>>> polylog_integrate(log(x**2 + 1)**2/x, x).antiderivative
+log(-x**2)*log(x**2 + 1)**2/2 + log(x**2 + 1)*polylog(2, x**2 + 1) - polylog(3, x**2 + 1)
 
 ```
 
@@ -1684,6 +1958,52 @@ explicit form (`a > sqrt(2)`), which tell the cells apart where the signs
 of the polynomials do not. An unevaluated `IntegralByRanges` is an
 ordinary expression: its integration variables are bound, and it can be
 substituted, copied and pickled.
+
+## Complex integrands over a real range (`sympy_extras.integrals.branchcuts`)
+
+An antiderivative of an integrand with complex coefficients is in general
+discontinuous on the real line: the argument of a logarithm or of a
+fractional power crosses the negative axis, the argument of `atan` crosses
+the imaginary axis above `I`. `continuous_definite_integral(f, x, a, b)`
+evaluates the integral over a real range without parameters by Jeffrey's
+rectification: the range is cut at the points where the antiderivative may
+jump and the one-sided limits at the ends of the pieces are added. Only a
+finite superset of the jumps is needed, since a point where the
+antiderivative is continuous adds nothing.
+
+- `cut_arguments(F, x)` reduces every function with a cut to a cut
+  argument `u` whose cut is `u <= 0` (`log(v)`, `v**c`: `v`; `asin`, `acos`,
+  `atanh`: `1 - v**2`; `atan`, `asinh`: `1 + v**2`; `acosh`: `v - 1`, ...),
+  and lists the expressions whose zeros are poles.
+- `cut_points(F, x, a, b)` finds the points exactly. For an algebraic `u`
+  the radicals and `I` are eliminated by resultants into `S(x, T)` with
+  `S(x, u(x)) = 0`; between the real roots of its leading coefficient, of
+  `S(x, 0)` and of its discriminants, every root `T(x)` is analytic and
+  either never real or real of one sign, so `u` stays off its cut. A
+  transcendental `u` gives the zeros of its imaginary part by `solve`.
+- `side_limit(F, x, c, side)` takes the limit node by node: a function
+  continuous at the limit of its argument takes its value there, one whose
+  cut argument tends to a point of the cut takes the value of the side it
+  comes from, chosen among exact candidates (`P`, `conjugate(P)`,
+  `P + 2*pi*I`, `P*exp(2*pi*I*c)`, ...) by the value next to the point.
+
+Every limit is compared with the antiderivative next to its point and the
+value with mpmath's quadrature over the pieces, when the numerical checks
+are on. `complex_valued(f, x, a, b)` tells whether an integrand without
+parameters takes values off the real line in the range (`I` in it, or
+`acoth(x)` on `(0, 1)`): the integrals for which this method comes first.
+
+```python
+>>> from sympy_extras.core import I, S, Symbol
+>>> from sympy_extras.functions import asinh, sqrt
+>>> from sympy_extras.integrals.branchcuts import continuous_definite_integral, cut_points
+>>> z = Symbol('z')
+>>> cut_points(asinh(z - 2*I), z, -S.One, S.One)
+[0]
+>>> continuous_definite_integral(1/sqrt(1 - (I*z + 2)**2), z, -S.One, S.One)
+-I*asin(2) + asinh(1 - 2*I) + asinh(1 + 2*I) + I*conjugate(asin(2))
+
+```
 
 ## What is not done
 

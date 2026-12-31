@@ -283,9 +283,14 @@ def test_constants_in_the_parts_and_dependent_derivatives() -> None:
     assert _elementary(diff((2*x**2 - 2)**C3*log(x)*x, x)) == 2**C3*x*(x**2 - 1)**C3*log(x)
     # derivatives with dependent radicals (sqrt(1 - x**2) and sqrt(x**2 - 1),
     # sqrt(x - 1)*sqrt(x + 1) and sqrt(x**2 - 1)): refused before their curves
-    # (it took a minute)
+    # (it took a minute) in round 30; decided since round 32 (task RTL) by
+    # the functions divided by the locally constant symbols, see
+    # test_round32_RTL.py
     for f in [sqrt(x)*acosh(x**2)*asin(x), sqrt(x + 1)*(2*x**2 - 2)**C3*acosh(x**2) + 3*acosh(x)]:
-        assert integrate_primitive_over_curve(f, x) is None
+        start = time.time()
+        found = integrate_primitive_over_curve(f, x)
+        assert found is not None and isinstance(found[1], NonElementaryIntegral)
+        assert time.time() - start < 20
 
 
 def test_radicals_dependent_in_part() -> None:

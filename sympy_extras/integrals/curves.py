@@ -1605,15 +1605,32 @@ def _orders_needed(E: FunctionField[Number], basis: list[Element[Number]], place
     return orders
 
 
+#: the integral bases normal at infinity of the last curves over the
+#: rationals (:func:`_normal_basis`; the integral and its logarithmic part
+#: ask for the same one), by the coefficients of the curve and its symbols
+_NORMAL_BASES: Final[dict[tuple[tuple[tuple[Fraction, ...], ...], Symbol, Symbol],
+                          tuple[list[Element[Fraction]], list[int]]]] = {}
+_NORMAL_BASES_KEPT: Final = 8
+
+
 def _normal_basis(E: FunctionField[Number]) -> tuple[list[Element[Number]], list[int]]:
     """The integral basis of ``E`` (a field over the rationals) normal at
     infinity, with its pole orders there: computed in the field of the
     same curve over the plain rationals (the arithmetic on lists of one
-    rational is slower) and converted."""
+    rational is slower) and converted; kept for the last
+    :data:`_NORMAL_BASES_KEPT` curves (the elements are not changed in
+    place)."""
     coefficients = [[c[0] if c else Fraction(0) for c in p] for p in E.curve]
-    plain: FunctionField[Fraction] = FunctionField(coefficients, E.x, E.y, QQ)
-    # (normal_basis_of: the coordinates at infinity kept along the steps)
-    basis, orders = normal_basis_of(plain)
+    key = (tuple(tuple(p) for p in coefficients), E.x, E.y)
+    cached = _NORMAL_BASES.get(key)
+    if cached is None:
+        plain: FunctionField[Fraction] = FunctionField(coefficients, E.x, E.y, QQ)
+        # (normal_basis_of: the coordinates at infinity kept along the steps)
+        cached = normal_basis_of(plain)
+        if len(_NORMAL_BASES) >= _NORMAL_BASES_KEPT:
+            del _NORMAL_BASES[next(iter(_NORMAL_BASES))]
+        _NORMAL_BASES[key] = cached
+    basis, orders = cached
 
     def lifted(p: list[Fraction]) -> KPoly:
         return [[c] if c else [] for c in p]
