@@ -97,7 +97,11 @@ def _monic(a: Poly_, p: int) -> Poly_:
 
 def _xgcd(a: Poly_, b: Poly_, p: int) -> tuple[Poly_, Poly_, Poly_]:
     """``g, s, t`` with ``s*a + t*b == g`` monic."""
-    r0, r1, s0, s1, t0, t1 = list(a), list(b), [1], [], [], [1]
+    r0, r1 = list(a), list(b)
+    s0: Poly_ = [1]
+    s1: Poly_ = []
+    t0: Poly_ = []
+    t1: Poly_ = [1]
     while r1:
         q, r = _divmod(r0, r1, p)
         r0, r1 = r1, r
@@ -367,8 +371,8 @@ def test_sums_over_the_roots_for_quadratic_radicands() -> None:
     assert rootsum_antiderivative(1/((x**2 - 2)*sqrt(x**2 + 1)), x) is None
     assert rootsum_antiderivative(1/((x**3 - 2)*sqrt(x**3 + 1)), x) is None
     assert rootsum_antiderivative(sqrt(1 - x**2), x) is None
-    a = Symbol('a')
-    assert rootsum_antiderivative(1/((x**3 - a)*sqrt(x**2 + 1)), x) is None
+    parameter = Symbol('a')
+    assert rootsum_antiderivative(1/((x**3 - parameter)*sqrt(x**2 + 1)), x) is None
 
 
 def test_genus_one_irrational_residue() -> None:
@@ -384,3 +388,80 @@ def test_genus_one_irrational_residue() -> None:
         return None if r is None else [(1, r), (1, p - r)]
     orders = _orders([1, 0, 0, 1], places, [1, -1], 27, 3)
     assert len(set(orders)) > 1, orders
+
+
+def _chord_tangent(P1: Optional[tuple[int, int]], P2: Optional[tuple[int, int]], p: int) -> Optional[tuple[int, int]]:
+    """The sum on ``y**2 = x**3 + 1`` over GF(p) (``None`` the point at
+    infinity)."""
+    if P1 is None:
+        return P2
+    if P2 is None:
+        return P1
+    (x1, y1), (x2, y2) = P1, P2
+    if x1 == x2 and (y1 + y2) % p == 0:
+        return None
+    slope = (3*x1*x1*pow(2*y1, -1, p) if P1 == P2 else (y2 - y1)*pow(x2 - x1, -1, p)) % p
+    x3 = (slope*slope - x1 - x2) % p
+    return x3, (slope*(x1 - x3) - y1) % p
+
+
+def test_cantor_oracle_against_the_chord_tangent_law() -> None:
+    # the oracle itself: in genus one the class of P + Q - 2*oo has the
+    # order of the point P + Q of the group law
+    generator = random.Random(3)
+    for p in (31, 37, 43):
+        points = [(a, b) for a in range(p) for b in range(1, p) if (b*b - a**3 - 1) % p == 0]
+        for _ in range(4):
+            P1, P2 = generator.sample(points, 2)
+            total = _chord_tangent(P1, P2, p)
+            order = 1
+            point = total
+            while point is not None:
+                point = _chord_tangent(point, total, p)
+                order += 1
+            J = _Cantor([1, 0, 0, 1], p)
+            assert J.order(J.add(J.point(*P1), J.point(*P2))) == order
+
+
+def test_dependent_residues_over_their_splitting_field() -> None:
+    # 1/((x**3 - 2)*sqrt(x**3 + 1)): the residues +-a_k/(6*sqrt(3)) at
+    # P_k = (a_k, sqrt(3)) and its opposite, a_k the cube roots of 2, are
+    # dependent over the rationals (a_0 + a_1 + a_2 = 0), in a field of
+    # degree twelve: no class of rational multiples decides (the old code:
+    # undecided after 60 s). Over the splitting field the basis a_0, a_1 has
+    # the divisor D_1 = P_0 - P_0' - P_2 + P_2' = 2*P_0 - 2*P_2 on
+    # y**2 = x**3 + 1, whose reductions at primes p = 1 (mod 12) where 2 is
+    # a cube have the orders 3, 6, 21, 7: not torsion, not elementary.
+    f = 1/((x**3 - 2)*sqrt(x**3 + 1))
+    assert is_nonelementary_algebraic(f, x) is True
+    orders = []
+    for p in (109, 157, 229, 277):
+        a = next(c for c in range(1, p) if pow(c, 3, p) == 2)
+        w = next(c for c in range(2, p) if pow(c, 3, p) == 1)
+        r = _square_root(3, p)
+        assert r is not None
+        J = _Cantor([1, 0, 0, 1], p)
+        P0, P2 = J.point(a, r), J.point(a*w*w % p, r)
+        orders.append(J.order(J.add(J.add(P0, P0), J.negative(J.add(P2, P2)))))
+    assert orders == [3, 6, 21, 7]
+
+
+# ---------------------------------------------------------------------------
+# real forms
+
+def test_cube_roots_of_imaginary_norms_in_real_form() -> None:
+    # 1/((x**2 + x + 1)*(x**3 + 1)**(1/3)): the cubes of the residues are
+    # +-I*sqrt(3)/18; their cube roots were written with I**(1/3) and
+    # (-I)**(1/3), which left the logarithms complex (and 26 s). With
+    # I**(1/3) = (sqrt(3) + I)/2 the real form: logarithms and arctangents
+    f = 1/((x**2 + x + 1)*(x**3 + 1)**R(1, 3))
+    F = trager_antiderivative(f, x)
+    assert F is not None and not F.has(I)
+    _differentiates_back(F, f)
+    # the arctangents jump (by a multiple of 2**(2/3)*sqrt(3)*pi/18) near
+    # 0.37, -0.27, -0.52, -0.67, -0.92: the real form, like the logarithms,
+    # is an antiderivative between its jumps (conventions, "Antiderivatives
+    # may jump")
+    _matches_quadrature(F, f, R(0), R(1, 3))
+    _matches_quadrature(F, f, R(1, 2), R(1))
+    _matches_quadrature(F, f, R(-1, 5), R(0))

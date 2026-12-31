@@ -50,7 +50,13 @@ over the rationals), the remainder, rational coefficients, goes to the
 algorithm of the roots of index `n` below with `n = 2`
 (:func:`_square_root_as_index_two`): Trager's general form over a basis
 of the span of the residues, with the orders of the divisors found by
-their reductions modulo primes, which decides the torsion. Integrands with
+their reductions modulo primes, which decides the torsion. The closed
+forms of the residues there have ten seconds (fields of degree twelve
+from nested radicals); residues without closed forms in a field of degree
+at most twelve are taken over the exact splitting field of the residue
+polynomial (:func:`_splitting_verdict`, degree at most 24), where a divisor
+which is not torsion, or a torsion one with a nonzero differential of the
+first kind, proves the integral nonelementary. Integrands with
 parameters go through the Hermite reduction, and their logarithmic part
 through the general curves.
 
@@ -1496,7 +1502,18 @@ def _logarithmic_part(F: _Field[T], reduction: _Reduction[T], Q: DensePoly[T], x
             explicit, sums, contribution, sums_undecided = found
             R = F.poly(explicit)
             remainder = remainder - contribution
-    logs, remainder, decision, generators = _explicit_logarithms(F, reduction, Q, x, remainder, w, R, z)
+    if F.rationals:
+        # the closed forms of the residues can be slow (fields of degree 12
+        # from nested radicals, expressions expanded in their generator):
+        # beyond the budget the integral is left undecided here, and
+        # decided by the reductions of the divisors over the splitting field
+        # of the residues (_square_root_as_index_two)
+        undecided: _Logs = ([], remainder, None, [])
+        closed = attempt(lambda: _explicit_logarithms(F, reduction, Q, x, remainder, w, R, z), _FIELD_SECONDS * 5,
+                         native=True)
+        logs, remainder, decision, generators = closed if closed is not None else undecided
+    else:
+        logs, remainder, decision, generators = _explicit_logarithms(F, reduction, Q, x, remainder, w, R, z)
     if F.rationals and any(term.coefficient.has(I) or term.u.has(I) or term.v.has(I) or term.denominator.has(I)
                            for term in logs):
         logs = _real_logarithms_of(logs, _rationals().poly(Q), w, x)
@@ -3017,7 +3034,9 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
     for value in norms:
         root = _preferably_real_root(value, n, z)
         if root is None:
-            return None, None
+            # the residues are not written in radicals (the square roots
+            # of irrational norms, for n = 2)
+            return _over_the_roots(M, D, P, n, k, x, R)
         principal_roots.append(root)
         generators.append(root)
     kappa = _residue_at_infinity(M, D, P, n, k) if at_infinity else Fraction(0)
@@ -3079,15 +3098,134 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
 def _over_the_roots(M: DensePoly[Fraction], D: DensePoly[Fraction], P: DensePoly[Fraction], n: int, k: int,
                     x: Symbol, R: DensePoly[Fraction]) -> tuple[Optional[Expr], Optional[bool]]:
     """The result of :func:`_logarithms_index_n` when the field of all the
-    residues is too large: the logarithmic part as sums over the roots of
-    the residues (:func:`_sums_index_n`), or the verdict of one orbit of
-    places (:func:`_orbit_verdict`)."""
+    residues is too large or not written in radicals: the logarithmic part
+    as sums over the roots of the residues (:func:`_sums_index_n`), or the
+    verdict of one orbit of places (:func:`_orbit_verdict`), or that of all
+    the residues over their splitting field (:func:`_splitting_verdict`)."""
     sums = attempt(lambda: _sums_index_n(M, D, P, n, k, x, R), _FIELD_SECONDS * 15, native=True)
     if sums is not None and sums.found is not None:
         return sums.found, False
     if sums is not None and sums.nonelementary:
         return None, True
-    return None, _orbit_verdict(M, D, P, n, k, x, R)
+    verdict = _orbit_verdict(M, D, P, n, k, x, R)
+    if verdict is not None:
+        return None, verdict
+    found = attempt(lambda: _splitting_verdict(M, D, P, n, k, x, R), _FIELD_SECONDS * 15, native=True)
+    return None, True if found is True else None
+
+
+#: the largest degree of the splitting field of the residues in
+#: :func:`_splitting_verdict`
+_SPLITTING_FIELD_DEGREE: Final[int] = 24
+
+
+def _splitting_field(polynomials: list[list[Fraction]], bound: int) -> Optional[AlgebraicField]:
+    """The splitting field over the rationals of the product of
+    ``polynomials`` (rational coefficients, highest degree first), built
+    exactly by primitive elements (:func:`~sympy_extras.polys.puiseux.adjoin_root`:
+    no root is evaluated numerically), as a field whose elements have no
+    sign (:class:`_UnorderedField`); ``None`` when its degree exceeds
+    ``bound``."""
+    from sympy_extras.polys.puiseux import RATIONALS, adjoin_root, factor_over
+    K = RATIONALS
+    for f in polynomials:
+        while True:
+            factors = [g for g, _ in factor_over(K, [K.from_rational(c) for c in f]) if len(g) > 2]
+            if not factors:
+                break
+            g = min(factors, key=len)
+            if K.degree * (len(g) - 1) > bound:
+                return None
+            K, _, _ = adjoin_root(K, g)
+    if K.degree == 1:
+        return None
+    return _UnorderedField(list(K.minpoly), K.alpha_expr)
+
+
+def _roots_in(K: AlgebraicField, f: list[Fraction]) -> list[Number]:
+    """The roots in ``K`` of the polynomial ``f`` with rational
+    coefficients (those of its linear factors over ``K``)."""
+    from sympy_extras.polys.puiseux import factor_over
+    return [K.neg(K.quo(g[1], g[0])) for g, _ in factor_over(K, [K.from_rational(c) for c in f]) if len(g) == 2]
+
+
+def _splitting_verdict(M: DensePoly[Fraction], D: DensePoly[Fraction], P: DensePoly[Fraction], n: int, k: int,
+                       x: Symbol, R: DensePoly[Fraction]) -> Optional[bool]:
+    """The verdict on ``M*y**k/(D*P) dx`` on ``y**n == P`` over the splitting
+    field ``K`` of the residues (degree at most :data:`_SPLITTING_FIELD_DEGREE`),
+    when they have no closed form or their field is too large for the
+    closed forms: the places of :func:`_finite_places` and
+    :func:`_infinite_places` over ``K``, Trager's divisors over a basis of
+    the rational span of all the residues (:func:`_basis_logarithms`, the
+    orders of :class:`_TorsionSearch`). ``True`` when one of them is proved
+    not torsion, or every one is torsion and a nonzero differential of the
+    first kind is left (Risch, Trager); ``False`` when the logarithmic
+    derivatives found account for the whole differential (elementary,
+    without the expressions of the logarithms over ``K``); ``None``
+    otherwise.
+
+    The residues at the places above the roots of ``D`` are the roots of
+    ``R(t**n)`` (``R`` the polynomial of their ``n``-th powers), those at
+    infinity ``-(s*zeta**l)**k*kappa`` with ``s**n == lc(P)``: ``K`` is the
+    splitting field of ``R(t**n)*(t**n - lc(P))*(t**n - 1)``, which
+    contains them all and the ``n``-th roots of unity, so that no residue
+    is left out of the span (a basis of a smaller span would decide
+    nothing)."""
+    polynomials: list[list[Fraction]] = []
+    _, factors = R.factor_list()
+    for f, _ in factors:
+        if f.degree >= 1 and f.TC != 0:
+            stretched = [Fraction(0)] * (n * f.degree + 1)
+            for i, c in enumerate(f.rep):
+                stretched[i * n] = c
+            polynomials.append(stretched)
+    kappa = _residue_at_infinity(M, D, P, n, k) if P.degree % n == 0 else Fraction(0)
+    if kappa != 0:
+        polynomials.append([Fraction(1)] + [Fraction(0)] * (n - 1) + [-P.LC])
+    polynomials.append([Fraction(1)] + [Fraction(0)] * (n - 1) + [Fraction(-1)])
+    K = _splitting_field(polynomials, _SPLITTING_FIELD_DEGREE)
+    if K is None:
+        return None
+    unity = _roots_in(K, [Fraction(1)] + [Fraction(0)] * (n - 1) + [Fraction(-1)])
+    zeta = next((r for r in unity if all(K.pow(r, d) != K.one for d in range(1, n) if n % d == 0)), None)
+    if zeta is None:
+        return None
+    rhos: list[Number] = []
+    norms: list[Number] = []
+    for stretched in polynomials[:len(polynomials) - (2 if kappa != 0 else 1)]:
+        for rho in _roots_in(K, stretched):
+            norm = K.pow(rho, n)
+            if norm not in norms:
+                norms.append(norm)
+                rhos.append(rho)
+    M_, D_, P_ = (DensePoly([K.from_rational(c) for c in p.rep], K, x) for p in (M, D, P))
+    finite = _finite_places(M_, D_, P_, n, k, rhos, zeta)
+    if finite is None:
+        return None
+    infinite: list[_PlaceAtInfinity[Number]] = []
+    if kappa != 0:
+        s = next(iter(_roots_in(K, polynomials[-2])), None)
+        if s is None:
+            return None
+        infinite = _infinite_places(s, K.from_rational(kappa), n, k, zeta, K)
+    if not finite and not infinite:
+        return None
+    search = _TorsionSearch(finite, infinite, K, P, n, x)
+    residues = [place.rho for place in finite] + [point.rho for point in infinite]
+    basis = _basis_logarithms(finite, infinite, _number_vectors(residues, K), P_, n, x, search)
+    if basis is None:
+        return None
+    logs, torsion = basis
+    if torsion is False:
+        # a divisor of the basis is not principal at any of its possible
+        # orders: not torsion, the integral is not elementary
+        return True
+    if torsion is None:
+        return None
+    difference = _logarithmic_difference(logs, M_, D_, P_, n, k, x)
+    if any(c.numer for c in difference):
+        return True if _is_first_kind(difference, P_, n) else None
+    return False
 
 
 #: the largest degree of the field of one orbit of residues in
@@ -3940,6 +4078,9 @@ def _preferably_real_root(value: Expr, n: int, z: Symbol) -> Optional[Expr]:
             return None
         candidates = sorted((r for r in found if isinstance(r, Expr)), key=str)
     else:
+        imaginary = _root_of_imaginary(value, n, z)
+        if imaginary is not None:
+            return imaginary
         binomial = _binomial_roots(value, n, z) if n != 2 else None
         if binomial is None:
             return None
@@ -3948,6 +4089,36 @@ def _preferably_real_root(value: Expr, n: int, z: Symbol) -> Optional[Expr]:
         if root.is_real is True:
             return root
     return candidates[0]
+
+
+def _root_of_imaginary(value: Expr, n: int, z: Symbol) -> Optional[Expr]:
+    """A root of ``z**n - c*I`` (``value``, ``c`` real and nonzero) written
+    with real radicals and ``I``: ``|c|**(1/n)*u`` with ``u =
+    exp(+-I*pi/(2*n))`` in closed form (a root of ``z**(4*n) - 1``), so that
+    the expressions in the field of the residues separate into real and
+    imaginary parts (``I**(1/3)`` is ``(sqrt(3) + I)/2``); ``None`` when
+    ``value`` is not of that form or the root of unity has no closed
+    form."""
+    c = expand(value * -I)
+    if c.free_symbols or c.has(I) or not c.is_real:
+        return None
+    sign_ = numeric_value(c, 80)
+    if sign_ is None or abs(sign_) < 1e-10:
+        return None
+    positive = mpmath.re(sign_) > 0
+    unity = roots(pow(z, Integer(4 * n)) - 1, z)
+    if not isinstance(unity, dict) or sum(unity.values()) != 4 * n:
+        return None
+    target = mpmath.exp((1 if positive else -1) * mpmath.mpc(0, 1) * mpmath.pi / (2 * n))
+    for u in unity:
+        if not isinstance(u, Expr):
+            continue
+        # (the roots of unity of order 4*n are at least pi/(2*n) apart)
+        numeric = numeric_value(u, 80)
+        if numeric is not None and abs(numeric - target) < 1e-10:
+            modulus = c if positive else -c
+            return expand_mul(pow(modulus, Rational(1, n)) * u)
+    return None
 
 
 def _primitive_root_of_unity(n: int, z: Symbol) -> Optional[Expr]:

@@ -2419,6 +2419,14 @@ real form is an antiderivative on each interval where none of its
 logarithms and arctangents crosses a branch cut, and may jump between them
 (see [Antiderivatives may jump](#antiderivatives-may-jump)).
 
+On the curves `y**n = P`, a residue whose `n`-th power is imaginary,
+`c*I` with `c` real, is written `|c|**(1/n)*u` with `u = exp(+-I*pi/(2*n))`
+in real radicals (`(sqrt(3) + I)/2` for `n = 3`), not with `I**(1/n)`
+(the principal root, whose real and imaginary parts are not separated):
+then the conjugate logarithms have a real form.
+`1/((x**2 + x + 1)*(x**3 + 1)**(1/3))` gives logarithms and arctangents
+with `2**(2/3)` and `sqrt(3)` only.
+
 ```python
 >>> from sympy_extras.core import symbols
 >>> from sympy_extras.functions import sqrt
@@ -2570,12 +2578,26 @@ of `integrals.curves`). The choices:
   antiderivative found there is written in the square root of the
   integrand. The alternative, the multiples up to a fixed number, leaves
   these integrals undecided.
+- **The closed forms of the residues within a time limit.** Writing the
+  residues of a square root in radicals (the explicit logarithms) has ten
+  seconds; beyond them the same reduction decides the integral. Residues
+  whose closed forms do not give a field of degree at most twelve, or
+  which are dependent over the rationals (`1/((x**3 - 2)*sqrt(x**3 + 1))`,
+  residues `a_k` with `a_0 + a_1 + a_2 = 0`), are taken over the exact
+  splitting field of the residue polynomial (built root by root, degree at
+  most 24): the places, the residue divisors over a basis of their span,
+  and their reductions as above. A non-torsion divisor, or a torsion one
+  whose differential of the first kind does not vanish, proves the
+  integral nonelementary; otherwise it stays undecided (an elementary
+  integral there is not written).
 
 ```python
 >>> from sympy_extras.functions import sqrt
 >>> is_nonelementary_algebraic(1/((x**3 + x + 1)*sqrt(x**3 + 1)), x)
 True
 >>> is_nonelementary_algebraic(1/((x - 1)*sqrt(x**3 + 1)), x)
+True
+>>> is_nonelementary_algebraic(1/((x**3 - 2)*sqrt(x**3 + 1)), x)
 True
 
 ```
