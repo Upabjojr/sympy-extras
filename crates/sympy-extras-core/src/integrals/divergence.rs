@@ -1510,7 +1510,7 @@ fn pole_guesses(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Vec<Ba
     let mut ends: Vec<f64> = Vec::new();
     for end in [a, b] {
         match reliable_complex(end, 15, &[]) {
-            Some((value, imaginary)) if imaginary == 0.0 => ends.push(value),
+            Some((value, 0.0)) => ends.push(value),
             _ => return Ok(Vec::new()),
         }
     }
@@ -1590,7 +1590,7 @@ fn interior_points(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Ba
             None
         };
         match value {
-            Some((real, imaginary)) if imaginary == 0.0 => numbers.push((real, p)),
+            Some((real, 0.0)) => numbers.push((real, p)),
             _ => others.push(p),
         }
     }

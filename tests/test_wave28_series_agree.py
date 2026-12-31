@@ -21,7 +21,7 @@ from sympy_extras.core import I, Integer, Rational, Symbol, Tuple, oo, pi, sqrt
 from sympy_extras.core._precision import working_precision
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
-from sympy_extras.core.expr import Expr, to_expr
+from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import Boolean, and_, false, true
 from sympy_extras.core.numbers import number_from_fraction
 from sympy_extras.core.relational import eq, ge, gt, lt
@@ -178,7 +178,7 @@ def test_direct_sum(case: int, prec: int) -> None:
         return
     assert isinstance(found, Tuple)
     with working_precision(prec + 20):
-        value = numeric_value(to_expr(found.args[0]) + I * to_expr(found.args[1]), prec + 20)
+        value = numeric_value(as_expr(found.args[0]) + I * as_expr(found.args[1]), prec + 20)
         assert value is not None
         assert abs(value - expected) <= abs(expected) * mpmath.mpf(2)**(-prec)
 
