@@ -22,6 +22,9 @@ function (see AGENTS.md).
 | [Powers of sines and cosines with symbolic exponents](#powers-of-sines-and-cosines-with-symbolic-exponents) | `2F1` in `sin(u)**2`, cases for negative odd exponents | none |
 | [Limits of functions growing faster than their argument](#limits-of-functions-of-unknown-growth) | unevaluated | none |
 | [A limit at a floating point number](#a-limit-at-a-floating-point-number) | the point read exactly as the floats of the expression; a float of the point's precision | an exact point |
+| [Oscillating functions in `gruntz`, off a polynomial position and not dominated](#limits-of-functions-of-unknown-growth) | `PoleError` (`limit`: its other methods, or unevaluated) | none |
+| [`Max` and `Min` in `gruntz` with differences of unknown sign](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | state the assumptions |
+| [A leading coefficient in `gruntz` which cancels numerically and is not proved zero](#limits-of-functions-of-unknown-growth) | `ValueError` | none |
 | [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
 | [Limits in an integer variable of its integer parts, without a limit](#integer-parts-and-powers-of-zero-in-limits) | unevaluated | `limit_seq` |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
@@ -520,16 +523,78 @@ oo
 
 Gruntz's algorithm compares the growth of the parts of an expression. SymPy's
 version puts every function in the growth class of its argument. That is
-wrong for `bernoulli`, `euler`, `bell`, `genocchi`, `andre`, `partition`,
-`motzkin`, `tribonacci`, `lucas` and `subfactorial`: they grow faster than
-any power of their argument. Here, when the argument of one of these goes to
-an infinity, the limit stays unevaluated. SymPy returns 0 for
-`bernoulli(2*k)*(2*pi)**(2*k)/factorial(2*k)` (sympy/sympy#6909), and for
-`bell(k)*exp(-k)`, whose limit is `oo`. `airyai` and `airybi` at an argument
-going to `oo` are rewritten with the exponential factored out, so their
-limits are found (sympy/sympy#10804). The other choice would be to write the
-asymptotic forms of these functions as well; for most of them none is known
-in closed form.
+wrong for a function which grows or decays faster than any power of its
+argument (`bernoulli`, `euler`, `bell`, `lucas`, `subfactorial`,
+`chebyshevt(x, 2)` and `legendre(x, 2)` of a moving degree, `exp_polar`,
+the Mathieu functions), and for one which oscillates (`sin`, `besselj`,
+`frac`, `Si(x) - pi/2`). SymPy returns 0 for
+`bernoulli(2*k)*(2*pi)**(2*k)/factorial(2*k)` (sympy/sympy#6909), for
+`bell(k)*exp(-k)`, whose limit is `oo`, and for `exp(-x)/sin(x)`, which has
+no limit.
+
+Here `gruntz` keeps a function in the class of an argument going to an
+infinity only when it is known to vary as a power or a logarithm of it there
+(`Abs`, `arg`, `loggamma`, `digamma`, `polygamma`, `zeta(s, a)` in `a`,
+`polylog(s, z)` at `z = -oo`, the orthogonal polynomials in their variable,
+the helpers of the tractable rewriting, ...). An oscillating function is
+taken in the class of its argument only where it cannot change the limit:
+
+* in a polynomial position, with only sums, products and powers with
+  nonnegative integer exponents above it (`sin(x)/x`, `(2 + cos(x))*exp(x)`,
+  `floor(x)/x`);
+* inside another function or a power, itself in a polynomial position, when
+  it is bounded (`sin`, `cos`, `frac`, `Si`, the Bessel functions at a real
+  infinity, ...) and the rest of that argument dominates it:
+  `fibonacci(n)**(1/n)`, with
+  `fibonacci(n) = (GoldenRatio**n - cos(pi*n)/GoldenRatio**n)/sqrt(5)`, and
+  `log(x + sin(x))/log(x)`; or when the argument (of `sin`, `cos` and `frac`)
+  stays bounded and away from 0 (`exp(-x)/(2 + sin(x))`), or bounded in an
+  exponential (`exp(sin(x) - x)`).
+
+Not deeper: `exp(-x)/log(1 + sin(x)/x)`, whose logarithm is about
+`sin(x)/x`, is refused (SymPy gives 0). A leading coefficient with an
+oscillating function in such a position, which the expansion can make
+(`exp(-x)*tan(pi/2 + sin(x)/x)`, about `-exp(-x)*x/sin(x)`), is refused too.
+A function of a bounded oscillating argument is taken as bounded only when
+it is continuous on the real line (`atan(2 + sin(x))`, not
+`tan(2 + sin(x))`).
+
+A quotient `g/sin(h)**k` or `g/cos(h)**k`, with `k` odd, `h` real and going
+to an infinity, and `g` free of oscillating functions and not zero, has the
+limit `AccumBounds(-oo, oo)`: near each zero of the sine it goes to `oo` on
+one side and to `-oo` on the other (`exp(-x)/sin(x)`, which SymPy's `gruntz`
+gives as 0). Elsewhere, and for every other function, `gruntz` raises
+`PoleError`, and `limit` tries its other methods or stays unevaluated.
+`factorial`, `catalan` and `beta` of a moving argument are written with
+`gamma`, which has an asymptotic series. `airyai` and `airybi` at an argument going to `oo` are
+rewritten with the exponential factored out, so their limits are found
+(sympy/sympy#10804). The other choice would be to write the asymptotic forms
+of the other functions as well; for most of them none is known in closed form.
+
+`Max` and `Min` of expressions in the variable are replaced by the argument
+which is eventually the largest or smallest one, by the signs of the
+differences at the limit point (Gruntz's thesis, ch. 8). When a sign is not
+known (a parameter of unknown sign), `gruntz` raises `NotImplementedError`.
+
+A leading coefficient which is an exact zero that the series does not see
+(`log(6) - log(2) - log(3)`, `atan(x) + atan(1/x) - pi/2`) is proved zero by
+the structure theorem (`sympy_extras.simplify.structure.is_zero`), and the
+next term of the series decides. A coefficient whose value cancels to 400
+bits but which is not proved zero (`gamma(1/3)*gamma(2/3) - 2*pi/sqrt(3)`) is
+refused with `ValueError`: taken as nonzero it would give a wrong limit.
+A coefficient with parameters which is zero for particular values of them
+only (`a - 1`) is taken as nonzero, limits being generic.
+
+In a leading term at `x = 0` with `log(x)` written as a symbol `logx`, a
+coefficient of `x**0` is a whole function of `logx`, slower terms in `logx`
+included (`log(-logx - 1) - logx` for `digamma(loggamma(1/x))`, not
+`-logx`). An exponential `exp(a)` with `a/logx` tending to a nonzero real `k`
+as `logx` goes to `-oo` is a power of `x`: its leading term is
+`x**k*exp(a - k*logx)` (`exp(exp(digamma(digamma(1/x))))` is of the order of
+`1/x`). The leading term of `digamma(c*x**e)` with `e < 0` and `c` a function
+of `log(x)` keeps `log(c)` when `c` is positive near 0, and is refused with
+`PoleError` when its sign there is not known: `limit` then tries Gruntz's
+algorithm.
 
 `gruntz` raises `NotImplementedError` for an Order term in the variable which
 is not taken at the limit point, or which does not tend to 0 there.
@@ -546,6 +611,17 @@ bounded function. SymPy drops the term and returns 0 (sympy/sympy#2865).
 Limit((2*pi)**(2*k)*bernoulli(2*k)/factorial(2*k), k, oo, dir='-')
 >>> limit(airybi(x)*x**Rational(1, 4)*exp(-2*x**Rational(3, 2)/3), x, oo)
 1/sqrt(pi)
+>>> from sympy_extras.functions import Max, chebyshevt, fibonacci, log, sin
+>>> limit(exp(-x)*chebyshevt(x, 2), x, oo)
+Limit(exp(-x)*chebyshevt(x, 2), x, oo, dir='-')
+>>> limit(exp(-x) + exp(-2*x)/sin(x), x, oo)
+Limit(exp(-x) + exp(-2*x)/sin(x), x, oo, dir='-')
+>>> limit(fibonacci(k)**(1/k), k, oo)
+GoldenRatio
+>>> limit(Max(x**2, 3*x)/x**2, x, oo)
+1
+>>> limit(exp(x)*(log(6) - log(2) - log(3)) + 1/x, x, oo)
+0
 
 ```
 
