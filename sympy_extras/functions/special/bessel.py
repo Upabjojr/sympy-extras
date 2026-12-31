@@ -520,8 +520,13 @@ class BesselIs(DefinedFunction):
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         # (not SymPy's, which has none: the limit of x**nu*besselk(nu, x) at 0 for a positive symbol nu
-        # stopped on it) the leading term of the function written out where the argument stays finite
-        if self._args[1].limit(x, Integer(0)).is_infinite is not True:
+        # stopped on it) the leading term of the function written out where the argument tends to 0, or may:
+        # there the helper is singular. At a finite point which is not 0 the helper is regular and stays (the
+        # generic rule): written out, the leading term of _besselk(0, x - exp(-x)) in w = exp(-x) was
+        # exp(x)*besselk(0, x), whose exp(x) went into the power of w, and gruntz met besselk(0, x), of no
+        # known growth, in the leading coefficient of exp(2*x)*(besselk(0, x - exp(-x)) - besselk(0, x))
+        limit = self._args[1].limit(x, Integer(0))
+        if limit.is_infinite is not True and limit.is_zero is not False:
             return self.rewrite_intractable(self._args).as_leading_term(x, logx=logx, cdir=cdir)
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
@@ -565,8 +570,13 @@ class BesselKs(DefinedFunction):
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         # (not SymPy's, which has none: the limit of x**nu*besselk(nu, x) at 0 for a positive symbol nu
-        # stopped on it) the leading term of the function written out where the argument stays finite
-        if self._args[1].limit(x, Integer(0)).is_infinite is not True:
+        # stopped on it) the leading term of the function written out where the argument tends to 0, or may:
+        # there the helper is singular. At a finite point which is not 0 the helper is regular and stays (the
+        # generic rule): written out, the leading term of _besselk(0, x - exp(-x)) in w = exp(-x) was
+        # exp(x)*besselk(0, x), whose exp(x) went into the power of w, and gruntz met besselk(0, x), of no
+        # known growth, in the leading coefficient of exp(2*x)*(besselk(0, x - exp(-x)) - besselk(0, x))
+        limit = self._args[1].limit(x, Integer(0))
+        if limit.is_infinite is not True and limit.is_zero is not False:
             return self.rewrite_intractable(self._args).as_leading_term(x, logx=logx, cdir=cdir)
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
