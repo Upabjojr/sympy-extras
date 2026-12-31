@@ -114,6 +114,31 @@ remove public functions. Breaking changes are listed here when they happen.
   case of `cases=True` (`ceiling(a*x)` at `0+` is `Piecewise((1, a > 0),
   (0, True))`; `NotImplementedError` before, `UnknownSignError` without
   cases).
+### Series round, task SC
+
+- The order term of `series` carries the power of `log(x)` the remainder
+  has: `(x**x).series(x, 0, 3)` ends in `O(x**3*log(x)**3)`, not
+  `O(x**3)` (checked against the next terms of the expansion).
+- Series and order terms at a floating-point point keep the float:
+  `O((x - 0.1)**3, (x, 0.1))` no longer contains `1.1`
+  (sympy/sympy#23727). The series is computed at the exact value of the
+  float and its coefficients rounded: `log(x/(1 - x))` at `0.491` lost its
+  linear term to a rounding error (sympy/sympy#18842); functions at the
+  point (`besselj(0, 2.5)`) now come as numbers.
+- A coefficient of a series which vanishes for some values of the
+  parameters and not for others (`sqrt(a**2) - a`) makes `series` raise
+  `NotImplementedError` instead of giving a series which divides by 0;
+  one which is identically zero is dropped
+  (`log(x + re(a)**2 + im(a)**2 - Abs(a)**2)` is `log(x)`).
+- `Order.contains` returns `None` when undecided in several variables
+  (`O(x*y**2).contains(O(x**2*y))` was `False`) and for sums no term of
+  which decides; quotients of monomials in several variables are decided;
+  `expr in O(...)` works as in SymPy.
+- `lseries` yields one term per power of `x` (`x**(1/3) + x` came as a
+  single term).
+- `asin`, `acos`, `asinh`, `acosh`, `atanh`, `acoth`, `asec`, `acsc`,
+  `asech`, `acsch` of an argument tending to infinity have series
+  (`acosh(x).series(x, oo)`, `asin(1/x).series(x)`; `PoleError` before).
 
 ### Changed (Schanuel's conjecture assumed by default)
 
