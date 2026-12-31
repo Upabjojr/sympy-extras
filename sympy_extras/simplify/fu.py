@@ -8,6 +8,9 @@ replace even powers of ``sin``/``cos`` through ``sin**2 = 1 - cos**2``,
 ``TR7`` lowers ``cos**2``, ``TR8`` turns products into sums, ``TR9``
 sums into products; ``hyper_as_trig`` maps hyperbolic functions to
 trigonometric ones (Osborne's rule) and back. Each rule works bottom up.
+Unlike SymPy's, the rules do not combine functions of arguments which do
+not commute, nor move noncommutative factors (sympy/sympy#32180 ST2): a
+noncommutative node goes to a rule through :func:`_noncommutative_node`.
 
 >>> from sympy_extras.core import Symbol
 >>> from sympy_extras.functions import cos, sin, tan, sec
@@ -23,7 +26,7 @@ trigonometric ones (Osborne's rule) and back. Each rule works bottom up.
 # _osborne, _osbornei, hyper_as_trig, _ROOT2, _ROOT3, _invROOT3) (SymPy 1.14)
 # Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 # see sympy_extras/LICENSE-SymPy.
-# Changes: typed; Factors with any exponents is ExprFactors.
+# Changes: typed; Factors with any exponents is ExprFactors; no rule across factors which do not commute.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
@@ -41,7 +44,7 @@ from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Number, Rational, pi
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.sorting import ordered
-from sympy_extras.core.symbol import Dummy
+from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.core.traversal import bottom_up
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Csch, Sech, Sinh, Tanh, cosh, coth, csch, sech, sinh, tanh
 from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, cos, cot, csc, sec, sin, tan
@@ -66,8 +69,130 @@ def _arg(e: Expr) -> Expr:
     return _expr(e.args[0])
 
 
-def _bottom(rv: Expr, f: Rule) -> Expr:
-    return _expr(bottom_up(rv, lambda b: f(b) if isinstance(b, Expr) else b))
+def _bottom(rv: Expr, f: Rule, one_function: bool = False) -> Expr:
+    """``f`` applied to every node of ``rv``, children first.
+
+    A rule which combines factors or terms, or functions of different
+    arguments, sees a noncommutative node only through
+    :func:`_noncommutative_node`; ``one_function`` marks the rules which
+    rewrite one function of one argument (``tan(x)`` as
+    ``sin(x)/cos(x)``, ``sin(x)**2`` as ``1 - cos(x)**2``), identities of
+    the functions of any matrix, which are applied everywhere."""
+    if one_function or rv.is_commutative is not False:
+        return _expr(bottom_up(rv, lambda b: f(b) if isinstance(b, Expr) else b))
+    return _expr(bottom_up(rv, lambda b: _noncommutative_node(f, b) if isinstance(b, Expr) else b))
+
+
+def _noncommutative_symbols(e: Expr) -> list[Symbol]:
+    return [s for s in ordered(list(e.free_symbols)) if s.is_commutative is False]
+
+
+def _commuting(rule: Rule, e: Expr) -> Optional[Expr]:
+    """``rule`` applied to ``e`` when its factors commute: ``e``
+    commutative, or with one noncommutative symbol, masked by a commutative
+    Dummy for the rule (the functions of one matrix commute with each
+    other); ``None`` otherwise."""
+    if e.is_commutative is not False:
+        return rule(e)
+    symbols = _noncommutative_symbols(e)
+    if len(symbols) != 1:
+        return None
+    d = Dummy()
+    masked = _expr(e._xreplace_evaluated({symbols[0]: d}))
+    if masked.is_commutative is False:
+        return None
+    return _expr(rule(masked)._xreplace_evaluated({d: symbols[0]}))
+
+
+def _noncommutative_node(rule: Rule, e: Expr) -> Expr:
+    """``rule`` applied to the node ``e`` of a traversal from the leaves
+    (its arguments done) without the identities which need factors that
+    commute (sympy/sympy#32180 ST2: ``sin(a)*cos(b) + cos(a)*sin(b)`` was
+    ``sin(a + b)``, ``sin(x)*a*b*a/cos(x)`` was ``tan(x)*a**2*b`` for
+    noncommutative ``a``, ``b``).
+
+    The node goes to the rule whole when its factors commute (one
+    noncommutative symbol, masked by a commutative Dummy). Otherwise, in a
+    product, the rule sees the commutative factors together and each run
+    of consecutive factors in the same noncommutative symbol; in a sum,
+    the terms in the same noncommutative symbol together (with the
+    commutative terms when there is only one such symbol) and the
+    commutative coefficients of the terms with the same noncommutative
+    part; any other node, a function of an argument with several
+    noncommutative symbols, is left alone."""
+    done = _commuting(rule, e)
+    if done is not None:
+        return done
+    if isinstance(e, Mul):
+        return _noncommutative_mul(rule, e)
+    if isinstance(e, Add):
+        return _noncommutative_add(rule, e)
+    return e
+
+
+def _noncommutative_mul(rule: Rule, e: Mul) -> Expr:
+    commutative = [f for f in factors_of(e) if f.is_commutative is not False]
+    runs: list[tuple[Optional[Symbol], list[Expr]]] = []
+    for f in factors_of(e):
+        if f.is_commutative is not False:
+            continue
+        symbols = _noncommutative_symbols(f)
+        key = symbols[0] if len(symbols) == 1 else None
+        if key is not None and runs and runs[-1][0] == key:
+            runs[-1][1].append(f)
+        else:
+            runs.append((key, [f]))
+    head = mul(*commutative)
+    if len(commutative) > 1:
+        head = rule(head)
+    factors = [head]
+    for key, run in runs:
+        product = mul(*run)
+        if key is not None and len(run) > 1:
+            new = _commuting(rule, product)
+            if new is not None:
+                product = new
+        factors.append(product)
+    return mul(*factors)
+
+
+def _noncommutative_add(rule: Rule, e: Add) -> Expr:
+    commutative: list[Expr] = []
+    by_symbol: dict[Symbol, list[Expr]] = {}
+    by_part: dict[Expr, list[Expr]] = {}
+    for t0 in e.args:
+        t = _expr(t0)
+        if t.is_commutative is not False:
+            commutative.append(t)
+            continue
+        symbols = _noncommutative_symbols(t)
+        if len(symbols) == 1:
+            by_symbol.setdefault(symbols[0], []).append(t)
+            continue
+        coefficient = mul(*[f for f in factors_of(t) if f.is_commutative is not False])
+        part = mul(*[f for f in factors_of(t) if f.is_commutative is False])
+        by_part.setdefault(part, []).append(coefficient)
+    if len(by_symbol) == 1 and commutative:
+        for terms in by_symbol.values():
+            terms.extend(commutative)
+        commutative = []
+    terms_out: list[Expr] = []
+    if len(commutative) > 1:
+        terms_out.append(rule(add(*commutative)))
+    else:
+        terms_out.extend(commutative)
+    for terms in by_symbol.values():
+        group = add(*terms)
+        new = _commuting(rule, group) if len(terms) > 1 else None
+        terms_out.append(group if new is None else new)
+    for part, coefficients in by_part.items():
+        total = add(*coefficients)
+        new_total = rule(total) if len(coefficients) > 1 else total
+        if new_total != total:
+            terms_out.append(mul(new_total, part))
+        else:
+            terms_out.extend(mul(c, part) for c in coefficients)
+    return add(*terms_out)
 
 
 def _inv(e: Expr) -> Expr:
@@ -117,7 +242,7 @@ def TR1(rv: ExprLike) -> Expr:
         if isinstance(e, Csc):
             return _inv(sin(_arg(e)))
         return e
-    return _bottom(to_expr(rv), f)
+    return _bottom(to_expr(rv), f, one_function=True)
 
 
 # PORTED FROM SYMPY: sympy/simplify/fu.py:TR2
@@ -129,7 +254,7 @@ def TR2(rv: ExprLike) -> Expr:
         if isinstance(e, Cot):
             return mul(cos(_arg(e)), _inv(sin(_arg(e))))
         return e
-    return _bottom(to_expr(rv), f)
+    return _bottom(to_expr(rv), f, one_function=True)
 
 
 Powers = dict[Expr, Optional[Expr]]
@@ -245,7 +370,7 @@ def TR3(rv: ExprLike) -> Expr:
     e0 = _expr(e0.replace(lambda x: isinstance(x, TRIG),
                           lambda x: _expr(x).replace(lambda n: isinstance(n, Mul) and _expr(n).is_number,
                                                      lambda n: mul(*[_expr(a) for a in n.args]))))
-    return _bottom(e0, f)
+    return _bottom(e0, f, one_function=True)
 
 
 def _TR56(rv: Expr, f: type, g: Callable[[Expr], Expr], h: Callable[[Expr], Expr], max_: int, pow_: bool) -> Expr:
@@ -283,7 +408,7 @@ def _TR56(rv: Expr, f: type, g: Callable[[Expr], Expr], h: Callable[[Expr], Expr
             k = ex.p // 2
         return pow(h(pow(g(arg), Integer(2))), Integer(k))
 
-    return _bottom(rv, _f)
+    return _bottom(rv, _f, one_function=True)
 
 
 # PORTED FROM SYMPY: sympy/simplify/fu.py:TR5
@@ -305,7 +430,7 @@ def TR7(rv: ExprLike) -> Expr:
         if not (isinstance(e, Pow) and isinstance(e.base, Cos) and e.exp == Integer(2)):
             return e
         return _half(add(Integer(1), cos(mul(Integer(2), _arg(e.base)))))
-    return _bottom(to_expr(rv), f)
+    return _bottom(to_expr(rv), f, one_function=True)
 
 
 # PORTED FROM SYMPY: sympy/simplify/fu.py:TR8
@@ -620,7 +745,7 @@ def _osborne(e: Expr, d: Expr) -> Expr:
         if isinstance(rv, Sech):
             return sec(a)
         return mul(csc(a), _inv(I))
-    return _bottom(e, f)
+    return _bottom(e, f, one_function=True)
 
 
 # PORTED FROM SYMPY: sympy/simplify/fu.py:_osbornei
@@ -641,7 +766,7 @@ def _osbornei(e: Expr, d: Expr) -> Expr:
         if isinstance(rv, Sec):
             return sech(a)
         return mul(csch(a), I)
-    return _bottom(e, f)
+    return _bottom(e, f, one_function=True)
 
 
 Inverse = Callable[[Expr], Expr]
@@ -654,8 +779,11 @@ def hyper_as_trig(rv: ExprLike) -> tuple[Expr, Inverse]:
     from .radsimp import collect
     from .signsimp import signsimp
     e = to_expr(rv)
-    trigs = [t for t in e.atoms(*TRIG)]
-    reps: dict[Basic, Basic] = {t: Dummy() for t in trigs}
+    trigs = [_expr(t) for t in e.atoms(*TRIG)]
+    # a noncommutative function masked by a noncommutative Dummy (sympy/sympy#32180 ST2: the commutative Dummy
+    # moved sin(b) in front of (b + cosh(a - b)**2)*sin(b)**2)
+    reps: dict[Basic, Basic] = {t: Dummy(commutative=False) if t.is_commutative is False else Dummy()
+                                for t in trigs}
     masked = _expr(e._xreplace_evaluated(reps))
     back: dict[Basic, Basic] = {v: k for k, v in reps.items()}
     d = Dummy()
@@ -852,7 +980,7 @@ def TR11(rv: ExprLike, base: Optional[Expr] = None) -> Expr:
                     return mul(Integer(2), ss, cc)
                 return add(pow(cc, Integer(2)), _neg(pow(ss, Integer(2))))
         return e
-    return _bottom(to_expr(rv), f)
+    return _bottom(to_expr(rv), f, one_function=True)
 
 
 # PORTED FROM SYMPY: sympy/simplify/fu.py:_TR11
@@ -1237,7 +1365,7 @@ def TR15(rv: ExprLike, max: int = 4, pow: bool = False) -> Expr:
         ia = _inv(e)
         a = _TR56(ia, Sin, cot, lambda x: add(Integer(1), x), max, pow)
         return a if a != ia else e
-    return _bottom(to_expr(rv), f)
+    return _bottom(to_expr(rv), f, one_function=True)
 
 
 # PORTED FROM SYMPY: sympy/simplify/fu.py:TR16
@@ -1255,7 +1383,7 @@ def TR16(rv: ExprLike, max: int = 4, pow: bool = False) -> Expr:
         ia = _inv(e)
         a = _TR56(ia, Cos, tan, lambda x: add(Integer(1), x), max, pow)
         return a if a != ia else e
-    return _bottom(to_expr(rv), f)
+    return _bottom(to_expr(rv), f, one_function=True)
 
 
 # PORTED FROM SYMPY: sympy/simplify/fu.py:TR111
@@ -1273,7 +1401,7 @@ def TR111(rv: ExprLike) -> Expr:
         if isinstance(e.base, Cos):
             return pow(sec(_arg(e.base)), _neg(e.exp))
         return e
-    return _bottom(to_expr(rv), f)
+    return _bottom(to_expr(rv), f, one_function=True)
 
 
 # PORTED FROM SYMPY: sympy/simplify/fu.py:TR22
@@ -1284,7 +1412,7 @@ def TR22(rv: ExprLike, max: int = 4, pow: bool = False) -> Expr:
             return e
         e = _TR56(e, Tan, sec, lambda x: add(x, Integer(-1)), max, pow)
         return _TR56(e, Cot, csc, lambda x: add(x, Integer(-1)), max, pow)
-    return _bottom(to_expr(rv), f)
+    return _bottom(to_expr(rv), f, one_function=True)
 
 
 # PORTED FROM SYMPY: sympy/simplify/fu.py:TRpower
@@ -1317,7 +1445,7 @@ def TRpower(rv: ExprLike) -> Expr:
             e = add(e, mul(pow(Integer(2), Integer(-n)), binomial(n, n // 2)))
         return e
 
-    return _bottom(to_expr(rv), f)
+    return _bottom(to_expr(rv), f, one_function=True)
 
 
 # PORTED FROM SYMPY: sympy/simplify/fu.py:L
@@ -1415,6 +1543,8 @@ def fu(rv: ExprLike, measure: Measure = _fu_measure) -> Expr:
     """The trigonometric simplification of Fu, Zhong and Zeng: the rule
     lists RL1 (tangents) and RL2 (sines and cosines) applied greedily for
     the fewest trigonometric functions, then the fewest operations.
+    No identity is applied across factors which do not commute
+    (sympy/sympy#32180 ST2): see :func:`_noncommutative_node`.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.functions import cos, sin, tan

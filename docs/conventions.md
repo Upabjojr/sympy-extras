@@ -6670,6 +6670,54 @@ exp(x) + exp(-x)
 
 ```
 
+### Trigonometric identities of factors which do not commute
+
+A noncommutative symbol stands for a matrix: `sin(a)*cos(b) + cos(a)*sin(b)`
+is not `sin(a + b)` when `a` and `b` do not commute, and a factor `b`
+between `cos(a) + 1` and `cos(a) - 1` cannot be moved. `trigsimp`, `fu`,
+`exptrigsimp` and the `TR` rules therefore apply an identity only to
+factors which commute: an expression in one noncommutative symbol is
+simplified as if the symbol commuted (the functions of one matrix commute
+with each other, and an identity of analytic functions holds for
+matrices), a product with several such symbols only in its commutative
+factors and in each run of consecutive factors in the same symbol, a sum
+in its terms in one symbol and in the commutative coefficients of the
+terms with the same noncommutative part; a function of an argument with
+several noncommutative symbols is rewritten only by the identities of one
+function (`tan(a + b)` as `sin(a + b)/cos(a + b)`, `sin(a + b)**2` as
+`1 - cos(a + b)**2`). SymPy applies every rule as if the factors commuted
+(sympy/sympy#32180 ST2); the alternative, leaving every noncommutative
+expression alone, would lose `sin(a)**2 + cos(a)**2 = 1`.
+
+```python
+>>> from sympy_extras.functions import sin
+>>> a, b = Symbol('a', commutative=False), Symbol('b', commutative=False)
+>>> trigsimp(sin(a)*cos(b) + cos(a)*sin(b)), trigsimp((cos(a) + 1)*b*(cos(a) - 1))
+(sin(a)*cos(b) + cos(a)*sin(b), (1 + cos(a))*b*(-1 + cos(a)))
+>>> trigsimp(sin(a)**2 + cos(a)**2), trigsimp(sin(a)*cos(a)*b)
+(1, sin(2*a)*b/2)
+
+```
+
+### `trigsimp` of objects which are not expressions
+
+`trigsimp`, `futrig` and `exptrigsimp` of an object which is not an
+expression (a `Tuple`, a relation, a `Lambda`) simplify its largest
+subexpressions: the elements, the sides, the body. SymPy does so for the
+trigonometric functions but raises `AttributeError` as soon as a
+hyperbolic function is present (sympy/sympy#32180 ST10); these functions
+raised `TypeError` here before.
+
+```python
+>>> from sympy_extras.core import Tuple
+>>> from sympy_extras.core.relational import Eq
+>>> from sympy_extras.functions import cosh, sinh
+>>> from sympy_extras.simplify.trigsimp import exptrigsimp
+>>> trigsimp(Tuple(cosh(x)**2 - sinh(x)**2, 2)), exptrigsimp(Eq(exp(x) + exp(-x), 1))
+((1, 2), Eq(2*cosh(x), 1))
+
+```
+
 ### `besselsimp` after the recurrence
 
 When `besselsimp` has used the recurrence of three consecutive orders, the

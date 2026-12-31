@@ -8,6 +8,27 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32180, group A)
+
+- `trigsimp`, `simplify`, `fu`, `exptrigsimp` and the `TR` rules applied
+  identities which need factors that commute to noncommutative symbols
+  (matrices): `sin(a)*cos(b) + cos(a)*sin(b)` was `sin(a + b)`,
+  `(cos(a) + 1)*b*(cos(a) - 1)` was `-b*sin(a)**2`, `TR2i(sin(x)*a*b*a/cos(x))`
+  was `tan(x)*a**2*b`, `trigsimp(b*cos(a)*b)` was `b**2*cos(a)` (ST2). A rule
+  now sees a noncommutative node only where its factors commute: the
+  functions of one noncommutative symbol are still simplified
+  (`sin(a)**2 + cos(a)**2` is 1), see "Trigonometric identities of factors
+  which do not commute" in `docs/conventions.md`. `hyper_as_trig` masked a
+  noncommutative trigonometric function by a commutative Dummy, which moved
+  it in the product.
+- `expand` wrote `exp(a + b)` as `exp(a)*exp(b)` for noncommutative `a` and
+  `b`; `exp(-a).as_numer_denom()` was `(1, exp(a))`, so that `normal`,
+  `radsimp` and `simplify` turned `exp(-a)*b` into `b*exp(-a)` (ST5; SymPy
+  checks the commutativity in both places).
+- `trigsimp`, `futrig` and `exptrigsimp` of a `Tuple`, a relation or a
+  `Lambda` simplify its subexpressions: they raised `TypeError`, SymPy
+  raises `AttributeError` with a hyperbolic function (ST10, ST8).
+
 ### Fixed (known bugs, batch 38)
 
 - The series of a logarithm of a quotient with floating point coefficients
