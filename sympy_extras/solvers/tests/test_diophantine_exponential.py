@@ -143,8 +143,9 @@ def test_split_quadratic_form_equal_to_a_power() -> None:
 
 
 def test_unsupported_shapes_raise() -> None:
-    # a form which does not split, a base which is not a prime power
-    raises(NotImplementedError, lambda: diophantine(x**2 + z**2 - 2**n))
+    # a definite form at a prime which splits (x**2 + z**2 = 2**n is solved since the
+    # solvers round, test_solvers_round_DE.py), a base which is not a prime power
+    raises(NotImplementedError, lambda: diophantine(x**2 + z**2 - 5**n))
     raises(NotImplementedError, lambda: diophantine(x**2 - z**2 - 6**n))
     assert has_exponential(2**x + y, [x, y])
     assert not has_exponential(x**2 + y, [x, y])

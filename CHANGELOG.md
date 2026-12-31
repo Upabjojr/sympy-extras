@@ -31,6 +31,32 @@ remove public functions. Breaking changes are listed here when they happen.
   chain only).
 - Behaviour decisions in `docs/conventions.md` ("Parametric cases over the
   complex numbers").
+### Solvers round, task DE (exponential Diophantine equations)
+
+- `diophantine` solves a polynomial in one unknown equal to a sum of
+  powers in several unknowns: `2**x + 3**y = z**2` (Bennett-type, the
+  points (0, 1, ±2), (3, 0, ±3), (4, 2, ±5)), `3**x - 2**y = z**2`,
+  `2**x*3**y + 1 = z**2` (Størmer's consecutive 3-smooth numbers),
+  `y**2 = 3**x + 3**z` (families), `y = 2**x + 3**z` and
+  `3*y = 2**x + 5**z + 1` (families in residue classes), `2**n + 3**n =
+  y**2` (no solution). The negative exponents are bounded by valuations
+  one unknown after another (`y**2 + 2 = 10**x + 5**z` over all the
+  integers), or split at the ties of two valuations (`x = z` in
+  `3**x + 3**z`); a sieve by congruences (Bertók–Hajdu with the values of
+  the polynomial) leaves the parity classes in which one of two terms is a
+  square, and `(Y - V)(Y + V) = W` turns those into S-unit equations
+  solved by `power_sum_solutions`. Before: `NotImplementedError`.
+- `diophantine` solves `2**x + 2**z = y**2` (families, and `(-1, ±1, -1)`
+  over all the integers): a class of exponents in which the valuation of
+  the sum at a prime is odd except at a tie of two valuations is left to
+  the ties.
+- `diophantine` solves a definite binary quadratic form equal to a power,
+  `x**2 + y**2 = 2**n`, `x**2 + x*y + y**2 = 3**n`, when the primes of the
+  base force the descent `p**2 | Q(x, y)` → `p | x, y` (families
+  `B**t*(x0, y0)`); before: `NotImplementedError` ("a quadratic form which
+  does not split").
+- The answer of `diophantine` for unknowns in exponents no longer lists a
+  point which one of its families contains.
 
 ### Changed (Schanuel's conjecture assumed by default)
 
