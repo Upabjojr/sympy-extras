@@ -61,8 +61,8 @@ from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import (ITE, And, Boolean, BooleanFalse, BooleanLike, BooleanTrue, Equivalent, Implies, Not,
     Or, Xor, and_, false, or_, to_boolean, true)
 from sympy_extras.core.mod import Mod
-from sympy_extras.core.numbers import (Float, I, Infinity, Integer, NegativeInfinity, Rational, number_from_fraction,
-    pi)
+from sympy_extras.core.numbers import (ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, Rational,
+    number_from_fraction, pi)
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne
@@ -2663,7 +2663,9 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
     for s in statements:
         for c in conjuncts(normalize(s)):
             if isinstance(c, Eq):
-                equations.append(as_expr(c.lhs - c.rhs))
+                difference = as_expr(c.lhs - c.rhs)
+                if difference != 0:
+                    equations.append(difference)
             else:
                 conditions.append(c)
     conditions.extend(c for c in facts.conjuncts if c.free_symbols & set(symbols))
@@ -2671,6 +2673,12 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
     facts = _without_mixed_statements(facts, symbols)
     dom = _domain_set(facts, symbols, domain)
     real = dom.is_subset(Reals) is True
+    # a statement which is False leaves no solution, a system of identities every point of the domain (they
+    # raised NotImplementedError for the inequalities of several unknowns, sympy/sympy#32176 SN8)
+    if isinstance(condition, BooleanFalse):
+        return EmptySet
+    if not equations and isinstance(condition, BooleanTrue) and isinstance(dom, ComplexesClass):
+        return product_set(*[dom] * len(symbols))
     if isinstance(dom, RealsClass):
         by_roots = _multivariate_eliminated_roots(statements, conditions, symbols, facts)
         if by_roots is not None:
@@ -2747,6 +2755,11 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
     kept: list[Tuple] = []
     undecided: list[Tuple] = []
     for point in solutions.points:
+        if any(isinstance(c, (ComplexInfinity, Infinity, NegativeInfinity, NaN)) for c in point.args) \
+                or (unchecked and _undefined_at(equations, symbols, point)):
+            # (a solution is a point of numbers at which the equations are defined: y - cot(pi*x) = 0 beside
+            # x**2 = 1 had the solutions (1, zoo) and (-1, zoo) of the substitution, sympy/sympy#32176 SN1)
+            continue
         values: dict[Basic, Basic] = {s: v for s, v in zip(symbols, point.args)}
         membership = and_(*[_membership(as_expr(v), dom) for v in point.args]) \
             if not isinstance(dom, ComplexesClass) else true
@@ -2791,10 +2804,13 @@ class _Branch:
         self.condition: Final[Boolean] = condition
 
 
-def _vanishing_factors(e: Expr, symbols: Sequence[Symbol]) -> Optional[list[Expr]]:
+def _vanishing_factors(e: Expr, symbols: Sequence[Symbol],
+                       integers: frozenset[Symbol] = frozenset()) -> Optional[list[Expr]]:
     """The factors of the numerator of ``e``, as it is written, which have
-    an unknown and may vanish (an exponential does not); ``None`` when the
-    numerator is zero, an empty list when it is a constant which is not."""
+    an unknown, or only ``integers`` (the integer parameters of the
+    families found so far), and may vanish (an exponential does not);
+    ``None`` when the numerator is zero, an empty list when it is a
+    constant which is not."""
     from sympy_extras.core.mul import Mul
     from sympy_extras.core.power import Pow
     from sympy_extras.functions.elementary.exponential import Exp
@@ -2803,11 +2819,22 @@ def _vanishing_factors(e: Expr, symbols: Sequence[Symbol]) -> Optional[list[Expr
     numerator = fraction(together(e))[0]
     if numerator == 0 or numerator.expand() == 0:
         return None
+    if numerator.free_symbols and numerator.free_symbols <= set(symbols) and numerator.is_polynomial(*symbols):
+        # (a polynomial in the unknowns by its irreducible factors: x**2 - y**2 beside x*y = z, sin(z) = 0 was
+        # left unsolved, sympy/sympy#32176 SN3)
+        from sympy_extras.polys.polyerrors import BasePolynomialError
+        from sympy_extras.polys.polytools import factor as factor_polynomial
+        try:
+            numerator = factor_polynomial(numerator)
+        except (BasePolynomialError, ValueError, TypeError):
+            pass
     found: list[Expr] = []
     for factor in Mul.make_args(numerator):
         base = factor.base if isinstance(factor, Pow) and factor.exp.is_positive is True \
-            and not factor.exp.free_symbols & set(symbols) else factor
-        if not base.free_symbols & set(symbols) or isinstance(base, Exp):
+            and not factor.exp.free_symbols & (set(symbols) | integers) else factor
+        if isinstance(base, Exp):
+            continue
+        if not base.free_symbols & set(symbols) and not (base.free_symbols and base.free_symbols <= integers):
             continue
         if base not in found:
             found.append(base)
@@ -2843,25 +2870,44 @@ def _one_unknown(equation: Expr, v: Symbol, dom: Set) -> Optional[list[_Branch]]
     return branches
 
 
-def _split(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set, depth: int) -> Optional[list[_Branch]]:
+def _split(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set, depth: int,
+           integers: frozenset[Symbol] = frozenset()) -> Optional[list[_Branch]]:
     """The solutions of the system by the factors of its equations and by
     substitution: an equation which is a product is the union of the
     systems with each factor; an equation linear in an unknown, with a
     coefficient free of the unknowns, gives its value in the others; an
     equation in one unknown is solved for it. ``None`` when no equation
-    is of these kinds."""
+    is of these kinds.
+
+    ``integers`` are the parameters of the families found so far (``n``
+    of ``x = 2*n*pi``): an equation left in them alone is a condition of
+    the branch, which :func:`_by_splitting` solves over the integers (it
+    was taken for a nonzero constant, and ``[sin(x), cos(x/2) - 1, y - x]``
+    had no solution, sympy/sympy#32176 SN3)."""
     from sympy_extras.core.function import diff
     if depth > 2*len(symbols) + 4:
         return None
     system: list[list[Expr]] = []
+    pinned: list[Expr] = []
     for e in equations:
-        factors = _vanishing_factors(e, symbols)
+        factors = _vanishing_factors(e, symbols, integers)
         if factors is None:
             continue
         if not factors:
             return []
+        if len(factors) == 1 and not factors[0].free_symbols & set(symbols):
+            if factors[0] not in pinned:
+                pinned.append(factors[0])
+            continue
         if factors not in system:
             system.append(factors)
+    if pinned:
+        unpinned = [f[0] if len(f) == 1 else as_expr(_product(f)) for f in system]
+        solved = _split(unpinned, symbols, dom, depth + 1, integers) if unpinned else [_Branch({}, (), (), true)]
+        if solved is None:
+            return None
+        on_integers = and_(*[eq(p, 0) for p in pinned])
+        return [_Branch(b.values, b.parameters, b.base_sets, and_(b.condition, on_integers)) for b in solved]
     if not system:
         return [_Branch({}, (), (), true)]
     for index, factors in enumerate(system):
@@ -2869,7 +2915,7 @@ def _split(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set, depth
             others = [f[0] if len(f) == 1 else as_expr(_product(f)) for f in system[:index] + system[index + 1:]]
             found: list[_Branch] = []
             for factor in factors:
-                sub = _split(others + [factor], symbols, dom, depth + 1)
+                sub = _split(others + [factor], symbols, dom, depth + 1, integers)
                 if sub is None:
                     sub = [_Branch({}, (), (), and_(*[eq(o, 0) for o in others + [factor]]))]
                 found.extend(sub)
@@ -2878,7 +2924,9 @@ def _split(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set, depth
     unknowns = [v for v in symbols if any(e.has(v) for e in single)]
     if len(unknowns) == 1 and len(single) == 1:
         return _one_unknown(single[0], unknowns[0], dom)
-    # an equation linear in an unknown, those in the fewest unknowns first
+    # an equation linear in an unknown, those in the fewest unknowns first; one whose slope has an integer
+    # parameter, which vanishes at some of its values, last
+    last: Optional[tuple[Expr, Symbol, Expr, Expr]] = None
     for e in sorted(single, key=lambda e: len(e.free_symbols & set(symbols))):
         for u in symbols:
             if not e.has(u):
@@ -2889,9 +2937,13 @@ def _split(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set, depth
             rest = as_expr(e.subs(u, Integer(0)))
             if (e - slope*u - rest).expand() != 0:
                 continue
+            if slope.free_symbols & integers:
+                if last is None:
+                    last = (e, u, slope, rest)
+                continue
             value = -rest/slope
             reduced = [as_expr(o.subs(u, value)) for o in single if o is not e]
-            sub = _split(reduced, [v for v in symbols if v != u], dom, depth + 1)
+            sub = _split(reduced, [v for v in symbols if v != u], dom, depth + 1, integers)
             if sub is None:
                 return None
             return [_lifted(branch, u, value) for branch in sub]
@@ -2908,13 +2960,28 @@ def _split(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set, depth
         for branch in first:
             value = branch.values[v]
             reduced = [as_expr(o.subs(v, value)) for o in single if o is not e]
-            sub = _split(reduced, [w for w in symbols if w != v], dom, depth + 1)
+            sub = _split(reduced, [w for w in symbols if w != v], dom, depth + 1,
+                         integers | frozenset(branch.parameters))
             if sub is None:
                 return None
             for b in sub:
                 found_.append(_Branch({**b.values, v: value}, branch.parameters + b.parameters,
                                       branch.base_sets + b.base_sets, b.condition))
         return found_
+    if last is not None:
+        # the value where the slope is not zero, and the system where it is (y*(2*n*pi - 2*pi) = 0 for
+        # x = 2*n*pi holds for every y at n = 1, sympy/sympy#32176 SN7)
+        e, u, slope, rest = last
+        value = -rest/slope
+        others = [o for o in single if o is not e]
+        sub = _split([as_expr(o.subs(u, value)) for o in others], [v for v in symbols if v != u], dom, depth + 1,
+                     integers)
+        degenerate = _split(others + [slope, rest], symbols, dom, depth + 1, integers)
+        if sub is None or degenerate is None:
+            return None
+        nonzero = ne(slope, 0)
+        return [_lifted(_Branch(b.values, b.parameters, b.base_sets, and_(b.condition, nonzero)), u, value)
+                for b in sub] + degenerate
     return None
 
 
@@ -2928,6 +2995,362 @@ def _lifted(branch: _Branch, u: Symbol, value: Expr) -> _Branch:
     rule: dict[Basic, Basic] = {k: v for k, v in branch.values.items()}
     return _Branch({**branch.values, u: as_expr(value.subs(rule))}, branch.parameters, branch.base_sets,
                    branch.condition)
+
+
+#: an alternative of the integer parameters of a family: the values of some of them (numbers, or affine
+#: functions of new integer parameters), and the new parameters with their base sets
+_IntegerCase = tuple[dict[Symbol, Expr], dict[Symbol, Set]]
+
+#: the largest denominator of a slope for which :func:`_integer_lattice` lists the residues
+_MAX_LATTICE_DENOMINATOR = 10000
+
+
+def _pi_parts(e: Expr, variables: Sequence[Symbol]) -> Optional[list[Expr]]:
+    """The polynomials with rational coefficients in ``variables`` which
+    vanish together exactly where ``e`` does at integer values of the
+    variables, when ``e`` is a polynomial in them whose coefficients are
+    polynomials in ``pi`` with Gaussian rational coefficients: the real
+    and imaginary parts of the coefficient of each power of ``pi`` (``pi``
+    is transcendental, and these parts are rational at integers).
+    ``None`` for another ``e``."""
+    from sympy_extras.core.function import expand
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    integer: dict[Basic, Basic] = {v: Dummy(v.name, integer=True) for v in variables}
+    back: dict[Basic, Basic] = {d: v for v, d in integer.items()}
+    generators: list[Expr] = [Dummy('t')] + [as_expr(d) for d in integer.values()]
+    found: list[Expr] = []
+    try:
+        parts = expand(as_expr(e._xreplace_evaluated(integer))).as_real_imag()
+        for part in parts:
+            written = as_expr(part._xreplace_evaluated({pi: generators[0]}))
+            if written == 0:
+                continue
+            if written.is_polynomial(*generators) is not True:
+                return None
+            poly = Poly(written, *generators)
+            if poly.domain not in ('ZZ', 'QQ'):
+                return None
+            by_power: dict[int, Expr] = {}
+            for monomial, c in poly.terms():
+                term = as_expr(c)
+                for g, k in zip(generators[1:], monomial[1:]):
+                    term = term*g**k
+                by_power[monomial[0]] = by_power.get(monomial[0], Integer(0)) + term
+            found.extend(as_expr(v._xreplace_evaluated(back)) for v in by_power.values() if v != 0)
+    except (BasePolynomialError, ValueError, TypeError, ArithmeticError):
+        return None
+    return found
+
+
+def _number_parts(c: Expr) -> Optional[dict[tuple[int, int], Fraction]]:
+    """A number of ``Q(i)[pi]`` as its rational coefficients, keyed by the
+    power of ``pi`` and 0 for the real part, 1 for the imaginary one;
+    ``None`` for another number."""
+    from sympy_extras.core.function import expand
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    t = Dummy('t')
+    found: dict[tuple[int, int], Fraction] = {}
+    try:
+        for imaginary, part in enumerate(expand(c).as_real_imag()):
+            written = as_expr(part._xreplace_evaluated({pi: t}))
+            if written == 0:
+                continue
+            if written.free_symbols - {t} or written.is_polynomial(t) is not True:
+                return None
+            poly = Poly(written, t)
+            if poly.domain not in ('ZZ', 'QQ'):
+                return None
+            for monomial, coefficient in poly.terms():
+                if not isinstance(coefficient, Rational):
+                    return None
+                found[(monomial[0], imaginary)] = Fraction(int(coefficient.p), int(coefficient.q))
+    except (BasePolynomialError, ValueError, TypeError, ArithmeticError):
+        return None
+    return found
+
+
+def _integer_lattice(slope: Expr, offset: Expr) -> Optional[list[tuple[int, int]]]:
+    """The integers among the numbers ``slope*k + offset``, ``k`` an
+    integer, as arithmetic progressions ``(step, start)`` (``step = 0``: the
+    single integer ``start``), for a slope and an offset in ``Q(i)[pi]``;
+    ``None`` for other numbers. As ``pi`` is transcendental, the
+    coefficients of its powers and the imaginary part must vanish, and the
+    rational real part ``r*k + s`` be an integer."""
+    a, b = _number_parts(slope), _number_parts(offset)
+    if a is None or b is None:
+        return None
+    forced: Optional[Fraction] = None
+    for key in set(a) | set(b):
+        if key == (0, 0):
+            continue
+        c, e = a.get(key, Fraction(0)), b.get(key, Fraction(0))
+        if c == 0:
+            if e != 0:
+                return []
+            continue
+        k = -e/c
+        if forced is not None and forced != k:
+            return []
+        forced = k
+    r, s = a.get((0, 0), Fraction(0)), b.get((0, 0), Fraction(0))
+    if forced is not None:
+        if forced.denominator != 1:
+            return []
+        value = r*forced + s
+        return [(0, int(value))] if value.denominator == 1 else []
+    if r == 0:
+        return [(0, int(s))] if s.denominator == 1 else []
+    if r.denominator > _MAX_LATTICE_DENOMINATOR:
+        return None
+    step = abs(r.numerator)
+    starts = sorted({int(r*k + s) % step for k in range(r.denominator) if (r*k + s).denominator == 1})
+    return [(step, start) for start in starts]
+
+
+def _integer_zeros(e: Expr, p: Symbol) -> Optional[list[tuple[int, int]]]:
+    """The integers ``p`` at which ``e``, a function of ``p`` alone, is zero,
+    as arithmetic progressions (see :func:`_integer_lattice`): the
+    solutions over the complex numbers of
+    :func:`~sympy_extras.solvers.solveset.solveset` (points and images
+    ``a*k + b`` of the integers) met with the integers; ``None`` when they
+    are not of this kind."""
+    from sympy_extras.sets.fancysets import ImageSet
+    from sympy_extras.solvers.solveset import solveset
+    z = Dummy('z')
+    solved = solveset(eq(as_expr(e._xreplace_evaluated({p: z})), 0), z, Complexes)
+    found: list[tuple[int, int]] = []
+    for piece in (solved.sets if isinstance(solved, SetUnion) else (solved,)):
+        progressions: Optional[list[tuple[int, int]]]
+        if isinstance(piece, EmptySetClass):
+            continue
+        if isinstance(piece, FiniteSet):
+            progressions = []
+            for value in piece.elements:
+                single = _integer_lattice(Integer(0), as_expr(value))
+                if single is None:
+                    return None
+                progressions.extend(single)
+        elif isinstance(piece, ImageSet) and len(piece.variables) == 1 and isinstance(piece.image, Expr) \
+                and isinstance(piece.base_sets[0], IntegersClass):
+            k = piece.variables[0]
+            start = as_expr(piece.image._xreplace_evaluated({k: Integer(0)}))
+            slope = as_expr(piece.image._xreplace_evaluated({k: Integer(1)})) - start
+            if (piece.image - slope*k - start).expand() != 0:
+                return None
+            progressions = _integer_lattice(slope, start)
+        else:
+            return None
+        if progressions is None:
+            return None
+        found.extend(q for q in progressions if q not in found)
+    # (a single integer on a progression found too)
+    return [(step, start) for step, start in found
+            if step or not any(s and (start - t) % s == 0 for s, t in found)]
+
+
+def _placed(p: Symbol, step: int, start: int, base: Set) -> Optional[list[tuple[Expr, dict[Symbol, Set]]]]:
+    """The values of an integer parameter ``p`` running through ``base`` on
+    the progression ``step*j + start`` (a new parameter ``j``), ``None``
+    when this is not decided."""
+    if step == 0:
+        inside = base.contains(Integer(start))
+        if isinstance(inside, BooleanTrue):
+            return [(Integer(start), {})]
+        if isinstance(inside, BooleanFalse):
+            return []
+        return None
+    j = Dummy(p.name)
+    value = as_expr(Integer(step)*j + Integer(start))
+    if isinstance(base, IntegersClass):
+        return [(value, {j: Integers})]
+    if isinstance(base, Complement) and isinstance(base.args[0], IntegersClass) and isinstance(base.args[1], FiniteSet):
+        excluded: list[Expr] = []
+        for v in base.args[1].elements:
+            if not isinstance(v, Integer):
+                if isinstance(v, Expr) and v.is_integer is False:
+                    continue
+                return None
+            if (int(v) - start) % step == 0:
+                excluded.append(Integer((int(v) - start)//step))
+        return [(value, {j: complement(Integers, finite_set(*excluded)) if excluded else Integers})]
+    return None
+
+
+def _integer_solutions(equations: Sequence[Expr], parameters: dict[Symbol, Set],
+                       depth: int = 0) -> Optional[list[_IntegerCase]]:
+    """The values of the integer ``parameters`` (each running through its
+    base set) at which the ``equations`` in them hold: an equation in one
+    parameter by :func:`_integer_zeros`, its values put into the others;
+    polynomial equations with coefficients in ``Q(i)[pi]`` by their
+    rational parts (:func:`_pi_parts`), solved over the integers. ``None``
+    when they are not solved."""
+    from sympy_extras.core.function import expand
+    from sympy_extras.sets.fancysets import ImageSet
+    from sympy_extras.solvers.solvers import zero_truth
+    if depth > 2*len(parameters) + 4:
+        return None
+    pending: list[Expr] = []
+    for e in equations:
+        if not e.free_symbols & set(parameters):
+            if e.free_symbols:
+                return None
+            truth = zero_truth(e)
+            if truth is False:
+                return []
+            if truth is None:
+                return None
+            continue
+        if expand(e) != 0:
+            pending.append(e)
+    if not pending:
+        return [({}, {})]
+    for index, e in enumerate(pending):
+        present = [p for p in parameters if p in e.free_symbols]
+        if len(present) != 1 or _pi_parts(e, present) is not None:
+            continue
+        p = present[0]
+        progressions = _integer_zeros(e, p)
+        if progressions is None:
+            return None
+        others = pending[:index] + pending[index + 1:]
+        found: list[_IntegerCase] = []
+        for step, start in progressions:
+            placed = _placed(p, step, start, parameters[p])
+            if placed is None:
+                return None
+            for value, fresh in placed:
+                remaining = {q: s for q, s in parameters.items() if q != p}
+                remaining.update(fresh)
+                rule: dict[Basic, Basic] = {p: value}
+                sub = _integer_solutions([as_expr(o._xreplace_evaluated(rule)) for o in others], remaining, depth + 1)
+                if sub is None:
+                    return None
+                for inner, new in sub:
+                    at: dict[Basic, Basic] = {q: v for q, v in inner.items()}
+                    values = {q: v for q, v in inner.items() if q in parameters}
+                    values[p] = as_expr(value._xreplace_evaluated(at))
+                    kept = {j: s for j, s in fresh.items() if j not in inner}
+                    kept.update(new)
+                    found.append((values, kept))
+        return found
+    involved = [p for p in parameters if any(p in e.free_symbols for e in pending)]
+    system: list[Expr] = []
+    for e in pending:
+        parts = _pi_parts(e, involved)
+        if parts is None:
+            return None
+        system.extend(parts)
+    solved = attempt(lambda: solve(system, involved, domain=Integers), settings.timeout, native=True)
+    if solved is None:
+        return None
+    if isinstance(solved, EmptySetClass):
+        return []
+    points: list[list[Expr]] = []
+    if len(involved) == 1 and isinstance(solved, FiniteSet):
+        points = [[as_expr(v)] for v in solved.elements]
+    elif isinstance(solved, PointSet):
+        points = [[as_expr(c) for c in point.args] for point in solved.points]
+    elif isinstance(solved, ImageSet) and all(isinstance(b, IntegersClass) for b in solved.base_sets):
+        image = solved.image
+        coordinates = [as_expr(c) for c in image.args] if isinstance(image, Tuple) else [as_expr(image)]
+        if len(coordinates) != len(involved):
+            return None
+        renamed: dict[Basic, Basic] = {v: Dummy(v.name) for v in solved.variables}
+        if any(not isinstance(parameters[p], IntegersClass) and as_expr(c).free_symbols
+               for p, c in zip(involved, coordinates)):
+            return None
+        rule_ = {p: as_expr(c._xreplace_evaluated(renamed)) for p, c in zip(involved, coordinates)}
+        if any(not c.free_symbols and not isinstance(parameters[p].contains(c), BooleanTrue)
+               for p, c in rule_.items()):
+            return None
+        return [(rule_, {d: Integers for d in renamed.values() if isinstance(d, Symbol)})]
+    else:
+        return None
+    cases: list[_IntegerCase] = []
+    for point in points:
+        memberships = [parameters[p].contains(c) for p, c in zip(involved, point)]
+        if any(isinstance(m, BooleanFalse) for m in memberships):
+            continue
+        if not all(isinstance(m, BooleanTrue) for m in memberships):
+            return None
+        cases.append(({p: c for p, c in zip(involved, point)}, {}))
+    return cases
+
+
+def _integer_branches(branch: _Branch) -> Optional[list[_Branch]]:
+    """The branch with the equations and inequations of its condition in
+    its integer parameters alone solved (:func:`_integer_solutions`): one
+    branch for each alternative of the parameters of the equations, none
+    when they have no solution, and the values at which an inequation
+    fails taken out of the base set of its parameter; for a single
+    parameter whose relations are not solved, the branch over the
+    parameters which satisfy them (a condition set as its base set);
+    ``None`` otherwise."""
+    if not branch.parameters:
+        return [branch]
+    own = set(branch.parameters)
+    pinned = [c for c in conjuncts(branch.condition) if isinstance(c, (Eq, Ne)) and c.free_symbols
+              and c.free_symbols <= own]
+    if not pinned:
+        return [branch]
+    rest = and_(*[c for c in conjuncts(branch.condition) if c not in pinned])
+    equations = [as_expr(c.lhs - c.rhs) for c in pinned if isinstance(c, Eq)]
+    inequations = [as_expr(c.lhs - c.rhs) for c in pinned if isinstance(c, Ne)]
+    parameters = dict(zip(branch.parameters, branch.base_sets))
+    cases = attempt(lambda: _integer_solutions(equations, parameters), settings.timeout, native=True)
+    found: list[_Branch] = []
+    for rule, fresh in cases or []:
+        at: dict[Basic, Basic] = {p: v for p, v in rule.items()}
+        kept = dict((p, s) for p, s in zip(branch.parameters, branch.base_sets) if p not in rule)
+        kept.update(fresh)
+        excluded = _excluded(inequations, at, kept)
+        if excluded is None:
+            cases = None
+            break
+        holds, bases = excluded
+        if not holds:
+            continue
+        values = {v: as_expr(value._xreplace_evaluated(at)) for v, value in branch.values.items()}
+        found.append(_Branch(values, list(bases), list(bases.values()), rest))
+    if cases is None:
+        if len(branch.parameters) != 1:
+            return None
+        p = branch.parameters[0]
+        return [_Branch(branch.values, branch.parameters, (condition_set(p, and_(*pinned), branch.base_sets[0]),),
+                        rest)]
+    return found
+
+
+def _excluded(inequations: Sequence[Expr], at: dict[Basic, Basic],
+              parameters: dict[Symbol, Set]) -> Optional[tuple[bool, dict[Symbol, Set]]]:
+    """Whether the ``inequations`` (with the values ``at`` put in) hold
+    anywhere, and the base sets of the integer ``parameters`` without the
+    values at which one of them is zero; ``None`` when this is not decided
+    (several parameters in one inequation, a progression of zeros)."""
+    bases = dict(parameters)
+    for e in inequations:
+        written = as_expr(e._xreplace_evaluated(at))
+        present = [p for p in bases if p in written.free_symbols]
+        if not present:
+            if written.free_symbols:
+                return None
+            from sympy_extras.solvers.solvers import zero_truth
+            truth = zero_truth(written)
+            if truth is True:
+                return False, bases
+            if truth is None:
+                return None
+            continue
+        if len(present) != 1:
+            return None
+        p = present[0]
+        zeros = _integer_solutions([written], {p: bases[p]})
+        if zeros is None or any(set(rule) != {p} or rule[p].free_symbols or fresh for rule, fresh in zeros):
+            return None
+        values = [rule[p] for rule, _ in zeros]
+        if values:
+            bases[p] = complement(bases[p], finite_set(*values))
+    return True, bases
 
 
 def _by_splitting(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set, condition: Boolean,
@@ -2954,8 +3377,18 @@ def _by_splitting(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set
     # (the zeros at the poles of a denominator are those of a numerator: 1/tan(u) is cot(u), whose factors
     # have the zeros of the cosine; -C1/tan(C1*C2) had the factor C1 alone)
     written = [poles_as_zeros(e, symbols) for e in equations]
-    branches = attempt(lambda: _split(written, list(symbols), dom, 0), settings.timeout, native=True)
-    if branches is None or (branches and all(not branch.values for branch in branches)):
+    found = attempt(lambda: _split(written, list(symbols), dom, 0), settings.timeout, native=True)
+    if found is None:
+        return None
+    branches: list[_Branch] = []
+    for branch in found:
+        # (the equations left in the integer parameters of a family alone: x = 2*n*pi of sin(x) = 0 in
+        # cos(x/2) = 1 is cos(n*pi) = 1, n even; they were taken for nonzero constants, sympy/sympy#32176 SN3, SN4)
+        expanded = _integer_branches(branch)
+        if expanded is None:
+            return None
+        branches.extend(expanded)
+    if branches and all(not branch.values for branch in branches):
         return None
     inside = true if isinstance(dom, ComplexesClass) else and_(*[_membership(v, dom) for v in symbols])
     required = and_(condition, inside)
@@ -3001,7 +3434,6 @@ def _undefined_at(equations: Sequence[Expr], symbols: Sequence[Symbol], point: T
     """Whether an equation at the point (whose coordinates may have
     parameters and free unknowns) evaluates exactly to ``nan`` or to an
     infinity: the point is no solution."""
-    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
     values: dict[Basic, Basic] = {v: c for v, c in zip(symbols, point.args) if c != v}
     if not values:
         return False
@@ -3583,6 +4015,18 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     ``ConditionSet((m, n), (m > 0) & (n > 0) & (m < 4) & (n < 4 - m),
     ProductSet(Integers, Integers))`` for ``m + n < 4`` with positive
     integers.
+
+    A system of identities (``[True]``, ``[0]``) is solved by the product
+    of the domain, one which is false by ``EmptySet``. A point with an
+    infinite coordinate, or where an equation is undefined, is no
+    solution (``[x**2 - 1, y - cot(pi*x)]`` has none). When a family of
+    one equation (``x = k*pi``) is put into the others, the equations
+    left in its integer parameters are solved over the integers
+    (``cos(k*pi/2) = 1`` at ``k = 4*m``), and a slope in them gets its
+    case (``y*(2*n*pi - 2*pi) = 0`` holds for every ``y`` at ``n = 1``);
+    where they are not decided the system is left unsolved
+    (docs/conventions.md, "Systems and single equations (SymPy #32176,
+    group B)").
 
     Only exact solutions are returned: ``solve`` never gives a decimal
     approximation of a root, and it may leave a problem unsolved (an

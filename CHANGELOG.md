@@ -8,6 +8,31 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32176, group B)
+
+- `solve` of a system: a point with an infinite coordinate or where an
+  equation is undefined is no solution (`[x**2 - 1, y - cot(pi*x)]` gave
+  `(1, zoo)`, `(-1, zoo)`; SN1). The equations left in the integer
+  parameters of a family by the substitution method are solved over the
+  integers: `[sin(x), cos(x/2) - 1, y - x]` is `(4*n*pi, 4*n*pi)`,
+  `[exp(x) - 1, exp(y) - 1, x*y + 4*pi**2]` is `{(2*I*pi, 2*I*pi),
+  (-2*I*pi, -2*I*pi)}`, `[exp(x) - 1, sin(x), y - 1]` is `{(0, 1)}`
+  (all `EmptySet` before; SN3, SN4); a slope in them gets its case
+  (SN7); polynomial equations are split by their factors
+  (`[x**2 - y**2, x*y - z, sin(z)]` raised `NotImplementedError`). A
+  system of identities is the product of the domain, a false one
+  `EmptySet` (`NotImplementedError` before; SN8).
+- `solveset`: the zeros of a numerator at the zeros of the denominator
+  are no solutions (`(1 - cos(x)**2)/sin(x) = 0` gave `2*k*pi`,
+  `(cosh(x)**2 - 1)/sinh(x) = 0` over the reals `{0}`; SS2). A real
+  equation in a periodic or hyperbolic function of an argument which is
+  not real is solved over the complex numbers or by its real and
+  imaginary parts (`cos(x + I) = cos(I)` gave `EmptySet` for `2*k*pi`;
+  SS3), and `g(u) = g(c)` over the complex numbers by `c` and its mirror
+  images.
+- Behaviour decisions in `docs/conventions.md` ("Systems and single
+  equations (SymPy #32176, group B)").
+
 ### Solvers round, task PC (parametric cases over the complex numbers)
 
 - `parametric_cases` (and `solve(..., cases=True)` over the complex

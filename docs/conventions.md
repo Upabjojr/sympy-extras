@@ -7093,3 +7093,57 @@ ImageSet(Lambda(_k, 2*_k*pi), Integers)
 ImageSet(Lambda(_n, _n*pi + 1), Integers)
 
 ```
+
+### Points of a system at an infinity or where an equation is undefined
+
+A point of a system with an infinite coordinate (`zoo`, `oo`) is no
+solution, nor is a point where an equation is undefined (`nan`): `cot(pi*x)`
+has poles at `x = 1` and `x = -1`, so `[x**2 - 1, y - cot(pi*x)]` has no
+solution (SymPy's `nonlinsolve` gave `(1, zoo)` and `(-1, zoo)`). The
+alternative, the values which the substitution gives, are no numbers.
+
+```python
+>>> from sympy_extras.assumptions.solve import solve
+>>> solve([x**2 - 1, y - cot(pi*x)], [x, y])
+EmptySet
+
+```
+
+### A system of constants
+
+A system whose equations are all identities (`True`, `0`, `Eq(x, x)`) is
+solved by every point of the domain, the product of the domain once for
+each unknown; one which is `False` (`1`, `Eq(1, 2)`) has no solution.
+SymPy's `nonlinsolve` raised an error for both. The alternative, an error,
+gives no answer where there is a simple one.
+
+```python
+>>> solve([true], [x, y]), solve([false], [x, y])
+(ProductSet(Complexes, Complexes), EmptySet)
+
+```
+
+### Equations in the integer parameters of a family
+
+The substitution method puts a family `x = k*pi` of one equation into the
+others: what is left of an equation in the integer parameter alone
+(`cos(k*pi/2) = 1`) is solved over the integers, by its zeros (the integer
+members of a family `4*m`) or, for a polynomial, by `solve(...,
+domain=Integers)`; the coefficients of each power of `pi` vanish separately
+(`pi` is transcendental). Such an equation was taken for a nonzero
+constant before, and the answer was empty. A slope with an integer
+parameter (`y*(2*n*pi - 2*pi) = 0` at `x = 2*n*pi`) gives the case where it
+vanishes (`n = 1`, every `y`). Where these equations are not decided the
+system is left unsolved; with one parameter the family is kept with the
+equations in its base set (`ConditionSet`). The alternative, a family
+without the equations, would contain points which are no solutions.
+
+```python
+>>> solve([sin(x), cos(x/2) - 1, y - x], [x, y])
+ImageSet(Lambda(_n, (4*_n*pi, 4*_n*pi)), Integers)
+>>> solve([exp(x) - 1, exp(y) - 1, x*y + 4*pi**2], [x, y])
+{(-2*I*pi, -2*I*pi), (2*I*pi, 2*I*pi)}
+>>> solve([exp(x) - 1, x*y - 2*pi*I], [x, y])
+ImageSet(Lambda(_n, (2*_n*I*pi, 1/_n)), Complement(Integers, {0}))
+
+```
