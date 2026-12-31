@@ -205,31 +205,31 @@ enum ResidueKind {
 }
 
 /// `_rf`.
-fn rf(n: i64) -> RationalFunction {
+pub(super) fn rf(n: i64) -> RationalFunction {
     RationalFunction::from_int(&Int::from(n))
 }
 
 /// The machine integer of a small exponent or index.
-fn small(n: &Int) -> PolyResult<i64> {
+pub(super) fn small(n: &Int) -> PolyResult<i64> {
     i64::try_from(n).map_err(|_| PolyError::Value(format!("the exponent {} is too large", n)))
 }
 
 /// Whether `e` is a power with a fractional exponent
 /// (`isinstance(p.exp, Rational) and not isinstance(p.exp, Integer)`).
-fn is_root(e: &Basic) -> bool {
+pub(super) fn is_root(e: &Basic) -> bool {
     e.is_pow() && e.args()[1].as_rational().is_some() && !is_integer_class(&e.args()[1])
 }
 
 /// Whether Python's `except (NotImplementedError, ValueError,
 /// ZeroDivisionError)` catches the error: a gap of the port, a time limit and
 /// the exception of a proved nonelementary integral pass.
-fn is_refusal(e: &PolyError) -> bool {
+pub(super) fn is_refusal(e: &PolyError) -> bool {
     unsupported_constant(e)
         || matches!(e, PolyError::ZeroDivision(_))
         || (matches!(e, PolyError::Value(_)) && !is_non_elementary(e))
 }
 
-fn is_value_or_zero_division(e: &PolyError) -> bool {
+pub(super) fn is_value_or_zero_division(e: &PolyError) -> bool {
     matches!(e, PolyError::Value(_) | PolyError::ZeroDivision(_)) && !is_non_elementary(e)
 }
 
@@ -245,7 +245,7 @@ struct Split {
 
 /// Whether `e` is built from `Y` by sums, products and integer powers only (`Y`
 /// not inside a function) (`_rational_in`).
-fn rational_in(e: &Basic, y: &Basic) -> bool {
+pub(super) fn rational_in(e: &Basic, y: &Basic) -> bool {
     if !e.has(y) || e == y {
         return true;
     }
@@ -326,12 +326,12 @@ fn split(f: &Basic, x: &Basic) -> PolyResult<Option<Split>> {
 
 /// The tower of the integrand: `ft = ytilde**N` in `k[t]` with `ytilde = y*bd` and
 /// the components `G[j]` of `ytilde**j` (`_Tower`).
-struct Tower {
-    de: DifferentialExtension,
-    n: usize,
-    ft: TowerPoly,
-    bd: TowerPoly,
-    g: Vec<RationalFunction>,
+pub(super) struct Tower {
+    pub(super) de: DifferentialExtension,
+    pub(super) n: usize,
+    pub(super) ft: TowerPoly,
+    pub(super) bd: TowerPoly,
+    pub(super) g: Vec<RationalFunction>,
 }
 
 /// The radicand `B` and the components `G` of the integrand in a tower `DE` whose top
@@ -412,7 +412,7 @@ impl<'a> Fields<'a> {
 }
 
 /// The greatest common divisor of two indices.
-fn index_gcd(a: usize, b: usize) -> usize {
+pub(super) fn index_gcd(a: usize, b: usize) -> usize {
     let (mut a, mut b): (usize, usize) = (a, b);
     while b != 0 {
         (a, b) = (b, a % b);
@@ -423,7 +423,7 @@ fn index_gcd(a: usize, b: usize) -> usize {
 /// The gcd of `N` and the multiplicities of the factors of the numerator and the
 /// denominator of `B` in `t` (those of `b_n b_d^{N-1}`, since `N - 1` is prime to `N`)
 /// (`_common_multiplicity`).
-fn common_multiplicity(b: &RationalFunction, t: &Basic, n: usize) -> PolyResult<usize> {
+pub(super) fn common_multiplicity(b: &RationalFunction, t: &Basic, n: usize) -> PolyResult<usize> {
     let mut common: usize = n;
     let (bn, bd) = frac_in(b, t, false)?;
     for part in [bn, bd] {
@@ -466,7 +466,7 @@ fn tower_of(split: &Split, x: &Basic, handle_first: &str, rewrite_complex: Optio
 }
 
 /// An element of the tower as a function of `x` (`_back`).
-fn back(e: &RationalFunction, de: &DifferentialExtension) -> R {
+pub(super) fn back(e: &RationalFunction, de: &DifferentialExtension) -> R {
     let expr: Basic = subs_seq(&subs_seq(&e.as_expr()?, &de.backsubstitutions()?)?, &de.backsubs)?;
     de.restore_hyperbolic(&de.restore_sincos(&expr, false)?, false)
 }
@@ -775,7 +775,7 @@ fn residue_unit(
 }
 
 /// The generators of the tower below the top one.
-fn lower_generators(de: &DifferentialExtension) -> Vec<Basic> {
+pub(super) fn lower_generators(de: &DifferentialExtension) -> Vec<Basic> {
     de.T.iter().filter(|v| **v != de.t).cloned().collect()
 }
 
@@ -853,7 +853,7 @@ fn gaussian_square_root(c: &RationalFunction) -> PolyResult<Option<RationalFunct
 
 /// An `n`-th root in `k` over the algebraic closure of the constants
 /// ([`nth_root`]).
-enum NthRoot {
+pub(super) enum NthRoot {
     /// Not an `n`-th power.
     NotAPower,
     /// A power whose root is not in the field of the tower.
@@ -867,7 +867,7 @@ enum NthRoot {
 /// multiplicity which `n` does not divide); `gamma` with `gamma**n == beta`
 /// otherwise ([`NthRoot::Outside`] when the root of the constant factor is not in
 /// the field of the tower) (`_nth_root`).
-fn nth_root(beta: &RationalFunction, n: usize, gens: &[Basic]) -> PolyResult<NthRoot> {
+pub(super) fn nth_root(beta: &RationalFunction, n: usize, gens: &[Basic]) -> PolyResult<NthRoot> {
     let Some(root) = power_of_factors(beta, n, gens)? else {
         return Ok(NthRoot::NotAPower);
     };
@@ -1185,7 +1185,7 @@ fn orbit_units(
 
 /// The order and the coefficient of the leading term of the nonzero `p` at infinity
 /// (the degree) or at `t = 0` (the lowest power) (`_leading`).
-fn leading(p: &TowerPoly, at_infinity: bool) -> (i64, RationalFunction) {
+pub(super) fn leading(p: &TowerPoly, at_infinity: bool) -> (i64, RationalFunction) {
     if at_infinity {
         return (p.degree(None), p.LC());
     }
@@ -1200,13 +1200,13 @@ fn leading(p: &TowerPoly, at_infinity: bool) -> (i64, RationalFunction) {
 /// the integral of the component of `Du/u`, `u = z - gs`, `z = ytilde**j/b` (the generator
 /// of the field of the component with `z**Np` in `k[t]`); `Nonelementary` when it is
 /// proved not to be elementary (`_Answer`).
-enum Answer {
+pub(super) enum Answer {
     Nonelementary,
     Elementary(ElementaryAnswer),
 }
 
 /// The fields of an elementary [`Answer`].
-struct ElementaryAnswer {
+pub(super) struct ElementaryAnswer {
     x: RationalFunction,
     logs: Vec<(RationalFunction, RationalFunction)>,
     b: RationalFunction,
@@ -1299,7 +1299,7 @@ fn logarithmic_part(
 }
 
 /// The integral of the component `G[j]*ytilde**j` (`j > 0`) (`_component`).
-fn component(tower: &mut Tower, j: usize) -> PolyResult<Option<Answer>> {
+pub(super) fn component(tower: &mut Tower, j: usize) -> PolyResult<Option<Answer>> {
     let n: usize = tower.n;
     let ft: TowerPoly = tower.ft.clone();
     let g: RationalFunction = tower.g[j].clone();
@@ -1388,7 +1388,7 @@ fn component(tower: &mut Tower, j: usize) -> PolyResult<Option<Answer>> {
 /// The integral of a component as a function of `x`; the logarithms of the conjugates
 /// `zeta**k*w - gs` for `Np > 2` are added to `merged` (their argument and coefficient),
 /// where those of the components of the same unit are collected (`_answer_expr`).
-fn answer_expr(
+pub(super) fn answer_expr(
     answer: &ElementaryAnswer,
     tower: &Tower,
     j: usize,
@@ -1544,7 +1544,7 @@ fn integrate(
 /// rational in `gens` over the constants) is not an `n`-th power up to a constant (a
 /// square-free factor in one of `gens` has a multiplicity which `n` does not divide)
 /// (`_power_part`).
-fn power_part(beta: &RationalFunction, n: usize, gens: &[Basic]) -> PolyResult<Option<RationalFunction>> {
+pub(super) fn power_part(beta: &RationalFunction, n: usize, gens: &[Basic]) -> PolyResult<Option<RationalFunction>> {
     let Some(root) = power_of_factors(beta, n, gens)? else {
         return Ok(None);
     };

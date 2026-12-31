@@ -3514,65 +3514,414 @@ fn integrate_separate(
         // nonlinear through the loop below
         return super::parametric::integrate_unlabeled(f, &mut de, conds);
     }
+    integrate_tower(f, x, &mut de, by_hand, conds, false)
+}
+
+/// The part of the integral of `f` which the Risch algorithm finds elementary when the
+/// whole is not: `(g, h)` with `f == D(g) + h`, `g` elementary and not 0, and `h` an
+/// integrand with no elementary integral, the parts of `f` at which the algorithm failed,
+/// level by level, in the tower of `f` (exponentials, logarithms, tangents and
+/// arc-tangents). `None` when the integral of `f` is elementary ([`risch_integrate`] gives
+/// it), when no elementary part is split off, when the tower of `f` is not transcendental,
+/// or when the algorithm refuses.
+///
+/// At each level whose integral is not elementary, the remainder is split into the part
+/// proved nonelementary there (non-constant residues, the coefficients `p_i*t**i` whose
+/// Risch differential equations have no solution, the leading coefficients of a primitive
+/// polynomial which fail the limited integration problem) and the part in the field below,
+/// which is integrated on (see [`split_level`]). Then `h` has no elementary integral, since
+/// `f` has none. The split is not canonical: `h` may take any derivative of the tower. `g`
+/// is checked by differentiation.
+///
+/// `exp(x)*log(x) + exp(x)/x + exp(exp(x**2))` gives `(exp(x)*log(x), exp(exp(x**2)))`,
+/// `x*exp(x) + exp(x)/x` gives `((x - 1)*exp(x), exp(x)/x)`, `exp(x**2)` and `x*exp(x)`
+/// give `None` (`risch_integrate_partial`).
+pub fn risch_integrate_partial(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let found: PolyResult<(Basic, Basic)> = DifferentialExtension::new(f, x, "log", true, None)
+        .and_then(|mut de| integrate_tower(f, x, &mut de, false, "piecewise", true));
+    let (ans, rest) = match found {
+        Ok(found) => found,
+        Err(e) if unsupported_constant(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !matches!(rest.head(), Head::NonElementaryIntegral) || ans == Basic::zero() {
+        return Ok(None);
+    }
+    let h: Basic = rest.args()[0].clone();
+    let integrand: Basic = add(&[f.clone(), mul(&[int(-1), h.clone()])?])?;
+    if crate::integrals::indefinite::is_antiderivative(&ans, &integrand, x, &[])? != Some(true) {
+        return Ok(None);
+    }
+    Ok(Some((ans, h)))
+}
+
+/// Whether the monomial `DE.T[index]` is labeled in `DE.exts`.
+fn labeled_at(de: &DifferentialExtension, index: i64) -> bool {
+    0 < index && index <= de.exts.len() as i64 && de.exts[index as usize - 1].is_some()
+}
+
+/// Whether the monomial of the current level is labeled in `DE.exts` (the exponential,
+/// logarithm, tangent or arc-tangent of an element of the field below). Then by
+/// Liouville's theorem an integrand of `k` has an elementary integral over `k(t)` if and
+/// only if it has one over `k`: the level may be skipped (`_labeled_level`).
+fn labeled_level(de: &DifferentialExtension) -> bool {
+    labeled_at(de, de.T.len() as i64 + de.level)
+}
+
+/// Whether the case is `other_linear` or `other_nonlinear`.
+fn is_other(case: Case) -> bool {
+    matches!(case, Case::OtherLinear | Case::OtherNonlinear)
+}
+
+/// Whether the levels from the current one down are primitive, hyperexponential or
+/// hypertangent (no `other_linear` or `other_nonlinear` monomial) with one of them not
+/// labeled: the integration of [`super::parametric`] applies to the rest of the tower,
+/// which finds the constants `c` of the terms `c*Dt` of the unlabeled monomials
+/// (`_unlabeled_below`).
+fn unlabeled_below(de: &DifferentialExtension) -> bool {
+    let top: i64 = de.T.len() as i64 + de.level;
+    if de.cases[1..=top as usize].iter().any(|c| is_other(*c)) {
+        return false;
+    }
+    (1..=top).any(|i| !labeled_at(de, i))
+}
+
+/// The loop over the levels of [`risch_integrate_separate`], from the top down
+/// (Bronstein's Section 5.2). A level whose monomial does not appear in the integrand is
+/// skipped when that is exact: the labeled monomials (Liouville's theorem), the base field,
+/// and the `other_linear` and `other_nonlinear` monomials just above `C(x)`, over which
+/// every integrand has an elementary integral. Above another field the integrand of `k` is
+/// integrated over `k(t)` all the same ([`super::nonlinear::integrate_other_monomial`]),
+/// for the free directions of the monomial: `exp(x**2)` is `D(exp(x**2)*t)` with `Dt ==
+/// -2*x*t + 1`. In a tower given by hand, the levels below an `other_*` one go to
+/// [`super::parametric`] when they are primitive, hyperexponential or hypertangent with
+/// one not labeled (whose constant `c` of `c*Dt` matters). A nonelementary verdict reached
+/// past a level which could not be decided so (an unlabeled monomial with an `other_*` one
+/// below it, an `other_*` one whose special polynomials are not known) proves nothing:
+/// `NotImplementedError`.
+///
+/// With `partial` the levels where the integral is proved not elementary are split
+/// ([`split_level`]): the part proved nonelementary is kept and the part in `k` integrated
+/// further down, so that the elementary part returned is as large as the algorithm finds;
+/// `f` is `D(ans)` plus the integrand of the nonelementary part either way
+/// (`_integrate_tower`).
+fn integrate_tower(
+    f: &Basic,
+    x: &Basic,
+    de: &mut DifferentialExtension,
+    manual: bool,
+    conds: &str,
+    partial: bool,
+) -> PolyResult<(Basic, Basic)> {
     let (mut fa, mut fd) = (de.fa.clone(), de.fd.clone());
     let mut result: Basic = Basic::zero();
+    // the parts of the integrand proved nonelementary at the levels above (partial), in
+    // the functions of x
+    let mut kept: Vec<Basic> = Vec::new();
+    let mut unproved: Option<String> = None;
     let cases: Vec<Case> = de.cases.iter().rev().copied().collect();
+    let some_other: bool = cases.iter().any(|c| is_other(*c));
     for case in cases {
         crate::timeout::check()?;
+        if manual && case != Case::Base && kept.is_empty() && unlabeled_below(de) && some_other {
+            // an 'other_*' monomial above unlabeled ones: the rest of the tower by the
+            // parametric integration, which hands the remainders down with the constants
+            // of the unlabeled monomials
+            let (lower, i) = super::parametric::integrate(&fa, &fd, de, conds)?;
+            let result: Basic = add(&[result, lower])?;
+            return tower_answer(f, x, de, result, &i, &kept, unproved);
+        }
+        let others: bool = is_other(case);
         let t_list: [Basic; 1] = [de.t.clone()];
-        if !fa.has(&t_list) && !fd.has(&t_list) && case != Case::Base {
+        let involved: bool = fa.has(&t_list) || fd.has(&t_list);
+        if !involved && case != Case::Base && (!others || super::specials::is_base_level(de)) {
+            if !labeled_level(de) && !others {
+                unproved.get_or_insert_with(|| format!("the unlabeled monomial {}", de.t));
+            }
             de.decrement_level()?;
-            let (a, d) = frac_in_pair(&fa, &fd, &de.t, false)?;
-            fa = a;
-            fd = d;
+            (fa, fd) = frac_in_pair(&fa, &fd, &de.t, false)?;
             continue;
         }
-        let (a, d) = fa.cancel(&fd)?;
-        fa = a;
-        fd = d;
-        let (ans, i, b): (Basic, Basic, bool) = match case {
-            Case::Exp => integrate_hyperexponential(&fa, &fd, &mut de, conds)?,
-            Case::Primitive => integrate_primitive(&fa, &fd, &mut de)?,
-            Case::Tan => integrate_hypertangent(&fa, &fd, &mut de)?,
+        (fa, fd) = fa.cancel(&fd)?;
+        let (mut ans, mut i, mut b): (Basic, Basic, bool) = match case {
+            Case::Exp => integrate_hyperexponential(&fa, &fd, de, conds)?,
+            Case::Primitive => integrate_primitive(&fa, &fd, de)?,
+            Case::Tan => integrate_hypertangent(&fa, &fd, de)?,
+            // the other monomials of manual towers (Section 5 of the module nonlinear;
+            // NotImplementedError when their special polynomials are not known)
+            Case::OtherLinear | Case::OtherNonlinear => {
+                let t_list: [Basic; 1] = [de.t.clone()];
+                match super::nonlinear::integrate_other_monomial(&fa, &fd, de, None) {
+                    Err(error) if unsupported_constant(&error) && !fa.has(&t_list) && !fd.has(&t_list) => {
+                        // the free directions of t are not known: the level is skipped,
+                        // and a nonelementary verdict below proves nothing
+                        unproved.get_or_insert_with(|| error.to_string());
+                        de.decrement_level()?;
+                        (fa, fd) = frac_in_pair(&fa, &fd, &de.t, false)?;
+                        continue;
+                    }
+                    found => found?,
+                }
+            }
             Case::Base => {
                 let (pe, qe) = (fa.as_expr()?, fd.as_expr()?);
                 (ratint_pair(&pe, &qe, &de.x)?, Basic::zero(), false)
             }
-            // the other monomials of manual towers (Section 5 of the module
-            // nonlinear; NotImplementedError when their special polynomials are not
-            // known)
-            Case::OtherLinear | Case::OtherNonlinear => {
-                super::nonlinear::integrate_other_monomial(&fa, &fd, &mut de, None)?
-            }
         };
+        if !b
+            && partial
+            && matches!(i.head(), Head::NonElementaryIntegral)
+            && matches!(case, Case::Exp | Case::Primitive | Case::Tan)
+        {
+            if let Some((elementary, nonelementary, below)) = split_level(&fa, &fd, de, conds)? {
+                ans = elementary;
+                if nonelementary != Basic::zero() {
+                    kept.push(nonelementary);
+                }
+                b = true;
+                i = below.as_expr()?;
+            }
+        }
         result = add(&[result, ans])?;
-        if b {
-            de.decrement_level()?;
-            let (a, d) = frac_in_expr(&i, &de.t, false)?;
-            fa = a;
-            fd = d;
-            continue;
+        if !b {
+            return tower_answer(f, x, de, result, &i, &kept, unproved);
         }
-        result = de.restore_hyperbolic(&de.restore_sincos(&subs_seq(&result, &de.backsubs)?, true)?, true)?;
-        if matches!(i.head(), Head::NonElementaryIntegral) {
-            let rest: Basic = if result == Basic::zero() {
-                non_elementary_integral(f, x)?
-            } else {
-                non_elementary_integral(
-                    &de.restore_hyperbolic(
-                        &de.restore_sincos(&subs_seq(&i.args()[0], &de.backsubs)?, false)?,
-                        false,
-                    )?,
-                    &i.args()[1],
-                )?
-            };
-            return Ok((result, rest));
+        if case != Case::Base && !labeled_level(de) && !others {
+            // the remainder handed down past an unlabeled monomial without its constant c
+            // of c*Dt (parametric)
+            unproved.get_or_insert_with(|| format!("the unlabeled monomial {}", de.t));
         }
-        return Ok((result, Basic::zero()));
+        de.decrement_level()?;
+        (fa, fd) = frac_in_expr(&i, &de.t, false)?;
     }
+    // Not reached: the cases end with the 'base' case, which returns
     Err(PolyError::NotImplemented(
         "The differential extension has no base case.".to_string(),
     ))
+}
+
+/// For `f == fa/fd` in `k(t)` with no elementary integral over `k(t)` (`t` primitive,
+/// hyperexponential or hypertangent), `(ans, N, B)` with `f == D(ans) + N + B`, `ans`
+/// elementary, `N` (in the functions of x) a part of the remainder in which `t` appears,
+/// and `B` in `k`, to be integrated over `k`; `None` when the remainder is not split (the
+/// exponent of an exponential which may vanish for some value of a parameter). The steps
+/// of the integration over `k(t)` act on the parts of `f` separately (Bronstein, Chapter
+/// 5):
+///
+/// * a simple part `h` whose residues are not all constants ([`residue_reduce`] failing)
+///   has no elementary integral even after adding any reduced element (Theorem 5.6.1): `h -
+///   Dg2` is kept in `N` and the reduced part `r` integrated alone;
+/// * in the hyperexponential case each coefficient `p_i*t**i` (`i != 0`) of the Laurent
+///   polynomial left is `D(v_i*t**i)` for the solution `v_i` of its own Risch differential
+///   equation, or goes to `N`; `B` is the coefficient of `t**0` (Section 5.9);
+/// * in the primitive case the leading coefficient whose limited integration problem has
+///   no solution goes to `N` with its power of `t`, and the polynomial below it is
+///   integrated on (Section 5.8);
+/// * in the hypertangent case a reduced part left over by the coupled differential system
+///   goes to `N` (its polynomial part is integrated on), and of the polynomial `r1*t + r0`
+///   left, `r1*t` when `r1/(2*eta)` is not a constant (Section 5.10).
+///
+/// The split is not canonical (`N` may take any derivative of `k(t)`), but `N + B` is `f -
+/// D(ans)` and `N` keeps the terms which make the integral not elementary (`_split_level`).
+fn split_level(
+    fa: &TowerPoly,
+    fd: &TowerPoly,
+    de: &mut DifferentialExtension,
+    conds: &str,
+) -> PolyResult<Option<(Basic, Basic, RationalFunction)>> {
+    let z: Basic = unique_dummy("z");
+    let s: Vec<(Basic, Basic)> = de.backsubstitutions()?;
+    let t: Basic = de.t.clone();
+    let (g1, h, r) = hermite_reduce(fa, fd, de)?;
+    let (g2, ok) = residue_reduce(&h.0, &h.1, de, Some(&z), true)?;
+    let mut ans: Basic = add(&[
+        subs_seq(&fraction_expr(&g1.0, &g1.1)?, &s)?,
+        residue_reduce_to_basic(&g2, de, &z)?,
+    ])?;
+    let simple: RationalFunction = quotient(&h.0, &h.1)?.sub(&residue_derivation_element(&g2, de, &z)?)?;
+    // the parts kept, in the symbols of the tower
+    let mut kept: Vec<Basic> = Vec::new();
+    let mut pe: RationalFunction = quotient(&r.0, &r.1)?;
+    if ok {
+        pe = simple.add(&pe)?;
+    } else {
+        kept.push(simple.as_expr()?);
+    }
+    let below: RationalFunction = match de.case {
+        Case::Exp => {
+            let pp: LaurentPolynomial = as_poly_1t(&pe, &t)?;
+            let mut terms: Vec<(i64, RationalFunction)> = Vec::new();
+            let exponent: RationalFunction = dtt(de)?;
+            super::rde::below(de, |de| {
+                for n in pp.low_degree()..=pp.degree() {
+                    crate::timeout::check()?;
+                    let a: RationalFunction = pp.nth(n);
+                    if n == 0 || a.is_zero() {
+                        continue;
+                    }
+                    let (da, dd) = frac_in(&exponent.mul(&RationalFunction::from_int(&Int::from(n)))?, &de.t, true)?;
+                    let (v, failed) = rde_pieces(&da, &dd, &a, de)?;
+                    for piece in failed {
+                        kept.push(mul(&[piece.as_expr()?, pw(&t, &int(n))?])?);
+                    }
+                    if !v.is_zero() {
+                        terms.push((n, v));
+                    }
+                }
+                Ok(())
+            })?;
+            let (qexpr, qd_expr) = laurent_expr(&terms, &t)?;
+            let qds: Basic = subs_seq(&qd_expr, &s)?;
+            if conds == "piecewise"
+                && !qds.free_symbols().contains(&de.x)
+                && crate::core::expr::is(&qds, crate::core::assumptions::Predicate::zero) != Some(false)
+                && exponent_vanishes(&qds, &subs_seq(&dtt(de)?.as_expr()?, &s)?)?
+            {
+                return Ok(None);
+            }
+            ans = add(&[ans, subs_seq(&qexpr, &s)?])?;
+            pp.nth(0)
+        }
+        Case::Primitive => {
+            let mut p: TowerPoly = TowerPoly::from_element_strict(&pe, &t)?;
+            loop {
+                let (q, rest, done) = integrate_primitive_polynomial(&p, de)?;
+                ans = add(&[ans, subs_seq(&q.as_expr()?, &s)?])?;
+                if done {
+                    break rest.as_element()?;
+                }
+                let top: TowerPoly = TowerPoly::monomial(&t, rest.degree(None) as usize, &rest.LC());
+                kept.push(top.as_expr()?);
+                p = rest.sub(&top)?;
+            }
+        }
+        Case::Tan => {
+            let (pa, pd) = frac_in(&pe, &t, true)?;
+            let (q1a, q1d, done) = integrate_hypertangent_reduced(&pa, &pd, de)?;
+            if !done {
+                // the coupled system of the whole reduced part has no solution: it is not
+                // split (its parts mix sines and cosines)
+                return Ok(None);
+            }
+            ans = add(&[ans, subs_seq(&fraction_expr(&q1a, &q1d)?, &s)?])?;
+            pe = pe.sub(&derivative_of_fraction(&q1a, &q1d, de)?)?;
+            let polynomial: TowerPoly = TowerPoly::from_element_strict(&pe, &t)?;
+            let (q2, c) = integrate_hypertangent_polynomial(&polynomial, de)?;
+            ans = add(&[ans, subs_seq(&q2.as_expr()?, &s)?])?;
+            let p: TowerPoly = polynomial.sub(&derivation(&q2, de, false)?)?;
+            let eta: RationalFunction = de.d.exquo(&t2_plus_1(&t))?.as_element()?;
+            if derivation(&c, de, false)?.is_zero() {
+                let c_elem: RationalFunction = c.as_element()?;
+                let logarithm: Basic = subs_seq(&log(&add(&[pw(&t, &int(2))?, Basic::one()])?)?, &s)?;
+                ans = add(&[ans, mul(&[c_elem.as_expr()?, logarithm])?])?;
+                let two: RationalFunction = RationalFunction::from_int(&Int::from(2));
+                p.as_element()?
+                    .sub(&c_elem.mul(&eta)?.mul(&RationalFunction::generator(&t))?.mul(&two)?)?
+            } else {
+                kept.push(TowerPoly::monomial(&t, 1, &p.nth(1)).as_expr()?);
+                p.nth(0)
+            }
+        }
+        _ => return Ok(None),
+    };
+    if below.has(std::slice::from_ref(&t)) {
+        // a RuntimeError in Python
+        return Err(PolyError::Arithmetic(
+            "_split_level(): the part handed down is not in k".to_string(),
+        ));
+    }
+    let nonelementary: Basic = if kept.is_empty() {
+        Basic::zero()
+    } else {
+        subs_seq(&add(&kept)?, &s)?
+    };
+    Ok(Some((ans, nonelementary, below)))
+}
+
+/// `(v, failed)` with `Dv + f*v == g - Sum(failed)` (`f == fa/fd`), for [`split_level`]:
+/// `failed == []` when the Risch differential equation of `g` has a solution in `k`;
+/// otherwise the equations of the terms of `g` (its expanded sum, at most eight terms) are
+/// solved one by one, `failed` lists those which have no solution, and is `[g]` when `g`
+/// has a single term or too many. The equation is linear, so the solutions add up; which
+/// terms fail depends on how `g` is written, which is not canonical (`_rde_pieces`).
+fn rde_pieces(
+    fa: &TowerPoly,
+    fd: &TowerPoly,
+    g: &RationalFunction,
+    de: &mut DifferentialExtension,
+) -> PolyResult<(RationalFunction, Vec<RationalFunction>)> {
+    let mut solve = |e: &RationalFunction| -> PolyResult<Option<RationalFunction>> {
+        let (ga, gd) = frac_in(e, &de.t, true)?;
+        match super::rde::risch_de(fa, fd, &ga, &gd, de) {
+            Ok((va, vd)) => Ok(Some(quotient(&va, &vd)?)),
+            Err(e) if is_non_elementary(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    if let Some(whole) = solve(g)? {
+        return Ok((whole, Vec::new()));
+    }
+    let pieces: Vec<Basic> = crate::core::expr::terms_of(&crate::core::function::expand_default(&g.as_expr()?)?);
+    let alone = || (RationalFunction::zero(), vec![g.clone()]);
+    if pieces.len() < 2 || pieces.len() > 8 {
+        return Ok(alone());
+    }
+    let mut v: RationalFunction = RationalFunction::zero();
+    let mut failed: Vec<RationalFunction> = Vec::new();
+    for piece in &pieces {
+        let e: RationalFunction = RationalFunction::from_expr(piece)?;
+        match solve(&e)? {
+            None => failed.push(e),
+            Some(found) => v = v.add(&found)?,
+        }
+    }
+    if failed.len() == pieces.len() {
+        return Ok(alone());
+    }
+    Ok((v, failed))
+}
+
+/// The answer `(ans, i)` of [`integrate_tower`], written back in the functions of the
+/// integrand: `i` the nonelementary integral of the remainder and of the parts `kept` (or
+/// `0`) (`_tower_answer`).
+fn tower_answer(
+    f: &Basic,
+    x: &Basic,
+    de: &DifferentialExtension,
+    result: Basic,
+    i: &Basic,
+    kept: &[Basic],
+    unproved: Option<String>,
+) -> PolyResult<(Basic, Basic)> {
+    let mut result: Basic = result;
+    if !de.Tfuncs.is_empty() {
+        // the generators left by parametric (the integral of the direction of an unlabeled
+        // monomial is the monomial itself)
+        result = subs_seq(&result, &de.backsubstitutions()?)?;
+    }
+    result = de.restore_hyperbolic(&de.restore_sincos(&subs_seq(&result, &de.backsubs)?, true)?, true)?;
+    let mut rest: Basic = if kept.is_empty() { Basic::zero() } else { add(kept)? };
+    if matches!(i.head(), Head::NonElementaryIntegral) {
+        rest = add(&[rest, i.args()[0].clone()])?;
+    } else if *i != Basic::zero() {
+        rest = add(&[rest, i.clone()])?;
+    }
+    if rest == Basic::zero() {
+        return Ok((result, Basic::zero()));
+    }
+    if let Some(why) = unproved {
+        return Err(PolyError::NotImplemented(format!(
+            "The integral of {} over the tower was not decided: a level was passed without the constants of its free \
+             directions ({}).",
+            rest, why
+        )));
+    }
+    if result == Basic::zero() && kept.is_empty() {
+        // Nothing was integrated, so i is f itself: show it as the user wrote it
+        return Ok((result, non_elementary_integral(f, x)?));
+    }
+    let function: Basic = de.restore_hyperbolic(&de.restore_sincos(&subs_seq(&rest, &de.backsubs)?, false)?, false)?;
+    Ok((result, non_elementary_integral(&function, x)?))
 }
 
 #[cfg(test)]

@@ -46,15 +46,19 @@
 //! are not computed, or one of the second kind. They are: the special polynomials of degree
 //! one; those with constant coefficients of `Dt == eta*P(t)`; for a Riccati monomial over
 //! `QQ(x)`, those of the complete Kovacic cases 1 and 2 ([`super::riccati`]), with a
-//! polynomial of degree 2 irreducible over `Qbar(x)`; for `deg(Dt) >= 3` over `QQ(x)`, none
-//! when the residue count of [`super::algebraic_solutions`] proves it (`Dt == t**3 + x`).
+//! polynomial of degree 2 irreducible over `Qbar(x)`, and over Liouvillian towers when the
+//! coefficients of `Dt` are in `QQ(x)`; for `deg(Dt) >= 3` over `QQ(x)`, none when the
+//! residues and the divisors at infinity prove it (`Dt == t**3 + x`, `t**3 + x*t + 1`:
+//! [`no_algebraic_solution_orbits`]).
+//!
+//! The caller ([`super::risch::risch_integrate_separate`]) integrates an integrand of `k`
+//! over `k(t)` too, for the free directions of step 5, unless `k` is `C(x)`.
 //!
 //! Reference: M. Bronstein, *Symbolic Integration I: Transcendental Functions*, 2nd edition,
 //! Springer, 2005: Chapter 5.
 
 use std::collections::BTreeMap;
 
-use super::algebraic_solutions::no_algebraic_solutions;
 use super::parametric::elementary_space;
 use super::polymatrix::FieldMatrix;
 use super::prde::{constant_system, is_deriv_in_field, param_risch_de, Fraction2};
@@ -67,7 +71,8 @@ use super::risch::{
     residue_derivation_element, residue_reduce, residue_reduce_to_basic, subs_seq, unique_dummy, DifferentialExtension,
 };
 use super::specials::{
-    constant_coefficient_specials, degree_one_special_primes, is_base_level, PrimesAndOthers, SpecialPrime,
+    constant_coefficient_specials, degree_one_special_primes, is_base_level, no_algebraic_solution_orbits,
+    PrimesAndOthers, SpecialPrime,
 };
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::basic::Basic;
@@ -217,7 +222,7 @@ pub fn integrate_other_monomial(
 /// ([`riccati_specials`], first kind: over the field of its roots `theta1`, `theta2` the
 /// quotient `(t - theta1)/(t - theta2)` is a hyperexponential monomial). For a monomial with
 /// `deg(Dt) >= 3` whose special polynomials are not known otherwise, `Sirr` is empty when the
-/// count of the residues of [`no_algebraic_solutions`] proves it. `NotImplementedError` when
+/// count of the residues of [`no_algebraic_solution_orbits`] proves it. `NotImplementedError` when
 /// they are not known (`_special_polynomials`).
 fn special_polynomials(
     de: &mut DifferentialExtension,
@@ -231,7 +236,7 @@ fn special_polynomials(
         }
     }
     if delta > 2 {
-        if no_algebraic_solutions(de)? {
+        if no_algebraic_solution_orbits(de)? {
             return Ok(((Vec::new(), Vec::new()), Vec::new()));
         }
         return Err(PolyError::NotImplemented(format!(

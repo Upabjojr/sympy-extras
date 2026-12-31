@@ -212,6 +212,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
+use super::mixed_exponential::{integrate_exponential_of_radical, integrate_mixed_radicals};
 use super::risch::{
     add, atoms, exp, expand_trig, int, is_fn, is_non_elementary, is_rational_function, log, mul,
     non_elementary_integral, pw, risch_integrate_separate, small_rational, tan, unique_dummy, unsupported_constant,
@@ -3468,7 +3469,25 @@ fn integrate_hidden_radicals(f: &Basic, x: &Basic) -> PolyResult<Option<Integral
 /// with one radicand rational in `x`, whose curve is cheap, and [`Stage::Last`] (after them)
 /// only the others; [`Stage::Any`] integrates both. The order is a choice of speed and of
 /// the form of the answer, not of the verdict, which both methods decide.
+///
+/// At the stages [`Stage::Last`] and [`Stage::Any`], an integrand none of these methods takes
+/// goes on to [`super::mixed_exponential`]: radicals of several radicands mixing `x` with the
+/// top of the tower ([`integrate_mixed_radicals`]), and exponentials of a radical whose
+/// radicand mixes `x` with an exponential ([`integrate_exponential_of_radical`]).
 pub fn integrate_algebraic_exponential(f: &Basic, x: &Basic, stage: Stage) -> PolyResult<Option<Integral>> {
+    let mut found: Option<Integral> = integrate_over_curve(f, x, stage)?;
+    if found.is_none() && stage != Stage::First {
+        found = integrate_mixed_radicals(f, x, "log", None, "piecewise")?;
+        if found.is_none() {
+            found = integrate_exponential_of_radical(f, x)?;
+        }
+    }
+    Ok(found)
+}
+
+/// [`integrate_algebraic_exponential`] without [`super::mixed_exponential`]
+/// (`_integrate_algebraic_exponential`).
+fn integrate_over_curve(f: &Basic, x: &Basic, stage: Stage) -> PolyResult<Option<Integral>> {
     if !f.has(x) {
         return Ok(None);
     }

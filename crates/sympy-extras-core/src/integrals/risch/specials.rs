@@ -33,9 +33,15 @@
 //! `Qbar(x)`). For `Dt == eta*P(t)` with `P` of constant coefficients and `eta ==
 //! Du`, `u` in `C(x)`, `Sirr` is the set of the irreducible factors of `P`
 //! ([`constant_coefficient_specials`]); for other `Dt` of degree 3 or more over
-//! `QQ(x)` it is empty when the residue count of
-//! [`super::algebraic_solutions`] proves that there is no algebraic solution
-//! (`Dt == t**3 + x`). The other nonlinear monomials raise `NotImplementedError`.
+//! `QQ(x)` it is empty when the residues and the degrees of the divisors of the
+//! formal solutions at infinity prove that there is no algebraic solution
+//! ([`no_algebraic_solution_orbits`], on the orbits of
+//! [`super::algebraic_solutions`]: `Dt == t**3 + x`, `t**3 + x*t + 1`). A Riccati
+//! monomial with coefficients in `C(x)` above a Liouvillian tower
+//! ([`is_liouvillian_level`]) has the special polynomials of its Riccati equation
+//! over `C(x)`, and one more over `k` at most when there is exactly one over `C(x)`
+//! (Kovacic's theorem, see [`riccati_special_primes`]). The other nonlinear
+//! monomials raise `NotImplementedError`.
 //!
 //! For the degree bound of a linear monomial ([`linear_bound_degree`]) the
 //! coefficient of `t**n` in `Dq` is `D(q_n) + n*eta*q_n`. With `a0` the degree
@@ -62,7 +68,7 @@
 use std::cell::RefCell;
 use std::fmt;
 
-use super::algebraic_solutions::no_algebraic_solutions;
+use super::algebraic_solutions::branch_traces;
 use super::cancellation::{field_has_i, special_points};
 use super::polymatrix::FieldMatrix;
 use super::prde::{is_log_deriv_k_t_radical_in_field, param_risch_de, parametric_log_deriv, Fraction2};
@@ -172,6 +178,8 @@ thread_local! {
     /// (`_CONSTANT_SPECIALS`).
     static CONSTANT_SPECIALS: RefCell<TowerCache<Option<ConstantSpecials>>> =
         const { RefCell::new(TowerCache(Vec::new())) };
+    /// The answers of [`no_algebraic_solution_orbits`], by tower (`_ORBITS`).
+    static ORBITS: RefCell<TowerCache<bool>> = const { RefCell::new(TowerCache(Vec::new())) };
 }
 
 /// The points of the special polynomials of degree one and the special
@@ -237,7 +245,7 @@ pub fn linear_special_point(de: &mut DifferentialExtension) -> PolyResult<Option
 /// coefficients and `eta` a derivative over `C(x)`, the factors of `P` of degree
 /// one (and two, for rational coefficients: with their square roots)
 /// ([`constant_coefficient_specials`]), `[]` for `deg(Dt) >= 3` when
-/// [`no_algebraic_solutions`] proves that `Sirr` is empty. `NotImplementedError` for
+/// [`no_algebraic_solution_orbits`] proves that `Sirr` is empty. `NotImplementedError` for
 /// the other nonlinear monomials, whose special polynomials are not known in general, when
 /// `P` has another irreducible factor (its roots are constants outside the
 /// field: `t**3 - 2`, `t**2 - a`), and `ValueError` for a hypertangent monomial
@@ -281,7 +289,7 @@ fn nonlinear_degree_one_primes(de: &mut DifferentialExtension) -> PolyResult<Vec
         }
     } else {
         let found: Option<PrimesAndOthers> = constant_coefficient_specials(de)?;
-        if found.is_none() && no_algebraic_solutions(de)? {
+        if found.is_none() && no_algebraic_solution_orbits(de)? {
             // no algebraic solution of theta' == Dt(theta) at all, by the residues on
             // its curve (algebraic_solutions): Sirr is empty
             return Ok(Vec::new());
@@ -310,6 +318,69 @@ fn nonlinear_degree_one_primes(de: &mut DifferentialExtension) -> PolyResult<Vec
         )));
     }
     Ok(primes)
+}
+
+/// Whether `theta' == Dt(theta)` (`DE.t` a nonlinear monomial over `QQ(x)`,
+/// `deg(Dt) >= 3`, polynomial coefficients, a rational leading one, `Dt(0) !=
+/// 0`) is proved to have no solution algebraic over `Qbar(x)`, so that `Sirr` is
+/// empty: no union of orbits of the formal solutions at infinity satisfies the two
+/// conditions below. `false` means that nothing is proved.
+///
+/// Let `theta` be such a solution and `theta_1, ..., theta_m` its conjugates over
+/// `QQ(x)`, all solutions. Their branches at infinity are distinct formal
+/// solutions (`theta_j - theta_l` is a nonzero algebraic function), each formal
+/// solution is determined by its leading term (the orbits of [`branch_traces`],
+/// whose edge roots are simple), and the set of them is stable under the
+/// conjugations of `Qbar`: a union `S` of whole orbits, each taken once. With
+/// `T(S)` the sum of the traces (the coefficients `rho` of `x**-1` in
+/// `d_delta*theta**(delta - 1)`) and `M(S)` the sum over the branches of the
+/// exponents `mu` of their leading terms:
+///
+/// * the residue theorem for `d_delta*theta_j**(delta - 1)*dx` on each curve
+///   gives `T(S) == -K`, `K` the sum of the orders of the poles of the `theta_j`
+///   at finite points (all movable, residue `-k` at a pole of order `k`, see
+///   [`super::algebraic_solutions`]): `T(S) <= 0` and `T(S)` is an integer;
+/// * the degree of the divisor of each `theta_j` is 0: its zeros at finite points
+///   number `Z >= 0`, its poles there `K`, and the order of `theta_j` at a place
+///   over infinity of ramification `e` is `-e*mu`, so `Z - K - M(S) == 0`: `T(S) <=
+///   M(S)`, an integer.
+///
+/// The first condition alone is that of
+/// [`super::algebraic_solutions::no_algebraic_solutions`] (every orbit of positive
+/// trace); the second excludes the orbits of trace 0 which vanish at infinity: `Dt
+/// == t**3 + x*t + 1` has the orbits `theta == -1/x + ...` (trace 0, `mu == -1`) and
+/// `theta == +-I*sqrt(x) + ...` (trace 1), and no union passes. `Dt == t**3 - x**3 +
+/// 1`, with the solution `x`, has the orbit `theta == x + ...` of trace 0 and `mu ==
+/// 1`, which passes (`no_algebraic_solution_orbits`).
+pub fn no_algebraic_solution_orbits(de: &DifferentialExtension) -> PolyResult<bool> {
+    let key: TowerKey = tower_key(de);
+    if let Some(known) = ORBITS.with(|c| c.borrow().get(&key)) {
+        return Ok(known);
+    }
+    let mut answer: bool = false;
+    if let Some(traces) = branch_traces(de)?.filter(|traces| !traces.is_empty() && traces.len() <= 16) {
+        let orbits: Vec<(Rat, Rat)> = traces
+            .into_iter()
+            .map(|(mu, q, trace)| (trace, mu * Rat::from(Int::from(q.len() - 1))))
+            .collect();
+        answer = true;
+        for mask in 1u32..(1u32 << orbits.len()) {
+            let mut total: Rat = Rat::ZERO;
+            let mut exponents: Rat = Rat::ZERO;
+            for (j, (trace, mu)) in orbits.iter().enumerate() {
+                if (mask >> j) & 1 == 1 {
+                    total += trace;
+                    exponents += mu;
+                }
+            }
+            if total <= Rat::ZERO && total <= exponents && denom(&total) == Int::ONE && denom(&exponents) == Int::ONE {
+                answer = false;
+                break;
+            }
+        }
+    }
+    ORBITS.with(|c| c.borrow_mut().insert(key, answer));
+    Ok(answer)
 }
 
 /// Whether the field `k` below `DE.t` is `C(x)`: `DE.t` is the first monomial
@@ -560,6 +631,82 @@ fn riccati_point(de: &DifferentialExtension) -> PolyResult<Option<RationalFuncti
     Ok(None)
 }
 
+/// Whether the monomial `DE.T[index]` is proved Liouvillian over the field below it:
+/// primitive (`Dt` in `k`: an integral), hyperexponential (`Dt/t` in `k`: the
+/// exponential of an integral), hypertangent (`tan` of an integral, over
+/// `k(sqrt(-1))` the quotient of two exponentials), linear (`Dt == eta*t + beta`: `t
+/// == u*Integral(beta/u)`, `u == exp(Integral(eta))`), or a Riccati monomial with a
+/// special polynomial `t - alpha` of degree one (`1/(t - alpha)` is a linear monomial
+/// over `k`, see [`riccati_special_primes`]). The other monomials (`Dt == t**2 + x`,
+/// Airy's, with no special polynomial, and `deg(Dt) >= 3`) are not
+/// (`is_liouvillian_level`).
+pub fn is_liouvillian_level(de: &DifferentialExtension, index: usize) -> PolyResult<bool> {
+    match de.cases[index] {
+        Case::Base | Case::Primitive | Case::Exp | Case::Tan | Case::OtherLinear => return Ok(true),
+        Case::OtherNonlinear => {}
+    }
+    if de.D[index].degree(None) != 2 {
+        return Ok(false);
+    }
+    // (the Python moves the level of the tower and restores it)
+    let mut at_level: DifferentialExtension = de.clone();
+    while at_level.T.len() as i64 + at_level.level > index as i64 {
+        at_level.decrement_level()?;
+    }
+    match riccati_special_primes(&mut at_level) {
+        Ok(primes) => Ok(!primes.is_empty()),
+        Err(e) if not_implemented(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// For a Riccati monomial `t` above `C(x)` whose derivative has its coefficients in
+/// `C(x)`, and a field `k` Liouvillian over `C(x)` (each monomial of
+/// [`is_liouvillian_level`]), the tower `C(x)(t)` with the same derivative, over
+/// which the special polynomials are decided; `None` otherwise.
+///
+/// Over such a `k` the Riccati equation `theta' == Dt(theta)` has the same algebraic
+/// solutions as over `C(x)` when it has none there or two, and those in `k` given one
+/// rational solution: an algebraic solution `theta` over `k` is Liouvillian over
+/// `C(x)`, and so is `z == exp(Integral(omega))` for `omega == p/2 - a*theta` (the
+/// change of unknown of [`riccati_normal_form`]), a solution of `z'' == r*z` over
+/// `C(x)`. By Kovacic's theorem (Kovacic 1986, Section 1; Singer 1981 for the
+/// structure of Liouvillian solutions) such a solution has a logarithmic derivative
+/// algebraic over `C(x)` of degree 1, 2, 4, 6 or 12, and degrees 4, 6 and 12 (all the
+/// solutions algebraic, infinitely many) do not occur for a monomial, whose Riccati
+/// equation has at most two algebraic solutions over `k` (three would give `k(t)` a
+/// new constant, their cross ratio with `t`). So when Kovacic's cases 1 and 2 give
+/// nothing over `C(x)`, `Sirr` over `k` is empty; when they give two solutions, they
+/// are all of them; when one, `alpha1` in `C(x)`, the other (in `k`, or there would be
+/// three with its conjugates) solves the linear equation of `1/(t - alpha1)` over `k`
+/// (`_riccati_base`).
+fn riccati_base(de: &DifferentialExtension) -> PolyResult<Option<DifferentialExtension>> {
+    let top: i64 = de.T.len() as i64 + de.level;
+    if top < 2 || de.cases[0] != Case::Base {
+        return Ok(None);
+    }
+    let top: usize = top as usize;
+    let d: TowerPoly = in_t(&de.d, de)?;
+    let upper: &[Basic] = &de.T[1..top];
+    if (0..=d.degree(None)).any(|i| d.nth(i).has(upper)) {
+        return Ok(None);
+    }
+    for i in 1..top {
+        if !is_liouvillian_level(de, i)? {
+            return Ok(None);
+        }
+    }
+    let derivations: Vec<TowerPoly> = vec![de.D[0].clone(), d];
+    Ok(Some(DifferentialExtension::manual(
+        derivations,
+        Vec::new(),
+        Vec::new(),
+        None,
+        None,
+        None,
+    )))
+}
+
 /// The special irreducible polynomials of a Riccati monomial (`Dt == a*t**2 +
 /// b*t + c`, `a != 0`) when one of degree one, `t - alpha1`, is found and they
 /// are all of the first kind.
@@ -583,10 +730,14 @@ fn riccati_point(de: &DifferentialExtension) -> PolyResult<Option<RationalFuncti
 /// 1/x`. Otherwise, over `k == QQ(x)`, the complete Kovacic cases 1 and 2
 /// ([`riccati_specials`]) decide `Sirr`: empty (`Dt == t**2 - x**2`), or two points
 /// conjugate over `QQ(sqrt(d))` (`Dt == t**2 + 2/x**2`: `sqrt(-7)`), both of the
-/// first kind.
+/// first kind. Above `C(x)`, when `Dt` has its coefficients in `C(x)` and `k` is
+/// Liouvillian over `C(x)` (`riccati_base`): the same decision over `C(x)`, whose
+/// answer holds over `k` (no solution, or two), or whose one rational solution is
+/// `alpha1` above (`Dt == t**2 + x` over `QQ(x, exp(x))`: empty).
 ///
 /// `NotImplementedError` for the other nonlinear monomials, when no special
-/// polynomial of degree one is found above `C(x)`, when the special polynomial is of
+/// polynomial of degree one is found above `C(x)` and the coefficients or the tower
+/// are not of that kind, when the special polynomial is of
 /// degree 2 with roots of degree 2 over `Qbar(x)` (it is not of degree one: the
 /// callers which handle it use [`riccati_specials`]), when [`super::riccati`]
 /// refuses (parameters, algebraic constants), and for a special polynomial of the
@@ -604,27 +755,44 @@ pub fn riccati_special_primes(de: &mut DifferentialExtension) -> PolyResult<Vec<
     if let Some(known) = RICCATI_PRIMES.with(|c| c.borrow().get(&key)) {
         return known.iter().map(|alpha| SpecialPrime::new(alpha, de)).collect();
     }
-    let point: Option<RationalFunction> = riccati_point(de)?;
+    let mut point: Option<RationalFunction> = riccati_point(de)?;
+    let mut base: Option<DifferentialExtension> = None;
+    if point.is_none() {
+        // over C(x), or over a Liouvillian tower when Dt has its coefficients in
+        // C(x): the Riccati equation decided over C(x)
+        if is_base_level(de) {
+            base = Some(de.clone());
+        } else {
+            let Some(below) = riccati_base(de)? else {
+                return Err(PolyError::NotImplemented(format!(
+                    "The special polynomials of the Riccati monomial {} with Dt == {} are not known: no special polynomial of degree one was found.",
+                    de.t,
+                    d.as_expr()?
+                )));
+            };
+            point = riccati_point(&below)?;
+            base = Some(below);
+        }
+    }
     let alpha1: RationalFunction = if let Some(alpha1) = point {
         alpha1
     } else {
-        if is_base_level(de) && kovacic_excludes_degree_two(&riccati_normal_form(de)?, &de.T[0])? {
+        let Some(base) = base else {
+            // a RuntimeError in Python (not reached)
+            return Err(PolyError::Arithmetic(
+                "riccati_special_primes(): no point and no decision".to_string(),
+            ));
+        };
+        if kovacic_excludes_degree_two(&riccati_normal_form(&base)?, &de.T[0])? {
             // no algebraic solution of degree 1 or 2: Sirr is empty (a special
             // polynomial's roots are algebraic solutions of the Riccati equation,
             // and at most two of them exist, see the documentation)
             RICCATI_PRIMES.with(|c| c.borrow_mut().insert(key, Vec::new()));
             return Ok(Vec::new());
         }
-        if !is_base_level(de) {
-            return Err(PolyError::NotImplemented(format!(
-                "The special polynomials of the Riccati monomial {} with Dt == {} are not known: no special polynomial of degree one was found.",
-                de.t,
-                d.as_expr()?
-            )));
-        }
         // Kovacic's cases 1 and 2, complete over QQ (riccati): every special
         // polynomial, or NotImplementedError
-        let mut found: RiccatiSpecials = riccati_specials(de)?;
+        let mut found: RiccatiSpecials = riccati_specials(&base)?;
         if let Some(quadratic) = &found.quadratic {
             return Err(PolyError::NotImplemented(format!(
                 "The special polynomial {} of the Riccati monomial {} has degree 2 and roots of degree 2 over Qbar(x) (riccati.riccati_specials).",
