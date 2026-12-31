@@ -16,6 +16,8 @@ remove public functions. Breaking changes are listed here when they happen.
   which is real once the symbols are positive: `sqrt(x**I)` and
   `sqrt(exp(I*x))` were `x**(I/2)` and `exp(I*x/2)`, wrong at `x = 30` and
   `x = 4` (SW3).
+- `simplify(..., doit=False)` of sums keeps the order of noncommutative
+  factors: `Sum(f(k)*B, (k, 1, m))*A + x` had `A*B` (SW2).
 
 ### Fixed (known bugs, batch 38)
 

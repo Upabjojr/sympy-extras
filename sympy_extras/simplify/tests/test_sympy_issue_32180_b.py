@@ -11,9 +11,12 @@ from typing import Mapping
 
 import mpmath
 
-from sympy_extras.core import I, Rational, Symbol
+from sympy_extras.concrete.expr_with_limits import Sum
+from sympy_extras.core import I, Integer, Rational, Symbol
+from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.function import Function, expand
 from sympy_extras.functions import cos, exp, sin, sqrt
 from sympy_extras.simplify.powsimp import powdenest, powsimp
 from sympy_extras.simplify.simplify import simplify
@@ -60,6 +63,46 @@ def test_a_power_of_a_product_with_an_exponential_of_a_radical() -> None:
     assert powdenest((p**2)**y) == p**(2*y)
 
 
+# SW2 ----------------------------------------------------------------------
+
+def _unrolled(e: Expr, n: int) -> Expr:
+    """``e`` with ``m = n`` and every sum written out term by term."""
+    e2 = e.subs(m, n)
+    assert isinstance(e2, Expr)
+    rule: dict[Basic, Basic] = {}
+    for s in e2.atoms(Sum):
+        assert isinstance(s, Sum)
+        (k_, lo, hi), = s.limits
+        assert isinstance(lo, Integer) and isinstance(hi, Integer)
+        terms = [s.function.subs(k_, j) for j in range(lo.p, hi.p + 1)]
+        rule[s] = add(*[t for t in terms if isinstance(t, Expr)])
+    out = e2.subs(rule)
+    assert isinstance(out, Expr)
+    return expand(out)
+
+
+A, B, C = Symbol('A', commutative=False), Symbol('B', commutative=False), Symbol('C', commutative=False)
+k, m = Symbol('k', integer=True), Symbol('m', integer=True)
+f = Function('f')
+
+
+def test_sums_keep_the_order_of_noncommutative_factors() -> None:
+    # sympy/sympy#32180 SW2: sum_simplify wrote the factors of a term before its sums, and sum_add moved
+    # them all to the left of the summand: Sum(f(k)*B + C, (k, 1, m))*A + x became
+    # m*C*A + x + Sum(f(k), (k, 1, m))*A*B, f(1)*A*B + ... at m = 2 instead of f(1)*B*A + ...
+    for e in (Sum(f(k)*B + C, (k, 1, m))*A + x,
+              Sum(B*k, (k, 1, m))*A + x,
+              Sum(B*k, (k, 1, m))*A + Sum(B*k**2, (k, 1, m))*A,
+              A*Sum(B*k, (k, 1, m)) + A*Sum(B*k**2, (k, 1, m)),
+              C*Sum(B*k, (k, 1, m))*A + C*Sum(B*k**2, (k, 1, m))*A + x,
+              Sum(B*k, (k, 1, m))*A + Sum(B*k, (k, m + 1, 2*m))*A):
+        found = simplify(e, doit=False)
+        for n in (1, 2, 3):
+            assert _unrolled(found, n) == _unrolled(e, n), (e, found)
+    # commuting factors are still joined into one sum
+    assert simplify(x*Sum(k, (k, 1, m)) + x*Sum(k**2, (k, 1, m)), doit=False) == x*Sum(k*(k + 1), (k, 1, m))
+
+
 # SW3 ----------------------------------------------------------------------
 
 def test_powdenest_force_keeps_a_complex_inner_exponent() -> None:
@@ -74,3 +117,29 @@ def test_powdenest_force_keeps_a_complex_inner_exponent() -> None:
     assert powdenest((x**y)**z, force=True) == x**(y*z)
     assert powdenest(sqrt(x**2), force=True) == x
     assert powdenest(sqrt(sin(x)**2), force=True) == sin(x)
+
+
+# SW7, SW8 -----------------------------------------------------------------
+
+def test_hypersimp_of_a_piecewise_which_folds() -> None:
+    # sympy/sympy#32180 SW7 (TypeError and IndexError in SymPy): the ratio is the same in every branch
+    from sympy_extras.concrete.gosper import gosper_sum, hypersimp
+    from sympy_extras.core.logic import true
+    from sympy_extras.core.relational import gt
+    from sympy_extras.functions import piecewise
+    term = piecewise((2**k, gt(x, 0)), (3*2**k, true))
+    assert hypersimp(term, k) == 2
+    assert hypersimp(piecewise((Integer(1), gt(x, 0)), (Integer(2), true)), k) == 1
+    found = gosper_sum(term, (k, Integer(0), m))
+    assert found is not None
+    for n in (0, 1, 4):
+        for v in (1, -1):
+            assert found.subs({m: n, x: v}) == (2**(n + 1) - 1)*(1 if v > 0 else 3)
+
+
+def test_inversecombine_of_a_conjugate() -> None:
+    # sympy/sympy#32180 SW8 (TypeError in SymPy: conjugate.inverse takes no argindex)
+    from sympy_extras.functions import conjugate, log
+    from sympy_extras.simplify.simplify import inversecombine
+    assert inversecombine(conjugate(f(x))) == conjugate(f(x))
+    assert simplify(conjugate(log(x)) + 1, inverse=True) == conjugate(log(x)) + 1

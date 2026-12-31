@@ -1361,12 +1361,13 @@ def sum_simplify(s: Expr, options: _SimplifyOptions) -> Expr:
     o_t: list[Expr] = []
     for term in _make_args(s, Add):
         factors = _make_args(term, Mul)
-        sum_terms = [f for f in factors if isinstance(f, Sum)]
-        other = [f for f in factors if not isinstance(f, Sum)]
-        if not sum_terms:
+        if not any(isinstance(f, Sum) for f in factors):
             o_t.append(term)
             continue
-        s_t.append(mul(*([mul(*other)] + [_sum_eval_simplify(st, options) for st in sum_terms if isinstance(st, Sum)])))
+        # the sums are simplified in their places: SymPy wrote the other factors before the sums, so that
+        # Sum(f(k)*B, (k, 1, m))*A + x, with A and B noncommutative, became Sum(f(k), (k, 1, m))*A*B + x
+        # (sympy/sympy#32180 SW2)
+        s_t.append(mul(*[_sum_eval_simplify(f, options) if isinstance(f, Sum) else f for f in factors]))
     return add(sum_combine(s_t, options), *o_t)
 
 
@@ -1414,14 +1415,18 @@ def sum_add(this: Expr, other: Expr, method: int, options: _SimplifyOptions) -> 
 
     def refactor(val: Expr) -> Expr:
         factors = _make_args(val, Mul)
-        sumv = next(f for f in factors if isinstance(f, Sum))
+        position = next(i for i, f in enumerate(factors) if isinstance(f, Sum))
+        sumv = factors[position]
         assert isinstance(sumv, Sum)
-        constant = mul(*[f for f in factors if f != sumv])
-        if constant.free_symbols & {limit[0] for limit in sumv.limits}:
+        left, right = mul(*factors[:position]), mul(*factors[position + 1:])
+        if (left.free_symbols | right.free_symbols) & {limit[0] for limit in sumv.limits}:
             # a factor with a free symbol named as the index would be captured by the sum:
             # x*Sum(x, (x, 1, m)) became Sum(x**2, (x, 1, m)) (SymPy's bug)
             return val
-        return sum_(constant * sumv.function, *sumv.limits)
+        # the factors on each side stay on their side: SymPy put them all on the left, so that
+        # Sum(B*k, (k, 1, m))*A + Sum(B*k**2, (k, 1, m))*A, with A and B noncommutative, had A*B in
+        # its summand (sympy/sympy#32180 SW2)
+        return sum_(mul(left, sumv.function, right), *sumv.limits)
 
     rself = refactor(this) if isinstance(this, Mul) else this
     rother = refactor(other) if isinstance(other, Mul) else other
