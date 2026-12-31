@@ -114,7 +114,7 @@ from sympy_extras.assumptions.ask import Assumptions
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core._precision import working_digits
 from sympy_extras.core.add import Add, add
-from sympy_extras.core.basic import Basic
+from sympy_extras.core.basic import Basic, NonRealComparison
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import DefinedFunction, expand
@@ -539,7 +539,10 @@ def cut_points(F: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[list[Expr]]:
     found = cut_arguments(F, x)
     if found is None:
         return None
-    cuts, zeros = found
+    cuts, targets_of_zeros = found
+    zeros: list[Expr] = []
+    for w in targets_of_zeros:
+        zeros.extend(v for v in _zero_factors(w, x) if v not in zeros)
     points: list[Expr] = []
     for targets, zero in ((cuts, False), (zeros, True)):
         for u in targets:
@@ -567,6 +570,28 @@ def cut_points(F: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[list[Expr]]:
             continue
         kept.append(p)
     return _sorted_points(kept)
+
+
+def _zero_factors(w: Expr, x: Symbol) -> list[Expr]:
+    """Expressions whose real zeros include those of ``w``: the factors of
+    a product, the bases of positive powers, ``sin(v)`` for ``tan(v)``, none
+    for the functions which never vanish (``exp``, ``sec``, ``csc``,
+    ``sech``, ``csch``: the solver spent ten seconds on ``sec(z - 1) = 0``)."""
+    if not w.has(x):
+        return []
+    if isinstance(w, Mul):
+        found: list[Expr] = []
+        for factor in w.args:
+            found.extend(v for v in _zero_factors(as_expr(factor), x) if v not in found)
+        return found
+    if isinstance(w, Pow) and not w.exp.has(x):
+        return _zero_factors(w.base, x) if w.exp.is_positive is True else [] if w.exp.is_negative is True else [w]
+    if isinstance(w, (Exp, Sec, Csc, Sech, Csch)):
+        return []
+    if isinstance(w, (Tan, Cot, Tanh, Coth)):
+        v = as_expr(w.args[0])
+        return [{Tan: sin, Cot: cos, Tanh: sinh, Coth: cosh}[type(w)](v)]
+    return [w]
 
 
 def _sorted_points(points: list[Expr]) -> Optional[list[Expr]]:
@@ -626,6 +651,28 @@ _LOGARITHMIC: Final[tuple[type[Basic], ...]] = (
 
 def _infinite(value: Expr) -> bool:
     return value.has(oo, -oo, zoo)
+
+
+#: the functions which are infinite at every branch point of their cut
+#: argument (``log(0)``, ``atan(I)``, ``atanh(1)``, ``acoth(1)``,
+#: ``acot(I)``, ``Ei(0)``, ``Ci(0)``, ``Chi(0)``); ``asin(1)``,
+#: ``asinh(I)``, ``acosh(1)``, ``asec(1)``, ... are finite
+_INFINITE_AT_BRANCH_POINTS: Final[tuple[type[Basic], ...]] = (Log, Atan, Acot, Atanh, Acoth, EiNode, CiNode, ChiNode)
+
+
+def _infinite_at_branch_points(e: Expr) -> bool:
+    """Whether ``e`` is infinite where its cut argument vanishes: the
+    functions of :data:`_INFINITE_AT_BRANCH_POINTS`, the powers whose
+    exponent has a negative real part, ``polylog(s, 1)`` for ``s <= 1``;
+    ``True`` when undecided (the limit is then refused)."""
+    if isinstance(e, _INFINITE_AT_BRANCH_POINTS):
+        return True
+    if isinstance(e, Pow):
+        return as_expr(e.exp).is_extended_real is not True or as_expr(e.exp).is_positive is not True
+    if isinstance(e, PolyLog):
+        order = as_expr(e.args[0])
+        return not (order.is_extended_real is True and (order - 1).is_positive is True)
+    return False
 
 
 class _SideLimit:
@@ -857,8 +904,12 @@ class _SideLimit:
                 return self._fallback(e) if picked is None else picked
             if abs(value) < _MARGIN:
                 # a branch point: the value there, finite or not, is the
-                # limit from every direction
-                return zoo if _infinite(principal) else principal
+                # limit from every direction; the logarithmic ones are
+                # infinite even where the principal value is not seen to
+                # be (atan(sqrt(1 - I)/sqrt(-1 + I)) is atan(I): the
+                # integral of z/((z - 1)*sqrt(1 - I*z)) over (0, 1) came
+                # out finite without the numerical checks)
+                return zoo if _infinite(principal) or _infinite_at_branch_points(e) else principal
             if abs(mpmath.im(value)) <= _MARGIN and mpmath.re(value) < 0:
                 on_the_cut = True
         if not on_the_cut:
@@ -1122,18 +1173,99 @@ def continuous_definite_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLik
     if order < 0:
         reversed_ = continuous_definite_integral(f_, x, b_, a_, antiderivative, assumptions)
         return None if reversed_ is None else -reversed_
+    budget = None if settings.timeout is None else settings.timeout / 20
+    if attempt(lambda: _has_a_pole(f_, x, a_, b_, assumptions), budget, native=True) is True:
+        # divergent: refused at once, before the antiderivative
+        return None
+    if antiderivative is None:
+        pieces = _without_absolute_values(f_, x, a_, b_)
+        if pieces is not None:
+            # |u| of a real polynomial u written u or -u between its zeros
+            # (log(Abs(z - 1)) + 1/sqrt(z**2 + I*z - 1) over (-1, 1))
+            total: Expr = S.Zero
+            for g, lower, upper in pieces:
+                part = continuous_definite_integral(g, x, lower, upper, None, assumptions)
+                if part is None:
+                    return None
+                total = total + part
+            return _tidied(total)
     found = _integral(f_, x, a_, b_, antiderivative, assumptions)
     if found is None and antiderivative is None and isinstance(f_, Add):
         # the terms one by one: an antiderivative of each, where the sum
         # had none (sqrt(z**2 - I*z - 2) + cos(z - 1))
-        total: Expr = S.Zero
+        found = S.Zero
         for term in f_.args:
             part = _integral(as_expr(term), x, a_, b_, None, assumptions)
             if part is None:
                 return None
-            total = total + part
-        found = total
+            found = found + part
     return None if found is None else _tidied(found)
+
+
+def _without_absolute_values(f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[list[tuple[Expr, Expr, Expr]]]:
+    """The pieces of ``(a, b)`` between the zeros of the arguments of the
+    absolute values in ``f``, real polynomials in ``x``, with ``f`` written
+    on each piece without them (``|u| = u`` or ``-u`` by the sign of ``u``
+    inside the piece, where it has no zero); ``None`` when ``f`` has no
+    such absolute value, or another one."""
+    nodes = [node for node in f.atoms(Abs) if node.has(x)]
+    if not nodes:
+        return None
+    zeros: list[Expr] = []
+    for node in nodes:
+        u = as_expr(node.args[0])
+        if u.free_symbols != {x} or u.has(ImaginaryUnit) or u.is_polynomial(x) is not True:
+            return None
+        found = _real_roots_inside(u, x, a, b)
+        if found is None:
+            return None
+        zeros.extend(p for p in found if p not in zeros)
+    inside = _sorted_points(zeros)
+    if inside is None:
+        return None
+    bounds = [a, *inside, b]
+    pieces: list[tuple[Expr, Expr, Expr]] = []
+    for lower, upper in zip(bounds[:-1], bounds[1:]):
+        if lower == -oo:
+            sample = upper - 1
+        elif upper == oo:
+            sample = lower + 1
+        else:
+            sample = (lower + upper) / 2
+        rule: dict[Basic, Basic] = {}
+        for node in nodes:
+            u = as_expr(node.args[0])
+            value = _number(as_expr(u.xreplace({x: sample})))
+            if value is None or abs(mpmath.re(value)) < _MARGIN:
+                return None
+            rule[node] = u if mpmath.re(value) > 0 else -u
+        pieces.append((as_expr(f.xreplace(rule)), lower, upper))
+    return pieces
+
+
+def _has_a_pole(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> bool:
+    """Whether ``f`` has a pole of order one at a finite point ``c`` of
+    ``[a, b]``: ``(x - c)*f`` with a finite nonzero limit from a side of
+    ``c`` inside the range (the real or the imaginary part of ``f`` is then
+    of one sign and of the order of ``1/(x - c)`` there, and the integral
+    diverges). The candidates are the :func:`cut_points` of ``f`` and the
+    finite ends."""
+    points = cut_points(f, x, a, b)
+    if points is None:
+        return False
+    for c in [*points, a, b]:
+        if c in (oo, -oo):
+            continue
+        for side in (-1, 1):
+            if (c == a and side < 0) or (c == b and side > 0):
+                continue
+            value = side_limit((x - c) * f, x, c, side, assumptions)
+            if value is None or _infinite(value) or value.has(nan):
+                continue
+            number = _number(value)
+            if number is not None and abs(number) > _MARGIN:
+                return True
+    return False
 
 
 def _order(a: Expr, b: Expr) -> Optional[int]:
@@ -1157,12 +1289,11 @@ def _integral(f: Expr, x: Symbol, a: Expr, b: Expr, antiderivative: Optional[Exp
               assumptions: Assumptions) -> Optional[Expr]:
     """:func:`continuous_definite_integral` over ``a < b``, without the
     terms one by one and the tidying."""
-    from .antiderivative import antiderivative as find_antiderivative
     if not f.has(x):
         if a in (oo, -oo) or b in (oo, -oo):
             return None
         return f * (b - a)
-    F = antiderivative if antiderivative is not None else find_antiderivative(f, x, assumptions, False)
+    F = antiderivative if antiderivative is not None else _antiderivative(f, x, assumptions)
     if F is None or F.free_symbols - {x}:
         return None
     points = cut_points(F, x, a, b)
@@ -1186,7 +1317,9 @@ def _integral(f: Expr, x: Symbol, a: Expr, b: Expr, antiderivative: Optional[Exp
                 return None
             total = total + sign * value
     if settings.numerical_checks:
-        quadrature_points = cut_points(f, x, a, b)
+        # (the jumps of the integrand, nodes of the quadrature)
+        budget = None if settings.timeout is None else settings.timeout / 10
+        quadrature_points = attempt(lambda: cut_points(f, x, a, b), budget, native=True)
         nodes = bounds if quadrature_points is None else \
             [a, *(_sorted_points(list(dict.fromkeys(points + quadrature_points))) or points), b]
         if _quadrature_agrees(f, x, nodes, total) is not True:
@@ -1194,23 +1327,76 @@ def _integral(f: Expr, x: Symbol, a: Expr, b: Expr, antiderivative: Optional[Exp
     return total
 
 
+def _antiderivative(f: Expr, x: Symbol, assumptions: Assumptions, parts: bool = True) -> Optional[Expr]:
+    """An antiderivative of ``f`` by :func:`~.antiderivative.antiderivative`;
+    by the exact methods of :mod:`.indefinite` when its first step, the
+    table of quadratic radicals, refuses a complex radicand by an exception
+    (``NonRealComparison`` on ``1/sqrt(z**2 - I)``, whose antiderivative
+    ``log(2*z + 2*sqrt(z**2 - I))`` the rules have), under an eighth of the
+    time limit; with ``parts``, by parts (:func:`_by_parts`) when there is
+    none."""
+    from .antiderivative import _METHODS
+    from .antiderivative import antiderivative as find_antiderivative
+    from .indefinite import verified_antiderivative
+    found: Optional[Expr] = None
+    try:
+        found = find_antiderivative(f, x, assumptions, False)
+    except NonRealComparison:
+        budget = None if settings.timeout is None else settings.timeout / 8
+        verified = attempt(lambda: verified_antiderivative(f, x, assumptions, list(_METHODS)), budget, native=True)
+        found = None if verified is None else verified[0]
+    if found is None and parts:
+        found = _by_parts(f, x, assumptions)
+    return found
+
+
+def _by_parts(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """An antiderivative of ``L*A`` for an inverse function or a logarithm
+    ``L`` of an algebraic argument and an algebraic ``A``, by parts:
+    ``L*W - Integral(W*L')`` with ``W`` an antiderivative of ``A`` (both
+    antiderivatives verified by :func:`_antiderivative`, so the result is
+    right by construction). ``acoth(1/sqrt(z**2 - z + 1))`` and
+    ``atan(z)/(z*sqrt(z*(z + 1)))`` have one so, where the methods of
+    :mod:`.indefinite` find none."""
+    factors = f.args if isinstance(f, Mul) else (f,)
+    inverse = [as_expr(g) for g in factors if isinstance(g, _LOGARITHMIC) and g.has(x)]
+    if len(inverse) != 1:
+        return None
+    L = inverse[0]
+    A = f / L
+    if A.has(L) or any(g.has(x) for g in A.atoms(DefinedFunction)) or \
+            any(g.has(x) for g in L.args[0].atoms(DefinedFunction)):
+        return None
+    W = _antiderivative(A, x, assumptions, False)
+    if W is None or W.has(L):
+        return None
+    G = _antiderivative(together(W * L.diff(x)), x, assumptions, False)
+    if G is None:
+        return None
+    return L * W - G
+
+
 def _tidied(value: Expr) -> Expr:
-    """``value`` expanded, or simplified (under a tenth of the time limit),
-    when that makes it smaller; the numbers of the forms compared when the
-    numerical checks are on."""
+    """``value`` expanded when that makes it smaller, then simplified when
+    that halves it at least (``log(-1 + sqrt(2)) + log(1 + sqrt(2))`` is
+    ``0``; a sum of logarithms is not turned into the logarithm of a
+    quotient of powers), each under a twentieth of the time limit; the
+    numbers of the forms compared when the numerical checks are on."""
     from sympy_extras.simplify.simplify import simplify
-    best, size = value, _ops(value)
-    budget = None if settings.timeout is None else settings.timeout / 10
+    best = value
+    budget = None if settings.timeout is None else settings.timeout / 20
     reference = _number(value) if settings.numerical_checks else None
-    for compute in (lambda: expand(value), lambda: simplify(value)):
-        form = attempt(compute, budget, native=True)
-        if form is None or form.has(nan, zoo, oo, -oo) or _ops(form) >= size:
+    for compute, ratio in ((expand, 1.0), (simplify, 0.5)):
+        size = _ops(best)
+        current = best
+        form = attempt(lambda: compute(current), budget, native=True)
+        if form is None or form.has(nan, zoo, oo, -oo) or _ops(form) > ratio * size or _ops(form) == size:
             continue
         if settings.numerical_checks:
             number = _number(form)
             if reference is None or number is None or abs(number - reference) > _MARGIN * (1 + abs(reference)):
                 continue
-        best, size = form, _ops(form)
+        best = form
     return best
 
 

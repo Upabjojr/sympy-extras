@@ -15,11 +15,12 @@ from typing import Callable, Optional, Sequence
 
 import mpmath
 
-from sympy_extras.core import I, Integer, Rational, S, Symbol, oo, pi
+from sympy_extras.core import I, Integer, Rational, S, Symbol, oo, pi, zoo
 from sympy_extras.core._precision import working_digits
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
-from sympy_extras.functions import acos, acot, acoth, acosh, asec, asinh, atan, cos, exp, log, sin, sqrt, tan
+from sympy_extras.functions import (Abs, acos, acot, acoth, acosh, asec, asinh, atan, cos, exp, log, sec, sin, sqrt,
+                                    tan)
 from sympy_extras.integrals.branchcuts import continuous_definite_integral, cut_arguments, cut_points, side_limit
 from sympy_extras.settings import configure
 
@@ -146,6 +147,39 @@ def test_divergent_integral_is_refused() -> None:
     # value at 1 (antiderivative_integral gave a finite number)
     assert continuous_definite_integral(-z/((z - 1)*sqrt(-I*z + 1)), z, S.Zero, S.One) is None
     assert continuous_definite_integral(1/(z - Rational(1, 2)), z, S.Zero, S.One) is None
+
+
+def test_divergent_integral_without_numerical_checks() -> None:
+    # atan(sqrt(1 - I*z)/sqrt(-1 + I)) tends to atan(I), a branch point
+    # where atan is infinite, as z tends to 1: the limit was its principal
+    # value, finite, and the divergent integral of in1638a got a value when
+    # the quadrature did not refuse it
+    F = atan(sqrt(1 - I*z)/sqrt(-1 + I))
+    with configure(numerical_checks=False):
+        limit = side_limit(F, z, S.One, -1)
+        assert limit is not None and limit.has(oo, -oo, zoo)
+        assert continuous_definite_integral(-z/((z - 1)*sqrt(-I*z + 1)), z, S.Zero, S.One) is None
+    # in1720a, a pole at the end 1 too, is refused at once (it took nine
+    # seconds of failed antiderivatives)
+    assert continuous_definite_integral(-z**2*sqrt(1/(z - I))/(z**2 - 1), z, S.Zero, S.One) is None
+
+
+def test_sums_term_by_term() -> None:
+    # in2390a: no antiderivative of the sum, one of each term
+    _close(continuous_definite_integral(sqrt(z**2 - I*z - 2) + 1/sec(z - 1), z, -S.One, S.One),
+           _quadrature(lambda t: _sqrt(t**2 - 1j*t - 2) + mpmath.cos(t - 1), [-1, 0, 1]))
+    # in2634a: log(Abs(z - 1)) written log(1 - z) on the range
+    _close(continuous_definite_integral(log(Abs(z - 1)) + 1/sqrt(z**2 + I*z - 1), z, -S.One, S.One),
+           _quadrature(lambda t: mpmath.log(abs(t - 1)) + 1/_sqrt(t**2 + 1j*t - 1), [-1, 0, 1]))
+
+
+def test_by_parts() -> None:
+    # in2279a and in1933a: an inverse function of an algebraic argument
+    # times an algebraic function, which antiderivative() does not integrate
+    _close(continuous_definite_integral(acoth(1/sqrt(z**2 - z + 1)), z, -S.One, S.One),
+           _quadrature(lambda t: mpmath.acoth(1/mpmath.sqrt(t**2 - t + 1)), [-1, 0, 1]))
+    _close(continuous_definite_integral(atan(z)/(z*sqrt(z*(z + 1))), z, S.Zero, S.One),
+           _quadrature(lambda t: mpmath.atan(t)/(t*mpmath.sqrt(t*(t + 1))), [0, 1]))
 
 
 def test_reversed_and_infinite_ranges() -> None:
