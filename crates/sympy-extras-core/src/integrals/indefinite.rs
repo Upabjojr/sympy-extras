@@ -731,10 +731,7 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
         // a square root of a linear or quadratic radicand over QQ times a rational function with a denominator factor
         // of degree 3 or more, as a RootSum of logarithms instead of nested radicals (integration round 32, task TR)
         // (`_trager_sums`)
-        "trager sums" => Ok(attempt(budget(), || {
-            crate::integrals::trager::rootsum_antiderivative(f, x)
-        })?
-        .flatten()),
+        "trager sums" => Ok(attempt(budget(), || crate::integrals::trager::rootsum_antiderivative(f, x))?.flatten()),
         "binomial" => Ok(attempt(budget(), || {
             crate::integrals::algebraic::binomial_hypergeometric_antiderivative(f, x)
         })?
@@ -760,9 +757,7 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
         // the elementary part of the Risch algorithm plus a remainder in special functions, for logarithms and inverse
         // trigonometric or hyperbolic functions times algebraic functions (integration round 32, task RTL)
         // (`_primitive_by_parts`)
-        "primitive by parts" => {
-            Ok(attempt(long_budget(), || primitive_by_parts(f, x, assumptions))?.flatten())
-        }
+        "primitive by parts" => Ok(attempt(long_budget(), || primitive_by_parts(f, x, assumptions))?.flatten()),
         "rewriting" => rewriting(f, x, assumptions),
         "rewritten heurisch" => rewritten_heurisch(f, x, assumptions),
         "manual" => {

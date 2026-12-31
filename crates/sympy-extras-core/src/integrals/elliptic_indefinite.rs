@@ -535,7 +535,7 @@ enum Split {
     Factor(Basic),
 }
 
-/// The (evaluated) replacement in every statement which holds parameters.
+/// Whether a statement of the assumptions holds the parameter.
 fn mentions(statements: &[Basic], parameter: &Basic) -> bool {
     statements.iter().any(|s| s.free_symbols().contains(parameter))
 }
@@ -3010,11 +3010,8 @@ fn in_the_cube_root(
     };
     let rho: Basic = fresh("rho", &[]);
     let g: Basic = at(f, parameter, &((ex(&rho).pow(3) - beta) / alpha).get()?)?;
-    let forth = |end: &Bound| -> PolyResult<Bound> {
-        end.as_ref()
-            .map(|end| real_cube(&end.mul(&a)?.add(&b)?))
-            .transpose()
-    };
+    let forth =
+        |end: &Bound| -> PolyResult<Bound> { end.as_ref().map(|end| real_cube(&end.mul(&a)?.add(&b)?)).transpose() };
     let back = |point: &Algebraic| -> PolyResult<Algebraic> { point.pow(3)?.sub(&b)?.div(&a) };
     let back_end = |end: &Bound| -> PolyResult<Bound> { end.as_ref().map(back).transpose() };
     let rho_region: Region = oriented(forth(&region.lower)?, forth(&region.upper)?);

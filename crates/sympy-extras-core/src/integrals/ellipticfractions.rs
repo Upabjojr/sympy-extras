@@ -3277,10 +3277,10 @@ mod tests {
         let polynomials: [Vec<Rat>; 2] = [vec![q(1, 1), q(0, 1), q(-8, 1)], vec![q(1, 1), q(-2, 1)]];
         let found = real_roots_between(&polynomials, &None, &Some(end)).unwrap();
         let shown: Vec<String> = found.iter().map(|v| v.repr().unwrap()).collect();
+        assert_eq!(shown, ["Algebraic([1, 0, -8], -2.828427125)", "Algebraic([1, -2], 2)"]);
         assert_eq!(
-            shown,
-            ["Algebraic([1, 0, -8], -2.828427125)", "Algebraic([1, -2], 2)"]
+            integer_polynomial(&[q(-1, 2), q(3, 4)]),
+            vec![Int::from(2), Int::from(-3)]
         );
-        assert_eq!(integer_polynomial(&[q(-1, 2), q(3, 4)]), vec![Int::from(2), Int::from(-3)]);
     }
 }

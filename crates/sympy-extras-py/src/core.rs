@@ -8851,7 +8851,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             )
         }
         "trager" => {
-            // (antiderivative|reduce|hermite|nonelementary, f, x[, rootsum]): the antiderivative, Tuple(F, h),
+            // (antiderivative|reduce|hermite|rootsum|nonelementary, f, x[, rootsum]): the antiderivative, Tuple(F, h),
             // Tuple(g, h), True/False; NONE when not found or undecided; rootsum True/False is the form of the
             // logarithmic part of the first two
             use sympy_extras_core::integrals::trager as tg;
@@ -8869,6 +8869,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .unwrap_or_else(none),
                 "reduce" => pair(tg::trager_reduce_rootsum(&a[1], &a[2], rootsum).map_err(e)?),
                 "hermite" => pair(tg::hermite_reduce_algebraic(&a[1], &a[2]).map_err(e)?),
+                "rootsum" => tg::rootsum_antiderivative(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
                 _ => match tg::is_nonelementary_algebraic(&a[1], &a[2]).map_err(e)? {
                     Some(true) => sympy_extras_core::core::logic::true_(),
                     Some(false) => sympy_extras_core::core::logic::false_(),
@@ -10767,12 +10770,19 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     Some(found) => sympy_extras_core::core::logic::boolean(found.settled),
                     None => none(),
                 },
-                // ("indefinite", f, x, facts) -> F | NONE; ("trigonometric", f, x) -> F | NONE;
+                // ("indefinite", f, x, facts) -> F | NONE; ("by_parts", f, x, facts) -> F | NONE; ("trigonometric", f, x) -> F | NONE;
                 // ("sine_reduction", U, w, m) -> Tuple(first, second, Tuple(Tuple(c, n)...), algebraic) | NONE
                 "indefinite" => {
                     use sympy_extras_core::integrals::elliptic_indefinite as ei;
                     let facts: &[Basic] = a.get(3).map(|v| v.args()).unwrap_or(&[]);
                     ei::elliptic_antiderivative(&a[1], &a[2], facts)
+                        .map_err(e)?
+                        .unwrap_or_else(none)
+                }
+                "by_parts" => {
+                    use sympy_extras_core::integrals::elliptic_indefinite as ei;
+                    let facts: &[Basic] = a.get(3).map(|v| v.args()).unwrap_or(&[]);
+                    ei::elliptic_by_parts(&a[1], &a[2], facts)
                         .map_err(e)?
                         .unwrap_or_else(none)
                 }
@@ -10840,6 +10850,12 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // ("signature", exprs, variables, squares) -> Tuple(symbols sorted, constants)
             // ("poles_of", ..., R, x) -> Tuple(poles) | NONE
             // ("sign", e, parameter, lower | NONE, upper | NONE, squares, collect) -> Tuple(sign | NONE, points)
+            // ("region_sign", e, parameter, lower, upper, squares) -> Tuple(sign | NONE, points); the ends and points
+            // are real algebraic numbers: NONE (infinity), a rational number q or Tuple(q, n) for the real root q**(1/n)
+            // as an end, the symbol named by its repr as a point
+            // ("real_roots", Tuple(Tuple(coefficients)...), lower, upper) -> points
+            // ("rational_between", lower, upper) -> a rational number
+            // ("reduced", exprs, variables, squares, algebraic, e) -> the reduced form over several parameters
             // ("decompose", numerator, denominator, roots) over QQ -> Tuple(polynomial, poles)
             use sympy_extras_core::integrals::ellipticfractions as ef;
             use sympy_extras_core::numbers::Rat;
@@ -10864,7 +10880,42 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .unwrap_or(0)
             };
             let kind: String = a[0].to_string();
+            use sympy_extras_core::polys::numberfields::qqbar::Algebraic;
+            let algebraic_end = |b: &Basic| -> PyResult<ef::Bound> {
+                if *b == none() {
+                    return Ok(None);
+                }
+                if b.args().len() == 2 && b.as_rational().is_none() {
+                    let radicand: Algebraic = Algebraic::from_rational(&rational(&b.args()[0])?);
+                    return radicand.nth_root(small(&b.args()[1]) as usize).map(Some).map_err(e);
+                }
+                Ok(Some(Algebraic::from_rational(&rational(b)?)))
+            };
+            let shown = |points: &[Algebraic]| -> PyResult<Basic> {
+                let texts: Vec<Basic> = points
+                    .iter()
+                    .map(|point| Ok(sympy_extras_core::core::Symbol::new(&point.repr().map_err(e)?, &[]).0))
+                    .collect::<PyResult<_>>()?;
+                Ok(tuple(texts))
+            };
             match kind.as_str() {
+                "region_sign" => {
+                    let (lower, upper) = (algebraic_end(&a[3])?, algebraic_end(&a[4])?);
+                    let found = ef::region_sign(&a[1], &a[2], &lower, &upper, &pairs(&a[5])).map_err(e)?;
+                    tuple(vec![
+                        found.sign.map(Basic::int).unwrap_or_else(none),
+                        shown(&found.points)?,
+                    ])
+                }
+                "real_roots" => {
+                    let polynomials: Vec<Vec<Rat>> = a[1].args().iter().map(rationals).collect::<PyResult<_>>()?;
+                    let (lower, upper) = (algebraic_end(&a[2])?, algebraic_end(&a[3])?);
+                    shown(&ef::real_roots_between(&polynomials, &lower, &upper).map_err(e)?)?
+                }
+                "rational_between" => {
+                    let (lower, upper) = (algebraic_end(&a[1])?, algebraic_end(&a[2])?);
+                    Basic::from_rational(ef::rational_between(&lower, &upper).map_err(e)?)
+                }
                 "sign" => {
                     let bound = |b: &Basic| -> PyResult<Option<Rat>> {
                         if *b == none() {
@@ -10923,8 +10974,14 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                             minimal: a[4].args()[1..].iter().map(rational).collect::<PyResult<_>>()?,
                         })
                     };
-                    let field =
-                        ef::constant_field(a[1].args(), a[2].args(), &pairs(&a[3]), algebraic.as_ref()).map_err(e)?;
+                    let field = ef::constant_field(
+                        a[1].args(),
+                        a[2].args(),
+                        &pairs(&a[3]),
+                        algebraic.as_ref(),
+                        kind == "reduced",
+                    )
+                    .map_err(e)?;
                     match kind.as_str() {
                         "partial_fractions" => {
                             field.add_candidates(a[5].args()).map_err(e)?;
@@ -10952,7 +11009,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                                 None => tuple(vec![none(), truth(field.failed())]),
                             }
                         }
-                        "normal" => field.normal(&a[5]).map_err(e)?,
+                        "normal" | "reduced" => field.normal(&a[5]).map_err(e)?,
                         "pole_reduction" => match field.pole_reduction(&a[5], &a[6], &a[7], small(&a[8])).map_err(e)? {
                             Some(found) => tuple(vec![found.leading, found.rest]),
                             None => none(),
