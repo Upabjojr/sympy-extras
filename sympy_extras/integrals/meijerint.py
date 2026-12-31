@@ -140,7 +140,7 @@ from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside
 from sympy_extras.functions.special.elliptic_integrals import elliptic_e, elliptic_k
 from sympy_extras.functions.special.error_functions import (Chi, Ci, Ei, Shi, Si, erf, erfc, erfi, expint,
                                                             fresnelc, fresnels)
-from sympy_extras.functions.special.gamma_functions import gamma, lowergamma, uppergamma
+from sympy_extras.functions.special.gamma_functions import Gamma, LowerGamma, UpperGamma, gamma, lowergamma, uppergamma
 from sympy_extras.functions.special.hyper import Hyper, MeijerG, meijerg
 from sympy_extras.functions.special.polynomials import assoc_laguerre, hermite, jacobi, laguerre, legendre
 from sympy_extras.functions.special.singularity_functions import SingularityFunctionNode
@@ -156,7 +156,8 @@ from sympy_extras.simplify.radsimp import collect
 from .conditions import lower_parameters_defined
 
 __all__ = ['meijerint_indefinite', 'meijerint_definite', 'meijerint_inversion', 'meijer_antiderivative',
-           'rewrite_single', 'lookup_table', 'TableEntry', 'GTerm', 'Rewriting', 'ConditionalExpr']
+           'rewrite_single', 'lookup_table', 'TableEntry', 'GTerm', 'Rewriting', 'ConditionalExpr',
+           'named_g_functions', 'upper_gamma_sums']
 
 #: a term ``C * x**s * G`` of a rewriting: ``(C, s, G)``
 GTerm = tuple[Expr, Expr, MeijerG]
@@ -1248,8 +1249,62 @@ def _my_unpolarify(f: Expr) -> Expr:
     e = unpolarify(f).doit()
     if e.has(ExpPolar):
         e = _principal_arguments(e)
+    if e.has(LowerGamma):
+        e = upper_gamma_sums(e)
     replaced = e.replace(lambda node: isinstance(node, Relational), _canonical_coeff)
     return _expr(replaced)
+
+
+def upper_gamma_sums(e: Expr) -> Expr:
+    """``e`` with the orders of the incomplete gamma functions which are
+    polar numbers made plain (both functions are single valued in the
+    order: ``lowergamma(exp_polar(I*pi)*v, a)`` is ``lowergamma(-v, a)``),
+    and the sums ``c*gamma(s) - c*lowergamma(s, z)`` written
+    ``c*uppergamma(s, z)`` (DLMF 8.2.3), which is defined at the poles of
+    ``gamma(s)`` too.
+
+    Not in SymPy (integration round 32, MG1): the integral of
+    ``exp(-a*exp(u))*exp(-u*v)`` over ``(0, oo)`` (census
+    ``maxima/laplace:43``) came out as ``a**v*gamma(-v) -
+    a**v*lowergamma(v*exp_polar(I*pi), a)``, with a polar number which no
+    later step accepted, undefined at the integers ``v`` where the
+    integral is ``a**v*uppergamma(-v, a)``.
+
+    >>> from sympy_extras.core import I, pi, symbols
+    >>> from sympy_extras.functions import exp_polar, gamma, lowergamma
+    >>> from sympy_extras.integrals.meijerint import upper_gamma_sums
+    >>> a, v = symbols('a v', positive=True)
+    >>> upper_gamma_sums(a**v*gamma(-v) - a**v*lowergamma(exp_polar(I*pi)*v, a))
+    a**v*uppergamma(-v, a)
+    """
+    def polar_order(node: Basic) -> bool:
+        return isinstance(node, (LowerGamma, UpperGamma)) and node.args[0].has(ExpPolar)
+
+    def plain_order(node: Basic) -> Basic:
+        assert isinstance(node, (LowerGamma, UpperGamma))
+        order = _expr(unpolarify(_expr(node.args[0])))
+        argument = _expr(node.args[1])
+        return lowergamma(order, argument) if isinstance(node, LowerGamma) else uppergamma(order, argument)
+    e = _expr(e.replace(polar_order, plain_order))
+    terms = list(Add.make_args(e))
+    for i, term in enumerate(terms):
+        lowers = [node for node in Mul.make_args(term) if isinstance(node, LowerGamma)]
+        if len(lowers) != 1:
+            continue
+        node = lowers[0]
+        order, argument = _expr(node.args[0]), _expr(node.args[1])
+        coefficient = term / node
+        for j, other in enumerate(terms):
+            if j == i or not any(isinstance(factor, Gamma) and factor.args[0] == order
+                                 for factor in Mul.make_args(other)):
+                continue
+            constant = other / gamma(order)
+            if constant.has(LowerGamma) or gammasimp(coefficient + constant) != 0:
+                continue
+            terms[j] = constant * uppergamma(order, argument)
+            terms[i] = ZERO
+            break
+    return add(*terms)
 
 
 def _polar_angle(e: Expr) -> Optional[Expr]:
@@ -3552,8 +3607,58 @@ def _meijerint_definite_4(f: Expr, x: Symbol, only_double: bool = False) -> Opti
             if not _is_false(cond):
                 if only_double:
                     return res, cond
-                return _my_unpolarify(hyperexpand(res)), cond
+                return _my_unpolarify(hyperexpand(named_g_functions(res))), cond
     return None
+
+
+def named_g_functions(e: Expr) -> Expr:
+    """``e`` with each `G^{2,0}_{0,2}(z | b_1, b_2)` whose order
+    `b_1 - b_2` is symbolic written as the Bessel function
+    `2 z^{(b_1 + b_2)/2} K_{b_1 - b_2}(2 \\sqrt{z})` ([L]_ 6.4 (19), DLMF
+    10.32.13 by Mellin inversion), which holds for every `b_1`, `b_2` and
+    `|\\arg z| < \\pi`, where the Mellin–Barnes integral converges.
+
+    Not in SymPy (round 32, MG1): ``hyperexpand`` writes the G-function
+    as the sum of Slater's theorem, ``gamma(-n)*besseli(n, ...) + ...``,
+    whose terms have poles at the integers ``n`` which cancel; for an
+    integer symbol ``n`` the sum is not defined and the integral of
+    ``t**(n - 1)*exp(-a/t)*exp(-s*t)`` over ``(0, oo)`` was left
+    unevaluated (census ``maxima/specint:174``), where its value is
+    ``2*(a/s)**(n/2)*besselk(n, 2*sqrt(a*s))`` for every ``n``. A
+    G-function whose argument is not on the principal sheet stays.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import meijerg
+    >>> from sympy_extras.integrals.meijerint import named_g_functions
+    >>> z = Symbol('z', positive=True)
+    >>> n = Symbol('n', integer=True, positive=True)
+    >>> named_g_functions(meijerg([], [], [0, -n], [], z))
+    2*besselk(n, 2*sqrt(z))/z**(n/2)
+    >>> named_g_functions(meijerg([], [], [0, -3], [], z))
+    meijerg(((), ()), ((-3, 0), ()), z)
+    """
+    def query(node: Basic) -> bool:
+        if not isinstance(node, MeijerG) or node.an or node.aother or node.bother or len(node.bm) != 2:
+            return False
+        b1, b2 = node.bm
+        if not (b1 - b2).free_symbols:
+            return False
+        angle = _polar_angle(node.argument)
+        return angle is not None and (-pi < angle) & (angle < pi) is true
+
+    def value(node: Basic) -> Basic:
+        assert isinstance(node, MeijerG)
+        b1, b2 = node.bm
+        z = _expr(unpolarify(node.argument))
+        # K is even in its order (DLMF 10.27.3): the order without a minus sign
+        order = _expr(b1 - b2)
+        if order.could_extract_minus_sign():
+            order = -order
+        return 2 * z**((b1 + b2) / 2) * besselk(order, 2 * sqrt(z))
+    return _expr(e.replace(query, value))
 
 
 # ---------------------------------------------------------------------------

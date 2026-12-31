@@ -54,7 +54,8 @@ def test_hermite_reduction_and_the_remainder() -> None:
     assert str(h) == '3/(2*sqrt(x**4 + x**2 + 1))' and _is_antiderivative(F, f - h)
     assert is_nonelementary_algebraic(f, x) is True
     assert is_nonelementary_algebraic(x / sqrt(x**4 + 1), x) is False
-    assert is_nonelementary_algebraic(1 / ((x - 1) * sqrt(x**3 + 1)), x) is None
+    # (undecided before round 32: the divisor is not torsion, test_round32_TR.py)
+    assert is_nonelementary_algebraic(1 / ((x - 1) * sqrt(x**3 + 1)), x) is True
 
 
 def test_parameters() -> None:

@@ -93,9 +93,15 @@ Behaviour decisions
   antiderivative of ``x/log(x)`` for every complex ``x``, where
   ``li(x**2)`` is one only where ``log(x**2) == 2*log(x)``.  ``Ei(log(w))`` is written
   ``li(w)`` (``D(li(w)) == Dw/log(w)`` exactly).
-- Integrands with parameters are not decided (``'undecided'``):
-  ``Ei(a*x)`` is wrong at ``a == 0``, and the special values of the
-  parameters would need cases of their own.
+- Integrands with parameters are integrated for generic values (the
+  parameters are transcendental constants of the field), and the isolated
+  values where the answer is undefined while the integrand is not get
+  ``Piecewise`` cases, the integrand integrated again there
+  (:func:`~sympy_extras._special_values.with_special_values`): ``exp(a*x)/x``
+  gives ``Piecewise((Ei(a*x), Ne(a, 0)), (log(x), True))``.  The verdict
+  ``'none'`` is given only without parameters: ``exp(a*x)/log(x)`` has no
+  antiderivative for ``a != 0`` and ``li(x)`` at ``a == 0``, and the values
+  where one appears are not looked for (``'undecided'``).
 - Trigonometric integrands are rewritten through complex exponentials
   (the tower of ``exp(I*x)``), the hyperbolic ones through real ones;
   tangents and arc-tangents as monomials, algebraic functions and
@@ -800,6 +806,7 @@ def _special_forms(e: Expr, x: Symbol) -> Expr:
             terms.append(as_expr(term))
             continue
         c, v = found
+        v = expand(v)
         if v in coefficients:
             coefficients[v] = add(coefficients[v], c)
         else:
@@ -811,14 +818,15 @@ def _special_forms(e: Expr, x: Symbol) -> Expr:
             continue
         done.add(v)
         c1 = coefficients[v]
-        w = mul(Integer(-1), v)
+        w = expand(mul(Integer(-1), v))
         if w in coefficients and w not in done:
             done.add(w)
             c2 = coefficients[w]
-            iu = mul(Integer(-1), I, v)
+            iu = expand(mul(Integer(-1), I, v))
             if v.has(I) and not iu.has(I):
-                u, p, m = (iu, c1, c2) if not iu.could_extract_minus_sign() else (mul(Integer(-1), iu), c2, c1)
-                terms += [mul(expand(add(p, m)), Ci(u)), mul(expand(mul(I, add(p, mul(Integer(-1), m)))), Si(u))]
+                u, p, m = (iu, c1, c2) if not iu.could_extract_minus_sign() else (expand(mul(Integer(-1), iu)), c2, c1)
+                terms += [mul(_trigonometric(add(p, m)), Ci(u)),
+                          mul(_trigonometric(mul(I, add(p, mul(Integer(-1), m)))), Si(u))]
                 continue
             if not v.has(I):
                 u, p, m = (v, c1, c2) if not v.could_extract_minus_sign() else (w, c2, c1)
@@ -836,13 +844,26 @@ def _special_forms(e: Expr, x: Symbol) -> Expr:
 _TRIGONOMETRIC = (Sin, Cos, Tan, Cot, Sec, Csc)
 
 
+def _trigonometric(c: Expr) -> Expr:
+    """The coefficient ``c`` expanded, its exponentials of imaginary
+    arguments as cosines and sines when that takes ``I`` away
+    (``I*exp(I*a*b)/2 - I*exp(-I*a*b)/2`` is ``-sin(a*b)``)."""
+    c = expand(c)
+    if not c.has(I):
+        return c
+    real = expand(c.rewrite(Cos))
+    return c if real.has(I) else real
+
+
 def _undecided(reason: str) -> LiIntegral:
     return LiIntegral(None, 'undecided', reason)
 
 
 def _li_integrate(f: Expr, x: Symbol) -> LiIntegral:
-    if any(s != x for s in f.free_symbols):
-        return _undecided('parameters: the special values of a parameter need cases of their own')
+    """:func:`li_integrate` for generic values of the parameters (treated as
+    transcendental constants of the field): an antiderivative right where
+    it is defined, the verdict 'none' only without parameters."""
+    parameters = any(s != x for s in f.free_symbols)
     trigonometric = any(f.has(c) for c in _TRIGONOMETRIC)
     try:
         DE = DifferentialExtension(f, x, handle_first='exp', dummy=True,
@@ -860,6 +881,12 @@ def _li_integrate(f: Expr, x: Symbol) -> LiIntegral:
     except NotImplementedError as error:
         return _undecided(str(error))
     if space is None:
+        if out.complete and parameters:
+            # (exp(a*x)/log(x) has none for a != 0, li(x) at a = 0: the
+            # values of the parameters where it has one are not looked for)
+            return _undecided('no antiderivative in elementary functions and logarithmic integrals for generic '
+                              'values of the parameters (the theorem of Singer, Saunders and Caviness, Cherry\'s '
+                              'procedure over the field of the parameters); special values not decided')
         if out.complete:
             return LiIntegral(None, 'none', 'no antiderivative in elementary functions and logarithmic integrals '
                               '(the theorem of Singer, Saunders and Caviness, Cherry\'s procedure)')
@@ -921,9 +948,10 @@ def li_integrate(f: Expr, x: Symbol) -> LiIntegral:
     =======
 
     :class:`LiIntegral`: the verdict ``'found'`` with the antiderivative
-    (checked by differentiation), ``'none'`` (proved: the theorem of
-    Singer, Saunders and Caviness and the candidates of every level), or
-    ``'undecided'`` with the reason.
+    (checked by differentiation; with parameters, the cases of their
+    isolated values where it is undefined), ``'none'`` (proved: the theorem
+    of Singer, Saunders and Caviness and the candidates of every level; not
+    given with parameters), or ``'undecided'`` with the reason.
 
     Examples
     ========
@@ -940,12 +968,42 @@ def li_integrate(f: Expr, x: Symbol) -> LiIntegral:
 
     >>> li_integrate(exp(x)/log(x), x).verdict, li_integrate(log(x)/(x + 1), x).verdict
     ('none', 'none')
+
+    With a parameter, the generic answer and the cases of its special
+    values:
+
+    >>> a = symbols('a')
+    >>> li_integrate(exp(x)/(x**2 - a), x).antiderivative
+    Piecewise((-(-sqrt(a)*exp(sqrt(a))*Ei(-sqrt(a) + x) + sqrt(a)*exp(-sqrt(a))*Ei(sqrt(a) + x))/(2*a), Ne(a, 0)), (Ei(x) - exp(x)/x, True))
     """
     from sympy_extras._timeout import attempt
     found = attempt(lambda: _li_integrate(f, x), settings.timeout, native=True)
     if found is None:
         return _undecided('the time limit was reached')
-    return found
+    if found.antiderivative is None or not any(s != x for s in f.free_symbols):
+        return found
+    return LiIntegral(_with_cases(found.antiderivative, f, x), found.verdict, found.reason)
+
+
+def _with_cases(F: Expr, f: Expr, x: Symbol) -> Expr:
+    """``F``, an antiderivative of ``f`` for generic values of its
+    parameters, with the cases of the isolated values where it is undefined
+    and the integrand is not (``Ei(a*x)`` at ``a = 0``, ``Ei(x + sqrt(a))``
+    and ``1/sqrt(a)`` at ``a = 0``), the integrand integrated again there
+    (:func:`~sympy_extras._special_values.with_special_values`, the
+    convention of ``docs/conventions.md``)."""
+    from sympy_extras._special_values import defined_problem, replaced_at_point, with_special_values
+    from sympy_extras.assumptions.ask import Assumptions
+    parameters = sorted((s for s in f.free_symbols if isinstance(s, Symbol) and s != x), key=lambda s: s.name)
+
+    def at_point(point: dict[Symbol, Expr], assumptions: Assumptions) -> Optional[Expr]:
+        return li_integrate(replaced_at_point(f, point), x).antiderivative
+
+    def defined(point: dict[Symbol, Expr]) -> bool:
+        return defined_problem(replaced_at_point(f, point), [x])
+
+    return with_special_values(F, parameters, None, at_point, defined, sympy_style=True, keep_unevaluated=False,
+                               algebraic_points=True)
 
 
 def li_antiderivative(f: Expr, x: Symbol) -> Optional[Expr]:

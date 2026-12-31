@@ -76,8 +76,10 @@ def test_nonelementary_integrals_are_left_alone() -> None:
     F, h = found
     assert h == 3 / (2 * sqrt(x**4 + x**2 + 1)) and simplify(F.diff(x) + h - f) == 0
     assert is_nonelementary_algebraic(f, x) is True
-    # an irrational residue on a curve of genus one: not decided
-    assert is_nonelementary_algebraic(1 / ((x - 1) * sqrt(x**3 + 1)), x) is None
+    # an irrational residue on a curve of genus one: the divisor P - P' of
+    # P = (1, sqrt(2)) reduced modulo primes has different orders (round 32,
+    # test_round32_TR.py), so it is not torsion: not elementary
+    assert is_nonelementary_algebraic(1 / ((x - 1) * sqrt(x**3 + 1)), x) is True
 
 
 def test_binomial_differentials_by_chebyshev() -> None:

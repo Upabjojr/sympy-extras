@@ -281,7 +281,8 @@ sympy_extras/
                              no TYPE_CHECKING: basic.py and expr.py import the subclasses of their annotations at their
                              end, and core/__init__.py imports basic first (keep it first)
     concrete/                summation algorithms extending sympy.concrete
-        _evalf.py            evalf_sum, hypsum, euler_maclaurin: the numerical values of sums, Euler–Maclaurin summation
+        _evalf.py            evalf_sum, hypsum, euler_maclaurin, direct_sum: the numerical values of sums, Euler–Maclaurin
+                             summation, the terms at the integers of series decreasing geometrically or faster
         _sum_checks.py       with_pole_cases (a term 1/0 for some parameters), with_point_cases (the isolated values where the closed form is undefined, or a factor 0 hides a zero denominator), partial_fraction_sum (partial fractions), checked_closed_form: the closed forms of hypergeometric sums at
                              the integers against the sums of their terms, gamma functions reflected
                              (Sum.euler_maclaurin) (native), PORTED FROM SYMPY
@@ -347,6 +348,10 @@ sympy_extras/
         contours.py          the rectangle, the sector and the indented real line for the residue theorem (native: the
                              native residues, the core's residue, elimination on core expressions)
         contours_sympy.py    the SymPy face of contours, used by definite
+        principalvalues.py   cauchy_principal_value: Cauchy principal values, poles on the range and the symmetric
+                             limit at infinity (native: the residues' poles and principal parts, indented contours,
+                             the antiderivative limits, definite_integral for the regular part)
+        principalvalues_sympy.py the SymPy face of principalvalues
         definite.py          definite_integral, conditional_integral, verify_numerically, DefiniteIntegrator: splitting,
                              range mappings, the cases of the parameters, the methods in turn (native: every method of the
                              package called natively, the native solve, ask, SAT, limits, singularities and simplification,
@@ -429,9 +434,22 @@ sympy_extras/
                              operational rules of the Laplace transform (native; the transforms of the pieces by the
                              native definite; the periods by calculus.util.periodicity)
         laplace_sympy.py     the SymPy face of laplace
+        segments.py          segment_rational_integral, checked_on_segment, singular_points, not_on_segment,
+                             end_parameters: integrals along the segment for ends not known to be real (native)
+        plainparameters.py   plain_parameter_integral, exponential_polynomial_integral, gaussian_integral,
+                             exponential_substitution_integral, continued_integral, continued_plain_integral,
+                             analytic_on_tube, positive_real_parts, divergent_exponential_polynomial: definite
+                             integrals with plain (complex) parameters under the exact
+                             condition of absolute convergence, written with re and im (native; the continuation
+                             from positive parameters by the native definite, the redundant inequalities by ask)
         transformations.py   frullani, glasser, transformation_integral: Frullani's theorem, Glasser's master theorem
                              (native: the native limits and partial fractions; the transformed integral by definite)
         transformations_sympy.py the SymPy face of transformations
+        branchcuts.py        cut_arguments, cut_points, side_limit, continuous_definite_integral, complex_valued:
+                             complex integrands over a real range, the antiderivative made continuous along the
+                             range at the exact crossings of its branch cuts (Jeffrey's rectification; native)
+        primitive_parts.py   primitive_by_parts: the elementary part of the Risch algorithm plus a remainder in
+                             special functions (asin(x**2), sqrt(x)*asin(x)) (native; a method of indefinite)
         antiderivative.py    antiderivative_integral, principal_value_integral, finite_part_integral, singularities,
                              discontinuities, one_sided_limit: antiderivatives evaluated by one-sided limits at every
                              discontinuity (native: the native solve, ask and limits; the antiderivative a typed step,
@@ -450,12 +468,22 @@ sympy_extras/
                              constant Laurent coefficient in exp(I x) (native: the native summation and simplify, the
                              series of exp, sin, cos, sinh, cosh written down; other series by brackets' fps)
         periodic_sympy.py    the SymPy face of periodic, used by definite
+        realparts.py         real_parts_integral, real_form, needs_real_parts, segment_integrand, bound_variable_renamed:
+                             definite integrals of re, im, conjugate, Abs, sign, arg of complex functions, principal
+                             powers of negative or complex bases, inverse trigonometric functions of trigonometric ones
+                             and straight segments between complex ends, by polar forms on the pieces of the range
+                             (native; each piece back to definite.conditional_integral)
         series.py            series_integral, fourier_integral, fourier_expansion, expansions, moments, sum_series: definite
                              integrals by series expansion of a factor (power, geometric and Fourier series) and termwise
                              integration (native: the native summation, partial fractions over the roots, hyperexpand,
                              convergence tests, Euler sums and Zeilberger; the moments, the computed Fourier coefficients
                              and the numerical check by the native definite and antiderivative)
         series_sympy.py      the SymPy face of series
+        series_values.py     series_value, exponential_log_series, exponential_polynomial_series: definite integrals
+                             answered by a convergent Sum when no closed form exists (Bernoulli's x**x over (0, 1),
+                             exp of polynomials with Hermite's generating function), the interchange proved (native)
+        gaussian_laurent.py  gaussian_laurent_antiderivative, gaussian_laurent_integral: P(x)*exp(a*x**2 + b/x**2), P an
+                             even Laurent polynomial, in erf(alpha*x +- beta/x) (native)
         dirichlet.py         dirichlet_integral, trigonometric_sum: the Dirichlet, Frullani and Borwein integrals of
                              trigonometric sums over powers of x (native)
         dirichlet_sympy.py   the SymPy face of dirichlet
@@ -516,6 +544,17 @@ sympy_extras/
             radical_tower.py integrate_radical_tower: one radical whose radicand mixes the generators (sqrt(x + exp(x))):
                              the components in its powers, a Risch DE each, logarithms of residues and S-units for
                              square roots, nonelementary proofs (native; called by integrate_algebraic)
+            mixed_exponential.py integrate_mixed_radicals, integrate_exponential_of_radical,
+                             mixed_exponential_antiderivative: several radicands mixing x with the top monomial
+                             (Kummer components); exp(r*y**s) over a Kummer field, a Risch DE in L (native; called
+                             by algebraic_exponential)
+            mixed_primitive.py integrate_mixed_arcs: inverse trigonometric and hyperbolic functions of different
+                             arguments together, radicals of the primitive towers (native)
+            primitive_fractions.py integrate_fraction: the fractions of a primitive level with radicals in the
+                             tower (native; used by mixed_primitive)
+            higher_polylogarithms.py higher_polylog_integrate, higher_polylog_antiderivative, real_forms:
+                             antiderivatives with Li3 and higher (answers only, no verdict beyond weight 2)
+                             (native; called by polylogarithms.polylog_integrate)
             polymatrix.py    FieldMatrix: immutable matrices over the field of the tower, rref, nullspace (native)
             hyperbolic.py    the exponential forms of sinh, cosh, tanh, ... for the tower and the rewriting of an
                              antiderivative back through them (native)
@@ -548,6 +587,10 @@ sympy_extras/
         summability.py       summable_integral, oscillatory_tail: Abel, Cesàro and Gaussian means of divergent
                              oscillatory integrals (native: the native limits; the regularised integrals by definite)
         summability_sympy.py the SymPy face of summability
+        divergence.py        integral_divergence, divergences, local_divergence, divergence_condition, Divergence: proofs
+                             that a definite integral diverges (the point, the side, the kind, the condition on the
+                             parameters), by the exponential terms of the tail at each point, periodicity and Gruntz
+                             comparisons; not called by definite (native)
         axisymmetric.py      region integrals with a rotational symmetry (bodies and surfaces of revolution) reduced to their
                              profile (native: the native cancel, numerical comparison and Gram–Schmidt process, PORTED FROM
                              SYMPY; the profile integral by the native regions, with the integrator given)

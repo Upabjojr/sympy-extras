@@ -1297,6 +1297,25 @@ def antiderivative_integral(f: Expr, x: Symbol, a: ExprLike, b: ExprLike,
     prepared = _prepared(f, x, a_, b_, assumptions, late, known, step)
     if prepared is None:
         return None
+    complex_integrand = False
+    if not (f.free_symbols - {x}) and a_.is_number and b_.is_number:
+        from .branchcuts import complex_valued, continuous_definite_integral
+        if complex_valued(f, x, a_, b_):
+            # a complex integrand over a real range: the branch cuts of its
+            # antiderivative, crossed along the range, are found exactly
+            # and the antiderivative is made continuous (integration round
+            # 32, task CP1; the bugs: asinh(1 - 2*I) + asinh(1 + 2*I), about
+            # 2.94, for 1/sqrt(1 - (I*x + 2)**2) over (-1, 1), whose value
+            # is 0.3048, the cut of asinh at 0 missed; a finite value for the
+            # divergent -x/((x - 1)*sqrt(1 - I*x)) over (0, 1), the limit
+            # of atan at its branch point I taken finite). When that method
+            # declines, the cuts below are used, and the value must agree
+            # with the quadrature over the pieces (the piece of
+            # sqrt(x**3 - 2) over (0, 2**(1/3)) of the driver)
+            value = continuous_definite_integral(f, x, a_, b_, prepared, assumptions)
+            if value is not None:
+                return ConditionalValue(value)
+            complex_integrand = True
     F = real_logarithms(_on_the_real_line(prepared, x, a_, b_), x)
     more = _cut_points(f, F, x, a_, b_, assumptions)
     if more is None:
@@ -1324,6 +1343,10 @@ def antiderivative_integral(f: Expr, x: Symbol, a: ExprLike, b: ExprLike,
         # (SymPy's and the core's limit of a real antiderivative of
         # u*log(1 - u**2)*atanh(u) at 1 from below is log(2)/2 - I*pi)
         return None
+    if complex_integrand:
+        from .branchcuts import _quadrature_agrees
+        if _quadrature_agrees(f, x, bounds, total) is not True:
+            return None
     return ConditionalValue(_absorbed(total))
 
 

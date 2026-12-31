@@ -60,9 +60,15 @@ polynomials are not computed, or one of the second kind. They are: the
 special polynomials of degree one; those with constant coefficients of
 ``Dt == eta*P(t)``; for a Riccati monomial over ``QQ(x)``, those of the
 complete Kovacic cases 1 and 2 (:mod:`.riccati`), with a polynomial of
-degree 2 irreducible over ``Qbar(x)``; for ``deg(Dt) >= 3`` over
-``QQ(x)``, none when the residue count of :mod:`.algebraic_solutions`
-proves it (``Dt == t**3 + x``).
+degree 2 irreducible over ``Qbar(x)``, and over Liouvillian towers when the
+coefficients of ``Dt`` are in ``QQ(x)``; for ``deg(Dt) >= 3`` over
+``QQ(x)``, none when the residues and the divisors at infinity prove it
+(``Dt == t**3 + x``, ``t**3 + x*t + 1``:
+:func:`~.specials.no_algebraic_solution_orbits`).
+
+The caller (:func:`~.risch.risch_integrate_separate`) integrates an
+integrand of ``k`` over ``k(t)`` too, for the free directions of step 5,
+unless ``k`` is ``C(x)``.
 
 References
 ==========
@@ -207,17 +213,17 @@ def _special_polynomials(DE: DifferentialExtension, ra: TowerPoly, rd: TowerPoly
     theta2)`` is a hyperexponential monomial). For a monomial with ``deg(Dt)
     >= 3`` whose special polynomials are not known otherwise, ``Sirr`` is
     empty when the count of the residues of
-    :func:`~.algebraic_solutions.no_algebraic_solutions` proves it.
+    :func:`~.specials.no_algebraic_solution_orbits` proves it.
     ``NotImplementedError`` when they are not known.
     """
-    from .algebraic_solutions import no_algebraic_solutions
+    from .specials import no_algebraic_solution_orbits
     delta = DE.d.degree()
     found = constant_coefficient_specials(DE) if delta >= 2 else None
     if found is not None:
         primes, others = found
         return (primes, others, [])
     if delta > 2:
-        if no_algebraic_solutions(DE):
+        if no_algebraic_solution_orbits(DE):
             return ([], [], [])
         raise NotImplementedError("The special polynomials of the nonlinear monomial %s with Dt == %s are "
                                   "not known." % (DE.t, DE.d.as_expr()))

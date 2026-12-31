@@ -290,7 +290,12 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
             result = combined
     current = result
     simpler = within(lambda: simplify(gammasimp(current)))
-    if simpler is not None and _size(simpler) <= _size(result):
+    if simpler is not None and _size(simpler) <= _size(result) \
+            and not _new_poles(result, simpler, assumptions, condition):
+        # (the reflection formula writes 1/gamma(-a/2) with sin(pi*a/2): a
+        # quotient with removable poles at the integers, shorter than the
+        # value once the scale of cos(b*x) is (b**2)**(-s/2), integration
+        # round 32, task MG1; the size alone kept it out before)
         result = simpler
     current = result
     factored = within(lambda: factor_terms(factor(current)))
