@@ -12,9 +12,11 @@ remove public functions. Breaking changes are listed here when they happen.
 
 - `residue_integral` (and through it `definite_integral`) integrates a
   rational function times a product of `exp(I*k*x + c)`, `sin` and `cos` of
-  affine arguments and their powers over the real line, and over `(0, oo)`
-  for an even integrand (new `oscillatory_integral`): the product is a sum
-  of exponentials, each closed in its own half plane by Jordan's lemma.
+  affine arguments and their powers, or sums of such products with
+  polynomial coefficients (`(1 - cos(x))/x**2`, `(x - sin(x))/x**3`), over
+  the real line, and over `(0, oo)` for an even integrand (new
+  `oscillatory_integral`): the product is a sum of exponentials, each
+  closed in its own half plane by Jordan's lemma.
   Real poles are allowed where the whole integrand is regular, the line
   indented above them (`sin(x)**2/x**2`, `sin(x)**3/x**3`, `sin(x)/(x - pi)`).
   `exp(-I*x)*sin(x)/(x**2 + 1)` over the real line (Maxima's rtestint 61) is

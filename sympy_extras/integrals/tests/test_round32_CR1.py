@@ -154,6 +154,34 @@ def test_regular_real_poles() -> None:
         assert _close(_number(found.value, {}), reference), (f, reference)
 
 
+def test_sums_with_polynomial_coefficients() -> None:
+    # sum_k P_k(x) exp(I*k*x) over a common denominator: the terms of
+    # (1 - cos(x))/x**2 diverge one by one, their sum does not
+    cases: list[tuple[Expr, Expr, Expr, MpFunction, float, bool]] = [
+        ((1 - cos(x)) / x**2, S.Zero, pi / 2, lambda t: 2 * mpmath.sin(t / 2)**2 / t**2, 0.5, True),
+        (1 / x**2 - cos(x) / x**2, S.Zero, pi / 2, lambda t: 2 * mpmath.sin(t / 2)**2 / t**2, 0.5, True),
+        (sin(x)**2 * cos(x) / x**2, S.Zero, pi / 4, lambda t: mpmath.sin(t)**2 * mpmath.cos(t) / t**2, 1.0, True),
+        (x * exp(I * x) / (x**2 + 1)**2, S.NegativeInfinity, I * pi * exp(-1) / 2,
+         lambda t: t * mpmath.exp(1j * t) / (t**2 + 1)**2, 1.0, False),
+    ]
+    for f, lower, expected, numeric, omega, half in cases:
+        found = residue_integral(f, x, lower, oo)
+        assert found is not None and isinstance(found.condition, BooleanTrue), f
+        assert simplify(found.value - expected) == 0, (f, found)
+        reference = _oscillatory_half(numeric, omega) if half else _oscillatory_line(numeric, omega)
+        assert _close(_number(found.value, {}), reference), (f, reference)
+    # (x - sin(x))/x**3: the tail 1/x**2 does not oscillate, the sum of the
+    # integrals between zeros extrapolates it badly (3e-5): 1/x**2 apart
+    found = residue_integral((x - sin(x)) / x**3, x, 0, oo)
+    assert found is not None and found.value == pi / 4
+    with mpmath.workdps(25):
+        head = mpmath.quad(lambda t: (t - mpmath.sin(t)) / t**3, [0, 1])
+        tail = 1 - mpmath.quadosc(lambda t: mpmath.sin(t) / t**3, [1, mpmath.inf], omega=1)
+        assert _close(_number(found.value, {}), complex(head + tail))
+    # the constant term of (exp(I*x) - 1)/x decays like 1/x: divergent
+    assert oscillatory_integral((exp(I * x) - 1) / x, x, -oo, oo) is None
+
+
 def test_dirichlet_integral_plain_parameter() -> None:
     # holpy/dirichletIntegral:7: pi*sign(a)/2 for real a; for a not real the
     # integrand grows exponentially and the integral diverges, so the

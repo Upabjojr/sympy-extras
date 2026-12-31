@@ -193,6 +193,7 @@ from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly, cancel, discriminant, factor, factor_list, gcd, resultant, sqf_list
+from sympy_extras.polys.rationaltools import together
 from sympy_extras.sets.sets import Reals
 from sympy_extras.settings import settings
 from sympy_extras.simplify.radsimp import radsimp
@@ -3880,8 +3881,27 @@ def _times(first: dict[Expr, Expr], second: dict[Expr, Expr]) -> dict[Expr, Expr
 
 def _spectrum(e: Expr, x: Symbol) -> Optional[dict[Expr, Expr]]:
     """The factor ``e`` -- ``exp``, ``sin`` or ``cos`` of an affine function
-    of ``x``, or a positive integer power of one -- as a sum
-    ``sum_k c_k exp(I*k*x)``, ``{k: c_k}``; ``None`` for another factor."""
+    of ``x``, a positive integer power of one, or a sum of products of
+    those with polynomials in ``x`` -- as a sum ``sum_k c_k exp(I*k*x)``,
+    ``{k: c_k}``, the ``c_k`` polynomials in ``x``; ``None`` for another
+    factor."""
+    if isinstance(e, Add):
+        # a sum of products of oscillatory factors and constants: 1 - cos(x)
+        total: dict[Expr, Expr] = {}
+        for term in e.args:
+            current: dict[Expr, Expr] = {S.Zero: S.One}
+            for part in Mul.make_args(_expr(term)):
+                if not part.has(x) or part.is_polynomial(x):
+                    # a constant, or a polynomial coefficient: x - sin(x)
+                    current = {k: mul(c, part) for k, c in current.items()}
+                    continue
+                inner = _spectrum(part, x)
+                if inner is None:
+                    return None
+                current = _times(current, inner)
+            for k, c in current.items():
+                total[k] = add(total.get(k, S.Zero), c)
+        return total
     if isinstance(e, Pow) and isinstance(e.exp, Integer) and e.exp.p > 0:
         base = _spectrum(e.base, x)
         if base is None:
@@ -4052,21 +4072,19 @@ def _vanishes(e: Expr) -> bool:
 
 
 def _even_spectrum(spectrum: dict[Expr, Expr], fraction: _Fraction) -> bool:
-    """Whether ``R(x) sum_k c_k exp(I*k*x)`` is even: ``R(-x) = e R(x)`` and
-    ``c_{-k} = e c_k`` with ``e = 1`` or ``-1``."""
+    """Whether ``R(x) sum_k c_k(x) exp(I*k*x)`` is even, the coefficients
+    polynomials in ``x``: ``R(-x) c_{-k}(-x) = R(x) c_k(x)`` for every
+    ``k``."""
     x = fraction.x
     r = fraction.as_expr()
     mirrored = _replace(r, {x: mul(Integer(-1), x)})
-    for parity in (1, -1):
-        same = attempt(lambda: cancel(add(mirrored, mul(Integer(-parity), r))), _budget(), native=True)
-        if same is None or same != 0:
-            continue
-        for k, c in spectrum.items():
-            other = spectrum.get(expand(mul(Integer(-1), k)), S.Zero)
-            if not _vanishes(add(other, mul(Integer(-parity), c))):
-                return False
-        return True
-    return False
+    for k, c in spectrum.items():
+        other = _replace(spectrum.get(expand(mul(Integer(-1), k)), S.Zero), {x: mul(Integer(-1), x)})
+        difference = add(mul(mirrored, other), mul(Integer(-1), r, c))
+        cancelled = attempt(lambda: cancel(difference), _budget(), native=True)
+        if cancelled is None or not _vanishes(cancelled):
+            return False
+    return True
 
 
 def _spectrum_value(spectrum: dict[Expr, Expr], fraction: _Fraction, signs: dict[Expr, int],
@@ -4079,15 +4097,23 @@ def _spectrum_value(spectrum: dict[Expr, Expr], fraction: _Fraction, signs: dict
     not vanish there to the order of the pole), when it does not decay
     (``deg Q - deg P`` below 1, or below 2 with a constant term), or a
     pole cannot be placed."""
-    if fraction.numerator.is_zero:
+    x = fraction.x
+    denominator = fraction.denominator
+    # the numerator of each frequency over the common denominator
+    numerators: dict[Expr, _Polynomial] = {}
+    for k, c in spectrum.items():
+        numerator = _Polynomial.from_expr(expand(mul(c, fraction.numerator.as_expr())), x)
+        if numerator is None:
+            return None
+        if numerator.is_zero:
+            continue
+        excess = denominator.degree() - numerator.degree()
+        if excess < 1 or (k == 0 and excess < 2):
+            return None
+        numerators[k] = numerator
+    if not numerators:
         return S.Zero
-    excess = fraction.excess
-    constant = spectrum.get(S.Zero, S.Zero)
-    if constant != 0 and excess < 2:
-        return None
-    if excess < 1:
-        return None
-    found = poles(fraction.denominator)
+    found = poles(denominator)
     if found is None:
         return None
     placed: list[tuple[_Pole, int]] = []
@@ -4096,29 +4122,35 @@ def _spectrum_value(spectrum: dict[Expr, Expr], fraction: _Fraction, signs: dict
         if s is None:
             return None
         if s == 0:
-            # the integrand regular at the real pole: the sum of the
-            # exponentials vanishes there to the order of the pole
+            # the integrand regular at the real pole: g(x) = sum_k P_k(x)
+            # exp(I*k*x) vanishes there to the order of the pole
             for j in range(pole.multiplicity):
-                derivative = add(*[mul(c, pow(mul(I, k), Integer(j)), exp(mul(I, k, pole.point)))
-                                   for k, c in spectrum.items()])
-                if not _vanishes(derivative):
+                terms: list[Expr] = []
+                for k, numerator in numerators.items():
+                    derivative = numerator
+                    for i in range(j + 1):
+                        terms.append(mul(binomial(Integer(j), Integer(i)), derivative.eval(pole.point),
+                                         pow(mul(I, k), Integer(j - i)), exp(mul(I, k, pole.point))))
+                        derivative = derivative.diff()
+                if not _vanishes(add(*terms)):
                     return None
         placed.append((pole, s))
     z = _fresh('z')
     total: Expr = S.Zero
-    for k, c in spectrum.items():
+    for k, numerator in numerators.items():
         direction = signs[k]
         if direction == 0 and k != 0:
             return None
+        term = _Fraction(numerator, denominator, x)
         factor = exp(mul(I, k, z))
         part: Expr = S.Zero
         for pole, s in placed:
             if (direction >= 0 and s > 0) or (direction < 0 and s <= 0):
-                value = _residue(fraction, pole, factor, z)
+                value = _residue(term, pole, factor, z)
                 if value is None or _is_bad(value):
                     return None
                 part = add(part, value)
-        total = add(total, mul(c, part) if direction >= 0 else mul(Integer(-1), c, part))
+        total = add(total, part if direction >= 0 else mul(Integer(-1), part))
     return mul(Integer(2), pi, I, total)
 
 
@@ -4126,14 +4158,17 @@ def oscillatory_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
                          assumptions: Assumptions = None) -> Optional[ConditionalValue]:
     """``Integral(R(x) * g(x), (x, -oo, oo))`` for a rational ``R`` and a
     product ``g`` of factors ``exp(I*k*x + c)``, ``sin(k*x + c)``,
-    ``cos(k*x + c)`` and their powers, with real frequencies; over
-    ``(0, oo)`` for an even integrand.
+    ``cos(k*x + c)`` and their powers, or of sums of such products with
+    polynomial coefficients (``x - sin(x)``), with real frequencies; over
+    ``(0, oo)`` for an even integrand. A sum is first put over a common
+    denominator (``1/x**2 - cos(x)/x**2`` converges, its terms do not).
 
-    The product is the sum ``sum_k c_k exp(I*k*x)`` of its frequencies
-    and each term is closed in its own half plane by Jordan's lemma
-    ([Ahlfors]_, 4.5.3): the upper one for ``k > 0`` (and for the
-    constant term, which needs ``deg Q >= deg P + 2``), the lower one for
-    ``k < 0``. Real poles of ``R`` are allowed where the whole integrand
+    The product is the sum ``sum_k P_k(x) exp(I*k*x)`` of its frequencies
+    and each term ``R(x) P_k(x) exp(I*k*x)`` is closed in its own half
+    plane by Jordan's lemma ([Ahlfors]_, 4.5.3): the upper one for
+    ``k > 0`` (and for the constant term, which must decay at least like
+    ``1/x**2``), the lower one for ``k < 0``; every other term must decay
+    at least like ``1/x``. Real poles of ``R`` are allowed where the whole integrand
     is regular (the sum of the exponentials vanishes there to the order
     of the pole, as for ``sin(x)**2/x**2``): the real line is then
     indented above them, which leaves the integral of the regular
@@ -4161,12 +4196,21 @@ def oscillatory_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     ConditionalValue(I*pi*(1 - exp(2))*exp(-2)/2)
     >>> oscillatory_integral(sin(x)**2/x**2, x, 0, oo)
     ConditionalValue(pi/2)
+    >>> oscillatory_integral((x - sin(x))/x**3, x, 0, oo)
+    ConditionalValue(pi/4)
     >>> oscillatory_integral(sin(a*x)/x, x, 0, oo)
     ConditionalValue(pi*sign(a)/2, Contains(a, Reals))
     """
     e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
     if not (lower == S.NegativeInfinity and upper == oo) and not (lower == 0 and upper == oo):
         return None
+    if isinstance(e, Add):
+        # the terms over a common denominator: 1/x**2 - cos(x)/x**2 converges,
+        # its terms do not
+        joined = attempt(lambda: together(e), _budget(), native=True)
+        if joined is None:
+            return None
+        e = joined
     found = _oscillation(e, x)
     if found is None or not found[2]:
         return None
