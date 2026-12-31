@@ -1918,7 +1918,14 @@ pub fn elliptic_integral(
     let settled: bool = collector.settled();
     drop(collector);
     let Some(found) = found else {
-        return by_a_quadratic_root(f, x, a, b, assumptions);
+        let rooted: Option<ConditionalValue> = by_a_quadratic_root(f, x, a, b, assumptions)?;
+        // (Legendre's normal forms whose roots the reductions cannot order,
+        // a modulus with parameters, by x = sin(theta))
+        return if rooted.is_some() {
+            Ok(rooted)
+        } else {
+            sine_substitution(f, x, a, b, assumptions)
+        };
     };
     // the isolated values of the parameter at which a quantity of the
     // reduction is not defined (a pole of the integrand sent to infinity by
@@ -4421,6 +4428,102 @@ pub fn cosine_substitution(
     let upper: Basic = apply(Function::Cos, std::slice::from_ref(a))?;
     let lower: Basic = apply(Function::Cos, std::slice::from_ref(b))?;
     Ok(Some((h, u, lower, upper)))
+}
+
+/// `(B, k)` with `base == (1 - x**2)**k * B`, `k` as large as it goes, `B` a
+/// polynomial in `x` (`_without_one_minus_square`).
+fn without_one_minus_square(base: &Basic, x: &Basic) -> PolyResult<(Basic, i64)> {
+    let mut base: Basic = base.clone();
+    let mut k: i64 = 0;
+    let one_minus_square: Basic = s2(&int(1), &pwi(x, 2)?)?;
+    loop {
+        let quotient: Basic = cancel(&d2(&base, &one_minus_square)?)?;
+        if !is_polynomial(&quotient, x) {
+            return Ok((base, k));
+        }
+        base = quotient;
+        k += 1;
+    }
+}
+
+/// `Integral(f, (x, 0, b))` with `0 < b <= 1` for an integrand with the
+/// square root of `1 - x**2` in it, by `x = sin(theta)`: the Legendre normal
+/// forms `R(x**2) (1 - m x**2)**(+-1/2) / sqrt(1 - x**2)` become
+/// `Q(sin(theta)**2) (1 - m sin(theta)**2)**(+-1/2)` over `(0, asin(b))`,
+/// read by the trigonometric route, which needs no order of the roots of the
+/// radicand: the modulus `m` may be any expression. A square root of a
+/// product with the factor `1 - x**2` is split, which holds on the range,
+/// where `1 - x**2 > 0`, and `sqrt(1 - x**2)` is `cos(theta) > 0`. The value
+/// of the complete integrals holds for every complex `m`: both sides are
+/// analytic in `m` off the ray `m >= 1` and agree for `0 < m < 1`, and on
+/// the ray the principal square root of the integrand is the limit from `Im
+/// m < 0`, the side of the values of the functions there. `None` when the
+/// integrand is not of this form or the trigonometric route has no value
+/// (`sine_substitution`).
+pub fn sine_substitution(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    assumptions: &[Basic],
+) -> PolyResult<Option<ConditionalValue>> {
+    if *a != int(0) || b.has(x) || !f.has(x) {
+        return Ok(None);
+    }
+    if *b != int(1)
+        && (ask_rel(RelOp::Gt, b, &int(0), assumptions)? != Some(true)
+            || ask_rel(RelOp::Le, b, &int(1), assumptions)? != Some(true))
+    {
+        return Ok(None);
+    }
+    let theta: Basic = real_dummy("theta");
+    let sine: Basic = apply(Function::Sin, std::slice::from_ref(&theta))?;
+    // (twice the exponent of 1 - x**2, the exponent of cos(theta) after the
+    // substitution)
+    let mut doubled: Int = Int::from(0);
+    let mut rest: Vec<Basic> = Vec::new();
+    for factor in crate::core::expr::factors_of(f) {
+        let half_odd: Option<Int> = if factor.is_pow() && factor.args()[0].has(x) {
+            let exponent = factor.args()[1].as_rational();
+            exponent.filter(|r| denom(r) == Int::from(2)).map(numer)
+        } else {
+            None
+        };
+        if let Some(p) = half_odd {
+            let base: &Basic = &factor.args()[0];
+            if !is_polynomial(base, x) {
+                return Ok(None);
+            }
+            let (remaining, k) = without_one_minus_square(base, x)?;
+            doubled += Int::from(k) * p;
+            if remaining.has(x) {
+                rest.push(pw(&subs(&remaining, x, &sine)?, &factor.args()[1])?);
+            } else if remaining != int(1) {
+                // (a constant left: the square root of a negative number
+                // splits only for a positive one, and the trigonometric
+                // route reads its constants itself)
+                return Ok(None);
+            }
+        } else if factor.has(x) {
+            if !is_rational_function(&factor, x) {
+                return Ok(None);
+            }
+            rest.push(subs(&factor, x, &sine)?);
+        } else {
+            rest.push(factor);
+        }
+    }
+    // dx = cos(theta) dtheta and (1 - x**2)**e = cos(theta)**(2*e)
+    let Ok(doubled) = i64::try_from(&doubled) else {
+        return Ok(None);
+    };
+    if doubled == 0 || doubled % 2 == 0 {
+        return Ok(None);
+    }
+    rest.push(pwi(&s2(&int(1), &pwi(&sine, 2)?)?, (doubled + 1) / 2)?);
+    let integrand: Basic = crate::core::mul::mul(&rest)?;
+    let upper: Basic = if *b == int(1) { d2(&pi(), &int(2))? } else { asin(b)? };
+    trigonometric_squares(&integrand, &theta, &int(0), &upper, assumptions)
 }
 
 /// `Q(sin(x)**2) (1 - m sin(x)**2)**(+-1/2)` over `(0, phi)` with

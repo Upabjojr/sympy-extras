@@ -1,6 +1,7 @@
 //! Port of `sympy_extras/integrals/indefinite.py`: indefinite integration,
 //! every antiderivative checked before it is returned. The typed methods
-//! are tried in a fixed order (rational functions, radicals of a
+//! are tried in a fixed order (the Bessel functions of the second kind of
+//! integer order in Struve functions, rational functions, radicals of a
 //! quadratic, exponentials, trigonometric products, the Risch algorithm,
 //! Cherry's error functions and logarithmic integrals, the dilogarithms of
 //! Baddoura's algorithm and the polylogarithms of a power of a logarithm of a
@@ -541,8 +542,9 @@ pub fn conjugate_logarithms(big_f: &Basic, x: &Basic) -> R {
 // the methods
 
 /// The names of the methods, in the order they are tried (`METHODS`).
-pub const METHODS: [&str; 24] = [
+pub const METHODS: [&str; 25] = [
     "derivatives",
+    "cylinder functions",
     "hypergeometric",
     "half angle",
     "tangent power",
@@ -616,6 +618,8 @@ fn hyperbolic(f: &Basic) -> bool {
 fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
     match name {
         "derivatives" => derivatives(f, x, assumptions),
+        // bessely and besselk of integer order and linear argument, in Struve functions (`_cylinder_functions`)
+        "cylinder functions" => crate::integrals::cylinderfunctions::cylinder_antiderivative(f, x),
         "hypergeometric" => hypergeometric_power(f, x),
         "half angle" => half_angle_radical(f, x),
         "tangent power" => tangent_power(f, x),

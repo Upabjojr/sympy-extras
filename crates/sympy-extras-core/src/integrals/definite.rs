@@ -6113,6 +6113,20 @@ impl Integrator {
         }
     }
 
+    /// Legendre's normal forms over `(0, b)`, `0 < b <= 1`, with a modulus in
+    /// the parameters, by `x = sin(theta)`
+    /// ([`crate::integrals::elliptic::sine_substitution`]), before the Mellin
+    /// method, whose condition on the G-function of `(1 - m x**2)**(+-1/2)`,
+    /// `|arg(-m)| < pi`, shuts out every real `m` (`_sine_elliptic`).
+    fn sine_elliptic(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, _depth: usize) -> OptCV {
+        let parameters: bool = f.free_symbols().iter().any(|s| s != x);
+        if *a != Basic::zero() || !parameters || !f.preorder().iter().any(|n| n.is_pow()) {
+            return Ok(None);
+        }
+        let found = crate::integrals::elliptic::sine_substitution(f, x, a, b, &self.assumptions)?;
+        self.finish(found)
+    }
+
     fn elliptic(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, _depth: usize) -> OptCV {
         let square_root: bool = f
             .atoms(Some(&|n: &Basic| n.is_pow()))
@@ -6915,6 +6929,7 @@ impl Integrator {
             Dirichlet,
             Radicals,
             Quick,
+            SineElliptic,
             Canonical,
             Regularized,
             MeanValue,
@@ -6950,6 +6965,7 @@ impl Integrator {
             S::Dirichlet,
             S::Radicals,
             S::Quick,
+            S::SineElliptic,
             S::Canonical,
             S::Regularized,
             S::MeanValue,
@@ -7024,6 +7040,7 @@ impl Integrator {
                 S::Dirichlet => self.dirichlet(&f, x, a, b, depth),
                 S::Radicals => self.radicals(&f, x, a, b, depth),
                 S::Quick => self.quick_antiderivative(&f, x, a, b, depth),
+                S::SineElliptic => self.sine_elliptic(&f, x, a, b, depth),
                 S::Canonical => self.canonical(&f, x, a, b, depth),
                 S::Regularized => self.regularized_termwise(&f, x, a, b, depth),
                 S::MeanValue => self.mean_value(&f, x, a, b, depth),
@@ -8373,6 +8390,13 @@ fn conditional_integral_on_range(
     }
     if a == b {
         return Ok(Some(ConditionalValue::new(Basic::zero(), true_b())));
+    }
+    if !special {
+        // an odd rational integrand over a symmetric range: 0 where it
+        // converges, under the exact condition (known bugs, batch 37)
+        if let Some(odd) = crate::integrals::oddintegrands::odd_rational_integral(&f, x, &a, &b, assumptions)? {
+            return Ok(Some(odd));
+        }
     }
     let mut computed: Option<Option<ConditionalValue>> = None;
     let mut generic = || -> OptCV {

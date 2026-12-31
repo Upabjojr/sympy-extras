@@ -191,7 +191,7 @@ fn polynomial_failure(e: &PolyError) -> bool {
         _ => false,
     }
 }
-fn caught<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
+pub(crate) fn caught<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
     match r {
         Ok(v) => Ok(Some(v)),
         Err(e) if polynomial_failure(&e) => Ok(None),
@@ -207,7 +207,7 @@ pub(crate) fn fresh(name: &str, real: bool) -> Basic {
         crate::integrals::definite::fresh(&label, &[])
     }
 }
-fn dummy(name: &str, assumptions: &[(Predicate, bool)]) -> Basic {
+pub(crate) fn dummy(name: &str, assumptions: &[(Predicate, bool)]) -> Basic {
     crate::core::symbol::Dummy::new(name, assumptions).0
 }
 fn symbol_name(s: &Basic) -> String {
@@ -287,7 +287,7 @@ fn without(mut s: BTreeSet<Basic>, x: &Basic) -> BTreeSet<Basic> {
 
 /// The symbols among `symbols`, sorted by name and by the order of
 /// creation of the dummies of one name (`_sorted_symbols`).
-fn sorted_symbols(symbols: &BTreeSet<Basic>) -> Vec<Basic> {
+pub(crate) fn sorted_symbols(symbols: &BTreeSet<Basic>) -> Vec<Basic> {
     let mut found: Vec<(String, i64, Basic)> = Vec::new();
     for s in symbols {
         match s.head() {
@@ -305,7 +305,7 @@ fn sorted_symbols(symbols: &BTreeSet<Basic>) -> Vec<Basic> {
 
 /// The irrational constants of expressions replaced by dummies, so that
 /// the typed polynomials take them as parameters (`_Placeholders`).
-struct Placeholders {
+pub(crate) struct Placeholders {
     variable: Basic,
     gaussian: bool,
     forward: HashMap<Basic, Basic>,
@@ -313,7 +313,7 @@ struct Placeholders {
 }
 
 impl Placeholders {
-    fn new(variable: &Basic, gaussian: bool) -> Placeholders {
+    pub(crate) fn new(variable: &Basic, gaussian: bool) -> Placeholders {
         Placeholders {
             variable: variable.clone(),
             gaussian,
@@ -322,7 +322,7 @@ impl Placeholders {
         }
     }
 
-    fn hide(&mut self, e: &Basic) -> R {
+    pub(crate) fn hide(&mut self, e: &Basic) -> R {
         if e.as_rational().is_some() || e.is_symbol() {
             return Ok(e.clone());
         }
@@ -386,14 +386,20 @@ impl Placeholders {
         found
     }
 
-    fn restore(&self, e: &Basic) -> R {
+    pub(crate) fn restore(&self, e: &Basic) -> R {
         replace(e, &self.back)
+    }
+
+    /// The constant which the symbol `g` holds, `g` itself when it holds
+    /// none (`hidden.back.get(g, g)`).
+    pub(crate) fn original(&self, g: &Basic) -> Basic {
+        self.back.get(g).unwrap_or(g).clone()
     }
 }
 
 /// The coefficients of the polynomial `e` in `s` by degree, the zero ones
 /// left out; `None` when `e` is not a polynomial in `s` (`_coefficients`).
-fn coefficients(e: &Basic, s: &Basic) -> PolyResult<Option<Vec<(usize, Basic)>>> {
+pub(crate) fn coefficients(e: &Basic, s: &Basic) -> PolyResult<Option<Vec<(usize, Basic)>>> {
     let mut collected: Vec<(usize, Vec<Basic>)> = Vec::new();
     for term in args_of(&expand(e)?, true) {
         if term == Basic::zero() {

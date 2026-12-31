@@ -9945,6 +9945,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 Some(c) => Basic::new(Head::Tuple, vec![c.value, c.condition]),
             };
             match a[0].to_string().as_str() {
+                "odd_rational" => {
+                    use sympy_extras_core::integrals::oddintegrands as odd;
+                    value(odd::odd_rational_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
+                }
                 "laplace_rules" => value(lp::laplace_rules(&a[1], &a[2], &a[3], assumptions).map_err(e)?),
                 "laplace_integral" => value(lp::laplace_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?),
                 "real_arguments" => lp::real_arguments(&a[1], assumptions).map_err(e)?,
@@ -10590,6 +10594,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let sym = |s: &str| sympy_extras_core::core::Symbol::new(s, &[]).0;
             match a[0].to_string().as_str() {
+                // (cylinder, f, x) -> the antiderivative in Struve functions or NONE
+                "cylinder" => {
+                    use sympy_extras_core::integrals::cylinderfunctions::cylinder_antiderivative;
+                    cylinder_antiderivative(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none)
+                }
                 "verified" => {
                     let assumptions: &[Basic] = a.get(3).map(|v| v.args()).unwrap_or(&[]);
                     let method: Option<String> = a.get(4).map(|v| v.to_string().replace('_', " "));
@@ -10790,6 +10799,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 },
                 "radicand" => match el::radicand(&a[1], &a[2]).map_err(e)? {
                     Some((r, p, x)) => tuple(vec![r, p, x]),
+                    None => none(),
+                },
+                // ("sine", f, x, a, b, facts) -> Tuple(value, condition) | NONE
+                "sine" => match el::sine_substitution(&a[1], &a[2], &a[3], &a[4], a[5].args()).map_err(e)? {
+                    Some(found) => tuple(vec![found.value, found.condition]),
                     None => none(),
                 },
                 // ("cosine", f, x, a, b, facts) -> Tuple(h, u, lower, upper) | NONE
