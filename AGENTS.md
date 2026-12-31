@@ -429,6 +429,11 @@ sympy_extras/
                              operational rules of the Laplace transform (native; the transforms of the pieces by the
                              native definite; the periods by calculus.util.periodicity)
         laplace_sympy.py     the SymPy face of laplace
+        plainparameters.py   plain_parameter_integral, exponential_polynomial_integral, gaussian_integral,
+                             exponential_substitution_integral, continued_integral, analytic_on_tube,
+                             positive_real_parts: definite integrals with plain (complex) parameters under the exact
+                             condition of absolute convergence, written with re and im (native; the continuation
+                             from positive parameters by the native definite, the redundant inequalities by ask)
         transformations.py   frullani, glasser, transformation_integral: Frullani's theorem, Glasser's master theorem
                              (native: the native limits and partial fractions; the transformed integral by definite)
         transformations_sympy.py the SymPy face of transformations

@@ -50,6 +50,7 @@ function (see AGENTS.md).
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
 | [Legendre's normal forms with a modulus in a parameter](#legendres-normal-forms-with-a-parameter) | `elliptic_k`, `elliptic_e`, `elliptic_pi` of the parameter with no condition, the values on the cut `m > 1` from `Im m < 0` | none |
 | [Odd integrands over a symmetric range](#odd-integrands-over-a-symmetric-range) | `0` where both halves converge, exact conditions for rational integrands; no principal value | `principal_value=True` (poles inside a finite range) |
+| [Plain parameters in the conditions of definite integrals](#plain-parameters-in-the-conditions-of-definite-integrals) | the open region of absolute convergence, written with `re` and `im`; its boundary and the isolated zeros of the coefficients outside it unevaluated | real or positive parameters |
 | [Creative telescoping across a singular point](#creative-telescoping-across-a-singular-point) | the certificate cut where it may jump; no value when it is infinite there; a point which moves with the parameter not cut | `definite_integral` |
 | [Constants of creative telescoping](#constants-of-creative-telescoping) | one value per interval of the real parameter between the singular points of the equation, a `Piecewise` when they differ; an interval without a proved value is left out of the condition; a non-real parameter keeps the values at points; Mellin integrals with their convergence condition | `holonomic_integral`, `dfinite_integral`, `shift_integral` |
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
@@ -1819,6 +1820,62 @@ known). Other odd integrands are left to the other methods (known bugs, batch
 (0, Ne(im(sin(a)), 0) | (re(sin(a))**2 - im(sin(a))**2 < 1))
 >>> definite_integral(x/(x**2 + 1), (x, -oo, oo))
 Integral(x/(x**2 + 1), (x, -oo, oo))
+
+```
+
+### Plain parameters in the conditions of definite integrals
+
+A parameter with no assumption (`Symbol('v')`) is a complex number. For
+the integrands of three classes, `definite_integral` gives the value under
+the exact condition of absolute convergence, written with `re` and `im` of
+the parameters rather than as sectors (`Abs(arg(v - 7)) < pi/2`) or as
+relations between non-real expressions (`I*v > -1`, which holds for no
+`v`):
+
+- sums of `x**alpha*log(x)**m*exp(beta*x)` over `(0, oo)` (`cosh`, `sinh`,
+  `cos` and `sin` of linear arguments as exponentials; over `(c, oo)`,
+  `c > 0`, in incomplete gamma functions): the condition is
+  `re(-beta) > 0` for every exponential and `re(alpha) + j + 1 > 0` at 0,
+  `j` the order of the first term of the sum which does not cancel there;
+- Gaussians `P(x)*exp(-A*x**2 + B*x + C)` over the real line or a half
+  line: `re(A) > 0`;
+- exponentials of exponentials, `exp(-a*exp(u) - v*u)`, by `w = exp(u)`.
+
+The region is open: on its boundary the integral may converge
+conditionally (`exp(-u*v)*sin(u)/u` at `v = 0`) or diverge, and it is left
+to the cases of the isolated values of `definite_integral` and otherwise
+to the unevaluated integral, as everywhere outside the region. The
+condition holds whatever the coefficients: at an isolated value where the
+coefficient of a divergent exponential vanishes (`(a - 1)*exp(u*v)`), the
+integral may converge outside the region, and it is not a case of these
+rules. A redundant inequality is dropped, and each one is written with
+its leading parameter alone on the left (`re(s) > 2*re(a)`).
+
+When the other methods have no value for an integrand
+`h*exp(sum(p*g))` with plain parameters `p`, `g` real and `h` of one sign
+on the range, the integral is found for `p = sigma*q`, each `q` positive
+and each `sigma = 1` or `-1` (the sign of decay at an infinite end). When
+the condition on `q` is a set of strict linear inequalities, the value is
+continued analytically to the tube of the complex `p` whose real parts
+satisfy them, after checking that it is analytic there (no logarithm,
+power or Bessel function of the second kind crosses its cut, no
+denominator vanishes). This region lies in the orthant of the signs of
+decay and may be smaller than the one where the integral converges, which
+is why it comes last. Other integrals with plain parameters are left to
+the other methods, under their conditions, which may be sufficient only.
+
+```python
+>>> from sympy_extras.core import symbols, oo, I
+>>> from sympy_extras.functions import exp, log, sinh
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> from sympy_extras.integrals.plainparameters import exponential_polynomial_integral
+>>> u, v, s, t, p = symbols('u v s t p')
+>>> definite_integral(exp(-u*v)*log(u), (u, 0, oo))
+Piecewise(((-log(v) - EulerGamma)/v, re(v) > 0), (Integral(exp(-u*v)*log(u), (u, 0, oo)), True))
+>>> exponential_polynomial_integral(exp(-p*t)*sinh(t)**3, t, 0, oo)
+ConditionalValue(6/(p**4 - 10*p**2 + 9), re(p) > 3)
+>>> exponential_polynomial_integral(t**(I*v)*exp(-s*t), t, 0, oo)
+ConditionalValue(s**(-I*v - 1)*gamma(I*v + 1), (re(s) > 0) & (im(v) < 1))
 
 ```
 

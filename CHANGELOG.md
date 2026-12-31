@@ -8,6 +8,33 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 32, task DP
+
+- Definite integrals with plain (complex) parameters are given under the
+  exact condition of absolute convergence, written with `re` and `im`
+  (new module `sympy_extras.integrals.plainparameters`, tried by
+  `conditional_integral` and `definite_integral` before their other
+  methods, the continuation after them): sums of
+  `x**alpha*log(x)**m*exp(beta*x)` over `(0, oo)` (with `cosh`, `sinh`,
+  `cos`, `sin` of linear arguments; incomplete gamma functions over
+  `(c, oo)`), Gaussians times polynomials over the line and half lines,
+  exponentials of exponentials by `w = exp(u)`, and other integrands with
+  the parameter alone in an exponent by analytic continuation of the
+  value for positive parameters. `exp(-t*cosh(x))` over `(0, oo)` is now
+  `Piecewise((besselk(0, t), re(t) > 0), (Integral(...), True))` (was
+  unevaluated after 12 s); the Laplace transform of `cosh(7*u)` holds for
+  `re(v) > 7` (was `Abs(arg(v - 7)) < pi/2`), of `t**(I*v)` for
+  `(re(s) > 0) & (im(v) < 1)` (was `I*v > -1`, true for no `v`), of
+  `u**(1/n)` for `re(1/n) > -1` (was `1/n > -1`), of
+  `exp(-a*exp(u))` is `a**v*uppergamma(-v, a)` for `re(a) > 0` (was
+  unevaluated); the Gaussians of REDUCE's defint tests 89 and 92 hold for
+  `re(sigma**(-2)) > 0` (was a sector excluding every negative `mu`).
+- Behaviour change: the conditions of these integrals are written with
+  `re` and `im` rather than `Abs(arg(...))` (`conditional_integral(exp(-a*x),
+  x, 0, oo)` is `ConditionalValue(1/a, re(a) > 0)`), and they are open:
+  the boundary of the region is left unevaluated (docs/conventions.md,
+  "Plain parameters in the conditions of definite integrals").
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

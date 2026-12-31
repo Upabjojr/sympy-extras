@@ -454,6 +454,21 @@ The driver tries, after the Mellin method and the residues:
   transforms), each piece transformed by the other methods. The module
   is native, on the core; `sympy_extras.integrals.laplace_sympy` is its
   face on SymPy objects.
+- **Plain parameters** (`sympy_extras.integrals.plainparameters`), tried
+  by `conditional_integral` when a parameter not known to be real occurs
+  in the exponents, the exact rules before the other methods and the
+  continuation after them: sums of `x**alpha*log(x)**m*exp(beta*x)` over
+  `(0, oo)` by `Gamma(alpha + 1)*(-beta)**(-alpha - 1)` and its derivatives
+  in `alpha` (the terms which cancel at 0 expanded together, the limit at
+  the poles of the gamma functions which cancel: Frullani's integrals),
+  Gaussians times polynomials by completing the square, exponentials of
+  exponentials by `w = exp(u)`, and other integrands `h*exp(p*g)` with `g`
+  real by the value for a positive `p` continued analytically to the tube
+  of the complex `p` where it is proved analytic (`exp(-t*cosh(x))` is
+  `besselk(0, t)` for `re(t) > 0`). The condition is the open region of
+  absolute convergence, written with `re` and `im` (`conventions.md`,
+  "Plain parameters in the conditions of definite integrals"). The module
+  is native.
 - **More contours** (`sympy_extras.integrals.contours`): the rectangle of
   height `2*pi/c` for `x**n*exp(k*x)*R(exp(c*x))` over the real line
   (`x**2/cosh(x)` is `pi**3/4`, `exp(a*x)/(1 + exp(x))` is `pi/sin(pi*a)`),
