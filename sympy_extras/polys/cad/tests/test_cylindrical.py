@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from sympy.core.numbers import Rational
 from sympy.core.expr import Expr
-from sympy.core.relational import Eq, Ge, Gt, Le, Lt, Relational
+from sympy.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational
 from sympy.core.singleton import S
 from sympy.core.symbol import Symbol
 from sympy.functions.elementary.miscellaneous import sqrt
@@ -134,12 +134,13 @@ def test_the_cases_of_the_parameters() -> None:
     assert cylindrical_cases(Eq(x**2, a), [a], [x]) == [(a >= 0, FiniteSet(-sqrt(a), sqrt(a)))]
     assert cylindrical_cases(x**2 <= a, [a], [x]) == [(a >= 0, Interval(-sqrt(a), sqrt(a)))]
     # the cases with one set of solutions are one case
-    assert cylindrical_cases(Eq(a*x, 1), [a], [x]) == [(Or(a > 0, a < 0), FiniteSet(1/a))]
+    assert cylindrical_cases(Eq(a*x, 1), [a], [x]) == [(Ne(a, 0), FiniteSet(1/a))]
     # a coordinate is a function of the ones before: their values are put
     # in it (the bug: the points came out as (sqrt(2)*sqrt(a)/2, x))
     found = cylindrical_cases(Eq(x, y) & Eq(x**2 + y**2, a), [a], [x, y])
     half = sqrt(2)*sqrt(a)/2
-    assert found == [(Eq(a, 0), FiniteSet((0, 0))), (a > 0, FiniteSet((-half, -half), (half, half)))]
+    # (the formula of a > 0 gives the point (0, 0) of a = 0: one case)
+    assert found == [(a >= 0, FiniteSet((-half, -half), (half, half)))]
     [(condition, region)] = cylindrical_cases(x**2 + y**2 < a, [a], [x, y])
     assert condition == (a > 0) and isinstance(region, ConditionSet)
     assert cylindrical_cases(x**2 < a, [a], [x]) == [(a > 0, Interval.open(-sqrt(a), sqrt(a)))]

@@ -104,7 +104,7 @@ def cylindrical_cases(formula: Union[Basic, bool], parameters: Sequence[Symbol],
     >>> cylindrical_cases(x**2 <= a, [a], [x])
     [(a >= 0, Interval(-sqrt(a), sqrt(a)))]
     >>> cylindrical_cases(Eq(a*x, 1), [a], [x])
-    [((a > 0) | (a < 0), {1/a})]
+    [(Ne(a, 0), {1/a})]
     """
     with _errors():
         found = native.cylindrical_cases(core_formula(formula), core_symbols(list(parameters)),

@@ -165,7 +165,7 @@ Union(ConditionSet(x, Eq(a, 0), {0}), ConditionSet(x, a > 0, Interval(-a**(1/4),
 >>> solve(a*x**3 > 1, x, domain=Reals)
 Union(ConditionSet(x, a > 0, Interval.open((1/a)**(1/3), oo)), ConditionSet(x, a < 0, Interval.open(-oo, -(-1/a)**(1/3))))
 >>> solve(x**3 - x > a, x, x > 1, domain=Reals)
-Union(ConditionSet(x, (a > 0) & (a < 2*sqrt(3)/9), Interval.open(IndexedRoot(a - x**3 + x, x, 2), oo)), ConditionSet(x, Eq(a, 2*sqrt(3)/9), Interval.open(IndexedRoot(-x**3 + x + 2*sqrt(3)/9, x, 1), oo)), ConditionSet(x, a <= 0, Interval.open(1, oo)), ConditionSet(x, a > 2*sqrt(3)/9, Interval.open(IndexedRoot(a - x**3 + x, x, 0), oo)))
+Union(ConditionSet(x, (a > 0) & (a < 2*sqrt(3)/9), Interval.open(IndexedRoot(a - x**3 + x, x, 2), oo)), ConditionSet(x, Eq(a, 2*sqrt(3)/9), Interval.open(2*sqrt(3)/3, oo)), ConditionSet(x, a <= 0, Interval.open(1, oo)), ConditionSet(x, a > 2*sqrt(3)/9, Interval.open(IndexedRoot(a - x**3 + x, x, 0), oo)))
 
 ```
 
@@ -425,11 +425,28 @@ order of the variables.
 
 Over the reals (`domain=Reals`; the parameters are real too), with
 inequalities as well, they are the cells of a cylindrical decomposition
-with the parameters first (`sympy_extras.polys.cad.cylindrical_sympy.cylindrical_cases`):
-the conditions bound the first parameter by numbers and the next ones by
-functions of those before, the solutions of one unknown are intervals and
-points with endpoints in the parameters, and the cases with the same
-solutions are joined.
+with the parameters first (`sympy_extras.polys.cad.cylindrical_sympy.cylindrical_cases`).
+The cells of the parameters with the same solutions are joined, and a cell
+joins a larger one next to it when the formula of the larger one gives its
+solutions too (the quadratic formula gives the double root, so the zero of
+the discriminant is no case of its own; the zero of the leading
+coefficient, where the formula is `0/0`, is). The solutions of one
+unknown are intervals and points whose ends are radicals in the parameters
+where the polynomial has degree one or two in the unknown, `IndexedRoot`s
+where it has a higher degree, and numbers at isolated values of the
+parameters. The condition of a case is the shorter of a cylindrical one
+(the first parameter bounded by numbers and the next ones by functions of
+those before) and a formula in the signs of the polynomials of the
+decomposition (prime implicants), counted in polynomials and then in
+`IndexedRoot`s; see `docs/conventions.md`.
+
+```python
+>>> solve(a*x**2 + x + 1, x, domain=Reals, cases=True)
+Union(ConditionSet(x, (a <= 1/4) & Ne(a, 0), {(-sqrt(1 - 4*a) - 1)/(2*a), (sqrt(1 - 4*a) - 1)/(2*a)}), ConditionSet(x, Eq(a, 0), {-1}))
+>>> solve([Eq(x**2 + y**2, 1), Eq(y, a*x + b)], [x, y], domain=Reals, cases=True)
+ConditionSet((x, y), a**2 - b**2 + 1 >= 0, {((-2*a*b - 2*sqrt(a**2 - b**2 + 1))/(2*a**2 + 2), a*(-2*a*b - 2*sqrt(a**2 - b**2 + 1))/(2*a**2 + 2) + b), ((-2*a*b + 2*sqrt(a**2 - b**2 + 1))/(2*a**2 + 2), a*(-2*a*b + 2*sqrt(a**2 - b**2 + 1))/(2*a**2 + 2) + b)})
+
+```
 
 Verified by substitution (at rational values of the parameters the points
 of the cases which hold are the solutions of the system with the values
@@ -1716,6 +1733,25 @@ at which the degree drops are part of the answer.
 [((p >= 0) | (4*p**3 + 27*q**2 > 0), 1), (Ne(p, 0) & Eq(4*p**3 + 27*q**2, 0), 2), (4*p**3 + 27*q**2 < 0, 3)]
 >>> real_root_classification(a*x**2 + x + 1, x)
 [(a > 1/4, 0), (Eq(a, 0) | Eq(a, 1/4), 1), ((a < 0) | ((a > 0) & (a < 1/4)), 2)]
+
+```
+
+For a system of equations and inequalities (the problem of Yang and Xia),
+`real_solution_classification(system, unknowns, parameters=None)` gives
+the number of real solutions for every real value of the parameters,
+`None` where there are infinitely many. It counts the solutions in the
+cells of a cylindrical decomposition with the parameters first
+(`sympy_extras.polys.cad.cylindrical.cylindrical_counts`), and the
+conditions of each count are written as those of `cylindrical_cases`.
+Verified at a grid of rational parameters against the real roots of the
+system with the values put in.
+
+```python
+>>> from sympy_extras.solvers.rootclassification import real_solution_classification
+>>> real_solution_classification([y - x**2 - a, x - y**2 - a], [x, y])
+[(a > 1/4, 0), (Eq(a, 1/4), 1), ((a >= -3/4) & (a < 1/4), 2), (a < -3/4, 4)]
+>>> real_solution_classification([x**2 + y**2 - a], [x, y])
+[(a < 0, 0), (Eq(a, 0), 1), (a > 0, None)]
 
 ```
 
