@@ -9036,3 +9036,41 @@ as a root of `p**2 = 16.0` (sympy/sympy#32176 SP8) while it drops `4` for
 ([], [])
 
 ```
+
+## Functions of matrices of floats (SymPy #32190, group A)
+
+### Closed forms of functions of a matrix of floats carry guard digits
+
+The floats of a matrix are the rational numbers they store: `matrix_exp`,
+`matrix_power` and `matrix_function` compute `f(M)` exactly and write its
+numbers back as floats of the precision of the entries. A closed form in a
+parameter (`M**n`, `exp(t*M)`, `f` with a symbol besides its variable) is a
+sum over the eigenvalues, and where two eigenvalues are close its terms are
+large (the component matrices divide by their differences) and cancel once
+the parameter is given a value. Its floats therefore carry guard digits:
+`float_guard_digits(M)` more, `ceil(log10(kappa))` for `kappa` the sum of the
+norms of the component matrices (none when `kappa` is at most 10, so that the
+closed forms of well conditioned matrices keep the precision of the
+entries). With 15 digits, `M**n` of the matrix below gave `79.5` for the entry
+`80` of `M**5` at `n = 5` (sympy/sympy#32190 MX1); SymPy's `(M**n).subs(n, 5)`
+has `79.0`. The alternatives were to keep the floats at the precision of the
+entries (a closed form wrong in the third digit), to leave the closed form
+with the exact rational numbers (no float would be left in a result for
+floats), or to refuse closed forms of matrices of floats. A matrix with
+symbols as well as floats gets no guard digits: its cancellation depends on
+the values of the symbols, as everywhere for generic answers.
+
+```python
+>>> from sympy_extras.core import Float, Symbol
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.matrices.functions import float_guard_digits, matrix_power
+>>> n = Symbol('n')
+>>> M = ExprMatrix.from_rows([[Float(2.0), Float(1.0)], [0, Float(2.0000001)]])
+>>> float_guard_digits(M)
+8
+>>> matrix_power(M, n)[0, 1]
+-10000000.016365788750999*2.0**n + 10000000.016365788750999*2.0000000999999998363421**n
+>>> matrix_power(M, n).subs(n, 5)[0, 1], matrix_power(M, 5)[0, 1]
+(80.000008000000386587658, 80.0000080000004)
+
+```
