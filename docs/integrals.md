@@ -701,6 +701,27 @@ The driver tries, after the Mellin method and the residues:
   `sympy_extras.concrete`, or a hypergeometric closed form; the interchange
   is justified by absolute convergence or checked numerically.
   `Integral(log(x)*log(1 - x), (x, 0, 1))` gives `2 - pi**2/6`.
+- **Convergent series as values** (`sympy_extras.integrals.series_values`,
+  native): when no method has a closed form, the integrals whose series of
+  integrated terms converges with a proof of the interchange are given as
+  an unevaluated `Sum` (see `docs/conventions.md`): Bernoulli's
+  `Integral(x**x, (x, 0, 1)) = Sum((-1)**(n + 1)*n**(-n), (n, 1, oo))` and
+  the family `x**beta*log(x)**p*exp(c*x**alpha*log(x)**m)` over `(0, 1)`;
+  `x**beta*exp(Q(x))` over the half lines and the line, the kernel
+  `exp(c_d*x**d)` kept and the exponential of the lower terms expanded
+  (one term, summed into hypergeometric functions by the residue classes
+  of the index; a pair `p*x**i + q*x**(2*i)` by Hermite's generating
+  function: `exp(-x**4 - (1 - x)**2)` over the line is
+  `exp(-1)*Sum(hermite(2*n, 1)*gamma(n/2 + 1/4)/(2*(2*n)!))`).
+- **Even Laurent polynomials times `exp(a*x**2 + b/x**2)`**
+  (`sympy_extras.integrals.gaussian_laurent`, native): the antiderivative
+  in `exp` and the two error functions `erf(alpha*x +- beta/x)`, `alpha**2
+  = -a`, `beta**2 = -b`, the even powers reduced by parts to `x**0` and
+  `x**(-2)`; definite integrals over ranges not containing `0`, with the
+  limits at `0` and infinity (`x**2*exp(x**2 - 1/x**2)` over `(1/2, 1)`,
+  Maxima's 0.1374323924182213). A coefficient `a` or `b` not known to be
+  nonzero gets the case of its value `0` (`erf(beta/x)`, `erf(alpha*x)`,
+  or the Laurent polynomial alone).
 - **Chyzak's algorithm** (`sympy_extras.integrals.dfinite`): creative
   telescoping for D-finite integrands beyond the hyperexponential ones
   (Bessel functions, orthogonal polynomials, their products), by

@@ -281,7 +281,8 @@ sympy_extras/
                              no TYPE_CHECKING: basic.py and expr.py import the subclasses of their annotations at their
                              end, and core/__init__.py imports basic first (keep it first)
     concrete/                summation algorithms extending sympy.concrete
-        _evalf.py            evalf_sum, hypsum, euler_maclaurin: the numerical values of sums, Euler–Maclaurin summation
+        _evalf.py            evalf_sum, hypsum, euler_maclaurin, direct_sum: the numerical values of sums, Euler–Maclaurin
+                             summation, the terms at the integers of series decreasing geometrically or faster
         _sum_checks.py       with_pole_cases (a term 1/0 for some parameters), with_point_cases (the isolated values where the closed form is undefined, or a factor 0 hides a zero denominator), partial_fraction_sum (partial fractions), checked_closed_form: the closed forms of hypergeometric sums at
                              the integers against the sums of their terms, gamma functions reflected
                              (Sum.euler_maclaurin) (native), PORTED FROM SYMPY
@@ -470,6 +471,11 @@ sympy_extras/
                              convergence tests, Euler sums and Zeilberger; the moments, the computed Fourier coefficients
                              and the numerical check by the native definite and antiderivative)
         series_sympy.py      the SymPy face of series
+        series_values.py     series_value, exponential_log_series, exponential_polynomial_series: definite integrals
+                             answered by a convergent Sum when no closed form exists (Bernoulli's x**x over (0, 1),
+                             exp of polynomials with Hermite's generating function), the interchange proved (native)
+        gaussian_laurent.py  gaussian_laurent_antiderivative, gaussian_laurent_integral: P(x)*exp(a*x**2 + b/x**2), P an
+                             even Laurent polynomial, in erf(alpha*x +- beta/x) (native)
         dirichlet.py         dirichlet_integral, trigonometric_sum: the Dirichlet, Frullani and Borwein integrals of
                              trigonometric sums over powers of x (native)
         dirichlet_sympy.py   the SymPy face of dirichlet

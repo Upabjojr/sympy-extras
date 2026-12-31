@@ -48,6 +48,7 @@ function (see AGENTS.md).
 | [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable (and the Meijer G antiderivatives for negative parameters) | a real variable, positive parameters |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
+| [Series as values of definite integrals](#series-as-values-of-definite-integrals) | a convergent `Sum` with a closed-form summand, the interchange of sum and integral proved, when no closed form is found | none: test the value for `Sum` |
 | [Divergent integrals over regions](#divergent-integrals-over-regions) | `oo` or `-oo` for an integrand of one sign, unevaluated otherwise | none |
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
@@ -194,6 +195,7 @@ function (see AGENTS.md).
 | [SymPy's spellings of equations, points and sets](#sympys-spellings-of-equations-points-and-sets) | a bare expression in `solveset` is `expr = 0`; SymPy's `FiniteSet` of elements of several kinds is the union of a native set of each kind, and back; a Python tuple is a point and a Python set a finite set in the functions and the methods of the sets (not in the unevaluated classes) | write the relation, `Tuple`, `finite_set` |
 | [The domain of `Poly.monic` over `ZZ[a]`](#the-domain-of-polymonic) | `QQ[a]` for a numeric leading coefficient (SymPy: `ZZ(a)`) | build the `Poly` over `ZZ(a)` |
 | [Non-elementary integrals in Riccati solutions](#non-elementary-integrals-in-riccati-solutions) | an integral which Risch's algorithm proves not elementary is tried for a tenth of the time limit | raise `settings.timeout` |
+| [`evalf` of a series by its terms at the integers](#numerical-values-of-series-by-their-terms-at-the-integers) | terms decreasing geometrically or faster are added at the integers only, the tail bounded by the ratios of the largest terms of blocks of 8 | none |
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
 | [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
 | [Logarithmic integrals of complex arguments](#logarithmic-integrals-in-the-risch-algorithm) | `Ei` of complex arguments for real integrands (`exp(x)/(x**2 + 1)`); `Si`, `Ci`, `Shi`, `Chi`, `li` for the pairs of conjugate and opposite arguments | none |
@@ -1205,6 +1207,34 @@ True
 
 ```
 
+### Numerical values of series by their terms at the integers
+
+`Sum.evalf` of an infinite series which is not hypergeometric adds its
+terms at the integers one by one when they decrease geometrically or faster
+(`concrete._evalf.direct_sum`), before Euler and Maclaurin's formula, which
+evaluates the summand between the integers: there `(-1)**n` is not real
+(Bernoulli's `Sum((-1)**(n + 1)/n**n, (n, 1, oo))` stayed unevaluated) and
+mpmath's `hermite(2*n, 1)` does not converge (the Hermite series of
+`exp(-x**4 - (1 - x)**2)` over the line raised `NoConvergence`). The terms
+are taken in blocks of 8, and the tail is bounded by the geometric series
+of the largest terms of the blocks once those decrease by a ratio of at
+most `3/4` which does not grow over four blocks; the sum ends when that
+bound is below `2**-(prec + 10)` times the sum. The bound extrapolates the
+ratios seen: it is not a proof. A series whose block ratios grow towards
+`1` (`1/n**2`) is left to Euler and Maclaurin as before, and one which
+cancels more than 20 bits is not summed here. A value of mpmath which does
+not converge at a point between the integers makes Euler and Maclaurin's
+summation give no value instead of raising.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> jt = Symbol('jt', integer=True, positive=True)
+>>> Sum((-1)**(jt + 1)/jt**jt, (jt, 1, oo)).evalf()
+0.783430510712134
+
+```
+
 ### Numerical values of sums with a closed form
 
 `evalf` (and `N`) of a `Sum` without free symbols evaluates its closed form
@@ -1658,6 +1688,46 @@ where a pole is real: the integral diverges there.
 Piecewise((pi/(4*cos(a)), cos(re(a)) > 0), (-pi/(4*cos(a)), cos(re(a)) < 0), (0, True))
 
 ```
+
+### Series as values of definite integrals
+
+Some definite integrals have no closed form in the standard functions but a
+value given by a convergent series whose terms have one: Bernoulli's
+*sophomore's dream* `Integral(x**x, (x, 0, 1)) = Sum((-1)**(n + 1)*n**(-n),
+(n, 1, oo))`. Such a series is an answer: it is exact, and it evaluates to
+any precision (`Sum.evalf` adds the terms at the integers, see "Numerical
+values of series by their terms at the integers").
+`series_value` (`sympy_extras.integrals.series_values`) gives the unevaluated
+`Sum` with the summand in closed form when the interchange of the sum and the
+integral is proved by the theorem on series of integrable functions (the
+series of the integrals of the absolute values converges, Rudin's *Real and
+Complex Analysis* 1.38) and the condition is exactly where the integral
+converges; a series which a summation algorithm closes is summed first. It
+is the last method of `definite_integral`, called only when no other method
+has a closed form, so that a closed form is always preferred. The two
+families are `x**beta*log(x)**p*exp(c*x**alpha*log(x)**m)` over `(0, 1)`
+(`alpha > 0`) and `x**beta*exp(Q(x))` with a polynomial `Q` over the half
+lines and the line, the exponential of the terms below the leading one
+expanded (a single term, or a pair `p*x**i + q*x**(2*i)` by Hermite's
+generating function). A user who wants closed forms only tests the value
+for `Sum`. The alternative, leaving the integral unevaluated, hides a value
+which is known exactly.
+
+```python
+>>> from sympy_extras.core import Symbol, oo, sqrt
+>>> from sympy_extras.functions import exp
+>>> from sympy_extras.integrals.series_values import series_value
+>>> sx = Symbol('x')
+>>> series_value(sx**sx, sx, 0, 1)
+ConditionalValue(Sum((-1)**(n + 1)/n**n, (n, 1, oo)))
+>>> series_value(exp(-sx**4 - (1 - sx)**2), sx, -oo, oo)
+ConditionalValue(exp(-1)*Sum(gamma(n/2 + 1/4)*hermite(2*n, 1)/(2*factorial(2*n)), (n, 0, oo)))
+
+```
+
+A symbolic exponent `alpha` which may be `0` gets the case `Eq(alpha, 0)`
+inside the value (`x**(beta + c)` there), with the condition the disjunction
+of the two convergence conditions; a negative `alpha` is not claimed.
 
 ### Antiderivatives may jump
 

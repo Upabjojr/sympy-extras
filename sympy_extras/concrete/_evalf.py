@@ -18,7 +18,11 @@ numbers of terms doubled until the first omitted correction is below
 Not in SymPy: the series of quotients of gamma functions less their
 equivalents (the coefficients of a hypergeometric series at 1 less
 ``C/n``), by their expansions in powers of ``1/n``
-(:func:`gamma_quotient_sum`).
+(:func:`gamma_quotient_sum`); the other infinite series whose terms
+decrease geometrically or faster, by their terms at the integers only
+(:func:`direct_sum`: Euler–Maclaurin's summation evaluates the summand
+between the integers, where ``(-1)**n`` is not real and mpmath's
+``hermite(2*n, 1)`` does not converge).
 
 References
 ==========
@@ -41,7 +45,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 from math import comb
-from typing import Optional
+from typing import Callable, Optional
 
 import mpmath
 
@@ -54,7 +58,7 @@ from sympy_extras.core.symbol import Symbol
 from sympy_extras._timeout import Deadline, TimeLimitExceeded, time_limit
 from sympy_extras.settings import settings
 
-__all__ = ['evalf_sum', 'hypsum', 'check_convergence', 'Convergence', 'euler_maclaurin']
+__all__ = ['evalf_sum', 'hypsum', 'check_convergence', 'Convergence', 'euler_maclaurin', 'direct_sum']
 
 #: SymPy's ``(h, g, p)`` of ``check_convergence``: the factorial rate, the
 #: geometric ratio, the polynomial exponent (``None`` when not reached)
@@ -837,6 +841,12 @@ def evalf_sum(function: Expr, i: Symbol, a: Expr, b: Expr, prec: int) -> Optiona
         quotients = gamma_quotient_sum(function, i, a.p, prec)
         if quotients is not None:
             return quotients
+        # not SymPy's: the terms at the integers, for a summand which
+        # Euler-Maclaurin's summation would evaluate between them
+        start = a.p
+        direct = _within_time_limit(lambda: direct_sum(function, i, start, prec))
+        if direct is not None:
+            return direct
     elif isinstance(a, Integer) and isinstance(b, Integer) and b.p - a.p == -1:
         return mpmath.mpc(0)  # the empty sum (Karr's convention)
     elif isinstance(a, Integer) and isinstance(b, Integer) and 0 <= b.p - a.p < max(_DIRECT_TERMS * prec, _MOST_DIRECT):
@@ -861,14 +871,125 @@ def evalf_sum(function: Expr, i: Symbol, a: Expr, b: Expr, prec: int) -> Optiona
         return None
     # not SymPy's: within the time limit of the settings (the derivatives of a quotient of gamma functions
     # grow at every order: Sum(gamma(i + 1/2)/(gamma(i + 1)*i**2), (i, 1, oo)).evalf() did not return)
+    return _within_time_limit(lambda: _euler_maclaurin_value(function, i, a, b, prec))
+
+
+def _within_time_limit(summation: Callable[[], Optional[mpmath.mpc]]) -> Optional[mpmath.mpc]:
+    """``summation()`` within the time limit of the settings, ``None`` when
+    it runs out or mpmath does not converge on a value of the summand
+    (``hermite(2*n, 1)`` at ``n = 1/2``: ``NoConvergence``)."""
     deadline: Optional[Deadline] = None
     try:
         with time_limit(settings.timeout, native=True) as deadline:
-            return _euler_maclaurin_value(function, i, a, b, prec)
+            return summation()
     except TimeLimitExceeded as expiry:
         if not expiry.expired(deadline):
             raise
         return None
+    except mpmath.libmp.NoConvergence:
+        return None
+
+
+#: the terms of a block of :func:`direct_sum`
+_BLOCK = 8
+#: the consecutive blocks whose largest terms decrease by the ratio
+#: :data:`_BLOCK_RATIO` at least before the tail is bounded
+_DECREASING_BLOCKS = 4
+#: the largest ratio of the largest terms of consecutive blocks
+_BLOCK_RATIO = mpmath.mpf(3) / 4
+#: the most terms added by :func:`direct_sum`
+_MOST_DIRECT_TERMS = 2048
+#: the blocks after which :func:`direct_sum` gives up a series whose block
+#: ratios stay between 3/4 and 1 (``1/n**2``: Euler and Maclaurin sum it)
+_GIVE_UP_BLOCKS = 16
+#: the bits of the working precision of :func:`direct_sum` above the
+#: precision asked for (the rounding of up to 2048 terms)
+_DIRECT_GUARD = 24
+
+
+def _term_at(function: Expr, i: Symbol, k: int) -> Expr:
+    """The term of index ``k`` (unevaluated: ``hermite(160, 1)`` is not
+    expanded to an integer before its numerical value is taken; a
+    summand with a bound variable of its own by substitution)."""
+    from .expr_with_limits import ExprWithLimits
+    if function.atoms(ExprWithLimits):
+        return _at(function, i, Integer(k))
+    rule: dict[Basic, Basic] = {i: Integer(k)}
+    return to_expr(function.xreplace(rule))
+
+
+def direct_sum(function: Expr, i: Symbol, start: int, prec: int) -> Optional[mpmath.mpc]:
+    """The value of ``Sum(function, (i, start, oo))`` at ``prec`` bits,
+    its terms added one by one, evaluated at the integers only; ``None``
+    unless they decrease geometrically or faster.
+
+    The terms are taken in blocks of :data:`_BLOCK`. When the largest
+    terms ``m_j`` of the last :data:`_DECREASING_BLOCKS` blocks decrease by
+    a ratio ``m_(j+1)/m_j <= rho <= 3/4`` which does not grow, the tail is
+    taken as bounded by ``_BLOCK*m_J*rho/(1 - rho)``, the geometric series
+    of the blocks after the last one ``J`` (the largest terms of the
+    blocks, and not the terms, are compared: a term near a zero of an
+    oscillating factor, ``hermite(2*n, 1)``, would stop the ratios of
+    consecutive terms), and the sum ends when that bound is below
+    ``2**-(prec + 10)`` times the sum. The bound is an extrapolation of the
+    ratios seen, which do not grow, and not a proof: a series whose block
+    ratios stay between ``3/4`` and ``1`` for :data:`_GIVE_UP_BLOCKS`
+    blocks (``Sum(1/n**2, (n, 1, oo))``) is not summed here.
+    The terms are evaluated with :data:`_DIRECT_GUARD` more bits; a sum
+    which cancels more bits than those is ``None`` (and the cancellation
+    is recorded for ``evalf`` to raise the precision).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol, oo
+    >>> from sympy_extras.concrete.expr_with_limits import Sum
+    >>> n = Symbol('n', integer=True, positive=True)
+    >>> print(Sum((-1)**(n + 1)/n**n, (n, 1, oo)).evalf())
+    0.783430510712134
+    """
+    from sympy_extras.core.evalf import numeric_value, record_cancellation
+    wp = prec + _DIRECT_GUARD
+    total = mpmath.mpc(0)
+    values: list[mpmath.mpc] = []
+    maxima: list[mpmath.mpf] = []
+    with working_precision(wp):
+        block = mpmath.mpf(0)
+        for k in range(start, start + _MOST_DIRECT_TERMS):
+            value = numeric_value(_term_at(function, i, k), wp)
+            if value is None or not (mpmath.isfinite(mpmath.re(value)) and mpmath.isfinite(mpmath.im(value))):
+                return None
+            value = mpmath.mpc(value)
+            total += value
+            values.append(value)
+            block = max(block, abs(value))
+            if (k - start + 1) % _BLOCK:
+                continue
+            maxima.append(block)
+            block = mpmath.mpf(0)
+            if len(maxima) <= _DECREASING_BLOCKS:
+                continue
+            last = maxima[-_DECREASING_BLOCKS - 1:]
+            if any(m == 0 for m in last):
+                continue
+            ratios = [later / earlier for earlier, later in zip(last, last[1:])]
+            rho = max(ratios)
+            if len(maxima) >= _GIVE_UP_BLOCKS and all(_BLOCK_RATIO < r <= 1 for r in ratios):
+                # slower than geometrically with the ratio 3/4 per block (a
+                # power of n, for Euler-Maclaurin; not after the peak of
+                # terms which grow first, n**20/2**n)
+                return None
+            if rho > _BLOCK_RATIO or ratios[-1] > ratios[0] * (1 + mpmath.mpf(1) / 16):
+                continue
+            tail = _BLOCK * last[-1] * rho / (1 - rho)
+            if total == 0 or tail > abs(total) * mpmath.mpf(2)**(-(prec + 10)):
+                continue
+            record_cancellation(values, total, prec)
+            top = max(abs(v) for v in values)
+            if _fastlog(top) - _fastlog(abs(total)) > _DIRECT_GUARD - 4:
+                return None
+            return total
+    return None
 
 
 def _euler_maclaurin_value(function: Expr, i: Symbol, a: Expr, b: Expr, prec: int) -> Optional[mpmath.mpc]:
@@ -990,7 +1111,7 @@ def _monotone_tail(f: Expr, i: Symbol, lo: Expr, hi: Expr) -> bool:
         for p in points:
             try:
                 v = g(mpmath.mpc(p))
-            except (ValueError, TypeError, ZeroDivisionError, OverflowError):
+            except (ValueError, TypeError, ZeroDivisionError, OverflowError, mpmath.libmp.NoConvergence):
                 return False
             if not mpmath.isfinite(v) or abs(mpmath.im(v)) > abs(mpmath.re(v)) * mpmath.mpf('1e-10'):
                 return False
