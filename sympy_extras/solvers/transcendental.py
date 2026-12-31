@@ -3288,11 +3288,17 @@ def _without_poles(found: Set, original: Boolean, x: Symbol, ctx: _Context) -> O
     """``found`` without the zeros of the denominators of ``original`` (the
     conditions ``d != 0`` of :func:`~sympy_extras.solvers.domainrule.
     defined_where`), which a kernel may have cancelled; ``None`` when they
-    are not taken out."""
+    are not taken out. The reciprocals of the functions with poles are
+    the functions which vanish there (:func:`~sympy_extras.solvers.solvers.
+    poles_as_zeros`): ``1/tan(x)`` is ``0`` at ``pi/2``, where ``tan`` has a
+    pole, and ``1/(tan(x) + 1)`` is ``cos(x)/(sin(x) + cos(x))`` (docs/
+    conventions.md, "Zeros at the poles of a denominator")."""
+    from sympy_extras.polys.rationaltools import together
     from sympy_extras.solvers.domainrule import defined_where
+    from sympy_extras.solvers.solvers import poles_as_zeros
     real = {x} | {s for s in original.free_symbols if isinstance(s, Symbol) and s.is_extended_real is True}
     for atom in _atoms(original):
-        for c in defined_where(as_expr(atom.lhs - atom.rhs), real):
+        for c in defined_where(together(poles_as_zeros(as_expr(atom.lhs - atom.rhs), [x])), real):
             if not (isinstance(c, Relational) and c.rel_op == '!=' and c.has(x)) \
                     or isinstance(found, EmptySetClass):
                 continue

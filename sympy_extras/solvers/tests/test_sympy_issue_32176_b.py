@@ -12,7 +12,7 @@ from sympy_extras.core.containers import Tuple
 from sympy_extras.core.evalf import N
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.symbol import Dummy
-from sympy_extras.functions import cos, cosh, exp, sec, sin, sinh, tan
+from sympy_extras.functions import cos, cosh, cot, exp, sec, sin, sinh, tan
 from sympy_extras.sets import Complexes, EmptySet, Integers, Reals
 from sympy_extras.sets.fancysets import ImageSet, image_set
 from sympy_extras.sets.sets import Complement, FiniteSet, Interval, Set, Union, finite_set
@@ -62,6 +62,13 @@ def test_SS2_poles_cancelled_by_the_kernel_are_no_solutions() -> None:
     # the zeros which are not poles stay: sin(2*x)**2/sin(x) at pi/2 + pi*k (the poles k*pi of k*pi/2 out)
     assert _same_family(solveset(Eq(sin(2*x)**2/sin(x), 0), x, Reals), pi, pi/2)
     assert _same_family(solveset(Eq(sin(x)**2/(1 - cos(x)), 0), x, Reals), 2*pi, pi)
+    # the zeros at the poles of a function stay (1/zoo is 0, docs/conventions.md "Zeros at the poles of a
+    # denominator"): 1/tan(x) and 1/(tan(x) + 1) vanish at pi/2 + k*pi; x*cot(x) and sin(x)/tan(x) are 0*zoo and
+    # 0/0 at k*pi, and vanish at pi/2 + k*pi (the poles of tan were taken out first, which broke an initial
+    # value problem with -C1/tan(C1*C2) = 0)
+    for f in (1/tan(x), 1/(tan(x) + 1), x*cot(x), sin(x)/tan(x), cos(x)/tan(x)):
+        assert _same_family(solveset(Eq(f, 0), x, Reals), pi, pi/2), f
+    assert _same_family(solveset(Eq(cos(x)*tan(x), 0), x, Reals), pi, Integer(0))
 
 
 def test_SS2_family_without_family() -> None:

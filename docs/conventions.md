@@ -7057,7 +7057,10 @@ it is defined (SymPy's `solveset` gave `2*k*pi`). The transcendental solver
 takes the poles of the equation out of the families it finds (by residue
 classes of their indices, `solvers.transcendental._family_without`). This
 is the rule of "Undefined points"; the alternative, the zeros of the
-continuous extension, is the answer for the simplified expression.
+continuous extension, is the answer for the simplified expression. The
+zeros at the poles of a function stay, as in "Zeros at the poles of a
+denominator": `1/tan(x)` and `cos(x)/tan(x)` are `0` at `pi/2`, while
+`sin(x)/tan(x)` is `0/0` at `0`.
 
 ```python
 >>> from sympy_extras.core import Eq, I, pi, symbols, true, false
@@ -7068,6 +7071,8 @@ continuous extension, is the answer for the simplified expression.
 >>> solveset(Eq((1 - cos(x)**2)/sin(x), 0), x, Reals)
 EmptySet
 >>> solveset(Eq(sin(2*x)**2/sin(x), 0), x, Reals)
+ImageSet(Lambda(_k, _k*pi + pi/2), Integers)
+>>> solveset(Eq(sin(x)/tan(x), 0), x, Reals)
 ImageSet(Lambda(_k, _k*pi + pi/2), Integers)
 
 ```
