@@ -6,7 +6,10 @@ integrand evaluated by the numerical rules of the core's nodes, at
 increasing working precision until the accuracy estimated from the
 largest value of the integrand and the error of the quadrature reaches
 the precision asked for (or the largest precision, twice the asked one
-and at least 333 bits, SymPy's ``maxprec`` of ``evalf``).
+and at least 333 bits, SymPy's ``maxprec`` of ``evalf``). Unlike SymPy,
+the accuracy is relative to each part of the value (SymPy takes mpmath's
+absolute error for a relative accuracy, sympy/sympy#32168 EB1), each part
+integrated on its own with the integrand scaled to a value of about 1.
 
 References
 ==========
@@ -20,7 +23,8 @@ References
 # see sympy_extras/LICENSE-SymPy.
 # Changes: strict typing; mpmath numbers instead of SymPy's mpf tuples;
 # the integrand compiled by the numerical rules of the core's nodes; no
-# oscillatory quadrature option (``quad='osc'``); None when not evaluable.
+# oscillatory quadrature option (``quad='osc'``); None when not evaluable;
+# the accuracy relative to each part, the parts integrated apart, scaled.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
