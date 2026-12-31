@@ -92,6 +92,7 @@ function (see AGENTS.md).
 | [`evalf` of a number with no bit left](#evalf-of-a-number-with-no-bit-left) | `0.0` (SymPy: a float `0.e-N` without digits, or the rounding error) | ask for more digits |
 | [Series of undefined functions](#series-of-undefined-functions) | taken as analytic | none |
 | [The derivative of a `Piecewise` at a point](#the-derivative-of-a-piecewise-at-a-point) | the derivative of the function there | none |
+| [Equations with a `Piecewise` of the unknown](#equations-with-a-piecewise-of-the-unknown) | branch by branch; a root under a condition on the parameters as a case; `None` for a branch zero on an interval | `solveset` |
 | [Polynomials in `f(x)` or `x + 1`](#polynomials-in-a-function) | the generator is a variable | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
 | [The Hurwitz zeta at `a = 0, -1, ...`](#the-hurwitz-zeta-at-nonpositive-integers) | the limit from the right in `a` | none |
@@ -9034,5 +9035,34 @@ as a root of `p**2 = 16.0` (sympy/sympy#32176 SP8) while it drops `4` for
 >>> p = Symbol('p', prime=True)
 >>> solve_equation(p**2 - Float(16.0), p), solve_system([p**2 - 16, y - p], [p, y])
 ([], [])
+
+```
+
+## `Piecewise` in calculus and solving (SymPy #32181, group B)
+
+### Equations with a `Piecewise` of the unknown
+
+`solve_equation` solves an equation with a `Piecewise` of the unknown
+branch by branch, as SymPy's `solve`: the roots of each branch which lie in
+its region (its condition, and none of the conditions before it). A root
+whose region depends on the parameters is the case `Piecewise((root,
+region), (nan, True))`, as for other conditional roots; a branch which
+vanishes on an interval gives `None` (no finite list of roots), and
+`solveset` gives the set. The `Piecewise` was a node without roots before,
+and a system with such an equation had no solution; SymPy's `nonlinsolve`
+drops the equation from the system (sympy/sympy#32181 PI6, a case of SN1
+of sympy/sympy#32176).
+
+```python
+>>> from sympy_extras.core import symbols, gt, true, Integer
+>>> from sympy_extras.functions import piecewise
+>>> from sympy_extras.solvers.solvers import solve_equation
+>>> x, a = symbols('x a', real=True)
+>>> solve_equation(piecewise((x, gt(x, 0)), (-x, true)) - 1, x)
+[-1, 1]
+>>> solve_equation(piecewise((x - 1, gt(x, 0)), (x - a, true)), x)
+[1, Piecewise((a, a <= 0), (nan, True))]
+>>> solve_equation(piecewise((Integer(0), gt(x, 0)), (x - 1, true)), x) is None
+True
 
 ```

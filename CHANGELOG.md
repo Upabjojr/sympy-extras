@@ -19,6 +19,14 @@ remove public functions. Breaking changes are listed here when they happen.
   expression's floats exactly but not the point: `limit(x - 0.1, x, 0.1)` was
   `5.55e-18`; it is `0` (see "A limit at a floating point number" in
   `docs/conventions.md`).
+### Fixed (SymPy #32181, group B)
+
+- `solve_equation` and the systems found no root of an equation with a
+  `Piecewise` of the unknown: `solve_system([Piecewise((x, x < 0), (x**2,
+  True)) - 1, x + y], [x, y])` had no solution (PI6). The equation is
+  solved branch by branch, a root under a condition on the parameters as a
+  `Piecewise` case, and `None` for a branch which vanishes on an interval.
+
 ### Series round, task GR (Gruntz's algorithm)
 
 - `gruntz` keeps a function in the comparability class of an argument
