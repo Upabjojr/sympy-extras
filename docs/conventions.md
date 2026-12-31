@@ -66,7 +66,8 @@ function (see AGENTS.md).
 | [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
 | [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent; sums and products over at most 1000 integers written out | none |
-| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear monomials, Riccati monomials (one of degree one, or over `QQ(x)` the complete Kovacic cases 1 and 2: `sqrt(d)` in the answers when two are conjugate), `eta*P(t)` with constant coefficients (parameters too), and none for `Dt` of degree 3 or more when the residue count proves it; else `NotImplementedError` | none |
+| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear monomials, Riccati monomials (one of degree one, or over `QQ(x)` the complete Kovacic cases 1 and 2: `sqrt(d)` in the answers when two are conjugate; with coefficients in `QQ(x)` also over Liouvillian towers), `eta*P(t)` with constant coefficients (parameters too), and none for `Dt` of degree 3 or more when the residues and the degrees of the divisors at infinity prove it; else `NotImplementedError`; a level of the tower is skipped only when that is exact | none |
+| [The elementary part of a nonelementary integral](#the-elementary-part-of-a-nonelementary-integral) | `risch_integrate_partial`: level by level, the parts where the algorithm fails are kept, the part in the field below integrated on | `risch_integrate` (the whole integral unevaluated) |
 | [Which solution of a Risch differential equation](#which-solution-of-a-risch-differential-equation) | any one; `sqrt(-1)` in the field only when `I` is in the data | the parametric form for all of them |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
@@ -3057,11 +3058,30 @@ curve of a would-be algebraic solution excludes it
 (`integrals/risch/algebraic_solutions.py`: every orbit of the formal
 solutions at infinity has a positive residue sum, while the poles at finite
 points contribute negative residues): `t**3 + x`, `t**4 + x`, `t**3 + t -
-x`. For the other nonlinear monomials (`t**3 + x*t + 1`, `t**3 + 1/x`,
-Riccati monomials with parameters or above another monomial without a
-special polynomial of degree one), and when a special polynomial is of the
-second kind, the special part of the denominator raises
-`NotImplementedError`. It is never assumed that there is none, as
+x`. Since round 32 the orbits of the formal solutions at infinity are
+taken in every union (the branches of an algebraic solution and its
+conjugates over `QQ(x)` make one), with two conditions: the sum of their
+traces is minus the number of poles at finite points (the residue theorem),
+so an integer `<= 0`, and it is at most the sum of the exponents `mu` of
+their leading terms, since the divisor of the solution has degree 0 (its
+zeros at finite points number that difference). `Dt = t**3 + x*t + 1` has
+the orbits `theta = -1/x + ...` (trace 0, `mu = -1`, excluded by the
+second condition) and `theta = +-I*sqrt(x) + ...` (trace 1): no special
+polynomial. A Riccati monomial whose derivative has its coefficients in
+`QQ(x)` above a Liouvillian tower (primitive, hyperexponential,
+hypertangent and linear monomials, and Riccati monomials with a special
+polynomial of degree one: `Dt = t**2 + x` over `QQ(x, exp(x))`) has the
+special polynomials it has over `QQ(x)`, plus at most one found over `k`
+when there is a single one over `QQ(x)`: an algebraic solution over `k`
+would be Liouvillian over `C(x)`, and Kovacic's theorem bounds the degree
+over `C(x)` of the logarithmic derivative of a Liouvillian solution of `z''
+= r*z` by 2 for a monomial (a special polynomial of degree 2 irreducible
+over `Qbar(x)` is used over `QQ(x)` only: above it, `NotImplementedError`).
+For the other nonlinear monomials (`t**3 + 1/x`,
+`x*t**3 + 1`, Riccati monomials with parameters, with coefficients outside
+`QQ(x)` such as `t**2 + exp(x)`, or above a monomial which is not
+Liouvillian such as Airy's), and when a special polynomial is of the second
+kind, the special part of the denominator raises `NotImplementedError`. It is never assumed that there is none, as
 Bronstein's `IntegrateNonLinearNoSpecial` does: its proofs of
 nonelementarity hold only when that is true.
 
@@ -3079,9 +3099,22 @@ constants which give an elementary integral, when it is not empty (when it
 is, no choice does, and the verdict over `k` is the verdict over `k(t)`).
 `NotImplementedError` when `k` is a field that the parametric problem does
 not handle (its top monomial not primitive, hyperexponential or a tangent).
-An integrand of `k` itself skips the level of `t`: it is integrated over
-`k`, so `exp(x**2)` stays a nonelementary integral in a tower with `Dt =
--2*x*t + 1` (where it is `D(exp(x**2)*t)`).
+An integrand of `k` skips the level of `t` only when that is exact: a
+monomial labeled as an exponential, a logarithm, a tangent or an
+arc-tangent of an element of `k` (Liouville's theorem), and a linear or
+nonlinear monomial just above `C(x)`, over which every rational function
+has an elementary integral. Otherwise it is integrated over `k(t)` all the
+same, for the free directions of `t` (since round 32): `exp(x**2)` is
+`D(exp(x**2)*t)` in a tower with `Dt = -2*x*t + 1`. Below a linear or
+nonlinear monomial the levels which are primitive, hyperexponential or
+hypertangent with one not labeled (`erf`, `Ei`, given by hand) go to the
+parametric integration, which finds the constant of their `c*Dt`
+(`exp(-x**2)` is `D(t2)` with `D(t2) = exp(-x**2)` under Airy's monomial). A
+nonelementary verdict reached past a level which could not be decided so
+(an unlabeled monomial with a linear or nonlinear one below it, a monomial
+whose special polynomials are not known when the integrand is in `k`)
+proves nothing over the tower, and raises `NotImplementedError` (before
+round 32 such verdicts were returned, wrong ones among them).
 The cancellation case of the polynomial Risch differential equation over a
 nonlinear monomial without a constant root of `Dt` is solved over `C(x)` by
 the rational solutions of linear differential equations (Abramov's
@@ -3118,9 +3151,48 @@ differential equation to be solved.
 >>> degree_one_special_primes(tower(w**3 + v))
 []
 >>> degree_one_special_primes(tower(w**3 + v*w + 1))
+[]
+>>> degree_one_special_primes(tower(w**3 + 1/v))
 Traceback (most recent call last):
 ...
-NotImplementedError: The special polynomials of the nonlinear monomial w with Dt == v*w + w**3 + 1 are not known.
+NotImplementedError: The special polynomials of the nonlinear monomial w with Dt == w**3 + 1/v are not known.
+
+```
+
+### The elementary part of a nonelementary integral
+
+`risch_integrate` and `risch_integrate_separate` return the whole remainder
+as the nonelementary integral once a level of the tower proves the
+integral not elementary: `risch_integrate(exp(x)*log(x) + exp(x)/x +
+exp(exp(x**2)), x)` is the unevaluated integral of all of it.
+`risch_integrate_partial` (round 32) goes on below that level: the parts
+of the remainder at which the algorithm failed there are kept (a simple
+part with residues which are not constants; the coefficients `p_i*t**i` of
+an exponential whose Risch differential equations have no solution, each
+term of their expanded sum tried alone; the leading coefficient of a
+primitive polynomial which fails the limited integration problem, with its
+power of `t`; the term `r1*t` of a tangent), and the part in the field
+below is integrated on. The answer `(g, h)` has `f = D(g) + h`, `g`
+checked by differentiation, and `h` has no elementary integral because `f`
+has none. The split is not canonical (`h` may take any derivative of the
+tower, and which terms of a coefficient fail depends on how it is
+written), so it is a separate function: the forms of `risch_integrate`
+stay those of SymPy's. A tangent whose coupled differential system fails
+as a whole is not split (the parts would mix sines and cosines), nor an
+exponential whose exponent may vanish for a value of a parameter.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import exp, log
+>>> from sympy_extras.integrals.risch.risch import risch_integrate, risch_integrate_partial
+>>> x = symbols('x')
+>>> f = exp(x)*log(x) + exp(x)/x + exp(exp(x**2))
+>>> risch_integrate(f, x)
+Integral(exp(x)*log(x) + exp(exp(x**2)) + exp(x)/x, x)
+>>> risch_integrate_partial(f, x)
+(exp(x)*log(x), exp(exp(x**2)))
+>>> risch_integrate_partial(x*exp(x) + exp(x)/x, x)
+((x - 1)*exp(x), exp(x)/x)
 
 ```
 

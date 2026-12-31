@@ -885,6 +885,19 @@ True
 
 ```
 
+When the integral is not elementary, `risch_integrate` leaves all of it
+unevaluated; `risch_integrate_partial` (integration round 32) returns the
+part which the algorithm integrates level by level and the rest, `f ==
+D(g) + h` (see `docs/conventions.md`, "The elementary part of a
+nonelementary integral"):
+
+```python
+>>> from sympy_extras.integrals.risch.risch import risch_integrate_partial
+>>> risch_integrate_partial(log(x) + exp(exp(x))/x, x)
+(x*log(x) - x, exp(exp(x))/x)
+
+```
+
 Radicals inside the tower (`risch/algebraic.py`, original): a root of a
 Möbius function of `theta = x`, `exp(c*x)`, `log(a*x + b)`,
 `atan(a*x + b)` or `tan(c*x + d)` (of any index), or the square root of a

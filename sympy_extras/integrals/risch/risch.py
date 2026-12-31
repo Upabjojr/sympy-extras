@@ -107,7 +107,7 @@ __all__ = ['DifferentialExtension', 'DecrementLevel', 'NonElementaryIntegral', '
            'residue_reduce_derivation', 'integrate_primitive_polynomial', 'integrate_primitive',
            'integrate_hyperexponential_polynomial', 'integrate_hyperexponential',
            'integrate_hypertangent_polynomial', 'integrate_hypertangent_reduced', 'integrate_hypertangent',
-           'integrate_nonlinear_no_specials', 'unique_dummy']
+           'integrate_nonlinear_no_specials', 'unique_dummy', 'risch_integrate_partial']
 
 #: the type of an extension of the tower, exts[i] describing T[i + 1]
 Extension = Literal['exp', 'log', 'tan', 'atan']
@@ -3848,6 +3848,57 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
     return _risch_integrate_separate(f, x, extension, handle_first, rewrite_complex, conds)
 
 
+def risch_integrate_partial(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """
+    The part of the integral of ``f`` which the Risch algorithm finds
+    elementary when the whole is not: ``(g, h)`` with ``f == D(g) + h``,
+    ``g`` elementary and not 0, and ``h`` an integrand with no elementary
+    integral, the parts of ``f`` at which the algorithm failed, level by
+    level, in the tower of ``f`` (exponentials, logarithms, tangents and
+    arc-tangents). ``None`` when the integral of ``f`` is elementary
+    (:func:`risch_integrate` gives it), when no elementary part is split
+    off, when the tower of ``f`` is not transcendental, or when the
+    algorithm refuses.
+
+    At each level whose integral is not elementary, the remainder is split
+    into the part proved nonelementary there (non-constant residues, the
+    coefficients ``p_i*t**i`` whose Risch differential equations have no
+    solution, the leading coefficients of a primitive polynomial which
+    fail the limited integration problem) and the part in the field below,
+    which is integrated on (see :func:`_split_level`). Then ``h`` has no
+    elementary integral, since ``f`` has none. The split is not canonical:
+    ``h`` may take any derivative of the tower. ``g`` is checked by
+    differentiation.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import exp, log
+    >>> from sympy_extras.integrals.risch.risch import risch_integrate_partial
+    >>> x = symbols('x')
+    >>> risch_integrate_partial(exp(x)*log(x) + exp(x)/x + exp(exp(x**2)), x)
+    (exp(x)*log(x), exp(exp(x**2)))
+    >>> risch_integrate_partial(log(x) + exp(exp(x))/x, x)
+    (x*log(x) - x, exp(exp(x))/x)
+    >>> risch_integrate_partial(exp(x**2) + 2*x*exp(x**2), x)
+    (exp(x**2), exp(x**2))
+    >>> risch_integrate_partial(x*exp(x) + exp(x)/x, x)
+    ((x - 1)*exp(x), exp(x)/x)
+    >>> risch_integrate_partial(exp(x**2), x) is None, risch_integrate_partial(x*exp(x), x) is None
+    (True, True)
+    """
+    from sympy_extras.integrals.indefinite import is_antiderivative
+    try:
+        DE = DifferentialExtension(f, x, dummy=True)
+        ans, rest = _integrate_tower(f, x, DE, False, 'piecewise', True)
+    except NotImplementedError:
+        return None
+    if not isinstance(rest, NonElementaryIntegral) or ans == _ZERO:
+        return None
+    h = rest.function
+    if is_antiderivative(ans, add(f, mul(Integer(-1), h)), x) is not True:
+        return None
+    return (ans, h)
+
+
 def _risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[DifferentialExtension],
         handle_first: str, rewrite_complex: Optional[bool], conds: str) -> tuple[Expr, Expr]:
     if extension is None and f.has(Float):
@@ -3899,18 +3950,84 @@ def _risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differenti
         from .parametric import has_unlabeled_monomials, integrate_unlabeled
         if has_unlabeled_monomials(DE):
             return integrate_unlabeled(f, DE, conds)
-    fa, fd = DE.fa, DE.fd
+    return _integrate_tower(f, x, DE, extension is not None, conds, False)
 
+
+def _labeled_level(DE: DifferentialExtension) -> bool:
+    """Whether the monomial of the current level is labeled in ``DE.exts``
+    (the exponential, logarithm, tangent or arc-tangent of an element of
+    the field below). Then by Liouville's theorem an integrand of ``k`` has
+    an elementary integral over ``k(t)`` if and only if it has one over
+    ``k``: the level may be skipped."""
+    index = len(DE.T) + DE.level
+    return 0 < index <= len(DE.exts) and DE.exts[index - 1] is not None
+
+
+def _unlabeled_below(DE: DifferentialExtension) -> bool:
+    """Whether the levels from the current one down are primitive,
+    hyperexponential or hypertangent (no ``'other_linear'`` or
+    ``'other_nonlinear'`` monomial) with one of them not labeled: the
+    integration of :mod:`.parametric` applies to the rest of the tower,
+    which finds the constants ``c`` of the terms ``c*Dt`` of the unlabeled
+    monomials."""
+    top = len(DE.T) + DE.level
+    if any(case in ('other_linear', 'other_nonlinear') for case in DE.cases[1:top + 1]):
+        return False
+    return any(not (0 < i <= len(DE.exts) and DE.exts[i - 1] is not None) for i in range(1, top + 1))
+
+
+def _integrate_tower(f: Expr, x: Symbol, DE: DifferentialExtension, manual: bool, conds: str,
+                     partial: bool) -> tuple[Expr, Expr]:
+    """The loop over the levels of :func:`risch_integrate_separate`, from
+    the top down (Bronstein's Section 5.2). A level whose monomial does
+    not appear in the integrand is skipped when that is exact: the labeled
+    monomials (Liouville's theorem), the base field, and the
+    ``'other_linear'`` and ``'other_nonlinear'`` monomials just above
+    ``C(x)``, over which every integrand has an elementary integral. Above
+    another field the integrand of ``k`` is integrated over ``k(t)`` all
+    the same (:func:`~.nonlinear.integrate_other_monomial`), for the free
+    directions of the monomial: ``exp(x**2)`` is ``D(exp(x**2)*t)`` with
+    ``Dt == -2*x*t + 1``. In a tower given by hand, the levels below an
+    ``'other_*'`` one go to :mod:`.parametric` when they are primitive,
+    hyperexponential or hypertangent with one not labeled (whose constant
+    ``c`` of ``c*Dt`` matters). A nonelementary verdict reached past a
+    level which could not be decided so (an unlabeled monomial with an
+    ``'other_*'`` one below it, an ``'other_*'`` one whose special
+    polynomials are not known) proves nothing: ``NotImplementedError``.
+
+    With ``partial`` the levels where the integral is proved not elementary
+    are split (:func:`_split_level`): the part proved nonelementary is kept
+    and the part in ``k`` integrated further down, so that the elementary
+    part returned is as large as the algorithm finds; ``f`` is
+    ``D(ans)`` plus the integrand of the nonelementary part either way."""
+    from .specials import is_base_level
+    fa, fd = DE.fa, DE.fd
     result: Expr = _ZERO
+    # the parts of the integrand proved nonelementary at the levels above
+    # (partial), in the functions of x
+    kept: list[Expr] = []
+    unproved: Optional[str] = None
+    i: Expr = _ZERO
     for case in reversed(DE.cases):
+        if manual and case != 'base' and kept == [] and _unlabeled_below(DE) and \
+                any(c in ('other_linear', 'other_nonlinear') for c in DE.cases):
+            # an 'other_*' monomial above unlabeled ones: the rest of the
+            # tower by the parametric integration, which hands the
+            # remainders down with the constants of the unlabeled monomials
+            from .parametric import _integrate
+            lower, i = _integrate(fa, fd, DE, conds)
+            return _tower_answer(f, x, DE, add(result, lower), i, kept, unproved)
+        others = case in ('other_linear', 'other_nonlinear')
         if not fa.has(DE.t) and not fd.has(DE.t) and not case == 'base':
-            DE.decrement_level()
-            fa, fd = frac_in((fa, fd), DE.t)
-            continue
+            if not others or is_base_level(DE):
+                if not _labeled_level(DE) and not others:
+                    unproved = unproved or "the unlabeled monomial %s" % (DE.t,)
+                DE.decrement_level()
+                fa, fd = frac_in((fa, fd), DE.t)
+                continue
 
         fa, fd = fa.cancel(fd, include=True)
         ans: Expr
-        i: Expr
         b: bool
         if case == 'exp':
             ans, i, b = integrate_hyperexponential(fa, fd, DE, conds=conds)
@@ -3918,12 +4035,24 @@ def _risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differenti
             ans, i, b = integrate_primitive(fa, fd, DE)
         elif case == 'tan':
             ans, i, b = integrate_hypertangent(fa, fd, DE)
-        elif case in ('other_linear', 'other_nonlinear'):
+        elif others:
             # the other monomials of manual towers (Section 5 of the
             # module nonlinear.py; NotImplementedError when their special
             # polynomials are not known)
             from .nonlinear import integrate_other_monomial
-            ans, i, b = integrate_other_monomial(fa, fd, DE)
+            if fa.has(DE.t) or fd.has(DE.t):
+                ans, i, b = integrate_other_monomial(fa, fd, DE)
+            else:
+                try:
+                    ans, i, b = integrate_other_monomial(fa, fd, DE)
+                except NotImplementedError as error:
+                    # the free directions of t are not known: the level is
+                    # skipped, and a nonelementary verdict below proves
+                    # nothing
+                    unproved = unproved or str(error)
+                    DE.decrement_level()
+                    fa, fd = frac_in((fa, fd), DE.t)
+                    continue
         elif case == 'base':
             # XXX: We can't call ratint() directly here because it doesn't
             # handle polynomials correctly.
@@ -3935,22 +4064,199 @@ def _risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differenti
             raise NotImplementedError("Only exponential, logarithmic, "
             "hypertangent and primitive extensions are currently supported.")
 
+        if not b and partial and isinstance(i, NonElementaryIntegral) and case in ('exp', 'primitive', 'tan'):
+            split = _split_level(fa, fd, DE, conds)
+            if split is not None:
+                ans, nonelementary, below = split
+                if nonelementary != _ZERO:
+                    kept.append(nonelementary)
+                b, i = True, below.as_expr()
         result = add(result, ans)
         if b:
+            if case != 'base' and not _labeled_level(DE) and not others:
+                # the remainder handed down past an unlabeled monomial
+                # without its constant c of c*Dt (parametric.py)
+                unproved = unproved or "the unlabeled monomial %s" % (DE.t,)
             DE.decrement_level()
             fa, fd = frac_in(i, DE.t)
         else:
-            result = DE.restore_hyperbolic(DE.restore_sincos(_subs(result, DE.backsubs),
-                drop_constants=True), drop_constants=True)
-            if isinstance(i, NonElementaryIntegral):
-                if result == _ZERO:
-                    # Nothing was integrated, so i is f itself: show it
-                    # as the user wrote it
-                    i = NonElementaryIntegral(f, x)
-                else:
-                    i = NonElementaryIntegral(DE.restore_hyperbolic(DE.restore_sincos(
-                        _subs(i.function, DE.backsubs))), i.variable)
-                return (result, i)
-            return (result, _ZERO)
+            return _tower_answer(f, x, DE, result, i, kept, unproved)
     # Not reached: the cases end with the 'base' case, which returns
     raise NotImplementedError("The differential extension has no base case.")
+
+
+def _split_level(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension, conds: str
+                 ) -> Optional[tuple[Expr, Expr, RationalFunction]]:
+    """
+    For ``f == fa/fd`` in ``k(t)`` with no elementary integral over
+    ``k(t)`` (``t`` primitive, hyperexponential or hypertangent), ``(ans, N,
+    B)`` with ``f == D(ans) + N + B``, ``ans`` elementary, ``N`` (in the
+    functions of x) a part of the remainder in which ``t`` appears, and
+    ``B`` in ``k``, to be integrated over ``k``; ``None`` when the
+    remainder is not split (the exponent of an exponential which may vanish
+    for some value of a parameter). The steps of the integration over
+    ``k(t)`` act on the parts of ``f`` separately (Bronstein, Chapter 5):
+
+    * a simple part ``h`` whose residues are not all constants
+      (:func:`residue_reduce` failing) has no elementary integral even
+      after adding any reduced element (Theorem 5.6.1): ``h - Dg2`` is kept
+      in ``N`` and the reduced part ``r`` integrated alone;
+    * in the hyperexponential case each coefficient ``p_i*t**i`` (``i !=
+      0``) of the Laurent polynomial left is ``D(v_i*t**i)`` for the
+      solution ``v_i`` of its own Risch differential equation, or goes to
+      ``N``; ``B`` is the coefficient of ``t**0`` (Section 5.9);
+    * in the primitive case the leading coefficient whose limited
+      integration problem has no solution goes to ``N`` with its power of
+      ``t``, and the polynomial below it is integrated on (Section 5.8);
+    * in the hypertangent case a reduced part left over by the coupled
+      differential system goes to ``N`` (its polynomial part is integrated
+      on), and of the polynomial ``r1*t + r0`` left, ``r1*t`` when ``r1/(2*eta)``
+      is not a constant (Section 5.10).
+
+    The split is not canonical (``N`` may take any derivative of ``k(t)``),
+    but ``N + B`` is ``f - D(ans)`` and ``N`` keeps the terms which make the
+    integral not elementary.
+    """
+    z = unique_dummy("z")
+    s = DE.backsubstitutions()
+    t = DE.t
+    g1, h, r = hermite_reduce(fa, fd, DE)
+    g2, ok = residue_reduce(h[0], h[1], DE, z=z)
+    ans: Expr = add(_subs(_fraction_expr(g1[0], g1[1]), s), residue_reduce_to_basic(g2, DE, z))
+    simple = _quotient(h[0], h[1]) - _residue_derivation_element(g2, DE, z)
+    # the parts kept, in the symbols of the tower
+    kept: list[Expr] = []
+    if ok:
+        pe = simple + _quotient(r[0], r[1])
+    else:
+        kept.append(simple.as_expr())
+        pe = _quotient(r[0], r[1])
+    below: RationalFunction
+    if DE.case == 'exp':
+        pp = as_poly_1t(pe, t, z)
+        terms: list[tuple[int, RationalFunction]] = []
+        dtt = DE.d.exquo(TowerPoly.monomial(t, 1))
+        with DecrementLevel(DE):
+            for n in range(pp.low_degree(), pp.degree() + 1):
+                a = pp.nth(n)
+                if not n or a.is_zero:
+                    continue
+                nDta, nDtd = frac_in(dtt.as_element()*n, DE.t, cancel=True)
+                v, failed = _rde_pieces(nDta, nDtd, a, DE)
+                kept.extend(mul(piece.as_expr(), pow(t, Integer(n))) for piece in failed)
+                if v:
+                    terms.append((n, v))
+        qexpr, qd_expr = _laurent_expr(terms, t)
+        qds = _subs(qd_expr, s)
+        if conds == 'piecewise' and DE.x not in qds.free_symbols and qds.is_zero is not False and \
+                _exponent_vanishes(qds, _subs(_dtt(DE).as_expr(), s)):
+            return None
+        ans = add(ans, _subs(qexpr, s))
+        below = pp.nth(0)
+    elif DE.case == 'primitive':
+        p = TowerPoly.from_element_strict(pe, t)
+        while True:
+            q, p, done = integrate_primitive_polynomial(p, DE)
+            ans = add(ans, _subs(q.as_expr(), s))
+            if done:
+                below = p.as_element()
+                break
+            top = TowerPoly.monomial(t, p.degree(), p.LC())
+            kept.append(top.as_expr())
+            p = p - top
+    elif DE.case == 'tan':
+        pa, pd = frac_in(pe, t, cancel=True)
+        q1a, q1d, done = integrate_hypertangent_reduced(pa, pd, DE)
+        if not done:
+            # the coupled system of the whole reduced part has no solution:
+            # it is not split (its parts mix sines and cosines)
+            return None
+        ans = add(ans, _subs(_fraction_expr(q1a, q1d), s))
+        pe = pe - _derivative_of_fraction(q1a, q1d, DE)
+        polynomial = TowerPoly.from_element_strict(pe, t)
+        q2, c = integrate_hypertangent_polynomial(polynomial, DE)
+        ans = add(ans, _subs(q2.as_expr(), s))
+        p = polynomial - derivation(q2, DE)
+        eta = DE.d.exquo(TowerPoly.from_list([1, 0, 1], t)).as_element()
+        if derivation(c, DE).is_zero:
+            c_elem = c.as_element()
+            ans = add(ans, mul(c_elem.as_expr(), _subs(log(add(pow(t, Integer(2)), _ONE)), s)))
+            below = p.as_element() - c_elem*eta*RationalFunction.generator(t)*2
+        else:
+            kept.append(TowerPoly.monomial(t, 1, p.nth(1)).as_expr())
+            below = p.nth(0)
+    else:
+        return None
+    if below.has(t):
+        raise RuntimeError("_split_level(): the part handed down is not in k")
+    return (ans, _subs(add(*kept), s) if kept else _ZERO, below)
+
+
+def _rde_pieces(fa: TowerPoly, fd: TowerPoly, g: RationalFunction, DE: DifferentialExtension
+                ) -> tuple[RationalFunction, list[RationalFunction]]:
+    """``(v, failed)`` with ``Dv + f*v == g - Sum(failed)`` (``f ==
+    fa/fd``), for :func:`_split_level`: ``failed == []`` when the Risch
+    differential equation of ``g`` has a solution in ``k``; otherwise the
+    equations of the terms of ``g`` (its expanded sum, at most eight terms)
+    are solved one by one, ``failed`` lists those which have no solution,
+    and is ``[g]`` when ``g`` has a single term or too many. The equation is
+    linear, so the solutions add up; which terms fail depends on how ``g``
+    is written, which is not canonical."""
+    from .rde import rischDE
+
+    def solve(e: RationalFunction) -> Optional[RationalFunction]:
+        ga, gd = frac_in(e, DE.t, cancel=True)
+        try:
+            va, vd = rischDE(fa, fd, ga, gd, DE)
+        except NonElementaryIntegralException:
+            return None
+        return _quotient(va, vd)
+
+    zero = RationalFunction.from_int(0)
+    whole = solve(g)
+    if whole is not None:
+        return (whole, [])
+    pieces = Add.make_args(expand(g.as_expr()))
+    if len(pieces) < 2 or len(pieces) > 8:
+        return (zero, [g])
+    v = zero
+    failed: list[RationalFunction] = []
+    for piece in pieces:
+        e = RationalFunction.from_expr(as_expr(piece))
+        found = solve(e)
+        if found is None:
+            failed.append(e)
+        else:
+            v = v + found
+    if len(failed) == len(pieces):
+        return (zero, [g])
+    return (v, failed)
+
+
+def _tower_answer(f: Expr, x: Symbol, DE: DifferentialExtension, result: Expr, i: Expr, kept: list[Expr],
+                  unproved: Optional[str]) -> tuple[Expr, Expr]:
+    """The answer ``(ans, i)`` of :func:`_integrate_tower`, written back in
+    the functions of the integrand: ``i`` the nonelementary integral of the
+    remainder and of the parts ``kept`` (or ``0``)."""
+    if DE.Tfuncs:
+        # the generators left by parametric.py (the integral of the
+        # direction of an unlabeled monomial is the monomial itself)
+        result = _subs(result, DE.backsubstitutions())
+    result = DE.restore_hyperbolic(DE.restore_sincos(_subs(result, DE.backsubs),
+        drop_constants=True), drop_constants=True)
+    rest: Expr = add(*kept) if kept else _ZERO
+    if isinstance(i, NonElementaryIntegral):
+        rest = add(rest, i.function)
+    elif i != _ZERO:
+        rest = add(rest, i)
+    if rest == _ZERO:
+        return (result, _ZERO)
+    if unproved is not None:
+        raise NotImplementedError("The integral of %s over the tower was not decided: a level was passed without "
+                                  "the constants of its free directions (%s)." % (rest, unproved))
+    if result == _ZERO and not kept:
+        # Nothing was integrated, so i is f itself: show it as the user
+        # wrote it
+        return (result, NonElementaryIntegral(f, x))
+    return (result, NonElementaryIntegral(DE.restore_hyperbolic(DE.restore_sincos(
+        _subs(rest, DE.backsubs))), x))
