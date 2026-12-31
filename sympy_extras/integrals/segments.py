@@ -64,7 +64,7 @@ from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, or
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Rational, nan, oo, zoo
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import ne
+from sympy_extras.core.relational import Eq, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.combinatorial.factorials import factorial
@@ -113,9 +113,31 @@ def end_parameters(x: Symbol, a: Expr, b: Expr, assumptions: Assumptions = None)
     """
     found: list[Symbol] = []
     for p in sorted((a.free_symbols | b.free_symbols) - {x}, key=lambda s: s.name):
-        if isinstance(p, Symbol) and p.is_extended_real is not True and ask(element(p, Reals), assumptions) is not True:
+        if isinstance(p, Symbol) and p.is_extended_real is not True and ask(element(p, Reals), assumptions) is not True \
+                and not _fixed_real(p, assumptions):
             found.append(p)
     return found
+
+
+def _fixed_real(p: Symbol, assumptions: Assumptions) -> bool:
+    """Whether an equation of the assumptions in ``p`` alone has only real
+    roots (``Eq(b**2 - 3, 0)``: the isolated values of the cases)."""
+    if assumptions is None or isinstance(assumptions, (Boolean, bool)):
+        items: list[object] = [] if assumptions is None else [assumptions]
+    else:
+        items = list(assumptions)
+    for item in items:
+        if not isinstance(item, Eq) or item.free_symbols != {p}:
+            continue
+        try:
+            polynomial = Poly(expand(item.lhs - item.rhs), p)
+            found = roots(polynomial, p)
+        except _FAILURES:
+            continue
+        if isinstance(found, dict) and found and sum(found.values()) == polynomial.degree() \
+                and all(r.is_extended_real is True for r in found):
+            return True
+    return False
 
 
 def not_on_segment(s: Expr, a: Expr, b: Expr, plain: Sequence[Symbol]) -> Optional[Boolean]:
