@@ -26,6 +26,12 @@ remove public functions. Breaking changes are listed here when they happen.
   SR6). With a bare `Wild`, the remaining terms are added to what was
   collected under the key `1` (`collect(1 + 1/a, w, exact=True)` was
   `1/a`; SR7).
+- `sqrtdenest` and `radsimp`: a product of square roots is read with the
+  signs of its radicands (`sqrt(3 + 2*sqrt(-1 - sqrt(2))*sqrt(1 -
+  sqrt(2)))`, which is 1, was `sqrt(5)`; left as it is when a sign is
+  unknown), and the numerical formula is applied to a symbolic radicand
+  only when the signs it needs are known (`sqrt(x - sqrt(x**2 - 4))` for a
+  real `x` had the wrong sign for `x < -2`; SR2, SR3).
 
 ### Fixed (known bugs, batch 38)
 

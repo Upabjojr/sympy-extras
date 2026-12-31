@@ -248,6 +248,7 @@ function (see AGENTS.md).
 | [The flags of the unknowns, in `solve_system` and with floats](#the-flags-of-the-unknowns-in-solve_system-and-with-floats) | a solution contradicting them is dropped, as in SymPy; with floats, checked at the exact roots | none |
 | [Complex exponents in `powdenest(force=True)`](#complex-exponents-in-powdenestforcetrue) | `(b**e1)**e2` denested only for an inner exponent real once the symbols are positive: `sqrt(x**I)` stays | none |
 | [Order terms in `collect`](#order-terms-in-collect) | distributed into the coefficients only when free of the symbols of the patterns; else a term of its own (key `1`) | none |
+| [Square roots of products and of symbols in `sqrtdenest`](#square-roots-of-products-and-of-symbols-in-sqrtdenest) | `b*sqrt(u)*sqrt(v)` read with the signs of `u`, `v`; the root left when they or the signs of the numerical formula are unknown | declare the signs |
 
 ## Undefined points
 
@@ -9087,5 +9088,33 @@ behaviour, the `Order` in a chosen coefficient, is written by hand.
 (1 - x**2/2 + O(x**4), x**2*(a + b) + O(x**3))
 >>> collect_dict(a*x**2 + b*x**2 + O(x**3), x**2), collect(x + x*y + O(y**2), x), collect(O(y**2), x)
 ({x**2: a + b, 1: O(x**3)}, x*(1 + y + O(y**2)), O(y**2))
+
+```
+
+### Square roots of products and of symbols in `sqrtdenest`
+
+The denesting formulas take a radicand `a + b*sqrt(r)`. A term
+`b*sqrt(u)*sqrt(v)` of the radicand is that form with `r = u*v` only when
+`sqrt(u)*sqrt(v)` is `sqrt(u*v)`; for two negative radicands it is
+`-sqrt(u*v)`, and the sign of `b` is changed. When a sign is not known
+(`sqrt(p)*sqrt(4 - p**2)` with `p > 0`) the root is left as it is. Likewise
+the numerical formula `(sqrt(a + d) + sign(b)*sqrt(a - d))/sqrt(2)` is
+applied to a symbolic radicand only when the sign of `a + d` is known (and
+that of `b` when `a + d` is negative): `sqrt(x - sqrt(x**2 - 4))` is
+denested for a positive `x`, not for a real one, whose value at `x = -3`
+has the opposite sign. SymPy took `sqrt(-1 - sqrt(2))*sqrt(1 - sqrt(2))`,
+which is `-1`, for `sqrt(1)`, and `sign(x + 2)` for 1
+(sympy/sympy#32180 SR2, SR3). The other behaviour, a denesting valid for
+some values of the symbols, is obtained by declaring their signs.
+
+```python
+>>> from sympy_extras.simplify.sqrtdenest import sqrtdenest
+>>> sqrtdenest(sqrt(4 + 2*sqrt(3)*sqrt(1 - sqrt(2))*sqrt(-1 - sqrt(2))))
+-1 + sqrt(3)
+>>> r, p = Symbol('r', real=True), Symbol('p', positive=True)
+>>> sqrtdenest(sqrt(r - sqrt(r**2 - 4))), sqrtdenest(sqrt(p - sqrt(p**2 - 4)))
+(sqrt(r - sqrt(r**2 - 4)), -sqrt(2)*sqrt(p - 2)/2 + sqrt(2)*sqrt(p + 2)/2)
+>>> sqrtdenest(sqrt(p + I*sqrt(4 - p**2)))
+sqrt(p + I*sqrt(4 - p**2))
 
 ```

@@ -22,8 +22,9 @@ from sympy_extras.core.order import O
 from sympy_extras.core.symbol import Wild
 from sympy_extras.functions import cos, exp, sin, sqrt
 from sympy_extras.simplify.powsimp import powdenest, powsimp
-from sympy_extras.simplify.radsimp import collect, collect_dict
+from sympy_extras.simplify.radsimp import collect, collect_dict, radsimp
 from sympy_extras.simplify.simplify import simplify
+from sympy_extras.simplify.sqrtdenest import sqrtdenest
 
 R = Rational
 x, y, z, a, b = Symbol('x'), Symbol('y'), Symbol('z'), Symbol('a'), Symbol('b')
@@ -164,6 +165,69 @@ def test_collect_keeps_the_order_term() -> None:
     assert collect_dict(O(y**2), x) == {Integer(1): O(y**2)}
     # an Order term free of the collected symbols is distributed, as in SymPy: x*O(y**2) is O(y**2)
     assert collect(x + x*y + O(y**2), x) == x*(1 + y + O(y**2))
+
+
+# SR2, SR3, SR8, SR13 ------------------------------------------------------
+
+def test_sqrtdenest_of_a_product_of_radicals() -> None:
+    # sympy/sympy#32180 SR2: b*sqrt(u)*sqrt(v) was read as b*sqrt(u*v), the opposite number for two
+    # negative radicands: sqrt(3 + 2*sqrt(-1 - sqrt(2))*sqrt(1 - sqrt(2))), which is 1, was sqrt(5)
+    e = sqrt(3 + 2*sqrt(-1 - sqrt(2))*sqrt(1 - sqrt(2)))
+    assert expand(sqrtdenest(e)) == 1
+    assert expand(radsimp(1/e)) == 1
+    assert sqrtdenest(sqrt(5 + 2*sqrt(1 - sqrt(7))*sqrt(-1 - sqrt(7)))) == sqrt(3) - sqrt(2)
+    assert sqrtdenest(sqrt(4 + 2*sqrt(3)*sqrt(1 - sqrt(2))*sqrt(-1 - sqrt(2)))) == sqrt(3) - 1
+    e = sqrt(5 + 2*I*sqrt(1 - sqrt(7))*sqrt(1 + sqrt(7)))
+    assert _same(e, sqrtdenest(e), {})
+    p = Symbol('p', positive=True)
+    e = sqrt(p + I*sqrt(4 - p**2))
+    for v in (3, 1, R(5, 2), 10):
+        assert _same(e, sqrtdenest(e), {p: v})
+    # found by a random sweep: the conjugate for the inverse square root of a negative number (1/sqrt(u) is
+    # not sqrt(1/u) for u < 0), and the opposite number for two radicands of different signs
+    for e in (sqrt(7 - 1/sqrt(-3*sqrt(2) - 3)), sqrt(-7 - 2*sqrt(1 - 2*sqrt(6))*sqrt(-sqrt(5) - 1))):
+        assert _same(e, sqrtdenest(e), {})
+        assert _same(1/e, radsimp(1/e), {})
+
+
+def test_sqrtdenest_of_a_symbolic_radicand() -> None:
+    # sympy/sympy#32180 SR3: the numerical denesting was applied with sign(x + 2) unevaluated: the result
+    # had the wrong sign for x < -2
+    r = Symbol('r', real=True)
+    e = sqrt(r - sqrt(r**2 - 4))
+    found, inverse = sqrtdenest(e), radsimp(1/e)
+    for v in (-3, R(-5, 2), -10, R(-1, 2), R(1, 2), 3, 10):
+        assert _same(e, found, {r: v})
+        assert _same(1/e, inverse, {r: v})
+    e = sqrt(z + sqrt(z**2 - 4))
+    found = sqrtdenest(e)
+    for c in (I, 3*I, 1 + I, -1 - I, 5 + I/10, Integer(-3), Integer(3), R(1, 2)):
+        assert _same(e, found, {z: c})
+    e = sqrt(r + sqrt(r**2 - 4))
+    found = sqrtdenest(e)
+    for v in (-3, -10, R(1, 2), 3):
+        assert _same(e, found, {r: v})
+    # with the signs known, the denesting stays
+    q = Symbol('q', positive=True)
+    found = sqrtdenest(sqrt(q + sqrt(q**2 - 4)))
+    assert found != sqrt(q + sqrt(q**2 - 4))
+    for v in (R(1, 3), 1, 3, 30):
+        assert _same(sqrt(q + sqrt(q**2 - 4)), found, {q: v})
+
+
+def test_sqrtdenest_of_a_negative_biquadratic_radicand() -> None:
+    # sympy/sympy#32180 SR8 (IndexError in SymPy; the port keeps the root)
+    w = 1 + sqrt(2) + sqrt(1 + sqrt(2))
+    e = sqrt(-expand(w**2))
+    assert _same(e, sqrtdenest(e), {})
+
+
+def test_radsimp_with_i_and_three_square_roots_terminates() -> None:
+    # sympy/sympy#32180 SR13 (did not terminate in SymPy)
+    d = 1 + sqrt(2) + sqrt(3) + sqrt(5) + I
+    found = radsimp(1/d)
+    assert _same(1/d, found, {})
+    assert found.as_numer_denom()[1] == 25202
 
 
 # SR7 ----------------------------------------------------------------------
