@@ -17,6 +17,8 @@ function (see AGENTS.md).
 | [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
 | [Special values not reached in time, in `rsolve_linear`](#isolated-values-of-the-parameters) | no solution (`None`) | a larger `timeout` |
+| [Cases over the reals, in `solve(..., cases=True)`](#cases-over-the-reals) | a value of the parameters joins the case next to it whose formula holds there; the shorter condition | `cylindrical_formula` with the parameters first |
+| [Real roots of degree above two, in `cylindrical_cases`](#cases-over-the-reals) | `IndexedRoot` | `radicals=True` for `h(x**m)`, `h` of degree one or two |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
 | [Limits under assumptions with no assumption on a parameter](#limits-under-assumptions-with-parameters-of-unknown-sign) | real parameters, cases of every sign and of the degenerate values | state the assumptions |
 | [Powers of sines and cosines with symbolic exponents](#powers-of-sines-and-cosines-with-symbolic-exponents) | `2F1` in `sin(u)**2`, cases for negative odd exponents | none |
@@ -450,6 +452,56 @@ The solutions of an equation are generic unless `cases=True` is given:
 {b/a}
 >>> solve(a*x - b, x, cases=True)
 Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Complexes), ConditionSet(x, Ne(a, 0), {b/a}))
+
+```
+
+### Cases over the reals
+
+`solve(..., domain=Reals, cases=True)` (through `cylindrical_cases`) joins a
+value of the parameters with a larger case next to it when the formula of
+that case gives its solutions as well: the quadratic formula gives the
+double root, so the zero of the discriminant of `a*x**2 + x + 1` is no case
+of its own, while `a = 0`, where the formula is `0/0`, is. This is the rule
+of the section above (a case where the closed form fails), and the
+formulas are compared exactly, as root functions at a point of every cell
+of the decomposition. The condition of a case is the shorter of a
+cylindrical one (the parameters bounded one after the other) and a formula
+in the signs of the polynomials of the decomposition, counted in
+polynomials and then in `IndexedRoot`s, the cylindrical one when they tie:
+`Ne(a, 0)` rather than `(a < 0) | (a > 0)`, and the condition
+`a**2 - b**2 + 1 >= 0` of the line `y = a*x + b` meeting the circle rather
+than bounds on `b` in `a`. Reason: the case split of `Reduce` has a case
+per cell, many of them with one formula, and conditions written in root
+functions of the parameters before. The other behaviour, the cells one by
+one: `cylindrical_formula` of the system with the parameters first.
+
+```python
+>>> from sympy_extras.sets import Reals
+>>> solve(a*x**2 + x + 1, x, domain=Reals, cases=True)
+Union(ConditionSet(x, (a <= 1/4) & Ne(a, 0), {(-sqrt(1 - 4*a) - 1)/(2*a), (sqrt(1 - 4*a) - 1)/(2*a)}), ConditionSet(x, Eq(a, 0), {-1}))
+>>> from sympy_extras.polys.cad.cylindrical import cylindrical_formula
+>>> cylindrical_formula(Eq(a*x**2 + x + 1, 0), [a, x])
+(Eq(a, 0) & Eq(x, -1)) | ((a < 0) & (Eq(x, (sqrt(1 - 4*a) - 1)/(2*a)) | Eq(x, (-sqrt(1 - 4*a) - 1)/(2*a)))) | ((a <= 1/4) & (a > 0) & (Eq(x, (sqrt(1 - 4*a) - 1)/(2*a)) | Eq(x, (-sqrt(1 - 4*a) - 1)/(2*a))))
+
+```
+
+A root of a polynomial of degree above two in the unknown is an
+`IndexedRoot` (the `k`-th real root, from 0), as Mathematica's `Root`;
+`cylindrical_cases(..., radicals=True)` (and `cylindrical_formula`,
+`cylindrical_set`) writes it by radicals where the polynomial is
+`h(x**m)` over the cell with `h` of degree one or two, and the cases
+follow the formulas: `x**3 = a` is one case with `IndexedRoot`s and two
+with radicals, since the real cube root is `-(-a)**(1/3)` for a negative
+`a`. Reason: one root function for all the values of the parameters, and
+no nested radicals unless asked for. A root which is 0 on a whole cell is
+0 in both. Cardano's formulas are not used.
+
+```python
+>>> from sympy_extras.polys.cad.cylindrical import cylindrical_cases
+>>> cylindrical_cases(Eq(x**3, a), [a], [x])
+[(True, {IndexedRoot(a - x**3, x, 0)})]
+>>> cylindrical_cases(Eq(x**3, a), [a], [x], radicals=True)
+[(a <= 0, {-(-a)**(1/3)}), (a > 0, {a**(1/3)})]
 
 ```
 

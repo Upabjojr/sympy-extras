@@ -205,6 +205,41 @@ remove public functions. Breaking changes are listed here when they happen.
   the parameters where the generic solution is undefined (`a = 0` in
   `y'' + a**2*y = Heaviside(t - 1)`); a mass `DiracDelta(t - a)` is no
   longer multiplied by `Heaviside(t - a)`.
+### Solvers round, task PR (cases of real parameters)
+
+- `solve(..., domain=Reals, cases=True)` and `cylindrical_cases` give fewer
+  and simpler cases. A cell of the parameters joins a larger case next to
+  it when that case's formula gives its solutions too, compared exactly as
+  root functions at a point of every cell (sound by delineability): the
+  quadratic formula covers the zero of its discriminant and `b = 0`
+  (`a*x**2 + b*x + c` has three cases, was five), the line `y = a*x + b`
+  meets the unit circle under the one condition `a**2 - b**2 + 1 >= 0`
+  (was thirteen cases). The condition of a case is the shorter of its
+  cylindrical description and a formula in the signs of the projection
+  factors: `Ne(a, -1) & Ne(a, 1)` instead of `(a > 1) | (a < -1) | ((a >
+  -1) & (a < 1))` for `(a**2 - 1)*x = a - 1`, `4*p**3 + 27*q**2 < 0`
+  instead of bounds on `q` in `sqrt(-p**3)`.
+  The points at isolated values of the parameters are numbers
+  (`{-2**(2/3), 2**(2/3)/2}` instead of `IndexedRoot`s with radical
+  coefficients), and a point which closes a region joins it. The output of
+  these functions changed accordingly (same sets, other case splits); the
+  rule is in `docs/conventions.md`, "Cases over the reals".
+- New option `radicals=True` of `cylindrical_cases`, `cylindrical_formula`
+  and `cylindrical_set`: a root of a polynomial which is `h(x**m)` over a
+  cell, `h` of degree one or two, is written by radicals instead of as an
+  `IndexedRoot` (`x**3 = a`: `-(-a)**(1/3)` for `a <= 0`, `a**(1/3)` for
+  `a > 0`; `x**4 + a*x**2 + 1 = 0`: four roots
+  `+-sqrt(-a/2 +- sqrt(a**2 - 4)/2)` for `a <= -2`). The default stays
+  `IndexedRoot`. A root which is 0 on a whole cell is written 0 in both
+  modes (`x**4 - a*x**2 + b` at `b = 0`, `a <= 0`: `{0}`, was
+  `{IndexedRoot(a*x**2 - x**4, x, 0)}`).
+- New `cylindrical_counts` (`polys.cad.cylindrical`) and
+  `real_solution_classification` (`solvers.rootclassification`): the
+  number of real solutions of a system of polynomial equations and
+  inequalities for every real value of its parameters (Yang and Xia's
+  problem), `None` where there are infinitely many:
+  `real_solution_classification([y - x**2 - a, x - y**2 - a], [x, y])` is
+  `[(a > 1/4, 0), (Eq(a, 1/4), 1), ((a >= -3/4) & (a < 1/4), 2), (a < -3/4, 4)]`.
 
 ### Changed (Schanuel's conjecture assumed by default)
 

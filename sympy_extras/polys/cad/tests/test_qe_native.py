@@ -153,7 +153,7 @@ def test_cylindrical_descriptions() -> None:
     found = cylindrical_set(Eq(x**2 + y**2, 1) & Eq(y, x), [x, y])
     assert str(found) == '{(-sqrt(2)/2, -sqrt(2)/2), (sqrt(2)/2, sqrt(2)/2)}'
     assert cylindrical_set(x**2 + y**2 < 0, [x, y]) is EmptySet
-    assert cylindrical_cases(Eq(a*x, 1), [a], [x]) == [(Or(a > 0, a < 0).doit(), finite_set(1/a))]
+    assert cylindrical_cases(Eq(a*x, 1), [a], [x]) == [(Ne(a, 0), finite_set(1/a))]
     [(condition, solutions)] = cylindrical_cases(x**2 <= a, [a], [x])
     assert condition == (a >= 0) and solutions == interval(-sqrt(a), sqrt(a))
     # a cubic: the bounds are indexed roots
