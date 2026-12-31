@@ -278,9 +278,13 @@ def test_fps__Add_expr() -> None:
 
 def test_fps__asymptotic() -> None:
     assert fps(exp(x), x, oo) == exp(x)
-    assert _same(_truncated(fps(exp(x), x, -oo)), O(1/x**6, (x, oo)))
-    assert _same(_truncated(fps(erf(x), x, oo)), 1 + O(1/x**6, (x, oo)))
-    assert _same(_truncated(fps(erf(x), x, -oo)), -1 + O(1/x**6, (x, oo)))
+    # SymPy's test has the series of the asymptotic expansions along the real axis, the exponentially small
+    # parts dropped: O(1/x**6) for exp(x) at -oo, 1 + O(1/x**6) and -1 + O(1/x**6) for erf(x) at oo and -oo.
+    # Here a function with an essential singularity at the point has no formal power series (the series is
+    # an identity, which the zero series of exp(x) is not; docs/conventions.md)
+    assert fps(exp(x), x, -oo) == exp(x)
+    assert fps(erf(x), x, oo) == erf(x)
+    assert fps(erf(x), x, -oo) == erf(x)
     assert _same(_truncated(fps(atan(x), x, oo, full=True)),
                  -1/(5*x**5) + 1/(3*x**3) - 1/x + pi/2 + O(1/x**6, (x, oo)))
     assert _same(_truncated(fps(atan(x), x, -oo, full=True)),

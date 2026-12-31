@@ -178,6 +178,8 @@ function (see AGENTS.md).
 | [Real forms of complex solutions](#real-forms-of-complex-solutions) | sines and cosines for a real equation | none |
 | [Bessel and Whittaker functions of a rational argument](#bessel-and-whittaker-functions-of-a-rational-argument) | `besseli`, `besselk` of `sqrt(-f)` for a negative leading coefficient; `besselj(-nu)` or `bessely`; `M_{kappa, -mu}` or `W` as for `special_solutions`; gauge transformations with rational coefficients only | none |
 | [Floats in differential equations](#floats-in-differential-equations) | the rational numbers they store, the solution written back with floats | `nsimplify` the input |
+| [Formal power series at essential singularities](#formal-power-series-at-essential-singularities) | refused: the function unevaluated | `aseries` / `series` for the asymptotic expansion |
+| [Parameters in formal power series](#parameters-in-formal-power-series) | generic: `besselj(nu, x)` with `1/gamma(k/2 + nu + 1)`; the time limit `settings.timeout` | substitute the value first |
 | [Products of factors, in `dsolve`](#products-of-factors-in-dsolve) | solved when every factor with a derivative is, else `[]`; the zeros of the factors polynomial in `y`, not at poles | solve the factors one by one |
 | [Equations not linear in the leading derivative, in `dsolve_lie`](#equations-not-linear-in-the-leading-derivative) | every branch of the leading derivative, or `[]` | solve one branch `y' = g_k` |
 | [Integro-differential equations](#integro-differential-equations) | `[]` from the symmetry method | none |
@@ -6810,3 +6812,59 @@ undefined) where the difference is an integer. Where the difference is a
 known multiple of `k` at the point, the basis there needs logarithms and
 nothing is returned from that point. The isolated values of the
 parameters are left to the caller, as for `special_solutions`.
+
+## Formal power series (series round, task FPS)
+
+### Formal power series at essential singularities
+
+`fps(f, x, x0)` is an identity: the function equals its independent terms
+plus the sum of the coefficients times the powers of the local variable
+(`x - x0`, `x0 - x`, `1/x`). A function with an essential singularity at
+the point has no such series, and `fps` returns it unevaluated: any
+function of an argument which is not bounded at the point, except the
+logarithm and the inverse trigonometric and hyperbolic functions (whose
+expansions there are algebraic-logarithmic: `atan(x)` at `oo` is
+`pi/2 - 1/x + ...`), and any power whose exponent times the logarithm of
+its base is not bounded.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.functions import atan, erf, exp
+>>> from sympy_extras.series.formal import fps
+>>> x = Symbol('x')
+>>> fps(exp(-x), x, oo), fps(erf(x), x, oo)
+(exp(-x), erf(x))
+>>> fps(atan(x), x, oo).truncate(4)
+1/(3*x**3) - 1/x + pi/2 + O(x**(-4), (x, oo))
+
+```
+
+The reason: the limits of the derivatives of `exp(-1/w)` from the right
+are all 0, so that the hypergeometric algorithm found the zero series for
+`exp(-x)` at `oo` and the series `x` for `exp(-1/x) + x` at 0. The
+alternative, SymPy's, is the series of the asymptotic expansion along the
+real axis, the exponentially small part dropped (`1 + O(x**(-6))` for
+`erf(x)` at `oo`): right in Poincaré's sense on the real axis only, and
+not the series of the function in any sector of the complex plane. The
+asymptotic expansions with their exponential factors are those of
+`series` and `aseries`.
+
+### Parameters in formal power series
+
+The formula of the coefficients holds for the generic values of the
+parameters: `fps(besselj(nu, x))` has the coefficient
+`(-1)**(k/2)*2**(-k - nu)/(factorial(k/2)*gamma(k/2 + nu + 1))` of
+`x**(k + nu)` for an even `k` (0 for an odd one), which is 0 where `gamma`
+has a pole (`1/gamma` is entire),
+and `fps(hyper([a, b], [c], x))` the coefficient
+`rf(a, k)*rf(b, k)/(rf(c, k)*k!)`, refused for a `c` which is a known
+nonpositive integer but not split into cases for a symbolic one. The
+coefficients of the truncations which are products of rational functions
+of the parameters are kept as products (the rising factorials of
+`hyper([a, b], [c], x)` multiplied out and simplified took 46 s up to
+`x**12`). `fps` returns the function unevaluated when no formula is found
+within `settings.timeout` (scaled by `settings.time_scale`), each step of
+the hypergeometric algorithm (an equation, a recurrence solved) within a
+third of it. The alternative for a special value is to substitute it
+first: `fps(besselj(1, x))` is a series in odd powers of `x`.
+

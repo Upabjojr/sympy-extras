@@ -41,6 +41,29 @@ rational algorithm decline, where SymPy's formula treats it as linear and
 is wrong (``fps(1/(x**2 + x + 1))`` gave the series of ``1/(1 + x)``);
 ``truncate(None)`` gives the iterator, the other methods take no ``n=None``.
 
+Additions to SymPy's algorithm. The functions whose coefficients are no
+hypergeometric terms but known in closed form are read off tables, before
+the two algorithms: ``tan``, ``cot``, ``sec``, ``csc``, their hyperbolic
+counterparts, the squares of ``sec`` and ``csc`` and ``1/(exp(u) -+ 1)`` by
+the Bernoulli and Euler numbers (Laurent series included), ``log(cos(u))``
+and ``log(cosh(u))``, ``besselj`` and ``besseli`` of any order, ``hyper``,
+``lowergamma`` and ``uppergamma``, ``loggamma``, ``digamma`` and
+``polygamma`` at ``1 + u`` [DLMF]_, ``exp(a*exp(u))`` by the Bell
+polynomials, for ``u = c*x**m``; ``erf``, ``erfc``, ``erfi`` of ``a + c*x``
+by the Hermite polynomials; a function ``H(LambertW(u))`` by the
+Lagrange-Bürmann formula
+``[z**n] H(W(z)) = [w**(n - 1)] H'(w)*exp(-n*w)/n`` ([Comtet]_ 3.8),
+whose right-hand side is again a formal power series. When no simple
+differential equation is found, the *holonomic route* takes the
+differential equation of least order of the closure of the D-finite
+functions (:func:`~sympy_extras.integrals.dfinite.annihilators`, after
+[Chyzak]_) and solves its recurrence the same way. A function with an
+essential singularity at the point (``exp(-x)`` at ``oo``,
+``exp(-1/x)`` at 0) has no formal power series and is refused (SymPy
+returned the series with the exponentially small part dropped: the zero
+series of ``exp(-x)`` at ``oo``). ``fps`` returns within
+``settings.timeout``.
+
 Examples
 ========
 
@@ -64,7 +87,11 @@ References
 .. [Koepf] W. Koepf, Power series in computer algebra, Journal of
    Symbolic Computation 13 (1992) 581-603.
 .. [Comtet] L. Comtet, Advanced combinatorics, Reidel, 1974 (the
-   compositions by Bell polynomials).
+   compositions by Bell polynomials, the Lagrange-Bürmann formula).
+.. [DLMF] NIST Digital Library of Mathematical Functions, 4.19, 4.33,
+   5.7.3, 5.15.1, 8.7.1, 10.2.2, 10.25.2, 16.2.1, 24.2.
+.. [Chyzak] F. Chyzak, An extension of Zeilberger's fast algorithm to
+   general holonomic functions, Discrete Mathematics 217 (2000) 115-134.
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/series/formal.py, sympy/functions/combinatorial/numbers.py
@@ -931,21 +958,420 @@ def hyper_algorithm(f: Expr, x: Symbol, k: Symbol, order: int = 4) -> Optional[F
     >>> hyper_algorithm(exp(x), x, k)
     (Piecewise((1/factorial(k), Eq(Mod(k, 1), 0)), (0, True)), 1, 1)
     """
+    from sympy_extras._timeout import attempt
     from sympy_extras.core.function import Function
     g = Function('g')
     des: list[Expr] = []
-    for DE, i in simpleDE(f, x, g, order):
-        sol = solve_de(f, x, DE, i, g, k)
+    steps = simpleDE(f, x, g, order)
+    while True:
+        # (each step under a time limit: the equations of order 4 of atan(x)**2 took 24 s)
+        step = attempt(lambda: next(steps, None), _step_time(), native=True)
+        if step is None:
+            break
+        DE, i = step
+        sol = attempt(lambda: solve_de(f, x, DE, i, g, k), _step_time(), native=True)
         if sol is not None:
             return sol
         if not DE.free_symbols - {x} - f.free_symbols:
             des.append(DE)
+    # the holonomic route: the equation of least order in the closure of the terms, which simpleDE does not
+    # find for the Bessel functions and their products (the derivatives are not rationally independent)
+    holonomic = attempt(lambda: _holonomic_DE(f, x, g), _step_time(), native=True)
+    if holonomic is not None:
+        DE, i = holonomic
+        sol = attempt(lambda: solve_de(f, x, DE, i, g, k), _step_time(), native=True)
+        if sol is not None:
+            return sol
+        if not DE.free_symbols - {x} - f.free_symbols:
+            des.insert(0, DE)
     # nothing works: plain rsolve
     for DE in des:
-        sol = _solve_simple(f, x, DE, g, k)
+        sol = attempt(lambda: _solve_simple(f, x, DE, g, k), _step_time(), native=True)
         if sol is not None:
             return sol
     return None
+
+
+def _step_time() -> Optional[float]:
+    """The seconds given to one step of the hypergeometric algorithm (an
+    equation, a recurrence solved): a third of ``settings.timeout``."""
+    from sympy_extras.settings import settings
+    return None if settings.timeout is None else settings.timeout / 3
+
+
+def _holonomic_DE(f: Expr, x: Symbol, g: UndefinedFunction) -> Optional[tuple[Expr, int]]:
+    """The linear differential equation of least order with polynomial
+    coefficients which ``f`` satisfies in the closure of its terms
+    (:func:`~sympy_extras.integrals.dfinite.annihilators`: sums and products
+    of the exponential, trigonometric, hyperbolic, error, Bessel and Airy
+    functions and the logarithm of polynomial arguments, algebraic powers
+    of rational functions and the integrals of these), written in
+    ``g(x)``, with its order; ``None`` when ``f`` is not of this kind."""
+    from sympy_extras.integrals.dfinite import annihilators
+    found = annihilators(f, x, Dummy('t'))
+    if found is None:
+        return None
+    L = found[0]
+    gx = g(x)
+    return add(*[c * _derivative(gx, x, i) for i, c in enumerate(L.coefficients)]), L.order
+
+
+# ----------------------------------------------------------------------
+# the series of named functions (DLMF) and Lagrange inversion
+
+
+class _Family:
+    """The series ``constant + sum_{j >= first} term(j) x**(step*j +
+    offset)`` of a named function of ``c*x**m`` (``x > 0``), the
+    coefficients from the literature."""
+
+    __slots__ = ('term', 'j', 'first', 'step', 'offset', 'constant')
+
+    def __init__(self, term: Expr, j: Symbol, first: int, step: Expr, offset: Expr, constant: Expr) -> None:
+        self.term: Final[Expr] = term
+        self.j: Final[Symbol] = j
+        self.first: Final[int] = first
+        self.step: Final[Expr] = step
+        self.offset: Final[Expr] = offset
+        self.constant: Final[Expr] = constant
+
+    def scaled(self, factor: Expr, x: Symbol, power: Expr) -> _Family:
+        """The series times ``factor*x**power``."""
+        return _Family(self.term * factor, self.j, self.first, self.step, self.offset + power,
+                       self.constant * factor * x**power)
+
+
+def _monomial(u: Expr, x: Symbol) -> Optional[tuple[Expr, Rational]]:
+    """``(c, m)`` with ``u = c*x**m``, ``c`` free of ``x`` and ``m`` a
+    positive rational number; ``None`` for another argument."""
+    if not u.has(x):
+        return None
+    c, m = u.as_coeff_exponent(x)
+    if c.has(x) or not isinstance(m, Rational) or not m.is_positive or c == 0:
+        return None
+    if expand(c * x**m - u) != 0:
+        return None
+    return c, m
+
+
+def _nonpositive_integer(e: Expr) -> bool:
+    return isinstance(e, Integer) and int(e) <= 0
+
+
+def _trigonometric_family(F: Expr, kind: str, x: Symbol, j: Symbol) -> Optional[_Family]:
+    """The Laurent series of ``tan``, ``cot``, ``sec``, ``csc`` and their
+    hyperbolic counterparts of ``c*x**m`` with the Bernoulli and Euler
+    numbers (DLMF 4.19.3-4.19.6, 4.33.3-4.33.5): odd ones in the powers
+    ``(c*x**m)**(2*j - 1)``, ``sec`` and ``sech`` in ``(c*x**m)**(2*j)``;
+    the squares of ``sec``, ``csc``, ``sech`` and ``csch`` as derivatives
+    of ``tan``, ``-cot``, ``tanh`` and ``-coth``."""
+    from sympy_extras.functions.combinatorial.numbers import bernoulli, euler
+    found = _monomial(as_expr(F.args[0]), x)
+    if found is None:
+        return None
+    c, m = found
+    B = bernoulli(2 * j)
+    odd = c**(2 * j - 1) / factorial(2 * j)
+    terms: dict[str, tuple[Expr, int]] = {
+        'tan': ((-1)**(j - 1) * 4**j * (4**j - 1) * B * odd, 1),
+        'tanh': (4**j * (4**j - 1) * B * odd, 1),
+        'cot': ((-1)**j * 4**j * B * odd, 0),
+        'coth': (4**j * B * odd, 0),
+        'csc': ((-1)**(j + 1) * (4**j - 2) * B * odd, 0),
+        'csch': (-(4**j - 2) * B * odd, 0),
+    }
+    if kind in terms:
+        term, first = terms[kind]
+        return _Family(term, j, first, 2 * m, -m, _ZERO)
+    # the squares of sec, csc, sech, csch: the derivatives of tan, -cot, tanh, -coth in u = c*x**m
+    derivatives = {'sec2': 'tan', 'csc2': 'cot', 'sech2': 'tanh', 'csch2': 'coth'}
+    if kind in derivatives:
+        term, first = terms[derivatives[kind]]
+        sign = -1 if kind in ('csc2', 'csch2') else 1
+        return _Family(sign * term * (2 * j - 1) / c, j, first, 2 * m, -2 * m, _ZERO)
+    E = euler(2 * j) * c**(2 * j) / factorial(2 * j)
+    if kind == 'sec':
+        return _Family((-1)**j * E, j, 0, 2 * m, _ZERO, _ZERO)
+    if kind == 'sech':
+        return _Family(E, j, 0, 2 * m, _ZERO, _ZERO)
+    return None
+
+
+def _trigonometric_kind(F: Expr) -> Optional[str]:
+    """The name of the function of :func:`_trigonometric_family` which
+    ``F`` is, written as itself or as the reciprocal of its reciprocal."""
+    from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Csch, Sech, Sinh, Tanh
+    from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
+    direct: list[tuple[type[Basic], str]] = [(Tan, 'tan'), (Cot, 'cot'), (Sec, 'sec'), (Csc, 'csc'), (Tanh, 'tanh'),
+                                             (Coth, 'coth'), (Sech, 'sech'), (Csch, 'csch')]
+    reciprocal: list[tuple[type[Basic], str]] = [(Sin, 'csc'), (Cos, 'sec'), (Tan, 'cot'), (Cot, 'tan'), (Sinh, 'csch'),
+                                                 (Cosh, 'sech'), (Tanh, 'coth'), (Coth, 'tanh')]
+    if isinstance(F, Pow) and F.exp == -1:
+        for cls, name in reciprocal:
+            if isinstance(F.base, cls):
+                return name
+        return None
+    if isinstance(F, Pow) and F.exp in (2, -2):
+        squares: list[tuple[type[Basic], str]] = [(Sec, 'sec2'), (Csc, 'csc2'), (Sech, 'sech2'), (Csch, 'csch2')] \
+            if F.exp == 2 else [(Cos, 'sec2'), (Sin, 'csc2'), (Cosh, 'sech2'), (Sinh, 'csch2')]
+        for cls, name in squares:
+            if isinstance(F.base, cls):
+                return name
+        return None
+    for cls, name in direct:
+        if isinstance(F, cls):
+            return name
+    return None
+
+
+def _reciprocal_exponential_family(F: Expr, x: Symbol, j: Symbol) -> Optional[_Family]:
+    """``1/(exp(c*x**m) - 1)`` (the Bernoulli numbers, DLMF 24.2.1) and
+    ``1/(exp(c*x**m) + 1)`` (``1/(e**t - 1) - 2/(e**(2*t) - 1)``)."""
+    from sympy_extras.functions.combinatorial.numbers import bernoulli
+    from sympy_extras.functions.elementary.exponential import Exp
+    if not (isinstance(F, Pow) and F.exp == -1 and isinstance(F.base, Add)):
+        return None
+    constant, rest = _coeff_add(F.base, [x])
+    if len(rest) != 1 or constant not in (1, -1) or not isinstance(rest[0], Exp):
+        return None
+    found = _monomial(as_expr(rest[0].args[0]), x)
+    if found is None:
+        return None
+    c, m = found
+    odd = bernoulli(2 * j) * c**(2 * j - 1) / factorial(2 * j)
+    if constant == -1:
+        return _Family(odd, j, 0, 2 * m, -m, Rational(-1, 2))
+    return _Family((1 - 4**j) * odd, j, 1, 2 * m, -m, Rational(1, 2))
+
+
+def _error_function_family(F: Expr, x: Symbol, j: Symbol) -> Optional[_Family]:
+    """The Taylor series of ``erf``, ``erfc`` and ``erfi`` of ``a + c*x``
+    with ``a != 0`` by the Hermite polynomials (the derivatives of
+    ``exp(-z**2)``, DLMF 7.10.1 and 18.5.5): the coefficients satisfy a
+    recurrence of three terms, which the hypergeometric algorithm does
+    not solve. At ``a = 0`` (``c*x**m``) that algorithm gives a nicer
+    formula and ``None`` is returned."""
+    from sympy_extras.core.numbers import I, pi
+    from sympy_extras.functions.elementary.exponential import exp
+    from sympy_extras.core.power import sqrt
+    from sympy_extras.functions.special.error_functions import Erf, Erfc, Erfi, erf, erfc, erfi
+    from sympy_extras.functions.special.polynomials import hermite
+    if not isinstance(F, (Erf, Erfc, Erfi)) or len(F.args) != 1:
+        return None
+    u = as_expr(F.args[0])
+    c = u.diff(x)
+    a = u.subs(x, _ZERO)
+    if c.has(x) or c == 0 or a == 0 or a.has(x) or expand(u - c * x - a) != 0:
+        return None
+    # d**n/dz**n exp(-z**2) = (-1)**n*H_n(z)*exp(-z**2), d**n/dz**n exp(z**2) = (-I)**n*H_n(I*z)*exp(z**2)
+    n = j - 1
+    if isinstance(F, Erfi):
+        derivative = (-I)**n * hermite(n, I * a) * exp(a**2)
+    else:
+        derivative = (-1)**n * hermite(n, a) * exp(-a**2)
+    sign = -1 if isinstance(F, Erfc) else 1
+    term = sign * 2 / sqrt(pi) * derivative * c**j / factorial(j)
+    value = erf(a) if isinstance(F, Erf) else erfc(a) if isinstance(F, Erfc) else erfi(a)
+    return _Family(term, j, 1, _ONE, _ZERO, value)
+
+
+def _touchard_family(F: Expr, x: Symbol, j: Symbol) -> Optional[_Family]:
+    """The series of ``exp(a*exp(u))``, ``u = c*x**m``, by the Bell
+    (Touchard) polynomials: ``exp(a*(exp(u) - 1)) = sum B_j(a) u**j/j!``
+    (Comtet 3.3); ``exp(exp(x) - 1)`` has the coefficients
+    ``bell(k)/k!``. A recurrence with a sum over all the earlier terms,
+    out of reach of the hypergeometric algorithm."""
+    from sympy_extras.functions.combinatorial.numbers import bell
+    from sympy_extras.functions.elementary.exponential import Exp, exp
+    if not isinstance(F, Exp):
+        return None
+    inner = [t for t in factors_of(as_expr(F.args[0])) if isinstance(t, Exp)]
+    if len(inner) != 1:
+        return None
+    a = as_expr(F.args[0]) / inner[0]
+    found = _monomial(as_expr(inner[0].args[0]), x)
+    if found is None or a.has(x) or a == 0:
+        return None
+    c, m = found
+    return _Family(exp(a) * bell(j, a) * c**j / factorial(j), j, 0, m, _ZERO, _ZERO)
+
+
+def _family(F: Expr, x: Symbol) -> Optional[_Family]:
+    """The series of the named function ``F`` of ``c*x**m`` (``x > 0``):
+    the Bernoulli and Euler families, the Bessel functions ``J`` and
+    ``I`` of any order (DLMF 10.2.2, 10.25.2), ``hyper`` (16.2.1), the
+    incomplete gamma functions (8.7.1, 8.4.15 generic ``a``), ``log`` of
+    ``cos`` and ``cosh`` (4.19.4 integrated), ``loggamma``, ``digamma``
+    and ``polygamma`` at ``1 + c*x**m`` (5.7.3, 5.15.1), ``erf``, ``erfc``
+    and ``erfi`` of ``a + c*x`` (Hermite polynomials), ``exp(a*exp(u))``
+    (Bell polynomials); ``None`` for another function."""
+    from sympy_extras.core.numbers import EulerGamma
+    from sympy_extras.functions.combinatorial.numbers import bernoulli
+    from sympy_extras.functions.elementary.hyperbolic import Cosh
+    from sympy_extras.functions.elementary.trigonometric import Cos
+    from sympy_extras.functions.special.bessel import BesselI, BesselJ
+    from sympy_extras.functions.special.gamma_functions import LogGamma, LowerGamma, PolyGamma, UpperGamma, gamma
+    from sympy_extras.functions.special.hyper import Hyper
+    from sympy_extras.functions.special.zeta_functions import zeta
+    j = Dummy('j', integer=True, nonnegative=True)
+    kind = _trigonometric_kind(F)
+    if kind is not None:
+        return _trigonometric_family(F.base if isinstance(F, Pow) else F, kind, x, j)
+    family = _reciprocal_exponential_family(F, x, j)
+    if family is not None:
+        return family
+    if isinstance(F, (BesselJ, BesselI)):
+        nu, u = as_expr(F.args[0]), as_expr(F.args[1])
+        found = _monomial(u, x)
+        if found is None or nu.has(x) or _nonpositive_integer(nu) and nu != 0:
+            return None
+        c, m = found
+        sign: Expr = (-1)**j if isinstance(F, BesselJ) else _ONE
+        return _Family(sign * (c / 2)**(2 * j + nu) / (factorial(j) * gamma(j + nu + 1)), j, 0, 2 * m, m * nu, _ZERO)
+    family = _error_function_family(F, x, j)
+    if family is not None:
+        return family
+    family = _touchard_family(F, x, j)
+    if family is not None:
+        return family
+    if isinstance(F, Hyper):
+        found = _monomial(F.argument, x)
+        if found is None or any(p.has(x) for p in F.ap + F.bq) or any(_nonpositive_integer(b) for b in F.bq):
+            return None
+        c, m = found
+        term = c**j / factorial(j) * mul(*[rf(a, j) for a in F.ap]) / mul(*[rf(b, j) for b in F.bq])
+        return _Family(term, j, 0, m, _ZERO, _ZERO)
+    if isinstance(F, (LowerGamma, UpperGamma)):
+        a, u = as_expr(F.args[0]), as_expr(F.args[1])
+        found = _monomial(u, x)
+        if found is None or a.has(x) or _nonpositive_integer(a) or a.is_integer is True and a.is_nonpositive is True:
+            return None
+        c, m = found
+        lower = _Family((-1)**j * c**(a + j) / (factorial(j) * (a + j)), j, 0, m, m * a, _ZERO)
+        if isinstance(F, LowerGamma):
+            return lower
+        return _Family(-lower.term, j, 0, m, m * a, gamma(a))
+    if isinstance(F, Log) and len(F.args) == 1 and isinstance(F.args[0], (Cos, Cosh)):
+        found = _monomial(as_expr(F.args[0].args[0]), x)
+        if found is None:
+            return None
+        c, m = found
+        sign = (-1)**j if isinstance(F.args[0], Cos) else _ONE
+        term = sign * 2**(2 * j - 1) * (4**j - 1) * bernoulli(2 * j) * c**(2 * j) / (j * factorial(2 * j))
+        return _Family(term, j, 1, 2 * m, _ZERO, _ZERO)
+    if isinstance(F, (LogGamma, PolyGamma)):
+        found = _monomial(as_expr(F.args[-1]) - 1, x)
+        if found is None:
+            return None
+        c, m = found
+        if isinstance(F, LogGamma):
+            return _Family((-1)**j * zeta(j) * c**j / j, j, 2, m, _ZERO, -EulerGamma * c * x**m)
+        n = as_expr(F.args[0])
+        if not isinstance(n, Integer) or int(n) < 0:
+            return None
+        if int(n) == 0:
+            return _Family((-1)**(j + 1) * zeta(j + 1) * c**j, j, 1, m, _ZERO, -EulerGamma)
+        return _Family((-1)**(n + j + 1) * factorial(n + j) * zeta(n + j + 1) * c**j / factorial(j), j, 0, m, _ZERO, _ZERO)
+    return None
+
+
+def _lagrange_family(f: Expr, x: Symbol) -> Optional[_Family]:
+    """The series of ``f = H(W(c*x**m))``, ``W`` the principal branch of
+    the Lambert function, by the Lagrange-Bürmann formula: ``W`` is the
+    inverse of ``w*exp(w)``, so that ``[z**n] H(W(z)) = [w**(n - 1)]
+    H'(w)*exp(-n*w)/n`` for ``n >= 1`` [Comtet]_ (Theorem 3.8A), the
+    coefficient by the formal power series of ``H'(w)*exp(-n*w)`` with a
+    symbolic ``n``; ``None`` when that has no formula valid from ``n = 1``
+    on."""
+    from sympy_extras.functions.elementary.exponential import LambertW, exp
+    nodes = [a for a in f.atoms(LambertW) if isinstance(a, LambertW)]
+    if len(nodes) != 1 or len(nodes[0].args) != 1:
+        return None
+    W = nodes[0]
+    found = _monomial(as_expr(W.args[0]), x)
+    if found is None:
+        return None
+    c, m = found
+    w = Dummy('w')
+    rule: dict[Basic, Basic] = {W: w}
+    H = as_expr(f.xreplace(rule))
+    if H.has(x):
+        return None
+    n = Dummy('n', integer=True, positive=True)
+    inner = compute_fps(H.diff(w) * exp(-n * w), w)
+    if inner is None:
+        return None
+    ak, xk, ind = inner
+    if xk.formula.subs(xk.variables[0], ak.variables[0]) != w**ak.variables[0]:
+        return None
+    start = _as_int(ak.start)
+    if start is None:
+        return None
+    kk = ak.variables[0]
+    from sympy_extras.polys.polytools import cancel
+    # the coefficients below the start of the formula are in ind: the formula must give them too
+    for i in range(start):
+        if cancel(expand(ind).coeff(w, i) - ak.formula.subs(kk, i)) != 0:
+            return None
+    if cancel(expand(ind) - add(*[expand(ind).coeff(w, i) * w**i for i in range(start)])) != 0:
+        return None
+    j = Dummy('j', integer=True, positive=True)
+    term = c**j * ak.formula.subs(kk, j - 1).subs(n, j) / j
+    return _Family(term, j, 1, m, _ZERO, H.subs(w, 0))
+
+
+def _named_series(f: Expr, x: Symbol, k: Symbol) -> Optional[tuple[Formula, Expr]]:
+    """The formula of the coefficients of ``f = C*x**p*F(c*x**m)``, ``F``
+    a named function of :func:`_family` (or ``H(W(...))``,
+    :func:`_lagrange_family`): ``((formula, independent terms, first
+    index), power)``, the coefficient of ``x**(k + power)`` (the
+    independent terms divided by ``x**power``)."""
+    from sympy_extras.core.mod import mod
+    from sympy_extras.functions.elementary.exponential import LambertW
+    family: Optional[_Family] = None
+    if f.has(LambertW):
+        family = _lagrange_family(f, x)
+    else:
+        constant: list[Expr] = []
+        power: Expr = _ZERO
+        named: list[Expr] = []
+        for p in factors_of(f):
+            if not p.has(x):
+                constant.append(p)
+            elif p == x:
+                power = power + 1
+            elif isinstance(p, Pow) and p.base == x and not p.exp.has(x):
+                power = power + p.exp
+            else:
+                named.append(p)
+        if len(named) == 1:
+            found = _family(named[0], x)
+            if found is not None:
+                family = found.scaled(mul(*constant), x, power)
+    if family is None or not isinstance(family.step, Integer):
+        return None
+    M = int(family.step)
+    offset = expand(family.offset + M * family.first)
+    rest: Expr
+    if isinstance(offset, Integer):
+        shift, rest = int(offset), _ZERO
+    elif isinstance(offset, Rational):
+        shift = int(floor(offset))
+        rest = offset - shift
+    else:
+        numeric, _ = _coeff_add(offset, list(offset.free_symbols))
+        shift = int(numeric) if isinstance(numeric, Integer) else 0
+        rest = offset - shift
+    # the coefficient of x**(k + rest): term(j) at k = M*(j - first) + shift
+    j = family.j
+    at_k = family.term.subs(j, (k - shift) / M + family.first)
+    formula: Expr = at_k if M == 1 else piecewise((at_k, eq(mod(k, M), mod(Integer(shift), M))), (_ZERO, true))
+    ind = expand(family.constant / x**rest) if not _is_zero(family.constant) else _ZERO
+    start = shift
+    if shift < 0:
+        ind = ind + add(*[formula.subs(k, Integer(i)) * x**i for i in range(shift, 0)])
+        start = 0
+    return (formula, ind, Integer(start)), rest
 
 
 # ----------------------------------------------------------------------
@@ -989,6 +1415,51 @@ def _is_singular_term(t: Expr, x: Symbol) -> bool:
         if base.has(x) and base != x:
             return False
     return True
+
+
+def _tame_at_infinity(e: Basic) -> bool:
+    """Whether the function ``e`` has an algebraic-logarithmic expansion
+    where its argument tends to infinity (the logarithm and the inverse
+    trigonometric and hyperbolic functions); any other function of an
+    unbounded argument has an essential singularity there (``exp``,
+    ``sin``, ``erfc``, the Bessel functions, ``gamma``, ...)."""
+    from sympy_extras.functions.elementary.hyperbolic import Acosh, Acoth, Acsch, Asech, Asinh, Atanh
+    from sympy_extras.functions.elementary.trigonometric import Acos, Acot, Acsc, Asec, Asin, Atan
+    return isinstance(e, (Log, Atan, Acot, Asin, Acos, Asec, Acsc, Asinh, Acosh, Atanh, Acoth, Asech, Acsch))
+
+
+def _bounded_at_zero(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` has a finite limit as ``x`` tends to 0 from the right
+    (a polynomial at once; ``False`` when the limit is not found)."""
+    if not e.has(x) or e.is_polynomial(x):
+        return True
+    if e.is_rational_function(x):
+        from sympy_extras.polys.polytools import cancel
+        numerator, denominator = cancel(e).as_numer_denom()
+        if denominator.subs(x, 0) != 0:
+            return True
+    return _limit_right(e, x) is not None
+
+
+def _essential_singularity(f: Expr, x: Symbol) -> bool:
+    """Whether ``f`` may have an essential singularity at ``x = 0`` from the
+    right: a function, or a power with an exponent in ``x``, whose argument
+    is not bounded there, outside the functions of
+    :func:`_tame_at_infinity`. Its exponentially small part is no power
+    series: the limits of the derivatives of ``exp(-1/x)`` from the right
+    are all 0, and its "series" would be zero (a series is refused then)."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.function import Application
+    from sympy_extras.functions.elementary.exponential import log
+    for node in preorder_traversal(f):
+        if isinstance(node, Pow):
+            if node.exp.has(x) and not _bounded_at_zero(node.exp * log(node.base), x):
+                return True
+        elif isinstance(node, Application) and not isinstance(node, AppliedUndef) and not _tame_at_infinity(node):
+            for a in node.args:
+                if isinstance(a, Expr) and a.has(x) and not _bounded_at_zero(a, x):
+                    return True
+    return False
 
 
 def _power_factor(f: Expr, x: Symbol) -> bool:
@@ -1130,6 +1601,9 @@ def _compute_fps(f: Expr, x: Symbol, x0: Expr, dir: Expr, hyper: bool, order: in
             return _as_formula_seq(ak_seq), xk_found, sum_ind
         return None
 
+    if _essential_singularity(f, x):
+        return None
+
     # the symbolic factor, if any, comes out of the function
     syms = f.free_symbols - {x}
     # (only the powers of x and what is free of x: SymPy takes exp(b*x) out too, and the "series" of
@@ -1145,7 +1619,11 @@ def _compute_fps(f: Expr, x: Symbol, x0: Expr, dir: Expr, hyper: bool, order: in
     formula: Optional[Formula] = None
     # from here on x0 = 0 and dir = 1
     k = Dummy('k')
-    if rational:
+    named = _named_series(f, x, k)
+    if named is not None:
+        formula, power = named
+        symb = symb * x**power
+    if formula is None and rational:
         formula = rational_algorithm(f, x, k, order, full)
         if formula is None and not full and hyper and not f.has(*syms):
             formula = _split_denominators(f, x, k, order)
@@ -1207,7 +1685,12 @@ def compute_fps(f: ExprLike, x: Symbol, x0: ExprLike = 0, dir: Union[int, str, E
     fe = to_expr(f)
     if not fe.has(x):
         return None
-    return _compute_fps(fe, x, to_expr(x0), _direction(dir), hyper, order, rational, full)
+    from sympy_extras._timeout import attempt
+    from sympy_extras.settings import settings
+    point, side = to_expr(x0), _direction(dir)
+    # (within the time limit: besselk(0, x), which has no formal power series, took a minute to be refused)
+    return attempt(lambda: _compute_fps(fe, x, point, side, hyper, order, rational, full), settings.timeout,
+                   native=True)
 
 
 # PORTED FROM SYMPY: sympy/series/formal.py:Coeff
@@ -1271,6 +1754,39 @@ def _bell_incomplete_poly(n: int, k: int, values: Sequence[Expr], memo: dict[tup
     return result
 
 
+def _simplified_coefficient(c: Expr) -> Expr:
+    """The coefficient simplified, except a product of rational functions of
+    the parameters, which is kept as it is: simplify multiplied out the
+    rising factorials of ``hyper([a, b], [c], x)``, and its terms up to
+    ``x**12`` took 46 s."""
+    if c.free_symbols and isinstance(c, Mul) and c.is_rational_function():
+        return c
+    return c.simplify()
+
+
+#: the most terms of a finite sum added one by one
+_UNROLL_LIMIT: Final[int] = 200
+
+
+def _unrolled(e: Expr) -> Expr:
+    """``e`` with its sums of an integer number of terms written out, the
+    inner ones first: the coefficient of a d'Alembertian solution at an
+    index is a number, where the summation of the nested sums gave
+    ``lerchphi(-1, 1, 2)/2 + log(2)/2 + 1/2`` for the 1 of ``atan(x)**2``."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    if not e.has(Sum):
+        return e
+    if isinstance(e, Sum) and len(e.limits) == 1:
+        i, lo, hi = e.limits[0]
+        if isinstance(lo, Integer) and isinstance(hi, Integer) and int(hi) - int(lo) < _UNROLL_LIMIT:
+            return add(*[_unrolled(e.function.subs(i, Integer(v))) for v in range(int(lo), int(hi) + 1)])
+        return Sum(_unrolled(e.function), (i, lo, hi))
+    if not e.args:
+        return e
+    rebuilt = e._rebuild(tuple(_unrolled(a) if isinstance(a, Expr) else a for a in e.args))
+    return as_expr(rebuilt)
+
+
 def bell_incomplete(n: int, k: int, values: Sequence[Expr]) -> Expr:
     """The incomplete (partial) Bell polynomial ``B_{n,k}(x_1, x_2, ...)``
     at ``values`` (SymPy's ``bell(n, k, values)``).
@@ -1306,6 +1822,9 @@ class FormalPowerSeries(SeriesBase):
     """
 
     __slots__ = ('_function', '_x', '_x0', '_dir', '_ak', '_xk', '_ind')
+    #: above that of the expressions (SymPy's SeriesBase), so that ``a*s`` and ``a - s`` are series too: they were
+    #: products and sums of a symbol and a series, ``a*fps(exp(x)) - fps(cos(x))`` no series
+    _op_priority: float = 11.0
 
     def __init__(self, function: ExprLike, x: Symbol, x0: ExprLike, dir: ExprLike,
                  terms: Union[SeriesTerms, Tuple]) -> None:
@@ -1543,7 +2062,7 @@ class FormalPowerSeries(SeriesBase):
         from sympy_extras.simplify.radsimp import collect
         try:
             pt_xk = self._xk.coeff(pt)
-            pt_ak = self._ak.coeff(pt).simplify()  # the coefficients simplified
+            pt_ak = _simplified_coefficient(_unrolled(self._ak.coeff(pt)))
         except IndexError:
             term: Expr = _ZERO
         else:
@@ -2123,6 +2642,19 @@ def fps(f: ExprLike, x: Optional[Symbol] = None, x0: ExprLike = 0, dir: Union[in
     x - x**3/3 + x**5/5 + O(x**6)
     >>> fps(x**n*sin(x**2), x).truncate(8)
     -x**(n + 6)/6 + x**(n + 2) + O(x**(n + 8), x)
+
+    Coefficients by Bernoulli numbers, by the Lagrange-Bürmann formula, and
+    a refusal at an essential singularity (the series would only be that of
+    an asymptotic expansion along the real axis, see docs/conventions.md):
+
+    >>> from sympy_extras.functions import exp, lambertw, tan
+    >>> s = fps(tan(x))
+    >>> s.truncate(8)
+    x + x**3/3 + 2*x**5/15 + 17*x**7/315 + O(x**8)
+    >>> fps(lambertw(x)).truncate(5)
+    x - x**2 + 3*x**3/2 - 8*x**4/3 + O(x**5)
+    >>> fps(exp(-x), x, oo)
+    exp(-x)
     """
     fe = to_expr(f)
     if x is None:
