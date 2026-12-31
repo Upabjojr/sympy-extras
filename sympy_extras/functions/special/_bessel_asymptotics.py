@@ -420,14 +420,18 @@ def _struve_tail(nu: Expr, z: Expr, count: int, x: Symbol, modified: bool) -> Ex
     """``struveh - bessely`` (or ``struvel - besseli``) to ``count`` terms
     ([DLMF]_ 11.6.1, 11.6.2)."""
     from .gamma_functions import gamma
+    # (a symbolic order: the power (z/2)**(nu - 1) a factor, the order term relative to it)
+    symbolic = bool(nu.free_symbols)
     terms: list[Expr] = []
     for k in range(count):
         upper = add(nu, HALF, Integer(-k))
         if upper.is_integer is True and upper.is_nonpositive is True:
             continue  # 1/gamma at a pole
         sign = Integer((-1)**(k + 1)) if modified else ONE
-        terms.append(mul(sign, gamma(add(Integer(k), HALF)), pow(mul(z, HALF), add(nu, Integer(-2 * k - 1))),
-                         div(ONE, mul(pi, gamma(upper)))))
+        power = pow(mul(z, HALF), Integer(-2 * k)) if symbolic else pow(mul(z, HALF), add(nu, Integer(-2 * k - 1)))
+        terms.append(mul(sign, gamma(add(Integer(k), HALF)), power, div(ONE, mul(pi, gamma(upper)))))
+    if symbolic:
+        return mul(pow(mul(z, HALF), sub(nu, ONE)), add(*terms, _order(pow(z, Integer(-2 * count)), x)))
     return add(*terms, _order(pow(z, add(nu, Integer(-2 * count - 1))), x))
 
 

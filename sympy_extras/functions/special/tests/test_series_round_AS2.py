@@ -246,3 +246,13 @@ def test_limits_through_the_confluent_tails() -> None:
     value = numeric_value(found, 80)
     assert value is not None
     assert abs(mpmath.mpc(value) - mpmath.sqrt(2/mpmath.pi)*mpmath.exp(-1j*mpmath.pi/4)) < 1e-12
+
+
+def test_struve_with_a_symbolic_order() -> None:
+    # (z/2)**(nu - 1) is a factor of the tail: the order term relative to it (was a TypeError in the series)
+    order = Symbol('order')
+    s = struveh(order, x).series(x, oo, 3)
+    assert s.has(Order)
+    value = numeric_value(_truncated(s).xreplace({order: Rational(5, 4), x: Integer(100)}), 80)
+    assert value is not None
+    assert abs(mpmath.mpc(value) - mpmath.struveh(1.25, 100)) < 1e-6
