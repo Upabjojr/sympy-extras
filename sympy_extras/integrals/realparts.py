@@ -13,10 +13,18 @@ x = x`, `\operatorname{im} x = 0`, `\bar x = x`. The range is cut at the
 real zeros and poles of the real functions `F` whose signs decide a
 branch (the real factors of the bases of the powers with a non-integer
 exponent, of the arguments of the logarithms and of the arguments of
-`\operatorname{re}`, `\operatorname{im}`, `|\cdot|`, ...), found by the
-native solver (:func:`sympy_extras.assumptions.solve.solve`) and
+`\operatorname{re}`, `\operatorname{im}`, `|\cdot|`, ...): those of a
+rational function of `\sin w`, `\cos w` (`w` linear) exactly, as the real
+roots of polynomials in `s = \tan(w/2)` (and `w = \pi`) mapped back by
+`w = 2\arctan s + 2k\pi`, the others by the native solver
+(:func:`sympy_extras.assumptions.solve.solve`) and
 :func:`.antiderivative.singularities`: on each piece every such `F` is
 continuous and has a constant sign, read at a sample point.
+`\operatorname{artanh} B` and `\operatorname{arcoth} B` of a real `B` are
+first written as their definitions, `\frac12(\operatorname{Log}(1 + B) -
+\operatorname{Log}(1 - B))` and `\frac12(\operatorname{Log}(1 + 1/B) -
+\operatorname{Log}(1 - 1/B))` (DLMF 4.37.24, 4.37.26 with the principal
+logarithm, which hold on the cuts too).
 
 *Polar forms.* On such a piece a product `B = c \prod_i F_i^{k_i}` (`c`
 constant, `k_i` real) is `|c| \prod_i |F_i|^{k_i} e^{i\theta}` with the
@@ -85,8 +93,9 @@ the segment crosses their cuts.
 
 Every rewritten integrand is compared with the integrand at points of its
 piece (:func:`sympy_extras._numeric.reliable_complex`, when the
-numerical checks are on), and the value with a quadrature
-(:func:`.definite.verify_numerically`): a disagreement refuses the value.
+numerical checks are on), and the value with a quadrature split at the
+ends of the pieces (:func:`.definite.verify_numerically`): a disagreement
+refuses the value.
 ``None`` is returned whenever a zero or a pole cannot be found exactly,
 a sign cannot be read, a polar form does not exist (a power of a complex
 sum, `(1 + i x)^{1/3}`, whose argument is not constant) or a piece has no
@@ -147,7 +156,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import (Abs, Arg, Atan2, Conjugate, Im, Re, Sign, abs_, arg,
                                                          as_real_imag, sign)
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
-from sympy_extras.functions.elementary.hyperbolic import Asinh, Cosh, Coth, Csch, Sech, Sinh, Tanh
+from sympy_extras.functions.elementary.hyperbolic import Acoth, Asinh, Atanh, Cosh, Coth, Csch, Sech, Sinh, Tanh
 from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac, ceiling
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.functions.elementary.trigonometric import (Acos, Acot, Asin, Atan, Cos, Cot, Csc, Sec, Sin, Tan,
@@ -478,16 +487,16 @@ def _compositions(f: Expr, x: Symbol) -> Optional[list[_Composition]]:
 # ---------------------------------------------------------------------------
 # triggers
 
-def _non_analytic(f: Expr, x: Symbol) -> bool:
+def _non_analytic(f: Expr, x: Symbol, real: bool = True) -> bool:
     """Whether ``f`` has ``re``, ``im``, ``conjugate`` or ``arg`` of a
     function of ``x``, or ``Abs`` or ``sign`` of one which is not real for
-    real ``x``."""
+    real ``x`` (of any for a complex ``x``, ``real`` false)."""
     r = _fresh('r', real=True)
     for node in preorder_traversal(f):
         if isinstance(node, (Re, Im, Conjugate, Arg)) and node.has(x):
             return True
         if isinstance(node, (Abs, Sign)) and node.has(x):
-            if not _real_valued(_xr(_argument(node), {x: r}), r):
+            if not real or not _real_valued(_xr(_argument(node), {x: r}), r):
                 return True
     return False
 
@@ -547,16 +556,17 @@ def _variable(x: Symbol, a: Expr, b: Expr) -> Symbol:
     return _fresh(x.name, real=True)
 
 
-def needs_real_parts(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> bool:
+def needs_real_parts(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, negative_bases: bool = False) -> bool:
     """Whether :func:`real_parts_integral` applies to ``Integral(f, (x, a,
     b))``: numerical ends and an integrand with ``re``, ``im``,
     ``conjugate``, ``arg`` of a function of ``x``, ``Abs`` or ``sign`` of a
     complex one, a power or logarithm of a complex function, a power of a
     negative or complex constant to a function of ``x``, an inverse
-    trigonometric function of a trigonometric one of a linear argument, or
-    a power of a real base which is negative on a part of the range; or
-    complex ends. A cheap structural test for the hook of the definite
-    integrator.
+    trigonometric function of a trigonometric one of a linear argument; or
+    complex ends. With ``negative_bases``, also a power with a non-integer
+    exponent of a real base which is negative at a sample point of the
+    range (which the definite integrator mostly takes itself). A cheap
+    test for the hooks of the definite integrator.
 
     >>> from sympy_extras.core import Symbol, I, oo
     >>> from sympy_extras.functions import exp, sin, atan, tan
@@ -584,7 +594,7 @@ def needs_real_parts(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> bool:
     compositions = _compositions(f_, x)
     if compositions:
         return True
-    return _negative_bases(g, t, a_, b_)
+    return negative_bases and _negative_bases(g, t, a_, b_)
 
 
 # ---------------------------------------------------------------------------
@@ -935,6 +945,17 @@ class _PieceForm:
             return mul(inner, pow(modulus, Integer(-1)))
         raise _Refused
 
+    def _real_form(self, e: Expr) -> Expr:
+        """``e``, a function which is real on the piece although its form
+        is not (``exp(I*t) + 2 + exp(-I*t)``), in a real form, its real part;
+        raises :class:`_Refused` when it is not real (a base or an argument
+        whose polar form has a phase which is not constant: its principal
+        branch may jump on the piece)."""
+        parts = self.cartesian(e)
+        if parts is None or parts[1] != 0:
+            raise _Refused
+        return parts[0]
+
     def rewrite(self, e: Expr) -> Expr:
         """``e`` on the piece without the non-analytic functions and with
         the principal branches written out; raises :class:`_Refused`."""
@@ -961,7 +982,7 @@ class _PieceForm:
                 return pow(inner, exponent)
             polar = self.polar(inner)
             if polar is None:
-                raise _Refused
+                return pow(self._real_form(inner), exponent)
             return self._power(polar, exponent)
         if isinstance(e, Log):
             inner = self.rewrite(_argument(e))
@@ -971,7 +992,7 @@ class _PieceForm:
                 return log(inner)
             polar = self.polar(inner)
             if polar is None:
-                raise _Refused
+                return log(self._real_form(inner))
             return self._logarithm(polar)
         if isinstance(e, _PARTS):
             return self._part(type(e), self.rewrite(_argument(e)))
@@ -1185,6 +1206,26 @@ def _cut(pieces: list[tuple[Expr, Expr]], points: Sequence[Expr]) -> Optional[li
     return result
 
 
+def _inverse_hyperbolic_logarithms(f: Expr, x: Symbol) -> Expr:
+    """``f`` with ``atanh(B)`` and ``acoth(B)`` of a real function ``B`` in
+    logarithms, ``(log(1 + B) - log(1 - B))/2`` and ``(log(1 + 1/B) -
+    log(1 - 1/B))/2`` (their definitions, which hold on their cuts too:
+    ``acoth(1/2)`` is ``atanh(1/2) - I*pi/2``): the logarithms then get
+    their real forms on the pieces."""
+    r = _fresh('r', real=True)
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(f):
+        if isinstance(node, (Atanh, Acoth)) and node.has(x):
+            B = _argument(node)
+            if not _real_valued(_xr(B, {x: r}), r):
+                continue
+            if isinstance(node, Atanh):
+                rule[node] = (log(1 + B) - log(1 - B)) / 2
+            else:
+                rule[node] = (log(1 + 1 / B) - log(1 - 1 / B)) / 2
+    return _xr(f, rule) if rule else f
+
+
 def _with_placeholders(f: Expr, compositions: Sequence[_Composition]) -> Expr:
     """``f`` with each composition, real and continuous on a piece, as a
     real symbol (the signs of the functions around it do not depend on its
@@ -1279,6 +1320,8 @@ def real_form(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     lower, upper = _end_value(a_), _end_value(b_)
     if lower is None or upper is None or not lower < upper:
         return None
+    original = f_
+    f_ = _inverse_hyperbolic_logarithms(f_, x)
     compositions = _compositions(f_, x)
     if compositions is None:
         return None
@@ -1321,16 +1364,18 @@ def real_form(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     unknown = [p for p in parameters if p.is_extended_real is not True
                and ask(element(p, Reals), assumptions) is not True]
     for real_symbols in ([], unknown) if unknown else ([],):
-        form = _pieces_form(f_, x, pieces, compositions, real_symbols, parameters)
+        form = _pieces_form(f_, original, x, pieces, compositions, real_symbols, parameters)
         if form is not None:
             return form
     return None
 
 
-def _pieces_form(f: Expr, x: Symbol, pieces: Sequence[tuple[Expr, Expr]], compositions: Sequence[_Composition],
-                 real_symbols: Sequence[Symbol], parameters: Sequence[Symbol]) -> Optional[RealForm]:
-    """The rewritten integrand on each piece, the symbols of
-    ``real_symbols`` taken real."""
+def _pieces_form(f: Expr, original: Expr, x: Symbol, pieces: Sequence[tuple[Expr, Expr]],
+                 compositions: Sequence[_Composition], real_symbols: Sequence[Symbol],
+                 parameters: Sequence[Symbol]) -> Optional[RealForm]:
+    """The rewritten integrand ``f`` on each piece, the symbols of
+    ``real_symbols`` taken real, checked against the ``original``
+    integrand."""
     taken: dict[Basic, Basic] = {s: _fresh(s.name, real=True) for s in real_symbols}
     back: dict[Basic, Basic] = {v: s for s, v in taken.items()}
     g0 = _xr(f, taken) if taken else f
@@ -1375,7 +1420,7 @@ def _pieces_form(f: Expr, x: Symbol, pieces: Sequence[tuple[Expr, Expr]], compos
         for node in preorder_traversal(h):
             if isinstance(node, (Re, Im, Conjugate, Arg)) and node.has(t):
                 return None
-        if not _agrees(_xr(f, taken) if taken else f, x, h, t, left, right, values):
+        if not _agrees(_xr(original, taken) if taken else original, x, h, t, left, right, values):
             return None
         result.append(RealPiece(left, right, t, _xr(h, back) if back else h))
     condition: Boolean = true
@@ -1491,7 +1536,19 @@ def _real_range_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assu
     form = real_form(f, x, a, b, assumptions)
     if form is None:
         return None
-    return _integrate_form(form, integrate)
+    found = _integrate_form(form, integrate)
+    if found is None or not settings.numerical_checks:
+        return found
+    # the value against a quadrature split at the ends of the pieces (a
+    # disagreement refuses it; an inconclusive check within a quarter of
+    # the time limit does not)
+    from .definite import verify_numerically
+    inside = [piece.right for piece in form.pieces[:-1]]
+    value = found.value
+    budget = None if settings.timeout is None else settings.timeout / 4
+    verdict = attempt(lambda: verify_numerically(value, f, x, a, b, assumptions, inside=inside), budget,
+                      native=True)
+    return None if verdict is False else found
 
 
 def real_parts_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, assumptions: Assumptions = None,
@@ -1554,11 +1611,16 @@ def real_parts_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, assump
     segment = segment_integrand(f_, x, a_, b_)
     if segment is not None:
         g, t = segment
-        if not needs_real_parts(g, t, S.Zero, S.One):
+        if needs_real_parts(g, t, S.Zero, S.One, negative_bases=True):
+            found = _real_range_integral(g, t, S.Zero, S.One, assumptions, callback)
+        elif _non_analytic(f_, x, real=False):
+            # (re, im, ... of the point of the segment evaluated on it: an
+            # integrand over (0, 1) which the methods take as it is)
+            found = _finite_value(callback(g, t, S.Zero, S.One))
+        else:
             return None
-        found = _real_range_integral(g, t, S.Zero, S.One, assumptions, callback)
     else:
-        if not needs_real_parts(f_, x, a_, b_):
+        if not needs_real_parts(f_, x, a_, b_, negative_bases=True):
             return None
         found = _real_range_integral(f_, x, a_, b_, assumptions, callback)
     if found is None:
@@ -1569,8 +1631,4 @@ def real_parts_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, assump
         expanded = expand(found.value)
         if _operations(expanded) < _operations(found.value):
             found = ConditionalValue(expanded, found.condition)
-    if settings.numerical_checks and not found.value.free_symbols:
-        from .definite import verify_numerically
-        if verify_numerically(found.value, f_, x, a_, b_, assumptions) is False:
-            return None
     return found

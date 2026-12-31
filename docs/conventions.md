@@ -1993,6 +1993,50 @@ positive `x` keeps the forms of the positive axis.
 
 ```
 
+### Real parts, principal branches and segments in definite integrals
+
+`sympy_extras.integrals.realparts` integrates over a real range the
+integrands with `re`, `im`, `conjugate`, `Abs`, `sign` or `arg` of a
+complex function, principal powers and logarithms of negative or complex
+bases, and inverse trigonometric functions of trigonometric ones. Its
+choices:
+
+- Every power and logarithm is the principal one, `z**w = exp(w*log(z))`
+  with `arg(z)` in `(-pi, pi]` (DLMF 4.2), as in the core and in mpmath: a
+  negative base has the phase `pi`, so `(-1)**z` is `exp(I*pi*z)` and
+  `(x - 2)**(1/3)` on `(0, 1)` is `(2 - x)**(1/3)*exp(I*pi/3)`, not the real
+  cube root.
+- A power of a power `(B**a)**(1/a)` with a symbolic exponent is written
+  with its phase reduced to `(-pi, pi]` by a `ceiling`, which needs the
+  exponent real: the value holds under the condition `Contains(a, Reals)`
+  and the integral stays unevaluated for the other values (`a` complex).
+- `atanh(B)` and `acoth(B)` of a real `B` are their definitions
+  `(log(1 + B) - log(1 - B))/2` and `(log(1 + 1/B) - log(1 - 1/B))/2`,
+  which hold on their cuts too: `acoth(x)` on `(0, 1)` is
+  `atanh(x) - I*pi/2`, the core's value there.
+- Complex ends are joined by the straight segment `x = a + (b - a)*t`,
+  `0 < t < 1`, as for the other integrands of the definite integrator; for
+  an analytic integrand the path does not matter, for `re`, `im`, `Abs`,
+  ... it does, and the segment is the convention.
+- A piece of the range on which the rewritten integrand diverges is not
+  integrated: the integral stays unevaluated (the divergence verdicts are
+  another module's).
+
+```python
+>>> from sympy_extras.core import I, Rational, Symbol, oo, pi
+>>> from sympy_extras.functions import cos, exp
+>>> from sympy_extras.functions.elementary.complexes import im
+>>> from sympy_extras.integrals.realparts import real_parts_integral
+>>> z, a = Symbol('z'), Symbol('a')
+>>> real_parts_integral(z**Rational(1, 6)*im(z), z, -I, I)
+ConditionalValue(-3*sqrt(6)/13 + 3*sqrt(2)/13)
+>>> real_parts_integral((-1)**z*exp(-z), z, 0, oo)
+ConditionalValue(I/(pi + I))
+>>> real_parts_integral((cos(z)**a)**(1/a), z, 0, pi)
+ConditionalValue(exp(I*pi*(a - 2*ceiling((a - 1)/2))/a) + 1, Contains(a, Reals))
+
+```
+
 ### Bessel functions of the second kind in antiderivatives
 
 `indefinite_integral` writes the antiderivatives of `bessely(n, x)` and

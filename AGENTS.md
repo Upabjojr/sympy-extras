@@ -450,6 +450,11 @@ sympy_extras/
                              constant Laurent coefficient in exp(I x) (native: the native summation and simplify, the
                              series of exp, sin, cos, sinh, cosh written down; other series by brackets' fps)
         periodic_sympy.py    the SymPy face of periodic, used by definite
+        realparts.py         real_parts_integral, real_form, needs_real_parts, segment_integrand, bound_variable_renamed:
+                             definite integrals of re, im, conjugate, Abs, sign, arg of complex functions, principal
+                             powers of negative or complex bases, inverse trigonometric functions of trigonometric ones
+                             and straight segments between complex ends, by polar forms on the pieces of the range
+                             (native; each piece back to definite.conditional_integral)
         series.py            series_integral, fourier_integral, fourier_expansion, expansions, moments, sum_series: definite
                              integrals by series expansion of a factor (power, geometric and Fourier series) and termwise
                              integration (native: the native summation, partial fractions over the roots, hyperexpand,
