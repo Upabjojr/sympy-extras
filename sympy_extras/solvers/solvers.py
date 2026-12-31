@@ -242,15 +242,20 @@ def _zeroes_denominator(denominator: Expr, x: Symbol, v: Expr) -> bool:
     return checksol(denominator, x, v) is True
 
 
+def _pole_value(e: Basic) -> bool:
+    """Whether ``e`` is ``nan`` or an infinity."""
+    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
+    return isinstance(e, (ComplexInfinity, Infinity, NegativeInfinity, NaN))
+
+
 def _pole_at(e: Expr, x: Symbol, v: Expr) -> bool:
     """Whether ``e`` at ``x = v`` evaluates exactly to an infinity or to
     ``nan`` (``cot(x)`` at ``0``)."""
-    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
     try:
         value = e._xreplace_evaluated({x: v})
     except (ArithmeticError, TypeError, ValueError):
         return False
-    return isinstance(value, (ComplexInfinity, Infinity, NegativeInfinity, NaN))
+    return _pole_value(value)
 
 
 # ---------------------------------------------------------------------------
@@ -2564,6 +2569,8 @@ def _branches(equations: list[Expr], unknowns: list[Symbol], depth: int, out: li
     equation cannot be solved."""
     if depth > 3*len(unknowns) + 6 or len(out) > 200:
         return False
+    if any(_pole_value(e) for e in equations):
+        return True    # inconsistent: an equation is nan or infinite after the substitution
     equations = _numerators(equations)
     # an equation left without unknowns is a number which no expansion may write 0 (a cube root of a
     # radical substituted into the remaining equation of a triangular system); the zero test decides:
@@ -2883,6 +2890,10 @@ def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol],
             return None
         return [{u: v.evalf(digits) for u, v in s.items()} for s in exact]
     unknowns_ = list(unknowns)
+    if any(_pole_value(e) for e in equations):
+        # (an equation which is nan holds nowhere: [nan] had the solution {}, every point, and [nan, x - 1]
+        # the solution x = 1; the initial value problems substitute values which make an equation nan)
+        return []
     logarithmic = _logarithms_of_binomials(equations, unknowns_)
     if logarithmic is not None:
         return solve_system(logarithmic, unknowns_, principal)

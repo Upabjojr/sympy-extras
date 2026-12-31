@@ -391,3 +391,13 @@ def test_roots_which_positive_parameters_refute_on_request() -> None:
     assert solve_equation(f, c1, cases=False, every_branch=True) == [c**2/2]
     assert f._xreplace_evaluated({c: Rational(-2), c1: Rational(2)}) == 0
     assert f._xreplace_evaluated({c: Rational(2), c1: Rational(2)}) != 0
+
+
+def test_equations_which_are_nan_hold_nowhere() -> None:
+    # [nan] had the solution {} (every point) and [nan, x - 1] the solution x = 1; x = pi/(2*y) makes the second
+    # equation below nan (tan(pi/2) = zoo), and the answer was [{x: nan, y: nan}]. The initial value problems
+    # (y'' = 2*y*y', y(0) = 0, y'(0) = 1) substitute such values, and took the nan for a solved equation
+    from sympy_extras.core import nan, pi
+    assert solve_system([nan], [x]) == []
+    assert solve_system([nan, x - 1], [x]) == []
+    assert solve_system([x - pi/(2*y), x**2*(tan(x*y)**2 + 1)/tan(x*y)**2 - 1], [x, y]) == []
