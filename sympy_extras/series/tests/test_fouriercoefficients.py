@@ -76,7 +76,8 @@ def test_partial_sums_and_rejections() -> None:
         fourier_coefficients(x, x, (0, 1), Symbol('m'))
     with pytest.raises(NotImplementedError):
         fourier_coefficients(sin(x**2), x, (0, 1))
+    # (a lower bound x > 0 is a piece since the series round, task FA; an interval condition is not)
     with pytest.raises(NotImplementedError):
-        fourier_coefficients(piecewise((x, x > 0), (Integer(0), True)), x, (-1, 1))
+        fourier_coefficients(piecewise((x, (x > 0) & (x < Rational(1, 2))), (Integer(0), True)), x, (-1, 1))
     with pytest.raises(ValueError):
         fourier_coefficients(piecewise((x, x < 0), (Integer(1), x < 1)), x, (-2, 2))
