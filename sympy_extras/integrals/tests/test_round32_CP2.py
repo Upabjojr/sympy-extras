@@ -23,7 +23,7 @@ from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import true
 from sympy_extras.core.singleton import S
 from sympy_extras.assumptions.facts import element
-from sympy_extras.functions import acos, acoth, asin, atan, cos, exp, log, sech, sin, tan
+from sympy_extras.functions import acos, acoth, asin, atan, cos, cot, exp, log, sech, sin, tan
 from sympy_extras.functions.elementary.complexes import abs_, arg, conjugate, im, re, sign
 from sympy_extras.integrals.conditions import ConditionalValue
 from sympy_extras.integrals.realparts import (bound_variable_renamed, needs_real_parts, real_form,
@@ -254,10 +254,17 @@ def test_bound_variable_renamed() -> None:
 @pytest.mark.parametrize('f, lower, upper', [
     # infinitely many pieces accumulating at 0 (fricas in37): not handled
     (atan(tan(1/z)), 0, 1),
-    # a pole inside the range: divergent (fricas in2040a), left to the definite integrator
-    (log(1 - 1/z**4) + 1/z, -1, 1),
+    # a pole of cot inside the range: divergent (fricas in2040a); cot(z - 1)
+    # at the end (fricas in2112a): left to the definite integrator
+    (log(1 - 1/z**4) + cot(z), -1, 1),
+    (log(1 - 1/z**4) - cot(z - 1), -1, 1),
     # the sawtooth over a half-line without decay: divergent (fricas in40)
     (atan(tan(z)), 0, oo),
+    # pieces which diverge: |1/z + I| ~ 1/|z|, re(z)/z**3 = 1/z**2 at 0,
+    # re(z)*|z + I| ~ z**2 at infinity
+    (abs_(1/z + I), -1, 1),
+    (re(z)/z**3, -1, 1),
+    (re(z)*abs_(z + I), 0, oo),
 ])
 def test_refused(f: Expr, lower: Expr, upper: Expr) -> None:
     assert real_parts_integral(f, z, lower, upper) is None
