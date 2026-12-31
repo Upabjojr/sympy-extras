@@ -8,6 +8,26 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32183, group B)
+
+- `to_sympy` of a native set evaluates it with SymPy's rules, whose rule
+  for `Naturals`, `Naturals0` and `Integers` with an interval with a
+  symbolic end raised `TypeError` (`intersection(Naturals, interval(x,
+  oo))`, `union(Integers, interval(z, 5))`), as did the SymPy face of
+  `solve` with it (`solve(x > a, x, domain=S.Naturals)`); and the rule for
+  `Complexes` with a symbolic `Range` raised `ValueError`. Such a set is
+  now converted unevaluated (TF5, TF7).
+- The `is_finite_set` and `is_empty` of a SymPy set wrapped by
+  `from_sympy` (a `SymPySetNode`) are `None` where SymPy raises:
+  `Range(x, y).is_finite_set` raised `ValueError`, and `is_subset`,
+  `complement` and the finiteness of a union with such a range with it
+  (TF6).
+- `Integers`, `Naturals` and `Naturals0` have `as_relational` (SymPy's
+  `Eq(floor(x), x)` with the bounds); it raised `NotImplementedError`, for
+  the unions, intersections and complements with them too (TF9).
+- Behaviour decisions in `docs/conventions.md` ("Ranges and the sets of
+  integers (SymPy #32183, group B)").
+
 ### Fixed (known bugs, batch 38)
 
 - The series of a logarithm of a quotient with floating point coefficients

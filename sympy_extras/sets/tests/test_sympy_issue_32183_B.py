@@ -46,6 +46,23 @@ def _check_members(s: Set, member: Predicate) -> None:
         assert not (found is false and member(v)), (s, v)
 
 
+def test_tf6_fuzzy_properties_of_a_symbolic_range_are_undecided() -> None:
+    # TF6: SymPy's Range(x, y).is_finite_set raises ValueError('Invalid method for symbolic Range'), which the
+    # wrapper passed on, and is_subset and the is_finite_set of a union with it raised as well
+    x, y = sympy.Symbol('x'), sympy.Symbol('y')
+    n = sympy.Symbol('n', integer=True)
+    for r in (sympy.Range(x, y), sympy.Range(n, x)):
+        wrapped = _wrapped(r)
+        assert wrapped.is_finite_set is None
+        assert wrapped.is_empty is None
+        assert wrapped.is_subset(Integers) is None
+        assert wrapped.is_subset(_wrapped(sympy.Range(n, n + 3))) is None
+        assert wrapped.is_proper_subset(Reals) is None
+        assert union(wrapped, finite_set(1)).is_finite_set is None
+        assert isinstance(intersection(Complexes, wrapped), Intersection)
+        assert isinstance(complement(wrapped, _wrapped(sympy.Range(0, n))), Set)
+
+
 def _integers(v: Fraction) -> bool:
     return v.denominator == 1
 
@@ -141,3 +158,53 @@ def test_tf13_origin_of_a_polar_region() -> None:
     for theta in (Integer(0), pi, pi/4):
         assert c.contains(Tuple(0, theta)) is not false
     assert Complexes.contains(Tuple(0, pi)) is false
+
+
+def _sympy_members(s: sympy.Basic, symbol: sympy.Symbol, value: sympy.Expr, member: Predicate) -> None:
+    """The SymPy set at a value of its symbol has the elements of the
+    definition among the sample points."""
+    at = s.subs(symbol, value)
+    assert isinstance(at, sympy.Set), (s, at)
+    for v in HALVES:
+        found = at.contains(sympy.Rational(v.numerator, v.denominator))
+        assert found in (sympy.true, sympy.false), (at, v, found)
+        assert (found is sympy.true) == member(v), (s, value, v)
+
+
+def test_tf5_tf7_number_sets_with_symbolic_ends_go_to_sympy() -> None:
+    # TF5: to_sympy evaluates the native set with SymPy's rules, whose (Naturals, Interval) rule raised TypeError
+    # (cannot determine truth value of Relational: x > 1) for a symbolic end; TF7: the (Complexes, Range) rule
+    # raised ValueError (cannot tell if Range is null or not). The native sets are already simplified: they are
+    # converted unevaluated when SymPy's rules raise
+    from sympy_extras.interop import to_sympy
+    x, z = Symbol('x', real=True), Symbol('z')
+    n = Symbol('n', integer=True)
+    sx, sz, sn = sympy.Symbol('x', real=True), sympy.Symbol('z'), sympy.Symbol('n', integer=True)
+    cases: list[tuple[Set, sympy.Symbol, sympy.Expr, Predicate]] = [
+        (intersection(Naturals, interval(x, oo)), sx, sympy.Rational(5, 2), lambda v: _integers(v) and v >= 3),
+        (intersection(Naturals0, interval(n, 5)), sn, sympy.Integer(-2), lambda v: _integers(v) and 0 <= v <= 5),
+        (intersection(Integers, interval(z, 5)), sz, sympy.Integer(2), lambda v: _integers(v) and 2 <= v <= 5),
+        (union(Integers, interval(z, 5)), sz, sympy.Rational(3, 2), lambda v: _integers(v) or 1.5 <= v <= 5),
+        (complement(Naturals, interval(x, oo)), sx, sympy.Integer(3), lambda v: _integers(v) and 1 <= v < 3),
+    ]
+    for s, symbol, value, member in cases:
+        _sympy_members(to_sympy(s), symbol, value, member)
+    met = to_sympy(intersection(Complexes, _set(sympy.Range(0, sympy.Symbol('m', integer=True)))))
+    assert isinstance(met, sympy.Set)
+
+
+def test_tf5_integer_solutions_with_a_parameter_in_the_sympy_face() -> None:
+    # TF5 through the face of solve: solve(x > a, x, domain=S.Naturals) raised SymPy's TypeError (cannot determine
+    # truth value of Relational: a > 1) when the native solution set was converted
+    from sympy_extras.assumptions.solve_sympy import Statement, solve
+    x, a = sympy.Symbol('x'), sympy.Symbol('a', real=True)
+    cases: list[tuple[Statement, sympy.Set, Callable[[Fraction, Fraction], bool]]] = [
+        (x > a, sympy.S.Naturals, lambda v, w: _integers(v) and v >= 1 and v > w),
+        (x > a, sympy.S.Naturals0, lambda v, w: _integers(v) and v >= 0 and v > w),
+        ((x >= a) & (x < 5), sympy.S.Naturals, lambda v, w: _integers(v) and v >= 1 and w <= v < 5),
+        (x > a, sympy.S.Integers, lambda v, w: _integers(v) and v > w),
+    ]
+    for statement, domain, member in cases:
+        found = solve(statement, x, domain=domain)
+        for w in (Fraction(-7, 2), Fraction(0), Fraction(5, 2), Fraction(6)):
+            _sympy_members(found, a, sympy.Rational(w.numerator, w.denominator), lambda v: member(v, w))
