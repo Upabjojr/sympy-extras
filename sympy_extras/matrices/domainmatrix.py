@@ -69,6 +69,7 @@ from sympy_extras.polys.domains.domain import Domain
 __all__ = ['DomainMatrix']
 
 T = TypeVar('T')
+U = TypeVar('U')
 
 
 class DomainMatrix(Generic[T]):
@@ -78,6 +79,26 @@ class DomainMatrix(Generic[T]):
 
     The fraction-free methods need an integral domain with exact division
     (``exquo``); they work in a field too.
+
+    The operations on two matrices (``+``, ``-``, ``*``, :meth:`hstack`,
+    :meth:`solve_den`) need the same domain and raise ``ValueError``
+    otherwise: the domains are not unified as in SymPy, where ``ZZ`` and
+    ``QQ`` give ``QQ``, since the elements of two domains may look alike
+    and mean different things (``x`` of ``ZZ[x]`` and ``y`` of ``ZZ[y]``
+    are both the first generator of their ring, and ``3`` of ``GF(7)`` and
+    of ``ZZ`` are both the ``int`` 3). :meth:`convert_to` converts a matrix
+    explicitly (sympy/sympy#32185 DM10, DM13).
+
+    >>> from fractions import Fraction
+    >>> from sympy_extras.polys.domains import ZZ, QQ
+    >>> A = DomainMatrix([[1, 2], [3, 4]], ZZ)
+    >>> b = DomainMatrix([[Fraction(1, 3)], [Fraction(1, 2)]], QQ)
+    >>> A.solve_den(b)
+    Traceback (most recent call last):
+    ...
+    ValueError: matrices over ZZ and QQ: convert one of them with convert_to
+    >>> A.convert_to(QQ).solve_den(b)
+    (DomainMatrix([[Fraction(-1, 6)], [Fraction(1, 4)]], QQ), Fraction(1, 1))
     """
 
     __slots__ = ('rows', 'nrows', 'ncols', 'domain')
@@ -155,6 +176,24 @@ class DomainMatrix(Generic[T]):
             return
         repr_pretty(matrix, p, cycle)
 
+    def convert_to(self, K: Domain[U]) -> DomainMatrix[U]:
+        """The matrix over the domain ``K``, each element converted by
+        ``K.convert`` (``ValueError`` when one has no exact image).
+
+        >>> from sympy_extras.polys.domains import ZZ, GF
+        >>> DomainMatrix([[1, 9], [-3, 4]], ZZ).convert_to(GF(7))
+        DomainMatrix([[1, 2], [4, 4]], GF(7))
+        """
+        source = self.domain
+        return DomainMatrix([[K.convert(a, source) for a in r] for r in self.rows], K, self.ncols)
+
+    def _check_domain(self, other: DomainMatrix[T]) -> None:
+        """``ValueError`` unless ``other`` is over the domain of the
+        matrix (see the class docstring: domains are not unified)."""
+        if self.domain is not other.domain and self.domain != other.domain:
+            raise ValueError('matrices over %s and %s: convert one of them with convert_to'
+                             % (self.domain.name, other.domain.name))
+
     def _square(self) -> int:
         if self.nrows != self.ncols:
             raise ValueError('a %d x %d matrix is not square' % self.shape)
@@ -163,12 +202,18 @@ class DomainMatrix(Generic[T]):
     # -- arithmetic
 
     def __add__(self, other: DomainMatrix[T]) -> DomainMatrix[T]:
+        if not isinstance(other, DomainMatrix):
+            return NotImplemented
+        self._check_domain(other)
         if self.shape != other.shape:
             raise ValueError('shapes %s and %s' % (self.shape, other.shape))
         K = self.domain
         return DomainMatrix([[K.add(a, b) for a, b in zip(r, s)] for r, s in zip(self.rows, other.rows)], K, self.ncols)
 
     def __sub__(self, other: DomainMatrix[T]) -> DomainMatrix[T]:
+        if not isinstance(other, DomainMatrix):
+            return NotImplemented
+        self._check_domain(other)
         if self.shape != other.shape:
             raise ValueError('shapes %s and %s' % (self.shape, other.shape))
         K = self.domain
@@ -179,6 +224,11 @@ class DomainMatrix(Generic[T]):
         return DomainMatrix([[K.neg(a) for a in r] for r in self.rows], K, self.ncols)
 
     def __mul__(self, other: DomainMatrix[T]) -> DomainMatrix[T]:
+        # a scalar is multiplied with scale(c): A * 2 is the TypeError of
+        # the operator protocol, as A / 2 (sympy/sympy#32185 DM7)
+        if not isinstance(other, DomainMatrix):
+            return NotImplemented
+        self._check_domain(other)
         if self.ncols != other.nrows:
             raise ValueError('shapes %s and %s' % (self.shape, other.shape))
         K = self.domain
@@ -219,6 +269,7 @@ class DomainMatrix(Generic[T]):
 
     def hstack(self, other: DomainMatrix[T]) -> DomainMatrix[T]:
         """The columns of ``other`` appended."""
+        self._check_domain(other)
         if self.nrows != other.nrows:
             raise ValueError('shapes %s and %s' % (self.shape, other.shape))
         return DomainMatrix([r + s for r, s in zip(self.rows, other.rows)], self.domain, self.ncols + other.ncols)
@@ -414,7 +465,8 @@ class DomainMatrix(Generic[T]):
         (one system per column), or ``None`` when some system has no
         solution. For an underdetermined system the solution with the free
         unknowns zero is returned; the others differ from it by the
-        vectors of :meth:`nullspace`.
+        vectors of :meth:`nullspace`. ``B`` is over the domain of the
+        matrix (``ValueError`` otherwise: :meth:`convert_to`).
 
         >>> from sympy_extras.polys.domains import ZZ
         >>> from sympy_extras.matrices.domainmatrix import DomainMatrix
@@ -424,6 +476,7 @@ class DomainMatrix(Generic[T]):
         >>> DomainMatrix([[1, 1], [2, 2]], ZZ).solve_den(DomainMatrix([[1], [3]], ZZ)) is None
         True
         """
+        self._check_domain(rhs)
         if rhs.nrows != self.nrows:
             raise ValueError('shapes %s and %s' % (self.shape, rhs.shape))
         K = self.domain

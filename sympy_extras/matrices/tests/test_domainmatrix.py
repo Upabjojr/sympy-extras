@@ -3,12 +3,14 @@ matrices on random integer matrices and against the defining identities
 over finite fields and polynomial rings."""
 from __future__ import annotations
 
+import operator
 import random
 from fractions import Fraction
 
 import pytest
 import sympy
 
+from sympy_extras._testing import untyped
 from sympy_extras.matrices.domainmatrix import DomainMatrix
 from sympy_extras.polys.domains import GF, QQ, ZZ
 from sympy_extras.polys.domains.sparsepolynomialring import IntegerPolynomialRing
@@ -122,3 +124,61 @@ def test_shapes() -> None:
     A = DomainMatrix([[1, 2], [3, 4]], ZZ)
     assert (A + A - A) == A and (-A).rows == [[-1, -2], [-3, -4]] and A.transpose().rows == [[1, 3], [2, 4]]
     assert A**3 == A*A*A and A**0 == DomainMatrix.eye(2, ZZ)
+
+
+def test_sympy_issue_32185_mixed_domains() -> None:
+    """sympy/sympy#32185 DM10, DM13: the operations on two matrices need the
+    same domain (no unification, see the class docstring)."""
+    Rx, Ry = IntegerPolynomialRing(['x']), IntegerPolynomialRing(['y'])
+    A = DomainMatrix([[Rx.ring.gens[0]]], Rx)
+    B = DomainMatrix([[Ry.ring.gens[0]]], Ry)
+    # DM13: A + B was [[2*x]] over ZZ[x] (A*B [[x**2]], A.hstack(B) [[x, x]]): the y of ZZ[y] is the first
+    # generator of its ring and was read as the x of ZZ[x]
+    for operation in (lambda: A + B, lambda: A - B, lambda: A * B, lambda: A.hstack(B), lambda: B.solve_den(A)):
+        with pytest.raises(ValueError, match=r'matrices over ZZ\[\w\] and ZZ\[\w\]'):
+            operation()
+    M = DomainMatrix([[1, 2], [3, 4]], ZZ)
+    # DM10: a right-hand side over GF(7) was solved over ZZ (the answer x = 0, y = 1/2 labelled ZZ), one over QQ
+    # failed inside the elimination with "1 does not divide 0"
+    with pytest.raises(ValueError, match=r'matrices over ZZ and GF\(7\)'):
+        M.solve_den(DomainMatrix([[1], [2]], GF(7)))
+    b = DomainMatrix([[Fraction(1, 3)], [Fraction(1, 2)]], QQ)
+    with pytest.raises(ValueError, match='matrices over ZZ and QQ'):
+        untyped(M.solve_den)(b)
+    with pytest.raises(ValueError, match='matrices over GF'):
+        DomainMatrix([[1, 2], [3, 4]], GF(7)) * M
+    # the explicit conversion; by Cramer's rule the solution is (-1/6, 1/4) over QQ, and (0, 4) over GF(7)
+    # (1*0 + 2*4 = 8 = 1, 3*0 + 4*4 = 16 = 2 mod 7)
+    solution = M.convert_to(QQ).solve_den(b)
+    assert solution is not None
+    X, d = solution
+    assert X.domain == QQ and [X.rows[0][0] / d, X.rows[1][0] / d] == [Fraction(-1, 6), Fraction(1, 4)]
+    modular = M.convert_to(GF(7)).solve_den(DomainMatrix([[1], [2]], GF(7)))
+    assert modular is not None
+    X7, d7 = modular
+    assert X7.domain == GF(7) and [X7.rows[0][0] * pow(d7, -1, 7) % 7, X7.rows[1][0] * pow(d7, -1, 7) % 7] == [0, 4]
+    assert M.convert_to(GF(7)) == DomainMatrix([[1, 2], [3, 4]], GF(7))
+    assert DomainMatrix([], ZZ, 3).convert_to(QQ).shape == (0, 3)
+
+
+def test_sympy_issue_32185_scalars_and_shapes() -> None:
+    A = DomainMatrix([[Fraction(1), Fraction(2)], [Fraction(3), Fraction(4)]], QQ)
+    # sympy/sympy#32185 DM7: A * 1/2 raised AttributeError ('Fraction' object has no attribute 'nrows'); a scalar
+    # is multiplied with scale(c), and A * c is the TypeError of the operator protocol, as A / c
+    with pytest.raises(TypeError):
+        untyped(operator.mul)(A, Fraction(1, 2))
+    with pytest.raises(TypeError):
+        untyped(operator.add)(A, 1)
+    assert A.scale(Fraction(1, 2)).det() == Fraction(-1, 2)
+    # DM9: the inverse of 3 in GF(7) is 5, and [[1, 2], [3, 4]]/3 has the entries 5, 10, 15, 20 mod 7
+    G = GF(7)
+    assert DomainMatrix([[1, 2], [3, 4]], G).scale(G.invert(3)) == DomainMatrix([[5, 3], [1, 6]], G)
+    # DM14 (already right here): no inverse of a tall matrix
+    tall = DomainMatrix([[1, 0], [0, 1], [0, 0]], ZZ)
+    for method in (tall.inv_den, tall.transpose().inv_den, tall.adjugate):
+        with pytest.raises(ValueError, match='not square'):
+            method()
+    # DM15 (already right here): A**1 is a new matrix
+    M = DomainMatrix([[1, 2], [3, 4]], ZZ)
+    P = M**1
+    assert P == M and P is not M and all(p is not m for p, m in zip(P.rows, M.rows))

@@ -246,6 +246,7 @@ function (see AGENTS.md).
 | [A coefficient which is zero without being written 0](#coefficients-which-are-zero-without-being-written-0) | proved zero: no coefficient (`((1 + I)**2 - 2*I)*x = 1` has no solution); not decided: no answer | none |
 | [Symbols which do not commute, in the solvers](#symbols-which-do-not-commute-in-the-solvers) | `NotImplementedError` (`solve`), `None` (`solve_equation`, `solve_system`, `solve_linear_unique`) | none |
 | [The flags of the unknowns, in `solve_system` and with floats](#the-flags-of-the-unknowns-in-solve_system-and-with-floats) | a solution contradicting them is dropped, as in SymPy; with floats, checked at the exact roots | none |
+| [`DomainMatrix` operations on two domains](#domainmatrix-operations-on-two-domains) | `ValueError`; the scalar product is `scale(c)` | `convert_to` one of the matrices |
 
 ## Undefined points
 
@@ -9036,3 +9037,38 @@ as a root of `p**2 = 16.0` (sympy/sympy#32176 SP8) while it drops `4` for
 ([], [])
 
 ```
+
+## Matrices over typed domains (SymPy #32185, group B)
+
+### `DomainMatrix` operations on two domains
+
+`DomainMatrix` does not unify domains: `+`, `-`, `*`, `hstack` and
+`solve_den` of two matrices over different domains raise `ValueError`, and
+`convert_to` converts a matrix to another domain explicitly. SymPy unifies the
+two domains (`ZZ` and `QQ` give `QQ`). Here a domain only accepts its own
+elements, which are plain Python values shared by several domains (`int` for
+`ZZ` and every `GF(p)`, the same sparse polynomials for `ZZ[x]` and `ZZ[y]`),
+so that an element read in another domain can mean another thing: the sum of
+`[[x]]` over `ZZ[x]` and `[[y]]` over `ZZ[y]` was `[[2*x]]`, and a right-hand
+side over `GF(7)` was solved over `ZZ` (sympy/sympy#32185 DM13, DM10). The
+product by a scalar is `scale(c)`, `c` an element of the domain; `A * c` is the
+`TypeError` of the operator protocol, as `A / c` (DM7).
+
+```python
+>>> from sympy_extras.matrices import DomainMatrix
+>>> from sympy_extras.polys.domains import GF, ZZ
+>>> A = DomainMatrix([[1, 2], [3, 4]], ZZ)
+>>> b = DomainMatrix([[1], [2]], GF(7))
+>>> A.solve_den(b)
+Traceback (most recent call last):
+...
+ValueError: matrices over ZZ and GF(7): convert one of them with convert_to
+>>> A.convert_to(GF(7)).solve_den(b)
+(DomainMatrix([[0], [4]], GF(7)), 1)
+
+```
+
+The alternative, unifying as SymPy does, needs a common domain for every pair
+of domains, with the generators of two polynomial rings in a chosen order
+(SymPy's order depended on the iteration order of a set, DM13); it is left to
+the caller, who knows which domain is meant.
