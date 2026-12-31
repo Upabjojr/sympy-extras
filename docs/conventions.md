@@ -4721,9 +4721,25 @@ x + 1`, raises `NotImplementedError`: the points of a search in a box are
 not returned as if they were all of them. The same happens when a bound
 asks to examine more than `ENUMERATION_LIMIT` (two million) values, or when
 the Thue solver cannot treat one of the cubic forms: its fundamental unit is
-found up to a logarithm of 236 (beyond, the floating point constants of the
-solver's reduction overflow), so `k = 264` and `k = 278` are refused. The cusp `y**2 = x**3` and the curves of genus 0
+found up to a logarithm of 1000 (236 before the solvers round, task DC, when
+a constant of the solver's reduction overflowed a float; `k = 278` and `k =
+1000` were refused then). The cusp `y**2 = x**3` and the curves of genus 0
 reached by completing a square give families in the parameter `t`.
+
+Solvers round, task DC (2026-12-31): a square factor of the cubic or
+quartic of `W**2 = g(v)` (the node `y**2 = x**2*(x + 1)`, `y**2 = (x -
+1)**2*(x + 1)`), a curve linear in one unknown (`(x**2 - 1)*y = x`) and a
+polynomial coefficient of the square (`x**2*y**2 = x**2 + y**2`) are solved
+completely; the families are written in `t`, and a point which lies on a
+family is not listed apart (the double point `(0, 0)` of the node is the
+family at `t = 1`; the alternative, listing the singular points always,
+breaks the rule of one family per solution). The elliptic curves with a
+rational point of order 2 (`y**2 = x**3 - x`, `y**2 = (x - 2)*(x**2 + 7)`)
+are solved by the descent through it and quartic Thue equations, under the
+time limit of the settings (`settings.timeout`): when it expires the curve
+is refused with `NotImplementedError` rather than answered in part, so that
+on a slow machine a curve may be refused which a faster one solves. The
+cubics without a rational root (`y**2 = x**3 + x + 1`) are still refused.
 
 ```python
 >>> from sympy_extras.core import Symbol
@@ -4733,6 +4749,10 @@ reached by completing a square give families in the parameter `t`.
 [(3, -5), (3, 5)]
 >>> diophantine(cb**2 - ca**3)
 {(t**2, t**3)}
+>>> diophantine(cb**2 - ca**3 - ca**2)
+{(t**2 - 1, t**3 - t)}
+>>> sorted(diophantine(cb**2 - ca**3 + ca))
+[(-1, 0), (0, 0), (1, 0)]
 >>> try:
 ...     diophantine(cb**2 - ca**3 - ca - 1)
 ... except NotImplementedError:
@@ -4810,7 +4830,11 @@ each method found them, listed some solutions twice.
 *every* integer solution of a system of polynomial equations and
 inequalities, as a list of `IntegerFamily`: points, and families whose
 values are polynomials (or the powers of a unit of a Pell equation) in
-integer parameters. The families may overlap. A half-line of integers `t >=
+integer parameters. The families may overlap, but a point which lies on a
+family is not listed apart (solvers round, task DC: `(0, 0, 0)` was given
+beside `(t, t, t)` for `x**2 + y**2 = 2*z**2, x + y = 2*z`; the point is
+recognised by the parameter values which give it, so a point is kept when
+none is found). A half-line of integers `t >=
 a` is written `a + s` with a parameter `s` which is a nonnegative integer
 (the image of `Naturals0` in `solve`), not as a condition on `t`. When the
 inequalities cannot be resolved on a family (`x > 0` on the families of a

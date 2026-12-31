@@ -89,6 +89,38 @@ remove public functions. Breaking changes are listed here when they happen.
 - `solve` itself reaches these methods only through a hook in
   `assumptions/solve.py` (see the report of the round); without it they
   are called from `inequality_set` and the functions above.
+### Solvers round, task DC (Diophantine curves and systems)
+
+- `thue` solves the equations whose linear forms in logarithms are
+  degenerate, as happens in Galois fields: `x**3 - 3*x*y**2 - y**3 = 3`
+  (cyclic cubic field, the element of norm 3 with associated conjugates)
+  gives `[(-1, -1), (-1, 2), (2, -1)]` and `x**4 - 10*x**2*y**2 + y**4 = 1`
+  (in `Q(sqrt(2), sqrt(3))`) gives the four units, where both raised
+  `NotImplementedError`: the relations among the logarithms found by LLL
+  eliminate unknowns, and the nearest lattice point of the inhomogeneous
+  term is checked apart.
+- `diophantine` solves the curves `W**2 = h(v)**2*k(v)` with a square
+  factor: the node `y**2 = x**3 + x**2` gives `{(t**2 - 1, t**3 - t)}`
+  (its double point is not listed apart), `y**2 = (x - 1)**2*(x + 1)` a
+  family and the point `(1, 0)`; the curves linear in one unknown
+  (`(x**2 - 1)*y = x` gives `{(0, 0)}`, `3*y = x**3 + x` the family `(3*t,
+  9*t**3 + t)`); the quadratic ones with a polynomial coefficient of the
+  square (`x**2*y**2 = x**2 + y**2` gives `{(0, 0)}`). All were refused.
+- `diophantine` solves the elliptic curves `y**2 = cubic` whose cubic has a
+  rational root (`y**2 = x**3 - x`, `y**2 = (x - 2)*(x**2 + 7)` with the
+  point `(13, 44)`), by the descent through the point of order 2 and
+  quartic Thue equations, within `settings.timeout`; beyond it, and for
+  the cubics without a rational root, `NotImplementedError` as before.
+- `thue(x**5 - 2*y**5, 1, x, y)` gives `[(-1, -1), (1, 0)]` instead of
+  hanging: the search for p-th powers among the units factored `x**5 - 2`
+  modulo 5, where it is `(x - 2)**5`, as if it were square-free.
+- `mordell` (and `diophantine` on `y**2 = x**3 + k`) looks for the
+  fundamental units up to a logarithm of 1000 instead of 240, a limit left
+  from a float overflow fixed since: `k = 278` gives `[]` and `k = 1000`
+  gives `(-10, 0), (-6, +-28), (65, +-525)`, where both were refused.
+- `diophantine_system` no longer lists a point which lies on one of the
+  families (`(0, 0, 0)` beside `(t, t, t)` for `x**2 + y**2 = 2*z**2, x + y
+  = 2*z`).
 
 ### Changed (Schanuel's conjecture assumed by default)
 

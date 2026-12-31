@@ -1193,7 +1193,37 @@ def _as_symbol(b: Basic) -> Symbol:
     return b
 
 
+def _parameter_values(family: IntegerFamily, point: tuple[Expr, ...]) -> Optional[tuple[int, ...]]:
+    """Values of the parameters of a family at which it is the point:
+    for one parameter the integer roots of a coordinate minus its value,
+    for several the zero values and a small box; ``None`` when none is
+    found (which proves nothing)."""
+    k = len(family.parameters)
+    lowest = [0 if p.is_nonnegative is True else -2 for p in family.parameters]
+    trials: list[tuple[int, ...]] = []
+    if k == 1:
+        t = family.parameters[0]
+        for value, target in zip(family.values, point):
+            difference = expand(add(value, mul(Integer(-1), target)))
+            if difference.has(t):
+                try:
+                    trials = [(r,) for r in _integer_roots(difference, t) if r >= lowest[0]]
+                except BasePolynomialError:
+                    return None
+                break
+    else:
+        trials = [tuple(v) for v in product(*[range(lo, 3) for lo in lowest])]
+    for values in trials:
+        if family.at(values) == point:
+            return values
+    return None
+
+
 def _deduplicated(families: Sequence[IntegerFamily]) -> list[IntegerFamily]:
+    """The families without repetitions, the points first (sorted); a
+    point which lies on an exact family with parameters is dropped (every
+    solution in one family where possible: ``(0, 0, 0)`` beside ``(t, t,
+    t)``)."""
     seen: set[IntegerFamily] = set()
     points: list[IntegerFamily] = []
     others: list[IntegerFamily] = []
@@ -1202,6 +1232,8 @@ def _deduplicated(families: Sequence[IntegerFamily]) -> list[IntegerFamily]:
             continue
         seen.add(f)
         (points if f.is_point and f.exact else others).append(f)
+    covering = [f for f in others if f.exact and f.parameters]
+    points = [f for f in points if not any(_parameter_values(g, f.values) is not None for g in covering)]
     points.sort(key=lambda f: [default_sort_key(v) for v in f.values])
     return points + others
 
