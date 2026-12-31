@@ -202,6 +202,15 @@ def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         # terms of a sum once log(x) is a symbol of its own (digamma(3/x) is log(3) - log(x) + o(1)): the
         # limit of 1 - digamma(3*x) + digamma(x) at oo was 1 (SymPy 1.14 too), it is 1 - log(3)
         c, ex = z.as_coeff_exponent(x)
+        if c.has(x):
+            c, ex = _power_apart(z, x)
+        if ex == n_o and (c.has(x) or logx is not None and bool(c.free_symbols & logx.free_symbols)):
+            # not SymPy's: a coefficient in log(x) (loggamma(1/x) has the leading term (-log(x) - 1)/x), whose
+            # logarithm was dropped though it is of the order of the other terms once log(x) is a symbol of
+            # its own: digamma(loggamma(1/x)) had the leading term -logx, exp(digamma(loggamma(1/x))) that of
+            # 1/x, which is (-log(x) - 1)/x, and the limit of 2 - exp(exp(digamma(loggamma(x)))/x)/x at oo
+            # was 2, it is 2 - exp(-1)
+            return _log_of_coefficient(c, x, logx, cdir) + n_o * lx
         # (and of a coefficient off the real axis, where Stirling's series holds: the limit of
         # x*(digamma(I*x) - log(x) - I*pi/2) at oo was -oo*I, it is I/2)
         if (c.is_positive is True or (c.is_number and c.is_extended_real is False)) and ex == n_o:
@@ -213,6 +222,68 @@ def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         # - 2) at 0 was 0, it is -1/2; digamma(x) had none): the leading term of the pole
         return Integer(-1)**(n + 1) * factorial(n) * (_arg(f, 1) - at).as_leading_term(x)**(-n - 1)
     return _same(f, n, z)
+
+
+def _power_apart(z: Expr, x: Symbol) -> tuple[Expr, Expr]:
+    """``(c, e)`` with ``z = c*x**e``, the powers of ``x`` with exponents
+    free of ``x`` among the factors of ``z`` in ``x**e`` (``-log(x)/x`` is
+    ``(-log(x), -1)``, which ``as_coeff_exponent`` gives as
+    ``(-log(x)/x, 0)``)."""
+    from sympy_extras.core.add import add
+    from sympy_extras.core.mul import Mul, mul
+    from sympy_extras.core.power import Pow
+    rest: list[Expr] = []
+    e: Expr = Integer(0)
+    for factor in Mul.make_args(z):
+        if factor == x:
+            e = add(e, Integer(1))
+        elif isinstance(factor, Pow) and factor.base == x and not factor.exp.has(x):
+            e = add(e, factor.exp)
+        else:
+            rest.append(factor)
+    return mul(*rest), e
+
+
+def _log_of_coefficient(c: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+    """``log(c)`` for a coefficient ``c`` which is a function of ``log(x)``
+    (written ``logx`` when given: a symbol, or a nonzero number times a
+    symbol, ``-X`` in Gruntz's algorithm) positive near ``x = 0`` from the
+    right; ``PoleError`` when ``c`` has ``x`` otherwise, is not known to be
+    positive near 0, or ``x`` goes to 0 from another direction (the
+    logarithm of the argument is then not that of ``c`` plus a multiple of
+    ``log(x)``)."""
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.core.function import expand_log
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.functions.elementary.exponential import log
+    if not (cdir.is_zero is True or cdir.is_positive is True):
+        raise PoleError('the logarithm of %s from the direction %s' % (c, cdir))
+    lx: Expr
+    s: Expr
+    if logx is None:
+        s = lx = Dummy('logx')
+        toward: Expr = NegativeInfinity()
+    else:
+        k, s = logx.as_coeff_Mul()
+        if not isinstance(s, Symbol) or not k.is_number or k.is_extended_real is not True or k.is_zero is not False:
+            raise PoleError('the logarithm of %s with log(%s) = %s' % (c, x, logx))
+        lx = logx
+        # (logx goes to -oo)
+        toward = NegativeInfinity() if k.is_positive is True else Infinity()
+    on_scale = c.xreplace({log(x): lx})
+    if on_scale.has(x):
+        on_scale = expand_log(c, force=True).xreplace({log(x): lx})
+    if on_scale.has(x) or not isinstance(s, Symbol):
+        raise PoleError('%s is no function of log(%s)' % (c, x))
+    try:
+        found = limit(on_scale, s, toward)
+    except (NotImplementedError, PoleError, ValueError):
+        raise PoleError('the sign of %s near 0 is not known' % (c,))
+    if isinstance(found, Limit) or found.is_extended_positive is not True:
+        raise PoleError('%s is not known to be positive near 0' % (c,))
+    back: dict[Basic, Basic] = {lx: log(x)} if logx is None else {}
+    return log(on_scale).xreplace(back)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:digamma._eval_as_leading_term

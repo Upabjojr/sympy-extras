@@ -139,6 +139,52 @@ def test_hidden_power_of_w_in_a_leading_term() -> None:
     assert abs(value) < 10**-4
 
 
+def test_hidden_power_of_x_through_limit() -> None:
+    # the same through limit, whose leading term at x = 1/z took exp(exp(digamma(-logx))) for a constant (it is
+    # about exp(-1/2)/z): the term -2*E*z*exp(...) was of the order of z behind the constant 2*sqrt(E), and both
+    # limits were 2*sqrt(E); mpmath at 10**3, 10**6, 10**12: -0.0225, -0.0103, -0.0051 (as 1/log(x))
+    X = Symbol('X', positive=True)
+    e = (2 * X * sqrt(E) - 2 * E * exp(exp(digamma(digamma(X)))) - E) / X
+    assert limit(e, X, oo) == 0
+    assert limit(2 * sqrt(E) - 2 * E * exp(exp(digamma(digamma(X)))) / X, X, oo) == 0
+    from sympy_extras.core import Dummy
+    from sympy_extras.core.order import Order, order
+    z = Dummy('z', positive=True)
+    logx = Dummy('logx')
+    lead = exp(exp(digamma(digamma(1 / z)))).as_leading_term(z, logx=logx)
+    assert order(lead, z) == Order(1 / z, z)
+    with working_digits(30):
+        values = []
+        for k in (12, 24):
+            t = mpmath.mpf(10)**k
+            values.append(2 * mpmath.sqrt(mpmath.e) - 2 * mpmath.e * mpmath.exp(mpmath.exp(
+                mpmath.digamma(mpmath.digamma(t)))) / t)
+        assert abs(values[0]) < 0.006 and abs(values[1]) < abs(values[0]) / 1.9
+
+
+def test_logarithm_of_a_coefficient_in_log() -> None:
+    # digamma(f) is log(f) + o(1) for f going to oo: with f = loggamma(1/z), whose leading term is (-log(z) -
+    # 1)/z, the leading term of digamma(f) was -log(z) without log(-log(z) - 1), the exponential of it 1/z, and
+    # the limits below were 2 (loggamma), 2 - E (harmonic, log(gamma)) and 2*sqrt(E) (harmonic of harmonic)
+    X = Symbol('X', positive=True)
+    from sympy_extras.core import Dummy, EulerGamma
+    from sympy_extras.functions import gamma, harmonic, loggamma
+    z = Dummy('z', positive=True)
+    assert digamma(-log(z) / z).as_leading_term(z) == log(-log(z)) - log(z)
+    for f in (loggamma(X), log(gamma(X))):
+        assert (limit(2 - exp(exp(digamma(f)) / X) / X, X, oo) - 2 + exp(-1)).expand() == 0
+    g = EulerGamma
+    assert limit((2 * X * sqrt(E) - 2 * E * exp(exp(harmonic(harmonic(X) - g - 1) - g)) - E) / X, X, oo) == 0
+    with working_digits(30):
+        t = mpmath.mpf(10)**12
+        value = 2 - mpmath.exp(mpmath.exp(mpmath.digamma(mpmath.loggamma(t))) / t) / t
+        assert abs(value - (2 - mpmath.exp(-1))) < 10**-10
+        h = mpmath.digamma(t + 1)
+        value = (2 * t * mpmath.sqrt(mpmath.e) - 2 * mpmath.e * mpmath.exp(mpmath.exp(mpmath.digamma(h)))
+                 - mpmath.e) / t
+        assert abs(value) < 0.006
+
+
 def test_derivative_of_a_helper_in_a_coefficient() -> None:
     # the series of _besselk(0, x - w) writes its derivative with besselk itself, exp(x)*besselk(0, x), a product
     # of two functions of the class of 1/w: the terms were "not ordered" (NotImplementedError); taken back to the

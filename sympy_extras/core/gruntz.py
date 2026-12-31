@@ -1385,19 +1385,6 @@ def mrv_leadterm(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
                 base = f.as_base_exp()[0].as_coeff_exponent(w)
                 ex = f.as_base_exp()[1]
                 lt = (base[0]**ex, base[1] * ex)
-    else:
-        if _exponent_with_logw(f, w, logw):
-            # not SymPy's: the leading term of exp(r(w) - x) with r(w) of
-            # the order of x as w goes to 0 (an exponential rewritten in w by
-            # rewrite) is taken as w*exp(r(0)), a coefficient as large as
-            # 1/w, and in a sum the term came behind the others: the limit
-            # of (2*x*sqrt(E) - 2*E*exp(exp(digamma(digamma(x)))) - E)/x at
-            # oo was 2*sqrt(E), and is 0. The series, whose coefficients have
-            # no such powers, decides then
-            try:
-                lt = _first_term_not_zero(f, w, logw, x, None)
-            except NotImplementedError:
-                pass
     c0 = lt[0].subs(_log(w), logw)
     if c0.has(w):
         # (-w**(-pi/4) as a coefficient: the limit had the dummy w in it)
@@ -1556,25 +1543,6 @@ def _first_term_not_zero(f: Expr, w: Dummy, logw: Expr, x: Symbol, e0: Optional[
             return coefficient, exponent
         n *= 2
     raise NotImplementedError('the series of %s in %s vanishes to order 64' % (f, w))
-
-
-def _exponent_with_logw(f: Expr, w: Dummy, logw: Expr) -> bool:
-    """Whether an exponential of ``f`` has an exponent which is a sum of a
-    multiple of ``logw`` and terms with ``w``."""
-    from sympy_extras.functions.elementary.exponential import Exp
-    for node in f.atoms(Exp):
-        if not isinstance(node, Exp) or not node.has(w):
-            continue
-        exponent = _exponent(node)
-        if not isinstance(exponent, Add):
-            continue
-        for term in exponent.args:
-            if term.has(w):
-                continue
-            ratio = (term / logw).cancel()
-            if ratio.is_number and ratio.is_zero is False:
-                return True
-    return False
 
 
 def _has_hidden_power(c: Expr, logw: Expr, x: Symbol) -> bool:

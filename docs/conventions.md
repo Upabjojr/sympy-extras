@@ -584,6 +584,17 @@ refused with `ValueError`: taken as nonzero it would give a wrong limit.
 A coefficient with parameters which is zero for particular values of them
 only (`a - 1`) is taken as nonzero, limits being generic.
 
+In a leading term at `x = 0` with `log(x)` written as a symbol `logx`, a
+coefficient of `x**0` is a whole function of `logx`, slower terms in `logx`
+included (`log(-logx - 1) - logx` for `digamma(loggamma(1/x))`, not
+`-logx`). An exponential `exp(a)` with `a/logx` tending to a nonzero real `k`
+as `logx` goes to `-oo` is a power of `x`: its leading term is
+`x**k*exp(a - k*logx)` (`exp(exp(digamma(digamma(1/x))))` is of the order of
+`1/x`). The leading term of `digamma(c*x**e)` with `e < 0` and `c` a function
+of `log(x)` keeps `log(c)` when `c` is positive near 0, and is refused with
+`PoleError` when its sign there is not known: `limit` then tries Gruntz's
+algorithm.
+
 `gruntz` raises `NotImplementedError` for an Order term in the variable which
 is not taken at the limit point, or which does not tend to 0 there.
 `O(1/x, (x, oo))` says nothing about a function near 0, and `O(1)` is any

@@ -42,10 +42,22 @@ remove public functions. Breaking changes are listed here when they happen.
   `exp(x)*(sqrt(5 + 2*sqrt(6)) - sqrt(2) - sqrt(3)) - x` and four more
   raised `ValueError`. A coefficient which cancels numerically and is not
   proved zero is still refused.
-- A hidden power of `w` in a leading term is no longer ranked behind the
+- A hidden power of `x` in a leading term is no longer ranked behind the
   constant terms: the limit of
   `(2*x*sqrt(E) - 2*E*exp(exp(digamma(digamma(x)))) - E)/x` was
-  `2*sqrt(E)`, and is 0.
+  `2*sqrt(E)`, and is 0, through `gruntz` and through `limit` (so is that
+  of `2*sqrt(E) - 2*E*exp(exp(digamma(digamma(x))))/x`). The leading term
+  of `exp(a)`, with `a` a function of `logx` (the symbol for `log(x)`)
+  whose ratio to `logx` tends to a nonzero real `k`, is
+  `x**k*exp(a - k*logx)`; it was `exp(a)`, taken for a constant.
+- The leading term of `digamma(f)`, with `f` going to an infinity as
+  `c*x**e` and `c` a function of `log(x)` (`loggamma(1/x)`, whose leading
+  term is `(-log(x) - 1)/x`), keeps `log(c)`: it was `-log(x)` alone. It is
+  refused (`PoleError`) when `c` is not known to be positive near 0. The
+  limits of `2 - exp(exp(digamma(loggamma(x)))/x)/x` (was 2),
+  `2 - exp(exp(digamma(log(gamma(x))))/x)/x` and
+  `2 - exp(exp(harmonic(loggamma(x)) - EulerGamma)/x)/x` (were `2 - E`)
+  are `2 - exp(-1)`.
 - The zero test of a leading coefficient with a `rewrite_tractable` helper
   no longer raises `TypeError` (`x*exp(x)*expint(2, 2*x)`).
 
