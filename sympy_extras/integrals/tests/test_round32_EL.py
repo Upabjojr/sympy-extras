@@ -350,9 +350,10 @@ def test_complex_poles_in_a_parameter() -> None:
     # 1/((x**2 + p)*sqrt(x**3 + 1)) under p > 0 and under p < -8: the poles
     # +-sqrt(-p) are constants of a field with a parameter (was: None)
     f = 1/((x**2 + p)*sqrt(x**3 + 1))
-    for assumption, values, points, increments in [
-            (gt(p, 0), [Integer(1), _r(1, 3)], [_r(-1, 2), _r(2)], [(_r(-9, 10), _r(5))]),
-            (lt(p, -8), [Integer(-9)], [_r(-1, 2), _r(1), _r(5)], [(_r(-9, 10), _r(2))])]:
+    cases: list[tuple[Boolean, list[Expr], list[Expr], list[tuple[Expr, Expr]]]] = [
+        (gt(p, 0), [Integer(1), _r(1, 3)], [_r(-1, 2), _r(2)], [(_r(-9, 10), _r(5))]),
+        (lt(p, -8), [Integer(-9)], [_r(-1, 2), _r(1), _r(5)], [(_r(-9, 10), _r(2))])]
+    for assumption, values, points, increments in cases:
         F = elliptic_antiderivative(f, x, assumption)
         assert F is not None and _elliptic(F)
         for value in values:
