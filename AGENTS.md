@@ -846,7 +846,10 @@ sympy_extras/
                              sequence (sequences.py); SeriesBase (series_class.py) (native, ported from SymPy);
                              approximants.py: pade, rational_interpolate, series_reversion (Euclid, Lagrange inversion);
                              fouriercoefficients.py: fourier_coefficients, fourier_partial_sum (piecewise polynomials by repeated
-                             integration by parts, symbolic index)
+                             integration by parts, symbolic index); eulermaclaurin.py: sum_expansion, product_expansion
+                             (the Euler-Maclaurin formula with its constant); singularityanalysis.py: coefficient_asymptotic
+                             (Flajolet-Odlyzko transfer at the dominant singularities); discreteasymptotic.py:
+                             discrete_asymptotic (expansions of sequences as n -> oo)
     sets/                    Interval, FiniteSet, Union, Intersection, Complement, Reals, Contains, ProductSet, PointSet (finite sets of tuples),
                              SetOfSets (finite sets of sets; Contains and Set.contains take a set as the element);
                              Naturals, Naturals0, Integers, Rationals, Complexes, ImageSet (fancysets.py); ConditionSet (conditionset.py);

@@ -188,9 +188,11 @@ class _AtInfinity(TractableHelper):
         return self.rewrite_intractable(tuple(args)).diff(t).xreplace(rule)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        from sympy_extras.core.evalf import numeric_value
+        from sympy_extras.core.evalf import mpf_to_fraction, numeric_value
         from sympy_extras.core.numbers import Float
-        args = tuple(Float(v.real) if v.imag == 0 else None for v in values)
+        # (Float of an mpf raised TypeError: the exact binary value instead;
+        # series round, task GR)
+        args = tuple(Float(mpf_to_fraction(v.real)) if v.imag == 0 else None for v in values)
         exprs = [a for a in args if a is not None]
         if len(exprs) != len(args):
             return None

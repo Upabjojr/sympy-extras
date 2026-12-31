@@ -256,3 +256,16 @@ def test_struve_with_a_symbolic_order() -> None:
     value = numeric_value(_truncated(s).xreplace({order: Rational(5, 4), x: Integer(100)}), 80)
     assert value is not None
     assert abs(mpmath.mpc(value) - mpmath.struveh(1.25, 100)) < 1e-6
+
+
+def test_numeric_value_of_a_tractable_helper() -> None:
+    # the bug: the numeric hook of the helpers of rewrite_tractable made a
+    # Float of an mpmath number, a TypeError (series round, task GR)
+    import mpmath
+    from sympy_extras.core import Integer
+    from sympy_extras.functions.special._tractable import UpperGammaTail
+    helper = UpperGammaTail(Integer(2), Integer(3))
+    value = helper.numeric([mpmath.mpc(2), mpmath.mpc(3)])
+    assert value is not None
+    # exp(z)*z**(1 - a)*uppergamma(a, z) at a = 2, z = 3: 4/3
+    assert abs(complex(value) - 4 / 3) < 1e-12
