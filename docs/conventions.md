@@ -773,12 +773,12 @@ be known to nothing else in the library.
 >>> from sympy_extras.functions import log
 >>> from sympy_extras.series.eulermaclaurin import sum_expansion
 >>> from sympy_extras.series.limitseq import limit_seq
->>> k, n = Symbol('k', integer=True, positive=True), Symbol('n', integer=True, positive=True)
+>>> j, N = Symbol('j', integer=True, positive=True), Symbol('N', integer=True, positive=True)
 >>> from sympy_extras.core import Rational
->>> limit_seq(Sum(k*log(k), (k, 1, n)) - (n**2/2 + n/2 + Rational(1, 12))*log(n) + n**2/4, n)
+>>> limit_seq(Sum(j*log(j), (j, 1, N)) - (N**2/2 + N/2 + Rational(1, 12))*log(N) + N**2/4, N)
 1/12 - Subs(Derivative(zeta(s), s), s, -1)
->>> sum_expansion(log(k)/k, k, 1, n, 1).as_expr()
-log(n)/(2*n) + stieltjes(1) + log(n)**2/2 + O(1/n, (n, oo))
+>>> sum_expansion(log(j)/j, j, 1, N, 1).as_expr()
+log(N)/(2*N) + stieltjes(1) + log(N)**2/2 + O(1/N, (N, oo))
 
 ```
 
@@ -800,11 +800,11 @@ wrong.
 ```python
 >>> from sympy_extras.core import sqrt
 >>> from sympy_extras.series.singularityanalysis import coefficient_asymptotic
->>> x = Symbol('x')
->>> coefficient_asymptotic(1/(1 - x**2), x, n)
-(-1)**n/2 + 1/2
->>> coefficient_asymptotic(1/sqrt(1 - 4*x), x, n, 1)
-4**n*(1 + O(1/n, (n, oo)))/(sqrt(pi)*sqrt(n))
+>>> t = Symbol('t')
+>>> coefficient_asymptotic(1/(1 - t**2), t, N)
+(-1)**N/2 + 1/2
+>>> coefficient_asymptotic(1/sqrt(1 - 4*t), t, N, 1)
+4**N*(1 + O(1/N, (N, oo)))/(sqrt(pi)*sqrt(N))
 
 ```
 
@@ -821,10 +821,10 @@ recurrence, is not taken either.
 ```python
 >>> from sympy_extras.core.function import Function
 >>> from sympy_extras.series.sequences import RecursiveSeq
->>> y = Function('y')
->>> limit_seq(RecursiveSeq(1 + 1/y(n - 1), y(n), n, [1]))
+>>> u = Function('u')
+>>> limit_seq(RecursiveSeq(1 + 1/u(N - 1), u(N), N, [1]))
 1/2 + sqrt(5)/2
->>> limit_seq(RecursiveSeq(1 - y(n - 1), y(n), n, [0])) is None
+>>> limit_seq(RecursiveSeq(1 - u(N - 1), u(N), N, [0])) is None
 True
 
 ```
