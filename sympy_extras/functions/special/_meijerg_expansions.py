@@ -189,13 +189,13 @@ def _factors(g: GammaData, s0: Expr) -> list[tuple[Expr, int, bool, bool]]:
     return factors
 
 
-def residue_term(g: GammaData, s0: Expr, z: Expr, right: bool) -> Optional[tuple[int, Expr]]:
+def residue_term(g: GammaData, s0: Expr, z: Expr, right: bool, base: Optional[Expr] = None) -> Optional[tuple[int, Expr]]:
     """``(r, T)``: the order ``r`` of the pole ``s0`` of ``Phi`` and its term
     ``T`` of the expansion of ``G(z)`` (``-Res(Phi(s)*z**s, s0)`` for a pole on
     the right, ``Res`` for one on the left; ``T = 0`` and ``r <= 0`` when
     there is no pole); ``None`` when a factor is not known to be regular or
     singular, or when poles of both sides meet (the function is not
-    defined)."""
+    defined). With ``base``, the term divided by ``z**base``."""
     from sympy_extras.functions.elementary.exponential import log
     factors = _factors(g, s0)
     order = 0
@@ -220,7 +220,7 @@ def residue_term(g: GammaData, s0: Expr, z: Expr, right: bool) -> Optional[tuple
     if order > 1:
         logs[0] = add(logs[0], log(z))
     coefficient = _exp_coefficients(logs, order)[order - 1]
-    term = mul(constant, z**s0, coefficient)
+    term = mul(constant, z**(s0 if base is None else sub(s0, base)), coefficient)
     return order, (mul(Integer(-1), term) if right else term)
 
 
@@ -360,14 +360,35 @@ def first_poles(g: GammaData, right: bool, z: Expr) -> Optional[list[tuple[Expr,
 
 class Expansion:
     """The terms of an expansion and the bounds of its rest: ``terms`` the
-    sum of the terms, ``rest`` the powers ``z**s`` (times ``log(z)**j``)
-    of the order of the first terms left out (absolute: ``s`` with a
-    number for its real part; or one per class of poles with a symbolic
-    point)."""
+    sum of the terms of the classes of poles with a number for the real
+    part of their points, ``rest`` the powers ``z**s`` (times
+    ``log(z)**j``) of the order of the first terms left out; ``relative``
+    the classes with a symbolic point ``s0``, each as ``(z**s0, T, R)``
+    with its terms ``z**s0*T`` and its rest ``z**s0*R`` (the symbolic power
+    a factor of the order term: ``O(x**(a + 3))`` cannot be compared with
+    the order asked for)."""
 
-    def __init__(self, terms: Expr, rest: list[Expr]) -> None:
+    def __init__(self, terms: Expr, rest: list[Expr], relative: Optional[list[tuple[Expr, Expr, Expr]]] = None) -> None:
         self.terms: Final[Expr] = terms
         self.rest: Final[list[Expr]] = rest
+        self.relative: Final[list[tuple[Expr, Expr, Expr]]] = list(relative or [])
+
+    def is_empty(self) -> bool:
+        """Whether there is no term."""
+        return self.terms == 0 and not self.relative
+
+    def series(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """The terms in ``x`` with their rests: the numerical classes
+        expanded to ``O(x**n)``, the symbolic ones as their power times
+        their terms and rest."""
+        from sympy_extras.core.order import order
+        parts: list[Expr] = []
+        if self.terms != 0:
+            parts.append(self.terms._eval_nseries(x, n, logx, cdir))
+        parts.extend(order(r, x) for r in self.rest)
+        for power, terms, rest in self.relative:
+            parts.append(mul(power, terms if rest == 0 else add(terms, order(rest, x))))
+        return add(*parts)
 
 
 def residue_expansion(g: GammaData, right: bool, z: Expr, bound: Rational) -> Optional[Expansion]:
@@ -382,6 +403,7 @@ def residue_expansion(g: GammaData, right: bool, z: Expr, bound: Rational) -> Op
         return None
     terms: list[Expr] = []
     rest: list[Expr] = []
+    relative: list[tuple[Expr, Expr, Expr]] = []
     sign = 1 if right else -1
     absolute_logs = 0
     absolute = False
@@ -402,25 +424,31 @@ def residue_expansion(g: GammaData, right: bool, z: Expr, bound: Rational) -> Op
             count = max(0, int(mpmath.ceil(limit - level)))
         if count > _MOST_TERMS:
             return None
+        own: list[Expr] = []
         for d in range(count):
             if d >= c.end and c.limit_order <= 0:
                 break
-            found = residue_term(g, c.point(d), z, right)
+            found = residue_term(g, c.point(d), z, right, c.base if level is None else None)
             if found is None:
                 return None
             if found[0] > 0:
-                terms.append(found[1])
-        if count >= c.end and c.limit_order <= 0:
-            continue
+                own.append(found[1])
+        ended = count >= c.end and c.limit_order <= 0
         logs = c.size - 1
         if level is None:
-            rest.append(mul(z**c.point(count), log(z)**logs))
-        else:
-            absolute = True
-            absolute_logs = max(absolute_logs, logs)
+            power = z**c.base
+            if own or not ended:
+                relative.append((power, add(*own),
+                                 ZERO if ended else mul(z**Integer(sign*count), log(z)**logs)))
+            continue
+        terms.extend(own)
+        if ended:
+            continue
+        absolute = True
+        absolute_logs = max(absolute_logs, logs)
     if absolute:
         rest.append(mul(z**(mul(Integer(sign), bound)), log(z)**absolute_logs))
-    return Expansion(add(*terms), rest)
+    return Expansion(add(*terms), rest, relative)
 
 
 # --- the formal exponential solutions of the differential equations ---------------------------------------------
@@ -564,30 +592,28 @@ def g_expansion(an: Sequence[Expr], aother: Sequence[Expr], bm: Sequence[Expr], 
     ``z`` tends to 0 or to an infinity as ``x`` tends to 0 from the side
     ``cdir``, the parameters being free of ``x``; ``None`` where it is not
     known."""
-    from sympy_extras.core.order import order
     g = GammaData(an, aother, bm, bother)
     way = approach(z, x, logx, cdir)
     if way is None:
         return None
     right = way.rho.p > 0
     if not _expansion_holds(g, right, way.theta):
+        if not (g.bm if right else g.an):
+            # no residue on the side: the exponential expansion alone, on the lines |arg(z)| = delta*pi too
+            return _small_g_expansion(g, right, z, x, n, logx, cdir, way)
         return None
     bound = Rational(n*way.rho.q, abs(way.rho.p))
     expansion = residue_expansion(g, right, z, bound)
     if expansion is None:
         return None
-    if expansion.terms == 0 and not _convergent(g, right):
+    if expansion.is_empty() and not _convergent(g, right):
         # smaller than every power: the exponential expansion
         return _small_g_expansion(g, right, z, x, n, logx, cdir, way)
-    rest = add(*[order(r, x) for r in expansion.rest])
-    if expansion.terms == 0:
-        return rest
     try:
-        series = expansion.terms._eval_nseries(x, n, logx, cdir)
+        return expansion.series(x, n, logx, cdir)
     except (ValueError, NotImplementedError, TypeError):
         # (TypeError: the core's orders of the powers with complex exponents)
         return None
-    return add(series, rest)
 
 
 def _convergent(g: GammaData, right: bool) -> bool:
@@ -648,6 +674,9 @@ def g_leading_term(an: Sequence[Expr], aother: Sequence[Expr], bm: Sequence[Expr
         return None
     right = way.rho.p > 0
     if not _expansion_holds(g, right, way.theta):
+        if not (g.bm if right else g.an):
+            small = _small_g_parts(g, right, z, way, 1)
+            return None if small is None else mul(small[0], small[1].as_leading_term(x, logx=logx, cdir=cdir))
         return None
     poles = first_poles(g, right, z)
     if poles is None:
@@ -687,7 +716,6 @@ def hyper_expansion_at_infinity(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr,
     """The series to ``O(x**n)`` of ``hyper(ap, bq, z)`` where ``z`` tends to
     an infinity as ``x`` tends to 0, for constant parameters; ``None``
     where it is not known (see the module)."""
-    from sympy_extras.core.order import order
     if not _no_pole_parameters(ap, bq):
         return None
     p, q = len(ap), len(bq)
@@ -701,35 +729,104 @@ def hyper_expansion_at_infinity(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr,
         return None if series is None else _times(constant, series)
     if p > q + 1:
         return None
+    theta_z = _argument_of_z(way)
+    if theta_z is None:
+        return None
+    kappa = q - p + 1
+    half = float(mpmath.pi)/2
+    if kappa == 1:
+        # (pi/2 < |arg(z)| <= pi: the algebraic expansion above)
+        if abs(theta_z) < half - _ON_LINE:
+            return _hyper_exponential(ap, bq, z, x, n, logx, cdir, way)
+        if abs(abs(theta_z) - half) < _ON_LINE:
+            return _waves_and_algebraic(ap, bq, z, x, n, logx, cdir, way, [0], True)
+        return None
+    if abs(abs(theta_z) - 2*half) >= _ON_LINE:
+        return _hyper_exponential(ap, bq, z, x, n, logx, cdir, way)
+    from ._bessel_asymptotics import ray
+    located = ray(z, x, logx)
+    if located is None or located.side is None:
+        return None
+    # (DLMF 16.11.8, 16.11.9 on the negative axis, from the side of z: E(z) + E(z*exp(-2*pi*I*side)), and
+    # H(z*exp(-pi*I*side)) = H(-z) for kappa = 2; for kappa >= 3 the waves grow and H is negligible)
+    return _waves_and_algebraic(ap, bq, z, x, n, logx, cdir, way, [0, -located.side], kappa == 2)
+
+
+#: the distance of an argument to a line of the plane below which it is on the line
+_ON_LINE: Final[float] = 1e-9
+
+
+def _argument_of_z(way: Approach) -> Optional[float]:
+    """The argument in ``(-pi, pi]`` of ``z`` from the approach of ``-z``."""
     theta = way.theta
     if theta is None:
         return None
-    if abs(abs(theta) - float(mpmath.pi)) < 1e-9:
-        # z -> +oo: the exponential expansion leads
-        return _hyper_exponential(ap, bq, z, x, n, logx, cdir, way)
-    if p == q - 1 and abs(theta) < 1e-9:
-        # z -> -oo: the algebraic terms above the waves of the order t**(nu/2)
-        from sympy_extras.functions.elementary.complexes import re
-        nu = add(add(*ap), mul(Integer(-1), add(*bq)), Rational(1, 2))
-        envelope = re(div(nu, Integer(2)))
-        if not isinstance(envelope, Rational):
+    full = float(mpmath.pi)
+    if abs(theta) < _ON_LINE:
+        return full
+    return theta - full if theta > 0 else theta + full
+
+
+def _waves_and_algebraic(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr, x: Symbol, n: int, logx: Optional[Expr],
+                         cdir: Expr, way: Approach, turns: Sequence[int], algebraic: bool) -> Optional[Expr]:
+    """``sum(E(z*exp(2*pi*I*turn)))`` (each to the relative order ``x**n``)
+    plus, for ``algebraic``, ``H(-z)`` to the order of their rests: the
+    expansion of ``hyper(ap, bq, z)`` on the lines where several of them
+    have the same size ([DLMF]_ 16.11.7-16.11.9)."""
+    from sympy_extras.core.order import order
+    from sympy_extras.functions.elementary.complexes import re
+    kappa = len(bq) - len(ap) + 1
+    count = min(_MOST_TERMS, max(1, -((-n*kappa*way.rho.q)//abs(way.rho.p))))
+    pieces: list[Expr] = []
+    mu: Expr = ZERO
+    for turn in turns:
+        found = _hyper_exponential_parts(ap, bq, z, count, turn)
+        if found is None:
             return None
-        # the levels -re(s0) above -envelope, i.e. the terms larger than t**envelope
-        level = Rational(-envelope.p, envelope.q)
-        asked = Rational(n*way.rho.q, abs(way.rho.p))
-        bound = asked if asked.p*level.q < level.p*asked.q else level
-        expansion = residue_expansion(g, False, w, bound)
-        if expansion is None or expansion.terms == 0:
+        exponential, power, terms, t = found[:4]
+        mu = found[4]
+        pieces.append(mul(exponential, power, add(terms, order(t**(-count), x))))
+    if algebraic:
+        level = re(div(sub(Integer(count), mu), Integer(kappa)))
+        if not isinstance(level, Rational):
             return None
-        rests = [order(r, x) for r in expansion.rest]
-        if bound == level:
-            rests.append(order(w**envelope, x))
-        try:
-            series = expansion.terms._eval_nseries(x, n, logx, cdir)
-        except (ValueError, NotImplementedError, TypeError):
+        w = mul(Integer(-1), z)
+        constant, g = _as_g(ap, bq)
+        expansion = residue_expansion(g, False, w, level)
+        if expansion is None:
             return None
-        return _times(constant, add(series, *rests))
-    return None
+        if not expansion.is_empty():
+            # (the order in x of the last level, so that no term of the expansion is cut)
+            reach = max(n, -((-level.p*abs(way.rho.p))//(level.q*way.rho.q)) + 1)
+            try:
+                series = expansion.series(x, reach, logx, cdir)
+            except (ValueError, NotImplementedError, TypeError):
+                return None
+            pieces.append(_times(constant, series))
+    return add(*pieces)
+
+
+def _algebraic_above_envelope(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr, x: Symbol, logx: Optional[Expr],
+                              cdir: Expr, way: Approach) -> Optional[Expr]:
+    """The first algebraic term of ``hyper(ap, bq, z)``, ``p = q - 1``, at
+    ``-oo`` when it is larger than the waves of the order ``t**(nu/2)``;
+    ``None`` otherwise."""
+    from sympy_extras.functions.elementary.complexes import re
+    nu = add(add(*ap), mul(Integer(-1), add(*bq)), Rational(1, 2))
+    envelope = re(div(nu, Integer(2)))
+    if not isinstance(envelope, Rational):
+        return None
+    w = mul(Integer(-1), z)
+    constant, g = _as_g(ap, bq)
+    poles = first_poles(g, False, w)
+    if not poles:
+        return None
+    # (the terms z**s0 larger than the waves: -re(s0) below -envelope)
+    level = Rational(-envelope.p, envelope.q)
+    for s0, _, _ in poles:
+        if _exact_level_difference(mul(Integer(-1), s0), level) != -1:
+            return None
+    return mul(constant, add(*[term for _, _, term in poles])).as_leading_term(x, logx=logx, cdir=cdir)
 
 
 def _times(constant: Expr, series: Expr) -> Expr:
@@ -742,13 +839,15 @@ def _times(constant: Expr, series: Expr) -> Expr:
     return add(*[mul(constant, t) for t in terms], *orders)
 
 
-def _hyper_exponential_parts(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr, count: int
-                             ) -> Optional[tuple[Expr, Expr, Expr, Expr]]:
-    """``(E, P, S, t)`` with ``hyper(ap, bq, z) ~ E*P*S`` for ``p <= q`` as
-    ``z`` tends to ``+oo``: the expansion ``E(z)`` of [DLMF]_ 16.11.4, ``E``
-    its exponential, ``P`` its power and ``S`` its sum to ``count`` terms in
-    ``1/t``, ``t = z**(1/kappa)``."""
-    from sympy_extras.core.numbers import pi
+def _hyper_exponential_parts(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr, count: int, turn: int = 0
+                             ) -> Optional[tuple[Expr, Expr, Expr, Expr, Expr]]:
+    """``(E, P, S, t, nu)`` with ``hyper(ap, bq, z) ~ E*P*S`` for ``p <= q``
+    as ``z`` tends to ``+oo``: the expansion ``E(z)`` of [DLMF]_ 16.11.4,
+    ``E`` its exponential, ``P`` its power and ``S`` its sum to ``count``
+    terms in ``1/t``, ``t = z**(1/kappa)``, and ``nu`` the exponent of ``t``
+    in ``P``. With ``turn``, those of ``E(z*exp(2*pi*I*turn))``: ``t`` and
+    ``P`` turned with the principal powers of ``z``."""
+    from sympy_extras.core.numbers import I, pi
     from sympy_extras.core.power import sqrt
     from sympy_extras.functions.elementary.exponential import exp
     from sympy_extras.functions.special.gamma_functions import gamma
@@ -763,8 +862,11 @@ def _hyper_exponential_parts(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr, co
     t = z**Rational(1, kappa)
     constant = div(mul(*[gamma(b) for b in bq]), mul(*[gamma(a) for a in ap]))
     power = mul(constant, (2*pi)**Rational(p - q, 2), div(ONE, sqrt(Integer(kappa))), z**div(nu, Integer(kappa)))
+    if turn != 0:
+        t = mul(t, exp(mul(Rational(2*turn, kappa), pi, I)))
+        power = mul(power, exp(mul(Rational(2*turn, kappa), pi, I, nu)))
     terms = add(*[mul(c, t**(-k)) for k, c in enumerate(coefficients)])
-    return exp(mul(Integer(kappa), t)), power, terms, t
+    return exp(mul(Integer(kappa), t)), power, terms, t, nu
 
 
 def _hyper_exponential(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr, x: Symbol, n: int, logx: Optional[Expr],
@@ -777,7 +879,7 @@ def _hyper_exponential(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr, x: Symbo
     found = _hyper_exponential_parts(ap, bq, z, count)
     if found is None:
         return None
-    exponential, power, terms, t = found
+    exponential, power, terms, t = found[:4]
     return mul(exponential, power, add(terms, order(t**(-count), x)))
 
 
@@ -799,16 +901,16 @@ def hyper_leading_term_at_infinity(ap: Sequence[Expr], bq: Sequence[Expr], z: Ex
         if lead is None or lead == 0:
             return None
         return mul(constant, lead).as_leading_term(x, logx=logx, cdir=cdir)
-    if way.theta is not None and abs(abs(way.theta) - float(mpmath.pi)) < 1e-9 and p <= q:
+    theta_z = _argument_of_z(way)
+    if theta_z is None or p > q:
+        return None
+    width = float(mpmath.pi)*(1.0 if p < q else 0.5)
+    if abs(theta_z) < width - _ON_LINE:
+        # one exponential leads (the exponential stays as it is)
         parts = _hyper_exponential_parts(ap, bq, z, 1)
         if parts is None:
             return None
-        # (the exponential stays as it is)
         return mul(parts[0], parts[1].as_leading_term(x, logx=logx, cdir=cdir))
-    series = hyper_expansion_at_infinity(ap, bq, z, x, 1, logx, cdir)
-    if series is None:
-        return None
-    lead = series.removeO()
-    if lead == 0:
-        return None
-    return lead.as_leading_term(x, logx=logx, cdir=cdir)
+    if p == q - 1 and abs(abs(theta_z) - float(mpmath.pi)) < _ON_LINE:
+        return _algebraic_above_envelope(ap, bq, z, x, logx, cdir, way)
+    return None

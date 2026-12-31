@@ -170,6 +170,47 @@ remove public functions. Breaking changes are listed here when they happen.
 - Changed: `erfi(x).series(x, oo)` has no constant `-I` (the function is
   real); see "Asymptotic expansions of special functions" in
   `docs/conventions.md`.
+### Series round, task AS2 (asymptotic expansions of the Bessel family, confluent and hypergeometric functions)
+
+- `series(x, oo)` of `besselj`, `bessely`, `hankel1`, `hankel2` (was a
+  `PoleError`), of `besseli`/`besselk` along complex rays, of the
+  spherical Bessel functions, of `airyaiprime`/`airybiprime` and the Airy
+  functions along every ray (Stokes line `pi/3` of `airybi` with both
+  exponentials), of Struve H and L, Anger, Weber, Lommel, Kelvin `ber`,
+  `bei`, `ker`, `kei`, Whittaker `whitm`/`whitw`, parabolic cylinder
+  `pcfd`/`pcfu`/`pcfv`: the asymptotic expansions of DLMF 9.7, 10.17,
+  10.40, 10.67, 11.6, 11.9, 11.10, 12.9, 13.19 in the direction of the
+  argument, both sides of the negative axis (`besselj(1/3, -x - I)` is the
+  value below the cut), all the exponentials of the same size on the
+  anti-Stokes lines (`besseli(1/3, I*x)`, `whitm(k, m, I*x)`).
+  New modules `functions/special/_bessel_asymptotics.py` and
+  `_confluent_asymptotics.py`.
+- `hyper` with `p <= q` at infinity in every direction: `E(z)` in the
+  open sectors, `E(z) + E(z*exp(-+2*pi*I)) + H(-z)` on the negative axis
+  (`hyper([], [1/3], -x)`, `hyper([1], [3/2, 2], -x)` were
+  "Don't know how to calculate the mrv"), both parts on `|arg(z)| = pi/2`
+  for `p = q` (DLMF 16.11.7-16.11.9).
+- `hyper([a], [b], -x).series(x, oo)` with symbolic parameters was a
+  `TypeError` ("cannot determine truth value of 3 < a + 3"): the classes
+  of poles with a symbolic point keep their power as a factor.
+- `meijerg` without residues on the side (`G^{q,0}_{p,q}`) is expanded on
+  the lines `|arg(z)| = delta*pi` too (`meijerg([], [], [0], [], I*x)` at
+  `oo`).
+- The Gruntz helpers `_besseli`/`_besselk` have a leading term where their
+  argument stays finite (`besselks(nu, x).as_leading_term(x)` was a
+  `NotImplementedError`).
+- `elliptic_pi(n, 1 - x)` at 0 (was a `PoleError`) and `elliptic_pi(-x, m)`
+  at `oo`: new module `functions/special/_elliptic_asymptotics.py`.
+- `hyper([a, b], [a + b], x)` at `x = 1` with symbolic parameters (was
+  "hyper has no series at the singular point 1"): the generic expansion of
+  DLMF 15.8.10 for an integer excess `c - a - b`.
+- Limits through `whitw`, `pcfd`, `hankel1`, `hankel2` at a real argument
+  going to `oo` (were unevaluated): the Gruntz algorithm writes them as an
+  exponential times the helper `_confluenttail` (`functions/special/_tractable.py`);
+  `limit(whitw(1/3, 1/4, x)*exp(x/2)*x**(-1/3), x, oo)` is 1. Limits of
+  bounded oscillating Bessel and Struve functions now come out
+  (`limit(struveh(0, x), x, oo)` is 0, `limit(sqrt(x)*besselj(0, x), x, oo)`
+  is `sqrt(2)*AccumBounds(-1, 1)/sqrt(pi)`; both were unevaluated).
 
 ### Changed (Schanuel's conjecture assumed by default)
 
