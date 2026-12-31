@@ -205,6 +205,44 @@ remove public functions. Breaking changes are listed here when they happen.
 - Behaviour decisions (`docs/conventions.md`): `exp(-s*t)*asin(t)` over
   `(0, oo)` (the cut of `asin`) and the divergent `x**2*besselj(2, x)` and
   `cos(x)*Si(x)` over `(0, oo)` stay unevaluated.
+### Integration round 32, task EL (elliptic integrals with parameters)
+
+- `elliptic_antiderivative` (`integrals/elliptic_indefinite.py`) integrates
+  `R(x, sqrt(P))`, `P` of degree 3 or 4, when the substitution to Legendre's
+  form depends on the signs of parameters which nothing decides: the
+  answer is a `Piecewise` by region of the parameters (taken for real
+  ones, a plain symbol too), the cases of the points between the regions
+  first, the last region with the condition `True`. Those integrals were
+  refused (`None`). `1/sqrt(x**3 + c)` gives `Eq(c, 0)`, `c < 0` (with
+  `(-c)**(1/3)`) and `True` (with `c**(1/3)`); `1/sqrt(x**4 + a*x**2 + 1)`
+  is cut at `a = -2, 2`; `1/sqrt(x**4 + a*x**2 + 2)` at `a = -2*sqrt(2),
+  2*sqrt(2)`; `sqrt(1 - k**2*x**2)/sqrt(1 - x**2)` at `k = -1, 0, 1`;
+  `1/sqrt((x**2 + a)*(x**2 + b))` and `1/sqrt(x*(x - a)*(x - b))` by the
+  signs of `a`, `b`, `a - b`, with the cases `a = 0`, `b = 0`, `a = b`.
+  The conditions on `x` are defined at every real value of the
+  parameters (radicands written `Abs(N)`, an end `N/D` compared as `D*x`
+  with `N`), so that a value of the parameters can be put in the answer.
+  See "Indefinite elliptic integrals with parameters" in
+  `docs/conventions.md`.
+- Poles in a parameter: `1/((x**2 + p)*sqrt(x**3 + 1))` under `p > 0` or
+  `p < -8` (the poles `+-sqrt(-p)` are constants of the field with the
+  parameter) was refused; without assumptions it is still refused (cut at
+  `p = -1` and `p = -4 +- 2*sqrt(3)`, the integral at `p = -4 + 2*sqrt(3)`,
+  with coefficients in `QQ(sqrt(3))`, is not found within the time limit).
+- New `elliptic_by_parts(f, x, assumptions=None)` in
+  `integrals/elliptic_indefinite.py`: `A(x)*T(u(x))`, `T` an inverse
+  trigonometric or hyperbolic function or `log`, by parts when `A` has an
+  algebraic antiderivative `G` and `G*T(u)'` an elliptic one:
+  `sqrt(x)*asin(x)` is `2*x**(3/2)*asin(x)/3` minus an elliptic integral
+  (`indefinite_integral` leaves it unevaluated until the method is added to
+  `indefinite.METHODS`).
+- New in `integrals/_ellipticfractions.py`: `region_sign(e, parameter,
+  lower, upper, squares)` (the sign of a constant with radicals on an
+  interval of a parameter, with the points where it changes, exact
+  algebraic numbers), `real_roots_between`, `rational_between`.
+- `constant_field(..., reduced=True)` reduces the radicals modulo their
+  squares over several parameters too (the maps compare constants read at
+  two points, which were not seen to be equal).
 
 ### Changed (Schanuel's conjecture assumed by default)
 

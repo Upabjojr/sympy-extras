@@ -1731,6 +1731,84 @@ integrals keep that form (`1/sqrt(x**3 + 1)` is `x*hyper((1/3, 1/2),
 left unevaluated; `elliptic_antiderivative` called by itself gives the
 elliptic form.
 
+### Indefinite elliptic integrals with parameters
+
+The substitution to Legendre's form depends on the order of the real roots
+of the radicand and on the signs of constants (a discriminant, the leading
+coefficient, the position of a pole), which depend on the parameters. A
+parameter about which nothing is assumed is taken for a real one, and the
+answer is a `Piecewise` by region of the parameters (integration round 32,
+task EL; before, the integral was refused unless assumptions decided every
+sign):
+
+* **one parameter**: the interval of the assumptions (the whole line for a
+  plain symbol) is cut at the points where a sign which the reduction needs
+  changes, the constant vanishes or is not defined (the real roots of its
+  critical polynomials, exact algebraic numbers: `a = 2*sqrt(2)` for
+  `x**4 + a*x**2 + 2`), and each region is integrated and checked on its
+  own;
+* **several parameters**: the regions are conjunctions of signs of the
+  polynomials in the parameters which the assumptions do not decide (`a >
+  0`, `b > 0`, `a - b < 0` for `x*(x - a)*(x - b)`), each kept when it is not
+  empty;
+* **the cut points** (or the zero set `s = v(others)` of such a polynomial
+  linear in a parameter `s` with a numerical coefficient) get their own
+  cases, first, computed at the point: by the same method when the
+  integral is still elliptic there, by `indefinite_integral` when the
+  radicand has a double root (`1/sqrt((x**2 - 1)**2)` at `a = -2` above). A
+  zero set of another form (`a**2 + b**2 = 1`) gets no case, as in
+  `_special_values`;
+* the regions come in increasing order of the parameter (in the order of
+  the splits for several), each with the conditions of its cuts only (not
+  those of the assumptions), the cells of the variable inside; **the last
+  region has the condition `True`**: for a complex value of the parameter
+  it is that formula which is taken, an antiderivative near the real values
+  of its region (by analytic continuation), not on the whole complex plane;
+* a cubic `y**3 + q` whose real root is the cube root of `alpha*c + beta`
+  (`x**3 + c`) is integrated in that real cube root `rho`, which is rational
+  in the root, and cut at `rho = 0`: the answer has `c**(1/3)` for `c > 0`
+  and `-(-c)**(1/3)` for `c < 0`, the real cube root on each side;
+* more than 16 regions and points, a cut point which is an algebraic
+  number of degree three or more, a region where the radicand is negative
+  on the whole line, or a case whose integral is not found: the integral is
+  refused (`None`).
+
+```python
+>>> pc = elliptic_symbols('c')
+>>> elliptic_antiderivative(1/elliptic_sqrt(ex**3 + pc), ex)
+Piecewise((-2*x/sqrt(x**3), Eq(c, 0)), (3**(3/4)*elliptic_f(acos((-x + (-c)**(1/3) + sqrt(3)*(-c)**(1/3))/(x - (-c)**(1/3) + sqrt(3)*(-c)**(1/3))), 1/2 - sqrt(3)/4)/(3*(-c)**(1/6)), c < 0), (3**(3/4)*elliptic_f(acos((-c**(1/3) + sqrt(3)*c**(1/3) - x)/(c**(1/3) + sqrt(3)*c**(1/3) + x)), sqrt(3)/4 + 1/2)/(3*c**(1/6)), True))
+
+```
+
+The conditions on `x` are defined at every real value of the parameters,
+so that a value can be put in the answer (by `subs`, or by an evaluation
+which builds every condition before it drops those whose region does not
+hold): an end of a cell is real in its region but may be imaginary or
+infinite outside it, so
+
+* a radicand `N` in the parameters which the assumptions do not prove
+  positive is written `Abs(N)`, the same in the region where `N > 0`:
+  `x > -sqrt(Abs(2*a + 4*sqrt(Abs(a**2/4 - 1))))/2` for
+  `1/sqrt(x**4 + a*x**2 + 1)` when `a < -2`;
+* an end `N/D` with `D` in the parameters is compared as `D*x` with `N`,
+  the relation turned where `D < 0`: `(k < -1) & (k*x > -1) & (k*x < 1)`
+  rather than `x > 1/k`, which is `x > zoo` at the cut point `k = 0`.
+
+An answer found under assumptions is defined at the values which satisfy
+them (`sqrt(c)` is kept under `c > 0`).
+
+With several square roots whose product is the square root of the
+radicand (`sqrt(1 - k**2*x**2)/sqrt(1 - x**2)`), the sign of that product on
+a cell is read at one value of the parameters of its region: the radicands
+do not vanish on the cell while the parameters stay in the region.
+
+`elliptic_by_parts(f, x)` (same module) integrates `A(x)*T(u(x))`, `T` an
+inverse trigonometric or hyperbolic function or `log`, as `G*T(u) - H`
+where `G` is an algebraic antiderivative of `A` and `H` the elliptic one of
+`G*T(u)'`: `sqrt(x)*asin(x)`. The answer keeps the convention of `H`: right
+on the intervals where the radicand of `H` is positive (`(0, 1)` and
+`(-oo, -1)` for `sqrt(x)*asin(x)`), not where the integrand is not real.
+
 ### A delta at an end of the range
 
 Half of a `DiracDelta` at an end of the range counts, as `Heaviside(0)` is
