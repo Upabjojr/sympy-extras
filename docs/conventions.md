@@ -6577,3 +6577,96 @@ only (see the real cases of `cylindrical_cases`).
 [ParametricCase(True, [Eq(-a + x**3, 0)])]
 
 ```
+## Partial differential equations (solvers round, task PDE)
+
+### The form of a general solution
+
+`pdsolve` returns a general solution with arbitrary functions named `F, G,
+H, K, ...`, the letters the equation does not use, as Maple's `_F1, _F2`
+and Mathematica's `C[1], C[2]`. A first order quasilinear equation has an
+explicit solution `Eq(u, ...)` when `n - 1` first integrals are free of
+`u` and the last one has a single root in `u`; otherwise the solution is
+the implicit relation `Eq(psi, F(phi_1, ...))` between first integrals,
+with `u` on both sides (`Eq(u, F(t*u - x))` for `u_t + u u_x = 0`), not
+one branch of it. Complex characteristics give complex arguments, as in
+Mathematica: Laplace's equation has `F(x + I*y) + G(x - I*y)`, not a real
+form (a real form needs the real and imaginary parts of arbitrary
+functions, which are no longer arbitrary). A nonlinear first order
+equation has a *complete integral* with the constants `a, b` (Charpit),
+not a general solution: the general and singular solutions are envelopes
+of it.
+
+```python
+>>> from sympy_extras.core import Function, symbols
+>>> from sympy_extras.solvers.pde import pdsolve
+>>> x, y, t = symbols('x y t')
+>>> u = Function('u')(x, t)
+>>> pdsolve(u.diff(t) + u*u.diff(x), u)
+[Eq(u(x, t), F(t*u(x, t) - x))]
+>>> v = Function('v')(x, y)
+>>> pdsolve(v.diff(x, 2) + v.diff(y, 2), v)
+[Eq(v(x, y), F(x + I*y) + G(x - I*y))]
+
+```
+
+### Cauchy problems: verified or nothing
+
+The solution of a Cauchy problem is returned only when it satisfies the
+equation and the data identically. The data are inverted along the
+characteristics; an inversion which holds on part of the data only (a
+root `sqrt(s**2)` which is `s` for `s > 0`) gives nothing, although the
+problem has a solution near the half of the curve where the branch is
+right: `y u_x - x u_y = 0` makes `u` a function of `x**2 + y**2`, and the
+odd data `u(x, 0) = x` cannot be met on the whole line. The alternative,
+the solution with a condition (`sqrt(x**2 + y**2)` for `x > 0`), is not
+given.
+
+```python
+>>> from sympy_extras.solvers.pde_first_order import cauchy_problem
+>>> w = Function('w')(x, y)
+>>> cauchy_problem(y*w.diff(x) - x*w.diff(y), w, {w.subs(y, 0): x})
+[]
+>>> cauchy_problem(y*w.diff(x) - x*w.diff(y), w, {w.subs(y, 0): x**2})
+[Eq(w(x, y), x**2 + y**2)]
+
+```
+
+### Types and canonical forms by regions
+
+`classify_pde` gives the type of each region, with the conditions
+simplified by quantifier elimination over the reals; when the coefficients
+depend on `u` or its first derivatives, the conditions are on them (the
+type of a quasilinear equation depends on the solution). `canonical_form`
+takes the type of the equation, or of its open region when the only other
+one is the set where it is parabolic (`x**2 u_xx - y**2 u_yy`, hyperbolic
+off the axes); for an equation hyperbolic in one region and elliptic in
+another (Tricomi's) the region must be named, `ValueError` otherwise. When
+the change of variables is not inverted (or not verified after its
+inversion), the coefficients of the canonical form stay in `x, y`, with
+`inverted` false; the alternative, a refusal, would hide forms which are
+still useful. Elliptic forms with variable coefficients are not computed.
+
+### Separation of variables: the sign of the constant
+
+`separate_variables` writes the separated equations as `f(x, X, X', ...) +
+lambda*X = 0` for the first variable and `g(...) - lambda*V = 0` for the
+others, after dividing by the coefficient of the highest derivative of the
+first variable (the heat equation gives `X'' + lambda*X = 0` and `T' +
+k*lambda*T = 0`, the textbook convention). The multiplier which makes the
+equation separate is found among one over the coefficients of the
+derivatives and 1 (`r**2` for Laplace's equation in polar coordinates,
+which gives `r**2 R'' + r R' + lambda*R = 0` and `Theta'' - lambda*Theta =
+0`, the opposite sign of the usual `lambda = n**2`: the convention follows
+the first variable). The product solutions carry the cases of the isolated
+values of `lambda` (`lambda = 0`) given by `solve_ode`.
+
+### Complete integrals through Mayer's method
+
+When the relations `F = 0, G = a` give `p, q` depending on `u`, `du = p dx
++ q dy` is integrated by Mayer's method; the second ordinary differential
+equation may be made separable by splitting the powers of products
+(`sqrt((C - a)/y)` as `sqrt(C - a)*sqrt(1/y)`), which is not an identity
+for every sign: the complete integral is returned only when it is verified
+by substitution, and it may be written for one sign of a variable
+(`y*sqrt(1/y)`, which is `sqrt(y)` for `y > 0`, in the complete integral of
+`x u_x**2 + y u_y**2 = u`).

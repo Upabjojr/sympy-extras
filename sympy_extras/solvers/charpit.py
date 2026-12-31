@@ -50,7 +50,7 @@ from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.function import AppliedUndef, Derivative, diff, expand
+from sympy_extras.core.function import AppliedUndef, Derivative, diff, expand, expand_power_base
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import Pow, pow
@@ -194,10 +194,135 @@ def _first_integral(e: _Equation, a: Symbol, b: Symbol) -> Optional[Expr]:
             solution = _integrate_exact(p_value, q_value, e, b)
             if solution is not None:
                 candidates.append(solution)
+            else:
+                candidates.extend(_mayer(p_value, q_value, e, b))
     for candidate in candidates:
         if _satisfies(e, candidate):
             return candidate
+    # Charpit's general method: a first integral of the characteristic
+    # system on F = 0 which involves p (or q)
+    for candidate in _charpit_candidates(e, a, b):
+        if _satisfies(e, candidate):
+            return candidate
     return None
+
+
+def _charpit_candidates(e: _Equation, a: Symbol, b: Symbol) -> list[Expr]:
+    """Complete integrals from a first integral `G` of Charpit's system
+    with ``q`` (or ``p``) eliminated by `F = 0`: `G = a` and `F = 0` solved
+    for `p, q`, and `du = p\\,dx + q\\,dy` integrated (as a total
+    differential, or by Mayer's method when `p, q` depend on `u`)."""
+    from .pde_first_order import some_first_integrals
+    F, x, y, u, p, q = e.F, e.x, e.y, e.u, e.p, e.q
+    Fp, Fq, Fx, Fy, Fu = diff(F, p), diff(F, q), diff(F, x), diff(F, y), diff(F, u)
+    field = [Fp, Fq, p*Fp + q*Fq, -(Fx + p*Fu), -(Fy + q*Fu)]
+    coordinates = [x, y, u, p, q]
+    candidates: list[Expr] = []
+    for eliminated, kept in ((q, p), (p, q)):
+        if not F.has(eliminated):
+            continue
+        for value in _solutions(F, eliminated):
+            if value.has(eliminated):
+                continue
+            rule: dict[Basic, Basic] = {eliminated: value}
+            index = coordinates.index(eliminated)
+            reduced = [_replaced(f, rule) for i, f in enumerate(field) if i != index]
+            variables = [c for i, c in enumerate(coordinates) if i != index]
+            integrals = attempt(lambda: some_first_integrals(reduced, variables, stop_after=2), settings.timeout,
+                                native=True)
+            for G in integrals or []:
+                if not G.has(kept):
+                    continue
+                for kept_value in _solutions(G - a, kept):
+                    if kept_value.has(kept):
+                        continue
+                    other_value = simplify(_replaced(value, {kept: kept_value}))
+                    p_value, q_value = (kept_value, other_value) if kept == p else (other_value, kept_value)
+                    exact = _integrate_exact(p_value, q_value, e, b)
+                    if exact is not None:
+                        candidates.append(exact)
+                        continue
+                    candidates.extend(_mayer(p_value, q_value, e, b))
+            if candidates:
+                return candidates
+    return candidates
+
+
+def _free_of(e: Expr, x: Symbol) -> Optional[Expr]:
+    """``e`` written without ``x`` when its derivative in ``x`` is proved
+    zero (its value at the first of ``x = 1, 2, 3`` where it is finite),
+    ``None`` otherwise."""
+    from sympy_extras.core.numbers import ComplexInfinity, NaN
+    from .pde_common import is_zero
+    if not is_zero(diff(e, x)):
+        return None
+    for point in (1, 2, 3):
+        value = simplify(_replaced(e, {x: Integer(point)}))
+        if not value.has(ComplexInfinity, NaN):
+            return value
+    return None
+
+
+def _mayer(P: Expr, Q: Expr, e: _Equation, b: Symbol) -> list[Expr]:
+    """The solutions of the completely integrable `du = P\\,dx + Q\\,dy` by
+    Mayer's method: `du/dx = P` with `y` a parameter gives `u = \\phi(x, y,
+    C)`, and `C(y)` solves `\\phi_y + \\phi_C C' = Q`, an ordinary differential
+    equation in `y` when the integrability holds (candidates: the caller
+    verifies them)."""
+    from sympy_extras.core.function import Function
+    from ._names import is_constant_name
+    from .dsolve import dsolve
+    x, y, u = e.x, e.y, e.u
+    U = Function('U_')(x)
+    found = attempt(lambda: dsolve(Eq(diff(U, x), _replaced(P, {u: U})), U), settings.timeout, native=True)
+    results: list[Expr] = []
+    for solution in found or []:
+        if solution.lhs != U or solution.rhs.has(U):
+            continue
+        constants = [c for c in solution.rhs.free_symbols if is_constant_name(c.name) and c not in e.F.free_symbols]
+        if len(constants) != 1:
+            continue
+        # (the constant renamed: the second solution has a C1 of its own)
+        C = Dummy('K')
+        phi = _replaced(solution.rhs, {constants[0]: C})
+        derivative = diff(phi, C)
+        if derivative == 0:
+            continue
+        rate = simplify((_replaced(Q, {u: phi}) - diff(phi, y))/derivative)
+        if rate.has(x):
+            # (free of x though not so written, sqrt((C - a - x + x)/y)): its
+            # value at a point where it is defined (the candidate is verified)
+            rate_found = _free_of(rate, x)
+            if rate_found is None:
+                continue
+            rate = rate_found
+        Cy = Function('C_')(y)
+        # (the powers of products split as well, sqrt((C - a)/y) as sqrt(C - a)*sqrt(1/y): not an identity
+        # everywhere, a way to a separable equation; the candidate is verified)
+        rates = [rate]
+        split = expand_power_base(rate, force=True)
+        if split != rate:
+            rates.append(split)
+        for r in rates:
+            ode = Eq(diff(Cy, y), _replaced(r, {C: Cy}))
+            solved = attempt(lambda: dsolve(ode, Cy), settings.timeout, native=True)
+            for c_solution in solved or []:
+                values: list[Expr] = []
+                if c_solution.lhs == Cy and not c_solution.rhs.has(Cy):
+                    values = [c_solution.rhs]
+                else:
+                    Z = Dummy('Z')
+                    implicit = _replaced(c_solution.lhs - c_solution.rhs, {Cy: Z})
+                    if not implicit.has(Cy):
+                        values = [v for v in _solutions(implicit, Z) if not v.has(Z)]
+                for value in values:
+                    new = [k for k in value.free_symbols if is_constant_name(k.name) and k not in e.F.free_symbols]
+                    if len(new) != 1:
+                        continue
+                    results.append(_replaced(phi, {C: _replaced(value, {new[0]: b})}))
+            if results:
+                break
+    return results
 
 
 def _integrate_exact(p_value: Expr, q_value: Expr, e: _Equation, b: Symbol) -> Optional[Expr]:
@@ -269,6 +394,12 @@ def _solutions(expression: Expr, variable: Symbol) -> list[Expr]:
     native = attempt(lambda: _polynomial_solutions(expression, variable), settings.timeout, native=True)
     if native is not None:
         return native
+    # (the variable once, under one to one functions: its only real root, at once; the native solve took
+    # a minute and a half on log(u)*sqrt(a**2 + 1) = x + a*y + b)
+    from .pde_common import isolated_root
+    single = isolated_root(expression, variable, injective=True)
+    if single is not None and not single.has(variable):
+        return [single]
     from .solvers import solve_equation
     # (candidates: a root which holds under a condition on the parameters is tried as it is, the
     # complete integral made of it is verified)

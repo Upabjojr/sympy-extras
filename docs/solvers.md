@@ -1,4 +1,4 @@
-# Differential equations: Lie point symmetries, linear equations, first order PDEs, and solving with assumptions
+# Differential equations: Lie point symmetries, linear equations, PDEs, and solving with assumptions
 
 Modules: `sympy_extras.solvers` and `sympy_extras.assumptions.solve` (native,
 on the core) with its SymPy face `sympy_extras.assumptions.solve_sympy`.
@@ -1334,15 +1334,88 @@ runs under the time limit of the settings; a field with a rational first
 integral of high degree, whose Darboux polynomials come in families,
 is the expensive case.
 
-## First order nonlinear PDEs
+## Partial differential equations: `pdsolve`
+
+`sympy_extras.solvers.pde.pdsolve(eq, u, ics=None)` gives the general
+solution of a partial differential equation, with arbitrary functions named
+`F, G, H, K, ...` (letters the equation does not use), and dispatches to:
+
+- **first order linear and quasilinear equations** in any number of
+  variables (`pde_first_order.pdsolve_first_order`): the method of
+  characteristics. The first integrals come from integrating the
+  characteristic system along a variable (ordinary differential equations
+  solved by `dsolve`, the constants of the earlier integrals substituted)
+  or, when it is coupled, from the polynomial first integrals of degree at
+  most three (linear algebra: Lagrange's multipliers). The solution is
+  explicit when `n - 1` integrals are free of `u`, implicit otherwise
+  (`Eq(u, F(x - y*u))` for `u u_x + u_y = 0`);
+- **Cauchy problems** of those equations (`ics={u(x, 0): g(x)}`, or data on
+  any parametrized curve or manifold, `pde_first_order.cauchy_problem`):
+  the data inverted along the characteristics, the solution returned only
+  when it is verified in the equation and in the data;
+- **nonlinear first order equations** in two variables: a complete integral
+  by Charpit's method (`charpit.complete_integral`, below);
+- **linear equations with constant coefficients** whose operator is a
+  product of first order factors (`pde_constant.pdsolve_constant`; any
+  order and number of variables): the sum of the kernels of the factors,
+  `e^{-c x_j/a_j} sum x_j^r F_r(invariants)` for `(a.grad + c)^m`, and a
+  particular solution of a right side made of polynomials, exponentials,
+  sines and cosines (undetermined coefficients, resonant cases included),
+  or of any right side by inverting the factors along their
+  characteristics;
+- **linear second order equations in two variables** with variable
+  coefficients (`pde_second_order.pdsolve_second_order`): the canonical
+  form, integrated twice when a Laplace invariant vanishes, or as an
+  ordinary differential equation for a parabolic form without `v_xi`.
+
+Every solution is verified by substitution. Beyond `pdsolve`:
+`classify_pde` (the type by regions, simplified by quantifier elimination;
+in more variables with constant coefficients, by the exact signature),
+`canonical_form`, `exponential_solutions`, `particular_solution`,
+`linear_factors`, `separate_variables` and `product_solutions`
+(separation of variables, multiplicative or additive, in any number of
+variables; the product solutions with the cases of the isolated values of
+the separation constants).
+
+```python
+>>> from sympy_extras.core import Function, Symbol, symbols
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.solvers.pde import pdsolve
+>>> x, y, t = symbols('x y t')
+>>> c = Symbol('c', positive=True)
+>>> u = Function('u')(x, t)
+>>> pdsolve(u.diff(t) + u*u.diff(x), u)
+[Eq(u(x, t), F(t*u(x, t) - x))]
+>>> pdsolve(u.diff(t) + u*u.diff(x), u, ics={u.subs(t, 0): x})
+[Eq(u(x, t), x/(t + 1))]
+>>> pdsolve(u.diff(t, 2) - c**2*u.diff(x, 2) - sin(x), u)
+[Eq(u(x, t), F(c*t + x) + G(-c*t + x) + sin(x)/c**2)]
+>>> v = Function('v')(x, y)
+>>> pdsolve(v.diff(x, 2) + v.diff(y, 2), v)
+[Eq(v(x, y), F(x + I*y) + G(x - I*y))]
+>>> pdsolve(x**2*v.diff(x, 2) - y**2*v.diff(y, 2), v)
+[Eq(v(x, y), sqrt(x*y)*(F(y/x) + G(x*y)))]
+>>> from sympy_extras.solvers.pde_second_order import classify_pde, canonical_form
+>>> classify_pde(v.diff(x, 2) + x*v.diff(y, 2), v)
+Classification(hyperbolic: x < 0, parabolic: Eq(x, 0), elliptic: x > 0)
+>>> from sympy_extras.solvers.pde_separation import separate_variables
+>>> separate_variables(u.diff(t) - u.diff(x, 2), u).equations
+[lambda*X(x) + Derivative(X(x), (x, 2)), -lambda*T(t) - Derivative(T(t), t)]
+
+```
+
+### First order nonlinear PDEs
 
 `sympy_extras.solvers.charpit.complete_integral` finds complete
 integrals (solutions with two arbitrary constants) of
 `F(x, y, u, u_x, u_y) = 0` by Charpit's method: the standard first
 integrals of the characteristic system (`F(p, q) = 0`, `F(u, p, q) = 0`,
 separable and Clairaut equations, `p = a` or `q = a` when they are first
-integrals) and the integration of `du = p dx + q dy`. SymPy's `pdsolve`
-handles first order linear equations only.
+integrals), otherwise a first integral of the characteristic system
+restricted to `F = 0` found by the characteristics machinery above (`p/x`
+for `p q = x y`); then `du = p dx + q dy` is integrated, as a total
+differential or by Mayer's method when `p` and `q` depend on `u`. SymPy's
+`pdsolve` handles first order linear equations only.
 
 ```python
 >>> from sympy_extras.core import Eq, Function, symbols
@@ -1353,6 +1426,10 @@ handles first order linear equations only.
 Eq(u(x, y), a*x + b + y/a)
 >>> complete_integral(Eq(u, u.diff(x)*x + u.diff(y)*y + u.diff(x)*u.diff(y)), u)
 Eq(u(x, y), a*b + a*x + b*y)
+>>> complete_integral(u.diff(x)*u.diff(y) - x*y, u)
+Eq(u(x, y), a*y**2/2 + b + x**2/(2*a))
+>>> complete_integral(x*y*u.diff(x) + u.diff(x)*u.diff(y) + y*u.diff(y) - y*u, u)
+Eq(u(x, y), a*x + b*exp(-a*log(a + y) + y))
 
 ```
 

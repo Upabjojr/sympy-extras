@@ -121,6 +121,35 @@ remove public functions. Breaking changes are listed here when they happen.
 - `diophantine_system` no longer lists a point which lies on one of the
   families (`(0, 0, 0)` beside `(t, t, t)` for `x**2 + y**2 = 2*z**2, x + y
   = 2*z`).
+### Added (solvers round, task PDE)
+
+- `sympy_extras.solvers.pde.pdsolve(eq, u, ics=None)`: general solutions
+  of partial differential equations with arbitrary functions `F, G, ...`,
+  every one verified by substitution:
+  first order linear and quasilinear equations in any number of variables
+  by characteristics (`pde_first_order`: `pdsolve_first_order`,
+  `first_integrals`, `polynomial_first_integrals`), explicit or as the
+  implicit relation `Eq(u, F(t*u - x))` for `u_t + u u_x = 0`;
+  Cauchy problems with data on a curve (`cauchy_problem`,
+  `pdsolve(u_t + u u_x, u, ics={u(x, 0): x})` is `x/(t + 1)`);
+  linear equations with constant coefficients of any order whose symbol
+  splits into linear factors, with particular solutions of polynomial,
+  exponential and trigonometric right sides (`pde_constant`:
+  `pdsolve_constant`, `linear_factors`, `exponential_solutions`,
+  `particular_solution`; the biharmonic equation, `u_tt - c**2 u_xx =
+  sin(x)`); linear second order equations in two variables with variable
+  coefficients through their canonical forms and Laplace invariants
+  (`pde_second_order`: `classify_pde` by regions, `canonical_form`,
+  `pdsolve_second_order`; `x**2 u_xx - y**2 u_yy` gives
+  `sqrt(x*y)*(F(y/x) + G(x*y))`); separation of variables
+  (`pde_separation`: `separate_variables`, `product_solutions`; heat, wave,
+  Laplace in Cartesian and polar coordinates). Before, `pdsolve_lie` gave
+  only the invariant solutions of a symmetry.
+- `complete_integral` (Charpit) finds a first integral of the
+  characteristic system on `F = 0` when no standard form applies (`p q =
+  x y`, Sneddon's `x y p + p q + q y = y u`), integrates `du = p dx + q dy`
+  by Mayer's method when `p, q` depend on `u` (`x p**2 + y q**2 = u`), and
+  no longer takes minutes on `p**2 + q**2 = u**2`.
 
 ### Changed (Schanuel's conjecture assumed by default)
 
