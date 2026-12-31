@@ -18,7 +18,10 @@ when no method applies. The steps of SymPy's ``_solve`` are kept:
   equations ``g(x) = t``;
 * radicals of one base removed (SymPy's ``unrad`` for one radical): the
   resultant of the polynomial in the radical with its defining
-  equation;
+  equation; radicals of several bases (with rational coefficients and no
+  parameter) by iterated resultants, each root of the eliminant kept where
+  the principal branch of the powers is proved to vanish
+  (:func:`_unrad_several`, original code, not SymPy's ``unrad``);
 * the transcendental equations (SymPy's ``_tsolve``): the inversion of
   the outer functions (:func:`invert`, SymPy's ``_invert``), a factored
   or log-combined left side, and the Lambert W forms of
@@ -115,8 +118,9 @@ Examples
 # Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 # see sympy_extras/LICENSE-SymPy.
 # Changes: strict typing, one equation in one unknown; None instead of
-# NotImplementedError; unrad for radicals of one base only; the checks
-# by the native assumptions and reliable numerical values.
+# NotImplementedError; unrad for radicals of one base only (several bases
+# by original code); the checks by the native assumptions and reliable
+# numerical values.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
@@ -2759,11 +2763,14 @@ def contained_family(p: Sequence[Expr], q: Sequence[Expr], unknowns: Sequence[Sy
     differences cancel to zero). ``(1, 0, z)`` is in ``(1, y, z)``, ``(0, y)``
     is not in ``(x, 1/x)``.
 
-    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.core import Integer, symbols
     >>> from sympy_extras.solvers.solvers import contained_family
     >>> x, y, z = symbols('x y z')
-    >>> contained_family([1, 0, z], [1, y, z], [x, y, z]), contained_family([1, y, z], [1, 0, z], [x, y, z])
-    (True, False)
+    >>> one, zero = Integer(1), Integer(0)
+    >>> contained_family([one, zero, z], [one, y, z], [x, y, z])
+    True
+    >>> contained_family([one, y, z], [one, zero, z], [x, y, z])
+    False
     """
     from sympy_extras.polys.polytools import cancel
     if list(p) == list(q):

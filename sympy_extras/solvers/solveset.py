@@ -29,16 +29,23 @@ of SymPy's ``_solveset`` which the callers of this package meet:
   ``u(x) = v + n*p`` solved as an equation of its own, so that
   ``exp(exp(x)) = 1`` gives the images ``log(2*I*pi*n) + 2*I*pi*k`` of
   the pairs of integers with ``n != 0``; ``tan`` and ``tanh`` do not
-  take the values ``±I`` and ``±1``), an equation ``(a*x + b)*exp(c*x + d) + e = 0``
-  by all the branches of Lambert's function (not SymPy's, which leaves a
-  ``ConditionSet``), and an algebraic equation by
-  :func:`~sympy_extras.solvers.solvers.solve_equation` with the
-  candidates which provably fail dropped.
+  take the values ``±I`` and ``±1``), an equation rational in
+  trigonometric and hyperbolic functions of linear arguments written with
+  exponentials (SymPy's ``_solve_trig1``: ``sin(x) = cos(x)``), an
+  equation ``(a*x + b)*exp(c*x + d) + e = 0`` or ``a*x + b + e*exp(c*x +
+  d) = 0`` by all the branches of Lambert's function (not SymPy's, which
+  leaves a ``ConditionSet``), a sum of logarithms of rational functions
+  (the roots of their product at which the principal logarithms add up to
+  the right side, not to it plus ``2*I*pi*k``), and an algebraic equation
+  by :func:`~sympy_extras.solvers.solvers.solve_equation` with the
+  candidates which provably fail dropped (rational powers of several bases
+  among them, with their principal values).
 
 A root which ``solve_equation`` gives under a condition on the
-parameters (``exp(a)`` for ``log(x) = a``, a root where ``-pi < im(a) <=
-pi`` only) is not listed: the equation is left unsolved, as a
-``ConditionSet``.
+parameters (``a**2`` for ``sqrt(x) = a``, where ``a = 0`` or ``-pi/2 <
+arg(a) <= pi/2``) is the ``ConditionSet`` of that root under its
+condition, as Mathematica's ``ConditionalExpression`` (the equation was
+left unsolved before, docs/conventions.md).
 
 Over the reals the functions are the real ones (the logarithm of a
 positive number, the root of a nonnegative one), and a value which they
@@ -90,7 +97,8 @@ ConditionSet(x, Eq(x, cos(x)), Reals)
 # see sympy_extras/LICENSE-SymPy.
 # Changes: strict typing; one relation; the real roots told apart by
 # reliable values; the transcendental relations by the native
-# solve_transcendental; a ConditionSet instead of NotImplementedError.
+# solve_transcendental; a ConditionSet instead of NotImplementedError;
+# _solve_trig1 through the native exponential polynomials.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 

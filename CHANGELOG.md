@@ -8,6 +8,41 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Solvers round, task SY (the solve front end and systems)
+
+- Equations with rational powers of several bases are solved over the
+  complex numbers (`solve_equation`, `solveset`, `solve`): the iterated
+  resultant of the equation and the definitions of the powers gives the
+  candidates, and a root of the eliminant is kept where the principal
+  branch of the powers is proved to be the one which vanishes (the values
+  at every other class of branches clearly not zero, at two precisions).
+  `sqrt(2*x + 3) - sqrt(x + 1) = 1` is `{-1, 3}`, `sqrt(x) - sqrt(x - 1) =
+  2` has no solution, `(x + 1)**(1/3) - (x - 1)**(1/3) = 1` is
+  `{2*sqrt(21)/9}`, `x**(1/3) + (x - 2)**(1/3) = 0` has none (the cube
+  root of `-1` is not real); these were `ConditionSet`s. The roots of
+  cubic and quartic factors of the eliminant are `CRootOf`.
+- Systems with radicals of the unknowns over the complex numbers: an
+  unknown for each base, the polynomial system by regular chains, the
+  principal roots kept (`[sqrt(x) + sqrt(y) - 3, sqrt(x) - sqrt(y) - 1]`
+  raised `NotImplementedError`; `[sqrt(x) + y - 1, sqrt(y) + x - 1]` is
+  `{(0, 1), (1, 0), (3/2 - sqrt(5)/2, 3/2 - sqrt(5)/2)}`).
+- Over the complex numbers: `a*x + b + B*exp(c*x + d) = 0` by the branches
+  of Lambert's function (`x + exp(x) = 2`, and so the system `exp(x) = y,
+  x + y = 2`); equations rational in trigonometric and hyperbolic
+  functions of linear arguments through exponentials (SymPy's
+  `_solve_trig1`: `sin(x) = cos(x)`, `tan(x) + cot(x) = 2`, `sin(x/2) =
+  cos(x/3)`); sums of logarithms (`log(x) + log(5/2 - x) = 0` is `{1/2,
+  2}`, `log(x) + log(x + 1) = log(6)` is `{2}`); a root which holds for some
+  values of the parameters only is a `ConditionSet` of the root under its
+  condition (`sqrt(x) = a`: `a**2` where `a = 0` or `-pi/2 < arg(a) <=
+  pi/2`), not the unsolved equation.
+- The families of solutions of a system which lie inside another one are
+  dropped (`(1, 0, z)` beside `(1, y, z)` for `[(x - 1)*y, (x - 1)*z]`, in
+  `solve` and `solve_system`; new `solvers.solvers.contained_family`), and
+  a real cylindrical description which pins every unknown is a set of
+  points (`{(1, 1, 1)}` for `x**2 + y**2 + z**2 = 3, x + y + z = 3, x*y +
+  y*z + z*x = 3` over the reals).
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

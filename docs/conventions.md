@@ -189,6 +189,9 @@ function (see AGENTS.md).
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
 | [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
 | [Logarithmic integrals of complex arguments](#logarithmic-integrals-in-the-risch-algorithm) | `Ei` of complex arguments for real integrands (`exp(x)/(x**2 + 1)`); `Si`, `Ci`, `Shi`, `Chi`, `li` for the pairs of conjugate and opposite arguments | none |
+| [Radicals of several bases in `solve`](#radicals-of-several-bases-take-their-principal-values) | principal values of every power (`x**(1/3) + (x - 2)**(1/3) = 0` has no solution); a root not decided leaves the equation unsolved | `real_root`, or `domain=Reals` |
+| [A root under a condition on the parameters, over C](#a-root-under-a-condition-on-the-parameters) | a `ConditionSet` of the root under its condition (`sqrt(x) = a`) | `solve_equation`: the root as a `Piecewise` |
+| [Families of solutions inside other families](#families-of-solutions-inside-other-families) | dropped (`(1, 0, z)` beside `(1, y, z)`) | none |
 
 ## Undefined points
 
@@ -6419,7 +6422,7 @@ the branch of the powers which vanishes there is the principal one
 for the real cube roots; those are `real_root` (or `domain=Reals`, where
 the powers of negative numbers are not real).
 
-```
+```python
 >>> from sympy_extras.core import Rational, sqrt, symbols
 >>> from sympy_extras.assumptions.solve import solve
 >>> x, y, a = symbols('x y a')
@@ -6429,6 +6432,7 @@ the powers of negative numbers are not real).
 EmptySet
 >>> solve(sqrt(x) + sqrt(x + 7) + sqrt(x + 15) - 8, x)
 {4*CRootOf(9*x**4 - 382*x**3 + 5313*x**2 - 24696*x + 7056, 0)}
+
 ```
 
 The roots of the cubic and quartic factors of the eliminant are written as
@@ -6442,9 +6446,10 @@ the equation is then left unsolved, as before.
 A system with radicals of its unknowns gets an unknown for each base and is
 solved by regular chains, the principal roots kept the same way:
 
-```
+```python
 >>> solve([sqrt(x) + y - 1, sqrt(y) + x - 1], [x, y])
 {(0, 1), (1, 0), (3/2 - sqrt(5)/2, 3/2 - sqrt(5)/2)}
+
 ```
 
 ### A root under a condition on the parameters
@@ -6455,14 +6460,17 @@ Mathematica's `ConditionalExpression` (the equation was left unsolved
 before): `sqrt(x) = a` has the solution `a**2` where `a = 0` or `-pi/2 <
 arg(a) <= pi/2`, and none elsewhere.
 
-```
+```python
 >>> solve(sqrt(x) - a, x)
 Union(ConditionSet(x, (arg(a) <= pi/2) & (-pi/2 < arg(a)), {a**2}), ConditionSet(x, Eq(a, 0), {a**2}))
+
 ```
 
 Where the condition is not found in a closed form, it is the equation at
 the root (`ConditionSet(x, Eq(residual, 0), {root})`), which is exact but
 not simpler; SymPy's `solve` returns such roots without a condition.
+`solvers.solvers.solve_equation` gives the same root as a `Piecewise` of
+the root under its condition and `nan`.
 
 ### Families of solutions inside other families
 
@@ -6475,8 +6483,9 @@ two families, as in SymPy's `nonlinsolve`. A real solution set which the
 cylindrical decomposition describes by an equation for every unknown is a
 set of points.
 
-```
+```python
 >>> z = symbols('z')
 >>> solve([(x - 1)*y, (x - 1)*z], [x, y, z])
 {(1, y, z), (x, 0, 0)}
+
 ```

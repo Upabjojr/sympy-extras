@@ -3017,7 +3017,7 @@ def _by_radical_unknowns(equations: Sequence[Expr], symbols: Sequence[Symbol]) -
             indices.append(int(q))
     if len(bases) > _MAX_RADICAL_UNKNOWNS:
         return None
-    variables = [Dummy('u%d' % i) for i in range(len(bases))]
+    variables: list[Symbol] = [Dummy('u%d' % i) for i in range(len(bases))]
     rule: dict[Basic, Basic] = {}
     for p in roots:
         i = bases.index(as_expr(p.base))

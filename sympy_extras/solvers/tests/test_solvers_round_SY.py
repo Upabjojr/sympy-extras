@@ -223,7 +223,7 @@ def test_families_inside_other_families_are_dropped() -> None:
     assert elements is not None
     for point in elements:
         assert isinstance(point, Tuple)
-        values = dict(zip([x, y, z], point.args))
+        values: dict[Basic, Basic] = dict(zip([x, y, z], point.args))
         assert all(as_expr(e._xreplace_evaluated(values)).expand() == 0 for e in equations)
     assert solve_system(equations, [x, y, z]) == [{x: 1}, {y: 0, z: 0}]
     assert contained_family([Rational(1), Rational(0), z], [Rational(1), y, z], [x, y, z])
@@ -245,9 +245,9 @@ def _in_families(z: complex, families: Set) -> bool:
     parts = families.args if isinstance(families, Union) else (families,)
     for part in parts:
         assert isinstance(part, ImageSet), part
-        variable = part.lamda.variables[0]
+        variable = part.variables[0]
         for n in range(-8, 9):
-            value = _value(as_expr(part.lamda.expr._xreplace_evaluated({variable: Rational(n)})))
+            value = _value(as_expr(part.image._xreplace_evaluated({variable: Rational(n)})))
             if abs(value - z) < 1e-8*max(1.0, abs(z)):
                 return True
     return False
@@ -267,9 +267,9 @@ def test_lambert_forms_over_the_complex_numbers() -> None:
         assert _in_families(z, found)
     system = solve([exp(x) - y, x + y - 2], [x, y])
     assert isinstance(system, ImageSet)
-    variable = system.lamda.variables[0]
+    variable = system.variables[0]
     for n in range(-3, 4):
-        point = system.lamda.expr._xreplace_evaluated({variable: Rational(n)})
+        point = system.image._xreplace_evaluated({variable: Rational(n)})
         assert isinstance(point, Tuple)
         u, v = _value(as_expr(point.args[0])), _value(as_expr(point.args[1]))
         assert abs(complex(mpmath.exp(u)) - v) < 1e-12 and abs(u + v - 2) < 1e-12
@@ -293,9 +293,9 @@ def test_trigonometric_equations_over_the_complex_numbers() -> None:
         parts = found.args if isinstance(found, Union) else (found,)
         for part in parts:
             assert isinstance(part, ImageSet)
-            variable = part.lamda.variables[0]
+            variable = part.variables[0]
             for n in (-1, 0, 2):
-                v = as_expr(part.lamda.expr._xreplace_evaluated({variable: Rational(n)}))
+                v = as_expr(part.image._xreplace_evaluated({variable: Rational(n)}))
                 assert _residual_vanishes(g, v), (f, v)
     # tan never takes the value I
     assert solveset(tan(x) - I, x, Complexes) == EmptySet
@@ -314,3 +314,19 @@ def test_sums_of_logarithms_over_the_complex_numbers() -> None:
                                                                                     (Rational(1, 2), 2))
     for f, g in [(log(x) + log(x + 1) - log(6), lambda v: mpmath.log(v) + mpmath.log(v + 1) - mpmath.log(6))]:
         assert all(abs(z - 2) < 1e-8 for z in _grid_roots(g))
+
+
+def test_roots_under_a_condition_on_the_parameters() -> None:
+    # sqrt(x) = a was a ConditionSet of the equation over the complex numbers: x = a**2 is a solution where the
+    # principal square root of a**2 is a, that is a = 0 or -pi/2 < arg(a) <= pi/2 (sqrt(-1) = I, so a = I gives -1,
+    # a = -I nothing); likewise for the cube root with pi/3
+    a = Symbol('a')
+    found = solve(sqrt(x) - a, x)
+    assert found.subs(a, 2) == FiniteSet(Rational(4))
+    assert found.subs(a, -2) == EmptySet
+    assert found.subs(a, I) == FiniteSet(Rational(-1))
+    assert found.subs(a, -I) == EmptySet
+    cube = solve(x**Rational(1, 3) - a, x)
+    assert cube.subs(a, 2) == FiniteSet(Rational(8))
+    assert cube.subs(a, -2) == EmptySet
+    assert cube.subs(a, I) == EmptySet
