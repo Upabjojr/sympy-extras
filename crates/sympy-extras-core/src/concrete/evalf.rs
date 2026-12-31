@@ -1814,4 +1814,16 @@ mod tests {
         let found: f64 = value("1/(k**2 + 1)", 53);
         assert!((found - 2.076674047468581).abs() < 1e-14, "{}", found);
     }
+
+    #[test]
+    fn terms_at_the_integers() {
+        // Bernoulli's alternating series: Euler and Maclaurin's summation evaluates (-1)**k between the integers
+        let k: Basic = parse("k", true).unwrap();
+        let sum = |text: &str, start: i64| direct_sum(&parse(text, true).unwrap(), &k, start, 53).unwrap();
+        let found: Complex = sum("(-1)**(k + 1)/k**k", 1).unwrap();
+        assert!((parts(&found).0.to_f64().value() - 0.783430510712134).abs() < 1e-14);
+        // left to Euler and Maclaurin, or without a value
+        assert!(sum("1/k**2", 1).is_none());
+        assert!(sum("(-1)**k/(k + 1)", 0).is_none());
+    }
 }
