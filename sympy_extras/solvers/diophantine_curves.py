@@ -52,10 +52,9 @@ first replaced by an equivalent one with a small leading coefficient
 ``F(u, v)``. When that fails and the form has one real root, the
 fundamental unit and the elements of the norm are found by a walk along the
 units (:func:`_walk_along_units`, Voronoi's chain of relative minima done
-with LLL), up to a logarithm of 236, beyond which the floating point
-constants of the solver's reduction step overflow; then
-``NotImplementedError`` (for instance ``k = 278``, ``1000``, and about half
-of the ``k`` near 1000 which the first search does not solve).
+with LLL), up to a logarithm of 1000 (:data:`_WALK_LIMIT`); then
+``NotImplementedError``. ``k = 278`` (a unit of logarithm 309), ``901``
+(725) and ``1000`` (396) are solved so.
 
 **Cubics.** ``alpha*u**2 + beta(v)*u + gamma(v) = 0`` with ``alpha`` a
 nonzero integer becomes ``W**2 = g(v)`` with ``W = 2*alpha*u + beta(v)``
@@ -596,10 +595,11 @@ def _locally_unsolvable(form: CubicForm) -> bool:
 
 #: the scale of the rounded Minkowski coordinates in the walk along the units
 _WALK_SCALE: Final = 10**20
-#: the largest logarithm of a fundamental unit looked for by the walk: the
-#: Thue solver keeps ``exp(3*(log|eta| + c))`` as a float in its reduction
-#: step, which overflows beyond about 236
-_WALK_LIMIT: Final = 240
+#: the largest logarithm of a fundamental unit looked for by the walk (240
+#: until the Thue solver's constant ``K1``, which overflowed a float beyond
+#: about 236, was kept by its logarithm; the walk to 1000 takes a few
+#: minutes)
+_WALK_LIMIT: Final = 1000
 
 
 def _combine(coefficients: Sequence[int], elements: Sequence[OrderElement]) -> OrderElement:

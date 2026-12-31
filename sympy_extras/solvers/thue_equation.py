@@ -103,7 +103,7 @@ from sympy_extras.polys.densebasic import dup_strip
 from sympy_extras.polys.domains import GF, ZZ
 from sympy_extras.polys.euclidtools import dup_resultant
 from sympy_extras.polys.factortools import dup_zz_factor
-from sympy_extras.polys.galoistools import gf_factor_sqf
+from sympy_extras.polys.galoistools import gf_factor
 from sympy_extras.polys.lattice import lll as _integral_lll
 from sympy_extras.polys.polyerrors import CoercionFailed
 from sympy_extras.polys.polytools import Poly
@@ -690,13 +690,18 @@ def _pth_root(order: _Order, u: OrderElement, p: int) -> Optional[OrderElement]:
 
 
 def _roots_mod(g: Sequence[int], q: int) -> list[int]:
-    """The simple roots of the monic ``g`` modulo the prime ``q``."""
+    """The simple roots of the monic ``g`` modulo the prime ``q``.
+
+    ``g`` need not be square-free modulo ``q`` (``x**5 - 2 = (x - 2)**5``
+    modulo 5): it is factored with multiplicities, since the equal-degree
+    splitting of a square-free factorisation does not end on a repeated
+    factor."""
     K = GF(q)
     f = dup_strip([c % q for c in g], K)
     derivative = [(len(f) - 1 - i)*c % q for i, c in enumerate(f[:-1])]
-    _, factors = gf_factor_sqf(f, K)
+    _, factors = gf_factor(f, K)
     roots: list[int] = []
-    for h in factors:
+    for h, _ in factors:
         if len(h) == 2:
             a = (-h[1]) % q
             if _evaluate_mod(derivative, a, q) and _evaluate_mod(f, a, q) == 0:
@@ -1360,7 +1365,8 @@ class ThueEquation:
                     exceptional.setdefault(mu, set()).update(v[:r] for v in vectors)
                 best = max(best, reduced)
             if best >= current*0.9:
-                current = best
+                # both bounds hold: the smaller one
+                current = min(current, best)
                 break
             current = best
         order.set_precision(base_precision)

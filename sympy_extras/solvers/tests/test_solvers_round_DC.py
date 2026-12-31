@@ -105,6 +105,18 @@ def test_thue_simplest_cubic_with_many_solutions() -> None:
     assert all(expand(F.subs({x: Integer(u), y: Integer(v)})) == 37 for u, v in found)
 
 
+def test_thue_quintic_with_a_repeated_root_modulo_five() -> None:
+    # hung: x**5 - 2 = (x - 2)**5 modulo 5, and the search for p-th powers among the units factored it as if it
+    # were square-free, whose equal-degree splitting never ends on a repeated factor
+    from sympy_extras._timeout import attempt
+    from sympy_extras.solvers.thue_equation import _roots_mod
+    assert attempt(lambda: _roots_mod([1, 0, 0, 0, 0, -2], 5), 10, native=True) == []
+    assert attempt(lambda: _roots_mod([1, 0, -3, 2], 5), 10, native=True) == [3]
+    found = thue(x**5 - 2*y**5, 1, x, y)
+    assert found == [(-1, -1), (1, 0)]
+    assert {(u, v) for u in range(-80, 81) for v in range(-80, 81) if u**5 - 2*v**5 == 1} == set(found)
+
+
 def test_thue_biquadratic_field() -> None:
     # was NotImplementedError ("stopped at 181723732383949077281243137"): in Q(sqrt(2), sqrt(3)) the logarithms
     # of the units in the linear form are dependent (delta3 = delta1 - delta2); one unknown is eliminated
@@ -184,6 +196,19 @@ def test_even_quartic_with_a_nonsquare_leading_coefficient() -> None:
     assert found == {(Integer(2), Integer(0)), (Integer(3), Integer(-4)), (Integer(3), Integer(4)),
                      (Integer(13), Integer(-44)), (Integer(13), Integer(44))}
     _check_curve(e, found, 40, 0)
+
+
+def test_mordell_with_units_beyond_logarithm_240() -> None:
+    # were NotImplementedError ("no unit of Z[alpha] with a logarithm up to 240"): the walk along the units
+    # stopped at 240 for a float overflow of the Thue solver which was removed since; units of logarithm 309
+    # (k = 278) and 396 (k = 1000)
+    from math import isqrt
+    from sympy_extras.solvers.diophantine_curves import mordell
+    for k, expected in ((278, []), (1000, [(-10, 0), (-6, -28), (-6, 28), (65, -525), (65, 525)])):
+        assert mordell(k) == expected
+        brute = [(u, v) for u in range(-10, 200001) if u**3 + k >= 0 and isqrt(u**3 + k)**2 == u**3 + k
+                 for v in sorted({isqrt(u**3 + k), -isqrt(u**3 + k)})]
+        assert sorted(brute) == expected
 
 
 # ---------------------------------------------------------------------------

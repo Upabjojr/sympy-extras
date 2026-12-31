@@ -4661,8 +4661,9 @@ x + 1`, raises `NotImplementedError`: the points of a search in a box are
 not returned as if they were all of them. The same happens when a bound
 asks to examine more than `ENUMERATION_LIMIT` (two million) values, or when
 the Thue solver cannot treat one of the cubic forms: its fundamental unit is
-found up to a logarithm of 236 (beyond, the floating point constants of the
-solver's reduction overflow), so `k = 278` and `k = 1000` are refused. The cusp `y**2 = x**3` and the curves of genus 0
+found up to a logarithm of 1000 (236 before the solvers round, task DC, when
+a constant of the solver's reduction overflowed a float; `k = 278` and `k =
+1000` were refused then). The cusp `y**2 = x**3` and the curves of genus 0
 reached by completing a square give families in the parameter `t`.
 
 Solvers round, task DC (2026-12-31): a square factor of the cubic or

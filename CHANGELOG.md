@@ -30,6 +30,13 @@ remove public functions. Breaking changes are listed here when they happen.
   point `(13, 44)`), by the descent through the point of order 2 and
   quartic Thue equations, within `settings.timeout`; beyond it, and for
   the cubics without a rational root, `NotImplementedError` as before.
+- `thue(x**5 - 2*y**5, 1, x, y)` gives `[(-1, -1), (1, 0)]` instead of
+  hanging: the search for p-th powers among the units factored `x**5 - 2`
+  modulo 5, where it is `(x - 2)**5`, as if it were square-free.
+- `mordell` (and `diophantine` on `y**2 = x**3 + k`) looks for the
+  fundamental units up to a logarithm of 1000 instead of 240, a limit left
+  from a float overflow fixed since: `k = 278` gives `[]` and `k = 1000`
+  gives `(-10, 0), (-6, +-28), (65, +-525)`, where both were refused.
 - `diophantine_system` no longer lists a point which lies on one of the
   families (`(0, 0, 0)` beside `(t, t, t)` for `x**2 + y**2 = 2*z**2, x + y
   = 2*z`).
