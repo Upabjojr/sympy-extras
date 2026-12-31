@@ -495,6 +495,25 @@ The driver tries, after the Mellin method and the residues:
   the negative axis), `(x - x**2)**k` as `x**k (1 - x)**k`. The squares
   are rewritten before the other methods, the rest after those which read
   a radicand whole (the radical table, the elliptic reductions).
+- **Real parts, absolute values, principal branches and segments**
+  (`sympy_extras.integrals.realparts`, native): an integrand with `re`,
+  `im`, `conjugate`, `Abs`, `sign` or `arg` of a complex function, a
+  principal power or logarithm of a negative or complex base, or an
+  inverse trigonometric function of a trigonometric one, is rewritten on
+  each piece of the range cut at the real zeros and poles of its real
+  factors: each complex base is put in the polar form `c*prod(F_i**k_i)`
+  with real `F_i` of constant sign, whose phase is then constant, so that
+  `B**s = |c|**s*prod(|F_i|**(k_i*s))*exp(I*s*theta)` with `theta` in
+  `(-pi, pi]` (DLMF 4.2), and `re`, `im`, `Abs`, ... of it are read off;
+  the bases with no such form go through their real and imaginary parts.
+  `acos(sin(2*x))`, `atan(tan(x))`, `atan(sin(x)/(cos(x) + 1))` are linear
+  between the multiples of a quarter period, with the zeros of the
+  trigonometric factors found exactly by the Weierstrass substitution.
+  A periodic integrand times a decaying exponential over a half-line is
+  `Integral(f, (x, a, a + T))/(1 - q)` with `f(x + T) = q*f(x)`. Complex
+  ends are joined by the straight segment `x = a + (b - a)*t`. Every
+  piece goes back to the definite integrator, and the value is checked
+  against a quadrature split at the ends of the pieces.
 - **The mean value of a periodic integrand** (`sympy_extras.integrals.periodic`):
   `Integral(f, (x, c, c + 2*pi*k))` is `2*pi*k` times the constant
   Laurent coefficient of `f` written in `z = exp(I*x)`, read off or summed

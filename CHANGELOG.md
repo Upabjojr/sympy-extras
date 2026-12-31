@@ -40,6 +40,31 @@ remove public functions. Breaking changes are listed here when they happen.
   x**4)/3`, `sqrt(x)*asin(x)` the form with `hyper((1/4, 1/2), (5/4,),
   x**2)`), for `indefinite_integral` (where `sqrt(x)*asin(x)` was left
   unevaluated) once it is a method of `indefinite.METHODS`.
+### Integration round 32, task CP2 (real parts, principal branches and segments)
+
+- New native module `sympy_extras.integrals.realparts`:
+  `real_parts_integral(f, x, a, b)` integrates over a real range the
+  integrands with `re`, `im`, `conjugate`, `Abs`, `sign` or `arg` of a
+  complex function, principal powers and logarithms of negative or complex
+  bases, and `asin`, `acos`, `atan`, `acot` of `sin`, `cos`, `tan`, `cot`
+  (also as `sin(x)/(cos(x) + 1)`): the range is cut at the exact real zeros
+  and poles of the real factors (trigonometric ones by the Weierstrass
+  substitution), each complex base gets a polar form with a constant phase
+  on each piece, and the pieces go back to the definite integrator; a
+  periodic integrand times a decaying exponential over a half-line sums the
+  geometric series of its periods; complex ends are joined by the straight
+  segment. Values checked against a quadrature split at the pieces.
+  Examples, unevaluated before: `z**(1/6)*im(z)` from `-I` to `I` is
+  `3*(sqrt(2) - sqrt(6))/13`; `log(Abs(1 + (-z)**(-1/3)))` over `(0, 1)` is
+  `3/4`; `cos(z)*acos(sin(2*z))` over `(0, 4*pi/3)` is
+  `1 - 2*sqrt(2) - sqrt(3)*pi/12`; `exp(-z)*atan(sin(z)/(cos(z) + 1))` over
+  `(0, oo)` is `(1/2 - pi*exp(-pi) - exp(-2*pi)/2)/(1 - exp(-2*pi))`;
+  `(cos(z)**a)**(1/a)` over `(0, pi)` is
+  `1 + exp(I*pi*(a - 2*ceiling((a - 1)/2))/a)` for real `a`;
+  `re(z)*acoth(z)` over `(0, 1)` is `1/2 - I*pi/4`. The function is not yet
+  called by `definite_integral` (the hook is added at the merge).
+  Conventions in `docs/conventions.md`, "Real parts, principal branches and
+  segments in definite integrals".
 
 ### Changed (Schanuel's conjecture assumed by default)
 
