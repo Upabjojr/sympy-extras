@@ -222,8 +222,11 @@ def test_undecided() -> None:
     # radicals of two bases: no transcendental tower
     assert erf_integral(exp(-x)/(sqrt(x)*sqrt(x + 1)), x).verdict is None
     # pi (from the derivative of erf) with another transcendental constant:
-    # their independence is not proved
-    r = erf_integral(log(2)*erf(x)/x, x)
+    # their independence is not proved (without Schanuel's conjecture; with
+    # it, on by default, log(2)*erf(x)/x is decided since round 32, task ERF)
+    from sympy_extras.settings import configure
+    with configure(assume_schanuel=False):
+        r = erf_integral(log(2)*erf(x)/x, x)
     assert r.verdict is None and 'log(2)' in r.reason
     assert is_erf_elementary(erf(x)/x, x) is False
 

@@ -134,6 +134,10 @@ remove public functions. Breaking changes are listed here when they happen.
 - Polynomial exponents of any even degree are completed to squares by the
   square root of the polynomial (`exp(-x**4 + x)`: none; it was undecided,
   "irrational values of c").
+- Under `settings.assume_schanuel` (on by default) `pi` is taken to be
+  independent of the exponentials of algebraic numbers and the logarithms
+  of primes: `log(2)*erf(x)/x` and `E*erf(x)/x` are proved to have no
+  antiderivative with error functions (they were undecided).
 - Fixed: the numbers `exp(c)` of the coefficients of the parametric problem
   came back as the symbols `_exp_atom_k` and the answer did not check
   (`erf(x + 1) + 2*x*exp(-(x + 1)**2)/sqrt(pi) + ...`, the derivative of

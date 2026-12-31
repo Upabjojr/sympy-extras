@@ -266,3 +266,20 @@ def test_square_root_completion() -> None:
     # exp(-x**4 + x): an incomplete gamma function, no candidate
     proved_none(exp(-x**4 + x))
     assert answer((2*x + 1)*exp(-(x**2 + x)**2)) == sqrt(pi)*erf(x**2 + x)/2
+
+
+def test_pi_with_other_constants() -> None:
+    # pi (of the derivatives of erf) and log(2) or E: algebraically
+    # independent by Schanuel's conjecture (settings.assume_schanuel, on
+    # by default; I*pi and log(2), or 1 and I*pi, are linearly independent
+    # over QQ), so the tower with 1/sqrt(pi) as a parameter is right and
+    # the verdicts are proofs under the conjecture
+    from sympy_extras.core import E
+    from sympy_extras.core.numbers import EulerGamma
+    from sympy_extras.settings import configure
+    proved_none(log(2)*erf(x)/x)
+    proved_none(E*erf(x)/x)
+    with configure(assume_schanuel=False):
+        assert erf_integral(log(2)*erf(x)/x, x).verdict is None
+    # Euler's constant: no theorem, no assumption by default
+    assert erf_integral(EulerGamma*erf(x)/x, x).verdict is None

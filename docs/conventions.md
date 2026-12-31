@@ -3190,7 +3190,10 @@ algorithm: the candidate `D(w)*exp(B)` with `c - B == k*w**2` integrates to
   `sqrt(pi)*erf(sqrt(y)*x)/(2*sqrt(y))`, and `exp(-y*x**2)/x` is "not
   expressible" for a generic `y` (at `y == 0` it is `1/x`). The special
   values are the cases of `indefinite_integral`. Under
-  `settings.assume_schanuel` (on by default) the verdicts hold if the conjecture does.
+  `settings.assume_schanuel` (on by default) the verdicts hold if the conjecture does;
+  it makes `pi` (of the derivatives of `erf`) independent of `E` and
+  `log(2)` too, so `log(2)*erf(x)/x` is decided (undecided without it;
+  `EulerGamma*erf(x)/x` stays undecided).
 - *Verdicts.* `verdict` is `True` with an antiderivative checked by
   differentiation, `False` only when the candidates are complete (each
   exponential with an argument free of the exponentials, logarithms and

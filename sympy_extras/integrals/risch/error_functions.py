@@ -230,6 +230,7 @@ from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, 
 from sympy_extras.functions.special.error_functions import (Erf, Erfc, Erfi, FresnelC, FresnelS, erf, erfi, fresnelc,
     fresnels)
 from sympy_extras.polys.polyerrors import BasePolynomialError
+from sympy_extras.settings import settings
 from .parametric import elementary_space, integrate_unlabeled
 from .constants import constant_value
 from .risch import TFunc, DifferentialExtension, NonElementaryIntegral, derivation_element, frac_in, unique_dummy
@@ -1225,11 +1226,18 @@ def _erf_integral(f_: Expr, x: Symbol) -> ErfIntegral:
     if prepared.rpi is not None:
         # pi became the parameter rpi: the tower took it for independent of
         # the other transcendental constants (E, log(2)), which no theorem
-        # proves
+        # proves; Schanuel's conjecture does when they are exponentials of
+        # algebraic numbers or logarithms of primes (with I*pi, they are
+        # the exponentials and the logarithms of Q-linearly independent
+        # numbers: settings.assume_schanuel, on by default)
         elements = [prepared.integrand, *prepared.elements, *(DE.derivation_of(i) for i in range(1, len(DE.T)))]
         constants = {g for e in elements for g in _kernels(e, x) if g not in DE.T}
         if constants:
-            reasons.append('pi with the constants %s' % ', '.join(sorted(str(g) for g in constants)))
+            from . import constants as _constants
+            if settings.assume_schanuel and all(_constants._schanuel_atom(g) for g in constants):
+                _constants.schanuel_uses += 1
+            else:
+                reasons.append('pi with the constants %s' % ', '.join(sorted(str(g) for g in constants)))
     if prepared.functions:
         taus = [function.symbol for function in prepared.functions]
         if not all(_junk_free(coefficient, tower)
