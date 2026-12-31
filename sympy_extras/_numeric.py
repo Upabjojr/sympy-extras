@@ -312,10 +312,11 @@ def vanishes(e: Expr) -> Optional[bool]:
     form, the minimal polynomial of an algebraic number), ``False`` when it
     is shown not to be (``is_zero``, or a value at a point of the symbols
     well above the noise at two precisions, so not identically zero),
-    ``None`` when neither is shown within the time limit. A coefficient
-    which is zero without being written ``0`` (sympy/sympy#32176 SL3, SL5,
-    SL6) made the solvers divide by zero: ``-1/((1 + I)**2 - 2*I)`` was a
-    root of ``((1 + I)**2 - 2*I)*x = 1``.
+    ``None`` when neither is shown within the time limit (a number with
+    functions, ``cos(2*pi/9)``, goes to its minimal polynomial first). A
+    coefficient which is zero without being written ``0``
+    (sympy/sympy#32176 SL3, SL5, SL6) made the solvers divide by zero:
+    ``-1/((1 + I)**2 - 2*I)`` was a root of ``((1 + I)**2 - 2*I)*x = 1``.
 
     >>> from sympy_extras.core import I, symbols
     >>> from sympy_extras.functions import cos, sin
@@ -332,9 +333,10 @@ def vanishes(e: Expr) -> Optional[bool]:
     if zero is not None:
         return zero
     from sympy_extras.settings import settings
-    if e.is_number and not e.has(Piecewise):
+    if e.is_number and e.has(Application) and not e.has(Piecewise):
         # (a polynomial in cos(2*pi/9), zero at a root of a cubic: its minimal polynomial decides it in
-        # milliseconds, the simplification of equals in seconds)
+        # milliseconds, the simplification of equals, before its own minimal polynomial, in seconds; for
+        # radicals alone, those of Cardano's formula, equals is the faster)
         algebraic = attempt(lambda: _algebraic_zero(e), settings.timeout, native=True)
         if algebraic is not None:
             return algebraic
