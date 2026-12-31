@@ -724,8 +724,19 @@ sympy_extras/
                              nonlinear ODEs of order >= 2 reduced by their form (y missing, exact and integrating
                              factors, autonomous, inversion, scaling), tried by solve_ode before the point symmetries
                              (native; the native indefinite integration and solve_equation)
-        pde.py               pde_symmetries, similarity_reduction, pdsolve_lie, check_pde_solution: similarity
-                             reductions of PDEs (native; the classical hints of dsolve.py; the native solve_equation)
+        pde.py               pdsolve (the front end: characteristics, constant coefficients, second order, separation,
+                             similarity), pde_symmetries, similarity_reduction, pdsolve_lie, check_pde_solution:
+                             similarity reductions of PDEs (native; the classical hints of dsolve.py; the native
+                             solve_equation)
+        pde_common.py        the steps the PDE solvers share: jets for u and its derivatives, the arbitrary functions
+                             (native)
+        pde_first_order.py   first order linear and quasilinear PDEs by the method of characteristics, Cauchy data
+                             (native)
+        pde_constant.py      linear PDEs with constant coefficients: exponential solutions, factored operators,
+                             particular solutions (native)
+        pde_second_order.py  second order PDEs in two variables: classification, canonical forms, d'Alembert,
+                             general solutions (native)
+        pde_separation.py    separation of variables, multiplicative and additive (native)
         pde_sympy.py         the SymPy face of pde
         first_order.py       riccati_ode, chini_ode, abel_ode, lagrange_ode, dsolve_first_order: Riccati, Chini, Abel
                              and d'Alembert–Lagrange equations (native; the native indefinite integration; the

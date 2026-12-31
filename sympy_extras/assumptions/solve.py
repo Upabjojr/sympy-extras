@@ -1760,6 +1760,32 @@ def _alternatives(condition: Boolean) -> list[Boolean]:
 
 
 def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]) -> Set:
+    """The solutions of ``formula`` in ``x``: over the reals, the relations
+    which the methods below do not solve (floor, ceiling, frac, Mod, Max and
+    Min, functions constant by pieces, powers of the unknown in its
+    exponent, sums of logarithms: solvers round, task IN) are tried first by
+    :func:`~sympy_extras.solvers.inequalities.solve_unsolved_univariate`,
+    and again when the methods leave the formula unsolved."""
+    from sympy_extras.solvers.inequalities import is_solved, solve_unsolved_univariate, unsolved_by_solve
+    dom = _domain_set(facts, [x], domain)
+    whole: Optional[Boolean] = None
+    if isinstance(dom, RealsClass):
+        on_x = and_(*[c for c in facts.conjuncts if x in c.free_symbols
+                      and not (isinstance(c, Contains) and c.args[0] == x and c.args[1] == dom)])
+        whole = and_(formula, on_x)
+        if unsolved_by_solve(whole, x):
+            found = solve_unsolved_univariate(whole, x)
+            if found is not None:
+                return found
+    result = _univariate_by_methods(formula, x, facts, domain)
+    if whole is not None and whole.free_symbols == {x} and not is_solved(result):
+        found = solve_unsolved_univariate(whole, x)
+        if found is not None and is_solved(found):
+            return found
+    return result
+
+
+def _univariate_by_methods(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]) -> Set:
     dom = _domain_set(facts, [x], domain)
     if isinstance(dom, RealsClass):
         formula = _without_unreal_values(formula, x)
@@ -3609,7 +3635,25 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     Union(ImageSet(Lambda((k, p, q), (k*(-p**2 + 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Integers, Integers, Integers),
           ImageSet(Lambda((k, p, q), (k*(p**2 - 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Integers, Integers, Integers))
     """
-    return _finite_bases_enumerated(_solve(equations, symbols, assumptions, domain, cases, domain_rule))
+    found = _solve(equations, symbols, assumptions, domain, cases, domain_rule)
+    if isinstance(domain, IntegersClass) and isinstance(found, ConditionSet) and not cases and assumptions is None \
+            and isinstance(symbols, (list, tuple)) and len(symbols) > 1:
+        # several unknowns over the integers: the strict relations with rational coefficients made non-strict,
+        # whose real solutions may be bounded where those of the formula are not (solvers round, task IN)
+        from sympy_extras.solvers.inequalities_integers import solve_over_integers, tightened_over_integers
+        items = list(equations) if isinstance(equations, (list, tuple)) else [equations]
+        relations = [item for item in items if isinstance(item, Boolean)]
+        statements = and_(*relations)
+        unknowns = [u for u in symbols if isinstance(u, Symbol)]
+        tight = tightened_over_integers(statements, unknowns) \
+            if len(unknowns) == len(symbols) and len(relations) == len(items) else None
+        if tight is not None and tight != statements:
+            better = solve_over_integers(statements, unknowns)
+            if better is not None:
+                found = better
+    from sympy_extras.solvers.inequalities_integers import integer_points
+    # bounded sets of integers listed, unbounded ones with closed integer ends
+    return _finite_bases_enumerated(integer_points(found))
 
 
 #: the most integers of a bounded base set over which a ConditionSet is enumerated

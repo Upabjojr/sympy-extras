@@ -114,7 +114,8 @@ def test_s8_lambert_of_an_even_power() -> None:
 def test_value_of_a_root_of_an_inverse_function(equation: Expr, expected: str) -> None:
     # evalf raised ValueError: the sign near the root was not certified
     [root] = list(solve(equation, x, domain=Reals).args)
-    assert isinstance(root, TranscendentalRoot)
+    # (asinh(exp(1/x)) = 1/10 is solved exactly, 1/log(sinh(1/10)): solvers round, task TE)
+    assert isinstance(root, TranscendentalRoot) or root.is_number
     with mpmath.workdps(40):
         assert abs(mpmath.mpf(str(root.evalf(28))) - mpmath.mpf(expected)) < mpmath.mpf(10)**-25
 

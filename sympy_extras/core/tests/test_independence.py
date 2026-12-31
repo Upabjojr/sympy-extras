@@ -457,7 +457,7 @@ assert truth_tables([x > 0, x**3 > 0], [x])[1] == [[False, False, True], [False,
 assert str(cylindrical_formula(x**2 + y**2 < 1, [x, y])) == '(x > -1) & (x < 1) & (y < sqrt(1 - x**2)) & (y > -sqrt(1 - x**2))'
 assert 'IndexedRoot(x + y**3 - 3*y, y, 2)' in str(cylindrical_formula((y**3 - 3*y + x > 0) & (x > 1), [x, y]))
 assert str(cylindrical_set((x**2 + y**2)*((x - 3)**2 + y**2 - 1) <= 0, [x, y])).endswith('{(0, 0)})')
-assert str(cylindrical_cases(Eq(a*x, 1), [a], [x])) == '[((a > 0) | (a < 0), {1/a})]'
+assert str(cylindrical_cases(Eq(a*x, 1), [a], [x])) == '[(Ne(a, 0), {1/a})]'
 assert str(indexed_root(y**3 + x*y - 1, y, 0).subs(x, 1).evalf(20)) == '0.68232780382801932737'
 from sympy_extras.sets import Reals
 from sympy_extras.assumptions.sat import find_instance
@@ -617,7 +617,7 @@ assert str(RegularChain([z*y - 1, y*x - z], x, y, z).saturated_ideal().reduced()
 assert str(chain.numerical_solutions(5)[0]) == '{y: -2.1889, x: -0.45685}'
 assert str(parametric_cases([a*x**2 + b*x + c], [x])[1]) == 'ParametricCase(Eq(a, 0) & Ne(b, 0), {(-c/b,)})'
 assert str(parametric_cases([a*x + y - 1, x + a*y - 1], [x, y])) == \
-    '[ParametricCase(Eq(a, 1), {(1 - y, y)}), ParametricCase(Ne(a + 1, 0), {(1/(a + 1), 1/(a + 1))})]'
+    '[ParametricCase(Ne(a - 1, 0) & Ne(a + 1, 0), {(1/(a + 1), 1/(a + 1))}), ParametricCase(Eq(a, 1), {(1 - y, y)})]'
 from sympy_extras.assumptions.solve import solve
 assert str(solve([a*x - 1], [x], cases=True)) == 'ConditionSet(x, Ne(a, 0), {1/a})'
 print('SYMPY' if 'sympy' in sys.modules else 'FREE')
@@ -1175,7 +1175,7 @@ assert str(solve_transcendental(Eq(sinh(x), 2), x)) == '{log(2 + sqrt(5))}'
 assert str(solve_transcendental(Eq(cosh(2*x), 3), x)) == '{-log(3 - 2*sqrt(2))/2, -log(2*sqrt(2) + 3)/2}'
 assert str(solve_transcendental(Eq(2**x, 8), x)) == '{3}' and str(solve_transcendental(Eq(exp(x), pi), x)) == '{log(pi)}'
 assert str(solve_transcendental(Abs(exp(x) - 3) < 1, x)) == 'Interval.open(log(2), log(4))'
-assert str(solve_transcendental(Eq(tan(x), 1), x)).startswith('Union(ImageSet(Lambda(_k, 2*_k*pi - 3*pi/4)')
+assert str(solve_transcendental(Eq(tan(x), 1), x)) == 'ImageSet(Lambda(_k, _k*pi + pi/4), Integers)'
 assert str(polynomialize(Eq(exp(x/2) + exp(x), 6), x)) == 'Reduction(Eq(_t**2 + _t - 6, 0), _t = exp(x/2))'
 assert str(solve_inequality(x**2 - 4 < 0, x)) == '(-2 < x) & (x < 2)'
 assert str(solve_inequality(x < x*(2/x - 1), x)) == '(x < 1) & Ne(x, 0)'

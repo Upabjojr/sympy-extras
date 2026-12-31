@@ -2129,7 +2129,11 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
                 return None
             kept_.append(v)
         return union(finite_set(*kept_) if kept_ else EmptySet, *conditional)
-    return None
+    # rational in trigonometric and hyperbolic functions and exponentials of linear arguments, through t = exp(s*x),
+    # and c*exp(u) + a*x + b by every branch of Lambert's function (solvers round, task TE: sin(x) = cos(x),
+    # sin(x)**2 = -1, exp(x) = x + 2)
+    from .transcendental import solve_complex_exponential
+    return solve_complex_exponential(f, x)
 
 
 def _conditional_root(v: Piecewise) -> Optional[tuple[Expr, Boolean]]:
