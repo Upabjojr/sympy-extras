@@ -28,6 +28,18 @@ remove public functions. Breaking changes are listed here when they happen.
   branch which holds next to the point; where that depends on the
   parameters the series is a `Piecewise` of the series of the branches
   (see "The series of a `Piecewise`" in `docs/conventions.md`).
+- `Integral(...).diff(y)` left out the jumps of a `Piecewise` integrand at
+  points which move with `y`: the derivative of
+  `Integral(Piecewise((x*y, x < y), (0, True)), (x, 0, 2))` was `y**2/2` for
+  `0 < y < 2` instead of `3*y**2/2` (PI4). The jumps are `DiracDelta` terms
+  (`jump_part`), and a moving end takes the mean of the integrand on both
+  of its sides.
+- The integral of the indicator of the unit disc in `x` was `0` (creative
+  telescoping on the whole range), and that of a shifted disc stayed
+  unevaluated after a numeric check which missed its short interval (PI5,
+  also sympy/sympy#12631 and sympy/sympy#27358). A `Piecewise` whose
+  conditions move with a parameter is integrated on the cells of the
+  cylindrical decomposition, or left unevaluated.
 - `solve_equation` and the systems found no root of an equation with a
   `Piecewise` of the unknown: `solve_system([Piecewise((x, x < 0), (x**2,
   True)) - 1, x + y], [x, y])` had no solution (PI6). The equation is

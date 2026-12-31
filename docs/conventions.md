@@ -93,6 +93,8 @@ function (see AGENTS.md).
 | [Series of undefined functions](#series-of-undefined-functions) | taken as analytic | none |
 | [The derivative of a `Piecewise` at a point](#the-derivative-of-a-piecewise-at-a-point) | the derivative of the function there | none |
 | [The series of a `Piecewise`](#the-series-of-a-piecewise) | the branch next to the point; a `Piecewise` of series under conditions on the parameters | none |
+| [The derivative of an integral of a `Piecewise`](#the-derivative-of-an-integral-of-a-piecewise) | the jumps which move with the variable as `DiracDelta` terms; the mean of both sides at a moving end | `Integral(f.diff(y), ...)` by hand |
+| [Integrals of a `Piecewise` whose conditions move with a parameter](#integrals-of-a-piecewise-whose-conditions-move-with-a-parameter) | the cells of the cylindrical decomposition, or unevaluated | `integrate_by_ranges` |
 | [Equations with a `Piecewise` of the unknown](#equations-with-a-piecewise-of-the-unknown) | branch by branch; a root under a condition on the parameters as a case; `None` for a branch zero on an interval | `solveset` |
 | [Polynomials in `f(x)` or `x + 1`](#polynomials-in-a-function) | the generator is a variable | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
@@ -9066,6 +9068,63 @@ x + x**2 + O(x**3)
 Piecewise((x + x**2 + O(x**3), y > 0), (x + O(x**3), True))
 >>> (piecewise((exp(x), lt(x*y, 0)), (cos(x), true))*sin(x)).series(x, 0, 3)
 Piecewise((x + x**2 + O(x**3), x*y < 0), (x + O(x**3), True))
+
+```
+
+### The derivative of an integral of a `Piecewise`
+
+`Integral(f, (x, a, b)).diff(y)` differentiates under the integral sign
+and adds the jumps of the `Piecewise` of `f` at points which move with `y`,
+as `DiracDelta` terms (`jump_part`): the derivative is that of the value of
+the integral, where it exists. An end of the range which moves with `y`
+takes the mean of the integrand on both sides of the end, a jump which sits
+there counting for half in the `DiracDelta` (`Heaviside(0) = 1/2`). A
+condition which is not a combination of relations polynomial in `x` leaves
+the derivative unevaluated. SymPy holds the conditions constant, and the
+derivative of `Integral(Piecewise((x*y, x < y), (0, True)), (x, 0, 2))`
+was `y**2/2` for `0 < y < 2` instead of `3*y**2/2` (sympy/sympy#32181
+PI4). The derivative almost everywhere under the integral sign is
+`Integral(f.diff(y), (x, a, b))`, written by hand.
+
+```python
+>>> from sympy_extras.core import symbols, lt, true, Integer
+>>> from sympy_extras.functions import piecewise
+>>> from sympy_extras.integrals.integral import Integral
+>>> x, y = symbols('x y', real=True)
+>>> i = Integral(piecewise((x*y, lt(x, y)), (Integer(0), true)), x, Integer(0), Integer(2))
+>>> i.diff(y)
+Integral(x*y*DiracDelta(-x + y), (x, 0, 2)) + Integral(Piecewise((x, x < y), (0, True)), (x, 0, 2))
+>>> i.diff(y).doit()
+y**2*(-Heaviside(-y) + Heaviside(2 - y)) + Piecewise((y**2/2, (y >= 0) & (y <= 2)), (2, y > 2), (0, True))
+>>> Integral(piecewise((Integer(1), lt(x, y)), (Integer(0), true)), x, Integer(0), y).diff(y)
+Integral(DiracDelta(-x + y), (x, 0, y)) + 1/2
+
+```
+
+### Integrals of a `Piecewise` whose conditions move with a parameter
+
+A definite integral of a `Piecewise` whose conditions put `x` against the
+parameters at points which are not found (`x**2 + y**2 <= 1` has points
+for `|y| <= 1` only) is computed branch by branch on the cells of the
+cylindrical decomposition (`integrate_by_ranges`, the parameters first),
+which gives the cases of the parameters, or left unevaluated; it never goes
+to the methods on the whole range, which read the integrand as one
+analytic function of the parameters (creative telescoping gave `0` for the
+chord of the unit disc, sympy/sympy#32181 PI5, sympy/sympy#12631 and
+sympy/sympy#27358). The numeric check of the value cuts the range at the
+points of the conditions. The other route is
+`sympy_extras.integrals.regions.integrate_by_ranges` with the condition
+written out.
+
+```python
+>>> from sympy_extras.core import symbols, le, true, Integer
+>>> from sympy_extras.functions import piecewise
+>>> x, y = symbols('x y', real=True)
+>>> disc = piecewise((Integer(1), le(x**2 + y**2, 1)), (Integer(0), true))
+>>> disc.integrate((x, -2, 2))
+Piecewise((0, Abs(y) >= 1), (2*sqrt(1 - y**2), True))
+>>> disc.integrate((x, -2, 2), (y, -2, 2))
+pi
 
 ```
 

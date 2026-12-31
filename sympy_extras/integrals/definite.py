@@ -707,6 +707,18 @@ def _atoms_outside_integrals(e: Basic, *types: type[Basic]) -> set[Basic]:
     return found
 
 
+def _moving_conditions(f: Expr, x: Symbol) -> bool:
+    """Whether a condition of a ``Piecewise`` of ``f`` (outside the
+    unevaluated integrals) has ``x`` and another symbol. (The kinks of
+    ``Abs``, ``sign`` and the others keep the methods on the whole range,
+    where the periodic ones, ``Abs(sin(k*t))``, are handled.)"""
+    for node in _atoms_outside_integrals(f, Piecewise):
+        for pair in node.args:
+            if isinstance(pair, ExprCondPair) and x in pair.cond.free_symbols and pair.cond.free_symbols - {x}:
+                return True
+    return False
+
+
 def _with_abstract_exponent(f: Expr, x: Symbol, a: Expr, b: Expr,
                             integral: Callable[[Expr, Assumptions], Expr]) -> Optional[Expr]:
     """``K*exp(A*x**2 + B*x + C)`` (``K`` free of ``x``) with compound
@@ -6184,7 +6196,12 @@ def _quadrature_at_rest(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[E
     the integral stayed unevaluated, sympy/sympy#5677). A node is only a
     point where the range is cut: one which is not a kink changes
     nothing but the work."""
-    found = _quadrature_of_pieces(f, x, a, b, inside, integrable, ())
+    breaks: list[mpmath.mpf] = []
+    if f.has(Piecewise) and _real_bounds(a, b):
+        lo_, hi_ = _mpf(a), _mpf(b)
+        if lo_ is not None and hi_ is not None and lo_ != hi_:
+            breaks = _piecewise_nodes(f, x, min(lo_, hi_), max(lo_, hi_))
+    found = _quadrature_of_pieces(f, x, a, b, inside, integrable, breaks)
     if found is not None or not _real_bounds(a, b):
         return found
     lo, hi = _mpf(a), _mpf(b)
@@ -6196,6 +6213,45 @@ def _quadrature_at_rest(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[E
     if not extra:
         return None
     return _quadrature_of_pieces(f, x, a, b, inside, integrable, extra)
+
+
+def _piecewise_nodes(f: Expr, x: Symbol, lo: mpmath.mpf, hi: mpmath.mpf) -> list[mpmath.mpf]:
+    """The points of ``(lo, hi)`` where a condition of a ``Piecewise`` of
+    ``f`` (a function of ``x`` alone) may change: the real roots of the
+    differences of the sides of its relations, exactly for polynomials
+    with rational coefficients, numerically otherwise
+    (:func:`_numeric_kinks`, on a finite range). Nodes of the subdivision
+    of the quadrature: the indicator of a short interval came out ``0``,
+    the nodes of both rules missing it, and the check refuted the chord
+    ``2*sqrt(1 - (y - 5)**2)`` of a disc at ``y = 47/8``
+    (sympy/sympy#32181 PI5)."""
+    differences: list[Expr] = []
+    for node in preorder_traversal(f):
+        if not isinstance(node, Piecewise):
+            continue
+        for pair in node.args:
+            if not isinstance(pair, ExprCondPair):
+                continue
+            for atom in pair.cond.atoms(Relational):
+                if isinstance(atom, Relational):
+                    difference = atom.lhs - atom.rhs
+                    if difference.free_symbols == {x} and difference not in differences:
+                        differences.append(difference)
+    nodes: list[mpmath.mpf] = []
+    numeric: list[Expr] = []
+    for difference in differences:
+        try:
+            roots = real_roots(difference, x)
+        except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+            numeric.append(difference)
+            continue
+        for root in roots:
+            point = _mpf(root)
+            if point is not None and lo < point < hi and point not in nodes:
+                nodes.append(point)
+    if numeric and mpmath.isfinite(lo) and mpmath.isfinite(hi):
+        nodes.extend(k for k in _numeric_kinks(add(*[Heaviside(d) for d in numeric]), x, lo, hi) if k not in nodes)
+    return sorted(nodes)
 
 
 #: the points of the grid on which :func:`_numeric_kinks` looks for the
@@ -7979,7 +8035,14 @@ class _Integrator:
             return False, None
         found = self._breakpoints(f, x, a, b, full)
         if found is None:
-            return False, None
+            if full or not _moving_conditions(f, x):
+                return False, None
+            # conditions of a Piecewise which move with the parameters at points which are not found
+            # (x**2 + y**2 <= 1, whose points exist for |y| <= 1 only): no method on the whole range, which
+            # reads the integrand as one analytic function of the parameters (creative telescoping, from the
+            # derivatives of the branches, gave 0 for the chord of the unit disc, sympy/sympy#32181 PI5 with
+            # sympy/sympy#27358), but the cells of the cylindrical decomposition
+            return True, self._piecewise_by_ranges(f, x, a, b)
         points, unplaced, undecided = found
         if undecided:
             if not self.cases or full:
@@ -7991,6 +8054,48 @@ class _Integrator:
                 return False, None
             return False, self.integrate(piece, x, a, b, depth + 1, not full, full)
         return False, self._split_at(f, x, a, b, points, depth, True, unplaced, full)
+
+    def _piecewise_by_ranges(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[ConditionalValue]:
+        """A ``Piecewise`` whose conditions put ``x`` against the
+        parameters, defined everywhere (its last condition true): each
+        branch integrated over the part of the range where it applies, its
+        condition and none before it, by the cylindrical decomposition with
+        the parameters first (:func:`~sympy_extras.integrals.regions.integrate_by_ranges`),
+        which gives the cases of the parameters; the range taken in both
+        orders when the order of its ends is not known. ``None`` when a
+        part is not integrated (a condition which is not polynomial, an
+        inner integral not found, the time limit)."""
+        from .regions import IntegralByRanges, integrate_by_ranges
+        if not isinstance(f, Piecewise):
+            return None
+        pairs = _pairs(f)
+        if not pairs or not isinstance(pairs[-1][1], BooleanTrue):
+            # (undefined where no condition holds: the value has a condition on the measure of that set)
+            return None
+        parameters = _sorted_symbols((f.free_symbols | a.free_symbols | b.free_symbols) - {x})
+        if not parameters:
+            return None
+        ranges: list[tuple[Expr, Expr, Expr]] = []
+        if self.ask(a >= b) is not True:
+            ranges.append((S.One, a, b))
+        if self.ask(a <= b) is not True:
+            ranges.append((S.NegativeOne, b, a))
+        budget = None if settings.timeout is None else settings.timeout / 2
+        total: Expr = S.Zero
+        earlier: list[Boolean] = []
+        for value, condition in pairs:
+            where = and_(condition, *[not_(c) for c in earlier])
+            earlier.append(condition)
+            if isinstance(where, BooleanFalse) or value == 0:
+                continue
+            for orientation, lower, upper in ranges:
+                region = and_(where, gt(x, lower) if lower != -oo else true, lt(x, upper) if upper != oo else true)
+                part = attempt(lambda: integrate_by_ranges(value, region, [x], self.assumptions,
+                                                           parameters=parameters), budget, native=True)
+                if part is None or is_unevaluated(part) or part.has(IntegralByRanges, nan, zoo):
+                    return None
+                total = total + orientation * part
+        return ConditionalValue(total)
 
     def _signed_form(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> Expr:
         """``f`` with its powers and logarithms split by the signs of
