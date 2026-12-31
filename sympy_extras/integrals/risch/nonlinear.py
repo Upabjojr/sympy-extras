@@ -207,17 +207,17 @@ def _special_polynomials(DE: DifferentialExtension, ra: TowerPoly, rd: TowerPoly
     theta2)`` is a hyperexponential monomial). For a monomial with ``deg(Dt)
     >= 3`` whose special polynomials are not known otherwise, ``Sirr`` is
     empty when the count of the residues of
-    :func:`~.algebraic_solutions.no_algebraic_solutions` proves it.
+    :func:`~.specials.no_algebraic_solution_orbits` proves it.
     ``NotImplementedError`` when they are not known.
     """
-    from .algebraic_solutions import no_algebraic_solutions
+    from .specials import no_algebraic_solution_orbits
     delta = DE.d.degree()
     found = constant_coefficient_specials(DE) if delta >= 2 else None
     if found is not None:
         primes, others = found
         return (primes, others, [])
     if delta > 2:
-        if no_algebraic_solutions(DE):
+        if no_algebraic_solution_orbits(DE):
             return ([], [], [])
         raise NotImplementedError("The special polynomials of the nonlinear monomial %s with Dt == %s are "
                                   "not known." % (DE.t, DE.d.as_expr()))

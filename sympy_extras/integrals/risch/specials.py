@@ -136,7 +136,8 @@ __all__ = ['SpecialPrime', 'linear_special_point', 'degree_one_special_primes', 
            'special_orders', 'special_denom_degree_one', 'prde_special_denom_degree_one',
            'linear_cancellation_degree', 'linear_bound_degree', 'has_sqrt_minus_one', 'is_base_level',
            'riccati_normal_form', 'kovacic_excludes_degree_two', 'constant_coefficient_specials',
-           'special_primes_and_others', 'other_cancellation_order']
+           'special_primes_and_others', 'other_cancellation_order', 'is_liouvillian_level',
+           'no_algebraic_solution_orbits']
 
 #: a fraction of the tower (numerator, denominator)
 Fraction2 = tuple[TowerPoly, TowerPoly]
@@ -259,7 +260,7 @@ def degree_one_special_primes(DE: DifferentialExtension, *polys: TowerPoly) -> l
     derivative over ``C(x)``, the factors of ``P`` of degree one (and two,
     for rational coefficients: with their square roots)
     (:func:`constant_coefficient_specials`), ``[]`` for ``deg(Dt) >= 3``
-    when :func:`~.algebraic_solutions.no_algebraic_solutions` proves that
+    when :func:`no_algebraic_solution_orbits` proves that
     ``Sirr`` is empty. ``NotImplementedError`` for
     the other nonlinear monomials, whose special polynomials are not known
     in general, when ``P`` has another irreducible factor (its roots are
@@ -293,8 +294,7 @@ def degree_one_special_primes(DE: DifferentialExtension, *polys: TowerPoly) -> l
         if found is None:
             # no algebraic solution of theta' == Dt(theta) at all, by the
             # residues on its curve (algebraic_solutions.py): Sirr is empty
-            from .algebraic_solutions import no_algebraic_solutions
-            if no_algebraic_solutions(DE):
+            if no_algebraic_solution_orbits(DE):
                 return []
     if found is None:
         raise NotImplementedError("The special polynomials of the nonlinear monomial %s with Dt == %s are "
@@ -307,6 +307,82 @@ def degree_one_special_primes(DE: DifferentialExtension, *polys: TowerPoly) -> l
                                       (', '.join(str(p.as_expr()) for p in others), DE.t,
                                        ', '.join(str(p.degree()) for p in others)))
         return primes
+
+
+#: the answers of no_algebraic_solution_orbits(), by tower
+_ORBITS: dict[TowerKey, bool] = {}
+
+
+def no_algebraic_solution_orbits(DE: DifferentialExtension) -> bool:
+    """
+    Whether ``theta' == Dt(theta)`` (``DE.t`` a nonlinear monomial over
+    ``QQ(x)``, ``deg(Dt) >= 3``, polynomial coefficients, a rational leading
+    one, ``Dt(0) != 0``) is proved to have no solution algebraic over
+    ``Qbar(x)``, so that ``Sirr`` is empty: no union of orbits of the formal
+    solutions at infinity satisfies the two conditions below. ``False``
+    means that nothing is proved.
+
+    Let ``theta`` be such a solution and ``theta_1, ..., theta_m`` its
+    conjugates over ``QQ(x)``, all solutions. Their branches at infinity
+    are distinct formal solutions (``theta_j - theta_l`` is a nonzero
+    algebraic function), each formal solution is determined by its leading
+    term (the orbits of :func:`~.algebraic_solutions.branch_traces`, whose
+    edge roots are simple), and the set of them is stable under the
+    conjugations of ``Qbar``: a union ``S`` of whole orbits, each taken once.
+    With ``T(S)`` the sum of the traces (the coefficients ``rho`` of
+    ``x**-1`` in ``d_delta*theta**(delta - 1)``) and ``M(S)`` the sum over
+    the branches of the exponents ``mu`` of their leading terms:
+
+    * the residue theorem for ``d_delta*theta_j**(delta - 1)*dx`` on each
+      curve gives ``T(S) == -K``, ``K`` the sum of the orders of the poles
+      of the ``theta_j`` at finite points (all movable, residue ``-k`` at a
+      pole of order ``k``, see :mod:`.algebraic_solutions`): ``T(S) <= 0``
+      and ``T(S)`` is an integer;
+    * the degree of the divisor of each ``theta_j`` is 0: its zeros at
+      finite points number ``Z >= 0``, its poles there ``K``, and the order
+      of ``theta_j`` at a place over infinity of ramification ``e`` is
+      ``-e*mu``, so ``Z - K - M(S) == 0``: ``T(S) <= M(S)``, an integer.
+
+    The first condition alone is that of
+    :func:`~.algebraic_solutions.no_algebraic_solutions` (every orbit of
+    positive trace); the second excludes the orbits of trace 0 which
+    vanish at infinity: ``Dt == t**3 + x*t + 1`` has the orbits ``theta ==
+    -1/x + ...`` (trace 0, ``mu == -1``) and ``theta == +-I*sqrt(x) + ...``
+    (trace 1), and no union passes. ``Dt == t**3 - x**3 + 1``, with the
+    solution ``x``, has the orbit ``theta == x + ...`` of trace 0 and ``mu
+    == 1``, which passes.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> from sympy_extras.integrals.risch.specials import no_algebraic_solution_orbits
+    >>> x, t = symbols('x t')
+    >>> tower = lambda Dt: DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(Dt, t)])
+    >>> no_algebraic_solution_orbits(tower(t**3 + x*t + 1)), no_algebraic_solution_orbits(tower(t**4 + x*t + 1))
+    (True, True)
+    >>> no_algebraic_solution_orbits(tower(t**3 - x**3 + 1)), no_algebraic_solution_orbits(tower(t**3 + 1/x))
+    (False, False)
+    """
+    from fractions import Fraction
+    from .algebraic_solutions import branch_traces
+    key = _tower_key(DE)
+    if key in _ORBITS:
+        return _ORBITS[key]
+    traces = branch_traces(DE)
+    answer = False
+    if traces is not None and traces and len(traces) <= 16:
+        orbits = [(trace, mu*(len(q) - 1)) for mu, q, trace in traces]
+        answer = True
+        for mask in range(1, 1 << len(orbits)):
+            T = sum((orbits[j][0] for j in range(len(orbits)) if mask >> j & 1), Fraction(0))
+            M = sum((orbits[j][1] for j in range(len(orbits)) if mask >> j & 1), Fraction(0))
+            if T <= 0 and T <= M and T.denominator == 1 and M.denominator == 1:
+                answer = False
+                break
+    if len(_ORBITS) > 256:
+        _ORBITS.clear()
+    _ORBITS[key] = answer
+    return answer
 
 
 def is_base_level(DE: DifferentialExtension) -> bool:
@@ -562,6 +638,85 @@ def _riccati_point(DE: DifferentialExtension) -> Optional[RationalFunction]:
     return None
 
 
+def is_liouvillian_level(DE: DifferentialExtension, index: int) -> bool:
+    """
+    Whether the monomial ``DE.T[index]`` is proved Liouvillian over the
+    field below it: primitive (``Dt`` in ``k``: an integral),
+    hyperexponential (``Dt/t`` in ``k``: the exponential of an integral),
+    hypertangent (``tan`` of an integral, over ``k(sqrt(-1))`` the quotient
+    of two exponentials), linear (``Dt == eta*t + beta``: ``t == u*Integral(
+    beta/u)``, ``u == exp(Integral(eta))``), or a Riccati monomial with a
+    special polynomial ``t - alpha`` of degree one (``1/(t - alpha)`` is a
+    linear monomial over ``k``, see :func:`riccati_special_primes`). The
+    other monomials (``Dt == t**2 + x``, Airy's, with no special polynomial,
+    and ``deg(Dt) >= 3``) are not.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> from sympy_extras.integrals.risch.specials import is_liouvillian_level
+    >>> x, t = symbols('x t')
+    >>> tower = lambda d: DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(d, t)])
+    >>> is_liouvillian_level(tower(t*x), 1), is_liouvillian_level(tower(1 - t**2), 1)
+    (True, True)
+    >>> is_liouvillian_level(tower(t**2 + x), 1), is_liouvillian_level(tower(t**3 + x), 1)
+    (False, False)
+    """
+    case = DE.cases[index]
+    if case in ('base', 'primitive', 'exp', 'tan', 'other_linear'):
+        return True
+    if case != 'other_nonlinear' or DE.D[index].degree() != 2:
+        return False
+    level = DE.level
+    try:
+        while len(DE.T) + DE.level > index:
+            DE.decrement_level()
+        return bool(riccati_special_primes(DE))
+    except NotImplementedError:
+        return False
+    finally:
+        while DE.level < level:
+            DE.increment_level()
+
+
+def _riccati_base(DE: DifferentialExtension) -> Optional[DifferentialExtension]:
+    """
+    For a Riccati monomial ``t`` above ``C(x)`` whose derivative has its
+    coefficients in ``C(x)``, and a field ``k`` Liouvillian over ``C(x)``
+    (each monomial of :func:`is_liouvillian_level`), the tower ``C(x)(t)``
+    with the same derivative, over which the special polynomials are
+    decided; ``None`` otherwise.
+
+    Over such a ``k`` the Riccati equation ``theta' == Dt(theta)`` has the
+    same algebraic solutions as over ``C(x)`` when it has none there or two,
+    and those in ``k`` given one rational solution: an algebraic solution
+    ``theta`` over ``k`` is Liouvillian over ``C(x)``, and so is ``z ==
+    exp(Integral(omega))`` for ``omega == p/2 - a*theta`` (the change of
+    unknown of :func:`riccati_normal_form`), a solution of ``z'' == r*z``
+    over ``C(x)``. By Kovacic's theorem (Kovacic 1986, Section 1; Singer
+    1981 for the structure of Liouvillian solutions) such a solution has a
+    logarithmic derivative algebraic over ``C(x)`` of degree 1, 2, 4, 6 or
+    12, and degrees 4, 6 and 12 (all the solutions algebraic, infinitely
+    many) do not occur for a monomial, whose Riccati equation has at most two
+    algebraic solutions over ``k`` (three would give ``k(t)`` a new constant,
+    their cross ratio with ``t``). So when Kovacic's cases 1 and 2 give
+    nothing over ``C(x)``, ``Sirr`` over ``k`` is empty; when they give two
+    solutions, they are all of them; when one, ``alpha1`` in ``C(x)``, the
+    other (in ``k``, or there would be three with its conjugates) solves the
+    linear equation of ``1/(t - alpha1)`` over ``k``.
+    """
+    top = len(DE.T) + DE.level
+    if top < 2 or DE.cases[0] != 'base':
+        return None
+    d = _in_t(DE.d, DE)
+    upper = DE.T[1:top]
+    if any(d.nth(i).has(*upper) for i in range(d.degree() + 1)):
+        return None
+    if not all(is_liouvillian_level(DE, i) for i in range(1, top)):
+        return None
+    return DifferentialExtension.manual([DE.D[0], d], T=[DE.T[0], DE.t])
+
+
 def riccati_special_primes(DE: DifferentialExtension) -> list[SpecialPrime]:
     """
     The special irreducible polynomials of a Riccati monomial (``Dt == a*t**2
@@ -620,9 +775,20 @@ def riccati_special_primes(DE: DifferentialExtension) -> list[SpecialPrime]:
     key = _tower_key(DE)
     if key in _RICCATI_PRIMES:
         return [SpecialPrime(alpha, DE) for alpha in _RICCATI_PRIMES[key]]
+    base: Optional[DifferentialExtension] = None
     alpha1 = _riccati_point(DE)
     if alpha1 is None:
-        if is_base_level(DE) and kovacic_excludes_degree_two(riccati_normal_form(DE), DE.T[0]):
+        # over C(x), or over a Liouvillian tower when Dt has its coefficients
+        # in C(x): the Riccati equation decided over C(x) (round 32)
+        base = DE if is_base_level(DE) else _riccati_base(DE)
+        if base is None:
+            raise NotImplementedError("The special polynomials of the Riccati monomial %s with Dt == %s are "
+                                      "not known: no special polynomial of degree one was found." %
+                                      (DE.t, d.as_expr()))
+        if base is not DE:
+            alpha1 = _riccati_point(base)
+    if alpha1 is None and base is not None:
+        if kovacic_excludes_degree_two(riccati_normal_form(base), DE.T[0]):
             # no algebraic solution of degree 1 or 2: Sirr is empty (a special
             # polynomial's roots are algebraic solutions of the Riccati equation,
             # and at most two of them exist, see the docstring)
@@ -630,14 +796,10 @@ def riccati_special_primes(DE: DifferentialExtension) -> list[SpecialPrime]:
                 _RICCATI_PRIMES.clear()
             _RICCATI_PRIMES[key] = []
             return []
-        if not is_base_level(DE):
-            raise NotImplementedError("The special polynomials of the Riccati monomial %s with Dt == %s are "
-                                      "not known: no special polynomial of degree one was found." %
-                                      (DE.t, d.as_expr()))
         # Kovacic's cases 1 and 2, complete over QQ (riccati.py): every
         # special polynomial, or NotImplementedError
         from .riccati import riccati_specials
-        found = riccati_specials(DE)
+        found = riccati_specials(base)
         if found.quadratic is not None:
             raise NotImplementedError("The special polynomial %s of the Riccati monomial %s has degree 2 and "
                                       "roots of degree 2 over Qbar(x) (riccati.riccati_specials)." %
@@ -651,6 +813,8 @@ def riccati_special_primes(DE: DifferentialExtension) -> list[SpecialPrime]:
             _RICCATI_PRIMES[key] = [q.alpha for q in pair]
             return pair
         alpha1 = found.points[0]
+    if alpha1 is None:
+        raise RuntimeError("riccati_special_primes(): no point and no decision")
     a, b = d.nth(2), d.nth(1)
     first = SpecialPrime(alpha1, DE)
     # sigma0: D(sigma0) == eta*sigma0 + beta, eta == -(2*a*alpha1 + b), beta == -a
