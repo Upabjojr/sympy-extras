@@ -2353,6 +2353,40 @@ def _complex_exponential(formula: Boolean, x: Symbol) -> bool:
                for a in formula.atoms(Exp))
 
 
+#: the trigonometric and hyperbolic functions, whose argument :func:`_complex_argument` looks at
+_PERIODIC_FUNCTIONS: Final = (Sin, Cos, Tan, Cot, Sec, Csc, Sinh, Cosh, Tanh, Coth, Sech, Csch)
+
+
+def _complex_argument(formula: Boolean, x: Symbol) -> bool:
+    """Whether ``formula`` has a trigonometric or hyperbolic function of
+    ``x`` whose argument is not known to be real for a real ``x``
+    (``cos(x + I)``)."""
+    real = Dummy('x', real=True)
+    return any(isinstance(a, _PERIODIC_FUNCTIONS) and a.has(x) and a.args[0].has(I)
+               and as_expr(a.args[0]._xreplace_evaluated({x: real})).is_extended_real is not True
+               for a in formula.atoms(*_PERIODIC_FUNCTIONS))
+
+
+def _by_real_and_imaginary_parts(formula: Boolean, x: Symbol, solver: Optional[Solver], decide: Optional[Decider],
+                                 lambert: bool) -> Optional[Set]:
+    """The real solutions of an equation with functions of arguments which
+    are not real for a real ``x``: those of its real and imaginary parts
+    together (``cos(x + I) = cosh(1)`` is ``cos(x)*cosh(1) = cosh(1)`` and
+    ``sin(x)*sinh(1) = 0``); ``None`` for an inequality, which compares
+    numbers that are not real, or when the parts are not written without
+    ``re`` and ``im``."""
+    if not isinstance(formula, Relational) or formula.rel_op != '==':
+        return None
+    real = Dummy(x.name, real=True)
+    difference = expand(as_expr((formula.lhs - formula.rhs)._xreplace_evaluated({x: real})))
+    parts = difference.as_real_imag()
+    if any(part.has(Re, Im, Arg) or part.free_symbols - {real} for part in parts):
+        return None
+    found = solve_transcendental(and_(*[eq(part, 0) for part in parts]), real, solver, decide, lambert,
+                                 domain_rule=None)
+    return None if found is None else _set(found._xreplace_evaluated({real: x}))
+
+
 def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] = None,
                          decide: Optional[Decider] = None, lambert: bool = True,
                          domain_rule: Optional[DomainRule] = 'formula') -> Optional[Set]:
@@ -2392,6 +2426,14 @@ def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] =
         are taken for real numbers where their flags say so); ``None``
         takes the formula as it is.
 
+    The zeros of an equation at its poles are no solutions (``(1 -
+    cos(x)**2)/sin(x) = 0`` has none, ``0/0`` being undefined); an
+    equation in a periodic or hyperbolic function of an argument which is
+    not real for real ``x`` (``cos(x + I) = cos(I)``) is solved by its real
+    and imaginary parts, and an inequality in one is not solved
+    (sympy/sympy#32176 SS2, SS3; docs/conventions.md, "Systems and single
+    equations (SymPy #32176, group B)").
+
     Examples
     ========
 
@@ -2415,6 +2457,10 @@ def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] =
         # kernels here are taken for real exponentials, which lost the solutions 2*pi/3 + 2*pi*n and
         # -2*pi/3 + 2*pi*n of exp(I*x) + 1 + exp(-I*x) = 0)
         return None
+    if _complex_argument(formula, x):
+        # (cos(x + I) = cos(I) was solved as if x + I were real: EmptySet, for the solutions 2*pi*k,
+        # sympy/sympy#32176 SS3)
+        return _by_real_and_imaginary_parts(formula, x, solver, decide, lambert)
     real = {x} | {s for s in formula.free_symbols if isinstance(s, Symbol) and s.is_extended_real is True}
     pieces = pieces_by_domain_rule(formula, domain_rule, real)
     if pieces is not None:
@@ -3238,6 +3284,29 @@ def _where_defined(found: Set, original: Boolean, x: Symbol, ctx: _Context) -> O
     return None if where is None else intersection(found, where)
 
 
+def _without_poles(found: Set, original: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """``found`` without the zeros of the denominators of ``original`` (the
+    conditions ``d != 0`` of :func:`~sympy_extras.solvers.domainrule.
+    defined_where`), which a kernel may have cancelled; ``None`` when they
+    are not taken out."""
+    from sympy_extras.solvers.domainrule import defined_where
+    real = {x} | {s for s in original.free_symbols if isinstance(s, Symbol) and s.is_extended_real is True}
+    for atom in _atoms(original):
+        for c in defined_where(as_expr(atom.lhs - atom.rhs), real):
+            if not (isinstance(c, Relational) and c.rel_op == '!=' and c.has(x)) \
+                    or isinstance(found, EmptySetClass):
+                continue
+            zeros = _solve_real(eq(c.lhs - c.rhs, 0), x, ctx)
+            removed = None if zeros is None or found.free_symbols - {x} else _without(found, zeros)
+            if removed is None:
+                where = _solve_transcendental(c, x, ctx)
+                if where is None:
+                    return None
+                removed = intersection(found, where)
+            found = removed
+    return found
+
+
 def _differ(u: Expr, v: Expr) -> Truth:
     """Whether the numbers ``u`` and ``v`` differ, exactly."""
     d = cancel(expand(u - v))
@@ -3264,6 +3333,8 @@ def _without(found: Set, removed: Set) -> Optional[Set]:
             members.append(member)
         return union(*members)
     if not isinstance(removed, FiniteSet):
+        if isinstance(removed, (ImageSet, SetUnion)) and isinstance(found, ImageSet):
+            return _family_without(found, removed)
         if isinstance(removed, (ImageSet, SetUnion)) and isinstance(found, FiniteSet):
             kept: list[Expr] = []
             for e in found.args:
@@ -3302,6 +3373,66 @@ def _without(found: Set, removed: Set) -> Optional[Set]:
             return found
         return image_set(Tuple(k), found.image, complement(Integers, finite_set(*indices)))
     return None
+
+
+#: the largest common period, in steps of a family, of the families :func:`_family_without` takes out of it
+_MAX_RESIDUES = 360
+
+
+def _family_without(found: ImageSet, removed: Set) -> Optional[Set]:
+    """The image ``p*k + q`` of the integers without the points of
+    ``removed``, a union of points and images ``p'*m + q'`` of the integers
+    whose ratios ``p/p'`` and ``(q - q')/p'`` are rational: the ``k`` taken
+    out are whole residue classes, and the rest is a union of images of
+    the integers (``2*k*pi`` without ``pi*m`` is empty, ``pi*k/2`` without
+    ``pi*m`` is ``pi*j + pi/2``); ``None`` for other sets."""
+    from math import lcm
+    if len(found.variables) != 1 or found.base_sets != (Integers,) or not isinstance(found.image, Expr):
+        return None
+    k = found.variables[0]
+    line = _coefficients(found.image, k)
+    if line is None or set(line) - {0, 1} or 1 not in line:
+        return None
+    p, q = line[1], line.get(0, Integer(0))
+    classes: list[tuple[int, set[int]]] = []
+    points: list[Expr] = []
+    for part in (removed.args if isinstance(removed, SetUnion) else (removed,)):
+        if isinstance(part, FiniteSet):
+            points.extend(as_expr(v) for v in part.args)
+            continue
+        if not isinstance(part, ImageSet) or len(part.variables) != 1 or part.base_sets != (Integers,) \
+                or not isinstance(part.image, Expr):
+            return None
+        other = _coefficients(part.image, part.variables[0])
+        if other is None or set(other) - {0, 1} or 1 not in other:
+            return None
+        r, s = cancel(p/other[1]), cancel((q - other.get(0, Integer(0)))/other[1])
+        if not (isinstance(r, Rational) and isinstance(s, Rational)):
+            return None
+        d = int(r.q)
+        classes.append((d, {k0 for k0 in range(d) if isinstance(r*k0 + s, Integer)}))
+    period = 1
+    for d, _ in classes:
+        period = lcm(period, d)
+    if period > _MAX_RESIDUES:
+        return None
+    indices: list[int] = []
+    for v in points:
+        m = cancel((v - q)/p)
+        if isinstance(m, Integer):
+            indices.append(int(m))
+        elif not (m.is_number and m.is_integer is False):
+            return None
+    j = Dummy(k.name)
+    pieces: list[Set] = []
+    for k0 in range(period):
+        if any(k0 % d in residues for d, residues in classes):
+            continue
+        excluded = [Integer((m - k0)//period) for m in indices if (m - k0) % period == 0]
+        image = expand(as_expr(found.image._xreplace_evaluated({k: Integer(period)*j + Integer(k0)})))
+        pieces.append(image_set(Tuple(j), image, complement(Integers, finite_set(*excluded)) if excluded
+                                else Integers))
+    return union(*pieces) if pieces else EmptySet
 
 
 def _member_of(e: Expr, s: Set) -> Truth:
@@ -3390,7 +3521,12 @@ def _solve_reduced(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     if any(condition is not true for _, condition in conditioned) \
             and any(a.rel_op != '==' for a in _atoms(reduction.formula)):
         return _pulled_back_by_cases(reduction.argument, x, conditioned, ctx)
-    return _pulled_back(reduction.argument, x, conditioned, ctx)
+    pulled = _pulled_back(reduction.argument, x, conditioned, ctx)
+    if pulled is not None and all(a.rel_op == '==' for a in _atoms(original)):
+        # (the zeros of a denominator which the kernel cancelled: (1 - cos(x)**2)/sin(x) = 0 is 2*w/(1 + w**2) = 0
+        # in w = tan(x/2), and its poles 2*pi*k were its solutions, sympy/sympy#32176 SS2)
+        return _without_poles(pulled, original, x, ctx)
+    return pulled
 
 
 def _pulled_back_by_cases(u: Expr, x: Symbol, conditioned: list[Conditioned], ctx: _Context) -> Optional[Set]:

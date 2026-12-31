@@ -790,7 +790,15 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
                 return None
             parts.append(part)
         return union(*parts)
-    from .transcendental import solve_transcendental
+    from .transcendental import _complex_argument, solve_transcendental
+    if op == '==' and _complex_argument(relation, x):
+        # (a trigonometric or hyperbolic function of an argument which is not real for a real x: the real
+        # members of the complex solutions, else the solutions of the real and imaginary parts together,
+        # sympy/sympy#32176 SS3)
+        complex_solutions = _solve_complex(f, x)
+        members = None if complex_solutions is None else _real_members(complex_solutions, f, x)
+        if members is not None:
+            return members
     found = attempt(lambda: solve_transcendental(relation, x, _formula_solver), settings.timeout, native=True)
     if found is not None:
         return found
@@ -1179,6 +1187,19 @@ def _complex_branches(g: Expr, r: Expr) -> Optional[Branches]:
     ``_invert_complex`` and ``_solve_trig``)."""
     from sympy_extras.functions.elementary import hyperbolic as h
     from sympy_extras.functions.elementary import trigonometric as t
+    if type(r) is type(g) and isinstance(g, (Exp, t.Sin, t.Cos, t.Tan, h.Sinh, h.Cosh, h.Tanh)) \
+            and r.is_number and _expr(r.args[0]).is_finite is True \
+            and (not isinstance(g, t.Tan) or _pole_truth(t.cos(_expr(r.args[0]))) is False) \
+            and (not isinstance(g, h.Tanh) or _pole_truth(h.cosh(_expr(r.args[0]))) is False):
+        # g(u) = g(c), g(c) defined: u is c or its mirror image, up to the period, whatever the principal value
+        # of the inverse at g(c) (tan(x + I) = tan(1 + I) gave n*pi - I + atan(tan(1 + I)), whose real members
+        # were not found, sympy/sympy#32176 SS3)
+        c = _expr(r.args[0])
+        mirrored: dict[type, Branches] = {
+            Exp: [(c, 2*pi*I)], t.Sin: [(c, 2*pi), (pi - c, 2*pi)], t.Cos: [(c, 2*pi), (-c, 2*pi)],
+            t.Tan: [(c, pi)], h.Sinh: [(c, 2*pi*I), (I*pi - c, 2*pi*I)], h.Cosh: [(c, 2*pi*I), (-c, 2*pi*I)],
+            h.Tanh: [(c, pi*I)]}
+        return mirrored[type(g)]
     if isinstance(g, Exp):
         if r == _ZERO:
             return []
@@ -2284,6 +2305,22 @@ def solveset(relation: TUnion[Boolean, ExprLike], x: Symbol, domain: Set, *, gen
     {-sqrt(4*a + 1)/(2*a) - 1/(2*a), sqrt(4*a + 1)/(2*a) - 1/(2*a)}
     >>> solveset(x**2 - 1, x, Reals), solveset(x**2 + 1, x, Complexes), solveset(0, x, Reals)
     ({-1, 1}, {-I, I}, Reals)
+
+    A zero of a numerator at a zero of the denominator is no solution
+    (``0/0`` is undefined), and over the reals a periodic function of an
+    argument which is not real is solved over the complex numbers or by
+    its real and imaginary parts; ``g(u) = g(c)`` over the complex numbers
+    is solved by ``c`` and its mirror images (sympy/sympy#32176 SS2, SS3;
+    docs/conventions.md, "Systems and single equations (SymPy #32176,
+    group B)"):
+
+    >>> from sympy_extras.functions import cos, tan
+    >>> solveset(Eq((1 - cos(x)**2)/sin(x), 0), x, Reals)
+    EmptySet
+    >>> solveset(Eq(cos(x + I), cos(I)), x, Reals)
+    ImageSet(Lambda(_k, 2*_k*pi), Integers)
+    >>> solveset(Eq(tan(x + I), tan(1 + I)), x, Complexes)
+    ImageSet(Lambda(_n, _n*pi + 1), Integers)
     """
     if isinstance(relation, bool):
         relation = to_boolean(relation)

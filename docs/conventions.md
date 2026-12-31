@@ -7045,3 +7045,51 @@ True
 ([], [a**2])
 
 ```
+
+## Systems and single equations (SymPy #32176, group B)
+
+### Zeros of a quotient at the zeros of its denominator
+
+A zero of the numerator of a quotient which is also a zero of its
+denominator is no solution: `(1 - cos(x)**2)/sin(x)` is `0/0`, undefined,
+at every zero of `sin(x)`, so it has no zero, though it is `sin(x)` where
+it is defined (SymPy's `solveset` gave `2*k*pi`). The transcendental solver
+takes the poles of the equation out of the families it finds (by residue
+classes of their indices, `solvers.transcendental._family_without`). This
+is the rule of "Undefined points"; the alternative, the zeros of the
+continuous extension, is the answer for the simplified expression.
+
+```python
+>>> from sympy_extras.core import Eq, I, pi, symbols, true, false
+>>> from sympy_extras.functions import cos, cosh, cot, exp, sin, tan
+>>> from sympy_extras.sets import Complexes, Reals
+>>> from sympy_extras.solvers.solveset import solveset
+>>> x, y = symbols('x y')
+>>> solveset(Eq((1 - cos(x)**2)/sin(x), 0), x, Reals)
+EmptySet
+>>> solveset(Eq(sin(2*x)**2/sin(x), 0), x, Reals)
+ImageSet(Lambda(_k, _k*pi + pi/2), Integers)
+
+```
+
+### Periodic functions of arguments which are not real
+
+Over the reals, an equation in a periodic or hyperbolic function of an
+argument which is not real (`cos(x + I)`) is solved over the complex
+numbers and its real solutions kept, or split into its real and imaginary
+parts, two real equations solved together; the functions were inverted as
+if the argument were real and the answer was empty. Over the complex
+numbers `g(u) = g(c)` for a number `c` is solved by `c` and its mirror
+images (`pi - c` for `sin`, `-c` for `cos`, with the period of `g`), not by
+the principal value of the inverse function. Inequalities between such
+values are not solved.
+
+```python
+>>> solveset(Eq(cos(x + I), cos(I)), x, Reals)
+ImageSet(Lambda(_k, 2*_k*pi), Integers)
+>>> solveset(Eq(cosh(x + I), cosh(1 + I)), x, Reals)
+{1}
+>>> solveset(Eq(tan(x + I), tan(1 + I)), x, Complexes)
+ImageSet(Lambda(_n, _n*pi + 1), Integers)
+
+```

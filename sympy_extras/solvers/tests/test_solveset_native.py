@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from sympy_extras.core import Basic, Eq, Expr, I, Ne, Rational, Symbol, as_expr, oo, pi, sqrt
 from sympy_extras.functions import cos, exp, log, sin, sinh, tan, zeta
-from sympy_extras.sets import Complexes, ConditionSet, EmptySet, FiniteSet, ImageSet, Interval, Reals
+from sympy_extras.sets import Complexes, ConditionSet, EmptySet, FiniteSet, ImageSet, Interval, Naturals0, Reals
 from sympy_extras.sets.sets import Union, interval
 from sympy_extras.solvers.solveset import real_polynomial_solutions, solveset
 
@@ -78,7 +78,14 @@ def test_periodic_and_logarithmic_real_equations() -> None:
                           'ImageSet(Lambda(_n, 1/(2*_n + 1)), Integers))')
     # SymPy's solveset gave {-1, 2}: -1 is not a solution over the reals
     assert solveset(Eq(log(x) + log(x - 1), log(2)), x, Reals) == FiniteSet(2)
-    assert isinstance(solveset(Eq(cos(x/2), 0), x, Reals), Union)
+    # (pi + 4*pi*k and 3*pi + 4*pi*k as the one family pi + 2*pi*k since the solvers round)
+    found = solveset(Eq(cos(x/2), 0), x, Reals)
+    parts = found.sets if isinstance(found, Union) else (found,)
+    assert all(isinstance(part, ImageSet) for part in parts)
+    from sympy_extras.core.numbers import Integer
+    members = {float((as_expr(part.image).subs(part.variables[0], Integer(m))/pi).evalf(20))
+               for part in parts if isinstance(part, ImageSet) for m in range(-3, 4)}
+    assert {-3.0, -1.0, 1.0, 3.0} <= members and not members & {-2.0, 0.0, 2.0}
     assert solveset(Eq(tan(x), 1), x, Reals) != EmptySet
 
 
@@ -506,8 +513,16 @@ def test_real_images_with_their_poles_omitted_stay_solved() -> None:
                 assert value.is_real is True
                 if inside is True:
                     assert abs(complex(as_expr(f.subs(n, value)).evalf(30))) < 1e-20, (f, value)
-    # sin(exp(x)) = 1/2 stays unsolved over the reals: log(2*pi*k + pi/6) is not real for k < 0
-    assert isinstance(solveset(Eq(sin(exp(x)), Rational(1, 2)), x, Reals), ConditionSet)
+    # sin(exp(x)) = 1/2 over the reals: log(2*pi*k + pi/6) is not real for k < 0, the families are over the
+    # nonnegative integers (since the solvers round; a ConditionSet before)
+    found = solveset(Eq(sin(exp(x)), Rational(1, 2)), x, Reals)
+    assert isinstance(found, Union)
+    for part in found.sets:
+        assert isinstance(part, ImageSet) and part.base_sets[0] == Naturals0
+        for m in range(4):
+            value = as_expr(as_expr(part.image).subs(part.variables[0], Integer(m)))
+            assert value.is_real is True
+            assert abs(complex(as_expr(sin(exp(value)) - Rational(1, 2)).evalf(30))) < 1e-20
 
 
 def test_logarithms_cancelled_by_expansion_keep_their_domain() -> None:
