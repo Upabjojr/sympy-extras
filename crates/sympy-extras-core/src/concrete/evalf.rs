@@ -10,7 +10,11 @@
 //! Not in SymPy: the series of quotients of gamma functions less their
 //! equivalents (the coefficients of a hypergeometric series at 1 less
 //! `C/n`), by their expansions in powers of `1/n`
-//! ([`gamma_quotient_sum`]).
+//! ([`gamma_quotient_sum`]); the other infinite series whose terms decrease
+//! geometrically or faster, by their terms at the integers only
+//! ([`direct_sum`]: Euler–Maclaurin's summation evaluates the summand between
+//! the integers, where `(-1)**n` is not real and mpmath's `hermite(2*n, 1)`
+//! does not converge).
 //!
 //! References: F. Johansson, mpmath: a Python library for
 //! arbitrary-precision floating-point arithmetic, http://mpmath.org
@@ -1224,6 +1228,13 @@ pub fn evalf_sum(function: &Basic, i: &Basic, a: &Basic, b: &Basic, prec: usize)
         if let Some(quotients) = gamma_quotient_sum(function, i, start, prec) {
             return Some(quotients);
         }
+        // not SymPy's: the terms at the integers, for a summand which
+        // Euler-Maclaurin's summation would evaluate between them
+        // (an enclosing limit which expired ends the evaluation)
+        let direct: Option<Complex> = within_the_time_limit(|| direct_sum(function, i, start, prec)).ok()?;
+        if direct.is_some() {
+            return direct;
+        }
     } else if let (Some(lo), Some(hi)) = (ai, bi) {
         if hi - lo == -1 {
             return Some(zero(prec));
@@ -1250,12 +1261,134 @@ pub fn evalf_sum(function: &Basic, i: &Basic, a: &Basic, b: &Basic, prec: usize)
     }
     // not SymPy's: within the time limit of the settings (the derivatives of a quotient of gamma functions
     // grow at every order: Sum(gamma(i + 1/2)/(gamma(i + 1)*i**2), (i, 1, oo)).evalf() did not return)
-    crate::timeout::within_time_limit(crate::settings::settings().timeout, || {
-        Ok(euler_maclaurin_value(function, i, a, b, prec))
-    })
-    .ok()
-    .flatten()
-    .flatten()
+    within_the_time_limit(|| Ok(euler_maclaurin_value(function, i, a, b, prec)))
+        .ok()
+        .flatten()
+}
+
+/// `summation()` within the time limit of the settings, `None` when it runs
+/// out (`_within_time_limit`; mpmath's `NoConvergence` on a value of the
+/// summand is a value `None` of `numeric_value` here).
+fn within_the_time_limit(summation: impl FnOnce() -> PolyResult<Option<Complex>>) -> PolyResult<Option<Complex>> {
+    Ok(crate::timeout::within_time_limit(crate::settings::settings().timeout, summation)?.flatten())
+}
+
+/// The terms of a block of [`direct_sum`] (`_BLOCK`).
+const BLOCK: i64 = 8;
+/// The consecutive blocks whose largest terms decrease by the ratio 3/4
+/// (`_BLOCK_RATIO`) at least before the tail is bounded
+/// (`_DECREASING_BLOCKS`).
+const DECREASING_BLOCKS: usize = 4;
+/// The most terms added by [`direct_sum`] (`_MOST_DIRECT_TERMS`).
+const MOST_DIRECT_TERMS: i64 = 2048;
+/// The blocks after which [`direct_sum`] gives up a series whose block
+/// ratios stay between 3/4 and 1 (`1/n**2`: Euler and Maclaurin sum it)
+/// (`_GIVE_UP_BLOCKS`).
+const GIVE_UP_BLOCKS: usize = 16;
+/// The bits of the working precision of [`direct_sum`] above the precision
+/// asked for (the rounding of up to 2048 terms) (`_DIRECT_GUARD`).
+const DIRECT_GUARD: i64 = 24;
+
+/// The term of index `k` (unevaluated: `hermite(160, 1)` is not expanded to an
+/// integer before its numerical value is taken; a summand with a bound
+/// variable of its own by substitution) (`_term_at`).
+fn term_at(function: &Basic, i: &Basic, k: i64) -> PolyResult<Basic> {
+    let at: Basic = Basic::int(k);
+    if function
+        .preorder()
+        .iter()
+        .any(crate::concrete::expr_with_limits::is_expr_with_limits)
+    {
+        return subs(function, i, &at);
+    }
+    let rule: std::collections::HashMap<Basic, Basic> = [(i.clone(), at)].into_iter().collect();
+    Ok(function.xreplace(&rule))
+}
+
+/// The value of `Sum(function, (i, start, oo))` at `prec` bits, its terms
+/// added one by one, evaluated at the integers only; `None` unless they
+/// decrease geometrically or faster (`direct_sum`).
+///
+/// The terms are taken in blocks of [`BLOCK`]. When the largest terms `m_j`
+/// of the last [`DECREASING_BLOCKS`] blocks decrease by a ratio
+/// `m_(j+1)/m_j <= rho <= 3/4` which does not grow, the tail is taken as
+/// bounded by `BLOCK*m_J*rho/(1 - rho)`, the geometric series of the blocks
+/// after the last one `J` (the largest terms of the blocks, and not the terms,
+/// are compared: a term near a zero of an oscillating factor, `hermite(2*n,
+/// 1)`, would stop the ratios of consecutive terms), and the sum ends when that
+/// bound is below `2**-(prec + 10)` times the sum. The bound is an
+/// extrapolation of the ratios seen, which do not grow, and not a proof: a
+/// series whose block ratios stay between `3/4` and `1` for [`GIVE_UP_BLOCKS`]
+/// blocks (`Sum(1/n**2, (n, 1, oo))`) is not summed here. The terms are
+/// evaluated with [`DIRECT_GUARD`] more bits; a sum which cancels more bits
+/// than those is `None` (and the cancellation is recorded for `evalf` to raise
+/// the precision).
+pub fn direct_sum(function: &Basic, i: &Basic, start: i64, prec: usize) -> PolyResult<Option<Complex>> {
+    let wp: usize = prec + DIRECT_GUARD as usize;
+    let one: Real = real(1, wp);
+    let block_ratio: Real = real(3, wp) / real(4, wp);
+    let growth: Real = real(17, wp) / real(16, wp);
+    let least: Real = two_pow_neg(prec + 10, wp);
+    let mut total: Complex = complex(real(0, wp), real(0, wp));
+    let mut values: Vec<Complex> = Vec::new();
+    let mut maxima: Vec<Real> = Vec::new();
+    let mut block: Real = real(0, wp);
+    for k in start..start.saturating_add(MOST_DIRECT_TERMS) {
+        crate::timeout::check()?;
+        let Some(value) = numeric_value(&term_at(function, i, k)?, wp).filter(finite) else {
+            return Ok(None);
+        };
+        let size: Real = at(&modulus(&value), wp);
+        total = &total + &value;
+        values.push(value);
+        if size > block {
+            block = size;
+        }
+        if (k - start + 1) % BLOCK != 0 {
+            continue;
+        }
+        maxima.push(std::mem::replace(&mut block, real(0, wp)));
+        if maxima.len() <= DECREASING_BLOCKS {
+            continue;
+        }
+        let last: &[Real] = &maxima[maxima.len() - DECREASING_BLOCKS - 1..];
+        if last.iter().any(is_zero_real) {
+            continue;
+        }
+        let ratios: Vec<Real> = last.windows(2).map(|w| &w[1] / &w[0]).collect();
+        let mut rho: Real = ratios[0].clone();
+        for r in &ratios[1..] {
+            if *r > rho {
+                rho = r.clone();
+            }
+        }
+        if maxima.len() >= GIVE_UP_BLOCKS && ratios.iter().all(|r| block_ratio < *r && *r <= one) {
+            // slower than geometrically with the ratio 3/4 per block (a power
+            // of n, for Euler-Maclaurin; not after the peak of terms which
+            // grow first, n**20/2**n)
+            return Ok(None);
+        }
+        if rho > block_ratio || ratios[ratios.len() - 1] > &ratios[0] * &growth {
+            continue;
+        }
+        let tail: Real = real(BLOCK, wp) * &last[last.len() - 1] * &rho / (&one - &rho);
+        let sum_size: Real = at(&modulus(&total), wp);
+        if is_zero_real(&sum_size) || tail > &sum_size * &least {
+            continue;
+        }
+        crate::core::evalf::record_cancellation(&values, &total, prec);
+        let mut top: Real = real(0, wp);
+        for m in &maxima {
+            if *m > top {
+                top = m.clone();
+            }
+        }
+        if fastlog(&top) - fastlog(&sum_size) > DIRECT_GUARD - 4 {
+            return Ok(None);
+        }
+        return Ok(Some(total));
+    }
+    Ok(None)
 }
 
 fn finite(z: &Complex) -> bool {
