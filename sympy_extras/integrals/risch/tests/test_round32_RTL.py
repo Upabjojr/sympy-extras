@@ -37,7 +37,7 @@ from sympy_extras._numeric import reliable_complex
 from sympy_extras.core import I, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
-from sympy_extras.functions import acosh, asin, sqrt
+from sympy_extras.functions import acos, acosh, asin, asinh, log, sqrt
 from sympy_extras.integrals.risch.algebraic_primitive import integrate_primitive_over_curve
 from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate_separate
 from sympy_extras.interop import to_sympy
@@ -119,4 +119,80 @@ def test_dependent_radicals_of_the_derivatives() -> None:
     # x**2) and sqrt(x**2 + 1): no constant c makes 1/sqrt(1 - x**2) - c*eta
     # a derivative
     f = acosh(x**2)/sqrt(1 - x**2)
+    assert risch_integrate_separate(f, x) == (0, NonElementaryIntegral(f, x))
+
+
+# F2: radicands which mix x with the functions of a conic, square roots
+# dependent on the conic's (mixed_primitive.py)
+
+def test_radicands_mixing_x_and_an_arc() -> None:
+    # refused before (arcs.py: "the square root sqrt(_h + x) is not the one
+    # of the conic"): the conic's parameter p makes the tower Q(p, atan(p))
+    # with the radical sqrt(2*p/(p**2 + 1) + 2*atan(p)) over it
+    F = sqrt(x + asin(x))
+    f = diff(F, x)
+    A, h = _checked(f, risch_integrate_separate(f, x))
+    assert (A, h) == (F, 0)
+    F = (x + acos(x))**Rational(1, 3)
+    f = diff(F, x)
+    A, h = _checked(f, risch_integrate_separate(f, x))
+    assert (A, h) == (F, 0)
+    F = x*sqrt(x + acosh(x))
+    f = diff(F, x)
+    A, h = _checked(f, risch_integrate_separate(f, x))
+    assert h == 0
+    _vanishes(diff(A - F, x))
+    F = sqrt(1 - x**2)*sqrt(x**2 + asin(x))
+    f = diff(F, x)
+    A, h = _checked(f, risch_integrate_separate(f, x))
+    assert (A, h) == (F, 0)
+    f = sqrt(x + asinh(x))*(1 + 1/sqrt(x**2 + 1))
+    A, h = _checked(f, risch_integrate_separate(f, x))
+    assert h == 0
+    _vanishes(diff(A - 2*(x + asinh(x))**Rational(3, 2)/3, x))
+    _quadrature(A, f, [(0.1, 0.9), (1.5, 3.0), (0.2 + 0.3j, 1.0 + 2.0j)])
+    # nonelementary [Change of variable, radical_tower]: in p, the component
+    # of the radical y = sqrt(B), B = 2*p/(p**2 + 1) + 2*atan(p) of degree 1
+    # in t = atan(p): the place at infinity of t ramifies, so no place of S
+    # splits and the logarithmic part is zero; the Risch differential
+    # equation Dh + DB/(2*B)*h == X'(p) has no solution in Q(p, t)
+    for f in [sqrt(x + asin(x)), sqrt(asin(x) + sqrt(1 - x**2))]:
+        start = time.time()
+        assert risch_integrate_separate(f, x) == (0, NonElementaryIntegral(f, x))
+        assert time.time() - start < 20
+
+
+def test_square_roots_dependent_on_the_conic() -> None:
+    # sqrt(x**2 - 1) == sigma*sqrt(x - 1)*sqrt(x + 1), sigma == 1 for x > 1
+    # and -1 for x < -1 (refused before: "the square root 1/sqrt(x**2 - 1)
+    # is not the one of the conic")
+    f = 1/(sqrt(x**2 - 1)*sqrt(acosh(x)))
+    A, h = _checked(f, risch_integrate_separate(f, x))
+    assert (A, h) == (2*sqrt(x**2 - 1)*sqrt(acosh(x))/(sqrt(x - 1)*sqrt(x + 1)), 0)
+    _quadrature(A, f, [(1.2, 3.0), (-3.0, -1.2), (0.3 + 0.5j, 2.0 + 1.0j)])
+    f = 1/(sqrt(x**2 - 1)*acosh(x))
+    A, h = _checked(f, risch_integrate_separate(f, x))
+    assert (A, h) == (sqrt(x**2 - 1)*log(acosh(x))/(sqrt(x - 1)*sqrt(x + 1)), 0)
+    F = sqrt(x**2 - 1)*sqrt(acosh(x))
+    f = diff(F, x)
+    A, h = _checked(f, risch_integrate_separate(f, x))
+    assert (A, h) == (F, 0)
+    # nonelementary, one component in sigma [Change of variable, Liouville,
+    # traces]. In p (x = (p + 1/p)/2, acosh(x) == log(p)) the first is
+    # sigma*(p - 2/p + 1/p**3)*sqrt(log(p))/4, whose terms sqrt(log(p))*p**k
+    # with k == 1, -3 have no elementary integral (u = log(p): sqrt(u)*exp((k
+    # + 1)*u), independent exponentials, each an error function). The second
+    # is the elementary sigma-component 1/(sqrt(x**2 - 1)*sqrt(acosh(x)))
+    # plus 1/(x*sqrt(acosh(x))), in p (p**2 - 1)/(p*(p**2 + 1)*sqrt(log(p))):
+    # a radical of t = log(p), ramified at infinity, so no place of S splits
+    # and the Risch differential equation of the component decides
+    # [radical_tower]
+    for f in [sqrt(x**2 - 1)*sqrt(acosh(x)), (x + sqrt(x**2 - 1))/(x*sqrt(x**2 - 1)*sqrt(acosh(x)))]:
+        found = risch_integrate_separate(f, x)
+        assert isinstance(found[1], NonElementaryIntegral)
+        _checked(f, found)
+    # both components nonelementary: decided because sqrt(u)*(cosh(u) +-
+    # sinh(u)) == sqrt(u)*exp(+-u) has no elementary integral either
+    # (the integrand where sigma is 1, respectively -1)
+    f = sqrt(acosh(x))*(1 + x/sqrt(x**2 - 1))
     assert risch_integrate_separate(f, x) == (0, NonElementaryIntegral(f, x))

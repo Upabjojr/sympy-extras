@@ -1303,7 +1303,27 @@ def integrate_primitive_over_curve(f: Expr, x: Symbol, handle_first: str = 'log'
     x*asin(x)*asinh(x) + sqrt(1 - x**2)*asinh(x) - sqrt(x**2 + 1)*asin(x)
     >>> rest
     Integral(-sqrt(1 - x**2)/sqrt(x**2 + 1) + sqrt(x**2 + 1)/sqrt(1 - x**2), x)
+
+    An integrand with the inverse functions of one conic which is not such
+    a polynomial (a radicand which mixes them with ``x``, a square root
+    dependent on the conic's through a locally constant sign) goes to
+    :func:`~.mixed_primitive.integrate_mixed_arcs` (round 32, task RTL):
+
+    >>> integrate_primitive_over_curve(sqrt(x + asinh(x)), x)
+    (0, Integral(sqrt(x + asinh(x)), x))
     """
+    found = _polynomial_integral(f, x, handle_first, conds)
+    if found is None:
+        from .arcs import has_arcs
+        if has_arcs(f, x):
+            from .mixed_primitive import integrate_mixed_arcs
+            found = integrate_mixed_arcs(f, x, handle_first, None, conds)
+    return found
+
+
+def _polynomial_integral(f: Expr, x: Symbol, handle_first: str, conds: str) -> Optional[tuple[Expr, Expr]]:
+    """:func:`integrate_primitive_over_curve` of a polynomial in the
+    functions, a constant factor taken out."""
     constant, g0 = factor_terms(f).as_independent(x, as_Add=False)
     if constant == Integer(1) or constant == _ZERO or constant.free_symbols:
         return _integrate(f, x, handle_first, conds)
