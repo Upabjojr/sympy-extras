@@ -2922,9 +2922,13 @@ def _by_splitting(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set
     ``nonlinsolve`` returns ``(x, 0)`` and a free ``y``,
     sympy/sympy#31275 V276).
     """
+    from sympy_extras.solvers.solvers import poles_as_zeros
     if not isinstance(dom, (ComplexesClass, RealsClass)):
         return None
-    branches = attempt(lambda: _split(list(equations), list(symbols), dom, 0), settings.timeout, native=True)
+    # (the zeros at the poles of a denominator are those of a numerator: 1/tan(u) is cot(u), whose factors
+    # have the zeros of the cosine; -C1/tan(C1*C2) had the factor C1 alone)
+    written = [poles_as_zeros(e, symbols) for e in equations]
+    branches = attempt(lambda: _split(written, list(symbols), dom, 0), settings.timeout, native=True)
     if branches is None or (branches and all(not branch.values for branch in branches)):
         return None
     inside = true if isinstance(dom, ComplexesClass) else and_(*[_membership(v, dom) for v in symbols])
@@ -2935,6 +2939,10 @@ def _by_splitting(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set
     pieces: list[Set] = []
     for branch in branches:
         point = Tuple(*[branch.values.get(v, v) for v in symbols])
+        if _undefined_at(equations, symbols, point):
+            # (a root of a factor at a pole of another one or of a denominator: C1 = 0 for -C1/tan(C1*C2),
+            # where the equation is nan, made (0, C2) a solution)
+            continue
         if branch.condition is not true and branch.parameters and not branch.condition.free_symbols & set(symbols):
             # (a family under a condition on the parameters alone, Ne(a, 0) for exp(x) = a)
             # (the memberships of the unknowns in the complex numbers hold for every point of the family)
@@ -2961,6 +2969,24 @@ def _by_splitting(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set
         elif point not in points:
             points.append(point)
     return (point_set(*points) if points else EmptySet), (union(*pieces) if pieces else EmptySet)
+
+
+def _undefined_at(equations: Sequence[Expr], symbols: Sequence[Symbol], point: Tuple) -> bool:
+    """Whether an equation at the point (whose coordinates may have
+    parameters and free unknowns) evaluates exactly to ``nan`` or to an
+    infinity: the point is no solution."""
+    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
+    values: dict[Basic, Basic] = {v: c for v, c in zip(symbols, point.args) if c != v}
+    if not values:
+        return False
+    for e in equations:
+        try:
+            value = e._xreplace_evaluated(values)
+        except (ArithmeticError, TypeError, ValueError):
+            continue
+        if isinstance(value, (ComplexInfinity, Infinity, NegativeInfinity, NaN)):
+            return True
+    return False
 
 
 #: the most bases of rational powers which :func:`_by_radical_unknowns` makes unknowns

@@ -192,6 +192,8 @@ function (see AGENTS.md).
 | [Radicals of several bases in `solve`](#radicals-of-several-bases-take-their-principal-values) | principal values of every power (`x**(1/3) + (x - 2)**(1/3) = 0` has no solution); a root not decided leaves the equation unsolved | `real_root`, or `domain=Reals` |
 | [A root under a condition on the parameters, over C](#a-root-under-a-condition-on-the-parameters) | a `ConditionSet` of the root under its condition (`sqrt(x) = a`) | `solve_equation`: the root as a `Piecewise` |
 | [Families of solutions inside other families](#families-of-solutions-inside-other-families) | dropped (`(1, 0, z)` beside `(1, y, z)`) | none |
+| [Zeros at the poles of a denominator](#zeros-at-the-poles-of-a-denominator) | solutions (`1/tan(c) = 0` at `pi/2`); not a root of a factor at a pole of another | none |
+| [Transcendental equations in `solve_system`; roots refuted by positive parameters](#the-substitution-method-of-solve_system-and-its-options) | only complete answers; SymPy's choice with `cases=False` | `principal=True`; `every_branch=True` |
 
 ## Undefined points
 
@@ -6487,5 +6489,47 @@ set of points.
 >>> z = symbols('z')
 >>> solve([(x - 1)*y, (x - 1)*z], [x, y, z])
 {(1, y, z), (x, 0, 0)}
+
+```
+
+### Zeros at the poles of a denominator
+
+`1/tan(c)` is `0` at `c = pi/2`, where `tan` has a pole (`1/zoo` is `0`, as
+`cot(pi/2)` is): these points are solutions of `1/tan(c) = 0`, and a root
+of a factor at a pole of another factor is not one (`x*cot(x)` is `nan` at
+`0`). The reciprocals of the functions with poles are written as the
+functions which vanish there before the numerator is taken
+(`solvers.solvers.poles_as_zeros`). The alternative, a point where a
+subexpression is undefined is no solution, would contradict the value
+which the expression has there.
+
+```python
+>>> from sympy_extras.functions import cot, sin, tan
+>>> from sympy_extras.solvers.solvers import solve_equation, solve_system
+>>> solve_equation(1/tan(x), x), solve_equation(x*cot(x), x)
+([pi/2], [pi/2])
+
+```
+
+### The substitution method of `solve_system` and its options
+
+`solve_system` (SymPy's `solve` of a system, with dictionaries) answers
+an equation which is no polynomial in any unknown only when it has one
+unknown and finitely many solutions, all of them: its answers are
+complete for generic parameters, and the front end `solve` uses them as
+such. `principal=True` solves such an equation for one of its unknowns
+with the principal values of the inverse functions, as SymPy does (a
+subset of the solutions). Likewise `solve_equation(..., cases=False)`
+drops a root which positive values of the parameters refute, as SymPy's
+`solve` does (`a**2` for `sqrt(x) + a = 0`, a root where `-pi/2 < arg(-a)
+<= pi/2`), and `every_branch=True` keeps it, without its condition.
+
+```python
+>>> solve_system([sin(x), y - x], [x, y]) is None
+True
+>>> solve_system([sin(x), y - x], [x, y], principal=True)
+[{x: 0, y: 0}, {x: pi, y: pi}]
+>>> solve_equation(sqrt(x) + a, x, cases=False), solve_equation(sqrt(x) + a, x, cases=False, every_branch=True)
+([], [a**2])
 
 ```

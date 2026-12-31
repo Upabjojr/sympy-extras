@@ -330,3 +330,64 @@ def test_roots_under_a_condition_on_the_parameters() -> None:
     assert cube.subs(a, 2) == FiniteSet(Rational(8))
     assert cube.subs(a, -2) == EmptySet
     assert cube.subs(a, I) == EmptySet
+
+
+def test_zeros_at_the_poles_of_a_denominator() -> None:
+    # found by task IVP: 1/tan(c) = 0 had no root (the numerator of 1/tan(c) is 1), and 1/tan(pi/2) = 1/zoo = 0;
+    # 1/tanh(c) vanishes at I*pi/2, a pole of tanh; x*cot(x) had the root 0, where it is 0*zoo = nan
+    from sympy_extras.core import pi
+    from sympy_extras.functions import cot, tanh
+    c = Symbol('c')
+    assert solve_equation(1/tan(c), c) == [pi/2]
+    assert solve_equation(1/tanh(c), c) == [I*pi/2]
+    assert (1/tan(c)).subs(c, pi/2) == 0 and (1/tanh(c)).subs(c, I*pi/2) == 0
+    assert solve_equation(x*cot(x), x) == [pi/2]
+    assert solve_equation(x/tan(x), x) == [pi/2]
+    assert solve_equation(sin(x)*cot(x), x) == [pi/2]
+    # the front end: (0, y) was a solution of x/tan(x*y) = 0 (the factor x of the numerator), and x = 1 has the
+    # zeros y = pi/2 + n*pi of cot(y)
+    found = solve([x/tan(x*y), x - 1], [x, y])
+    assert isinstance(found, Union) and all(isinstance(part, ImageSet) for part in found.args)
+    for part in found.args:
+        assert isinstance(part, ImageSet)
+        for n in (-2, 0, 3):
+            point = part.image._xreplace_evaluated({part.variables[0]: Rational(n)})
+            assert isinstance(point, Tuple) and point.args[0] == 1
+            assert (1/tan(as_expr(point.args[1]))) == 0
+
+
+def test_systems_with_zeros_at_poles() -> None:
+    # found by task IVP: solve_system gave [] (the root C1 = 0 of the numerator, where the equations are nan,
+    # was its only candidate) and solve EmptySet, though C1 = 1, C2 = pi/2 is a solution
+    from sympy_extras.core import pi
+    from sympy_extras.sets.conditionset import ConditionSet
+    c1, c2 = Symbol('C1'), Symbol('C2')
+    equations = [-c1/tan(c1*c2), c1**2/sin(c1*c2)**2 - 1]
+    assert all(e._xreplace_evaluated({c1: Rational(1), c2: pi/2}) == 0 for e in equations)
+    assert solve_system(equations, [c1, c2]) is None
+    assert isinstance(solve(equations, [c1, c2]), ConditionSet)
+    # the principal values, as SymPy's solve gives them, on request
+    found = solve_system(equations, [c1, c2], principal=True)
+    assert found == [{c1: -1, c2: -pi/2}, {c1: 1, c2: pi/2}]
+    # (the front end relies on the answers of solve_system being complete: sin(x) = 0 is not solved by default)
+    assert solve_system([sin(x), y - x], [x, y]) is None
+    assert solve_system([sin(x), y - x], [x, y], principal=True) == [{x: 0, y: 0}, {x: pi, y: pi}]
+
+
+def test_systems_with_an_equation_in_one_unknown_with_finitely_many_solutions() -> None:
+    # found by task IVP: None; log(-C1) - log(1 - C1) + log(2) = 0 is -2*C1 = 1 - C1 for the principal logarithms
+    c1, c2 = Symbol('C1'), Symbol('C2')
+    equations = [c2 + log(-c1), c2 + log(1 - c1) - log(2)]
+    assert solve_system(equations, [c1, c2]) == [{c1: -1, c2: 0}]
+    assert all(e._xreplace_evaluated({c1: Rational(-1), c2: Rational(0)}) == 0 for e in equations)
+
+
+def test_roots_which_positive_parameters_refute_on_request() -> None:
+    # found by task IVP: -sqrt(2*C1) - c = 0 has the root c**2/2 where c = 0 or -pi/2 < arg(-c) <= pi/2 (c <= 0
+    # for a real c); cases=False drops it, as SymPy's solve does (positive c refute it), every_branch=True keeps it
+    c, c1 = Symbol('c'), Symbol('C1')
+    f = -sqrt(2*c1) - c
+    assert solve_equation(f, c1, cases=False) == []
+    assert solve_equation(f, c1, cases=False, every_branch=True) == [c**2/2]
+    assert f._xreplace_evaluated({c: Rational(-2), c1: Rational(2)}) == 0
+    assert f._xreplace_evaluated({c: Rational(2), c1: Rational(2)}) != 0
