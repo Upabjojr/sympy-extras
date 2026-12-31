@@ -8,6 +8,39 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 32, task RTL (algebraic functions over primitive towers)
+
+- `risch_integrate` decides integrands whose derivatives of the functions
+  have dependent radicals: `asin(x)*acosh(x**2)` gives
+  `x*acosh(x**2)*asin(x) + sqrt(1 - x**2)*acosh(x**2)` plus a remainder
+  proved nonelementary (it raised `NotImplementedError`); `sqrt(x**2 - 1)`
+  is `sigma*sqrt(1 - x**2)` with `sigma**2 == -1` locally constant, and
+  `acosh(x**2)/sigma` has the derivative of `-asin(x**2)`
+  (`risch/algebraic_primitive.py`).
+- A logarithm, arc-tangent or inverse trigonometric or hyperbolic function
+  in a denominator with rational coefficients, over a curve of any genus:
+  the Hermite reduction in the function and the residue criterion (new
+  module `risch/primitive_fractions.py`). `sqrt(x**3 + 1)/log(x)` and
+  `1/(x*sqrt(x**3 + 1)*(log(x)**2 + 1))` are proved nonelementary, the
+  derivative of `sqrt(x**3 + 1)/log(x)` integrates, `x/(sqrt(x**4 -
+  1)*acosh(x**2))` gives `sqrt(x**4 - 1)*log(acosh(x**2))/(2*sqrt(x**2 -
+  1)*sqrt(x**2 + 1))` (all raised `NotImplementedError`).
+- Radicands which mix `x` with `asin`, `acos`, `asinh` or `acosh` of a
+  Moebius function, and square roots dependent on the one of the conic
+  through a locally constant sign (new module `risch/mixed_primitive.py`,
+  `integrate_mixed_arcs`, reached from `integrate_primitive_over_curve`):
+  `sqrt(x + asin(x))` is proved nonelementary, its derivative integrates,
+  `1/(sqrt(x**2 - 1)*sqrt(acosh(x)))` gives
+  `2*sqrt(x**2 - 1)*sqrt(acosh(x))/(sqrt(x - 1)*sqrt(x + 1))` (they raised
+  `NotImplementedError`).
+- New `integrals.primitive_parts.primitive_by_parts`: the elementary part
+  of the Risch algorithm plus the antiderivative of an algebraic
+  nonelementary remainder by the binomial or elliptic method
+  (`asin(x**2)` gives `x*asin(x**2) - 2*x**3*hyper((1/2, 3/4), (7/4,),
+  x**4)/3`, `sqrt(x)*asin(x)` the form with `hyper((1/4, 1/2), (5/4,),
+  x**2)`), for `indefinite_integral` (where `sqrt(x)*asin(x)` was left
+  unevaluated) once it is a method of `indefinite.METHODS`.
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

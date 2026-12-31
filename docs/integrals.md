@@ -948,10 +948,27 @@ coefficient work on the isotypic components `c_K*y**K` of the integrand,
 each on the cyclic curve of its monomial, so that fields of radicals of
 degree 8 and more (`sqrt(x)*acosh(x**2)`, `x**(1/3)*acosh(x)`) take a
 fraction of a second.
-Not done: the functions in a denominator, algebraically dependent
-functions (`asin(x**2)*acos(x**2)`), derivatives with dependent radicals
-(`asin(x)*acosh(x**2)`), parameters, constants other than radicals of
-rational numbers.
+Derivatives with dependent radicals (`asin(x)*acosh(x**2)`: `sqrt(x**2 -
+1)` is `sigma*sqrt(1 - x**2)`, `sigma**2 == -1` locally constant) are
+integrated in the functions divided by the monomials of the symbols,
+`acosh(x**2)/sigma` having the derivative of `-asin(x**2)` (round 32).
+A function in a denominator with rational coefficients
+(`risch/primitive_fractions.py`, round 32: `sqrt(x**3 + 1)/log(x)`,
+`1/(x*sqrt(x**3 + 1)*(log(x)**2 + 1))`) goes through the Hermite reduction
+in that function over the curve and the residue criterion (Symbolic
+Integration I, theorem 5.6.1): a residue `R(c)/(eta*W'(c))` at a root of
+the denominator which is not a constant proves the integral
+nonelementary, constant ones give logarithms and arc-tangents of the
+function; the polynomial part goes to the reduction above. Radicands which
+mix `x` with the functions of one conic (`sqrt(x + asin(x))`) and square
+roots dependent on the conic's through a locally constant sign
+(`sqrt(x**2 - 1)` next to `acosh(x)`) are integrated in the conic's
+parameter (`risch/mixed_primitive.py`, round 32), where the radical is one
+over a transcendental tower (`radical_tower.py`).
+Not done: algebraically dependent functions (`asin(x**2)*acos(x**2)`,
+`asin(x)*acosh(x)`), denominators whose coefficients are not rational
+numbers (`1/(x + log(x))` over a curve of positive genus) or with two
+functions, parameters, constants other than radicals of rational numbers.
 
 ```python
 >>> from sympy_extras.functions import asin, acosh
@@ -962,6 +979,32 @@ rational numbers.
 True
 >>> risch_integrate(acosh(x)/sqrt(x - 1), x)
 2*sqrt(x - 1)*acosh(x) - 4*sqrt(x + 1)
+>>> risch_integrate_separate(asin(x)*acosh(x**2), x)[0]
+x*acosh(x**2)*asin(x) + sqrt(1 - x**2)*acosh(x**2)
+>>> isinstance(risch_integrate(sqrt(x**3 + 1)/log(x), x), NonElementaryIntegral)
+True
+>>> risch_integrate(3*x**2/(2*sqrt(x**3 + 1)*log(x)) - sqrt(x**3 + 1)/(x*log(x)**2), x)
+sqrt(x**3 + 1)/log(x)
+>>> isinstance(risch_integrate(sqrt(x + asin(x)), x), NonElementaryIntegral)
+True
+>>> risch_integrate(1/(sqrt(x**2 - 1)*sqrt(acosh(x))), x)
+2*sqrt(x**2 - 1)*sqrt(acosh(x))/(sqrt(x - 1)*sqrt(x + 1))
+
+```
+
+When the nonelementary remainder is an algebraic function (`asin(x**2)`,
+`sqrt(x)*asin(x)`: the polynomial reduction is an integration by parts
+which leaves the last coefficient), `integrals/primitive_parts.py`
+(`primitive_by_parts`, round 32) adds its antiderivative by the binomial
+(Gauss's hypergeometric function) or elliptic (Legendre's integrals)
+methods to the elementary part, the form of Mathematica's
+(`2*sqrt(x)*(3*x*asin(x) + 2*sqrt(1 - x**2) - 2*hyper((1/4, 1/2), (5/4,),
+x**2))/9`); `indefinite_integral` checks the sum like any other answer.
+
+```python
+>>> from sympy_extras.integrals.primitive_parts import primitive_by_parts
+>>> primitive_by_parts(asin(x**2), x)
+-2*x**3*hyper((1/2, 3/4), (7/4,), x**4)/3 + x*asin(x**2)
 
 ```
 

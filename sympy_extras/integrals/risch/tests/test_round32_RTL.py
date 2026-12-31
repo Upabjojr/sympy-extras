@@ -249,3 +249,53 @@ def test_functions_in_denominators_nonelementary() -> None:
     assert isinstance(found[1], NonElementaryIntegral)
     A, h = _checked(f, found)
     assert A == -x**2*sqrt(x**3 + 1)/log(x)
+
+
+# F3: the elementary part plus the algebraic remainder in hypergeometric or
+# elliptic functions (integrals/primitive_parts.py)
+
+def _segments(F: Expr, f: Expr, segments: Sequence[tuple[Expr, Expr]]) -> None:
+    """``F(b) - F(a)`` (the values of the core, a ``Piecewise`` resolved at
+    the point) against an mpmath quadrature of ``f``."""
+    xs = sympy.Symbol('x')
+    fn = sympy.lambdify(xs, to_sympy(f), 'mpmath')
+    for a, b in segments:
+        Fa, Fb = reliable_complex(F, 30, {x: a}), reliable_complex(F, 30, {x: b})
+        assert Fa is not None and Fb is not None, (F, a, b)
+        numeric = mpmath.quad(fn, [mpmath.mpc(complex(a)), mpmath.mpc(complex(b))])
+        assert abs(Fb - Fa - numeric) < 1e-10, (F, f, a, b, Fb - Fa, numeric)
+
+
+def test_primitive_by_parts() -> None:
+    from sympy_extras.functions.special.hyper import Hyper, hyper
+    from sympy_extras.integrals.indefinite import is_antiderivative
+    from sympy_extras.integrals.primitive_parts import primitive_by_parts
+    half, tenth = Rational(1, 2), Rational(1, 10)
+    segments = [(tenth, 9*tenth), (-9*tenth, -tenth), (12*tenth, 25*tenth), (-25*tenth, -12*tenth),
+                (2*tenth + 3*tenth*I, 8*tenth + 15*tenth*I), (-5*tenth - 4*tenth*I, -tenth - 12*tenth*I)]
+    # x*asin(x**2) and the integral of -2*x**2/sqrt(1 - x**4), an elliptic
+    # integral of the second kind [Trager], a binomial differential
+    # (Chebyshev: p == -1/2, (m + 1)/n == 3/4, (m + 1)/n + p == 1/4)
+    f = asin(x**2)
+    F = primitive_by_parts(f, x)
+    assert F == x*asin(x**2) - 2*x**3*hyper((half, Rational(3, 4)), (Rational(7, 4),), x**4)/3
+    _segments(F, f, segments)
+    # Mathematica's form: 2*sqrt(x)*(3*x*asin(x) + 2*sqrt(1 - x**2) -
+    # 2*hyper((1/4, 1/2), (5/4,), x**2))/9, with a case for x < -1 (the
+    # binomial method's Piecewise answer is one for a real x)
+    f = sqrt(x)*asin(x)
+    F = primitive_by_parts(f, x)
+    assert F is not None and F.has(Hyper) and is_antiderivative(F, f, x) is True
+    _segments(F, f, segments[:4])
+    f = x**Rational(1, 3)*asin(x)
+    F = primitive_by_parts(f, x)
+    assert F is not None and F.has(Hyper) and is_antiderivative(F, f, x) is True
+    _segments(F, f, segments)
+    # a remainder in Legendre's integrals (the method 'elliptic')
+    f = asin(x)*asinh(x)
+    F = primitive_by_parts(f, x)
+    assert F is not None and is_antiderivative(F, f, x) is True
+    _segments(F, f, segments)
+    # not this function's: elementary, a remainder with log(x) in it
+    for f in [atan(x)/sqrt(x), log(x)/sqrt(x**3 + 1), sqrt(x)*log(x)]:
+        assert primitive_by_parts(f, x) is None

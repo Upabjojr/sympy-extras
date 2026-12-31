@@ -2314,13 +2314,52 @@ coefficient a limited integration problem over the curve. The choices:
   logarithms), and a component left unintegrated stays in the remainder
   as `c_K*y**K` (the whole integrand as written when nothing is
   integrated).
+- **Dependent radicals in the derivatives** (round 32, task RTL). The
+  function whose derivative is `s**S*e` (`s` the locally constant symbols
+  of the classes, `e` in the field of the independent radicals) is
+  integrated as `theta/s**S` and written back as `theta` times the
+  inverse of the value of `s**S`: `asin(x)*acosh(x**2)` gives
+  `x*acosh(x**2)*asin(x) + sqrt(1 - x**2)*acosh(x**2)` plus a remainder
+  with `sqrt(x**2 - 1)/sqrt(1 - x**2)` in it, valid on every region. The
+  alternative, `acosh(x**2)` rewritten as `I*asin(x**2)` plus a constant
+  of each region, would need `Piecewise` constants.
+- **Functions in a denominator** (round 32). A denominator with rational
+  coefficients in one function (`log(x)**2 + 1`) is integrated by the
+  Hermite reduction in that function and the residue criterion; the
+  logarithmic part is written as the integral of a rational function of
+  the function (`log(asin(x**2) - sqrt(2))`, `atan(acosh(x**2))` times
+  the locally constant symbol), and the nonelementary part is the simple
+  part whose residues are not constants plus what the polynomial part
+  leaves (`-x**2*sqrt(x**3 + 1)/log(x)` and the integral of
+  `(3*x**4/(2*sqrt(x**3 + 1)) + 2*x*sqrt(x**3 + 1))/log(x)` for
+  `x*sqrt(x**3 + 1)/log(x)**2`).
+- **Radicands mixing `x` and an arc** (round 32, `mixed_primitive.py`).
+  The integrand is integrated in the parameter of the conic and written
+  back; a square root `sqrt(lambda*R)` of the conic's radicand `R` times a
+  rational number (`sqrt(x**2 - 1)` next to `acosh(x)`, `sqrt(x**2 - 1)`
+  next to `asin(x)`) is `sigma*sqrt(lambda)*r` with `sigma == +-1` locally
+  constant, kept in the answer as `sqrt(lambda*R)/(sqrt(lambda)*r)`:
+  `1/(sqrt(x**2 - 1)*sqrt(acosh(x)))` gives
+  `2*sqrt(x**2 - 1)*sqrt(acosh(x))/(sqrt(x - 1)*sqrt(x + 1))`, right for
+  `x > 1` and `x < -1`. When both components in `sigma` leave a
+  remainder, the verdict is given only if the integrand is nonelementary
+  for `sigma == 1` and for `sigma == -1` (refused otherwise, as above).
+- **Nonelementary remainders in special functions** (round 32,
+  `integrals/primitive_parts.py`). For `indefinite_integral`, an
+  algebraic remainder proved nonelementary is integrated by the binomial
+  or elliptic method and added to the elementary part, which stays as the
+  Risch algorithm writes it: `asin(x**2)` gives `x*asin(x**2) -
+  2*x**3*hyper((1/2, 3/4), (7/4,), x**4)/3`, and `sqrt(x)*asin(x)` the
+  binomial method's `Piecewise` for a real `x` (a case for `x < -1`). A
+  remainder with the functions in it (`log(x)/sqrt(x**3 + 1)`) is left to
+  the Meijer route rather than integrated by parts a second time.
 - **Refusals.** Parameters, irrational constants other than radicals of
   rational numbers (and those in the arguments of the functions or in
-  the radicands), functions in a denominator, derivatives with dependent
-  radicals (`asin(x)*acosh(x**2)`) and algebraically dependent functions
+  the radicands), denominators whose coefficients are not rational numbers
+  or which have two functions, and algebraically dependent functions
   (`asin(x**2)` with `acos(x**2)`, whose relation needs the constant
-  `pi/2`) are refused with `NotImplementedError` rather than treated for
-  generic values.
+  `pi/2`; `asin(x)` with `acosh(x)`) are refused with
+  `NotImplementedError` rather than treated for generic values.
 
 ```python
 >>> from sympy_extras.functions import asin
