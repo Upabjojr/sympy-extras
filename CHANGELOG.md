@@ -8,6 +8,41 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round 32, task RX (the remaining Risch towers)
+
+- New `risch_integrate_partial(f, x)` (`integrals/risch/risch.py`): when the
+  integral of `f` is not elementary, the part which the Risch algorithm
+  integrates, level by level, and the rest: `exp(x)*log(x) + exp(x)/x +
+  exp(exp(x**2))` gives `(exp(x)*log(x), exp(exp(x**2)))`, `x*exp(x) +
+  exp(x)/x` gives `((x - 1)*exp(x), exp(x)/x)` (`risch_integrate` keeps the
+  whole integral unevaluated). The split is not canonical; see
+  `docs/conventions.md`.
+- A level of a tower given by hand is no longer skipped when the integrand
+  does not contain its monomial, unless that is exact: with `u =
+  exp(x**2)` and `Dt = -2*x*t + 1`, `u` integrates to `t*u` (it was left as
+  a nonelementary integral). Fixed: with `t1 = exp(-x**2)`, `D(t2) = t1`
+  (not labeled) and Airy's `Dt = t**2 + x` above them, `t1` was claimed
+  nonelementary over the tower, where it is `D(t2)`; the levels below a
+  linear or nonlinear monomial now go to the parametric integration, and a
+  nonelementary verdict reached past a level which was not decided raises
+  `NotImplementedError` (`Integral(t)` with `D(w) = t` above Airy's
+  monomial).
+- Riccati monomials whose derivative has its coefficients in `QQ(x)` are
+  decided over Liouvillian towers (primitive, hyperexponential,
+  hypertangent, linear monomials, Riccati monomials with a special
+  polynomial of degree one), by Kovacic's theorem: `Dt = t**2 + x` over
+  `QQ(x, exp(x))` or `QQ(x, log(x))` has no special polynomial (the
+  integral of `t` is proved nonelementary), `Dt = t**2 - x**2 - 1` over
+  `QQ(x, exp(x))` has `t + x` (`t` integrates to `x**2/2 + log(t + x)`),
+  `Dt = t**2 + 2/x**2` over `QQ(x, log(x))` its conjugate pair. They raised
+  `NotImplementedError`.
+- `deg(Dt) >= 3`: the formal solutions at infinity are taken in every
+  union of orbits, with the residue condition and the degree of the
+  divisor (`specials.no_algebraic_solution_orbits`): `Dt = t**3 + x*t + 1`,
+  `t**4 + x*t + 1`, `t**3 + x**2*t + 1`, `t**5 + x*t**2 + 1` have no special
+  polynomial, and the integrals over them are decided (`NotImplementedError`
+  before).
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

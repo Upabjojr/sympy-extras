@@ -274,7 +274,11 @@ def test_residue_count_other_monomials() -> None:
     # t**3 + x*t + 1 (a trace 0) and t**3 + 1/x (not a polynomial)
     for Dt in (t**3 - x**3 + 1, t**3 - 2, t**3 + x*t + 1, t**3 + 1/x):
         assert not no_algebraic_solutions(tower(Dt))
-    raises(NotImplementedError, lambda: degree_one_special_primes(tower(t**3 + x*t + 1)))
+    # t**3 + x*t + 1: no special polynomial since round 32 (task RX: the
+    # orbit of trace 0 has a divisor of negative degree,
+    # test_round32_RX.py); t**3 + 1/x is still refused
+    assert degree_one_special_primes(tower(t**3 + x*t + 1)) == []
+    raises(NotImplementedError, lambda: degree_one_special_primes(tower(t**3 + 1/x)))
 
 
 # -- 3. free directions at levels above C(x)

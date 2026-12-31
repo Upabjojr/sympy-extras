@@ -60,9 +60,15 @@ polynomials are not computed, or one of the second kind. They are: the
 special polynomials of degree one; those with constant coefficients of
 ``Dt == eta*P(t)``; for a Riccati monomial over ``QQ(x)``, those of the
 complete Kovacic cases 1 and 2 (:mod:`.riccati`), with a polynomial of
-degree 2 irreducible over ``Qbar(x)``; for ``deg(Dt) >= 3`` over
-``QQ(x)``, none when the residue count of :mod:`.algebraic_solutions`
-proves it (``Dt == t**3 + x``).
+degree 2 irreducible over ``Qbar(x)``, and over Liouvillian towers when the
+coefficients of ``Dt`` are in ``QQ(x)``; for ``deg(Dt) >= 3`` over
+``QQ(x)``, none when the residues and the divisors at infinity prove it
+(``Dt == t**3 + x``, ``t**3 + x*t + 1``:
+:func:`~.specials.no_algebraic_solution_orbits`).
+
+The caller (:func:`~.risch.risch_integrate_separate`) integrates an
+integrand of ``k`` over ``k(t)`` too, for the free directions of step 5,
+unless ``k`` is ``C(x)``.
 
 References
 ==========

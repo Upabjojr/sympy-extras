@@ -52,9 +52,15 @@ irreducible over ``Qbar(x)``). For ``Dt == eta*P(t)`` with ``P`` of
 constant coefficients and ``eta == Du``, ``u`` in ``C(x)``, ``Sirr`` is
 the set of the irreducible factors of ``P``
 (:func:`constant_coefficient_specials`); for other ``Dt`` of degree 3 or
-more over ``QQ(x)`` it is empty when the residue count of
-:mod:`.algebraic_solutions` proves that there is no algebraic solution
-(``Dt == t**3 + x``). The other nonlinear monomials raise
+more over ``QQ(x)`` it is empty when the residues and the degrees of the
+divisors of the formal solutions at infinity prove that there is no
+algebraic solution (:func:`no_algebraic_solution_orbits`, on the orbits
+of :mod:`.algebraic_solutions`: ``Dt == t**3 + x``, ``t**3 + x*t + 1``).
+A Riccati monomial with coefficients in ``C(x)`` above a Liouvillian tower
+(:func:`is_liouvillian_level`) has the special polynomials of its
+Riccati equation over ``C(x)``, and one more over ``k`` at most when there
+is exactly one over ``C(x)`` (Kovacic's theorem, see
+:func:`riccati_special_primes`). The other nonlinear monomials raise
 ``NotImplementedError``.
 
 For the degree bound of a linear monomial (:func:`linear_bound_degree`),
@@ -749,10 +755,15 @@ def riccati_special_primes(DE: DifferentialExtension) -> list[SpecialPrime]:
     (:func:`~.riccati.riccati_specials`, since round 30) decide ``Sirr``:
     empty (``Dt == t**2 - x**2``), or two points conjugate over
     ``QQ(sqrt(d))`` (``Dt == t**2 + 2/x**2``: ``sqrt(-7)``), both of the
-    first kind.
+    first kind. Above ``C(x)``, when ``Dt`` has its coefficients in
+    ``C(x)`` and ``k`` is Liouvillian over ``C(x)`` (since round 32,
+    :func:`_riccati_base`): the same decision over ``C(x)``, whose answer
+    holds over ``k`` (no solution, or two), or whose one rational solution
+    is ``alpha1`` above (``Dt == t**2 + x`` over ``QQ(x, exp(x))``: empty).
 
     ``NotImplementedError`` for the other nonlinear monomials, when no
-    special polynomial of degree one is found above ``C(x)``, when the
+    special polynomial of degree one is found above ``C(x)`` and the
+    coefficients or the tower are not of that kind, when the
     special polynomial is of degree 2 with roots of degree 2 over
     ``Qbar(x)`` (it is not of degree one: the callers which handle it use
     :func:`~.riccati.riccati_specials`), when :mod:`.riccati` refuses

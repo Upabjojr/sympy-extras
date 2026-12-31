@@ -285,6 +285,15 @@ def test_risch_integrate_partial() -> None:
         (log(log(x)) + 1/log(x) + exp(exp(exp(x))), x*log(log(x)), exp(exp(exp(x)))),
         (tan(x)**2 + x*tan(x), tan(x) - x, x*tan(x)),
         (exp(x**2)*atan(x) + 1/(x**2 + 1), atan(x), exp(x**2)*atan(x)),
+        # a simple part whose residue is not a constant (x/(x - 1) at
+        # exp(x) == -x for -x/(exp(x) + x): Theorem 5.6.1, the
+        # derivation of exp(x) + x being exp(x) + 1), with the 1 of
+        # exp(x)/(exp(x) + x) == 1 - x/(exp(x) + x) and the polynomial
+        # part integrated on
+        (exp(x)/(exp(x) + x) + x*exp(x), x + (x - 1)*exp(x), -x/(x + exp(x))),
+        # a leading coefficient 1/(x + 1) whose limited integration problem
+        # with D(log(x)) == 1/x has no solution, kept with its log(x)**2
+        (log(x)**2/(x + 1) + log(x), x*log(x) - x, log(x)**2/(x + 1)),
     ]
     for f, g, h in cases:
         found = risch_integrate_partial(f, x)
