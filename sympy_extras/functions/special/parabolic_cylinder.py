@@ -126,6 +126,17 @@ class ParabolicCylinderD(OrderArgumentFunction):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mp_value(lambda: mpmath.pcfd(values[0], values[1]))
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity along a ray
+        (DLMF 12.9; :mod:`._confluent_asymptotics`)."""
+        from ._confluent_asymptotics import parabolic_at_infinity
+        nu, z = self.args
+        assert isinstance(nu, Expr) and isinstance(z, Expr)
+        found = parabolic_at_infinity('D', nu, z, x, n, logx)
+        if found is None:
+            return OrderArgumentFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
         nu, z = self.args
         assert isinstance(nu, Expr) and isinstance(z, Expr)
@@ -167,6 +178,17 @@ class ParabolicCylinderV(OrderArgumentFunction):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mp_value(lambda: mpmath.pcfv(values[0], values[1]))
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity along a ray
+        (DLMF 12.9; :mod:`._confluent_asymptotics`)."""
+        from ._confluent_asymptotics import parabolic_at_infinity
+        nu, z = self.args
+        assert isinstance(nu, Expr) and isinstance(z, Expr)
+        found = parabolic_at_infinity('V', nu, z, x, n, logx)
+        if found is None:
+            return OrderArgumentFunction._eval_aseries(self, n, args0, x, logx)
+        return found
 
 
 def pcfd(nu: ExprLike, z: ExprLike) -> Expr:

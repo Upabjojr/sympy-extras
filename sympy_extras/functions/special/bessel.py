@@ -251,6 +251,15 @@ class BesselJ(BesselBase):
                 return mul(pow(I, nu), besseli(nu, rotated))
         return _branch(nu, z, besselj)
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity along a ray
+        (:mod:`._bessel_asymptotics`, DLMF 10.17, 10.40)."""
+        from ._bessel_asymptotics import bessel_at_infinity
+        found = bessel_at_infinity('J', self._args[0], self._args[1], x, n, logx)
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
     def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
         value = self.numeric([nu, w])
         return None if value is None else mpmath.mpc(value * mpmath.exp(2j * mpmath.pi * n * nu))
@@ -287,6 +296,15 @@ class BesselY(BesselBase):
             minus_nu = mul(MINUS_ONE, nu)
             return mul(pow(MINUS_ONE, minus_nu), bessely(minus_nu, z))
         return None
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity along a ray
+        (:mod:`._bessel_asymptotics`, DLMF 10.17, 10.40)."""
+        from ._bessel_asymptotics import bessel_at_infinity
+        found = bessel_at_infinity('Y', self._args[0], self._args[1], x, n, logx)
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
 
     def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
         # sin(2*pi*n*nu)/sin(pi*nu), and its limit at an integer order
@@ -337,10 +355,16 @@ class BesselI(BesselBase):
 
     # PORTED FROM SYMPY: sympy/functions/special/bessel.py:besseli._eval_aseries
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
-        if isinstance(args0[1], (Infinity, NegativeInfinity)):
+        # (at +oo as before; along the other rays DLMF 10.40.5 with the exponentially small part where it
+        # leads: series round, task AS2)
+        if isinstance(args0[1], Infinity):
             nu, z = self._args
             terms, o = _bessel_asymptotic_terms(nu, z, n, x, Integer(2))
             return mul(div(exp(z), sqrt(2 * pi)), add(*terms, o))
+        from ._bessel_asymptotics import bessel_at_infinity
+        found = bessel_at_infinity('I', self._args[0], self._args[1], x, n, logx)
+        if found is not None:
+            return found
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
 
     def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
@@ -375,10 +399,15 @@ class BesselK(BesselBase):
 
     # PORTED FROM SYMPY: sympy/functions/special/bessel.py:besselk._eval_aseries
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
-        if isinstance(args0[1], (Infinity, NegativeInfinity)):
+        # (at +oo as before; along the other rays: series round, task AS2)
+        if isinstance(args0[1], Infinity):
             nu, z = self._args
             terms, o = _bessel_asymptotic_terms(nu, z, n, x, Integer(-2))
             return mul(exp(-z), sqrt(pi / 2), add(*terms, o))
+        from ._bessel_asymptotics import bessel_at_infinity
+        found = bessel_at_infinity('K', self._args[0], self._args[1], x, n, logx)
+        if found is not None:
+            return found
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
 
     def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
@@ -448,6 +477,13 @@ class BesselIs(DefinedFunction):
             return self.rewrite_intractable(self._args)._eval_nseries(x, n, logx, Integer(0))
         return Application._eval_nseries(self, x, n, logx, Integer(0))
 
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        # (not SymPy's, which has none: the limit of x**nu*besselk(nu, x) at 0 for a positive symbol nu
+        # stopped on it) the leading term of the function written out where the argument stays finite
+        if self._args[1].limit(x, Integer(0)).is_infinite is not True:
+            return self.rewrite_intractable(self._args).as_leading_term(x, logx=logx, cdir=cdir)
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
+
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
 
@@ -485,6 +521,13 @@ class BesselKs(DefinedFunction):
         if self._args[1].limit(x, Integer(0)).is_infinite is not True:
             return self.rewrite_intractable(self._args)._eval_nseries(x, n, logx, Integer(0))
         return Application._eval_nseries(self, x, n, logx, Integer(0))
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        # (not SymPy's, which has none: the limit of x**nu*besselk(nu, x) at 0 for a positive symbol nu
+        # stopped on it) the leading term of the function written out where the argument stays finite
+        if self._args[1].limit(x, Integer(0)).is_infinite is not True:
+            return self.rewrite_intractable(self._args).as_leading_term(x, logx=logx, cdir=cdir)
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -541,6 +584,15 @@ class Hankel1(BesselBase):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return None if values[1] == 0 else value_or_zero(lambda options: mpmath.hankel1(values[0], values[1], **options))
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity along a ray
+        (:mod:`._bessel_asymptotics`, DLMF 10.17, 10.40)."""
+        from ._bessel_asymptotics import bessel_at_infinity
+        found = bessel_at_infinity('H1', self._args[0], self._args[1], x, n, logx)
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
 
@@ -570,6 +622,15 @@ class Hankel2(BesselBase):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return None if values[1] == 0 else value_or_zero(lambda options: mpmath.hankel2(values[0], values[1], **options))
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity along a ray
+        (:mod:`._bessel_asymptotics`, DLMF 10.17, 10.40)."""
+        from ._bessel_asymptotics import bessel_at_infinity
+        found = bessel_at_infinity('H2', self._args[0], self._args[1], x, n, logx)
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -637,6 +698,15 @@ class SphericalJ(SphericalBesselBase):
         value = self.numeric([nu, w])
         return None if value is None else mpmath.mpc(value * mpmath.exp(2j * mpmath.pi * n * nu))
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The closed form for an integer order, else the expansion of the
+        cylinder function (:mod:`._bessel_asymptotics`)."""
+        from ._bessel_asymptotics import spherical_at_infinity
+        found = spherical_at_infinity('j', self._args[0], self._args[1], x, n, logx)
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return _spherical('j', values[0], values[1])
 
@@ -679,6 +749,15 @@ class SphericalY(SphericalBesselBase):
 
     def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
         return _spherical_y_on_sheet(nu, w, n)
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The closed form for an integer order, else the expansion of the
+        cylinder function (:mod:`._bessel_asymptotics`)."""
+        from ._bessel_asymptotics import spherical_at_infinity
+        found = spherical_at_infinity('y', self._args[0], self._args[1], x, n, logx)
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return _spherical('y', values[0], values[1])
@@ -811,6 +890,10 @@ class AiryAi(AiryBase):
         """The asymptotic series along the real axis (DLMF 9.7)."""
         found = _airy_asymptotic(self._args[0], n, x, args0[0], 'ai')
         if found is None:
+            # along the other rays (DLMF 9.7.5, 9.7.7, 9.2.11)
+            from ._bessel_asymptotics import airy_at_infinity
+            found = airy_at_infinity('airyai', self._args[0], x, n, logx)
+        if found is None:
             return DefinedFunction._eval_aseries(self, n, args0, x, logx)
         return found
 
@@ -862,6 +945,10 @@ class AiryBi(AiryBase):
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
         """The asymptotic series along the real axis (DLMF 9.7)."""
         found = _airy_asymptotic(self._args[0], n, x, args0[0], 'bi')
+        if found is None:
+            # along the other rays (DLMF 9.7.5, 9.7.7, 9.2.11)
+            from ._bessel_asymptotics import airy_at_infinity
+            found = airy_at_infinity('airybi', self._args[0], x, n, logx)
         if found is None:
             return DefinedFunction._eval_aseries(self, n, args0, x, logx)
         return found
@@ -968,6 +1055,15 @@ class AiryAiPrime(AiryBase):
     def fdiff(self, argindex: int) -> Expr:
         return mul(self.args[0], airyai(self.args[0]))
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity (DLMF 9.7.6,
+        9.7.8, 9.7.10, 9.7.12; :mod:`._bessel_asymptotics`)."""
+        from ._bessel_asymptotics import airy_at_infinity
+        found = airy_at_infinity('airyaiprime', self._args[0], x, n, logx)
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mpmath.mpc(mpmath.airyai(values[0], derivative=1))
 
@@ -1000,6 +1096,15 @@ class AiryBiPrime(AiryBase):
 
     def fdiff(self, argindex: int) -> Expr:
         return mul(self.args[0], airybi(self.args[0]))
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity (DLMF 9.7.6,
+        9.7.8, 9.7.10, 9.7.12; :mod:`._bessel_asymptotics`)."""
+        from ._bessel_asymptotics import airy_at_infinity
+        found = airy_at_infinity('airybiprime', self._args[0], x, n, logx)
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mpmath.mpc(mpmath.airybi(values[0], derivative=1))
@@ -1078,6 +1183,15 @@ class SphericalHankel1(SphericalBesselBase):
         j, y = SphericalJ(ONE, ONE)._on_sheet(nu, w, n), _spherical_y_on_sheet(nu, w, n)
         return None if j is None or y is None else mpmath.mpc(j + 1j * y)
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The closed form for an integer order, else the expansion of the
+        cylinder function (:mod:`._bessel_asymptotics`)."""
+        from ._bessel_asymptotics import spherical_at_infinity
+        found = spherical_at_infinity('h1', self._args[0], self._args[1], x, n, logx)
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         j, y = _spherical('j', values[0], values[1]), _spherical('y', values[0], values[1])
         return None if j is None or y is None else mpmath.mpc(j + 1j * y)
@@ -1114,6 +1228,15 @@ class SphericalHankel2(SphericalBesselBase):
     def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
         j, y = SphericalJ(ONE, ONE)._on_sheet(nu, w, n), _spherical_y_on_sheet(nu, w, n)
         return None if j is None or y is None else mpmath.mpc(j + -1j * y)
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The closed form for an integer order, else the expansion of the
+        cylinder function (:mod:`._bessel_asymptotics`)."""
+        from ._bessel_asymptotics import spherical_at_infinity
+        found = spherical_at_infinity('h2', self._args[0], self._args[1], x, n, logx)
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         j, y = _spherical('j', values[0], values[1]), _spherical('y', values[0], values[1])

@@ -168,6 +168,17 @@ class _KelvinBase(OrderArgumentFunction):
             return nu / x * self + (own - partner) / sqrt(Integer(2))
         return nu / x * self + (own + partner) / sqrt(Integer(2))
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at a real argument going to ``+oo`` (DLMF 10.61.1,
+        10.61.2 and Hankel's expansions; :mod:`._bessel_asymptotics`)."""
+        from ._bessel_asymptotics import kelvin_at_infinity
+        nu, z = self.args
+        assert isinstance(nu, Expr) and isinstance(z, Expr)
+        found = kelvin_at_infinity(self.function_name, nu, z, x, n, logx)
+        if found is None:
+            return OrderArgumentFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
 
 class _KelvinFirst(_KelvinBase):
     """``ber``, ``bei``: ``(x/2)**nu`` times an entire function."""

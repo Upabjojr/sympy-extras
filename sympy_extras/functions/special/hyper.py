@@ -986,6 +986,24 @@ class Hyper(Expr):
             terms.append(div(mul(top, self.argument**k), mul(bottom, factorial(Integer(k)))))
         return add(*terms)
 
+    def _generic_gauss(self) -> bool:
+        """Whether the function is a 2F1 with symbolic parameters whose
+        excess ``c - a - b`` is an integer, none of them a number which is
+        a nonpositive integer nor a symbolic integer (the expansion at 1
+        is then the generic one of DLMF 15.8.10, as Slater's theorem would
+        take it: ``hyper((a, b), (a + b,), z)`` for ``a`` a nonpositive
+        integer is a polynomial, its value at 1 finite)."""
+        if len(self.ap) != 2 or len(self.bq) != 1:
+            return False
+        if not isinstance(sub(self.bq[0], add(*self.ap)), Integer):
+            return False
+        for c in self.ap + self.bq:
+            if c.is_integer is True or c.is_finite is False:
+                return False
+            if not c.free_symbols and (c.is_real is not True or c.is_integer is not False):
+                return False
+        return any(c.free_symbols for c in self.ap + self.bq)
+
     def _constant_parameters(self) -> bool:
         """Whether the parameters are real numbers, none of them a
         nonpositive integer (the function is then neither a polynomial
@@ -1147,7 +1165,12 @@ class Hyper(Expr):
         s`` for an integer excess ``s >= 0`` and ``p > 2`` the term of
         ``w**s*log(w)`` is given too, the rest being of the order
         ``w**s``."""
-        if len(self.ap) != len(self.bq) + 1 or not self._constant_parameters():
+        if len(self.ap) != len(self.bq) + 1:
+            return None
+        if not self._constant_parameters():
+            if self._generic_gauss():
+                # (series round, task AS2) symbolic parameters, generic: DLMF 15.8.10 for an integer excess
+                return _gauss_at_one(self.ap[0], self.ap[1], self.bq[0], w, n)
             return None
         upper, lower = _cancelled(self.ap, self.bq)
         if len(upper) < len(self.ap):

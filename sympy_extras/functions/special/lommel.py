@@ -107,6 +107,17 @@ class _LommelBase(OrderArgumentFunction):
             return (mu - nu - 1) * cls.apply(mu - 1, nu + 1, z) + nu / z * self
         return (mu + nu - 1) * cls.apply(mu - 1, nu - 1, z) - nu / z * self
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity (DLMF 11.9.5,
+        11.9.9; :mod:`._bessel_asymptotics`)."""
+        from ._bessel_asymptotics import lommel_at_infinity
+        mu, nu, z = self.args
+        assert isinstance(mu, Expr) and isinstance(nu, Expr) and isinstance(z, Expr)
+        found = lommel_at_infinity(self.function_name == 'lommels1', mu, nu, z, x, n, logx)
+        if found is None:
+            return OrderArgumentFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
 
 class LommelS1(_LommelBase):
     """The Lommel function ``lommels1(mu, nu, z)``, unevaluated

@@ -223,6 +223,17 @@ class _StruveBase(OrderArgumentFunction):
         assert isinstance(nu, Expr) and isinstance(z, Expr)
         return series_at_zero(self, lambda: struve_hyper_form(nu, z, self.modified), x, n, logx, cdir)
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity (DLMF 11.6.1,
+        11.6.2; :mod:`._bessel_asymptotics`)."""
+        from ._bessel_asymptotics import struve_at_infinity
+        nu, z = self.args
+        assert isinstance(nu, Expr) and isinstance(z, Expr)
+        found = struve_at_infinity(self.modified, nu, z, x, n, logx)
+        if found is None:
+            return OrderArgumentFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
 
 class StruveH(_StruveBase):
     """The Struve function ``struveh(nu, z)``, unevaluated (``struveh``
@@ -289,6 +300,17 @@ class AngerJ(OrderArgumentFunction):
             return first + second
         return series_at_zero(self, form, x, n, logx, cdir)
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity (DLMF 11.10.15,
+        11.10.16; :mod:`._bessel_asymptotics`)."""
+        from ._bessel_asymptotics import anger_weber_at_infinity
+        nu, z = self.args
+        assert isinstance(nu, Expr) and isinstance(z, Expr)
+        found = anger_weber_at_infinity('J', nu, z, x, n, logx)
+        if found is None:
+            return OrderArgumentFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
 
 class WeberE(OrderArgumentFunction):
     """The Weber function ``webere(nu, z)``, unevaluated (``webere``
@@ -334,6 +356,17 @@ class WeberE(OrderArgumentFunction):
             first, second = anger_weber_hyper_form(nu, z, True)
             return first + second
         return series_at_zero(self, form, x, n, logx, cdir)
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity (DLMF 11.10.15,
+        11.10.16; :mod:`._bessel_asymptotics`)."""
+        from ._bessel_asymptotics import anger_weber_at_infinity
+        nu, z = self.args
+        assert isinstance(nu, Expr) and isinstance(z, Expr)
+        found = anger_weber_at_infinity('E', nu, z, x, n, logx)
+        if found is None:
+            return OrderArgumentFunction._eval_aseries(self, n, args0, x, logx)
+        return found
 
 
 def struveh(nu: ExprLike, z: ExprLike) -> Expr:

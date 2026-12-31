@@ -3985,6 +3985,76 @@ sqrt(pi)*w**(17/252)*exp(-2/sqrt(w))
 
 ```
 
+### Asymptotic expansions in every direction (series round, task AS2)
+
+The series at infinity of the Bessel functions (`besselj`, `bessely`,
+`hankel1`, `hankel2`, `besseli`, `besselk`, the spherical ones), the Airy
+functions and their derivatives, Struve H and L, Anger and Weber, Lommel,
+Kelvin, Whittaker M and W, the parabolic cylinder functions D (and U) and
+V, and of `hyper` with `p <= q`, are those of the direction in which the
+argument `z ~ c*x**(-rho)` goes (DLMF 9.7, 10.17, 10.40, 10.67, 11.6, 11.9,
+11.10, 12.9, 13.19, 13.14.33, 16.11): in the open sectors only the
+exponential which dominates (an exponentially small part is within the
+order term, as Poincaré's expansions are), and on the lines where two of
+them have the same size (the anti-Stokes lines: the real axis of
+`besselj`, the imaginary axis of `besseli` and of `whitm`, the negative
+axis of `hyper([], [b], z)`) all of them, each with its own order term
+relative to its first term. Alternatives: the exponentially improved
+expansions (Stokes multipliers smoothed by error functions near the
+Stokes lines) were not taken; they are not power series of the usual
+kind. For the functions other than `hyper` a direction which is within
+`10**-9` radian of a line but not on it (at 200 bits) is refused (the
+function stays unevaluated), since the answer changes there; `hyper` takes
+such a direction for the line.
+
+On the negative axis, the cut of the functions which have one, the side is
+that of `z` for small positive `x`: on the axis itself the principal
+value, the limit from above (DLMF 10.11, the continuation formulas); where
+the side is not known (a symbolic imaginary part) the expansion is
+refused. `besselk`, `whitw`, `pcfd` and the decaying Airy forms take the
+principal powers of `z` on both sides (their formulas hold beyond `pi`).
+Kelvin functions are expanded on the positive axis only (their argument is
+real by definition), Struve L and the Anger and Weber functions only in
+`|arg(z)| < pi/2`, `pcfv` only in `|arg(z)| < pi/4`: elsewhere they stay
+unevaluated.
+
+A parameter of a Meijer G or hypergeometric expansion which is symbolic
+keeps its power as a factor: `hyper([a], [b], -x)` at infinity is
+`(1/x)**a*(...)` with the order term in the bracket, relative to that
+power (an absolute order `O(x**(-a - 3))` could not be compared with the
+order asked for, which was a `TypeError`). At `z = 1` a `2F1` with symbolic
+parameters whose excess `c - a - b` is an integer has the generic
+expansion of DLMF 15.8.10 (`a`, `b`, `c` taken for no nonpositive
+integers, where the function would be a polynomial; a parameter declared
+integer is refused); for a symbolic excess which is not an integer the
+expansion is still refused (the two classes of powers cannot be ordered).
+
+`elliptic_pi(n, m)` (complete) is expanded as `m -> 1` from below or off
+the real axis, `n` fixed off `[1, oo)` (powers of `1 - m` and their
+products with `log(1 - m)`, from the differential equation in `m` and the
+constant `(2*log(2) - sqrt(n)*atanh(sqrt(n)))/(1 - n)`), and as `n -> -oo`
+(DLMF 19.7.9); `m -> 1` from above (`m` on the cut) is refused, as is `n
+-> 1`.
+
+For the limits, the Gruntz algorithm takes `whitw`, `pcfd`, `hankel1` and
+`hankel2` of a real argument going to `oo` as an exponential (`exp(-z/2)`,
+`exp(-z**2/4)`, `exp(+-I*z)`) times a helper `_confluenttail` with a power
+series in `1/z`; only there (elsewhere the functions are left to the
+algorithm as they are, in the class of their argument).
+
+```python
+>>> from sympy_extras.core import I, Rational, Symbol, oo
+>>> from sympy_extras.functions import besselj, bessely, hyper
+>>> x, a, b = Symbol('x'), Symbol('a'), Symbol('b')
+>>> besselj(0, x).series(x, oo, 2)
+sqrt(2)*(-cos(x + pi/4)/(8*x) + sin(x + pi/4) + O(x**(-2), (x, oo)))*sqrt(1/x)/sqrt(pi)
+>>> bessely(0, -x).series(x, oo, 1)
+2*sqrt(2)*I*(sin(x + pi/4) + O(1/x, (x, oo)))*sqrt(1/x)/sqrt(pi) + sqrt(2)*(-cos(x + pi/4) + O(1/x, (x, oo)))*sqrt(1/x)/sqrt(pi)
+>>> hyper([a], [b], -x).series(x, oo, 2)
+(-gamma(a + 1)/(x*gamma(-a + b - 1)) + gamma(a)/gamma(-a + b) + O(x**(-2), (x, oo)))*(1/x)**a*gamma(b)/gamma(a)
+
+```
+
 ### Special values of hypergeometric functions
 
 At the special arguments of the summation theorems (`z = 1`, `-1`, `1/2`,

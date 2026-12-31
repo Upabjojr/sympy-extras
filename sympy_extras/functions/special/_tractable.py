@@ -46,13 +46,13 @@ from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction
-from sympy_extras.core.mul import mul
+from sympy_extras.core.mul import div, mul
 from sympy_extras.core.numbers import Infinity, Integer, oo
 from sympy_extras.core.power import pow
 from sympy_extras.core.symbol import Symbol
 
 __all__ = ['TractableHelper', 'LerchTail', 'lerchs', 'UpperGammaTail', 'uppergammas', 'StruveTail', 'struve_tail',
-           'tractable_at_infinity', 'unbounded_order']
+           'ConfluentTail', 'confluent_tail', 'tractable_at_infinity', 'unbounded_order']
 
 ONE = Integer(1)
 MINUS_ONE = Integer(-1)
@@ -312,6 +312,114 @@ def struve_tail(modified: int, nu: ExprLike, z: ExprLike) -> Expr:
     return StruveTail.apply(Integer(modified), to_expr(nu), to_expr(z))
 
 
+class ConfluentTail(_AtInfinity):
+    """The power-like factors of functions which are an exponential times
+    a power series in ``1/z`` as a real ``z`` goes to ``oo`` (series round,
+    task AS2), unevaluated (``confluent_tail`` evaluates):
+
+    * ``kind = 0``: ``exp(z/2)*whitw(a, b, z) ~ z**a*sum((1/2 + b - a)_j*(1/2
+      - b - a)_j*(-z)**(-j)/j!)`` ([DLMF]_ 13.19.3);
+    * ``kind = 1``: ``exp(z**2/4)*pcfd(a, z) ~ z**a*sum((-1)**j*(-a)_(2j)/
+      (j!*(2*z**2)**j))`` ([DLMF]_ 12.9.1), ``b = 0``;
+    * ``kind = 2``, ``3``: ``exp(-+I*z)*hankel1(a, z)``, ``exp(+-I*z)*hankel2(a,
+      z) ~ sqrt(2/(pi*z))*exp(-+I*(a*pi/2 + pi/4))*sum((+-I)**j*a_j(a)*z**(-j))``
+      ([DLMF]_ 10.17.5, 10.17.6), ``b = 0``.
+
+    .. [DLMF] NIST Digital Library of Mathematical Functions, 10.17, 12.9,
+       13.19."""
+
+    function_name = '_confluenttail'
+    nargs = frozenset({4})
+    call_nargs = frozenset({4})
+
+    def _kind(self) -> int:
+        kind = self._args[0]
+        assert isinstance(kind, Integer)
+        return kind.p
+
+    def asymptotic_terms(self, z: Expr, n: int) -> list[Expr]:
+        from math import factorial
+        from sympy_extras.core.numbers import I, Rational, pi
+        from sympy_extras.core.power import sqrt
+        from sympy_extras.functions.combinatorial.factorials import rf
+        from sympy_extras.functions.elementary.exponential import exp
+        from ._bessel_asymptotics import hankel_coefficient
+        kind, a, b = self._kind(), self._args[1], self._args[2]
+        half = Rational(1, 2)
+        terms: list[Expr] = []
+        for j in range(n):
+            if kind == 0:
+                c = mul(rf(add(half, b, mul(MINUS_ONE, a)), Integer(j)), rf(add(half, mul(MINUS_ONE, b), mul(MINUS_ONE, a)),
+                                                                               Integer(j)))
+                terms.append(mul(c, Rational((-1)**j, factorial(j)), pow(z, add(a, Integer(-j)))))
+            elif kind == 1:
+                c = rf(mul(MINUS_ONE, a), Integer(2*j))
+                terms.append(mul(c, Rational((-1)**j, factorial(j)*2**j), pow(z, add(a, Integer(-2*j)))))
+            else:
+                sign = 1 if kind == 2 else -1
+                phase = exp(mul(Integer(-sign), I, add(mul(a, pi, half), mul(pi, Rational(1, 4)))))
+                terms.append(mul(sqrt(div(Integer(2), pi)), phase, pow(mul(Integer(sign), I), Integer(j)),
+                                 hankel_coefficient(a, j), pow(z, add(Rational(-1, 2), Integer(-j)))))
+        return terms
+
+    def remainder(self, z: Expr, n: int) -> Expr:
+        from sympy_extras.core.numbers import Rational
+        kind, a = self._kind(), self._args[1]
+        if kind == 0:
+            return pow(z, add(a, Integer(-n)))
+        if kind == 1:
+            return pow(z, add(a, Integer(-2*n)))
+        return pow(z, add(Rational(-1, 2), Integer(-n)))
+
+    def rewrite_intractable(self, args: tuple[Expr, ...]) -> Expr:
+        """The function times its exponential (see the class)."""
+        from sympy_extras.core.numbers import I
+        from sympy_extras.functions.elementary.exponential import exp
+        from .bessel import hankel1, hankel2
+        from .parabolic_cylinder import pcfd
+        from .whittaker import whitw
+        kind_expr, a, b, z = args
+        kind = kind_expr.p if isinstance(kind_expr, Integer) else -1
+        if kind == 0:
+            return mul(exp(div(z, Integer(2))), whitw(a, b, z))
+        if kind == 1:
+            return mul(exp(div(pow(z, Integer(2)), Integer(4))), pcfd(a, z))
+        if kind == 2:
+            return mul(exp(mul(MINUS_ONE, I, z)), hankel1(a, z))
+        return mul(exp(mul(I, z)), hankel2(a, z))
+
+
+def confluent_tail(kind: int, a: ExprLike, b: ExprLike, z: ExprLike) -> Expr:
+    """``_confluenttail(kind, a, b, z)``, evaluated."""
+    return ConfluentTail.apply(Integer(kind), to_expr(a), to_expr(b), to_expr(z))
+
+
+def _confluent_form(e: Expr, args: list[Expr], limitvar: Symbol) -> Optional[Expr]:
+    """``whitw(k, m, z) = exp(-z/2)*_confluenttail(0, k, m, z)``, ``pcfd(nu, z) =
+    exp(-z**2/4)*_confluenttail(1, nu, 0, z)``, ``hankel1(nu, z) =
+    exp(I*z)*_confluenttail(2, nu, 0, z)``, ``hankel2(nu, z) =
+    exp(-I*z)*_confluenttail(3, nu, 0, z)`` at a real argument going to
+    ``oo``, the parameters fixed; ``None`` elsewhere."""
+    from sympy_extras.core.numbers import I
+    from sympy_extras.functions.elementary.exponential import exp
+    from .bessel import Hankel1, Hankel2
+    from .parabolic_cylinder import ParabolicCylinderD
+    from .whittaker import WhittakerW
+    if not isinstance(e, (WhittakerW, ParabolicCylinderD, Hankel1, Hankel2)):
+        return None
+    z = args[-1]
+    if any(a.has(limitvar) for a in args[:-1]) or z.is_extended_real is not True \
+            or not isinstance(_argument_to_infinity(z, limitvar), Infinity):
+        return None
+    if isinstance(e, WhittakerW):
+        return mul(exp(mul(Integer(-1) / Integer(2), z)), confluent_tail(0, args[0], args[1], z))
+    if isinstance(e, ParabolicCylinderD):
+        return mul(exp(mul(Integer(-1) / Integer(4), pow(z, Integer(2)))), confluent_tail(1, args[0], Integer(0), z))
+    if isinstance(e, Hankel1):
+        return mul(exp(mul(I, z)), confluent_tail(2, args[0], Integer(0), z))
+    return mul(exp(mul(MINUS_ONE, I, z)), confluent_tail(3, args[0], Integer(0), z))
+
+
 def _struve_form(e: Expr, args: list[Expr], limitvar: Symbol) -> Optional[Expr]:
     """``struveh(nu, z) = bessely(nu, z) + _struvek(nu, z)`` and
     ``struvel(nu, z) = besseli(nu, z) + _struvem(nu, z)`` (the modified
@@ -481,7 +589,7 @@ def tractable_at_infinity(e: Expr, args: tuple[Basic, ...], limitvar: Optional[S
     if len(expr_args) != len(args):
         return None
     for rule in (_incomplete_gamma_form, _hyperbolic_integral_form, _struve_form, _real_part_form,
-                 _polylog_inversion_form):
+                 _polylog_inversion_form, _confluent_form):
         found = rule(e, expr_args, limitvar)
         if found is not None:
             return found
