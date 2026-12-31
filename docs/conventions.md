@@ -413,6 +413,7 @@ taken on a positive base only. There is no option for the other reading.
 ```python
 >>> inequality_set(x**x <= 1, x), inequality_set(2**x > 3**x, x)
 (Interval.Lopen(0, 1), Interval.open(-oo, 0))
+
 ```
 
 ### Transcendental equations over the reals
@@ -924,6 +925,7 @@ the point:
 0
 >>> limit((x - Float('0.1'))/sin(x - Float('0.1')), x, Float('0.1'))
 1.00000000000000
+
 ```
 
 An exact point keeps the exact reading of the expression.
@@ -8410,6 +8412,7 @@ on it.
 >>> n = Symbol('n', integer=True, nonnegative=True)
 >>> residue(gamma(x), x, -n), residue(gamma(x), x, Symbol('b'))
 ((-1)**n/gamma(n + 1), 0)
+
 ```
 
 ## Numerical values of special functions (SymPy #32168, group C)
@@ -8527,6 +8530,7 @@ factor for every order, which is `0/0` where the argument vanishes:
 (-1)**n*besselj(n, x)
 >>> besselj(Rational(1, 3), 1 - x)
 besselj(1/3, 1 - x)
+
 ```
 
 
@@ -8557,6 +8561,8 @@ returns both unevaluated as well).
 >>> from sympy_extras.integrals.meijerint import meijerint_definite
 >>> x = Symbol('x')
 >>> meijerint_definite(x**2*besselj(2, x), x, 0, oo) is None
+True
+
 ```
 
 ## Parametric cases over the complex numbers (solvers round, task PC)
@@ -8938,6 +8944,7 @@ ImageSet(Lambda(_n, (4*_n*pi, 4*_n*pi)), Integers)
 {(-2*I*pi, -2*I*pi), (2*I*pi, 2*I*pi)}
 >>> solve([exp(x) - 1, x*y - 2*pi*I], [x, y])
 ImageSet(Lambda(_n, (2*_n*I*pi, 1/_n)), Complement(Integers, {0}))
+
 ```
 
 
@@ -9021,6 +9028,7 @@ of a real scale `b` of unknown sign (`cos(b*t)`) is written with
 >>> t, p, w = Symbol('t'), Symbol('p', positive=True), Symbol('w')
 >>> table_integral(exp(-p*t)*erf(sqrt(w)*sqrt(t))/sqrt(w), t, 0, oo, [p + w > 0])
 ConditionalValue(1/(p*sqrt(p + w)))
+
 ```
 
 ### The flags of the unknowns, in `solve_system` and with floats
