@@ -15,9 +15,9 @@ import pytest
 from sympy_extras.core._precision import working_digits
 from sympy_extras.core import Float, Integer, Rational, S, Symbol
 from sympy_extras.core.add import Add
-from sympy_extras.core.expr import Expr
-from sympy_extras.core.order import Order
-from sympy_extras.functions import besselk, exp, log, sqrt
+from sympy_extras.core.expr import Expr, ExprLike
+from sympy_extras.core.order import Order, OrderSpec, order
+from sympy_extras.functions import besselk, cos, exp, log, sin, sqrt
 
 x = Symbol('x')
 
@@ -70,6 +70,18 @@ def test_series_at_a_float_point() -> None:
     # log(x/(1 - x)) at 0.491 to O(1): its value there (sympy/sympy#18842)
     s = log(x/(1 - x)).series(x, Float(0.491), n=1)
     assert abs(complex(s.removeO()) - float(mpmath.log(mpmath.mpf('0.491')/mpmath.mpf('0.509')))) < 1e-14
+    # to O((x - 0.491)**3) it was -0.036 + O(...): the constant term of (x + 0.491)/((0.509 - x)*0.9646) - 1 in
+    # floating point was 2.2e-16, not 0, and the linear term was lost; now computed at the exact binary value
+    s = log(x/(1 - x)).series(x, Float(0.491), 3)
+    assert len(Add.make_args(s.removeO())) == 3
+    with working_digits(40):
+        for k in (2, 3):
+            point = Float(0.491) + Rational(1, 10**k)
+            t = mpmath.mpf(str(point.evalf(40)))
+            remainder = mpmath.log(t/(1 - t)) - value(s.removeO(), x, point)
+            assert abs(remainder)/abs(t - mpmath.mpf('0.491'))**3 < 10  # (f'''/6 is 5.3 there)
+    # a coefficient without fractions is kept exact: I*pi of log(x - 0.1) from the left
+    assert log(x - Float(0.1)).series(x, Float(0.1), 2, '-') == log(Float(0.1) - x) + S.ImaginaryUnit*S.Pi
     # the terms of exp(x) at 0.1 were found to be in O((x - 0.1)**3, (x, 0.1)): the limit of the ratio at the
     # rationalised point was 5.6e-18, not 0
     s = exp(x).series(x, Float(0.1), 3)
@@ -123,6 +135,10 @@ def test_a_leading_coefficient_which_vanishes_for_some_parameters() -> None:
             e.series(x, S(0), 3)
     # a constant which is 0 for every a: log(x + re(a)**2 + im(a)**2 - Abs(a)**2) had log(0) and x/0 terms
     assert log(x + re(a)**2 + im(a)**2 - abs_(a)**2).series(x, S(0), 2) == log(x)
+    # sin(a)**2 + cos(a)**2 - 1 evaluates to noise (7.8e-149 at a = 7/3): a zero, not a value; exp(-50*a**2), as
+    # small there, is not noise
+    assert log(sin(a)**2 + cos(a)**2 - 1 + x).series(x, S(0), 2) == log(x)
+    assert log(exp(-50*a**2) + x).series(x, S(0), 2).removeO() == log(exp(-50*a**2)) + x*exp(50*a**2)
     # zero at isolated values only (a = 0): the generic series, as before
     s = log(a + x).series(x, S(0), 2)
     assert s.removeO() == log(a) + x/a
@@ -163,23 +179,30 @@ def test_inverse_functions_of_an_argument_which_tends_to_infinity() -> None:
             assert abs(mpmath.acosh(t**2 + t) - value(s.removeO(), x, point))*t**3 < 1
 
 
+def big_o(expr: ExprLike, *variables: OrderSpec) -> Order:
+    """The order term ``order(expr, *variables)``, an ``Order``."""
+    o = order(expr, *variables)
+    assert isinstance(o, Order)
+    return o
+
+
 def test_order_contains_in_several_variables() -> None:
-    from sympy_extras.core import oo, order
+    from sympy_extras.core import oo
     y = Symbol('y')
     # O(x*y**2).contains(O(x**2*y)) was False: the limit of the ratio y/x in x alone is oo*sign(y), undecided,
     # and only the one in y was used (SymPy: None)
-    assert order(x*y**2).contains(order(x**2*y)) is None
-    assert order(x**2*y).contains(order(x*y**2)) is None
+    assert big_o(x*y**2).contains(big_o(x**2*y)) is None
+    assert big_o(x**2*y).contains(big_o(x*y**2)) is None
     # O(x**2 + y**2, x, y).contains(x*y) was False: neither O(x**2) nor O(y**2) contains x*y, their sum does
-    assert order(x**2 + y**2, x, y).contains(x*y) is not False
+    assert big_o(x**2 + y**2, x, y).contains(x*y) is not False
     # a monomial quotient is decided by the signs of its exponents (None before)
-    assert order(x**2*y, x, y).contains(x**3*y**2) is True
-    assert order(x**3*y**2, x, y).contains(x**2*y) is False
-    assert order(x*y, (x, oo), (y, oo)).contains(x/y**2) is True
+    assert big_o(x**2*y, x, y).contains(x**3*y**2) is True
+    assert big_o(x**3*y**2, x, y).contains(x**2*y) is False
+    assert big_o(x*y, (x, oo), (y, oo)).contains(x/y**2) is True
     # SymPy's `in`
-    assert x**2 in order(x) and order(1, x) not in order(x)
+    assert x**2 in big_o(x) and big_o(1, x) not in big_o(x)
     with pytest.raises(TypeError):
-        assert order(y, x, y) in order(x, x, y)
+        assert big_o(y, x, y) in big_o(x, x, y)
 
 
 def test_lseries_gives_the_terms_one_by_one() -> None:

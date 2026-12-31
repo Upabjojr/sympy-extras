@@ -3736,6 +3736,120 @@ O(x**(p - 3), (x, oo))
 
 ```
 
+### Parameters in the coefficients of a series
+
+A coefficient of a series in `x` which has other symbols is tested at
+sample values of them (values allowed by their assumptions; a value below
+`1e-20` which changes with the working precision is a zero the evaluation
+did not see, as `sin(a)**2 + cos(a)**2 - 1` gives): when it is
+zero at some of them and not at others, as `sqrt(a**2) - a` is for every
+`a > 0` and no `a < 0`, there is no one series and `series` raises
+`NotImplementedError`; when it is zero at all of them, it is dropped if
+`simplify` proves it zero, refused otherwise. A coefficient zero only at isolated values (`a` in
+`log(a + x)`) gives the generic series, as limits are generic. Before,
+`log(sqrt(a**2) - a + x)` was `log(-a + sqrt(a**2)) - x/(a - sqrt(a**2))`,
+which divides by 0 for every positive `a` (series round, task SC). The
+other behaviour, a `Piecewise` of the series in the cases, needs the
+regions where the coefficient vanishes, which sampling does not give;
+declaring the sign of the parameter decides it.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import log, sqrt
+>>> x, a, p = Symbol('x'), Symbol('a'), Symbol('p', positive=True)
+>>> log(sqrt(a**2) - a + x).series(x, 0, 2)
+Traceback (most recent call last):
+...
+NotImplementedError: the series depends on whether -a + sqrt(a**2) is zero, which it is for some values of the parameters and not for others
+>>> log(sqrt(p**2) - p + x).series(x, 0, 2)
+log(x)
+>>> log(a + x).series(x, 0, 2)
+x/a + log(a) + O(x**2)
+
+```
+
+### The power of `log(x)` in an order term
+
+`series` treats `log(x)` as a constant while it expands, so the order term
+`O(x**n)` it builds may miss the powers of `log(x)` the remainder has. The
+order term is checked against the next terms (computed to one to three
+orders more): when their coefficient of `x**n` has `log(x)**k` with a
+larger `k`, the order term is `O(x**n*log(x)**k)` (`x**x` to order 3 was
+`1 + x*log(x) + x**2*log(x)**2/2 + O(x**3)`; its remainder is
+`x**3*log(x)**3/6 + ...`). A `logx` given by the caller is left alone.
+
+```python
+>>> (x**x).series(x, 0, 3)
+1 + x*log(x) + x**2*log(x)**2/2 + O(x**3*log(x)**3)
+
+```
+
+### Series at a floating-point point
+
+A series at a float `x0` is the series at the rational number the float
+stands for (its exact binary value), with the coefficients which have
+fractions or floats evaluated to the precision of `x0`; the others
+(`I*pi`) are kept. In floating-point arithmetic a leading term which
+cancels leaves a rounding error and the terms after it were lost:
+`log(x/(1 - x))` at `0.491` was `-0.036 + O((x - 0.491)**3, ...)`
+(sympy/sympy#18842). Functions at the point are numbers too
+(`besselj(0, 2.5)` was left unevaluated in the coefficients). The other
+behaviour: an exact point (`Rational(491, 1000)`) gives exact coefficients.
+
+The point of the order term keeps the float the caller gave
+(`O((x - 0.1)**3, (x, 0.1))`): the limit used to move the point
+rationalised it to `1/10`, so the order term was around a different point
+and contained `1.1` (sympy/sympy#23727). A point which is linear in the
+variable is moved by substitution instead of a limit.
+
+```python
+>>> from sympy_extras.core import Float, order
+>>> log(x/(1 - x)).series(x, Float(0.491), 3)
+-2.00064043099569 - 0.144093357369231*(x - 0.491)**2 + 4.00129642004009*x + O((x - 0.491)**3, (x, 0.491))
+>>> order((x - Float(0.1))**3, (x, Float(0.1))).contains(Float(1.1))
+False
+
+```
+
+### `Order.contains` in several variables
+
+`Order.contains` answers `True`, `False` or `None` (undecided). In several
+variables at 0 or at `oo`, a quotient of monomials is decided by the signs
+of its exponents; when the limit of the quotient in one of the variables is
+undecided the answer is `None` (`O(x*y**2).contains(O(x**2*y))` was
+`False`, SymPy says `None`), and an order term of a sum which contains no
+term of it is not decided (`x*y` is in `O(x**2 + y**2, x, y)`). A
+comparison which depends on the sign of a symbol raises the
+`UnknownSignError` it always raised (a `NotImplementedError`): the Gruntz
+algorithm and the leading-term code refuse through it. `expr in O(...)`
+is SymPy's: a `TypeError` when undecided.
+
+```python
+>>> y = Symbol('y')
+>>> order(x**2*y, x, y).contains(x**3*y**2), order(x*y**2).contains(order(x**2*y))
+(True, None)
+
+```
+
+### Inverse functions of an argument which tends to infinity
+
+`asin`, `acos`, `asinh`, `acosh`, `atanh`, `acoth`, `asec`, `acsc`,
+`asech`, `acsch` of an argument which tends to infinity (`acosh(x)` at
+`oo`, `asin(1/x)` at 0) are expanded through their logarithmic forms
+(DLMF 4.23, 4.37) or as `atanh(1/z)`, `asin(1/z)`, ...; SymPy 1.14 and
+this library raised `PoleError`. The branch is the principal one, from the
+side given by `dir` (`acosh(x)` at `-oo` has `I*pi`).
+
+```python
+>>> from sympy_extras.core import oo
+>>> from sympy_extras.functions import acosh
+>>> acosh(x).series(x, oo, 4)
+-1/(4*x**2) + log(2) - log(1/x) + O(x**(-4), (x, oo))
+>>> acosh(x).series(x, -oo, 3)
+-1/(4*x**2) + I*pi + log(2) - log(-1/x) + O(-1/x**3, (x, -oo))
+
+```
+
 ## Functions and polynomials
 
 ### Algorithms inside `evaluate(False)`

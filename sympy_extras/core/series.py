@@ -23,13 +23,14 @@ References
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import Iterator, Optional
 
 from .parameters import evaluating
 from .basic import Basic
 from .coreerrors import PoleError, UnknownSignError
 from .expr import Expr
-from .numbers import Integer
+from .numbers import Float, Integer
 from .symbol import Dummy, Symbol
 
 __all__ = ['series', 'lseries', 'aseries']
@@ -87,6 +88,46 @@ def _variable(e: Expr, x: Optional[Symbol]) -> Optional[Symbol]:
     if x not in e.free_symbols:
         return None
     return x
+
+
+def _exact_value(x0: Float) -> Expr:
+    """The rational number a float stands for (its exact binary value)."""
+    from .numbers import Rational
+    value = x0.exact_value()
+    if value is None:
+        return x0
+    return Rational(value.numerator, value.denominator)
+
+
+def _with_rounded_coefficients(s: Expr, x: Symbol, x0: Float) -> Expr:
+    """The series ``s`` in ``x`` computed at the exact value of the float
+    ``x0``, its coefficients with fractions or floats evaluated to the
+    precision of ``x0``.
+
+    A series at a floating-point point is the series at the rational number
+    the float stands for: in floating-point arithmetic a leading term which
+    cancels exactly leaves a rounding error, and the terms after it were
+    lost (``log(x/(1 - x))`` at ``0.491`` was ``-0.036 + O((x - 0.491)**2)``,
+    since ``(x + 0.491)/((0.509 - x)*0.9646...) - 1`` had the constant term
+    ``2.2e-16``; sympy/sympy#18842). See docs/conventions.md, "Series at a
+    floating-point point"."""
+    from .add import Add, add
+    from .mul import mul
+    from .numbers import Rational, prec_to_dps
+    from .order import Order
+    o = s.getO()
+    dps = prec_to_dps(x0._prec)
+    terms: list[Expr] = []
+    for term in Add.make_args(s.removeO()):
+        c, rest = term.as_independent(x, as_Add=False)
+        # (a coefficient without fractions, I*pi from log(x - 0.1) at 0.1 from the left, is kept as the
+        # floating-point arithmetic kept it)
+        if any(isinstance(a, Float) or (isinstance(a, Rational) and not isinstance(a, Integer))
+               for a in c.atoms(Rational, Float)):
+            c = c.evalf(dps)
+        terms.append(mul(c, rest))
+    rounded = add(*terms)
+    return add(rounded, o) if isinstance(o, Order) else rounded
 
 
 def _in_the_variable(s: Expr, x: Symbol, value: Expr) -> Expr:
@@ -176,7 +217,12 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
             return _in_the_variable(s, x, cdir * x)
     # the origin moved to x0 and the sign changed (dir negative), and back
     if not _is_zero_number(x0) or cdir != Integer(1):
-        s = series(e.subs({x: x0 + cdir * x}), x, Integer(0), n, '+', logx, Integer(1))
+        if isinstance(x0, Float):
+            # at the exact value of the float, the coefficients rounded to its precision (sympy/sympy#18842)
+            s = series(e.subs({x: _exact_value(x0) + cdir * x}), x, Integer(0), n, '+', logx, Integer(1))
+            s = _with_rounded_coefficients(s, x, x0)
+        else:
+            s = series(e.subs({x: x0 + cdir * x}), x, Integer(0), n, '+', logx, Integer(1))
         return s.subs({x: x / cdir - x0 / cdir})
     # from here on x0 = 0 and dir = '+'
     if x.is_positive is None and x.is_negative is None:
@@ -298,12 +344,13 @@ def _sample_points(parameters: list[Symbol]) -> Optional[list[dict[Basic, Basic]
             for k in range(6)]
 
 
-def _zero_pattern(c: Expr, points: list[dict[Basic, Basic]]) -> tuple[int, int, int]:
-    """How many of the points make ``c`` zero, nonzero, or are undecided
-    (the values by :func:`~sympy_extras._numeric.reliable_value`, which
-    writes the hidden zeros 0)."""
+def _zero_pattern(c: Expr, points: list[dict[Basic, Basic]]) -> tuple[int, int, int, int]:
+    """How many of the points make ``c`` zero, nonzero, tiny (below
+    ``1e-20``: a zero the evaluation did not see, as likely as not), or are
+    undecided (the values by :func:`~sympy_extras._numeric.reliable_value`,
+    which writes the hidden zeros it finds 0)."""
     from sympy_extras._numeric import proved_zero, reliable_value
-    zeros = nonzeros = unknown = 0
+    zeros = nonzeros = tiny = unknown = 0
     for point in points:
         value = c.subs(point)
         if value.is_zero is True or (not value.free_symbols and proved_zero(value)):
@@ -317,9 +364,31 @@ def _zero_pattern(c: Expr, points: list[dict[Basic, Basic]]) -> tuple[int, int, 
             unknown += 1
         elif numeric.is_zero is True:
             zeros += 1
+        elif _size(numeric) < Fraction(1, 10**20) and not _stable(numeric, reliable_value(value, 60)):
+            # (sin(7/3)**2 + cos(7/3)**2 - 1 comes out as 7.8e-149 with 30 digits, -3.0e-269 with 60: a hidden zero
+            # is noise, which moves with the precision; exp(-50*(7/3)**2) = 6.0e-119 does not)
+            tiny += 1
         else:
             nonzeros += 1
-    return zeros, nonzeros, unknown
+    return zeros, nonzeros, tiny, unknown
+
+
+def _size(numeric: Expr) -> Fraction:
+    """The absolute value of a number (``0`` when it is not one)."""
+    from sympy_extras.functions.elementary.complexes import abs_
+    size = abs_(numeric)
+    value = size.exact_value() if isinstance(size, (Float, Integer)) else None
+    return Fraction(0) if value is None else value
+
+
+def _stable(low: Expr, high: Optional[Expr]) -> bool:
+    """Whether a value with 60 digits agrees with the one with 30 to 20
+    digits, relative."""
+    from .add import add
+    from .mul import mul
+    if high is None:
+        return False
+    return _size(add(high, mul(Integer(-1), low))) <= _size(high) / 10**20
 
 
 def _leading_part(u: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
@@ -375,13 +444,15 @@ def _with_parameter_coefficients(e: Expr, x: Symbol) -> Expr:
     is wrong there: ``log(sqrt(a**2) - a + x)`` was ``log(-a + sqrt(a**2)) -
     x/(a - sqrt(a**2)) + O(x**2)``, which divides by zero for every positive
     ``a``. ``c`` is evaluated at six points of the parameters (real of both
-    signs, complex, as their assumptions allow): zero at some and not at
-    others, ``NotImplementedError`` is raised; zero at all, ``c`` is written
-    0 when ``simplify`` proves it (``re(a)**2 + im(a)**2 - Abs(a)**2``, of
-    which ``log(x + re(a)**2 + im(a)**2 - Abs(a)**2)`` is ``log(x)``),
-    ``NotImplementedError`` is raised otherwise. A coefficient nonzero at
-    every point is taken nonzero, as before (see docs/conventions.md,
-    "Parameters in the coefficients of a series")."""
+    signs, complex, as their assumptions allow; a value below ``1e-20``
+    which changes with the precision is a zero the evaluation did not see):
+    zero at some and not at others, ``NotImplementedError`` is raised; zero
+    at all, ``c`` is written 0 when ``simplify`` proves it (``re(a)**2 +
+    im(a)**2 - Abs(a)**2``, of which ``log(x + re(a)**2 + im(a)**2 -
+    Abs(a)**2)`` is ``log(x)``), ``NotImplementedError`` is raised
+    otherwise. A coefficient with no zero among the points is taken
+    nonzero, as before (see docs/conventions.md, "Parameters in the
+    coefficients of a series")."""
     from .add import add
     from .mul import mul
     from .power import pow
@@ -401,10 +472,11 @@ def _with_parameter_coefficients(e: Expr, x: Symbol) -> Expr:
             c, m = part
             if not (c.free_symbols - {x}) or c.is_zero is not None:
                 continue
-            zeros, nonzeros, unknown = _zero_pattern(c, points)
-            if not zeros:
+            zeros, nonzeros, tiny, _ = _zero_pattern(c, points)
+            if not zeros and not tiny:
+                # (no sign of a zero: generic, as before; f(a) of an undefined f is not evaluated at all)
                 continue
-            if nonzeros or unknown or not _proved_identically_zero(c):
+            if nonzeros or not _proved_identically_zero(c):
                 raise NotImplementedError("the series depends on whether %s is zero, which it is for some values "
                                           "of the parameters and not for others" % (c,))
             rewritten = e.xreplace({u: add(u, mul(Integer(-1), c, pow(x, m)))})
@@ -450,6 +522,23 @@ def _may_have_logarithms(e: Expr, x: Symbol) -> bool:
         elif isinstance(node, Application) and type(node).__name__ not in _LOG_FREE:
             return True
     return False
+
+
+def _logarithms_only_in_the_constant_term(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is a sum of terms whose expansions have no ``log(x)``
+    and of logarithms of such terms: ``log(u)`` is ``log(c) + m*log(x) +
+    log(1 + p)`` with ``c*x**m`` the leading term of ``u`` and ``p`` a
+    series in powers of ``x``, so ``log(x)`` is in no term but the constant
+    one (``log(cos(x)**2 + sin(x)**2 - 1 + x)``, whose deeper expansions
+    for the check below are slow)."""
+    from .add import Add
+    from sympy_extras.functions.elementary.exponential import Log
+    for term in Add.make_args(e):
+        if isinstance(term, Log):
+            term = term.args[0]
+        if _may_have_logarithms(term, x):
+            return False
+    return True
 
 
 def _log_degree(c: Expr, logw: Symbol) -> Optional[int]:
@@ -506,6 +595,8 @@ def _with_log_power_of_remainder(e: Expr, s1: Expr, o: Expr, x: Symbol, n: int, 
     if not isinstance(o, Order) or o.variables != (x,) or not _is_zero_number(o.point[0]):
         return o
     if not (s1.has(log(x)) or o.expr.has(log(x)) or _may_have_logarithms(e, x)):
+        return o
+    if _logarithms_only_in_the_constant_term(e, x):
         return o
     logw = Dummy('logw')
     claimed = _x_log_monomial(o.expr, x, logw)
