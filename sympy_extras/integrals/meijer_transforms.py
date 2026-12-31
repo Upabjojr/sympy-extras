@@ -12,7 +12,13 @@ The inverse Laplace transform (:func:`laplace_inversion_rules`) of
   exponential factors (each group a shift of its own);
 * `H(x + c)` is `e^{-ct} h(t)` [AS]_ (29.2.12): a quadratic
   `a x^2 + b x + c'` is written `a (x + b/(2a))^2 + \\dots` (the square
-  completed), so that `1/(x^2 + 2x + 2)` is that of `e^{-t} \\sin t`;
+  completed), so that `1/(x^2 + 2x + 2)` is that of `e^{-t} \\sin t`; and
+  the radicands `a (x + c)` of the powers with exponents which are not
+  integers are moved to `a x`, so that `1/(x (x - 1) \\sqrt{x + 3})` is
+  `e^{-3t}` times the transform of a rational function of `\\sqrt{x}`;
+* a polynomial in `x` with a coefficient which vanishes without being
+  `0` (`1 - \\sin^2 w - \\cos^2 w`, proved zero by the structure theorem
+  of :mod:`sympy_extras.simplify.structure`) is written without it first;
 * a rational function is the sum of the transforms of its partial
   fractions;
 * a quotient of gamma functions of `x` all of whose poles lie left of a
@@ -160,6 +166,55 @@ def _power_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> Optional[Con
     return C * t**(nu - 1) / gamma(nu) * heaviside(t), cond
 
 
+def _may_hide_zero(c: Expr) -> bool:
+    """Whether the coefficient ``c`` may be zero without being 0: it has a
+    sum and a function or a power with an exponent which is not an integer
+    (a polynomial in the parameters with rational coefficients is
+    expanded, and its zero is 0)."""
+    from sympy_extras.core.function import Application
+    if c.is_Rational:
+        return False
+    nodes = list(preorder_traversal(c))
+    return any(isinstance(node, Add) for node in nodes) and \
+        any(isinstance(node, Application) or (isinstance(node, Pow) and not node.exp.is_Integer) for node in nodes)
+
+
+def _hidden_zeros_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> Optional[ConditionalExpr]:
+    """A polynomial in ``x`` in ``e`` with a coefficient which is zero
+    without being 0 (``1 - sin(w)**2 - cos(w)**2``, proved zero by
+    :func:`sympy_extras.simplify.structure.is_zero`): ``e`` with the
+    coefficient removed. The square completed in ``x**2 + 2*sin(w)*x +
+    1 - cos(w)**2`` leaves such a constant term ``d``, and the inverse
+    transform of ``1/(x**2 + d)``, ``sin(sqrt(d)*t)/sqrt(d)``, was then a
+    quotient by zero at every ``w`` (sympy/sympy#32173 LI6)."""
+    from sympy_extras.polys.polytools import Poly
+    from sympy_extras.simplify.structure import is_zero
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(e):
+        if not isinstance(node, Add) or node in rule or not node.has(x) or not node.is_polynomial(x):
+            continue
+        try:
+            terms = Poly(node, x).terms()
+        except (BasePolynomialError, ValueError, TypeError):
+            continue
+        kept: list[Expr] = []
+        removed = False
+        for (k,), c in terms:
+            if _may_hide_zero(c) and is_zero(c) is True:
+                removed = True
+            else:
+                kept.append(c * x**k)
+        if removed:
+            rule[node] = add(*kept)
+    if not rule:
+        return None
+    simpler = _expr(e.xreplace(rule))
+    # (a denominator which is zero altogether: no transform)
+    if simpler == e or simpler.has(zoo, S.NaN):
+        return None
+    return invert(simpler)
+
+
 def _invert_terms(pieces: list[Expr], invert: Inverter) -> Optional[ConditionalExpr]:
     """The sum of the inverse transforms of ``pieces``."""
     value: Expr = ZERO
@@ -244,7 +299,12 @@ def _completed_square_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> O
                         centres.add(centre)
     if len(centres) != 1:
         return None
-    c = centres.pop()
+    return _shifted_inversion(e, x, t, centres.pop(), invert)
+
+
+def _shifted_inversion(e: Expr, x: Symbol, t: Symbol, c: Expr, invert: Inverter) -> Optional[ConditionalExpr]:
+    """``exp(-c*t)*h(t)``, ``h`` the inverse transform of ``e(x - c)``
+    with its polynomials in ``x`` expanded ([AS] 29.2.12)."""
     shifted = _expr(e.subs(x, x - c))
     rule: dict[Basic, Basic] = {}
     for node in preorder_traversal(shifted):
@@ -259,6 +319,49 @@ def _completed_square_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> O
     if found is None:
         return None
     return exp(-c * t) * found[0], found[1]
+
+
+def _linear_centre(base: Expr, x: Symbol) -> Optional[Expr]:
+    """``c`` for ``base = a*(x + c)`` (``a``, ``c`` free of ``x``);
+    ``None`` otherwise."""
+    from sympy_extras.polys.polytools import Poly
+    if not base.is_polynomial(x):
+        return None
+    try:
+        p = Poly(base, x)
+    except (BasePolynomialError, ValueError, TypeError):
+        return None
+    if p.degree() != 1:
+        return None
+    a, c = p.all_coeffs()
+    if a.has(x) or c.has(x):
+        return None
+    return _expr(c / a)
+
+
+def _radicand_shift_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> Optional[ConditionalExpr]:
+    """The shift ``H(x + c)`` of [AS] 29.2.12 for the radicands: when every
+    power of ``e`` with an exponent which is not an integer has a base
+    ``a*(x + c)``, with one ``c`` which is not 0, ``e(x - c)`` is inverted:
+    ``1/(x*(x - 1)*sqrt(x + 3))`` is the transform of ``exp(-3*t)*h(t)``,
+    ``h`` the inverse transform of ``1/((x - 3)*(x - 4)*sqrt(x))``, a
+    rational function of ``sqrt(x)`` (sympy/sympy#32173 LI2: SymPy's
+    entry for ``1/(x*(x - a)*sqrt(x))`` was applied to ``sqrt(x + b)``)."""
+    centres: set[Expr] = set()
+    for node in preorder_traversal(e):
+        if isinstance(node, Pow) and node.base.has(x) and not node.exp.is_Integer:
+            if node.exp.has(x):
+                return None
+            centre = _linear_centre(node.base, x)
+            if centre is None:
+                return None
+            centres.add(centre)
+    if len(centres) != 1:
+        return None
+    c = centres.pop()
+    if c == 0:
+        return None
+    return _shifted_inversion(e, x, t, c, invert)
 
 
 def _partial_fractions_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> Optional[ConditionalExpr]:
@@ -412,11 +515,11 @@ def rotate_bessel(e: Expr) -> Expr:
 
 
 #: the rules tried before the rewriting as G-functions
-_EARLY_RULES: tuple[InversionRule, ...] = (_power_rule, _shifts_rule)
+_EARLY_RULES: tuple[InversionRule, ...] = (_hidden_zeros_rule, _power_rule, _shifts_rule)
 
 #: the rules tried after it, in this order
 _LATE_RULES: tuple[InversionRule, ...] = (_completed_square_rule, _partial_fractions_rule, _square_root_rule,
-                                          _gamma_quotient_rule, _terms_rule, _derivative_rule)
+                                          _radicand_shift_rule, _gamma_quotient_rule, _terms_rule, _derivative_rule)
 
 
 def laplace_inversion_rules(e: ExprLike, x: Symbol, t: Symbol, invert: Inverter,
