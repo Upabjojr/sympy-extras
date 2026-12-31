@@ -94,9 +94,15 @@
 //!   antiderivative of `x/log(x)` for every complex `x`, where
 //!   `li(x**2)` is one only where `log(x**2) == 2*log(x)`.  `Ei(log(w))` is written
 //!   `li(w)` (`D(li(w)) == Dw/log(w)` exactly).
-//! - Integrands with parameters are not decided (`'undecided'`):
-//!   `Ei(a*x)` is wrong at `a == 0`, and the special values of the
-//!   parameters would need cases of their own.
+//! - Integrands with parameters are integrated for generic values (the
+//!   parameters are transcendental constants of the field), and the isolated
+//!   values where the answer is undefined while the integrand is not get
+//!   `Piecewise` cases, the integrand integrated again there
+//!   ([`crate::special_values::with_special_values`]): `exp(a*x)/x`
+//!   gives `Piecewise((Ei(a*x), Ne(a, 0)), (log(x), True))`.  The verdict
+//!   "none" is given only without parameters: `exp(a*x)/log(x)` has no
+//!   antiderivative for `a != 0` and `li(x)` at `a == 0`, and the values
+//!   where one appears are not looked for ("undecided").
 //! - Trigonometric integrands are rewritten through complex exponentials
 //!   (the tower of `exp(I*x)`), the hyperbolic ones through real ones;
 //!   tangents and arc-tangents as monomials, algebraic functions and
@@ -1114,6 +1120,7 @@ fn special_forms(e: &Basic, x: &Basic) -> R {
             terms.push(term);
             continue;
         };
+        let v: Basic = expand(&v)?;
         let total: Basic = match coefficients.get(&v) {
             Some(old) => add(&[old.clone(), c])?,
             None => c,
@@ -1126,7 +1133,7 @@ fn special_forms(e: &Basic, x: &Basic) -> R {
             continue;
         }
         done.push(v.clone());
-        let w: Basic = neg(v)?;
+        let w: Basic = expand(&neg(v)?)?;
         let opposite: Option<&Basic> = coefficients.get(&w).filter(|_| !done.contains(&w));
         let Some(c2) = opposite else {
             if is_fn(v, &[Function::Log]) && v.args().len() == 1 {
@@ -1137,25 +1144,28 @@ fn special_forms(e: &Basic, x: &Basic) -> R {
             continue;
         };
         done.push(w.clone());
-        let sum: Basic = expand(&add(&[c1.clone(), c2.clone()])?)?;
+        let sum: Basic = add(&[c1.clone(), c2.clone()])?;
         // p - m for the argument u of the coefficient p
         let difference = |p: &Basic, m: &Basic| -> R { add(&[p.clone(), neg(m)?]) };
-        let iu: Basic = mul(&[int(-1), i.clone(), v.clone()])?;
+        let iu: Basic = expand(&mul(&[int(-1), i.clone(), v.clone()])?)?;
         if v.has(&i) && !iu.has(&i) {
             let (u, d): (Basic, Basic) = if could_extract_minus_sign(&iu) {
-                (neg(&iu)?, difference(c2, c1)?)
+                (expand(&neg(&iu)?)?, difference(c2, c1)?)
             } else {
                 (iu, difference(c1, c2)?)
             };
-            terms.push(mul(&[sum, f1(Function::Ci, &u)?])?);
-            terms.push(mul(&[expand(&mul(&[i.clone(), d])?)?, f1(Function::Si, &u)?])?);
+            terms.push(mul(&[trigonometric_form(&sum)?, f1(Function::Ci, &u)?])?);
+            terms.push(mul(&[
+                trigonometric_form(&mul(&[i.clone(), d])?)?,
+                f1(Function::Si, &u)?,
+            ])?);
         } else if !v.has(&i) {
             let (u, d): (Basic, Basic) = if could_extract_minus_sign(v) {
                 (w, difference(c2, c1)?)
             } else {
                 (v.clone(), difference(c1, c2)?)
             };
-            terms.push(mul(&[sum, f1(Function::Chi, &u)?])?);
+            terms.push(mul(&[expand(&sum)?, f1(Function::Chi, &u)?])?);
             terms.push(mul(&[expand(&d)?, f1(Function::Shi, &u)?])?);
         } else {
             terms.push(mul(&[c1.clone(), ei(v)?])?);
@@ -1174,6 +1184,25 @@ const TRIGONOMETRIC: [Function; 6] = [
     Function::Csc,
 ];
 
+/// `expand(e.rewrite(cos))`.
+fn cosines(e: &Basic) -> R {
+    let hints = crate::core::rewriting::RewriteHints::default();
+    expand(&crate::core::rewriting::rewrite(e, &[], "cos", &hints)?)
+}
+
+/// The coefficient `c` expanded, its exponentials of imaginary arguments as cosines and
+/// sines when that takes `I` away (`I*exp(I*a*b)/2 - I*exp(-I*a*b)/2` is `-sin(a*b)`)
+/// (`_trigonometric`).
+fn trigonometric_form(c: &Basic) -> R {
+    let i: Basic = Basic::imaginary_unit();
+    let c: Basic = expand(c)?;
+    if !c.has(&i) {
+        return Ok(c);
+    }
+    let real: Basic = cosines(&c)?;
+    Ok(if real.has(&i) { c } else { real })
+}
+
 /// `_undecided`.
 fn undecided(reason: String) -> PolyResult<LiIntegral> {
     Ok(LiIntegral {
@@ -1183,11 +1212,11 @@ fn undecided(reason: String) -> PolyResult<LiIntegral> {
     })
 }
 
-/// [`li_integrate`] without the time limit (`_li_integrate`).
+/// [`li_integrate`] without the time limit for generic values of the parameters (treated as
+/// transcendental constants of the field): an antiderivative right where it is defined, the
+/// verdict "none" only without parameters (`_li_integrate`).
 fn li_integrate_unlimited(f: &Basic, x: &Basic) -> PolyResult<LiIntegral> {
-    if f.free_symbols().iter().any(|s| s != x) {
-        return undecided("parameters: the special values of a parameter need cases of their own".to_string());
-    }
+    let parameters: bool = f.free_symbols().iter().any(|s| s != x);
     let trigonometric: bool = f.preorder().iter().any(|n| is_fn(n, &TRIGONOMETRIC));
     let mut de: DifferentialExtension =
         match DifferentialExtension::new(f, x, "exp", true, trigonometric.then_some(true)) {
@@ -1213,6 +1242,16 @@ fn li_integrate_unlimited(f: &Basic, x: &Basic) -> PolyResult<LiIntegral> {
     };
     match li_space(family, &mut de, &mut out, true) {
         Ok(Some(_)) => {}
+        Ok(None) if out.complete && parameters => {
+            // (exp(a*x)/log(x) has none for a != 0, li(x) at a = 0: the
+            // values of the parameters where it has one are not looked for)
+            return undecided(
+                "no antiderivative in elementary functions and logarithmic integrals for generic values of the \
+                 parameters (the theorem of Singer, Saunders and Caviness, Cherry's procedure over the field of the \
+                 parameters); special values not decided"
+                    .to_string(),
+            );
+        }
         Ok(None) if out.complete => {
             return Ok(LiIntegral {
                 antiderivative: None,
@@ -1291,8 +1330,7 @@ fn li_integrate_unlimited(f: &Basic, x: &Basic) -> PolyResult<LiIntegral> {
     let i: Basic = Basic::imaginary_unit();
     if trigonometric && elementary.has(&i) && !f.has(&i) {
         // the exponentials exp(I*u) of the tower as cosines and sines
-        let hints = crate::core::rewriting::RewriteHints::default();
-        let real: Basic = expand(&crate::core::rewriting::rewrite(&elementary, &[], "cos", &hints)?)?;
+        let real: Basic = cosines(&elementary)?;
         if !real.has(&i) {
             elementary = real;
         }
@@ -1317,16 +1355,53 @@ fn li_integrate_unlimited(f: &Basic, x: &Basic) -> PolyResult<LiIntegral> {
 /// module documentation for the algorithm and the cases it decides; under the time limit of
 /// the settings (`li_integrate`).
 ///
-/// The verdict is `Found` with the antiderivative (checked by differentiation), `None`
-/// (proved: the theorem of Singer, Saunders and Caviness and the candidates of every level),
-/// or `Undecided` with the reason. `exp(x)*log(x)` has the antiderivative `exp(x)*log(x) -
-/// Ei(x)`; `exp(x)/log(x)` and `log(x)/(x + 1)` (a dilogarithm) have none.
+/// The verdict is `Found` with the antiderivative (checked by differentiation; with
+/// parameters, the cases of their isolated values where it is undefined), `None` (proved: the
+/// theorem of Singer, Saunders and Caviness and the candidates of every level; not given with
+/// parameters), or `Undecided` with the reason. `exp(x)*log(x)` has the antiderivative
+/// `exp(x)*log(x) - Ei(x)`; `exp(x)/log(x)` and `log(x)/(x + 1)` (a dilogarithm) have none.
 pub fn li_integrate(f: &Basic, x: &Basic) -> PolyResult<LiIntegral> {
     let seconds: Option<f64> = crate::settings::settings().timeout;
-    match crate::timeout::attempt_within(seconds, || li_integrate_unlimited(f, x))? {
-        Some(found) => Ok(found),
-        None => undecided("the time limit was reached".to_string()),
+    let Some(mut found) = crate::timeout::attempt_within(seconds, || li_integrate_unlimited(f, x))? else {
+        return undecided("the time limit was reached".to_string());
+    };
+    if let Some(antiderivative) = &found.antiderivative {
+        if f.free_symbols().iter().any(|s| s != x) {
+            found.antiderivative = Some(with_cases(antiderivative, f, x)?);
+        }
     }
+    Ok(found)
+}
+
+/// `F`, an antiderivative of `f` for generic values of its parameters, with the cases of the
+/// isolated values where it is undefined and the integrand is not (`Ei(a*x)` at `a = 0`,
+/// `Ei(x + sqrt(a))` and `1/sqrt(a)` at `a = 0`), the integrand integrated again there
+/// ([`crate::special_values::with_special_values`], the convention of `docs/conventions.md`)
+/// (`_with_cases`).
+fn with_cases(big_f: &Basic, f: &Basic, x: &Basic) -> R {
+    use crate::special_values::{defined_problem, replaced, with_special_values_and_algebraic_points, Point};
+    let mut parameters: Vec<Basic> = f.free_symbols().into_iter().filter(|s| s != x).collect();
+    parameters.sort_by_cached_key(super::polylogarithms::symbol_name);
+    let at_point =
+        |point: &Point, _: &[Basic]| -> PolyResult<Option<Basic>> { li_antiderivative(&replaced(f, point)?, x) };
+    let defined = |point: &Point| -> bool {
+        replaced(f, point).is_ok_and(|at| defined_problem(&at, std::slice::from_ref(x)))
+    };
+    with_special_values_and_algebraic_points(
+        big_f,
+        &parameters,
+        &[],
+        &at_point,
+        Some(&defined),
+        true,
+        None,
+        false,
+        None,
+        false,
+        &[],
+        crate::special_values::MAX_POINTS,
+        true,
+    )
 }
 
 /// An antiderivative of `f` in elementary functions and logarithmic integrals found by
