@@ -206,16 +206,16 @@ fn li2(z: &Basic) -> R {
 }
 
 /// `e.xreplace({old: new})`: structural, without evaluation.
-fn at_point(e: &Basic, old: &Basic, new: &Basic) -> Basic {
+pub(super) fn at_point(e: &Basic, old: &Basic, new: &Basic) -> Basic {
     let rule: HashMap<Basic, Basic> = HashMap::from([(old.clone(), new.clone())]);
     e.xreplace(&rule)
 }
 
-fn is_rational_function(e: &Basic, x: &Basic) -> bool {
+pub(super) fn is_rational_function(e: &Basic, x: &Basic) -> bool {
     polynomial_like(e, std::slice::from_ref(x), PolynomialKind::Rational) == Some(true)
 }
 
-fn is_polynomial(e: &Basic, symbols: &[Basic]) -> bool {
+pub(super) fn is_polynomial(e: &Basic, symbols: &[Basic]) -> bool {
     polynomial_like(e, symbols, PolynomialKind::Polynomial) == Some(true)
 }
 
@@ -225,7 +225,7 @@ fn poly_in(e: &Basic, x: &Basic) -> PolyResult<Poly> {
 
 /// Whether the Python catches the error by `except (BasePolynomialError, ValueError,
 /// TypeError)`.
-fn polynomial_failure(e: &PolyError) -> bool {
+pub(super) fn polynomial_failure(e: &PolyError) -> bool {
     matches!(
         e,
         PolyError::Polys(..) | PolyError::HeuristicGCDFailed(_) | PolyError::Value(_) | PolyError::Type(_)
@@ -311,7 +311,7 @@ enum Reduced {
 /// `node` as `Sum(sigma*log(A))`: identities of the principal branches (`atan(z) ==
 /// I*(log(1 - I*z) - log(1 + I*z))/2`, `atanh(z) == (log(1 + z) - log(1 - z))/2`, `acot(z)
 /// == atan(1/z)`, `acoth(z) == atanh(1/z)`) (`_logarithms`).
-fn logarithms(node: &Basic, a: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
+pub(super) fn logarithms(node: &Basic, a: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
     if is_fn(node, &[Function::Log]) {
         return Ok(vec![(one(), a.clone())]);
     }
@@ -435,7 +435,7 @@ fn has_rational_coefficients(e: &Basic, x: &Basic) -> bool {
 
 /// `h == R' + B`: `R` rational, `B` proper with a square-free denominator (Hermite's
 /// reduction, Bronstein 2.2, the polynomial part integrated) (`_hermite`).
-fn hermite(h: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
+pub(super) fn hermite(h: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
     let h: Basic = cancel(h)?;
     if is_zero(&h) {
         return Ok((zero(), zero()));
@@ -659,7 +659,7 @@ fn reduce(f: &OrderedMap<Monomial, Basic>, derivatives: &[Basic], x: &Basic) -> 
 // the weight-one part: Integral(log(A)*G) for G with simple poles
 
 /// An algebraic number in a simpler form (`_number`).
-fn number(c: &Basic) -> R {
+pub(super) fn number(c: &Basic) -> R {
     let mut c: Basic = expand(c)?;
     if c.preorder().iter().any(Basic::is_pow) {
         c = expand(&radsimp(&c, true, 4)?)?;
@@ -727,7 +727,7 @@ fn roots(q: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
 /// The roots of the polynomial `P` (whose coefficients may have `I`) with their
 /// multiplicities, `None` when one is not found: a polynomial with `I` through the real
 /// `P*conjugate(P)`, whose roots are tried (`_polynomial_roots`).
-fn polynomial_roots(p: &Basic, x: &Basic) -> PolyResult<Option<Vec<(Basic, i64)>>> {
+pub(super) fn polynomial_roots(p: &Basic, x: &Basic) -> PolyResult<Option<Vec<(Basic, i64)>>> {
     if !p.has(x) {
         return Ok(Some(Vec::new()));
     }
@@ -772,7 +772,7 @@ fn polynomial_roots(p: &Basic, x: &Basic) -> PolyResult<Option<Vec<(Basic, i64)>
 /// The roots `alpha` of `A` and its poles with their orders `e` (negative for poles): `A
 /// == lambda*Product((x - alpha)**e)`; `None` when a root is not found
 /// (`_linear_factors`).
-fn linear_factors(a: &Basic, x: &Basic) -> PolyResult<Option<Vec<(Basic, i64)>>> {
+pub(super) fn linear_factors(a: &Basic, x: &Basic) -> PolyResult<Option<Vec<(Basic, i64)>>> {
     let (numerator, denominator) = fraction(&cancel(a)?)?;
     let zeros: Option<Vec<(Basic, i64)>> = polynomial_roots(&numerator, x)?;
     let poles: Option<Vec<(Basic, i64)>> = polynomial_roots(&denominator, x)?;
@@ -983,7 +983,7 @@ fn signed(x: Basic) -> PolyResult<(Basic, bool)> {
 }
 
 /// `coefficient` added to the first (`first`) or the second number of the pair at `key`.
-fn accumulate<K: std::hash::Hash + Eq + Clone>(
+pub(super) fn accumulate<K: std::hash::Hash + Eq + Clone>(
     pairs: &mut OrderedMap<K, (Basic, Basic)>,
     key: K,
     first: bool,
@@ -1079,7 +1079,8 @@ const POINTS: [((i64, i64), (i64, i64)); 8] = [
     ((1, 5), (-9, 4)),
 ];
 
-fn symbol_name(s: &Basic) -> String {
+/// The name of a symbol.
+pub(super) fn symbol_name(s: &Basic) -> String {
     match s.head() {
         Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
         _ => s.to_string(),
@@ -1088,7 +1089,7 @@ fn symbol_name(s: &Basic) -> String {
 
 /// Values of the parameters of `e` (its symbols but `x`) for the numerical check, of the
 /// sign their assumptions give (`_parameter_values`).
-fn parameter_values(e: &Basic, x: &Basic, choice: i64) -> Vec<(Basic, Basic)> {
+pub(super) fn parameter_values(e: &Basic, x: &Basic, choice: i64) -> Vec<(Basic, Basic)> {
     let mut symbols: Vec<Basic> = e.free_symbols().into_iter().filter(|s| s != x).collect();
     symbols.sort_by_cached_key(symbol_name);
     let mut values: Vec<(Basic, Basic)> = Vec::new();
@@ -1278,6 +1279,74 @@ pub fn dilog_integrate(f: &Basic, x: &Basic) -> PolyResult<DilogDecision> {
 /// for `log(1 + x)/x`, none for `log(1 - x)**2/x` (`dilog_antiderivative`).
 pub fn dilog_antiderivative(f: &Basic, x: &Basic) -> OptR {
     Ok(dilog_integrate(f, x)?.antiderivative)
+}
+
+/// The result of [`polylog_integrate`]: an `antiderivative` in logarithms and
+/// polylogarithms (`None` when none is found) and its `weight`; `dilogarithmic` is the
+/// verdict of [`dilog_integrate`] (`false` proves that no antiderivative in elementary
+/// functions and dilogarithms exists, so that one found has the weight 3 at least); `reason`
+/// says what was found or what failed (`PolylogDecision`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PolylogDecision {
+    pub antiderivative: Option<Basic>,
+    pub weight: Option<i64>,
+    pub dilogarithmic: Option<bool>,
+    pub reason: String,
+}
+
+/// An antiderivative of `f` in elementary functions and polylogarithms: Baddoura's decision
+/// procedure for the dilogarithms ([`dilog_integrate`]) first, then, when it proves that the
+/// weight 2 is not enough or the integrand is outside its class (polylogarithms in the
+/// integrand), the search of [`super::higher_polylogarithms::higher_polylog_integrate`] among
+/// the polylogarithms of any order of the cross-ratios of the letters (`polylog_integrate`).
+///
+/// No verdict is given beyond the weight 2: no Liouville theorem for the polylogarithms of
+/// order 3 and more is known over towers of logarithms (Hebisch, arXiv:1810.05865, proves one
+/// for the dilogarithm and only the descent through exponentials for the higher orders), so
+/// an integrand with `dilogarithmic == Some(false)` and no antiderivative found is left
+/// undecided (see `docs/conventions.md`). `log(x)*log(1 - x)/x` has the weight 3 and the
+/// antiderivative `-log(x)*polylog(2, x) + polylog(3, x)`.
+pub fn polylog_integrate(f: &Basic, x: &Basic) -> PolyResult<PolylogDecision> {
+    let decision: DilogDecision = dilog_integrate(f, x)?;
+    if let Some(found) = decision.antiderivative {
+        let polylogarithms: bool = found.preorder().iter().any(|n| is_fn(n, &[Function::PolyLog]));
+        return Ok(PolylogDecision {
+            antiderivative: Some(found),
+            weight: Some(if polylogarithms { 2 } else { 1 }),
+            dilogarithmic: Some(true),
+            reason: decision.reason,
+        });
+    }
+    if decision.expressible == Some(true) {
+        return Ok(PolylogDecision {
+            antiderivative: None,
+            weight: None,
+            dilogarithmic: Some(true),
+            reason: decision.reason,
+        });
+    }
+    let higher = super::higher_polylogarithms::higher_polylog_integrate(f, x)?;
+    if higher.antiderivative.is_some() {
+        return Ok(PolylogDecision {
+            antiderivative: higher.antiderivative,
+            weight: higher.weight,
+            dilogarithmic: decision.expressible,
+            reason: higher.reason,
+        });
+    }
+    Ok(PolylogDecision {
+        antiderivative: None,
+        weight: None,
+        dilogarithmic: decision.expressible,
+        reason: format!("{}; {}", decision.reason, higher.reason),
+    })
+}
+
+/// The antiderivative of [`polylog_integrate`], `None` when none is found:
+/// `-log(x)**2*polylog(2, x) + 2*log(x)*polylog(3, x) - 2*polylog(4, x)` for
+/// `log(x)**2*log(1 - x)/x` (`polylog_antiderivative`).
+pub fn polylog_antiderivative(f: &Basic, x: &Basic) -> OptR {
+    Ok(polylog_integrate(f, x)?.antiderivative)
 }
 
 #[cfg(test)]

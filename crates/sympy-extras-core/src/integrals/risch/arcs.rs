@@ -94,7 +94,7 @@ pub(crate) const ARCS: [Function; 8] = [
 /// The conic of a function: the circle (asin, acos), `r**2 == v**2 + 1` (asinh),
 /// `r**2 == v**2 - 1` (acosh) (`Family`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Family {
+pub(super) enum Family {
     Circle,
     Asinh,
     Acosh,
@@ -124,17 +124,17 @@ pub fn has_arcs(f: &Basic, x: &Basic) -> bool {
 
 /// An arc of the integrand as `sign*base(v) + shift`, `base` one of asin, acos,
 /// asinh, acosh (asec(u) is acos(1/u), ...) (`_Arc`).
-struct Arc {
-    node: Basic,
-    kind: Function,
-    family: Family,
-    v: Basic,
-    sign: Basic,
-    shift: Basic,
+pub(super) struct Arc {
+    pub(super) node: Basic,
+    pub(super) kind: Function,
+    pub(super) family: Family,
+    pub(super) v: Basic,
+    pub(super) sign: Basic,
+    pub(super) shift: Basic,
 }
 
 impl Arc {
-    fn new(node: &Basic) -> PolyResult<Arc> {
+    pub(super) fn new(node: &Basic) -> PolyResult<Arc> {
         let u: &Basic = &node.args()[0];
         let (kind, family, inverted) = match node.head() {
             Head::Function(Function::Asin) => (Function::Asin, Family::Circle, false),
@@ -158,7 +158,7 @@ impl Arc {
 
     /// `base(-v)` written through `base(v)`: asin, asinh odd, `acos(-v) == pi -
     /// acos(v)` (identities at every point) (`negate`).
-    fn negate(&mut self) -> PolyResult<()> {
+    pub(super) fn negate(&mut self) -> PolyResult<()> {
         self.v = negated(&self.v)?;
         self.sign = negated(&self.sign)?;
         if self.kind == Function::Acos {
@@ -173,7 +173,7 @@ fn pi() -> Basic {
 }
 
 /// `_same`.
-fn same(a: &Basic, b: &Basic) -> PolyResult<bool> {
+pub(super) fn same(a: &Basic, b: &Basic) -> PolyResult<bool> {
     let difference = || RationalFunction::from_expr(a)?.sub(&RationalFunction::from_expr(b)?);
     match difference() {
         Ok(d) => Ok(d.is_zero()),
@@ -184,7 +184,7 @@ fn same(a: &Basic, b: &Basic) -> PolyResult<bool> {
 
 /// `(a, b, c, d)` with `v == (a*x + b)/(c*x + d)`, `a*d - b*c != 0`, if `v` is a
 /// Moebius function of `x` (`_moebius`).
-fn moebius(v: &Basic, x: &Basic) -> PolyResult<Option<[RationalFunction; 4]>> {
+pub(super) fn moebius(v: &Basic, x: &Basic) -> PolyResult<Option<[RationalFunction; 4]>> {
     let of_x: &[Basic] = std::slice::from_ref(x);
     if !is_rational_function(v, of_x) {
         return Ok(None);
@@ -218,20 +218,20 @@ fn moebius(v: &Basic, x: &Basic) -> PolyResult<Option<[RationalFunction; 4]>> {
 /// parameter as a function of `x` and `r`, `radicand` the rational function `r**2`
 /// of `x` and `generator` the function of `p` the base function is (asin(v) ==
 /// 2*atan(p), asinh(v) == log(p), acosh(v) == log(p)) (`_Conic`).
-struct Conic {
-    family: Family,
-    p: Basic,
-    v_of_p: RationalFunction,
-    r_of_p: RationalFunction,
-    alpha: RationalFunction,
-    beta: RationalFunction,
-    radicand: RationalFunction,
-    generator: Basic,
-    r_expr: Basic,
+pub(super) struct Conic {
+    pub(super) family: Family,
+    pub(super) p: Basic,
+    pub(super) v_of_p: RationalFunction,
+    pub(super) r_of_p: RationalFunction,
+    pub(super) alpha: RationalFunction,
+    pub(super) beta: RationalFunction,
+    pub(super) radicand: RationalFunction,
+    pub(super) generator: Basic,
+    pub(super) r_expr: Basic,
 }
 
 impl Conic {
-    fn new(family: Family, v: &Basic, x: &Basic, p: &Basic) -> PolyResult<Conic> {
+    pub(super) fn new(family: Family, v: &Basic, x: &Basic, p: &Basic) -> PolyResult<Conic> {
         let big_v: RationalFunction = RationalFunction::from_expr(v)?;
         let one: RationalFunction = RationalFunction::one();
         let two: RationalFunction = RationalFunction::from_int(&Int::from(2));
@@ -287,7 +287,7 @@ impl Conic {
 
     /// The base function (asin, acos, asinh, acosh) of `v` as a function of `p`
     /// (`base_of_p`).
-    fn base_of_p(&self, kind: Function) -> R {
+    pub(super) fn base_of_p(&self, kind: Function) -> R {
         match kind {
             Function::Asin => mul(&[int(2), self.generator.clone()]),
             Function::Acos => add(&[
@@ -338,7 +338,7 @@ fn positive_ratio(b: &Basic, target: &RationalFunction) -> PolyResult<Option<Bas
 /// satisfy `B**(k/2) == sqrt(B)**k` and `(l*B)**(k/2) == l**(k/2)*B**(k/2)` for `l >
 /// 0`, so this is an identity. Unpaired square roots are left (the caller refuses
 /// them) (`_paired`).
-fn paired(e: &Basic, x: &Basic, minus: &RationalFunction, plus: &RationalFunction, rh: &Basic) -> R {
+pub(super) fn paired(e: &Basic, x: &Basic, minus: &RationalFunction, plus: &RationalFunction, rh: &Basic) -> R {
     if !e.has(x) {
         return Ok(e.clone());
     }
@@ -398,10 +398,10 @@ type Pair = (RationalFunction, RationalFunction);
 /// function of `p` left is reduced modulo `r**2 == radicand` to `A + B*r`, `A` and
 /// `B` rational in `x` and the placeholders, and written as a polynomial in the
 /// placeholders with coefficients `a(x) + b(x)*r`.
-struct Back<'a> {
-    conic: &'a Conic,
-    value: Basic,
-    placeholder: Basic,
+pub(super) struct Back<'a> {
+    pub(super) conic: &'a Conic,
+    pub(super) value: Basic,
+    pub(super) placeholder: Basic,
 }
 
 impl Back<'_> {
@@ -490,7 +490,7 @@ impl Back<'_> {
 
     /// `e`, a function of `p`, as a function of `x` (with the placeholder of the
     /// user's function) (`to_x`).
-    fn to_x(&self, e: &Basic) -> R {
+    pub(super) fn to_x(&self, e: &Basic) -> R {
         let mut kernels: Vec<(Basic, Basic)> = Vec::new();
         let rational: Basic = self.kernels(e, &mut kernels)?;
         let (a, b) = self.reduce(&rational)?;
@@ -525,7 +525,7 @@ impl Back<'_> {
 /// The user's function the generator is written back through (one of the functions
 /// of `v` itself, not of `-v`), and the generator (`atan(p)` or `log(p)`) as a
 /// function of it (`_display`).
-fn display(arcs: &[Arc], conic: &Conic, v: &Basic) -> PolyResult<(Basic, Basic)> {
+pub(super) fn display(arcs: &[Arc], conic: &Conic, v: &Basic) -> PolyResult<(Basic, Basic)> {
     let node_of = |kind: Function| -> R {
         let found = arcs
             .iter()
@@ -568,14 +568,14 @@ fn without_constants(e: &Basic, x: &Basic) -> R {
     Ok(n)
 }
 
-fn depending_terms(e: &Basic, x: &Basic) -> R {
+pub(super) fn depending_terms(e: &Basic, x: &Basic) -> R {
     add(&terms_of(e).into_iter().filter(|t| t.has(x)).collect::<Vec<_>>())
 }
 
 /// The antiderivative `ans` with its logarithms `c*log(n/d)` (`c` constant) written
 /// `c*log(n) - c*log(d)` without the constant factors of `n` and `d`, if that is
 /// shorter: a change by a locally constant function (`_split_logs`).
-fn split_logs(ans: &Basic, x: &Basic) -> R {
+pub(super) fn split_logs(ans: &Basic, x: &Basic) -> R {
     let mut terms: Vec<Basic> = Vec::new();
     let mut changed: bool = false;
     for t in terms_of(ans) {
