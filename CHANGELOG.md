@@ -8,6 +8,29 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (Integration round 32, task SE)
+
+- `sympy_extras.integrals.series_values`: `series_value`,
+  `exponential_log_series`, `exponential_polynomial_series`, definite
+  integrals answered by a convergent series when no closed form exists
+  (see "Series as values of definite integrals" in `docs/conventions.md`):
+  Bernoulli's `Integral(x**x, (x, 0, 1)) = Sum((-1)**(n + 1)*n**(-n), (n, 1,
+  oo))`, `x**(-x)`, `x**(x**2)`, `x**sqrt(x)`, `x**(c*x**a)` (holpy's
+  BernoulliIntegral 1-5) and the family
+  `x**beta*log(x)**p*exp(c*x**alpha*log(x)**m)` over `(0, 1)`;
+  `x**beta*exp(Q(x))` over the half lines and the line, with Hermite
+  polynomials for two lower terms (Maxima's `exp(-x**4 - (1 - x)**2)` over
+  the line) and hypergeometric closed forms for one. The interchange of the
+  sum and the integral is proved (Rudin 1.38), the conditions are exactly
+  where the integrals converge. To be called by `definite_integral` as its
+  last method.
+- `sympy_extras.integrals.gaussian_laurent`:
+  `gaussian_laurent_antiderivative` and `gaussian_laurent_integral`, the
+  integrals of `P(x)*exp(a*x**2 + b/x**2)` for an even Laurent polynomial
+  `P` in error functions (Maxima's `x**2*exp(x**2 - 1/x**2)` over `(1/2,
+  1)` and `3*x**2*exp(-x**2 - 2/x**2)` over `(1, 2)`, and the indefinite
+  integral of Maxima's bug #4818, `x**2*exp(a*x**2 - 1/x**2)`).
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

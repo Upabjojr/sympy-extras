@@ -456,6 +456,11 @@ sympy_extras/
                              convergence tests, Euler sums and Zeilberger; the moments, the computed Fourier coefficients
                              and the numerical check by the native definite and antiderivative)
         series_sympy.py      the SymPy face of series
+        series_values.py     series_value, exponential_log_series, exponential_polynomial_series: definite integrals
+                             answered by a convergent Sum when no closed form exists (Bernoulli's x**x over (0, 1),
+                             exp of polynomials with Hermite's generating function), the interchange proved (native)
+        gaussian_laurent.py  gaussian_laurent_antiderivative, gaussian_laurent_integral: P(x)*exp(a*x**2 + b/x**2), P an
+                             even Laurent polynomial, in erf(alpha*x +- beta/x) (native)
         dirichlet.py         dirichlet_integral, trigonometric_sum: the Dirichlet, Frullani and Borwein integrals of
                              trigonometric sums over powers of x (native)
         dirichlet_sympy.py   the SymPy face of dirichlet

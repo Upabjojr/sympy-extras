@@ -45,6 +45,7 @@ function (see AGENTS.md).
 | [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable (and the Meijer G antiderivatives for negative parameters) | a real variable, positive parameters |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
+| [Series as values of definite integrals](#series-as-values-of-definite-integrals) | a convergent `Sum` with a closed-form summand, the interchange of sum and integral proved, when no closed form is found | none: test the value for `Sum` |
 | [Divergent integrals over regions](#divergent-integrals-over-regions) | `oo` or `-oo` for an integrand of one sign, unevaluated otherwise | none |
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
@@ -1501,6 +1502,46 @@ oo
 IntegralByRanges(y, Eq(x, 0), (x, y), hausdorff)
 
 ```
+
+### Series as values of definite integrals
+
+Some definite integrals have no closed form in the standard functions but a
+value given by a convergent series whose terms have one: Bernoulli's
+*sophomore's dream* `Integral(x**x, (x, 0, 1)) = Sum((-1)**(n + 1)*n**(-n),
+(n, 1, oo))`. Such a series is an answer: it is exact, and it evaluates to
+any precision (SymPy's `evalf` of the face sums it; the native `Sum.evalf`
+leaves the terms which are not hypergeometric unevaluated for now).
+`series_value` (`sympy_extras.integrals.series_values`) gives the unevaluated
+`Sum` with the summand in closed form when the interchange of the sum and the
+integral is proved by the theorem on series of integrable functions (the
+series of the integrals of the absolute values converges, Rudin's *Real and
+Complex Analysis* 1.38) and the condition is exactly where the integral
+converges; a series which a summation algorithm closes is summed first. It
+is the last method of `definite_integral`, called only when no other method
+has a closed form, so that a closed form is always preferred. The two
+families are `x**beta*log(x)**p*exp(c*x**alpha*log(x)**m)` over `(0, 1)`
+(`alpha > 0`) and `x**beta*exp(Q(x))` with a polynomial `Q` over the half
+lines and the line, the exponential of the terms below the leading one
+expanded (a single term, or a pair `p*x**i + q*x**(2*i)` by Hermite's
+generating function). A user who wants closed forms only tests the value
+for `Sum`. The alternative, leaving the integral unevaluated, hides a value
+which is known exactly.
+
+```python
+>>> from sympy_extras.core import Symbol, oo, sqrt
+>>> from sympy_extras.functions import exp
+>>> from sympy_extras.integrals.series_values import series_value
+>>> sx = Symbol('x')
+>>> series_value(sx**sx, sx, 0, 1)
+ConditionalValue(Sum((-1)**(n + 1)/n**n, (n, 1, oo)))
+>>> series_value(exp(-sx**4 - (1 - sx)**2), sx, -oo, oo)
+ConditionalValue(exp(-1)*Sum(gamma(n/2 + 1/4)*hermite(2*n, 1)/(2*factorial(2*n)), (n, 0, oo)))
+
+```
+
+A symbolic exponent `alpha` which may be `0` gets the case `Eq(alpha, 0)`
+inside the value (`x**(beta + c)` there), with the condition the disjunction
+of the two convergence conditions; a negative `alpha` is not claimed.
 
 ### Antiderivatives may jump
 
