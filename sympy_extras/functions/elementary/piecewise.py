@@ -174,10 +174,30 @@ class Piecewise(Expr):
         self._args: Final[tuple[ExprCondPair, ...]] = tuple(_pair(p) for p in pairs)
         Basic.__init__(self)
 
-    # PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_nseries
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
-        """The series of each expression, under its condition."""
-        return piecewise(*[(ec.expr._eval_nseries(x, n, logx, Integer(0)), ec.cond) for ec in self.args])
+        """The series of the branch which holds next to 0 on the side of
+        ``cdir`` (:mod:`~sympy_extras.functions.elementary._piecewise_germs`).
+        ``NotImplementedError`` when no single branch does: SymPy's
+        ``Piecewise`` of the series of the branches is one term for the
+        series of a product, a power or a function, which kept its leading
+        term only (sympy/sympy#32181 PI2); the series driver brings such a
+        ``Piecewise`` to the top and expands each branch instead."""
+        from sympy_extras.core.symbol import Dummy
+        from ._piecewise_germs import piecewise_germ
+        germ: Optional[Expr]
+        if cdir.is_negative is True:
+            # (from the left: x -> -x, the germ on the right)
+            t = Dummy('t', positive=True)
+            flipped = self.subs(x, -t)
+            found = piecewise_germ(flipped, t) if isinstance(flipped, Piecewise) \
+                else flipped if isinstance(flipped, Expr) else None
+            back = None if found is None else found.subs(t, -x)
+            germ = back if isinstance(back, Expr) else None
+        else:
+            germ = piecewise_germ(self, x)
+        if germ is None or isinstance(germ, Piecewise):
+            raise NotImplementedError('the series of %s in %s: no branch holds next to the point' % (self, x))
+        return germ._eval_nseries(x, n, logx, cdir)
 
     # PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_as_leading_term
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:

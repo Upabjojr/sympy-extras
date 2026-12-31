@@ -229,6 +229,14 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
         xpos = Dummy('x', positive=True)
         rv = series(e.subs(x, xpos), xpos, x0, n, dir, logx, cdir)
         return _in_the_variable(rv, xpos, x)
+    from sympy_extras.functions.elementary._piecewise_germs import has_piecewise_of, piecewise_series
+    if has_piecewise_of(e, x):
+        # each Piecewise by its branch next to 0, or the Piecewise of the series of the branches at the top:
+        # one inside a product, a power or a function was one term there, of which the leading term was
+        # kept (sympy/sympy#32181 PI2)
+        expanded = piecewise_series(e, x, n, logx, cdir)
+        if expanded is not None:
+            return expanded
     if e.free_symbols - {x}:
         e = _with_parameter_coefficients(e, x)
     try:

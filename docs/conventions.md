@@ -92,6 +92,7 @@ function (see AGENTS.md).
 | [`evalf` of a number with no bit left](#evalf-of-a-number-with-no-bit-left) | `0.0` (SymPy: a float `0.e-N` without digits, or the rounding error) | ask for more digits |
 | [Series of undefined functions](#series-of-undefined-functions) | taken as analytic | none |
 | [The derivative of a `Piecewise` at a point](#the-derivative-of-a-piecewise-at-a-point) | the derivative of the function there | none |
+| [The series of a `Piecewise`](#the-series-of-a-piecewise) | the branch next to the point; a `Piecewise` of series under conditions on the parameters | none |
 | [Equations with a `Piecewise` of the unknown](#equations-with-a-piecewise-of-the-unknown) | branch by branch; a root under a condition on the parameters as a case; `None` for a branch zero on an interval | `solveset` |
 | [Polynomials in `f(x)` or `x + 1`](#polynomials-in-a-function) | the generator is a variable | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
@@ -9039,6 +9040,34 @@ as a root of `p**2 = 16.0` (sympy/sympy#32176 SP8) while it drops `4` for
 ```
 
 ## `Piecewise` in calculus and solving (SymPy #32181, group B)
+
+### The series of a `Piecewise`
+
+The series of an expression with a `Piecewise` at a point is that of the
+branch which holds next to the point on the side of the expansion: each
+condition is decided from the leading term of its part in `x` (`x < y`
+holds next to `0+` for `y > 0`, and fails at `y = 0`). When the branch
+depends on the parameters, the series is the `Piecewise` of the series of
+the branches under conditions free of `x`; a condition which is not
+decided stays as it is, the `Piecewise` brought to the top first. SymPy
+returns the `Piecewise` of the series of the branches, which the series of
+a product, a power or a function reads as one term and cuts to its leading
+term: the series of `Piecewise((exp(x), x < 1), (cos(x), True))*sin(x)` was
+`x + O(x**3)` (sympy/sympy#32181 PI2). There is no other behaviour: the
+series of each branch is `branch.series(...)`.
+
+```python
+>>> from sympy_extras.core import symbols, lt, true
+>>> from sympy_extras.functions import piecewise, exp, cos, sin
+>>> x, y = symbols('x y', real=True)
+>>> (piecewise((exp(x), lt(x, 1)), (cos(x), true))*sin(x)).series(x, 0, 3)
+x + x**2 + O(x**3)
+>>> (piecewise((exp(x), lt(x, y)), (cos(x), true))*sin(x)).series(x, 0, 3)
+Piecewise((x + x**2 + O(x**3), y > 0), (x + O(x**3), True))
+>>> (piecewise((exp(x), lt(x*y, 0)), (cos(x), true))*sin(x)).series(x, 0, 3)
+Piecewise((x + x**2 + O(x**3), x*y < 0), (x + O(x**3), True))
+
+```
 
 ### Equations with a `Piecewise` of the unknown
 

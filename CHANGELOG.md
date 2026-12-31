@@ -21,6 +21,13 @@ remove public functions. Breaking changes are listed here when they happen.
   `docs/conventions.md`).
 ### Fixed (SymPy #32181, group B)
 
+- The series of a product, a quotient, a power or a function of a
+  `Piecewise` kept the leading term of the `Piecewise` only:
+  `(Piecewise((exp(x), x < 1), (cos(x), True))*sin(x)).series(x, 0, 3)` was
+  `x + O(x**3)` for `x + x**2 + O(x**3)` (PI2). Each `Piecewise` is now the
+  branch which holds next to the point; where that depends on the
+  parameters the series is a `Piecewise` of the series of the branches
+  (see "The series of a `Piecewise`" in `docs/conventions.md`).
 - `solve_equation` and the systems found no root of an equation with a
   `Piecewise` of the unknown: `solve_system([Piecewise((x, x < 0), (x**2,
   True)) - 1, x + y], [x, y])` had no solution (PI6). The equation is
