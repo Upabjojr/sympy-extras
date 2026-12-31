@@ -753,6 +753,82 @@ nothing (known bugs, batch 31).
 
 ```
 
+### Constants of the expansions of sums and products
+
+`sum_expansion` (and `limit_seq` on sums up to `n` of a summand free of `n`)
+gives the constant of the Euler–Maclaurin expansion exactly: values of
+`zeta` and Stieltjes constants, `log(2*pi)/2` for `zeta'(0)`, and at the
+negative even integers `zeta'(-2*j)` by `zeta(2*j + 1)`; other derivatives of
+`zeta` are written `Subs(Derivative(zeta(s), s), s, a)` (`1/12 -
+zeta'(-1)` is the logarithm of Glaisher's constant, which the core does not
+have as a constant), and the sum of the summand less its divergent part,
+when the summation finds no closed form, is left as an unevaluated sum
+`Sum(g, (k, a, oo))`, which converges. The alternative, numerical constants,
+would lose the exactness of the other terms; a new named constant would
+be known to nothing else in the library.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> from sympy_extras.functions import log
+>>> from sympy_extras.series.eulermaclaurin import sum_expansion
+>>> from sympy_extras.series.limitseq import limit_seq
+>>> k, n = Symbol('k', integer=True, positive=True), Symbol('n', integer=True, positive=True)
+>>> from sympy_extras.core import Rational
+>>> limit_seq(Sum(k*log(k), (k, 1, n)) - (n**2/2 + n/2 + Rational(1, 12))*log(n) + n**2/4, n)
+1/12 - Subs(Derivative(zeta(s), s), s, -1)
+>>> sum_expansion(log(k)/k, k, 1, n, 1).as_expr()
+log(n)/(2*n) + stieltjes(1) + log(n)**2/2 + O(1/n, (n, oo))
+
+```
+
+### Coefficients of generating functions
+
+`coefficient_asymptotic(f, x, n)` gives the contributions of dominant poles
+exactly (a polynomial in `n` times `rho**n` for each) and the remainder as
+the order of the next singularities, `O((1/r2)**n*n**c)`; a rational
+function whose poles are all dominant has no remainder. At a branch point
+it gives `C*rho**n*n**beta*(1 + c_1/n + ... + O(n**(-order)))`, the
+quotients `c_k` in the number field of the singularity; with logarithms the
+terms are not divided by the first. Functions with roots or logarithms are
+refused when a candidate singularity off the real axis lies on the circle
+of convergence or inside it (where the cut of the principal branch would
+have to be followed), and when the vanishing of a coefficient is not
+decided: the alternative, numerical tests, is what makes such expansions
+wrong.
+
+```python
+>>> from sympy_extras.core import sqrt
+>>> from sympy_extras.series.singularityanalysis import coefficient_asymptotic
+>>> x = Symbol('x')
+>>> coefficient_asymptotic(1/(1 - x**2), x, n)
+(-1)**n/2 + 1/2
+>>> coefficient_asymptotic(1/sqrt(1 - 4*x), x, n, 1)
+4**n*(1 + O(1/n, (n, oo)))/(sqrt(pi)*sqrt(n))
+
+```
+
+### Limits of recursive sequences
+
+`limit_seq` of a `RecursiveSeq` `a(n) = f(a(n - 1))` gives a fixed point
+`L` of `f` only with a proof: `|f'| < 1` on an interval around `L`, bounded
+by the interval arithmetic of the core, and terms which enter it, enclosed
+in rational intervals. A fixed point without a closed form (that of
+`cos`), a repelling one and a sequence which does not settle give `None`,
+not a numerical value: a sequence of order two or more, or with `n` in its
+recurrence, is not taken either.
+
+```python
+>>> from sympy_extras.core.function import Function
+>>> from sympy_extras.series.sequences import RecursiveSeq
+>>> y = Function('y')
+>>> limit_seq(RecursiveSeq(1 + 1/y(n - 1), y(n), n, [1]))
+1/2 + sqrt(5)/2
+>>> limit_seq(RecursiveSeq(1 - y(n - 1), y(n), n, [0])) is None
+True
+
+```
+
 ## Recurrences and sums
 
 ### The first values of a recurrence
