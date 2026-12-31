@@ -9935,7 +9935,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // (to_laurent and laurent_coefficient give an expression or NONE, `a` being the
             // symbol z or the power m)
             use sympy_extras_core::integrals::{
-                contours as ct, laplace as lp, periodic as pd, residues as rs, summability as sm,
+                contours as ct, laplace as lp, periodic as pd, principalvalues as pv, residues as rs, summability as sm,
             };
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let assumptions: &[Basic] = a[5].args();
@@ -9994,6 +9994,27 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     }
                 }
                 "keyhole_integral" => value(rs::keyhole_integral(&a[1], &a[2], assumptions).map_err(e)?),
+                "oscillatory_integral" => {
+                    value(rs::oscillatory_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
+                }
+                "crossing_poles_integral" => {
+                    value(rs::crossing_poles_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
+                }
+                "cauchy_principal_value" => {
+                    value(pv::cauchy_principal_value(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
+                }
+                "rational_principal_value" => {
+                    value(pv::rational_principal_value(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
+                }
+                "fourier_principal_value" => {
+                    value(pv::fourier_principal_value(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
+                }
+                "symmetric_principal_value" => {
+                    value(pv::symmetric_principal_value(&a[1], &a[2], assumptions).map_err(e)?)
+                }
+                "subtracted_principal_value" => {
+                    value(pv::subtracted_principal_value(&a[1], &a[2], &a[3], &a[4], assumptions, None).map_err(e)?)
+                }
                 "period_integral" => value(rs::period_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?),
                 "partial_period_integral" => {
                     value(rs::partial_period_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
