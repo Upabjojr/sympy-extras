@@ -48,7 +48,8 @@ References
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Final, Optional
+from fractions import Fraction
+from typing import Final, Optional, Union
 
 from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.accumbounds import AccumBounds, accum_bounds
@@ -56,10 +57,11 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
+from sympy_extras.core.function import AppliedUndef
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import (ComplexInfinity, GoldenRatio, Infinity, Integer, NaN, NegativeInfinity,
-                                       Rational, pi)
+from sympy_extras.core.numbers import (ComplexInfinity, Float, GoldenRatio, Infinity, Integer, NaN, NegativeInfinity,
+                                       Rational, number_from_fraction, pi)
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import eq
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -75,8 +77,12 @@ from sympy_extras._numeric import reliable_value
 from sympy_extras.concrete.fouriersums import Wave, alternating_sign, waves_of_product
 from sympy_extras._timeout import Deadline, TimeLimitExceeded, attempt, time_limit
 from sympy_extras.settings import settings
+from sympy_extras.series.sequences import RecursiveSeq
 
 __all__ = ['difference_delta', 'dominant', 'limit_seq']
+
+ZERO: Final[Expr] = Integer(0)
+ONE_: Final[Expr] = Integer(1)
 
 
 def _has_sum(e: Basic) -> bool:
@@ -1728,6 +1734,215 @@ def _asymptotic_factors(expr: Expr, n: Symbol, depth: int) -> Optional[Expr]:
     return None
 
 
+class _Affine:
+    """``constant + sum(coefficients[s]*s)`` for the sums ``s``."""
+
+    def __init__(self, constant: Expr, coefficients: dict[Expr, Expr]) -> None:
+        self.constant: Final[Expr] = constant
+        self.coefficients: Final[dict[Expr, Expr]] = coefficients
+
+    def main(self, values: dict[Expr, Expr]) -> Expr:
+        return add(self.constant, *[c*values[s] for s, c in self.coefficients.items()])
+
+
+def _affine_in(e: Expr, nodes: list[Expr]) -> Optional[_Affine]:
+    """``e`` as an affine function of the ``nodes`` (each term of the
+    expanded ``e`` with at most one of them, as a factor), ``None`` when it
+    is not."""
+    from sympy_extras.core.function import expand
+    constant: list[Expr] = []
+    coefficients: dict[Expr, list[Expr]] = {}
+    for term in Add.make_args(expand(e)):
+        found: Optional[Expr] = None
+        rest: list[Expr] = []
+        for factor in Mul.make_args(term):
+            if factor in nodes and found is None:
+                found = factor
+            elif any(factor.has(node) for node in nodes):
+                return None
+            else:
+                rest.append(factor)
+        if found is None:
+            constant.append(term)
+        else:
+            coefficients.setdefault(found, []).append(mul(*rest))
+    return _Affine(add(*constant), {node: add(*terms) for node, terms in coefficients.items()})
+
+
+def _tends_to_zero(e: Expr, n: Symbol) -> bool:
+    found = _limit_inf(e, n)
+    return found is not None and found.is_zero is True
+
+
+def _limit_by_euler_maclaurin(expr: Expr, n: Symbol) -> Optional[Expr]:
+    """The limit of a quotient of affine functions of sums ``Sum(f(k), (k,
+    a, u(n)))`` (``f`` free of ``n``, ``u`` tending to infinity) by the
+    expansions of the sums with their constants
+    (:func:`~sympy_extras.series.eulermaclaurin.sum_expansion`):
+    ``Sum(log(k), (k, 1, n)) - n*log(n) + n - log(n)/2`` tends to
+    ``log(2*pi)/2``. With ``S = T + R``, ``|R| <= K*b`` (``T`` the expansion,
+    ``b`` the order of its remainder) and ``E = U/V``, the limit of the
+    expansions ``U_T/V_T`` is that of ``E`` when the coefficients of the
+    sums times ``b`` are ``o(V_T)`` (``o(U_T)`` and ``o(V_T)`` for an infinite
+    limit); else the expansions are taken to higher orders. ``None`` when
+    a sum is not of this form or the limit is not found."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    nodes: list[Expr] = []
+    for node in expr.atoms(Sum):
+        if not isinstance(node, Sum) or not node.has(n):
+            continue
+        if len(node.limits) != 1:
+            return None
+        k, lower, upper = node.limits[0]
+        if node.function.has(n) or lower.has(n) or not isinstance(lower, Integer) or _has_sum(node.function) \
+                or not isinstance(_limit_inf(upper, n), Infinity) or upper.free_symbols != {n}:
+            return None
+        nodes.append(node)
+    if not nodes:
+        return None
+    # first with symbols for the constants (whose sums take time): a limit free of them does not need them. The
+    # sum of a convergent series up to oo is the constant of the expansion of its partial sums: the same symbol
+    first = 1
+    for first in (1, 3, 6):
+        step, found = _euler_maclaurin_attempt(expr, n, nodes, first, True)
+        if step == 'found':
+            return found
+        if step == 'stop':
+            return None
+        if step == 'constant':
+            break
+    # the infinite sums in their closed forms, as in the constants of the expansions (which then cancel)
+    from sympy_extras.series.eulermaclaurin import infinite_sum
+    constants: dict[Basic, Basic] = {}
+    for node in expr.atoms(Sum):
+        if isinstance(node, Sum) and not node.has(n) and len(node.limits) == 1:
+            k, lower, upper = node.limits[0]
+            if isinstance(upper, Infinity):
+                closed = infinite_sum(node.function, k, lower)
+                if not closed.has(Sum):
+                    constants[node] = closed
+    if constants:
+        expr = as_expr(expr._xreplace_evaluated(constants))
+    for order in (1, 3, 6):
+        if order < first:
+            continue
+        step, found = _euler_maclaurin_attempt(expr, n, nodes, order, False)
+        if step == 'found':
+            return found
+        if step == 'stop':
+            return None
+    return None
+
+
+def _euler_maclaurin_attempt(expr: Expr, n: Symbol, nodes: list[Expr], order: int,
+                             symbolic: bool) -> tuple[str, Optional[Expr]]:
+    """One attempt of :func:`_limit_by_euler_maclaurin` with the expansions
+    to ``order`` (with symbols for their constants when ``symbolic``):
+    ``('found', limit)``, ``('next', None)`` when the remainders are not
+    proved negligible (higher orders may do), ``('constant', None)`` when
+    the limit depends on the symbols of the constants, ``('stop', None)``."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.series.eulermaclaurin import sum_expansion
+    values: dict[Expr, Expr] = {}
+    bounds: dict[Expr, Expr] = {}
+    # the unevaluated sums of the constants converge (the summands less their divergent parts)
+    convergent: set[Basic] = set()
+    placeholders: list[Expr] = []
+    whole: dict[Basic, Basic] = {}
+    for node in nodes:
+        if not isinstance(node, Sum):
+            return ('stop', None)
+        k, lower, upper = node.limits[0]
+        placeholder = Dummy('C', real=True) if symbolic else None
+        expansion = sum_expansion(node.function, k, lower, upper, order, placeholder)
+        if expansion is None:
+            return ('stop', None)
+        if placeholder is not None:
+            placeholders.append(placeholder)
+            if expansion.convergent:
+                whole[Sum(node.function, (k, lower, Infinity()))] = placeholder
+        values[node] = expansion.truncated()
+        convergent |= expansion.constant.atoms(Sum)
+        bounds[node] = ZERO if expansion.exact else expansion.bound()
+    if whole:
+        expr = as_expr(expr._xreplace_evaluated(whole))
+    numerator, denominator = expr.as_numer_denom()
+    top = _affine_in(numerator, nodes)
+    bottom = _affine_in(denominator, nodes)
+    if top is None or bottom is None:
+        return ('stop', None)
+    u_t, v_t = top.main(values), bottom.main(values)
+    result = _limit_inf(u_t/v_t, n)
+    if symbolic and (result is None or any(result.has(c) for c in placeholders)):
+        return ('constant', None)
+    if result is None or result.has(AccumBounds) or result.has(n):
+        return ('stop', None)
+    errors = [c*bounds[s] for s, c in top.coefficients.items() if bounds[s] != 0]
+    errors_below = [c*bounds[s] for s, c in bottom.coefficients.items() if bounds[s] != 0]
+    if isinstance(result, (Infinity, NegativeInfinity)):
+        if all(_tends_to_zero(r/u_t, n) for r in errors) and all(_tends_to_zero(r/v_t, n) for r in errors_below):
+            return ('found', result)
+    elif _is_finite_number(result, frozenset(convergent)):
+        if all(_tends_to_zero(r/v_t, n) for r in errors + errors_below):
+            return ('found', result)
+    else:
+        return ('stop', None)
+    return ('next', None)
+
+
+def _is_finite_number(e: Expr, convergent: frozenset[Basic] = frozenset()) -> bool:
+    """Whether ``e`` is a finite number: known to be, or a constant without
+    infinities whose unevaluated sums and products are among the
+    ``convergent`` ones (a derivative of ``zeta`` at a point, a ``Subs``, is
+    not known finite to the core, nor a number)."""
+    from sympy_extras.concrete.expr_with_limits import Product, Sum
+    if e.is_finite is True:
+        return True
+    if e.free_symbols or e.has(Infinity, NegativeInfinity, ComplexInfinity, NaN, AccumBounds):
+        return False
+    return all(node in convergent for node in e.atoms(Sum, Product))
+
+
+def _limit_by_product_expansions(expr: Expr, n: Symbol) -> Optional[Expr]:
+    """The limit of a product of powers (constant exponents) of products
+    ``Product(f(k), (k, a, u(n)))`` of positive factors and of other
+    factors, by the expansions of the products
+    (:func:`~sympy_extras.series.eulermaclaurin.product_expansion`): each is
+    ``P = F*(1 + e)`` with ``e`` tending to 0, so that the limit is that of
+    the expression with ``F``. ``None`` when it is not of this form."""
+    from sympy_extras.concrete.expr_with_limits import Product, Sum
+    from sympy_extras.series.eulermaclaurin import product_expansion
+    rules: dict[Basic, Basic] = {}
+    # the unevaluated sums and products of the constants converge
+    convergent: set[Basic] = set()
+    for factor in Mul.make_args(expr):
+        base, exponent = (factor.base, factor.exp) if isinstance(factor, Pow) else (factor, ONE_)
+        if not base.has(Product):
+            continue
+        if not isinstance(base, Product) or exponent.has(n) or exponent.free_symbols or len(base.limits) != 1:
+            return None
+        k, lower, upper = base.limits[0]
+        if base.function.has(n) or not isinstance(lower, Integer) or upper.free_symbols != {n} \
+                or not isinstance(_limit_inf(upper, n), Infinity):
+            return None
+        point = Dummy('N', positive=True)
+        expansion = product_expansion(base.function, k, lower, point, 1)
+        if expansion is None:
+            return None
+        rules[base] = as_expr(expansion.prefactor().subs(point, upper))
+        convergent |= expansion.constant.atoms(Sum, Product)
+    if not rules:
+        return None
+    replaced = as_expr(expr._xreplace_evaluated(rules))
+    if replaced.has(Product):
+        return None
+    found = _limit_inf(replaced, n)
+    if found is None or found.has(AccumBounds) or found.has(n) or not (_is_finite_number(found, frozenset(convergent))
+                                                                         or isinstance(found, (Infinity, NegativeInfinity))):
+        return None
+    return found
+
+
 def _mean_of_fractional_parts(f: Expr, k: Symbol) -> Optional[Expr]:
     """The mean over the integers ``k`` of ``f = F(frac(alpha*k + beta))``,
     ``F`` a polynomial, ``alpha`` and ``beta`` real: with an irrational
@@ -2042,6 +2257,11 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
             result = _limit_of_closed_form(closed, n)
             if result is not None:
                 return result
+        # not SymPy's: the sums by their Euler-Maclaurin expansions, with their constants (zeta values,
+        # Stieltjes constants, derivatives of zeta)
+        result = _limit_by_euler_maclaurin(expr, n)
+        if result is not None:
+            return result
         # and the convergent sums are constants in the limit. The quotient of the differences
         # below is the limit only when the denominator is unbounded (Stolz and Cesàro): on a quotient
         # of convergent sums it gave the limit of the quotient of their terms (oo for
@@ -2242,7 +2462,7 @@ def _fibonacci_as_golden_ratio(e: Expr) -> Expr:
 
 # PORTED FROM SYMPY: sympy/series/limitseq.py:limit_seq
 @evaluating
-def limit_seq(expr: ExprLike, n: Optional[Symbol] = None, trials: int = 5) -> Optional[Expr]:
+def limit_seq(expr: Union[ExprLike, RecursiveSeq], n: Optional[Symbol] = None, trials: int = 5) -> Optional[Expr]:
     """The limit of the sequence ``expr`` as the integer ``n`` tends to
     positive infinity, ``None`` when it is not found (the algorithm is
     designed for rational functions, indefinite sums and products, and
@@ -2264,6 +2484,16 @@ def limit_seq(expr: ExprLike, n: Optional[Symbol] = None, trials: int = 5) -> Op
     up to ``n`` without a closed form which is a factor by the infinite
     product, unevaluated. See ``docs/conventions.md``.
 
+    Not SymPy's: indefinite sums ``Sum(f(k), (k, a, n))`` with a summand
+    free of ``n`` by their Euler–Maclaurin expansions with their constants
+    (:func:`~sympy_extras.series.eulermaclaurin.sum_expansion`: zeta
+    values, Stieltjes constants, ``Subs(Derivative(zeta(s), s), s, a)``),
+    products without closed form by the expansions of their logarithms,
+    and a recursive sequence ``a(n) = f(a(n - 1))``
+    (:class:`~sympy_extras.series.sequences.RecursiveSeq`) by a fixed point
+    of ``f`` which attracts it: proved by interval arithmetic (the terms
+    enter an interval around the fixed point where ``|f'| < 1``).
+
     Examples
     ========
 
@@ -2280,7 +2510,18 @@ def limit_seq(expr: ExprLike, n: Optional[Symbol] = None, trials: int = 5) -> Op
     >>> m = Symbol('m', integer=True, positive=True)
     >>> limit_seq(sin(pi*sqrt(m**2 + 1)), m), limit_seq(bernoulli(m)/factorial(m), m)
     (0, 0)
+    >>> from sympy_extras.concrete.expr_with_limits import Sum
+    >>> k = Symbol('k', integer=True, positive=True)
+    >>> limit_seq(Sum(log(k), (k, 1, m)) - m*log(m) + m - log(m)/2, m)
+    log(2*pi)/2
+    >>> from sympy_extras.core.function import Function
+    >>> from sympy_extras.series.sequences import RecursiveSeq
+    >>> y = Function('y')
+    >>> limit_seq(RecursiveSeq(sqrt(2 + y(m - 1)), y(m), m, [0]))
+    2
     """
+    if isinstance(expr, RecursiveSeq):
+        return _limit_of_recursive(expr)
     e = to_expr(expr)
     # not SymPy's: within the time limit of the settings (the differences of Abs(sin(n))*log(n)/n grow
     # at every trial and the limits of their quotients did not return)
@@ -2299,6 +2540,93 @@ def limit_seq(expr: ExprLike, n: Optional[Symbol] = None, trials: int = 5) -> Op
     if found is None or isinstance(found, NaN):
         return None
     return _tidy_number(found)
+
+
+def _rational_bounds(e: Expr) -> Optional[tuple[Fraction, Fraction]]:
+    """Rational numbers below and above the real number ``e`` (or the
+    ends of the bounds ``e``), from its reliable value widened by a margin
+    far larger than its error."""
+    ends = (e.min, e.max) if isinstance(e, AccumBounds) else (e, e)
+    found: list[Fraction] = []
+    for end, side in zip(ends, (-1, 1)):
+        value = reliable_value(end, 30)
+        if value is None or value.is_extended_real is not True or not isinstance(value, Float):
+            return None
+        middle = Fraction(str(value))
+        found.append(middle + side*Fraction(1, 10**20)*(1 + abs(middle)))
+    return (found[0], found[1])
+
+
+def _limit_of_recursive(sequence: RecursiveSeq) -> Optional[Expr]:
+    """The limit of ``a(n) = f(a(n - 1))`` (``f`` free of ``n``, one real
+    initial value) when it is a fixed point ``L`` of ``f`` (a root of
+    ``f(t) = t`` found by the solver and checked) with an interval ``K =
+    [c - d, c + d]``, ``|c - L| < d/4``, on which the interval arithmetic of
+    the core bounds ``|f'|`` by ``q < 1``: ``f`` is a contraction of ``[L -
+    3*d/4, L + 3*d/4]`` into itself, and the terms, enclosed by rational
+    intervals computed with the same arithmetic, enter ``[c - d/2, c +
+    d/2]``, inside it. ``None`` otherwise: no such fixed point (a fixed
+    point without a closed form, as that of ``cos``; a repelling one), or
+    the terms do not enter the interval in 200 steps."""
+    from sympy_extras.solvers.solvers import checksol, solve_equation
+    if sequence.degree != 1 or len(sequence.initial.args) != 1:
+        return None
+    y, n = sequence.y, sequence.n
+    t = Dummy('t', real=True)
+    rhs = as_expr(sequence.recurrence.rhs)
+    f = as_expr(rhs.subs(y(n - 1), t))
+    if f.has(n) or f.atoms(AppliedUndef) or f.free_symbols - {t}:
+        return None
+    first = sequence.initial.args[0]
+    if not isinstance(first, Expr) or first.free_symbols:
+        return None
+    if checksol(f - t, t, first) is True:
+        # a fixed point from the start
+        return first
+    start = _rational_bounds(first)
+    if start is None:
+        return None
+    candidates = attempt(lambda: solve_equation(f - t, t, cases=False), settings.timeout, native=True)
+    if not candidates:
+        return None
+    derivative = f.diff(t)
+    # the attracting fixed points with their intervals (centre, half width)
+    attracting: list[tuple[Expr, Fraction, Fraction]] = []
+    for fixed in candidates:
+        if fixed.free_symbols or fixed.has(AccumBounds) or checksol(f - t, t, fixed) is not True:
+            continue
+        at_fixed = _rational_bounds(fixed)
+        slope = _rational_bounds(abs_(derivative.subs(t, fixed)))
+        if at_fixed is None or slope is None or not slope[1] < 1:
+            continue
+        c = (at_fixed[0] + at_fixed[1])/2
+        for j in range(1, 40):
+            d = Fraction(1, 2**j)
+            interval = AccumBounds(number_from_fraction(c - d), number_from_fraction(c + d))
+            bounds = attempt(lambda: derivative.subs(t, interval), settings.timeout, native=True)
+            if bounds is None:
+                continue
+            enclosure = _rational_bounds(bounds)
+            if enclosure is not None and -1 < enclosure[0] and enclosure[1] < 1:
+                attracting.append((fixed, c, d))
+                break
+    if not attracting:
+        return None
+    # the terms, in rational intervals
+    low, high = start
+    for _ in range(200):
+        for fixed, c, d in attracting:
+            if c - d/2 <= low and high <= c + d/2:
+                return fixed
+        point = AccumBounds(number_from_fraction(low), number_from_fraction(high))
+        image = attempt(lambda: f.subs(t, point), settings.timeout, native=True)
+        if image is None:
+            return None
+        step = _rational_bounds(image)
+        if step is None or step[1] - step[0] > 10**6:
+            return None
+        low, high = step
+    return None
 
 
 def _tidy_number(found: Expr) -> Expr:
@@ -2391,6 +2719,12 @@ def _limit_seq_of(e: Expr, n: Optional[Symbol], trials: int, depth: int) -> Opti
     as_factors = _products_as_factors(e, n)
     if as_factors is not None:
         e = as_factors
+    from sympy_extras.concrete.expr_with_limits import Product
+    if any(node.has(n) for node in e.atoms(Product)):
+        # not SymPy's: products without a closed form by the expansions of their logarithms
+        by_expansions = _limit_by_product_expansions(e, n)
+        if by_expansions is not None:
+            return by_expansions
     e = as_expr(e.rewrite(Factorial, Subfactorial, RisingFactorial, FallingFactorial, Gamma))
     from math import lcm
     of_roots = _classes_of_the_roots(e, n) if _has_sum(e) else 1

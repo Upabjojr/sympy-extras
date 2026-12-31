@@ -253,6 +253,39 @@ remove public functions. Breaking changes are listed here when they happen.
   terms of `hyper([a, b], [c], x)` up to `x**12` took 46 s).
 - `a*fps(f)` and `a - fps(f)` for a symbol `a` are formal power series
   (`FormalPowerSeries._op_priority`, as SymPy's `SeriesBase`).
+### Series round, task ST (sequences and their asymptotics)
+
+- New module `series.eulermaclaurin`: `sum_expansion(f, k, a, N, order)`, the
+  asymptotic expansion of `Sum(f(k), (k, a, N))` by the Euler–Maclaurin
+  formula with its constant (zeta values, Stieltjes constants, derivatives
+  of `zeta` in closed form at 0 and the negative even integers, else
+  `Subs(Derivative(zeta(s), s), s, a)`, the sum of the summand less its
+  divergent part), and `product_expansion` for products of positive
+  factors: `sum_expansion(log(k), k, 1, N, 2)` is `N*log(N) - N + log(N)/2 +
+  log(2*pi)/2 + 1/(12*N) + O(N**(-2))`.
+- `limit_seq` uses them: `Sum(1/sqrt(k), (k, 1, n)) - 2*sqrt(n)` tends to
+  `zeta(1/2)`, `Sum(log(k)/k, (k, 1, n)) - log(n)**2/2` to `stieltjes(1)`,
+  `Sum(k**2*log(k), (k, 1, n)) - ...` to `zeta(3)/(4*pi**2)`,
+  `n*(Sum(1/(k**2 + 1), (k, 1, oo)) - Sum(1/(k**2 + 1), (k, 1, n)))` to 1,
+  `Product(k**k, (k, 1, n))/(n**(n**2/2 + n/2 + 1/12)*exp(-n**2/4))` to
+  `exp(1/12 - zeta'(-1))` (Glaisher's constant; 87 s and `None` before); all
+  were `None`.
+- `limit_seq` takes a `RecursiveSeq` `a(n) = f(a(n - 1))` (a `TypeError`
+  before): the limit is a fixed point of `f`, proved attracting by interval
+  arithmetic (`sqrt(2 + a)` from 0 gives 2, `1 + 1/a` the golden ratio,
+  Newton's iteration for `sqrt(2)`); `None` when no such proof is found.
+- New module `series.singularityanalysis`: `coefficient_asymptotic(f, x, n,
+  order)`, the asymptotics of the coefficients of rational, meromorphic and
+  algebraic generating functions with logarithms (Flajolet–Odlyzko), the
+  dominant singularities found exactly (algebraic numbers, exact moduli),
+  poles exactly: Catalan, Motzkin, Schröder numbers, `1/((1 - 2*x)*sqrt(1 -
+  x))`, `log(1 - x)/(1 - x)`, Fibonacci, tribonacci, derangements.
+- New module `series.discreteasymptotic`: `discrete_asymptotic(sequence, n,
+  order)` for sums (Euler–Maclaurin; the last terms for a summand growing
+  geometrically or faster: `Sum(2**k/k, (k, 1, n))` is `2**n/n*(2 + 2/n +
+  6/n**2 + O(n**-3))`), products, hypergeometric terms (Stirling) and
+  recurrences (`HolonomicSequence`) with constant coefficients or a
+  generating function of a first-order equation (central Delannoy numbers).
 
 ### Changed (Schanuel's conjecture assumed by default)
 
