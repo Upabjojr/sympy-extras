@@ -1451,8 +1451,25 @@ def _numeric(c: Expr) -> Optional[mpmath.mpc]:
     found, or when its evaluation fails (``TypeError`` from the numerical
     value of a helper of ``rewrite_tractable``, ``_is_zero``)."""
     from .evalf import numeric_value
+    from sympy_extras.functions.special._tractable import TractableHelper
+    from sympy_extras.functions.special.bessel import BesselIs, BesselKs, _AiryScaled
+    from sympy_extras.functions.special.error_functions import Eis, Erfs
     try:
-        return numeric_value(c, 120)
+        found = numeric_value(c, 120)
+    except TypeError:
+        found = None
+    if found is not None:
+        return found
+    # (the helpers in the functions they stand for: _besselk(1, 7/3), which
+    # has no numerical value of its own, is exp(7/3)*besselk(1, 7/3))
+    helpers: dict[Basic, Basic] = {}
+    for node in c.atoms(Application):
+        if isinstance(node, (TractableHelper, BesselIs, BesselKs, _AiryScaled, Eis, Erfs)):
+            helpers[node] = node.rewrite_intractable(tuple(as_expr(a) for a in node.args))
+    if not helpers:
+        return None
+    try:
+        return numeric_value(as_expr(c.xreplace(helpers)), 120)
     except TypeError:
         return None
 
