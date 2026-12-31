@@ -134,3 +134,14 @@ def test_SP1_every_point_of_a_system_with_a_cubic() -> None:
     expected.sort(key=lambda p: (p[0].real, p[0].imag, p[1].real, p[1].imag))
     values.sort(key=lambda p: (p[0].real, p[0].imag, p[1].real, p[1].imag))
     assert all(abs(p[0] - q[0]) < 1e-12 and abs(p[1] - q[1]) < 1e-12 for p, q in zip(values, expected))
+
+
+def test_SL5_solveset_over_the_complex_numbers() -> None:
+    # sympy/sympy#32176 SL5, through the coefficients of solve_equation: solveset gave {nan} for
+    # S1*x**2 + x - 1 = 0 (S1 = 0: the root is 1) and {1/S1} for S1*x - 1 = 0, which has no root
+    from sympy_extras.sets import Complexes, ConditionSet, EmptySet, FiniteSet
+    from sympy_extras.solvers.solveset import solveset
+    assert solveset(S1*x**2 + x - 1, x, Complexes) == FiniteSet(Integer(1))
+    # (left unsolved, or no root)
+    found = solveset(S1*x - 1, x, Complexes)
+    assert found is EmptySet or isinstance(found, ConditionSet)
