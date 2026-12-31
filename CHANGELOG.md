@@ -415,6 +415,29 @@ remove public functions. Breaking changes are listed here when they happen.
   the product formulas, and the result,
   `sqrt(2)*k*(k**2 - 3)/(sqrt(pi)*(k**4 - 6*k**2 + 25))`, comes in seconds
   (FT10).
+### Fixed (SymPy #32173, group L)
+
+- `meijerint_inversion` writes a polynomial in the variable without its
+  coefficients which are zero without being 0 (proved by the structure
+  theorem's `is_zero`): `1/(s**2 + 2*sin(w)*s + 1 - cos(w)**2)` is
+  `t*exp(-t*sin(w))*Heaviside(t)`; it was a quotient by
+  `1 - sin(w)**2 - cos(w)**2`, undefined at every `w` (LI6).
+- `meijerint_inversion` moves the radicands `a*(s + c)` of the powers with
+  non-integer exponents to `a*s` (the shift theorem):
+  `1/(s*(s - 1)*sqrt(s + 3))` is `exp(t)*erf(2*sqrt(t))/2 -
+  erf(sqrt(3*t))/sqrt(3)` (it was unevaluated; SymPy ignores the 3, LI2).
+- `meijerint_inversion` reads `(s**m)**r`, `0 < |m| <= 2`, as `s**(m*r)`,
+  which it is on `re(s) > 0`: `sqrt(s**2)/(sqrt(s) + 1)**3` is inverted as
+  `s/(sqrt(s) + 1)**3` (it was unevaluated; SymPy inverts
+  `sqrt(s)/(sqrt(s) + 1)**3`, LI7). `(s**3)**(1/2)/(sqrt(s) + 1)**3`, cut
+  on the rays `arg(s) = +-pi/3`, is no Laplace transform and stays
+  unevaluated.
+- `laplace.transform` evaluates the derivatives of known functions first:
+  `Derivative(Heaviside(t - 1), t)` gives `exp(-u)` (it gave 0) and
+  `Derivative(Heaviside(t), t)` the `1/2` of `DiracDelta(t)`; a value with
+  a `DiracDelta` is refused, so `DiracDelta(t, 1)` at the end of the range
+  gives `None` instead of `u/2 - DiracDelta(0)` (LT16; the convention is
+  in `docs/conventions.md`, "A delta at an end of the range").
 
 ### Integration round 32, task RTL (algebraic functions over primitive towers)
 
