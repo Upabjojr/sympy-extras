@@ -22,6 +22,9 @@ remove public functions. Breaking changes are listed here when they happen.
   2*sqrt(2)`; `sqrt(1 - k**2*x**2)/sqrt(1 - x**2)` at `k = -1, 0, 1`;
   `1/sqrt((x**2 + a)*(x**2 + b))` and `1/sqrt(x*(x - a)*(x - b))` by the
   signs of `a`, `b`, `a - b`, with the cases `a = 0`, `b = 0`, `a = b`.
+  The conditions on `x` are defined at every real value of the
+  parameters (radicands written `Abs(N)`, an end `N/D` compared as `D*x`
+  with `N`), so that a value of the parameters can be put in the answer.
   See "Indefinite elliptic integrals with parameters" in
   `docs/conventions.md`.
 - Poles in a parameter: `1/((x**2 + p)*sqrt(x**3 + 1))` under `p > 0` or

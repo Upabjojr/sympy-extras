@@ -1623,6 +1623,23 @@ Piecewise((-2*x/sqrt(x**3), Eq(c, 0)), (3**(3/4)*elliptic_f(acos((-x + (-c)**(1/
 
 ```
 
+The conditions on `x` are defined at every real value of the parameters,
+so that a value can be put in the answer (by `subs`, or by an evaluation
+which builds every condition before it drops those whose region does not
+hold): an end of a cell is real in its region but may be imaginary or
+infinite outside it, so
+
+* a radicand `N` in the parameters which the assumptions do not prove
+  positive is written `Abs(N)`, the same in the region where `N > 0`:
+  `x > -sqrt(Abs(2*a + 4*sqrt(Abs(a**2/4 - 1))))/2` for
+  `1/sqrt(x**4 + a*x**2 + 1)` when `a < -2`;
+* an end `N/D` with `D` in the parameters is compared as `D*x` with `N`,
+  the relation turned where `D < 0`: `(k < -1) & (k*x > -1) & (k*x < 1)`
+  rather than `x > 1/k`, which is `x > zoo` at the cut point `k = 0`.
+
+An answer found under assumptions is defined at the values which satisfy
+them (`sqrt(c)` is kept under `c > 0`).
+
 With several square roots whose product is the square root of the
 radicand (`sqrt(1 - k**2*x**2)/sqrt(1 - x**2)`), the sign of that product on
 a cell is read at one value of the parameters of its region: the radicands

@@ -208,12 +208,13 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import expand
-from sympy_extras.core.logic import Boolean, and_, false, or_, to_boolean, true
-from sympy_extras.core.mul import Mul
+from sympy_extras.core.logic import And, Boolean, Or, and_, false, or_, to_boolean, true
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Rational
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.relational import Gt, Lt, eq, gt, lt
 from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.functions.elementary.exponential import Log, log
 from sympy_extras.functions.elementary.hyperbolic import Acosh, Acoth, Asinh, Atanh
 from sympy_extras.functions.elementary.piecewise import piecewise
@@ -1722,7 +1723,13 @@ def elliptic_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = N
     parameters, the cases of the points cut between the regions first
     (computed there), the regions in increasing order, the last with the
     condition ``True`` (the formula taken for complex values of the
-    parameters, right near the real values of its region). ``None`` when
+    parameters, right near the real values of its region). The conditions
+    on ``x`` are defined at every real value of the parameters (at those
+    of the assumptions when there are some): the radicands of the ends
+    which may be negative outside their region are written ``Abs(N)``, an
+    end ``N/D`` is compared as ``D*x`` with ``N`` (:func:`_real_condition`,
+    :func:`_restored_condition`), so that a value can be put in the
+    answer. ``None`` when
     there are more than 16 regions and points, a point cut is an
     algebraic number of degree three or more, or one region or case has
     no answer.
@@ -1768,12 +1775,12 @@ def _plain_antiderivative(f: Expr, x: Symbol, assumptions: Assumptions) -> Optio
     if len(parameters) == 1:
         region = _assumed_region(parameters[0], assumptions, True)
         if region is not None:
-            return _by_regions(f, x, parameters[0], region, parsed)
+            return _by_regions(f, x, parameters[0], region, parsed, _statements(assumptions))
     if len(parameters) > 1:
         return _by_conditions(f, x, parameters, assumptions, parsed)
     problem = _Problem(f, x, parsed)
     answer = _region_answer(problem, _Constants(parameters, assumptions))
-    return None if answer is None else _assembled([], [(true, answer)])
+    return None if answer is None else _assembled([], [(true, answer)], x, _statements(assumptions))
 
 
 def _by_conditions(f: Expr, x: Symbol, parameters: list[Symbol], assumptions: Assumptions,
@@ -1825,7 +1832,7 @@ def _by_conditions(f: Expr, x: Symbol, parameters: list[Symbol], assumptions: As
             return None
         answers.append((conditions, answer))
     regions = [(and_(*conditions) if conditions else true, answer) for conditions, answer in answers]
-    return _assembled(cases, regions)
+    return _assembled(cases, regions, x, base)
 
 
 def _normalised(relation: Boolean, parameters: list[Symbol]) -> Boolean:
@@ -2003,18 +2010,22 @@ def _region_answer(problem: _Problem, constants: _Constants) -> Optional[_Answer
     return _Answer(rational, pieces)
 
 
-def _assembled(cases: list[tuple[Expr, Boolean]], regions: list[tuple[Boolean, _Answer]]) -> Expr:
+def _assembled(cases: list[tuple[Expr, Boolean]], regions: list[tuple[Boolean, _Answer]], x: Symbol,
+               statements: list[Boolean]) -> Expr:
     """The ``Piecewise`` of the values at the isolated points of the
     parameter, then of the regions by cell, the last region the rest (its
     last cell with the condition ``True``); the part common to every
-    cell and region written once."""
+    cell and region written once. The ends of the cells are written by
+    :func:`_real_condition`: real for every real value of the
+    parameters."""
     commons = [answer.common for _, answer in regions]
     shared: Expr = commons[0] if not cases and all(c == commons[0] for c in commons) else _ZERO
     flat: list[tuple[Expr, Boolean]] = list(cases)
     for i, (condition, answer) in enumerate(regions):
         last_region = i == len(regions) - 1
-        for j, (piece, cell) in enumerate(answer.pieces):
+        for j, (piece, cell_) in enumerate(answer.pieces):
             last_cell = j == len(answer.pieces) - 1
+            cell = _real_condition(cell_, x, statements)
             value = piece + answer.common - shared
             if last_region:
                 flat.append((value, true if last_cell else cell))
@@ -2025,11 +2036,55 @@ def _assembled(cases: list[tuple[Expr, Boolean]], regions: list[tuple[Boolean, _
     return shared + piecewise(*flat)
 
 
+def _real_condition(condition: Boolean, x: Symbol, statements: list[Boolean]) -> Boolean:
+    """The condition of a cell, ``x`` compared with ends which are real
+    in the region of the parameters, with every radicand ``N`` in the
+    parameters whose positivity the ``statements`` do not imply written
+    ``Abs(N)``: the same in the region (where ``N > 0``), and real
+    outside it, so that the condition is defined at every real value of
+    the parameters. ``x > -sqrt(-2*a - 4*sqrt(a**2/4 - 1))/2`` (a cell of
+    ``1/sqrt(x**4 + a*x**2 + 1)`` for ``a < -2``) raised
+    ``NonRealComparison`` when ``a = 3`` was put in the answer, by an
+    evaluation which builds every condition before it drops the pairs
+    whose region does not hold."""
+    if isinstance(condition, And):
+        return and_(*[_real_condition(arg, x, statements) for arg in condition.args if isinstance(arg, Boolean)])
+    if isinstance(condition, Or):
+        return or_(*[_real_condition(arg, x, statements) for arg in condition.args if isinstance(arg, Boolean)])
+    if isinstance(condition, (Gt, Lt)):
+        lhs, rhs = condition.lhs, condition.rhs
+        if not isinstance(lhs, Expr) or not isinstance(rhs, Expr):
+            return condition
+        sides = (_real_form(lhs, x, statements), _real_form(rhs, x, statements))
+        return gt(*sides) if isinstance(condition, Gt) else lt(*sides)
+    return condition
+
+
+def _real_form(e: Expr, x: Symbol, statements: list[Boolean]) -> Expr:
+    """``e`` with ``Abs`` around the radicands in the parameters (see
+    :func:`_real_condition`)."""
+    if not e.free_symbols - {x}:
+        return e
+    if isinstance(e, Pow):
+        base = _real_form(e.base, x, statements)
+        exponent = e.exp
+        if isinstance(exponent, Rational) and not isinstance(exponent, Integer) and not base.has(x) \
+                and not (statements and ask(gt(base, _ZERO), statements) is True):
+            return pow(abs_(base), exponent)
+        return pow(base, exponent)
+    if isinstance(e, Add):
+        return add(*[_real_form(arg, x, statements) for arg in e.args])
+    if isinstance(e, Mul):
+        return mul(*[_real_form(arg, x, statements) for arg in e.args])
+    return e
+
+
 #: the most regions and isolated points of a parameter
 _MOST_REGIONS: Final = 16
 
 
-def _by_regions(f: Expr, x: Symbol, parameter: Symbol, region: Region, parsed: _Integrand) -> Optional[Expr]:
+def _by_regions(f: Expr, x: Symbol, parameter: Symbol, region: Region, parsed: _Integrand,
+                statements: list[Boolean]) -> Optional[Expr]:
     """:func:`elliptic_antiderivative` with one real parameter on the
     interval ``region``, which is cut where a sign which the reduction
     needs changes: a ``Piecewise`` by region of the parameter, with the
@@ -2088,7 +2143,7 @@ def _by_regions(f: Expr, x: Symbol, parameter: Symbol, region: Region, parsed: _
                 return None
             condition = and_(condition, gt(parameter, expressed) if above else lt(parameter, expressed))
         regions.append((condition, answer))
-    return _assembled(cases, regions)
+    return _assembled(cases, regions, x, statements)
 
 
 def _regions(f: Expr, x: Symbol, parameter: Symbol, region: Region,
@@ -2282,8 +2337,45 @@ def _tidy(e: Expr, few: bool = False) -> Expr:
 
 
 def _restored_condition(cell: _Cell, x: Symbol, constants: _Constants) -> Boolean:
-    ends = [None if end is None else constants.restore(end) for end in (cell.a, cell.b)]
-    return _Cell(ends[0], ends[1], [], cell.wraps).condition(x)
+    """The condition of the cell on ``x``, its ends restored; an end
+    ``N/D`` with ``D`` in the parameters is compared as ``D*x`` with ``N``
+    (the relation turned when ``D < 0`` in the region), defined at the
+    values of the parameters where ``D`` vanishes (``x < 1/k`` was ``x <
+    zoo`` at ``k = 0``, a cut point of ``sqrt(1 - k**2*x**2)/sqrt(1 -
+    x**2)`` whose case comes first, but whose other conditions are built
+    too when the value is put in)."""
+    a, b = cell.a, cell.b
+    if a is None and b is None:
+        return true
+    if a is None:
+        assert b is not None
+        return _end_relation(x, b, False, constants)
+    if b is None:
+        return _end_relation(x, a, True, constants)
+    if cell.wraps:
+        return or_(_end_relation(x, a, True, constants), _end_relation(x, b, False, constants))
+    return and_(_end_relation(x, a, True, constants), _end_relation(x, b, False, constants))
+
+
+def _end_relation(x: Symbol, end: Expr, above: bool, constants: _Constants) -> Boolean:
+    """``x > end`` (``above``) or ``x < end``, ``end`` a constant of
+    ``constants``, as in :func:`_restored_condition`."""
+    plain = constants.restore(end)
+    if not constants.parameters:
+        return gt(x, plain) if above else lt(x, plain)
+    numerator, denominator = fraction(cancel(end))
+    if not (denominator.free_symbols & set(constants.parameters)) and \
+            not any(denominator.has(symbol) for symbol in constants.squares):
+        return gt(x, plain) if above else lt(x, plain)
+    try:
+        sign = constants.sign(denominator)
+    except (_Split, _SplitOn):
+        sign = None
+    if sign not in (1, -1):
+        return gt(x, plain) if above else lt(x, plain)
+    left = mul(constants.restore(denominator), x)
+    right = constants.restore(numerator)
+    return gt(left, right) if above == (sign == 1) else lt(left, right)
 
 
 def _cell_sign(product: Expr, root: Expr, cell: _Cell, x: Symbol, constants: _Constants) -> Optional[int]:

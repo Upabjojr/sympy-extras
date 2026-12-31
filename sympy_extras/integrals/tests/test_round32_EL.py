@@ -23,7 +23,7 @@ from sympy_extras.core import I, Integer, Rational, Symbol
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue
-from sympy_extras.core.relational import Eq, gt, lt
+from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, gt, lt
 from sympy_extras.functions import acosh, asin, sqrt
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticF, EllipticPi
@@ -358,3 +358,69 @@ def test_complex_poles_in_a_parameter() -> None:
         assert F is not None and _elliptic(F)
         for value in values:
             _check(F, f, {p: value}, points, increments, _pole(value))
+            _substituted(F, f, {p: value})
+
+
+#: real values of x at which the answers are evaluated after a value of
+#: the parameters is put in (those where the integrand is real)
+_REAL_POINTS: list[Expr] = [_r(-7, 2), _r(-3, 2), _r(-2, 3), _r(-1, 5), _r(1, 7), _r(3, 4), _r(5, 3), _r(5, 2), _r(4),
+                            _r(13, 2)]
+
+
+def _substituted(F: Expr, f: Expr, values: dict[Symbol, Expr]) -> None:
+    """A value of the parameters put in the answer: every comparison of
+    every condition has real sides (so no evaluation order can raise
+    ``NonRealComparison``), the evaluated substitution and ``subs`` do not
+    raise, and the derivative is the integrand at two real points where
+    the integrand is real."""
+    for relation in F.atoms(Gt, Lt, Ge, Le):
+        assert isinstance(relation, (Gt, Lt, Ge, Le))
+        for side in (relation.lhs, relation.rhs):
+            assert isinstance(side, Expr)
+            at = _at(side, values)
+            if not at.free_symbols:
+                z = reliable_complex(at, 30)
+                assert z is not None and abs(z.imag) <= 1e-25 * max(1.0, abs(z.real)), (values, relation)
+    G, g = _at(F, values), _at(f, values)
+    F.subs({s: v for s, v in values.items()})
+    derivative = G.diff(x)
+    tested = 0
+    for point in _REAL_POINTS:
+        expected = reliable_complex(g, 30, {x: point})
+        if expected is None or abs(expected.imag) > 1e-25 * max(1.0, abs(expected.real)) or abs(expected) > 1e6:
+            continue
+        got = _value(derivative, point)
+        assert abs(got - expected) < 1e-12 * max(1.0, abs(expected)), (values, point, got, expected)
+        tested += 1
+        if tested == 2:
+            break
+    assert tested == 2, (values, F)
+
+
+def test_parameter_values_put_in_the_answers() -> None:
+    # every parametric answer takes every real value of its parameters
+    # (inside each region, at each cut point, on both sides of it): the
+    # ends of the cells were compared with x as they are, imaginary
+    # outside their region (x > -sqrt(-2*a - 4*sqrt(a**2/4 - 1))/2 at
+    # a = 3 raised NonRealComparison when the condition was built)
+    one: list[tuple[Expr, Symbol, list[Expr]]] = [
+        (1/sqrt(x**3 + c), c, [Integer(-2), _r(-1, 3), Integer(0), _r(1, 3), Integer(2)]),
+        (1/sqrt(x**4 + a*x**2 + 1), a,
+         [Integer(-3), _r(-21, 10), Integer(-2), _r(-19, 10), _r(-1, 2), Integer(0), Integer(1), _r(19, 10),
+          Integer(2), _r(21, 10), Integer(3)]),
+        (1/sqrt(x**4 + a*x**2 + 2), a,
+         [Integer(-3), -2*sqrt(Integer(2)), _r(-28, 10), Integer(0), _r(28, 10), 2*sqrt(Integer(2)), Integer(3)]),
+        (sqrt(1 - k**2*x**2)/sqrt(1 - x**2), k,
+         [Integer(-2), Integer(-1), _r(-1, 2), Integer(0), _r(1, 2), Integer(1), Integer(2)])]
+    for f, parameter, values in one:
+        F = elliptic_antiderivative(f, x)
+        assert F is not None
+        for value in values:
+            _substituted(F, f, {parameter: value})
+    grid = [Integer(-2), _r(-1, 2), Integer(0), _r(1, 2), Integer(2)]
+    for f in [1/sqrt((x**2 + a)*(x**2 + b)), 1/sqrt(x*(x - a)*(x - b))]:
+        F = elliptic_antiderivative(f, x)
+        assert F is not None
+        for u in grid:
+            for v in grid:
+                _substituted(F, f, {a: u, b: v})
