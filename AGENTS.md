@@ -347,6 +347,10 @@ sympy_extras/
         contours.py          the rectangle, the sector and the indented real line for the residue theorem (native: the
                              native residues, the core's residue, elimination on core expressions)
         contours_sympy.py    the SymPy face of contours, used by definite
+        principalvalues.py   cauchy_principal_value: Cauchy principal values, poles on the range and the symmetric
+                             limit at infinity (native: the residues' poles and principal parts, indented contours,
+                             the antiderivative limits, definite_integral for the regular part)
+        principalvalues_sympy.py the SymPy face of principalvalues
         definite.py          definite_integral, conditional_integral, verify_numerically, DefiniteIntegrator: splitting,
                              range mappings, the cases of the parameters, the methods in turn (native: every method of the
                              package called natively, the native solve, ask, SAT, limits, singularities and simplification,

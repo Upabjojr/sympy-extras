@@ -463,6 +463,21 @@ The driver tries, after the Mellin method and the residues:
   theorem integrators it builds on (`sympy_extras.integrals.residues`)
   are native, on the core; `contours_sympy` and `residues_sympy` are
   their faces on SymPy objects.
+- **Cauchy principal values** (`sympy_extras.integrals.principalvalues`,
+  `cauchy_principal_value`): the limit of the integral with symmetric holes
+  around the poles inside the range, and over the real line the symmetric
+  limit at infinity. Rational functions over any segment (complex and
+  symbolic ends, the straight path), the line and half lines by their
+  partial fractions and the half residues of the indented contour; sums of
+  rational functions times `exp(I*k*x)` (sines, cosines) by Jordan's lemma,
+  the even orders of the Laurent expansions checked to cancel between the
+  terms (`sin(x)**2/x**2`, `exp(I*x)*sin(x)/x` is `pi/2`,
+  `cos(a*x)/(b**2 - x**2)` is `pi*sin(a*b)/b`); an antiderivative with the
+  symmetric limits; the poles subtracted and the regular part integrated
+  by `definite_integral`. Opt-in: `definite_integral` leaves these
+  integrals unevaluated (`docs/conventions.md`, "Principal values"). The
+  module is native, on the core; `principalvalues_sympy` is its face on
+  SymPy objects.
 - **Frullani's theorem and Glasser's master theorem**
   (`sympy_extras.integrals.transformations`): `(f(a x) - f(b x))/x` over
   `(0, oo)` is `(f(0) - f(oo)) log(b/a)`, and `F(x - sum(a_i/(x - b_i)))`

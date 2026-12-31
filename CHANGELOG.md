@@ -123,6 +123,34 @@ remove public functions. Breaking changes are listed here when they happen.
   `t**4 + x*t + 1`, `t**3 + x**2*t + 1`, `t**5 + x*t**2 + 1` have no special
   polynomial, and the integrals over them are decided (`NotImplementedError`
   before).
+### Integration round 32, task CR2 (Cauchy principal values)
+
+- New module `integrals.principalvalues` (native; the face
+  `principalvalues_sympy`): `cauchy_principal_value(f, x, a, b,
+  assumptions)`, the limit of the integral with symmetric holes around the
+  poles inside the range and, over the real line, the symmetric limit at
+  infinity; `None` where it does not exist (a pole at an end, a term of even
+  order) or no method applies. Five exact methods: rational functions over
+  any segment (complex and symbolic ends: `1/(x - a)` over `(a - 1, a + 1)`
+  is `0`), over the line (`deg Q >= deg P + 1`, the half circle at infinity:
+  `5*x**3/(x**4 + x**3 + x**2 + x + 1)`) and over half lines
+  (`rational_principal_value`); sums of rational functions times
+  `exp(I*k*x)`, sines and cosines by indented contours, the even orders of
+  the Laurent expansions checked to cancel between the terms
+  (`fourier_principal_value`: `sin(x)**2/x`, `exp(I*x)*sin(x)/x`,
+  `cos(a*x)/(b**2 - x**2)`, `cos(a*x)/(b**4 - x**4)` over the line,
+  `x*sin(a*x)/(x**2 - b**2)` over `(0, oo)`); the symmetric limit of an
+  antiderivative over the line (`symmetric_principal_value`); the poles
+  subtracted, the regular part integrated by `definite_integral`
+  (`subtracted_principal_value`: `sin(x)/(x - 1)` over `(0, 2)`). The
+  values of the parameters at which two poles meet are excluded by the
+  condition; a real frequency of unknown sign gives the cases of its sign;
+  the real part of the value of a real integrand is taken with the signs
+  the assumptions give the parameters (`1/(x**4 - b**4)` over `(0, oo)` is
+  `-pi/(4*b**3)` for `b > 0`).
+- `definite_integral` is unchanged: the principal value is opt-in, and the
+  default (unevaluated) is a decision still to be made, see "Principal
+  values" in `docs/conventions.md`.
 
 ### Changed (Schanuel's conjecture assumed by default)
 
