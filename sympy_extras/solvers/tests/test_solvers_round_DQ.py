@@ -156,6 +156,18 @@ def test_shifted_quaternary_cones() -> None:
         check(equation, f, diophantine(equation), 4, 3, 5)
 
 
+@pytest.mark.parametrize('equation, f', [
+    # the binary form left by a hyperbolic plane has a discriminant of class number 2 or 4
+    (x**2 + y**2 + z**2 - 5*w**2, lambda d, a, b, c: a*a + b*b + c*c - 5*d*d),
+    (x**2 + y**2 + 2*z**2 - 5*w**2, lambda d, a, b, c: a*a + b*b + 2*c*c - 5*d*d),
+    (x**2 - w*x - 2*w*y - 2*w**2 - 2*y**2 - 3*z**2, lambda d, a, b, c: a*a - d*a - 2*d*b - 2*d*d - 2*b*b - 3*c*c),
+    # shifted to the vertex (-1, 0, 0, 0)
+    (x**2 + 2*x + 1 + y**2 + 5*z**2 - w**2, lambda d, a, b, c: (a + 1)**2 + b*b + 5*c*c - d*d),
+])
+def test_quaternary_cones_of_class_number_above_one(equation: Expr, f: Polynomial) -> None:
+    check(equation, f, diophantine(equation), 4, 2, 3)
+
+
 def test_anisotropic_quaternary_cone() -> None:
     assert diophantine(x**2 + y**2 + z**2 - 7*w**2) == {(Integer(0),)*4}
 

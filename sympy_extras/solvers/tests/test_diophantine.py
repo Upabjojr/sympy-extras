@@ -290,10 +290,10 @@ def test_general_pythagorean() -> None:
     family = diop_general_pythagorean(a**2 + b**2 + c**2 - d**2)
     assert to_sympy(family[0]) == sympy_dio.diop_general_pythagorean(to_sympy(a**2 + b**2 + c**2 - d**2))[0]
     # diophantine gives the complete families of the quaternary cone (solvers round, task DQ), not SymPy's
+    # (each family solves the equation identically; the completeness is checked in test_solvers_round_DQ.py)
     for eq in [x**2 + 4*y**2 + 9*z**2 - w**2, 4*x**2 + y**2 + z**2 - w**2]:
         for solution in diophantine(eq):
-            for v in instances(solution, 2):
-                assert integer(to_expr(eq.subs(dict(zip((w, x, y, z), map(Integer, v)))))) == 0
+            assert expand(to_expr(eq.subs(dict(zip((w, x, y, z), solution))))) == 0
 
 
 def test_univariate_and_denominators() -> None:

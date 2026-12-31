@@ -4571,11 +4571,16 @@ q, r, s` when the binary form left by one hyperbolic plane is a norm form of
 an order inside a maximal order of class number 1 (`x**2 + y**2 + z**2 =
 w**2`, in the order `w, x, y, z`: `k*(p**2 + q**2 + r**2 + s**2, p**2 +
 q**2 - r**2 - s**2, 2*(p*r - q*s), 2*(p*s + q*r))` and one more family for
-the other parities); for the
-other binary forms it raises `NotImplementedError`. The families are
-complete and may overlap. The general Pythagorean equation in five
-unknowns or more (`x1**2 + ... + x4**2 = x5**2`) raises
-`NotImplementedError` too: SymPy's family, which `diophantine` returned
+the other parities), and otherwise (class number above 1: `x**2 + y**2 +
+z**2 = 5*w**2`) one group of families for each ideal class, from the
+ideals of norm up to Minkowski's bound, plus the solutions on the line of
+the zero used. The families are complete and may overlap; they are many
+and their coefficients large when the class group or the conductor of the
+order is large or the field real (`x**2 + 4*y**2 + 9*z**2 = w**2`, conductor
+6: 138 families, the classes of the parameters modulo 6 which give
+integers; more than 4096 families raise `NotImplementedError`). The general
+Pythagorean equation in five unknowns or more (`x1**2 + ... + x4**2 =
+x5**2`) raises `NotImplementedError`: SymPy's family, which `diophantine` returned
 before, covers its solutions up to a rational factor only (it misses `(1,
 2, 2, 3)` in four unknowns, where the cone families now give everything);
 `diop_general_pythagorean` still returns SymPy's family. The alternative,
