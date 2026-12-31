@@ -1046,6 +1046,23 @@ def airybiprime(z: ExprLike) -> Expr:
 
 
 
+def _spherical_hankel(n: mpmath.mpc, z: mpmath.mpc, sign: int) -> Optional[mpmath.mpc]:
+    """``jn(n, z) + sign*I*yn(n, z)``, the bits which the sum loses
+    recorded for :func:`~sympy_extras.core.evalf.evalf` to raise the
+    working precision: off the real axis the two terms grow like
+    ``exp(|im(z)|)`` and the sum, ``hn1(0, 20*I) = -exp(-20)/20``, cancels
+    (it was 0.0 at ``1 + 30*I``, wrong from the 6th digit at ``20*I``:
+    sympy/sympy#32168 EC4)."""
+    from sympy_extras.core.evalf import record_cancellation
+    j, y = _spherical('j', n, z), _spherical('y', n, z)
+    if j is None or y is None:
+        return None
+    parts = [mpmath.mpc(j), mpmath.mpc(sign * 1j * y)]
+    total = mpmath.mpc(parts[0] + parts[1])
+    record_cancellation(parts, total, int(mpmath.mp.prec))
+    return total
+
+
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:hn1
 class SphericalHankel1(SphericalBesselBase):
     """The spherical Hankel function of the first kind ``hn1(nu, z) =
@@ -1079,8 +1096,7 @@ class SphericalHankel1(SphericalBesselBase):
         return None if j is None or y is None else mpmath.mpc(j + 1j * y)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        j, y = _spherical('j', values[0], values[1]), _spherical('y', values[0], values[1])
-        return None if j is None or y is None else mpmath.mpc(j + 1j * y)
+        return _spherical_hankel(values[0], values[1], 1)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:hn2
@@ -1116,8 +1132,7 @@ class SphericalHankel2(SphericalBesselBase):
         return None if j is None or y is None else mpmath.mpc(j + -1j * y)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        j, y = _spherical('j', values[0], values[1]), _spherical('y', values[0], values[1])
-        return None if j is None or y is None else mpmath.mpc(j - 1j * y)
+        return _spherical_hankel(values[0], values[1], -1)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:marcumq
