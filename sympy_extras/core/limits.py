@@ -100,7 +100,11 @@ def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: Union[str, ExprLike] = "+",
     of an expression of the parameters, and the limit with it,
     ``UnknownSignError`` is raised, which ``cases=True`` splits; a
     ``Piecewise`` whose conditions are in the parameters only gives the
-    ``Piecewise`` of the limits of its pieces. ``floor``, ``ceiling``
+    ``Piecewise`` of the limits of its pieces, and a condition which mixes
+    ``z`` with relations of the parameters is read relation by relation
+    (``(x < 1) & (y > 0)`` next to 0 is the case ``y > 0``; see "Limits
+    with unevaluated objects, pieces and cuts" in ``docs/conventions.md``).
+    ``floor``, ``ceiling``
     and ``frac`` of an argument which tends to a point with parameters
     from one side take their one-sided values at every point:
     ``floor(x + r)`` at ``0`` from the left is ``ceiling(r) - 1``. A

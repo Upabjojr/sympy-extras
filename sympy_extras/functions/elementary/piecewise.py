@@ -1199,7 +1199,12 @@ def _piecewise_simplify_equal_to_next_segment(args: list[tuple[Expr, Boolean]]) 
 def piecewise_simplify(expr: Expr, doit: bool = True) -> Expr:
     """A ``Piecewise`` simplified: its pieces (:func:`piecewise_simplify_arguments`),
     the equations of the conditions substituted, the pieces equal to the
-    next one merged.
+    next one merged. An equation holds at the point of its condition only:
+    ``Eq(f(x), 0)`` is not substituted under an integral, sum, derivative,
+    ``Subs`` or limit which binds ``x``, and a pair whose relations the
+    substitution makes invalid (``1/f(x) > 1``) is left as it is (see
+    "Equations of a condition in ``simplify`` of a ``Piecewise``" in
+    ``docs/conventions.md``).
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.functions.elementary.piecewise import piecewise, piecewise_simplify

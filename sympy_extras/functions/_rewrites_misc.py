@@ -19,7 +19,11 @@ not ported: a condition which is a symbol is not the universal set (SymPy
 rewrites ``Piecewise((a, p), (b, True))`` as ``a``), and a finite set of
 sets is a power set only if it has ``2**n`` elements for the largest of
 them with ``n`` elements (SymPy rewrites ``{EmptySet, {1}, {2}, {3}}`` as
-``PowerSet({1})``).
+``PowerSet({1})``). ``Piecewise.rewrite(KroneckerDelta)`` is refused
+unless every value is finite everywhere by its form: SymPy's
+``k*value + (1 - k)*rest`` is ``nan`` where a value is singular but not
+chosen (see "``rewrite(KroneckerDelta)`` of a ``Piecewise``" in
+``docs/conventions.md``).
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/functions/elementary/complexes.py, sympy/functions/elementary/trigonometric.py
