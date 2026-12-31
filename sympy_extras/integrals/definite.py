@@ -1282,15 +1282,28 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     return found
 
 
+#: how many calls of :func:`_real_parts_value` are running
+_REAL_PARTS_DEPTH: list[int] = [0]
+
+
 def _real_parts_value(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
                       negative_bases: bool) -> Optional[ConditionalValue]:
     """:func:`.realparts.real_parts_integral` under half the time limit,
-    when :func:`.realparts.needs_real_parts` says it applies."""
+    when :func:`.realparts.needs_real_parts` says it applies, and not
+    inside another call: the method integrates its pieces by
+    :func:`definite_integral`, which came back to it on every piece (20
+    levels, each with half the time left: the complete elliptic integral
+    of 1/sqrt((1 - x**2)*(1 - t**2*x**2)) went from 3 s to 38 s, and to
+    its time limit under load)."""
     from .realparts import needs_real_parts, real_parts_integral
-    if not needs_real_parts(f, x, a, b, negative_bases):
+    if _REAL_PARTS_DEPTH[0] > 0 or not needs_real_parts(f, x, a, b, negative_bases):
         return None
     budget = None if settings.timeout is None else settings.timeout / 2
-    return attempt(lambda: real_parts_integral(f, x, a, b, assumptions), budget, native=True)
+    _REAL_PARTS_DEPTH[0] += 1
+    try:
+        return attempt(lambda: real_parts_integral(f, x, a, b, assumptions), budget, native=True)
+    finally:
+        _REAL_PARTS_DEPTH[0] -= 1
 
 
 def _complex_rational(f: Expr, x: Symbol, a: Expr, b: Expr) -> bool:
@@ -1329,16 +1342,33 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
                           open_cells: Optional[list[Boolean]] = None,
                           settled: Optional[list[Boolean]] = None) -> Optional[ConditionalValue]:
     """:func:`conditional_integral` by the methods on the range as it
-    is given, the equalities of the assumptions applied."""
+    is given, the equalities of the assumptions applied.
+
+    Integrands with ``re``, ``im``, ``conjugate``, ``Abs``, ``sign`` or
+    ``arg`` of complex functions of ``x``, on a real range or a segment, go
+    first through the pieces where they are analytic (integration round 32,
+    task CP2). An answer of that method under a condition waits for the
+    other methods, which may hold everywhere, and is given only when they
+    find none: the complete elliptic integral of ``1/sqrt((1 - x**2)*(1 -
+    t**2*x**2))`` is ``elliptic_k(t**2)`` for every ``t``, and the real
+    parts gave it for a real ``t`` only."""
+    conditional_parts: Optional[ConditionalValue] = None
+    if not (principal_value or finite_part or regularize):
+        parts = _real_parts_value(f, x, a, b, assumptions, False)
+        if parts is not None and parts.condition is true:
+            return parts
+        conditional_parts = parts
+    found = _conditional_integral_by_methods(f, x, a, b, assumptions, principal_value, finite_part, regularize,
+                                             open_cells, settled)
+    return conditional_parts if found is None else found
+
+
+def _conditional_integral_by_methods(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
+                                     principal_value: bool, finite_part: bool, regularize: bool,
+                                     open_cells: Optional[list[Boolean]] = None,
+                                     settled: Optional[list[Boolean]] = None) -> Optional[ConditionalValue]:
     integrator = _Integrator(assumptions, principal_value=principal_value, finite_part=finite_part,
                              regularize=regularize)
-    if not (principal_value or finite_part or regularize):
-        # re, im, conjugate, Abs, sign or arg of complex functions of x, on
-        # a real range or a segment: the pieces where they are analytic
-        # (integration round 32, task CP2)
-        parts = _real_parts_value(f, x, a, b, assumptions, False)
-        if parts is not None:
-            return parts
     if _real_bounds(a, b) and _nested_complex_powers(f) and not (principal_value or finite_part or regularize):
         unwrapped = _branchwise(integrator, f, x, a, b)
         if unwrapped is not None:

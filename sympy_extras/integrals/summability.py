@@ -74,8 +74,9 @@ from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.limits import Limit
-from sympy_extras.core.logic import And, Boolean, BooleanTrue, and_, to_boolean, true
+from sympy_extras.core.logic import And, Boolean, BooleanTrue, and_, false, to_boolean, true
 from sympy_extras.core.numbers import nan, oo, zoo
+from sympy_extras.core.relational import Ge, Gt, Le, Lt, ge, gt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import exp
@@ -225,7 +226,10 @@ def _regularised_limit(h: Expr, t: Symbol, lower: Expr, upper: Expr, regulator: 
     if inner is None or inner.value.has(nan, zoo, AccumBounds):
         return None
     condition = decide(inner.condition, facts)
-    if condition is None or condition.has(regulator):
+    if condition is not None and condition.has(regulator):
+        condition = _near_the_point(condition, regulator, point)
+    if condition is None or condition == false:
+        # (exp(x): the inner integral converges for eps > 1 only)
         return None
     value = attempt(lambda: limit(inner.value, regulator, point, direction, facts), settings.timeout, native=True)
     if value is None or value.has(regulator, nan, zoo, oo, -oo, AccumBounds, Limit):
@@ -233,6 +237,48 @@ def _regularised_limit(h: Expr, t: Symbol, lower: Expr, upper: Expr, regulator: 
     if value.is_finite is False:
         return None
     return ConditionalValue(value, _without(condition, regulator))
+
+
+def _near_the_point(condition: Boolean, regulator: Symbol, point: Expr) -> Optional[Boolean]:
+    """The values of the parameters at which ``condition`` holds for every
+    value of the regulator near ``point`` (``0`` from above, or ``oo``),
+    or ``None`` when a conjunct is not linear in the regulator.
+
+    The exact condition of convergence of the regularised integral may
+    involve the regulator: the Abel kernel ``exp(-eps*t)`` makes
+    ``sin(k*t)`` integrable where ``eps > Abs(im(k))``, which holds for every
+    small ``eps`` exactly where ``im(k) = 0``. A conjunct ``c*eps + g > 0``
+    (or ``>=``) with a number ``c > 0`` holds for every small ``eps > 0``
+    where ``g >= 0``, with ``c < 0`` where ``g > 0``; as ``R -> oo`` it holds
+    for every large ``R`` when ``c > 0`` and for none when ``c < 0`` (the
+    bug: the mean of ``sin(k*x)`` was ``None`` once the inner integral had
+    its exact condition)."""
+    if isinstance(condition, BooleanTrue):
+        return true
+    parts = condition.args if isinstance(condition, And) else (condition,)
+    kept: list[Boolean] = []
+    for part in parts:
+        if not part.has(regulator):
+            kept.append(to_boolean(part))
+            continue
+        if isinstance(part, (Gt, Ge)):
+            d = part.lhs - part.rhs
+        elif isinstance(part, (Lt, Le)):
+            d = part.rhs - part.lhs
+        else:
+            return None
+        c = d.diff(regulator)
+        if c.has(regulator) or not c.is_number or c.is_zero is not False or c.is_extended_real is not True:
+            return None
+        g = d - c * regulator
+        if g.has(regulator):
+            return None
+        if point == oo:
+            if c.is_positive:
+                continue
+            return None
+        kept.append(ge(g, 0) if c.is_positive else gt(g, 0))
+    return and_(*kept)
 
 
 def _items(assumptions: Assumptions) -> list[Boolean]:

@@ -542,12 +542,16 @@ def _expand_meijerg(g: MeijerG, assumptions: Assumptions) -> Optional[Conditiona
             # check (the bug: G^{2,2}_{2,2}(1 | 3/4, 5/4; 3/4, 5/4), pi/2, the
             # Parseval integrand of sqrt(t)*exp(-t)*besselk(1/2, t) over
             # (0, oo), was 0 as pi*hyper((1,), (), 1) - pi*hyper((1,), (), 1))
+            # When there is no series (the logarithmic case), the expansion of
+            # the function below, as before (the bug of a refusal here: the
+            # integral of x**(p - 1)*log(x + 1)/(x + 1)**q over (0, oo) had
+            # no value)
             w = Dummy('w')
             symbolic = _slater_series(MeijerG(g.prefactor, g.an, g.ap, g.bm, g.bq, w))
             if symbolic is None:
-                return None
-            if all(_converges_on_the_circle(h, assumptions, _xreplace_expr(h.argument, {w: g.z}))
-                   for h in symbolic.atoms(Hyper) if isinstance(h, Hyper)):
+                series = None
+            elif all(_converges_on_the_circle(h, assumptions, _xreplace_expr(h.argument, {w: g.z}))
+                     for h in symbolic.atoms(Hyper) if isinstance(h, Hyper)):
                 series = _hyperexpand(_xreplace_expr(symbolic, {w: g.z}))
                 if series.has(Hyper) or series.has(S.ComplexInfinity, S.NaN):
                     return None

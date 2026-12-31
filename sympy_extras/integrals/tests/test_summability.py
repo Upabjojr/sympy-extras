@@ -95,3 +95,15 @@ def test_wrong_method() -> None:
     raises(ValueError, lambda: summable_integral(sin(x), x, 0, oo, 'borel'))
     raises(ValueError, lambda: oscillatory_tail(sin(x), x, 0, 'borel'))
     raises(ValueError, lambda: summable_integral(sin(x), x, 0, oo, 'abel '))
+
+
+def test_a_condition_of_the_inner_integral_with_the_regulator() -> None:
+    # the bug: the Abel kernel exp(-eps*x) makes sin(k*x) integrable where
+    # eps > Abs(im(k)); with that exact condition of the inner integral (a
+    # plain k, integration round 32) the mean was None. The condition holds
+    # for every small eps where im(k) = 0
+    found = summable_integral(sin(k * x), x, 0, oo, 'abel')
+    assert found is not None
+    assert found.condition.subs(k, 2) == S.true
+    assert found.condition.subs(k, 2 * I) == S.false
+    assert found.value.subs(k, 2) == S.Half

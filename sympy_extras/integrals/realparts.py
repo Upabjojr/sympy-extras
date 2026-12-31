@@ -1602,7 +1602,7 @@ def real_parts_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, assump
     >>> real_parts_integral(exp(-z)*atan(sin(z)/(cos(z) + 1)), z, 0, oo)
     ConditionalValue((-pi*exp(-pi) - exp(-2*pi)/2 + 1/2)/(1 - exp(-2*pi)))
     >>> real_parts_integral((-1)**z*exp(-z)*sin(z), z, 0, oo)
-    ConditionalValue((-pi**2 + 2 + 2*I*pi)/(4 + pi**4))
+    ConditionalValue(-1/(-2 + pi**2 + 2*I*pi))
     """
     f_, a_, b_ = to_expr(f), to_expr(a), to_expr(b)
     if not f_.has(x) or a_.has(x) or b_.has(x):
