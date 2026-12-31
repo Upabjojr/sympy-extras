@@ -31,10 +31,122 @@ mod integrands;
 mod orders;
 mod parameter_cases;
 
+use crate::integrals::{plainparameters, segments};
 use branches::nested_complex_powers;
 use integrands::atoms_outside_integrals;
 pub use integrands::set_integral;
 pub use orders::absolute_value_orders;
+
+/// The functions of the other areas of the wave which are called here, each
+/// without a value until its Rust version is there. To unify them: replace
+/// every `wave28::f` by `crate::integrals::<module>::f` and delete this
+/// module.
+mod wave28 {
+    use super::{Basic, OptCV, PolyResult};
+
+    // WAVE28: owned by realparts (realparts.rs)
+    pub(super) fn bound_variable_renamed(
+        _f: &Basic,
+        _x: &Basic,
+        _a: &Basic,
+        _b: &Basic,
+    ) -> PolyResult<Option<(Basic, Basic)>> {
+        Ok(None)
+    }
+
+    // WAVE28: owned by realparts (realparts.rs)
+    pub(super) fn needs_real_parts(
+        _f: &Basic,
+        _x: &Basic,
+        _a: &Basic,
+        _b: &Basic,
+        _negative_bases: bool,
+    ) -> PolyResult<bool> {
+        Ok(false)
+    }
+
+    // WAVE28: owned by realparts (realparts.rs; Python's `integrate=None`)
+    pub(super) fn real_parts_integral(_f: &Basic, _x: &Basic, _a: &Basic, _b: &Basic, _assumptions: &[Basic]) -> OptCV {
+        Ok(None)
+    }
+
+    // WAVE28: owned by residues (principalvalues.rs)
+    pub(super) fn cauchy_principal_value(
+        _f: &Basic,
+        _x: &Basic,
+        _a: &Basic,
+        _b: &Basic,
+        _assumptions: &[Basic],
+    ) -> OptCV {
+        Ok(None)
+    }
+
+    // WAVE28: owned by residues (residues.rs)
+    pub(super) fn oscillatory_integral(
+        _f: &Basic,
+        _x: &Basic,
+        _a: &Basic,
+        _b: &Basic,
+        _assumptions: &[Basic],
+    ) -> OptCV {
+        Ok(None)
+    }
+
+    // WAVE28: owned by cuts (branchcuts.rs)
+    pub(super) fn complex_valued(_f: &Basic, _x: &Basic, _a: &Basic, _b: &Basic) -> PolyResult<bool> {
+        Ok(false)
+    }
+
+    // WAVE28: owned by cuts (branchcuts.rs)
+    pub(super) fn continuous_definite_integral(
+        _f: &Basic,
+        _x: &Basic,
+        _a: &Basic,
+        _b: &Basic,
+        _antiderivative: Option<&Basic>,
+        _assumptions: &[Basic],
+    ) -> PolyResult<Option<Basic>> {
+        Ok(None)
+    }
+
+    // WAVE28: owned by cuts (symbolic_order.rs)
+    pub(super) fn symbolic_order_integral(
+        _f: &Basic,
+        _x: &Basic,
+        _a: &Basic,
+        _b: &Basic,
+        _assumptions: &[Basic],
+    ) -> OptCV {
+        Ok(None)
+    }
+
+    // WAVE28: owned by cuts (symbolic_order.rs)
+    pub(super) fn half_integer_bessel_integral(
+        _f: &Basic,
+        _x: &Basic,
+        _a: &Basic,
+        _b: &Basic,
+        _assumptions: &[Basic],
+    ) -> OptCV {
+        Ok(None)
+    }
+
+    // WAVE28: owned by realparts (gaussian_laurent.rs)
+    pub(super) fn gaussian_laurent_integral(
+        _f: &Basic,
+        _x: &Basic,
+        _a: &Basic,
+        _b: &Basic,
+        _assumptions: &[Basic],
+    ) -> OptCV {
+        Ok(None)
+    }
+
+    // WAVE28: owned by series (series_values.rs)
+    pub(super) fn series_value(_f: &Basic, _x: &Basic, _a: &Basic, _b: &Basic, _assumptions: &[Basic]) -> OptCV {
+        Ok(None)
+    }
+}
 
 type R = PolyResult<Basic>;
 /// Substitutions of symbols, for [`xr`].
@@ -5815,6 +5927,49 @@ impl Integrator {
         self.under_budget(compute, 2.0)
     }
 
+    /// (`_branch_cuts`)
+    fn branch_cuts(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+        let compute = || -> OptCV {
+            Ok(
+                wave28::continuous_definite_integral(f, x, a, b, None, &self.assumptions)?
+                    .map(|value| ConditionalValue::new(value, true_b())),
+            )
+        };
+        self.finish(self.under_budget(compute, 2.0)?)
+    }
+
+    /// (`_oscillatory`)
+    fn oscillatory(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+        self.finish(self.under_budget(|| wave28::oscillatory_integral(f, x, a, b, &self.assumptions), 2.0)?)
+    }
+
+    /// (`_symbolic_order`)
+    fn symbolic_order(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+        self.finish(self.under_budget(|| wave28::symbolic_order_integral(f, x, a, b, &self.assumptions), 2.0)?)
+    }
+
+    /// (`_half_integer_bessel`)
+    fn half_integer_bessel(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+        self.finish(self.under_budget(
+            || wave28::half_integer_bessel_integral(f, x, a, b, &self.assumptions),
+            4.0,
+        )?)
+    }
+
+    /// (`_gaussian_laurent`)
+    fn gaussian_laurent(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+        self.finish(self.under_budget(|| wave28::gaussian_laurent_integral(f, x, a, b, &self.assumptions), 2.0)?)
+    }
+
+    /// (`_series_values`)
+    fn series_values(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+        let found: Option<ConditionalValue> =
+            self.finish(self.under_budget(|| wave28::series_value(f, x, a, b, &self.assumptions), 4.0)?)?;
+        // an unevaluated Sum is not a closed form: definite_integral does not return one (an open question of
+        // behaviour, docs/conventions.md)
+        Ok(found.filter(|found| !has_head(&found.value, &|h| matches!(h, Head::Sum))))
+    }
+
     fn late_antiderivative(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV {
         self.antiderivative_method(f, x, a, b, depth, true, None)
     }
@@ -6957,6 +7112,12 @@ impl Integrator {
             Dfinite,
             Termwise,
             Late,
+            GaussianLaurent,
+            Oscillatory,
+            SymbolicOrder,
+            BranchCuts,
+            SeriesValues,
+            HalfIntegerBessel,
         }
         let mut strategies: Vec<S> = vec![
             S::Table,
@@ -6973,6 +7134,30 @@ impl Integrator {
             S::Trigonometric,
             S::LogarithmOverPoles,
         ];
+        let half_line: bool = *a == Basic::zero() && *b == oo();
+        // integrals of erf(beta/x)*exp(-(alpha*x)**2) times a Laurent polynomial by their antiderivative (integration
+        // round 32, task SE)
+        let at: usize = strategies.iter().position(|s| *s == S::Quick).expect("antiderivative");
+        strategies.insert(at, S::GaussianLaurent);
+        let oscillates =
+            |e: &Basic| matches!(e.head(), Head::Function(Function::Exp | Function::Sin | Function::Cos)) && e.has(x);
+        if (half_line || (*a == neg_oo() && *b == oo())) && f.preorder().iter().any(oscillates) {
+            // products of oscillatory factors and rational functions by the residues, before Dirichlet's integral and
+            // the canonical forms, which have sin(a*x)/x for a > 0 alone (integration round 32, task CR1)
+            let at: usize = strategies.iter().position(|s| *s == S::Dirichlet).expect("dirichlet");
+            strategies.insert(at, S::Oscillatory);
+        }
+        if half_line {
+            // Laplace transforms of families of symbolic order, hermite(2*n, x), sin(a*x)**(2*n), before the tables,
+            // which have numerical orders only (integration round 32, task MG2)
+            strategies.insert(0, S::SymbolicOrder);
+        }
+        if depth == 0 && !mapped && wave28::complex_valued(&f, x, a, b)? {
+            // a complex integrand without parameters: the antiderivative made continuous along the range across the
+            // branch cuts, first (integration round 32, task CP1; the substitutions spent the budget before the
+            // antiderivative was reached)
+            strategies.insert(0, S::BranchCuts);
+        }
         if has_trigonometric(&f) && whole_periods(a, b)? {
             let at: usize = strategies.iter().position(|s| *s == S::MeanValue).expect("mean value");
             strategies.insert(at, S::Residues);
@@ -7028,6 +7213,14 @@ impl Integrator {
         strategies.push(S::Termwise);
         if depth == 0 {
             strategies.push(S::Late);
+            // a convergent series summed in closed form (integration round 32, task SE): only a closed form, never an
+            // unevaluated Sum
+            strategies.push(S::SeriesValues);
+            if half_line {
+                // Bessel functions of half-odd-integer order written out, last: in front of the other methods
+                // besselj(3/2, x)**2/x lost its value (integration round 32, task MG2)
+                strategies.push(S::HalfIntegerBessel);
+            }
         }
         if complex_rational {
             strategies = vec![S::Residues];
@@ -7068,6 +7261,12 @@ impl Integrator {
                 S::Dfinite => self.dfinite(&f, x, a, b, depth),
                 S::Termwise => self.termwise(&f, x, a, b, depth),
                 S::Late => self.late_antiderivative(&f, x, a, b, depth),
+                S::GaussianLaurent => self.gaussian_laurent(&f, x, a, b),
+                S::Oscillatory => self.oscillatory(&f, x, a, b),
+                S::SymbolicOrder => self.symbolic_order(&f, x, a, b),
+                S::BranchCuts => self.branch_cuts(&f, x, a, b),
+                S::SeriesValues => self.series_values(&f, x, a, b),
+                S::HalfIntegerBessel => self.half_integer_bessel(&f, x, a, b),
             };
             // Python skips a method on ZeroDivisionError, AttributeError,
             // AssertionError, OverflowError
@@ -7609,6 +7808,14 @@ fn with_exact_floats(
 /// is a decimal number.
 pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic], options: &Options) -> R {
     let _evaluating = crate::core::parameters::evaluating();
+    if a.has(x) || b.has(x) {
+        // an end with the variable itself, Integral(1/z, (z, 1, z)): the bound variable renamed, the z of the end
+        // being free (integration round 32, task CP2; it gave log(Abs(z)) for every z before the segment
+        // convention of task DP)
+        if let Some((g, t)) = wave28::bound_variable_renamed(f, x, a, b)? {
+            return definite_integral(&g, &t, a, b, assumptions, options);
+        }
+    }
     let written: Basic = integrands::null_conditions_dropped(&integrands::finite_sums_written_out(f, x)?, x)?;
     let written: Basic = integrands::cosine_integrals_as_series(&written, x, a, b)?;
     let f: &Basic = &written;
@@ -7756,13 +7963,22 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
             checked_limit(&result, point, &g, x, &lower, &upper, at)?.unwrap_or(value),
         ))
     };
+    // (a value of the exact rule of plainparameters converges exactly where its condition holds: the candidate points
+    // where the integral is proved to diverge are skipped, their integrals taking seconds each to come back
+    // unevaluated (exp(-u*v)*cosh(7*u) at v = 7 and v = -7, 13 s each by the G-functions))
+    let exact_rule: bool = *a == Basic::zero()
+        && *b == oo()
+        && assumptions.is_empty()
+        && !is_true_b(&found_value.condition)
+        && plainparameters::exponential_polynomial_integral(f, x, a, b, &[])?.is_some();
     let defined = |point: &crate::special_values::Point| -> bool {
         if failure.borrow().is_some() {
             return false;
         }
         let check = || -> PolyResult<bool> {
             use crate::special_values::replaced;
-            if !crate::special_values::defined_problem(&replaced(f, point)?, std::slice::from_ref(x)) {
+            let g: Basic = replaced(f, point)?;
+            if !crate::special_values::defined_problem(&g, std::slice::from_ref(x)) {
                 return Ok(false);
             }
             for e in [a, b] {
@@ -7770,7 +7986,7 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
                     return Ok(false);
                 }
             }
-            Ok(true)
+            Ok(!(exact_rule && plainparameters::divergent_exponential_polynomial(&g, x, a, b)?))
         };
         match check() {
             Ok(v) => v,
@@ -8187,6 +8403,16 @@ fn with_equalities(
 
 /// The value of `Integral(f, (x, a, b))` with the condition under which it
 /// holds (`conditional_integral`).
+///
+/// A plain (complex) parameter in the exponents of the integrand is taken
+/// first by [`super::plainparameters`]: the value under the exact condition
+/// of absolute convergence, an open region written with `re` and `im` (its
+/// boundary and the isolated zeros of the coefficients outside it are left to
+/// the other methods and to the cases of the isolated values; see
+/// `docs/conventions.md`, "Plain parameters in the conditions of definite
+/// integrals"). An end not known to be real makes the integral the one along
+/// the straight segment ([`super::segments`], "Ends not known to be real"
+/// there).
 #[allow(clippy::too_many_arguments)]
 pub fn conditional_integral(
     f: &Basic,
@@ -8236,9 +8462,32 @@ fn conditional_integral_with_cells(
     let assumptions: &[Basic] = &listed;
     let (f, a, b) = with_equalities(f, a, b, x, assumptions)?;
     let special: bool = principal_value || finite_part || regularize;
+    if principal_value && !(finite_part || regularize) {
+        // the principal value, asked for: the limits of the symmetric excisions at the poles inside the range and at
+        // the infinite ends (integration round 32, task CR2)
+        let value: Option<ConditionalValue> =
+            crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+                wave28::cauchy_principal_value(&f, x, &a, &b, assumptions)
+            })?
+            .flatten();
+        if value.is_some() {
+            return Ok(value);
+        }
+    }
     if !special {
         if let Some(smooth) = integrands::of_undefined_functions(&f, x, &a, &b, assumptions)? {
             return Ok(Some(smooth));
+        }
+        // plain (complex) parameters in the exponents: the value under the exact condition of absolute convergence, a
+        // half-plane re(v) > 7 rather than Abs(arg(v - 7)) < pi/2 (the bugs: t**(I*v)*exp(-s*t) over (0, oo) had the
+        // condition I*v > -1, which holds for no real v; exp(-a*exp(u) - u*v) was unevaluated after 90 s)
+        if let Some(plain) = plainparameters::plain_parameter_integral(&f, x, &a, &b, assumptions)? {
+            return Ok(Some(plain));
+        }
+        // an end not known to be real: the integral along the segment (the bug: 1/x over (1, b) was log(Abs(b)) for
+        // every b, the antiderivative of the real line)
+        if let Some(along) = segments::segment_rational_integral(&f, x, &a, &b, assumptions)? {
+            return Ok(Some(along));
         }
         if let Some(rooted) = parameter_cases::by_the_real_root(&f, x, &a, &b, assumptions, open_cells, settled)? {
             return Ok(Some(rooted));
@@ -8256,6 +8505,19 @@ fn conditional_integral_with_cells(
         open_cells,
         settled,
     )?;
+    if found.as_ref().is_none_or_nan() && !special {
+        // no value for a plain parameter alone in an exponent: the value for positive parameters continued
+        // analytically (the bug: exp(-t*cosh(x)) over (0, oo) was besselk(0, t) for a positive t and unevaluated after
+        // 12 s for a plain one)
+        let integrate = |g: &Basic, y: &Basic, lower: &Basic, upper: &Basic, statements: &[Basic]| -> OptCV {
+            conditional_integral(g, y, lower, upper, statements, false, false, false)
+        };
+        let continued: Option<ConditionalValue> =
+            plainparameters::continued_plain_integral(&f, x, &a, &b, assumptions, &integrate)?;
+        if continued.is_some() {
+            found = continued;
+        }
+    }
     let symbolic_ends: bool = !a.free_symbols().is_empty() || !b.free_symbols().is_empty();
     let checked: bool = symbolic_ends
         && !special
@@ -8309,7 +8571,52 @@ fn conditional_integral_with_cells(
             }
         }
     }
+    if !special {
+        // the methods read the range as real: for an end not known to be real, a value along the segment which avoids
+        // the singular points (the bug: log(x)/x over (1, b) was log(b)**2/2 for every b, the segment passing through
+        // the pole 0 for a negative b)
+        found = segments::checked_on_segment(found, &f, x, &a, &b, assumptions)?;
+    }
     Ok(found)
+}
+
+thread_local! {
+    /// How many calls of [`real_parts_value`] are running
+    /// (`_REAL_PARTS_DEPTH`).
+    static REAL_PARTS_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One running call of [`real_parts_value`], counted until it is dropped
+/// (the `finally` of the Python, also when a time limit unwinds).
+struct RealPartsCall;
+
+impl RealPartsCall {
+    fn start() -> RealPartsCall {
+        REAL_PARTS_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        RealPartsCall
+    }
+}
+
+impl Drop for RealPartsCall {
+    fn drop(&mut self) {
+        REAL_PARTS_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
+}
+
+/// `realparts::real_parts_integral` under half the time limit, when
+/// `realparts::needs_real_parts` says it applies, and not inside another
+/// call: the method integrates its pieces by [`definite_integral`], which
+/// came back to it on every piece (20 levels, each with half the time left:
+/// the complete elliptic integral of `1/sqrt((1 - x**2)*(1 - t**2*x**2))`
+/// went from 3 s to 38 s, and to its time limit under load)
+/// (`_real_parts_value`).
+fn real_parts_value(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic], negative_bases: bool) -> OptCV {
+    if REAL_PARTS_DEPTH.with(|depth| depth.get()) > 0 || !wave28::needs_real_parts(f, x, a, b, negative_bases)? {
+        return Ok(None);
+    }
+    let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / 2.0);
+    let _running = RealPartsCall::start();
+    Ok(crate::timeout::attempt_within(budget, || wave28::real_parts_integral(f, x, a, b, assumptions))?.flatten())
 }
 
 /// Whether `f` is a rational function of `x` with numbers for coefficients,
@@ -8363,8 +8670,57 @@ fn is_parametric_complex_rational(f: &Basic, x: &Basic, a: &Basic, b: &Basic) ->
 
 /// [`conditional_integral`] by the methods on the range as it is given, the
 /// equalities of the assumptions applied (`_conditional_integral`).
+///
+/// Integrands with `re`, `im`, `conjugate`, `Abs`, `sign` or `arg` of complex
+/// functions of `x`, on a real range or a segment, go first through the
+/// pieces where they are analytic (integration round 32, task CP2). An answer
+/// of that method under a condition waits for the other methods, which may
+/// hold everywhere, and is given only when they find none: the complete
+/// elliptic integral of `1/sqrt((1 - x**2)*(1 - t**2*x**2))` is
+/// `elliptic_k(t**2)` for every `t`, and the real parts gave it for a real
+/// `t` only.
 #[allow(clippy::too_many_arguments)]
 fn conditional_integral_on_range(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    assumptions: &[Basic],
+    principal_value: bool,
+    finite_part: bool,
+    regularize: bool,
+    open_cells: &mut Vec<Basic>,
+    settled: &mut Vec<Basic>,
+) -> OptCV {
+    let mut conditional_parts: Option<ConditionalValue> = None;
+    if !(principal_value || finite_part || regularize) {
+        conditional_parts = real_parts_value(f, x, a, b, assumptions, false)?;
+        if conditional_parts
+            .as_ref()
+            .is_some_and(|parts| is_true_b(&parts.condition))
+        {
+            return Ok(conditional_parts);
+        }
+    }
+    let found: Option<ConditionalValue> = conditional_integral_by_methods(
+        f,
+        x,
+        a,
+        b,
+        assumptions,
+        principal_value,
+        finite_part,
+        regularize,
+        open_cells,
+        settled,
+    )?;
+    Ok(found.or(conditional_parts))
+}
+
+/// The methods of [`conditional_integral_on_range`] in turn
+/// (`_conditional_integral_by_methods`).
+#[allow(clippy::too_many_arguments)]
+fn conditional_integral_by_methods(
     f: &Basic,
     x: &Basic,
     a: &Basic,
@@ -8510,6 +8866,14 @@ fn conditional_integral_on_range(
         // for 1/(x - 1/2 - a*I) over (0, 1)): the last method's value there
         // cannot be checked, and it was I*pi at a = 0
         return Ok(found);
+    }
+    if found.is_none() && !special {
+        // powers of bases which are negative on the range, on their principal branches: (sin(z)/(cos(z) - 1))**(1/3)
+        // over (0, pi) (integration round 32, task CP2)
+        let parts: Option<ConditionalValue> = real_parts_value(&f, x, &a, &b, assumptions, true)?;
+        if parts.is_some() {
+            return Ok(parts);
+        }
     }
     let fallback: Option<ConditionalValue> = guarded(integrator.last(&f, x, &a, &b, 0)?, &guard, assumptions)?;
     if let (Some(fb), Some(fd)) = (&fallback, &found) {

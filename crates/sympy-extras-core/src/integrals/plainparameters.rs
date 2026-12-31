@@ -449,22 +449,21 @@ pub fn positive_real_parts(expressions: &[Basic], assumptions: &[Basic]) -> R {
             }
             continue;
         }
-        let statement: Basic =
-            if crate::core::function::count_ops(&r)? <= crate::core::function::count_ops(&e_)? + 2 {
-                gt(&r, &Basic::zero())?
+        let statement: Basic = if crate::core::function::count_ops(&r)? <= crate::core::function::count_ops(&e_)? + 2 {
+            gt(&r, &Basic::zero())?
+        } else {
+            // (re(1/n) > -1 rather than re(1/n + 1) > 0, and the real part unevaluated: re(n)/(re(n)**2 +
+            // im(n)**2) > -1 is longer)
+            let (free, dependent): (Vec<Basic>, Vec<Basic>) =
+                terms_of(&e_).into_iter().partition(|t| t.free_symbols().is_empty());
+            let (constant, moving) = (crate::core::add::add(&free)?, crate::core::add::add(&dependent)?);
+            let real_node = |u: &Basic| Basic::new(Head::Function(Function::Re), vec![u.clone()]);
+            if yes(&constant, Predicate::extended_real) {
+                gt(&real_node(&moving), &neg(&constant)?)?
             } else {
-                // (re(1/n) > -1 rather than re(1/n + 1) > 0, and the real part unevaluated: re(n)/(re(n)**2 +
-                // im(n)**2) > -1 is longer)
-                let (free, dependent): (Vec<Basic>, Vec<Basic>) =
-                    terms_of(&e_).into_iter().partition(|t| t.free_symbols().is_empty());
-                let (constant, moving) = (crate::core::add::add(&free)?, crate::core::add::add(&dependent)?);
-                let real_node = |u: &Basic| Basic::new(Head::Function(Function::Re), vec![u.clone()]);
-                if yes(&constant, Predicate::extended_real) {
-                    gt(&real_node(&moving), &neg(&constant)?)?
-                } else {
-                    gt(&real_node(&e_), &Basic::zero())?
-                }
-            };
+                gt(&real_node(&e_), &Basic::zero())?
+            }
+        };
         if is_false(&statement) {
             return Ok(false_());
         }
@@ -702,7 +701,10 @@ fn classes(terms: &[Term]) -> PolyResult<Vec<Class>> {
         let base: Basic = expand(&add2(&group[0].0.alpha, &Basic::int(lowest))?)?;
         found.push((
             base,
-            group.into_iter().map(|(term, offset)| (term, offset - lowest)).collect(),
+            group
+                .into_iter()
+                .map(|(term, offset)| (term, offset - lowest))
+                .collect(),
         ));
     }
     Ok(found)
@@ -748,9 +750,8 @@ fn leading_order(members: &[(Term, i64)]) -> PolyResult<Option<i64>> {
 fn term_value(term: &Term, alpha: &Basic) -> R {
     let w: Basic = expand(&neg(&term.rate)?)?;
     let one: Basic = Basic::one();
-    let transform = |s: &Basic| -> PolyResult<[Basic; 2]> {
-        Ok([gamma(&add2(s, &one)?)?, pow(&w, &sub(&neg(s)?, &one)?)?])
-    };
+    let transform =
+        |s: &Basic| -> PolyResult<[Basic; 2]> { Ok([gamma(&add2(s, &one)?)?, pow(&w, &sub(&neg(s)?, &one)?)?]) };
     if term.logs == 0 {
         let [g, power] = transform(alpha)?;
         return crate::core::mul::mul(&[term.coefficient.clone(), g, power]);
@@ -819,9 +820,7 @@ fn tidied(value: Basic, terms: &[Term]) -> R {
 
 /// A finite real end (`_real_end`).
 fn real_end(end: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
-    Ok(yes(end, Predicate::finite)
-        && is_real(end, assumptions)?
-        && !has_head(end, &|h| matches!(h, Head::Integral)))
+    Ok(yes(end, Predicate::finite) && is_real(end, assumptions)? && !has_head(end, &|h| matches!(h, Head::Integral)))
 }
 
 /// The integral of the terms over `(c, oo)`, `c > 0`, as upper incomplete
@@ -882,8 +881,7 @@ pub fn exponential_polynomial_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basi
         return Ok(None);
     };
     let mut terms: Option<Vec<Term>> = exponential_terms(&g, &y)?;
-    let polynomial =
-        |terms: &Vec<Term>| -> bool { terms.iter().all(|t| nonnegative_integer(&t.alpha) && t.logs == 0) };
+    let polynomial = |terms: &Vec<Term>| -> bool { terms.iter().all(|t| nonnegative_integer(&t.alpha) && t.logs == 0) };
     if shifted && !terms.as_ref().is_some_and(polynomial) {
         // (powers of x - c which are no polynomial: over (c, oo) with c > 0, the variable itself is positive and
         // the tails are incomplete gamma functions)
@@ -935,9 +933,13 @@ pub fn exponential_polynomial_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basi
 /// (`_nested_exponential`).
 fn nested_exponential(f: &Basic, x: &Basic) -> bool {
     let is_exp = |n: &Basic| is_function(n, &[Function::Exp]);
-    f.preorder()
-        .iter()
-        .any(|node| is_exp(node) && node.args()[0].preorder().iter().any(|inner| is_exp(inner) && inner.has(x)))
+    f.preorder().iter().any(|node| {
+        is_exp(node)
+            && node.args()[0]
+                .preorder()
+                .iter()
+                .any(|inner| is_exp(inner) && inner.has(x))
+    })
 }
 
 /// `Integral(f, (x, a, b))` over `(c, oo)` or the real line for an integrand
@@ -1079,10 +1081,7 @@ fn upper_tail(n: i64, z: &Basic, scale: &Basic, s: &Basic) -> R {
     if n == 0 {
         // (erfc(s*z) as 1 - erf(s*z): erf is odd, and 1 + erf(s*mu) reads better than 2 - erfc(s*mu))
         let erf: Basic = crate::functions::apply_function(Function::Erf, &[mul2(s, z)?])?;
-        return mul2(
-            &div(&sqrt(&Basic::pi())?, &mul2(&two, s)?)?,
-            &sub(&Basic::one(), &erf)?,
-        );
+        return mul2(&div(&sqrt(&Basic::pi())?, &mul2(&two, s)?)?, &sub(&Basic::one(), &erf)?);
     }
     let gaussian: Basic = exp(&mul2(&neg(scale)?, &pow(z, &two)?)?)?;
     let double: Basic = mul2(&two, scale)?;
@@ -1548,9 +1547,9 @@ pub fn analytic_on_tube(e: &Basic, tube: &Tube) -> PolyResult<bool> {
         Function::PolyGamma => Ok(arguments[0].is_integer_value()
             && analytic_on_tube(&arguments[1], tube)?
             && right_half_plane(&arguments[1], tube)?),
-        Function::BesselK | Function::BesselY => Ok(constant(&arguments[0])
-            && analytic_on_tube(&arguments[1], tube)?
-            && off_the_cut(&arguments[1], tube)?),
+        Function::BesselK | Function::BesselY => {
+            Ok(constant(&arguments[0]) && analytic_on_tube(&arguments[1], tube)? && off_the_cut(&arguments[1], tube)?)
+        }
         Function::BesselJ | Function::BesselI => {
             if !constant(&arguments[0]) || !analytic_on_tube(&arguments[1], tube)? {
                 return Ok(false);
@@ -1687,8 +1686,7 @@ pub fn continued_integral(
     }
     let weight: Basic = mul2(&h, &exp(&rest)?)?;
     let one_sign = || -> PolyResult<bool> {
-        Ok(known(&ge(&weight, &zero)?, &on_range)?
-            || known(&crate::core::relational::le(&weight, &zero)?, &on_range)?)
+        Ok(known(&ge(&weight, &zero)?, &on_range)? || known(&crate::core::relational::le(&weight, &zero)?, &on_range)?)
     };
     if attempt_within(budget(8.0), one_sign)? != Some(true) {
         return Ok(None);
