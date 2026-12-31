@@ -30,6 +30,7 @@ from .basic import Basic, NodePrinter
 from .coreerrors import NoLeadingTerm, PoleError, UnknownSignError
 from .expr import Expr, ExprLike, as_expr, to_expr
 from .kind import Kind, NumberKind
+from .logic import Boolean
 from .numbers import ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, Number, Rational, nan, oo, zoo
 from .sorting import ClassKey
 from .symbol import Dummy, Symbol
@@ -476,6 +477,39 @@ def _condition_near(condition: Basic, z: Symbol, z0: Expr, dir: str) -> Optional
     return None
 
 
+def _condition_near_with_parameters(condition: Boolean, z: Symbol, z0: Expr, dir: str) -> Optional[Boolean]:
+    """``condition`` next to ``z0`` on the side ``dir``: each relation
+    with ``z`` replaced by whether it holds there (:func:`_condition_near`)
+    and the relations of the parameters alone kept, so that ``(x < 1) &
+    (y > 0)`` next to 0 is ``y > 0``; ``None`` when a relation with ``z``
+    is not decided or a part with ``z`` is not a relation.
+    ``limit(Piecewise((sin(x)/x, (x < 1) & (y > 0) & (z > 0)), (x,
+    True)), x, 0)`` was 0, the limit of the last piece, for every ``y``
+    and ``z`` (sympy/sympy#32181 PC12)."""
+    from .logic import And, BooleanFalse, BooleanTrue, Not, Or, and_, false, not_, or_, true
+    from .relational import Relational
+    if isinstance(condition, (BooleanTrue, BooleanFalse)) or z not in condition.free_symbols:
+        return condition
+    if isinstance(condition, (And, Or, Not)):
+        parts: list[Boolean] = []
+        for a in condition.args:
+            if not isinstance(a, Boolean):
+                return None
+            near = _condition_near_with_parameters(a, z, z0, dir)
+            if near is None:
+                return None
+            parts.append(near)
+        if isinstance(condition, Not):
+            return not_(parts[0])
+        return and_(*parts) if isinstance(condition, And) else or_(*parts)
+    if isinstance(condition, Relational):
+        holds = _condition_near(condition, z, z0, dir)
+        if holds is None:
+            return None
+        return true if holds else false
+    return None
+
+
 def _cases_of_the_parameters(e: Expr, z: Symbol) -> Optional[Expr]:
     """``e`` as one ``Piecewise`` (``piecewise_fold``) when it has a
     ``Piecewise`` with ``z`` in its pieces and conditions on the
@@ -584,7 +618,7 @@ def _piecewise_near(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     and the limit with it too (``Piecewise((1, x < t), (2, True))`` next to
     0: 1 for ``t > 0``, 2 for ``t <= 0``, where the limit was 2)."""
     from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
-    from .logic import Boolean, BooleanTrue, true
+    from .logic import BooleanFalse, BooleanTrue
     rules: dict[Basic, Basic] = {}
 
     def visit(node: Basic) -> None:
@@ -601,19 +635,24 @@ def _piecewise_near(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
                         break
                     continue
                 try:
-                    holds = _condition_near(pair.cond, z, z0, dir)
+                    near = _condition_near_with_parameters(pair.cond, z, z0, dir)
                 except _SignNeeded as needed:
                     piece = _same_whatever_the_sign(e, node, z, z0, dir)
                     if piece is not None:
                         rules[node] = piece
                         return
                     raise UnknownSignError("Not sure of sign of %s" % (needed.expression,))
-                if holds is None:
+                if near is None:
                     break
-                if holds:
-                    pieces.append((pair.expr, true))
+                if isinstance(near, BooleanFalse):
+                    continue
+                pieces.append((pair.expr, near))
+                if isinstance(near, BooleanTrue):
                     decided = True
                     break
+            else:
+                # every condition decided next to z0, those on the parameters kept as cases
+                decided = bool(pieces)
             if decided:
                 rules[node] = piecewise(*pieces)
                 return
