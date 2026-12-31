@@ -1566,6 +1566,29 @@ pub fn antiderivative_integral(
     let Some(ready) = prepared(f, x, a, b, assumptions, late, known, step)? else {
         return Ok(None);
     };
+    let mut complex_integrand: bool = false;
+    if f.free_symbols().iter().all(|s| s == x)
+        && is_number(a)
+        && is_number(b)
+        && crate::integrals::branchcuts::complex_valued(f, x, a, b)?
+    {
+        // a complex integrand over a real range: the branch cuts of its
+        // antiderivative, crossed along the range, are found exactly and the
+        // antiderivative is made continuous (integration round 32, task CP1;
+        // the bugs: asinh(1 - 2*I) + asinh(1 + 2*I), about 2.94, for 1/sqrt(1 -
+        // (I*x + 2)**2) over (-1, 1), whose value is 0.3048, the cut of asinh
+        // at 0 missed; a finite value for the divergent -x/((x - 1)*sqrt(1 -
+        // I*x)) over (0, 1), the limit of atan at its branch point I taken
+        // finite). When that method declines, the cuts below are used, and the
+        // value must agree with the quadrature over the pieces (the piece of
+        // sqrt(x**3 - 2) over (0, 2**(1/3)) of the driver)
+        let value: Option<Basic> =
+            crate::integrals::branchcuts::continuous_definite_integral(f, x, a, b, Some(&ready), assumptions)?;
+        if let Some(value) = value {
+            return Ok(Some(ConditionalValue::new(value, crate::core::logic::true_())));
+        }
+        complex_integrand = true;
+    }
     let big_f: Basic = real_logarithms(&on_the_real_line(&ready, x, a, b)?, x)?;
     let Some(more) = cut_points(f, &big_f, x, a, b, assumptions)? else {
         return Ok(None);
@@ -1595,6 +1618,9 @@ pub fn antiderivative_integral(
         return Ok(None);
     }
     if not_real_number(&total)? && real_on_range(f, x, &bounds)? {
+        return Ok(None);
+    }
+    if complex_integrand && crate::integrals::branchcuts::quadrature_agrees(f, x, &bounds, &total) != Some(true) {
         return Ok(None);
     }
     Ok(Some(ConditionalValue::new(

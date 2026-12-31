@@ -10546,6 +10546,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "cancelled" => ad::cancelled_logarithms(&a[1], &a[2]).map_err(e)?,
                 // (on_the_real_line, F, x, a, b)
                 "on_the_real_line" => ad::on_the_real_line(&a[1], &a[2], &a[3], &a[4]).map_err(e)?,
+                "branchcuts" => crate::core_extra::branchcuts(&a[1..])?,
+                "symbolic_order" => crate::core_extra::symbolic_order(&a[1..])?,
                 _ => ad::real_logarithms(&a[1], &a[2]).map_err(e)?,
             }
         }
