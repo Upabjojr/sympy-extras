@@ -243,6 +243,44 @@ remove public functions. Breaking changes are listed here when they happen.
 - `constant_field(..., reduced=True)` reduces the radicals modulo their
   squares over several parameters too (the maps compare constants read at
   two points, which were not seen to be equal).
+### Integration round 32, task CR1 (residues: oscillatory products, moving poles, logarithms)
+
+- `residue_integral` (and through it `definite_integral`) integrates a
+  rational function times a product of `exp(I*k*x + c)`, `sin` and `cos` of
+  affine arguments and their powers, or sums of such products with
+  polynomial coefficients (`(1 - cos(x))/x**2`, `(x - sin(x))/x**3`), over
+  the real line, and over `(0, oo)` for an even integrand (new
+  `oscillatory_integral`): the product is a sum of exponentials, each
+  closed in its own half plane by Jordan's lemma.
+  Real poles are allowed where the whole integrand is regular, the line
+  indented above them (`sin(x)**2/x**2`, `sin(x)**3/x**3`, `sin(x)/(x - pi)`).
+  `exp(-I*x)*sin(x)/(x**2 + 1)` over the real line (Maxima's rtestint 61) is
+  `I*pi*(1 - exp(2))*exp(-2)/2`, where it stayed unevaluated after a minute.
+  A frequency of undecided sign gives its cases, joined into `sign` and
+  `Abs` (`sin(a*x)/x` over `(0, oo)` is `pi*sign(a)/2`, `cos(a*x)/(x**2 + 1)`
+  over the real line `pi*exp(-Abs(a))`), and a parameter of a frequency not
+  known to be real gets the condition `Contains(a, Reals)`.
+- New `crossing_poles_integral`: a rational function whose poles move
+  between the half planes with the parameters, complex parameters included,
+  gets one case per sign of the imaginary parts of its poles; trigonometric
+  and hyperbolic functions of the parameters are written through
+  `exp(I*a)` so that the denominator splits over `QQ(I)`.
+  `x**2/(x**4 + 2*x**2*cos(2*a) + 1)` over `(0, oo)` (holpy's
+  partialFraction03) is `pi/(4*cos(a))` for `cos(re(a)) > 0` and its
+  negative for `cos(re(a)) < 0`, where it had no answer.
+- `log(x)**n` times a rational function over `(0, oo)`: `0` when `x -> 1/x`
+  maps the integrand to minus itself and the denominator is proved to have
+  no root on `[0, oo)` (`log(x)/(x**2 - b*x + 1)` under `-2 < b < 2`, holpy's
+  euler_log_sin05, unevaluated before), otherwise the keyhole with
+  `log(z)**(n + 1)` (a triangular system, no limit in an exponent), the
+  logarithms of parametric poles written with `acos`
+  (`log(x)**2/(x**2 - b*x + 1)` is
+  `2*(acos(b/2)**2 - 3*pi*acos(b/2) + 2*pi**2)*acos(b/2)/(3*sqrt(4 - b**2))`).
+- Fixed: a pole placed at a sample of the parameters is kept only when no
+  pole can reach the path for any value allowed by the assumptions (a
+  convex region, proved with `satisfiable`): `residue_integral(1/(x**2 -
+  b*x + 1), x, 0, oo, [b > -2, b < 3])` was a value for every `b`, although
+  the integral diverges for `b >= 2`.
 
 ### Changed (Schanuel's conjecture assumed by default)
 
