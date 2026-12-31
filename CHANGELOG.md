@@ -8,6 +8,42 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32181, group A)
+
+- `simplify` of a `Piecewise` kept the lower bound of an open interval only
+  when the pieces before covered its end point, not everything below it:
+  `Piecewise((0, (x >= 0) & (x <= 1)), (x, (x > 1) & (x < 2)), (5, True))`
+  became `Piecewise((0, ...), (x, x < 2), (5, True))`, `-1` at `x = -1` for
+  `5` (PC1).
+- `simplify` of a `Piecewise` no longer substitutes an equation
+  `Eq(f(x), c)` of a condition under an integral, sum, derivative, `Subs` or
+  limit binding `x` (`Integral(f(x), (x, 0, 1))` became `Integral(0, ...)`),
+  leaves a pair as it is when the substitution makes another relation
+  invalid (an invalid comparison of `zoo` or `I` was raised), handles an
+  equation which the substitution makes `False` (the port dropped it and
+  raised `IndexError`), and `Derivative(f(x), x).equals(0)` no longer raises
+  (PC2, PC14; see "Equations of a condition in `simplify` of a `Piecewise`"
+  in `docs/conventions.md`).
+- `piecewise_fold(..., evaluate=None)` keeps each repeated condition in the
+  place of its first pair (a later pair could overtake it: `2` at
+  `x = -5` for `1`), and `evaluate=False` keeps the raw pairs of the inner
+  `Piecewise` too (PC3, PC18). `piecewise_fold` of a `Piecewise` kept inside
+  an integral by its variable, within another `Piecewise`, recursed without
+  end.
+- `rewrite(KroneckerDelta)` of a `Piecewise` is refused when a value may be
+  singular where it is not chosen (`nan` at `x = 0` for
+  `Piecewise((1/x, Ne(x, 0)), (0, True))`; PC7). `rewrite(ITE)` passes over a
+  condition without symbols when a default pair is given (PC11).
+- `limit` of a `Piecewise` whose condition mixes the variable with relations
+  of the parameters reads it relation by relation, the parameters' kept as
+  cases: the limit at 0 of `Piecewise((sin(x)/x, (x < 1) & (y > 0)), (x,
+  True))` was `0` for every `y`; its leading term raises
+  `NotImplementedError` instead of passing over the condition (PC12).
+- The definite integral of a `Piecewise` with a `Contains` condition decided
+  it at the midpoint of the range for all of it:
+  `Piecewise((1, Contains(x, Interval(0, 1))), (0, True))` over `(0, 2)` was
+  `2`; it is `1` (PC13).
+
 ### Fixed (known bugs, batch 38)
 
 - The series of a logarithm of a quotient with floating point coefficients

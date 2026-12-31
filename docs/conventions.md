@@ -193,6 +193,8 @@ function (see AGENTS.md).
 | [Steps and point masses in linear ODEs](#steps-and-point-masses-in-linear-odes) | `x` real, the solution in the sense of distributions, in the family of the right-hand side | `step_form(...).as_piecewise()` |
 | [The Laplace transform method](#the-laplace-transform-method) | initial values at `0-`, the solution on `t > 0`, cases at the real values of the parameters where the generic solution is undefined | `solve_ode` for the whole line |
 | [`piecewise_fold` and bound variables](#piecewise_fold-and-bound-variables) | a condition on a bound variable stays inside | none |
+| [Equations of a condition in `simplify` of a `Piecewise`](#equations-of-a-condition-in-simplify-of-a-piecewise) | substituted at the point of the condition only: not under an integral, sum, derivative, `Subs` or limit binding their symbols; the pair as it is when a relation becomes invalid | substitute by hand |
+| [`rewrite(KroneckerDelta)` of a `Piecewise`](#rewritekroneckerdelta-of-a-piecewise) | refused unless every value is finite everywhere by its form | none |
 | [Implicit solutions of first order equations](#implicit-solutions-made-explicit) | explicit when every branch solves the equation wherever it is real (both real branches of `LambertW`, the relation kept when the branch -1 cannot be checked; no translates by a period); `asin(y) = C1 + x` stays implicit | `solve_ode(..., explicit=False)`, `dsolve_first_order`: the relation |
 | [Singular solutions of first order equations](#singular-solutions-of-equations-of-higher-degree) | listed after the general solutions, when real somewhere and no member of a family | the first solution only |
 | [Bernoulli's equation with a fractional power](#bernoullis-equation-with-a-fractional-power) | the relation `y**(1 - n) = v` | `y = v**(1/(1 - n))` where `v` is on the branch |
@@ -673,7 +675,16 @@ A `Piecewise` is replaced by the piece which holds next to the point. When
 that piece depends on the sign of an expression of the parameters, and the
 limit with it, `UnknownSignError` is raised, as for a power of unknown
 sign, and `cases=True` splits it. Conditions in the parameters only keep
-their cases, with the limit of each piece.
+their cases, with the limit of each piece. A condition which mixes the
+variable with relations of the parameters is read relation by relation:
+those with the variable decided next to the point, the others kept as
+cases (`(x < 1) & (r > 0)` next to 0 is `r > 0`; the limit of
+`Piecewise((sin(x)/x, (x < 1) & (r > 0)), (x, True))` at 0 was 0, the
+limit of the last piece, for every `r`, sympy/sympy#32181 PC12). The
+leading term of such a `Piecewise`, and so its `series` through a
+product, raises `NotImplementedError` instead: SymPy's rule takes the
+truth of each condition at the point and passed over one which the
+parameters decide there as false.
 
 A function whose argument tends with real parameters to a real point from
 off the real axis may meet its cut there for some values of them: the value
@@ -700,6 +711,8 @@ Limit(Sum(1/(j**j + x), (j, 1, oo)), x, 0, dir='+')
 Piecewise((1, r > 0), (2, True))
 >>> limit(Piecewise((x, Eq(r, 0)), (sin(x)/x, True)), x, 0)
 Piecewise((0, Eq(r, 0)), (1, True))
+>>> limit(Piecewise((sin(x)/x, (x < 1) & (r > 0)), (x, True)), x, 0)
+Piecewise((1, r > 0), (0, True))
 >>> limit(floor(x + r), x, 0, '-'), limit(x**r, x, oo, cases=True)
 (ceiling(r) - 1, Piecewise((oo, r > 0), (1, Eq(r, 0)), (0, r < 0)))
 >>> limit(log(r + I*x), x, 0, '-')
@@ -7649,6 +7662,62 @@ at 1.
 >>> from sympy_extras.integrals.integral import Integral
 >>> piecewise_fold(Integral(Piecewise((exp(x), x < 1), (0, True)), x, Integer(0), Integer(2))).doit()
 -1 + E
+
+```
+
+### Equations of a condition in `simplify` of a `Piecewise`
+
+`simplify` of a `Piecewise` substitutes an equation `Eq(lhs, rhs)` of a
+condition into the expression of its pair and into the other relations of
+the condition (SymPy's `_piecewise_simplify_eq_and`). The equation holds at
+the point where the condition is read: `Eq(f(x), 0)` says that `f`
+vanishes at `x`, not on a range of `x` nor next to it. An applied
+function or a derivative is therefore not replaced inside an integral,
+sum, product, derivative, `Subs` or limit which binds one of its
+symbols: SymPy turns `Piecewise((Integral(f(x), (x, 0, 1)), Eq(f(x), 0)),
+(1, True))` into one with `Integral(0, (x, 0, 1))`, which is 0 for `f(t)
+= t - 2` at `x = 2` where the integral is `-3/2`, and
+`Derivative(f(x), x)` under the same condition into `Derivative(0, x)`
+(sympy/sympy#32181 PC2). A symbol on the left is replaced as `subs` does,
+which already leaves a bound symbol alone and takes a derivative at the
+point (`Subs(Derivative(f(x), x), x, 0)` under `Eq(x, 0)`).
+
+When the substitution makes another relation of the condition invalid
+(`1/f(x) > 1` under `Eq(f(x), 0)`, `sqrt(x) < y` under `Eq(x, -1)`), the
+pair is left as it is rather than decided false (SymPy raises an invalid
+comparison, sympy/sympy#32181 PC14).
+
+```python
+>>> from sympy_extras.core import Eq, Function
+>>> from sympy_extras.simplify.simplify import simplify
+>>> f = Function('f')
+>>> simplify(Piecewise((Integral(f(x), x, Integer(0), Integer(1)) + x*f(x), Eq(f(x), 0)), (1, True)))
+Piecewise((Integral(f(x), (x, 0, 1)), Eq(f(x), 0)), (1, True))
+>>> simplify(Piecewise((1, Eq(f(x), 0) & (1/f(x) > 1)), (2, True)))
+Piecewise((1, Eq(f(x), 0) & (1/f(x) > 1)), (2, True))
+
+```
+
+### `rewrite(KroneckerDelta)` of a `Piecewise`
+
+SymPy rewrites a `Piecewise` whose conditions are equations and
+inequations as `k*value + (1 - k)*rest` with `k` a `KroneckerDelta`, which
+takes every value at every point: where a value is singular but not
+chosen, `0*zoo` is `nan`. `Piecewise((1/x, Ne(x, 0)), (0, True))` became
+`(1 - KroneckerDelta(0, x))/x`, `nan` at `x = 0` where the `Piecewise` is
+0 (sympy/sympy#32181 PC7). The rewrite is made here only when every value
+is finite at every finite point by its form (polynomials, `exp`, `sin`,
+`cos`, `Abs`, ...; see `_finite_everywhere` in
+`sympy_extras/functions/_rewrites_misc.py`), and the `Piecewise` is left
+as it is otherwise.
+
+```python
+>>> from sympy_extras.core import Ne
+>>> from sympy_extras.functions import KroneckerDeltaNode
+>>> Piecewise((1/x, Ne(x, 0)), (0, True)).rewrite(KroneckerDeltaNode)
+Piecewise((1/x, Ne(x, 0)), (0, True))
+>>> Piecewise((x**2, Eq(x, 1)), (0, True)).rewrite(KroneckerDeltaNode)
+x**2*KroneckerDelta(1, x)
 
 ```
 
