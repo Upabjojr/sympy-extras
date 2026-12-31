@@ -39,6 +39,7 @@ function (see AGENTS.md).
 | [Hypergeometric sums in factorials and binomials](#hypergeometric-sums-in-factorials-and-binomials) | factorials and binomials of integers known nonnegative, gamma elsewhere | `.rewrite(Gamma)` |
 | [Terminating hypergeometric series at numbers](#hypergeometric-sums-in-factorials-and-binomials) | their rational value | `Hyper(ap, bq, z)` (the node) |
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
+| [Principal values](#principal-values-a-decision-still-to-be-made) | not taken by default: an integral with infinities of both signs at a pole, or at the two ends of the line, stays unevaluated (decision still open) | `cauchy_principal_value`, `principal_value=True` |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
 | [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
@@ -1480,6 +1481,71 @@ silently.
 (oo, Integral(1/x, (x, -1, 1)))
 
 ```
+
+### Principal values (a decision still to be made)
+
+An integral which diverges at a pole inside the range with infinities of both
+signs (`1/x` over `(-1, 1)`, `cos(a*x)/(b**2 - x**2)` over the line), or at
+the two ends of the real line (`1/x`, `sin(x)**2/x` over the line), is left
+unevaluated by `definite_integral`. Its Cauchy principal value is opt-in:
+`cauchy_principal_value(f, x, a, b, assumptions)` in
+`sympy_extras.integrals.principalvalues`, and `definite_integral(...,
+principal_value=True)`. The principal value is the limit of the integral with
+symmetric holes `(p - epsilon, p + epsilon)` around the poles `p` inside the
+range, and over the whole real line the limit of the integral over `(-R, R)`;
+it is the integral itself where that converges. Some choices in it:
+
+- the symmetric limit at infinity is taken over the whole line only: over a
+  half line an integral which diverges at its infinite end has no principal
+  value (`1/(x + 1)` over `(0, oo)` is refused);
+- a pole at an end of the range has none (`1/x` over `(0, 1)`), nor a pole
+  with a term of even order (`1/x**2` over `(-1, 1)`, which diverges to `oo`:
+  `finite_part=True` gives Hadamard's finite part); a pole with terms of odd
+  orders only has one (`1/x**3` over `(-1, 2)` is `3/8`);
+- the path between two finite ends which are not real is the straight
+  segment, the holes symmetric along it (`1/(x - a)` over `(a - 1, a + 1)` is
+  `0` for every complex `a`);
+- the values of the parameters at which two poles meet are excluded by the
+  condition (`1/(x**2 - b**2)` over the line is `0` for real `b != 0`, and
+  has no principal value at `b = 0`); a frequency `c*s` of a real `s` of
+  unknown sign gives the cases `Eq(s, 0)`, `s > 0`, `s < 0`.
+
+```python
+>>> from sympy_extras.core import symbols, oo, Integer, I
+>>> from sympy_extras.functions import cos, exp, sin
+>>> from sympy_extras.integrals.principalvalues import cauchy_principal_value
+>>> px = symbols('x')
+>>> pa, pb = symbols('a b', positive=True)
+>>> cauchy_principal_value(1/px, px, -oo, oo)
+ConditionalValue(0)
+>>> cauchy_principal_value(exp(I*px)*sin(px)/px, px, -oo, oo)
+ConditionalValue(pi/2)
+>>> cauchy_principal_value(cos(pa*px)/(pb**2 - px**2), px, -oo, oo)
+ConditionalValue(pi*sin(a*b)/b)
+>>> cauchy_principal_value(1/px**2, px, Integer(-1), Integer(1)) is None
+True
+
+```
+
+The choice of the default is still open (integration round 32). The
+alternatives:
+
+1. as now: unevaluated by default, the principal value on request. A value
+   is never given to a divergent integral without being asked for, as in
+   Mathematica (`PrincipalValue -> False` by default);
+2. the principal value by default, as Maxima's `integrate` returns it (with
+   a message "Principal Value"): convenient for the classical tables, but a
+   divergent integral then has a value, and a user who adds two such
+   integrals, or changes the variable non-linearly, gets wrong results
+   without a warning;
+3. an explicit verdict that the integral diverges by default (the work of
+   the divergence verdicts of the same round), the principal value on
+   request.
+
+The recommendation is the first or the third: the principal value is a
+regularisation, which depends on the choice of the symmetric holes (the
+holes `(-epsilon, 2*epsilon)` give `-log(2)` for `1/x` over `(-1, 1)`, not
+`0`), so it should be asked for by name.
 
 ### Divergent integrals over regions
 
