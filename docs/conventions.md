@@ -39,6 +39,7 @@ function (see AGENTS.md).
 | [Hypergeometric sums in factorials and binomials](#hypergeometric-sums-in-factorials-and-binomials) | factorials and binomials of integers known nonnegative, gamma elsewhere | `.rewrite(Gamma)` |
 | [Terminating hypergeometric series at numbers](#hypergeometric-sums-in-factorials-and-binomials) | their rational value | `Hyper(ap, bq, z)` (the node) |
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
+| [Proved divergence verdicts](#proved-divergence-verdicts) | the integral unevaluated, the proof from `integral_divergence` (decision pending) | an explicit divergence result (proposed) |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
 | [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
@@ -1480,6 +1481,59 @@ silently.
 (oo, Integral(1/x, (x, -1, 1)))
 
 ```
+
+### Proved divergence verdicts
+
+`definite_integral` returns a divergent integral unevaluated unless it
+diverges with one sign (above). Whether an unevaluated integral diverges
+or was not found is told by `integral_divergence` (module
+`integrals.divergence`), a separate function which proves divergence and
+says why, or gives `None`; it never calls a convergent integral divergent.
+The verdict has the point and the side where the integral diverges, the
+kind (`'singularity'`: a point of the range where the integrand is not
+integrable; `'growth'`: an infinite end where it does not decay fast
+enough; `'oscillation'`: an infinite end where it oscillates without
+decaying) and the condition on the parameters under which the proof holds.
+
+```python
+>>> from sympy_extras.core import oo, symbols
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> from sympy_extras.integrals.divergence import integral_divergence
+>>> vx, va, vb = symbols('x a b')
+>>> definite_integral(cos(vx), (vx, 0, oo))
+Integral(cos(x), (x, 0, oo))
+>>> integral_divergence(cos(vx), (vx, 0, oo))
+Divergence(oscillation at oo: the integrand is periodic with period 2*pi and not zero)
+>>> integral_divergence(va*sin(vx) + vb*cos(vx), (vx, -oo, 1)).condition
+Ne(a, 0) | Ne(b, 0)
+>>> integral_divergence(sin(vx)/vx, (vx, 0, oo)) is None
+True
+
+```
+
+The conditions are sufficient: the integral diverges wherever the condition
+holds. They are exact where the integrand near the point is a sum of
+exponentials `exp(lam*u)` with algebraic-logarithmic amplitudes, the
+equality of two `lam` and the vanishing of a leading coefficient which is
+not a constant factor excepted (`exp(-u*v)*exp(a*b*u)*cosh(a*u)` gets the
+condition `Ne(a, 0)` with its others, although at `a = 0` the integral
+diverges for `re(v) <= 0`).
+
+**A decision for the maintainer** (integration round 32): keep returning
+the unevaluated integral and offer the verdict (the behaviour now), or
+return an explicit divergence result. The second would put the verdict
+into `definite_integral` where every method has failed: at its last
+`return Integral(f_, x, a, b)` (no value found) a verdict without
+condition would give the result, and one with a condition `C` would give
+`Piecewise((result, C), (Integral(...), True))`; the cells of the
+parameters in which no value was found (`_with_open_cases`) would get the
+result where `divergence_condition` holds. The result could be `nan`
+(SymPy's `integrate(1/x, (x, -1, 1))`; but `nan` marks a failed value
+inside the driver, so it can only be put in at the end) or a node of its
+own. `oo` and `-oo` stay for the integrals which diverge with one sign.
+The verdict costs at most half the time limit and comes after the
+methods, so that it never replaces a value or a signed infinity.
 
 ### Divergent integrals over regions
 

@@ -8,6 +8,31 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (integration round 32, task DV)
+
+- New module `integrals.divergence`: `integral_divergence(f, (x, a, b),
+  assumptions)` proves that a definite integral diverges and says where and
+  how, a `Divergence` with the point, the side, the kind (`'singularity'`,
+  `'growth'` or `'oscillation'`), the condition on the parameters under
+  which the proof holds and the leading behaviour; `None` when no proof is
+  found, never for a convergent integral (`sin(x)/x` over `(0, oo)`).
+  `divergences` lists every point found, `local_divergence` looks at one,
+  `divergence_condition` joins the conditions. The proof: each point is
+  moved to a tail `Integral(g(u), (u, U, oo))`, `g` written as a sum of
+  `exp(lam*u)*R(u)`, and a term with `re(lam) > 0`, an oscillating one with
+  an amplitude which does not decay, or a non-oscillating one of order at
+  least `1/u` makes the integral diverge (Cauchy's criterion); periodic
+  integrands which are not zero, and comparisons of the real and imaginary
+  parts with `1/u` and `1/(u*log(u))` by Gruntz's limits, cover the rest.
+  `cos(x)` and `a*sin(y) + b*cos(y)` (unless `a = b = 0`) over half lines,
+  `x**2*sin(x)**2/(x**2 + 1)` and `exp(I*x)*sin(x)/x` over the line,
+  `exp(-u*v)*cosh(7*u)` for `re(v) <= 7`, `(x - a)**(-2)` over `(a - 1, a +
+  1)`, `1/(sin(z) + cos(2*z))` over `(-1, 1)`, `atan(tan(z))` over `(0, oo)`:
+  the divergent integrals of the census of round 32. `definite_integral` is
+  unchanged (it still returns them unevaluated): returning an explicit
+  divergence result instead is a decision left to the maintainer, described
+  in `docs/conventions.md` ("Proved divergence verdicts").
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

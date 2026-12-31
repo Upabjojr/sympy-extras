@@ -149,7 +149,7 @@ from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import diff, expand, expand_log
 from sympy_extras.core.limits import limit
-from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, or_, to_boolean, true
+from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, or_, false, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.numbers import Float, I, Integer, Rational, nan, number_from_fraction, oo, pi, zoo
@@ -478,6 +478,33 @@ def _exponential_terms(g: Expr, u: Symbol) -> Optional[list[tuple[Expr, Expr]]]:
     return terms
 
 
+def _not_zero(e: Expr) -> Boolean:
+    """``Ne(e, 0)`` without the factors which are never zero: numbers proved
+    not zero, exponentials, and powers of such numbers (``2**n``); a factor
+    with an integer exponent becomes its base (``Ne(b, 0)`` for ``1/b``,
+    where the term is not defined); ``false`` when a factor is a number not
+    proved to be different from 0, since ``Ne`` would decide it by a
+    numerical value."""
+    statements: list[Boolean] = []
+    for factor in Mul.make_args(e):
+        base = factor
+        while isinstance(base, Pow) and isinstance(base.exp, Integer) and base.exp != S.Zero:
+            # a negative power: zero nowhere, infinite where its base is 0
+            base = base.base
+        if isinstance(base, Exp):
+            continue
+        number = base.base if isinstance(base, Pow) and base.base.is_number else base
+        if number.is_number:
+            value = reliable_complex(number, 20)
+            if value is None or value == 0:
+                # a number not proved to be zero or not: the statement is
+                # not trusted (false keeps every use of it on the safe side)
+                return false
+            continue
+        statements.append(ne(base, 0))
+    return and_(*statements)
+
+
 def _amplitude(lam: Expr, R: Expr, u: Symbol, assumptions: Assumptions) -> Optional[_Term]:
     """The leading term of ``R`` at ``u = oo``, with the statements under
     which it is the leading term."""
@@ -505,7 +532,7 @@ def _amplitude(lam: Expr, R: Expr, u: Symbol, assumptions: Assumptions) -> Optio
         # the leading term computed is the leading term where neither its
         # numerator nor its denominator vanishes, and its exponent is defined
         exponent_denominator = together(found[1]).as_numer_denom()[1]
-        valid = and_(ne(numerator, 0), ne(denominator, 0), ne(exponent_denominator, 0))
+        valid = and_(_not_zero(numerator), _not_zero(denominator), _not_zero(exponent_denominator))
     c, p, k = coefficient, found[1], found[2]
     if p.is_number and not isinstance(re(p), Rational):
         # an exponent whose real part is not a rational number: its
@@ -715,7 +742,7 @@ def _exponential_verdict(g: Expr, u: Symbol, assumptions: Assumptions,
                 continue
             statements.append(ne(difference, 0))
     statements.extend(term.valid for term in amplitudes)
-    bad = [_replaced_boolean(and_(ne(term.coefficient, 0), _bad(term)), restore) for term in amplitudes]
+    bad = [_replaced_boolean(and_(_not_zero(term.coefficient), _bad(term)), restore) for term in amplitudes]
     trigonometric = _trigonometric_condition(g, u, terms)
     if trigonometric is not None:
         condition = _simplified(_replaced_boolean(trigonometric, restore), assumptions)
