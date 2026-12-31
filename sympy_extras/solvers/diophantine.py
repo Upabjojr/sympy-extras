@@ -25,8 +25,12 @@ polynomial, solves each factor according to its type
   ``k, p, q`` (SymPy returns one family, which misses solutions: ``(3, 4,
   5)`` of ``x**2 + y**2 = z**2``); a form of determinant 0 (irreducible,
   so anisotropic on a plane) has the multiples of its kernel only;
-* ``general_pythagorean``: ``a1**2*x1**2 + ... = an**2*xn**2``, SymPy's
-  family, which covers every solution up to a rational factor;
+* ``general_pythagorean``: ``a1**2*x1**2 + ... = an**2*xn**2``: in four
+  unknowns the complete families of the quaternary cones of
+  :mod:`~sympy_extras.solvers.diophantine_quadratic`; in five or more
+  ``NotImplementedError`` (SymPy's family, still given by
+  :func:`diop_general_pythagorean`, covers every solution up to a
+  rational factor only: ``(1, 2, 2, 3)`` is not one of its values);
 * ``general_sum_of_squares`` and ``general_sum_of_even_powers``: the
   representations of ``k`` by nonnegative values in increasing order, the
   others by ``permute=True`` (with the zeros, which SymPy forgets for the
@@ -65,10 +69,9 @@ Behaviour decisions (also in ``docs/conventions.md``):
   keeps them (``x`` odd in ``x**4 + y**4 = 97``: ``(3, 2)``, where SymPy
   found nothing); a family is removed only when one of its values
   contradicts them for every value of the parameters (its sign), and is
-  otherwise kept whole: it may have instances which do not satisfy them;
-  the general Pythagorean family, complete up to a rational factor only,
-  is replaced by a change of sign of it which keeps them (``d < 0`` in
-  ``a**2 + b**2 + c**2 = d**2``);
+  otherwise kept whole: it may have instances which do not satisfy them
+  (the families of a cone have a free sign: ``d < 0`` in ``a**2 + b**2 +
+  c**2 = d**2`` keeps them);
 * an equation without unknowns (``x - x``, an unevaluated ``Eq(x, x)``)
   has the empty set, as in SymPy; a Boolean (``eq(x, x)``, which is
   ``True``) or an inequality raises ``TypeError``;
@@ -1328,7 +1331,11 @@ def _solve_general_pythagorean(eq: DiophantineEquation, param: Symbol) -> set[So
 def diop_general_pythagorean(eq: ExprLike, param: Optional[Symbol] = None) -> Solution:
     """SymPy's family of solutions of ``a1**2*x1**2 + ... + a(n-1)**2*x(n-1)**2
     = an**2*xn**2`` in the parameters ``m1, m2, ...``; it covers every
-    solution up to a rational factor.
+    solution up to a rational factor only (not ``(1, 2, 2, 3)`` of ``a**2 +
+    b**2 + c**2 = d**2``, whose values ``2*m1*m3, 2*m2*m3`` are even), so
+    that :func:`diophantine` does not return it: see
+    :mod:`~sympy_extras.solvers.diophantine_quadratic` for the complete
+    families in four unknowns.
 
     Examples
     ========

@@ -150,6 +150,31 @@ remove public functions. Breaking changes are listed here when they happen.
   x y`, Sneddon's `x y p + p q + q y = y u`), integrates `du = p dx + q dy`
   by Mayer's method when `p, q` depend on `u` (`x p**2 + y q**2 = u`), and
   no longer takes minutes on `p**2 + q**2 = u**2`.
+### Solvers round, task DQ (quadratic Diophantine equations)
+
+- `diophantine` solves every quadratic cone in four unknowns (a form that
+  vanishes at its rational centre, diagonal or not, with content, shifted
+  by a linear part): a finite set of families in `p, q, r, s` (and `k`)
+  that together give every integer solution, or `{(0, 0, 0, 0)}` (or the
+  centre) when the form is anisotropic; any class number of the binary
+  form left by a hyperbolic plane (`x**2 + y**2 + z**2 = 5*w**2`, class
+  number 2: six families). `x*y - z*w` is
+  `{(p*r, p*s, q*r, q*s)}`; `x**2 + y**2 - z**2 - w**2` and
+  `x**2 + y**2 + z**2 - w**2` are two families each. These used to raise
+  `NotImplementedError` (non-diagonal and mixed-sign forms) or, for the
+  general Pythagorean kind, return SymPy's family, which misses
+  `(1, 2, 2, 3)` and all the solutions that are not its values.
+  Method: a primitive zero, a unimodular basis that makes the form
+  `u*W - S(y3, y4)`, then the four-number lemma (square discriminant) or
+  the Gaussian-integer lemma in a maximal order of class number one, or
+  its version with ideals and one representative of each ideal class, and
+  the classes of the parameters that give integers grouped into lattices.
+- General Pythagorean equations in five or more unknowns now raise
+  `NotImplementedError` (SymPy's family is not complete);
+  `diop_general_pythagorean` still returns it on request.
+- Not done: cones in five or more unknowns and indefinite non-cones in
+  three or more unknowns are still refused; quadratic equations with
+  parameters in the coefficients (every symbol is an unknown).
 
 ### Changed (Schanuel's conjecture assumed by default)
 

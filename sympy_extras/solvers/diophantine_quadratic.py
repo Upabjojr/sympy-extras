@@ -32,6 +32,39 @@ polynomial families, and proves that there is none where it can:
      (:func:`~sympy_extras.solvers.conics.cone_families`) with ``u = -D*x0``
      modulo ``D``: the classes of ``(k, p, q)`` modulo ``D`` where this
      holds are listed, each a polynomial family.
+
+     In four unknowns (task DQ of the solvers round) a primitive zero
+     ``P`` of ``Q`` (a small one, or one of a hyperplane section, a conic:
+     :func:`~sympy_extras.solvers.conics.cone_point`) is the first vector
+     of a unimodular basis on which ``Q = g*y1*y2 + c*y2**2 + y2*(m3*y3 +
+     m4*y4) + R(y3, y4)``, so that ``Q = 0`` is ``u*W = S(y3, y4)`` with
+     ``u = y2``, ``W = g*y1 + c*y2 + m3*y3 + m4*y4``, ``S = -R``. When the
+     discriminant of ``S`` is a square, ``S = r0*L1*L2`` and the solutions
+     are ``u = d1*p*r``, ``W = (r0/d1)*q*s``, ``L1 = p*s``, ``L2 = q*r``
+     for the divisors ``d1`` of ``r0`` (every rank-one matrix of integers
+     is a column times a row; ``d1 = gcd(u, r0)``). Otherwise, when the
+     primitive part of ``S`` is the norm form of an order inside a
+     maximal order ``O`` of class number 1 (Gaussian integers for
+     ``x**2 + y**2 + z**2 = w**2``), they are ``u = d1*k*N(alpha)``, ``W =
+     (r1/d1)*k*N(beta)``, ``y3 + y4*w = k*alpha*beta`` (``alpha = p +
+     q*w0``, ``beta = r + s*w0`` in ``O``: in a principal ideal domain
+     ``gcd(u, gamma)`` has the norm ``u`` when ``u``, ``W`` and ``gamma``
+     have no common factor). The coordinates are then polynomials with
+     rational coefficients in the parameters, integers on some classes of
+     them modulo the common denominator only: the classes are listed (the
+     factor ``k`` by linear congruences) and grouped into lattices, a
+     family each. For the other binary forms (class number above 1, or
+     not a principal form) the same holds with ideals: ``gamma`` generates
+     ``I*J`` (``I`` the ideal of ``O`` of the form, ``J`` integral of norm
+     ``|u*W|``), ``J = k*A*B`` with ``N(A) = |u|``, and for each class
+     representative ``A0`` (an ideal of norm up to Minkowski's bound)
+     ``gamma = k*alpha*beta/N(A0)`` with ``alpha`` in ``A0`` and ``beta``
+     in ``I*conj(A0)`` (see :func:`_ideal_parametrizations`): ``u =
+     d1*k*N(alpha)/N(A0)``, plus the families with ``u*W = 0``. Only the
+     cones in five unknowns or more raise ``NotImplementedError`` (SymPy's
+     general Pythagorean family covers their solutions up to a rational
+     factor only), and so does a cone whose zero is not found or whose
+     families are too many.
    * otherwise (``m != 0``, indefinite) the integer points are infinitely
      many when there is one, and no finite union of polynomial families
      of this kind describes them in general (``x*y + y*z + z*x = 1`` is
@@ -97,8 +130,9 @@ References
 from __future__ import annotations
 
 from fractions import Fraction
+from functools import lru_cache
 from itertools import product
-from math import gcd, isqrt, lcm
+from math import comb, gcd, isqrt, lcm
 from typing import Final, Optional, Sequence, Union
 
 from sympy_extras.core.add import add
@@ -108,14 +142,15 @@ from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import Integer, number_from_fraction
 from sympy_extras.core.power import pow as power
 from sympy_extras.core.symbol import Symbol
-from sympy_extras.ntheory.factor_ import factorint
-from sympy_extras.ntheory.quadratic_forms import (form_anisotropic_place, rational_diagonalization,
-                                                  represents_rationally)
-from sympy_extras.solvers.conics import cone_families
-from sympy_extras.solvers.diophantine import (GENERAL_PYTHAGOREAN, GENERAL_SUM_OF_SQUARES,
+from sympy_extras.ntheory.factor_ import divisors, factorint
+from sympy_extras.ntheory.quadratic_forms import (BinaryQuadraticForm, Matrix2, class_number, form_anisotropic_place,
+                                                  rational_diagonalization, represents_rationally)
+from sympy_extras.solvers.conics import cone_families, cone_point
+from sympy_extras.solvers.diophantine import (GENERAL_SUM_OF_SQUARES,
                                               HOMOGENEOUS_TERNARY_QUADRATIC, HOMOGENEOUS_TERNARY_QUADRATIC_NORMAL,
                                               DiophantineEquation, Solution, _binary_quadratic,
                                               _solve_ternary_quadratic)
+from sympy_extras.solvers.integers import hermite_normal_form_with_transform
 
 __all__ = ['handles_quadratic', 'solve_quadratic', 'local_obstruction', 'integer_points', 'quadratic_point',
            'rational_parametrization']
@@ -270,7 +305,7 @@ def handles_quadratic(eq: DiophantineEquation) -> bool:
     """Whether :func:`solve_quadratic` is the solver of the equation: a
     quadratic in three or more unknowns other than a sum of squares or
     SymPy's general Pythagorean equation."""
-    return eq.total_degree == 2 and eq.dimension >= 3 and eq.kind not in (GENERAL_SUM_OF_SQUARES, GENERAL_PYTHAGOREAN)
+    return eq.total_degree == 2 and eq.dimension >= 3 and eq.kind != GENERAL_SUM_OF_SQUARES
 
 
 def solve_quadratic(eq: DiophantineEquation, param: Symbol) -> set[Solution]:
@@ -422,6 +457,8 @@ def _nondegenerate(A: _Matrix, b: list[int], c: int, names: _Names, eq: Diophant
             return vertex
         if n == 3:
             return _shifted_cone(A, x0, names)
+        if n == 4:
+            return _quaternary_cone(A, x0, names)
         raise NotImplementedError('%s = 0 is a cone in %d unknowns: no solver for its integer points'
                                   % (eq.equation, n))
     # Q(x - x0) = m with Q(v) = v^t*A*v/2: no rational solution, or no p-adic integral one
@@ -556,6 +593,825 @@ def _shifted_cone(A: _Matrix, x0: list[Fraction], names: _Names) -> list[Solutio
             result.append(tuple(point))
             if D == 1:
                 break
+    return result
+
+
+# ---------------------------------------------------------------------------
+# cones in four unknowns
+
+#: a polynomial with rational coefficients in the parameters of a family: the coefficient of each vector of
+#: exponents
+_Polynomial = dict[tuple[int, ...], Fraction]
+#: classes of the parameters of a family: the residue and the modulus of each parameter
+_Classes = tuple[tuple[int, ...], tuple[int, ...]]
+
+#: the largest number of classes of the parameters which are enumerated
+_PARAMETER_CLASSES: Final = 300000
+#: the hyperplane sections tried in the search of a zero of a quaternary form
+_SECTIONS: Final = 400
+
+
+def _constant(c: Union[int, Fraction], n: int) -> _Polynomial:
+    return {(0,)*n: Fraction(c)} if c else {}
+
+
+def _variable(i: int, n: int) -> _Polynomial:
+    return {tuple(int(j == i) for j in range(n)): Fraction(1)}
+
+
+def _plus(*terms: _Polynomial) -> _Polynomial:
+    result: _Polynomial = {}
+    for p in terms:
+        for m, c in p.items():
+            v = result.get(m, Fraction(0)) + c
+            if v:
+                result[m] = v
+            else:
+                result.pop(m, None)
+    return result
+
+
+def _times(*factors: _Polynomial) -> _Polynomial:
+    result: _Polynomial = {}
+    if not factors:
+        return result
+    result = factors[0]
+    for q in factors[1:]:
+        product_: _Polynomial = {}
+        for m1, c1 in result.items():
+            for m2, c2 in q.items():
+                m = tuple(a + b for a, b in zip(m1, m2))
+                v = product_.get(m, Fraction(0)) + c1*c2
+                if v:
+                    product_[m] = v
+                else:
+                    product_.pop(m, None)
+        result = product_
+    return result
+
+
+def _scaled(p: _Polynomial, c: Union[int, Fraction]) -> _Polynomial:
+    return {m: v*c for m, v in p.items()} if c else {}
+
+
+def _value_at(p: _Polynomial, point: Sequence[int]) -> Fraction:
+    # integers over the common denominator (faster than adding fractions)
+    den = lcm(1, *[c.denominator for c in p.values()])
+    total = 0
+    for m, c in p.items():
+        term = c.numerator*(den//c.denominator)
+        for v, e in zip(point, m):
+            if e:
+                term *= v**e
+        total += term
+    return Fraction(total, den)
+
+
+def _shifted(p: _Polynomial, residues: Sequence[int], moduli: Sequence[int]) -> _Polynomial:
+    """``p`` at ``residues[i] + moduli[i]*t_i``."""
+    n = len(residues)
+    powers: dict[tuple[int, int], _Polynomial] = {}
+    result: _Polynomial = {}
+    for m, c in p.items():
+        term = _constant(c, n)
+        for i, e in enumerate(m):
+            if e:
+                if (i, e) not in powers:
+                    base = _plus(_constant(residues[i], n), _scaled(_variable(i, n), moduli[i]))
+                    powers[(i, e)] = _times(*[base]*e)
+                term = _times(term, powers[(i, e)])
+        result = _plus(result, term)
+    return result
+
+
+def _congruence_step(d0: int, h: int, a: int, b: int, m: int) -> Optional[tuple[int, int]]:
+    """The ``d = d0 + h*t`` with ``a*d = b`` modulo ``m``, as ``d = d1 +
+    h1*t``, or ``None`` when there is none."""
+    g = gcd(a*h, m)
+    rest = b - a*d0
+    if rest % g:
+        return None
+    m1 = m//g
+    t0 = (rest//g)*pow((a*h)//g, -1, m1) % m1 if m1 > 1 else 0
+    h1 = h*m1
+    return (d0 + h*t0) % h1, h1
+
+
+def _integral_classes(coordinates: Sequence[_Polynomial], n: int, linear: Optional[int]) -> list[_Classes]:
+    """The classes of the parameters on which every coordinate is an
+    integer: those of the parameters other than ``linear`` modulo the
+    common denominator ``L`` of the coefficients (on which the
+    integrality depends only), and for each of them the values of the
+    parameter ``linear``, in which the coordinates are affine, by
+    linear congruences."""
+    L = lcm(1, *[c.denominator for p in coordinates for c in p.values()])
+    enumerated = [i for i in range(n) if i != linear]
+    if L**len(enumerated) > _PARAMETER_CLASSES:
+        raise NotImplementedError('the parameters have %d classes modulo %d, too many to list'
+                                  % (L**len(enumerated), L))
+    result: list[_Classes] = []
+    for values in product(range(L), repeat=len(enumerated)):
+        point = [0]*n
+        for i, v in zip(enumerated, values):
+            point[i] = v
+        moduli = [L]*n
+        if linear is None:
+            if all(_value_at(p, point).denominator == 1 for p in coordinates):
+                result.append((tuple(point), tuple(moduli)))
+            continue
+        d0, h = 0, 1
+        possible = True
+        for p in coordinates:
+            alpha = _value_at(p, point)
+            point[linear] = 1
+            beta = _value_at(p, point) - alpha
+            point[linear] = 0
+            # beta*d + alpha is an integer: (beta*M)*d = -alpha*M modulo M
+            M = lcm(beta.denominator, alpha.denominator)
+            step = _congruence_step(d0, h, int(beta*M), int(-alpha*M), M)
+            if step is None:
+                possible = False
+                break
+            d0, h = step
+        if possible:
+            point[linear], moduli[linear] = d0, h
+            result.append((tuple(point), tuple(moduli)))
+    if linear is not None and all(residues[linear] == 0 for residues, _ in result):
+        # k = 0 modulo its step h(c) on the class c: the union over the classes is the union, over the steps h,
+        # of the k = 0 modulo h on the classes whose step divides h, whose classes merge better (all of them for
+        # the largest step)
+        steps = sorted({moduli[linear] for _, moduli in result})
+        result = [(residues, moduli[:linear] + (h,) + moduli[linear + 1:]) for h in steps
+                  for residues, moduli in result if h % moduli[linear] == 0]
+    return result
+
+
+def _integral_coefficients(coordinates: Sequence[_Polynomial], classes: _Classes) -> bool:
+    residues, moduli = classes
+    # the coefficient of t**b in p(residues + moduli*t) is the sum over the monomials x**m with m >= b of
+    # c_m*prod(binomial(m_i, b_i)*residues_i**(m_i - b_i)*moduli_i**b_i) (faster than expanding)
+    for p in coordinates:
+        den = lcm(1, *[c.denominator for c in p.values()])
+        sums: dict[tuple[int, ...], int] = {}
+        for m, c in p.items():
+            numerator = c.numerator*(den//c.denominator)
+            for b in product(*[range(e + 1) for e in m]):
+                term = numerator
+                for e, f, r, modulus in zip(m, b, residues, moduli):
+                    if e:
+                        term *= comb(e, f)*r**(e - f)*modulus**f
+                sums[b] = sums.get(b, 0) + term
+        if any(v % den for v in sums.values()):
+            return False
+    return True
+
+
+def _merged_classes(classes: list[_Classes], coordinates: Sequence[_Polynomial], n: int) -> list[_Classes]:
+    """Fewer classes with the same union: the classes which differ only
+    in the residue of one parameter, the residues a coset of a subgroup,
+    are merged into the coset (when the coefficients of the family stay
+    integers), until no more are."""
+    current = set(classes)
+    changed = True
+    while changed:
+        changed = False
+        for i in range(n):
+            groups: dict[tuple[tuple[int, ...], tuple[int, ...]], list[_Classes]] = {}
+            for residues, moduli in sorted(current):
+                key = (residues[:i] + residues[i + 1:], moduli)
+                groups.setdefault(key, []).append((residues, moduli))
+            merged: set[_Classes] = set()
+            for (_, moduli), members in groups.items():
+                m = moduli[i]
+                present = sorted({residues[i] for residues, _ in members})
+                size = len(present)
+                if size > 1 and m % size == 0:
+                    step = m//size
+                    if present == sorted((present[0] + step*j) % m for j in range(size)):
+                        residues = members[0][0]
+                        candidate: _Classes = (residues[:i] + (present[0] % step,) + residues[i + 1:],
+                                               moduli[:i] + (step,) + moduli[i + 1:])
+                        if _integral_coefficients(coordinates, candidate):
+                            merged.add(candidate)
+                            changed = True
+                            continue
+                merged.update(members)
+            current = merged
+    return sorted(current)
+
+
+#: the largest set of classes whose stabiliser is computed
+_STABILISED: Final = 1024
+
+
+def _substituted(p: _Polynomial, constants: Sequence[int], matrix: Sequence[Sequence[int]]) -> _Polynomial:
+    """``p`` at ``x_i = constants[i] + sum(matrix[i][j]*t_j)``."""
+    n = len(constants)
+    images = [_plus(_constant(constants[i], n), *[_scaled(_variable(j, n), matrix[i][j]) for j in range(n)])
+              for i in range(n)]
+    powers: dict[tuple[int, int], _Polynomial] = {}
+    result: _Polynomial = {}
+    for m, c in p.items():
+        term = _constant(c, n)
+        for i, e in enumerate(m):
+            if e:
+                if (i, e) not in powers:
+                    powers[(i, e)] = _times(*[images[i]]*e)
+                term = _times(term, powers[(i, e)])
+        result = _plus(result, term)
+    return result
+
+
+def _cosets(classes: set[tuple[int, ...]], L: int) -> list[tuple[tuple[int, ...], list[list[int]]]]:
+    """The set of classes modulo ``L`` as cosets ``c + H`` of its
+    stabiliser ``H = {h: classes + h = classes}``: a representative and a
+    basis (the columns) of the lattice of the integer vectors whose class
+    is in ``H``."""
+    m = len(next(iter(classes)))
+    if len(classes) > _STABILISED:
+        identity = [[L*int(i == j) for j in range(m)] for i in range(m)]
+        return [(c, identity) for c in sorted(classes)]
+    first = min(classes)
+    differences = {tuple((a - b) % L for a, b in zip(c, first)) for c in classes}
+    stabiliser = sorted(h for h in differences
+                        if all(tuple((a + b) % L for a, b in zip(c, h)) in classes for c in classes))
+    basis = _subgroup_basis(stabiliser, L, m)
+    remaining = set(classes)
+    result: list[tuple[tuple[int, ...], list[list[int]]]] = []
+    while remaining:
+        c = min(remaining)
+        result.append((c, basis))
+        remaining -= {tuple((a + b) % L for a, b in zip(c, h)) for h in stabiliser}
+    return result
+
+
+def _subgroup_basis(subgroup: Sequence[Sequence[int]], L: int, m: int) -> list[list[int]]:
+    """A basis (the columns) of the lattice of the integer vectors whose
+    class modulo ``L`` is in the subgroup."""
+    generators = [[L*int(i == j) for j in range(m)] for i in range(m)] + [list(h) for h in subgroup if any(h)]
+    H, _ = hermite_normal_form_with_transform([[g[i] for g in generators] for i in range(m)])
+    basis = [[H[i][j] for j in range(m)] for i in range(m)]
+    if m == 2:
+        # Lagrange's reduction: the shortest basis, so that the families have small coefficients
+        u, v = [basis[0][0], basis[1][0]], [basis[0][1], basis[1][1]]
+        while True:
+            if u[0]**2 + u[1]**2 > v[0]**2 + v[1]**2:
+                u, v = v, u
+            norm = u[0]**2 + u[1]**2
+            k = round(Fraction(u[0]*v[0] + u[1]*v[1], norm))
+            if k == 0:
+                break
+            v = [v[0] - k*u[0], v[1] - k*u[1]]
+        basis = [[u[0], v[0]], [u[1], v[1]]]
+    return basis
+
+
+def _bilinear_families(coordinates: Sequence[_Polynomial]) -> list[list[_Polynomial]]:
+    """The families of coordinates which are bilinear forms in ``(p, q)``
+    and ``(r, s)``: for each class of ``(r, s)`` modulo the common
+    denominator ``L``, the classes of ``(p, q)`` on which they are integers
+    are a subgroup ``H``; for each such ``H``, the ``(r, s)`` whose
+    subgroup contains ``H`` are a subgroup too, and the two lattices give
+    one family (whose coefficients are integers: it is multilinear and
+    takes integer values)."""
+    L = lcm(1, *[c.denominator for p in coordinates for c in p.values()])
+    if L**4 > _PARAMETER_CLASSES:
+        raise NotImplementedError('the parameters have %d classes modulo %d, too many to list' % (L**4, L))
+    pairs = list(product(range(L), repeat=2))
+    valid: dict[tuple[int, ...], frozenset[tuple[int, ...]]] = {}
+    for rs in pairs:
+        valid[rs] = frozenset(pq for pq in pairs if all(_value_at(c, pq + rs).denominator == 1 for c in coordinates))
+    subgroups = sorted(set(valid.values()), key=lambda H: (-len(H), sorted(H)))
+    chosen: list[tuple[frozenset[tuple[int, ...]], list[tuple[int, ...]]]] = []
+    for H in subgroups:
+        R = [rs for rs in pairs if valid[rs] >= H]
+        if any(H <= H1 and set(R) <= set(R1) for H1, R1 in chosen):
+            continue
+        chosen.append((H, R))
+    result: list[list[_Polynomial]] = []
+    for H, R in chosen:
+        P = _subgroup_basis(sorted(H), L, 2)
+        Q = _subgroup_basis(R, L, 2)
+        matrix = [[P[0][0], P[0][1], 0, 0], [P[1][0], P[1][1], 0, 0], [0, 0, Q[0][0], Q[0][1]],
+                  [0, 0, Q[1][0], Q[1][1]]]
+        family = [_substituted(p, [0, 0, 0, 0], matrix) for p in coordinates]
+        assert all(c.denominator == 1 for p in family for c in p.values())
+        result.append(family)
+    return result
+
+
+def _full_class(c: Sequence[int], enumerated: Sequence[int], n: int, L: int, linear: Optional[int], k0: int,
+                h: int) -> _Classes:
+    """The class with the residues ``c`` modulo ``L`` of the enumerated
+    parameters and ``k0`` modulo ``h`` of the parameter ``linear``."""
+    residues = [0]*n
+    moduli = [L]*n
+    for a, i in enumerate(enumerated):
+        residues[i] = c[a]
+    if linear is not None:
+        residues[linear], moduli[linear] = k0, h
+    return tuple(residues), tuple(moduli)
+
+
+def _lattice_families(classes: list[_Classes], coordinates: Sequence[_Polynomial], n: int, linear: Optional[int]
+                      ) -> list[list[_Polynomial]]:
+    """The families of the classes of the parameters: for each class of
+    the parameter ``linear``, the classes of the others as cosets of a
+    lattice (:func:`_cosets`), each one family (those whose coefficients
+    are not integers class by class, merged by :func:`_merged_classes`)."""
+    enumerated = [i for i in range(n) if i != linear]
+    groups: dict[tuple[int, int], set[tuple[int, ...]]] = {}
+    L = 1
+    for residues, moduli in classes:
+        L = moduli[enumerated[0]]
+        key = (residues[linear], moduli[linear]) if linear is not None else (0, 1)
+        groups.setdefault(key, set()).add(tuple(residues[i] for i in enumerated))
+    result: list[list[_Polynomial]] = []
+    for (k0, h), members in sorted(groups.items()):
+        everything = [_full_class(c, enumerated, n, L, linear, k0, h) for c in sorted(members)]
+        merged = _merged_classes(everything, coordinates, n)
+        if len(members) > _STABILISED:
+            # no stabiliser computed: the cosets would be the classes themselves, the merge is better
+            result.extend([[_shifted(p, residues, moduli) for p in coordinates] for residues, moduli in merged])
+            continue
+        lattices: list[list[_Polynomial]] = []
+        rest: list[_Classes] = []
+        for representative, basis in _cosets(members, L):
+            constants = [0]*n
+            matrix = [[0]*n for _ in range(n)]
+            for a, i in enumerate(enumerated):
+                constants[i] = representative[a]
+                for b, j in enumerate(enumerated):
+                    matrix[i][j] = basis[a][b]
+            if linear is not None:
+                constants[linear], matrix[linear][linear] = k0, h
+            family = [_substituted(p, constants, matrix) for p in coordinates]
+            if all(c.denominator == 1 for p in family for c in p.values()):
+                lattices.append(family)
+                continue
+            # the classes of the coset, one by one
+            coset = {representative}
+            changed = True
+            while changed:
+                changed = False
+                for c in list(coset):
+                    for column in range(len(enumerated)):
+                        image = tuple((c[a] + basis[a][column]) % L for a in range(len(enumerated)))
+                        if image not in coset:
+                            coset.add(image)
+                            changed = True
+            rest.extend(_full_class(c, enumerated, n, L, linear, k0, h) for c in sorted(coset))
+        lattices.extend([_shifted(p, residues, moduli) for p in coordinates]
+                        for residues, moduli in _merged_classes(rest, coordinates, n))
+        # or the classes merged parameter by parameter, if fewer
+        if len(merged) < len(lattices):
+            lattices = [[_shifted(p, residues, moduli) for p in coordinates] for residues, moduli in merged]
+        result.extend(lattices)
+    return result
+
+
+def _form_value(A: _Matrix, v: Sequence[int]) -> int:
+    n = len(v)
+    return sum(A[i][j]*v[i]*v[j] for i in range(n) for j in range(n))//2
+
+
+def _primitive_vector(v: Sequence[Union[int, Fraction]]) -> tuple[int, ...]:
+    scale = lcm(1, *[Fraction(c).denominator for c in v])
+    w = [int(Fraction(c)*scale) for c in v]
+    g = gcd(*w)
+    w = [c//g for c in w]
+    first = next(c for c in w if c)
+    return tuple(-c for c in w) if first < 0 else tuple(w)
+
+
+def _section_zero(A: _Matrix, normal: Sequence[int]) -> Optional[tuple[int, ...]]:
+    """A primitive zero of the form on the hyperplane orthogonal to
+    ``normal``, from the ternary form of a basis of its integer points
+    (a zero of the conic, or the kernel of a degenerate one)."""
+    n = len(normal)
+    U, _ = _column_echelon([list(normal)], n)
+    S = [[U[i][j] for j in range(1, n)] for i in range(n)]
+    T = [[sum(S[k][i]*A[k][l]*S[l][j] for k in range(n) for l in range(n)) for j in range(n - 1)]
+         for i in range(n - 1)]
+    form = (T[0][0]//2, T[1][1]//2, T[2][2]//2, T[0][1], T[0][2], T[1][2])
+    point: Optional[Sequence[int]]
+    if _inverse(T) is None:
+        V, rank = _column_echelon(T, n - 1)
+        point = [V[i][rank] for i in range(n - 1)]
+    else:
+        _, point = cone_point(form)
+    if point is None or not any(point):
+        return None
+    zero = [sum(S[i][j]*point[j] for j in range(n - 1)) for i in range(n)]
+    assert _form_value(A, zero) == 0
+    return _primitive_vector(zero)
+
+
+def _quaternary_zeros(A: _Matrix) -> list[tuple[int, ...]]:
+    """Primitive zeros of an isotropic nondegenerate form in four
+    unknowns: those with coordinates up to 2 (one of each pair), else
+    one found on a hyperplane section (the sections through a zero are
+    isotropic; the normals are tried in increasing size)."""
+    n = len(A)
+    zeros = sorted({_primitive_vector(v) for v in product(range(-2, 3), repeat=n)
+                    if any(v) and _form_value(A, v) == 0}, key=lambda v: (sum(map(abs, v)), v))
+    if zeros:
+        return zeros
+    tried = 0
+    for size in range(1, 4):
+        for normal in product(range(-size, size + 1), repeat=n):
+            if max(map(abs, normal)) != size or gcd(*normal) != 1 or _primitive_vector(normal) != normal:
+                continue
+            tried += 1
+            if tried > _SECTIONS:
+                return []
+            zero = _section_zero(A, normal)
+            if zero is not None:
+                return [zero]
+    return []
+
+
+def _integer_inverse(U: _Matrix) -> _Matrix:
+    inverse = _inverse(U)
+    assert inverse is not None and all(v.denominator == 1 for row in inverse for v in row)
+    return [[int(v) for v in row] for row in inverse]
+
+
+def _hyperbolic_basis(A: _Matrix, P: Sequence[int]) -> tuple[_Matrix, _Matrix]:
+    """A unimodular ``B`` with the first column ``P`` (a primitive zero)
+    on which ``Q(B*y) = g*y1*y2 + c*y2**2 + y2*(m3*y3 + m4*y4) + R(y3,
+    y4)``, ``g > 0``, and the Hessian ``B^t*A*B`` of that form."""
+    n = len(P)
+    U, _ = _column_echelon([list(P)], n)
+    B = [list(row) for row in zip(*_integer_inverse(U))]
+    if any(B[i][0] != P[i] for i in range(n)):
+        for row in B:
+            row[0] = -row[0]
+    A1 = _congruence(B, A)
+    C, _ = _column_echelon([A1[0][1:]], n - 1)
+    E = [[int(i == j) for j in range(n)] for i in range(n)]
+    for i in range(n - 1):
+        for j in range(n - 1):
+            E[i + 1][j + 1] = C[i][j]
+    B2 = [[sum(B[i][k]*E[k][j] for k in range(n)) for j in range(n)] for i in range(n)]
+    A2 = _congruence(B2, A)
+    if A2[0][1] < 0:
+        for row in B2:
+            row[1] = -row[1]
+        A2 = _congruence(B2, A)
+    assert A2[0][0] == 0 and A2[0][1] > 0 and not any(A2[0][2:])
+    return B2, A2
+
+
+def _fundamental_discriminant(D: int) -> tuple[int, int]:
+    """``(D0, f)`` with ``D = f**2*D0``, ``D0`` a fundamental discriminant."""
+    square = 1
+    core = D
+    for p, e in factorint(abs(D)).items():
+        square *= p**(e//2)
+        core //= p**(2*(e//2))
+    if core % 4 == 1:
+        return core, square
+    return 4*core, square//2
+
+
+def _principal_equivalence(f: BinaryQuadraticForm) -> Optional[tuple[Matrix2, int]]:
+    """``(T, e)`` with ``f(T*(a, b)) = e*N(a + b*w)``, ``e = +-1``, ``N``
+    the principal form of the discriminant of the primitive form ``f``
+    (an equivalence of determinant 1 or -1), or ``None``."""
+    D = f.discriminant
+    principal = BinaryQuadraticForm(1, D % 2, (D % 2 - D)//4)
+    for sign in (1, -1):
+        target = BinaryQuadraticForm(sign*principal.a, sign*principal.b, sign*principal.c)
+        M = f.equivalence(target)
+        if M is not None:
+            return M, sign
+        M = f.transform((1, 0, 0, -1)).equivalence(target)
+        if M is not None:
+            al, be, ga, de = M
+            return (al, be, -ga, -de), sign
+    return None
+
+
+#: ``u``, ``W`` and the coordinates ``y3, y4`` of the solutions of ``u*W = S(y3, y4)`` in the parameters
+_Parametrization = tuple[_Polynomial, _Polynomial, _Polynomial, _Polynomial]
+
+
+def _split_parametrizations(S: BinaryQuadraticForm) -> Optional[list[_Parametrization]]:
+    """The solutions of ``u*W = S(a, b)`` for a form ``S`` of square
+    discriminant ``r**2 != 0``, ``S = r0*L1*L2`` (``L1, L2`` primitive
+    linear forms), in the parameters ``p, q, r, s``: for each positive
+    divisor ``d1`` of ``r0``, ``u = d1*p*r``, ``W = (r0/d1)*q*s``, ``L1 =
+    p*s``, ``L2 = q*r``, ``(a, b)`` from ``(L1, L2)`` (rational: the
+    classes of the parameters decide). With ``d1 = gcd(u, r0)``, ``u =
+    d1*u'`` and ``W = (r0/d1)*W'`` with ``u'*W' = L1*L2``, which is ``u' =
+    p*r``, ``W' = q*s``, ``L1 = p*s``, ``L2 = q*r`` for some integers (take
+    ``p = gcd(u', L1)``). ``None`` for a nonsquare discriminant."""
+    disc = S.discriminant
+    r = isqrt(disc) if disc > 0 else -1
+    if r*r != disc:
+        return None
+    if S.a:
+        rho = [Fraction(-S.b + r, 2*S.a), Fraction(-S.b - r, 2*S.a)]
+        L1 = (rho[0].denominator, -rho[0].numerator)
+        L2 = (rho[1].denominator, -rho[1].numerator)
+        r0 = Fraction(S.a, L1[0]*L2[0])
+    else:
+        h = gcd(S.b, S.c)
+        L1, L2, r0 = (0, 1), (S.b//h, S.c//h), Fraction(h)
+    assert r0.denominator == 1
+    det = L1[0]*L2[1] - L1[1]*L2[0]
+    p, q, r_, s = (_variable(i, 4) for i in range(4))
+    first, second = _times(p, s), _times(q, r_)
+    a = _scaled(_plus(_scaled(first, L2[1]), _scaled(second, -L1[1])), Fraction(1, det))
+    b = _scaled(_plus(_scaled(first, -L2[0]), _scaled(second, L1[0])), Fraction(1, det))
+    return [(_scaled(_times(p, r_), d1), _scaled(_times(q, s), int(r0)//d1), a, b) for d1 in divisors(abs(int(r0)))]
+
+
+def _norm_parametrizations(S: BinaryQuadraticForm) -> list[_Parametrization]:
+    """The solutions of ``u*W = S(a, b)`` for a form ``S`` of nonsquare
+    discriminant, in the parameters ``k, p, q, r, s``, when the primitive
+    part ``f`` of ``S = s*f`` has the discriminant ``f0**2*D0``, ``D0``
+    fundamental with class number 1, and ``f(T*(a', b')) = e*N(a' +
+    b'*w)`` for a ``T`` of determinant +-1 (``N`` the norm, ``w = (D mod 2
+    + sqrt(D))/2``); the empty list otherwise.
+
+    In the maximal order ``O`` of discriminant ``D0`` (a principal ideal
+    domain) ``u*W = N(gamma)`` holds exactly when ``u = k*N(alpha)``, ``W =
+    k*N(beta)``, ``gamma = k*alpha*beta`` for an integer ``k`` and
+    ``alpha, beta`` in ``O``: with ``k`` the content of ``(u, W, gamma)``,
+    ``alpha = gcd(u/k, gamma/k)`` has the norm ``+-u/k`` (compare the
+    valuations at the primes of ``O`` above each prime: no prime divides
+    ``u/k``, ``W/k`` and ``gamma/k`` together). For ``u*W = r1*N(gamma)``,
+    ``r1 = s*e``, the divisor ``d1 = gcd(u, r1)`` gives ``u = d1*u'``, ``W =
+    (r1/d1)*W'`` with ``u'*W' = N(gamma)``: a parametrisation for each
+    positive divisor of ``r1``. ``gamma = a' + b'*w = (a' + k0*b') +
+    f0*b'*w0`` lies in the order of ``f`` when its coordinate on ``w0`` is
+    a multiple of ``f0`` (a class of the parameters)."""
+    content = S.content
+    f = BinaryQuadraticForm(S.a//content, S.b//content, S.c//content)
+    Delta = f.discriminant
+    D0, f0 = _fundamental_discriminant(Delta)
+    if class_number(D0) != 1:
+        return []
+    equivalence = _principal_equivalence(f)
+    if equivalence is None:
+        return []
+    T, sign = equivalence
+    r1 = content*sign
+    e0, eD = D0 % 2, Delta % 2
+    k0 = (eD - f0*e0)//2
+    k, p, q, r, s = (_variable(i, 5) for i in range(5))
+
+    def norm(x: _Polynomial, y: _Polynomial) -> _Polynomial:
+        return _plus(_times(x, x), _scaled(_times(x, y), e0), _scaled(_times(y, y), (e0 - D0)//4))
+
+    # (p + q*w0)*(r + s*w0) with w0**2 = e0*w0 + (D0 - e0)/4
+    A0 = _times(k, _plus(_times(p, r), _scaled(_times(q, s), (D0 - e0)//4)))
+    B0 = _times(k, _plus(_times(p, s), _times(q, r), _scaled(_times(q, s), e0)))
+    b1 = _scaled(B0, Fraction(1, f0))
+    a1 = _plus(A0, _scaled(b1, -k0))
+    al, be, ga, de = T
+    a = _plus(_scaled(a1, al), _scaled(b1, be))
+    b = _plus(_scaled(a1, ga), _scaled(b1, de))
+    return [(_scaled(_times(k, norm(p, q)), d1), _scaled(_times(k, norm(r, s)), r1//d1), a, b)
+            for d1 in divisors(abs(r1))]
+
+
+
+
+#: an element ``x + y*w`` of the maximal order of discriminant ``D0``, ``w = (D0 mod 2 + sqrt(D0))/2``
+_Element = tuple[int, int]
+
+
+class _MaximalOrder:
+    """The maximal order ``Z + Z*w`` of the quadratic field of the
+    fundamental discriminant ``D0``, ``w**2 = e0*w + m0``; its ideals as
+    ``Z``-bases."""
+
+    def __init__(self, D0: int) -> None:
+        self.D0: Final[int] = D0
+        self.e0: Final[int] = D0 % 2
+        self.m0: Final[int] = (D0 - D0 % 2)//4
+
+    def product(self, a: _Element, b: _Element) -> _Element:
+        return (a[0]*b[0] + self.m0*a[1]*b[1], a[0]*b[1] + a[1]*b[0] + self.e0*a[1]*b[1])
+
+    def conjugate(self, a: _Element) -> _Element:
+        return (a[0] + self.e0*a[1], -a[1])
+
+    def norm(self, a: _Element) -> int:
+        return a[0]*a[0] + self.e0*a[0]*a[1] - self.m0*a[1]*a[1]
+
+    @staticmethod
+    def span(generators: Sequence[_Element]) -> tuple[_Element, _Element]:
+        """A ``Z``-basis of the lattice spanned (of rank 2)."""
+        H, _ = hermite_normal_form_with_transform([[g[0] for g in generators], [g[1] for g in generators]])
+        return (H[0][0], H[1][0]), (H[0][1], H[1][1])
+
+    def ideal(self, generators: Sequence[_Element]) -> tuple[_Element, _Element]:
+        """A ``Z``-basis of the ideal generated."""
+        return self.span(list(generators) + [self.product(g, (0, 1)) for g in generators])
+
+    def times(self, A: Sequence[_Element], B: Sequence[_Element]) -> tuple[_Element, _Element]:
+        return self.span([self.product(a, b) for a in A for b in B])
+
+    @staticmethod
+    def index(A: Sequence[_Element]) -> int:
+        """The norm of the ideal: its index in the order."""
+        return abs(A[0][0]*A[1][1] - A[0][1]*A[1][0])
+
+    def norm_form(self, A: Sequence[_Element]) -> BinaryQuadraticForm:
+        """``N(p*a1 + q*a2)/N(A)`` on the basis ``a1, a2`` of the ideal."""
+        (x1, y1), (x2, y2) = A
+        middle = 2*x1*x2 + self.e0*(x1*y2 + x2*y1) - 2*self.m0*y1*y2
+        n = self.index(A)
+        return BinaryQuadraticForm(self.norm(A[0])//n, middle//n, self.norm(A[1])//n)
+
+    def reduced(self, A: Sequence[_Element]) -> tuple[_Element, _Element]:
+        """The basis of the ideal on which its norm form is reduced (small
+        coefficients in the families)."""
+        _, (al, be, ga, de) = self.norm_form(A).reduction()
+        return ((al*A[0][0] + ga*A[1][0], al*A[0][1] + ga*A[1][1]),
+                (be*A[0][0] + de*A[1][0], be*A[0][1] + de*A[1][1]))
+
+    def class_representatives(self) -> list[tuple[_Element, _Element]]:
+        """Integral ideals, one at least in each ideal class (see
+        :func:`_class_representatives`)."""
+        return list(_class_representatives(self.D0))
+
+
+@lru_cache(maxsize=64)
+def _class_representatives(D0: int) -> tuple[tuple[_Element, _Element], ...]:
+    """Integral ideals of the maximal order of discriminant ``D0``, one at
+    least in each ideal class: the primitive ideals ``[a, (-b +
+    sqrt(D0))/2]`` of norm ``a`` up to ``sqrt(|D0|)``, above Minkowski's
+    bound, each kept unless the product by the conjugate of one kept is
+    principal (its norm form represents ``1`` or ``-1``)."""
+    order = _MaximalOrder(D0)
+    kept: list[tuple[_Element, _Element]] = [((1, 0), (0, 1))]
+    for a in range(2, isqrt(abs(D0)) + 1):
+        for b in range(2*a):
+            if (b - D0) % 2 or (b*b - D0) % (4*a):
+                continue
+            A = order.span([(a, 0), ((-b - order.e0)//2, 1)])
+            if all(_principal_equivalence(order.norm_form(order.times(A, [order.conjugate(c) for c in K]))) is None
+                   for K in kept):
+                kept.append(A)
+    return tuple(kept)
+
+
+def _ideal_parametrizations(S: BinaryQuadraticForm) -> list[_Parametrization]:
+    """The solutions of ``u*W = S(a, b)`` for a form ``S = s*f`` of
+    nonsquare discriminant (``f`` primitive, reduced first), in the
+    parameters ``k, p, q, r, s``, for any class number.
+
+    With ``f = (fa, fb, fc)`` of discriminant ``f0**2*D0`` (``D0``
+    fundamental, ``O`` the maximal order), ``gamma = fa*a + b*(fb +
+    sqrt(D))/2`` has the norm ``fa*f(a, b)`` and generates ``I*J`` with
+    ``I`` the ideal of ``O`` generated by ``fa`` and ``(fb + sqrt(D))/2``
+    (of norm ``|fa|``: the ideal of the order of ``f`` is invertible) and
+    ``J`` integral of norm ``|f(a, b)|``. For ``d1 = gcd(u, s)``, ``u =
+    d1*u'``, ``W = (s/d1)*W'``, ``u'*W' = f(a, b)``; when it is not 0,
+    with ``k`` the largest integer dividing ``u'``, ``W'`` and ``J``,
+    ``J/k = A*B`` with ``A = J/k + (u'/k)`` of norm ``|u'/k|`` and ``B =
+    J/k + (W'/k)`` (compare the valuations at the primes above each prime
+    number: no prime divides ``u'/k``, ``W'/k`` and ``J/k`` together).
+    For the representative ``A0`` of the class of ``A**-1`` (Minkowski's
+    bound: :meth:`_MaximalOrder.class_representatives`) and ``B0 =
+    I*conj(A0)``, ``A*A0 = (alpha)``, ``B*B0 = (beta)`` and ``A0*B0 =
+    N(A0)*I``, so ``gamma = k*alpha*beta/N(A0)`` (a unit absorbed in
+    ``alpha``, the sign of ``k`` chosen with that of ``u'``):
+    ``alpha = p*a1 + q*a2`` and ``beta = r*b1 + s*b2`` on bases of ``A0``
+    and ``B0``, ``u = d1*k*N(alpha)/N(A0)``, ``W = (s/d1)*k*N(beta)/(N(A0)*fa)``.
+    The solutions with ``u*W = 0`` (then ``a = b = 0``) are the two
+    families ``(k, 0, 0, 0)`` and ``(0, k, 0, 0)``. Whether ``gamma`` lies
+    in the order of ``f`` (``b`` an integer) is a class of the parameters.
+    Reference: the ideal-theoretic proof of the composition of forms,
+    D. A. Cox, *Primes of the form x**2 + n*y**2*, sections 3 and 7."""
+    content = S.content
+    f, M = BinaryQuadraticForm(S.a//content, S.b//content, S.c//content).reduction()
+    Delta = f.discriminant
+    D0, f0 = _fundamental_discriminant(Delta)
+    order = _MaximalOrder(D0)
+    fa, fb = f.a, f.b
+    gamma1 = ((fb - f0*order.e0)//2, f0)
+    ideal = order.ideal([(fa, 0), gamma1])
+    n = 5
+    k, p, q, r, s = (_variable(i, n) for i in range(n))
+
+    def element(basis: Sequence[_Element], x: _Polynomial, y: _Polynomial) -> tuple[_Polynomial, _Polynomial]:
+        return (_plus(_scaled(x, basis[0][0]), _scaled(y, basis[1][0])),
+                _plus(_scaled(x, basis[0][1]), _scaled(y, basis[1][1])))
+
+    def norm(z: tuple[_Polynomial, _Polynomial]) -> _Polynomial:
+        return _plus(_times(z[0], z[0]), _scaled(_times(z[0], z[1]), order.e0),
+                     _scaled(_times(z[1], z[1]), -order.m0))
+
+    al, be, ga, de = M
+    result: list[_Parametrization] = []
+    for A0 in order.class_representatives():
+        B0 = order.reduced(order.times(ideal, [order.conjugate(c) for c in A0]))
+        nA = order.index(A0)
+        alpha = element(order.reduced(A0), p, q)
+        beta = element(B0, r, s)
+        X = _scaled(_times(k, _plus(_times(alpha[0], beta[0]), _scaled(_times(alpha[1], beta[1]), order.m0))),
+                    Fraction(1, nA))
+        Y = _scaled(_times(k, _plus(_times(alpha[0], beta[1]), _times(alpha[1], beta[0]),
+                                    _scaled(_times(alpha[1], beta[1]), order.e0))), Fraction(1, nA))
+        # gamma = fa*x + y*gamma1 in the coordinates of the reduced form, then those of S
+        y = _scaled(Y, Fraction(1, f0))
+        x = _scaled(_plus(X, _scaled(y, -gamma1[0])), Fraction(1, fa))
+        a = _plus(_scaled(x, al), _scaled(y, be))
+        b = _plus(_scaled(x, ga), _scaled(y, de))
+        for d1 in divisors(content):
+            u = _scaled(_times(k, norm(alpha)), Fraction(d1, nA))
+            W = _scaled(_times(k, norm(beta)), Fraction(content//d1, nA*fa))
+            result.append((u, W, a, b))
+    result.append((k, {}, {}, {}))
+    result.append(({}, k, {}, {}))
+    return result
+
+class _ConeFamilies:
+    """The integer zeros of ``Q(x - x0)`` (Hessian ``A``, four unknowns,
+    isotropic, nondegenerate; the vertex ``x0`` with the denominator
+    ``D``) from the zero ``P`` of ``Q``: the coordinates ``x = x0 + B*y/D``
+    as polynomials in the parameters, which are integers on some classes
+    of them only, for each choice of the parametrisation of ``u*W =
+    S(y3, y4)`` (see :func:`_quaternary_cone`)."""
+
+    def __init__(self, A: _Matrix, x0: Sequence[Fraction], P: Sequence[int]) -> None:
+        B, A2 = _hyperbolic_basis(A, P)
+        g, c, m3, m4 = A2[0][1], A2[1][1]//2, A2[1][2], A2[1][3]
+        S = BinaryQuadraticForm(-(A2[2][2]//2), -A2[2][3], -(A2[3][3]//2))
+        D = lcm(1, *[v.denominator for v in x0])
+        split = _split_parametrizations(S)
+        names: tuple[str, ...] = ('p', 'q', 'r', 's') if split is not None else ('k', 'p', 'q', 'r', 's')
+        parametrizations = split if split is not None else (_norm_parametrizations(S) or _ideal_parametrizations(S))
+        self.names: Final[tuple[str, ...]] = names
+        #: the parameter in which the coordinates are affine (``k``), or ``None``
+        self.linear: Final[Optional[int]] = None if split is not None else 0
+        #: a cone with the vertex 0 (the coordinates are forms in the parameters)
+        self.homogeneous: Final[bool] = not any(x0)
+        #: the coordinates of each parametrisation
+        self.choices: Final[list[list[_Polynomial]]] = [
+            self._coordinates(B, g, c, m3, m4, u, W, y3, y4, x0, D, len(names)) for u, W, y3, y4 in parametrizations]
+
+    @staticmethod
+    def _coordinates(B: _Matrix, g: int, c: int, m3: int, m4: int, u: _Polynomial, W: _Polynomial,
+                     y3: _Polynomial, y4: _Polynomial, x0: Sequence[Fraction], D: int, n: int
+                     ) -> list[_Polynomial]:
+        # g*y1 = W - c*y2 - m3*y3 - m4*y4 with y2 = u
+        y1 = _scaled(_plus(W, _scaled(u, -c), _scaled(y3, -m3), _scaled(y4, -m4)), Fraction(1, g))
+        y = [y1, u, y3, y4]
+        return [_plus(_constant(x0[i], n), *[_scaled(y[j], Fraction(B[i][j], D)) for j in range(4)])
+                for i in range(4)]
+
+    def cost(self) -> int:
+        """The number of classes of the parameters which are enumerated."""
+        total = 0
+        for coordinates in self.choices:
+            L = lcm(1, *[c.denominator for p in coordinates for c in p.values()])
+            total += L**(len(self.names) - (self.linear is not None))
+        return total
+
+    def families(self) -> list[list[_Polynomial]]:
+        result: list[list[_Polynomial]] = []
+        n = len(self.names)
+        for coordinates in self.choices:
+            if self.linear is None and self.homogeneous:
+                result.extend(_bilinear_families(coordinates))
+            else:
+                result.extend(_lattice_families(_integral_classes(coordinates, n, self.linear), coordinates, n,
+                                                self.linear))
+        return result
+
+
+def _quaternary_cone(A: _Matrix, x0: Sequence[Fraction], names: _Names) -> list[Solution]:
+    """The integer points of the cone ``Q(x - x0) = 0`` in four unknowns
+    (``Q`` isotropic and nondegenerate, of Hessian ``A``) as polynomial
+    families (see the module docstring)."""
+    candidates: list[_ConeFamilies] = []
+    for P in _quaternary_zeros(A)[:24]:
+        families = _ConeFamilies(A, x0, P)
+        if families.choices:
+            candidates.append(families)
+    if not candidates:
+        raise NotImplementedError('the cone with the Hessian %s: no zero found' % (A,))
+    best = min(candidates, key=lambda f: f.cost())
+    symbols = [names.named(name) for name in best.names]
+    result: list[Solution] = []
+    for family in best.families():
+        values: list[Expr] = []
+        for p in family:
+            terms: list[Expr] = []
+            for m, coefficient in p.items():
+                assert coefficient.denominator == 1
+                terms.append(mul(Integer(int(coefficient)), *[power(s, Integer(e)) for s, e in zip(symbols, m) if e]))
+            values.append(expand(add(*terms)) if terms else ZERO)
+        result.append(tuple(values))
+    if len(result) > _FAMILIES:
+        raise NotImplementedError('the cone has %d families, too many to list' % len(result))
     return result
 
 

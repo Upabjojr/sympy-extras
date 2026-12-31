@@ -83,7 +83,7 @@ function (see AGENTS.md).
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows, per factor too; sets of tuples; the zeros of even powers; assumptions on points and representatives, families kept whole; PQa exact | none |
-| [Quadratic equations in three or more unknowns](#quadratic-equations-in-three-or-more-unknowns) | all solutions or `NotImplementedError`, the empty set only with a proof | `integer_points`, `quadratic_point` |
+| [Quadratic equations in three or more unknowns](#quadratic-equations-in-three-or-more-unknowns) | all solutions or `NotImplementedError`, the empty set only with a proof; cones in four unknowns as families, five or more refused (also the general Pythagorean equation) | `integer_points`, `quadratic_point`, `diop_general_pythagorean` |
 | [Rational parametrisations of quadrics](#rational-parametrisations-of-quadrics) | from a regular point: the other line of a pair; `ValueError` from a singular point and for a degenerate `cone_point` | none |
 | [Degenerate orthogonal coordinates](#degenerate-orthogonal-coordinates) | `ValueError` for a zero tangent vector or scale factor | none |
 | [Class numbers and Hilbert symbols](#class-numbers-and-hilbert-symbols) | wide class number; `p = 0` is the real place | `narrow=True` |
@@ -4556,11 +4556,11 @@ sign is known); otherwise it is kept whole and may have instances which do
 not satisfy them (as SymPy's linear families): restricting the parameters
 would need a description of the families which the solvers do not give.
 The alternative, SymPy's, of testing a family as if it were a point, drops
-families with solutions (`x**2 + x*y = z**2` with positive unknowns). SymPy's
-general Pythagorean family, which covers the solutions up to a rational
-factor only, is replaced by a change of sign of it which keeps the
-assumptions (`d = -m1**2 - m2**2 - m3**2` for `d < 0` in `a**2 + b**2 + c**2
-= d**2`, which SymPy reports as having no solution).
+families with solutions (`x**2 + x*y = z**2` with positive unknowns). The
+families of a cone have a free sign (`k`, or the parameters of a product),
+so that `d < 0` in `a**2 + b**2 + c**2 = d**2` keeps them (SymPy's general
+Pythagorean family `d = m1**2 + m2**2 + m3**2`, which `diophantine` no
+longer returns, was dropped and SymPy reported no solution).
 
 An equation without unknowns (`x - x`, an unevaluated `Eq(x, x)`, a
 nonzero constant) has the empty set of solution tuples, as in SymPy; a
@@ -4623,6 +4623,30 @@ solutions in a box, `quadratic_point` finds one, `rational_parametrization`
 gives the rational ones. An equation of any degree with no solution modulo
 a prime power (`local_obstruction`) has the empty set.
 
+A cone in four unknowns (a homogeneous quaternary form, or one shifted to
+a rational vertex) has its integer points as families in `p, q, r, s` when
+the form splits into two hyperbolic planes over the rationals (`x*y =
+z*w`: `(p*r, p*s, q*r, q*s)`; `x**2 + y**2 = z**2 + w**2`), and in `k, p,
+q, r, s` when the binary form left by one hyperbolic plane is a norm form of
+an order inside a maximal order of class number 1 (`x**2 + y**2 + z**2 =
+w**2`, in the order `w, x, y, z`: `k*(p**2 + q**2 + r**2 + s**2, p**2 +
+q**2 - r**2 - s**2, 2*(p*r - q*s), 2*(p*s + q*r))` and one more family for
+the other parities), and otherwise (class number above 1: `x**2 + y**2 +
+z**2 = 5*w**2`) one group of families for each ideal class, from the
+ideals of norm up to Minkowski's bound, plus the solutions on the line of
+the zero used. The families are complete and may overlap; they are many
+and their coefficients large when the class group or the conductor of the
+order is large or the field real (`x**2 + 4*y**2 + 9*z**2 = w**2`, conductor
+6: 138 families, the classes of the parameters modulo 6 which give
+integers; more than 4096 families raise `NotImplementedError`). The general
+Pythagorean equation in five unknowns or more (`x1**2 + ... + x4**2 =
+x5**2`) raises `NotImplementedError`: SymPy's family, which `diophantine` returned
+before, covers its solutions up to a rational factor only (it misses `(1,
+2, 2, 3)` in four unknowns, where the cone families now give everything);
+`diop_general_pythagorean` still returns SymPy's family. The alternative,
+keeping SymPy's family as the answer of `diophantine`, would return part
+of the solutions as if it were all of them.
+
 ```python
 >>> from sympy_extras.core import symbols
 >>> from sympy_extras.solvers.diophantine import diophantine
@@ -4632,6 +4656,9 @@ a prime power (`local_obstruction`) has the empty set.
 ({(0, 0, 0)}, set())
 >>> diophantine(qx**2 + qy**2 + qz - 7)
 {(t_0, t_1, -t_0**2 - t_1**2 + 7)}
+>>> qw = symbols('w', integer=True)
+>>> diophantine(qx*qy - qz*qw)
+{(p*r, p*s, q*r, q*s)}
 >>> sorted(integer_points(qx*qy + qy*qz + qz*qx - 1, 1))
 [(-1, -1, 0), (-1, 0, -1), (0, -1, -1), (0, 1, 1), (1, 0, 1), (1, 1, 0)]
 
