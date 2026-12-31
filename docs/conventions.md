@@ -2393,6 +2393,17 @@ coefficients. Numerical values of a sum over the roots, the checks of
 antiderivatives included, are always taken at the numerical roots, without
 writing the sum in the coefficients first.
 
+The radicands of degree one and two are also integrated by the Euler
+substitutions of `sympy_extras.integrals.radicals`, which write the roots
+of the residue polynomial explicitly (Cardano's formulas for a cubic
+factor, nested complex radicals). `rootsum_antiderivative` (in
+`sympy_extras.integrals.trager`) gives Trager's antiderivative of such an
+integrand when its logarithmic part is a sum over the roots, so that the
+rule above holds for these radicands too: `x/((x**3 + 2)*sqrt(x**2 + 3))`
+gives `RootSum(90396*_t**6 + 2916*_t**4 - 1, ...)`, not six logarithms of
+nested radicals; the integrands whose residues are rational or quadratic
+keep the forms of the Euler substitutions (arcsines, real logarithms).
+
 Explicit logarithms with complex coefficients of a real integrand (one
 square root of a polynomial with rational coefficients, real somewhere on
 the real line; on a general curve, when every radical is real and
@@ -2542,9 +2553,29 @@ of `integrals.curves`). The choices:
   polynomials of the other residues over the field of the residue
   (`curves_torsion.isolated_root`). Otherwise the answer is `None`.
 
+- **The orders of the reductions, when the classes are undecided.** When
+  the classes of rational multiples above leave the integral undecided (no
+  function within twelve multiples of a residue which is not summed over,
+  a bound above 144, residues dependent over the rationals), the reduced
+  differential goes to the algorithm of the curves `y**n = P` with `n = 2`
+  (the section above): Trager's divisors over a basis of the span of the
+  residues, each reduced modulo primes of the field of the residues
+  (unramified, of residue degree one, of good reduction), its order there
+  computed by the linear algebra or by Khuri-Makdisi's arithmetic of the
+  divisor classes; two reductions of different orders, or an order which
+  is not principal over the field, prove the divisor not torsion. The
+  integral is then `True` without a bound on the torsion
+  (`1/((x - 1)*sqrt(x**3 + 1))`, `1/(x*sqrt(x**5 + x + 1))`,
+  `1/((x**2 - 2)*sqrt(x**4 + 1))`, undecided before), and an
+  antiderivative found there is written in the square root of the
+  integrand. The alternative, the multiples up to a fixed number, leaves
+  these integrals undecided.
+
 ```python
 >>> from sympy_extras.functions import sqrt
 >>> is_nonelementary_algebraic(1/((x**3 + x + 1)*sqrt(x**3 + 1)), x)
+True
+>>> is_nonelementary_algebraic(1/((x - 1)*sqrt(x**3 + 1)), x)
 True
 
 ```
