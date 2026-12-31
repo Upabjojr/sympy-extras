@@ -126,10 +126,20 @@ EXPONENTIALS: Final[list[tuple[Expr, bool]]] = [
     ((1 + X)*exp(Y)/Y, True)]
 
 
+ANOTHER_FORM: Final[Expr] = diff((X - W)*exp(x*W/X), x)
+
+
 @pytest.mark.parametrize('f, elementary', EXPONENTIALS, ids=str)
 def test_exponentials_of_a_radical(f: Expr, elementary: bool) -> None:
     text = _form('exponential_of_radical', [f, x], lambda: _pair(integrate_exponential_of_radical(f, x)))
     assert text != 'NONE' and ('Integral' not in text) == elementary
+    if f == ANOTHER_FORM:
+        # (the exponential of the tower is exp(x*W/X) in one language and exp(x + x*W/X) in the other: the same value)
+        rust, python = rc.logic_call('risch_integrate', [f, x]), risch_integrate(f, x)
+        for point in (Rational(1, 3), Rational(-7, 5)):
+            u, v = (complex(e.subs(x, point).evalf(20)) for e in (rust, python))
+            assert abs(u - v) < 1e-14
+        return
     _integrate(f)
 
 

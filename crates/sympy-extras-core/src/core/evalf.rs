@@ -220,7 +220,7 @@ pub(crate) fn power(z: &Complex, w: &Basic, wz: &Complex, prec: usize) -> Option
             return Some(z.powi(n));
         }
     }
-    Some((wz * &z.ln()).exp())
+    Some((wz * &normalised(z.clone(), prec + GUARD).ln()).exp())
 }
 
 /// `tan(x + I*y) = (sin(2*x) + I*sinh(2*y))/(cos(2*x) + cosh(2*y))` and
@@ -268,10 +268,44 @@ fn exponential(z: &Complex, wp: usize) -> Complex {
     }
 }
 
+/// `z` as mpmath's numbers are: without negative zeros and of a limited
+/// precision, `prec` at least where dashu gives an unlimited one.
+///
+/// The quotient of a real number by a negative one has the imaginary part
+/// `-0`, for which dashu's logarithm takes the side below its cut (the bug:
+/// `(1/(cos(1) - 1))**(1/3)` was the conjugate of its value), and `exp(0)` is a
+/// one of unlimited precision, on which the logarithm panics (the bug:
+/// `(cos(0)**a)**(1/a)` at a number `a`).
+fn normalised(z: Complex, prec: usize) -> Complex {
+    let (a, b) = parts(&z);
+    let unlimited: bool = a.precision() == 0 && b.precision() == 0;
+    if !unlimited && !a.repr().is_neg_zero() && !b.repr().is_neg_zero() {
+        return z;
+    }
+    let part = |x: Real| -> Real {
+        let limited: Real = if unlimited && x.repr().is_finite() {
+            x.with_precision(prec).value()
+        } else {
+            x
+        };
+        if limited.repr().is_neg_zero() {
+            real_zero(limited.precision().max(1))
+        } else {
+            limited
+        }
+    };
+    complex(part(a), part(b))
+}
+
 /// The value of a numerical expression at the working precision `prec`
 /// (bits), `None` when `e` contains a symbol or something not evaluable (an
 /// infinity, `nan`; the function classes until they are ported).
 pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
+    node_value(e, prec).map(|z| normalised(z, prec + GUARD))
+}
+
+/// The value of [`numeric_value`], as the rule of the class gives it.
+fn node_value(e: &Basic, prec: usize) -> Option<Complex> {
     let wp: usize = prec + GUARD;
     let real = |x: Real| -> Option<Complex> { Some(complex_real(x, wp)) };
     // a polar argument, beyond the principal sheet of the logarithm
@@ -1903,6 +1937,26 @@ mod tests {
             if whole.is_empty() { "0" } else { whole },
             fraction
         )
+    }
+
+    #[test]
+    fn powers_of_negative_reciprocals() {
+        // the imaginary part -0 of a quotient put the logarithm below its cut; exp(0) had an unlimited precision
+        let parse = |text: &str| crate::core::parsing::parse(text, true).unwrap();
+        let value = |text: &str| -> (f64, f64) {
+            let (re, im) = parts(&numeric_value(&parse(text), 60).unwrap());
+            (re.to_f64().value(), im.to_f64().value())
+        };
+        for (text, re, im) in [
+            ("(1/(cos(1) - 1))**(1/3)", 0.647857109815455, 1.1221214302450975),
+            ("(1/(cos(1) - 1))**pi", -10.373154898988382, -4.944780723602915),
+            ("(1/(1 - sqrt(2)))**sqrt(2)", -0.9260296569786705, -3.352429757886326),
+        ] {
+            let (x, y) = value(text);
+            assert!((x - re).abs() < 1e-12 && (y - im).abs() < 1e-12, "{}: {} {}", text, x, y);
+        }
+        let one: Complex = normalised(complex(Real::ONE, Real::ZERO), 80);
+        assert!(one.ln().is_zero());
     }
 
     #[test]
