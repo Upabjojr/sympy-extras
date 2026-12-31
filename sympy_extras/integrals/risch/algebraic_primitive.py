@@ -99,6 +99,20 @@ multiples of roots of unity of order dividing 8 or 12 (``+-1`` for
 integrand, split over `\mathbb{Q}(\sqrt{2}, \sqrt{3}, i)`, integrated
 again; ``(1 + sigma)*h``, zero where ``sigma == -1``, is not decided.
 
+**Dependent radicals in the derivatives** (``sqrt(1 - x**2)`` of
+``asin(x)`` next to the ``sqrt(x**2 - 1)`` of ``acosh(x**2)``): the
+radicals of the derivatives are sorted into classes like those of the
+integrand, and a derivative `\eta_j = s^{S_j} e_j`, a monomial in the
+locally constant symbols times `e_j \in E`, is that of `\theta_j` while
+`\theta_j' = \theta_j/s^{S_j}` has the derivative `e_j` (the symbols are
+constant wherever the radicals are analytic): the tower is built on the
+`\theta_j'`, the integrand rewritten with `\theta_j = s^{S_j}\theta_j'`
+and the answer written back through `\theta_j' = \theta_j\,
+v^{-S_j}`, `v` the values of the symbols (``sqrt(x**2 - 1)/sqrt(1 -
+x**2)``, of square ``-1``: ``acosh(x**2)`` divided by it has the
+derivative of ``-asin(x**2)``). A derivative with several components in
+the symbols is refused (round 32, task RTL).
+
 **Isotypic components.** The integral bases of the field of all the
 radicals take minutes from degree 8 on (``sqrt(x)*acosh(x**2)``, over
 ``sqrt(x)``, ``sqrt(x**2 - 1)`` and ``sqrt(x**2 + 1)``). When the radicals
@@ -139,10 +153,9 @@ functions or inside the radicands (the curves of
 :mod:`sympy_extras.integrals.curves` are over `\mathbb{Q}`), arguments
 which are not algebraic functions of `x` (``log(log(x))``), algebraically
 dependent functions (``asin(x**2)`` with ``acos(x**2)``, ``log(x)`` with
-``log(2*x)``), radicals of the derivatives which depend on each other
-(``asin(x)*acosh(x**2)``: ``sqrt(1 - x**2)`` and ``sqrt(x**2 - 1)``),
-radicals whose class has an order ``d`` over the others with ``d`` and
-the index over ``d`` not coprime (``(x**2)**(1/4)`` alone, ``(x**2 -
+``log(2*x)``, ``asin(x)`` with ``acosh(x)``), radicals whose class has
+an order ``d`` over the others with ``d`` and the index over ``d`` not
+coprime (``(x**2)**(1/4)`` alone, ``(x**2 -
 1)**(1/4)`` next to ``sqrt(x - 1)*sqrt(x + 1)``: nested radicals over the
 field of the others), remainders in several components of
 dependent symbols other than those of :func:`_values` (``sigma**6 ==
@@ -1168,9 +1181,12 @@ class _Tower:
         return _add(result, q0), rest
 
 
-def _tower(f: Expr, x: Symbol, handle_first: str, conds: str) -> Optional[tuple[_Tower, Expr]]:
-    """The functions of ``f`` and ``f`` with placeholders, or ``None``
-    when ``f`` is not of the kind of the module."""
+def _tower(f: Expr, x: Symbol, handle_first: str, conds: str
+           ) -> Optional[tuple[_Tower, Expr, list[_RadicalClass]]]:
+    """The functions of ``f``, ``f`` with placeholders and its radicals
+    dependent on the others and its irrational constants as the symbols of
+    the classes (:func:`_classes`, :func:`_rescaled`), or ``None`` when
+    ``f`` is not of the kind of the module."""
     nodes = smaller_first(as_expr(a) for a in f.atoms(*PRIMITIVES) if a.has(x))
     if not nodes:
         return None
@@ -1187,9 +1203,12 @@ def _tower(f: Expr, x: Symbol, handle_first: str, conds: str) -> Optional[tuple[
         etas.append(eta)
     rule: dict[Basic, Basic] = {node: s for node, s in zip(nodes, symbols)}
     g = as_expr(f._xreplace_evaluated(rule))
+    rewritten, classes = _classes(etas + [g], len(etas), x, False)
+    nodes, etas, g = _rescaled(nodes, symbols, rewritten[:-1], rewritten[-1], classes, x)
     if _dependent_radicals(etas, x):
-        # (sqrt(1 - x**2) of asin(x) next to the sqrt(x**2 - 1) of
-        # acosh(x**2)): refused before the curves of the derivatives, whose
+        # radicals of the derivatives which no class rewrote (radicands
+        # which are not rational functions over the rationals, nested
+        # radicals): refused before the curves of the derivatives, whose
         # common field does not exist
         raise _Refused("the radicals of the derivatives %s are dependent" % (etas,))
     parts: list[tuple[Expr, Expr]] = []
@@ -1209,7 +1228,46 @@ def _tower(f: Expr, x: Symbol, handle_first: str, conds: str) -> Optional[tuple[
             # a combination of the derivatives is a derivative in E: the
             # functions are algebraically dependent (Ostrowski)
             raise _Refused("the functions %s are algebraically dependent" % (nodes,))
-    return _Tower(x, nodes, symbols, etas, parts, handle_first, conds), g
+    return _Tower(x, nodes, symbols, etas, parts, handle_first, conds), g, classes
+
+
+def _rescaled(nodes: list[Expr], symbols: Sequence[Dummy], etas: Sequence[Expr], g: Expr,
+              classes: Sequence[_RadicalClass], x: Symbol) -> tuple[list[Expr], list[Expr], Expr]:
+    r"""The functions, their derivatives and the integrand ``g`` (with the
+    placeholders ``symbols``) when the derivatives, written by
+    :func:`_classes`, have symbols of the classes: each derivative must be
+    a monomial ``s**S_j*e_j`` in them with ``e_j`` in `E` (else
+    ``_Refused``), and ``theta_j`` is replaced by ``theta_j' == theta_j/s**S_j``,
+    whose derivative ``e_j`` is in `E` since the symbols are locally
+    constant: in ``g`` the placeholder of ``theta_j`` becomes ``s**S_j``
+    times that of ``theta_j'``. The derivative of ``acosh(x**2)``,
+    ``2*x/(sqrt(x**2 - 1)*sqrt(x**2 + 1))``, is ``-sigma*2*x/(sqrt(1 -
+    x**2)*sqrt(x**2 + 1))`` next to ``asin(x)`` (``sigma == sqrt(x**2 -
+    1)/sqrt(1 - x**2)``, ``sigma**2 == -1``), and ``acosh(x**2)/(-sigma)``
+    has the derivative of ``asin(x**2)``. The functions of the answer are
+    written back as ``theta_j*value**(-S_j)``, the values of the symbols."""
+    sigmas = [c.symbol for c in classes]
+    if not sigmas or not any(eta.has(*sigmas) for eta in etas):
+        return nodes, list(etas), g
+    new_nodes: list[Expr] = []
+    new_etas: list[Expr] = []
+    rule: dict[Basic, Basic] = {}
+    for node, symbol, eta in zip(nodes, symbols, etas):
+        if not eta.has(*sigmas):
+            new_nodes.append(node)
+            new_etas.append(eta)
+            continue
+        polynomial = _polynomial_in(eta, sigmas, x)
+        if polynomial is None:
+            raise _Refused("the derivative %s is not a polynomial in the symbols of the radicals" % (eta,))
+        monomials = _components(polynomial, 0, classes)
+        if len(monomials) != 1:
+            raise _Refused("the derivative %s has several components" % (eta,))
+        ((powers, part),) = monomials.items()
+        new_etas.append(part.get((), _ZERO))
+        rule[symbol] = mul(symbol, *[pow(c.symbol, Integer(k)) for c, k in zip(classes, powers) if k])
+        new_nodes.append(mul(node, *[pow(c.value, Integer(-k)) for c, k in zip(classes, powers) if k]))
+    return new_nodes, new_etas, as_expr(g._xreplace_evaluated(rule))
 
 
 def _dependent_radicals(exprs: Sequence[Expr], x: Symbol) -> bool:
@@ -1266,8 +1324,7 @@ def _integrate(f: Expr, x: Symbol, handle_first: str, conds: str) -> Optional[tu
         found = _tower(f, x, handle_first, conds)
         if found is None:
             return None
-        tower, g = found
-        g, classes = _radical_classes(tower.etas, g, x)
+        tower, g, classes = found
         degree = _degree(list(tower.etas) + [g], x)
         if degree is None:
             raise _Refused("the field of the radicals of %s may have constants other than the rationals" % (f,))
@@ -1283,9 +1340,9 @@ def _integrate(f: Expr, x: Symbol, handle_first: str, conds: str) -> Optional[tu
         for powers, component in sorted(components.items()):
             q, h = tower.integrate(len(tower.nodes), component, [])
             factor = mul(*[pow(c.value, Integer(k)) for c, k in zip(classes, powers) if k])
-            answers.append(mul(factor, tower.expr(q)))
+            answers.append(_distributed(factor, tower.expr(q)))
             if h:
-                rests.append(mul(factor, tower.expr(h)))
+                rests.append(_distributed(factor, tower.expr(h)))
     except (_Refused, NotImplementedError):
         return None
     ans = add(*answers)
@@ -1303,6 +1360,14 @@ def _integrate(f: Expr, x: Symbol, handle_first: str, conds: str) -> Optional[tu
     # in the constants: nonelementary on every region where they are
     # constant (see _independent)
     return ans, NonElementaryIntegral(add(*rests), x)
+
+
+def _distributed(factor: Expr, e: Expr) -> Expr:
+    """``factor*e`` with the factor multiplied into the terms of ``e``,
+    where the values of the symbols of :func:`_rescaled` cancel."""
+    if factor == _ONE:
+        return e
+    return add(*[mul(factor, as_expr(t)) for t in Add.make_args(e)])
 
 
 def _integer_root(n: int, q: int) -> Optional[int]:
@@ -1541,7 +1606,17 @@ _Class = tuple[Fraction, ...]
 
 
 def _radical_classes(etas: Sequence[Expr], g: Expr, x: Symbol) -> tuple[Expr, list[_RadicalClass]]:
-    r"""``g`` with every radical which is, up to a rational function, a
+    r"""``g`` with the radicals dependent on the others written through them
+    and its irrational constants as symbols, the radicals of the derivatives
+    ``etas`` independent (``_Refused`` otherwise): :func:`_classes`."""
+    rewritten, classes = _classes(list(etas) + [g], len(etas), x, True)
+    return rewritten[-1], classes
+
+
+def _classes(expressions: Sequence[Expr], count: int, x: Symbol, protect: bool
+             ) -> tuple[list[Expr], list[_RadicalClass]]:
+    r"""The ``expressions`` (the first ``count`` of them the derivatives of
+    the functions, the last the integrand ``g``) with every radical which is, up to a rational function, a
     product of powers of the others written ``sigma*R*prod(B_i**(m_i/q_i))``,
     ``sigma`` a locally constant symbol, and every irrational constant
     (``2**(1/3)``, ``I``) as a symbol: the curve algorithm needs independent
@@ -1570,12 +1645,19 @@ def _radical_classes(etas: Sequence[Expr], g: Expr, x: Symbol) -> tuple[Expr, li
     function over the rationals, or ``d`` and ``e`` are not coprime (then
     ``B**(1/q)`` is a nested radical over the field of the others:
     ``(x**2 - 1)**(1/4)`` next to ``sqrt(x - 1)`` and ``sqrt(x + 1)``,
-    refused by :func:`_degree`)."""
+    refused by :func:`_degree`). With ``protect`` the radicals of the
+    derivatives are kept (``_Refused`` when they depend on each other);
+    otherwise those which depend on the earlier ones are rewritten too
+    (``sqrt(x**2 - 1)``, ``sigma*sqrt(1 - x**2)`` with ``sigma**2 == -1``,
+    in the derivative of ``acosh(x**2)`` next to ``asin(x)``: see
+    :func:`_rescaled`)."""
     from math import gcd, lcm
-    unchanged: tuple[Expr, list[_RadicalClass]] = (g, [])
+    etas = list(expressions[:count])
+    g = expressions[-1]
+    unchanged: tuple[list[Expr], list[_RadicalClass]] = (list(expressions), [])
     bases: list[Expr] = []
     indices: dict[Expr, int] = {}
-    for expression in list(etas) + [g]:
+    for expression in expressions:
         for radical in smaller_first(_radicals(expression, x)):
             if not isinstance(radical, Pow) or not isinstance(radical.exp, Rational):
                 return unchanged
@@ -1633,7 +1715,7 @@ def _radical_classes(etas: Sequence[Expr], g: Expr, x: Symbol) -> tuple[Expr, li
             generators[index] = order
             if dependent == 1:
                 continue
-        if base in eta_bases:
+        if protect and base in eta_bases:
             raise _Refused("the radicals of the derivatives %s are dependent" % (list(etas),))
         coordinates = group[tuple((order * v) % 1 for v in vector)]
         # base**(1/e) == sigma*R*prod(B_i**(m_i/q_i)), sigma**e == power,
@@ -1666,7 +1748,10 @@ def _radical_classes(etas: Sequence[Expr], g: Expr, x: Symbol) -> tuple[Expr, li
             value = mul(pow(base, Rational(1, dependent)), pow(R, Integer(-1)),
                         *[pow(other, _number(-e)) for other, e in others])
         classes.append(_RadicalClass(sigma, value, dependent, power))
-        for atom in g.atoms(Pow):
+        atoms: set[Basic] = set()
+        for expression in expressions:
+            atoms |= expression.atoms(Pow)
+        for atom in atoms:
             # only the powers base**(k/q) with a fractional exponent: an
             # integer power of the radicand (the (x**2 - 1)**(-2) next to
             # sqrt(x**2 - 1)) is a rational function and stays as it is
@@ -1685,8 +1770,8 @@ def _radical_classes(etas: Sequence[Expr], g: Expr, x: Symbol) -> tuple[Expr, li
     if not any(_irrational_constants(eta) for eta in etas):
         _constant_classes(g, rule, classes)
     if not rule:
-        return g, []
-    return as_expr(g._xreplace_evaluated(rule)), classes
+        return list(expressions), []
+    return [as_expr(e._xreplace_evaluated(rule)) for e in expressions], classes
 
 
 def _constant_classes(g: Expr, rule: dict[Basic, Basic], classes: list[_RadicalClass]) -> None:
