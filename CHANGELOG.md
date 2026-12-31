@@ -8,6 +8,44 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Series round, task FA (Fourier series, residues, continued fractions)
+
+- `fourier_coefficients` (`series.fouriercoefficients`) computes the
+  coefficients of piecewise exponential-trigonometric polynomials
+  (polynomials, `exp`, `sin`, `cos`, `sinh`, `cosh` of linear functions,
+  their products and powers; `Abs`, `sign`, `Heaviside` of linear
+  functions and of sines and cosines) in closed form, with a `Piecewise`
+  case for each isolated value of the index where the general formula
+  divides by zero (`x*sin(x)` at `n = 1`, `cos(a*x)` at `a = n`) and for
+  the isolated values of the parameters (`exp(b*x)` at `b = 0`); pieces
+  bounded by `x > c` as well as `x < c` (Piecewise writes `x < c` as `c >
+  x`, which was refused), breakpoints with parameters (`Min`/`Max` when
+  their order is not decided, or `assumptions=[c < 2*pi]`). It only took
+  polynomials before (whose coefficients keep their forms).
+- `fourier_series` uses these closed forms first: `x*sin(x)`,
+  `abs(sin(x))`, `cos(a*x)`, `x**2*sin(x)` came back after about 100 s
+  with an unevaluated `Integral` in the coefficients, and now in a second
+  with their cases; other functions still go through `definite_integral`.
+- New: `half_range_coefficients`, `fourier_sine_series`,
+  `fourier_cosine_series` (the half-range series on `(0, L)`),
+  `fourier_sum_at` and `FourierSeries.sum_at` (the sum of the series at a
+  point: the mean of the one-sided limits of the periodic extension).
+- `residue`: at `oo` (the point at infinity, `-Res_0 f(1/w)/w**2`; `z/(z -
+  1)` gave `0`, other functions raised); at the poles of `gamma` and
+  `polygamma` at a symbolic point (`residue(gamma(z), z, -n)` gave `0`, is
+  `(-1)**n/gamma(n + 1)`), an integer of unknown sign refused; `beta`,
+  `lowergamma`, `harmonic` and the factorials at their poles (PoleError
+  before); essential singularities of products `A(x)*B(1/x)`, `B` entire,
+  by the convolution of the Laurent coefficients (`exp(z + 1/z)`:
+  `besseli(1, 2)`, `exp(1/z)/(1 - z)`: `E - 1`; NotImplementedError
+  before). Branch points raise `NotImplementedError`: `sqrt(z)` gave `0`
+  and `sqrt(z**2)/z**2` gave `1`.
+- New in `series.approximants`: `corresponding_fraction` and
+  `corresponding_fraction_coefficients` (the C-fraction of a power series by
+  Viskovatov's algorithm, the S-fraction of a Stieltjes series) and
+  `thiele_interpolate` (Thiele's interpolating continued fraction by
+  inverse differences).
+
 ### Changed (Schanuel's conjecture assumed by default)
 
 - `settings.assume_schanuel` is now on by default (decision of 2026-12-30,

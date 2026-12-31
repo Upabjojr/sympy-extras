@@ -189,6 +189,13 @@ function (see AGENTS.md).
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
 | [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
 | [Logarithmic integrals of complex arguments](#logarithmic-integrals-in-the-risch-algorithm) | `Ei` of complex arguments for real integrands (`exp(x)/(x**2 + 1)`); `Si`, `Ci`, `Shi`, `Chi`, `li` for the pairs of conjugate and opposite arguments | none |
+| [Isolated values of the index in Fourier coefficients](#isolated-values-of-the-index-in-fourier-coefficients) | a `Piecewise` case for each value of `n` (or of a parameter) where the general formula divides by zero, the value computed at the point | none |
+| [Breakpoints of unknown order in Fourier coefficients](#breakpoints-of-unknown-order) | the pieces end at `Min` and `Max` of the breakpoints | `assumptions=[c < 2*pi]` |
+| [The sum of a Fourier series at a jump](#the-sum-of-a-fourier-series-at-a-jump) | the mean of the one-sided limits of the periodic extension (at the ends, of `f(a+)` and `f(b-)`) | evaluate the function |
+| [Residues at branch points](#residues-at-branch-points-and-at-infinity) | `NotImplementedError` (SymPy: `0` for `sqrt(x)`) | none |
+| [Residues at `oo`](#residues-at-branch-points-and-at-infinity) | the point at infinity of the Riemann sphere, `-Res_0 f(1/w)/w**2`, for `oo`, `-oo` and `zoo` | none |
+| [Residues at essential singularities without a closed form](#residues-at-essential-singularities) | the convergent series as a `Sum` | none |
+| [Residues at a symbolic point](#residues-at-a-symbolic-point) | generic (no pole) unless the point is declared an integer; an integer of unknown sign is refused | declare the symbol |
 
 ## Undefined points
 
@@ -6403,3 +6410,122 @@ undefined) where the difference is an integer. Where the difference is a
 known multiple of `k` at the point, the basis there needs logarithms and
 nothing is returned from that point. The isolated values of the
 parameters are left to the caller, as for `special_solutions`.
+
+
+## Fourier series, residues and continued fractions (series round, task FA)
+
+### Isolated values of the index in Fourier coefficients
+
+The coefficients of `fourier_coefficients` and `fourier_series` are
+formulas in the index `n`, a positive integer. Where a term of the
+integrand resonates with `cos(n*x)` (`x*sin(x)` at `n = 1`, `cos(a*x)` at
+`a = n`) the formula divides by zero; that value gets its own case,
+`Eq(n, 1)` first, computed at the point rather than as a limit, as for the
+isolated values of the parameters elsewhere. Values of `n` which are not
+positive integers (`sin(x/2)`: `n = 1/2`) need no case. The alternative,
+the formula alone (SymPy's), is wrong at those `n`.
+
+```python
+>>> from sympy_extras.core import Symbol, pi
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.series.fouriercoefficients import fourier_coefficients
+>>> x = Symbol('x')
+>>> fourier_coefficients(x*sin(x), x, (-pi, pi)).an
+Piecewise((-1/2, Eq(n, 1)), (-2*(-1)**n/(n**2 - 1), True))
+>>> a = Symbol('a', positive=True)
+>>> fourier_coefficients(cos(a*x), x, (-pi, pi)).an
+Piecewise((1, Eq(a, n)), (2*(-1)**n*a*sin(pi*a)/(pi*a**2 - pi*n**2), True))
+
+```
+
+### Breakpoints of unknown order
+
+A breakpoint with a parameter (`x < c` on `(0, 2*pi)`) whose place in the
+interval is not decided by the assumptions on the symbols ends its piece
+at `Min(c, 2*pi)` (and `Max` on the other side): the coefficients are
+then right for every `c`, `c <= 0` and `c >= 2*pi` included. The
+`assumptions` argument (statements such as `c < 2*pi`) decides it and gives
+the plain formulas. The alternative, assuming the breakpoints in the
+given order, is wrong outside it.
+
+```python
+>>> from sympy_extras.functions import piecewise
+>>> c = Symbol('c', positive=True)
+>>> step = piecewise((1, x < c), (0, True))
+>>> fourier_coefficients(step, x, (0, 2*pi)).a0
+Min(2*pi, c)/pi
+>>> fourier_coefficients(step, x, (0, 2*pi), assumptions=[c < 2*pi]).a0
+c/pi
+
+```
+
+### The sum of a Fourier series at a jump
+
+`fourier_sum_at` and `FourierSeries.sum_at` give the value to which the
+series converges (Dirichlet's theorem): the mean of the one-sided limits
+of the periodic extension of the function, so at the ends of the interval
+the mean of `f(a+)` and `f(b-)`; a point outside the interval is moved
+into it by the period. The function's own value at a jump is another
+number, which the series does not reach.
+
+```python
+>>> from sympy_extras.series.fouriercoefficients import fourier_sum_at
+>>> fourier_sum_at(x, x, (-pi, pi), pi), fourier_sum_at(step, x, (0, 2*pi), c, [c < 2*pi])
+(0, 1/2)
+
+```
+
+### Residues at branch points and at infinity
+
+`residue` reads the coefficient of `1/(x - x0)` in the Laurent series. At
+a branch point there is no Laurent series and no residue:
+`NotImplementedError` is raised when a power with a non-integer exponent
+or a logarithm of an expression which vanishes at the point changes the
+expression across its cut (`sqrt(x)`, `sqrt(x**2)/x**2`); one whose cut
+cancels (`cosh(sqrt(x))/x`) is meromorphic and has its residue. SymPy gave
+`0` for `sqrt(x)`, the coefficient in the Puiseux series. At `oo`, `-oo`
+or `zoo` the residue is that of the point at infinity of the Riemann
+sphere, `-Res_0 f(1/w)/w**2`, so that the residues of a rational function
+sum to zero.
+
+```python
+>>> from sympy_extras.core import oo
+>>> from sympy_extras.functions import cosh, sqrt
+>>> from sympy_extras.series.residues import residue
+>>> residue(cosh(sqrt(x))/x, x, 0), residue(x/(x - 1), x, oo)
+(1, -1)
+
+```
+
+### Residues at essential singularities
+
+At an essential singularity of a product `A(x)*B(1/x)`, `A` meromorphic
+and `B` entire, the residue is the convergent series of the products of
+the Laurent coefficients. It is summed by the native summation; when that
+finds no closed form the `Sum` is returned (it is the exact value), not an
+error.
+
+```python
+>>> from sympy_extras.functions import exp
+>>> residue(exp(x + 1/x), x, 0), residue(exp(1/x)/(1 - x), x, 0)
+(besseli(1, 2), -1 + E)
+
+```
+
+### Residues at a symbolic point
+
+`gamma` and `polygamma` have their poles at the nonpositive integers. At a
+point with a symbol, a pole is taken when the argument there is declared a
+nonpositive integer (`residue(gamma(x), x, -n)` for `n` a nonnegative
+integer is `(-1)**n/n!`); a symbol not declared an integer is a generic
+point, with no pole (residue `0`), as limits are generic; an integer of
+unknown sign is refused (`NotImplementedError`), since the answer depends
+on it.
+
+```python
+>>> from sympy_extras.functions import gamma
+>>> n = Symbol('n', integer=True, nonnegative=True)
+>>> residue(gamma(x), x, -n), residue(gamma(x), x, Symbol('b'))
+((-1)**n/gamma(n + 1), 0)
+
+```

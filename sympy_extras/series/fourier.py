@@ -75,7 +75,7 @@ from sympy_extras.series.sequences import SeqFormula
 from sympy_extras.series.series_class import SeriesBase
 
 __all__ = ['fourier_series', 'FourierSeries', 'FiniteFourierSeries', 'finite_fourier_series', 'finite_check',
-           'fourier_cos_seq', 'fourier_sin_seq']
+           'fourier_cos_seq', 'fourier_sin_seq', 'fourier_sine_series', 'fourier_cosine_series']
 
 #: the limits of a Fourier series: ``(x, start, stop)`` or ``(start, stop)``
 FourierLimits = Sequence[ExprLike]
@@ -340,6 +340,23 @@ class _FourierBase(SeriesBase):
         length = self.length
         count = min(n, int(length)) if isinstance(length, Integer) else n
         return add(*[sinc(pi * i / n) * t for i, t in enumerate(self[:count]) if not _is_zero(t)])
+
+    def sum_at(self, point: ExprLike) -> Expr:
+        """The sum of the series at ``point``: the mean of the one-sided
+        limits of the periodic extension of the function there (Dirichlet's
+        theorem; the mean of its values at the two ends of the interval at
+        an end), :func:`~sympy_extras.series.fouriercoefficients.fourier_sum_at`.
+
+        >>> from sympy_extras.core import Symbol, pi
+        >>> from sympy_extras.series.fourier import fourier_series
+        >>> x = Symbol('x')
+        >>> s = fourier_series(x, (x, -pi, pi))
+        >>> s.sum_at(pi), s.sum_at(1), s.sum_at(7)
+        (0, 1, 7 - 2*pi)
+        """
+        from sympy_extras.series.fouriercoefficients import fourier_sum_at
+        _, a, b = _limits_of(self._limits)
+        return fourier_sum_at(self._function, self.x, (a, b), point)
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         for t in self:
@@ -653,6 +670,51 @@ def finite_fourier_series(f: ExprLike, limits: Union[Tuple, Sequence[ExprLike]],
     return FiniteFourierSeries(to_expr(f), lims, (a0, an, bn))
 
 
+def _times_wave(coefficient: Expr, wave: Expr) -> Expr:
+    """``coefficient*wave``, distributed over the branches of a
+    ``Piecewise`` coefficient (the cases of the isolated values of the
+    index)."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    if not isinstance(coefficient, Piecewise):
+        return coefficient*wave
+    pairs: list[tuple[Expr, Boolean]] = []
+    for pair in coefficient.args:
+        value, condition = pair.args
+        if not isinstance(value, Expr) or not isinstance(condition, Boolean):
+            raise TypeError('invalid Piecewise %s' % (coefficient,))
+        pairs.append((value*wave, condition))
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    return piecewise(*pairs)
+
+
+def _closed_form(f: Expr, lims: Tuple, n: Dummy) -> Optional[FourierSeries]:
+    """The series from the coefficients of
+    :func:`~sympy_extras.series.fouriercoefficients.fourier_coefficients`
+    (piecewise exponential-trigonometric polynomials: closed forms with
+    the cases of the isolated values of the index), ``None`` for another
+    function."""
+    from sympy_extras.series.fouriercoefficients import fourier_coefficients
+    x, start, stop = _limits_of(lims)
+    try:
+        found = fourier_coefficients(f, x, (start, stop), n)
+    except NotImplementedError:
+        return None
+    angle = n*found.omega*x
+    # an odd or even function on a symmetric interval gets the same zero sequences (without an index) as from
+    # the integrals below
+    symmetric = (start + stop).is_zero
+    reflected = as_expr(f.subs(x, -x)) if symmetric else None
+    if reflected is not None and f == -reflected:
+        an = SeqFormula(_ZERO, (1, oo))
+    else:
+        an = SeqFormula(_times_wave(found.an, cos(angle)), (n, 1, oo))
+    if reflected is not None and f == reflected and f != -reflected:
+        bn = SeqFormula(_ZERO, (1, oo))
+    else:
+        bn = SeqFormula(_times_wave(found.bn, sin(angle)), (n, 1, oo))
+    return FourierSeries(f, lims, (found.a0/2, an, bn))
+
+
 # PORTED FROM SYMPY: sympy/series/fourier.py:fourier_series
 def fourier_series(f: ExprLike, limits: Optional[Union[FourierLimits, Tuple]] = None, finite: bool = True) -> Expr:
     """The Fourier trigonometric series of ``f`` on ``(start, stop)``
@@ -660,7 +722,16 @@ def fourier_series(f: ExprLike, limits: Optional[Union[FourierLimits, Tuple]] = 
     trigonometric polynomial of the period (with ``finite``), a
     :class:`FourierSeries` otherwise; ``f`` itself when it does not depend
     on ``x``. The series converges to the periodic extension of ``f`` from
-    the interval.
+    the interval (:meth:`FourierSeries.sum_at` gives its sum at a point).
+
+    The coefficients of a piecewise exponential-trigonometric polynomial
+    (polynomials, exponentials, sines and cosines of linear functions of
+    ``x``, on pieces bounded by ``x < c``, ``x > c``, ...) are the closed
+    forms of :func:`~sympy_extras.series.fouriercoefficients.fourier_coefficients`,
+    with a ``Piecewise`` case for each isolated value of the index where
+    the general formula fails (``x*sin(x)`` at ``n = 1``); those of
+    another function are definite integrals with the index a positive
+    integer.
 
     Parameters
     ==========
@@ -673,7 +744,7 @@ def fourier_series(f: ExprLike, limits: Optional[Union[FourierLimits, Tuple]] = 
     ========
 
     >>> from sympy_extras.core import Symbol, pi
-    >>> from sympy_extras.functions import piecewise
+    >>> from sympy_extras.functions import piecewise, sin
     >>> from sympy_extras.series.fourier import fourier_series
     >>> x = Symbol('x')
     >>> fourier_series(x, (x, -pi, pi)).truncate()
@@ -683,6 +754,8 @@ def fourier_series(f: ExprLike, limits: Optional[Union[FourierLimits, Tuple]] = 
     >>> s = fourier_series(piecewise((0, x < 0), (pi, True)), (x, -pi, pi))
     >>> s.term(3), s.truncate()
     (2*sin(3*x)/3, 2*sin(x) + 2*sin(3*x)/3 + pi/2)
+    >>> fourier_series(x*sin(x), (x, -pi, pi)).truncate(3)
+    -cos(x)/2 - 2*cos(2*x)/3 + 1
     """
     fe = to_expr(f)
     lims = _process_limits(fe, limits)
@@ -695,6 +768,9 @@ def fourier_series(f: ExprLike, limits: Optional[Union[FourierLimits, Tuple]] = 
         if is_finite:
             return finite_fourier_series(fe, lims, res_f)
     n = _index()
+    closed = _closed_form(fe, lims, n)
+    if closed is not None:
+        return closed
     center = (start + stop) / 2
     if center.is_zero:
         neg_f = fe.subs(x, -x)
@@ -706,3 +782,57 @@ def fourier_series(f: ExprLike, limits: Optional[Union[FourierLimits, Tuple]] = 
     a0, an = fourier_cos_seq(fe, lims, n)
     bn = fourier_sin_seq(fe, lims, n)
     return FourierSeries(fe, lims, (a0, an, bn))
+
+
+def _half_range(f: ExprLike, limits: Union[FourierLimits, Tuple], kind: str) -> FourierSeries:
+    from sympy_extras.core.relational import lt
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    from sympy_extras.series.fouriercoefficients import half_range_coefficients
+    fe = to_expr(f)
+    lims = _process_limits(fe, limits)
+    x, start, stop = _limits_of(lims)
+    if start != 0:
+        raise ValueError('a half-range series is on an interval (0, L)')
+    n = _index()
+    found = half_range_coefficients(fe, x, (start, stop), kind, n)
+    reflected = as_expr(fe.subs(x, -x))
+    angle = n*found.omega*x
+    terms: tuple[Expr, SeqFormula, SeqFormula]
+    if kind == 'sine':
+        extension = piecewise((-reflected, lt(x, 0)), (fe, true))
+        terms = (_ZERO, SeqFormula(_ZERO, (n, 1, oo)), SeqFormula(_times_wave(found.bn, sin(angle)), (n, 1, oo)))
+    else:
+        extension = piecewise((reflected, lt(x, 0)), (fe, true))
+        terms = (found.a0/2, SeqFormula(_times_wave(found.an, cos(angle)), (n, 1, oo)), SeqFormula(_ZERO, (n, 1, oo)))
+    return FourierSeries(extension, Tuple(x, -stop, stop), terms)
+
+
+def fourier_sine_series(f: ExprLike, limits: Union[FourierLimits, Tuple]) -> FourierSeries:
+    """The half-range sine series of ``f`` on ``(0, L)``: the Fourier
+    series on ``(-L, L)`` of the odd extension of ``f`` (its function),
+    ``sum(b_n sin(n pi x/L))`` with ``b_n = 2/L int_0^L f(x) sin(n pi x/L)
+    dx`` (:func:`~sympy_extras.series.fouriercoefficients.half_range_coefficients`).
+
+    >>> from sympy_extras.core import Symbol, pi
+    >>> from sympy_extras.series.fourier import fourier_sine_series
+    >>> x = Symbol('x')
+    >>> fourier_sine_series(1, (x, 0, pi)).truncate(2)
+    4*sin(x)/pi + 4*sin(3*x)/(3*pi)
+    """
+    return _half_range(f, limits, 'sine')
+
+
+def fourier_cosine_series(f: ExprLike, limits: Union[FourierLimits, Tuple]) -> FourierSeries:
+    """The half-range cosine series of ``f`` on ``(0, L)``: the Fourier
+    series on ``(-L, L)`` of the even extension of ``f``, ``a_0/2 +
+    sum(a_n cos(n pi x/L))`` with ``a_n = 2/L int_0^L f(x) cos(n pi x/L)
+    dx``.
+
+    >>> from sympy_extras.core import Symbol, pi
+    >>> from sympy_extras.functions import sin
+    >>> from sympy_extras.series.fourier import fourier_cosine_series
+    >>> x = Symbol('x')
+    >>> fourier_cosine_series(sin(x), (x, 0, pi)).truncate(3)
+    -4*cos(2*x)/(3*pi) - 4*cos(4*x)/(15*pi) + 2/pi
+    """
+    return _half_range(f, limits, 'cosine')
