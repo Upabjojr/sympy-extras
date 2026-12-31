@@ -370,11 +370,11 @@ def expint_large_order(nu: Expr, z: Expr, n: int, x: Symbol, logx: Optional[Expr
     integral(exp(-z*exp(u) - (nu - 1)*u), (u, 0, oo))`` (DLMF 8.19.3 with
     ``t = exp(u)``); ``None`` for another ``z``.
 
-    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.core import Integer, Symbol
     >>> from sympy_extras.functions._asymptotic_rules import expint_large_order
     >>> x = Symbol('x')
-    >>> expint_large_order(1/x, 1, 3, x, None)
-    (x + O(x**4))*exp(-1)
+    >>> expint_large_order(1/x, Integer(3), 3, x, None)
+    (x - 2*x**2 + x**3 + O(x**4))*exp(-3)
     """
     from sympy_extras.core.evalf import numeric_value
     from sympy_extras.functions.elementary.exponential import exp

@@ -209,7 +209,10 @@ def test_polylog_at_one_along_the_unit_circle() -> None:
     assert clock() - start < 10*settings.time_scale
     assert found == pi**2/6 + x*(-I*log(x) - pi/2 + I) + x**2/4 + Order(x**3, x)
     _check(found, lambda t: mpmath.polylog(2, mpmath.exp(1j*t)), AT_ZERO)
-    _check(polylog(HALF, exp(I*x)).series(x, 0, 3), lambda t: mpmath.polylog(0.5, mpmath.exp(1j*t)), AT_ZERO)
+    # (nearer to 1 the rounding of exp(1j*t) to 53 bits, times the growth of the derivative, t**(-3/2), would
+    # exceed the order term)
+    _check(polylog(HALF, exp(I*x)).series(x, 0, 3), lambda t: mpmath.polylog(0.5, mpmath.exp(1j*t)),
+           [Integer(2)**-5, Integer(2)**-9])
 
 
 def _close(e: Expr, value: mpmath.mpc) -> bool:
