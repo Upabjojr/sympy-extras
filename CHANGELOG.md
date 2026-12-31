@@ -29,7 +29,20 @@ remove public functions. Breaking changes are listed here when they happen.
   integrals of `P(x)*exp(a*x**2 + b/x**2)` for an even Laurent polynomial
   `P` in error functions (Maxima's `x**2*exp(x**2 - 1/x**2)` over `(1/2,
   1)` and `3*x**2*exp(-x**2 - 2/x**2)` over `(1, 2)`, and the indefinite
-  integral of Maxima's bug #4818, `x**2*exp(a*x**2 - 1/x**2)`).
+  integral of Maxima's bug #4818, `x**2*exp(a*x**2 - 1/x**2)`, with the
+  case `Eq(a, 0)`: a coefficient not known to be nonzero gets the case of
+  its value `0`).
+
+### Fixed (Integration round 32, task SE)
+
+- `Sum.evalf` of an infinite series which is not hypergeometric adds its
+  terms at the integers when they decrease geometrically or faster
+  (`concrete._evalf.direct_sum`, before Euler and Maclaurin's summation):
+  `Sum((-1)**(n + 1)/n**n, (n, 1, oo)).evalf()` stayed unevaluated, and
+  `Sum(gamma(n/2 + 1/4)*hermite(2*n, 1)/(2*factorial(2*n)), (n, 0,
+  oo)).evalf()` raised mpmath's `NoConvergence` (`hermite(2*n, 1)`
+  evaluated between the integers); Euler and Maclaurin's summation gives no
+  value instead of raising where mpmath does not converge.
 
 ### Changed (Schanuel's conjecture assumed by default)
 

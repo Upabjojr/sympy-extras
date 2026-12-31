@@ -32,6 +32,15 @@ upwards from ``I_0, I_(-2)`` for ``n = 0, 2, 4, ...`` and downwards for
 b/t), t)``, which is not elementary in the error functions: they are
 refused.)
 
+The generic antiderivative divides by ``alpha`` and ``beta``: a
+coefficient ``a`` or ``b`` not known to be nonzero gets the case of its
+value ``0`` (``docs/conventions.md``, "Isolated values of the
+parameters"), where the same integration by parts starts from
+``Integral(exp(b/x**2)/x**2, x) = -sqrt(pi)/(2*beta)*erf(beta/x)``
+(``a = 0``), from ``Integral(exp(a*x**2), x) =
+sqrt(pi)/(2*alpha)*erf(alpha*x)`` (``b = 0``), or integrates the Laurent
+polynomial (both).
+
 Maxima's tests ``x**2*exp(x**2 - 1/x**2)`` over ``(1/2, 1)`` and
 ``3*x**2*exp(-x**2 - 2/x**2)`` over ``(1, 2)`` are the examples: the
 native ``indefinite_integral`` had ``exp(-x**2 - 1/x**2)`` alone. The
@@ -73,13 +82,15 @@ from sympy_extras.core.add import Add
 from sympy_extras.core.basic import NonRealComparison
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand, expand_mul
+from sympy_extras.core.logic import Boolean, and_, true
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Integer, oo, pi
 from sympy_extras.core.power import Pow, sqrt
-from sympy_extras.core.relational import ne
+from sympy_extras.core.relational import eq, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import Exp, exp
+from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.special.error_functions import erf
 
 from .conditions import ConditionalValue
@@ -124,10 +135,9 @@ def _power_of(e: Expr, x: Symbol) -> Optional[tuple[Expr, int]]:
     return None
 
 
-def _integrand(f: Expr, x: Symbol, assumptions: Assumptions, generic: bool) -> Optional[_Integrand]:
-    """The form of :class:`_Integrand`, ``None`` for another integrand, for
-    ``a`` or ``b`` zero, or (unless ``generic``) not known to be
-    nonzero."""
+def _integrand(f: Expr, x: Symbol) -> Optional[_Integrand]:
+    """The form of :class:`_Integrand`, ``None`` for another integrand or
+    for ``a`` and ``b`` both zero (a Laurent polynomial)."""
     constant: Expr = S.One
     rest: Expr = S.One
     exponent: Expr = S.Zero
@@ -153,7 +163,7 @@ def _integrand(f: Expr, x: Symbol, assumptions: Assumptions, generic: bool) -> O
             constant = constant * exp(c)
         else:
             return None
-    if any(c == 0 or (not generic and ask(ne(c, 0), assumptions) is not True) for c in (a, b)):
+    if a == 0 and b == 0:
         return None
     coefficients: dict[int, Expr] = {}
     for t in _terms(expand_mul(rest)):
@@ -164,74 +174,133 @@ def _integrand(f: Expr, x: Symbol, assumptions: Assumptions, generic: bool) -> O
     return _Integrand(constant, coefficients, a, b)
 
 
-class _Reduction:
-    """The antiderivatives ``I_n = R_n*exp(E) + u_n*A + v_n*B`` of
-    ``x**n*exp(E)`` for even ``n``, ``E = a*x**2 + b/x**2``, as the
-    triples ``(R_n, u_n, v_n)``, by the integration by parts of the module
-    documentation."""
+#: ``(R, w_1, ..., w_k)``: the antiderivative ``R*exp(E) + sum(w_i*erf_i)``
+#: for the error functions ``erf_i`` of the case (:class:`_Antiderivative`)
+_Vector = tuple[Expr, ...]
 
-    def __init__(self, x: Symbol, a: Expr, b: Expr, alpha: Expr, beta: Expr) -> None:
+
+def _combination(terms: list[tuple[Expr, _Vector]]) -> _Vector:
+    size = len(terms[0][1])
+    return tuple(sum((c * v[i] for c, v in terms), S.Zero) for i in range(size))
+
+
+class _Reduction:
+    """The antiderivatives ``I_n`` of ``x**n*exp(E)`` for even ``n``,
+    ``E = a*x**2 + b/x**2``, as vectors (:data:`_Vector`), from those of
+    ``base`` by the integration by parts of the module documentation,
+
+        x**(m + 1)*exp(E) = (m + 1)*I_m + 2*a*I_(m + 2) - 2*b*I_(m - 2),
+
+    solved for ``I_(m + 2)`` (``a != 0``) or ``I_m`` (``a = 0``) upwards,
+    and for ``I_(m - 2)`` (``b != 0``) or ``I_m`` (``b = 0``) downwards
+    (``m + 1`` is odd, never zero)."""
+
+    def __init__(self, x: Symbol, a: Expr, b: Expr, base: dict[int, _Vector]) -> None:
         self.x: Final[Symbol] = x
         self.a: Final[Expr] = a
         self.b: Final[Expr] = b
-        root = sqrt(pi)
-        self.known: Final[dict[int, tuple[Expr, Expr, Expr]]] = {
-            0: (S.Zero, root / (4 * alpha), root / (4 * alpha)),
-            -2: (S.Zero, -root / (4 * beta), root / (4 * beta))}
+        self.known: Final[dict[int, _Vector]] = dict(base)
+        self.size: Final[int] = len(next(iter(base.values())))
 
-    def parts(self, n: int) -> tuple[Expr, Expr, Expr]:
-        x, a, b = self.x, self.a, self.b
+    def _power(self, m: int) -> _Vector:
+        # x**(m + 1)*exp(E)
+        return (self.x**(m + 1),) + (S.Zero,) * (self.size - 1)
+
+    def _known(self, m: int) -> _Vector:
+        # (a term multiplied by a zero a or b may not be known: zero)
+        return self.known.get(m, (S.Zero,) * self.size)
+
+    def parts(self, n: int) -> _Vector:
+        a, b = self.a, self.b
         top = max(self.known)
         while top < n:
-            # x**(m+1)*exp(E) = (m + 1)*I_m + 2*a*I_(m+2) - 2*b*I_(m-2), m = top
             m = top
-            r1, u1, v1 = self.known[m]
-            r0, u0, v0 = self.known[m - 2]
-            self.known[m + 2] = ((x**(m + 1) - (m + 1) * r1 + 2 * b * r0) / (2 * a),
-                                 (-(m + 1) * u1 + 2 * b * u0) / (2 * a),
-                                 (-(m + 1) * v1 + 2 * b * v0) / (2 * a))
+            if a != 0:
+                found = _combination([(1 / (2 * a), self._power(m)), (-(m + 1) / (2 * a), self.known[m]),
+                                      (b / a, self._known(m - 2))])
+            else:
+                found = _combination([(Integer(1) / (m + 3), self._power(m + 2)),
+                                      (2 * b / (m + 3), self.known[m])])
+            self.known[m + 2] = found
             top = m + 2
         bottom = min(self.known)
         while bottom > n:
-            # the same at m = bottom, solved for I_(m-2)
             m = bottom
-            r1, u1, v1 = self.known[m]
-            r2, u2, v2 = self.known[m + 2]
-            self.known[m - 2] = (((m + 1) * r1 + 2 * a * r2 - x**(m + 1)) / (2 * b),
-                                 ((m + 1) * u1 + 2 * a * u2) / (2 * b),
-                                 ((m + 1) * v1 + 2 * a * v2) / (2 * b))
+            if b != 0:
+                found = _combination([((m + 1) / (2 * b), self.known[m]), (a / b, self._known(m + 2)),
+                                      (-1 / (2 * b), self._power(m))])
+            else:
+                found = _combination([(Integer(1) / (m - 1), self._power(m - 2)),
+                                      (-2 * a / (m - 1), self.known[m])])
+            self.known[m - 2] = found
             bottom = m - 2
         return self.known[n]
 
 
+class _ErrorFunction:
+    """A term ``coefficient*erf(p*x + q/x)`` of an antiderivative, with the
+    signs of ``p`` and ``q`` for its limits: ``erf`` tends to ``sign(q)`` at
+    ``0+`` and to ``sign(p)`` at infinity (``p``, ``q`` are ``0`` or the
+    roots ``alpha``, ``+-beta``, positive where the limits are taken)."""
+
+    __slots__ = ('coefficient', 'argument', 'at_zero', 'at_infinity')
+
+    def __init__(self, coefficient: Expr, argument: Expr, at_zero: int, at_infinity: int) -> None:
+        self.coefficient: Final[Expr] = coefficient
+        self.argument: Final[Expr] = argument
+        self.at_zero: Final[int] = at_zero
+        self.at_infinity: Final[int] = at_infinity
+
+
 class _Antiderivative:
-    """The antiderivative ``F = R*exp(E) + u*A + v*B`` of an integrand of
-    :class:`_Integrand` (the constant included)."""
+    """The antiderivative ``F = R*exp(E) + sum(w_i*erf_i)`` of an integrand
+    of :class:`_Integrand` (the constant included) at the values ``a``,
+    ``b`` of its coefficients (``0`` in the cases of the isolated values):
 
-    __slots__ = ('x', 'exponential', 'rational', 'u', 'v', 'alpha', 'beta')
+    - ``a != 0``, ``b != 0``: ``erf(alpha*x + beta/x)`` and ``erf(alpha*x -
+      beta/x)`` (the module documentation);
+    - ``a = 0``: ``erf(beta/x)``, from ``Integral(exp(b/x**2)/x**2, x) =
+      -sqrt(pi)/(2*beta)*erf(beta/x)``;
+    - ``b = 0``: ``erf(alpha*x)``, from ``Integral(exp(a*x**2), x) =
+      sqrt(pi)/(2*alpha)*erf(alpha*x)``;
+    - ``a = b = 0``: ``R`` alone, ``Integral(x**n, x) = x**(n + 1)/(n + 1)``."""
 
-    def __init__(self, form: _Integrand, x: Symbol) -> None:
+    __slots__ = ('x', 'exponential', 'rational', 'functions')
+
+    def __init__(self, form: _Integrand, x: Symbol, a: Expr, b: Expr) -> None:
         self.x: Final[Symbol] = x
-        self.alpha: Final[Expr] = sqrt(-form.a)
-        self.beta: Final[Expr] = sqrt(-form.b)
-        reduction = _Reduction(x, form.a, form.b, self.alpha, self.beta)
-        rational: Expr = S.Zero
-        u: Expr = S.Zero
-        v: Expr = S.Zero
+        root = sqrt(pi)
+        alpha, beta = sqrt(-a), sqrt(-b)
+        base: dict[int, _Vector]
+        if a != 0 and b != 0:
+            base = {0: (S.Zero, root / (4 * alpha), root / (4 * alpha)),
+                    -2: (S.Zero, -root / (4 * beta), root / (4 * beta))}
+            shapes = [(exp(2 * alpha * beta), alpha * x + beta / x, 1, 1),
+                      (exp(-2 * alpha * beta), alpha * x - beta / x, -1, 1)]
+        elif b != 0:
+            base = {-2: (S.Zero, -root / (2 * beta))}
+            shapes = [(S.One, beta / x, 1, 0)]
+        elif a != 0:
+            base = {0: (S.Zero, root / (2 * alpha))}
+            shapes = [(S.One, alpha * x, 0, 1)]
+        else:
+            base = {0: (x,)}
+            shapes = []
+        reduction = _Reduction(x, a, b, base)
+        total: _Vector = (S.Zero,) * (len(shapes) + 1)
         for n, c in sorted(form.coefficients.items()):
-            r_n, u_n, v_n = reduction.parts(n)
-            rational = rational + c * r_n
-            u = u + c * u_n
-            v = v + c * v_n
-        self.exponential: Final[Expr] = exp(form.a * x**2 + form.b / x**2)
-        self.rational: Final[Expr] = form.constant * rational
-        self.u: Final[Expr] = form.constant * u * exp(2 * self.alpha * self.beta)
-        self.v: Final[Expr] = form.constant * v * exp(-2 * self.alpha * self.beta)
+            total = _combination([(S.One, total), (c, reduction.parts(n))])
+        self.exponential: Final[Expr] = exp(a * x**2 + b / x**2)
+        self.rational: Final[Expr] = form.constant * total[0]
+        self.functions: Final[list[_ErrorFunction]] = [
+            _ErrorFunction(form.constant * w * factor, argument, at_zero, at_infinity)
+            for w, (factor, argument, at_zero, at_infinity) in zip(total[1:], shapes)]
 
     def expression(self) -> Expr:
-        x, alpha, beta = self.x, self.alpha, self.beta
-        return (expand_mul(self.rational) * self.exponential + self.u * erf(alpha * x + beta / x)
-                + self.v * erf(alpha * x - beta / x))
+        found = expand_mul(self.rational) * self.exponential
+        for g in self.functions:
+            found = found + g.coefficient * erf(g.argument)
+        return found
 
     def at(self, point: Expr) -> Expr:
         e = self.expression().subs(self.x, point)
@@ -240,28 +309,54 @@ class _Antiderivative:
         return e
 
     def at_zero(self) -> Expr:
-        """The limit at ``0+`` for ``b < 0`` (``beta > 0``): ``erf(alpha*x
-        +- beta/x)`` tends to ``+-1``, ``exp(E)`` faster than any power to
-        ``0``."""
-        return self.u - self.v
+        """The limit at ``0+`` for ``b < 0`` (``beta > 0``): each ``erf``
+        tends to the sign of the coefficient of ``1/x`` of its argument,
+        ``exp(E)`` faster than any power to ``0``."""
+        return sum((g.at_zero * g.coefficient for g in self.functions), S.Zero)
 
     def at_infinity(self) -> Expr:
-        """The limit at infinity for ``a < 0`` (``alpha > 0``): both error
-        functions tend to ``1``, ``exp(E)`` faster than any power to
-        ``0``."""
-        return self.u + self.v
+        """The limit at infinity for ``a < 0`` (``alpha > 0``): each ``erf``
+        tends to the sign of the coefficient of ``x`` of its argument,
+        ``exp(E)`` faster than any power to ``0``."""
+        return sum((g.at_infinity * g.coefficient for g in self.functions), S.Zero)
+
+
+def _cases(form: _Integrand, assumptions: Assumptions) -> list[tuple[Boolean, Expr, Expr]]:
+    """The cases ``(condition, a, b)`` of the antiderivatives, in the order
+    of a ``Piecewise``: the isolated values ``a = 0`` and ``b = 0`` of
+    coefficients not known to be nonzero first (where the generic form
+    divides by ``alpha`` or ``beta``), the generic values last (condition
+    ``True``)."""
+    def values(c: Expr) -> list[tuple[Boolean, Expr]]:
+        # (the condition of the value, the value)
+        if c == 0:
+            return [(true, S.Zero)]
+        if ask(ne(c, 0), assumptions) is True:
+            return [(true, c)]
+        return [(eq(c, 0), S.Zero), (true, c)]
+    # (in this order: both zero, a = 0, b = 0, generic; a and b both
+    # zero, the Laurent polynomial alone, only as a case)
+    return [(and_(condition_a, condition_b), a, b)
+            for condition_a, a in values(form.a) for condition_b, b in values(form.b)]
+
+
+def _piecewise(branches: list[tuple[Expr, Boolean]]) -> Expr:
+    if len(branches) == 1:
+        return branches[0][0]
+    return piecewise(*branches[:-1], (branches[-1][0], true))
 
 
 def gaussian_laurent_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = None) -> Optional[Expr]:
     """An antiderivative of ``f = C*P(x)*exp(a*x**2 + b/x**2 + c)``, ``P`` a
-    Laurent polynomial with even powers of ``x`` only and ``a``, ``b``
-    nonzero, in ``exp`` and two error functions; ``None`` for any other
+    Laurent polynomial with even powers of ``x`` only and ``a``, ``b`` not
+    both zero, in ``exp`` and error functions; ``None`` for any other
     integrand. See the module documentation.
 
-    The antiderivative is generic in the parameters: it holds wherever
-    ``a`` and ``b`` are not zero (``indefinite_integral`` gives the cases
-    of the isolated values where it is undefined, see
-    ``docs/conventions.md``); ``None`` when ``a`` or ``b`` is zero.
+    A coefficient ``a`` or ``b`` not known to be nonzero gets the case of
+    its value ``0``, where the generic antiderivative divides by zero
+    (``docs/conventions.md``, "Isolated values of the parameters"): the
+    integrand ``x**2*exp(a*x**2 - 1/x**2)`` has the case ``Eq(a, 0)``,
+    whose antiderivative is in ``erf(1/x)``.
 
     Examples
     ========
@@ -271,18 +366,21 @@ def gaussian_laurent_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumpt
     >>> from sympy_extras.core.function import diff
     >>> from sympy_extras.simplify.simplify import simplify
     >>> from sympy_extras.integrals.gaussian_laurent import gaussian_laurent_antiderivative
-    >>> x = Symbol('x')
+    >>> x, a = Symbol('x'), Symbol('a')
     >>> f = x**2*exp(x**2 - 1/x**2)
     >>> F = gaussian_laurent_antiderivative(f, x)
     >>> simplify(diff(F, x) - f)
     0
+    >>> gaussian_laurent_antiderivative(x**2*exp(a*x**2 - 1/x**2), x).args[0]
+    ((x**3/3 - 2*x/3)*exp(-1/x**2) - 2*sqrt(pi)*erf(1/x)/3, Eq(a, 0))
     >>> gaussian_laurent_antiderivative(x*exp(x**2 - 1/x**2), x) is None
     True
     """
-    form = _integrand(to_expr(f), x, assumptions, True)
+    form = _integrand(to_expr(f), x)
     if form is None or not form.coefficients:
         return None
-    return _Antiderivative(form, x).expression()
+    return _piecewise([(_Antiderivative(form, x, a, b).expression(), condition)
+                       for condition, a, b in _cases(form, assumptions)])
 
 
 def _sign(e: Expr, assumptions: Assumptions) -> Optional[int]:
@@ -314,7 +412,8 @@ def gaussian_laurent_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     evenness of the integrand. ``None`` for another integrand, an end
     whose sign the assumptions do not settle, a range reaching ``0`` or
     infinity where those coefficients are not known to be negative, or
-    ``a >= b``.
+    ``a >= b``. A coefficient not known to be nonzero gets the case of its
+    value ``0`` (as in :func:`gaussian_laurent_antiderivative`).
 
     Examples
     ========
@@ -328,9 +427,12 @@ def gaussian_laurent_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     >>> value = gaussian_laurent_integral(3*x**2*exp(-x**2 - 2/x**2), x, 1, 2).value
     >>> print(value.evalf(15))
     0.237581032165215
+    >>> c = Symbol('c')
+    >>> gaussian_laurent_integral(exp(c*x**2 - 1/x**2), x, 0, 1).value.args[0]
+    (-sqrt(pi) + exp(-1) + sqrt(pi)*erf(1), Eq(c, 0))
     """
     f_, a_, b_ = to_expr(f), to_expr(a), to_expr(b)
-    form = _integrand(f_, x, assumptions, False)
+    form = _integrand(f_, x)
     if form is None or not form.coefficients:
         return None
     lower, upper = _sign(a_, assumptions), _sign(b_, assumptions)
@@ -339,27 +441,22 @@ def gaussian_laurent_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     if upper <= 0:
         # the integrand is even: the mirrored range
         return gaussian_laurent_integral(f_, x, -b_, -a_, assumptions)
-    antiderivative = _Antiderivative(form, x)
-    at_zero_known = _sign(form.b, assumptions) == -1
-    if lower < 0:
-        # (a, 0) is (0, -a) by evenness
-        if not at_zero_known:
-            return None
-        left = gaussian_laurent_integral(f_, x, S.Zero, -a_, assumptions)
-        right = gaussian_laurent_integral(f_, x, S.Zero, b_, assumptions)
-        if left is None or right is None:
-            return None
-        return left.add(right)
-    if b_ == oo:
-        if _sign(form.a, assumptions) != -1:
-            return None
-        top = antiderivative.at_infinity()
-    else:
-        top = antiderivative.at(b_)
-    if lower == 0:
-        if not at_zero_known:
-            return None
-        bottom = antiderivative.at_zero()
-    else:
-        bottom = antiderivative.at(a_)
-    return ConditionalValue(top - bottom)
+    if lower <= 0 and _sign(form.b, assumptions) != -1:
+        # (the integral diverges at 0 unless b < 0; an end at 0 known only then)
+        return None
+    if (a_ == -oo or b_ == oo) and _sign(form.a, assumptions) != -1:
+        return None
+    branches: list[tuple[Expr, Boolean]] = []
+    for condition, a_value, b_value in _cases(form, assumptions):
+        antiderivative = _Antiderivative(form, x, a_value, b_value)
+        top = antiderivative.at_infinity() if b_ == oo else antiderivative.at(b_)
+        if lower > 0:
+            value = top - antiderivative.at(a_)
+        elif lower == 0:
+            value = top - antiderivative.at_zero()
+        else:
+            # (a, 0) is (0, -a) by evenness
+            left = antiderivative.at_infinity() if a_ == -oo else antiderivative.at(-a_)
+            value = left + top - 2 * antiderivative.at_zero()
+        branches.append((value, condition))
+    return ConditionalValue(_piecewise(branches))

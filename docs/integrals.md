@@ -639,7 +639,9 @@ The driver tries, after the Mellin method and the residues:
   = -a`, `beta**2 = -b`, the even powers reduced by parts to `x**0` and
   `x**(-2)`; definite integrals over ranges not containing `0`, with the
   limits at `0` and infinity (`x**2*exp(x**2 - 1/x**2)` over `(1/2, 1)`,
-  Maxima's 0.1374323924182213).
+  Maxima's 0.1374323924182213). A coefficient `a` or `b` not known to be
+  nonzero gets the case of its value `0` (`erf(beta/x)`, `erf(alpha*x)`,
+  or the Laurent polynomial alone).
 - **Chyzak's algorithm** (`sympy_extras.integrals.dfinite`): creative
   telescoping for D-finite integrands beyond the hyperexponential ones
   (Bessel functions, orthogonal polynomials, their products), by

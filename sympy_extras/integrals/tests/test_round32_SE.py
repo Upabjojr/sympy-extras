@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import mpmath
 
+from sympy_extras.concrete._evalf import direct_sum
 from sympy_extras.concrete.expr_with_limits import Sum
 from sympy_extras.core import I, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core._precision import working_precision
@@ -32,7 +33,9 @@ from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, to_expr
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue
 from sympy_extras.core.numbers import Float
-from sympy_extras.functions import Piecewise, exp, gamma, log
+from sympy_extras.core.relational import Eq, ne
+from sympy_extras.functions import Piecewise, exp, factorial, gamma, log
+from sympy_extras.functions.special.polynomials import hermite
 from sympy_extras.integrals.conditions import ConditionalValue
 from sympy_extras.integrals.gaussian_laurent import gaussian_laurent_antiderivative, gaussian_laurent_integral
 from sympy_extras.integrals.series_values import (exponential_log_series, exponential_polynomial_series,
@@ -326,8 +329,57 @@ def test_gaussian_laurent_parameters() -> None:
     for av in [Integer(2), Integer(-3), 1 + I, Rational(-1, 2) - 2 * I]:
         point: dict[Basic, Basic] = {a: av}
         _check_antiderivative(_at(F, point), _at(f, point))
-    # a = 0 is not this integrand's form
-    assert gaussian_laurent_antiderivative(x**2 * exp(-1 / x**2), x) is None
+    # a = 0 alone: the integrand x**2*exp(-1/x**2), in erf(1/x)
+    f = x**2 * exp(-1 / x**2)
+    F = gaussian_laurent_antiderivative(f, x)
+    assert F is not None and not isinstance(F, Piecewise)
+    _check_antiderivative(F, f)
+
+
+def test_isolated_parameter_values() -> None:
+    # the generic antiderivative divides by a and by sqrt(-a), sqrt(-b):
+    # each value 0 of a coefficient not known to be nonzero is a case of
+    # its own (docs/conventions.md, "Isolated values of the parameters")
+    f = x**2 * exp(a * x**2 - 1 / x**2)
+    F = gaussian_laurent_antiderivative(f, x)
+    assert isinstance(F, Piecewise) and F.args[0].cond == Eq(a, 0)
+    for av in [Integer(0), Integer(2), 1 + I]:
+        point: dict[Basic, Basic] = {a: av}
+        _check_antiderivative(_branch(F, point), _at(f, point))
+    # both coefficients symbolic: the cases a = b = 0, a = 0, b = 0, generic
+    f = (x**2 + 1 / x**4 - 3) * exp(a * x**2 + b / x**2)
+    F = gaussian_laurent_antiderivative(f, x)
+    assert isinstance(F, Piecewise) and len(F.args) == 4
+    points: list[dict[Basic, Basic]] = [
+        {a: Integer(0), b: Integer(0)}, {a: Integer(0), b: Rational(-3, 2)}, {a: Integer(0), b: 1 + I},
+        {a: 2 + I, b: Integer(0)}, {a: Integer(-1), b: Integer(0)}, {a: Integer(-1), b: Rational(1, 2) + I}]
+    for point in points:
+        _check_antiderivative(_branch(F, point), _at(f, point))
+    # a nonzero coefficient gets no case
+    F = gaussian_laurent_antiderivative(x**2 * exp(a * x**2 - 1 / x**2), x, ne(a, 0))
+    assert F is not None and not isinstance(F, Piecewise)
+    # the definite integrals: a = 0 over a range with the end 0 (b < 0), b = 0
+    # over a range with the end oo (a < 0), both on a bounded range
+    ranges: list[tuple[Expr, Expr, Expr, list[dict[Basic, Basic]]]] = [
+            (exp(c * x**2 - 1 / x**2), Integer(0), Integer(1), [{c: Integer(0)}, {c: Integer(-2)}, {c: 1 + I}]),
+            (x**2 * exp(-x**2 + b / x**2), Integer(1), oo, [{b: Integer(0)}, {b: Integer(3)}, {b: -1 + 2 * I}]),
+            (x**2 * exp(a * x**2 - 1 / x**2), Integer(-2), oo, []),
+            (x**2 * exp(a * x**2 - 1 / x**2), Integer(-2), Integer(3), [{a: Integer(0)}, {a: Rational(1, 2)}]),
+            ((x**2 + 1 / x**2) * exp(a * x**2 + b / x**2), Rational(1, 2), Integer(1),
+             [{a: Integer(0), b: Integer(0)}, {a: Integer(0), b: Integer(1)}, {a: Integer(-1), b: Integer(0)},
+              {a: 1 + I, b: Integer(2)}])]
+    for f, lower, upper, cases in ranges:
+        found = gaussian_laurent_integral(f, x, lower, upper)
+        if not cases:
+            # (the end oo needs a < 0)
+            assert found is None
+            continue
+        assert found is not None and isinstance(found.value, Piecewise), f
+        for point in cases:
+            # (the range (-2, 3) is split at 0 for the quadrature)
+            split: tuple[Expr, ...] = (Integer(0),) if lower == -2 else ()
+            assert _close(_mpc(_branch(found.value, point)), _quad(_at(f, point), lower, upper, split),
+                          mpmath.mpf(10)**-20), (f, point)
 
 
 def test_maxima_860_861() -> None:
@@ -363,11 +415,12 @@ def test_gaussian_laurent_refusals() -> None:
     # the integral diverges at 0 for b > 0 and at oo for a > 0
     assert gaussian_laurent_integral(exp(-x**2 + 1 / x**2), x, 0, 1) is None
     assert gaussian_laurent_integral(exp(x**2 - 1 / x**2), x, 1, oo) is None
-    # a parameter whose sign at an end is not known, a coefficient which may vanish
+    # a coefficient whose sign at an end is not known
     assert gaussian_laurent_integral(exp(-x**2 - b / x**2), x, 0, 1) is None
-    assert gaussian_laurent_integral(exp(-a * x**2 - 1 / x**2), x, 1, 2) is None
+    assert gaussian_laurent_integral(exp(-a * x**2 - 1 / x**2), x, 1, oo) is None
+    # a coefficient known to be positive: no case a = 0
     found = gaussian_laurent_integral(exp(-a * x**2 - 1 / x**2), x, 1, 2, a > 0)
-    assert found is not None
+    assert found is not None and not isinstance(found.value, Piecewise)
     assert _close(_value(_at(found.value, {a: Integer(3)})),
                   _quad(exp(-3 * x**2 - 1 / x**2), Integer(1), Integer(2)))
 
@@ -390,3 +443,38 @@ def test_complex_numbers_refused() -> None:
     found = gaussian_laurent_integral(exp(-x**2 - (1 + I) / x**2), x, 1, 2)
     assert found is not None
     assert _close(_value(found.value), _quad(exp(-x**2 - (1 + I) / x**2), Integer(1), Integer(2)))
+
+
+# ---------------------------------------------------------------------------
+# 4. The numerical values of the series: Sum.evalf by the terms at the integers
+
+def test_sum_evalf_at_integers() -> None:
+    # the native Sum.evalf left Bernoulli's alternating series unevaluated
+    # (Euler-Maclaurin's summation evaluates (-1)**n between the integers,
+    # where it is not real) and raised mpmath's NoConvergence on the Hermite
+    # series of exp(-x**4 - (1 - x)**2) (hermite(2*n, 1) at n = 1/2)
+    k = Symbol('k', integer=True, nonnegative=True)
+    with working_precision(_PREC):
+        # (the integrals whose values the series are, by mpmath's quadrature)
+        references = [mpmath.quad(lambda t: t**t, [0, 1]), mpmath.quad(lambda t: t**mpmath.sqrt(t), [0, 1]),
+                      mpmath.quad(lambda t: mpmath.exp(-t**4 - (1 - t)**2), [-mpmath.inf, 0, 1, mpmath.inf])]
+    for s, reference in zip([Sum((-1)**(k + 1) / k**k, (k, 1, oo)), Sum((-1)**k * (k / 2 + 1)**(-k - 1), (k, 0, oo)),
+                             exp(-1) * Sum(gamma(k / 2 + Rational(1, 4)) * hermite(2 * k, 1) / (2 * factorial(2 * k)),
+                                           (k, 0, oo))], references):
+        value = s.evalf(30)
+        assert isinstance(value, Float), (s, value)
+        with working_precision(_PREC):
+            assert _close(_mpc(value), mpmath.mpc(reference), mpmath.mpf(10)**-28), (s, value)
+    # the direct summation directly, at 200 bits
+    s = Sum((-1)**(k + 1) / k**k, (k, 1, oo))
+    with working_precision(220):
+        found = direct_sum(s.function, k, 1, 200)
+        assert found is not None
+        assert abs(found - mpmath.mpf('0.78343051071213440705926438652697546940768199014')) < mpmath.mpf(10)**-45
+    # series whose terms do not decrease geometrically are left to
+    # Euler-Maclaurin (1/k**2) or not summed
+    assert direct_sum(1 / k**2, k, 1, 53) is None
+    assert direct_sum((-1)**k / (k + 1), k, 0, 53) is None
+    value = Sum(1 / k**2, (k, 1, oo)).evalf(30)
+    with working_precision(_PREC):
+        assert _close(_mpc(value), mpmath.mpc(mpmath.zeta(2)), mpmath.mpf(10)**-28)

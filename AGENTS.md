@@ -281,7 +281,8 @@ sympy_extras/
                              no TYPE_CHECKING: basic.py and expr.py import the subclasses of their annotations at their
                              end, and core/__init__.py imports basic first (keep it first)
     concrete/                summation algorithms extending sympy.concrete
-        _evalf.py            evalf_sum, hypsum, euler_maclaurin: the numerical values of sums, Euler–Maclaurin summation
+        _evalf.py            evalf_sum, hypsum, euler_maclaurin, direct_sum: the numerical values of sums, Euler–Maclaurin
+                             summation, the terms at the integers of series decreasing geometrically or faster
         _sum_checks.py       with_pole_cases (a term 1/0 for some parameters), with_point_cases (the isolated values where the closed form is undefined, or a factor 0 hides a zero denominator), partial_fraction_sum (partial fractions), checked_closed_form: the closed forms of hypergeometric sums at
                              the integers against the sums of their terms, gamma functions reflected
                              (Sum.euler_maclaurin) (native), PORTED FROM SYMPY
