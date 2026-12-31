@@ -1558,20 +1558,29 @@ solutions which satisfy them (`sympy_extras.solvers.ivp`):
   eigenvalue problems of Sturm–Liouville type come out with their
   eigenvalues; a case without solution is `nan`; the constants left free
   are kept (infinitely many solutions). A parameter under a square root
-  (`exp(x*sqrt(-lam))`) is solved for through the root;
+  (`exp(x*sqrt(-lam))`) is solved for through the root, and the
+  eigenfunctions written with `sqrt(lam)` (`C1*cos(sqrt(lam)*x)` where
+  `sqrt(lam)` is an integer); symbolic exponents (`x**k`, `exp(k*x)`) at a
+  singular point or at infinity split on `re(k)`;
 - another solution gives the members of its family which satisfy the
   conditions, by the native `solve_system` (several when there are
   several), each checked; an implicit solution gives its relation with the
-  constants found;
+  constants found; a branch (`+-sqrt(...)`) through a symbolic initial
+  value comes with the condition on the data where it takes the value,
+  and a radical vanishing at the point is replaced by its analytic
+  branches (`y*y' = x` with `y(0) = 0`: `x` and `-x`);
 - a condition at a point where the solution is not defined, or at `oo`,
   is a condition on the limit (at a finite point from the side of the other
   conditions, from the right when there are some on both sides): the
   parts of the solution are compared by their orders of growth, the
   divergent combinations must vanish, and periodic parts at infinity too;
-- for a nonlinear equation, when no member of the families fits, the
+- for a nonlinear equation, when no member of the families fits, or when
+  the initial value problem is not analytic at its data (its solution may
+  not be unique: `y' = 3*y**(2/3)` with `y(0) = 0` has `0` and `x**3`), the
   limits of a family as its constant grows and the constant solutions are
   tried (`y' = y**2` with `y(0) = 0` has the solution `0`, the limit of
-  `1/(-C1 - x)`).
+  `1/(-C1 - x)`); an analytic initial value problem has a solution, and
+  raises `NotImplementedError` rather than giving `[]` when none is found.
 
 Every case is checked against the conditions at a value of the parameters
 inside it. `[]` says that no solution satisfies the conditions (for a
@@ -1590,7 +1599,7 @@ be applied raises `NotImplementedError`, as with SymPy's `dsolve`.
 >>> solve_ode(x*y(x).diff(x) + y(x) - cos(x), y(x), ics={y(0): 1})
 [Eq(y(x), sin(x)/x)]
 >>> solve_ode(y(x).diff(x, 2) + lam*y(x), y(x), ics={y(x).diff(x).subs(x, 0): 0, y(x).diff(x).subs(x, pi): 0})
-[Eq(y(x), Piecewise((C1, Eq(lam, 0)), (C1*cosh(x*sqrt(-lam)), Contains(I*sqrt(-lam), Integers)), (0, True)))]
+[Eq(y(x), Piecewise((C1, Eq(lam, 0)), (C1*cos(sqrt(lam)*x), Contains(sqrt(lam), Integers)), (0, True)))]
 >>> solve_ode(y(x) - x*y(x).diff(x) - y(x).diff(x)**2, y(x), ics={y(0): 1})
 [Eq(y(x), 1 - x), Eq(y(x), x + 1)]
 

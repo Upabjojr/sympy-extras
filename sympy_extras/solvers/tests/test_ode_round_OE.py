@@ -283,9 +283,11 @@ def test_eigenvalue_problems() -> None:
     conditions = [str(c) for _, c in pieces(s.rhs)]
     assert conditions[:3] == ['Eq(k, 0)', 'Contains(k/2, Integers)', 'Contains(k/2 - 1/2, Integers)']
     assert pieces(s.rhs)[2][0] == nan
-    # the eigenvalues of y'' + lam*y = 0 with y'(0) = y'(pi) = 0 are the squares, through sqrt(-lam)
+    # the eigenvalues of y'' + lam*y = 0 with y'(0) = y'(pi) = 0 are the squares, found through sqrt(-lam) and
+    # written with sqrt(lam) (solvers round, task IVP: Contains(I*sqrt(-lam), Integers) before)
     [s] = solved(y.diff(x, 2) + lam*y, {d(1, 0): 0, d(1, pi): 0})
-    assert [str(c) for _, c in pieces(s.rhs)] == ['Eq(lam, 0)', 'Contains(I*sqrt(-lam), Integers)', 'True']
+    assert [str(c) for _, c in pieces(s.rhs)] == ['Eq(lam, 0)', 'Contains(sqrt(lam), Integers)', 'True']
+    assert pieces(s.rhs)[1][0] == C1*cos(sqrt(lam)*x)
     assert pieces(s.rhs)[0][0] == C1 and pieces(s.rhs)[2][0] == 0
     # a positive frequency: the general solution in sines and cosines
     w = Symbol('w', positive=True)

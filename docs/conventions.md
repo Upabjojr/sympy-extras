@@ -160,9 +160,13 @@ function (see AGENTS.md).
 | [What `solve_ode_system` returns](#what-solve_ode_system-returns) | always a list of families; relations (first integrals, a quadrature) when not explicit; `[]` for a dependent system | none |
 | [Conditions at singular points and at infinity](#conditions-at-singular-points-and-at-infinity) | the limit of the solution, from the side of the other conditions; periodic parts at infinity must vanish | none |
 | [What `ics` returns](#what-ics-returns) | `[]` only with a proof for linear equations; `nan` cases; free constants kept, renumbered, numeric factors dropped; `NotImplementedError` when not applied | none |
+| [Branches through a symbolic initial value](#branches-through-a-symbolic-initial-value) | each branch where it takes the value (`re(c) > 0` or `re(c) = 0, im(c) >= 0` for `sqrt(c**2) = c`; `c >= 0` for a real `c`), the branch points and the undefined points of the data first | none |
+| [Conditions at branch points and where the solution is not unique](#conditions-at-branch-points-and-where-the-solution-is-not-unique) | the analytic branches (`x`, `-x` for `+-sqrt(x**2)`); constant solutions and limits of families added where the problem is not analytic; `NotImplementedError`, not `[]`, for an analytic problem whose solution is not found | none |
+| [Symbolic exponents at a singular point or at infinity](#symbolic-exponents-at-a-singular-point-or-at-infinity) | cases `e = 0`, `re(e) > 0` (decay), the rest (no limit) | substitute the parameters |
+| [Eigenfunctions written with `sqrt(lam)`](#eigenfunctions-written-with-sqrtlam) | `C1*sin(sqrt(lam)*x)` where `sqrt(lam)` is an integer, not `C1*sinh(x*sqrt(-lam))` | none |
 | [Antiderivatives in a solution with conditions](#antiderivatives-in-a-solution-with-conditions) | from the point of the first condition | none |
 | [Steps and point masses in linear ODEs](#steps-and-point-masses-in-linear-odes) | `x` real, the solution in the sense of distributions, in the family of the right-hand side | `step_form(...).as_piecewise()` |
-| [The Laplace transform method](#the-laplace-transform-method) | initial values at `0-`, the solution on `t > 0`, generic parameters | `solve_ode` for the whole line |
+| [The Laplace transform method](#the-laplace-transform-method) | initial values at `0-`, the solution on `t > 0`, cases at the real values of the parameters where the generic solution is undefined | `solve_ode` for the whole line |
 | [`piecewise_fold` and bound variables](#piecewise_fold-and-bound-variables) | a condition on a bound variable stays inside | none |
 | [Implicit solutions of first order equations](#implicit-solutions-made-explicit) | explicit when every branch solves the equation wherever it is real (both real branches of `LambertW`, the relation kept when the branch -1 cannot be checked; no translates by a period); `asin(y) = C1 + x` stays implicit | `solve_ode(..., explicit=False)`, `dsolve_first_order`: the relation |
 | [Singular solutions of first order equations](#singular-solutions-of-equations-of-higher-degree) | listed after the general solutions, when real somewhere and no member of a family | the first solution only |
@@ -5721,7 +5725,9 @@ conditions:
   the constant grows, no constant solution, and no member translated by a
   period of the equation in `y` satisfies them (`y' = cos(y)**2` with
   `y(0) = pi` has `pi + atan(x)`, which the family `atan(C1 + x)` does not
-  reach);
+  reach); an initial value problem analytic at its point has a solution,
+  and raises `NotImplementedError` instead (see *Conditions at branch
+  points and where the solution is not unique*);
 - a case `nan` of a `Piecewise` where the parameters take values for
   which no solution satisfies the conditions (as `solve_equation` gives
   `nan` cases), and a case for each value at which the solution changes:
@@ -5761,6 +5767,109 @@ the cases of the parameters.
 >>> from sympy_extras.functions import cos
 >>> solve_ode(y(x).diff(x) - cos(y(x))**2, y(x), ics={y(0): pi})
 [Eq(y(x), atan(x) + pi)]
+
+```
+
+### Branches through a symbolic initial value
+
+When the solution of an initial value problem has several branches
+(`+-sqrt(...)`) and the initial value is a symbol, each branch is returned
+where it takes the value, with the condition on the data (solvers round,
+task IVP). The condition is exact for complex data: `sqrt(c**2) = c` holds
+for `re(c) > 0`, and for `re(c) = 0` with `im(c) >= 0`; for a symbol
+declared real it is `c >= 0`. Two branches whose conditions together hold
+everywhere share one `Piecewise`, the second where the first fails. The
+values of the data where a branch is at its branch point (`c = 0` for
+`sqrt(c**2 + x**2)`) or where the solution is undefined (`1/(1/c - x)` at
+`c = 0`) get cases of their own, first, with the problem solved again
+there; when several solutions are found there, the others come as further
+`Piecewise` with `nan` elsewhere. Before, the branch was checked at one
+positive value of the data and returned for every value (`sqrt(c**2 +
+x**2)` for `c = -2`, where the solution is `-sqrt(x**2 + 4)`). Mathematica
+returns both branches without conditions, each of which is wrong for half
+of the data; the alternative here would be the real conditions only
+(`c > 0`), which are wrong for complex data.
+
+```python
+>>> from sympy_extras.core import Function, Symbol
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x, c = Symbol('x'), Symbol('c', real=True)
+>>> y = Function('y')
+>>> solve_ode(y(x).diff(x) - x/y(x), y(x), ics={y(0): c})
+[Eq(y(x), Piecewise((x, Eq(c, 0)), (nan, True))), Eq(y(x), Piecewise((-x, Eq(c, 0)), (sqrt(c**2 + x**2), c >= 0), (-sqrt(c**2 + x**2), True)))]
+
+```
+
+### Conditions at branch points and where the solution is not unique
+
+A solution with a radical `B**(p/q)` whose radicand vanishes at the point
+of a condition to an order `m` which `q` divides is replaced by its
+analytic branches there, each checked: `y*y' = x` with `y(0) = 0` has `x`
+and `-x`, not `+-sqrt(x**2)`, which is `+-Abs(x)` for a real `x` and is
+not differentiable at the point. Where the initial value problem is not
+analytic (the equation solved for `y^(n)` is not analytic at the data:
+`y' = 3*y**(2/3)` at `y = 0`), its solution need not be unique: the
+constant solutions and the limits of the families with one constant which
+satisfy the conditions are returned besides the members of the families
+(`[0, x**3]`); the solutions glued from pieces (`0` for `x < a`, `(x -
+a)**3` after) are not listed. Where it is analytic, a solution exists
+(Cauchy): when none is found, `NotImplementedError` is raised rather than
+`[]` (`y' = y**2 - 1` with `y(0) = 0` gave `[]`, its family `1/tanh(C1 -
+x)` reaching `-tanh(x)` at `C1 = I*pi/2` only, a pole of `tanh`, which the
+solvers did not find; the equations of the constants are now also tried
+written with sines and cosines).
+
+```python
+>>> from sympy_extras.core import Rational
+>>> solve_ode(y(x)*y(x).diff(x) - x, y(x), ics={y(0): 0})
+[Eq(y(x), -x), Eq(y(x), x)]
+>>> solve_ode(y(x).diff(x) - 3*y(x)**Rational(2, 3), y(x), ics={y(0): 0})
+[Eq(y(x), 0), Eq(y(x), x**3)]
+
+```
+
+### Symbolic exponents at a singular point or at infinity
+
+A condition at a singular point on a solution whose parts are powers
+`(x - x0)**e*h` with a symbolic exponent `e` (Euler's equation), or at
+`oo` or `-oo` on exponentials `exp(e*x)*h` with a symbolic rate, splits on
+the exponent: the part tends to `h(x0)` where `e = 0`, to `0` where it
+decays (`re(e) > 0` for a power; `re(e) < 0` at `oo`, `re(e) > 0` at `-oo`
+for an exponential) and has no limit otherwise, where its coefficient must
+vanish. The cases are written with `re` (exact for complex parameters;
+the conditions of a real symbol read `k > 0`). Before, `0**k` was taken
+for a number and `x*y' = k*y` with `y(0) = 0` gave `0`; `y'' = k**2*y` with
+`y(0) = 1`, `y(oo) = 0` raised. The components of a system with
+conditions split in the same way (`X' = -a*X`, `Y' = X` with `X(0) = 1`,
+`X(oo) = 0` raised; now `exp(-a*t)` where `re(a) > 0`, `nan` elsewhere).
+Contradictory cases are dropped.
+
+```python
+>>> k = Symbol('k')
+>>> solve_ode(x*y(x).diff(x) - k*y(x), y(x), ics={y(0): 0})
+[Eq(y(x), Piecewise((0, Eq(k, 0)), (C1*x**k, re(k) > 0), (0, True)))]
+>>> from sympy_extras.core import oo
+>>> solve_ode(y(x).diff(x, 2) - k**2*y(x), y(x), ics={y(0): 1, y(oo): 0})
+[Eq(y(x), Piecewise((nan, Eq(k, 0)), (exp(-k*x), re(k) > 0), (exp(k*x), re(k) < 0), (nan, True)))]
+
+```
+
+### Eigenfunctions written with `sqrt(lam)`
+
+The eigenvalues of a boundary value problem in a parameter under a square
+root, `y'' + lam*y = 0` with `y(0) = y(pi) = 0`, are found for the root
+`s = sqrt(-lam)` (the exponentials of the solution are periodic in `s`),
+a family `Contains(I*s, Integers)`. In such a case `s` is imaginary, and
+the case is written with `sqrt(lam) = -I*sqrt(-lam)`: `C1*sin(sqrt(lam)*x)`
+where `sqrt(lam)` is an integer (that is `lam = n**2`), rather than
+`C1*sinh(x*sqrt(-lam))` where `I*sqrt(-lam)` is one, as before (solvers
+round, task IVP). The generic branches keep their exponential form.
+
+```python
+>>> from sympy_extras.core import pi
+>>> lam = Symbol('lam')
+>>> solve_ode(y(x).diff(x, 2) + lam*y(x), y(x), ics={y(0): 0, y(pi): 0})
+[Eq(y(x), Piecewise((0, Eq(lam, 0)), (C1*sin(sqrt(lam)*x), Contains(sqrt(lam), Integers)), (0, True)))]
 
 ```
 
@@ -5929,11 +6038,16 @@ that a delta at `t = 0` acts on them, and give the solution on `t > 0`
 (at `t = 0` too when the right-hand side has no mass there); the
 right-hand side is read on `t >= 0` only. The missing initial values are
 the constants `C1, C2, ...` in the order of the functions and their
-derivatives. The parameters get no cases (the generic solution, as
-SymPy's `inverse_laplace_transform` gives it), and a system must be
-normal (the degree of `det A(s)` the number of initial values): the
-others get `None`. `solve_ode` gives the general solution on the whole
-line, with the cases of the parameters.
+derivatives. The isolated real values of the parameters (of the equation
+and of the initial values) where the generic solution is undefined get a
+case of their own, first, solved again there (`y'' + a**2*y =
+Heaviside(t - 1)` at `a = 0`, solvers round, task IVP; before, the
+generic solution alone, `nan` there); a case which is not solved leaves
+the generic solution alone. A mass `DiracDelta(t - a)` of the solution is
+not multiplied by the step `Heaviside(t - a)` which starts the smooth
+part there. A system must be normal (the degree of `det A(s)` the number
+of initial values): the others get `None`. `solve_ode` gives the general
+solution on the whole line, with the cases of the parameters.
 
 ```python
 >>> from sympy_extras.solvers.laplace_ode import dsolve_laplace
