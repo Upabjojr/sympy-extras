@@ -262,3 +262,23 @@ def test_rationals_below_the_working_precision_are_not_rounded_away() -> None:
     for e, expected in ((_log(1 + t) - t, -5.0e-201), (_exp(t) - 1 - t, 5.0e-201), (_log(1 + t), 1.0e-100)):
         found = _value(e, 15)
         assert found is not None and abs(complex(found) - expected) <= 1e-12*abs(expected), (e, found)
+
+
+def test_vanishes_tells_hidden_zeros_from_coefficients() -> None:
+    # sympy/sympy#32176 SL3, SL5, SL6: the solvers divided by coefficients which are zero without being
+    # written 0; vanishes is their test (True: zero for every value of the symbols, False: not identically)
+    from sympy_extras._numeric import vanishes
+    a = Symbol('a')
+    for zero in [(1 + I)**2 - 2*I, 1/(sqrt(2) - 1) - sqrt(2) - 1, W, 2*sin(Integer(1))*cos(Integer(1)) - sin(Integer(2)),
+                 log(Integer(6)) - log(Integer(2)) - log(Integer(3)), (a + 1)**2 - a**2 - 2*a - 1,
+                 sin(a)**2 + cos(a)**2 - 1, 2**(2*a) - 4**a, a*W, Z]:
+        assert vanishes(zero) is True, zero
+    for nonzero in [Integer(3), sqrt(2) - 1, a, a + 1, sin(a), exp(a), asin(a) + atan(a), W + Rational(1, 10**30),
+                    (a + 1)**2 - a**2]:
+        assert vanishes(nonzero) is False, nonzero
+    # c = cos(2*pi/9) is a root of 8*c**3 - 6*c + 1 (cos(3*t) = 4*cos(t)**3 - 3*cos(t) = -1/2), and
+    # 16*c**4 - 32*c**3 - 12*c**2 + 26*c - 4 = (2*c - 4)*(8*c**3 - 6*c + 1): decided by the minimal polynomial (it
+    # took equals seconds, in the coefficients of solve_system, sympy/sympy#32176 SP1)
+    c = cos(2*pi/9)
+    assert vanishes(16*c**4 - 32*c**3 - 12*c**2 + 26*c - 4) is True
+    assert vanishes(16*c**4 - 32*c**3 - 12*c**2 + 26*c - 3) is False
