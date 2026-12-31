@@ -59,34 +59,96 @@ exponentials first).  Then:
    the theorem on the weight ``n`` (the powers of the exponentials, level by
    level), the candidates of a weight outside the Laurent support of ``f``
    add up to an elementary integral and may be dropped.  The support is
-   computed level by level (:func:`_support`); an error function ``erf(u)``
-   of the integrand is a primitive monomial ``tau`` on top of the tower with
-   ``D(tau) == 2*D(u)*exp(-u**2)/sqrt(pi)`` (``erfi(u)`` with ``exp(u**2)``),
-   whose polynomial reduction shifts the weights of its coefficients by the
-   weight ``m`` of ``exp(-u**2)`` (``b*D(tau)``): the support is closed under
-   these shifts.
+   computed level by level (:func:`_support`).
 
-When every step is complete (the conditions above, at most one error
-function in the integrand and its coefficients free of normal denominators
-in the exponentials, the values ``c`` in the constant field, at most one
-transcendental constant such as ``pi`` besides the parameters), the
-absence of constants ``d_j`` is a proof that ``f`` has no antiderivative in
-terms of elementary functions and error functions (in particular no
-``erf``, ``erfi``, ``erfc``, Fresnel ``S`` and ``C`` with elementary
-coefficients).  Otherwise the answer is *undecided*.  The parameters are
-generic (transcendental) constants.
+Error functions in the integrand
+================================
+
+An error function ``erf(u)`` of the integrand (``u`` in the tower) is a
+primitive monomial ``tau`` on top of the tower with ``D(tau) ==
+2*D(u)*exp(-u**2)/sqrt(pi) == b*Prod(t_j**m_j)`` (``erfi(u)`` with
+``exp(u**2)``), ``b`` free of the exponentials; ``erfc(u)`` is ``1 -
+erf(u)``.  Any number of them (Knowles [Knowles]_, Part II):
+
+4. *the candidates do not change*: an element ``w`` of the tower with the
+   error functions on top and ``D(w)/w == -D(u**2)`` lies below them (a
+   factor of positive degree in a primitive monomial would leave a simple
+   pole in ``D(w)/w``), so ``D(u**2)`` lies there too, ``u**2 ==
+   Sum(c_j*tau_j) + v``, ``c_j == 0`` (a square has an even degree in each
+   ``tau_j``) and ``u`` lies below the error functions;
+5. *the weights*: with ``tau_j`` of the weight ``m_j``, the derivation is
+   homogeneous of weight zero on the polynomials in the ``tau_j`` over the
+   Laurent polynomials in the exponentials (``D(a*tau**k) ==
+   D(a)*tau**k + k*a*b*Prod(t_j**m_j)*tau**(k - 1)``).  The projection on
+   the polynomial parts in the ``tau_j`` commutes with the derivation (the
+   proper fractions in a primitive monomial stay proper under it and under
+   products with elements below it), and so does the projection on the
+   Laurent parts in the exponentials when the coefficients of the
+   monomials ``tau**alpha``, ``alpha != 0``, of ``f`` have no normal
+   denominator in the exponentials ``t_j`` with ``m_j != 0``: by induction
+   from the highest ``alpha`` down, the parts of ``v0`` normal in those
+   exponentials, the only ones whose products with ``Prod(t_j**m_j)`` leak
+   into the Laurent parts, vanish (a normal part with a zero derivative is
+   zero).  The logarithmic derivatives have the weight zero, so step 3
+   holds with the weight ``Sum(alpha_j*m_j) + n`` of ``a*t**n*tau**alpha``;
+6. *the error functions are monomials*: no combination
+   ``Sum(c_j*D(tau_j))`` is the derivative of an element below them
+   (checked by :func:`~.parametric.elementary_space`, :func:`_independent`).
+
+The Fresnel integrals of the integrand are error functions of complex
+arguments (:func:`_fresnel_rule`): ``S(z) == ((1 + I)*E(1 + I) + (1 -
+I)*E(1 - I))/4`` and ``C(z) == ((1 - I)*E(1 + I) + (1 + I)*E(1 -
+I))/4``, ``E(a) == erf(a*sqrt(pi)*z/2)``; the answers are written back
+with ``S`` and ``C``.
+
+When every step is complete (the conditions above, the values ``c`` in the
+constant field, at most one transcendental constant such as ``pi`` besides
+the parameters), the absence of constants ``d_j`` is a proof that ``f``
+has no antiderivative in terms of elementary functions and error functions
+(in particular no ``erf``, ``erfi``, ``erfc``, Fresnel ``S`` and ``C``
+with elementary coefficients).  Otherwise the answer is *undecided*.  The
+parameters are generic (transcendental) constants.
+
+Knowles' case: logarithms in the exponents
+==========================================
+
+With a logarithm ``log(p)`` in the exponents the candidates are
+``D(w)*p**s*exp(B)`` with ``c - B - s*log(p) == k*w**2`` for every integer
+``s`` (``exp(-log(x)**2) == D(log(x) - 1/2)*x*exp(-log(x)**2)``), infinitely
+many.  Two ways bound them when the logarithms are logarithms of one
+linear ``p == a*x + b`` (up to constant factors) [Knowles]_:
+
+- *the substitution* ``p == exp(y)`` (:func:`_logarithmic_substitution`):
+  the field and its derivations ``d/dx`` and ``d/dy == (p/a)*d/dx`` have
+  the same constants and the same elementary and error-function
+  extensions, so ``f`` has an antiderivative with error functions exactly
+  when ``p*f/a`` has one in ``y``.  There the powers ``p**s`` are the
+  exponentials ``exp(s*y)``, whose weights step 3 bounds, and the
+  exponents polynomials in ``y`` (``exp(-1/log(x))/x``,
+  ``exp(-log(x)**2)/(x*log(x))``: ``Ei``, no error function;
+  ``exp(-log(x + 1)**2)/(x + 2)``);
+- *the degree in x* (:func:`_knowles_shifts`, ``p == x``): when the arguments of the
+  exponentials and of the error functions are polynomials in ``L ==
+  log(x)`` with constant coefficients and ``L`` is the only logarithm,
+  the derivation is homogeneous of degree ``-1`` on the Laurent
+  polynomials in ``x`` over ``C[L, t_j, 1/t_j, tau_j]``, and the
+  candidate of the shift ``s`` has the degree ``s - 1``: only the ``s``
+  with ``s - 1`` a degree of the Laurent part of ``f`` in ``x``, or
+  ``-1``, matter (the logarithmic derivatives have the degree ``-1``, and
+  the normal parts in ``x`` leak into it only: ``N/x == N(0)/x + ...``),
+  provided ``f`` has no pole at a polynomial in ``L`` next to an
+  exponential or an error function (``L*R`` with a proper ``R`` leaks into
+  the polynomial parts): ``exp(-log(x)**4)`` and ``exp(-log(x)**2)/(x +
+  1)`` have no antiderivative with error functions.
 
 Beyond the proofs
 =================
 
 Answers are also searched where the candidates are not proved complete
 (each is checked by differentiation): square completions ``c - B ==
-k*w**2`` with ``w`` in the whole tower (``erf(x + exp(x))``,
-``erf(log(x))``), and, with a logarithm ``log(p)`` in the exponent
-(Knowles' case: the candidates ``D(w)*p**s*exp(B)`` with ``c - B - s*log(p)
-== k*w**2`` for every integer ``s``), a window of shifts ``s``
-(:func:`_log_shifts`): ``exp(-log(x)**2)``, the lognormal distribution and
-its moments.
+k*w**2`` with ``w`` in the whole tower (``erf(x + exp(x))``), and, with a
+logarithm ``log(p)`` in the exponent outside the two cases above, a window
+of shifts ``s`` (:func:`_log_shifts`): ``exp(-log(x + 1)**2)``.
 
 Rational powers of a single linear function ``a*x + b`` are integrated in
 ``u == (a*x + b)**(1/q)`` (:func:`_radical_substitution`): ``f`` has an
@@ -118,8 +180,9 @@ References
 .. [Knowles] P. H. Knowles, "Integration of a class of transcendental
    Liouvillian functions with error-functions, Part I", J. Symbolic
    Comput. 13 (1992) 525-543; Part II, J. Symbolic Comput. 16 (1993)
-   227-241 (the logarithms in the arguments of the exponentials, not
-   decided here).
+   227-241 (the logarithms in the arguments of the exponentials, the
+   error functions in the integrand; the bounds here are proved in the
+   module docstring, not transcribed from the papers).
 .. [Bronstein] M. Bronstein, *Symbolic Integration I: Transcendental
    Functions*, 2nd edition, Springer, 2005 (Chapters 5 and 9, the
    structure theorems).
@@ -161,11 +224,13 @@ from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.exponential import Exp, exp
+from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, cos, sin
-from sympy_extras.functions.special.error_functions import Erf, Erfc, Erfi, erf, erfi, fresnelc, fresnels
+from sympy_extras.functions.special.error_functions import (Erf, Erfc, Erfi, FresnelC, FresnelS, erf, erfi, fresnelc,
+    fresnels)
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from .parametric import elementary_space, integrate_unlabeled
+from .constants import constant_value
 from .risch import TFunc, DifferentialExtension, NonElementaryIntegral, derivation_element, frac_in, unique_dummy
 from .tower import RationalFunction, TowerPoly
 
@@ -257,8 +322,6 @@ class _Tower:
                 self.reasons.append('a tangent monomial (exponentials hidden in it)')
             else:
                 self.reasons.append('a monomial of the kind %s' % case)
-        if len(functions) > 1:
-            self.reasons.append('more than one error function in the integrand')
         for j, element in enumerate(elements):
             weight = self.weight_of(element)
             if weight is None:
@@ -332,26 +395,144 @@ def _support(h: RationalFunction, index: int, DE: DifferentialExtension, tower: 
         for _, coefficient in q.terms():
             out |= _support(coefficient, index - 1, DE, tower)
         return out
-    # an error function: b*D(tau) in the reduction of the polynomial part
-    for kk in range(q.degree() + 2):
-        out.add(_times(shift, kk))
+    # an error function tau with D(tau) == b*t**m: the weight of
+    # a*tau**j is the one of a plus j*m (the derivation is homogeneous of
+    # weight zero when tau has the weight m)
     for j, coefficient in q.terms():
         for w in _support(coefficient, index - 1, DE, tower):
-            for kk in range(j + 1):
-                out.add(_plus(w, _times(shift, kk)))
+            out.add(_plus(w, _times(shift, j)))
+    return out
+
+
+def _polynomial_parts(h: RationalFunction, taus: Sequence[Symbol]) -> dict[tuple[int, ...], RationalFunction]:
+    """The coefficients of the polynomial part of ``h`` in the error
+    functions ``taus`` (the top of the tower, the last one first), by their
+    exponents: the polynomial part in the top one, then in the next one of
+    each coefficient, and so on."""
+    if not taus:
+        return {(): h}
+    num, den = frac_in(h, taus[-1], cancel=True)
+    out: dict[tuple[int, ...], RationalFunction] = {}
+    for j, coefficient in num.quo(den).terms():
+        for alpha, c in _polynomial_parts(coefficient, taus[:-1]).items():
+            out[alpha + (j,)] = c
     return out
 
 
 def _junk_free(h: RationalFunction, tower: _Tower) -> bool:
     """Whether the denominator of ``h`` is a monomial in each exponential
-    (no normal denominator, whose products with the monomials ``t**m`` of
-    the derivatives of the error functions would leak into the Laurent
-    parts)."""
+    ``t`` of the derivatives ``b*Prod(t_j**m_j)`` of the error functions
+    (no normal denominator in ``t``, whose products with ``t**m`` would leak
+    into the Laurent parts; the normal parts in the other exponentials stay
+    normal: their products with ``b*Prod(t_j**m_j)`` are products with
+    elements of the coefficient field, or with monomials below them)."""
     den = h.denominator()
-    for t in tower.exponentials:
-        if not frac_in(den, t)[0].is_monomial:
+    used = {i for shift in tower.shifts.values() for i, m in enumerate(shift) if m}
+    for i, t in enumerate(tower.exponentials):
+        if i in used and not frac_in(den, t)[0].is_monomial:
             return False
     return True
+
+
+# ---------------------------------------------------------------------
+# Knowles' case: a logarithm log(x) in the exponents
+
+def _laurent_part(h: RationalFunction, t: Symbol) -> list[tuple[int, RationalFunction]]:
+    """The terms ``(j, a_j)`` of the Laurent part of ``h`` in ``t`` (the
+    part ``Sum(a_j*t**j)`` of ``h == Sum(a_j*t**j) + B/d``, ``d`` coprime to
+    ``t`` and ``deg(B) < deg(d)``)."""
+    num, den = frac_in(h, t, cancel=True)
+    e = 0
+    while e < len(den.rep) and not den.rep[len(den.rep) - 1 - e]:
+        e += 1
+    te = TowerPoly.monomial(t, e)
+    den1 = den.exquo(te) if e else den
+    q, r = num.div(den1)
+    if e and r:
+        q = q + (r*den1.invert(te)).rem(te)
+    return [(j - e, coefficient) for j, coefficient in q.terms()]
+
+
+def _logarithm_of_x(DE: DifferentialExtension, tower: _Tower, arguments: Sequence[RationalFunction]
+                    ) -> Optional[Symbol]:
+    """The monomial ``L == log(x)`` when the tower is *homogeneous* in
+    ``x`` (Knowles' case, module docstring): ``L`` its only logarithm, the
+    arguments of the exponentials and of the error functions polynomials in
+    ``L`` with constant coefficients, no other monomial; ``None`` otherwise.
+    Then the derivation is homogeneous of degree ``-1`` on the Laurent
+    polynomials in ``x`` over ``C[L, t_j, 1/t_j, tau_j]`` (``x`` of degree
+    one, the monomials of degree zero): ``D(L) == 1/x``,
+    ``D(t_j) == D(a_j)*t_j`` and ``D(tau_j) == 2*D(u_j)*exp(-+u_j**2)/sqrt(pi)``
+    with ``D(a_j)`` and ``D(u_j)`` in ``C[L]/x``."""
+    x = DE.x
+    L: Optional[Symbol] = None
+    top = len(DE.T) - len(arguments)
+    for i in range(1, top):
+        ext = DE.exts[i - 1] if i <= len(DE.exts) else None
+        if ext == 'log':
+            argument = DE.extargs[i - 1]
+            if L is not None or argument is None or RationalFunction.from_expr(argument) != \
+                    RationalFunction.generator(x):
+                return None
+            L = DE.T[i]
+        elif ext != 'exp':
+            return None
+    if L is None:
+        return None
+    others = [x] + [t for t in DE.T[1:] if t != L]
+    for a in list(tower.arguments) + list(arguments):
+        if a.has(*others) or not a.denominator().is_number:
+            return None
+    return L
+
+
+def _knowles_shifts(h: RationalFunction, DE: DifferentialExtension, tower: _Tower,
+                    arguments: Sequence[RationalFunction]) -> Optional[set[int]]:
+    """The shifts ``s`` of Knowles' candidates ``D(w)*x**s*Prod(t_j**n_j)``
+    (``c - B_n - s*log(x) == k*w**2``) which matter for ``h`` (module
+    docstring, Knowles' case), or ``None`` when the tower is not
+    homogeneous in ``x`` or ``h`` has a pole at a polynomial in ``log(x)``
+    in a component of the Laurent parts other than ``t**0*tau**0``.
+
+    The derivation being homogeneous of degree ``-1`` in ``x``, the
+    candidate of the shift ``s`` (of degree ``s - 1``) matters only when
+    ``s - 1`` is a degree of the Laurent part in ``x`` of ``h`` or ``-1``
+    (the degree of the logarithmic derivatives, and of what the normal
+    parts in ``x`` leave in the Laurent parts: ``N/x == N(0)/x + ...``)."""
+    L = _logarithm_of_x(DE, tower, arguments)
+    if L is None:
+        return None
+    x = DE.x
+    n = len(DE.T)
+    taus = set(DE.T[n - len(arguments):])
+    degrees: set[int] = set()
+
+    def walk(g: RationalFunction, index: int, zero: bool) -> bool:
+        if not g:
+            return True
+        if index == 0:
+            degrees.update(j for j, _ in _laurent_part(g, x))
+            return True
+        t = DE.T[index]
+        if not g.has(t):
+            return walk(g, index - 1, zero)
+        if t in taus:
+            num, den = frac_in(g, t, cancel=True)
+            return all(walk(c, index - 1, zero and j == 0) for j, c in num.quo(den).terms())
+        if t == L:
+            num, den = frac_in(g, t, cancel=True)
+            q, r = num.div(den)
+            if r and not zero:
+                # a pole at a polynomial in L next to an exponential or an
+                # error function: its derivative leaks into the polynomial
+                # parts (L*R)
+                return False
+            return all(walk(c, index - 1, zero) for _, c in q.terms())
+        return all(walk(c, index - 1, zero and j == 0) for j, c in _laurent_part(g, t))
+
+    if not walk(h, n - 1, True):
+        return None
+    return {d + 1 for d in degrees} | {0}
 
 
 # ---------------------------------------------------------------------
@@ -449,6 +630,32 @@ def _constant_times_square(e: RationalFunction, variables: Sequence[Expr]
     return k, a*w
 
 
+def _square_root_constant(P: TowerPoly, Q: TowerPoly) -> Optional[RationalFunction]:
+    """The ``c`` (free of ``v``, the generator of ``P``) with ``c*Q + P ==
+    LC(P)*w**2`` for a monic polynomial ``w`` in ``v``, ``Q`` free of
+    ``v``; ``None`` when there is none (``deg(P)`` odd, or the remainder of
+    the square root of ``P/LC(P)`` not of degree zero)."""
+    d = P.degree()
+    if d % 2:
+        return None
+    m = d//2
+    lc = P.LC()
+    monic = [a/lc for a in P.all_coeffs()]
+    # w == v**m + Sum(w[i]*v**(m - i)): the coefficient of v**(2*m - i) of
+    # w**2 is 2*w[i] + Sum(w[j]*w[i - j], 0 < j < i)
+    w = [_ONE]
+    for i in range(1, m + 1):
+        total = monic[i]
+        for j in range(1, i):
+            total = total - w[j]*w[i - j]
+        w.append(total/2)
+    root = TowerPoly.from_list(w, P.gen)
+    rest = P - (root*root).mul_ground(lc)
+    if rest.degree() > 0:
+        return None
+    return -rest.nth(0)/Q.nth(0)
+
+
 def _square_completions(B: RationalFunction, variables: Sequence[Expr]
                         ) -> tuple[list[tuple[RationalFunction, RationalFunction, RationalFunction]], bool]:
     """The ``(c, k, w)`` with ``c - B == k*w**2``, ``w`` not constant in the
@@ -487,7 +694,15 @@ def _square_completions(B: RationalFunction, variables: Sequence[Expr]
         if alpha.degree() <= 0 and beta.degree() <= 0 and beta and not alpha.has(*variables):
             roots.append(-alpha.nth(0))
     W = P.diff()*Q - P*Q.diff()
-    if W.degree() > 0:
+    if Q.degree() <= 0 and P.degree() > 0:
+        # B a polynomial in v: c*Q + P == k*w**2 with w a polynomial in v,
+        # whose monic part is the square root of P/LC(P) to the degree
+        # deg(P)/2 (its coefficients are fixed by the upper half of those of
+        # P, which c does not touch), and c by the remainder, of degree zero
+        c0 = _square_root_constant(P, Q)
+        if c0 is not None and not c0.has(*variables):
+            roots.append(c0)
+    elif W.degree() > 0:
         # a numerator with roots in v: they are double roots of c*Q + P,
         # roots of W
         c = unique_dummy('c')
@@ -516,7 +731,8 @@ def _square_completions(B: RationalFunction, variables: Sequence[Expr]
 
 
 def _candidates(f: RationalFunction, DE: DifferentialExtension, tower: _Tower, functions: Sequence[_ErrorFunction],
-                derivatives: Sequence[RationalFunction]) -> tuple[list[_Completion], list[str]]:
+                derivatives: Sequence[RationalFunction], arguments: Sequence[RationalFunction]
+                ) -> tuple[list[_Completion], list[str]]:
     """The candidates of the weights of :func:`_support`, without those of
     the error functions of the integrand (their monomials are in the
     tower), and the reasons why the list may be incomplete."""
@@ -525,6 +741,7 @@ def _candidates(f: RationalFunction, DE: DifferentialExtension, tower: _Tower, f
     weights = sorted(_support(f, len(DE.T) - 1, DE, tower))
     top = len(DE.T) - len(functions)
     variables = DE.T[:top]
+    knowles = _knowles_shifts(f, DE, tower, arguments)
     out: list[_Completion] = []
     for n in weights:
         if not any(n):
@@ -535,10 +752,10 @@ def _candidates(f: RationalFunction, DE: DifferentialExtension, tower: _Tower, f
             if n[position]:
                 B = B + a*n[position]
                 monomial = monomial*RationalFunction.generator(DE.T[index])**n[position]
-        if any(g != x and g in DE.T for g in B.gens):
-            # exp(-log(x)**2): the shifts x**s of Knowles' theorems are not
-            # searched (the arguments of the exponentials with an
-            # exponential are refused by _Tower)
+        if any(g != x and g in DE.T for g in B.gens) and knowles is None:
+            # exp(-log(x)**2) outside Knowles' case: the shifts x**s are
+            # searched in a window only (the arguments of the exponentials
+            # with an exponential are refused by _Tower)
             reasons.append('the exponent %s is not a rational function of x' % _in_x(B.as_expr(), DE))
         if len(_kernels(B, x)) > 1:
             reasons.append('several transcendental constants in %s' % B.as_expr())
@@ -554,7 +771,8 @@ def _candidates(f: RationalFunction, DE: DifferentialExtension, tower: _Tower, f
             if argument is None:
                 continue
             p = RationalFunction.from_expr(argument)
-            for shift in _log_shifts(f, p, x):
+            shifts = sorted(s for s in knowles if s) if knowles is not None else _log_shifts(f, p, x)
+            for shift in shifts:
                 B_s = B + RationalFunction.generator(DE.T[log_index])*shift
                 for c0, k, w in _square_completions(B_s, variables)[0]:
                     shifted.append((c0, k, w, monomial*p**shift))
@@ -617,6 +835,11 @@ def _real_part(F: Expr, x: Symbol) -> Optional[Expr]:
     """The real part of ``F`` (a real ``x``, real parameters), when its
     imaginary part is a constant; ``None`` otherwise."""
     from sympy_extras.polys.polytools import cancel
+    from sympy_extras.simplify.powsimp import powsimp
+    # one exponential in each term (exp(I*a)*exp(I*b) is exp(I*(a + b)), not
+    # a product of sines and cosines whose imaginary parts cancel by
+    # trigonometric identities only)
+    F = powsimp(expand(F))
     rule: dict[Basic, Basic] = {}
     for node in F.atoms(Exp):
         e = as_expr(node)
@@ -642,13 +865,16 @@ def _real_part(F: Expr, x: Symbol) -> Optional[Expr]:
 class _Prepared:
     """The integrand on its tower: ``integrand`` in the field of ``DE``
     (the error functions ``functions`` on top), the symbol standing for
-    ``1/sqrt(pi)`` when there are error functions."""
+    ``1/sqrt(pi)`` when there are error functions, and ``base``, the tower
+    below the error functions."""
     DE: DifferentialExtension
     integrand: RationalFunction
     functions: tuple[_ErrorFunction, ...]
     derivatives: tuple[RationalFunction, ...]
     elements: tuple[RationalFunction, ...]
     rpi: Optional[Dummy]
+    base: DifferentialExtension
+    arguments: tuple[RationalFunction, ...]
 
 
 _TRIGONOMETRIC: Final = (Sin, Cos, Tan, Cot, Sec, Csc)
@@ -660,12 +886,50 @@ def _constant_function(value: Expr) -> TFunc:
     return function
 
 
+def _fresnel_rule(f: Expr, x: Symbol) -> tuple[Optional[dict[Basic, Basic]], dict[Expr, Expr]]:
+    """The Fresnel integrals of ``f`` through error functions of complex
+    arguments, and the values of those in terms of the Fresnel integrals
+    (``None`` when an error function does not stay one): with ``E(a) ==
+    erf(a*sqrt(pi)*z/2)``, ``E(1 - I) == (1 - I)*(C(z) + I*S(z))`` and
+    ``E(1 + I) == (1 + I)*(C(z) - I*S(z))`` (``C(z) + I*S(z)`` is the
+    integral of ``exp(I*pi*t**2/2)`` from ``0`` to ``z``), so::
+
+        S(z) == ((1 + I)*E(1 + I) + (1 - I)*E(1 - I))/4
+        C(z) == ((1 - I)*E(1 + I) + (1 + I)*E(1 - I))/4
+    """
+    rule: dict[Basic, Basic] = {}
+    values: dict[Expr, Expr] = {}
+    plus_i, minus_i = add(Integer(1), I), add(Integer(1), mul(Integer(-1), I))
+    for node in f.atoms(FresnelS, FresnelC):
+        e = as_expr(node)
+        if not e.has(x):
+            continue
+        z = as_expr(e.args[0])
+        plus = erf(mul(plus_i, sqrt(pi), z, Rational(1, 2)))
+        minus = erf(mul(minus_i, sqrt(pi), z, Rational(1, 2)))
+        if not isinstance(plus, Erf) or not isinstance(minus, Erf):
+            return None, {}
+        S, C = fresnels(z), fresnelc(z)
+        values[plus] = mul(plus_i, add(C, mul(Integer(-1), I, S)))
+        values[minus] = mul(minus_i, add(C, mul(I, S)))
+        if isinstance(e, FresnelS):
+            rule[e] = mul(Rational(1, 4), add(mul(plus_i, plus), mul(minus_i, minus)))
+        else:
+            rule[e] = mul(Rational(1, 4), add(mul(minus_i, plus), mul(plus_i, minus)))
+    return rule, values
+
+
 def _prepare(f: Expr, x: Symbol) -> tuple[Optional[_Prepared], str]:
     """The tower of ``f`` (module docstring), or ``None`` and the reason."""
     complementary = {as_expr(e): add(Integer(1), mul(Integer(-1), erf(as_expr(as_expr(e).args[0]))))
                      for e in f.atoms(Erfc) if as_expr(e).has(x)}
     if complementary:
         f = f.subs(complementary)
+    fresnel, values = _fresnel_rule(f, x)
+    if fresnel is None:
+        return None, 'a Fresnel integral whose error functions do not separate'
+    if fresnel:
+        f = f.xreplace(fresnel)
     nodes = sorted((as_expr(e) for e in f.atoms(Erf, Erfi) if as_expr(e).has(x)), key=default_sort_key)
     rpi: Optional[Dummy] = None
     functions: list[_ErrorFunction] = []
@@ -679,7 +943,7 @@ def _prepare(f: Expr, x: Symbol) -> tuple[Optional[_Prepared], str]:
         for node in nodes:
             symbol = unique_dummy('erf')
             u = as_expr(node.args[0]).subs(to_rpi)
-            functions.append(_ErrorFunction(node, symbol, u, -1 if isinstance(node, Erf) else 1))
+            functions.append(_ErrorFunction(values.get(node, node), symbol, u, -1 if isinstance(node, Erf) else 1))
             replacements[node] = symbol
         g = f.subs(replacements).subs(to_rpi)
     # the exponentials exp(-+u**2) and the arguments u of the error
@@ -707,7 +971,7 @@ def _prepare(f: Expr, x: Symbol) -> tuple[Optional[_Prepared], str]:
     if any(e.has(*marks, *taus) for e in exponentials + arguments) or element.has(*marks):
         return None, 'the error functions are not separated from the tower'
     if not functions:
-        return _Prepared(DE, element, (), (), (), None), ''
+        return _Prepared(DE, element, (), (), (), None, DE, ()), ''
     assert rpi is not None
     two_rpi = RationalFunction.generator(rpi)*2
     derivatives = tuple(two_rpi*derivation_element(u, DE)*v for u, v in zip(arguments, exponentials))
@@ -719,7 +983,22 @@ def _prepare(f: Expr, x: Symbol) -> tuple[Optional[_Prepared], str]:
                                        DE.x, T, fa, fd)
     top.sincos_args = DE.sincos_args
     top.hyperbolic_args = DE.hyperbolic_args
-    return _Prepared(top, element, tuple(functions), derivatives, tuple(exponentials), rpi), ''
+    return _Prepared(top, element, tuple(functions), derivatives, tuple(exponentials), rpi, DE, tuple(arguments)), ''
+
+
+def _independent(prepared: _Prepared) -> bool:
+    """Whether the error functions of the integrand are algebraically
+    independent over the tower below them, so that they are monomials: no
+    constants ``c_j``, not all zero, with ``Sum(c_j*D(tau_j))`` the
+    derivative of an element of that tower (a primitive ``tau`` with
+    ``D(tau) == D(y)`` is ``y`` up to a constant, and elements ``tau_j`` of
+    derivatives in a field ``K`` are algebraically dependent over ``K``
+    only through such a relation, by the theorem of Ostrowski and Kolchin).
+    Tested with the elementary integrals, a larger set: ``False`` means
+    undecided."""
+    base = _with_integrand(prepared.base, _ZERO)
+    S = elementary_space(_ZERO, list(prepared.derivatives), base)
+    return S is not None and not any(S.point) and not any(any(b) for b in S.basis)
 
 
 def _in_x(e: Expr, DE: DifferentialExtension) -> Expr:
@@ -802,6 +1081,55 @@ def _radical_substitution(f: Expr, x: Symbol) -> Optional[tuple[Expr, Dummy, Exp
 
 
 # ---------------------------------------------------------------------
+# logarithms of x: x == exp(y)
+
+def _logarithmic_substitution(f: Expr, x: Symbol) -> Optional[tuple[Expr, Dummy, Expr]]:
+    """``(g, y, log(p))`` when the logarithms of ``f`` are logarithms of
+    ``c*p``, ``p == a*x + b`` one linear function and ``c`` constants, and
+    the powers of ``p`` (or of ``x`` when ``b == 0``) with exponents which
+    are not integers are powers of ``p`` itself: ``g`` is the integrand in
+    ``y == log(p)`` (``x == (exp(y) - b)/a``, ``dx == exp(y)*dy/a``,
+    ``log(c*p) == log(c) + y``, ``p**r == exp(r*y)``); ``None`` otherwise.
+
+    The fields ``C(x, log(p), ...)`` with ``D == d/dx`` and ``C(exp(y), y,
+    ...)`` with ``d/dy == (p/a)*d/dx`` are the same field, with the same
+    constants and the same exponential, logarithmic and error-function
+    extensions (``d/dy(theta) == (p/a)*d/dx(theta)``), so ``f`` has an
+    antiderivative in terms of elementary functions and error functions
+    exactly when ``g == p*f/a`` has one in ``y``: the verdicts carry over.
+    In ``y`` the exponents ``-log(x)**2`` of Knowles' case are polynomials
+    in ``y`` and the powers ``p**s`` of his candidates the exponentials
+    ``exp(s*y)``, whose weights the theorem of the module docstring bounds."""
+    logs = sorted((as_expr(e) for e in f.atoms(Log) if as_expr(e).has(x)), key=default_sort_key)
+    if not logs:
+        return None
+    first = expand(as_expr(logs[0].args[0]))
+    slope = first.diff(x)
+    if slope.has(x) or slope.is_zero is not False:
+        return None
+    # p == x + b/a, the monic linear function: log(first) == log(a) + y
+    p = expand(mul(first, pow(slope, Integer(-1))))
+    y = unique_dummy('y')
+    rule: dict[Basic, Basic] = {}
+    for node in logs:
+        c = mul(as_expr(node.args[0]), pow(p, Integer(-1)))
+        if c.has(x) or c.is_zero is not False:
+            return None
+        rule[node] = y if c == Integer(1) else add(log(c), y)
+    for power in f.atoms(Pow):
+        if isinstance(power, Pow) and power.base.has(x) and not isinstance(power.exp, Integer):
+            if power.exp.has(x) or expand(power.base) != p:
+                return None
+            rule[power] = exp(mul(power.exp, y))
+    g = f.xreplace(rule)
+    intercept = expand(add(p, mul(Integer(-1), x)))
+    g = mul(g.subs(x, add(exp(y), mul(Integer(-1), intercept))), exp(y))
+    if g.has(x):
+        return None
+    return g, y, log(p)
+
+
+# ---------------------------------------------------------------------
 # the decision
 
 @evaluating
@@ -859,14 +1187,26 @@ def erf_integral(f: ExprLike, x: Symbol) -> ErfIntegral:
     f_ = to_expr(f)
     if not f_.has(x):
         return ErfIntegral(mul(f_, x), True, 'a constant')
-    substitution = _radical_substitution(f_, x)
+    found = _substituted(f_, x, _radical_substitution(f_, x))
+    if found.verdict is None:
+        # Knowles' case: log(x) in the exponents, decided in y == log(x)
+        logarithmic = _substituted(f_, x, _logarithmic_substitution(f_, x))
+        if logarithmic.verdict is not None:
+            return logarithmic
+    return found
+
+
+def _substituted(f_: Expr, x: Symbol, substitution: Optional[tuple[Expr, Dummy, Expr]]) -> ErfIntegral:
+    """:func:`_erf_integral` of ``f_``, or of ``g`` in ``u`` for the
+    substitution ``(g, u, value)`` (``u == value``, a function of ``x``,
+    ``g*du == f_*dx``), the antiderivative brought back and checked."""
     if substitution is None:
         return _erf_integral(f_, x)
-    g, u, root = substitution
+    g, u, value = substitution
     found = _erf_integral(g, u)
     if found.antiderivative is None:
-        return ErfIntegral(None, found.verdict, '%s (in %s == %s)' % (found.reason, u, root))
-    total = found.antiderivative.subs(u, root)
+        return ErfIntegral(None, found.verdict, '%s (in %s == %s)' % (found.reason, u, value))
+    total = found.antiderivative.subs(u, value)
     from ..indefinite import is_antiderivative
     if is_antiderivative(total, f_, x) is not True:
         return ErfIntegral(None, None, 'the antiderivative found does not check: %s' % total)
@@ -890,11 +1230,16 @@ def _erf_integral(f_: Expr, x: Symbol) -> ErfIntegral:
         if constants:
             reasons.append('pi with the constants %s' % ', '.join(sorted(str(g) for g in constants)))
     if prepared.functions:
-        fa, fd = frac_in(prepared.integrand, DE.T[-1], cancel=True)
-        if not all(_junk_free(coefficient, tower) for j, coefficient in fa.quo(fd).terms() if j > 0):
+        taus = [function.symbol for function in prepared.functions]
+        if not all(_junk_free(coefficient, tower)
+                   for alpha, coefficient in _polynomial_parts(prepared.integrand, taus).items() if any(alpha)):
             reasons.append('a normal denominator in the exponentials next to the error function')
     try:
-        candidates, more = _candidates(prepared.integrand, DE, tower, prepared.functions, prepared.derivatives)
+        if prepared.functions and not _independent(prepared):
+            reasons.append('the error functions %s are not proved independent'
+                           % ', '.join(str(function.node) for function in prepared.functions))
+        candidates, more = _candidates(prepared.integrand, DE, tower, prepared.functions, prepared.derivatives,
+                                       prepared.arguments)
         reasons += more
         S = elementary_space(prepared.integrand, [c.g for c in candidates], DE)
     except (NotImplementedError, BasePolynomialError, ValueError) as error:
@@ -921,7 +1266,10 @@ def _erf_integral(f_: Expr, x: Symbol) -> ErfIntegral:
         return ErfIntegral(None, None, 'the elementary part was not integrated: %s' % error)
     if isinstance(rest, NonElementaryIntegral) or rest != Integer(0):
         return ErfIntegral(None, None, 'the elementary part was not integrated')
-    total = add(ans, *terms)
+    # (the exponentials of numbers as numbers: the ExponentialAtom of the
+    # constants of the parametric problem, exp(1/4) in the coefficient of
+    # erf(sqrt(2)*x + 1/2))
+    total = constant_value(add(ans, *terms))
     back: dict[Basic, Basic] = {function.symbol: function.node for function in prepared.functions}
     if prepared.rpi is not None:
         back[prepared.rpi] = pow(pi, Rational(-1, 2))

@@ -124,7 +124,7 @@ function (see AGENTS.md).
 | [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | decided by Schanuel's conjecture (`pi` with `E`, degree two in several logarithms), whose proof was published in December 2026 (decision of 2026-12-30); Euler's and Catalan's constants refused (`NotImplementedError`) | `settings.assume_schanuel = False`: refuse those too; `settings.assume_gamma_catalan = True`: take Euler's and Catalan's constants for independent transcendental numbers |
 | [Powers with a constant irrational exponent in the Risch algorithm](#parameters-in-the-risch-algorithm) | `x**pi` is `exp(pi*log(x))` in the tower, exact on the principal branch | none |
 | [Antiderivatives with error functions](#antiderivatives-with-error-functions) | `erf`, `erfi`, Fresnel `S` and `C` for real integrands (the real part), `erf` of complex arguments otherwise; generic parameters; `None` when undecided | none |
-| [Verdicts of `erf_integral`](#antiderivatives-with-error-functions) | `False` only when Cherry's candidates are proved complete; logarithms in the exponent (Knowles), two error functions, normal denominators next to one: undecided | none |
+| [Verdicts of `erf_integral`](#antiderivatives-with-error-functions) | `False` only when the candidates are proved complete: any number of error and Fresnel functions, `log(x)` in the exponents (Knowles, through `x == exp(y)` or the degree in `x`); other logarithms in the exponents, normal denominators in the exponentials of the error functions next to them: undecided | none |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values, logarithms over the field of the residues; no cases at the exceptional values | substitute the value first |
 | [Non-elementary integrals on a curve of index n](#non-elementary-integrals-on-a-curve-of-index-n) | proved by reductions modulo primes; with parameters, generic, proved at one good value | none |
@@ -3194,12 +3194,25 @@ algorithm: the candidate `D(w)*exp(B)` with `c - B == k*w**2` integrates to
 - *Verdicts.* `verdict` is `True` with an antiderivative checked by
   differentiation, `False` only when the candidates are complete (each
   exponential with an argument free of the exponentials, logarithms and
-  arc-tangents with derivatives free of them, at most one error function
-  in the integrand and no normal denominator in the exponentials next to
-  it, rational values of `c` in the square completions), `None`
-  (undecided) otherwise. With a logarithm in the exponent (Knowles' case,
-  `exp(-log(x)**2)`) the candidates with a factor `p**s` are tried for a
-  window of shifts `s` only: answers, no proofs.
+  arc-tangents with derivatives free of them, the error functions of the
+  integrand independent and no normal denominator next to them in the
+  exponentials of their derivatives, the values of `c` in the square
+  completions in the field of the constants), `None` (undecided)
+  otherwise. Any number of error functions may be in the integrand
+  (`x*erf(x)*erf(2*x)` has no antiderivative with error functions); the
+  Fresnel integrals of the integrand are error functions of complex
+  arguments, the answer written back with `S` and `C`. With logarithms of
+  one linear `p == a*x + b` in the exponent (Knowles' case,
+  `exp(-log(x)**2)`) the shifts `p**s` of the candidates are bounded by the
+  substitution `p == exp(y)` (the verdicts carry over: `d/dy ==
+  (p/a)*d/dx` gives the same field, constants and extensions) or, for `p
+  == x`, by the degree in `x`, so `exp(-log(x)**2)/(x + 1)` is proved to
+  have none; with logarithms of two bases in the exponent
+  (`exp(-log(x + 1)**2)*log(x)`) the shifts are tried in a window only:
+  answers, no proofs. The integrand is decided in `x` first and in `y ==
+  log(p)` when that is undecided (`x` keeps the cases which the
+  substitution would put into the exponents, `exp(-x**2)` becoming
+  `exp(-exp(2*y))`).
 - *Radicals.* Rational powers of one linear `a*x + b` are integrated in `u
   == (a*x + b)**(1/q)` (principal powers, so `(a*x + b)**(p/q) == u**p` on
   every branch), and the verdicts carry over.
@@ -3217,8 +3230,10 @@ x*erf(x)**2 - sqrt(2)*erf(sqrt(2)*x)/sqrt(pi) + 2*exp(-x**2)*erf(x)/sqrt(pi)
 sqrt(pi)*erf(sqrt(x))
 >>> erf_integral(exp(-x**2)*log(x), x).verdict
 False
->>> erf_integral(exp(-log(x)**2)/(x + 1), x).verdict is None
-True
+>>> erf_integral(exp(-log(x)**2)/(x + 1), x).verdict
+False
+>>> erf_integral(x*erf(x)*erf(2*x), x).verdict
+False
 
 ```
 

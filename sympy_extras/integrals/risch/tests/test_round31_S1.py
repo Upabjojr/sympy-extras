@@ -209,12 +209,15 @@ def test_parameters() -> None:
 
 
 def test_undecided() -> None:
-    # Knowles' case, a logarithm in the exponent: the shifts x**s of the
-    # candidates are searched in a window only, no proof
-    r = erf_integral(exp(-log(x)**2)/(x + 1), x)
+    # a logarithm in the exponent with another logarithm: the shifts x**s
+    # of Knowles' candidates are searched in a window only, no proof
+    # (exp(-log(x)**2)/(x + 1) is decided since round 32, task ERF)
+    r = erf_integral(exp(-log(x)**2)*log(x + 1), x)
     assert r.verdict is None and r.antiderivative is None and 'log(x)**2' in r.reason
-    # a normal denominator in the exponentials next to an error function
-    r = erf_integral(exp(-x**2)*erf(x)/(exp(x) + 1), x)
+    # a normal denominator in the exponential of the derivative of the
+    # error function (exp(-x**2)*erf(x)/(exp(x) + 1), a normal denominator
+    # in another exponential, is decided since round 32, task ERF)
+    r = erf_integral(exp(-x**2)*erf(x)/(exp(-x**2) + 1), x)
     assert r.verdict is None and 'normal denominator' in r.reason
     # radicals of two bases: no transcendental tower
     assert erf_integral(exp(-x)/(sqrt(x)*sqrt(x + 1)), x).verdict is None
