@@ -185,6 +185,18 @@ fn multiplication_rule(f: &Basic, t: &Basic, s: &Basic, assumptions: &[Basic]) -
     let Some(value) = transform(&h, t, &u, &renamed(assumptions, s, &u)?)? else {
         return Ok(None);
     };
+    // the transform of h must exist as a function of u: an infinite one (h not integrable at 0) has the
+    // derivative 0 (the bug: the integral of t**2*exp(-t)*besselk(3/2, t) over (0, oo), 7*pi/32, was 0, from the
+    // transform oo of besselk(3/2, t)); a nonzero constant is no transform at all
+    let infinite = |node: &Basic| {
+        matches!(
+            node.head(),
+            Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN
+        )
+    };
+    if value.preorder().iter().any(infinite) || !value.free_symbols().contains(&u) {
+        return Ok(None);
+    }
     let derivative: Basic = mul(&[
         crate::core::function::diff(&value, &[(u.clone(), n as u64)])?,
         crate::core::power::pow(&int(-1), &int(n))?,

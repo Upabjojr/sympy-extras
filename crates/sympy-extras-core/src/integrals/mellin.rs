@@ -1234,6 +1234,47 @@ fn elliptic_e_lower_kernel() -> PolyResult<Kernel> {
     Ok(kernel(ELLIPTIC_E_LOWER, q, vec![], positive_real(beta())?, 0))
 }
 
+/// `Si(x) cos(x) - Ci(x) sin(x) = (pi/2) cos(x) - f(x)`, `f` the auxiliary
+/// function of the sine and cosine integrals (AS 5.2.6, 5.2.12: `f(x) =
+/// Integral(exp(-x t)/(1 + t**2), (t, 0, oo))`, whose transform is `pi
+/// Gamma(s)/(2 cos(pi s/2))`): `(pi/2) Gamma(s) (cos(pi s/2) - 1/cos(pi s/2)) =
+/// -pi**(3/2) 2**s Gamma(1/2 + s/2)**2 Gamma(1/2 - s/2) / (4 Gamma(s/2) Gamma(1
+/// - s/2)**2)`, `-1 < Re s < 1` (`x log(x)` at 0, `(pi/2) cos(x)` at infinity;
+/// integration round 32, task MG1) (`_si_ci_cosine_kernel`).
+fn si_ci_cosine_kernel() -> PolyResult<Kernel> {
+    let minus: Basic = neg(&half())?;
+    let q = GammaQuotient::simple(
+        d2(&neg(&pw(&pi(), &rat(3, 2))?)?, &int(4))?,
+        vec![(int(2), int(1))],
+        vec![p(half(), half()), p(half(), half()), p(half(), minus.clone())],
+        vec![p(int(0), half()), p(int(1), minus.clone()), p(int(1), minus)],
+        int(-1),
+        int(1),
+    )?;
+    Ok(kernel(SI_CI_COSINE, q, vec![], positive_real(beta())?, 0))
+}
+
+/// `Si(x) sin(x) + Ci(x) cos(x) = (pi/2) sin(x) - g(x)` (AS 5.2.7, 5.2.13: `g(x)
+/// = Integral(t exp(-x t)/(1 + t**2), (t, 0, oo))`, of transform `pi Gamma(s)/(2
+/// sin(pi s/2))`): `(pi/2) Gamma(s) (sin(pi s/2) - 1/sin(pi s/2)) = -pi**(3/2)
+/// 2**s Gamma(s/2)**2 Gamma(1 - s/2) / (4 Gamma(1/2 + s/2) Gamma(1/2 -
+/// s/2)**2)`, `0 < Re s < 1` (`log(x)` at 0, `(pi/2) sin(x)` at infinity)
+/// (`_si_ci_sine_kernel`).
+fn si_ci_sine_kernel() -> PolyResult<Kernel> {
+    let minus: Basic = neg(&half())?;
+    let q = GammaQuotient::simple(
+        d2(&neg(&pw(&pi(), &rat(3, 2))?)?, &int(4))?,
+        vec![(int(2), int(1))],
+        vec![p(int(0), half()), p(int(0), half()), p(int(1), minus.clone())],
+        vec![p(half(), half()), p(half(), minus.clone()), p(half(), minus)],
+        int(0),
+        int(1),
+    )?;
+    Ok(kernel(SI_CI_SINE, q, vec![], positive_real(beta())?, 0))
+}
+
+const SI_CI_COSINE: &str = "Si*cos - Ci*sin";
+const SI_CI_SINE: &str = "Si*sin + Ci*cos";
 const ELLIPTIC_K_LOWER: &str = "elliptic_k(1 - x) theta(1 - x)";
 const ELLIPTIC_E_LOWER: &str = "elliptic_e(1 - x) theta(1 - x)";
 
@@ -1275,6 +1316,8 @@ pub fn named_kernel(name: &str) -> PolyResult<Kernel> {
         "elliptic_k(-x)" => elliptic_k_negative_kernel(),
         ELLIPTIC_K_LOWER => elliptic_k_lower_kernel(),
         ELLIPTIC_E_LOWER => elliptic_e_lower_kernel(),
+        SI_CI_COSINE => si_ci_cosine_kernel(),
+        SI_CI_SINE => si_ci_sine_kernel(),
         other => Err(value_error(format!("no kernel {}", other))),
     }
 }
@@ -1316,8 +1359,10 @@ impl Match {
                 g
             )));
         }
-        let mut beta_: Basic = self.beta.clone();
+        let beta_: Basic = self.beta.clone();
         let mut constant: Basic = self.constant.clone();
+        let inverse: Basic = d2(&int(1), g)?;
+        let mut base: (Basic, Basic) = (beta_.clone(), neg(&inverse)?);
         let mut condition: Basic = replaced(&self.kernel.scale_condition, beta(), &beta_)?;
         if self.kernel.parity != 0
             && ask(&crate::core::relational::gt(&beta_, &int(0))?, assumptions, None)? != Some(true)
@@ -1329,15 +1374,19 @@ impl Match {
                 )? == Some(true))
         {
             if self.kernel.parity < 0 {
-                constant = d2(&m2(&constant, &beta_)?, &abs_(&beta_)?)?;
+                // sign(beta) as beta/sqrt(beta**2), which cancels with the base below
+                constant = d2(&m2(&constant, &beta_)?, &sqrt(&pw(&beta_, &int(2))?)?)?;
             }
-            beta_ = abs_(&beta_)?;
+            // |beta|**(-s/g) as (beta**2)**(-s/(2 g)): the expansions of the G-function on both sides of its unit
+            // circle are then the same expression, where Abs(b)**2 and Abs(b**2) stayed apart (the bug: the Laplace
+            // transform of cos(a*t) - cos(b*t) for real a, b of unknown sign was a Piecewise on |b| < s, census
+            // maxima/specint:29; integration round 32, task MG1)
+            base = (pw(&beta_, &int(2))?, d2(&int(-1), &m2(&int(2), g)?)?);
             condition = boolean(true);
         }
-        let inverse: Basic = d2(&int(1), g)?;
         let q: GammaQuotient = self.kernel.quotient.compose(&int(0), &inverse)?;
         let mut bases: Vec<(Basic, Basic)> = q.bases.clone();
-        bases.push((beta_, neg(&inverse)?));
+        bases.push(base);
         GammaQuotient::new(
             d2(&m2(&q.constant, &constant)?, &abs_(g)?)?,
             bases,
@@ -1721,9 +1770,78 @@ fn shifted(name: &str) -> Option<(&'static str, i32)> {
     }
 }
 
+/// `(c, S, T, u)` for `term == c*S(u)*T(u)` with `S` the sine or cosine
+/// integral and `T` the sine or cosine (`_si_ci_product`).
+fn si_ci_product(term: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Function, Function, Basic)>> {
+    let (c, dependent) = as_independent(term, x, false)?;
+    if !dependent.is_mul() || dependent.args().len() != 2 {
+        return Ok(None);
+    }
+    let is_special = |e: &Basic| matches!(func(e), Some(Function::Si | Function::Ci));
+    let (mut first, mut second) = (&dependent.args()[0], &dependent.args()[1]);
+    if is_special(second) {
+        (first, second) = (second, first);
+    }
+    let (Some(special), Some(trig)) = (func(first), func(second)) else {
+        return Ok(None);
+    };
+    if !is_special(first)
+        || !matches!(trig, Function::Sin | Function::Cos)
+        || first.args().len() != 1
+        || first.args() != second.args()
+    {
+        return Ok(None);
+    }
+    Ok(Some((c, special, trig, first.args()[0].clone())))
+}
+
+/// `c*(Si(u)*cos(u) - Ci(u)*sin(u))` and `c*(Si(u)*sin(u) + Ci(u)*cos(u))`, `u
+/// = b x^g`: the kernels of the auxiliary functions of the sine and cosine
+/// integrals (the bug: the Laplace transforms of these combinations,
+/// `log(s)/(s**2 + 1)` and `s*log(s)/(s**2 + 1)`, census `maxima/specint:119`,
+/// `:120`, were unevaluated or a sum of logarithms at `s +- I`)
+/// (`_match_si_ci`).
+fn match_si_ci(f: &Basic, x: &Basic) -> PolyResult<Option<Match>> {
+    let (Some(mut first), Some(mut second)) = (si_ci_product(&f.args()[0], x)?, si_ci_product(&f.args()[1], x)?) else {
+        return Ok(None);
+    };
+    if first.3 != second.3 {
+        return Ok(None);
+    }
+    if first.1 == Function::Ci {
+        (first, second) = (second, first);
+    }
+    let (c1, special1, trig1, u) = first;
+    let (c2, special2, trig2, _) = second;
+    if special1 != Function::Si || special2 != Function::Ci {
+        return Ok(None);
+    }
+    let Some((b, g)) = positive_monomial(&u, x)? else {
+        return Ok(None);
+    };
+    let vanishes = |e: &Basic| -> PolyResult<bool> { Ok(crate::core::function::expand_default(e)? == int(0)) };
+    let name: &str = if trig1 == Function::Cos && trig2 == Function::Sin && vanishes(&a2(&c1, &c2)?)? {
+        SI_CI_COSINE
+    } else if trig1 == Function::Sin && trig2 == Function::Cos && vanishes(&s2(&c1, &c2)?)? {
+        SI_CI_SINE
+    } else {
+        return Ok(None);
+    };
+    let mut found: Match = matched(named_kernel(name)?, b, g);
+    found.constant = c1;
+    Ok(Some(found))
+}
+
+/// The kernels which are differences: `exp(-b x^g) - 1`, `cos(b x^g) - 1`,
+/// `sin(b x^g) - b x^g`, `atan(b x^g) - pi/2` and `Si(b x^g) - pi/2`, each also
+/// with the opposite sign; and the combinations of the sine and cosine
+/// integrals with the sine and cosine of [`match_si_ci`] (`_match_add`).
 fn match_add(f: &Basic, x: &Basic) -> PolyResult<Option<Match>> {
     if f.args().len() != 2 {
         return Ok(None);
+    }
+    if let Some(combination) = match_si_ci(f, x)? {
+        return Ok(Some(combination));
     }
     for sign_ in [int(1), int(-1)] {
         let terms: Vec<Basic> = f.args().iter().map(|t| m2(&sign_, t)).collect::<PolyResult<_>>()?;
@@ -2070,6 +2188,149 @@ fn erfc_exp(factors: Vec<Basic>, x: &Basic) -> PolyResult<(Vec<Basic>, Option<Ma
     Ok((factors, None))
 }
 
+/// The factors of `f`, an integer power of a sum with a common factor of its
+/// terms (`factor_terms`) written as the powers of the factors:
+/// `1/(b**2*exp(s*x) - a**2*exp(s*x))` is `exp(-s*x)` times the constant
+/// `1/(b**2 - a**2)` (the bug: the distribution of a product over a sum,
+/// `expand_mul`, puts `exp(-s*t)` into the denominator so, and the Laplace
+/// transform of `(cos(a*t) - cos(b*t))/(b**2 - a**2)` was left unevaluated,
+/// census `maxima/specint:29`; integration round 32, task MG1)
+/// (`_split_powers_of_sums`).
+fn split_powers_of_sums(f: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
+    let mut factors: Vec<Basic> = Vec::new();
+    let given: Vec<Basic> = if f.is_mul() { f.args().to_vec() } else { vec![f.clone()] };
+    for e in given {
+        if e.is_pow() && e.args()[0].is_add() && e.args()[1].is_integer_value() && e.has(x) {
+            let common: Basic = crate::core::exprtools::factor_terms(&e.args()[0], false, false, false, true)?;
+            if common.is_mul() {
+                for part in common.args() {
+                    factors.push(pw(part, &e.args()[1])?);
+                }
+                continue;
+            }
+        }
+        factors.push(e);
+    }
+    Ok(factors)
+}
+
+/// The name of the kernel of a sum of exponentials whose coefficients add up
+/// to 0 (`EXPONENTIAL_SUM`).
+pub const EXPONENTIAL_SUM: &str = "sum(c_k*exp(-p_k*x)), sum(c_k) = 0";
+
+/// The kernel `sum(c_k*exp(-p_k*x)) + c_0` for the pairs `(c_k, p_k)` and `c_0
+/// = constant`, the coefficients adding up to 0: the transform
+/// `Gamma(s)*sum(c_k*p_k**(-s))` (the transforms of the terms, continued
+/// analytically, Erdelyi 6.1 (1)), in `-1 < Re s` (the sum vanishes at 0, and
+/// the pole of `Gamma(s)` at 0 is cancelled by `sum(c_k) = 0`), up to `Re s <
+/// 0` with a constant term, which does not decay, and on `Re p_k > 0`. The sum
+/// of the transforms is the transform of the sum on the common strip of the
+/// terms where it exists, and on the whole strip of the sum by the analytic
+/// continuation of both sides (the pieces over `(0, 1)` and `(1, oo)` of each
+/// term continue apart: the first has the poles `c_k*(-p_k)**j/(j!*(s + j))`,
+/// which add up to 0 at `j = 0`) (`_exponential_sum_kernel`).
+fn exponential_sum_kernel(terms: &[(Basic, Basic)], constant: &Basic) -> PolyResult<Kernel> {
+    let minus_s: Basic = neg(big_s())?;
+    let transforms: Vec<Basic> = terms
+        .iter()
+        .map(|(c, q)| m2(c, &pw(q, &minus_s)?))
+        .collect::<PolyResult<_>>()?;
+    let extra: Basic = crate::core::add::add(&transforms)?;
+    let conditions: Vec<Basic> = terms
+        .iter()
+        .map(|(_, q)| right_half_plane(q))
+        .collect::<PolyResult<_>>()?;
+    let quotient = GammaQuotient::new(
+        int(1),
+        vec![],
+        vec![p(int(0), int(1))],
+        vec![],
+        int(-1),
+        if *constant == int(0) { oo() } else { int(0) },
+        and_(&conditions),
+        extra,
+    )?;
+    Ok(kernel(EXPONENTIAL_SUM, quotient, vec![], boolean(true), 0))
+}
+
+/// A sum of exponentials `c_k*exp(-p_k*x**g)` (and a constant) whose
+/// coefficients add up to 0, with the exponential factors `exp(-q*x**g)`
+/// multiplied in, taken out of the factors as the kernel of
+/// [`exponential_sum_kernel`] in `x**g`: the factors left and the match (`None`
+/// when there is none). The terms of such a sum diverge apart where the sum
+/// converges (the bug: `(exp(-b*t) - exp(-a*t))*exp(-s*t)/t**(3/2)` over `(0,
+/// oo)`, census `maxima/specint:45`, had no value; integration round 32, task
+/// MG1) (`_exponential_sums`).
+fn exponential_sums(factors: &[Basic], x: &Basic) -> PolyResult<Option<(Vec<Basic>, Match)>> {
+    let exponent = |e: &Basic| -> PolyResult<Option<(Basic, Basic)>> {
+        if func(e) == Some(Function::Exp) {
+            monomial(&neg(&e.args()[0])?, x)
+        } else {
+            Ok(None)
+        }
+    };
+    'factors: for (i, factor) in factors.iter().enumerate() {
+        if !factor.is_add() || !factor.has(x) {
+            continue;
+        }
+        let mut g: Option<Basic> = None;
+        let mut pairs: Vec<(Basic, Basic)> = Vec::new();
+        let mut constant: Basic = int(0);
+        for term in factor.args() {
+            let (c, dependent) = as_independent(term, x, false)?;
+            if dependent == int(1) {
+                constant = a2(&constant, &c)?;
+                continue;
+            }
+            let Some((scale, power)) = exponent(&dependent)? else {
+                continue 'factors;
+            };
+            if g.as_ref().is_some_and(|known| *known != power) {
+                continue 'factors;
+            }
+            g = Some(power);
+            pairs.push((c, scale));
+        }
+        let Some(g) = g else {
+            continue;
+        };
+        if is(&g, Predicate::positive) != Some(true) || pairs.is_empty() {
+            continue;
+        }
+        let mut rest: Vec<Basic> = Vec::new();
+        let mut shift: Basic = int(0);
+        for (j, other) in factors.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            match exponent(other)? {
+                Some((scale, power)) if power == g => shift = a2(&shift, &scale)?,
+                _ => rest.push(other.clone()),
+            }
+        }
+        if shift != int(0) {
+            pairs = pairs
+                .into_iter()
+                .map(|(c, q)| Ok((c, a2(&q, &shift)?)))
+                .collect::<PolyResult<_>>()?;
+            if constant != int(0) {
+                pairs.push((constant, shift));
+                constant = int(0);
+            }
+        }
+        let coefficients: Vec<Basic> = pairs.iter().map(|(c, _)| c.clone()).collect();
+        let total: Basic = a2(&crate::core::add::add(&coefficients)?, &constant)?;
+        if crate::core::function::expand_default(&total)? != int(0) {
+            continue;
+        }
+        return Ok(Some((
+            rest,
+            matched(exponential_sum_kernel(&pairs, &constant)?, int(1), g),
+        )));
+    }
+    Ok(None)
+}
+
 fn small(e: &Basic) -> Option<i64> {
     if e.is_integer_value() {
         i64::try_from(&crate::numbers::numer(e.as_rational()?)).ok()
@@ -2087,8 +2348,7 @@ pub fn decompose_integrand(f: &Basic, x: &Basic, cutoff: Option<&str>) -> PolyRe
     let mut one_minus_power: i64 = 0;
     let mut matches: Vec<Match> = Vec::new();
     let mut factors: Vec<Basic> = Vec::new();
-    let given: Vec<Basic> = if f.is_mul() { f.args().to_vec() } else { vec![f.clone()] };
-    for e in given {
+    for e in split_powers_of_sums(f, x)? {
         let is_function_base: bool = e.is_pow() && matches!(e.args()[0].head(), Head::Function(_) | Head::Undefined(_));
         if e.is_pow() && small(&e.args()[1]).is_some_and(|k| k > 1) && is_function_base && e.has(x) {
             for _ in 0..small(&e.args()[1]).expect("an integer") {
@@ -2120,10 +2380,33 @@ pub fn decompose_integrand(f: &Basic, x: &Basic, cutoff: Option<&str>) -> PolyRe
         combined.extend(found);
     }
     let one_minus_x: Basic = s2(&int(1), x)?;
-    for e in &factors {
+    for (position, e) in factors.iter().enumerate() {
         if !e.has(x) {
             constant = m2(&constant, e)?;
             continue;
+        }
+        if cutoff.is_none() && e.is_add() && combined.is_empty() && mellin_kernel(e, x, None)?.is_none() {
+            // a sum of exponentials which diverge apart, the exponentials among the factors multiplied in (a kernel of
+            // the table read first, exp(-x) - 1 among them)
+            let mut ordered: Vec<Basic> = vec![e.clone()];
+            ordered.extend(
+                factors
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| *k != position)
+                    .map(|(_, other)| other.clone()),
+            );
+            let Some((left, found_sum)) = exponential_sums(&ordered, x)? else {
+                return Ok(None);
+            };
+            let rest: Option<Product> = decompose_integrand(&crate::core::mul::mul(&left)?, x, cutoff)?;
+            return Ok(rest.filter(|r| r.matches.is_empty()).map(|r| Product {
+                constant: r.constant,
+                alpha: r.alpha,
+                log_power: r.log_power,
+                matches: vec![found_sum],
+                one_minus_power: 0,
+            }));
         }
         if *e == *x {
             alpha = a2(&alpha, &int(1))?;

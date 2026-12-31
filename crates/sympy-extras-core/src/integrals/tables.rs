@@ -2828,6 +2828,529 @@ pub fn table() -> &'static [TableEntry] {
                 pattern: Basic::new(
                     Head::Mul,
                     vec![
+                        w.b.clone(),
+                        Basic::new(
+                            Head::Function(Function::Erf),
+                            vec![Basic::new(
+                                Head::Mul,
+                                vec![w.a.clone(), Basic::new(Head::Pow, vec![w.x.clone(), frac(1, 2)])],
+                            )],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Exp),
+                            vec![Basic::new(Head::Mul, vec![w.c.clone(), w.x.clone()])],
+                        ),
+                    ],
+                ),
+                lower: int(0),
+                upper: Basic::atom(Head::Infinity),
+                value: Basic::new(
+                    Head::Mul,
+                    vec![
+                        int(-1),
+                        w.a.clone(),
+                        w.b.clone(),
+                        Basic::new(Head::Pow, vec![w.c.clone(), int(-1)]),
+                        Basic::new(
+                            Head::Pow,
+                            vec![
+                                Basic::new(
+                                    Head::Add,
+                                    vec![
+                                        Basic::new(Head::Pow, vec![w.a.clone(), int(2)]),
+                                        Basic::new(Head::Mul, vec![int(-1), w.c.clone()]),
+                                    ],
+                                ),
+                                frac(-1, 2),
+                            ],
+                        ),
+                    ],
+                ),
+                condition: Basic::new(
+                    Head::And,
+                    vec![
+                        Basic::new(Head::Relational(RelOp::Lt), vec![w.c.clone(), int(0)]),
+                        Basic::new(
+                            Head::Relational(RelOp::Gt),
+                            vec![
+                                Basic::new(
+                                    Head::Add,
+                                    vec![
+                                        Basic::new(Head::Pow, vec![w.a.clone(), int(2)]),
+                                        Basic::new(Head::Mul, vec![int(-1), w.c.clone()]),
+                                    ],
+                                ),
+                                int(0),
+                            ],
+                        ),
+                    ],
+                ),
+                reference: "DLMF 13.10.3",
+            },
+            TableEntry {
+                pattern: Basic::new(
+                    Head::Mul,
+                    vec![
+                        Basic::new(
+                            Head::Function(Function::BesselK),
+                            vec![int(0), Basic::new(Head::Mul, vec![w.a.clone(), w.x.clone()])],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Exp),
+                            vec![Basic::new(Head::Mul, vec![w.c.clone(), w.x.clone()])],
+                        ),
+                    ],
+                ),
+                lower: int(0),
+                upper: Basic::atom(Head::Infinity),
+                value: Basic::new(
+                    Head::Mul,
+                    vec![
+                        Basic::new(
+                            Head::Pow,
+                            vec![
+                                Basic::new(
+                                    Head::Add,
+                                    vec![
+                                        Basic::new(Head::Pow, vec![w.c.clone(), int(2)]),
+                                        Basic::new(
+                                            Head::Mul,
+                                            vec![int(-1), Basic::new(Head::Pow, vec![w.a.clone(), int(2)])],
+                                        ),
+                                    ],
+                                ),
+                                frac(-1, 2),
+                            ],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Acosh),
+                            vec![Basic::new(
+                                Head::Mul,
+                                vec![int(-1), w.c.clone(), Basic::new(Head::Pow, vec![w.a.clone(), int(-1)])],
+                            )],
+                        ),
+                    ],
+                ),
+                condition: Basic::new(
+                    Head::And,
+                    vec![
+                        Basic::new(Head::Relational(RelOp::Gt), vec![w.a.clone(), int(0)]),
+                        Basic::new(
+                            Head::Relational(RelOp::Lt),
+                            vec![Basic::new(Head::Add, vec![w.a.clone(), w.c.clone()]), int(0)],
+                        ),
+                    ],
+                ),
+                reference: "Laplace transform of K_0",
+            },
+            TableEntry {
+                pattern: Basic::new(
+                    Head::Mul,
+                    vec![
+                        Basic::new(
+                            Head::Function(Function::BesselK),
+                            vec![int(0), Basic::new(Head::Mul, vec![w.a.clone(), w.x.clone()])],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Exp),
+                            vec![Basic::new(Head::Mul, vec![w.c.clone(), w.x.clone()])],
+                        ),
+                    ],
+                ),
+                lower: int(0),
+                upper: Basic::atom(Head::Infinity),
+                value: Basic::new(Head::Pow, vec![w.a.clone(), int(-1)]),
+                condition: Basic::new(
+                    Head::And,
+                    vec![
+                        Basic::new(Head::Relational(RelOp::Gt), vec![w.a.clone(), int(0)]),
+                        Basic::new(
+                            Head::Relational(RelOp::Eq),
+                            vec![Basic::new(Head::Add, vec![w.a.clone(), w.c.clone()]), int(0)],
+                        ),
+                    ],
+                ),
+                reference: "Laplace transform of K_0",
+            },
+            TableEntry {
+                pattern: Basic::new(
+                    Head::Mul,
+                    vec![
+                        Basic::new(
+                            Head::Function(Function::BesselK),
+                            vec![int(0), Basic::new(Head::Mul, vec![w.a.clone(), w.x.clone()])],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Exp),
+                            vec![Basic::new(Head::Mul, vec![w.c.clone(), w.x.clone()])],
+                        ),
+                    ],
+                ),
+                lower: int(0),
+                upper: Basic::atom(Head::Infinity),
+                value: Basic::new(
+                    Head::Mul,
+                    vec![
+                        Basic::new(
+                            Head::Pow,
+                            vec![
+                                Basic::new(
+                                    Head::Add,
+                                    vec![
+                                        Basic::new(Head::Pow, vec![w.a.clone(), int(2)]),
+                                        Basic::new(
+                                            Head::Mul,
+                                            vec![int(-1), Basic::new(Head::Pow, vec![w.c.clone(), int(2)])],
+                                        ),
+                                    ],
+                                ),
+                                frac(-1, 2),
+                            ],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Acos),
+                            vec![Basic::new(
+                                Head::Mul,
+                                vec![int(-1), w.c.clone(), Basic::new(Head::Pow, vec![w.a.clone(), int(-1)])],
+                            )],
+                        ),
+                    ],
+                ),
+                condition: Basic::new(
+                    Head::And,
+                    vec![
+                        Basic::new(Head::Relational(RelOp::Gt), vec![w.a.clone(), int(0)]),
+                        Basic::new(Head::Relational(RelOp::Lt), vec![w.c.clone(), w.a.clone()]),
+                        Basic::new(
+                            Head::Relational(RelOp::Gt),
+                            vec![Basic::new(Head::Add, vec![w.a.clone(), w.c.clone()]), int(0)],
+                        ),
+                    ],
+                ),
+                reference: "Laplace transform of K_0",
+            },
+            TableEntry {
+                pattern: Basic::new(
+                    Head::Mul,
+                    vec![
+                        Basic::new(
+                            Head::Add,
+                            vec![
+                                Basic::new(
+                                    Head::Mul,
+                                    vec![
+                                        Basic::new(
+                                            Head::Function(Function::Si),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                        Basic::new(
+                                            Head::Function(Function::Cos),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                    ],
+                                ),
+                                Basic::new(
+                                    Head::Mul,
+                                    vec![
+                                        int(-1),
+                                        Basic::new(
+                                            Head::Function(Function::Ci),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                        Basic::new(
+                                            Head::Function(Function::Sin),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Exp),
+                            vec![Basic::new(Head::Mul, vec![w.c.clone(), w.x.clone()])],
+                        ),
+                    ],
+                ),
+                lower: int(0),
+                upper: Basic::atom(Head::Infinity),
+                value: Basic::new(
+                    Head::Mul,
+                    vec![
+                        w.b.clone(),
+                        Basic::new(
+                            Head::Pow,
+                            vec![
+                                Basic::new(
+                                    Head::Add,
+                                    vec![
+                                        Basic::new(Head::Pow, vec![w.b.clone(), int(2)]),
+                                        Basic::new(Head::Pow, vec![w.c.clone(), int(2)]),
+                                    ],
+                                ),
+                                int(-1),
+                            ],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Log),
+                            vec![Basic::new(
+                                Head::Mul,
+                                vec![int(-1), w.c.clone(), Basic::new(Head::Pow, vec![w.b.clone(), int(-1)])],
+                            )],
+                        ),
+                    ],
+                ),
+                condition: Basic::new(
+                    Head::And,
+                    vec![
+                        Basic::new(Head::Relational(RelOp::Gt), vec![w.b.clone(), int(0)]),
+                        Basic::new(Head::Relational(RelOp::Lt), vec![w.c.clone(), int(0)]),
+                    ],
+                ),
+                reference: "AS 29.3.101",
+            },
+            TableEntry {
+                pattern: Basic::new(
+                    Head::Mul,
+                    vec![
+                        Basic::new(
+                            Head::Add,
+                            vec![
+                                Basic::new(
+                                    Head::Mul,
+                                    vec![
+                                        Basic::new(
+                                            Head::Function(Function::Ci),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                        Basic::new(
+                                            Head::Function(Function::Sin),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                    ],
+                                ),
+                                Basic::new(
+                                    Head::Mul,
+                                    vec![
+                                        int(-1),
+                                        Basic::new(
+                                            Head::Function(Function::Si),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                        Basic::new(
+                                            Head::Function(Function::Cos),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Exp),
+                            vec![Basic::new(Head::Mul, vec![w.c.clone(), w.x.clone()])],
+                        ),
+                    ],
+                ),
+                lower: int(0),
+                upper: Basic::atom(Head::Infinity),
+                value: Basic::new(
+                    Head::Mul,
+                    vec![
+                        int(-1),
+                        w.b.clone(),
+                        Basic::new(
+                            Head::Pow,
+                            vec![
+                                Basic::new(
+                                    Head::Add,
+                                    vec![
+                                        Basic::new(Head::Pow, vec![w.b.clone(), int(2)]),
+                                        Basic::new(Head::Pow, vec![w.c.clone(), int(2)]),
+                                    ],
+                                ),
+                                int(-1),
+                            ],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Log),
+                            vec![Basic::new(
+                                Head::Mul,
+                                vec![int(-1), w.c.clone(), Basic::new(Head::Pow, vec![w.b.clone(), int(-1)])],
+                            )],
+                        ),
+                    ],
+                ),
+                condition: Basic::new(
+                    Head::And,
+                    vec![
+                        Basic::new(Head::Relational(RelOp::Gt), vec![w.b.clone(), int(0)]),
+                        Basic::new(Head::Relational(RelOp::Lt), vec![w.c.clone(), int(0)]),
+                    ],
+                ),
+                reference: "AS 29.3.101",
+            },
+            TableEntry {
+                pattern: Basic::new(
+                    Head::Mul,
+                    vec![
+                        Basic::new(
+                            Head::Add,
+                            vec![
+                                Basic::new(
+                                    Head::Mul,
+                                    vec![
+                                        int(-1),
+                                        Basic::new(
+                                            Head::Function(Function::Ci),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                        Basic::new(
+                                            Head::Function(Function::Cos),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                    ],
+                                ),
+                                Basic::new(
+                                    Head::Mul,
+                                    vec![
+                                        int(-1),
+                                        Basic::new(
+                                            Head::Function(Function::Si),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                        Basic::new(
+                                            Head::Function(Function::Sin),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Exp),
+                            vec![Basic::new(Head::Mul, vec![w.c.clone(), w.x.clone()])],
+                        ),
+                    ],
+                ),
+                lower: int(0),
+                upper: Basic::atom(Head::Infinity),
+                value: Basic::new(
+                    Head::Mul,
+                    vec![
+                        int(-1),
+                        w.c.clone(),
+                        Basic::new(
+                            Head::Pow,
+                            vec![
+                                Basic::new(
+                                    Head::Add,
+                                    vec![
+                                        Basic::new(Head::Pow, vec![w.b.clone(), int(2)]),
+                                        Basic::new(Head::Pow, vec![w.c.clone(), int(2)]),
+                                    ],
+                                ),
+                                int(-1),
+                            ],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Log),
+                            vec![Basic::new(
+                                Head::Mul,
+                                vec![int(-1), w.c.clone(), Basic::new(Head::Pow, vec![w.b.clone(), int(-1)])],
+                            )],
+                        ),
+                    ],
+                ),
+                condition: Basic::new(
+                    Head::And,
+                    vec![
+                        Basic::new(Head::Relational(RelOp::Gt), vec![w.b.clone(), int(0)]),
+                        Basic::new(Head::Relational(RelOp::Lt), vec![w.c.clone(), int(0)]),
+                    ],
+                ),
+                reference: "AS 29.3.102",
+            },
+            TableEntry {
+                pattern: Basic::new(
+                    Head::Mul,
+                    vec![
+                        Basic::new(
+                            Head::Add,
+                            vec![
+                                Basic::new(
+                                    Head::Mul,
+                                    vec![
+                                        Basic::new(
+                                            Head::Function(Function::Ci),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                        Basic::new(
+                                            Head::Function(Function::Cos),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                    ],
+                                ),
+                                Basic::new(
+                                    Head::Mul,
+                                    vec![
+                                        Basic::new(
+                                            Head::Function(Function::Si),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                        Basic::new(
+                                            Head::Function(Function::Sin),
+                                            vec![Basic::new(Head::Mul, vec![w.b.clone(), w.x.clone()])],
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Exp),
+                            vec![Basic::new(Head::Mul, vec![w.c.clone(), w.x.clone()])],
+                        ),
+                    ],
+                ),
+                lower: int(0),
+                upper: Basic::atom(Head::Infinity),
+                value: Basic::new(
+                    Head::Mul,
+                    vec![
+                        w.c.clone(),
+                        Basic::new(
+                            Head::Pow,
+                            vec![
+                                Basic::new(
+                                    Head::Add,
+                                    vec![
+                                        Basic::new(Head::Pow, vec![w.b.clone(), int(2)]),
+                                        Basic::new(Head::Pow, vec![w.c.clone(), int(2)]),
+                                    ],
+                                ),
+                                int(-1),
+                            ],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Log),
+                            vec![Basic::new(
+                                Head::Mul,
+                                vec![int(-1), w.c.clone(), Basic::new(Head::Pow, vec![w.b.clone(), int(-1)])],
+                            )],
+                        ),
+                    ],
+                ),
+                condition: Basic::new(
+                    Head::And,
+                    vec![
+                        Basic::new(Head::Relational(RelOp::Gt), vec![w.b.clone(), int(0)]),
+                        Basic::new(Head::Relational(RelOp::Lt), vec![w.c.clone(), int(0)]),
+                    ],
+                ),
+                reference: "AS 29.3.102",
+            },
+            TableEntry {
+                pattern: Basic::new(
+                    Head::Mul,
+                    vec![
                         Basic::new(Head::Pow, vec![w.x.clone(), int(-1)]),
                         Basic::new(Head::Function(Function::Atan), vec![w.x.clone()]),
                     ],

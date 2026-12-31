@@ -10639,6 +10639,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "indefinite" => pair(mj::meijerint_indefinite(&a[1], &a[2]).map_err(e)?),
                 "definite" => pair(mj::meijerint_definite(&a[1], &a[2], &a[3], &a[4]).map_err(e)?),
                 "half_orders" => mj::elementary_half_orders(&a[1]).map_err(e)?,
+                "named_g_functions" => mj::named_g_functions(&a[1]).map_err(e)?,
+                "upper_gamma_sums" => mj::upper_gamma_sums(&a[1]).map_err(e)?,
                 "inversion" => pair(mj::meijerint_inversion(&a[1], &a[2], &a[3]).map_err(e)?),
                 // (definite_generic, f, x, a, b): without the cases of the parameters (cases=False)
                 "definite_generic" => pair(mj::meijerint_definite_with(&a[1], &a[2], &a[3], &a[4], false).map_err(e)?),

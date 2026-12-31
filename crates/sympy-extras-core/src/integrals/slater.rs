@@ -266,6 +266,17 @@ fn slater_series(g: &MeijerG) -> PolyResult<Option<Basic>> {
 }
 
 fn logarithmic_case(g: &MeijerG, coincident: &[usize]) -> PolyResult<Option<Basic>> {
+    for i in coincident {
+        for b in &g.bm {
+            if !s2(&g.bm[*i], b)?.free_symbols().is_empty() {
+                // an integer difference which is a symbol (n for an integer n): the limit of the perturbed sum puts
+                // epsilon = 0 into its gamma functions, poles at every such n (the bug: factorial(-n) in the value
+                // of t**(n - 1)*exp(-a/t)*exp(-s*t) over (0, oo), census maxima/specint:174); the closed forms which
+                // hold for every value of the parameters only (integration round 32, task MG1)
+                return named_function(g);
+            }
+        }
+    }
     let epsilon: Basic =
         crate::core::symbol::Dummy::new("epsilon", &[(Predicate::positive, true), (Predicate::rational, false)]).0;
     let mut bm: Vec<Basic> = Vec::new();
@@ -347,6 +358,10 @@ fn principal_as_written(z: &Basic) -> bool {
 /// of `1/(t**2 - a)` over `(0, 1)` came out negative for `-1 < a < 0`)
 /// (`_expand_function`).
 fn expand_function(g: &MeijerG) -> R {
+    if let Some(named) = named_function(g)? {
+        // (hyperexpand writes G^{2,0}_{0,2} of a symbolic integer order as Slater's sum, with poles at the integers)
+        return Ok(named);
+    }
     if principal_as_written(&g.z) {
         return hyperexpand_safely(&g.as_expr()?);
     }
@@ -399,7 +414,42 @@ fn hyperexpand_safely(e: &Basic) -> R {
     if has_hyper(&result) {
         result = incomplete_gamma_forms(&result)?;
     }
+    let has = |f: Function| has_head(&result, &|n| matches!(n.head(), Head::Function(g) if *g == f));
+    if has(Function::LowerGamma) && has(Function::ExpPolar) {
+        // lowergamma(exp_polar(I*pi)*v, a), the polar order which no later step accepted, made plain, and
+        // gamma(s) - lowergamma(s, z) written uppergamma(s, z) (the integral of exp(-a*x)*x**(-v - 1) over (1, oo),
+        // census maxima/laplace:43; integration round 32, task MG1)
+        result = crate::integrals::meijerint::upper_gamma_sums(&result)?;
+    }
     Ok(result)
+}
+
+/// The limit of the Slater `series` in `w`, expanded by hyperexpand, as `w`
+/// tends to the point `z` of the unit circle along its radius from inside,
+/// where the series converges: the value of the G-function at `z` when its
+/// Mellin-Barnes integral converges there (the terms are singular at `z` one
+/// by one, their sum is not); `None` when a hypergeometric function stays or
+/// the limit is not finite (`_limit_from_inside`).
+fn limit_from_inside(series: &Basic, w: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
+    let expanded: Basic = hyperexpand_safely(series)?;
+    if has_hyper(&expanded) || has_meijerg(&expanded) {
+        return Ok(None);
+    }
+    let epsilon: Basic = crate::core::symbol::Dummy::new("epsilon", &[(Predicate::positive, true)]).0;
+    let rule: HashMap<Basic, Basic> = std::iter::once((w.clone(), m2(z, &s2(&int(1), &epsilon)?)?)).collect();
+    let radial: Basic = expanded.xreplace(&rule);
+    let budget: Option<f64> = timeout().map(|t| t / 8.0);
+    let value = crate::timeout::attempt_within(budget, || crate::core::limits::limit(&radial, &epsilon, &int(0), "+"))?;
+    Ok(value
+        .filter(|v| !(has_infinity(v) || has_head(v, &|n| matches!(n.head(), Head::NegativeInfinity | Head::Limit)))))
+}
+
+/// `g` as a named function by a formula which holds for every value of its
+/// parameters ([`crate::integrals::meijerint::named_g_functions`]), `None`
+/// when it has none (`_named_function`).
+fn named_function(g: &MeijerG) -> PolyResult<Option<Basic>> {
+    let named: Basic = crate::integrals::meijerint::named_g_functions(&g.as_expr()?)?;
+    Ok(if has_meijerg(&named) { None } else { Some(named) })
 }
 
 fn incomplete_gamma_forms(e: &Basic) -> R {
@@ -493,23 +543,40 @@ pub fn expand_meijerg(g: &MeijerG, assumptions: &[Basic]) -> PolyResult<Option<C
         {
             slater_series(&g.reflected()?)?
         } else if inside == Some(false) {
-            let mut series: Option<Basic> = slater_series(g)?;
-            if let Some(s) = &series {
+            // only where every term is regular: at z = 1 itself a 2F1 with Re(sum b - sum a) <= 0 is singular, the
+            // Gauss summation of it meaningless, and the singularities of the terms cancel in the sum (the bug:
+            // Integral(airyai(x)**2, (x, 0, oo)) came out as zoo). The terms are built at a symbol and checked one
+            // by one: at z itself two singular terms can be equal and cancel before any check (the bug:
+            // G^{2,2}_{2,2}(1 | 3/4, 5/4; 3/4, 5/4), pi/2, the Parseval integrand of sqrt(t)*exp(-t)*besselk(1/2, t)
+            // over (0, oo), was 0 as pi*hyper((1,), (), 1) - pi*hyper((1,), (), 1)). When there is no series (the
+            // logarithmic case), the expansion of the function below, as before (the bug of a refusal here: the
+            // integral of x**(p - 1)*log(x + 1)/(x + 1)**q over (0, oo) had no value)
+            let w: Basic = crate::core::symbol::Dummy::new("w", &[]).0;
+            let symbolic: Option<Basic> = slater_series(&MeijerG {
+                z: w.clone(),
+                ..g.clone()
+            })?;
+            let at_z: HashMap<Basic, Basic> = std::iter::once((w.clone(), g.z.clone())).collect();
+            let mut series: Option<Basic> = None;
+            if let Some(s) = &symbolic {
                 let mut all: bool = true;
                 let mut seen: Vec<Basic> = Vec::new();
                 for h in s.preorder() {
                     if matches!(h.head(), Head::Hyper) && !seen.contains(&h) {
                         seen.push(h.clone());
-                        if !converges_on_the_circle(&h, assumptions)? {
+                        if !converges_on_the_circle(&h, assumptions, Some(&h.args()[2].xreplace(&at_z)))? {
                             all = false;
                             break;
                         }
                     }
                 }
                 if !all {
-                    return Ok(None);
+                    return Ok(match limit_from_inside(s, &w, &g.z)? {
+                        Some(value) => Some(plain(m2(&g.prefactor, &value)?)),
+                        None => None,
+                    });
                 }
-                let expanded: Basic = hyperexpand_safely(s)?;
+                let expanded: Basic = hyperexpand_safely(&s.xreplace(&at_z))?;
                 if has_hyper(&expanded)
                     || has_head(&expanded, &|n| matches!(n.head(), Head::ComplexInfinity | Head::NaN))
                 {
@@ -564,8 +631,8 @@ pub fn expand_meijerg(g: &MeijerG, assumptions: &[Basic]) -> PolyResult<Option<C
     }
 }
 
-fn converges_on_the_circle(h: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
-    let (ap, bq, z) = (h.args()[0].args(), h.args()[1].args(), &h.args()[2]);
+fn converges_on_the_circle(h: &Basic, assumptions: &[Basic], argument: Option<&Basic>) -> PolyResult<bool> {
+    let (ap, bq, z) = (h.args()[0].args(), h.args()[1].args(), argument.unwrap_or(&h.args()[2]));
     if ap
         .iter()
         .any(|a| is(a, Predicate::integer) == Some(true) && is(a, Predicate::nonpositive) == Some(true))
@@ -595,7 +662,7 @@ fn converges_on_the_circle(h: &Basic, assumptions: &[Basic]) -> PolyResult<bool>
 fn unit_argument_condition(e: &Basic, assumptions: &[Basic]) -> PolyResult<Option<Basic>> {
     let mut conditions: Vec<Basic> = Vec::new();
     for h in e.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Hyper))) {
-        if converges_on_the_circle(&h, assumptions)? {
+        if converges_on_the_circle(&h, assumptions, None)? {
             continue;
         }
         let (ap, bq) = (h.args()[0].args(), h.args()[1].args());

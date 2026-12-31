@@ -282,7 +282,10 @@ pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic, shared: Opt
     }
     let current: Basic = result.clone();
     if let Some(simpler) = within(&|| simplify(&crate::simplify::gammasimp::gammasimp(&current)?))? {
-        if size(&simpler) <= size(&result) {
+        // (the reflection formula writes 1/gamma(-a/2) with sin(pi*a/2): a quotient with removable poles at the
+        // integers, shorter than the value once the scale of cos(b*x) is (b**2)**(-s/2), integration round 32,
+        // task MG1; the size alone kept it out before)
+        if size(&simpler) <= size(&result) && !new_poles(&result, &simpler, assumptions, condition)? {
             result = simpler;
         }
     }

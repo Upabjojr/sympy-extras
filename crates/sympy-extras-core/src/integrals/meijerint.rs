@@ -2509,7 +2509,71 @@ pub(super) fn my_unpolarify(f: &Basic) -> R {
     if has_exp_polar(&e) {
         e = principal_arguments(&e)?;
     }
+    if e.preorder().iter().any(|n| is_fn(n, &[Function::LowerGamma])) {
+        e = upper_gamma_sums(&e)?;
+    }
     replace_relations(&e, &canonical_coeff)
+}
+
+/// `e` with the orders of the incomplete gamma functions which are polar
+/// numbers made plain (both functions are single valued in the order:
+/// `lowergamma(exp_polar(I*pi)*v, a)` is `lowergamma(-v, a)`), and the sums
+/// `c*gamma(s) - c*lowergamma(s, z)` written `c*uppergamma(s, z)` (DLMF
+/// 8.2.3), which is defined at the poles of `gamma(s)` too
+/// (`upper_gamma_sums`).
+///
+/// Not in SymPy (integration round 32, MG1): the integral of
+/// `exp(-a*exp(u))*exp(-u*v)` over `(0, oo)` (census `maxima/laplace:43`)
+/// came out as `a**v*gamma(-v) - a**v*lowergamma(v*exp_polar(I*pi), a)`,
+/// with a polar number which no later step accepted, undefined at the
+/// integers `v` where the integral is `a**v*uppergamma(-v, a)`.
+pub fn upper_gamma_sums(e: &Basic) -> R {
+    use crate::functions::special::gamma_functions::{gamma, lowergamma, uppergamma};
+    let polar_order = |node: &Basic| -> bool {
+        is_fn(node, &[Function::LowerGamma, Function::UpperGamma]) && has_exp_polar(&node.args()[0])
+    };
+    let plain_order = |node: &Basic| -> R {
+        let order: Basic = unpolarify(&node.args()[0], false)?;
+        let argument: &Basic = &node.args()[1];
+        if is_fn(node, &[Function::LowerGamma]) {
+            lowergamma(&order, argument)
+        } else {
+            uppergamma(&order, argument)
+        }
+    };
+    let e: Basic = crate::core::function::replace_where(e, &polar_order, &plain_order)?;
+    let mut terms: Vec<Basic> = crate::core::expr::terms_of(&e);
+    for i in 0..terms.len() {
+        let term: Basic = terms[i].clone();
+        let lowers: Vec<Basic> = crate::core::expr::factors_of(&term)
+            .into_iter()
+            .filter(|node| is_fn(node, &[Function::LowerGamma]))
+            .collect();
+        let [node] = lowers.as_slice() else {
+            continue;
+        };
+        let (order, argument) = (&node.args()[0], &node.args()[1]);
+        let coefficient: Basic = d2(&term, node)?;
+        for j in 0..terms.len() {
+            if j == i
+                || !crate::core::expr::factors_of(&terms[j])
+                    .iter()
+                    .any(|factor| is_fn(factor, &[Function::Gamma]) && factor.args()[0] == *order)
+            {
+                continue;
+            }
+            let constant: Basic = d2(&terms[j], &gamma(order)?)?;
+            if constant.preorder().iter().any(|n| is_fn(n, &[Function::LowerGamma]))
+                || gammasimp(&a2(&coefficient, &constant)?)? != zero()
+            {
+                continue;
+            }
+            terms[j] = m2(&constant, &uppergamma(order, argument)?)?;
+            terms[i] = zero();
+            break;
+        }
+    }
+    crate::core::add::add(&terms)
 }
 
 fn has_exp_polar(e: &Basic) -> bool {
@@ -6178,11 +6242,63 @@ pub(super) fn meijerint_definite_4(f: &Basic, x: &Basic, only_double: bool) -> P
                 if only_double {
                     return Ok(Some((res, cond)));
                 }
-                return Ok(Some((my_unpolarify(&hyperexpand(&res)?)?, cond)));
+                return Ok(Some((my_unpolarify(&hyperexpand(&named_g_functions(&res)?)?)?, cond)));
             }
         }
     }
     Ok(None)
+}
+
+/// `e` with each `G^{2,0}_{0,2}(z | b_1, b_2)` whose order `b_1 - b_2` is
+/// symbolic written as the Bessel function `2 z^{(b_1 + b_2)/2} K_{b_1 -
+/// b_2}(2 sqrt(z))` (Luke 6.4 (19), DLMF 10.32.13 by Mellin inversion), which
+/// holds for every `b_1`, `b_2` and `|arg z| < pi`, where the Mellin-Barnes
+/// integral converges (`named_g_functions`).
+///
+/// Not in SymPy (round 32, MG1): `hyperexpand` writes the G-function as the
+/// sum of Slater's theorem, `gamma(-n)*besseli(n, ...) + ...`, whose terms have
+/// poles at the integers `n` which cancel; for an integer symbol `n` the sum is
+/// not defined and the integral of `t**(n - 1)*exp(-a/t)*exp(-s*t)` over `(0,
+/// oo)` was left unevaluated (census `maxima/specint:174`), where its value is
+/// `2*(a/s)**(n/2)*besselk(n, 2*sqrt(a*s))` for every `n`. A G-function whose
+/// argument is not on the principal sheet stays.
+pub fn named_g_functions(e: &Basic) -> R {
+    let query = |node: &Basic| -> PolyResult<bool> {
+        if !matches!(node.head(), Head::MeijerG) {
+            return Ok(false);
+        }
+        let [an, aother, bm, bother] = meijerg_lists(node);
+        if !an.is_empty() || !aother.is_empty() || !bother.is_empty() || bm.len() != 2 {
+            return Ok(false);
+        }
+        if s2(&bm[0], &bm[1])?.free_symbols().is_empty() {
+            return Ok(false);
+        }
+        let Some(angle) = polar_angle(&node.args()[2])? else {
+            return Ok(false);
+        };
+        let below: Basic = crate::core::relational::lt(&angle, &pi())?;
+        let above: Basic = crate::core::relational::lt(&crate::core::mul::neg(&pi())?, &angle)?;
+        Ok(and_(&[above, below]) == crate::core::logic::true_())
+    };
+    let value = |node: &Basic| -> R {
+        if !query(node)? {
+            return Ok(node.clone());
+        }
+        let bm: &[Basic] = meijerg_lists(node)[2];
+        let z: Basic = unpolarify(&node.args()[2], false)?;
+        // K is even in its order (DLMF 10.27.3): the order without a minus sign
+        let mut order: Basic = s2(&bm[0], &bm[1])?;
+        if crate::core::printing::could_extract_minus_sign(&order) {
+            order = crate::core::mul::neg(&order)?;
+        }
+        let power: Basic = p2(&z, &d2(&a2(&bm[0], &bm[1])?, &int(2))?)?;
+        m2(
+            &m2(&int(2), &power)?,
+            &crate::functions::special::bessel::besselk(&order, &m2(&int(2), &sqrt(&z)?)?)?,
+        )
+    };
+    crate::core::function::replace_where(e, &|node| matches!(node.head(), Head::MeijerG), &value)
 }
 
 // ---------------------------------------------------------------------
