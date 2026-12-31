@@ -4718,11 +4718,19 @@ proves the answer complete: negative exponents are bounded by valuations
 (the sum must be an integer), the exponents above a small threshold by
 congruences which leave only the parity classes in which one of two terms
 is a square, and those by the factorisation `(Y - V)(Y + V) = W` into an
-S-unit equation. Three terms after completing the square
+S-unit equation; a class in which the valuation of the sum at a prime
+is odd wherever one term has the least valuation is left with the ties of
+two valuations, solved apart (`2**x + 2**z = y**2`: odd `x` and `z` only
+with `x = z`). Three terms after completing the square
 (`1 + 2**n + 2**(2*n + 1) = y**2`), or a class which no congruence
-excludes and no factorisation covers (`2**x + 2**z = y**2`, whose class of
-odd exponents holds `x = z`), raise `NotImplementedError`; a search would
-find their solutions but not prove that there are no others. A point which
+excludes and no factorisation covers, raise `NotImplementedError`; a
+search would find their solutions but not prove that there are no others.
+A definite binary quadratic form equal to a power, `Q(x, y) = r*B**n`, is
+solved when at every prime `p` of `B` the condition `p**2 | Q(x, y)`
+forces `p | x, y` (the primes inert or suitably ramified for `Q`): the
+families `B**t*(x0, y0)`, `n = n0 + 2*t`, from the two least exponents;
+`x**2 + y**2 = 5**n` (5 splits, the number of solutions grows with `n`)
+raises `NotImplementedError`. A point which
 a family contains is not listed again (`y**2 = 3**x + 3**z` is four
 families, without the points `(0, ±2, 1)` and `(1, ±2, 0)` of the
 families at `t = 0`); the alternative, the points and the families as

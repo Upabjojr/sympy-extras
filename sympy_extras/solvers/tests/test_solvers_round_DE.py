@@ -146,6 +146,49 @@ def test_negative_exponents_bounded_one_after_another() -> None:
 def test_unsupported_shapes_still_raise() -> None:
     # three terms after completing the square: no complete method
     raises(NotImplementedError, lambda: diophantine(1 + 2**n + 2*4**n - y**2, syms=(n, y)))
-    # 2**x + 2**z = y**2: the class x, z odd holds x = z (a square), and no
-    # congruence separates it
-    raises(NotImplementedError, lambda: diophantine(2**xn + 2**zn - y**2, syms=(xn, y, zn)))
+
+
+def test_square_of_two_powers_of_one_prime() -> None:
+    # y**2 = 2**x + 2**z: in the class of odd x and z the 2-adic valuation
+    # min(x, z) of the sum is odd unless x = z, a tie solved apart (2**(x + 1));
+    # before: NotImplementedError (no congruence excludes the class)
+    solutions = _check_square(2**xn + 2**zn - y**2, (xn, y, zn),
+                              lambda a, w, b: _power(2, a) + _power(2, b) - w*w, range(0, 40), reach=20)
+    assert len(solutions) == 6
+    # over all the integers 1/2 + 1/2 = 1 too
+    solutions = _check_square(2**x + 2**z - y**2, (x, y, z),
+                              lambda a, w, b: _power(2, a) + _power(2, b) - w*w, range(-10, 40), reach=20)
+    assert (Integer(-1), Integer(1), Integer(-1)) in solutions and len(solutions) == 8
+
+
+def _check_form(eq: Expr, syms: tuple[Symbol, Symbol, Symbol], value: Callable[[int, int, int], Fraction],
+                box: int, exponents: range, reach: int = 12) -> set[tuple[Expr, ...]]:
+    """``Q(a, b) = r*B**n``: every member solves it, every solution with
+    ``|a|, |b| <= box`` and ``n`` in the range is a member."""
+    solutions = diophantine(eq, syms=syms)
+    members = _members(solutions, reach)
+    for a, b, e in members:
+        assert value(a, b, e) == 0, (eq, (a, b, e))
+    expected = {(a, b, e) for a in range(-box, box + 1) for b in range(-box, box + 1) for e in exponents
+                if value(a, b, e) == 0}
+    inside = {m for m in members if abs(m[0]) <= box and abs(m[1]) <= box and m[2] in exponents}
+    assert inside == expected, (eq, expected - inside)
+    return solutions
+
+
+def test_definite_form_equal_to_a_power() -> None:
+    # x**2 + y**2 = 2**n: p**2 | Q forces p | x, y at the primes of the base
+    # (2 ramified, 3 inert), so every solution is B**t times one with n = 0, 1;
+    # before: "a quadratic form which does not split, equal to a power"
+    solutions = _check_form(x**2 + y**2 - 2**n, (x, y, n), lambda a, b, e: a*a + b*b - _power(2, e), 40,
+                            range(-4, 11))
+    assert len(solutions) == 8
+    solutions = _check_form(x**2 + y**2 - 3**n, (x, y, n), lambda a, b, e: a*a + b*b - _power(3, e), 40,
+                            range(-4, 8))
+    assert len(solutions) == 4
+    # the Eisenstein norm form at the ramified prime 3, and a rational coefficient
+    _check_form(x**2 + x*y + y**2 - 3**n, (x, y, n), lambda a, b, e: a*a + a*b + b*b - _power(3, e), 40,
+                range(-4, 8))
+    _check_form(x**2 + y**2 - 18*2**n, (x, y, n), lambda a, b, e: a*a + b*b - 18*_power(2, e), 40, range(-4, 8))
+    # 5 splits: x**2 + y**2 = 5**n has more and more solutions
+    raises(NotImplementedError, lambda: diophantine(x**2 + y**2 - 5**n, syms=(x, y, n)))
