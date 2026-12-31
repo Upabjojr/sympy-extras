@@ -1092,6 +1092,15 @@ def _polylogarithms(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Ex
     return attempt(lambda: logarithm_power_times_rational(f, x), _budget(), native=True)
 
 
+def _trager_sums(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """A square root of a linear or quadratic radicand over QQ times a
+    rational function with a denominator factor of degree 3 or more, as a
+    RootSum of logarithms instead of nested radicals (integration round
+    32, task TR)."""
+    from .trager import rootsum_antiderivative
+    return attempt(lambda: rootsum_antiderivative(f, x), _budget(), native=True)
+
+
 def _binomial(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     from .algebraic import binomial_hypergeometric_antiderivative
     return attempt(lambda: binomial_hypergeometric_antiderivative(f, x), _budget(), native=True)
@@ -1675,7 +1684,7 @@ METHODS: list[tuple[str, Method]] = [
     ('derivatives', _derivatives), ('cylinder functions', _cylinder_functions),
     ('hypergeometric', _hypergeometric_power), ('half angle', _half_angle_radical),
     ('tangent power', _tangent_power), ('exponential sinusoid', _exponential_sinusoid), ('rational', _rational),
-    ('radicals', _radicals), ('exponential', _exponential), ('trigonometric', _trigonometric),
+    ('trager sums', _trager_sums), ('radicals', _radicals), ('exponential', _exponential), ('trigonometric', _trigonometric),
     ('symbolic powers', _symbolic_powers), ('shifted', _shifted),
     ('risch', _risch), ('error functions', _error_functions), ('logarithmic integrals', _logarithmic_integrals),
     ('polylogarithms', _polylogarithms), ('trager', _trager), ('binomial', _binomial),
