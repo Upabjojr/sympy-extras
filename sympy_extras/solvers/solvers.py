@@ -129,6 +129,7 @@ from typing import Callable, Final, Optional, Sequence
 
 import mpmath
 
+from sympy_extras._numeric import vanishes
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
@@ -270,7 +271,9 @@ def _coefficients(e: Expr, v: Symbol) -> Optional[dict[int, Expr]]:
     result: dict[int, Expr] = {}
     for degree, cs in gathered.items():
         coefficient = add(*cs)
-        if coefficient != _ZERO:
+        # (a coefficient which is zero without being written 0 is none: sin(1)**2 + cos(1)**2 - 1 was the
+        # leading coefficient of a linear equation, whose root was zoo, sympy/sympy#32176 SL5)
+        if coefficient != _ZERO and (coefficient.has(v) or vanishes(coefficient) is not True):
             result[degree] = coefficient
     return result
 
@@ -1180,6 +1183,14 @@ def _solve(f: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[
             if not factor_.has(x):
                 if factor_.is_infinite is True:
                     return []
+                zero = vanishes(factor_)
+                if zero is None:
+                    return None
+                if zero:
+                    # f is 0 without being written 0: no solution as for 0 = 0, SymPy's convention (the roots
+                    # of the other factors were the solutions: 0 for ((a + 1)**2 - a**2 - 2*a - 1)*x,
+                    # sympy/sympy#32176 SL3)
+                    return []
                 continue
             if isinstance(factor_, Pow) and isinstance(factor_.exp, Expr) and factor_.exp.is_negative is True \
                     and not factor_.exp.has(x):
@@ -1205,9 +1216,13 @@ def _solve(f: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[
     coefficients = _coefficients(numerator, x)
     checked = True
     if coefficients is not None and not any(c.has(x) for c in coefficients.values()):
+        if not coefficients:
+            return []   # every coefficient is zero without being written 0: as for 0 = 0
         degree = max(coefficients)
         if degree == 0:
             return []
+        if vanishes(coefficients[degree]) is None:
+            return None   # a leading coefficient which may be zero: no root is told
         candidates = _polynomial_roots(_expr(add(*[c*pow(x, Integer(k)) for k, c in coefficients.items()])), x,
                                        degree)
         checked = candidates is None
@@ -1235,7 +1250,8 @@ def solve_equation(f: Expr, x: Symbol, cases: bool = True, lead_cases: bool = Tr
                    every_branch: bool = False) -> Optional[list[Expr]]:
     """The solutions of ``f = 0`` for ``x`` (SymPy's ``solve(f, x)``), in
     the order of :func:`~sympy_extras.core.sorting.default_sort_key`;
-    ``None`` when no method applies (see the module).
+    ``None`` when no method applies (see the module), and for symbols
+    which do not commute.
 
     Two solutions or fewer are simplified, as SymPy's ``solve`` does; the
     solutions contradicting the assumptions of ``x`` (an integer ``x``)
@@ -1290,6 +1306,17 @@ def solve_equation(f: Expr, x: Symbol, cases: bool = True, lead_cases: bool = Tr
     Piecewise((-1, Eq(a, 0)), ((-sqrt(1 - 4*a) - 1)/(2*a), Ne(a, 0)), (nan, True))
     """
     from sympy_extras.core.assumptions import check_assumptions
+    if f.is_commutative is not True or x.is_commutative is not True:
+        # (no method for non-commutative symbols: they were collected as numbers and failed,
+        # sympy/sympy#32176 SL8)
+        return None
+    digits = _float_digits([f])
+    if digits is not None and set(x.given_assumptions) - {'commutative'}:
+        # a float is the rational number it stores: the flags of the unknown are checked at the exact roots,
+        # which are then written with floats (the root 4.0 of p**2 = 16.0 was not told not to be prime, and was
+        # kept for a prime p, sympy/sympy#32176 SP8)
+        exact = solve_equation(_without_floats(f), x, cases, lead_cases, every_branch)
+        return None if exact is None else sorted([v.evalf(digits) for v in exact], key=default_sort_key)
     f = poles_as_zeros(f, [x])
     solved = _solve(f, x, 0)
     if solved is None:
@@ -2497,12 +2524,15 @@ def _choice(equations: list[Expr], unknowns: list[Symbol]) -> Optional[tuple[int
         present = _unknowns_in(e, unknowns)
         for u in present:
             coefficients = _coefficients(e, u)
-            if coefficients is None or any(c.has(u) for c in coefficients.values()):
+            if not coefficients or any(c.has(u) for c in coefficients.values()):
                 continue
             degree = max(coefficients)
             if degree < 1:
                 continue
             lead = coefficients[degree]
+            if not _unknowns_in(lead, unknowns) and vanishes(lead) is None:
+                # (a leading coefficient which may be zero: no division by it, sympy/sympy#32176 SL5)
+                continue
             constrained = 1 if any(lead.has(v) for v in present) else 0
             key = (constrained, degree, len(present))
             if best is None or key < best[0]:
@@ -2557,6 +2587,25 @@ def _substitute(equations: list[Expr], u: Symbol, value: Expr) -> list[Expr]:
     return _numerators(replaced)
 
 
+def _without_vanishing_terms(e: Expr, unknowns: Sequence[Symbol]) -> Expr:
+    """``e`` without its terms in the unknowns whose coefficients are zero
+    without being written 0 (:func:`~sympy_extras._numeric.vanishes`):
+    ``(2*sin(1)*cos(1) - sin(2))*y + 1 - sin(1)`` is ``1 - sin(1)``, an
+    equation without solution, and ``(sin(a)**2 + cos(a)**2 - 1)*y`` is
+    ``0``, which holds for every ``y`` (sympy/sympy#32176 SL5: these were
+    solved for ``y``, dividing by zero)."""
+    for u in unknowns:
+        if not e.has(u):
+            continue
+        coefficients = _coefficients(e, u)
+        if coefficients is None:
+            continue
+        rebuilt = add(*[c*pow(u, Integer(k)) for k, c in coefficients.items()])
+        if rebuilt != e:
+            e = _expr(expand(rebuilt))
+    return e
+
+
 def _branches(equations: list[Expr], unknowns: list[Symbol], depth: int, out: list[Solution],
               principal: bool = False) -> bool:
     """Solve by substitution, appending the solutions (in the unknowns
@@ -2564,19 +2613,29 @@ def _branches(equations: list[Expr], unknowns: list[Symbol], depth: int, out: li
     equation cannot be solved."""
     if depth > 3*len(unknowns) + 6 or len(out) > 200:
         return False
-    equations = _numerators(equations)
+    equations = [_without_vanishing_terms(e, unknowns) for e in _numerators(equations)]
     # an equation left without unknowns is a number which no expansion may write 0 (a cube root of a
     # radical substituted into the remaining equation of a triangular system); the zero test decides:
     # refuted, the branch is inconsistent, otherwise the equation holds or is left to the final check.
-    # One with parameters holds for some values of them only: inconsistent for generic ones
-    if any(_nonzero_constant(e, unknowns) and (not e.is_number or zero_truth(e) is False) for e in equations):
-        return True    # inconsistent
+    # One with parameters holds for some values of them only: inconsistent for generic ones, unless it is
+    # zero for every value of them without being written 0 (sin(a)**2 + cos(a)**2 - 1, sympy/sympy#32176
+    # SL5: it holds), or this is not told (then the system is not solved)
+    for e in equations:
+        if not _nonzero_constant(e, unknowns):
+            continue
+        zero = zero_truth(e) if e.is_number else vanishes(e)
+        if zero is False:
+            return True    # inconsistent
+        if zero is None and not e.is_number:
+            return False
     equations = [e for e in equations if _unknowns_in(e, unknowns)]
     if not equations:
         out.append({})
         return True
     choice = _choice(equations, unknowns)
     if choice is None:
+        if any(_coefficients(e, u) is not None for e in equations for u in _unknowns_in(e, unknowns)):
+            return False   # (polynomial in an unknown, with a leading coefficient which may be zero)
         return _transcendental_branches(equations, unknowns, depth, out, principal)
     index, u, coefficients = choice
     e = equations[index]
@@ -2845,7 +2904,11 @@ def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol],
     """The solutions of the equations (each ``= 0``) for the unknowns, as
     SymPy's ``solve(equations, unknowns, dict=True)``: a list of
     dictionaries, the unknowns missing from one free; ``None`` when an
-    equation met cannot be solved (see the module).
+    equation met cannot be solved (see the module), and for symbols which
+    do not commute. As SymPy's ``solve`` does, a solution contradicting the
+    assumptions of an unknown (``Symbol('p', prime=True)``) is dropped.
+    A value proved zero is written ``0``, and a point is given once, in
+    the first of its forms.
 
     An equation which is no polynomial in any unknown is solved when it
     has one unknown and finitely many solutions, all of them
@@ -2872,6 +2935,8 @@ def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol],
     >>> solve_system([-x/tan(x*y), x**2/sin(x*y)**2 - 1], [x, y], principal=True)
     [{x: -1, y: -pi/2}, {x: 1, y: pi/2}]
     """
+    if any(e.is_commutative is not True for e in equations) or any(u.is_commutative is not True for u in unknowns):
+        return None   # (non-commutative symbols, sympy/sympy#32176 SL8)
     digits = _float_digits(equations)
     if digits is not None:
         # a float is the rational number it stores (the policy of the matrices): the exact system is
@@ -2904,19 +2969,70 @@ def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol],
     by_construction = shaped is not None and not any(_has_denominator(e) for e in equations)
     result: list[Solution] = []
     keys: list[str] = []
+    from sympy_extras.core.assumptions import check_assumptions
     for s in out:
         if not by_construction and not _verified(s, equations):
+            continue
+        if any(check_assumptions(v, u) is False for u, v in s.items()):
+            # (as SymPy's solve: p = 4 for a prime p was a solution of p**2 = 16, sympy/sympy#32176 SP8)
             continue
         key = str(sorted((str(k), str(v)) for k, v in s.items()))
         if key in keys:
             continue
         keys.append(key)
         result.append({u: s[u] for u in unknowns_ if u in s})
+    result = _distinct_points(result)
     result.sort(key=lambda s: [default_sort_key(s.get(u, u)) for u in unknowns_])
     # (a family inside another one: {x: 1, y: 0} beside {x: 1} for [y*(x - 1), z*(x - 1)])
     points = [[s.get(u, u) for u in unknowns_] for s in result]
     return [s for i, s in enumerate(result)
             if not any(j != i and contained_family(points[i], points[j], unknowns_) for j in range(len(points)))]
+
+
+def _distinct_points(solutions: list[Solution]) -> list[Solution]:
+    """``solutions`` with a value which is zero written ``0``, and without
+    a point given again in another form. The points of
+    ``[(y**3 - 3*y + 1)*(y**3 - 4*y + 1), (y**3 - 4*y + 1)*(x**2 - 1),
+    (y**3 - 3*y + 1)*x, x*(x**2 - 1)]`` with ``x = 0`` came twice, as
+    ``x = sqrt(h)`` and ``x = -sqrt(h)`` for ``h`` a polynomial in a
+    Cardano root which vanishes (sympy/sympy#32176 SP1). A value is zero,
+    and two solutions are the same point, when it is so to 6 digits (the
+    value of a zero under a root is the root of the noise) and proved
+    (:func:`~sympy_extras._numeric.vanishes`); otherwise the values and
+    the solutions are kept as they are."""
+    from sympy_extras.core.evalf import numeric_value
+    tolerance = mpmath.mpf(10)**-6
+    points: list[Solution] = []
+    values: list[dict[Symbol, Optional[mpmath.mpc]]] = []
+    for solution in solutions:
+        point: Solution = {}
+        found: dict[Symbol, Optional[mpmath.mpc]] = {}
+        for u, v in solution.items():
+            value = numeric_value(v, 100) if v.is_number else None
+            if value is not None and v != _ZERO and abs(value) <= tolerance and vanishes(v) is True:
+                v, value = _ZERO, mpmath.mpc(0)
+            point[u] = v
+            found[u] = value
+        points.append(point)
+        values.append(found)
+
+    def same(i: int, j: int) -> bool:
+        s, t = points[i], points[j]
+        if s.keys() != t.keys():
+            return False
+        for u, v in s.items():
+            if v == t[u]:
+                continue
+            a, b = values[i][u], values[j][u]
+            if a is None or b is None or abs(a - b) > tolerance*(1 + abs(a)):
+                return False
+        return all(v == t[u] or vanishes(_expr(v - t[u])) is True for u, v in s.items())
+
+    kept: list[int] = []
+    for i in range(len(points)):
+        if not any(same(i, j) for j in kept):
+            kept.append(i)
+    return [points[i] for i in kept]
 
 
 def contained_family(p: Sequence[Expr], q: Sequence[Expr], unknowns: Sequence[Symbol]) -> bool:
