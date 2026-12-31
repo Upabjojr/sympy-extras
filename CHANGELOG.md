@@ -343,6 +343,33 @@ remove public functions. Breaking changes are listed here when they happen.
   `assume_schanuel` used to make too, is separate, since the conjecture
   says nothing about them; by default those integrands are still refused.
 
+### Fixed (SymPy #32168, group A)
+
+- `evalf` (and `N`, `float`, `int`, `floor`, `round`) of an expression with
+  a special function confirms the value of each function and power with
+  arguments of doubling precisions: an argument rounded to the working
+  precision made `gamma(-10 + 10**-12)` right to 9 digits of 15,
+  `besselj(0, 10**10 + 1/3)` to 11, and `zeta(1 + 10**-20)`,
+  `li(1 + 10**-20)`, `Ci(10**30 + 1/3)`, `airyai(-10**22 - 1/7)` and
+  `sin(10**30 + 1/3)*gamma(1/3)` to none; `gamma(-10 + 10**-30)` and
+  `elliptic_k(1 - 10**-25)` have a value now (EA2). Such evaluations cost
+  about twice as much.
+- `log(1 + 10**-130).evalf()` (also `log(1 + exp(-300))`, `log(1 - 10**-125)`)
+  was `0.0`: two zeros at two precisions were taken for an agreement (EA4).
+- `evalf` of a number which is 0 at every precision tried (a hidden zero
+  such as `(pi + 1)**2 - pi**2 - 2*pi - 1`, a function of one) is `0.0`;
+  it was the rounding error with the digits asked (`3.3e-200`, and
+  `1.8e-100` for its square root), `1/sqrt` of it is `zoo` (EA5). See
+  "evalf of a number with no bit left" in `docs/conventions.md`.
+- `Float('1.2_5', 5)` was `0.125` and `Float('1.5_0', 5)` raised: digit
+  separators are removed where Python's `float` accepts them (EF1).
+- `round` keeps infinite parts: `(oo*I).round()` is `oo*I`,
+  `(1 + oo*I).round(2)` is `1.0 + oo*I`, `oo.round()` is `oo` (they raised
+  `TypeError`) (EF8).
+- `Float(x, precision=p)` raises `ValueError` for `p < 1` (it made floats of
+  precision 0 or less) (EF10); `Float(numpy.int64(n))` raised
+  `AttributeError` (EF17).
+
 ### Fixed (known bugs, batch 37)
 
 - `indefinite_integral` gives the antiderivatives of `bessely(n, x)` and

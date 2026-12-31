@@ -1315,14 +1315,34 @@ class Expr(Basic):
         Examples
         ========
 
-        >>> from sympy_extras.core import Float, Rational, pi, I
+        >>> from sympy_extras.core import Float, Rational, pi, I, oo
         >>> Float(2.5).round(), Rational(7, 2).round(), pi.round(3), (Float(2.5) + 3*I).round()
         (2, 4, 3.142, 2 + 3*I)
+
+        An infinite part stays as it is, as an infinity does:
+
+        >>> oo.round(), (Rational(5, 2) + oo*I).round(), (oo + pi*I).round(2)
+        (oo, 2 + oo*I, oo + 3.14*I)
         """
         from .add import add
         from .evalf import _off_the_breaks
         from .mul import mul
-        from .numbers import Float, I, Integer, number_from_fraction
+        from .numbers import ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, number_from_fraction
+        infinite = (Infinity, NegativeInfinity, ComplexInfinity, NaN)
+        if isinstance(self, infinite):
+            return self
+        if self.is_number and any(isinstance(a, infinite) for a in self.atoms()):
+            # the finite parts rounded, the infinite ones kept (each part
+            # was rounded as a number, oo*I raised: sympy/sympy#32168 EF8)
+            components = self.as_real_imag()
+            if any(isinstance(c, (ComplexInfinity, NaN)) for c in components):
+                return self  # (an infinite direction: oo*(1 + I))
+            real_part, imaginary_part = (c if isinstance(c, infinite) else c.round(n) for c in components)
+            if imaginary_part == Integer(0):
+                return real_part
+            if real_part == Integer(0):
+                return mul(imaginary_part, I)
+            return add(real_part, mul(imaginary_part, I))
         scale = Fraction(10) ** (n or 0)
         # (the parts on the right side of the ties: 5/2 + pi/10**20 was
         # rounded to 2, the tie at the working precision)

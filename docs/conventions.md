@@ -76,6 +76,7 @@ function (see AGENTS.md).
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
 | [The logarithm of a product with `zoo`](#the-logarithm-of-a-product-with-zoo) | not finite, `0*log(zoo*b)` is `nan` | none |
 | [Numerical values which cancel to 0](#numerical-values-which-cancel-to-0) | proved, or 0 again at 1024 bits | none |
+| [`evalf` of a number with no bit left](#evalf-of-a-number-with-no-bit-left) | `0.0` (SymPy: a float `0.e-N` without digits, or the rounding error) | ask for more digits |
 | [Series of undefined functions](#series-of-undefined-functions) | taken as analytic | none |
 | [The derivative of a `Piecewise` at a point](#the-derivative-of-a-piecewise-at-a-point) | the derivative of the function there | none |
 | [Polynomials in `f(x)` or `x + 1`](#polynomials-in-a-function) | the generator is a variable | none |
@@ -3910,6 +3911,41 @@ second term.
 >>> from sympy_extras._numeric import reliable_value
 >>> reliable_value(log(1 + Rational(1, 10**100)), 15)
 1.00000000000000e-100
+
+```
+
+### `evalf` of a number with no bit left
+
+`evalf` raises the working precision by the bits which the sums lose,
+and evaluates an expression of elementary functions again at doubling
+precisions (an expression with a special function: each function with
+arguments of doubling precisions) until two values agree. A number which
+is 0 at every precision tried, or which shrinks as the precision grows,
+is `0.0`: an exact zero written with cancelling terms (`(pi + 1)**2 -
+pi**2 - 2*pi - 1`, a hidden zero), a function of it (`sqrt`, `erf`,
+`sinh` of it), and a number too small for the last precision
+(`log(1 + 10**-700)`, whose argument is 1 there). A sum which has kept
+fewer than 10 bits at the last precision counts as 0 in the functions
+of it. SymPy gives a float `0.e-N` without digits for a sum and the
+rounding error with all the digits asked for a function of it
+(`sqrt(z0).evalf()` was `2.1e-67*I`, sympy/sympy#32168 EA5); our value
+was the rounding error too (`1.8e-100`, and `3.3e-200` for the sum). The
+alternative, no value (the expression unevaluated), would leave every
+hidden zero unevaluated. Ask for more digits to see a number which is not
+0: the precisions tried grow with them. Two zeros at two precisions
+never agree (the argument of `log(1 + 10**-130)` rounds to 1 at the
+first two: it was `0.0`, sympy/sympy#32168 EA4), and `1/0.0` is `zoo`.
+
+```python
+>>> from sympy_extras.core import Rational, pi, sqrt
+>>> from sympy_extras.functions import erf, log
+>>> z0 = (pi + 1)**2 - pi**2 - 2*pi - 1
+>>> z0.evalf(), sqrt(z0).evalf(), erf(z0).evalf(), (1/sqrt(z0)).evalf()
+(0.0, 0.0, 0.0, zoo)
+>>> log(1 + Rational(1, 10**130)).evalf(), log(1 + Rational(1, 10**700)).evalf()
+(1.00000000000000e-130, 0.0)
+>>> log(1 + Rational(1, 10**700)).evalf(1000).evalf(5)
+1.0000e-700
 
 ```
 
