@@ -244,10 +244,7 @@ fn integrate(
         (mul(&[g, dx.clone()])?, Basic::zero())
     } else {
         let Some((g0, g1)) = sigma_parts(&g, &sigma)? else {
-            return Err(refused(format!(
-                "the integrand {} is not a polynomial in the sign",
-                f
-            )));
+            return Err(refused(format!("the integrand {} is not a polynomial in the sign", f)));
         };
         (mul(&[g0, dx.clone()])?, mul(&[g1, dx.clone()])?)
     };
@@ -367,10 +364,7 @@ fn sigma_parts(e: &Basic, sigma: &Basic) -> PolyResult<Option<Signed>> {
             return Ok(None);
         }
         let inverse: Basic = pw(&norm, &int(-1))?;
-        base = (
-            mul(&[base.0, inverse.clone()])?,
-            mul(&[int(-1), base.1, inverse])?,
-        );
+        base = (mul(&[base.0, inverse.clone()])?, mul(&[int(-1), base.1, inverse])?);
     }
     let mut power: Signed = unit;
     for _ in 0..n.unsigned_abs() {

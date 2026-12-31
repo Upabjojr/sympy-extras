@@ -138,13 +138,15 @@ LI_FOUND: Final[Sequence[Expr]] = (
     exp(x)*exp(exp(x))/(exp(x) + 1),
     # real forms and complex arguments
     sin(x)/x, cos(x)/x, sinh(x)/x, cosh(x)/x, sin(x)/x**2, cos(x)**3/x, sin(x)**2/x, log(x)*sin(2*x),
-    exp(x)/(x**2 + 1), exp(x)/(x**3 + x + 1))
+    exp(x)/(x**2 + 1), exp(x)/(x**3 + x + 1),
+    # a parameter, with the case of its special value (since round 32)
+    exp(c*x)/x)
 
 LI_NONE: Final[Sequence[Expr]] = (
     exp(x)/log(x), exp(x)/(x*log(x)), log(x)/(x + 1), log(x)/log(x + 1), exp(x**2), 1/log(log(x)), tan(x)/x,
     exp(x)/(x*exp(x) + 1))
 
-LI_UNDECIDED: Final[Sequence[Expr]] = (x**x/log(x), exp(c*x)/x, exp(x)*atan(x))
+LI_UNDECIDED: Final[Sequence[Expr]] = (x**x/log(x), exp(c*x)/log(x), exp(x)*atan(x))
 
 
 @pytest.mark.parametrize('f', LI_FOUND, ids=str)

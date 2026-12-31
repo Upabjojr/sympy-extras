@@ -1741,7 +1741,12 @@ impl Tower<'_> {
     /// `(q, h)` with `f == Dq + h`, `h` zero or proved to have no elementary integral;
     /// `f` is a polynomial in the first `level` functions, `q` one in all of them, with
     /// constant coefficients for the `outer` ones (`integrate`).
-    pub(super) fn integrate(&self, level: usize, f: &Polynomial, outer: &[usize]) -> PolyResult<(Polynomial, Polynomial)> {
+    pub(super) fn integrate(
+        &self,
+        level: usize,
+        f: &Polynomial,
+        outer: &[usize],
+    ) -> PolyResult<(Polynomial, Polynomial)> {
         if level == 0 {
             let f0: Basic = self.ground(f);
             if f0 == Basic::zero() {
@@ -2459,10 +2464,7 @@ pub fn radical_classes(etas: &[Basic], g: &Basic, x: &Basic) -> PolyResult<(Basi
     let mut expressions: Vec<Basic> = etas.to_vec();
     expressions.push(g.clone());
     let (mut rewritten, classes) = classes_of(&expressions, etas.len(), x, true)?;
-    Ok((
-        rewritten.pop().expect("the integrand is the last expression"),
-        classes,
-    ))
+    Ok((rewritten.pop().expect("the integrand is the last expression"), classes))
 }
 
 /// The `expressions` (the first `count` of them the derivatives of the functions, the last
@@ -2937,14 +2939,14 @@ mod tests {
     #[test]
     fn answers_of_the_python() {
         let cases: Vec<(&str, Option<(&str, &str)>)> = vec![
-            ("sqrt(x**2 - 1)*acosh(x) + acosh(x)/(x**2 - 1)**2", Some(("sqrt(x**2 - 1)*(-x**2/4 + x*sqrt(x - 1)*sqrt(x + 1)*acosh(x)/2 - acosh(x)**2/4)/(sqrt(x - 1)*sqrt(x + 1))", "Integral(acosh(x)/(x**2 - 1)**2, x)"))),
+            ("sqrt(x**2 - 1)*acosh(x) + acosh(x)/(x**2 - 1)**2", Some(("-x**2*sqrt(x**2 - 1)/(4*sqrt(x - 1)*sqrt(x + 1)) + x*sqrt(x**2 - 1)*acosh(x)/2 - sqrt(x**2 - 1)*acosh(x)**2/(4*sqrt(x - 1)*sqrt(x + 1))", "Integral(acosh(x)/(x**2 - 1)**2, x)"))),
             ("sqrt(x)*acosh(x**2)", Some(("2*x**(3/2)*acosh(x**2)/3", "Integral(-4*x**(5/2)/(3*sqrt(x**2 - 1)*sqrt(x**2 + 1)), x)"))),
             ("x**(1/3)*acosh(x)", Some(("3*x**(4/3)*acosh(x)/4 - 9*x**(1/3)*sqrt(x - 1)*sqrt(x + 1)/16", "Integral(-3*x**(1/3)*sqrt(x - 1)*sqrt(x + 1)/(16*(x**3 - x)), x)"))),
             ("sqrt(2)*log(x)/sqrt(x**3 + 1) + x*log(x)/sqrt(x**3 + 1)", Some(("0", "Integral(x*log(x)/sqrt(x**3 + 1) + sqrt(2)*log(x)/sqrt(x**3 + 1), x)"))),
             ("log(x)*((x**2 - 1)**(1/3)*(2*x**2 - 2)**(1/3) + 1)", Some(("x*log(x) - x", "Integral(2**(1/3)*(x**2 - 1)**(2/3)*log(x), x)"))),
             ("(sqrt(x**2 - 1) + 2*sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x", Some(("0", "Integral((2*sqrt(x - 1)*sqrt(x + 1) + sqrt(x**2 - 1))*acosh(x)/x, x)"))),
             ("(sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x", None),
-            ("(1 - x**2)**(1/3)*acosh(x) + sqrt(1 - x**2)*acosh(x)", Some(("sqrt(1 - x**2)*(-x**2/4 + x*sqrt(x - 1)*sqrt(x + 1)*acosh(x)/2 - acosh(x)**2/4)/(sqrt(x - 1)*sqrt(x + 1))", "Integral((1 - x**2)**(1/3)*acosh(x), x)"))),
+            ("(1 - x**2)**(1/3)*acosh(x) + sqrt(1 - x**2)*acosh(x)", Some(("-x**2*sqrt(1 - x**2)/(4*sqrt(x - 1)*sqrt(x + 1)) + x*sqrt(1 - x**2)*acosh(x)/2 - sqrt(1 - x**2)*acosh(x)**2/(4*sqrt(x - 1)*sqrt(x + 1))", "Integral((1 - x**2)**(1/3)*acosh(x), x)"))),
             ("sqrt(x - 1)*sqrt(x + 1)*log(x) + ((x - 1)**3)**(1/3)*acosh(x)/(x + 1)", Some(("0", "Integral(sqrt(x - 1)*sqrt(x + 1)*log(x) + ((x - 1)**3)**(1/3)*acosh(x)/(x + 1), x)"))),
             ("asin(x)/(sqrt(x) + sqrt(x + 2))", Some(("-2*sqrt(x)*sqrt(1 - x**2)/9 + 2*sqrt(1 - x**2)*sqrt(x + 2)/9 + (-x**(3/2)/3 + (x/3 + 2/3)*sqrt(x + 2))*asin(x)", "Integral(-sqrt(x)*sqrt(1 - x**2)/(9*(x**3 - x)) + sqrt(1 - x**2)*(8*x/9 + 13/9)*sqrt(x + 2)/(x**3 + 2*x**2 - x - 2), x)"))),
         ];

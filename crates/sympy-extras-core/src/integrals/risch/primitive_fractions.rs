@@ -196,10 +196,7 @@ fn constant_multiple(c: &Basic, eta: &Basic, tower: &Tower) -> PolyResult<Option
     if !irrational_constants(c).is_empty() || !irrational_constants(eta).is_empty() {
         // (a residue sqrt(2) would be a constant which the linear algebra
         // over the rationals misses)
-        return Err(refused(format!(
-            "irrational constants in the residue {}/{}",
-            c, eta
-        )));
+        return Err(refused(format!("irrational constants in the residue {}/{}", c, eta)));
     }
     let found: Vec<Coordinates> = coordinates(&[c.clone(), eta.clone()], &tower.x)?;
     let (rows, rhs) = equations(&found[0], &found[1..])?;

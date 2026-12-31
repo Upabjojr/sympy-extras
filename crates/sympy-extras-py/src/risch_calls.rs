@@ -11,8 +11,9 @@ use sympy_extras_core::integrals::risch::risch::{self, DifferentialExtension, Ex
 use sympy_extras_core::integrals::risch::tower::{RationalFunction, TowerPoly};
 use sympy_extras_core::integrals::risch::{
     algebraic, algebraic_exponential as exponential, algebraic_primitive as primitive, algebraic_solutions, arcs,
-    cancellation, constants, error_functions, hyperbolic, logarithmic_integrals, logderivative as ld, nonlinear,
-    parametric as elementary, polylogarithms, prde, radical_tower, ratsols, rde, riccati, specials,
+    cancellation, constants, error_functions, higher_polylogarithms, hyperbolic, logarithmic_integrals,
+    logderivative as ld, mixed_primitive, nonlinear, parametric as elementary, polylogarithms, prde, radical_tower,
+    ratsols, rde, riccati, specials,
 };
 use sympy_extras_core::numbers::Rat;
 use sympy_extras_core::polys::functionfields::function_field;
@@ -476,7 +477,10 @@ fn decision(antiderivative: Option<Basic>, verdict: Basic, reason: &str) -> Basi
 /// elementary, nonelementary)` -> true when the answer passes the check (`used`: whether
 /// the conjecture was used); `(erf_integral, f, x)`, `(li_integrate, f, x)` and
 /// `(dilog_integrate, f, x)` -> `Tuple(antiderivative, verdict, reason)`, the reason as a
-/// symbol; `(square_completions, B, Tuple(variables))` -> `Tuple(Tuple(Tuple(c, k,
+/// symbol; `(polylog_integrate, f, x)` -> `Tuple(antiderivative, weight, dilogarithmic,
+/// reason)`, `(higher_polylog_integrate, f, x)` -> `Tuple(antiderivative, weight, reason)`,
+/// `(polylog_real_forms, F)`, `(mixed_arcs, f, x)` -> `Tuple(ans, i)`, `(primitive_by_parts, f,
+/// x, Tuple(assumptions))`; `(square_completions, B, Tuple(variables))` -> `Tuple(Tuple(Tuple(c, k,
 /// w)...), complete)`.
 #[allow(clippy::mutable_key_type)]
 pub(crate) fn risch_forms(a: &[Basic]) -> R {
@@ -684,6 +688,35 @@ pub(crate) fn risch_forms(a: &[Basic]) -> R {
                 found.expressible.map_or_else(none, boolean),
                 &found.reason,
             )
+        }
+        "polylog_integrate" => {
+            let found = polylogarithms::polylog_integrate(&a[1], &a[2])?;
+            tuple(vec![
+                found.antiderivative.unwrap_or_else(none),
+                found.weight.map_or_else(none, Basic::int),
+                found.dilogarithmic.map_or_else(none, boolean),
+                symbol(&found.reason),
+            ])
+        }
+        "higher_polylog_integrate" => {
+            let found = higher_polylogarithms::higher_polylog_integrate(&a[1], &a[2])?;
+            decision(
+                found.antiderivative,
+                found.weight.map_or_else(none, Basic::int),
+                &found.reason,
+            )
+        }
+        "polylog_real_forms" => higher_polylogarithms::real_forms(&a[1])?,
+        "mixed_arcs" => integral(mixed_primitive::integrate_mixed_arcs(
+            &a[1],
+            &a[2],
+            "log",
+            None,
+            "piecewise",
+        )?),
+        "primitive_by_parts" => {
+            sympy_extras_core::integrals::primitive_parts::primitive_by_parts(&a[1], &a[2], a[3].args())?
+                .unwrap_or_else(none)
         }
         "square_completions" => {
             let (found, complete) =

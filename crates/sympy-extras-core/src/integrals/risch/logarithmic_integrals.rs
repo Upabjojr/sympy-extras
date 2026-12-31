@@ -1384,9 +1384,8 @@ fn with_cases(big_f: &Basic, f: &Basic, x: &Basic) -> R {
     parameters.sort_by_cached_key(super::polylogarithms::symbol_name);
     let at_point =
         |point: &Point, _: &[Basic]| -> PolyResult<Option<Basic>> { li_antiderivative(&replaced(f, point)?, x) };
-    let defined = |point: &Point| -> bool {
-        replaced(f, point).is_ok_and(|at| defined_problem(&at, std::slice::from_ref(x)))
-    };
+    let defined =
+        |point: &Point| -> bool { replaced(f, point).is_ok_and(|at| defined_problem(&at, std::slice::from_ref(x))) };
     with_special_values_and_algebraic_points(
         big_f,
         &parameters,
