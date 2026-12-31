@@ -42,7 +42,7 @@ def test_values_match_sympy() -> None:
         so, sz = sympy_value(order), sympy_value(z)
         for ours_f, theirs_f in FUNCTIONS:
             ours, theirs = str(to_sympy(ours_f(order, z), evaluate=False)), str(theirs_f(so, sz))
-            if ours != theirs:
+            if ours != theirs and not _sign_taken_out(ours_f, order, z, theirs_f(so, sz)):
                 different.append((ours_f.__name__, str(order), str(z), ours, theirs))
     # besseli(nu, -oo) = (-1)**nu*oo: the core decides the sign of (-1)**I =
     # exp(-pi) and (-1)**(1 + I) = -exp(-pi), SymPy leaves the product
@@ -51,6 +51,27 @@ def test_values_match_sympy() -> None:
     accepted.add(('bessely', '-3/2', '0'))
     unexpected = [d for d in different if (d[0], d[1], d[2]) not in accepted]
     assert not unexpected, unexpected[:20]
+
+
+def _sign_taken_out(f: Callable[[Expr, Expr], Expr], order: Expr, z: Expr, theirs: sympy.Expr) -> bool:
+    """Whether ``f(order, z)`` differs from SymPy's ``theirs`` by the rule
+    of the sign of the argument (found while fixing sympy/sympy#32168,
+    group A side finding): SymPy's branch factor ``z**nu*(-z)**(-nu)`` is
+    0/0 where the argument vanishes. For an integer order ours is
+    ``(-1)**nu`` (equal at every point where SymPy's has a value; SymPy has
+    nan at ``-I*oo``), for another order the function stays where the
+    argument may be zero."""
+    if f not in (besselj, besseli):
+        return False
+    ours = f(order, z)
+    if order.is_integer is not True:
+        return ours.func == (BesselJ if f is besselj else BesselI) and ours.args == (order, z) and z in (-x, -I*x)
+    point: dict[Expr, Expr] = {n: Integer(3), x: Rational(7, 5), p: Rational(3, 2)}
+    theirs_value = theirs.subs({sympy_value(k): sympy_value(v) for k, v in point.items()})
+    if theirs_value is sympy.nan:
+        return True
+    difference = sympy_value(ours.subs(point)) - theirs_value
+    return bool(abs(complex(sympy.N(difference, 30))) < 1e-20)
 
 
 def test_facts_derivatives_numbers() -> None:
@@ -87,6 +108,10 @@ def test_polar_arguments_match_sympy() -> None:
     for name in ['besselj', 'besseli', 'bessely', 'besselk']:
         for nu in [1, 0, R(1, 2), a, -1, 2]:
             for x in args:
+                if name in ('besselj', 'besseli') and x == -z and nu in (R(1, 2), a):
+                    # (found while fixing sympy/sympy#32168: SymPy's branch factor is 0/0 at z = 0)
+                    assert ours(name, nu, x) == f'{name}({nu}, -z)', (name, nu, x)
+                    continue
                 assert ours(name, nu, x) == str(getattr(sympy, name)(nu, x)), (name, nu, x)
     for name in ['Si', 'Ci', 'Shi', 'Chi', 'Ei']:
         for x in args:

@@ -5,8 +5,9 @@
 Ported from SymPy's ``sympy.functions.special.bessel``: the values at
 ``z = 0`` (by the order), at the infinities (and the imaginary ones for
 ``bessely``, ``besseli``, ``besselk``), a minus sign taken out of the
-argument (``besselj(nu, -z) = z**nu*(-z)**(-nu)*besselj(nu, z)``) or of
-an integer order (``besselj(-n, z) = (-1)**n*besselj(n, z)``), ``I``
+argument (``besselj(nu, -z) = z**nu*(-z)**(-nu)*besselj(nu, z)``, for an
+integer order ``(-1)**nu*besselj(nu, z)``, for another only where ``z`` is
+not zero) or of an integer order (``besselj(-n, z) = (-1)**n*besselj(n, z)``), ``I``
 taken out of the argument for an integer order (``besselj(n, I*z) =
 I**n*besseli(n, z)``); the derivative in the argument by the recurrence,
 the conjugate off the negative axis, the extended-real facts and mpmath
@@ -53,9 +54,10 @@ from sympy_extras.core.assumptions import facts_of
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction, ExpandHints
 from sympy_extras.core.mul import div, mul
-from sympy_extras.core.numbers import (I, Infinity, Integer, NegativeInfinity, Rational, nan, oo, pi, zoo)
+from sympy_extras.core.numbers import (I, Infinity, Integer, NaN, NegativeInfinity, Rational, nan, oo, pi, zoo)
 from sympy_extras.core.power import pow, sqrt
 from sympy_extras.core.symbol import Symbol
+from sympy_extras.functions._confirmed import confirmed
 from sympy_extras.functions._numeric_zeros import value_or_zero
 from sympy_extras.functions.elementary.exponential import exp
 
@@ -123,6 +125,36 @@ def _spherical_factor(z: Expr) -> Expr:
 
 def _vanishes(z: Expr, x: Symbol) -> bool:
     return z.has(x) and z.subs(x, Integer(0)).is_zero is True
+
+
+def _negated(nu: Expr, z: Expr, f: Callable[[Expr, Expr], Expr]) -> Optional[Expr]:
+    """``f(nu, z)`` (``besselj`` or ``besseli``) with the minus sign taken
+    out of ``z``: ``(-1)**nu*f(nu, -z)`` for an integer order, SymPy's
+    ``z**nu*(-z)**(-nu)*f(nu, -z)`` for another order only where ``z`` is
+    not zero; ``None`` where no sign is taken out.
+
+    SymPy writes the branch factor for every order, which is ``0/0`` where
+    the argument vanishes: ``besselj(1, 1 - x)`` became ``(1 - x)*besselj(1,
+    x - 1)/(x - 1)``, ``nan`` at ``x = 1`` where the value is 0 (found while
+    fixing sympy/sympy#32168, group A side finding)."""
+    if not z.could_extract_minus_sign():
+        return None
+    if isinstance(nu, NaN):
+        return nan
+    minus_z = mul(MINUS_ONE, z)
+    if nu.is_integer:
+        return mul(pow(MINUS_ONE, nu), f(nu, minus_z))
+    if z.is_zero is False:
+        return mul(pow(z, nu), pow(minus_z, mul(MINUS_ONE, nu)), f(nu, minus_z))
+    return None
+
+
+def _real_values(values: Sequence[mpmath.mpc]) -> list[mpmath.mpc]:
+    """The values with the real ones as mpmath reals: mpmath's Bessel
+    functions of a complex argument lose digits next to their zeros
+    (``besselj(0, 2.40482555769577)`` had 12 right digits of 15; found
+    while fixing sympy/sympy#32168, group A side finding)."""
+    return [mpmath.mpf(v.real) if v.imag == 0 else v for v in values]
 
 
 def _rotated(z: Expr) -> Optional[Expr]:
@@ -239,9 +271,9 @@ class BesselJ(BesselBase):
                 return value
         if isinstance(z, (Infinity, NegativeInfinity)):
             return Integer(0)
-        if z.could_extract_minus_sign():
-            minus_z = mul(MINUS_ONE, z)
-            return mul(pow(z, nu), pow(minus_z, mul(MINUS_ONE, nu)), besselj(nu, minus_z))
+        negated = _negated(nu, z, besselj)
+        if negated is not None:
+            return negated
         if nu.is_integer:
             if nu.could_extract_minus_sign():
                 minus_nu = mul(MINUS_ONE, nu)
@@ -256,7 +288,8 @@ class BesselJ(BesselBase):
         return None if value is None else mpmath.mpc(value * mpmath.exp(2j * mpmath.pi * n * nu))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return value_or_zero(lambda options: mpmath.besselj(values[0], values[1], **options))
+        nu, z = _real_values(values)
+        return value_or_zero(lambda options: mpmath.besselj(nu, z, **options))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:bessely
@@ -298,7 +331,13 @@ class BesselY(BesselBase):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         if values[1] == 0:
             return None
-        return value_or_zero(lambda options: mpmath.bessely(values[0], values[1], **options))
+        nu, z = _real_values(values)
+        value = value_or_zero(lambda options: mpmath.bessely(nu, z, **options))
+        if value != 0 and abs(value) < mpmath.ldexp(1, -8):
+            # (mpmath's limit at an integer order loses the digits of the difference next to a zero:
+            # bessely(0, 0.893576966279167) had 12 right digits of 15, found while fixing sympy/sympy#32168)
+            return confirmed(lambda: value_or_zero(lambda options: mpmath.bessely(nu, z, **options)))
+        return value
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:besseli
@@ -324,9 +363,9 @@ class BesselI(BesselBase):
             return oo
         if isinstance(z, NegativeInfinity):
             return mul(pow(MINUS_ONE, nu), oo)
-        if z.could_extract_minus_sign():
-            minus_z = mul(MINUS_ONE, z)
-            return mul(pow(z, nu), pow(minus_z, mul(MINUS_ONE, nu)), besseli(nu, minus_z))
+        negated = _negated(nu, z, besseli)
+        if negated is not None:
+            return negated
         if nu.is_integer:
             if nu.could_extract_minus_sign():
                 return besseli(mul(MINUS_ONE, nu), z)
@@ -348,7 +387,8 @@ class BesselI(BesselBase):
         return None if value is None else mpmath.mpc(value * mpmath.exp(2j * mpmath.pi * n * nu))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return value_or_zero(lambda options: mpmath.besseli(values[0], values[1], **options))
+        nu, z = _real_values(values)
+        return value_or_zero(lambda options: mpmath.besseli(nu, z, **options))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:besselk
@@ -391,7 +431,8 @@ class BesselK(BesselBase):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         if values[1] == 0:
             return None
-        return value_or_zero(lambda options: mpmath.besselk(values[0], values[1], **options))
+        nu, z = _real_values(values)
+        return value_or_zero(lambda options: mpmath.besselk(nu, z, **options))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:besseli._eval_aseries (the sum)
@@ -804,7 +845,7 @@ class AiryAi(AiryBase):
                 / factorial(k) * (Integer(3)**Rational(1, 3) * x)**k)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.airyai(values[0]))
+        return mpmath.mpc(mpmath.airyai(_real_values(values)[0]))
 
     # own code: SymPy has no asymptotic series of the Airy functions (PoleError)
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
@@ -856,7 +897,7 @@ class AiryBi(AiryBase):
                 / factorial(k) * (Integer(3)**Rational(1, 3) * x)**k)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.airybi(values[0]))
+        return mpmath.mpc(mpmath.airybi(_real_values(values)[0]))
 
     # own code: SymPy has no asymptotic series of the Airy functions (PoleError)
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
