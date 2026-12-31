@@ -136,7 +136,7 @@ from sympy_extras.core.relational import Gt, Lt, Relational, gt, lt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import factorial
-from sympy_extras.functions.elementary.complexes import Im, Re
+from sympy_extras.functions.elementary.complexes import Im, Re, re
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
 from sympy_extras.functions.elementary.piecewise import Piecewise
@@ -154,7 +154,7 @@ from .integral import Integral
 
 __all__ = ['plain_parameters', 'positive_real_parts', 'exponential_polynomial_integral', 'gaussian_integral',
            'exponential_substitution_integral', 'analytic_on_tube', 'continued_integral', 'plain_parameter_integral',
-           'continued_plain_integral']
+           'continued_plain_integral', 'divergent_exponential_polynomial']
 
 #: the errors of the polynomial and evaluation routines on an expression
 #: they cannot take
@@ -694,6 +694,108 @@ def exponential_substitution_integral(f_: ExprLike, x: Symbol, a_: ExprLike, b_:
     if g.has(x):
         return None
     return exponential_polynomial_integral(g, w, S.Zero if a == -oo else exp(a), oo, assumptions)
+
+
+def _sign_of_real_part(e: Expr) -> Optional[int]:
+    """The sign of the real part of a number: ``1``, ``0``, ``-1``, or
+    ``None`` when it is not decided."""
+    r = re(e)
+    if r.is_zero is True:
+        return 0
+    if r.is_extended_positive is True:
+        return 1
+    if r.is_extended_negative is True:
+        return -1
+    return None
+
+
+def _diverges_at_infinity(terms: Sequence[_Term]) -> bool:
+    """Whether a sum of terms with nonzero coefficients, merged by
+    exponents, has no limit of its integral at infinity: a term which
+    grows exponentially, a constant rate with a power ``x**alpha``,
+    ``re(alpha) >= -1``, or an oscillation ``exp(I*w*x)`` with
+    ``re(alpha) >= 0`` (exponentials of distinct rates are linearly
+    independent, and the terms of the largest order of a rate cannot
+    cancel)."""
+    for term in terms:
+        sign = _sign_of_real_part(term.rate)
+        if sign == 1:
+            return True
+        if sign == 0:
+            power = _sign_of_real_part(add(term.alpha, 1 if term.rate == 0 else 0))
+            if power is not None and power >= 0:
+                return True
+    return False
+
+
+def _diverges_at_zero(terms: Sequence[_Term]) -> bool:
+    """Whether the integral of a sum of terms has no limit at ``0``: the
+    first power with a nonzero coefficient of a class of exponents,
+    ``x**(alpha + j)``, has ``re(alpha + j) <= -1`` (powers of distinct
+    classes, or with distinct powers of the logarithm, cannot cancel)."""
+    for alpha, members in _classes(terms):
+        logs = sorted({term.logs for term, _ in members})
+        for j in range(_MAX_ORDER):
+            nonzero = False
+            for m in logs:
+                coefficient: Expr = S.Zero
+                for term, offset in members:
+                    n = j - offset
+                    if term.logs == m and n >= 0:
+                        coefficient = add(coefficient, mul(term.coefficient, term.rate**n / factorial(n)))
+                zero = expand(coefficient).is_zero
+                if zero is None:
+                    return False
+                nonzero = nonzero or zero is False
+            if nonzero:
+                sign = _sign_of_real_part(add(alpha, j + 1))
+                if sign is not None and sign <= 0:
+                    return True
+                break
+    return False
+
+
+def divergent_exponential_polynomial(f_: ExprLike, x: Symbol, a_: ExprLike, b_: ExprLike) -> bool:
+    """Whether ``Integral(f, (x, 0, oo))`` is proved to diverge, ``f`` a
+    sum of terms ``C*x**alpha*log(x)**m*exp(beta*x)`` with numbers for
+    all of them, at ``0`` or at infinity; ``False`` when it is not
+    decided. :func:`.definite.definite_integral` skips such points among
+    the candidates of the cases of a value of rule 1, which converges
+    exactly where its condition holds.
+
+    >>> from sympy_extras.core import symbols, oo
+    >>> from sympy_extras.functions import exp, cosh
+    >>> from sympy_extras.integrals.plainparameters import divergent_exponential_polynomial
+    >>> u = symbols('u')
+    >>> divergent_exponential_polynomial(exp(-7*u)*cosh(7*u), u, 0, oo)
+    True
+    >>> divergent_exponential_polynomial(exp(-8*u)*cosh(7*u), u, 0, oo)
+    False
+    """
+    f, a, b = to_expr(f_), to_expr(a_), to_expr(b_)
+    if a != 0 or b != oo or f.free_symbols != {x}:
+        return False
+    y = Dummy('y', positive=True)
+    found = _exponential_terms(f.subs(x, y), y)
+    if not found:
+        return False
+    merged: list[_Term] = []
+    for term in found:
+        for i, other in enumerate(merged):
+            if other.logs == term.logs and expand(other.rate - term.rate) == 0 \
+                    and expand(other.alpha - term.alpha) == 0:
+                merged[i] = _Term(add(other.coefficient, term.coefficient), other.alpha, other.logs, other.rate)
+                break
+        else:
+            merged.append(term)
+    terms: list[_Term] = []
+    for term in merged:
+        zero = expand(term.coefficient).is_zero
+        if zero is None:
+            return False
+        if zero is False:
+            terms.append(term)
+    return bool(terms) and (_diverges_at_infinity(terms) or _diverges_at_zero(terms))
 
 
 # -- Gaussians --------------------------------------------------------------

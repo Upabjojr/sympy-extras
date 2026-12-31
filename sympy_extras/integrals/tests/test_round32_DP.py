@@ -14,6 +14,10 @@ Before the round:
   (``t**(I*v)``, which holds for no ``v``), or no value
   (``exp(-a*exp(u))``).
 
+An end not known to be real makes the integral the one along the segment
+(``sympy_extras.integrals.segments``): ``1/x`` over ``(1, b)`` was
+``log(Abs(b))`` for every ``b``.
+
 Every value is checked against mpmath's quadrature at real values of both
 signs and complex values of the parameters, and every condition at real
 points just inside and just outside its boundary."""
@@ -28,7 +32,8 @@ from sympy_extras.core._precision import working_precision
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue
-from sympy_extras.functions import Piecewise, besselk, cos, cosh, exp, im, log, re, sin, sinh, sqrt, uppergamma
+from sympy_extras.core.relational import Ne
+from sympy_extras.functions import Abs, Piecewise, besselk, cos, cosh, exp, im, log, re, sin, sinh, sqrt, uppergamma
 from sympy_extras.functions.elementary.complexes import Re
 from sympy_extras.functions.elementary.piecewise import ExprCondPair
 from sympy_extras.integrals.conditions import ConditionalValue
@@ -37,6 +42,8 @@ from sympy_extras.integrals.integral import is_unevaluated
 from sympy_extras.integrals.plainparameters import (
     _Tube, analytic_on_tube, continued_integral, exponential_polynomial_integral, exponential_substitution_integral,
     gaussian_integral, plain_parameters, positive_real_parts)
+from sympy_extras.integrals.segments import (checked_on_segment, end_parameters, not_on_segment,
+                                             segment_rational_integral, singular_points)
 
 x, t, u, v, a, b, n, s, p = (Symbol('x'), Symbol('t'), Symbol('u'), Symbol('v'), Symbol('a'), Symbol('b'),
                               Symbol('n'), Symbol('s'), Symbol('p'))
@@ -413,3 +420,82 @@ def test_conditions_written_in_real_and_imaginary_parts() -> None:
     r = Symbol('r', positive=True)
     assert exponential_polynomial_integral(exp(-r*x), x, Integer(0), oo) is None
     assert definite_integral(exp(-r*x), (x, 0, oo)) == 1/r
+
+
+# ---------------------------------------------------------------------------
+# 4. Ends not known to be real: the integral along the segment
+
+
+def _along(f: Integrand, a: Value, b: Value) -> Integrand:
+    """The integrand of the segment from ``a`` to ``b`` over ``(0, 1)``."""
+    start, end = _mp(_number(a)), _mp(_number(b))
+
+    def g(y: mpmath.mpc, values: dict[str, mpmath.mpc]) -> mpmath.mpc:
+        return f(start + y*(end - start), values)*(end - start)
+    return g
+
+
+def test_logarithm_at_a_plain_end() -> None:
+    # was Piecewise((-oo, Eq(b, 0)), (log(Abs(b)), True)): log(Abs(b)) is
+    # wrong for every non-real b, and for a negative b the segment passes
+    # through the pole 0, where the integral diverges
+    result = definite_integral(1/x, (x, 1, b))
+    branches = _branches(result)
+    assert branches[0][0] == log(b)
+    assert is_unevaluated(branches[-1][0]) and len(branches) == 2
+    condition = branches[0][1]
+    for at in [complex(2, 3), complex(-1, 0.5), complex(-1, -0.5), complex(0, 2), complex(0.5, 0)]:
+        assert _holds(condition, {b: at}) is True
+        _agrees(branches[0][0], {b: at}, _along(lambda y, values: 1/y, '1', at), [0, 0.5, 1])
+    for at_ in ['-2', '0', '-1/100']:
+        assert _holds(condition, {b: at_}) is False
+    # the other end, and the pole on the other side
+    found = _found(1/x, x, b, Integer(2))
+    assert found.value == log(2/b)
+    found = _found(1/x, x, Integer(-1), b)
+    assert found.value == log(-b) and _holds(found.condition, {b: '1/2'}) is False
+
+
+def test_other_integrands_at_a_plain_end() -> None:
+    # log(x)/x was log(b)**2/2 for every b (with oo at b = 0)
+    found = _found(log(x)/x, x, Integer(1), b)
+    assert found.value == log(b)**2/2
+    assert _holds(found.condition, {b: '-2'}) is False
+    for at in [complex(2, 3), complex(-1, -0.5), complex(0.3, 2)]:
+        assert _holds(found.condition, {b: at}) is True
+        _agrees(found.value, {b: at}, _along(lambda y, values: mpmath.log(y)/y, '1', at), [0, 0.5, 1])
+    # 1/(x**2 + 1) was atan(b) for every b, the segment passing through
+    # the pole I for b = 2*I
+    found = _found(1/(x**2 + 1), x, Integer(0), b)
+    assert _holds(found.condition, {b: complex(0, 2)}) is False
+    assert _holds(found.condition, {b: complex(0, -1)}) is False
+    for at in [complex(0.3, 2), complex(-2, 0), complex(2, 3), complex(0, 0.5)]:
+        assert _holds(found.condition, {b: at}) is True
+        _agrees(found.value, {b: at}, _along(lambda y, values: 1/(y**2 + 1), '0', at), [0, 0.5, 1])
+    # x/(x**2 + 1): the pole and the cut of log(x**2 + 1)
+    found = _found(x/(x**2 + 1), x, Integer(0), b)
+    assert _holds(found.condition, {b: complex(0, 2)}) is False
+    for at in [complex(0.3, 2), complex(-2, 0), complex(-1, -0.5)]:
+        _agrees(found.value, {b: at}, _along(lambda y, values: y/(y**2 + 1), '0', at), [0, 0.5, 1])
+    # an entire integrand keeps its value for every b
+    assert definite_integral(x**2, (x, 0, b)) == b**3/3
+
+
+def test_segment_rules() -> None:
+    assert singular_points(log(x)/(x**2 + 1) + sqrt(x - 2), x) == [2, -I, I, 0]
+    assert singular_points(sin(x)/x, x) == [0]
+    assert not_on_segment(Integer(0), Integer(1), b, [b]) == ((re(b) > 0) | Ne(im(b), 0))
+    assert segment_rational_integral(1/x, x, Integer(1), b) == \
+        ConditionalValue(log(b), (re(b) > 0) | Ne(im(b), 0))
+    # real ends are left to the other methods
+    r = Symbol('r', real=True)
+    assert segment_rational_integral(1/x, x, Integer(1), r) is None
+    # a form of the real line in the parameter of an end is refused
+    assert checked_on_segment(ConditionalValue(log(Abs(b))), 1/x, x, Integer(1), b) is None
+    # the cases of real ends are kept as they are
+    q = Symbol('q')
+    result = definite_integral(1/x, (x, p, q))
+    assert _branches(result)[0] == (log(q) - log(p), ((p > 0) & (q > 0)) | ((p < 0) & (q < 0)))
+    # Bessel functions of integer order are entire
+    assert singular_points(besselk(0, x) + exp(x), x) == [0]
+    assert end_parameters(x, Integer(1), b + r) == [b]

@@ -29,6 +29,18 @@ remove public functions. Breaking changes are listed here when they happen.
   `exp(-a*exp(u))` is `a**v*uppergamma(-v, a)` for `re(a) > 0` (was
   unevaluated); the Gaussians of REDUCE's defint tests 89 and 92 hold for
   `re(sigma**(-2)) > 0` (was a sector excluding every negative `mu`).
+- Fixed (wrong value): `definite_integral(1/x, (x, 1, b))` with a plain
+  `b` was `Piecewise((-oo, Eq(b, 0)), (log(Abs(b)), True))`, wrong for every
+  non-real `b` and for a negative one; an end not known to be real now
+  gives the integral along the segment, `log(b)` for
+  `(re(b) > 0) | Ne(im(b), 0)` (new module
+  `sympy_extras.integrals.segments`: rational integrands by partial
+  fractions, the values of the other methods under the condition that the
+  segment avoids the singular points of the integrand, checked by
+  quadrature along it, and refused with `Abs`, `arg`, `re`, `im` of the
+  parameters of the ends). `log(x)/x` over `(1, b)` (was `log(b)**2/2` for
+  every `b`), `1/(x**2 + 1)` and `x/(x**2 + 1)` over `(0, b)` (the segment
+  through the pole `I` for `b = 2*I`) have their conditions.
 - Behaviour change: the conditions of these integrals are written with
   `re` and `im` rather than `Abs(arg(...))` (`conditional_integral(exp(-a*x),
   x, 0, oo)` is `ConditionalValue(1/a, re(a) > 0)`), and they are open:

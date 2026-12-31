@@ -469,6 +469,13 @@ The driver tries, after the Mellin method and the residues:
   absolute convergence, written with `re` and `im` (`conventions.md`,
   "Plain parameters in the conditions of definite integrals"). The module
   is native.
+- **Ends not known to be real** (`sympy_extras.integrals.segments`): the
+  integral along the straight segment; rational integrands by partial
+  fractions with the logarithms `log((b - r)/(a - r))`, right exactly where
+  the segment avoids the pole `r`, and the values of the other methods
+  under the condition that the segment avoids the singular points of the
+  integrand, checked by quadrature along it (`conventions.md`, "Ends not
+  known to be real"). The module is native.
 - **More contours** (`sympy_extras.integrals.contours`): the rectangle of
   height `2*pi/c` for `x**n*exp(k*x)*R(exp(c*x))` over the real line
   (`x**2/cosh(x)` is `pi**3/4`, `exp(a*x)/(1 + exp(x))` is `pi/sin(pi*a)`),

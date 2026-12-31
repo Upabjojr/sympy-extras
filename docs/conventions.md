@@ -50,6 +50,7 @@ function (see AGENTS.md).
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
 | [Legendre's normal forms with a modulus in a parameter](#legendres-normal-forms-with-a-parameter) | `elliptic_k`, `elliptic_e`, `elliptic_pi` of the parameter with no condition, the values on the cut `m > 1` from `Im m < 0` | none |
 | [Odd integrands over a symmetric range](#odd-integrands-over-a-symmetric-range) | `0` where both halves converge, exact conditions for rational integrands; no principal value | `principal_value=True` (poles inside a finite range) |
+| [Ends not known to be real](#ends-not-known-to-be-real) | the integral along the straight segment, where it avoids the singular points; forms of the real line refused | real ends (`Symbol('b', real=True)`) |
 | [Plain parameters in the conditions of definite integrals](#plain-parameters-in-the-conditions-of-definite-integrals) | the open region of absolute convergence, written with `re` and `im`; its boundary and the isolated zeros of the coefficients outside it unevaluated | real or positive parameters |
 | [Creative telescoping across a singular point](#creative-telescoping-across-a-singular-point) | the certificate cut where it may jump; no value when it is infinite there; a point which moves with the parameter not cut | `definite_integral` |
 | [Constants of creative telescoping](#constants-of-creative-telescoping) | one value per interval of the real parameter between the singular points of the equation, a `Piecewise` when they differ; an interval without a proved value is left out of the condition; a non-real parameter keeps the values at points; Mellin integrals with their convergence condition | `holonomic_integral`, `dfinite_integral`, `shift_integral` |
@@ -1820,6 +1821,38 @@ known). Other odd integrands are left to the other methods (known bugs, batch
 (0, Ne(im(sin(a)), 0) | (re(sin(a))**2 - im(sin(a))**2 < 1))
 >>> definite_integral(x/(x**2 + 1), (x, -oo, oo))
 Integral(x/(x**2 + 1), (x, -oo, oo))
+
+```
+
+### Ends not known to be real
+
+An end with no assumption (`Symbol('b')`) may be complex, and
+`Integral(f, (x, a, b))` is then the integral along the straight segment
+from `a` to `b` (the usual one when `b` is real). A rational integrand is
+integrated by partial fractions over the roots of its denominator, the
+logarithms written `log((b - r)/(a - r))`, which is right exactly when the
+segment avoids the pole `r`: the condition `(re(z) > 0) | Ne(im(z), 0)`
+for `z = (b - r)/(a - r)`. The values of the other methods, which read the
+range as real, are kept under the condition that the segment avoids every
+singular point of the integrand (poles, branch points, the zeros of the
+arguments of logarithms) and after a check by quadrature along the
+segment at complex values of the end; a value with `Abs`, `arg`, `re`,
+`im`, `sign`, `Heaviside` or `floor` of the parameters of the ends, the
+forms of the real line, is refused (the bug: `1/x` over `(1, b)` was
+`log(Abs(b))` for every `b`). The singular point at an end is left to the
+methods; a segment through a branch point, where the integral may
+converge (`log(x)` over `(1, b)` for a negative `b`), is left unevaluated.
+The divergent integrals of one sign keep their signed infinities.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import log
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> x, b = symbols('x b')
+>>> definite_integral(1/x, (x, 1, b))
+Piecewise((log(b), (re(b) > 0) | Ne(im(b), 0)), (Integral(1/x, (x, 1, b)), True))
+>>> definite_integral(log(x)/x, (x, 1, b)).args[0]
+(log(b)**2/2, (re(b) > 0) | Ne(im(b), 0))
 
 ```
 

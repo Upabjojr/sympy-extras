@@ -517,9 +517,20 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         # value may differ from the limit)
         return _checked_limit(result, point, g, x, lower, upper, at) or value
 
+    # (a value of the exact rule of plainparameters converges exactly
+    # where its condition holds: the candidate points where the integral
+    # is proved to diverge are skipped, their integrals taking seconds
+    # each to come back unevaluated (exp(-u*v)*cosh(7*u) at v = 7 and v =
+    # -7, 13 s each by the G-functions))
+    from .plainparameters import divergent_exponential_polynomial, exponential_polynomial_integral
+    exact_rule = a == 0 and b == oo and not assumptions and found.condition is not true \
+        and exponential_polynomial_integral(f_, x, a, b) is not None
+
     def defined(point: Point) -> bool:
-        return (defined_problem(replaced_at_point(f_, point), [x])
-                and not any(replaced_at_point(e, point).has(nan, zoo) for e in (a, b)))
+        g = replaced_at_point(f_, point)
+        return (defined_problem(g, [x])
+                and not any(replaced_at_point(e, point).has(nan, zoo) for e in (a, b))
+                and not (exact_rule and divergent_exponential_polynomial(g, x, a, b)))
 
     def at_kernel(at: Sequence[Expr], statements: Assumptions) -> Optional[Expr]:
         return definite_integral(at[0], (x, at[1], at[2]), statements, conds, recognize, principal_value, finite_part,
@@ -1152,7 +1163,9 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     and ``im`` (its boundary and the isolated zeros of the coefficients
     outside it are left to the other methods and to the cases of the
     isolated values; see ``docs/conventions.md``, "Plain parameters in the
-    conditions of definite integrals").
+    conditions of definite integrals"). An end not known to be real makes
+    the integral the one along the straight segment (:mod:`.segments`,
+    "Ends not known to be real" there).
 
     >>> from sympy_extras.core import symbols, oo
     >>> from sympy_extras.functions import exp
@@ -1176,6 +1189,13 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
         plain = plain_parameter_integral(f, x, a, b, assumptions)
         if plain is not None:
             return plain
+        # an end not known to be real: the integral along the segment (the
+        # bug: 1/x over (1, b) was log(Abs(b)) for every b, the
+        # antiderivative of the real line)
+        from .segments import segment_rational_integral
+        along = segment_rational_integral(f, x, a, b, assumptions)
+        if along is not None:
+            return along
         rooted = _by_the_real_root(f, x, a, b, assumptions, open_cells, settled)
         if rooted is not None:
             return rooted
@@ -1234,6 +1254,13 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
         real_condition = attempt(lambda: decide(condition, assumptions), 2.0, native=True)
         if real_condition is not None:
             found = ConditionalValue(found.value, real_condition)
+    if not (principal_value or finite_part or regularize):
+        # the methods read the range as real: for an end not known to be
+        # real, a value along the segment which avoids the singular points
+        # (the bug: log(x)/x over (1, b) was log(b)**2/2 for every b, the
+        # segment passing through the pole 0 for a negative b)
+        from .segments import checked_on_segment
+        found = checked_on_segment(found, f, x, a, b, assumptions)
     return found
 
 
