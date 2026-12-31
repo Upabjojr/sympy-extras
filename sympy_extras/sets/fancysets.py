@@ -22,7 +22,8 @@ Examples
 # PORTED FROM SYMPY: sympy/sets/fancysets.py (SymPy 1.14)
 # Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 # see sympy_extras/LICENSE-SymPy.
-# Changes: typed; the singletons and their memberships, and ImageSet
+# Changes: typed; the singletons, their memberships and the relations
+# of Naturals, Naturals0 and Integers, and ImageSet
 # without its rules of membership and iteration (no ranges); the
 # function of an ImageSet is its variables and its image (a tuple of
 # expressions for a function with tuple values); Complexes decides by
@@ -53,6 +54,19 @@ def _tfn(value: Optional[bool]) -> Optional[Boolean]:
     if value is None:
         return None
     return true if value else false
+
+
+# PORTED FROM SYMPY: sympy/sets/fancysets.py:Naturals.as_relational, Integers.as_relational
+def _integer_relation(x: Expr, low: Expr) -> Boolean:
+    """``x`` is an integer greater than ``-oo`` (``low`` is ``-oo``) or at
+    least ``low``, and less than ``oo``: SymPy's ``Eq(floor(x), x)`` with
+    the bounds, which also keep out the complex numbers whose parts are
+    integers (``floor(1 + I)`` is ``1 + I``)."""
+    from sympy_extras.core.logic import and_
+    from sympy_extras.core.relational import eq
+    from sympy_extras.functions.elementary.integers import floor
+    lower = low < x if isinstance(low, NegativeInfinity) else x >= low
+    return and_(eq(floor(x), x), lower, x < oo)
 
 
 class _NamedSet(Set):
@@ -115,6 +129,19 @@ class NaturalsClass(_NamedSet):
     def _sup(self) -> Expr:
         return oo
 
+    # PORTED FROM SYMPY: sympy/sets/fancysets.py:Naturals.as_relational
+    def as_relational(self, x: Expr) -> Boolean:
+        """``x`` is an integer, at least the infimum, and finite (it
+        raised ``NotImplementedError``, sympy/sympy#32183 TF9).
+
+        >>> from sympy_extras.core import Symbol
+        >>> from sympy_extras.sets import Naturals, Naturals0
+        >>> x = Symbol('x')
+        >>> Naturals.as_relational(x), Naturals0.as_relational(x)
+        ((x >= 1) & (x < oo) & Eq(floor(x), x), (x >= 0) & (x < oo) & Eq(floor(x), x))
+        """
+        return _integer_relation(x, self._inf())
+
 
 # PORTED FROM SYMPY: sympy/sets/fancysets.py:Naturals0
 class Naturals0Class(_NamedSet):
@@ -137,6 +164,10 @@ class Naturals0Class(_NamedSet):
     def _sup(self) -> Expr:
         return oo
 
+    # PORTED FROM SYMPY: sympy/sets/fancysets.py:Naturals.as_relational
+    def as_relational(self, x: Expr) -> Boolean:
+        return _integer_relation(x, self._inf())
+
 
 # PORTED FROM SYMPY: sympy/sets/fancysets.py:Integers
 class IntegersClass(_NamedSet):
@@ -154,6 +185,22 @@ class IntegersClass(_NamedSet):
 
     def _sup(self) -> Expr:
         return oo
+
+    # PORTED FROM SYMPY: sympy/sets/fancysets.py:Integers.as_relational
+    def as_relational(self, x: Expr) -> Boolean:
+        """``x`` is a finite real number equal to its floor (it raised
+        ``NotImplementedError``, and so did the relations of the unions
+        and intersections with the integers, sympy/sympy#32183 TF9).
+
+        >>> from sympy_extras.core import Rational, Symbol
+        >>> from sympy_extras.sets import Integers, finite_set, union
+        >>> x = Symbol('x')
+        >>> Integers.as_relational(x)
+        (-oo < x) & (x < oo) & Eq(floor(x), x)
+        >>> union(Integers, finite_set(Rational(1, 2))).as_relational(x)
+        Eq(x, 1/2) | ((-oo < x) & (x < oo) & Eq(floor(x), x))
+        """
+        return _integer_relation(x, NegativeInfinity())
 
 
 # PORTED FROM SYMPY: sympy/sets/fancysets.py:Rationals
