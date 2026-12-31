@@ -22,8 +22,9 @@ remove public functions. Breaking changes are listed here when they happen.
   `Max`/`Min` of waves by their crossings (`Max(sin(x), cos(x))`:
   `AccumBounds(-sqrt(2)/2, 1)`), `floor`, `ceiling` and `frac` of a wave;
   the bounds of interval arithmetic are kept only where they are values
-  (`exp(sin(x))*cos(x)` was `AccumBounds(-E, E)`, `floor(x) - x + frac(x)`,
-  which is 0, was `AccumBounds(-1, 1)`: both are unevaluated now).
+  (`exp(sin(x))*cos(x)` was `AccumBounds(-E, E)`: unevaluated now);
+  `frac(u)` is written `u - floor(u)` where this cancels an integer part
+  (`floor(x) - x + frac(x)` is 0, it was `AccumBounds(-1, 1)`).
 - Waves of rational multiples of `pi` in an integer variable go through
   `limit_seq` (`sin(pi*n/3)**2` is `AccumBounds(0, 3/4)`, it was
   `AccumBounds(0, 1)`).

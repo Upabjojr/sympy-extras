@@ -984,6 +984,11 @@ class Limit(Expr):
                     kept = _without_reciprocal_gammas(self._expr, self._z, self._z0)
                     if kept != self._expr:
                         return limit(kept, self._z, self._z0, self._dir)
+                fewer = _fractional_parts_cancelled(self._expr, self._z)
+                if fewer is not None:
+                    # (floor(x) - x + frac(x) is 0: its limit was AccumBounds(-1, 1), the sum of the bounds of the
+                    # terms)
+                    return limit(fewer, self._z, self._z0, self._dir)
                 parts = _rounded_parts(self._expr, self._z, self._z0, self._dir)
                 if parts is not None:
                     if parts[0] is None:
@@ -2002,6 +2007,25 @@ def _exponentials_as_waves(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[t
     if not rule:
         return None
     return as_expr(moved.xreplace(rule)), t, at, side
+
+
+def _fractional_parts_cancelled(e: Expr, z: Symbol) -> Optional[Expr]:
+    """``e`` with every ``frac(u)`` written ``u - floor(u)`` when this
+    leaves fewer integer parts of ``z`` (``floor(x) - x + frac(x)`` is
+    0); ``None`` otherwise."""
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac, floor
+    nodes = [node for node in e.atoms(Frac) if node.has(z)]
+    if not nodes:
+        return None
+    rule: dict[Basic, Basic] = {}
+    for node in nodes:
+        u = as_expr(node.args[0])
+        rule[node] = u - floor(u)
+    rewritten = as_expr(e.xreplace(rule))
+
+    def parts(f: Expr) -> int:
+        return sum(1 for node in f.atoms(Floor, Ceiling, Frac) if node.has(z))
+    return rewritten if parts(rewritten) < parts(e) else None
 
 
 def _periodic_waves(e: Expr, z: Symbol) -> bool:

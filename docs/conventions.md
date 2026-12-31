@@ -540,8 +540,10 @@ gives are kept only where they are values: one oscillating function, or two
 waves `sin(a*x + b)`, `sin(c*x + d)` with `a/c` irrational, each once
 (Kronecker's theorem), or an infinity times an oscillation which takes both
 signs; else the limit stays unevaluated (`exp(sin(x))*cos(x)`, whose
-values lie within `+-1.46`, was `AccumBounds(-E, E)`; `floor(x) - x +
-frac(x)`, which is 0, was `AccumBounds(-1, 1)`). A factor which tends to an
+values lie within `+-1.46`, was `AccumBounds(-E, E)`; `frac(x) +
+frac(-x)`, 0 or 1, stays unevaluated). `frac(u)` is written `u - floor(u)`
+where this cancels an integer part (`floor(x) - x + frac(x)` is 0, it was
+`AccumBounds(-1, 1)`). A factor which tends to an
 infinity times an oscillation of range `[m, M]` accumulates on the whole
 line when `m < 0 < M` and on a half line when `m = 0`. In an integer
 variable a wave of a rational multiple of `pi` takes finitely many values:

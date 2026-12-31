@@ -70,8 +70,12 @@ def test_exact_bounds_in_radicals() -> None:
 
 def test_bounds_which_are_not_values_are_refused() -> None:
     # floor(x) + frac(x) is x: the sum of the bounds of the terms, AccumBounds(-1, 1), was the limit of a function
-    # which is 0
-    assert isinstance(limit(floor(x) - x + frac(x), x, oo), Limit)
+    # which is 0 (frac(u) written u - floor(u) where this cancels an integer part)
+    assert limit(floor(x) - x + frac(x), x, oo) == 0
+    assert limit(floor(x) - x + frac(x) + 1/x, x, oo) == 0
+    # frac(x) + frac(-x) is 0 at the integers and 1 elsewhere: no wrong bounds
+    found = limit(frac(x) + frac(-x), x, oo)
+    assert found == AccumBounds(0, 1) or isinstance(found, Limit)
     # values within +-1.46, not AccumBounds(-E, E)
     assert isinstance(limit(exp(sin(x))*cos(x), x, oo), Limit)
     assert not bounds_are_values(exp(sin(x))*cos(x), AccumBounds(-exp(1), exp(1)), x, oo, '-')
