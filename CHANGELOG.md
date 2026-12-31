@@ -24,6 +24,18 @@ remove public functions. Breaking changes are listed here when they happen.
   signs of `a`, `b`, `a - b`, with the cases `a = 0`, `b = 0`, `a = b`.
   See "Indefinite elliptic integrals with parameters" in
   `docs/conventions.md`.
+- Poles in a parameter: `1/((x**2 + p)*sqrt(x**3 + 1))` under `p > 0` or
+  `p < -8` (the poles `+-sqrt(-p)` are constants of the field with the
+  parameter) was refused; without assumptions it is cut at `p = -1` and
+  `p = -4 +- 2*sqrt(3)` and takes minutes (refused within the default time
+  limit).
+- New `elliptic_by_parts(f, x, assumptions=None)` in
+  `integrals/elliptic_indefinite.py`: `A(x)*T(u(x))`, `T` an inverse
+  trigonometric or hyperbolic function or `log`, by parts when `A` has an
+  algebraic antiderivative `G` and `G*T(u)'` an elliptic one:
+  `sqrt(x)*asin(x)` is `2*x**(3/2)*asin(x)/3` minus an elliptic integral
+  (`indefinite_integral` leaves it unevaluated until the method is added to
+  `indefinite.METHODS`).
 - New in `integrals/_ellipticfractions.py`: `region_sign(e, parameter,
   lower, upper, squares)` (the sign of a constant with radicals on an
   interval of a parameter, with the points where it changes, exact

@@ -1668,7 +1668,6 @@ def _checked(F: Expr, f: Expr, g: Expr, x: Symbol, cell: _Cell, constants: _Cons
     root; for several, whose product is ``sqrt(P)`` times a sign on the
     cell only, ``g`` is that sign times the form in ``sqrt(P)``), for one
     sample of the parameters."""
-    derivative = F.diff(x)
     found = constants.sample(str(f))
     if found is None:
         return False
@@ -1676,13 +1675,14 @@ def _checked(F: Expr, f: Expr, g: Expr, x: Symbol, cell: _Cell, constants: _Cons
     points = _points(cell, values, constants)
     if points is None:
         return False
+    # (the parameters replaced before the derivative, whose size with
+    # them took most of the time of a region: 1/((x**2 + p)*sqrt(x**3 + 1)))
+    derivative = (_replaced(F, values) if values else F).diff(x)
+    f_, g_ = (_replaced(f, values), _replaced(g, values)) if values else (f, g)
     tested = 0
     for point in points:
         at: dict[Symbol, Expr] = {x: point}
-        for s, v in values.items():
-            if isinstance(s, Symbol) and isinstance(v, Expr):
-                at[s] = v
-        expected = reliable_complex(f if point.is_extended_real else g, _DIGITS, at)
+        expected = reliable_complex(f_ if point.is_extended_real else g_, _DIGITS, at)
         got = reliable_complex(derivative, _DIGITS, at)
         if expected is None or got is None:
             continue
