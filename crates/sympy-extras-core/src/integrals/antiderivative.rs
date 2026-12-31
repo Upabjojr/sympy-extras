@@ -613,7 +613,12 @@ fn not_real(p: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
 
 /// The points strictly inside `(a, b)`, sorted; `None` when a position is
 /// undecided (`_points_in`).
-fn points_in(points: &[Basic], a: &Basic, b: &Basic, assumptions: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
+pub(crate) fn points_in(
+    points: &[Basic],
+    a: &Basic,
+    b: &Basic,
+    assumptions: &[Basic],
+) -> PolyResult<Option<Vec<Basic>>> {
     let mut inside: Vec<Basic> = Vec::new();
     for p in points {
         if is(p, Predicate::extended_real) == Some(false) || not_real(p, assumptions)? {
@@ -1070,7 +1075,7 @@ fn cut_crossings(u: &Basic, x: &Basic, facts: &[Basic]) -> PolyResult<Option<Vec
     Ok(Some(crossings))
 }
 
-fn bounded(assumptions: &[Basic], x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Vec<Basic>> {
+pub(crate) fn bounded(assumptions: &[Basic], x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Vec<Basic>> {
     let mut facts: Vec<Basic> = Vec::new();
     if *a != neg_oo() {
         facts.push(gt(x, a)?);
@@ -1479,7 +1484,7 @@ fn generic_limit(
 }
 
 /// The antiderivative on its branch of the range (`_prepared`).
-fn prepared(
+pub(crate) fn prepared(
     f: &Basic,
     x: &Basic,
     a: &Basic,
@@ -1532,7 +1537,7 @@ pub fn cancelled_logarithms(big_f: &Basic, x: &Basic) -> R {
     crate::core::function::replace_where(big_f, &query, &value)
 }
 
-fn cut_points(
+pub(crate) fn cut_points(
     f: &Basic,
     big_f: &Basic,
     x: &Basic,
