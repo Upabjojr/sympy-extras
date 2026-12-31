@@ -220,3 +220,20 @@ def test_antiderivative_integral_of_a_complex_integrand() -> None:
     assert found is not None
     _close(found.value, 0.304787694886737)
     assert antiderivative_integral(-z/((z - 1)*sqrt(-I*z + 1)), z, S.Zero, S.One) is None
+
+
+def test_antiderivative_integral_of_a_complex_piece_with_a_known_antiderivative() -> None:
+    # the definite driver cuts x + sqrt(x**3 - 2) over (0, 2) at 2**(1/3)
+    # and integrates the pieces with one antiderivative (a 2F1); the piece
+    # where the radical is imaginary went to continuous_definite_integral
+    # only, which declines it, and the integral was left unevaluated (it
+    # had a value before): the cuts of antiderivative_integral are used
+    # then, checked by quadrature
+    from sympy_extras.integrals.antiderivative import antiderivative_integral
+    from sympy_extras.integrals.definite import definite_integral
+    from sympy_extras.integrals.integral import is_unevaluated
+    value = definite_integral(z + sqrt(z**3 - 2), (z, 0, 2))
+    assert not is_unevaluated(value)
+    _close(value, complex(3.0941190946210420748, 1.499042688280523323))
+    # the refused cases stay refused
+    assert antiderivative_integral(-z/((z - 1)*sqrt(-I*z + 1)), z, S.Zero, S.One) is None
