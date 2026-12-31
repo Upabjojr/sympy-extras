@@ -8,6 +8,18 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32185, group A)
+
+- `AlgebraicField.convert` from another number field identified generators
+  with the same expression: the generator `t` of `QQ[t]/(t**2 - 3)`
+  converted to the generator of `QQ[t]/(t**2 - 2)`, whose square is 2
+  (the bug of SymPy's `FiniteExtension.unify`, GA3). An element of another
+  field is now mapped through the image of that field's generator, which
+  must be a root of its minimal polynomial (new method
+  `AlgebraicField.from_field`); `ValueError` otherwise. Rationals convert
+  from every field (see "Number fields with the same symbol as generator"
+  in `docs/conventions.md`).
+
 ### Fixed (known bugs, batch 38)
 
 - The series of a logarithm of a quotient with floating point coefficients

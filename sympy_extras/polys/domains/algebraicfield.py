@@ -46,6 +46,7 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import Pow, pow
+from sympy_extras.core.symbol import Symbol
 
 from .. import densearith, densebasic, densetools, euclidtools, sqfreetools
 from .domain import Domain, U
@@ -439,15 +440,71 @@ class AlgebraicField(Domain[list[Fraction]]):
         return [q] if q else []
 
     def convert(self, a: U, K: Domain[U]) -> list[Fraction]:
+        """The element ``a`` of the domain ``K`` in this field; an element of
+        another number field through the image of its generator, which
+        must be a root of that field's minimal polynomial
+        (:meth:`from_field`)."""
         if isinstance(K, AlgebraicField) and isinstance(a, list):
+            element = [c for c in a if isinstance(c, Fraction)]
             if K.minpoly == self.minpoly and K.alpha_expr == self.alpha_expr:
-                return [c for c in a if isinstance(c, Fraction)]
-            return self.from_expr(K.to_expr(a))
+                return element
+            return self.from_field(element, K)
         if isinstance(K, RationalField) and isinstance(a, Fraction):
             return self.from_rational(a)
         if isinstance(K, IntegerRing) and isinstance(a, int):
             return self.from_int(a)
         return self.from_expr(K.to_expr(a))
+
+    def from_field(self, a: list[Fraction], K: AlgebraicField) -> list[Fraction]:
+        """The element ``a`` of the number field ``K`` in this field: its
+        polynomial in the generator of ``K`` evaluated at the image of that
+        generator, read from ``K.alpha_expr`` by :meth:`from_expr`.
+
+        The image must be a root of the minimal polynomial of ``K``,
+        otherwise the map is no homomorphism and ``ValueError`` is raised
+        (a rational number converts whatever the generator). So two
+        fields whose generators are the same symbol with different
+        minimal polynomials are not identified (SymPy's
+        ``FiniteExtension.unify`` identified them, so that the generator
+        of ``QQ[x]/(x**2 - 3)`` squared to 2 in the unified domain,
+        sympy/sympy#32185 GA3).
+
+        Examples
+        ========
+
+        >>> from fractions import Fraction
+        >>> from sympy_extras.core import Symbol
+        >>> from sympy_extras.polys.domains.algebraicfield import AlgebraicField
+        >>> t = Symbol('t')
+        >>> K2 = AlgebraicField([Fraction(1), Fraction(0), Fraction(-2)], t)
+        >>> K3 = AlgebraicField([Fraction(1), Fraction(0), Fraction(-3)], t)
+        >>> K2.from_field(K3.alpha, K3)
+        Traceback (most recent call last):
+        ...
+        ValueError: t is not a root of t**2 - 3 in QQ<t>
+        >>> L = AlgebraicField([Fraction(1), Fraction(0), Fraction(0), Fraction(0), Fraction(-2)], t)
+        >>> L.to_expr(L.from_field([Fraction(1), Fraction(1)], AlgebraicField(K2.minpoly, t**2)))
+        t**2 + 1
+        """
+        if len(a) <= 1:
+            # a rational number
+            return list(a)
+        image = self.from_expr(K.alpha_expr)
+        value = self.zero
+        for c in K.minpoly:
+            value = self.add(self.mul(value, image), self.from_rational(c))
+        if value:
+            variable = K.alpha_expr if isinstance(K.alpha_expr, Symbol) else Symbol('x')
+            raise ValueError('%s is not a root of %s in %s'
+                             % (K.alpha_expr, K._polynomial_expr(K.minpoly, variable), self.name))
+        result = self.zero
+        for c in a:
+            result = self.add(self.mul(result, image), self.from_rational(c))
+        return result
+
+    def _polynomial_expr(self, f: list[Fraction], variable: Expr) -> Expr:
+        n = len(f) - 1
+        return add(*[mul(QQ.to_expr(c), pow(variable, Integer(n - i))) for i, c in enumerate(f) if c])
 
     def to_expr(self, a: list[Fraction]) -> Expr:
         """The element as a core expression in ``alpha_expr``."""
