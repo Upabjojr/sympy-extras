@@ -171,6 +171,15 @@ def _rational(c: DomainElement) -> Fraction:
     return Fraction(int(QQ.numer(c)), int(QQ.denom(c)))
 
 
+def _monic_modulus(domain: SymPyAlgebraicField) -> list[Fraction]:
+    """The minimal polynomial of the generator of a SymPy number field,
+    monic: SymPy's modulus is not monic for a generator which is not an
+    algebraic integer (``9*x**2 - 5`` for ``sqrt(5)/3``), and the native
+    field of such a modulus raised ``ValueError`` (sympy/sympy#32185 NF3)."""
+    modulus = [_rational(c) for c in domain.mod.to_list()]
+    return [c / modulus[0] for c in modulus]
+
+
 class _Coefficients(Generic[T]):
     """The conversions between the elements of a SymPy domain and those of
     the native domain ``K`` standing for it."""
@@ -182,7 +191,7 @@ class _Coefficients(Generic[T]):
         self.finite: Optional[SymPyFiniteField] = domain if isinstance(domain, SymPyFiniteField) else None
         self.algebraic: Optional[AlgebraicField] = None
         if isinstance(K, AlgebraicField) and isinstance(domain, SymPyAlgebraicField) and \
-                [_rational(c) for c in domain.mod.to_list()] == K.minpoly:
+                _monic_modulus(domain) == K.minpoly:
             # the same generator: the coefficient lists are those of SymPy
             self.algebraic = K
 
@@ -457,9 +466,8 @@ def _backend(symbols: Sequence[Symbol], domain: Domain, order: MonomialOrder, ge
     if isinstance(domain, SymPyFiniteField):
         return _typed_backend(FiniteField(int(domain.characteristic())), domain, symbols, order, gens)
     if isinstance(domain, SymPyAlgebraicField):
-        minpoly = [_rational(c) for c in domain.mod.to_list()]
         alpha = core_as_expr(core_from_sympy(domain.ext.as_expr()))
-        return _typed_backend(AlgebraicField(minpoly, alpha), domain, symbols, order, gens)
+        return _typed_backend(AlgebraicField(_monic_modulus(domain), alpha), domain, symbols, order, gens)
     if domain.is_QQ_I or domain.is_ZZ_I:
         return _typed_backend(CoreQQ_I, domain, symbols, order, gens)
     if isinstance(domain, SymPyFractionField) and (domain.field.domain.is_QQ or domain.field.domain.is_ZZ):

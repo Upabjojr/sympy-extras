@@ -49,3 +49,28 @@ def test_fields_of_numbers_still_convert() -> None:
     with pytest.raises(ValueError):
         Q2.convert(Q3.alpha, Q3)
 
+
+def test_sympy_fields_with_a_non_integral_generator() -> None:
+    # sympy/sympy#32185 NF3 (SymPy faces): the modulus of QQ.algebraic_field(sqrt(5)/3)
+    # is 9*x**2 - 5, not monic, and the native field built from it raised
+    # ValueError: an ideal or a Groebner walk over that field failed
+    from sympy import QQ as SQQ, Poly as SPoly, Rational as SRational, ring, sqrt as ssqrt, symbols as ssymbols
+    from sympy.polys.groebnertools import groebner as sympy_groebner
+    from sympy.polys.orderings import grevlex as sgrevlex, lex as slex
+    from sympy_extras.polys.groebnerwalk_sympy import groebner_walk
+    from sympy_extras.polys.ideals_sympy import Ideal as SymPyIdeal
+    x, y = ssymbols('x y')
+    K = SQQ.algebraic_field(ssqrt(5)/3)
+    assert K.mod.to_list()[0] != 1
+    r = ssqrt(5)/3
+    I = SymPyIdeal([x**2 - r*y, y**2 - 5], x, y, domain=K)
+    # x**4 = r**2*y**2 = 5/9*5 = 25/9, by hand
+    assert I.contains(x**4 - SRational(25, 9))
+    assert not I.contains(x**2 - y)
+    assert I.contains(SPoly(x**2 - r*y, x, y, domain=K))
+    # the walk agrees with SymPy's own basis in the target order
+    R, X, Y = ring('x, y', K, sgrevlex)
+    G = sympy_groebner([X**2 - R.domain.from_sympy(r)*Y, Y**2 - 5], R)
+    T = R.clone(order=slex)
+    walked = groebner_walk(G, R, slex)
+    assert walked == sympy_groebner([T.from_dict(dict(g)) for g in G], T)

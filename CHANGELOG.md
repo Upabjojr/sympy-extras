@@ -19,6 +19,11 @@ remove public functions. Breaking changes are listed here when they happen.
   `AlgebraicField.from_field`); `ValueError` otherwise. Rationals convert
   from every field (see "Number fields with the same symbol as generator"
   in `docs/conventions.md`).
+- The SymPy faces `ideals_sympy.Ideal` and `groebnerwalk_sympy.groebner_walk`
+  raised `ValueError: the minimal polynomial must be monic` over a SymPy
+  number field whose generator is not an algebraic integer
+  (`QQ.algebraic_field(sqrt(5)/3)`, modulus `9*x**2 - 5`, NF3): the modulus
+  is now made monic, as `puiseux_sympy` did.
 
 ### Fixed (known bugs, batch 38)
 
