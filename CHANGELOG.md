@@ -8,6 +8,41 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32173, group T)
+
+- `mellin_transform(exp(-c*x)*Heaviside(x - 1), x, s)` was `gamma(s)/c**s`,
+  the transform of `exp(-c*x)` over the whole half-line (1 at `c = 1`,
+  `s = 2`, where the integral is `2/e`): a step beside a kernel is now read
+  as its cut only when the kernel carries one, and the transform is `None`
+  otherwise (MH8).
+- The strip of `x**b*exp(-a*x)` was `(-b, -b + oo)`; it is `(-re(b), oo)`:
+  `GammaQuotient.compose` moves the strip by the real part of the shift and
+  keeps an infinite end infinite (MH10).
+- `inverse_mellin_transform` checks that the strip separates the poles of
+  every term's G-function, not only that the integral converges at one
+  point of it: `1/(s - a)` over `(0, oo)` was `-Heaviside(x - 1)/x**a` under
+  `re(a) > 1`, though the pole cannot lie outside the strip; it is `None`.
+  Over `(0, 1)` the condition is `(1 <= re(a)) & (re(a) > 1/2)`, was
+  `re(a) > 1/2` (MH5, MH11). A sum whose terms have poles on both sides of
+  the strip is inverted term by term on one line of a finite strip, when the
+  poles of the terms inside the strip cancel in the sum:
+  `(2**s - 1)/s` over `(-1, 1)` is the window `Heaviside(x - 1)*Heaviside(2 -
+  x)` (was `None`), `gamma(s)` over `(-1/10, 1)` is `None` (was `exp(-x)`,
+  the inverse over `(0, oo)`), and the two-term transform of the window over
+  `(-oo, oo)` is `None` (was a wrong `Piecewise`) (MH1).
+- `sine_transform`, `cosine_transform` and `hankel_transform` at a negative
+  variable were the formulas for a positive one:
+  `cosine_transform(x**(-1/3), x, kn)` was complex for `kn < 0`. They are now
+  reflected by the parity of the kernel; a real variable gets the formula
+  when it already has the parity, `Abs`/`sign` forms otherwise; the Hankel
+  transform of a non-integer order is `None` for a variable which may be
+  negative (MH6). A variable without assumptions is still taken positive.
+- `sine_transform(exp(-x)*cos(2*x), x, k)` took the whole time limit and gave
+  `None`; a factor `sin(b*t)` or `cos(b*t)` is now taken into the kernel by
+  the product formulas, and the result,
+  `sqrt(2)*k*(k**2 - 3)/(sqrt(pi)*(k**4 - 6*k**2 + 25))`, comes in seconds
+  (FT10).
+
 ### Integration round 32, task RTL (algebraic functions over primitive towers)
 
 - `risch_integrate` decides integrands whose derivatives of the functions

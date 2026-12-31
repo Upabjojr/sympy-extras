@@ -153,6 +153,8 @@ function (see AGENTS.md).
 | [Inverse Laplace transforms of growing exponentials](#inverse-laplace-transforms-of-growing-exponentials) | no inverse; a condition `c >= 0` for `exp(-c*x)` | none |
 | [The inverse Mellin transform at a jump](#the-inverse-mellin-transform-at-a-jump) | the mean of the one-sided limits | none |
 | [The normalisation of the sine, cosine and Hankel transforms](#the-normalisation-of-the-sine-cosine-and-hankel-transforms) | SymPy's, symmetric | multiply by the factor |
+| [The sign of the variable of the sine, cosine and Hankel transforms](#the-sign-of-the-variable-of-the-sine-cosine-and-hankel-transforms) | a symbol without assumptions is taken positive; a negative or real one gets the parity of the kernel | declare the symbol positive |
+| [A pole of the inverse Mellin transform on an undecided side](#a-pole-of-the-inverse-mellin-transform-on-an-undecided-side) | a condition that the strip separates the poles, or no inverse | declare the sign of the pole |
 | [A sum which needs a new sum](#a-sum-which-needs-a-new-sum) | a sum of a summand with fewer nested sums, over a new index `j`, in `Sum.doit` | `karr_sum` without `new_sums` (`None`) |
 | [Harmonic numbers of a symbolic order](#harmonic-numbers-of-a-symbolic-order) | harmonic numbers of the orders `r - m`, from an integer lower limit | none |
 | [The empty range of a definite sum with harmonic numbers](#the-empty-range-of-a-definite-sum-with-harmonic-numbers) | a case `0` where the closed form is not the empty sum | none |
@@ -4300,6 +4302,59 @@ exchanged). The transform variable is taken positive.
 >>> w, p = Symbol('w', positive=True), Symbol('p', positive=True)
 >>> sine_transform(exp(-p*t), t, w)
 (sqrt(2)*w/(sqrt(pi)*(p**2 + w**2)), True)
+
+```
+
+### The sign of the variable of the sine, cosine and Hankel transforms
+
+The transforms are computed for a positive variable, and a symbol without
+assumptions is taken positive, as in SymPy: its value is the formula for a
+positive variable. A variable declared negative or real gets the value the
+parity of the kernel gives: the cosine transform is even and the sine
+transform odd in `w`, and `J_nu(-z) = (-1)**nu*J_nu(z)` for an integer order
+`nu`. A real `w` keeps the formula when it has that parity and is written
+with `Abs(w)` (and `sign(w)` for the sine) otherwise; the sine transform is
+0 at `w = 0`. The Hankel transform of another order is given for a positive
+variable only. The formula for a positive variable was given before for any
+symbol (sympy/sympy#32173 MH6): the cosine transform of `t**(-1/3)` at a
+negative `kn` was complex where the transform is real. The alternative, a
+condition `w > 0` on every result of a symbol without assumptions, would
+burden the common case where the variable is a frequency.
+
+```python
+>>> from sympy_extras.integrals.meijer_transforms import cosine_transform
+>>> cosine_transform(t**Rational(-1, 3), t, Symbol('kn', negative=True))
+(sqrt(2)*gamma(2/3)/(2*sqrt(pi)*(-kn)**(2/3)), True)
+>>> sine_transform(t**Rational(-1, 3), t, Symbol('wr', real=True))
+(Piecewise((0, Eq(wr, 0)), (sqrt(2)*sqrt(pi)*sign(wr)/(Abs(wr)**(2/3)*gamma(1/3)), True)), True)
+
+```
+
+### A pole of the inverse Mellin transform on an undecided side
+
+`inverse_mellin_transform` writes each term of the transform as a
+G-function, whose Mellin-Barnes integrand has poles on both sides of the
+contour; the result is the inverse over the given strip only when the strip
+separates them. That is the condition returned: a pole whose position
+relative to the strip is not decided (a symbolic `a` in `1/(s - a)`) gives
+the condition under which the strip lies on the side it was put on, and no
+inverse when that is impossible (`1/(s - a)` over `(0, oo)` with the pole put
+right of the strip). The terms of a sum are inverted on one line of a finite
+strip when their poles in the strip cancel in the sum, and not at all over
+an infinite strip with such poles. Before (sympy/sympy#32173 MH5, MH1) the
+undecided pole was put right of the strip with a condition checked at one
+point only, and the terms of `(2**s - 1)/s` were inverted on two different
+strips. The alternative, a `Piecewise` over the side of the pole, would need
+the inverse for both sides, which the rewriting into G-functions does not
+give.
+
+```python
+>>> from sympy_extras.integrals.meijer_transforms import inverse_mellin_transform
+>>> s, pole = Symbol('s'), Symbol('a')
+>>> inverse_mellin_transform(1/(s - pole), s, x, (0, 1))
+(Piecewise((0, x < 1), (-1/x**a, x > 1), (-1/2, True)), (1 <= re(a)) & (re(a) > 1/2))
+>>> inverse_mellin_transform(1/(s - pole), s, x, (0, oo)) is None
+True
 
 ```
 
