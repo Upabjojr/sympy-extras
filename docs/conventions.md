@@ -249,6 +249,9 @@ function (see AGENTS.md).
 | [A coefficient which is zero without being written 0](#coefficients-which-are-zero-without-being-written-0) | proved zero: no coefficient (`((1 + I)**2 - 2*I)*x = 1` has no solution); not decided: no answer | none |
 | [Symbols which do not commute, in the solvers](#symbols-which-do-not-commute-in-the-solvers) | `NotImplementedError` (`solve`), `None` (`solve_equation`, `solve_system`, `solve_linear_unique`) | none |
 | [The flags of the unknowns, in `solve_system` and with floats](#the-flags-of-the-unknowns-in-solve_system-and-with-floats) | a solution contradicting them is dropped, as in SymPy; with floats, checked at the exact roots | none |
+| [Complex exponents in `powdenest(force=True)`](#complex-exponents-in-powdenestforcetrue) | `(b**e1)**e2` denested only for an inner exponent real once the symbols are positive: `sqrt(x**I)` stays | none |
+| [Order terms in `collect`](#order-terms-in-collect) | distributed into the coefficients only when free of the symbols of the patterns; else a term of its own (key `1`) | none |
+| [Square roots of products and of symbols in `sqrtdenest`](#square-roots-of-products-and-of-symbols-in-sqrtdenest) | `b*sqrt(u)*sqrt(v)` read with the signs of `u`, `v`; the root left when they or the signs of the numerical formula are unknown | declare the signs |
 
 ## Undefined points
 
@@ -9244,5 +9247,84 @@ principal sheets (`expint(1, a*c)` at `a = 1 + 2*I`, `c = -2 + I`).
 (Abs(arg(1/c)) < pi) & (Abs(arg(a) + arg(c)) < pi) & ((re(a) > 0) | (Ne(a, 0) & Eq(re(a), 0)))
 >>> meijerint_inversion(exp(a**2*s**2)*erfc(a*s), s, t)
 (exp(-t**2/(4*a**2))*Heaviside(t)/(sqrt(pi)*a), Abs(arg(a)) <= pi/4)
+
+```
+
+## Powers, radicals and `collect` (SymPy #32180, group B)
+
+### Complex exponents in `powdenest(force=True)`
+
+`force=True` makes the symbols behave as positive numbers. A power of a
+power `(b**e1)**e2` of a positive `b` is `b**(e1*e2)` when `e1` is real;
+for a complex `e1` it is not: `sqrt(x**I)` is `exp(I*log(x)/2)` up to the
+sign `(-1)**k`, with `k` the number of times `log(x)/(2*pi)` passes a
+half-integer, and at `x = 30` it is `-30**(I/2)`. So with `force` the
+inner exponent must be real once the symbols are taken positive: `x**y`
+under a square root is denested, `x**I` and `exp(I*x)` are not. SymPy
+denested every power of a power of a base not known negative
+(sympy/sympy#32180 SW3). The other behaviour, a formal rewriting, is
+`x**(I/2)` typed directly.
+
+```python
+>>> from sympy_extras.core import I, Symbol
+>>> from sympy_extras.functions import exp, sqrt
+>>> from sympy_extras.simplify.powsimp import powdenest
+>>> x, y = Symbol('x'), Symbol('y')
+>>> powdenest(sqrt(x**I), force=True), powdenest(sqrt(exp(I*x)), force=True), powdenest(sqrt(x**y), force=True)
+(sqrt(x**I), sqrt(exp(I*x)), x**(y/2))
+
+```
+
+### Order terms in `collect`
+
+`collect` returns an expression equal to its input, and `collect_dict`
+a dictionary whose products `key*value` add up to it. An `Order` term is
+added to every coefficient, as in SymPy, only when it is free of the
+symbols of the patterns (then `x*O(y**2)` is `O(y**2)` and nothing
+changes); otherwise it stays a term of its own, under the key `1` of
+`collect_dict`, also with `distribute_order_term=False`. SymPy replaced a
+pattern such as `x**2` by a symbol inside the `Order` too (`O(x**4)`
+became `O(1)`, which absorbed every term: the result was `0`), and moved
+`O(x**3)` into the coefficient of `x**2`, which claims `O(x**5)`; an input
+of `Order` terms only was `0` (sympy/sympy#32180 SR1, SR5, SR6). The other
+behaviour, the `Order` in a chosen coefficient, is written by hand.
+
+```python
+>>> from sympy_extras.core import O
+>>> from sympy_extras.functions import cos
+>>> from sympy_extras.simplify.radsimp import collect, collect_dict
+>>> a, b = Symbol('a'), Symbol('b')
+>>> collect(cos(x).series(x, 0, 4), x**2), collect(a*x**2 + b*x**2 + O(x**3), x**2)
+(1 - x**2/2 + O(x**4), x**2*(a + b) + O(x**3))
+>>> collect_dict(a*x**2 + b*x**2 + O(x**3), x**2), collect(x + x*y + O(y**2), x), collect(O(y**2), x)
+({x**2: a + b, 1: O(x**3)}, x*(1 + y + O(y**2)), O(y**2))
+
+```
+
+### Square roots of products and of symbols in `sqrtdenest`
+
+The denesting formulas take a radicand `a + b*sqrt(r)`. A term
+`b*sqrt(u)*sqrt(v)` of the radicand is that form with `r = u*v` only when
+`sqrt(u)*sqrt(v)` is `sqrt(u*v)`; for two negative radicands it is
+`-sqrt(u*v)`, and the sign of `b` is changed. When a sign is not known
+(`sqrt(p)*sqrt(4 - p**2)` with `p > 0`) the root is left as it is. Likewise
+the numerical formula `(sqrt(a + d) + sign(b)*sqrt(a - d))/sqrt(2)` is
+applied to a symbolic radicand only when the sign of `a + d` is known (and
+that of `b` when `a + d` is negative): `sqrt(x - sqrt(x**2 - 4))` is
+denested for a positive `x`, not for a real one, whose value at `x = -3`
+has the opposite sign. SymPy took `sqrt(-1 - sqrt(2))*sqrt(1 - sqrt(2))`,
+which is `-1`, for `sqrt(1)`, and `sign(x + 2)` for 1
+(sympy/sympy#32180 SR2, SR3). The other behaviour, a denesting valid for
+some values of the symbols, is obtained by declaring their signs.
+
+```python
+>>> from sympy_extras.simplify.sqrtdenest import sqrtdenest
+>>> sqrtdenest(sqrt(4 + 2*sqrt(3)*sqrt(1 - sqrt(2))*sqrt(-1 - sqrt(2))))
+-1 + sqrt(3)
+>>> r, p = Symbol('r', real=True), Symbol('p', positive=True)
+>>> sqrtdenest(sqrt(r - sqrt(r**2 - 4))), sqrtdenest(sqrt(p - sqrt(p**2 - 4)))
+(sqrt(r - sqrt(r**2 - 4)), -sqrt(2)*sqrt(p - 2)/2 + sqrt(2)*sqrt(p + 2)/2)
+>>> sqrtdenest(sqrt(p + I*sqrt(4 - p**2)))
+sqrt(p + I*sqrt(4 - p**2))
 
 ```

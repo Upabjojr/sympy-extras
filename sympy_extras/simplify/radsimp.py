@@ -264,6 +264,17 @@ def _collect(e: Expr, syms: list[Expr], func: Optional[Transform], evaluate: boo
     def simple(x: Expr) -> bool:
         return isinstance(x, Symbol) or isinstance(mul(Integer(-1), x), Symbol) or bool(x.atoms(Wild))
 
+    order = e.getO()
+    if order is not None and not (distribute_order_term and not _order_depends(order, syms)):
+        # an Order term in the variables of the patterns is kept apart, before the patterns are replaced by
+        # Dummy symbols: SymPy substituted them in the Order too (O(x**4) became O(1), which absorbed every
+        # term: collect(1 + a*x**2 + b*x**2 + O(x**4), x**2) was 0), and its syntactic test O(x**2).has(-x)
+        # put O(x**2) into the coefficients of -x, which strengthened it to O(x**3) (sympy/sympy#32180 SR1,
+        # SR5)
+        collected_rest = _collect(e.removeO(), syms, func, evaluate, exact, distribute_order_term)
+        if isinstance(collected_rest, dict):
+            return {**collected_rest, Integer(1): add(collected_rest.get(Integer(1), Integer(0)), order)}
+        return add(collected_rest, order)
     nonsyms = [s for s in syms if not simple(s)]
     if nonsyms:
         reps: dict[Basic, Basic] = {s: Dummy() for s in nonsyms}
@@ -341,9 +352,13 @@ def _collect(e: Expr, syms: list[Expr], func: Optional[Transform], evaluate: boo
             disliked = add(disliked, product)
     result_dict = {k: add(*v) for k, v in collected.items()}
     if not (isinstance(disliked, Integer) and disliked.p == 0):
-        result_dict[Integer(1)] = disliked
+        # added to what a pattern which matches 1 (a bare Wild) collected there: SymPy overwrote it, so that
+        # collect(1 + 1/a, w, exact=True) was 1/a (sympy/sympy#32180 SR7)
+        result_dict[Integer(1)] = add(result_dict.get(Integer(1), Integer(0)), disliked)
     if order_term is not None:
-        result_dict = {k: add(v, order_term) for k, v in result_dict.items()}
+        # an expression of Order terms only keeps them under the key 1: SymPy had no key to add them to, and
+        # collect(O(y**2), x) was 0 (sympy/sympy#32180 SR6)
+        result_dict = {k: add(v, order_term) for k, v in result_dict.items()} or {Integer(1): order_term}
     if func is not None:
         result_dict = {k: func(v) for k, v in result_dict.items()}
     if evaluate:
@@ -359,6 +374,16 @@ def _collected(e: Expr, syms: list[Expr], func: Optional[Transform], exact: Opti
     return result
 
 
+def _order_depends(order: Expr, syms: list[Expr]) -> bool:
+    """Whether the Order term ``order`` may depend on the powers of
+    ``syms`` collected: a pattern sharing a free symbol with it, or one
+    with a ``Wild``, which may match anything. Only an Order free of them
+    is distributed into the coefficients, where the factor in front does
+    not change it (``x*O(y**2)`` is ``O(y**2)``)."""
+    symbols = order.free_symbols
+    return any(bool(s.atoms(Wild)) or bool(s.free_symbols & symbols) for s in syms)
+
+
 def _as_expr(b: Basic) -> Expr:
     if not isinstance(b, Expr):
         raise TypeError('an expression is expected, got %s' % (b,))
@@ -368,7 +393,21 @@ def _as_expr(b: Basic) -> Expr:
 @evaluating
 def collect(expr: ExprLike, syms: Symbols, func: Optional[Transform] = None, exact: Optional[bool] = False,
             distribute_order_term: bool = True) -> Expr:
-    """The terms of a sum grouped by the powers of ``syms``."""
+    """The terms of a sum grouped by the powers of ``syms``.
+
+    An ``Order`` term is added to every coefficient (``x*O(y**2)`` is
+    ``O(y**2)``) only when it is free of the symbols of the patterns and
+    ``distribute_order_term`` is true; otherwise it stays a term of its own
+    (in ``collect_dict``, under the key ``1``), so that the result is the
+    input: SymPy also distributed ``O(x**3)`` into the coefficient of
+    ``x**2``, which claims ``O(x**5)`` (see ``docs/conventions.md``,
+    "Order terms in ``collect``").
+
+    >>> from sympy_extras.core import Symbol, O
+    >>> x, y, a, b = Symbol('x'), Symbol('y'), Symbol('a'), Symbol('b')
+    >>> collect(a*x**2 + b*x**2 + O(x**3), x**2), collect(x + x*y + O(y**2), x)
+    (x**2*(a + b) + O(x**3), x*(1 + y + O(y**2)))
+    """
     result = _collect(to_expr(expr), _symbols(syms), func, True, exact, distribute_order_term)
     if isinstance(result, dict):
         raise TypeError('an expression is expected')

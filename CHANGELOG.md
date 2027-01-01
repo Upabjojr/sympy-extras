@@ -28,6 +28,30 @@ remove public functions. Breaking changes are listed here when they happen.
 - `trigsimp`, `futrig` and `exptrigsimp` of a `Tuple`, a relation or a
   `Lambda` simplify its subexpressions: they raised `TypeError`, SymPy
   raises `AttributeError` with a hyperbolic function (ST10, ST8).
+### Fixed (SymPy #32180, group B)
+
+- `powdenest`, `powsimp` and `simplify`: `(exp(sqrt(2))*x**2)**y` was
+  `2**(y/2)` (the first term of a logarithm read as its argument; SW1).
+- `powdenest(force=True)` denests `(b**e1)**e2` only for an inner exponent
+  which is real once the symbols are positive: `sqrt(x**I)` and
+  `sqrt(exp(I*x))` were `x**(I/2)` and `exp(I*x/2)`, wrong at `x = 30` and
+  `x = 4` (SW3).
+- `simplify(..., doit=False)` of sums keeps the order of noncommutative
+  factors: `Sum(f(k)*B, (k, 1, m))*A + x` had `A*B` (SW2).
+- `collect` keeps an `Order` term in the variables of the patterns as a
+  term of its own: `collect(1 + a*x**2 + b*x**2 + O(x**4), x**2)` and
+  `collect(cos(x).series(x, 0, 4), x**2)` were 0, `1/x` and `sqrt(x)`
+  patterns raised `TypeError`, `O(x**3)` went into the coefficient of
+  `x**2` (claiming `O(x**5)`), and `collect(O(y**2), x)` was 0 (SR1, SR5,
+  SR6). With a bare `Wild`, the remaining terms are added to what was
+  collected under the key `1` (`collect(1 + 1/a, w, exact=True)` was
+  `1/a`; SR7).
+- `sqrtdenest` and `radsimp`: a product of square roots is read with the
+  signs of its radicands (`sqrt(3 + 2*sqrt(-1 - sqrt(2))*sqrt(1 -
+  sqrt(2)))`, which is 1, was `sqrt(5)`; left as it is when a sign is
+  unknown), and the numerical formula is applied to a symbolic radicand
+  only when the signs it needs are known (`sqrt(x - sqrt(x**2 - 4))` for a
+  real `x` had the wrong sign for `x < -2`; SR2, SR3).
 
 ### Fixed (known bugs, batch 38)
 
