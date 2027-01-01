@@ -583,6 +583,7 @@ const NOT_ONE_ARGUMENT: &[&str] = &[
     "Stieltjes",
     "StruveH",
     "StruveL",
+    "StruveTail",
     "Tribonacci",
     "UDivisorSigma",
     "UpperGamma",
@@ -810,6 +811,11 @@ fn function_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
 
 /// `DefinedFunction._dispatched_leading_term`.
 fn dispatched_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    // (BesselBase._dispatched_leading_term: an order which is not a real number, an argument going to 0; gaps round,
+    // task LS)
+    if let Some(found) = crate::functions::special::bessel_at_zero::leading_term_at_zero(e, x)? {
+        return Ok(found);
+    }
     if let Some(regular) = crate::functions::regular_form(e, x)? {
         return lt(&regular, x, logx, cdir);
     }
@@ -3029,14 +3035,7 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
                     return nseries(&form, x, n, logx, cdir);
                 }
             }
-            match dispatched_nseries(e, x, n, logx, cdir) {
-                Err(err @ PolyError::Pole(_)) => {
-                    // an argument tending to its limit faster than any power (besselj(0, exp(-1/x)) raised
-                    // PoleError)
-                    flat_limits_nseries(e, x, n, logx, cdir)?.ok_or(err)
-                }
-                found => found,
-            }
+            defined_function_nseries(e, x, n, logx, cdir)
         }
         Head::Undefined(u) => {
             let one: Option<bool> = u.nargs.as_ref().map(|v| v.len() == 1 && v[0] == 1);
@@ -3126,8 +3125,24 @@ fn no_nseries_method(e: &Basic) -> PolyError {
     ))
 }
 
+/// `DefinedFunction._eval_nseries`.
+pub(crate) fn defined_function_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    match dispatched_nseries(e, x, n, logx, cdir) {
+        Err(err @ PolyError::Pole(_)) => {
+            // an argument tending to its limit faster than any power (besselj(0, exp(-1/x)) raised PoleError)
+            flat_limits_nseries(e, x, n, logx, cdir)?.ok_or(err)
+        }
+        found => found,
+    }
+}
+
 /// `DefinedFunction._dispatched_nseries`.
 fn dispatched_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    // (BesselBase._dispatched_nseries: an order which is not a real number, an argument going to 0; gaps round, task
+    // LS)
+    if let Some(found) = crate::functions::special::bessel_at_zero::nseries_at_zero(e, x, n, logx, cdir)? {
+        return Ok(found);
+    }
     if let Some(regular) = crate::functions::regular_form(e, x)? {
         return eval_nseries(&regular, x, n, logx, cdir);
     }

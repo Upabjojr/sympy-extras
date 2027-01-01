@@ -367,6 +367,8 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
         "Eis" => Basic::new(Head::Function(Function::Eis), args()?),
         "LerchTail" => Basic::new(Head::Function(Function::LerchTail), args()?),
         "UpperGammaTail" => Basic::new(Head::Function(Function::UpperGammaTail), args()?),
+        "IncompleteGammaShifted" => Basic::new(Head::Function(Function::IncompleteGammaShifted), args()?),
+        "IncompleteGammaTail" => Basic::new(Head::Function(Function::IncompleteGammaTail), args()?),
         "StruveTail" => Basic::new(Head::Function(Function::StruveTail), args()?),
         "ConfluentTail" => Basic::new(Head::Function(Function::ConfluentTail), args()?),
         "AiryAis" => Basic::new(Head::Function(Function::AiryAis), args()?),

@@ -1658,6 +1658,8 @@ fn function_facts(e: &Basic, f: super::basic::Function, numeric: bool) -> (FactL
         | super::basic::Function::Eis
         | super::basic::Function::LerchTail
         | super::basic::Function::UpperGammaTail
+        | super::basic::Function::IncompleteGammaShifted
+        | super::basic::Function::IncompleteGammaTail
         | super::basic::Function::StruveTail
         | super::basic::Function::ConfluentTail
         | super::basic::Function::AiryAis

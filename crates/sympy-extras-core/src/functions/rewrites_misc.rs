@@ -23,7 +23,7 @@
 // Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 // see sympy_extras/LICENSE-SymPy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::Predicate;
@@ -748,6 +748,10 @@ fn piecewise_ite(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
     }
     let default: bool = items.iter().any(|(_, c)| **c == true_());
     let mut byfree: HashMap<Basic, Basic> = HashMap::new();
+    // variables not known to be real that appear in an Eq or Ne: their sets are taken over the reals, so covering the
+    // reals does not make the condition true (Ne(z, I) holds for every real z, not at z = I; SymPy collapses
+    // Piecewise((a, Ne(z, I)), (b, True)) to a)
+    let mut complex_equality: HashSet<Basic> = HashSet::new();
     let mut end: Option<usize> = None;
     'pairs: for (k, (_, cond)) in items.iter().enumerate() {
         if **cond == true_() {
@@ -771,6 +775,13 @@ fn piecewise_ite(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
                 }
                 continue;
             };
+            if !yes(&x, Predicate::real)
+                && c.preorder()
+                    .iter()
+                    .any(|r| matches!(r.head(), Head::Relational(RelOp::Eq | RelOp::Ne)))
+            {
+                complex_equality.insert(x.clone());
+            }
             let before: Basic = byfree.get(&x).cloned().unwrap_or_else(empty_set);
             let found: Basic = match as_set(c).and_then(|s| union(&[before.clone(), s])) {
                 Ok(s) => s,
@@ -782,7 +793,8 @@ fn piecewise_ite(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
                 }
                 Err(e) => return Err(e),
             };
-            let covers: bool = matches!(found.head(), Head::UniversalSet) || found == crate::sets::sets::reals();
+            let covers: bool = (matches!(found.head(), Head::UniversalSet) || found == crate::sets::sets::reals())
+                && !complex_equality.contains(&x);
             byfree.insert(x, found);
             if covers {
                 // the condition collapses to True

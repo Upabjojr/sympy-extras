@@ -278,6 +278,19 @@ pub fn print(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
 /// `0**g` tends to 0 where the real part of `g` is positive next to `z0`, to
 /// `zoo` where it is negative (docs/conventions.md, *Integer parts and powers
 /// of zero in limits*; sympy/sympy#32055 LG6, LG10, LF20).
+///
+/// `atan` of an argument which goes to `oo` or `-oo` by the sign of a real
+/// parameter is computed for both signs: one value, or a value with `sign`
+/// (the limit of `atan(a*x)` at `oo` is `pi*sign(a)/2`, which
+/// [`limit_with_cases`] splits), or `UnknownSignError` when a value is infinite
+/// (`x*(atan(a*x) - pi/2)`: `-1/a` for `a > 0`, `-oo` for `a < 0`). A power with
+/// an oscillating exponent inside a sum (`x**sin(x) - x`), or with a base which
+/// is not eventually nonnegative (`x**sin(x)` at `-oo`), is left unevaluated.
+/// Gamma functions of gamma functions at `oo` and `-oo` are tried between
+/// elementary bounds when the usual route has not finished within its time
+/// ([`crate::series::enclosures`]). See docs/conventions.md: *`atan` of a real
+/// parameter times the variable*, *Limits with unevaluated objects, pieces and
+/// cuts*, *Limits of gamma functions of gamma functions*.
 pub fn limit(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
     let _evaluating = crate::core::parameters::evaluating();
     doit(&limit_node(e, z, z0, dir)?, false)
@@ -297,6 +310,35 @@ pub fn limit_towards(e: &Basic, z: &Basic, z0: &Basic, direction: &Basic, cases:
     } else {
         doit(&node, false)
     }
+}
+
+/// Whether the base `b` of a power is not negative near the limit point, as far
+/// as its limit tells: an infinity `oo`, a positive number, bounds of
+/// nonnegative numbers (`sin(x) + 1`), or 0 for a base which is nonnegative by
+/// the facts on the path (`_nonnegative_base`).
+fn nonnegative_base(b: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<bool> {
+    let Some(found) = as_asked(b, z, z0, dir)? else {
+        return Ok(false);
+    };
+    if crate::core::accumbounds::is_bounds(&found) {
+        return Ok(yes(&found.args()[0], Predicate::extended_nonnegative));
+    }
+    if yes(&found, Predicate::zero) {
+        let t: Basic = Dummy::new("t", &[(Predicate::positive, true)]).0;
+        let path: Basic = if yes(z0, Predicate::infinite) {
+            if yes(z0, Predicate::extended_positive) {
+                t
+            } else {
+                neg(&t)?
+            }
+        } else if dir == "-" {
+            sub(z0, &t)?
+        } else {
+            add2(z0, &t)?
+        };
+        return Ok(yes(&subs(b, z, &path)?, Predicate::extended_nonnegative));
+    }
+    Ok(yes(&found, Predicate::extended_positive))
 }
 
 /// The state of [`NESTING`] and [`RULES`] restored when a limit computed as
@@ -1203,7 +1245,17 @@ thread_local! {
     /// Whether the rules of [`crate::series::limitrules`] are being applied
     /// to the limit asked for (`_RULES`).
     static RULES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether a limit of gamma functions of gamma functions is being
+    /// computed by the usual route (no bounds tried again) (`_ENCLOSING`).
+    static ENCLOSING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+/// The seconds of the usual route for gamma functions of gamma functions at
+/// `oo` ([`doit_nested_gammas`]; the `time_scale` of the settings multiplies
+/// them).
+const GAMMA_SECONDS: f64 = 10.0;
+/// The seconds of the bounds after it.
+const ENCLOSURE_SECONDS: f64 = 40.0;
 
 /// The depth of limits inside one another at which Python's recursion ends
 /// (`RecursionError`): a series which asks for the limit it is computed for
@@ -1257,6 +1309,21 @@ impl WithRules {
 impl Drop for WithRules {
     fn drop(&mut self) {
         RULES.with(|r| r.set(false));
+    }
+}
+
+/// The depth of [`ENCLOSING`], restored as that of [`Nested`].
+struct Enclosing(usize);
+
+impl Enclosing {
+    fn enter() -> Enclosing {
+        Enclosing(ENCLOSING.with(|n| n.replace(n.get() + 1)))
+    }
+}
+
+impl Drop for Enclosing {
+    fn drop(&mut self) {
+        ENCLOSING.with(|n| n.set(self.0));
     }
 }
 
@@ -1457,6 +1524,13 @@ pub fn doit(node: &Basic, deep: bool) -> R {
         // of the phase over a period (sin(pi*n/3)**2 at oo is 0 or 3/4, its limit was AccumBounds(0, 1)): the bounds
         // of the terms by their residue classes
         return doit_as_a_sequence(node);
+    }
+    if ENCLOSING.with(|n| n.get()) == 0
+        && yes(&z0, Predicate::infinite)
+        && yes(&z0, Predicate::extended_real)
+        && nested_gamma_functions(&e, &z)
+    {
+        return doit_nested_gammas(node, deep);
     }
     let mut found: Basic = if one_sided && has_waves(&e, &z) {
         doit_with_waves(node, deep)?
@@ -1688,6 +1762,16 @@ fn doit_with_waves(node: &Basic, deep: bool) -> R {
     } else {
         expr
     };
+    for p in e.atoms(Some(&|n: &Basic| {
+        n.is_pow() && n.args()[0].has(&z) && has_waves(&n.args()[1], &z)
+    })) {
+        if !nonnegative_base(&p.args()[0], &z, &z0, &dir)? {
+            // a negative base to an oscillating power is complex, with no bounds on the real line: x**sin(x) at -oo
+            // was AccumBounds(0, oo), the limit of log(x)*sin(x) losing I*pi*sin(x); its value at sin(x) = 1/2 is
+            // I*sqrt(-x)
+            return Ok(node.clone());
+        }
+    }
     if let Some(waves) = sine_integrals_in_waves(&e, &z, &z0, &dir)? {
         // (the oscillations of Si(x) and cos(x) cancel in one phase: x*(Si(x) - pi/2) + cos(x) at oo is
         // -sin(x)/x there, the limit 0, which the terms by themselves, AccumBounds(-1, 1) each, did not give)
@@ -1728,10 +1812,11 @@ fn doit_with_waves(node: &Basic, deep: bool) -> R {
             }
         }
     }
-    if e.is_pow() && e.args()[1].has(&z) && e.args()[0].has(&z) {
+    if e.is_pow() && e.args()[1].has(&z) && e.args()[0].has(&z) && nonnegative_base(&e.args()[0], &z, &z0, &dir)? {
         // by the logarithm, as a limit asked for (with the oscillations of its own): (sin(x) + 1)**x accumulates on
         // AccumBounds(0, oo), x*log(sin(x) + 1) on the whole line; the series raised after 20 s, and took 90 s for
-        // x**sin(x)
+        // x**sin(x). (Not for a negative base, whose powers are complex: x**sin(x) at -oo was AccumBounds(0, oo), its
+        // values at sin(x) = 1/2 are I*sqrt(-x))
         if let Some(power) = as_asked(&mul2(&e.args()[1], &log(&e.args()[0])?)?, &z, &z0, &dir)? {
             return exp(&power);
         }
@@ -1816,6 +1901,61 @@ fn without_leading_term(node: &Basic, e: &Basic, z: &Basic, c: &Basic, exponent:
     } else {
         found
     })
+}
+
+// WAVE31: owned by inequalities (crate::series::enclosures::nested_gamma_functions)
+fn nested_gamma_functions(_e: &Basic, _x: &Basic) -> bool {
+    false
+}
+
+// WAVE31: owned by inequalities (crate::series::enclosures::enclosed_limit)
+fn enclosed_limit(_e: &Basic, _x: &Basic, _x0: &Basic) -> PolyResult<Option<Basic>> {
+    Ok(None)
+}
+
+/// The limit at `oo` or `-oo` of gamma functions of gamma functions: by the
+/// usual route within [`GAMMA_SECONDS`], then between elementary bounds
+/// (`crate::series::enclosures::enclosed_limit`) within [`ENCLOSURE_SECONDS`],
+/// then by the usual route without a time limit, as before the bounds.
+/// Stirling's series of `loggamma(loggamma(x))` in Gruntz's algorithm took
+/// minutes for `digamma` of it, and hours where the first terms cancel; the
+/// bounds are slower on what the usual route finds at once
+/// (`gamma(gamma(x))/gamma(x)`) and find nothing where the bounds of
+/// `exp(exp(digamma(u)))` do not pinch the value (`Limit._doit_nested_gammas`).
+fn doit_nested_gammas(node: &Basic, deep: bool) -> R {
+    let (e, z, z0, _) = parts(node);
+    let usual = || -> R {
+        let _enclosing: Enclosing = Enclosing::enter();
+        doit(node, deep)
+    };
+    // (each is a limit asked for anew, with the heuristics of the outermost one)
+    let _anew: Nested = Nested(NESTING.with(|n| n.replace(0)));
+    let first: Option<Basic> = crate::timeout::attempt_within(Some(GAMMA_SECONDS), usual)?;
+    if let Some(found) = first.as_ref().filter(|f| !is_limit(f)) {
+        return Ok(found.clone());
+    }
+    let squeezed: Option<Basic> =
+        crate::timeout::attempt_within(Some(ENCLOSURE_SECONDS), || enclosed_limit(&e, &z, &z0))?.flatten();
+    if let Some(squeezed) = squeezed {
+        return Ok(squeezed);
+    }
+    if first.is_some() {
+        return Ok(node.clone()); // (left unevaluated within its time)
+    }
+    // (an UnknownSignError, which attempt gives up on, is raised again here)
+    usual()
+}
+
+/// The limit of `e` by Gruntz's algorithm, the node itself when it is not
+/// found (no heuristics: the leading term found before was no value)
+/// (`Limit._by_gruntz_only`).
+fn by_gruntz_only(node: &Basic, e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
+    match gruntz(e, z, z0, dir).and_then(|r| signed_infinity(&r)) {
+        Ok(r) if matches!(r.head(), Head::NaN) || r.has(z) => Ok(node.clone()),
+        Ok(r) => Ok(r),
+        Err(err) if !crate::error::is_unknown_sign(&err) && caught(&err, true, true, true) => Ok(node.clone()),
+        Err(err) => Err(err),
+    }
 }
 
 /// `e` in the distance `t > 0` from the point with `floor`, `ceiling` and
@@ -2529,6 +2669,17 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
         }
     }
     e = set_signs(&e, &z, &z0, &dir)?;
+    if let Some(signed) = atan_direction(&e, &z, &z0, &dir)? {
+        // an atan whose argument goes to oo or -oo by the sign of a real parameter: the values for both signs, joined
+        // by sign(s) when finite, else the sign is asked for (UnknownSignError; cases=True splits both)
+        return same_for_both_signs(&e, &z, &z0, &dir, &signed);
+    }
+    if oscillating_power_in_sum(&e, &z) {
+        // the order of x**sin(x) swings between 1/x and x: the series code takes it as bounded (the leading term of
+        // z**(-sin(1/z)) - 1/z at 0 was -1/z), and the limit of x**sin(x) - x at oo was -oo, where 0 is a value at
+        // every x = pi/2 + 2*k*pi; that of x**(2*sin(x)) - x was -oo too
+        return Ok(node.clone());
+    }
     if dir == "-"
         && yes(&z0, Predicate::finite)
         && (special_function_at_infinity(&e, &z, &z0)? || roots_inside(&e, &z, &z0)?)
@@ -2699,7 +2850,12 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
                 return Ok(coeff);
             }
             if has_infinities(&coeff) && has_infinite_value(&coeff) {
-                return Ok(node.clone());
+                if !matches!(z0.head(), Head::Infinity) {
+                    return Ok(node.clone());
+                }
+                // a leading term with a function of an infinite argument, which is no value
+                // (gamma(log(gamma(zoo))) for gamma(log(gamma(x))) at oo): Gruntz's algorithm, or nothing
+                return by_gruntz_only(node, &e, &z, &z0, &dir);
             }
             if !coeff.has(&newz) {
                 if yes(&ex, Predicate::positive) {
@@ -5544,6 +5700,97 @@ fn mrv_of_several_arguments(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)
     Err(several_variables())
 }
 
+/// `f` with each `log(w**k*r)`, `k` a number, written `k*logw + log(r)`: `w**k`
+/// is positive, so that the rule of the logarithm of a product holds whatever
+/// `r` is, and `logw` is `log(w)` in the variable of the limit. The series takes
+/// `logx` for `log(w)` only where `log(w)` stands by itself; in `log((w +
+/// 1)/w)` the logarithm of `w` stayed, and the limit in `w` of an exponent
+/// which had it took the variable for a constant, `x + log(w)/w` for `-oo`,
+/// where `log(w) = -x` makes it 0: the limit of `-x + (x + 1)**(x +
+/// 1)*exp(-1)/x**x` at `oo` was `oo`, and it is 1/2 (`_logarithms_of_w_apart`).
+fn logarithms_of_w_apart(f: &Basic, w: &Basic, logw: &Basic) -> R {
+    let apart = |e: &Basic| -> PolyResult<(Basic, Vec<Basic>)> {
+        let mut k: Basic = Basic::zero();
+        let mut rest: Vec<Basic> = Vec::new();
+        for factor in factors_of(e) {
+            let (base, exponent) = crate::core::expr::as_base_exp(&factor)?;
+            if base == *w && exponent.is_number_class() && yes(&exponent, Predicate::extended_real) {
+                k = add2(&k, &exponent)?;
+            } else {
+                rest.push(factor);
+            }
+        }
+        Ok((k, rest))
+    };
+    let query = |t: &Basic| t.is_function(Function::Log) && t.args()[0].has(w);
+    let split = |t: &Basic| -> R {
+        let (numerator, denominator) = crate::core::expr::as_numer_denom(&t.args()[0])?;
+        let (kn, rn) = apart(&numerator)?;
+        let (kd, rd) = apart(&denominator)?;
+        let k: Basic = sub(&kn, &kd)?;
+        if is_number(&k, 0) {
+            return Ok(t.clone());
+        }
+        let rest: Basic = div(&crate::core::mul::mul(&rn)?, &crate::core::mul::mul(&rd)?)?;
+        add2(&mul2(&k, logw)?, &log(&rest)?)
+    };
+    let found: Basic = crate::core::function::replace_where(f, &query, &split)?;
+    Ok(if is_expr(&found) { found } else { f.clone() })
+}
+
+/// `f` with each `exp(a*s + r)`, `logw = c*s` for a symbol `s` and `r` free of
+/// `s`, written `w**(a/c)*exp(r)`: the power of `w` which the exponential hides.
+/// The series takes `s` for a constant, so that `exp(s + 1 - log(w + 1)/w)` with
+/// `logw = -s`, which is of the order of `1/w`, counted as of the order of 1 in
+/// `-w*exp(s + 1 - log(w + 1)/w) + w + 1`, and the terms which cancel were not
+/// seen (the limit of `-x + (x + 1)**(x + 1)*exp(-1)/x**x` at `oo` was `oo`; it
+/// is 1/2) (`_exponentials_of_logw_apart`).
+fn exponentials_of_logw_apart(f: &Basic, w: &Basic, logw: &Basic) -> R {
+    let (c, s) = crate::core::expr::as_coeff_mul(logw);
+    if !s.is_symbol() || is(&c, Predicate::zero) != Some(false) || !c.is_rational_class() {
+        return Ok(f.clone());
+    }
+    let query = |t: &Basic| t.is_function(Function::Exp) && t.has(&s) && t.has(w);
+    let split = |t: &Basic| -> R {
+        let q: Basic = crate::core::function::expand_method(&t.args()[0])?;
+        if !q.has(&s) {
+            return Ok(t.clone());
+        }
+        let (r, a) = crate::core::expr::as_independent(&q, &s, true)?;
+        let a: Basic = crate::polys::polytools::cancel(&div(&a, &s)?, &[])?;
+        if !a.free_symbols().is_empty() || !a.is_rational_class() || r.has(&s) || !plain_at_zero(&r, w)? {
+            return Ok(t.clone());
+        }
+        mul2(&pow(w, &div(&a, &c)?)?, &exp(&r)?)
+    };
+    let found: Basic = crate::core::function::replace_where(f, &query, &split)?;
+    Ok(if is_expr(&found) { found } else { f.clone() })
+}
+
+/// Whether every function of `w` in `r` has an argument finite at `w = 0`
+/// (`log(w + 1)`, not `digamma(1/w)`): `r` has then no power of `w` hidden in a
+/// function of `log(w)`. With `exp(-x + exp(digamma(digamma(1/w))))`, `log(w) =
+/// -x`, written `w*exp(exp(digamma(digamma(1/w))))`, the exponential, of the
+/// order of `1/w`, was a coefficient of `w` in the series, and the limit of
+/// `(2*x*sqrt(E) - 2*E*exp(exp(digamma(digamma(x)))) - E)/x` at `oo` was
+/// `2*sqrt(E)`, not 0 (`_plain_at_zero`).
+fn plain_at_zero(r: &Basic, w: &Basic) -> PolyResult<bool> {
+    for node in r.preorder() {
+        if !is_application(&node) || !node.has(w) {
+            continue;
+        }
+        for argument in node.args() {
+            if is_expr(argument) && argument.has(w) {
+                let at: Basic = subs(argument, w, &Basic::zero())?;
+                if !is_expr(&at) || !yes(&at, Predicate::finite) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// `f` with each power `(w**k*r)**e` with a symbolic exponent written
 /// `w**(k*e)*r**e` when `r` is finite and not zero at `w = 0` (generically,
 /// for the parameters in it): `w > 0` and a real `k` make `w**k` positive,
@@ -5862,6 +6109,7 @@ fn limitinf_of(e: &Basic, x: &Basic) -> R {
         x = p;
     }
     e = without_max_min(&gamma_forms(&e, &x)?, &x)?;
+    refuse_an_atan_direction(&e, &x)?;
     let rewritten: Basic = rewrite_tractable_at(&e, Some(&x), false)?;
     e = crate::simplify::powsimp::powdenest(&rewritten, false, false)?;
     if let Some(off) = oscillation_off_polynomials(&e, &x)? {
@@ -5935,6 +6183,33 @@ fn limitinf_of(e: &Basic, x: &Basic) -> R {
         return limitinf(&c, &x);
     }
     Err(value_error(format!("{} could not be evaluated", sig)))
+}
+
+/// `UnknownSignError` when the argument of an `atan` in `e` tends to
+/// `oo*sign(s)`, `s` a real expression of the parameters of a sign which their
+/// assumptions do not decide: the leading term of `atan(a*x)`, `I*log(-I*a)/2 -
+/// I*log(I*a)/2`, is `pi/2` or `-pi/2` by the sign of `a` and was not recognised
+/// as either, so that the limit of `x*(atan(a*x) - pi/2)` was
+/// `oo*sign(I*log(-I*a) - I*log(I*a) - pi)`, wrong for `a > 0`
+/// (`gruntz._atan_direction`).
+fn refuse_an_atan_direction(e: &Basic, x: &Basic) -> PolyResult<()> {
+    for node in e.atoms(Some(&|n: &Basic| n.is_function(Function::Atan))) {
+        let Some(u) = of_real_parameters(&node, x) else {
+            continue;
+        };
+        let found: Basic = match limitinf(u, x) {
+            Ok(found) => found,
+            Err(err) if caught(&err, true, true, true) => continue,
+            Err(err) => return Err(err),
+        };
+        if let Some(s) = signed_infinity_of(&found)? {
+            return Err(crate::error::unknown_sign(format!(
+                "Result depends on the sign of {}",
+                s
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// `e` with the factorials, Catalan numbers and beta functions of an argument
@@ -6287,6 +6562,176 @@ fn shifted_variable(z: &Basic, z0: &Basic, dir: &str) -> Basic {
     Dummy::new("h", &[]).0
 }
 
+/// `s` for a limit `oo*sign(s)` or `-oo*sign(s)` in which `s` is a real
+/// expression of the parameters whose sign their assumptions do not decide
+/// (`a*x` at `oo` for a real `a`); `None` for another value
+/// (`signed_infinity_of`).
+pub fn signed_infinity_of(value: &Basic) -> PolyResult<Option<Basic>> {
+    if !value.is_mul() || value.args().len() != 2 {
+        return Ok(None);
+    }
+    let infinite: usize = value
+        .args()
+        .iter()
+        .filter(|t| matches!(t.head(), Head::Infinity | Head::NegativeInfinity))
+        .count();
+    let signs: Vec<&Basic> = value.args().iter().filter(|t| t.is_function(Function::Sign)).collect();
+    if infinite != 1 || signs.len() != 1 {
+        return Ok(None);
+    }
+    let s: &Basic = &signs[0].args()[0];
+    if !is_expr(s) {
+        return Ok(None);
+    }
+    // (x/a at oo is oo*sign(1/a): the sign of its base, which is asked for as that of 1/a, so that no case a = 0 is
+    // made, where the problem is not defined)
+    let base: Basic = reciprocal_base(s);
+    if base.free_symbols().is_empty()
+        || !yes(&base, Predicate::extended_real)
+        || is(&base, Predicate::extended_nonnegative).is_some()
+        || is(&base, Predicate::extended_nonpositive).is_some()
+    {
+        return Ok(None);
+    }
+    Ok(Some(s.clone()))
+}
+
+/// Whether `e` has a power of a function of `z` with a trigonometric function
+/// of `z` in the exponent (`x**sin(x)`) inside a sum, whose leading term is then
+/// no leading term: the order of the power swings with the exponent
+/// (`_oscillating_power_in_sum`).
+fn oscillating_power_in_sum(e: &Basic, z: &Basic) -> bool {
+    let powers: Vec<Basic> = e.atoms(Some(&|n: &Basic| {
+        n.is_pow() && n.args()[0].has(z) && has_waves(&n.args()[1], z)
+    }));
+    !powers.is_empty() && has_any(e, &|s| s.is_add() && powers.iter().any(|p| s.has(p)))
+}
+
+/// `b` for `s = 1/b`, `s` itself otherwise (`_reciprocal_base`).
+fn reciprocal_base(s: &Basic) -> Basic {
+    if s.is_pow() && s.args()[1] == Basic::negative_one() {
+        s.args()[0].clone()
+    } else {
+        s.clone()
+    }
+}
+
+/// The argument of the `atan` `node` when `z` is in it and its other symbols,
+/// one at least, are real.
+fn of_real_parameters<'a>(node: &'a Basic, z: &Basic) -> Option<&'a Basic> {
+    let u: &Basic = &node.args()[0];
+    let free: BTreeSet<Basic> = u.free_symbols();
+    if !is_expr(u) || !free.contains(z) || free.len() < 2 {
+        return None;
+    }
+    free.iter()
+        .all(|p| p == z || yes(p, Predicate::extended_real))
+        .then_some(u)
+}
+
+/// The real expression `s` of the parameters, of a sign which their assumptions
+/// do not decide, when the argument of an `atan` in `e` tends to `oo*sign(s)`
+/// (`atan(a*x)` at `oo`, `pi/2` for `a > 0` and `-pi/2` for `a < 0`); `None`
+/// when there is none (`limits._atan_direction`).
+///
+/// The leading term of such an `atan` is written with logarithms,
+/// `I*log(-I*a)/2 - I*log(I*a)/2`, right for every real `a` but not recognised
+/// as `pi/2` or `-pi/2`: the limit of `x*(atan(a*x) - pi/2)` at `oo` was
+/// `oo*sign(I*log(-I*a)/2 - I*log(I*a)/2 - pi/2)`, which is wrong for `a > 0`
+/// (it is `-1/a`).
+fn atan_direction(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Basic>> {
+    let mut nodes: Vec<Basic> = e.atoms(Some(&|n: &Basic| n.is_function(Function::Atan)));
+    nodes.sort_by_cached_key(|n| n.to_string());
+    for node in &nodes {
+        let Some(u) = of_real_parameters(node, z) else {
+            continue;
+        };
+        let found: Basic = match limit(u, z, z0, dir) {
+            Ok(found) => found,
+            Err(PolyError::Type(_)) => continue,
+            Err(err) if caught(&err, true, true, true) => continue,
+            Err(err) => return Err(err),
+        };
+        if let Some(s) = signed_infinity_of(&found)? {
+            return Ok(Some(s));
+        }
+    }
+    Ok(None)
+}
+
+/// The limit of `e` for `s > 0` and for `s < 0`, `s` linear in one real
+/// parameter `a` (or its reciprocal): each found with `a = r + p` and `a = r -
+/// p` for a positive `p` (`r` the root of `s`) and written back in `a`. The same
+/// expression for both signs is the limit (`atan(a*x) - atan(a*x + 1)` at `oo`
+/// is 0, `x*(atan(a*x) - pi*sign(a)/2)` is `-1/a`); two finite values `v` and `w`
+/// are `(v + w)/2 + sign(s)*(v - w)/2`, which holds for every real `a` with `s`
+/// not 0 (`atan(a*x)` at `oo` is `pi*sign(a)/2`: the sign which `cases=True`
+/// splits); an infinite one raises `UnknownSignError` for the sign of `s`
+/// (`x*(atan(a*x) - pi/2)` is `-1/a` for `a > 0` and `-oo` for `a < 0`), as does
+/// an `s` of another form (`_same_for_both_signs`).
+fn same_for_both_signs(e: &Basic, z: &Basic, z0: &Basic, dir: &str, s: &Basic) -> R {
+    let asked = || crate::error::unknown_sign(format!("Result depends on the sign of {}", s));
+    let base: Basic = reciprocal_base(s);
+    let free: BTreeSet<Basic> = base.free_symbols();
+    let (Some(a), 1) = (free.iter().next(), free.len()) else {
+        return Err(asked());
+    };
+    let slope: Basic = crate::core::function::diff(&base, &[(a.clone(), 1)])?;
+    let Some(positive_slope) = slope
+        .as_rational()
+        .filter(|q| slope.is_rational_class() && !q.is_zero())
+        .map(|q| *q > Rat::ZERO)
+    else {
+        return Err(asked());
+    };
+    let root: Basic = crate::core::function::expand_method(&sub(a, &div(&base, &slope)?)?)?;
+    if root.has(a) {
+        return Err(asked());
+    }
+    let p: Basic = Dummy::new("p", &[(Predicate::positive, true)]).0;
+    let mut values: Vec<Basic> = Vec::new();
+    for side in [1i64, -1] {
+        let signed: Basic = mul2(&Basic::int(side), &p)?;
+        let moved: Basic = subs(e, a, &add2(&root, &signed)?)?;
+        let found: Basic = match limit(&moved, z, z0, dir) {
+            Ok(found) => found,
+            Err(PolyError::Type(_)) => return Err(asked()),
+            Err(err) if caught(&err, true, true, true) => return Err(asked()),
+            Err(err) => return Err(err),
+        };
+        if found.has(z) || has_any(&found, &is_limit) {
+            return Err(asked());
+        }
+        values.push(subs(&found, &p, &mul2(&Basic::int(side), &sub(a, &root)?)?)?);
+    }
+    let difference: Basic = sub(&values[0], &values[1])?;
+    if values[0] == values[1]
+        || is_number(
+            &crate::polys::polytools::cancel(&crate::core::function::expand_method(&difference)?, &[])?,
+            0,
+        )
+    {
+        return Ok(values.swap_remove(0));
+    }
+    if values
+        .iter()
+        .any(|v| has_infinities(v) || has_any(v, &crate::core::accumbounds::is_bounds))
+    {
+        return Err(asked());
+    }
+    // (a = root + p makes base = slope*p, of the sign of the slope)
+    let (positive, negative): (&Basic, &Basic) = if positive_slope {
+        (&values[0], &values[1])
+    } else {
+        (&values[1], &values[0])
+    };
+    let two: Basic = Basic::int(2);
+    add2(
+        &div(&add2(positive, negative)?, &two)?,
+        &div(&mul2(&sign_fn(&base)?, &sub(positive, negative)?)?, &two)?,
+    )
+}
+
 /// Whether `f` has a power of `w` whose exponent is not a number
 /// (`_has_symbolic_power`).
 fn has_symbolic_power(f: &Basic, w: &Basic) -> bool {
@@ -6331,7 +6776,9 @@ fn mrv_leadterm(e: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
     let (f0, logw) = rewrite(&exps, &omega, x, &w)?;
     let query = |t: &Basic| t.is_pow() && t.has(x);
     let value = |t: &Basic| -> R { exp(&mul2(&log(&t.args()[0])?, &t.args()[1])?) };
-    let f: Basic = powers_of_w_apart(&crate::core::function::replace_where(&f0, &query, &value)?, &w)?;
+    let replaced: Basic = crate::core::function::replace_where(&f0, &query, &value)?;
+    let apart: Basic = logarithms_of_w_apart(&powers_of_w_apart(&replaced, &w)?, &w, &logw)?;
+    let f: Basic = exponentials_of_logw_apart(&apart, &w, &logw)?;
     let lt: (Basic, Basic) = match leadterm(&f, &w, Some(&logw), &Basic::zero()) {
         Ok(v) => v,
         Err(err @ PolyError::NotImplemented(_)) if caught(&err, true, true, true) && has_symbolic_power(&f, &w) => {
@@ -6487,8 +6934,26 @@ fn vanishes(c: &Basic, x: &Basic) -> PolyResult<Option<bool>> {
     } else {
         vec![None]
     };
+    // (a parameter which is the variable of a derivative, as in the coefficient Derivative(lerchphi(1, p, 3), p) of a
+    // helper written out in a series: no number replaces it there, and the TypeError ended the limit; known bugs,
+    // batch 39)
+    let differentiated: bool = has_any(c, &|n| {
+        matches!(n.head(), Head::Derivative)
+            && crate::core::function::derivative_orders(n)
+                .iter()
+                .any(|(s, _)| values.contains_key(s))
+    });
+    let fixed: Basic = if differentiated {
+        let pairs: Vec<(Basic, Basic)> = parameters
+            .iter()
+            .filter_map(|s| values.get(s).map(|v| (s.clone(), v.clone())))
+            .collect();
+        crate::core::subs::subs_mapping(c, &pairs)?
+    } else {
+        c.xreplace(&values)
+    };
     for point in &points {
-        let mut at: Basic = c.xreplace(&values);
+        let mut at: Basic = fixed.clone();
         if let Some(point) = point {
             at = subs(&at, x, point)?;
         }
