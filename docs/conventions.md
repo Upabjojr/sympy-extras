@@ -113,6 +113,8 @@ function (see AGENTS.md).
 | [Polynomials in `f(x)` or `x + 1`](#polynomials-in-a-function) | the generator is a variable | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
 | [The Hurwitz zeta at `a = 0, -1, ...`](#the-hurwitz-zeta-at-nonpositive-integers) | the limit from the right in `a` | none |
+| [Series at 1 where they diverge](#series-at-1-where-they-diverge) | `polylog(s, 1)`, `lerchphi(1, s, a)`, `hyper` at 1 (`p = q + 1`): `zoo` where the function is unbounded next to 1, `nan` on the line where it is bounded with no limit; the continuation in a symbolic parameter | none |
+| [Closed forms of the zeta functions at special points](#closed-forms-of-the-zeta-functions-at-special-points) | `zeta(s, a)` at `a = 1/2, 1/3, 1/4, 1/6` (+ integers), `polylog(-m, q)`, `polylog(3, 1/2)`, `polylog(2k+1, I)` evaluated (SymPy keeps them) | `Zeta`, `PolyLog` nodes |
 | [The gamma form of `binomial`](#the-gamma-form-of-binomial) | generic, `nan` at its poles | evaluate `binomial` first |
 | [Symbols and points](#symbols-and-points) | a plain symbol may be a point: left open; a real or complex one is no point | declare the symbol `real` |
 | [Bound variables of images and condition sets](#bound-variables-of-images-and-condition-sets) | a substitution renames them to a fresh symbol or replaces them in the base sets only; the image of an empty set is empty; `f(x)` as the unknown becomes a dummy | none |
@@ -6137,6 +6139,71 @@ follows, and at `re(s) > 0` the term `0**(-s)` is infinite, as before.
 (0.0168761517881749 - 0.114156480432385*I, 0.0168761517881749 - 0.114156480432385*I)
 >>> zeta(-1 + I, -1).evalf()
 -23.1238164809911 - 0.114156480432385*I
+
+```
+
+### Series at 1 where they diverge
+
+The series `sum(z**k/k**s)` of `polylog(s, z)`, `sum(z**k/(k + a)**s)` of
+`lerchphi(z, s, a)` and the hypergeometric series with `p = q + 1` converge
+at `z = 1` only for `re(s) > 1`, or an excess `sum(bq) - sum(ap)` of
+positive real part. Elsewhere the value at 1 is not the analytic
+continuation in the parameter which SymPy and mpmath give (`zeta(s)`,
+`zeta(s, a)`, Gauss's formula), but the behaviour of the function next to 1:
+
+- `zoo` where it is unbounded there: `polylog(s, z)` grows like
+  `gamma(1 - s)*(1 - z)**(s - 1)` for `re(s) < 1` and like `-log(1 - z)` at
+  `s = 1`; `polylog(0, z) = z/(1 - z)` has a pole, where SymPy's
+  `polylog(0, 1)` is `-1/2`;
+- `nan` on the line `re(s) = 1` (excess of real part 0) but at its end:
+  the function is bounded next to 1, and `(1 - z)**(I*t)` turns around 0
+  without a limit;
+- for a symbolic parameter whose real part is not compared with 1, the
+  continuation (`polylog(s, 1) = zeta(s)`, as Gauss's formula for
+  `hyper((a, b), (c,), 1)`): the generic value, which holds where the
+  series converges; a number not decided stays unevaluated.
+
+The nodes themselves (`PolyLog(1/2, 1)`, `LerchPhi(1, 0, a)`) have no
+numerical value there, `expand_func(lerchphi(1, s, a))` follows the same
+rule, and `zeta(s, a)` of such an `s` is not rewritten as `lerchphi(1, s,
+a)` (it stays).
+
+```python
+>>> from sympy_extras.core import I, Rational, Symbol
+>>> from sympy_extras.functions import hyper, polylog
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> polylog(0, 1), polylog(Rational(1, 2), 1), polylog(1 + I, 1), polylog(2, 1), polylog(Symbol('s'), 1)
+(zoo, zoo, nan, pi**2/6, zeta(s))
+>>> hyperexpand(hyper([Rational(1, 2), 1], [Rational(1, 3)], 1)), hyperexpand(hyper([Rational(1, 2), 1], [Rational(3, 2) + I], 1))
+(zoo, nan)
+
+```
+
+### Closed forms of the zeta functions at special points
+
+`zeta(s, a)` is evaluated at a rational `a` of the denominator 2 for every
+rational `s` (`zeta(s, 1/2) = (2**s - 1)*zeta(s)`), of the denominators 3,
+4, 6 for the odd integers `s >= 3` (the multiplication theorem gives the sum
+of `zeta(s, r)` and `zeta(s, 1 - r)`, the reflection formula of the polygamma
+functions their difference, a rational multiple of `pi**s`, times `sqrt(3)`
+for the thirds and sixths), and at `s = 2`, `a = 1/4, 3/4` (Catalan's
+constant), with the terms of a shift by an integer up to 100 (principal
+powers for a negative `a`). `polylog(-m, q)` for a rational `q` is its
+rational value, `polylog(3, z)` has Landen's values at `1/2` and
+`(3 - sqrt(5))/2`, `polylog(2*k + 1, I)` the value `-dirichlet_eta(2*k +
+1)/2**(2*k + 1) + I*beta(2*k + 1)`, and the table of `polylog(2, z)` has the
+conjugate `(1 + I)/2` of its `(1 - I)/2` and the golden ratio `G` and `G**2`
+on the cut (the values from below, as at 2). SymPy keeps all these nodes;
+`zeta(s, 1/2)` of a symbolic `s` stays, as in SymPy. The unevaluated nodes
+are `Zeta(3, Rational(1, 2))` and `PolyLog(-2, Rational(1, 2))`.
+
+```python
+>>> from sympy_extras.core import I, Rational
+>>> from sympy_extras.functions import polylog, zeta
+>>> zeta(3, Rational(1, 2)), zeta(2, Rational(1, 4)), zeta(3, Rational(1, 3))
+(7*zeta(3), 8*Catalan + pi**2, 2*sqrt(3)*pi**3/9 + 13*zeta(3))
+>>> polylog(-2, Rational(1, 2)), polylog(3, I)
+(6, -dirichlet_eta(3)/8 + I*pi**3/32)
 
 ```
 

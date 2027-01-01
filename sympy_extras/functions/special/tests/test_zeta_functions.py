@@ -51,7 +51,8 @@ def test_zeta_and_eta_match_sympy() -> None:
                 continue  # (an infinite term; SymPy: nan or no value, test_values_at_singular_points)
             cases.append((dirichlet_eta(a, b), sympy.dirichlet_eta(sa, sb)))
         for ours, theirs in cases:
-            if str(to_sympy(ours, evaluate=False)) != str(theirs):
+            if str(to_sympy(ours, evaluate=False)) != str(theirs) and not (
+                    isinstance(theirs, (sympy.zeta, sympy.dirichlet_eta)) and _same_number(ours, theirs)):
                 different.append((str(ours), str(theirs)))
     assert not different, different
 
@@ -62,10 +63,25 @@ def test_polylog_matches_sympy() -> None:
                                         -(five + 1)/2, (3 - five)/2, Integer(2)]
     different = []
     for a, b in itertools.product(orders(), arguments):
-        ours, theirs = str(to_sympy(polylog(a, b), evaluate=False)), str(sympy.polylog(sympy_value(a), sympy_value(b)))
-        if ours != theirs:
+        value, sympy_polylog = polylog(a, b), sympy.polylog(sympy_value(a), sympy_value(b))
+        ours, theirs = str(to_sympy(value, evaluate=False)), str(sympy_polylog)
+        if b == 1 and a.is_extended_real is True and a.is_number and a <= 1:
+            # (noon round, task SF: SymPy's zeta(s) for every s; the series diverges at 1 for re(s) <= 1, where the
+            # function is unbounded: polylog(0, 1) was -1/2, polylog(0, z) being z/(1 - z))
+            assert value == zoo, (a, value)
+            continue
+        if ours != theirs and not (isinstance(sympy_polylog, sympy.polylog) and _same_number(value, sympy_polylog)):
             different.append((str(a), str(b), ours, theirs))
     assert not different, different
+
+
+def _same_number(ours: Expr, theirs: sympy.Expr) -> bool:
+    """Whether ``ours``, a closed form which SymPy does not give (noon round,
+    task SF: ``polylog(-2, 1/2) = 6``, ``polylog(3, I) = -3*zeta(3)/32 +
+    I*pi**3/32``), has the value of SymPy's unevaluated node."""
+    from sympy_extras._numeric import reliable_complex
+    value = reliable_complex(ours, 30)
+    return value is not None and abs(value - complex(sympy.N(theirs, 30))) < 1e-25*max(1.0, abs(value))
 
 
 def test_derivatives_numbers_and_bernoulli() -> None:

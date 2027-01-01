@@ -209,6 +209,36 @@ remove public functions. Breaking changes are listed here when they happen.
   finer than the working precision to the nearest point, which need not
   contain it (`x - 1` had the sign 0 on the box `x = 1 + 10**-25` given as
   a float of 40 digits); the float is now enclosed outwards.
+### Added (noon round, task SF)
+
+- Fixed: `polylog(s, 1)` for a number `s` with `re(s) <= 1` was `zeta(s)` (SymPy's
+  and mpmath's value: `polylog(0, 1)` was `-1/2`, `polylog(1/2, 1)` was `zeta(1/2)`),
+  where the series diverges and the function is unbounded next to 1: now `zoo`
+  (`nan` on the line `re(s) = 1`, where it is bounded with no limit); the nodes
+  `PolyLog(s, 1)` and `LerchPhi(1, s, a)` have no numerical value there,
+  `expand_func(lerchphi(1, s, a))` follows and `zeta(s, a)` of such an `s` is
+  not rewritten as `lerchphi(1, s, a)`. A symbolic `s` keeps the generic
+  `zeta(s)`.
+- `zeta(s, a)` in closed form at the rationals `a` of the denominators 2 (every
+  rational `s`: `zeta(3, 1/2) = 7*zeta(3)`), 3, 4, 6 (odd integers `s >= 3`:
+  `zeta(3, 1/3) = 2*sqrt(3)*pi**3/9 + 13*zeta(3)`) and `zeta(2, 1/4) = pi**2 +
+  8*Catalan`, with the shifts by integers; `dirichlet_eta(s, a)` follows.
+- `polylog(-m, q)` for a rational `q` is its rational value, `polylog(3, 1/2)` and
+  `polylog(3, (3 - sqrt(5))/2)` have Landen's closed forms, `polylog(2*k + 1, I)`
+  is `-dirichlet_eta(2*k + 1)/2**(2*k + 1) + I*beta(2*k + 1)`, and the table of
+  `polylog(2, z)` has `(1 + I)/2`, the golden ratio and its square.
+- The value of `hyper(ap, bq, 1)` (`p = q + 1`) is summed as a series of gamma
+  quotients with its asymptotic tail (`gamma_quotient_sum` for rational
+  parameters, Stirling's series of the terms for complex ones): seconds where
+  mpmath's extrapolation took minutes at 50 digits (164 s for Watson's
+  `3F2(1/2, 3/4, 2/5; 9/8, 4/5; 1)`, 235 s for `3F2(1/2 + I, 2/3, 3/4; 1,
+  17/12; 1)`) or did not converge.
+- `hyperexpand` finds Watson's sum for the functions whose `a + b` is shifted by
+  an odd integer (`3F2(-7/6, 3/2, 9/4; 1/6, 9/2; 1)` stayed).
+- `hyperexpand`: Kummer's sum of a terminating `2F1(-n, b; 1 - n - b; -1)` for an
+  integer `n >= 0` (was `nan` at the even `n`); no `exp_polar(0)` factors in the
+  values at 1; `nan`, not `zoo`, for a divergent series at 1 whose excess has
+  the real part 0.
 
 ### Changed (definite_integral defaults, decided 2027-01-01)
 

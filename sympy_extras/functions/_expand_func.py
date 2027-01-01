@@ -350,10 +350,13 @@ def _lerchphi(node: Expr, hints: ExpandHints) -> Optional[Expr]:
     from sympy_extras.functions import digamma, exp, floor, polylog, zeta
     from sympy_extras.functions.combinatorial.factorials import binomial
     from sympy_extras.functions.elementary.exponential import Exp
-    from sympy_extras.functions.special.zeta_functions import PolyLog
+    from sympy_extras.functions.special.zeta_functions import PolyLog, _polylog_at_one
     z, s, a = _args(node)
     if z == 1:
-        return zeta(s, a)
+        # (not SymPy's zeta(s, a) for every s: the series converges at 1 for re(s) > 1 only, and the function
+        # is unbounded next to 1 for re(s) < 1: expand_func(lerchphi(1, 1/2, 1/3)) was zeta(1/2, 1/3))
+        at_one = _polylog_at_one(s, zeta(s, a))
+        return node if at_one is None else at_one
     if isinstance(s, Integer) and s.p <= 0:
         t = Dummy('t')
         m = -s.p
