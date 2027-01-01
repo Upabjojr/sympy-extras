@@ -14,6 +14,7 @@ use crate::core::basic::{Basic, Head};
 use crate::core::series::is_order;
 use crate::core::symbol::Dummy;
 use crate::error::{PolyError, PolyResult};
+use crate::functions::elementary::piecewise_germs::piecewise_germs;
 
 type R = PolyResult<Basic>;
 
@@ -321,11 +322,6 @@ fn mean_at(f: &Basic, x: &Basic, point: &Basic) -> PolyResult<Option<Basic>> {
         total = plus(&total, &value)?;
     }
     crate::core::mul::div(&total, &Basic::int(2)).map(Some)
-}
-
-// WAVE29: owned by base: crate::functions::elementary::piecewise_germs::piecewise_germs(e: &Basic, x: &Basic) -> PolyResult<Basic>
-fn piecewise_germs(e: &Basic, _x: &Basic) -> R {
-    Ok(e.clone())
 }
 
 /// The indicator of the condition `c` almost everywhere in `x`, as
