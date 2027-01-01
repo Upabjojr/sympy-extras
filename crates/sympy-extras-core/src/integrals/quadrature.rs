@@ -409,6 +409,9 @@ pub fn quad_to_degree(
             (a.clone(), b.clone())
         };
         let mut g = |x: &Real| -> Option<Value> {
+            // (the Python's alarm interrupts a quadrature: a G-function on its circle of convergence took minutes
+            // of the three seconds of the sheets of a value)
+            crate::timeout::check_infallible();
             if both {
                 let (u, v) = (f(&-x.clone())?, f(x)?);
                 return Some((&u.0 + &v.0, &u.1 + &v.1));
@@ -465,4 +468,29 @@ pub fn quadsubdiv(f: &mut dyn FnMut(&Real) -> Option<Value>, points: &[Real], pr
         }
     }
     Some((at(&total.0, prec), at(&total.1, prec)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The time limit in force interrupts a quadrature between its nodes.
+    #[test]
+    fn a_quadrature_keeps_to_the_time_limit() {
+        let start = std::time::Instant::now();
+        let mut slow = |x: &Real| -> Option<Value> {
+            // (longer than the limit for one node alone, busy: the clock leaves out the time of a waiting thread)
+            let node = std::time::Instant::now();
+            while node.elapsed().as_millis() < 300 {
+                std::hint::spin_loop();
+            }
+            Some((x.clone(), int(0, 73)))
+        };
+        let points: [Point; 2] = [Point::Finite(int(0, 73)), Point::Finite(int(1, 73))];
+        let found = crate::timeout::attempt_within(Some(0.2), || {
+            Ok(quad_to_degree(&mut slow, &points, 53, Rule::TanhSinh, None))
+        });
+        assert!(found.unwrap().is_none());
+        assert!(start.elapsed().as_secs() < 20);
+    }
 }

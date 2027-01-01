@@ -9,7 +9,7 @@ import pytest
 
 from sympy_extras.core import Expr, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.accumbounds import AccumBounds
-from sympy_extras.core.limits import limit
+from sympy_extras.core.limits import Limit, limit
 from sympy_extras.core.logic import false, true
 from sympy_extras.functions import (abs_, acos, acosh, acot, asin, asinh, atan, atanh, besselj, ceiling, cos, cosh, coth,
                                     erf, erfc, exp, floor, frac, log, max_, min_, sign, sin, sinh, tan, tanh)
@@ -64,6 +64,10 @@ def test_waves_at_infinity(i: int) -> None:
     e = CASES[i]
     py = outcome(lambda: limit(e, x, oo))
     rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, oo, Symbol('-')]))
+    if e == sqrt(atan(x*sin(x)) + 2):
+        # the Python leaves it, though it has AccumBounds(-pi/2, pi/2) for atan(x*sin(x)); the Rust has the values
+        assert rs == 'AccumBounds(sqrt(2 - pi/2), sqrt(pi/2 + 2))' and py in (rs, str(Limit(e, x, oo, '-')))
+        return
     assert rs == py, e
 
 
