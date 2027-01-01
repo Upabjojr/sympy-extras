@@ -29,7 +29,8 @@
 //! every order, and the limit stays unevaluated, never wrong.
 //!
 //! The helpers are the heads [`Function::LerchTail`],
-//! [`Function::UpperGammaTail`], [`Function::StruveTail`] and
+//! [`Function::UpperGammaTail`], [`Function::IncompleteGammaShifted`],
+//! [`Function::IncompleteGammaTail`], [`Function::StruveTail`] and
 //! [`Function::ConfluentTail`] (`TractableHelper`): they vary as a power of their arguments where they
 //! go, and are written back by [`rewrite_intractable`] once the limit is
 //! found.
@@ -63,7 +64,8 @@ use crate::functions::elementary::exponential::{exp, log};
 use crate::functions::special::bessel::{besseli, bessely};
 use crate::functions::special::bessel_asymptotics::hankel_coefficient;
 use crate::functions::special::error_functions::eis;
-use crate::functions::special::gamma_functions::{gamma, uppergamma};
+use crate::functions::special::gamma_functions::{gamma, lowergamma, uppergamma};
+use crate::functions::special::incomplete_gamma_uniform::{tail_polynomials, transition_body};
 use crate::functions::special::struve::{struveh, struvel};
 use crate::functions::special::zeta_functions::{bernoulli_polynomial, lerchphi, polylog, zeta_value};
 use crate::numbers::numer;
@@ -108,7 +110,12 @@ fn order(e: &Basic, x: &Basic) -> R {
 pub fn is_tractable_helper(f: Function) -> bool {
     matches!(
         f,
-        Function::LerchTail | Function::UpperGammaTail | Function::StruveTail | Function::ConfluentTail
+        Function::LerchTail
+            | Function::UpperGammaTail
+            | Function::IncompleteGammaShifted
+            | Function::IncompleteGammaTail
+            | Function::StruveTail
+            | Function::ConfluentTail
     )
 }
 
@@ -135,6 +142,27 @@ pub fn lerchs(z: &Basic, s: &Basic, b: &Basic) -> R {
 /// - k)/z**k`), evaluated (`uppergammas`).
 pub fn uppergammas(a: &Basic, z: &Basic) -> R {
     helper(Function::UpperGammaTail, &[a.clone(), z.clone()])
+}
+
+/// `_gammashift(kind, d, z) = z**(1/2 - a)*exp(z)*uppergamma(a, z)` with `a = z
+/// - d` (`kind = 0`), or the same with `lowergamma` (`kind = 1`), for a fixed
+/// `d`: it tends to `sqrt(pi/2)` as `z` goes to `oo`, with the expansion in
+/// powers of `1/sqrt(z)` of Temme's transition region
+/// ([`transition_body`]; DLMF 8.11.12 at `d = 0`), evaluated (`gammashift`;
+/// gaps round, task LS). The power of the argument, not of the order, is taken
+/// out: two functions of one argument have one exponential and power in front.
+pub fn gammashift(kind: i64, d: &Basic, z: &Basic) -> R {
+    helper(Function::IncompleteGammaShifted, &[int(kind), d.clone(), z.clone()])
+}
+
+/// `_gammatail(lam, a) = (lam - 1)*a*(lam*a)**(-a)*exp(lam*a)*uppergamma(a,
+/// lam*a)` for a fixed `lam > 1`, and `-(lam -
+/// 1)*a*(lam*a)**(-a)*exp(lam*a)*lowergamma(a, lam*a)` for a fixed `0 < lam <
+/// 1`: it tends to 1 as `a` goes to `oo`, with the series of
+/// `(-1)**k*b_k(lam)/((lam - 1)**(2*k)*a**k)` (DLMF 8.11.6, 8.11.7), evaluated
+/// (`gammatail`; gaps round, task LS).
+pub fn gammatail(lam: &Basic, a: &Basic) -> R {
+    helper(Function::IncompleteGammaTail, &[lam.clone(), a.clone()])
 }
 
 /// `_struvek(nu, z) = struveh(nu, z) - bessely(nu, z)` (`modified = 0`) and
@@ -179,7 +207,9 @@ fn hankel(f: Function, nu: &Basic, z: &Basic) -> R {
 
 /// The helper `f` of the arguments `args` in the functions it stands for
 /// (`rewrite_intractable`): `b**s*lerchphi(z, s, b)`, `z**(1 -
-/// a)*exp(z)*uppergamma(a, z)`, `struveh(nu, z) - bessely(nu, z)` or
+/// a)*exp(z)*uppergamma(a, z)`, `z**(1/2 - a)*exp(z)*uppergamma(a, z)` (or
+/// `lowergamma`) with `a = z - d`, `(lam - 1)*a*(lam*a)**(-a)*exp(lam*a)` times
+/// `uppergamma(a, lam*a)` or `-lowergamma(a, lam*a)`, `struveh(nu, z) - bessely(nu, z)` or
 /// `struvel(nu, z) - besseli(nu, z)`, the function times its exponential
 /// ([`confluent_tail`]); `None` for another head.
 pub fn rewrite_intractable(f: Function, args: &[Basic]) -> OptR {
@@ -187,6 +217,26 @@ pub fn rewrite_intractable(f: Function, args: &[Basic]) -> OptR {
         (Function::LerchTail, [z, s, b]) => mul(&[pow(b, s)?, lerchphi(z, s, b)?])?,
         (Function::UpperGammaTail, [a, z]) => {
             mul(&[pow(z, &add(&[Basic::one(), neg(a)?])?)?, exp(z)?, uppergamma(a, z)?])?
+        }
+        (Function::IncompleteGammaShifted, [kind, d, z]) => {
+            let a: Basic = add(&[z.clone(), neg(d)?])?;
+            let value: Basic = if *kind == Basic::one() {
+                lowergamma(&a, z)?
+            } else {
+                uppergamma(&a, z)?
+            };
+            mul(&[pow(z, &add(&[Basic::half(), neg(&a)?])?)?, exp(z)?, value])?
+        }
+        (Function::IncompleteGammaTail, [lam, a]) => {
+            let z: Basic = mul(&[lam.clone(), a.clone()])?;
+            let above: Basic = add(&[lam.clone(), Basic::negative_one()])?;
+            let below: bool = is_true(&above, Predicate::negative);
+            let factor: Basic = mul(&[above, a.clone(), pow(&z, &neg(a)?)?, exp(&z)?])?;
+            if below {
+                mul(&[Basic::negative_one(), factor, lowergamma(a, &z)?])?
+            } else {
+                mul(&[factor, uppergamma(a, &z)?])?
+            }
         }
         (Function::StruveTail, [modified, nu, z]) => {
             if *modified == Basic::one() {
@@ -292,12 +342,33 @@ fn confluent_terms(kind: i64, a: &Basic, b: &Basic, z: &Basic, n: i64) -> PolyRe
 }
 
 /// The first `n` terms of the asymptotic series of `_uppergammas`,
-/// `_struvetail` and `_confluenttail` in `1/z` (`asymptotic_terms`).
+/// `_gammatail`, `_struvetail` and `_confluenttail` in `1/z` (`asymptotic_terms`).
 fn asymptotic_terms(e: &Basic, z: &Basic, n: i64) -> PolyResult<Vec<Basic>> {
     if e.is_function(Function::ConfluentTail) {
         return confluent_terms(confluent_kind(&e.args()[0]), &e.args()[1], &e.args()[2], z, n);
     }
     let mut terms: Vec<Basic> = Vec::new();
+    if e.is_function(Function::IncompleteGammaShifted) {
+        // (its series has a route of its own: [`series_at_infinity`])
+        return Err(PolyError::NotImplemented(String::new()));
+    }
+    if e.is_function(Function::IncompleteGammaTail) {
+        let lam: &Basic = &e.args()[0];
+        let square: Basic = pow(&add(&[lam.clone(), Basic::negative_one()])?, &int(2))?;
+        for (k, b) in tail_polynomials(n.max(0) as usize).iter().enumerate() {
+            let k: i64 = k as i64;
+            let mut value: Vec<Basic> = Vec::new();
+            for (i, c) in b.iter().enumerate() {
+                value.push(mul(&[Basic::from_rational(c.clone()), pow(lam, &int(i as i64))?])?);
+            }
+            terms.push(mul(&[
+                pow(&Basic::negative_one(), &int(k))?,
+                add(&value)?,
+                pow(&mul(&[square.clone(), z.clone()])?, &int(-k))?,
+            ])?);
+        }
+        return Ok(terms);
+    }
     if e.is_function(Function::UpperGammaTail) {
         let a: &Basic = &e.args()[0];
         let mut u: Basic = Basic::one();
@@ -333,7 +404,7 @@ fn asymptotic_terms(e: &Basic, z: &Basic, n: i64) -> PolyResult<Vec<Basic>> {
 
 /// The order of the remainder after `n` terms, a power of `z` (`remainder`).
 fn remainder(e: &Basic, z: &Basic, n: i64) -> R {
-    if e.is_function(Function::UpperGammaTail) {
+    if e.is_function(Function::UpperGammaTail) || e.is_function(Function::IncompleteGammaTail) {
         return pow(z, &int(-n));
     }
     if e.is_function(Function::ConfluentTail) {
@@ -347,8 +418,26 @@ fn remainder(e: &Basic, z: &Basic, n: i64) -> R {
     pow(z, &add(&[e.args()[1].clone(), int(-2 * n - 1)])?)
 }
 
+/// The expansion of `_gammashift` from that of the transition region, `a**(a -
+/// 1/2)*exp(-a)` written `z**(a - 1/2)*exp(-z)*scale`
+/// (`IncompleteGammaShifted._series_at_infinity`).
+fn shifted_series(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> R {
+    let (kind, d, z) = (&e.args()[0], &e.args()[1], &e.args()[2]);
+    let a: Basic = add(&[z.clone(), neg(d)?])?;
+    let power: Basic = add(&[a.clone(), neg(&Basic::half())?])?;
+    let scale: Basic = exp(&add(&[
+        mul(&[power, log(&crate::core::mul::div(&a, z)?)?])?,
+        d.clone(),
+    ])?)?;
+    transition_body(*kind == Basic::one(), &a, z, x, n, logx, &scale)?
+        .ok_or_else(|| PolyError::Pole(format!("no expansion of {}", e)))
+}
+
 /// `_AtInfinity._series_at_infinity`.
 fn series_at_infinity(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> R {
+    if e.is_function(Function::IncompleteGammaShifted) {
+        return shifted_series(e, x, n, logx);
+    }
     let z: &Basic = &e.args()[e.args().len() - 1];
     let terms: Basic = add(&asymptotic_terms(e, z, n)?)?;
     add(&[
@@ -357,11 +446,44 @@ fn series_at_infinity(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> R {
     ])
 }
 
+/// The value at `x = 0` of the argument of `_struvetail` when it has the
+/// symbol of `logx` in it (Gruntz's `X`, which stands for `-log(w)`: `X - w`),
+/// `None` otherwise (`StruveTail._at_gruntz_variable`).
+fn at_gruntz_variable(e: &Basic, x: &Basic, logx: Option<&Basic>) -> OptR {
+    let Some(logx) = logx else { return Ok(None) };
+    if !e.is_function(Function::StruveTail) {
+        return Ok(None);
+    }
+    let (nu, z) = (&e.args()[1], &e.args()[2]);
+    if !z.has(x) || nu.has(x) {
+        return Ok(None);
+    }
+    let at: Basic = limit_at_zero(z, x)?;
+    let moving: bool = {
+        let symbols = logx.free_symbols();
+        at.free_symbols().iter().any(|s| symbols.contains(s))
+    };
+    Ok((moving && is(&at, Predicate::finite) != Some(false)).then_some(at))
+}
+
 /// The leading term of a helper (the methods `_eval_as_leading_term`).
 pub fn helper_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    // an argument X - w in Gruntz's algorithm: the helper at X, which varies as a power of X; written out, the
+    // functions it stands for (struvel(0, X) - besseli(0, X) and their derivatives), which vary as exp(X), were
+    // coefficients of the series in w, and the limit of x**2*exp(x)*(f(x - exp(-x)) - f(x)) for f = struvel(0, x) -
+    // besseli(0, x), -2/pi, was left unevaluated (known bugs, batch 39)
+    if let Some(at) = at_gruntz_variable(e, x, logx)? {
+        return Ok(Basic::new(
+            Head::Function(Function::StruveTail),
+            vec![e.args()[0].clone(), e.args()[1].clone(), at],
+        ));
+    }
     if to_infinity(e, x)? {
         if e.is_function(Function::LerchTail) {
             return Ok(Basic::one());
+        }
+        if e.is_function(Function::IncompleteGammaShifted) {
+            return pow(&crate::core::mul::div(&Basic::pi(), &int(2))?, &Basic::half());
         }
         // (the first term which is not zero: those of the Struve functions of a half-integer order vanish)
         for term in asymptotic_terms(e, &e.args()[e.args().len() - 1], 8)? {
@@ -376,6 +498,11 @@ pub fn helper_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Ba
 
 /// The series of a helper (the methods `_eval_nseries`).
 pub fn helper_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    // (at an argument X - w the Taylor series in w, whose coefficients, the derivatives of the helper at X, are
+    // helpers again: see helper_fdiff)
+    if at_gruntz_variable(e, x, logx)?.is_some() {
+        return crate::core::series::defined_function_nseries(e, x, n, logx, cdir);
+    }
     if to_infinity(e, x)? {
         if e.is_function(Function::LerchTail) {
             // the terms k >= 1, (1 + k/b)**(-s), vanish faster than any power of 1/s
@@ -403,9 +530,19 @@ pub fn helper_aseries(e: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Optio
 }
 
 /// The derivative with respect to an argument: that of the functions which
-/// the helper stands for (`fdiff`).
+/// the helper stands for (`fdiff`). That of `_struvetail` in its argument is a
+/// helper again: `f'(nu, z) = f(nu - 1, z) - nu/z*f(nu, z)`, as the Struve
+/// functions (DLMF 11.4.23, 11.4.24) and the Bessel functions `Y` and `I`
+/// (DLMF 10.6.2, 10.29.2) have it.
 pub fn helper_fdiff(e: &Basic, argindex: usize) -> R {
     let f: Function = function(e).ok_or_else(|| PolyError::Type(format!("{} is not a function", e)))?;
+    if let (Function::StruveTail, 3, [modified, nu, z]) = (f, argindex, e.args()) {
+        let before: Basic = add(&[nu.clone(), Basic::negative_one()])?;
+        return add(&[
+            helper(Function::StruveTail, &[modified.clone(), before, z.clone()])?,
+            mul(&[neg(nu)?, pow(z, &Basic::negative_one())?, e.clone()])?,
+        ]);
+    }
     let mut args: Vec<Basic> = e.args().to_vec();
     let place: usize = if argindex == 0 { args.len() - 1 } else { argindex - 1 };
     if place >= args.len() {
@@ -526,16 +663,66 @@ fn struve_form(f: Function, args: &[Basic], limitvar: &Basic) -> OptR {
     Ok(Some(add(&[modified, struve_tail(1, nu, z)?])?))
 }
 
+/// The tractable form of `uppergamma(a, z)` (`lowergamma` with `lower`) where
+/// `a` and `z` go to `+oo` together: `z**(a - 1/2)*exp(-z)*_gammashift(kind, d,
+/// z)` for `z = a + d` with a fixed `d`; `z**a*exp(-z)/(z - a)*_gammatail(lam,
+/// a)` (and `gamma(a)` minus or plus it, DLMF 8.2.3) for `z = lam*a` with a
+/// fixed `lam > 0` other than 1; `None` otherwise (the helper of a function of
+/// two moving arguments has no place in Gruntz's comparability classes)
+/// (`_both_arguments_form`).
+fn both_arguments_form(lower: bool, a: &Basic, z: &Basic, limitvar: &Basic) -> OptR {
+    if !is_true(a, Predicate::extended_real)
+        || !is_true(z, Predicate::extended_real)
+        || !argument_to_plus_infinity(a, limitvar)?
+        || !argument_to_plus_infinity(z, limitvar)?
+    {
+        return Ok(None);
+    }
+    let d: Basic = add(&[z.clone(), neg(a)?])?;
+    if !d.has(limitvar) {
+        return mul(&[
+            pow(z, &add(&[a.clone(), neg(&Basic::half())?])?)?,
+            exp(&neg(z)?)?,
+            gammashift(i64::from(lower), &d, z)?,
+        ])
+        .map(Some);
+    }
+    let lam: Basic = crate::core::mul::div(z, a)?;
+    if lam.has(limitvar) || !is_true(&lam, Predicate::positive) {
+        return Ok(None);
+    }
+    let above: Basic = add(&[lam.clone(), Basic::negative_one()])?;
+    let Some(below) = is(&above, Predicate::negative) else {
+        return Ok(None);
+    };
+    if is(&above, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    let tail: Basic = crate::core::mul::div(&mul(&[pow(z, a)?, exp(&neg(z)?)?, gammatail(&lam, a)?])?, &d)?;
+    if lower == below {
+        // uppergamma above a, lowergamma below: the tail itself (with its sign, DLMF 8.11.6)
+        return Ok(Some(if lower { neg(&tail)? } else { tail }));
+    }
+    let complete: Basic = rewrite_tractable_at(&gamma(a)?, Some(limitvar), false)?;
+    if !is_expr(&complete) {
+        return Ok(None);
+    }
+    add(&[complete, if lower { neg(&tail)? } else { tail }]).map(Some)
+}
+
 /// `uppergamma(a, z) = exp(-z)*z**(a - 1)*_uppergammas(a, z)`,
 /// `lowergamma(a, z) = gamma(a) - uppergamma(a, z)` and `expint(nu, z) =
 /// z**(nu - 1)*uppergamma(1 - nu, z)` (DLMF 8.19.1) at an argument `z` going
-/// to `oo`, the parameter fixed; `None` elsewhere
-/// (`_incomplete_gamma_form`).
+/// to `oo`, the parameter fixed (both moving: [`both_arguments_form`]); `None`
+/// elsewhere (`_incomplete_gamma_form`).
 fn incomplete_gamma_form(f: Function, args: &[Basic], limitvar: &Basic) -> OptR {
     if !matches!(f, Function::LowerGamma | Function::UpperGamma | Function::Expint) {
         return Ok(None);
     }
     let (a, z) = (&args[0], &args[1]);
+    if a.has(limitvar) && z.has(limitvar) && f != Function::Expint {
+        return both_arguments_form(f == Function::LowerGamma, a, z, limitvar);
+    }
     if a.has(limitvar) || !argument_to_plus_infinity(z, limitvar)? {
         return Ok(None);
     }

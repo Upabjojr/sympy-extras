@@ -508,10 +508,12 @@ pub enum Function {
     Erfs,
     /// SymPy's helper `_eis(z) = exp(-z)*Ei(z)` (Gruntz).
     Eis,
-    /// The helpers `_lerchs`, `_uppergammas`, `_struvetail`, `_confluenttail` of the tractable
-    /// forms (`functions/special/tractable.rs`).
+    /// The helpers `_lerchs`, `_uppergammas`, `_gammashift`, `_gammatail`, `_struvetail`,
+    /// `_confluenttail` of the tractable forms (`functions/special/tractable.rs`).
     LerchTail,
     UpperGammaTail,
+    IncompleteGammaShifted,
+    IncompleteGammaTail,
     StruveTail,
     ConfluentTail,
     /// The Struve, Anger and Weber functions (`functions/special/struve.rs`).
@@ -623,6 +625,8 @@ impl Function {
             Function::Eis => "_eis",
             Function::LerchTail => "_lerchs",
             Function::UpperGammaTail => "_uppergammas",
+            Function::IncompleteGammaShifted => "_gammashift",
+            Function::IncompleteGammaTail => "_gammatail",
             Function::StruveTail => "_struvetail",
             Function::ConfluentTail => "_confluenttail",
             Function::AiryAis => "_airyais",
@@ -820,6 +824,8 @@ impl Function {
             Function::Eis => "Eis",
             Function::LerchTail => "LerchTail",
             Function::UpperGammaTail => "UpperGammaTail",
+            Function::IncompleteGammaShifted => "IncompleteGammaShifted",
+            Function::IncompleteGammaTail => "IncompleteGammaTail",
             Function::StruveTail => "StruveTail",
             Function::ConfluentTail => "ConfluentTail",
             Function::AiryAis => "AiryAis",
@@ -1036,6 +1042,8 @@ impl Function {
             | Function::Eis
             | Function::LerchTail
             | Function::UpperGammaTail
+            | Function::IncompleteGammaShifted
+            | Function::IncompleteGammaTail
             | Function::StruveTail
             | Function::ConfluentTail
             | Function::AiryAis

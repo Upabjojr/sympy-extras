@@ -12,6 +12,7 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::error::{pole_error, PolyError, PolyResult};
 use crate::functions::leading_terms::beta_leading_term;
 use crate::functions::special::gamma_functions::{stirling_ray, within_sector};
+use crate::functions::special::incomplete_gamma_uniform::{both_at_infinity, both_at_infinity_leading};
 
 type R = PolyResult<Basic>;
 
@@ -99,12 +100,15 @@ fn ray_rule(
         // which has none: gamma(1/x) and gamma(I*x) at oo raised PoleError)
         Function::Gamma => gamma_at_infinity(&a[0], &args0[0], n, x, logx)?,
         // the argument going to an infinity with a fixed (DLMF 8.11.2); a going to oo with z fixed: Stirling's
-        // series of gamma(a), lowergamma(a, z) being smaller than every term (not SymPy's, which has none)
+        // series of gamma(a), lowergamma(a, z) being smaller than every term (not SymPy's, which has none); both
+        // arguments to +oo (gaps round, task LS): DLMF 8.11.6, 8.11.7 and Temme's expansion 8.12
         Function::UpperGamma => {
             if !a[0].has(x) {
                 uppergamma_at_infinity(&a[0], &a[1], &args0[1], n, x, logx)?
             } else if !a[1].has(x) && is_oo(&args0[0]) {
                 gamma_at_infinity(&a[0], &args0[0], n, x, logx)?
+            } else if is_oo(&args0[0]) && is_oo(&args0[1]) {
+                both_at_infinity(false, &a[0], &a[1], x, n, logx)?
             } else {
                 None
             }
@@ -728,7 +732,12 @@ fn lowergamma_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Optio
     if !(is_oo(&args0[0]) && !z.has(x)) {
         // not SymPy's: the argument going to an infinity, gamma(s) - uppergamma(s, z) (PoleError before)
         let found: Option<Basic> = if s.has(x) {
-            None
+            // both arguments to +oo (gaps round, task LS): DLMF 8.11.6, 8.11.7 and Temme's expansion 8.12
+            if is_oo(&args0[0]) && is_oo(&args0[1]) {
+                both_at_infinity(true, s, z, x, n, logx)?
+            } else {
+                None
+            }
         } else {
             crate::functions::asymptotic_rules::lowergamma_at_infinity(s, z, &args0[1], n, x, logx)?
         };
@@ -856,13 +865,21 @@ pub(crate) fn limit_on_the_side(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResul
 
 /// Where the argument goes to an infinity with `a` fixed
 /// [`crate::functions::asymptotic_rules::incomplete_gamma_leading`] (not
-/// SymPy's, which had the function itself); elsewhere the rule of functions
+/// SymPy's, which had the function itself), and where both arguments go to
+/// `+oo` [`both_at_infinity_leading`]; elsewhere the rule of functions
 /// (`LowerGamma._eval_as_leading_term`, `UpperGamma._eval_as_leading_term`).
 fn incomplete_leading_term(f: &Basic, lower: bool, x: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
     use crate::core::assumptions::Predicate;
     let (a, z) = (&f.args()[0], &f.args()[1]);
-    if !z.has(x) || a.has(x) {
+    if !z.has(x) {
         return Ok(None);
+    }
+    if a.has(x) {
+        // both arguments to +oo (gaps round, task LS)
+        if crate::core::expr::is_true(cdir, Predicate::negative) {
+            return Ok(None);
+        }
+        return both_at_infinity_leading(lower, a, z, x);
     }
     match limit_on_the_side(z, x, cdir)? {
         Some(point) if crate::core::expr::is_true(&point, Predicate::infinite) => {

@@ -1226,6 +1226,8 @@ fn node_value(e: &Basic, prec: usize) -> Option<Complex> {
                 // evaluated above
                 super::basic::Function::LerchTail
                 | super::basic::Function::UpperGammaTail
+                | super::basic::Function::IncompleteGammaShifted
+                | super::basic::Function::IncompleteGammaTail
                 | super::basic::Function::StruveTail
                 | super::basic::Function::ConfluentTail => return None,
                 // no value of its own (Python asks SymPy)
