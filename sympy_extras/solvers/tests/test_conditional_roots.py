@@ -21,7 +21,7 @@ from sympy_extras.functions.elementary.exponential import LambertW
 from sympy_extras.functions.elementary.piecewise import ExprCondPair
 from sympy_extras.sets import Complexes, Reals
 from sympy_extras.sets.conditionset import ConditionSet
-from sympy_extras.sets.sets import EmptySet, finite_set
+from sympy_extras.sets.sets import EmptySet, Union, finite_set
 from sympy_extras.settings import configure
 from sympy_extras.solvers.solvers import _forced_value, _strict_where_undefined, _zero_condition, solve_equation
 from sympy_extras.solvers.solveset import solveset
