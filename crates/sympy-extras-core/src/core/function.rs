@@ -859,6 +859,23 @@ fn expand_node(e: &Basic, deep: bool, hints: Hints, memo: &mut ExpandMemo) -> Po
             e = rebuild_evaluated(&e, args)?;
         }
     }
+    if matches!(e.head(), Head::Sum) {
+        // PORTED FROM SYMPY: sympy/concrete/expr_with_limits.py:AddWithLimits._eval_expand_basic
+        let summand: &Basic = &e.args()[0];
+        if summand.is_add()
+            && (hints.force
+                || (is_true(summand, Predicate::commutative)
+                    && crate::concrete::expr_with_limits::has_finite_limits(&e) != Some(false)))
+        {
+            let terms: Vec<Basic> = summand
+                .args()
+                .iter()
+                .map(|t| crate::concrete::expr_with_limits::sum_(t, &e.args()[1..]))
+                .collect::<PolyResult<_>>()?;
+            return add(&terms);
+        }
+        return Ok(e);
+    }
     if e.is_mul() && hints.mul {
         return expand_mul_node(&e, deep);
     }
@@ -2233,6 +2250,22 @@ mod tests {
         assert_eq!(diff(&square, &[(x.clone(), 1)]).unwrap(), expected);
         let inverse: Basic = pow(&u, &Basic::int(-1)).unwrap();
         assert!(matches!(diff(&inverse, &[(x, 1)]).unwrap().head(), Head::Derivative));
+    }
+
+    /// The sum of a sum is split, unless a bound is infinite: `simplify` left
+    /// `x*Sum(k**2 + k, (k, 1, m))` for `x*Sum(k*(k + 1), (k, 1, m))`.
+    #[test]
+    fn a_sum_is_split_by_the_expansion() {
+        let (k, m) = (Symbol::new("k", &[]).0, Symbol::new("m", &[]).0);
+        let summand: Basic = add(&[pow(&k, &Basic::int(2)).unwrap(), k.clone()]).unwrap();
+        let sum_to = |f: &Basic, end: Basic| -> Basic {
+            let limits: Basic = Basic::new(Head::Tuple, vec![k.clone(), Basic::one(), end]);
+            crate::concrete::expr_with_limits::sum_(f, &[limits]).unwrap()
+        };
+        let found: Basic = expand_default(&sum_to(&summand, m)).unwrap();
+        assert_eq!(sstr(&found), "Sum(k, (k, 1, m)) + Sum(k**2, (k, 1, m))");
+        let infinite: Basic = sum_to(&summand, Basic::oo());
+        assert_eq!(expand_default(&infinite).unwrap(), infinite);
     }
 
     #[test]

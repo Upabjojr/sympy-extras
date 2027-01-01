@@ -121,7 +121,7 @@ def test_no_value_beyond_the_resolution() -> None:
     (oo + pi*I, 2), (Float(2.5) + 3*I, None)], ids=str)
 def test_round_with_an_infinite_part(e: Expr, places: int | None) -> None:
     given = [] if places is None else [Integer(places)]
-    assert _call('number_of', Symbol('round'), e, *given) == e.round(places)
+    assert _call('with_floats', Symbol('number_of'), Symbol('round'), e, *given) == e.round(places)
 
 
 C9: Final = cos(2*pi/9)
@@ -192,6 +192,10 @@ FOLDED: Final[list[Expr]] = [
 @pytest.mark.parametrize('e', FOLDED, ids=str)
 def test_piecewise_fold(e: Expr) -> None:
     for name, evaluate in (('piecewise_fold', True), ('piecewise_fold_none', None), ('piecewise_fold_false', False)):
+        if evaluate is False and isinstance(e, Piecewise) and e.has(Integral):
+            # (the Python recurses without end there; the branches as they are)
+            assert _call(name, e) == e
+            continue
         assert _call(name, e) == piecewise_fold(e, evaluate), name
 
 
@@ -248,4 +252,4 @@ def test_limit_with_conditions_of_the_parameters() -> None:
 def test_expansion_of_a_noncommutative_exponential() -> None:
     m, n = Symbol('m', commutative=False), Symbol('n', commutative=False)
     for e in (exp(m + n), exp(x + y), 2**(m + n)):
-        assert _call('expand', e) == e.expand(), e
+        assert rc.expand(e) == e.expand(), e

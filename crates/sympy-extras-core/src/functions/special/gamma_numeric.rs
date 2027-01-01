@@ -541,7 +541,7 @@ pub(super) fn upper_tail(a: &Complex, x: &Complex, wp: usize) -> Option<Complex>
 
 /// The largest exponent of `e` in a value: dashu's exponents are machine
 /// words, mpmath's are unbounded.
-pub(super) const LARGEST_EXPONENT: f64 = 1e15;
+pub(crate) const LARGEST_EXPONENT: f64 = 1e15;
 
 /// `uppergamma(a, x) = x**(a - 1)*exp(-x)*(1 + (a - 1)/x + ...)` of a large
 /// `x` with `re(x) >= 0` (the bug: no value beyond 2000, three seconds at

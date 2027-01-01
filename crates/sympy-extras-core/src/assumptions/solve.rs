@@ -5911,9 +5911,11 @@ fn solve_before_enumeration(
     if unknowns.is_empty() {
         return Err(crate::error::value_error("no unknown to solve for".to_string()));
     }
+    // (the symbols of the items as given: x - A = 0 is no statement in A)
+    let given: BTreeSet<Basic> = items.iter().flat_map(Basic::free_symbols).collect();
     if unknowns
         .iter()
-        .chain(&all_symbols)
+        .chain(&given)
         .any(|s| is(s, Predicate::commutative) == Some(false))
     {
         // (the products of non-commutative symbols were taken for numbers: A*X*B = 1 had no solution,

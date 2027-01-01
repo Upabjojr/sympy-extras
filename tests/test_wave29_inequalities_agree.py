@@ -24,6 +24,7 @@ from sympy_extras.assumptions.refine import simplify_relational
 from sympy_extras.core import (And, Derivative, Eq, Expr, Function, Gt, I, Integer, Lt, Mod, Ne, Rational, Symbol, Tuple,
                                oo, pi, sqrt)
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.expr import as_expr
 from sympy_extras.core.logic import Boolean, to_boolean
 from sympy_extras.core.relational import Relational
 from sympy_extras.functions import (Abs, Max, Min, acos, acot, arg, asin, atan, ceiling, cos, cosh, exp, floor, frac, log,
@@ -76,9 +77,39 @@ def _or_none(found: Optional[Basic]) -> Basic:
     return NONE if found is None else found
 
 
-def _agree(rust: Callable[[], Answer], python: Callable[[], Answer]) -> str:
-    text = _text(rust)
-    assert text == _text(python)
+def _points(found: Set) -> list[str]:
+    """The members of the families for small parameters (the other symbols at
+    fixed numbers), in a fixed order: which of ``2*_n*pi + s`` and
+    ``-2*_n*pi + s`` the Python writes depends on the hash seed."""
+    at: dict[Basic, Basic] = {s: Rational(2 * i + 3, 7)
+                              for i, s in enumerate(sorted(found.free_symbols, key=lambda s: s.name))}
+    points: set[str] = set()
+    for family in found.atoms(ImageSet):
+        assert isinstance(family, ImageSet)
+        for n in range(-6, 7):
+            rule: dict[Basic, Basic] = dict(at)
+            rule.update({v: Integer(n) for v in family.variables})
+            member = family.image.xreplace(rule)
+            values = member.args if isinstance(member, Tuple) else (member,)
+            numbers = [complex(as_expr(v).evalf(20)) for v in values]
+            if abs(numbers[0].real) < 15:
+                points.add(' '.join(f'{z.real:.9f} {z.imag:.9f}' for z in numbers).replace('-0.000000000', '0.000000000'))
+    return sorted(points)
+
+
+def _agree(rust: Callable[[], Answer], python: Callable[[], Answer], turned: bool = False) -> str:
+    """The same text; with ``turned``, families over the integers with the
+    same members are the same: the Python writes ``2*_n*pi + c`` or
+    ``-2*_n*pi + c`` after the order of its sets, which depends on the hash
+    seed."""
+    text, expected = _text(rust), _text(python)
+    if turned and text != expected:
+        found, wanted = rust(), python()
+        assert isinstance(found, Set) and isinstance(wanted, Set), (text, expected)
+        assert len(found.args) == len(wanted.args) and found.atoms(ImageSet) and _points(found) == _points(wanted), (
+            text, expected)
+        return text
+    assert text == expected
     return text
 
 
@@ -227,7 +258,7 @@ EQUATIONS: list[tuple[Basic, Set]] = [
 def test_solveset(equation: Basic, domain: Set) -> None:
     assert isinstance(equation, Relational)
     _agree(lambda: _call('transcendental', Symbol('solveset'), equation, u, domain),
-           lambda: solveset(equation, u, domain))
+           lambda: solveset(equation, u, domain), turned=True)
 
 
 # ---------------------------------------------------------------------------

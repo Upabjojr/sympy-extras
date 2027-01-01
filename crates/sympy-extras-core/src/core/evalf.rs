@@ -197,14 +197,14 @@ pub(crate) fn power(z: &Complex, w: &Basic, wz: &Complex, prec: usize) -> Option
         if r.is_int() {
             let n: Int = numer(r);
             if bits(&n) > 62 {
-                // beyond the exponents of dashu's floats unless |z| = 1 exactly
+                // beyond the exponents of dashu's floats unless |z| is next to 1
                 let (re, im) = parts(z);
                 let unit: bool = im.repr().significand().is_zero()
                     && (re == real_int(&Int::ONE, prec) || re == real_int(&-Int::ONE, prec));
-                if !unit {
-                    return None;
-                }
                 let odd: bool = bit(&n, 0);
+                if !unit {
+                    return power_next_to_one(z, &n, odd, prec);
+                }
                 let sign: Int = if odd && re < Real::ZERO { -Int::ONE } else { Int::ONE };
                 return Some(complex_real(real_int(&sign, prec + GUARD), prec + GUARD));
             }
@@ -221,6 +221,29 @@ pub(crate) fn power(z: &Complex, w: &Basic, wz: &Complex, prec: usize) -> Option
         }
     }
     Some((wz * &normalised(z.clone(), prec + GUARD).ln()).exp())
+}
+
+/// `z**n = exp(n*log(z))` of an integer `n` of more bits than dashu's exponents
+/// have, for a `z` so near the unit circle that the value has a representation
+/// (`(1 + 10**-20)**(10**20)` is `2.718...`); `None` elsewhere. The logarithm
+/// has the bits of `n` more: the product loses them.
+fn power_next_to_one(z: &Complex, n: &Int, odd: bool, prec: usize) -> Option<Complex> {
+    /// The largest exponent of 2 of the real part of `n*log(z)`.
+    const LARGEST: i64 = 60;
+    let wp: usize = prec + GUARD + bits(n) as usize;
+    let (re, im) = parts(z);
+    let negative: bool = is_null(&im) && re < Real::ZERO;
+    let base: Complex = complex(
+        (if negative { -re } else { re }).with_precision(wp).value(),
+        im.with_precision(wp).value(),
+    );
+    let exponent: Complex = &complex_real(real_int(n, wp), wp) * &normalised(base, wp).ln();
+    let size: Real = parts(&exponent).0;
+    if !size.repr().is_finite() || (!is_null(&size) && exponent_of(&size) > LARGEST) {
+        return None;
+    }
+    let value: Complex = exponent.exp();
+    Some(if negative && odd { -value } else { value })
 }
 
 /// `tan(x + I*y) = (sin(2*x) + I*sinh(2*y))/(cos(2*x) + cosh(2*y))` and
@@ -886,6 +909,17 @@ fn node_value(e: &Basic, prec: usize) -> Option<Complex> {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
                 values.push(argument_value(a, prec + 40)?);
+            }
+            let bits: f64 = values
+                .iter()
+                .map(crate::functions::special::hyper::log2_size)
+                .fold(0.0, f64::max);
+            if bits > 16.0 && bits < 4096.0 {
+                // (the fractions of large arguments to the precision asked for)
+                values.clear();
+                for a in e.args() {
+                    values.push(argument_value(a, prec + 40 + 2 * bits as usize)?);
+                }
             }
             crate::functions::combinatorial::factorials::combinatorial_value(*g, &values, prec)
         }
@@ -2380,5 +2414,28 @@ mod tests {
         assert!(re.to_f64().value().abs() < 1e-15 && (im.to_f64().value() - 2.0).abs() < 1e-15);
         assert!(numeric_value(&Basic::oo(), 53).is_none());
         assert!(numeric_value(&crate::core::Symbol::new("x", &[]).0, 53).is_none());
+    }
+
+    /// The exponent has more bits than dashu's exponents: no value came back,
+    /// and `evalf` kept the one of the base rounded to 1.
+    #[test]
+    fn a_huge_power_of_a_number_next_to_one() {
+        let n: Int = Int::from(10u8).pow(20);
+        let one: Real = real_int(&Int::ONE, 300);
+        let base: Real = &one + &(&one / &real_int(&n, 300));
+        let value = |b: &Real, n: &Int| -> Option<f64> {
+            power(
+                &complex_real(b.clone(), 300),
+                &Basic::integer(n.clone()),
+                &complex_real(real_int(n, 300), 300),
+                200,
+            )
+            .map(|v| parts(&v).0.to_f64().value())
+        };
+        let e: f64 = std::f64::consts::E;
+        assert!((value(&base, &n).expect("a value") - e).abs() < 1e-12);
+        assert!((value(&-base.clone(), &(&n + Int::ONE)).expect("a value") + e).abs() < 1e-12);
+        assert!((value(&base, &-n.clone()).expect("a value") - 1.0 / e).abs() < 1e-12);
+        assert!(value(&real_int(&Int::from(2u8), 300), &n).is_none());
     }
 }

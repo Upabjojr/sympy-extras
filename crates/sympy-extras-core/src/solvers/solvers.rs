@@ -1289,13 +1289,29 @@ fn branch_verdict(radicals: &Radicals, zero: &[bool], proxy: &Basic, precision: 
     })
 }
 
-/// `c*v**k` for `k >= 0` (`v**0` is 1, also at `v = 0`).
+/// `c*v**k` for `k >= 0` (`v**0` is 1, also at `v = 0`). The factors are given
+/// a precision when they have none (an exact value: dashu panics on its powers
+/// and products of unlimited precision).
 fn raised(c: Complex, v: &Complex, k: i64) -> Complex {
+    use crate::core::evalf::{complex, parts};
     if k == 0 {
-        c
-    } else {
-        &c * &v.powi(Int::from(k))
+        return c;
     }
+    let ((a, b), (x, y)) = (parts(&c), parts(v));
+    let known: usize = [&a, &b, &x, &y].iter().map(|p| p.precision()).max().unwrap_or(0);
+    let limited = |p: Real| -> Real {
+        if p.precision() == 0 {
+            p.with_precision(known.max(64)).value()
+        } else {
+            p
+        }
+    };
+    let base: Complex = complex(limited(x), limited(y));
+    let mut product: Complex = complex(limited(a), limited(b));
+    for _ in 0..k {
+        product = &product * &base;
+    }
+    product
 }
 
 // -- the transcendental equations
@@ -4343,4 +4359,21 @@ pub fn contained_family(p: &[Basic], q: &[Basic], unknowns: &[Basic]) -> PolyRes
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::evalf::{complex, parts};
+
+    /// The powers of exact values, which have no precision, made dashu panic
+    /// (`x**(1/3) + (x - 2)**(1/3) = 0`).
+    #[test]
+    fn powers_of_values_without_a_precision() {
+        let exact = |n: i64| complex(Real::from(n), Real::ZERO);
+        let (re, im) = parts(&raised(exact(3), &exact(-2), 3));
+        assert!(re == Real::from(-24) && im == Real::ZERO);
+        assert!(parts(&raised(exact(3), &exact(0), 2)).0 == Real::ZERO);
+        assert!(parts(&raised(exact(3), &exact(0), 0)).0 == Real::from(3));
+    }
 }

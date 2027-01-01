@@ -23,6 +23,7 @@ from sympy_extras.core.logic import Boolean, BooleanLike, false, to_boolean
 from sympy_extras.core.relational import Eq
 from sympy_extras.calculus.optimization import maximize_parametric, minimize_parametric
 from sympy_extras.polys.cad import cylindrical as cy
+from sympy_extras.polys.cad.indexedroot import IndexedRoot, indexed_root
 from sympy_extras.polys.cad.qe import QuantifierSpec
 from sympy_extras.polys.cad.tests import test_solvers_round_PR as known_real
 from sympy_extras.sets.sets import Set
@@ -67,12 +68,25 @@ def _parametric_cases(equations: Iterable[Expr], unknowns: Sequence[Symbol],
     return cases
 
 
+def _with_own_variables(solutions: Set) -> Set:
+    """The set with the bound variable of each root object the dummy of the
+    Python of that name, for the comparisons of the tests."""
+    rule: dict[Basic, Basic] = {}
+    for root in solutions.atoms(IndexedRoot):
+        polynomial, variable, index = root.args
+        assert isinstance(polynomial, Expr) and isinstance(variable, Symbol) and isinstance(index, Integer)
+        rule[root] = indexed_root(polynomial, variable, index.p)
+    changed = solutions.xreplace(rule)
+    assert isinstance(changed, Set)
+    return changed
+
+
 def _cylindrical_cases(formula: BooleanLike, parameters: Sequence[Symbol], unknowns: Sequence[Symbol],
                        method: Optional[str] = None, partial: bool = True, quantifiers: QuantifierSpec = (),
                        radicals: bool = False) -> Cases:
     found: Cases = rc.cylindrical_call('cylindrical_cases', to_boolean(formula), list(parameters), list(quantifiers),
                                        list(unknowns), method, partial, radicals)
-    return found
+    return [(condition, _with_own_variables(solutions)) for condition, solutions in found]
 
 
 def _cylindrical_counts(formula: BooleanLike, parameters: Sequence[Symbol], unknowns: Sequence[Symbol],

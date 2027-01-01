@@ -63,6 +63,9 @@ def _result(f: Callable[[], Basic]) -> Union[Basic, str]:
         assert 'not ported' not in str(error), error
         return 'NotImplementedError'
     except Exception as error:
+        # (a ValueError with this message in the Rust)
+        if type(error).__name__ == 'NonElementaryIntegralException' or str(error).startswith('NonElementaryIntegral'):
+            return 'NonElementary'
         return type(error).__name__
 
 

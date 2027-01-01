@@ -711,6 +711,70 @@ fn is_gamma_pole(z: &Complex) -> bool {
     im == crate::core::evalf::Real::ZERO && re <= crate::core::evalf::Real::ZERO && re.clone() == re.floor()
 }
 
+/// `prod gamma(a) / prod gamma(b)` of arguments with up to `bits` bits before
+/// the point, none of them a pole, by the logarithms: the gamma functions
+/// alone are beyond the exponents of dashu's floats (`binomial(1/2, 10**20)`
+/// had no value).
+fn gamma_product_by_logarithms(a: &[Complex], b: &[Complex], bits: f64, prec: usize) -> Option<Complex> {
+    use crate::core::evalf::{complex, complex_real, parts, real_int, real_rat, Real};
+    use crate::functions::special::gamma_numeric::{loggamma, LARGEST_EXPONENT};
+    if bits > 4096.0 {
+        return None;
+    }
+    // (the logarithms have about `bits + log2(bits)` bits before the point, which may cancel)
+    let wp: usize = prec + 60 + 2 * bits as usize;
+    let one: Complex = complex_real(real_int(&Int::ONE, wp), wp);
+    let half: Real = real_rat(&crate::numbers::rat(1, 2), wp);
+    let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
+    let pi: Complex = complex_real(Real::pi(wp), wp);
+    let real: bool = a.iter().chain(b).all(|z| parts(z).1 == Real::ZERO);
+    let mut exponent: Complex = complex_real(real_int(&Int::ZERO, wp), wp);
+    let mut factor: Complex = one.clone();
+    for (z, above) in a.iter().map(|z| (z, true)).chain(b.iter().map(|z| (z, false))) {
+        let (re, im) = parts(z);
+        let z: Complex = complex(
+            re.clone().with_precision(wp).value(),
+            im.clone().with_precision(wp).value(),
+        );
+        if re >= half {
+            let value: Complex = loggamma(&z, wp)?;
+            exponent = if above { &exponent + &value } else { &exponent - &value };
+            continue;
+        }
+        // gamma(z) = pi/(sin(pi*z)*gamma(1 - z)), the sine of z without its integer part
+        if im.to_f64().value().abs() > LARGEST_EXPONENT {
+            return None;
+        }
+        let whole: Real = re.floor();
+        let odd: bool = &whole.to_int().value() % Int::from(2u8) != Int::ZERO;
+        let rest: Complex = &(&z - &complex_real(whole.with_precision(wp).value(), wp)) * &pi;
+        let turned: Complex = &i * &rest;
+        let sine: Complex = &(&turned.exp() - &(-&turned).exp()) / &(&i + &i);
+        let sine: Complex = if odd { -sine } else { sine };
+        let (x, y) = parts(&sine);
+        if x == Real::ZERO && y == Real::ZERO {
+            return None;
+        }
+        let value: Complex = loggamma(&(&one - &z), wp)?;
+        if above {
+            exponent = &exponent - &value;
+            factor = &(&factor * &pi) / &sine;
+        } else {
+            exponent = &exponent + &value;
+            factor = &(&factor * &sine) / &pi;
+        }
+    }
+    if parts(&exponent).0.to_f64().value().abs() > LARGEST_EXPONENT {
+        return None;
+    }
+    let (x, y) = parts(&(&exponent.exp() * &factor));
+    let y: Real = if real { real_int(&Int::ZERO, prec) } else { y };
+    Some(complex(
+        x.with_precision(prec + 20).value(),
+        y.with_precision(prec + 20).value(),
+    ))
+}
+
 /// `prod gamma(a) / prod gamma(b)` as mpmath's `gammaprod`: zero when the
 /// denominator has more poles, infinite (`None`) when the numerator has.
 pub(crate) fn gamma_product(a: &[Complex], b: &[Complex], prec: usize) -> Option<Complex> {
@@ -752,6 +816,16 @@ pub(crate) fn gamma_product(a: &[Complex], b: &[Complex], prec: usize) -> Option
     let a: Vec<Complex> = a.iter().filter(|z| !is_gamma_pole(z)).cloned().collect();
     let b: Vec<Complex> = b.iter().filter(|z| !is_gamma_pole(z)).cloned().collect();
     let (a, b) = (&a[..], &b[..]);
+    let bits: f64 = a
+        .iter()
+        .chain(b)
+        .map(crate::functions::special::hyper::log2_size)
+        .fold(0.0, f64::max);
+    if bits > 16.0 {
+        let ratio: Complex =
+            crate::core::evalf::complex_real(crate::core::evalf::real_rat(&pole_ratio, prec + 40), prec + 40);
+        return Some(&gamma_product_by_logarithms(a, b, bits, prec)? * &ratio);
+    }
     let mut top: Complex =
         crate::core::evalf::complex_real(crate::core::evalf::real_int(&Int::ONE, prec + 40), prec + 40);
     for z in a {
@@ -765,4 +839,22 @@ pub(crate) fn gamma_product(a: &[Complex], b: &[Complex], prec: usize) -> Option
     let ratio: Complex =
         crate::core::evalf::complex_real(crate::core::evalf::real_rat(&pole_ratio, prec + 40), prec + 40);
     Some(&(&top / &bottom) * &ratio)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::evalf::{numeric_value, parts};
+    use crate::numbers::rat;
+
+    /// Coefficients with huge arguments, whose gamma functions are beyond the
+    /// exponents of the floats (sympy/sympy#32168 EC23).
+    #[test]
+    fn binomials_of_huge_arguments() {
+        let huge: Basic = Basic::integer(Int::from(100_000_000_000_000_000_000u128));
+        let half: Basic = Basic::from_rational(rat(1, 2));
+        let node: Basic = Basic::new(Head::Function(Function::Binomial), vec![half, huge]);
+        let found: f64 = parts(&numeric_value(&node, 80).unwrap()).0.to_f64().value();
+        assert!((found / -2.820_947_917_738_781_4e-31 - 1.0).abs() < 1e-14, "{found}");
+    }
 }

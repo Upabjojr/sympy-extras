@@ -15,7 +15,7 @@ from sympy_extras.assumptions.solve import solve
 from sympy_extras.assumptions.tests import test_solve_native as solve_native
 from sympy_extras.assumptions.tests import test_sympy_issue_32176_a as front_a
 from sympy_extras.assumptions.tests import test_sympy_issue_32176_b as front_b
-from sympy_extras.core import E, Eq, I, Integer, Rational, Symbol, Tuple, false, pi, sqrt, true
+from sympy_extras.core import E, Eq, Float, I, Integer, Rational, Symbol, Tuple, false, pi, sqrt, true
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import Boolean
@@ -58,7 +58,10 @@ IntegerCase = tuple[dict[Basic, Basic], dict[Basic, Basic]]
 # the functions of the port with the signatures of the Python ones
 
 def _call(group: str, *args: Basic) -> Basic:
-    found = rc.logic_call(group, list(args))
+    if any(a.has(Float) for a in args):
+        found = rc.logic_call('with_floats', [Symbol(group), *args])
+    else:
+        found = rc.logic_call(group, list(args))
     assert isinstance(found, Basic)
     return found
 
@@ -104,7 +107,7 @@ def _port_family_without(found: Set, removed: Set) -> Optional[Basic]:
     return _optional('transcendental', Symbol('family_without'), found, removed)
 
 
-def _isolate_real_roots(f: Expr, unknown: Symbol, domain: Set) -> Optional[list[Basic]]:
+def _isolate_real_roots(f: Expr, unknown: Symbol, domain: Set = Reals) -> Optional[list[Basic]]:
     found = _optional('isolation', Symbol('isolate'), f, unknown, domain, Integer(4))
     return None if found is None else list(found.args)
 
@@ -223,6 +226,36 @@ def _text(f: Callable[[], object]) -> str:
     return re.sub(r'\b_?([a-zA-Z]+(?:_[a-z]+)*)_?\d+\b', r'\1', str(found))
 
 
+def _points(found: Set) -> list[str]:
+    """The members of the families for small parameters (the other symbols at
+    fixed numbers), in a fixed order: which of ``2*_n*pi + s`` and
+    ``-2*_n*pi + s`` the Python writes depends on the hash seed."""
+    at: dict[Basic, Basic] = {s: Rational(2 * i + 3, 7)
+                              for i, s in enumerate(sorted(found.free_symbols, key=lambda s: s.name))}
+    points: set[str] = set()
+    for family in found.atoms(ImageSet):
+        assert isinstance(family, ImageSet)
+        for n in range(-6, 7):
+            rule: dict[Basic, Basic] = dict(at)
+            rule.update({v: Integer(n) for v in family.variables})
+            member = family.image.xreplace(rule)
+            values = member.args if isinstance(member, Tuple) else (member,)
+            numbers = [complex(as_expr(v).evalf(20)) for v in values]
+            if abs(numbers[0].real) < 15:
+                points.add(' '.join(f'{z.real:.9f} {z.imag:.9f}' for z in numbers).replace('-0.000000000', '0.000000000'))
+    return sorted(points)
+
+
+def _same(rust: Callable[[], object], python: Callable[[], object]) -> bool:
+    """The same text, or as many families with the same members."""
+    if _text(rust) == _text(python):
+        return True
+    found, wanted = rust(), python()
+    return (isinstance(found, Set) and isinstance(wanted, Set) and type(found) is type(wanted)
+            and len(found.args) == len(wanted.args) and bool(found.atoms(ImageSet))
+            and len(found.atoms(ImageSet)) == len(wanted.atoms(ImageSet)) and _points(found) == _points(wanted))
+
+
 #: zero, without being written 0
 HIDDEN: Final[Expr] = as_expr((1 + I)**2 - 2*I)
 CIRCLE: Final[Expr] = as_expr(sin(Integer(1))**2 + cos(Integer(1))**2 - 1)
@@ -252,7 +285,7 @@ COMPLEX: Final[list[Expr]] = [
 @pytest.mark.parametrize('case', range(len(COMPLEX)))
 def test_complex_solutions_of_exponential_equations(case: int) -> None:
     f = COMPLEX[case]
-    assert _text(lambda: _solve_complex_exponential(f, x)) == _text(lambda: solve_complex_exponential(f, x))
+    assert _same(lambda: _solve_complex_exponential(f, x), lambda: solve_complex_exponential(f, x))
 
 
 def test_families() -> None:
@@ -312,8 +345,8 @@ def test_systems(case: int) -> None:
         assert (_text(lambda: _solutions(_solve_system(equations, [x, y], principal)))
                 == _text(lambda: _solutions(solve_system(equations, [x, y], principal)))), principal
     for domain in (None, Reals):
-        assert (_text(lambda: _solve(equations, [x, y], domain=domain))
-                == _text(lambda: solve(equations, [x, y], domain=domain))), domain
+        assert _same(lambda: _solve(equations, [x, y], domain=domain),
+                     lambda: solve(equations, [x, y], domain=domain)), domain
     assert _text(lambda: _solve_linear_unique(equations, [x, y])) == _text(lambda: solve_linear_unique(equations, [x, y]))
 
 
@@ -328,7 +361,7 @@ FRONT: Final[list[list[Union[Expr, Boolean]]]] = [
 @pytest.mark.parametrize('case', range(len(FRONT)))
 def test_systems_of_the_front_end(case: int) -> None:
     statements = FRONT[case]
-    assert _text(lambda: _solve(statements, [x, y, z])) == _text(lambda: solve(statements, [x, y, z]))
+    assert _same(lambda: _solve(statements, [x, y, z]), lambda: solve(statements, [x, y, z]))
 
 
 def test_poles_as_zeros() -> None:
@@ -362,5 +395,4 @@ def test_numeric_linear_systems() -> None:
 def test_solveset_over_the_complex_numbers() -> None:
     relations: list[Boolean] = [Eq(CIRCLE*x, 1), Eq(HIDDEN*x, 0), Eq(sin(x)*cot(x), 0), Eq(sec(x)*cos(x), 0), Eq(log(x), a)]
     for relation in relations:
-        assert (_text(lambda: _solveset(relation, x, Complexes))
-                == _text(lambda: solveset(relation, x, Complexes))), relation
+        assert _same(lambda: _solveset(relation, x, Complexes), lambda: solveset(relation, x, Complexes)), relation

@@ -422,6 +422,12 @@ pub fn piecewise_fold(expr: &Basic, evaluate: Option<bool>) -> PolyResult<Basic>
             // merged, sympy/sympy#32181 PC18)
             if !is_piecewise(&e) {
                 e = piecewise_fold(&e, evaluate)?;
+                // (a branch with nothing to bring up comes back with evaluate=False as Piecewise((e, True)), which the
+                // folding of the result brought up again, without end: the branch itself. The Python ends with a
+                // RecursionError there)
+                if e.args().len() == 1 && is_piecewise(&e) && *pair_cond(&e.args()[0]) == true_() {
+                    e = pair_expr(&e.args()[0]).clone();
+                }
             }
             if is_piecewise(&e) {
                 for inner in e.args() {
