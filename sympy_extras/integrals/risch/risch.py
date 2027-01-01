@@ -704,6 +704,14 @@ class DifferentialExtension:
                     self._rewrite_trig()
                     exp_new_extension = True
                     continue
+            else:
+                # the exponentials were not looked at in this pass (the
+                # logarithms come first and gave a new extension): they may
+                # still give one, so the flag of an earlier pass must not end
+                # the tower (with handle_first='log', exp(log(exp(x) + 1)**2)
+                # raised NotImplementedError, sympy/sympy#32193 RD5; SymPy's
+                # DifferentialExtension has the same stale flag)
+                exp_new_extension = True
 
             if handle_first == 'log' or not exp_new_extension:
                 log_new_extension = self._log_part(logs)
