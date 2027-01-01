@@ -9,7 +9,8 @@ from __future__ import annotations
 import mpmath
 import pytest
 
-from sympy_extras.core import E, Expr, Float, I, Rational, Symbol, oo, pi, sqrt
+from sympy_extras.core import E, Expr, Float, I, Integer, Rational, Symbol, oo, pi, sqrt
+from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core._precision import working_digits
 from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.evalf import numeric_value
@@ -61,7 +62,6 @@ def test_oscillating_functions_off_a_polynomial() -> None:
     # an oscillating function in a denominator (or a tangent): the limits were 0, there are none
     a = Symbol('a')
     # exp(-x)/sin(x) was 0; near each zero of sin(x) it goes to oo on one side and to -oo on the other
-    from sympy_extras.core.accumbounds import AccumBounds
     for e in (exp(-x) / sin(x), x / sin(x), exp(x) / sin(exp(x)), exp(-x) / cos(x)**3):
         assert gruntz(e, x, oo) == AccumBounds(-oo, oo), e
     for e in (exp(-x) / besselj(0, x), exp(-x) / frac(x), exp(-x) * tan(x),
@@ -183,6 +183,57 @@ def test_logarithm_of_a_coefficient_in_log() -> None:
         value = (2 * t * mpmath.sqrt(mpmath.e) - 2 * mpmath.e * mpmath.exp(mpmath.exp(mpmath.digamma(h)))
                  - mpmath.e) / t
         assert abs(value) < 0.006
+
+
+def test_quotient_by_a_sine_with_the_cosine_of_its_argument() -> None:
+    # -sin(pi*x)*gamma(x + 1)/(cos(pi*x)*gamma(x + 1/2)), the reflection of gamma(1/2 - x)/gamma(-x), was refused
+    # (PoleError): sin(pi*x) is 1 or -1 at the zeros of cos(pi*x), where the quotient goes to oo on one side and to
+    # -oo on the other
+    X = Symbol('X', positive=True)
+    from sympy_extras.functions import gamma
+    e = -sin(pi * X) * gamma(X + 1) / (cos(pi * X) * gamma(X + Rational(1, 2)))
+    assert gruntz(e, X, oo) == AccumBounds(-oo, oo)
+    assert gruntz(X * cos(pi * X) / sin(pi * X), X, oo) == AccumBounds(-oo, oo)
+    with working_digits(30):
+        for n in (10**3, 10**6):
+            for side, sign in ((-1, -1), (1, 1)):
+                t = mpmath.mpf(n) + mpmath.mpf(1) / 2 + side * mpmath.mpf(10)**-12
+                value = -mpmath.sinpi(t) * mpmath.gamma(t + 1) / (mpmath.cospi(t) * mpmath.gamma(t + 0.5))
+                assert sign * value > 10**12
+
+
+def test_bounded_argument_whose_limit_the_series_does_not_find() -> None:
+    # atan2(0, x**2 - 1)/2 at x = -1 from the right, in the modulus of sqrt(x**2 - 1): the series of atan2(0, y)
+    # at y = 0 is not found, and cos of it was refused as a function of unknown growth (the limit of
+    # x/Abs(sqrt(x**2 - 1)), -oo, stayed unevaluated). Bounded and of a Hardy field, the argument has a limit
+    from sympy_extras.functions import atan2
+    t = Symbol('t', positive=True)
+    y = (-1 + 1 / t)**2 - 1
+    theta = atan2(Integer(0), y) / 2
+    e = (-1 + 1 / t) / sqrt((1 - (-1 + 1 / t)**2) * sin(theta)**2 + (1 - (-1 + 1 / t)**2) * cos(theta)**2)
+    assert gruntz(e, t, oo) == -oo
+    with working_digits(30):
+        far = mpmath.mpf(10)**12
+        value = (-1 + 1 / far) / mpmath.sqrt(1 - (-1 + 1 / far)**2)
+        assert value < -10**5
+
+
+def test_lowergamma_of_a_large_order_at_minus_one() -> None:
+    # subfactorial(n)/factorial(n) is written (gamma(n + 1) - lowergamma(n + 1, -1))*exp(-1)/gamma(n + 1) by limit_seq;
+    # lowergamma(a, -1), about (-1)**a*E/a for a large a (DLMF 8.7.1), was refused as a function of unknown growth
+    # and the limit, exp(-1), not found. Within powers of a, it is taken where it cannot change the limit
+    n = Symbol('n', integer=True, positive=True)
+    from sympy_extras.functions import gamma, lowergamma, subfactorial
+    from sympy_extras.series.limitseq import limit_seq
+    assert gruntz((gamma(n + 1) - lowergamma(n + 1, -1)) * exp(-1) / gamma(n + 1), n, oo) == exp(-1)
+    assert limit_seq(subfactorial(n) / factorial(n), n) == exp(-1)
+    # (!k = (k - 1)*(!(k - 1) + !(k - 2)), and |!k/k! - 1/e| < 1/(k + 1)!)
+    derangements = [1, 0]
+    for k in range(2, 21):
+        derangements.append((k - 1) * (derangements[-1] + derangements[-2]))
+    with working_digits(30):
+        value = mpmath.mpf(derangements[20]) / mpmath.factorial(20)
+        assert abs(value - mpmath.exp(-1)) < 1 / mpmath.factorial(21)
 
 
 def test_derivative_of_a_helper_in_a_coefficient() -> None:

@@ -838,11 +838,22 @@ it is continuous on the real line (`atan(2 + sin(x))`, not
 `tan(2 + sin(x))`).
 
 A quotient `g/sin(h)**k` or `g/cos(h)**k`, with `k` odd, `h` real and going
-to an infinity, and `g` free of oscillating functions and not zero, has the
-limit `AccumBounds(-oo, oo)`: near each zero of the sine it goes to `oo` on
-one side and to `-oo` on the other (`exp(-x)/sin(x)`, which SymPy's `gruntz`
-gives as 0). Elsewhere, and for every other function, `gruntz` raises
-`PoleError`, and `limit` tries its other methods or stays unevaluated.
+to an infinity, and `g` not zero and free of oscillating functions but
+positive powers of the other function of `h` (`cos(h)` over `sin(h)`, which
+is 1 or -1 at its zeros), has the limit `AccumBounds(-oo, oo)`: near each
+zero of the sine it goes to `oo` on one side and to `-oo` on the other
+(`exp(-x)/sin(x)`, which SymPy's `gruntz` gives as 0;
+`x*cos(pi*x)/sin(pi*x)`). Elsewhere, and for every other function, `gruntz`
+raises `PoleError`, and `limit` tries its other methods or stays
+unevaluated. An argument whose limit the series does not find
+(`atan2(0, x**2 - 1)` at `x = -1`) counts as one with a finite limit when it
+is bounded by its form (sums and products of `atan`, `atan2`, `tanh`,
+`sin`, `cos`, `erf`, `sign`, `frac` of real arguments) and of a Hardy field
+(free of oscillating functions): such a function has a limit, and a bounded
+one a finite limit. `lowergamma(a, z)` with `a` going to `oo` and a fixed
+`z` in `[-1, 0)`, about `z**a*exp(-z)/a`, counts as an oscillating function
+within powers of `a` (`subfactorial(n)/factorial(n)`, written with
+`lowergamma(n + 1, -1)`, has the limit `exp(-1)`).
 `factorial`, `catalan` and `beta` of a moving argument are written with
 `gamma`, which has an asymptotic series. `airyai` and `airybi` at an argument going to `oo` are
 rewritten with the exponential factored out, so their limits are found

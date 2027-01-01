@@ -69,6 +69,20 @@ remove public functions. Breaking changes are listed here when they happen.
   `2 - exp(exp(digamma(log(gamma(x))))/x)/x` and
   `2 - exp(exp(harmonic(loggamma(x)) - EulerGamma)/x)/x` (were `2 - E`)
   are `2 - exp(-1)`.
+- Two limits lost with the merge of the rules above are found again:
+  `gamma(1/2 - x)/gamma(-x)` at `oo` is `AccumBounds(-oo, oo)` (`gruntz`
+  takes `g/cos(h)` with powers of `sin(h)` in `g`, and the bounds of
+  `AccumBounds(-oo, oo)` are values when the oscillating factor, which may
+  have poles, takes both signs), and `x/Abs(sqrt(x**2 - 1))` at `-1` from
+  the right is `-oo` (an argument bounded by its form and of a Hardy field,
+  `atan2(0, x**2 - 1)/2`, has a finite limit even when the series does not
+  find it). The leading term of `_besseli` and `_besselk` is no longer
+  written with `besseli`/`besselk` when the limit of the argument has the
+  symbol of `logx` (`X` in Gruntz's algorithm, which stands for `-log(w)`):
+  `exp(2*x)*(besselk(0, x - exp(-x)) - besselk(0, x))*sqrt(2*x/pi)` at `oo`
+  is 1 again. `lowergamma(a, z)` of an order going to `oo` and a fixed `z`
+  in `[-1, 0)` is an oscillating function within powers of `a`:
+  `limit_seq(subfactorial(n)/factorial(n), n)` is `exp(-1)` again.
 - The zero test of a leading coefficient with a `rewrite_tractable` helper
   no longer raises `TypeError` (`x*exp(x)*expint(2, 2*x)`).
 ### Series round, task LM (limits in complex directions, exact bounds of oscillations)

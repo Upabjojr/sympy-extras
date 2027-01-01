@@ -390,7 +390,8 @@ def _varies_as_a_power(e: Application, index: int, kind: str, direction: Optiona
 def _oscillates_within_powers(e: Application, index: int, kind: str, x: Symbol) -> bool:
     """Whether the function ``e`` stays within powers of its argument number
     ``index`` without varying as one: it has zeros or no limit there, as
-    ``sin(x)``, ``frac(x)``, ``besselj(0, x)`` or ``totient(x)`` (and
+    ``sin(x)``, ``frac(x)``, ``besselj(0, x)``, ``totient(x)`` or
+    ``lowergamma(x, -1)`` (and
     ``floor(x)``, a power, of which ``x - floor(x)`` is not). Gruntz's
     algorithm is not made for them (they are in no Hardy field); ``mrv``
     takes them in the class of their argument, which is right where they
@@ -430,6 +431,14 @@ def _oscillates_within_powers(e: Application, index: int, kind: str, x: Symbol) 
                       DivisorSigma, UDivisorSigma, PrimeNu, PrimeOmega, ReducedTotient)):
         # integers between 0 (or -1) and a power of the argument
         return kind == _PLUS
+    from sympy_extras.functions.special.gamma_functions import LowerGamma
+    if isinstance(e, LowerGamma):
+        # lowergamma(a, z) = z**a*exp(-z)*sum(z**k/rf(a, k + 1), (k, 0, oo)) (DLMF 8.7.1), about z**a*exp(-z)/a
+        # as a goes to oo: for a fixed z in [-1, 0) its modulus is within powers of a, and z**a turns (the sign
+        # (-1)**a at the integers; subfactorial(n)/factorial(n), written with lowergamma(n + 1, -1), has the
+        # limit exp(-1))
+        z = e.args[1]
+        return index == 0 and kind == _PLUS and isinstance(z, Rational) and Fraction(-1) <= Fraction(z.p, z.q) < 0
     return False
 
 
@@ -466,6 +475,11 @@ def _growth(e: Application, x: Symbol) -> Optional[str]:
         if not isinstance(argument, Expr) or not argument.has(x):
             continue
         kind, direction = _limit_kind(_limit_of_argument(argument, x))
+        if kind == _UNKNOWN and _bounded_by_its_form(argument, x) and _of_a_hardy_field(argument, x):
+            # (an argument of a Hardy field has a limit, finite when it is bounded, which the series did not
+            # find: atan2(0, x**2 - 1)/2 at x = -1 from the right, in the modulus of sqrt(x**2 - 1); the limit of
+            # x/Abs(sqrt(x**2 - 1)) there, -oo, was refused)
+            kind = _FINITE
         if kind != _FINITE:
             kinds.append((index, kind, direction))
     if not kinds:
@@ -482,6 +496,27 @@ def _growth(e: Application, x: Symbol) -> Optional[str]:
         # function, continuous on the real line, is bounded there. Not tan(2 + sin(x)), which has poles)
         return _OSCILLATING
     return _REFUSED
+
+
+def _bounded_by_its_form(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is bounded by its form: finite constants, sums,
+    products and nonnegative integer powers of bounded expressions, and
+    ``atan``, ``atan2``, ``tanh``, ``sin``, ``cos``, ``erf``, ``sign`` and
+    ``frac`` of real arguments."""
+    from sympy_extras.functions.elementary.complexes import Atan2, Sign
+    from sympy_extras.functions.elementary.hyperbolic import Tanh
+    from sympy_extras.functions.elementary.integers import Frac
+    from sympy_extras.functions.elementary.trigonometric import Atan, Cos, Sin
+    from sympy_extras.functions.special.error_functions import Erf
+    if not e.has(x):
+        return e.is_finite is True
+    if isinstance(e, (Add, Mul)):
+        return all(isinstance(a, Expr) and _bounded_by_its_form(a, x) for a in e.args)
+    if isinstance(e, Pow):
+        return isinstance(e.exp, Integer) and e.exp.p >= 0 and _bounded_by_its_form(e.base, x)
+    if isinstance(e, (Atan, Atan2, Tanh, Sin, Cos, Erf, Sign, Frac)):
+        return all(isinstance(a, Expr) and a.is_extended_real is True for a in e.args)
+    return False
 
 
 def _continuous_on_the_line(e: Application) -> bool:
@@ -590,7 +625,8 @@ def _oscillation_off_polynomials(e: Expr, x: Symbol) -> Optional[Expr]:
 def _over_a_sine(e: Expr, x: Symbol) -> bool:
     """Whether ``e`` is ``g/sin(h)**k`` (or with ``cos``), ``k`` a positive
     odd integer, ``h`` real and going to an infinity, ``g`` free of
-    oscillating functions and not zero: near every zero of ``sin(h)``,
+    oscillating functions but positive powers of ``cos(h)`` (of ``sin(h)``),
+    and not zero: near every zero of ``sin(h)``,
     where it changes sign, ``e`` goes to ``oo`` on one side and to ``-oo``
     on the other (``g`` has a sign there, being of a Hardy field), and the
     limit is ``AccumBounds(-oo, oo)`` (``exp(-x)/sin(x)``, ``x/sin(x)``,
@@ -611,6 +647,14 @@ def _over_a_sine(e: Expr, x: Symbol) -> bool:
     if not isinstance(argument, Expr) or argument.is_extended_real is not True \
             or _limit_kind(_limit_of_argument(argument, x))[0] not in (_PLUS, _MINUS):
         return False
+    # (a positive power of the other function of the same argument is 1 or
+    # -1 at the zeros of the sine: sin(pi*x)*gamma(x + 1)/(cos(pi*x)*gamma(x
+    # + 1/2)), the reflection of gamma(1/2 - x)/gamma(-x))
+    other = Cos if isinstance(sines[0], Sin) else Sin
+    rest = [factor for factor in rest
+            if not (isinstance(factor, other) and factor.args[0] == argument)
+            and not (isinstance(factor, Pow) and isinstance(factor.base, other) and factor.base.args[0] == argument
+                     and isinstance(factor.exp, Integer) and factor.exp.p > 0)]
     g = mul(*rest)
     # (not hyper((1,), (1/2, 3/2), -x), whose waves could cancel the zeros
     # of the sine)
