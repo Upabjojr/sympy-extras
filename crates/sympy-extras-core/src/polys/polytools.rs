@@ -27,6 +27,18 @@
 //! `QQ<alpha>`, a number of another field joins the fields, and a parameter in
 //! a coefficient gives `EX`.
 //!
+//! The division: [`Poly::div`] (SymPy's `dmp_ff_div` in several generators
+//! over `ZZ[a]`, `QQ[a]`, `ZZ(a)` and `EX`; [`Poly::div_auto`] with `auto`
+//! false is SymPy's `dmp_rr_div` in the ring), the pseudo-division
+//! [`Poly::pdiv`], `prem`, `pquo` and `pexquo` (fraction-free, in the first
+//! generator), and the functions [`div`], [`quo`], [`rem`], [`exquo`],
+//! [`pdiv`], [`prem`], [`pquo`], [`pexquo`], [`reduced`] and [`groebner`]
+//! ([`GroebnerBasis`], cleared of denominators over `ZZ`, `ZZ[a]` and
+//! `QQ[a]` as SymPy's) on expressions. The answers are generic in the
+//! parameters, as SymPy's: [`div_by_cases`], [`reduced_by_cases`] and
+//! [`groebner_by_cases`] (`cases=True`) give the cases where a leading
+//! coefficient vanishes ([`super::divisioncases`]).
+//!
 //! Not ported, as in the Python (`CoercionFailed`): the domains `RR`, `ZZ_I`
 //! and polynomial rings over a number field in `Poly`.
 
@@ -41,6 +53,7 @@ use super::densebasic::dup_from_dict;
 use super::domains::{IntegerRing, RationalField, SparsePolynomialRing, QQ, ZZ};
 use super::euclidtools::{dup_prs_resultant, dup_resultant};
 use super::multifactor as mf;
+use super::rings::{monomial_div, monomial_divides, monomial_mul};
 use super::rings::{Monomial, MonomialOrder, PolyElement, PolyRing, Terms};
 
 /// The coefficient and the integer primitive factors (positive leading
@@ -733,6 +746,11 @@ fn to_integer_terms(terms: &Terms<Rat>, scale: &Int) -> Terms<Int> {
         .collect()
 }
 
+/// The numerators of integral terms (Python's `int(c)` of a `Fraction`).
+fn integer_numerators(terms: &Terms<Rat>) -> Terms<Int> {
+    terms.iter().map(|(m, c)| (m.clone(), numer(c))).collect()
+}
+
 fn to_rational_terms(terms: &Terms<Int>) -> Terms<Rat> {
     terms.iter().map(|(m, c)| (m.clone(), rat_from_int(c))).collect()
 }
@@ -947,7 +965,7 @@ fn construct_domain(coefficients: &[Basic]) -> PolyResult<PolyDomain> {
     Ok(PolyDomain::new(integral, gens, fraction))
 }
 
-fn internal_names(n_gens: usize, n_params: usize) -> Vec<String> {
+pub(crate) fn internal_names(n_gens: usize, n_params: usize) -> Vec<String> {
     let mut names: Vec<String> = (0..n_gens).map(|i| format!("_g{}", i)).collect();
     names.extend((0..n_params).map(|i| format!("_p{}", i)));
     names
@@ -1008,14 +1026,17 @@ fn denominators_lcm(f: &PolyElement<RationalField>) -> Int {
 }
 
 /// The terms of a polynomial by monomial.
-type Division<K> = BTreeMap<Monomial, <K as super::domains::Domain>::Elem>;
+pub(crate) type Division<K> = BTreeMap<Monomial, <K as super::domains::Domain>::Elem>;
 
-// PORTED FROM SYMPY: sympy/polys/densearith.py:dmp_ff_div (on dictionaries of monomials) (SymPy 1.14)
+// PORTED FROM SYMPY: sympy/polys/densearith.py:dmp_ff_div, dmp_rr_div (on dictionaries of monomials)
+// (SymPy 1.14)
 /// Division in the first variable, whose leading coefficients are divided in
 /// the same way in the others: it stops at the first one which is not
 /// divisible, and what is left is the remainder (which may have terms divisible
-/// by the leading term of `g`) (`_recursive_division`).
-fn recursive_division<K: super::domains::Domain>(
+/// by the leading term of `g`). Over a ring which is not a field (`ZZ`: SymPy's
+/// `dmp_rr_div`) a constant which the constant of `g` does not divide exactly
+/// is not divisible (`_recursive_division`).
+pub(crate) fn recursive_division<K: super::domains::Domain>(
     f: &Division<K>,
     g: &Division<K>,
     k: &K,
@@ -1025,6 +1046,13 @@ fn recursive_division<K: super::domains::Domain>(
     }
     let constant: Monomial = Vec::new();
     if let Some(c) = f.get(&constant) {
+        if !k.is_field() {
+            let (quotient, rest) = k.divmod(c, &g[&constant])?;
+            if !k.is_zero(&rest) {
+                return Ok((BTreeMap::new(), f.clone()));
+            }
+            return Ok((BTreeMap::from([(constant, quotient)]), BTreeMap::new()));
+        }
         return Ok((
             BTreeMap::from([(constant.clone(), k.quo(c, &g[&constant])?)]),
             BTreeMap::new(),
@@ -1064,6 +1092,57 @@ fn recursive_division<K: super::domains::Domain>(
         }
     }
     Ok((quotient, remainder))
+}
+
+/// The leading coefficient of `f` in its first variable, a polynomial in the
+/// others (of the same ring) (`_leading_in_first`).
+fn leading_element_in_first<K: Domain>(f: &PolyElement<K>) -> PolyElement<K> {
+    PolyElement {
+        terms: leading_in_first(&f.terms, f.degree_in(0)),
+        ring: Arc::clone(&f.ring),
+    }
+}
+
+// PORTED FROM SYMPY: sympy/polys/densearith.py:dmp_pdiv (on sparse polynomials, the first variable the main one)
+// (SymPy 1.14)
+/// The pseudo-quotient and the pseudo-remainder in the first variable:
+/// `lc(g)**(deg(f) - deg(g) + 1)*f = q*g + r` with `deg(r) < deg(g)`, the
+/// degrees and the leading coefficient `lc(g)` (a polynomial in the other
+/// variables) in the first variable; `(0, f)` when `deg(f) < deg(g)`. Only the
+/// operations of the ring are used: the results have coefficients in the domain
+/// of `f` and `g` (fraction-free) (`_pseudo_division`).
+fn pseudo_division<K: Domain>(f: &PolyElement<K>, g: &PolyElement<K>) -> PolyResult<(PolyElement<K>, PolyElement<K>)> {
+    let ring: &Arc<PolyRing<K>> = &f.ring;
+    let dg: i64 = g.degree_in(0);
+    let df: i64 = f.degree_in(0);
+    if df < dg {
+        return Ok((ring.zero(), f.clone()));
+    }
+    let lc_g: PolyElement<K> = leading_element_in_first(g);
+    let (mut q, mut r, mut dr): (PolyElement<K>, PolyElement<K>, i64) = (ring.zero(), f.clone(), df);
+    let mut n: i64 = df - dg + 1;
+    loop {
+        crate::timeout::check()?;
+        let lc_r: PolyElement<K> = leading_element_in_first(&r);
+        n -= 1;
+        let mut shift: Monomial = vec![0; ring.ngens];
+        shift[0] = (dr - dg) as u32;
+        q = q.mul(&lc_g).add(&lc_r.mul_monom(&shift));
+        r = r.mul(&lc_g).sub(&g.mul(&lc_r).mul_monom(&shift));
+        let previous: i64 = dr;
+        dr = r.degree_in(0);
+        if dr < dg {
+            break;
+        }
+        if dr >= previous {
+            return Err(polys_error(
+                PolysErrorKind::PolynomialDivisionFailed,
+                format!("the pseudo-division of {} by {} does not end", f, g),
+            ));
+        }
+    }
+    let c: PolyElement<K> = lc_g.pow(n as u64);
+    Ok((q.mul(&c), r.mul(&c)))
 }
 
 type ExElement = PolyElement<ExpressionDomain>;
@@ -1760,6 +1839,21 @@ impl Poly {
             ));
         }
         self.converted(domain)
+    }
+
+    /// The free symbols of the generators and of the coefficients
+    /// (`free_symbols`).
+    pub fn free_symbols(&self) -> std::collections::BTreeSet<Basic> {
+        let mut symbols: std::collections::BTreeSet<Basic> = std::collections::BTreeSet::new();
+        for e in self.gens.iter().chain(&self.domain.params) {
+            symbols.extend(e.free_symbols());
+        }
+        if let Some(ex) = &self.ex {
+            for c in ex.terms.values() {
+                symbols.extend(c.free_symbols());
+            }
+        }
+        symbols
     }
 
     /// The terms of a polynomial of the ring which is free of the
@@ -2584,10 +2678,29 @@ impl Poly {
         !self.rep.terms.is_empty() && rat_is_negative(&self.rep.LC())
     }
 
-    /// Division with remainder of univariate polynomials over `QQ`
-    /// (`div`; a polynomial domain only by a divisor with a numerical
-    /// leading coefficient).
+    /// Division with remainder (SymPy's `div(auto=True)`): over `QQ` when the
+    /// coefficients are integers; over a polynomial domain `ZZ[a]` over itself
+    /// when the leading coefficient of the divisor is a number, over the
+    /// fraction field `ZZ(a)` otherwise, the results brought back to `ZZ[a]`
+    /// when they are polynomials there (`div`).
+    ///
+    /// In several generators the division is SymPy's recursive one
+    /// (`dmp_ff_div`): in the first generator, each leading coefficient divided
+    /// in the same way in the others, stopping at the first which is not
+    /// divisible; [`reduced`] is the division algorithm of a monomial order.
+    /// With parameters the quotient and the remainder are computed over the
+    /// field of rational functions in them: they are the answer for the values
+    /// of the parameters at which no leading coefficient met vanishes (the
+    /// generic answer, as SymPy's); [`div_by_cases`] gives the others.
     pub fn div(&self, other: &Poly) -> PolyResult<(Poly, Poly)> {
+        self.div_auto(other, true)
+    }
+
+    /// [`Poly::div`]; with `auto` false a domain which is not a field (`ZZ`,
+    /// `ZZ[a]`, `QQ[a]`) is kept: the division stops at the first leading
+    /// coefficient which that of the divisor does not divide exactly there
+    /// (SymPy's `dmp_rr_div`), fraction-free (`div(other, auto)`).
+    pub fn div_auto(&self, other: &Poly, auto: bool) -> PolyResult<(Poly, Poly)> {
         let (a, b) = self.unified(other)?;
         if b.is_zero() {
             return Err(crate::error::zero_division("polynomial division by zero"));
@@ -2599,6 +2712,9 @@ impl Poly {
         if let (Some(ea), Some(eb)) = (&a.alg, &b.alg) {
             let (q, r) = recursive_division(&ea.terms, &eb.terms, &ea.ring.domain)?;
             return Ok((a.with_alg(ea.ring.from_dict(q)), a.with_alg(ea.ring.from_dict(r))));
+        }
+        if !auto && a.den.is_none() && (a.domain.integral || !a.domain.params.is_empty()) {
+            return a.ring_division(&b);
         }
         if a.gens.len() > 1 {
             return a.div_multivariate(&b);
@@ -2626,6 +2742,92 @@ impl Poly {
         let (q, r) = super::densearith::dup_div(&a.univariate_rational()?, &b.univariate_rational()?, &QQ)?;
         let integral: bool = a.domain.integral && q.iter().chain(&r).all(|c| c.is_int());
         Ok((a.from_univariate(&q, integral), a.from_univariate(&r, integral)))
+    }
+
+    // PORTED FROM SYMPY: sympy/polys/densearith.py:dmp_rr_div (SymPy's div(auto=False)) (SymPy 1.14)
+    /// The division over `ZZ`, `ZZ[params]` or `QQ[params]` itself: recursive in
+    /// the generators and then in the parameters (a leading coefficient in
+    /// `ZZ[params]` divides another exactly when the recursive division in the
+    /// parameters leaves no remainder), the constants divided in `ZZ` only when
+    /// the division is exact (`_ring_division`).
+    fn ring_division(&self, b: &Poly) -> PolyResult<(Poly, Poly)> {
+        let ring = &self.rep.ring;
+        let (q, r) = if self.domain.integral {
+            let (q, r) = recursive_division(
+                &integer_numerators(&self.rep.terms),
+                &integer_numerators(&b.rep.terms),
+                &ZZ,
+            )?;
+            (to_rational_terms(&q), to_rational_terms(&r))
+        } else {
+            recursive_division(&self.rep.terms, &b.rep.terms, &QQ)?
+        };
+        Ok((
+            self.same_ring(ring.from_dict(q), None),
+            self.same_ring(ring.from_dict(r), None),
+        ))
+    }
+
+    // PORTED FROM SYMPY: sympy/polys/polytools.py:Poly.pdiv, sympy/polys/densearith.py:dmp_pdiv (SymPy 1.14)
+    /// The pseudo-division in the first generator (SymPy's `Poly.pdiv`): `(q,
+    /// r)` with `lc(g)**(m - n + 1)*f = q*g + r` and `deg(r) < n`, where `m` and
+    /// `n` are the degrees of `f` and `g` in the first generator and `lc(g)` is
+    /// the leading coefficient of `g` in it (a polynomial in the other
+    /// generators); `(0, f)` when `m < n`. Fraction-free: no coefficient is
+    /// divided, the results stay in the domain (`ZZ`, `ZZ[a]`), and they hold for
+    /// every value of the parameters. Over a fraction field `f = P/D`, `g = B/E`
+    /// they are those of the numerators divided by `E**(m - n)*D` and `E**(m - n
+    /// + 1)*D` (`pdiv`).
+    pub fn pdiv(&self, other: &Poly) -> PolyResult<(Poly, Poly)> {
+        let (a, b) = self.unified(other)?;
+        if b.is_zero() {
+            return Err(crate::error::zero_division("polynomial division by zero"));
+        }
+        if let (Some(ea), Some(eb)) = (&a.ex, &b.ex) {
+            let (q, r) = pseudo_division(ea, eb)?;
+            return Ok((a.with_ex(q), a.with_ex(r)));
+        }
+        if let (Some(ea), Some(eb)) = (&a.alg, &b.alg) {
+            let (q, r) = pseudo_division(ea, eb)?;
+            return Ok((a.with_alg(q), a.with_alg(r)));
+        }
+        let (q, r) = pseudo_division(&a.rep, &b.rep)?;
+        if a.den.is_none() {
+            return Ok((a.same_ring(q, None), a.same_ring(r, None)));
+        }
+        let n: i64 = a.degree(0)? - b.degree(0)? + 1;
+        if n <= 0 {
+            return Ok((a.fraction(&q, &q.ring.one(), Some(&a.domain))?, a));
+        }
+        // lc(B/E)**n*P/D = q*B/E + r with q = Q/(E**(n - 1)*D), r = R/(E**n*D)
+        let n: u64 = n as u64;
+        Ok((
+            a.fraction(&q, &b.den().pow(n - 1).mul(&a.den()), Some(&a.domain))?,
+            a.fraction(&r, &b.den().pow(n).mul(&a.den()), Some(&a.domain))?,
+        ))
+    }
+
+    /// The pseudo-remainder ([`Poly::pdiv`]) (`prem`).
+    pub fn prem(&self, other: &Poly) -> PolyResult<Poly> {
+        Ok(self.pdiv(other)?.1)
+    }
+
+    /// The pseudo-quotient ([`Poly::pdiv`]) (`pquo`).
+    pub fn pquo(&self, other: &Poly) -> PolyResult<Poly> {
+        Ok(self.pdiv(other)?.0)
+    }
+
+    /// The pseudo-quotient when the pseudo-remainder is zero
+    /// ([`Poly::pdiv`]), `ExactQuotientFailed` otherwise (`pexquo`).
+    pub fn pexquo(&self, other: &Poly) -> PolyResult<Poly> {
+        let (q, r) = self.pdiv(other)?;
+        if !r.is_zero() {
+            return Err(polys_error(
+                PolysErrorKind::ExactQuotientFailed,
+                format!("{} does not divide {}", other.to_str()?, self.to_str()?),
+            ));
+        }
+        Ok(q)
     }
 
     /// Division in several variables, recursive in them as SymPy's
@@ -2810,6 +3012,16 @@ impl Poly {
     /// The remainder of the division (`rem`).
     pub fn rem(&self, other: &Poly) -> PolyResult<Poly> {
         Ok(self.div(other)?.1)
+    }
+
+    /// The quotient of [`Poly::div_auto`] (`quo(other, auto)`).
+    pub fn quo_auto(&self, other: &Poly, auto: bool) -> PolyResult<Poly> {
+        Ok(self.div_auto(other, auto)?.0)
+    }
+
+    /// The remainder of [`Poly::div_auto`] (`rem(other, auto)`).
+    pub fn rem_auto(&self, other: &Poly, auto: bool) -> PolyResult<Poly> {
+        Ok(self.div_auto(other, auto)?.1)
     }
 
     pub fn exquo(&self, other: &Poly) -> PolyResult<Poly> {
@@ -4157,6 +4369,996 @@ pub fn resultant_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic>
 pub fn discriminant_expr(f: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
     let _evaluating = crate::core::parameters::evaluating();
     either_expr(Poly::new(f, gens)?.discriminant()?)
+}
+
+// ---------------------------------------------------------------------
+// division: div, the pseudo-division, reduced and groebner
+
+impl PolyOrExpr {
+    /// The expression of an argument (`_as_plain`).
+    pub(crate) fn plain(&self) -> PolyResult<Basic> {
+        match self {
+            PolyOrExpr::Poly(p) => p.as_expr(),
+            PolyOrExpr::Expr(e) => Ok(e.clone()),
+        }
+    }
+}
+
+/// The polynomials in the same generators over one domain (SymPy's
+/// `parallel_poly_from_expr`): in the generators given, in those of the
+/// polynomials when all are [`Poly`], otherwise in those of all the
+/// expressions together (`ComputationFailed` when there are none); over the
+/// domain named by `domain`, or the one of all the coefficients
+/// (`_parallel_polys`).
+pub(crate) fn parallel_polys(
+    exprs: &[PolyOrExpr],
+    gens: &[Basic],
+    domain: Option<&str>,
+    name: &str,
+) -> PolyResult<Vec<Poly>> {
+    let all_polys: Option<Vec<Poly>> = exprs
+        .iter()
+        .map(|f| match f {
+            PolyOrExpr::Poly(p) => Some(p.clone()),
+            PolyOrExpr::Expr(_) => None,
+        })
+        .collect();
+    let polys: Vec<Poly> = if !gens.is_empty() {
+        exprs
+            .iter()
+            .map(|f| match f {
+                PolyOrExpr::Poly(p) => p.with_gens(gens),
+                PolyOrExpr::Expr(e) => Poly::new(e, gens),
+            })
+            .collect::<PolyResult<_>>()?
+    } else if let (false, Some(polys)) = (exprs.is_empty(), all_polys) {
+        polys
+    } else {
+        let plain: Vec<Basic> = exprs.iter().map(PolyOrExpr::plain).collect::<PolyResult<_>>()?;
+        let (_, generators) = decompose_without_gens_many(&plain, true)?;
+        if generators.is_empty() {
+            let shown: Vec<String> = plain.iter().map(|e| e.to_string()).collect();
+            return Err(computation_failed(format!(
+                "{}({}) failed without generators",
+                name,
+                shown.join(", ")
+            )));
+        }
+        plain
+            .iter()
+            .map(|e| Poly::new(e, &generators))
+            .collect::<PolyResult<_>>()?
+    };
+    let Some(first) = polys.first() else {
+        return Ok(Vec::new());
+    };
+    let mut common: Poly = first.clone();
+    for p in &polys[1..] {
+        common = common.unified(p)?.0;
+    }
+    let polys: Vec<Poly> = polys
+        .iter()
+        .map(|p| Ok(common.unified(p)?.1))
+        .collect::<PolyResult<_>>()?;
+    let Some(domain) = domain else {
+        return Ok(polys);
+    };
+    let symbols: std::collections::BTreeSet<Basic> = polys.iter().flat_map(Poly::free_symbols).collect();
+    let target: PolyDomain = parse_domain(domain, &symbols.into_iter().collect::<Vec<Basic>>())?;
+    polys.iter().map(|p| p.set_domain(&target)).collect()
+}
+
+fn computation_failed(message: String) -> PolyError {
+    polys_error(PolysErrorKind::ComputationFailed, message)
+}
+
+/// The cases are those of the fraction field of the parameters:
+/// `OptionError` for the options `domain` and `auto`
+/// (`_no_options_with_cases`).
+fn no_options_with_cases(domain: Option<&str>, auto: Option<bool>) -> PolyResult<()> {
+    if domain.is_some() || auto.is_some() {
+        return Err(option_error(
+            "the options 'domain' and 'auto' do not go with cases=True".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// SymPy's option `auto`: a ring goes to its fraction field unless
+/// `auto=False` or a domain is named (`_auto`).
+fn auto_option(auto: Option<bool>, domain: Option<&str>) -> bool {
+    auto.unwrap_or(domain.is_none())
+}
+
+/// The two polynomials of a division.
+fn parallel_pair(
+    f: &PolyOrExpr,
+    g: &PolyOrExpr,
+    gens: &[Basic],
+    domain: Option<&str>,
+    name: &str,
+) -> PolyResult<(Poly, Poly)> {
+    let mut polys: Vec<Poly> = parallel_polys(&[f.clone(), g.clone()], gens, domain, name)?;
+    let second: Poly = polys.remove(1);
+    Ok((polys.remove(0), second))
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:div (SymPy 1.14)
+/// The quotient and the remainder of `f` divided by `g` ([`Poly::div`]), as
+/// expressions: SymPy's `div`, which gives polynomials when `f` and `g` are
+/// `Poly` (here the method [`Poly::div`] does: one return type). The generators
+/// are those given, those of a `Poly` argument, or all those of `f` and `g`;
+/// over a ring (`ZZ`, `ZZ[a]`) the division is over its fraction field, the
+/// results brought back to the ring when they are in it, unless `auto` is false
+/// or a domain is named (the division in the ring, SymPy's `dmp_rr_div`). With
+/// parameters the answer is the generic one (it holds where no leading
+/// coefficient met vanishes); [`div_by_cases`] gives all of them (`div`).
+pub fn div(
+    f: &PolyOrExpr,
+    g: &PolyOrExpr,
+    gens: &[Basic],
+    domain: Option<&str>,
+    auto: Option<bool>,
+) -> PolyResult<(Basic, Basic)> {
+    let _evaluating = crate::core::parameters::evaluating();
+    let (pf, pg) = parallel_pair(f, g, gens, domain, "div")?;
+    let (q, r) = pf.div_auto(&pg, auto_option(auto, domain))?;
+    Ok((q.as_expr()?, r.as_expr()?))
+}
+
+/// The quotient and the remainder for all the values of the parameters
+/// ([`super::divisioncases::division_cases`]) (`div(..., cases=True)`).
+pub fn div_by_cases(
+    f: &PolyOrExpr,
+    g: &PolyOrExpr,
+    gens: &[Basic],
+    domain: Option<&str>,
+    auto: Option<bool>,
+) -> PolyResult<super::divisioncases::Cases<(Basic, Basic)>> {
+    let _evaluating = crate::core::parameters::evaluating();
+    no_options_with_cases(domain, auto)?;
+    super::divisioncases::division_cases(f, g, gens)
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:quo (SymPy 1.14)
+/// The quotient of [`div`] (`quo`).
+pub fn quo(
+    f: &PolyOrExpr,
+    g: &PolyOrExpr,
+    gens: &[Basic],
+    domain: Option<&str>,
+    auto: Option<bool>,
+) -> PolyResult<Basic> {
+    Ok(div(f, g, gens, domain, auto)?.0)
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:rem (SymPy 1.14)
+/// The remainder of [`div`] (`rem`).
+pub fn rem(
+    f: &PolyOrExpr,
+    g: &PolyOrExpr,
+    gens: &[Basic],
+    domain: Option<&str>,
+    auto: Option<bool>,
+) -> PolyResult<Basic> {
+    Ok(div(f, g, gens, domain, auto)?.1)
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:exquo (SymPy 1.14)
+/// The exact quotient of `f` by `g` ([`Poly::exquo`]), `ExactQuotientFailed`
+/// when `g` does not divide `f` (`exquo`).
+pub fn exquo(f: &PolyOrExpr, g: &PolyOrExpr, gens: &[Basic], domain: Option<&str>) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
+    let (pf, pg) = parallel_pair(f, g, gens, domain, "exquo")?;
+    pf.exquo(&pg)?.as_expr()
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:pdiv (SymPy 1.14)
+/// The pseudo-quotient and the pseudo-remainder in the first generator
+/// ([`Poly::pdiv`]), as expressions: fraction-free, they hold for every value of
+/// the parameters (`pdiv`).
+pub fn pdiv(f: &PolyOrExpr, g: &PolyOrExpr, gens: &[Basic], domain: Option<&str>) -> PolyResult<(Basic, Basic)> {
+    let _evaluating = crate::core::parameters::evaluating();
+    let (pf, pg) = parallel_pair(f, g, gens, domain, "pdiv")?;
+    let (q, r) = pf.pdiv(&pg)?;
+    Ok((q.as_expr()?, r.as_expr()?))
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:prem (SymPy 1.14)
+/// The pseudo-remainder of [`pdiv`] (`prem`).
+pub fn prem(f: &PolyOrExpr, g: &PolyOrExpr, gens: &[Basic], domain: Option<&str>) -> PolyResult<Basic> {
+    Ok(pdiv(f, g, gens, domain)?.1)
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:pquo (SymPy 1.14)
+/// The pseudo-quotient of [`pdiv`] (`pquo`).
+pub fn pquo(f: &PolyOrExpr, g: &PolyOrExpr, gens: &[Basic], domain: Option<&str>) -> PolyResult<Basic> {
+    Ok(pdiv(f, g, gens, domain)?.0)
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:pexquo (SymPy 1.14)
+/// The pseudo-quotient of [`pdiv`] when the pseudo-remainder is zero,
+/// `ExactQuotientFailed` otherwise (`pexquo`).
+pub fn pexquo(f: &PolyOrExpr, g: &PolyOrExpr, gens: &[Basic], domain: Option<&str>) -> PolyResult<Basic> {
+    let _evaluating = crate::core::parameters::evaluating();
+    let (pf, pg) = parallel_pair(f, g, gens, domain, "pexquo")?;
+    pf.pexquo(&pg)?.as_expr()
+}
+
+/// The polynomials of one domain as elements of a polynomial ring over a field
+/// (the domain, or its fraction field) with a monomial order: `image` and
+/// `preimage` (a polynomial over the field of the domain) (`_FieldImage`).
+pub(crate) trait FieldImage {
+    type Field: Domain;
+
+    fn ring(&self) -> &Arc<PolyRing<Self::Field>>;
+
+    fn image(&self, p: &Poly) -> PolyResult<PolyElement<Self::Field>>;
+
+    fn preimage(&self, e: &PolyElement<Self::Field>) -> PolyResult<Poly>;
+}
+
+/// `ZZ` and `QQ`: the polynomials over `QQ` (`_rational_image`).
+struct RationalImage {
+    ring: Arc<PolyRing<RationalField>>,
+    plain: Arc<PolyRing<RationalField>>,
+    gens: Vec<Basic>,
+}
+
+impl RationalImage {
+    fn new(template: &Poly, order: &MonomialOrder) -> PolyResult<RationalImage> {
+        let names: Vec<String> = internal_names(template.gens.len(), 0);
+        Ok(RationalImage {
+            ring: PolyRing::new(QQ, names.clone(), order.clone())?,
+            plain: rational_ring(names),
+            gens: template.gens.clone(),
+        })
+    }
+}
+
+impl FieldImage for RationalImage {
+    type Field = RationalField;
+
+    fn ring(&self) -> &Arc<PolyRing<RationalField>> {
+        &self.ring
+    }
+
+    fn image(&self, p: &Poly) -> PolyResult<PolyElement<RationalField>> {
+        Ok(self.ring.from_dict(p.rep.terms.clone()))
+    }
+
+    fn preimage(&self, e: &PolyElement<RationalField>) -> PolyResult<Poly> {
+        Ok(Poly::new_rep(
+            self.plain.from_dict(e.terms.clone()),
+            self.gens.clone(),
+            PolyDomain::new(false, Vec::new(), false),
+            None,
+        ))
+    }
+}
+
+/// A rational function of the parameters.
+pub(crate) type ParamFraction = super::domains::sparsefractionfield::SparseFracElement<RationalField>;
+
+/// The field of the rational functions of the parameters.
+pub(crate) type ParamField = super::domains::sparsefractionfield::SparseFractionField<RationalField>;
+
+/// The field of the rational functions in `k` parameters (`QQ(_p0, ...)`).
+pub(crate) fn param_field(k: usize) -> ParamField {
+    ParamField::new(SparsePolynomialRing::sympy(QQ, internal_names(0, k)))
+}
+
+/// `ZZ[a]`, `QQ[a]`, `ZZ(a)`, `QQ(a)`: the polynomials over the field of
+/// rational functions `QQ(a)` (or over `field`, a domain with the same elements:
+/// the one of [`super::divisioncases`] which records the zero tests), brought
+/// back over the fraction field of the domain with a common denominator
+/// (`_rational_function_image`).
+pub(crate) struct RationalFunctionImage<F: Domain<Elem = ParamFraction>> {
+    ring: Arc<PolyRing<F>>,
+    fractions: ParamField,
+    plain: Arc<PolyRing<RationalField>>,
+    gens: Vec<Basic>,
+    fraction_domain: PolyDomain,
+}
+
+impl<F: Domain<Elem = ParamFraction>> RationalFunctionImage<F> {
+    pub(crate) fn new(template: &Poly, order: &MonomialOrder, field: F) -> PolyResult<RationalFunctionImage<F>> {
+        let (n, k): (usize, usize) = (template.gens.len(), template.domain.params.len());
+        Ok(RationalFunctionImage {
+            ring: PolyRing::new(field, internal_names(n, 0), order.clone())?,
+            fractions: param_field(k),
+            plain: rational_ring(internal_names(n, k)),
+            gens: template.gens.clone(),
+            fraction_domain: template.domain.to_field(),
+        })
+    }
+}
+
+impl<F: Domain<Elem = ParamFraction>> FieldImage for RationalFunctionImage<F> {
+    type Field = F;
+
+    fn ring(&self) -> &Arc<PolyRing<F>> {
+        &self.ring
+    }
+
+    fn image(&self, p: &Poly) -> PolyResult<PolyElement<F>> {
+        let r: &Arc<PolyRing<RationalField>> = &self.fractions.ring.ring;
+        let den: PolyElement<RationalField> = r.from_dict(p.param_terms(&p.den()));
+        let mut terms: Terms<ParamFraction> = Terms::new();
+        for (m, c) in p.split() {
+            terms.insert(m, self.fractions.new_element(&r.from_dict(c), &den)?);
+        }
+        Ok(self.ring.from_dict(terms))
+    }
+
+    fn preimage(&self, e: &PolyElement<F>) -> PolyResult<Poly> {
+        let r: &SparsePolynomialRing<RationalField> = &self.fractions.ring;
+        let mut common: PolyElement<RationalField> = r.one();
+        for c in e.terms.values() {
+            common = r.lcm(&common, &c.denom);
+        }
+        let mut terms: Terms<Rat> = Terms::new();
+        for (m, c) in &e.terms {
+            for (pm, v) in c.numer.mul(&common.exquo(&c.denom)?).terms {
+                let mut key: Monomial = m.clone();
+                key.extend(pm);
+                terms.insert(key, v);
+            }
+        }
+        let den_terms: Terms<Rat> = common
+            .terms
+            .into_iter()
+            .map(|(pm, v)| {
+                let mut key: Monomial = vec![0; self.gens.len()];
+                key.extend(pm);
+                (key, v)
+            })
+            .collect();
+        let (p, q) = reduce_fraction(&self.plain.from_dict(terms), &self.plain.from_dict(den_terms))?;
+        Ok(Poly::new_rep(
+            p,
+            self.gens.clone(),
+            self.fraction_domain.clone(),
+            Some(q),
+        ))
+    }
+}
+
+/// `EX`: the polynomials over the expression domain (`_ex_image`).
+struct ExImage {
+    ring: Arc<PolyRing<ExpressionDomain>>,
+    gens: Vec<Basic>,
+}
+
+impl ExImage {
+    fn new(template: &Poly, order: &MonomialOrder) -> PolyResult<ExImage> {
+        Ok(ExImage {
+            ring: PolyRing::new(EX, internal_names(template.gens.len(), 0), order.clone())?,
+            gens: template.gens.clone(),
+        })
+    }
+}
+
+impl FieldImage for ExImage {
+    type Field = ExpressionDomain;
+
+    fn ring(&self) -> &Arc<PolyRing<ExpressionDomain>> {
+        &self.ring
+    }
+
+    fn image(&self, p: &Poly) -> PolyResult<ExElement> {
+        Ok(self.ring.from_dict(p.ex_rep()?.terms))
+    }
+
+    fn preimage(&self, e: &ExElement) -> PolyResult<Poly> {
+        Ok(Poly::new_ex(
+            ex_ring(self.gens.len()).from_dict(e.terms.clone()),
+            self.gens.clone(),
+        ))
+    }
+}
+
+/// A number field `QQ<alpha>`: the polynomials over it (`_algebraic_image`).
+struct AlgebraicImage {
+    ring: Arc<PolyRing<AlgebraicField>>,
+    gens: Vec<Basic>,
+    domain: PolyDomain,
+}
+
+impl AlgebraicImage {
+    fn new(template: &Poly, field: &AlgebraicField, order: &MonomialOrder) -> PolyResult<AlgebraicImage> {
+        Ok(AlgebraicImage {
+            ring: PolyRing::new(field.clone(), internal_names(template.gens.len(), 0), order.clone())?,
+            gens: template.gens.clone(),
+            domain: template.domain.clone(),
+        })
+    }
+}
+
+impl FieldImage for AlgebraicImage {
+    type Field = AlgebraicField;
+
+    fn ring(&self) -> &Arc<PolyRing<AlgebraicField>> {
+        &self.ring
+    }
+
+    fn image(&self, p: &Poly) -> PolyResult<ExtPoly> {
+        Ok(self.ring.from_dict(p.alg_rep()?.terms.clone()))
+    }
+
+    fn preimage(&self, e: &ExtPoly) -> PolyResult<Poly> {
+        Ok(Poly::new_alg(
+            alg_ring(&self.ring.domain, self.gens.len()).from_dict(e.terms.clone()),
+            self.gens.clone(),
+            self.domain.clone(),
+        ))
+    }
+}
+
+/// A computation on polynomials of one domain, generic in their
+/// [`FieldImage`].
+trait OverField {
+    type Answer;
+
+    fn run<I: FieldImage>(&self, image: &I) -> PolyResult<Self::Answer>;
+}
+
+/// The computation over the image of the domain of `template`.
+fn over_field<C: OverField>(template: &Poly, order: &MonomialOrder, computation: &C) -> PolyResult<C::Answer> {
+    if template.ex.is_some() {
+        computation.run(&ExImage::new(template, order)?)
+    } else if let Some(alg) = &template.alg {
+        computation.run(&AlgebraicImage::new(template, &alg.ring.domain, order)?)
+    } else if !template.domain.params.is_empty() {
+        let field: ParamField = param_field(template.domain.params.len());
+        computation.run(&RationalFunctionImage::new(template, order, field)?)
+    } else {
+        computation.run(&RationalImage::new(template, order)?)
+    }
+}
+
+/// The division algorithm over the field (`_reduced_in`).
+struct ReducedIn<'a> {
+    f: &'a Poly,
+    divisors: &'a [Poly],
+}
+
+impl OverField for ReducedIn<'_> {
+    type Answer = (Vec<Poly>, Poly);
+
+    fn run<I: FieldImage>(&self, image: &I) -> PolyResult<(Vec<Poly>, Poly)> {
+        let divisors: Vec<PolyElement<I::Field>> = self
+            .divisors
+            .iter()
+            .map(|g| image.image(g))
+            .collect::<PolyResult<_>>()?;
+        let (quotients, remainder) = image.image(self.f)?.div(&divisors)?;
+        Ok((
+            quotients.iter().map(|q| image.preimage(q)).collect::<PolyResult<_>>()?,
+            image.preimage(&remainder)?,
+        ))
+    }
+}
+
+// PORTED FROM SYMPY: sympy/polys/rings.py:PolyElement.div (a ring: the term division when exact only) (SymPy 1.14)
+/// The division algorithm of `order` over a ring which is not a field: a term
+/// is divided by the first divisor whose leading term divides it, the
+/// coefficients included (SymPy's `PolyElement.div` over `ZZ` or `ZZ[a]`);
+/// otherwise it goes to the remainder (`_ring_reduction`).
+fn ring_reduction<K: Domain>(
+    f: Division<K>,
+    divisors: &[Division<K>],
+    k: &K,
+    order: &MonomialOrder,
+) -> PolyResult<(Vec<Division<K>>, Division<K>)> {
+    let largest = |p: &Division<K>| -> Option<Monomial> { p.keys().max_by(|a, b| order.cmp(a, b)).cloned() };
+    let leading: Vec<Monomial> = divisors
+        .iter()
+        .map(|g| largest(g).expect("a nonzero divisor"))
+        .collect();
+    let mut quotients: Vec<Division<K>> = divisors.iter().map(|_| BTreeMap::new()).collect();
+    let mut remainder: Division<K> = BTreeMap::new();
+    let mut p: Division<K> = f;
+    while let Some(m) = largest(&p) {
+        crate::timeout::check()?;
+        let c: K::Elem = p[&m].clone();
+        let mut divided: bool = false;
+        for (i, g) in divisors.iter().enumerate() {
+            let lm: &Monomial = &leading[i];
+            if !monomial_divides(lm, &m) {
+                continue;
+            }
+            let q_coefficient: K::Elem = match k.exquo(&c, &g[lm]) {
+                Ok(q) => q,
+                Err(PolyError::Value(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            let q_monomial: Monomial = monomial_div(&m, lm)?;
+            let before: K::Elem = quotients[i].remove(&q_monomial).unwrap_or_else(|| k.zero());
+            quotients[i].insert(q_monomial.clone(), k.add(&before, &q_coefficient));
+            for (mg, cg) in g {
+                let place: Monomial = monomial_mul(mg, &q_monomial);
+                let old: K::Elem = p.remove(&place).unwrap_or_else(|| k.zero());
+                let value: K::Elem = k.sub(&old, &k.mul(cg, &q_coefficient));
+                if !k.is_zero(&value) {
+                    p.insert(place, value);
+                }
+            }
+            divided = true;
+            break;
+        }
+        if !divided {
+            p.remove(&m);
+            remainder.insert(m, c);
+        }
+    }
+    Ok((quotients, remainder))
+}
+
+/// [`ring_reduction`] over `ZZ`, `ZZ[a]` or `QQ[a]`: the coefficients in the
+/// ring of the parameters (`ZZ[a]`, `QQ[a]`) or in `ZZ` (`_ring_reduced`).
+fn ring_reduced(f: &Poly, divisors: &[Poly], order: &MonomialOrder) -> PolyResult<(Vec<Poly>, Poly)> {
+    let plain = &f.rep.ring;
+    if f.domain.params.is_empty() {
+        let given: Vec<Terms<Int>> = divisors.iter().map(|g| integer_numerators(&g.rep.terms)).collect();
+        let (q, r) = ring_reduction(integer_numerators(&f.rep.terms), &given, &ZZ, order)?;
+        let poly = |t: &Terms<Int>| f.same_ring(plain.from_dict(to_rational_terms(t)), None);
+        return Ok((q.iter().map(poly).collect(), poly(&r)));
+    }
+    let names: Vec<String> = internal_names(0, f.domain.params.len());
+    let joined = |terms: BTreeMap<Monomial, Terms<Rat>>| -> Poly {
+        let mut all: Terms<Rat> = Terms::new();
+        for (m, c) in terms {
+            for (pm, v) in c {
+                let mut key: Monomial = m.clone();
+                key.extend(pm);
+                all.insert(key, v);
+            }
+        }
+        f.same_ring(plain.from_dict(all), None)
+    };
+    if f.domain.integral {
+        let z = integer_ring(names);
+        let over = |p: &Poly| -> BTreeMap<Monomial, PolyElement<IntegerRing>> {
+            p.split()
+                .into_iter()
+                .map(|(m, c)| (m, z.ring.from_dict(integer_numerators(&c))))
+                .collect()
+        };
+        let back = |t: BTreeMap<Monomial, PolyElement<IntegerRing>>| -> Poly {
+            joined(t.into_iter().map(|(m, c)| (m, to_rational_terms(&c.terms))).collect())
+        };
+        let given: Vec<BTreeMap<Monomial, PolyElement<IntegerRing>>> = divisors.iter().map(over).collect();
+        let (q, r) = ring_reduction(over(f), &given, &z, order)?;
+        return Ok((q.into_iter().map(back).collect(), back(r)));
+    }
+    let ring: SparsePolynomialRing<RationalField> = SparsePolynomialRing::sympy(QQ, names);
+    let over = |p: &Poly| -> BTreeMap<Monomial, PolyElement<RationalField>> {
+        p.split()
+            .into_iter()
+            .map(|(m, c)| (m, ring.ring.from_dict(c)))
+            .collect()
+    };
+    let back = |t: BTreeMap<Monomial, PolyElement<RationalField>>| -> Poly {
+        joined(t.into_iter().map(|(m, c)| (m, c.terms)).collect())
+    };
+    let given: Vec<BTreeMap<Monomial, PolyElement<RationalField>>> = divisors.iter().map(over).collect();
+    let (q, r) = ring_reduction(over(f), &given, &ring, order)?;
+    Ok((q.into_iter().map(back).collect(), back(r)))
+}
+
+/// The polynomials over the ring `domain` (`ZZ`, `ZZ[a]`, `QQ[a]`), `None` when
+/// one of them is not over it (SymPy's `to_ring` of them all)
+/// (`_retracted_all`).
+fn retracted_all(polys: &[Poly], domain: &PolyDomain) -> PolyResult<Option<Vec<Poly>>> {
+    let mut found: Vec<Poly> = Vec::new();
+    for p in polys {
+        if p.ex.is_some() || p.alg.is_some() {
+            return Ok(None);
+        }
+        if domain.params.is_empty() {
+            if domain.integral && p.rep.terms.values().any(|c| !c.is_int()) {
+                return Ok(None);
+            }
+            found.push(Poly::new_rep(p.rep.clone(), p.gens.clone(), domain.clone(), None));
+            continue;
+        }
+        let Some(retracted) = p.retracted(domain)? else {
+            return Ok(None);
+        };
+        found.push(retracted);
+    }
+    Ok(Some(found))
+}
+
+/// Whether the domain is a ring which is not a field: `ZZ`, `ZZ[a]`, `QQ[a]`
+/// (`_is_ring`).
+fn is_ring(domain: &PolyDomain) -> bool {
+    !domain.ex && domain.algebraic.is_none() && !domain.fraction && (domain.integral || !domain.params.is_empty())
+}
+
+/// SymPy's `reduced` on polynomials of one domain: the division algorithm over
+/// its field (the results brought back to a ring when they are all in it), or
+/// over the ring itself with `auto` false (`_reduced_polys`).
+fn reduced_polys(f: &Poly, divisors: &[Poly], order: &MonomialOrder, auto: bool) -> PolyResult<(Vec<Poly>, Poly)> {
+    if divisors.iter().any(Poly::is_zero) {
+        return Err(crate::error::zero_division("polynomial division"));
+    }
+    let ring: bool = is_ring(&f.domain);
+    if ring && !auto {
+        return ring_reduced(f, divisors, order);
+    }
+    let (quotients, remainder) = over_field(f, order, &ReducedIn { f, divisors })?;
+    if ring {
+        let mut all: Vec<Poly> = quotients.clone();
+        all.push(remainder.clone());
+        if let Some(mut retracted) = retracted_all(&all, &f.domain)? {
+            let last: Poly = retracted.pop().expect("the remainder");
+            return Ok((retracted, last));
+        }
+    }
+    Ok((quotients, remainder))
+}
+
+/// The quotients and the remainder of a reduction as expressions.
+fn reduction_exprs((quotients, remainder): (Vec<Poly>, Poly)) -> PolyResult<(Vec<Basic>, Basic)> {
+    Ok((
+        quotients.iter().map(Poly::as_expr).collect::<PolyResult<_>>()?,
+        remainder.as_expr()?,
+    ))
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:reduced (SymPy 1.14)
+/// The reduction of `f` modulo the polynomials `divisors` (SymPy's `reduced`):
+/// `(Q, r)` with `f = sum(q*g for q, g in zip(Q, G)) + r`, no term of `r`
+/// divisible by the leading term of an element of `G` in the monomial `order`.
+/// The division algorithm: the leading term of what is left is divided by the
+/// leading term of the first `g` whose leading monomial divides it, or goes to
+/// the remainder.
+///
+/// Over a ring (`ZZ`, `ZZ[a]`) the division is over its fraction field, the
+/// results brought back to the ring when they all are in it, unless `auto` is
+/// false or a domain is named: the division in the ring (a term is divided only
+/// when its coefficient is divisible there). With parameters the answer is the
+/// generic one: it holds where no leading coefficient of `G` in the order
+/// vanishes (and the coefficients are defined), as SymPy's;
+/// [`reduced_by_cases`] gives the others. The reduction of `0` has the quotients
+/// `0` (SymPy returns an empty list), and the answers are expressions also for
+/// `Poly` arguments (SymPy's are then `Poly`: one return type) (`reduced`).
+pub fn reduced(
+    f: &PolyOrExpr,
+    divisors: &[PolyOrExpr],
+    gens: &[Basic],
+    order: &MonomialOrder,
+    domain: Option<&str>,
+    auto: Option<bool>,
+) -> PolyResult<(Vec<Basic>, Basic)> {
+    let _evaluating = crate::core::parameters::evaluating();
+    let mut given: Vec<PolyOrExpr> = vec![f.clone()];
+    given.extend_from_slice(divisors);
+    let polys: Vec<Poly> = parallel_polys(&given, gens, domain, "reduced")?;
+    reduction_exprs(reduced_polys(&polys[0], &polys[1..], order, auto_option(auto, domain))?)
+}
+
+/// The reduction for all the values of the parameters
+/// ([`super::divisioncases::reduction_cases`]) (`reduced(..., cases=True)`).
+pub fn reduced_by_cases(
+    f: &PolyOrExpr,
+    divisors: &[PolyOrExpr],
+    gens: &[Basic],
+    order: &MonomialOrder,
+    domain: Option<&str>,
+    auto: Option<bool>,
+) -> PolyResult<super::divisioncases::Cases<(Vec<Basic>, Basic)>> {
+    let _evaluating = crate::core::parameters::evaluating();
+    no_options_with_cases(domain, auto)?;
+    super::divisioncases::reduction_cases(f, divisors, gens, order)
+}
+
+/// The Gröbner basis over the field (`_groebner_in`).
+struct GroebnerIn<'a> {
+    polys: &'a [Poly],
+}
+
+impl OverField for GroebnerIn<'_> {
+    type Answer = Vec<Poly>;
+
+    fn run<I: FieldImage>(&self, image: &I) -> PolyResult<Vec<Poly>> {
+        let given: Vec<PolyElement<I::Field>> = self
+            .polys
+            .iter()
+            .filter(|p| !p.is_zero())
+            .map(|p| image.image(p))
+            .collect::<PolyResult<_>>()?;
+        let basis: Vec<PolyElement<I::Field>> = super::ideals::groebner(&given, image.ring())?;
+        basis.iter().map(|g| image.preimage(g)).collect()
+    }
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:Poly.clear_denoms (as GroebnerBasis._new uses it) (SymPy 1.14)
+/// A monic element of a Gröbner basis over the field of a ring `domain` brought
+/// back to it, as SymPy's `clear_denoms`: over `ZZ` and `ZZ[a]` the primitive
+/// polynomial with a positive leading coefficient, over `QQ[a]` the one whose
+/// leading coefficient is the monic lcm of the denominators (`_cleared`).
+fn cleared(p: &Poly, domain: &PolyDomain) -> PolyResult<Poly> {
+    let rep: PolyElement<RationalField> = if domain.params.is_empty() {
+        p.rep.mul_ground(&rat_from_int(&denominators_lcm(&p.rep)))
+    } else if domain.integral {
+        p.rep.clone()
+    } else {
+        p.rep.exquo_ground(&p.den().LC())?
+    };
+    Ok(Poly::new_rep(rep, p.gens.clone(), domain.clone(), None))
+}
+
+/// The reduced Gröbner basis (monic) over the field of the domain of the
+/// polynomials (`_field_basis`).
+fn field_basis(polys: &[Poly], order: &MonomialOrder) -> PolyResult<Vec<Poly>> {
+    match polys.iter().find(|p| !p.is_zero()) {
+        None => Ok(Vec::new()),
+        Some(f) => over_field(f, order, &GroebnerIn { polys }),
+    }
+}
+
+/// The reduced Gröbner basis of SymPy's `groebner` over `domain`: monic over a
+/// field, fraction-free over a ring ([`cleared`]) (`_basis_over`).
+fn basis_over(polys: &[Poly], order: &MonomialOrder, domain: &PolyDomain) -> PolyResult<Vec<Poly>> {
+    let basis: Vec<Poly> = field_basis(polys, order)?;
+    if is_ring(domain) {
+        return basis.iter().map(|g| cleared(g, domain)).collect();
+    }
+    Ok(basis)
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:GroebnerBasis (SymPy 1.14)
+/// A reduced Gröbner basis (SymPy's `GroebnerBasis`): the polynomials, their
+/// generators, the domain and the monomial order, built by [`groebner`].
+///
+/// The basis is computed over the field of the domain, where it is monic; over a
+/// ring (`ZZ`, `ZZ[a]`, `QQ[a]`) each element is then brought back to it
+/// fraction-free, as SymPy's: over `ZZ` and `ZZ[a]` the primitive polynomial with
+/// a positive leading coefficient, over `QQ[a]` the polynomial whose leading
+/// coefficient is the monic lcm of the denominators. With parameters the basis is
+/// the generic one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroebnerBasis {
+    pub polys: Vec<Poly>,
+    pub gens: Vec<Basic>,
+    pub domain: PolyDomain,
+    pub order: MonomialOrder,
+}
+
+impl GroebnerBasis {
+    /// The elements as expressions (`exprs`, the iteration).
+    pub fn exprs(&self) -> PolyResult<Vec<Basic>> {
+        self.polys.iter().map(Poly::as_expr).collect()
+    }
+
+    /// The number of elements (`len`).
+    pub fn len(&self) -> usize {
+        self.polys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.polys.is_empty()
+    }
+
+    /// Whether the elements are those of the list (`basis == [...]`).
+    pub fn equals_list(&self, others: &[PolyOrExpr]) -> PolyResult<bool> {
+        if others.len() != self.polys.len() {
+            return Ok(false);
+        }
+        for (o, p) in others.iter().zip(&self.polys) {
+            let same: bool = match o {
+                PolyOrExpr::Poly(q) => q == p,
+                PolyOrExpr::Expr(e) => *e == p.as_expr()?,
+            };
+            if !same {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // PORTED FROM SYMPY: sympy/printing/str.py:StrPrinter._print_GroebnerBasis, StrPrinter._print_Add (SymPy 1.14)
+    /// SymPy's form: the terms of each element in the monomial order of the
+    /// basis, each term printed in the printing order (a coefficient `2 - 4*a` as
+    /// SymPy writes it) (`__str__`).
+    pub fn to_str(&self) -> PolyResult<String> {
+        use crate::core::printing::{printed_terms, sstr, PrintOrder};
+        let mut elements: Vec<String> = Vec::new();
+        for e in self.exprs()? {
+            if !e.is_add() {
+                elements.push(sstr(&e));
+                continue;
+            }
+            let order: PrintOrder = PrintOrder::parse(Some(&self.order.to_string()))?;
+            let mut text: String = String::new();
+            for (i, term) in printed_terms(e.args(), order).iter().enumerate() {
+                let t: String = sstr(term);
+                let (sign, rest): (&str, &str) = match t.strip_prefix('-') {
+                    Some(rest) => ("-", rest),
+                    None => ("+", &t),
+                };
+                if i > 0 {
+                    text.push_str(&format!(" {} ", sign));
+                } else if sign == "-" {
+                    text.push('-');
+                }
+                text.push_str(rest);
+            }
+            elements.push(text);
+        }
+        let gens: Vec<String> = self.gens.iter().map(|g| g.to_string()).collect();
+        Ok(format!(
+            "GroebnerBasis([{}], {}, domain='{}', order='{}')",
+            elements.join(", "),
+            gens.join(", "),
+            self.domain.name(),
+            self.order
+        ))
+    }
+
+    /// The largest monomial of `p` in the order of the basis.
+    fn leading_monomial(&self, p: &Poly) -> PolyResult<Monomial> {
+        p.terms()?
+            .into_iter()
+            .map(|(m, _)| m)
+            .max_by(|a, b| self.order.cmp(a, b))
+            .ok_or_else(|| value_error("the leading monomial of zero".to_string()))
+    }
+
+    /// Whether the ideal has finitely many zeros: every generator has a pure
+    /// power among the leading monomials (SymPy's `is_zero_dimensional`).
+    pub fn is_zero_dimensional(&self) -> PolyResult<bool> {
+        let mut seen: Vec<bool> = vec![false; self.gens.len()];
+        for p in &self.polys {
+            let m: Monomial = self.leading_monomial(p)?;
+            let mut present = m.iter().enumerate().filter(|(_, e)| **e != 0);
+            if let (Some((i, _)), None) = (present.next(), present.next()) {
+                seen[i] = true;
+            }
+        }
+        Ok(seen.iter().all(|s| *s))
+    }
+
+    /// The reduction of `expr` modulo the basis ([`reduced`] in the order of the
+    /// basis): `(Q, r)`, `r` the normal form (`reduce`).
+    pub fn reduce(&self, expr: &PolyOrExpr, auto: bool) -> PolyResult<(Vec<Basic>, Basic)> {
+        let mut given: Vec<PolyOrExpr> = vec![expr.clone()];
+        given.extend(self.polys.iter().cloned().map(PolyOrExpr::Poly));
+        let polys: Vec<Poly> = parallel_polys(&given, &self.gens, None, "reduce")?;
+        reduction_exprs(reduced_polys(&polys[0], &polys[1..], &self.order, auto)?)
+    }
+
+    /// Whether `poly` is in the ideal: its normal form is zero (`contains`).
+    pub fn contains(&self, poly: &PolyOrExpr) -> PolyResult<bool> {
+        Ok(self.reduce(poly, true)?.1 == Basic::zero())
+    }
+
+    /// The reduced Gröbner basis of the same zero-dimensional ideal for another
+    /// `order` (SymPy's `fglm`: `NotImplementedError` for an ideal of positive
+    /// dimension), by [`super::fglm::fglm`] (`fglm`).
+    pub fn fglm(&self, order: &MonomialOrder) -> PolyResult<GroebnerBasis> {
+        if *order == self.order {
+            return Ok(self.clone());
+        }
+        if !self.is_zero_dimensional()? {
+            return Err(PolyError::NotImplemented(
+                "Cannot convert Groebner bases of ideals with positive dimension".to_string(),
+            ));
+        }
+        let conversion = FglmIn {
+            polys: &self.polys,
+            target: order,
+        };
+        let mut basis: Vec<Poly> = over_field(&self.polys[0], &self.order, &conversion)?;
+        if is_ring(&self.domain) {
+            basis = basis
+                .iter()
+                .map(|g| cleared(g, &self.domain))
+                .collect::<PolyResult<_>>()?;
+        }
+        Ok(GroebnerBasis {
+            polys: basis,
+            gens: self.gens.clone(),
+            domain: self.domain.clone(),
+            order: order.clone(),
+        })
+    }
+}
+
+/// The change of order over the field (`_fglm_in`, `_fglm_polys`).
+struct FglmIn<'a> {
+    polys: &'a [Poly],
+    target: &'a MonomialOrder,
+}
+
+impl OverField for FglmIn<'_> {
+    type Answer = Vec<Poly>;
+
+    fn run<I: FieldImage>(&self, image: &I) -> PolyResult<Vec<Poly>> {
+        let basis: Vec<PolyElement<I::Field>> = self
+            .polys
+            .iter()
+            .map(|p| image.image(p)?.monic())
+            .collect::<PolyResult<_>>()?;
+        super::fglm::fglm(&basis, image.ring(), self.target)?
+            .iter()
+            .map(|g| image.preimage(g))
+            .collect()
+    }
+}
+
+/// The setting `groebner_algorithm` for the option `method` (`configure`).
+fn with_method(method: Option<&str>) -> PolyResult<Option<crate::settings::Configured>> {
+    method
+        .map(|name| {
+            crate::settings::configure(&crate::settings::Changes {
+                groebner_algorithm: Some(name.to_string()),
+                ..Default::default()
+            })
+        })
+        .transpose()
+}
+
+// PORTED FROM SYMPY: sympy/polys/polytools.py:groebner (SymPy 1.14)
+/// The reduced Gröbner basis of the ideal generated by `polys` (SymPy's
+/// `groebner`), in the monomial `order`, computed by F4 or, with the `method`
+/// `buchberger`, Buchberger's algorithm ([`super::ideals::groebner`]).
+///
+/// Over a field (`QQ`, `ZZ(a)`, `QQ(a)`, `EX`) the basis is monic. Over a ring
+/// (`ZZ`, `ZZ[a]`, `QQ[a]`) it is computed over its fraction field and brought
+/// back to the ring fraction-free, as SymPy's `clear_denoms`: over `ZZ` and
+/// `ZZ[a]` each element is primitive with a positive leading coefficient, over
+/// `QQ[a]` its leading coefficient is the monic lcm of the denominators. With
+/// parameters the basis is the generic one, the reduced Gröbner basis over the
+/// field of rational functions in them: it specialises to the reduced Gröbner
+/// basis of the specialised polynomials except at the zeros of finitely many
+/// polynomials in the parameters (a leading coefficient, a pivot of the
+/// computation); [`groebner_by_cases`] gives the bases there (`groebner`).
+pub fn groebner(
+    polys: &[PolyOrExpr],
+    gens: &[Basic],
+    order: &MonomialOrder,
+    domain: Option<&str>,
+    method: Option<&str>,
+) -> PolyResult<GroebnerBasis> {
+    let _evaluating = crate::core::parameters::evaluating();
+    let polys: Vec<Poly> = parallel_polys(polys, gens, domain, "groebner")?;
+    let Some(first) = polys.first() else {
+        if gens.is_empty() {
+            return Err(computation_failed("groebner() failed without generators".to_string()));
+        }
+        return Ok(GroebnerBasis {
+            polys: Vec::new(),
+            gens: gens.to_vec(),
+            domain: PolyDomain::new(true, Vec::new(), false),
+            order: order.clone(),
+        });
+    };
+    let _configured = with_method(method)?;
+    Ok(GroebnerBasis {
+        polys: basis_over(&polys, order, &first.domain)?,
+        gens: first.gens.clone(),
+        domain: first.domain.clone(),
+        order: order.clone(),
+    })
+}
+
+/// The bases for all the values of the parameters
+/// ([`super::divisioncases::groebner_cases`]) (`groebner(..., cases=True)`).
+pub fn groebner_by_cases(
+    polys: &[PolyOrExpr],
+    gens: &[Basic],
+    order: &MonomialOrder,
+    domain: Option<&str>,
+    method: Option<&str>,
+) -> PolyResult<super::divisioncases::Cases<GroebnerBasis>> {
+    let _evaluating = crate::core::parameters::evaluating();
+    no_options_with_cases(domain, None)?;
+    let _configured = with_method(method)?;
+    super::divisioncases::groebner_cases(polys, gens, order)
 }
 
 /// SymPy's `sring` of several expressions without generators, the

@@ -79,6 +79,18 @@ create_exception!(
     BasePolynomialError,
     "polys.polyerrors.OptionError"
 );
+create_exception!(
+    polyerrors,
+    ComputationFailed,
+    BasePolynomialError,
+    "polys.polyerrors.ComputationFailed"
+);
+create_exception!(
+    polyerrors,
+    PolynomialDivisionFailed,
+    BasePolynomialError,
+    "polys.polyerrors.PolynomialDivisionFailed"
+);
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py: Python<'_> = m.py();
@@ -94,6 +106,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("NotAlgebraic", py.get_type::<NotAlgebraic>())?;
     m.add("NotWellOriented", py.get_type::<NotWellOriented>())?;
     m.add("OptionError", py.get_type::<OptionError>())?;
+    m.add("ComputationFailed", py.get_type::<ComputationFailed>())?;
+    m.add("PolynomialDivisionFailed", py.get_type::<PolynomialDivisionFailed>())?;
 
     Ok(())
 }
@@ -112,5 +126,7 @@ pub fn polys_error(kind: sympy_extras_core::error::PolysErrorKind, message: Stri
         K::NotAlgebraic => NotAlgebraic::new_err(message),
         K::NotWellOriented => NotWellOriented::new_err(message),
         K::OptionError => OptionError::new_err(message),
+        K::ComputationFailed => ComputationFailed::new_err(message),
+        K::PolynomialDivisionFailed => PolynomialDivisionFailed::new_err(message),
     }
 }
