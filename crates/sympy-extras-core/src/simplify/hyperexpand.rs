@@ -1916,7 +1916,9 @@ fn hyperexpand_hyper(
         return Ok(int(1));
     }
     let entire_basis: Option<(Basic, Basic)> = entire_basis_of(z)?;
-    let z: Basic = crate::functions::elementary::polar::polarify(z, false, false)?.0;
+    // (the numerical coefficient lifted as one number: -I*x was x*exp_polar(3*I*pi/2), its factors lifted one by
+    // one, and elliptic_k of it had no numerical value, sympy/sympy#32178 HG3)
+    let z: Basic = crate::functions::elementary::polar::polarify(&lifted(z)?, false, false)?.0;
     let rewrite: Rewrite = if rewrite == Rewrite::Default {
         Rewrite::NonRepSmall
     } else {
@@ -1971,8 +1973,18 @@ fn hyperexpand_hyper(
         let r: Basic = m2(&closed_form(&c, &b)?, premult)?;
         let (p, q) = func_.sizes();
         if p == q + 1 && unpolarify(&z)? == int(1) {
-            if let Some(at_one) = value_at_one(&rewrite_with(&r, rewrite)?, &z0)? {
+            let rewritten: Basic = rewrite_with(&r, rewrite)?;
+            if let Some(at_one) = value_at_one(&rewritten, &z0)? {
                 return Ok(at_one);
+            }
+            if func_.ap.iter().chain(&func_.bq).all(crate::core::assumptions::is_number) {
+                // (the closed form at the ordinary 1, where it is finite: substituted at the polar 1, its terms
+                // (1 - exp_polar(0))*HyperRep_power1(-1/2, exp_polar(0)) were 0*zoo, and the value of the
+                // convergent hyper((3, -1/2, -1/2), (1/2, 2), 1) was nan, not 5*pi/8, sympy/sympy#32178 HH2)
+                let there: Basic = subs(&rewritten, &z0, &int(1))?;
+                if !has_infinity(&there) && is(&there, Predicate::finite) != Some(false) {
+                    return Ok(there);
+                }
             }
         }
         rewrite_with(&subs(&r, &z0, &z)?, rewrite)
@@ -2401,8 +2413,82 @@ fn continued_beyond_the_disc(e: &Basic) -> bool {
     })
 }
 
+/// `z` on the Riemann surface of the logarithm: its numerical factors lifted together, as
+/// one number on its principal sheet (`-I*x` is `exp_polar(-I*pi/2)*x`, `-2` is
+/// `2*exp_polar(I*pi)`), its polar factors (`exp_polar(I*pi)`, `polar_lift(b)**2`) kept as
+/// they are, its other factors (symbols, taken as polar) unchanged (`_lifted`).
+///
+/// Not SymPy's, which multiplies or inverts the ordinary argument first and makes the
+/// factors polar one by one later: `exp_polar(I*pi)*I` was lifted to `exp_polar(-I*pi/2)`,
+/// `-I*x` to `x*exp_polar(3*I*pi/2)` and `1/(-x)` to `exp_polar(I*pi)/x`, the sheet of `arg z
+/// = -pi` (sympy/sympy#32178 HG1-HG3).
+fn lifted(z: &Basic) -> R {
+    let factors: Vec<Basic> = crate::core::expr::factors_of(z);
+    let (numbers, rest): (Vec<Basic>, Vec<Basic>) = factors
+        .into_iter()
+        .partition(|f| crate::core::assumptions::is_number(f) && !yes(f, Predicate::polar));
+    if numbers.is_empty() {
+        return Ok(z.clone());
+    }
+    let number: Basic = mul_all(&numbers)?;
+    if yes(&number, Predicate::positive) {
+        return Ok(z.clone());
+    }
+    let mut all: Vec<Basic> = vec![crate::functions::elementary::polar::polar_lift(&number)?];
+    all.extend(rest);
+    mul_all(&all)
+}
+
+/// Whether the lifted argument `z` of a Meijer G-function is inside the sector `|arg z| <
+/// delta*pi` in which its Mellin-Barnes integral converges, where both of Slater's
+/// expansions are its analytic continuation; true for an argument with symbols (taken for
+/// polar numbers of any argument, as in SymPy) (`_in_the_sector`).
+fn in_the_sector(z: &Basic, delta: &Basic) -> PolyResult<bool> {
+    if !z.free_symbols().is_empty() || !crate::core::assumptions::is_number(z) {
+        return Ok(true);
+    }
+    let angle: Basic =
+        crate::functions::elementary::complexes::abs_(&crate::functions::elementary::polar::unbranched_argument(z)?)?;
+    let inside: Basic = crate::core::relational::lt(&angle, &m2(delta, &Basic::pi())?)?;
+    Ok(inside != crate::core::logic::false_())
+}
+
+/// Whether `z` is a number times integer powers of symbols (`-x`, `x**2/4`, `1/x`)
+/// (`_monomial`).
+fn is_monomial(z: &Basic) -> bool {
+    crate::core::expr::factors_of(z).iter().all(|f| {
+        crate::core::assumptions::is_number(f)
+            || f.is_symbol()
+            || (f.is_pow() && f.args()[0].is_symbol() && is_integer_node(&f.args()[1]))
+    })
+}
+
 fn meijergexpand(func0: &GFunction, z0: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option<&Basic>) -> R {
     let collection = meijer_collection()?;
+    let (mut into, mut back): (Repl, Repl) = (Vec::new(), Vec::new());
+    for s in z0.free_symbols() {
+        if s.is_symbol() && yes(&s, Predicate::negative) {
+            let name: String = crate::core::symbol::name_key(&s);
+            let p: Basic = crate::core::symbol::Dummy::new(&name, &[(Predicate::positive, true)]).0;
+            into.push((s.clone(), neg(&p)?));
+            back.push((p, neg(&s)?));
+        }
+    }
+    if !into.is_empty() {
+        // a symbol known to be negative is -p with a positive p, of argument pi: the symbols are taken for polar
+        // numbers on the way, of argument 0 (the bug: hyperexpand(meijerg((1,), (), (-5/3,), (), zn)) for a
+        // negative zn was (1 + 1/zn)**(5/3)*gamma(-5/3), the complex conjugate for -1 < zn < 0,
+        // sympy/sympy#32178 HG8)
+        let list = |v: &[Basic]| v.iter().map(|e| replaced(e, &into)).collect::<PolyResult<Vec<Basic>>>();
+        let moved: GFunction = GFunction::new(
+            &list(&func0.an)?,
+            &list(&func0.ap)?,
+            &list(&func0.bm)?,
+            &list(&func0.bq)?,
+        )?;
+        let result: Basic = meijergexpand(&moved, &replaced(z0, &into)?, allow_hyper, rewrite, place)?;
+        return replaced(&result, &back);
+    }
     let rewrite: Option<Rewrite> = if rewrite == Rewrite::Default {
         None
     } else {
@@ -2422,18 +2508,14 @@ fn meijergexpand(func0: &GFunction, z0: &Basic, allow_hyper: bool, rewrite: Rewr
         return powdenest_polar(&subs(&r, &z, z0)?);
     }
     let t: Basic = dummy("t");
-    // a negative z has the argument pi, and 1/z the argument -pi: as plain
-    // numbers, multiplied by the polar number -1, they had another one, and
-    // the value was the complex conjugate (as in SymPy: hyperexpand(meijerg((),
-    // (), (1/3,), (), -7/10)), which is z**(1/3)*exp(-z))
-    let (mut direct, mut inverse): (Basic, Basic) = (z0.clone(), d2(&int(1), z0)?);
-    if crate::core::assumptions::is_number(z0) && yes(z0, Predicate::negative) {
-        use crate::functions::elementary::polar::exp_polar;
-        let turn: Basic = m2(&Basic::imaginary_unit(), &Basic::pi())?;
-        let size: Basic = neg(z0)?;
-        direct = m2(&exp_polar(&turn)?, &size)?;
-        inverse = d2(&exp_polar(&neg(&turn)?)?, &size)?;
-    }
+    // the argument lifted once, before it is multiplied by the polar -1 of Slater's series or inverted: a
+    // negative z has the argument pi, and 1/z the argument -pi; -I*z has -pi/2 (as plain numbers, multiplied
+    // by the polar number -1, they had another one, and the value was the complex conjugate, as in SymPy:
+    // hyperexpand(meijerg((), (), (1/3,), (), -7/10)), which is z**(1/3)*exp(-z); a polar number such as
+    // 2*exp_polar(I*pi) is not negative: it was taken for one and lifted once more, to the sheet 3*pi,
+    // sympy/sympy#32178 HG1-HG3, HG6)
+    let direct: Basic = lifted(z0)?;
+    let inverse: Basic = d2(&int(1), &direct)?;
     let (slater1, cond1) = do_slater(&func_.an, &func_.bm, &func_.ap, &func_.bq, &z, &direct, &ops, &t)?;
     let tr = |params: &[Basic]| -> PolyResult<Vec<Basic>> { params.iter().map(|x| s2(&int(1), x)).collect() };
     let inverse_t: Basic = d2(&int(1), &t)?;
@@ -2474,20 +2556,46 @@ fn meijergexpand(func0: &GFunction, z0: &Basic, allow_hyper: bool, rewrite: Rewr
     // never the Python False), so SymPy drops the condition and gives 0 for
     // the divergent G(1) = meijerg(((), (1/2,)), ((0,), ()), 1): here it is
     // tested (issue #25)
-    let nu_condition = || -> PolyResult<bool> {
-        let r: Basic = crate::core::relational::lt(&crate::functions::elementary::complexes::re(&nu)?, &int(-1))?;
-        Ok(r != crate::core::logic::false_())
-    };
-    if gt0(&delta)? || (delta == int(0) && full_ap == full_bq && nu_condition()? && polar(z0)? == polar(&int(1))?) {
+    // (a number on the boundary of the sector |arg z| < delta*pi, or beyond it, is not reached by the
+    // continuation of the series which diverges there: the expansion at infinity of
+    // meijerg((-1/2,), (0, 1/2), (0, -2, 1), (), z), delta = 1, put elliptic_k(5/2) on its cut at z = -2/5
+    // and gave the complex conjugate of the value, sympy/sympy#32178 HG8; there the series which converges
+    // is the one to use. On the unit circle neither converges and the continuation stays: its functions
+    // of z or 1/z are at points of modulus 1, not on their cuts)
+    let by_continuation: bool = gt0(&delta)?;
+    let off_the_sector: bool = by_continuation && !in_the_sector(&direct, &delta)?;
+    let mut continuous: Condition = Condition::Decided(false);
+    if delta == int(0) && full_ap == full_bq && polar(z0)? == polar(&int(1))? {
+        continuous = Condition::of(crate::core::relational::lt(
+            &crate::functions::elementary::complexes::re(&nu)?,
+            &int(-1),
+        )?);
+    }
+    if by_continuation || !continuous.is_false() {
         // (not when the expansion has a function pFq with p = q + 1 left whose
         // argument is not a number in the closed unit disc: it has no polar
         // argument, and its continuation outside the disc may take the other
         // boundary value of its cut, sympy/sympy#23494)
-        if !cond1.is_false() && !continued_beyond_the_disc(&slater1) {
-            cond1 = Condition::Decided(true);
+        // (a condition re(nu) < -1 which is not decided is the condition of the value: it was taken as
+        // satisfied, and hyperexpand(meijerg((), (a,), (0,), (), 1)) was 0 for every a, sympy/sympy#32178 HG5)
+        let valid: Condition = if by_continuation {
+            Condition::Decided(true)
+        } else {
+            continuous
+        };
+        let modulus: Basic = crate::functions::elementary::complexes::abs_(&direct)?;
+        let holds = |relation: Basic| relation == crate::core::logic::true_();
+        if !cond1.is_false()
+            && !continued_beyond_the_disc(&slater1)
+            && !(off_the_sector && holds(crate::core::relational::gt(&modulus, &int(1))?))
+        {
+            cond1 = valid.clone();
         }
-        if !cond2.is_false() && !continued_beyond_the_disc(&slater2) {
-            cond2 = Condition::Decided(true);
+        if !cond2.is_false()
+            && !continued_beyond_the_disc(&slater2)
+            && !(off_the_sector && holds(crate::core::relational::lt(&modulus, &int(1))?))
+        {
+            cond2 = valid;
         }
     }
     let choose = |c: &Condition| {
@@ -2524,7 +2632,13 @@ fn meijergexpand(func0: &GFunction, z0: &Basic, allow_hyper: bool, rewrite: Rewr
             crate::core::function::count_ops(e)?,
         ))
     };
-    let (w1, w2) = (weight(&slater1, &cond1)?, weight(&slater2, &cond2)?);
+    let (mut w1, mut w2) = (weight(&slater1, &cond1)?, weight(&slater2, &cond2)?);
+    let (mut slater1, mut slater2): (Basic, Basic) = (slater1, slater2);
+    if matches!(cond1, Condition::Open(_)) && cond1 == cond2 && w2 < w1 {
+        // (one condition for both, re(nu) < -1 of HG5: the simpler value first, 0 rather than 0**(a - 1)/gamma(a))
+        std::mem::swap(&mut slater1, &mut slater2);
+        std::mem::swap(&mut w1, &mut w2);
+    }
     let best = w1.min(w2);
     if best.0 < 0 || (best.0 == 0 && best.1 <= 1) {
         return Ok(if w1 < w2 { slater1 } else { slater2 });
@@ -2606,8 +2720,9 @@ fn cut_off_the_sheet(node: &Basic, symbols: &std::collections::BTreeSet<Basic>) 
 
 /// The sample values `re + I*im` of a symbol which may be complex: on rays of
 /// different arguments, so that the sheets of the powers `x**k` (`k <= 12`) of
-/// every sector are met.
-const COMPLEX_SAMPLES: [((i64, i64), (i64, i64)); 8] = [
+/// every sector are met (and real ones: `(1/x)**(-1/3)` and `x**(1/3)` differ on the
+/// negative axis only, sympy/sympy#32178 HH1).
+const COMPLEX_SAMPLES: [((i64, i64), (i64, i64)); 11] = [
     ((-7, 5), (1, 7)),
     ((3, 5), (1, 7)),
     ((1, 2), (3, 5)),
@@ -2616,6 +2731,9 @@ const COMPLEX_SAMPLES: [((i64, i64), (i64, i64)); 8] = [
     ((2, 5), (-3, 5)),
     ((1, 10), (9, 10)),
     ((-9, 10), (-1, 3)),
+    ((-2, 5), (0, 1)),
+    ((-5, 2), (0, 1)),
+    ((3, 7), (0, 1)),
 ];
 
 /// The sample values of a real symbol.
@@ -3020,6 +3138,56 @@ fn with_opaque_parameters(expand_node: &dyn Fn(&Basic, &Basic, &Basic) -> R, ap:
     Ok(value)
 }
 
+/// The parameter tuples with their floats replaced by the rational numbers they stand for
+/// (`nsimplify`: `1.0` is 1, `1.1` is `11/10`) and the largest precision of those floats, in
+/// digits; `None` without floats (`_rational_parameters`).
+fn rational_parameters(ap: &Basic, bq: &Basic) -> PolyResult<Option<(Basic, Basic, usize)>> {
+    let mut exact: HashMap<Basic, Basic> = HashMap::new();
+    let mut digits: usize = 0;
+    for f in ap.preorder().into_iter().chain(bq.preorder()) {
+        let (Some(value), Some(precision)) = (f.exact_value(), f.float_precision()) else {
+            continue;
+        };
+        digits = digits.max(crate::core::float::prec_to_dps(precision).max(1) as usize);
+        if exact.contains_key(&f) {
+            continue;
+        }
+        let simple: Basic = super::nsimplify::nsimplify(&f, &[], None, false, Some(true), "base10")?;
+        let simple: Basic = if simple.as_rational().is_some() {
+            simple
+        } else {
+            Basic::from_rational(value)
+        };
+        exact.insert(f, simple);
+    }
+    if exact.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((ap.xreplace(&exact), bq.xreplace(&exact), digits)))
+}
+
+/// The expansion of a function whose parameters had floats, for the rational parameters
+/// `exact` ([`rational_parameters`]), with its numbers evaluated to the precision of the
+/// floats; `unexpanded` where the function is not expanded (`_with_float_parameters`).
+///
+/// Not SymPy's, which compares a float parameter with the exact parameter of a formula of
+/// the table, `Float(2.0) != 2`, and shifted it past it: `ValueError: Cannot decrement unit
+/// lower index.` for `hyperexpand(meijerg((1.0, 1.0), (), (1.0,), (0.0,), z))`; here
+/// `hyper((1, 1.0), (2,), z)` was `nan` (sympy/sympy#32178 HG12).
+fn with_float_parameters(
+    expand_node: &dyn Fn(&Basic, &Basic, &Basic) -> R,
+    exact: &(Basic, Basic, usize),
+    z: &Basic,
+    unexpanded: &Basic,
+) -> R {
+    let (ap, bq, digits) = exact;
+    let value: Basic = with_opaque_parameters(expand_node, ap, bq, z)?;
+    if value.preorder().iter().any(|n| matches!(n.head(), Head::Hyper | Head::MeijerG)) {
+        return Ok(unexpanded.clone());
+    }
+    crate::core::evalf::evalf(&value, *digits, &[])
+}
+
 /// `hyper` and `meijerg` expanded in named special functions
 /// (`hyperexpand`).
 ///
@@ -3037,6 +3205,16 @@ fn with_opaque_parameters(expand_node: &dyn Fn(&Basic, &Basic, &Basic) -> R, ap:
 /// it has neither, the function stays, also with `allow_hyper`: Slater's sum is
 /// refused when one of its series diverges at its argument
 /// ([`divergent_series`]).
+///
+/// An argument of `hyper` which is not a monomial (`1 - x**2`) is expanded as a whole first
+/// (`sqrt(x**2)`, not `x`). The argument of a Meijer G-function is lifted to the Riemann
+/// surface of the logarithm once, its numbers as one number on its principal sheet (`-I*x`
+/// is `exp_polar(-I*pi/2)*x`), a negative symbol with the argument `pi`; a number on the edge
+/// `|arg z| = delta*pi` of the sector of a function with `p = q`, or beyond it, has only the
+/// series which converges there (both on the unit circle); the condition `re(nu) < -1` of the
+/// value at 1, when not decided, is kept in a `Piecewise`. Float parameters are expanded as
+/// the rationals they stand for, the result evaluated to their precision (all in
+/// `docs/conventions.md`, sympy/sympy#32178).
 pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option<&Basic>) -> R {
     let _evaluating = crate::core::parameters::evaluating();
     let expand_hyper = |ap: &Basic, bq: &Basic, z: &Basic| -> R {
@@ -3048,27 +3226,40 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
             // not SymPy's oo: the series is undefined (sympy/sympy#30708)
             return crate::functions::special::hyper::hyper(ap.args(), bq.args(), z);
         }
-        let expanded: Basic = hyperexpand_hyper(&function, z, &[], None, &int(1), &int(0), rewrite)?;
-        if branched(z, &expanded) {
-            // (not SymPy's, which polarifies the symbols of the argument: z = x**2 is polar_lift(x)**2, on the sheet
-            // 2*arg(x), and the expansion z**(1 - a)*exp(z)*lowergamma(a - 1, z) of hyper((1,), (a,), z) became x**(2
-            // - 2*a)*exp(x**2)*lowergamma(a - 1, x**2), whose power is on another sheet than the incomplete gamma
-            // function: of the wrong sign at x = -1, a = 1/2. The argument is expanded as a whole, on the principal
-            // sheet, unless the two expansions agree at sample points)
-            // (a numerical factor stays in the argument: the expansion of hyper((2/3,), (5/3,), -w) is
-            // 2*w**(-2/3)*lowergamma(2/3, w)/3, of w = x**6 too, where that of w = -x**6 has exp_polar)
+        // (not SymPy's, which polarifies the symbols of the argument: z = x**2 is polar_lift(x)**2, on the sheet
+        // 2*arg(x), and the expansion z**(1 - a)*exp(z)*lowergamma(a - 1, z) of hyper((1,), (a,), z) became x**(2
+        // - 2*a)*exp(x**2)*lowergamma(a - 1, x**2), whose power is on another sheet than the incomplete gamma
+        // function: of the wrong sign at x = -1, a = 1/2. The argument is expanded as a whole, on the principal
+        // sheet, unless the two expansions agree at sample points)
+        // (a numerical factor stays in the argument: the expansion of hyper((2/3,), (5/3,), -w) is
+        // 2*w**(-2/3)*lowergamma(2/3, w)/3, of w = x**6 too, where that of w = -x**6 has exp_polar)
+        let expansion = |argument: &Basic| -> R {
+            hyperexpand_hyper(&function, argument, &[], None, &int(1), &int(0), rewrite)
+        };
+        let whole_argument = || -> R {
             let w: Basic = crate::core::symbol::Dummy::new("z", &[]).0;
             let (factor, rest) = crate::core::expr::as_coeff_mul(z);
-            let argument: Basic = m2(&factor, &w)?;
-            let whole: Basic = subs(
-                &hyperexpand_hyper(&function, &argument, &[], None, &int(1), &int(0), rewrite)?,
-                &w,
-                &rest,
-            )?;
-            // (the same expression either way when the two expansions are one: no numerical comparison)
-            if whole != expanded && !same_values(&expanded, &whole)? {
+            subs(&expansion(&m2(&factor, &w)?)?, &w, &rest)
+        };
+        let (expanded, whole): (Basic, Basic) = if is_monomial(z) {
+            let expanded: Basic = expansion(z)?;
+            if !branched(z, &expanded) {
+                return Ok(expanded);
+            }
+            (expanded, whole_argument()?)
+        } else {
+            // (an argument which is not a monomial, 1 - x**2, x/(x - 1), is expanded as a whole first: the
+            // expansion with polar symbols may have no branched power left to show that its sheet was wrong,
+            // sqrt(x**2) became x, and hyperexpand(hyper((-1/2,), (), 1 - x**2)) was x, sympy/sympy#32178 HH1)
+            let whole: Basic = whole_argument()?;
+            if !branched(z, &whole) {
                 return Ok(whole);
             }
+            (expansion(z)?, whole)
+        };
+        // (the same expression either way when the two expansions are one: no numerical comparison)
+        if whole != expanded && !same_values(&expanded, &whole)? {
+            return Ok(whole);
         }
         Ok(expanded)
     };
@@ -3110,29 +3301,30 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
     // raised through hyper((1, d + 1, d + 1), (d, d + 2, d + 2), 1) with d
     // a Dummy known to be zero (a lower parameter 0: no such function).
     let refused = |e: &PolyError| crate::core::series::caught(e, true, true, false, false);
-    let e: Basic =
-        crate::core::function::replace_where(
-            f,
-            &|n| matches!(n.head(), Head::Hyper),
-            &|n| match with_opaque_parameters(&expand_hyper, &n.args()[0], &n.args()[1], &n.args()[2]) {
-                Err(err) if refused(&err) => {
-                    let (ap, bq, z) = hyper_parts(n);
-                    crate::functions::special::hyper::hyper(&ap, &bq, &z)
-                }
-                other => other,
-            },
-        )?;
-    crate::core::function::replace_where(
-        &e,
-        &|n| matches!(n.head(), Head::MeijerG),
-        &|n| match with_opaque_parameters(&expand_meijer, &n.args()[0], &n.args()[1], &n.args()[2]) {
-            Err(err) if refused(&err) => {
-                let [an, aother, bm, bother] = crate::functions::special::hyper::meijerg_lists(n);
-                crate::functions::special::hyper::meijerg(an, aother, bm, bother, &n.args()[2])
-            }
+    let expand = |expand_node: &dyn Fn(&Basic, &Basic, &Basic) -> R, n: &Basic, unexpanded: &Basic| -> R {
+        let (ap, bq, z) = (&n.args()[0], &n.args()[1], &n.args()[2]);
+        let found: R = match rational_parameters(ap, bq)? {
+            Some(exact) => with_float_parameters(expand_node, &exact, z, unexpanded),
+            None => with_opaque_parameters(expand_node, ap, bq, z),
+        };
+        match found {
+            Err(err) if refused(&err) => Ok(unexpanded.clone()),
             other => other,
-        },
-    )
+        }
+    };
+    let e: Basic = crate::core::function::replace_where(f, &|n| matches!(n.head(), Head::Hyper), &|n| {
+        let (ap, bq, z) = hyper_parts(n);
+        expand(
+            &expand_hyper,
+            n,
+            &crate::functions::special::hyper::hyper(&ap, &bq, &z)?,
+        )
+    })?;
+    crate::core::function::replace_where(&e, &|n| matches!(n.head(), Head::MeijerG), &|n| {
+        let [an, aother, bm, bother] = crate::functions::special::hyper::meijerg_lists(n);
+        let unexpanded: Basic = crate::functions::special::hyper::meijerg(an, aother, bm, bother, &n.args()[2])?;
+        expand(&expand_meijer, n, &unexpanded)
+    })
 }
 
 #[cfg(test)]

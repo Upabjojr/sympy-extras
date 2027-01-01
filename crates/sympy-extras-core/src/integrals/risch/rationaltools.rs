@@ -759,6 +759,15 @@ impl<'a> Integrand<'a> {
 /// where they are found (real arctangents when `real`, by default when
 /// every atom but `x` is real), a `RootSum` in a dummy named after
 /// `symbol` elsewhere (`ratint`).
+///
+/// With `real`, the conjugate of a root which prints differently from `conjugate()` of
+/// it (the radicals of the roots of a quartic) is found by the values of the roots where
+/// the argument of the logarithm has degree two or more in `x` (that of a linear one does
+/// not meet the cut on the real line), and the pair is written with arctangents; a pair
+/// whose real and imaginary parts have no form without `I` (a quartic whose resolvent
+/// cubic is a casus irreducibilis) stays written with complex logarithms, which may jump
+/// on the real line where `f` is continuous (see "Conjugate roots in the logarithms of
+/// rational integrals" in `docs/conventions.md`).
 pub fn ratint(f: &Integrand, x: &Basic, symbol: &Basic, real: Option<bool>) -> R {
     let _evaluating = crate::core::parameters::evaluating();
     let nc: Vec<Basic> = polynomial_coefficients(&f.numerator, x)?;
@@ -1100,7 +1109,7 @@ fn set_entry<K: PartialEq>(entries: &mut Vec<(K, usize)>, key: K, k: usize) {
 }
 
 /// The digits of the values of the roots which pair the conjugates (`_PAIRING_DIGITS`).
-const PAIRING_DIGITS: i64 = 30;
+const PAIRING_DIGITS: usize = 30;
 
 /// The roots `roots` of a polynomial with real coefficients whose conjugates are not
 /// found among them syntactically, split into those taken as real and the pairs `(r,
@@ -1252,7 +1261,7 @@ pub fn log_to_real(h: &Basic, q: &Basic, x: &Basic, t: &Basic, complex_only: boo
     // (sympy/sympy#32193 RT1; a linear one keeps the shorter complex form)
     let nonlinear: bool = match polynomial_coefficients(h, x) {
         Ok(coefficients) => coefficients.len() > 2,
-        Err(PolyError::Value(_) | PolyError::Polys(..)) => true,
+        Err(PolyError::Value(_)) => true,
         Err(e) => return Err(e),
     };
     let Some((reals, complexes)) = roots_real_complex(q, t, nonlinear)? else {
