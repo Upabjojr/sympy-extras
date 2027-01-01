@@ -35,16 +35,19 @@
 //! are `y(0-), y'(0-), ...` when not given), so that a delta at `t = 0` acts on
 //! them, and the solution is the one of `t > 0` (at `t = 0` too when the
 //! right-hand side has no mass there). It is written in the family of the
-//! right-hand side ([`crate::solvers::distributional::family`]). The parameters
-//! get no cases: the solution is the generic one, as SymPy's
-//! `inverse_laplace_transform` gives it.
+//! right-hand side ([`crate::solvers::distributional::family`]). The solution is
+//! the generic one in the parameters, as SymPy's `inverse_laplace_transform`
+//! gives it, with a case of its own, first, at each isolated real value of the
+//! parameters where it is undefined, solved again there (`a = 0` in `y'' +
+//! a**2*y = Heaviside(t - 1)`). A mass `DiracDelta(t - a)` of the solution is not
+//! cut by the step `Heaviside(t - a)` of its smooth part.
 
 #![allow(clippy::mutable_key_type)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::core::assumptions::Predicate;
-use crate::core::basic::{Basic, Head, RelOp};
+use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::error::{PolyError, PolyResult};
 use crate::functions::special::delta_functions::{dirac_delta, heaviside};
 use crate::integrals::antiderivative::symbol_name;
@@ -385,7 +388,20 @@ fn inverse(terms: &[Shifted], s: &Basic, t: &Basic) -> PolyResult<Option<Basic>>
             continue;
         }
         let moved: Basic = sub(t, a)?;
-        parts.push(mul(&[at(&r, t, &moved)?, heaviside(&moved, None)?])?);
+        // (a mass delta^(k)(t - a) is not cut by the step at its own point: the bug, the transform s*exp(-s)/(s + 1)
+        // gave DiracDelta(t - 1)*Heaviside(t - 1), for DiracDelta(t - 1) - exp(1 - t)*Heaviside(t - 1))
+        let mut smooth: Vec<Basic> = Vec::new();
+        for term in crate::core::expr::terms_of(&r) {
+            let shifted: Basic = at(&term, t, &moved)?;
+            if term.preorder().iter().any(|n| n.is_function(Function::DiracDelta)) {
+                parts.push(shifted);
+            } else {
+                smooth.push(shifted);
+            }
+        }
+        if !smooth.is_empty() {
+            parts.push(mul(&[add(&smooth)?, heaviside(&moved, None)?])?);
+        }
     }
     Ok(Some(add(&parts)?))
 }
@@ -747,7 +763,96 @@ pub fn dsolve_laplace(equation: &Basic, f: &Basic, ics: &InitialConditions) -> P
         Some((_, rest)) => neg(&rest)?,
     };
     let constants: Vec<Basic> = new_constants(&found, &equations);
-    Ok(Some(eq(f, &presented(&found[0], t, &like, &constants)?)))
+    let value: Basic = presented(&found[0], t, &like, &constants)?;
+    let cased: Vec<Basic> = parameter_cases(vec![value], &equations, ics, t, &constants, &|es, at_ics| {
+        Ok(dsolve_laplace(&es[0], f, at_ics)?.and_then(|found| values_of(&[found])))
+    })?;
+    Ok(Some(eq(f, &cased[0])))
+}
+
+/// The right-hand sides of a solution or of a family (`_values_of`).
+fn values_of(found: &[Basic]) -> Option<Vec<Basic>> {
+    found
+        .iter()
+        .map(|q| Some(q.args()[1].clone()).filter(crate::core::expr::is_expr))
+        .collect()
+}
+
+/// The problem solved again at a point of the parameters.
+type Again<'a> = &'a dyn Fn(&[Basic], &InitialConditions) -> PolyResult<Option<Vec<Basic>>>;
+
+/// The solution with a case of its own, first, for each isolated real value of
+/// the parameters (of the equations and of the initial values) where it is
+/// undefined (`(1 - cos(a*(t - 1)))/a**2` at `a = 0`), solved again there
+/// ([`crate::special_values::special_points`]); the generic solution alone when
+/// there is none, or when a case is not solved (`_parameter_cases`).
+fn parameter_cases(
+    values: Vec<Basic>,
+    equations: &[Basic],
+    ics: &InitialConditions,
+    t: &Basic,
+    constants: &[Basic],
+    again: Again<'_>,
+) -> PolyResult<Vec<Basic>> {
+    use crate::special_values::{point_condition, special_points, undefined_at, Point};
+    let names: BTreeSet<String> = constants.iter().map(symbol_name).collect();
+    let mut parameters: Vec<Basic> = equations
+        .iter()
+        .chain(ics.iter().map(|(_, v)| v))
+        .flat_map(|e| e.free_symbols())
+        .filter(|s| s.is_symbol() && s != t && !names.contains(&symbol_name(s)))
+        .collect::<BTreeSet<Basic>>()
+        .into_iter()
+        .collect();
+    parameters.sort_by_key(symbol_name);
+    if parameters.is_empty() {
+        return Ok(values);
+    }
+    let seconds: Option<f64> = crate::settings::settings()
+        .timeout
+        .filter(|s| *s != 0.0)
+        .map(|s| s / 10.0);
+    let rule_of = |point: &Point| -> HashMap<Basic, Basic> { point.iter().cloned().collect() };
+    let mut points: Vec<Point> = Vec::new();
+    for value in &values {
+        for point in special_points(value, &parameters, &[], seconds)? {
+            let rule: HashMap<Basic, Basic> = rule_of(&point);
+            if point.iter().any(|(_, v)| v.has(t)) || points.iter().any(|p| rule_of(p) == rule) {
+                continue;
+            }
+            if undefined_at(value, &point)? {
+                points.push(point);
+            }
+        }
+    }
+    if points.is_empty() {
+        return Ok(values);
+    }
+    let mut cases: Vec<(Vec<Basic>, Basic)> = Vec::new();
+    for point in &points {
+        let at_equations: Vec<Basic> = equations
+            .iter()
+            .map(|e| replaced(e, point))
+            .collect::<PolyResult<_>>()?;
+        let at_ics: Vec<(Basic, Basic)> = ics
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), replaced(v, point)?)))
+            .collect::<PolyResult<_>>()?;
+        let Some(found) = again(&at_equations, &at_ics)?.filter(|found| found.len() == values.len()) else {
+            return Ok(values);
+        };
+        cases.push((found, point_condition(point)?));
+    }
+    let mut out: Vec<Basic> = Vec::new();
+    for (j, value) in values.into_iter().enumerate() {
+        let mut pairs: Vec<(Basic, Basic)> = cases
+            .iter()
+            .map(|(found, condition)| (found[j].clone(), condition.clone()))
+            .collect();
+        pairs.push((value, crate::core::logic::true_()));
+        out.push(crate::functions::elementary::piecewise::piecewise(&pairs)?);
+    }
+    Ok(out)
 }
 
 /// The solutions on `t > 0` of a linear system of ODEs with constant
@@ -787,11 +892,14 @@ pub fn dsolve_laplace_system(
     }
     let like: Basic = add(&rests)?;
     let constants: Vec<Basic> = new_constants(&found, &es);
-    let mut solutions: Vec<Basic> = Vec::new();
-    for (f, value) in functions.iter().zip(&found) {
-        solutions.push(eq(f, &presented(value, &t, &like, &constants)?));
-    }
-    Ok(Some(solutions))
+    let values: Vec<Basic> = found
+        .iter()
+        .map(|value| presented(value, &t, &like, &constants))
+        .collect::<PolyResult<_>>()?;
+    let cased: Vec<Basic> = parameter_cases(values, &es, ics, &t, &constants, &|at, at_ics| {
+        Ok(dsolve_laplace_system(at, functions, at_ics)?.and_then(|found| values_of(&found)))
+    })?;
+    Ok(Some(functions.iter().zip(&cased).map(|(f, value)| eq(f, value)).collect()))
 }
 
 #[cfg(test)]

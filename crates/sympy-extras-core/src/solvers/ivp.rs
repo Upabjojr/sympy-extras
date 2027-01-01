@@ -39,6 +39,21 @@
 //!   derivatives at the points of the conditions, with the values given
 //!   substituted (the values not given are unknowns of the system too).
 //!
+//! A member of a family which satisfies the conditions for some values of the
+//! data only (a branch `+-sqrt(...)` through `y(0) = c`) comes with the
+//! condition on the data, found from its residual `R(sqrt(A))`: the root `W`
+//! of `R(W) = 0` with `W**2 = A` is the value the branch must take, and
+//! `sqrt(A) = W` where `re(W) > 0`, or `re(W) = 0` and `im(W) >= 0` (`W >= 0`
+//! for real data); two branches which cover the data share one `Piecewise`,
+//! and the values of the data at a branch point (`c = 0` for `sqrt(c**2 +
+//! x**2)`) or where a member is undefined get cases of their own, solved again
+//! there. A radical whose radicand vanishes at the point of a condition to an
+//! order its index divides is replaced by its analytic branches there
+//! (`+-sqrt(x**2)` at `0` by `x` and `-x`). Where the initial value problem is
+//! not analytic at its data (`y' = 3*y**(2/3)` at `y = 0`), the constant
+//! solutions and the limits of the families are added; where it is, a solution
+//! exists (Cauchy), and none found is a `NotImplementedError` rather than `[]`.
+//!
 //! A condition at a point where the general solution is not defined (a
 //! singular point of the equation: `x*y' + y = cos(x)` with `y(0) = 1`), and a
 //! condition at `oo` or `-oo`, is a condition on the **limit** of the solution
@@ -50,7 +65,11 @@
 //! which are left have pairwise different orders of growth; then a
 //! combination of them has a limit only when all their coefficients vanish
 //! (the dominant one would diverge), and the limit of what is left must be
-//! the value given. `C1/x + C2*x` with `y(0) = 0`: `C1 = 0`. A part which
+//! the value given. `C1/x + C2*x` with `y(0) = 0`: `C1 = 0`. Parts which are
+//! powers `(x - x0)**e*h` with a symbolic exponent (at an exponential
+//! `exp(e*x)*h` at infinity) split the parameters into the cases `e = 0`,
+//! decay (`re(e) > 0`) and the rest, where the part has no limit: `x*y' = k*y`
+//! with `y(0) = 0` is `C1*x**k` for `re(k) > 0` and `0` otherwise. A part which
 //! oscillates without a limit (`sin(x)` at `oo`) must have the coefficient `0`
 //! when it is the only one; several such parts at infinity must all have the
 //! coefficient `0` when they have a common period and are linearly independent
@@ -394,7 +413,8 @@ fn same_function(e: &Basic, y: &Basic) -> bool {
 
 /// The conditions of `ics`, written as SymPy's `dsolve` takes them: `y(x0)`
 /// for the value at `x0`, `y(x).diff(x, n).subs(x, x0)` (a `Subs` of a
-/// derivative) for the `n`-th derivative there. The points and the values
+/// derivative; at a symbol `k` the substitution gives `Derivative(y(k), (k,
+/// n))`, taken too) for the `n`-th derivative there. The points and the values
 /// must be free of the variable; `ValueError` otherwise
 /// (`initial_conditions`).
 pub fn initial_conditions(ics: &Conditions, y: &Basic) -> PolyResult<Vec<Condition>> {
@@ -422,6 +442,10 @@ pub fn initial_conditions(ics: &Conditions, y: &Basic) -> PolyResult<Vec<Conditi
                 )));
             }
             (key.args()[2].args()[0].clone(), counts[0].1 as usize)
+        } else if let Some(found) = derivative_at_symbol(key, y, &x)? {
+            // (y(x).diff(x).subs(x, k) at a symbol k is Derivative(y(k), k), as in SymPy: the bug, a ValueError
+            // for the condition y'(k) = 1)
+            found
         } else {
             return Err(PolyError::Value(format!(
                 "{} is not a condition on {}: give y(x0) or y(x).diff(x, n).subs(x, x0)",
@@ -437,6 +461,23 @@ pub fn initial_conditions(ics: &Conditions, y: &Basic) -> PolyResult<Vec<Conditi
         found.push(Condition::new(point, order, value.clone(), Side::Right));
     }
     Ok(found)
+}
+
+/// The point and the order of a key `Derivative(y(k), (k, n))` at a symbol `k`
+/// other than the variable; `None` for another key.
+fn derivative_at_symbol(key: &Basic, y: &Basic, x: &Basic) -> PolyResult<Option<(Basic, usize)>> {
+    if !matches!(key.head(), Head::Derivative) {
+        return Ok(None);
+    }
+    let inner: &Basic = &key.args()[0];
+    if !same_function(inner, y) || inner.args().len() != 1 || !inner.args()[0].is_symbol() || inner.args()[0] == *x {
+        return Ok(None);
+    }
+    let point: &Basic = &inner.args()[0];
+    Ok(match counts_of(key)?.as_slice() {
+        [(v, n)] if v == point => Some((point.clone(), *n as usize)),
+        _ => None,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -534,6 +575,13 @@ fn at_point(e: &Basic, x: &Basic, point: &Basic) -> PolyResult<Option<Basic>> {
         return Ok(None);
     }
     let value: Basic = integrals_at(&replaced_at_point(e, &there)?)?;
+    // (0**k is 0, 1 or undefined, by the sign of re(k): no value)
+    let power_of_zero = |n: &Basic| {
+        n.is_pow() && n.args()[0] == Basic::zero() && !crate::core::assumptions::is_number(&n.args()[1])
+    };
+    if value.preorder().iter().any(power_of_zero) {
+        return Ok(None);
+    }
     Ok(if undefined(&value) { None } else { Some(value) })
 }
 
@@ -1724,29 +1772,222 @@ fn nonlinear_solutions(
         if solution.iter().any(|(_, v)| undefined(v) || has_piecewise(v)) {
             continue;
         }
-        let value: Basic = put(u, &mapping(&solution))?;
+        let value: Basic = reciprocals_tidied(&put(u, &mapping(&solution))?)?;
         if undefined(&value) {
             continue;
         }
-        // (each solution checked: a branch -sqrt(...) takes no positive value, and solve_system may give it one)
+        // (each solution checked: a branch -sqrt(...) takes no positive value, and solve_system may give it one; with
+        // data in symbols, the branch satisfies the conditions for some values of the data only: the bug, y' = x/y
+        // with y(0) = c gave sqrt(c**2 + x**2), checked at a positive value of c, for every c)
         let mut parameters: BTreeSet<Basic> = value.free_symbols();
         parameters.remove(x);
         for c in conditions {
             parameters.extend(c.free_symbols());
         }
-        let values: Rule = sample(&by_name(parameters), 5)?;
-        let mut refuted: bool = false;
-        for c in conditions {
-            if holds(&value, c, x, &values)? == Some(false) {
-                refuted = true;
-                break;
-            }
+        let Some(condition) = where_conditions_hold(&value, conditions, x, &by_name(parameters))? else {
+            return Ok(None);
+        };
+        if is_false(&condition) {
+            continue;
         }
-        if !refuted && !out.contains(&value) {
-            out.push(value);
+        let member: Basic = if is_true(&condition) {
+            value
+        } else {
+            crate::functions::elementary::piecewise::piecewise_node(vec![
+                crate::functions::elementary::piecewise::expr_cond_pair(&value, &condition),
+                crate::functions::elementary::piecewise::expr_cond_pair(&Basic::nan(), &true_()),
+            ])
+        };
+        if !out.contains(&member) {
+            out.push(member);
         }
     }
     Ok(Some(out))
+}
+
+/// The condition on the parameters (the data of the conditions) under which
+/// the member `value` of a family satisfies the conditions: `true` when every
+/// residual vanishes identically (or cannot be computed: the member is kept, as
+/// it was), `false` when one is a nonzero number or vanishes at none of a set
+/// of sample values, the condition of [`vanishing_condition`] for a residual
+/// with a radical of the data; `None` when the residual vanishes at some sample
+/// values and not at others and its condition is not found
+/// (`_where_conditions_hold`).
+fn where_conditions_hold(
+    value: &Basic,
+    conditions: &[Condition],
+    x: &Basic,
+    parameters: &[Basic],
+) -> PolyResult<Option<Basic>> {
+    let mut parts: Vec<Basic> = Vec::new();
+    for c in conditions {
+        let Some(residual) = condition_residual(value, c, x)? else {
+            continue;
+        };
+        if is_zero(&residual)? {
+            continue;
+        }
+        if residual.free_symbols().is_empty() {
+            if holds(value, c, x, &HashMap::new())? == Some(false) {
+                return Ok(Some(false_()));
+            }
+            continue;
+        }
+        if let Some(found) = vanishing_condition(&residual)? {
+            parts.push(found);
+            continue;
+        }
+        let mut verdicts: Vec<Option<bool>> = Vec::new();
+        for values in signed_samples(parameters)? {
+            verdicts.push(holds(value, c, x, &values)?);
+        }
+        if verdicts.iter().all(|v| *v == Some(false)) {
+            return Ok(Some(false_()));
+        }
+        if verdicts.contains(&Some(false)) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(and_(&parts)))
+}
+
+/// Values of the symbols for a numerical check: those of [`sample`], and the
+/// same with the sign of each changed which its assumptions allow
+/// (`_signed_samples`).
+fn signed_samples(symbols: &[Basic]) -> PolyResult<Vec<Rule>> {
+    let mut out: Vec<Rule> = Vec::new();
+    for seed in [5, 6, 7] {
+        let values: Rule = sample(symbols, seed)?;
+        let mut flipped: Rule = HashMap::new();
+        for (s, v) in &values {
+            let fixed: bool = crate::core::expr::is_true(s, Predicate::positive)
+                || crate::core::expr::is_true(s, Predicate::nonnegative);
+            flipped.insert(s.clone(), if fixed { v.clone() } else { neg(v)? });
+        }
+        out.push(values);
+        out.push(flipped);
+    }
+    Ok(out)
+}
+
+/// The condition on the parameters under which `residual` vanishes, for a
+/// residual whose parameters are under one radical `A**(1/q)` (in its powers
+/// `A**(p/q)`): `residual` is a function `R(s)` of `s = A**(1/q)`, the
+/// solutions `W` of `R(W) = 0` with `W**q = A` are the values the branch must
+/// take, and `A**(1/q) = W` holds where `W` is the principal root of `W**q`
+/// ([`principal_root_condition`]); `None` when the residual is not of this
+/// form. `sqrt(c**2) - c` vanishes for `re(c) > 0` (and on the imaginary axis
+/// for `im(c) >= 0`) (`_vanishing_condition`).
+fn vanishing_condition(residual: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::relational::{ge, le};
+    use crate::solvers::solvers::solve_equation_cases;
+    let seconds: Timeout = Some(ZERO_SECONDS * 5.0);
+    let mut radicals: Vec<(Basic, Rat)> = Vec::new();
+    let mut absolute: Vec<Basic> = Vec::new();
+    for n in residual.preorder() {
+        if n.is_pow() && !n.args()[0].free_symbols().is_empty() {
+            if let Some(exponent) = fractional(&n.args()[1]) {
+                radicals.push((n, exponent));
+            }
+        } else if n.is_function(Function::Abs) && !n.free_symbols().is_empty() {
+            absolute.push(n);
+        }
+    }
+    if !absolute.is_empty() && radicals.is_empty() {
+        // (a real datum: sqrt(c**2) is Abs(c), and Abs(c) - c vanishes for c >= 0)
+        let inner: Basic = as_expr(absolute[0].args()[0].clone())?;
+        if absolute.iter().any(|n| n.args()[0] != inner) {
+            return Ok(None);
+        }
+        let t: Basic = dummy("t");
+        let in_t: Basic = put(residual, &absolute.iter().map(|n| (n.clone(), t.clone())).collect())?;
+        if has_head(&in_t, |h| matches!(h, Head::Function(Function::Abs))) {
+            return Ok(None);
+        }
+        let Some(found) = attempt(seconds, || solve_equation_cases(&in_t, &t, false))?.flatten() else {
+            return Ok(None);
+        };
+        let zero: Basic = Basic::zero();
+        let mut options: Vec<Basic> = Vec::new();
+        for w in &found {
+            if is_zero(&sub(w, &inner)?)? {
+                options.push(ge(&inner, &zero)?);
+            } else if is_zero(&add(&[w.clone(), inner.clone()])?)? {
+                options.push(le(&inner, &zero)?);
+            }
+        }
+        return Ok(if options.is_empty() { None } else { Some(or_(&options)) });
+    }
+    let Some((first, exponent)) = radicals.first() else {
+        return Ok(None);
+    };
+    let base: Basic = first.args()[0].clone();
+    let q: Int = crate::numbers::denom(exponent);
+    if radicals
+        .iter()
+        .any(|(n, e)| n.args()[0] != base || crate::numbers::denom(e) != q)
+    {
+        return Ok(None);
+    }
+    let s: Basic = dummy("s");
+    let mut rule: Rule = HashMap::new();
+    for (n, e) in &radicals {
+        rule.insert(n.clone(), pow(&s, &Basic::integer(crate::numbers::numer(e)))?);
+    }
+    let in_s: Basic = put(residual, &rule)?;
+    if in_s
+        .preorder()
+        .iter()
+        .any(|n| n.is_pow() && n.args()[0] == base && !is_integer(&n.args()[1]))
+    {
+        return Ok(None);
+    }
+    let Some(candidates) = attempt(seconds, || solve_equation_cases(&in_s, &s, false))?.flatten() else {
+        return Ok(None);
+    };
+    let index: Basic = Basic::integer(q.clone());
+    let mut options: Vec<Basic> = Vec::new();
+    for w in &candidates {
+        if !w.has(&s) && !undefined(w) && is_zero(&normal(&sub(&pow(w, &index)?, &base)?)?)? {
+            options.push(principal_root_condition(w, &index)?);
+        }
+    }
+    Ok(if options.is_empty() { None } else { Some(or_(&options)) })
+}
+
+/// The value of an exponent which is a rational number and not an integer.
+fn fractional(exponent: &Basic) -> Option<Rat> {
+    rational_value(exponent).filter(|v| !crate::numbers::rat_is_integer(v))
+}
+
+/// The condition under which `w` is the principal `q`-th root of `w**q`:
+/// `-pi/q < arg(w) <= pi/q` or `w = 0`; for `q = 2`, `re(w) > 0`, or `re(w) =
+/// 0` and `im(w) >= 0` (with `w = N/D` written `N*conjugate(D)`, which has the
+/// argument of `w`). For real parameters (symbols declared real) this is `w >=
+/// 0` (`_principal_root_condition`).
+fn principal_root_condition(w: &Basic, q: &Basic) -> R {
+    use crate::core::relational::{eq, ge, gt, le, lt};
+    use crate::functions::elementary::complexes::{conjugate, im, re};
+    let (numerator, denominator) = crate::simplify::radsimp::fraction(&normal(w)?)?;
+    let z: Basic = if denominator != Basic::one() {
+        normal(&mul(&[numerator, conjugate(&denominator)?])?)?
+    } else {
+        numerator
+    };
+    let zero: Basic = Basic::zero();
+    if *q == Basic::int(2) {
+        let (real, imaginary) = (re(&z)?, im(&z)?);
+        return Ok(or_(&[
+            gt(&real, &zero)?,
+            and_(&[eq(&real, &zero)?, ge(&imaginary, &zero)?]),
+        ]));
+    }
+    let angle: Basic = crate::functions::elementary::argument::arg(&z)?;
+    let sector: Basic = div(&Basic::pi(), q)?;
+    Ok(or_(&[
+        eq(&z, &zero)?,
+        and_(&[lt(&neg(&sector)?, &angle)?, le(&angle, &sector)?]),
+    ]))
 }
 
 fn all_zero(equations: &[Basic]) -> PolyResult<bool> {
@@ -1764,6 +2005,27 @@ fn all_zero(equations: &[Basic]) -> PolyResult<bool> {
 /// nonlinear equation) and the value substituted in the others; `None` when
 /// they are not solved (`_solved_constants`).
 fn solved_constants(equations: &[Basic], unknowns: &[Basic], seconds: Timeout) -> PolyResult<Option<Vec<Assignment>>> {
+    let found: Option<Vec<Assignment>> = solved_constants_as_given(equations, unknowns, seconds)?;
+    if found.as_ref().is_some_and(|f| !f.is_empty()) {
+        return Ok(found);
+    }
+    // (the bug: y' = y**2 - 1 with y(0) = 0, whose family is 1/tanh(C1 - x), had no solution: the solvers return []
+    // for 1/tanh(C1) = 0, which cosh(C1)/sinh(C1) = 0 solves at C1 = I*pi/2)
+    let rewritten: Vec<Basic> = equations.iter().map(in_sines_and_cosines).collect::<PolyResult<_>>()?;
+    if rewritten == equations {
+        return Ok(found);
+    }
+    let again: Option<Vec<Assignment>> = solved_constants_as_given(&rewritten, unknowns, seconds)?;
+    let solved: bool = again.as_ref().is_some_and(|a| !a.is_empty());
+    Ok(if solved || found.is_none() { again } else { found })
+}
+
+/// (`_solved_constants_as_given`)
+fn solved_constants_as_given(
+    equations: &[Basic],
+    unknowns: &[Basic],
+    seconds: Timeout,
+) -> PolyResult<Option<Vec<Assignment>>> {
     use crate::solvers::solvers::{solve_equation_cases, solve_system};
     let found: Option<Vec<Assignment>> = attempt(seconds, || solve_system(equations, unknowns))?.flatten();
     if found.is_some() {
@@ -1778,14 +2040,27 @@ fn solved_constants(equations: &[Basic], unknowns: &[Basic], seconds: Timeout) -
     if left.is_empty() {
         return Ok(Some(vec![Vec::new()]));
     }
+    // (a route whose other equations are not solved is incomplete, not a proof that there is no solution: y'' + y'**2 =
+    // 0 with y(0) = 0, y(1) = log(2) gave [], C1 = -exp(-C2) leaving an equation in C2 unsolved, where C2 = -log(-C1)
+    // leaves log(1 - C1) - log(-C1) = log(2), C1 = -1; the first complete route, else the first members)
+    let mut partial: Option<Vec<Assignment>> = None;
     for e in &left {
         for u in unknowns {
             if !e.has(u) {
                 continue;
             }
-            let Some(values) = attempt(seconds, || solve_equation_cases(e, u, false))?.flatten() else {
+            let Some(mut values) = attempt(seconds, || solve_equation_cases(e, u, false))?.flatten() else {
                 continue;
             };
+            if values.is_empty() {
+                // (the generic solution of -sqrt(2*C1) = c is none, the root taking the values of a half-plane: the
+                // candidates of the cases, whose members are checked against the conditions with the condition on
+                // the data where they hold, by where_conditions_hold)
+                if let Some(cased) = attempt(seconds, || solve_equation_cases(e, u, true))?.flatten() {
+                    values = case_candidates(&cased);
+                }
+            }
+            let mut complete: bool = true;
             let mut out: Vec<Assignment> = Vec::new();
             let others: Vec<Basic> = unknowns.iter().filter(|w| *w != u).cloned().collect();
             for v in &values {
@@ -1804,17 +2079,106 @@ fn solved_constants(equations: &[Basic], unknowns: &[Basic], seconds: Timeout) -
                 } else {
                     solved_constants(&rest, &others, seconds)?
                 };
-                for solution in inner.unwrap_or_default() {
+                let Some(inner) = inner else {
+                    complete = false;
+                    continue;
+                };
+                for solution in inner {
                     let value: Basic = put(v, &mapping(&solution))?;
                     let mut assignment: Assignment = solution;
                     assignment.push((u.clone(), value));
                     out.push(assignment);
                 }
             }
-            return Ok(Some(out));
+            if complete {
+                return Ok(Some(out));
+            }
+            if !out.is_empty() && partial.is_none() {
+                partial = Some(out);
+            }
         }
     }
-    Ok(None)
+    Ok(partial)
+}
+
+/// The values of the cases of the solutions of an equation (the expressions of
+/// the branches of their `Piecewise`, not `nan`) (`_case_candidates`).
+fn case_candidates(values: &[Basic]) -> Vec<Basic> {
+    let mut out: Vec<Basic> = Vec::new();
+    for v in values {
+        let branches: Vec<Basic> = if is_piecewise(v) {
+            v.args().iter().map(|p| p.args()[0].clone()).collect()
+        } else {
+            vec![v.clone()]
+        };
+        for b in branches {
+            if crate::core::expr::is_expr(&b) && !has_head(&b, |h| matches!(h, Head::NaN)) && !out.contains(&b) {
+                out.push(b);
+            }
+        }
+    }
+    out
+}
+
+/// `e` with `tan`, `cot`, `tanh` and `coth` written as quotients of sines and
+/// cosines, in lowest terms: the zeros of `1/tan(u)` are the poles of `tan`,
+/// which the solvers do not see, and those of `cos(u)/sin(u)` they find
+/// (`_in_sines_and_cosines`).
+fn in_sines_and_cosines(e: &Basic) -> R {
+    use crate::functions::elementary::hyperbolic::{cosh, sinh};
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let mut rule: Rule = HashMap::new();
+    for node in e.preorder() {
+        let Head::Function(f) = node.head() else {
+            continue;
+        };
+        let value: Basic = match f {
+            Function::Tan => div(&sin(&node.args()[0])?, &cos(&node.args()[0])?)?,
+            Function::Cot => div(&cos(&node.args()[0])?, &sin(&node.args()[0])?)?,
+            Function::Tanh => div(&sinh(&node.args()[0])?, &cosh(&node.args()[0])?)?,
+            Function::Coth => div(&cosh(&node.args()[0])?, &sinh(&node.args()[0])?)?,
+            _ => continue,
+        };
+        rule.insert(node.clone(), value);
+    }
+    if rule.is_empty() {
+        return Ok(e.clone());
+    }
+    normal(&put(e, &rule)?)
+}
+
+/// `e` with the negative powers of `tan`, `cot`, `tanh` and `coth` written as
+/// positive powers of their reciprocals (`1/cot(x)` is `tan(x)`)
+/// (`_reciprocals_tidied`).
+fn reciprocals_tidied(e: &Basic) -> R {
+    use crate::functions::elementary::hyperbolic::{coth, tanh};
+    use crate::functions::elementary::trigonometric::{cot, tan};
+    let mut rule: Rule = HashMap::new();
+    for node in e.preorder() {
+        if !node.is_pow() || !is_integer(&node.args()[1]) {
+            continue;
+        }
+        let (base, exponent) = (&node.args()[0], &node.args()[1]);
+        if !exponent.as_rational().is_some_and(|n| *n < Rat::ZERO) {
+            continue;
+        }
+        let Head::Function(f) = base.head() else {
+            continue;
+        };
+        let inverse: Basic = match f {
+            Function::Tan => cot(&base.args()[0])?,
+            Function::Cot => tan(&base.args()[0])?,
+            Function::Tanh => coth(&base.args()[0])?,
+            Function::Coth => tanh(&base.args()[0])?,
+            _ => continue,
+        };
+        let value: Basic = pow(&inverse, &neg(exponent)?)?;
+        rule.insert(node.clone(), value);
+    }
+    if rule.is_empty() {
+        return Ok(e.clone());
+    }
+    put(e, &rule)
 }
 
 /// The relations `F = 0` of the implicit solution `relation = 0` whose
@@ -2282,26 +2646,559 @@ fn explicit_cases(
             }
             return nonlinear_solutions(expr, constants, conditions, x, seconds);
         };
-        let mut rows: Vec<Row> = Vec::new();
-        for c in conditions {
-            let Some(found) = condition_rows(&parts, c, x)? else {
-                return Ok(None);
-            };
-            rows.extend(found);
-        }
-        for (assignment, condition) in linear_cases(&rows, constants, parameters, cases, seconds)? {
-            if shadowed(&condition, &earlier) {
-                continue;
+        let on_parts: Vec<(&[Basic], &Condition)> = conditions.iter().map(|c| (parts.as_slice(), c)).collect();
+        let Some(alternatives) = condition_alternatives(&on_parts, x, cases)? else {
+            return Ok(None);
+        };
+        for (index, (exponent_case, rows)) in alternatives.iter().enumerate() {
+            // (the cases of the exponents partition the parameters: the last is what the others leave)
+            let last: bool = index + 1 == alternatives.len();
+            for (assignment, condition) in linear_cases(rows, constants, parameters, cases, seconds)? {
+                if shadowed(&condition, &earlier) {
+                    continue;
+                }
+                let here: Basic = case_condition(branch_condition, exponent_case, condition, last);
+                if is_false(&here) || impossible(&here)? {
+                    continue;
+                }
+                let Some(assignment) = assignment else {
+                    pairs.push((Basic::nan(), here));
+                    continue;
+                };
+                let mut value: Basic = normal_solution(&put(expr, &mapping(&assignment))?, constants)?;
+                if !last {
+                    // (the value at the points of the case: x**k/k is x where k = 1)
+                    value = at_points_of(&value, exponent_case)?;
+                }
+                pairs.push((value, here));
             }
-            let value: Basic = match assignment {
-                None => Basic::nan(),
-                Some(assignment) => normal_solution(&put(expr, &mapping(&assignment))?, constants)?,
-            };
-            pairs.push((value, and_(&[branch_condition.clone(), condition])));
         }
         earlier.push(branch_condition.clone());
     }
-    Ok(Some(combined(pairs)?.into_iter().collect()))
+    let mut written: Vec<(Basic, Basic)> = Vec::new();
+    for (value, condition) in pairs {
+        written.push(imaginary_root_case(value, condition, constants)?);
+    }
+    Ok(Some(combined(written)?.into_iter().collect()))
+}
+
+/// The condition of a case: that of the branch, of the exponents (left out in
+/// the last case, which is what the others leave) and of the linear system.
+fn case_condition(branch: &Basic, exponents: &Basic, condition: Basic, last: bool) -> Basic {
+    if last {
+        and_(&[branch.clone(), condition])
+    } else {
+        and_(&[branch.clone(), exponents.clone(), condition])
+    }
+}
+
+/// The equations of the constants in a case of the exponents.
+type Alternative = (Basic, Vec<Row>);
+
+/// The rows of the conditions, each on the affine parts of a solution (or of a
+/// component), for each case of the symbolic exponents of the parts
+/// ([`exponent_split`], with `cases`), the last case being what the others
+/// leave; `None` when a condition is not applied (`_condition_alternatives`).
+fn condition_alternatives(
+    applied: &[(&[Basic], &Condition)],
+    x: &Basic,
+    cases: bool,
+) -> PolyResult<Option<Vec<Alternative>>> {
+    // (the conditions at a point where a part is a power (x - x0)**e with a symbolic exponent split on the sign of
+    // re(e): the bug, x*y' = k*y with y(0) = 0 gave 0, its part x**k taken for the number 0**k)
+    let mut alternatives: Vec<Alternative> = vec![(true_(), Vec::new())];
+    for (parts, c) in applied {
+        let split: Option<Vec<Alternative>> = if cases { exponent_split(parts, c, x)? } else { None };
+        let Some(split) = split else {
+            let Some(found) = condition_rows(parts, c, x)? else {
+                return Ok(None);
+            };
+            for (_, rows) in &mut alternatives {
+                rows.extend(found.iter().cloned());
+            }
+            continue;
+        };
+        let mut joined: Vec<Alternative> = Vec::new();
+        for (k, rows) in &alternatives {
+            for (k2, rows2) in &split {
+                let both: Basic = and_(&[k.clone(), k2.clone()]);
+                if !is_false(&both) && !impossible(&both)? {
+                    joined.push((both, rows.iter().chain(rows2).cloned().collect()));
+                }
+            }
+        }
+        alternatives = joined;
+    }
+    Ok(Some(alternatives))
+}
+
+/// `Contains(member, Integers)`: the member.
+fn integer_member(part: &Basic) -> Option<&Basic> {
+    let fits: bool = matches!(part.head(), Head::Contains)
+        && matches!(part.args()[1].head(), Head::Integers)
+        && crate::core::expr::is_expr(&part.args()[0]);
+    if fits {
+        Some(&part.args()[0])
+    } else {
+        None
+    }
+}
+
+/// A case `Contains(r*I*sqrt(B) + c, Integers)` (`r` and `c` real numbers, `r`
+/// not zero), in which `sqrt(B)` is imaginary and `B` real and negative,
+/// written with `sqrt(-B)`: `sqrt(B) = I*sqrt(-B)` there, so that the
+/// eigenfunctions of `y'' + lam*y = 0` with `y(0) = y(pi) = 0`,
+/// `C1*sinh(x*sqrt(-lam))` where `I*sqrt(-lam)` is an integer, are
+/// `C1*sin(sqrt(lam)*x)` where `sqrt(lam)` is one (the numeric factor of a free
+/// constant dropped) (`_imaginary_root_case`).
+fn imaginary_root_case(value: Basic, condition: Basic, constants: &[Basic]) -> PolyResult<(Basic, Basic)> {
+    let parts: Vec<Basic> = conjuncts(&condition);
+    let i: Basic = Basic::imaginary_unit();
+    let real = |e: &Basic| crate::core::expr::is_true(e, Predicate::real);
+    let mut rule: Rule = HashMap::new();
+    for part in &parts {
+        let Some(member) = integer_member(part) else {
+            continue;
+        };
+        let roots: Vec<Basic> = member
+            .preorder()
+            .into_iter()
+            .filter(|n| n.is_pow() && n.args()[1] == Basic::half() && !n.args()[0].free_symbols().is_empty())
+            .collect();
+        let [root] = roots.as_slice() else {
+            continue;
+        };
+        let u: Basic = dummy("u");
+        let in_u: Basic = put(member, &one_rule(root, &u))?;
+        let r: Basic = diff(&in_u, &u)?;
+        let c: Basic = put(&in_u, &one_rule(&u, &Basic::zero()))?;
+        if !r.free_symbols().is_empty() || !c.free_symbols().is_empty() || r == Basic::zero() {
+            continue;
+        }
+        if !real(&div(&r, &i)?) || !real(&c) {
+            continue;
+        }
+        let other: Basic = sqrt(&normal(&neg(&root.args()[0])?)?)?;
+        rule.insert(root.clone(), mul(&[i.clone(), other])?);
+    }
+    if rule.is_empty() {
+        return Ok((value, condition));
+    }
+    let mut new_parts: Vec<Basic> = Vec::new();
+    for part in &parts {
+        let mut changed: Basic = xreplace_evaluated(part, &rule)?;
+        if !is_boolean(&changed) {
+            return Ok((value, condition));
+        }
+        if let Some(member) = integer_member(&changed) {
+            if crate::core::printing::could_extract_minus_sign(member) {
+                // (the integers are symmetric)
+                let opposite: Basic = normal(&neg(member)?)?;
+                changed = Basic::new(Head::Contains, vec![opposite, changed.args()[1].clone()]);
+            }
+        }
+        new_parts.push(changed);
+    }
+    let new_value: Basic = if is_nan(&value) {
+        value
+    } else {
+        normal_solution(&put(&value, &rule)?, constants)?
+    };
+    Ok((new_value, and_(&new_parts)))
+}
+
+/// `(p, v)` for an equation `lhs = rhs` which is `a*p + b = 0` with numbers `a`
+/// (not zero) and `b`; `None` otherwise (`_solved_equation`).
+fn solved_equation(lhs: &Basic, rhs: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let known = |e: &Basic| crate::core::assumptions::is_number(e) && e.free_symbols().is_empty();
+    let difference: Basic = normal(&sub(lhs, rhs)?)?;
+    let symbols: Vec<Basic> = difference.free_symbols().into_iter().collect();
+    let [p] = symbols.as_slice() else {
+        return Ok(None);
+    };
+    let slope: Basic = diff(&difference, p)?;
+    if slope == Basic::zero() || !known(&slope) {
+        return Ok(None);
+    }
+    let offset: Basic = put(&difference, &one_rule(p, &Basic::zero()))?;
+    if !known(&offset) {
+        return Ok(None);
+    }
+    Ok(Some((p.clone(), normal(&div(&neg(&offset)?, &slope)?)?)))
+}
+
+/// `Eq(lhs, rhs)`, written `Eq(p, v)` when it is linear in one symbol `p`
+/// (`Eq(k - 1, 0)` is `Eq(k, 1)`) (`_equation_condition`).
+fn equation_condition(lhs: &Basic, rhs: &Basic) -> R {
+    match solved_equation(lhs, rhs)? {
+        Some((p, v)) => crate::core::relational::eq(&p, &v),
+        None => crate::core::relational::eq(lhs, rhs),
+    }
+}
+
+/// The values `Eq(p, v)` (`v` a number) of a conjunction, the last one for each
+/// symbol (`_equations_of`).
+fn equations_of(condition: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
+    let mut values: Vec<(Basic, Basic)> = Vec::new();
+    for part in conjuncts(condition) {
+        if !is_eq(&part) || !part.args().iter().all(crate::core::expr::is_expr) {
+            continue;
+        }
+        if let Some((p, v)) = solved_equation(&part.args()[0], &part.args()[1])? {
+            match values.iter_mut().find(|(q, _)| *q == p) {
+                Some(known) => known.1 = v,
+                None => values.push((p, v)),
+            }
+        }
+    }
+    Ok(values)
+}
+
+/// `value` at the values `Eq(p, v)` of the condition (`_at_points_of`).
+fn at_points_of(value: &Basic, condition: &Basic) -> R {
+    let values: Vec<(Basic, Basic)> = equations_of(condition)?;
+    if values.is_empty() {
+        return Ok(value.clone());
+    }
+    let at: Basic = replaced_at_point(value, &values)?;
+    Ok(if undefined(&at) { value.clone() } else { at })
+}
+
+/// Whether an equation between numbers is false (`_impossible_equation`).
+fn impossible_equation(e: &Basic) -> PolyResult<bool> {
+    let (lhs, rhs) = (&e.args()[0], &e.args()[1]);
+    let number = |e: &Basic| crate::core::expr::is_expr(e) && e.free_symbols().is_empty();
+    if !number(lhs) || !number(rhs) {
+        return Ok(false);
+    }
+    Ok(!is_zero(&normal(&sub(lhs, rhs)?)?)? && is_false(&crate::core::relational::eq(lhs, rhs)?))
+}
+
+/// Whether a conjunction is shown impossible: a part false at the values `Eq(p,
+/// v)` of the others, or two relations of one expression with `0` which exclude
+/// each other (`re(k) > 0` and `re(k) < 0`) (`_impossible`).
+fn impossible(condition: &Basic) -> PolyResult<bool> {
+    let rule: Rule = mapping(&equations_of(condition)?);
+    let mut signs: Vec<(Basic, RelOp)> = Vec::new();
+    for part in conjuncts(condition) {
+        if !rule.is_empty() {
+            let at: Basic = xreplace_evaluated(&part, &rule)?;
+            if is_false(&at) || (is_eq(&at) && impossible_equation(&at)?) {
+                return Ok(true);
+            }
+        }
+        let Head::Relational(op) = part.head() else {
+            continue;
+        };
+        if !part.args().iter().all(crate::core::expr::is_expr) {
+            continue;
+        }
+        let difference: Basic = normal(&sub(&part.args()[0], &part.args()[1])?)?;
+        signs.push(match op {
+            RelOp::Lt => (neg(&difference)?, RelOp::Gt),
+            RelOp::Le => (neg(&difference)?, RelOp::Ge),
+            other => (difference, *other),
+        });
+    }
+    for (i, (a, op_a)) in signs.iter().enumerate() {
+        for (b, op_b) in &signs[i + 1..] {
+            let opposite: bool = is_zero(&normal(&add(&[a.clone(), b.clone()])?)?)?;
+            let same: bool = is_zero(&normal(&sub(a, b)?)?)?;
+            let pair = (*op_a, *op_b);
+            let positive_and_zero: bool = matches!(pair, (RelOp::Gt, RelOp::Eq) | (RelOp::Eq, RelOp::Gt));
+            let both_signs: bool = matches!(
+                pair,
+                (RelOp::Gt, RelOp::Gt) | (RelOp::Gt, RelOp::Ge) | (RelOp::Ge, RelOp::Gt)
+            );
+            if (same && positive_and_zero) || (opposite && (positive_and_zero || both_signs)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The factors of a product (`Mul.make_args`).
+fn factors_of(g: &Basic) -> Vec<Basic> {
+    if g.is_mul() {
+        g.args().to_vec()
+    } else {
+        vec![g.clone()]
+    }
+}
+
+/// `(e, h)` with `g = (x - x0)**e*h`, the powers of `x - x0` in `g` (a product)
+/// collected in `e` and `h` free of them (`_power_form`).
+fn power_form(g: &Basic, x: &Basic, x0: &Basic) -> PolyResult<(Basic, Basic)> {
+    let shift: Basic = sub(x, x0)?;
+    let mut exponent: Basic = Basic::zero();
+    let mut rest: Vec<Basic> = Vec::new();
+    for factor in factors_of(g) {
+        if factor.is_pow() && is_zero(&normal(&sub(&factor.args()[0], &shift)?)?)? {
+            exponent = add(&[exponent, factor.args()[1].clone()])?;
+        } else if is_zero(&normal(&sub(&factor, &shift)?)?)? {
+            exponent = add(&[exponent, Basic::one()])?;
+        } else {
+            rest.push(factor);
+        }
+    }
+    Ok((exponent, mul(&rest)?))
+}
+
+/// Whether `e` is a polynomial in `x` of positive degree
+/// (`_is_polynomial_in`).
+fn is_polynomial_in(e: &Basic, x: &Basic) -> PolyResult<bool> {
+    match crate::polys::polytools::degree(e, x) {
+        Ok(n) => Ok(n > 0),
+        Err(err) if gives_up(&err) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// `(e, h)` with `g = exp(e*x)*h`, the exponentials of `g` (a product) whose
+/// arguments are linear in `x` collected in `e` (their parts free of `x` going
+/// to `h`); `None` when `g` is not a product of this form
+/// (`_exponential_form`).
+fn exponential_form(g: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let mut rate: Basic = Basic::zero();
+    let mut rest: Vec<Basic> = Vec::new();
+    for factor in factors_of(g) {
+        let (base, power): (Basic, Basic) = if factor.is_pow() && is_integer(&factor.args()[1]) {
+            (factor.args()[0].clone(), factor.args()[1].clone())
+        } else {
+            (factor.clone(), Basic::one())
+        };
+        if !base.is_function(Function::Exp) {
+            rest.push(factor);
+            continue;
+        }
+        let argument: &Basic = &base.args()[0];
+        let slope: Basic = diff(argument, x)?;
+        if slope.has(x) {
+            return Ok(None);
+        }
+        rate = add(&[rate, mul(&[power.clone(), slope])?])?;
+        let constant: Basic = put(argument, &one_rule(x, &Basic::zero()))?;
+        rest.push(crate::functions::elementary::exponential::exp(&mul(&[
+            power, constant,
+        ])?)?);
+    }
+    Ok(Some((rate, mul(&rest)?)))
+}
+
+/// Whether `e` has a symbol other than `x`.
+fn has_parameter(e: &Basic, x: &Basic) -> bool {
+    e.free_symbols().iter().any(|s| s != x)
+}
+
+/// Whether `g` has a power of an expression in `x` whose exponent has a
+/// parameter (an exponential `exp(e*x)` whose rate has one, when `infinite`)
+/// (`_symbolic_exponent`).
+fn symbolic_exponent(g: &Basic, x: &Basic, infinite: bool) -> bool {
+    g.preorder().iter().any(|n| {
+        if infinite {
+            n.is_function(Function::Exp) && n.has(x) && has_parameter(n, x)
+        } else {
+            n.is_pow() && n.args()[0].has(x) && has_parameter(&n.args()[1], x)
+        }
+    })
+}
+
+/// What a part of a solution does at a point in a case of its exponent.
+#[derive(Clone, Debug)]
+enum Behaviour {
+    /// It tends to a value.
+    Value(Basic),
+    /// It has no limit.
+    Diverges,
+}
+
+/// The equations of a condition at a point `x0` for the solution `parts[0] +
+/// C1*parts[1] + ...` whose parts (their derivatives of the order of the
+/// condition) are powers `(x - x0)**e*h` with symbolic exponents `e` at a
+/// finite point (the solutions of Euler's equation, `x*y' = k*y`), or
+/// exponentials `exp(e*x)*h` at `oo` or `-oo` (`y'' = k**2*y`), with `h`
+/// tending to a finite number `L`, one set for each case of the exponents. The
+/// part tends to `L` where `e = 0`, to `0` where it decays (`re(e) > 0` for a
+/// power, `re(e) < 0` at `oo` and `re(e) > 0` at `-oo` for an exponential,
+/// which takes a factor `h` growing as a polynomial too) and has no limit
+/// otherwise (it diverges, or oscillates on the imaginary axis), where its
+/// coefficient must vanish. The parts with different exponents have different
+/// orders of growth (the parameters where two exponents meet are cases of the
+/// general solution). The cases, for each exponent `e = 0`, decay and the rest,
+/// partition the values of the parameters; `None` when no part has a symbolic
+/// exponent or a part is of another form (`_exponent_split`).
+fn exponent_split(parts: &[Basic], condition: &Condition, x: &Basic) -> PolyResult<Option<Vec<Alternative>>> {
+    let point: &Basic = &condition.point;
+    let infinite: bool = matches!(point.head(), Head::Infinity | Head::NegativeInfinity);
+    if !infinite && (at_infinity(point) || !point.free_symbols().is_empty()) {
+        return Ok(None);
+    }
+    if !parts.iter().any(|p| symbolic_exponent(p, x, infinite)) {
+        // (the forms below cost a zero test for each factor)
+        return Ok(None);
+    }
+    let derivatives: Vec<Basic> = parts
+        .iter()
+        .map(|p| derivative(p, x, condition.order))
+        .collect::<PolyResult<_>>()?;
+    let mut forms: Vec<Option<(Basic, Basic)>> = Vec::new();
+    let mut symbolic: bool = false;
+    for g in &derivatives {
+        if *g == Basic::zero() {
+            forms.push(None);
+            continue;
+        }
+        let form: Option<(Basic, Basic)> = if infinite {
+            exponential_form(g, x)?
+        } else {
+            Some(power_form(g, x, point)?)
+        };
+        let Some((e, h)) = form else {
+            return Ok(None);
+        };
+        if has_parameter(&e, x) {
+            let mixed = |n: &Basic| (n.is_pow() || n.is_function(Function::Exp)) && n.has(x) && has_parameter(n, x);
+            if h.has(x) && h.preorder().iter().any(mixed) {
+                return Ok(None);
+            }
+            symbolic = true;
+        }
+        forms.push(Some((e, h)));
+    }
+    if !symbolic {
+        return Ok(None);
+    }
+    let finite_limit = |g: &Basic| -> PolyResult<Option<Basic>> {
+        Ok(limit_at(g, x, point, condition.side)?.filter(|v| classify(Some(v)) == Kind::Finite))
+    };
+    let value_at = |g: &Basic| -> PolyResult<Option<Basic>> {
+        if infinite {
+            Ok(None)
+        } else {
+            at_point(g, x, point)
+        }
+    };
+    // the constant parts: their values (a part without a symbolic exponent must have a finite value)
+    let mut fixed: Vec<Option<Basic>> = Vec::new();
+    for (g, form) in derivatives.iter().zip(&forms) {
+        let Some((e, _)) = form else {
+            fixed.push(Some(Basic::zero()));
+            continue;
+        };
+        if has_parameter(e, x) {
+            fixed.push(None);
+            continue;
+        }
+        let found: Option<Basic> = match value_at(g)? {
+            Some(v) => Some(v),
+            None => finite_limit(g)?,
+        };
+        if found.is_none() {
+            return Ok(None);
+        }
+        fixed.push(found);
+    }
+    let zero: Basic = Basic::zero();
+    let mut states: Vec<Vec<(Basic, Behaviour)>> = Vec::new();
+    for (form, v) in forms.iter().zip(fixed) {
+        let (e, h) = match (form, v) {
+            (_, Some(v)) => {
+                states.push(vec![(true_(), Behaviour::Value(v))]);
+                continue;
+            }
+            (None, None) => {
+                states.push(vec![(true_(), Behaviour::Value(zero.clone()))]);
+                continue;
+            }
+            (Some((e, h)), None) => (e, h),
+        };
+        let mut polynomial: bool = false;
+        let found: Option<Basic> = match value_at(h)? {
+            Some(v) => Some(v),
+            None => finite_limit(h)?,
+        };
+        let lim: Basic = match found {
+            Some(v) => v,
+            None => {
+                // (a polynomial factor of an exponential at infinity: x*exp(-k*x))
+                if !infinite || !is_polynomial_in(h, x)? {
+                    return Ok(None);
+                }
+                polynomial = true;
+                zero.clone()
+            }
+        };
+        let decay: Basic = if matches!(point.head(), Head::Infinity) {
+            neg(e)?
+        } else {
+            e.clone()
+        };
+        let mut options: Vec<(Basic, Behaviour)> = Vec::new();
+        if !lim.free_symbols().is_empty() {
+            // (k*x**(k - 1), the derivative of x**k, is 0 at k = 0)
+            options.push((equation_condition(&lim, &zero)?, Behaviour::Value(zero.clone())));
+        }
+        options.push((
+            equation_condition(e, &zero)?,
+            if polynomial {
+                Behaviour::Diverges
+            } else {
+                Behaviour::Value(lim)
+            },
+        ));
+        let decays: Basic = crate::core::relational::gt(&crate::functions::elementary::complexes::re(&decay)?, &zero)?;
+        options.push((decays, Behaviour::Value(zero.clone())));
+        options.push((true_(), Behaviour::Diverges));
+        options.retain(|(k, _)| !is_false(k));
+        states.push(options);
+    }
+    let mut out: Vec<Alternative> = Vec::new();
+    walk_states(&states, true_(), &mut Vec::new(), &condition.value, &mut out)?;
+    Ok(Some(out))
+}
+
+/// The rows for every choice of a state for each part, the impossible
+/// conjunctions left out (`walk` in `_exponent_split`).
+fn walk_states(
+    states: &[Vec<(Basic, Behaviour)>],
+    condition: Basic,
+    chosen: &mut Vec<Behaviour>,
+    given: &Basic,
+    out: &mut Vec<Alternative>,
+) -> PolyResult<()> {
+    if is_false(&condition) || impossible(&condition)? {
+        return Ok(());
+    }
+    if chosen.len() < states.len() {
+        for (k, behaviour) in &states[chosen.len()] {
+            chosen.push(behaviour.clone());
+            walk_states(states, and_(&[condition.clone(), k.clone()]), chosen, given, out)?;
+            chosen.pop();
+        }
+        return Ok(());
+    }
+    let m: usize = states.len() - 1;
+    let mut rows: Vec<Row> = Vec::new();
+    let mut total: Row = vec![Basic::zero(); m + 1];
+    for (i, behaviour) in chosen.iter().enumerate() {
+        // (the coefficient of the part, as a row [a_1, ..., a_m, a_0])
+        let place: usize = if i == 0 { m } else { i - 1 };
+        match behaviour {
+            Behaviour::Diverges => {
+                let mut row: Row = vec![Basic::zero(); m + 1];
+                row[place] = if i == 0 { Basic::negative_one() } else { Basic::one() };
+                rows.push(row);
+            }
+            Behaviour::Value(value) => {
+                total[place] = normal(&add(&[total[place].clone(), value.clone()])?)?;
+            }
+        }
+    }
+    total[m] = normal(&sub(given, &total[m])?)?;
+    rows.push(total);
+    out.push((condition, rows));
+    Ok(())
 }
 
 /// The solutions of the linear equations `rows` in the constants, with the
@@ -2675,15 +3572,420 @@ fn apply(
             shown(solutions)
         )));
     }
-    if found.is_empty() && !linear {
-        found = rescued(&zero, y, &families, &conditions, &constant_sets, timeout)?
-            .iter()
-            .map(|w| equation(y, w))
-            .collect();
+    if !linear {
+        found = analytic_branches(found, &zero, y, &conditions, timeout)?;
+        found = data_cases(found, solutions, ode, &zero, y, &conditions, timeout, cases)?;
+        let complete: bool = !found.is_empty()
+            && (!initial_value_problem(&zero, y, &conditions) || unique_solution(&zero, y, &conditions)?);
+        if !complete {
+            // (where the solution of an initial value problem is not unique, y' = 3*y**(2/3) with y(0) = 0, the
+            // constant solutions and the limits of the families are solutions besides the members found: the bug,
+            // x**3 only, 0 lost)
+            for w in rescued(&zero, y, &families, &conditions, &constant_sets, timeout)? {
+                let candidate: Basic = equation(y, &w);
+                if !known_solution(&candidate, &found)? {
+                    found.push(candidate);
+                }
+            }
+            // (the bug: y'' = 2*y*y' with y(0) = 0, y'(0) = 1 gave [], the equations of the constants of its family
+            // -C1/tan(C1*(C2 + x)) not being solved; the theorem of Cauchy (Picard and Lindelöf) gives the problem a
+            // solution, so that no solution found is no proof of none)
+            if found.is_empty() && unique_solution(&zero, y, &conditions)? {
+                return Err(not_applied(format!(
+                    "the initial value problem {}, {} has a solution (its equation is analytic at the point), which was \
+                     not found in {}",
+                    ode,
+                    shown_conditions(&conditions),
+                    shown(solutions)
+                )));
+            }
+        }
     }
     let mut result: Vec<Basic> = renumbered(&found, &taken)?;
     result.sort_by_cached_key(crate::core::sorting::sort_key);
     Ok(result)
+}
+
+/// Whether two explicit solutions are the same function (proved)
+/// (`_same_solution`).
+fn same_solution(a: &Basic, b: &Basic) -> PolyResult<bool> {
+    if a == b {
+        return Ok(true);
+    }
+    let (u, v) = (&a.args()[1], &b.args()[1]);
+    if !crate::core::expr::is_expr(u) || !crate::core::expr::is_expr(v) || a.args()[0] != b.args()[0] {
+        return Ok(false);
+    }
+    is_zero(&sub(u, v)?)
+}
+
+/// Whether `candidate` is one of the solutions `known` ([`same_solution`]).
+fn known_solution(candidate: &Basic, known: &[Basic]) -> PolyResult<bool> {
+    for s in known {
+        if same_solution(candidate, s)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the conditions give `y, ..., y^(n-1)` at one finite point
+/// (`_initial_value_problem`).
+fn initial_value_problem(ode: &Basic, y: &Basic, conditions: &[Condition]) -> bool {
+    let n: usize = ode_order(ode, y);
+    let mut orders: Vec<usize> = conditions.iter().map(|c| c.order).collect();
+    orders.sort_unstable();
+    n >= 1
+        && orders == (0..n).collect::<Vec<usize>>()
+        && conditions.iter().all(|c| c.point == conditions[0].point)
+        && !at_infinity(&conditions[0].point)
+}
+
+/// The powers of `e` with a fractional exponent of a base in `x`, each with its
+/// exponent (`_radicals`).
+fn radicals_of(e: &Basic, x: &Basic) -> Vec<(Basic, Rat)> {
+    let mut found: Vec<(Basic, Rat)> = Vec::new();
+    for n in e.preorder() {
+        if !n.is_pow() || !n.args()[0].has(x) {
+            continue;
+        }
+        if let Some(exponent) = fractional(&n.args()[1]) {
+            found.push((n, exponent));
+        }
+    }
+    found
+}
+
+/// The solutions with a radical `B**(p/q)` whose radicand vanishes at the point
+/// `x0` of a condition to an order `m` which `q` divides replaced by the
+/// analytic branches there: `B = (x - x0)**m*B1` with `B1(x0)` not zero,
+/// `B**(p/q)` is `w*(x - x0)**(p*m/q)*B1**(p/q)` with `w**q = 1` near `x0`, each
+/// checked against the equation and the conditions (the bug: `y*y' = x` with
+/// `y(0) = 0` gave `+-sqrt(x**2)`, which is `+-Abs(x)` and not differentiable at
+/// `0`; the solutions are `x` and `-x`). Rational radicands only
+/// (`_analytic_branches`).
+fn analytic_branches(
+    found: Vec<Basic>,
+    ode: &Basic,
+    y: &Basic,
+    conditions: &[Condition],
+    seconds: Timeout,
+) -> PolyResult<Vec<Basic>> {
+    let x: Basic = variable(y)?;
+    let points: Vec<&Basic> = conditions
+        .iter()
+        .map(|c| &c.point)
+        .filter(|p| !at_infinity(p) && p.free_symbols().is_empty())
+        .collect();
+    if points.is_empty() {
+        return Ok(found);
+    }
+    let nothing: Rule = HashMap::new();
+    let mut out: Vec<Basic> = Vec::new();
+    for s in found {
+        let rhs: &Basic = &s.args()[1];
+        let plain: bool = s.args()[0] == *y
+            && crate::core::expr::is_expr(rhs)
+            && !is_piecewise(rhs)
+            && !has_parameter(rhs, &x);
+        let branches: Option<Vec<Basic>> = if plain { branches_at(rhs, &x, &points)? } else { None };
+        let Some(branches) = branches else {
+            out.push(s);
+            continue;
+        };
+        let mut checked: bool = false;
+        for w in &branches {
+            let candidate: Basic = equation(y, w);
+            let mut satisfied: bool = true;
+            for c in conditions {
+                if holds(w, c, &x, &nothing)? != Some(true) {
+                    satisfied = false;
+                    break;
+                }
+            }
+            if !satisfied
+                || crate::solvers::ode::check_ode_solution(ode, &candidate, y, seconds, true)? != Some(true)
+            {
+                continue;
+            }
+            checked = true;
+            if !known_solution(&candidate, &out)? {
+                out.push(candidate);
+            }
+        }
+        if !checked && !known_solution(&s, &out)? {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+/// The analytic branches of [`analytic_branches`] of `u` (one radical vanishing
+/// at a point), `None` when there is no such radical (`_branches_at`).
+fn branches_at(u: &Basic, x: &Basic, points: &[&Basic]) -> PolyResult<Option<Vec<Basic>>> {
+    for (node, exponent) in radicals_of(u, x) {
+        let (p, q) = (crate::numbers::numer(&exponent), crate::numbers::denom(&exponent));
+        let base: Basic = normal(&node.args()[0])?;
+        for x0 in points {
+            match at_point(&base, x, x0)? {
+                Some(at) if is_zero(&at)? => {}
+                _ => continue,
+            }
+            let (mut numerator, denominator) = crate::simplify::radsimp::fraction(&base)?;
+            match at_point(&denominator, x, x0)? {
+                Some(at) if !is_zero(&at)? => {}
+                _ => return Ok(None),
+            }
+            let shift: Basic = sub(x, x0)?;
+            let mut order: i64 = 0;
+            while order < 24 {
+                match at_point(&numerator, x, x0)? {
+                    Some(value) if is_zero(&value)? => {}
+                    _ => break,
+                }
+                numerator = normal(&div(&numerator, &shift)?)?;
+                order += 1;
+            }
+            let order: Int = Int::from(order);
+            if order == Int::ZERO || &order % &q != Int::ZERO {
+                return Ok(None);
+            }
+            let rest: Basic = pow(&normal(&div(&numerator, &denominator)?)?, &node.args()[1])?;
+            let power: Basic = pow(&shift, &Basic::integer(&p * (&order / &q)))?;
+            let mut out: Vec<Basic> = Vec::new();
+            let mut j: Int = Int::ZERO;
+            while j < q {
+                crate::timeout::check()?;
+                // (exp(2*pi*I*j*p/q), 1 for j = 0)
+                let turn: Basic = Basic::from_rational(exponent.clone() * Rat::from(Int::from(2) * &j));
+                let unit: Basic = crate::functions::elementary::exponential::exp(&mul(&[
+                    turn,
+                    Basic::pi(),
+                    Basic::imaginary_unit(),
+                ])?)?;
+                let branch: Basic = mul(&[unit, power.clone(), rest.clone()])?;
+                let w: Basic = put(u, &one_rule(&node, &branch))?;
+                if !out.contains(&w) {
+                    out.push(w);
+                }
+                j += Int::ONE;
+            }
+            return Ok(Some(out));
+        }
+    }
+    Ok(None)
+}
+
+/// The members of a family which share one `Piecewise` ([`data_cases`]).
+struct Group {
+    pairs: Vec<(Basic, Basic)>,
+    /// The residual of the first member, when there is one condition.
+    residual: Option<Basic>,
+}
+
+/// The member and the condition of `Piecewise((member, condition), (nan,
+/// True))`, the condition free of `x` ([`where_conditions_hold`]).
+fn conditional_member<'a>(rhs: &'a Basic, x: &Basic) -> Option<(&'a Basic, &'a Basic)> {
+    let [first, second] = rhs.args() else {
+        return None;
+    };
+    let fits: bool = is_piecewise(rhs)
+        && is_nan(&second.args()[0])
+        && is_true(&second.args()[1])
+        && !first.args()[1].has(x)
+        && crate::core::expr::is_expr(&first.args()[0]);
+    if fits {
+        Some((&first.args()[0], &first.args()[1]))
+    } else {
+        None
+    }
+}
+
+/// The members which satisfy the conditions for some values of the data only
+/// (`Piecewise((u, K), (nan, True))` of [`where_conditions_hold`]) put together:
+/// two members whose residuals have a product which vanishes identically
+/// (`sqrt(c**2) - c` and `-sqrt(c**2) - c`) share one `Piecewise`, the second
+/// where the first fails; the isolated values of the data (symbols of the
+/// conditions which are not in the equation) where a radicand of a member
+/// vanishes at the point of a condition (the branch point: `c = 0` for
+/// `sqrt(c**2 + x**2)`) or where a member is undefined get cases of their own,
+/// first, with the problem solved again there (`_data_cases`).
+fn data_cases(
+    found: Vec<Basic>,
+    solutions: &[Basic],
+    ode: &Basic,
+    zero: &Basic,
+    y: &Basic,
+    conditions: &[Condition],
+    timeout: Timeout,
+    cases: bool,
+) -> PolyResult<Vec<Basic>> {
+    use crate::functions::elementary::piecewise::piecewise;
+    let x: Basic = variable(y)?;
+    let mut groups: Vec<Group> = Vec::new();
+    let mut plain: Vec<Basic> = Vec::new();
+    for s in &found {
+        let conditional: Option<(&Basic, &Basic)> = if s.args()[0] == *y {
+            conditional_member(&s.args()[1], &x)
+        } else {
+            None
+        };
+        let Some((member, condition)) = conditional else {
+            plain.push(s.clone());
+            continue;
+        };
+        let residual: Option<Basic> = match conditions {
+            [only] => condition_residual(member, only, &x)?,
+            _ => None,
+        };
+        let mut joined: bool = false;
+        for group in &mut groups {
+            let open: bool = group.pairs.len() == 2 && is_false(&group.pairs[1].1);
+            if let (true, Some(other), Some(residual)) = (open, &group.residual, &residual) {
+                if is_zero(&normal(&mul(&[other.clone(), residual.clone()])?)?)? {
+                    group.pairs[1] = (member.clone(), true_());
+                    joined = true;
+                    break;
+                }
+            }
+        }
+        if !joined {
+            groups.push(Group {
+                pairs: vec![(member.clone(), condition.clone()), (Basic::nan(), false_())],
+                residual,
+            });
+        }
+    }
+    let in_equation: BTreeSet<Basic> = zero.free_symbols();
+    let in_conditions: BTreeSet<Basic> = conditions.iter().flat_map(Condition::free_symbols).collect();
+    let data: Vec<Basic> = by_name(in_conditions.difference(&in_equation).cloned());
+    // (a member for every value of the data gets the cases where it is undefined: y' = y**2 with y(0) = c is
+    // 1/(1/c - x), and 0 at c = 0)
+    let (with_data, plain): (Vec<Basic>, Vec<Basic>) = plain.into_iter().partition(|s| {
+        let rhs: &Basic = &s.args()[1];
+        s.args()[0] == *y
+            && crate::core::expr::is_expr(rhs)
+            && !is_piecewise(rhs)
+            && data.iter().any(|d| rhs.has(d))
+    });
+    groups.extend(with_data.iter().map(|s| Group {
+        pairs: vec![(s.args()[1].clone(), true_())],
+        residual: None,
+    }));
+    if groups.is_empty() {
+        return Ok(found);
+    }
+    let points: Vec<Vec<(Basic, Basic)>> = data_points(&groups, &data, conditions, &x)?;
+    let mut front: Vec<Vec<(Basic, Basic)>> = vec![Vec::new(); groups.len()];
+    let mut extra: Vec<Vec<(Basic, Basic)>> = Vec::new();
+    for point in &points {
+        let rule: Rule = mapping(point);
+        let there: Vec<Condition> = conditions
+            .iter()
+            .map(|c| c.replaced(&rule))
+            .collect::<PolyResult<_>>()?;
+        let solved: Vec<Basic> = apply(solutions, ode, y, &there, timeout, cases)?;
+        if solved
+            .iter()
+            .any(|s| s.args()[0] != *y || !crate::core::expr::is_expr(&s.args()[1]))
+        {
+            return Err(not_applied(format!(
+                "the conditions at {} give implicit solutions {}",
+                shown_point(point),
+                shown(&solved)
+            )));
+        }
+        let condition: Basic = crate::special_values::point_condition(point)?;
+        for j in 0..solved.len().max(groups.len()) {
+            let value: Basic = solved.get(j).map_or_else(Basic::nan, |s| s.args()[1].clone());
+            match front.get_mut(j) {
+                Some(pairs) => pairs.push((value, condition.clone())),
+                None => extra.push(vec![(value, condition.clone()), (Basic::nan(), true_())]),
+            }
+        }
+    }
+    let mut out: Vec<Basic> = plain;
+    for (mut pairs, group) in front.into_iter().zip(groups) {
+        pairs.extend(group.pairs.into_iter().filter(|(_, k)| !is_false(k)));
+        if !pairs.last().is_some_and(|(_, k)| is_true(k)) {
+            pairs.push((Basic::nan(), true_()));
+        }
+        out.push(equation(y, &piecewise(&pairs)?));
+    }
+    for pairs in extra {
+        out.push(equation(y, &piecewise(&pairs)?));
+    }
+    Ok(out)
+}
+
+/// A point as Python prints its dictionary.
+fn shown_point(point: &[(Basic, Basic)]) -> String {
+    let texts: Vec<String> = point.iter().map(|(k, v)| format!("{}: {}", k, v)).collect();
+    format!("{{{}}}", texts.join(", "))
+}
+
+/// The isolated values of the data which get cases of their own in
+/// [`data_cases`]: the branch points of the members at the points of the
+/// conditions and the points where a member is undefined.
+fn data_points(
+    groups: &[Group],
+    data: &[Basic],
+    conditions: &[Condition],
+    x: &Basic,
+) -> PolyResult<Vec<Vec<(Basic, Basic)>>> {
+    let seconds: Timeout = Some(ZERO_SECONDS * 5.0);
+    let mut points: Vec<Vec<(Basic, Basic)>> = Vec::new();
+    let known = |points: &[Vec<(Basic, Basic)>], point: &[(Basic, Basic)]| {
+        let wanted: Rule = mapping(point);
+        points.iter().any(|p| mapping(p) == wanted)
+    };
+    for (member, _) in groups.iter().flat_map(|g| &g.pairs).filter(|(e, _)| !is_nan(e)) {
+        let not_found = || {
+            not_applied(format!(
+                "the branch points of {} in the data {} are not found",
+                member,
+                shown(data)
+            ))
+        };
+        for (node, _) in radicals_of(member, x) {
+            for c in conditions.iter().filter(|c| !at_infinity(&c.point)) {
+                let Some(at) = at_point(&node.args()[0], x, &c.point)? else {
+                    return Err(not_applied(format!(
+                        "the radicand of {} at {} is not found",
+                        member, c.point
+                    )));
+                };
+                let inside: Vec<&Basic> = data.iter().filter(|s| at.has(s)).collect();
+                let Some(datum) = inside.first() else {
+                    continue;
+                };
+                if inside.len() > 1 || at.free_symbols().iter().any(|s| !data.contains(s)) {
+                    return Err(not_found());
+                }
+                let Some(zeros) = attempt(seconds, || {
+                    crate::solvers::solvers::solve_equation_cases(&at, datum, false)
+                })?
+                .flatten() else {
+                    return Err(not_found());
+                };
+                for v in zeros {
+                    let point: Vec<(Basic, Basic)> = vec![((*datum).clone(), v)];
+                    if !point[0].1.has(x) && !known(&points, &point) {
+                        points.push(point);
+                    }
+                }
+            }
+        }
+        for point in crate::special_values::special_points(member, data, &[], seconds)? {
+            if point.iter().any(|(_, v)| v.has(x)) || known(&points, &point) {
+                continue;
+            }
+            if undefined_at(member, &point)? {
+                points.push(point);
+            }
+        }
+    }
+    Ok(points)
 }
 
 /// `u` with its indefinite integrals `Integral(f(x), x)` (left by the solver)
@@ -2942,29 +4244,46 @@ fn system_cases(
             }
             return system_members(&values, constants, indexed, x, seconds);
         };
-        let mut rows: Vec<Row> = Vec::new();
-        for (i, c) in indexed {
-            let Some(more) = condition_rows(&parts[*i], c, x)? else {
-                return Err(not_applied(format!(
-                    "the condition {} could not be applied to {}",
-                    c.repr(),
-                    values[*i]
-                )));
-            };
-            rows.extend(more);
-        }
-        for (assignment, condition) in linear_cases(&rows, constants, parameters, cases, seconds)? {
-            if shadowed(&condition, &earlier) {
-                continue;
+        let on_parts: Vec<(&[Basic], &Condition)> = indexed.iter().map(|(i, c)| (parts[*i].as_slice(), c)).collect();
+        // (with the cases of symbolic exponents and rates: X' = -a*X with X(oo) = 0 raised)
+        let Some(alternatives) = condition_alternatives(&on_parts, x, cases)? else {
+            for (i, c) in indexed {
+                if condition_rows(&parts[*i], c, x)?.is_none() {
+                    return Err(not_applied(format!(
+                        "the condition {} could not be applied to {}",
+                        c.repr(),
+                        values[*i]
+                    )));
+                }
             }
-            let case: Basic = and_(&[branch_condition.clone(), condition]);
-            let substituted: Option<Rule> = assignment.map(|a| mapping(&a));
-            for (i, v) in values.iter().enumerate() {
-                let value: Basic = match &substituted {
-                    None => Basic::nan(),
-                    Some(rule) => normal_component(&put(v, rule)?, constants)?,
-                };
-                pairs[i].push((value, case.clone()));
+            let all: Vec<Condition> = indexed.iter().map(|(_, c)| c.clone()).collect();
+            return Err(not_applied(format!(
+                "the conditions {} could not be applied to {}",
+                shown_conditions(&all),
+                shown(&values)
+            )));
+        };
+        for (index, (exponent_case, rows)) in alternatives.iter().enumerate() {
+            let last: bool = index + 1 == alternatives.len();
+            for (assignment, condition) in linear_cases(rows, constants, parameters, cases, seconds)? {
+                if shadowed(&condition, &earlier) {
+                    continue;
+                }
+                let here: Basic = case_condition(branch_condition, exponent_case, condition, last);
+                if is_false(&here) || impossible(&here)? {
+                    continue;
+                }
+                let substituted: Option<Rule> = assignment.map(|a| mapping(&a));
+                for (i, v) in values.iter().enumerate() {
+                    let mut value: Basic = match &substituted {
+                        None => Basic::nan(),
+                        Some(rule) => normal_component(&put(v, rule)?, constants)?,
+                    };
+                    if !last && substituted.is_some() {
+                        value = at_points_of(&value, exponent_case)?;
+                    }
+                    pairs[i].push((value, here.clone()));
+                }
             }
         }
         earlier.push(branch_condition.clone());
