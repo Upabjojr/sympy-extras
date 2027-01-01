@@ -674,11 +674,60 @@ fn branch_point_nseries(
     add(&body, &order_at_zero(&pow(x, &int(n))?, x)?)
 }
 
+/// Whether the argument `arg` tends to infinity at `x = 0`: its value `arg0`
+/// there is an infinity (`zoo` for `1/x`, `I/x`, `log(x)`), or `nan` (`1/x**2 +
+/// 1/x`) for a leading term which is a negative power of `x`
+/// (`_tends_to_infinity`).
+fn tends_to_infinity(arg: &Basic, x: &Basic, arg0: &Basic) -> PolyResult<bool> {
+    if matches!(
+        arg0.head(),
+        Head::ComplexInfinity | Head::Infinity | Head::NegativeInfinity
+    ) || yes(arg0, Predicate::infinite)
+    {
+        return Ok(true);
+    }
+    if !matches!(arg0.head(), Head::NaN) {
+        return Ok(false);
+    }
+    match lt(arg, x).and_then(|leading| crate::solvers::solvers::as_coeff_exponent(&leading, x)) {
+        Ok((c, p)) => Ok(!c.has(x) && yes(&p, Predicate::negative)),
+        Err(err) if super::series::caught(&err, true, true, true, true) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// The series of the inverse functions of an argument which tends to infinity.
+/// Those of `asin`, `acos`, `asinh`, `acosh` and `atanh` from the logarithmic
+/// form (`acosh(z) = log(z + sqrt(z + 1)*sqrt(z - 1))`, `asin(z) = -I*log(I*z +
+/// sqrt(1 - z**2))`, ...), which is the principal value for every `z` and on the
+/// cuts the value the functions take there (`asin(1/x)` is `pi/2 - I*log(2/x) +
+/// ...` for `x > 0`, as `asin(2)` is `pi/2 - I*acosh(2)`); the others are those
+/// of `1/z` (`asec(z) = acos(1/z)`), regular where `1/z` goes to 0. The classes
+/// raised PoleError ("Asymptotic expansion of Acosh around [oo] is not
+/// implemented"; SymPy 1.14 too): `acosh(x).series(x, oo)` is `log(2*x) -
+/// 1/(4*x**2) + ...` (DLMF §4.38(i)); the logarithmic forms are DLMF §4.37(iv)
+/// (`_at_infinity_by_log`).
+fn at_infinity(node: &Basic, f: F, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    let reciprocal: F = match f {
+        F::Asec => F::Acos,
+        F::Acsc => F::Asin,
+        F::Acoth => F::Atanh,
+        F::Asech => F::Acosh,
+        F::Acsch => F::Asinh,
+        _ => return log_ns(node, x, n, logx, cdir),
+    };
+    let inverse: Basic = pow(&node.args()[0], &Basic::negative_one())?;
+    nseries_of(&unevaluated(reciprocal, &inverse), reciprocal, x, n, logx, cdir)
+}
+
 /// The series of the functions (`_eval_nseries`).
 pub fn nseries_of(node: &Basic, f: F, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
     let arg: Basic = node.args()[0].clone();
     let arg0: Basic = subs(&arg, x, &Basic::zero())?;
     let zoo = |e: &Basic| matches!(e.head(), Head::ComplexInfinity);
+    if !matches!(f, F::Atan | F::Acot) && tends_to_infinity(&arg, x, &arg0)? {
+        return at_infinity(node, f, x, n, logx, cdir);
+    }
     match f {
         F::Asin | F::Acos => {
             let is_acos: bool = f == F::Acos;
