@@ -25,6 +25,7 @@ use crate::functions::elementary::exponential::log;
 use crate::numbers::{denom, numer, Int, Rat};
 
 use super::gamma_numeric;
+use super::zeta_functions::EXACT_TERMS_LIMIT;
 
 fn node(f: Function, args: Vec<Basic>) -> Basic {
     Basic::new(Head::Function(f), args)
@@ -57,19 +58,36 @@ fn integer_value(e: &Basic) -> Option<Int> {
     }
 }
 
+/// SymPy's `intlike`: an `Integer` or a `Float` with an integer value, as an
+/// integer (`_integer_valued`).
+fn integer_valued(e: &Basic) -> Option<Int> {
+    let v: &Rat = e.as_number()?;
+    (denom(v) == Int::ONE).then(|| numer(v))
+}
+
 /// `Gamma.eval`.
+///
+/// `gamma` of a float which is an integer is `factorial(x - 1)` only where `x
+/// - 1` is exact (`gamma(1.0e16)` stays: `1.0e16 - 1` rounds to `1.0e16`), and
+/// `gamma` at a half-integer is exact up to `EXACT_TERMS_LIMIT` from 0,
+/// unevaluated beyond (sympy/sympy#32168 EC7, EC23; docs/conventions.md).
 fn gamma_eval(z: &Basic) -> PolyResult<Basic> {
     match z.head() {
         Head::NaN => return Ok(Basic::nan()),
         Head::Infinity => return Ok(Basic::oo()),
         _ => {}
     }
-    if let Some(v) = integer_value(z) {
-        return if v > Int::ZERO {
-            factorial(&sub(z, &Basic::one())?)
-        } else {
-            Ok(Basic::zoo())
-        };
+    if let Some(v) = integer_valued(z) {
+        if v <= Int::ZERO {
+            return Ok(Basic::zoo());
+        }
+        let shifted: Basic = sub(z, &Basic::one())?;
+        // (a float z - 1 which rounds back to z, at 2**53 and beyond: gamma(1e16) was factorial(1e16), 1e16 times too
+        // large, sympy/sympy#32168 EC7; the float is evaluated numerically instead)
+        if integer_valued(&shifted) == Some(v - Int::ONE) {
+            return factorial(&shifted);
+        }
+        return Ok(node(Function::Gamma, vec![z.clone()]));
     }
     if let Some(r) = z.as_rational() {
         if denom(r) == Int::from(2) {
@@ -84,7 +102,11 @@ fn gamma_eval(z: &Basic) -> PolyResult<Basic> {
                 let even: bool = &n % Int::from(2) == Int::ZERO;
                 (n.clone(), if even { Int::ONE } else { -Int::ONE })
             };
-            let kk: u64 = u64::try_from(&k).map_err(|_| not_ported("gamma of a huge half-integer"))?;
+            let Some(kk) = u64::try_from(&k).ok().filter(|k| *k <= EXACT_TERMS_LIMIT as u64) else {
+                // (no exact value of a size beyond the limit: gamma(10**20 + 1/2) never returned, sympy/sympy#32168
+                // EC23)
+                return Ok(node(Function::Gamma, vec![z.clone()]));
+            };
             coefficient *= crate::functions::combinatorial::exact::odd_product(kk)?;
             let two_n: Int = Int::ONE << usize::try_from(&n).map_err(|_| not_ported("a huge power"))?;
             let c: Basic = if positive {
@@ -166,21 +188,147 @@ fn digamma_rational(z: &Basic, p: i64, q: i64) -> PolyResult<Basic> {
     if p > 0 {
         let count: Basic = floor(z)?;
         let z0: Basic = sub(z, &count)?;
-        let n: i64 = integer_value(&count).and_then(|v| i64::try_from(&v).ok()).unwrap_or(0);
-        let mut terms: Vec<Basic> = Vec::new();
-        for k in 0..n {
-            terms.push(pow(&add(&[z0.clone(), int(k)])?, &Basic::negative_one())?);
-        }
-        return add(&[part, add(&terms)?]);
+        // sum(1/(z0 + k), k = 0..count - 1) = q*sum(1/(p0 + q*k))
+        return add(&[part, scaled_reciprocal_sum(&numerator_of(&z0), q, &count)?]);
     }
     let count: Basic = floor(&sub(&Basic::one(), z)?)?;
     let z0: Basic = add(&[z.clone(), count.clone()])?;
-    let n: i64 = integer_value(&count).and_then(|v| i64::try_from(&v).ok()).unwrap_or(0);
-    let mut terms: Vec<Basic> = Vec::new();
-    for k in 0..n {
-        terms.push(pow(&sub(&sub(&z0, &Basic::one())?, &int(k))?, &Basic::negative_one())?);
+    // sum(1/(z0 - 1 - k), k = 0..count - 1) = -q*sum(1/(q - p0 + q*k))
+    add(&[
+        part,
+        scaled_reciprocal_sum(&(Int::from(q) - numerator_of(&z0)), q, &count)?,
+    ])
+}
+
+fn numerator_of(e: &Basic) -> Int {
+    e.as_rational().map_or(Int::ZERO, numer)
+}
+
+/// `q*sum(1/(a + q*k), k = 0..count - 1)` as a number.
+fn scaled_reciprocal_sum(a: &Int, q: i64, count: &Basic) -> PolyResult<Basic> {
+    let count: i64 = integer_value(count).and_then(|v| i64::try_from(&v).ok()).unwrap_or(0);
+    let total: Rat = Rat::from(Int::from(q)) * reciprocal_sum(a, &Int::from(q), count);
+    number(numer(&total), denom(&total))
+}
+
+/// `sum(1/(a + d*k), k = 0..count - 1)` by binary splitting (the terms added
+/// one by one as expressions took minutes for `count = 10**4`)
+/// (`_reciprocal_sum`).
+fn reciprocal_sum(a: &Int, d: &Int, count: i64) -> Rat {
+    fn split(a: &Int, d: &Int, first: i64, last: i64) -> (Int, Int) {
+        if last - first == 1 {
+            return (Int::ONE, a + d * Int::from(first));
+        }
+        let middle: i64 = (first + last) / 2;
+        let (p1, q1) = split(a, d, first, middle);
+        let (p2, q2) = split(a, d, middle, last);
+        (p1 * &q2 + p2 * &q1, q1 * q2)
     }
-    sub(&part, &add(&terms)?)
+    if count <= 0 {
+        return Rat::ZERO;
+    }
+    let (p, q) = split(a, d, 0, count);
+    crate::numbers::rat_from_parts(p, q)
+}
+
+/// The coefficients (by power) of the polynomial `P_n` with `d**n/dz**n
+/// cot(pi*z) = pi**n*P_n(cot(pi*z))`: `P_0 = x`, `P_(m + 1) = -(1 +
+/// x**2)*P_m'` (`_cot_derivative`).
+fn cot_derivative(n: u64) -> Vec<Int> {
+    let mut coefficients: Vec<Int> = vec![Int::ZERO, Int::ONE];
+    for _ in 0..n {
+        crate::timeout::check_infallible();
+        let mut following: Vec<Int> = vec![Int::ZERO; coefficients.len() + 1];
+        for (k, c) in coefficients.iter().enumerate().skip(1) {
+            let derivative: Int = Int::from(k) * c;
+            following[k - 1] -= &derivative;
+            following[k + 1] -= derivative;
+        }
+        coefficients = following;
+    }
+    coefficients
+}
+
+/// `polygamma(n, z)` at a number `z` with `re(z) < 1/2`, `None` for another
+/// argument and at the poles.
+///
+/// By the reflection formula `polygamma(n, z) = (-1)**n*polygamma(n, 1 - z) -
+/// pi*d**n/dz**n cot(pi*z)` (DLMF 5.15.6), with the distance `d = z - k` to
+/// the nearest integer `k` evaluated from the expression `z - k` (`cot(pi*z) =
+/// cot(pi*d)`): the argument rounded to the working precision fell on the pole
+/// next to it, or missed it by a rounding error (`polygamma(1, -1 + 10**-20)`
+/// was 1.0095e+40 for 1.0e+40), and the recurrence for a large negative
+/// argument takes a time linear in it (`polygamma(1, 1/2 - 10**10)` never
+/// returned): sympy/sympy#32168 EC9. The bits which the difference of the two
+/// terms loses are recorded for the evaluation (the zeros of `digamma` on the
+/// negative axis) (`polygamma_on_the_left`).
+pub fn polygamma_on_the_left(n: u64, z: &Basic, prec: usize) -> Option<Complex> {
+    use crate::core::evalf::{complex, complex_real, numeric_value, real_int, record_cancellation};
+    use crate::functions::special::hyper::log2_size;
+    let finite = |v: &Complex| -> bool {
+        let (a, b) = parts(v);
+        a.repr().is_finite() && b.repr().is_finite()
+    };
+    let rough: Complex = numeric_value(z, prec)?;
+    let half: Real = crate::core::evalf::real_rat(&crate::numbers::rat(1, 2), prec);
+    if !finite(&rough) || parts(&rough).0 >= half {
+        return None;
+    }
+    let k: Int = parts(&rough).0.round().to_int().value();
+    let d: Complex = numeric_value(&add(&[z.clone(), Basic::integer(-k.clone())]).ok()?, prec)?;
+    if d.is_zero() || !finite(&d) {
+        return None;
+    }
+    let size: f64 = log2_size(&d);
+    let work: usize = prec + crate::numbers::bits(&k).max(size.max(0.0) as usize + 1) + 16;
+    // (the sine of a small angle loses its leading bits as a difference of exponentials)
+    let wide: usize = work + (-size).max(0.0) as usize + 8;
+    let real: bool = parts(&d).1 == Real::ZERO;
+    let on_the_axis = |v: Complex| -> Complex {
+        if real {
+            complex_real(parts(&v).0, work)
+        } else {
+            v
+        }
+    };
+    let raised = |v: &Complex, wp: usize| -> Complex {
+        let (a, b) = parts(v);
+        complex(a.with_precision(wp).value(), b.with_precision(wp).value())
+    };
+    let whole = |v: &Int| -> Complex { complex_real(real_int(v, work), work) };
+    let regular: Complex = gamma_numeric::polygamma(n, &(&whole(&(Int::ONE - &k)) - &raised(&d, work)), work)?;
+    let (sine, cosine) = super::bessel::sin_cos_pi(&raised(&d, wide), wide)?;
+    let c: Complex = raised(&(&cosine / &sine), work);
+    let mut poly: Complex = whole(&Int::ZERO);
+    for coefficient in cot_derivative(n).iter().rev() {
+        poly = &(&poly * &c) + &whole(coefficient);
+    }
+    let scale: Complex = complex_real(Real::pi(work).powi(Int::from(n + 1)), work);
+    let pair: [Complex; 2] = [
+        on_the_axis(if n % 2 == 0 { regular } else { -regular }),
+        on_the_axis(-(&scale * &poly)),
+    ];
+    let total: Complex = &pair[0] + &pair[1];
+    record_cancellation(&pair, &total, prec);
+    Some(total)
+}
+
+/// The rule of `polygamma`, `digamma` and `trigamma` on the node itself
+/// (`_numeric_node`): on the left half-plane by [`polygamma_on_the_left`].
+pub fn numeric_node(f: Function, e: &Basic, prec: usize) -> Option<Complex> {
+    let args: &[Basic] = e.args();
+    match f {
+        Function::DiGamma => polygamma_on_the_left(0, &args[0], prec),
+        Function::TriGamma => polygamma_on_the_left(1, &args[0], prec),
+        Function::PolyGamma => {
+            let (re, im) = parts(&crate::core::evalf::numeric_value(&args[0], prec)?);
+            if im != Real::ZERO || re.clone() != re.floor() || re < Real::ZERO {
+                return None;
+            }
+            polygamma_on_the_left(u64::try_from(&re.to_int().value()).ok()?, &args[1], prec)
+        }
+        _ => None,
+    }
 }
 
 /// `PolyGamma.eval`.
@@ -216,6 +364,12 @@ fn polygamma_eval(n: &Basic, z: &Basic) -> PolyResult<Basic> {
         }
         if let Some(r) = z.as_rational() {
             let (p, q) = (numer(r), denom(r));
+            let size: Int = if p < Int::ZERO { -p.clone() } else { p.clone() };
+            if size / &q > Int::from(EXACT_TERMS_LIMIT) {
+                // (no exact value of a size beyond the limit: digamma(1/2 - 10**30) never returned,
+                // sympy/sympy#32168 EC23)
+                return Ok(node(Function::PolyGamma, vec![n.clone(), z.clone()]));
+            }
             if q == Int::ONE {
                 let p: u64 = u64::try_from(&p).map_err(|_| not_ported("a huge harmonic number"))?;
                 let h: Rat = crate::functions::combinatorial::exact::harmonic(p - 1, 1)?;
@@ -389,7 +543,7 @@ pub fn gamma_facts(f: Function, args: &[Basic]) -> FactList {
             facts.set(P::commutative, true);
             let nonpositive_integer: bool =
                 known(a, P::nonpositive) == Some(true) && known(a, P::integer) == Some(true);
-            if nonpositive_integer || integer_value(x).is_some_and(|v| v <= Int::ZERO) {
+            if nonpositive_integer || integer_valued(x).is_some_and(|v| v <= Int::ZERO) {
                 facts.set(P::real, false);
             } else if known(a, P::positive) == Some(true) || known(a, P::noninteger) == Some(true) {
                 facts.set(P::real, true);

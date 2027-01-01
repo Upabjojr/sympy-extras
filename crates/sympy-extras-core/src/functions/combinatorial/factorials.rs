@@ -18,6 +18,19 @@ use crate::error::{not_ported, value_error, PolyResult};
 use crate::functions::special::gamma_numeric::gamma;
 use crate::numbers::{denom, numer, Int};
 
+/// The largest integer whose factorial is computed exactly when the
+/// function is built: beyond it `factorial(n)` stays, with its numerical
+/// value (`binomial(10**20 + 1/2, 7/2)` raised OverflowError through
+/// `gamma(10**20 - 2)`, sympy/sympy#32168 EC23).
+pub const EXACT_FACTORIAL_LIMIT: i64 = 100_000;
+
+/// The largest number of factors of `rf(x, k)`, `ff(x, k)` and of the
+/// numerator of `binomial(n, k)` multiplied out when the function is built:
+/// beyond it the function stays (`expand_func(gamma(10**20 + 1/2))`, which is
+/// `gamma(1/2)*rf(1/2, 10**20)`, multiplied `10**20` factors,
+/// sympy/sympy#32168 EC23).
+pub const EXACT_PRODUCT_LIMIT: i64 = 10_000;
+
 fn node(f: Function, args: Vec<Basic>) -> Basic {
     Basic::new(Head::Function(f), args)
 }
@@ -44,7 +57,9 @@ fn huge() -> crate::error::PolyError {
     not_ported("a factorial of a huge integer")
 }
 
-/// `Factorial.eval`.
+/// `Factorial.eval`: an integer up to [`EXACT_FACTORIAL_LIMIT`] is evaluated
+/// exactly, a larger one stays (sympy/sympy#32168 EC23;
+/// docs/conventions.md).
 fn factorial_eval(n: &Basic) -> PolyResult<Basic> {
     if is_true(n, Predicate::zero) {
         return Ok(Basic::one());
@@ -56,42 +71,42 @@ fn factorial_eval(n: &Basic) -> PolyResult<Basic> {
         if v < Int::ZERO {
             return Ok(Basic::zoo());
         }
-        // (the OverflowError of math.factorial)
-        let v: i64 = small(&v)
-            .ok_or_else(|| crate::error::overflow(format!("factorial() argument should not exceed {}", i64::MAX)))?;
-        return Ok(Basic::integer(super::exact::factorial(v.unsigned_abs())?));
+        if let Some(v) = small(&v).filter(|v| *v <= EXACT_FACTORIAL_LIMIT) {
+            return Ok(Basic::integer(super::exact::factorial(v.unsigned_abs())?));
+        }
     }
     Ok(node(Function::Factorial, vec![n.clone()]))
 }
 
-/// `binomial._eval` for a number `n` and an integer `k` (`_numerical`).
+/// `binomial._eval` for a number `n` and an integer `k` (`_numerical`):
+/// exact up to [`EXACT_PRODUCT_LIMIT`] factors, `None` beyond
+/// (sympy/sympy#32168 EC23; docs/conventions.md).
 fn binomial_numerical(n: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
     let Some(kk) = as_int(k) else { return Ok(None) };
+    let within = |v: &Int| -> Option<i64> { small(v).filter(|v| *v <= EXACT_PRODUCT_LIMIT) };
     if let Some(nn) = as_int(n) {
         if nn >= Int::ZERO {
             if kk > nn {
                 return Ok(Some(Basic::zero()));
             }
             // (the shorter one of the two products)
-            let kk: Int = kk.clone().min(&nn - &kk);
-            let kk: u64 = u64::try_from(&kk).map_err(|_| huge())?;
-            return Ok(Some(Basic::integer(super::exact::comb(&nn, kk)?)));
+            let Some(shorter) = within(&kk.clone().min(&nn - &kk)) else {
+                return Ok(None);
+            };
+            return Ok(Some(Basic::integer(super::exact::comb(
+                &nn,
+                shorter.unsigned_abs(),
+            )?)));
         }
     }
-    let kk: u64 = u64::try_from(&kk).map_err(|_| huge())?;
-    if kk > 1_000_000 {
-        return Err(huge());
-    }
-    let mut d: Basic = sub(n, k)?;
-    let mut result: Basic = Basic::one();
-    for _ in 1..=kk {
-        crate::timeout::check()?;
-        d = add(&[d, Basic::one()])?;
-        result = mul(&[result, d.clone()])?;
-    }
+    let Some(kk) = within(&kk) else { return Ok(None) };
+    let result: Basic = product(&sub(n, k)?, 1..kk + 1, 1)?;
     Ok(Some(mul(&[
         result,
-        pow(&Basic::integer(super::exact::factorial(kk)?), &Basic::negative_one())?,
+        pow(
+            &Basic::integer(super::exact::factorial(kk.unsigned_abs())?),
+            &Basic::negative_one(),
+        )?,
     ])?))
 }
 
@@ -142,8 +157,31 @@ fn binomial_eval(n: &Basic, k: &Basic) -> PolyResult<Basic> {
     Ok(node(Function::Binomial, vec![n.clone(), k.clone()]))
 }
 
-/// `(x + sign*i)` multiplied over the offsets (`_product`).
+/// `first*(first + step)*...*(first + (count - 1)*step)` by binary splitting
+/// (`_integer_product`).
+fn integer_product(first: &Int, step: &Int, count: i64) -> Int {
+    if count <= 8 {
+        return (0..count).fold(Int::ONE, |p, i| p * (first + Int::from(i) * step));
+    }
+    crate::timeout::check_infallible();
+    let half: i64 = count / 2;
+    let middle: Int = first + Int::from(half) * step;
+    integer_product(first, step, half) * integer_product(&middle, step, count - half)
+}
+
+/// `(x + sign*i)` multiplied over the offsets (`_product`; a rational `x` by
+/// binary splitting).
 fn product(x: &Basic, offsets: std::ops::Range<i64>, sign: i64) -> PolyResult<Basic> {
+    let count: i64 = offsets.end - offsets.start;
+    if let Some(v) = x.as_rational().filter(|_| count > 8) {
+        let (p, q) = (numer(v), denom(v));
+        let top: Int = integer_product(
+            &(p + Int::from(sign * offsets.start) * &q),
+            &(Int::from(sign) * &q),
+            count,
+        );
+        return crate::functions::asymptotic_rules::number(&crate::numbers::rat_from_parts(top, q.pow(count as usize)));
+    }
     let mut result: Basic = Basic::one();
     for i in offsets {
         result = mul(&[result, add(&[x.clone(), int(sign * i)])?])?;
@@ -155,29 +193,42 @@ fn product(x: &Basic, offsets: std::ops::Range<i64>, sign: i64) -> PolyResult<Ba
 /// (`_factorial_power`).
 fn factorial_power(x: &Basic, k: &Basic, rising: bool) -> PolyResult<Option<Basic>> {
     let Some(kk) = as_int(k) else { return Ok(None) };
-    let kk: i64 = small(&kk).filter(|v| v.abs() <= 100_000).ok_or_else(huge)?;
-    if kk == 0 {
+    if kk == Int::ZERO {
         return Ok(Some(Basic::one()));
     }
-    if kk > 0 {
+    let odd: bool = &kk % Int::from(2) != Int::ZERO;
+    let positive: bool = kk > Int::ZERO;
+    let infinite: bool = matches!(x.head(), Head::Infinity | Head::NegativeInfinity);
+    let bounded: Option<i64> = small(&kk).filter(|v| (-EXACT_PRODUCT_LIMIT..=EXACT_PRODUCT_LIMIT).contains(v));
+    if bounded.is_none() && !infinite {
+        return Ok(None);
+    }
+    if positive {
         if matches!(x.head(), Head::Infinity) {
             return Ok(Some(Basic::oo()));
         }
         if matches!(x.head(), Head::NegativeInfinity) {
-            return Ok(Some(if kk % 2 != 0 { Basic::negative_oo() } else { Basic::oo() }));
+            return Ok(Some(if odd { Basic::negative_oo() } else { Basic::oo() }));
         }
+        let Some(kk) = bounded else { return Ok(None) };
         return Ok(Some(product(x, 0..kk, if rising { 1 } else { -1 })?));
     }
-    if matches!(x.head(), Head::Infinity | Head::NegativeInfinity) {
+    if infinite {
         // the reciprocal of a polynomial of degree -k (SymPy returns oo)
         return Ok(Some(Basic::zero()));
     }
+    let Some(kk) = bounded else { return Ok(None) };
     Ok(Some(pow(
         &product(x, 1..(-kk + 1), if rising { -1 } else { 1 })?,
         &Basic::negative_one(),
     )?))
 }
 
+/// `RisingFactorial.eval`: of an integer `k` the product up to
+/// [`EXACT_PRODUCT_LIMIT`] factors (EC23); of a `k` which is no integer
+/// `gamma(x + k)/gamma(x)`, 0 at an integer `x <= 0` and `zoo` where only `x +
+/// k` is an integer `<= 0` (sympy/sympy#32168 EC16; SymPy keeps the node;
+/// docs/conventions.md).
 fn rising_eval(x: &Basic, k: &Basic) -> PolyResult<Basic> {
     if matches!(x.head(), Head::NaN) || matches!(k.head(), Head::NaN) {
         return Ok(Basic::nan());
@@ -188,15 +239,31 @@ fn rising_eval(x: &Basic, k: &Basic) -> PolyResult<Basic> {
     if let Some(v) = factorial_power(x, k, true)? {
         return Ok(v);
     }
-    if crate::core::expr::is_false(k, Predicate::integer)
-        && is_true(x, Predicate::integer)
-        && is_true(x, Predicate::negative)
-    {
-        return Ok(Basic::zero());
+    if crate::core::expr::is_false(k, Predicate::integer) {
+        // gamma(x + k)/gamma(x) for a k which is no integer: zero at a pole of gamma(x) (x + k is then no integer),
+        // zoo at a pole of gamma(x + k) (not SymPy's, which leaves rf(1/3, -7/3) and returns the rounding noise of
+        // mpmath around the pole, sympy/sympy#32168 EC16)
+        let finite: bool = is_true(k, Predicate::finite);
+        if is_true(x, Predicate::integer)
+            && (is_true(x, Predicate::negative) || (is_true(x, Predicate::zero) && finite))
+        {
+            return Ok(Basic::zero());
+        }
+        if finite && crate::core::expr::is_false(x, Predicate::integer) {
+            let shifted: Basic = add(&[x.clone(), k.clone()])?;
+            if is_true(&shifted, Predicate::integer) && is_true(&shifted, Predicate::nonpositive) {
+                return Ok(Basic::zoo());
+            }
+        }
     }
     Ok(node(Function::RisingFactorial, vec![x.clone(), k.clone()]))
 }
 
+/// `FallingFactorial.eval`: of an integer `k` the product up to
+/// [`EXACT_PRODUCT_LIMIT`] factors (EC23); of a finite `k` which is no integer
+/// `gamma(x + 1)/gamma(x - k + 1)`, `zoo` at an integer `x <= -1` and 0 where
+/// only `x - k + 1` is an integer `<= 0` (sympy/sympy#32168 EC16; SymPy keeps
+/// the node; docs/conventions.md).
 fn falling_eval(x: &Basic, k: &Basic) -> PolyResult<Basic> {
     if matches!(x.head(), Head::NaN) || matches!(k.head(), Head::NaN) {
         return Ok(Basic::nan());
@@ -204,7 +271,24 @@ fn falling_eval(x: &Basic, k: &Basic) -> PolyResult<Basic> {
     if is_true(k, Predicate::integer) && x == k {
         return factorial(x);
     }
-    Ok(factorial_power(x, k, false)?.unwrap_or_else(|| node(Function::FallingFactorial, vec![x.clone(), k.clone()])))
+    if let Some(v) = factorial_power(x, k, false)? {
+        return Ok(v);
+    }
+    // gamma(x + 1)/gamma(x - k + 1) for a k which is no integer: zoo at a pole of gamma(x + 1), zero at a pole of
+    // gamma(x - k + 1) (ff(1/3, 7/3) was 1.4e-22, sympy/sympy#32168 EC16)
+    if crate::core::expr::is_false(k, Predicate::integer) && is_true(k, Predicate::finite) {
+        let one: Basic = Basic::one();
+        if is_true(x, Predicate::integer) && is_true(&add(&[x.clone(), one.clone()])?, Predicate::nonpositive) {
+            return Ok(Basic::zoo());
+        }
+        if crate::core::expr::is_false(x, Predicate::integer) {
+            let shifted: Basic = add(&[sub(x, k)?, one])?;
+            if is_true(&shifted, Predicate::integer) && is_true(&shifted, Predicate::nonpositive) {
+                return Ok(Basic::zero());
+            }
+        }
+    }
+    Ok(node(Function::FallingFactorial, vec![x.clone(), k.clone()]))
 }
 
 fn subfactorial_eval(n: &Basic) -> PolyResult<Basic> {
