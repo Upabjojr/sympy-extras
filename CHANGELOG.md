@@ -8,6 +8,14 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (gaps round merge)
+
+- `Piecewise((a, Ne(z, I)), (b, True)).rewrite(ITE)` gave `a`, wrong at
+  `z = I`, once `solveset` solved `Ne(z, I)` over the reals (as SymPy 1.14
+  does). The rewrite no longer takes a condition to be true because its set
+  over the reals is all of them when it has an `Eq` or `Ne` of a variable not
+  known to be real.
+
 ### Changed (definite_integral defaults, decided 2027-01-01)
 
 - `definite_integral(..., series=True)`: when every method fails, the value
