@@ -30,17 +30,18 @@
 //! Tikhonov-Samarskii, ch. I.
 //!
 //! *General solutions* ([`pdsolve_second_order`]) of linear hyperbolic
-//! equations come from the Laplace invariants of the canonical form `v_{xi eta}
-//! + a v_xi + b v_eta + c v = 0`: when `h = a_xi + ab - c` vanishes the operator
-//! is `(d_xi + b)(d_eta + a)`, when `k = b_eta + ab - c` vanishes it is `(d_eta +
-//! a)(d_xi + b)`, and the equation is integrated twice (Darboux, *Leçons sur la
-//! théorie générale des surfaces* II, ch. II; Forsyth, *Theory of differential
-//! equations* VI). The integral of an arbitrary function is an arbitrary
-//! function only when the factor under it depends on the variable of
-//! integration alone: otherwise nothing is returned. A parabolic canonical form
-//! without `v_xi` is an ordinary differential equation in `eta` whose constants
-//! become arbitrary functions of `xi`. Every general solution is verified by
-//! substitution in the given equation.
+//! equations come from the Laplace invariants of the canonical form
+//! `v_{xi eta} + a v_xi + b v_eta + c v = 0`: when `h = a_xi + ab - c`
+//! vanishes the operator is `(d_xi + b)(d_eta + a)`, when
+//! `k = b_eta + ab - c` vanishes it is `(d_eta + a)(d_xi + b)`, and the
+//! equation is integrated twice (Darboux, *Leçons sur la théorie générale des
+//! surfaces* II, ch. II; Forsyth, *Theory of differential equations* VI). The
+//! integral of an arbitrary function is an arbitrary function only when the
+//! factor under it depends on the variable of integration alone: otherwise
+//! nothing is returned. A parabolic canonical form without `v_xi` is an
+//! ordinary differential equation in `eta` whose constants become arbitrary
+//! functions of `xi`. Every general solution is verified by substitution in the
+//! given equation.
 
 #![allow(clippy::mutable_key_type)]
 

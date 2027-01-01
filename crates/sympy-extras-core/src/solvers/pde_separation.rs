@@ -35,7 +35,7 @@ use crate::solvers::pde_common::{
     add, as_zero, attempt, check_explicit, derivative_node, derivatives_of, diff, diff_counts, div, dummy, eq, expand,
     free_of_any, has_any, has_function, is_zero, is_zero_node, lookup, mul, neg, nonzero_counts, replaced,
     settings_timeout, simplified, sub, symbol, terms_of, undefined, value_error, variable_count, JetEquation,
-    MultiIndex, Rule, R,
+    MultiIndex, Rule,
 };
 
 /// The kind of a separation: a product or a sum of functions of one variable
