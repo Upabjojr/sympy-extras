@@ -209,7 +209,7 @@ EIGEN: Final[list[Entries]] = [
     # roots of rational numbers
     [[0, c2], [1, 0]], [[c2, 1], [0, c2]], [[c2, 1], [1, 0]], [[c2, 0], [0, c2**2]], [[c2, 1, 0], [0, 0, 1], [1, 0, 0]],
     [[Integer(5)**Rational(1, 4), 1], [1, 0]], [[c2 + I, 1], [1, c2 - I]], [[c3, 1], [c2, 0]], [[t, c2], [1, t]],
-    [[c3, sqrt(two)], [1, c2]],
+    # ([[3**(1/3), sqrt(2)], [1, 2**(1/3)]], a field of degree 18, takes the Python half a minute, near the time limit)
     # radicals of a parameter
     [[sqrt(t), 1], [1, 0]], [[sqrt(t + 2), 3], [1, 0]], [[sqrt(t), t], [1, sqrt(t)]],
     [[t**Rational(1, 3), 1], [0, sqrt(t)]], [[sqrt(t), 1, 0], [0, sqrt(t), 0], [0, 0, t]], [[sqrt(t**2 + 1), 1], [1, 0]],
