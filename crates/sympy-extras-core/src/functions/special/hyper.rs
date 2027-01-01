@@ -1814,6 +1814,187 @@ fn exact_terminating_value(ap: &[Basic], bq: &[Basic], z: &Basic) -> Option<Rat>
     Some(crate::numbers::rat_from_parts(numerator, denominator))
 }
 
+/// The sum of the series `hyper(ap, bq, 1)` for `p = q + 1`, rational
+/// parameters (none a nonpositive integer) and a positive excess `sum(bq) -
+/// sum(ap)`, with `prec` bits: a sum of quotients of gamma functions,
+/// `C*prod(gamma(n + a))/(prod(gamma(n + b))*n!)`, whose first terms are added
+/// and whose tail is the asymptotic expansion of the terms in powers of `1/n`
+/// summed with Hurwitz zeta functions
+/// ([`crate::concrete::evalf::gamma_quotient_sum`]); `None` for other functions
+/// or when that sum fails.
+///
+/// mpmath sums the series at 1 by extrapolation, which takes minutes at 50
+/// digits when the excess is small: 164 s for Watson's `hyper((1/2, 3/4, 2/5),
+/// (9/8, 4/5), 1)` of the excess `11/40`, 0.3 s this way (noon round, task SF)
+/// (`_series_at_one`).
+fn series_at_one(ap: &[Basic], bq: &[Basic], prec: usize) -> Option<Complex> {
+    use crate::core::evalf::numeric_value;
+    use crate::functions::special::gamma_functions::gamma;
+    if ap.len() != bq.len() + 1 || ap.iter().chain(bq).any(nonpositive_integer_node) {
+        return None;
+    }
+    if !ap.iter().chain(bq).all(|c| c.as_rational().is_some()) {
+        let values = |list: &[Basic]| -> Option<Vec<Complex>> {
+            list.iter().map(|c| numeric_value(c, prec + 64)).collect()
+        };
+        return numeric_series_at_one(&values(ap)?, &values(bq)?, prec);
+    }
+    if !is_true(&sub(&add(bq).ok()?, &add(ap).ok()?).ok()?, Predicate::positive) {
+        return None;
+    }
+    let n: Basic =
+        crate::core::symbol::Dummy::new("n", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
+    let term = || -> PolyResult<Basic> {
+        let gammas = |list: &[Basic], shift: &Basic| -> PolyResult<Vec<Basic>> {
+            list.iter().map(|c| gamma(&add(&[shift.clone(), c.clone()])?)).collect()
+        };
+        let zero: Basic = Basic::zero();
+        let constant: Basic = div(&mul(&gammas(bq, &zero)?)?, &mul(&gammas(ap, &zero)?)?)?;
+        let mut above: Vec<Basic> = vec![constant];
+        above.extend(gammas(ap, &n)?);
+        let mut below: Vec<Basic> = vec![gamma(&add(&[n.clone(), Basic::one()])?)?];
+        below.extend(gammas(bq, &n)?);
+        div(&mul(&above)?, &mul(&below)?)
+    };
+    let value: Complex = crate::concrete::evalf::gamma_quotient_sum(&term().ok()?, &n, 0, prec)?;
+    Some(raise_to(&value, prec))
+}
+
+/// [`series_at_one`] for numerical parameters (complex ones): the terms `t_n`
+/// before `N` added, and after it `t_n = C*n**(-s - 1)*exp(sum(c_k/n**k))` by
+/// Stirling's series of the logarithms of the gamma functions (DLMF 5.11.8,
+/// `log(gamma(n + h)) = (n + h - 1/2)*log(n) - n + log(2*pi)/2 + sum((-1)**(k +
+/// 1)*B_(k + 1)(h)/(k*(k + 1)*n**k))`), `s` the excess and `C =
+/// prod(gamma(b))/prod(gamma(a))`, the powers of `1/n` summed with Hurwitz zeta
+/// functions: `sum(d_k*zeta(s + 1 + k, N))`. The series is asymptotic; `N` is
+/// taken so that its terms fall below the precision before they grow (`None`
+/// when they do not, or when a parameter is a nonpositive integer or the excess
+/// has no positive real part).
+///
+/// mpmath took 235 s at 50 digits for `hyper((1/2 + I, 2/3, 3/4), (1, 17/12),
+/// 1)` (noon round, task SF) (`_numeric_series_at_one`).
+fn numeric_series_at_one(ap: &[Complex], bq: &[Complex], prec: usize) -> Option<Complex> {
+    let order: usize = prec / 3 + 24;
+    let largest: f64 = ap.iter().chain(bq).map(modulus).fold(1.0, f64::max);
+    if largest >= 1000.0 {
+        // (as many terms added one by one: the extrapolation)
+        return None;
+    }
+    let reach: usize = largest as usize + 1;
+    // (the Bernoulli polynomials B_(k + 1)(h) grow like h**(k + 1) and cancel in the coefficients: bits for them)
+    let reach_bits: usize = (usize::BITS - reach.leading_zeros()) as usize;
+    let wp: usize = prec + 60 + order * (reach_bits + 1);
+    let lift = |list: &[Complex]| -> Vec<Complex> { list.iter().map(|c| raise_to(c, wp)).collect() };
+    let (ap, bq): (Vec<Complex>, Vec<Complex>) = (lift(ap), lift(bq));
+    let mut excess: Complex = c_int(0, wp);
+    for b in &bq {
+        excess = &excess + b;
+    }
+    for a in &ap {
+        excess = &excess - a;
+    }
+    if parts(&excess).0 <= Real::ZERO || ap.iter().chain(&bq).any(|c| nonpositive_integer(c).is_some()) {
+        return None;
+    }
+    let mut first: i64 = i64::try_from(reach + order + 8).ok()?;
+    // sum(B_m(a)) - sum(B_m(b)) - B_m(1) over m!, as the convolution of B_j/j! with the sums of the powers
+    // a**i/i!, b**i/i! and 1/i!
+    let mut factorial: Int = Int::ONE;
+    let mut bernoulli_terms: Vec<Real> = Vec::with_capacity(order + 2);
+    let mut power_sums: Vec<Complex> = Vec::with_capacity(order + 2);
+    let mut powers: Vec<(Complex, bool)> = ap
+        .iter()
+        .map(|_| (c_int(1, wp), true))
+        .chain(bq.iter().map(|_| (c_int(1, wp), false)))
+        .collect();
+    for m in 0..=order + 1 {
+        crate::timeout::check().ok()?;
+        if m > 0 {
+            factorial *= Int::from(m);
+        }
+        let bernoulli: Rat = super::gamma_numeric::bernoulli(m);
+        bernoulli_terms.push(real_rat(&(bernoulli / Rat::from(factorial.clone())), wp));
+        let mut total: Complex = c_int(-1, wp);
+        for (power, above) in &powers {
+            total = if *above { &total + power } else { &total - power };
+        }
+        power_sums.push(&total / &complex_real(real_int(&factorial, wp), wp));
+        for ((power, _), base) in powers.iter_mut().zip(ap.iter().chain(&bq)) {
+            *power = &*power * base;
+        }
+    }
+    let mut logarithm: Vec<Complex> = vec![c_int(0, wp); order + 1];
+    let mut weight: Int = Int::ONE; // (k - 1)! = (k + 1)!/(k*(k + 1))
+    for (k, entry) in logarithm.iter_mut().enumerate().skip(1) {
+        if k > 1 {
+            weight *= Int::from(k - 1);
+        }
+        let mut total: Complex = c_int(0, wp);
+        for (b, p) in bernoulli_terms.iter().zip(power_sums[..=k + 1].iter().rev()) {
+            if *b != Real::ZERO {
+                total = &total + &(p * &complex_real(b.clone(), wp));
+            }
+        }
+        let signed: Int = if k % 2 == 1 { weight.clone() } else { -weight.clone() };
+        *entry = &total * &complex_real(real_int(&signed, wp), wp);
+    }
+    let mut coefficients: Vec<Complex> = vec![c_int(1, wp)];
+    for k in 1..=order {
+        crate::timeout::check().ok()?;
+        let mut total: Complex = c_int(0, wp);
+        for m in 1..=k {
+            let scaled: Complex = &logarithm[m] * &c_int(m as i64, wp);
+            total = &total + &(&scaled * &coefficients[k - m]);
+        }
+        coefficients.push(&total / &c_int(k as i64, wp));
+    }
+    // (the sum itself does not cancel as the coefficients do: the zeta functions at fewer bits)
+    let bits: usize = prec + 60;
+    for _ in 0..3 {
+        // (the terms of the expansion grow like k!/(2*pi*N)**k times exp(2*pi*|im(a)|): N doubled when they grow
+        // before they are small)
+        let mut tail: Complex = c_int(0, wp);
+        let mut smallest: Option<f64> = None;
+        for (k, coefficient) in coefficients.iter().enumerate() {
+            crate::timeout::check().ok()?;
+            let s: Complex = &excess + &c_int(1 + k as i64, wp);
+            let zeta: Complex = super::gamma_numeric::hurwitz_zeta(&s, &c_int(first, wp), bits)?;
+            let piece: Complex = coefficient * &zeta;
+            let size: f64 = if is_zero_value(&piece) {
+                f64::NEG_INFINITY
+            } else {
+                log2_size(&piece)
+            };
+            if smallest.is_some_and(|smallest| size > smallest + 2.0) {
+                // (as in the Python: a coefficient which vanishes, to the rounding, in the middle of the expansion
+                // ends it here too, and its value passes the test below)
+                break;
+            }
+            tail = &tail + &piece;
+            smallest = Some(smallest.map_or(size, |smallest| smallest.min(size)));
+        }
+        if smallest.is_some_and(|smallest| smallest <= log2_size(&tail) - (prec + 8) as f64) {
+            let constant: Complex = crate::functions::combinatorial::factorials::gamma_product(&bq, &ap, bits)?;
+            let (mut head, mut term): (Complex, Complex) = (c_int(0, wp), c_int(1, wp));
+            for n in 0..first {
+                head = &head + &term;
+                let at: Complex = c_int(n, wp);
+                let (mut above, mut below): (Complex, Complex) = (c_int(1, wp), c_int(n + 1, wp));
+                for a in &ap {
+                    above = &above * &(a + &at);
+                }
+                for b in &bq {
+                    below = &below * &(b + &at);
+                }
+                term = &term * &(&above / &below);
+            }
+            return Some(raise_to(&(&head + &(&constant * &tail)), prec));
+        }
+        first *= 2;
+    }
+    None
+}
+
 /// The value of a `Hyper` node; where the series fail (on the circle `|z| =
 /// 1`), that of the Mellin-Barnes integral of the function
 /// ([`super::meijerg_numeric`]), for `p <= q + 1`. The integral comes first for
@@ -1903,6 +2084,12 @@ fn node_value_at(e: &Basic, prec: usize, integral: bool) -> Option<Complex> {
         .map(|b| numeric_value(b, wp))
         .collect::<Option<_>>()?;
     let z: Complex = numeric_value(&e.args()[2], wp)?;
+    if e.args()[2] == Basic::one() {
+        // (the series at 1 as a sum of quotients of gamma functions, faster than mpmath's extrapolation)
+        if let Some(summed) = series_at_one(hyper_ap(e), hyper_bq(e), prec) {
+            return Some(summed);
+        }
+    }
     let mut integral: bool = integral && bq.iter().all(|b| nonpositive_integer(b).is_none());
     let one: Complex = c_int(1, wp);
     let distance: f64 = modulus(&(&z - &one));

@@ -1746,10 +1746,14 @@ pub fn hyperexpand_special(ap: &[Basic], bq: &[Basic], z: &Basic) -> R {
             let b2: Basic = d2(&b, &int(2))?;
             let shifted: Basic = a2(&s2(&b, &a)?, &int(1))?;
             let half_shift: Basic = a2(&s2(&b2, &a)?, &int(1))?;
-            if yes(&b, Predicate::integer) && yes(&b, Predicate::negative) {
+            if yes(&b, Predicate::integer) && yes(&b, Predicate::nonpositive) {
+                // (not SymPy's 2*cos(pi*b/2)*gamma(-b)*... for a negative b only: the limit of the formula at b =
+                // -n, cos(pi*n/2)*n!/(n/2)!*..., which is 1 at n = 0 too; for an integer n >= 0 not known positive,
+                // hyperexpand(hyper((-n, b), (1 - n - b,), -1)) was gamma(1 - n/2)*gamma(1 - b - n)/(gamma(1 -
+                // n)*gamma(1 - b - n/2)), nan at every even n > 0 (2/(b + 1) at n = 2))
                 let cosine: Basic = apply(Function::Cos, &[d2(&m2(&Basic::pi(), &b)?, &int(2))?])?;
-                let top: Basic = m2(&m2(&m2(&int(2), &cosine)?, &gamma(&neg(&b)?)?)?, &gamma(&shifted)?)?;
-                return d2(&d2(&top, &gamma(&neg(&b2)?)?)?, &gamma(&half_shift)?);
+                let top: Basic = m2(&m2(&cosine, &gamma(&s2(&int(1), &b)?)?)?, &gamma(&shifted)?)?;
+                return d2(&d2(&top, &gamma(&s2(&int(1), &b2)?)?)?, &gamma(&half_shift)?);
             }
             let top: Basic = m2(&gamma(&a2(&b2, &int(1))?)?, &gamma(&shifted)?)?;
             return d2(&d2(&top, &gamma(&a2(&b, &int(1))?)?)?, &gamma(&half_shift)?);
@@ -3197,13 +3201,31 @@ fn with_float_parameters(
     crate::core::evalf::evalf(&value, *digits, &[])
 }
 
+/// `e` with `exp_polar(0)`, the polar 1 at which the closed form of a function
+/// at `z = 1` was evaluated, written 1 (the same number on every sheet):
+/// `hyperexpand(hyper((a, b, 1), (c, 2), 1))` had the factors `exp_polar(0)`
+/// (`_without_polar_one`).
+fn without_polar_one(e: Basic, z: &Basic) -> R {
+    let polar = |n: &Basic| n.is_function(Function::ExpPolar);
+    if unpolarify(z)? != int(1) || !e.preorder().iter().any(polar) {
+        return Ok(e);
+    }
+    let one: Basic = crate::functions::elementary::polar::exp_polar(&int(0))?;
+    let rule: HashMap<Basic, Basic> = [(one, int(1))].into_iter().collect();
+    crate::core::function::xreplace_evaluated(&e, &rule)
+}
+
 /// `hyper` and `meijerg` expanded in named special functions
 /// (`hyperexpand`).
 ///
 /// A series which divides by zero (a lower parameter `-m` reached before an
 /// upper `-n`, `n <= m`, ends it) is undefined and stays unevaluated, not
 /// SymPy's `oo`; with `n = m` it ends at its term `z**m`
-/// (`docs/conventions.md`).
+/// (`docs/conventions.md`). A `pFq` with `p = q + 1` at 1 whose series
+/// diverges (numerical parameters, the real part of the excess `sum(bq) -
+/// sum(ap)` at most 0) is `zoo`, `nan` where that real part is 0 and the excess
+/// is not (the function is bounded next to 1 with no limit; "Series at 1 where
+/// they diverge" in `docs/conventions.md`).
 ///
 /// A function of `c*x**k` whose expansion in `x` is branched is compared at
 /// points of every sector with the expansion at the whole argument, which is
@@ -3229,7 +3251,14 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
     let expand_hyper = |ap: &Basic, bq: &Basic, z: &Basic| -> R {
         let function: HyperFunction = HyperFunction::new(ap.args(), bq.args())?;
         if diverges_at_one(&function, z)? {
-            return Ok(Basic::zoo());
+            let excess: Basic = s2(&add_all(&function.bq)?, &add_all(&function.ap)?)?;
+            // (not zoo on the line re(excess) = 0 but at 0: the function is bounded next to 1 there, the term
+            // C*gamma(-excess)*(1 - z)**excess turning around 0 without a limit)
+            let on_the_line: bool = yes(
+                &crate::functions::elementary::complexes::re(&excess)?,
+                Predicate::zero,
+            ) && crate::core::expr::is(&excess, Predicate::zero) == Some(false);
+            return Ok(if on_the_line { Basic::nan() } else { Basic::zoo() });
         }
         if series_has_pole(&function) {
             // not SymPy's oo: the series is undefined (sympy/sympy#30708)
@@ -3309,29 +3338,31 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
     // raised through hyper((1, d + 1, d + 1), (d, d + 2, d + 2), 1) with d
     // a Dummy known to be zero (a lower parameter 0: no such function).
     let refused = |e: &PolyError| crate::core::series::caught(e, true, true, false, false);
-    let expand = |expand_node: &dyn Fn(&Basic, &Basic, &Basic) -> R, n: &Basic, unexpanded: &Basic| -> R {
+    // (`finished` is applied to the expansion, its errors refused as those of the expansion)
+    let expand = |expand_node: &dyn Fn(&Basic, &Basic, &Basic) -> R,
+                  n: &Basic,
+                  unexpanded: &Basic,
+                  finished: &dyn Fn(Basic) -> R|
+     -> R {
         let (ap, bq, z) = (&n.args()[0], &n.args()[1], &n.args()[2]);
         let found: R = match rational_parameters(ap, bq)? {
             Some(exact) => with_float_parameters(expand_node, &exact, z, unexpanded),
             None => with_opaque_parameters(expand_node, ap, bq, z),
         };
-        match found {
+        match found.and_then(finished) {
             Err(err) if refused(&err) => Ok(unexpanded.clone()),
             other => other,
         }
     };
     let e: Basic = crate::core::function::replace_where(f, &|n| matches!(n.head(), Head::Hyper), &|n| {
         let (ap, bq, z) = hyper_parts(n);
-        expand(
-            &expand_hyper,
-            n,
-            &crate::functions::special::hyper::hyper(&ap, &bq, &z)?,
-        )
+        let unexpanded: Basic = crate::functions::special::hyper::hyper(&ap, &bq, &z)?;
+        expand(&expand_hyper, n, &unexpanded, &|value| without_polar_one(value, &z))
     })?;
     crate::core::function::replace_where(&e, &|n| matches!(n.head(), Head::MeijerG), &|n| {
         let [an, aother, bm, bother] = crate::functions::special::hyper::meijerg_lists(n);
         let unexpanded: Basic = crate::functions::special::hyper::meijerg(an, aother, bm, bother, &n.args()[2])?;
-        expand(&expand_meijer, n, &unexpanded)
+        expand(&expand_meijer, n, &unexpanded, &Ok)
     })
 }
 
