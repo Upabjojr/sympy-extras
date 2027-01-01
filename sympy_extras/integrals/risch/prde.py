@@ -131,7 +131,9 @@ def prde_normal_denom(fa: TowerPoly, fd: TowerPoly, G: list[Fraction2], DE: Diff
     This is ``ParamRdeNormalDenominator`` from Section 7.1 of Bronstein's
     book.
     """
-    fa, fd = _in_t(fa, DE), _in_t(fd, DE)
+    # dn is the normal part of the denominator of f in lowest terms
+    # (sympy/sympy#32193 RD2)
+    fa, fd = _in_t(fa, DE).cancel(_in_t(fd, DE), include=True)
     dn, ds = splitfactor(fd, DE)
     Gds = [_in_t(gd, DE) for _, gd in G]
     gd = _lcm_polys(Gds, TowerPoly.one(DE.t))
