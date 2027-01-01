@@ -2,6 +2,7 @@
 
 pub mod bessel;
 pub mod bessel_asymptotics;
+pub mod bessel_at_zero;
 pub mod beta_functions;
 pub mod bsplines;
 pub mod confluent_asymptotics;
@@ -17,6 +18,7 @@ pub mod hyper;
 pub mod hyper_at_one;
 pub mod hyper_confluence;
 pub mod hyperrep;
+pub mod incomplete_gamma_uniform;
 pub mod kelvin;
 pub mod lerch_numeric;
 pub mod lommel;

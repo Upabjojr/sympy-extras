@@ -3,6 +3,7 @@
 pub mod approximants;
 pub mod branchcuts;
 pub mod discreteasymptotic;
+pub mod enclosures;
 pub mod eulermaclaurin;
 pub mod formal;
 pub mod fourier;

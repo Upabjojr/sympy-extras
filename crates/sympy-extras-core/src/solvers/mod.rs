@@ -50,6 +50,7 @@ pub mod pde_first_order;
 pub mod pde_second_order;
 pub mod pde_separation;
 pub mod qrecurr;
+pub mod radical_equations;
 pub mod recurr;
 pub mod recurrence_systems;
 pub mod rootclassification;
