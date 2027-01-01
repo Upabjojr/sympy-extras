@@ -753,7 +753,30 @@ def _formula_solver(formula: Boolean, v: Symbol) -> Optional[Set]:
     return None
 
 
+# the inequalities being solved by inequality_set from _solve_real (its guard against solving one twice)
+_INEQUALITIES_IN_PROGRESS: set[Relational] = set()
+
+
 def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optional[Set]:
+    """The real solutions of ``relation`` in ``x``, or ``None``: the direct
+    methods first, then, for an inequality in ``x`` alone which they leave,
+    the inequality solver (periodic, rounding and extremum inequalities such
+    as ``sin(x) > 0``, ``Mod(x, pi) < 1``, ``Max(x, exp(x)) < 2``; gaps
+    round, task SI), taken only when it solves it."""
+    found = _solve_real_direct(relation, x, generic)
+    if found is not None or relation.rel_op == '==' or relation.free_symbols - {x} \
+            or relation in _INEQUALITIES_IN_PROGRESS:
+        return found
+    from .inequalities import inequality_set, is_solved
+    _INEQUALITIES_IN_PROGRESS.add(relation)
+    try:
+        better = inequality_set(relation, x)
+    finally:
+        _INEQUALITIES_IN_PROGRESS.discard(relation)
+    return better if is_solved(better) else None
+
+
+def _solve_real_direct(relation: Relational, x: Symbol, generic: bool = False) -> Optional[Set]:
     f = _expr(relation.lhs - relation.rhs)
     op = relation.rel_op
     if not f.has(x):

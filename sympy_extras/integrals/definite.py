@@ -1271,6 +1271,15 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
         plain = plain_parameter_integral(f, x, a, b, assumptions)
         if plain is not None:
             return plain
+        # Fourier integrals whose poles cross the real line as the plain
+        # parameters vary: one case per half plane of the poles (gaps round,
+        # task IC; x*sin(a*x)/(x**2 - b**2) over (0, oo) stopped at the
+        # parametric poles after 90-210 s before any method ran)
+        from .residues import crossing_oscillatory_integral
+        crossing = attempt(lambda: crossing_oscillatory_integral(f, x, a, b, assumptions), settings.timeout,
+                           native=True)
+        if crossing is not None:
+            return crossing
         # an end not known to be real: the integral along the segment (the
         # bug: 1/x over (1, b) was log(Abs(b)) for every b, the
         # antiderivative of the real line)
