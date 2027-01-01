@@ -226,6 +226,7 @@ function (see AGENTS.md).
 | [The indices of a tensor by components](#the-indices-of-a-tensor-by-components) | `0, ..., rank - 1`; a negative index raises `IndexError` | none |
 | [Ends where an inverse function is infinite, in inequalities](#inequalities-with-inverse-functions) | no solution: `acoth(x) > 0` is `(1, oo)` | none |
 | [Periodic solutions of rounding functions, in `inequality_set`](#inequalities-in-rounding-functions) | the whole line, `Contains(Mod(x, P), S)` with `S` in `[0, P)` | intersect with `Interval.Ropen(0, P)` |
+| [Rounding functions with parameters, periodic conjuncts, in `solve`](#rounding-functions-with-parameters-and-periodic-conjuncts) | `floor(x) > a` is `[floor(a) + 1, oo)` for a real `a`; a periodic set on a region is `ConditionSet(x, Contains(Mod(x, T), S), region)`, several periods without a common multiple side by side | substitute the parameter; intersect with `Interval.Ropen(0, T)` |
 | [Integer solutions, in `inequality_set`](#integer-solutions-of-inequalities) | a finite set up to 1000 elements, else ranges with integer ends | `solve(..., domain=Integers)` |
 | [Powers of the unknown in its exponent, in inequalities](#powers-of-the-unknown-in-its-exponent) | where `defined_where` puts them: `x > 0` for `x**x` | none |
 | [The integral of an order term](#the-integral-of-an-order-term) | `O(x**(n + 1))` at 0 for `n > -1` and at `oo` for `n < -1`; unevaluated otherwise | none |
@@ -404,6 +405,55 @@ the intersection of the answer with `Interval.Ropen(0, P)`.
 ConditionSet(x, Contains(Mod(x, 1), Interval.open(1/2, 1)), Reals)
 >>> inequality_set(floor(x) > x/2 + Rational(1, 4), x), inequality_set(Mod(2*x, 3) >= 1, x)
 (Union(Interval.Ropen(1, 3/2), Interval(2, oo)), ConditionSet(x, Contains(Mod(x, 3/2), Interval.Ropen(1/2, 3/2)), Reals))
+
+```
+
+### Rounding functions with parameters and periodic conjuncts
+
+`solve` (over the reals) solves a relation with one `floor`, `ceiling`,
+`frac` or `Mod` of the unknown and **real** parameters by the rules of the
+integers: `floor(g) > a` is `g >= floor(a) + 1`, `floor(g) >= a` is `g >=
+ceiling(a)`, `floor(g) = a` holds for an integer `a` only (`Contains(a,
+Integers)`, the condition of a `ConditionSet`), `frac(x) op a` and
+`Mod(x, P) op a` are the residue of `x` in `[0, P)` with the cases of `a`
+of `solve` (`frac(x) < a` has no solution for `a <= 0` and holds
+everywhere for `a >= 1`). The ends are written with `floor(a)` and
+`ceiling(a)`, not as cases over the integers. A parameter which is not
+known to be real leaves the relation unsolved (`floor(x) > a` says nothing
+for a complex `a`). Mathematica's `Reduce` gives the same sets, written
+with `Floor[a]`.
+
+A conjunction of a periodic relation with relations which are not
+periodic is solved conjunct by conjunct: the others give a region, and the
+periodic part is tiled over it (explicitly over a few periods, with the
+residue `Mod(x, T)` on an unbounded region). Two periodic parts whose
+periods have no common multiple (`cos(x) >= 0` and `frac(x) < 1/2`) stay
+side by side in one condition on the residues. The other way of writing
+a periodic set, a union over the integers `k` of the intervals `S + k*T`
+(SymPy has no such union of sets; an `ImageSet` of a product of
+`Integers` and an interval would be one), is not used: the residue is what
+`solve` already returns for `sin(x) > 0`, and its membership is decided by
+evaluating `Mod`. A disjunction whose alternatives are defined on the same
+set (`(x < 0) | (sin(x) > 1/2)`) is solved alternative by alternative, its
+set the union; alternatives defined on different sets go through the
+domain rule of `solve` ("A disjunction with an undefined part" above).
+
+```python
+>>> from sympy_extras.core import Symbol, Rational, Mod, pi
+>>> from sympy_extras.core.logic import and_
+>>> from sympy_extras.functions import floor, frac, sin, cos, Max, exp
+>>> from sympy_extras.sets import Reals
+>>> r = Symbol('r', real=True)
+>>> solve(floor(x) > r, x, domain=Reals), solve(Eq(floor(x), r), x, domain=Reals)
+(Interval(floor(r) + 1, oo), ConditionSet(x, Contains(r, Integers), Interval.Ropen(r, r + 1)))
+>>> solve(frac(x) < r, x, domain=Reals)
+Union(ConditionSet(x, (r > 0) & (r < 1) & Contains(Mod(x, 1), Interval.Ropen(0, r)), Reals), ConditionSet(x, r >= 1, Reals))
+>>> solve(Mod(x, pi) < 1, x, domain=Reals), solve(Max(x, exp(x)) < 2, x, domain=Reals)
+(ConditionSet(x, Contains(Mod(x, pi), Interval.Ropen(0, 1)), Reals), Interval.open(-oo, log(2)))
+>>> solve(and_(x > 0, sin(x) > 0), x, domain=Reals)
+ConditionSet(x, Contains(Mod(x, 2*pi), Interval.open(0, pi)), Interval.open(0, oo))
+>>> solve(and_(x < 0, cos(x) >= 0, frac(x) < Rational(1, 2)), x, domain=Reals)
+ConditionSet(x, Contains(Mod(x, 1), Interval.Ropen(0, 1/2)) & Contains(Mod(x, 2*pi), Union(Interval(0, pi/2), Interval.Ropen(3*pi/2, 2*pi))), Interval.open(-oo, 0))
 
 ```
 
@@ -9249,6 +9299,32 @@ for every sign: the complete integral is returned only when it is verified
 by substitution, and it may be written for one sign of a variable
 (`y*sqrt(1/y)`, which is `sqrt(y)` for `y > 0`, in the complete integral of
 `x u_x**2 + y u_y**2 = u`).
+
+### Complete integrals with Lambert's function
+
+When no standard first integral is found, the polynomial first integrals
+of degree one and two of Charpit's system in `x, y, u, p, q` are tried
+(gaps round, task SI). For `u_x**2 + x u_y = u` it has `p + q - x/2 = a`;
+then `p, q` depend on `u` through `w = 4 u - x**2 - 4 a x` only, and `dw =
+(2 sqrt(w) - 4 a) (dx - dy)`, so that `sqrt(w) + 2 a log(sqrt(w) - 2 a) =
+x - y + b`, which Lambert's function inverts. The complete integral is
+written with the **principal branch** `LambertW(z)` and with the constant
+factor of its argument taken as the new constant `b` (the argument
+`-sqrt(exp(b/a)*exp(x/a)*exp(-y/a))/(2*a*E)` becomes
+`b*exp(x/(2*a))*exp(-y/(2*a))`; the substituted form is returned only when
+it is verified). The branch `LambertW(z, -1)` gives another complete
+integral, not returned; it is real where `-1/e <= z < 0`.
+
+```python
+>>> from sympy_extras.core import Function, symbols
+>>> from sympy_extras.solvers.charpit import complete_integral
+>>> X, Y = symbols('x y')
+>>> v = Function('u')(X, Y)
+>>> complete_integral(v.diff(X)**2 + X*v.diff(Y) - v, v)
+Eq(u(x, y), a**2*LambertW(b*exp(x/(2*a))*exp(-y/(2*a)))**2 + 2*a**2*LambertW(b*exp(x/(2*a))*exp(-y/(2*a))) + a**2 + a*x + x**2/4)
+
+```
+
 ## The `solve` front end and systems (solvers round, task SY)
 
 ### Radicals of several bases take their principal values

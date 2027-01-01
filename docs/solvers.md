@@ -1431,8 +1431,15 @@ separable and Clairaut equations, `p = a` or `q = a` when they are first
 integrals), otherwise a first integral of the characteristic system
 restricted to `F = 0` found by the characteristics machinery above (`p/x`
 for `p q = x y`); then `du = p dx + q dy` is integrated, as a total
-differential or by Mayer's method when `p` and `q` depend on `u`. SymPy's
-`pdsolve` handles first order linear equations only.
+differential or by Mayer's method when `p` and `q` depend on `u`. Last,
+the polynomial first integrals of degree one and two of the whole
+characteristic system are tried (`p + q - x/2` for `u_x**2 + x u_y = u`),
+with `du = p dx + q dy` integrated through the radicand `w` of `p, q`
+when `dw` is a function of `w` times an exact differential: the complete
+integral of that equation is `x**2/4 + a x + a**2 (1 + W(b e^{(x -
+y)/(2a)}))**2` with Lambert's `W` (docs/conventions.md, "Complete
+integrals with Lambert's function"). SymPy's `pdsolve` handles first
+order linear equations only.
 
 ```python
 >>> from sympy_extras.core import Eq, Function, symbols

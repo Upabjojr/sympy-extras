@@ -23,8 +23,12 @@ integrals:
 
 and otherwise the first integrals `p = a` or `q = a` are tried (they are
 first integrals when `F_x + p F_u = 0` or `F_y + q F_u = 0`
-respectively). Every complete integral returned is verified by
-substitution.
+respectively), a first integral of the characteristic system restricted
+to `F = 0`, and last the polynomial first integrals of degree one and two
+of the whole system (`p + q - x/2` for `p^2 + x q = u`), with `du = p\\,dx +
+q\\,dy` integrated through the radicand `w` of `p, q` when `dw` is a
+function of `w` times an exact differential. Every complete integral
+returned is verified by substitution.
 
 SymPy's ``pdsolve`` solves first order **linear** equations only.
 
@@ -205,7 +209,171 @@ def _first_integral(e: _Equation, a: Symbol, b: Symbol) -> Optional[Expr]:
     for candidate in _charpit_candidates(e, a, b):
         if _satisfies(e, candidate):
             return candidate
+    # a polynomial first integral of the whole characteristic system (p + q - x/2 for p**2 + x*q = u)
+    for candidate in _polynomial_charpit_candidates(e, a, b):
+        if _satisfies(e, candidate):
+            return candidate
     return None
+
+
+def _polynomial_charpit_candidates(e: _Equation, a: Symbol, b: Symbol) -> list[Expr]:
+    """Complete integrals from the polynomial first integrals `G` of
+    degree one or two of Charpit's system in the five variables `x, y, u,
+    p, q` (:func:`~sympy_extras.solvers.pde_first_order.polynomial_first_integrals`)
+    which involve `p` or `q` and are not functions of `F`: `F = 0` and `G = a`
+    solved for `p, q`, and `du = p\\,dx + q\\,dy` integrated (as a total
+    differential, by the substitution of :func:`_by_substitution` when `p,
+    q` depend on `u`, or by Mayer's method)."""
+    from .pde_first_order import polynomial_first_integrals
+    F, x, y, u, p, q = e.F, e.x, e.y, e.u, e.p, e.q
+    if not _polynomial_in(F, [x, y, u, p, q]):
+        return []
+    Fp, Fq, Fx, Fy, Fu = diff(F, p), diff(F, q), diff(F, x), diff(F, y), diff(F, u)
+    field = [Fp, Fq, p*Fp + q*Fq, -(Fx + p*Fu), -(Fy + q*Fu)]
+    candidates: list[Expr] = []
+    for degree in (1, 2):
+        integrals = attempt(lambda: polynomial_first_integrals(field, [x, y, u, p, q], degree=degree),
+                            settings.timeout, native=True)
+        for G in integrals or []:
+            if not G.has(p, q) or _function_of_F(G, F, e):
+                continue
+            for eliminated, kept in ((q, p), (p, q)):
+                if not F.has(eliminated):
+                    continue
+                for value in _solutions(F, eliminated):
+                    if value.has(eliminated):
+                        continue
+                    reduced = _replaced(G, {eliminated: value})
+                    if not reduced.has(kept):
+                        continue
+                    for kept_value in _solutions(reduced - a, kept):
+                        if kept_value.has(kept):
+                            continue
+                        other_value = simplify(_replaced(value, {kept: kept_value}))
+                        p_value, q_value = (kept_value, other_value) if kept == p else (other_value, kept_value)
+                        exact = _integrate_exact(p_value, q_value, e, b)
+                        if exact is not None:
+                            candidates.append(exact)
+                            continue
+                        candidates.extend(_by_substitution(p_value, q_value, e, b))
+                if candidates:
+                    return candidates
+    return candidates
+
+
+def _polynomial_in(F: Expr, variables: list[Symbol]) -> bool:
+    try:
+        Poly(F, *variables)
+    except BasePolynomialError:
+        return False
+    return True
+
+
+def _function_of_F(G: Expr, F: Expr, e: _Equation) -> bool:
+    """Whether the first integral ``G`` is a function of ``F`` (its
+    gradient proportional to that of ``F`` in the five variables): such a
+    ``G = a`` says nothing beyond ``F = 0``."""
+    from .pde_common import is_zero
+    variables = [e.x, e.y, e.u, e.p, e.q]
+    gradient_G = [diff(G, v) for v in variables]
+    gradient_F = [diff(F, v) for v in variables]
+    for i in range(len(variables)):
+        for j in range(i + 1, len(variables)):
+            if not is_zero(expand(gradient_G[i]*gradient_F[j] - gradient_G[j]*gradient_F[i])):
+                return False
+    return True
+
+
+def _by_substitution(P: Expr, Q: Expr, e: _Equation, b: Symbol) -> list[Expr]:
+    """The solutions of `du = P\\,dx + Q\\,dy` when `P, Q` depend on `u`
+    through a radicand `w = \\alpha u + \\beta(x, y)` (`\\alpha` a constant)
+    only and `dw = f(w)\\,(r\\,dx + s\\,dy)` with `r\\,dx + s\\,dy = dg`
+    exact: then `\\int dw/f(w) = g(x, y) + b`, solved for `w` (through `w =
+    t**d` when `w` occurs in its roots of index `d` only), and `u = (w -
+    \\beta)/\\alpha` (candidates: the caller verifies them). For `p**2 + x q =
+    u` and the first integral `p + q - x/2 = a`, `w = 4u - x**2 - 4a x` and
+    `dw = (\\pm 2\\sqrt{w} - 4a)(dx - dy)`."""
+    from math import gcd
+    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN
+    x, y, u = e.x, e.y, e.u
+    radicands: list[Expr] = []
+    for atom in (P.atoms(Pow) | Q.atoms(Pow)):
+        assert isinstance(atom, Pow)
+        if atom.base.has(u) and isinstance(atom.exp, Rational) and not isinstance(atom.exp, Integer) \
+                and atom.base not in radicands:
+            radicands.append(atom.base)
+    results: list[Expr] = []
+    for phi in radicands:
+        alpha = diff(phi, u)
+        if alpha.free_symbols or alpha == 0:
+            continue
+        beta = expand(phi - alpha*u)
+        if beta.has(u):
+            continue
+        w = Dummy('w')
+        back: dict[Basic, Basic] = {u: (w - beta)/alpha}
+        R = simplify(_replaced(diff(phi, x) + alpha*P, back))
+        S = simplify(_replaced(diff(phi, y) + alpha*Q, back))
+        # f(w): R at a point where it is finite and depends on w
+        f: Optional[Expr] = None
+        for point in ((0, 0), (1, 1), (2, 3), (3, 2)):
+            at = simplify(_replaced(R, {x: Integer(point[0]), y: Integer(point[1])}))
+            if at.has(w) and not at.has(Infinity, ComplexInfinity, NaN) and at != 0:
+                f = at
+                break
+        if f is None:
+            continue
+        r, s = simplify(R/f), simplify(S/f)
+        if r.has(w) or s.has(w) or simplify(diff(r, y) - diff(s, x)) != 0:
+            continue
+        first = _antiderivative(r, x)
+        if first is None:
+            continue
+        second = _antiderivative(simplify(s - diff(first, y)), y)
+        H = _antiderivative(1/f, w)
+        if second is None or H is None:
+            continue
+        g = first + second
+        index = 1
+        for atom in H.atoms(Pow):
+            assert isinstance(atom, Pow)
+            if atom.base == w and isinstance(atom.exp, Rational):
+                index = index*atom.exp.q//gcd(index, atom.exp.q)
+        t = Dummy('t', positive=True)
+        relation = _replaced(H, {w: t**index}) - g - b if index > 1 else H - g - b
+        variable = t if index > 1 else w
+        for value in _solutions(relation, variable):
+            if value.has(variable):
+                continue
+            w_value = value**index if index > 1 else value
+            found = expand((w_value - beta)/alpha)
+            results.extend(_with_plain_constant(found, e, b))
+    return results
+
+
+def _with_plain_constant(found: Expr, e: _Equation, b: Symbol) -> list[Expr]:
+    """``found``, preceded by the same solution with the argument `z =
+    C(b) e^{\\alpha x + \\beta y}` of each Lambert function written
+    `b e^{\\alpha x + \\beta y}` (the constant `C(b)` is arbitrary with `b`;
+    `-\\sqrt{e^{b/a} e^{x/a} e^{-y/a}}/(2 a e)` becomes `b e^{(x - y)/(2 a)}`) when
+    that is a solution too (checked here)."""
+    from sympy_extras.functions.elementary.exponential import LambertW, exp, lambertw
+    x, y = e.x, e.y
+    rule: dict[Basic, Basic] = {}
+    for atom in found.atoms(LambertW):
+        assert isinstance(atom, LambertW)
+        z = atom.args[0]
+        assert isinstance(z, Expr)
+        if not z.has(b) or not z.has(x, y):
+            continue
+        rates = [simplify(diff(z, v)/z) for v in (x, y)]
+        if any(r.has(x, y, b) for r in rates):
+            return [found]
+        rule[atom] = lambertw(b*exp(expand(rates[0]*x + rates[1]*y)))
+    if not rule:
+        return [found]
+    plain = expand(_replaced(found, rule))
+    return [plain, found] if _satisfies(e, plain) else [found]
 
 
 def _charpit_candidates(e: _Equation, a: Symbol, b: Symbol) -> list[Expr]:
@@ -478,6 +646,12 @@ def complete_integral(equation: Basic, f: AppliedUndef, constants: tuple[Symbol,
     """A complete integral ``Eq(f, phi(x, y, a, b))`` of a first order
     partial differential equation in ``f(x, y)`` (an expression, ``= 0``,
     or an equation), or ``None``.
+
+    A complete integral which needs Lambert's function is written with its
+    principal branch, the constant factor of its argument taken as ``b``
+    (``p**2 + x*q = u``; the branch ``-1`` gives another complete
+    integral, not returned: docs/conventions.md, "Complete integrals with
+    Lambert's function").
 
     Examples
     ========
