@@ -1820,7 +1820,75 @@ fn exact_terminating_value(ap: &[Basic], bq: &[Basic], z: &Basic) -> Option<Rat>
 /// `p = q + 1 >= 3` near `z = 1` (not at 1), where mpmath's sums take tens of
 /// seconds or do not converge (`hyper([1/2, 1/2, 1/2], [1, 1],
 /// exp(I*pi/100))`: 45 s, then `NoConvergence`).
+///
+/// A value far below the first term of the series, 1, is a sum which has
+/// cancelled: of the parameters and the argument rounded to the working
+/// precision, so that the value, right for them, was the rounding noise around
+/// an exact zero (`hyper([4/3], [1/3], -1/3)`, which is 0, was 3.3e-23;
+/// sympy/sympy#32168 EC20). It is evaluated again with the parameters and the
+/// argument at twice the precision until two values agree; a value which keeps
+/// shrinking with the precision down to `2**-1000` is 0, a sum which a
+/// precision of its own does not settle either is summed once more as mpmath's
+/// `zeroprec` does ([`value_or_zero`]).
 pub fn hyper_node_value(e: &Basic, prec: usize) -> Option<Complex> {
+    let value: Complex = node_value_at(e, prec, true)?;
+    let size: f64 = log2_size(&value);
+    if is_zero_value(&value) || size >= -((prec / 2) as f64) {
+        return Some(value);
+    }
+    let agree = |a: &Complex, b: &Complex| -> bool {
+        let difference: Complex = &raise_to(a, 2 * prec + 40) - &raise_to(b, 2 * prec + 40);
+        log2_size(&difference) <= log2_size(b) - prec as f64
+    };
+    let (mut work, mut previous): (usize, Complex) = (prec, value);
+    while work < ZERO_BITS.max(8 * prec) {
+        work *= 2;
+        // (not by the Mellin-Barnes integral, a minute at a few hundred bits: a small value which the sums do not
+        // confirm has no value)
+        let again: Complex = node_value_at(e, work, false)?;
+        if is_zero_value(&again) || log2_size(&again) <= log2_size(&previous) - (work / 4) as f64 {
+            // (shrinking with the precision)
+            previous = again;
+            continue;
+        }
+        if agree(&previous, &again) {
+            return Some(raise_to(&again, prec));
+        }
+        previous = again;
+    }
+    // a value which never settled: zero when it kept shrinking, else none
+    (is_zero_value(&previous) || log2_size(&previous) <= -(ZERO_BITS as f64)).then(|| c_int(0, prec))
+}
+
+/// The size, in bits below the first term 1, under which a value of the series
+/// which keeps shrinking as the precision grows is zero (`_ZERO_BITS`).
+const ZERO_BITS: usize = 1000;
+
+/// The defining series where it has no value to `prec` bits because it cancels
+/// to the last digit: zero below `2**(-max(ZERO_BITS, 8*prec))` times its
+/// terms, `hyper([-1/2, 3/2], [1/2], 1/2)` and `hyper([3/2], [1/2], -1/2)`
+/// (mpmath's option `zeroprec`); `None` where the series does not converge fast.
+fn value_or_zero(ap: &[Complex], bq: &[Complex], z: &Complex, prec: usize) -> Option<Complex> {
+    let size: f64 = modulus(z);
+    if bq.iter().any(|b| nonpositive_integer(b).is_some())
+        || !((ap.len() <= bq.len() && size <= 1.0e3) || (ap.len() == bq.len() + 1 && size <= 0.8))
+    {
+        return None;
+    }
+    let zero_bits: usize = ZERO_BITS.max(8 * prec);
+    let wp: usize = prec + 40 + zero_bits + (2.0 * size) as usize;
+    let lift = |v: &Complex| raise_to(v, wp);
+    let (a, b): (Vec<Complex>, Vec<Complex>) = (ap.iter().map(lift).collect(), bq.iter().map(lift).collect());
+    let (total, largest) = series(&a, &b, &lift(z), None, wp, 200_000)?;
+    if log2_size(&total) <= largest - zero_bits as f64 {
+        return Some(c_int(0, prec));
+    }
+    Some(raise_to(&total, prec))
+}
+
+/// The value of [`hyper_node_value`] with the parameters and the argument at
+/// `prec` bits (by the sums only when `integral` is false) (`_value_at`).
+fn node_value_at(e: &Basic, prec: usize, integral: bool) -> Option<Complex> {
     use crate::core::evalf::numeric_value;
     if let Some(exact) = exact_terminating_value(hyper_ap(e), hyper_bq(e), &e.args()[2]) {
         return Some(complex_real(real_rat(&exact, prec), prec));
@@ -1835,7 +1903,7 @@ pub fn hyper_node_value(e: &Basic, prec: usize) -> Option<Complex> {
         .map(|b| numeric_value(b, wp))
         .collect::<Option<_>>()?;
     let z: Complex = numeric_value(&e.args()[2], wp)?;
-    let mut integral: bool = bq.iter().all(|b| nonpositive_integer(b).is_none());
+    let mut integral: bool = integral && bq.iter().all(|b| nonpositive_integer(b).is_none());
     let one: Complex = c_int(1, wp);
     let distance: f64 = modulus(&(&z - &one));
     if integral && ap.len() == bq.len() + 1 && ap.len() >= 3 && z != one && distance < 0.25 {
@@ -1844,7 +1912,7 @@ pub fn hyper_node_value(e: &Basic, prec: usize) -> Option<Complex> {
             return Some(value);
         }
     }
-    if let Some(value) = hyper_value(&ap, &bq, &z, prec) {
+    if let Some(value) = hyper_value(&ap, &bq, &z, prec).or_else(|| value_or_zero(&ap, &bq, &z, prec)) {
         return Some(value);
     }
     if !integral {
@@ -2242,7 +2310,7 @@ fn hypercomb_with(
 
 /// `G^{m,n}_{p,q}(an, aother; bm, bother | z)` to `prec` bits by Slater's
 /// theorem: the sum of `m` hypergeometric `pF(q-1)` of `z` when `p < q`
-/// (or `p = q`, `|z| <= 1` or `m + n < p`), of `n` `qF(p-1)` of `1/z`
+/// (or `p = q`, `|z| <= 1`), of `n` `qF(p-1)` of `1/z`
 /// otherwise, through [`hypercomb`] (mpmath's `meijerg` with `r = 1`).
 pub fn meijerg_value(
     an: &[Complex],
@@ -2273,7 +2341,13 @@ fn meijerg_power_value(
     let first_series: bool = match p.cmp(&q) {
         std::cmp::Ordering::Less => true,
         std::cmp::Ordering::Greater => false,
-        std::cmp::Ordering::Equal => !(m + n == p && modulus(z) > 1.0),
+        // (with p = q and |z| > 1 the sum of the residues at the poles of Gamma(1 - a_j + s), j <= n: the loop around
+        // them is the only contour of the definition which converges there (DLMF 16.17), and the vertical line, where
+        // it converges, gives the same. Not mpmath's default, which takes it for m + n = p only and otherwise
+        // continues the series at 0 on its principal branch: meijerg([], [-4/3, -1/3], [1/2], [2/3], 5/2), which is 0
+        // (n = 0: no such poles), was 0.00236, and the values at |arg z| >= delta*pi had no winding (log(1 + z) at
+        // 2*exp_polar(2*I*pi) was log(3)), sympy/sympy#32178 HG6)
+        std::cmp::Ordering::Equal => modulus(z) <= 1.0,
     };
     let z: Complex = z.clone();
     let function = |args: &[Complex]| -> Vec<HyperTerm> {
@@ -3445,6 +3519,33 @@ fn constant_parameters(e: &Basic) -> bool {
     })
 }
 
+/// Whether the function is a 2F1 with symbolic parameters whose excess `c - a -
+/// b` is an integer, none of them a number which is a nonpositive integer nor a
+/// symbolic integer (the expansion at 1 is then the generic one of DLMF
+/// 15.8.10, as Slater's theorem would take it: `hyper((a, b), (a + b,), z)` for
+/// `a` a nonpositive integer is a polynomial, its value at 1 finite)
+/// (`_generic_gauss`).
+fn generic_gauss(e: &Basic) -> PolyResult<bool> {
+    let (ap, bq) = (hyper_ap(e), hyper_bq(e));
+    if ap.len() != 2 || bq.len() != 1 {
+        return Ok(false);
+    }
+    if integer_of(&sub(&bq[0], &add(ap)?)?).is_none() {
+        return Ok(false);
+    }
+    for c in ap.iter().chain(bq) {
+        if yes(c, Predicate::integer) || crate::core::expr::is(c, Predicate::finite) == Some(false) {
+            return Ok(false);
+        }
+        if c.free_symbols().is_empty()
+            && (!yes(c, Predicate::real) || crate::core::expr::is(c, Predicate::integer) != Some(false))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(ap.iter().chain(bq).any(|c| !c.free_symbols().is_empty()))
+}
+
 /// `prod(gamma(b))/prod(gamma(a))` (`_gamma_quotient`).
 fn gamma_quotient(e: &Basic) -> PolyResult<Basic> {
     use crate::functions::special::gamma_functions::gamma;
@@ -4041,7 +4142,14 @@ pub fn expansion_at_one(e: &Basic, w: &Basic, n: &crate::numbers::Rat) -> PolyRe
 /// too, the rest being of the order `w**s` (`Hyper._expansion_at_one`).
 fn expansion_at_one_of(e: &Basic, w: &Basic, n: &crate::numbers::Rat) -> PolyResult<Option<Expansion>> {
     let (ap, bq) = (hyper_ap(e), hyper_bq(e));
-    if ap.len() != bq.len() + 1 || !constant_parameters(e) {
+    if ap.len() != bq.len() + 1 {
+        return Ok(None);
+    }
+    if !constant_parameters(e) {
+        if generic_gauss(e)? {
+            // (series round, task AS2) symbolic parameters, generic: DLMF 15.8.10 for an integer excess
+            return gauss_at_one(&ap[0], &ap[1], &bq[0], w, n);
+        }
         return Ok(None);
     }
     let (upper, lower) = cancelled(ap, bq);

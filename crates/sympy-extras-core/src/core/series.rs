@@ -1311,7 +1311,23 @@ fn hyper_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basi
     if !(arg == x && x0 == zero) {
         use crate::functions::special::hyper::{has_polar, with_parameter_derivatives};
         use crate::simplify::hyperexpand::{hyperexpand, Rewrite};
-        let generic: Basic = match node_generic_nseries(e, x, n, logx, cdir)? {
+        let found: PolyResult<Option<Basic>> = match node_generic_nseries(e, x, n, logx, cdir) {
+            Err(err @ PolyError::Pole(_)) => {
+                // not SymPy's (nan): an argument tending to 0 with no value at 0, x*log(x), whose terms are put into
+                // the series one by one (sympy/sympy#32178 HH4)
+                let composed: Option<Basic> = if parameters_depend || x0 != zero {
+                    None
+                } else {
+                    composed_nseries(e, x, n, logx, cdir)?
+                };
+                return match composed {
+                    Some(series) => hyperexpand(&series, false, Rewrite::Default, None),
+                    None => Err(err),
+                };
+            }
+            other => other,
+        };
+        let generic: Basic = match found? {
             Some(g) => g,
             None => {
                 if !parameters_depend && is(&x0, Predicate::infinite) == Some(true) {
