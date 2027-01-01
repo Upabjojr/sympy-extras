@@ -1025,11 +1025,23 @@ residues at the normal places (`log((y - beta)/(y + beta))`) and of the
 units above the special polynomials and infinity, found by the parametric
 equation; without them, no solution proves the integral nonelementary
 (the residues and the places which split completely are the only ones
-which can carry a logarithm). What remains is the general case (several
-radicands, cube roots with logarithms: integral bases over `k[t]` for the
-derivation and divisors on the curve); polynomials in `log(x)` over a curve,
-such as `log(x)/sqrt(x**3 + 1)`, are decided by `algebraic_primitive.py`
-(below).
+which can carry a logarithm). Roots of any index take logarithms: the
+units are found on one branch (those of the others are their conjugates),
+so that no root of unity enters the field, and the logarithms of the
+conjugates `zeta**k*w - p` are written in pairs as logarithms of real
+quadratics and arc tangents. On a curve of positive genus over `QQ(x)`
+the units above the special places and infinity are bounded by a theorem
+when the radicand is of degree one in `x` (or in a lower monomial): they
+are the factors `w - mu*h` of the fibres `x = c` of the pencil `f_0 +
+c*f_1` which are `N'`-th powers (the surface is rational, its ring of
+polynomials in `t` and `w` factorial), so that `exp(2*x)/sqrt(exp(4*x) +
+x*exp(x) + 1)`, whose pencil `t**4 + c*t + 1` has no square, is proved
+nonelementary; a radicand of a higher degree in every generator is refused
+when its units are not found. What remains is the general case (the
+torsion of such curves over `QQ(x)`, integral bases over `k[t]` for the
+derivation and divisors on the curve); polynomials in `log(x)` over a
+curve, such as `log(x)/sqrt(x**3 + 1)`, are decided by
+`algebraic_primitive.py` (below).
 
 ```python
 >>> risch_integrate(exp(x)*sqrt(exp(x) + 1), x)
@@ -1045,6 +1057,8 @@ such as `log(x)/sqrt(x**3 + 1)`, are decided by `algebraic_primitive.py`
 >>> risch_integrate((1 + x)/(x*sqrt(1 + x*exp(x))), x)
 log((sqrt(x*exp(x) + 1) - 1)/(sqrt(x*exp(x) + 1) + 1))
 >>> isinstance(risch_integrate(sqrt(x + exp(x)), x), NonElementaryIntegral)
+True
+>>> isinstance(risch_integrate(exp(2*x)/sqrt(exp(4*x) + x*exp(x) + 1), x), NonElementaryIntegral)
 True
 
 ```

@@ -80,7 +80,7 @@ function (see AGENTS.md).
 | [Bessel functions of the second kind in antiderivatives](#bessel-functions-of-the-second-kind-in-antiderivatives) | Struve functions for `bessely` and `besselk` of integer order; hypergeometric forms for `besselj` and `besseli`; Hankel functions not integrated | none |
 | [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
 | [Inverse functions with a square root in `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | the parameter of the conic, a case where the argument is constant | none |
-| [A radical over a tower in `risch_integrate`](#a-radical-over-a-tower-in-the-risch-algorithm) | `log((y - b)/(y + b))`, `atan(y/r)` when `b = I*r`, a sum over the conjugates `zeta**k*y` for cube, fourth and sixth roots; a reducible radicand by its locally constant factor `s`; refused when not decided | none |
+| [A radical over a tower in `risch_integrate`](#a-radical-over-a-tower-in-the-risch-algorithm) | `log((y - b)/(y + b))`, `atan(y/r)` when `b = I*r`; for a root of any other index the conjugates `zeta**k*y` paired into logarithms of real quadratics and arc tangents, no root of unity in the answer; a reducible radicand by its locally constant factor `s`; refused when not decided | the complex logarithms of the conjugates |
 | [Parameters of a radical in `risch_integrate`](#radicals-in-the-risch-algorithm) | generic, plus a case where the generic answer is undefined and the radicand degenerates | `indefinite_integral` for the other cases |
 | [A radical over a tower in `risch_integrate`](#a-radical-over-a-tower-in-the-risch-algorithm) | `log((y - b)/(y + b))`, `atan(y/r)` when `b = I*r`; refused when not decided | none |
 | [`exp(q*atanh(u))` in `risch_integrate`](#exponentials-of-algebraic-functions-in-the-risch-algorithm) | written with `exp(q*atanh(u))` when the radical is irreducible, else with principal powers of `1 + u` and `1 - u` | none |
@@ -3417,13 +3417,29 @@ radical. The choices:
 - **Branches.** The answer is written with the principal root of the
   integrand, `y**j = b_d**j*B**(j/N)` for `B = b_n/b_d`, so that it holds
   wherever that root is analytic.
-- **Higher roots.** For a cube, fourth or sixth root (`N' = 3, 4, 6`,
-  whose roots of unity are in `QQ(I, sqrt(3))`) the logarithm of a unit
-  `u = w - p` enters through `(c/N') sum_k zeta**(-j*k) log(zeta**k*w -
-  p)`, complex logarithms of the conjugates of `u`, with the terms of the
-  same argument from different components added together. A real form
-  (pairs of conjugates as `log|.|` and `atan`) is not attempted. Other
-  indices are refused when they need logarithms.
+- **Higher roots.** For a root of any index `N' > 2` the logarithm of a
+  unit `u = w - p` enters through `(c/N') sum_k zeta**(-j*k)
+  log(zeta**k*w - p)`, with the coefficients `W_k` of the same conjugate
+  from different components added together (gaps round, task RT; before,
+  only `N' = 3, 4, 6` were taken, with these complex logarithms, and the
+  other indices refused). The answer is written without roots of unity:
+  `W_0*log(w - p)`, `W_(N'/2)*log(w + p)` for an even `N'`, and for each
+  pair `k`, `N' - k` (`0 < k < N'/2`, `theta = 2*pi*k/N'`)
+  `A*log(w**2 - 2*cos(theta)*p*w + p**2) + 2*B*atan((p -
+  cos(theta)*w)/(sin(theta)*w))` with `A - I*B = W_k`, `A + I*B =
+  W_(N'-k)`. The two forms have the same derivative whatever the values
+  (an identity of analytic functions, not of real ones); this one is
+  real where `w`, `p` and the coefficients are, the logarithm of a
+  quadratic is that of `|zeta**k*w - p|**2` and the arc tangent has no
+  jump where `w > 0`. The cosines are those of the core
+  (`cos(2*pi/5) = -1/4 + sqrt(5)/4`, `cos(2*pi/7)` kept), a full set of
+  them with one coefficient written as its sum (Ramanujan's sum
+  `mu(N'/h)/2`). The alternative, the complex logarithms of the
+  conjugates, is not returned. The computation needs no root of unity
+  in the field: the units of the conjugate branches are conjugates of
+  those found on one branch. A unit `w - p` with a non-real `p` (`w - I`
+  and `w + I` for `log(w**2 + 1)`, one per place above `f = -+I`) keeps
+  `I` in the answer: such conjugate pairs are not combined.
 - **Reducible radicands.** When the radicand is `c*Q**g` with `g` dividing
   `N` (`sqrt(log(x)**2)`), the integrand is rewritten with `s =
   B**(1/N)/Q**(g/N)`, a locally constant function (`s**N = c`), and the
@@ -3439,14 +3455,23 @@ radical. The choices:
   splits completely), or the residues are constants whose `N'`-th powers
   are rational, with a root in the field (rationals, and square roots of
   Gaussian rationals of rational modulus), and their functions `w - p`
-  are found (Hensel lifts, truncations of the expansions), and the units
-  found on the places which split completely (above infinity, `t = 0` of
-  an exponential, `t = +-I` of a tangent) have eigencomponents of full
-  rank. With fewer units an answer is still searched (and returned, being
-  checked exactly), but its absence is no proof. Otherwise
-  `risch_integrate` raises `NotImplementedError`, never a guessed
-  verdict. The nonelementary part is the sum of the components proved
-  nonelementary, next to the integrals of the others.
+  are found (Hensel lifts, truncations of the expansions, the units of
+  the pencil below), and the units found on the places which split
+  completely (above infinity, `t = 0` of an exponential, `t = +-I` of a
+  tangent) have eigencomponents of full rank, or the radicand is of
+  degree one in a generator `v` below `t` (`x` or a lower monomial):
+  then the units with a component are the factors `w - mu*h` of the
+  fibres `v = c` of the pencil `f_0 + c*f_1` which are `N'`-th powers, and
+  without such a fibre no unit above the special places and infinity
+  carries a logarithm (gaps round, task RT: `exp(2*x)/sqrt(exp(4*x) +
+  x*exp(x) + 1)` is proved nonelementary; `exp(2*x)/sqrt(exp(4*x) +
+  x**2*exp(x) + 1)`, of degree two in `x`, is still refused: the torsion
+  of such a curve of genus one over `QQ(x)` is not bounded here). With
+  fewer units an answer is still searched (and returned, being checked
+  exactly), but its absence is no proof. Otherwise `risch_integrate`
+  raises `NotImplementedError`, never a guessed verdict. The
+  nonelementary part is the sum of the components proved nonelementary,
+  next to the integrals of the others.
 
 ```python
 >>> from sympy_extras.functions import exp, log, sqrt
@@ -3457,6 +3482,15 @@ log((sqrt(x + exp(x) + 1) - 1)/(sqrt(x + exp(x) + 1) + 1))
 2*atan(sqrt(x + log(x) - 1))
 >>> risch_integrate(exp(x) + sqrt(x + exp(x)), x)
 exp(x) + Integral(sqrt(x + exp(x)), x)
+>>> from sympy_extras.core import I, Rational
+>>> from sympy_extras.core.function import diff
+>>> from sympy_extras.functions.elementary.trigonometric import Atan
+>>> B = x*exp(x) + 1
+>>> F = risch_integrate(diff(B, x)*B**Rational(1, 5)/(5*B*(B - 1)), x)
+>>> F.has(I), F.has(Atan)
+(False, True)
+>>> risch_integrate(exp(2*x)/sqrt(exp(4*x) + x*exp(x) + 1), x)
+Integral(exp(2*x)/sqrt(x*exp(x) + exp(4*x) + 1), x)
 
 ```
 
