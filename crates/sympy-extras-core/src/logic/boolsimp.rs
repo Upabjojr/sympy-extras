@@ -141,6 +141,38 @@ fn simplify_and(b: &Basic, o: &Options) -> R {
     apply_patterns(&rv, &and_patterns(), o.measure, &boolean(false), &and3_patterns())
 }
 
+/// Whether `e` contains `oo`, `-oo`, `zoo` or `nan` (`_infinite`).
+fn infinite(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| {
+        matches!(
+            n.head(),
+            Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN
+        )
+    })
+}
+
+/// `b` with the solved values substituted, `b` itself when a relation becomes
+/// one between numbers which are not real (`1/x > 1` at `x = 0`, `sqrt(x) < y`
+/// at `x = -1`: SymPy raises, and so did this port, sympy/sympy#32180 SI12) or
+/// with an undefined side (`sin(1/x) > 0` at `x = 0` is not `0 < nan`)
+/// (`_substituted`).
+fn substituted(b: &Basic, rule: &HashMap<Basic, Basic>) -> R {
+    let undefined = |e: &Basic| {
+        e.preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
+    };
+    let new: Basic = match xreplace_evaluated(b, rule) {
+        Ok(new) => new,
+        Err(raised) if crate::error::is_non_real_comparison(&raised) => return Ok(b.clone()),
+        Err(raised) => return Err(raised),
+    };
+    if relations_of(&new, &|_| true).iter().any(undefined) && !undefined(b) {
+        return Ok(b.clone());
+    }
+    Ok(new)
+}
+
 fn linear_solution(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     use crate::core::mul::neg;
     let p: Basic = crate::core::add::add(&[e.args()[0].clone(), neg(&e.args()[1])?])?;
@@ -153,6 +185,11 @@ fn linear_solution(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         .map(|(_, v)| v.clone())
         .unwrap_or_else(|| int(0));
     if m == int(0) || m.has(x) || constant.has(x) {
+        return Ok(None);
+    }
+    if infinite(&m) || infinite(&constant) {
+        // oo*x is oo, -oo or nan, never 1: Eq(oo*x, 1) is no Eq(x, 0)
+        // (sympy/sympy#32180 SI5)
         return Ok(None);
     }
     let v: Basic = crate::core::mul::mul(&[neg(&constant)?, crate::core::power::pow(&m, &int(-1))?])?;
@@ -206,7 +243,7 @@ fn substituted_equations(eqs: &[Basic], other: Vec<Basic>, others: &[Basic], o: 
             }
             if let Some((_, v)) = reps.iter().find(|(s, _)| *s == x) {
                 let rule: HashMap<Basic, Basic> = [(x.clone(), v.clone())].into_iter().collect();
-                found.push(xreplace_evaluated(&e, &rule)?);
+                found.push(substituted(&e, &rule)?);
             } else if op(&e) == Some(RelOp::Eq) && e.args()[0] == x && !e.args()[1].free_symbols().contains(&x) {
                 reps.push((x.clone(), e.args()[1].clone()));
                 found.push(e);
@@ -218,7 +255,7 @@ fn substituted_equations(eqs: &[Basic], other: Vec<Basic>, others: &[Basic], o: 
         let rule: HashMap<Basic, Basic> = reps_map(&reps);
         for (_, group) in &sifted {
             for old in group {
-                let e2: Basic = xreplace_evaluated(old, &rule)?;
+                let e2: Basic = substituted(old, &rule)?;
                 push_group(&mut resifted, e2.free_symbols().len(), e2);
             }
         }
@@ -230,12 +267,9 @@ fn substituted_equations(eqs: &[Basic], other: Vec<Basic>, others: &[Basic], o: 
     let rule: HashMap<Basic, Basic> = reps_map(&reps);
     let nonlinear: Vec<Basic> = nonlinear
         .iter()
-        .map(|n| xreplace_evaluated(n, &rule))
+        .map(|n| substituted(n, &rule))
         .collect::<PolyResult<_>>()?;
-    let other: Vec<Basic> = other
-        .iter()
-        .map(|n| xreplace_evaluated(n, &rule))
-        .collect::<PolyResult<_>>()?;
+    let other: Vec<Basic> = other.iter().map(|n| substituted(n, &rule)).collect::<PolyResult<_>>()?;
     let mut all: Vec<Basic> = Vec::new();
     for f in found.iter().chain(nonlinear.iter()).chain(other.iter()) {
         all.push(canonical_of(f)?);

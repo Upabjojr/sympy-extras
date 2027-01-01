@@ -208,7 +208,26 @@ fn equations_of_numbers(condition: &Basic) -> PolyResult<Basic> {
 
 /// The set evaluated as SymPy's `ConditionSet` constructor does
 /// (`condition_set`).
+///
+/// The unknown may also be an undefined function applied to arguments, `f(x)`,
+/// which SymPy accepts as a symbol-like unknown: it is replaced by a dummy
+/// symbol named after the function (the node takes symbols only;
+/// sympy/sympy#32183 TI15, where SymPy's `contains` and `as_relational`
+/// raise). A condition with a derivative or an unevaluated substitution of the
+/// unknown is a `TypeError`.
 pub fn condition_set(sym: &Basic, condition: &Basic, base_set: &Basic) -> PolyResult<Basic> {
+    if let Head::Undefined(function) = sym.head() {
+        let calculus = |n: &Basic| matches!(n.head(), Head::Derivative | Head::Subs);
+        if condition.atoms(Some(&calculus)).iter().any(|node| node.has(sym)) {
+            return Err(PolyError::Type(format!(
+                "the unknown {} of a ConditionSet is differentiated in the condition {}",
+                sym, condition
+            )));
+        }
+        let unknown: Basic = crate::core::symbol::Dummy::new(&function.name, &[]).0;
+        let replaced: Basic = xreplace_evaluated(condition, &HashMap::from([(sym.clone(), unknown.clone())]))?;
+        return condition_set(&unknown, &replaced, base_set);
+    }
     let unknown: Vec<Basic> = unknowns(sym)?;
     let distinct: BTreeSet<&Basic> = unknown.iter().collect();
     if distinct.len() != unknown.len() {
