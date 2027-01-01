@@ -6923,6 +6923,45 @@ not solved
 
 ```
 
+### Thue equations
+
+`thue(F, m, x, y)` (and `diophantine`, `mordell`, which call it) returns
+every integer solution of `F(x, y) = m` or raises `NotImplementedError`;
+a list of the solutions in a box is never returned as if it were all of
+them. The refusals: a field whose fundamental units have logarithms above
+64 (1000 on the walk along the units of Mordell's cubic forms), a norm
+`|a0**(n - 1)*m|` with more than 300 ideals of that index in
+`Z[a0*theta]` whose direct enumeration (proportional to `|m|`) also
+exceeds its budget, and a reduced bound of the exponents of the units
+above 100000 (200 before the gaps round).
+
+Gaps round, task DT (2027-01-01): the right-hand sides `+-1` (a leading
+coefficient `+-1`) take the class of `1`, without any search
+(`x**6 - 2*y**6 = -1` was refused after minutes); the other norms take a
+generator of each principal ideal of that index (`x**3 - 2*y**3 = 6000`
+and `x**5 - x**4*y + y**5 = 13` were refused); and only the exponent
+vectors near the line of `log|y|` are examined rather than the whole box
+of the bound (`x**5 - x**4*y + y**5 = 4`, refused at a bound of 223, is
+solved; the same form `= 1` took 230 s). The units and the elements of a
+norm are searched modulo the units already known (a strip of the box, or
+the fundamental parallelepiped, instead of the box). The answers are
+unchanged where they were given: the same proofs, with fewer candidates.
+One defect was fixed on the way: in an even degree with a unit of norm
+`-1` a class of elements of a norm could be missed (its balanced
+elements all had the norm of the other sign); no Thue equation was found
+whose answer it changed.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.solvers.thue_equation import thue
+>>> tx, ty = symbols('x y')
+>>> thue(tx**3 - 2*ty**3, 6000, tx, ty)
+[(8, -14), (20, 10)]
+>>> thue(tx**5 - tx**4*ty + ty**5, 1, tx, ty)
+[(0, 1), (1, -1), (1, 0), (1, 1)]
+
+```
+
 ### Unknowns in exponents
 
 `diophantine` solves equations with unknowns in exponents, such as

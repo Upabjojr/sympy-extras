@@ -176,6 +176,48 @@ Group A (integrals):
   (`prde_cancel_tan`) tripled its right hand sides every two degrees the
   same way (159 h at the degree 6, 483 at the degree 8); its recursion takes
   a basis of them (12 and 15 h).
+### Added (gaps round, task DT)
+
+- `thue` (and `diophantine`, `mordell`, which call it) finds the elements
+  of the norm `a0**(n - 1)*m` as generators of the ideals of that index in
+  `Z[a0*theta]`, listed by chains of ideals with simple quotients (linear
+  algebra modulo each prime) and the Chinese remainder theorem, instead of
+  enumerating every element of the order in the boxes of the fundamental
+  domain, whose number grew with `|m|`: `x**3 - 2*y**3 = 6000` gives
+  `[(8, -14), (20, 10)]` and `x**5 - x**4*y + y**5 = 13` gives `[]`, where
+  both raised `NotImplementedError` ("more than ... lattice points"). The
+  norms `+-1` take the class of `1` at once: `x**6 - 2*y**6 = -1` gives
+  `[(-1, -1), (-1, 1), (1, -1), (1, 1)]` in seconds (refused after minutes).
+- `thue` examines only the exponent vectors within `1/4` of the line of
+  `log|y|` (the logarithms of the conjugates of `a0*x - theta*y` for a
+  large `|y|`, below an explicit threshold the `y` are checked directly),
+  sieved modulo a prime, rather than the `(2*B + 1)**r` vectors of the
+  reduced bound `B`: `x**5 - x**4*y + y**5 = 1` takes 2 s (230 s), the
+  cyclic quartic `x**4 - x**3*y - 6*x**2*y**2 + x*y**3 + y**4 = 4` about
+  1 s (more than 200 s), and the bound at which the reduction must stop
+  rises from 200 to 100000 (`x**5 - x**4*y + y**5 = 4`, refused at 223,
+  gives `[]`).
+- The search for the units of the order reduces the logarithmic vectors
+  modulo the units already found, and the elements of a norm are looked
+  for in the fundamental parallelepiped of the units rather than in the
+  whole box around it: `-4*x**4 - x**3*y + x**2*y**2 + 3*y**4 = 3`, whose
+  second unit has coordinates of `10**26`, takes 23 s (170 s).
+- The precision of the solution covers the digits lost to cancellation
+  in the conjugates of large units (about 50 of the 60 digits of the
+  order for the unit above, whose logarithms were right to `1e-10` only).
+- Fixed: the enumeration of the elements of a norm kept only those of
+  the norm with its sign; in an even degree with a unit of norm `-1`, a
+  class may meet the boxes of the fundamental domain only in elements of
+  the opposite norm, and was lost (in `Z[alpha]`, `alpha**4 - 5*alpha**3 -
+  2*alpha**2 - 2*alpha + 4 = 0`, the ideal `(4, alpha)` of the norm `-4`:
+  one class instead of two, so that the solutions of a Thue equation in
+  that class would have been missed; none was found in the cases tried).
+  The elements of both signs are kept and the sign is corrected by the
+  unit.
+- The boxes of the enumeration of the elements of a norm covered the
+  balanced elements of totally real fields only through a neighbouring
+  point of the grid (a point was dropped when `|last| > limit + 1`, while
+  its elements reach `last - spread`): the test is now exact.
 
 ### Fixed (SymPy #32180, group A)
 
