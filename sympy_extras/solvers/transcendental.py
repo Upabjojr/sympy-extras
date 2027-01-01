@@ -97,7 +97,7 @@ from sympy_extras.core.logic import (ITE, And, Boolean, BooleanFalse, BooleanTru
     Xor, and_, false, or_, true)
 from sympy_extras.core.mod import mod
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, nan, oo, pi, zoo
+from sympy_extras.core.numbers import Float, I, Integer, NegativeInfinity, Rational, nan, oo, pi, zoo
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.relational import Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -2201,8 +2201,12 @@ def _lambert(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
         # SymPy returns the principal branch only; the branch -1 is real
         # too for arguments in [-1/e, 0) and gives the second real root
         for candidate in _lambert_branches(v):
-            if _real_root(e, x, candidate) is not False and candidate not in candidates:
-                candidates.append(candidate)
+            if _real_root(e, x, candidate) is not False:
+                # (LambertW(-log(2)/2, -1) is -2*log(2): the roots of 2**t = t + 1 are 0 and 1, and the
+                # Lambert form left contains(1) undecided)
+                candidate = _exact_lambert(candidate)
+                if candidate not in candidates:
+                    candidates.append(candidate)
     from .isolation import isolate_real_roots
     if not candidates:
         # (no real root, when the isolation proves it: x = exp(x/2), one of the two equations of
@@ -2265,6 +2269,135 @@ def _parametric_lambert(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[
     for values, condition in _decided([(v, c) for v, c in found if c is not false], ctx):
         pieces.append(values if condition is true else condition_set(x, condition, values))
     return union(*pieces) if pieces else EmptySet
+
+
+def _lambert_value(w: LambertW) -> Optional[Expr]:
+    """The exact value of ``LambertW(z, k)``, for a real number ``z`` and
+    the branch 0 or -1, when it is ``z/R`` for a rational ``R`` with
+    ``exp(z/R) = R`` (``LambertW(-log(2)/2, -1)`` is ``-2*log(2)``,
+    ``LambertW(5*log(5/6)/6)`` is ``log(5/6)``): then ``(z/R)*exp(z/R)`` is
+    ``z``, and ``z/R`` is the value of the branch when it is at least -1
+    (branch 0) or at most -1 (branch -1), decided by interval arithmetic.
+    ``R`` is guessed from a numerical value of the function and then
+    checked exactly. ``None`` for another value."""
+    from fractions import Fraction
+    from sympy_extras._numeric import reliable_value
+    from sympy_extras.core.function import expand_log
+    z = as_expr(w.args[0])
+    k = as_expr(w.args[1]) if len(w.args) > 1 else Integer(0)
+    if not z.is_number or z.free_symbols or k not in (Integer(0), Integer(-1)) or z.is_real is not True:
+        return None
+    value, argument = reliable_value(as_expr(w), 40), reliable_value(z, 40)
+    if not isinstance(value, Float) or not isinstance(argument, Float) or value == 0:
+        return None
+    guess = (argument.as_fraction()/value.as_fraction()).limit_denominator(10**4)
+    if guess <= 0 or abs(Fraction(guess) - argument.as_fraction()/value.as_fraction()) > Fraction(1, 10**20):
+        return None
+    R = Rational(guess.numerator, guess.denominator)
+    if any(as_expr(a.args[0]).is_positive is not True for a in z.atoms(Log)):
+        # (the logarithms are split only where their arguments are positive)
+        return None
+    candidate = expand(_prime_logarithms(expand_log(z, force=True))/R)
+    if cancel(as_expr(exp(candidate)) - R) != 0:
+        return None
+    side = _interval_sign(candidate + 1)
+    if side is None:
+        return None
+    if (k == 0 and side < 0) or (k == -1 and side > 0):
+        return None
+    return candidate
+
+
+def _interval_sign(e: Expr) -> Optional[int]:
+    """The sign of a constant by interval arithmetic (a proof), or
+    ``None``; 0 for an expression which is exactly zero."""
+    from sympy_extras.assumptions.intervals import evaluate, interval_sign
+    from sympy_extras.core._precision import interval_digits
+    if e == 0:
+        return 0
+    with interval_digits(60):
+        enclosure = evaluate(e, {})
+    if enclosure is None:
+        return None
+    sign = interval_sign(enclosure)
+    return sign if sign != 0 else None
+
+
+def _exact_lambert(e: Expr) -> Expr:
+    """``e`` with its values of Lambert's function written exactly where
+    :func:`_lambert_value` finds them."""
+    rule: dict[Basic, Basic] = {}
+    for w in e.atoms(LambertW):
+        if isinstance(w, LambertW):
+            value = _lambert_value(w)
+            if value is not None:
+                rule[w] = value
+    if not rule:
+        return e
+    found = as_expr(e._xreplace_evaluated(rule))
+    # (6*log(5/6)/(5*log(5/6)) is 6/5 once the logarithms of rationals are those of primes)
+    simpler = cancel(_prime_logarithms(found))
+    return simpler if _operations(simpler) < _operations(found) else found
+
+
+def _lambert_enclosure(w: LambertW) -> Optional[tuple[Rational, Rational]]:
+    """Rational bounds of the real number ``LambertW(z, k)`` (``z`` a
+    number, ``k`` 0 or -1), proved by interval arithmetic: ``t*exp(t) - z``
+    changes sign between them on the part of the real line where the
+    branch is the inverse of the monotone ``t*exp(t)`` (increasing from -1
+    on for the branch 0, decreasing up to -1 for the branch -1)."""
+    from fractions import Fraction
+    from sympy_extras._numeric import reliable_value
+    z = as_expr(w.args[0])
+    k = as_expr(w.args[1]) if len(w.args) > 1 else Integer(0)
+    if not z.is_number or z.free_symbols or k not in (Integer(0), Integer(-1)):
+        return None
+    value = reliable_value(as_expr(w), 40)
+    if not isinstance(value, Float):
+        return None
+    v = value.as_fraction()
+    margin = max(abs(v), Fraction(1))/10**25
+    lo, hi = v - margin, v + margin
+    low, high = Rational(lo.numerator, lo.denominator), Rational(hi.numerator, hi.denominator)
+    if k == 0 and not low > -1:
+        return None
+    if k == -1 and not high < -1:
+        return None
+    at_low, at_high = _interval_sign(low*exp(low) - z), _interval_sign(high*exp(high) - z)
+    if at_low is None or at_high is None:
+        return None
+    expected = (-1, 1) if k == 0 else (1, -1)
+    return (low, high) if (at_low, at_high) == expected else None
+
+
+def _lambert_sign(e: Expr) -> Optional[int]:
+    """The sign of a real constant with values of Lambert's function at
+    numbers, proved: the values enclosed by :func:`_lambert_enclosure`,
+    then the expression by interval arithmetic on those enclosures; the
+    numerical sign of a value of Lambert's function is no proof (the
+    signs of the real roots of ``x**(6/5) = (6/5)**x`` were undecided).
+    ``None`` when undecided."""
+    from sympy_extras.assumptions.intervals import evaluate, interval_sign
+    from sympy_extras.core._precision import interval_digits
+    if e.free_symbols:
+        return None
+    box: dict[Symbol, tuple[Expr, Expr]] = {}
+    rule: dict[Basic, Basic] = {}
+    for w in e.atoms(LambertW):
+        if not isinstance(w, LambertW):
+            return None
+        bounds = _lambert_enclosure(w)
+        if bounds is None:
+            return None
+        stand = Dummy('w', real=True)
+        rule[w] = stand
+        box[stand] = bounds
+    with interval_digits(60):
+        enclosure = evaluate(as_expr(e._xreplace_evaluated(rule)), box)
+    if enclosure is None:
+        return None
+    sign = interval_sign(enclosure)
+    return sign if sign != 0 else None
 
 
 def _lambert_branches(v: Expr) -> list[Expr]:
@@ -3281,7 +3414,69 @@ def _where_defined(found: Set, original: Boolean, x: Symbol, ctx: _Context) -> O
     if not others:
         return found
     where = _solve_transcendental(and_(*others), x, ctx)
-    return None if where is None else intersection(found, where)
+    if where is None:
+        return None
+    met = intersection(found, where)
+    if isinstance(met, Intersection) and isinstance(found, FiniteSet):
+        # (the members whose signs the core does not know, the values of Lambert's function: the real
+        # roots of x**(6/5) = (6/5)**x were met with [0, oo), unevaluated)
+        decided = _members_in(found, where)
+        if decided is not None:
+            return decided
+    return met
+
+
+def _proved_sign(d: Expr) -> Optional[int]:
+    """The sign of a real constant, proved: by interval arithmetic, with
+    the values of Lambert's function enclosed (:func:`_lambert_sign`)."""
+    if d.free_symbols:
+        return None
+    if d == 0:
+        return 0
+    return _lambert_sign(d) if d.has(LambertW) else _interval_sign(d)
+
+
+def _in_interval(e: Expr, piece: Interval) -> Truth:
+    """Whether the real number ``e`` is in the interval, by proved signs."""
+    for bound, side, open_ in ((piece.start, 1, piece.left_open), (piece.end, -1, piece.right_open)):
+        if bound.is_infinite is True:
+            continue
+        sign = _proved_sign(as_expr(e - bound))
+        if sign is None:
+            return None
+        if sign == -side or (sign == 0 and open_):
+            return False
+    return True
+
+
+def _members_in(found: FiniteSet, where: Set) -> Optional[Set]:
+    """The members of a finite set of numbers in a union of intervals and
+    finite sets, decided by proved signs where the core does not decide
+    them; ``None`` when one is undecided."""
+    pieces = [_set(a) for a in where.args] if isinstance(where, SetUnion) else [where]
+    kept: list[Expr] = []
+    for member in found.args:
+        e = as_expr(member)
+        if e.free_symbols:
+            return None
+        inside = contains(e, where)
+        if inside is true or inside is false:
+            if inside is true:
+                kept.append(e)
+            continue
+        verdicts: list[Truth] = []
+        for piece in pieces:
+            if isinstance(piece, Interval):
+                verdicts.append(_in_interval(e, piece))
+            elif isinstance(piece, FiniteSet):
+                verdicts.append(_member_of(e, piece))
+            else:
+                verdicts.append(None)
+        if True in verdicts:
+            kept.append(e)
+        elif None in verdicts:
+            return None
+    return finite_set(*kept)
 
 
 def _without_poles(found: Set, original: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:

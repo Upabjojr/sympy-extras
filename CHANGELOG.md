@@ -1109,6 +1109,14 @@ remove public functions. Breaking changes are listed here when they happen.
 - Families of solutions over the integers are joined (`tan(x) = sin(x)` is
   `pi*k`, `sin(x)**4 + cos(x)**4 = 1/2` is `pi*k/2 + pi/4`):
   `transcendental.merged_families`.
+- The real roots by Lambert's function are written exactly where a value
+  `LambertW(z, k)` is `z/R` with a rational `R = exp(z/R)` on the right
+  branch (the roots of `2**t = t + 1` are `0` and `1`, of
+  `x**(6/5) = (6/5)**x` `6/5` and a Lambert value), and the signs of the
+  other values are proved by interval arithmetic on certified enclosures
+  (that root was met with `[0, oo)` unevaluated).
+- The native `ImageSet` decides whether a number is in an image `p*k + q`
+  of one set (`0` in the family `pi*k` was `Contains(...)` unevaluated).
 - New `transcendental.solve_complex_exponential(f, x)`: the complex
   solutions of trigonometric and hyperbolic sums rewritten as exponentials
   (`sin(x) = cos(x)`, `sin(x)**2 = -1`) and of `exp(x) = x + 2` by every
