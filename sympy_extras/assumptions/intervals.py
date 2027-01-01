@@ -117,11 +117,13 @@ def _hull(lo: Expr, hi: Expr) -> Optional[ivmpf]:
 
 
 def _float_interval(value: Float) -> ivmpf:
-    """A float as an interval: its binary value rounded to the working
-    precision, as ``mpmath.mpf`` rounds a raw float."""
+    """A float as an interval: an enclosure of the rational number it
+    stores, rounded outwards to the working precision. (The bug: the
+    value was rounded to the nearest number of the working precision, a
+    point which need not contain it, and ``x - 1`` had the sign 0 on the
+    box ``x = 1 + 10**-25`` written as a float of 40 digits.)"""
     fraction = value.as_fraction()
-    exponent = 1 - fraction.denominator.bit_length()
-    return _iv.mpf(mpmath.mpf((fraction.numerator, exponent)))
+    return _iv.mpf(fraction.numerator)/_iv.mpf(fraction.denominator)
 
 
 def evaluate(expr: Expr, box: Mapping[Symbol, tuple[Expr, Expr]]) -> Optional[ivmpf]:

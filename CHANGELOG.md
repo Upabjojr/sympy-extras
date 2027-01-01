@@ -8,6 +8,38 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (noon round, task AX2)
+
+- `assumptions.solve`: a system of inequalities in several unknowns without
+  a domain is solved over the reals when every unknown is met in an
+  inequality and every parameter is real, as for one unknown and as in
+  Mathematica's `Solve` (`solve([x > y, y > 0], [x, y])` raised
+  `NotImplementedError`); a system of equations which no method solves is
+  a `ConditionSet` of its equations (`[x**y - 2, y**x - 3]` raised
+  `NotImplementedError`, "the system cannot be solved"). See "Inequalities
+  in several unknowns without a domain" and "A system which no method
+  solves" in `docs/conventions.md`.
+- `assumptions.solve` of an inequality with a denominator and a parameter
+  which is not known to be real solves the case of the values at which it
+  is not real (`1/(x - a) > 1`, `a/x + x > 3`, `(x - a)/(x + 1) >= 0` have
+  no solution there): the real and imaginary parts of a rational relation
+  are real wherever it is defined; the case was left as a `ConditionSet` of
+  the relation.
+- Fixed: `solve(a*log(x) > 1, x, [a > 0])` (and `a*log(x) <= 1`, `log(x)/a
+  < 2`) was `EmptySet`: the condition that `1/a` is real, `(-oo < 1/a) &
+  (1/a < oo)`, was decided `False` under `a > 0`, the normal form of the
+  facts clearing the denominator of `1/a < oo` into `a*(1 - oo*a) < 0`.
+  The bounds at infinity of a condition are read as memberships in `Reals`.
+- Fixed: `solve(x/(x - a) + 1/2 < 0, x)` had the solution `re(a)/2` at the
+  values of `a` which are not real, where the left-hand side is not real
+  (also as an alternative of an `Or`): that case was solved on the
+  statement with its denominator cleared, which keeps the sign of a
+  relation between real numbers only.
+- Fixed: the interval arithmetic of `assumptions.intervals` rounded a float
+  finer than the working precision to the nearest point, which need not
+  contain it (`x - 1` had the sign 0 on the box `x = 1 + 10**-25` given as
+  a float of 40 digits); the float is now enclosed outwards.
+
 ### Changed (definite_integral defaults, decided 2027-01-01)
 
 - `definite_integral(..., series=True)`: when every method fails, the value
