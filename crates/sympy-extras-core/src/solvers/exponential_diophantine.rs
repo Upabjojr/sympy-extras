@@ -1999,8 +1999,7 @@ fn lifting_excess(p: &Int, b: &Int) -> PolyResult<i64> {
     if *p == int(2) {
         return Ok(valuation(&(b * b - Int::ONE), p) - 1);
     }
-    let small: u64 =
-        u64::try_from(p.clone()).map_err(|_| arithmetic_error(format!("the prime {} is too large", p)))?;
+    let small: u64 = u64::try_from(p.clone()).map_err(|_| arithmetic_error(format!("the prime {} is too large", p)))?;
     let residue: u64 = u64::try_from(mod_floor(b, p)).expect("a residue");
     let order: Int = Int::from(order_of(residue, small, 1));
     // v_p(b**o - 1) by the powers modulo p**k: the Python writes b**o down, which for a large p is a number

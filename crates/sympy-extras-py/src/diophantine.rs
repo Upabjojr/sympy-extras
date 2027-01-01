@@ -1,7 +1,8 @@
 //! The call `diophantine` of `logic_call`: the integer equations and the
 //! quadratic forms (`ntheory.quadratic_forms`, `ntheory.residue_ntheory`,
 //! `solvers.diophantine`, `solvers.diophantine_quadratic`,
-//! `solvers.diophantine_curves`, `solvers.thue_equation`).
+//! `solvers.diophantine_curves`, `solvers.diophantine_exponential`,
+//! `solvers.thue_equation`).
 //!
 //! The first argument is a symbol with the name of the function, `None` is
 //! the symbol `NONE`, a truth value the integer 0 or 1, sets and lists are
@@ -16,6 +17,7 @@ use sympy_extras_core::ntheory::{factor_, primetest, residue_ntheory};
 use sympy_extras_core::numbers::{denom, numer, Int, Rat};
 use sympy_extras_core::solvers::diophantine as dio;
 use sympy_extras_core::solvers::diophantine_curves as dc;
+use sympy_extras_core::solvers::diophantine_exponential as de;
 use sympy_extras_core::solvers::diophantine_quadratic as dq;
 use sympy_extras_core::solvers::thue_equation as th;
 
@@ -53,6 +55,10 @@ fn row(v: &[Int]) -> Basic {
 
 fn rows<'a>(v: impl IntoIterator<Item = &'a Vec<Int>>) -> Basic {
     tuple(v.into_iter().map(|r| row(r)).collect())
+}
+
+fn points_of(v: &[Vec<i64>]) -> Basic {
+    tuple(v.iter().map(|r| tuple(r.iter().map(|c| small(*c)).collect())).collect())
 }
 
 fn pairs<'a>(v: impl IntoIterator<Item = &'a (Int, Int)>) -> Basic {
@@ -93,7 +99,7 @@ impl Arguments<'_> {
     }
 
     fn small(&self, i: usize) -> PyResult<i64> {
-        i64::try_from(&self.int(i)?).map_err(|_| invalid("a machine integer"))
+        machine_integer(&self.int(i)?)
     }
 
     fn size(&self, i: usize) -> PyResult<usize> {
@@ -113,6 +119,18 @@ impl Arguments<'_> {
 
     fn ints(&self, i: usize) -> PyResult<Vec<Int>> {
         self.at(i)?.args().iter().map(integer_of).collect()
+    }
+
+    fn machine_ints(&self, i: usize) -> PyResult<Vec<i64>> {
+        self.ints(i)?.iter().map(machine_integer).collect()
+    }
+
+    fn integer_rows(&self, i: usize) -> PyResult<Vec<Vec<Int>>> {
+        self.at(i)?
+            .args()
+            .iter()
+            .map(|r| r.args().iter().map(integer_of).collect())
+            .collect()
     }
 
     fn array<const N: usize>(&self, i: usize) -> PyResult<[Int; N]> {
@@ -142,6 +160,10 @@ fn integer_of(b: &Basic) -> PyResult<Int> {
         Some(v) if v.is_int() => Ok(v.numerator().clone()),
         _ => Err(invalid("an integer")),
     }
+}
+
+fn machine_integer(n: &Int) -> PyResult<i64> {
+    i64::try_from(n).map_err(|_| invalid("a machine integer"))
 }
 
 fn rational_of(b: &Basic) -> PyResult<Rat> {
@@ -289,6 +311,48 @@ pub(crate) fn call(args: &[Basic]) -> PyResult<Basic> {
                     .map_err(e)?
                     .into_iter()
                     .map(|r| integer(&Int::from(r)))
+                    .collect(),
+            )
+        }
+        // the ideals of Z[alpha] of a given index (bases in Hermite normal form): coefficients, index
+        "thue_ideals" => {
+            let order = th::Order::new(&a.ints(0)?, th::PRECISION).map_err(e)?;
+            let found = th::ideals_of_index(&order, &a.int(1)?).map_err(e)?;
+            optional(found.map(|ideals| tuple(ideals.iter().map(rows).collect())))
+        }
+        // rows, modulus, n
+        "thue_lattice" => rows(&th::lattice(&a.integer_rows(0)?, &a.int(1)?, a.size(2)?).map_err(e)?),
+        // the grid of a box of logarithmic vectors: weights, limits (rational numbers)
+        "thue_grid" => {
+            let limits: Vec<Rat> = a.at(1)?.args().iter().map(rational_of).collect::<PyResult<_>>()?;
+            let limits: Vec<f64> = limits.iter().map(|v| v.to_f64().value()).collect();
+            points_of(&th::grid_points(&a.machine_ints(0)?, &limits).map_err(e)?)
+        }
+        // the points reduced modulo units: coefficients, points, units
+        "thue_reduced" => {
+            let order = th::Order::new(&a.ints(0)?, th::PRECISION).map_err(e)?;
+            let points: Vec<Vec<i64>> = a
+                .integer_rows(1)?
+                .iter()
+                .map(|r| r.iter().map(machine_integer).collect())
+                .collect::<PyResult<_>>()?;
+            points_of(&th::reduced_points(&order, points, &a.integer_rows(2)?).map_err(e)?)
+        }
+        // the cases of the exponents of two factors: primes, u, the bases of V, its exponents; each case as
+        // pairs (unknown, value)
+        "coprime_cases" => {
+            let in_v: Vec<usize> = a.machine_ints(3)?.into_iter().map(|k| k as usize).collect();
+            let cases = de::coprime_cases(&a.ints(0)?, &a.int(1)?, &a.ints(2)?, &in_v);
+            tuple(
+                cases
+                    .iter()
+                    .map(|case| {
+                        tuple(
+                            case.iter()
+                                .map(|(k, v)| tuple(vec![small(*k as i64), small(*v)]))
+                                .collect(),
+                        )
+                    })
                     .collect(),
             )
         }

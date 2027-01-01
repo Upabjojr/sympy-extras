@@ -2953,10 +2953,7 @@ impl QuadraticOrder {
     }
 
     fn product(&self, (x1, y1): &QuadraticInteger, (x2, y2): &QuadraticInteger) -> QuadraticInteger {
-        (
-            x1 * x2 - &self.c * y1 * y2,
-            x1 * y2 + x2 * y1 + &self.b * y1 * y2,
-        )
+        (x1 * x2 - &self.c * y1 * y2, x1 * y2 + x2 * y1 + &self.b * y1 * y2)
     }
 
     fn power(&self, u: &QuadraticInteger, k: i64) -> QuadraticInteger {
@@ -3115,10 +3112,7 @@ fn factorisation_families(
     }
     let omega: Basic = field.omega()?;
     let omega_bar: Basic = field.expr(&field.conjugate(&(Int::ZERO, Int::ONE)))?;
-    let root: Basic = pow(
-        &add(&[omega.clone(), mul(&[num(-1), omega_bar.clone()])?])?,
-        &num(-1),
-    )?;
+    let root: Basic = pow(&add(&[omega.clone(), mul(&[num(-1), omega_bar.clone()])?])?, &num(-1))?;
     let mut result: Vec<[Basic; 3]> = Vec::new();
     for (constant, factors, n) in shapes {
         let mut of_alpha: Vec<Basic> = vec![field.expr(&constant)?];
@@ -3433,10 +3427,7 @@ mod tests {
     #[test]
     fn cases_of_coprime_factors() {
         let primes: Vec<Int> = [2, 3, 5].map(int).to_vec();
-        assert_eq!(
-            coprime_cases(&primes, &int(1), &[1, 1, 1].map(int), &[]).len(),
-            16
-        );
+        assert_eq!(coprime_cases(&primes, &int(1), &[1, 1, 1].map(int), &[]).len(), 16);
     }
 
     /// `5 = (1 + 2*I)*(1 - 2*I)` splits in `Z[I]`, `65` has two primes which split
@@ -3444,7 +3435,14 @@ mod tests {
     #[test]
     fn split_primes() {
         let gauss: QuadraticOrder = class_number_one_order(&[1, 0, 1].map(int)).unwrap();
-        for (base, prime) in [(5, Some(5)), (10, Some(5)), (45, Some(5)), (15, None), (65, None), (25, None)] {
+        for (base, prime) in [
+            (5, Some(5)),
+            (10, Some(5)),
+            (45, Some(5)),
+            (15, None),
+            (65, None),
+            (25, None),
+        ] {
             assert_eq!(split_shape(&gauss, &int(base)).unwrap(), prime.map(int), "{}", base);
         }
         assert!(class_number_one_order(&[1, 0, 3].map(int)).is_none());
