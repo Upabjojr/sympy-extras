@@ -291,6 +291,25 @@ class ImageSet(Set):
         variables, image, base_sets = _image_set_args(args)
         return image_set(variables, image, *base_sets)
 
+    def _subs_partial(self, old: Basic, new: Basic) -> Optional[Basic]:
+        # The variables are bound: one is renamed to a symbol which occurs
+        # nowhere in the set, but neither it nor an expression of the
+        # variables is replaced by anything else; only their occurrences in
+        # the base sets, which are outside of their scope, are (the bugs:
+        # ImageSet(Lambda(n, n**2), Naturals).subs(n, 10) was {100},
+        # ImageSet(Lambda(n, n*y), Naturals).subs(n, y) the set of the
+        # squares, ImageSet(Lambda(n, n**2 + n), Interval(0, n)).subs(n, 1)
+        # {2}; sympy/sympy#32183 TI7).
+        variables = set(self.variables)
+        if not (old.free_symbols & variables):
+            return None
+        if isinstance(new, Symbol) and old in variables and new not in variables and new not in self.free_symbols:
+            return None
+        base_sets = tuple(s._subs(old, new) for s in self._base_sets)
+        if all(a is b for a, b in zip(base_sets, self._base_sets)):
+            return self
+        return self._evaluated((self._variables, self._image) + base_sets)
+
     @property
     def variables(self) -> tuple[Symbol, ...]:
         return tuple(v for v in self._variables.args if isinstance(v, Symbol))
@@ -319,7 +338,18 @@ class ImageSet(Set):
         return 'ImageSet(Lambda(%s, %s), %s)' % (shown, printer.doprint(self._image),
                                                  ', '.join(printer.doprint(s) for s in self._base_sets))
 
+    @property
+    def is_empty(self) -> Optional[bool]:
+        # the image of an empty set (whether the image of other sets is
+        # empty is not decided: the function may be undefined on them)
+        return True if fuzzy_or(s.is_empty for s in self._base_sets) is True else None
+
     def _contains(self, other: Expr) -> Optional[Boolean]:
+        # nothing is in the image of an empty set (the bug in SymPy: 3 was
+        # in ImageSet(Lambda((x, y), x), Integers, EmptySet), whose
+        # variable y does not occur in the image; sympy/sympy#32183 TI5)
+        if self.is_empty:
+            return false
         # SymPy solves the equation of the image: not ported, but for an
         # image p*k + q of one set with numbers p != 0 and q, where the
         # equation is linear: (other - q)/p in the set (0 and pi/2 in the
@@ -348,7 +378,7 @@ class ImageSet(Set):
         # an image which is an expression is no tuple, nor a tuple of
         # another length (SymPy solves the equations of the image: not
         # ported)
-        if not isinstance(self._image, Tuple) or len(self._image.args) != len(other.args):
+        if not isinstance(self._image, Tuple) or len(self._image.args) != len(other.args) or self.is_empty:
             return false
         # a coordinate which is a tuple or a set is no value of a coordinate which is a number (SymPy raised
         # AttributeError on ((1, 2), 3) in the image of (a, b) on the integers, sympy/sympy#32183 TA21)
@@ -475,7 +505,15 @@ def image_set(variables: Signature, image: TUnion[Basic, ExprLike, tuple[ExprLik
     point for a constant function. Not SymPy's: the image of a closed
     interval, or of an intersection of closed intervals, under a
     polynomial with numerical coefficients monotone on the numerical part
-    of the intersection is an interval (:func:`_monotone_image`).
+    of the intersection is an interval (:func:`_monotone_image`), and the
+    image of an empty set is empty whether or not the variables occur in
+    the image (SymPy keeps ``ImageSet(Lambda((x, y), x), {3},
+    EmptySet)``).
+
+    The variables are bound: a substitution renames one to a symbol
+    which occurs nowhere in the set and otherwise only replaces its
+    occurrences in the base sets, outside of its scope (SymPy raises for
+    a value, sympy/sympy#32183 TI7).
 
     The variables may be a symbol or a Python tuple of symbols and the
     image a Python tuple (a point), as SymPy's ``Lambda`` takes them, and
@@ -503,6 +541,10 @@ def image_set(variables: Signature, image: TUnion[Basic, ExprLike, tuple[ExprLik
     {1, 2}
     >>> image_set((x, y), x, Integers, Naturals), image_set(((x, y),), x + y, finite_set((1, 2), (3, 5)))
     (Integers, {3, 8})
+    >>> from sympy_extras.sets import EmptySet, Naturals
+    >>> n, y = Symbol('n'), Symbol('y')
+    >>> image_set((x, y), x, {3}, EmptySet), image_set(n, n**2 + y, Naturals).subs({n: 10, y: 1})
+    (EmptySet, ImageSet(Lambda(n, n**2 + 1), Naturals))
     """
     from .sets import _to_set
     if isinstance(variables, Tuple):
@@ -531,6 +573,12 @@ def _image_set(variables: Tuple, image: Basic, *base_sets: Set) -> Set:
         raise TypeError('the variables of an ImageSet are symbols or tuples of them, got %s' % (variables,))
     if len(base_sets) == 1 and variables.args == (image,):
         return base_sets[0]
+    is_empty = fuzzy_or(s.is_empty for s in base_sets)
+    if is_empty is True:
+        # the image of an empty set, whatever the function (not SymPy's
+        # constructor, which keeps ImageSet(Lambda((x, y), x), {3},
+        # EmptySet) when the image has a variable; sympy/sympy#32183 TI5)
+        return EmptySet
     if isinstance(image, Symbol) and image in variables.args:
         # (the projection to one variable: its base set, when none of the others is empty)
         position = variables.args.index(image)
@@ -542,15 +590,11 @@ def _image_set(variables: Tuple, image: Basic, *base_sets: Set) -> Set:
         monotone = _monotone_image(variables.args[0], image, base_sets[0])
         if monotone is not None:
             return monotone
-    if not (set(variables.args) & image.free_symbols):
-        is_empty = fuzzy_or(s.is_empty for s in base_sets)
-        if is_empty is True:
-            return EmptySet
-        if is_empty is False:
-            if isinstance(image, Tuple):
-                return point_set(image)
-            if isinstance(image, Expr):
-                return finite_set(image)
+    if not (set(variables.args) & image.free_symbols) and is_empty is False:
+        if isinstance(image, Tuple):
+            return point_set(image)
+        if isinstance(image, Expr):
+            return finite_set(image)
     return ImageSet(variables, image, *base_sets)
 
 

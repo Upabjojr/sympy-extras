@@ -97,6 +97,7 @@ function (see AGENTS.md).
 | [The Hurwitz zeta at `a = 0, -1, ...`](#the-hurwitz-zeta-at-nonpositive-integers) | the limit from the right in `a` | none |
 | [The gamma form of `binomial`](#the-gamma-form-of-binomial) | generic, `nan` at its poles | evaluate `binomial` first |
 | [Symbols and points](#symbols-and-points) | a plain symbol may be a point: left open; a real or complex one is no point | declare the symbol `real` |
+| [Bound variables of images and condition sets](#bound-variables-of-images-and-condition-sets) | a substitution renames them to a fresh symbol or replaces them in the base sets only; the image of an empty set is empty; `f(x)` as the unknown becomes a dummy | none |
 | [The order in `srepr`](#the-order-in-srepr) | the printing order | none |
 | [Strings without evaluation, and Python's names](#strings-without-evaluation-and-pythons-names) | the native parser in both modes; `abs`, `max`, `min`, `pow` as `parse_expr` binds them, the other builtins outside the grammar | `parse(text, evaluate=False)` for a call's own `evaluate=True` |
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
@@ -6818,6 +6819,48 @@ unevaluated (sympy/sympy#31275 V224); a `Piecewise` of sets does not exist.
 ConditionSet(_t, Max(-2, a) <= Min(0, b), Interval(Min(0, b)**2, Max(-2, a)**2))
 >>> image_set(Tuple(t), t**3, interval(a, b))
 Interval(a**3, b**3)
+
+```
+
+### Bound variables of images and condition sets
+
+The variables of an `ImageSet` and the unknown of a `ConditionSet` are
+bound, and the base sets are outside of their scope. A substitution renames
+a bound variable to a symbol which occurs nowhere in the set; it does not
+replace it by a value, nor by a symbol of the set, nor an expression of it:
+only the free occurrences in the base sets are replaced. SymPy raises
+`BadSignatureError` for a value of the variable of an `ImageSet`, and
+captured symbols in both classes (sympy/sympy#32183 TI7: here
+`ImageSet(Lambda(n, n**2), Naturals).subs(n, 10)` was `{100}` and
+`ConditionSet(x, x < y, Reals).subs(x, y)` was `ConditionSet(y, y < y,
+Reals)`). The alternative, raising, would make substitutions into
+formulas containing sets fail on a harmless name.
+
+The image of an empty set is empty whatever the function: `image_set`
+returns `EmptySet` and `ImageSet.contains` is `False`, where SymPy keeps
+`ImageSet(Lambda((x, y), x), Integers, EmptySet)` unevaluated, and says
+that it contains 3 (TI5).
+
+`condition_set` takes an undefined function applied to arguments, `f(x)`,
+as its unknown, as SymPy does, and replaces it by a dummy symbol named
+after the function: the class takes symbols only (TI15, where SymPy's
+`contains` and `as_relational` raise). A derivative of the unknown in the
+condition raises `TypeError`.
+
+```python
+>>> from sympy_extras.core import Function, Integer
+>>> from sympy_extras.sets import EmptySet, Integers, Naturals, Reals, condition_set
+>>> n, u, w = Symbol('n'), Symbol('u'), Symbol('w')
+>>> squares = image_set(n, n**2, Naturals)
+>>> squares.subs(n, 10) == squares, image_set(w, w + n, squares).subs(n, 10)
+(True, ImageSet(Lambda(w, w + 10), ImageSet(Lambda(n, n**2), Naturals)))
+>>> image_set(n, n**2 + n, interval(0, n)).subs(n, 1), condition_set(u, u < w, Reals).subs(u, w)
+(Interval(0, 2), ConditionSet(u, u < w, Reals))
+>>> image_set((n, w), n, Integers, EmptySet)
+EmptySet
+>>> f = Function('f')
+>>> condition_set(f(u), f(u) < 1, Reals), condition_set(f(u), f(u) < 1, Reals).contains(Integer(0))
+(ConditionSet(_f, _f < 1, Reals), True)
 
 ```
 

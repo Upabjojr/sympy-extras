@@ -144,6 +144,44 @@ remove public functions. Breaking changes are listed here when they happen.
   expression's floats exactly but not the point: `limit(x - 0.1, x, 0.1)` was
   `5.55e-18`; it is `0` (see "A limit at a floating point number" in
   `docs/conventions.md`).
+
+### Fixed (SymPy #32183, group C)
+
+- A substitution no longer replaces the bound variables of an `ImageSet`
+  or the bound unknown of a `ConditionSet` by a value or by a symbol of
+  the set; it renames them to a fresh symbol only, and otherwise replaces
+  their free occurrences in the base sets (TI7):
+  `image_set(n, n**2, Naturals).subs(n, 10)` was `{100}`,
+  `image_set(n, n*y, Naturals).subs(n, y)` the set of the squares,
+  `image_set(n, n**2 + n, interval(0, n)).subs(n, 1)` was `{2}` (it is
+  `Interval(0, 2)`), `condition_set(x, x < y, Reals).subs(x, y)` was
+  `ConditionSet(y, y < y, Reals)`, and a value of the variable of an outer
+  `ImageSet` raised `TypeError`.
+- `condition_set` accepts an undefined function applied to arguments,
+  `f(x)`, as the unknown, as SymPy does, replaced by a dummy (TI15; it
+  raised `TypeError`).
+- The image of an empty set is `EmptySet` and contains nothing (TI5:
+  `ImageSet(Lambda((x, y), x), Integers, EmptySet)` stayed unevaluated;
+  SymPy says it contains 3).
+- `assumptions.intervals.monotone_range` took a corner at an open end of
+  a range for an attained one when a partial derivative vanished on the
+  box: `x*y` on `[0, 1] x (-1, 0]` was `Interval(-1, 0)`, now
+  `Interval.Lopen(-1, 0)` (TI8, the mirror image of SymPy's `SetExpr`
+  product). The attainment is decided on the face and the segments
+  through the corner, and `None` is returned when it is not decided;
+  `signs_multivariate(x*y - 1)` under `0 <= x <= 1, 0 <= y < 1` is `{-1}`
+  (it was `{-1, 0}`).
+- `monotone_range` and `corner_signs` took a function with a jump or a
+  pole on the box for a monotone one when its derivative had a sign
+  (TI10, the jump of `acot` that SymPy's `imageset` misses):
+  `monotone_range(acot(x))` on `[-1, 1]` and `monotone_range(tan(x))` on
+  `[1, 2]` were `EmptySet`, `arg(x)` on `[-1, 1]` was `{pi}`, and
+  `decide_relational(acot(x) + y > 0)` under `-1 <= x <= 1, 0 <= y <=
+  1/10` was `True` (it fails at `x = -1, y = 0`). The function must now be
+  continuous on the box as its nodes show (poles and real domains of
+  powers, `log`, `tan`, `cot`, `coth`, `acot`, `asin`, ... checked; `floor`,
+  `sign`, `arg` and the functions not listed refused).
+
 ### Series round, task GR (Gruntz's algorithm)
 
 - `gruntz` keeps a function in the comparability class of an argument

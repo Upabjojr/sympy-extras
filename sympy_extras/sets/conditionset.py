@@ -96,8 +96,21 @@ class ConditionSet(Set):
         # rebuilds the base set first and raises, issue #25)
         if self == old:
             return new
-        if old in self.symbols and not isinstance(new, Symbol):
-            return self  # a bound symbol is not replaced by a value
+        bound = set(self.symbols)
+        if old.free_symbols & bound and not (isinstance(new, Symbol) and old in bound and new not in bound
+                                             and new not in self.free_symbols):
+            # The unknown is bound: it is renamed to a symbol which occurs
+            # nowhere in the set, but neither it nor an expression of it is
+            # replaced by anything else; only its occurrences in the base
+            # set, which is outside of its scope, are (the bugs:
+            # ConditionSet(x, x < y, Reals).subs(x, y) was ConditionSet(y,
+            # y < y, Reals), and ConditionSet(n, n > 0, Interval(-1,
+            # n)).subs(n, 1) kept the n of the interval; sympy/sympy#32183
+            # TI7).
+            base_set = self._base_set._subs(old, new)
+            if base_set is self._base_set:
+                return self
+            return self._at_values(self._sym, self._condition, base_set)
         safe = self._without_capture(old, new)
         if safe is not self:
             return safe._subs(old, new)
@@ -282,12 +295,31 @@ def condition_set(sym: TUnion[Basic, tuple[Symbol, ...]], condition: BooleanLike
     condition is a Boolean, as in SymPy (a bare expression raises
     ``TypeError``).
 
-    >>> from sympy_extras.core import Eq, Symbol
-    >>> from sympy_extras.sets import condition_set
+    The unknown may also be an undefined function applied to arguments,
+    ``f(x)``, which SymPy accepts as a symbol-like unknown: it is replaced
+    by a dummy symbol named after the function (the class takes symbols
+    only; sympy/sympy#32183 TI15, where SymPy's ``contains`` and
+    ``as_relational`` raise). A condition with a derivative or an
+    unevaluated substitution of the unknown raises ``TypeError``.
+
+    >>> from sympy_extras.core import Eq, Function, Symbol
+    >>> from sympy_extras.sets import Reals, condition_set
     >>> x, y = Symbol('x'), Symbol('y')
     >>> condition_set(x, Eq(x**2, 1), {1, 2}), condition_set((x, y), Eq(x, y), {(1, 1), (1, 2)})
     ({1}, {(1, 1)})
+    >>> f = Function('f')
+    >>> c = condition_set(f(x), f(x) < 1, Reals)
+    >>> c, c.contains(0), condition_set(f(x), f(x) < x, {0, 2})
+    (ConditionSet(_f, _f < 1, Reals), True, ConditionSet(_f, _f < x, {0, 2}))
     """
+    from sympy_extras.core.function import AppliedUndef, Derivative, Subs
+    if isinstance(sym, AppliedUndef):
+        cond = to_boolean(condition)
+        if any(node.has(sym) for node in cond.atoms(Derivative, Subs)):
+            raise TypeError('the unknown %s of a ConditionSet is differentiated in the condition %s' % (sym, cond))
+        from sympy_extras.core.symbol import Dummy
+        unknown = Dummy(sym.name)
+        return _condition_set(unknown, to_boolean(cond._xreplace_evaluated({sym: unknown})), _to_set(base_set))
     return _condition_set(Tuple(*sym) if isinstance(sym, tuple) else sym, condition, _to_set(base_set))
 
 

@@ -409,46 +409,193 @@ def range_on_box(expr: Expr, box: Box) -> Optional[Set]:
     return interval(lo, hi)
 
 
+#: the variables at an open end of their range at a corner of a box, and
+#: whether the function is strictly monotone in one of them
+_OpenEnds = tuple[list[Symbol], bool]
+
+
 def _corners(expr: Expr, box: Box, openness: Openness, partial_sign: Optional[SignFinder], max_boxes: int
-             ) -> Optional[tuple[Corner, Corner, bool, bool]]:
+             ) -> Optional[tuple[Corner, Corner, _OpenEnds, _OpenEnds]]:
     """The corners where a function monotone in every variable takes its
-    minimum and its maximum, and whether each of them is unattained
-    (the function is strictly monotone in a variable whose range is open
-    at that corner); ``None`` when some partial derivative has no
-    definite sign (found with ``partial_sign``, by default branch and
-    bound accepting weak signs)."""
+    minimum and its maximum, and the variables at an open end of their
+    range at each (whether the extreme value is attained is decided by
+    :func:`_unattained`); ``None`` when some partial derivative has no
+    definite sign (found with ``partial_sign``, by default branch and bound
+    accepting weak signs)."""
     variables = sorted(box, key=lambda s: s.name)
-    if not variables or not _symbols(expr) <= set(box):
+    if not variables or not _symbols(expr) <= set(box) or not _continuous(expr, box, openness, partial_sign, max_boxes):
         return None
     low_corner: Corner = {}
     high_corner: Corner = {}
-    low_unattained = high_unattained = False
+    # the variables at an open end of their range at each corner, and
+    # whether the function is strictly monotone in one of them
+    low_open: list[Symbol] = []
+    high_open: list[Symbol] = []
+    low_strict = high_strict = False
     for v in variables:
         lo, hi = box[v]
         left_open, right_open = openness.get(v, (False, False))
-        derivative = expr.diff(v)
-        slope = partial_sign(derivative) if partial_sign is not None else signs_on_box(derivative, box, max_boxes, weak=True)
+        left_open = left_open or lo.is_infinite is True
+        right_open = right_open or hi.is_infinite is True
+        slope = _slope_signs(expr.diff(v), box, openness, partial_sign, max_boxes)
         if slope is None or (1 in slope and -1 in slope):
             return None
         strict = 0 not in slope
         if 1 in slope:
             low_corner[v], high_corner[v] = lo, hi
-            low_unattained = low_unattained or (strict and left_open)
-            high_unattained = high_unattained or (strict and right_open)
+            low_at_open, high_at_open = left_open, right_open
         elif -1 in slope:
             low_corner[v], high_corner[v] = hi, lo
-            low_unattained = low_unattained or (strict and right_open)
-            high_unattained = high_unattained or (strict and left_open)
+            low_at_open, high_at_open = right_open, left_open
         else:
+            # (constant in v: any value of its range will do)
             low_corner[v], high_corner[v] = lo, lo
-    return low_corner, high_corner, low_unattained, high_unattained
+            continue
+        if low_at_open:
+            low_open.append(v)
+            low_strict = low_strict or strict
+        if high_at_open:
+            high_open.append(v)
+            high_strict = high_strict or strict
+    return low_corner, high_corner, (low_open, low_strict), (high_open, high_strict)
+
+
+def _unattained(expr: Expr, box: Box, openness: Openness, corner: Corner, ends: _OpenEnds,
+                partial_sign: Optional[SignFinder], max_boxes: int) -> Optional[bool]:
+    """Whether the extreme value of ``expr``, monotone in every variable,
+    at ``corner`` is not attained on the box, ``ends`` being the variables
+    at an open end of their range there and whether ``expr`` is strictly
+    monotone in one of them: ``None`` when this is not decided.
+
+    The value is attained at a corner where no variable is at an open end,
+    and not attained when the function is strictly monotone in one of
+    the variables at an open end. Otherwise a point where it is attained
+    can be moved, by monotonicity, to the face of the box through the
+    corner on which the variables at the closed ends keep their values at
+    the corner, and further, by continuity, to every segment through the
+    corner along one of the other variables: the value is not attained
+    when the function is strictly monotone on that face, or on such a
+    segment, in one of the other variables, and attained when it is
+    constant on that face. (The bug: the product of ``x`` in ``[0, 1]``
+    and ``y`` in ``(-1, 0]``, whose partial derivatives vanish on the box,
+    had the range ``[-1, 0]``, although ``-1 = 1*(-1)`` needs ``y = -1``;
+    sympy/sympy#32183 TI8.)"""
+    open_variables, strict = ends
+    if strict:
+        return True
+    if not open_variables:
+        return False
+    face: dict[Basic, Basic] = {v: c for v, c in corner.items() if v not in open_variables}
+    if not (_symbols(replaced(expr, face)) & set(open_variables)):
+        return False
+    for v in open_variables:
+        signs = _slope_signs(replaced(expr.diff(v), face), box, openness, partial_sign, max_boxes)
+        if signs and 0 not in signs:
+            return True
+        if all(c.is_finite is True for w, c in corner.items() if w != v):
+            segment: dict[Basic, Basic] = {w: c for w, c in corner.items() if w != v}
+            signs = _slope_signs(replaced(expr, segment).diff(v), box, openness, partial_sign, max_boxes)
+            if signs and 0 not in signs:
+                return True
+    return None
+
+
+def _continuous(expr: Expr, box: Box, openness: Openness, partial_sign: Optional[SignFinder], max_boxes: int
+                ) -> bool:
+    """Whether ``expr`` is real and continuous on the box without its open
+    ends, as its nodes show: sums, products, numbers and the functions
+    continuous on the real line (``exp``, ``sin``, ``atan``, ``Abs``,
+    ``erf``, ``Max``, ...); powers of a base which does not vanish where
+    the exponent is a negative integer and is positive (nonnegative for a
+    positive exponent) where it is not an integer; logarithms of positive
+    arguments; ``tan``, ``cot``, ``coth`` and ``acot`` away from their poles
+    and their jump (``acot`` jumps from ``-pi/2`` to ``pi/2`` at 0);
+    ``asin``, ``acos``, ``acosh``, ``atanh`` inside their real domains.
+    ``False`` for anything else (``floor``, ``sign``, ``arg``, ...): the
+    derivative of a function says nothing of its jumps. (The bugs:
+    ``acot(x)`` on ``[-1, 1]``, whose derivative ``-1/(x**2 + 1)`` is
+    negative, was taken for a decreasing function, with the range
+    ``EmptySet`` and the sign of ``acot(x) + y`` positive for ``0 <= y <=
+    1/10``; ``tan(x)`` on ``[1, 2]`` had the range ``EmptySet``; ``arg(x)``,
+    whose derivative is 0, was taken for a constant; sympy/sympy#32183
+    TI10.)"""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.numbers import Number
+    from sympy_extras.functions.elementary.miscellaneous import MinMaxBase
+    from sympy_extras.functions.special.error_functions import Erf, Erfc, Erfi, FresnelC, FresnelS
+
+    def signs_within(e: Expr, allowed: Signs) -> bool:
+        found = _slope_signs(e, box, openness, partial_sign, max_boxes)
+        return found is not None and bool(found) and found <= allowed
+
+    nonzero, positive, negative = frozenset([-1, 1]), frozenset([1]), frozenset([-1])
+    nonnegative, nonpositive = frozenset([0, 1]), frozenset([-1, 0])
+    for node in preorder_traversal(expr):
+        if isinstance(node, (Symbol, Number, Pi, Exp1, Add, Mul, Exp, Sin, Cos, Atan, Sinh, Cosh, Tanh, Asinh, Abs,
+                             Erf, Erfc, Erfi, FresnelS, FresnelC, MinMaxBase)):
+            continue
+        if isinstance(node, Pow):
+            base, exponent = node.base, node.exp
+            if isinstance(exponent, Integer):
+                if exponent.p < 0 and not signs_within(base, nonzero):
+                    return False
+            elif isinstance(exponent, Rational):
+                if not signs_within(base, positive if exponent.p < 0 else nonnegative):
+                    return False
+            elif not signs_within(base, positive):
+                return False
+            continue
+        if not isinstance(node, Expr) or not node.args:
+            return False
+        argument = as_expr(node.args[0])
+        if isinstance(node, Log):
+            ok = signs_within(argument, positive)
+        elif isinstance(node, Tan):
+            ok = signs_within(Cos(argument), nonzero)
+        elif isinstance(node, Cot):
+            ok = signs_within(Sin(argument), nonzero)
+        elif isinstance(node, (Coth, Acot)):
+            ok = signs_within(argument, nonzero)
+        elif isinstance(node, (Asin, Acos)):
+            ok = signs_within(argument - 1, nonpositive) and signs_within(argument + 1, nonnegative)
+        elif isinstance(node, Acosh):
+            ok = signs_within(argument - 1, nonnegative)
+        elif isinstance(node, Atanh):
+            ok = signs_within(argument - 1, negative) and signs_within(argument + 1, positive)
+        else:
+            ok = False
+        if not ok:
+            return False
+    return True
+
+
+def _slope_signs(slope: Expr, box: Box, openness: Openness, partial_sign: Optional[SignFinder], max_boxes: int
+                 ) -> Optional[Signs]:
+    """The signs of a partial derivative on the box: by ``partial_sign``
+    when it is given; otherwise, for a derivative of one variable, by
+    isolation on the range of that variable without its open ends (``y``
+    is negative on ``-2 <= y < 0``, which no closed box shows), and by
+    branch and bound accepting weak signs."""
+    if partial_sign is not None:
+        return partial_sign(slope)
+    inner = _symbols(slope)
+    if len(inner) == 1:
+        [w] = inner
+        lo, hi = box[w]
+        left_open, right_open = openness.get(w, (False, False))
+        if lo.is_finite and hi.is_finite:
+            found = isolate_signs(slope, w, Interval(lo, hi, left_open, right_open), max_boxes)
+            if found is not None:
+                return found
+    return signs_on_box(slope, box, max_boxes, weak=True)
 
 
 def monotone_range(expr: Expr, box: Box, openness: Openness, partial_sign: Optional[SignFinder] = None,
                    max_boxes: int = 40) -> Optional[Set]:
     """The exact range of ``expr`` on the box when it is monotone in every
     variable: the interval between its values at two corners, open at an
-    unattained end.
+    unattained end (``None`` when whether an end is attained is not
+    decided, see :func:`_unattained`).
 
     Examples
     ========
@@ -459,15 +606,24 @@ def monotone_range(expr: Expr, box: Box, openness: Openness, partial_sign: Optio
     >>> monotone_range(x + y, {x: (Integer(0), Integer(1)), y: (Integer(0), Integer(2))},
     ...                {x: (True, False), y: (False, False)})
     Interval.Lopen(0, 3)
+    >>> monotone_range(x*y, {x: (Integer(0), Integer(1)), y: (Integer(-1), Integer(0))},
+    ...                {x: (False, False), y: (True, False)})
+    Interval.Lopen(-1, 0)
     """
     corners = _corners(expr, box, openness, partial_sign, max_boxes)
     if corners is None:
         return None
-    low_corner, high_corner, low_unattained, high_unattained = corners
+    low_corner, high_corner, low_ends, high_ends = corners
     low, high = corner_value(expr, low_corner, box), corner_value(expr, high_corner, box)
     if low is None or high is None or low.is_real is False or high.is_real is False:
         return None
-    return interval(low, high, low_unattained or not low.is_finite, high_unattained or not high.is_finite)
+    left_open = True if not low.is_finite else \
+        _unattained(expr, box, openness, low_corner, low_ends, partial_sign, max_boxes)
+    right_open = True if not high.is_finite else \
+        _unattained(expr, box, openness, high_corner, high_ends, partial_sign, max_boxes)
+    if left_open is None or right_open is None:
+        return None
+    return interval(low, high, left_open, right_open)
 
 
 def corner_signs(expr: Expr, box: Box, openness: Openness, partial_sign: Optional[SignFinder] = None,
@@ -477,7 +633,8 @@ def corner_signs(expr: Expr, box: Box, openness: Openness, partial_sign: Optiona
     ``partial_sign`` or branch and bound): its extreme values are taken
     at two corners (limits at infinite ones), unattained when the
     function is strictly monotone in a variable whose range is open
-    there.
+    there, or on the face or a segment of the box through the corner
+    (:func:`_unattained`).
 
     Examples
     ========
@@ -495,7 +652,7 @@ def corner_signs(expr: Expr, box: Box, openness: Openness, partial_sign: Optiona
     corners = _corners(expr, box, openness, partial_sign, max_boxes)
     if corners is None:
         return None
-    low_corner, high_corner, low_unattained, high_unattained = corners
+    low_corner, high_corner, low_ends, high_ends = corners
     from .analysis import certified_sign
     low_value = corner_value(expr, low_corner, box)
     if low_value is None:
@@ -503,7 +660,7 @@ def corner_signs(expr: Expr, box: Box, openness: Openness, partial_sign: Optiona
     low = certified_sign(low_value)
     if low is None:
         return None
-    if low == 1 or (low == 0 and low_unattained):
+    if low == 1 or (low == 0 and _unattained(expr, box, openness, low_corner, low_ends, partial_sign, max_boxes)):
         return frozenset([1])
     high_value = corner_value(expr, high_corner, box)
     if high_value is None:
@@ -511,7 +668,8 @@ def corner_signs(expr: Expr, box: Box, openness: Openness, partial_sign: Optiona
     high = certified_sign(high_value)
     if high is None:
         return None
-    if high == -1 or (high == 0 and high_unattained):
+    if high == -1 or (high == 0
+                      and _unattained(expr, box, openness, high_corner, high_ends, partial_sign, max_boxes)):
         return frozenset([-1])
     signs: set[Sign] = set()
     if low < 0:
