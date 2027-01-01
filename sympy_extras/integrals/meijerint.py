@@ -2282,7 +2282,16 @@ def _mellin_of_product(f: Expr, x: Symbol, s: Symbol) -> Optional[tuple[Expr, St
     if _is_false(cond):
         return None
     F = _my_unpolarify(hyperexpand(res, rewrite='nonrepsmall'))
-    strips = [_strip(c, s) for c in _disjuncts(cond)]
+    # (the value of a G-function at 1 under the condition of its continuity there, re(nu) < -1, which
+    # hyperexpand keeps when it is not decided, sympy/sympy#32178 HG5: a condition on the strip)
+    extra: Boolean = true
+    for p in [p for p in preorder_traversal(F) if isinstance(p, Piecewise)]:
+        if len(p.args) == 2 and not p.args[0].expr.has(MeijerG) and p.args[1].cond is true \
+                and p.args[1].expr.has(MeijerG):
+            extra = and_(extra, p.args[0].cond)
+            rule: dict[Expr, ExprLike] = {p: p.args[0].expr}
+            F = F.xreplace(rule)
+    strips = [_strip(and_(c, extra), s) for c in _disjuncts(cond)]
     strips = [st for st in strips if not _is_false(st[2])]
     if not strips:
         return None

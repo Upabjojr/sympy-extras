@@ -509,7 +509,18 @@ class Hyper(Expr):
                 raise NotImplementedError('hyper has no series at the singular point 1')
             return expansion
         if not (arg == x and x0 == 0):
-            generic = _generic_function_nseries(self, x, n, logx, cdir)
+            from sympy_extras.core.coreerrors import PoleError
+            try:
+                generic = _generic_function_nseries(self, x, n, logx, cdir)
+            except PoleError:
+                # not SymPy's (nan): an argument tending to 0 with no value at 0, x*log(x), whose terms
+                # are put into the series one by one (sympy/sympy#32178 HH4)
+                from sympy_extras.core.function import _composed_nseries
+                composed = None if _depends(self.ap + self.bq, x) or x0 != 0 else \
+                    _composed_nseries(self, x, n, logx, cdir)
+                if composed is None:
+                    raise
+                return hyperexpand(composed)
             if generic is None and not _depends(self.ap + self.bq, x) and x0.is_infinite is True:
                 # not SymPy's (PoleError): the asymptotic expansions at infinity
                 from ._meijerg_expansions import hyper_expansion_at_infinity
@@ -2177,15 +2188,29 @@ class MeijerG(Expr):
     def _mpmath_value(an: list[mpmath.mpc], aother: list[mpmath.mpc], bm: list[mpmath.mpc], bother: list[mpmath.mpc],
                       w: mpmath.mpc, k: int, prec: int) -> Optional[mpmath.mpc]:
         """mpmath's value at ``w*exp_polar(2*pi*I*k)``, ``None`` where it
-        fails."""
+        fails.
+
+        With ``p = q`` and ``|z| > 1`` the value is the sum of the residues
+        at the poles of ``Gamma(1 - a_j + s)``, ``j <= n`` (mpmath's
+        ``series=2``): the loop around them is the only contour of the
+        definition which converges there (DLMF 16.17), and the vertical
+        line, where it converges, gives the same. Not mpmath's default,
+        which takes it for ``m + n = p`` only and otherwise continues the
+        series at 0 on its principal branch: ``meijerg([], [-4/3, -1/3],
+        [1/2], [2/3], 5/2)``, which is 0 (``n = 0``: no such poles), was
+        0.00236, and the values at ``|arg z| >= delta*pi`` had no winding
+        (``log(1 + z)`` at ``2*exp_polar(2*I*pi)`` was ``log(3)``),
+        sympy/sympy#32178 HG6."""
+        series = 2 if len(an) + len(aother) == len(bm) + len(bother) and abs(w) > 1 else None
         try:
             with working_precision(prec):
                 if k != 0:
                     theta = mpmath.arg(w) + 2 * mpmath.pi * k
                     n = int(mpmath.ceil(abs(theta) / mpmath.pi)) + 1
                     root = mpmath.power(abs(w), mpmath.mpf(1) / n) * mpmath.expj(theta / n)
-                    return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], root, r=mpmath.mpf(1) / n))
-                return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], w))
+                    return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], root, r=mpmath.mpf(1) / n,
+                                                     series=series))
+                return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], w, series=series))
         except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
             return None
 

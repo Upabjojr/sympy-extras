@@ -1833,7 +1833,9 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
     if z.is_zero is True and premult == 1 and not ops0:
         return ONE
     given_z = z
-    z = polarify(z, subs=False)[0]
+    # (the numerical coefficient lifted as one number: -I*x was x*exp_polar(3*I*pi/2), its factors lifted one by
+    # one, and elliptic_k of it had no numerical value, sympy/sympy#32178 HG3)
+    z = polarify(_lifted(z), subs=False)[0]
     if rewrite == 'default':
         rewrite = 'nonrepsmall'
 
@@ -1863,9 +1865,17 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
             B = ExprMatrix(B.rows, B.cols, [entire_basis[0] if b == entire else b for b in B])
         r = _closed_form(C, B) * premult
         if unpolarify(z) == 1 and (len(func.ap) == len(func.bq) + 1):
-            at_one = _value_at_one(_rewrite(r, rewrite), z0)
+            rewritten = _rewrite(r, rewrite)
+            at_one = _value_at_one(rewritten, z0)
             if at_one is not None:
                 return at_one
+            if all(p.is_number for p in func.ap + func.bq):
+                # (the closed form at the ordinary 1, where it is finite: substituted at the polar 1, its terms
+                # (1 - exp_polar(0))*HyperRep_power1(-1/2, exp_polar(0)) were 0*zoo, and the value of the
+                # convergent hyper((3, -1/2, -1/2), (1/2, 2), 1) was nan, not 5*pi/8, sympy/sympy#32178 HH2)
+                there = _expr(rewritten.subs(z0, ONE))
+                if not there.has(NaN, ComplexInfinity, Infinity, NegativeInfinity) and there.is_finite is not False:
+                    return there
         res = _expr(r.subs(z0, z))
         return _rewrite(res, rewrite)
 
@@ -2018,6 +2028,28 @@ def _count(e: Expr, cls: type) -> int:
     return sum(1 for node in preorder_traversal(e) if isinstance(node, cls))
 
 
+def _lifted(z: Expr) -> Expr:
+    """``z`` on the Riemann surface of the logarithm: its numerical factors
+    lifted together, as one number on its principal sheet (``-I*x`` is
+    ``exp_polar(-I*pi/2)*x``, ``-2`` is ``2*exp_polar(I*pi)``), its polar
+    factors (``exp_polar(I*pi)``, ``polar_lift(b)**2``) kept as they are,
+    its other factors (symbols, taken as polar) unchanged.
+
+    Not SymPy's, which multiplies or inverts the ordinary argument first
+    and makes the factors polar one by one later: ``exp_polar(I*pi)*I``
+    was lifted to ``exp_polar(-I*pi/2)``, ``-I*x`` to
+    ``x*exp_polar(3*I*pi/2)`` and ``1/(-x)`` to ``exp_polar(I*pi)/x``, the
+    sheet of ``arg z = -pi`` (sympy/sympy#32178 HG1-HG3)."""
+    from sympy_extras.core.mul import Mul, mul
+    from sympy_extras.functions.elementary.complexes import polar_lift
+    factors = list(z.args) if isinstance(z, Mul) else [z]
+    numbers = [f for f in factors if f.is_number and f.is_polar is not True]
+    if not numbers or mul(*numbers).is_positive is True:
+        return z
+    rest = [f for f in factors if not (f.is_number and f.is_polar is not True)]
+    return mul(polar_lift(mul(*numbers)), *rest)
+
+
 def _subs_condition(c: Condition, old: Expr, new: Expr) -> Condition:
     if isinstance(c, bool):
         return c
@@ -2044,6 +2076,18 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
     from sympy_extras.series.residues import residue
     from .powsimp import powdenest
     collection = _meijer_collection()
+    negatives = {s: Dummy(s.name, positive=True) for s in z0.free_symbols
+                 if isinstance(s, Symbol) and s.is_negative is True}
+    if negatives:
+        # a symbol known to be negative is -p with a positive p, of argument pi: the symbols are taken for polar
+        # numbers on the way, of argument 0 (the bug: hyperexpand(meijerg((1,), (), (-5/3,), (), zn)) for a
+        # negative zn was (1 + 1/zn)**(5/3)*gamma(-5/3), the complex conjugate for -1 < zn < 0,
+        # sympy/sympy#32178 HG8)
+        into: Repl = {s: -p for s, p in negatives.items()}
+        back: Repl = {p: -s for s, p in negatives.items()}
+        lists = [[_xreplace(e, into) for e in params] for params in func.lists]
+        result = _meijergexpand(GFunction(*lists), _xreplace(z0, into), allow_hyper, rewrite, place)
+        return _xreplace(result, back)
     if rewrite == 'default':
         rewrite = None
     func0 = func
@@ -2161,13 +2205,14 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
                 res = res + C * hyp
         return res, cond
 
-    # a negative z has the argument pi, and 1/z the argument -pi: as plain numbers, multiplied by the polar
-    # number -1, they had another one, and the value was the complex conjugate (as in SymPy:
-    # hyperexpand(meijerg((), (), (1/3,), (), -7/10)), which is z**(1/3)*exp(-z))
-    direct, inverse = z0, 1 / z0
-    if z0.is_number and z0.is_negative is True:
-        from sympy_extras.functions.elementary.exponential import exp_polar
-        direct, inverse = exp_polar(I*pi) * (-z0), exp_polar(-I*pi) / (-z0)
+    # the argument lifted once, before it is multiplied by the polar -1 of Slater's series or inverted: a
+    # negative z has the argument pi, and 1/z the argument -pi; -I*z has -pi/2 (as plain numbers, multiplied
+    # by the polar number -1, they had another one, and the value was the complex conjugate, as in SymPy:
+    # hyperexpand(meijerg((), (), (1/3,), (), -7/10)), which is z**(1/3)*exp(-z); a polar number such as
+    # 2*exp_polar(I*pi) is not negative: it was taken for one and lifted once more, to the sheet 3*pi,
+    # sympy/sympy#32178 HG1-HG3, HG6)
+    direct = _lifted(z0)
+    inverse = 1 / direct
     slater1, cond1 = do_slater(func.an, func.bm, func.ap, func.bq, z, direct, ops)
 
     def tr(params: Sequence[Expr]) -> list[Expr]:
@@ -2188,16 +2233,32 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
     # never the Python False), so SymPy drops the condition and gives 0 for
     # the divergent G(1) = meijerg(((), (1/2,)), ((0,), ()), 1): here it is
     # tested (issue #25)
-    if _truth(delta > 0) or (delta == 0 and len(full_ap) == len(full_bq) and (re(nu) < -1) is not false
-                             and polar_lift(z0) == polar_lift(ONE)):
+    # (a number on the boundary of the sector |arg z| < delta*pi, or beyond it, is not reached by the
+    # continuation of the series which diverges there: the expansion at infinity of
+    # meijerg((-1/2,), (0, 1/2), (0, -2, 1), (), z), delta = 1, put elliptic_k(5/2) on its cut at z = -2/5
+    # and gave the complex conjugate of the value, sympy/sympy#32178 HG8; there the series which converges
+    # is the one to use. On the unit circle neither converges and the continuation stays: its functions
+    # of z or 1/z are at points of modulus 1, not on their cuts)
+    by_continuation = _truth(delta > 0)
+    off_the_sector = by_continuation and not _in_the_sector(direct, delta)
+    continuous: Boolean = false
+    if delta == 0 and len(full_ap) == len(full_bq) and polar_lift(z0) == polar_lift(ONE):
+        continuous = re(nu) < -1
+    if by_continuation or continuous is not false:
         # (not when the expansion has a function pFq with p = q + 1 left
         # whose argument is not a number in the closed unit disc: it has no
         # polar argument, and its continuation outside the disc may take the
         # other boundary value of its cut, sympy/sympy#23494)
-        if cond1 is not False and not _continued_beyond_the_disc(slater1):
-            cond1 = True
-        if cond2 is not False and not _continued_beyond_the_disc(slater2):
-            cond2 = True
+        # (a condition re(nu) < -1 which is not decided is the condition of the value: it was taken as
+        # satisfied, and hyperexpand(meijerg((), (a,), (0,), (), 1)) was 0 for every a, sympy/sympy#32178 HG5)
+        valid: Condition = True if by_continuation or continuous is true else continuous
+        modulus = abs_(direct)
+        if cond1 is not False and not _continued_beyond_the_disc(slater1) and \
+                not (off_the_sector and (modulus > 1) is true):
+            cond1 = valid
+        if cond2 is not False and not _continued_beyond_the_disc(slater2) and \
+                not (off_the_sector and (modulus < 1) is true):
+            cond2 = valid
     slater1 = _rewrite(slater1, rewrite or ('nonrep' if cond1 is True else 'nonrepsmall'))
     slater2 = _rewrite(slater2, rewrite or ('nonrep' if cond2 is True else 'nonrepsmall'))
     if cond1 is not False and cond2 is not False:
@@ -2219,6 +2280,9 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
 
     w1 = weight(slater1, cond1)
     w2 = weight(slater2, cond2)
+    if isinstance(cond1, Boolean) and cond1 == cond2 and w2 < w1:
+        # (one condition for both, re(nu) < -1 of HG5: the simpler value first, 0 rather than 0**(a - 1)/gamma(a))
+        slater1, slater2, w1, w2 = slater2, slater1, w2, w1
     best = min(w1, w2)
     # SymPy's min(w1, w2) <= (0, 1, oo)
     if best[0] < 0 or (best[0] == 0 and best[1] <= 1):
@@ -2229,6 +2293,19 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
     if not r.has(Hyper) or allow_hyper:
         return r
     return func0(z0)
+
+
+def _in_the_sector(z: Expr, delta: Expr) -> bool:
+    """Whether the lifted argument ``z`` of a Meijer G-function is inside
+    the sector ``|arg z| < delta*pi`` in which its Mellin-Barnes integral
+    converges, where both of Slater's expansions are its analytic
+    continuation; true for an argument with symbols (taken for polar
+    numbers of any argument, as in SymPy)."""
+    from sympy_extras.functions.elementary.complexes import abs_, unbranched_argument
+    if z.free_symbols or not z.is_number:
+        return True
+    inside = abs_(unbranched_argument(z)) < delta*pi
+    return inside is not false
 
 
 def _continued_beyond_the_disc(e: Expr) -> bool:
@@ -2245,6 +2322,18 @@ def _continued_beyond_the_disc(e: Expr) -> bool:
         if value is None or abs(complex(value)) > 1:
             return True
     return False
+
+
+def _monomial(z: Expr) -> bool:
+    """Whether ``z`` is a number times integer powers of symbols (``-x``,
+    ``x**2/4``, ``1/x``)."""
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.power import Pow
+    factors = z.args if isinstance(z, Mul) else (z,)
+    return all(isinstance(f, Expr) and (f.is_number or isinstance(f, Symbol)
+                                        or (isinstance(f, Pow) and isinstance(f.base, Symbol)
+                                            and isinstance(f.exp, Integer)))
+               for f in factors)
 
 
 def _branched(z: Expr, expanded: Expr) -> bool:
@@ -2314,10 +2403,12 @@ def _sample_values(s: Symbol, index: int) -> list[Expr]:
     if s.is_real is True:
         values = [Rational(-7, 5), Rational(3, 5), Rational(-3, 10), Rational(11, 5)]
     else:
+        # (and real ones: (1/x)**(-1/3) and x**(1/3) differ on the negative axis only, sympy/sympy#32178 HH1)
         values = [Rational(-7, 5) + I*Rational(1, 7), Rational(3, 5) + I*Rational(1, 7),
                   Rational(1, 2) + I*Rational(3, 5), Rational(-1, 5) + I*Rational(4, 5),
                   Rational(-3, 5) - I*Rational(2, 5), Rational(2, 5) - I*Rational(3, 5),
-                  Rational(1, 10) + I*Rational(9, 10), Rational(-9, 10) - I*Rational(1, 3)]
+                  Rational(1, 10) + I*Rational(9, 10), Rational(-9, 10) - I*Rational(1, 3),
+                  Rational(-2, 5), Rational(-5, 2), Rational(3, 7)]
     return values[index % len(values):] + values[:index % len(values)]
 
 
@@ -2587,6 +2678,43 @@ def _with_opaque_parameters(expand_node: Callable[[Basic, Basic, Expr], Expr], a
         return value
 
 
+def _rational_parameters(ap: Basic, bq: Basic) -> Optional[tuple[Basic, Basic, int]]:
+    """The parameter tuples with their floats replaced by the rational
+    numbers they stand for (``nsimplify``: ``1.0`` is 1, ``1.1`` is
+    ``11/10``) and the largest precision of those floats, in digits;
+    ``None`` without floats."""
+    from sympy_extras.core.numbers import Float, number_from_fraction
+    from .simplify import nsimplify
+    floats = [f for f in ap.atoms(Float) | bq.atoms(Float) if isinstance(f, Float)]
+    if not floats:
+        return None
+    exact: dict[Basic, Basic] = {}
+    for f in floats:
+        value = nsimplify(f, rational=True)
+        exact[f] = value if isinstance(value, Rational) else number_from_fraction(f.as_fraction())
+    return ap.xreplace(exact), bq.xreplace(exact), max(f.dps for f in floats)
+
+
+def _with_float_parameters(expand_node: Callable[[Basic, Basic, Expr], Expr], exact: tuple[Basic, Basic, int],
+                           z: Expr, unexpanded: Expr) -> Expr:
+    """The expansion of a function whose parameters had floats, for the
+    rational parameters ``exact`` (:func:`_rational_parameters`), with its
+    numbers evaluated to the precision of the floats; ``unexpanded`` where
+    the function is not expanded.
+
+    Not SymPy's, which compares a float parameter with the exact parameter
+    of a formula of the table, ``Float(2.0) != 2``, and shifted it past
+    it: ``ValueError: Cannot decrement unit lower index.`` for
+    ``hyperexpand(meijerg((1.0, 1.0), (), (1.0,), (0.0,), z))``; here
+    ``hyper((1, 1.0), (2,), z)`` was ``nan`` (sympy/sympy#32178 HG12)."""
+    from sympy_extras.functions.special.hyper import Hyper, MeijerG
+    ap, bq, digits = exact
+    value = _with_opaque_parameters(expand_node, ap, bq, z)
+    if value.has(Hyper, MeijerG):
+        return unexpanded
+    return value.evalf(digits)
+
+
 # PORTED FROM SYMPY: sympy/simplify/hyperexpand.py:hyperexpand
 @evaluating
 def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'default',
@@ -2613,6 +2741,18 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
     sum is refused when one of its series diverges at its argument
     (:func:`_divergent_series`; the series ``3F2(1)`` of ``G^{3,2}_{3,3}(1)``
     are infinite one by one, only their sum has a limit at 1).
+
+    An argument of ``hyper`` which is not a monomial (``1 - x**2``) is
+    expanded as a whole first (``sqrt(x**2)``, not ``x``). The argument of
+    a Meijer G-function is lifted to the Riemann surface of the logarithm
+    once, its numbers as one number on its principal sheet (``-I*x`` is
+    ``exp_polar(-I*pi/2)*x``), a negative symbol with the argument ``pi``;
+    a number on the edge ``|arg z| = delta*pi`` of the sector of a
+    function with ``p = q``, or beyond it, has only the series which
+    converges there (both on the unit circle); the condition ``re(nu) < -1`` of the value at 1, when
+    not decided, is kept in a ``Piecewise``. Float parameters are expanded
+    as the rationals they stand for, the result evaluated to their
+    precision (all in ``docs/conventions.md``, sympy/sympy#32178).
 
     Examples
     ========
@@ -2648,22 +2788,35 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
         if _series_has_pole(func):
             # not SymPy's oo: the series is undefined (sympy/sympy#30708)
             return hyper(tup(ap), tup(bq), z)
-        expanded = _hyperexpand(func, z, rewrite=rewrite)
-        if _branched(z, expanded):
-            # (not SymPy's, which polarifies the symbols of the argument: z = x**2 is polar_lift(x)**2, on the sheet
-            # 2*arg(x), and the expansion z**(1 - a)*exp(z)*lowergamma(a - 1, z) of hyper((1,), (a,), z) became
-            # x**(2 - 2*a)*exp(x**2)*lowergamma(a - 1, x**2), whose power is on another sheet than the
-            # incomplete gamma function: of the wrong sign at x = -1, a = 1/2. The argument is expanded as a
-            # whole, on the principal sheet, unless the two expansions agree at sample points)
-            # (a numerical factor stays in the argument: the expansion of hyper((2/3,), (5/3,), -w) is
-            # 2*w**(-2/3)*lowergamma(2/3, w)/3, of w = x**6 too, where that of w = -x**6 has exp_polar)
+        # (not SymPy's, which polarifies the symbols of the argument: z = x**2 is polar_lift(x)**2, on the sheet
+        # 2*arg(x), and the expansion z**(1 - a)*exp(z)*lowergamma(a - 1, z) of hyper((1,), (a,), z) became
+        # x**(2 - 2*a)*exp(x**2)*lowergamma(a - 1, x**2), whose power is on another sheet than the
+        # incomplete gamma function: of the wrong sign at x = -1, a = 1/2. The argument is expanded as a
+        # whole, on the principal sheet, unless the two expansions agree at sample points)
+        # (a numerical factor stays in the argument: the expansion of hyper((2/3,), (5/3,), -w) is
+        # 2*w**(-2/3)*lowergamma(2/3, w)/3, of w = x**6 too, where that of w = -x**6 has exp_polar)
+        def whole_argument() -> Expr:
             w = Dummy('z')
             factor, rest = z.as_coeff_Mul()
-            whole = _expr(_hyperexpand(func, factor*w, rewrite=rewrite).subs(w, rest))
-            # (the same expression either way when the two expansions are one: no numerical comparison, known
-            # bugs, batch 29)
-            if whole != expanded and not _same_values(expanded, whole):
+            return _expr(_hyperexpand(func, factor*w, rewrite=rewrite).subs(w, rest))
+
+        if _monomial(z):
+            expanded = _hyperexpand(func, z, rewrite=rewrite)
+            if not _branched(z, expanded):
+                return expanded
+            whole = whole_argument()
+        else:
+            # (an argument which is not a monomial, 1 - x**2, x/(x - 1), is expanded as a whole first: the
+            # expansion with polar symbols may have no branched power left to show that its sheet was wrong,
+            # sqrt(x**2) became x, and hyperexpand(hyper((-1/2,), (), 1 - x**2)) was x, sympy/sympy#32178 HH1)
+            whole = whole_argument()
+            if not _branched(z, whole):
                 return whole
+            expanded = _hyperexpand(func, z, rewrite=rewrite)
+        # (the same expression either way when the two expansions are one: no numerical comparison, known
+        # bugs, batch 29)
+        if whole != expanded and not _same_values(expanded, whole):
+            return whole
         return expanded
 
     def expand_meijer(ap: Basic, bq: Basic, z: Expr) -> Expr:
@@ -2695,17 +2848,24 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
     # a Dummy known to be zero (a lower parameter 0: no such function).
     def do_replace(*args: Basic) -> Basic:
         ap, bq, z = args
+        exact = _rational_parameters(ap, bq)
         try:
+            if exact is not None:
+                return _with_float_parameters(expand_hyper, exact, _expr(z), hyper(tup(ap), tup(bq), _expr(z)))
             return _with_opaque_parameters(expand_hyper, ap, bq, _expr(z))
         except (ValueError, NotImplementedError):
             return hyper(tup(ap), tup(bq), _expr(z))
 
     def do_meijer(*args: Basic) -> Basic:
         ap, bq, z = args
+        assert isinstance(ap, Tuple) and isinstance(bq, Tuple)
+        unexpanded = meijerg(tup(ap.args[0]), tup(ap.args[1]), tup(bq.args[0]), tup(bq.args[1]), _expr(z))
+        exact = _rational_parameters(ap, bq)
         try:
+            if exact is not None:
+                return _with_float_parameters(expand_meijer, exact, _expr(z), unexpanded)
             return _with_opaque_parameters(expand_meijer, ap, bq, _expr(z))
         except (ValueError, NotImplementedError):
-            assert isinstance(ap, Tuple) and isinstance(bq, Tuple)
-            return meijerg(tup(ap.args[0]), tup(ap.args[1]), tup(bq.args[0]), tup(bq.args[1]), _expr(z))
+            return unexpanded
 
     return _expr(_expr(e.replace(Hyper, do_replace)).replace(MeijerG, do_meijer))
