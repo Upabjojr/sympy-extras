@@ -390,8 +390,10 @@ pub fn polylog_series(s: &Complex, z: &Complex, prec: usize) -> Option<Complex> 
     let size: f64 = modulus(z);
     let (sr, si) = parts(s);
     if si == Real::ZERO && sr == real_int(&Int::from(1), prec + 40) {
-        // polylog(1, z) = -log(1 - z) on the whole plane, as in mpmath
-        let wp: usize = prec + 40;
+        // polylog(1, z) = -log(1 - z) on the whole plane, as in mpmath; 1 - z with the digits of a small z (the
+        // logarithm of the rounded 1 - z: polylog(1, 10**-20) was 9.99999322e-21 in Python, sympy/sympy#32168 EC15)
+        let tiny: f64 = -crate::integrals::quadrature::log2_size(&parts(z));
+        let wp: usize = prec + 40 + if tiny.is_finite() { 2 * tiny.max(0.0) as usize } else { 0 };
         let (zr, zi) = parts(z);
         let real: bool = zi == Real::ZERO;
         let w: Complex = &c_int(1, wp) - &complex(zr.with_precision(wp).value(), zi.with_precision(wp).value());
