@@ -10,7 +10,7 @@ use crate::core::expr::{as_coeff_mul, as_powers_dict, factors_of, is_false, is_t
 use crate::error::{PolyError, PolyResult};
 
 use super::fu::{
-    apply_greedy, first_min, fu, fu_measure, has_function, hyper_as_trig, l_count, rule, tr1, tr10, tr10i, tr11, tr111,
+    apply_greedy, first_min, fu, fu_measure, has_function, hyper_as_trig, l_count, noncommutative_node, rule, tr1, tr10, tr10i, tr11, tr111,
     tr11_half, tr12, tr14, tr15, tr16, tr2, tr22, tr2i, tr3, tr5, tr6, tr8, tr_morrie, Tree, HYPER, TRIG,
 };
 
@@ -148,8 +148,20 @@ thread_local! {
     static TREE: Tree = build_tree();
 }
 
+/// The tree of rules on the node `e`; a noncommutative node through
+/// [`noncommutative_node`] (sympy/sympy#32180 ST2: the rules, `factor` and the
+/// split of the trigonometric factors assume factors which commute, and
+/// `b*cos(a)*b` was `b**2*cos(a)`) (`_futrig`).
 fn futrig_node(e: &Basic) -> R {
     if is_non_expr(e) || !has_trig(e) {
+        return Ok(e.clone());
+    }
+    noncommutative_node(&futrig_commutative, e)
+}
+
+/// (`_futrig_commutative`)
+fn futrig_commutative(e: &Basic) -> R {
+    if !has_trig(e) {
         return Ok(e.clone());
     }
     let mut e: Basic = e.clone();
@@ -166,10 +178,28 @@ fn futrig_node(e: &Basic) -> R {
     }
 }
 
+/// `b` rebuilt with `f` applied to its largest subexpressions: the elements
+/// of a `Tuple`, the sides of a relation, the body of a `Lambda`
+/// (`_on_expressions`).
+fn on_expressions(f: &dyn Fn(&Basic) -> R, b: &Basic) -> R {
+    if crate::core::expr::is_expr(b) {
+        return f(b);
+    }
+    if b.args().is_empty() {
+        return Ok(b.clone());
+    }
+    let args: Vec<Basic> = b.args().iter().map(|a| on_expressions(f, a)).collect::<PolyResult<_>>()?;
+    crate::core::function::rebuild_evaluated(b, args)
+}
+
 /// `_futrig` bottom up, and on the hyperbolic functions through their
-/// trigonometric forms with `hyper` (`futrig`).
+/// trigonometric forms with `hyper`. An object which is not an expression (a
+/// `Tuple`, a relation) has its subexpressions simplified (`futrig`).
 pub fn futrig(e: &Basic, hyper: bool) -> R {
     let _evaluating = crate::core::parameters::evaluating();
+    if !crate::core::expr::is_expr(e) {
+        return on_expressions(&|x: &Basic| futrig(x, hyper), e);
+    }
     if e.args().is_empty() {
         return Ok(e.clone());
     }
@@ -203,8 +233,21 @@ pub enum Method {
 /// takes fewer operations: `exp(I*x)/2 + exp(-I*x)/2` is `cos(x)`
 /// (sympy/sympy#30649; SymPy leaves them, the exponentials of real arguments
 /// stay as they are).
+///
+/// An object which is not an expression has its subexpressions simplified: the
+/// elements of a `Tuple`, the sides of a relation (sympy/sympy#32180 ST10:
+/// SymPy raises `AttributeError` as soon as a hyperbolic function is present).
+///
+/// The rules which combine functions of different arguments or move factors
+/// are not applied across noncommutative factors (sympy/sympy#32180 ST2):
+/// `sin(a)*cos(b) + cos(a)*sin(b)` stays for noncommutative `a` and `b`, while
+/// the functions of one noncommutative symbol, which commute with each other,
+/// are simplified.
 pub fn trigsimp(e: &Basic, method: Method) -> R {
     let _evaluating = crate::core::parameters::evaluating();
+    if !crate::core::expr::is_expr(e) {
+        return on_expressions(&|x: &Basic| trigsimp(x, method), e);
+    }
     let mut e: Basic = e.clone();
     if has_imaginary_exponential(&e) {
         let rewritten: Basic = exptrigsimp(&e)?;
@@ -381,9 +424,13 @@ fn exp_products(b: &Basic) -> R {
 
 /// Exponential and trigonometric forms chosen by the number of
 /// operations; `cosh`/`sinh`/`tanh` recognised in products with
-/// `1 +- exp(x)` (`exptrigsimp`).
+/// `1 +- exp(x)`. An object which is not an expression (a relation, a `Tuple`)
+/// has its subexpressions simplified (sympy/sympy#32180 ST10) (`exptrigsimp`).
 pub fn exptrigsimp(e0: &Basic) -> R {
     let _evaluating = crate::core::parameters::evaluating();
+    if !crate::core::expr::is_expr(e0) {
+        return on_expressions(&exptrigsimp, e0);
+    }
     let hints = crate::core::rewriting::RewriteHints::default();
     let mut both: Vec<Function> = TRIG.to_vec();
     both.extend(HYPER);

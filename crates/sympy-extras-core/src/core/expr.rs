@@ -456,6 +456,11 @@ pub fn as_numer_denom(e: &Basic) -> PolyResult<(Basic, Basic)> {
         }
         Head::Pow => pow_numer_denom(e),
         Head::Function(super::basic::Function::Exp) => {
+            // (a noncommutative exponential is no denominator: exp(-a)*b was b/exp(a), recombined as b*exp(-a)
+            // by normal and radsimp, sympy/sympy#32180 ST2 and ST5)
+            if is_false(e, Predicate::commutative) {
+                return Ok((e.clone(), Basic::one()));
+            }
             let arg: &Basic = &e.args()[0];
             // (not the sign of a positive argument: for a negative symbol g, exp(g) was 1/exp(-g) and exp(-g)
             // was 1/exp(g) again, and abs_(exp(g)) never ended)
