@@ -9836,6 +9836,110 @@ comparisons raise.
 
 ```
 
+## Images of the integers, lattices and condition sets (noon round, task ST)
+
+An image `p*k + q` of the integers (a *family*; `p`, `q` free of `k`) is
+a set the native sets reason about. The memberships which are not decided
+are conditions rather than an unevaluated `Contains` of the image: the
+index `(x - q)/p` in the base set, and where the step `p` may vanish (a
+parameter `a`), the case `p = 0`, where the image is the point `{q}`.
+SymPy leaves `Contains(x, ImageSet(...))` as it is. The parameters are
+taken finite: a step whose numerator is a nonzero number (`pi/a`) is
+nonzero. A number is decided in the integers by its value too (to 30
+digits, the nearest integer proved), so that `log(3)/log(2)` is not an
+integer and `log(8)/log(2)` is; a float stays undecided, as in SymPy.
+
+```python
+>>> from sympy_extras.core import I, Rational, Symbol, oo, pi
+>>> from sympy_extras.sets import (Complexes, Integers, Naturals0, Reals, complement, condition_set, contains,
+...                                image_set, intersection, interval, union)
+>>> from sympy_extras.functions import log
+>>> k, m, n, a, b, x = [Symbol(s) for s in 'k m n a b x'.split()]
+>>> contains(x, image_set(k, 2*pi*k, Integers)), contains(log(3), image_set(k, log(2)*k, Integers))
+(Contains(x/(2*pi), Integers), False)
+>>> contains(3, image_set(k, a*k + b, Integers))
+(Eq(3, b) & Eq(a, 0)) | (Ne(a, 0) & Contains((3 - b)/a, Integers))
+
+```
+
+A polynomial image of the integers, the natural numbers or the rationals
+with rational coefficients decides the membership of a number by the
+rational roots of `f - x`. A linear image of the integers in several
+variables is written with fewer variables where its coefficients are
+rational multiples of each other (`2*m + 3*n` is the integers; SymPy
+leaves it), and a lattice `a*m + b*n + c` with numbers `a`, `b` linearly
+independent over the reals decides a membership by the coordinates of
+`x - c`.
+
+```python
+>>> contains(4, image_set(k, k**2, Integers)), image_set((m, n), 2*m + 3*n, Integers, Integers)
+(True, Integers)
+>>> contains(1 + 2*I, image_set((m, n), m + n*I, Integers, Integers))
+True
+
+```
+
+Two families meet in a family, a point or nothing: the linear Diophantine
+equation of their values is solved (SymPy calls `diophantine`, and raises
+`KeyError` for `a*k & 2*a*m`). Where their offsets differ by a parameter,
+the answer is a condition set whose condition is on the parameters only;
+where their (proportional) steps may vanish, the case `a = 0` is a set of
+its own when the generic answer does not hold there (`2*a*k & (2*a*m + a)`
+is empty for `a != 0` and `{0}` at `a = 0`). A family meets the reals in
+itself, one point or nothing, a bounded interval in the list of its points
+(at most 1000, as the integer solutions of inequalities) and a half line
+in the image of `Naturals0` from its first point; SymPy's `Range` has no
+counterpart here, and SymPy's answer for the half line, `{0}` for
+`ImageSet(Lambda(k, 2*k), Integers) & Interval(0, oo)`, is wrong. The
+integers themselves in an interval stay `Intersection(Integers,
+Interval(...))`, the counterpart of `Range` of
+`sympy_extras.solvers.inequalities_integers`.
+
+```python
+>>> intersection(image_set(k, 2*k, Integers), image_set(k, 3*k, Integers))
+ImageSet(Lambda(k, 6*k), Integers)
+>>> intersection(image_set(k, a*k, Integers), image_set(k, a*k + 1, Integers))
+ConditionSet(_x, Ne(a, 0) & Contains(1/a, Integers), ImageSet(Lambda(k, a*k), Integers))
+>>> intersection(image_set(k, 2*k, Integers), interval(0, oo)), intersection(image_set(k, log(2) + 2*pi*I*k, Integers), Reals)
+(ImageSet(Lambda(k, 2*k), Naturals0), {log(2)})
+
+```
+
+Unlike SymPy, `union` joins the families of one step whose offsets make up
+all the residues of a smaller step (`2*pi*k` and `2*pi*k + pi` are
+`pi*k`, as `solveset` writes its solutions), and leaves out a family which
+is part of another; `complement` of a family in a coarser one is the
+other residues (up to 12 families; where the step may vanish, under the
+condition that it does not, since both families are then the same point),
+and the points of a finite set which are not in an image, a named set or
+a condition set are not subtracted (SymPy keeps
+`Complement(ImageSet(...), {1})`).
+
+```python
+>>> union(image_set(k, 2*pi*k, Integers), image_set(k, 2*pi*k + pi, Integers))
+ImageSet(Lambda(k, pi*k), Integers)
+>>> complement(Integers, image_set(k, 3*k, Integers))
+Union(ImageSet(Lambda(k, 3*k + 1), Integers), ImageSet(Lambda(k, 3*k + 2), Integers))
+
+```
+
+The named sets are ordered as in SymPy, `Naturals < Naturals0 < Integers
+< Rationals < Reals < Complexes`, for `is_subset`, `intersection` and
+`union`. A condition set meets a set in the condition set of the
+intersection of its base set (SymPy's rule); two condition sets meet in
+the condition set of both conditions, two with the same base set unite in
+that of either, and a condition set less a set is the condition set of
+the complement of its base set (SymPy keeps all three unevaluated). The
+unknown is renamed where it occurs in the other set.
+
+```python
+>>> intersection(condition_set(x, x > a, Reals), condition_set(x, x < b, interval(0, 1)))
+ConditionSet(x, (x > a) & (x < b), Interval(0, 1))
+>>> union(condition_set(x, a > 0, Complexes), condition_set(x, a <= 0, Complexes))
+Complexes
+
+```
+
 ## Matrices over typed domains (SymPy #32185, group B)
 
 ### `DomainMatrix` operations on two domains

@@ -8,6 +8,39 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (noon round, task ST)
+
+- Sets: the images `a*k + b` of the integers (families, with numbers or
+  parameters) meet, unite and are subtracted: `2*k & 3*k` is `6*k`,
+  `2*pi*k | (2*pi*k + pi)` is `pi*k`, `Integers - 2*k` is `2*k + 1`,
+  `a*k & 2*a*m` is `2*a*k` (SymPy raises `KeyError`), offsets which differ
+  by a parameter give a condition set on it, and a step which may vanish
+  its case. A family meets the reals (`log(2) + 2*pi*I*k` in `{log(2)}`),
+  the natural numbers, a bounded interval (its points listed) and a half
+  line (an image of `Naturals0`; SymPy's `{0}` for `2*k & [0, oo)` is
+  wrong); a polynomial image of the integers meets a bounded interval;
+  a lattice `a*m + b*n + c` meets the reals.
+- Memberships in images are conditions where they are not decided:
+  `x` in `2*pi*k` is `Contains(x/(2*pi), Integers)`, `3` in `a*k + b` has
+  the case `a = 0`; polynomial images of the integers, the natural numbers
+  and the rationals decide a number by the rational roots, lattices by the
+  coordinates; `ImageSet.as_relational` for the families; the integrality
+  of a number is decided by its value (`log(8)/log(2)` is an integer).
+- `image_set` writes a linear image of the integers in several variables
+  with fewer variables where the coefficients are rational multiples
+  (`2*m + 3*n` is `Integers`).
+- The named sets `Naturals < Naturals0 < Integers < Rationals < Reals <
+  Complexes` are ordered for `is_subset`, `intersection` and `union`
+  (`Naturals.is_subset(Integers)` was `None`); an interval of positive
+  length is no subset of a countable set.
+- Condition sets: SymPy's rule for the intersection with a set, and the
+  intersection of two condition sets, the union of two with the same base
+  set and the complement of a set in one (each a condition set). The
+  points of a finite set outside an image, a named set or a condition set
+  are not subtracted from it (`2*pi*k - {1}` is `2*pi*k`).
+- See "Images of the integers, lattices and condition sets" in
+  `docs/conventions.md`.
+
 ### Changed (definite_integral defaults, decided 2027-01-01)
 
 - `definite_integral(..., series=True)`: when every method fails, the value
