@@ -7,7 +7,9 @@ the parametric Risch differential equation (a relation matrix of 9862 x
 ported from SymPy, appended the unknowns of each degree to the right hand
 sides, doubling their number at each degree and at each level of the tower
 below.  The descent now keeps a basis of the solution space, at most one
-element per right hand side plus one per degree."""
+element per right hand side plus one per degree.  The hypertangent
+cancellation (``prde_cancel_tan``) tripled its right hand sides every two
+degrees the same way; its recursion now takes a basis of them."""
 from __future__ import annotations
 
 from sympy_extras._numeric import reliable_complex
@@ -17,7 +19,8 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.functions import erf, exp
 from sympy_extras.integrals.risch.error_functions import ErfIntegral, erf_integral
-from sympy_extras.integrals.risch.prde import prde_cancel_liouvillian
+from sympy_extras.integrals.risch.polymatrix import FieldMatrix
+from sympy_extras.integrals.risch.prde import prde_cancel_liouvillian, prde_cancel_tan
 from sympy_extras.integrals.risch.risch import DifferentialExtension, derivation
 from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
 from sympy_extras.polys.polytools import cancel
@@ -82,6 +85,19 @@ def test_cancel_liouvillian_homogeneous_below_an_empty_degree() -> None:
     assert len(pairs) == 1
     c, q = pairs[0]
     assert not c[0] and q == P(1)
+
+
+def test_cancel_tan_keeps_the_generators_few() -> None:
+    # Dq + (1 - 6*t)*q == c1*(x*t**6 + 1) + c2*t**5 + c3*x over t == tan(x)
+    # (the cancellation case n == 6): a solution for every c. SymPy's
+    # recursion took the quotients of all the generators and of the
+    # residuals as right hand sides, tripling them every two degrees: 159 h
+    DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(t**2 + 1, t)])
+    Q = [P(x*t**6 + 1), P(t**5), P(x)]
+    H, A = prde_cancel_tan(P(1), list(Q), 6, DE)
+    assert len(H) <= 12
+    pairs = _check_pairs(H, [v.flat() for v in A.nullspace()], P(1 - 6*t), Q, DE)
+    assert FieldMatrix.from_rows([c for c, _ in pairs], 3).rank() == 3
 
 
 def _within(f: Expr, seconds: float) -> ErfIntegral | None:

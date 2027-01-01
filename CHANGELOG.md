@@ -25,7 +25,10 @@ remove public functions. Breaking changes are listed here when they happen.
   basis of the solution space, at most one element per right hand side
   plus one per degree. Its output `(h, A)` has the same meaning and is
   shorter (`A == [I | -C]`); `FieldMatrix.reduced_rows` gives the sparse
-  reduced row echelon form.
+  reduced row echelon form. The hypertangent cancellation
+  (`prde_cancel_tan`) tripled its right hand sides every two degrees the
+  same way (159 h at the degree 6, 483 at the degree 8); its recursion takes
+  a basis of them (12 and 15 h).
 
 ### Fixed (SymPy #32180, group A)
 

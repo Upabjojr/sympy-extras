@@ -4721,7 +4721,9 @@ algorithm: the candidate `D(w)*exp(B)` with `c - B == k*w**2` integrates to
   level: the same solutions, and `erf(x)*erf(2*x)*erf(3*x)` is decided in
   a fraction of a second rather than running out of memory (gaps round,
   task EP). The output `(h, A)` of the function is not SymPy's: `A == [I |
-  -C]` with the constants `C` of the basis.
+  -C]` with the constants `C` of the basis. The hypertangent cancellation
+  (`prde_cancel_tan`) recurses on a basis of the constants its coupled
+  system allows, not on all its right hand sides.
 
 ```python
 >>> from sympy_extras.core import symbols

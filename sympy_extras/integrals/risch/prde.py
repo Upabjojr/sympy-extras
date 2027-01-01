@@ -940,7 +940,9 @@ def prde_cancel_tan(b0: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Differenti
     original generators and of the residuals of the coupled system's
     basis (their remainders cancel exactly on the constraint set, so
     dropping them is what makes the recursion's generators
-    polynomial).
+    polynomial).  The recursion takes one generator for each element of
+    a basis of the constants (c, e) the coupled system allows, rather
+    than all of them, whose number tripled every two degrees.
 
     When sqrt(-1) is in k (``I`` in b0, the qi or the derivations of the
     tower), the coupled system does not apply (it takes real and
@@ -1013,12 +1015,27 @@ def prde_cancel_tan(b0: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Differenti
     # b0 unchanged (b + Dp/p == b0 - (n - 2)*eta*t) and bound n - 2,
     # with generators the quotients by p of the qi and of the
     # residuals -(D(rj) + b*rj); the remainders of the combined right
-    # hand side cancel exactly by the An constraints.
-    Qnew = [quo for quo, _ in divs] + \
-        [-((derivation(rj, DE) + b*rj).div(p)[0]) for rj in rp]
+    # hand side cancel exactly by the An constraints.  The generators are
+    # those of a basis w == (c, e) of the constants An allows (gaps round,
+    # task EP): SymPy's recursion took the m + r quotients as they are,
+    # tripling their number every two degrees (483 h for n == 8).
+    t = DE.t
+    quotients = [quo for quo, _ in divs]
+    residuals = [-((derivation(rj, DE) + b*rj).div(p)[0]) for rj in rp]
+    W = _relation_nullspace(An, m + len(rp)) or [[_ZERO]*(m + len(rp))]
+    Qnew = [_combination(w[:m], quotients, t) + _combination(w[m:], residuals, t) for w in W]
     H2, M2 = prde_cancel_tan(b0, Qnew, n - 2, DE)
-    H = rp + [p*h for h in H2]
-    M = An.row_join(zeros(An.rows, len(H2))).col_join(M2)
+    H = [_combination(w[m:], rp, t) for w in W] + [p*h for h in H2]
+    # the columns c, w, d: c == Sum(wk*c(wk)), and M2 on (w, d)
+    s, r2 = len(W), len(H2)
+    entries: list[RationalFunction] = []
+    for i in range(m):
+        entries.extend(_ONE if j == i else _ZERO for j in range(m))
+        entries.extend(-w[i] for w in W)
+        entries.extend([_ZERO]*r2)
+    M = FieldMatrix(m, m + s + r2, entries)
+    if M2.rows:
+        M = M.col_join(zeros(M2.rows, m).row_join(M2))
     return (H, M)
 
 
