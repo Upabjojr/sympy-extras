@@ -923,8 +923,9 @@ fn stays_finite(at: &Basic, logx: Option<&Basic>) -> bool {
     if crate::core::expr::is_true(at, crate::core::assumptions::Predicate::infinite) {
         return false;
     }
-    let free = at.free_symbols();
-    logx.map_or(true, |logx| !logx.free_symbols().iter().any(|s| free.contains(s)))
+    logx.map_or(true, |logx| {
+        !logx.free_symbols().iter().any(|s| at.free_symbols().contains(s))
+    })
 }
 
 /// (Not SymPy's, which has none: the limit of `x**nu*besselk(nu, x)` at 0 for a

@@ -67,8 +67,8 @@ fn integer_valued(e: &Basic) -> Option<Int> {
 
 /// `Gamma.eval`.
 ///
-/// `gamma` of a float which is an integer is `factorial(x - 1)` only where `x
-/// - 1` is exact (`gamma(1.0e16)` stays: `1.0e16 - 1` rounds to `1.0e16`), and
+/// `gamma` of a float which is an integer is `factorial(x - 1)` only where
+/// `x - 1` is exact (`gamma(1.0e16)` stays: `1.0e16 - 1` rounds to `1.0e16`), and
 /// `gamma` at a half-integer is exact up to `EXACT_TERMS_LIMIT` from 0,
 /// unevaluated beyond (sympy/sympy#32168 EC7, EC23; docs/conventions.md).
 fn gamma_eval(z: &Basic) -> PolyResult<Basic> {
