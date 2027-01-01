@@ -899,7 +899,11 @@ fn exact_value(top: &Basic, bottom: &Basic, factor: &Basic, root: &Basic, t: &Ba
             }
         }
     }
-    Ok(if matches_near.len() == 1 { matches_near.pop() } else { None })
+    Ok(if matches_near.len() == 1 {
+        matches_near.pop()
+    } else {
+        None
+    })
 }
 
 /// A value of an envelope: the active piece and the point, `None` for `t =
@@ -1160,11 +1164,8 @@ fn range_through_one_wave(g: &Basic, theta: &Basic) -> OptR {
         let high: i64 = low + 1;
         let (from, to): (Real, Real) = (Real::from(low), Real::from(high));
         let part: Basic = if low == 0 { s.clone() } else { neg(&s)? };
-        let piece: Basic = crate::polys::rationaltools::together(
-            &h.xreplace(&HashMap::from([(modulus.clone(), part)])),
-            false,
-            true,
-        )?;
+        let piece: Basic =
+            crate::polys::rationaltools::together(&h.xreplace(&HashMap::from([(modulus.clone(), part)])), false, true)?;
         let (top, bottom) = as_numer_denom(&piece)?;
         if !polynomial(&top)? || !polynomial(&bottom)? {
             return Ok(None);
@@ -1630,10 +1631,7 @@ pub fn bessel_in_waves(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> OptR {
         let (p, q): (Basic, Basic) = (add(&p)?, add(&q)?);
         let turn: Basic = div(&mul(&[nu.clone(), Basic::pi()])?, &int(2))?;
         let w: Basic = sub(&sub(u, &turn)?, &div(&Basic::pi(), &int(4))?)?;
-        let amplitude: Basic = pow(
-            &div(&int(2), &mul(&[Basic::pi(), u.clone()])?)?,
-            &Basic::half(),
-        )?;
+        let amplitude: Basic = pow(&div(&int(2), &mul(&[Basic::pi(), u.clone()])?)?, &Basic::half())?;
         let (sine, cosine) = (sin(&w)?, cos(&w)?);
         let sum: Basic = if node.is_function(Function::BesselJ) {
             sub(&mul(&[p, cosine])?, &mul(&[q, sine])?)?
@@ -1824,9 +1822,10 @@ pub fn bounds_are_values(e: &Basic, found: &Basic, z: &Basic, z0: &Basic, dir: &
     }
     let mut slopes: Vec<Basic> = Vec::new();
     for wave in &waves {
-        let linear: Option<Basic> = of_polynomials(Poly::new(&wave.args()[0], std::slice::from_ref(z)).and_then(|p| {
-            Ok(if p.degree(0)? == 1 { Some(p.LC()?) } else { None })
-        }))?;
+        let linear: Option<Basic> = of_polynomials(
+            Poly::new(&wave.args()[0], std::slice::from_ref(z))
+                .and_then(|p| Ok(if p.degree(0)? == 1 { Some(p.LC()?) } else { None })),
+        )?;
         match linear {
             Some(slope) => slopes.push(slope),
             None => return Ok(false),

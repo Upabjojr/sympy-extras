@@ -1067,7 +1067,11 @@ fn linear_value(solution: &Basic, old: &Basic, p0: &Basic) -> PolyResult<Option<
         return Ok(None);
     }
     let value: Basic = crate::core::subs::subs(solution, old, p0)?;
-    Ok(if yes(&value, Predicate::finite) { Some(value) } else { None })
+    Ok(if yes(&value, Predicate::finite) {
+        Some(value)
+    } else {
+        None
+    })
 }
 
 /// A solution of `equation == 0` for `d` (`_solve_for`): directly when

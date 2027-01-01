@@ -2824,7 +2824,9 @@ fn by_power(si: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
         };
         groups.entry(power.clone()).or_default().push(t);
     }
-    Ok(Some(groups.values().map(|g| add(g)).collect::<PolyResult<Vec<Basic>>>()?))
+    Ok(Some(
+        groups.values().map(|g| add(g)).collect::<PolyResult<Vec<Basic>>>()?,
+    ))
 }
 
 /// The direction from which `e` approaches its value at `x = 0` along
@@ -5187,9 +5189,8 @@ fn with_parameter_coefficients(e: &Basic, x: &Basic) -> R {
 /// Whether `simplify` proves `c` zero for every value of its symbols
 /// (directly or after `expand_complex`) (`_proved_identically_zero`).
 fn proved_identically_zero(c: &Basic) -> PolyResult<bool> {
-    let simplify = |e: &Basic| -> R {
-        crate::simplify::simplify::simplify(e, &crate::simplify::simplify::Options::default())
-    };
+    let simplify =
+        |e: &Basic| -> R { crate::simplify::simplify::simplify(e, &crate::simplify::simplify::Options::default()) };
     let expand_complex = |e: &Basic| -> R {
         let mut complex: crate::core::function::Hints = hints();
         complex.complex = true;
@@ -5592,7 +5593,12 @@ mod tests {
     #[test]
     fn degrees_of_logarithms() {
         let logw: Basic = Symbol::new("L", &[]).0;
-        for (text, degree) in [("L**2/3 - L", Some(2)), ("1/L", Some(-1)), ("3", Some(0)), ("exp(L)", None)] {
+        for (text, degree) in [
+            ("L**2/3 - L", Some(2)),
+            ("1/L", Some(-1)),
+            ("3", Some(0)),
+            ("exp(L)", None),
+        ] {
             let c: Basic = parse(text, true).expect("an expression");
             assert_eq!(log_degree(&c, &logw).expect("no error"), degree, "{}", text);
         }
@@ -5617,7 +5623,9 @@ mod tests {
     #[test]
     fn sample_values_satisfy_the_assumptions() {
         let p: Basic = Symbol::new("p", &[(Predicate::positive, true)]).0;
-        let points = sample_points(std::slice::from_ref(&p)).expect("no error").expect("values");
+        let points = sample_points(std::slice::from_ref(&p))
+            .expect("no error")
+            .expect("values");
         assert_eq!(points.len(), 6);
         assert!(points.iter().all(|point| yes(&point[0].1, Predicate::positive)));
     }

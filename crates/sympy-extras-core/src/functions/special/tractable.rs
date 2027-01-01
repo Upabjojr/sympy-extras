@@ -745,10 +745,7 @@ fn confluent_form(f: Function, args: &[Basic], limitvar: &Basic) -> OptR {
             mul(&[crate::core::mul::div(&minus, &int(4))?, pow(z, &int(2))?])?,
             confluent_tail(1, &args[0], &zero, z)?,
         ),
-        Function::Hankel1 => (
-            mul(&[imaginary, z.clone()])?,
-            confluent_tail(2, &args[0], &zero, z)?,
-        ),
+        Function::Hankel1 => (mul(&[imaginary, z.clone()])?, confluent_tail(2, &args[0], &zero, z)?),
         _ => (
             mul(&[minus, imaginary, z.clone()])?,
             confluent_tail(3, &args[0], &zero, z)?,

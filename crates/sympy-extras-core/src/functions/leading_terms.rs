@@ -594,10 +594,7 @@ fn ei(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
                 if position >= 0 {
                     return crate::core::mul::mul(&[int(i64::from(side)), imaginary(), pi()]);
                 }
-                return d2(
-                    &crate::functions::elementary::exponential::exp(&arg_of(f, 0))?,
-                    &arg,
-                );
+                return d2(&crate::functions::elementary::exponential::exp(&arg_of(f, 0))?, &arg);
             }
         }
     }

@@ -137,7 +137,10 @@ fn direction_of_a_number(d: &Basic, point: &Basic) -> PolyResult<Direction> {
         }
         None => {
             if is(&crate::functions::elementary::complexes::im(d)?, Predicate::zero) != Some(false) {
-                return Err(value_error(format!("the direction {} is not decided to be real or not", d)));
+                return Err(value_error(format!(
+                    "the direction {} is not decided to be real or not",
+                    d
+                )));
             }
         }
         Some(false) => {}
@@ -4816,8 +4819,8 @@ fn oscillates_within_powers(e: &Basic, index: usize, kind: Kind, x: &Basic) -> b
         return false;
     }
     let on_the_axis: bool = matches!(kind, Kind::Plus | Kind::Minus);
-    let real: bool = on_the_axis
-        || (matches!(kind, Kind::Bounded | Kind::Unknown) && yes(&args[index], Predicate::extended_real));
+    let real: bool =
+        on_the_axis || (matches!(kind, Kind::Bounded | Kind::Unknown) && yes(&args[index], Predicate::extended_real));
     if !real {
         return false;
     }
@@ -4863,7 +4866,9 @@ fn oscillates_within_powers(e: &Basic, index: usize, kind: Kind, x: &Basic) -> b
         Function::LowerGamma => {
             index == 0
                 && kind == Kind::Plus
-                && args[1].as_rational().is_some_and(|z| *z >= rat(-1, 1) && *z < rat(0, 1))
+                && args[1]
+                    .as_rational()
+                    .is_some_and(|z| *z >= rat(-1, 1) && *z < rat(0, 1))
         }
         _ => false,
     }
@@ -4940,9 +4945,7 @@ fn bounded_by_its_form(e: &Basic, x: &Basic) -> bool {
     match e.head() {
         Head::Add | Head::Mul => e.args().iter().all(|a| is_expr(a) && bounded_by_its_form(a, x)),
         Head::Pow => {
-            e.args()[1]
-                .as_rational()
-                .is_some_and(|p| p.is_int() && *p >= rat(0, 1))
+            e.args()[1].as_rational().is_some_and(|p| p.is_int() && *p >= rat(0, 1))
                 && bounded_by_its_form(&e.args()[0], x)
         }
         Head::Function(
@@ -4961,9 +4964,7 @@ fn bounded_by_its_form(e: &Basic, x: &Basic) -> bool {
 
 /// Whether all the arguments of `e` are real expressions.
 fn real_arguments(e: &Basic) -> bool {
-    e.args()
-        .iter()
-        .all(|a| is_expr(a) && yes(a, Predicate::extended_real))
+    e.args().iter().all(|a| is_expr(a) && yes(a, Predicate::extended_real))
 }
 
 /// Whether `e` is a function continuous (or with jumps only, and bounded) on
@@ -5118,9 +5119,9 @@ fn over_a_sine(e: &Basic, x: &Basic) -> PolyResult<bool> {
     for factor in factors_of(e) {
         let odd_pole: bool = factor.is_pow()
             && is_sine(&factor.args()[0])
-            && factor.args()[1].as_rational().is_some_and(|k| {
-                k.is_int() && *k < rat(0, 1) && !(k / rat(2, 1)).is_int()
-            });
+            && factor.args()[1]
+                .as_rational()
+                .is_some_and(|k| k.is_int() && *k < rat(0, 1) && !(k / rat(2, 1)).is_int());
         if odd_pole {
             sines.push(factor.args()[0].clone());
         } else {
@@ -5166,8 +5167,7 @@ fn over_a_sine(e: &Basic, x: &Basic) -> PolyResult<bool> {
 /// for `x` large enough when it is not zero (`_of_a_hardy_field`).
 fn of_a_hardy_field(g: &Basic, x: &Basic) -> PolyResult<bool> {
     for node in g.preorder() {
-        if !node.has(x) || node.is_add() || node.is_mul() || node.is_pow() || node.is_symbol() || is_exp_or_log(&node)
-        {
+        if !node.has(x) || node.is_add() || node.is_mul() || node.is_pow() || node.is_symbol() || is_exp_or_log(&node) {
             continue;
         }
         if !is_application(&node) || !matches!(growth(&node, x)?, None | Some(Growth::Power)) {
@@ -6472,7 +6472,10 @@ fn first_term_not_zero(f: &Basic, w: &Basic, logw: &Basic, x: &Basic, e0: &Basic
         let series: Basic = match eval_nseries(f, w, n, Some(logw), &Basic::zero()) {
             Ok(series) => series,
             Err(err) if caught(&err, true, false, true) => {
-                return Err(PolyError::NotImplemented(format!("no series of {} in {}: {}", f, w, err)));
+                return Err(PolyError::NotImplemented(format!(
+                    "no series of {} in {}: {}",
+                    f, w, err
+                )));
             }
             Err(err) => return Err(err),
         };

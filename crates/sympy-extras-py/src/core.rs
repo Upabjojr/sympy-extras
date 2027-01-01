@@ -766,13 +766,11 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                 .call1(PyTuple::new(py, items)?)?
         }
         Head::Limit => {
-            let (expr, z, z0, dir) = sympy_extras_core::core::limits::parts(e);
-            py.import("sympy_extras.core.limits")?.getattr("Limit")?.call1((
-                to_python(py, &expr)?,
-                to_python(py, &z)?,
-                to_python(py, &z0)?,
-                dir,
-            ))?
+            // (the direction is a symbol named as the side, or a number off the real axis)
+            let items: Vec<Bound<'py, PyAny>> = e.args().iter().map(|a| to_python(py, a)).collect::<PyResult<_>>()?;
+            py.import("sympy_extras.core.limits")?
+                .getattr("Limit")?
+                .call1(PyTuple::new(py, items)?)?
         }
         Head::Order => {
             let items: Vec<Bound<'py, PyAny>> = e.args().iter().map(|a| to_python(py, a)).collect::<PyResult<_>>()?;
@@ -3925,11 +3923,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let bound: i64 = a[4].to_string().parse().unwrap_or(0);
                     sr::aseries(&a[1], &a[2], n, bound, a[5].to_string() == "True").map_err(e)?
                 }
-                "limit" => sympy_extras_core::core::limits::limit(&a[1], &a[2], &a[3], &a[4].to_string()).map_err(e)?,
-                // (limit_with_cases, e, z, z0, dir): limit(e, z, z0, dir, cases=True)
+                // (order_in, o, other) -> true | false: `other in o`
+                "order_in" => sympy_extras_core::core::logic::boolean(od::is_in(&a[1], &a[2]).map_err(e)?),
+                // (limit, e, z, z0, dir), (limit_with_cases, e, z, z0, dir): limit(e, z, z0, dir[, cases=True]),
+                // dir a symbol named as the side or a number
+                "limit" => {
+                    sympy_extras_core::core::limits::limit_towards(&a[1], &a[2], &a[3], &a[4], false).map_err(e)?
+                }
                 "limit_with_cases" => {
-                    sympy_extras_core::core::limits::limit_with_cases(&a[1], &a[2], &a[3], &a[4].to_string())
-                        .map_err(e)?
+                    sympy_extras_core::core::limits::limit_towards(&a[1], &a[2], &a[3], &a[4], true).map_err(e)?
                 }
                 // (vanishes_on_the_way, e, z, z0, dir) -> true | false
                 "vanishes_on_the_way" => {
@@ -4002,10 +4004,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .map_err(e)?
                         .unwrap_or_else(|| tuple(vec![]))
                 }
-                // (takes_both_signs, e, z, z0, dir) -> true | false
+                // (takes_both_signs, e, z, z0, dir[, true | false]) -> true | false
                 "takes_both_signs" => {
                     use sympy_extras_core::series::oscillation::takes_both_signs;
-                    let found: bool = takes_both_signs(&a[1], &a[2], &a[3], &a[4].to_string(), true).map_err(e)?;
+                    let within: bool = a.get(5).map_or(true, |w| *w == sympy_extras_core::core::logic::true_());
+                    let found: bool = takes_both_signs(&a[1], &a[2], &a[3], &a[4].to_string(), within).map_err(e)?;
+                    sympy_extras_core::core::logic::boolean(found)
+                }
+                // (bounds_are_values, e, found, z, z0, dir) -> true | false
+                "bounds_are_values" => {
+                    use sympy_extras_core::series::oscillation::bounds_are_values;
+                    let found: bool = bounds_are_values(&a[1], &a[2], &a[3], &a[4], &a[5].to_string()).map_err(e)?;
                     sympy_extras_core::core::logic::boolean(found)
                 }
                 "partial_fraction_sum" => {
@@ -4023,6 +4032,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 | "equivalent_limit"
                 | "airy_ray_limit"
                 | "sine_integrals_in_waves"
+                | "bessel_in_waves"
                 | "heuristics" => {
                     use sympy_extras_core::series::limitrules as lr;
                     let rule = match a[0].to_string().as_str() {
@@ -4031,6 +4041,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         "modulus_limit" => lr::modulus_limit,
                         "airy_ray_limit" => lr::airy_ray_limit,
                         "sine_integrals_in_waves" => sympy_extras_core::series::oscillation::sine_integrals_in_waves,
+                        "bessel_in_waves" => sympy_extras_core::series::oscillation::bessel_in_waves,
                         "heuristics" => sympy_extras_core::core::limits::heuristics,
                         _ => lr::equivalent_limit,
                     };
