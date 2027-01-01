@@ -1,5 +1,7 @@
 //! Port of `sympy_extras/matrices/decompositions.py`: LU with row
-//! pivoting, LDL and Cholesky of Hermitian matrices, Gram–Schmidt and QR,
+//! pivoting (a row is moved only when the entry in the pivot position is
+//! zero; with floats in the entries, whose factors are rounded, the pivot is
+//! the entry of largest modulus), LDL and Cholesky of Hermitian matrices, Gram–Schmidt and QR,
 //! rank factorisations, the congruence diagonalisation of a Hermitian
 //! matrix with its inertia (Sylvester), definiteness and the leading
 //! principal minors; computed in the field of the entries of
@@ -18,6 +20,7 @@ use crate::matrices::linalg::{
     kernels as kernels_of, pivot_message, rref, square, PolynomialLift,
 };
 
+use crate::numbers::Rat;
 use crate::polys::domains::domain::Domain;
 
 fn int(n: i64) -> Basic {
@@ -162,7 +165,38 @@ impl<F: Field> Worker<F> {
             .collect();
     }
 
-    fn lu(&self, m: &ExprMatrix) -> PolyResult<LUDecomposition> {
+    /// The squared modulus of `a` when it is a rational number (the entries
+    /// are rational or Gaussian rational numbers), else `None` (`_modulus`).
+    fn modulus(&self, a: &Elem<F>) -> PolyResult<Option<Rat>> {
+        let e: Basic = self
+            .field
+            .expr(&self.field.domain().mul(a, &self.field.conjugate(a)?))?;
+        Ok(if e.is_rational_class() {
+            e.as_rational().cloned()
+        } else {
+            None
+        })
+    }
+
+    /// The row of the entry of largest modulus in the column, from `start` on
+    /// (the first one on a tie; the first nonzero entry when an entry is not a
+    /// rational or Gaussian rational number) (`_largest`).
+    fn largest(&self, rows: &[Vec<Elem<F>>], start: usize, column: usize) -> PolyResult<Option<usize>> {
+        let k: &F::D = self.field.domain();
+        let candidates: Vec<usize> = (start..rows.len()).filter(|i| !k.is_zero(&rows[*i][column])).collect();
+        let mut best: Option<(usize, Rat)> = None;
+        for i in &candidates {
+            let Some(size) = self.modulus(&rows[*i][column])? else {
+                return Ok(Some(candidates[0]));
+            };
+            if best.as_ref().map_or(true, |(_, largest)| size > *largest) {
+                best = Some((*i, size));
+            }
+        }
+        Ok(best.map(|(i, _)| i))
+    }
+
+    fn lu(&self, m: &ExprMatrix, by_modulus: bool) -> PolyResult<LUDecomposition> {
         let k: &F::D = self.field.domain();
         let (mm, n) = m.shape();
         let mut rows = self.rows(m)?;
@@ -173,7 +207,12 @@ impl<F: Field> Worker<F> {
             if r == mm {
                 break;
             }
-            let Some(chosen) = (r..mm).find(|i| !k.is_zero(&rows[*i][column])) else {
+            let chosen: Option<usize> = if by_modulus {
+                self.largest(&rows, r, column)?
+            } else {
+                (r..mm).find(|i| !k.is_zero(&rows[*i][column]))
+            };
+            let Some(chosen) = chosen else {
                 continue;
             };
             if chosen != r {
@@ -442,17 +481,30 @@ macro_rules! dispatch {
     }};
 }
 
-/// `P*M = L*U` with row pivoting (`lu`).
+/// `P*M = L*U` with row pivoting: rows are exchanged only when the entry in
+/// the pivot position is zero.
+///
+/// A matrix with floats is decomposed exactly, as the rational numbers they
+/// store, and the factors are rounded to floats; there the pivot is the entry
+/// of largest modulus in its column (partial pivoting; the entries of `L` have
+/// modulus at most 1). The first nonzero entry may be a rounding residue, and
+/// the factors of a tiny pivot, each rounded right, no longer multiply back to
+/// the matrix (sympy/sympy#32190 MS3). When an entry of the column is not a
+/// rational or Gaussian rational number (a symbol), the first nonzero entry is
+/// taken (`lu`).
 pub fn lu(m: &ExprMatrix) -> PolyResult<LUDecomposition> {
     if let Some(digits) = float_precision(&[m]) {
-        let exact: LUDecomposition = lu(&exact_matrix(m))?;
+        // the pivot of largest modulus: the factors are rounded to floats, and a tiny pivot makes their product
+        // differ from the matrix (sympy/sympy#32190 MS3)
+        let entries: ExprMatrix = exact_matrix(m);
+        let exact: LUDecomposition = dispatch!(&[&entries], |w| w.lu(&entries, true))?;
         return Ok(LUDecomposition {
             l: approximate_matrix(&exact.l, digits)?,
             u: approximate_matrix(&exact.u, digits)?,
             ..exact
         });
     }
-    dispatch!(&[m], |w| w.lu(m))
+    dispatch!(&[m], |w| w.lu(m, false))
 }
 
 /// Whether `M` is Hermitian (`is_hermitian`).

@@ -11,10 +11,18 @@
 //! Algebra* (1992), 9.3; S. J. Berkowitz, Inf. Proc. Letters 18 (1984).
 
 use crate::error::{value_error, PolyResult};
-use crate::polys::domains::domain::Domain;
+use crate::polys::domains::domain::{ConvertFrom, Domain};
 
 /// A dense `nrows` by `ncols` matrix over `domain` (immutable: every
 /// operation returns a new matrix).
+///
+/// The operations on two matrices (`add`, `sub`, `mul`, `hstack`,
+/// `solve_den`) need the same domain and raise `ValueError` otherwise (two
+/// polynomial rings in different symbols are of one type here): the domains
+/// are not unified as in SymPy, since the elements of two domains may look
+/// alike and mean different things (`x` of `ZZ[x]` and `y` of `ZZ[y]` are both
+/// the first generator of their ring). [`DomainMatrix::convert_to`] converts a
+/// matrix explicitly (sympy/sympy#32185 DM10, DM13).
 #[derive(Debug, Clone)]
 pub struct DomainMatrix<K: Domain> {
     pub rows: Vec<Vec<K::Elem>>,
@@ -114,6 +122,30 @@ where
         format!("DomainMatrix([{}], {})", body.join(", "), k.name())
     }
 
+    /// The matrix over the domain `k`, each element converted by
+    /// `k.convert` (`ValueError` when one has no exact image) (`convert_to`).
+    pub fn convert_to<K1: ConvertFrom<K> + Clone>(&self, k: &K1) -> PolyResult<DomainMatrix<K1>> {
+        let rows: Vec<Vec<K1::Elem>> = self
+            .rows
+            .iter()
+            .map(|r| r.iter().map(|a| k.convert(a, &self.domain)).collect())
+            .collect::<PolyResult<_>>()?;
+        DomainMatrix::new(rows, k.clone(), Some(self.ncols))
+    }
+
+    /// `ValueError` unless `other` is over the domain of the matrix (see
+    /// [`DomainMatrix`]: domains are not unified) (`_check_domain`).
+    fn check_domain(&self, other: &DomainMatrix<K>) -> PolyResult<()> {
+        if self.domain != other.domain {
+            return Err(value_error(format!(
+                "matrices over {} and {}: convert one of them with convert_to",
+                self.domain.name(),
+                other.domain.name()
+            )));
+        }
+        Ok(())
+    }
+
     fn square(&self) -> PolyResult<usize> {
         if self.nrows != self.ncols {
             return Err(value_error(format!(
@@ -134,6 +166,7 @@ where
     // -- arithmetic
 
     pub fn add(&self, other: &DomainMatrix<K>) -> PolyResult<DomainMatrix<K>> {
+        self.check_domain(other)?;
         if self.shape() != other.shape() {
             return Err(self.shapes_error(other));
         }
@@ -148,6 +181,7 @@ where
     }
 
     pub fn sub(&self, other: &DomainMatrix<K>) -> PolyResult<DomainMatrix<K>> {
+        self.check_domain(other)?;
         if self.shape() != other.shape() {
             return Err(self.shapes_error(other));
         }
@@ -168,6 +202,7 @@ where
     }
 
     pub fn mul(&self, other: &DomainMatrix<K>) -> PolyResult<DomainMatrix<K>> {
+        self.check_domain(other)?;
         if self.ncols != other.nrows {
             return Err(self.shapes_error(other));
         }
@@ -237,6 +272,7 @@ where
 
     /// The columns of `other` appended.
     pub fn hstack(&self, other: &DomainMatrix<K>) -> PolyResult<DomainMatrix<K>> {
+        self.check_domain(other)?;
         if self.nrows != other.nrows {
             return Err(self.shapes_error(other));
         }
@@ -444,8 +480,10 @@ where
     }
 
     /// `(X, d)` with `A X = d B`, or `None` when some system has no
-    /// solution.
+    /// solution. `B` is over the domain of the matrix (`ValueError`
+    /// otherwise: [`DomainMatrix::convert_to`]).
     pub fn solve_den(&self, rhs: &DomainMatrix<K>) -> PolyResult<Option<(DomainMatrix<K>, K::Elem)>> {
+        self.check_domain(rhs)?;
         if rhs.nrows != self.nrows {
             return Err(self.shapes_error(rhs));
         }

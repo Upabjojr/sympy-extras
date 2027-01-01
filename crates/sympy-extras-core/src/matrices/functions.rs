@@ -7,6 +7,17 @@
 //! the entries the components divide by the differences of the eigenvalues:
 //! an entry which is undefined where two of them meet gets a `Piecewise`
 //! case, the function of the matrix at that value computed again.
+//!
+//! Floating point entries are the rational numbers they store: `f(M)` is
+//! computed exactly and its numbers are written back as floats. A value
+//! (`exp(M)`, `M**5`) has the precision of the entries. A closed form in a
+//! parameter (`M**n`, `exp(t*M)`) is a sum over the eigenvalues whose terms
+//! cancel where the eigenvalues are close (the components divide by their
+//! differences), so its floats carry guard digits: as many more as the
+//! cancellation can cost, `log10` of the sum of the norms of the component
+//! matrices ([`float_guard_digits`]), so that the closed form evaluated at a
+//! value of the parameter has the precision of the entries again
+//! (sympy/sympy#32190 MX1: `M**n` at `n = 5` was 79.5 where `M**5` is 80).
 
 use crate::core::basic::{Basic, Head};
 use crate::error::{PolyError, PolyResult};
@@ -16,7 +27,9 @@ use crate::matrices::eigen::{
     characteristic_factors, coefficients, column, extension, fresh_symbol, roots_in_radicals, shifted, sqrt, Field,
     FunctionEntries, GaussianEntries, RationalEntries,
 };
-use crate::matrices::linalg::{complex_lift, with_parameter_cases, PolynomialLift};
+use crate::matrices::linalg::{
+    approximate_matrix, complex_lift, exact_matrix, float_precision, with_parameter_cases, PolynomialLift,
+};
 use crate::numbers::Rat;
 use crate::polys::densearith::{dup_div, dup_mul, dup_pow, dup_rem};
 use crate::polys::domains::domain::Domain;
@@ -152,6 +165,101 @@ pub fn matrix_components(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<MatrixComp
     components_with(&RationalEntries::new(), m, &factors, &unknown, x)
 }
 
+/// The largest sum of the absolute values of a row of the component (whose
+/// entries are polynomials in `symbol`) at the numerical value of the
+/// eigenvalue (`_norm_at`).
+fn norm_at(component: &ExprMatrix, symbol: &Basic, value: (f64, f64)) -> PolyResult<f64> {
+    let mut largest: f64 = 0.0;
+    for i in 0..component.rows {
+        let mut total: f64 = 0.0;
+        for e in component.row(i) {
+            if *e == int(0) {
+                continue;
+            }
+            let cs: Vec<Basic> = if e.has(symbol) {
+                coefficients(e, symbol)?
+            } else {
+                vec![e.clone()]
+            };
+            let mut number: (f64, f64) = (0.0, 0.0);
+            for c in &cs {
+                let Some(coefficient) = crate::numeric::reliable_complex(c, 20, &[]) else {
+                    return Err(PolyError::Value(format!(
+                        "no numerical value of the coefficient {}",
+                        c
+                    )));
+                };
+                number = (
+                    number.0 * value.0 - number.1 * value.1 + coefficient.0,
+                    number.0 * value.1 + number.1 * value.0 + coefficient.1,
+                );
+            }
+            total += number.0.hypot(number.1);
+        }
+        largest = largest.max(total);
+    }
+    Ok(largest)
+}
+
+/// The decimal digits which a closed form of a function of the matrix of
+/// numbers `M` can lose by cancellation once a value is given to its
+/// parameter (`M**n` at `n = 5`, `exp(t*M)` at `t = 1`): `ceil(log10 kappa)` for
+/// `kappa` the sum over the eigenvalues and the orders of the norms (the
+/// largest sum of the absolute values of a row) of the component matrices, and
+/// 0 when `kappa` is at most 10 (a digit lost is within the rounding of
+/// floats). The floats of a matrix are the rational numbers they store
+/// ([`exact_matrix`]); `ValueError` for a matrix with symbols, whose
+/// cancellation depends on their values.
+///
+/// For a diagonalisable matrix `f(M)` is the sum of the `f(lambda) E_lambda`
+/// over the eigenvalues, and the norm of `f(M)` is at least the largest
+/// `|f(lambda)|`: the entries of the projectors `E_lambda` rounded with a
+/// relative error `eps` change `f(M)` by at most `eps*kappa` times its norm.
+/// Eigenvalues `d` apart have projectors of the size of `1/d`: `[[2, 1], [0, 2
+/// + d]]` has `kappa` about `2/d` (`float_guard_digits`).
+pub fn float_guard_digits(m: &ExprMatrix) -> PolyResult<usize> {
+    let exact: ExprMatrix = exact_matrix(m);
+    if has_symbols(&exact) {
+        return Err(PolyError::Value(format!("a matrix with symbols: {}", m.repr())));
+    }
+    let sym: Basic = fresh_symbol(&exact);
+    let mut kappa: f64 = 0.0;
+    for group in matrix_components(&exact, &sym)? {
+        for value in explicit_values(&group)? {
+            let Some(number) = crate::numeric::reliable_complex(&value, 20, &[]) else {
+                return Err(PolyError::Value(format!(
+                    "no numerical value of the eigenvalue {}",
+                    value
+                )));
+            };
+            for component in &group.components {
+                kappa += norm_at(component, &sym, number)?;
+            }
+        }
+    }
+    if kappa <= 10.0 {
+        return Ok(0);
+    }
+    Ok(kappa.log10().ceil() as usize)
+}
+
+fn has_symbols(m: &ExprMatrix) -> bool {
+    m.entries.iter().any(|e| !e.free_symbols().is_empty())
+}
+
+/// `result`, a function of the matrix of floats `M` computed on the rational
+/// numbers they store, written with floats of `digits` digits, and with the
+/// guard digits of [`float_guard_digits`] more when it is a closed form in a
+/// parameter of a matrix of numbers (`_approximated`).
+fn approximated(m: &ExprMatrix, result: &ExprMatrix, digits: usize) -> PolyResult<ExprMatrix> {
+    let guard: usize = if has_symbols(result) && !has_symbols(m) {
+        float_guard_digits(m)?
+    } else {
+        0
+    };
+    approximate_matrix(result, digits + guard)
+}
+
 fn explicit_values(group: &MatrixComponents) -> PolyResult<Vec<Basic>> {
     match group.values()? {
         Some(v) => Ok(v),
@@ -220,14 +328,13 @@ fn spectral_sum(
     )
 }
 
-/// `f(M)` for an expression `f` in `x` (`matrix_function`).
+/// `f(M)` for an expression `f` in `x`; for a matrix of floats, a result with
+/// a symbol of `f` carries the guard digits of [`float_guard_digits`]
+/// (`matrix_function`).
 pub fn matrix_function(m: &ExprMatrix, function: &Basic, x: &Basic) -> PolyResult<ExprMatrix> {
-    if let Some(digits) = crate::matrices::linalg::float_precision(&[m]) {
+    if let Some(digits) = float_precision(&[m]) {
         // exactly, for the rational numbers the floats store (see linalg)
-        return crate::matrices::linalg::approximate_matrix(
-            &matrix_function(&crate::matrices::linalg::exact_matrix(m), function, x)?,
-            digits,
-        );
+        return approximated(m, &matrix_function(&exact_matrix(m), function, x)?, digits);
     }
     let mut sym: Basic = fresh_symbol(m);
     let used: Vec<String> = symbol_names(function);
@@ -302,14 +409,12 @@ fn real_exponential(group: &MatrixComponents, t: &Basic) -> PolyResult<Option<Ve
     Ok(Some(total.iter().map(|e| m2(&growth, e)).collect::<PolyResult<_>>()?))
 }
 
-/// `exp(M*t)` (`matrix_exp`).
+/// `exp(M*t)`; for a matrix of floats, the closed form in a symbol `t` carries
+/// the guard digits of [`float_guard_digits`] (`matrix_exp`).
 pub fn matrix_exp(m: &ExprMatrix, time: &Basic) -> PolyResult<ExprMatrix> {
-    if let Some(digits) = crate::matrices::linalg::float_precision(&[m]) {
+    if let Some(digits) = float_precision(&[m]) {
         // exactly, for the rational numbers the floats store (see linalg)
-        return crate::matrices::linalg::approximate_matrix(
-            &matrix_exp(&crate::matrices::linalg::exact_matrix(m), time)?,
-            digits,
-        );
+        return approximated(m, &matrix_exp(&exact_matrix(m), time)?, digits);
     }
     let n: usize = m.rows;
     let mut sym: Basic = fresh_symbol(m);
@@ -354,14 +459,12 @@ pub fn matrix_exp(m: &ExprMatrix, time: &Basic) -> PolyResult<ExprMatrix> {
 }
 
 /// `M**n`: the product itself for an integer `n` (of the inverse when it
-/// is negative), else a closed form in `n` (`matrix_power`).
+/// is negative), else a closed form in `n` (for a matrix of floats, with the
+/// guard digits of [`float_guard_digits`]) (`matrix_power`).
 pub fn matrix_power(m: &ExprMatrix, exponent: &Basic) -> PolyResult<ExprMatrix> {
-    if let Some(digits) = crate::matrices::linalg::float_precision(&[m]) {
+    if let Some(digits) = float_precision(&[m]) {
         // exactly, for the rational numbers the floats store (see linalg)
-        return crate::matrices::linalg::approximate_matrix(
-            &matrix_power(&crate::matrices::linalg::exact_matrix(m), exponent)?,
-            digits,
-        );
+        return approximated(m, &matrix_power(&exact_matrix(m), exponent)?, digits);
     }
     let size: usize = crate::matrices::linalg::square(m)?;
     if let Some(k) = exponent.as_rational().filter(|r| r.is_int()) {

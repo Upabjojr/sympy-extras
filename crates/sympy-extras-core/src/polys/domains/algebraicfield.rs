@@ -337,6 +337,61 @@ impl AlgebraicField {
     }
 }
 
+impl AlgebraicField {
+    /// The element `a` of the number field `k` in this field: its polynomial
+    /// in the generator of `k` evaluated at the image of that generator, read
+    /// from `k.alpha_expr` by `from_expr`.
+    ///
+    /// The image must be a root of the minimal polynomial of `k`, otherwise
+    /// the map is no homomorphism and `ValueError` is raised (a rational number
+    /// converts whatever the generator). So two fields whose generators are
+    /// the same symbol with different minimal polynomials are not identified
+    /// (SymPy's `FiniteExtension.unify` identified them, so that the generator
+    /// of `QQ[x]/(x**2 - 3)` squared to 2 in the unified domain,
+    /// sympy/sympy#32185 GA3) (`from_field`).
+    pub fn from_field(&self, a: &AlgebraicElement, k: &AlgebraicField) -> PolyResult<AlgebraicElement> {
+        if a.len() <= 1 {
+            // a rational number
+            return Ok(a.clone());
+        }
+        let image: AlgebraicElement = self.from_expr(&k.alpha_expr)?;
+        let evaluated = |f: &[Rat]| -> AlgebraicElement {
+            let mut value: AlgebraicElement = self.zero();
+            for c in f {
+                value = self.add(&self.mul(&value, &image), &self.from_rational(c));
+            }
+            value
+        };
+        if !self.is_zero(&evaluated(&k.minpoly)) {
+            let variable: Basic = if k.alpha_expr.is_symbol() {
+                k.alpha_expr.clone()
+            } else {
+                crate::core::symbol::Symbol::new("x", &[]).0
+            };
+            return Err(value_error(format!(
+                "{} is not a root of {} in {}",
+                k.alpha_expr,
+                polynomial_expr(&k.minpoly, &variable)?,
+                self.name()
+            )));
+        }
+        Ok(evaluated(a))
+    }
+}
+
+/// (`_polynomial_expr`)
+fn polynomial_expr(f: &[Rat], variable: &Basic) -> PolyResult<Basic> {
+    let n: usize = f.len() - 1;
+    let mut terms: Vec<Basic> = Vec::new();
+    for (i, c) in f.iter().enumerate() {
+        if !c.is_zero() {
+            let power: Basic = crate::core::power::pow(variable, &Basic::integer((n - i).into()))?;
+            terms.push(crate::core::mul::mul(&[Basic::from_rational(c.clone()), power])?);
+        }
+    }
+    crate::core::add::add(&terms)
+}
+
 impl Domain for AlgebraicField {
     type Elem = AlgebraicElement;
 
@@ -712,13 +767,13 @@ impl Domain for AlgebraicField {
 impl ConvertFrom<AlgebraicField> for AlgebraicField {
     /// The same element when the minimal polynomials and the generators
     /// agree (`sqrt(2)` and `-sqrt(2)` have the same minimal polynomial);
-    /// otherwise through the expressions of the core, `Value` when the
-    /// element is not one of this field.
+    /// otherwise through the image of the generator, which must be a root of
+    /// the other field's minimal polynomial ([`AlgebraicField::from_field`]).
     fn convert(&self, a: &AlgebraicElement, k0: &AlgebraicField) -> PolyResult<AlgebraicElement> {
         if k0.minpoly == self.minpoly && k0.alpha_expr == self.alpha_expr {
             return Ok(a.clone());
         }
-        self.from_expr(&k0.to_expr(a)?)
+        self.from_field(a, k0)
     }
 }
 
