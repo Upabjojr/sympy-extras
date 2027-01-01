@@ -386,10 +386,7 @@ fn mayer(big_p: &Basic, big_q: &Basic, e: &Equation, b: &Basic) -> PolyResult<Ve
     };
     let big_u: Basic = undefined("U_").apply(vec![x.clone()])?;
     let mut results: Vec<Basic> = Vec::new();
-    let first_equation: Basic = eq(
-        &diff(&big_u, x)?,
-        &replaced(big_p, &[(u.clone(), big_u.clone())])?,
-    );
+    let first_equation: Basic = eq(&diff(&big_u, x)?, &replaced(big_p, &[(u.clone(), big_u.clone())])?);
     for solution in dsolve(&first_equation, &big_u)? {
         let (lhs, rhs) = (&solution.args()[0], &solution.args()[1]);
         if *lhs != big_u || rhs.has(&big_u) {

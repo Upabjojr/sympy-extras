@@ -32,6 +32,7 @@ mod lattice;
 mod linear_calls;
 mod ntheory;
 mod numberfields;
+mod pde_calls;
 mod polyerrors;
 mod qqbar;
 mod realparts_calls;

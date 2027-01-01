@@ -9959,6 +9959,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let (v, l) = ls::cyclic_vector(&matrix(&a[1])?, &a[2]).map_err(e)?;
                     tuple(vec![v.as_tuple(), tuple(l.coefficients.clone())])
                 }
+                name if crate::pde_calls::NAMES.contains(&name) => crate::pde_calls::call(&a).map_err(e)?,
                 _ => ls::rational_integral(&a[1], &a[2]).map_err(e)?,
             }
         }

@@ -49,8 +49,8 @@ use crate::numbers::{rat, Rat};
 use crate::polys::polytools::Poly;
 use crate::solvers::names::{constants_in, name_of, names_in};
 use crate::solvers::pde_common::{
-    add, applied_functions, arbitrary_functions, as_zero, attempt, check_explicit, check_implicit, diff,
-    diff_counts, div, dummy, eq, expand, free_of_any, has_any, is_zero, is_zero_node, isolated_root, limit, lookup,
+    add, applied_functions, arbitrary_functions, as_zero, attempt, check_explicit, check_implicit, diff, diff_counts,
+    div, dummy, eq, expand, free_of_any, has_any, is_zero, is_zero_node, isolated_root, limit, lookup,
     monomials_of_degree, mul, neg, polynomial, replaced, same_function, settings_timeout, simplified, simplify,
     sorted_by_name, sub, undefined, unit_index, value_error, JetEquation, Rule, Timeout, R,
 };
@@ -126,11 +126,7 @@ pub fn quasilinear_equation(equation: &Basic, u: &Basic) -> PolyResult<Option<Qu
     }
     let n: usize = jet.variables.len();
     let derivatives: Vec<Basic> = (0..n)
-        .map(|i| {
-            jet.jet(&unit_index(n, i))
-                .cloned()
-                .unwrap_or_else(|| dummy("unused"))
-        })
+        .map(|i| jet.jet(&unit_index(n, i)).cloned().unwrap_or_else(|| dummy("unused")))
         .collect();
     let mut coefficients: Vec<Basic> = Vec::new();
     for d in &derivatives {
@@ -708,7 +704,12 @@ fn explicit_solution(
     let Some(value) = lookup(&found.explicit, unknown).filter(|_| found.parameter.is_some()) else {
         return Ok(None);
     };
-    let free: Vec<Basic> = found.integrals.iter().filter(|phi| !phi.has(unknown)).cloned().collect();
+    let free: Vec<Basic> = found
+        .integrals
+        .iter()
+        .filter(|phi| !phi.has(unknown))
+        .cloned()
+        .collect();
     if free.len() + 1 != q.variables.len() {
         return Ok(None);
     }
@@ -843,12 +844,7 @@ fn curve_parameters(key: &Basic, equation: &Basic, u: &Basic) -> Vec<Basic> {
 /// returned when it is verified by substitution in the equation and in the
 /// data; it is then the solution near the manifold wherever the data are not
 /// characteristic.
-pub fn cauchy_problem(
-    equation: &Basic,
-    u: &Basic,
-    ics: &[(Basic, Basic)],
-    timeout: Timeout,
-) -> PolyResult<Vec<Basic>> {
+pub fn cauchy_problem(equation: &Basic, u: &Basic, ics: &[(Basic, Basic)], timeout: Timeout) -> PolyResult<Vec<Basic>> {
     let timeout: Timeout = limit(timeout);
     let [(key, data)] = ics else {
         return Err(value_error(
@@ -990,12 +986,7 @@ fn inverses(w: &[Basic], s: &[Basic], names: &[Basic], timeout: Timeout) -> Poly
 }
 
 /// The values of `U` with `lhs = rhs` (`_explicit_candidates`).
-fn explicit_candidates(
-    lhs: &Basic,
-    rhs: &Basic,
-    q: &QuasilinearEquation,
-    timeout: Timeout,
-) -> PolyResult<Vec<Basic>> {
+fn explicit_candidates(lhs: &Basic, rhs: &Basic, q: &QuasilinearEquation, timeout: Timeout) -> PolyResult<Vec<Basic>> {
     let numerator: Basic = fraction_of(&normal(&sub(lhs, rhs)?)?)?.0;
     let mut found: Vec<Basic> = solve_for(&numerator, &q.unknown, timeout, false)?;
     found.retain(|r| !r.has(&q.unknown));

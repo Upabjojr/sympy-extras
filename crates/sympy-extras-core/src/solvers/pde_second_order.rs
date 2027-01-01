@@ -220,7 +220,13 @@ fn signature_type(m: &[Vec<Basic>]) -> PolyResult<&'static str> {
     let mirrored: Vec<Basic> = coefficients
         .iter()
         .enumerate()
-        .map(|(i, c)| if (count - 1 - i) % 2 == 1 { neg(c) } else { Ok(c.clone()) })
+        .map(|(i, c)| {
+            if (count - 1 - i) % 2 == 1 {
+                neg(c)
+            } else {
+                Ok(c.clone())
+            }
+        })
         .collect::<PolyResult<_>>()?;
     let negative: usize = sign_changes(&mirrored)?;
     Ok(if zero == 0 {
@@ -358,7 +364,11 @@ fn characteristics(p: &Principal, kind: &str, x: &Basic, y: &Basic) -> PolyResul
         let Some(xi) = xi else {
             return Ok(None);
         };
-        let eta: Basic = if is_zero_node(&diff(&xi, y)?) { y.clone() } else { x.clone() };
+        let eta: Basic = if is_zero_node(&diff(&xi, y)?) {
+            y.clone()
+        } else {
+            x.clone()
+        };
         return Ok(Some((xi, eta)));
     }
     // elliptic, constant coefficients: the real and imaginary parts of a
@@ -575,10 +585,8 @@ pub fn canonical_form(
             "the leading coefficient of the canonical form vanishes".to_string(),
         ));
     }
-    let inverse: Option<Rule> = attempt(settings_timeout(), || {
-        inverse_search((&xi, &eta), (x, y), (&s, &w))
-    })?
-    .flatten();
+    let inverse: Option<Rule> =
+        attempt(settings_timeout(), || inverse_search((&xi, &eta), (x, y), (&s, &w)))?.flatten();
     // a coefficient over the leading one, in the new variables when inverted
     let scaled = |e: &Basic| -> R {
         let quotient: Basic = simplified(&div(e, &lead)?)?;
@@ -785,8 +793,7 @@ fn solve_canonical(form: &CanonicalForm, equation: &Basic, u: &Basic) -> PolyRes
         // an ordinary differential equation in w, s a parameter
         let y: Basic = undefined(&free_name("Y", &taken)).apply(vec![w.clone()])?;
         let ode: Basic = ode_in(form, &y, w)?;
-        let solutions: Option<Vec<Basic>> =
-            attempt(settings_timeout(), || crate::solvers::dsolve::dsolve(&ode, &y))?;
+        let solutions: Option<Vec<Basic>> = attempt(settings_timeout(), || crate::solvers::dsolve::dsolve(&ode, &y))?;
         for solution in solutions.unwrap_or_default() {
             let (lhs, rhs) = (&solution.args()[0], &solution.args()[1]);
             if *lhs != y || rhs.has(&y) {

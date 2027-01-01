@@ -150,7 +150,12 @@ impl LinearFactor {
     /// (`__repr__`)
     pub fn repr(&self) -> String {
         let shown: Vec<String> = self.a.iter().map(Basic::to_string).collect();
-        format!("LinearFactor([{}], {}, {})", shown.join(", "), self.c, self.multiplicity)
+        format!(
+            "LinearFactor([{}], {}, {})",
+            shown.join(", "),
+            self.c,
+            self.multiplicity
+        )
     }
 }
 
@@ -317,10 +322,7 @@ fn primitive_form(e: &Basic, x: &[Basic]) -> R {
             break;
         }
     }
-    let coefficients: Vec<Basic> = x
-        .iter()
-        .map(|v| simplified(&diff(&e, v)?))
-        .collect::<PolyResult<_>>()?;
+    let coefficients: Vec<Basic> = x.iter().map(|v| simplified(&diff(&e, v)?)).collect::<PolyResult<_>>()?;
     combination(&coefficients, x)
 }
 

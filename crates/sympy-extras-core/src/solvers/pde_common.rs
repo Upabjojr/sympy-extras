@@ -550,14 +550,7 @@ mod tests {
     fn combinations_in_the_order_of_itertools() {
         assert_eq!(
             combinations_with_replacement(3, 2),
-            vec![
-                vec![0, 0],
-                vec![0, 1],
-                vec![0, 2],
-                vec![1, 1],
-                vec![1, 2],
-                vec![2, 2]
-            ]
+            vec![vec![0, 0], vec![0, 1], vec![0, 2], vec![1, 1], vec![1, 2], vec![2, 2]]
         );
         assert_eq!(combinations_with_replacement(2, 0), vec![Vec::<usize>::new()]);
     }
@@ -577,10 +570,7 @@ mod tests {
         assert_eq!(isolated_root(&cube, &s, true).unwrap(), None);
         let third: Basic = Basic::from_rational(rat(1, 3));
         let root: Basic = sub(&pow(&s, &third).unwrap(), &x).unwrap();
-        assert_eq!(
-            isolated_root(&root, &s, true).unwrap(),
-            Some(pow(&x, &int(3)).unwrap())
-        );
+        assert_eq!(isolated_root(&root, &s, true).unwrap(), Some(pow(&x, &int(3)).unwrap()));
     }
 
     #[test]
