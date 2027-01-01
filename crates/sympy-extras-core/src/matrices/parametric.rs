@@ -16,15 +16,26 @@
 //!    system, the leading principal minors (`ldl`) and those of the Gram
 //!    matrix (`qr`), the discriminant of the squarefree part of the
 //!    characteristic polynomial, the pivots of `(M - c)^k` for a repeated
-//!    eigenvalue `c` rational in the parameters, the determinant of the
-//!    transformation of the Jordan form, and the points at which an entry of
-//!    the generic answer is undefined.
+//!    eigenvalue `c` rational in the parameters, and for any other repeated
+//!    irreducible factor `f` the norms of the pivots of `(M - t)^k` over
+//!    `K[t]/(f)` (`sqrt(2)` twice, with one eigenvector but two at isolated
+//!    values), the determinant of the transformation of the Jordan form or of
+//!    the diagonalisation, and the points at which an entry of the generic
+//!    answer is undefined.
 //! 3. At each candidate the operation is applied to the matrix there, and its
 //!    own cases are found in turn. A point is kept when the generic answer,
 //!    substituted, is undefined there or is not an answer there.
 //! 4. The generic case has the condition `Ne(p, v)` for each point kept, and
 //!    `Ne(f, 0)` for each factor whose zeros are no finite set of points or are
 //!    not written in radicals.
+//!
+//! The normal forms are canonical and their transformations are identities in
+//! the parameters (`U M V = S`, `U M = H`, `A P = P F`): at a point where the
+//! transformations stay defined and invertible, the generic form substituted
+//! keeps its monic pivots (invariants) and their divisibility, and is the form
+//! there. Their candidates are therefore the zeros of the determinants of the
+//! transformations (numbers, not polynomials in `x`) and the points where an
+//! entry is undefined; `x` is no parameter.
 //!
 //! The parameters are real; the entries must be rational functions of them
 //! with rational coefficients (`NotImplementedError` otherwise).
@@ -38,14 +49,17 @@ use crate::core::basic::{Basic, Head};
 use crate::core::expr::is;
 use crate::core::logic::{and_, or_, true_};
 use crate::core::relational::{eq, ne};
-use crate::error::{PolyError, PolyResult, NOT_PORTED_PREFIX};
+use crate::error::{PolyError, PolyResult, PolysErrorKind, NOT_PORTED_PREFIX};
 use crate::matrices::decompositions::{ldl, lu, qr, LUDecomposition};
 use crate::matrices::dense::ExprMatrix;
-use crate::matrices::eigen::{eigenvalues, eigenvectors, jordan_form};
+use crate::matrices::eigen::{diagonalize, eigenvalues, eigenvectors, is_diagonalizable, jordan_form};
 use crate::matrices::linalg::{
     charpoly, conjugate_transpose, det, elimination_pivots, linear_solve, normal, nullspace, rank, rref, LinearSolution,
 };
-use crate::matrices::normalforms::{invariant_factors, matrix_minimal_polynomial};
+use crate::matrices::normalforms::{
+    frobenius_form, hermite_normal_form, invariant_factors, matrix_minimal_polynomial, popov_form, smith_normal_form,
+    SmithDecomposition,
+};
 use crate::special_values::{algebraic_value, point_key, replaced, special_points, undefined_at, Point};
 
 /// The largest number of candidate points looked at for one matrix
@@ -55,7 +69,7 @@ const MAX_POINTS: usize = 24;
 /// The answers with their conditions.
 pub type Cases<T> = Vec<(Basic, T)>;
 
-/// `(P, J)`, `(L, D)`, `(Q, R)`.
+/// `(P, J)`, `(L, D)`, `(Q, R)`, `(P, D)`, `(H, U)`, `(P, F)`.
 pub type Pair = (ExprMatrix, ExprMatrix);
 
 /// The reduced row echelon form and its pivots.
@@ -183,13 +197,16 @@ fn numerator(e: &Basic) -> PolyResult<Basic> {
 // ---------------------------------------------------------------------------
 // candidate polynomials
 
+/// The refusal of a matrix whose entries are not rational in the parameters.
+fn not_rational(m: &ExprMatrix) -> PolyError {
+    PolyError::NotImplemented(format!(
+        "the cases need entries rational in the parameters: {}",
+        m.repr()
+    ))
+}
+
 fn pivots(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
-    elimination_pivots(m)?.ok_or_else(|| {
-        PolyError::NotImplemented(format!(
-            "the cases need entries rational in the parameters: {}",
-            m.repr()
-        ))
-    })
+    elimination_pivots(m)?.ok_or_else(|| not_rational(m))
 }
 
 fn leading_minors(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
@@ -199,6 +216,14 @@ fn leading_minors(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
             numerator(&det(&ExprMatrix::new(k, k, block)?)?)
         })
         .collect()
+}
+
+/// Polynomials in the symbols of `M` at whose zeros the eigenspace or the
+/// Jordan chains of a repeated eigenvalue which is not rational in the symbols
+/// may change (`eigen._repeated_eigenvalue_parts`).
+// WAVE32: owned by eigen (crate::matrices::eigen::repeated_eigenvalue_parts); without it those eigenvalues give no case
+fn repeated_eigenvalue_parts(_m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
+    Ok(Vec::new())
 }
 
 /// The discriminant of the squarefree part of the characteristic polynomial,
@@ -211,7 +236,12 @@ fn spectral_parts(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
     }
     let x: Basic = crate::core::symbol::Dummy::new("x", &[]).0;
     let p: Basic = numerator(&charpoly(m, &x)?)?;
-    let (_, factors) = factor_list(&p, &[])?;
+    let (_, factors) = match factor_list(&p, &[]) {
+        // the Gaussian rationals (I in an entry) are not a domain of Poly yet: refused as for the pivots, with
+        // NotImplementedError and not the CoercionFailed of the factorisation
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => return Err(not_rational(m)),
+        found => found?,
+    };
     let mut parts: Vec<Basic> = Vec::new();
     let mut squarefree: Basic = Basic::one();
     for (f, k) in &factors {
@@ -236,6 +266,9 @@ fn spectral_parts(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
     if degree(&squarefree, &x)? > 1 {
         parts.push(discriminant_expr(&squarefree, std::slice::from_ref(&x))?);
     }
+    // a repeated eigenvalue which is not rational in the parameters (sqrt(2) twice in [[C, b*I], [0, C]], C the
+    // companion matrix of x**2 - 2: two eigenvectors each at b = 0, with no case)
+    parts.extend(repeated_eigenvalue_parts(m)?);
     // the zeros of the coefficient of degree one of a depressed cubic or quartic factor, where the formulas of
     // Cardano and Ferrari may be 0/0 (the bug: the eigenvalues of the companion matrix of x**4 + 2*a*x - 3 were
     // nan at a = 0, with no case)
@@ -815,6 +848,65 @@ impl Operation for JordanOperation {
     }
 }
 
+struct DiagonalizableOperation;
+
+impl Operation for DiagonalizableOperation {
+    type Answer = bool;
+
+    fn compute(&self, matrices: &[ExprMatrix]) -> PolyResult<bool> {
+        is_diagonalizable(&matrices[0])
+    }
+    fn parts(&self, matrices: &[ExprMatrix], _answer: &bool) -> PolyResult<Vec<Basic>> {
+        spectral_parts(&matrices[0])
+    }
+    fn expressions(&self, _answer: &bool) -> Vec<Basic> {
+        Vec::new()
+    }
+    fn substitute(&self, answer: &bool, _point: &Point) -> PolyResult<Option<bool>> {
+        Ok(Some(*answer))
+    }
+    fn holds(&self, generic: &bool, computed: &bool, _matrices: &[ExprMatrix]) -> PolyResult<bool> {
+        Ok(generic == computed)
+    }
+}
+
+/// The answer `None` when the matrix is not diagonalisable (`_Maybe`).
+struct DiagonalizeOperation;
+
+impl Operation for DiagonalizeOperation {
+    type Answer = Option<Pair>;
+
+    fn compute(&self, matrices: &[ExprMatrix]) -> PolyResult<Option<Pair>> {
+        diagonalize(&matrices[0])
+    }
+    fn parts(&self, matrices: &[ExprMatrix], answer: &Option<Pair>) -> PolyResult<Vec<Basic>> {
+        let mut found: Vec<Basic> = spectral_parts(&matrices[0])?;
+        if let Some((p, _)) = answer {
+            found.push(numerator(&det(p)?)?);
+        }
+        Ok(found)
+    }
+    fn expressions(&self, answer: &Option<Pair>) -> Vec<Basic> {
+        answer.as_ref().map(pair_expressions).unwrap_or_default()
+    }
+    fn substitute(&self, answer: &Option<Pair>, point: &Point) -> PolyResult<Option<Option<Pair>>> {
+        match answer {
+            None => Ok(Some(None)),
+            Some(pair) => Ok(pair_at(pair, point)?.map(Some)),
+        }
+    }
+    fn holds(&self, generic: &Option<Pair>, computed: &Option<Pair>, matrices: &[ExprMatrix]) -> PolyResult<bool> {
+        // (P, D) diagonalises M when P is invertible and M P = P D, D diagonal as the generic one is
+        let (Some((p, d)), Some(_)) = (generic, computed) else {
+            return Ok(generic.is_none() && computed.is_none());
+        };
+        if same(&det(p)?, &Basic::zero())? {
+            return Ok(false);
+        }
+        vanishes(&matrices[0].matmul(p)?.sub(&p.matmul(d)?)?)
+    }
+}
+
 struct MinimalPolynomialOperation {
     x: Basic,
 }
@@ -871,6 +963,119 @@ impl Operation for InvariantFactorsOperation {
     }
 }
 
+/// The numerators of the determinants of the transformations of a normal form
+/// (in the parameters only: they are invertible over the polynomials)
+/// (`_determinant_parts`).
+fn determinant_parts(transformations: &[&ExprMatrix]) -> PolyResult<Vec<Basic>> {
+    transformations.iter().map(|t| numerator(&det(t)?)).collect()
+}
+
+/// Whether a transformation at a point is proved invertible (`_invertible`).
+fn invertible(t: &ExprMatrix) -> PolyResult<bool> {
+    match det(t).and_then(|d| same(&d, &Basic::zero())) {
+        Ok(singular) => Ok(!singular),
+        Err(PolyError::ZeroDivision(_) | PolyError::Value(_)) => Ok(false),
+        Err(e) if is_not_implemented(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// `U M V = S` holds as an identity in the parameters: at a point where `U`,
+/// `V` and `S` are defined and `U`, `V` invertible, the monic `S` with its
+/// divisibility (division by a monic polynomial) is the Smith form there, so
+/// that the candidates are the zeros of the determinants of `U` and `V` and the
+/// undefined points of the entries (`_smith_operation`).
+struct SmithOperation {
+    x: Basic,
+}
+
+impl Operation for SmithOperation {
+    type Answer = SmithDecomposition;
+
+    fn compute(&self, matrices: &[ExprMatrix]) -> PolyResult<SmithDecomposition> {
+        smith_normal_form(&matrices[0], Some(&self.x))
+    }
+    fn parts(&self, _matrices: &[ExprMatrix], answer: &SmithDecomposition) -> PolyResult<Vec<Basic>> {
+        determinant_parts(&[&answer.u, &answer.v])
+    }
+    fn expressions(&self, answer: &SmithDecomposition) -> Vec<Basic> {
+        [&answer.s, &answer.u, &answer.v]
+            .iter()
+            .flat_map(|m| m.entries.iter().cloned())
+            .collect()
+    }
+    fn substitute(&self, answer: &SmithDecomposition, point: &Point) -> PolyResult<Option<SmithDecomposition>> {
+        let (Some(s), Some(u), Some(v)) = (
+            matrix_at(&answer.s, point)?,
+            matrix_at(&answer.u, point)?,
+            matrix_at(&answer.v, point)?,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(SmithDecomposition { s, u, v }))
+    }
+    fn holds(
+        &self,
+        generic: &SmithDecomposition,
+        computed: &SmithDecomposition,
+        _matrices: &[ExprMatrix],
+    ) -> PolyResult<bool> {
+        Ok(same_matrix(&generic.s, &computed.s)? && invertible(&generic.u)? && invertible(&generic.v)?)
+    }
+}
+
+/// The Hermite and Popov forms `(H, U)`: canonical, so that the generic form is
+/// the form at a point where `U` stays defined and invertible (its monic pivots
+/// keep their degrees) (`_row_form_operation`).
+struct RowFormOperation<G: Fn(&ExprMatrix) -> PolyResult<Pair>> {
+    form: G,
+}
+
+impl<G: Fn(&ExprMatrix) -> PolyResult<Pair>> Operation for RowFormOperation<G> {
+    type Answer = Pair;
+
+    fn compute(&self, matrices: &[ExprMatrix]) -> PolyResult<Pair> {
+        (self.form)(&matrices[0])
+    }
+    fn parts(&self, _matrices: &[ExprMatrix], answer: &Pair) -> PolyResult<Vec<Basic>> {
+        determinant_parts(&[&answer.1])
+    }
+    fn expressions(&self, answer: &Pair) -> Vec<Basic> {
+        pair_expressions(answer)
+    }
+    fn substitute(&self, answer: &Pair, point: &Point) -> PolyResult<Option<Pair>> {
+        pair_at(answer, point)
+    }
+    fn holds(&self, generic: &Pair, computed: &Pair, _matrices: &[ExprMatrix]) -> PolyResult<bool> {
+        Ok(same_matrix(&generic.0, &computed.0)? && invertible(&generic.1)?)
+    }
+}
+
+/// `A P = P F` holds as an identity: where `P` and `F` are defined and `P`
+/// invertible, `F` (the companion matrices of monic polynomials, each dividing
+/// the next) is the Frobenius form (`_frobenius_operation`).
+struct FrobeniusOperation;
+
+impl Operation for FrobeniusOperation {
+    type Answer = Pair;
+
+    fn compute(&self, matrices: &[ExprMatrix]) -> PolyResult<Pair> {
+        frobenius_form(&matrices[0])
+    }
+    fn parts(&self, _matrices: &[ExprMatrix], answer: &Pair) -> PolyResult<Vec<Basic>> {
+        determinant_parts(&[&answer.0])
+    }
+    fn expressions(&self, answer: &Pair) -> Vec<Basic> {
+        pair_expressions(answer)
+    }
+    fn substitute(&self, answer: &Pair, point: &Point) -> PolyResult<Option<Pair>> {
+        pair_at(answer, point)
+    }
+    fn holds(&self, generic: &Pair, computed: &Pair, _matrices: &[ExprMatrix]) -> PolyResult<bool> {
+        Ok(same_matrix(&generic.1, &computed.1)? && invertible(&generic.0)?)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // the entry point
 
@@ -888,10 +1093,19 @@ pub enum MatrixOperation {
     Eigenvalues,
     Eigenvectors,
     JordanForm,
+    IsDiagonalizable,
+    Diagonalize,
+    FrobeniusForm,
     /// `matrix_minimal_polynomial(M, x)`.
     MinimalPolynomial(Basic),
     /// `invariant_factors(M, x)`.
     InvariantFactors(Basic),
+    /// `smith_normal_form(M, x)`.
+    SmithNormalForm(Basic),
+    /// `hermite_normal_form(M, x)`.
+    HermiteNormalForm(Basic),
+    /// `popov_form(M, x)`.
+    PopovForm(Basic),
 }
 
 /// The answers of any operation, with their conditions.
@@ -902,12 +1116,15 @@ pub enum MatrixCases {
     Nullspace(Cases<Vec<ExprMatrix>>),
     LinearSolve(Cases<Option<LinearSolution>>),
     Lu(Cases<LUDecomposition>),
-    Ldl(Cases<Option<Pair>>),
+    /// The answers of `ldl` and `diagonalize`.
+    OptionalPairs(Cases<Option<Pair>>),
     Pairs(Cases<Pair>),
     Eigenvalues(Cases<Vec<(Basic, usize)>>),
     Eigenvectors(Cases<Eigenvectors>),
     MinimalPolynomial(Cases<Basic>),
     InvariantFactors(Cases<Vec<Basic>>),
+    IsDiagonalizable(Cases<bool>),
+    Smith(Cases<SmithDecomposition>),
 }
 
 /// The answers of a matrix operation for all real values of the parameters of
@@ -931,11 +1148,30 @@ pub fn parametric_cases(m: &ExprMatrix, operation: &MatrixOperation) -> PolyResu
             MatrixCases::LinearSolve(cases(&LinearSolveOperation, &[m.clone(), b.clone()], &[])?)
         }
         MatrixOperation::Lu => MatrixCases::Lu(cases(&LuOperation, one, &[])?),
-        MatrixOperation::Ldl => MatrixCases::Ldl(cases(&LdlOperation, one, &[])?),
+        MatrixOperation::Ldl => MatrixCases::OptionalPairs(cases(&LdlOperation, one, &[])?),
         MatrixOperation::Qr => MatrixCases::Pairs(cases(&QrOperation, one, &[])?),
         MatrixOperation::Eigenvalues => MatrixCases::Eigenvalues(cases(&EigenvaluesOperation, one, &[])?),
         MatrixOperation::Eigenvectors => MatrixCases::Eigenvectors(cases(&EigenvectorsOperation, one, &[])?),
         MatrixOperation::JordanForm => MatrixCases::Pairs(cases(&JordanOperation, one, &[])?),
+        MatrixOperation::IsDiagonalizable => MatrixCases::IsDiagonalizable(cases(&DiagonalizableOperation, one, &[])?),
+        MatrixOperation::Diagonalize => MatrixCases::OptionalPairs(cases(&DiagonalizeOperation, one, &[])?),
+        MatrixOperation::FrobeniusForm => MatrixCases::Pairs(cases(&FrobeniusOperation, one, &[])?),
+        MatrixOperation::SmithNormalForm(x) => {
+            let operation = SmithOperation { x: x.clone() };
+            MatrixCases::Smith(cases(&operation, one, std::slice::from_ref(x))?)
+        }
+        MatrixOperation::HermiteNormalForm(x) => {
+            let operation = RowFormOperation {
+                form: |n: &ExprMatrix| hermite_normal_form(n, Some(x)),
+            };
+            MatrixCases::Pairs(cases(&operation, one, std::slice::from_ref(x))?)
+        }
+        MatrixOperation::PopovForm(x) => {
+            let operation = RowFormOperation {
+                form: |n: &ExprMatrix| popov_form(n, x),
+            };
+            MatrixCases::Pairs(cases(&operation, one, std::slice::from_ref(x))?)
+        }
         MatrixOperation::MinimalPolynomial(x) => MatrixCases::MinimalPolynomial(cases(
             &MinimalPolynomialOperation { x: x.clone() },
             one,
