@@ -102,10 +102,13 @@ def test_parameters() -> None:
     assert eigenvalues(ExprMatrix.from_rows([[a, b], [b, a]])) == {a - b: 1, a + b: 1}
     assert not is_diagonalizable(ExprMatrix.from_rows([[a, 1], [0, a]]))
     assert is_diagonalizable(ExprMatrix.from_rows([[a, 1], [0, b]]))
+    from sympy_extras.functions import sin
+    # (one function of a symbol counts as a new symbol; sin(a) and sin(2*a) are not independent: they were refused,
+    # they are rational functions of tan(a/2) now, test_noon_ME.py; sin(a) and sin(a + 1) are refused)
+    [space] = eigenspaces(ExprMatrix.from_rows([[sin(a), 1], [1, sin(2*a)]]), x)
+    assert space.multiplicity == 1 and space.geometric_multiplicity == 1
     with pytest.raises(NotImplementedError):
-        from sympy_extras.functions import sin
-        # (one function of a symbol counts as a new symbol; sin(a) and sin(2*a) are not independent)
-        eigenspaces(ExprMatrix.from_rows([[sin(a), 1], [1, sin(2*a)]]), x)
+        eigenspaces(ExprMatrix.from_rows([[sin(a), 1], [1, sin(a + 1)]]), x)
 
 
 def test_diagonalize() -> None:
