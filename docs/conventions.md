@@ -5187,6 +5187,29 @@ extended real, or assume `~Q.finite(x)`.
 
 ```
 
+### Facts of a function at the points where it is undefined (noon round, task AX1)
+
+The facts of a function are those of its values where it is defined, as in
+SymPy: `arg(x)` is real although `arg(0)` is `nan`, and so are `atan2`,
+`sign`, `frac`, `Heaviside`, `Max`, `Min` and the number-theoretic functions
+at the points where they have no value. `Abs(e) >= 0` evaluates to `True`
+when it is built, also where `e` is undefined. The randomised cross-check of
+the facts against numerical values (noon round, task AX1) takes these as
+conventions, not as wrong answers. `ask` on a relation goes by the rule of
+"A relation with an undefined side" above: `1/x**2 > 0` is not decided over
+the reals, because it does not hold at 0.
+
+```python
+>>> from sympy_extras.functions import arg, Abs
+>>> from sympy_extras.assumptions.ask import ask
+>>> from sympy_extras.assumptions.facts import element
+>>> arg(0), arg(x).is_real, Abs(1/x) >= 0
+(nan, True, True)
+>>> ask(1/x**2 > 0, element(x, Reals)) is None
+True
+
+```
+
 ### The logarithm of a product with `zoo`
 
 `log(zoo*b)` is `zoo` for `b != 0` and `nan` at `b = 0`: it is never a finite

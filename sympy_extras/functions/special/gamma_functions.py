@@ -1010,7 +1010,7 @@ class MultiGamma(DefinedFunction):
 
     def _eval_facts(self) -> dict[str, bool]:
         from sympy_extras.core.logic import true
-        from sympy_extras.core.relational import gt, le
+        from sympy_extras.core.relational import ge, gt, le
         x, p = self.args
         y = mul(Integer(2), x)
         facts: dict[str, bool] = {'commutative': True}
@@ -1018,7 +1018,12 @@ class MultiGamma(DefinedFunction):
             # no comparison with zoo or a non-real order (issue #78: the
             # limits of multigamma(1/X, a) at X = 0)
             return facts
-        if (y.is_integer or _integer_valued(y) is not None) and le(y, sub(p, ONE)) == true:
+        if (x.is_integer is True and x.is_nonpositive is True) or (
+                (y.is_integer or _integer_valued(y) is not None) and le(y, sub(p, ONE)) == true
+                and ge(p, Integer(2)) == true):
+            # a pole: of the factor gamma(x), or for p >= 2 where the p consecutive integers 2*x + 1 - j,
+            # j = 1, ..., p, reach down to 2*x + 1 - p <= 0 and so take an even value <= 0 (not SymPy's
+            # False for p = 1 too: multigamma(-1/2, 1) is gamma(-1/2) = -2*sqrt(pi); noon round, task AX1)
             facts['real'] = False
         elif gt(y, sub(p, ONE)) == true or y.is_noninteger:
             facts['real'] = True
