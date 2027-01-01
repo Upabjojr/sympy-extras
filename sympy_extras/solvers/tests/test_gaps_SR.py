@@ -237,6 +237,9 @@ def test_isolated_value_where_the_eliminant_drops_its_degree() -> None:
         return mpmath.sqrt(z) - p[0]*z - 1
 
     _check(f, found, [a], _VALUES + [[R(1, 4)]])
+    # no case where the equation is not defined: 1/(u*a) at a = 0 (the cases had zoo in them)
+    u, y = Symbol('u'), Symbol('y')
+    assert radical_degree_values(2*u/(3*sqrt(1/(u*a))) - a*y - b - x, u) == []
 
 
 def test_roots_of_a_difference_over_the_reals() -> None:

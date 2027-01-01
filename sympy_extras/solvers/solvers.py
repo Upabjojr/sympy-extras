@@ -1798,9 +1798,27 @@ def radical_degree_values(f: Expr, x: Symbol) -> list[tuple[Symbol, Expr]]:
         if not coefficients or max(coefficients) == 0:
             continue
         for pair in _isolated_values(coefficients[max(coefficients)]):
-            if pair not in values:
+            if pair not in values and _defined_at(f, *pair):
                 values.append(pair)
     return values
+
+
+def _defined_at(f: Expr, p: Symbol, value: Expr) -> bool:
+    """Whether the equation ``f = 0`` is defined at ``p = value`` for a
+    generic unknown: no base of a negative power becomes zero (``1/(u*a)``
+    at ``a = 0``, which an isolated value of :func:`radical_degree_values`
+    was: its cases had ``zoo`` in them), and no ``zoo`` or ``nan`` appears."""
+    from sympy_extras.core.numbers import ComplexInfinity, NaN
+    try:
+        specialized = _subs(f, p, value)
+        if specialized.has(ComplexInfinity) or specialized.has(NaN):
+            return False
+        for q in f.atoms(Pow):
+            if isinstance(q, Pow) and q.exp.is_negative is True and expand(_subs(q.base, p, value)) == 0:
+                return False
+    except (TypeError, ValueError, ZeroDivisionError):
+        return False
+    return True
 
 
 def _with_radical_degree_cases(f: Expr, x: Symbol, found: list[Expr]) -> list[Expr]:
