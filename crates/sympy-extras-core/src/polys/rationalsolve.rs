@@ -99,7 +99,11 @@ fn solveset(f: &Basic, x: &Basic) -> PolyResult<Option<Solutions>> {
         if !(infinite(&m) || is_integer_value(&m, 0)) {
             // (a coefficient which is zero leaves a + 0: -1/((1 + I)**2 - 2*I) was the solution of
             // ((1 + I)**2 - 2*I)*x - 1 = 0, sympy/sympy#32176 SL6)
-            f = match if is_integer_value(&m, 1) { Some(false) } else { vanishes(&m)? } {
+            f = match if is_integer_value(&m, 1) {
+                Some(false)
+            } else {
+                vanishes(&m)?
+            } {
                 None => return Ok(None),
                 Some(true) => a,
                 Some(false) => add(&[div(&a, &m)?, h])?,

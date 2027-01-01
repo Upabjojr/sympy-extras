@@ -16,6 +16,7 @@ from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import Expr, Function, Integer, Rational, Symbol, Tuple, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import mpf_to_fraction
+from sympy_extras.core.expr import as_expr
 from sympy_extras.core.function import AppliedUndef
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.numbers import number_from_fraction
@@ -140,7 +141,13 @@ def test_value_of_a_root_of_an_inverse_function(equation: Expr, expected: str) -
     found = the_solve(equation, x, Reals)
     assert found is not None
     [root] = found.args
-    assert isinstance(root, TranscendentalRoot)
+    if not isinstance(root, TranscendentalRoot):
+        # (asinh(exp(1/x)) = 1/10 is solved exactly, 1/log(sinh(1/10)), since the solvers round, task TE)
+        exact = as_expr(root)
+        assert exact.is_number
+        with mpmath.workdps(40):
+            assert abs(mpmath.mpf(str(exact.evalf(28))) - mpmath.mpf(expected)) < mpmath.mpf(10)**-25
+        return
     value = rc.logic_call('isolation', [Symbol('approximation'), root, Integer(100)])
     assert value == number_from_fraction(root.approximation(100))
     with mpmath.workdps(40):

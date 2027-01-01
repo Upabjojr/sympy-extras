@@ -4358,8 +4358,11 @@ pub fn contained_family(p: &[Basic], q: &[Basic], unknowns: &[Basic]) -> PolyRes
     // (a point contains no other point: the differences of two solutions in radicals are not expanded, which
     // took minutes for the four solutions of two quadrics)
     if given.is_empty()
-        || q.iter()
-            .any(|c| c.free_symbols().iter().any(|s| unknowns.contains(s) && !given.contains_key(s)))
+        || q.iter().any(|c| {
+            c.free_symbols()
+                .iter()
+                .any(|s| unknowns.contains(s) && !given.contains_key(s))
+        })
     {
         return Ok(false);
     }
@@ -4374,4 +4377,3 @@ pub fn contained_family(p: &[Basic], q: &[Basic], unknowns: &[Basic]) -> PolyRes
     }
     Ok(true)
 }
-

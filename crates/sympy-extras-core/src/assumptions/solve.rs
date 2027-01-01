@@ -3829,8 +3829,7 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
     let mut undecided: Vec<Basic> = Vec::new();
     let complex_dom: bool = matches!(dom.head(), Head::Complexes);
     for point in solutions.args() {
-        if point.args().iter().any(infinite_or_nan) || (unchecked && undefined_at(&equations, symbols, point.args())?)
-        {
+        if point.args().iter().any(infinite_or_nan) || (unchecked && undefined_at(&equations, symbols, point.args())?) {
             // (a solution is a point of numbers at which the equations are defined: y - cot(pi*x) = 0 beside
             // x**2 = 1 had the solutions (1, zoo) and (-1, zoo) of the substitution, sympy/sympy#32176 SN1)
             continue;
@@ -3991,9 +3990,7 @@ fn vanishing_factors(e: &Basic, symbols: &[Basic], integers: &[Basic]) -> PolyRe
     if only_in(&numerator, symbols) && polynomial_like(&numerator, symbols, PolynomialKind::Polynomial) == Some(true) {
         // (a polynomial in the unknowns by its irreducible factors: x**2 - y**2 beside x*y = z, sin(z) = 0 was
         // left unsolved, sympy/sympy#32176 SN3)
-        if let Some(factored) =
-            caught_arithmetic(crate::polys::polytools::factor(&numerator, &[], false, true))?
-        {
+        if let Some(factored) = caught_arithmetic(crate::polys::polytools::factor(&numerator, &[], false, true))? {
             numerator = factored;
         }
     }
@@ -4244,16 +4241,16 @@ fn split_system(
 }
 
 /// Symbols with a value each, in their order (a dictionary of the Python).
-type Assignment = Vec<(Basic, Basic)>;
+pub type Assignment = Vec<(Basic, Basic)>;
 
 /// An alternative of the integer parameters of a family: the values of some of
 /// them (numbers, or affine functions of new integer parameters), and the new
 /// parameters with their base sets (`_IntegerCase`).
-type IntegerCase = (Assignment, Assignment);
+pub type IntegerCase = (Assignment, Assignment);
 
 /// An arithmetic progression `(step, start)` of integers, the single integer
 /// `start` for `step = 0`.
-type Progression = (Int, Int);
+pub type Progression = (Int, Int);
 
 /// The largest denominator of a slope for which [`integer_lattice`] lists the
 /// residues (`_MAX_LATTICE_DENOMINATOR`).
@@ -4395,13 +4392,12 @@ fn number_parts(c: &Basic) -> PolyResult<Option<NumberParts>> {
 /// As `pi` is transcendental, the coefficients of its powers and the imaginary
 /// part must vanish, and the rational real part `r*k + s` be an integer
 /// (`_integer_lattice`).
-fn integer_lattice(slope: &Basic, offset: &Basic) -> PolyResult<Option<Vec<Progression>>> {
+pub fn integer_lattice(slope: &Basic, offset: &Basic) -> PolyResult<Option<Vec<Progression>>> {
     use crate::numbers::{denom, mod_floor, numer};
     let (Some(a), Some(b)) = (number_parts(slope)?, number_parts(offset)?) else {
         return Ok(None);
     };
-    let coefficient =
-        |parts: &NumberParts, key: (u32, bool)| -> Rat { parts.get(&key).cloned().unwrap_or(Rat::ZERO) };
+    let coefficient = |parts: &NumberParts, key: (u32, bool)| -> Rat { parts.get(&key).cloned().unwrap_or(Rat::ZERO) };
     let single = |value: Rat| -> Option<Vec<Progression>> {
         Some(if value.is_int() {
             vec![(Int::ZERO, numer(&value))]
@@ -4437,10 +4433,7 @@ fn integer_lattice(slope: &Basic, offset: &Basic) -> PolyResult<Option<Vec<Progr
     if r.is_zero() {
         return Ok(single(s));
     }
-    let Some(d) = i64::try_from(&denom(&r))
-        .ok()
-        .filter(|d| *d <= MAX_LATTICE_DENOMINATOR)
-    else {
+    let Some(d) = i64::try_from(&denom(&r)).ok().filter(|d| *d <= MAX_LATTICE_DENOMINATOR) else {
         return Ok(None);
     };
     let step: Int = crate::numbers::abs(&numer(&r));
@@ -4459,11 +4452,8 @@ fn integer_lattice(slope: &Basic, offset: &Basic) -> PolyResult<Option<Vec<Progr
 /// (`_integer_zeros`).
 fn integer_zeros(e: &Basic, p: &Basic) -> PolyResult<Option<Vec<Progression>>> {
     let z: Basic = plain_dummy("z");
-    let at = |e: &Basic, s: &Basic, v: Basic| -> R {
-        xreplace_evaluated(e, &[(s.clone(), v)].into_iter().collect())
-    };
-    let solved: Basic =
-        crate::solvers::solveset::solveset(&equals_zero(&at(e, p, z.clone())?)?, &z, &complexes())?;
+    let at = |e: &Basic, s: &Basic, v: Basic| -> R { xreplace_evaluated(e, &[(s.clone(), v)].into_iter().collect()) };
+    let solved: Basic = crate::solvers::solveset::solveset(&equals_zero(&at(e, p, z.clone())?)?, &z, &complexes())?;
     let mut found: Vec<Progression> = Vec::new();
     for piece in union_parts(&solved) {
         let progressions: Option<Vec<Progression>> = match piece.head() {
@@ -4572,7 +4562,7 @@ fn placed(p: &Basic, (step, start): &Progression, base: &Basic) -> PolyResult<Op
 /// [`integer_zeros`], its values put into the others; polynomial equations with
 /// coefficients in `Q(i)[pi]` by their rational parts ([`pi_parts`]), solved
 /// over the integers. `None` when they are not solved (`_integer_solutions`).
-fn integer_solutions(
+pub fn integer_solutions(
     equations: &[Basic],
     parameters: &Assignment,
     depth: usize,
@@ -4731,8 +4721,7 @@ fn integer_branches(branch: SystemBranch) -> PolyResult<Option<Vec<SystemBranch>
     if branch.parameters.is_empty() {
         return Ok(Some(vec![branch]));
     }
-    let of_parameters =
-        |c: &Basic| matches!(rel(c), Some(RelOp::Eq | RelOp::Ne)) && only_in(c, &branch.parameters);
+    let of_parameters = |c: &Basic| matches!(rel(c), Some(RelOp::Eq | RelOp::Ne)) && only_in(c, &branch.parameters);
     let (pinned, rest): (Vec<Basic>, Vec<Basic>) = conjuncts(&branch.condition).into_iter().partition(of_parameters);
     if pinned.is_empty() {
         return Ok(Some(vec![branch]));
@@ -4758,7 +4747,11 @@ fn integer_branches(branch: SystemBranch) -> PolyResult<Option<Vec<SystemBranch>
         let mut found: Option<Vec<SystemBranch>> = Some(Vec::new());
         for (rule, fresh) in cases {
             let at: HashMap<Basic, Basic> = as_rule(&rule);
-            let mut kept: Assignment = parameters.iter().filter(|(p, _)| !at.contains_key(p)).cloned().collect();
+            let mut kept: Assignment = parameters
+                .iter()
+                .filter(|(p, _)| !at.contains_key(p))
+                .cloned()
+                .collect();
             kept.extend(fresh);
             let Some((holds, bases)) = excluded(&inequations, &at, &kept)? else {
                 found = None;
@@ -5087,9 +5080,8 @@ fn by_radical_unknowns(equations: &[Basic], symbols: &[Basic]) -> PolyResult<Opt
         }
         rule.insert(p.clone(), pow(&variables[i], &Basic::integer(numer(&k)))?);
     }
-    let fraction_of = |e: &Basic| {
-        crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(e, false, true)?)
-    };
+    let fraction_of =
+        |e: &Basic| crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(e, false, true)?);
     let mut system: Vec<Basic> = Vec::new();
     let mut denominators: Vec<Basic> = Vec::new();
     for e in equations {

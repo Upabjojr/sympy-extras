@@ -500,13 +500,16 @@ fn prime_logarithms(e: &Basic) -> R {
     let rational = |a: &Basic| {
         is_function(a, &[Function::Log])
             && a.args()[0].is_rational_class()
-            && a.args()[0].as_rational().is_some_and(|r| {
-                *r > Rat::ZERO && *r != Rat::ONE && numer(r).max(denom(r)) < bound
-            })
+            && a.args()[0]
+                .as_rational()
+                .is_some_and(|r| *r > Rat::ZERO && *r != Rat::ONE && numer(r).max(denom(r)) < bound)
     };
     let split = |a: &Basic| -> R {
         let Some(r) = a.args()[0].as_rational() else {
-            return Err(PolyError::Type(format!("expected a rational number, got {}", a.args()[0])));
+            return Err(PolyError::Type(format!(
+                "expected a rational number, got {}",
+                a.args()[0]
+            )));
         };
         let mut terms: Vec<Basic> = Vec::new();
         for (n, sign) in [(numer(r), 1_i64), (denom(r), -1)] {
@@ -1378,12 +1381,7 @@ fn slope_and_offset(e: &Basic, v: &Basic) -> PolyResult<Option<(Basic, Basic)>> 
     if line.iter().any(|(d, _)| !matches!(d, 0 | 1)) {
         return Ok(None);
     }
-    Ok(coefficient_at(&line, 1).map(|p| {
-        (
-            p.clone(),
-            coefficient_at(&line, 0).cloned().unwrap_or_else(Basic::zero),
-        )
-    }))
+    Ok(coefficient_at(&line, 1).map(|p| (p.clone(), coefficient_at(&line, 0).cloned().unwrap_or_else(Basic::zero))))
 }
 
 /// The variable and the expression of an image of the integers by a function
@@ -1685,7 +1683,12 @@ fn integer_images(expr: &Basic, k: &Basic, condition: &Basic) -> R {
     if is_false(condition) {
         return Ok(empty_set());
     }
-    let under = || over(expr, crate::sets::conditionset::condition_set(k, condition, &integers())?);
+    let under = || {
+        over(
+            expr,
+            crate::sets::conditionset::condition_set(k, condition, &integers())?,
+        )
+    };
     let Some((low, high)) = integer_bounds(condition, k)? else {
         return under();
     };
@@ -2906,9 +2909,7 @@ fn with_vanishing_lead(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<
     let zero: Basic = Basic::zero();
     let lead: Basic = coefficient_at(&cs, degree).expect("the leading term").clone();
     let nonzero: Basic = rl::ne(&lead, &zero)?;
-    if crate::core::assumptions::is_number(&lead)
-        || !yes(&lead, Predicate::real)
-        || ctx.truth(&nonzero)? == Some(true)
+    if crate::core::assumptions::is_number(&lead) || !yes(&lead, Predicate::real) || ctx.truth(&nonzero)? == Some(true)
     {
         return Ok(None);
     }
@@ -3560,10 +3561,7 @@ fn parametric_lambert(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<O
         return Ok(None);
     }
     let shift: Basic = div(&mul2(&r, &q)?, &p)?;
-    let z: Basic = cancel(&mul2(
-        &div(&mul2(&neg(&c)?, &r)?, &p)?,
-        &exp(&sub(&shift, &s)?)?,
-    )?)?;
+    let z: Basic = cancel(&mul2(&div(&mul2(&neg(&c)?, &r)?, &p)?, &exp(&sub(&shift, &s)?)?)?)?;
     let floor_: Basic = neg(&exp(&Basic::negative_one())?)?;
     let above: Basic = rl::ge(&z, &floor_)?;
     let value = |w: Basic| -> R { Ok(finite_set(&[div(&sub(&w, &shift)?, &r)?])) };
@@ -4990,8 +4988,7 @@ fn is_integer_linear(g: &Basic, t: &Basic) -> PolyResult<bool> {
     let Some(line) = coefficients(g, t)? else {
         return Ok(false);
     };
-    Ok(line.iter().all(|(d, _)| matches!(d, 0 | 1))
-        && coefficient_at(&line, 1).map_or(true, Basic::is_integer_value))
+    Ok(line.iter().all(|(d, _)| matches!(d, 0 | 1)) && coefficient_at(&line, 1).map_or(true, Basic::is_integer_value))
 }
 
 /// The real solutions of an equation `A = B` between products of positive
@@ -5019,9 +5016,8 @@ fn logarithm_of_sides(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<O
     }
     let at: Basic = dummy("p", &[(Predicate::positive, true)]);
     // (real at a positive x: log(x), sqrt(x); where it is not, neither is the power, nor its logarithm)
-    let real_exponent = |v: &Basic| -> PolyResult<bool> {
-        Ok(yes(v, Predicate::real) || yes(&at_value(v, x, &at)?, Predicate::real))
-    };
+    let real_exponent =
+        |v: &Basic| -> PolyResult<bool> { Ok(yes(v, Predicate::real) || yes(&at_value(v, x, &at)?, Predicate::real)) };
     // the logarithm, and whether x is in the base and the exponent of a power
     let logarithm = |side: &Basic| -> PolyResult<Option<(Basic, bool)>> {
         let mut terms: Vec<Basic> = Vec::new();
@@ -5521,15 +5517,10 @@ pub fn family_without(found: &Basic, removed: &Basic) -> PolyResult<Option<Basic
             return Ok(None);
         };
         // (a period above the bound is one for the common multiple too)
-        let Some(d) = i64::try_from(&denom(ratio_))
-            .ok()
-            .filter(|d| *d <= MAX_RESIDUES)
-        else {
+        let Some(d) = i64::try_from(&denom(ratio_)).ok().filter(|d| *d <= MAX_RESIDUES) else {
             return Ok(None);
         };
-        let residues: Vec<i64> = (0..d)
-            .filter(|k0| (ratio_ * Rat::from(*k0) + shift).is_int())
-            .collect();
+        let residues: Vec<i64> = (0..d).filter(|k0| (ratio_ * Rat::from(*k0) + shift).is_int()).collect();
         classes.push((d, residues));
     }
     let period: Int = lcm(&classes.iter().map(|(d, _)| Int::from(*d)).collect::<Vec<Int>>());
@@ -6320,16 +6311,10 @@ fn exponential_values(a: &Basic, u: &Basic, c: &Basic, ctx: &Context) -> PolyRes
         and_(&[
             negative.clone(),
             gt(c, &zero)?,
-            contains(
-                &integers(),
-                &ratio_(div(&log(c)?, &mul2(&int(2), &log(&opposite)?)?)?)?,
-            )?,
+            contains(&integers(), &ratio_(div(&log(c)?, &mul2(&int(2), &log(&opposite)?)?)?)?)?,
         ]),
     ));
-    let odd: Basic = div(
-        &sub(&div(&log(&opposite_value)?, &log(&opposite)?)?, &one)?,
-        &int(2),
-    )?;
+    let odd: Basic = div(&sub(&div(&log(&opposite_value)?, &log(&opposite)?)?, &one)?, &int(2))?;
     found.push((
         finite_set(&[ratio_(div(&log(&opposite_value)?, &log(&opposite)?)?)?]),
         and_(&[negative, lt(c, &zero)?, contains(&integers(), &ratio_(odd)?)?]),
