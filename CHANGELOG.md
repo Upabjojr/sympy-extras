@@ -44,6 +44,26 @@ remove public functions. Breaking changes are listed here when they happen.
 - `parametric_cases` of the spectral operations with `I` in an entry raised
   `CoercionFailed` from the factorisation: `NotImplementedError` now, as
   for `'rank'`.
+### Added (noon round, task PM)
+
+- `Poly.pdiv`, `prem`, `pquo` and `pexquo`: SymPy's fraction-free
+  pseudo-division in the first generator, over `ZZ`, `QQ`, `ZZ[a]`, `QQ[a]`,
+  `ZZ(a)`, `EX` and `QQ<alpha>` (the numerators pseudo-divided over a fraction
+  field, as SymPy's `dmp_pdiv`).
+- `Poly.div(..., auto=False)` (and `quo`, `rem`): SymPy's division in the ring
+  (`dmp_rr_div`) over `ZZ`, `ZZ[a]` and `QQ[a]`.
+- The functions `div`, `quo`, `rem`, `exquo`, `pdiv`, `prem`, `pquo`,
+  `pexquo`, `reduced` and `groebner` (with `GroebnerBasis`: `exprs`, `polys`,
+  `reduce`, `contains`, `is_zero_dimensional`, `fglm`) on expressions in
+  `sympy_extras.polys.polytools`, with parameters in the coefficients
+  (`QQ(a)[x, y]`, `ZZ[a][x, y]`, `EX`); the Gröbner bases over `ZZ`, `ZZ[a]`
+  and `QQ[a]` cleared of denominators as SymPy's. Checked against SymPy 1.14
+  on 460 random inputs of `div`, `pdiv` and `reduced` and 279 of `groebner`
+  (identical answers), with `q*g + r == f` and the remainder condition.
+- `cases=True` for `div`, `reduced` and `groebner`
+  (`sympy_extras.polys.divisioncases`): the cases of the parameters where a
+  leading coefficient vanishes; generic answers by default, as SymPy's
+  (docs/conventions.md, "Polynomial division is generic").
 
 ### Changed (definite_integral defaults, decided 2027-01-01)
 
