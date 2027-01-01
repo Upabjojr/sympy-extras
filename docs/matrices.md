@@ -441,8 +441,7 @@ IndexedRoot(...))` from the degree 3): the matrix of numbers there is
 decomposed exactly over the number field of the root
 (`sympy_extras.matrices.svd_numberfield`: the characteristic polynomial
 is factored over the field, and the singular values are ordered by
-isolating intervals), and so is a matrix of numbers given with a square
-root or a real root of a polynomial. Where the formulas fail on a curve
+isolating intervals). Where the formulas fail on a curve
 which is not the graph of a polynomial (`a**2 + b**2 = 1`), or at an
 irrational value of a symbol in a matrix with another symbol, the matrix
 is decomposed over the field of the fractions of the polynomials modulo
@@ -456,11 +455,14 @@ of which is treated as a new real symbol with the sign known of it: a
 decomposition which holds at all the real values of its symbols holds at
 those which the expressions take (their relations, such as `sin(x)**2 +
 cos(x)**2 = 1`, are not used, so that there may be cases which do not
-happen). `NotImplementedError` is raised when an expression is not known
-to be real (`sqrt(x)`, `exp(I*x)`), when the curve has too high a degree
-(above 4 in each symbol, or 8 in all), or when the common zeros of the
-polynomials are not points with coordinates in the field of one real
-algebraic number or curves given by one equation:
+happen). `exp(u + I*v)` is written `exp(u)*(cos(v) + I*sin(v))`, and a
+matrix with denominators is decomposed as `N = d*M` with `d` the least
+common multiple of the denominators: `M = (sign(d)*U)*(S/|d|)*V^*`
+wherever `M` is defined. `NotImplementedError` is raised when an
+expression is not known to be real (`sqrt(x)`, `log(x)`), when the curve
+has too high a degree (above 4 in each symbol, or 8 in all), or when the
+common zeros of the polynomials are not points with coordinates in the
+field of one real algebraic number or curves given by one equation:
 
 ```python
 >>> p = Symbol('p', positive=True)
@@ -488,6 +490,28 @@ Piecewise((sqrt(2), Eq(a, 0)), (3*sqrt(2)/2, Eq(a, -sqrt(2)/2) | Eq(a, sqrt(2)/2
 >>> U, S, V = ExprMatrix.from_rows([[a, b - 1], [b + 1, -a]]).svd()
 >>> S[1, 1].args[1]
 (0, Eq(a**2 + b**2, 1))
+
+```
+
+A matrix of algebraic numbers is decomposed over one real number field
+(`svd_numberfield.number_field_matrix`): several radicals, nested ones,
+real roots of polynomials (`CRootOf`, `IndexedRoot`), `I`, and the
+numbers whose real and imaginary parts are real radicals (`(-2)**(1/3)`,
+`sqrt(1 + I)`). The field is that of a primitive element of the real
+numbers and of these parts, of a degree at most 16; a root of a
+polynomial which is not real is refused, and so is a decomposition not
+found within the time limit of the settings. A matrix of numbers some of
+which are not algebraic (`pi`, `E`, `log(2)`) is decomposed with them as
+real symbols, and the cases and the order of the singular values are
+decided at the numbers by certified signs
+([conventions](conventions.md#singular-value-decompositions-of-algebraic-and-transcendental-numbers-noon-round-task-ms)):
+
+```python
+>>> from sympy_extras.core import I, pi
+>>> ExprMatrix.from_rows([[sqrt(Integer(2)), sqrt(Integer(3))*I]]).svd()
+(ExprMatrix([[1]]), ExprMatrix([[sqrt(5)]]), ExprMatrix([[sqrt(10)/5], [-sqrt(15)*I/5]]))
+>>> ExprMatrix.from_rows([[3, 0], [0, pi]]).svd()[1]
+ExprMatrix([[pi, 0], [0, 3]])
 
 ```
 

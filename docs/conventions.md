@@ -42,6 +42,7 @@ function (see AGENTS.md).
 | [Parameters in polynomial division](#polynomial-division-is-generic) | generic value (SymPy's), over the fraction field of the parameters; `groebner` cleared of denominators as SymPy's; `reduced(0, G)` has zero quotients (SymPy: `[]`); expressions for `Poly` arguments | `cases=True`; `Poly.div` |
 | [Pivots of the LU decomposition of floats](#pivots-of-the-lu-decomposition-of-floats) | the entry of largest modulus (exact matrices: the first nonzero one) | `lu(exact_matrix(M))` |
 | [Relations between the kernels of a matrix](#relations-between-the-kernels-of-a-matrix) | the rank and pivots of the functions; the entries in the kernels of the input, unsimplified | simplify the entries first |
+| [Singular value decompositions of algebraic and transcendental numbers](#singular-value-decompositions-of-algebraic-and-transcendental-numbers-noon-round-task-ms) | one real number field of degree at most 16, within the time limit; a root which is not real refused; `pi`, `E` as real symbols with the cases and the order decided by certified signs; denominators cleared | none |
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
@@ -10840,5 +10841,87 @@ transformation (`[[a, -1, -3], [0, 2, -1], [a, -1, 0]]` at `a = 7/3`).
 >>> a_k = Symbol('a')
 >>> [(c, D.invariants) for c, D in parametric_cases(ExprMatrix.from_rows([[a_k*x_k + 1, x_k], [x_k, a_k]]), 'smith_normal_form', x=x_k)]
 [(Eq(a, 0), [1, x**2]), (Ne(a, 0), [1, -a**2*x - a + x**2])]
+```
+
+## Singular value decompositions of algebraic and transcendental numbers (noon round, task MS)
+
+### Several algebraic numbers and `I`
+
+`svd` writes a matrix of algebraic numbers over one real number field and
+`I` (`number_field_matrix` in `sympy_extras.matrices.svd_numberfield`):
+the field of a primitive element `c1*a1 + c2*a2 + ...` of the real numbers
+of the matrix and of the real and imaginary parts of the others, with the
+embedding which gives the numbers, and the Hermitian product for `I`
+(`M = U*S*V^*`). The parts of a number which is not real must be written
+in real radicals (`re((-2)**(1/3)) = 2**(1/3)/2`, `sqrt(1 + I)`): the
+parts of a root of a polynomial which is not real (`CRootOf(x**3 - x - 1,
+1)`) generate a field of twice the degree, in which the numbers are long
+polynomials and a decomposition took minutes, so it is refused
+(`NotImplementedError`). So is a field of a degree above 16, and a
+decomposition which is not found within the time limit of the settings
+(`settings.timeout`: the factorisations over a field of a high degree are
+slow). The numbers of the result are written as combinations of products
+of the generators (the numbers of the matrix) rather than as polynomials
+in the primitive element, which are long and slow to expand.
+
+```python
+>>> from sympy_extras.core import I, Integer, sqrt
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.matrices.svd import svd
+>>> svd(ExprMatrix.from_rows([[sqrt(Integer(2)), sqrt(Integer(3))*I]]))
+(ExprMatrix([[1]]), ExprMatrix([[sqrt(5)]]), ExprMatrix([[sqrt(10)/5], [-sqrt(15)*I/5]]))
+
+```
+
+### Numbers which are not algebraic
+
+A matrix of numbers some of which are not algebraic (`pi`, `E`, `log(2)`,
+`cos(1)`) is decomposed with each of these numbers as a new real symbol,
+as a matrix with symbols is; the decomposition holds at all the real
+values of the symbols, so at the numbers. Its cases are decided at the
+numbers, the nonzero singular values sorted in decreasing order and the
+zero ones dropped, each comparison by a proof: the minimal polynomial of
+an algebraic number for a zero, a certified sign (interval arithmetic)
+otherwise. `NotImplementedError` when one of them is not decided: a
+numerical guess would give a wrong order or a wrong rank where two
+numbers agree to many digits. The decomposition is sought within the time
+limit of the settings, as over a number field: several such numbers in a
+3 by 3 matrix are as many symbols, and their cases can take minutes. The relations between the numbers
+(`sin(1)**2 + cos(1)**2 = 1`) are not used, so the entries are not
+simplified by them (the singular values of the rotation by the angle 1
+are `sqrt(cos(1)**2 + sin(1)**2)`).
+
+```python
+>>> from sympy_extras.core import pi
+>>> svd(ExprMatrix.from_rows([[3, 0], [0, pi]]))
+(ExprMatrix([[0, 1], [1, 0]]), ExprMatrix([[pi, 0], [0, 3]]), ExprMatrix([[0, 1], [1, 0]]))
+
+```
+
+### Denominators and `exp(I*x)`
+
+A matrix with denominators which have symbols is decomposed as `N = d*M`,
+`d` the least common multiple of the denominators: `M = (sign(d)*U) *
+(S/|d|) * V^*`, which holds wherever `M` is defined. The sign is written
+`d/sqrt(d**2)` and `|d|` as `sqrt(d**2)` unless the assumptions of the
+symbols give the sign of `d`; the singular values keep the order of those
+of `N` (decreasing where it is decided for all the values of the symbols,
+as everywhere with symbols). A matrix of numbers with denominators which
+are not rational (`1/pi`) is cleared the same way when the sign of `d` is
+certified. An exponential `exp(u + I*v)` is written `exp(u)*(cos(v) +
+I*sin(v))`, real parts and imaginary parts of the entries for real
+symbols (symbols are taken to be real, as everywhere in `svd`). An entry
+with an expression which is not known to be real at all the real values
+of the symbols (`sqrt(y)`, `1/sqrt(y)`, `log(y)`) is refused by `svd` and
+`singular_values`: the conjugate of a symbol is the symbol, and the
+formulas gave values which are not real (`singular_values` of `[[sqrt(y),
+1]]` was `sqrt(y + 1)`, whose value at `y = -3` is not the singular value
+2). Declare the symbol positive when it is.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> p = Symbol('p', positive=True)
+>>> svd(ExprMatrix.from_rows([[1/p, 0], [0, 1/p]]))
+(ExprMatrix([[1, 0], [0, 1]]), ExprMatrix([[1/p, 0], [0, 1/p]]), ExprMatrix([[1, 0], [0, 1]]))
 
 ```
