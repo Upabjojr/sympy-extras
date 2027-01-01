@@ -1,6 +1,7 @@
 //! Port of `sympy_extras/core/limits.py` and `sympy_extras/core/gruntz.py`
 //! (SymPy's `limits.py` and `gruntz.py`): the node `Limit(e, z, z0, dir)`
-//! (`Head::Limit`, the arguments `(e, z, z0, Symbol(dir))`), its `doit`
+//! (`Head::Limit`, the arguments `(e, z, z0, Symbol(dir))`, or the number
+//! `d` itself for an approach along `z0 + d*t`, `t -> 0+`), its `doit`
 //! (the leading term of a meromorphic expression, of the series at the
 //! point, then Gruntz's algorithm, then the heuristics), [`limit`], and
 //! Gruntz's algorithm: the most rapidly varying subexpressions (`mrv`),
@@ -93,10 +94,88 @@ fn sym(name: &str) -> Basic {
 
 // -- the node
 
-/// The parts `(e, z, z0, dir)` of a `Limit`.
+/// The parts `(e, z, z0, dir)` of a `Limit`: `dir` is `+`, `-`, `+-`, or the
+/// printed form of a direction off the real axis ([`complex_direction`]).
 pub fn parts(e: &Basic) -> (Basic, Basic, Basic, String) {
     let a = e.args();
     (a[0].clone(), a[1].clone(), a[2].clone(), a[3].to_string())
+}
+
+/// The number `d` of an approach along `z0 + d*t`, `t -> 0+`, which is not
+/// real; `None` for the sides of the real axis (`Limit.complex_direction`).
+pub fn complex_direction(node: &Basic) -> Option<Basic> {
+    let d: &Basic = &node.args()[3];
+    (!d.is_symbol()).then(|| d.clone())
+}
+
+/// The direction of an approach ([`direction_of_a_number`]).
+enum Direction {
+    /// A side of the real axis: `+`, `-`.
+    Side(&'static str),
+    /// A number off the real axis.
+    Number(Basic),
+}
+
+/// The side (`+`, `-`) of a real direction `d`, or `d` itself for a
+/// direction off the real axis, in which a finite `point` is approached along
+/// `point + d*t`, `t -> 0+`. `ValueError` for a direction which is not a
+/// nonzero finite number, or which is given with an infinite point (the point
+/// is its direction) (`_direction_of_a_number`).
+fn direction_of_a_number(d: &Basic, point: &Basic) -> PolyResult<Direction> {
+    if !crate::core::assumptions::is_number(d) || has_infinities(d) || is(d, Predicate::zero) != Some(false) {
+        return Err(value_error(format!(
+            "direction must be one of '+', '-' or '+-', or a nonzero number, not {}",
+            d
+        )));
+    }
+    match is(d, Predicate::extended_real) {
+        Some(true) => {
+            return match is(d, Predicate::extended_positive) {
+                Some(positive) => Ok(Direction::Side(if positive { "+" } else { "-" })),
+                None => Err(value_error(format!("the sign of the direction {} is not decided", d))),
+            };
+        }
+        None => {
+            if is(&crate::functions::elementary::complexes::im(d)?, Predicate::zero) != Some(false) {
+                return Err(value_error(format!("the direction {} is not decided to be real or not", d)));
+            }
+        }
+        Some(false) => {}
+    }
+    if yes(point, Predicate::infinite) {
+        return Err(value_error(format!(
+            "a direction off the real axis is for a finite point, not {}",
+            point
+        )));
+    }
+    Ok(Direction::Number(d.clone()))
+}
+
+/// [`limit_node`] with the direction as the node stores it among its
+/// arguments: a symbol named as the side, or a number (the point is
+/// approached along `z0 + d*t`, `t -> 0+`; a real one is a side).
+pub fn limit_node_towards(e: &Basic, z: &Basic, z0: &Basic, direction: &Basic) -> R {
+    if let Head::Symbol(d) = direction.head() {
+        return limit_node(e, z, z0, &d.name);
+    }
+    match direction_of_a_number(direction, z0)? {
+        Direction::Side(side) => limit_node(e, z, z0, side),
+        Direction::Number(d) => {
+            refuse_a_variable_point(z, z0)?;
+            Ok(Basic::new(Head::Limit, vec![e.clone(), z.clone(), z0.clone(), d]))
+        }
+    }
+}
+
+/// `NotImplementedError` for a point with the variable `z` in it.
+fn refuse_a_variable_point(z: &Basic, z0: &Basic) -> PolyResult<()> {
+    if z0.has(z) {
+        return Err(PolyError::NotImplemented(format!(
+            "Limits approaching a variable point are not supported ({} -> {})",
+            z, z0
+        )));
+    }
+    Ok(())
 }
 
 /// The node `Limit(e, z, z0, dir)` (`Limit.__init__`): the direction `-`
@@ -110,15 +189,10 @@ pub fn limit_node(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
     } else if matches!(z0.head(), Head::NegativeInfinity) || *z0 == i_moo {
         dir = "+".to_string();
     }
-    if z0.has(z) {
-        return Err(PolyError::NotImplemented(format!(
-            "Limits approaching a variable point are not supported ({} -> {})",
-            z, z0
-        )));
-    }
+    refuse_a_variable_point(z, z0)?;
     if dir != "+" && dir != "-" && dir != "+-" {
         return Err(value_error(format!(
-            "direction must be one of '+', '-' or '+-', not {}",
+            "direction must be one of '+', '-' or '+-', or a nonzero number, not {}",
             dir
         )));
     }
@@ -133,7 +207,7 @@ pub fn evaluated(args: &[Basic]) -> R {
     if !args[1].is_symbol() {
         return Err(PolyError::Type("a limit of an expression is expected".to_string()));
     }
-    limit_node(&args[0], &args[1], &args[2], &args[3].to_string())
+    limit_node_towards(&args[0], &args[1], &args[2], &args[3])
 }
 
 /// The free symbols: those of the expression but the variable, and of
@@ -146,9 +220,19 @@ pub fn free_symbols(e: &Basic) -> BTreeSet<Basic> {
     s
 }
 
-/// `Limit(e, z, z0, dir='+')` as Python prints it.
+/// `Limit(e, z, z0, dir='+')` as Python prints it; `dir=I` without quotes
+/// for a direction off the real axis.
 pub fn print(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
     let (expr, z, z0, dir) = parts(e);
+    if let Some(d) = complex_direction(e) {
+        return format!(
+            "Limit({}, {}, {}, dir={})",
+            doprint(&expr),
+            doprint(&z),
+            doprint(&z0),
+            doprint(&d)
+        );
+    }
     format!(
         "Limit({}, {}, {}, dir='{}')",
         doprint(&expr),
@@ -169,7 +253,10 @@ pub fn print(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
 /// that depends on the sign of an expression of the parameters, and the limit
 /// with it, `UnknownSignError` is raised, which [`limit_with_cases`] splits; a
 /// `Piecewise` whose conditions are in the parameters only gives the
-/// `Piecewise` of the limits of its pieces. `floor`, `ceiling` and `frac` of
+/// `Piecewise` of the limits of its pieces, and a condition which mixes `z`
+/// with relations of the parameters is read relation by relation (`(x < 1) &
+/// (y > 0)` next to 0 is the case `y > 0`; see "Limits with unevaluated
+/// objects, pieces and cuts" in `docs/conventions.md`). `floor`, `ceiling` and `frac` of
 /// an argument which tends to a point with parameters from one side take
 /// their one-sided values at every point: `floor(x + r)` at `0` from the left
 /// is `ceiling(r) - 1`. A function whose argument tends with real parameters
@@ -193,6 +280,75 @@ pub fn limit(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
     doit(&limit_node(e, z, z0, dir)?, false)
 }
 
+/// [`limit`] in a direction given as an expression: a symbol named as the
+/// side, or a number. A number `d` off the real axis is the limit along `z0 +
+/// d*t` as `t -> 0+` (a positive real `d` is `+`, a negative one `-`;
+/// Mathematica's `Direction -> d` is `-d` here, docs/conventions.md, *Limits in
+/// a direction of the complex plane*): the limit of `log(x)` at -1 in the
+/// direction `-I` is `-I*pi`, from below the cut.
+pub fn limit_towards(e: &Basic, z: &Basic, z0: &Basic, direction: &Basic, cases: bool) -> R {
+    let _evaluating = crate::core::parameters::evaluating();
+    let node: Basic = limit_node_towards(e, z, z0, direction)?;
+    if cases {
+        doit_with_cases(&node, false)
+    } else {
+        doit(&node, false)
+    }
+}
+
+/// The state of [`NESTING`] and [`RULES`] restored when a limit computed as
+/// one asked for is left.
+struct AsAsked(usize, bool);
+
+impl AsAsked {
+    fn enter() -> AsAsked {
+        AsAsked(NESTING.with(|n| n.replace(0)), RULES.with(|r| r.replace(false)))
+    }
+}
+
+impl Drop for AsAsked {
+    fn drop(&mut self) {
+        NESTING.with(|n| n.set(self.0));
+        RULES.with(|r| r.set(self.1));
+    }
+}
+
+/// The limit of `e` with every step of a limit asked for (those of the
+/// outermost limit: the oscillations, the rules), from inside another limit;
+/// `None` when it is not found or has `z` (`_as_asked`).
+fn as_asked(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Basic>> {
+    let found: Option<Basic> = {
+        let _asked: AsAsked = AsAsked::enter();
+        softer(limit(e, z, z0, dir))?
+    };
+    Ok(found.filter(|f| !is_limit(f) && !f.has(z)))
+}
+
+/// The limit along `z0 + d*t` as `t -> 0+` for a direction `d` off the real
+/// axis: the limit from the right of the expression in `t`, by definition (the
+/// node itself when it is not found) (`Limit._doit_in_direction`).
+fn doit_in_direction(node: &Basic, d: &Basic, deep: bool, cases: bool) -> R {
+    let (e, z, z0, _) = parts(node);
+    let t: Basic = Dummy::new("t", &[(Predicate::positive, true)]).0;
+    let moved: Basic = subs(&e, &z, &add2(&z0, &mul2(d, &t)?)?)?;
+    let inner: Basic = limit_node(&moved, &t, &Basic::zero(), "+")?;
+    let mut found: Basic = if cases {
+        doit_with_cases(&inner, deep)?
+    } else {
+        doit(&inner, deep)?
+    };
+    if found.has(&t) {
+        // (an unevaluated case of a Piecewise: this limit there)
+        let back: HashMap<Basic, Basic> = [(inner, node.clone())].into_iter().collect();
+        found = found.xreplace(&back);
+    }
+    Ok(if is_limit(&found) || found.has(&t) {
+        node.clone()
+    } else {
+        found
+    })
+}
+
 /// [`limit`] with the cases of the isolated values of the parameters at
 /// which the limit is another one, before the generic value
 /// (`limit(..., cases=True)`, `crate::series::limitcases`): `limit(x/(x +
@@ -205,6 +361,9 @@ pub fn limit_with_cases(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
 /// `Limit.doit(deep, cases=True)` (`Limit._doit_with_cases`).
 pub fn doit_with_cases(node: &Basic, deep: bool) -> R {
     let _evaluating = crate::core::parameters::evaluating();
+    if let Some(d) = complex_direction(node) {
+        return doit_in_direction(node, &d, deep, true);
+    }
     let (e, z, z0, dir) = parts(node);
     let mut parameters: BTreeSet<Basic> = e.free_symbols();
     parameters.extend(z0.free_symbols());
@@ -504,12 +663,6 @@ fn has_condition_in(node: &Basic, z: &Basic) -> bool {
     matches!(node.head(), Head::Piecewise) && node.args().iter().any(|pair| pair.args()[1].free_symbols().contains(z))
 }
 
-/// Whether `e` has a `Piecewise` with `z` in a condition
-/// (`_conditions_in_the_variable`).
-fn conditions_in_the_variable(e: &Basic, z: &Basic) -> bool {
-    has_any(e, &|node| has_condition_in(node, z))
-}
-
 /// Whether the expression whose sign `error` asks for (its text after "sign
 /// of") has no symbols (`_sign_of_a_number`).
 fn sign_of_a_number(error: &PolyError) -> bool {
@@ -657,6 +810,58 @@ fn condition_near(condition: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyRe
     }))
 }
 
+/// A condition next to the limit point ([`condition_near_with_parameters`]).
+enum NearWithParameters {
+    /// What is left of it there: `true`, `false` or a condition on the
+    /// parameters.
+    Is(Basic),
+    /// Not decided.
+    Unknown,
+    /// It depends on the sign of this expression of the parameters.
+    SignNeeded(Basic),
+}
+
+/// `condition` next to `z0` on the side `dir`: each relation with `z`
+/// replaced by whether it holds there ([`condition_near`]) and the relations
+/// of the parameters alone kept, so that `(x < 1) & (y > 0)` next to 0 is `y >
+/// 0`; `Unknown` when a relation with `z` is not decided or a part with `z` is
+/// not a relation. The limit of `Piecewise((sin(x)/x, (x < 1) & (y > 0) & (z >
+/// 0)), (x, True))` at 0 was 0, the limit of the last piece, for every `y` and
+/// `z` (sympy/sympy#32181 PC12) (`_condition_near_with_parameters`).
+fn condition_near_with_parameters(
+    condition: &Basic,
+    z: &Basic,
+    z0: &Basic,
+    dir: &str,
+) -> PolyResult<NearWithParameters> {
+    use crate::core::logic::{and_, boolean, not_, or_};
+    if !condition.free_symbols().contains(z) {
+        return Ok(NearWithParameters::Is(condition.clone()));
+    }
+    match condition.head() {
+        Head::And | Head::Or | Head::Not => {
+            let mut parts: Vec<Basic> = Vec::new();
+            for a in condition.args() {
+                match condition_near_with_parameters(a, z, z0, dir)? {
+                    NearWithParameters::Is(near) => parts.push(near),
+                    other => return Ok(other),
+                }
+            }
+            Ok(NearWithParameters::Is(match condition.head() {
+                Head::Not => not_(&parts[0]),
+                Head::And => and_(&parts),
+                _ => or_(&parts),
+            }))
+        }
+        Head::Relational(_) => Ok(match condition_near(condition, z, z0, dir)? {
+            Near::Holds(holds) => NearWithParameters::Is(boolean(holds)),
+            Near::Unknown => NearWithParameters::Unknown,
+            Near::SignNeeded(expression) => NearWithParameters::SignNeeded(expression),
+        }),
+        _ => Ok(NearWithParameters::Unknown),
+    }
+}
+
 /// `e` as one `Piecewise` (`piecewise_fold`) when it has a `Piecewise` with
 /// `z` in its pieces and conditions on the parameters only, whose limit is
 /// the `Piecewise` of the limits of the pieces; `None` otherwise
@@ -709,12 +914,7 @@ fn rounded_at_parameters(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyRes
         }
         let ends = || -> PolyResult<Option<(Basic, Basic)>> {
             let a0: Basic = limit(a, z, z0, dir)?;
-            if is_limit(&a0)
-                || a0.free_symbols().is_empty()
-                || a0.has(z)
-                || !yes(&a0, Predicate::extended_real)
-                || !yes(&a0, Predicate::finite)
-            {
+            if is_limit(&a0) || a0.has(z) || !yes(&a0, Predicate::extended_real) || !yes(&a0, Predicate::finite) {
                 return Ok(None);
             }
             let side: Basic = limit(&sign_fn(&sub(a, &a0)?)?, z, z0, dir)?;
@@ -725,7 +925,16 @@ fn rounded_at_parameters(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyRes
         };
         let above: bool = is_number(&side, 1);
         if !above && !is_number(&side, -1) {
+            // the side from which the argument comes is the sign of an expression of real parameters (a*x at 0 from
+            // the right: sign(a)): the limit depends on it, which cases=True splits (it raised "Not sure of the side
+            // from which _w*a tends to 0", which the cases did not split)
+            if let Some(undecided) = sign_argument(&side)? {
+                return Err(crate::error::unknown_sign(format!("Not sure of sign of {}", undecided)));
+            }
             continue;
+        }
+        if a0.free_symbols().is_empty() {
+            continue; // (the series has the rules of a number)
         }
         let below = || -> R {
             if above {
@@ -751,6 +960,21 @@ fn rounded_at_parameters(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyRes
         return Ok(None);
     }
     crate::core::function::xreplace_evaluated(e, &rules).map(Some)
+}
+
+/// `u` for `side = sign(u)` or `-sign(u)` with `u` an expression of real
+/// parameters; `None` otherwise (`_sign_argument`).
+fn sign_argument(side: &Basic) -> PolyResult<Option<Basic>> {
+    for candidate in [side.clone(), neg(side)?] {
+        if candidate.is_function(Function::Sign) {
+            let u: Basic = candidate.args()[0].clone();
+            let free: BTreeSet<Basic> = u.free_symbols();
+            if !free.is_empty() && free.iter().all(|s| yes(s, Predicate::extended_real)) {
+                return Ok(Some(u));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// A piece of the `Piecewise` `node` of `e` with which `e` has the same limit
@@ -793,18 +1017,20 @@ fn visit_pieces(
     }
     let mut pieces: Vec<(Basic, Basic)> = Vec::new();
     let mut decided: bool = false;
+    let mut left_early: bool = false;
     for pair in node.args() {
         let (value, condition) = (&pair.args()[0], &pair.args()[1]);
         if !condition.free_symbols().contains(z) {
             pieces.push((value.clone(), condition.clone()));
             if matches!(condition.head(), Head::BooleanTrue) {
                 decided = true;
+                left_early = true;
                 break;
             }
             continue;
         }
-        match condition_near(condition, z, z0, dir)? {
-            Near::SignNeeded(expression) => {
+        match condition_near_with_parameters(condition, z, z0, dir)? {
+            NearWithParameters::SignNeeded(expression) => {
                 if let Some(piece) = same_whatever_the_sign(e, node, z, z0, dir)? {
                     rules.insert(node.clone(), piece);
                     return Ok(());
@@ -814,14 +1040,25 @@ fn visit_pieces(
                     expression
                 )));
             }
-            Near::Unknown => break,
-            Near::Holds(true) => {
-                pieces.push((value.clone(), crate::core::logic::true_()));
-                decided = true;
+            NearWithParameters::Unknown => {
+                left_early = true;
                 break;
             }
-            Near::Holds(false) => {}
+            NearWithParameters::Is(near) if matches!(near.head(), Head::BooleanFalse) => {}
+            NearWithParameters::Is(near) => {
+                let holds: bool = matches!(near.head(), Head::BooleanTrue);
+                pieces.push((value.clone(), near));
+                if holds {
+                    decided = true;
+                    left_early = true;
+                    break;
+                }
+            }
         }
+    }
+    if !left_early {
+        // every condition decided next to z0, those on the parameters kept as cases
+        decided = !pieces.is_empty();
     }
     if decided {
         rules.insert(
@@ -838,8 +1075,8 @@ fn visit_pieces(
 
 /// `e` with each `Piecewise` whose conditions have the variable `z` written
 /// as the piece which holds next to `z0` on the side `dir`
-/// ([`condition_near`]; the conditions on the parameters only are kept as
-/// cases); `None` when there is none or no piece is decided.
+/// ([`condition_near_with_parameters`]; the conditions on the parameters only
+/// are kept as cases); `None` when there is none or no piece is decided.
 /// `limit(Piecewise((x, x < a), (x**2, True)), x, oo)` raised an invalid
 /// comparison of `zoo`. `UnknownSignError` when the piece which holds depends
 /// on the sign of an expression of the parameters and the limit with it too
@@ -1034,8 +1271,9 @@ fn doit_with_rules(node: &Basic, deep: bool) -> R {
         return doit(node, deep);
     }
     let nodes: Vec<Basic> = unevaluated_nodes(&expr, &z);
-    if dir == "+-" && (!nodes.is_empty() || conditions_in_the_variable(&expr, &z)) {
-        // each side by the steps below (the pieces which hold there, the nodes evaluated)
+    if dir == "+-" {
+        // each side by the steps below (the pieces which hold there, the nodes evaluated, the oscillations of the
+        // limit asked for: sin(1/x)**2 + cos(1/x)**2 at 0 from both sides stayed unevaluated, each side is 1)
         let right: Basic = doit_with_rules(&limit_node(&expr, &z, &z0, "+")?, deep)?;
         let left: Basic = doit_with_rules(&limit_node(&expr, &z, &z0, "-")?, deep)?;
         return two_sided(node, &right, &left);
@@ -1132,6 +1370,9 @@ fn doit_with_rules(node: &Basic, deep: bool) -> R {
 /// `Limit.doit`: the limit, the node itself when it is not found.
 pub fn doit(node: &Basic, deep: bool) -> R {
     let _evaluating = crate::core::parameters::evaluating();
+    if let Some(d) = complex_direction(node) {
+        return doit_in_direction(node, &d, deep, false);
+    }
     if zoo_times_zero(&node.args()[0], &node.args()[1])? {
         // zoo times a function which cancels to 0 is nan at every point (the case c = 1 of sympy/sympy#5172, a
         // quotient 0/0, was searched for two minutes and left unevaluated)
@@ -1175,6 +1416,10 @@ pub fn doit(node: &Basic, deep: bool) -> R {
                 return limit(&kept, &z, &z0, &dir);
             }
         }
+        if let Some(fewer) = fractional_parts_cancelled(&e, &z)? {
+            // (floor(x) - x + frac(x) is 0: its limit was AccumBounds(-1, 1), the sum of the bounds of the terms)
+            return limit(&fewer, &z, &z0, &dir);
+        }
         if let Some((moved, distance)) = rounded_parts(&e, &z, &z0, &dir)? {
             let Some(moved) = moved else {
                 return Ok(node.clone());
@@ -1204,16 +1449,47 @@ pub fn doit(node: &Basic, deep: bool) -> R {
             }
         }
     }
-    let found: Basic = if one_sided && has_waves(&e, &z) {
+    if yes(&z, Predicate::integer) && yes(&z0, Predicate::infinite) && periodic_waves(&e, &z)? {
+        // a wave of a rational multiple of pi in an integer variable takes finitely many values, which are not those
+        // of the phase over a period (sin(pi*n/3)**2 at oo is 0 or 3/4, its limit was AccumBounds(0, 1)): the bounds
+        // of the terms by their residue classes
+        return doit_as_a_sequence(node);
+    }
+    let mut found: Basic = if one_sided && has_waves(&e, &z) {
         doit_with_waves(node, deep)?
     } else {
         match doit_or_rewrite(node, deep, true) {
             Ok(found) => found,
             // (the series of catalan(x - 2) asks for this limit again)
             Err(PolyError::Recursion(_)) => return Ok(node.clone()),
+            Err(err) if caught(&err, false, true, true) => {
+                if !one_sided || crate::error::is_unknown_sign(&err) {
+                    return Err(err);
+                }
+                match doit_with_exponential_waves(node)? {
+                    Some(waved) => waved,
+                    None => return Err(err),
+                }
+            }
             Err(err) => return Err(err),
         }
     };
+    if one_sided && is_limit(&found) {
+        // Bessel functions at infinity in the waves of Hankel's expansions (sqrt(x)*besselj(0, x) at oo accumulates
+        // on [-sqrt(2/pi), sqrt(2/pi)]; it stayed unevaluated)
+        if let Some(waves) = crate::series::oscillation::bessel_in_waves(&e, &z, &z0, &dir)? {
+            let through: Option<Basic> =
+                soft(limit_node(&waves, &z, &z0, &dir).and_then(|moved| doit_with_waves(&moved, false)))?;
+            if let Some(through) = through.filter(|t| !is_limit(t) && !t.has(&z)) {
+                found = through;
+            }
+        }
+    }
+    if one_sided && is_limit(&found) {
+        if let Some(waved) = doit_with_exponential_waves(node)? {
+            found = waved;
+        }
+    }
     if is_limit(&found) {
         return Ok(found);
     }
@@ -1252,8 +1528,135 @@ pub fn doit(node: &Basic, deep: bool) -> R {
         // found is the limit from the other side (log(t + I*x) at 0 from the left was log(t)): the limit depends on
         // the sign of that point, which cases=True splits
         Some(undecided) => Err(crate::error::unknown_sign(format!("Not sure of sign of {}", undecided))),
-        None => Ok(found),
+        // the products and sums of bounds and numbers evaluated (x*(fresnelc(x) - 1/2) at oo was
+        // AccumBounds(-1, 1)/pi)
+        None => crate::series::oscillation::evaluated_bounds(&found),
     }
+}
+
+/// The limit with the exponentials of imaginary arguments which tend to an
+/// infinity written in their waves (`cosh(x)` written in exponentials at
+/// `oo*I`, `exp(I*x) + exp(-I*x)` at `oo`: both unevaluated before;
+/// `AccumBounds(-1, 1)` and `AccumBounds(-2, 2)`); `None` when there is no such
+/// exponential or no limit (`Limit._doit_with_exponential_waves`).
+fn doit_with_exponential_waves(node: &Basic) -> PolyResult<Option<Basic>> {
+    let (e, z, z0, dir) = parts(node);
+    let Some((moved, t, at, side)) = exponentials_as_waves(&e, &z, &z0, &dir)? else {
+        return Ok(None);
+    };
+    let through: Option<Basic> = soft(limit_node(&moved, &t, &at, side).and_then(|l| doit_with_waves(&l, false)))?;
+    Ok(through.filter(|f| !is_limit(f) && !f.has(&t)))
+}
+
+/// The limit at an infinity in an integer variable by
+/// [`crate::series::limitseq::limit_seq`] (the node itself when it is not
+/// found) (`Limit._doit_as_a_sequence`).
+fn doit_as_a_sequence(node: &Basic) -> R {
+    let (e, z, z0, _) = parts(node);
+    let n: Basic = Dummy::new(
+        &symbol_name(&z),
+        &[(Predicate::integer, true), (Predicate::positive, true)],
+    )
+    .0;
+    let to: Basic = if matches!(z0.head(), Head::Infinity) {
+        n.clone()
+    } else {
+        neg(&n)?
+    };
+    let moved: Basic = subs(&e, &z, &to)?;
+    let found: Option<Basic> = crate::series::limitseq::limit_seq(&moved, Some(&n), 5)?;
+    Ok(found.filter(|f| !f.has(&n)).unwrap_or_else(|| node.clone()))
+}
+
+/// `e` on the path of the limit, `z = z0 + t` or `z0 - t` with `t -> 0+` at a
+/// finite point, `z = d*t` with `t -> oo` at the infinity `d*oo`, with every
+/// exponential whose argument has an imaginary part in `t` written
+/// `exp(re)*(cos(im) + I*sin(im))`; the expression, `t`, the point and the side
+/// of `t`. `None` when there is no such exponential
+/// (`_exponentials_as_waves`).
+fn exponentials_as_waves(
+    e: &Basic,
+    z: &Basic,
+    z0: &Basic,
+    dir: &str,
+) -> PolyResult<Option<(Basic, Basic, Basic, &'static str)>> {
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let t: Basic = Dummy::new("t", &[(Predicate::positive, true)]).0;
+    if matches!(z0.head(), Head::ComplexInfinity) {
+        return Ok(None);
+    }
+    let (moved, at, side): (Basic, Basic, &'static str) = if yes(z0, Predicate::infinite) {
+        let d: Basic = sign_fn(z0)?;
+        if !crate::core::assumptions::is_number(&d) || is(&d, Predicate::zero) != Some(false) {
+            return Ok(None);
+        }
+        (subs(e, z, &mul2(&d, &t)?)?, oo(), "-")
+    } else if dir == "+" || dir == "-" {
+        let there: Basic = if dir == "+" { add2(z0, &t)? } else { sub(z0, &t)? };
+        (subs(e, z, &there)?, Basic::zero(), "+")
+    } else {
+        return Ok(None);
+    };
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in moved.atoms(Some(&|n: &Basic| n.is_function(Function::Exp))) {
+        let argument: &Basic = &node.args()[0];
+        if !argument.has(&t) {
+            continue;
+        }
+        let (real, imaginary) = crate::functions::elementary::complexes::real_imag_parts(argument)?;
+        if imaginary.has(&t) {
+            let turning: Basic = add2(&cos(&imaginary)?, &mul2(&Basic::imaginary_unit(), &sin(&imaginary)?)?)?;
+            rule.insert(node.clone(), mul2(&exp(&real)?, &turning)?);
+        }
+    }
+    if rule.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((moved.xreplace(&rule), t, at, side)))
+}
+
+/// `e` with every `frac(u)` written `u - floor(u)` when this leaves fewer
+/// integer parts of `z` (`floor(x) - x + frac(x)` is 0); `None` otherwise
+/// (`_fractional_parts_cancelled`).
+fn fractional_parts_cancelled(e: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
+    let nodes: Vec<Basic> = e.atoms(Some(&|n: &Basic| n.is_function(Function::Frac) && n.has(z)));
+    if nodes.is_empty() {
+        return Ok(None);
+    }
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in nodes {
+        let u: Basic = node.args()[0].clone();
+        let value: Basic = sub(&u, &crate::functions::elementary::integers::floor(&u)?)?;
+        rule.insert(node, value);
+    }
+    let rewritten: Basic = e.xreplace(&rule);
+    let integer_parts = |f: &Basic| f.atoms(Some(&|n: &Basic| is_rounding(n) && n.has(z))).len();
+    Ok((integer_parts(&rewritten) < integer_parts(e)).then_some(rewritten))
+}
+
+/// Whether a trigonometric function in `e` has an argument `a*z + b` with `a`
+/// a rational multiple of `pi` (`_periodic_waves`).
+fn periodic_waves(e: &Basic, z: &Basic) -> PolyResult<bool> {
+    use crate::polys::polytools::Poly;
+    for node in e.atoms(Some(&|n: &Basic| is_wave(n) && n.has(z))) {
+        let slope: PolyResult<Option<Basic>> = Poly::new(&node.args()[0], std::slice::from_ref(z)).and_then(|p| {
+            if p.degree(0)? == 1 {
+                p.LC().map(Some)
+            } else {
+                Ok(None)
+            }
+        });
+        match slope {
+            Ok(Some(slope)) => {
+                if yes(&div(&slope, &Basic::pi())?, Predicate::rational) {
+                    return Ok(true);
+                }
+            }
+            Ok(None) | Err(PolyError::Polys(..)) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the node is `oo`, `-oo` or `zoo`.
@@ -1273,7 +1676,8 @@ fn is_infinity_or_zoo(e: &Basic) -> bool {
 fn doit_with_waves(node: &Basic, deep: bool) -> R {
     use crate::core::accumbounds::is_bounds;
     use crate::series::oscillation::{
-        evaluated_bounds, leaves_the_bounds, misses_the_waves, one_sided, oscillation_limit, sine_integrals_in_waves,
+        bounds_are_values, evaluated_bounds, leaves_the_bounds, misses_the_waves, one_sided, oscillation_limit,
+        sine_integrals_in_waves,
     };
     let (expr, z, z0, dir) = parts(node);
     let e: Basic = if deep {
@@ -1319,6 +1723,14 @@ fn doit_with_waves(node: &Basic, deep: bool) -> R {
                     }
                 }
             }
+        }
+    }
+    if e.is_pow() && e.args()[1].has(&z) && e.args()[0].has(&z) {
+        // by the logarithm, as a limit asked for (with the oscillations of its own): (sin(x) + 1)**x accumulates on
+        // AccumBounds(0, oo), x*log(sin(x) + 1) on the whole line; the series raised after 20 s, and took 90 s for
+        // x**sin(x)
+        if let Some(power) = as_asked(&mul2(&e.args()[1], &log(&e.args()[0])?)?, &z, &z0, &dir)? {
+            return exp(&power);
         }
     }
     let mut refused: Option<PolyError> = None;
@@ -1370,6 +1782,11 @@ fn doit_with_waves(node: &Basic, deep: bool) -> R {
     }
     let found: Basic = evaluated_bounds(&found)?;
     if leaves_the_bounds(&e, &found, &z, &z0, &dir)? {
+        return Ok(node.clone());
+    }
+    if !bounds_are_values(&e, &found, &z, &z0, &dir)? {
+        // bounds of interval arithmetic which are not the accumulation points (exp(sin(x))*cos(x) at oo had
+        // AccumBounds(-E, E), the values are within +-1.46)
         return Ok(node.clone());
     }
     if is_bounds(&found) {
@@ -1560,12 +1977,37 @@ fn bounds_of_several_terms(e: &Basic, z: &Basic, cdir: &Basic) -> PolyResult<boo
             let Some(lead) = soft(as_leading_term(term, std::slice::from_ref(z), None, cdir))? else {
                 return Ok(true);
             };
-            if has_any(&lead, &crate::core::accumbounds::is_bounds) {
+            if has_any(&lead, &crate::core::accumbounds::is_bounds) || rounds_without_bound(term, z, cdir)? {
                 oscillating += 1;
             }
         }
         if oscillating >= 2 {
             return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `e` has `floor`, `ceiling`, `frac` or `Mod` of an argument which
+/// is not bounded next to `z = 0`: its series has bounds below the leading
+/// term (`floor(1/z) = 1/z + AccumBounds(-1, 0)`), so that a sum with another
+/// such term adds bounds as if they were independent (`floor(x) - x +
+/// frac(x)`, which is 0, had the limit `AccumBounds(-1, 1)` at `oo`)
+/// (`_rounds_without_bound`).
+fn rounds_without_bound(e: &Basic, z: &Basic, cdir: &Basic) -> PolyResult<bool> {
+    for node in e.atoms(Some(&|n: &Basic| is_rounding(n) || n.is_function(Function::Mod))) {
+        let argument: &Basic = &node.args()[0];
+        if !argument.has(z) {
+            continue;
+        }
+        let exponent: Option<Basic> = soft(
+            as_leading_term(argument, std::slice::from_ref(z), None, cdir)
+                .and_then(|lead| crate::solvers::solvers::as_coeff_exponent(&lead, z))
+                .map(|(_, exponent)| exponent),
+        )?;
+        match exponent {
+            Some(exponent) if is(&exponent, Predicate::negative) == Some(false) => {}
+            _ => return Ok(true),
         }
     }
     Ok(false)
@@ -2067,6 +2509,21 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
     };
     if e.preorder().iter().any(|n| n.is_float()) {
         e = crate::simplify::nsimplify::nsimplify(&e, &[], None, false, None, "base10")?;
+        if let Some(prec) = z0.float_precision() {
+            // the point read exactly as the floats of the expression are: x - 0.1 at 0.1 was 5.55e-18, the
+            // expression's 0.1 made 1/10 and the point left at the binary value of 0.1; the limit is given back as a
+            // float of the precision of the point
+            let point: Basic = crate::simplify::nsimplify::nsimplify(&z0, &[], None, false, None, "base10")?;
+            let through: Basic = doit_inner(&limit_node(&e, &z, &point, &dir)?, deep)?;
+            if is_limit(&through) {
+                return Ok(node.clone());
+            }
+            if crate::core::assumptions::is_number(&through) {
+                let digits: usize = crate::core::float::prec_to_dps(prec) as usize;
+                return crate::core::evalf::evalf(&through, digits, &[]);
+            }
+            return Ok(through);
+        }
     }
     e = set_signs(&e, &z, &z0, &dir)?;
     if dir == "-"
