@@ -3477,9 +3477,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "domain_matrix" => {
-            // [domain symbol ZZ/QQ, operation symbol, matrix rows, (second matrix | power)]
+            // [domain symbol ZZ/QQ/GF(p), operation symbol, matrix rows, (second matrix | power | target domain of
+            // convert_to)[, domain of the second matrix, of the same kind (GF(q))]]
             use sympy_extras_core::matrices::domainmatrix::DomainMatrix;
-            use sympy_extras_core::polys::domains::{QQ, ZZ};
+            use sympy_extras_core::polys::domains::{Domain, FiniteField, QQ, ZZ};
             let wrong = || pyo3::exceptions::PyTypeError::new_err("wrong arguments");
             if a.len() < 3 {
                 return Err(wrong());
@@ -3497,19 +3498,75 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     })
                     .collect()
             };
+            let prime_field = |name: &str| -> PyResult<FiniteField> {
+                let p: u64 = name
+                    .strip_prefix("GF(")
+                    .and_then(|s| s.strip_suffix(')'))
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(wrong)?;
+                FiniteField::new(p).map_err(e)
+            };
+            if op == "convert_to" && a.len() == 4 {
+                // the matrix over the domain named by the last argument, as Tuple(Symbol(repr), rows)
+                fn shown<K: Domain>(m: &DomainMatrix<K>) -> sympy_extras_core::error::PolyResult<Basic> {
+                    let rows: Vec<Basic> = m
+                        .rows
+                        .iter()
+                        .map(|r| {
+                            let entries: Vec<Basic> = r
+                                .iter()
+                                .map(|v| m.domain.to_expr(v))
+                                .collect::<sympy_extras_core::error::PolyResult<_>>()?;
+                            Ok(Basic::new(Head::Tuple, entries))
+                        })
+                        .collect::<sympy_extras_core::error::PolyResult<_>>()?;
+                    Ok(Basic::new(
+                        Head::Tuple,
+                        vec![
+                            sympy_extras_core::core::Symbol::new(&m.to_str(), &[]).0,
+                            Basic::new(Head::Tuple, rows),
+                        ],
+                    ))
+                }
+                let rational = DomainMatrix::new(
+                    rats(&a[2])?,
+                    QQ,
+                    Some(a[2].args().first().map_or(0, |r| r.args().len())),
+                )
+                .map_err(e)?;
+                let target: String = a[3].to_string();
+                let converted = match (a[0].to_string().as_str(), target.as_str()) {
+                    ("ZZ", t) => {
+                        let integral = rational.convert_to(&ZZ).map_err(e)?;
+                        match t {
+                            "ZZ" => shown(&integral.convert_to(&ZZ).map_err(e)?),
+                            "QQ" => shown(&integral.convert_to(&QQ).map_err(e)?),
+                            _ => shown(&integral.convert_to(&prime_field(t)?).map_err(e)?),
+                        }
+                    }
+                    ("QQ", "ZZ") => shown(&rational.convert_to(&ZZ).map_err(e)?),
+                    ("QQ", "QQ") => shown(&rational.convert_to(&QQ).map_err(e)?),
+                    ("QQ", t) => shown(&rational.convert_to(&prime_field(t)?).map_err(e)?),
+                    _ => return Err(wrong()),
+                };
+                return to_python(py, &converted.map_err(e)?);
+            }
             macro_rules! run {
-                ($k:expr, $to:expr, $from:expr) => {{
+                ($k:expr, $second:expr, $to:expr, $from:expr) => {{
                     let k = $k;
+                    let second = $second;
                     let to_elem = $to;
                     let from_elem = $from;
-                    let build = |m: &Basic| -> PyResult<DomainMatrix<_>> {
+                    let build_over = |m: &Basic, k: &_| -> PyResult<DomainMatrix<_>> {
                         let rows = rats(m)?
                             .into_iter()
                             .map(|r| r.iter().map(&to_elem).collect::<PyResult<Vec<_>>>())
                             .collect::<PyResult<Vec<_>>>()?;
                         let width: Option<usize> = if rows.is_empty() { Some(0) } else { None };
-                        DomainMatrix::new(rows, k.clone(), width).map_err(e)
+                        DomainMatrix::new(rows, Clone::clone(k), width).map_err(e)
                     };
+                    // (the second matrix, over its own domain)
+                    let build = |m: &Basic| build_over(m, &second);
                     let encode = |m: &DomainMatrix<_>| -> Basic {
                         tuple(
                             m.rows
@@ -3519,7 +3576,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         )
                     };
                     let ints = |v: &[usize]| tuple(v.iter().map(|i| Basic::integer((*i as i64).into())).collect());
-                    let m = build(&a[2])?;
+                    let m = build_over(&a[2], &k)?;
                     match op.as_str() {
                         "det" => from_elem(&m.det().map_err(e)?),
                         "rank" => Basic::integer((m.rank().map_err(e)? as i64).into()),
@@ -3547,12 +3604,14 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         "adjugate" => encode(&m.adjugate().map_err(e)?),
                         "transpose" => encode(&m.transpose()),
                         "repr" => sympy_extras_core::core::Symbol::new(&m.to_str(), &[]).0,
-                        "solve_den" if a.len() == 4 => match m.solve_den(&build(&a[3])?).map_err(e)? {
+                        "solve_den" if a.len() >= 4 => match m.solve_den(&build(&a[3])?).map_err(e)? {
                             None => tuple(Vec::new()),
                             Some((x, d)) => tuple(vec![encode(&x), from_elem(&d)]),
                         },
-                        "mul" if a.len() == 4 => encode(&m.mul(&build(&a[3])?).map_err(e)?),
-                        "add" if a.len() == 4 => encode(&m.add(&build(&a[3])?).map_err(e)?),
+                        "mul" if a.len() >= 4 => encode(&m.mul(&build(&a[3])?).map_err(e)?),
+                        "add" if a.len() >= 4 => encode(&m.add(&build(&a[3])?).map_err(e)?),
+                        "sub" if a.len() >= 4 => encode(&m.sub(&build(&a[3])?).map_err(e)?),
+                        "hstack" if a.len() >= 4 => encode(&m.hstack(&build(&a[3])?).map_err(e)?),
                         "pow" if a.len() == 4 => {
                             let n: i64 = a[3]
                                 .as_rational()
@@ -3567,6 +3626,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             match a[0].to_string().as_str() {
                 "ZZ" => run!(
                     ZZ,
+                    ZZ,
                     |v: &sympy_extras_core::numbers::Rat| -> PyResult<sympy_extras_core::numbers::Int> {
                         if v.is_int() {
                             Ok(v.numerator().clone())
@@ -3578,12 +3638,28 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 ),
                 "QQ" => run!(
                     QQ,
+                    QQ,
                     |v: &sympy_extras_core::numbers::Rat| -> PyResult<sympy_extras_core::numbers::Rat> {
                         Ok(v.clone())
                     },
                     |v: &sympy_extras_core::numbers::Rat| Basic::from_rational(v.clone())
                 ),
-                _ => return Err(wrong()),
+                name => {
+                    let k: FiniteField = prime_field(name)?;
+                    let second: FiniteField = match a.get(4) {
+                        Some(other) => prime_field(&other.to_string())?,
+                        None => k,
+                    };
+                    run!(
+                        k,
+                        second,
+                        // (the residues)
+                        |v: &sympy_extras_core::numbers::Rat| -> PyResult<u64> {
+                            u64::try_from(v.numerator()).map_err(|_| wrong())
+                        },
+                        |v: &u64| Basic::integer(sympy_extras_core::numbers::Int::from(*v))
+                    )
+                }
             }
         }
         "polynomial_abstraction" => {
@@ -5510,6 +5586,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "matrix_power" => sympy_extras_core::matrices::functions::matrix_power(&m(&a[1])?, &a[2])
                     .map_err(e)?
                     .as_tuple(),
+                "float_guard_digits" => {
+                    n(sympy_extras_core::matrices::functions::float_guard_digits(&m(&a[1])?).map_err(e)?)
+                }
                 "pencil_polynomial" => {
                     sympy_extras_core::matrices::pencils::pencil_polynomial(&m(&a[1])?, &m(&a[2])?, &a[3]).map_err(e)?
                 }
@@ -6474,6 +6553,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "collect" => {
             // op (collect, collect_dict, rcollect), e, Tuple(syms), exact (true, false or the symbol None)
+            // [, distribute_order_term (true by default)]
             use sympy_extras_core::simplify::radsimp as rs;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let exact = match a.get(3).map(|b| b.head()) {
@@ -6481,10 +6561,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 Some(Head::BooleanFalse) => Some(false),
                 _ => None,
             };
+            let distribute: bool = !matches!(a.get(4).map(|b| b.head()), Some(Head::BooleanFalse));
             match a[0].to_string().as_str() {
-                "collect" => rs::collect(&a[1], a[2].args(), None, exact).map_err(e)?,
+                "collect" => rs::collect_with(&a[1], a[2].args(), None, exact, distribute).map_err(e)?,
                 "collect_dict" => {
-                    let d = rs::collect_dict(&a[1], a[2].args(), None, exact).map_err(e)?;
+                    let d = rs::collect_dict_with(&a[1], a[2].args(), None, exact, distribute).map_err(e)?;
                     tuple(d.into_iter().map(|(k, v)| tuple(vec![k, v])).collect())
                 }
                 "rcollect" => rs::rcollect(&a[1], a[2].args()).map_err(e)?,
@@ -7803,7 +7884,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
             t(out)
         }
-        "puiseux_field_from_polynomial" | "puiseux_field_of" | "puiseux_adjoin_root" | "puiseux_factor_over" => {
+        "puiseux_field_from_polynomial"
+        | "puiseux_field_of"
+        | "puiseux_adjoin_root"
+        | "puiseux_factor_over"
+        | "algebraic_convert" => {
             // a field travels as (Tuple(minpoly), alpha), a number as Tuple(coordinates)
             use sympy_extras_core::numbers::Rat;
             use sympy_extras_core::polys::domains::AlgebraicField;
@@ -7830,6 +7915,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             };
             match name {
                 "puiseux_field_from_polynomial" => field(&px::field_from_polynomial(&rats(&a[0])?).map_err(e)?),
+                // (field, field k0, number of k0): the image (`AlgebraicField.convert`)
+                "algebraic_convert" => {
+                    use sympy_extras_core::polys::domains::ConvertFrom;
+                    let k = field_from(&a[0], &a[1])?;
+                    let k0 = field_from(&a[2], &a[3])?;
+                    number(&k.convert(&rats(&a[4])?, &k0).map_err(e)?)
+                }
                 "puiseux_field_of" => {
                     let (k, c) = px::field_of(&a[0]).map_err(e)?;
                     t(vec![field(&k), number(&c)])

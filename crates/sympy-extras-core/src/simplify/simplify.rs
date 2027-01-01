@@ -763,10 +763,7 @@ fn hide_operations(e: &Basic, bound: &[Basic], rule: &mut OrderedMap<Basic, Basi
     if is_operation(e) {
         if !rule.contains(e) && !e.free_symbols().iter().any(|s| bound.contains(s)) {
             let commutative: bool = is_true(e, Predicate::commutative);
-            rule.set(
-                e.clone(),
-                Dummy::new("d", &[(Predicate::commutative, commutative)]).0,
-            );
+            rule.set(e.clone(), Dummy::new("d", &[(Predicate::commutative, commutative)]).0);
         }
         return;
     }
@@ -1111,7 +1108,13 @@ pub fn sum_simplify(s: &Basic, o: &Options) -> PolyResult<Basic> {
         // (sympy/sympy#32180 SW2)
         let parts: Vec<Basic> = factors
             .iter()
-            .map(|f| if is_sum(f) { sum_eval_simplify(f, o) } else { Ok(f.clone()) })
+            .map(|f| {
+                if is_sum(f) {
+                    sum_eval_simplify(f, o)
+                } else {
+                    Ok(f.clone())
+                }
+            })
             .collect::<PolyResult<_>>()?;
         s_t.push(mul(&parts)?);
     }

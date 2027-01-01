@@ -184,10 +184,7 @@ fn norm_at(component: &ExprMatrix, symbol: &Basic, value: (f64, f64)) -> PolyRes
             let mut number: (f64, f64) = (0.0, 0.0);
             for c in &cs {
                 let Some(coefficient) = crate::numeric::reliable_complex(c, 20, &[]) else {
-                    return Err(PolyError::Value(format!(
-                        "no numerical value of the coefficient {}",
-                        c
-                    )));
+                    return Err(PolyError::Value(format!("no numerical value of the coefficient {}", c)));
                 };
                 number = (
                     number.0 * value.0 - number.1 * value.1 + coefficient.0,

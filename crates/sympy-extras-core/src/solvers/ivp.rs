@@ -576,9 +576,8 @@ fn at_point(e: &Basic, x: &Basic, point: &Basic) -> PolyResult<Option<Basic>> {
     }
     let value: Basic = integrals_at(&replaced_at_point(e, &there)?)?;
     // (0**k is 0, 1 or undefined, by the sign of re(k): no value)
-    let power_of_zero = |n: &Basic| {
-        n.is_pow() && n.args()[0] == Basic::zero() && !crate::core::assumptions::is_number(&n.args()[1])
-    };
+    let power_of_zero =
+        |n: &Basic| n.is_pow() && n.args()[0] == Basic::zero() && !crate::core::assumptions::is_number(&n.args()[1]);
     if value.preorder().iter().any(power_of_zero) {
         return Ok(None);
     }
@@ -3684,10 +3683,8 @@ fn analytic_branches(
     let mut out: Vec<Basic> = Vec::new();
     for s in found {
         let rhs: &Basic = &s.args()[1];
-        let plain: bool = s.args()[0] == *y
-            && crate::core::expr::is_expr(rhs)
-            && !is_piecewise(rhs)
-            && !has_parameter(rhs, &x);
+        let plain: bool =
+            s.args()[0] == *y && crate::core::expr::is_expr(rhs) && !is_piecewise(rhs) && !has_parameter(rhs, &x);
         let branches: Option<Vec<Basic>> = if plain { branches_at(rhs, &x, &points)? } else { None };
         let Some(branches) = branches else {
             out.push(s);
@@ -3703,9 +3700,7 @@ fn analytic_branches(
                     break;
                 }
             }
-            if !satisfied
-                || crate::solvers::ode::check_ode_solution(ode, &candidate, y, seconds, true)? != Some(true)
-            {
+            if !satisfied || crate::solvers::ode::check_ode_solution(ode, &candidate, y, seconds, true)? != Some(true) {
                 continue;
             }
             checked = true;
@@ -3863,10 +3858,7 @@ fn data_cases(
     // 1/(1/c - x), and 0 at c = 0)
     let (with_data, plain): (Vec<Basic>, Vec<Basic>) = plain.into_iter().partition(|s| {
         let rhs: &Basic = &s.args()[1];
-        s.args()[0] == *y
-            && crate::core::expr::is_expr(rhs)
-            && !is_piecewise(rhs)
-            && data.iter().any(|d| rhs.has(d))
+        s.args()[0] == *y && crate::core::expr::is_expr(rhs) && !is_piecewise(rhs) && data.iter().any(|d| rhs.has(d))
     });
     groups.extend(with_data.iter().map(|s| Group {
         pairs: vec![(s.args()[1].clone(), true_())],

@@ -10,8 +10,9 @@ use crate::core::expr::{as_coeff_mul, as_powers_dict, factors_of, is_false, is_t
 use crate::error::{PolyError, PolyResult};
 
 use super::fu::{
-    apply_greedy, first_min, fu, fu_measure, has_function, hyper_as_trig, l_count, noncommutative_node, rule, tr1, tr10, tr10i, tr11, tr111,
-    tr11_half, tr12, tr14, tr15, tr16, tr2, tr22, tr2i, tr3, tr5, tr6, tr8, tr_morrie, Tree, HYPER, TRIG,
+    apply_greedy, first_min, fu, fu_measure, has_function, hyper_as_trig, l_count, noncommutative_node, rule, tr1,
+    tr10, tr10i, tr11, tr111, tr11_half, tr12, tr14, tr15, tr16, tr2, tr22, tr2i, tr3, tr5, tr6, tr8, tr_morrie, Tree,
+    HYPER, TRIG,
 };
 
 type R = PolyResult<Basic>;
@@ -188,7 +189,11 @@ fn on_expressions(f: &dyn Fn(&Basic) -> R, b: &Basic) -> R {
     if b.args().is_empty() {
         return Ok(b.clone());
     }
-    let args: Vec<Basic> = b.args().iter().map(|a| on_expressions(f, a)).collect::<PolyResult<_>>()?;
+    let args: Vec<Basic> = b
+        .args()
+        .iter()
+        .map(|a| on_expressions(f, a))
+        .collect::<PolyResult<_>>()?;
     crate::core::function::rebuild_evaluated(b, args)
 }
 

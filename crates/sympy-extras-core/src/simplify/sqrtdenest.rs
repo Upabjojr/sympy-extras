@@ -204,11 +204,7 @@ fn sorted_args(e: &Basic) -> Vec<Basic> {
 /// `|r|*I**q`; `sqrt(r**2)` is `r` for `q` 0 or 1 (mod 4), `-r` for 2 or 3
 /// (`_square_root_sign`).
 fn square_root_sign(r: &Basic) -> Option<Basic> {
-    let factors: Vec<Basic> = if r.is_mul() {
-        r.args().to_vec()
-    } else {
-        vec![r.clone()]
-    };
+    let factors: Vec<Basic> = if r.is_mul() { r.args().to_vec() } else { vec![r.clone()] };
     let is_i = |f: &Basic| matches!(f.head(), Head::ImaginaryUnit);
     let half: Basic = Basic::half();
     if factors.len() == 1 && (is_i(&factors[0]) || (factors[0].is_pow() && factors[0].args()[1] == half)) {

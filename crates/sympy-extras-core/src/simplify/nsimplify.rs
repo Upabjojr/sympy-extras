@@ -462,7 +462,8 @@ pub fn nsimplify(
             // 10**15, is no fraction: Rational(-1, 0) raised
             // ZeroDivisionError on nsimplify(exp(300)), where SymPy keeps the
             // number)
-            if let Some(rat) = crate::identification::pslq(&[xv.clone(), one], digits, 1000, 100).filter(|rat| rat[0] != 0)
+            if let Some(rat) =
+                crate::identification::pslq(&[xv.clone(), one], digits, 1000, 100).filter(|rat| rat[0] != 0)
             {
                 let (a, b) = (rat[0], rat[1]);
                 let fraction: Basic = if a != 1 && a != -1 {

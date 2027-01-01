@@ -21,11 +21,11 @@ use std::collections::HashMap;
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::function::xreplace_evaluated;
 use crate::core::expr::{
     as_base_exp, as_coeff_mul, as_numer_denom, as_powers_dict, factors_of, is, is_integer_class, is_true,
 };
 use crate::core::exprtools::ExprFactors;
+use crate::core::function::xreplace_evaluated;
 use crate::core::sorting::ordered;
 use crate::error::{PolyError, PolyResult};
 use crate::functions::elementary::hyperbolic::{cosh, coth, csch, sech, sinh, tanh};
@@ -236,7 +236,8 @@ pub(crate) fn noncommutative_node(rule: &dyn Fn(&Basic) -> R, e: &Basic) -> R {
 
 /// (`_noncommutative_mul`)
 fn noncommutative_mul(rule: &dyn Fn(&Basic) -> R, e: &Basic) -> R {
-    let (noncommutative, commutative): (Vec<Basic>, Vec<Basic>) = factors_of(e).into_iter().partition(is_noncommutative);
+    let (noncommutative, commutative): (Vec<Basic>, Vec<Basic>) =
+        factors_of(e).into_iter().partition(is_noncommutative);
     let mut runs: Vec<(Option<Basic>, Vec<Basic>)> = Vec::new();
     for f in noncommutative {
         let mut symbols: Vec<Basic> = noncommutative_symbols(&f);
@@ -298,12 +299,20 @@ fn noncommutative_add(rule: &dyn Fn(&Basic) -> R, e: &Basic) -> R {
     }
     for (_, terms) in by_symbol {
         let group: Basic = add(&terms)?;
-        let new: Option<Basic> = if terms.len() > 1 { commuting(rule, &group)? } else { None };
+        let new: Option<Basic> = if terms.len() > 1 {
+            commuting(rule, &group)?
+        } else {
+            None
+        };
         out.push(new.unwrap_or(group));
     }
     for (part, coefficients) in by_part {
         let total: Basic = add(&coefficients)?;
-        let new_total: Basic = if coefficients.len() > 1 { rule(&total)? } else { total.clone() };
+        let new_total: Basic = if coefficients.len() > 1 {
+            rule(&total)?
+        } else {
+            total.clone()
+        };
         if new_total != total {
             out.push(mul2(&new_total, &part)?);
         } else {

@@ -456,6 +456,10 @@ fn call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult<Obj<'py
             return list(py, &[a, b]);
         }
         "normal" => methods::normal(&node(0)?).map_err(err)?,
+        "as_numer_denom" => {
+            let (numerator, denominator) = rc::expr::as_numer_denom(&node(0)?).map_err(err)?;
+            return list(py, &[numerator, denominator]);
+        }
         "floor_div" => methods::floor_div(&node(0)?, &node(1)?).map_err(err)?,
         "coeff" => methods::coeff_of_power(&node(0)?, &node(1)?, get(2)?.extract()?, flag(3)?).map_err(err)?,
         "as_terms" => {

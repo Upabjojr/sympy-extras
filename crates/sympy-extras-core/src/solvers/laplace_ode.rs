@@ -899,7 +899,9 @@ pub fn dsolve_laplace_system(
     let cased: Vec<Basic> = parameter_cases(values, &es, ics, &t, &constants, &|at, at_ics| {
         Ok(dsolve_laplace_system(at, functions, at_ics)?.and_then(|found| values_of(&found)))
     })?;
-    Ok(Some(functions.iter().zip(&cased).map(|(f, value)| eq(f, value)).collect()))
+    Ok(Some(
+        functions.iter().zip(&cased).map(|(f, value)| eq(f, value)).collect(),
+    ))
 }
 
 #[cfg(test)]
