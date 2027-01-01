@@ -141,6 +141,7 @@ function (see AGENTS.md).
 | [The gcd of one polynomial](#the-gcd-of-one-polynomial) | `gcd(a, a)` | none |
 | [Counting the real roots in an empty interval](#counting-the-real-roots-in-an-empty-interval) | 0 | none |
 | [The form of a root of a composite polynomial](#the-form-of-a-root-of-a-composite-polynomial) | the form `rootof` gives for its irreducible factor | none |
+| [Roots of polynomials with algebraic coefficients](#roots-of-polynomials-with-algebraic-coefficients) | `CRootOf(f, k)`, `rootof`, `all_roots` accept `CRootOf`, radicals and `I` in `f`: SymPy's order of `Poly(f, extension=True).all_roots()`, the root written as a root of the norm, decided exactly (SymPy's `CRootOf` refuses `f`) | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 | [Logarithmic parts of algebraic integrals](#logarithmic-parts-of-algebraic-integrals) | a `RootSum` over residues of degree three or more without short radicals; explicit and real otherwise | `rootsum=True` / `rootsum=False` |
 | [Indefinite elliptic integrals by interval](#indefinite-elliptic-integrals-by-interval) | a `Piecewise` by interval where the radicand is positive, the amplitude increasing on it; the third kind in real form where its pole may be a removable point | none |
@@ -6648,13 +6649,16 @@ functions which are not algebraic numbers (`pi`, `E`, `sin(1)`, `exp(y)`,
 (`ZZ[pi]`, `QQ(exp(y))`); an algebraic number (`sqrt(2)`, a `CRootOf`), or
 two generators which share a symbol (`y` and `sin(y)`), give the domain
 `EX`, whose elements are expressions. Over `EX` an element is zero when its
-normal form (`cancel`, then the products expanded) is zero: a relation
-which that does not see, such as the minimal polynomial of a `CRootOf`, is
-not used, and the gcd, the division and the degree are those of SymPy's
-`EX`. The alternative, the number field of the algebraic coefficients
-(SymPy's `extension=True`), has exact zero tests and is what the functions
-`gcd`, `lcm` and `resultant` use first when the coefficients are algebraic
-numbers; `factor` over `EX` leaves the polynomial as it is, as SymPy does.
+normal form (`cancel`, then the products expanded) is zero, or, for a
+number with `CRootOf` nodes whose `is_zero` is undecided, when its algebraic
+number is zero, decided exactly (`r**3 - r - 1` for a root `r` of `y**3 - y -
+1`, which SymPy's `is_zero` finds through the minimal polynomial): the gcd,
+the division and the degree are those of SymPy's `EX`. The alternative, the
+number field of the algebraic coefficients (SymPy's `extension=True`, a
+`CRootOf` among them: `QQ<CRootOf(y**3 - y - 1, 0)>`), has exact arithmetic
+and is what the functions `gcd`, `lcm` and `resultant` use first when the
+coefficients are algebraic numbers; `factor` over `EX` leaves the polynomial
+as it is, as SymPy does.
 `roots` of a polynomial over `EX` or over a domain such as `ZZ[pi]` uses the
 formulas over `EX` (the number field of algebraic coefficients, simplified
 roots) first, as before these domains were ported, and the composite
@@ -6668,6 +6672,13 @@ E)*(1 + E + exp(2))/2`.
 (Poly(x - pi, x, domain='ZZ[pi]'), Poly(x**2 - sqrt(2), x, domain='EX'))
 >>> Poly(x**2 - 2, x, domain='EX').gcd(Poly(x - sqrt(2), x))
 Poly(x - sqrt(2), x, domain='EX')
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.polys.complexrootof import CRootOf
+>>> r = CRootOf(Symbol('y')**3 - Symbol('y') - 1, 0)
+>>> Poly(x**3 - x - 1, x).gcd(Poly(x - r, x))
+Poly(x - CRootOf(y**3 - y - 1, 0), x, domain='EX')
+>>> Poly(x**2 - r, x, extension=True).domain
+QQ<CRootOf(y**3 - y - 1, 0)>
 
 ```
 
@@ -6826,6 +6837,43 @@ the factor as it is, so that the same root had two forms:
 4*CRootOf(x**4 - 2*x**2 + 5, 0)
 >>> rootof(x**4 - 32*x**2 + 1280, 0)
 4*CRootOf(x**4 - 2*x**2 + 5, 0)
+
+```
+
+### Roots of polynomials with algebraic coefficients
+
+The coefficients of the polynomial of `CRootOf(f, k)`, `rootof`,
+`all_roots`, `real_roots` and `root_count` may be algebraic numbers written
+with `CRootOf` nodes, radicals and `I`. SymPy's `CRootOf` refuses them
+(`CRootOf is not supported over EX`), while its `Poly(f, x,
+extension=True).all_roots()` lists them; that list gives the order of the
+roots here: the roots of the norm of `f` (SymPy's `lift`, the resultant with
+the minimal polynomial of the generator of the field of the coefficients,
+whose roots are those of `f` and of its conjugates) in their order, each
+root of `f` at its first place, repeated as its multiplicity in `f`. The
+root is written as `rootof` writes a root of the norm (rational
+coefficients: `CRootOf(x**6 - x**2 - 1, 1)` below), in radicals for a
+quadratic factor or a binomial of the norm with `radicals=True`. Which roots
+of the norm are roots of `f` is decided exactly: a square-free factor `q` of
+`f` and an irreducible factor `g` of the norm have `deg gcd(q, g)` common
+roots (the gcd over the field), and the other roots of `g` are excluded by
+the value of the gcd on their isolating regions in rational interval
+arithmetic, a proof; SymPy evaluates `q` numerically at the roots of the
+norm (`which_all_roots`). The node `CRootOf(f, k)` keeps `f` as it is
+(`coefficients` is then empty, `ground_coefficients` has them), its value is
+that root, and `to_sympy` converts it to SymPy's `CRootOf` of the minimal
+polynomial of the root. A coefficient which is no algebraic number (`pi`, a
+float, a parameter) is still refused (`NotImplementedError`).
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.polys.complexrootof import CRootOf, all_roots, rootof
+>>> x, y = symbols('x y')
+>>> r = CRootOf(y**3 - y - 1, 0)
+>>> all_roots(x**2 - r), rootof(x**2 - r, 1)
+([CRootOf(x**6 - x**2 - 1, 0), CRootOf(x**6 - x**2 - 1, 1)], CRootOf(x**6 - x**2 - 1, 1))
+>>> CRootOf(x**2 - r, 1).is_positive, all_roots((x - 1)*(x**2 - r)**2)
+(True, [CRootOf(x**6 - x**2 - 1, 0), CRootOf(x**6 - x**2 - 1, 0), 1, CRootOf(x**6 - x**2 - 1, 1), CRootOf(x**6 - x**2 - 1, 1)])
 
 ```
 

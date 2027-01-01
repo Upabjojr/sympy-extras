@@ -64,6 +64,39 @@ remove public functions. Breaking changes are listed here when they happen.
   (`sympy_extras.polys.divisioncases`): the cases of the parameters where a
   leading coefficient vanishes; generic answers by default, as SymPy's
   (docs/conventions.md, "Polynomial division is generic").
+### Added (noon round, task PR)
+
+- Polynomials with `CRootOf` coefficients. `CRootOf(f, k)`, `rootof`,
+  `all_roots`, `real_roots` and `root_count` take polynomials whose
+  coefficients are algebraic numbers written with `CRootOf` nodes, radicals
+  and `I` (the three refusals "CRootOf is not supported over EX" are gone;
+  SymPy's `CRootOf` still refuses them): the roots in the order of SymPy's
+  `Poly(f, extension=True).all_roots()`, written as roots of the norm of
+  `f`, the roots of the norm which are roots of `f` selected exactly (a gcd
+  over the number field and rational interval arithmetic), where SymPy
+  evaluates numerically. `all_roots(x**2 - CRootOf(y**3 - y - 1, 0))` is
+  `[CRootOf(x**6 - x**2 - 1, 0), CRootOf(x**6 - x**2 - 1, 1)]`.
+- `CRootOf` nodes are algebraic atoms of the number fields of `extension=`:
+  `Poly(x**2 - r, x, extension=True)` is over `QQ<CRootOf(y**3 - y - 1,
+  0)>` (an `AlgebraicField` whose generator is the node, exact arithmetic),
+  and `factor`, `gcd`, `lcm`, `cancel`, `sqf_list`, `resultant` and `roots`
+  work over it (`factor(x**3 - x - 1, extension=r)` splits off `x - r`).
+
+### Fixed (noon round, task PR)
+
+- Over `EX`, a number with `CRootOf` nodes which is zero without being
+  written 0 is zero (decided exactly): `Poly(x**3 - x - 1, x).gcd(Poly(x -
+  r, x))` was `1` for a root `r` of `y**3 - y - 1`, the division left the
+  remainder `r**3 - r - 1`, and `Poly(r**3 - r - 1 + x, x)` kept that
+  constant term.
+- `expand(CRootOf(...), complex=True)` raised `ValueError` (SymPy:
+  `PolynomialError`), so that `roots(x**3 - r, x)` failed: the polynomial of
+  the node is bound, the node is kept.
+- `roots` skips a leading coefficient which is a hidden zero:
+  `roots((r**3 - r - 1)*x**2 + x - 1, x)` was `{nan: 2}`, now `{1: 1}`.
+- `dup_resultant` over a field (`QQ`) uses remainders: its pseudo-remainders
+  grew exponentially, so that a norm in a number field of degree 15 took
+  minutes (now a millisecond).
 
 ### Changed (definite_integral defaults, decided 2027-01-01)
 

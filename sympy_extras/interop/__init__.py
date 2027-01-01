@@ -656,6 +656,11 @@ def _to_sympy(e: Basic, evaluate: bool) -> SymPyBasic:
         return sympy_indexed_root(e)
     from sympy_extras.polys.complexrootof import ComplexRootOf
     if isinstance(e, ComplexRootOf):
+        if not e.has_rational_coefficients:
+            # SymPy's CRootOf refuses algebraic coefficients: the root of
+            # its minimal polynomial, the same number
+            minimal, index = e.polynomial_root()
+            return sympy.CRootOf(_sympy_expr(to_sympy(minimal.as_expr())), _sympy_expr(to_sympy(e.variable)), index)
         # SymPy's constructor on the stored polynomial and index (the
         # canonical node of an irreducible factor gives the same node)
         return sympy.CRootOf(_sympy_expr(to_sympy(e.expr)), _sympy_expr(to_sympy(e.variable)), e.index)

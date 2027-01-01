@@ -61,7 +61,7 @@ from sympy_extras.core.evalf import evalf
 from sympy_extras.core.expr import Expr, as_expr, to_expr
 from sympy_extras.core.function import expand
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import I, Integer, Rational
+from sympy_extras.core.numbers import I, Integer, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.sorting import ordered
 from sympy_extras.core.symbol import Symbol
@@ -88,11 +88,21 @@ _MAX_FIELD_DEGREE: Final[int] = 64
 
 
 def _is_atom(e: Basic) -> bool:
-    """``I`` or a radical ``r**(p/q)`` of a rational number."""
+    """``I``, a radical ``r**(p/q)`` of a rational number or a
+    :class:`~sympy_extras.polys.complexrootof.ComplexRootOf` node."""
     if e == I:
         return True
-    return isinstance(e, Pow) and isinstance(e.base, Rational) and isinstance(e.exp, Rational) \
-        and not isinstance(e.exp, Integer)
+    if isinstance(e, Pow):
+        return isinstance(e.base, Rational) and isinstance(e.exp, Rational) and not isinstance(e.exp, Integer)
+    return _is_root(e)
+
+
+def _is_root(e: Basic) -> bool:
+    """Whether ``e`` is a :class:`~sympy_extras.polys.complexrootof.ComplexRootOf`
+    node: an algebraic atom whose value is exact (its minimal polynomial
+    and isolating region), never evaluated numerically."""
+    from .complexrootof import ComplexRootOf
+    return isinstance(e, ComplexRootOf)
 
 
 def _atom_of(e: Pow) -> Expr:
@@ -105,14 +115,17 @@ def _atom_of(e: Pow) -> Expr:
 
 
 def algebraic_atoms(e: Expr) -> list[Expr]:
-    """The algebraic atoms of ``e`` (``I`` and the radicals of rational
-    numbers, as ``r**(1/q)``), sorted.
+    """The algebraic atoms of ``e`` (``I``, the radicals of rational
+    numbers, as ``r**(1/q)``, and the ``CRootOf`` nodes), sorted.
 
     >>> from sympy_extras.core import Symbol, I, sqrt, Integer
+    >>> from sympy_extras.polys.complexrootof import ComplexRootOf
     >>> from sympy_extras.polys.numberfieldpolys import algebraic_atoms
-    >>> x = Symbol('x')
+    >>> x, y = Symbol('x'), Symbol('y')
     >>> algebraic_atoms(x**2 + I*sqrt(Integer(2))*x + 3**Rational(2, 3))
     [I, sqrt(2), 3**(1/3)]
+    >>> algebraic_atoms(x**2 - ComplexRootOf(y**3 - y - 1, 0)*sqrt(Integer(2)))
+    [sqrt(2), CRootOf(y**3 - y - 1, 0)]
     """
     found: list[Expr] = []
     stack: list[Basic] = [e]
@@ -121,6 +134,11 @@ def algebraic_atoms(e: Expr) -> list[Expr]:
         if node == I:
             if I not in found:
                 found.append(I)
+            continue
+        if _is_root(node):
+            # an atom: the coefficients of its polynomial are not those of e
+            if isinstance(node, Expr) and node not in found:
+                found.append(node)
             continue
         if isinstance(node, Pow) and _is_atom(node):
             atom = _atom_of(node)
@@ -138,10 +156,14 @@ def extension_atoms(extension: Extension) -> list[Expr]:
     for a number which is not built from ``I`` and radicals of rationals;
     none for ``True``, whose atoms come from the coefficients.
 
-    >>> from sympy_extras.core import I, sqrt, Integer
+    >>> from sympy_extras.core import I, sqrt, Integer, Symbol
+    >>> from sympy_extras.polys.complexrootof import ComplexRootOf
     >>> from sympy_extras.polys.numberfieldpolys import extension_atoms
     >>> extension_atoms([sqrt(Integer(2)) + I, sqrt(Integer(3))*I])
     [I, sqrt(2), sqrt(3)*I]
+    >>> y = Symbol('y')
+    >>> extension_atoms(ComplexRootOf(y**3 - y - 1, 0)**2 + 1)
+    [CRootOf(y**3 - y - 1, 0)]
     """
     if extension is None or isinstance(extension, bool):
         return []
@@ -159,7 +181,8 @@ def extension_atoms(extension: Extension) -> list[Expr]:
             raise ValueError('the extension %s is not a number' % (item,))
         atoms = algebraic_atoms(item)
         if not atoms and not isinstance(item, Rational):
-            raise ValueError('the extension %s is not built from I and radicals of rational numbers' % (item,))
+            raise ValueError('the extension %s is not built from I, radicals of rational numbers and CRootOf'
+                             % (item,))
         if atoms and not _is_atom(item) and (_nested(item) or _generates_less(item, atoms)):
             # sqrt(3)*I, a cube root of unity, 2**(1/4)*(1 + I): QQ(item) is
             # smaller than the field of its atoms; sqrt(1 + sqrt(2)): it is
@@ -174,9 +197,12 @@ def extension_atoms(extension: Extension) -> list[Expr]:
 
 
 def _nested(e: Basic) -> bool:
-    """Whether ``e`` has a radical of a number which is not rational."""
+    """Whether ``e`` has a radical of a number which is not rational (not
+    looking inside a ``CRootOf`` node, whose polynomial is bound)."""
     if isinstance(e, Pow) and not isinstance(e.exp, Integer) and not isinstance(e.base, Rational):
         return True
+    if _is_root(e):
+        return False
     return any(_nested(a) for a in e.args)
 
 
@@ -229,7 +255,11 @@ def algebraic_value(e: Expr) -> Algebraic:
 
 def _value(atom: Expr) -> Algebraic:
     """The value of an atom, checked against its numerical value
-    (``ValueError`` otherwise)."""
+    (``ValueError`` otherwise); that of a ``CRootOf`` node is its exact
+    algebraic number."""
+    from .complexrootof import ComplexRootOf
+    if isinstance(atom, ComplexRootOf):
+        return atom.algebraic()
     value: Optional[Algebraic] = None
     if atom == I:
         value = Algebraic.imaginary_unit()
@@ -372,9 +402,41 @@ class NumberField:
         raise ValueError('%s is not an element of %s' % (e, K.name))
 
     def expr(self, a: list[Fraction]) -> Expr:
-        """The element ``a`` as an expression in the atoms."""
+        """The element ``a`` as an expression in the atoms (the powers of
+        a ``CRootOf`` atom reduced below the degree of its minimal
+        polynomial, as the core reduces those of ``sqrt(2)``)."""
         e = self.field.to_expr(a)
-        return e if len(self.atoms) == 1 else expand(e)
+        if len(self.atoms) == 1:
+            return e
+        e = expand(e)
+        for atom in self.atoms:
+            if _is_root(atom):
+                e = _reduced_powers(e, atom, _value(atom).minpoly)
+        return e
+
+
+def _reduced_powers(e: Expr, atom: Expr, minpoly: Sequence[int]) -> Expr:
+    """The expanded ``e`` with the powers of ``atom``, a root of the
+    irreducible ``minpoly`` (integers, highest degree first), reduced
+    below its degree."""
+    d = len(minpoly) - 1
+    terms = _decompose_with_gens(e, [atom])
+    coefficients: dict[int, Expr] = {m[0]: add(*cs) for m, cs in terms.items()}
+    if not coefficients or max(coefficients) < d:
+        return e
+    lead = Fraction(minpoly[0])
+    for k in range(max(coefficients), d - 1, -1):
+        c = coefficients.pop(k, None)
+        if c is None:
+            continue
+        # atom**k = -atom**(k - d) * sum_{j >= 1} (m_j/m_0) atom**(d - j)
+        for j in range(1, d + 1):
+            if minpoly[j]:
+                ratio = Fraction(-minpoly[j])/lead
+                shifted = k - j
+                coefficients[shifted] = add(coefficients.get(shifted, Integer(0)),
+                                            mul(number_from_fraction(ratio), c))
+    return expand(add(*[mul(c, pow(atom, Integer(k))) for k, c in coefficients.items()]))
 
 
 #: the number fields built by :func:`number_field`, by their atoms
@@ -479,6 +541,8 @@ def _nested_radicals(c: Expr) -> list[Expr]:
             atom = node if node.exp.p == 1 else Pow(node.base, Rational(1, node.exp.q))
             if atom not in found:
                 found.append(atom)
+            continue
+        if _is_root(node):
             continue
         stack.extend(node.args)
     return found
