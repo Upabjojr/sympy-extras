@@ -139,8 +139,9 @@ fn logarithm_of_positive(side: &Basic, x: &Basic) -> PolyResult<Option<(Basic, b
         }
         if f.is_pow() && f.args()[1].has(x) {
             let (base, exponent): (&Basic, &Basic) = (&f.args()[0], &f.args()[1]);
+            // (positive wherever the power is defined: Abs(x)**(1/x) is defined where x != 0 and Abs(x) > 0)
             if !is_true(base, Predicate::positive)
-                && defined_where(&f, &BTreeSet::from([x.clone()]))? != [gt(base, &Basic::zero())?]
+                && !defined_where(&f, &BTreeSet::from([x.clone()]))?.contains(&gt(base, &Basic::zero())?)
             {
                 return Ok(None);
             }

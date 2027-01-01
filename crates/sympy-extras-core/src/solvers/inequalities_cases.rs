@@ -23,13 +23,29 @@
 //! defined (no `floor`, `sign`, `acot`, which jumps at 0 though defined there), so
 //! the relation holds on a whole interval of the domain or nowhere on it, decided
 //! at one rational point. `atan(x) + atan(1/x) > 0` is `x > 0`.
+//!
+//! [`solve_by_disjuncts`] solves a disjunction disjunct by disjunct, the union
+//! intersected with the set where every side is defined.
+//!
+//! [`solve_by_conjuncts`] solves a conjunction which
+//! [`crate::assumptions::solve::solve`] leaves unsolved as a whole (`(exp(x) > x)
+//! & (exp(x) < 2)`, `(x > 0) & (sin(x) > 0)`) conjunct by conjunct: the conjuncts
+//! whose solutions are unions of intervals and points are intersected into a
+//! region, and the periodic ones are solved together over that region, tiled
+//! explicitly over a few periods or written with the residue `Mod(x, T)` on it. A
+//! conjunction holds where each conjunct holds (a conjunct which is not defined at
+//! a point is false there, as the whole formula is), so the intersection is exact.
+//! The disjuncts of the `Max`/`Min` cases go through it when `solve` leaves them, so
+//! that `Max(x, exp(x)) < 2` is `(-oo, log(2))` and `Min(x, sin(x)) > 0` is the
+//! positive part of the periodic set of `sin(x) > 0`.
 
 // the nodes are immutable: their cached facts do not change the order
 #![allow(clippy::mutable_key_type)]
 
-use std::collections::{BTreeSet, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::inequalities::{has_condition_set, solution_set, unsolved};
+use super::inequalities::{has_condition_set, solution_set_given, unsolved};
 use super::inequalities_integers::approximate;
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
@@ -39,7 +55,9 @@ use crate::core::relational::evaluate_relation;
 use crate::error::{PolyError, PolyResult};
 use crate::numbers::{numer, Int, Rat};
 use crate::sets::conditionset::condition_set;
-use crate::sets::sets::{contains, contains_node, finite_set, interval_parts, reals, union};
+use crate::sets::sets::{
+    as_relational, contains, contains_node, finite_set, intersection, interval_parts, is_subset, reals, union,
+};
 use crate::simplify::nsimplify::{f64_to_rat, limit_denominator};
 
 /// The most disjuncts solved (`_MAX_CASES`).
@@ -114,15 +132,182 @@ pub fn solve_by_cases_of_extrema(formula: &Basic, x: &Basic) -> PolyResult<Optio
     };
     let mut pieces: Vec<Basic> = Vec::new();
     for d in &found {
-        let Some(found) = solution_set(d, x, &reals())? else {
-            return Ok(None);
-        };
-        if has_condition_set(&found) && !periodic(&found) {
-            return Ok(None);
+        let mut found: Option<Basic> = explicit(d, x, &[])?;
+        if found.is_none() {
+            // (solve leaves (exp(x) > x) & (exp(x) < 2) as a ConditionSet of the first conjunct: conjunct by conjunct)
+            found = solve_by_conjuncts(d, x)?;
         }
+        let Some(found) = found else { return Ok(None) };
         pieces.push(found);
     }
     joined(&union(&pieces)?, x).map(Some)
+}
+
+/// The solutions by [`crate::assumptions::solve::solve`] when they are explicit
+/// (unions of intervals and points, periodic condition sets `Contains(Mod(x, T),
+/// S)`), `None` otherwise (`_explicit`).
+fn explicit(formula: &Basic, x: &Basic, assumptions: &[Basic]) -> PolyResult<Option<Basic>> {
+    Ok(solution_set_given(formula, x, assumptions, &reals())?
+        .filter(|found| !has_condition_set(found) || periodic(found)))
+}
+
+thread_local! {
+    /// The conjunctions being solved by [`solve_by_conjuncts`] (a periodic part solved
+    /// over the region of the others comes back to it through the hook of `solve`, with
+    /// the region among its facts) (`_ACTIVE`).
+    static ACTIVE: RefCell<HashSet<Basic>> = RefCell::new(HashSet::new());
+}
+
+/// A conjunction in [`ACTIVE`], taken out when dropped, by an error or an unwinding
+/// time limit too (the `try ... finally` of the Python).
+struct Active(Basic);
+
+impl Active {
+    /// `None` when the conjunction is being solved already.
+    fn enter(formula: &Basic) -> Option<Active> {
+        ACTIVE
+            .with(|active| active.borrow_mut().insert(formula.clone()))
+            .then(|| Active(formula.clone()))
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        ACTIVE.with(|active| active.borrow_mut().remove(&self.0));
+    }
+}
+
+/// The most conjuncts solved one by one (`_MAX_CONJUNCTS`).
+const MAX_CONJUNCTS: usize = 8;
+
+/// Whether `s` is a union of intervals and finite sets (`_plain`).
+fn plain(s: &Basic) -> bool {
+    match s.head() {
+        Head::EmptySet | Head::FiniteSet | Head::Interval | Head::Reals => true,
+        Head::Union => s.args().iter().all(plain),
+        _ => false,
+    }
+}
+
+/// The real solutions of a conjunction in one unknown, conjunct by conjunct: the
+/// conjuncts solved by unions of intervals and points are intersected into a
+/// region, the periodic ones solved together over it
+/// ([`crate::assumptions::solve::solve`] with the region as an assumption). `None`
+/// for another formula, with parameters, or when a conjunct is not solved.
+/// `(exp(x) > x) & (exp(x) < 2)` is `(-oo, log(2))`, `(x > -1) & (x < 7) & (sin(x) >
+/// 1/2)` is `(pi/6, 5*pi/6) | (13*pi/6, 7)` (`solve_by_conjuncts`).
+pub fn solve_by_conjuncts(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    if !matches!(formula.head(), Head::And)
+        || !formula.free_symbols().iter().eq([x])
+        || formula.args().len() > MAX_CONJUNCTS
+    {
+        return Ok(None);
+    }
+    let Some(_active) = Active::enter(formula) else {
+        return Ok(None);
+    };
+    let mut region: Basic = reals();
+    let mut conjuncts: Vec<Basic> = Vec::new();
+    let mut residues: Vec<Basic> = Vec::new();
+    for conjunct in formula.args() {
+        let Some(found) = explicit(conjunct, x, &[])? else {
+            return Ok(None);
+        };
+        if plain(&found) {
+            region = intersection(&[region, found])?;
+            if matches!(region.head(), Head::EmptySet) {
+                return Ok(Some(region));
+            }
+        } else if let Some(residue) = residue_condition(&found, x) {
+            conjuncts.push(conjunct.clone());
+            residues.push(residue);
+        } else {
+            // (an ImageSet of an equation, sets of other forms: left to solve)
+            return Ok(None);
+        }
+    }
+    if !plain(&region) {
+        return Ok(None);
+    }
+    if conjuncts.is_empty() {
+        return Ok(Some(region));
+    }
+    let given: Vec<Basic> = if region == reals() {
+        Vec::new()
+    } else {
+        vec![as_relational(&region, x)?]
+    };
+    if let Some(together) = explicit(&and_(&conjuncts), x, &given)? {
+        if within(&together, &region)? {
+            return Ok(Some(together));
+        }
+        return intersection(&[together, region]).map(Some);
+    }
+    // (periods which solve does not combine, 2*pi and 1: the conditions on the residues side by side)
+    condition_set(x, &and_(&residues), &region).map(Some)
+}
+
+/// The real solutions of a disjunction in one unknown, disjunct by disjunct, where
+/// [`crate::assumptions::solve::solve`] leaves a disjunct unsolved inside the union
+/// (`(x < 0) | (sin(x) > 1/2)`): the union of the solutions of the disjuncts, when
+/// they are all defined on the same set (so that the domain rules agree,
+/// docs/conventions.md, "A disjunction with an undefined part"). `None` for another
+/// formula, or when a disjunct is not solved (`solve_by_disjuncts`).
+pub fn solve_by_disjuncts(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    if !matches!(formula.head(), Head::Or)
+        || !formula.free_symbols().iter().eq([x])
+        || formula.args().len() > MAX_CONJUNCTS
+    {
+        return Ok(None);
+    }
+    let unknown: BTreeSet<Basic> = BTreeSet::from([x.clone()]);
+    let mut domains: Vec<HashSet<Basic>> = Vec::new();
+    for d in formula.args() {
+        let mut conditions: HashSet<Basic> = HashSet::new();
+        for relation in d.atoms(Some(&|a: &Basic| matches!(a.head(), Head::Relational(_)))) {
+            for side in relation.args() {
+                conditions.extend(super::domainrule::defined_where(side, &unknown)?);
+            }
+        }
+        domains.push(conditions);
+    }
+    if domains.iter().any(|c| *c != domains[0]) {
+        return Ok(None);
+    }
+    let mut parts: Vec<Basic> = Vec::new();
+    for d in formula.args() {
+        let Some(found) = explicit(d, x, &[])? else {
+            return Ok(None);
+        };
+        parts.push(found);
+    }
+    joined(&union(&parts)?, x).map(Some)
+}
+
+/// Whether `s` is known to lie in `region`: its intervals and points, and the base
+/// sets of its condition sets (`_within`).
+fn within(s: &Basic, region: &Basic) -> PolyResult<bool> {
+    if matches!(region.head(), Head::Reals) {
+        return Ok(true);
+    }
+    match s.head() {
+        Head::Union => {
+            for a in s.args() {
+                if !within(a, region)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Head::ConditionSet => within(&s.args()[2], region),
+        _ => Ok(is_subset(s, region)? == Some(true)),
+    }
+}
+
+/// The condition `Contains(Mod(x, T), S)` of a periodic set `ConditionSet(x,
+/// Contains(Mod(x, T), S), Reals)` (`_residue_condition`).
+fn residue_condition(s: &Basic, x: &Basic) -> Option<Basic> {
+    periodic_part(s, x).map(|_| s.args()[1].clone())
 }
 
 /// Whether every condition set of `s` is a periodic one, `Contains(Mod(x, T),

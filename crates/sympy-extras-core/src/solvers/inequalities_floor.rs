@@ -9,7 +9,9 @@
 //! floor(g(x))` the formula is a formula `F(n)` in an integer; its solutions
 //! over the integers are ranges `m1 <= n <= m2`, and the solutions in `x` are
 //! those of `m1 <= g(x) < m2 + 1`: `floor(x)**2 - 3*floor(x) + 2 <= 0` is `[1,
-//! 3)`, `floor(log(x)) = 0` is `[1, E)`.
+//! 3)`, `floor(log(x)) = 0` is `[1, E)`; for a periodic `g` the solutions are
+//! periodic, `floor(sin(x)) = 0` is `Contains(Mod(x, 2*pi), [0, pi/2) U (pi/2,
+//! pi])`.
 //!
 //! **Floors of linear arguments `p*x + q` (`p`, `q` rational), the unknown
 //! anywhere.** The points where one of the floors jumps, `x = (m - q)/p` for
@@ -26,9 +28,29 @@
 //! with the same ranges of `n` are put together, so that whole periods become
 //! intervals: `floor(x) >= 2` is `[2, oo)`, `floor(x) > x/2` is `[1, oo)`.
 //!
+//! **Slopes which are rational multiples of one real number** (`frac(pi*x)`,
+//! `Mod(x, pi)`, whose floor has the slope `1/pi`), the offsets rational: the
+//! formula in `t = |c|*x` has rational slopes, and its solutions are scaled back
+//! by `1/|c|`; a periodic part `Contains(Mod(t, P), S)` becomes `Contains(Mod(x,
+//! P/|c|), S/|c|)` (`Mod(c*x, P)` is `c*Mod(x, P/c)` for `c > 0`): `Mod(x, pi) < 1`
+//! is `Contains(Mod(x, pi), Interval.Ropen(0, 1))`.
+//!
+//! **One rounding function and real parameters**: a relation `c*floor(g(x)) + d op
+//! 0` with `c` a number and `d` free of `x` is `floor(g) op v`, and over the
+//! integers `floor(g) > v` is `floor(g) >= floor(v) + 1`, that is
+//! `g >= floor(v) + 1`; likewise `g >= ceiling(v)` for `>=`, `g < ceiling(v)` for
+//! `<`, `g < floor(v) + 1` for `<=`, `v` an integer and `v <= g < v + 1` for `==`
+//! (`ceiling` with the mirrored rules), solved by
+//! [`crate::assumptions::solve::solve`] with its cases on the parameters. `frac(x)
+//! op v` and `Mod(x, P) op v` are the residue `t` of `x` solved in `[0, P)` with the
+//! cases on the parameters, each case `Contains(Mod(x, P), T)`: `frac(x) < a` is
+//! `Contains(Mod(x, 1), Interval.Ropen(0, a))` for `0 < a < 1`, every real for
+//! `a >= 1` and none for `a <= 0`.
+//!
 //! The answer is exact: every step is an equivalence, and a cell whose formula
 //! is not solved, or whose solutions in `n` are neither ranges nor bounded,
-//! makes the whole refused (`None`). Parameters are not handled.
+//! makes the whole refused (`None`). Parameters are handled in a relation with one
+//! rounding function only.
 //!
 //! References: the decomposition of the line by the jumps of the floors is the
 //! method of the floor-function chapters of the competition literature (for
@@ -41,17 +63,18 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::inequalities::{solution_set, unsolved};
+use super::inequalities::{is_solved, reversed_op, solution_set, unsolved};
 use super::inequalities_integers::{integer_ranges, IntegerRange};
 use crate::core::add::{add, sub};
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
+use crate::core::expr::{is_false, is_true};
 use crate::core::function::{derivative, expand_default as expand, xreplace_evaluated};
 use crate::core::logic::{and_, false_, not_, or_, true_, truth};
 use crate::core::mul::{div, mul, neg};
-use crate::core::relational::{evaluate_relation, ge, gt, lt};
+use crate::core::relational::{evaluate_relation, ge, gt, le, lt};
 use crate::error::PolyResult;
-use crate::functions::elementary::integers::floor;
+use crate::functions::elementary::integers::{ceiling, floor};
 use crate::numbers::{
     denom, gcd, numer, rat_ceil, rat_floor, rat_from_int, rat_from_parts, rat_is_negative, recip, Int, Rat,
 };
@@ -116,10 +139,7 @@ fn with_floors(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
             Head::Function(Function::Frac) => sub(u, &floor(u)?)?,
             _ => {
                 let c: &Basic = &arguments[1];
-                if !c.free_symbols().is_empty()
-                    || !crate::core::expr::is_true(c, Predicate::real)
-                    || !crate::core::expr::is_false(c, Predicate::zero)
-                {
+                if !c.free_symbols().is_empty() || !is_true(c, Predicate::real) || !is_false(c, Predicate::zero) {
                     return Ok(None);
                 }
                 sub(u, &mul(&[c.clone(), floor(&div(u, c)?)?])?)?
@@ -147,8 +167,17 @@ fn solve(formula: &Basic, v: &Basic, domain: &Basic) -> PolyResult<Option<Basic>
     Ok(solution_set(formula, v, domain)?.filter(|found| !super::inequalities::has_condition_set(found)))
 }
 
+/// The solutions by [`crate::assumptions::solve::solve`] over the reals when they
+/// are explicit: unions of intervals and points, or periodic condition sets
+/// `Contains(Mod(v, T), S)` (`0 <= sin(x) < 1`); `None` otherwise
+/// (`_solve_or_periodic`).
+fn solve_or_periodic(formula: &Basic, v: &Basic) -> PolyResult<Option<Basic>> {
+    Ok(solution_set(formula, v, &reals())?.filter(is_solved))
+}
+
 /// The unknown only in `floor(g(x))`: the integer solutions `n` of the formula
-/// in `n`, as ranges, and `m1 <= g(x) < m2 + 1` (`_by_one_floor`).
+/// in `n`, as ranges, and `m1 <= g(x) < m2 + 1` (periodic for a periodic `g`:
+/// `floor(sin(x)) = 0` is `0 <= sin(x) < 1`) (`_by_one_floor`).
 fn by_one_floor(formula: &Basic, x: &Basic, atom: &Basic) -> PolyResult<Option<Basic>> {
     let n: Basic = crate::core::symbol::Dummy::new("n", &[]).0;
     let reduced: Basic = xreplace_evaluated(formula, &HashMap::from([(atom.clone(), n.clone())]))?;
@@ -178,7 +207,7 @@ fn by_one_floor(formula: &Basic, x: &Basic, atom: &Basic) -> PolyResult<Option<B
             // (every integer: where g is a real number)
             bounds.push(lt(g, &Basic::oo())?);
         }
-        let Some(found) = solve(&and_(&bounds), x, &reals())? else {
+        let Some(found) = solve_or_periodic(&and_(&bounds), x)? else {
             return Ok(None);
         };
         pieces.push(found);
@@ -647,19 +676,330 @@ fn by_cells(formula: &Basic, x: &Basic, atoms: &[Basic]) -> PolyResult<Option<Ba
     assembled(x, &parts, &shift, &period)
 }
 
+/// `(p, q)` with `g = p*x + q`, `p` a real number other than 0 and `q` a real
+/// number (`_slope_and_offset`).
+fn slope_and_offset(g: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let p: Basic = derivative(g, x)?;
+    if !p.free_symbols().is_empty() || !is_true(&p, Predicate::real) || !is_false(&p, Predicate::zero) {
+        return Ok(None);
+    }
+    let q: Basic = expand(&sub(g, &mul(&[p.clone(), x.clone()])?)?)?;
+    if !q.free_symbols().is_empty() || !is_true(&q, Predicate::real) {
+        return Ok(None);
+    }
+    Ok(Some((p, q)))
+}
+
+/// The remainder `Mod(v, P)` and the set `S` of `Contains(Mod(v, P), S)`.
+fn residue_parts(condition: &Basic, v: &Basic) -> Option<(Basic, Basic)> {
+    if !matches!(condition.head(), Head::Contains) {
+        return None;
+    }
+    let (remainder, residues): (&Basic, &Basic) = (&condition.args()[0], &condition.args()[1]);
+    if !remainder.is_function(Function::Mod) || remainder.args()[0] != *v || !crate::sets::sets::is_set(residues) {
+        return None;
+    }
+    Some((remainder.args()[1].clone(), residues.clone()))
+}
+
+/// The unevaluated remainder `Mod(x, period)`.
+fn remainder_node(x: &Basic, period: &Basic) -> Basic {
+    Basic::new(Head::Function(Function::Mod), vec![x.clone(), period.clone()])
+}
+
+/// `factor*found` (`factor` positive) in `x` for a set in `t`: unions of intervals
+/// and points, and periodic condition sets `Contains(Mod(t, P), S)` on an interval,
+/// whose residue is `Mod(x, factor*P)` in `factor*S` (`Mod(c*t, c*P)` is
+/// `c*Mod(t, P)` for `c > 0`); `None` for another set (`_scaled_set`).
+fn scaled_set(found: &Basic, factor: &Basic, t: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let scaled = |e: &Basic| mul(&[e.clone(), factor.clone()]);
+    match found.head() {
+        Head::EmptySet | Head::Reals => Ok(Some(found.clone())),
+        Head::Interval => {
+            let (start, end, left_open, right_open) = interval_parts(found);
+            interval(&scaled(&start)?, &scaled(&end)?, left_open, right_open).map(Some)
+        }
+        Head::FiniteSet => {
+            let elements: Vec<Basic> = found.args().iter().map(scaled).collect::<PolyResult<_>>()?;
+            Ok(Some(finite_set(&elements)))
+        }
+        Head::Union => {
+            let parts: Vec<Option<Basic>> = found
+                .args()
+                .iter()
+                .map(|a| scaled_set(a, factor, t, x))
+                .collect::<PolyResult<_>>()?;
+            match parts.into_iter().collect::<Option<Vec<Basic>>>() {
+                None => Ok(None),
+                Some(parts) => union(&parts).map(Some),
+            }
+        }
+        Head::ConditionSet if found.args()[0] == *t => {
+            let Some((period, residues)) = residue_parts(&found.args()[1], t) else {
+                return Ok(None);
+            };
+            let residues: Option<Basic> = scaled_set(&residues, factor, t, x)?;
+            let base: Option<Basic> = scaled_set(&found.args()[2], factor, t, x)?;
+            let (Some(residues), Some(base)) = (residues, base) else {
+                return Ok(None);
+            };
+            let condition: Basic = contains_node(&remainder_node(x, &scaled(&period)?), &residues);
+            condition_set(x, &condition, &base).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Floors of linear arguments `p_i*x + q_i` whose slopes are rational multiples of
+/// one real number `c` (`frac(pi*x)`, `Mod(x, pi)`, whose slope is `1/pi`) and whose
+/// offsets are rational: solved in `t = |c|*x`, where the slopes are rational, and
+/// the solutions scaled back by `1/|c|` (`_by_scaled_cells`).
+fn by_scaled_cells(formula: &Basic, x: &Basic, atoms: &[Basic]) -> PolyResult<Option<Basic>> {
+    let mut lines: Vec<(Basic, Basic)> = Vec::new();
+    for atom in atoms {
+        let Some(line) = slope_and_offset(&atom.args()[0], x)? else {
+            return Ok(None);
+        };
+        lines.push(line);
+    }
+    let Some((first, _)) = lines.first() else {
+        return Ok(None);
+    };
+    let c: Basic = if is_true(first, Predicate::negative) {
+        neg(first)?
+    } else {
+        first.clone()
+    };
+    if !is_true(&c, Predicate::positive) || rational(&c).is_some() {
+        return Ok(None);
+    }
+    for (p, q) in &lines {
+        if rational(&div(p, &c)?).is_none() || rational(q).is_none() {
+            return Ok(None);
+        }
+    }
+    let t: Basic = crate::core::symbol::Dummy::new("t", &[(Predicate::real, true)]).0;
+    let scaled: Basic = xreplace_evaluated(formula, &HashMap::from([(x.clone(), div(&t, &c)?)]))?;
+    if !scaled.free_symbols().iter().eq([&t]) {
+        return Ok(None);
+    }
+    match solve_floor_relations(&scaled, &t)? {
+        None => Ok(None),
+        Some(found) => scaled_set(&found, &div(&Basic::one(), &c)?, &t, x),
+    }
+}
+
+/// `(op, v)` with the relation equivalent to `atom op v`: its difference is `c*atom +
+/// d` with `c` a number of known sign and `d` free of `x` (`op` reversed for a
+/// negative `c`) (`_as_relation_in`).
+fn as_relation_in(relation: &Basic, atom: &Basic, x: &Basic) -> PolyResult<Option<(RelOp, Basic)>> {
+    let Head::Relational(op) = relation.head() else {
+        return Ok(None);
+    };
+    let n: Basic = crate::core::symbol::Dummy::new("n", &[]).0;
+    let expanded: Basic = expand(&sub(&relation.args()[0], &relation.args()[1])?)?;
+    let difference: Basic = xreplace_evaluated(&expanded, &HashMap::from([(atom.clone(), n.clone())]))?;
+    if difference.has(x) {
+        return Ok(None);
+    }
+    let c: Basic = derivative(&difference, &n)?;
+    let positive: bool = is_true(&c, Predicate::positive);
+    if !c.free_symbols().is_empty() || !(positive || is_true(&c, Predicate::negative)) {
+        return Ok(None);
+    }
+    let rest: Basic = sub(&difference, &mul(&[c.clone(), n.clone()])?)?;
+    let v: Basic = expand(&div(&neg(&rest)?, &c)?)?;
+    if v.has(&n) || !is_true(&v, Predicate::real) {
+        return Ok(None);
+    }
+    Ok(Some((if positive { *op } else { reversed_op(*op) }, v)))
+}
+
+/// Whether every condition set of `found` is periodic or has a condition on the
+/// parameters only (`_parametric_explicit`).
+fn parametric_explicit(found: &Basic) -> bool {
+    found
+        .preorder()
+        .iter()
+        .filter(|c| matches!(c.head(), Head::ConditionSet))
+        .all(|c| {
+            let (unknown, condition): (&Basic, &Basic) = (&c.args()[0], &c.args()[1]);
+            !condition.free_symbols().contains(unknown)
+                || condition
+                    .preorder()
+                    .iter()
+                    .any(|m| m.is_function(Function::Mod) && m.args()[0] == *unknown)
+        })
+}
+
+/// `floor(g(x)) op v` with `v` a real expression in the parameters:
+/// `g >= floor(v) + 1` for `>`, `g >= ceiling(v)` for `>=`, `g < ceiling(v)` for `<`,
+/// `g < floor(v) + 1` for `<=` and `v` an integer with `v <= g < v + 1` for `==`;
+/// `ceiling(g(x)) op v` likewise (`g > floor(v)` for `>`, ..., `v - 1 < g <= v` for
+/// `==`). For `!=` (`g` defined on the whole line only): every `x` when `v` is not an
+/// integer, the complement of the case `==` when it is (`_parametric_floor`).
+fn parametric_floor(relation: &Basic, x: &Basic, atom: &Basic) -> PolyResult<Option<Basic>> {
+    let Some((op, v)) = as_relation_in(relation, atom, x)? else {
+        return Ok(None);
+    };
+    let g: &Basic = &atom.args()[0];
+    let one: Basic = Basic::one();
+    let (low, high): (Basic, Basic) = (floor(&v)?, ceiling(&v)?);
+    let rule: Basic = if atom.is_function(Function::Floor) {
+        let next: Basic = add(&[v.clone(), one.clone()])?;
+        match op {
+            RelOp::Gt => ge(g, &add(&[low, one])?)?,
+            RelOp::Ge => ge(g, &high)?,
+            RelOp::Lt => lt(g, &high)?,
+            RelOp::Le => lt(g, &add(&[low, one])?)?,
+            RelOp::Eq => and_(&[ge(g, &v)?, lt(g, &next)?]),
+            RelOp::Ne => or_(&[lt(g, &v)?, ge(g, &next)?]),
+        }
+    } else {
+        let previous: Basic = sub(&v, &one)?;
+        match op {
+            RelOp::Gt => gt(g, &low)?,
+            RelOp::Ge => gt(g, &sub(&high, &one)?)?,
+            RelOp::Lt => le(g, &sub(&high, &one)?)?,
+            RelOp::Le => le(g, &low)?,
+            RelOp::Eq => and_(&[gt(g, &previous)?, le(g, &v)?]),
+            RelOp::Ne => or_(&[le(g, &previous)?, gt(g, &v)?]),
+        }
+    };
+    if op == RelOp::Ne && !super::domainrule::defined_where(g, &BTreeSet::from([x.clone()]))?.is_empty() {
+        return Ok(None);
+    }
+    let Some(solved) = solution_set(&rule, x, &reals())?.filter(parametric_explicit) else {
+        return Ok(None);
+    };
+    let integer: Basic = contains_node(&v, &integers());
+    match op {
+        RelOp::Eq => condition_set(x, &integer, &solved),
+        RelOp::Ne => union(&[
+            condition_set(x, &not_(&integer), &reals())?,
+            condition_set(x, &integer, &solved)?,
+        ]),
+        _ => Ok(solved),
+    }
+    .map(Some)
+}
+
+/// `frac(x) op v` or `Mod(x, P) op v` (`P` a positive constant) with `v` a real
+/// expression in the parameters: the residue `t` of `x` modulo `P` (`P = 1` for
+/// `frac`) solved in `[0, P)` with its cases on the parameters, each case
+/// `Contains(Mod(x, P), T)` (`_parametric_residue`).
+fn parametric_residue(relation: &Basic, x: &Basic, atom: &Basic) -> PolyResult<Option<Basic>> {
+    if atom.args()[0] != *x {
+        return Ok(None);
+    }
+    let period: Basic = if atom.is_function(Function::Frac) {
+        Basic::one()
+    } else if atom.is_function(Function::Mod)
+        && atom.args()[1].free_symbols().is_empty()
+        && is_true(&atom.args()[1], Predicate::positive)
+    {
+        atom.args()[1].clone()
+    } else {
+        return Ok(None);
+    };
+    let Some((op, v)) = as_relation_in(relation, atom, x)? else {
+        return Ok(None);
+    };
+    let t: Basic = crate::core::symbol::Dummy::new("t", &[(Predicate::real, true)]).0;
+    // (a relation which is no comparison of real numbers is refused as the solver's errors are)
+    let in_period = || -> R {
+        Ok(and_(&[
+            evaluate_relation(op, &t, &v)?,
+            ge(&t, &Basic::zero())?,
+            lt(&t, &period)?,
+        ]))
+    };
+    let in_period: Basic = match in_period() {
+        Ok(formula) => formula,
+        Err(e) if unsolved(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some(residues) = solution_set(&in_period, &t, &reals())? else {
+        return Ok(None);
+    };
+    let window: Basic = interval_node(&Basic::zero(), &period, false, true);
+    let cases: Vec<Basic> = if matches!(residues.head(), Head::Union) {
+        residues.args().to_vec()
+    } else {
+        vec![residues]
+    };
+    let mut pieces: Vec<Basic> = Vec::new();
+    for case in cases {
+        let (mut condition, part): (Basic, Basic) = if matches!(case.head(), Head::ConditionSet) {
+            if case.args()[0] != t || case.args()[1].has(&t) {
+                return Ok(None);
+            }
+            (case.args()[1].clone(), case.args()[2].clone())
+        } else {
+            (true_(), case)
+        };
+        if part.has(&t)
+            || !matches!(
+                part.head(),
+                Head::EmptySet | Head::FiniteSet | Head::Interval | Head::Reals | Head::Union
+            )
+        {
+            return Ok(None);
+        }
+        if is_empty_node(&part) {
+            continue;
+        }
+        if part != window {
+            condition = and_(&[condition, contains_node(&remainder_node(x, &period), &part)]);
+        }
+        pieces.push(condition_set(x, &condition, &reals())?);
+    }
+    union(&pieces).map(Some)
+}
+
+/// A relation with one rounding function of `x` and real parameters (see
+/// [`parametric_floor`] and [`parametric_residue`]) (`_parametric`).
+fn parametric(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let real = |s: &Basic| s == x || is_true(s, Predicate::real);
+    if !matches!(formula.head(), Head::Relational(_)) || !formula.free_symbols().iter().all(real) {
+        return Ok(None);
+    }
+    let mut atoms: Vec<Basic> = formula.atoms(Some(&is_rounding));
+    atoms.retain(|a| a.has(x));
+    let [atom] = atoms.as_slice() else {
+        return Ok(None);
+    };
+    if atom.args()[1..].iter().any(|a| a.has(x)) || atom.args().iter().any(|a| a.preorder().iter().any(is_rounding)) {
+        return Ok(None);
+    }
+    if atom.is_function(Function::Floor) || atom.is_function(Function::Ceiling) {
+        return parametric_floor(formula, x, atom);
+    }
+    parametric_residue(formula, x, atom)
+}
+
 /// The real solutions of a formula in one unknown `x` with `floor`, `ceiling`,
-/// `frac` or `Mod` of it, `None` when the formula has none of them, has
-/// parameters, or is not solved (see the module documentation for the methods).
+/// `frac` or `Mod` of it, `None` when the formula has none of them, has parameters
+/// which are not real or more than one rounding function besides them, or is not
+/// solved (see the module documentation for the methods).
 ///
 /// Periodic solutions are written with the remainder, as the periodic
 /// inequalities of [`crate::assumptions::solve::solve`] are (`Contains(Mod(x,
 /// 2*pi), ...)` for `sin(x) > 1/2`): `x - floor(x) < 1/2` is `ConditionSet(x,
 /// Contains(Mod(x, 1), Interval.Ropen(0, 1/2)), Reals)`
 /// (`solve_floor_relations`).
+///
+/// Slopes which are rational multiples of one real number, and one rounding
+/// function with real parameters: `Mod(x, pi) < 1` is `ConditionSet(x,
+/// Contains(Mod(x, pi), Interval.Ropen(0, 1)), Reals)`, `floor(x) > a` is
+/// `Interval(floor(a) + 1, oo)`.
 pub fn solve_floor_relations(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
-    if !formula.preorder().iter().any(is_rounding) || !formula.free_symbols().iter().eq([x]) || !relations_only(formula)
-    {
+    let free: BTreeSet<Basic> = formula.free_symbols();
+    if !formula.preorder().iter().any(is_rounding) || !free.contains(x) || !relations_only(formula) {
         return Ok(None);
+    }
+    if free.len() != 1 {
+        return parametric(formula, x);
     }
     let Some(written) = with_floors(formula, x)? else {
         return Ok(None);
@@ -674,7 +1014,11 @@ pub fn solve_floor_relations(formula: &Basic, x: &Basic) -> PolyResult<Option<Ba
             return Ok(found);
         }
     }
-    by_cells(&written, x, &atoms)
+    let found: Option<Basic> = by_cells(&written, x, &atoms)?;
+    if found.is_some() {
+        return Ok(found);
+    }
+    by_scaled_cells(&written, x, &atoms)
 }
 
 #[cfg(test)]
@@ -691,6 +1035,22 @@ mod tests {
         assert_eq!(common_period(&[line(rat(1, 3)), line(rat(1, 2))]), rat(6, 1));
         assert_eq!(common_period(&[line(rat(-2, 3))]), rat(3, 2));
         assert_eq!(common_period(&[line(rat(2, 1)), line(rat(1, 1))]), rat(1, 1));
+    }
+
+    #[test]
+    fn sets_scaled_with_their_periods() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[(Predicate::real, true)]).0;
+        let t: Basic = crate::core::symbol::Dummy::new("t", &[(Predicate::real, true)]).0;
+        let (one, pi): (Basic, Basic) = (Basic::one(), Basic::pi());
+        let below = |end: &Basic| interval_node(&Basic::zero(), end, false, true);
+        let condition: Basic = contains_node(&remainder_node(&t, &one), &below(&Basic::half()));
+        let found: Basic = condition_set(&t, &condition, &reals()).unwrap();
+        let half_pi: Basic = mul(&[Basic::half(), pi.clone()]).unwrap();
+        let expected: Basic = contains_node(&remainder_node(&x, &pi), &below(&half_pi));
+        assert_eq!(
+            scaled_set(&found, &pi, &t, &x).unwrap(),
+            Some(condition_set(&x, &expected, &reals()).unwrap())
+        );
     }
 
     #[test]
