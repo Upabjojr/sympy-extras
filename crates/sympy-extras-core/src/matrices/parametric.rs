@@ -218,14 +218,6 @@ fn leading_minors(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
         .collect()
 }
 
-/// Polynomials in the symbols of `M` at whose zeros the eigenspace or the
-/// Jordan chains of a repeated eigenvalue which is not rational in the symbols
-/// may change (`eigen._repeated_eigenvalue_parts`).
-// WAVE32: owned by eigen (crate::matrices::eigen::repeated_eigenvalue_parts); without it those eigenvalues give no case
-fn repeated_eigenvalue_parts(_m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
-    Ok(Vec::new())
-}
-
 /// The discriminant of the squarefree part of the characteristic polynomial,
 /// and the pivots of the powers `(M - c)**k` for each repeated eigenvalue `c`
 /// rational in the parameters, `k` up to its multiplicity (`_spectral_parts`).
@@ -268,7 +260,7 @@ fn spectral_parts(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
     }
     // a repeated eigenvalue which is not rational in the parameters (sqrt(2) twice in [[C, b*I], [0, C]], C the
     // companion matrix of x**2 - 2: two eigenvectors each at b = 0, with no case)
-    parts.extend(repeated_eigenvalue_parts(m)?);
+    parts.extend(crate::matrices::eigen::repeated_eigenvalue_parts(m)?);
     // the zeros of the coefficient of degree one of a depressed cubic or quartic factor, where the formulas of
     // Cardano and Ferrari may be 0/0 (the bug: the eigenvalues of the companion matrix of x**4 + 2*a*x - 3 were
     // nan at a = 0, with no case)
