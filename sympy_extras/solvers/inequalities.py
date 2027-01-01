@@ -302,33 +302,69 @@ def unsolved_by_solve(formula: Boolean, x: Symbol) -> bool:
     solves inexactly: a rounding function of the unknown (``floor``,
     ``ceiling``, ``frac``, ``Mod``), a power whose base and exponent both
     hold it or two powers with different constant bases and the unknown
-    in their exponents, two logarithms of it or more."""
+    in their exponents, two logarithms of it or more, a conjunction of a
+    periodic relation with one which is not (``(x < 0) & (cos(x) >= 0)``,
+    which the methods of ``solve`` spent seconds on before leaving it as a
+    ``ConditionSet``)."""
+    from sympy_extras.core.logic import And
     from sympy_extras.core.mod import Mod
     from sympy_extras.core.power import Pow
     from sympy_extras.functions.elementary.exponential import Log
     from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
-    if formula.free_symbols != {x}:
+    if x not in formula.free_symbols:
         return False
     if any(a.has(x) for a in formula.atoms(Floor, Ceiling, Frac, Mod)):
-        return True
+        # (with real parameters too: floor(x) > a is x >= floor(a) + 1)
+        return all(s.is_real is True for s in formula.free_symbols - {x})
+    if formula.free_symbols != {x}:
+        return False
     powers = [a for a in formula.atoms(Pow) if isinstance(a, Pow) and a.exp.has(x)]
     if any(p.base.has(x) for p in powers) or len({p.base for p in powers}) > 1:
         return True
-    return len([a for a in formula.atoms(Log) if a.has(x)]) > 1
+    if len([a for a in formula.atoms(Log) if a.has(x)]) > 1:
+        return True
+    if isinstance(formula, And):
+        # (inequalities: the ImageSets of periodic equations are solve's own)
+        relations = [a for a in formula.args if isinstance(a, Relational)]
+        kinds = {_periodic_relation(a, x) for a in relations}
+        return kinds == {True, False} and not any(a.rel_op in ('==', '!=') and _periodic_relation(a, x)
+                                                  for a in relations)
+    return False
+
+
+def _periodic_relation(relation: Relational, x: Symbol) -> bool:
+    """Whether ``lhs - rhs`` has a positive finite constant period in
+    ``x`` (:func:`~sympy_extras.calculus.util.periodicity`)."""
+    from sympy_extras._timeout import attempt
+    from sympy_extras.calculus.util import periodicity
+    from sympy_extras.settings import settings
+    difference = relation.lhs - relation.rhs
+    if not difference.has(x):
+        return False
+    period = attempt(lambda: periodicity(difference, x), settings.timeout, native=True)
+    return period is not None and not period.free_symbols and period.is_positive is True \
+        and period.is_finite is True
 
 
 def solve_unsolved_univariate(formula: Boolean, x: Symbol) -> Optional[Set]:
     """The real solutions of a formula in one real unknown and no
     parameter by the methods of the ``inequalities_*`` modules: rounding
     functions by the cells of their jumps
-    (:func:`~sympy_extras.solvers.inequalities_floor.solve_floor_relations`),
+    (:func:`~sympy_extras.solvers.inequalities_floor.solve_floor_relations`,
+    which also solves one rounding function of ``x`` in a relation with
+    real parameters, ``floor(x) > a``),
     ``Max`` and ``Min`` case by case
     (:func:`~sympy_extras.solvers.inequalities_cases.solve_by_cases_of_extrema`),
     products of positive powers by their logarithms and sums of logarithms
     by the logarithm of a product
     (:mod:`~sympy_extras.solvers.inequalities_logarithmic`), sides
     constant on each interval of their domain
-    (:func:`~sympy_extras.solvers.inequalities_cases.solve_by_constant_pieces`). ``None`` when
+    (:func:`~sympy_extras.solvers.inequalities_cases.solve_by_constant_pieces`),
+    conjunctions conjunct by conjunct, the periodic conjuncts over the
+    region of the others
+    (:func:`~sympy_extras.solvers.inequalities_cases.solve_by_conjuncts`),
+    disjunctions disjunct by disjunct
+    (:func:`~sympy_extras.solvers.inequalities_cases.solve_by_disjuncts`). ``None`` when
     none of them applies or solves it.
 
     >>> from sympy_extras.core import Rational, Symbol
@@ -338,13 +374,17 @@ def solve_unsolved_univariate(formula: Boolean, x: Symbol) -> Optional[Set]:
     >>> solve_unsolved_univariate(floor(x)**2 - 3*floor(x) + 2 <= 0, x), solve_unsolved_univariate(2**x > 3**x, x)
     (Interval.Ropen(1, 3), Interval.open(-oo, 0))
     """
-    from .inequalities_cases import solve_by_cases_of_extrema, solve_by_constant_pieces
+    from .inequalities_cases import (solve_by_cases_of_extrema, solve_by_conjuncts, solve_by_constant_pieces,
+                                     solve_by_disjuncts)
     from .inequalities_floor import solve_floor_relations
     from .inequalities_logarithmic import solve_by_combined_logarithms, solve_by_logarithms
-    if formula.free_symbols != {x}:
+    if x not in formula.free_symbols:
         return None
+    if formula.free_symbols != {x}:
+        # (real parameters: one rounding function of x in a relation, floor(x) > a, frac(x) < a)
+        return solve_floor_relations(formula, x)
     for method in (solve_floor_relations, solve_by_cases_of_extrema, solve_by_logarithms, solve_by_combined_logarithms,
-                   solve_by_constant_pieces):
+                   solve_by_constant_pieces, solve_by_conjuncts, solve_by_disjuncts):
         found = method(formula, x)
         if found is not None:
             return found
@@ -464,13 +504,14 @@ def _subsets(s: Set) -> list[Set]:
 
 
 def reduce_inequalities(inequalities: TUnion[Boolean, Sequence[Boolean]],
-                        symbols: Sequence[Symbol] = ()) -> Boolean:
+                        symbols: TUnion[Symbol, Sequence[Symbol]] = ()) -> Boolean:
     """SymPy's ``reduce_inequalities``: a system of inequalities (and
     equations) over the reals as a condition, for one unknown its
     intervals and points as relations, for several the cylindrical
     description of :func:`~sympy_extras.assumptions.solve.solve` (the
     first unknown bounded by numbers, the next ones by functions of those
-    before). The unknowns are the free symbols when none are given.
+    before). The unknowns are the free symbols when none are given; one
+    unknown may be given as a bare symbol, as in SymPy.
     ``NotImplementedError`` when the system is not solved.
 
     >>> from sympy_extras.core import symbols
@@ -480,6 +521,8 @@ def reduce_inequalities(inequalities: TUnion[Boolean, Sequence[Boolean]],
     (1 < x) & (x < 2)
     >>> reduce_inequalities([x + y < 1, x > 0, y > 0], [x, y])
     (x > 0) & (y > 0) & (x < 1) & (y < 1 - x)
+    >>> reduce_inequalities(x**2 > 4, x)
+    ((-oo < x) & (x < -2)) | ((2 < x) & (x < oo))
     """
     from sympy_extras.assumptions.solve import solve
     from sympy_extras.core.containers import Tuple
@@ -490,8 +533,9 @@ def reduce_inequalities(inequalities: TUnion[Boolean, Sequence[Boolean]],
     from sympy_extras.sets.sets import Union as SetUnion
     statements = [inequalities] if isinstance(inequalities, Boolean) else list(inequalities)
     formula = and_(*statements)
-    unknowns = list(symbols) if symbols else sorted((s for s in formula.free_symbols if isinstance(s, Symbol)),
-                                                    key=lambda s: s.name)
+    given = [symbols] if isinstance(symbols, Symbol) else list(symbols)
+    unknowns = given if given else sorted((s for s in formula.free_symbols if isinstance(s, Symbol)),
+                                          key=lambda s: s.name)
     if len(unknowns) == 1:
         return solve_univariate_inequality(formula, unknowns[0])
     found = solve(statements, unknowns, domain=Reals)

@@ -71,7 +71,6 @@ from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
-from sympy_extras.core.function import AppliedUndef, Derivative
 from sympy_extras.core.logic import Boolean, and_, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, oo, pi
@@ -155,18 +154,6 @@ def _renamed(assumptions: Assumptions, s: Expr, u: Symbol) -> list[Boolean]:
     return [_boolean(item._xreplace_evaluated(rule)) for item in _statements(assumptions)] + [u > 0]
 
 
-def _derivatives_evaluated(f: Expr) -> Expr:
-    """``f`` with its unevaluated derivatives of known functions evaluated
-    (``Derivative(Heaviside(t - 1), t)`` is ``DiracDelta(t - 1)``); those
-    of undefined functions, and those of a symbolic order, stay."""
-    rule: dict[Basic, Basic] = {}
-    for node in preorder_traversal(f):
-        if isinstance(node, Derivative) and node not in rule and not node.has_symbolic_order \
-                and not any(isinstance(g, AppliedUndef) for g in preorder_traversal(node.expr)):
-            rule[node] = node.doit()
-    return _expr(f._xreplace_evaluated(rule)) if rule else f
-
-
 def transform(f: Expr, t: Symbol, u: Symbol, assumptions: Assumptions = None) -> Optional[Expr]:
     """``Integral(f*exp(-u*t), (t, 0, oo))`` by
     :func:`~sympy_extras.integrals.definite.definite_integral` (which does
@@ -195,7 +182,6 @@ def transform(f: Expr, t: Symbol, u: Symbol, assumptions: Assumptions = None) ->
     True
     """
     from .definite import definite_integral
-    f = _derivatives_evaluated(f)
     value = attempt(lambda: definite_integral(f * exp(-u * t), (t, S.Zero, oo), assumptions, special_values=False),
                     settings.timeout, native=True)
     if value is None or value.has(Piecewise, DiracDelta) or has_integral(value):

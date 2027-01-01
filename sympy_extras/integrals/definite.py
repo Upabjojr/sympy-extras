@@ -393,7 +393,13 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     principal value: ``x/(x**2 + 1)`` over the line stays unevaluated), and
     Legendre's normal forms over ``(0, 1)`` with a modulus ``m`` in the
     parameters are ``elliptic_k(m)``, ``elliptic_e(m)``, ``elliptic_pi(n,
-    m)`` with no condition on ``m``; see ``docs/conventions.md``.
+    m)`` with no condition on ``m``; see ``docs/conventions.md``. Half of
+    a ``DiracDelta`` at an end of the range counts (``DiracDelta(x)`` over
+    ``(0, oo)`` is ``1/2``); the derivatives of known functions are
+    evaluated first (``Derivative(Heaviside(x - 1), x)`` is its delta), and
+    a value which keeps a delta function at an end, as the derivative
+    ``DiracDelta(x, 1)`` at ``x = 0`` does, is refused ("A delta at an end
+    of the range" in ``docs/conventions.md``).
 
     Examples
     ========
@@ -426,7 +432,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         if renamed is not None:
             return definite_integral(renamed[0], (renamed[1], a, b), assumptions, conds, recognize, principal_value,
                                      finite_part, numeric, digits, regularize, summability, special_values, series=series)
-    f_ = _null_conditions_dropped(_finite_sums_written_out(to_expr(f), x), x)
+    f_ = _null_conditions_dropped(_finite_sums_written_out(_derivatives_evaluated(to_expr(f)), x), x)
     f_ = _cosine_integrals_as_series(f_, x, to_expr(limits[1]), to_expr(limits[2]))
     if isinstance(f_, Piecewise) and not a.has(x) and not b.has(x) \
             and not any(isinstance(pair, ExprCondPair) and pair.cond.has(x) for pair in f_.args):
@@ -664,6 +670,24 @@ def _finite_sums_written_out(f: Expr, x: Symbol) -> Expr:
             if found is not None:
                 rule[node] = found
     return as_expr(f.xreplace(rule)) if rule else f
+
+
+def _derivatives_evaluated(f: Expr) -> Expr:
+    """``f`` with its unevaluated derivatives of known functions evaluated
+    (``Derivative(Heaviside(t - 1), t)`` is ``DiracDelta(t - 1)``); those
+    of undefined functions, and those of a symbolic order, stay. The
+    methods read the kinks of an integrand as branches, which inside a
+    derivative lose its delta functions (known bugs, batch 39: the
+    integral of ``Derivative(Heaviside(t - 1), t)`` over ``(0, 2)`` was
+    ``0``, its ``Heaviside`` replaced by the branches ``0`` and ``1``)."""
+    if not f.has(Derivative):
+        return f
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(f):
+        if isinstance(node, Derivative) and node not in rule and not node.has_symbolic_order \
+                and not any(isinstance(g, AppliedUndef) for g in preorder_traversal(node.expr)):
+            rule[node] = node.doit()
+    return as_expr(f._xreplace_evaluated(rule)) if rule else f
 
 
 def _null_conditions_dropped(f: Expr, x: Symbol) -> Expr:
@@ -1225,7 +1249,7 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     ConditionalValue(1/a, re(a) > 0)
     """
     assumptions = _listed_assumptions(assumptions)
-    f, a, b = _with_equalities(to_expr(f), to_expr(a), to_expr(b), x, assumptions)
+    f, a, b = _with_equalities(_derivatives_evaluated(to_expr(f)), to_expr(a), to_expr(b), x, assumptions)
     if principal_value and not (finite_part or regularize):
         # the principal value, asked for: the limits of the symmetric
         # excisions at the poles inside the range and at the infinite ends
@@ -1247,6 +1271,15 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
         plain = plain_parameter_integral(f, x, a, b, assumptions)
         if plain is not None:
             return plain
+        # Fourier integrals whose poles cross the real line as the plain
+        # parameters vary: one case per half plane of the poles (gaps round,
+        # task IC; x*sin(a*x)/(x**2 - b**2) over (0, oo) stopped at the
+        # parametric poles after 90-210 s before any method ran)
+        from .residues import crossing_oscillatory_integral
+        crossing = attempt(lambda: crossing_oscillatory_integral(f, x, a, b, assumptions), settings.timeout,
+                           native=True)
+        if crossing is not None:
+            return crossing
         # an end not known to be real: the integral along the segment (the
         # bug: 1/x over (1, b) was log(Abs(b)) for every b, the
         # antiderivative of the real line)
@@ -10078,6 +10111,12 @@ class _Integrator:
         total = values[0] - values[1]
         if total.has(oo, -oo):
             return None
+        if any(isinstance(node, DiracDelta) and node.args[0].is_number for node in preorder_traversal(total)):
+            # a delta function left at an end of the range, infinite there:
+            # half of the derivative DiracDelta(t, 1) at the end t = 0
+            # diverges (known bugs, batch 39: its Laplace integral was u/2 -
+            # DiracDelta(0), the antiderivative at the end)
+            return None
         return ConditionalValue(total, and_(*conditions))
 
 
@@ -10116,6 +10155,15 @@ def _endpoint(F: Expr, x: Symbol, point: Expr, direction: str) -> Optional[Expr]
         value = F.subs(x, point)
         if not value.has(nan, zoo, oo, -oo):
             return value
+    elif F.has(DiracDelta):
+        # a delta function of a polynomial in x is 0 beyond its last zero (the limit of DiracDelta(t - 1) at oo
+        # was not found, and the Laplace integral of DiracDelta(t - 1, 1), u*exp(-u), stayed unevaluated: known
+        # bugs batch 39)
+        far: dict[Basic, Basic] = {node: S.Zero for node in F.atoms(DiracDelta)
+                                   if isinstance(node, DiracDelta) and node.args[0].has(x)
+                                   and node.args[0].is_polynomial(x) is True}
+        if far:
+            F = as_expr(F._xreplace_evaluated(far))
     value = limit(F, x, point) if point in (oo, -oo) or point.is_extended_real is not True \
         else limit(F, x, point, direction)
     if isinstance(value, Limit) or value.has(nan, zoo):

@@ -757,6 +757,12 @@ class LowerGamma(DefinedFunction):
             found = lowergamma_at_infinity(s, z, args0[1], n, x, logx)
             if found is not None:
                 return found
+        elif isinstance(args0[0], Infinity) and isinstance(args0[1], Infinity):
+            # both arguments to +oo (gaps round, task LS): DLMF 8.11.6, 8.11.7 and Temme's expansion 8.12
+            from ._incomplete_gamma_uniform import both_at_infinity
+            both = both_at_infinity(True, s, z, x, n, logx)
+            if both is not None:
+                return both
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
@@ -777,6 +783,12 @@ class LowerGamma(DefinedFunction):
                 found = incomplete_gamma_leading(True, a, z, point, x)
                 if found is not None:
                     return found
+        elif z.has(x) and cdir.is_negative is not True:
+            # both arguments to +oo (gaps round, task LS)
+            from ._incomplete_gamma_uniform import both_at_infinity_leading
+            both = both_at_infinity_leading(True, a, z, x)
+            if both is not None:
+                return both
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
@@ -909,6 +921,10 @@ class UpperGamma(DefinedFunction):
             found = uppergamma_at_infinity(a, z, args0[1], n, x, logx)
         elif not z.has(x) and isinstance(args0[0], Infinity):
             found = gamma_at_infinity(a, args0[0], n, x, logx)
+        elif isinstance(args0[0], Infinity) and isinstance(args0[1], Infinity):
+            # both arguments to +oo (gaps round, task LS): DLMF 8.11.6, 8.11.7 and Temme's expansion 8.12
+            from ._incomplete_gamma_uniform import both_at_infinity
+            found = both_at_infinity(False, a, z, x, n, logx)
         return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
@@ -929,6 +945,12 @@ class UpperGamma(DefinedFunction):
                 found = incomplete_gamma_leading(False, a, z, point, x)
                 if found is not None:
                     return found
+        elif z.has(x) and cdir.is_negative is not True:
+            # both arguments to +oo (gaps round, task LS)
+            from ._incomplete_gamma_uniform import both_at_infinity_leading
+            both = both_at_infinity_leading(False, a, z, x)
+            if both is not None:
+                return both
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:

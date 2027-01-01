@@ -667,6 +667,10 @@ sympy_extras/
                              solvers/solvers; the conditions are original)
         bivariate.py         solve_lambert: the Lambert W forms of SymPy's _solve_lambert (native, PORTED FROM SYMPY
                              solvers/bivariate)
+        radical_equations.py radical_tower, eliminate, radical_values: equations with radicals of several bases or
+                             nested radicals, with parameters: the tower of radicals, the eliminant by reductions and
+                             first subresultants, the values of the radicals at a root (native; the conditions are
+                             solvers.radical_condition)
         inequalities.py      solve_inequality: a relational solved for one variable (native, the rational case by
                              the CAD, the others by the native transcendental solver), PORTED FROM SYMPY
         conics.py            cone_point, cone_families: integer zeros of ternary quadratic forms (Legendre, Holzer), as
@@ -894,7 +898,9 @@ sympy_extras/
                              (both printers on the one framework, the interactive session)
     series/                  residue; limit_seq, difference_delta, dominant (limitseq.py); oscillation_limit (oscillation.py: the
                              exact bounds of a limit with bounded waves), limit_on_cut (branchcuts.py: the side of
-                             a branch cut) and reflected (reflection.py: gamma functions at -oo), used by core/limits.py;
+                             a branch cut), reflected (reflection.py: gamma functions at -oo) and enclosed_limit
+                             (enclosures.py: gamma functions of gamma functions at oo between elementary bounds, limits by
+                             parts), used by core/limits.py;
                              limitrules.py: the cases of the poles of gamma functions in the parameters, asymptotic forms of
                              LambertW, factorial2 and Ei, moduli of complex exponentials; fps, FormalPowerSeries,
                              FormalPowerSeriesProduct/Compose/Inverse (formal.py: the rational and hypergeometric

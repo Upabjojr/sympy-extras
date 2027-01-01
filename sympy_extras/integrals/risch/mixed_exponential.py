@@ -162,11 +162,11 @@ from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.exponential import Exp, exp, log
+from sympy_extras.functions.elementary.exponential import Exp, exp
 from .algebraic import parameter_cases
 from .polymatrix import FieldMatrix
-from .radical_tower import (_Tower, _answer_expr, _back, _common_multiplicity, _component, _leading, _nth_root,
-                            _power_part, _rational_in)
+from .radical_tower import (_Logarithms, _Tower, _answer_expr, _back, _common_multiplicity, _component, _leading,
+                            _nth_root, _power_part, _rational_in)
 from .ratsols import rational_solutions
 from .risch import (DifferentialExtension, NonElementaryIntegral, derivation_element, frac_in,
                     risch_integrate_separate, unique_dummy)
@@ -428,10 +428,9 @@ def _radical_component(field: _Field, a: Exponents, radicals: _Radicals, g: Expr
     if answer.nonelementary:
         return _Part(_ZERO, mul(g, z))
     S = unique_dummy('S')
-    merged: dict[Expr, RationalFunction] = {}
-    written = _answer_expr(answer, tower, 1, S, merged)
-    terms = [written] + [mul(_back(weight, DE), log(argument)) for argument, weight in merged.items()
-                         if not weight.is_zero]
+    logarithms = _Logarithms()
+    written = _answer_expr(answer, tower, 1, S, logarithms)
+    terms = [written] + logarithms.terms(DE)
     found = _substituted_root(add(*terms), S, n, z)
     if found is None:
         return None

@@ -224,6 +224,24 @@ class BesselBase(DefinedFunction):
     #: (besselj, besseli) rather than a positive one (bessely, besselk)
     real_on_real_axis: bool = True
 
+    def _dispatched_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """The rules of :mod:`._bessel_at_zero` first (an order which is not
+        a real number, an argument going to 0; gaps round, task LS)."""
+        from ._bessel_at_zero import leading_term_at_zero
+        found = leading_term_at_zero(self, x)
+        if found is not None:
+            return found
+        return DefinedFunction._dispatched_leading_term(self, x, logx, cdir)
+
+    def _dispatched_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """The rules of :mod:`._bessel_at_zero` first (an order which is not
+        a real number, an argument going to 0; gaps round, task LS)."""
+        from ._bessel_at_zero import nseries_at_zero
+        found = nseries_at_zero(self, x, n, logx, cdir)
+        if found is not None:
+            return found
+        return DefinedFunction._dispatched_nseries(self, x, n, logx, cdir)
+
     def _eval_facts(self) -> dict[str, bool]:
         nu, z = self.args
         facts: dict[str, bool] = {'commutative': True}

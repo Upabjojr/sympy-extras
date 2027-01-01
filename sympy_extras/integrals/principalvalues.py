@@ -17,7 +17,7 @@ is its value [Henrici]_, section 14.1 (the Cauchy principal value),
 divergent parts ``log(epsilon)`` of the two sides cancel) and at the
 poles whose principal part has odd orders only, and not at a pole with a
 nonzero coefficient of an even order (``1/x**2`` diverges to ``+oo`` on
-both sides). Five exact methods, each a theorem with the conditions
+both sides). Six exact methods, each a theorem with the conditions
 checked:
 
 1. **Rational functions over a segment** `(a, b)`, the ends any
@@ -90,6 +90,10 @@ checked:
    which is checked [EstradaKanwal]_, 2.4. Over `(0, \\infty)` an even
    integrand gives half of the integral over the line (its term `k = 0` is
    even, `O(1/x^2)`, and the others converge by Dirichlet's test).
+   Parameters not known to be real give cases (gaps round, task IC): all
+   real, by this method, and the poles off the real line, where the
+   principal value is the integral itself
+   (:func:`~sympy_extras.integrals.residues.crossing_oscillatory_integral`).
 
 4. **An antiderivative over the real line** (:func:`symmetric_principal_value`):
    with `F` an antiderivative on each interval between the points `c_i`
@@ -109,6 +113,11 @@ checked:
    and the principal values of the kernels are elementary
    ([EstradaKanwal]_, 2.2: the principal value is the integral of the
    regular part plus that of the singular part).
+
+6. **Powers of** `x` **times rational functions over** `(0, \\infty)`
+   with simple poles on the positive axis (:func:`keyhole_principal_value`,
+   gaps round, task IC): the keyhole contour indented at those poles,
+   ``x**s/(1 - x)`` is ``pi*cot(pi*s)`` for ``-1 < re(s) < 0``.
 
 The positions of the poles (on the path or not, in which half plane) are
 decided exactly, for numbers, or by
@@ -159,7 +168,7 @@ References
 from __future__ import annotations
 
 import itertools
-from typing import Callable, Final, Optional
+from typing import Callable, Final, Optional, Sequence
 
 from sympy_extras._numeric import proved_zero, reliable_complex
 from sympy_extras._timeout import attempt
@@ -181,7 +190,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import factorial
 from sympy_extras.functions.elementary.complexes import Im, Re, im, re
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
-from sympy_extras.functions.elementary.piecewise import piecewise
+from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise, piecewise
 from sympy_extras.functions.elementary.trigonometric import Cos, Sin
 from sympy_extras.functions.special.error_functions import Chi, ChiNode, Ci, CiNode
 from sympy_extras.polys.polytools import cancel
@@ -194,7 +203,7 @@ from .residues import (_divide, _Fraction, _fresh, _is_bad, _light, _numerically
                        _replace, _residue, _tidy, _with_facts, poles, rational_function)
 
 __all__ = ['cauchy_principal_value', 'rational_principal_value', 'fourier_principal_value',
-           'symmetric_principal_value', 'subtracted_principal_value']
+           'symmetric_principal_value', 'subtracted_principal_value', 'keyhole_principal_value']
 
 #: where a pole lies with respect to the path: off its closure, inside it,
 #: or at an end
@@ -973,7 +982,206 @@ def fourier_principal_value(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     >>> fourier_principal_value(cos(c*x)/(x**2 - 1), x, -oo, oo)
     ConditionalValue(Piecewise((0, Eq(c, 0)), (-pi*sin(c), c > 0), (pi*sin(c), c < 0)), Eq(c, 0) | (c > 0) | (c < 0))
     """
-    return _fourier(to_expr(f), x, to_expr(a), to_expr(b), assumptions, 0)
+    e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
+    found = _fourier(e, x, lower, upper, assumptions, 0)
+    if found is None:
+        found = _reality_cases(e, x, lower, upper, assumptions)
+    return found
+
+
+def _unknown_reality(e: Expr, x: Symbol, assumptions: Assumptions) -> list[Symbol]:
+    """The parameters of ``e`` which are not known to be real."""
+    found: list[Symbol] = []
+    for s in sorted(e.free_symbols - {x}, key=lambda t: str(t)):
+        if not isinstance(s, Symbol):
+            continue
+        if s.is_extended_real or ask(element(s, Reals), assumptions) is True:
+            continue
+        found.append(s)
+    return found
+
+
+def _reality_cases(e: Expr, x: Symbol, lower: Expr, upper: Expr,
+                   assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """The principal value of method 3 with parameters not known to be
+    real (gaps round, task IC): the case where they are all real, by
+    :func:`_fourier` (the poles on the real line as principal values), and
+    the cases where the poles are off the real line, where the principal
+    value is the integral itself
+    (:func:`~sympy_extras.integrals.residues.crossing_oscillatory_integral`:
+    the signs of the imaginary parts of the poles and of the frequencies,
+    whose parameters must be real). A value of the parameters which no
+    case covers (a pole real while the others are not) stays out of the
+    condition."""
+    from .residues import crossing_oscillatory_integral
+    unknown = _unknown_reality(e, x, assumptions)
+    if not unknown or len(unknown) > _MAX_CASES:
+        return None
+    facts = [element(s, Reals) for s in unknown]
+    branches: list[tuple[Expr, Boolean]] = []
+    real = _fourier(e, x, lower, upper, _with_facts(assumptions, facts), 0)
+    if real is not None:
+        branches.extend(_flattened(real, facts))
+    off = attempt(lambda: crossing_oscillatory_integral(e, x, lower, upper, assumptions), _budget(), native=True)
+    if off is not None:
+        branches.extend(_flattened(off, []))
+    if not branches:
+        return None
+    if len(branches) == 1:
+        return ConditionalValue(branches[0][0], branches[0][1])
+    return ConditionalValue(piecewise(*branches), or_(*[c for _, c in branches]))
+
+
+def _flattened(found: ConditionalValue, facts: Sequence[Boolean]) -> list[tuple[Expr, Boolean]]:
+    """The branches of the value ``found`` (one when it is not a
+    ``Piecewise``) under ``facts``, which hold in the whole case (the
+    branches of the cases are disjoint, so that their order is kept)."""
+    if isinstance(found.value, Piecewise):
+        pairs: list[tuple[Expr, Boolean]] = []
+        for branch in found.value.args:
+            if isinstance(branch, ExprCondPair):
+                pairs.append((branch.expr, and_(*facts, branch.cond)))
+        return pairs
+    return [(found.value, and_(*facts, found.condition))]
+
+
+# ---------------------------------------------------------------------------
+# 6.: powers of x times rational functions over (0, oo) (gaps round, task IC)
+
+def keyhole_principal_value(f: ExprLike, x: Symbol, assumptions: Assumptions = None) -> Optional[ConditionalValue]:
+    """The principal value of ``Integral(x**alpha*R(x), (x, 0, oo))`` for a
+    rational ``R`` with simple poles on the positive real axis and
+    ``alpha`` not an integer, by the keyhole contour indented at those
+    poles.
+
+    With ``z**alpha`` on the branch ``0 < arg z < 2*pi``, the upper edge of
+    the cut passes above a pole ``p > 0`` by a small half circle (clockwise
+    around it: ``-pi*I`` times the residue, ``z**alpha = p**alpha``), the
+    lower edge below it (clockwise again, ``z**alpha = p**alpha*exp(2*pi*I*alpha)``),
+    and the two edges give ``(1 - exp(2*pi*I*alpha))`` times the principal
+    value ([Mitrinovic]_, chapter 4; [Ahlfors]_, 4.5.3, example 3 without
+    the poles on the cut):
+
+    .. math::
+
+        \\mathrm{PV}\\int_0^\\infty x^\\alpha R\\, dx =
+        \\frac{2 \\pi i \\sum_{q \\notin (0, \\infty)} \\operatorname{Res}_q z^\\alpha R
+        + \\pi i (1 + e^{2 \\pi i \\alpha}) \\sum_{p > 0} p^\\alpha \\operatorname{Res}_p R}
+        {1 - e^{2 \\pi i \\alpha}},
+
+    under the conditions of convergence at the ends, ``-1 < re(alpha) <
+    deg Q - deg P - 1`` (``alpha`` may be complex). The integers ``n`` in
+    that range where the formula divides by zero are cases ``Eq(s, ...)``
+    of their own (the exponent ``c*s + d`` of a parameter ``s``), the
+    principal value of the rational integrand ``x**n*R``. ``None`` when a
+    pole is not placed exactly, a pole on the axis is not simple, or
+    ``alpha`` is an integer.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.principalvalues import keyhole_principal_value
+    >>> x, s = symbols('x s')
+    >>> keyhole_principal_value(x**s/(1 - x), x)
+    ConditionalValue(pi/tan(pi*s), (re(s) > -1) & (re(s) < 0))
+    """
+    from .residues import _absorb_zero, _branch_log, _power_and_logs
+    e = to_expr(f)
+    found = _power_and_logs(e, x)
+    if found is None:
+        return None
+    alpha, n, r = found
+    if n != 0:
+        return None
+    fraction = rational_function(r, x)
+    if fraction is None:
+        return None
+    fraction, alpha = _absorb_zero(fraction, alpha)
+    if alpha.is_integer is True or alpha == 0:
+        return None
+    locator = _Placer(assumptions)
+    found_poles = _found_poles(fraction, locator)
+    if found_poles is None:
+        return None
+    z = _fresh('z')
+    branch = _fresh('L')
+    off_axis: Expr = S.Zero
+    on_axis: Expr = S.Zero
+    on = 0
+    for pole in found_poles:
+        s = locator.imaginary_sign(pole.point, pole.numeric)
+        if s is None:
+            return None
+        if s == 0:
+            side = _sign_of(pole.point, locator)
+            if side is None or side == 0:
+                return None
+            if side > 0:
+                if pole.multiplicity != 1:
+                    return None
+                residue = _residue(fraction, pole, S.One, z)
+                if residue is None:
+                    return None
+                on_axis = add(on_axis, mul(pow(pole.point, alpha), residue))
+                on += 1
+                continue
+        value = _residue(fraction, pole, exp(mul(alpha, branch)), z, branch)
+        if value is None:
+            return None
+        off_axis = add(off_axis, _replace(value, {branch: _branch_log(pole.point, s)}))
+    if not on:
+        # no pole on the axis: the integral itself (residues.keyhole_integral)
+        return None
+    turn = exp(mul(Integer(2), pi, I, alpha))
+    value = mul(add(mul(Integer(2), pi, I, off_axis), mul(pi, I, add(S.One, turn), on_axis)),
+                pow(_difference(S.One, turn), Integer(-1)))
+    real_part = re(alpha)
+    bounds = and_(gt(real_part, -1), lt(real_part, Integer(fraction.excess - 1)))
+    if isinstance(bounds, BooleanFalse):
+        return None
+    result = _finished(value, e, x, True, locator)
+    if result is None:
+        return None
+    generic = ConditionalValue(result.value, and_(bounds, result.condition))
+    integers = [Integer(k) for k in range(0, fraction.excess - 1)]
+    if not integers:
+        return generic
+    return _integer_exponents(generic, e, x, alpha, integers, assumptions)
+
+
+def _integer_exponents(generic: ConditionalValue, e: Expr, x: Symbol, alpha: Expr, integers: list[Integer],
+                       assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """The cases ``Eq(alpha, n)`` of the integers ``n`` in the range of
+    the exponent where the value of :func:`keyhole_principal_value`
+    divides by zero (``1 - exp(2*pi*I*alpha)`` vanishes), each the
+    principal value of the rational integrand at that exponent
+    (:func:`rational_principal_value`), before the generic value; the
+    exponent ``c*s + d`` of a single parameter ``s``. ``None`` when the
+    exponent is not of that form or a case is not found."""
+    symbols = sorted(alpha.free_symbols, key=lambda t: str(t))
+    if len(symbols) != 1 or not isinstance(symbols[0], Symbol):
+        return None
+    parameter = symbols[0]
+    slope = expand(alpha.diff(parameter))
+    offset = expand(_difference(alpha, mul(slope, parameter)))
+    if slope.free_symbols or offset.free_symbols or _is_zero(slope) is not False:
+        return None
+    cases: list[tuple[Expr, Boolean]] = []
+    for n in integers:
+        point = _quotient(_difference(n, offset), slope)
+        at = _replace(generic.value, {parameter: point})
+        if not at.has(nan, zoo, oo, -oo):
+            continue
+        integrand = _replace(e, {parameter: point})
+        found = rational_principal_value(integrand, x, S.Zero, oo, assumptions)
+        if found is None:
+            return None
+        cases.append((found.value, and_(eq(parameter, point), found.condition)))
+    if not cases:
+        return generic
+    cases.append((generic.value, generic.condition))
+    return ConditionalValue(piecewise(*cases), or_(*[c for _, c in cases]))
 
 
 # ---------------------------------------------------------------------------
@@ -1182,6 +1390,11 @@ def cauchy_principal_value(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
         return rational_principal_value(rest, x, lower, upper, assumptions)
     if (upper == oo and (lower == S.NegativeInfinity or lower == 0)) and rest.has(Exp, Sin, Cos):
         found = fourier_principal_value(rest, x, lower, upper, assumptions)
+        if found is not None:
+            return found
+    if lower == 0 and upper == oo and any(isinstance(p, Pow) and p.base == x and not p.exp.has(x)
+                                          for p in rest.atoms(Pow)):
+        found = attempt(lambda: keyhole_principal_value(rest, x, assumptions), _budget(), native=True)
         if found is not None:
             return found
     # half of the time limit for the antiderivative, half for the

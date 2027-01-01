@@ -974,6 +974,14 @@ def local_divergence(f: ExprLike, x: Symbol, point: ExprLike, side: str, assumpt
     verdict: Optional[_Verdict] = None
     if point_ in (oo, -oo):
         verdict = _periodic_verdict(f_, x)
+    else:
+        pole = _root_object_pole(f_, x, point_)
+        if pole is not None:
+            # f = c*(x - p)**(-m)*(1 + o(1)), so g(u) = c*(sign*d)**(-m)*u**(m - 2)*(1 + o(1)): a bad term
+            c, m = pole
+            sign = 1 if side == '+' else -1
+            term = _Term(S.Zero, c * (sign * direction_)**(-m), Integer(m - 2), 0, true)
+            verdict = _Verdict(true, 'singularity', (term,), '')
     if verdict is None:
         verdict = attempt(lambda: _tail_verdict(g, u, assumptions, restore), _budget(0.4), native=True)
     if verdict is None:
@@ -983,9 +991,59 @@ def local_divergence(f: ExprLike, x: Symbol, point: ExprLike, side: str, assumpt
                       _reason(x, point_, side, direction_, verdict, restore))
 
 
+def _root_object_pole(f: Expr, x: Symbol, point: Expr) -> Optional[tuple[Expr, int]]:
+    """``(c, m)`` with ``f`` asymptotic to ``c*(x - point)**(-m)``, ``m >=
+    1``, when ``f`` is a rational function of ``x`` with rational
+    coefficients and ``point`` a root object (``CRootOf``, ``IndexedRoot``)
+    at which it has a pole; ``None`` otherwise. The value of ``f`` there is
+    the reciprocal of a hidden zero, which evaluates to a large finite
+    number, and the series there does not see the zero ``M(point)`` of the
+    minimal polynomial ``M`` of the point (known bugs, batch 39: the
+    divergent integral of ``1/(x**3 - 3*x + 1)`` over ``(0, 1)`` had no
+    proof). Exactly: with ``f = N/D`` in lowest terms and ``D = M**m*R``,
+    ``M`` not dividing ``R``, ``c = N(point)/(M'(point)**m*R(point))``, not
+    zero."""
+    from sympy_extras.polys.polytools import cancel
+    from sympy_extras.polys.roots import polynomial_root
+    if f.free_symbols != {x} or not point.is_number:
+        return None
+    found = polynomial_root(point)
+    if found is None:
+        return None
+    minimal = found[0]
+    try:
+        numerator, denominator = cancel(f).as_numer_denom()
+        N, D = Poly(numerator, x), Poly(denominator, x)
+        M = Poly(minimal.as_expr().xreplace({minimal.gen: x}), x)
+        if N.domain not in ('ZZ', 'QQ') or D.domain not in ('ZZ', 'QQ') or M.degree() < 1:
+            return None
+        m = 0
+        while D.rem(M).is_zero:
+            D = D.quo(M)
+            m += 1
+        if m == 0:
+            return None
+        values: list[Expr] = []
+        for polynomial in (N, M.diff(x), D):
+            at = polynomial.eval(x, point)
+            if not isinstance(at, Expr):
+                return None
+            values.append(at)
+        c = values[0] / (values[1]**m * values[2])
+    except (BasePolynomialError, ValueError, TypeError, ZeroDivisionError):
+        return None
+    value = reliable_complex(c, 15)
+    if value is None or value == 0:
+        return None
+    return c, m
+
+
 def _finite_at(f: Expr, x: Symbol, point: Expr) -> bool:
     """Whether ``f`` has a finite value at ``point`` (a point where it is
-    continuous: no proof of divergence is looked for there)."""
+    continuous: no proof of divergence is looked for there). A pole at a
+    root object is seen exactly (:func:`_root_object_pole`)."""
+    if _root_object_pole(f, x, point) is not None:
+        return False
     value = attempt(lambda: _replaced(f, {x: point}), _budget(0.02), native=True)
     return value is not None and not value.has(nan, zoo, oo, -oo, AccumBounds) and value.is_finite is True
 

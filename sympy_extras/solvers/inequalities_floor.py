@@ -11,7 +11,9 @@ solutions over the integers are ranges ``m1 <= n <= m2`` (found by
 :func:`~sympy_extras.solvers.inequalities_integers.integer_ranges`), and
 the solutions in ``x`` are those of ``m1 <= g(x) < m2 + 1``:
 ``floor(x)**2 - 3*floor(x) + 2 <= 0`` is ``[1, 3)``, ``floor(log(x)) = 0``
-is ``[1, E)``.
+is ``[1, E)``; for a periodic ``g`` the solutions are periodic,
+``floor(sin(x)) = 0`` is ``Contains(Mod(x, 2*pi), [0, pi/2) U (pi/2,
+pi])``.
 
 **Floors of linear arguments ``p*x + q`` (``p``, ``q`` rational), the
 unknown anywhere.** The points where one of the floors jumps, ``x = (m -
@@ -33,11 +35,33 @@ periods become intervals: ``floor(x) >= 2`` is ``[2, oo)``, ``x - floor(x)
 1/2)), Reals)``, ``ceiling(x) - floor(x) > 0`` is the set of the real
 numbers which are not integers, ``floor(x) > x/2`` is ``[1, oo)``.
 
+**Slopes which are rational multiples of one real number** (``frac(pi*x)``,
+``Mod(x, pi)``, whose floor has the slope ``1/pi``), the offsets rational:
+the formula in ``t = |c|*x`` has rational slopes, and its solutions are
+scaled back by ``1/|c|``; a periodic part ``Contains(Mod(t, P), S)``
+becomes ``Contains(Mod(x, P/|c|), S/|c|)`` (``Mod(c*x, P)`` is
+``c*Mod(x, P/c)`` for ``c > 0``): ``Mod(x, pi) < 1`` is
+``Contains(Mod(x, pi), Interval.Ropen(0, 1))``.
+
+**One rounding function and real parameters** (gaps round, task SI): a
+relation ``c*floor(g(x)) + d op 0`` with ``c`` a number and ``d`` free of
+``x`` is ``floor(g) op v``, and over the integers ``floor(g) > v`` is
+``floor(g) >= floor(v) + 1``, that is ``g >= floor(v) + 1``; likewise
+``g >= ceiling(v)`` for ``>=``, ``g < ceiling(v)`` for ``<``, ``g <
+floor(v) + 1`` for ``<=``, ``v`` an integer and ``v <= g < v + 1`` for
+``==`` (``ceiling`` with the mirrored rules), solved by
+:func:`~sympy_extras.assumptions.solve.solve` with its cases on the
+parameters. ``frac(x) op v`` and ``Mod(x, P) op v`` are the residue ``t``
+of ``x`` solved in ``[0, P)`` with the cases on the parameters, each case
+``Contains(Mod(x, P), T)``: ``frac(x) < a`` is ``Contains(Mod(x, 1),
+Interval.Ropen(0, a))`` for ``0 < a < 1``, every real for ``a >= 1`` and
+none for ``a <= 0``.
+
 The answer is exact: every step is an equivalence, the sets of each cell
 are exact sets of :func:`~sympy_extras.assumptions.solve.solve`, and a
 cell whose formula is not solved, or whose solutions in ``n`` are neither
 ranges nor bounded, makes the whole refused (``None``). Parameters are
-not handled.
+handled in a relation with one rounding function only.
 
 References: the decomposition of the line by the jumps of the floors is
 the method of the floor-function chapters of the competition literature
@@ -49,7 +73,7 @@ from __future__ import annotations
 
 import math
 from fractions import Fraction
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Union as TUnion
 
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
@@ -142,9 +166,24 @@ def _solve(formula: Boolean, v: Symbol, domain: Set) -> Optional[Set]:
     return found
 
 
+def _solve_or_periodic(formula: Boolean, v: Symbol) -> Optional[Set]:
+    """The solutions by :func:`~sympy_extras.assumptions.solve.solve`
+    over the reals when they are explicit: unions of intervals and
+    points, or periodic condition sets ``Contains(Mod(v, T), S)``
+    (``0 <= sin(x) < 1``); ``None`` otherwise."""
+    from sympy_extras.assumptions.solve import solve
+    from .inequalities import is_solved
+    try:
+        found = solve(formula, v, domain=Reals)
+    except (NotImplementedError, ValueError, TypeError):
+        return None
+    return found if is_solved(found) else None
+
+
 def _by_one_floor(formula: Boolean, x: Symbol, atom: Floor) -> Optional[Set]:
     """The unknown only in ``floor(g(x))``: the integer solutions ``n`` of
-    the formula in ``n``, as ranges, and ``m1 <= g(x) < m2 + 1``."""
+    the formula in ``n``, as ranges, and ``m1 <= g(x) < m2 + 1`` (periodic
+    for a periodic ``g``: ``floor(sin(x)) = 0`` is ``0 <= sin(x) < 1``)."""
     n = Dummy('n')
     reduced = _boolean(formula._xreplace_evaluated({atom: n}))
     if reduced.has(x):
@@ -167,7 +206,7 @@ def _by_one_floor(formula: Boolean, x: Symbol, atom: Floor) -> Optional[Set]:
         if not bounds:
             # (every integer: where g is a real number)
             bounds.append(lt(g, oo))
-        found = _solve(and_(*bounds), x, Reals)
+        found = _solve_or_periodic(and_(*bounds), x)
         if found is None:
             return None
         pieces.append(found)
@@ -481,10 +520,214 @@ def _by_cells(formula: Boolean, x: Symbol, atoms: Sequence[Floor]) -> Optional[S
     return _assembled(x, parts, shift, period)
 
 
+def _slope_and_offset(g: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(p, q)`` with ``g = p*x + q``, ``p`` a real number other than 0
+    and ``q`` a real number."""
+    p = diff(g, x)
+    if p.free_symbols or p.is_real is not True or p.is_zero is not False:
+        return None
+    q = expand(g - p*x)
+    if q.free_symbols or q.is_real is not True:
+        return None
+    return p, q
+
+
+def _scaled_set(found: Set, factor: Expr, t: Symbol, x: Symbol) -> Optional[Set]:
+    """``factor*found`` (``factor`` positive) in ``x`` for a set in ``t``:
+    unions of intervals and points, and periodic condition sets
+    ``Contains(Mod(t, P), S)`` on an interval, whose residue is
+    ``Mod(x, factor*P)`` in ``factor*S`` (``Mod(c*t, c*P)`` is
+    ``c*Mod(t, P)`` for ``c > 0``); ``None`` for another set."""
+    from sympy_extras.sets.conditionset import ConditionSet
+    from sympy_extras.sets.sets import RealsClass
+    if isinstance(found, (EmptySetClass, RealsClass)):
+        return found
+    if isinstance(found, Interval):
+        return interval(found.start*factor, found.end*factor, found.left_open, found.right_open)
+    if isinstance(found, FiniteSet):
+        return finite_set(*[e*factor for e in found.elements])
+    if isinstance(found, Union):
+        parts = [_scaled_set(_set(a), factor, t, x) for a in found.args]
+        if any(p is None for p in parts):
+            return None
+        return union(*[p for p in parts if p is not None])
+    if isinstance(found, ConditionSet) and found.sym == t:
+        condition = found.condition
+        if not isinstance(condition, Contains) or not isinstance(condition.args[0], Mod) \
+                or condition.args[0].args[0] != t or not isinstance(condition.args[1], Set):
+            return None
+        residues = _scaled_set(condition.args[1], factor, t, x)
+        base = _scaled_set(found.base_set, factor, t, x)
+        if residues is None or base is None:
+            return None
+        return condition_set(x, Contains(Mod(x, as_expr(condition.args[0].args[1])*factor), residues), base)
+    return None
+
+
+def _by_scaled_cells(formula: Boolean, x: Symbol, atoms: Sequence[Floor]) -> Optional[Set]:
+    """Floors of linear arguments ``p_i*x + q_i`` whose slopes are rational
+    multiples of one real number ``c`` (``frac(pi*x)``, ``Mod(x, pi)``, whose
+    slope is ``1/pi``) and whose offsets are rational: solved in ``t =
+    |c|*x``, where the slopes are rational, and the solutions scaled back
+    by ``1/|c|``."""
+    lines: list[tuple[Expr, Expr]] = []
+    for atom in atoms:
+        line = _slope_and_offset(as_expr(atom.args[0]), x)
+        if line is None:
+            return None
+        lines.append(line)
+    c = lines[0][0]
+    if c.is_negative is True:
+        c = -c
+    if c.is_positive is not True or isinstance(c, Rational):
+        return None
+    for p, q in lines:
+        if not isinstance(p/c, Rational) or not isinstance(q, Rational):
+            return None
+    t = Dummy('t', real=True)
+    scaled = _boolean(formula._xreplace_evaluated({x: t/c}))
+    if scaled.free_symbols != {t}:
+        return None
+    found = solve_floor_relations(scaled, t)
+    return None if found is None else _scaled_set(found, 1/c, t, x)
+
+
+def _as_relation_in(relation: Relational, atom: Expr, x: Symbol) -> Optional[tuple[str, Expr]]:
+    """``(op, v)`` with the relation equivalent to ``atom op v``: its
+    difference is ``c*atom + d`` with ``c`` a number of known sign and
+    ``d`` free of ``x`` (``op`` reversed for a negative ``c``)."""
+    n = Dummy('n')
+    difference = as_expr(expand(relation.lhs - relation.rhs)._xreplace_evaluated({atom: n}))
+    if difference.has(x):
+        return None
+    c = diff(difference, n)
+    if c.free_symbols or c.is_positive is not True and c.is_negative is not True:
+        return None
+    v = expand(-(difference - c*n)/c)
+    if v.has(n) or v.is_real is not True:
+        return None
+    reversed_op = {'<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!='}
+    return (relation.rel_op if c.is_positive is True else reversed_op[relation.rel_op]), v
+
+
+def _parametric_explicit(found: Set) -> bool:
+    """Whether every condition set of ``found`` is periodic or has a
+    condition on the parameters only."""
+    from sympy_extras.sets.conditionset import ConditionSet
+    for c in found.atoms(ConditionSet):
+        assert isinstance(c, ConditionSet)
+        if c.sym in c.condition.free_symbols and not any(
+                m.args[0] == c.sym for m in c.condition.atoms(Mod)):
+            return False
+    return True
+
+
+def _parametric_floor(relation: Relational, x: Symbol, atom: TUnion[Floor, Ceiling]) -> Optional[Set]:
+    """``floor(g(x)) op v`` with ``v`` a real expression in the parameters:
+    ``g >= floor(v) + 1`` for ``>``, ``g >= ceiling(v)`` for ``>=``, ``g <
+    ceiling(v)`` for ``<``, ``g < floor(v) + 1`` for ``<=`` and ``v`` an
+    integer with ``v <= g < v + 1`` for ``==``; ``ceiling(g(x)) op v``
+    likewise (``g > floor(v)`` for ``>``, ..., ``v - 1 < g <= v`` for
+    ``==``). For ``!=`` (``g`` defined on the whole line only): every
+    ``x`` when ``v`` is not an integer, the complement of the case ``==``
+    when it is."""
+    from sympy_extras.assumptions.solve import solve
+    from sympy_extras.core.logic import not_, or_
+    from sympy_extras.core.relational import le
+    from sympy_extras.functions.elementary.integers import ceiling
+    from sympy_extras.solvers.domainrule import defined_where
+    found = _as_relation_in(relation, atom, x)
+    if found is None:
+        return None
+    op, v = found
+    g = as_expr(atom.args[0])
+    rule: dict[str, Boolean]
+    if isinstance(atom, Floor):
+        rule = {'>': ge(g, floor(v) + 1), '>=': ge(g, ceiling(v)), '<': lt(g, ceiling(v)),
+                '<=': lt(g, floor(v) + 1), '==': and_(ge(g, v), lt(g, v + 1)), '!=': or_(lt(g, v), ge(g, v + 1))}
+    else:
+        rule = {'>': gt(g, floor(v)), '>=': gt(g, ceiling(v) - 1), '<': le(g, ceiling(v) - 1),
+                '<=': le(g, floor(v)), '==': and_(gt(g, v - 1), le(g, v)), '!=': or_(le(g, v - 1), gt(g, v))}
+    if op == '!=' and defined_where(g, {x}):
+        return None
+    try:
+        solved = solve(rule[op], x, domain=Reals)
+    except (NotImplementedError, ValueError, TypeError):
+        return None
+    if not _parametric_explicit(solved):
+        return None
+    integer = Contains(v, Integers)
+    if op == '==':
+        return condition_set(x, integer, solved)
+    if op == '!=':
+        return union(condition_set(x, not_(integer), Reals), condition_set(x, integer, solved))
+    return solved
+
+
+def _parametric_residue(relation: Relational, x: Symbol, atom: Expr) -> Optional[Set]:
+    """``frac(x) op v`` or ``Mod(x, P) op v`` (``P`` a positive constant)
+    with ``v`` a real expression in the parameters: the residue ``t`` of
+    ``x`` modulo ``P`` (``P = 1`` for ``frac``) solved in ``[0, P)`` with
+    its cases on the parameters, each case ``Contains(Mod(x, P), T)``."""
+    from sympy_extras.assumptions.solve import solve
+    from sympy_extras.sets.conditionset import ConditionSet
+    period: Expr
+    if isinstance(atom, Frac) and atom.args[0] == x:
+        period = Integer(1)
+    elif isinstance(atom, Mod) and atom.args[0] == x and not as_expr(atom.args[1]).free_symbols \
+            and as_expr(atom.args[1]).is_positive is True:
+        period = as_expr(atom.args[1])
+    else:
+        return None
+    found = _as_relation_in(relation, atom, x)
+    if found is None:
+        return None
+    op, v = found
+    t = Dummy('t', real=True)
+    try:
+        residues = solve(and_(_relation(op, t, v), ge(t, Integer(0)), lt(t, period)), t, domain=Reals)
+    except (NotImplementedError, ValueError, TypeError):
+        return None
+    window = Interval(Integer(0), period, False, True)
+    pieces: list[Set] = []
+    for piece in (residues.args if isinstance(residues, Union) else (residues,)):
+        condition: Boolean = true
+        part = _set(piece)
+        if isinstance(part, ConditionSet):
+            if part.sym != t or part.condition.has(t):
+                return None
+            condition, part = part.condition, part.base_set
+        if part.has(t) or not isinstance(part, (EmptySetClass, FiniteSet, Interval, Union)):
+            return None
+        if isinstance(part, EmptySetClass):
+            continue
+        if part != window:
+            condition = and_(condition, Contains(Mod(x, period), part))
+        pieces.append(condition_set(x, condition, Reals))
+    return union(*pieces) if pieces else EmptySet
+
+
+def _parametric(formula: Boolean, x: Symbol) -> Optional[Set]:
+    """A relation with one rounding function of ``x`` and real parameters
+    (see :func:`_parametric_floor` and :func:`_parametric_residue`)."""
+    if not isinstance(formula, Relational) or any(s.is_real is not True for s in formula.free_symbols - {x}):
+        return None
+    atoms = [a for a in formula.atoms(*_ROUNDING) if a.has(x)]
+    if len(atoms) != 1:
+        return None
+    atom = as_expr(atoms[0])
+    if any(a.has(x) for a in atom.args[1:]) or any(a.has(*_ROUNDING) for a in atom.args):
+        return None
+    if isinstance(atom, (Floor, Ceiling)):
+        return _parametric_floor(formula, x, atom)
+    return _parametric_residue(formula, x, atom)
+
+
 def solve_floor_relations(formula: Boolean, x: Symbol) -> Optional[Set]:
     """The real solutions of a formula in one unknown ``x`` with
     ``floor``, ``ceiling``, ``frac`` or ``Mod`` of it, ``None`` when the
-    formula has none of them, has parameters, or is not solved (see the
+    formula has none of them, has parameters which are not real or more
+    than one rounding function besides them, or is not solved (see the
     module docstring for the methods).
 
     Periodic solutions are written with the remainder, as the periodic
@@ -507,9 +750,27 @@ def solve_floor_relations(formula: Boolean, x: Symbol) -> Optional[Set]:
     Interval(1, oo)
     >>> solve_floor_relations(frac(2*x) >= Rational(1, 2), x)
     ConditionSet(x, Contains(Mod(x, 1/2), Interval.Ropen(1/4, 1/2)), Reals)
+
+    Slopes which are rational multiples of one real number, a floor of a
+    periodic function, and one rounding function with real parameters:
+
+    >>> from sympy_extras.core import pi
+    >>> from sympy_extras.functions import sin
+    >>> solve_floor_relations(Mod(x, pi) < 1, x)
+    ConditionSet(x, Contains(Mod(x, pi), Interval.Ropen(0, 1)), Reals)
+    >>> solve_floor_relations(Eq(floor(sin(x)), 0), x)
+    ConditionSet(x, Contains(Mod(x, 2*pi), Union(Interval.Ropen(0, pi/2), Interval.Lopen(pi/2, pi))), Reals)
+    >>> a = Symbol('a', real=True)
+    >>> solve_floor_relations(floor(x) > a, x), solve_floor_relations(Eq(floor(x), a), x)
+    (Interval(floor(a) + 1, oo), ConditionSet(x, Contains(a, Integers), Interval.Ropen(a, a + 1)))
+    >>> solve_floor_relations(frac(x) < a, x)  # doctest: +NORMALIZE_WHITESPACE
+    Union(ConditionSet(x, (a > 0) & (a < 1) & Contains(Mod(x, 1), Interval.Ropen(0, a)), Reals),
+          ConditionSet(x, a >= 1, Reals))
     """
-    if not formula.atoms(*_ROUNDING) or formula.free_symbols != {x} or not _relations_only(formula):
+    if not formula.atoms(*_ROUNDING) or x not in formula.free_symbols or not _relations_only(formula):
         return None
+    if formula.free_symbols != {x}:
+        return _parametric(formula, x)
     normalized = _with_floors(formula, x)
     if normalized is None:
         return None
@@ -520,5 +781,8 @@ def solve_floor_relations(formula: Boolean, x: Symbol) -> Optional[Set]:
         found = _by_one_floor(normalized, x, atoms[0])
         if found is not None:
             return found
-    return _by_cells(normalized, x, atoms)
+    found = _by_cells(normalized, x, atoms)
+    if found is None:
+        found = _by_scaled_cells(normalized, x, atoms)
+    return found
 

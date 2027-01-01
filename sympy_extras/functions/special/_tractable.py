@@ -51,8 +51,9 @@ from sympy_extras.core.numbers import Infinity, Integer, oo
 from sympy_extras.core.power import pow
 from sympy_extras.core.symbol import Symbol
 
-__all__ = ['TractableHelper', 'LerchTail', 'lerchs', 'UpperGammaTail', 'uppergammas', 'StruveTail', 'struve_tail',
-           'ConfluentTail', 'confluent_tail', 'tractable_at_infinity', 'unbounded_order']
+__all__ = ['TractableHelper', 'LerchTail', 'lerchs', 'UpperGammaTail', 'uppergammas', 'IncompleteGammaShifted',
+           'gammashift', 'IncompleteGammaTail', 'gammatail', 'StruveTail', 'struve_tail', 'ConfluentTail',
+           'confluent_tail', 'tractable_at_infinity', 'unbounded_order']
 
 ONE = Integer(1)
 MINUS_ONE = Integer(-1)
@@ -234,6 +235,138 @@ def uppergammas(a: ExprLike, z: ExprLike) -> Expr:
     return UpperGammaTail.apply(to_expr(a), to_expr(z))
 
 
+class IncompleteGammaShifted(_AtInfinity):
+    """``_gammashift(kind, d, z) = z**(1/2 - a)*exp(z)*uppergamma(a, z)``
+    with ``a = z - d`` (``kind = 0``), or the same with ``lowergamma``
+    (``kind = 1``), for a fixed ``d``: it tends to ``sqrt(pi/2)`` as ``z``
+    goes to ``oo``, with the expansion in powers of ``1/sqrt(z)`` of Temme's
+    transition region
+    (:func:`~sympy_extras.functions.special._incomplete_gamma_uniform.transition_body`;
+    DLMF 8.11.12 at ``d = 0``), unevaluated (``gammashift`` evaluates;
+    gaps round, task LS). The power of the argument, not of the order, is
+    taken out: two functions of one argument have one exponential and power
+    in front."""
+
+    function_name = '_gammashift'
+    nargs = frozenset({3})
+    call_nargs = frozenset({3})
+
+    def _series_at_infinity(self, x: Symbol, n: int, logx: Optional[Expr]) -> Expr:
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.functions.elementary.exponential import exp, log
+        from ._incomplete_gamma_uniform import transition_body
+        kind, d, z = self._args
+        a = add(z, mul(MINUS_ONE, d))
+        # a**(a - 1/2)*exp(-a) = z**(a - 1/2)*exp(-z)*scale
+        scale = exp(add(mul(add(a, Integer(-1) / Integer(2)), log(div(a, z))), d))
+        found = transition_body(kind == ONE, a, z, x, n, logx, scale)
+        if found is None:
+            raise PoleError('no expansion of %s' % (self,))
+        return found
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        from sympy_extras.core.numbers import pi
+        from sympy_extras.core.power import sqrt
+        if self._to_infinity(x):
+            return sqrt(div(pi, Integer(2)))
+        return self.rewrite_intractable(self._args).as_leading_term(x, logx=logx, cdir=cdir)
+
+    def rewrite_intractable(self, args: tuple[Expr, ...]) -> Expr:
+        """``z**(1/2 - a)*exp(z)*uppergamma(a, z)`` (or ``lowergamma``),
+        ``a = z - d``."""
+        from sympy_extras.functions.elementary.exponential import exp
+        from .gamma_functions import lowergamma, uppergamma
+        kind, d, z = args
+        a = add(z, mul(MINUS_ONE, d))
+        f = lowergamma if kind == ONE else uppergamma
+        return mul(pow(z, add(Integer(1) / Integer(2), mul(MINUS_ONE, a))), exp(z), f(a, z))
+
+
+def gammashift(kind: int, d: ExprLike, z: ExprLike) -> Expr:
+    """``_gammashift(kind, d, z)``, evaluated."""
+    return IncompleteGammaShifted.apply(Integer(kind), to_expr(d), to_expr(z))
+
+
+class IncompleteGammaTail(_AtInfinity):
+    """``_gammatail(lam, a) = (lam - 1)*a*(lam*a)**(-a)*exp(lam*a)*
+    uppergamma(a, lam*a)`` for a fixed ``lam > 1``, and ``-(lam - 1)*a*
+    (lam*a)**(-a)*exp(lam*a)*lowergamma(a, lam*a)`` for a fixed ``0 < lam
+    < 1``: it tends to 1 as ``a`` goes to ``oo``, with the series of
+    ``(-1)**k*b_k(lam)/((lam - 1)**(2*k)*a**k)`` (DLMF 8.11.6, 8.11.7),
+    unevaluated (``gammatail`` evaluates; gaps round, task LS)."""
+
+    function_name = '_gammatail'
+    nargs = frozenset({2})
+    call_nargs = frozenset({2})
+
+    def asymptotic_terms(self, z: Expr, n: int) -> list[Expr]:
+        from sympy_extras.core.numbers import number_from_fraction
+        from ._incomplete_gamma_uniform import tail_polynomials
+        lam = self._args[0]
+        square = pow(add(lam, MINUS_ONE), Integer(2))
+        terms: list[Expr] = []
+        for k, b in enumerate(tail_polynomials(n)):
+            value = add(*[mul(number_from_fraction(c), pow(lam, Integer(i))) for i, c in enumerate(b)])
+            terms.append(mul(pow(MINUS_ONE, Integer(k)), value, pow(mul(square, z), Integer(-k))))
+        return terms
+
+    def remainder(self, z: Expr, n: int) -> Expr:
+        return pow(z, Integer(-n))
+
+    def rewrite_intractable(self, args: tuple[Expr, ...]) -> Expr:
+        """``(lam - 1)*a*(lam*a)**(-a)*exp(lam*a)`` times ``uppergamma(a,
+        lam*a)`` or ``-lowergamma(a, lam*a)``."""
+        from sympy_extras.functions.elementary.exponential import exp
+        from .gamma_functions import lowergamma, uppergamma
+        lam, a = args
+        z = mul(lam, a)
+        factor = mul(add(lam, MINUS_ONE), a, pow(z, mul(MINUS_ONE, a)), exp(z))
+        if add(lam, MINUS_ONE).is_negative is True:
+            return mul(MINUS_ONE, factor, lowergamma(a, z))
+        return mul(factor, uppergamma(a, z))
+
+
+def gammatail(lam: ExprLike, a: ExprLike) -> Expr:
+    """``_gammatail(lam, a)``, evaluated."""
+    return IncompleteGammaTail.apply(to_expr(lam), to_expr(a))
+
+
+def _both_arguments_form(lower: bool, a: Expr, z: Expr, limitvar: Symbol) -> Optional[Expr]:
+    """The tractable form of ``uppergamma(a, z)`` (``lowergamma`` with
+    ``lower``) where ``a`` and ``z`` go to ``+oo`` together: ``z**(a -
+    1/2)*exp(-z)*_gammashift(kind, d, z)`` for ``z = a + d`` with a fixed
+    ``d``; ``z**a*exp(-z)/(z - a)*_gammatail(lam, a)`` (and ``gamma(a)``
+    minus or plus it, DLMF 8.2.3) for ``z = lam*a`` with a fixed ``lam >
+    0`` other than 1; ``None`` otherwise (the helper of a function of two
+    moving arguments has no place in Gruntz's comparability classes)."""
+    from sympy_extras.core.numbers import Rational
+    from sympy_extras.core.rewriting import rewrite_tractable
+    from sympy_extras.functions.elementary.exponential import exp
+    from .gamma_functions import gamma
+    if a.is_extended_real is not True or z.is_extended_real is not True \
+            or not isinstance(_argument_to_infinity(a, limitvar), Infinity) \
+            or not isinstance(_argument_to_infinity(z, limitvar), Infinity):
+        return None
+    d = add(z, mul(MINUS_ONE, a))
+    if not d.has(limitvar):
+        half = Rational(1, 2)
+        return mul(pow(z, add(a, mul(MINUS_ONE, half))), exp(mul(MINUS_ONE, z)), gammashift(int(lower), d, z))
+    lam = div(z, a)
+    if lam.has(limitvar) or lam.is_positive is not True:
+        return None
+    below = add(lam, MINUS_ONE).is_negative
+    if below is None or add(lam, MINUS_ONE).is_zero is not False:
+        return None
+    tail = div(mul(pow(z, a), exp(mul(MINUS_ONE, z)), gammatail(lam, a)), d)
+    if lower == below:
+        # uppergamma above a, lowergamma below: the tail itself (with its sign, DLMF 8.11.6)
+        return mul(MINUS_ONE, tail) if lower else tail
+    complete = rewrite_tractable(gamma(a), limitvar)
+    if not isinstance(complete, Expr):
+        return None
+    return add(complete, mul(MINUS_ONE, tail)) if lower else add(complete, tail)
+
+
 def _lerch_terms(z: Expr, s: Expr, a: Expr) -> Expr:
     """``a**(-s) + z*(a + 1)**(-s) + z**2*(a + 2)**(-s)*_lerchs(z, s, a + 2)``."""
     minus_s = mul(MINUS_ONE, s)
@@ -297,6 +430,43 @@ class StruveTail(_AtInfinity):
 
     def remainder(self, z: Expr, n: int) -> Expr:
         return pow(z, add(self._args[1], Integer(-2 * n - 1)))
+
+    def _at_gruntz_variable(self, x: Symbol, logx: Optional[Expr]) -> Optional[Expr]:
+        """The value at ``x = 0`` of the argument when it has the symbol of
+        ``logx`` in it (Gruntz's ``X``, which stands for ``-log(w)``:
+        ``X - w``), ``None`` otherwise."""
+        z = self._args[2]
+        if logx is None or not z.has(x) or self._args[1].has(x):
+            return None
+        at = z.limit(x, Integer(0))
+        return at if at.free_symbols & logx.free_symbols and at.is_finite is not False else None
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        # an argument X - w in Gruntz's algorithm: the helper at X, which varies as a power of X; written out,
+        # the functions it stands for (struvel(0, X) - besseli(0, X) and their derivatives), which vary as
+        # exp(X), were coefficients of the series in w, and the limit of x**2*exp(x)*(f(x - exp(-x)) - f(x))
+        # for f = struvel(0, x) - besseli(0, x), -2/pi, was left unevaluated (known bugs, batch 39)
+        at = self._at_gruntz_variable(x, logx)
+        if at is not None:
+            return StruveTail(self._args[0], self._args[1], at)
+        return _AtInfinity._eval_as_leading_term(self, x, logx, cdir)
+
+    def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        # (there the Taylor series in w, whose coefficients, the derivatives of the helper at X, are helpers
+        # again: see fdiff)
+        if self._at_gruntz_variable(x, logx) is not None:
+            return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
+        return _AtInfinity._eval_nseries(self, x, n, logx, cdir)
+
+    def fdiff(self, argindex: int) -> Expr:
+        """The derivative in the argument, a helper again: ``f'(nu, z) =
+        f(nu - 1, z) - nu/z*f(nu, z)``, as the Struve functions (DLMF 11.4.23,
+        11.4.24) and the Bessel functions ``Y`` and ``I`` (DLMF 10.6.2,
+        10.29.2) have it."""
+        if argindex != 3:
+            return _AtInfinity.fdiff(self, argindex)
+        modified, nu, z = self._args
+        return add(StruveTail.apply(modified, add(nu, MINUS_ONE), z), mul(MINUS_ONE, nu, pow(z, MINUS_ONE), self))
 
     def rewrite_intractable(self, args: tuple[Expr, ...]) -> Expr:
         """``struveh(nu, z) - bessely(nu, z)`` or ``struvel(nu, z) -
@@ -469,6 +639,8 @@ def _incomplete_gamma_form(e: Expr, args: list[Expr], limitvar: Symbol) -> Optio
     if not isinstance(e, (LowerGamma, UpperGamma, Expint)):
         return None
     a, z = args
+    if a.has(limitvar) and z.has(limitvar) and not isinstance(e, Expint):
+        return _both_arguments_form(isinstance(e, LowerGamma), a, z, limitvar)
     if a.has(limitvar) or not isinstance(_argument_to_infinity(z, limitvar), Infinity):
         return None
     if isinstance(e, Expint):

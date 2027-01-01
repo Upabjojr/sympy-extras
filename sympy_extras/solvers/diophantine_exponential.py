@@ -11,8 +11,11 @@ sum of terms ``c * y**d * b**(a*n + e)`` and solves these shapes:
   solved by :func:`~sympy_extras.solvers.exponential_diophantine.power_sum_solutions`:
   families along the directions in which every term scales alike, Pillai's
   equation by Baker's method (:func:`~sympy_extras.solvers.exponential_diophantine.pillai`),
-  equal valuations at the primes shared by every term, and otherwise
-  congruences which bound one exponent (Bertók and Hajdu);
+  equal valuations at the primes shared by every term, two cancelling
+  pairs (``2**x + 3**y = 2**z + 3**w``: the family ``x = z``, ``y = w``
+  and the points which valuations and Baker's method bound,
+  :func:`~sympy_extras.solvers.exponential_diophantine.cancelling_pair_solutions`),
+  and otherwise congruences which bound one exponent (Bertók and Hajdu);
 * **one unknown** in exponents and polynomials: ``2**n = n**2``, by the
   dominance of the largest base
   (:func:`~sympy_extras.solvers.exponential_diophantine.exponential_polynomial_roots`);
@@ -56,7 +59,10 @@ sum of terms ``c * y**d * b**(a*n + e)`` and solves these shapes:
     V) = W``, each factor
     a signed divisor of the coefficient times powers of the primes of
     ``W``, and their difference ``2 V`` is a three-term S-unit equation
-    (:func:`~sympy_extras.solvers.exponential_diophantine.power_sum_solutions`);
+    (:func:`~sympy_extras.solvers.exponential_diophantine.power_sum_solutions`),
+    in which a prime which divides no base of ``V`` divides one of the
+    factors only (``2**x*3**y*5**z + 1 = w**2``: sixteen equations in
+    three unknowns rather than one in six);
     the exponents below the threshold are fixed one at a time;
   - higher degrees: the sieve must exclude every class of large
     exponents;
@@ -64,7 +70,12 @@ sum of terms ``c * y**d * b**(a*n + e)`` and solves these shapes:
 * **a definite binary quadratic form equal to a power**, ``Q(x, z) =
   r*b**y`` (``x**2 + z**2 = 2**y``): when ``p**2 | Q`` forces ``p | x, z``
   at every prime ``p`` of ``b``, the solutions are ``b**t`` times those of
-  the two least exponents (families);
+  the two least exponents (families); when ``b`` has one prime ``p``
+  which splits, to the first power, and ``Q`` is the norm form of a ring
+  of integers with unique factorisation (``x**2 + z**2 = 5**y``:
+  ``x + z*I = unit*(1 + 2*I)**t_0*(1 - 2*I)**t_1``), the families of
+  the factorisations of ``x + z*omega``, written with powers of complex
+  quadratic integers whose values are integers;
 * **a quadratic form which splits into two linear factors equal to a
   power** of a prime power ``b``, ``L1(x, z)*L2(x, z) = r*b**y`` (``z**2 -
   x**2 = 2**y``): each factor is a signed divisor of ``r`` times a power
@@ -90,6 +101,11 @@ Behaviour decisions (also in ``docs/conventions.md``):
   = 5``) has a parameter ``n1, n2, ...``, as in ``diophantine``;
 * ``NotImplementedError`` for the equations of other shapes and when the
   congruences do not bound the exponents, never an incomplete answer;
+* the families of a norm form at a split prime are written with powers of
+  the quadratic integers, ``((1 - 2*I)**t_0*(1 + 2*I)**t_1 + (1 -
+  2*I)**t_1*(1 + 2*I)**t_0)/2`` for ``x**2 + y**2 = 5**n``, integers for
+  every value of the parameters (as the families of a Pell equation are
+  written with ``sqrt(2)``);
 * a point which one of the families contains is not listed (every
   solution in one member of the answer where possible).
 
@@ -113,6 +129,21 @@ Examples
 [(-2**t_0 + 2**t_1, t_0 + t_1 + 2, 2**t_0 + 2**t_1), (0, 0, -1), (0, 0, 1), (2**t_0 - 2**t_1, t_0 + t_1 + 2, -2**t_0 - 2**t_1)]
 
 In the last one ``t_0`` and ``t_1`` range over the nonnegative integers.
+Two cancelling pairs, the numbers ``5, 11, 17, 35, 259`` with two
+representations as ``2**x + 3**y`` (``259 = 2**8 + 3 = 2**4 + 3**5``)
+and the family ``x = z``, ``y = w``:
+
+>>> a, b, c, d = symbols('a b c d', integer=True, nonnegative=True)
+>>> sorted(diophantine(2**a + 3**b - 2**c - 3**d), key=str)
+[(1, 1, 2, 0), (1, 2, 3, 1), (2, 0, 1, 1), (3, 1, 1, 2), (3, 2, 4, 0), (3, 3, 5, 1), (4, 0, 3, 2), (4, 5, 8, 1), (5, 1, 3, 3), (8, 1, 4, 5), (t_0, t_1, t_0, t_1)]
+
+``x**2 + z**2 = 5**n`` is ``x + z*I = unit*(1 + 2*I)**t_0*(1 - 2*I)**t_1``:
+
+>>> first = sorted(diophantine(x**2 + z**2 - 5**n, syms=(x, z, n)), key=str)[0]
+>>> first[2]
+t_0 + t_1
+>>> [v.subs({first[2].args[0]: 2, first[2].args[1]: 1}).expand() for v in first]
+[5, -10, 3]
 
 References
 ==========
@@ -137,8 +168,8 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import expand
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import Integer, Rational
-from sympy_extras.core.power import Pow, pow as power
+from sympy_extras.core.numbers import I, Integer, Rational
+from sympy_extras.core.power import Pow, pow as power, sqrt
 from sympy_extras.core.basic import preorder_traversal
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Symbol
@@ -146,7 +177,8 @@ from sympy_extras.ntheory import divisors, factorint, perfect_power, primerange
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly, factor_list
 from sympy_extras.solvers.diophantine import _contradicts, diophantine
-from sympy_extras.solvers.exponential_diophantine import (Bounds, ExponentialTerm, Exponents, RationalPowerTerm,
+from sympy_extras.solvers.exponential_diophantine import (Bounds, ExponentFamily, ExponentialTerm, Exponents,
+                                                          RationalPowerTerm,
                                                           _evaluate, _exponent_of, _integer_linear_solution,
                                                           _integer_roots, _order_of, _valuation, exponential_polynomial_roots,
                                                           power_sum_solutions, ramanujan_nagell)
@@ -1272,6 +1304,53 @@ def _y_value(Y: int, shift: int, divisor: int) -> Optional[int]:
     return (Y - shift)//divisor
 
 
+def _coprime_cases(primes: Sequence[int], u: int, v_bases: tuple[int, ...], in_v: Sequence[int]
+                   ) -> list[dict[int, int]]:
+    """The cases of the exponents ``e_p`` and ``g_p`` of ``Y - V`` and ``Y +
+    V`` (the unknowns ``len(in_v) + i`` and ``len(in_v) + len(primes) +
+    i`` of :func:`_factored_class`, separate case): a prime ``p`` which
+    divides no base of ``V = u prod b_k**m_k`` divides both factors at most
+    to the power ``v_p(2 u)`` (it divides their difference ``2 V``), so
+    that ``e_p = k`` or ``g_p = k`` for some ``k <= v_p(2 u)``. Each case
+    fixes one unknown at each such prime: the S-unit equations have fewer
+    unknowns (``2**x*3**y*5**z + 1 = w**2`` is sixteen equations in three
+    unknowns and not one in six)."""
+    nv, count = len(in_v), len(primes)
+    choices: list[list[tuple[int, int]]] = []
+    for i, p in enumerate(primes):
+        if any(v_bases[k] % p == 0 for k in in_v):
+            continue
+        top = _valuation(2*u, p)
+        choices.append([(nv + i, k) for k in range(top + 1)] + [(nv + count + i, k) for k in range(top + 1)])
+    return [dict(choice) for choice in product(*choices)]
+
+
+def _fixed_power_sum_solutions(terms: Sequence[RationalPowerTerm], count: int, fixed: dict[int, int]
+                               ) -> tuple[set[Exponents], list[ExponentFamily]]:
+    """:func:`~sympy_extras.solvers.exponential_diophantine.power_sum_solutions`
+    for unknowns ``>= 0`` with the unknowns of ``fixed`` set to their
+    values (removed from the equation, put back in the solutions)."""
+    keep = [k for k in range(count) if k not in fixed]
+    reduced: list[RationalPowerTerm] = []
+    for c, bases in terms:
+        coefficient = c
+        for k, value in fixed.items():
+            coefficient *= bases[k]**value
+        reduced.append((coefficient, tuple(bases[k] for k in keep)))
+    if not keep:
+        return ({tuple(fixed[k] for k in range(count))} if sum(c for c, _ in reduced) == 0 else set()), []
+    points, lines = power_sum_solutions(reduced, [(0, None)]*len(keep))
+
+    def full(vector: Sequence[int], filled: bool) -> Exponents:
+        values = [fixed[k] if filled and k in fixed else 0 for k in range(count)]
+        for k, v in zip(keep, vector):
+            values[k] = v
+        return tuple(values)
+
+    return ({full(point, True) for point in points},
+            [(full(offset, True), tuple(full(w, False) for w in directions), flag) for offset, directions, flag in lines])
+
+
 def _factored_class(P: Sequence[int], power_terms: Sequence[_IntegralPowerTerm], square: _CompletedSquare,
                     parity: tuple[int, ...], parameter: Symbol) -> list[tuple[Expr, tuple[Expr, ...]]]:
     """The solutions ``(y, n)`` with ``n = parity`` modulo 2 of ``Y**2 =
@@ -1286,7 +1365,9 @@ def _factored_class(P: Sequence[int], power_terms: Sequence[_IntegralPowerTerm],
     sigma*(+-r/delta)*prod p**g_p`` with ``g_p`` independent of ``e_p``
     (the exponents of ``W`` are recovered from ``e_p + g_p``), so that
     the congruences see that ``Y - V`` and ``Y + V`` have no large common
-    factor; otherwise the unknowns are the ``m_k`` and the ``e_p``. A
+    factor, and at a prime which divides no base of ``V`` one of ``e_p``,
+    ``g_p`` is at most ``v_p(2 u)`` (:func:`_coprime_cases`); otherwise
+    the unknowns are the ``m_k`` and the ``e_p``. A
     half-line of solutions of the S-unit equation (bases of one prime,
     ``y**2 = 2**x + 2**z``) is a family in ``parameter >= 0`` when ``y =
     ±Y``. The pairs ``(y, n)``."""
@@ -1332,8 +1413,13 @@ def _factored_class(P: Sequence[int], power_terms: Sequence[_IntegralPowerTerm],
                          (Fraction(-sigma*delta), tuple(one for _ in range(d)) + tuple(Fraction(p) for p in primes)),
                          (Fraction(-2*u), tuple(Fraction(b) for b in v_bases) + tuple(one for _ in primes))]
                 count = d + e_count
-            points, lines = power_sum_solutions(terms, [(0, None)]*count)
-            for offset, directions, nonnegative in lines:
+            points: set[Exponents] = set()
+            lines: set[ExponentFamily] = set()
+            for fixed in (_coprime_cases(primes, u, v_bases, in_v) if separate else [{}]):
+                found_points, found_lines = _fixed_power_sum_solutions(terms, count, fixed)
+                points |= found_points
+                lines.update(found_lines)
+            for offset, directions, nonnegative in sorted(lines):
                 if not separate or len(directions) != 1 or not nonnegative:
                     raise NotImplementedError('a square equal to a sum of powers with infinitely many solutions')
                 families += _factored_family(P, power_terms, (sigma*delta, u, w, v_bases), (primes, rows, in_v, in_w),
@@ -1901,6 +1987,143 @@ def _representations(a: int, b: int, c: int, N: int) -> list[tuple[int, int]]:
     return found
 
 
+#: the discriminants of the imaginary quadratic fields of class number one
+#: (Heegner, Baker, Stark): their rings of integers have unique factorisation
+_CLASS_NUMBER_ONE: Final = (-3, -4, -7, -8, -11, -19, -43, -67, -163)
+
+#: an element ``x + y*omega`` of ``Z[omega]``
+_QuadraticInteger = tuple[int, int]
+
+
+class _QuadraticOrder:
+    """The ring ``Z[omega]``, ``omega**2 = b*omega - c``, whose norm ``N(x
+    + y*omega) = x**2 + b*x*y + c*y**2`` is the principal form of
+    discriminant ``b**2 - 4*c``; ``sign = -1`` when the given form is
+    ``x**2 - x*y + c*y**2`` (``y`` of the form is ``-y`` here)."""
+
+    def __init__(self, b: int, c: int, sign: int) -> None:
+        self.b: Final[int] = b
+        self.c: Final[int] = c
+        self.sign: Final[int] = sign
+
+    def product(self, u: _QuadraticInteger, v: _QuadraticInteger) -> _QuadraticInteger:
+        (x1, y1), (x2, y2) = u, v
+        return x1*x2 - self.c*y1*y2, x1*y2 + x2*y1 + self.b*y1*y2
+
+    def power(self, u: _QuadraticInteger, k: int) -> _QuadraticInteger:
+        result = (1, 0)
+        for _ in range(k):
+            result = self.product(result, u)
+        return result
+
+    def conjugate(self, u: _QuadraticInteger) -> _QuadraticInteger:
+        x, y = u
+        return x + self.b*y, -y
+
+    def elements(self, N: int) -> list[_QuadraticInteger]:
+        """The elements of norm ``N``, units included."""
+        return _representations(1, self.b, self.c, N)
+
+    def omega(self) -> Expr:
+        if self.b == 0:
+            return mul(I, sqrt(Integer(self.c)))
+        return mul(Rational(1, 2), add(Integer(1), mul(I, sqrt(Integer(4*self.c - 1)))))
+
+    def expr(self, u: _QuadraticInteger) -> Expr:
+        return add(Integer(u[0]), mul(Integer(u[1]), self.omega()))
+
+
+def _class_number_one_order(a: int, b: int, c: int) -> Optional[_QuadraticOrder]:
+    """The ring of integers of which the primitive positive definite form
+    ``a*x**2 + b*x*y + c*y**2`` is the norm form, when it is ``x**2 +
+    x*y + c*y**2`` or ``x**2 + c*y**2`` (or ``x**2 - x*y + c*y**2``) and
+    the field has class number one; ``None`` otherwise."""
+    if a != 1 or b not in (-1, 0, 1) or b*b - 4*c not in _CLASS_NUMBER_ONE:
+        return None
+    return _QuadraticOrder(abs(b), c, -1 if b < 0 else 1)
+
+
+def _split_shape(field: _QuadraticOrder, base: int) -> Optional[int]:
+    """The prime ``p`` of ``base`` which splits in ``field`` when it is the
+    only one, to the first power, and the inert primes of ``base`` have even
+    exponents; ``None`` otherwise."""
+    discriminant = field.b*field.b - 4*field.c
+    split: list[int] = []
+    for q, e in factorint(base).items():
+        if discriminant % q == 0:
+            continue
+        if field.elements(q):
+            if e != 1:
+                return None
+            split.append(q)
+        elif e % 2:
+            return None
+    return split[0] if len(split) == 1 else None
+
+
+def _factorisation_families(field: _QuadraticOrder, r0: int, base: int, unknowns: Sequence[Symbol]
+                    ) -> list[tuple[Expr, Expr, Expr]]:
+    """The families ``(x, y, n)`` of ``Q(x, y) = r0*base**n``, ``n >= 0``,
+    ``Q`` the norm form of ``field`` (unique factorisation) and ``base``
+    of the shape of :func:`_split_shape` with the split prime ``p =
+    pi*conj(pi)``. ``alpha = x + y*omega`` has the norm ``r0*base**n``;
+    its exponents at a ramified prime ``theta`` and at an inert ``q`` are
+    fixed by ``n``, at ``pi`` and ``conj(pi)`` they are ``a + b = n +
+    v_p(r0)``, and the rest is an element ``g`` of norm ``r``, the part of
+    ``r0`` prime to ``base`` (finitely many). With ``mu`` the product of
+    ``theta**v_theta(base)`` and ``q**(v_q(base)/2)``, ``Gamma`` that of
+    ``theta**v_theta(r0)`` and ``q**(v_q(r0)/2)``, and ``rho = v_p(r0)``:
+    ``alpha = g*Gamma*pi**rho*(pi*mu)**t_0*(conj(pi)*mu)**t_1`` (``n =
+    t_0 + t_1``), and for ``a = j < rho`` ``alpha =
+    g*Gamma*pi**j*conj(pi)**(rho - j)*(conj(pi)*mu)**t_1`` (``n =
+    t_1``). Then ``y = (alpha - conj(alpha))/(omega - conj(omega))`` and
+    ``x = alpha - y*omega``."""
+    p = _split_shape(field, base)
+    if p is None or r0 <= 0:
+        return []
+    discriminant = field.b*field.b - 4*field.c
+    pi = field.elements(p)[0]
+    pi_bar = field.conjugate(pi)
+    rho = _valuation(r0, p)
+    rest = r0//p**rho
+    mu: _QuadraticInteger = (1, 0)
+    gamma: _QuadraticInteger = (1, 0)
+    for q, e in factorint(base).items():
+        if q == p:
+            continue
+        v = _valuation(r0, q)
+        rest //= q**v
+        if discriminant % q == 0:
+            theta = field.elements(q)[0]
+            mu, gamma = field.product(mu, field.power(theta, e)), field.product(gamma, field.power(theta, v))
+        else:
+            if v % 2:
+                return []
+            mu, gamma = field.product(mu, (q**(e//2), 0)), field.product(gamma, (q**(v//2), 0))
+    s = _parameter('t_0', unknowns, True)
+    t = _parameter('t_1', unknowns, True)
+    first, second = field.product(pi, mu), field.product(pi_bar, mu)
+    shapes: list[tuple[_QuadraticInteger, list[tuple[_QuadraticInteger, Symbol]], Expr]] = []
+    for g in field.elements(rest):
+        start = field.product(g, gamma)
+        shapes.append((field.product(start, field.power(pi, rho)), [(first, s), (second, t)], add(s, t)))
+        for j in range(rho):
+            constant = field.product(start, field.product(field.power(pi, j), field.power(pi_bar, rho - j)))
+            shapes.append((constant, [(second, t)], t))
+    omega = field.omega()
+    omega_bar = field.expr(field.conjugate((0, 1)))
+    root = power(add(omega, mul(Integer(-1), omega_bar)), Integer(-1))
+    result: list[tuple[Expr, Expr, Expr]] = []
+    for constant, factors, n in shapes:
+        alpha = mul(field.expr(constant), *[power(field.expr(f), parameter) for f, parameter in factors])
+        alpha_bar = mul(field.expr(field.conjugate(constant)),
+                        *[power(field.expr(field.conjugate(f)), parameter) for f, parameter in factors])
+        y = expand(mul(root, add(alpha, mul(Integer(-1), alpha_bar))))
+        x = expand(mul(root, add(mul(alpha_bar, omega), mul(Integer(-1), alpha, omega_bar))))
+        result.append((x, expand(mul(Integer(field.sign), y)), n))
+    return result
+
+
 def _definite_form_and_power(form: tuple[Fraction, Fraction, Fraction], r: Fraction, B: Fraction, bounds: Bounds,
                              unknowns: list[Symbol], indices: tuple[int, int, int], flip: bool) -> set[Solution]:
     """``Q(x1, x2) = r*B**n`` for a positive or negative definite binary
@@ -1912,8 +2135,13 @@ def _definite_form_and_power(form: tuple[Fraction, Fraction, Fraction], r: Fract
     ``B**t*(x0, y0)``, ``n = n0 + 2 t``, over the finitely many
     representations ``Q(x0, y0) = r B**n0`` with ``n0`` the two least
     exponents, and the points of the negative ``n`` for which ``r B**n``
-    is an integer. ``NotImplementedError`` when a prime splits (``x**2 +
-    y**2 = 5**n`` has more and more solutions)."""
+    is an integer. When a prime splits (``x**2 + y**2 = 5**n`` has more
+    and more solutions) and ``Q`` is the norm form of the ring of integers
+    of an imaginary quadratic field of class number one (``x**2 + y**2``,
+    ``x**2 + 2*y**2``, ``x**2 + x*y + y**2``, ...), unique factorisation
+    gives the families ``x + y*omega = g*(pi*mu)**t_0*(conj(pi)*mu)**t_1``
+    (:func:`_factorisation_families`) for one split prime to the first power;
+    ``NotImplementedError`` for the other split cases."""
     i1, i2, ix = indices
     low, high = bounds
     if B.denominator != 1:
@@ -1930,8 +2158,11 @@ def _definite_form_and_power(form: tuple[Fraction, Fraction, Fraction], r: Fract
     a, b, c = a//content, b//content, c//content
     rho = r*scale/content
     primes = list(factorint(base))
+    field: Optional[_QuadraticOrder] = None
     if any(p > _DESCENT_PRIME for p in primes) or not all(_descends(a, b, c, p) for p in primes):
-        raise NotImplementedError('a definite form equal to a power of a prime which splits')
+        field = _class_number_one_order(a, b, c)
+        if field is None or _split_shape(field, base) is None:
+            raise NotImplementedError('a definite form equal to a power of a prime which splits')
     if any(base % p for p in factorint(rho.denominator)):
         return set()
     solutions: set[Solution] = set()
@@ -1963,6 +2194,12 @@ def _definite_form_and_power(form: tuple[Fraction, Fraction, Fraction], r: Fract
             raise NotImplementedError('a wide finite range of an exponent')
         for n in range(max(start, low if low is not None else start), high + 1):
             points(n)
+        return solutions
+    if field is not None:
+        first = max(start, low if low is not None else start)
+        r0 = rho*Fraction(base)**first
+        for v1, v2, n_expr in _factorisation_families(field, r0.numerator, base, unknowns):
+            emit(v1, v2, add(Integer(first), n_expr))
         return solutions
     t = _parameter('t', unknowns, True)
     for n0 in (start, start + 1):

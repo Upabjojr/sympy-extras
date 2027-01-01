@@ -147,7 +147,7 @@ from sympy_extras.core.power import Pow
 from sympy_extras.core.evalf import to_float
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.complexes import Abs
+from sympy_extras.functions.elementary.complexes import Abs, Re
 from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.functions.elementary.hyperbolic import Acoth, Atanh
 from sympy_extras.functions.elementary.miscellaneous import Max, Min
@@ -1017,7 +1017,12 @@ def _windows(conditions: Sequence[Boolean], parameters: Sequence[Symbol]) -> Win
     1)``: ``a`` in ``[-1, 1]``), closed whatever the relations (the
     condition at a point decides); the relations read are those between
     sides whose difference is linear in one parameter, with numerical
-    coefficients."""
+    coefficients. ``re(a)`` counts as ``a``: the windows only pick the real
+    zeros of the factors, at which ``re(a) = a`` (known bugs, batch 39: the
+    condition ``Max(0, re(a)) < Min(1, re(a) + 1)`` of the integral of
+    ``x**a/((x + 1)*(x + 2))`` over ``(0, oo)`` for a complex ``a`` had no
+    window, and the value ``pi*(2**a - 1)/sin(pi*a)`` no case ``a = 0``, nan
+    there for ``log(2)``)."""
     lower: dict[Symbol, float] = {}
     upper: dict[Symbol, float] = {}
     for condition in conditions:
@@ -1032,7 +1037,13 @@ def _windows(conditions: Sequence[Boolean], parameters: Sequence[Symbol]) -> Win
             bigs = [_expr(t) for t in big.args] if isinstance(big, Min) else [big]
             for u in smalls:
                 for v in bigs:
-                    difference = expand(u - v)
+                    difference = u - v
+                    real_parts: dict[Basic, Basic] = {
+                        node: node.args[0] for node in preorder_traversal(difference)
+                        if isinstance(node, Re) and node.args[0] in parameters}
+                    if real_parts:
+                        difference = _expr(difference._xreplace_evaluated(real_parts))
+                    difference = expand(difference)
                     symbols = _sorted(_symbols(difference))
                     if len(symbols) != 1 or symbols[0] not in parameters:
                         continue

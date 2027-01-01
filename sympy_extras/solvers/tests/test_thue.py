@@ -36,8 +36,10 @@ def test_precision_is_restored() -> None:
     assert mpmath.mp.dps == before
     thue(x**3 - 2*y**3, 1, x, y)
     assert mpmath.mp.dps == before
-    # a right-hand side beyond the enumeration budget is refused, not run forever
-    raises(NotImplementedError, lambda: thue(x**3 - 2*y**3, 10**5, x, y))
+    # a right-hand side beyond the enumeration budget is refused, not run forever (10**5 was refused until
+    # the elements of the norm were found as generators of ideals, gaps round task DT: 31*43*109*127*157*223
+    # has 3**6 ideals of its index, all the primes splitting completely, and a lattice too dense to enumerate)
+    raises(NotImplementedError, lambda: thue(x**3 - 2*y**3, 31*43*109*127*157*223, x, y))
     assert mpmath.mp.dps == before
 
 

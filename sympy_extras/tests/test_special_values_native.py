@@ -455,3 +455,24 @@ def test_zeros_written_as_the_integers_inside_a_window() -> None:
     j = Dummy('j')
     odd = image_set(j, 2*j + 1, Integers)
     assert _solutions_inside(Union(odd, Integers), (-1.0, 1.0)) == [Integer(-1), Integer(0), Integer(1)]
+
+
+def test_windows_of_a_complex_parameter_read_in_its_real_part() -> None:
+    # the bug (known bugs, batch 39): the condition Max(0, re(a)) < Min(1, re(a) + 1) of the integral of
+    # x**a/((x + 1)*(x + 2)) over (0, oo) for a complex a had no window (the relations were read linear in a
+    # only), and the value pi*(2**a - 1)/sin(pi*a) got no case a = 0, where it is nan and the integral log(2)
+    from sympy_extras._special_values import _windows
+    from sympy_extras.core import oo
+    from sympy_extras.core.relational import lt
+    from sympy_extras.functions import re
+    from sympy_extras.functions.elementary.miscellaneous import max_, min_
+    from sympy_extras.functions.elementary.piecewise import ExprCondPair
+    from sympy_extras.integrals.integral import Integral
+    condition = lt(max_(0, re(a)), min_(1, re(a) + 1))
+    assert _windows([condition], [a]) == {a: (-1.0, 1.0)}
+    generic = pi*(2**a - 1)/sin(pi*a)
+    value = piecewise((generic, condition), (Integral(x**a/((x + 1)*(x + 2)), x, 0, oo), true))
+    found = with_special_values(value, [a], None, lambda point, assumptions: log(2) if point[a] == 0 else None)
+    assert isinstance(found, Piecewise)
+    first = found.args[0]
+    assert isinstance(first, ExprCondPair) and first.expr == log(2) and first.cond == Eq(a, 0)

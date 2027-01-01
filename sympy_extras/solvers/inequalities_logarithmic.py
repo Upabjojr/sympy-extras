@@ -128,7 +128,8 @@ def _logarithm_of_positive(side: Expr, x: Symbol) -> Optional[tuple[Expr, bool]]
             continue
         if isinstance(f, Pow) and f.exp.has(x):
             base = f.base
-            if base.is_positive is not True and defined_where(f, {x}) != [gt(base, Integer(0))]:
+            # (positive wherever the power is defined: Abs(x)**(1/x) is defined where x != 0 and Abs(x) > 0)
+            if base.is_positive is not True and gt(base, Integer(0)) not in defined_where(f, {x}):
                 return None
             terms.append(mul(f.exp, log(base)))
             exponential = True

@@ -8,16 +8,30 @@ coefficient, `g(X) = a_0^{n-1} F(X/a_0, 1)` is monic with a root
 in the order `O = \\mathbb{Z}[\\alpha]`. The steps:
 
 1. **Units of the order.** Elements of small height with norm `\\pm 1`
-   are enumerated until `r = r_1 + r_2 - 1` independent ones are found;
-   the group they generate is then *saturated*: by Friedman's bound
-   `R \\ge 0.2052` on regulators, its index in the unit group is at most
-   `R'/0.2052`, and for every prime `p` below that bound the `p`-th roots
-   of the products `\\prod \\varepsilon_k^{e_k}` are searched (exactly, from
-   their conjugates), enlarging the group until it is the full unit group.
+   are enumerated until `r = r_1 + r_2 - 1` independent ones are found
+   (each search with the logarithmic vectors reduced modulo the units
+   already found, a strip of the box instead of the box); the group they
+   generate is then *saturated*: by Friedman's bound `R \\ge 0.2052` on
+   regulators, its index in the unit group is at most `R'/0.2052`, and
+   for every prime `p` below that bound the `p`-th roots of the products
+   `\\prod \\varepsilon_k^{e_k}` are searched (exactly, from their
+   conjugates), enlarging the group until it is the full unit group.
 2. **Elements of norm** `a_0^{n-1} m` **modulo units**: every class has a
    representative whose conjugates are balanced (its logarithmic vector
-   lies in the fundamental domain of the unit lattice), which bounds its
-   coordinates; they are enumerated and the associates removed.
+   lies in the fundamental parallelepiped of the unit lattice), which
+   bounds its coordinates. An element `\\beta` of norm `\\pm N` generates
+   an ideal `\\beta O` of index `N` in `O`, and the generators of an ideal
+   are associates: the ideals of index `N` are listed (those of index
+   `p^e` by chains of ideals with simple quotients, found by linear
+   algebra modulo `p`; then combined by the Chinese remainder theorem),
+   and in each ideal, a lattice of covolume `N` times that of `O`, the
+   balanced elements are enumerated until a generator turns up. The norm
+   `\\pm 1` is the class of `1`. When the ideals are too many, the
+   balanced elements of `O` itself are enumerated and the associates
+   removed (a number of points proportional to `N`). Elements of both
+   signs of the norm are kept, the sign corrected by a unit of norm `-1`:
+   in an even degree a class may have no balanced element of the right
+   sign.
 3. **The linear form.** For a solution with `|y|` large the closest root
    `\\alpha^{(i_0)}` is real and `|\\beta^{(i_0)}| \\le c_1 |y|^{1-n}`; Siegel's
    identity between three conjugates gives
@@ -46,9 +60,15 @@ in the order `O = \\mathbb{Z}[\\alpha]`. The steps:
    relation kept in the bound), and when `delta_0` is near the lattice its
    nearest point `b^*` gives the homogeneous lemma for `b != b^*` while
    `b^*` itself is checked directly (:func:`_reduce_bound`).
-6. **Enumeration.** The exponent vectors below the reduced bound, and the
-   small `|y|` for which the estimates of step 3 do not hold, are checked
-   directly.
+6. **Enumeration.** For `|y|` beyond an explicit threshold the exponent
+   vector `b` lies within `1/4` (maximum norm) of the line `b_0 + \\log|y|
+   \\, w` given by the logarithms of the conjugates `\\beta^{(j)} \\approx
+   (\\alpha^{(i_0)} - \\alpha^{(j)}) y` (:class:`_Tube`), so that only about
+   `2^r B` of the `(2B + 1)^r` vectors below the reduced bound `B` are
+   candidates; they are sieved modulo a prime (the coordinates of
+   `\\alpha^2, \\dots, \\alpha^{n-1}` in `\\beta` vanish) and checked
+   exactly. The `|y|` below the threshold, where the estimates of step 3
+   may fail, are checked directly (the integer roots of `F(X, y) - m`).
 
 SymPy has no Thue equation solver (``diophantine`` handles binary
 quadratic forms).
@@ -62,15 +82,14 @@ reductions by :mod:`sympy_extras.polys.lattice` and the numerical parts by
 mpmath. :mod:`sympy_extras.solvers.thue_equation_sympy` is its face on
 SymPy objects.
 
-Two limitations, both of which raise ``NotImplementedError`` rather than
-return an incomplete list: fields whose fundamental units are too large
-for the search of step 1, and right-hand sides `m` which are too large
-for step 2. The lattice of step 2 gets denser as `|m|` grows (its
-covolume is divided by `|m|`), so the number of points to examine is
-proportional to `|m|`; the budget is about a minute of work, which covers
-`|m|` up to a few hundred for a cubic form. Elements of a given norm are
-found in practice by factoring the ideal `(m)` into prime ideals, which
-needs the maximal order and its ideal arithmetic (not implemented here).
+The limitations, which raise ``NotImplementedError`` rather than return
+an incomplete list: fields whose fundamental units are too large for the
+search of step 1; right-hand sides `m` with more than
+:data:`_IDEAL_BUDGET` ideals of index `|a_0^{n-1} m|` (many primes, or
+high powers of the primes dividing the index of `O` in the maximal
+order) and too large for the direct enumeration of step 2, whose number
+of points is proportional to `|m|`; a reduction which stops above
+:data:`_EXPONENT_LIMIT`.
 
 References
 ==========
@@ -89,7 +108,7 @@ from __future__ import annotations
 from fractions import Fraction
 from itertools import product as cartesian
 from math import factorial, log, sqrt, exp, pi, floor, ceil
-from typing import Optional, Sequence
+from typing import Final, Optional, Sequence
 
 import mpmath
 
@@ -97,6 +116,7 @@ from sympy_extras.core._precision import working_digits
 
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import Rational
+from sympy_extras.ntheory.factor_ import factorint
 from sympy_extras.ntheory.generate import primerange
 from sympy_extras.ntheory.primetest import isprime
 from sympy_extras.polys.densebasic import dup_strip
@@ -104,7 +124,7 @@ from sympy_extras.polys.domains import GF, ZZ
 from sympy_extras.polys.euclidtools import dup_resultant
 from sympy_extras.polys.factortools import dup_zz_factor
 from sympy_extras.polys.galoistools import gf_factor
-from sympy_extras.polys.lattice import lll as _integral_lll
+from sympy_extras.polys.lattice import hermite_normal_form, lll as _integral_lll
 from sympy_extras.polys.polyerrors import CoercionFailed
 from sympy_extras.polys.polytools import Poly
 
@@ -455,15 +475,59 @@ def _minkowski_rows(order: _Order) -> list[list[mpmath.mpf]]:
 _ENUMERATION_BUDGET = 2000000
 
 
-def _elements_by_lattice(order: _Order, norm: int, limits: Sequence[float]) -> list[OrderElement]:
+def _grid_points(weights: Sequence[int], limits: Sequence[float]) -> list[tuple[int, ...]]:
+    """The integer points ``g`` (one coordinate per place but the last)
+    with ``g = floor(l)`` for some logarithmic vector ``l`` in the box:
+    ``|l_i| <= limits[i]`` for every place, ``sum w_i l_i = 0`` with the
+    ``weights`` (1 for a real place, 2 for a complex one).
+
+    For ``l_i`` in ``[g_i, g_i + 1)``, ``l_last = last - sum w_i (l_i -
+    g_i)/w_last`` lies in ``(last - spread, last]``, ``last = -sum w_i
+    g_i/w_last`` and ``spread = sum w_i/w_last`` over the free places: the
+    point is kept when that interval meets ``[-limit, limit]``. (The test
+    ``|last| <= limit + 1`` used before dropped points of totally real
+    fields, where the spread is at least 2; their elements were then found
+    only at a neighbouring point, if at all.)"""
+    free = len(weights) - 1
+    ranges = [range(-int(ceil(limit)), int(ceil(limit)) + 1) for limit in limits[:free]]
+    spread = sum(weights[:-1])/weights[-1]
+    points: list[tuple[int, ...]] = []
+    for grid in cartesian(*ranges):
+        last = -sum(w*g for w, g in zip(weights[:-1], grid))/weights[-1]
+        if last < -limits[free] - 1e-9 or last - spread > limits[free] + 1e-9:
+            continue
+        points.append(tuple(grid))
+    return points
+
+
+def _elements_by_lattice(order: _Order, norm: int, limits: Sequence[float],
+                         basis: Optional[Sequence[OrderElement]] = None, first: bool = False,
+                         points: Optional[list[tuple[int, ...]]] = None) -> list[OrderElement]:
     """Elements of the given norm whose logarithmic vector (the logarithms
     of the conjugates minus ``log|norm|/n``) lies in the box of the
     ``limits`` (one per real embedding and per complex pair, all but the
     last which is determined): for every integer grid point the elements
     with ``|sigma_i| <= |norm|**(1/n) e**(l_i + 1)`` are the short vectors
     of the Minkowski lattice scaled accordingly, enumerated completely
-    (LLL then Fincke–Pohst)."""
+    (LLL then Fincke–Pohst).
+
+    The elements of norm ``-norm`` are kept too: in an even degree, the
+    class of an element of norm ``norm`` may meet the box only in elements
+    of norm ``-norm``, its product by a unit of norm ``-1`` (the callers
+    correct the sign, :func:`_signed`).
+
+    With a ``basis`` (of an ideal ``I`` of index ``|norm|``), the elements
+    of ``I`` (its generators), the grid points nearest to the origin
+    first, and with ``first`` only the smallest one found at the first
+    point where there is one. ``points`` replaces the grid of the box
+    (:func:`_grid_points`)."""
     embedding = _minkowski_rows(order)
+    if basis is not None:
+        embedding = [[sum((c*row[i] for c, row in zip(element, embedding)), mpmath.mpf(0))
+                      for i in range(len(embedding[0]))] for element in basis]
+        lattice_basis = [list(element) for element in basis]
+    else:
+        lattice_basis = [[1 if i == j else 0 for j in range(order.n)] for i in range(order.n)]
     weights = [1]*order.r1 + [2]*order.r2
     places = order.r1 + order.r2
     free = places - 1
@@ -472,12 +536,12 @@ def _elements_by_lattice(order: _Order, norm: int, limits: Sequence[float]) -> l
     size = mpmath.mpf(abs(norm))**(mpmath.mpf(1)/order.n)
     found: set[OrderElement] = set()
     budget, examined = _ENUMERATION_BUDGET, 0
-    ranges = [range(-int(ceil(limit)), int(ceil(limit)) + 1) for limit in limits[:free]]
-    for grid in cartesian(*ranges):
+    grids = _grid_points(weights, limits) if points is None else list(points)
+    if basis is not None:
+        grids.sort(key=lambda point: sum(abs(v) for v in point))
+    for grid in grids:
         logs = [float(v) for v in grid]
         last = -sum(w*l for w, l in zip(weights[:-1], logs))/weights[-1]
-        if abs(last) > limits[-1] + 1:
-            continue
         logs.append(last)
         factors: list[mpmath.mpf] = []
         for i in range(order.r1):
@@ -497,7 +561,9 @@ def _elements_by_lattice(order: _Order, norm: int, limits: Sequence[float]) -> l
         # enumeration examined millions of partial combinations)
         augmented = [row + [1 if i == j else 0 for j in range(order.n)] for i, row in enumerate(rows)]
         reduced_rows = lll(augmented)
-        coordinates_of = [row[-order.n:] for row in reduced_rows]
+        # the coordinates in 1, alpha, ..., alpha**(n-1) of the reduced vectors
+        coordinates_of = [[sum(c*element[i] for c, element in zip(row[-order.n:], lattice_basis))
+                           for i in range(order.n)] for row in reduced_rows]
         minkowski = [row[:-order.n] for row in reduced_rows]
         denominators = [float(f*scale) for f in factors]
         # vectors with every scaled coordinate at most e**1.5 (radius sqrt(n) e**1.5)
@@ -534,15 +600,62 @@ def _elements_by_lattice(order: _Order, norm: int, limits: Sequence[float]) -> l
                 product *= (float(vector[i])**2 + float(vector[i + 1])**2)/denominators[i]**2
             if abs(product - abs(norm)) > 1e-6*abs(norm):
                 continue
-            if order.norm(element) == norm or (abs(norm) == 1 and abs(order.norm(element)) == 1):
+            if abs(order.norm(element)) == abs(norm):
                 found.add(element)
+        if first and found:
+            # the smallest of the generators found at the first point, of
+            # norm ``norm`` when there is one
+            return [min(found, key=lambda e: (order.norm(e) != norm, sum(abs(c) for c in e), e))]
     return sorted(found)
 
 
-def _units_by_lattice(order: _Order, L: int) -> list[OrderElement]:
+def _reduced_points(order: _Order, points: Sequence[tuple[int, ...]], known: Sequence[OrderElement]
+                    ) -> list[tuple[int, ...]]:
+    """The ``points`` of a grid of logarithmic vectors (free coordinates,
+    :func:`_grid_points`) which may be the ``floor`` of a vector whose
+    coordinates ``t`` in the span of the logarithmic vectors ``V`` of the
+    independent units among ``known`` are at most ``1/2``: ``t = (V
+    V^T)**-1 V l`` changes by at most the row sums of ``(V V^T)**-1 V``
+    between ``l`` and ``floor(l)``. Every element is such a vector times a
+    product of the units, so this is the fundamental parallelepiped of the
+    lattice of the units when they have the full rank, and a strip of the
+    box otherwise."""
+    free = order.r1 + order.r2 - 1
+    indices = (list(order.real_indices) + [i for i, _ in order.pairs])[:free]
+    vectors: list[list[mpmath.mpf]] = []
+    for u in known:
+        c = order.conjugates(u)
+        vector = [mpmath.log(abs(c[i])) for i in indices]
+        if max(abs(v) for v in vector) < mpmath.mpf(10)**-9:
+            continue
+        V = mpmath.matrix(vectors + [vector])
+        if abs(mpmath.det(V*V.T)) > mpmath.mpf(10)**-9:
+            vectors.append(vector)
+    if not vectors:
+        return list(points)
+    V = mpmath.matrix(vectors)
+    inverse = mpmath.inverse(V*V.T)*V
+    k = len(vectors)
+    # in floating point, with a margin far above its rounding errors
+    P = [[float(inverse[i, j]) for j in range(free)] for i in range(k)]
+    bounds = [0.5 + sum(abs(v) for v in row) + 1e-6 for row in P]
+    return [g for g in points if all(abs(sum(p*v for p, v in zip(row, g))) <= bound for row, bound in zip(P, bounds))]
+
+
+def _units_by_lattice(order: _Order, L: int, known: Sequence[OrderElement] = ()) -> list[OrderElement]:
     """Units whose logarithmic vector lies in ``[-L, L]`` in the free
-    coordinates."""
-    return _elements_by_lattice(order, 1, [float(L)]*(order.r1 + order.r2))
+    coordinates, reduced modulo the independent ``known`` units
+    (:func:`_reduced_points`): every unit is such a unit times a product of
+    the known ones, and an independent system is all the search must find
+    (the saturation of :func:`units_of_order` completes it), so a strip of
+    the box replaces the box (``(2 L + 1)**(r - k)`` points instead of
+    ``(2 L + 1)**r`` for ``k`` known units; the search of ``Z[alpha]``,
+    ``-4*alpha**4 - alpha**3 + alpha**2 + 3 = 0``, with a second unit of
+    logarithm 56, swept 16641 points at ``L = 64``)."""
+    places = order.r1 + order.r2
+    limits = [float(L)]*places
+    points = _reduced_points(order, _grid_points([1]*order.r1 + [2]*order.r2, limits), known)
+    return _elements_by_lattice(order, 1, limits, points=points)
 
 
 def _torsion(order: _Order, candidates: Sequence[OrderElement]) -> list[OrderElement]:
@@ -850,7 +963,7 @@ def units_of_order(g: Sequence[int], bound: int = 64) -> tuple[list[OrderElement
         system = _independent_system(order, candidates)
         L = 4
         while system is None and L <= bound:
-            candidates = candidates + _units_by_lattice(order, L)
+            candidates = candidates + _units_by_lattice(order, L, candidates)
             system = _independent_system(order, candidates)
             L *= 2
         if system is None:
@@ -894,9 +1007,15 @@ def elements_of_norm(g: Sequence[int], norm: int, units: Sequence[OrderElement],
 
 def _elements_of_norm(order: _Order, norm: int, units: Sequence[OrderElement], limit: int) -> list[OrderElement]:
     n = order.n
+    if abs(norm) == 1:
+        # the elements of norm +-1 are the units, one class with the
+        # representative 1 (the units of norm -1, when there are any, are
+        # 1 times units; the enumeration of the box took minutes in the
+        # sextic order of x**6 - 2*y**6 = -1 and then gave up)
+        return [tuple([1] + [0]*(n - 1))]
     # a representative of every class has its logarithmic vector in the
-    # fundamental domain of the unit lattice: |log|beta_i| - log|N|/n| <=
-    # sum_k |log|eps_k^(i)||/2
+    # fundamental parallelepiped of the unit lattice, inside the box
+    # |log|beta_i| - log|N|/n| <= sum_k |log|eps_k^(i)||/2
     L = [mpmath.mpf(0)]*n
     for u in units:
         c = order.conjugates(u)
@@ -906,20 +1025,241 @@ def _elements_of_norm(order: _Order, norm: int, units: Sequence[OrderElement], l
     total = 1
     for limit_ in limits[:-1]:
         total *= 2*int(ceil(limit_)) + 1
-    if total > limit:
+    if total > 20*limit:
         raise NotImplementedError("too many lattice boxes (%d) for the elements of norm %d" % (total, norm))
-    found = _elements_by_lattice(order, norm, limits)
-    representatives: list[OrderElement] = []
-    for element in sorted(found, key=lambda e: (sum(abs(c) for c in e), e)):
-        if any(_associates(order, element, other) for other in representatives):
+    # the points of the box in the fundamental parallelepiped of the units
+    points = _reduced_points(order, _grid_points([1]*order.r1 + [2]*order.r2, limits), units)
+    if len(points) > limit:
+        raise NotImplementedError("too many lattice boxes (%d) for the elements of norm %d" % (len(points), norm))
+    try:
+        ideals = _ideals_of_index(order, abs(norm))
+    except NotImplementedError:
+        ideals = None
+    # the ideals when they are few against the norm (each non-principal one
+    # costs a sweep of the boxes, as much as the whole enumeration for a
+    # small norm), the enumeration in the order otherwise
+    if ideals is not None and len(ideals) <= max(8, abs(norm)//16):
+        return _generators(order, norm, limits, ideals, units, points)
+    try:
+        found = _elements_by_lattice(order, norm, limits, points=points)
+    except NotImplementedError:
+        # the ideals, unless the sweeps of their boxes are too many too
+        if ideals is None or len(ideals)*len(points) > _SWEEP_BUDGET:
+            raise
+        return _generators(order, norm, limits, ideals, units, points)
+    classes: list[OrderElement] = []
+    # the elements of norm ``norm`` first, then the smaller ones
+    for element in sorted(found, key=lambda e: (order.norm(e) != norm, sum(abs(c) for c in e), e)):
+        if any(_associates(order, element, other) for other in classes):
             continue
-        representatives.append(_normalized(element))
+        classes.append(element)
+    negative = _negative_unit(order, units)
+    representatives: list[OrderElement] = []
+    for element in classes:
+        signed = _signed(order, _normalized(element), norm, negative)
+        if signed is not None:
+            representatives.append(signed)
+    return representatives
+
+
+def _negative_unit(order: _Order, units: Sequence[OrderElement]) -> Optional[OrderElement]:
+    """A unit of norm ``-1``: ``-1`` in an odd degree, otherwise one of
+    the fundamental ``units`` when there is one (the roots of unity of a
+    field with a real place are ``+-1``, and a totally complex field has
+    positive norms only)."""
+    return next((u for u in [tuple([-1] + [0]*(order.n - 1))] + list(units) if order.norm(u) == -1), None)
+
+
+def _signed(order: _Order, element: OrderElement, norm: int, negative: Optional[OrderElement]
+            ) -> Optional[OrderElement]:
+    """An associate of ``element`` (of norm ``+-norm``) of norm ``norm``,
+    ``None`` when there is none (no unit of norm ``-1``)."""
+    if order.norm(element) == norm:
+        return element
+    if negative is None:
+        return None
+    return order.multiply(element, negative)
+
+
+def _generators(order: _Order, norm: int, limits: Sequence[float], ideals: Sequence[Sequence[Sequence[int]]],
+                units: Sequence[OrderElement], points: list[tuple[int, ...]]) -> list[OrderElement]:
+    """A generator of norm ``norm`` of each principal ideal among the
+    ``ideals`` of index ``|norm|``, one per class of associates: the first
+    element of norm ``+-norm`` found in the boxes, its sign corrected by a
+    unit of norm ``-1`` when there is one (otherwise the ideal has no
+    generator of that norm)."""
+    negative = _negative_unit(order, units)
+    representatives: list[OrderElement] = []
+    for basis in ideals:
+        found = _elements_by_lattice(order, norm, limits, [tuple(row) for row in basis], True, points)
+        if found:
+            signed = _signed(order, _normalized(found[0]), norm, negative)
+            if signed is not None:
+                representatives.append(signed)
     return representatives
 
 
 def _associates(order: _Order, a: OrderElement, b: OrderElement) -> bool:
     quotient = order.divides(a, b)
     return quotient is not None and abs(order.norm(quotient)) == 1
+
+
+#: the largest number of ideals of a given index looked at (beyond it the
+#: elements of the norm are enumerated directly)
+_IDEAL_BUDGET = 300
+#: the largest number of vectors of a kernel enumerated for the minimal
+#: invariant subspaces of a non-cyclic module
+_KERNEL_BUDGET = 5000
+#: the largest number of boxes (ideals times points of the grid) swept for
+#: the generators of the ideals when the direct enumeration gave up
+_SWEEP_BUDGET = 100000
+
+
+def _coordinates_in(basis: Sequence[Sequence[int]], vector: Sequence[int]) -> Optional[list[int]]:
+    """The integer coordinates of ``vector`` in a basis in Hermite normal
+    form (upper triangular, the pivots on the diagonal), ``None`` when it
+    is not in the lattice."""
+    rest = list(vector)
+    coordinates: list[int] = []
+    for i, row in enumerate(basis):
+        if rest[i] % row[i]:
+            return None
+        c = rest[i]//row[i]
+        coordinates.append(c)
+        if c:
+            rest = [a - c*b for a, b in zip(rest, row)]
+    return coordinates if not any(rest) else None
+
+
+def _lattice(rows: Sequence[Sequence[int]], modulus: int, n: int) -> list[list[int]]:
+    """The Hermite normal form of the lattice spanned by the rows and by
+    ``modulus`` times the unit vectors (the rows of an ideal which
+    contains ``modulus``; the entries stay below it)."""
+    generators = [list(row) for row in rows] + [[modulus if i == j else 0 for j in range(n)] for i in range(n)]
+    return hermite_normal_form(generators)
+
+
+def _matrix_mod(rows: Sequence[Sequence[int]], p: int) -> list[list[int]]:
+    return [[v % p for v in row] for row in rows]
+
+
+def _product_mod(A: Sequence[Sequence[int]], B: Sequence[Sequence[int]], p: int) -> list[list[int]]:
+    return [[sum(a*B[k][j] for k, a in enumerate(row)) % p for j in range(len(B[0]))] for row in A]
+
+
+def _apply_mod(A: Sequence[Sequence[int]], v: Sequence[int], p: int) -> list[int]:
+    return [sum(a*b for a, b in zip(row, v)) % p for row in A]
+
+
+def _sub_ideals(order: _Order, basis: list[list[int]], p: int, room: int, index: int) -> list[list[list[int]]]:
+    """The ideals ``J'`` of ``Z[alpha]`` inside the ideal ``J`` of the
+    ``basis`` (index ``index``, a power of ``p``) with ``J/J'`` simple and
+    ``[J : J'] <= p**room``.
+
+    ``J/J'`` is simple exactly when ``J'`` contains ``m J`` for a maximal
+    ideal ``m`` over ``p`` and ``J'/p J`` is a maximal subspace of ``V =
+    J/p J`` stable under the multiplication by ``alpha`` (the matrix ``A``
+    in the basis of ``J``, acting on rows). The maximal stable subspaces
+    are the orthogonals of the minimal subspaces stable under ``A``
+    acting on columns: ``F_p[A] u`` for ``u != 0`` in the kernel of
+    ``h(A)``, ``h`` an irreducible factor of ``g`` modulo ``p`` (the
+    characteristic polynomial of ``A``). ``NotImplementedError`` when a
+    kernel is too large to enumerate."""
+    n = order.n
+    alpha: OrderElement = tuple([0, 1] + [0]*(n - 2))
+    A: list[list[int]] = []
+    for row in basis:
+        coordinates = _coordinates_in(basis, order.multiply(tuple(row), alpha))
+        if coordinates is None:
+            raise ValueError('the lattice is not an ideal')
+        A.append(coordinates)
+    A = _matrix_mod(A, p)
+    K = GF(p)
+    _, factors = gf_factor(dup_strip([c % p for c in order.g], K), K)
+    identity = [[1 if i == j else 0 for j in range(n)] for i in range(n)]
+    children: list[list[list[int]]] = []
+    for h, _ in factors:
+        f = len(h) - 1
+        if f > room:
+            continue
+        # h(A) by Horner's rule
+        H = [[0]*n for _ in range(n)]
+        for c in h:
+            H = _product_mod(H, A, p)
+            H = [[(v + int(c)*w) % p for v, w in zip(row_h, row_i)] for row_h, row_i in zip(H, identity)]
+        kernel = _kernel_mod(H, n, p)
+        if len(kernel) == f:
+            generators = [kernel[0]]
+        else:
+            if p**len(kernel) > _KERNEL_BUDGET:
+                raise NotImplementedError('a kernel of %d**%d vectors' % (p, len(kernel)))
+            generators = [[sum(c*v[i] for c, v in zip(combination, kernel)) % p for i in range(n)]
+                          for combination in cartesian(range(p), repeat=len(kernel)) if any(combination)]
+        for u in generators:
+            span = [u]
+            for _ in range(f - 1):
+                span.append(_apply_mod(A, span[-1], p))
+            # the orthogonal of F_p[A] u: the rows of J' over p J
+            orthogonal = _kernel_mod(span, n, p)
+            rows = [[sum(c*element[i] for c, element in zip(w, basis)) for i in range(n)] for w in orthogonal]
+            rows += [[p*v for v in element] for element in basis]
+            child = _lattice(rows, index*p**f, n)
+            if child not in children:
+                children.append(child)
+    return children
+
+
+def _ideals_of_index(order: _Order, N: int) -> Optional[list[list[list[int]]]]:
+    """All the ideals of ``Z[alpha]`` of index ``N`` (bases in Hermite
+    normal form), or ``None`` beyond :data:`_IDEAL_BUDGET` ideals.
+
+    The ideals of index ``p**e`` are reached from ``Z[alpha]`` by chains
+    of ideals with simple quotients (a composition series of
+    ``Z[alpha]/I``), :func:`_sub_ideals`; an ideal of index ``N`` is the
+    intersection of its ideals ``I_p = I + p**e Z[alpha]`` of index
+    ``p**e``, which is ``sum (N/p**e) I_p`` (the indices are coprime)."""
+    n = order.n
+    identity = [[1 if i == j else 0 for j in range(n)] for i in range(n)]
+    per_prime: list[tuple[int, list[list[list[int]]]]] = []
+    for p, e in factorint(N).items():
+        seen: set[tuple[tuple[int, ...], ...]] = set()
+        level: list[tuple[list[list[int]], int]] = [(identity, 0)]
+        complete: list[list[list[int]]] = []
+        while level:
+            following: list[tuple[list[list[int]], int]] = []
+            for basis, a in level:
+                if a == e:
+                    complete.append(basis)
+                    continue
+                for child in _sub_ideals(order, basis, p, e - a, p**a):
+                    key = tuple(tuple(row) for row in child)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    if len(seen) > _IDEAL_BUDGET:
+                        return None
+                    index = 1
+                    for i in range(n):
+                        index *= child[i][i]
+                    exponent = 0
+                    while index % p == 0:
+                        index //= p
+                        exponent += 1
+                    following.append((child, exponent))
+            level = following
+        per_prime.append((p**e, complete))
+    count = 1
+    for _, ideals in per_prime:
+        count *= len(ideals)
+    if count > _IDEAL_BUDGET:
+        return None
+    result: list[list[list[int]]] = []
+    for choice in cartesian(*[ideals for _, ideals in per_prime]):
+        rows: list[list[int]] = []
+        for (q, _), basis in zip(per_prime, choice):
+            rows.extend([(N//q)*v for v in row] for row in basis)
+        result.append(_lattice(rows, N, n))
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1166,6 +1506,138 @@ def _solve_rational(A: list[list[Fraction]], b: list[Fraction]) -> Optional[list
     return [M[i][n]/M[i][i] for i in range(n)]
 
 
+#: the half width of the tube around the line of exponent vectors
+#: (:class:`_Tube`), in the maximum norm
+_TUBE_WIDTH = mpmath.mpf(1)/4
+#: the largest bound of the exponents after the reduction which the
+#: enumeration along the tube accepts (it is linear in the bound)
+_EXPONENT_LIMIT = 100000
+#: the largest number of exponent vectors examined along the tubes
+_TUBE_BUDGET = 2000000
+#: the prime modulo which the exponent vectors are sieved (a Mersenne prime)
+_SIEVE_PRIME = 2**61 - 1
+
+
+class _Tube:
+    """The exponent vectors of the solutions with a large ``|y|`` for the
+    real root ``alpha^(i0)`` closest to ``a0 x/y`` and the class of
+    ``mu``: they lie within :data:`_TUBE_WIDTH` (maximum norm) of the line
+    ``start + L*direction``, ``L = log|y| >= log(threshold)``.
+
+    For ``j != i0``, ``beta^(j) = (alpha^(i0) - alpha^(j)) y + beta^(i0)``
+    with ``|beta^(i0)| <= c1 |y|**(1 - n)``, so ``log|beta^(j)| = L +
+    log|alpha^(i0) - alpha^(j)| + e_j`` with ``|e_j| <= 2 c1/(d |y|**n)``
+    (``|log|1 + z|| <= 2|z|`` for ``|z| <= 1/2``, ``d`` the least distance
+    of the roots to ``alpha^(i0)``). The exponents ``b`` of ``beta = zeta
+    mu prod eps_k**b_k`` solve ``M b = (log|beta^(j)| -
+    log|mu^(j)|)_(j in J)``, ``M`` the logarithms of the units at the
+    embeddings ``J`` (one per place but ``i0``), hence ``|b - start -
+    L*direction| <= c4 max|e_j| <= 1/8`` once ``|y|**n >= 16 c4 c1/d``
+    (``c4`` the row sum norm of ``M**-1``) and ``|y|**n >= 2 c1/d``; the
+    other ``1/8`` of the width is a margin for the rounding errors of
+    ``start`` and ``direction`` (computed at a precision which covers the
+    cancellation in the conjugates of the units).
+    The vectors ``b`` with ``max|b_k| <= B`` in the tube are about ``2 B
+    2**(r - 1)``, against ``(2 B + 1)**r`` in the box of the bound: the
+    sieve of the last step of the method (compare the enumeration along
+    the logarithmic line in [Smart]_, chapter VII)."""
+
+    def __init__(self, i0: int, mu: OrderElement, start: list[mpmath.mpf], direction: list[mpmath.mpf],
+                 threshold: mpmath.mpf) -> None:
+        self.i0: Final = i0
+        self.mu: Final = mu
+        self.start: Final = start
+        self.direction: Final = direction
+        self.threshold: Final = threshold
+
+    def vectors(self, B: int) -> list[ExponentVector]:
+        """The integer vectors with ``max|b_k| <= B`` within the tube
+        (a margin of ``10**-20`` for the rounding errors)."""
+        r = len(self.start)
+        width = _TUBE_WIDTH + mpmath.mpf(10)**-20
+        lowest = mpmath.log(self.threshold)
+        k = max(range(r), key=lambda i: abs(self.direction[i]))
+        slope = self.direction[k]
+        found: list[ExponentVector] = []
+        for bk in range(-B, B + 1):
+            ends = [(bk - width - self.start[k])/slope, (bk + width - self.start[k])/slope]
+            low_L, high_L = max(min(ends), lowest), max(ends)
+            if low_L > high_L:
+                continue
+            ranges: list[range] = []
+            for i in range(r):
+                if i == k:
+                    ranges.append(range(bk, bk + 1))
+                    continue
+                values = [self.start[i] + low_L*self.direction[i], self.start[i] + high_L*self.direction[i]]
+                low = max(-B, int(mpmath.ceil(min(values) - width)))
+                high = min(B, int(mpmath.floor(max(values) + width)))
+                ranges.append(range(low, high + 1))
+            found.extend(tuple(v) for v in cartesian(*ranges))
+            if len(found) > _TUBE_BUDGET:
+                raise NotImplementedError("more than %d exponent vectors along the tube" % _TUBE_BUDGET)
+        return found
+
+
+class _Sieve:
+    """Products ``zeta mu prod eps_k**b_k`` modulo :data:`_SIEVE_PRIME`,
+    which must have the coordinates of ``alpha**2, ..., alpha**(n-1)``
+    zero for ``beta = a0 x - alpha y``, and exactly for the vectors which
+    pass; the powers are cached."""
+
+    def __init__(self, order: _Order, units: Sequence[OrderElement]) -> None:
+        self.order: Final = order
+        self.units: Final = list(units)
+        self.inverses: Final = [order.inverse_unit(u) for u in units]
+        self.modular: Final[dict[tuple[int, int], OrderElement]] = {}
+        self.exact: Final[dict[tuple[int, int], OrderElement]] = {}
+
+    def _reduce(self, element: OrderElement) -> OrderElement:
+        return tuple(c % _SIEVE_PRIME for c in element)
+
+    def _modular_power(self, k: int, e: int) -> OrderElement:
+        key = (k, e)
+        cached = self.modular.get(key)
+        if cached is not None:
+            return cached
+        base = self._reduce(self.units[k] if e >= 0 else self.inverses[k])
+        result: OrderElement = tuple([1] + [0]*(self.order.n - 1))
+        power = abs(e)
+        while power:
+            if power & 1:
+                result = self._reduce(self.order.multiply(result, base))
+            base = self._reduce(self.order.multiply(base, base))
+            power >>= 1
+        self.modular[key] = result
+        return result
+
+    def _exact_power(self, k: int, e: int) -> OrderElement:
+        key = (k, e)
+        cached = self.exact.get(key)
+        if cached is None:
+            cached = self.order.power(self.units[k] if e >= 0 else self.inverses[k], abs(e))
+            self.exact[key] = cached
+        return cached
+
+    def elements(self, mu: OrderElement, exponents: ExponentVector, torsion: Sequence[OrderElement]
+                 ) -> list[OrderElement]:
+        """The products ``zeta mu prod eps_k**b_k`` which pass the sieve,
+        exactly."""
+        product = self._reduce(mu)
+        for k, e in enumerate(exponents):
+            if e:
+                product = self._reduce(self.order.multiply(product, self._modular_power(k, e)))
+        passing = [zeta for zeta in torsion
+                   if all(c == 0 for c in self._reduce(self.order.multiply(product, zeta))[2:])]
+        if not passing:
+            return []
+        element = mu
+        for k, e in enumerate(exponents):
+            if e:
+                element = self.order.multiply(element, self._exact_power(k, e))
+        return [self.order.multiply(element, zeta) for zeta in passing]
+
+
 class ThueEquation:
     """The data of ``F(x, y) = m`` prepared for the resolution: the order,
     its units, the elements of the right norm.
@@ -1255,6 +1727,22 @@ class ThueEquation:
         if r == 0:
             # impossible for n >= 3 with a real root (r1 + r2 >= 2)
             raise NotImplementedError("unit rank zero")
+        # the digits lost to cancellation in a conjugate sum_j c_j alpha**j of
+        # a unit or a representative: it is at least 1/T**(n - 1), T the
+        # largest sum of the moduli of its terms, so at most n log10 T (the
+        # conjugates of a unit of Z[a0*theta] with coordinates of 10**26
+        # kept 9 digits at the 60 of the order)
+        largest_root = max(float(abs(root)) for root in roots)
+        cancellation = 0
+        for element in list(self.units) + list(self.representatives):
+            top = max(abs(c) for c in element)
+            if top:
+                digits_T = len(str(top)) + (n - 1)*log(max(1.0, largest_root), 10) + log(n, 10)
+                cancellation = max(cancellation, int(ceil(n*digits_T)))
+        base_precision = max(order.precision, _PRECISION + cancellation)
+        if base_precision > order.precision:
+            order.set_precision(base_precision)
+            roots = order.roots
         # the size below which the estimates may fail
         size = mpmath.mpf(N0)**(mpmath.mpf(1)/n)
         Y1 = mpmath.mpf(1)
@@ -1266,6 +1754,7 @@ class ThueEquation:
             Y1 = max(Y1, 2*size/d)
         bound_B = 0.0
         forms: list[tuple[int, OrderElement, list[mpmath.mpf], mpmath.mpf, mpmath.mpf, float, list[int], bool]] = []
+        tubes: list[_Tube] = []
         for i0 in order.real_indices:
             others = [j for j in range(n) if j != i0]
             D = {j: abs(roots[j] - roots[i0]) for j in others}
@@ -1300,8 +1789,15 @@ class ThueEquation:
             Minv = mpmath.inverse(M)
             c4 = max(sum(abs(Minv[a, b]) for b in range(r)) for a in range(r))
             c8 = max(max(mpmath.log(abs(roots[i0]) + d/2 + abs(roots[idx])), abs(mpmath.log(D[idx]/2))) for idx in J)
+            # beyond this |y| the exponents lie within 1/8 of the line, a
+            # margin of 1/8 to the width of the tube (see _Tube)
+            threshold = max(Y1, (max(16*c4, mpmath.mpf(2))*c1/d)**(mpmath.mpf(1)/n))
+            direction = [sum((Minv[a, b] for b in range(r)), mpmath.mpf(0)) for a in range(r)]
             for mu in self.representatives:
                 cmu = order.conjugates(mu)
+                offsets = [mpmath.log(D[idx]) - mpmath.log(abs(cmu[idx])) for idx in J]
+                start = [sum((Minv[a, b]*offsets[b] for b in range(r)), mpmath.mpf(0)) for a in range(r)]
+                tubes.append(_Tube(i0, mu, start, direction, threshold))
                 c3 = c4*(c8 + max(abs(mpmath.log(abs(cmu[idx]))) for idx in J))
                 gamma0 = (roots[k] - roots[i0])*cmu[j]/((roots[j] - roots[i0])*cmu[k])
                 gammas = [order.conjugates(u)[j]/order.conjugates(u)[k] for u in self.units]
@@ -1346,13 +1842,12 @@ class ThueEquation:
         # the reduction, on every form, from the common initial bound; the
         # logarithms are recomputed at the precision the lattice needs
         current = bound_B
-        base_precision = order.precision
         # the exponent vectors which a degenerate form does not bound, by representative
         exceptional: dict[OrderElement, set[ExponentVector]] = {}
         for _ in range(12):
             best = 0.0
             digits = int((r + 2)*(log(max(current, 10.0), 10) + 6)) + 40
-            order.set_precision(max(base_precision, digits))
+            order.set_precision(max(base_precision, digits + cancellation))
             for i0, mu, _, _, log_K1, K2, jk, complex_pair in forms:
                 j, k = jk
                 deltas, delta0 = self._form_at_precision(i0, mu, j, k, complex_pair)
@@ -1371,30 +1866,25 @@ class ThueEquation:
             current = best
         order.set_precision(base_precision)
         B_final = int(ceil(current)) + 1
-        if B_final > 200:
+        if B_final > _EXPONENT_LIMIT:
             raise NotImplementedError("the reduction of the exponent bound stopped at %d" % B_final)
-        # small |y|
-        for x, y in self.small_solutions(int(floor(Y1)) + 1):
+        # small |y|: below the thresholds of the tubes (at least Y1)
+        Y = max([Y1] + [tube.threshold for tube in tubes])
+        for x, y in self.small_solutions(int(floor(Y)) + 1):
             solutions.add((x, y))
-        # the exponent vectors
-        for mu in self.representatives:
-            for exponents in cartesian(range(-B_final, B_final + 1), repeat=r):
-                element = mu
-                for u, e in zip(self.units, exponents):
-                    if e:
-                        element = order.multiply(element, order.power(u, e))
-                for zeta in self.torsion:
-                    beta = order.multiply(element, zeta)
+        # the exponent vectors of the larger |y|: along the tubes, sieved
+        # modulo a prime, and the exceptional ones of the degenerate forms
+        sieve = _Sieve(order, self.units)
+        for tube in tubes:
+            for exponents in tube.vectors(B_final):
+                for beta in sieve.elements(tube.mu, exponents, self.torsion):
                     found = self._solution_from_element(beta)
                     if found is not None:
                         solutions.add(found)
+        for mu in self.representatives:
             for exponents in sorted(exceptional.get(mu, set())):
-                element = mu
-                for u, e in zip(self.units, exponents):
-                    if e:
-                        element = order.multiply(element, order.power(u, e))
-                for zeta in self.torsion:
-                    found = self._solution_from_element(order.multiply(element, zeta))
+                for beta in sieve.elements(mu, exponents, self.torsion):
+                    found = self._solution_from_element(beta)
                     if found is not None:
                         solutions.add(found)
         return sorted(solutions)

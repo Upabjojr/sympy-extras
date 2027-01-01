@@ -333,7 +333,11 @@ def test_roots_which_positive_parameters_refute() -> None:
         _check(g, x, [a], _REAL + _COMPLEX, True)
     _check(a*sqrt(x) + b, x, [a, b], _REAL + _COMPLEX, True)
     assert isinstance(solveset(Eq(sqrt(x) + a, 0), x, Complexes), ConditionSet)
-    assert isinstance(solveset(Eq(a*sqrt(x) + b, 0), x, Complexes), ConditionSet)
+    # (gaps round, task SR: with the case a = b = 0, where every x is a solution, as for a*x + b)
+    both = solveset(Eq(a*sqrt(x) + b, 0), x, Complexes)
+    assert isinstance(both, Union) and ConditionSet(x, and_(Eq(a, 0), Eq(b, 0)), Complexes) in both.args
+    assert both.subs(a, Integer(1)).subs(b, Integer(-2)) == finite_set(Integer(4))
+    assert both.subs(a, Integer(1)).subs(b, Integer(2)) == EmptySet
     # (since the solvers round, task SY, a**2 under its exact condition, a = 0 or -pi/2 < arg(-a) <= pi/2:
     # it was the ConditionSet of the equation)
     found = solve(sqrt(x) + a, x)
