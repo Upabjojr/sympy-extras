@@ -807,6 +807,14 @@ fn zeta_eta(e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
 }
 fn zeta_lerchphi(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
     let (s, av) = s_a(a);
+    // (not SymPy's: no rewrite for a number s with re(s) <= 1, where the series of lerchphi(1, s, a) diverges and its
+    // value is zoo or nan, not zeta(s, a); noon round, task SF, docs/conventions.md)
+    if crate::core::assumptions::is_number(&s) {
+        let value: Basic = zeta(&s, Some(&av))?;
+        if crate::functions::special::zeta_functions::polylog_at_one(&s, &value)? != Some(value) {
+            return Ok(None);
+        }
+    }
     Ok(Some(crate::functions::special::zeta_functions::lerchphi(
         &one(),
         &s,

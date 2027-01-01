@@ -127,7 +127,11 @@ pub fn evaluate_at(expr: &Basic, b: &[(Basic, (Basic, Basic))], p: usize) -> Opt
             function(f, &v, p)
         }
         _ => {
-            let r: &Rat = expr.as_rational()?;
+            // a float as an enclosure of the rational number it stores, rounded outwards to the working precision.
+            // (The bug: the value was rounded to the nearest number of the working precision, a point which need
+            // not contain it, and x - 1 had the sign 0 on the box x = 1 + 10**-25 written as a float of 40
+            // digits.) (`_float_interval`)
+            let r: &Rat = expr.exact_value()?;
             if expr.is_integer_value() {
                 return Some(Iv::from_int(&numer(r), p));
             }

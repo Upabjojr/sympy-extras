@@ -418,14 +418,18 @@ pub fn error_facts(f: Function, args: &[Basic]) -> FactList {
         }
         Function::Erf2 => {
             let (x, y) = (&args[0], &args[1]);
-            if is_true(x, P::extended_real) && is_true(y, P::extended_real) {
+            let real: bool = is_true(x, P::extended_real) && is_true(y, P::extended_real);
+            if real {
                 facts.set(P::extended_real, true);
             }
             if let Ok(equal) = crate::core::relational::eq(x, y) {
                 match truth(&equal) {
                     Some(true) => facts.set(P::zero, true),
-                    Some(false) => facts.set(P::zero, false),
-                    None => {}
+                    // erf is increasing on the extended real line only: off it, erf(y) = erf(x) at distinct points
+                    // (not SymPy's zero False for every x != y: erf2(x, x + 1) vanishes at x = -1/2 +
+                    // 3.30911...*I; noon round, task AX1)
+                    Some(false) if real => facts.set(P::zero, false),
+                    _ => {}
                 }
             }
         }

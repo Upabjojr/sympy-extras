@@ -1568,7 +1568,49 @@ fn decided_condition(
             return Ok(decided.truth);
         }
     }
-    evaluate(&normalize(condition)?, facts)
+    evaluate(&normalize(&bounds_at_infinity_as_memberships(condition)?)?, facts)
+}
+
+/// The condition with its bounds at infinity, `-oo < e` and `e < oo` for a
+/// finite `e`, written as the statement they make, `Contains(e, Reals)`.
+/// (The bug: the condition that `1/a` is real, which the membership in
+/// `Reals` evaluates to `(-oo < 1/a) & (1/a < oo)`, was decided `False`
+/// under `a > 0` by the facts, whose normal form cleared the denominator `a`
+/// into `a*(1 - oo*a) < 0`, and `solve(a*log(x) > 1, x, [a > 0])` was
+/// `EmptySet`.) (`_bounds_at_infinity_as_memberships`)
+fn bounds_at_infinity_as_memberships(condition: &Basic) -> R {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for atom in condition.preorder() {
+        let (lower, upper) = match rel(&atom) {
+            Some(RelOp::Lt | RelOp::Le) => (&atom.args()[0], &atom.args()[1]),
+            Some(RelOp::Gt | RelOp::Ge) => (&atom.args()[1], &atom.args()[0]),
+            _ => continue,
+        };
+        let bounded: &Basic = if matches!(lower.head(), Head::NegativeInfinity) {
+            upper
+        } else if matches!(upper.head(), Head::Infinity) {
+            lower
+        } else {
+            continue;
+        };
+        if bounded.free_symbols().is_empty()
+            || bounded.preorder().iter().any(|n| {
+                matches!(
+                    n.head(),
+                    Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+                )
+            })
+            || crate::core::ask::may_be_infinite(bounded)
+        {
+            continue;
+        }
+        let membership: Basic = st::contains_node(bounded, &reals());
+        rule.insert(atom.clone(), membership);
+    }
+    if rule.is_empty() {
+        return Ok(condition.clone());
+    }
+    Ok(condition.xreplace(&rule))
 }
 
 /// Whether a symbol was given flags other than `real` and `commutative`
@@ -3766,18 +3808,15 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
             if unsolved {
                 // the points go through the conditions below
                 let Some((points, found)) = by_splitting(&equations, symbols, &dom, &condition, facts)? else {
-                    return Err(PolyError::NotImplemented("the system cannot be solved".to_string()));
+                    // a system which no method solves is the set of its solutions as it is, a condition set, as
+                    // the systems whose solutions are refuted below and the equations in one unknown
+                    // ([x**y - 2, y**x - 3] raised NotImplementedError, "the system cannot be solved")
+                    return system_as_it_is(&equations, &conditions, symbols, facts, &dom);
                 };
                 solutions = Some(points);
                 families = found;
             } else {
-                let mut all: Vec<Basic> = conditions.clone();
-                for e in &equations {
-                    all.push(crate::core::relational::eq(e, &int(0))?);
-                }
-                let numbers: Numbers = Numbers::new(symbols, &all, facts)?;
-                let space: Basic = st::product_set(&vec![dom.clone(); symbols.len()])?;
-                return condition_set(&tuple(&numbers.names), &numbers.condition, &space);
+                return system_as_it_is(&equations, &conditions, symbols, facts, &dom);
             }
         }
     }
@@ -3856,6 +3895,18 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
         result = st::union(&[result, cs])?;
     }
     st::union(&[result, families])
+}
+
+/// The set of the solutions of a system which no method solves, a
+/// `ConditionSet` of its equations and conditions over the domain.
+fn system_as_it_is(equations: &[Basic], conditions: &[Basic], symbols: &[Basic], facts: &Facts, dom: &Basic) -> R {
+    let mut all: Vec<Basic> = conditions.to_vec();
+    for e in equations {
+        all.push(crate::core::relational::eq(e, &int(0))?);
+    }
+    let numbers: Numbers = Numbers::new(symbols, &all, facts)?;
+    let space: Basic = st::product_set(&vec![dom.clone(); symbols.len()])?;
+    condition_set(&tuple(&numbers.names), &numbers.condition, &space)
 }
 
 /// A family of solutions of a system found by substitution: the values of
@@ -5991,7 +6042,14 @@ fn solve_before_enumeration(
             if let Some(over_reals) = inequality_over_the_reals(&formula, x, &facts, &statements, assumptions)? {
                 return Ok(over_reals);
             }
-            if let Some(by_disjuncts) = by_disjuncts(&formula, x, &facts, assumptions)? {
+            // (the alternatives of the statements as they are, where they have some: the normal form clears the
+            // denominators, which keeps the sign of a relation between real numbers only, and the alternative
+            // x/(x - a) + 1/2 < 0 of a disjunction, cleared, had the solution re(a)/2 at the values of a which are
+            // not real)
+            let written: Basic = and_(&statements);
+            let has_or: bool = written.preorder().iter().any(|n| matches!(n.head(), Head::Or));
+            let alternatives: &Basic = if has_or { &written } else { &formula };
+            if let Some(by_disjuncts) = by_disjuncts(alternatives, x, &facts, assumptions)? {
                 return Ok(by_disjuncts);
             }
         }
@@ -6048,8 +6106,39 @@ fn solve_before_enumeration(
         let found: Basic = with_pinned_cases(&formula, x, &facts, domain, generic)?;
         return respecting_flags(&found, &unknowns, &facts);
     }
+    if domain.is_none() && real_by_their_inequalities(&statements, &unknowns, &facts)? {
+        // (inequalities in several unknowns raised NotImplementedError without a domain: an inequality is a
+        // statement between real numbers, and the unknowns met in the inequalities are real, as for one unknown
+        // and as Mathematica's Solve has it)
+        return solve_by_rule(&statements, Some(&unknowns), assumptions, Some(&reals()), cases, None);
+    }
     let found: Basic = multivariate(&statements, &unknowns, &facts, domain)?;
     respecting_flags(&found, &unknowns, &facts)
+}
+
+/// Whether a system in several unknowns, without equations, is one of
+/// inequalities in real numbers: each unknown is met in an inequality
+/// (outside `re`, `im`, `Abs`, `arg` and `conjugate`, see [`makes_real`]),
+/// which the domain of the facts does not make real already, and each
+/// parameter is real by its flags or the facts
+/// (`_real_by_their_inequalities`).
+fn real_by_their_inequalities(statements: &[Basic], unknowns: &[Basic], facts: &Facts) -> PolyResult<bool> {
+    let formula: Basic = conjunction(statements)?;
+    let nodes: Vec<Basic> = formula.preorder();
+    if nodes.iter().any(|n| rel(n) == Some(RelOp::Eq)) || !nodes.iter().any(is_ordering) {
+        return Ok(false);
+    }
+    if !matches!(domain_set(facts, unknowns, None)?.head(), Head::Complexes) {
+        return Ok(false);
+    }
+    if !unknowns.iter().all(|u| makes_real(&formula, u)) {
+        return Ok(false);
+    }
+    Ok(formula
+        .free_symbols()
+        .iter()
+        .filter(|p| !unknowns.contains(p))
+        .all(|p| is(p, Predicate::real) == Some(true) || facts.real.contains(p)))
 }
 
 /// A set of real numbers outside which `condition` is undefined, so false
@@ -7189,7 +7278,10 @@ fn inequality_over_the_reals(
         }
         pieces.push(condition_set(x, &for_real_parameters(&where_, &unreal)?, &part)?);
     }
-    pieces.push(at_unreal_parameters(formula, x, facts, &unreal, assumptions)?);
+    // the statements as they are: the normal form clears the denominators, which keeps the sign of a relation
+    // between real numbers only (the bug: x/(x - a) + 1/2 < 0, cleared into (2*x - 2*a)*(3*x - a) < 0, had the
+    // solution re(a)/2 at the values of a which are not real, where the left-hand side is not real)
+    pieces.push(at_unreal_parameters(&and_(statements), x, facts, &unreal, assumptions)?);
     Ok(Some(st::union(&pieces)?))
 }
 
@@ -7329,6 +7421,27 @@ fn at_unreal_parameters(formula: &Basic, x: &Basic, facts: &Facts, unreal: &[Bas
     condition_set(x, &and_(&[not_real, formula.clone()]), &real_numbers)
 }
 
+/// Whether a real or imaginary part written on real symbols is a real
+/// number wherever it is defined: no `re`, `im` or `I` left in it, and real,
+/// or a rational function of its symbols, all real, whose values are real
+/// away from the zeros of its denominator (the parts of `a/x` at `a = u +
+/// I*v`, `u/x` and `v/x`, are not real at `x = 0`, where `a/x` is undefined
+/// and a relation with it false) (`_part_real_where_defined`).
+fn part_real_where_defined(part: &Basic) -> bool {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    if has_parts(part) || part.has(&Basic::atom(Head::ImaginaryUnit)) {
+        return false;
+    }
+    if is(part, Predicate::real) == Some(true) {
+        return true;
+    }
+    let free: BTreeSet<Basic> = part.free_symbols();
+    let symbols: Vec<Basic> = sorted_symbols(&free);
+    symbols.len() == free.len()
+        && symbols.iter().all(|s| is(s, Predicate::real) == Some(true))
+        && polynomial_like(part, &symbols, PolynomialKind::Rational) == Some(true)
+}
+
 /// The real solutions of a formula at the values of its parameters at
 /// which the parameter `unreal[position]` is not a real number and those
 /// before it are (the cases exclude each other, and cover the values at
@@ -7357,10 +7470,19 @@ fn with_complex_parameters(
         .iter()
         .map(|p| real_dummy(&format!("re_{}", symbol_name(p))))
         .collect();
-    // (of the parameters from `position` on)
+    // (of the parameters from `position` on; the imaginary part of the parameter of the case is not zero: the
+    // squared modulus of a denominator x - a is then positive, and the parts of x/(x - a) + 1/2 are real numbers)
     let imaginary_parts: Vec<Basic> = unreal[position..]
         .iter()
-        .map(|p| real_dummy(&format!("im_{}", symbol_name(p))))
+        .enumerate()
+        .map(|(index, p)| {
+            let name: String = format!("im_{}", symbol_name(p));
+            if index == 0 {
+                crate::core::symbol::Dummy::new(&name, &[(Predicate::real, true), (Predicate::nonzero, true)]).0
+            } else {
+                real_dummy(&name)
+            }
+        })
         .collect();
     let mut rule: HashMap<Basic, Basic> = HashMap::new();
     let mut back: HashMap<Basic, Basic> = HashMap::new();
@@ -7400,9 +7522,7 @@ fn with_complex_parameters(
             &rule,
         )?)?;
         let (re_part, im_part) = crate::functions::elementary::complexes::real_imag_parts(&difference)?;
-        if [&re_part, &im_part].iter().any(|part| {
-            has_parts(part) || part.has(&Basic::atom(Head::ImaginaryUnit)) || is(part, Predicate::real) != Some(true)
-        }) {
+        if !(part_real_where_defined(&re_part) && part_real_where_defined(&im_part)) {
             return Ok(None);
         }
         let (re_part, im_part) = (

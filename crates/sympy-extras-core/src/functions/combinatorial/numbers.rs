@@ -594,10 +594,12 @@ pub fn number_facts(f: Function, args: &[Basic]) -> FactList {
                     }
                     facts.set(P::positive, false);
                 } else {
-                    if is_true(n, P::zero) || is_true(n, P::odd) {
+                    let half_is_even: Option<bool> = half.as_ref().and_then(|h| is(h, P::even));
+                    if is_true(n, P::zero) || is_true(n, P::odd) || half_is_even == Some(false) {
                         facts.set(P::positive, false);
-                    } else if let Some(v) = half.as_ref().and_then(|h| is(h, P::even)) {
-                        facts.set(P::positive, v);
+                    } else if half_is_even == Some(true) && is(n, P::zero) == Some(false) {
+                        // (not SymPy's positive for n = 4*k, which may be 0: genocchi(0) = 0; noon round, task AX1)
+                        facts.set(P::positive, true);
                     }
                     if let Some(v) = half.as_ref().and_then(|h| is(h, P::odd)) {
                         facts.set(P::negative, v);
