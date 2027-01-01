@@ -251,11 +251,9 @@ pub fn use_at(expr: &Basic, func: &dyn Fn(&Basic) -> PolyResult<Basic>, level: u
     // objects (Tuples, Integers) at every access of `args`: always rebuilt
     let recomputed: bool = matches!(
         expr.head(),
-        Head::Subs
-            | Head::Dict
+        Head::Dict
             | Head::Lambda
             | Head::AlgebraicNumber
-            | Head::Derivative
             | Head::ForAll
             | Head::Exists
             | Head::Hyper
