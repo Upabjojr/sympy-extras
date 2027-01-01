@@ -34,6 +34,7 @@ function (see AGENTS.md).
 | [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
 | [Limits in an integer variable of its integer parts, without a limit](#integer-parts-and-powers-of-zero-in-limits) | unevaluated | `limit_seq` |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
+| [Parameters in polynomial division](#polynomial-division-is-generic) | generic value (SymPy's), over the fraction field of the parameters; `groebner` cleared of denominators as SymPy's; `reduced(0, G)` has zero quotients (SymPy: `[]`); expressions for `Poly` arguments | `cases=True`; `Poly.div` |
 | [Pivots of the LU decomposition of floats](#pivots-of-the-lu-decomposition-of-floats) | the entry of largest modulus (exact matrices: the first nonzero one) | `lu(exact_matrix(M))` |
 | [Relations between the kernels of a matrix](#relations-between-the-kernels-of-a-matrix) | the rank and pivots of the functions; the entries in the kernels of the input, unsimplified | simplify the entries first |
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
@@ -1143,6 +1144,43 @@ of conditions and answers ([matrices.md](matrices.md)).
 >>> M = ExprMatrix.from_rows([[a, 1], [1, a]])
 >>> M.rank(), parametric_cases(M, 'rank')
 (2, [(Eq(a, -1), 1), (Eq(a, 1), 1), (Ne(a, -1) & Ne(a, 1), 2)])
+
+```
+
+### Polynomial division is generic
+
+`div`, `quo`, `rem`, `reduced` and `groebner` with parameters in the
+coefficients compute over the fraction field of the parameters, as SymPy's:
+the answer holds where no leading coefficient they divide by vanishes (at
+`a = 0` the quotient of `x**2` by `a*x + 1` is `x**2`, not `x/a - 1/a**2`).
+Over `ZZ[a]` and `QQ[a]` the quotients and the remainder go back to the ring
+when every coefficient is in it, and the Gröbner basis is cleared of
+denominators as SymPy's `clear_denoms` does (primitive over `ZZ[a]`, the
+least common multiple of the denominators made monic over `QQ[a]`), so it is
+fraction-free where SymPy's is. `cases=True` gives the pairs of conditions
+and answers (the last one is the generic answer): the computation is run
+again where a factor of a divisor or of a tested coefficient vanishes, and a
+case is kept where its answer is not the generic one substituted. Where a
+divisor becomes the zero polynomial there is no case (the division is not
+defined there); a factor whose zeros are not written in radicals stays in the
+generic condition as `Ne(f, 0)` without a case. `reduced(0, G)` gives a zero
+quotient for every divisor (SymPy gives an empty list of quotients), and
+`div`, `reduced` and `GroebnerBasis.reduce` give expressions also for `Poly`
+arguments (SymPy's give `Poly` then; the method `Poly.div` gives
+polynomials): one return type each.
+
+```python
+>>> from sympy_extras.polys.polytools import div, groebner
+>>> div(x**2, a*x + 1, x)
+(x/a - 1/a**2, a**(-2))
+>>> div(x**2, a*x + 1, x, cases=True)
+[(Eq(a, 0), (x**2, 0)), (Ne(a, 0), (x/a - 1/a**2, a**(-2)))]
+>>> groebner([a*x**2 + y, x*y - a], x, y)
+GroebnerBasis([a**2*x + y**2, a**3 + y**3], x, y, domain='ZZ[a]', order='lex')
+>>> for case in groebner([a*x**2 + y, x*y - a], x, y, cases=True):
+...     print(case)
+(Eq(a, 0), GroebnerBasis([y], x, y, domain='ZZ', order='lex'))
+(Ne(a, 0), GroebnerBasis([a**2*x + y**2, a**3 + y**3], x, y, domain='ZZ[a]', order='lex'))
 
 ```
 
