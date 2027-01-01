@@ -298,7 +298,8 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
                       conds: str = 'piecewise', recognize: bool = False,
                       principal_value: bool = False, finite_part: bool = False,
                       numeric: bool = False, digits: int = 15, regularize: bool = False,
-                      summability: Optional[str] = None, special_values: bool = True) -> Expr:
+                      summability: Optional[str] = None, special_values: bool = True,
+                      series: bool = False) -> Expr:
     """``Integral(f, (x, a, b))`` under assumptions on the parameters.
 
     Parameters
@@ -324,6 +325,10 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         Cauchy's principal value when the integrand has a singularity
         inside the range at which the integral diverges
         (:func:`~sympy_extras.integrals.antiderivative.principal_value_integral`).
+        Off by default, and never taken without being asked for: the
+        principal value is a regularisation (it depends on the symmetric
+        holes), and a divergent integral does not get a finite value
+        silently (a decision of 2027-01-01, ``docs/conventions.md``).
     finite_part : bool
         Hadamard's finite part of a divergent integral, the divergent
         terms of the excision at each singularity dropped
@@ -355,6 +360,16 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         On by default; the methods which integrate over the parameters
         afterwards (the regions) turn it off, the values on a set of
         measure zero being of no use there.
+    series : bool
+        When every method fails, the value as a convergent infinite series
+        whose terms are in closed form
+        (:func:`~sympy_extras.integrals.series_values.series_value`:
+        ``x**x`` over ``(0, 1)`` is ``Sum((-1)**(n + 1)/n**n, (n, 1,
+        oo))``), given only where the interchange of the sum and the
+        integral is proved. Off by default, so that the value is a closed
+        form or the unevaluated integral (a decision of 2027-01-01,
+        ``docs/conventions.md``); a series which a summation algorithm
+        closes is returned in closed form either way.
 
     Returns
     =======
@@ -368,7 +383,10 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     limit of an antiderivative at an endpoint or a singularity, as for
     ``1/x`` over ``(0, 1)``; an oscillatory divergence, ``cos(x)`` over
     ``(0, oo)``, and infinities of both signs, ``1/x`` over ``(-1, 1)``,
-    are left unevaluated), or the unevaluated
+    are left unevaluated, no divergence result being returned: whether
+    such an integral diverges is told by
+    :func:`~sympy_extras.integrals.divergence.integral_divergence`, a
+    decision of 2027-01-01), or the unevaluated
     :class:`~sympy_extras.integrals.integral.Integral` when no method
     applies. An odd rational integrand over ``(-c, c)`` or the real line is
     ``0`` under the exact condition that both halves converge (no
@@ -392,6 +410,10 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     -1/(a + 1)**2
     >>> definite_integral(1/x, (x, 0, 1))
     oo
+    >>> definite_integral(x**x, (x, 0, 1))
+    Integral(x**x, (x, 0, 1))
+    >>> definite_integral(x**x, (x, 0, 1), series=True)
+    -Sum((-1)**n/n**n, (n, 1, oo))
     """
     x, a, b = limits[0], to_expr(limits[1]), to_expr(limits[2])
     if a.has(x) or b.has(x):
@@ -403,7 +425,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         renamed = bound_variable_renamed(f, x, a, b)
         if renamed is not None:
             return definite_integral(renamed[0], (renamed[1], a, b), assumptions, conds, recognize, principal_value,
-                                     finite_part, numeric, digits, regularize, summability, special_values)
+                                     finite_part, numeric, digits, regularize, summability, special_values, series=series)
     f_ = _null_conditions_dropped(_finite_sums_written_out(to_expr(f), x), x)
     f_ = _cosine_integrals_as_series(f_, x, to_expr(limits[1]), to_expr(limits[2]))
     if isinstance(f_, Piecewise) and not a.has(x) and not b.has(x) \
@@ -415,14 +437,14 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
             if not isinstance(pair, ExprCondPair):
                 return Integral(f_, x, a, b)
             branches.append((definite_integral(pair.expr, (x, a, b), assumptions, conds, recognize, principal_value,
-                                               finite_part, numeric, digits, regularize, summability, special_values),
+                                               finite_part, numeric, digits, regularize, summability, special_values, series=series),
                              pair.cond))
         if all(is_unevaluated(value) for value, _ in branches):
             return Integral(f_, x, a, b)
         return piecewise(*branches)
     exact = _with_exact_floats(f_, x, a, b, lambda g, lower, upper: definite_integral(
         g, (x, lower, upper), assumptions, conds, recognize, principal_value, finite_part, numeric, digits,
-        regularize, summability, special_values))
+        regularize, summability, special_values, series=series))
     if exact is not None:
         return exact
     assumptions = _listed_assumptions(assumptions)
@@ -433,7 +455,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
             return pole
         oriented = _divergent_by_orientation(f_, x, a, b, assumptions, lambda statements: definite_integral(
             f, limits, statements, conds, recognize, principal_value, finite_part, numeric, digits, regularize,
-            summability, special_values))
+            summability, special_values, series=series))
         if oriented is not None:
             return oriented
     started = clock()
@@ -448,6 +470,12 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     else:
         found = conditional_integral(f_, x, a, b, assumptions, principal_value, finite_part, regularize,
                                      open_cells, settled)
+    if (found is None or found.value.has(nan)) and series and summability is None:
+        # the value as a convergent series, asked for (a decision of
+        # 2027-01-01: an unevaluated Sum is an answer only on request),
+        # before the guesses and the decimals, an exact value being better
+        from .series_values import series_value
+        found = attempt(lambda: series_value(f_, x, a, b, assumptions), settings.timeout, native=True)
     if (found is None or found.value.has(nan)) and recognize:
         from .recognize import recognize_integral
         guessed = recognize_integral(f_, (x, a, b), assumptions)
@@ -462,7 +490,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         if plain and not assumptions:
             abstract = _with_abstract_exponent(f_, x, a, b, lambda g, statements: definite_integral(
                 g, (x, a, b), statements, conds, recognize, principal_value, finite_part, numeric, digits,
-                regularize, summability, special_values))
+                regularize, summability, special_values, series=series))
             if abstract is not None:
                 return abstract
         return Integral(f_, x, a, b)
@@ -507,7 +535,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         left = remaining_time()
         share = None if left is None else left / 2
         computed = attempt(lambda: definite_integral(g, (x, lower, upper), at, conds, recognize, principal_value,
-                                                     finite_part, numeric, digits, regularize, summability),
+                                                     finite_part, numeric, digits, regularize, summability, series=series),
                            share, native=True)
         if computed is None:
             return _checked_limit(result, point, g, x, lower, upper, at)
@@ -544,7 +572,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
 
     def at_kernel(at: Sequence[Expr], statements: Assumptions) -> Optional[Expr]:
         return definite_integral(at[0], (x, at[1], at[2]), statements, conds, recognize, principal_value, finite_part,
-                                 numeric, digits, regularize, summability)
+                                 numeric, digits, regularize, summability, series=series)
 
     result = with_special_values(result, parameters, assumptions, at_point, defined, condition_points=True,
                                  settled=settled, algebraic_points=True)
@@ -9419,8 +9447,9 @@ class _Integrator:
         from sympy_extras.concrete.expr_with_limits import Sum
         from .series_values import series_value
         found = self._finish(self._under_budget(lambda: series_value(f, x, a, b, self.assumptions), 4))
-        # an unevaluated Sum is not a closed form: definite_integral does
-        # not return one (an open question of behaviour, docs/conventions.md)
+        # an unevaluated Sum is not a closed form: definite_integral
+        # returns one only when asked for (series=True, a decision of
+        # 2027-01-01, docs/conventions.md)
         return None if found is None or found.value.has(Sum) else found
 
     def _late_antiderivative(self, f: Expr, x: Symbol, a: Expr, b: Expr,

@@ -51,8 +51,8 @@ function (see AGENTS.md).
 | [Hypergeometric sums in factorials and binomials](#hypergeometric-sums-in-factorials-and-binomials) | factorials and binomials of integers known nonnegative, gamma elsewhere | `.rewrite(Gamma)` |
 | [Terminating hypergeometric series at numbers](#hypergeometric-sums-in-factorials-and-binomials) | their rational value | `Hyper(ap, bq, z)` (the node) |
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
-| [Proved divergence verdicts](#proved-divergence-verdicts) | the integral unevaluated, the proof from `integral_divergence` (decision pending) | an explicit divergence result (proposed) |
-| [Principal values](#principal-values-a-decision-still-to-be-made) | not taken by default: an integral with infinities of both signs at a pole, or at the two ends of the line, stays unevaluated (decision still open) | `cauchy_principal_value`, `principal_value=True` |
+| [Proved divergence verdicts](#proved-divergence-verdicts) | the integral unevaluated, no divergence result (decided 2027-01-01) | the proof from `integral_divergence` |
+| [Principal values](#principal-values) | never taken by default: an integral with infinities of both signs at a pole, or at the two ends of the line, stays unevaluated (decided 2027-01-01) | `cauchy_principal_value`, `principal_value=True` |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
 | [Conjugate roots in the logarithms of rational integrals](#conjugate-roots-in-the-logarithms-of-rational-integrals) | paired by their values for arguments of degree two or more; arctangents where the parts of the roots have a form without `I`, complex logarithms otherwise | the definite integral |
 | [Complex integrands over a real range](#complex-integrands-over-a-real-range) | principal branches at every point of the range; divergent ones refused; parameters refused | none |
@@ -62,7 +62,7 @@ function (see AGENTS.md).
 | [The accuracy of `Integral.evalf`](#the-accuracy-of-integralevalf) | each part right to the digits given, relative to itself; an inner integral checked as the outer one | SymPy's absolute error, `mpmath.quad` for an inner integral |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable (and the Meijer G antiderivatives for negative parameters) | a real variable, positive parameters |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
-| [Series as values of definite integrals](#series-as-values-of-definite-integrals) | a convergent `Sum` with a closed-form summand, the interchange of sum and integral proved, when no closed form is found | none: test the value for `Sum` |
+| [Series as values of definite integrals](#series-as-values-of-definite-integrals) | not by default: the integral stays unevaluated when no closed form is found (decided 2027-01-01) | `series_value`, `definite_integral(..., series=True)` |
 | [Divergent integrals over regions](#divergent-integrals-over-regions) | `oo` or `-oo` for an integrand of one sign, unevaluated otherwise | none |
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
@@ -2096,7 +2096,7 @@ True
 
 ```
 
-### Principal values (a decision still to be made)
+### Principal values
 
 An integral which diverges at a pole inside the range with infinities of both
 signs (`1/x` over `(-1, 1)`, `cos(a*x)/(b**2 - x**2)` over the line), or at
@@ -2149,39 +2149,23 @@ not a constant factor excepted (`exp(-u*v)*exp(a*b*u)*cosh(a*u)` gets the
 condition `Ne(a, 0)` with its others, although at `a = 0` the integral
 diverges for `re(v) <= 0`).
 
-**A decision for the maintainer** (integration round 32): keep returning
-the unevaluated integral and offer the verdict (the behaviour now), or
-return an explicit divergence result. The second would put the verdict
-into `definite_integral` where every method has failed: at its last
-`return Integral(f_, x, a, b)` (no value found) a verdict without
-condition would give the result, and one with a condition `C` would give
-`Piecewise((result, C), (Integral(...), True))`; the cells of the
-parameters in which no value was found (`_with_open_cases`) would get the
-result where `divergence_condition` holds. The result could be `nan`
-(SymPy's `integrate(1/x, (x, -1, 1))`; but `nan` marks a failed value
-inside the driver, so it can only be put in at the end) or a node of its
-own. `oo` and `-oo` stay for the integrals which diverge with one sign.
-The verdict costs at most half the time limit and comes after the
-methods, so that it never replaces a value or a signed infinity.
-The choice of the default is still open (integration round 32). The
-alternatives:
+**Decided (2027-01-01).** `definite_integral` keeps its behaviour:
 
-1. as now: unevaluated by default, the principal value on request. A value
-   is never given to a divergent integral without being asked for, as in
-   Mathematica (`PrincipalValue -> False` by default);
-2. the principal value by default, as Maxima's `integrate` returns it (with
-   a message "Principal Value"): convenient for the classical tables, but a
-   divergent integral then has a value, and a user who adds two such
-   integrals, or changes the variable non-linearly, gets wrong results
-   without a warning;
-3. an explicit verdict that the integral diverges by default (the work of
-   the divergence verdicts of the same round), the principal value on
-   request.
-
-The recommendation is the first or the third: the principal value is a
-regularisation, which depends on the choice of the symmetric holes (the
-holes `(-epsilon, 2*epsilon)` give `-log(2)` for `1/x` over `(-1, 1)`, not
-`0`), so it should be asked for by name.
+1. a divergent integral is not given a value: it is `oo` or `-oo` when it
+   diverges with one sign (proved), and otherwise it stays unevaluated. No
+   divergence result (`nan`, or a node of its own) is returned, so that a
+   caller gets the same kinds of values as before; whether an unevaluated
+   integral diverges is asked of `integral_divergence`, which gives the
+   proof and its condition. Mathematica also returns such an integral
+   unevaluated (with the message that it does not converge);
+2. the principal value is taken only when asked for (`principal_value=True`,
+   or `cauchy_principal_value`), never by default as Maxima's `integrate`
+   does: the principal value is a regularisation, which depends on the
+   choice of the symmetric holes (the holes `(-epsilon, 2*epsilon)` give
+   `-log(2)` for `1/x` over `(-1, 1)`, not `0`), and a divergent integral
+   with a finite value by default gives wrong results without a warning to
+   a user who adds two such integrals or changes the variable
+   non-linearly. Mathematica's `PrincipalValue` is also `False` by default.
 
 ### Divergent integrals over regions
 
@@ -2251,16 +2235,19 @@ values of series by their terms at the integers").
 integral is proved by the theorem on series of integrable functions (the
 series of the integrals of the absolute values converges, Rudin's *Real and
 Complex Analysis* 1.38) and the condition is exactly where the integral
-converges; a series which a summation algorithm closes is summed first. It
-is the last method of `definite_integral`, called only when no other method
-has a closed form, so that a closed form is always preferred. The two
+converges; a series which a summation algorithm closes is summed first.
+`definite_integral` returns a closed form found this way, as its last
+method; the unevaluated `Sum` it returns only when asked for,
+`definite_integral(..., series=True)`, after every other method has failed
+(decided 2027-01-01): by default the value of `definite_integral` is a
+closed form or the unevaluated integral, as with the other extensions
+(`numeric`, `recognize`, `regularize`, `summability`), which are all
+opt-in. The two
 families are `x**beta*log(x)**p*exp(c*x**alpha*log(x)**m)` over `(0, 1)`
 (`alpha > 0`) and `x**beta*exp(Q(x))` with a polynomial `Q` over the half
 lines and the line, the exponential of the terms below the leading one
 expanded (a single term, or a pair `p*x**i + q*x**(2*i)` by Hermite's
-generating function). A user who wants closed forms only tests the value
-for `Sum`. The alternative, leaving the integral unevaluated, hides a value
-which is known exactly.
+generating function).
 
 ```python
 >>> from sympy_extras.core import Symbol, oo, sqrt
@@ -2271,6 +2258,11 @@ which is known exactly.
 ConditionalValue(Sum((-1)**(n + 1)/n**n, (n, 1, oo)))
 >>> series_value(exp(-sx**4 - (1 - sx)**2), sx, -oo, oo)
 ConditionalValue(exp(-1)*Sum(gamma(n/2 + 1/4)*hermite(2*n, 1)/(2*factorial(2*n)), (n, 0, oo)))
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> definite_integral(sx**sx, (sx, 0, 1))
+Integral(x**x, (x, 0, 1))
+>>> definite_integral(sx**sx, (sx, 0, 1), series=True)
+-Sum((-1)**n/n**n, (n, 1, oo))
 
 ```
 
