@@ -2810,8 +2810,8 @@ impl LSeries {
 /// may have `log(x)`), by increasing power; `None` when a term is not a
 /// numerical power of `x` times such a coefficient. The shells `O(x**k)`,
 /// `O(x**(k + 1))`, ... of the other terms took the terms of a Puiseux series
-/// together: `x**(1/3) + x` was one term, `log(x + sqrt(x))` gave `x**(3/2)/3
-/// - x/2` (`_by_power`).
+/// together: `x**(1/3) + x` was one term, `log(x + sqrt(x))` gave
+/// `x**(3/2)/3 - x/2` (`_by_power`).
 fn by_power(si: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
     let logw: Basic = Dummy::new("logw", &[]).0;
     let mut groups: std::collections::BTreeMap<Rat, Vec<Basic>> = std::collections::BTreeMap::new();
@@ -5126,8 +5126,8 @@ fn expanded_inner(e: &Basic, x: &Basic) -> Vec<Basic> {
 /// `c*x**m` of `u`, a coefficient `c` of the parameters which the expansion
 /// takes to be nonzero (the generic answer: at the isolated values where it
 /// vanishes, `log(a + x)` at `a = 0`, the series is undefined, as SymPy has
-/// it). When `c` vanishes on a whole region (`sqrt(a**2) - a`, zero for `re(a)
-/// > 0`), the generic series is wrong there: `log(sqrt(a**2) - a + x)` was
+/// it). When `c` vanishes on a whole region (`sqrt(a**2) - a`, zero for
+/// `re(a) > 0`), the generic series is wrong there: `log(sqrt(a**2) - a + x)` was
 /// `log(-a + sqrt(a**2)) - x/(a - sqrt(a**2)) + O(x**2)`, which divides by zero
 /// for every positive `a`. `c` is evaluated at six points of the parameters
 /// (real of both signs, complex, as their assumptions allow; a value below
@@ -5213,8 +5213,8 @@ fn proved_identically_zero(c: &Basic) -> PolyResult<bool> {
 
 /// The functions whose expansions at a point bring no `log(x)` which is not
 /// already in the terms below the order term (the other functions, a
-/// logarithm, a power with `x` in the exponent may: `besselk(2, x)` is `2/x**2
-/// - 1/2 + O(x**2*log(x))`) (`_LOG_FREE`).
+/// logarithm, a power with `x` in the exponent may: `besselk(2, x)` is
+/// `2/x**2 - 1/2 + O(x**2*log(x))`) (`_LOG_FREE`).
 const LOG_FREE: [Function; 25] = [
     Function::Sin,
     Function::Cos,
@@ -5262,8 +5262,8 @@ fn may_have_logarithms(e: &Basic, x: &Basic) -> bool {
 /// Whether `e` is a sum of terms whose expansions have no `log(x)` and of
 /// logarithms of such terms: `log(u)` is `log(c) + m*log(x) + log(1 + p)` with
 /// `c*x**m` the leading term of `u` and `p` a series in powers of `x`, so
-/// `log(x)` is in no term but the constant one (`log(cos(x)**2 + sin(x)**2 - 1
-/// + x)`, whose deeper expansions for the check below are slow)
+/// `log(x)` is in no term but the constant one (`log(cos(x)**2 +
+/// sin(x)**2 - 1 + x)`, whose deeper expansions for the check below are slow)
 /// (`_logarithms_only_in_the_constant_term`).
 fn logarithms_only_in_the_constant_term(e: &Basic, x: &Basic) -> bool {
     !terms_of(e).iter().any(|term| {

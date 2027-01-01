@@ -258,6 +258,7 @@ fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
             (c, ex) = power_apart(&z, x)?;
         }
         let shares_the_log: bool = logx.is_some_and(|l| {
+            #[allow(clippy::mutable_key_type)]
             let of_log: BTreeSet<Basic> = l.free_symbols();
             c.free_symbols().iter().any(|s| of_log.contains(s))
         });

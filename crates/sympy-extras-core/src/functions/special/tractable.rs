@@ -150,8 +150,8 @@ pub fn struve_tail(modified: i64, nu: &Basic, z: &Basic) -> R {
 /// power-like factors of functions which are an exponential times a power
 /// series in `1/z` as a real `z` goes to `oo` (`ConfluentTail`):
 ///
-/// * `kind = 0`: `exp(z/2)*whitw(a, b, z) ~ z**a*sum((1/2 + b - a)_j*(1/2 - b
-///   - a)_j*(-z)**(-j)/j!)` (DLMF 13.19.3);
+/// * `kind = 0`: `exp(z/2)*whitw(a, b, z) ~
+///   z**a*sum((1/2 + b - a)_j*(1/2 - b - a)_j*(-z)**(-j)/j!)` (DLMF 13.19.3);
 /// * `kind = 1`: `exp(z**2/4)*pcfd(a, z) ~
 ///   z**a*sum((-1)**j*(-a)_(2j)/(j!*(2*z**2)**j))` (DLMF 12.9.1), `b = 0`;
 /// * `kind = 2`, `3`: `exp(-+I*z)*hankel1(a, z)`, `exp(+-I*z)*hankel2(a, z) ~
