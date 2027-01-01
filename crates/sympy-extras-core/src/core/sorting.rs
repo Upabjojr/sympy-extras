@@ -152,12 +152,49 @@ pub enum ArgsItems {
 /// `(class key, (number of arguments, arguments), exponent key,
 /// coefficient)`; the exponent key is empty (`None`) for a number, which
 /// orders it first as Python's `()`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SortKey {
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SortKeyParts {
     pub class: ClassKey,
     pub args: (usize, ArgsItems),
-    pub exp: Option<Arc<SortKey>>,
+    pub exp: Option<SortKey>,
     pub coefficient: crate::numbers::Rat,
+}
+
+/// A sort key, shared by its copies: the key of a node is kept in it and in
+/// the keys of all the nodes above it (by value, an integral whose
+/// antiderivative is a large sum took 1.6 GB instead of 90 MB).
+#[derive(Debug, Clone)]
+pub struct SortKey(Arc<SortKeyParts>);
+
+impl std::ops::Deref for SortKey {
+    type Target = SortKeyParts;
+
+    fn deref(&self) -> &SortKeyParts {
+        &self.0
+    }
+}
+
+impl PartialEq for SortKey {
+    fn eq(&self, other: &SortKey) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl Eq for SortKey {}
+
+impl PartialOrd for SortKey {
+    fn partial_cmp(&self, other: &SortKey) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SortKey {
+    fn cmp(&self, other: &SortKey) -> std::cmp::Ordering {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return std::cmp::Ordering::Equal;
+        }
+        self.0.cmp(&other.0)
+    }
 }
 
 use super::basic::{Basic, Head};
@@ -205,12 +242,12 @@ fn sort_atom_args(e: &Basic) -> (usize, ArgsItems) {
 }
 
 fn one_key() -> SortKey {
-    SortKey {
+    SortKey(Arc::new(SortKeyParts {
         class: (1, 0, "Number".to_string()),
         args: (0, ArgsItems::Keys(Arc::new([]))),
         exp: None,
         coefficient: rat(1, 1),
-    }
+    }))
 }
 
 /// The canonical key completed by the `compare` key: only equal expressions
@@ -237,21 +274,21 @@ pub fn sort_key(e: &Basic) -> SortKey {
 fn compute_sort_key(e: &Basic) -> SortKey {
     if crate::sets::sets::is_set(e) {
         // Basic._compute_sort_key (a set is not an expression)
-        return SortKey {
+        return SortKey(Arc::new(SortKeyParts {
             class: class_key(e),
             args: (e.args().len(), ArgsItems::Keys(e.args().iter().map(sort_key).collect())),
             exp: None,
             coefficient: rat(1, 1),
-        };
+        }));
     }
     if let Head::Predicate(p) = e.head() {
         // Predicate._compute_sort_key: the class part names the predicate's class
-        return SortKey {
+        return SortKey(Arc::new(SortKeyParts {
             class: (5, 0, super::assume::class_name_of(&p.name)),
             args: (0, ArgsItems::Keys(Arc::new([]))),
             exp: None,
             coefficient: rat(1, 1),
-        };
+        }));
     }
     if super::logic::is_boolean(e) {
         // Basic._compute_sort_key (a boolean is not an expression); true
@@ -261,37 +298,37 @@ fn compute_sort_key(e: &Basic) -> SortKey {
         } else {
             (e.args().len(), ArgsItems::Keys(e.args().iter().map(sort_key).collect()))
         };
-        return SortKey {
+        return SortKey(Arc::new(SortKeyParts {
             class: class_key(e),
             args,
             exp: None,
             coefficient: rat(1, 1),
-        };
+        }));
     }
     if e.is_number_node() {
-        return SortKey {
+        return SortKey(Arc::new(SortKeyParts {
             class: class_key(e),
             args: (0, ArgsItems::Keys(Arc::new([]))),
             exp: None,
             coefficient: sort_value(e),
-        };
+        }));
     }
     if matches!(e.head(), Head::Tuple | Head::Dict | Head::Lambda) {
         // Basic._compute_sort_key (a Tuple, a Dict, a Lambda is not an expression)
-        return SortKey {
+        return SortKey(Arc::new(SortKeyParts {
             class: class_key(e),
             args: (e.args().len(), ArgsItems::Keys(e.args().iter().map(sort_key).collect())),
             exp: None,
             coefficient: rat(1, 1),
-        };
+        }));
     }
     if e.is_atom() {
-        return SortKey {
+        return SortKey(Arc::new(SortKeyParts {
             class: class_key(e),
             args: sort_atom_args(e),
-            exp: Some(Arc::new(one_key())),
+            exp: Some(one_key()),
             coefficient: rat(1, 1),
-        };
+        }));
     }
     let (coeff, rest) = as_coeff_mul(e);
     let (base, exp): (Basic, Option<Basic>) = if rest.is_pow() {
@@ -312,15 +349,15 @@ fn compute_sort_key(e: &Basic) -> SortKey {
         };
         (ordered.len(), ArgsItems::Keys(ordered.iter().map(sort_key).collect()))
     };
-    SortKey {
+    SortKey(Arc::new(SortKeyParts {
         class: class_key(&base),
         args,
-        exp: Some(Arc::new(match exp {
+        exp: Some(match exp {
             None => one_key(),
             Some(x) => sort_key(&x),
-        })),
+        }),
         coefficient: sort_value(&coeff),
-    }
+    }))
 }
 
 /// The factors of a product in canonical order, a negative coefficient

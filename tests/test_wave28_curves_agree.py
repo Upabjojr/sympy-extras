@@ -17,7 +17,7 @@ import pytest
 
 from sympy_extras.core import I, Integer, Rational, Symbol, Tuple, oo
 from sympy_extras.core.basic import Basic
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.relational import gt, lt
 from sympy_extras.functions import (Abs, acosh, asin, asinh, atan, cos, exp, hermite, log, polylog, sin,
@@ -221,6 +221,20 @@ ELLIPTIC: Final[list[tuple[Expr, list[Boolean]]]] = [
 @pytest.mark.parametrize('case', range(len(ELLIPTIC)))
 def test_elliptic_antiderivatives(case: int) -> None:
     f, facts = ELLIPTIC[case]
+    if f == 1/sqrt((x**2 + a)*(x**2 + b)):
+        # the form of the case b = 0 depends on the earlier calls, in Python as in Rust (two logarithms in sqrt(1/a) or
+        # one in sqrt(a)): that one by the values of its increments, the others as they are written
+        ours, theirs = rust_elliptic(f, x, facts), elliptic_antiderivative(f, x, facts)
+        assert ours is not None and theirs is not None and len(ours.args) == len(theirs.args)
+        assert [str(piece) for piece in ours.args[1:]] == [str(piece) for piece in theirs.args[1:]]
+        assert ours.args[0].args[1] == theirs.args[0].args[1]
+        increments: list[complex] = []
+        for F in (ours, theirs):
+            values = [complex(as_expr(F.subs({b: Integer(0), a: Integer(2)}).subs(x, Rational(n, 2))).evalf(30))
+                      for n in (3, 7)]
+            increments.append(values[1] - values[0])
+        assert abs(increments[0] - increments[1]) < 1e-12
+        return
     found = _agree(lambda: _or_none(rust_elliptic(f, x, facts)), lambda: _or_none(elliptic_antiderivative(f, x, facts)))
     assert (found == 'NONE') == (case >= len(ELLIPTIC) - 3)
 

@@ -124,6 +124,19 @@ fn long_budget() -> Option<f64> {
 fn attempt<T>(seconds: Option<f64>, f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
     crate::timeout::attempt_within(seconds, f)
 }
+/// The most terms of a product of two sums in the checks of
+/// [`is_antiderivative`].
+const MAX_CHECK_TERMS: usize = 100_000;
+
+/// [`attempt`] which also gives up on an expansion of a product of two sums
+/// to more than [`MAX_CHECK_TERMS`] terms: the Python runs out of its time
+/// there, this code would fill gigabytes first.
+fn attempt_bounded<T>(seconds: Option<f64>, f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
+    Ok(attempt(seconds, || {
+        crate::core::function::within_expansion_limit(MAX_CHECK_TERMS, f)
+    })?
+    .flatten())
+}
 fn is_unevaluated(e: &Basic) -> bool {
     has_any(e, &|n| matches!(n.head(), Head::Integral | Head::NonElementaryIntegral))
 }
@@ -165,7 +178,7 @@ pub fn is_antiderivative(big_f: &Basic, f: &Basic, x: &Basic, assumptions: &[Bas
     }
     let radical: bool = rational::has_radical_antiderivative(big_f, f, x);
     let seconds: Option<f64> = if radical { Some(QUICK_SECONDS) } else { budget() };
-    let reduced: Option<Basic> = attempt(seconds, || cancel(&difference))?;
+    let reduced: Option<Basic> = attempt_bounded(seconds, || cancel(&difference))?;
     if reduced.as_ref() == Some(&zero()) {
         return Ok(Some(true));
     }
@@ -183,7 +196,7 @@ pub fn is_antiderivative(big_f: &Basic, f: &Basic, x: &Basic, assumptions: &[Bas
         return Ok(Some(true));
     }
     let base: Basic = reduced.unwrap_or_else(|| difference.clone());
-    let simpler: Option<Basic> = attempt(budget(), || simplify(&base))?;
+    let simpler: Option<Basic> = attempt_bounded(budget(), || simplify(&base))?;
     if simpler.as_ref() == Some(&zero()) {
         return Ok(Some(true));
     }

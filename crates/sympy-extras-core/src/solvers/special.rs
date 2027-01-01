@@ -236,7 +236,7 @@ fn sort_key_text(k: &SortKey) -> String {
         quoted(&k.class.2),
         k.args.0,
         args,
-        k.exp.as_ref().map_or_else(|| "()".to_string(), |e| sort_key_text(e)),
+        k.exp.as_ref().map_or_else(|| "()".to_string(), sort_key_text),
         crate::numbers::numer(&k.coefficient),
         crate::numbers::denom(&k.coefficient),
     )
