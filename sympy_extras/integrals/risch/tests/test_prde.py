@@ -296,25 +296,24 @@ def test_prde_cancel_liouvillian() -> None:
     # used when integrating f = log(x) - log(x - 1)
     # Not taken from 'the' book
     DE = DE_of([P(1, x), P(1/x, t)])
-    p0 = P(0, t)
-    p1 = P((x - 1)*t, t)
     p2 = P(x - 1, t)
     p3 = P(-x**2 + x, t)
     h, A = prde_cancel_liouvillian(P(-1/(x - 1), t), [P(-x + 1, t), P(1, t)], 1, DE)
-    V = A.nullspace()
-    assert h == [p0, p0, p1, p0, p0, p0, p0, p0, p0, p0, p2, p3, p0, p0, p0, p0]
-    assert A.rank() == 16
-    # the columns of A are the two constants c1, c2 and then the sixteen d's: the combination of h
-    # is over the rows from 2 on. SymPy's test takes the rows [:16], which pick a zero entry of h
-    # whatever V is (sympy/sympy#31275, V135); the solution of Dy - y/(x - 1) = 0 is y = x - 1
-    assert (FieldMatrix.row_vector([hi.as_element() for hi in h])*V[0][2:, :]) == M([[x - 1]])
+    # SymPy's descent appended the unknowns of each degree to the right hand
+    # sides: sixteen h, most of them zero (sympy/sympy#31275, V135: SymPy's
+    # test picks a zero entry of h whatever the nullspace is). The basis
+    # kept here (gaps round, task EP): c1 == d1, c2 == 0, y == d1*(x - x**2)
+    # + d2*(x - 1), the solution of Dy - y/(x - 1) == 0 being y == x - 1
+    assert h == [p3, p2]
+    assert A == M([[1, 0, -1, 0], [0, 1, 0, 0]])
 
     ### 2. case == 'exp'
     # used when integrating log(x/exp(x) + 1)
     # Not taken from book
     DE = DE_of([P(1, x), P(-t, t)])
+    # Dy == c1: y == c1*x + d2 (SymPy: ([1, x], [[-1, 0, 1]]), the same space)
     assert prde_cancel_liouvillian(P(0, t), [P(1, t)], 0, DE) == \
-            ([P(1, t), P(x, t)], M([[-1, 0, 1]]))
+            ([P(x, t), P(1, t)], M([[1, -1, 0]]))
 
     ### 3. case == 'exp' with b != 0 and n > 0.  This exercises the level at
     ### which eta == Dt/t is computed and the sign of the residual update
@@ -431,8 +430,11 @@ def test_param_rischDE() -> None:
     p = [fr(hi) for hi in h]
     V = A.nullspace()
     assert len(V) == 3
-    assert V[0] == col([0, 0, 0, 0, 1, 0, 0])
-    yv = 0*p[0] + 0*p[1] + 1*p[2] + 0*p[3] + 0*p[4]
+    # the homogeneous solution: the last h since the cancellation keeps a
+    # basis of the solutions (gaps round, task EP; SymPy: V[0] == e5 and
+    # h[2])
+    assert V[2] == col([0, 0, 0, 0, 0, 0, 1])
+    yv = 0*p[0] + 0*p[1] + 0*p[2] + 0*p[3] + 1*p[4]
     # Dy + f*y = 0*G0 + 0*G1 with D = d/dx + t*d/dt (t = exp(x)) and f = (-t - 1)/(t + x). SymPy's
     # test takes d/dt alone, which every multiple g(x)*(t + x) passes (sympy/sympy#31275, V136)
     assert yv.diff(x) + R(t)*yv.diff(t) + R((-t - 1)/(t + x))*yv == 0

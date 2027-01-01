@@ -154,6 +154,7 @@ function (see AGENTS.md).
 | [The logarithm of a power in the Risch algorithm](#the-logarithm-of-a-power-in-the-risch-algorithm) | `log(a**b)` is `b*log(a) + c` with `c` a locally constant branch term, the answer written in `log(a**b)`; `b*log(a)` alone for a rational `-1 < b <= 1`; a nonelementary verdict when the integral is elementary only where `c == 0` | none |
 | [The extension given to `risch_integrate`](#the-logarithm-of-a-power-in-the-risch-algorithm) | left at the level it had | none |
 | [Antiderivatives with error functions](#antiderivatives-with-error-functions) | `erf`, `erfi`, Fresnel `S` and `C` for real integrands (the real part), `erf` of complex arguments otherwise; generic parameters; `None` when undecided | none |
+| [Solutions of the parametric Risch equations](#antiderivatives-with-error-functions) | a basis of the solution space (`prde_cancel_liouvillian`), not SymPy's list with the unknowns of every degree: the same solutions | none |
 | [Verdicts of `erf_integral`](#antiderivatives-with-error-functions) | `False` only when the candidates are proved complete: any number of error and Fresnel functions, `log(x)` in the exponents (Knowles, through `x == exp(y)` or the degree in `x`); other logarithms in the exponents, normal denominators in the exponentials of the error functions next to them: undecided | none |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values, logarithms over the field of the residues; no cases at the exceptional values | substitute the value first |
@@ -4712,6 +4713,15 @@ algorithm: the candidate `D(w)*exp(B)` with `c - B == k*w**2` integrates to
 - *Radicals.* Rational powers of one linear `a*x + b` are integrated in `u
   == (a*x + b)**(1/q)` (principal powers, so `(a*x + b)**(p/q) == u**p` on
   every branch), and the verdicts carry over.
+- *The parametric equations.* The parametric Risch differential equations
+  under the candidates are solved with a basis of their solution space
+  (`prde_cancel_liouvillian`: at most one element per right hand side plus
+  one per degree), not with SymPy's descent, which appends the unknowns of
+  each degree to the right hand sides and doubled them at each degree and
+  level: the same solutions, and `erf(x)*erf(2*x)*erf(3*x)` is decided in
+  a fraction of a second rather than running out of memory (gaps round,
+  task EP). The output `(h, A)` of the function is not SymPy's: `A == [I |
+  -C]` with the constants `C` of the basis.
 
 ```python
 >>> from sympy_extras.core import symbols
@@ -4729,6 +4739,8 @@ False
 >>> erf_integral(exp(-log(x)**2)/(x + 1), x).verdict
 False
 >>> erf_integral(x*erf(x)*erf(2*x), x).verdict
+False
+>>> erf_integral(erf(x)*erf(2*x)*erf(3*x), x).verdict
 False
 
 ```
