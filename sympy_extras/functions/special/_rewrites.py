@@ -578,7 +578,7 @@ def _gamma_zeta_rules() -> dict[RuleKey, Rule]:
     from . import gamma_functions as g, zeta_functions as zf
     from .error_functions import Expint, expint
     from .gamma_functions import digamma, gamma, lowergamma, polygamma, uppergamma
-    from .zeta_functions import dirichlet_eta, lerchphi, zeta
+    from .zeta_functions import _polylog_at_one, dirichlet_eta, lerchphi, zeta
     one, minus_one, two = Integer(1), Integer(-1), Integer(2)
 
     def lower_expint(e: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
@@ -633,6 +633,10 @@ def _gamma_zeta_rules() -> dict[RuleKey, Rule]:
 
     def zeta_lerchphi(args: tuple[Expr, ...]) -> Optional[Expr]:
         s, a = s_a(args)
+        # (not SymPy's: no rewrite for a number s with re(s) <= 1, where the series of lerchphi(1, s, a) diverges
+        # and its value is zoo or nan, not zeta(s, a); noon round, task SF, docs/conventions.md)
+        if s.is_number and _polylog_at_one(s, zeta(s, a)) != zeta(s, a):
+            return None
         return lerchphi(one, s, a)
 
     def eta_genocchi(args: tuple[Expr, ...]) -> Optional[Expr]:

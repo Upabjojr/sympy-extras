@@ -347,8 +347,10 @@ def test_zeros_at_the_poles_of_a_denominator() -> None:
     # the front end: (0, y) was a solution of x/tan(x*y) = 0 (the factor x of the numerator), and x = 1 has the
     # zeros y = pi/2 + n*pi of cot(y)
     found = solve([x/tan(x*y), x - 1], [x, y])
-    assert isinstance(found, Union) and all(isinstance(part, ImageSet) for part in found.args)
-    for part in found.args:
+    # (one family since the noon round, task ST, where the union joins the residues of a smaller step)
+    parts = found.args if isinstance(found, Union) else (found,)
+    assert all(isinstance(part, ImageSet) for part in parts)
+    for part in parts:
         assert isinstance(part, ImageSet)
         for n in (-2, 0, 3):
             point = part.image._xreplace_evaluated({part.variables[0]: Rational(n)})

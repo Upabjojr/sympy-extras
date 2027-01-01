@@ -9,6 +9,10 @@ condition gives the base set, a false one or an empty base set the empty
 set, the elements of a finite base set at which the condition is decided
 are sorted out, nested condition sets on the same unknown are merged and
 ``Contains(x, A)`` as the condition is the intersection with ``A``.
+The intersection with a set is the condition set of the intersection
+of the base set (SymPy's rule); two condition sets meet in one of both
+conditions and, with the same base set, unite in one of either; a set
+is subtracted from the base set (the last three are not SymPy's).
 
 Examples
 ========
@@ -26,12 +30,15 @@ Union(ConditionSet(x, x > 0, {a}), {2})
 (ConditionSet((x, y), x < y, Reals), (x, y), set())
 """
 # ---------------------------------------------------------------------
-# PORTED FROM SYMPY: sympy/sets/conditionset.py (SymPy 1.14)
+# PORTED FROM SYMPY: sympy/sets/conditionset.py,
+# sympy/sets/handlers/intersection.py (ConditionSet) (SymPy 1.14)
 # Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 # see sympy_extras/LICENSE-SymPy.
 # Changes: typed; the class never evaluates and condition_set holds the
 # rules of SymPy's __new__ (no deprecated set conditions, no signature
-# check of nested tuples); a tuple unknown only takes points.
+# check of nested tuples); a tuple unknown only takes points; the
+# intersection of two condition sets, the union of two with the same base
+# set and the complement of a set in one are original.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
@@ -40,7 +47,7 @@ from typing import Final, Iterable, Mapping, Optional, Union as TUnion
 from sympy_extras.core.basic import Basic, NodePrinter, NonRealComparison, ReplacementRule
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import Boolean, BooleanLike, and_, false, to_boolean, true
+from sympy_extras.core.logic import Boolean, BooleanLike, and_, false, or_, to_boolean, true
 from sympy_extras.core.symbol import Symbol
 
 from .sets import (Contains, EmptySet, EmptySetClass, FiniteSet, PointSet, ProductSet, Set, SetLike, UniversalSet,
@@ -403,3 +410,123 @@ def _condition_set(sym: Basic, condition: BooleanLike, base_set: Set) -> Set:
             return intersection(member_of, base)
     rv = ConditionSet(sym, cond, base)
     return rv if know is None else union(know, rv)
+
+
+# ---------------------------------------------------------------------------
+# intersections, unions and complements (the intersection with a set which
+# is not a condition set is SymPy's rule; the others are not SymPy's)
+
+
+def _fresh_unknown(c: ConditionSet) -> Basic:
+    """Dummies of the shape of the unknown of ``c``."""
+    from sympy_extras.core.symbol import Dummy
+    if isinstance(c.sym, Symbol):
+        return Dummy(c.sym.name)
+    return Tuple(*[Dummy(s.name) for s in c.symbols])
+
+
+def _renamed(c: ConditionSet, unknown: Basic) -> Boolean:
+    """The condition of ``c`` on ``unknown``, of the same shape as its own."""
+    rule: dict[Basic, Basic] = {old: new for old, new in zip(c.symbols, _unknowns(unknown))}
+    return to_boolean(c.condition._xreplace_evaluated(rule))
+
+
+def _common_unknown(a: ConditionSet, b: Set) -> Optional[Basic]:
+    """An unknown for a condition set made of ``a`` and ``b``: that of
+    ``a`` when it is free in neither ``b`` nor the base set of ``a``,
+    dummies otherwise; ``None`` when ``b`` is a condition set whose unknown
+    has another shape."""
+    if isinstance(b, ConditionSet) and len(b.symbols) != len(a.symbols) \
+            or isinstance(b, ConditionSet) and isinstance(a.sym, Symbol) != isinstance(b.sym, Symbol):
+        return None
+    if set(a.symbols) & (b.free_symbols | a.base_set.free_symbols):
+        return _fresh_unknown(a)
+    return a.sym
+
+
+def _condition_intersection(a: Set, b: Set) -> Optional[Set]:
+    """``a & b`` for a condition set ``a``: the condition set of the
+    intersection of the base sets, with both conditions for two condition
+    sets (SymPy keeps ``Intersection`` of two condition sets), ``None``
+    otherwise.
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.sets import Reals, condition_set, intersection, interval
+    >>> x, a, b = Symbol('x'), Symbol('a'), Symbol('b')
+    >>> intersection(condition_set(x, x > a, Reals), interval(-1, 1))
+    ConditionSet(x, x > a, Interval(-1, 1))
+    >>> intersection(condition_set(x, x > a, Reals), condition_set(x, x < b, interval(0, 1)))
+    ConditionSet(x, (x > a) & (x < b), Interval(0, 1))
+    """
+    if not isinstance(a, ConditionSet):
+        return None
+    unknown = _common_unknown(a, b)
+    if unknown is None:
+        return None
+    try:
+        if isinstance(b, ConditionSet):
+            return condition_set(unknown, and_(_renamed(a, unknown), _renamed(b, unknown)),
+                                 intersection(a.base_set, b.base_set))
+        # PORTED FROM SYMPY: sympy/sets/handlers/intersection.py:intersection_sets (ConditionSet, Set)
+        return condition_set(unknown, _renamed(a, unknown), intersection(a.base_set, b))
+    except TypeError:
+        return None
+
+
+def _condition_union(a: Set, b: Set) -> Optional[Set]:
+    """``a | b`` for two condition sets with the same base set whose
+    conditions are on the parameters only (cases): the condition set of
+    either condition; for two memberships of one expression, the
+    membership of the union (``None`` otherwise: an ``Or`` of two
+    conditions on the unknown is no simpler than the union).
+
+    >>> from sympy_extras.core import Eq, Ne, Symbol
+    >>> from sympy_extras.sets import Complexes, condition_set, union
+    >>> x, a = Symbol('x'), Symbol('a')
+    >>> union(condition_set(x, Eq(a, 0), Complexes), condition_set(x, Ne(a, 0), Complexes))
+    Complexes
+    """
+    if not isinstance(a, ConditionSet) or not isinstance(b, ConditionSet) or a.base_set != b.base_set:
+        return None
+    unknown = _common_unknown(a, b)
+    if unknown is None:
+        return None
+    first, second = _renamed(a, unknown), _renamed(b, unknown)
+    try:
+        if isinstance(first, Contains) and isinstance(second, Contains) and first.args[0] == second.args[0]:
+            # (one membership of the union, kept as a membership where it is not decided: Mod(x, 2*pi) in
+            # (0, pi/4] or in (pi/4, pi/2) is in (0, pi/2))
+            element, one = first.args
+            other = second.args[1]
+            if isinstance(element, (Expr, Tuple, Set)) and isinstance(one, Set) and isinstance(other, Set):
+                joined = union(one, other)
+                found = joined.contains(element)
+                return condition_set(unknown, found if found is true or found is false else Contains(element, joined),
+                                     a.base_set)
+        if (first.free_symbols | second.free_symbols) & unknown.free_symbols:
+            return None
+        return condition_set(unknown, or_(first, second), a.base_set)
+    except TypeError:
+        return None
+
+
+def _condition_complement(a: Set, b: Set) -> Optional[Set]:
+    """``a - b`` for a condition set ``a``: the condition set of the
+    complement of its base set (``None`` otherwise).
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.sets import Reals, complement, condition_set, interval
+    >>> x, a = Symbol('x'), Symbol('a')
+    >>> complement(condition_set(x, x > a, Reals), interval(0, 1))
+    ConditionSet(x, x > a, Union(Interval.open(-oo, 0), Interval.open(1, oo)))
+    """
+    if not isinstance(a, ConditionSet):
+        return None
+    unknown = _common_unknown(a, b)
+    if unknown is None:
+        return None
+    from .sets import complement
+    try:
+        return condition_set(unknown, _renamed(a, unknown), complement(a.base_set, b))
+    except TypeError:
+        return None

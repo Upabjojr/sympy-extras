@@ -160,6 +160,104 @@ def _exact_terminating_value(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr) ->
     return numerator, denominator
 
 
+def _series_at_one(ap: Sequence[Expr], bq: Sequence[Expr], prec: int) -> Optional[mpmath.mpc]:
+    """The sum of the series ``hyper(ap, bq, 1)`` for ``p = q + 1``,
+    rational parameters (none a nonpositive integer) and a positive
+    excess ``sum(bq) - sum(ap)``, with ``prec`` bits: a sum of quotients
+    of gamma functions, ``C*prod(gamma(n + a))/(prod(gamma(n + b))*n!)``,
+    whose first terms are added and whose tail is the asymptotic
+    expansion of the terms in powers of ``1/n`` summed with Hurwitz zeta
+    functions (:func:`sympy_extras.concrete._evalf.gamma_quotient_sum`);
+    ``None`` for other functions or when that sum fails.
+
+    mpmath sums the series at 1 by extrapolation, which takes minutes at
+    50 digits when the excess is small: 164 s for Watson's ``hyper((1/2,
+    3/4, 2/5), (9/8, 4/5), 1)`` of the excess ``11/40``, 0.3 s this way
+    (noon round, task SF)."""
+    from sympy_extras.concrete._evalf import gamma_quotient_sum
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.functions.special.gamma_functions import gamma
+    if len(ap) != len(bq) + 1 or any(_nonpositive_integer(c) for c in list(ap) + list(bq)):
+        return None
+    if not all(isinstance(c, Rational) for c in list(ap) + list(bq)):
+        with working_precision(prec + 64):
+            upper, lower = _numeric_list(ap, prec + 64), _numeric_list(bq, prec + 64)
+        if upper is None or lower is None:
+            return None
+        return _numeric_series_at_one(upper, lower, prec)
+    if sub(add(*bq), add(*ap)).is_positive is not True:
+        return None
+    n = Dummy('n', integer=True, nonnegative=True)
+    constant = div(mul(*[gamma(b) for b in bq]), mul(*[gamma(a) for a in ap]))
+    term = div(mul(constant, *[gamma(add(n, a)) for a in ap]), mul(gamma(add(n, ONE)), *[gamma(add(n, b)) for b in bq]))
+    try:
+        return gamma_quotient_sum(term, n, 0, prec)
+    except (ValueError, ZeroDivisionError, ArithmeticError):
+        return None
+
+
+def _numeric_series_at_one(ap: list[mpmath.mpc], bq: list[mpmath.mpc], prec: int) -> Optional[mpmath.mpc]:
+    """:func:`_series_at_one` for numerical parameters (complex ones):
+    the terms ``t_n`` before ``N`` added, and after it ``t_n =
+    C*n**(-s - 1)*exp(sum(c_k/n**k))`` by Stirling's series of the
+    logarithms of the gamma functions ([DLMF]_ 5.11.8, ``log(gamma(n +
+    h)) = (n + h - 1/2)*log(n) - n + log(2*pi)/2 + sum((-1)**(k + 1)*
+    B_(k + 1)(h)/(k*(k + 1)*n**k))``), ``s`` the excess and ``C =
+    prod(gamma(b))/prod(gamma(a))``, the powers of ``1/n`` summed with
+    Hurwitz zeta functions: ``sum(d_k*zeta(s + 1 + k, N))``. The series is
+    asymptotic; ``N`` is taken so that its terms fall below the
+    precision before they grow (``None`` when they do not, or when a
+    parameter is a nonpositive integer or the excess has no positive
+    real part).
+
+    mpmath took 235 s at 50 digits for ``hyper((1/2 + I, 2/3, 3/4), (1,
+    17/12), 1)`` (noon round, task SF).
+
+    .. [DLMF] NIST Digital Library of Mathematical Functions, 5.11.8."""
+    order = prec//3 + 24
+    reach = int(max(abs(c) for c in ap + bq + [mpmath.mpc(1)])) + 1
+    if reach > 1000:
+        # (as many terms added one by one: mpmath's extrapolation)
+        return None
+    # (the Bernoulli polynomials B_(k + 1)(h) grow like h**(k + 1) and cancel in the coefficients: bits for them)
+    wp = prec + 60 + order*(reach.bit_length() + 1)
+    with working_precision(wp):
+        excess = mpmath.fsum(bq) - mpmath.fsum(ap)
+        if mpmath.re(excess) <= 0 or any(mpmath.isint(c) and mpmath.re(c) <= 0 for c in ap + bq):
+            return None
+        first = reach + order + 8
+        logarithm = [mpmath.mpc(0)]*(order + 1)
+        for k in range(1, order + 1):
+            total = mpmath.fsum(mpmath.bernpoly(k + 1, a) for a in ap) \
+                - mpmath.fsum(mpmath.bernpoly(k + 1, b) for b in bq) - mpmath.bernpoly(k + 1, 1)
+            logarithm[k] = (-1)**(k + 1)*total/(k*(k + 1))
+        coefficients = [mpmath.mpc(1)] + [mpmath.mpc(0)]*order
+        for k in range(1, order + 1):
+            coefficients[k] = mpmath.fsum(m*logarithm[m]*coefficients[k - m] for m in range(1, k + 1))/k
+        eps = mpmath.ldexp(1, -prec - 8)
+        for _ in range(3):
+            # (the terms of the expansion grow like k!/(2*pi*N)**k times exp(2*pi*|im(a)|): N doubled when they
+            # grow before they are small)
+            tail = mpmath.mpc(0)
+            smallest: Optional[mpmath.mpf] = None
+            for k in range(order + 1):
+                piece = coefficients[k]*mpmath.zeta(excess + 1 + k, first)
+                size = abs(piece)
+                if smallest is not None and size > 4*smallest:
+                    break
+                tail += piece
+                smallest = size if smallest is None else min(smallest, size)
+            if smallest is not None and smallest <= eps*abs(tail):
+                constant = mpmath.fprod(mpmath.gamma(b) for b in bq)/mpmath.fprod(mpmath.gamma(a) for a in ap)
+                head, term = mpmath.mpc(0), mpmath.mpc(1)
+                for n in range(first):
+                    head += term
+                    term *= mpmath.fprod(a + n for a in ap)/(mpmath.fprod(b + n for b in bq)*(n + 1))
+                return mpmath.mpc(head + constant*tail)
+            first *= 2
+        return None
+
+
 # PORTED FROM SYMPY: sympy/core/function.py:Function._eval_nseries (the branch of an argument going to an infinity)
 def _asymptotic_nseries(name: str, parameters: Sequence[Expr], z: Expr, rebuild: Callable[[Expr], Expr],
                         x: Symbol, n: int, logx: Optional[Expr]) -> Expr:
@@ -1622,6 +1720,11 @@ class Hyper(Expr):
             ap, bq, z = _numeric_list(self._ap, prec), _numeric_list(self._bq, prec), numeric_value(self._z, prec)
         if ap is None or bq is None or z is None:
             return None
+        if self._z == ONE:
+            # (the series at 1 as a sum of quotients of gamma functions, faster than mpmath's extrapolation)
+            summed = _series_at_one(self._ap, self._bq, prec)
+            if summed is not None:
+                return summed
         integral = integral and not any(_nonpositive_integer(b) for b in self._bq)
         if integral and len(ap) == len(bq) + 1 >= 3 and 0 < abs(z - 1) < mpmath.mpf(1)/4:
             integral = False

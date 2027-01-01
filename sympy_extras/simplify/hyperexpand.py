@@ -1718,8 +1718,12 @@ def hyperexpand_special(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr) -> Expr
             b, a = a, b
         if z == -1 and simplify(a - b + c) == 1:
             # Kummer
-            if b.is_integer is True and b.is_negative is True:
-                return 2*cos(pi*b/2)*gamma(-b)*gamma(b - a + 1)/gamma(-b/2)/gamma(b/2 - a + 1)
+            if b.is_integer is True and b.is_nonpositive is True:
+                # (not SymPy's 2*cos(pi*b/2)*gamma(-b)*... for a negative b only: the limit of the formula at
+                # b = -n, cos(pi*n/2)*n!/(n/2)!*..., which is 1 at n = 0 too; for an integer n >= 0 not
+                # known positive, hyperexpand(hyper((-n, b), (1 - n - b,), -1)) was gamma(1 - n/2)*gamma(1 - b -
+                # n)/(gamma(1 - n)*gamma(1 - b - n/2)), nan at every even n > 0 (2/(b + 1) at n = 2))
+                return cos(pi*b/2)*gamma(1 - b)*gamma(b - a + 1)/gamma(1 - b/2)/gamma(b/2 - a + 1)
             return gamma(b/2 + 1)*gamma(b - a + 1)/gamma(b + 1)/gamma(b/2 - a + 1)
     return hyper(ap, bq, z_)
 
@@ -2717,6 +2721,18 @@ def _with_float_parameters(expand_node: Callable[[Basic, Basic, Expr], Expr], ex
 
 # PORTED FROM SYMPY: sympy/simplify/hyperexpand.py:hyperexpand
 @evaluating
+def _without_polar_one(e: Expr, z: Expr) -> Expr:
+    """``e`` with ``exp_polar(0)``, the polar 1 at which the closed form of
+    a function at ``z = 1`` was evaluated, written 1 (the same number on
+    every sheet): ``hyperexpand(hyper((a, b, 1), (c, 2), 1))`` had the
+    factors ``exp_polar(0)``."""
+    from sympy_extras.functions.elementary.complexes import unpolarify
+    from sympy_extras.functions.elementary.exponential import ExpPolar, exp_polar
+    if unpolarify(z) != ONE or not e.has(ExpPolar):
+        return e
+    return _expr(e._xreplace_evaluated({exp_polar(ZERO): ONE}))
+
+
 def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'default',
                 place: Optional[Expr] = None) -> Expr:
     """The hypergeometric functions and Meijer G-functions of ``f``
@@ -2728,7 +2744,12 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
     A series which divides by zero (a lower parameter ``-m`` reached before
     an upper ``-n``, ``n <= m``, ends it) is undefined and stays
     unevaluated, not SymPy's ``oo``; with ``n = m`` it ends at its term
-    ``z**m`` (``docs/conventions.md``).
+    ``z**m`` (``docs/conventions.md``). A ``pFq`` with ``p = q + 1`` at 1
+    whose series diverges (numerical parameters, the real part of the
+    excess ``sum(bq) - sum(ap)`` at most 0) is ``zoo``, ``nan`` where that
+    real part is 0 and the excess is not (the function is bounded next to
+    1 with no limit; "Series at 1 where they diverge" in
+    ``docs/conventions.md``).
 
     A function of ``c*x**k`` whose expansion in ``x`` is branched is
     compared at points of every sector with the expansion at the whole
@@ -2784,7 +2805,12 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
     def expand_hyper(ap: Basic, bq: Basic, z: Expr) -> Expr:
         func = HyperFunction(tup(ap), tup(bq))
         if _diverges_at_one(func, z):
-            return zoo
+            from sympy_extras.core.add import add
+            from sympy_extras.functions.elementary.complexes import re
+            excess = add(*func.bq) - add(*func.ap)
+            # (not zoo on the line re(excess) = 0 but at 0: the function is bounded next to 1 there, the term
+            # C*gamma(-excess)*(1 - z)**excess turning around 0 without a limit)
+            return nan if re(excess).is_zero is True and excess.is_zero is False else zoo
         if _series_has_pole(func):
             # not SymPy's oo: the series is undefined (sympy/sympy#30708)
             return hyper(tup(ap), tup(bq), z)
@@ -2851,8 +2877,9 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
         exact = _rational_parameters(ap, bq)
         try:
             if exact is not None:
-                return _with_float_parameters(expand_hyper, exact, _expr(z), hyper(tup(ap), tup(bq), _expr(z)))
-            return _with_opaque_parameters(expand_hyper, ap, bq, _expr(z))
+                return _without_polar_one(_with_float_parameters(expand_hyper, exact, _expr(z),
+                                                                 hyper(tup(ap), tup(bq), _expr(z))), _expr(z))
+            return _without_polar_one(_with_opaque_parameters(expand_hyper, ap, bq, _expr(z)), _expr(z))
         except (ValueError, NotImplementedError):
             return hyper(tup(ap), tup(bq), _expr(z))
 

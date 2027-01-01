@@ -288,7 +288,10 @@ def normalize(formula: Assumption, unbounded: AbstractSet[Symbol] = frozenset())
     if isinstance(f, _COMPOUND):
         return _rebuilt(f, [normalize(arg, unbounded) for arg in f.args])
     if isinstance(f, Relational):
-        cleared = _cleared_denominator(f)
+        # (a bound at infinity keeps its denominators: 1/a < oo was cleared into a*(1 - oo*a) < 0, False
+        # under a > 0; noon round, task AX2)
+        infinite_side = any(isinstance(side, (Infinity, NegativeInfinity)) for side in (f.lhs, f.rhs))
+        cleared = None if infinite_side else _cleared_denominator(f)
         if cleared is not None:
             return normalize(cleared, unbounded)
         canonical = f.canonical

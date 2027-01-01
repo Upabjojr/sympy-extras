@@ -8,7 +8,10 @@ Ported from SymPy's ``sympy.functions.special.zeta_functions``:
 pi**4/90``), the Hurwitz zeta at a positive integer ``a`` reduced to the
 Riemann zeta minus a generalised harmonic number, the pole at ``s = 1``,
 ``oo``; ``dirichlet_eta`` through ``zeta``; ``polylog(s, z)`` at ``z = 0,
-1, -1``, the table of the dilogarithm, ``s = 0, -1``. The Bernoulli
+1, -1``, the table of the dilogarithm, ``s = 0, -1``. Not SymPy's: the
+Hurwitz zeta at the rationals of denominators 2, 3, 4, 6, more special
+values of the polylogarithm, and no ``zeta(s)`` for ``polylog(s, 1)``
+where the series diverges (the docstrings of ``Zeta`` and ``PolyLog``). The Bernoulli
 numbers follow SymPy's convention ``B_1 = 1/2``. Also ``lerchphi`` (a
 node with its derivatives, as in SymPy), ``riemann_xi`` (through
 ``zeta``) and the Stieltjes constants ``stieltjes(n, a)``. Not ported:
@@ -191,7 +194,14 @@ class Zeta(DefinedFunction):
     ``zeta(s, a)`` to ``zeta(s)`` for ``a`` up to ``EXACT_TERMS_LIMIT``;
     beyond, the function stays (sympy/sympy#32168 EC23). The numerical
     value at a complex ``a`` is confirmed at a higher precision (mpmath's
-    sum lost digits silently, EC14)."""
+    sum lost digits silently, EC14).
+
+    Not SymPy's, which keeps them: at the rationals ``a`` of the
+    denominators 2 (every rational ``s``), 3, 4 and 6 (the odd integers
+    ``s`` from 3 to ``_REFLECTION_LIMIT``, and ``zeta(2, 1/4)``) the
+    value is written with ``zeta(s)``, ``pi`` and ``Catalan``
+    (:func:`_zeta_at_rational`; docs/conventions.md, "Closed forms of
+    the zeta functions at special points")."""
 
     function_name = 'zeta'
     generic_nseries = True
@@ -239,6 +249,9 @@ class Zeta(DefinedFunction):
             # (not for re(s) < 0, where the series has no infinite term: SymPy has nan for
             # zeta(-1/2, -1) = zeta(-1/2) + I)
             return nan
+        if isinstance(a, Rational) and isinstance(s, Rational):
+            # (not SymPy's, which keeps them: zeta(3, 1/2) is 7*zeta(3), zeta(2, 1/4) is pi**2 + 8*Catalan)
+            return _zeta_at_rational(s, a)
         return None
 
     def fdiff(self, argindex: int) -> Expr:
@@ -494,6 +507,87 @@ class Zeta(DefinedFunction):
         return facts
 
 
+#: the largest order of the closed forms by the derivatives of ``cot``
+#: (:func:`_reflection_difference`: ``zeta(n, 1/3)``, ``polylog(n, I)``)
+_REFLECTION_LIMIT = 200
+
+#: ``cot(pi*r)`` at the fractions ``r`` of the denominators 3, 4, 6 of
+#: ``(0, 1)``: a rational factor and the radicand of its square root
+_COTANGENTS: dict[tuple[int, int], tuple[Fraction, int]] = {
+    (1, 3): (Fraction(1, 3), 3), (2, 3): (Fraction(-1, 3), 3), (1, 4): (Fraction(1), 1), (3, 4): (Fraction(-1), 1),
+    (1, 6): (Fraction(1), 3), (5, 6): (Fraction(-1), 3)}
+
+
+@lru_cache(maxsize=None)
+def _cot_derivative(k: int) -> tuple[int, ...]:
+    """The coefficients, lowest degree first, of the polynomial ``P_k``
+    with ``(d/da)**k cot(pi*a) = pi**k*P_k(cot(pi*a))``: ``P_0 = c``,
+    ``P_(k + 1) = -(1 + c**2)*P_k'(c)``."""
+    poly = [0, 1]
+    for _ in range(k):
+        derivative = [i*poly[i] for i in range(1, len(poly))]
+        new = [0]*(len(derivative) + 2)
+        for i, c in enumerate(derivative):
+            new[i] -= c
+            new[i + 2] -= c
+        poly = new
+    return tuple(poly)
+
+
+def _reflection_difference(n: int, p: int, q: int) -> Expr:
+    """``zeta(n, r) - zeta(n, 1 - r)`` for an odd ``n >= 3`` and ``r = p/q``
+    of the denominators 3, 4, 6: ``pi/(n - 1)!*(d/da)**(n - 1) cot(pi*a)``
+    at ``a = r`` (the reflection formula of the polygamma functions, DLMF
+    5.15.6 with ``zeta(n, a) = (-1)**n*polygamma(n - 1, a)/(n - 1)!``,
+    25.11.12)."""
+    factor, radicand = _COTANGENTS[(p, q)]
+    square = factor*factor*radicand
+    coefficients = _cot_derivative(n - 1)
+    # (an odd polynomial: c times a polynomial in c**2)
+    inner = sum((Fraction(coefficients[i])*square**(i//2) for i in range(1, len(coefficients), 2)), Fraction(0))
+    rational = factor*inner/integer_factorial(n - 1)
+    return mul(number_from_fraction(rational), sqrt(Integer(radicand)), pow(pi, Integer(n)))
+
+
+def _zeta_at_rational(s: Rational, a: Rational) -> Optional[Expr]:
+    """``zeta(s, a)`` at a rational ``a`` of the denominator 2 (every
+    rational ``s``: ``zeta(s, 1/2) = (2**s - 1)*zeta(s)``), or 3, 4, 6
+    (an odd integer ``s >= 3``, and ``s = 2`` for the denominator 4:
+    ``zeta(2, 1/4) = pi**2 + 8*Catalan``), shifted by an integer of at
+    most 100 (the terms ``(a + k)**(-s)`` with principal powers); ``None``
+    elsewhere (the other values have no closed form in the constants of
+    the core).
+
+    For the denominators 3, 4, 6, ``r`` and ``1 - r`` are the fractions
+    prime to it, whose sum is ``zeta(s)*q**s*prod(1 - p**(-s), p | q)``
+    (the multiplication theorem, DLMF 25.11.15) and whose difference is
+    :func:`_reflection_difference` (odd ``s``) or ``16*Catalan``
+    (``s = 2``, ``q = 4``: Dirichlet's beta at 2, DLMF 25.11.35)."""
+    q = a.q
+    if q not in (2, 3, 4, 6) or s == ONE:
+        return None
+    shift = a.p//q
+    if abs(shift) > 100:
+        return None
+    r = Rational(a.p - shift*q, q)
+    n = _int(s)
+    base: Expr
+    if q == 2:
+        base = mul(sub(pow(Integer(2), s), ONE), zeta(s))
+    elif n is not None and 3 <= n <= _REFLECTION_LIMIT and n % 2 == 1:
+        total = q**n - 1 if q == 3 else 4**n - 2**n if q == 4 else 6**n - 3**n - 2**n + 1
+        base = div(add(mul(Integer(total), zeta(s)), _reflection_difference(n, r.p, q)), Integer(2))
+    elif n == 2 and q == 4:
+        base = add(pow(pi, Integer(2)), mul(Integer(8 if r.p == 1 else -8), Catalan))
+    else:
+        return None
+    if shift >= 0:
+        terms = [mul(Integer(-1), pow(add(r, Integer(k)), mul(Integer(-1), s))) for k in range(shift)]
+    else:
+        terms = [pow(sub(r, Integer(k)), mul(Integer(-1), s)) for k in range(1, -shift + 1)]
+    return add(base, *terms)
+
+
 def _power_at_infinity(a: Expr) -> Optional[Expr]:
     """The limit of ``a**(-s)`` as ``s`` goes to ``oo``, for ``a`` known to
     be above 1 or between 0 and 1."""
@@ -627,7 +721,128 @@ def _dilogarithm_table() -> dict[Expr, Expr]:
         div(sub(ONE, I), Integer(2)): add(div(pow(log2, Integer(2)), Integer(-8)), div(mul(pi, I, log2), Integer(8)),
                                           div(mul(Integer(5), pow(pi, Integer(2))), Integer(96)), mul(Integer(-1), I,
                                                                                                          catalan)),
+        # (not in SymPy's table: the conjugate of the last one, and the golden ratio G and G**2 on the cut, from
+        # the inversion formula Li2(z) + Li2(1/z) = -pi**2/6 - log(-z)**2/2 (DLMF 25.12.4) with the values at
+        # 1/G and 1/G**2, the principal log(-z) = log(z) + I*pi: the limit from below the cut, as at 2)
+        div(add(ONE, I), Integer(2)): add(div(pow(log2, Integer(2)), Integer(-8)), div(mul(pi, I, log2), Integer(-8)),
+                                          div(mul(Integer(5), pow(pi, Integer(2))), Integer(96)), mul(I, catalan)),
+        G: add(div(mul(Integer(7), pow(pi, Integer(2))), Integer(30)), div(pow(log(G), Integer(2)), Integer(2)),
+               mul(Integer(-1), I, pi, log(G))),
+        div(add(Integer(3), five), Integer(2)): add(div(mul(Integer(4), pow(pi, Integer(2))), Integer(15)),
+                                                    mul(Integer(-1), pow(log(G), Integer(2))),
+                                                    mul(Integer(-2), I, pi, log(G))),
     }
+
+
+@lru_cache(maxsize=None)
+def _trilogarithm_table() -> dict[Expr, Expr]:
+    """``polylog(3, z)`` at ``1/2`` (``7*zeta(3)/8 - pi**2*log(2)/12 +
+    log(2)**3/6``) and at ``1/G**2 = (3 - sqrt(5))/2`` (``4*zeta(3)/5 +
+    2*log(G)**3/3 - 2*pi**2*log(G)/15``), ``G`` the golden ratio: Landen's
+    values (L. Lewin, *Polylogarithms and associated functions*, North
+    Holland, 1981, section 6.4; not in SymPy)."""
+    five = sqrt(Integer(5))
+    log2 = log(Integer(2))
+    logG = log(div(add(five, ONE), Integer(2)))
+    return {
+        Rational(1, 2): add(div(mul(Integer(7), zeta(Integer(3))), Integer(8)),
+                            div(mul(pow(pi, Integer(2)), log2), Integer(-12)), div(pow(log2, Integer(3)), Integer(6))),
+        div(sub(Integer(3), five), Integer(2)): add(div(mul(Integer(4), zeta(Integer(3))), Integer(5)),
+                                                    div(mul(Integer(2), pow(logG, Integer(3))), Integer(3)),
+                                                    div(mul(Integer(-2), pow(pi, Integer(2)), logG), Integer(15))),
+    }
+
+
+def _polylog_at_one(s: Expr, value: Expr) -> Optional[Expr]:
+    """The value at ``z = 1`` of ``polylog(s, z)`` and ``lerchphi(z, s,
+    a)``, whose series ``sum(z**k/(k + a)**s)`` converges at 1 for ``re(s)
+    > 1`` only: ``value`` (``zeta(s)``, ``zeta(s, a)``) there, ``zoo``
+    where the function is unbounded next to 1 (``re(s) < 1`` and ``s = 1``:
+    it grows like ``gamma(1 - s)*(1 - z)**(s - 1)``, [Erdelyi]_ 1.11 (8)),
+    ``nan`` on the line ``re(s) = 1`` but at 1 (bounded there, with no
+    limit: ``(1 - z)**(I*t)`` turns around 0); for an order whose real part
+    is not compared with 1, ``value`` when the order is symbolic (the
+    analytic continuation in ``s``, SymPy's ``polylog(s, 1) = zeta(s)``,
+    as Gauss's formula is the generic value of ``hyper((a, b), (c,), 1)``),
+    ``None`` when it is a number (docs/conventions.md).
+
+    SymPy's and mpmath's value is ``zeta(s)`` for every ``s``:
+    ``polylog(0, 1)`` was ``-1/2`` (``polylog(0, z) = z/(1 - z)``) and
+    ``polylog(1/2, 1)`` was ``zeta(1/2)``."""
+    if isinstance(s, NaN):
+        return nan
+    if isinstance(s, Infinity):
+        # (the terms 1/k**s for k > 1 vanish: polylog(oo, z) = z)
+        return value
+    excess = sub(_real_part(s), ONE)
+    if excess.is_positive is True:
+        return value
+    if excess.is_negative is True or s == ONE or (s.is_extended_real is True and excess.is_nonpositive is True):
+        return zoo
+    if excess.is_zero is True and sub(s, ONE).is_zero is False:
+        return nan
+    if s.is_number or excess.is_nonpositive is True:
+        return None
+    return value
+
+
+def _diverges_at_one(s: mpmath.mpc) -> bool:
+    """Whether the series of ``polylog(s, 1)`` (and ``lerchphi(1, s,
+    a)``) diverges: ``re(s) <= 1``; mpmath's value there is ``zeta(s)``,
+    which is not the value of the function (:func:`_polylog_at_one`)."""
+    return bool(mpmath.re(s) <= 1)
+
+
+def _polylog_at_special_points(s: Expr, z: Expr) -> Optional[Expr]:
+    """``polylog(s, z)`` at the numbers ``z`` where it has a closed form
+    which SymPy does not give (SymPy keeps these nodes):
+
+    - a negative integer ``s >= -200`` and a rational ``z``: the rational
+      number ``sum(k**(-s)*z**k)`` (:func:`_polylog_of_negative_order`);
+    - ``s = 3`` at ``1/2`` and ``(3 - sqrt(5))/2`` (:func:`_trilogarithm_table`);
+    - an odd ``s >= 3`` at ``I`` and ``-I``: ``-2**(-s)*dirichlet_eta(s) +-
+      I*beta(s)``, the even and the odd terms of the series, with
+      Dirichlet's ``beta(s)`` a rational multiple of ``pi**s``
+      (:func:`_beta_odd`; ``polylog(3, I) = -3*zeta(3)/32 + I*pi**3/32``).
+    """
+    n = _int(s)
+    if n is None:
+        return None
+    if -200 <= n <= -2 and isinstance(z, Rational):
+        return number_from_fraction(_polylog_of_negative_order(-n, Fraction(z.p, z.q)))
+    if n == 3:
+        value = _trilogarithm_table().get(z)
+        if value is not None:
+            return value
+    if 3 <= n <= _REFLECTION_LIMIT and n % 2 == 1 and (z == I or z == mul(Integer(-1), I)):
+        even = mul(Integer(-1), pow(Integer(2), Integer(-n)), dirichlet_eta(s))
+        return add(even, mul(I if z == I else mul(Integer(-1), I), _beta_odd(n)))
+    return None
+
+
+def _beta_odd(n: int) -> Expr:
+    """Dirichlet's beta at an odd ``n >= 3``, ``(zeta(n, 1/4) - zeta(n,
+    3/4))/4**n`` (DLMF 25.11.35): a rational multiple of ``pi**n``."""
+    return div(_reflection_difference(n, 1, 4), pow(Integer(4), Integer(n)))
+
+
+def _polylog_of_negative_order(m: int, z: Fraction) -> Fraction:
+    """``polylog(-m, z) = sum(k**m*z**k)``, the rational function
+    ``N_m(z)/(1 - z)**(m + 1)`` with ``N_0 = z`` and ``N_(j + 1) =
+    z*((1 - z)*N_j' + (j + 1)*N_j)`` (the operator ``z*d/dz``), at a
+    rational ``z != 1``."""
+    numerator = [0, 1]
+    for j in range(m):
+        derivative = [i*numerator[i] for i in range(1, len(numerator))] + [0]
+        inner = [0]*(len(numerator) + 1)
+        for i, c in enumerate(derivative):
+            inner[i] += c
+            inner[i + 1] -= c
+        for i, c in enumerate(numerator):
+            inner[i] += (j + 1)*c
+        numerator = [0] + inner
+    value = sum((Fraction(c)*z**i for i, c in enumerate(numerator) if c), Fraction(0))
+    return value/(1 - z)**(m + 1)
 
 
 def lerch_expansion_at_one(s: Expr, a: Expr, w: Expr, terms: int) -> Optional[Expr]:
@@ -801,7 +1016,18 @@ def _nseries_at_one(s: Expr, a: Expr, w: Expr, x: Symbol, n: int, logx: Optional
 # PORTED FROM SYMPY: sympy/functions/special/zeta_functions.py:polylog
 class PolyLog(DefinedFunction):
     """The polylogarithm ``polylog(s, z)``, unevaluated (``polylog``
-    evaluates)."""
+    evaluates).
+
+    At ``z = 1`` the value is ``zeta(s)`` where the series converges
+    (``re(s) > 1``) and for a symbolic ``s``; for a number ``s`` with
+    ``re(s) < 1`` (or ``s = 1``) it is ``zoo``, with ``re(s) = 1`` (and
+    ``s != 1``) ``nan``: the function is unbounded, or bounded with no
+    limit, next to 1, and SymPy's ``zeta(s)`` (``polylog(0, 1) =
+    -1/2``) was the value of another function. Not SymPy's either: the
+    rational values of ``polylog(-m, q)``, Landen's ``polylog(3, 1/2)``,
+    ``polylog(2*k + 1, I)`` with Dirichlet's beta (docs/conventions.md,
+    "Series at 1 where they diverge" and "Closed forms of the zeta
+    functions at special points")."""
 
     function_name = 'polylog'
     nargs = frozenset({2})
@@ -856,7 +1082,7 @@ class PolyLog(DefinedFunction):
             return NegativeInfinity()
         if z.is_number:
             if z == ONE:
-                return zeta(s)
+                return _polylog_at_one(s, zeta(s))
             if z == Integer(-1):
                 return mul(Integer(-1), dirichlet_eta(s))
             if z.is_zero:
@@ -865,11 +1091,14 @@ class PolyLog(DefinedFunction):
                 value = _dilogarithm_table().get(z)
                 if value is not None:
                     return value
+            special = _polylog_at_special_points(s, z)
+            if special is not None:
+                return special
         if z.is_zero:
             return ZERO
         one = z.equals(ONE)
         if one:
-            return zeta(s)
+            return _polylog_at_one(s, zeta(s))
         if one is False:
             if s.is_zero:
                 return div(z, sub(ONE, z))
@@ -900,6 +1129,8 @@ class PolyLog(DefinedFunction):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         s, z = values
+        if z == 1 and _diverges_at_one(s):
+            return None
         if s == 1:
             # -log(1 - z) by log1p: mpmath's polylog(1, z) takes the logarithm of the rounded 1 - z
             # (polylog(1, 10**-20) was 9.99999322e-21, sympy/sympy#32168 EC15)
@@ -1107,6 +1338,9 @@ class LerchPhi(DefinedFunction):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         try:
             z, s, a = values
+            if z == 1 and _diverges_at_one(s):
+                # (mpmath's value is zeta(s, a), which the function is not: :func:`_polylog_at_one`)
+                return None
             if z == -1 and s.imag == 0 and s.real >= 1 and s.real == int(s.real):
                 # (the alternating series by the Hurwitz zeta function, by the digamma function for s = 1:
                 # the same values, a hundred times faster than mpmath's lerchphi, which made the checks of the

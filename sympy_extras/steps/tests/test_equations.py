@@ -282,10 +282,12 @@ def test_cubics_and_higher_degrees() -> None:
 
 
 def test_trigonometric_equations() -> None:
+    # (since the noon round, task ST, the union joins the families which make up the residues of a smaller step:
+    # pi/4 + pi*n and 3*pi/4 + pi*n are pi/4 + pi*n/2, pi/2, 7*pi/6 and 11*pi/6 + 2*pi*n are pi/2 + 2*pi*n/3)
     cases: list[tuple[Expr, Expr, int]] = [
-        (sin(x), Rational(1, 2), 2), (cos(2*x), Integer(0), 2), (tan(x), Integer(1), 1), (2*cos(x) + 1, Integer(0), 2),
+        (sin(x), Rational(1, 2), 2), (cos(2*x), Integer(0), 1), (tan(x), Integer(1), 1), (2*cos(x) + 1, Integer(0), 2),
         (sin(x), Integer(1), 1), (cos(x), Integer(-1), 1), (sin(3*x - 1), Rational(1, 3), 2), (sin(x), cos(x), 1),
-        (2*sin(x)**2 - sin(x) - 1, Integer(0), 3), (cos(x)**2, Rational(1, 4), 4), (tan(x)**2, Integer(3), 2),
+        (2*sin(x)**2 - sin(x) - 1, Integer(0), 1), (cos(x)**2, Rational(1, 4), 2), (tan(x)**2, Integer(3), 2),
     ]
     for lhs, rhs, families in cases:
         steps = solve_steps(lhs, rhs, x)

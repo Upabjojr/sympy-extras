@@ -57,11 +57,21 @@ the sum with a polynomial in ``y`` is over ``EX`` (SymPy:
 ``QQ<alpha>[y]``, not ported); the domain cannot be named by a string
 ``'QQ<sqrt(2)>'``.
 
+The division: ``div`` (SymPy's ``dmp_ff_div`` in several generators over
+``ZZ[a]``, ``QQ[a]``, ``ZZ(a)`` and ``EX``; ``auto=False`` is SymPy's
+``dmp_rr_div`` in the ring), the pseudo-division ``pdiv``, ``prem``,
+``pquo`` and ``pexquo`` (fraction-free, in the first generator), and the
+functions :func:`div`, :func:`quo`, :func:`rem`, :func:`exquo`,
+:func:`pdiv`, :func:`prem`, :func:`pquo`, :func:`pexquo`,
+:func:`reduced` and :func:`groebner` (:class:`GroebnerBasis`, cleared of
+denominators over ``ZZ``, ``ZZ[a]`` and ``QQ[a]`` as SymPy's) on
+expressions. The answers are generic in the parameters, as SymPy's:
+``cases=True`` gives the cases where a leading coefficient vanishes
+(:mod:`~sympy_extras.polys.divisioncases`).
+
 Not ported yet (``CoercionFailed`` or ``OperationNotSupported``): the
 domains ``RR`` and ``ZZ_I`` in ``Poly``, polynomial rings over a number field (``factor`` without generators factors over ``ZZ_I``/``QQ_I``,
-:mod:`~sympy_extras.polys.gaussianfactor`, and ``RR``); the division of
-multivariate polynomials (over ``ZZ[a]`` only when the leading
-coefficient of the divisor is a number, over ``ZZ(a)`` not at all);
+:mod:`~sympy_extras.polys.gaussianfactor`, and ``RR``);
 ``monic`` over ``ZZ[a]`` with a numerical leading coefficient stays in
 ``QQ[a]`` (SymPy goes to ``ZZ(a)``). The functions ``gcd``, ``lcm`` and
 ``resultant`` of expressions with algebraic coefficients (``I``;
@@ -126,7 +136,7 @@ from __future__ import annotations
 import re
 from fractions import Fraction
 from math import gcd as integer_gcd
-from typing import Callable, Final, Literal, Optional, Sequence, TypeVar, Union
+from typing import Callable, Final, Generic, Iterator, Literal, Optional, Sequence, TypeVar, Union, overload
 
 import mpmath
 
@@ -138,6 +148,7 @@ from sympy_extras.core.basic import Basic, TextSink
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.exprtools import decompose_power
 from sympy_extras.core.function import expand
+from sympy_extras.core.logic import Boolean
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Number, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow
@@ -155,15 +166,19 @@ from .domains.gaussiandomains import QQ_I, ZZ_I, GaussianInteger, GaussianRation
 from .domains.sparsefractionfield import SparseFracElement, SparseFractionField
 from .domains.sparsepolynomialring import (IntegerPolynomialRing, IteratedPolynomialRing, RationalPolynomialRing,
                                            SparsePolynomialRing)
-from .polyerrors import (CoercionFailed, GeneratorsError, GeneratorsNeeded, OperationNotSupported, OptionError,
-                         PolynomialDivisionFailed, PolynomialError)
+from .orderings import MonomialOrder, as_order
+from .polyerrors import (CoercionFailed, ComputationFailed, GeneratorsError, GeneratorsNeeded, OperationNotSupported,
+                         OptionError, PolynomialDivisionFailed, PolynomialError)
 from .polyutils import dict_from_expr
-from .rings import Monomial, PolyElement, PolyRing
+from .rings import Monomial, PolyElement, PolyRing, monomial_div, monomial_divides, monomial_mul
 
 __all__ = ['Poly', 'poly', 'degree', 'LC', 'gcd', 'lcm', 'gcd_list', 'lcm_list', 'resultant', 'discriminant', 'factor_list', 'sqf_list', 'cancel',
-           'cancel_fraction', 'factor', 'factor_list_fraction', 'sqf', 'sqf_list_fraction']
+           'cancel_fraction', 'factor', 'factor_list_fraction', 'sqf', 'sqf_list_fraction', 'div', 'quo', 'rem', 'exquo',
+           'pdiv', 'prem', 'pquo', 'pexquo', 'reduced', 'groebner', 'GroebnerBasis']
 
 PolyLike = Union['Poly', ExprLike]
+#: a monomial order or its name (``'lex'``, ``'grlex'``, ``'grevlex'``)
+OrderLike = Union[str, MonomialOrder]
 #: the option ``extension`` of SymPy's polynomial functions: ``True`` (the
 #: algebraic numbers of the coefficients), an algebraic number or several
 #: (:mod:`~sympy_extras.polys.numberfieldpolys`)
@@ -561,16 +576,23 @@ def _multivariate_division(f: Sequence[tuple[Monomial, Expr]], g: Sequence[tuple
     return [(m, to_expr(c)) for m, c in quotient.items()], [(m, to_expr(c)) for m, c in remainder.items()]
 
 
-# PORTED FROM SYMPY: sympy/polys/densearith.py:dmp_ff_div (on dictionaries of monomials)
+# PORTED FROM SYMPY: sympy/polys/densearith.py:dmp_ff_div, dmp_rr_div (on dictionaries of monomials)
 def _recursive_division(f: dict[Monomial, T], g: dict[Monomial, T], K: Domain[T]
                         ) -> tuple[dict[Monomial, T], dict[Monomial, T]]:
     """Division in the first variable, whose leading coefficients are
     divided in the same way in the others: it stops at the first one
     which is not divisible, and what is left is the remainder (which may
-    have terms divisible by the leading term of ``g``)."""
+    have terms divisible by the leading term of ``g``). Over a ring which
+    is not a field (``ZZ``: SymPy's ``dmp_rr_div``) a constant which the
+    constant of ``g`` does not divide exactly is not divisible."""
     if not f:
         return {}, {}
     if () in f:
+        if not K.is_field:
+            quotient_, rest_ = K.divmod(f[()], g[()])
+            if not K.is_zero(rest_):
+                return {}, dict(f)
+            return {(): quotient_}, {}
         return {(): K.quo(f[()], g[()])}, {}
     remainder = dict(f)
     quotient: dict[Monomial, T] = {}
@@ -593,6 +615,44 @@ def _recursive_division(f: dict[Monomial, T], g: dict[Monomial, T], K: Domain[T]
                 else:
                     remainder[place] = value
     return quotient, remainder
+
+
+def _leading_in_first(f: PolyElement[T]) -> PolyElement[T]:
+    """The leading coefficient of ``f`` in its first variable, a
+    polynomial in the others (of the same ring)."""
+    d = f.degree_in(0)
+    return PolyElement({(0,) + m[1:]: c for m, c in f.terms.items() if m[0] == d}, f.ring)
+
+
+# PORTED FROM SYMPY: sympy/polys/densearith.py:dmp_pdiv (on sparse polynomials, the first variable the main one)
+def _pseudo_division(f: PolyElement[T], g: PolyElement[T]) -> tuple[PolyElement[T], PolyElement[T]]:
+    """The pseudo-quotient and the pseudo-remainder in the first variable:
+    ``lc(g)**(deg(f) - deg(g) + 1)*f = q*g + r`` with ``deg(r) < deg(g)``,
+    the degrees and the leading coefficient ``lc(g)`` (a polynomial in the
+    other variables) in the first variable; ``(0, f)`` when ``deg(f) <
+    deg(g)``. Only the operations of the ring are used: the results have
+    coefficients in the domain of ``f`` and ``g`` (fraction-free)."""
+    ring = f.ring
+    dg = g.degree_in(0)
+    df = f.degree_in(0)
+    if df < dg:
+        return ring.zero, f
+    lc_g = _leading_in_first(g)
+    q, r, dr = ring.zero, f, df
+    n = df - dg + 1
+    while True:
+        lc_r = _leading_in_first(r)
+        n -= 1
+        shift = (dr - dg,) + tuple(0 for _ in range(ring.ngens - 1))
+        q = q * lc_g + lc_r.mul_monom(shift)
+        r = r * lc_g - (g * lc_r).mul_monom(shift)
+        previous, dr = dr, r.degree_in(0)
+        if dr < dg:
+            break
+        if not dr < previous:
+            raise PolynomialDivisionFailed('the pseudo-division of %s by %s does not end' % (f, g))
+    c = lc_g ** n
+    return q * c, r * c
 
 
 def _ex_monic(f: PolyElement[Expr]) -> PolyElement[Expr]:
@@ -1778,13 +1838,39 @@ class Poly:
         n = len(f) - 1
         return self._same_ring(self._rep.ring.from_dict({(n - i,): c for i, c in enumerate(f) if c}), integral)
 
-    def div(self, other: PolyLike) -> tuple[Poly, Poly]:
+    def div(self, other: PolyLike, auto: bool = True) -> tuple[Poly, Poly]:
         """Division with remainder (SymPy's
         ``div(auto=True)``: over ``QQ`` when the coefficients are integers;
         over a polynomial domain ``ZZ[a]`` over itself when the leading
         coefficient of the divisor is a number, over the fraction field
         ``ZZ(a)`` otherwise, the results brought back to ``ZZ[a]`` when
-        they are polynomials there)."""
+        they are polynomials there).
+
+        In several generators the division is SymPy's recursive one
+        (``dmp_ff_div``): in the first generator, each leading coefficient
+        divided in the same way in the others, stopping at the first which
+        is not divisible; :func:`reduced` is the division algorithm of a
+        monomial order. With parameters the quotient and the remainder are
+        computed over the field of rational functions in them: they are the
+        answer for the values of the parameters at which no leading
+        coefficient met vanishes (the generic answer, as SymPy's);
+        ``div(f, g, cases=True)`` gives the others.
+
+        With ``auto=False`` a domain which is not a field (``ZZ``,
+        ``ZZ[a]``, ``QQ[a]``) is kept: the division stops at the first
+        leading coefficient which that of the divisor does not divide
+        exactly there (SymPy's ``dmp_rr_div``), fraction-free.
+
+        >>> from sympy_extras.core import symbols
+        >>> from sympy_extras.polys.polytools import Poly
+        >>> a, x, y = symbols('a x y')
+        >>> Poly(x**2 + 1, x).div(Poly(2*x - 4, x))
+        (Poly(1/2*x + 1, x, domain='QQ'), Poly(5, x, domain='QQ'))
+        >>> Poly(x**2 + 1, x).div(Poly(2*x - 4, x), auto=False)
+        (Poly(0, x, domain='ZZ'), Poly(x**2 + 1, x, domain='ZZ'))
+        >>> Poly(x**2*y + a*x + y, x, y).div(Poly(a*x + y, x, y))
+        (Poly(1/a*x*y - 1/a**2*y**2 + 1, x, y, domain='ZZ(a)'), Poly(a**(-2)*y**3, x, y, domain='ZZ(a)'))
+        """
         a, b = self._unified(other)
         if b.is_zero:
             raise ZeroDivisionError('polynomial division by zero')
@@ -1794,6 +1880,8 @@ class Poly:
         if a._alg is not None and b._alg is not None:
             q_alg, r_alg = _recursive_division(dict(a._alg.terms), dict(b._alg.terms), a._alg_field())
             return a._with_alg(a._alg.ring.from_dict(q_alg)), a._with_alg(a._alg.ring.from_dict(r_alg))
+        if not auto and a._den is None and (a._domain.integral or a._domain.params):
+            return a._ring_division(b)
         if len(a._gens) > 1:
             return a._div_multivariate(b)
         if a._den is not None:
@@ -1812,6 +1900,80 @@ class Poly:
         q, r = densearith.dup_div(a._univariate_rational(), b._univariate_rational(), QQ)
         integral = a._domain.integral and all(c.denominator == 1 for c in q + r)
         return a._from_univariate(q, integral), a._from_univariate(r, integral)
+
+    # PORTED FROM SYMPY: sympy/polys/densearith.py:dmp_rr_div (SymPy's div(auto=False))
+    def _ring_division(self, b: Poly) -> tuple[Poly, Poly]:
+        """The division over ``ZZ``, ``ZZ[params]`` or ``QQ[params]`` itself:
+        recursive in the generators and then in the parameters (a leading
+        coefficient in ``ZZ[params]`` divides another exactly when the
+        recursive division in the parameters leaves no remainder), the
+        constants divided in ``ZZ`` only when the division is exact."""
+        ring = self._rep.ring
+        if self._domain.integral:
+            qz, rz = _recursive_division({m: int(c) for m, c in self._rep.terms.items()},
+                                         {m: int(c) for m, c in b._rep.terms.items()}, ZZ)
+            q = ring.from_dict({m: Fraction(c) for m, c in qz.items()})
+            r = ring.from_dict({m: Fraction(c) for m, c in rz.items()})
+        else:
+            qq, rq = _recursive_division(dict(self._rep.terms), dict(b._rep.terms), QQ)
+            q, r = ring.from_dict(qq), ring.from_dict(rq)
+        return self._same_ring(q), self._same_ring(r)
+
+    # PORTED FROM SYMPY: sympy/polys/polytools.py:Poly.pdiv, sympy/polys/densearith.py:dmp_pdiv
+    def pdiv(self, other: PolyLike) -> tuple[Poly, Poly]:
+        """The pseudo-division in the first generator (SymPy's
+        ``Poly.pdiv``): ``(q, r)`` with ``lc(g)**(m - n + 1)*f = q*g + r``
+        and ``deg(r) < n``, where ``m`` and ``n`` are the degrees of ``f``
+        and ``g`` in the first generator and ``lc(g)`` is the leading
+        coefficient of ``g`` in it (a polynomial in the other generators);
+        ``(0, f)`` when ``m < n``. Fraction-free: no coefficient is divided,
+        the results stay in the domain (``ZZ``, ``ZZ[a]``), and they hold
+        for every value of the parameters. Over a fraction field
+        ``f = P/D``, ``g = B/E`` they are those of the numerators divided
+        by ``E**(m - n)*D`` and ``E**(m - n + 1)*D``.
+
+        >>> from sympy_extras.core import symbols
+        >>> from sympy_extras.polys.polytools import Poly
+        >>> a, x, y = symbols('a x y')
+        >>> Poly(x**2*y + a*x + y, x, y).pdiv(Poly(a*x + y, x, y))
+        (Poly(a*x*y - y**2 + a**2, x, y, domain='ZZ[a]'), Poly(y**3, x, y, domain='ZZ[a]'))
+        >>> Poly(x**2 + 1, x).pdiv(Poly(2*x - 4, x))
+        (Poly(2*x + 4, x, domain='ZZ'), Poly(20, x, domain='ZZ'))
+        """
+        a, b = self._unified(other)
+        if b.is_zero:
+            raise ZeroDivisionError('polynomial division by zero')
+        if a._ex is not None and b._ex is not None:
+            q_ex, r_ex = _pseudo_division(a._ex, b._ex)
+            return a._with_ex(q_ex), a._with_ex(r_ex)
+        if a._alg is not None and b._alg is not None:
+            q_alg, r_alg = _pseudo_division(a._alg, b._alg)
+            return a._with_alg(q_alg), a._with_alg(r_alg)
+        q, r = _pseudo_division(a._rep, b._rep)
+        if a._den is None:
+            return a._same_ring(q), a._same_ring(r)
+        n = a.degree() - b.degree() + 1
+        if n <= 0:
+            return a._fraction(q, q.ring.one, a._domain), a
+        # lc(B/E)**n*P/D = q*B/E + r with q = Q/(E**(n - 1)*D), r = R/(E**n*D)
+        return a._fraction(q, b.den ** (n - 1) * a.den, a._domain), a._fraction(r, b.den ** n * a.den, a._domain)
+
+    def prem(self, other: PolyLike) -> Poly:
+        """The pseudo-remainder (:meth:`pdiv`)."""
+        return self.pdiv(other)[1]
+
+    def pquo(self, other: PolyLike) -> Poly:
+        """The pseudo-quotient (:meth:`pdiv`)."""
+        return self.pdiv(other)[0]
+
+    def pexquo(self, other: PolyLike) -> Poly:
+        """The pseudo-quotient when the pseudo-remainder is zero
+        (:meth:`pdiv`), ``ExactQuotientFailed`` otherwise."""
+        q, r = self.pdiv(other)
+        if not r.is_zero:
+            from .polyerrors import ExactQuotientFailed
+            raise ExactQuotientFailed('%s does not divide %s' % (other, self))
+        return q
 
     def _div_multivariate(self, b: Poly) -> tuple[Poly, Poly]:
         """Division in several variables, recursive in them as SymPy's
@@ -2017,11 +2179,13 @@ class Poly:
         SymPy's ``dmp_ground_LC``) is negative."""
         return bool(self._rep.terms) and self._rep.LC < 0
 
-    def quo(self, other: PolyLike) -> Poly:
-        return self.div(other)[0]
+    def quo(self, other: PolyLike, auto: bool = True) -> Poly:
+        """The quotient of :meth:`div`."""
+        return self.div(other, auto)[0]
 
-    def rem(self, other: PolyLike) -> Poly:
-        return self.div(other)[1]
+    def rem(self, other: PolyLike, auto: bool = True) -> Poly:
+        """The remainder of :meth:`div`."""
+        return self.div(other, auto)[1]
 
     def exquo(self, other: PolyLike) -> Poly:
         a, b = self._unified(other)
@@ -2928,6 +3092,708 @@ def resultant(f: PolyLike, g: PolyLike, *gens: ExprLike) -> Expr:
 def discriminant(f: PolyLike, *gens: ExprLike) -> Expr:
     d = _as_poly(f, gens).discriminant()
     return d.as_expr() if isinstance(d, Poly) else d
+
+
+# ---------------------------------------------------------------------
+# division: div, the pseudo-division, reduced and groebner
+
+def _parallel_polys(exprs: Sequence[PolyLike], gens: Sequence[ExprLike], domain: Optional[str], name: str
+                    ) -> list[Poly]:
+    """The polynomials in the same generators over one domain (SymPy's
+    ``parallel_poly_from_expr``): in the generators given, in those of the
+    polynomials when all are ``Poly``, otherwise in those of all the
+    expressions together (``ComputationFailed`` when there are none); over
+    the domain named by ``domain``, or the one of all the coefficients."""
+    polys: list[Poly]
+    if gens:
+        polys = [Poly(f, *gens) for f in exprs]
+    elif exprs and all(isinstance(f, Poly) for f in exprs):
+        polys = [f for f in exprs if isinstance(f, Poly)]
+    else:
+        plain = [_as_plain(f) for f in exprs]
+        _, generators = _decompose_without_gens_many(plain)
+        if not generators:
+            raise ComputationFailed('%s(%s) failed without generators' % (name, ', '.join(str(e) for e in plain)))
+        polys = [Poly(e, *generators) for e in plain]
+    if not polys:
+        return []
+    common = polys[0]
+    for p in polys[1:]:
+        common = common._unified(p)[0]
+    polys = [common._unified(p)[1] for p in polys]
+    if domain is not None:
+        symbols: set[Basic] = set()
+        for p in polys:
+            symbols |= p.free_symbols
+        target = _parse_domain(domain, symbols)
+        polys = [p._set_domain(target) for p in polys]
+    return polys
+
+
+def _no_options_with_cases(domain: Optional[str], auto: Optional[bool]) -> None:
+    """The cases are those of the fraction field of the parameters:
+    ``OptionError`` for the options ``domain`` and ``auto``."""
+    if domain is not None or auto is not None:
+        raise OptionError("the options 'domain' and 'auto' do not go with cases=True")
+
+
+def _auto(auto: Optional[bool], domain: Optional[str]) -> bool:
+    """SymPy's option ``auto``: a ring goes to its fraction field unless
+    ``auto=False`` or a domain is named."""
+    return auto if auto is not None else domain is None
+
+
+@overload
+def div(f: PolyLike, g: PolyLike, *gens: ExprLike, domain: Optional[str] = None, auto: Optional[bool] = None,
+        cases: Literal[False] = False) -> tuple[Expr, Expr]: ...
+
+
+@overload
+def div(f: PolyLike, g: PolyLike, *gens: ExprLike, domain: Optional[str] = None, auto: Optional[bool] = None,
+        cases: Literal[True]) -> list[tuple[Boolean, tuple[Expr, Expr]]]: ...
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:div
+@evaluating
+def div(f: PolyLike, g: PolyLike, *gens: ExprLike, domain: Optional[str] = None, auto: Optional[bool] = None,
+        cases: bool = False) -> Union[tuple[Expr, Expr], list[tuple[Boolean, tuple[Expr, Expr]]]]:
+    """The quotient and the remainder of ``f`` divided by ``g``
+    (:meth:`Poly.div`), as expressions: SymPy's ``div``, which gives
+    polynomials when ``f`` and ``g`` are ``Poly`` (here the method
+    :meth:`Poly.div` does: one return type). The generators are those
+    given, those of a ``Poly`` argument, or all those of ``f`` and ``g``; over a ring (``ZZ``,
+    ``ZZ[a]``) the division is over its fraction field, the results
+    brought back to the ring when they are in it, unless ``auto=False``
+    or a domain is named (the division in the ring, SymPy's
+    ``dmp_rr_div``). With parameters the answer is the generic one (it
+    holds where no leading coefficient met vanishes);
+    ``div(f, g, x, cases=True)`` gives all of them
+    (:func:`~sympy_extras.polys.divisioncases.division_cases`).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.polys.polytools import div
+    >>> a, x, y = symbols('a x y')
+    >>> div(x**2 + 1, 2*x - 4), div(x**2 + 1, 2*x - 4, domain='ZZ')
+    ((x/2 + 1, 5), (0, x**2 + 1))
+    >>> div(x**2 + a*x + 1, a*x + 1, x)
+    (x/a + (a**2 - 1)/a**2, a**(-2))
+    """
+    if cases:
+        _no_options_with_cases(domain, auto)
+        from .divisioncases import division_cases
+        return division_cases(f, g, *gens)
+    F, G = _parallel_polys([f, g], gens, domain, 'div')
+    q, r = F.div(G, _auto(auto, domain))
+    return q.as_expr(), r.as_expr()
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:quo
+@evaluating
+def quo(f: PolyLike, g: PolyLike, *gens: ExprLike, domain: Optional[str] = None, auto: Optional[bool] = None) -> Expr:
+    """The quotient of :func:`div`."""
+    return div(f, g, *gens, domain=domain, auto=auto)[0]
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:rem
+@evaluating
+def rem(f: PolyLike, g: PolyLike, *gens: ExprLike, domain: Optional[str] = None, auto: Optional[bool] = None) -> Expr:
+    """The remainder of :func:`div`."""
+    return div(f, g, *gens, domain=domain, auto=auto)[1]
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:exquo
+@evaluating
+def exquo(f: PolyLike, g: PolyLike, *gens: ExprLike, domain: Optional[str] = None) -> Expr:
+    """The exact quotient of ``f`` by ``g`` (:meth:`Poly.exquo`),
+    ``ExactQuotientFailed`` when ``g`` does not divide ``f``.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.polys.polytools import exquo
+    >>> a, x = symbols('a x')
+    >>> exquo(x**2 - a**2, x - a, x)
+    a + x
+    """
+    F, G = _parallel_polys([f, g], gens, domain, 'exquo')
+    return F.exquo(G).as_expr()
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:pdiv
+@evaluating
+def pdiv(f: PolyLike, g: PolyLike, *gens: ExprLike, domain: Optional[str] = None) -> tuple[Expr, Expr]:
+    """The pseudo-quotient and the pseudo-remainder in the first
+    generator (:meth:`Poly.pdiv`), as expressions: fraction-free, they
+    hold for every value of the parameters.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.polys.polytools import pdiv
+    >>> a, x = symbols('a x')
+    >>> pdiv(x**2 + a, a*x + 1, x)
+    (a*x - 1, a**3 + 1)
+    """
+    F, G = _parallel_polys([f, g], gens, domain, 'pdiv')
+    q, r = F.pdiv(G)
+    return q.as_expr(), r.as_expr()
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:prem
+@evaluating
+def prem(f: PolyLike, g: PolyLike, *gens: ExprLike, domain: Optional[str] = None) -> Expr:
+    """The pseudo-remainder of :func:`pdiv`."""
+    return pdiv(f, g, *gens, domain=domain)[1]
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:pquo
+@evaluating
+def pquo(f: PolyLike, g: PolyLike, *gens: ExprLike, domain: Optional[str] = None) -> Expr:
+    """The pseudo-quotient of :func:`pdiv`."""
+    return pdiv(f, g, *gens, domain=domain)[0]
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:pexquo
+@evaluating
+def pexquo(f: PolyLike, g: PolyLike, *gens: ExprLike, domain: Optional[str] = None) -> Expr:
+    """The pseudo-quotient of :func:`pdiv` when the pseudo-remainder is
+    zero, ``ExactQuotientFailed`` otherwise."""
+    F, G = _parallel_polys([f, g], gens, domain, 'pexquo')
+    return F.pexquo(G).as_expr()
+
+
+class _FieldImage(Generic[T]):
+    """The polynomials of one domain as elements of a polynomial ring over
+    a field (the domain, or its fraction field) with a monomial order:
+    ``image`` and ``preimage`` (a polynomial over the field of the
+    domain)."""
+
+    def __init__(self, ring: PolyRing[T], image: Callable[[Poly], PolyElement[T]],
+                 preimage: Callable[[PolyElement[T]], Poly]) -> None:
+        self.ring: Final[PolyRing[T]] = ring
+        self.image: Final[Callable[[Poly], PolyElement[T]]] = image
+        self.preimage: Final[Callable[[PolyElement[T]], Poly]] = preimage
+
+
+def _rational_image(template: Poly, order: MonomialOrder) -> _FieldImage[Fraction]:
+    """``ZZ`` and ``QQ``: the polynomials over ``QQ``."""
+    names = _internal_names(len(template._gens), 0)
+    ring = PolyRing(QQ, names, order)
+    plain = PolyRing(QQ, names)
+    rational = _Domain(False, ())
+
+    def image(p: Poly) -> PolyElement[Fraction]:
+        return ring.from_dict(dict(p._rep.terms))
+
+    def preimage(e: PolyElement[Fraction]) -> Poly:
+        return Poly._new(plain.from_dict(dict(e.terms)), template._gens, rational)
+    return _FieldImage(ring, image, preimage)
+
+
+def _rational_function_image(template: Poly, order: MonomialOrder,
+                             field: Optional[Domain[SparseFracElement[Fraction]]] = None
+                             ) -> _FieldImage[SparseFracElement[Fraction]]:
+    """``ZZ[a]``, ``QQ[a]``, ``ZZ(a)``, ``QQ(a)``: the polynomials over the
+    field of rational functions ``QQ(a)`` (or over ``field``, a domain with
+    the same elements: the one of :mod:`~sympy_extras.polys.divisioncases`
+    which records the zero tests), brought back over the fraction field of
+    the domain with a common denominator."""
+    n, k = len(template._gens), len(template._domain.params)
+    R = RationalPolynomialRing(_internal_names(0, k))
+    K = SparseFractionField(R)
+    ring = PolyRing(field if field is not None else K, _internal_names(n, 0), order)
+    plain = PolyRing(QQ, _internal_names(n, k))
+    fraction_domain = template._domain.to_field()
+    zeros = tuple(0 for _ in range(n))
+
+    def image(p: Poly) -> PolyElement[SparseFracElement[Fraction]]:
+        den = R.ring.from_dict(p._param_terms(p.den))
+        return ring.from_dict({m: K.new(R.ring.from_dict(terms), den) for m, terms in p._split().items()})
+
+    def preimage(e: PolyElement[SparseFracElement[Fraction]]) -> Poly:
+        common = R.one
+        for c in e.terms.values():
+            common = R.lcm(common, c.denom)
+        terms: dict[Monomial, Fraction] = {}
+        for m, c in e.terms.items():
+            for pm, v in (c.numer * common.exquo(c.denom)).terms.items():
+                terms[m + pm] = v
+        rep = plain.from_dict(terms)
+        den = plain.from_dict({zeros + pm: v for pm, v in common.terms.items()})
+        p, q = _reduce_fraction(rep, den)
+        return Poly._new(p, template._gens, fraction_domain, q)
+    return _FieldImage(ring, image, preimage)
+
+
+def _ex_image(template: Poly, order: MonomialOrder) -> _FieldImage[Expr]:
+    """``EX``: the polynomials over the expression domain."""
+    names = _internal_names(len(template._gens), 0)
+    ring = PolyRing(EX, names, order)
+    plain = PolyRing(EX, names)
+
+    def image(p: Poly) -> PolyElement[Expr]:
+        return ring.from_dict(dict(p.ex_rep.terms))
+
+    def preimage(e: PolyElement[Expr]) -> Poly:
+        return Poly._new_ex(plain.from_dict(dict(e.terms)), template._gens)
+    return _FieldImage(ring, image, preimage)
+
+
+def _algebraic_image(template: Poly, order: MonomialOrder) -> _FieldImage[list[Fraction]]:
+    """A number field ``QQ<alpha>``: the polynomials over it."""
+    K = template._alg_field()
+    names = _internal_names(len(template._gens), 0)
+    ring = PolyRing(K, names, order)
+    plain = PolyRing(K, names)
+
+    def image(p: Poly) -> PolyElement[list[Fraction]]:
+        return ring.from_dict(dict(p.alg_rep.terms))
+
+    def preimage(e: PolyElement[list[Fraction]]) -> Poly:
+        return Poly._new_alg(plain.from_dict(dict(e.terms)), template._gens, template._domain)
+    return _FieldImage(ring, image, preimage)
+
+
+def _reduced_in(image: _FieldImage[T], f: Poly, divisors: Sequence[Poly]) -> tuple[list[Poly], Poly]:
+    quotients, remainder = image.image(f).div([image.image(g) for g in divisors])
+    return [image.preimage(q) for q in quotients], image.preimage(remainder)
+
+
+# PORTED FROM SYMPY: sympy/polys/rings.py:PolyElement.div (a ring: the term division when exact only)
+def _ring_reduction(f: dict[Monomial, T], divisors: Sequence[dict[Monomial, T]], K: Domain[T], order: MonomialOrder
+                    ) -> tuple[list[dict[Monomial, T]], dict[Monomial, T]]:
+    """The division algorithm of ``order`` over a ring which is not a
+    field: a term is divided by the first divisor whose leading term
+    divides it, the coefficients included (SymPy's ``PolyElement.div``
+    over ``ZZ`` or ``ZZ[a]``); otherwise it goes to the remainder."""
+    key = order.key
+    leading = [max(g, key=key) for g in divisors]
+    quotients: list[dict[Monomial, T]] = [{} for _ in divisors]
+    remainder: dict[Monomial, T] = {}
+    p = dict(f)
+    while p:
+        m = max(p, key=key)
+        c = p[m]
+        for i, g in enumerate(divisors):
+            lm = leading[i]
+            if not monomial_divides(lm, m):
+                continue
+            try:
+                q_coefficient = K.exquo(c, g[lm])
+            except ValueError:
+                continue
+            q_monomial = monomial_div(m, lm)
+            quotients[i][q_monomial] = K.add(quotients[i].get(q_monomial, K.zero), q_coefficient)
+            for mg, cg in g.items():
+                place = monomial_mul(mg, q_monomial)
+                value = K.sub(p.get(place, K.zero), K.mul(cg, q_coefficient))
+                if K.is_zero(value):
+                    p.pop(place, None)
+                else:
+                    p[place] = value
+            break
+        else:
+            remainder[m] = c
+            del p[m]
+    return quotients, remainder
+
+
+def _ring_reduced(f: Poly, divisors: Sequence[Poly], order: MonomialOrder) -> tuple[list[Poly], Poly]:
+    """:func:`_ring_reduction` over ``ZZ``, ``ZZ[a]`` or ``QQ[a]``: the
+    coefficients in the ring of the parameters (``ZZ[a]``, ``QQ[a]``) or
+    in ``ZZ``."""
+    params = f._domain.params
+    plain = f._rep.ring
+    if not params:
+        qz, rz = _ring_reduction({m: int(c) for m, c in f._rep.terms.items()},
+                                 [{m: int(c) for m, c in g._rep.terms.items()} for g in divisors], ZZ, order)
+        return ([f._same_ring(plain.from_dict({m: Fraction(c) for m, c in q.items()})) for q in qz],
+                f._same_ring(plain.from_dict({m: Fraction(c) for m, c in rz.items()})))
+    names = _internal_names(0, len(params))
+
+    def split_terms(p: Poly) -> dict[Monomial, dict[Monomial, Fraction]]:
+        return {m: terms for m, terms in p._split().items()}
+
+    def joined(terms: dict[Monomial, dict[Monomial, Fraction]]) -> Poly:
+        return f._same_ring(plain.from_dict({m + pm: v for m, c in terms.items() for pm, v in c.items()}))
+    if f._domain.integral:
+        Z = IntegerPolynomialRing(names)
+        qi, ri = _ring_reduction(
+            {m: Z.ring.from_dict({pm: int(v) for pm, v in c.items()}) for m, c in split_terms(f).items()},
+            [{m: Z.ring.from_dict({pm: int(v) for pm, v in c.items()}) for m, c in split_terms(g).items()}
+             for g in divisors], Z, order)
+        return ([joined({m: {pm: Fraction(v) for pm, v in c.terms.items()} for m, c in q.items()}) for q in qi],
+                joined({m: {pm: Fraction(v) for pm, v in c.terms.items()} for m, c in ri.items()}))
+    Q = RationalPolynomialRing(names)
+    qq, rq = _ring_reduction({m: Q.ring.from_dict(c) for m, c in split_terms(f).items()},
+                             [{m: Q.ring.from_dict(c) for m, c in split_terms(g).items()} for g in divisors], Q, order)
+    return ([joined({m: dict(c.terms) for m, c in q.items()}) for q in qq], joined({m: dict(c.terms) for m, c in rq.items()}))
+
+
+def _retracted_all(polys: Sequence[Poly], domain: _Domain) -> Optional[list[Poly]]:
+    """The polynomials over the ring ``domain`` (``ZZ``, ``ZZ[a]``,
+    ``QQ[a]``), ``None`` when one of them is not over it (SymPy's
+    ``to_ring`` of them all)."""
+    found: list[Poly] = []
+    for p in polys:
+        if p._ex is not None or p._alg is not None:
+            return None
+        if not domain.params:
+            if domain.integral and any(c.denominator != 1 for c in p._rep.terms.values()):
+                return None
+            found.append(Poly._new(p._rep, p._gens, domain))
+            continue
+        retracted = p._retracted(domain)
+        if retracted is None:
+            return None
+        found.append(retracted)
+    return found
+
+
+def _is_ring(domain: _Domain) -> bool:
+    """Whether the domain is a ring which is not a field: ``ZZ``,
+    ``ZZ[a]``, ``QQ[a]``."""
+    return not domain.ex and domain.algebraic is None and not domain.fraction and (
+        domain.integral or bool(domain.params))
+
+
+def _reduced_polys(f: Poly, divisors: Sequence[Poly], order: MonomialOrder, auto: bool = True
+                   ) -> tuple[list[Poly], Poly]:
+    """SymPy's ``reduced`` on polynomials of one domain: the division
+    algorithm over its field (the results brought back to a ring when
+    they are all in it), or over the ring itself with ``auto=False``."""
+    if any(g.is_zero for g in divisors):
+        raise ZeroDivisionError('polynomial division')
+    domain = f._domain
+    if _is_ring(domain) and not auto:
+        return _ring_reduced(f, divisors, order)
+    quotients: list[Poly]
+    remainder: Poly
+    if f._ex is not None:
+        quotients, remainder = _reduced_in(_ex_image(f, order), f, divisors)
+    elif f._alg is not None:
+        quotients, remainder = _reduced_in(_algebraic_image(f, order), f, divisors)
+    elif domain.params:
+        quotients, remainder = _reduced_in(_rational_function_image(f, order), f, divisors)
+    else:
+        quotients, remainder = _reduced_in(_rational_image(f, order), f, divisors)
+    if _is_ring(domain):
+        retracted = _retracted_all(quotients + [remainder], domain)
+        if retracted is not None:
+            return retracted[:-1], retracted[-1]
+    return quotients, remainder
+
+
+@overload
+def reduced(f: PolyLike, G: Sequence[PolyLike], *gens: ExprLike, order: OrderLike = 'lex',
+            domain: Optional[str] = None, auto: Optional[bool] = None,
+            cases: Literal[False] = False) -> tuple[list[Expr], Expr]: ...
+
+
+@overload
+def reduced(f: PolyLike, G: Sequence[PolyLike], *gens: ExprLike, order: OrderLike = 'lex',
+            domain: Optional[str] = None, auto: Optional[bool] = None,
+            cases: Literal[True]) -> list[tuple[Boolean, tuple[list[Expr], Expr]]]: ...
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:reduced
+@evaluating
+def reduced(f: PolyLike, G: Sequence[PolyLike], *gens: ExprLike, order: OrderLike = 'lex',
+            domain: Optional[str] = None, auto: Optional[bool] = None, cases: bool = False
+            ) -> Union[tuple[list[Expr], Expr], list[tuple[Boolean, tuple[list[Expr], Expr]]]]:
+    """The reduction of ``f`` modulo the polynomials ``G`` (SymPy's
+    ``reduced``): ``(Q, r)`` with ``f = sum(q*g for q, g in zip(Q, G)) +
+    r``, no term of ``r`` divisible by the leading term of an element of
+    ``G`` in the monomial ``order`` (``'lex'``, ``'grlex'``,
+    ``'grevlex'``). The division algorithm: the leading term of what is
+    left is divided by the leading term of the first ``g`` whose leading
+    monomial divides it, or goes to the remainder.
+
+    Over a ring (``ZZ``, ``ZZ[a]``) the division is over its fraction
+    field, the results brought back to the ring when they all are in it,
+    unless ``auto=False`` or a domain is named: the division in the ring
+    (a term is divided only when its coefficient is divisible there). With
+    parameters the answer is the generic one: it holds where no leading
+    coefficient of ``G`` in the order vanishes (and the coefficients are
+    defined), as SymPy's; ``reduced(f, G, x, y, cases=True)`` gives the
+    others (:func:`~sympy_extras.polys.divisioncases.reduction_cases`).
+    The reduction of ``0`` has the quotients ``0`` (SymPy returns an empty
+    list), and the answers are expressions also for ``Poly`` arguments
+    (SymPy's are then ``Poly``: one return type).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.polys.polytools import reduced
+    >>> a, x, y = symbols('a x y')
+    >>> reduced(2*x**4 + y**2 - x**2 + y**3, [x**3 - x, y**3 - y], x, y)
+    ([2*x, 1], x**2 + y**2 + y)
+    >>> reduced(x**3*y + a*x, [a*x**2 + y, x*y - a], x, y)
+    ([x*y/a, -y/a], a*x - y)
+    """
+    if cases:
+        _no_options_with_cases(domain, auto)
+        from .divisioncases import reduction_cases
+        return reduction_cases(f, G, *gens, order=order)
+    polys = _parallel_polys([f] + list(G), gens, domain, 'reduced')
+    Q, r = _reduced_polys(polys[0], polys[1:], as_order(order), _auto(auto, domain))
+    return [q.as_expr() for q in Q], r.as_expr()
+
+
+def _groebner_in(image: _FieldImage[T], polys: Sequence[Poly]) -> list[Poly]:
+    from .ideals import groebner as field_groebner
+    basis = field_groebner([image.image(p) for p in polys if not p.is_zero], image.ring)
+    return [image.preimage(g) for g in basis]
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:Poly.clear_denoms (as GroebnerBasis._new uses it)
+def _cleared(p: Poly, domain: _Domain) -> Poly:
+    """A monic element of a Gröbner basis over the field of a ring
+    ``domain`` brought back to it, as SymPy's ``clear_denoms``: over ``ZZ``
+    and ``ZZ[a]`` the primitive polynomial with a positive leading
+    coefficient, over ``QQ[a]`` the one whose leading coefficient is the
+    monic lcm of the denominators."""
+    if not domain.params:
+        scale = _denominators_lcm(p._rep)
+        return Poly._new(p._rep.mul_ground(Fraction(scale)), p._gens, domain)
+    if domain.integral:
+        return Poly._new(p._rep, p._gens, domain)
+    return Poly._new(p._rep.exquo_ground(p.den.LC), p._gens, domain)
+
+
+def _field_basis(polys: Sequence[Poly], order: MonomialOrder) -> list[Poly]:
+    """The reduced Gröbner basis (monic) over the field of the domain of
+    the polynomials."""
+    nonzero = [p for p in polys if not p.is_zero]
+    if not nonzero:
+        return []
+    f = nonzero[0]
+    if f._ex is not None:
+        return _groebner_in(_ex_image(f, order), nonzero)
+    if f._alg is not None:
+        return _groebner_in(_algebraic_image(f, order), nonzero)
+    if f._domain.params:
+        return _groebner_in(_rational_function_image(f, order), nonzero)
+    return _groebner_in(_rational_image(f, order), nonzero)
+
+
+def _basis_over(polys: Sequence[Poly], order: MonomialOrder, domain: _Domain) -> list[Poly]:
+    """The reduced Gröbner basis of SymPy's ``groebner`` over ``domain``:
+    monic over a field, fraction-free over a ring (:func:`_cleared`)."""
+    basis = _field_basis(polys, order)
+    if _is_ring(domain):
+        return [_cleared(g, domain) for g in basis]
+    return basis
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:GroebnerBasis
+class GroebnerBasis:
+    """A reduced Gröbner basis (SymPy's ``GroebnerBasis``): the polynomials,
+    their generators, the domain and the monomial order, built by
+    :func:`groebner`.
+
+    The basis is computed over the field of the domain, where it is monic;
+    over a ring (``ZZ``, ``ZZ[a]``, ``QQ[a]``) each element is then brought
+    back to it fraction-free, as SymPy's: over ``ZZ`` and ``ZZ[a]`` the
+    primitive polynomial with a positive leading coefficient, over
+    ``QQ[a]`` the polynomial whose leading coefficient is the monic lcm of
+    the denominators. With parameters the basis is the generic one.
+    """
+
+    __slots__ = ('_polys', '_gens', '_domain', '_order')
+
+    def __init__(self, polys: Sequence[Poly], gens: tuple[Expr, ...], domain: _Domain, order: MonomialOrder) -> None:
+        self._polys: Final[tuple[Poly, ...]] = tuple(polys)
+        self._gens: Final[tuple[Expr, ...]] = gens
+        self._domain: Final[_Domain] = domain
+        self._order: Final[MonomialOrder] = order
+
+    @property
+    def exprs(self) -> list[Expr]:
+        return [p.as_expr() for p in self._polys]
+
+    @property
+    def polys(self) -> list[Poly]:
+        return list(self._polys)
+
+    @property
+    def gens(self) -> tuple[Expr, ...]:
+        return self._gens
+
+    @property
+    def domain(self) -> str:
+        """The name of the domain (``'ZZ[a]'``)."""
+        return self._domain.name
+
+    @property
+    def order(self) -> str:
+        """The name of the monomial order (``'lex'``)."""
+        return self._order.name
+
+    def __len__(self) -> int:
+        return len(self._polys)
+
+    def __iter__(self) -> Iterator[Expr]:
+        return iter(self.exprs)
+
+    def __getitem__(self, i: int) -> Expr:
+        return self._polys[i].as_expr()
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, GroebnerBasis):
+            return (self._gens == other._gens and self._order.name == other._order.name
+                    and self._domain == other._domain and self._polys == other._polys)
+        if isinstance(other, (list, tuple)):
+            return len(other) == len(self._polys) and all(
+                (isinstance(o, Poly) and o == p) or (isinstance(o, Expr) and o == p.as_expr())
+                for o, p in zip(other, self._polys))
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(('GroebnerBasis', tuple(self.exprs), self._gens, self._order.name))
+
+    # PORTED FROM SYMPY: sympy/printing/str.py:StrPrinter._print_GroebnerBasis, StrPrinter._print_Add
+    def __str__(self) -> str:
+        """SymPy's form: the terms of each element in the monomial order of
+        the basis, each term printed in the printing order (a coefficient
+        ``2 - 4*a`` as SymPy writes it)."""
+        from sympy_extras.core.printing import printed_terms, sstr
+
+        def element(e: Expr) -> str:
+            if not isinstance(e, Add):
+                return sstr(e)
+            words: list[str] = []
+            for term in printed_terms(e.args, self._order.name):
+                t = sstr(term)
+                if t.startswith('-'):
+                    words.extend(['-', t[1:]])
+                else:
+                    words.extend(['+', t])
+            sign = words.pop(0)
+            return ('' if sign == '+' else sign) + ' '.join(words)
+        return 'GroebnerBasis([%s], %s, domain=%r, order=%r)' % (
+            ', '.join(element(e) for e in self.exprs), ', '.join(str(g) for g in self._gens),
+            self.domain, self._order.name)
+
+    __repr__ = __str__
+
+    def _leading_monomial(self, p: Poly) -> Monomial:
+        return max((m for m, _ in p.terms()), key=self._order.key)
+
+    @property
+    def is_zero_dimensional(self) -> bool:
+        """Whether the ideal has finitely many zeros: every generator has a
+        pure power among the leading monomials (SymPy's
+        ``is_zero_dimensional``)."""
+        seen = [False for _ in self._gens]
+        for p in self._polys:
+            m = self._leading_monomial(p)
+            if sum(1 for e in m if e) == 1:
+                seen[next(i for i, e in enumerate(m) if e)] = True
+        return all(seen)
+
+    def reduce(self, expr: PolyLike, auto: bool = True) -> tuple[list[Expr], Expr]:
+        """The reduction of ``expr`` modulo the basis (:func:`reduced` in
+        the order of the basis): ``(Q, r)``, ``r`` the normal form."""
+        polys = _parallel_polys([expr] + list(self._polys), self._gens, None, 'reduce')
+        Q, r = _reduced_polys(polys[0], polys[1:], self._order, auto)
+        return [q.as_expr() for q in Q], r.as_expr()
+
+    def contains(self, poly: PolyLike) -> bool:
+        """Whether ``poly`` is in the ideal: its normal form is zero."""
+        return self.reduce(poly)[1] == Integer(0)
+
+    def fglm(self, order: OrderLike) -> GroebnerBasis:
+        """The reduced Gröbner basis of the same zero-dimensional ideal for
+        another ``order`` (SymPy's ``fglm``: ``NotImplementedError`` for an
+        ideal of positive dimension), by
+        :func:`~sympy_extras.polys.fglm.fglm`."""
+        target = as_order(order)
+        if target.name == self._order.name:
+            return self
+        if not self.is_zero_dimensional:
+            raise NotImplementedError('Cannot convert Groebner bases of ideals with positive dimension')
+        basis = _fglm_polys(list(self._polys), self._order, target)
+        if _is_ring(self._domain):
+            basis = [_cleared(g, self._domain) for g in basis]
+        return GroebnerBasis(basis, self._gens, self._domain, target)
+
+
+def _fglm_in(image: _FieldImage[T], polys: Sequence[Poly], target: MonomialOrder) -> list[Poly]:
+    from .fglm import fglm as matrix_fglm
+    basis = [image.image(p) for p in polys]
+    return [image.preimage(g) for g in matrix_fglm([b.monic() for b in basis], image.ring, target)]
+
+
+def _fglm_polys(polys: Sequence[Poly], order: MonomialOrder, target: MonomialOrder) -> list[Poly]:
+    f = polys[0]
+    if f._ex is not None:
+        return _fglm_in(_ex_image(f, order), polys, target)
+    if f._alg is not None:
+        return _fglm_in(_algebraic_image(f, order), polys, target)
+    if f._domain.params:
+        return _fglm_in(_rational_function_image(f, order), polys, target)
+    return _fglm_in(_rational_image(f, order), polys, target)
+
+
+@overload
+def groebner(F: Sequence[PolyLike], *gens: ExprLike, order: OrderLike = 'lex', domain: Optional[str] = None,
+             method: Optional[str] = None, cases: Literal[False] = False) -> GroebnerBasis: ...
+
+
+@overload
+def groebner(F: Sequence[PolyLike], *gens: ExprLike, order: OrderLike = 'lex', domain: Optional[str] = None,
+             method: Optional[str] = None, cases: Literal[True]) -> list[tuple[Boolean, GroebnerBasis]]: ...
+
+
+# PORTED FROM SYMPY: sympy/polys/polytools.py:groebner
+@evaluating
+def groebner(F: Sequence[PolyLike], *gens: ExprLike, order: OrderLike = 'lex', domain: Optional[str] = None,
+             method: Optional[str] = None, cases: bool = False
+             ) -> Union[GroebnerBasis, list[tuple[Boolean, GroebnerBasis]]]:
+    """The reduced Gröbner basis of the ideal generated by ``F`` (SymPy's
+    ``groebner``), in the monomial ``order`` (``'lex'``, ``'grlex'``,
+    ``'grevlex'``), computed by F4 or, with ``method='buchberger'``,
+    Buchberger's algorithm (:func:`~sympy_extras.polys.ideals.groebner`).
+
+    Over a field (``QQ``, ``ZZ(a)``, ``QQ(a)``, ``EX``) the basis is
+    monic. Over a ring (``ZZ``, ``ZZ[a]``, ``QQ[a]``) it is computed over
+    its fraction field and brought back to the ring fraction-free, as
+    SymPy's ``clear_denoms``: over ``ZZ`` and ``ZZ[a]`` each element is
+    primitive with a positive leading coefficient, over ``QQ[a]`` its
+    leading coefficient is the monic lcm of the denominators. With
+    parameters the basis is the generic one, the reduced Gröbner basis
+    over the field of rational functions in them: it specialises to the
+    reduced Gröbner basis of the specialised polynomials except at the
+    zeros of finitely many polynomials in the parameters (a leading
+    coefficient, a pivot of the computation); ``groebner(F, x, y,
+    cases=True)`` gives the bases there
+    (:func:`~sympy_extras.polys.divisioncases.groebner_cases`).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.polys.polytools import groebner
+    >>> a, x, y = symbols('a x y')
+    >>> groebner([a*x**2 + y, x*y - a], x, y)
+    GroebnerBasis([a**2*x + y**2, a**3 + y**3], x, y, domain='ZZ[a]', order='lex')
+    >>> G = groebner([x**2/a + y, x*y - a], x, y)
+    >>> G, G.contains(x + y**2)
+    (GroebnerBasis([x + y**2, a + y**3], x, y, domain='ZZ(a)', order='lex'), True)
+    """
+    if cases:
+        _no_options_with_cases(domain, None)
+        from .divisioncases import groebner_cases
+        if method is not None:
+            from sympy_extras.settings import configure
+            with configure(groebner_algorithm=method):
+                return groebner_cases(F, *gens, order=order)
+        return groebner_cases(F, *gens, order=order)
+    target = as_order(order)
+    polys = _parallel_polys(list(F), gens, domain, 'groebner')
+    if not polys:
+        if not gens:
+            raise ComputationFailed('groebner() failed without generators')
+        return GroebnerBasis([], tuple(to_expr(g) for g in gens), _Domain(True, ()), target)
+    if method is not None:
+        from sympy_extras.settings import configure
+        with configure(groebner_algorithm=method):
+            basis = _basis_over(polys, target, polys[0]._domain)
+    else:
+        basis = _basis_over(polys, target, polys[0]._domain)
+    return GroebnerBasis(basis, polys[0]._gens, polys[0]._domain, target)
 
 
 # ---------------------------------------------------------------------

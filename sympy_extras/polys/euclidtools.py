@@ -55,7 +55,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import TypeVar
 
-from .densearith import dup_div, dup_exquo, dup_exquo_ground, dup_mul, dup_mul_ground, dup_prem, dup_sub
+from .densearith import dup_div, dup_exquo, dup_exquo_ground, dup_mul, dup_mul_ground, dup_prem, dup_rem, dup_sub
 from .densebasic import dup_LC, dup_degree
 from .densetools import dup_clear_denoms, dup_diff, dup_monic, dup_primitive
 from .domains.domain import Domain
@@ -241,7 +241,14 @@ def dup_resultant(f: list[T], g: list[T], K: Domain[T]) -> T:
 
     ``Res(f, g) = (-1)**(m n) lc(g)**(m - k) c**n Res(g, r/c) / lc(g)**(n (m - n + 1))``,
 
-    the division being exact in the domain."""
+    the division being exact in the domain. Over a field, with the
+    remainder ``r = f mod g`` of degree ``k`` instead,
+
+    ``Res(f, g) = (-1)**(m n) lc(g)**(m - k) Res(g, r)``
+
+    (the content of a pseudo-remainder over a field is 1, so that the
+    pseudo-remainders grew exponentially: minutes for a norm in a field
+    of degree 15)."""
     if not f or not g:
         return K.zero
     m, n = dup_degree(f), dup_degree(g)
@@ -250,6 +257,23 @@ def dup_resultant(f: list[T], g: list[T], K: Domain[T]) -> T:
         return K.neg(value) if (m*n) % 2 else value
     if n == 0:
         return K.pow(g[0], m)
+    if K.is_field:
+        sign = (m*n) % 2 == 1
+        factor = K.one
+        while True:
+            # the resultant asked is (-1)**sign * factor * Res(g, f mod g)
+            # (deg f = m >= deg g = n >= 1)
+            remainder = dup_rem(f, g, K)
+            if not remainder:
+                return K.zero
+            k = dup_degree(remainder)
+            factor = K.mul(factor, K.pow(g[0], m - k))
+            if k == 0:
+                value = K.mul(factor, K.pow(remainder[0], n))
+                return K.neg(value) if sign else value
+            f, g, m, n = g, remainder, n, k
+            if (m*n) % 2:
+                sign = not sign
     r = dup_prem(f, g, K)
     if not r:
         return K.zero

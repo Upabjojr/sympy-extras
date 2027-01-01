@@ -1372,7 +1372,33 @@ def _decided_condition(with_real: Boolean, condition: Boolean, facts: Facts,
         solved, truth = truth_alone(with_real)
         if solved:
             return truth
-    return _evaluate(normalize(condition), facts)
+    return _evaluate(normalize(_bounds_at_infinity_as_memberships(condition)), facts)
+
+
+def _bounds_at_infinity_as_memberships(condition: Boolean) -> Boolean:
+    """The condition with its bounds at infinity, ``-oo < e`` and ``e <
+    oo`` for a finite ``e``, written as the statement they make,
+    ``Contains(e, Reals)``. (The bug: the condition that ``1/a`` is real,
+    which the membership in ``Reals`` evaluates to ``(-oo < 1/a) & (1/a
+    < oo)``, was decided ``False`` under ``a > 0`` by the facts, whose
+    normal form cleared the denominator ``a`` into ``a*(1 - oo*a) < 0``,
+    and ``solve(a*log(x) > 1, x, [a > 0])`` was ``EmptySet``.)"""
+    from sympy_extras.core.ask import may_be_infinite
+    rule: dict[Basic, Basic] = {}
+    for atom in condition.atoms(Lt, Le, Gt, Ge):
+        if not isinstance(atom, (Lt, Le, Gt, Ge)):
+            continue
+        lower, upper = (atom.lhs, atom.rhs) if isinstance(atom, (Lt, Le)) else (atom.rhs, atom.lhs)
+        bounded: Optional[Expr] = None
+        if isinstance(lower, NegativeInfinity):
+            bounded = upper
+        elif isinstance(upper, Infinity):
+            bounded = lower
+        if bounded is None or not bounded.free_symbols or bounded.has(Infinity, NegativeInfinity, ComplexInfinity) \
+                or may_be_infinite(bounded):
+            continue
+        rule[atom] = Contains(bounded, Reals)
+    return to_boolean(condition.xreplace(rule)) if rule else condition
 
 
 def _without_unreal_values(formula: Boolean, x: Symbol) -> Boolean:
@@ -2740,7 +2766,13 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
             if unsolved and not refuted:
                 split = _by_splitting(equations, symbols, dom, condition, facts)
                 if split is None:
-                    raise NotImplementedError("the system cannot be solved")
+                    # a system which no method solves is the set of its solutions as it is, a condition
+                    # set, as the systems whose solutions are refuted below and the equations in one
+                    # unknown ([x**y - 2, y**x - 3] raised NotImplementedError, "the system cannot be
+                    # solved")
+                    numbers = _Numbers(symbols, conditions + [eq(e, 0) for e in equations], facts)
+                    return condition_set(Tuple(*numbers.names), numbers.condition,
+                                         product_set(*[dom] * len(symbols)))
                 # the points go through the conditions below
                 solutions, families = split
             else:
@@ -4009,7 +4041,15 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     ``ConditionSet`` whose condition bounds the first unknown by numbers,
     the second one by functions of the first, and so on. The parameters
     of the system are bounded before the unknowns, within what the
-    assumptions say of them.
+    assumptions say of them. Without a domain, the unknowns met in the
+    inequalities of a system without equations are real numbers, as for
+    one unknown and as in Mathematica's ``Solve`` (``solve([x > y, y >
+    0], [x, y])`` is the set of ``domain=Reals``), where every parameter
+    is real; another such system raises ``NotImplementedError``. A
+    system of equations which no method solves is returned as a
+    ``ConditionSet`` of its equations (docs/conventions.md,
+    "Inequalities in several unknowns without a domain", "A system which
+    no method solves").
     The unknowns which are integers, positive, ... by their flags, by a
     statement or by the domain are so in the solutions:
     ``ConditionSet((m, n), (m > 0) & (n > 0) & (m < 4) & (n < 4 - m),
@@ -4230,7 +4270,12 @@ def _solve(equations: Union[Statement, Sequence[Statement]],
             over_reals = _inequality_over_the_reals(formula, x, facts, statements, assumptions)
             if over_reals is not None:
                 return over_reals
-            by_disjuncts = _by_disjuncts(formula, x, facts, assumptions)
+            # (the alternatives of the statements as they are, where they have some: the normal form clears
+            # the denominators, which keeps the sign of a relation between real numbers only, and the
+            # alternative x/(x - a) + 1/2 < 0 of a disjunction, cleared, had the solution re(a)/2 at the values
+            # of a which are not real)
+            written = and_(*statements)
+            by_disjuncts = _by_disjuncts(written if written.has(Or) else formula, x, facts, assumptions)
             if by_disjuncts is not None:
                 return by_disjuncts
         apart = _conditions_on_the_parameters(formula, x)
@@ -4259,7 +4304,29 @@ def _solve(equations: Union[Statement, Sequence[Statement]],
         if isinstance(_domain_set(facts, [x], domain), RealsClass):
             generic = _narrowed_to_domain(generic, x)
         return _respecting_flags(_with_pinned_cases(formula, x, facts, domain, generic), unknowns, facts)
+    if domain is None and _real_by_their_inequalities(statements, unknowns, facts):
+        # (inequalities in several unknowns raised NotImplementedError without a domain: an inequality is a
+        # statement between real numbers, and the unknowns met in the inequalities are real, as for one unknown
+        # and as Mathematica's Solve has it)
+        return solve(list(statements), unknowns, assumptions, Reals, cases, domain_rule=None)
     return _respecting_flags(_multivariate(statements, unknowns, facts, domain), unknowns, facts)
+
+
+def _real_by_their_inequalities(statements: Sequence[Boolean], unknowns: Sequence[Symbol], facts: Facts) -> bool:
+    """Whether a system in several unknowns, without equations, is one of
+    inequalities in real numbers: each unknown is met in an inequality
+    (outside ``re``, ``im``, ``Abs``, ``arg`` and ``conjugate``, see
+    :func:`_makes_real`), which the domain of the facts does not make real
+    already, and each parameter is real by its flags or the facts."""
+    formula = _conjunction(statements)
+    if formula.atoms(Eq) or not formula.atoms(Gt, Ge, Lt, Le):
+        return False
+    if not isinstance(_domain_set(facts, unknowns, None), ComplexesClass):
+        return False
+    if not all(_makes_real(formula, u) for u in unknowns):
+        return False
+    parameters = formula.free_symbols - set(unknowns)
+    return all(p.is_real is True or p in facts.real for p in parameters)
 
 
 #: the largest number of values of the first unknown which are tried by :func:`_integer_points_of_ellipse`
@@ -4922,7 +4989,10 @@ def _inequality_over_the_reals(formula: Boolean, x: Symbol, facts: Facts, statem
         if isinstance(part, ConditionSet) and part.sym == x:
             where, part = part.condition, part.base_set
         pieces.append(condition_set(x, _for_real_parameters(where, unreal), part))
-    pieces.append(_at_unreal_parameters(formula, x, facts, unreal, assumptions))
+    # the statements as they are: the normal form clears the denominators, which keeps the sign of a relation
+    # between real numbers only (the bug: x/(x - a) + 1/2 < 0, cleared into (2*x - 2*a)*(3*x - a) < 0, had
+    # the solution re(a)/2 at the values of a which are not real, where the left-hand side is not real)
+    pieces.append(_at_unreal_parameters(and_(*statements), x, facts, unreal, assumptions))
     return union(*pieces)
 
 
@@ -4978,6 +5048,23 @@ def _at_unreal_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: Seq
     return condition_set(x, and_(not_real, formula), solve(true, x, assumptions, Reals, domain_rule=None))
 
 
+def _part_real_where_defined(part: Expr) -> bool:
+    """Whether a real or imaginary part written on real symbols is a real
+    number wherever it is defined: no ``re``, ``im`` or ``I`` left in it,
+    and real, or a rational function of its symbols, all real, whose
+    values are real away from the zeros of its denominator (the
+    parts of ``a/x`` at ``a = u + I*v``, ``u/x`` and ``v/x``, are not
+    real at ``x = 0``, where ``a/x`` is undefined and a relation with it
+    false)."""
+    if part.has(Re) or part.has(Im) or part.has(I):
+        return False
+    if part.is_real is True:
+        return True
+    symbols = _sorted_symbols({s for s in part.free_symbols if isinstance(s, Symbol)})
+    return len(symbols) == len(part.free_symbols) and all(s.is_real is True for s in symbols) \
+        and part.is_rational_function(*symbols)
+
+
 def _with_complex_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: Sequence[Symbol], position: int,
                              assumptions: Assumptions) -> Optional[Set]:
     """The real solutions of a formula at the values of its parameters
@@ -4997,7 +5084,11 @@ def _with_complex_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: 
     written so is not solved."""
     from sympy_extras.core.function import expand
     real_parts: dict[Symbol, Dummy] = {p: Dummy('re_' + p.name, real=True) for p in unreal}
-    imaginary_parts: dict[Symbol, Dummy] = {p: Dummy('im_' + p.name, real=True) for p in unreal[position:]}
+    # (the imaginary part of the parameter of the case is not zero: the squared modulus of a denominator
+    # x - a is then positive, and the parts of x/(x - a) + 1/2 are real numbers)
+    imaginary_parts: dict[Symbol, Dummy] = {
+        p: Dummy('im_' + p.name, real=True, nonzero=True) if p == unreal[position] else Dummy('im_' + p.name, real=True)
+        for p in unreal[position:]}
     rule: dict[Basic, Basic] = {}
     back: dict[Basic, Basic] = {}
     for index, p in enumerate(unreal):
@@ -5016,7 +5107,7 @@ def _with_complex_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: 
             continue
         difference = expand(as_expr(as_expr(atom.lhs - atom.rhs)._xreplace_evaluated(rule)))
         re_part, im_part = difference.as_real_imag()
-        if any(part.has(Re) or part.has(Im) or part.has(I) or part.is_real is not True for part in (re_part, im_part)):
+        if not all(_part_real_where_defined(part) for part in (re_part, im_part)):
             return None
         re_part, im_part = as_expr(re_part._xreplace_evaluated(back)), as_expr(im_part._xreplace_evaluated(back))
         if isinstance(atom, (Gt, Ge, Lt, Le)):
