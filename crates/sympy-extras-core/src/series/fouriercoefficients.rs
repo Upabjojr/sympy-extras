@@ -165,20 +165,10 @@ impl Decider<'_> {
             return Ok(None);
         }
         use crate::assumptions::ask::ask;
-        if ask(
-            &crate::core::relational::gt(e, &Basic::zero())?,
-            self.assumptions,
-            None,
-        )? == Some(true)
-        {
+        if ask(&crate::core::relational::gt(e, &Basic::zero())?, self.assumptions, None)? == Some(true) {
             return Ok(Some(true));
         }
-        if ask(
-            &crate::core::relational::le(e, &Basic::zero())?,
-            self.assumptions,
-            None,
-        )? == Some(true)
-        {
+        if ask(&crate::core::relational::le(e, &Basic::zero())?, self.assumptions, None)? == Some(true) {
             return Ok(Some(false));
         }
         Ok(None)
@@ -369,8 +359,7 @@ fn zeros(u: &Basic, x: &Basic, low: &Basic, high: &Basic, decide: &Decider<'_>) 
     let Some((s, t)) = linear(&u.args()[0], x)? else {
         return unknown();
     };
-    let real_number =
-        |v: &Basic| crate::core::assumptions::is_number(v) && is(v, Predicate::real) == Some(true);
+    let real_number = |v: &Basic| crate::core::assumptions::is_number(v) && is(v, Predicate::real) == Some(true);
     if ![&s, &t, low, high].into_iter().all(real_number) || s == Basic::zero() {
         return unknown();
     }
@@ -1185,13 +1174,7 @@ fn one_sided(e: &Basic, x: &Basic, point: &Basic, direction: &str) -> R {
 /// where the extension is continuous and `(f(a+) + f(b-))/2` at the ends of
 /// the interval. A number `point` outside the interval is moved into it by
 /// the period (`fourier_sum_at`).
-pub fn fourier_sum_at(
-    f: &Basic,
-    x: &Basic,
-    interval: (&Basic, &Basic),
-    point: &Basic,
-    assumptions: &[Basic],
-) -> R {
+pub fn fourier_sum_at(f: &Basic, x: &Basic, interval: (&Basic, &Basic), point: &Basic, assumptions: &[Basic]) -> R {
     use crate::core::assumptions::is_number;
     let (low, high) = interval;
     let decide: Decider<'_> = Decider { assumptions };

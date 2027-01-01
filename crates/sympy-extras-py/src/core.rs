@@ -4608,6 +4608,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 | "pade"
                 | "rational_interpolate"
                 | "revert_coefficients"
+                | "corresponding_fraction"
+                | "corresponding_fraction_coefficients"
+                | "thiele_interpolate"
                 | "series_reversion" => {
                     use sympy_extras_core::series::approximants as ap;
                     let int = |b: &Basic| {
@@ -4634,6 +4637,22 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                             }
                         }
                         "revert_coefficients" => tuple(ap::revert_coefficients(a[1].args()).map_err(e)?),
+                        // (f, x, n, x0)
+                        "corresponding_fraction" => {
+                            ap::corresponding_fraction(&a[1], &a[2], int(&a[3])?, &at(4)).map_err(e)?
+                        }
+                        // (Tuple(coefficients)) -> Tuple(c0, Tuple(Tuple(a_i, k_i), ...))
+                        "corresponding_fraction_coefficients" => {
+                            let (c0, found) = ap::corresponding_fraction_coefficients(a[1].args()).map_err(e)?;
+                            let parts: Vec<Basic> = found
+                                .into_iter()
+                                .map(|(c, k)| tuple(vec![c, Basic::int(k as i64)]))
+                                .collect();
+                            tuple(vec![c0, tuple(parts)])
+                        }
+                        "thiele_interpolate" => ap::thiele_interpolate(&pairs(&a[1]), &a[2])
+                            .map_err(e)?
+                            .unwrap_or_else(|| sym("NONE")),
                         _ => {
                             let n: i64 = if a.len() > 4 { int(&a[4])? } else { 6 };
                             ap::series_reversion(&a[1], &a[2], &a[3], n, &at(5)).map_err(e)?
@@ -4769,18 +4788,23 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     sympy_extras_core::solvers::elimination::implicitize(a[1].args(), a[2].args(), a[3].args())
                         .map_err(e)?,
                 ),
-                "fourier_coefficients" => {
+                "fourier_coefficients" | "half_range_coefficients" => {
+                    // (fourier_coefficients, f, x, interval, n | NONE, Tuple(assumptions));
+                    // (half_range_coefficients, ..., the same, sine | cosine)
+                    use sympy_extras_core::series::fouriercoefficients as fc;
                     let n_: Option<Basic> = if a.len() > 4 && a[4].to_string() != "NONE" {
                         Some(a[4].clone())
                     } else {
                         None
                     };
-                    let c = sympy_extras_core::series::fouriercoefficients::fourier_coefficients(
-                        &a[1],
-                        &a[2],
-                        (&a[3].args()[0], &a[3].args()[1]),
-                        n_.as_ref(),
-                    )
+                    let assumptions: &[Basic] = if a.len() > 5 { a[5].args() } else { &[] };
+                    let interval = (&a[3].args()[0], &a[3].args()[1]);
+                    let c = if a[0].to_string() == "fourier_coefficients" {
+                        fc::fourier_coefficients(&a[1], &a[2], interval, n_.as_ref(), assumptions)
+                    } else {
+                        let kind: String = a[6].to_string();
+                        fc::half_range_coefficients(&a[1], &a[2], interval, &kind, n_.as_ref(), assumptions)
+                    }
                     .map_err(e)?;
                     tuple(vec![c.a0, c.an, c.bn, c.n, c.omega])
                 }
@@ -5097,6 +5121,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         (Fourier::Finite(s), "truncate") => s.truncate(count(&a[3])?).map_err(e)?,
                         (Fourier::Series(s), "term") => s.term(&a[3]).map_err(e)?,
                         (Fourier::Finite(s), "term") => s.term(&a[3]).map_err(e)?,
+                        (Fourier::Series(s), "function") => s.function.clone(),
+                        (Fourier::Series(s), "sum_at") => s.sum_at(&a[3]).map_err(e)?,
+                        (Fourier::Finite(s), "sum_at") => s.sum_at(&a[3]).map_err(e)?,
                         (Fourier::Series(s), "leading") => s.leading_term().map_err(e)?,
                         (Fourier::Finite(s), "leading") => s.leading_term().map_err(e)?,
                         (Fourier::Series(s), "sigma") => {
@@ -5126,6 +5153,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         }
                     }
                 }
+                // (fourier_sum_at, f, x, interval, point, Tuple(assumptions))
+                "fourier_sum_at" => sympy_extras_core::series::fouriercoefficients::fourier_sum_at(
+                    &a[1],
+                    &a[2],
+                    (&a[3].args()[0], &a[3].args()[1]),
+                    &a[4],
+                    a[5].args(),
+                )
+                .map_err(e)?,
                 "fourier_partial_sum" => {
                     let order: i64 = a[4]
                         .to_string()
@@ -11780,21 +11816,26 @@ fn formal_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<Formal> {
 
 /// A Fourier series from its encoding for the agree tests: `(series, f,
 /// limits, finite)` with `limits` an empty Tuple, `(a, b)` or `(x, a, b)`
-/// and `finite` `True` or `False`; `(shift|shiftx|scale|scalex, s, c)`,
-/// `(neg, s)`, `(add|sub, s, t)`, `(expr, e)`.
+/// and `finite` `True` or `False`; `(sine|cosine, f, limits)`, the half-range
+/// series; `(shift|shiftx|scale|scalex, s, c)`, `(neg, s)`, `(add|sub, s,
+/// t)`, `(expr, e)`.
 fn fourier_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extras_core::series::fourier::Fourier> {
     use sympy_extras_core::error::value_error;
     use sympy_extras_core::series::fourier::{self as fs, Fourier};
     let a: &[Basic] = spec.args();
     let kind: String = a[0].to_string();
-    if kind == "series" {
+    if matches!(kind.as_str(), "series" | "sine" | "cosine") {
         let l: &[Basic] = a[2].args();
         let limits: fs::GivenLimits = match l.len() {
             0 => fs::GivenLimits::Default,
             2 => fs::GivenLimits::Range(l[0].clone(), l[1].clone()),
             _ => fs::GivenLimits::Variable(l[0].clone(), l[1].clone(), l[2].clone()),
         };
-        return fs::fourier_series(&a[1], &limits, a[3].to_string() == "True");
+        return match kind.as_str() {
+            "sine" => fs::fourier_sine_series(&a[1], &limits).map(Fourier::Series),
+            "cosine" => fs::fourier_cosine_series(&a[1], &limits).map(Fourier::Series),
+            _ => fs::fourier_series(&a[1], &limits, a[3].to_string() == "True"),
+        };
     }
     if kind == "expr" {
         return Ok(Fourier::Expr(a[1].clone()));

@@ -694,7 +694,8 @@ fn convolution(a: &Coefficients, b: &Coefficients) -> R {
     };
     let mut first: i64 = b.start.max(a.start + 1).max(0);
     first += (r - first).rem_euclid(m);
-    let t: Basic = crate::core::symbol::Dummy::new("t", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
+    let t: Basic =
+        crate::core::symbol::Dummy::new("t", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
     let index: Basic = (num(m) * X::of(&t) + first).0?;
     let summand: Basic = mul(&[
         subs(&a.formula, &a.k, &sub(&index, &Basic::one())?)?,
