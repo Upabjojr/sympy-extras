@@ -6509,7 +6509,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         "ratint" => {
             // op: ratint(f, x, symbol, real), ratint_pair(p, q, x, symbol, real) (real: true, false or
             // the symbol None), ratpart(f, g, x), polynomial_part(f, g, x), logpart(f, g, x, t),
-            // log_to_atan(f, g, x), log_to_real(h, q, x, t, complex_only) -> empty Tuple for None
+            // log_to_atan(f, g, x), log_to_real(h, q, x, t, complex_only), real_parts_form(h, q, x, t) -> empty
+            // Tuple for None
             use sympy_extras_core::integrals::risch::rationaltools as rt;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let real = |b: &Basic| match b.head() {
@@ -6536,6 +6537,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 "log_to_atan" => rt::log_to_atan(&a[1], &a[2], &a[3]).map_err(e)?,
                 "log_to_real" => rt::log_to_real(&a[1], &a[2], &a[3], &a[4], matches!(a[5].head(), Head::BooleanTrue))
+                    .map_err(e)?
+                    .unwrap_or_else(|| tuple(vec![])),
+                "real_parts_form" => rt::real_parts_form(&a[1], &a[2], &a[3], &a[4])
                     .map_err(e)?
                     .unwrap_or_else(|| tuple(vec![])),
                 other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
@@ -11007,7 +11011,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // (integral | pv | fp, f, x, a, b) -> the value or NONE; (antiderivative, f, x); (singularities, f, x)
             // (antiderivative, f, x); and (discontinuities, F, x, a, b) -> Tuple or NONE; (shape, f, x) -> Tuple(elementary, quick, by_parts);
             // (select, F, x, a, b); (generic, F, x); (continuous, F, x, p); (limit, F, x, p, dir);
-            // (continuous_generic, F, x, p); (cancelled, F, x); (real_logs, F, x); (real_candidates, zeros, x)
+            // (continuous_generic, F, x, p); (cancelled, F, x); (real_logs, F, x); (real_candidates, zeros, x);
+            // (finite_part, jump, epsilon); (order_at_infinity, f, x) of integrals.brackets
             use sympy_extras_core::integrals::antiderivative as ad;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
@@ -11021,6 +11026,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     value(ad::antiderivative_integral(&a[1], &a[2], &a[3], &a[4], &[], false, None, None).map_err(e)?)
                 }
                 "pv" => value(ad::principal_value_integral(&a[1], &a[2], &a[3], &a[4], &[], None).map_err(e)?),
+                "finite_part" => ad::finite_part(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
+                "order_at_infinity" => sympy_extras_core::integrals::brackets::order_at_infinity(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
                 "fp" => value(ad::finite_part_integral(&a[1], &a[2], &a[3], &a[4], &[], None).map_err(e)?),
                 "antiderivative" => ad::antiderivative(&a[1], &a[2], &[], false)
                     .map_err(e)?

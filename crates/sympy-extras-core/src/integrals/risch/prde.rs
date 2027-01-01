@@ -494,6 +494,17 @@ pub fn prde_no_cancel_b_equal(
 /// == n` down to `0`. `Dq + b*q` has degree at most `deg(q)`, so the
 /// coefficients of `Sum(ci*qi)` above `n` must vanish, which the last rows of
 /// `A` require.
+///
+/// The solutions are kept as a basis of the space of the pairs `(c, q)` solving the
+/// equation at the degrees done so far ([`Generators`]): each degree solves its
+/// equation with one right hand side per element of the basis and replaces the basis by
+/// the one of the new solution space. The book's descent appends the new unknowns of
+/// each degree to the right hand sides instead, which doubles their number at each
+/// degree and at each level of the tower below (a relation matrix of 9862 x 19724
+/// entries, out of memory, for `erf(x)*erf(2*x)*erf(3*x)`); the basis has at most `m`
+/// elements plus one for each degree done. The answer is `h` the solutions of the basis
+/// and `A == [I | -C]`, `C` the constants `c` of the basis: `c == C*d`, `q ==
+/// Sum(dj*hj)`.
 pub fn prde_cancel_liouvillian(
     b: &TowerPoly,
     q: &[TowerPoly],
@@ -507,8 +518,7 @@ pub fn prde_cancel_liouvillian(
         )));
     }
     let b: TowerPoly = in_t(b, de)?;
-    let mut q: Vec<TowerPoly> = q.iter().map(|qi| in_t(qi, de)).collect::<PolyResult<_>>()?;
-    let mut h: Vec<TowerPoly> = Vec::new();
+    let q: Vec<TowerPoly> = q.iter().map(|qi| in_t(qi, de)).collect::<PolyResult<_>>()?;
     let t: Basic = de.t.clone();
     let m0: usize = q.len();
     // The coefficients of Sum(ci*qi) above n (they used to be ignored, so
@@ -530,47 +540,222 @@ pub fn prde_cancel_liouvillian(
             },
         ));
     }
-    let (mut ba, mut bd) = below(de, |de| frac_in_pair(&b, &TowerPoly::one(&b.gen), &de.t, false))?;
-    let mut big_m: FieldMatrix = FieldMatrix::eye(0);
+    let b_element: RationalFunction = b.as_element()?;
+    let mut basis: Generators = Generators::start(&q, &above, &t)?;
     for i in (0..=nn).rev() {
         crate::timeout::check()?;
-        if !eta.is_zero() {
-            let be: RationalFunction = b.as_element()?.add(&eta.mul(&rf_int(i))?)?;
-            let (x, y) = below(de, |de| frac_in(&be, &de.t, false))?;
-            ba = x;
-            bd = y;
-        }
-        let coefficients: Vec<RationalFunction> = q.iter().map(|qq| qq.nth(i)).collect();
+        // (with no element left, c == 0 and q has no term of the degrees
+        // done: a zero element, whose rows step() drops, so that the
+        // homogeneous equations of the lower degrees are solved still)
+        basis = basis.padded();
+        // (below: assuming that we can solve such problems over k (not k[t]))
+        let be: RationalFunction = b_element.add(&eta.mul(&rf_int(i))?)?;
+        let coefficients: Vec<RationalFunction> = basis.rhs.iter().map(|r| r.nth(i)).collect();
         let (fi_fractions, ai) = below(de, |de| {
+            let (ba, bd) = frac_in(&be, &de.t, false)?;
             let qy: Vec<Fraction2> = coefficients
                 .iter()
                 .map(|c| frac_in(c, &de.t, false))
                 .collect::<PolyResult<_>>()?;
             param_risch_de(&ba, &bd, &qy, de)
         })?;
+        let power: TowerPoly = TowerPoly::monomial(&t, i as usize, &one());
         let fi: Vec<TowerPoly> = fi_fractions
             .iter()
-            .map(|(fa, fd)| TowerPoly::from_element_strict(&el(fa, fd)?, &t))
+            .map(|(fa, fd)| TowerPoly::from_element_strict(&el(fa, fd)?, &t)?.mul(&power))
             .collect::<PolyResult<_>>()?;
-        let ri: usize = fi.len();
-        big_m = if i == nn {
-            ai
-        } else {
-            ai.col_join(&big_m.row_join(&FieldMatrix::zeros(big_m.rows, ri))?)?
-        };
-        let mut fi_new: Vec<TowerPoly> = Vec::new();
-        for f in fi {
-            let hji: TowerPoly = f.mul(&TowerPoly::monomial(&t, i as usize, &one()))?;
-            fi_new.push(derivation(&hji, de, false)?.add(&b.mul(&hji)?)?.neg());
-            h.push(hji);
+        // Substituting q == d*h + q_rest into Dq + b*q == Sum(ci*qi)
+        // leaves the residual equation
+        // D(q_rest) + b*q_rest == Sum(ci*qi) - d*(D(h) + b*h)
+        // (see the equation following (7.17) in Section 7.1; the sign of
+        // the b*h term is misprinted as a minus in the 1st edition).
+        let images: Vec<TowerPoly> = fi
+            .iter()
+            .map(|h| derivation(h, de, false)?.add(&b.mul(h)?))
+            .collect::<PolyResult<_>>()?;
+        let w: Vec<Vec<RationalFunction>> = relation_nullspace(&ai, basis.size() + fi.len())?;
+        basis = basis.step(&w, &fi, &images, de)?;
+    }
+    basis.answer()
+}
+
+/// A basis of the solutions `(c, q)` of a parametric equation `Dq + b*q ==
+/// Sum(ci*qi)` at the degrees done so far: for each element the constants `c` (`m` of
+/// them), the partial solution `q` and the right hand side left, `Sum(ci*qi) - (Dq +
+/// b*q)`, whose coefficients at the degrees done are zero. The pairs `(c, q)` of the
+/// elements are linearly independent over the constants ([`Generators::step`] keeps them
+/// so), so that there are at most `m` of them plus one for each degree done (the
+/// homogeneous equation of one degree has a space of solutions of dimension at most one
+/// in a field without new constants) (`_Generators`).
+struct Generators {
+    m: usize,
+    constants: Vec<Vec<RationalFunction>>,
+    solutions: Vec<TowerPoly>,
+    rhs: Vec<TowerPoly>,
+    t: Basic,
+}
+
+impl Generators {
+    fn size(&self) -> usize {
+        self.constants.len()
+    }
+
+    /// This basis, or a single zero element when it is empty.
+    fn padded(self) -> Generators {
+        if !self.constants.is_empty() {
+            return self;
         }
-        q.extend(fi_new);
+        let zero_poly: TowerPoly = TowerPoly::zero(&self.t);
+        Generators {
+            m: self.m,
+            constants: vec![vec![zero(); self.m]],
+            solutions: vec![zero_poly.clone()],
+            rhs: vec![zero_poly],
+            t: self.t,
+        }
     }
-    if above.rows > 0 {
-        let padding: FieldMatrix = FieldMatrix::zeros(above.rows, big_m.cols - m0);
-        big_m = big_m.col_join(&above.row_join(&padding)?)?;
+
+    /// The constants allowed by the constraints `above` (their nullspace), with `q ==
+    /// 0`.
+    fn start(q: &[TowerPoly], above: &FieldMatrix, t: &Basic) -> PolyResult<Generators> {
+        let m: usize = q.len();
+        let constants: Vec<Vec<RationalFunction>> = relation_nullspace(above, m)?;
+        let rhs: Vec<TowerPoly> = constants
+            .iter()
+            .map(|c| polynomial_combination(c, q, t))
+            .collect::<PolyResult<_>>()?;
+        Ok(Generators {
+            m,
+            solutions: vec![TowerPoly::zero(t); constants.len()],
+            constants,
+            rhs,
+            t: t.clone(),
+        })
     }
-    Ok((h, big_m))
+
+    /// The basis after one degree: `w` a basis of the constants `(e, d)` (`e` the
+    /// coordinates in this basis, `d` those of the new solutions `h`, whose images under
+    /// `D + b` are `images`) solving the equation of the degree. Rows reduced with `e`
+    /// first: the rows with `e != 0` stay independent (their solutions differ from
+    /// independent old ones by terms of a lower degree); of the rows with `e == 0`
+    /// (homogeneous solutions of the degree) those whose solution is zero or a constant
+    /// multiple of the first one are dropped.
+    fn step(
+        &self,
+        w: &[Vec<RationalFunction>],
+        h: &[TowerPoly],
+        images: &[TowerPoly],
+        de: &DifferentialExtension,
+    ) -> PolyResult<Generators> {
+        let s: usize = self.size();
+        let (rows, pivots) = FieldMatrix::from_rows(w, s + h.len())?.reduced_rows()?;
+        let mut constants: Vec<Vec<RationalFunction>> = Vec::new();
+        let mut solutions: Vec<TowerPoly> = Vec::new();
+        let mut rhs: Vec<TowerPoly> = Vec::new();
+        let mut homogeneous: Vec<TowerPoly> = Vec::new();
+        for (row, pivot) in rows.iter().zip(&pivots) {
+            let entry = |j: usize| -> RationalFunction { row.get(&j).cloned().unwrap_or_else(zero) };
+            let e: Vec<RationalFunction> = (0..s).map(entry).collect();
+            let d: Vec<RationalFunction> = (s..s + h.len()).map(entry).collect();
+            let q: TowerPoly = polynomial_combination(&d, h, &self.t)?;
+            let mut c: Vec<RationalFunction> = vec![zero(); self.m];
+            for (ej, cj) in e.iter().zip(&self.constants) {
+                if !ej.is_zero() {
+                    c = c
+                        .iter()
+                        .zip(cj)
+                        .map(|(a, bj)| a.add(&ej.mul(bj)?))
+                        .collect::<PolyResult<_>>()?;
+                }
+            }
+            let solution: TowerPoly = polynomial_combination(&e, &self.solutions, &self.t)?.add(&q)?;
+            if solution.is_zero() && c.iter().all(|a| a.is_zero()) {
+                // no solution (the zero element of padded())
+                continue;
+            }
+            if *pivot >= s {
+                // Dq + b*q == 0 at this degree: a constant multiple of an
+                // earlier homogeneous solution adds nothing
+                let mut known: bool = false;
+                for q0 in &homogeneous {
+                    if constant_ratio(&q, q0, de)? {
+                        known = true;
+                        break;
+                    }
+                }
+                if known {
+                    continue;
+                }
+                homogeneous.push(q);
+            }
+            constants.push(c);
+            solutions.push(solution);
+            rhs.push(
+                polynomial_combination(&e, &self.rhs, &self.t)?.sub(&polynomial_combination(&d, images, &self.t)?)?,
+            );
+        }
+        Ok(Generators {
+            m: self.m,
+            constants,
+            solutions,
+            rhs,
+            t: self.t.clone(),
+        })
+    }
+
+    /// `(h, A)` with `A == [I | -C]`: `c == C*d` and `q == Sum(dj*hj)`; `([], I)` when
+    /// only `c == 0` is left.
+    fn answer(self) -> PolyResult<(Vec<TowerPoly>, FieldMatrix)> {
+        let (m, r) = (self.m, self.size());
+        if r == 0 {
+            return Ok((Vec::new(), FieldMatrix::eye(m)));
+        }
+        let constants: &[Vec<RationalFunction>] = &self.constants;
+        let a: FieldMatrix = FieldMatrix::from_function(m, m + r, |i, j| {
+            if j >= m {
+                constants[j - m][i].neg()
+            } else if j == i {
+                one()
+            } else {
+                zero()
+            }
+        });
+        Ok((self.solutions, a))
+    }
+}
+
+/// `Sum(coefficients[j]*polys[j])` (`_combination`).
+fn polynomial_combination(coefficients: &[RationalFunction], polys: &[TowerPoly], t: &Basic) -> PolyResult<TowerPoly> {
+    let mut total: TowerPoly = TowerPoly::zero(t);
+    for (c, p) in coefficients.iter().zip(polys) {
+        if !c.is_zero() && !p.is_zero() {
+            total = total.add(&p.mul_ground(c))?;
+        }
+    }
+    Ok(total)
+}
+
+/// Whether `p/q` is a constant (free of the generators of the tower)
+/// (`_constant_ratio`).
+fn constant_ratio(p: &TowerPoly, q: &TowerPoly, de: &DifferentialExtension) -> PolyResult<bool> {
+    Ok(!p.as_element()?.div(&q.as_element()?)?.has(&de.T))
+}
+
+/// A basis of the constants `v` of length `width` with `A*v == 0`; a matrix without
+/// rows (no relation) allows every `v` (`_relation_nullspace`).
+fn relation_nullspace(a: &FieldMatrix, width: usize) -> PolyResult<Vec<Vec<RationalFunction>>> {
+    if a.rows == 0 {
+        let unit =
+            |i: usize| -> Vec<RationalFunction> { (0..width).map(|j| if j == i { one() } else { zero() }).collect() };
+        return Ok((0..width).map(unit).collect());
+    }
+    if a.cols != width {
+        return Err(PolyError::Arithmetic(format!(
+            "a relation matrix with {} columns for {} unknowns",
+            a.cols, width
+        )));
+    }
+    Ok(a.nullspace()?.iter().map(|v| v.flat().to_vec()).collect())
 }
 
 /// The constant system of `Sum(ci*qi)` having no term of degree `low` or more:
@@ -593,6 +778,12 @@ pub(crate) fn all_coefficients_above(q: &[TowerPoly], low: i64, de: &Differentia
 }
 
 /// The hypertangent cancellation case, parametric (`prde_cancel_tan`).
+///
+/// The remainders mod `t**2 + 1` of any solution satisfy a parametric coupled
+/// differential system over `k`, and the quotients satisfy the same kind of equation
+/// with `n - 2` in place of `n`. The recursion takes one generator for each element of a
+/// basis of the constants `(c, e)` the coupled system allows, rather than all of them,
+/// whose number tripled every two degrees.
 ///
 /// When `sqrt(-1)` is in `k` (`I` in `b0`, the `qi` or the derivations of the
 /// tower), the coupled system does not apply (it takes real and imaginary
@@ -679,16 +870,55 @@ pub fn prde_cancel_tan(
         .iter()
         .map(|(ue, ve)| poly(&ue.add(&ve.mul(&tf)?)?, de))
         .collect::<PolyResult<_>>()?;
-    let mut qnew: Vec<TowerPoly> = divs.iter().map(|(quo, _)| quo.clone()).collect();
-    for rj in &rp {
-        qnew.push(derivation(rj, de, false)?.add(&b.mul(rj)?)?.div(&p)?.0.neg());
+    // h == (q - Sum(ej*rj))/p satisfies the same kind of equation with
+    // b0 unchanged (b + Dp/p == b0 - (n - 2)*eta*t) and bound n - 2,
+    // with generators the quotients by p of the qi and of the
+    // residuals -(D(rj) + b*rj); the remainders of the combined right
+    // hand side cancel exactly by the An constraints. The generators are
+    // those of a basis w == (c, e) of the constants An allows (gaps round,
+    // task EP): SymPy's recursion took the m + r quotients as they are,
+    // tripling their number every two degrees (483 h for n == 8).
+    let quotients: Vec<TowerPoly> = divs.iter().map(|(quo, _)| quo.clone()).collect();
+    let residuals: Vec<TowerPoly> = rp
+        .iter()
+        .map(|rj| Ok(derivation(rj, de, false)?.add(&b.mul(rj)?)?.div(&p)?.0.neg()))
+        .collect::<PolyResult<_>>()?;
+    let mut w: Vec<Vec<RationalFunction>> = relation_nullspace(&an, m + rp.len())?;
+    if w.is_empty() {
+        w.push(vec![zero(); m + rp.len()]);
     }
+    let qnew: Vec<TowerPoly> = w
+        .iter()
+        .map(|wk| {
+            polynomial_combination(&wk[..m], &quotients, &t)?.add(&polynomial_combination(&wk[m..], &residuals, &t)?)
+        })
+        .collect::<PolyResult<_>>()?;
     let (h2, m2) = prde_cancel_tan(&b0, &qnew, n - 2, de)?;
-    let mut h: Vec<TowerPoly> = rp;
+    let mut h: Vec<TowerPoly> = w
+        .iter()
+        .map(|wk| polynomial_combination(&wk[m..], &rp, &t))
+        .collect::<PolyResult<_>>()?;
     for hh in &h2 {
         h.push(p.mul(hh)?);
     }
-    let big_m: FieldMatrix = an.row_join(&FieldMatrix::zeros(an.rows, h2.len()))?.col_join(&m2)?;
+    // the columns c, w, d: c == Sum(wk*c(wk)), and M2 on (w, d)
+    let (s, r2) = (w.len(), h2.len());
+    let mut big_m: FieldMatrix = FieldMatrix::from_function(m, m + s + r2, |i, j| {
+        if j < m {
+            if j == i {
+                one()
+            } else {
+                zero()
+            }
+        } else if j < m + s {
+            w[j - m][i].neg()
+        } else {
+            zero()
+        }
+    });
+    if m2.rows > 0 {
+        big_m = big_m.col_join(&FieldMatrix::zeros(m2.rows, m).row_join(&m2)?)?;
+    }
     Ok((h, big_m))
 }
 

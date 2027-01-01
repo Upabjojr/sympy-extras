@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::expr::is;
+use crate::core::expr::{is, is_integer_class};
 use crate::core::symbol::Dummy;
 use crate::error::{PolyError, PolyResult};
 use crate::integrals::conditions::ConditionalValue;
@@ -1907,10 +1907,62 @@ pub fn principal_value_integral(
     regularized(f, x, a, b, assumptions, step, &jump)
 }
 
-/// The constant term of the expansion of `jump` at `epsilon = 0`
+/// Whether `factor` stays bounded as `epsilon -> 0+`: a sine or a cosine of a real
+/// argument, an exponential of `I` times one (`_bounded_in`).
+fn bounded_in(factor: &Basic) -> PolyResult<bool> {
+    if factor.is_pow() && is_integer_class(&factor.args()[1]) && yes(&factor.args()[1], Predicate::positive) {
+        return bounded_in(&factor.args()[0]);
+    }
+    if is_fn(factor, &[Function::Sin, Function::Cos]) {
+        return Ok(yes(&factor.args()[0], Predicate::extended_real));
+    }
+    if is_fn(factor, &[Function::Exp]) {
+        let argument: Basic = d2(&factor.args()[0], &Basic::imaginary_unit())?;
+        return Ok(yes(&argument, Predicate::extended_real));
+    }
+    Ok(false)
+}
+
+/// For a term `c*epsilon**p*log(epsilon)**k*B` with `B` a product of bounded
+/// oscillations ([`bounded_in`]): whether `p` is positive (the term tends to 0,
+/// whatever `k` and `B`) and whether `B` is there; `None` for another term
+/// (`_epsilon_order`).
+fn epsilon_order(term: &Basic, epsilon: &Basic) -> PolyResult<Option<(bool, bool)>> {
+    let log_epsilon = |e: &Basic| is_fn(e, &[Function::Log]) && e.args()[0] == *epsilon;
+    let mut power: Basic = zero();
+    let mut oscillating: bool = false;
+    for factor in crate::core::expr::factors_of(term) {
+        if factor == *epsilon {
+            power = a2(&power, &one())?;
+        } else if factor.is_pow() && factor.args()[0] == *epsilon && !factor.args()[1].has(epsilon) {
+            power = a2(&power, &factor.args()[1])?;
+        } else if log_epsilon(&factor)
+            || (factor.is_pow() && log_epsilon(&factor.args()[0]) && is_integer_class(&factor.args()[1]))
+        {
+            continue;
+        } else if factor.has(epsilon) {
+            if !bounded_in(&factor)? {
+                return Ok(None);
+            }
+            oscillating = true;
+        }
+    }
+    let positive: bool = yes(&power, Predicate::extended_real) && yes(&power, Predicate::extended_positive);
+    Ok(Some((positive, oscillating)))
+}
+
+/// The constant term of the expansion of `jump` at `epsilon = 0`, the terms in
+/// negative powers of `epsilon` and in `log(epsilon)` dropped (Hadamard's finite
+/// part); `None` when the expansion has another term in `epsilon`, but a bounded
+/// oscillation times a positive power of `epsilon`, which tends to 0. The asymptotic
+/// expansions of the Bessel, Airy and Kelvin functions at infinity have such factors
+/// (`besselj(1, 1/epsilon)` is `sqrt(2*epsilon/pi)*cos(1/epsilon - 3*pi/4) + ...`), and
+/// exponentials which grow: `airybi(1/epsilon)` has no finite part (known bugs, batch
+/// 39: the finite part of the integral of the derivative of `airybi(1/x)` over `(-1, 1)`
+/// was `airybi(1) - airybi(-1)`, the exponential dropped as a term in `epsilon`)
 /// (`_finite_part`).
-fn finite_part(jump: &Basic, epsilon: &Basic) -> OptR {
-    let expansion: Option<Basic> = attempt(timeout(), || {
+pub fn finite_part(jump: &Basic, epsilon: &Basic) -> OptR {
+    let found: PolyResult<Option<Basic>> = attempt(timeout(), || {
         crate::core::order::remove_o(&crate::core::series::series(
             jump,
             Some(epsilon),
@@ -1920,14 +1972,26 @@ fn finite_part(jump: &Basic, epsilon: &Basic) -> OptR {
             None,
             &zero(),
         )?)
-    })?;
-    let Some(expansion) = expansion else {
-        return Ok(None);
+    });
+    let expansion: Basic = match found {
+        Ok(Some(expansion)) => expansion,
+        // (cos(1/epsilon): no expansion)
+        Ok(None) | Err(PolyError::Pole(_)) => return Ok(None),
+        Err(e) => return Err(e),
     };
     let mut constant: Basic = zero();
     for term in crate::core::expr::terms_of(&crate::core::function::expand_method(&expansion)?) {
         if !term.has(epsilon) {
             constant = a2(&constant, &term)?;
+            continue;
+        }
+        // (the remainders of the factors of the expansion come out as terms: O(epsilon**(3/2)*exp(I/epsilon)))
+        let remainder: bool = matches!(term.head(), Head::Order);
+        let order = epsilon_order(if remainder { &term.args()[0] } else { &term }, epsilon)?;
+        match order {
+            Some((positive, oscillating)) if positive || !(oscillating || remainder) => {}
+            // another term in epsilon, or an oscillation which does not tend to 0
+            _ => return Ok(None),
         }
     }
     if has_any(&constant, &|n| {
