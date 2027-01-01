@@ -529,8 +529,9 @@ def test_svd_refuses_what_has_no_cases() -> None:
     # test_svd_with_cases_on_curves, test_svd_at_an_irrational_value_with_another_symbol,
     # test_svd_of_matrices_with_symbols_and_the_imaginary_unit)
     a, b = Symbol('a'), Symbol('b')
-    with pytest.raises(NotImplementedError, match='polynomials in the symbols'):
-        svd(ExprMatrix.from_rows([[1/a, 1, 0], [0, 1, a], [1, 0, 1]]))
+    # (1/a, refused here, is decomposed by clearing the denominators since the noon round: test_noon_MS.py)
+    with pytest.raises(NotImplementedError, match='not known to be real'):
+        svd(ExprMatrix.from_rows([[sqrt(a), 1, 0], [0, 1, a], [1, 0, 1]]))
     with pytest.raises(NotImplementedError, match='may change where'):
         svd(ExprMatrix.from_rows([[b, a - b, b], [b**2, b, -a], [a**2, a + b, 0]]))
     # a negative value alone is excluded by a positive symbol
@@ -759,10 +760,10 @@ def test_svd_of_matrices_over_a_real_number_field() -> None:
                                 ExprMatrix.from_rows([[sqrt(three)/3], [sqrt(Integer(6))/3]]))
     assert svd(cases[2][0])[1] == ExprMatrix.from_rows([[2*sqrt(two), 0], [0, sqrt(two)]])
     assert 'IndexedRoot' in str(svd(cases[5][0])[1]) and 'IndexedRoot' not in str(svd(cases[4][0])[1])
-    # two algebraic numbers, a root which is not real: not done
-    with pytest.raises(NotImplementedError, match='one real algebraic number'):
-        svd(ExprMatrix.from_rows([[sqrt(two), sqrt(three)], [1, sqrt(two)]]))
-    with pytest.raises(NotImplementedError, match='one real algebraic number'):
+    # (two algebraic numbers, which were refused here, are decomposed over the field of a primitive element since
+    # the noon round: test_noon_MS.py; a root which is not real and whose real and imaginary parts are not in
+    # real radicals is still refused)
+    with pytest.raises(NotImplementedError, match='algebraic numbers'):
         svd(ExprMatrix.from_rows([[rootof(x**3 - x - 1, 1), 1], [1, 2]]))
 
 
@@ -984,7 +985,8 @@ def test_svd_with_real_expressions_as_symbols() -> None:
             _holds_at_point(M, decomposition, values)
     assert 'Eq(sin(x), 0)' in _conditions(svd(ExprMatrix.from_rows([[sin(x), 1], [0, 1]])))
     # an expression which is not real at every real value of the symbols is no real symbol
-    not_real: list[_Rows] = [[[sqrt(x), x], [0, 1]], [[exp(I*x), x], [0, 1]], [[1/x, 1, 0], [0, 1, x], [1, 0, 1]]]
+    # (exp(I*x) and 1/x, refused here, are decomposed since the noon round: test_noon_MS.py)
+    not_real: list[_Rows] = [[[sqrt(x), x], [0, 1]], [[log(x), x], [0, 1]], [[sqrt(x), 1, 0], [0, 1, x], [1, 0, 1]]]
     for refused in not_real:
         with pytest.raises(NotImplementedError):
             svd(ExprMatrix.from_rows(refused))

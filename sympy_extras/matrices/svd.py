@@ -107,17 +107,41 @@ is replaced by a new real symbol with the sign which is known of it,
 since a decomposition which holds at all the real values of its symbols
 holds at the values which the expressions take (the relations between
 them, as ``sin(x)**2 + cos(x)**2 = 1``, are not used: there may be cases
-which do not happen). ``NotImplementedError`` is raised when a factor is
-beyond the degrees for which this is done, when the common zeros have
-not the shape above, or when an expression in the entries is not known
-to be real (``sqrt(x)``, ``exp(I*x)``): no decomposition is returned
-which fails on a subset of the values.
+which do not happen). An exponential ``exp(u + I*v)`` is written
+``exp(u)*(cos(v) + I*sin(v))``, and a matrix with denominators which have
+symbols is decomposed as ``N = d*M``, ``d`` the least common multiple of
+the denominators: ``M = (sign(d)*U) * (S/|d|) * V^*`` wherever ``M`` is
+defined (the sign written ``d/sqrt(d**2)`` unless it is known).
+``NotImplementedError`` is raised when a factor is beyond the degrees for
+which this is done, when the common zeros have not the shape above, or
+when an expression in the entries is not known to be real (``sqrt(x)``,
+``log(x)``): no decomposition is returned which fails on a subset of the
+values.
 
-A matrix of numbers which are polynomials in one real algebraic number
-(a square root of a rational number, a real
-:class:`~sympy_extras.polys.complexrootof.ComplexRootOf` or
-:class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`) is decomposed
-over the number field as well.
+A matrix of algebraic numbers (radicals, nested ones too, roots of
+polynomials with rational coefficients:
+:class:`~sympy_extras.polys.complexrootof.ComplexRootOf`,
+:class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`) and ``I`` is
+decomposed over one real number field
+(:func:`~sympy_extras.matrices.svd_numberfield.number_field_matrix`):
+the field of a primitive element of the real numbers and of the real
+and imaginary parts of the others, which must be written in real
+radicals (``(-2)**(1/3)``, ``sqrt(1 + I)``; a root of a polynomial which
+is not real is refused, since its parts generate a field of twice the
+degree in which the numbers are long), of a degree at most 16, within
+the time limit of the settings. The numbers of the decomposition are
+written as combinations of products of the numbers of the matrix.
+
+A matrix of numbers some of which are not algebraic (``pi``, ``E``,
+``log(2)``, ``cos(1)``) is decomposed with each of these numbers as a new
+real symbol, as above; the cases are decided at the numbers (a
+difference which is not zero by its certified sign, interval arithmetic;
+a zero by the minimal polynomial of an algebraic number), the singular
+values are put in decreasing order by certified comparisons and those
+which are zero dropped: ``NotImplementedError`` when one of these is not
+decided, or when the decomposition is not found within the time limit of
+the settings (several such numbers in a large matrix are as many
+symbols).
 
 Examples
 ========
@@ -149,6 +173,7 @@ References
 from __future__ import annotations
 
 from fractions import Fraction
+from functools import cmp_to_key
 from itertools import combinations, permutations, product
 from typing import Callable, Optional, Sequence, TypeVar
 
@@ -159,20 +184,21 @@ from sympy_extras.core.function import expand
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import ImaginaryUnit, Integer, Rational, number_from_fraction, pi
 from sympy_extras.core.power import Pow, sqrt
-from sympy_extras.core.logic import Boolean, and_, to_boolean, true
-from sympy_extras.core.relational import eq, ge, gt, ne
+from sympy_extras.core.logic import And, Boolean, Or, and_, false, to_boolean, true
+from sympy_extras.core.relational import Eq, Ne, eq, ge, gt, ne
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions import acos, cos
-from sympy_extras.functions.elementary.piecewise import piecewise
+from sympy_extras.functions import Exp, acos, cos, exp, sin
+from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise, piecewise
 from sympy_extras.polys.domains.quotientfield import QuotientField
 from sympy_extras.polys.domains.rationalfield import QQ
 from sympy_extras.polys.ideals import Ideal
-from sympy_extras.polys.cad.indexedroot import IndexedRoot, indexed_root
-from sympy_extras.polys.complexrootof import ComplexRootOf, all_roots
+from sympy_extras.polys.cad.indexedroot import indexed_root
+from sympy_extras.polys.complexrootof import all_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
-from sympy_extras.polys.polytools import Poly, discriminant, factor_list, gcd, resultant
+from sympy_extras.polys.polytools import Poly, discriminant, factor_list, gcd, lcm, resultant
 from sympy_extras.polys.rootisolation import dup_isolate_real_roots_sqf, dup_refine_real_root
+from sympy_extras._numeric import proved_zero
 from sympy_extras._timeout import Deadline, TimeLimitExceeded, attempt, time_limit
 from sympy_extras.settings import settings
 
@@ -182,7 +208,7 @@ from .linalg import (_complex_lift, approximate, approximate_matrix, conjugate_t
 from .eigen import (_Field, _GaussianField, _RationalField, _characteristic_factors, _column, _extension, _field_nullspace, _fresh_symbol,
                     _shifted, eigenvalues)
 from .svd_locus import LocusField
-from .svd_numberfield import Embedding, RealField, real_embeddings, real_field_svd
+from .svd_numberfield import RealField, number_field_matrix, real_embeddings, real_field_svd
 
 __all__ = ['singular_values', 'svd']
 
@@ -235,6 +261,12 @@ def singular_values(M: ExprMatrix) -> list[Expr]:
 
 
 def _singular_values(M: ExprMatrix, numerical: bool) -> list[Expr]:
+    if any(e.free_symbols for e in M.entries):
+        unknown_kernel = _not_real(M)
+        if unknown_kernel is not None:
+            # the conjugate of a symbol is itself: sqrt(y + 1) for [[sqrt(y), 1]] was wrong at y < -1
+            raise NotImplementedError('the singular values of a matrix with symbols (taken to be real) whose entries '
+                                      'have %s, which is not known to be real' % (unknown_kernel,))
     values: list[Expr] = []
     # the smaller Gram matrix: min(rows, columns) singular values
     gram = _gram(conjugate_transpose(M)) if M.cols > M.rows else _gram(M)
@@ -364,30 +396,52 @@ def svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
     sqrt(2))``, ``Eq(a, IndexedRoot(a**3 - a - 1, a, 0))``), and so are
     the curves which are not the graph of a polynomial (``Eq(a**2 +
     b**2, 1)``), with the decomposition of the matrix there. The entries
-    may have ``I`` (``M = U * S * V^*`` then), and expressions which are
+    may have ``I`` (``M = U * S * V^*`` then), expressions which are
     real at all the real values of the symbols (``exp(x)``, ``sin(x)``,
-    ``sqrt(2)``), which are treated as new real symbols.
-    ``NotImplementedError`` where the cases are not written: the entries
-    are not polynomials in the symbols and in such expressions with
-    rational coefficients or ``I`` (above the rank 1 and two rows or
-    columns), or the singular vectors change on a set of too high a
-    degree, or which is not a curve given by one equation or a point
-    with coordinates in the field of one real algebraic number.
+    ``sqrt(2)``), which are treated as new real symbols, exponentials
+    ``exp(I*x)`` (written ``cos(x) + I*sin(x)``) and denominators: the
+    matrix ``d*M`` is decomposed, ``d`` the least common multiple of the
+    denominators, and ``M = (sign(d)*U) * (S/|d|) * V^*`` wherever ``M``
+    is defined. ``NotImplementedError`` where the cases are not written:
+    the entries are not rational functions of the symbols and of such
+    expressions with rational coefficients or ``I`` (above the rank 1
+    and two rows or columns), or the singular vectors change on a set of
+    too high a degree, or which is not a curve given by one equation or
+    a point with coordinates in the field of one real algebraic number.
 
     >>> a, b = Symbol('a'), Symbol('b')
     >>> U, S, V = svd(ExprMatrix.from_rows([[a, b - 1], [b + 1, -a]]))
     >>> S[1, 1].args[1]
     (0, Eq(a**2 + b**2, 1))
+    >>> p = Symbol('p', positive=True)
+    >>> svd(ExprMatrix.from_rows([[1/p, 0], [0, 1/p]]))
+    (ExprMatrix([[1, 0], [0, 1]]), ExprMatrix([[1/p, 0], [0, 1/p]]), ExprMatrix([[1, 0], [0, 1]]))
 
-    A matrix of numbers may also have entries which are polynomials with
-    rational coefficients in one real algebraic number, the square root
-    of a rational number or a real root of a polynomial
+    A matrix of numbers may also have algebraic numbers in its entries:
+    radicals (nested ones too), real roots of polynomials
     (:class:`~sympy_extras.polys.complexrootof.ComplexRootOf`,
-    :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`):
+    :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`) and the
+    numbers whose real and imaginary parts are written in real radicals
+    (``(-2)**(1/3)``, ``sqrt(1 + I)``, but not a root of a polynomial
+    which is not real). They are written over one real number field of
+    a degree at most 16, and the decomposition over it is found within
+    the time limit of the settings
+    (:mod:`~sympy_extras.matrices.svd_numberfield`); its numbers are
+    combinations of products of the numbers of the matrix:
 
-    >>> from sympy_extras.core import Integer, sqrt
+    >>> from sympy_extras.core import I, Integer, pi, sqrt
     >>> svd(ExprMatrix.from_rows([[sqrt(Integer(2)), 2], [1, sqrt(Integer(2))]]))
     (ExprMatrix([[sqrt(6)/3], [sqrt(3)/3]]), ExprMatrix([[3]]), ExprMatrix([[sqrt(3)/3], [sqrt(6)/3]]))
+    >>> svd(ExprMatrix.from_rows([[sqrt(Integer(2)), sqrt(Integer(3))*I]]))
+    (ExprMatrix([[1]]), ExprMatrix([[sqrt(5)]]), ExprMatrix([[sqrt(10)/5], [-sqrt(15)*I/5]]))
+
+    Numbers which are not algebraic (``pi``, ``E``, ``log(2)``) are new
+    real symbols: the cases of that decomposition are decided at the
+    numbers and the nonzero singular values put in decreasing order, by
+    certified signs (``NotImplementedError`` when one is not decided):
+
+    >>> svd(ExprMatrix.from_rows([[3, 0], [0, pi]]))
+    (ExprMatrix([[0, 1], [1, 0]]), ExprMatrix([[pi, 0], [0, 3]]), ExprMatrix([[0, 1], [1, 0]]))
 
     >>> t = Symbol('t')
     >>> U, S, V = svd(ExprMatrix.from_rows([[1, t, 0], [0, 1, 0], [0, 0, t]]))
@@ -443,61 +497,160 @@ def _svd(M: ExprMatrix, numerical: bool) -> tuple[ExprMatrix, ExprMatrix, ExprMa
 
 
 def _real_field_svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
-    """The compact decomposition of a matrix of numbers which are
-    polynomials with rational coefficients in one real algebraic number:
-    the square root of a positive rational number or a real root of a
-    polynomial (:class:`~sympy_extras.polys.complexrootof.ComplexRootOf`,
-    :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`), see
-    :mod:`sympy_extras.matrices.svd_numberfield`."""
+    """The compact decomposition of a matrix of algebraic numbers: built
+    from rational numbers and ``I`` by sums, products, integer powers,
+    principal radicals (nested ones too) and roots of polynomials
+    (:class:`~sympy_extras.polys.complexrootof.ComplexRootOf`,
+    :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`). They are
+    written over one real number field and ``I``
+    (:func:`~sympy_extras.matrices.svd_numberfield.number_field_matrix`:
+    the field of the real numbers and of the real and imaginary parts of
+    the others, with a primitive element) and the matrix is decomposed
+    there (:func:`~sympy_extras.matrices.svd_numberfield.real_field_svd`),
+    its numbers written as combinations of products of the numbers which
+    generate the field. Numbers which are not algebraic:
+    :func:`_transcendental_svd`. Within the time limit of the settings."""
     refusal = NotImplementedError('the singular value decomposition of a matrix whose entries are not rational numbers, '
-                                  'rational numbers and I, polynomials in one real algebraic number (a square root of a '
-                                  'rational number, a real CRootOf or IndexedRoot), or expressions with symbols')
-    half: Expr = Rational(1, 2)
-    kernels: list[Expr] = []
-    for e in M.entries:
-        for node in preorder_traversal(e):
-            if not isinstance(node, Expr) or node in kernels:
-                continue
-            if isinstance(node, (ComplexRootOf, IndexedRoot)) or (
-                    isinstance(node, Pow) and node.exp == half and isinstance(node.base, Rational)):
-                kernels.append(node)
-    if len(kernels) != 1 or kernels[0].is_real is not True:
-        raise refusal
-    kernel = kernels[0]
-    a = Dummy('a')
-    if isinstance(kernel, ComplexRootOf):
-        polynomial, index = kernel.polynomial_root()
-        field = real_embeddings(polynomial.as_expr().subs(kernel.variable, a), a)
-    elif isinstance(kernel, IndexedRoot):
-        # the minimal polynomial and the index among its real roots
-        minimal = kernel.polynomial_root()
-        if minimal is None:
-            raise refusal
-        polynomial, index = minimal
-        field = real_embeddings(polynomial.as_expr().subs(polynomial.gens[0], a), a)
-    elif isinstance(kernel, Pow):
-        # irreducible: the core takes the squares out of the square root of a rational number
-        index = 1
-        field = real_embeddings(a**2 - kernel.base, a)
-        if len(field.embeddings) != 2 or any(isinstance(embedding.value, Rational) for embedding in field.embeddings):
-            raise refusal
-    else:
-        raise refusal
-    if index >= len(field.embeddings):
-        raise refusal
-    embedding = field.embeddings[index]
-    rule: dict[Basic, Basic] = {kernel: a}
-    entries: list[Expr] = []
-    for e in M.entries:
-        replaced = e.xreplace(rule)
-        if not isinstance(replaced, Expr):
-            raise refusal
-        entries.append(replaced)
-    one = RealField(a, field.polynomial, [Embedding(embedding.low, embedding.high, kernel)])
+                                  'rational numbers and I, algebraic numbers (radicals, CRootOf, IndexedRoot), or '
+                                  'expressions with symbols')
     try:
-        return real_field_svd(ExprMatrix(M.rows, M.cols, entries), one)[0]
+        found = number_field_matrix(M)
     except NotImplementedError as error:
         raise refusal from error
+    deadline: Optional[Deadline] = None
+    try:
+        # within the time limit of the settings: the factorisations over a field of a high degree take long, and
+        # so do the cases of a matrix of several numbers which are not algebraic
+        with time_limit(settings.timeout, native=True) as deadline:
+            if found is None:
+                # numbers which are not algebraic (pi, E)
+                return _transcendental_svd(M)
+            matrix, field = found
+            try:
+                return real_field_svd(matrix, field)[0]
+            except NotImplementedError as error:
+                raise refusal from error
+    except TimeLimitExceeded as expiry:
+        if not expiry.expired(deadline):
+            raise
+    raise NotImplementedError('the singular value decomposition of %s was not found within the time limit of the '
+                              'settings (%s seconds)' % (M, settings.timeout))
+
+
+def _number_sign(e: Expr) -> Optional[int]:
+    """The sign of a real number, proved: 0 for a number which is zero
+    once expanded or proved zero (an algebraic number by its minimal
+    polynomial), the certified sign of its value otherwise
+    (:func:`~sympy_extras.assumptions.analysis.certified_sign`, interval
+    arithmetic); ``None`` when neither decides."""
+    from sympy_extras.assumptions.analysis import certified_sign
+    expanded = expand(e)
+    if expanded == 0 or proved_zero(expanded):
+        return 0
+    found = certified_sign(expanded)
+    return None if found is None else int(found)
+
+
+def _holds(condition: Basic) -> Optional[bool]:
+    """Whether a condition between numbers holds (equations and
+    inequations, with ``And`` and ``Or``), decided by :func:`_number_sign`;
+    ``None`` when it is not decided."""
+    if condition == true:
+        return True
+    if condition == false:
+        return False
+    if isinstance(condition, (Eq, Ne)):
+        lhs, rhs = condition.args
+        if not isinstance(lhs, Expr) or not isinstance(rhs, Expr):
+            return None
+        sign = _number_sign(lhs - rhs)
+        if sign is None:
+            return None
+        return (sign == 0) == isinstance(condition, Eq)
+    if isinstance(condition, (And, Or)):
+        values = [_holds(a) for a in condition.args]
+        if isinstance(condition, And):
+            return False if False in values else (None if None in values else True)
+        return True if True in values else (None if None in values else False)
+    return None
+
+
+def _resolved(e: Expr) -> Optional[Expr]:
+    """A number without its cases: the first one whose condition holds
+    (:func:`_holds`); ``None`` when one is not decided."""
+    while True:
+        cases = [node for node in preorder_traversal(e) if isinstance(node, Piecewise)]
+        if not cases:
+            return e
+        chosen: Optional[Expr] = None
+        for pair in cases[0].args:
+            if not isinstance(pair, ExprCondPair):
+                return None
+            holds = _holds(pair.cond)
+            if holds is None:
+                return None
+            if holds:
+                chosen = pair.expr
+                break
+        if chosen is None:
+            return None
+        rule: dict[Basic, Basic] = {cases[0]: chosen}
+        replaced = e.xreplace(rule)
+        if not isinstance(replaced, Expr):
+            return None
+        e = replaced
+
+
+def _transcendental_svd(M: ExprMatrix) -> Decomposition:
+    """The compact decomposition of a matrix of numbers which are not all
+    algebraic (``pi``, ``E``, ``cos(1)``, ``log(2)``): each of them is a
+    new real symbol (:func:`_kernel_svd`), the decomposition of that
+    matrix holds at all the real values of its symbols, and so at those
+    which the numbers are. Its cases are then decided at the numbers
+    (:func:`_holds`: a difference which is not zero by a certified sign,
+    a zero by the minimal polynomial of an algebraic number), the
+    singular values are put in decreasing order (their differences
+    decided the same way) and those which are zero dropped.
+    ``NotImplementedError`` when one of these is not decided."""
+    refusal = NotImplementedError('the singular value decomposition of %s: the cases of the decomposition with the '
+                                  'numbers as symbols are not decided at the numbers' % (M,))
+    split = _split_exponentials(M)
+    if split != M:
+        return _svd(split, False)
+    cleared = _without_denominators(M, numbers=True)
+    if cleared is not None:
+        return cleared
+    size = rank(M)
+    U, S, V = _kernel_svd(M, size)
+    matrices: list[ExprMatrix] = []
+    for X in (U, S, V):
+        entries: list[Expr] = []
+        for e in X.entries:
+            value = _resolved(e)
+            if value is None:
+                raise refusal
+            entries.append(value)
+        matrices.append(ExprMatrix(X.rows, X.cols, entries))
+    U, S, V = matrices
+    values = [S[i, i] for i in range(S.rows)]
+    signs = [_number_sign(value) for value in values]
+    if any(sign is None or sign < 0 for sign in signs):
+        raise refusal
+    # the rank with the numbers as symbols may be larger than that at the numbers: the zeros are dropped
+    kept = [k for k, sign in enumerate(signs) if sign]
+    size = len(kept)
+
+    def order(j: int, k: int) -> int:
+        difference = _number_sign(values[k] - values[j])
+        if difference is None:
+            raise refusal
+        return difference
+
+    kept.sort(key=cmp_to_key(order))
+    zero: Expr = Integer(0)
+    return (ExprMatrix(U.rows, size, [U[i, k] for i in range(U.rows) for k in kept]),
+            ExprMatrix(size, size, [values[j] if i == j else zero for i in kept for j in kept]),
+            ExprMatrix(V.rows, size, [V[i, k] for i in range(V.rows) for k in kept]))
 
 
 def _nonzero(e: Expr, seconds: Optional[float] = None) -> bool:
@@ -583,6 +736,19 @@ def _symbolic_svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
     if M.cols > M.rows:
         V, S, U = _symbolic_svd(conjugate_transpose(M))
         return U, S, V
+    split = _split_exponentials(M)
+    if split != M:
+        return _symbolic_svd(split)
+    unknown = _not_real(M)
+    if unknown is not None:
+        # the formulas below take the conjugate of a symbol to be itself: 1/sqrt(x) at x < 0 was wrong
+        raise _NotPolynomial('the singular value decomposition of a matrix with symbols is written for entries which '
+                             'are rational functions with rational coefficients and I of the symbols (taken to be real) '
+                             'and of expressions which are real at all their real values: %s is not known to be real'
+                             % (unknown,))
+    cleared = _without_denominators(M)
+    if cleared is not None:
+        return cleared
     generic = rank(M)
     if generic == 1:
         return _rank_one_svd(M)
@@ -596,6 +762,124 @@ def _symbolic_svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
             except _NotPolynomial:
                 raise error
     return _kernel_svd(M, generic)
+
+
+def _split_exponentials(M: ExprMatrix) -> ExprMatrix:
+    """The matrix with each ``exp(u + I*v)`` written ``exp(u)*(cos(v) +
+    I*sin(v))`` (``u`` and ``v`` without ``I``): for real symbols
+    ``cos(v)`` and ``sin(v)`` are real, and the entries are polynomials
+    in real expressions and ``I`` (:func:`_kernel_svd`)."""
+    rule: dict[Basic, Basic] = {}
+    for e in M.entries:
+        for node in preorder_traversal(e):
+            if not isinstance(node, Exp) or node in rule or not node.args[0].has(ImaginaryUnit):
+                continue
+            argument = node.args[0]
+            if not isinstance(argument, Expr):
+                continue
+            real: list[Expr] = []
+            imaginary: list[Expr] = []
+            for term in Add.make_args(expand(argument)):
+                (imaginary if term.has(ImaginaryUnit) else real).append(term)
+            v = expand(-ImaginaryUnit()*add(*imaginary))
+            if v.has(ImaginaryUnit):
+                continue
+            rule[node] = exp(add(*real))*(cos(v) + ImaginaryUnit()*sin(v))
+    if not rule:
+        return M
+    entries: list[Expr] = []
+    for e in M.entries:
+        replaced = e.xreplace(rule)
+        if not isinstance(replaced, Expr):
+            return M
+        entries.append(expand(replaced))
+    return ExprMatrix(M.rows, M.cols, entries)
+
+
+def _not_real(M: ExprMatrix) -> Optional[Expr]:
+    """An expression in the entries (a kernel of their numerators or
+    denominators, :func:`_kernels`) which is not known to be real at all
+    the real values of the symbols (``sqrt(x)``, ``log(x)``), or
+    ``None``."""
+    real: dict[Basic, Basic] = {s: Dummy(s.name, real=True) for e in M.entries for s in e.free_symbols
+                                if isinstance(s, Symbol) and s.is_real is None}
+    for e in M.entries:
+        for part in normal(e).together().as_numer_denom():
+            kernels: list[Expr] = []
+            _kernels(expand(part), kernels)
+            for kernel in kernels:
+                seen = kernel.xreplace(real)
+                if not isinstance(seen, Expr) or seen.is_real is not True:
+                    return kernel
+    return None
+
+
+def _rational_polynomial(e: Basic) -> bool:
+    """Whether ``e`` is a polynomial in symbols with rational
+    coefficients."""
+    if isinstance(e, (Rational, Symbol)):
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(_rational_polynomial(a) for a in e.args)
+    if isinstance(e, Pow):
+        exponent = e.args[1]
+        return isinstance(exponent, Integer) and exponent.p > 0 and _rational_polynomial(e.args[0])
+    return False
+
+
+def _without_denominators(M: ExprMatrix, numbers: bool = False) -> Optional[Decomposition]:
+    """The decomposition of a matrix with denominators which have
+    symbols, from that of ``N = d*M`` with ``d`` the least common
+    multiple of the denominators of its entries: ``M = (sign(d)*U) *
+    (S/|d|) * V^*`` wherever ``M`` is defined (``d`` is real, and the
+    sign is written ``d/sqrt(d**2)`` unless it is known for all the
+    values of the symbols). ``None`` when the denominators are numbers.
+    With ``numbers``, for a matrix of numbers (:func:`_transcendental_svd`):
+    the denominators which are not rational numbers are cleared, ``None``
+    when there are none or the sign of ``d`` is not certified."""
+
+    def cleared(denominator: Expr) -> bool:
+        return not isinstance(denominator, Rational) if numbers else bool(denominator.free_symbols)
+
+    parts = [normal(e).together().as_numer_denom() for e in M.entries]
+    denominators = [denominator for _, denominator in parts if cleared(denominator)]
+    if not denominators:
+        return None
+    d = denominators[0]
+    for other in denominators[1:]:
+        d = lcm(d, other)
+    # d must be real: a polynomial with rational coefficients in the symbols (taken to be real), or a number of
+    # certified sign (below); not 1/(a + I), 1/sqrt(x)
+    if d.has(ImaginaryUnit) or (not numbers and not _rational_polynomial(d)):
+        return None
+    entries: list[Expr] = []
+    for numerator, denominator in parts:
+        entry = normal(numerator*d/denominator).together()
+        if cleared(entry.as_numer_denom()[1]):
+            return None
+        entries.append(expand(entry))
+    N = ExprMatrix(M.rows, M.cols, entries)
+    if numbers:
+        sign_of_d = _number_sign(d)
+        if sign_of_d is None or sign_of_d == 0:
+            return None
+        U, S, V = _transcendental_svd(N)
+        size: Expr = d if sign_of_d > 0 else -d
+        sign: Expr = Integer(sign_of_d)
+    else:
+        U, S, V = _symbolic_svd(N)
+        if _decided(gt(d, 0)):
+            size, sign = d, Integer(1)
+        elif _decided(gt(-d, 0)):
+            size, sign = -d, Integer(-1)
+        else:
+            size = sqrt(expand(d**2))
+            sign = d/size
+
+    def scaled(e: Expr, factor: Expr) -> Expr:
+        return e*factor if e.has(Piecewise) else normal(e*factor).together()
+
+    return (U.applyfunc(lambda e: scaled(e, sign)) if sign != 1 else U, S.applyfunc(lambda e: scaled(e, 1/size)), V)
 
 
 def _kernels(e: Basic, found: list[Expr]) -> None:

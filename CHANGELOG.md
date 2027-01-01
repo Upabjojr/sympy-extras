@@ -8,6 +8,35 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (noon round, task MS)
+
+- `svd` of matrices of several algebraic numbers (`sqrt(2)` and `sqrt(3)`,
+  `2**(1/3)`, nested radicals, real `CRootOf` and `IndexedRoot` together),
+  with `I`, and of complex radicals whose real and imaginary parts are real
+  radicals (`(-2)**(1/3)`, `sqrt(1 + I)`): over one real number field of a
+  primitive element (`svd_numberfield.number_field_matrix`, new), with the
+  Hermitian product; `real_field_svd` takes `I` and wide matrices. These
+  were refused ("one real algebraic number"). A root which is not real is
+  still refused.
+- `svd` of matrices of numbers which are not algebraic (`pi`, `E`,
+  `log(2)`): the decomposition with the numbers as symbols, its cases and
+  the order of the singular values decided by certified signs.
+- `svd` of matrices with denominators (`1/a`, `1/pi`) and with `exp(I*x)`,
+  refused before.
+- The decomposition over a number field is found within the time limit of
+  the settings, and its numbers are written as combinations of products of
+  the numbers of the matrix (no slow expansion of powers of a primitive
+  element).
+
+### Fixed (noon round, task MS)
+
+- `svd` and `singular_values` of a matrix with symbols whose entries are
+  not known to be real (`sqrt(y)`, `1/sqrt(y)`, `log(y)`) took the
+  conjugate of such an entry to be itself: `singular_values([[sqrt(y),
+  1]])` was `sqrt(y + 1)`, not real for `y < -1`, and `svd([[1/sqrt(y),
+  1], [0, 1]])` did not give the matrix back at `y < 0`. They are refused
+  (`NotImplementedError`), as the documentation said.
+
 ### Changed (definite_integral defaults, decided 2027-01-01)
 
 - `definite_integral(..., series=True)`: when every method fails, the value
