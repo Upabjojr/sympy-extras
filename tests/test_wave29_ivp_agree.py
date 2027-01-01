@@ -111,7 +111,7 @@ def _dsolve_laplace(equation: Basic, f: AppliedUndef, ics: Optional[Ics] = None)
 
 def _solve_ode_system(equations: Sequence[Basic], functions: Optional[Sequence[AppliedUndef]] = None,
                       ics: Optional[Ics] = None) -> list[list[Eq]]:
-    found = _op('ode_systems', 'solve_ode_system', Tuple(*equations), NONE if functions is None else Tuple(*functions),
+    found = _op('systems', 'solve_ode_system', Tuple(*equations), NONE if functions is None else Tuple(*functions),
                 _flag(True), _pairs(ics))
     return [[_equation(s) for s in family.args] for family in found.args]
 
