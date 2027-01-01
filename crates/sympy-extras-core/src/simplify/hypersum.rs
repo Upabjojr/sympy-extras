@@ -298,18 +298,22 @@ fn build_theorems() -> PolyResult<Vec<Theorem>> {
         &[0, 1, 2],
         &[],
     )?;
-    // DLMF 16.4.6
-    put(
-        "Watson",
-        one.clone(),
-        &[&sa, &sb, &sc],
-        vec![a(), b(), c()],
-        vec![(a() + b() + 1) / 2, ex(2) * c()],
-        sqrt_of(pi()) * g(c() + half()) * g((a() + b() + 1) / 2) * g(c() + (ex(1) - a() - b()) / 2)
-            / (g((a() + 1) / 2) * g((b() + 1) / 2) * g(c() + (ex(1) - a()) / 2) * g(c() + (ex(1) - b()) / 2)),
-        &[0, 1, 2],
-        &[],
-    )?;
+    // DLMF 16.4.6, and again, b fixed by the lower parameter (a + b + 1)/2 (noon round, task SF): a function whose
+    // a + b is shifted by an odd integer from a point of the first lattice, 3F2(a, b, c; (a + b)/2 + 1, 2*c; 1), is
+    // in the second one (hyper((-7/6, 3/2, 9/4), (1/6, 9/2), 1), b + 1 from Watson's b = 1/2, stayed)
+    for pins in [[0, 1, 2], [0, 3, 2]] {
+        put(
+            "Watson",
+            one.clone(),
+            &[&sa, &sb, &sc],
+            vec![a(), b(), c()],
+            vec![(a() + b() + 1) / 2, ex(2) * c()],
+            sqrt_of(pi()) * g(c() + half()) * g((a() + b() + 1) / 2) * g(c() + (ex(1) - a() - b()) / 2)
+                / (g((a() + 1) / 2) * g((b() + 1) / 2) * g(c() + (ex(1) - a()) / 2) * g(c() + (ex(1) - b()) / 2)),
+            &pins,
+            &[],
+        )?;
+    }
     // DLMF 16.4.7
     put(
         "Whipple",

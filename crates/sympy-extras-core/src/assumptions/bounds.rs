@@ -360,7 +360,13 @@ impl Abstractor {
                 let Some(rhs) = self.expression(&f.args()[1])? else {
                     return Ok(None);
                 };
-                Ok(Some(crate::core::relational::evaluate_relation(*op, &lhs, &rhs)?))
+                match crate::core::relational::evaluate_relation(*op, &lhs, &rhs) {
+                    Ok(relation) => Ok(Some(relation)),
+                    // a side which stays not real, log(x) + I > 0 with t for log(x): no polynomial statement (the
+                    // comparison raised out of ask; noon round, task AX1)
+                    Err(raised) if crate::error::is_non_real_comparison(&raised) => Ok(None),
+                    Err(raised) => Err(raised),
+                }
             }
             Head::And | Head::Or | Head::Not | Head::Implies | Head::Equivalent | Head::Xor | Head::Ite => {
                 let mut parts: Vec<Basic> = Vec::new();

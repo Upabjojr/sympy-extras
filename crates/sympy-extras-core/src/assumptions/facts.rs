@@ -216,7 +216,14 @@ pub fn normalize_unbounded(f: &Basic, unbounded: &BTreeSet<Basic>) -> PolyResult
         return rebuilt(f, args);
     }
     if rel_op(f).is_some() {
-        if let Some(cleared) = cleared_denominator(f)? {
+        // (a bound at infinity keeps its denominators: 1/a < oo was cleared into a*(1 - oo*a) < 0, False under
+        // a > 0; noon round, task AX2)
+        let infinite_side: bool = f
+            .args()
+            .iter()
+            .any(|side| matches!(side.head(), Head::Infinity | Head::NegativeInfinity));
+        let cleared: Option<Basic> = if infinite_side { None } else { cleared_denominator(f)? };
+        if let Some(cleared) = cleared {
             return normalize_unbounded(&cleared, unbounded);
         }
         let canonical: Basic = crate::core::relational::canonical(f)?;

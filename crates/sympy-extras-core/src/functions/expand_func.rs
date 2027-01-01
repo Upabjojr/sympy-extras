@@ -572,10 +572,14 @@ fn spherical_rule(node: &Basic) -> PolyResult<Option<Basic>> {
 // PORTED FROM SYMPY: sympy/functions/special/zeta_functions.py:lerchphi._eval_expand_func
 pub(crate) fn lerchphi_rule(node: &Basic) -> PolyResult<Option<Basic>> {
     use crate::functions::combinatorial::factorials::binomial;
-    use crate::functions::special::zeta_functions::zeta;
+    use crate::functions::special::zeta_functions::{polylog_at_one, zeta};
     let (z, s, a) = (&node.args()[0], &node.args()[1], &node.args()[2]);
     if *z == one() {
-        return Ok(Some(zeta(s, Some(a))?));
+        // (not SymPy's zeta(s, a) for every s: the series converges at 1 for re(s) > 1 only, and the function is
+        // unbounded next to 1 for re(s) < 1: expand_func(lerchphi(1, 1/2, 1/3)) was zeta(1/2, 1/3))
+        return Ok(Some(
+            polylog_at_one(s, &zeta(s, Some(a))?)?.unwrap_or_else(|| node.clone()),
+        ));
     }
     if let Some(sv) = to_int(s).filter(|v| *v <= 0) {
         let t: Basic = crate::core::Dummy::new("t", &[]).0;

@@ -1278,11 +1278,18 @@ pub fn signs_multivariate(f: &Basic, symbols: &[Basic], facts: &super::facts::Fa
             return Ok(certified_sign(derivative)?.map(|s| signs_of(&[s])));
         }
         if inner.len() == 1 {
+            // a partial derivative of one variable is analysed exactly on the (possibly open) range of that variable
+            // in the box; otherwise on the box. (The bug: it was analysed on the domain of the variable, which the
+            // box only contains: the derivative of x**3 - 12*x, positive on -3 < x < -5/2 and 5/2 < x < 13/5, made
+            // the function increasing on the hull -3 < x < 13/5 of the two pieces, and x**3 - 12*x + y > 0 was True
+            // for 0 < y < 1/10 from its value 9 at x = -3; 1/x + y > 0 was True for x != 0 in -1 < x < 1.)
             let w: &Basic = &inner[0];
-            return match domain_of(w, facts)? {
-                Some(domain) => sign_on(derivative, w, &domain, 0),
-                None => Ok(None),
+            let (Some((_, (lo, hi))), Some((_, (left_open, right_open)))) =
+                (bx.iter().find(|(s, _)| s == w), openness.iter().find(|(s, _)| s == w))
+            else {
+                return Ok(None);
             };
+            return sign_on(derivative, w, &interval(lo, hi, *left_open, *right_open)?, 0);
         }
         super::intervals::signs_on_box(derivative, &bx, 120, true)
     };

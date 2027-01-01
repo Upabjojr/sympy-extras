@@ -541,6 +541,8 @@ pub fn gamma_facts(f: Function, args: &[Basic]) -> FactList {
             let a: &Facts = facts_of(x);
             let mut facts: FactList = FactList::new();
             facts.set(P::commutative, true);
+            // gamma has no zero (1/gamma is entire), and at its poles it is zoo
+            facts.set(P::zero, false);
             let nonpositive_integer: bool =
                 known(a, P::nonpositive) == Some(true) && known(a, P::integer) == Some(true);
             if nonpositive_integer || integer_valued(x).is_some_and(|v| v <= Int::ZERO) {
@@ -551,14 +553,22 @@ pub fn gamma_facts(f: Function, args: &[Basic]) -> FactList {
             if known(a, P::positive) == Some(true) {
                 facts.set(P::positive, true);
             } else if known(a, P::noninteger) == Some(true) {
-                if let Some(even) = crate::functions::elementary::integers::floor(x)
+                let even: Option<bool> = crate::functions::elementary::integers::floor(x)
                     .ok()
-                    .and_then(|fl| is(&fl, P::even))
-                {
-                    facts.set(P::positive, even);
-                    if known(a, P::negative) == Some(true) && known(a, P::finite) == Some(true) {
+                    .and_then(|fl| is(&fl, P::even));
+                // an even floor gives a positive value on both sides of 0, an odd one a negative value on the
+                // negative axis only (SymPy takes the parity for the sign: gamma(y + 1/2) of an odd y was not
+                // positive, gamma(3/2) is; noon round, task AX1)
+                if even == Some(true) {
+                    facts.set(P::positive, true);
+                    if known(a, P::finite) == Some(true) {
+                        facts.set(P::negative, false);
+                    }
+                } else if even == Some(false) && known(a, P::negative) == Some(true) {
+                    facts.set(P::positive, false);
+                    if known(a, P::finite) == Some(true) {
                         // (not SymPy's, which leaves is_negative open: gamma has no real zero)
-                        facts.set(P::negative, !even);
+                        facts.set(P::negative, true);
                     }
                 }
             }
@@ -998,7 +1008,7 @@ pub fn incomplete_conjugate(f: Function, e: &Basic) -> PolyResult<Option<Basic>>
 /// The facts (`_eval_facts`).
 pub fn incomplete_facts(f: Function, args: &[Basic]) -> FactList {
     use crate::core::logic::truth;
-    use crate::core::relational::{gt, le};
+    use crate::core::relational::{ge, gt, le};
     let mut facts: FactList = FactList::new();
     facts.set(Predicate::commutative, true);
     match f {
@@ -1022,7 +1032,11 @@ pub fn incomplete_facts(f: Function, args: &[Basic]) -> FactList {
             }
             let integral: bool = is_true(&y, Predicate::integer) || integer_value(&y).is_some();
             let below: bool = le(&y, &p1).ok().and_then(|r| truth(&r)) == Some(true);
-            if integral && below {
+            let pole_of_gamma: bool = is_true(x, Predicate::integer) && is_true(x, Predicate::nonpositive);
+            if pole_of_gamma || (integral && below && ge(p, &int(2)).ok().and_then(|r| truth(&r)) == Some(true)) {
+                // a pole: of the factor gamma(x), or for p >= 2 where the p consecutive integers 2*x + 1 - j,
+                // j = 1, ..., p, reach down to 2*x + 1 - p <= 0 and so take an even value <= 0 (not SymPy's
+                // False for p = 1 too: multigamma(-1/2, 1) is gamma(-1/2) = -2*sqrt(pi); noon round, task AX1)
                 facts.set(Predicate::real, false);
             } else if gt(&y, &p1).ok().and_then(|r| truth(&r)) == Some(true) || is_true(&y, Predicate::noninteger) {
                 facts.set(Predicate::real, true);
