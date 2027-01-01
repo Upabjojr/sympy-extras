@@ -335,7 +335,7 @@ fn primitive(e: &Basic) -> PolyResult<Basic> {
         return Ok(result);
     }
     for (f, k) in factor_list(e, &[])?.1 {
-        result = times(&result, &power(&f, k as i64)?)?;
+        result = times(&result, &pow(&f, &k)?)?;
     }
     Ok(result)
 }
@@ -1678,7 +1678,8 @@ fn same_points(first: &[Vec<Basic>], second: &[Vec<Basic>]) -> PolyResult<bool> 
     }
     fn among(p: &[Basic], points: &[Vec<Basic>], reversed: bool) -> PolyResult<bool> {
         for q in points {
-            if (if reversed { equal(q, p)? } else { equal(p, q)? }) {
+            let same: bool = if reversed { equal(q, p)? } else { equal(p, q)? };
+            if same {
                 return Ok(true);
             }
         }
