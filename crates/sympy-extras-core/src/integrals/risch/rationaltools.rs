@@ -1077,12 +1077,134 @@ fn roots_of(q: &Basic, t: &Basic) -> PolyResult<Option<Vec<(Basic, usize)>>> {
     Ok(Some(found))
 }
 
-fn roots_real_complex(q: &Basic, t: &Basic) -> PolyResult<Option<(Vec<(Basic, usize)>, Vec<((Basic, Basic), usize)>)>> {
+/// `as_real_imag` of a number, `re` and `im` of it when it has no such form.
+fn real_imag_parts(r: &Basic) -> PolyResult<(Basic, Basic)> {
+    use crate::functions::elementary::complexes::{as_real_imag, im, re};
+    Ok(match as_real_imag(r, true, None)? {
+        Some(parts) => parts,
+        None => (re(r)?, im(r)?),
+    })
+}
+
+/// The first of `r_im` and `-r_im` in the order of the expressions.
+fn first_sign(r_im: &Basic) -> R {
+    Ok(crate::core::sorting::ordered(vec![r_im.clone(), crate::core::mul::neg(r_im)?]).remove(0))
+}
+
+/// `entries[key] = k` in an insertion-ordered table.
+fn set_entry<K: PartialEq>(entries: &mut Vec<(K, usize)>, key: K, k: usize) {
+    match entries.iter().position(|(c, _)| *c == key) {
+        Some(i) => entries[i].1 = k,
+        None => entries.push((key, k)),
+    }
+}
+
+/// The digits of the values of the roots which pair the conjugates (`_PAIRING_DIGITS`).
+const PAIRING_DIGITS: i64 = 30;
+
+/// The roots `roots` of a polynomial with real coefficients whose conjugates are not
+/// found among them syntactically, split into those taken as real and the pairs `(r,
+/// conjugate of r, (re(r), im(r)))` found by their values.
+///
+/// The conjugate of a root of a real polynomial is a root, printed differently where it
+/// is written with radicals (the conjugate of `sqrt(5)/10 - sqrt(-1/20 - sqrt(5)/50)`,
+/// a root of `125*t**4 + 5*t + 1`, is `sqrt(5)/10 + sqrt(-1/20 - sqrt(5)/50)`, which
+/// `conjugate()` leaves as `sqrt(5)/10 - conjugate(sqrt(-1/20 - sqrt(5)/50))`): it is
+/// the root nearest to the conjugate of the value, all of them numbers and distinct. A
+/// root taken as real without its conjugate gave a complex logarithm whose
+/// antiderivative jumped on the real line where its argument has degree two or more in
+/// `x` (sympy/sympy#32193 RT1). A pair is formed when the values are reliable
+/// ([`crate::numeric::reliable_complex`]) and well apart, and the real and imaginary
+/// parts of the root are written without `I` and have the values of the parts of the
+/// root; other roots stay as they were, taken as real (their logarithms may jump: the
+/// parts of a root of a quartic whose resolvent cubic is a casus irreducibilis are
+/// written with complex cube roots, and Rioboo's conversion over such coefficients does
+/// not end in reasonable time) (`_paired_by_value`).
+fn paired_by_value(roots: &[Basic]) -> PolyResult<(Vec<Basic>, Vec<(Basic, Basic, (Basic, Basic))>)> {
+    if roots.len() < 2 || roots.iter().any(|r| !r.free_symbols().is_empty()) {
+        return Ok((roots.to_vec(), Vec::new()));
+    }
+    let values: Vec<Option<(f64, f64)>> = roots
+        .iter()
+        .map(|r| crate::numeric::reliable_complex(r, PAIRING_DIGITS, &[]))
+        .collect();
+    crate::timeout::check()?;
+    let known: Vec<(f64, f64)> = values.iter().flatten().copied().collect();
+    let distance = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+    let scale: f64 = known.iter().map(|z| z.0.hypot(z.1)).fold(1.0, f64::max);
+    // the values are good to about 15 digits (Python floats) and the
+    // roots are distinct: a conjugate is within the tolerance of exactly
+    // one root, every other root well outside it
+    let tolerance: f64 = 1e-12 * scale;
+    for (i, zi) in known.iter().enumerate() {
+        if known[i + 1..].iter().any(|zj| distance(*zi, *zj) <= 1e3 * tolerance) {
+            return Ok((roots.to_vec(), Vec::new()));
+        }
+    }
+    let mut reals: Vec<Basic> = Vec::new();
+    let mut pairs: Vec<(Basic, Basic, (Basic, Basic))> = Vec::new();
+    let mut done: Vec<bool> = vec![false; roots.len()];
+    for (i, r) in roots.iter().enumerate() {
+        if done[i] {
+            continue;
+        }
+        done[i] = true;
+        let Some(z) = values[i].filter(|z| z.1 != 0.0) else {
+            reals.push(r.clone());
+            continue;
+        };
+        let near: Vec<usize> = (0..roots.len())
+            .filter(|&j| !done[j] && values[j].is_some_and(|w| distance(w, (z.0, -z.1)) <= tolerance))
+            .collect();
+        let parts: Option<(Basic, Basic)> = if near.len() == 1 {
+            real_imaginary_parts(r, z, tolerance)?
+        } else {
+            None
+        };
+        match parts {
+            Some(parts) => {
+                done[near[0]] = true;
+                pairs.push((r.clone(), roots[near[0]].clone(), parts));
+            }
+            None => reals.push(r.clone()),
+        }
+    }
+    Ok((reals, pairs))
+}
+
+/// The real and imaginary parts of the number `r` of value `z`, written without `I`,
+/// with the values of the parts of `z`; `None` when they are not found so
+/// (`_real_imaginary_parts`).
+fn real_imaginary_parts(r: &Basic, z: (f64, f64), tolerance: f64) -> PolyResult<Option<(Basic, Basic)>> {
+    let (r_re, r_im) = real_imag_parts(r)?;
+    for (part, value) in [(&r_re, z.0), (&r_im, z.1)] {
+        if !part.free_symbols().is_empty() || part.has(&Basic::imaginary_unit()) {
+            return Ok(None);
+        }
+        let found = crate::numeric::reliable_complex(part, PAIRING_DIGITS, &[]);
+        crate::timeout::check()?;
+        if !found.is_some_and(|w| w.1 == 0.0 && (w.0 - value).abs() <= tolerance) {
+            return Ok(None);
+        }
+    }
+    Ok(Some((r_re, r_im)))
+}
+
+/// The roots of `q` separated into real ones and pairs `(re, im)` of conjugate complex
+/// ones; `None` when not all are found. The pairs are those which `conjugate()` finds,
+/// and with `by_value` those which the values of the roots find ([`paired_by_value`])
+/// (`_roots_real_complex`).
+fn roots_real_complex(
+    q: &Basic,
+    t: &Basic,
+    by_value: bool,
+) -> PolyResult<Option<(Vec<(Basic, usize)>, Vec<((Basic, Basic), usize)>)>> {
     let Some(rs) = roots_of(q, t)? else { return Ok(None) };
     let get = |r: &Basic| rs.iter().find(|(v, _)| v == r).map(|(_, k)| *k);
     let mut reals: Vec<(Basic, usize)> = Vec::new();
     let mut complexes: Vec<((Basic, Basic), usize)> = Vec::new();
     let mut remaining: Vec<Basic> = rs.iter().map(|(r, _)| r.clone()).collect();
+    let mut unpaired: Vec<Basic> = Vec::new();
     while let Some(r) = remaining.pop() {
         let r_c: Basic = crate::functions::elementary::complexes::conjugate(&r)?;
         if r != r_c && get(&r_c).is_some() {
@@ -1092,28 +1214,29 @@ fn roots_real_complex(q: &Basic, t: &Basic) -> PolyResult<Option<(Vec<(Basic, us
             if let Some(i) = remaining.iter().position(|v| *v == r_c) {
                 remaining.remove(i);
             }
-            let (r_re, r_im) = match crate::functions::elementary::complexes::as_real_imag(&r, true, None)? {
-                Some(parts) => parts,
-                None => (
-                    crate::functions::elementary::complexes::re(&r)?,
-                    crate::functions::elementary::complexes::im(&r)?,
-                ),
-            };
-            let first: Basic =
-                crate::core::sorting::ordered(vec![r_im.clone(), crate::core::mul::neg(&r_im)?]).remove(0);
-            let key = (r_re, first);
+            let (r_re, r_im) = real_imag_parts(&r)?;
             let k: usize = get(&r).expect("a root");
-            match complexes.iter().position(|(c, _)| *c == key) {
-                Some(i) => complexes[i].1 = k,
-                None => complexes.push((key, k)),
-            }
+            set_entry(&mut complexes, (r_re, first_sign(&r_im)?), k);
         } else {
-            let k: usize = get(&r).expect("a root");
-            match reals.iter().position(|(c, _)| *c == r) {
-                Some(i) => reals[i].1 = k,
-                None => reals.push((r, k)),
-            }
+            unpaired.push(r);
         }
+    }
+    let (paired_reals, pairs) = if by_value {
+        paired_by_value(&unpaired)?
+    } else {
+        (unpaired, Vec::new())
+    };
+    for r in paired_reals {
+        // without its conjugate the root is taken as real
+        let k: usize = get(&r).expect("a root");
+        set_entry(&mut reals, r, k);
+    }
+    for (r, r_c, (r_re, r_im)) in pairs {
+        if get(&r_c) != get(&r) {
+            return Err(value_error("conjugate roots of different multiplicities".to_string()));
+        }
+        let k: usize = get(&r).expect("a root");
+        set_entry(&mut complexes, (r_re, first_sign(&r_im)?), k);
     }
     Ok(Some((reals, complexes)))
 }
@@ -1122,7 +1245,17 @@ fn roots_real_complex(q: &Basic, t: &Basic) -> PolyResult<Option<(Vec<(Basic, us
 /// when the roots of `q` are not all found, and, with `complex_only`,
 /// when none comes in a conjugate pair (`log_to_real`).
 pub fn log_to_real(h: &Basic, q: &Basic, x: &Basic, t: &Basic, complex_only: bool) -> PolyResult<Option<Basic>> {
-    let Some((reals, complexes)) = roots_real_complex(q, t)? else {
+    // a logarithm of a linear polynomial x - c with c not real does not
+    // cross its cut for real x, one of a higher degree may: there the
+    // conjugate roots which conjugate() does not find are paired by their
+    // values, so that the arctangents are continuous on the real line
+    // (sympy/sympy#32193 RT1; a linear one keeps the shorter complex form)
+    let nonlinear: bool = match polynomial_coefficients(h, x) {
+        Ok(coefficients) => coefficients.len() > 2,
+        Err(PolyError::Value(_) | PolyError::Polys(..)) => true,
+        Err(e) => return Err(e),
+    };
+    let Some((reals, complexes)) = roots_real_complex(q, t, nonlinear)? else {
         return Ok(None);
     };
     if complex_only && complexes.is_empty() {

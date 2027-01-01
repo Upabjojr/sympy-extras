@@ -170,7 +170,11 @@ pub fn weak_normalizer(
     de: &DifferentialExtension,
 ) -> PolyResult<(TowerPoly, (TowerPoly, TowerPoly))> {
     let z: Basic = unique_dummy("z");
-    let (a, d) = (in_t(a, de)?, in_t(d, de)?);
+    // the residues and the square-free part below are those of f in lowest
+    // terms: a common factor of a and d (cancel_exp builds b + m*Dt/t
+    // without cancelling) would add spurious normal factors to d
+    // (sympy/sympy#32193 RD2)
+    let (a, d) = in_t(a, de)?.cancel(&in_t(d, de)?)?;
     let (dn, _ds) = splitfactor(&d, de, false)?;
     let g: TowerPoly = dn.gcd(&dn.diff(Some(&de.t))?)?;
     let d_sqf_part: TowerPoly = dn.quo(&g)?;
@@ -220,7 +224,11 @@ pub fn normal_denom(
     gd: &TowerPoly,
     de: &DifferentialExtension,
 ) -> PolyResult<(TowerPoly, (TowerPoly, TowerPoly), (TowerPoly, TowerPoly), TowerPoly)> {
-    let (fa, fd, ga, gd) = (in_t(fa, de)?, in_t(fd, de)?, in_t(ga, de)?, in_t(gd, de)?);
+    // dn and en are the normal parts of the denominators of f and g in
+    // lowest terms: a common factor of fd and fa makes gcd(dn, en) too large
+    // and the bound h too small (sympy/sympy#32193 RD2)
+    let (fa, fd) = in_t(fa, de)?.cancel(&in_t(fd, de)?)?;
+    let (ga, gd) = in_t(ga, de)?.cancel(&in_t(gd, de)?)?;
     let (dn, _ds) = splitfactor(&fd, de, false)?;
     let (en, _es) = splitfactor(&gd, de, false)?;
     let p: TowerPoly = dn.gcd(&en)?;
@@ -555,12 +563,19 @@ pub fn no_cancel_b_small(b: &TowerPoly, c: &TowerPoly, n: Degree, de: &Different
     let t: Basic = de.t.clone();
     while !c.is_zero() {
         crate::timeout::check()?;
+        // A term p*t**j of q with j > 0 contributes the leading term
+        // j*lc(Dt)*p*t**(j + deg(Dt) - 1) to Dq + b*q, of degree at least
+        // deg(Dt); so deg(c) < deg(Dt) - 1 means that the rest of q lies in
+        // k (m == 0), not that there is no solution, which Bronstein's
+        // m == deg(c) - deg(Dt) + 1 < 0 would say for n > 0
+        // (sympy/sympy#32193 RD6: Dq + q == 1 with Dt == t**2 + 1)
         let m: i64 = if n == 0 {
             0
         } else {
-            c.degree(Some(&t)) - de.d.degree(Some(&t)) + 1
+            (c.degree(Some(&t)) - de.d.degree(Some(&t)) + 1).max(0)
         };
         if !(0 <= m && m <= n) {
+            // n < 0 or m > n
             return Err(non_elementary("m is not between 0 and n in no_cancel_b_small()."));
         }
         let p: TowerPoly = if m > 0 {

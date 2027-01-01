@@ -65,7 +65,7 @@
 use super::expression::ex;
 use super::meijerint::*;
 use crate::core::assumptions::{is_number, Predicate};
-use crate::core::basic::{Basic, Function, Head, RelOp};
+use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{is, polynomial_like, PolynomialKind};
 use crate::error::PolyResult;
 use crate::functions::elementary::piecewise::has_piecewise;
@@ -1067,7 +1067,7 @@ fn transform(f: &Basic, t: &Basic, w: &Basic, kernel: &dyn Fn(&Basic) -> R, fact
     };
     let condition: Basic = subs(&cond, &wp, &abs_(w)?)?;
     if parity < 0 && subs(&result, w, &zero())? != zero() {
-        let origin: Basic = crate::core::relational::rel(RelOp::Eq, w, &zero());
+        let origin: Basic = eq(w, &zero())?;
         result = piecewise(&[(zero(), origin), (result, true_())])?;
     }
     Ok(Some((result, condition)))

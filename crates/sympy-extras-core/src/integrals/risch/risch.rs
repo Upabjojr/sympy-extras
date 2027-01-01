@@ -259,6 +259,9 @@ pub struct DifferentialExtension {
     pub fd: TowerPoly,
     pub Tfuncs: Vec<TFunc>,
     pub backsubs: Vec<(Basic, Basic)>,
+    /// The branch constants `log(a**b) - b*log(a)` among the back substitutions
+    /// (`rewrite_logs`).
+    pub power_branches: Vec<Basic>,
     pub sincos_args: Vec<Basic>,
     /// The arguments of the hyperbolic functions (`sinh`, `cosh`, `tanh`,
     /// `coth`, `sech`, `csch`) that were rewritten through exponentials to
@@ -350,6 +353,7 @@ impl DifferentialExtension {
             fd: TowerPoly::one(x),
             Tfuncs: Vec::new(),
             backsubs: Vec::new(),
+            power_branches: Vec::new(),
             sincos_args: Vec::new(),
             hyperbolic_args: Vec::new(),
             exts: Vec::new(),
@@ -455,6 +459,14 @@ impl DifferentialExtension {
                     exp_new_extension = Some(true);
                     continue;
                 }
+            } else {
+                // the exponentials were not looked at in this pass (the
+                // logarithms come first and gave a new extension): they may
+                // still give one, so the flag of an earlier pass must not end
+                // the tower (with handle_first='log', exp(log(exp(x) + 1)**2)
+                // raised NotImplementedError, sympy/sympy#32193 RD5; SymPy's
+                // DifferentialExtension has the same stale flag)
+                exp_new_extension = Some(true);
             }
             if handle_first == "log" || exp_new_extension == Some(false) {
                 log_new_extension = de.log_part(&logs)?;
@@ -508,6 +520,7 @@ impl DifferentialExtension {
             fd: fd.unwrap_or_else(|| TowerPoly::one(&top)),
             Tfuncs: Vec::new(),
             backsubs: Vec::new(),
+            power_branches: Vec::new(),
             sincos_args: Vec::new(),
             hyperbolic_args: Vec::new(),
             exts,
@@ -923,8 +936,25 @@ impl DifferentialExtension {
             let lbase: Basic = log(&a.args()[0])?;
             logs.push(lbase.clone());
             let new: Basic = mul(&[a.args()[1].clone(), lbase])?;
-            self.newf = xrep(&self.newf, &[(i.clone(), new.clone())])?;
-            self.backsubs.push((new, i));
+            if exact_log_of_power(&a.args()[1]) {
+                self.newf = xrep(&self.newf, &[(i.clone(), new.clone())])?;
+                self.backsubs.push((new, i));
+                continue;
+            }
+            // log(a**b) == b*log(a) + 2*pi*I*k with k an integer which is
+            // locally constant (sympy/sympy#32193 RR4: the rewrite without
+            // it was wrong for negative x in log(x)*log(x**(3/2))): an opaque
+            // constant in its place, restored exactly on backsubstitution
+            // (through the functions of x, as in log_part), where the
+            // products in which it occurs are expanded
+            // (substitute_back) so that the answer is written in log(a**b)
+            let branch: Basic = unique_dummy("log_power_branch");
+            let concrete: Vec<(Basic, Basic)> = self.concrete()?;
+            let difference: Basic = add(&[i.clone(), mul(&[int(-1), new.clone()])?])?;
+            let difference: Basic = subs_seq(&subs_seq(&difference, &concrete)?, &self.backsubs)?;
+            self.backsubs.push((branch.clone(), difference));
+            self.power_branches.push(branch.clone());
+            self.newf = xrep(&self.newf, &[(i, add(&[new, branch])?)])?;
         }
         let mut unique: Vec<Basic> = Vec::new();
         for l in logs {
@@ -1321,6 +1351,8 @@ impl DifferentialExtension {
         self.extargs = Vec::new();
         self.ts = 0;
         self.backsubs = Vec::new();
+        // the branch constants log(a**b) - b*log(a) among them (rewrite_logs)
+        self.power_branches = Vec::new();
         self.Tfuncs = Vec::new();
         self.newf = self.f.clone();
     }
@@ -1369,6 +1401,17 @@ impl DifferentialExtension {
         Ok(())
     }
 
+    /// Move to the level `level` (between -1 and `-len(self.T)`) (`set_level`).
+    pub fn set_level(&mut self, level: i64) -> PolyResult<()> {
+        while self.level < level {
+            self.increment_level()?;
+        }
+        while self.level > level {
+            self.decrement_level()?;
+        }
+        Ok(())
+    }
+
     /// The derivation of the `i`-th generator as an element of the field.
     pub fn derivation_of(&self, i: usize) -> PolyResult<RationalFunction> {
         self.D[i].as_element()
@@ -1378,6 +1421,66 @@ impl DifferentialExtension {
     pub fn backsubstitutions(&self) -> PolyResult<Vec<(Basic, Basic)>> {
         self.concrete()
     }
+
+    /// `e` with the substitutions `backsubs` made in sequence; the terms with a branch
+    /// constant `log(a**b) - b*log(a)` of `rewrite_logs` have their products expanded,
+    /// when that makes the expression shorter, so that the `b*log(a)` of its value
+    /// cancels against the other terms and the answer is written in the logarithm of
+    /// the integrand: the integral of `log(x**(3/2))**2` is `x*log(x**(3/2))**2 -
+    /// 3*x*log(x**(3/2)) + 9*x/2` (`substitute_back`).
+    pub fn substitute_back(&self, e: &Basic) -> R {
+        let mut e: Basic = e.clone();
+        for (old, new) in &self.backsubs {
+            let rule: [(Basic, Basic); 1] = [(old.clone(), new.clone())];
+            let plain: Basic = subs_seq(&e, &rule)?;
+            if !(self.power_branches.contains(old) && e.has(old)) {
+                e = plain;
+                continue;
+            }
+            let mut terms: Vec<Basic> = Vec::new();
+            for term in crate::core::expr::terms_of(&e) {
+                terms.push(if term.has(old) {
+                    expand_products(&subs_seq(&term, &rule)?)?
+                } else {
+                    term
+                });
+            }
+            let expanded: Basic = add(&terms)?;
+            e = if ops(&expanded)? <= ops(&plain)? { expanded } else { plain };
+        }
+        Ok(e)
+    }
+}
+
+/// Whether `log(a**b) == b*log(a)` for every `a` where both sides are defined: for a
+/// rational `b` with `-1 < b <= 1` (`a**b` is `exp(b*log(a))` and `b*arg(a)` stays in
+/// `(-pi, pi]`), not for `log(x**(3/2))` at `x == -1` (`_exact_log_of_power`).
+fn exact_log_of_power(b: &Basic) -> bool {
+    b.as_rational().is_some_and(|r| {
+        let one: Rat = Rat::from(Int::from(1));
+        -one.clone() < *r && *r <= one
+    })
+}
+
+/// `e` with its products and positive integer powers of sums distributed, without
+/// entering the arguments of functions (`_expand_products`).
+fn expand_products(e: &Basic) -> R {
+    let mut hints = crate::core::function::Hints::DEFAULT;
+    hints.power_base = false;
+    hints.power_exp = false;
+    hints.log = false;
+    let parts = || e.args().iter().map(expand_products).collect::<PolyResult<Vec<Basic>>>();
+    if e.is_add() {
+        return add(&parts()?);
+    }
+    if e.is_mul() {
+        return crate::core::function::expand_with(&mul(&parts()?)?, false, hints);
+    }
+    if e.is_pow() && e.args()[1].as_rational().is_some_and(|n| n.is_int() && *n > Rat::from(Int::from(1))) {
+        let power: Basic = pw(&expand_products(&e.args()[0])?, &e.args()[1])?;
+        return crate::core::function::expand_with(&power, false, hints);
+    }
+    Ok(e.clone())
 }
 
 /// `e.as_independent(*T, as_Add=True)`: the terms free of the generators
@@ -3343,6 +3446,15 @@ impl DifferentialExtension {
 
 /// `risch_integrate`: the antiderivative, with a `NonElementaryIntegral`
 /// for the part proved not elementary.
+///
+/// `extension`, a [`DifferentialExtension`] of `f` built by the caller, is used instead
+/// of a new one (a copy of it: the caller's stays at its level).
+///
+/// A logarithm of a power, `log(a**b)`, is `b*log(a) + c` in the tower with `c` a
+/// constant which is locally constant (`2*pi*I` times an integer), restored exactly in
+/// the answer, except for a rational `-1 < b <= 1` where `log(a**b) == b*log(a)`
+/// (`docs/conventions.md`, "The logarithm of a power in the Risch algorithm"): the
+/// verdict "nonelementary" is then the one for the regions where `c != 0`.
 pub fn risch_integrate(
     f: &Basic,
     x: &Basic,
@@ -3899,7 +4011,7 @@ fn tower_answer(
         // monomial is the monomial itself)
         result = subs_seq(&result, &de.backsubstitutions()?)?;
     }
-    result = de.restore_hyperbolic(&de.restore_sincos(&subs_seq(&result, &de.backsubs)?, true)?, true)?;
+    result = de.restore_hyperbolic(&de.restore_sincos(&de.substitute_back(&result)?, true)?, true)?;
     let mut rest: Basic = if kept.is_empty() { Basic::zero() } else { add(kept)? };
     if matches!(i.head(), Head::NonElementaryIntegral) {
         rest = add(&[rest, i.args()[0].clone()])?;
@@ -3920,7 +4032,7 @@ fn tower_answer(
         // Nothing was integrated, so i is f itself: show it as the user wrote it
         return Ok((result, non_elementary_integral(f, x)?));
     }
-    let function: Basic = de.restore_hyperbolic(&de.restore_sincos(&subs_seq(&rest, &de.backsubs)?, false)?, false)?;
+    let function: Basic = de.restore_hyperbolic(&de.restore_sincos(&de.substitute_back(&rest)?, false)?, false)?;
     Ok((result, non_elementary_integral(&function, x)?))
 }
 
