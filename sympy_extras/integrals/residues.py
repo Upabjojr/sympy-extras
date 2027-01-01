@@ -82,6 +82,13 @@ under which the contour integral equals the real integral:
    pole is a positive factor times a real kernel, and each case of the
    signs of the kernels has its own residues in the upper half plane.
 
+9. **Fourier integrals whose poles change half plane**
+   (:func:`crossing_oscillatory_integral`, gaps round, task IC): 7. and 8.
+   combined, ``x*sin(a*x)/(x**2 - b**2)`` over `(0, \\infty)` for complex
+   `b` off the real line and real `a`; the isolated values of the
+   parameters (a frequency which makes the integrand vanish, two poles
+   which meet) get cases of their own.
+
 The logarithmic family of 3. with an integer power uses the keyhole with
 `L(z)^{n + 1}` rather than the derivative of the power formula: the two
 edges give `-\\sum_{j \\le n} \\binom{n+1}{j} (2\\pi i)^{n+1-j} I_j = 2\\pi i
@@ -203,7 +210,8 @@ from .conditions import ConditionalValue, plain_symbols, sample_values, with_sym
 
 __all__ = ['residue_integral', 'rational_function', 'poles', 'real_line_integral',
            'fourier_integral', 'keyhole_integral', 'period_integral', 'partial_period_integral',
-           'finite_rational_integral', 'oscillatory_integral', 'crossing_poles_integral']
+           'finite_rational_integral', 'oscillatory_integral', 'crossing_poles_integral',
+           'crossing_oscillatory_integral']
 
 #: the trigonometric functions (SymPy's ``TrigonometricFunction``)
 _TRIGONOMETRIC: Final[tuple[type, ...]] = (Sin, Cos, Tan, Cot, Sec, Csc)
@@ -4121,19 +4129,8 @@ def _spectrum_value(spectrum: dict[Expr, Expr], fraction: _Fraction, signs: dict
         s = locator.imaginary_sign(pole)
         if s is None:
             return None
-        if s == 0:
-            # the integrand regular at the real pole: g(x) = sum_k P_k(x)
-            # exp(I*k*x) vanishes there to the order of the pole
-            for j in range(pole.multiplicity):
-                terms: list[Expr] = []
-                for k, numerator in numerators.items():
-                    derivative = numerator
-                    for i in range(j + 1):
-                        terms.append(mul(binomial(Integer(j), Integer(i)), derivative.eval(pole.point),
-                                         pow(mul(I, k), Integer(j - i)), exp(mul(I, k, pole.point))))
-                        derivative = derivative.diff()
-                if not _vanishes(add(*terms)):
-                    return None
+        if s == 0 and not _regular_at(numerators, pole):
+            return None
         placed.append((pole, s))
     z = _fresh('z')
     total: Expr = S.Zero
@@ -4152,6 +4149,23 @@ def _spectrum_value(spectrum: dict[Expr, Expr], fraction: _Fraction, signs: dict
                 part = add(part, value)
         total = add(total, part if direction >= 0 else mul(Integer(-1), part))
     return mul(Integer(2), pi, I, total)
+
+
+def _regular_at(numerators: dict[Expr, _Polynomial], pole: _Pole) -> bool:
+    """Whether the integrand ``sum_k P_k(x) exp(I*k*x)/Q(x)`` is regular
+    at the real pole: ``g(x) = sum_k P_k(x) exp(I*k*x)`` vanishes there to
+    the order of the pole."""
+    for j in range(pole.multiplicity):
+        terms: list[Expr] = []
+        for k, numerator in numerators.items():
+            derivative = numerator
+            for i in range(j + 1):
+                terms.append(mul(binomial(Integer(j), Integer(i)), derivative.eval(pole.point),
+                                 pow(mul(I, k), Integer(j - i)), exp(mul(I, k, pole.point))))
+                derivative = derivative.diff()
+        if not _vanishes(add(*terms)):
+            return False
+    return True
 
 
 def oscillatory_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
@@ -4214,7 +4228,12 @@ def oscillatory_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     found = _oscillation(e, x)
     if found is None or not found[2]:
         return None
-    return _oscillatory(e, x, lower == 0, assumptions, 0)
+    value = _oscillatory(e, x, lower == 0, assumptions, 0)
+    if value is None:
+        # poles which change half plane with the parameters (gaps round,
+        # task IC)
+        value = crossing_oscillatory_integral(e, x, lower, upper, assumptions)
+    return value
 
 
 def _oscillatory(e: Expr, x: Symbol, half: bool, assumptions: Assumptions,
@@ -4705,6 +4724,402 @@ def crossing_poles_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     if len(cases) == 1 or all(value == cases[0][0] for value, _ in cases[1:]):
         return ConditionalValue(cases[0][0], covered)
     return ConditionalValue(piecewise(*cases), covered)
+
+
+# ---------------------------------------------------------------------------
+# 9.: oscillatory integrals whose poles change half plane with the parameters
+# (gaps round, task IC)
+
+class _PlacedPole:
+    """A pole with the sign ``s`` and the kernel ``index`` of its imaginary
+    part, ``Im(point) = s * kernel * (a positive factor)``; ``index`` -1
+    for a pole whose half plane is fixed (the kernel ``1``)."""
+
+    __slots__ = ('pole', 'sign', 'index')
+
+    def __init__(self, pole: _Pole, sign: int, index: int) -> None:
+        self.pole: Final[_Pole] = pole
+        self.sign: Final[int] = sign
+        self.index: Final[int] = index
+
+    def side(self, choice: Sequence[int]) -> int:
+        """The sign of the imaginary part in the case ``choice`` of the
+        signs of the kernels."""
+        return self.sign * (1 if self.index < 0 else choice[self.index])
+
+
+def _crossing_placements(fraction: _Fraction, angles: _Angles,
+                         assumptions: Assumptions) -> Optional[tuple[_Fraction, list[_PlacedPole], list[Expr]]]:
+    """The rational function with the trigonometric functions of the
+    parameters written through ``angles``, its poles placed by the
+    kernels of their imaginary parts (:func:`_imaginary_kernel`; the sign
+    ``0`` for a pole on the real line for every value of the parameters),
+    and the kernels; ``None`` when a kernel is not found, or there are no
+    kernels or too many."""
+    converted = rational_function(_replace(fraction.as_expr(), angles.forward), fraction.x)
+    if converted is None:
+        return None
+    found = _split_poles(converted.denominator)
+    if found is None:
+        return None
+    kernels: list[Expr] = []
+    placed: list[_PlacedPole] = []
+    for pole in found:
+        kernel = _imaginary_kernel(pole.point, angles, assumptions)
+        if kernel is None:
+            return None
+        s, kappa = kernel
+        if s == 0 or kappa == 1:
+            # a pole on the real line for every value of the parameters
+            # (the integrand must be regular there), or one whose half
+            # plane is fixed
+            placed.append(_PlacedPole(pole, s, -1))
+            continue
+        index = next((i for i, k in enumerate(kernels) if k == kappa), None)
+        if index is None:
+            kernels.append(kappa)
+            index = len(kernels) - 1
+        placed.append(_PlacedPole(pole, s, index))
+    if not kernels or len(kernels) > _MAX_KERNELS:
+        return None
+    return converted, placed, kernels
+
+
+def _crossing_spectrum_value(spectrum: dict[Expr, Expr], fraction: _Fraction, placed: Sequence[_PlacedPole],
+                             choice: Sequence[int], signs: dict[Expr, int]) -> Optional[Expr]:
+    """``Integral(R(x) sum_k c_k exp(I*k*x), (x, -oo, oo))`` in the case
+    ``choice`` of the signs of the kernels: each frequency closed in its
+    own half plane (Jordan's lemma, the upper one for ``k >= 0``), the
+    poles on the real line for every value of the parameters passed
+    above, as in :func:`_spectrum_value`; ``None`` when a term does not
+    decay, the integrand is singular at such a pole, or a residue is not
+    found."""
+    x = fraction.x
+    denominator = fraction.denominator
+    numerators: dict[Expr, _Polynomial] = {}
+    for k, c in spectrum.items():
+        numerator = _Polynomial.from_expr(expand(mul(c, fraction.numerator.as_expr())), x)
+        if numerator is None:
+            return None
+        if numerator.is_zero:
+            continue
+        excess = denominator.degree() - numerator.degree()
+        if excess < 1 or (k == 0 and excess < 2):
+            return None
+        numerators[k] = numerator
+    for placed_pole in placed:
+        # a real pole: the integrand regular there, and the path indented
+        # above it, so that it counts for the negative frequencies only
+        if placed_pole.sign == 0 and not _regular_at(numerators, placed_pole.pole):
+            return None
+    z = _fresh('z')
+    total: Expr = S.Zero
+    for k, numerator in numerators.items():
+        direction = signs[k]
+        if direction == 0 and k != 0:
+            return None
+        term = _Fraction(numerator, denominator, x)
+        factor = exp(mul(I, k, z))
+        part: Expr = S.Zero
+        for placed_pole in placed:
+            side = placed_pole.side(choice)
+            if (direction >= 0 and side > 0) or (direction < 0 and side <= 0):
+                value = _residue(term, placed_pole.pole, factor, z)
+                if value is None or _is_bad(value):
+                    return None
+                part = add(part, value)
+        total = add(total, part if direction >= 0 else mul(Integer(-1), part))
+    return mul(Integer(2), pi, I, total)
+
+
+def _zero_frequency_spectrum(spectrum: dict[Expr, Expr], undecided: Sequence[Expr], choice: Sequence[int],
+                             fraction: _Fraction) -> Optional[dict[Expr, Expr]]:
+    """The spectrum in a case where some undecided frequencies are zero:
+    each solved for its first parameter and substituted, the equal
+    frequencies merged; ``None`` when that parameter is in the rational
+    function too."""
+    rule: dict[Basic, Basic] = {}
+    for normal, direction in zip(undecided, choice):
+        if direction != 0:
+            continue
+        found = _linear_form(normal)
+        if found is None or not found[1]:
+            return None
+        s = found[1][0][0]
+        if fraction.as_expr().has(s):
+            return None
+        rule[s] = expand(add(s, mul(Integer(-1), normal)))
+    merged: dict[Expr, Expr] = {}
+    for k, c in spectrum.items():
+        key = expand(_replace(k, rule))
+        merged[key] = add(merged.get(key, S.Zero), _replace(c, rule))
+    return {k: c for k, c in merged.items() if expand(c) != 0}
+
+
+def _crossing_case(spectrum: dict[Expr, Expr], converted: _Fraction, placed: Sequence[_PlacedPole],
+                   kernel_choice: Sequence[int], undecided: Sequence[Expr], choice: Sequence[int],
+                   signs: dict[Expr, int], facts: list[Boolean]) -> Optional[Expr]:
+    """The value in the case ``kernel_choice`` of the kernels and ``choice``
+    of the undecided frequencies."""
+    current = spectrum
+    if 0 in choice:
+        zeroed = _zero_frequency_spectrum(spectrum, undecided, choice, converted)
+        if zeroed is None:
+            return None
+        current = zeroed
+    case_signs: dict[Expr, int] = {}
+    for k in current:
+        if k in signs:
+            case_signs[k] = signs[k]
+            continue
+        if k.free_symbols and all(d != 0 for d in choice):
+            c, normal = _monic(k)
+            if normal in undecided:
+                direction = choice[list(undecided).index(normal)]
+                case_signs[k] = direction if c.is_positive else -direction
+                continue
+        decided = _frequency_sign(k, facts)
+        if decided is None:
+            return None
+        case_signs[k] = decided
+    return _crossing_spectrum_value(current, converted, placed, kernel_choice, case_signs)
+
+
+def crossing_oscillatory_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
+                                  assumptions: Assumptions = None) -> Optional[ConditionalValue]:
+    """``Integral(R(x) * g(x), (x, -oo, oo))`` for ``g`` as in
+    :func:`oscillatory_integral` (products of ``exp(I*k*x + c)``,
+    ``sin(k*x + c)``, ``cos(k*x + c)``) and a rational ``R`` whose poles
+    change half plane with the parameters, which may be complex; over
+    ``(0, oo)`` for an even integrand.
+
+    The two methods combined: the frequencies of undecided sign split
+    into cases (their parameters must be real, the condition
+    ``element(s, Reals)``: a frequency with a nonzero imaginary part makes
+    the integrand grow exponentially at one end), and the imaginary part
+    of each pole is a positive factor times a real kernel
+    (:func:`crossing_poles_integral`), whose signs give further cases
+    (``None`` when the assumptions decide them all: no pole changes half
+    plane, the case of :func:`oscillatory_integral`). In
+    each case no pole is real and each frequency is closed in its own
+    half plane by Jordan's lemma ([Ahlfors]_, 4.5.3): ``2*pi*I`` times the
+    residues of ``R(z)*exp(I*k*z)`` in the upper half plane for ``k > 0``,
+    ``-2*pi*I`` times those in the lower one for ``k < 0``. The cases
+    cover every value of the parameters where the integral converges
+    absolutely or by Dirichlet's test, except the values where a kernel
+    vanishes: a pole is real there, and the integral diverges unless the
+    integrand is regular at it (``x*sin(a*x)/(x**2 - b**2)`` at real ``b``
+    with ``sin(a*b) = 0``); those values are left out of the condition
+    (the principal value of ``definite_integral(..., principal_value=True)``
+    covers the real poles). The isolated values of the parameters come
+    first, as cases of their own: a frequency whose zero makes the
+    integrand vanish (``Eq(a, 0)``), and the values at which two poles meet
+    (``Eq(b, 0)``), computed there (:func:`_isolated_cases`).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols, oo
+    >>> from sympy_extras.functions import cos, sin
+    >>> from sympy_extras.integrals.residues import crossing_oscillatory_integral
+    >>> x, a, b = symbols('x a b')
+    >>> crossing_oscillatory_integral(x*sin(a*x)/(x**2 - b**2), x, 0, oo)
+    ConditionalValue(Piecewise((0, Eq(a, 0)), (pi*sign(a)/2, Contains(a, Reals) & Eq(b, 0)), (pi*exp(I*b*Abs(a))*sign(a)/2, Contains(a, Reals) & (im(b) > 0)), (pi*exp(-I*b*Abs(a))*sign(a)/2, Contains(a, Reals) & (im(b) < 0))), Eq(a, 0) | (Contains(a, Reals) & Eq(b, 0)) | (Contains(a, Reals) & (im(b) > 0)) | (Contains(a, Reals) & (im(b) < 0)))
+    >>> crossing_oscillatory_integral(cos(2*x)/(x**2 + b**2), x, -oo, oo)
+    ConditionalValue(Piecewise((pi*exp(-2*b)/b, re(b) > 0), (-pi*exp(2*b)/b, re(b) < 0)), (re(b) > 0) | (re(b) < 0))
+    """
+    e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
+    half = lower == 0 and upper == oo
+    if not half and not (lower == S.NegativeInfinity and upper == oo):
+        return None
+    if isinstance(e, Add):
+        together_ = attempt(lambda: together(e), _budget(), native=True)
+        if together_ is None:
+            return None
+        e = together_
+    found = _oscillation(e, x)
+    if found is None or not found[2]:
+        return None
+    spectrum, r, _ = found
+    fraction = rational_function(r, x)
+    if fraction is None or not any(c.free_symbols for c in fraction.denominator.coefficients):
+        return None
+    if not spectrum:
+        return ConditionalValue(S.Zero)
+    reality = _reality(spectrum, assumptions)
+    if reality is None:
+        return None
+    if half and not _even_spectrum(spectrum, fraction):
+        return None
+    facts = _with_facts(assumptions, reality)
+    angles = _Angles.of(fraction.numerator.coefficients + fraction.denominator.coefficients)
+    if angles is None:
+        return None
+    placements = _crossing_placements(fraction, angles, facts)
+    if placements is None:
+        return None
+    converted, placed, kernels = placements
+    signs: dict[Expr, int] = {}
+    undecided: list[Expr] = []
+    for k in spectrum:
+        direction = _frequency_sign(k, facts)
+        if direction is not None:
+            signs[k] = direction
+            continue
+        if not k.free_symbols:
+            return None
+        _, normal = _monic(k)
+        if normal not in undecided:
+            undecided.append(normal)
+    if len(undecided) > _MAX_FREQUENCY_SPLITS:
+        return None
+    choices: list[tuple[tuple[int, ...], list[Boolean], Boolean]] = []
+    for kernel_choice in itertools.product((1, -1), repeat=len(kernels)):
+        kernel_conditions = [gt(k, 0) if c > 0 else lt(k, 0) for k, c in zip(kernels, kernel_choice)]
+        kernel_condition = and_(*kernel_conditions)
+        if isinstance(kernel_condition, BooleanFalse) or ask(kernel_condition, facts) is False:
+            continue
+        choices.append((kernel_choice, kernel_conditions, kernel_condition))
+    if len(choices) < 2:
+        # no pole changes half plane under the assumptions: the case of
+        # oscillatory_integral
+        return None
+    cases: list[tuple[Expr, Boolean]] = []
+    for kernel_choice, kernel_conditions, kernel_condition in choices:
+        kernel_facts = _with_facts(facts, kernel_conditions)
+        frequency_cases: list[tuple[Expr, Boolean]] = []
+        for choice in itertools.product((1, -1, 0), repeat=len(undecided)):
+            conditions = [_frequency_condition(normal, direction) for normal, direction in zip(undecided, choice)]
+            condition = and_(*reality, *conditions)
+            if isinstance(condition, BooleanFalse):
+                continue
+            case_facts = _with_facts(kernel_facts, conditions)
+            value = _crossing_case(spectrum, converted, placed, kernel_choice, undecided, choice, signs, case_facts)
+            if value is None:
+                if undecided and 0 in choice:
+                    continue
+                return None
+            if half:
+                value = mul(value, S.Half)
+            current = value
+            cancelled = attempt(lambda: cancel(current), _budget(), native=True)
+            tidied = _angle_value(value if cancelled is None else cancelled, angles, case_facts)
+            frequency_cases.append((tidied, _pruned(condition, assumptions)))
+        if not frequency_cases:
+            continue
+        joined = _joined_cases(frequency_cases, undecided, reality, kernel_facts)
+        branches = joined.cases()
+        for value, condition in [(joined.value, joined.condition)] if branches is None else branches:
+            cases.append((value, and_(condition, kernel_condition)))
+    if not cases:
+        return None
+    isolated = _isolated_cases(e, x, lower, upper, fraction, undecided, cases, assumptions)
+    if isolated is None:
+        return None
+    cases = isolated
+    if len(cases) == 1:
+        return ConditionalValue(cases[0][0], cases[0][1])
+    return ConditionalValue(piecewise(*cases), or_(*[c for _, c in cases]))
+
+
+_MAX_ISOLATED: Final = 6
+
+
+def _single_root(k: Expr) -> Optional[tuple[Symbol, Expr]]:
+    """``(s, v)`` when ``k == c*(s - v)`` for a parameter ``s`` and
+    numbers ``c != 0`` and ``v``."""
+    symbols = sorted(k.free_symbols, key=lambda t: str(t))
+    if len(symbols) != 1 or not isinstance(symbols[0], Symbol):
+        return None
+    s = symbols[0]
+    slope = expand(k.diff(s))
+    offset = expand(add(k, mul(Integer(-1), slope, s)))
+    if slope.free_symbols or offset.free_symbols or slope == 0:
+        return None
+    return s, mul(Integer(-1), offset, pow(slope, Integer(-1)))
+
+
+def _merging_values(fraction: _Fraction, x: Symbol) -> Optional[list[tuple[Symbol, Expr]]]:
+    """The values of a parameter alone at which two poles of the
+    fraction meet: the roots of the factors of one parameter of the
+    discriminant of its squarefree denominator; ``None`` when there are
+    too many, or a root is not found exactly."""
+    denominator = fraction.denominator.as_expr()
+    factors = attempt(lambda: sqf_list(denominator, x), _budget(), native=True)
+    if factors is None:
+        return None
+    found: list[tuple[Symbol, Expr]] = []
+    for factor_, _ in factors[1]:
+        if Poly(factor_, x).degree() < 2:
+            continue
+        current = factor_
+        d = attempt(lambda: discriminant(current, x), _budget(), native=True)
+        if d is None:
+            return None
+        listed = attempt(lambda: factor_list(d), _budget(), native=True)
+        if listed is None:
+            return None
+        for part, _ in listed[1]:
+            symbols = sorted(part.free_symbols, key=lambda t: str(t))
+            if len(symbols) != 1 or not isinstance(symbols[0], Symbol):
+                continue
+            s = symbols[0]
+            values = roots(part, s)
+            if not isinstance(values, dict) or sum(values.values()) != Poly(part, s).degree():
+                return None
+            for v in values:
+                if (s, v) not in found:
+                    found.append((s, v))
+    if len(found) > _MAX_ISOLATED:
+        return None
+    return found
+
+
+def _isolated_cases(e: Expr, x: Symbol, lower: Expr, upper: Expr, fraction: _Fraction, undecided: list[Expr],
+                    cases: list[tuple[Expr, Boolean]],
+                    assumptions: Assumptions) -> Optional[list[tuple[Expr, Boolean]]]:
+    """The cases of :func:`crossing_oscillatory_integral` with those of
+    the isolated values of the parameters first: a frequency ``c*(s -
+    v)`` whose value ``s = v`` makes the integrand vanish (``0`` for every
+    value of the others), and the values of a parameter at which two poles
+    meet (the discriminant of the denominator), the integral there by
+    :func:`oscillatory_integral` of the integrand at that value. Where such
+    a value is not found and the generic value divides by zero at it, the
+    value is left out of the conditions of those cases (``Ne``)."""
+    first: list[tuple[Expr, Boolean]] = []
+    kept = list(cases)
+    for normal in undecided:
+        root = _single_root(normal)
+        if root is None:
+            continue
+        s, v = root
+        at = _replace(e, {s: v})
+        if at == 0:
+            first.append((S.Zero, eq(s, v)))
+    merging = _merging_values(fraction, x)
+    if merging is None:
+        return None
+    for s, v in merging:
+        merged = _replace(e, {s: v})
+        found = attempt(lambda: oscillatory_integral(merged, x, lower, upper, assumptions), _budget(), native=True)
+        if found is not None:
+            branches = found.cases()
+            for value, condition in [(found.value, found.condition)] if branches is None else branches:
+                first.append((value, and_(eq(s, v), condition)))
+            continue
+        kept = [(value, condition if _covers_regularly(value, condition, s, v) else and_(condition, ne(s, v)))
+                for value, condition in kept]
+    return first + kept
+
+
+def _covers_regularly(value: Expr, condition: Boolean, s: Symbol, v: Expr) -> bool:
+    """Whether the case ``(value, condition)`` may stand at ``s = v``:
+    the condition does not hold there, or the value does not divide by
+    zero there."""
+    at = to_boolean(condition._xreplace_evaluated({s: v}))
+    if isinstance(at, BooleanFalse):
+        return True
+    return not _replace(value, {s: v}).has(S.NaN, S.ComplexInfinity)
 
 
 def residue_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,

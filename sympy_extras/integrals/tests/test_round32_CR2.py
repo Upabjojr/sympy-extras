@@ -188,9 +188,13 @@ def test_sine_over_half_line(av: Rational, bv: Rational) -> None:
 
 
 def test_sine_over_half_line_without_assumptions() -> None:
-    # complex a and b: the sine grows, or the poles leave the real line;
-    # nothing is decided, and nothing is returned
-    assert cauchy_principal_value(x*sin(a*x)/(x**2 - b**2), x, S.Zero, oo) is None
+    # complex a and b: the sine grows, or the poles leave the real line.
+    # Since the gaps round (task IC) the cases: a and b real (the
+    # principal value), b off the real line (the integral itself); see
+    # integrals/tests/test_gaps_IC.py for the values
+    found = cauchy_principal_value(x*sin(a*x)/(x**2 - b**2), x, S.Zero, oo)
+    assert found is not None and isinstance(found.value, Piecewise)
+    assert found.value.subs({a: Integer(2), b: Integer(1)}) == pi*cos(2)/2
 
 
 def test_sign_cases_of_a_frequency() -> None:

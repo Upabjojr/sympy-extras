@@ -218,6 +218,38 @@ Group A (integrals):
   balanced elements of totally real fields only through a neighbouring
   point of the grid (a point was dropped when `|last| > limit + 1`, while
   its elements reach `last - spread`): the test is now exact.
+### Added (gaps round, task IC)
+
+- `crossing_oscillatory_integral` (`integrals/residues.py`): Fourier
+  integrals `R(x)*exp(I*k*x)` (sines, cosines) over the line, and over
+  `(0, oo)` for even integrands, whose poles change half plane with complex
+  parameters. `x*sin(a*x)/(x**2 - b**2)` over `(0, oo)` is
+  `pi*exp(I*b*Abs(a))*sign(a)/2` for real `a` and `im(b) > 0` (its
+  conjugate form for `im(b) < 0`), with the isolated values `a == 0` and
+  `b == 0` as cases; it was refused unless `a` and `b` were real, where
+  the integral diverges. The same for `cos(a*x)/(x**2 - b**2)`,
+  `cos(a*x)/(b**4 - x**4)`, `exp(I*a*x)/(x**2 - b**2)`: cases by the signs
+  of the real or imaginary parts of the poles, the values at which two
+  poles meet computed there. `oscillatory_integral` falls back on it.
+  `definite_integral` needs a hook in `conditional_integral` to reach it
+  before the singularities of the range are split (not done here).
+- `fourier_principal_value` and `cauchy_principal_value` with parameters
+  not known to be real: the real case (the principal value) and the cases
+  off the real line (the integral itself) in one `Piecewise`.
+- `keyhole_principal_value` (`integrals/principalvalues.py`): the
+  principal value of `x**s*R(x)` over `(0, oo)` with simple poles on the
+  positive axis, by the indented keyhole: `x**s/(1 - x)` is `pi/tan(pi*s)`
+  for `-1 < re(s) < 0`; the integer exponents where the formula divides by
+  zero are cases of their own. `cauchy_principal_value` uses it.
+- `real_parts_form` (`integrals/risch/rationaltools.py`): the logarithmic
+  part of a real rational integral whose roots have no real parts in
+  radicals (the resolvent of a casus irreducibilis, or roots not found in
+  radicals) is written with real logarithms and arctangents over the real
+  parts of the roots as `CRootOf` (Rioboo's pairing over `QQ(u, v)`, then
+  reduced modulo the minimal polynomial of `u`). The antiderivative of
+  `(-x**4 - 2*x**2)/(x**8 - 8*x**6 - x**5 + 25*x**4 + 2*x**3 - 32*x**2 +
+  16)` (SymPy #32193, group B) jumped by 5.37 on the real line; it is real
+  and continuous now. `ratint` and `log_to_real` use it.
 
 ### Fixed (SymPy #32180, group A)
 
