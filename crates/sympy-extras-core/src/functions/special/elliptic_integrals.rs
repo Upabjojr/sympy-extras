@@ -1136,47 +1136,14 @@ fn third_kind_value(n: &Complex, phi: Option<&Complex>, m: &Complex, wp: usize) 
     Some(&(&first + &second) + &period)
 }
 
-// WAVE29: owned by base (functions/confirmed.rs)
-/// The value of `compute(wp)` right to `prec` bits: evaluated at the working
-/// precision `prec` plus `extra` bits, then at twice the precision until two
-/// values agree, each part to the working precision relative to itself (a part
-/// below the rounding error of the modulus at the higher precision is taken for
-/// zero). `None` when no two values agree (`confirmed`).
+/// The value of `compute(wp)` confirmed at a higher precision
+/// ([`crate::functions::confirmed::confirmed`]), rounded to `prec` bits.
 pub(super) fn confirmed(compute: &dyn Fn(usize) -> Option<Complex>, prec: usize, extra: usize) -> Option<Complex> {
-    use crate::integrals::quadrature::{log10_abs, log2_size};
-    /// The bits, under the precision of the evaluation, below which a part of a value, relative to its modulus, is
-    /// the rounding error of a part which is zero.
-    const NOISE: f64 = 16.0;
-    /// The most evaluations after the first.
-    const DOUBLINGS: usize = 5;
-    let size = |x: &Real| -> f64 { log10_abs(x) * std::f64::consts::LOG2_10 };
-    let cleaned = |z: &Complex, wp: usize| -> (Real, Real) {
-        let pair: (Real, Real) = parts(z);
-        let floor: f64 = log2_size(&pair) + NOISE - wp as f64;
-        let part = |x: Real| -> Real {
-            if size(&x) > floor {
-                x
-            } else {
-                zero_real(wp)
-            }
-        };
-        (part(pair.0), part(pair.1))
-    };
-    let agree = |x: &Real, y: &Real| -> bool { x == y || size(&(x - y)) <= size(y) - prec as f64 };
-    let mut wp: usize = prec + extra;
-    let mut previous: (Real, Real) = cleaned(&compute(wp)?, wp);
-    for _ in 0..DOUBLINGS {
-        wp *= 2;
-        let value: (Real, Real) = cleaned(&compute(wp)?, wp);
-        if agree(&previous.0, &value.0) && agree(&previous.1, &value.1) {
-            return Some(complex(
-                value.0.with_precision(prec).value(),
-                value.1.with_precision(prec).value(),
-            ));
-        }
-        previous = value;
-    }
-    None
+    let (re, im) = parts(&crate::functions::confirmed::confirmed(prec, extra, compute)?);
+    Some(complex(
+        re.with_precision(prec).value(),
+        im.with_precision(prec).value(),
+    ))
 }
 
 /// The value (`numeric`).

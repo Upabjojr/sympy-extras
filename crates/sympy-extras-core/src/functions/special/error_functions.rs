@@ -632,20 +632,6 @@ pub fn inverse_next_to_an_end(e: &Basic, prec: usize) -> Option<Complex> {
 /// (`_FRESNEL_EXPONENT_BITS`).
 const LARGEST_SIZE: f64 = 32768.0;
 
-// WAVE29: owned by base (functions/confirmed.rs)
-/// Record for the evaluation that the value being computed has lost `bits`
-/// bits with respect to the precision of its arguments, as a sum of two terms
-/// `2**bits` times larger than it would: the arguments are evaluated again at
-/// a precision raised by as many bits (`record_lost_bits`).
-fn record_lost_bits(bits: i64, prec: usize) {
-    if bits <= 0 {
-        return;
-    }
-    let wp: usize = prec.max(53);
-    let big: Complex = complex_real(real_int(&(Int::ONE << bits as usize), wp), wp);
-    crate::core::evalf::record_cancellation(&[big.clone(), -big], &c_int(1, wp), wp);
-}
-
 /// `erfc(z) = exp(-z**2)/(z*sqrt(pi))*(1 - 1/(2*z**2) + ...)` of a large `z`
 /// with `re(z) >= 0`, `None` where the series does not reach `wp` bits (the
 /// bug: the Taylor series alone gave no value beyond 60, and the quadrature
@@ -1450,7 +1436,7 @@ pub fn integral_value(f: Function, values: &[Complex], prec: usize) -> Option<Co
             // EC8)
             let bits: f64 = crate::functions::special::hyper::log2_size(z);
             if bits > 2.0 && bits <= LARGEST_SIZE {
-                record_lost_bits(2 * (bits.floor() as i64 + 1) + 2, prec);
+                crate::functions::confirmed::record_lost_bits(2 * (bits.floor() as i64 + 1) + 2);
             }
             if let Some(v) = fresnel_large(f == Function::FresnelS, z, wp) {
                 return Some(finish(&v, prec, real));
