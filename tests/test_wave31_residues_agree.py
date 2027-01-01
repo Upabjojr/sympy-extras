@@ -20,7 +20,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean
-from sympy_extras.core.relational import gt, lt
+from sympy_extras.core.relational import gt
 from sympy_extras.functions import atan, cos, dirac_delta, exp, exp_polar, heaviside, meijerg, sin
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.integrals.conditions import ConditionalValue
