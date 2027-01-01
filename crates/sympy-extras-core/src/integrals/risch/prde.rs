@@ -622,7 +622,7 @@ impl Generators {
         let constants: Vec<Vec<RationalFunction>> = relation_nullspace(above, m)?;
         let rhs: Vec<TowerPoly> = constants
             .iter()
-            .map(|c| combination(c, q, t))
+            .map(|c| polynomial_combination(c, q, t))
             .collect::<PolyResult<_>>()?;
         Ok(Generators {
             m,
@@ -657,7 +657,7 @@ impl Generators {
             let entry = |j: usize| -> RationalFunction { row.get(&j).cloned().unwrap_or_else(zero) };
             let e: Vec<RationalFunction> = (0..s).map(entry).collect();
             let d: Vec<RationalFunction> = (s..s + h.len()).map(entry).collect();
-            let q: TowerPoly = combination(&d, h, &self.t)?;
+            let q: TowerPoly = polynomial_combination(&d, h, &self.t)?;
             let mut c: Vec<RationalFunction> = vec![zero(); self.m];
             for (ej, cj) in e.iter().zip(&self.constants) {
                 if !ej.is_zero() {
@@ -668,7 +668,7 @@ impl Generators {
                         .collect::<PolyResult<_>>()?;
                 }
             }
-            let solution: TowerPoly = combination(&e, &self.solutions, &self.t)?.add(&q)?;
+            let solution: TowerPoly = polynomial_combination(&e, &self.solutions, &self.t)?.add(&q)?;
             if solution.is_zero() && c.iter().all(|a| a.is_zero()) {
                 // no solution (the zero element of padded())
                 continue;
@@ -690,7 +690,9 @@ impl Generators {
             }
             constants.push(c);
             solutions.push(solution);
-            rhs.push(combination(&e, &self.rhs, &self.t)?.sub(&combination(&d, images, &self.t)?)?);
+            rhs.push(
+                polynomial_combination(&e, &self.rhs, &self.t)?.sub(&polynomial_combination(&d, images, &self.t)?)?,
+            );
         }
         Ok(Generators {
             m: self.m,
@@ -723,7 +725,7 @@ impl Generators {
 }
 
 /// `Sum(coefficients[j]*polys[j])` (`_combination`).
-fn combination(coefficients: &[RationalFunction], polys: &[TowerPoly], t: &Basic) -> PolyResult<TowerPoly> {
+fn polynomial_combination(coefficients: &[RationalFunction], polys: &[TowerPoly], t: &Basic) -> PolyResult<TowerPoly> {
     let mut total: TowerPoly = TowerPoly::zero(t);
     for (c, p) in coefficients.iter().zip(polys) {
         if !c.is_zero() && !p.is_zero() {
@@ -887,12 +889,14 @@ pub fn prde_cancel_tan(
     }
     let qnew: Vec<TowerPoly> = w
         .iter()
-        .map(|wk| combination(&wk[..m], &quotients, &t)?.add(&combination(&wk[m..], &residuals, &t)?))
+        .map(|wk| {
+            polynomial_combination(&wk[..m], &quotients, &t)?.add(&polynomial_combination(&wk[m..], &residuals, &t)?)
+        })
         .collect::<PolyResult<_>>()?;
     let (h2, m2) = prde_cancel_tan(&b0, &qnew, n - 2, de)?;
     let mut h: Vec<TowerPoly> = w
         .iter()
-        .map(|wk| combination(&wk[m..], &rp, &t))
+        .map(|wk| polynomial_combination(&wk[m..], &rp, &t))
         .collect::<PolyResult<_>>()?;
     for hh in &h2 {
         h.push(p.mul(hh)?);

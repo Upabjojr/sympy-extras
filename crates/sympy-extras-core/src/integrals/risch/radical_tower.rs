@@ -1873,7 +1873,7 @@ impl Logarithms {
                 let argument: Basic = add(&[w.clone(), g.clone()])?;
                 found.push(mul(&[back(&alternating.div(&index)?, de)?, log(&argument)?])?);
             }
-            for k in 1..(np + 1) / 2 {
+            for k in 1..np.div_ceil(2) {
                 crate::timeout::check()?;
                 let (a, b) = trigonometric_coefficients(cs, *np, k, de)?;
                 let theta: Basic = angle(k, *np)?;
@@ -1957,7 +1957,7 @@ fn trigonometric_coefficients(
     cosines.retain(|_, c| !c.is_zero());
     sines.retain(|_, c| !c.is_zero());
     let h: usize = index_gcd(k, np);
-    let full: bool = (1..(np + 1) / 2)
+    let full: bool = (1..np.div_ceil(2))
         .filter(|m| index_gcd(*m, np) == h)
         .eq(cosines.keys().copied());
     let one_value: Option<RationalFunction> = cosines
