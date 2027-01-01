@@ -1,7 +1,9 @@
 //! Port of `sympy_extras/functions`: the function classes on the core.
 
 pub mod aseries;
+pub mod asymptotic_rules;
 pub mod combinatorial;
+pub mod confirmed;
 pub mod elementary;
 pub mod expand_func;
 pub mod leading_terms;

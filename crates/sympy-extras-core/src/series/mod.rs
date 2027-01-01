@@ -2,6 +2,8 @@
 
 pub mod approximants;
 pub mod branchcuts;
+pub mod discreteasymptotic;
+pub mod eulermaclaurin;
 pub mod formal;
 pub mod fourier;
 pub mod fouriercoefficients;
@@ -16,4 +18,5 @@ pub mod sequenceclasses;
 pub mod sequencenumbers;
 pub mod sequences;
 pub mod series_class;
+pub mod singularityanalysis;
 pub mod stirling;

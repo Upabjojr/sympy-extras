@@ -1,9 +1,12 @@
 //! Port of `sympy_extras/functions/special`.
 
 pub mod bessel;
+pub mod bessel_asymptotics;
 pub mod beta_functions;
 pub mod bsplines;
+pub mod confluent_asymptotics;
 pub mod delta_functions;
+pub mod elliptic_asymptotics;
 pub mod elliptic_integrals;
 pub mod error_functions;
 pub mod foxh;
