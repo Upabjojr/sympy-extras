@@ -202,10 +202,11 @@ def _periodic_roots(solutions: Set, f: Expr, parameter: Symbol, value: Expr, per
             assert number is not None and abs(number.imag) < 1e-12, (solutions, value, element)
             residual = reliable_complex(as_expr(f.subs(x, element)) - value, 20)
             assert residual is not None and abs(residual) < 1e-9, (solutions, value, element)
-            if integer == 0:
-                reduced = number.real % period
-                if not any(min(abs(reduced - other), period - abs(reduced - other)) < 1e-9 for other in residues):
-                    residues.append(reduced)
+            # (at every integer: a family may be finer than the period, pi*k for 2*pi*k and 2*pi*k + pi since the
+            # noon round, task ST)
+            reduced = number.real % period
+            if not any(min(abs(reduced - other), period - abs(reduced - other)) < 1e-9 for other in residues):
+                residues.append(reduced)
     return len(residues)
 
 

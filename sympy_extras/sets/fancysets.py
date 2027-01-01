@@ -5,7 +5,20 @@ and from 0), the integers, the rationals and the complex numbers
 Ported from SymPy's ``sympy.sets.fancysets``, as far as the memberships
 go: each set is a singleton which decides the membership of an
 expression from its assumptions (``contains(2, Integers)`` is ``True``,
-``contains(x, Integers)`` stays unevaluated).
+``contains(x, Integers)`` stays unevaluated), and of a number from its
+value too. The named sets are ordered (``Naturals`` is a subset of
+``Integers``, ...) as SymPy orders them.
+
+The images of sets (:class:`ImageSet`, :func:`image_set`) are written
+by the variables and the image of their function. The images ``p*k + q``
+of the integers (the families, with parameters in ``p`` and ``q``), the
+lattices ``a*m + b*n + c`` and the polynomial images of the integers have
+their memberships (conditions where they are not decided), and the
+families their intersections, unions and complements, which SymPy does
+not have but for the intersection of two families (by its Diophantine
+solver; the linear equation is solved here by the extended Euclidean
+algorithm): see "Images of the integers, lattices and condition sets" in
+``docs/conventions.md``.
 
 Examples
 ========
@@ -24,26 +37,31 @@ Examples
 # see sympy_extras/LICENSE-SymPy.
 # Changes: typed; the singletons, their memberships and the relations
 # of Naturals, Naturals0 and Integers, and ImageSet
-# without its rules of membership and iteration (no ranges); the
-# function of an ImageSet is its variables and its image (a tuple of
-# expressions for a function with tuple values); Complexes decides by
-# is_complex instead of the real and imaginary parts of a
-# CartesianComplexRegion.
+# without SymPy's rules of membership and iteration (no ranges; the
+# memberships, intersections, unions and complements of the images of the
+# integers are original code); the function of an ImageSet is its
+# variables and its image (a tuple of expressions for a function with
+# tuple values); Complexes decides by is_complex instead of the real and
+# imaginary parts of a CartesianComplexRegion.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+import math
+from fractions import Fraction
+from functools import lru_cache
 from typing import Final, Iterable, Mapping, Optional, Sequence, Union as TUnion
 
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
-from sympy_extras.core.fuzzy import fuzzy_or
-from sympy_extras.core.logic import Boolean, false, true
-from sympy_extras.core.numbers import Integer, NegativeInfinity, oo
+from sympy_extras.core.fuzzy import fuzzy_and, fuzzy_or
+from sympy_extras.core.logic import Boolean, and_, false, or_, true
+from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, oo
 from sympy_extras.core.sorting import ClassKey
-from sympy_extras.core.symbol import Symbol
+from sympy_extras.core.symbol import Dummy, Symbol
 
-from .sets import Set, SetLike
+from .sets import (EmptySet, EmptySetClass, FiniteSet, Intersection, Interval, Set, SetLike, finite_set, interval,
+                   intersection, union)
 
 #: the signature of the function of an image set: a symbol, or a tuple of
 #: signatures which unpacks a tuple (SymPy's ``Lambda(((x, y),), x)``
@@ -112,6 +130,20 @@ class _NamedSet(Set):
         # a tuple is not a number
         return false
 
+    def _eval_is_subset(self, other: Set) -> Optional[bool]:
+        """The inclusions of the named sets (SymPy's, through its
+        ``Range``: ``Naturals`` is a subset of ``Integers``, the
+        ``Integers`` of the ``Rationals``, ...), and of the integers in an
+        image ``step*k + offset`` of them (:func:`_family_subset`)."""
+        mine, theirs = _rank(self), _rank(other)
+        if mine is not None and theirs is not None:
+            return mine <= theirs
+        if isinstance(self, IntegersClass):
+            f, g = _family(self), _family(other)
+            if f is not None and g is not None:
+                return _family_subset(f, g)
+        return None
+
 
 # PORTED FROM SYMPY: sympy/sets/fancysets.py:Naturals
 class NaturalsClass(_NamedSet):
@@ -122,9 +154,10 @@ class NaturalsClass(_NamedSet):
     set_name = 'Naturals'
 
     def _contains(self, other: Expr) -> Optional[Boolean]:
-        if other.is_positive and other.is_integer:
+        integer = _integer_truth(other)
+        if other.is_positive and integer:
             return true
-        if other.is_integer is False or other.is_positive is False:
+        if integer is False or other.is_positive is False:
             return false
         return None
 
@@ -157,9 +190,10 @@ class Naturals0Class(_NamedSet):
     set_name = 'Naturals0'
 
     def _contains(self, other: Expr) -> Optional[Boolean]:
-        if other.is_integer and other.is_nonnegative:
+        integer = _integer_truth(other)
+        if integer and other.is_nonnegative:
             return true
-        if other.is_integer is False or other.is_nonnegative is False:
+        if integer is False or other.is_nonnegative is False:
             return false
         return None
 
@@ -183,13 +217,25 @@ class IntegersClass(_NamedSet):
     set_name = 'Integers'
 
     def _contains(self, other: Expr) -> Optional[Boolean]:
-        return _tfn(other.is_integer)
+        # (a number is decided by its value too, as the ends of the intervals are: log(3)/log(2) was left
+        # undecided, and so was log(3) in the image log(2)*k of the integers)
+        return _tfn(_integer_truth(other))
 
     def _inf(self) -> Expr:
         return NegativeInfinity()
 
     def _sup(self) -> Expr:
         return oo
+
+    def _complement(self, other: Set) -> Optional[Set]:
+        """``other - Integers`` for an image of the integers
+        (:func:`_families_complement`)."""
+        f, g = _family(self), _family(other)
+        if f is not None and g is not None:
+            found = _families_complement(g, f, other)
+            if found is not None:
+                return found
+        return Set._complement(self, other)
 
     # PORTED FROM SYMPY: sympy/sets/fancysets.py:Integers.as_relational
     def as_relational(self, x: Expr) -> Boolean:
@@ -341,34 +387,137 @@ class ImageSet(Set):
     @property
     def is_empty(self) -> Optional[bool]:
         # the image of an empty set (whether the image of other sets is
-        # empty is not decided: the function may be undefined on them)
-        return True if fuzzy_or(s.is_empty for s in self._base_sets) is True else None
+        # empty is not decided: the function may be undefined on them, but
+        # a linear function with finite coefficients is defined everywhere)
+        empty = fuzzy_or(s.is_empty for s in self._base_sets)
+        if empty is True:
+            return True
+        if empty is False and isinstance(self._image, Expr) \
+                and _linear_parts(self._image, self.variables) is not None:
+            return False
+        return None
+
+    @property
+    def is_finite_set(self) -> Optional[bool]:
+        """Whether the image is finite: the image of a finite set is, the
+        image of an infinite set under a linear function with a coefficient
+        which vanishes at no value of the parameters is not (that of one
+        variable on an infinite base set; ``None`` otherwise)."""
+        if self.is_empty is True or fuzzy_and(s.is_finite_set for s in self._base_sets) is True:
+            return True
+        if len(self._base_sets) == 1 and self._base_sets[0].is_finite_set is False \
+                and isinstance(self._image, Expr):
+            parts = _linear_parts(self._image, self.variables)
+            if parts is not None and _nonzero(parts[0][0]) is True:
+                return False
+        return None
 
     def _contains(self, other: Expr) -> Optional[Boolean]:
+        """SymPy solves the equation of the image: not ported, but for an
+        image ``p*k + q`` of one set (``k`` in it is ``(other - q)/p``, with
+        the case ``p = 0`` where ``p`` may vanish), a polynomial image of
+        the integers, the natural numbers or the rationals with rational
+        coefficients at a number (its rational roots), and a lattice
+        ``a*m + b*n + c`` of the integers with numbers ``a``, ``b`` linearly
+        independent over the reals (the coordinates of ``other - c``):
+        conditions on the parameters and on ``other`` where they are not
+        decided (0 and pi/2 in the families ``pi*k`` and ``2*pi*k + pi/2``
+        were left undecided, and so were all the memberships with a
+        symbol).
+
+        >>> from sympy_extras.core import I, Symbol, pi
+        >>> from sympy_extras.sets import Integers, contains, image_set
+        >>> k, m, n, a, x = Symbol('k'), Symbol('m'), Symbol('n'), Symbol('a'), Symbol('x')
+        >>> contains(x, image_set(k, 2*pi*k, Integers)), contains(4, image_set(k, k**2, Integers))
+        (Contains(x/(2*pi), Integers), True)
+        >>> contains(3, image_set(k, a*k + 1, Integers)), contains(1, image_set(k, a*k + 1, Integers))
+        (Ne(a, 0) & Contains(2/a, Integers), True)
+        >>> contains(1 + 2*I, image_set((m, n), m + n*I, Integers, Integers))
+        True
+        """
         # nothing is in the image of an empty set (the bug in SymPy: 3 was
         # in ImageSet(Lambda((x, y), x), Integers, EmptySet), whose
         # variable y does not occur in the image; sympy/sympy#32183 TI5)
         if self.is_empty:
             return false
-        # SymPy solves the equation of the image: not ported, but for an
-        # image p*k + q of one set with numbers p != 0 and q, where the
-        # equation is linear: (other - q)/p in the set (0 and pi/2 in the
-        # families pi*k and 2*pi*k + pi/2 were left undecided)
-        variables = self.variables
-        if len(variables) != 1 or len(self._base_sets) != 1 or not isinstance(self._image, Expr) \
-                or not other.is_number or other.free_symbols:
-            return None
-        k = variables[0]
         image = self._image
-        q = as_expr(image._xreplace_evaluated({k: Integer(0)}))
-        p = as_expr(image._xreplace_evaluated({k: Integer(1)})) - q
-        if not (p.is_number and q.is_number) or p.is_zero is not False \
-                or (image - (p*k + q)).expand() != 0:
+        if not isinstance(image, Expr):
             return None
-        from sympy_extras.polys.polytools import cancel
-        from .sets import contains
-        found = contains(cancel((other - q)/p), self._base_sets[0])
-        return found if found is true or found is false else None
+        variables = self.variables
+        if len(variables) == 1 and len(self._base_sets) == 1:
+            k, base = variables[0], self._base_sets[0]
+            parts = _linear_parts(image, (k,))
+            if parts is not None and parts[0][0] != Integer(0):
+                return _family_member(other, parts[0][0], parts[1], base)
+            return _polynomial_member(other, image, k, base)
+        if len(variables) >= 2 and all(s == Integers for s in self._base_sets):
+            reduced = _reduced_lattice(self._variables, image, self._base_sets)
+            if reduced is not None:
+                return reduced.contains(other)
+            return _lattice_member(other, image, variables)
+        return None
+
+    def as_relational(self, x: Expr) -> Boolean:
+        """The condition that ``x`` is an element, for an image ``p*k + q``
+        of one set with ``p`` nonzero at every value of the parameters: the
+        relation of ``(x - q)/p`` in the base set (``NotImplementedError``
+        for another image, as in SymPy).
+
+        >>> from sympy_extras.core import Symbol, pi
+        >>> from sympy_extras.sets import Integers, image_set, interval
+        >>> k, x = Symbol('k'), Symbol('x')
+        >>> image_set(k, pi*k + 1, interval(0, 1)).as_relational(x)
+        (0 <= (x - 1)/pi) & ((x - 1)/pi <= 1)
+        """
+        if len(self.variables) == 1 and len(self._base_sets) == 1 and isinstance(self._image, Expr):
+            parts = _linear_parts(self._image, self.variables)
+            if parts is not None and _nonzero(parts[0][0]) is True:
+                (p,), q = parts
+                return self._base_sets[0].as_relational((x - q)/p)
+        raise NotImplementedError('%s.as_relational' % type(self).__name__)
+
+    def _eval_is_subset(self, other: Set) -> Optional[bool]:
+        """The inclusions of the images ``step*k + offset`` of the integers
+        in each other and in the named sets (:func:`_family_subset`)."""
+        f = _family(self)
+        if f is None:
+            return None
+        g = _family(other)
+        if g is not None:
+            return _family_subset(f, g)
+        if _rank(other) == _COMPLEXES_RANK:
+            return True
+        if isinstance(other, Interval) or _rank(other) is not None:
+            # (an infinite family is unbounded, and has at most one real element if it is not real)
+            real = _family_real(self, f)
+            if real is None or _nonzero(f.step) is not True:
+                return None
+            if real is not self:
+                return False
+            if isinstance(other, Interval) and other._is_whole_line():
+                return True
+            if isinstance(other, Interval) or isinstance(other, (NaturalsClass, Naturals0Class)):
+                return False
+        return None
+
+    def _complement(self, other: Set) -> Optional[Set]:
+        """``other - self``: for two images of the integers, ``other`` when
+        they are disjoint, the other residues of the finer one when ``self``
+        is part of ``other`` (at most :data:`_MAX_RESIDUES` of them), the
+        complement of their common points when they are finitely many.
+
+        >>> from sympy_extras.core import Symbol, pi
+        >>> from sympy_extras.sets import Integers, complement, image_set
+        >>> k = Symbol('k')
+        >>> complement(Integers, image_set(k, 2*k, Integers)), complement(image_set(k, pi*k, Integers), image_set(k, 2*pi*k, Integers))
+        (ImageSet(Lambda(k, 2*k + 1), Integers), ImageSet(Lambda(k, 2*pi*k + pi), Integers))
+        """
+        f, g = _family(self), _family(other)
+        if f is not None and g is not None:
+            found = _families_complement(g, f, other)
+            if found is not None:
+                return found
+        return Set._complement(self, other)
 
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         # the images are expressions or tuples of them
@@ -531,6 +680,11 @@ def image_set(variables: Signature, image: TUnion[Basic, ExprLike, tuple[ExprLik
     ``ImageSet(Lambda((x, y), x), A, B)`` unevaluated, and took the
     projection ``Lambda(((x, y),), x)`` for the identity: the image of
     ``{1, 2} x {5, 6}`` was the product itself, sympy/sympy#32183 TA3).
+    Not SymPy's either: a linear image ``a*m + b*n + ... + c`` of the
+    integers in several variables whose coefficients are rational
+    multiples of fewer numbers is written with one variable for each
+    (:func:`_reduced_lattice`: ``2*m + 3*n`` is ``Integers``, ``2*pi*m +
+    3*pi*n`` is ``pi*m``); SymPy leaves it as it is.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.sets import Integers, Naturals, finite_set, image_set, interval, product_set
@@ -586,6 +740,9 @@ def _image_set(variables: Tuple, image: Basic, *base_sets: Set) -> Set:
             return base_sets[position]
         if any(s.is_empty is True for s in base_sets):
             return EmptySet
+    lattice = _reduced_lattice(variables, image, base_sets)
+    if lattice is not None:
+        return lattice
     if len(base_sets) == 1 and isinstance(variables.args[0], Symbol) and isinstance(image, Expr):
         monotone = _monotone_image(variables.args[0], image, base_sets[0])
         if monotone is not None:
@@ -656,3 +813,837 @@ def _bound_values(signature: Tuple, point: Tuple) -> dict[Basic, Basic]:
         else:
             raise TypeError('the variables of an ImageSet are symbols or tuples of them, got %s' % (signature,))
     return rule
+
+
+# ---------------------------------------------------------------------------
+# The images step*k + offset of the integers (the families), the lattices of
+# several variables and the relations of the named sets. Not SymPy's but
+# where marked: SymPy meets two images of the integers by solving the
+# Diophantine equation of their values (diophantine), which is solved here
+# by the extended Euclidean algorithm for the linear ones, and has no rule
+# for the unions and the complements of images.
+
+
+#: the most points of an image listed for its part in a bounded interval (as
+#: :data:`sympy_extras.solvers.inequalities_integers.MAX_LISTED`)
+_MAX_LISTED: Final[int] = 1000
+
+#: the most families the complement of a family in a coarser one is written with
+_MAX_RESIDUES: Final[int] = 12
+
+#: the rank of ``Complexes`` in :func:`_rank`
+_COMPLEXES_RANK: Final[int] = 5
+
+
+class _Family:
+    """The image ``step*k + offset`` of the integers ``k``: ``step`` and
+    ``offset`` free of ``k`` and finite, ``step`` not the expression 0 (it
+    may vanish at values of the parameters)."""
+
+    __slots__ = ('variable', 'step', 'offset')
+
+    def __init__(self, variable: Symbol, step: Expr, offset: Expr) -> None:
+        self.variable: Final[Symbol] = variable
+        self.step: Final[Expr] = step
+        self.offset: Final[Expr] = offset
+
+
+def _rank(s: Set) -> Optional[int]:
+    """The place of a named set in ``Naturals < Naturals0 < Integers <
+    Rationals < Reals < Complexes``, ``None`` for another set."""
+    from .sets import RealsClass
+    if isinstance(s, NaturalsClass):
+        return 0
+    if isinstance(s, Naturals0Class):
+        return 1
+    if isinstance(s, IntegersClass):
+        return 2
+    if isinstance(s, RationalsClass):
+        return 3
+    if isinstance(s, RealsClass) or (isinstance(s, Interval) and s._is_whole_line()):
+        return 4
+    if isinstance(s, ComplexesClass):
+        return _COMPLEXES_RANK
+    return None
+
+
+def _unbounded(e: Expr) -> bool:
+    """Whether an infinity or ``nan`` occurs in ``e``."""
+    return e.has(Infinity, NegativeInfinity, ComplexInfinity, NaN)
+
+
+def _linear_parts(image: Expr, variables: Sequence[Symbol]) -> Optional[tuple[list[Expr], Expr]]:
+    """The coefficients and the constant term of ``image`` as a polynomial
+    of degree at most one in ``variables``, finite and free of them;
+    ``None`` for another image."""
+    found = _cached_linear_parts(image, tuple(variables))
+    return None if found is None else (list(found[0]), found[1])
+
+
+@lru_cache(maxsize=4096)
+def _cached_linear_parts(image: Expr, variables: tuple[Symbol, ...]) -> Optional[tuple[tuple[Expr, ...], Expr]]:
+    found = _computed_linear_parts(image, variables)
+    return None if found is None else (tuple(found[0]), found[1])
+
+
+def _computed_linear_parts(image: Expr, variables: Sequence[Symbol]) -> Optional[tuple[list[Expr], Expr]]:
+    from sympy_extras.core.add import add
+    from sympy_extras.core.function import expand
+    bound = set(variables)
+    if not image.free_symbols & bound:
+        return None
+    coefficients: list[Expr] = []
+    try:
+        for v in variables:
+            c = image.diff(v)
+            if c.free_symbols & bound:
+                return None
+            coefficients.append(c)
+    except (TypeError, ValueError, NotImplementedError):
+        return None
+    at_zero: dict[Basic, Basic] = {v: Integer(0) for v in variables}
+    constant = as_expr(image._xreplace_evaluated(at_zero))
+    if constant.free_symbols & bound or any(_unbounded(e) for e in coefficients + [constant]):
+        return None
+    if expand(image - add(constant, *[c*v for c, v in zip(coefficients, variables)])) != Integer(0):
+        return None
+    return coefficients, constant
+
+
+def _ratio(a: Expr, b: Expr) -> Expr:
+    """``a/b``, cancelled when it has a sum (``(1 + sqrt(2))/(2 +
+    2*sqrt(2))``, ``(a + 1)/(2*a + 2)``)."""
+    from sympy_extras.core.add import Add
+    q = a/b
+    if isinstance(q, Rational) or not q.has(Add):
+        return q
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import cancel
+    try:
+        return cancel(q)
+    except (BasePolynomialError, TypeError, ValueError, NotImplementedError):
+        return q
+
+
+def _nonzero(e: Expr) -> Optional[bool]:
+    """Whether ``e`` is nonzero at every finite value of its parameters at
+    which it is defined (``pi/a``: its numerator is a nonzero number);
+    ``False`` when it is zero, ``None`` when it may vanish (``a``)."""
+    found = e.is_zero
+    if found is not None:
+        return not found
+    found = e.as_numer_denom()[0].is_zero
+    return None if found is None else not found
+
+
+def _integer_truth(e: Expr) -> Optional[bool]:
+    """Whether ``e`` is an integer: by the core, and for a number by its
+    value to 30 digits (:func:`sympy_extras._numeric.reliable_complex`): not
+    an integer when it is away from the integers, an integer when its
+    difference with the nearest one is proved zero."""
+    from sympy_extras.core.numbers import Float
+    found = e.is_integer
+    if found is not None or e.free_symbols or e.is_number is not True or e.has(Float):
+        # (a float stands for an approximate value: SymPy leaves Contains(2.0, Integers))
+        return found
+    from sympy_extras._numeric import _PROOF_SECONDS, proved_zero, reliable_complex
+    from sympy_extras._timeout import attempt
+    z = reliable_complex(e, 30)
+    if z is None or abs(z.real) > 2.0**40:
+        return None
+    nearest = round(z.real)
+    scale = max(1.0, abs(z.real))
+    if abs(z.imag) > 1e-12*scale or abs(z.real - nearest) > 1e-12*scale:
+        return False
+    difference = e - Integer(nearest)
+    # (the numerator of the difference too, which the proofs know more often: log(8)/log(2) - 3 is
+    # (log(8) - 3*log(2))/log(2), and the value of the difference is finite)
+    numerator = difference.as_numer_denom()[0]
+    for candidate in (difference, numerator):
+        if attempt(lambda: proved_zero(candidate), _PROOF_SECONDS, native=True) is True:
+            return True
+    return None
+
+
+def _family_of(s: ImageSet) -> Optional[_Family]:
+    if len(s.variables) != 1 or s.base_sets != (Integers,) or not isinstance(s.image, Expr):
+        return None
+    k = s.variables[0]
+    parts = _linear_parts(s.image, (k,))
+    if parts is None or parts[0][0] == Integer(0):
+        return None
+    return _Family(k, parts[0][0], parts[1])
+
+
+_cached_family = lru_cache(maxsize=4096)(_family_of)
+
+
+#: the variable of the integers as the family ``k`` (a variable of an image of another family is preferred)
+_INTEGERS_VARIABLE: Final[Dummy] = Dummy('n')
+
+
+def _family(s: Set) -> Optional[_Family]:
+    """The family of ``s``: the integers, or an image ``step*k + offset``
+    of them; ``None`` for another set."""
+    if isinstance(s, IntegersClass):
+        return _Family(_INTEGERS_VARIABLE, Integer(1), Integer(0))
+    if isinstance(s, ImageSet):
+        return _cached_family(s)
+    return None
+
+
+def _family_set(k: Symbol, step: Expr, offset: Expr) -> Set:
+    """The image ``step*k + offset`` of the integers, with a positive step
+    and the offset in ``[0, step)`` when they are real numbers, and the
+    offset ``c*step`` with ``c`` in ``[0, 1)`` when it is a rational
+    multiple of the step (``pi*k/a + pi/a`` is ``pi*k/a``)."""
+    from sympy_extras.core.function import expand
+    from sympy_extras.functions.elementary.integers import floor as floor_
+    if not (step.free_symbols or offset.free_symbols) and step.is_extended_real is True \
+            and offset.is_extended_real is True:
+        if step.is_negative is True:
+            step = -step
+        if step.is_positive is True:
+            n = floor_(offset/step)
+            if isinstance(n, Integer) and n != Integer(0):
+                offset = expand(offset - n*step)
+    elif offset != Integer(0):
+        c = _ratio(offset, step)
+        if isinstance(c, Rational) and not 0 <= c.p < c.q:
+            offset = step*(c - Integer(c.p//c.q))
+    return image_set(Tuple(k), step*k + offset, Integers)
+
+
+def _half_family(k: Symbol, step: Expr, first: Expr) -> Set:
+    """``first + step*k`` for the natural numbers ``k`` from 0: the part of
+    an image of the integers beyond one end (``Naturals0`` and
+    ``Naturals`` themselves for the steps 1 from 0 and 1)."""
+    if step == Integer(1) and first == Integer(0):
+        return Naturals0
+    if step == Integer(1) and first == Integer(1):
+        return Naturals
+    return image_set(Tuple(k), first + step*k, Naturals0)
+
+
+def _family_member(x: Expr, step: Expr, offset: Expr, base: Set) -> Optional[Boolean]:
+    """Whether ``x`` is ``step*k + offset`` for a ``k`` of ``base``:
+    ``(x - offset)/step`` in ``base``, and where ``step`` may vanish, the
+    case ``step = 0``, where the image is ``{offset}``."""
+    from sympy_extras.core.relational import eq, ne
+    if x.is_finite is False or x.has(ComplexInfinity, NaN):
+        # (the values of a function with finite coefficients at numbers are finite)
+        return false if isinstance(base, (_NamedSet, Interval)) else None
+    nonzero = _nonzero(step)
+    if nonzero is False:
+        return eq(x, offset) if base.is_empty is False else None
+    # (a number is decided by its value where the core does not simplify it: see _integer_truth)
+    index = (x - offset)/step
+    if nonzero is True:
+        return base.contains(index)
+    if base.is_empty is not False:
+        return None
+    return or_(and_(ne(step, 0), base.contains(index)), and_(eq(step, 0), eq(x, offset)))
+
+
+def _polynomial_member(x: Expr, f: Expr, k: Symbol, base: Set) -> Optional[Boolean]:
+    """Whether the number ``x`` is ``f(k)`` for a ``k`` of ``base``, a
+    named set of numbers other than the reals, for a polynomial ``f`` of
+    positive degree with rational coefficients: by the rational roots of
+    ``f - x`` (every complex number is a value)."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly
+    if not isinstance(base, (NaturalsClass, Naturals0Class, IntegersClass, RationalsClass, ComplexesClass)) \
+            or x.free_symbols or x.is_number is not True or f.free_symbols != {k}:
+        return None
+    try:
+        if not f.is_polynomial(k):
+            return None
+        poly = Poly(f, k)
+        coefficients = poly.all_coeffs()
+        if poly.degree() < 1 or not all(isinstance(c, Rational) for c in coefficients):
+            return None
+        if x.is_finite is False or x.has(ComplexInfinity, NaN):
+            return false
+        if isinstance(base, ComplexesClass):
+            return true
+        # (the values at rational points are rational)
+        if x.is_rational is False:
+            return false
+        if not isinstance(x, Rational):
+            return None
+        roots: list[Expr] = []
+        for factor, _ in Poly(f - x, k).factor_list()[1]:
+            if factor.degree() == 1:
+                c1, c0 = factor.all_coeffs()
+                roots.append(-c0/c1)
+    except (BasePolynomialError, TypeError, ValueError, NotImplementedError):
+        return None
+    verdicts = [base.contains(r) for r in roots]
+    if any(v is true for v in verdicts):
+        return true
+    if all(v is false for v in verdicts):
+        return false
+    return None
+
+
+def _lattice_member(x: Expr, image: Expr, variables: Sequence[Symbol]) -> Optional[Boolean]:
+    """Whether ``x`` is ``a*m + b*n + c`` for integers ``m``, ``n``, with
+    numbers ``a`` and ``b`` linearly independent over the reals: the
+    coordinates of ``x - c`` in the basis ``a``, ``b`` are integers."""
+    from sympy_extras.core.function import expand
+    from sympy_extras.functions.elementary.complexes import im, re
+    if len(variables) != 2:
+        return None
+    parts = _linear_parts(image, variables)
+    if parts is None:
+        return None
+    (a, b), c = parts
+    if (x - c).is_zero is True:
+        return true
+    if a.free_symbols or b.free_symbols:
+        return None
+    ar, ai = a.as_real_imag()
+    br, bi = b.as_real_imag()
+    determinant = expand(ai*br - ar*bi)
+    if _nonzero(determinant) is not True:
+        return None
+    if x.is_finite is False or x.has(ComplexInfinity, NaN):
+        return false
+    w = x - c
+    if w.free_symbols:
+        wr, wi = re(w), im(w)
+    else:
+        wr, wi = w.as_real_imag()
+    first = expand((wi*br - wr*bi)/determinant)
+    second = expand((wr*ai - wi*ar)/determinant)
+    return and_(Integers.contains(first), Integers.contains(second))
+
+
+def _reduced_lattice(variables: Tuple, image: Basic, base_sets: Sequence[Set]) -> Optional[Set]:
+    """The image of the integers in several variables under a linear
+    function whose coefficients are rational multiples of fewer numbers:
+    with one variable for each of them, its coefficient the greatest
+    common divisor of the multiples (``6*m + 4*n`` is ``2*m``; the
+    variables which do not occur are left out); ``None`` when no
+    variable goes."""
+    from sympy_extras.core.add import add
+    symbols = [v for v in variables.args if isinstance(v, Symbol)]
+    if len(symbols) != len(variables.args) or len(symbols) < 2 or not isinstance(image, Expr) \
+            or len(base_sets) != len(symbols) or any(s != Integers for s in base_sets):
+        return None
+    parts = _linear_parts(image, symbols)
+    if parts is None:
+        return None
+    coefficients, constant = parts
+    classes: list[tuple[Symbol, Expr, list[Rational]]] = []
+    for v, c in zip(symbols, coefficients):
+        if c == Integer(0):
+            continue
+        for _, representative, multiples in classes:
+            ratio = _ratio(c, representative)
+            if isinstance(ratio, Rational):
+                multiples.append(ratio)
+                break
+        else:
+            classes.append((v, c, [Integer(1)]))
+    if len(classes) == len(symbols):
+        return None
+    kept: list[Symbol] = []
+    terms: list[Expr] = []
+    for v, representative, multiples in classes:
+        denominator = math.lcm(*[m.q for m in multiples])
+        divisor = math.gcd(*[m.p*(denominator//m.q) for m in multiples])
+        kept.append(v)
+        terms.append(representative*Integer(divisor)/Integer(denominator)*v)
+    if not kept:
+        return finite_set(constant)
+    return _image_set(Tuple(*kept), add(constant, *terms), *[Integers for _ in kept])
+
+
+# ---------------------------------------------------------------------------
+# intersections
+
+
+def _families_meet(f: _Family, g: _Family) -> Optional[Set]:
+    """The common part of two images of the integers, ``None`` when it is
+    not found. ``f.step*k + f.offset = g.step*m + g.offset`` is ``r*k - m =
+    d`` with ``r = f.step/g.step`` and ``d = (g.offset - f.offset)/g.step``:
+    for rational numbers ``r`` and ``d``, a linear Diophantine equation
+    (PORTED FROM SYMPY in its purpose: sympy/sets/handlers/intersection.py,
+    intersection_sets(ImageSet, Set) solves it by diophantine); for a
+    rational ``r`` and an irrational number ``d``, no solution; for an
+    integer ``r`` (or ``1/r``) and a ``d`` with parameters, one family
+    within the other where ``d`` (``d/r``) is an integer; for an irrational
+    real ``r``, at most one solution, found when ``d`` or ``d/r`` is
+    rational; for a number ``r`` which is not real, the one ``k`` of the
+    imaginary parts. Where the steps (proportional) may vanish, the families
+    are the points ``f.offset`` and ``g.offset``: a case of its own where
+    the generic answer does not hold there."""
+    from sympy_extras.core.relational import eq
+    from .conditionset import condition_set
+    ratio = _ratio(f.step, g.step)
+    delta = _ratio(g.offset - f.offset, g.step)
+    if ratio.free_symbols or ratio.is_number is not True or ratio.is_zero is not False:
+        return None
+    if isinstance(ratio, Rational):
+        if isinstance(delta, Rational):
+            found = _lattice_solution(f, g, ratio, delta)
+        elif not delta.free_symbols and delta.is_number and delta.is_rational is False:
+            found = EmptySet
+        else:
+            return _conditional_meet(f, g, ratio, delta)
+        if found is EmptySet and _nonzero(g.step) is not True:
+            # (the offsets differ by d*g.step: where the steps vanish, both families are the point f.offset)
+            return condition_set(Dummy('x'), eq(g.step, 0), finite_set(f.offset))
+        return found
+    if any(e.free_symbols for e in (f.step, f.offset, g.step, g.offset)):
+        return None
+    imaginary = ratio.as_real_imag()[1]
+    nonreal = _nonzero(imaginary)
+    if nonreal is True:
+        # (the imaginary parts of r*k - m = d decide k)
+        k0 = delta.as_real_imag()[1]/imaginary
+        integral = _integer_truth(k0)
+        if integral is not True:
+            return None if integral is None else EmptySet
+        integral = _integer_truth(ratio*k0 - delta)
+        if integral is not True:
+            return None if integral is None else EmptySet
+        from sympy_extras.core.function import expand
+        return finite_set(expand(f.step*k0 + f.offset))
+    if nonreal is False and ratio.is_rational is False:
+        # (r*k - m = d with r irrational: k = 0 for a rational d, m = 0 for a rational d/r)
+        if isinstance(delta, Rational):
+            return finite_set(f.offset) if delta.is_integer else EmptySet
+        rho = _ratio(delta, ratio)
+        if isinstance(rho, Rational):
+            return finite_set(g.offset) if rho.is_integer else EmptySet
+    return None
+
+
+def _variable(f: _Family, g: _Family) -> Symbol:
+    """The variable of ``f`` for a family made of ``f`` and ``g``, that of
+    ``g`` when ``f`` is the integers."""
+    return g.variable if f.variable is _INTEGERS_VARIABLE else f.variable
+
+
+def _lattice_solution(f: _Family, g: _Family, ratio: Rational, delta: Rational) -> Set:
+    """The values of ``f`` at the integers ``k`` with ``ratio*k - m =
+    delta`` for an integer ``m``: a family of a larger step, or empty."""
+    L = math.lcm(ratio.q, delta.q)
+    A, B, C = ratio.p*(L//ratio.q), L, delta.p*(L//delta.q)
+    divisor = math.gcd(A, B)
+    if C % divisor:
+        return EmptySet
+    period = B//divisor
+    k0 = (C//divisor)*pow(A//divisor, -1, period) % period if period > 1 else 0
+    return _family_set(_variable(f, g), f.step*Integer(period), f.step*Integer(k0) + f.offset)
+
+
+def _conditional_meet(f: _Family, g: _Family, ratio: Rational, delta: Expr) -> Optional[Set]:
+    """The common part of two families with a rational ratio ``r`` of the
+    steps and a ratio ``d`` of the offsets with parameters: for ``r`` an
+    integer, ``f`` where ``d`` is an integer (``f`` is then part of ``g``),
+    for ``1/r`` an integer, ``g`` where ``d/r`` is an integer, as a
+    condition set on the parameters; ``None`` otherwise."""
+    from sympy_extras.core.relational import eq, ne
+    from .conditionset import condition_set
+    if ratio.q == 1:
+        condition = Integers.contains(delta)
+        part = _family_set(_variable(f, g), f.step, f.offset)
+    elif abs(ratio.p) == 1:
+        condition = Integers.contains(Integer(ratio.q)*delta)
+        part = _family_set(_variable(g, f), g.step, g.offset)
+    else:
+        return None
+    if _nonzero(g.step) is not True:
+        condition = or_(and_(ne(g.step, 0), condition), and_(eq(g.step, 0), eq(f.offset, g.offset)))
+    return condition_set(Dummy('x'), condition, part)
+
+
+def _family_real(s: Set, f: _Family) -> Optional[Set]:
+    """The real numbers of the family ``f`` of ``s``: ``s`` itself when its
+    step and offset are real, the one point with an integer ``k`` where the
+    imaginary part vanishes for numbers, the empty set."""
+    p, q = f.step, f.offset
+    if p.is_extended_real is True and q.is_extended_real is True:
+        return s
+    if p.free_symbols or q.free_symbols:
+        return None
+    pr, pi_ = p.as_real_imag()
+    qr, qi = q.as_real_imag()
+    moving = _nonzero(pi_)
+    if moving is None:
+        return None
+    if moving is False:
+        shifted = _nonzero(qi)
+        if shifted is None:
+            return None
+        return EmptySet if shifted else s
+    k0 = -qi/pi_
+    integral = _integer_truth(k0)
+    if integral is None:
+        return None
+    if integral is False:
+        return EmptySet
+    from sympy_extras.core.function import expand
+    return finite_set(expand(pr*k0 + qr))
+
+
+def _bounds(low: Expr, high: Expr) -> Optional[tuple[int, int]]:
+    """Integers ``m <= n`` with every integer of ``[low, high]`` (finite
+    ends) between them, from the reliable values of the ends."""
+    from sympy_extras._numeric import reliable_complex
+    lo, hi = reliable_complex(low, 30), reliable_complex(high, 30)
+    if lo is None or hi is None or abs(lo.real) > 2.0**50 or abs(hi.real) > 2.0**50:
+        return None
+    return math.floor(lo.real) - 1, math.ceil(hi.real) + 1
+
+
+def _family_in_interval(f: _Family, region: Interval) -> Optional[Set]:
+    """The points of a real family with a numerical step and offset in an
+    interval with numerical ends which is not the real line: listed when it
+    is bounded (at most :data:`_MAX_LISTED` of them), an image of the
+    natural numbers from the first (the last) point beyond the finite end
+    of a half line."""
+    p, q = f.step, f.offset
+    if any(e.free_symbols for e in (p, q, region.start, region.end)):
+        return None
+    if p.is_negative is True:
+        p = -p
+    elif p.is_positive is not True:
+        return None
+    start_finite, end_finite = region.start.is_finite is True, region.end.is_finite is True
+    if not (start_finite or end_finite):
+        return None
+    low = (region.start - q)/p if start_finite else None
+    high = (region.end - q)/p if end_finite else None
+
+    def inside(n: int) -> Optional[bool]:
+        found = region.contains(p*Integer(n) + q)
+        return True if found is true else (False if found is false else None)
+
+    if low is not None and high is not None:
+        bounds = _bounds(low, high)
+        if bounds is None or bounds[1] - bounds[0] > _MAX_LISTED + 2:
+            return None
+        kept: list[Expr] = []
+        for n in range(bounds[0], bounds[1] + 1):
+            verdict = inside(n)
+            if verdict is None:
+                return None
+            if verdict:
+                kept.append(p*Integer(n) + q)
+        return finite_set(*kept)
+    end = low if low is not None else high
+    assert end is not None
+    bounds = _bounds(end, end)
+    if bounds is None:
+        return None
+    # (the first point inside from the finite end: the one before it is outside)
+    candidates = range(bounds[0], bounds[1] + 1) if low is not None else range(bounds[1], bounds[0] - 1, -1)
+    previous: Optional[bool] = None
+    for n in candidates:
+        verdict = inside(n)
+        if verdict is None:
+            return None
+        if verdict and previous is False:
+            if low is not None:
+                return _half_family(f.variable, p, p*Integer(n) + q)
+            return _half_family(f.variable, -p, p*Integer(n) + q)
+        previous = verdict
+    return None
+
+
+def _polynomial_in_interval(s: ImageSet, region: Interval) -> Optional[Set]:
+    """The values in a bounded interval with numerical ends of a polynomial
+    with rational coefficients at the integers (the natural numbers): the
+    ``k`` with ``|k| <= B``, beyond which ``|f(k)| > max(|start|, |end|)``
+    (``B`` the sum of the absolute values of the other coefficients and of
+    that maximum, over the absolute leading coefficient), listed when there
+    are at most :data:`_MAX_LISTED` of them."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly
+    if len(s.variables) != 1 or len(s.base_sets) != 1 or not isinstance(s.image, Expr):
+        return None
+    k, base, f = s.variables[0], s.base_sets[0], s.image
+    if not isinstance(base, (IntegersClass, NaturalsClass, Naturals0Class)) or f.free_symbols != {k}:
+        return None
+    if any(e.free_symbols or e.is_finite is not True for e in (region.start, region.end)):
+        return None
+    try:
+        if not f.is_polynomial(k):
+            return None
+        coefficients = Poly(f, k).all_coeffs()
+    except (BasePolynomialError, TypeError, ValueError, NotImplementedError):
+        return None
+    if len(coefficients) < 2 or not all(isinstance(c, Rational) for c in coefficients):
+        return None
+    bounds = _bounds(region.start, region.end)
+    if bounds is None:
+        return None
+    largest = max(abs(bounds[0]), abs(bounds[1]))
+    fractions = [Fraction(c.p, c.q) for c in coefficients if isinstance(c, Rational)]
+    reach = (sum(abs(c) for c in fractions[1:]) + largest)/abs(fractions[0])
+    limit = max(1, math.ceil(reach))
+    if limit > _MAX_LISTED:
+        return None
+    first = 1 if isinstance(base, NaturalsClass) else (0 if isinstance(base, Naturals0Class) else -limit)
+    kept: list[Expr] = []
+    for n in range(first, limit + 1):
+        value = Fraction(0)
+        for c in fractions:
+            value = value*n + c
+        point = Integer(value.numerator)/Integer(value.denominator)
+        found = region.contains(point)
+        if found is true:
+            kept.append(point)
+        elif found is not false:
+            return None
+    return finite_set(*kept)
+
+
+def _lattice_real(s: ImageSet) -> Optional[Set]:
+    """The real numbers of a lattice ``a*m + b*n + c`` of the integers with
+    numbers ``a``, ``b``, ``c``: those with ``Im(a)*m + Im(b)*n =
+    -Im(c)``, a family in one variable when ``Im(a)/Im(b)`` is rational;
+    ``s`` itself when it is real."""
+    from sympy_extras.core.function import expand
+    from sympy_extras.core.intfunc import igcdex
+    variables = s.variables
+    if len(variables) != 2 or s.base_sets != (Integers, Integers) or not isinstance(s.image, Expr):
+        return None
+    parts = _linear_parts(s.image, variables)
+    if parts is None:
+        return None
+    (a, b), c = parts
+    if a.free_symbols or b.free_symbols or c.free_symbols:
+        return None
+    (ar, ai), (br, bi), (cr, ci) = a.as_real_imag(), b.as_real_imag(), c.as_real_imag()
+    za, zb = _nonzero(ai), _nonzero(bi)
+    if za is None or zb is None:
+        return None
+    m, n = variables
+    if not za and not zb:
+        shifted = _nonzero(ci)
+        return None if shifted is None else (EmptySet if shifted else s)
+    if not za or not zb:
+        # (one coordinate is fixed: the family of the other)
+        fixed, moving_real, fixed_real, fixed_imaginary = (n, ar, br, bi) if not za else (m, br, ar, ai)
+        value = -ci/fixed_imaginary
+        integral = _integer_truth(value)
+        if integral is not True:
+            return None if integral is None else EmptySet
+        free = m if fixed is n else n
+        return _family_set(free, moving_real, expand(fixed_real*value + cr))
+    ratio = _ratio(ai, bi)
+    gamma = _ratio(-ci, bi)
+    if not isinstance(ratio, Rational):
+        if ratio.is_rational is False and _nonzero(ci) is False:
+            # (Im(a)*m + Im(b)*n = 0 with an irrational ratio: m = n = 0)
+            return finite_set(cr)
+        return None
+    if not isinstance(gamma, Rational):
+        return EmptySet if gamma.is_number and gamma.is_rational is False else None
+    # ratio*m + n = gamma: A*m + B*n = C
+    L = math.lcm(ratio.q, gamma.q)
+    A, B, C = ratio.p*(L//ratio.q), L, gamma.p*(L//gamma.q)
+    x0, y0, divisor = igcdex(A, B)
+    if C % divisor:
+        return EmptySet
+    m0, n0 = x0*(C//divisor), y0*(C//divisor)
+    um, un = B//divisor, -(A//divisor)
+    step = expand(ar*Integer(um) + br*Integer(un))
+    offset = expand(ar*Integer(m0) + br*Integer(n0) + cr)
+    return _family_set(m, step, offset)
+
+
+def _image_intersection(a: Set, b: Set) -> Optional[Set]:
+    """The rules of the intersection of ``a`` (a named set or an image)
+    with ``b``, ``None`` when none applies: the smaller of two named sets
+    (SymPy's rules for ``Naturals``, ``Integers``, ``Rationals``,
+    ``Reals``; ``Complexes`` contains the images, the intervals and the
+    named sets); for an image ``step*k + offset`` of the integers, its
+    common part with another one or with the integers
+    (:func:`_families_meet`), the natural numbers, the reals
+    (:func:`_family_real`) and an interval (:func:`_family_in_interval`:
+    the integers themselves in an interval are left as they are, the
+    counterpart of SymPy's ``Range``, see
+    :mod:`sympy_extras.solvers.inequalities_integers`); for a polynomial
+    image of the integers, its values in a bounded interval; for a lattice
+    in two variables, its real numbers."""
+    mine, theirs = _rank(a), _rank(b)
+    if mine is not None and theirs is not None:
+        return a if mine <= theirs else b
+    if mine == _COMPLEXES_RANK and (isinstance(b, Interval) or _family(b) is not None):
+        return b
+    if not isinstance(a, ImageSet):
+        return None
+    f = _family(a)
+    if f is not None:
+        g = _family(b)
+        if g is not None:
+            return _families_meet(f, g)
+        if isinstance(b, (NaturalsClass, Naturals0Class)):
+            integral = _families_meet(f, _Family(_INTEGERS_VARIABLE, Integer(1), Integer(0)))
+            if integral is None or isinstance(integral, Intersection):
+                return None
+            if isinstance(integral, IntegersClass):
+                return b
+            g = _family(integral)
+            ray = interval(1 if isinstance(b, NaturalsClass) else 0, oo)
+            if g is not None and isinstance(ray, Interval):
+                return _family_in_interval(g, ray)
+            if isinstance(integral, (EmptySetClass, FiniteSet)):
+                return intersection(integral, ray)
+            return None
+        if isinstance(b, Interval):
+            real = _family_real(a, f)
+            if real is None:
+                return None
+            if real is not a:
+                return intersection(real, b)
+            if b._is_whole_line():
+                return a
+            return _family_in_interval(f, b)
+        return None
+    if isinstance(b, Interval) and not b._is_whole_line():
+        return _polynomial_in_interval(a, b)
+    if len(a.variables) == 2:
+        if isinstance(b, Interval) and b._is_whole_line():
+            return _lattice_real(a)
+        if isinstance(b, (Interval, NaturalsClass, Naturals0Class, IntegersClass, RationalsClass)):
+            real = _lattice_real(a)
+            if real is None or real is a:
+                return None
+            return intersection(real, b)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# inclusions, unions and complements
+
+
+def _family_subset(f: _Family, g: _Family) -> Optional[bool]:
+    """Whether the family ``f`` is part of ``g``: its step and its offset
+    less that of ``g`` are integer multiples of the step of ``g``; not
+    decided where these ratios have parameters, nor ``False`` where the
+    steps may vanish (both families are then points)."""
+    ratio = _ratio(f.step, g.step)
+    delta = _ratio(f.offset - g.offset, g.step)
+    if ratio.free_symbols or delta.free_symbols:
+        return None
+    found = fuzzy_and([_integer_truth(ratio), _integer_truth(delta)])
+    if found is False and _nonzero(g.step) is not True:
+        return None
+    return found
+
+
+def _image_union(a: Set, b: Set) -> Optional[Set]:
+    """The rules of the union of ``a`` (a named set or an image) with
+    ``b``: ``b`` when ``a`` is part of it (SymPy's rules for the named
+    sets; the images ``step*k + offset`` of the integers), one family of
+    half the step for two families of the same step whose offsets differ
+    by half of it."""
+    if isinstance(a, (_NamedSet, ImageSet)) and a._eval_is_subset(b) is True:
+        return b
+    mine = _rank(a)
+    if mine == _COMPLEXES_RANK and isinstance(b, Interval):
+        return a
+    f, g = _family(a), _family(b)
+    if f is None or g is None:
+        return None
+    ratio = _ratio(f.step, g.step)
+    delta = _ratio(g.offset - f.offset, f.step)
+    if ratio in (Integer(1), Integer(-1)) and isinstance(delta, Rational) and delta.q == 2:
+        return _family_set(_variable(f, g), f.step/2, f.offset)
+    return None
+
+
+def _merged_families(sets: list[Set]) -> list[Set]:
+    """The members of a union with the families ``step*k + offset`` of the
+    same step (up to the sign) and rational ratios of their offsets
+    differences to it joined where their offsets make up all the residues
+    of a smaller step: ``3*k``, ``3*k + 1`` and ``3*k + 2`` are the
+    integers (the offsets are taken as fractions of the step in ``[0,
+    1)``; the cosets of the largest subgroups first)."""
+    groups: list[tuple[_Family, list[Fraction], list[Set], list[Symbol]]] = []
+    rest: list[Set] = []
+    for s in sets:
+        f = _family(s)
+        if f is None:
+            rest.append(s)
+            continue
+        for base, residues, members, names in groups:
+            ratio = _ratio(f.step, base.step)
+            delta = _ratio(f.offset - base.offset, base.step)
+            if ratio in (Integer(1), Integer(-1)) and isinstance(delta, Rational):
+                residue = Fraction(delta.p, delta.q) % 1
+                if residue not in residues:
+                    residues.append(residue)
+                members.append(s)
+                names.append(f.variable)
+                break
+        else:
+            groups.append((f, [Fraction(0)], [s], [f.variable]))
+    out = list(rest)
+    changed = False
+    for base, residues, members, names in groups:
+        variable = next((v for v in names if v is not _INTEGERS_VARIABLE), base.variable)
+        left = sorted(residues)
+        joined: list[tuple[int, Fraction]] = []
+        for size in range(len(left), 1, -1):
+            for c in list(left):
+                if c not in left:
+                    continue
+                coset = [(c + Fraction(j, size)) % 1 for j in range(size)]
+                if all(r in left for r in coset):
+                    for r in coset:
+                        left.remove(r)
+                    joined.append((size, c % Fraction(1, size)))
+        if not joined:
+            out.extend(members)
+            continue
+        changed = True
+        for size, c in joined:
+            out.append(_family_set(variable, base.step/size,
+                                   base.offset + base.step*Integer(c.numerator)/Integer(c.denominator)))
+        for c in left:
+            out.append(_family_set(variable, base.step,
+                                   base.offset + base.step*Integer(c.numerator)/Integer(c.denominator)))
+    return out if changed else sets
+
+
+def _families_complement(g: _Family, f: _Family, whole: Set) -> Optional[Set]:
+    """``whole - F`` for ``whole`` the family ``g`` and ``F`` the family
+    ``f``: ``whole`` when they are disjoint, the residues of the common part
+    other than its own in ``whole`` when it is a family whose step is a
+    multiple of at most :data:`_MAX_RESIDUES` of that of ``g``, the
+    complement of the common points when they are finitely many."""
+    meet = _families_meet(g, f)
+    if meet is None:
+        return None
+    if meet is EmptySet:
+        return whole
+    h = _family(meet)
+    if h is None:
+        if isinstance(meet, FiniteSet):
+            from .sets import complement
+            return complement(whole, meet)
+        return None
+    size = _ratio(h.step, g.step)
+    start = _ratio(h.offset - g.offset, g.step)
+    if not isinstance(size, Rational) or not isinstance(start, Rational) or size.q != 1 or start.q != 1 \
+            or not 2 <= abs(size.p) <= _MAX_RESIDUES:
+        return None
+    width = abs(size.p)
+    variable = f.variable if g.variable is _INTEGERS_VARIABLE else g.variable
+    found = union(*[_family_set(variable, g.step*Integer(width), g.offset + g.step*Integer(j))
+                    for j in range(width) if (j - start.p) % width])
+    if _nonzero(g.step) is not True:
+        # (where the steps vanish, both families are the same point and nothing is left: (a*k + b) - (3*a*k + b)
+        # was 3*a*k + a + b | 3*a*k + 2*a + b, {b} at a = 0)
+        from sympy_extras.core.relational import ne
+        from .conditionset import condition_set
+        return condition_set(Dummy('x'), ne(g.step, 0), found)
+    return found

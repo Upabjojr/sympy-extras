@@ -21,7 +21,7 @@ from sympy_extras.functions.elementary.exponential import LambertW
 from sympy_extras.functions.elementary.piecewise import ExprCondPair
 from sympy_extras.sets import Complexes, Reals
 from sympy_extras.sets.conditionset import ConditionSet
-from sympy_extras.sets.sets import EmptySet, Union, finite_set
+from sympy_extras.sets.sets import EmptySet, finite_set
 from sympy_extras.settings import configure
 from sympy_extras.solvers.solvers import _forced_value, _strict_where_undefined, _zero_condition, solve_equation
 from sympy_extras.solvers.solveset import solveset
@@ -341,8 +341,8 @@ def test_roots_which_positive_parameters_refute() -> None:
     # (since the solvers round, task SY, a**2 under its exact condition, a = 0 or -pi/2 < arg(-a) <= pi/2:
     # it was the ConditionSet of the equation)
     found = solve(sqrt(x) + a, x)
-    assert found == Union(ConditionSet(x, (arg(-a) <= pi/2) & (-pi/2 < arg(-a)), finite_set(a**2)),
-                          ConditionSet(x, Eq(a, 0), finite_set(a**2)))
+    # (the two cases of one set joined since the noon round, task ST)
+    assert found == ConditionSet(x, or_(Eq(a, 0), (arg(-a) <= pi/2) & (-pi/2 < arg(-a))), finite_set(a**2))
     assert found.subs(a, Integer(-1)) == finite_set(Integer(1))
     assert found.subs(a, Integer(1)) == EmptySet
     # no root where the assumptions refute it, and the candidates are those of SymPy's solve
