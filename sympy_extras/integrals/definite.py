@@ -404,7 +404,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         if renamed is not None:
             return definite_integral(renamed[0], (renamed[1], a, b), assumptions, conds, recognize, principal_value,
                                      finite_part, numeric, digits, regularize, summability, special_values)
-    f_ = _null_conditions_dropped(_finite_sums_written_out(to_expr(f), x), x)
+    f_ = _null_conditions_dropped(_finite_sums_written_out(_derivatives_evaluated(to_expr(f)), x), x)
     f_ = _cosine_integrals_as_series(f_, x, to_expr(limits[1]), to_expr(limits[2]))
     if isinstance(f_, Piecewise) and not a.has(x) and not b.has(x) \
             and not any(isinstance(pair, ExprCondPair) and pair.cond.has(x) for pair in f_.args):
@@ -636,6 +636,24 @@ def _finite_sums_written_out(f: Expr, x: Symbol) -> Expr:
             if found is not None:
                 rule[node] = found
     return as_expr(f.xreplace(rule)) if rule else f
+
+
+def _derivatives_evaluated(f: Expr) -> Expr:
+    """``f`` with its unevaluated derivatives of known functions evaluated
+    (``Derivative(Heaviside(t - 1), t)`` is ``DiracDelta(t - 1)``); those
+    of undefined functions, and those of a symbolic order, stay. The
+    methods read the kinks of an integrand as branches, which inside a
+    derivative lose its delta functions (known bugs, batch 39: the
+    integral of ``Derivative(Heaviside(t - 1), t)`` over ``(0, 2)`` was
+    ``0``, its ``Heaviside`` replaced by the branches ``0`` and ``1``)."""
+    if not f.has(Derivative):
+        return f
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(f):
+        if isinstance(node, Derivative) and node not in rule and not node.has_symbolic_order \
+                and not any(isinstance(g, AppliedUndef) for g in preorder_traversal(node.expr)):
+            rule[node] = node.doit()
+    return as_expr(f._xreplace_evaluated(rule)) if rule else f
 
 
 def _null_conditions_dropped(f: Expr, x: Symbol) -> Expr:
@@ -1197,7 +1215,7 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     ConditionalValue(1/a, re(a) > 0)
     """
     assumptions = _listed_assumptions(assumptions)
-    f, a, b = _with_equalities(to_expr(f), to_expr(a), to_expr(b), x, assumptions)
+    f, a, b = _with_equalities(_derivatives_evaluated(to_expr(f)), to_expr(a), to_expr(b), x, assumptions)
     if principal_value and not (finite_part or regularize):
         # the principal value, asked for: the limits of the symmetric
         # excisions at the poles inside the range and at the infinite ends
@@ -10045,6 +10063,12 @@ class _Integrator:
             conditions.append(condition)
         total = values[0] - values[1]
         if total.has(oo, -oo):
+            return None
+        if any(isinstance(node, DiracDelta) and node.args[0].is_number for node in preorder_traversal(total)):
+            # a delta function left at an end of the range, infinite there:
+            # half of the derivative DiracDelta(t, 1) at the end t = 0
+            # diverges (known bugs, batch 39: its Laplace integral was u/2 -
+            # DiracDelta(0), the antiderivative at the end)
             return None
         return ConditionalValue(total, and_(*conditions))
 

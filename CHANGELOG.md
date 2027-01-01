@@ -8,6 +8,48 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (known bugs, batch 39)
+
+Group A (integrals):
+
+- `definite_integral(Derivative(Heaviside(t - 1), t), (t, 0, 2))` was `0`:
+  the branches `0` and `1` of the step were put inside the unevaluated
+  derivative. `definite_integral` and `conditional_integral` now evaluate
+  the derivatives of known functions first (the integral is `1`, its
+  Laplace integral `exp(-u)`), and a value with a `DiracDelta` left at an
+  end of the range is refused: the Laplace integral of `DiracDelta(t, 1)`
+  was `u/2 - DiracDelta(0)`, it stays unevaluated ("A delta at an end of
+  the range" in `docs/conventions.md`).
+- `meijerint_inversion` gave forms which are `nan` at `t = 0` or at the
+  shift: the inverse of `1/(s**2 + s + 1)**2` was
+  `2*t*(-3*cos(..) + 2*sqrt(3)*sin(..)/t)*exp(-t/2)*Heaviside(t)/9`; the
+  integer powers of `t - c` are multiplied into the sums whose terms they
+  cancel ("Inverse Laplace transforms at the origin").
+- The isolated values of a complex parameter inside a strip in its real
+  part got no case: the integral of `x**a/((x + 1)*(x + 2))` over `(0, oo)`
+  under `Max(0, re(a)) < Min(1, re(a) + 1)` was `nan` at `a = 0`; now
+  `Piecewise((log(2), Eq(a, 0)), ...)` (`_special_values` reads `re(a)` in
+  the windows of the conditions).
+- `integral_divergence` and `divergences` did not see a pole at a root
+  object (`CRootOf`, `IndexedRoot`), whose value there is the reciprocal of
+  a hidden zero: `1/(x**3 - 3*x + 1)` over `(0, 1)` had no proof; the pole
+  is now read from the minimal polynomial of the point.
+- Hadamard's finite part dropped exponentials which grow as terms in
+  `epsilon` (the asymptotic expansions at infinity of the Airy and Kelvin
+  functions): the finite part of the integral of the derivative of
+  `airybi(1/x)` over `(-1, 1)` was `airybi(1) - airybi(-1)`; it is refused
+  now, as is an oscillation which does not vanish (`sin(1/x)`, which raised
+  `PoleError`). The order of decay at infinity of the Mellin transforms
+  (`brackets`) finds the exponential decay of `besselk` and `airyai` again.
+- Two entries of the Meijer G table, `Heaviside(z - (b/p)**(1/q))*(p*z**q -
+  b)**(a - 1)` and its mirror, which the matcher never bound, are removed
+  (SymPy matches them for a negative `q`, where they are wrong); those
+  integrands come from the Mellin transform.
+- Checked and right on the base of the batch: the Laplace integral of
+  `exp(-exp(t))` with a plain `s` (`uppergamma(-s, 1)`, it did not return
+  in 40 minutes) and `meijerg` with `p = q` off the principal sheet for
+  `|z| > 1` (sympy/sympy#32178 HG6); regression tests added.
+
 ### Fixed (SymPy #32180, group A)
 
 - `trigsimp`, `simplify`, `fu`, `exptrigsimp` and the `TR` rules applied
