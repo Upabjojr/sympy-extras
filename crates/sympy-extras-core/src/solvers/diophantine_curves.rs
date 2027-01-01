@@ -54,10 +54,9 @@
 //! `F(u, v)`. When that fails and the form has one real root, the
 //! fundamental unit and the elements of the norm are found by a walk along the
 //! units (`_walk_along_units`, Voronoi's chain of relative minima done
-//! with LLL), up to a logarithm of 236, beyond which the floating point
-//! constants of the solver's reduction step overflow; then
-//! `NotImplementedError` (for instance `k = 264`, `278`, and about half
-//! of the `k` near 1000 which the first search does not solve).
+//! with LLL), up to a logarithm of 1000 (`WALK_LIMIT`); then
+//! `NotImplementedError`. `k = 278` (a unit of logarithm 309), `901`
+//! (725) and `1000` (396) are solved so.
 //!
 //! **Cubics.** `alpha*u**2 + beta(v)*u + gamma(v) = 0` with `alpha` a
 //! nonzero integer becomes `W**2 = g(v)` with `W = 2*alpha*u + beta(v)`
@@ -65,11 +64,50 @@
 //! c*v + d` with `b**2 = 3*a*c`, `g = a*(v + e)**3 + k0`; the
 //! substitutions `X = nu*(s*v + r)`, `Y = mu*s**2*W` (`e = r/s`,
 //! `a*s*mu**2 = nu**3`) give Mordell's equation, and the solutions are
-//! mapped back with their congruence conditions. `W**2 = a*(v + e)**3`
-//! (`k0 = 0`, a cusp) has the families `X = n**2`, `Y = n**3` restricted
-//! to the residues of `n` where the values are integers. The other cubics
-//! (`y**2 = x**3 + p*x + q` with `p != 0`) need elliptic logarithms or the
+//! mapped back with their congruence conditions. When `alpha` is a
+//! polynomial `alpha(v)`, `W = 2*alpha(v)*u + beta(v)` and `u` is kept
+//! where `2*alpha(v)` divides `W - beta(v)` (finite sets of `(v, W)`
+//! only); at the integer roots of `alpha` the equation is linear in `u`.
+//!
+//! **Square factors** (curves of genus 0, `_root_points`). With `g =
+//! h**2*k` (`k` squarefree), a solution with `h(v) != 0` has `k(v) =
+//! (W/h(v))**2`, the square of a rational number which is an integer, so
+//! `W = z*h(v)` with `z**2 = k(v)`; the others are the integer roots of
+//! `h` with `W = 0`. For `k` linear `v = (n**2 - k0)/k1`, `W =
+//! n*h(v)` is a family (the node `y**2 = x**2*(x + 1)` gives `(n**2 - 1,
+//! n**3 - n)`, the cusp `y**2 = x**3` gives `(n**2, n**3)`), restricted to
+//! the residues of `n` where the values are integers; for a constant `k =
+//! r**2` the families `W = +-r*h(n)`; for a quadratic `k` the solver of
+//! binary quadratic equations when the solutions are finitely many (Pell's
+//! families are refused); for a cubic or a higher degree the methods below.
+//! A point which lies on a family is not listed apart (the double point of the
+//! node is `n = 1`).
+//!
+//! **Rational points of order 2** (`_two_torsion_points`): a cubic
+//! `k = (q*v - r)*k2(v)` with a rational root. A prime dividing `q*v - r`
+//! and `k2(v)` divides `R = q**2*k2(r/q)`, so `q*v - r = delta*s**2`
+//! and `k2(v) = delta*w**2` with `delta` a squarefree divisor of `R`
+//! (with a sign), and `(q*w)**2 = P_delta(s) = A*s**4 + B*s**2 + R/delta`.
+//! For `A` negative or a square these quartics are solved by the sign or by
+//! Runge's method; for `A` positive and not a square, by a local test
+//! modulo small numbers or by `_even_quartic_points`: `X = 2*A*s**2 +
+//! B` and `Y = 2*w` solve `X**2 - A*Y**2 = B**2 - 4*A*C`, whose solutions
+//! are `+-(X1 + Y1*sqrt(A))*eps**rho*(p + q*sqrt(A))**2` (the fundamental
+//! solutions, `rho` in `{0, 1}`, `p**2 - A*q**2 = 1`); the rational part
+//! gives a ternary quadratic form in `(p, q, s)`, whose zeros are families
+//! `k*(F1, F2, F3)(m, n)` (`cone_families`),
+//! and `p**2 - A*q**2 = 1` becomes the quartic Thue equation `F1**2 -
+//! A*F2**2 = 1` (`_form_points_one`). This route runs under the time
+//! limit of the settings, after which it gives up. The cubics without a
+//! rational root (`y**2 = x**3 + x + 1`) need elliptic logarithms or the
 //! class groups of cubic fields and raise `NotImplementedError`.
+//!
+//! **Linear in one unknown** (`_linear_route`): `alpha(v)*u +
+//! beta(v) = 0`. For a constant `alpha` the families `(n, -beta(n)/alpha)`
+//! at the residues of `n` where the value is an integer; otherwise
+//! `alpha(v)` divides `beta(v)` and hence their resultant `N`, an
+//! integer combination of the two, and `v` is an integer root of one of the
+//! `alpha - d`, `d` dividing `N`.
 //!
 //! **Runge's method** for `Z**m = F(x)` (`superelliptic`), when some
 //! `m1 >= 2` divides `m` and `deg F` and the leading coefficient of
@@ -110,8 +148,10 @@
 //! constant.
 //!
 //! Behaviour decisions (also in `docs/conventions.md`): the families of
-//! the cusp `y**2 = x**3` and of the cubics reducing to it are written in
-//! the parameter `t` (or the `param` given); a curve of positive genus
+//! the curves of genus 0 (the cusp `y**2 = x**3`, the node `y**2 = x**2*(x
+//! + 1)`, the curves linear in one unknown) are written in the parameter
+//! `t` (or the `param` given), and a point on a family is not listed
+//! apart; a curve of positive genus
 //! which none of the methods covers raises `NotImplementedError` instead of
 //! returning the solutions of a search in a box; a bound which asks to
 //! examine more than `ENUMERATION_LIMIT` values of `x` raises
@@ -131,6 +171,12 @@
 //! * \[GPZ\] J. Gebel, A. Pethő, H. G. Zimmer, *On Mordell's equation*,
 //!   Compositio Mathematica 110 (1998), 335-367 (the tables of solutions
 //!   used by the tests).
+//! * \[Smart\] N. P. Smart, *The Algorithmic Resolution of Diophantine
+//!   Equations*, Cambridge University Press, 1998, chapters VII-VIII (the
+//!   descent through a rational point of order 2 and the reduction of
+//!   `w**2 = quartic` to Thue equations).
+//! * \[Nagell\] T. Nagell, *Introduction to Number Theory*, Wiley, 1951,
+//!   section 57 (the fundamental solutions of `x**2 - D*y**2 = N`).
 
 #![allow(non_snake_case)]
 #![allow(clippy::mutable_key_type)]
@@ -142,18 +188,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::core::basic::Basic;
 use crate::core::evalf::{Complex, Real};
 use crate::core::intfunc::{igcdex, integer_nthroot};
-use crate::error::{arithmetic_error, is_overflow, value_error, PolyError, PolyResult};
-use crate::ntheory::factor_::factorint;
+use crate::error::{arithmetic_error, is_overflow, value_error, PolyError, PolyResult, NOT_PORTED_PREFIX};
+use crate::ntheory::factor_::{divisors, factorint};
+use crate::ntheory::quadratic_forms::pell_fundamental_solutions;
 use crate::numbers::*;
 use crate::polys::densearith::{dup_add, dup_div, dup_mul, dup_mul_ground, dup_pow, dup_sub};
 use crate::polys::densebasic::dup_strip;
 use crate::polys::densetools::{dup_compose, dup_eval};
 use crate::polys::domains::{QQ, ZZ};
+use crate::polys::euclidtools::dup_resultant;
 use crate::polys::factortools::dup_zz_factor;
 use crate::polys::polytools::{Poly, PolyOrExpr};
 use crate::polys::rootisolation::{dup_count_real_roots, dup_isolate_real_roots};
+use crate::solvers::conics::{cone_families, TernaryForm};
 use crate::solvers::diophantine::{
-    at_point, integer_of, name_of, not_implemented, parameter, parameter_or_t, printed, sign, solve,
+    at_point, integer_of, integer_symbol, name_of, not_implemented, parameter, parameter_or_t, printed, sign, solve,
     DiophantineEquation, Solutions,
 };
 use crate::solvers::thue_equation::{
@@ -693,10 +742,11 @@ fn locally_unsolvable(form: &CubicForm) -> bool {
 /// The exponent of ten of the scale of the rounded Minkowski coordinates in
 /// the walk along the units (`_WALK_SCALE = 10**20`).
 const WALK_SCALE_DIGITS: usize = 20;
-/// The largest logarithm of a fundamental unit looked for by the walk: the
-/// Thue solver keeps `exp(3*(log|eta| + c))` as a float in its reduction
-/// step, which overflows beyond about 236.
-const WALK_LIMIT: i64 = 240;
+/// The largest logarithm of a fundamental unit looked for by the walk (240
+/// until the Thue solver's constant `K1`, which overflowed a float beyond
+/// about 236, was kept by its logarithm; the walk to 1000 takes a few minutes
+/// in Python).
+const WALK_LIMIT: i64 = 1000;
 
 fn combine(coefficients: &[Int], elements: &[OrderElement]) -> OrderElement {
     let mut total: OrderElement = vec![Int::ZERO; elements[0].len()];
@@ -1331,81 +1381,610 @@ pub fn superelliptic(f: &Basic, x: &Basic, m: usize) -> PolyResult<Vec<Point>> {
 // ---------------------------------------------------------------------------
 // the curves
 
-/// `alpha*u**2 + beta(v)*u + gamma(v) = 0` (`u` the second unknown, `alpha` an
-/// integer): `W**2 = g(v)` for `W = 2*alpha*u + beta(v)`.
-fn quadratic_route(terms: &Terms, t: &Basic) -> PolyResult<Option<Pairs>> {
-    if terms.keys().map(|(_, j)| *j).max() != Some(2) || terms.keys().any(|(i, j)| *j == 2 && *i > 0) {
+/// A family of integer points: rational polynomials `(v(n), W(n))` in an
+/// integer `n` (dense, highest degree first) (`PolynomialFamily`).
+type PolynomialFamily = (Vec<Rat>, Vec<Rat>);
+
+/// `NotImplementedError` of the Python, which is no gap of this port.
+fn gives_up(error: &PolyError) -> bool {
+    matches!(error, PolyError::NotImplemented(m) if !m.starts_with(NOT_PORTED_PREFIX))
+}
+
+/// `(h, k)` with `g = h**2*k`, `k` squarefree (up to its content, which is
+/// squarefree too) and `h` with a positive leading coefficient, for a nonzero
+/// integer polynomial `g` (`_square_split`).
+fn square_split(g: &[Int]) -> PolyResult<(Vec<Int>, Vec<Int>)> {
+    let (content, factors) = dup_zz_factor(&dup_strip(g, &ZZ), &ZZ)?;
+    let s: Int = square_part(&content);
+    let mut k: Vec<Int> = vec![div_floor(&content, &(&s * &s))];
+    let mut h: Vec<Int> = vec![s];
+    for (f, e) in &factors {
+        if e / 2 > 0 {
+            h = dup_mul(&h, &dup_pow(f, e / 2, &ZZ), &ZZ);
+        }
+        if e % 2 == 1 {
+            k = dup_mul(&k, f, &ZZ);
+        }
+    }
+    Ok((h, k))
+}
+
+/// Whether `(v0, w0) = (v(n), W(n))` for an integer `n` and one of the
+/// families (`_on_family`).
+fn on_family(v0: &Int, w0: &Int, families: &[PolynomialFamily]) -> PolyResult<bool> {
+    for (v, w) in families {
+        let difference: Vec<Rat> = dup_strip(&dup_sub(v, &[rat_from_int(v0)], &QQ), &QQ);
+        if difference.is_empty() {
+            continue;
+        }
+        let common: Rat = rat_from_int(&common_denominator(difference.iter()));
+        let cleared: Vec<Int> = difference.iter().map(|c| numer(&(c * &common))).collect();
+        for n in integer_roots(&cleared)? {
+            if dup_eval(w, &rat_from_int(&n), &QQ) == rat_from_int(w0) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The integer solutions `(v, W)` of `W**2 = g(v)` for a nonzero integer
+/// polynomial `g`: finitely many points and polynomial families `(v(n),
+/// W(n))`, together all of them, every point in one family or listed once;
+/// `None` when no method applies.
+///
+/// With `g = h**2*k` ([`square_split`]), a solution with `h(v) != 0` has `k(v)
+/// = (W/h(v))**2`, the square of a rational number which is an integer, hence
+/// `W = z*h(v)` with `z**2 = k(v)`; the others are the integer roots of `h`
+/// with `W = 0`. `z**2 = k(v)`: for a constant `k = r**2` the families `(n,
+/// +-r*h(n))`; for `k = k1*v + k0` the family `v = (n**2 - k0)/k1`, `z = n`; for
+/// a quadratic `k` the solver of binary quadratic equations, when it finds
+/// finitely many solutions (`None` for Pell's families); for a cubic Mordell's
+/// equation ([`cubic_points`]) and for degree four and more Runge's method
+/// ([`power_points`]) (`_root_points`).
+fn root_points(g: &[Int]) -> PolyResult<Option<(Vec<Point>, Vec<PolynomialFamily>)>> {
+    let G: Vec<Int> = dup_strip(g, &ZZ);
+    if G.is_empty() {
         return Ok(None);
     }
-    let terms: Terms = if is_negative(&terms[&(0, 2)]) {
+    let (h, k) = square_split(&G)?;
+    let mut points: Vec<Point> = Vec::new();
+    let mut families: Vec<PolynomialFamily> = Vec::new();
+    let hq: Vec<Rat> = rats(&h);
+    let line: [Rat; 2] = [Rat::ONE, Rat::ZERO];
+    match k.len() {
+        1 => {
+            if let Some(r) = nth_root(&k[0], 2)? {
+                for sign in BTreeSet::from([r.clone(), -r]) {
+                    families.push((line.to_vec(), dup_mul_ground(&hq, &rat_from_int(&sign), &QQ)));
+                }
+            }
+        }
+        2 => {
+            let (k1, k0) = (&k[0], &k[1]);
+            let v_n: Vec<Rat> = vec![
+                rat_from_parts(Int::ONE, k1.clone()),
+                Rat::ZERO,
+                rat_from_parts(-k0, k1.clone()),
+            ];
+            let w_n: Vec<Rat> = dup_mul(&line, &dup_compose(&hq, &v_n, &QQ), &QQ);
+            families.push((v_n, w_n));
+        }
+        length => {
+            let found: Option<Vec<Point>> = match length {
+                3 => conic_points(&k)?,
+                4 => match cubic_points(&k)? {
+                    Some(CubicPoints::Points(points)) => Some(points),
+                    // the quartic Thue equations may take long: a time limit, after which the route gives up
+                    _ => crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+                        two_torsion_points(&k)
+                    })?
+                    .flatten(),
+                },
+                _ => power_points(&k, 2)?,
+            };
+            let Some(found) = found else { return Ok(None) };
+            points.extend(found.into_iter().map(|(v, z)| {
+                let W: Int = z * dup_eval(&h, &v, &ZZ);
+                (v, W)
+            }));
+        }
+    }
+    if h.len() > 1 {
+        points.extend(integer_roots(&h)?.into_iter().map(|v| (v, Int::ZERO)));
+    }
+    let mut kept: BTreeSet<Point> = BTreeSet::new();
+    for (v, W) in points {
+        if !on_family(&v, &W, &families)? {
+            kept.insert((v, W));
+        }
+    }
+    Ok(Some((kept.into_iter().collect(), families)))
+}
+
+/// The moduli of the local test of `w**2 = P(s)` (`_LOCAL_MODULI`).
+const LOCAL_MODULI: [i64; 22] = [
+    3, 5, 7, 8, 9, 11, 13, 16, 17, 19, 23, 25, 27, 29, 31, 32, 37, 41, 43, 47, 49, 64,
+];
+
+/// The coefficients modulo a small number.
+fn residues(f: &[Int], m: i64) -> Vec<i64> {
+    f.iter().map(|c| small(&mod_floor(c, &int(m)))).collect()
+}
+
+/// Whether `w**2 = P(s)` has no solution modulo one of [`LOCAL_MODULI`] (then
+/// none in integers) (`_locally_insoluble`).
+fn locally_insoluble(P: &[Int]) -> bool {
+    LOCAL_MODULI.iter().any(|&m| {
+        let squares: BTreeSet<i64> = (0..m).map(|w| w * w % m).collect();
+        let reduced: Vec<i64> = residues(P, m);
+        !(0..m).any(|s| squares.contains(&reduced.iter().fold(0, |t, c| (t * s + c) % m)))
+    })
+}
+
+/// Whether `F(u, v) = 1` has no solution modulo one of [`LOCAL_MODULI`] (then
+/// none in integers) (`_form_locally_insoluble`).
+fn form_locally_insoluble(form: &[Int]) -> bool {
+    LOCAL_MODULI.iter().any(|&m| {
+        let reduced: Vec<i64> = residues(form, m);
+        // (Horner's scheme in u, the power of v carried along)
+        let value = |u: i64, v: i64| -> i64 {
+            let (mut total, mut power): (i64, i64) = (0, 1 % m);
+            for c in &reduced {
+                total = (total * u + c * power) % m;
+                power = power * v % m;
+            }
+            total
+        };
+        !(0..m).any(|u| (0..m).any(|v| value(u, v) == 1 % m))
+    })
+}
+
+/// The points of a finite set of solutions, `None` when one is a family or a
+/// solver gives up.
+fn finite_points(solutions: PolyResult<Solutions>) -> PolyResult<Option<Vec<Point>>> {
+    let solutions: Solutions = match solutions {
+        Ok(solutions) => solutions,
+        Err(error) if gives_up(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok(solutions
+        .iter()
+        .map(|s| Some((integer_of(&s[0])?, integer_of(&s[1])?)))
+        .collect())
+}
+
+/// The value `F(u, v)` of a binary form.
+fn form_value(form: &[Int], u: &Int, v: &Int) -> Int {
+    let n: usize = form.len() - 1;
+    form.iter()
+        .enumerate()
+        .fold(Int::ZERO, |t, (i, c)| t + c * u.pow(n - i) * v.pow(i))
+}
+
+/// All `(u, v)` with `F(u, v) = 1` for a binary form of degree `n >= 3` (the
+/// coefficients of `X**n, X**(n-1)*Y, ..., Y**n`); `None` when the solvers do
+/// not conclude.
+///
+/// A form with a content other than 1 has no such point; a linear factor `L`
+/// takes the value `+-1`, a line whose points are the integer roots of a
+/// polynomial; an irreducible form goes to the Thue solver after a change of
+/// variables of `SL_2(Z)` which makes the leading coefficient the smallest
+/// value `F(u, v)` found (as [`thue_one`]: the order `Z[a0*theta]` of the
+/// solver then has smaller units); the other forms go to the binary form
+/// solver of `solvers::diophantine` (`_form_points_one`).
+fn form_points_one(F: &[Int]) -> PolyResult<Option<Vec<Point>>> {
+    let n: usize = F.len() - 1;
+    if !content(F.iter()).is_one() || form_locally_insoluble(F) {
+        return Ok(Some(Vec::new()));
+    }
+    let stripped: Vec<Int> = dup_strip(F, &ZZ);
+    let factors = if stripped.len() > 1 {
+        dup_zz_factor(&stripped, &ZZ)?.1
+    } else {
+        Vec::new()
+    };
+    let linear: Option<(Int, Int)> = if F[0].is_zero() {
+        Some((Int::ZERO, Int::ONE))
+    } else {
+        factors
+            .iter()
+            .find(|(f, _)| f.len() == 2)
+            .map(|(f, _)| (f[0].clone(), f[1].clone()))
+    };
+    if let Some((alpha, beta)) = linear {
+        let (s, r, _) = igcdex(&alpha, &beta);
+        let mut points: Vec<Point> = Vec::new();
+        for e in [int(1), int(-1)] {
+            let (u0, v0): (Int, Int) = (&e * &s, &e * &r);
+            let values: Vec<Int> = dup_sub(&form_on_line(F, &u0, &beta, &v0, &-&alpha), &[Int::ONE], &ZZ);
+            if dup_strip(&values, &ZZ).is_empty() {
+                return Ok(None);
+            }
+            for t in integer_roots(&values)? {
+                points.push((&u0 + &beta * &t, &v0 - &alpha * &t));
+            }
+        }
+        return Ok(Some(points));
+    }
+    if factors.len() == 1 && factors[0].1 == 1 && factors[0].0.len() == n + 1 {
+        let mut candidates: Vec<(Int, i64, i64)> = Vec::new();
+        for u in 0..21i64 {
+            for v in -20..21i64 {
+                if gcd(&int(u), &int(v)).is_one() && (u > 0 || v == 1) {
+                    let value: Int = abs(&form_value(F, &int(u), &int(v)));
+                    if !value.is_zero() {
+                        candidates.push((value, u, v));
+                    }
+                }
+            }
+        }
+        candidates.sort();
+        for (_, u, v) in candidates.iter().take(4) {
+            let (u, v): (Int, Int) = (int(*u), int(*v));
+            let (s, minus_q, _) = igcdex(&u, &v);
+            let q: Int = -minus_q;
+            let line: Vec<Int> = form_on_line(F, &q, &u, &s, &v);
+            let mut G: Vec<Int> = vec![Int::ZERO; n + 1 - line.len()];
+            G.extend(line);
+            match ThueEquation::new(&G, &Int::ONE, 64).and_then(|mut equation| equation.solve()) {
+                Ok(solutions) => {
+                    return Ok(Some(
+                        solutions
+                            .iter()
+                            .map(|(X, Y)| (&u * X + &q * Y, &v * X + &s * Y))
+                            .collect(),
+                    ))
+                }
+                Err(error) if gives_up(&error) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        return Ok(None);
+    }
+    let unknowns: [Basic; 2] = ["m", "n"].map(integer_symbol);
+    let mut terms: Vec<Basic> = Vec::new();
+    for (i, c) in F.iter().enumerate().filter(|(_, c)| !c.is_zero()) {
+        terms.push(mul(&[
+            integer(c),
+            power(&unknowns[0], n - i)?,
+            power(&unknowns[1], i)?,
+        ])?);
+    }
+    terms.push(Basic::int(-1));
+    let equation = DiophantineEquation::new(&add(&terms)?, Some(&unknowns))?;
+    finite_points(solve(&equation, &integer_symbol("t")))
+}
+
+/// An equivalent form `(a', b', c')` of `a*p**2 + b*p*q + c*q**2` with `|b'| <=
+/// |a'| <= |c'|` (or `a' = 0`) and the matrix `(m11, m12, m21, m22)` of
+/// `SL_2(Z)` with `(p, q) = (m11*p' + m12*q', m21*p' + m22*q')`: Gauss's steps,
+/// the translation `p -> p - k*q` which puts `b` in `(-|a|, |a|]` and the
+/// exchange `(p, q) -> (-q, p)` while `|c| < |a|` (`|a|` decreases at every
+/// exchange) (`_reduced_binary_quadratic`).
+fn reduced_binary_quadratic(a: &Int, b: &Int, c: &Int) -> ([Int; 3], [Int; 4]) {
+    let (mut a, mut b, mut c): (Int, Int, Int) = (a.clone(), b.clone(), c.clone());
+    let [mut m11, mut m12, mut m21, mut m22]: [Int; 4] = [Int::ONE, Int::ZERO, Int::ZERO, Int::ONE];
+    while !a.is_zero() {
+        // p = p' - k*q': a, b - 2*k*a, c - k*b + k**2*a
+        let size: Int = abs(&a);
+        let sign: Int = if is_negative(&a) { -Int::ONE } else { Int::ONE };
+        let mut k: Int = &sign * div_floor(&(&b + &size), &(int(2) * &size));
+        if &b - int(2) * &k * &a <= -&size {
+            k -= sign;
+        }
+        c = c - &k * &b + &k * &k * &a;
+        b -= int(2) * &k * &a;
+        m12 -= &k * &m11;
+        m22 -= &k * &m21;
+        if abs(&c) >= size {
+            break;
+        }
+        // p = -q', q = p': c, -b, a
+        std::mem::swap(&mut a, &mut c);
+        b = -b;
+        (m11, m12) = (m12, -m11);
+        (m21, m22) = (m22, -m21);
+    }
+    ([a, b, c], [m11, m12, m21, m22])
+}
+
+/// All the integer solutions `(s, w)` of `w**2 = A*s**4 + B*s**2 + C` for `A >
+/// 0` not a square and `C != 0`, by quartic Thue equations; `None` when a step
+/// does not conclude.
+///
+/// With `X = 2*A*s**2 + B` and `Y = 2*w`: `X**2 - A*Y**2 = N = B**2 - 4*A*C`.
+/// Every solution of this norm equation is `(X1 + Y1*sqrt(A))*(p +
+/// q*sqrt(A))**2` with `(X1, Y1)` a fundamental solution
+/// ([`pell_fundamental_solutions`]), its negative, or one of them times the
+/// least unit `eps` of norm 1, and `p**2 - A*q**2 = 1` (the even and the odd
+/// powers of `eps`). Comparing the rational parts, `X - B = 2*A*s**2` reads
+/// `(X1 - B)*p**2 + 2*A*Y1*p*q + A*(X1 + B)*q**2 = 2*A*s**2` (`B` written
+/// `B*(p**2 - A*q**2)`), a ternary quadratic form in `(p, q, s)` whose integer
+/// zeros are the families `k*(F1, F2, F3)(m, n)` ([`cone_families`]); `p**2 -
+/// A*q**2 = 1` gives `k = +-1` and the quartic Thue equation `F1**2 - A*F2**2 =
+/// 1` in `(m, n)` ([`form_points_one`]) (`_even_quartic_points`).
+pub fn even_quartic_points(A: &Int, B: &Int, C: &Int) -> PolyResult<Option<Vec<Point>>> {
+    let N: Int = B * B - int(4) * A * C;
+    if N.is_zero() || C.is_zero() {
+        return Ok(None);
+    }
+    let units: Vec<Point> = pell_fundamental_solutions(A, &Int::ONE)?;
+    let Some((e1, e2)) = units.first() else {
+        return Ok(None);
+    };
+    let mut candidates: BTreeSet<Int> = BTreeSet::new();
+    let mut solved: BTreeMap<Vec<Int>, Option<Vec<Point>>> = BTreeMap::new();
+    for (X0, Y0) in pell_fundamental_solutions(A, &N)? {
+        for sign in [int(1), int(-1)] {
+            for odd in [false, true] {
+                crate::timeout::check()?;
+                let (mut X1, mut Y1): (Int, Int) = (&sign * &X0, &sign * &Y0);
+                if odd {
+                    (X1, Y1) = (&X1 * e1 + A * &Y1 * e2, &X1 * e2 + &Y1 * e1);
+                }
+                // the binary part reduced by (p, q) = M (p', q'), M of SL_2(Z), keeps the coefficients small
+                let ([a, b, c], [m11, m12, m21, m22]) =
+                    reduced_binary_quadratic(&(&X1 - B), &(int(2) * A * &Y1), &(A * (&X1 + B)));
+                let double: Int = int(2) * A;
+                let common: Int = content([&a, &b, &c, &double].into_iter());
+                let ternary: TernaryForm = [
+                    div_floor(&a, &common),
+                    div_floor(&c, &common),
+                    div_floor(&-&double, &common),
+                    div_floor(&b, &common),
+                    Int::ZERO,
+                    Int::ZERO,
+                ];
+                let Some(families) = cone_families(&ternary) else {
+                    return Ok(None);
+                };
+                for [E1, E2, F3] in &families {
+                    let image = |x: &Int, y: &Int| -> Vec<Int> {
+                        let F: Vec<Int> = E1.iter().zip(E2).map(|(u, v)| x * u + y * v).collect();
+                        dup_strip(&F, &ZZ)
+                    };
+                    let (q1, q2) = (image(&m11, &m12), image(&m21, &m22));
+                    let quartic: Vec<Int> = dup_strip(
+                        &dup_sub(
+                            &dup_mul(&q1, &q1, &ZZ),
+                            &dup_mul_ground(&dup_mul(&q2, &q2, &ZZ), A, &ZZ),
+                            &ZZ,
+                        ),
+                        &ZZ,
+                    );
+                    let mut G: Vec<Int> = vec![Int::ZERO; 5 - quartic.len()];
+                    G.extend(quartic);
+                    if !solved.contains_key(&G) {
+                        let points: Option<Vec<Point>> = form_points_one(&G)?;
+                        solved.insert(G.clone(), points);
+                    }
+                    let Some(solutions) = &solved[&G] else {
+                        return Ok(None);
+                    };
+                    for (a, b) in solutions {
+                        let value: Int = &F3[0] * a * a + &F3[1] * a * b + &F3[2] * b * b;
+                        candidates.insert(-&value);
+                        candidates.insert(value);
+                    }
+                }
+            }
+        }
+    }
+    let mut points: Vec<Point> = Vec::new();
+    for v in candidates {
+        for w in all_nth_roots(&(A * v.pow(4) + B * &v * &v + C), 2)? {
+            points.push((v.clone(), w));
+        }
+    }
+    Ok(Some(points))
+}
+
+/// The points of [`two_torsion_points`] from one rational root `r/q`, `None`
+/// when a quartic is not solved.
+fn two_torsion_descent(k2: &[Int], r: &Int, q: &Int, R: &Int) -> PolyResult<Option<Vec<Point>>> {
+    let (a2, a1) = (&k2[0], &k2[1]);
+    let mut points: BTreeSet<Point> = BTreeSet::new();
+    if divides(q, r) {
+        points.insert((div_floor(r, q), Int::ZERO));
+    }
+    let radical: Vec<Int> = factorint(&abs(R), None).into_keys().filter(|p| *p > Int::ONE).collect();
+    for subset in 0..1u64 << radical.len() {
+        let d: Int = radical
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| subset >> i & 1 == 1)
+            .fold(Int::ONE, |d, (_, p)| d * p);
+        for delta in [d.clone(), -d] {
+            crate::timeout::check()?;
+            let leading: Int = a2 * &delta;
+            let middle: Int = int(2) * a2 * r + a1 * q;
+            let last: Int = div_floor(R, &delta);
+            let P: Vec<Int> = vec![leading.clone(), Int::ZERO, middle.clone(), Int::ZERO, last.clone()];
+            let found: Option<Vec<Point>> = if leading > Int::ZERO && nth_root(&leading, 2)?.is_none() {
+                if locally_insoluble(&P) {
+                    continue;
+                }
+                even_quartic_points(&leading, &middle, &last)?
+            } else {
+                power_points(&P, 2)?
+            };
+            let Some(found) = found else { return Ok(None) };
+            for (s, w) in found {
+                let numerator: Int = &delta * &s * &s + r;
+                let product: Int = &delta * &s * &w;
+                if divides(q, &numerator) && divides(q, &product) {
+                    points.insert((div_floor(&numerator, q), div_floor(&product, q)));
+                }
+            }
+        }
+    }
+    Ok(Some(points.into_iter().collect()))
+}
+
+/// All `(v, W)` with `W**2 = k(v)` for a squarefree cubic `k` with a rational
+/// root `r/q` (a rational point of order 2), by the descent over the
+/// rationals; `None` when it does not conclude.
+///
+/// `k = L*k2` with `L = q*v - r` and `k2` quadratic with integer coefficients.
+/// A prime dividing `L(v)` and `k2(v)` divides the integer `R = q**2*k2(r/q)`
+/// (`q*v = r` modulo it), so that for `L != 0` the squarefree part `delta` of
+/// `L` divides `R` (with a sign), `L = delta*s**2` and `k2(v) = delta*w**2` (`W
+/// = delta*s*w`). With `v = (delta*s**2 + r)/q` and `w' = q*w`: `w'**2 = P(s) =
+/// k2_2*delta*s**4 + (2*k2_2*r + k2_1*q)*s**2 + R/delta`, a quartic whose
+/// integer points are finite and found by Runge's method when its leading
+/// coefficient is a square, by the sign when it is negative
+/// ([`power_points`]), or are none when it has no solution modulo a small
+/// number ([`locally_insoluble`]). Every rational root is tried until one
+/// concludes for all `delta` (`_two_torsion_points`).
+fn two_torsion_points(k: &[Int]) -> PolyResult<Option<Vec<Point>>> {
+    let k: Vec<Int> = dup_strip(k, &ZZ);
+    for root in rational_roots(&rats(&k))? {
+        let (r, q) = (numer(&root), denom(&root));
+        let (k2, remainder) = dup_div(&k, &[q.clone(), -&r], &ZZ)?;
+        if !remainder.is_empty() || k2.len() != 3 {
+            continue;
+        }
+        let R: Int = &k2[0] * &r * &r + &k2[1] * &r * &q + &k2[2] * &q * &q;
+        if R.is_zero() {
+            // the root is double: k is not squarefree
+            return Ok(None);
+        }
+        if let Some(points) = two_torsion_descent(&k2, &r, &q, &R)? {
+            return Ok(Some(points));
+        }
+    }
+    Ok(None)
+}
+
+/// The integer solutions `(v, z)` of `z**2 = k(v)` for a quadratic `k`, by the
+/// solver of binary quadratic equations; `None` when they are infinitely many
+/// (Pell's families) or not found (`_conic_points`).
+fn conic_points(k: &[Int]) -> PolyResult<Option<Vec<Point>>> {
+    let unknowns: [Basic; 2] = ["v", "z"].map(integer_symbol);
+    let (v, z) = (&unknowns[0], &unknowns[1]);
+    let equation: Basic = add(&[
+        mul(&[integer(&k[0]), power(v, 2)?])?,
+        mul(&[integer(&k[1]), v.clone()])?,
+        integer(&k[2]),
+        mul(&[Basic::int(-1), power(z, 2)?])?,
+    ])?;
+    let equation = DiophantineEquation::new(&equation, Some(&unknowns))?;
+    finite_points(solve(&equation, &integer_symbol("t")))
+}
+
+/// `alpha(v)*u**2 + beta(v)*u + gamma(v) = 0` (`u` the second unknown): `W**2 =
+/// g(v)` for `W = 2*alpha(v)*u + beta(v)` and `g = beta**2 - 4*alpha*gamma`
+/// ([`root_points`]), `u = (W - beta(v))/(2*alpha(v))` where it is an integer;
+/// at the integer roots of a polynomial `alpha` the equation is linear in `u`.
+/// The families of `W**2 = g(v)` are kept for a constant `alpha` only (for
+/// another one the problem is `None`) (`_quadratic_route`).
+fn quadratic_route(terms: &Terms, t: &Basic) -> PolyResult<Option<Pairs>> {
+    if terms.keys().map(|(_, j)| *j).max() != Some(2) {
+        return Ok(None);
+    }
+    let terms: Terms = if is_negative(&column(terms, 2)[0]) {
         terms.iter().map(|(key, c)| (*key, -c)).collect()
     } else {
         terms.clone()
     };
-    let alpha: Int = terms[&(0, 2)].clone();
-    let double: Int = int(2) * &alpha;
+    let alpha: Vec<Int> = column(&terms, 2);
     let beta: Vec<Int> = column(&terms, 1);
     let gamma: Vec<Int> = column(&terms, 0);
     let g: Vec<Int> = dup_strip(
         &dup_sub(
             &dup_mul(&beta, &beta, &ZZ),
-            &dup_mul_ground(&gamma, &(int(4) * &alpha), &ZZ),
+            &dup_mul_ground(&dup_mul(&alpha, &gamma, &ZZ), &int(4), &ZZ),
             &ZZ,
         ),
         &ZZ,
     );
-    let beta_q: Vec<Rat> = rats(&beta);
-    // u = (W - beta(v))/(2*alpha)
-    let second = |v: &[Rat], w: &[Rat]| -> Vec<Rat> {
-        let double: Rat = rat_from_int(&double);
-        let u: Vec<Rat> = dup_sub(w, &dup_compose(&beta_q, v, &QQ), &QQ);
-        dup_strip(&u.iter().map(|c| c / &double).collect::<Vec<Rat>>(), &QQ)
+    if g.is_empty() {
+        // W = 0: u = -beta(v)/(2*alpha(v)), a rational function; the curve is a double line
+        return Ok(None);
+    }
+    let Some((points, curves)) = root_points(&g)? else {
+        return Ok(None);
     };
-    let points: Option<Vec<Point>> = match g.len() {
-        4 => match cubic_points(&g)? {
-            Some(CubicPoints::Cusp { v, w }) => {
-                let u: Vec<Rat> = second(&v, &w);
-                return families([&v, &u], t);
-            }
-            Some(CubicPoints::Points(points)) => Some(points),
-            None => None,
-        },
-        2 => {
-            // W**2 = c1*v + c0: W = w0 + |c1|*n for the square roots w0 of c0 modulo c1, v = (W**2 - c0)/c1
-            let (c1, c0) = (&g[0], &g[1]);
-            let size: Int = abs(c1);
-            let mut found: Pairs = Pairs::new();
-            let mut w0: Int = Int::ZERO;
-            while w0 < size {
-                crate::timeout::check()?;
-                if divides(c1, &(&w0 * &w0 - c0)) {
-                    let w: Vec<Rat> = vec![rat_from_int(&size), rat_from_int(&w0)];
-                    let lead: Rat = rat_from_int(c1);
-                    let v: Vec<Rat> = dup_sub(&dup_mul(&w, &w, &QQ), &[rat_from_int(c0)], &QQ)
-                        .iter()
-                        .map(|c| c / &lead)
-                        .collect();
-                    let u: Vec<Rat> = second(&v, &w);
-                    match families([&v, &u], t)? {
-                        Some(more) => found.extend(more),
-                        None => return Ok(None),
-                    }
-                }
-                w0 += Int::ONE;
-            }
-            return Ok(Some(found));
-        }
-        // W**2 is a constant which is no square
-        1 if nth_root(&g[0], 2)?.is_none() => return Ok(Some(Pairs::new())),
-        0 | 1 | 3 => None,
-        _ => power_points(&g, 2)?,
-    };
-    let Some(points) = points else { return Ok(None) };
     let mut result: Pairs = Pairs::new();
+    if !curves.is_empty() {
+        if alpha.len() > 1 {
+            return Ok(None);
+        }
+        let double: Rat = rat_from_int(&(int(2) * &alpha[0]));
+        let beta_q: Vec<Rat> = rats(&beta);
+        for (v, w) in &curves {
+            let u: Vec<Rat> = dup_sub(w, &dup_compose(&beta_q, v, &QQ), &QQ)
+                .iter()
+                .map(|c| c / &double)
+                .collect();
+            match families([v, &dup_strip(&u, &QQ)], t)? {
+                Some(more) => result.extend(more),
+                None => return Ok(None),
+            }
+        }
+    }
     for (v, W) in points {
-        let numerator: Int = W - dup_eval(&beta, &v, &ZZ);
-        if divides(&double, &numerator) {
-            result.insert((integer(&v), integer(&div_floor(&numerator, &double))));
+        let denominator: Int = int(2) * dup_eval(&alpha, &v, &ZZ);
+        if denominator.is_zero() {
+            continue;
+        }
+        let (u, remainder) = div_mod_floor(&(W - dup_eval(&beta, &v, &ZZ)), &denominator);
+        if remainder.is_zero() {
+            result.insert((integer(&v), integer(&u)));
+        }
+    }
+    if alpha.len() > 1 {
+        for v in integer_roots(&alpha)? {
+            let (b, c): (Int, Int) = (dup_eval(&beta, &v, &ZZ), dup_eval(&gamma, &v, &ZZ));
+            if b.is_zero() {
+                if c.is_zero() {
+                    // the line v = const is a component
+                    return Ok(None);
+                }
+                continue;
+            }
+            if divides(&b, &c) {
+                result.insert((integer(&v), integer(&div_floor(&-&c, &b))));
+            }
+        }
+    }
+    Ok(Some(result))
+}
+
+/// `alpha(v)*u + beta(v) = 0` (`u` the second unknown): for a constant `alpha`
+/// the families `(n, -beta(n)/alpha)` at the `n` where the value is an integer;
+/// otherwise `alpha(v)` divides `beta(v)`, hence the resultant `N` of `alpha`
+/// and `beta` (an integer combination `S*alpha + T*beta`), so that `v` is an
+/// integer root of one of the `alpha - d` for the divisors `d` of `N` (`None`
+/// when `N = 0`: a common factor, a line component) (`_linear_route`).
+fn linear_route(terms: &Terms, t: &Basic) -> PolyResult<Option<Pairs>> {
+    if terms.keys().map(|(_, j)| *j).max() != Some(1) {
+        return Ok(None);
+    }
+    let alpha: Vec<Int> = column(terms, 1);
+    let beta: Vec<Int> = column(terms, 0);
+    if let [a] = alpha.as_slice() {
+        let values: Vec<Rat> = beta.iter().map(|c| rat_from_parts(-c, a.clone())).collect();
+        return families([&[Rat::ONE, Rat::ZERO], &dup_strip(&values, &QQ)], t);
+    }
+    let N: Int = if beta.is_empty() {
+        Int::ZERO
+    } else {
+        dup_resultant(&alpha, &beta, &ZZ)
+    };
+    if N.is_zero() || abs(&N) > int(10).pow(60) {
+        return Ok(None);
+    }
+    let mut result: Pairs = Pairs::new();
+    for d in divisors(&abs(&N))? {
+        for value in [d.clone(), -d] {
+            for v in integer_roots(&dup_sub(&alpha, std::slice::from_ref(&value), &ZZ))? {
+                let b: Int = dup_eval(&beta, &v, &ZZ);
+                if divides(&value, &b) {
+                    result.insert((integer(&v), integer(&div_floor(&-&b, &value))));
+                }
+            }
         }
     }
     Ok(Some(result))
@@ -1802,10 +2381,13 @@ fn solve_terms(terms: &Terms, x: &Basic, y: &Basic, t: &Basic) -> PolyResult<Opt
     }
     for swap in [false, true] {
         let oriented: Terms = if swap { swapped(terms) } else { terms.clone() };
-        let result: Option<Pairs> = match quadratic_route(&oriented, t)? {
-            Some(found) => Some(found),
-            None => separated_route(&oriented)?,
-        };
+        let mut result: Option<Pairs> = linear_route(&oriented, t)?;
+        if result.is_none() {
+            result = quadratic_route(&oriented, t)?;
+        }
+        if result.is_none() {
+            result = separated_route(&oriented)?;
+        }
         if let Some(found) = result {
             return Ok(Some(if swap {
                 found.into_iter().map(|(a, b)| (b, a)).collect()
