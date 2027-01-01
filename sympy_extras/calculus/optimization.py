@@ -360,7 +360,7 @@ def minimize_parametric(f: ExprLike, constraints: BooleanLike = True, variables:
     >>> minimize_parametric(x, Eq(x**2, a), parameters=[a])                   # no solution for a < 0
     [(a >= 0, -sqrt(a))]
     >>> minimize_parametric(a*x - x**2, (x >= 0) & (x <= 1), parameters=[a])
-    [(a <= 1, a - 1), (a > 1, 0)]
+    [(a < 1, a - 1), (a >= 1, 0)]
     """
     return _parametric(f, constraints, variables, parameters, True)
 
@@ -374,6 +374,6 @@ def maximize_parametric(f: ExprLike, constraints: BooleanLike = True, variables:
     >>> from sympy_extras.calculus.optimization import maximize_parametric
     >>> x, a = Symbol('x'), Symbol('a')
     >>> maximize_parametric(x*(a - x), parameters=[a]), maximize_parametric(a*x, (x >= 0) & (x <= 1), parameters=[a])
-    ([(True, a**2/4)], [(a < 0, 0), (a >= 0, a)])
+    ([(True, a**2/4)], [(a <= 0, 0), (a > 0, a)])
     """
     return _parametric(f, constraints, variables, parameters, False)
