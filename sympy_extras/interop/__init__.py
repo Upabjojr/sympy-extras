@@ -370,14 +370,24 @@ class SymPySetNode(_SymPyNodeMixin, NativeSet):
             return found
         return None
 
+    # (the two fuzzy properties are undecided where SymPy raises: the
+    # is_finite_set of Range(x, y) raised ValueError('Invalid method for
+    # symbolic Range'), and is_subset and Union.is_finite_set with it,
+    # sympy/sympy#32183 TF6)
     @property
     def is_empty(self) -> Truth:
-        value = self._sympy_set().is_empty
+        try:
+            value = self._sympy_set().is_empty
+        except (ValueError, TypeError):
+            return None
         return value if isinstance(value, bool) else None
 
     @property
     def is_finite_set(self) -> Truth:
-        value = self._sympy_set().is_finite_set
+        try:
+            value = self._sympy_set().is_finite_set
+        except (ValueError, TypeError):
+            return None
         return value if isinstance(value, bool) else None
 
     def _inf(self) -> Expr:
@@ -1600,16 +1610,29 @@ def _set_to_sympy(e: Basic, args: list[SymPyBasic], evaluate: bool) -> SymPyBasi
             return sympy.FiniteSet(*[element for a in args for element in a.args], evaluate=evaluate)
         try:
             return sympy.Union(*args, evaluate=evaluate)
-        except GeneratorsNeeded:
+        except (GeneratorsNeeded, TypeError, ValueError):
             # SymPy's evaluation tests the points of a finite set in a ConditionSet by xreplace, which
             # reaches the bound variable of a CRootOf in the condition and fails (sympy-extras#25:
-            # CRootOf(x**3 + 8*x**2 + 22*x + 22, 0).xreplace({x: 2}) raises GeneratorsNeeded); the
+            # CRootOf(x**3 + 8*x**2 + 22*x + 22, 0).xreplace({x: 2}) raises GeneratorsNeeded), and its
+            # rules raise for the number sets with an interval with a symbolic end (below); the
             # native union is already simplified
             return sympy.Union(*args, evaluate=False)
     if isinstance(e, native_sets.Intersection):
-        return sympy.Intersection(*args, evaluate=evaluate)
+        try:
+            return sympy.Intersection(*args, evaluate=evaluate)
+        except (TypeError, ValueError):
+            # SymPy's rule for Naturals, Naturals0 and Integers with an interval compares the symbolic
+            # end with the least element (Naturals & Interval(x, oo) raised TypeError: cannot
+            # determine truth value of Relational: x > 1, and solve(x > a, x, domain=S.Naturals) with
+            # it), and the one for Complexes asks a symbolic Range whether it is empty (ValueError,
+            # sympy/sympy#32183 TF5, TF7); the native intersection is already simplified
+            return sympy.Intersection(*args, evaluate=False)
     if isinstance(e, native_sets.Complement):
-        return sympy.Complement(args[0], args[1], evaluate=evaluate)
+        try:
+            return sympy.Complement(args[0], args[1], evaluate=evaluate)
+        except (TypeError, ValueError):
+            # (the rules of the intersection above, which SymPy's complement calls)
+            return sympy.Complement(args[0], args[1], evaluate=False)
     if isinstance(e, native_sets.Contains):
         return sympy.Contains(args[0], args[1], evaluate=False)
     if isinstance(e, native_sets.ProductSet):

@@ -9500,3 +9500,42 @@ here before (SymPy simplifies the pieces with `doit=False` and keeps them).
 (Derivative(x**2, x)*A + A, 2*x*A + A)
 
 ```
+
+## Ranges and the sets of integers (SymPy #32183, group B)
+
+There is no native `Range` or `ComplexRegion`: SymPy's are converted by
+`from_sympy` to a `SymPySetNode`, whose membership, emptiness, finiteness
+and bounds are SymPy's, and on which the native `is_subset`,
+`intersection`, `union` and `complement` work. Where SymPy raises for a
+fuzzy property of such a set (`Range(x, y).is_finite_set` raises
+`ValueError('Invalid method for symbolic Range')`, sympy/sympy#32183
+TF6), the wrapper's `is_finite_set` and `is_empty` are `None`, undecided,
+so that the subset tests and the unions with it are undecided too rather
+than raising. The alternative, passing SymPy's error on, made a fuzzy
+predicate raise where its sibling (`is_empty`) answered `None`.
+
+```python
+>>> import sympy
+>>> from sympy_extras.interop import from_sympy
+>>> from sympy_extras.sets import Integers, finite_set, union
+>>> r = from_sympy(sympy.Range(sympy.Symbol('x'), sympy.Symbol('y')))
+>>> r.is_finite_set, r.is_subset(Integers), union(r, finite_set(1)).is_finite_set
+(None, None, None)
+
+```
+
+The relation of the integers is SymPy's: `Eq(floor(x), x)` with the
+bounds `-oo < x < oo` (`x >= 1` and `x >= 0` for `Naturals` and
+`Naturals0`), which keep out the complex numbers whose parts are integers
+(`floor(1 + I)` is `1 + I`) and the infinities. As for the intervals, the
+relation is meant for a symbol: at a value which is not real, the
+comparisons raise.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.sets import Naturals0
+>>> x = Symbol('x')
+>>> Integers.as_relational(x), Naturals0.as_relational(x)
+((-oo < x) & (x < oo) & Eq(floor(x), x), (x >= 0) & (x < oo) & Eq(floor(x), x))
+
+```
