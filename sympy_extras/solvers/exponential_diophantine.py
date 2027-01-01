@@ -89,6 +89,19 @@ alike (the kernel of the exponent map) give families, as ``2**x + 2**y =
    (as happens when there is a solution with all of them large) a
    ``NotImplementedError`` is raised, never an incomplete answer.
 
+**Two cancelling pairs.** ``c1 a**x + c2 a**z + c3 b**y + c4 b**w = 0``
+with coprime bases and pairs which cancel (``-c2/c1`` a power of ``a``,
+``-c4/c3`` one of ``b``; ``2**x + 3**y = 2**z + 3**w``) has the family on
+which both pairs vanish, with all the exponents large, so that no
+congruence bounds them. After shifting ``z`` and ``w`` it is ``C (a**x -
+a**z) = D (b**w - b**y)``; :func:`cancelling_pair_solutions` finds the
+other solutions, ``C a**z (a**u - 1) = D b**y (b**v - 1)`` with ``u, v >=
+1``: the valuations at the primes of ``a`` and ``b`` (lifting the
+exponent) make ``z`` and ``y`` logarithmic in ``v`` and ``u``, so that
+``C a**X - D b**Y`` is at most polynomial in the exponents, and Baker's
+method with continued fractions bounds them, as for Pillai's equation
+with a constant which grows slowly.
+
 **Ramanujan–Nagell.** :func:`ramanujan_nagell` finds all $X, n \ge 0$
 with $X^2 + D = K c^n$: with $n = 2m + s$ it is $X^2 - K c^s U^2 = -D$,
 $U = c^m$, a Pell equation whose solutions are finitely many classes of
@@ -146,8 +159,9 @@ from sympy_extras.solvers.integers import hermite_normal_form_with_transform
 #: the reduction with three logarithms
 _CONVERGENTS = 60
 
-__all__ = ['pillai', 'exponential_polynomial_roots', 'power_sum_solutions', 'ramanujan_nagell', 'ExponentialTerm',
-           'RationalPowerTerm', 'Bounds', 'Exponents', 'ExponentFamily']
+__all__ = ['pillai', 'exponential_polynomial_roots', 'power_sum_solutions', 'cancelling_pair_solutions',
+           'ramanujan_nagell', 'ExponentialTerm', 'RationalPowerTerm', 'Bounds', 'Exponents', 'ExponentFamily',
+           'PairSolution']
 
 #: a term ``p(n) * base**n``: the coefficients of ``p`` (highest degree
 #: first) and the positive rational base
@@ -1333,6 +1347,9 @@ def power_sum_solutions(terms: Sequence[RationalPowerTerm], bounds: Sequence[Bou
         raise ValueError('the sum is identically zero')
     if len(items) == 1:
         return set(), []
+    paired = _cancelling_pairs(items, bounds)
+    if paired is not None:
+        return paired
     first = items[0][1]
     primes = _primes_of([v for _, bases in items for b in bases for v in (b.numerator, b.denominator)])
     rows = [[_rational_valuation(bases[k], p) - _rational_valuation(first[k], p) for k in range(d)]
@@ -1381,6 +1398,391 @@ def power_sum_solutions(terms: Sequence[RationalPowerTerm], bounds: Sequence[Bou
                              (tuple(-w for w in direction),), True))
         else:
             families.append((offset, (direction,), False))
+    return points, families
+
+
+# ---------------------------------------------------------------------------
+# two cancelling pairs of powers: c*(a**x - a**z) = d*(b**w - b**y)
+
+#: a solution ``(z, u, y, v)`` of ``c a**z (a**u - 1) = d b**y (b**v - 1)``
+PairSolution = tuple[int, int, int, int]
+
+#: the most points of the family of two cancelling pairs listed one by one
+#: in a bounded range
+_PAIR_POINTS = 10000
+
+
+def _lifting_excess(p: int, b: int) -> int:
+    """``lambda`` with ``v_p(b**v - 1) <= lambda + v_p(v)`` for every ``v >=
+    1``, ``p`` a prime which does not divide ``b`` (the lifting of the
+    exponent): for an odd ``p`` the valuation is 0 unless the order ``o``
+    of ``b`` modulo ``p`` divides ``v``, and then it is ``v_p(b**o - 1) +
+    v_p(v)`` (``p`` does not divide ``o``); for ``p = 2`` it is ``v_2(b -
+    1)`` at an odd ``v`` and ``v_2(b**2 - 1) + v_2(v) - 1`` at an even one."""
+    if p == 2:
+        return _valuation(b*b - 1, 2) - 1
+    return _valuation(b**_order_of(b % p, p, 1) - 1, p)
+
+
+def _valuation_exponent(c: int, d: int, a: int, value: int) -> Optional[int]:
+    """The ``z`` with ``v_p(c) + z v_p(a) = v_p(d) + v_p(value)`` at every
+    prime ``p`` of ``a``, or ``None`` when there is none."""
+    found: Optional[int] = None
+    for p, k in factorint(a).items():
+        numerator = _valuation(d, p) + _valuation(value, p) - _valuation(c, p)
+        if numerator % k or (found is not None and found != numerator//k):
+            return None
+        found = numerator//k
+    return found
+
+
+def _pair_growth(c: int, d: int, a: int, b: int) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """``(M, e)`` with ``c a**z <= M v**e`` for every solution of ``c a**z
+    (a**u - 1) = d b**y (b**v - 1)`` (``v >= 1``): at a prime ``p`` of
+    ``a``, with ``k = v_p(a)``, ``k z = v_p(d) - v_p(c) + v_p(b**v - 1)
+    <= v_p(d) - v_p(c) + lambda + log_p(v)`` (:func:`_lifting_excess`), so
+    that ``a**z <= a**((v_p(d) - v_p(c) + lambda)/k) v**(log a/(k log
+    p))``; the prime with the least exponent. Called at the working
+    precision of the caller."""
+    best: Optional[tuple[mpmath.mpf, mpmath.mpf]] = None
+    for p, k in sorted(factorint(a).items()):
+        top = mpmath.mpf(_valuation(d, p) - _valuation(c, p) + _lifting_excess(p, b))/k
+        exponent = mpmath.log(a)/(k*mpmath.log(p))
+        bound = c*mpmath.power(a, top)
+        if best is None or (exponent, bound) < (best[1], best[0]):
+            best = (bound, exponent)
+    if best is None:
+        raise ValueError('the base must be at least 2')
+    return best
+
+
+def _first_beyond(log_base: mpmath.mpf, e: mpmath.mpf, offset: mpmath.mpf) -> int:
+    """The least ``N >= 1`` with ``M log_base - e log M > offset`` for every
+    ``M >= N`` (the left side increases from ``M = e/log_base`` on)."""
+    n = max(1, int(mpmath.ceil(e/log_base)))
+    while n*log_base - e*mpmath.log(n) <= offset:
+        n += 1
+    return n
+
+
+def _pair_baker_bound(c: int, a: int, d: int, b: int, R: mpmath.mpf, e: mpmath.mpf, kappa: mpmath.mpf) -> int:
+    """``Y0``: no solution of ``c a**X - d b**Y = K`` with ``0 < |K| <= d
+    b**Y/2``, ``|K| <= R (kappa Y)**e`` and ``X <= kappa Y`` has ``Y >=
+    Y0``. ``Lambda = X log a - Y log b + log(c/d) = log(1 + K/(d b**Y))``
+    is not zero and ``|Lambda| <= 2 |K|/(d b**Y)``; the theorem of Baker
+    and Wüstholz bounds ``-log |Lambda|`` by ``C max(log(kappa Y), 1)``
+    (two logarithms when ``c = d``, three otherwise). Called at the
+    working precision of the caller."""
+    log_a, log_b = mpmath.log(a), mpmath.log(b)
+    one = mpmath.mpf(1)
+    if c == d:
+        constant = 18*6*8*32**4*mpmath.log(4)*max(log_a, one)*max(log_b, one)
+    else:
+        constant = (18*24*81*32**5*mpmath.log(6)*max(log_a, one)*max(log_b, one)
+                    * max(mpmath.log(max(c, d)), one))
+    offset = mpmath.log(2*R/d)
+    # Y log b - offset - e log(kappa Y) <= -log |Lambda| < C max(log(kappa Y), 1):
+    # the largest solution of the equality, by iteration from above
+    y = mpmath.mpf(10)**60
+    for _ in range(300):
+        y = (constant*max(mpmath.log(kappa*y), one) + e*mpmath.log(kappa*y) + offset)/log_b
+    bound = int(mpmath.ceil(y*mpmath.mpf('1.001'))) + 2
+    # beyond the bound the left-hand side grows faster
+    if not (bound > (constant + e)/log_b
+            and bound*log_b - offset - e*mpmath.log(kappa*bound) > constant*max(mpmath.log(kappa*bound), one)):
+        raise ArithmeticError('the Baker bound was not established')
+    return bound
+
+
+def _pair_reduced_bound(c: int, a: int, d: int, b: int, R: mpmath.mpf, e: mpmath.mpf, kappa: mpmath.mpf,
+                        bound: int) -> int:
+    """A bound ``Y1``, every solution of :func:`_pair_baker_bound` having
+    ``Y < Y1``.
+
+    * ``c = d``: ``|log b/log a - X/Y| = |Lambda|/(Y log a) <= 2 R (kappa
+      Y)**e/(d b**Y Y log a)``; either ``X/Y`` is a convergent ``p_k/q_k``
+      with ``q_k <= Y < Y0`` (Legendre), and ``1/((a_(k + 1) + 2)
+      q_k**2) < |log b/log a - p_k/q_k|``, or the distance is at least
+      ``1/(2 Y**2)``; in both cases ``b**Y <= 2 (A + 2) R kappa**e
+      Y**(e + 1)/(d log a)``, ``A`` the largest partial quotient met
+      before the denominators pass ``Y0``;
+    * ``(c/d)**k = a**i b**j``: ``k Lambda = X' log a - Y' log b`` with
+      ``X' = k X + i``, ``Y' = k Y - j``, the same with ``Y' <= (k +
+      |j|) Y``;
+    * otherwise the lemma of Baker and Davenport in the form of Dujella
+      and Pethő: ``|X theta - Y + mu| <= 2 R (kappa Y)**e/(d b**Y log
+      b)`` with ``theta = log a/log b``, ``mu = log(c/d)/log b``, and a
+      convergent ``p/q`` of ``theta`` with ``eps = ||q mu|| - M ||q
+      theta|| > 0`` (``M >= kappa Y0 >= X``) gives ``b**Y <= 2 R (kappa
+      Y)**e q/(d eps log b)``.
+
+    Called at the working precision of the caller."""
+    log_a, log_b = mpmath.log(a), mpmath.log(b)
+    dependence = None if c == d else _dependence(a, b, c, d)
+    if c == d or dependence is not None:
+        k, j = (1, 0) if dependence is None else (dependence[0], dependence[2])
+        quotients = _settled_quotients(a, b, k*bound + abs(j) + 1)
+        top = max(quotients[1:])
+        offset = mpmath.log(2*k*(top + 2)*R*kappa**e*(k + abs(j))/(d*log_a))
+        return max(abs(j) + 1, _first_beyond(log_b, e + 1, offset))
+    largest_x = int(mpmath.ceil(kappa*bound)) + 1
+    digits = 2*len(str(largest_x)) + 260
+    with working_digits(digits):
+        log_b = mpmath.log(b)
+        theta = mpmath.log(a)/log_b
+        mu = mpmath.log(mpmath.mpf(c)/d)/log_b
+        rest = theta
+        q_previous, q = 1, 0
+        tried = 0
+        while tried < _CONVERGENTS:
+            term = int(mpmath.floor(rest))
+            q_previous, q = q, term*q + q_previous
+            fraction = rest - term
+            if fraction == 0:
+                break
+            rest = 1/fraction
+            if q <= 6*largest_x:
+                continue
+            tried += 1
+            if len(str(q)) > digits//2 - 40:
+                break
+            eps = abs(q*mu - mpmath.nint(q*mu)) - largest_x*abs(q*theta - mpmath.nint(q*theta))
+            if eps > mpmath.mpf(10)**-30:
+                return _first_beyond(log_b, e, mpmath.log(2*R*kappa**e*q/(d*eps*log_b)))
+    raise ArithmeticError('the reduction with the convergents of log %d/log %d fails for %d/%d' % (a, b, c, d))
+
+
+def _pair_bounds(c: int, a: int, d: int, b: int) -> tuple[int, int]:
+    """``(X1, Y1)``: every solution of ``c a**z (a**u - 1) = d b**y (b**v -
+    1)`` with ``z, y >= 0`` and ``u, v >= 1`` has ``X = z + u < X1`` and
+    ``Y = y + v < Y1``.
+
+    It is ``c a**X - d b**Y = K`` with ``K = c a**z - d b**y``, not zero
+    (otherwise ``a**u = b**v``), and ``|K| <= R N**e`` for ``N = max(X,
+    Y)`` (:func:`_pair_growth`: the valuations make ``z`` and ``y``
+    logarithmic in ``v`` and ``u``). When ``d b**Y < 2 |K|``, both ``c
+    a**X < 3 R N**e`` and ``d b**Y < 2 R N**e``, which bounds ``N``;
+    otherwise ``X <= kappa Y`` and Baker's method
+    (:func:`_pair_baker_bound`, :func:`_pair_reduced_bound`)."""
+    with working_digits(50):
+        log_a, log_b = mpmath.log(a), mpmath.log(b)
+        growth_a, e_a = _pair_growth(c, d, a, b)
+        growth_b, e_b = _pair_growth(d, c, b, a)
+        R = growth_a + growth_b
+        e = max(e_a, e_b)
+        kappa = max(mpmath.mpf(1), (log_b + abs(mpmath.log(mpmath.mpf(c)/d)) + 1)/log_a)
+        small = max(_first_beyond(log_a, e, mpmath.log(3*R/c)), _first_beyond(log_b, e, mpmath.log(2*R/d)))
+        bound = _pair_baker_bound(c, a, d, b, R, e, kappa)
+        reduced = min(bound, _pair_reduced_bound(c, a, d, b, R, e, kappa, bound))
+        return max(small, int(mpmath.ceil(kappa*reduced)) + 1), max(small, reduced)
+
+
+def cancelling_pair_solutions(c: int, a: int, d: int, b: int) -> set[PairSolution]:
+    r"""All the integers ``z, y`` and ``u, v >= 1`` with ``c a**z (a**u - 1)
+    = d b**y (b**v - 1)``, for coprime integers ``a, b >= 2`` and ``c, d
+    >= 1``: the solutions of ``c (a**x - a**z) = d (b**w - b**y)`` with
+    ``x = z + u > z`` and ``w = y + v > y``, those which no cancellation of
+    the two pairs gives (``2**x + 3**y = 2**z + 3**w``).
+
+    The proof (carried out here):
+
+    1. at a prime ``p`` of ``a``, ``p`` divides neither ``a**u - 1`` nor
+       ``b``, so ``v_p(c) + z v_p(a) = v_p(d) + v_p(b**v - 1)``, and by the
+       lifting of the exponent ``v_p(b**v - 1) <= lambda_p + v_p(v)``:
+       ``z`` is at least a constant and at most a constant plus
+       ``log_p(v)/v_p(a)``; the same for ``y`` at the primes of ``b``. The
+       least values are moved to 0 (the coefficients multiplied by powers
+       of ``a`` and ``b``);
+    2. ``c a**X - d b**Y = K`` with ``X = z + u``, ``Y = y + v`` and ``K =
+       c a**z - d b**y`` nonzero and at most polynomial in ``max(X, Y)``;
+       then ``X log a - Y log b + log(c/d)`` is exponentially small in
+       ``Y``, the theorem of Baker and Wüstholz bounds ``Y``, and
+       continued fractions (or the lemma of Baker and Davenport) reduce
+       the bound to a few dozen (:func:`_pair_bounds`);
+    3. below the bound ``z`` is read off ``v`` and ``y`` off ``u`` (the
+       valuations of step 1 are equalities) and every pair ``(u, v)`` is
+       tried exactly.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.solvers.exponential_diophantine import cancelling_pair_solutions
+    >>> sorted(cancelling_pair_solutions(1, 2, 1, 3))    # 2**z (2**u - 1) = 3**y (3**v - 1)
+    [(1, 1, 0, 1), (1, 2, 1, 1), (3, 1, 0, 2), (3, 2, 1, 2), (4, 4, 1, 4)]
+
+    The last is ``16*15 = 3*80``: ``2**8 + 3 = 2**4 + 3**5``.
+    """
+    if a < 2 or b < 2 or gcd(a, b) != 1:
+        raise ValueError('the bases must be coprime and at least 2')
+    if c < 1 or d < 1:
+        raise ValueError('the coefficients must be positive')
+    # the least exponents: v_p(a) z >= v_p(d) - v_p(c) at every prime of a
+    z_low = max(-((_valuation(c, p) - _valuation(d, p))//k) for p, k in factorint(a).items())
+    y_low = max(-((_valuation(d, q) - _valuation(c, q))//k) for q, k in factorint(b).items())
+    c1 = c*a**max(z_low, 0)*b**max(-y_low, 0)
+    d1 = d*b**max(y_low, 0)*a**max(-z_low, 0)
+    common = gcd(c1, d1)
+    c1, d1 = c1//common, d1//common
+    try:
+        x_bound, y_bound = _pair_bounds(c1, a, d1, b)
+    except ArithmeticError as error:
+        raise NotImplementedError(str(error))
+    # z from v and y from u by the valuations, z, y >= 0 after the shift
+    by_v: list[tuple[int, int]] = []
+    for v in range(1, y_bound + 1):
+        z = _valuation_exponent(c1, d1, a, b**v - 1)
+        if z is not None and z >= 0:
+            by_v.append((v, z))
+    by_u: list[tuple[int, int, int]] = []
+    for u in range(1, x_bound + 1):
+        y = _valuation_exponent(d1, c1, b, a**u - 1)
+        if y is not None and y >= 0:
+            by_u.append((u, y, d1*b**y))
+    solutions: set[PairSolution] = set()
+    for v, z in by_v:
+        left, right = c1*a**z, b**v - 1
+        for u, y, scale in by_u:
+            if left*(a**u - 1) == scale*right:
+                solutions.add((z + z_low, u, y + y_low, v))
+    return solutions
+
+
+def _interval_pieces(low: Optional[int], high: Optional[int]) -> list[tuple[int, int, bool]]:
+    """The integers of an interval as ``(start, step, nonnegative)``: single
+    values (``step = 0``), a half-line ``start + step*t`` with ``t >= 0``,
+    or the line ``t`` (``nonnegative`` false)."""
+    if low is not None and high is not None:
+        if high - low > _PAIR_POINTS:
+            raise NotImplementedError('a family of two cancelling pairs in a wide bounded range')
+        # empty when low > high
+        return [(v, 0, True) for v in range(low, high + 1)]
+    if low is not None:
+        return [(low, 1, True)]
+    if high is not None:
+        return [(high, -1, True)]
+    return [(0, 1, False)]
+
+
+def _meet(first: Bounds, second: Bounds) -> Bounds:
+    lows = [v for v in (first[0], second[0]) if v is not None]
+    highs = [v for v in (first[1], second[1]) if v is not None]
+    return (max(lows) if lows else None, min(highs) if highs else None)
+
+
+def _cancelling_pairs(items: Sequence[RationalPowerTerm], bounds: Sequence[Bounds]
+                      ) -> Optional[tuple[set[Exponents], list[ExponentFamily]]]:
+    """The solutions of ``c1 a**x + c2 a**z + c3 b**y + c4 b**w = 0`` (four
+    unknowns, one in each term) when each pair can cancel, ``-c2/c1`` a
+    power of ``a`` and ``-c4/c3`` one of ``b``: after shifting ``z`` and
+    ``w`` it is ``C (a**P - a**Q) = D (b**S - b**R)``, ``C, D > 0``. The
+    pairs cancel on the family ``P = Q``, ``R = S``; every other solution
+    has ``P > Q`` and ``S > R`` or ``P < Q`` and ``S < R``, given by
+    :func:`cancelling_pair_solutions`. ``None`` for other shapes (the
+    sieve cannot bound the exponents of these: the family has them all
+    large); ``NotImplementedError`` for bases with a common prime."""
+    d = len(bounds)
+    if len(items) != 4 or d != 4:
+        return None
+    # each term: one unknown m_k = sigma_k n_k + tau_k with an integer base
+    unknown: list[int] = []
+    bases: list[int] = []
+    sigma = [1]*d
+    for c, term_bases in items:
+        used = [k for k in range(d) if term_bases[k] != 1]
+        if len(used) != 1:
+            return None
+        value = term_bases[used[0]]
+        if value < 1:
+            value, sigma[used[0]] = 1/value, -1
+        if value.denominator != 1:
+            return None
+        unknown.append(used[0])
+        bases.append(value.numerator)
+    a = bases[0]
+    first = [i for i in range(4) if bases[i] == a]
+    second = [i for i in range(4) if bases[i] != a]
+    if sorted(unknown) != list(range(d)) or len(first) != 2 or len(set(bases)) != 2:
+        return None
+    b = bases[second[0]]
+    tau = [0]*d
+    coefficients: list[Fraction] = []
+    for (i, j), base in ((first, a), (second, b)):
+        ratio = -items[j][0]/items[i][0]
+        if ratio <= 0:
+            return None
+        if ratio.denominator == 1:
+            shift = _exponent_of(ratio.numerator, base)
+        elif ratio.numerator == 1:
+            power = _exponent_of(ratio.denominator, base)
+            shift = None if power is None else -power
+        else:
+            shift = None
+        if shift is None:
+            return None
+        # c_j base**m_j = -c_i base**(m_j + shift)
+        tau[unknown[j]] = shift
+        coefficients.append(items[i][0])
+    if gcd(a, b) != 1:
+        raise NotImplementedError('two cancelling pairs of powers of bases with a common prime')
+    scale = _lcm([coefficients[0].denominator, coefficients[1].denominator])
+    C, D = int(coefficients[0]*scale), int(coefficients[1]*scale)
+    P, Q = unknown[first[0]], unknown[first[1]]
+    R, S = unknown[second[0]], unknown[second[1]]
+    if C < 0:
+        C, P, Q = -C, Q, P
+    if D < 0:
+        D, R, S = -D, S, R
+    common = gcd(C, D)
+    C, D = C//common, D//common
+    # the ranges of the m_k
+    ranges: list[Bounds] = []
+    for k, (low, high) in enumerate(bounds):
+        if sigma[k] == 1:
+            ranges.append((None if low is None else low + tau[k], None if high is None else high + tau[k]))
+        else:
+            ranges.append((None if high is None else tau[k] - high, None if low is None else tau[k] - low))
+
+    def original(m: Sequence[int]) -> Exponents:
+        return tuple(sigma[k]*(m[k] - tau[k]) for k in range(d))
+
+    def inside(m: Sequence[int]) -> bool:
+        return all((low is None or v >= low) and (high is None or v <= high) for v, (low, high) in zip(m, ranges))
+
+    points: set[Exponents] = set()
+    for z, u, y, v in cancelling_pair_solutions(C, a, D, b):
+        for p_value, q_value, r_value, s_value in ((z + u, z, y, y + v), (z, z + u, y + v, y)):
+            m = [0]*d
+            m[P], m[Q], m[R], m[S] = p_value, q_value, r_value, s_value
+            if inside(m):
+                points.add(original(m))
+    # the family P = Q = s, R = S = t
+    families: list[ExponentFamily] = []
+    s_pieces = _interval_pieces(*_meet(ranges[P], ranges[Q]))
+    t_pieces = _interval_pieces(*_meet(ranges[R], ranges[S]))
+    if len(s_pieces)*len(t_pieces) > _PAIR_POINTS:
+        raise NotImplementedError('a family of two cancelling pairs in a wide bounded range')
+    rays = any(step and nonnegative for _, step, nonnegative in s_pieces + t_pieces)
+
+    def split(pieces: list[tuple[int, int, bool]]) -> list[tuple[int, int, bool]]:
+        if rays and pieces == [(0, 1, False)]:
+            return [(0, 1, True), (-1, -1, True)]
+        return pieces
+
+    for (s0, s_step, s_flag), (t0, t_step, t_flag) in product(split(s_pieces), split(t_pieces)):
+        m0 = [0]*d
+        m0[P], m0[Q], m0[R], m0[S] = s0, s0, t0, t0
+        offset = original(m0)
+        directions: list[Exponents] = []
+        for step, pair in ((s_step, (P, Q)), (t_step, (R, S))):
+            if step:
+                directions.append(tuple(sigma[k]*step if k in pair else 0 for k in range(d)))
+        if not directions:
+            points.add(offset)
+            continue
+        flags = [flag for step, flag in ((s_step, s_flag), (t_step, t_flag)) if step]
+        # the parameters in the order of the unknowns
+        directions.sort(key=lambda direction: next(k for k, v in enumerate(direction) if v))
+        families.append((offset, tuple(directions), all(flags)))
     return points, families
 
 

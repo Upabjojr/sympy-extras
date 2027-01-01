@@ -62,6 +62,36 @@ Group A (integrals):
   `exp(-exp(t))` with a plain `s` (`uppergamma(-s, 1)`, it did not return
   in 40 minutes) and `meijerg` with `p = q` off the principal sheet for
   `|z| > 1` (sympy/sympy#32178 HG6); regression tests added.
+### Added (gaps round, task DX)
+
+- `diophantine` solves sums of four powers in which two pairs cancel,
+  `2**x + 3**y = 2**z + 3**w` (the family `(t_0, t_1, t_0, t_1)` and the
+  ten points of 5, 11, 17, 35 and 259 = 2**8 + 3 = 2**4 + 3**5), also with
+  coefficients, shifts, rational bases and negative exponents
+  (`c1 a**x + c2 a**z + c3 b**y + c4 b**w` with coprime `a`, `b`,
+  `-c2/c1` a power of `a` and `-c4/c3` one of `b`). The family has every
+  exponent large, so the sieve could not bound them: before,
+  `NotImplementedError` after about a minute. New
+  `exponential_diophantine.cancelling_pair_solutions(c, a, d, b)`: all
+  `c a**z (a**u - 1) = d b**y (b**v - 1)` with `u, v >= 1`, by the
+  valuations at the primes of the bases (lifting the exponent: `z` and
+  `y` logarithmic in `v` and `u`) and Baker's method with continued
+  fractions (or the lemma of Baker and Davenport) on `c a**X - d b**Y`.
+  Bases with a common prime now refuse at once.
+- `diophantine` solves a norm form equal to a power of a split prime,
+  `x**2 + y**2 = 5**n`, `10**n`, `13**n`, `2*5**n`, `x**2 + 2*y**2 = 3**n`,
+  `x**2 + x*y + y**2 = 7**n`, when the ring of integers has unique
+  factorisation (class number one) and the base has one split prime, to
+  the first power: the families `x + y*omega = g*(pi*mu)**t_0*(conj(pi)*
+  mu)**t_1`, written with powers of complex quadratic integers (integers
+  for every value of the parameters, see "Unknowns in exponents" in
+  `docs/conventions.md`). Before: `NotImplementedError`.
+- Størmer-type equations with more primes are much faster:
+  `2**x*3**y*5**w + 1 = z**2` (the 13 values of `z` with `z**2 - 1`
+  5-smooth, up to 161) takes seconds instead of not finishing in minutes.
+  In `(Y - V)(Y + V) = W` a prime which divides no base of `V` divides one
+  factor only (up to the power of `2 V`), so the S-unit equation in six
+  unknowns is sixteen in three.
 
 ### Fixed (SymPy #32180, group A)
 

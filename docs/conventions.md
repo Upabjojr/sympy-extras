@@ -6872,9 +6872,29 @@ search would find their solutions but not prove that there are no others.
 A definite binary quadratic form equal to a power, `Q(x, y) = r*B**n`, is
 solved when at every prime `p` of `B` the condition `p**2 | Q(x, y)`
 forces `p | x, y` (the primes inert or suitably ramified for `Q`): the
-families `B**t*(x0, y0)`, `n = n0 + 2*t`, from the two least exponents;
-`x**2 + y**2 = 5**n` (5 splits, the number of solutions grows with `n`)
-raises `NotImplementedError`. A point which
+families `B**t*(x0, y0)`, `n = n0 + 2*t`, from the two least exponents.
+When a prime of `B` splits (`x**2 + y**2 = 5**n`, the number of solutions
+grows with `n`) and `Q` is the norm form of a ring of integers with unique
+factorisation (`x**2 + y**2`, `x**2 + 2*y**2`, `x**2 + x*y + y**2`,
+`x**2 + x*y + 2*y**2`, ...: the imaginary quadratic fields of class number
+one), with one split prime in `B`, to the first power, the families come
+from the factorisations of `x + y*omega` into primes: `x + y*I =
+unit*(1 + 2*I)**t_0*(1 - 2*I)**t_1`, `n = t_0 + t_1` (gaps round, task
+DX). They are written with powers of these complex quadratic integers,
+whose values are integers for every value of the parameters, as the
+families of a Pell equation are written with `sqrt(2)`; the alternative,
+a real form such as `5**(n/2)*cos(n*atan(2))`, is an integer only after
+simplification and has no integer parameters. Two split primes
+(`65**n`), a split prime squared (`25**n`) and an order without unique
+factorisation (`x**2 + 3*y**2 = 7**n`) raise `NotImplementedError`. A
+sum of four powers in which two pairs cancel, `2**x + 3**y = 2**z +
+3**w`, has the family on which both pairs vanish and finitely many other
+solutions; no congruence bounds the exponents (the family has them all
+large), so the others are found by valuations and Baker's method
+(`cancelling_pair_solutions`), and the answer is the family
+`(t_0, t_1, t_0, t_1)` with these points (before the gaps round:
+`NotImplementedError` after a minute of sieving). Bases with a common
+prime (`2**x + 6**y = 2**z + 6**w`) raise `NotImplementedError` at once. A point which
 a family contains is not listed again (`y**2 = 3**x + 3**z` is four
 families, without the points `(0, ±2, 1)` and `(1, ±2, 0)` of the
 families at `t = 0`); the alternative, the points and the families as
@@ -6885,6 +6905,11 @@ each method found them, listed some solutions twice.
 [(0, -2, 1), (0, 2, 1), (3, -3, 0), (3, 3, 0), (4, -5, 2), (4, 5, 2)]
 >>> diophantine(ey - 2**ex - 3**ez, syms=(ex, ey, ez))
 {(t_0, 2**t_0 + 3**t_1, t_1)}
+>>> na, nb, nc, nd = symbols('a b c d', integer=True, nonnegative=True)
+>>> sorted(diophantine(2**na + 3**nb - 2**nc - 3**nd), key=str)[-2:]
+[(8, 1, 4, 5), (t_0, t_1, t_0, t_1)]
+>>> len(diophantine(ex**2 + ez**2 - 5**ey, syms=(ex, ez, ey)))
+4
 
 ```
 
