@@ -10584,7 +10584,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "integral" => {
                     // (integral, f, x, a, b, Tuple(assumptions), Tuple(options as symbols)):
                     // options among piecewise|none, recognize, principal_value, finite_part,
-                    // regularize, no_special_values
+                    // regularize, no_special_values, series
                     let flags: Vec<String> = a[6].args().iter().map(|s| s.to_string()).collect();
                     let has = |name: &str| flags.iter().any(|f| f == name);
                     let options = df::Options {
@@ -10594,6 +10594,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         finite_part: has("finite_part"),
                         regularize: has("regularize"),
                         special_values: !has("no_special_values"),
+                        series: has("series"),
                         numeric: has("numeric"),
                         summability: a[6]
                             .args()

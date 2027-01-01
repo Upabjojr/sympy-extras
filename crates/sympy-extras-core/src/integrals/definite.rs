@@ -6143,8 +6143,8 @@ impl Integrator {
     fn series_values(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
         let found: Option<ConditionalValue> =
             self.finish(self.under_budget(|| series_values::series_value(f, x, a, b, &self.assumptions), 4.0)?)?;
-        // an unevaluated Sum is not a closed form: definite_integral does not return one (an open question of
-        // behaviour, docs/conventions.md)
+        // an unevaluated Sum is not a closed form: definite_integral returns one only when asked for (series, a
+        // decision of 2027-01-01, docs/conventions.md)
         Ok(found.filter(|found| !has_head(&found.value, &|h| matches!(h, Head::Sum))))
     }
 
@@ -7771,6 +7771,15 @@ pub struct Options {
     pub regularize: bool,
     pub summability: Option<String>,
     pub special_values: bool,
+    /// When every method fails, the value as a convergent infinite series
+    /// whose terms are in closed form ([`series_values::series_value`]:
+    /// `x**x` over `(0, 1)` is `Sum((-1)**(n + 1)/n**n, (n, 1, oo))`), given
+    /// only where the interchange of the sum and the integral is proved. Off
+    /// by default, so that the value is a closed form or the unevaluated
+    /// integral (a decision of 2027-01-01, `docs/conventions.md`); a series
+    /// which a summation algorithm closes is returned in closed form either
+    /// way.
+    pub series: bool,
 }
 
 impl Default for Options {
@@ -7785,6 +7794,7 @@ impl Default for Options {
             regularize: false,
             summability: None,
             special_values: true,
+            series: false,
         }
     }
 }
@@ -8055,6 +8065,14 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
         )?,
     };
     let missing = |found: &Option<ConditionalValue>| found.as_ref().is_none_or_nan();
+    if missing(&found) && options.series && options.summability.is_none() {
+        // the value as a convergent series, asked for (a decision of 2027-01-01: an unevaluated Sum is an answer
+        // only on request), before the guesses and the decimals, an exact value being better
+        found = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+            series_values::series_value(f, x, a, b, assumptions)
+        })?
+        .flatten();
+    }
     if missing(&found) && options.recognize {
         let constants: Vec<Basic> = crate::integrals::recognize::default_constants()?;
         if let Some(guessed) = crate::integrals::recognize::recognize_integral(f, x, a, b, &constants, 30)? {
