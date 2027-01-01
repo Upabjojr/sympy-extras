@@ -2022,7 +2022,7 @@ fn valuation_exponent(c: &Int, d: &Int, a: &Int, value: &Int) -> Option<i64> {
         let k: i64 = *k as i64;
         let numerator: i64 = valuation(d, p) + valuation(value, p) - valuation(c, p);
         let quotient: i64 = numerator.div_euclid(k);
-        if numerator.rem_euclid(k) != 0 || found.map_or(false, |z| z != quotient) {
+        if numerator.rem_euclid(k) != 0 || found.is_some_and(|z| z != quotient) {
             return None;
         }
         found = Some(quotient);
