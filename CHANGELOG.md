@@ -8,6 +8,31 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (gaps round, task LS)
+
+- `uppergamma(a, z)` and `lowergamma(a, z)` with both arguments going to
+  `+oo` together (new module `functions.special._incomplete_gamma_uniform`):
+  the series of DLMF 8.11.6 and 8.11.7 in powers of `(a + z)/(z - a)**2`
+  where `z - a` outgrows `sqrt(a)` (`uppergamma(x, 2*x)`,
+  `lowergamma(2*x, x)`, `uppergamma(x, x**2)`), and Temme's uniform expansion
+  in the transition region (`uppergamma(x + 1, x)`, `uppergamma(x, x)`,
+  `uppergamma(x, x + sqrt(x))`), with their leading terms; they raised
+  `NotImplementedError` (`uppergamma(x + 1, x) ~ gamma(x + 1)/2`). Their
+  limits go through Gruntz's algorithm with the new forms `_gammashift` and
+  `_gammatail` (`limit((uppergamma(x, x)/gamma(x) - 1/2)*sqrt(x), x, oo)` is
+  `-sqrt(2)/(6*sqrt(pi))`; it raised "MRV set computation for functions in
+  several variables not implemented").
+- `besselk`, `bessely`, `hankel1`, `hankel2` at an argument going to 0 with
+  a symbolic or complex order (new module `functions.special._bessel_at_zero`):
+  leading terms by the sign of `re(nu)` (`besselk(1 + I, x)`, `bessely(nu, x)`
+  for a negative `nu`, `hankel2(-1/2 + I, x)`), `UnknownSignError` naming
+  that sign when it is unknown (`limit(x**r*besselk(r, x), x, 0, cases=True)`
+  splits on it), a refusal for a purely imaginary order; series in two parts
+  for an order known not to be an integer, and for `besselj`, `besseli` of a
+  negative symbolic order (they raised `TypeError` on `ceiling(s) + 3 > 0`).
+  The series of an order which may be an integer is refused
+  (`NotImplementedError`), as the formulas have poles there.
+
 ### Fixed (SymPy #32180, group A)
 
 - `trigsimp`, `simplify`, `fu`, `exptrigsimp` and the `TR` rules applied

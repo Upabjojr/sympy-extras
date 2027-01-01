@@ -10029,3 +10029,74 @@ of sympy/sympy#32176).
 True
 
 ```
+
+## Incomplete gamma and Bessel functions where two limits meet (gaps round, task LS)
+
+### `uppergamma(a, z)` and `lowergamma(a, z)` with both arguments at infinity
+
+When `a` and `z` go to `+oo` together, the regime is read from the limit
+`tau` of `(z - a)/sqrt(2*a)`. For `tau = +-oo` (in particular `z/a` tending
+to a number other than 1) the series are those of DLMF 8.11.6 and 8.11.7 in
+powers of `(a + z)/(z - a)**2`, the other function being `gamma(a)` minus
+them; for a finite `tau` (Temme's transition region: `uppergamma(x + 1, x)`,
+`uppergamma(x, x + sqrt(x))`) the expansion in powers of `1/sqrt(a)` with
+`erfc` and `exp` of Temme's normal variable (DLMF 8.12). Each function is
+written as its own sum, with its exponential and power in front, so that
+neither is a difference of two large numbers. An argument which is not real
+for a real variable, or a regime which is not found, is refused. In limits
+the two functions are rewritten as `_gammashift(kind, d, z)` (for `z - a` a
+constant `d`; the power of the argument is taken out) and `_gammatail(lam,
+a)` (for `z/a` a constant `lam`), which Gruntz's algorithm expands.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.core.limits import limit
+>>> from sympy_extras.functions import exp, lowergamma, uppergamma
+>>> x = Symbol('x')
+>>> lowergamma(x, x).series(x, oo, 2)
+(sqrt(2)*sqrt(pi)/(24*x) + sqrt(2)*sqrt(pi)/2 + sqrt(1/x)/3 + 4*(1/x)**(3/2)/135 + O(x**(-2), (x, oo)))*(1/x)**(1/2 - x)*exp(-x)
+>>> uppergamma(x, 2*x).series(x, oo, 3)
+(2*x)**x*(10/x**2 - 2/x + 1 + O(x**(-3), (x, oo)))*exp(-2*x)/x
+>>> limit((uppergamma(x + 1, x) - x*uppergamma(x, x))*exp(x)/x**x, x, oo)
+1
+
+```
+
+### Bessel functions of a symbolic or complex order at 0
+
+For `besselk`, `bessely`, `hankel1` and `hankel2` of an order `nu` which is
+not a real number, the leading term at an argument going to 0 is that of
+the part `(z/2)**(-nu)` for `re(nu) > 0` (DLMF 10.7.7, 10.30.2) and of the
+part `(z/2)**nu` for `re(nu) < 0`; both hold at the integers. For `bessely`
+the coefficient of the second part, `-cos(pi*nu)*gamma(-nu)/pi`, vanishes at
+the half-odd orders: the generic term is given where `cos(pi*nu)` is not
+known to be zero, as the limits are generic (`limit(..., cases=True)` gives
+the cases). `nu = 0` keeps its logarithm; `re(nu) = 0` with `nu` not zero
+is refused (the function oscillates in `log(z)`), and an unknown sign of
+`re(nu)` raises `UnknownSignError`, which `limit(..., cases=True)` splits on.
+
+The series writes each part as its power of `z/2` times a series to the
+relative order asked, since the parts cannot be compared without the sign
+of `re(nu)`. It is given for an order known not to be an integer only (at
+the integers the coefficients have poles and the function has logarithmic
+terms): `besselk(nu, x).series(x, 0)` for a positive `nu` is refused.
+`besselj` and `besseli` of a negative symbolic order have their series at
+every order, with `1/gamma(nu + k + 1)`.
+
+```python
+>>> from sympy_extras.core import Symbol, I
+>>> from sympy_extras.core.limits import limit
+>>> from sympy_extras.functions import besselk, bessely
+>>> x = Symbol('x')
+>>> bessely(Symbol('nu', negative=True), x).as_leading_term(x)
+-x**nu*cos(pi*nu)*gamma(-nu)/(2**nu*pi)
+>>> besselk(1 + I, x).as_leading_term(x)
+2**I*x**(-1 - I)*gamma(1 + I)
+>>> s = Symbol('s', positive=True, noninteger=True)
+>>> besselk(s, x).series(x, 0, 3)
+(x/2)**s*(gamma(-s)/2 + x**2*gamma(-s)/(8*(s + 1)) + O(x**3)) + (gamma(s)/2 + x**2*gamma(s)/(8*(1 - s)) + O(x**3))/(x/2)**s
+>>> r = Symbol('r', real=True)
+>>> limit(x**r*besselk(r, x), x, 0, cases=True)
+Piecewise((2**(r - 1)*gamma(r), r > 0), (oo, True))
+
+```
