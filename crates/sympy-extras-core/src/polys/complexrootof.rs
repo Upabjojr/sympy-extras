@@ -968,8 +968,10 @@ fn algebraic_entries(p: &AlgebraicPolynomial) -> PolyResult<Rc<AlgebraicEntries>
         )));
     };
     let (_, squarefree) = dup_sqf_list(&p.coefficients, k);
-    let shifted: Vec<(Vec<AlgebraicElement>, usize)> =
-        squarefree.iter().map(|(q, m)| (scaled_argument(q, &c, k), *m)).collect();
+    let shifted: Vec<(Vec<AlgebraicElement>, usize)> = squarefree
+        .iter()
+        .map(|(q, m)| (scaled_argument(q, &c, k), *m))
+        .collect();
     let factors: Vec<IntegerPoly> = pure_factors(&scaled_norm)?.into_iter().map(|(g, _)| g).collect();
     let mut chosen: HashMap<Address, usize> = HashMap::new();
     for g in &factors {
