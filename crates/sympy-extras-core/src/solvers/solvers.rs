@@ -10,8 +10,9 @@
 //! condition that the values of the radicals there are principal
 //! ([`radical_condition`]), with the cases of the isolated values of the
 //! parameters where a factor of the eliminant drops its degree
-//! ([`radical_degree_values`]), the transcendental equations by inversion, factoring, `logcombine` and the
-//! Lambert forms of `bivariate`), every candidate checked as `checksol`
+//! ([`radical_degree_values`]), the transcendental equations by inversion,
+//! factoring, `logcombine` and the Lambert forms of `bivariate`), every
+//! candidate checked as `checksol`
 //! does; and [`solve_system`], polynomial systems by substitution after a
 //! lexicographic Gröbner basis. `None` where SymPy raises
 //! `NotImplementedError`.
