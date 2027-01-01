@@ -52,6 +52,19 @@ _ZERO = Integer(0)
 _ONE = Integer(1)
 
 
+def _algebraic_zero(a: Expr) -> bool:
+    """Whether the number ``a``, which has a ``CRootOf`` node, is exactly
+    zero (:func:`~sympy_extras.polys.complexrootof.exact_algebraic`, no
+    numerical evaluation); ``False`` for an expression with symbols,
+    without ``CRootOf`` or which is not an algebraic number of that
+    form."""
+    from sympy_extras.polys.complexrootof import ComplexRootOf, exact_algebraic
+    if a.free_symbols or not a.has(ComplexRootOf):
+        return False
+    value = exact_algebraic(a)
+    return value is not None and value.is_zero
+
+
 def ex_normal(e: Expr) -> Expr:
     """SymPy's ``Expression.simplify``: ``e.cancel()`` expanded over the
     products (``expand(deep=False, mul=True, ...)``, the other hints off)."""
@@ -82,9 +95,19 @@ class ExpressionDomain(Domain[Expr]):
         return _ONE
 
     def is_zero(self, a: Expr) -> bool:
+        """Whether ``a`` is zero: ``a.is_zero``, and for a number built
+        from rationals, ``I``, radicals and ``CRootOf`` nodes whose
+        ``is_zero`` is undecided, the exact test of its algebraic number
+        (:func:`_algebraic_zero`): ``r**3 - r - 1`` is zero for a root
+        ``r`` of ``y**3 - y - 1``, which SymPy's ``is_zero`` finds through
+        the minimal polynomial, and a gcd or a remainder over ``EX`` must
+        see it."""
         if isinstance(a, Number):
             return a == _ZERO
-        return a.is_zero is True
+        known = a.is_zero
+        if known is not None:
+            return known
+        return _algebraic_zero(a)
 
     def is_one(self, a: Expr) -> bool:
         return a == _ONE
