@@ -3,7 +3,7 @@ and their order, checked by their values and by hand computations)."""
 from fractions import Fraction
 
 from sympy_extras._testing import untyped
-from sympy_extras.core import I, Integer, Rational, Symbol
+from sympy_extras.core import I, Integer, Rational, Symbol, pi
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import sqrt
@@ -96,7 +96,12 @@ def test_rootof_evaluates() -> None:
     assert rootof(x**2 + 16, 0, radicals=False) == 4*ComplexRootOf(x**2 + 1, 0)
     raises(IndexError, lambda: rootof(x**3 - x - 1, 3))
     raises(ValueError, lambda: rootof(Integer(3), 0, x))
-    raises(NotImplementedError, lambda: rootof(x**2 - sqrt(2), 0, x))
+    # algebraic coefficients were refused (NotImplementedError): the roots
+    # of the norm x**4 - 2 which are roots of x**2 - sqrt(2), noon round PR
+    assert rootof(x**2 - sqrt(2), 0, x) == -2**Rational(1, 4)
+    assert rootof(x**2 - sqrt(2), 1, x, radicals=False) == ComplexRootOf(x**4 - 2, 1)
+    # a coefficient which is no algebraic number is still refused
+    raises(NotImplementedError, lambda: rootof(x**2 - pi, 0, x))
 
 
 def test_node_does_not_evaluate() -> None:

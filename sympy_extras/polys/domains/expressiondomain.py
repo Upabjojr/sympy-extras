@@ -54,13 +54,29 @@ _ONE = Integer(1)
 
 def _algebraic_zero(a: Expr) -> bool:
     """Whether the number ``a``, which has a ``CRootOf`` node, is exactly
-    zero (:func:`~sympy_extras.polys.complexrootof.exact_algebraic`, no
-    numerical evaluation); ``False`` for an expression with symbols,
-    without ``CRootOf`` or which is not an algebraic number of that
-    form."""
+    zero, with no numerical evaluation: ``a`` as an element of the number
+    field of its algebraic atoms
+    (:func:`~sympy_extras.polys.numberfieldpolys.ext_polys`; a polynomial
+    in the other numbers, ``pi``, which is zero as a polynomial), else its
+    algebraic number
+    (:func:`~sympy_extras.polys.complexrootof.exact_algebraic`). ``False``
+    for an expression with symbols, without ``CRootOf``, or not decided."""
     from sympy_extras.polys.complexrootof import ComplexRootOf, exact_algebraic
+    from sympy_extras.polys.numberfieldpolys import ext_polys
+    from sympy_extras.polys.polyerrors import BasePolynomialError
     if a.free_symbols or not a.has(ComplexRootOf):
         return False
+    try:
+        found = ext_polys([a], (), [], True)
+    except (BasePolynomialError, ValueError, ArithmeticError):
+        found = None
+    if found is not None:
+        _, generators, (p,) = found
+        if not p.terms:
+            return True
+        if not generators:
+            # a nonzero element of the field
+            return False
     value = exact_algebraic(a)
     return value is not None and value.is_zero
 
