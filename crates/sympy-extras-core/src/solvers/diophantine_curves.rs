@@ -1170,12 +1170,10 @@ fn cube_multiplier(a: &Int) -> (Int, Int) {
 enum CubicPoints {
     Points(Vec<Point>),
     /// `g` with a triple root (`_Cusp`): every integer solution is `(v(n),
-    /// W(n))` for an integer `n`, rational polynomials, at the `n` where both
-    /// values are integers.
-    Cusp {
-        v: Vec<Rat>,
-        w: Vec<Rat>,
-    },
+    /// W(n))` for an integer `n`. The squarefree part which [`root_points`]
+    /// passes has none, so the parametrisation, which the Python still builds
+    /// and no longer reads, is left out.
+    Cusp,
 }
 
 /// All `(v, W)` with `W**2 = g(v)` for a cubic `g` with `b**2 = 3*a*c` (by
@@ -1199,11 +1197,8 @@ fn cubic_points(g: &[Int]) -> PolyResult<Option<CubicPoints>> {
     let k: Int = &mu * &mu * K1;
     let scale: Int = &mu * &q * &q;
     if k.is_zero() {
-        // Y**2 = X**3: X = n**2, Y = n**3; v = (n**2/nu - r)/q, W = s*n**3/scale
-        return Ok(Some(CubicPoints::Cusp {
-            v: vec![rat_from_parts(Int::ONE, &nu * &q), Rat::ZERO, rat_from_parts(-r, q)],
-            w: vec![rat_from_parts(s, scale), Rat::ZERO, Rat::ZERO, Rat::ZERO],
-        }));
+        // Y**2 = X**3: X = n**2, Y = n**3
+        return Ok(Some(CubicPoints::Cusp));
     }
     let mut points: Vec<Point> = Vec::new();
     for (X, Y) in mordell(&k)? {
@@ -2461,6 +2456,33 @@ mod tests {
 
     fn points(v: &[(i64, i64)]) -> Vec<Point> {
         v.iter().map(|(a, b)| (int(*a), int(*b))).collect()
+    }
+
+    #[test]
+    fn square_factors_and_local_tests() {
+        let ints = |v: &[i64]| -> Vec<Int> { v.iter().map(|c| int(*c)).collect() };
+        // 4*x**2*(x + 1) = (2*x)**2*(x + 1)
+        assert_eq!(
+            square_split(&ints(&[4, 4, 0, 0])).unwrap(),
+            (ints(&[2, 0]), ints(&[1, 1]))
+        );
+        assert_eq!(square_split(&ints(&[-18])).unwrap(), (ints(&[3]), ints(&[-2])));
+        assert!(locally_insoluble(&ints(&[2, 0, 0, 0, 3])) && !locally_insoluble(&ints(&[11, 0, 4, 0, 1])));
+        assert!(form_locally_insoluble(&ints(&[2, 0, 0, 0, 2])) && !form_locally_insoluble(&ints(&[1, 0, 0, -2])));
+    }
+
+    #[test]
+    fn reduced_binary_quadratics() {
+        for (a, b, c) in [(7, 30, 5), (-7, 30, 5), (0, 3, 1), (100, 99, -3), (1, 0, 1)] {
+            let (a, b, c): (Int, Int, Int) = (int(a), int(b), int(c));
+            let ([a1, b1, c1], [m11, m12, m21, m22]) = reduced_binary_quadratic(&a, &b, &c);
+            assert_eq!(&m11 * &m22 - &m12 * &m21, Int::ONE);
+            let value = |p: &Int, q: &Int| -> Int { &a * p * p + &b * p * q + &c * q * q };
+            assert_eq!(value(&m11, &m21), a1);
+            assert_eq!(value(&m12, &m22), c1);
+            assert_eq!(value(&(&m11 + &m12), &(&m21 + &m22)), &a1 + &b1 + &c1);
+            assert!(a1.is_zero() || (abs(&b1) <= abs(&a1) && abs(&a1) <= abs(&c1)));
+        }
     }
 
     #[test]
