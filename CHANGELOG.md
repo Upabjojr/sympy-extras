@@ -148,6 +148,18 @@ remove public functions. Breaking changes are listed here when they happen.
   number field whose generator is not an algebraic integer
   (`QQ.algebraic_field(sqrt(5)/3)`, modulus `9*x**2 - 5`, NF3): the modulus
   is now made monic, as `puiseux_sympy` did.
+### Fixed (SymPy #32185, group B)
+
+- `DomainMatrix` mixed the elements of two domains: `+`, `-`, `*` and
+  `hstack` used the domain of the left matrix, so `[[x]]` over `ZZ[x]` plus
+  `[[y]]` over `ZZ[y]` was `[[2*x]]`, and `solve_den` solved a right-hand side
+  over `GF(7)` over `ZZ` (or failed with "1 does not divide 0" for one over
+  `QQ`). Two matrices over different domains now raise `ValueError`, and the
+  new `DomainMatrix.convert_to(K)` converts a matrix explicitly (no
+  unification as in SymPy: see "`DomainMatrix` operations on two domains" in
+  `docs/conventions.md`). `A * c` for a scalar `c` raised `AttributeError`; it
+  is the `TypeError` of the operator protocol (the scalar product is
+  `scale(c)`). sympy/sympy#32185 DM7, DM10, DM13.
 
 ### Fixed (known bugs, batch 38)
 
