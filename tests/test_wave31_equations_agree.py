@@ -14,7 +14,7 @@ import pytest
 from sympy_extras._special_values import _windows
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import (Derivative, Eq, Float, I, Integer, Lambda, Ne, Rational, Symbol, Tuple, eq, false,
-                               lt, nan, ne, oo, sqrt, true, zoo)
+                               lt, nan, ne, oo, sqrt, sympify, true, zoo)
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import Subs
@@ -109,12 +109,12 @@ def _radical_degree_values(f: Expr, unknown: Symbol) -> list[tuple[Basic, Basic]
     return [(pair.args[0], pair.args[1]) for pair in found.args]
 
 
-def _eq(lhs: Basic, rhs: Basic) -> Basic:
-    return _call('eq', lhs, rhs)
+def _eq(lhs: Union[Basic, int], rhs: Union[Basic, int]) -> Basic:
+    return _call('eq', sympify(lhs), sympify(rhs))
 
 
-def _ne(lhs: Basic, rhs: Basic) -> Basic:
-    return _call('ne', lhs, rhs)
+def _ne(lhs: Union[Basic, int], rhs: Union[Basic, int]) -> Basic:
+    return _call('ne', sympify(lhs), sympify(rhs))
 
 
 # ---------------------------------------------------------------------------

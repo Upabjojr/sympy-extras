@@ -165,30 +165,144 @@ fn gamma_shifted(z: &Complex, wp: usize) -> (Complex, Complex) {
     let aside: f64 = (far * far - im * im).max(0.0).sqrt();
     let turned: bool = aside < threshold;
     let shift: i64 = (aside.min(threshold) - re).ceil().max(0.0) as i64;
-    let mut w: Complex = z.clone();
-    let mut product: Complex = c_int(1, wp);
+    let bits: usize = wp + 20;
+    let mut factor: Mantissas = Mantissas::of(z, bits);
+    let mut product: Mantissas = Mantissas::one();
     for _ in 0..shift {
-        product = &product * &w;
-        w = &w + &c_int(1, wp);
+        product = product.times(&factor, bits);
+        factor.add_one();
     }
+    let w: Complex = z + &c_int(shift, wp);
     let half: Complex = complex_real(real_rat(&rat(1, 2), wp), wp);
-    let mut total: Complex = &(&(&w - &half) * &w.ln()) - &w;
+    let mut total: Complex = &(&(&w - &half) * &log_of_large(&w, wp)) - &w;
     total = &total + &complex_real(half_log_two_pi(wp), wp);
     let modulus: f64 = modulus(&w);
-    let inverse: Complex = &c_int(1, wp) / &w;
-    let inverse2: Complex = &inverse * &inverse;
-    let mut power: Complex = inverse;
+    let inverse: Mantissas = Mantissas::of(&(&c_int(1, wp) / &w), bits);
+    let inverse2: Mantissas = inverse.times(&inverse, bits);
+    let mut power: Mantissas = inverse;
+    // (the sum of the series in units of 2**(-bits))
+    let (mut re, mut im): (Int, Int) = (Int::ZERO, Int::ZERO);
     for k in 1..4 * wp {
-        let (coefficient, bits) = stirling_coefficient(k, wp);
-        let (pr, pi) = parts(&power);
-        total = &total + &complex(pr * &coefficient, pi * &coefficient);
+        let (coefficient, size) = stirling_coefficient(k, wp);
+        let (mantissa, exponent) = (coefficient.repr().significand(), coefficient.repr().exponent());
+        let shift: isize = power.exponent + exponent + bits as isize;
+        re += shifted(&power.re * mantissa, shift);
+        im += shifted(&power.im * mantissa, shift);
         let slack: f64 = if turned { k as f64 } else { 0.0 };
-        if bits - (2 * k - 1) as f64 * modulus.log2() + slack < -(wp as f64) {
+        if size - (2 * k - 1) as f64 * modulus.log2() + slack < -(wp as f64) {
             break;
         }
-        power = &power * &inverse2;
+        power = power.times(&inverse2, bits);
     }
-    (total, product)
+    let series: Mantissas = Mantissas {
+        re,
+        im,
+        exponent: -(bits as isize),
+    };
+    (&total + &series.value(wp), product.value(wp))
+}
+
+/// `log(w)` of a `w` away from 0 and 1, to `wp` bits: with `L` the value of the
+/// hardware floats, `L + log(1 + d)` for `1 + d = w*exp(-L)`, `d` below
+/// `2**(-40)`, by a few terms of its series (the logarithm of the floats took
+/// two thirds of the time of a gamma function).
+fn log_of_large(w: &Complex, wp: usize) -> Complex {
+    let (re, im) = parts(w);
+    let (x, y): (f64, f64) = (to_f64(&re), to_f64(&im));
+    let size: f64 = x.hypot(y);
+    if !size.is_finite() || size < 2.0 {
+        return w.ln();
+    }
+    let work: usize = wp + 10;
+    let (Ok(a), Ok(b)) = (Real::try_from(size.ln()), Real::try_from(y.atan2(x))) else {
+        return w.ln();
+    };
+    let first: Complex = complex(a.with_precision(work).value(), b.with_precision(work).value());
+    let w: Complex = complex(re.with_precision(work).value(), im.with_precision(work).value());
+    let d: Complex = &(&w * &(-&first).exp()) - &c_int(1, work);
+    let mut total: Complex = first;
+    let mut power: Complex = d.clone();
+    for k in 1..=work / 40 + 1 {
+        let scale: Real = real_rat(&rat(if k % 2 == 1 { 1 } else { -1 }, k as i64), work);
+        let (pr, pi) = parts(&power);
+        total = &total + &complex(pr * &scale, pi * &scale);
+        power = &power * &d;
+    }
+    let (tr, ti) = parts(&total);
+    complex(tr.with_precision(wp).value(), ti.with_precision(wp).value())
+}
+
+/// `n*2**shift`, rounded down.
+fn shifted(n: Int, shift: isize) -> Int {
+    if shift >= 0 {
+        n << shift as usize
+    } else {
+        n >> shift.unsigned_abs()
+    }
+}
+
+/// The complex number `(re + I*im)*2**exponent`: integers with one exponent,
+/// for the loops of [`gamma_shifted`], where the floats spent most of the time
+/// on their rounding.
+struct Mantissas {
+    re: Int,
+    im: Int,
+    exponent: isize,
+}
+
+impl Mantissas {
+    fn one() -> Mantissas {
+        Mantissas {
+            re: Int::ONE,
+            im: Int::ZERO,
+            exponent: 0,
+        }
+    }
+
+    /// `z` to `size` bits of the larger of its parts.
+    fn of(z: &Complex, size: usize) -> Mantissas {
+        let (re, im) = parts(z);
+        let top = |x: &Real| -> Option<isize> {
+            let mantissa: &Int = x.repr().significand();
+            (*mantissa != Int::ZERO).then(|| x.repr().exponent() + bits(mantissa) as isize)
+        };
+        let Some(largest) = top(&re).into_iter().chain(top(&im)).max() else {
+            return Mantissas {
+                re: Int::ZERO,
+                im: Int::ZERO,
+                exponent: 0,
+            };
+        };
+        let exponent: isize = largest - size as isize;
+        let part = |x: &Real| shifted(x.repr().significand().clone(), x.repr().exponent() - exponent);
+        Mantissas {
+            re: part(&re),
+            im: part(&im),
+            exponent,
+        }
+    }
+
+    /// The product, cut to `size` bits.
+    fn times(&self, other: &Mantissas, size: usize) -> Mantissas {
+        let re: Int = &self.re * &other.re - &self.im * &other.im;
+        let im: Int = &self.re * &other.im + &self.im * &other.re;
+        let excess: isize = (bits(&re).max(bits(&im)) as isize - size as isize).max(0);
+        Mantissas {
+            re: shifted(re, -excess),
+            im: shifted(im, -excess),
+            exponent: self.exponent + other.exponent + excess,
+        }
+    }
+
+    /// Adds 1 (to a number below `2**size`, whose exponent is not positive).
+    fn add_one(&mut self) {
+        self.re += shifted(Int::ONE, -self.exponent);
+    }
+
+    fn value(&self, prec: usize) -> Complex {
+        let part = |n: &Int| Real::from_parts(n.clone(), self.exponent).with_precision(prec).value();
+        complex(part(&self.re), part(&self.im))
+    }
 }
 
 /// `log(2*pi)/2` to `wp` bits, kept for the last precision asked for.
@@ -733,6 +847,18 @@ mod tests {
         assert!(gamma(&far(-1), 80).is_none());
         assert!(gamma(&c_int(-3, 100), 80).is_none());
         assert!(gamma(&complex_real(real_rat(&rat(-1, 2), 100), 100), 80).is_some());
+    }
+
+    /// The logarithm of the Stirling series is that of the floats.
+    #[test]
+    fn the_logarithm_of_a_large_number() {
+        for (re, im) in [(50, 0), (3, 70), (47, -2), (1, 100_000), (900, -900)] {
+            for wp in [90, 170, 420] {
+                let w: Complex = complex(real_rat(&rat(re, 3), wp), real_rat(&rat(im, 7), wp));
+                let error: f64 = modulus(&(&log_of_large(&w, wp) - &w.ln()));
+                assert!(error < 2f64.powi(6 - wp as i32), "{re} {im} {wp} {error}");
+            }
+        }
     }
 
     /// The values at two precisions agree, `gamma(z + 1) = z*gamma(z)`, and

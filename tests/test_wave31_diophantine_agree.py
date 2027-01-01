@@ -284,7 +284,8 @@ def test_elements_of_norms_agree(index: int) -> None:
     basis = [tuple(1 if i == j else 0 for j in range(size)) for i in range(size)]
 
     def classes(found: Sequence[OrderElement], norm: int) -> Ideals:
-        assert all(order.norm(beta) == norm for beta in found)
+        # (for the norms 1 and -1 the one class of the units, by its representative 1)
+        assert all(order.norm(beta) == (1 if abs(norm) == 1 else norm) for beta in found)
         return sorted(thue_equation._lattice([order.multiply(beta, e) for e in basis], abs(norm), size)
                       for beta in found)
     for norm in (1, -1, 2, -2, 3, 4, -4, 5, 8, -9, 16, 20):

@@ -210,11 +210,11 @@ impl Drop for Cleared {
     }
 }
 
-/// The most calls of [`limit_by_parts`] inside one another: the sign of a part is
+/// The most calls of [`limit_by_parts`] and [`logarithm`] inside one another: the sign of a part is
 /// asked for by its limit again, without end for some expressions in a variable not
 /// known to be real (`x*exp(-x)`, where the Python's stack ends with a
 /// `RecursionError`); here the stack would overflow.
-const MAX_NESTED: usize = 150;
+const MAX_NESTED: usize = 60;
 
 thread_local! {
     static NESTED: Cell<usize> = const { Cell::new(0) };
@@ -497,6 +497,8 @@ fn product_by_parts(factors: &[Basic], x: &Basic, depth: usize) -> Found {
 /// parts was not found: `log` of a limit 0), `log(exp(u))` is `u`; `None` for a
 /// part whose sign is not found (`_logarithm`).
 fn logarithm(a: &Basic, x: &Basic) -> Found {
+    // (the product of -1 and a factor found negative is asked for again, without end, as in the Python)
+    let _nested: Nested = Nested::enter()?;
     if a.is_function(Function::Exp) && real_for_large(&a.args()[0], x)? {
         return Ok(Some(a.args()[0].clone()));
     }
