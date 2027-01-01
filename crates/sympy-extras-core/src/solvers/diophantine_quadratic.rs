@@ -34,6 +34,39 @@
 //!      (`cone_families`) with `u = -D*x0`
 //!      modulo `D`: the classes of `(k, p, q)` modulo `D` where this
 //!      holds are listed, each a polynomial family.
+//!
+//!      In four unknowns (task DQ of the solvers round) a primitive zero
+//!      `P` of `Q` (a small one, or one of a hyperplane section, a conic:
+//!      `cone_point`) is the first vector
+//!      of a unimodular basis on which `Q = g*y1*y2 + c*y2**2 + y2*(m3*y3 +
+//!      m4*y4) + R(y3, y4)`, so that `Q = 0` is `u*W = S(y3, y4)` with
+//!      `u = y2`, `W = g*y1 + c*y2 + m3*y3 + m4*y4`, `S = -R`. When the
+//!      discriminant of `S` is a square, `S = r0*L1*L2` and the solutions
+//!      are `u = d1*p*r`, `W = (r0/d1)*q*s`, `L1 = p*s`, `L2 = q*r`
+//!      for the divisors `d1` of `r0` (every rank-one matrix of integers
+//!      is a column times a row; `d1 = gcd(u, r0)`). Otherwise, when the
+//!      primitive part of `S` is the norm form of an order inside a
+//!      maximal order `O` of class number 1 (Gaussian integers for
+//!      `x**2 + y**2 + z**2 = w**2`), they are `u = d1*k*N(alpha)`, `W =
+//!      (r1/d1)*k*N(beta)`, `y3 + y4*w = k*alpha*beta` (`alpha = p +
+//!      q*w0`, `beta = r + s*w0` in `O`: in a principal ideal domain
+//!      `gcd(u, gamma)` has the norm `u` when `u`, `W` and `gamma`
+//!      have no common factor). The coordinates are then polynomials with
+//!      rational coefficients in the parameters, integers on some classes of
+//!      them modulo the common denominator only: the classes are listed (the
+//!      factor `k` by linear congruences) and grouped into lattices, a
+//!      family each. For the other binary forms (class number above 1, or
+//!      not a principal form) the same holds with ideals: `gamma` generates
+//!      `I*J` (`I` the ideal of `O` of the form, `J` integral of norm
+//!      `|u*W|`), `J = k*A*B` with `N(A) = |u|`, and for each class
+//!      representative `A0` (an ideal of norm up to Minkowski's bound)
+//!      `gamma = k*alpha*beta/N(A0)` with `alpha` in `A0` and `beta`
+//!      in `I*conj(A0)` (see `_ideal_parametrizations`): `u =
+//!      d1*k*N(alpha)/N(A0)`, plus the families with `u*W = 0`. Only the
+//!      cones in five unknowns or more raise `NotImplementedError` (SymPy's
+//!      general Pythagorean family covers their solutions up to a rational
+//!      factor only), and so does a cone whose zero is not found or whose
+//!      families are too many.
 //!    * otherwise (`m != 0`, indefinite) the integer points are infinitely
 //!      many when there is one, and no finite union of polynomial families
 //!      of this kind describes them in general (`x*y + y*z + z*x = 1` is
@@ -78,19 +111,23 @@
 
 #![allow(clippy::mutable_key_type)]
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::core::basic::Basic;
 use crate::error::{arithmetic_error, value_error, PolyError, PolyResult};
-use crate::ntheory::factor_::factorint;
-use crate::ntheory::quadratic_forms::{form_anisotropic_place, rational_diagonalization, represents_rationally};
+use crate::ntheory::factor_::{divisors, factorint};
+use crate::ntheory::quadratic_forms::{
+    class_number, form_anisotropic_place, rational_diagonalization, represents_rationally, BinaryQuadraticForm, Matrix2,
+};
 use crate::numbers::*;
-use crate::solvers::conics::{cone_families, TernaryForm};
+use crate::solvers::conics::{cone_families, cone_point, TernaryForm};
 use crate::solvers::diophantine::{
     binary_quadratic, integer_of, integer_symbol, name_of, not_implemented, printed, solve_ternary_quadratic,
-    DiophantineEquation, Kind, Solution, Solutions, GENERAL_PYTHAGOREAN, GENERAL_SUM_OF_SQUARES,
+    DiophantineEquation, Solution, Solutions, GENERAL_SUM_OF_SQUARES,
     HOMOGENEOUS_TERNARY_QUADRATIC, HOMOGENEOUS_TERNARY_QUADRATIC_NORMAL,
 };
+use crate::solvers::integers::hermite_normal_form_with_transform;
 
 type R = PolyResult<Basic>;
 
@@ -381,8 +418,7 @@ fn rational_matrix(a: &Matrix) -> FMatrix {
 /// three or more unknowns other than a sum of squares or SymPy's general
 /// Pythagorean equation.
 pub fn handles_quadratic(eq: &DiophantineEquation) -> bool {
-    let other: [Kind; 2] = [GENERAL_SUM_OF_SQUARES, GENERAL_PYTHAGOREAN];
-    eq.total_degree == 2 && eq.dimension >= 3 && !eq.kind.is_some_and(|k| other.contains(&k))
+    eq.total_degree == 2 && eq.dimension >= 3 && eq.kind != Some(GENERAL_SUM_OF_SQUARES)
 }
 
 /// Every integer solution of a quadratic equation in three or more unknowns,
@@ -615,6 +651,9 @@ fn nondegenerate(quadric: &Quadric, names: &Names, eq: &DiophantineEquation) -> 
         if n == 3 {
             return shifted_cone(a, &x0, names);
         }
+        if n == 4 {
+            return quaternary_cone(a, &x0, names);
+        }
         return Err(not_implemented(format!(
             "{} = 0 is a cone in {} unknowns: no solver for its integer points",
             printed(&eq.equation),
@@ -765,14 +804,7 @@ fn ellipsoid_points(a: &Matrix, b: &[Int], c: &Int) -> PolyResult<Vec<Vec<Int>>>
 /// isotropic): `x = x0 + u/D` for the zeros `u = k*F(p, q)` of `Q` with `u =
 /// -D*x0` modulo `D` (`_shifted_cone`).
 fn shifted_cone(a: &Matrix, x0: &[Rat], names: &Names) -> PolyResult<Vec<Solution>> {
-    let form: TernaryForm = [
-        halved(&a[0][0]),
-        halved(&a[1][1]),
-        halved(&a[2][2]),
-        a[0][1].clone(),
-        a[0][2].clone(),
-        a[1][2].clone(),
-    ];
+    let form: TernaryForm = ternary_form(a);
     let families = cone_families(&form).ok_or_else(|| {
         let coefficients: Vec<String> = form.iter().map(|c| c.to_string()).collect();
         not_implemented(format!(
@@ -836,6 +868,1288 @@ fn shifted_cone(a: &Matrix, x0: &[Rat], names: &Names) -> PolyResult<Vec<Solutio
             }
             result.push(point);
         }
+    }
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------------
+// cones in four unknowns
+
+/// A polynomial with rational coefficients in the parameters of a family: the
+/// nonzero coefficient of each vector of exponents (`_Polynomial`).
+type Polynomial = BTreeMap<Vec<u32>, Rat>;
+/// Classes of the parameters of a family: the residue and the modulus of each
+/// parameter (`_Classes`).
+type Classes = (Vec<i64>, Vec<i64>);
+
+/// The largest number of classes of the parameters which are enumerated
+/// (`_PARAMETER_CLASSES`).
+const PARAMETER_CLASSES: i64 = 300_000;
+/// The hyperplane sections tried in the search of a zero of a quaternary form
+/// (`_SECTIONS`).
+const SECTIONS: usize = 400;
+/// The largest set of classes whose stabiliser is computed (`_STABILISED`).
+const STABILISED: usize = 1024;
+/// The zeros of a quaternary form whose families are compared.
+const COMPARED_ZEROS: usize = 24;
+
+/// `_constant`.
+fn constant(c: &Rat, n: usize) -> Polynomial {
+    let mut result: Polynomial = Polynomial::new();
+    if !c.is_zero() {
+        result.insert(vec![0; n], c.clone());
+    }
+    result
+}
+
+/// `_variable`.
+fn variable(i: usize, n: usize) -> Polynomial {
+    Polynomial::from([((0..n).map(|j| u32::from(j == i)).collect(), Rat::ONE)])
+}
+
+/// Add a term, without keeping a zero coefficient.
+fn add_term(p: &mut Polynomial, exponents: Vec<u32>, c: Rat) {
+    let value: Rat = match p.remove(&exponents) {
+        Some(old) => old + c,
+        None => c,
+    };
+    if !value.is_zero() {
+        p.insert(exponents, value);
+    }
+}
+
+/// `_plus`.
+fn plus(terms: &[Polynomial]) -> Polynomial {
+    let mut result: Polynomial = Polynomial::new();
+    for (m, c) in terms.iter().flatten() {
+        add_term(&mut result, m.clone(), c.clone());
+    }
+    result
+}
+
+/// `_times`.
+fn times(p: &Polynomial, q: &Polynomial) -> Polynomial {
+    let mut result: Polynomial = Polynomial::new();
+    for (m1, c1) in p {
+        for (m2, c2) in q {
+            add_term(&mut result, m1.iter().zip(m2).map(|(a, b)| a + b).collect(), c1 * c2);
+        }
+    }
+    result
+}
+
+/// `_scaled`.
+fn scaled(p: &Polynomial, c: &Rat) -> Polynomial {
+    if c.is_zero() {
+        return Polynomial::new();
+    }
+    p.iter().map(|(m, v)| (m.clone(), v * c)).collect()
+}
+
+/// `_scaled` by an integer.
+fn multiple(p: &Polynomial, c: &Int) -> Polynomial {
+    scaled(p, &rat_from_int(c))
+}
+
+/// The common denominator of the coefficients of some polynomials.
+fn common_denominator(polynomials: &[Polynomial]) -> Int {
+    polynomials
+        .iter()
+        .flat_map(|p| p.values())
+        .fold(Int::ONE, |l, c| lcm(&l, &denom(c)))
+}
+
+/// A polynomial times its common denominator, modulo this denominator: whether
+/// its values, or the coefficients on a class of the parameters, are integers
+/// depends on nothing else, and the denominators of the classes which are
+/// enumerated are small (`_value_at`, where the Python adds the integers over
+/// the common denominator).
+struct Fractional {
+    denominator: i64,
+    terms: Vec<(i64, Vec<u32>)>,
+}
+
+impl Fractional {
+    fn new(p: &Polynomial) -> Fractional {
+        let common: Int = common_denominator(std::slice::from_ref(p));
+        let small = |v: &Int| -> i64 { i64::try_from(v).expect("a small denominator") };
+        Fractional {
+            denominator: small(&common),
+            terms: p
+                .iter()
+                .map(|(m, c)| (small(&mod_floor(&numer(&(c * rat_from_int(&common))), &common)), m.clone()))
+                .collect(),
+        }
+    }
+
+    /// The numerator of the fractional part of the value at the point.
+    fn value(&self, point: &[i64]) -> i64 {
+        let d: i64 = self.denominator;
+        let mut total: i64 = 0;
+        for (c, m) in &self.terms {
+            let mut term: i64 = *c;
+            for (v, e) in point.iter().zip(m) {
+                for _ in 0..*e {
+                    term = term * v.rem_euclid(d) % d;
+                }
+            }
+            total = (total + term) % d;
+        }
+        total
+    }
+
+    /// Whether the value at the point is an integer.
+    fn is_integral(&self, point: &[i64]) -> bool {
+        self.value(point) == 0
+    }
+
+    /// Whether the coefficients at `residues[i] + moduli[i]*t_i` are integers:
+    /// the coefficient of `t**b` is the sum over the monomials `x**m` with `m >=
+    /// b` of `c_m*prod(binomial(m_i, b_i)*residues_i**(m_i -
+    /// b_i)*moduli_i**b_i)`.
+    fn has_integral_coefficients(&self, (residues, moduli): &Classes) -> bool {
+        let d: i64 = self.denominator;
+        let power = |v: i64, e: u32| -> i64 { (0..e).fold(1 % d, |t, _| t * v.rem_euclid(d) % d) };
+        let mut sums: BTreeMap<Vec<u32>, i64> = BTreeMap::new();
+        for (c, m) in &self.terms {
+            let mut expanded: Vec<(Vec<u32>, i64)> = vec![(Vec::new(), *c)];
+            for ((e, r), modulus) in m.iter().zip(residues).zip(moduli) {
+                expanded = expanded
+                    .iter()
+                    .flat_map(|(b, term)| {
+                        (0..=*e).map(move |f| {
+                            let mut b: Vec<u32> = b.clone();
+                            b.push(f);
+                            let binomial: i64 = (0..f).fold(1i64, |t, i| t * i64::from(e - i) / i64::from(i + 1));
+                            (b, term * (binomial % d) % d * power(*r, e - f) % d * power(*modulus, f) % d)
+                        })
+                    })
+                    .collect();
+            }
+            for (b, term) in expanded {
+                let sum: &mut i64 = sums.entry(b).or_insert(0);
+                *sum = (*sum + term) % d;
+            }
+        }
+        sums.values().all(|v| *v == 0)
+    }
+}
+
+/// The `d = d0 + h*t` with `a*d = b` modulo `m`, as `d = d1 + h1*t`, or `None`
+/// when there is none (`_congruence_step`).
+fn congruence_step((d0, h): (i64, i64), a: i64, b: i64, m: i64) -> Option<(i64, i64)> {
+    let g: i64 = i64::try_from(&gcd(&int(a * h), &int(m))).ok()?;
+    let rest: i64 = b - a * d0;
+    if rest % g != 0 {
+        return None;
+    }
+    let m1: i64 = m / g;
+    let t0: i64 = if m1 > 1 {
+        let inverse: i64 = i64::try_from(&mod_inverse(&int(a * h / g), &int(m1))?).ok()?;
+        (rest / g).rem_euclid(m1) * inverse % m1
+    } else {
+        0
+    };
+    let h1: i64 = h * m1;
+    Some(((d0 + h * t0).rem_euclid(h1), h1))
+}
+
+/// The modulus of the classes of `count` parameters, when they are few enough.
+fn classes_modulus(coordinates: &[Polynomial], count: usize) -> PolyResult<i64> {
+    let modulus: Int = common_denominator(coordinates);
+    let classes: Int = modulus.pow(count);
+    match i64::try_from(&modulus) {
+        Ok(small) if classes <= int(PARAMETER_CLASSES) => Ok(small),
+        _ => Err(not_implemented(format!(
+            "the parameters have {} classes modulo {}, too many to list",
+            classes, modulus
+        ))),
+    }
+}
+
+/// The classes of the parameters on which every coordinate is an integer:
+/// those of the parameters other than `linear` modulo the common denominator
+/// `L` of the coefficients (on which the integrality depends only), and for
+/// each of them the values of the parameter `linear`, in which the coordinates
+/// are affine, by linear congruences (`_integral_classes`).
+fn integral_classes(
+    coordinates: &[Polynomial],
+    fractional: &[Fractional],
+    n: usize,
+    linear: Option<usize>,
+) -> PolyResult<Vec<Classes>> {
+    let enumerated: Vec<usize> = (0..n).filter(|i| Some(*i) != linear).collect();
+    let modulus: i64 = classes_modulus(coordinates, enumerated.len())?;
+    let mut result: Vec<Classes> = Vec::new();
+    for values in Tuples::new(0, modulus, enumerated.len()) {
+        crate::timeout::check()?;
+        let mut point: Vec<i64> = vec![0; n];
+        for (i, v) in enumerated.iter().zip(&values) {
+            point[*i] = *v;
+        }
+        let mut moduli: Vec<i64> = vec![modulus; n];
+        let Some(k) = linear else {
+            if fractional.iter().all(|p| p.is_integral(&point)) {
+                result.push((point, moduli));
+            }
+            continue;
+        };
+        let mut class: Option<(i64, i64)> = Some((0, 1));
+        for p in fractional {
+            let Some(known) = class else { break };
+            let alpha: i64 = p.value(&point);
+            point[k] = 1;
+            let beta: i64 = p.value(&point) - alpha;
+            point[k] = 0;
+            // (beta*d + alpha)/denominator is an integer
+            class = congruence_step(known, beta, -alpha, p.denominator);
+        }
+        if let Some((d0, h)) = class {
+            (point[k], moduli[k]) = (d0, h);
+            result.push((point, moduli));
+        }
+    }
+    if let Some(k) = linear {
+        if result.iter().all(|(residues, _)| residues[k] == 0) {
+            // k = 0 modulo its step h(c) on the class c: the union over the classes is the union, over the steps h,
+            // of the k = 0 modulo h on the classes whose step divides h, whose classes merge better (all of them for
+            // the largest step)
+            let steps: BTreeSet<i64> = result.iter().map(|(_, moduli)| moduli[k]).collect();
+            let mut joined: Vec<Classes> = Vec::new();
+            for h in steps {
+                for (residues, moduli) in result.iter().filter(|(_, moduli)| h % moduli[k] == 0) {
+                    let mut moduli: Vec<i64> = moduli.clone();
+                    moduli[k] = h;
+                    joined.push((residues.clone(), moduli));
+                }
+            }
+            result = joined;
+        }
+    }
+    Ok(result)
+}
+
+/// Fewer classes with the same union: the classes which differ only in the
+/// residue of one parameter, the residues a coset of a subgroup, are merged
+/// into the coset (when the coefficients of the family stay integers), until no
+/// more are (`_merged_classes`).
+fn merged_classes(classes: Vec<Classes>, fractional: &[Fractional], n: usize) -> PolyResult<Vec<Classes>> {
+    let mut current: BTreeSet<Classes> = classes.into_iter().collect();
+    let mut changed: bool = true;
+    while changed {
+        changed = false;
+        for i in 0..n {
+            crate::timeout::check()?;
+            let mut groups: BTreeMap<Classes, Vec<Classes>> = BTreeMap::new();
+            for (residues, moduli) in &current {
+                let mut others: Vec<i64> = residues.clone();
+                others.remove(i);
+                groups
+                    .entry((others, moduli.clone()))
+                    .or_default()
+                    .push((residues.clone(), moduli.clone()));
+            }
+            let mut merged: BTreeSet<Classes> = BTreeSet::new();
+            for ((_, moduli), members) in groups {
+                let m: i64 = moduli[i];
+                let present: BTreeSet<i64> = members.iter().map(|(residues, _)| residues[i]).collect();
+                let size: i64 = present.len() as i64;
+                if size > 1 && m % size == 0 {
+                    let step: i64 = m / size;
+                    let first: i64 = present.first().copied().unwrap_or(0);
+                    if present == (0..size).map(|j| (first + step * j) % m).collect() {
+                        let mut candidate: Classes = members[0].clone();
+                        candidate.0[i] = first % step;
+                        candidate.1[i] = step;
+                        if fractional.iter().all(|p| p.has_integral_coefficients(&candidate)) {
+                            merged.insert(candidate);
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+                merged.extend(members);
+            }
+            current = merged;
+        }
+    }
+    Ok(current.into_iter().collect())
+}
+
+/// `p` at `x_i = constants[i] + sum(matrix[i][j]*t_j)` (`_substituted`).
+fn substituted(p: &Polynomial, constants: &[i64], matrix: &[Vec<i64>]) -> Polynomial {
+    let n: usize = constants.len();
+    let images: Vec<Polynomial> = (0..n)
+        .map(|i| {
+            let mut terms: Vec<Polynomial> = vec![constant(&rat(constants[i], 1), n)];
+            terms.extend((0..n).map(|j| multiple(&variable(j, n), &int(matrix[i][j]))));
+            plus(&terms)
+        })
+        .collect();
+    let mut powers: BTreeMap<(usize, u32), Polynomial> = BTreeMap::new();
+    let mut result: Polynomial = Polynomial::new();
+    for (m, c) in p {
+        let mut term: Polynomial = constant(c, n);
+        for (i, e) in m.iter().enumerate().filter(|(_, e)| **e > 0) {
+            let power: &Polynomial = powers
+                .entry((i, *e))
+                .or_insert_with(|| (1..*e).fold(images[i].clone(), |q, _| times(&q, &images[i])));
+            term = times(&term, power);
+        }
+        for (m, c) in term {
+            add_term(&mut result, m, c);
+        }
+    }
+    result
+}
+
+/// The coordinates at `residues[i] + moduli[i]*t_i` (`_shifted`).
+fn shifted(coordinates: &[Polynomial], (residues, moduli): &Classes) -> Vec<Polynomial> {
+    let n: usize = residues.len();
+    let matrix: Vec<Vec<i64>> = (0..n)
+        .map(|i| (0..n).map(|j| if i == j { moduli[i] } else { 0 }).collect())
+        .collect();
+    coordinates.iter().map(|p| substituted(p, residues, &matrix)).collect()
+}
+
+/// Whether the coefficients of the coordinates are integers.
+fn is_integral_family(family: &[Polynomial]) -> bool {
+    family.iter().flat_map(|p| p.values()).all(|c| c.is_int())
+}
+
+/// The class `c + h` modulo `modulus`.
+fn translated(c: &[i64], h: &[i64], modulus: i64) -> Vec<i64> {
+    c.iter().zip(h).map(|(a, b)| (a + b).rem_euclid(modulus)).collect()
+}
+
+/// The set of at most [`STABILISED`] classes modulo `modulus` as cosets `c + H`
+/// of its stabiliser `H = {h: classes + h = classes}`: the representatives and a
+/// basis (the columns) of the lattice of the integer vectors whose class is in
+/// `H` (`_cosets`; the larger sets do not reach it, in the Python either).
+fn cosets(classes: &BTreeSet<Vec<i64>>, modulus: i64) -> PolyResult<(Vec<Vec<i64>>, Vec<Vec<i64>>)> {
+    let Some(first) = classes.first() else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let opposite: Vec<i64> = first.iter().map(|v| -v).collect();
+    let differences: BTreeSet<Vec<i64>> = classes.iter().map(|c| translated(c, &opposite, modulus)).collect();
+    let table: HashSet<&Vec<i64>> = classes.iter().collect();
+    let mut stabiliser: Vec<Vec<i64>> = Vec::new();
+    for h in differences {
+        crate::timeout::check()?;
+        if classes.iter().all(|c| table.contains(&translated(c, &h, modulus))) {
+            stabiliser.push(h);
+        }
+    }
+    let basis: Vec<Vec<i64>> = subgroup_basis(&stabiliser, modulus, first.len())?;
+    let mut remaining: BTreeSet<Vec<i64>> = classes.clone();
+    let mut representatives: Vec<Vec<i64>> = Vec::new();
+    while let Some(c) = remaining.first().cloned() {
+        for h in &stabiliser {
+            remaining.remove(&translated(&c, h, modulus));
+        }
+        representatives.push(c);
+    }
+    Ok((representatives, basis))
+}
+
+/// A basis (the columns) of the lattice of the integer vectors whose class
+/// modulo `modulus` is in the subgroup (`_subgroup_basis`).
+fn subgroup_basis(subgroup: &[Vec<i64>], modulus: i64, m: usize) -> PolyResult<Vec<Vec<i64>>> {
+    let members: Vec<&Vec<i64>> = subgroup.iter().filter(|h| h.iter().any(|v| *v != 0)).collect();
+    let rows: Matrix = (0..m)
+        .map(|i| {
+            (0..m)
+                .map(|j| if i == j { int(modulus) } else { Int::ZERO })
+                .chain(members.iter().map(|h| int(h[i])))
+                .collect()
+        })
+        .collect();
+    let (h, _) = hermite_normal_form_with_transform(&rows);
+    let mut basis: Matrix = h.iter().map(|row| row[..m].to_vec()).collect();
+    if m == 2 {
+        // Lagrange's reduction: the shortest basis, so that the families have small coefficients
+        let column = |j: usize| -> Vec<Int> { basis.iter().map(|row| row[j].clone()).collect() };
+        let (mut u, mut v): (Vec<Int>, Vec<Int>) = (column(0), column(1));
+        loop {
+            if dot(&u, &u) > dot(&v, &v) {
+                std::mem::swap(&mut u, &mut v);
+            }
+            let k: Int = round_half_even(&rat_from_parts(dot(&u, &v), dot(&u, &u)));
+            if k.is_zero() {
+                break;
+            }
+            v = v.iter().zip(&u).map(|(a, b)| a - &k * b).collect();
+        }
+        basis = u.into_iter().zip(v).map(|(a, b)| vec![a, b]).collect();
+    }
+    basis
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|v| i64::try_from(v).map_err(|_| arithmetic_error("a basis of large entries".to_string())))
+                .collect()
+        })
+        .collect()
+}
+
+/// The families of coordinates which are bilinear forms in `(p, q)` and `(r,
+/// s)`: for each class of `(r, s)` modulo the common denominator `L`, the
+/// classes of `(p, q)` on which they are integers are a subgroup `H`; for each
+/// such `H`, the `(r, s)` whose subgroup contains `H` are a subgroup too, and
+/// the two lattices give one family (whose coefficients are integers: it is
+/// multilinear and takes integer values) (`_bilinear_families`).
+fn bilinear_families(coordinates: &[Polynomial]) -> PolyResult<Vec<Vec<Polynomial>>> {
+    let modulus: i64 = classes_modulus(coordinates, 4)?;
+    let fractional: Vec<Fractional> = coordinates.iter().map(Fractional::new).collect();
+    let pairs: Vec<Vec<i64>> = Tuples::new(0, modulus, 2).collect();
+    // the sets of pairs by their indices, in the lexicographic order of the pairs
+    let mut valid: Vec<BTreeSet<usize>> = Vec::new();
+    for rs in &pairs {
+        crate::timeout::check()?;
+        let integral = |pq: &[i64]| -> bool {
+            let point: [i64; 4] = [pq[0], pq[1], rs[0], rs[1]];
+            fractional.iter().all(|p| p.is_integral(&point))
+        };
+        valid.push((0..pairs.len()).filter(|i| integral(&pairs[*i])).collect());
+    }
+    let mut subgroups: Vec<BTreeSet<usize>> = valid.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect();
+    subgroups.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    let mut chosen: Vec<(BTreeSet<usize>, BTreeSet<usize>)> = Vec::new();
+    for h in subgroups {
+        let r: BTreeSet<usize> = (0..pairs.len()).filter(|i| valid[*i].is_superset(&h)).collect();
+        if !chosen.iter().any(|(h1, r1)| h.is_subset(h1) && r.is_subset(r1)) {
+            chosen.push((h, r));
+        }
+    }
+    let mut result: Vec<Vec<Polynomial>> = Vec::new();
+    for (h, r) in &chosen {
+        let members = |set: &BTreeSet<usize>| -> Vec<Vec<i64>> { set.iter().map(|i| pairs[*i].clone()).collect() };
+        let first: Vec<Vec<i64>> = subgroup_basis(&members(h), modulus, 2)?;
+        let second: Vec<Vec<i64>> = subgroup_basis(&members(r), modulus, 2)?;
+        let matrix: Vec<Vec<i64>> = vec![
+            vec![first[0][0], first[0][1], 0, 0],
+            vec![first[1][0], first[1][1], 0, 0],
+            vec![0, 0, second[0][0], second[0][1]],
+            vec![0, 0, second[1][0], second[1][1]],
+        ];
+        let family: Vec<Polynomial> = coordinates.iter().map(|p| substituted(p, &[0; 4], &matrix)).collect();
+        if !is_integral_family(&family) {
+            return Err(arithmetic_error("a bilinear family is not integral".to_string()));
+        }
+        result.push(family);
+    }
+    Ok(result)
+}
+
+/// The classes with the residues `c` modulo `modulus` of the enumerated
+/// parameters and `k0` modulo `h` of the parameter `linear` (`_full_class`).
+struct ClassShape<'a> {
+    enumerated: &'a [usize],
+    n: usize,
+    modulus: i64,
+    linear: Option<usize>,
+    k0: i64,
+    h: i64,
+}
+
+impl ClassShape<'_> {
+    fn full_class(&self, c: &[i64]) -> Classes {
+        let mut residues: Vec<i64> = vec![0; self.n];
+        let mut moduli: Vec<i64> = vec![self.modulus; self.n];
+        for (i, v) in self.enumerated.iter().zip(c) {
+            residues[*i] = *v;
+        }
+        if let Some(k) = self.linear {
+            (residues[k], moduli[k]) = (self.k0, self.h);
+        }
+        (residues, moduli)
+    }
+
+    /// The constants and the matrix of the coset of `c` by the lattice of the
+    /// `basis`.
+    fn substitution(&self, c: &[i64], basis: &[Vec<i64>]) -> (Vec<i64>, Vec<Vec<i64>>) {
+        let mut matrix: Vec<Vec<i64>> = vec![vec![0; self.n]; self.n];
+        for (a, i) in self.enumerated.iter().enumerate() {
+            for (b, j) in self.enumerated.iter().enumerate() {
+                matrix[*i][*j] = basis[a][b];
+            }
+        }
+        if let Some(k) = self.linear {
+            matrix[k][k] = self.h;
+        }
+        (self.full_class(c).0, matrix)
+    }
+}
+
+/// The families of the classes of the parameters: for each class of the
+/// parameter `linear`, the classes of the others as cosets of a lattice
+/// ([`cosets`]), each one family (those whose coefficients are not integers
+/// class by class, merged by [`merged_classes`]) (`_lattice_families`).
+fn lattice_families(
+    classes: &[Classes],
+    coordinates: &[Polynomial],
+    fractional: &[Fractional],
+    n: usize,
+    linear: Option<usize>,
+) -> PolyResult<Vec<Vec<Polynomial>>> {
+    let enumerated: Vec<usize> = (0..n).filter(|i| Some(*i) != linear).collect();
+    let mut groups: BTreeMap<(i64, i64), BTreeSet<Vec<i64>>> = BTreeMap::new();
+    let mut modulus: i64 = 1;
+    for (residues, moduli) in classes {
+        modulus = moduli[enumerated[0]];
+        let key: (i64, i64) = linear.map_or((0, 1), |k| (residues[k], moduli[k]));
+        groups
+            .entry(key)
+            .or_default()
+            .insert(enumerated.iter().map(|i| residues[*i]).collect());
+    }
+    let mut result: Vec<Vec<Polynomial>> = Vec::new();
+    for ((k0, h), members) in &groups {
+        let shape = ClassShape {
+            enumerated: &enumerated,
+            n,
+            modulus,
+            linear,
+            k0: *k0,
+            h: *h,
+        };
+        let everything: Vec<Classes> = members.iter().map(|c| shape.full_class(c)).collect();
+        let merged: Vec<Classes> = merged_classes(everything, fractional, n)?;
+        if members.len() > STABILISED {
+            // no stabiliser computed: the cosets would be the classes themselves, the merge is better
+            result.extend(merged.iter().map(|class| shifted(coordinates, class)));
+            continue;
+        }
+        let mut lattices: Vec<Vec<Polynomial>> = Vec::new();
+        let mut rest: Vec<Classes> = Vec::new();
+        let (representatives, basis) = cosets(members, modulus)?;
+        for representative in representatives {
+            crate::timeout::check()?;
+            let (constants, matrix) = shape.substitution(&representative, &basis);
+            let family: Vec<Polynomial> = coordinates.iter().map(|p| substituted(p, &constants, &matrix)).collect();
+            if is_integral_family(&family) {
+                lattices.push(family);
+                continue;
+            }
+            // the classes of the coset, one by one
+            let mut coset: BTreeSet<Vec<i64>> = BTreeSet::from([representative.clone()]);
+            let mut pending: Vec<Vec<i64>> = vec![representative];
+            while let Some(c) = pending.pop() {
+                for column in 0..enumerated.len() {
+                    let step: Vec<i64> = basis.iter().map(|row| row[column]).collect();
+                    let image: Vec<i64> = translated(&c, &step, modulus);
+                    if coset.insert(image.clone()) {
+                        pending.push(image);
+                    }
+                }
+            }
+            rest.extend(coset.iter().map(|c| shape.full_class(c)));
+        }
+        let rest: Vec<Classes> = merged_classes(rest, fractional, n)?;
+        lattices.extend(rest.iter().map(|class| shifted(coordinates, class)));
+        // or the classes merged parameter by parameter, if fewer
+        if merged.len() < lattices.len() {
+            lattices = merged.iter().map(|class| shifted(coordinates, class)).collect();
+        }
+        result.extend(lattices);
+    }
+    Ok(result)
+}
+
+/// `v^t*A*v/2` (`_form_value`).
+fn form_value(a: &Matrix, v: &[Int]) -> Int {
+    halved(&a.iter().zip(v).fold(Int::ZERO, |s, (row, x)| s + x * dot(row, v)))
+}
+
+/// The primitive vector on the line of a nonzero one, its first nonzero
+/// coordinate positive (`_primitive_vector`).
+fn primitive_vector(v: &[Int]) -> Vec<Int> {
+    let mut g: Int = v.iter().fold(Int::ZERO, |g, c| gcd(&g, c));
+    if v.iter().find(|c| !c.is_zero()).is_some_and(is_negative) {
+        g = -g;
+    }
+    v.iter().map(|c| div_floor(c, &g)).collect()
+}
+
+/// The ternary form `[xx, yy, zz, xy, xz, yz]` of a Hessian.
+fn ternary_form(a: &Matrix) -> TernaryForm {
+    [
+        halved(&a[0][0]),
+        halved(&a[1][1]),
+        halved(&a[2][2]),
+        a[0][1].clone(),
+        a[0][2].clone(),
+        a[1][2].clone(),
+    ]
+}
+
+/// A primitive zero of the form on the hyperplane orthogonal to `normal`, from
+/// the ternary form of a basis of its integer points (a zero of the conic, or
+/// the kernel of a degenerate one) (`_section_zero`).
+fn section_zero(a: &Matrix, normal: &[Int]) -> PolyResult<Option<Vec<Int>>> {
+    let n: usize = normal.len();
+    let (u, _) = column_echelon(&[normal.to_vec()], n);
+    let full: Matrix = congruence(&u, a);
+    let section: Matrix = full[1..].iter().map(|row| row[1..].to_vec()).collect();
+    let point: Option<Vec<Int>> = if inverse(&section).is_none() {
+        let (v, rank) = column_echelon(&section, n - 1);
+        Some(v.iter().map(|row| row[rank].clone()).collect())
+    } else {
+        cone_point(&ternary_form(&section))?.1.map(|p| p.to_vec())
+    };
+    let point: Vec<Int> = match point {
+        Some(point) if point.iter().any(|c| !c.is_zero()) => point,
+        _ => return Ok(None),
+    };
+    let zero: Vec<Int> = u.iter().map(|row| dot(&row[1..], &point)).collect();
+    if !form_value(a, &zero).is_zero() {
+        return Err(arithmetic_error("the point of a section is not a zero".to_string()));
+    }
+    Ok(Some(primitive_vector(&zero)))
+}
+
+/// Primitive zeros of an isotropic nondegenerate form in four unknowns: those
+/// with coordinates up to 2 (one of each pair), else one found on a hyperplane
+/// section (the sections through a zero are isotropic; the normals are tried in
+/// increasing size) (`_quaternary_zeros`).
+fn quaternary_zeros(a: &Matrix) -> PolyResult<Vec<Vec<Int>>> {
+    let n: usize = a.len();
+    let found: BTreeSet<Vec<Int>> = Tuples::new(-2, 3, n)
+        .filter(|v| v.iter().any(|c| *c != 0))
+        .map(|v| ints(&v))
+        .filter(|v| form_value(a, v).is_zero())
+        .map(|v| primitive_vector(&v))
+        .collect();
+    if !found.is_empty() {
+        let mut zeros: Vec<Vec<Int>> = found.into_iter().collect();
+        zeros.sort_by_key(|v| v.iter().fold(Int::ZERO, |s, c| s + abs(c)));
+        return Ok(zeros);
+    }
+    let mut tried: usize = 0;
+    for size in 1..4i64 {
+        for normal in Tuples::new(-size, size + 1, n) {
+            if normal.iter().all(|c| c.abs() != size) {
+                continue;
+            }
+            // (the vectors of coprime coordinates, the first nonzero one positive)
+            let normal: Vec<Int> = ints(&normal);
+            if primitive_vector(&normal) != normal {
+                continue;
+            }
+            tried += 1;
+            if tried > SECTIONS {
+                return Ok(Vec::new());
+            }
+            crate::timeout::check()?;
+            if let Some(zero) = section_zero(a, &normal)? {
+                return Ok(vec![zero]);
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// The transpose of the inverse of a unimodular matrix (`_integer_inverse`).
+fn dual_matrix(u: &Matrix) -> PolyResult<Matrix> {
+    let inverse: FMatrix = inverse_of(u)?;
+    if inverse.iter().flatten().any(|v| !v.is_int()) {
+        return Err(arithmetic_error("a matrix is not unimodular".to_string()));
+    }
+    Ok((0..u.len())
+        .map(|i| inverse.iter().map(|row| numer(&row[i])).collect())
+        .collect())
+}
+
+/// A unimodular `B` with the first column `P` (a primitive zero) on which
+/// `Q(B*y) = g*y1*y2 + c*y2**2 + y2*(m3*y3 + m4*y4) + R(y3, y4)`, `g > 0`, and
+/// the Hessian `B^t*A*B` of that form (`_hyperbolic_basis`).
+fn hyperbolic_basis(a: &Matrix, p: &[Int]) -> PolyResult<(Matrix, Matrix)> {
+    let n: usize = p.len();
+    let (u, _) = column_echelon(&[p.to_vec()], n);
+    let mut b: Matrix = dual_matrix(&u)?;
+    if b.iter().zip(p).any(|(row, c)| row[0] != *c) {
+        for row in &mut b {
+            row[0] = -&row[0];
+        }
+    }
+    let a1: Matrix = congruence(&b, a);
+    let (c, _) = column_echelon(&[a1[0][1..].to_vec()], n - 1);
+    let mut b2: Matrix = b
+        .iter()
+        .map(|row| {
+            let mut new: Vec<Int> = vec![row[0].clone()];
+            new.extend((0..n - 1).map(|j| (0..n - 1).fold(Int::ZERO, |s, k| s + &row[k + 1] * &c[k][j])));
+            new
+        })
+        .collect();
+    let mut a2: Matrix = congruence(&b2, a);
+    if is_negative(&a2[0][1]) {
+        for row in &mut b2 {
+            row[1] = -&row[1];
+        }
+        a2 = congruence(&b2, a);
+    }
+    if !a2[0][0].is_zero() || a2[0][1] <= Int::ZERO || a2[0][2..].iter().any(|v| !v.is_zero()) {
+        return Err(arithmetic_error("no hyperbolic basis of the form".to_string()));
+    }
+    Ok((b2, a2))
+}
+
+/// `(D0, f)` with `D = f**2*D0`, `D0` a fundamental discriminant
+/// (`_fundamental_discriminant`).
+fn fundamental_discriminant(d: &Int) -> (Int, Int) {
+    let mut square: Int = Int::ONE;
+    for (p, e) in factorint(&abs(d), None) {
+        square *= p.pow((e / 2) as usize);
+    }
+    let core: Int = div_floor(d, &(&square * &square));
+    if mod_floor(&core, &int(4)).is_one() {
+        return (core, square);
+    }
+    (int(4) * core, halved(&square))
+}
+
+/// `(T, e)` with `f(T*(a, b)) = e*N(a + b*w)`, `e = +-1`, `N` the principal form
+/// of the discriminant of the primitive form `f` (an equivalence of
+/// determinant 1 or -1), or `None` (`_principal_equivalence`).
+fn principal_equivalence(f: &BinaryQuadraticForm) -> PolyResult<Option<(Matrix2, Int)>> {
+    let d: Int = f.discriminant();
+    let parity: Int = mod_floor(&d, &int(2));
+    let last: Int = div_floor(&(&parity - &d), &int(4));
+    let mirror: Matrix2 = [Int::ONE, Int::ZERO, Int::ZERO, -Int::ONE];
+    for sign in [Int::ONE, -Int::ONE] {
+        let target: BinaryQuadraticForm = BinaryQuadraticForm::new(sign.clone(), &sign * &parity, &sign * &last);
+        if let Some(m) = f.equivalence(&target)? {
+            return Ok(Some((m, sign)));
+        }
+        if let Some([al, be, ga, de]) = f.transform(&mirror).equivalence(&target)? {
+            return Ok(Some(([al, be, -ga, -de], sign)));
+        }
+    }
+    Ok(None)
+}
+
+/// `u`, `W` and the coordinates `y3, y4` of the solutions of `u*W = S(y3, y4)`
+/// in the parameters (`_Parametrization`).
+type Parametrization = [Polynomial; 4];
+
+/// `(a, b) = T*(x, y)`.
+fn transformed([al, be, ga, de]: &Matrix2, x: &Polynomial, y: &Polynomial) -> (Polynomial, Polynomial) {
+    (
+        plus(&[multiple(x, al), multiple(y, be)]),
+        plus(&[multiple(x, ga), multiple(y, de)]),
+    )
+}
+
+/// The solutions of `u*W = S(a, b)` for a form `S` of square discriminant `r**2
+/// != 0`, `S = r0*L1*L2` (`L1, L2` primitive linear forms), in the parameters
+/// `p, q, r, s`: for each positive divisor `d1` of `r0`, `u = d1*p*r`, `W =
+/// (r0/d1)*q*s`, `L1 = p*s`, `L2 = q*r`, `(a, b)` from `(L1, L2)` (rational: the
+/// classes of the parameters decide). With `d1 = gcd(u, r0)`, `u = d1*u'` and `W
+/// = (r0/d1)*W'` with `u'*W' = L1*L2`, which is `u' = p*r`, `W' = q*s`, `L1 =
+/// p*s`, `L2 = q*r` for some integers (take `p = gcd(u', L1)`). `None` for a
+/// nonsquare discriminant (`_split_parametrizations`).
+fn split_parametrizations(form: &BinaryQuadraticForm) -> PolyResult<Option<Vec<Parametrization>>> {
+    let disc: Int = form.discriminant();
+    if disc <= Int::ZERO {
+        return Ok(None);
+    }
+    let r: Int = isqrt(&disc);
+    if &r * &r != disc {
+        return Ok(None);
+    }
+    let (l1, l2, r0): ([Int; 2], [Int; 2], Rat) = if form.a.is_zero() {
+        let h: Int = gcd(&form.b, &form.c);
+        (
+            [Int::ZERO, Int::ONE],
+            [div_floor(&form.b, &h), div_floor(&form.c, &h)],
+            rat_from_int(&h),
+        )
+    } else {
+        let line = |root: Int| -> [Int; 2] {
+            let rho: Rat = rat_from_parts(root - &form.b, int(2) * &form.a);
+            [denom(&rho), -numer(&rho)]
+        };
+        let (l1, l2) = (line(r.clone()), line(-&r));
+        let r0: Rat = rat_from_parts(form.a.clone(), &l1[0] * &l2[0]);
+        (l1, l2, r0)
+    };
+    if !r0.is_int() {
+        return Err(arithmetic_error("the content of a split form is not an integer".to_string()));
+    }
+    let r0: Int = numer(&r0);
+    let det: Int = &l1[0] * &l2[1] - &l1[1] * &l2[0];
+    let [p, q, r, s]: [Polynomial; 4] = [0, 1, 2, 3].map(|i| variable(i, 4));
+    let (first, second) = (times(&p, &s), times(&q, &r));
+    let share: Rat = rat_from_parts(Int::ONE, det);
+    let a: Polynomial = scaled(&plus(&[multiple(&first, &l2[1]), multiple(&second, &-&l1[1])]), &share);
+    let b: Polynomial = scaled(&plus(&[multiple(&first, &-&l2[0]), multiple(&second, &l1[0])]), &share);
+    Ok(Some(
+        divisors(&abs(&r0))?
+            .iter()
+            .map(|d1| {
+                [
+                    multiple(&times(&p, &r), d1),
+                    multiple(&times(&q, &s), &div_floor(&r0, d1)),
+                    a.clone(),
+                    b.clone(),
+                ]
+            })
+            .collect(),
+    ))
+}
+
+/// The form without its content, and the content.
+fn primitive_part(form: &BinaryQuadraticForm) -> (BinaryQuadraticForm, Int) {
+    let content: Int = form.content();
+    (
+        BinaryQuadraticForm::new(
+            div_floor(&form.a, &content),
+            div_floor(&form.b, &content),
+            div_floor(&form.c, &content),
+        ),
+        content,
+    )
+}
+
+/// The solutions of `u*W = S(a, b)` for a form `S` of nonsquare discriminant, in
+/// the parameters `k, p, q, r, s`, when the primitive part `f` of `S = s*f` has
+/// the discriminant `f0**2*D0`, `D0` fundamental with class number 1, and
+/// `f(T*(a', b')) = e*N(a' + b'*w)` for a `T` of determinant +-1 (`N` the norm,
+/// `w = (D mod 2 + sqrt(D))/2`); the empty list otherwise.
+///
+/// In the maximal order `O` of discriminant `D0` (a principal ideal domain)
+/// `u*W = N(gamma)` holds exactly when `u = k*N(alpha)`, `W = k*N(beta)`,
+/// `gamma = k*alpha*beta` for an integer `k` and `alpha, beta` in `O`: with `k`
+/// the content of `(u, W, gamma)`, `alpha = gcd(u/k, gamma/k)` has the norm
+/// `+-u/k` (compare the valuations at the primes of `O` above each prime: no
+/// prime divides `u/k`, `W/k` and `gamma/k` together). For `u*W = r1*N(gamma)`,
+/// `r1 = s*e`, the divisor `d1 = gcd(u, r1)` gives `u = d1*u'`, `W = (r1/d1)*W'`
+/// with `u'*W' = N(gamma)`: a parametrisation for each positive divisor of
+/// `r1`. `gamma = a' + b'*w = (a' + k0*b') + f0*b'*w0` lies in the order of `f`
+/// when its coordinate on `w0` is a multiple of `f0` (a class of the
+/// parameters) (`_norm_parametrizations`).
+fn norm_parametrizations(form: &BinaryQuadraticForm) -> PolyResult<Vec<Parametrization>> {
+    let (f, content) = primitive_part(form);
+    let delta: Int = f.discriminant();
+    let (d0, f0) = fundamental_discriminant(&delta);
+    if class_number(&d0, false)? != 1 {
+        return Ok(Vec::new());
+    }
+    let Some((t, sign)) = principal_equivalence(&f)? else {
+        return Ok(Vec::new());
+    };
+    let r1: Int = content * sign;
+    let order: MaximalOrder = MaximalOrder::new(&d0);
+    let k0: Int = halved(&(mod_floor(&delta, &int(2)) - &f0 * &order.e0));
+    let [k, p, q, r, s]: [Polynomial; 5] = [0, 1, 2, 3, 4].map(|i| variable(i, 5));
+    let (alpha, beta) = ((p, q), (r, s));
+    let (x, y) = order.polynomial_product(&alpha, &beta);
+    let (a0, b0) = (times(&k, &x), times(&k, &y));
+    let b1: Polynomial = scaled(&b0, &rat_from_parts(Int::ONE, f0));
+    let a1: Polynomial = plus(&[a0, multiple(&b1, &-k0)]);
+    let (a, b) = transformed(&t, &a1, &b1);
+    let u: Polynomial = times(&k, &order.polynomial_norm(&alpha));
+    let w: Polynomial = times(&k, &order.polynomial_norm(&beta));
+    Ok(divisors(&abs(&r1))?
+        .iter()
+        .map(|d1| [multiple(&u, d1), multiple(&w, &div_floor(&r1, d1)), a.clone(), b.clone()])
+        .collect())
+}
+
+/// An element `x + y*w` of the maximal order of discriminant `D0`, `w = (D0 mod 2
+/// + sqrt(D0))/2` (`_Element`).
+type Element = (Int, Int);
+/// A `Z`-basis of an ideal.
+type Ideal = [Element; 2];
+
+/// The maximal order `Z + Z*w` of the quadratic field of the fundamental
+/// discriminant `D0`, `w**2 = e0*w + m0`; its ideals as `Z`-bases
+/// (`_MaximalOrder`).
+struct MaximalOrder {
+    d0: Int,
+    e0: Int,
+    m0: Int,
+}
+
+thread_local! {
+    /// The representatives of the classes of the last discriminants
+    /// (`lru_cache(maxsize=64)`).
+    static CLASS_REPRESENTATIVES: RefCell<Vec<(Int, Vec<Ideal>)>> = const { RefCell::new(Vec::new()) };
+}
+
+impl MaximalOrder {
+    fn new(d0: &Int) -> MaximalOrder {
+        let e0: Int = mod_floor(d0, &int(2));
+        MaximalOrder {
+            d0: d0.clone(),
+            m0: div_floor(&(d0 - &e0), &int(4)),
+            e0,
+        }
+    }
+
+    fn product(&self, a: &Element, b: &Element) -> Element {
+        (
+            &a.0 * &b.0 + &self.m0 * &a.1 * &b.1,
+            &a.0 * &b.1 + &a.1 * &b.0 + &self.e0 * &a.1 * &b.1,
+        )
+    }
+
+    fn conjugate(&self, a: &Element) -> Element {
+        (&a.0 + &self.e0 * &a.1, -&a.1)
+    }
+
+    fn norm(&self, a: &Element) -> Int {
+        &a.0 * &a.0 + &self.e0 * &a.0 * &a.1 - &self.m0 * &a.1 * &a.1
+    }
+
+    /// A `Z`-basis of the lattice spanned (of rank 2).
+    fn span(generators: &[Element]) -> Ideal {
+        let rows: Matrix = vec![
+            generators.iter().map(|g| g.0.clone()).collect(),
+            generators.iter().map(|g| g.1.clone()).collect(),
+        ];
+        let (h, _) = hermite_normal_form_with_transform(&rows);
+        [0, 1].map(|j| (h[0][j].clone(), h[1][j].clone()))
+    }
+
+    /// A `Z`-basis of the ideal generated.
+    fn ideal(&self, generators: &[Element]) -> Ideal {
+        let w: Element = (Int::ZERO, Int::ONE);
+        let mut all: Vec<Element> = generators.to_vec();
+        all.extend(generators.iter().map(|g| self.product(g, &w)));
+        MaximalOrder::span(&all)
+    }
+
+    fn times(&self, a: &Ideal, b: &Ideal) -> Ideal {
+        let products: Vec<Element> = a
+            .iter()
+            .flat_map(|x| b.iter().map(move |y| self.product(x, y)))
+            .collect();
+        MaximalOrder::span(&products)
+    }
+
+    /// The conjugates of the elements of a basis.
+    fn conjugate_ideal(&self, a: &Ideal) -> Ideal {
+        [self.conjugate(&a[0]), self.conjugate(&a[1])]
+    }
+
+    /// The norm of the ideal: its index in the order.
+    fn index(a: &Ideal) -> Int {
+        abs(&(&a[0].0 * &a[1].1 - &a[0].1 * &a[1].0))
+    }
+
+    /// `N(p*a1 + q*a2)/N(A)` on the basis `a1, a2` of the ideal.
+    fn norm_form(&self, a: &Ideal) -> BinaryQuadraticForm {
+        let [(x1, y1), (x2, y2)] = a;
+        let middle: Int = int(2) * x1 * x2 + &self.e0 * (x1 * y2 + x2 * y1) - int(2) * &self.m0 * y1 * y2;
+        let n: Int = MaximalOrder::index(a);
+        BinaryQuadraticForm::new(
+            div_floor(&self.norm(&a[0]), &n),
+            div_floor(&middle, &n),
+            div_floor(&self.norm(&a[1]), &n),
+        )
+    }
+
+    /// The basis of the ideal on which its norm form is reduced (small
+    /// coefficients in the families).
+    fn reduced(&self, a: &Ideal) -> PolyResult<Ideal> {
+        let (_, [al, be, ga, de]) = self.norm_form(a).reduction()?;
+        let combination =
+            |x: &Int, y: &Int| -> Element { (x * &a[0].0 + y * &a[1].0, x * &a[0].1 + y * &a[1].1) };
+        Ok([combination(&al, &ga), combination(&be, &de)])
+    }
+
+    /// Integral ideals, one at least in each ideal class: the primitive ideals
+    /// `[a, (-b + sqrt(D0))/2]` of norm `a` up to `sqrt(|D0|)`, above
+    /// Minkowski's bound, each kept unless the product by the conjugate of one
+    /// kept is principal (its norm form represents `1` or `-1`)
+    /// (`_class_representatives`).
+    fn class_representatives(&self) -> PolyResult<Vec<Ideal>> {
+        let cached: Option<Vec<Ideal>> = CLASS_REPRESENTATIVES.with(|cache| {
+            let cache = cache.borrow();
+            cache.iter().find(|(d0, _)| *d0 == self.d0).map(|(_, kept)| kept.clone())
+        });
+        if let Some(kept) = cached {
+            return Ok(kept);
+        }
+        let mut kept: Vec<Ideal> = vec![[(Int::ONE, Int::ZERO), (Int::ZERO, Int::ONE)]];
+        let bound: Int = isqrt(&abs(&self.d0));
+        let mut a: Int = int(2);
+        while a <= bound {
+            // (b of the parity of D0 only)
+            let mut b: Int = self.e0.clone();
+            while b < int(2) * &a {
+                crate::timeout::check()?;
+                if divides(&(int(4) * &a), &(&b * &b - &self.d0)) {
+                    let ideal: Ideal =
+                        MaximalOrder::span(&[(a.clone(), Int::ZERO), (halved(&(-&b - &self.e0)), Int::ONE)]);
+                    let mut is_new: bool = true;
+                    for known in &kept {
+                        let quotient: Ideal = self.times(&ideal, &self.conjugate_ideal(known));
+                        if principal_equivalence(&self.norm_form(&quotient))?.is_some() {
+                            is_new = false;
+                            break;
+                        }
+                    }
+                    if is_new {
+                        kept.push(ideal);
+                    }
+                }
+                b += int(2);
+            }
+            a += Int::ONE;
+        }
+        CLASS_REPRESENTATIVES.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() >= 64 {
+                cache.remove(0);
+            }
+            cache.push((self.d0.clone(), kept.clone()));
+        });
+        Ok(kept)
+    }
+
+    /// The product of two elements with polynomial coordinates.
+    fn polynomial_product(
+        &self,
+        a: &(Polynomial, Polynomial),
+        b: &(Polynomial, Polynomial),
+    ) -> (Polynomial, Polynomial) {
+        let last: Polynomial = times(&a.1, &b.1);
+        (
+            plus(&[times(&a.0, &b.0), multiple(&last, &self.m0)]),
+            plus(&[times(&a.0, &b.1), times(&a.1, &b.0), multiple(&last, &self.e0)]),
+        )
+    }
+
+    /// The norm of an element with polynomial coordinates.
+    fn polynomial_norm(&self, z: &(Polynomial, Polynomial)) -> Polynomial {
+        plus(&[
+            times(&z.0, &z.0),
+            multiple(&times(&z.0, &z.1), &self.e0),
+            multiple(&times(&z.1, &z.1), &-&self.m0),
+        ])
+    }
+}
+
+/// `x*a1 + y*a2` on a basis of an ideal.
+fn general_element(basis: &Ideal, x: &Polynomial, y: &Polynomial) -> (Polynomial, Polynomial) {
+    (
+        plus(&[multiple(x, &basis[0].0), multiple(y, &basis[1].0)]),
+        plus(&[multiple(x, &basis[0].1), multiple(y, &basis[1].1)]),
+    )
+}
+
+/// The solutions of `u*W = S(a, b)` for a form `S = s*f` of nonsquare
+/// discriminant (`f` primitive, reduced first), in the parameters `k, p, q, r,
+/// s`, for any class number.
+///
+/// With `f = (fa, fb, fc)` of discriminant `f0**2*D0` (`D0` fundamental, `O` the
+/// maximal order), `gamma = fa*a + b*(fb + sqrt(D))/2` has the norm `fa*f(a, b)`
+/// and generates `I*J` with `I` the ideal of `O` generated by `fa` and `(fb +
+/// sqrt(D))/2` (of norm `|fa|`: the ideal of the order of `f` is invertible) and
+/// `J` integral of norm `|f(a, b)|`. For `d1 = gcd(u, s)`, `u = d1*u'`, `W =
+/// (s/d1)*W'`, `u'*W' = f(a, b)`; when it is not 0, with `k` the largest integer
+/// dividing `u'`, `W'` and `J`, `J/k = A*B` with `A = J/k + (u'/k)` of norm
+/// `|u'/k|` and `B = J/k + (W'/k)` (compare the valuations at the primes above
+/// each prime number: no prime divides `u'/k`, `W'/k` and `J/k` together). For
+/// the representative `A0` of the class of `A**-1` (Minkowski's bound:
+/// [`MaximalOrder::class_representatives`]) and `B0 = I*conj(A0)`, `A*A0 =
+/// (alpha)`, `B*B0 = (beta)` and `A0*B0 = N(A0)*I`, so `gamma =
+/// k*alpha*beta/N(A0)` (a unit absorbed in `alpha`, the sign of `k` chosen with
+/// that of `u'`): `alpha = p*a1 + q*a2` and `beta = r*b1 + s*b2` on bases of
+/// `A0` and `B0`, `u = d1*k*N(alpha)/N(A0)`, `W = (s/d1)*k*N(beta)/(N(A0)*fa)`.
+/// The solutions with `u*W = 0` (then `a = b = 0`) are the two families `(k, 0,
+/// 0, 0)` and `(0, k, 0, 0)`. Whether `gamma` lies in the order of `f` (`b` an
+/// integer) is a class of the parameters. Reference: the ideal-theoretic proof
+/// of the composition of forms, D. A. Cox, *Primes of the form x\*\*2 +
+/// n\*y\*\*2*, sections 3 and 7 (`_ideal_parametrizations`).
+fn ideal_parametrizations(form: &BinaryQuadraticForm) -> PolyResult<Vec<Parametrization>> {
+    let (f, content) = primitive_part(form);
+    let (f, m) = f.reduction()?;
+    let (d0, f0) = fundamental_discriminant(&f.discriminant());
+    let order: MaximalOrder = MaximalOrder::new(&d0);
+    let gamma1: Element = (halved(&(&f.b - &f0 * &order.e0)), f0.clone());
+    let ideal: Ideal = order.ideal(&[(f.a.clone(), Int::ZERO), gamma1.clone()]);
+    let [k, p, q, r, s]: [Polynomial; 5] = [0, 1, 2, 3, 4].map(|i| variable(i, 5));
+    let share = |d: &Int| -> Rat { rat_from_parts(Int::ONE, d.clone()) };
+    let mut result: Vec<Parametrization> = Vec::new();
+    for a0 in order.class_representatives()? {
+        let b0: Ideal = order.reduced(&order.times(&ideal, &order.conjugate_ideal(&a0)))?;
+        let index: Int = MaximalOrder::index(&a0);
+        let alpha = general_element(&order.reduced(&a0)?, &p, &q);
+        let beta = general_element(&b0, &r, &s);
+        let (x0, y0) = order.polynomial_product(&alpha, &beta);
+        let (x0, y0) = (
+            scaled(&times(&k, &x0), &share(&index)),
+            scaled(&times(&k, &y0), &share(&index)),
+        );
+        // gamma = fa*x + y*gamma1 in the coordinates of the reduced form, then those of S
+        let y: Polynomial = scaled(&y0, &share(&f0));
+        let x: Polynomial = scaled(&plus(&[x0, multiple(&y, &-&gamma1.0)]), &share(&f.a));
+        let (a, b) = transformed(&m, &x, &y);
+        let u: Polynomial = times(&k, &order.polynomial_norm(&alpha));
+        let w: Polynomial = times(&k, &order.polynomial_norm(&beta));
+        for d1 in divisors(&content)? {
+            result.push([
+                scaled(&u, &rat_from_parts(d1.clone(), index.clone())),
+                scaled(&w, &rat_from_parts(div_floor(&content, &d1), &index * &f.a)),
+                a.clone(),
+                b.clone(),
+            ]);
+        }
+    }
+    let zero = Polynomial::new;
+    result.push([k.clone(), zero(), zero(), zero()]);
+    result.push([zero(), k, zero(), zero()]);
+    Ok(result)
+}
+
+/// The integer zeros of `Q(x - x0)` (Hessian `A`, four unknowns, isotropic,
+/// nondegenerate; the vertex `x0` with the denominator `D`) from the zero `P` of
+/// `Q`: the coordinates `x = x0 + B*y/D` as polynomials in the parameters, which
+/// are integers on some classes of them only, for each choice of the
+/// parametrisation of `u*W = S(y3, y4)` (see [`quaternary_cone`])
+/// (`_ConeFamilies`).
+struct ConeFamilies {
+    names: &'static [&'static str],
+    /// The parameter in which the coordinates are affine (`k`), or `None`.
+    linear: Option<usize>,
+    /// A cone with the vertex 0 (the coordinates are forms in the parameters).
+    homogeneous: bool,
+    /// The coordinates of each parametrisation.
+    choices: Vec<Vec<Polynomial>>,
+}
+
+impl ConeFamilies {
+    fn new(a: &Matrix, x0: &[Rat], zero: &[Int]) -> PolyResult<ConeFamilies> {
+        let (b, a2) = hyperbolic_basis(a, zero)?;
+        let c: Int = halved(&a2[1][1]);
+        let form: BinaryQuadraticForm =
+            BinaryQuadraticForm::new(-halved(&a2[2][2]), -&a2[2][3], -halved(&a2[3][3]));
+        let d: Int = x0.iter().fold(Int::ONE, |l, v| lcm(&l, &denom(v)));
+        let (names, linear, parametrizations): (&[&str], Option<usize>, Vec<Parametrization>) =
+            match split_parametrizations(&form)? {
+                Some(split) => (&["p", "q", "r", "s"], None, split),
+                None => {
+                    let mut found: Vec<Parametrization> = norm_parametrizations(&form)?;
+                    if found.is_empty() {
+                        found = ideal_parametrizations(&form)?;
+                    }
+                    (&["k", "p", "q", "r", "s"], Some(0), found)
+                }
+            };
+        let n: usize = names.len();
+        let choices: Vec<Vec<Polynomial>> = parametrizations
+            .into_iter()
+            .map(|[u, w, y3, y4]| {
+                // g*y1 = W - c*y2 - m3*y3 - m4*y4 with y2 = u
+                let y1: Polynomial = scaled(
+                    &plus(&[
+                        w,
+                        multiple(&u, &-&c),
+                        multiple(&y3, &-&a2[1][2]),
+                        multiple(&y4, &-&a2[1][3]),
+                    ]),
+                    &rat_from_parts(Int::ONE, a2[0][1].clone()),
+                );
+                let y: [Polynomial; 4] = [y1, u, y3, y4];
+                x0.iter()
+                    .zip(&b)
+                    .map(|(x, row)| {
+                        let mut terms: Vec<Polynomial> = vec![constant(x, n)];
+                        terms.extend(
+                            row.iter()
+                                .zip(&y)
+                                .map(|(entry, yj)| scaled(yj, &rat_from_parts(entry.clone(), d.clone()))),
+                        );
+                        plus(&terms)
+                    })
+                    .collect()
+            })
+            .collect();
+        Ok(ConeFamilies {
+            names,
+            linear,
+            homogeneous: x0.iter().all(|v| v.is_zero()),
+            choices,
+        })
+    }
+
+    /// The number of classes of the parameters which are enumerated.
+    fn cost(&self) -> Int {
+        let count: usize = self.names.len() - usize::from(self.linear.is_some());
+        self.choices
+            .iter()
+            .fold(Int::ZERO, |total, coordinates| total + common_denominator(coordinates).pow(count))
+    }
+
+    fn families(&self) -> PolyResult<Vec<Vec<Polynomial>>> {
+        let mut result: Vec<Vec<Polynomial>> = Vec::new();
+        let n: usize = self.names.len();
+        for coordinates in &self.choices {
+            if self.linear.is_none() && self.homogeneous {
+                result.extend(bilinear_families(coordinates)?);
+                continue;
+            }
+            // (the classes are few enough, hence the denominators small)
+            classes_modulus(coordinates, n - usize::from(self.linear.is_some()))?;
+            let fractional: Vec<Fractional> = coordinates.iter().map(Fractional::new).collect();
+            let classes: Vec<Classes> = integral_classes(coordinates, &fractional, n, self.linear)?;
+            result.extend(lattice_families(&classes, coordinates, &fractional, n, self.linear)?);
+        }
+        Ok(result)
+    }
+}
+
+/// The integer points of the cone `Q(x - x0) = 0` in four unknowns (`Q`
+/// isotropic and nondegenerate, of Hessian `A`) as polynomial families (see the
+/// module documentation) (`_quaternary_cone`).
+fn quaternary_cone(a: &Matrix, x0: &[Rat], names: &Names) -> PolyResult<Vec<Solution>> {
+    let mut candidates: Vec<ConeFamilies> = Vec::new();
+    for zero in quaternary_zeros(a)?.iter().take(COMPARED_ZEROS) {
+        let families: ConeFamilies = ConeFamilies::new(a, x0, zero)?;
+        if !families.choices.is_empty() {
+            candidates.push(families);
+        }
+    }
+    let Some(best) = candidates.iter().min_by_key(|families| families.cost()) else {
+        let rows: Vec<String> = a
+            .iter()
+            .map(|row| format!("[{}]", row.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ")))
+            .collect();
+        return Err(not_implemented(format!(
+            "the cone with the Hessian [{}]: no zero found",
+            rows.join(", ")
+        )));
+    };
+    let symbols: Vec<Basic> = best.names.iter().map(|name| names.named(name)).collect();
+    let mut result: Vec<Solution> = Vec::new();
+    for family in best.families()? {
+        crate::timeout::check()?;
+        let mut values: Solution = Vec::new();
+        for p in &family {
+            let mut terms: Vec<Basic> = Vec::new();
+            for (m, coefficient) in p {
+                if !coefficient.is_int() {
+                    return Err(arithmetic_error("a family of a cone is not integral".to_string()));
+                }
+                let mut factors: Vec<Basic> = vec![integer(&numer(coefficient))];
+                for (symbol, e) in symbols.iter().zip(m).filter(|(_, e)| **e > 0) {
+                    factors.push(crate::core::power::pow(symbol, &Basic::int(i64::from(*e)))?);
+                }
+                terms.push(mul(&factors)?);
+            }
+            values.push(expand(&add(&terms)?)?);
+        }
+        result.push(values);
+    }
+    if result.len() > FAMILIES {
+        return Err(not_implemented(format!(
+            "the cone has {} families, too many to list",
+            result.len()
+        )));
     }
     Ok(result)
 }
@@ -1235,5 +2549,60 @@ mod tests {
         assert_eq!(obstruction(&squares, 3, &LOCAL_PRIMES, 8).unwrap(), Some(int(8)));
         let cubes: Terms = terms(&[(1, [3, 0, 0]), (1, [0, 3, 0]), (1, [0, 0, 3]), (-4, [0, 0, 0])]);
         assert_eq!(obstruction(&cubes, 3, &LOCAL_PRIMES, 8).unwrap(), Some(int(9)));
+    }
+
+    /// The number of solutions of `Q(x) = 0` with coordinates up to `bound`
+    /// which the families of the cone give for parameters up to `range`.
+    fn covered(a: &Matrix, bound: i64, range: i64) -> (usize, usize) {
+        let zero: Vec<Rat> = vec![Rat::ZERO; 4];
+        let first: Vec<Int> = quaternary_zeros(a).unwrap().remove(0);
+        let cone: ConeFamilies = ConeFamilies::new(a, &zero, &first).unwrap();
+        let mut found: BTreeSet<Vec<Int>> = BTreeSet::new();
+        for family in cone.families().unwrap() {
+            assert!(is_integral_family(&family));
+            for point in Tuples::new(-range, range + 1, cone.names.len()) {
+                let values: Vec<Int> = family
+                    .iter()
+                    .map(|p| {
+                        numer(&p.iter().fold(Rat::ZERO, |t, (m, c)| {
+                            let term: Int = point.iter().zip(m).fold(Int::ONE, |t, (v, e)| t * int(*v).pow(*e as usize));
+                            t + c * rat_from_int(&term)
+                        }))
+                    })
+                    .collect();
+                assert!(form_value(a, &values).is_zero());
+                if values.iter().all(|v| abs(v) <= int(bound)) {
+                    found.insert(values);
+                }
+            }
+        }
+        let all: usize = Tuples::new(-bound, bound + 1, 4)
+            .filter(|v| form_value(a, &ints(v)).is_zero())
+            .count();
+        (found.len(), all)
+    }
+
+    #[test]
+    fn cones_in_four_unknowns() {
+        // x*y = z*w, x**2 + y**2 + z**2 = w**2 (Gaussian integers), x**2 + 5*y**2 = z*w (class number 2)
+        let split: Matrix = vec![ints(&[0, 1, 0, 0]), ints(&[1, 0, 0, 0]), ints(&[0, 0, 0, -1]), ints(&[0, 0, -1, 0])];
+        let sphere: Matrix = vec![ints(&[2, 0, 0, 0]), ints(&[0, 2, 0, 0]), ints(&[0, 0, 2, 0]), ints(&[0, 0, 0, -2])];
+        let ideal: Matrix = vec![ints(&[2, 0, 0, 0]), ints(&[0, 10, 0, 0]), ints(&[0, 0, 0, -1]), ints(&[0, 0, -1, 0])];
+        for a in [&split, &sphere, &ideal] {
+            let (found, all) = covered(a, 3, 3);
+            assert_eq!(found, all, "{:?}", a);
+        }
+    }
+
+    #[test]
+    fn maximal_orders() {
+        assert_eq!(fundamental_discriminant(&int(-75)), (int(-3), int(5)));
+        assert_eq!(fundamental_discriminant(&int(-16)), (int(-4), int(2)));
+        for (d0, classes) in [(-4, 1), (-20, 2), (-23, 3), (40, 2)] {
+            let order: MaximalOrder = MaximalOrder::new(&int(d0));
+            assert!(order.class_representatives().unwrap().len() >= classes, "{}", d0);
+        }
+        assert_eq!(congruence_step((0, 1), 4, 2, 6), Some((2, 3)));
+        assert_eq!(congruence_step((0, 1), 4, 1, 6), None);
     }
 }
