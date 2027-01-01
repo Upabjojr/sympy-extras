@@ -10116,6 +10116,43 @@ ImageSet(Lambda(_n, (2*_n*I*pi, 1/_n)), Complement(Integers, {0}))
 
 ```
 
+### Inequalities in several unknowns without a domain (noon round, task AX2)
+
+An inequality is a statement between real numbers, and, as for one
+unknown (`solve(x**2 < 1, x)` is `Interval.open(-1, 1)`), the unknowns
+met in the inequalities of a system without equations are real: the
+system is solved with `domain=Reals`, the set described cylindrically.
+This is Mathematica's rule for `Solve` ("quantities appearing
+algebraically in inequalities are real"). It applies when every unknown
+is met in an inequality outside `re`, `im`, `Abs`, `arg` and `conjugate`
+and every parameter is real; otherwise the system is refused
+(`NotImplementedError`) as before. The alternative, the complex points at
+which the two sides of each inequality are real numbers in that order
+(`x = 1 + I`, `y = 1 - I` for `x + y > 1`), is not what an inequality is
+written for; it was refused.
+
+```python
+>>> solve([x > y, y > 0], [x, y])
+ConditionSet((x, y), (x > 0) & (y > 0) & (y < x), ProductSet(Reals, Reals))
+
+```
+
+### A system which no method solves (noon round, task AX2)
+
+A system of equations which none of the methods solves (regular chains,
+`nonlinsolve`, the unknowns of the radicals, the split by factors and
+substitution) is its own solution set, a `ConditionSet` of its equations
+over the product of the domain, as an equation in one unknown is; it
+raised `NotImplementedError` ("the system cannot be solved"), as SymPy's
+`nonlinsolve` does. The alternative, the error, gives nothing to
+substitute into or to intersect with.
+
+```python
+>>> solve([x**y - 2, y**x - 3], [x, y])
+ConditionSet((x, y), Eq(x**y - 2, 0) & Eq(y**x - 3, 0), ProductSet(Complexes, Complexes))
+
+```
+
 
 ## Linear systems and coefficients (SymPy #32176, group A)
 
