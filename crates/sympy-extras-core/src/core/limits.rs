@@ -5792,12 +5792,65 @@ pub(crate) fn gsign(e: &Basic, x: &Basic) -> R {
     gsign(&c0, x)
 }
 
-/// The limit of `e` as `x` goes to `oo` (`limitinf`).
+thread_local! {
+    /// The limits found inside the outermost [`limitinf`] which is running, and how many are running inside one another.
+    static LIMITS_AT_INFINITY: std::cell::RefCell<(usize, HashMap<(Basic, Basic), Basic>)> =
+        std::cell::RefCell::new((0, HashMap::new()));
+}
+
+/// The depth in [`LIMITS_AT_INFINITY`], restored when the limit is left, by an
+/// error or an unwinding time limit too; the limits are forgotten with the
+/// outermost one (they depend on the settings).
+struct AtInfinity(usize);
+
+impl AtInfinity {
+    fn enter() -> AtInfinity {
+        LIMITS_AT_INFINITY.with(|m| {
+            let mut m = m.borrow_mut();
+            m.0 += 1;
+            AtInfinity(m.0 - 1)
+        })
+    }
+}
+
+impl Drop for AtInfinity {
+    fn drop(&mut self) {
+        LIMITS_AT_INFINITY.with(|m| {
+            let mut m = m.borrow_mut();
+            m.0 = self.0;
+            if self.0 == 0 {
+                m.1.clear();
+            }
+        });
+    }
+}
+
+/// The limit of `e` as `x` goes to `oo` (`limitinf`). Python's is cached: the
+/// growth of each function asks for the limit of its argument, in which the
+/// functions are examined again.
 pub(crate) fn limitinf(e: &Basic, x: &Basic) -> R {
-    let old: Basic = e.clone();
     if !e.has(x) {
         return Ok(e.clone());
     }
+    let _running: AtInfinity = AtInfinity::enter();
+    // (floats of different precisions are equal)
+    let key: Option<(Basic, Basic)> = (!has_any(e, &|n| n.is_float())).then(|| (e.clone(), x.clone()));
+    if let Some(known) = key
+        .as_ref()
+        .and_then(|k| LIMITS_AT_INFINITY.with(|m| m.borrow().1.get(k).cloned()))
+    {
+        return Ok(known);
+    }
+    let found: Basic = limitinf_of(e, x)?;
+    if let Some(key) = key {
+        LIMITS_AT_INFINITY.with(|m| m.borrow_mut().1.insert(key, found.clone()));
+    }
+    Ok(found)
+}
+
+/// [`limitinf`] of an expression with `x`.
+fn limitinf_of(e: &Basic, x: &Basic) -> R {
+    let old: Basic = e.clone();
     let mut e: Basic = bound_apart(e, x)?;
     let mut x: Basic = x.clone();
     if has_any(&e, &is_order) {
