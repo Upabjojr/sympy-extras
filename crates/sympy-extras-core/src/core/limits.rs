@@ -1532,7 +1532,7 @@ fn infinity_times_both_signs(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> Pol
             return Ok(None);
         };
         if matches!(at.head(), Head::Infinity | Head::NegativeInfinity)
-            && crate::series::oscillation::takes_both_signs(&factor, z, z0, dir)?
+            && crate::series::oscillation::takes_both_signs(&factor, z, z0, dir, true)?
         {
             return crate::core::accumbounds::accum_bounds(&Basic::negative_oo(), &oo()).map(Some);
         }

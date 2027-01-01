@@ -4005,7 +4005,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 // (takes_both_signs, e, z, z0, dir) -> true | false
                 "takes_both_signs" => {
                     use sympy_extras_core::series::oscillation::takes_both_signs;
-                    let found: bool = takes_both_signs(&a[1], &a[2], &a[3], &a[4].to_string()).map_err(e)?;
+                    let found: bool = takes_both_signs(&a[1], &a[2], &a[3], &a[4].to_string(), true).map_err(e)?;
                     sympy_extras_core::core::logic::boolean(found)
                 }
                 "partial_fraction_sum" => {
