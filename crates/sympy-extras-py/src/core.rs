@@ -10388,6 +10388,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "crossing_poles_integral" => {
                     value(rs::crossing_poles_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
                 }
+                "crossing_oscillatory_integral" => {
+                    value(rs::crossing_oscillatory_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
+                }
+                "keyhole_principal_value" => value(pv::keyhole_principal_value(&a[1], &a[2], assumptions).map_err(e)?),
                 "cauchy_principal_value" => {
                     value(pv::cauchy_principal_value(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
                 }

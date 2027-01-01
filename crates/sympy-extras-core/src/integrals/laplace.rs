@@ -115,36 +115,11 @@ fn renamed(assumptions: &[Basic], s: &Basic, u: &Basic) -> PolyResult<Vec<Basic>
     Ok(items)
 }
 
-/// `f` with its unevaluated derivatives of known functions evaluated
-/// (`Derivative(Heaviside(t - 1), t)` is `DiracDelta(t - 1)`); those of
-/// undefined functions, and those of a symbolic order, stay
-/// (`_derivatives_evaluated`).
-fn derivatives_evaluated(f: &Basic) -> R {
-    let mut rule: HashMap<Basic, Basic> = HashMap::new();
-    for node in f.preorder() {
-        if !matches!(node.head(), Head::Derivative)
-            || rule.contains_key(&node)
-            || crate::core::function::has_symbolic_order(&node)
-        {
-            continue;
-        }
-        let undefined = |g: &Basic| matches!(g.head(), Head::Undefined(_));
-        if !node.args()[0].preorder().iter().any(undefined) {
-            let value: Basic = crate::core::function::doit(&node)?;
-            rule.insert(node, value);
-        }
-    }
-    if rule.is_empty() {
-        return Ok(f.clone());
-    }
-    crate::core::function::xreplace_evaluated(f, &rule)
-}
-
 /// `Integral(f*exp(-u*t), (t, 0, oo))` by the definite integrator, `None`
 /// when it is not found or comes with an undecided condition
 /// (`transform`).
 ///
-/// The derivatives of known functions are evaluated first: the integral of
+/// The definite integrator evaluates the derivatives of known functions first: the integral of
 /// `Derivative(Heaviside(t - 1), t)*exp(-u*t)` is that of
 /// `DiracDelta(t - 1)*exp(-u*t)`, `exp(-u)`, and a delta at the end `t = 0`
 /// counts half (`docs/conventions.md`, "A delta at an end of the range"). A
@@ -153,8 +128,7 @@ fn derivatives_evaluated(f: &Basic) -> R {
 /// (the antiderivative at the end gave `u/2 - DiracDelta(0)`,
 /// sympy/sympy#32173 LT16).
 pub fn transform(f: &Basic, t: &Basic, u: &Basic, assumptions: &[Basic]) -> R2 {
-    let f: Basic = derivatives_evaluated(f)?;
-    let integrand: Basic = mul(&[f, exp(&neg(&mul(&[u.clone(), t.clone()])?)?)?])?;
+    let integrand: Basic = mul(&[f.clone(), exp(&neg(&mul(&[u.clone(), t.clone()])?)?)?])?;
     let options = crate::integrals::definite::Options {
         special_values: false,
         ..crate::integrals::definite::Options::default()

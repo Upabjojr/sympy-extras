@@ -38,6 +38,13 @@
 //! times a real kernel, and each case of the signs of the kernels has its own
 //! residues in the upper half plane.
 //!
+//! Fourier integrals whose poles change half plane
+//! ([`crossing_oscillatory_integral`], gaps round, task IC): the two methods
+//! combined, `x*sin(a*x)/(x**2 - b**2)` over `(0, oo)` for complex `b` off the
+//! real line and real `a`; the isolated values of the parameters (a frequency
+//! which makes the integrand vanish, two poles which meet) get cases of their
+//! own.
+//!
 //! The logarithmic family of 3. with an integer power uses the keyhole with
 //! `L(z)**(n + 1)` rather than the derivative of the power formula: a
 //! triangular system for the integrals `I_j` with `log(x)**j`; and when `x ->
@@ -1264,7 +1271,7 @@ pub(crate) fn residue(
 }
 
 /// `log|point| + I*theta` with `0 < theta < 2*pi` (`_branch_log`).
-fn branch_log(point: &Basic, imaginary_sign: i32) -> R {
+pub(crate) fn branch_log(point: &Basic, imaginary_sign: i32) -> R {
     use crate::functions::elementary::exponential::log;
     if imaginary_sign == 0 {
         return add(&[log(&neg(point)?)?, mul(&[i_unit(), pi()])?]);
@@ -1639,7 +1646,7 @@ pub fn fourier_integral(f: &Basic, x: &Basic, assumptions: &[Basic], half: bool)
 // 3.: the keyhole contour
 
 /// `(alpha, n, R)` when `f == x**alpha*log(x)**n*R(x)` (`_power_and_logs`).
-fn power_and_logs(f: &Basic, x: &Basic) -> PolyResult<(Basic, usize, Basic)> {
+pub(crate) fn power_and_logs(f: &Basic, x: &Basic) -> PolyResult<(Basic, usize, Basic)> {
     let mut alpha: Basic = Basic::zero();
     let mut n: usize = 0;
     let mut rest: Vec<Basic> = Vec::new();
@@ -1711,7 +1718,7 @@ fn branch_sum(fraction: &Fraction, alpha: Option<&Basic>, locator: &mut Locator,
 
 /// The factor `x**m` of the numerator or the denominator moved into the
 /// power (`_absorb_zero`).
-fn absorb_zero(fraction: &Fraction, alpha: &Basic) -> PolyResult<(Fraction, Basic)> {
+pub(crate) fn absorb_zero(fraction: &Fraction, alpha: &Basic) -> PolyResult<(Fraction, Basic)> {
     let x: &Basic = &fraction.x;
     let mut alpha: Basic = alpha.clone();
     let mut p: Polynomial = fraction.numerator.clone();
@@ -5739,29 +5746,8 @@ fn spectrum_value(spectrum: &Spectrum, fraction: &Fraction, signs: &Signs, locat
         let Some(s) = locator.imaginary_sign(&p)? else {
             return Ok(None);
         };
-        if s == 0 {
-            // the integrand regular at the real pole: g(x) = sum_k P_k(x)
-            // exp(I*k*x) vanishes there to the order of the pole
-            for j in 0..p.multiplicity {
-                let mut terms: Vec<Basic> = Vec::new();
-                for (k, numerator) in &numerators {
-                    let ik: Basic = mul(&[i_unit(), k.clone()])?;
-                    let phase: Basic = exp(&mul(&[i_unit(), k.clone(), p.point.clone()])?)?;
-                    let mut derived: Polynomial = numerator.clone();
-                    for i in 0..=j {
-                        terms.push(mul(&[
-                            binomial(j, i)?,
-                            derived.eval(&p.point)?,
-                            pow(&ik, &int((j - i) as i64))?,
-                            phase.clone(),
-                        ])?);
-                        derived = derived.diff()?;
-                    }
-                }
-                if !vanishes(&add(&terms)?)? {
-                    return Ok(None);
-                }
-            }
+        if s == 0 && !regular_at(&numerators, &p)? {
+            return Ok(None);
         }
         placed.push((p, s));
     }
@@ -5791,6 +5777,34 @@ fn spectrum_value(spectrum: &Spectrum, fraction: &Fraction, signs: &Signs, locat
         total = add(&[total, if direction >= 0 { part } else { neg(&part)? }])?;
     }
     Ok(Some(two_pi_i(&total)?))
+}
+
+/// Whether the integrand `sum_k P_k(x) exp(I*k*x)/Q(x)` is regular at the real
+/// pole: `g(x) = sum_k P_k(x) exp(I*k*x)` vanishes there to the order of the
+/// pole (`_regular_at`).
+fn regular_at(numerators: &[(Basic, Polynomial)], p: &Pole) -> PolyResult<bool> {
+    let exp = crate::functions::elementary::exponential::exp;
+    for j in 0..p.multiplicity {
+        let mut terms: Vec<Basic> = Vec::new();
+        for (k, numerator) in numerators {
+            let ik: Basic = mul(&[i_unit(), k.clone()])?;
+            let phase: Basic = exp(&mul(&[i_unit(), k.clone(), p.point.clone()])?)?;
+            let mut derived: Polynomial = numerator.clone();
+            for i in 0..=j {
+                terms.push(mul(&[
+                    binomial(j, i)?,
+                    derived.eval(&p.point)?,
+                    pow(&ik, &int((j - i) as i64))?,
+                    phase.clone(),
+                ])?);
+                derived = derived.diff()?;
+            }
+        }
+        if !vanishes(&add(&terms)?)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `Integral(R(x) * g(x), (x, -oo, oo))` for a rational `R` and a product `g`
@@ -5833,7 +5847,12 @@ pub fn oscillatory_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumpti
     if !oscillation(&e, x)?.2 {
         return Ok(None);
     }
-    oscillatory(&e, x, half, assumptions, 0)
+    let value = oscillatory(&e, x, half, assumptions, 0)?;
+    if value.is_some() {
+        return Ok(value);
+    }
+    // poles which change half plane with the parameters (gaps round, task IC)
+    crossing_oscillatory_integral(&e, x, a, b, assumptions)
 }
 
 /// The words of length `n` over `values`, the last letter running fastest
@@ -6578,6 +6597,544 @@ pub fn crossing_poles_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assum
         crate::functions::elementary::piecewise::piecewise(&cases)?,
         covered,
     )))
+}
+
+// ---------------------------------------------------------------------------
+// 9.: oscillatory integrals whose poles change half plane with the parameters
+// (gaps round, task IC)
+
+/// A pole with the sign `sign` and the kernel `index` of its imaginary part,
+/// `Im(point) = sign * kernel * (a positive factor)`; `index` `None` for a pole
+/// whose half plane is fixed (the kernel `1`) (`_PlacedPole`).
+struct PlacedPole {
+    pole: Pole,
+    sign: i32,
+    index: Option<usize>,
+}
+
+impl PlacedPole {
+    /// The sign of the imaginary part in the case `choice` of the signs of the
+    /// kernels (`side`).
+    fn side(&self, choice: &[i32]) -> i32 {
+        self.sign * self.index.map_or(1, |i| choice[i])
+    }
+}
+
+/// The rational function with the trigonometric functions of the parameters
+/// written through `angles`, its poles placed by the kernels of their imaginary
+/// parts ([`imaginary_kernel`]; the sign `0` for a pole on the real line for
+/// every value of the parameters), and the kernels; `None` when a kernel is not
+/// found, or there are no kernels or too many (`_crossing_placements`).
+fn crossing_placements(
+    fraction: &Fraction,
+    angles: &Angles,
+    assumptions: &[Basic],
+) -> PolyResult<Option<(Fraction, Vec<PlacedPole>, Vec<Basic>)>> {
+    let Some(converted) = rational_function(&replace(&fraction.as_expr()?, &angles.forward)?, &fraction.x)? else {
+        return Ok(None);
+    };
+    let Some(found) = split_poles(&converted.denominator)? else {
+        return Ok(None);
+    };
+    let mut kernels: Vec<Basic> = Vec::new();
+    let mut placed: Vec<PlacedPole> = Vec::new();
+    for pole in found {
+        let Some((sign, kappa)) = imaginary_kernel(&pole.point, angles, assumptions)? else {
+            return Ok(None);
+        };
+        if sign == 0 || kappa == Basic::one() {
+            // a pole on the real line for every value of the parameters (the
+            // integrand must be regular there), or one whose half plane is
+            // fixed
+            placed.push(PlacedPole {
+                pole,
+                sign,
+                index: None,
+            });
+            continue;
+        }
+        let index: usize = match kernels.iter().position(|k| *k == kappa) {
+            Some(index) => index,
+            None => {
+                kernels.push(kappa);
+                kernels.len() - 1
+            }
+        };
+        placed.push(PlacedPole {
+            pole,
+            sign,
+            index: Some(index),
+        });
+    }
+    if kernels.is_empty() || kernels.len() > MAX_KERNELS {
+        return Ok(None);
+    }
+    Ok(Some((converted, placed, kernels)))
+}
+
+/// `Integral(R(x) sum_k c_k exp(I*k*x), (x, -oo, oo))` in the case `choice` of
+/// the signs of the kernels: each frequency closed in its own half plane
+/// (Jordan's lemma, the upper one for `k >= 0`), the poles on the real line for
+/// every value of the parameters passed above, as in [`spectrum_value`]; `None`
+/// when a term does not decay, the integrand is singular at such a pole, or a
+/// residue is not found (`_crossing_spectrum_value`).
+fn crossing_spectrum_value(
+    spectrum: &Spectrum,
+    fraction: &Fraction,
+    placed: &[PlacedPole],
+    choice: &[i32],
+    signs: &Signs,
+) -> R2 {
+    let x: &Basic = &fraction.x;
+    let zero: Basic = Basic::zero();
+    let denominator: &Polynomial = &fraction.denominator;
+    let mut numerators: Vec<(Basic, Polynomial)> = Vec::new();
+    for (k, c) in spectrum {
+        let product: Basic = expand(&mul(&[c.clone(), fraction.numerator.as_expr()?])?)?;
+        let Some(numerator) = Polynomial::from_expr(&product, x)? else {
+            return Ok(None);
+        };
+        if numerator.is_zero() {
+            continue;
+        }
+        let excess: i64 = denominator.degree() - numerator.degree();
+        if excess < 1 || (*k == zero && excess < 2) {
+            return Ok(None);
+        }
+        numerators.push((k.clone(), numerator));
+    }
+    for p in placed {
+        // a real pole: the integrand regular there, and the path indented
+        // above it, so that it counts for the negative frequencies only
+        if p.sign == 0 && !regular_at(&numerators, &p.pole)? {
+            return Ok(None);
+        }
+    }
+    let z: Basic = fresh("z", false);
+    let mut total: Basic = zero.clone();
+    for (k, numerator) in &numerators {
+        // (every frequency of the spectrum has its sign)
+        let direction: i32 = signs.iter().find(|(key, _)| key == k).map_or(0, |(_, s)| *s);
+        if direction == 0 && *k != zero {
+            return Ok(None);
+        }
+        let term: Fraction = Fraction {
+            numerator: numerator.clone(),
+            denominator: denominator.clone(),
+            x: x.clone(),
+        };
+        let factor: Basic = crate::functions::elementary::exponential::exp(&mul(&[i_unit(), k.clone(), z.clone()])?)?;
+        let mut part: Basic = zero.clone();
+        for p in placed {
+            let side: i32 = p.side(choice);
+            if (direction >= 0 && side > 0) || (direction < 0 && side <= 0) {
+                let Some(value) = residue(&term, &p.pole, &factor, &z, None)?.filter(|v| !is_bad(v)) else {
+                    return Ok(None);
+                };
+                part = add(&[part, value])?;
+            }
+        }
+        total = add(&[total, if direction >= 0 { part } else { neg(&part)? }])?;
+    }
+    Ok(Some(two_pi_i(&total)?))
+}
+
+/// The spectrum in a case where some undecided frequencies are zero: each
+/// solved for its first parameter and substituted, the equal frequencies
+/// merged; `None` when that parameter is in the rational function too
+/// (`_zero_frequency_spectrum`).
+fn zero_frequency_spectrum(
+    spectrum: &Spectrum,
+    undecided: &[Basic],
+    choice: &[i32],
+    fraction: &Fraction,
+) -> PolyResult<Option<Spectrum>> {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for (normal, direction) in undecided.iter().zip(choice) {
+        if *direction != 0 {
+            continue;
+        }
+        let Some(s) = linear_form(normal)?.and_then(|(_, pairs)| pairs.into_iter().next().map(|(s, _)| s)) else {
+            return Ok(None);
+        };
+        if fraction.as_expr()?.has(&s) {
+            return Ok(None);
+        }
+        let solution: Basic = expand(&sub(&s, normal)?)?;
+        rule.insert(s, solution);
+    }
+    let mut merged: Spectrum = Vec::new();
+    for (k, c) in spectrum {
+        let key: Basic = expand(&replace(k, &rule)?)?;
+        add_coefficient(&mut merged, key, replace(c, &rule)?)?;
+    }
+    let mut cleaned: Spectrum = Vec::new();
+    for (k, c) in merged {
+        if expand(&c)? != Basic::zero() {
+            cleaned.push((k, c));
+        }
+    }
+    Ok(Some(cleaned))
+}
+
+/// The value in the case `kernel_choice` of the kernels and `choice` of the
+/// undecided frequencies (`_crossing_case`).
+fn crossing_case(
+    spectrum: &Spectrum,
+    converted: &Fraction,
+    placed: &[PlacedPole],
+    kernel_choice: &[i32],
+    undecided: &[Basic],
+    choice: &[i32],
+    signs: &Signs,
+    facts: &[Basic],
+) -> R2 {
+    let mut current: Spectrum = spectrum.clone();
+    if choice.contains(&0) {
+        let Some(zeroed) = zero_frequency_spectrum(spectrum, undecided, choice, converted)? else {
+            return Ok(None);
+        };
+        current = zeroed;
+    }
+    let mut case_signs: Signs = Vec::new();
+    for (k, _) in &current {
+        if let Some((_, direction)) = signs.iter().find(|(key, _)| key == k) {
+            case_signs.push((k.clone(), *direction));
+            continue;
+        }
+        if !k.free_symbols().is_empty() && !choice.contains(&0) {
+            let (c, normal) = monic(k)?;
+            if let Some(index) = undecided.iter().position(|u| *u == normal) {
+                let positive: bool = is(&c, Predicate::positive) == Some(true);
+                case_signs.push((k.clone(), if positive { choice[index] } else { -choice[index] }));
+                continue;
+            }
+        }
+        let Some(decided) = frequency_sign(k, facts)? else {
+            return Ok(None);
+        };
+        case_signs.push((k.clone(), decided));
+    }
+    crossing_spectrum_value(&current, converted, placed, kernel_choice, &case_signs)
+}
+
+/// `Integral(R(x) * g(x), (x, -oo, oo))` for `g` as in [`oscillatory_integral`]
+/// (products of `exp(I*k*x + c)`, `sin(k*x + c)`, `cos(k*x + c)`) and a rational
+/// `R` whose poles change half plane with the parameters, which may be complex;
+/// over `(0, oo)` for an even integrand.
+///
+/// The two methods combined: the frequencies of undecided sign split into cases
+/// (their parameters must be real, the condition `element(s, Reals)`: a
+/// frequency with a nonzero imaginary part makes the integrand grow
+/// exponentially at one end), and the imaginary part of each pole is a positive
+/// factor times a real kernel ([`crossing_poles_integral`]), whose signs give
+/// further cases (`None` when the assumptions decide them all: no pole changes
+/// half plane, the case of [`oscillatory_integral`]). In each case no pole is
+/// real and each frequency is closed in its own half plane by Jordan's lemma:
+/// `2*pi*I` times the residues of `R(z)*exp(I*k*z)` in the upper half plane for
+/// `k > 0`, `-2*pi*I` times those in the lower one for `k < 0`. The cases cover
+/// every value of the parameters where the integral converges absolutely or by
+/// Dirichlet's test, except the values where a kernel vanishes: a pole is real
+/// there, and the integral diverges unless the integrand is regular at it
+/// (`x*sin(a*x)/(x**2 - b**2)` at real `b` with `sin(a*b) = 0`); those values are
+/// left out of the condition (the principal value covers the real poles). The
+/// isolated values of the parameters come first, as cases of their own: a
+/// frequency whose zero makes the integrand vanish (`Eq(a, 0)`), and the values
+/// at which two poles meet (`Eq(b, 0)`), computed there ([`isolated_cases`])
+/// (`crossing_oscillatory_integral`).
+pub fn crossing_oscillatory_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic]) -> OptCV {
+    let half: bool = *a == Basic::zero() && *b == oo();
+    if !half && !(*a == neg_oo() && *b == oo()) {
+        return Ok(None);
+    }
+    let mut e: Basic = f.clone();
+    if e.is_add() {
+        let Some(joined) = within(budget(), || crate::polys::rationaltools::together(f, false, true))? else {
+            return Ok(None);
+        };
+        e = joined;
+    }
+    let (spectrum, r, oscillating) = oscillation(&e, x)?;
+    if !oscillating {
+        return Ok(None);
+    }
+    let Some(fraction) = rational_function(&r, x)? else {
+        return Ok(None);
+    };
+    if fraction
+        .denominator
+        .coefficients
+        .iter()
+        .all(|c| c.free_symbols().is_empty())
+    {
+        return Ok(None);
+    }
+    if spectrum.is_empty() {
+        return Ok(Some(ConditionalValue::new(Basic::zero(), true_())));
+    }
+    let Some(reality) = reality_of(&spectrum, assumptions)? else {
+        return Ok(None);
+    };
+    if half && !even_spectrum(&spectrum, &fraction)? {
+        return Ok(None);
+    }
+    let facts: Vec<Basic> = with_facts(assumptions, &reality);
+    let of_both: Vec<&Basic> = fraction
+        .numerator
+        .coefficients
+        .iter()
+        .chain(&fraction.denominator.coefficients)
+        .collect();
+    let Some(angles) = Angles::of(&of_both)? else {
+        return Ok(None);
+    };
+    let Some((converted, placed, kernels)) = crossing_placements(&fraction, &angles, &facts)? else {
+        return Ok(None);
+    };
+    let mut signs: Signs = Vec::new();
+    let mut undecided: Vec<Basic> = Vec::new();
+    for (k, _) in &spectrum {
+        if let Some(direction) = frequency_sign(k, &facts)? {
+            signs.push((k.clone(), direction));
+            continue;
+        }
+        if k.free_symbols().is_empty() {
+            return Ok(None);
+        }
+        let (_, normal) = monic(k)?;
+        if !undecided.contains(&normal) {
+            undecided.push(normal);
+        }
+    }
+    if undecided.len() > MAX_FREQUENCY_SPLITS {
+        return Ok(None);
+    }
+    // the signs of the kernels, their conditions, and the conjunction
+    let mut choices: Vec<(Vec<i32>, Vec<Basic>, Basic)> = Vec::new();
+    for kernel_choice in words(&[1, -1], kernels.len()) {
+        let mut kernel_conditions: Vec<Basic> = Vec::new();
+        for (k, c) in kernels.iter().zip(&kernel_choice) {
+            kernel_conditions.push(if *c > 0 {
+                gt(k, &Basic::zero())?
+            } else {
+                lt(k, &Basic::zero())?
+            });
+        }
+        let kernel_condition: Basic = and_(&kernel_conditions);
+        if is_false(&kernel_condition) || ask(&kernel_condition, &facts)? == Some(false) {
+            continue;
+        }
+        choices.push((kernel_choice, kernel_conditions, kernel_condition));
+    }
+    if choices.len() < 2 {
+        // no pole changes half plane under the assumptions: the case of
+        // oscillatory_integral
+        return Ok(None);
+    }
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    for (kernel_choice, kernel_conditions, kernel_condition) in &choices {
+        let kernel_facts: Vec<Basic> = with_facts(&facts, kernel_conditions);
+        let mut frequency_cases: Vec<(Basic, Basic)> = Vec::new();
+        for choice in words(&[1, -1, 0], undecided.len()) {
+            let mut conditions: Vec<Basic> = Vec::new();
+            for (normal, direction) in undecided.iter().zip(&choice) {
+                conditions.push(frequency_condition(normal, *direction)?);
+            }
+            let all: Vec<Basic> = reality.iter().chain(&conditions).cloned().collect();
+            let condition: Basic = and_(&all);
+            if is_false(&condition) {
+                continue;
+            }
+            let case_facts: Vec<Basic> = with_facts(&kernel_facts, &conditions);
+            let found: Option<Basic> = crossing_case(
+                &spectrum,
+                &converted,
+                &placed,
+                kernel_choice,
+                &undecided,
+                &choice,
+                &signs,
+                &case_facts,
+            )?;
+            let Some(mut value) = found else {
+                if choice.contains(&0) {
+                    continue;
+                }
+                return Ok(None);
+            };
+            if half {
+                value = mul(&[value, Basic::half()])?;
+            }
+            if let Some(cancelled) = within(budget(), || cancel(&value))? {
+                value = cancelled;
+            }
+            let tidied: Basic = angle_value(&value, &angles, &case_facts)?;
+            frequency_cases.push((tidied, pruned(&condition, assumptions)?));
+        }
+        if frequency_cases.is_empty() {
+            continue;
+        }
+        let joined: ConditionalValue = joined_cases(&frequency_cases, &undecided, &reality, &kernel_facts)?;
+        for (value, condition) in branches_of(joined) {
+            cases.push((value, and_(&[condition, kernel_condition.clone()])));
+        }
+    }
+    if cases.is_empty() {
+        return Ok(None);
+    }
+    let Some(cases) = isolated_cases(&e, x, a, b, &fraction, &undecided, cases, assumptions)? else {
+        return Ok(None);
+    };
+    if let [(value, condition)] = cases.as_slice() {
+        return Ok(Some(ConditionalValue::new(value.clone(), condition.clone())));
+    }
+    let conditions: Vec<Basic> = cases.iter().map(|(_, c)| c.clone()).collect();
+    Ok(Some(ConditionalValue::new(
+        crate::functions::elementary::piecewise::piecewise(&cases)?,
+        or_(&conditions),
+    )))
+}
+
+/// The cases of a value, or the value with its condition as the only one.
+fn branches_of(found: ConditionalValue) -> Vec<(Basic, Basic)> {
+    match found.cases() {
+        Some(branches) => branches,
+        None => vec![(found.value, found.condition)],
+    }
+}
+
+/// The most isolated values of the parameters with cases of their own
+/// (`_MAX_ISOLATED`).
+const MAX_ISOLATED: usize = 6;
+
+/// The only symbol of an expression, if it has one.
+fn only_symbol(e: &Basic) -> Option<Basic> {
+    let mut symbols = e.free_symbols().into_iter();
+    match (symbols.next(), symbols.next()) {
+        (Some(s), None) if s.is_symbol() => Some(s),
+        _ => None,
+    }
+}
+
+/// `(s, v)` when `k == c*(s - v)` for a parameter `s` and numbers `c != 0` and
+/// `v` (`_single_root`).
+fn single_root(k: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let Some(s) = only_symbol(k) else {
+        return Ok(None);
+    };
+    let slope: Basic = expand(&diff(k, &s)?)?;
+    let offset: Basic = expand(&add(&[k.clone(), mul(&[int(-1), slope.clone(), s.clone()])?])?)?;
+    if !slope.free_symbols().is_empty() || !offset.free_symbols().is_empty() || slope == Basic::zero() {
+        return Ok(None);
+    }
+    let value: Basic = mul(&[int(-1), offset, inverse(&slope)?])?;
+    Ok(Some((s, value)))
+}
+
+/// The values of a parameter alone at which two poles of the fraction meet: the
+/// roots of the factors of one parameter of the discriminant of its squarefree
+/// denominator; `None` when there are too many, or a root is not found exactly
+/// (`_merging_values`).
+fn merging_values(fraction: &Fraction, x: &Basic) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+    use crate::polys::polytools::{degree, discriminant_expr, factor_list, sqf_list};
+    let of_x: &[Basic] = std::slice::from_ref(x);
+    let denominator: Basic = fraction.denominator.as_expr()?;
+    let Some((_, factors)) = within(budget(), || sqf_list(&denominator, of_x))? else {
+        return Ok(None);
+    };
+    let mut found: Vec<(Basic, Basic)> = Vec::new();
+    for (factor, _) in &factors {
+        if degree(factor, x)? < 2 {
+            continue;
+        }
+        let Some(d) = within(budget(), || discriminant_expr(factor, of_x))? else {
+            return Ok(None);
+        };
+        let Some((_, listed)) = within(budget(), || factor_list(&d, &[]))? else {
+            return Ok(None);
+        };
+        for (part, _) in &listed {
+            let Some(s) = only_symbol(part) else {
+                continue;
+            };
+            let values = crate::polys::polyroots::roots(part, std::slice::from_ref(&s), true, true, None)?;
+            let count: i64 = values.values().map(|k| *k as i64).sum();
+            if count != degree(part, &s)? {
+                return Ok(None);
+            }
+            for v in values.keys() {
+                let pair: (Basic, Basic) = (s.clone(), v.clone());
+                if !found.contains(&pair) {
+                    found.push(pair);
+                }
+            }
+        }
+    }
+    if found.len() > MAX_ISOLATED {
+        return Ok(None);
+    }
+    Ok(Some(found))
+}
+
+/// The cases of [`crossing_oscillatory_integral`] with those of the isolated
+/// values of the parameters first: a frequency `c*(s - v)` whose value `s = v`
+/// makes the integrand vanish (`0` for every value of the others), and the
+/// values of a parameter at which two poles meet (the discriminant of the
+/// denominator), the integral there by [`oscillatory_integral`] of the integrand
+/// at that value. Where such a value is not found and the generic value divides
+/// by zero at it, the value is left out of the conditions of those cases (`Ne`)
+/// (`_isolated_cases`).
+fn isolated_cases(
+    e: &Basic,
+    x: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    fraction: &Fraction,
+    undecided: &[Basic],
+    cases: Vec<(Basic, Basic)>,
+    assumptions: &[Basic],
+) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+    let mut first: Vec<(Basic, Basic)> = Vec::new();
+    let mut kept: Vec<(Basic, Basic)> = cases;
+    for normal in undecided {
+        let Some((s, v)) = single_root(normal)? else {
+            continue;
+        };
+        if replace1(e, &s, &v)? == Basic::zero() {
+            first.push((Basic::zero(), eq(&s, &v)?));
+        }
+    }
+    let Some(merging) = merging_values(fraction, x)? else {
+        return Ok(None);
+    };
+    for (s, v) in &merging {
+        let merged: Basic = replace1(e, s, v)?;
+        let found: Option<ConditionalValue> =
+            within(budget(), || oscillatory_integral(&merged, x, lower, upper, assumptions))?.flatten();
+        if let Some(found) = found {
+            for (value, condition) in branches_of(found) {
+                first.push((value, and_(&[eq(s, v)?, condition])));
+            }
+            continue;
+        }
+        for (value, condition) in kept.iter_mut() {
+            if !covers_regularly(value, condition, s, v)? {
+                *condition = and_(&[condition.clone(), ne(s, v)?]);
+            }
+        }
+    }
+    first.extend(kept);
+    Ok(Some(first))
+}
+
+/// Whether the case `(value, condition)` may stand at `s = v`: the condition
+/// does not hold there, or the value does not divide by zero there
+/// (`_covers_regularly`).
+fn covers_regularly(value: &Basic, condition: &Basic, s: &Basic, v: &Basic) -> PolyResult<bool> {
+    if is_false(&replace1(condition, s, v)?) {
+        return Ok(true);
+    }
+    Ok(!is_bad(&replace1(value, s, v)?))
 }
 
 /// `Integral(f, (x, a, b))` by the residue theorem when `f` is one of the

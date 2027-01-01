@@ -762,7 +762,7 @@ pub(super) fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEnt
         m2(&heaviside(&s2(b, &t)?)?, &p2(&s2(b, &t)?, &am1)?)?,
         [vec![], vec![a.clone()], vec![zero()], vec![]],
         &t_b,
-        gab.clone(),
+        gab,
         gb(b)?,
         Hint::Always,
     )?;
@@ -779,27 +779,10 @@ pub(super) fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEnt
         and_(&[lt(b, &zero())?, lt(p, &zero())?]),
         Hint::Always,
     )?;
-    let root: Basic = p2(&d2(b, p)?, &d2(&one(), q)?)?;
-    add(
-        &mut table,
-        &mut push,
-        m2(&heaviside(&s2(z, &root)?)?, &p2(&s2(&t, b)?, &am1)?)?,
-        [vec![a.clone()], vec![], vec![], vec![zero()]],
-        &t_b,
-        gab.clone(),
-        gb(b)?,
-        Hint::Always,
-    )?;
-    add(
-        &mut table,
-        &mut push,
-        m2(&heaviside(&s2(&root, z)?)?, &p2(&s2(b, &t)?, &am1)?)?,
-        [vec![], vec![a.clone()], vec![zero()], vec![]],
-        &t_b,
-        gab,
-        gb(b)?,
-        Hint::Always,
-    )?;
+    // not SymPy's: its entries Heaviside(z - (b/p)**(1/q))*(t - b)**(a - 1) and Heaviside((b/p)**(1/q) - z)*(b -
+    // t)**(a - 1) are left out, which the matcher of the core never binds (the wilds of the step are fixed by the
+    // other factor only; known bugs batch 39, from sympy/sympy#32178 MI7, where SymPy matches them for a negative q
+    // and is wrong there): Heaviside(x - 2)*(3*x**2 - 12)**(a - 1) comes from the Mellin transform
     add(
         &mut table,
         &mut push,
@@ -7260,7 +7243,134 @@ pub fn meijerint_inversion(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option
     let Some((value, cond)) = inversion(&e, x, &tp, 0)? else {
         return Ok(None);
     };
-    Ok(Some((subs(&value, &tp, t)?, subs(&cond, &tp, t)?)))
+    Ok(Some((
+        powers_distributed(&subs(&value, &tp, t)?, t)?,
+        subs(&cond, &tp, t)?,
+    )))
+}
+
+/// Whether `b` is `t` or a polynomial of degree one in `t` (`_linear_base`).
+fn linear_base(b: &Basic, t: &Basic) -> PolyResult<bool> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    if b == t {
+        return Ok(true);
+    }
+    Ok(b.is_add()
+        && b.has(t)
+        && polynomial_like(b, std::slice::from_ref(t), PolynomialKind::Polynomial) == Some(true)
+        && !crate::core::function::expand_default(&crate::core::function::derivative(b, t)?)?.has(t))
+}
+
+/// The integer exponent of `base` as a factor of `term` (`0` when it is none)
+/// (`_power_in`).
+fn power_in(term: &Basic, base: &Basic) -> Int {
+    let mut total: Int = Int::ZERO;
+    let single: [Basic; 1] = [term.clone()];
+    let factors: &[Basic] = if term.is_mul() { term.args() } else { &single };
+    for g in factors {
+        if g == base {
+            total += Int::ONE;
+        } else if g.is_pow() && g.args()[0] == *base {
+            if let Some(n) = g.args()[1].as_rational().filter(|n| n.is_int()) {
+                total += crate::numbers::numer(n);
+            }
+        }
+    }
+    total
+}
+
+/// The product `node` with one integer power `(t - c)**n` multiplied into a sum
+/// among its factors, when this cancels powers of `t - c` (`spread` in
+/// [`powers_distributed`]).
+fn power_spread(node: &Basic, t: &Basic) -> PolyResult<Option<Basic>> {
+    let factors: &[Basic] = node.args();
+    for (k, power) in factors.iter().enumerate() {
+        let (base, exponent): (Basic, Basic) = if power.is_pow() {
+            (power.args()[0].clone(), power.args()[1].clone())
+        } else {
+            (power.clone(), one())
+        };
+        let Some(n) = exponent
+            .as_rational()
+            .filter(|n| n.is_int() && !n.is_zero())
+            .map(crate::numbers::numer)
+        else {
+            continue;
+        };
+        if !linear_base(&base, t)? {
+            continue;
+        }
+        for (j, summand) in factors.iter().enumerate() {
+            if j == k || !summand.is_add() {
+                continue;
+            }
+            let mut terms: Vec<Basic> = summand.args().to_vec();
+            if n > Int::ZERO && !terms.iter().any(|term| power_in(term, &base) < Int::ZERO) {
+                continue;
+            }
+            if n < Int::ZERO {
+                let expanded: Basic = crate::core::function::expand_mul(summand, true)?;
+                terms = if expanded.is_add() {
+                    expanded.args().to_vec()
+                } else {
+                    vec![expanded]
+                };
+                let needed: Int = -n.clone();
+                if !terms.iter().all(|term| power_in(term, &base) >= needed) {
+                    continue;
+                }
+            }
+            let mut products: Vec<Basic> = Vec::new();
+            for term in &terms {
+                products.push(m2(power, term)?);
+            }
+            let mut rest: Vec<Basic> = vec![crate::core::add::add(&products)?];
+            rest.extend(
+                factors
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != j && *i != k)
+                    .map(|(_, g)| g.clone()),
+            );
+            return crate::core::mul::mul(&rest).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// The most rounds of [`powers_distributed`] (`_MAX_SPREAD`).
+const MAX_SPREAD: usize = 8;
+
+/// `e` with each integer power `(t - c)**n` in a product with a sum multiplied
+/// into that sum when this cancels powers of `t - c`: for a positive `n` when a
+/// term of the sum has a negative power of it, for a negative `n` when every term
+/// of the sum, its products distributed, has `(t - c)**(-n)` as a factor.
+/// `t**2*(cos(t)/t + sin(t)/t**2)` is `t*cos(t) + sin(t)`, `(t**2*sin(t) + t)/t`
+/// is `t*sin(t) + 1`, defined at `t = 0` (known bugs, batch 39: the inverse
+/// Laplace transform of `1/(s**2 + s + 1)**2` was `2*t*(-3*cos(sqrt(3)*t/2) +
+/// 2*sqrt(3)*sin(sqrt(3)*t/2)/t)*exp(-t/2)*Heaviside(t)/9`, nan at `t = 0`, where
+/// the transform is `0`). A quotient which is `0/0` at `t = c` otherwise
+/// (`sin(t)/t`) stays (`_powers_distributed`).
+fn powers_distributed(e: &Basic, t: &Basic) -> R {
+    let mut e: Basic = e.clone();
+    for _ in 0..MAX_SPREAD {
+        if !e.has(t) {
+            return Ok(e);
+        }
+        let mut rule: HashMap<Basic, Basic> = HashMap::new();
+        for node in e.preorder() {
+            if node.is_mul() && !rule.contains_key(&node) {
+                if let Some(found) = power_spread(&node, t)? {
+                    rule.insert(node, found);
+                }
+            }
+        }
+        if rule.is_empty() {
+            return Ok(e);
+        }
+        e = crate::core::function::xreplace_evaluated(&e, &rule)?;
+    }
+    Ok(e)
 }
 
 #[cfg(test)]

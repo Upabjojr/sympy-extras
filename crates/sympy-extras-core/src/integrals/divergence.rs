@@ -94,6 +94,7 @@ use crate::core::symbol::{Dummy, Symbol};
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::numbers::{Int, Rat};
 use crate::numeric::reliable_complex;
+use crate::polys::polytools::{Poly, PolyOrExpr};
 use crate::timeout::{attempt_within, clock};
 
 type R = PolyResult<Basic>;
@@ -1345,7 +1346,26 @@ pub fn local_divergence(
         &u,
     )?;
     let infinite: bool = is_infinity(point);
-    let mut verdict: Option<Verdict> = if infinite { periodic_verdict(f, x)? } else { None };
+    let mut verdict: Option<Verdict> = None;
+    if infinite {
+        verdict = periodic_verdict(f, x)?;
+    } else if let Some((c, m)) = root_object_pole(f, x, point)? {
+        // f = c*(x - p)**(-m)*(1 + o(1)), so g(u) = c*(sign*d)**(-m)*u**(m - 2)*(1 + o(1)): a bad term
+        let step: Basic = signed(sign_of_side(side), direction)?;
+        let term: Term = Term {
+            lam: zero(),
+            coefficient: times(&c, &pow(&step, &int(-m))?)?,
+            alpha: int(m - 2),
+            k: 0,
+            valid: true_(),
+        };
+        verdict = Some(Verdict {
+            condition: true_(),
+            kind: "singularity",
+            terms: vec![term],
+            reason: String::new(),
+        });
+    }
     if verdict.is_none() {
         verdict = attempt_within(budget(0.4), || tail_verdict(&g, &u, assumptions, &restore))?.flatten();
     }
@@ -1363,9 +1383,80 @@ pub fn local_divergence(
     )?))
 }
 
+/// `(c, m)` with `f` asymptotic to `c*(x - point)**(-m)`, `m >= 1`, when `f` is a
+/// rational function of `x` with rational coefficients and `point` a root object
+/// (`CRootOf`, `IndexedRoot`) at which it has a pole; `None` otherwise. The value
+/// of `f` there is the reciprocal of a hidden zero, which evaluates to a large
+/// finite number, and the series there does not see the zero `M(point)` of the
+/// minimal polynomial `M` of the point (known bugs, batch 39: the divergent
+/// integral of `1/(x**3 - 3*x + 1)` over `(0, 1)` had no proof). Exactly: with
+/// `f = N/D` in lowest terms and `D = M**m*R`, `M` not dividing `R`, `c =
+/// N(point)/(M'(point)**m*R(point))`, not zero (`_root_object_pole`).
+fn root_object_pole(f: &Basic, x: &Basic, point: &Basic) -> PolyResult<Option<(Basic, i64)>> {
+    let symbols: BTreeSet<Basic> = f.free_symbols();
+    if symbols.len() != 1 || !symbols.contains(x) || !is_number(point) {
+        return Ok(None);
+    }
+    let Some((minimal, _)) = crate::polys::roots::polynomial_root(point)? else {
+        return Ok(None);
+    };
+    let found = match leading_at_root(f, x, point, &minimal) {
+        Ok(found) => found,
+        // (the errors after which the Python gives up)
+        Err(PolyError::Polys(..) | PolyError::Value(_) | PolyError::Type(_) | PolyError::ZeroDivision(_)) => None,
+        Err(e) => return Err(e),
+    };
+    let Some((c, m)) = found else {
+        return Ok(None);
+    };
+    Ok(reliable_complex(&c, 15, &[])
+        .filter(|value| *value != (0.0, 0.0))
+        .map(|_| (c, m)))
+}
+
+/// The coefficient and the order of [`root_object_pole`], `minimal` the minimal
+/// polynomial of the point.
+fn leading_at_root(f: &Basic, x: &Basic, point: &Basic, minimal: &Poly) -> PolyResult<Option<(Basic, i64)>> {
+    let of_x: &[Basic] = std::slice::from_ref(x);
+    let rational = |p: &Poly| -> bool {
+        let domain = &p.domain;
+        domain.params.is_empty() && !domain.ex && domain.algebraic.is_none()
+    };
+    let (numerator, denominator) = as_numer_denom(&crate::polys::polytools::cancel(f, &[])?)?;
+    let (n, mut d) = (Poly::new(&numerator, of_x)?, Poly::new(&denominator, of_x)?);
+    let in_x: Basic = minimal
+        .as_expr()?
+        .xreplace(&HashMap::from([(minimal.gens[0].clone(), x.clone())]));
+    let big_m: Poly = Poly::new(&in_x, of_x)?;
+    if !rational(&n) || !rational(&d) || big_m.degree(0)? < 1 {
+        return Ok(None);
+    }
+    let mut m: i64 = 0;
+    while d.rem(&big_m)?.is_zero() {
+        d = d.quo(&big_m)?;
+        m += 1;
+    }
+    if m == 0 {
+        return Ok(None);
+    }
+    let mut values: Vec<Basic> = Vec::new();
+    for polynomial in [&n, &big_m.diff(0), &d] {
+        match polynomial.eval(0, point)? {
+            PolyOrExpr::Expr(value) => values.push(value),
+            PolyOrExpr::Poly(_) => return Ok(None),
+        }
+    }
+    let c: Basic = over(&values[0], &times(&pow(&values[1], &int(m))?, &values[2])?)?;
+    Ok(Some((c, m)))
+}
+
 /// Whether `f` has a finite value at `point` (a point where it is continuous:
-/// no proof of divergence is looked for there) (`_finite_at`).
+/// no proof of divergence is looked for there). A pole at a root object is seen
+/// exactly ([`root_object_pole`]) (`_finite_at`).
 fn finite_at(f: &Basic, x: &Basic, point: &Basic) -> PolyResult<bool> {
+    if root_object_pole(f, x, point)?.is_some() {
+        return Ok(false);
+    }
     let value: Option<Basic> = attempt_within(budget(0.02), || replaced_one(f, x, point))?;
     Ok(value.is_some_and(|v| !has_undefined(&v) && !has_infinity(&v) && yes(&v, Predicate::finite)))
 }

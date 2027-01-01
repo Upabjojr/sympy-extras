@@ -1952,10 +1952,25 @@ pub fn endpoint(big_f: &Basic, x: &Basic, point: &Basic, direction: &str) -> Pol
             )
         })
     };
+    let mut big_f: Basic = big_f.clone();
     if !infinite(point) {
-        let value: Basic = subs(big_f, x, point)?;
+        let value: Basic = subs(&big_f, x, point)?;
         if !bad(&value) {
             return Ok(Some(value));
+        }
+    } else {
+        // a delta function of a polynomial in x is 0 beyond its last zero (the limit of DiracDelta(t - 1) at oo was not
+        // found, and the Laplace integral of DiracDelta(t - 1, 1), u*exp(-u), stayed unevaluated: known bugs batch 39)
+        let vanishing = |n: &Basic| {
+            n.is_function(Function::DiracDelta) && n.args()[0].has(x) && integrands::is_polynomial(&n.args()[0], x)
+        };
+        let far: Vec<(Basic, Basic)> = big_f
+            .atoms(Some(&vanishing))
+            .into_iter()
+            .map(|n| (n, Basic::zero()))
+            .collect();
+        if !far.is_empty() {
+            big_f = xr(&big_f, &far)?;
         }
     }
     let dir: &str = if infinite(point) || is(point, Predicate::extended_real) != Some(true) {
@@ -1963,7 +1978,7 @@ pub fn endpoint(big_f: &Basic, x: &Basic, point: &Basic, direction: &str) -> Pol
     } else {
         direction
     };
-    let value: Basic = crate::core::limits::limit(big_f, x, point, dir)?;
+    let value: Basic = crate::core::limits::limit(&big_f, x, point, dir)?;
     if matches!(value.head(), Head::Limit) || has_nan_or_zoo(&value) {
         return Ok(None);
     }
@@ -6942,6 +6957,13 @@ impl Integrator {
         if total.has(&oo()) || total.has(&neg_oo()) {
             return Ok(None);
         }
+        let left = |n: &Basic| n.is_function(Function::DiracDelta) && is_number(&n.args()[0]);
+        if total.preorder().iter().any(left) {
+            // a delta function left at an end of the range, infinite there: half of the derivative DiracDelta(t, 1) at
+            // the end t = 0 diverges (known bugs, batch 39: its Laplace integral was u/2 - DiracDelta(0), the
+            // antiderivative at the end)
+            return Ok(None);
+        }
         Ok(Some(ConditionalValue::new(
             total,
             crate::core::logic::and_(&conditions),
@@ -8000,6 +8022,13 @@ fn with_exact_floats(
 /// `Integral(f, (x, a, b))` under assumptions on the parameters
 /// (`definite_integral`). An integral without parameters with decimals in it
 /// is a decimal number.
+///
+/// Half of a `DiracDelta` at an end of the range counts (`DiracDelta(x)` over
+/// `(0, oo)` is `1/2`); the derivatives of known functions are evaluated first
+/// (`Derivative(Heaviside(x - 1), x)` is its delta), and a value which keeps a
+/// delta function at an end, as the derivative `DiracDelta(x, 1)` at `x = 0`
+/// does, is refused ("A delta at an end of the range" in
+/// `docs/conventions.md`).
 pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic], options: &Options) -> R {
     let _evaluating = crate::core::parameters::evaluating();
     if a.has(x) || b.has(x) {
@@ -8010,7 +8039,8 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
             return definite_integral(&g, &t, a, b, assumptions, options);
         }
     }
-    let written: Basic = integrands::null_conditions_dropped(&integrands::finite_sums_written_out(f, x)?, x)?;
+    let written: Basic = integrands::finite_sums_written_out(&integrands::derivatives_evaluated(f)?, x)?;
+    let written: Basic = integrands::null_conditions_dropped(&written, x)?;
     let written: Basic = integrands::cosine_integrals_as_series(&written, x, a, b)?;
     let f: &Basic = &written;
     let unevaluated = || crate::integrals::integral::integral(f, x, Some((a, b)));
@@ -8662,7 +8692,7 @@ fn conditional_integral_with_cells(
 ) -> OptCV {
     let listed: Vec<Basic> = listed_assumptions(assumptions);
     let assumptions: &[Basic] = &listed;
-    let (f, a, b) = with_equalities(f, a, b, x, assumptions)?;
+    let (f, a, b) = with_equalities(&integrands::derivatives_evaluated(f)?, a, b, x, assumptions)?;
     let special: bool = principal_value || finite_part || regularize;
     if principal_value && !(finite_part || regularize) {
         // the principal value, asked for: the limits of the symmetric excisions at the poles inside the range and at
@@ -8685,6 +8715,17 @@ fn conditional_integral_with_cells(
         // condition I*v > -1, which holds for no real v; exp(-a*exp(u) - u*v) was unevaluated after 90 s)
         if let Some(plain) = plainparameters::plain_parameter_integral(&f, x, &a, &b, assumptions)? {
             return Ok(Some(plain));
+        }
+        // Fourier integrals whose poles cross the real line as the plain parameters vary: one case per half plane of
+        // the poles (gaps round, task IC; x*sin(a*x)/(x**2 - b**2) over (0, oo) stopped at the parametric poles after
+        // 90-210 s before any method ran)
+        let crossing: Option<ConditionalValue> =
+            crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+                crate::integrals::residues::crossing_oscillatory_integral(&f, x, &a, &b, assumptions)
+            })?
+            .flatten();
+        if crossing.is_some() {
+            return Ok(crossing);
         }
         // an end not known to be real: the integral along the segment (the bug: 1/x over (1, b) was log(Abs(b)) for
         // every b, the antiderivative of the real line)
