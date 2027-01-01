@@ -1528,7 +1528,7 @@ pub fn doit(node: &Basic, deep: bool) -> R {
     if ENCLOSING.with(|n| n.get()) == 0
         && yes(&z0, Predicate::infinite)
         && yes(&z0, Predicate::extended_real)
-        && nested_gamma_functions(&e, &z)
+        && crate::series::enclosures::nested_gamma_functions(&e, &z)
     {
         return doit_nested_gammas(node, deep);
     }
@@ -1903,16 +1903,6 @@ fn without_leading_term(node: &Basic, e: &Basic, z: &Basic, c: &Basic, exponent:
     })
 }
 
-// WAVE31: owned by inequalities (crate::series::enclosures::nested_gamma_functions)
-fn nested_gamma_functions(_e: &Basic, _x: &Basic) -> bool {
-    false
-}
-
-// WAVE31: owned by inequalities (crate::series::enclosures::enclosed_limit)
-fn enclosed_limit(_e: &Basic, _x: &Basic, _x0: &Basic) -> PolyResult<Option<Basic>> {
-    Ok(None)
-}
-
 /// The limit at `oo` or `-oo` of gamma functions of gamma functions: by the
 /// usual route within [`GAMMA_SECONDS`], then between elementary bounds
 /// (`crate::series::enclosures::enclosed_limit`) within [`ENCLOSURE_SECONDS`],
@@ -1934,8 +1924,10 @@ fn doit_nested_gammas(node: &Basic, deep: bool) -> R {
     if let Some(found) = first.as_ref().filter(|f| !is_limit(f)) {
         return Ok(found.clone());
     }
-    let squeezed: Option<Basic> =
-        crate::timeout::attempt_within(Some(ENCLOSURE_SECONDS), || enclosed_limit(&e, &z, &z0))?.flatten();
+    let squeezed: Option<Basic> = crate::timeout::attempt_within(Some(ENCLOSURE_SECONDS), || {
+        crate::series::enclosures::enclosed_limit(&e, &z, &z0)
+    })?
+    .flatten();
     if let Some(squeezed) = squeezed {
         return Ok(squeezed);
     }
