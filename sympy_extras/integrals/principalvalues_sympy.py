@@ -35,7 +35,7 @@ from .conditions import ConditionalValue as CoreConditionalValue
 from .conditions_sympy import ConditionalValue
 
 __all__ = ['cauchy_principal_value', 'rational_principal_value', 'fourier_principal_value',
-           'symmetric_principal_value']
+           'symmetric_principal_value', 'keyhole_principal_value']
 
 
 def _core_symbol(s: Basic) -> CoreSymbol:
@@ -114,3 +114,18 @@ def symmetric_principal_value(f: ExprLike, x: Symbol, assumptions: Assumptions =
     """
     return _conditional(native.symmetric_principal_value(core_expr(as_expr(f)), _core_symbol(x),
                                                          core_assumptions(assumptions)))
+
+
+def keyhole_principal_value(f: ExprLike, x: Symbol, assumptions: Assumptions = None) -> Optional[ConditionalValue]:
+    """:func:`sympy_extras.integrals.principalvalues.keyhole_principal_value`
+    on SymPy objects: the principal value of the integral of ``x**s*R(x)``
+    over ``(0, oo)`` with simple poles on the positive axis.
+
+    >>> from sympy import symbols
+    >>> from sympy_extras.integrals.principalvalues_sympy import keyhole_principal_value
+    >>> x, s = symbols('x s')
+    >>> keyhole_principal_value(x**s/(1 - x), x)
+    ConditionalValue(pi/tan(pi*s), (re(s) > -1) & (re(s) < 0))
+    """
+    return _conditional(native.keyhole_principal_value(core_expr(as_expr(f)), _core_symbol(x),
+                                                       core_assumptions(assumptions)))

@@ -53,8 +53,9 @@ function (see AGENTS.md).
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
 | [Proved divergence verdicts](#proved-divergence-verdicts) | the integral unevaluated, the proof from `integral_divergence` (decision pending) | an explicit divergence result (proposed) |
 | [Principal values](#principal-values-a-decision-still-to-be-made) | not taken by default: an integral with infinities of both signs at a pole, or at the two ends of the line, stays unevaluated (decision still open) | `cauchy_principal_value`, `principal_value=True` |
+| [Fourier integrals whose poles change half plane](#fourier-integrals-whose-poles-change-half-plane) | cases by the signs of the imaginary parts of the poles, real frequencies; isolated values (poles which meet, a vanishing integrand) first; real poles left out | `principal_value=True` |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
-| [Conjugate roots in the logarithms of rational integrals](#conjugate-roots-in-the-logarithms-of-rational-integrals) | paired by their values for arguments of degree two or more; arctangents where the parts of the roots have a form without `I`, complex logarithms otherwise | the definite integral |
+| [Conjugate roots in the logarithms of rational integrals](#conjugate-roots-in-the-logarithms-of-rational-integrals) | paired by their values for arguments of degree two or more; arctangents, over the real parts as real algebraic numbers (`CRootOf`) where they have no form without `I`; real and continuous on the real line | the definite integral |
 | [Complex integrands over a real range](#complex-integrands-over-a-real-range) | principal branches at every point of the range; divergent ones refused; parameters refused | none |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
 | [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
@@ -2183,6 +2184,62 @@ regularisation, which depends on the choice of the symmetric holes (the
 holes `(-epsilon, 2*epsilon)` give `-log(2)` for `1/x` over `(-1, 1)`, not
 `0`), so it should be asked for by name.
 
+### Fourier integrals whose poles change half plane
+
+`crossing_oscillatory_integral` (`integrals/residues.py`, gaps round, task
+IC) integrates `R(x)*exp(I*k*x)`, with sines and cosines, over the line (and
+over `(0, oo)` for an even integrand) when the poles of `R` move from one
+half plane to the other with the parameters (`x*sin(a*x)/(x**2 - b**2)` for
+a complex `b`). The decisions:
+
+- a frequency of unknown sign must be real: the condition
+  `Contains(a, Reals)` (a frequency with an imaginary part makes the
+  integrand grow exponentially at one end); its sign gives the cases
+  `a > 0`, `a < 0`, `Eq(a, 0)`, joined by `sign(a)` and `Abs(a)` where the
+  forms agree;
+- the imaginary part of each pole is a positive factor times a real
+  kernel (`im(b)`, `re(b)` for the poles `I*b`), and each sign of the
+  kernels is a case of its own; where a kernel vanishes a pole is on the
+  real line and the integral diverges, except where the integrand is
+  regular there (`x*sin(a*x)/(x**2 - b**2)` at real `b` with `sin(a*b) ==
+  0`): that set of curves is left out of the condition (the
+  principal value, `principal_value=True`, covers the real poles);
+- the isolated values of the parameters are cases of their own, first in
+  the `Piecewise`: a frequency `c*(s - v)` whose value `s = v` makes the
+  integrand vanish (`0` at `a == 0`, for every `b`), and the values of one
+  parameter at which two poles meet (the discriminant of the denominator:
+  `b == 0` in `x**2 - b**2`, `b == I` in `(x**2 - b**2)*(x**2 + 1)`), the
+  integral computed at that value; where it is not found and the generic
+  value divides by zero there, the value is left out (`Ne`);
+- the assumptions which decide every kernel leave the integral to
+  `oscillatory_integral` (no pole changes half plane): the function returns
+  `None` then.
+
+`fourier_principal_value` with parameters not known to be real gives the
+case where they are all real (the principal value, with the poles on the
+line) and the cases off the real line (the integral itself), in one
+`Piecewise`.
+
+`keyhole_principal_value` (`integrals/principalvalues.py`) gives the
+principal value of `x**s*R(x)` over `(0, oo)` with simple poles on the
+positive axis, under `-1 < re(s) < deg Q - deg P - 1` (`s` may be complex);
+the integers in that range where the formula divides by zero are cases
+`Eq(s, n)` of their own, the principal value of `x**n*R(x)`; a double pole
+on the axis has none (refused).
+
+```python
+>>> from sympy_extras.core import symbols, oo, S
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.integrals.principalvalues import keyhole_principal_value
+>>> from sympy_extras.integrals.residues import crossing_oscillatory_integral
+>>> fx, fa, fb, fs = symbols('x a b s')
+>>> crossing_oscillatory_integral(fx*sin(fa*fx)/(fx**2 - fb**2), fx, S.Zero, oo).value.args[2]
+(pi*exp(I*b*Abs(a))*sign(a)/2, Contains(a, Reals) & (im(b) > 0))
+>>> keyhole_principal_value(fx**fs/(1 - fx), fx)
+ConditionalValue(pi/tan(pi*s), (re(s) > -1) & (re(s) < 0))
+
+```
+
 ### Divergent integrals over regions
 
 `integrate_by_ranges` follows the same rule cell by cell: an integrand which
@@ -2317,24 +2374,42 @@ line where the integrand is continuous (sympy/sympy#32193 RT1). The decision:
   pair is written with arctangents when the real and imaginary parts of the
   root have a form without `I` whose values are checked;
 - otherwise (the roots of a quartic whose resolvent cubic is a casus
-  irreducibilis, whose parts are written with complex cube roots) the two
-  roots keep their complex logarithms, which may jump (see [Antiderivatives
-  may jump](#antiderivatives-may-jump)); the definite integral is not
-  affected.
+  irreducibilis, whose parts are written with complex cube roots, or roots
+  not found in radicals at all, which gave a `RootSum` of logarithms of
+  quadratics), the polynomial `q(t)` of the roots having rational
+  coefficients, the pairs are written through their real parts (gaps round,
+  task IC, `real_parts_form`): `q(u + I*v) = P(u, v**2) + I*v*Q(u, v**2)`,
+  the real parts `u` of the roots not real are the real roots of the
+  resultant of `P` and `Q` in `w = v**2` (those with a positive `w`), each
+  an irreducible factor `m(u)` over `QQ` and a `CRootOf` of it, `w` a
+  rational function of `u` found from the subresultant of degree one. The
+  pair `u +- I*sqrt(w)` is `u*log(A**2 + B**2) + 2*sqrt(w)*sum atan(...)`
+  by Rioboo's conversion over `QQ(u, v)` with `u` and `v` symbols, the
+  coefficients reduced modulo `m(u)` and `w` after (the reduction inverts
+  only polynomials prime to `m`, so no denominator vanishes at the root).
+  The real roots of `q` give `r*log(h(r, x))` with `r` a `CRootOf`. The
+  antiderivative is real and continuous on the real line; it has no closed
+  form in real radicals (a casus irreducibilis has none), and is longer
+  than the complex one.
 
-The alternatives were a `RootSum` (the same function, jumping too) and
-Rioboo's conversion over the parts written with complex cube roots, which
-did not end in minutes for `(-x**4 - 2*x**2)/(x**8 - 8*x**6 - x**5 +
-25*x**4 + 2*x**3 - 32*x**2 + 16)`.
+The alternatives were a `RootSum` (the same function as the complex
+logarithms, jumping too) and Rioboo's conversion over the parts written
+with complex cube roots, which did not end in minutes for `(-x**4 -
+2*x**2)/(x**8 - 8*x**6 - x**5 + 25*x**4 + 2*x**3 - 32*x**2 + 16)`. The
+logarithms of linear arguments `x - c` keep their complex form (and a
+`RootSum` stays one): they never meet the cut for real `x`.
 
 ```python
->>> from sympy_extras.core import symbols
+>>> from sympy_extras.core import I, symbols
 >>> from sympy_extras.functions import Atan
 >>> from sympy_extras.integrals.risch.rationaltools import ratint
 >>> rx = symbols('x')
 >>> F = ratint(rx**2*(rx**2 + 1)/(rx**8 + rx**7 - 3*rx**6 - 2*rx**5 + 5*rx**4 + 2*rx**3 - 3*rx**2 - rx + 1), rx)
 >>> F.has(Atan), (F.subs(rx, 1) - F.subs(rx, -1)).evalf(15)
 (True, 2.39026573179324)
+>>> G = ratint((-rx**4 - 2*rx**2)/(rx**8 - 8*rx**6 - rx**5 + 25*rx**4 + 2*rx**3 - 32*rx**2 + 16), rx)
+>>> G.has(I), (G.subs(rx, 1) - G.subs(rx, -1)).evalf(15)
+(False, -0.550489913973167)
 
 ```
 
