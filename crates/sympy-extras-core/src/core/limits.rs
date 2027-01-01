@@ -1762,7 +1762,9 @@ fn doit_with_waves(node: &Basic, deep: bool) -> R {
     } else {
         expr
     };
-    for p in e.atoms(Some(&|n: &Basic| n.is_pow() && n.args()[0].has(&z) && has_waves(&n.args()[1], &z))) {
+    for p in e.atoms(Some(&|n: &Basic| {
+        n.is_pow() && n.args()[0].has(&z) && has_waves(&n.args()[1], &z)
+    })) {
         if !nonnegative_base(&p.args()[0], &z, &z0, &dir)? {
             // a negative base to an oscillating power is complex, with no bounds on the real line: x**sin(x) at -oo
             // was AccumBounds(0, oo), the limit of log(x)*sin(x) losing I*pi*sin(x); its value at sin(x) = 1/2 is
@@ -1810,11 +1812,7 @@ fn doit_with_waves(node: &Basic, deep: bool) -> R {
             }
         }
     }
-    if e.is_pow()
-        && e.args()[1].has(&z)
-        && e.args()[0].has(&z)
-        && nonnegative_base(&e.args()[0], &z, &z0, &dir)?
-    {
+    if e.is_pow() && e.args()[1].has(&z) && e.args()[0].has(&z) && nonnegative_base(&e.args()[0], &z, &z0, &dir)? {
         // by the logarithm, as a limit asked for (with the oscillations of its own): (sin(x) + 1)**x accumulates on
         // AccumBounds(0, oo), x*log(sin(x) + 1) on the whole line; the series raised after 20 s, and took 90 s for
         // x**sin(x). (Not for a negative base, whose powers are complex: x**sin(x) at -oo was AccumBounds(0, oo), its
@@ -6205,7 +6203,10 @@ fn refuse_an_atan_direction(e: &Basic, x: &Basic) -> PolyResult<()> {
             Err(err) => return Err(err),
         };
         if let Some(s) = signed_infinity_of(&found)? {
-            return Err(crate::error::unknown_sign(format!("Result depends on the sign of {}", s)));
+            return Err(crate::error::unknown_sign(format!(
+                "Result depends on the sign of {}",
+                s
+            )));
         }
     }
     Ok(())
@@ -6600,8 +6601,9 @@ pub fn signed_infinity_of(value: &Basic) -> PolyResult<Option<Basic>> {
 /// no leading term: the order of the power swings with the exponent
 /// (`_oscillating_power_in_sum`).
 fn oscillating_power_in_sum(e: &Basic, z: &Basic) -> bool {
-    let powers: Vec<Basic> =
-        e.atoms(Some(&|n: &Basic| n.is_pow() && n.args()[0].has(z) && has_waves(&n.args()[1], z)));
+    let powers: Vec<Basic> = e.atoms(Some(&|n: &Basic| {
+        n.is_pow() && n.args()[0].has(z) && has_waves(&n.args()[1], z)
+    }));
     !powers.is_empty() && has_any(e, &|s| s.is_add() && powers.iter().any(|p| s.has(p)))
 }
 

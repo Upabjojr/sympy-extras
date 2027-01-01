@@ -125,9 +125,7 @@ pub fn fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basic> {
         | Function::IncompleteGammaShifted
         | Function::IncompleteGammaTail
         | Function::StruveTail
-        | Function::ConfluentTail => {
-            special::tractable::helper_fdiff(e, argindex)
-        }
+        | Function::ConfluentTail => special::tractable::helper_fdiff(e, argindex),
         g @ (Function::StruveH
         | Function::StruveL
         | Function::AngerJ
@@ -743,9 +741,7 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         | Function::IncompleteGammaShifted
         | Function::IncompleteGammaTail
         | Function::StruveTail
-        | Function::ConfluentTail) => {
-            special::tractable::helper(g, args)
-        }
+        | Function::ConfluentTail) => special::tractable::helper(g, args),
         g @ (Function::AiryAis | Function::AiryBis) => Ok(special::bessel::airy_scaled(g, x)),
         Function::Erf
         | Function::Erfc

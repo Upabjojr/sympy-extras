@@ -433,7 +433,11 @@ fn taylor(coefficients: &[Basic], small: &Terms, target: &Rat) -> PolyResult<Ter
 
 /// `f_j`, times `(-1)**j` for `lowergamma`.
 fn signed_coefficient(lower: bool, f: &[Rat], j: usize) -> Basic {
-    number(&if lower && j % 2 == 1 { -f[j].clone() } else { f[j].clone() })
+    number(&if lower && j % 2 == 1 {
+        -f[j].clone()
+    } else {
+        f[j].clone()
+    })
 }
 
 /// `scale*sum(f_j*a**(-j/2)*I_j(+-sqrt(2)*w)) + O(x**target)` by truncated
@@ -527,11 +531,7 @@ fn bracket_terms(
     let mut power_t: Terms = constant(one.clone());
     for j in 2..count {
         power_t = times(&power_t, &t, target)?;
-        let next: Terms = plus(
-            &times(&power_t, &decay, target)?,
-            &integrals[j - 2],
-            &int(j as i64 - 1),
-        )?;
+        let next: Terms = plus(&times(&power_t, &decay, target)?, &integrals[j - 2], &int(j as i64 - 1))?;
         integrals.push(next);
     }
     let mut bracket: Terms = Terms::new();
@@ -605,10 +605,7 @@ pub fn transition_body(
     }
     let t: Basic = mul(&[sqrt(&int(2))?, w.clone()])?;
     let decay: Basic = exp(&minus(&pow(&w, &int(2))?)?)?;
-    let mut integrals: Vec<Basic> = vec![
-        mul(&[sqrt(&div(&Basic::pi(), &int(2))?)?, erfc(&w)?])?,
-        decay.clone(),
-    ];
+    let mut integrals: Vec<Basic> = vec![mul(&[sqrt(&div(&Basic::pi(), &int(2))?)?, erfc(&w)?])?, decay.clone()];
     for j in 2..terms {
         let next: Basic = add(&[
             mul(&[pow(&t, &int(j as i64 - 1))?, decay.clone()])?,
@@ -626,13 +623,7 @@ pub fn transition_body(
             ])?);
         }
     }
-    expanded(
-        &mul(&[scale.clone(), add(&bracket)?])?,
-        &sqrt(a)?,
-        count,
-        x,
-        logx,
-    )
+    expanded(&mul(&[scale.clone(), add(&bracket)?])?, &sqrt(a)?, count, x, logx)
 }
 
 /// The expansion of `lowergamma(a, z)` (`lower`) or `uppergamma(a, z)` as `x`

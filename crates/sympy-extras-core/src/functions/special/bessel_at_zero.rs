@@ -240,8 +240,8 @@ pub fn leading_term_at_zero(f: &Basic, x: &Basic) -> OptR {
         )));
     }
     let (c_a, c_b, _) = bessel_parts(g, &nu)?;
-    let first: bool = sign > 0
-        || (g == Function::BesselY && is_true(&cos(&mul(&[Basic::pi(), nu.clone()])?)?, Predicate::zero));
+    let first: bool =
+        sign > 0 || (g == Function::BesselY && is_true(&cos(&mul(&[Basic::pi(), nu.clone()])?)?, Predicate::zero));
     let (coefficient, power): (Basic, Basic) = if first { (c_a, minus(&nu)?) } else { (c_b, nu) };
     mul(&[coefficient, power_of(&lead, &power, x)?]).map(Some)
 }
@@ -343,10 +343,7 @@ pub fn nseries_at_zero(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir:
         second.push(div(&mul(&[c_b.clone(), base])?, &rising_b)?);
     }
     add(&[
-        mul(&[
-            pow(&half, &minus(&nu)?)?,
-            part_series(&first, &z, x, n, logx, cdir)?,
-        ])?,
+        mul(&[pow(&half, &minus(&nu)?)?, part_series(&first, &z, x, n, logx, cdir)?])?,
         mul(&[pow(&half, &nu)?, part_series(&second, &z, x, n, logx, cdir)?])?,
     ])
     .map(Some)
@@ -376,6 +373,8 @@ mod tests {
         let x: Basic = Symbol::new("x", &[]).0;
         let e: Basic = crate::functions::special::bessel::besselk(&int(2), &x).expect("the node");
         assert!(leading_term_at_zero(&e, &x).expect("no error").is_none());
-        assert!(nseries_at_zero(&e, &x, 3, None, &Basic::zero()).expect("no error").is_none());
+        assert!(nseries_at_zero(&e, &x, 3, None, &Basic::zero())
+            .expect("no error")
+            .is_none());
     }
 }
