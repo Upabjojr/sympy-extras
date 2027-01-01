@@ -2270,7 +2270,8 @@ def _expand_node(e: Expr, deep: bool, distribute: bool, multinomial: bool, power
                 and ex.is_commutative is not False:
             # PORTED FROM SYMPY: sympy/core/power.py:Pow._eval_expand_power_exp
             return mul(*[pow(b, t) for t in ex.args if isinstance(t, Expr)])
-    if power_exp and _is_exp_node(e) and isinstance(e.args[0], Add):
+    # (exp(a + b) is exp(a)*exp(b) only for terms which commute, as in SymPy: matrices a and b do not)
+    if power_exp and _is_exp_node(e) and isinstance(e.args[0], Add) and e.args[0].is_commutative is not False:
         from .numbers import E
         return mul(*[pow(E, t) for t in e.args[0].args])
     if power_exp and isinstance(e, Application) and type(e).__name__ == 'ExpPolar' and isinstance(e.args[0], Add) \
