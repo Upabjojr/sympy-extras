@@ -87,6 +87,7 @@ use super::foxh::monomial_of;
 use super::meijerint::*;
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
+use crate::core::assumptions::is_number;
 use crate::core::expr::{as_numer_denom, is, is_expr};
 use crate::core::function::{rebuild_evaluated, replace_where};
 use crate::core::symbol::Dummy;
@@ -925,7 +926,15 @@ fn roots_in(e: &Basic, p: &Basic) -> PolyResult<Vec<Basic>> {
         return Ok(Vec::new());
     };
     let mut kept: Vec<Basic> = Vec::new();
-    for value in roots {
+    for root in roots {
+        let value: Basic = if is_number(&root) && has_any(&root, &|n| n.is_pow()) {
+            // (sympy/sympy#32178, LT3 of sympy/sympy#32173: the root 1 - I/2
+            // of s**2 + (1/2 + I)**2 was -(-24 + 32*I)*sqrt(1200 + 1600*I)/1600,
+            // whose Eq with a number is not decided)
+            expand(&crate::simplify::sqrtdenest::sqrtdenest(&root, 3)?)?
+        } else {
+            root
+        };
         let refused: bool = [
             Predicate::extended_positive,
             Predicate::extended_negative,
@@ -962,6 +971,37 @@ fn isolated_equations(value: &Basic, condition: &Basic) -> PolyResult<Vec<Basic>
     Ok(found)
 }
 
+/// `condition` with its equations and inequations between numbers decided:
+/// exactly when the difference expands to 0, numerically when it is reliably
+/// not 0 (sympy/sympy#32178, LT3 of sympy/sympy#32173: the integral of
+/// `bessely(0, (1/2 + I)*x)*exp(-s*x)` at its isolated value `s = 1 - I/2`,
+/// where it diverges, kept the condition `Ne((-1 + I/2)**2/(1/2 + I)**2, -1)`,
+/// which is false) (`_numbers_decided`).
+fn numbers_decided(condition: &Basic) -> R {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    let is_equation = |n: &Basic| is_relational(n) && matches!(rel_op(n), RelOp::Eq | RelOp::Ne);
+    for node in atoms_where(condition, &is_equation) {
+        if !node.free_symbols().is_empty() {
+            continue;
+        }
+        let equation: bool = matches!(rel_op(&node), RelOp::Eq);
+        let difference: Basic = expand(&s2(&node.args()[0], &node.args()[1])?)?;
+        if difference == zero() {
+            rule.push((node, boolean(equation)));
+            continue;
+        }
+        if let Some((x, y)) = crate::numeric::reliable_complex(&difference, 15, &[]) {
+            if x.hypot(y) > 1e-10 {
+                rule.push((node, boolean(!equation)));
+            }
+        }
+    }
+    if rule.is_empty() {
+        return Ok(condition.clone());
+    }
+    subs_map(condition, &rule)
+}
+
 /// The largest number of isolated values which get a case (`limit`).
 const ISOLATED_VALUES: usize = 2;
 
@@ -992,6 +1032,9 @@ pub fn isolated_value_cases(
             let Some((value, condition)) = case_value(integrate, std::slice::from_ref(&rule))? else {
                 continue;
             };
+            if is_false(&numbers_decided(&condition)?) {
+                continue;
+            }
             let at: Basic = eq(p, &rule.1)?;
             pairs.push((value, at.clone()));
             conditions.push(and_(&[at, condition]));
