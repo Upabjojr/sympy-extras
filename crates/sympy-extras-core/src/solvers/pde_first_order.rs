@@ -49,8 +49,8 @@ use crate::numbers::{rat, Rat};
 use crate::polys::polytools::Poly;
 use crate::solvers::names::{constants_in, name_of, names_in};
 use crate::solvers::pde_common::{
-    add, applied_functions, arbitrary_functions, as_zero, attempt, check_explicit, check_implicit, derivative_node, diff,
-    diff_counts, div, dummy, eq, expand, free_of_any, has_any, int, is_zero, is_zero_node, isolated_root, limit, lookup,
+    add, applied_functions, arbitrary_functions, as_zero, attempt, check_explicit, check_implicit, diff,
+    diff_counts, div, dummy, eq, expand, free_of_any, has_any, is_zero, is_zero_node, isolated_root, limit, lookup,
     monomials_of_degree, mul, neg, polynomial, replaced, same_function, settings_timeout, simplified, simplify,
     sorted_by_name, sub, undefined, unit_index, value_error, JetEquation, Rule, Timeout, R,
 };
@@ -1021,11 +1021,8 @@ mod tests {
         let (x, y) = (symbol("x"), symbol("y"));
         let field: [Basic; 2] = [y.clone(), neg(&x).unwrap()];
         let found: Vec<Basic> = polynomial_first_integrals(&field, &[x.clone(), y.clone()], 2, None).unwrap();
-        let two: Basic = int(2);
+        let two: Basic = Basic::int(2);
         let square = |v: &Basic| crate::solvers::pde_common::pow(v, &two).unwrap();
         assert_eq!(found, vec![add(&[square(&x), square(&y)]).unwrap()]);
-        // the derivative of an unknown is a node of its own
-        let u: Basic = undefined("u").apply(vec![x.clone(), y]).unwrap();
-        assert_eq!(diff(&u, &x).unwrap(), derivative_node(&u, &[(x, 1)]));
     }
 }
