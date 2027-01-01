@@ -158,7 +158,8 @@ class Gamma(DefinedFunction):
         from sympy_extras.functions.elementary.integers import floor
         x = self.args[0]
         a = facts_of(x)
-        facts: dict[str, bool] = {'commutative': True}
+        # gamma has no zero (1/gamma is entire), and at its poles it is zoo
+        facts: dict[str, bool] = {'commutative': True, 'zero': False}
         value = _integer_valued(x)
         if (a.get('nonpositive') and a.get('integer')) or (value is not None and value <= 0):
             facts['real'] = False
@@ -168,11 +169,18 @@ class Gamma(DefinedFunction):
             facts['positive'] = True
         elif a.get('noninteger'):
             even = floor(x).is_even
-            if even is not None:
-                facts['positive'] = even
-                if a.get('negative') and a.get('finite'):
+            # an even floor gives a positive value on both sides of 0, an odd one a negative value on the
+            # negative axis only (SymPy takes the parity for the sign: gamma(y + 1/2) of an odd y was not
+            # positive, gamma(3/2) is; noon round, task AX1)
+            if even is True:
+                facts['positive'] = True
+                if a.get('finite'):
+                    facts['negative'] = False
+            elif even is False and a.get('negative'):
+                facts['positive'] = False
+                if a.get('finite'):
                     # (not SymPy's, which leaves is_negative open: gamma has no real zero)
-                    facts['negative'] = not even
+                    facts['negative'] = True
         if 'positive' not in facts:
             # not SymPy's: an argument known to lie between two consecutive integers which are not positive
             # (1 - d for a BoundedDummy d of (1, 2)): the sign of gamma there is the parity of the lower one

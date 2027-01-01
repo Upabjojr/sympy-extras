@@ -8,6 +8,18 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (noon round, task AX1)
+
+- Randomised cross-checks of `ask`, `refine`, `simplify` under assumptions
+  and the `is_*` facts against numerical values at sample points of the
+  declared domains. One wrong fact was found and fixed:
+  `gamma(y + 1/2).is_positive` was `False` (and `is_nonpositive` `True`)
+  for an odd `y`, by SymPy's rule which reads the sign of `gamma(x)` off the
+  parity of `floor(x)`, true on the negative axis only (`gamma(3/2) > 0`).
+  An even `floor(x)` still gives a positive value, an odd one a negative
+  value for a negative `x`; `gamma(x).is_zero` is now `False` (gamma has no
+  zero).
+
 ### Changed (definite_integral defaults, decided 2027-01-01)
 
 - `definite_integral(..., series=True)`: when every method fails, the value
