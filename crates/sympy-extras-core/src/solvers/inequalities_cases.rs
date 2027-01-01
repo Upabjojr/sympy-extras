@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::inequalities::{has_condition_set, is_solvable_sign, solution_set, unsolved};
+use super::inequalities::{has_condition_set, solution_set, unsolved};
 use super::inequalities_integers::approximate;
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
@@ -262,6 +262,18 @@ fn sign_at(f: &Basic, x: &Basic, point: &Basic) -> PolyResult<Option<i32>> {
         .map(|approximation| if approximation > 0.0 { 1 } else { -1 }))
 }
 
+/// `_holds`.
+fn holds(op: RelOp, sign: i32) -> bool {
+    match op {
+        RelOp::Lt => sign < 0,
+        RelOp::Le => sign <= 0,
+        RelOp::Gt => sign > 0,
+        RelOp::Ge => sign >= 0,
+        RelOp::Eq => sign == 0,
+        RelOp::Ne => sign != 0,
+    }
+}
+
 /// The real solutions of a relation `f op g` in one unknown when `f - g` is
 /// constant on each interval of its domain (its derivative is zero as a rational
 /// function, and its functions are continuous where they are defined); `None`
@@ -298,7 +310,7 @@ pub fn solve_by_constant_pieces(formula: &Basic, x: &Basic) -> PolyResult<Option
                     let Some(sign) = sign_at(&f, x, p)? else {
                         return Ok(None);
                     };
-                    if is_solvable_sign(*op, sign) {
+                    if holds(*op, sign) {
                         kept.push(finite_set(std::slice::from_ref(p)));
                     }
                 }
@@ -310,7 +322,7 @@ pub fn solve_by_constant_pieces(formula: &Basic, x: &Basic) -> PolyResult<Option
                 let Some(sign) = sign_at(&f, x, &point)? else {
                     return Ok(None);
                 };
-                if is_solvable_sign(*op, sign) {
+                if holds(*op, sign) {
                     kept.push(part);
                 }
             }
@@ -329,12 +341,8 @@ fn domain_of_a_constant(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         return Ok(None);
     }
     let defined: Vec<Basic> = super::domainrule::defined_where(f, &BTreeSet::from([x.clone()]))?;
-    solution_set_or_error(&and_(&defined), x)
-}
-
-fn solution_set_or_error(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     crate::assumptions::solve::solve(
-        std::slice::from_ref(formula),
+        &[and_(&defined)],
         Some(std::slice::from_ref(x)),
         &[],
         Some(&reals()),

@@ -3,7 +3,11 @@
 //! ones by dividing out the coefficient of known sign (with the conditions
 //! at the infinities and at the lost denominators), rational ones with
 //! rational coefficients by the CAD, the others by the native
-//! transcendental solver.
+//! transcendental solver; and the entry points of the inequalities in one or
+//! several unknowns ([`inequality_set`], [`solve_univariate_inequality`],
+//! [`reduce_inequalities`]), with the forms which
+//! [`crate::assumptions::solve::solve`] leaves unsolved solved by the
+//! `inequalities_*` modules ([`solve_unsolved_univariate`]).
 
 // the nodes are immutable: their cached facts do not change the order
 #![allow(clippy::mutable_key_type)]
@@ -11,7 +15,7 @@
 use std::collections::BTreeSet;
 
 use crate::core::assumptions::Predicate;
-use crate::core::basic::{Basic, Head, RelOp};
+use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::core::expr::{factors_of, is, terms_of};
 use crate::error::{PolyError, PolyResult};
 use crate::solvers::transcendental::relation;
@@ -79,7 +83,7 @@ fn rel_parts(ie: &Basic) -> (RelOp, Basic, Basic) {
     (*op, ie.args()[0].clone(), ie.args()[1].clone())
 }
 
-fn reversed_op(op: RelOp) -> RelOp {
+pub(super) fn reversed_op(op: RelOp) -> RelOp {
     match op {
         RelOp::Lt => RelOp::Gt,
         RelOp::Le => RelOp::Ge,
@@ -315,4 +319,263 @@ pub fn solve_inequality(ie: &Basic, s: &Basic) -> R {
     };
     conds.push(rv);
     Ok(crate::core::logic::and_(&conds))
+}
+
+/// Whether the error is one which the methods of the `inequalities_*` modules take
+/// as a formula which is not solved (`except (NotImplementedError, ValueError,
+/// TypeError)`); a part of the port which is missing is none.
+pub(super) fn unsolved(e: &PolyError) -> bool {
+    match e {
+        PolyError::NotImplemented(message) => !message.starts_with(crate::error::NOT_PORTED_PREFIX),
+        PolyError::Value(_) | PolyError::Type(_) => true,
+        _ => false,
+    }
+}
+
+/// The solutions of a formula in one unknown by
+/// [`crate::assumptions::solve::solve`], `None` for an error which says that it
+/// is not solved ([`unsolved`]).
+pub(super) fn solution_set(formula: &Basic, v: &Basic, domain: &Basic) -> PolyResult<Option<Basic>> {
+    match crate::assumptions::solve::solve(
+        std::slice::from_ref(formula),
+        Some(std::slice::from_ref(v)),
+        &[],
+        Some(domain),
+        false,
+    ) {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if unsolved(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether a set holds a `ConditionSet` (`found.has(ConditionSet)`).
+pub(super) fn has_condition_set(s: &Basic) -> bool {
+    s.preorder().iter().any(|n| matches!(n.head(), Head::ConditionSet))
+}
+
+/// Whether a formula in one unknown has a form which
+/// [`solve_unsolved_univariate`] solves and [`crate::assumptions::solve::solve`]
+/// leaves unsolved, or solves inexactly: a rounding function of the unknown
+/// (`floor`, `ceiling`, `frac`, `Mod`), a power whose base and exponent both hold
+/// it or two powers with different constant bases and the unknown in their
+/// exponents, two logarithms of it or more (`unsolved_by_solve`).
+pub fn unsolved_by_solve(formula: &Basic, x: &Basic) -> bool {
+    if !formula.free_symbols().iter().eq([x]) {
+        return false;
+    }
+    let with_x = |kind: &dyn Fn(&Basic) -> bool| -> Vec<Basic> {
+        let mut found: Vec<Basic> = formula.atoms(Some(kind));
+        found.retain(|a| a.has(x));
+        found
+    };
+    if !with_x(&super::inequalities_floor::is_rounding).is_empty() {
+        return true;
+    }
+    let bases: BTreeSet<Basic> = with_x(&|e: &Basic| e.is_pow())
+        .iter()
+        .filter(|p| p.args()[1].has(x))
+        .map(|p| p.args()[0].clone())
+        .collect();
+    if bases.len() > 1 || bases.iter().any(|b| b.has(x)) {
+        return true;
+    }
+    with_x(&|e: &Basic| e.is_function(Function::Log)).len() > 1
+}
+
+/// The real solutions of a formula in one real unknown and no parameter by the
+/// methods of the `inequalities_*` modules: rounding functions by the cells of
+/// their jumps ([`super::inequalities_floor::solve_floor_relations`]), `Max` and
+/// `Min` case by case ([`super::inequalities_cases::solve_by_cases_of_extrema`]),
+/// products of positive powers by their logarithms and sums of logarithms by the
+/// logarithm of a product ([`super::inequalities_logarithmic`]), sides constant
+/// on each interval of their domain
+/// ([`super::inequalities_cases::solve_by_constant_pieces`]). `None` when none of
+/// them applies or solves it (`solve_unsolved_univariate`).
+pub fn solve_unsolved_univariate(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    use super::inequalities_cases::{solve_by_cases_of_extrema, solve_by_constant_pieces};
+    use super::inequalities_floor::solve_floor_relations;
+    use super::inequalities_logarithmic::{solve_by_combined_logarithms, solve_by_logarithms};
+    if !formula.free_symbols().iter().eq([x]) {
+        return Ok(None);
+    }
+    for method in [
+        solve_floor_relations,
+        solve_by_cases_of_extrema,
+        solve_by_logarithms,
+        solve_by_combined_logarithms,
+        solve_by_constant_pieces,
+    ] {
+        let found: Option<Basic> = method(formula, x)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a solution set is explicit: every `ConditionSet` in it is a periodic
+/// one, `Contains(Mod(x, P), S)` (`solve` writes `sin(x) > 0` so), none holds the
+/// formula left unsolved (`is_solved`).
+pub fn is_solved(s: &Basic) -> bool {
+    s.preorder()
+        .iter()
+        .filter(|c| matches!(c.head(), Head::ConditionSet))
+        .all(|c| {
+            c.args()[1]
+                .preorder()
+                .iter()
+                .any(|m| m.is_function(Function::Mod) && m.args()[0] == c.args()[0])
+        })
+}
+
+/// The set of the values of `x` in `domain` (the reals by default) at which the
+/// formula holds: [`crate::assumptions::solve::solve`], with the forms which it
+/// leaves unsolved solved by [`solve_unsolved_univariate`], and over the integers
+/// the bounded sets listed and the unbounded ones written as ranges with integer
+/// ends ([`super::inequalities_integers::integer_points`]). `floor(x) > x/2` is
+/// `[1, oo)`, `x**2 < 10` over the integers `{-3, ..., 3}` (`inequality_set`).
+pub fn inequality_set(formula: &Basic, x: &Basic, domain: Option<&Basic>) -> R {
+    use std::collections::HashMap;
+    let where_: Basic = domain.cloned().unwrap_or_else(crate::sets::sets::reals);
+    let over_reals: bool = matches!(where_.head(), Head::Reals);
+    // (the unknown made real for the methods, and back unevaluated: a periodic answer is Contains(Mod(x, P), S) for a
+    // plain x too)
+    let real: Basic =
+        crate::core::symbol::Symbol::new(&crate::core::symbol::name_key(x), &[(Predicate::real, true)]).0;
+    let renamed: Basic =
+        crate::core::function::xreplace_evaluated(formula, &HashMap::from([(x.clone(), real.clone())]))?;
+    let back: HashMap<Basic, Basic> = HashMap::from([(real.clone(), x.clone())]);
+    if over_reals && unsolved_by_solve(&renamed, &real) {
+        if let Some(found) = solve_unsolved_univariate(&renamed, &real)? {
+            return Ok(found.xreplace(&back));
+        }
+    }
+    let result: Basic = crate::assumptions::solve::solve(
+        std::slice::from_ref(formula),
+        Some(std::slice::from_ref(x)),
+        &[],
+        Some(&where_),
+        false,
+    )?;
+    if matches!(where_.head(), Head::Integers) {
+        return super::inequalities_integers::integer_points(&result);
+    }
+    if over_reals && !is_solved(&result) {
+        if let Some(found) = solve_unsolved_univariate(&renamed, &real)?.filter(is_solved) {
+            return Ok(found.xreplace(&back));
+        }
+    }
+    Ok(result)
+}
+
+/// SymPy's `solve_univariate_inequality(expr, gen)` (with `relational=True`): the
+/// set of [`inequality_set`] as a relation in `gen`. `NotImplemented` when the
+/// inequality is not solved.
+///
+/// Departure from SymPy: a periodic inequality is solved over the whole real line
+/// (`sin(x) > 0` is `Contains(Mod(x, 2*pi), Interval.open(0, pi))`), SymPy answers
+/// over one period (`solve_univariate_inequality`).
+pub fn solve_univariate_inequality(expr: &Basic, gen: &Basic, domain: Option<&Basic>) -> R {
+    let found: Basic = inequality_set(expr, gen, domain)?;
+    if !is_solved(&found) {
+        return Err(PolyError::NotImplemented(format!(
+            "The inequality {} cannot be solved for {}",
+            expr, gen
+        )));
+    }
+    let mut relations: Vec<Basic> = Vec::new();
+    for part in subsets(&found) {
+        if matches!(part.head(), Head::ConditionSet)
+            && matches!(part.args()[2].head(), Head::Reals)
+            && part.args()[0].is_symbol()
+        {
+            // (a periodic set: its condition alone, -oo < x < oo said nothing)
+            let rule = std::collections::HashMap::from([(part.args()[0].clone(), gen.clone())]);
+            relations.push(crate::core::function::xreplace_evaluated(&part.args()[1], &rule)?);
+        } else {
+            relations.push(crate::sets::sets::as_relational(&part, gen)?);
+        }
+    }
+    Ok(crate::core::logic::or_(&relations))
+}
+
+/// The members of a union, itself for another set (`_subsets`).
+fn subsets(s: &Basic) -> Vec<Basic> {
+    if matches!(s.head(), Head::Union) {
+        return s.args().iter().flat_map(subsets).collect();
+    }
+    vec![s.clone()]
+}
+
+/// SymPy's `reduce_inequalities`: a system of inequalities (and equations) over the
+/// reals as a condition, for one unknown its intervals and points as relations,
+/// for several the cylindrical description of
+/// [`crate::assumptions::solve::solve`] (the first unknown bounded by numbers, the
+/// next ones by functions of those before). The unknowns are the free symbols when
+/// none are given. `NotImplemented` when the system is not solved
+/// (`reduce_inequalities`).
+pub fn reduce_inequalities(statements: &[Basic], symbols: &[Basic]) -> R {
+    let formula: Basic = crate::core::logic::and_(statements);
+    let unknowns: Vec<Basic> = if symbols.is_empty() {
+        let mut free: Vec<Basic> = formula.free_symbols().into_iter().collect();
+        free.sort_by_cached_key(crate::core::symbol::name_key);
+        free
+    } else {
+        symbols.to_vec()
+    };
+    if let [unknown] = unknowns.as_slice() {
+        return solve_univariate_inequality(&formula, unknown, None);
+    }
+    let found: Basic = crate::assumptions::solve::solve(
+        statements,
+        Some(&unknowns),
+        &[],
+        Some(&crate::sets::sets::reals()),
+        false,
+    )?;
+    system_condition(&found, statements, &unknowns)
+}
+
+/// The set of points `part` as a condition on the unknowns (the `condition` of
+/// `reduce_inequalities`).
+fn system_condition(part: &Basic, statements: &[Basic], unknowns: &[Basic]) -> R {
+    use crate::core::logic::{and_, or_};
+    match part.head() {
+        Head::EmptySet => Ok(crate::core::logic::boolean(false)),
+        Head::Union => {
+            let members: Vec<Basic> = part
+                .args()
+                .iter()
+                .map(|a| system_condition(a, statements, unknowns))
+                .collect::<PolyResult<_>>()?;
+            Ok(or_(&members))
+        }
+        Head::ConditionSet if matches!(part.args()[0].head(), Head::Tuple) && part.args()[0].args() == unknowns => {
+            Ok(part.args()[1].clone())
+        }
+        Head::PointSet => {
+            let mut points: Vec<Basic> = Vec::new();
+            for point in part.args() {
+                let equations: Vec<Basic> = unknowns
+                    .iter()
+                    .zip(point.args())
+                    .map(|(u, v)| crate::core::relational::eq(u, v))
+                    .collect::<PolyResult<_>>()?;
+                points.push(and_(&equations));
+            }
+            Ok(or_(&points))
+        }
+        _ => {
+            let listed = |items: &[Basic]| -> String {
+                let texts: Vec<String> = items.iter().map(|e| e.to_string()).collect();
+                format!("[{}]", texts.join(", "))
+            };
+            Err(PolyError::NotImplemented(format!(
+                "The system {} cannot be reduced for {}",
+                listed(statements),
+                listed(unknowns)
+            )))
+        }
+    }
 }

@@ -11269,6 +11269,66 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 _ => return Err(pyo3::exceptions::PyTypeError::new_err("wrong arguments")),
             }
         }
+        "inequalities" => {
+            // op: floor | extrema | constant_pieces | logarithms | combined_logarithms | unsolved (formula, x) -> set or
+            // NONE; set (formula, x[, domain]); univariate (formula, x); reduce (Tuple(statements), Tuple(symbols));
+            // is_unsolved (formula, x), is_solved (set) -> Boolean; integer_bounds (interval) -> Tuple(low, high) or
+            // NONE, integer_ranges (set) -> Tuple of them or NONE (an infinite side is NONE); range_set (low, high);
+            // integer_points (set); tightened, over_integers (formula, Tuple(unknowns)) -> formula, set or NONE
+            use sympy_extras_core::solvers::{
+                inequalities as iq, inequalities_cases as cases, inequalities_floor as floors,
+                inequalities_integers as ranges, inequalities_logarithmic as logs,
+            };
+            let _evaluating = sympy_extras_core::core::parameters::evaluating();
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
+            let boolean = sympy_extras_core::core::logic::boolean;
+            let pair = |(low, high): ranges::IntegerRange| -> Basic {
+                tuple(vec![
+                    low.map_or_else(none, Basic::integer),
+                    high.map_or_else(none, Basic::integer),
+                ])
+            };
+            let end = |b: &Basic| b.as_rational().map(|v| v.numerator().clone());
+            match (a[0].to_string().as_str(), a.len()) {
+                ("floor", 3) => floors::solve_floor_relations(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                ("extrema", 3) => cases::solve_by_cases_of_extrema(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                ("constant_pieces", 3) => cases::solve_by_constant_pieces(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                ("logarithms", 3) => logs::solve_by_logarithms(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                ("combined_logarithms", 3) => logs::solve_by_combined_logarithms(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                ("unsolved", 3) => iq::solve_unsolved_univariate(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                ("set", 3 | 4) => iq::inequality_set(&a[1], &a[2], a.get(3)).map_err(e)?,
+                ("univariate", 3 | 4) => iq::solve_univariate_inequality(&a[1], &a[2], a.get(3)).map_err(e)?,
+                ("reduce", 3) => iq::reduce_inequalities(a[1].args(), a[2].args()).map_err(e)?,
+                ("is_unsolved", 3) => boolean(iq::unsolved_by_solve(&a[1], &a[2])),
+                ("is_solved", 2) => boolean(iq::is_solved(&a[1])),
+                ("integer_bounds", 2) => ranges::integer_bounds(&a[1]).map_err(e)?.map_or_else(none, pair),
+                ("integer_ranges", 2) => ranges::integer_ranges(&a[1])
+                    .map_err(e)?
+                    .map_or_else(none, |found| tuple(found.into_iter().map(pair).collect())),
+                ("range_set", 3) => ranges::range_set(&(end(&a[1]), end(&a[2]))),
+                ("integer_points", 2) => ranges::integer_points(&a[1]).map_err(e)?,
+                ("tightened", 3) => ranges::tightened_over_integers(&a[1], a[2].args())
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                ("over_integers", 3) => ranges::solve_over_integers(&a[1], a[2].args())
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                _ => return Err(pyo3::exceptions::PyTypeError::new_err("wrong arguments")),
+            }
+        }
         "named_set" | "image_set" => {
             use sympy_extras_core::sets::fancysets as fs;
             match (name, a.len()) {
