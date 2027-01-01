@@ -155,8 +155,9 @@ class Beta(DefinedFunction):
             # arguments, beta(5, -3) too)
             if pole is False:
                 facts['real'] = True
-        elif real[0] is False or (real[0] is True and real[-1] is False):
-            facts['real'] = False
+        # (not SymPy's real False for an argument which is not real:
+        # beta(-1/2 + I, 2) = 1/((-1/2 + I)*(1/2 + I)) is -4/5; noon round,
+        # task AX1)
         return facts
 
 

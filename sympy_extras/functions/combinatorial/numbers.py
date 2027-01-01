@@ -596,10 +596,12 @@ class Genocchi(DefinedFunction):
                     facts['even'] = minus_one_positive
                 facts['positive'] = False
             else:
-                if n.is_zero or n.is_odd:
+                if n.is_zero or n.is_odd or half.is_even is False:
                     facts['positive'] = False
-                elif half.is_even is not None:
-                    facts['positive'] = half.is_even
+                elif half.is_even and n.is_zero is False:
+                    # (not SymPy's positive for n = 4*k, which may be 0:
+                    # genocchi(0) = 0; noon round, task AX1)
+                    facts['positive'] = True
                 if half.is_odd is not None:
                     facts['negative'] = half.is_odd
                 if n.is_even:

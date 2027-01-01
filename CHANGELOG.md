@@ -151,6 +151,33 @@ remove public functions. Breaking changes are listed here when they happen.
   1]])` was `sqrt(y + 1)`, not real for `y < -1`, and `svd([[1/sqrt(y),
   1], [0, 1]])` did not give the matrix back at `y < 0`. They are refused
   (`NotImplementedError`), as the documentation said.
+### Added (noon round, task AX1)
+
+- Randomised cross-checks of `ask`, `refine`, `simplify` under assumptions
+  and the `is_*` facts against numerical values at sample points of the
+  declared domains, and a review of the facts of the special functions.
+  Wrong facts fixed (all but the `multigamma` one are SymPy's too):
+  - `gamma(y + 1/2).is_positive` was `False` (and `is_nonpositive` `True`)
+    for an odd `y`, by SymPy's rule which reads the sign of `gamma(x)` off
+    the parity of `floor(x)`, true on the negative axis only
+    (`gamma(3/2) > 0`). An even `floor(x)` still gives a positive value, an
+    odd one a negative value for a negative `x`; `gamma(x).is_zero` is now
+    `False` (gamma has no zero).
+  - `beta(a, 2).is_real` was `False` for an `a` which is not real:
+    `beta(-1/2 + I, 2)` is `-4/5`.
+  - `multigamma(-1/2, p).is_real` was `False` for a positive integer `p`:
+    `multigamma(-1/2, 1)` is `gamma(-1/2)`. A pole is now found for `p >= 2`
+    or at a pole of `gamma(x)`.
+  - `erf2(x, x + 1).is_zero` was `False`: off the real line `erf` takes
+    values twice, and `erf2(x, x + 1)` vanishes at `x = -1/2 + 3.30911...*I`.
+    Distinct arguments give `False` only when both are real.
+  - `genocchi(4*k).is_positive` was `True` (and `is_zero` `False`) for a
+    nonnegative integer `k`: `genocchi(0)` is 0.
+- `ask(log(x) + I > 0, element(x, Reals))` raised `NonRealComparison`: the
+  polynomial bounds of `assumptions.bounds` compared `t + I` with 0 for a
+  real `t` standing for `log(x)`. Such a relation is no polynomial statement
+  now, and `ask` answers from its other methods (`None` here, `False` for
+  `x > 0`).
 
 ### Changed (definite_integral defaults, decided 2027-01-01)
 

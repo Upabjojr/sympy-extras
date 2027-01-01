@@ -16,6 +16,12 @@ core's :func:`~sympy_extras.core.ask.ask` (its handlers and SAT search
 are native; only a question about a node wrapping a SymPy object goes to
 SymPy's ``ask``, through the bridge). The cylindrical algebraic
 decomposition is native (:func:`sympy_extras.polys.cad.qe.truth_tables`).
+
+A relation does not hold where one of its sides is undefined, so
+``1/x**2 > 0`` is not decided over the reals. The facts of a function are
+those of its values where it is defined, as in SymPy: ``arg(x)`` is real
+although ``arg(0)`` is ``nan`` ("Facts of a function at the points where
+it is undefined" in ``docs/conventions.md``).
 """
 from __future__ import annotations
 
