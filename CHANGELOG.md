@@ -19,7 +19,9 @@ Group A (integrals):
   Laplace integral `exp(-u)`), and a value with a `DiracDelta` left at an
   end of the range is refused: the Laplace integral of `DiracDelta(t, 1)`
   was `u/2 - DiracDelta(0)`, it stays unevaluated ("A delta at an end of
-  the range" in `docs/conventions.md`).
+  the range" in `docs/conventions.md`). A delta function of a polynomial
+  is `0` at an infinite end: the Laplace integral of `DiracDelta(t - 1, 1)`
+  is `u*exp(-u)` (it stayed unevaluated).
 - `meijerint_inversion` gave forms which are `nan` at `t = 0` or at the
   shift: the inverse of `1/(s**2 + s + 1)**2` was
   `2*t*(-3*cos(..) + 2*sqrt(3)*sin(..)/t)*exp(-t/2)*Heaviside(t)/9`; the

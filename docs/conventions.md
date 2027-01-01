@@ -2524,7 +2524,9 @@ derivatives of known functions are evaluated before the methods
 (`Derivative(Heaviside(t - 1), t)` over `(0, 2)` is `1`; its branches `0`
 and `1` put inside the derivative gave `0`), and a value with a
 `DiracDelta` left at an end of the range, infinite there, is refused: the
-integral stays unevaluated.
+integral stays unevaluated. At an infinite end a delta function of a
+polynomial is `0` (beyond its last zero), so the Laplace integral of
+`DiracDelta(t - 1, 1)` is `u*exp(-u)`.
 
 ```python
 >>> from sympy_extras.core import Derivative, Symbol
@@ -2541,6 +2543,8 @@ True
 Integral(exp(-t*u)*DiracDelta(t, 1), (t, 0, oo))
 >>> definite_integral(DiracDelta(t, 1)*exp(-u*t), (t, -1, oo))
 u
+>>> definite_integral(DiracDelta(t - 1, 1)*exp(-u*t), (t, 0, oo))
+u*exp(-u)
 
 ```
 

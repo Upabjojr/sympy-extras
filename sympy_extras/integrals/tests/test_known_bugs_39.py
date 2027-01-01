@@ -91,6 +91,14 @@ def test_derivative_of_a_delta_at_the_end_of_the_range_is_refused() -> None:
     assert definite_integral(dirac_delta(t, 1) * exp(-u * t), (t, -1, oo)) == u
 
 
+def test_delta_functions_vanish_at_an_infinite_end() -> None:
+    # unevaluated: the limit of the antiderivative u*exp(-u)*Heaviside(t - 1) + exp(-u)*DiracDelta(t - 1) at oo
+    # was not found (the delta there is 0)
+    assert definite_integral(dirac_delta(t - 1, 1) * exp(-u * t), (t, 0, oo)) == u * exp(-u)
+    assert definite_integral(dirac_delta(t - 2, 2) * cos(t), (t, -oo, oo)) == -cos(2)
+    assert definite_integral(dirac_delta(t**2 - 1) * exp(-t), (t, 0, oo)) == exp(-1) / 2
+
+
 def test_derivative_of_an_undefined_function_with_a_step_is_not_read_as_branches() -> None:
     g = Function('g')
     found = definite_integral(Derivative(g(t) * heaviside(t - 1), t), (t, 0, 2))
@@ -178,8 +186,8 @@ def test_every_step_entry_of_the_table_matches_an_instance_of_itself() -> None:
     for entry in lookup_table()[(Heaviside,)]:
         matched = False
         for sample in samples:
-            rule: dict[Basic, Basic] = {w: sample[w.name.rstrip('_')] for w in entry.formula.atoms(Wild)
-                                        if isinstance(w, Wild)}
+            rule: dict[Basic, Basic] = {w: sample.get(w.name.rstrip('_'), Rational(7, 5))
+                                        for w in entry.formula.atoms(Wild) if isinstance(w, Wild)}
             instance = entry.formula._xreplace_evaluated(rule)
             assert isinstance(instance, Expr)
             matched = matched or instance.match(entry.formula) is not None

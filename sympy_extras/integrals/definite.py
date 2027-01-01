@@ -375,7 +375,13 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     principal value: ``x/(x**2 + 1)`` over the line stays unevaluated), and
     Legendre's normal forms over ``(0, 1)`` with a modulus ``m`` in the
     parameters are ``elliptic_k(m)``, ``elliptic_e(m)``, ``elliptic_pi(n,
-    m)`` with no condition on ``m``; see ``docs/conventions.md``.
+    m)`` with no condition on ``m``; see ``docs/conventions.md``. Half of
+    a ``DiracDelta`` at an end of the range counts (``DiracDelta(x)`` over
+    ``(0, oo)`` is ``1/2``); the derivatives of known functions are
+    evaluated first (``Derivative(Heaviside(x - 1), x)`` is its delta), and
+    a value which keeps a delta function at an end, as the derivative
+    ``DiracDelta(x, 1)`` at ``x = 0`` does, is refused ("A delta at an end
+    of the range" in ``docs/conventions.md``).
 
     Examples
     ========
@@ -10108,6 +10114,15 @@ def _endpoint(F: Expr, x: Symbol, point: Expr, direction: str) -> Optional[Expr]
         value = F.subs(x, point)
         if not value.has(nan, zoo, oo, -oo):
             return value
+    elif F.has(DiracDelta):
+        # a delta function of a polynomial in x is 0 beyond its last zero (the limit of DiracDelta(t - 1) at oo
+        # was not found, and the Laplace integral of DiracDelta(t - 1, 1), u*exp(-u), stayed unevaluated: known
+        # bugs batch 39)
+        far: dict[Basic, Basic] = {node: S.Zero for node in F.atoms(DiracDelta)
+                                   if isinstance(node, DiracDelta) and node.args[0].has(x)
+                                   and node.args[0].is_polynomial(x) is True}
+        if far:
+            F = as_expr(F._xreplace_evaluated(far))
     value = limit(F, x, point) if point in (oo, -oo) or point.is_extended_real is not True \
         else limit(F, x, point, direction)
     if isinstance(value, Limit) or value.has(nan, zoo):
