@@ -221,11 +221,7 @@ fn negated(f: Function, nu: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
     }
     let minus_z: Basic = neg(z)?;
     if is_true(nu, Predicate::integer) {
-        return mul(&[
-            pow(&Basic::negative_one(), nu)?,
-            bessel(f, &[nu.clone(), minus_z])?,
-        ])
-        .map(Some);
+        return mul(&[pow(&Basic::negative_one(), nu)?, bessel(f, &[nu.clone(), minus_z])?]).map(Some);
     }
     if is(z, Predicate::zero) == Some(false) {
         return mul(&[
@@ -789,7 +785,11 @@ pub fn bessel_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
                     let second: Complex = &i * &y()?;
                     let pair: [Complex; 2] = [
                         j()?,
-                        if f == Function::SphericalHankel1 { second } else { -second },
+                        if f == Function::SphericalHankel1 {
+                            second
+                        } else {
+                            -second
+                        },
                     ];
                     let total: Complex = &pair[0] + &pair[1];
                     crate::core::evalf::record_cancellation(&pair, &total, prec);

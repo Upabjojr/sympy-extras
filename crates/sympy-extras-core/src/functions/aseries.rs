@@ -114,9 +114,7 @@ fn ray_rule(
             beta_at_infinity(&a[0], &a[last], &args0[0], &args0[last], n, x, logx)?
         }
         // along the real axis, from the series of Ei and E1 (not SymPy's, which has none)
-        Function::Shi | Function::Chi => {
-            hyperbolic_integral_at_infinity(g == Function::Shi, &a[0], &args0[0], n, x)?
-        }
+        Function::Shi | Function::Chi => hyperbolic_integral_at_infinity(g == Function::Shi, &a[0], &args0[0], n, x)?,
         // DLMF 25.11.43 as a goes to an infinity off the negative axis with s not 1, the Dirichlet series of
         // zeta(s) as s goes to +oo (not SymPy's, which has none)
         Function::Zeta => {
@@ -151,9 +149,7 @@ fn ray_rule(
         Function::KelvinBer | Function::KelvinBei | Function::KelvinKer | Function::KelvinKei => {
             kelvin_at_infinity(g, &a[0], &a[1], x, n, logx)?
         }
-        Function::StruveH | Function::StruveL => {
-            struve_at_infinity(g == Function::StruveL, &a[0], &a[1], x, n, logx)?
-        }
+        Function::StruveH | Function::StruveL => struve_at_infinity(g == Function::StruveL, &a[0], &a[1], x, n, logx)?,
         Function::AngerJ | Function::WeberE => {
             anger_weber_at_infinity(g == Function::AngerJ, &a[0], &a[1], x, n, logx)?
         }
@@ -229,15 +225,7 @@ pub fn aseries_rule(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<
 /// or `airybi(z)*exp(-zeta)` at `oo` (the helpers `_airyais`, `_airybis`).
 /// Along the other rays (DLMF 9.7.5, 9.7.7, 9.2.11) the expansions of
 /// `bessel_asymptotics.rs`.
-fn airy_aseries(
-    f: &Basic,
-    ai: bool,
-    scaled: bool,
-    n: i64,
-    args0: &[Basic],
-    x: &Basic,
-    logx: Option<&Basic>,
-) -> R {
+fn airy_aseries(f: &Basic, ai: bool, scaled: bool, n: i64, args0: &[Basic], x: &Basic, logx: Option<&Basic>) -> R {
     use crate::functions::elementary::trigonometric::{cos, sin};
     use crate::functions::special::gamma_functions::gamma;
     let z: &Basic = &f.args()[0];
@@ -888,13 +876,7 @@ fn incomplete_leading_term(f: &Basic, lower: bool, x: &Basic, cdir: &Basic) -> P
 /// where an argument or their sum tends to a pole of `gamma`, `gamma(b)*a**(-b)`
 /// where `a` goes to an infinity off the negative axis with `b` fixed; `None`
 /// otherwise.
-fn beta_leading_term(
-    a: &Basic,
-    b: &Basic,
-    x: &Basic,
-    logx: Option<&Basic>,
-    cdir: &Basic,
-) -> PolyResult<Option<Basic>> {
+fn beta_leading_term(a: &Basic, b: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
     use crate::core::assumptions::Predicate;
     use crate::functions::special::gamma_functions::gamma;
     let backwards: bool =
@@ -910,8 +892,10 @@ fn beta_leading_term(
     let sum: Basic = a2(a, b)?;
     for e in [a, b, &sum] {
         let at_a_pole: bool = e.has(x)
-            && limit_dir(e)?
-                .is_some_and(|at| at.as_rational().is_some_and(|r| r.is_int() && *r <= crate::numbers::Rat::ZERO));
+            && limit_dir(e)?.is_some_and(|at| {
+                at.as_rational()
+                    .is_some_and(|r| r.is_int() && *r <= crate::numbers::Rat::ZERO)
+            });
         if at_a_pole {
             return lead(&d2(&m2(&gamma(a)?, &gamma(b)?)?, &gamma(&sum)?)?).map(Some);
         }

@@ -70,10 +70,10 @@
 use std::sync::Mutex;
 
 use crate::core::add::{add, sub};
+use crate::core::assumptions::is_number;
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{numeric_value, parts};
-use crate::core::assumptions::is_number;
 use crate::core::expr::{is, is_true};
 use crate::core::function::expand_method;
 use crate::core::mul::{div, mul};
@@ -365,7 +365,11 @@ pub fn polygamma_on_negative_axis(m: i64, z: &Basic, n: i64, x: &Basic, logx: Op
     let node: Basic = Basic::new(Head::Function(Function::PolyGamma), vec![int(m), w]);
     let series: Basic = match crate::functions::aseries::aseries_rule(&node, n, &[int(m), Basic::oo()], x, logx)? {
         Some(series) => series,
-        None => return Err(crate::error::pole_error("Asymptotic expansion of polygamma is not implemented.")),
+        None => {
+            return Err(crate::error::pole_error(
+                "Asymptotic expansion of polygamma is not implemented.",
+            ))
+        }
     };
     let u: Basic = Dummy::new("u", &[]).0;
     let cot: Basic = crate::functions::elementary::trigonometric::cot(&m2(&pi(), &u)?)?;
@@ -451,7 +455,9 @@ pub fn lowergamma_at_infinity(a: &Basic, z: &Basic, point: &Basic, n: i64, x: &B
 /// lines `|arg(c)| = pi/2` (half the jump: `erfc(I*y) = 1 - I*erfi(y)`), 2
 /// beyond (DLMF 7.4.2).
 pub fn erfc_constant(point: &Basic) -> O {
-    Ok(ray(point)?.and_then(|r| r.compare((1, 2))).map(|position| int(position + 1)))
+    Ok(ray(point)?
+        .and_then(|r| r.compare((1, 2)))
+        .map(|position| int(position + 1)))
 }
 
 /// `erfc(z)` as `z` goes to `point`: the constant of [`erfc_constant`] plus
@@ -708,15 +714,7 @@ fn lerch_numerators(z: &Basic, count: i64) -> PolyResult<Vec<Basic>> {
 /// `lerchphi(z, s, a)` as `a` goes to `oo` with a number `z`, `|z| <= 1`, `z !=
 /// 1`, and `s` fixed: `a**(-s)*sum((-1)**m*rf(s, m)/m!*T_m(z)/a**m)`. `None`
 /// otherwise.
-pub fn lerch_at_infinity(
-    z: &Basic,
-    s: &Basic,
-    a: &Basic,
-    point: &Basic,
-    n: i64,
-    x: &Basic,
-    logx: Option<&Basic>,
-) -> O {
+pub fn lerch_at_infinity(z: &Basic, s: &Basic, a: &Basic, point: &Basic, n: i64, x: &Basic, logx: Option<&Basic>) -> O {
     if !is_oo(point) || depends(z, x) || depends(s, x) || !is_number(z) {
         return Ok(None);
     }
@@ -807,7 +805,11 @@ mod tests {
 
     #[test]
     fn the_coefficients_of_stirling() {
-        let found: Vec<String> = stirling_coefficients(5).unwrap().iter().map(|g| g.to_string()).collect();
+        let found: Vec<String> = stirling_coefficients(5)
+            .unwrap()
+            .iter()
+            .map(|g| g.to_string())
+            .collect();
         assert_eq!(found, ["1", "1/12", "1/288", "-139/51840", "-571/2488320"]);
     }
 

@@ -93,10 +93,7 @@ fn binomial_numerical(n: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
             let Some(shorter) = within(&kk.clone().min(&nn - &kk)) else {
                 return Ok(None);
             };
-            return Ok(Some(Basic::integer(super::exact::comb(
-                &nn,
-                shorter.unsigned_abs(),
-            )?)));
+            return Ok(Some(Basic::integer(super::exact::comb(&nn, shorter.unsigned_abs())?)));
         }
     }
     let Some(kk) = within(&kk) else { return Ok(None) };

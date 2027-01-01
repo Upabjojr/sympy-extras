@@ -1144,14 +1144,7 @@ fn waves_and_algebraic(
 /// The first algebraic term of `hyper(ap, bq, z)`, `p = q - 1`, at `-oo` when it
 /// is larger than the waves of the order `t**(nu/2)`; `None` otherwise
 /// (`_algebraic_above_envelope`).
-fn algebraic_above_envelope(
-    ap: &[Basic],
-    bq: &[Basic],
-    z: &Basic,
-    x: &Basic,
-    logx: Option<&Basic>,
-    cdir: &Basic,
-) -> O {
+fn algebraic_above_envelope(ap: &[Basic], bq: &[Basic], z: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> O {
     let nu: Basic = add(&[add(ap)?, (-ex(add(bq))).get()?, Basic::half()])?;
     let envelope: Basic = re(&(ex(nu) / 2).get()?)?;
     let Some(size) = envelope.as_rational() else {

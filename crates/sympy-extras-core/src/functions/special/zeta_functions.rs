@@ -10,10 +10,10 @@
 //! leading terms. Not ported, as in Python: the polar arguments of
 //! polylog.
 
+use super::hyper::log2_size;
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, is_number, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
-use super::hyper::log2_size;
 use crate::core::evalf::{complex, complex_real, parts, real_int, Complex, Real};
 use crate::core::expr::{equals, is, is_true};
 use crate::core::float::evaluated_floats;
@@ -782,7 +782,11 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
             let s: &Complex = &values[0];
             // (next to s = 1 the poles cancel, and the digits of s - 1 with them: as many bits more)
             let near: f64 = -log2_size(&(s - &c_int(1, wp)));
-            let near: usize = if near.is_finite() { 2 * near.max(0.0) as usize } else { 0 };
+            let near: usize = if near.is_finite() {
+                2 * near.max(0.0) as usize
+            } else {
+                0
+            };
             let wp: usize = wp + near;
             let one: Complex = c_int(1, wp);
             let two_power: Complex = (&(&one - s) * &c_int(2, wp).ln()).exp();
@@ -1232,9 +1236,7 @@ fn zeta_symbolic_order_at_infinity(f: &Basic, x: &Basic, cdir: &Basic) -> PolyRe
         return Ok(None);
     };
     match crate::functions::asymptotic_rules::ray(&point)? {
-        Some(r) if r.compare((1, 1)) == Some(-1) => {
-            div(&pow(a, &sub(&int(1), s)?)?, &sub(s, &int(1))?).map(Some)
-        }
+        Some(r) if r.compare((1, 1)) == Some(-1) => div(&pow(a, &sub(&int(1), s)?)?, &sub(s, &int(1))?).map(Some),
         _ => Ok(None),
     }
 }

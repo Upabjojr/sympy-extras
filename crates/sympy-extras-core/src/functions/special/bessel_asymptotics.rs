@@ -230,7 +230,11 @@ pub fn ray(z: &Basic, x: &Basic, logx: Option<&Basic>) -> PolyResult<Option<Ray>
         // (no argument at zero)
         numeric_value(&c, PREC)
             .and_then(|value| {
-                crate::functions::elementary::argument::argument_value(Function::Arg, std::slice::from_ref(&value), PREC)
+                crate::functions::elementary::argument::argument_value(
+                    Function::Arg,
+                    std::slice::from_ref(&value),
+                    PREC,
+                )
             })
             .map(|angle| parts(&angle).0 / &pi)
     } else if yes(&c, Predicate::extended_positive) {
@@ -344,7 +348,11 @@ fn waves(first: bool, nu: &Basic, z: &Basic, count: i64, x: &Basic) -> R {
     let part = |start: i64| -> R {
         let mut terms: Vec<Basic> = Vec::new();
         for k in (start..last).step_by(2) {
-            terms.push(mul(&[int(alternating(k / 2)), hankel_coefficient(nu, k)?, pwi(z, -k)?])?);
+            terms.push(mul(&[
+                int(alternating(k / 2)),
+                hankel_coefficient(nu, k)?,
+                pwi(z, -k)?,
+            ])?);
         }
         add(&terms)
     };
@@ -451,12 +459,7 @@ pub fn bessel_at_infinity(kind: Cylinder, nu: &Basic, z: &Basic, x: &Basic, n: i
             Cylinder::J => m2(&exp_i_pi(nu, side)?, &waves(true, nu, &minus_z, count, x)?),
             Cylinder::Y => add(&[
                 m2(&exp_i_pi(nu, -side)?, &waves(false, nu, &minus_z, count, x)?)?,
-                mul(&[
-                    int(2 * side),
-                    i(),
-                    cos_pi(nu)?,
-                    waves(true, nu, &minus_z, count, x)?,
-                ])?,
+                mul(&[int(2 * side), i(), cos_pi(nu)?, waves(true, nu, &minus_z, count, x)?])?,
             ]),
             Cylinder::H1 | Cylinder::H2 => {
                 let own: i64 = if kind == Cylinder::H1 { 1 } else { 2 };
@@ -753,11 +756,7 @@ pub fn lommel_at_infinity(
     let y: Option<Basic> = bessel_at_infinity(Cylinder::Y, nu, z, x, n, logx)?;
     let (Some(j), Some(y)) = (j, y) else { return Ok(None) };
     let angle: Basic = quarter_turns(&sub(mu, nu)?)?;
-    let factor: Basic = mul(&[
-        pow(&int(2), &sub(mu, &Basic::one())?)?,
-        gamma(&low)?,
-        gamma(&high)?,
-    ])?;
+    let factor: Basic = mul(&[pow(&int(2), &sub(mu, &Basic::one())?)?, gamma(&low)?, gamma(&high)?])?;
     let both: Basic = sub(&m2(&sin(&angle)?, &j)?, &m2(&cos(&angle)?, &y)?)?;
     sub(&algebraic, &m2(&factor, &both)?).map(Some)
 }
@@ -810,11 +809,7 @@ fn airy_parts(derivative: bool, z: &Basic, count: i64, x: &Basic) -> PolyResult<
         exp(&minus(&zeta)?)?,
         airy_sum(z, count, x, derivative, -1)?,
     ])?;
-    let growing: Basic = mul(&[
-        div(&power, &root)?,
-        exp(&zeta)?,
-        airy_sum(z, count, x, derivative, 1)?,
-    ])?;
+    let growing: Basic = mul(&[div(&power, &root)?, exp(&zeta)?, airy_sum(z, count, x, derivative, 1)?])?;
     Ok((decaying, growing))
 }
 

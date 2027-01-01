@@ -1962,7 +1962,13 @@ mod tests {
             ("(1/(1 - sqrt(2)))**sqrt(2)", -0.9260296569786705, -3.352429757886326),
         ] {
             let (x, y) = value(text);
-            assert!((x - re).abs() < 1e-12 && (y - im).abs() < 1e-12, "{}: {} {}", text, x, y);
+            assert!(
+                (x - re).abs() < 1e-12 && (y - im).abs() < 1e-12,
+                "{}: {} {}",
+                text,
+                x,
+                y
+            );
         }
         let one: Complex = normalised(complex(Real::ONE, Real::ZERO), 80);
         assert!(one.ln().is_zero());
