@@ -9,6 +9,14 @@
 //! where the argument tends to 1 and of zeta at its pole, with their
 //! leading terms. Not ported, as in Python: the polar arguments of
 //! polylog.
+//!
+//! Not SymPy's: the Hurwitz zeta at the rationals of denominators 2, 3, 4, 6
+//! ([`zeta_at_rational`]), more special values of the polylogarithm
+//! ([`polylog_at_special_points`]), and no `zeta(s)` for `polylog(s, 1)` where
+//! the series diverges ([`polylog_at_one`]): `zoo` for `re(s) < 1` and `s = 1`,
+//! `nan` on the rest of the line `re(s) = 1` (docs/conventions.md, "Series at 1
+//! where they diverge" and "Closed forms of the zeta functions at special
+//! points").
 
 use super::hyper::log2_size;
 use crate::core::add::{add, sub};
@@ -374,10 +382,7 @@ fn zeta_at_rational(s: &Basic, order: &Rat, a: &Rat) -> PolyResult<Option<Basic>
         div(&doubled, &int(2))?
     } else if n == Some(2) && q == 4 {
         let sign: i64 = if p == 1 { 8 } else { -8 };
-        add(&[
-            pow(&Basic::pi(), &int(2))?,
-            mul(&[int(sign), Basic::catalan()])?,
-        ])?
+        add(&[pow(&Basic::pi(), &int(2))?, mul(&[int(sign), Basic::catalan()])?])?
     } else {
         return Ok(None);
     };
@@ -1930,5 +1935,38 @@ pub fn zeta_class_nseries(
             Ok(Some(add(&[expanded, order_term(x, n)?])?))
         }
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod noon_round_tests {
+    use super::*;
+    use crate::numbers::rat;
+
+    #[test]
+    fn derivatives_of_the_cotangent() {
+        // P_1 = -(1 + c**2), P_2 = 2*c + 2*c**3
+        let ints = |v: &[i64]| -> Vec<Int> { v.iter().map(|k| Int::from(*k)).collect() };
+        assert_eq!(cot_derivative(0), ints(&[0, 1]));
+        assert_eq!(cot_derivative(1), ints(&[-1, 0, -1]));
+        assert_eq!(cot_derivative(2), ints(&[0, 2, 0, 2]));
+    }
+
+    #[test]
+    fn polylogarithms_of_negative_order() {
+        // sum(k**2/2**k) = 6, sum(k**3/2**k) = 26, polylog(-1, z) = z/(1 - z)**2
+        assert_eq!(polylog_of_negative_order(2, &rat(1, 2)), rat(6, 1));
+        assert_eq!(polylog_of_negative_order(3, &rat(1, 2)), rat(26, 1));
+        assert_eq!(polylog_of_negative_order(1, &rat(-1, 3)), rat(-3, 16));
+    }
+
+    #[test]
+    fn values_at_special_points() {
+        let text = |e: PolyResult<Basic>| e.expect("a value").to_string();
+        assert_eq!(text(zeta(&int(3), Some(&Basic::half()))), "7*zeta(3)");
+        assert_eq!(text(polylog(&Basic::zero(), &Basic::one())), "zoo");
+        assert_eq!(text(polylog(&Basic::half(), &Basic::one())), "zoo");
+        assert_eq!(text(polylog(&int(-2), &Basic::half())), "6");
+        assert_eq!(text(polylog(&int(2), &Basic::one())), "pi**2/6");
     }
 }

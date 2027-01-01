@@ -3254,10 +3254,8 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
             let excess: Basic = s2(&add_all(&function.bq)?, &add_all(&function.ap)?)?;
             // (not zoo on the line re(excess) = 0 but at 0: the function is bounded next to 1 there, the term
             // C*gamma(-excess)*(1 - z)**excess turning around 0 without a limit)
-            let on_the_line: bool = yes(
-                &crate::functions::elementary::complexes::re(&excess)?,
-                Predicate::zero,
-            ) && crate::core::expr::is(&excess, Predicate::zero) == Some(false);
+            let on_the_line: bool = yes(&crate::functions::elementary::complexes::re(&excess)?, Predicate::zero)
+                && crate::core::expr::is(&excess, Predicate::zero) == Some(false);
             return Ok(if on_the_line { Basic::nan() } else { Basic::zoo() });
         }
         if series_has_pole(&function) {

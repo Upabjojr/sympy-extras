@@ -5,6 +5,12 @@
 //! arithmetic (`assumptions/analysis.rs`) and to polynomial bounds of the
 //! functions (`assumptions/bounds.rs`).
 //!
+//! A relation does not hold where one of its sides is undefined, so
+//! `1/x**2 > 0` is not decided over the reals. The facts of a function are
+//! those of its values where it is defined, as in SymPy: `arg(x)` is real
+//! although `arg(0)` is `nan` ("Facts of a function at the points where it
+//! is undefined" in `docs/conventions.md`).
+//!
 //! The time limits of the Python are those of `crate::timeout`.
 
 #![allow(clippy::mutable_key_type)]

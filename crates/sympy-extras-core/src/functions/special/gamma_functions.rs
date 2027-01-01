@@ -1033,9 +1033,7 @@ pub fn incomplete_facts(f: Function, args: &[Basic]) -> FactList {
             let integral: bool = is_true(&y, Predicate::integer) || integer_value(&y).is_some();
             let below: bool = le(&y, &p1).ok().and_then(|r| truth(&r)) == Some(true);
             let pole_of_gamma: bool = is_true(x, Predicate::integer) && is_true(x, Predicate::nonpositive);
-            if pole_of_gamma
-                || (integral && below && ge(p, &int(2)).ok().and_then(|r| truth(&r)) == Some(true))
-            {
+            if pole_of_gamma || (integral && below && ge(p, &int(2)).ok().and_then(|r| truth(&r)) == Some(true)) {
                 // a pole: of the factor gamma(x), or for p >= 2 where the p consecutive integers 2*x + 1 - j,
                 // j = 1, ..., p, reach down to 2*x + 1 - p <= 0 and so take an even value <= 0 (not SymPy's
                 // False for p = 1 too: multigamma(-1/2, 1) is gamma(-1/2) = -2*sqrt(pi); noon round, task AX1)

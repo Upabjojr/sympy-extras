@@ -1834,9 +1834,8 @@ fn series_at_one(ap: &[Basic], bq: &[Basic], prec: usize) -> Option<Complex> {
         return None;
     }
     if !ap.iter().chain(bq).all(|c| c.as_rational().is_some()) {
-        let values = |list: &[Basic]| -> Option<Vec<Complex>> {
-            list.iter().map(|c| numeric_value(c, prec + 64)).collect()
-        };
+        let values =
+            |list: &[Basic]| -> Option<Vec<Complex>> { list.iter().map(|c| numeric_value(c, prec + 64)).collect() };
         return numeric_series_at_one(&values(ap)?, &values(bq)?, prec);
     }
     if !is_true(&sub(&add(bq).ok()?, &add(ap).ok()?).ok()?, Predicate::positive) {
