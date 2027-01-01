@@ -60,7 +60,9 @@ def test_hh4_series_of_an_argument_with_a_logarithm() -> None:
         found = hyper(ap, bq, x*log(x)).series(x, 0, 3)
         want = sum((rf_product(ap, k)/rf_product(bq, k)*(x*log(x))**k/factorial(Integer(k)) for k in range(3)),
                    Integer(0)) + Order(x**3, x)
-        assert (found - want).expand() == Order(x**3, x), (ap, bq)
+        # (the remainder is of the order of (x*log(x))**3, as in SymPy's series of x**x; since the merges of the
+        # series round the Order term says so instead of O(x**3))
+        assert (found - want).expand() == Order(x**3*log(x)**3, x), (ap, bq)
     # the cases which were right: fractional powers in the argument
     assert hyper([1], [2], x**R(1, 2)).series(x, 0, 2) == \
         1 + x**R(1, 2)/2 + x/6 + x**R(3, 2)/24 + Order(x**2, x)
