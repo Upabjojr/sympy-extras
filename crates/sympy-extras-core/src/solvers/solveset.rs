@@ -2696,7 +2696,9 @@ fn complex_logarithm_sum(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
             return Ok(None);
         }
         let at: Basic = crate::core::subs::subs(f, x, &v)?;
-        let Some((_, imaginary)) = crate::numeric::reliable_complex(&at, digits, &[]) else {
+        let value: Option<(f64, f64)> =
+            crate::numeric::reliable_complex(&at, digits, &[]).filter(|(re, im)| re.is_finite() && im.is_finite());
+        let Some((_, imaginary)) = value else {
             return Ok(None);
         };
         if imaginary.abs() < std::f64::consts::PI {
