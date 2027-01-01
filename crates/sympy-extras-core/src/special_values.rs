@@ -23,7 +23,7 @@ type R = PolyResult<Basic>;
 pub type Point = Vec<(Basic, Basic)>;
 
 /// Closed intervals of the parameters, `a` in `(-1.0, 1.0)`.
-type Windows = Vec<(Basic, (f64, f64))>;
+pub type Windows = Vec<(Basic, (f64, f64))>;
 
 /// The computation of the value at a point under the assumptions there.
 pub type Compute<'a> = &'a dyn Fn(&Point, &[Basic]) -> PolyResult<Option<Basic>>;
@@ -1007,9 +1007,13 @@ fn numerical_line(e: &Basic, p: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
 /// `conditions` state (`(a > -1) & (a < 1)`, `Max(0, a) < Min(1, a + 1)`:
 /// `a` in `[-1, 1]`), closed whatever the relations (the condition at a
 /// point decides); the relations read are those between sides whose
-/// difference is linear in one parameter, with numerical coefficients
-/// (`_windows`).
-fn windows_of(conditions: &[Basic], parameters: &[Basic]) -> PolyResult<Windows> {
+/// difference is linear in one parameter, with numerical coefficients.
+/// `re(a)` counts as `a`: the windows only pick the real zeros of the factors,
+/// at which `re(a) = a` (known bugs, batch 39: the condition `Max(0, re(a)) <
+/// Min(1, re(a) + 1)` of the integral of `x**a/((x + 1)*(x + 2))` over `(0,
+/// oo)` for a complex `a` had no window, and the value `pi*(2**a -
+/// 1)/sin(pi*a)` no case `a = 0`, nan there for `log(2)`) (`_windows`).
+pub fn windows_of(conditions: &[Basic], parameters: &[Basic]) -> PolyResult<Windows> {
     let mut lower: Vec<(Basic, f64)> = Vec::new();
     let mut upper: Vec<(Basic, f64)> = Vec::new();
     let parts_of = |e: &Basic, f: Function| -> Vec<Basic> {
@@ -1035,7 +1039,17 @@ fn windows_of(conditions: &[Basic], parameters: &[Basic]) -> PolyResult<Windows>
             };
             for u in parts_of(small, Function::Max) {
                 for v in parts_of(big, Function::Min) {
-                    let difference: Basic = crate::core::function::expand_default(&crate::core::add::sub(&u, &v)?)?;
+                    let mut difference: Basic = crate::core::add::sub(&u, &v)?;
+                    let real_parts: HashMap<Basic, Basic> = difference
+                        .preorder()
+                        .into_iter()
+                        .filter(|node| node.is_function(Function::Re) && parameters.contains(&node.args()[0]))
+                        .map(|node| (node.clone(), node.args()[0].clone()))
+                        .collect();
+                    if !real_parts.is_empty() {
+                        difference = crate::core::function::xreplace_evaluated(&difference, &real_parts)?;
+                    }
+                    let difference: Basic = crate::core::function::expand_default(&difference)?;
                     let syms: Vec<Basic> = sorted(&symbols(&difference));
                     let [p] = syms.as_slice() else {
                         continue;

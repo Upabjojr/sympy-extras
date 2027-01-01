@@ -515,7 +515,17 @@ pub fn is_hermitian(m: &ExprMatrix) -> PolyResult<bool> {
     dispatch!(&[m], |w| w.is_hermitian(m))
 }
 
-/// `M = L*D*L^H` (`ldl`).
+/// `M = L*D*L^H` with `L` unit lower triangular and `D` diagonal, for a
+/// symmetric (Hermitian) matrix.
+///
+/// The decomposition has no permutation: with floats in the entries the factors
+/// are the unique ones of the rational numbers the floats store, rounded, and
+/// where a leading principal minor is tiny they are large and no longer
+/// multiply back to the matrix (`[[1e-17, 1.0], [1.0, 1.0]]`: an entry of
+/// `L*D*L^T - M` is 15, sympy/sympy#32190 MS4). A symmetric pivoting
+/// (Bunch–Kaufman) needs a permutation and blocks of order two in `D`, which
+/// this form of the result does not have (known bugs, batch 39: recorded, not
+/// done) (`ldl`).
 pub fn ldl(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
     if let Some(digits) = float_precision(&[m]) {
         return approximate_pair(&ldl(&exact_matrix(m))?, digits);

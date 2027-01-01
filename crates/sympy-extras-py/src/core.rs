@@ -3865,6 +3865,52 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .map(tuple)
                         .unwrap_or_else(none)
                 }
+                // (f, x, v, real): radical_condition(f, x, v, real) -> Boolean or NONE
+                "radical_condition" => {
+                    let real: bool = matches!(a.get(4).map(|b| b.head()), Some(Head::BooleanTrue));
+                    sv::radical_condition(&a[1], &a[2], &a[3], real)
+                        .map_err(e)?
+                        .unwrap_or_else(none)
+                }
+                // (f, x) -> Tuple of Tuple(parameter, value)
+                "radical_degree_values" => tuple(
+                    sv::radical_degree_values(&a[1], &a[2])
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|(p, value)| tuple(vec![p, value]))
+                        .collect(),
+                ),
+                // (f, x, v): the tower of the radicals of f, its elimination and the values at v: Tuple(indices,
+                // Tuple(eliminant), values, bases, principal, subresultants, poles), or NONE
+                "radical_values" => {
+                    use sympy_extras_core::solvers::radical_equations as re;
+                    let elimination = match re::radical_tower(&a[1], &a[2]).map_err(e)? {
+                        None => None,
+                        Some(tower) => re::eliminate(&tower).map_err(e)?,
+                    };
+                    let found = match &elimination {
+                        None => None,
+                        Some(elimination) => re::radical_values(elimination, &a[3]).map_err(e)?,
+                    };
+                    match (elimination, found) {
+                        (Some(elimination), Some(found)) => tuple(vec![
+                            tuple(elimination.tower.indices.iter().map(|q| Basic::int(*q)).collect()),
+                            tuple(vec![elimination.eliminant]),
+                            tuple(found.values),
+                            tuple(found.bases),
+                            tuple(
+                                found
+                                    .principal
+                                    .into_iter()
+                                    .map(sympy_extras_core::core::logic::boolean)
+                                    .collect(),
+                            ),
+                            tuple(found.subresultants),
+                            tuple(found.poles),
+                        ]),
+                        _ => none(),
+                    }
+                }
                 // (f, Tuple(unknowns)) -> f
                 "poles_as_zeros" => sv::poles_as_zeros(&a[1], a[2].args()).map_err(e)?,
                 // (Tuple(point), Tuple(family), Tuple(unknowns)) -> Boolean
@@ -8802,6 +8848,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .map_err(e)?
                         .iter()
                         .map(pt)
+                        .collect(),
+                ),
+                // (Tuple(conditions), Tuple(params)) -> Tuple of Tuple(p, Symbol(low), Symbol(high))
+                "windows" => tuple(
+                    sv::windows_of(a[1].args(), a[2].args())
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|(p, (low, high))| {
+                            let end = |v: f64| sympy_extras_core::core::symbol::Symbol::new(&v.to_string(), &[]).0;
+                            tuple(vec![p, end(low), end(high)])
+                        })
                         .collect(),
                 ),
                 "condition" => sv::condition_point(&a[1])

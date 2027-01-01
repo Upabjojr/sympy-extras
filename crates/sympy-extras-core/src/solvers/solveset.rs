@@ -152,6 +152,45 @@ fn cancelled_denominators(f: &Basic, x: &Basic, denominator: &Basic) -> PolyResu
     Ok(found)
 }
 
+/// The polynomial `e` in `x` written from `cs`, its coefficients
+/// ([`super::solvers::coefficients`]), when a term of its expansion has a
+/// coefficient which they dropped, zero without being written 0
+/// ([`crate::numeric::vanishes`]), or when `e` has `x` and they have no power
+/// of it; `e` itself otherwise. The roots were those of `e` with the term, or
+/// the zero test that of `e`: `((1 + I)**2 - 2*I)*x - 1 = 0`, with no solution,
+/// and `(sin(a)**2 + cos(a)**2 - 1)*x**2 + x - 1 = 0` over the reals, with the
+/// solution 1, were left unsolved (`ConditionSet`; known bugs, batch 39)
+/// (`_without_hidden_zeros`).
+fn without_hidden_zeros(e: &Basic, x: &Basic, cs: &[(i64, Basic)]) -> R {
+    let expanded: Basic = crate::core::function::expand_default(e)?;
+    let mut written: bool = true;
+    for t in crate::core::expr::terms_of(&expanded) {
+        let k: Basic = super::solvers::as_coeff_exponent(&t, x)?.1;
+        if crate::core::expr::is_integer_class(&k) {
+            written = written && cs.iter().any(|(d, _)| Basic::int(*d) == k);
+        }
+    }
+    if written && (max_degree(cs) > 0 || !e.has(x)) {
+        return Ok(e.clone());
+    }
+    let mut sorted: Vec<&(i64, Basic)> = cs.iter().collect();
+    sorted.sort_by_key(|(k, _)| *k);
+    let terms: Vec<Basic> = sorted
+        .into_iter()
+        .map(|(k, c)| mul2(c, &crate::core::power::pow(x, &int(*k))?))
+        .collect::<PolyResult<_>>()?;
+    crate::core::add::add(&terms)
+}
+
+/// [`without_hidden_zeros`] of `e` when it is a polynomial in `x`, `e`
+/// otherwise (`_polynomial_without_hidden_zeros`).
+fn polynomial_without_hidden_zeros(e: &Basic, x: &Basic) -> R {
+    match super::solvers::coefficients(e, x)?.filter(|cs| !cs.iter().any(|(_, c)| c.has(x))) {
+        Some(cs) => without_hidden_zeros(e, x, &cs),
+        None => Ok(e.clone()),
+    }
+}
+
 fn flipped(op: RelOp) -> RelOp {
     match op {
         RelOp::Lt => RelOp::Gt,
@@ -304,6 +343,7 @@ pub fn real_polynomial_solutions(f: &Basic, x: &Basic, op: RelOp) -> PolyResult<
             empty_set()
         }));
     }
+    let numerator: Basic = without_hidden_zeros(&numerator, x, &cs)?;
     let degree: i64 = max_degree(&cs);
     let real_coefficients: bool = cs.iter().chain(&dcs).all(|(_, c)| yes(c, Predicate::real));
     let mut roots: Vec<Basic> = Vec::new();
@@ -330,7 +370,8 @@ pub fn real_polynomial_solutions(f: &Basic, x: &Basic, op: RelOp) -> PolyResult<
         if max_degree(&d_cs) == 0 {
             continue;
         }
-        let Some(found) = polynomial_roots(d, x, max_degree(&d_cs) as usize)? else {
+        let without: Basic = without_hidden_zeros(d, x, &d_cs)?;
+        let Some(found) = polynomial_roots(&without, x, max_degree(&d_cs) as usize)? else {
             return Ok(None);
         };
         let (decided, undecided) = real_roots(&expanded_numbers(&found)?, real_coefficients)?;
@@ -573,6 +614,7 @@ fn parametric_real(f: &Basic, x: &Basic, op: RelOp, generic: bool) -> PolyResult
             empty_set()
         }));
     }
+    let numerator: Basic = without_hidden_zeros(&numerator, x, &cs)?;
     let degree: i64 = max_degree(&cs);
     let at = |k: i64| {
         cs.iter()
@@ -812,11 +854,17 @@ fn candidates_real(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         super::solvers::solve_equation_with(f, x, true, false)
     })?
     .flatten();
+    let Some(found) = found else { return Ok(None) };
+    if f.free_symbols().iter().any(|s| s != x) {
+        if let Some(radical) = radical_roots_real(f, x, &found)? {
+            return Ok(Some(radical));
+        }
+    }
     // (a root under a condition on the parameters, a case of solve_equation: the equation is left unsolved
     // rather than given a root which is none for some values)
-    let Some(found) = found.filter(|f| !f.iter().any(is_case)) else {
+    if found.iter().any(is_case) {
         return Ok(None);
-    };
+    }
     let tolerance: f64 = 10f64.powi(-((crate::settings::settings().precision / 2) as i32));
     let mut kept: Vec<Basic> = Vec::new();
     for v in found {
@@ -858,6 +906,85 @@ fn candidates_real(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         }
     }
     Ok(Some(finite_or_empty(&kept)))
+}
+
+/// The real solutions of an equation with radicals and parameters from the
+/// roots of [`super::solvers::solve_equation_with`] (with or without their
+/// conditions over the complex numbers): each root under the condition of a
+/// real solution, [`super::solvers::radical_condition`] with `real` (the root
+/// real, each radical a nonnegative real number at it); `None` when a root has
+/// no such condition (gaps round, task SR: `sqrt(x) + sqrt(x + a) = 1` over the
+/// reals was left unsolved) (`_radical_roots_real`).
+fn radical_roots_real(f: &Basic, x: &Basic, found: &[Basic]) -> PolyResult<Option<Basic>> {
+    let mut parts: Vec<Basic> = Vec::new();
+    for v in found {
+        let root: Basic = if is_case(v) {
+            let Some((root, _)) = conditional_root(v) else {
+                return Ok(None);
+            };
+            root
+        } else {
+            v.clone()
+        };
+        let condition: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+            super::solvers::radical_condition(f, x, &root, true)
+        })?
+        .flatten();
+        let Some(condition) = condition else { return Ok(None) };
+        if is_false(&condition) {
+            continue;
+        }
+        let member: Basic = finite_set(&[root]);
+        parts.push(if is_true(&condition) {
+            member
+        } else {
+            condition_set(x, &condition, &member)?
+        });
+    }
+    let generic: Basic = if parts.is_empty() { empty_set() } else { union(&parts)? };
+    with_radical_degree_sets(f, x, generic, &reals()).map(Some)
+}
+
+/// The solutions `generic` of an equation with radicals and parameters with
+/// those at the isolated values of a parameter where the eliminant of its
+/// radicals drops its degree ([`super::solvers::radical_degree_values`]), each
+/// under `Eq(p, value)`: the roots there may be none of the generic ones, which
+/// may not be defined there (`sqrt(x) = a*x + 1` at `a = 0`: `x = 1`); the
+/// equation at such a value which is not solved stays, as a `ConditionSet`
+/// under `Eq(p, value)` (`_with_radical_degree_sets`).
+fn with_radical_degree_sets(f: &Basic, x: &Basic, generic: Basic, domain: &Basic) -> R {
+    // (the solutions for every value of the parameters are not repeated under Eq(p, value))
+    let members: Vec<Basic> = if matches!(generic.head(), Head::Union) {
+        generic.args().to_vec()
+    } else {
+        vec![generic.clone()]
+    };
+    let plain: Vec<Basic> = members
+        .iter()
+        .filter(|part| matches!(part.head(), Head::FiniteSet))
+        .flat_map(|part| part.args().iter().cloned())
+        .collect();
+    let mut pieces: Vec<Basic> = vec![generic];
+    for (p, value) in super::solvers::radical_degree_values(f, x)? {
+        // (an equation not solved at the value stays, as the ConditionSet of its case)
+        let equation: Basic = is_zero_relation(&crate::core::subs::subs(f, &p, &value)?)?;
+        let mut specialized: Basic = solveset(&equation, x, domain)?;
+        if matches!(specialized.head(), Head::FiniteSet) {
+            let kept: Vec<Basic> = specialized
+                .args()
+                .iter()
+                .filter(|e| !plain.contains(e))
+                .cloned()
+                .collect();
+            specialized = finite_or_empty(&kept);
+        }
+        pieces.push(condition_set(
+            x,
+            &crate::core::relational::eq(&p, &value)?,
+            &specialized,
+        )?);
+    }
+    union(&pieces)
 }
 
 /// Whether the logarithms of `f` have positive arguments and its powers with
@@ -936,7 +1063,56 @@ fn rel_op(e: &Basic) -> RelOp {
     }
 }
 
+thread_local! {
+    /// The inequalities being solved by `inequality_set` from [`solve_real`]
+    /// (its guard against solving one twice) (`_INEQUALITIES_IN_PROGRESS`).
+    static INEQUALITIES_IN_PROGRESS: std::cell::RefCell<Vec<Basic>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// An inequality in [`INEQUALITIES_IN_PROGRESS`], taken off when it is dropped
+/// (also when a time limit unwinds the stack).
+struct InProgress(Basic);
+
+impl InProgress {
+    /// The guard of the relation, `None` when it is being solved already.
+    fn enter(relation: &Basic) -> Option<InProgress> {
+        INEQUALITIES_IN_PROGRESS.with(|known| {
+            let mut known = known.borrow_mut();
+            if known.contains(relation) {
+                return None;
+            }
+            known.push(relation.clone());
+            Some(InProgress(relation.clone()))
+        })
+    }
+}
+
+impl Drop for InProgress {
+    fn drop(&mut self) {
+        INEQUALITIES_IN_PROGRESS.with(|known| known.borrow_mut().retain(|r| *r != self.0));
+    }
+}
+
+/// The real solutions of `relation` in `x`, or `None`: the direct methods
+/// first, then, for an inequality in `x` alone which they leave, the inequality
+/// solver (periodic, rounding and extremum inequalities such as `sin(x) > 0`,
+/// `Mod(x, pi) < 1`, `Max(x, exp(x)) < 2`; gaps round, task SI), taken only
+/// when it solves it (`_solve_real`).
 fn solve_real(relation: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<Basic>> {
+    let found: Option<Basic> = solve_real_direct(relation, x, generic)?;
+    if found.is_some() || rel_op(relation) == RelOp::Eq || relation.free_symbols().iter().any(|s| s != x) {
+        return Ok(found);
+    }
+    let Some(_guard) = InProgress::enter(relation) else {
+        return Ok(None);
+    };
+    let better: Basic = super::inequalities::inequality_set(relation, x, None)?;
+    Ok(super::inequalities::is_solved(&better).then_some(better))
+}
+
+/// The real solutions of `relation` in `x` by the methods of this module, or
+/// `None` (`_solve_real_direct`).
+fn solve_real_direct(relation: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<Basic>> {
     use super::solvers::coefficients;
     let f: Basic = sub(&relation.args()[0], &relation.args()[1])?;
     let op: RelOp = rel_op(relation);
@@ -2823,6 +2999,12 @@ fn pole_truth(value: &Basic) -> PolyResult<Option<bool>> {
     if verdict.is_some() {
         return Ok(verdict);
     }
+    if !value.free_symbols().is_empty() && crate::numeric::vanishes(value)? == Some(true) {
+        // (zero for every value of the parameters without being written 0: 2 was a root of x**2 - 4 under the
+        // condition Ne(4*(sin(a)**2 + cos(a)**2 - 1), 0), a pole of (x**2 - 4)/((sin(a)**2 + cos(a)**2 - 1)*x**2
+        // + x - 2) for every a; known bugs, batch 39)
+        return Ok(Some(true));
+    }
     let top: Basic = fraction(value)?.0;
     if crate::core::assumptions::is_number(&top) && is(&top, Predicate::zero) == Some(false) {
         return Ok(Some(false));
@@ -2848,7 +3030,11 @@ fn defined_set(f: &Basic, x: &Basic, denominator: &Basic) -> PolyResult<Option<B
         let Some(cs) = coefficients(d, x)?.filter(|cs| !cs.iter().any(|(_, c)| c.has(x))) else {
             return Ok(None);
         };
-        let Some(roots) = polynomial_roots(d, x, max_degree(&cs) as usize)? else {
+        if max_degree(&cs) == 0 {
+            continue;
+        }
+        let without: Basic = without_hidden_zeros(d, x, &cs)?;
+        let Some(roots) = polynomial_roots(&without, x, max_degree(&cs) as usize)? else {
             return Ok(None);
         };
         for r in roots {
@@ -2870,6 +3056,7 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
     let cs = coefficients(&numerator, x)?;
     if let Some(cs) = cs.filter(|c| !c.iter().any(|(_, v)| v.has(x))) {
         if coefficients(&denominator, x)?.is_some() {
+            let numerator: Basic = without_hidden_zeros(&numerator, x, &cs)?;
             let degree: i64 = max_degree(&cs);
             if degree == 0 {
                 // a numerator free of x: no solution unless it vanishes, and
@@ -2902,7 +3089,11 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
             let mut open: Vec<Basic> = Vec::new();
             let mut denominators: Vec<Basic> = vec![denominator.clone()];
             denominators.extend(cancelled_denominators(f, x, &denominator)?);
-            denominators.retain(|d| d.has(x));
+            let denominators: Vec<Basic> = denominators
+                .iter()
+                .filter(|d| d.has(x))
+                .map(|d| polynomial_without_hidden_zeros(d, x))
+                .collect::<PolyResult<_>>()?;
             for r in found {
                 let verdicts: Vec<Option<bool>> = denominators
                     .iter()
@@ -3028,7 +3219,11 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
         }
         let mut parts: Vec<Basic> = vec![finite_or_empty(&kept)];
         parts.extend(conditional);
-        return union(&parts).map(Some);
+        let generic_set: Basic = union(&parts)?;
+        if generic_only {
+            return Ok(Some(generic_set));
+        }
+        return with_radical_degree_sets(f, x, generic_set, &complexes()).map(Some);
     }
     // rational in trigonometric and hyperbolic functions and exponentials of linear arguments, through t = exp(s*x), and
     // c*exp(u) + a*x + b by every branch of Lambert's function (solvers round, task TE: sin(x) = cos(x), sin(x)**2 =

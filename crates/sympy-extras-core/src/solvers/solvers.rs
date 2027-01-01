@@ -5,7 +5,12 @@
 //! the roots of a polynomial numerator, a polynomial in one generator,
 //! radicals of one base removed by a resultant and those of several bases
 //! by iterated resultants ([`unrad_several`], not SymPy's `unrad`), the
-//! transcendental equations by inversion, factoring, `logcombine` and the
+//! others (parameters, nested radicals) by the tower of
+//! [`super::radical_equations`] ([`unrad_tower`]), each root under the
+//! condition that the values of the radicals there are principal
+//! ([`radical_condition`]), with the cases of the isolated values of the
+//! parameters where a factor of the eliminant drops its degree
+//! ([`radical_degree_values`]), the transcendental equations by inversion, factoring, `logcombine` and the
 //! Lambert forms of `bivariate`), every candidate checked as `checksol`
 //! does; and [`solve_system`], polynomial systems by substitution after a
 //! lexicographic Gröbner basis. `None` where SymPy raises
@@ -13,7 +18,9 @@
 
 #![allow(clippy::mutable_key_type, clippy::type_complexity)]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
@@ -27,6 +34,8 @@ use crate::numeric::vanishes;
 use crate::polys::polytools::Poly;
 
 use crate::core::evalf::{Complex, Real};
+
+use super::radical_equations::{eliminate, radical_tower, radical_values, Elimination};
 
 type R = PolyResult<Basic>;
 type O = PolyResult<Option<Vec<Basic>>>;
@@ -746,7 +755,8 @@ fn unrad(numerator: &Basic, x: &Basic, depth: usize, keep: bool) -> O {
         }
         let b: &Basic = &g.args()[0];
         if !is_rational_function(b, x) {
-            return Ok(None);
+            // a radical of a radical (sqrt(x + sqrt(x)) = 2), by the tower of the radicals (gaps round, task SR)
+            return unrad_tower(numerator, x, depth, keep);
         }
         if !bases.contains(b) {
             bases.push(b.clone());
@@ -755,7 +765,12 @@ fn unrad(numerator: &Basic, x: &Basic, depth: usize, keep: bool) -> O {
         q = q / num_gcd(q, gq) * gq;
     }
     if bases.len() != 1 {
-        return unrad_several(numerator, x, &gens);
+        // (with parameters, or a root which the branches did not decide: by the tower of the radicals, the
+        // candidates under the conditions of radical_condition; sqrt(x) + sqrt(x + a) = 1 was left unsolved)
+        return match unrad_several(numerator, x, &gens)? {
+            Some(several) => Ok(Some(several)),
+            None => unrad_tower(numerator, x, depth, keep),
+        };
     }
     let base: Basic = bases[0].clone();
     let t: Basic = Dummy::new("t", &[]).0;
@@ -1103,6 +1118,267 @@ fn unrad_several(numerator: &Basic, x: &Basic, gens: &[Basic]) -> O {
         }
     }
     Ok(Some(solutions))
+}
+
+// -- towers of radicals (gaps round, task SR)
+
+/// The highest degree in the unknown of a factor of an eliminant with
+/// parameters whose roots [`unrad_tower`] gives (in radicals)
+/// (`_MAX_PARAMETRIC_DEGREE`).
+const MAX_PARAMETRIC_DEGREE: i64 = 2;
+
+/// The most eliminations kept by [`elimination_of`].
+const MAX_ELIMINATIONS: usize = 64;
+
+thread_local! {
+    /// The eliminations of the towers of radicals of the last equations (the
+    /// candidates and then the condition of each take the same one)
+    /// (`_ELIMINATIONS`).
+    static ELIMINATIONS: RefCell<HashMap<(Basic, Basic), Option<Rc<Elimination>>>> = RefCell::new(HashMap::new());
+}
+
+/// The elimination of the tower of the radicals of `f` in `x`
+/// ([`eliminate`]), kept for the next calls on the same equation
+/// (`_elimination_of`).
+fn elimination_of(f: &Basic, x: &Basic) -> PolyResult<Option<Rc<Elimination>>> {
+    let key: (Basic, Basic) = (f.clone(), x.clone());
+    if let Some(known) = ELIMINATIONS.with(|kept| kept.borrow().get(&key).cloned()) {
+        return Ok(known);
+    }
+    let found: Option<Rc<Elimination>> = match radical_tower(f, x)? {
+        None => None,
+        Some(tower) => eliminate(&tower)?.map(Rc::new),
+    };
+    ELIMINATIONS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if kept.len() >= MAX_ELIMINATIONS {
+            kept.clear();
+        }
+        kept.insert(key, found.clone());
+    });
+    Ok(found)
+}
+
+/// The candidates of an equation whose unknown occurs in radicals of rational
+/// functions of `x`, of the parameters and of other radicals (several bases,
+/// nested radicals): the roots of the eliminant of the tower of the radicals
+/// ([`super::radical_equations`]).
+///
+/// With parameters, the roots of the factors of the eliminant, each of degree
+/// at most [`MAX_PARAMETRIC_DEGREE`] in `x` (`None` otherwise), are the
+/// candidates, and [`radical_condition`] gives the exact condition under which
+/// each solves the equation ([`solve_equation`] makes it its case). Without
+/// parameters, each root is kept or dropped by its residual ([`checksol`],
+/// reliable values), and a root which this does not decide leaves the equation
+/// unsolved (`None`) (`_unrad_tower`).
+fn unrad_tower(numerator: &Basic, x: &Basic, depth: usize, keep: bool) -> O {
+    use crate::polys::polytools::factor_list;
+    let Some(elimination) = elimination_of(numerator, x)? else {
+        return Ok(None);
+    };
+    let eliminant: &Basic = &elimination.eliminant;
+    if !eliminant.has(x) {
+        // (a constant: no solution where it is not zero; one which vanishes for some values of the parameters
+        // leaves every x to them, which no list holds)
+        let none: bool = eliminant.free_symbols().is_empty() && is(eliminant, Predicate::zero) == Some(false);
+        return Ok(none.then(Vec::new));
+    }
+    let Some((_, factors)) = caught_polynomial(factor_list(eliminant, std::slice::from_ref(x)))? else {
+        return Ok(None);
+    };
+    let mut candidates: Vec<Basic> = Vec::new();
+    if eliminant.free_symbols().iter().any(|s| s != x) {
+        for (factor, _) in &factors {
+            let Some(cs) = coefficients(factor, x)? else {
+                return Ok(None);
+            };
+            let degree: i64 = cs.iter().map(|(k, _)| *k).max().unwrap_or(0);
+            if degree == 0 {
+                continue;
+            }
+            if degree > MAX_PARAMETRIC_DEGREE {
+                return Ok(None);
+            }
+            let Some(roots) = solve_keep(factor, x, depth + 1, keep)? else {
+                return Ok(None);
+            };
+            candidates.extend(roots);
+        }
+        return Ok(Some(distinct(candidates)));
+    }
+    for (factor, _) in &factors {
+        if !factor.has(x) {
+            continue;
+        }
+        let rational: bool = Poly::new(factor, std::slice::from_ref(x))?
+            .all_coeffs()?
+            .iter()
+            .all(|c| is_true(c, Predicate::rational));
+        let pairs: Option<Vec<(Basic, Basic)>> = if rational {
+            exact_roots(factor, x)?
+        } else {
+            solve_keep(factor, x, depth + 1, keep)?
+                .map(|written| written.into_iter().map(|root| (root.clone(), root)).collect())
+        };
+        let Some(pairs) = pairs else { return Ok(None) };
+        for (proxy, root) in pairs {
+            match checksol_with(numerator, x, &proxy, false)? {
+                None => return Ok(None),
+                Some(true) => candidates.push(root),
+                Some(false) => {}
+            }
+        }
+    }
+    Ok(Some(distinct(candidates)))
+}
+
+/// Whether `v` is undefined wherever `e` is zero: every factor of the numerator
+/// of `e` divides the denominator of `v` (polynomials in the parameters)
+/// (`_undefined_where_zero`).
+fn undefined_where_zero(e: &Basic, v: &Basic) -> PolyResult<bool> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    let numerator: Basic = fraction_of_together(e)?.0;
+    let denominator: Basic = fraction_of_together(v)?.1;
+    let mut free = numerator.free_symbols();
+    if free.is_empty() {
+        return Ok(false);
+    }
+    free.extend(denominator.free_symbols());
+    let mut symbols: Vec<Basic> = free.into_iter().filter(|s| s.is_symbol()).collect();
+    symbols.sort_by_cached_key(sort_key);
+    let polynomial = |p: &Basic| polynomial_like(p, &symbols, PolynomialKind::Polynomial) == Some(true);
+    if symbols.is_empty() || !polynomial(&numerator) || !polynomial(&denominator) {
+        return Ok(false);
+    }
+    let divides = || -> PolyResult<bool> {
+        let (_, factors) = crate::polys::polytools::factor_list(&numerator, &symbols)?;
+        let bottom: Poly = Poly::new(&expand(&denominator)?, &symbols)?;
+        for (g, _) in &factors {
+            if !g.free_symbols().is_empty() && !bottom.rem(&Poly::new(g, &symbols)?)?.is_zero() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    Ok(caught_polynomial(divides())?.unwrap_or(false))
+}
+
+/// `Ne(numerator, 0)` for the numerator of `e` without its rational factor
+/// (`_nonzero_statement`).
+fn nonzero_statement(e: &Basic) -> R {
+    let numerator: Basic = numerator_of(e)?;
+    let (c, rest) = crate::core::expr::as_coeff_mul(&numerator);
+    let side: &Basic = if c != zero() && !rest.free_symbols().is_empty() {
+        &rest
+    } else {
+        &numerator
+    };
+    crate::core::relational::ne(side, &zero())
+}
+
+/// The exact condition on the parameters under which `x = v` solves `f = 0`,
+/// for an equation whose unknown occurs in radicals (of several bases, nested)
+/// and a root `v` of the eliminant of their tower
+/// ([`super::radical_equations`]): each radical at `v` is the principal root
+/// (`t = 0` or `-pi/q < arg(t) <= pi/q`; `t >= 0` for a real `t`), the values
+/// of the radicals are the only solution of the system there (the
+/// subresultants do not vanish) and `v` is no pole. A requirement that
+/// something does not vanish is left out where `v` is not defined anyway.
+/// `None` when `f` has no such tower, when `v` is not proved to be a root of
+/// its eliminant, or when the values are not unique for any value of the
+/// parameters; the callers then derive the condition from the residual.
+///
+/// With `real` it is the condition of a real solution, the powers taken as real
+/// functions (over the reals the power of a negative number is no real
+/// number): `v` is real and each radical is a nonnegative real number
+/// ([`sign_statement`], exact also for parameters which are not known to be
+/// real) (`radical_condition`).
+pub fn radical_condition(f: &Basic, x: &Basic, v: &Basic, real: bool) -> PolyResult<Option<Basic>> {
+    let Some(elimination) = elimination_of(f, x)? else {
+        return Ok(None);
+    };
+    let Some(at_root) = caught(subs(&elimination.eliminant, x, v))? else {
+        return Ok(None);
+    };
+    if zero_truth_with(&at_root, false)? != Some(true) {
+        return Ok(None);
+    }
+    let Some(found) = radical_values(&elimination, v)? else {
+        return Ok(None);
+    };
+    let mut conditions: Vec<Basic> = Vec::new();
+    let nonzero = found
+        .subresultants
+        .iter()
+        .map(|s| (s, false))
+        .chain(found.poles.iter().map(|d| (d, true)));
+    for (e, pole) in nonzero {
+        match zero_truth_with(e, false)? {
+            Some(true) => return Ok(pole.then(false_)),
+            Some(false) => {}
+            None => {
+                if !undefined_where_zero(e, v)? {
+                    conditions.push(nonzero_statement(e)?);
+                }
+            }
+        }
+    }
+    if real {
+        conditions.push(sign_statement(v, SignOp::Real)?);
+        for ((value, base), principal) in found.values.iter().zip(&found.bases).zip(&found.principal) {
+            conditions.push(sign_statement(if *principal { base } else { value }, SignOp::Ge)?);
+        }
+        return Ok(Some(crate::core::logic::and_(&conditions)));
+    }
+    for ((value, q), principal) in found
+        .values
+        .iter()
+        .zip(&elimination.tower.indices)
+        .zip(&found.principal)
+    {
+        if *principal {
+            continue;
+        }
+        // (the sector of a positive multiple: Eq(a + 1, 0) rather than Eq(a/2 + 1/2, 0))
+        let (content, primitive) = crate::core::exprtools::as_content_primitive(value, false, true)?;
+        let u: &Basic = if is_true(&content, Predicate::positive) {
+            &primitive
+        } else {
+            value
+        };
+        conditions.push(if !is_true(u, Predicate::real) && real_quotient(u)?.is_some() {
+            // a quotient of real expressions is real where it is defined, in the sector where it is
+            // nonnegative: (a**2 - 1)/a >= 0 for a real a, not -pi/2 < arg((a**2 - 1)/a) <= pi/2
+            sign_statement(u, SignOp::Ge)?
+        } else {
+            radical_sector(u, *q)?
+        });
+    }
+    Ok(Some(crate::core::logic::and_(&conditions)))
+}
+
+/// The condition that `u` is a principal `q`-th root ([`principal_sector`]),
+/// its zero written on the radicand where `u` is a number plus a multiple of a
+/// root ([`root_equation`]: `Eq(a, 0)` for `1 - sqrt(4*a + 1)`, nothing for
+/// `1 + sqrt(4*a + 1)`) (`_radical_sector`).
+fn radical_sector(u: &Basic, q: i64) -> R {
+    use crate::core::relational::{le, lt};
+    let (c, rest) = crate::core::expr::as_coeff_mul(u);
+    let w: &Basic = if is_true(&c, Predicate::positive) { &rest } else { u };
+    let vanishing: Option<Basic> = if is_true(w, Predicate::real) || w.free_symbols().is_empty() {
+        None
+    } else {
+        root_equation(w)?
+    };
+    let Some(vanishing) = vanishing else {
+        return principal_sector(u, q);
+    };
+    let bound: Basic = div(&Basic::pi(), &int(q))?;
+    let a: Basic = crate::functions::elementary::argument::arg(w)?;
+    Ok(crate::core::logic::or_(&[
+        vanishing,
+        and2(lt(&neg(&bound)?, &a)?, le(&a, &bound)?),
+    ]))
 }
 
 /// The roots of an irreducible polynomial with rational coefficients, each as a
@@ -1768,6 +2044,7 @@ pub fn solve_equation_branches(f: &Basic, x: &Basic, cases: bool, lead_cases: bo
         }
         if lead_cases {
             kept = with_degree_cases(f, x, kept, false)?;
+            kept = with_radical_degree_cases(f, x, kept)?;
         }
     } else if every_branch && f.free_symbols().iter().any(|s| s != x) && has_branch_of(f, x) {
         // (the same roots as above, without their conditions: -sqrt(2*C1) - c = 0 had no root, and c**2/2 is
@@ -1923,6 +2200,132 @@ fn with_degree_cases(f: &Basic, x: &Basic, found: Vec<Basic>, inner: bool) -> Po
         if !pairs.is_empty() {
             pairs.push(expr_cond_pair(&Basic::atom(Head::NaN), &true_()));
             result.push(piecewise_node(pairs));
+        }
+    }
+    Ok(result)
+}
+
+/// The values of the parameter of `e`, when it has one, at which `e` vanishes:
+/// numbers, the roots of a polynomial in it; none for another `e`
+/// (`_isolated_values`).
+fn isolated_values(e: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    let symbols: Vec<Basic> = e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
+    let [p] = symbols.as_slice() else {
+        return Ok(Vec::new());
+    };
+    if polynomial_like(e, &symbols, PolynomialKind::Polynomial) != Some(true) {
+        return Ok(Vec::new());
+    }
+    Ok(solve_equation_with(e, p, false, false)?
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.free_symbols().is_empty())
+        .map(|r| (p.clone(), r))
+        .collect())
+}
+
+/// The isolated values of the parameters of an equation with radicals at which
+/// a factor of the eliminant of its radicals ([`super::radical_equations`])
+/// drops its degree in `x`: the generic roots may not be defined there (the
+/// quadratic formula at a vanishing leading coefficient), and the roots there
+/// are found by solving the equation at the value. Each is a pair of a
+/// parameter and a number, for a leading coefficient which is a polynomial in
+/// one parameter; none for the other equations (`a = 0` for `sqrt(x) - a*x -
+/// 1`) (`radical_degree_values`).
+pub fn radical_degree_values(f: &Basic, x: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
+    let with_parameters = |e: &Basic| e.free_symbols().iter().any(|s| s != x);
+    if !with_parameters(f) || !has_branch_of(f, x) {
+        return Ok(Vec::new());
+    }
+    let Some(elimination) = elimination_of(f, x)? else {
+        return Ok(Vec::new());
+    };
+    if !with_parameters(&elimination.eliminant) {
+        return Ok(Vec::new());
+    }
+    let factored = crate::polys::polytools::factor_list(&elimination.eliminant, std::slice::from_ref(x));
+    let Some((_, factors)) = caught_polynomial(factored)? else {
+        return Ok(Vec::new());
+    };
+    let mut values: Vec<(Basic, Basic)> = Vec::new();
+    for (factor, _) in &factors {
+        let Some(cs) = coefficients(factor, x)? else { continue };
+        let Some((degree, lead)) = cs.iter().max_by_key(|(k, _)| *k) else {
+            continue;
+        };
+        if *degree == 0 {
+            continue;
+        }
+        for pair in isolated_values(lead)? {
+            if !values.contains(&pair) && defined_at(f, &pair.0, &pair.1)? {
+                values.push(pair);
+            }
+        }
+    }
+    Ok(values)
+}
+
+/// Whether the equation `f = 0` is defined at `p = value` for a generic
+/// unknown: no base of a negative power becomes zero (`1/(u*a)` at `a = 0`,
+/// which an isolated value of [`radical_degree_values`] was: its cases had
+/// `zoo` in them), and no `zoo` or `nan` appears (`_defined_at`).
+fn defined_at(f: &Basic, p: &Basic, value: &Basic) -> PolyResult<bool> {
+    let defined = || -> PolyResult<bool> {
+        let specialized: Basic = subs(f, p, value)?;
+        if specialized
+            .preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::ComplexInfinity | Head::NaN))
+        {
+            return Ok(false);
+        }
+        for q in f.atoms(Some(&|n: &Basic| n.is_pow())) {
+            if is_true(&q.args()[1], Predicate::negative) && expand(&subs(&q.args()[0], p, value)?)? == zero() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    Ok(caught(defined())?.unwrap_or(false))
+}
+
+/// The roots `found` of an equation with radicals and parameters, with the
+/// roots at the isolated values of a parameter where a factor of the eliminant
+/// of the radicals drops its degree ([`radical_degree_values`]): the roots of
+/// the equation at each such value, as the cases `Piecewise((root, Eq(p, value)
+/// & condition), (nan, True))`, but for those which a root found gives there
+/// (the isolated values of the parameters get their own cases,
+/// docs/conventions.md). (The bug: `sqrt(x) = a*x + 1` had the roots `(1 - 2*a
+/// +- sqrt(1 - 4*a))/(2*a**2)`, which are not defined at `a = 0`, where `x = 1`
+/// is one.) The roots at a value are left out when the equation there is not
+/// solved (`_with_radical_degree_cases`).
+fn with_radical_degree_cases(f: &Basic, x: &Basic, found: Vec<Basic>) -> PolyResult<Vec<Basic>> {
+    use crate::functions::elementary::piecewise::{expr_cond_pair, piecewise_node};
+    let mut result: Vec<Basic> = found.clone();
+    for (p, value) in radical_degree_values(f, x)? {
+        let specialize = || -> PolyResult<(Basic, Vec<Basic>)> {
+            let there: Vec<Basic> = found.iter().map(|v| subs(v, &p, &value)).collect::<PolyResult<_>>()?;
+            Ok((subs(f, &p, &value)?, there))
+        };
+        let Some((specialized, there)) = caught(specialize())? else {
+            continue;
+        };
+        let Some(roots) = solve_equation(&specialized, x)? else {
+            continue;
+        };
+        let case: Basic = crate::core::relational::eq(&p, &value)?;
+        for w in &roots {
+            for pair in case_pairs(w, &case) {
+                if there.contains(&pair.args()[0]) {
+                    continue;
+                }
+                let otherwise: Basic = expr_cond_pair(&Basic::atom(Head::NaN), &true_());
+                let root: Basic = piecewise_node(vec![pair, otherwise]);
+                if !result.contains(&root) {
+                    result.push(root);
+                }
+            }
         }
     }
     Ok(result)
@@ -3522,7 +3925,8 @@ fn caught<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
 /// values of the symbols refute: it is returned as a case only
 /// (`_under_its_condition`). Nothing is decided by values of the
 /// parameters: the condition is the one derived from the residual
-/// ([`zero_condition`]) where it is proved to be the exact one; where it
+/// ([`zero_condition`]), or from the values of the radicals
+/// ([`radical_condition`]), where it is proved to be the exact one; where it
 /// is only sufficient, `Eq(residual, 0)` is added to it as an alternative;
 /// a root for which nothing is derived holds where `Eq(residual, 0)` does.
 fn under_its_condition(f: &Basic, x: &Basic, v: &Basic, recovered: bool) -> PolyResult<Option<Basic>> {
@@ -3536,7 +3940,13 @@ fn under_its_condition(f: &Basic, x: &Basic, v: &Basic, recovered: bool) -> Poly
     if residual.free_symbols().contains(x) || zero_truth(&residual)? == Some(true) {
         return Ok(unconditional);
     }
-    let condition: Basic = match zero_condition(&residual, 0, Some(v))? {
+    // radicals: the values of the radicals at the root, each the principal one (exact; gaps round, task SR:
+    // sqrt(x) - x + a had the residual itself for the condition of its roots)
+    let derived: Option<(Basic, bool)> = match radical_condition(f, x, v, false)? {
+        Some(radical) => Some((radical, true)),
+        None => zero_condition(&residual, 0, Some(v))?,
+    };
+    let condition: Basic = match derived {
         None => residual_statement(&residual)?,
         Some((c, exact)) if exact || is_true_node(&c) => c,
         Some((c, _)) => {
@@ -3618,6 +4028,35 @@ fn numerators(equations: &[Basic]) -> PolyResult<Vec<Basic>> {
 
 fn nonzero_constant(e: &Basic, unknowns: &[Basic]) -> bool {
     unknowns_in(e, unknowns).is_empty() && *e != Basic::zero()
+}
+
+/// Whether `e` has a rational power of a base with a rational power
+/// (`_nested_root`).
+fn nested_root(e: &Basic) -> bool {
+    let fractional = |p: &Basic| p.is_pow() && p.args()[1].is_rational_class() && !is_integer_exponent(&p.args()[1]);
+    e.preorder()
+        .iter()
+        .any(|p| fractional(p) && p.args()[0].preorder().iter().any(fractional))
+}
+
+/// A number with nested square roots, which a value of an unknown of a system
+/// becomes by substitution, denested where this removes every nesting (`1 -
+/// sqrt(3/2 - sqrt(5)/2)` is `3/2 - sqrt(5)/2`, gaps round, task SR: the roots
+/// of nested radical equations made the substitution method solve `[sqrt(x) + y
+/// - 1, sqrt(y) + x - 1]` with that form); `v` otherwise (`_denested`).
+fn denested(v: Basic) -> R {
+    if !v.free_symbols().is_empty() || !nested_root(&v) {
+        return Ok(v);
+    }
+    let found: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+        expand(&crate::simplify::sqrtdenest::sqrtdenest(&v, 3)?)
+    })?;
+    if let Some(w) = found {
+        if !nested_root(&w) && vanishes(&sub(&w, &v)?)? == Some(true) {
+            return Ok(w);
+        }
+    }
+    Ok(v)
 }
 
 fn substitute(equations: &[Basic], u: &Basic, value: &Basic) -> PolyResult<Vec<Basic>> {
@@ -3801,6 +4240,9 @@ fn substituted_branches(
             }
             if !has_application(&v) {
                 v = cancel(&v)?;
+            }
+            if !s.is_empty() {
+                v = denested(v)?;
             }
             let mut solution: Solution = s;
             match solution.iter().position(|(k, _)| k == u) {

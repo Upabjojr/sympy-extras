@@ -120,13 +120,15 @@ pub fn rel(op: RelOp, lhs: &Basic, rhs: &Basic) -> Basic {
 
 /// `a == b` decided: `Some(true)`, `Some(false)` or `None` (`_decide_equal`).
 fn decide_equal(a: &Basic, b: &Basic) -> PolyResult<Option<bool>> {
+    if matches!(a.head(), Head::NaN) || matches!(b.head(), Head::NaN) {
+        // nan equals nothing, not even nan (SymPy's NaN._eval_Eq; known bugs, batch 39: the structural test below
+        // made eq(nan, nan) true, and eq(x, nan) stayed unevaluated). The nodes stay equal as objects
+        return Ok(Some(false));
+    }
     if a == b {
         return Ok(Some(true));
     }
     if a.is_number_class() && b.is_number_class() {
-        if matches!(a.head(), Head::NaN) || matches!(b.head(), Head::NaN) {
-            return Ok(Some(false));
-        }
         if let (Some(va), Some(vb)) = (a.exact_value(), b.exact_value()) {
             return Ok(Some(va == vb));
         }
@@ -187,7 +189,9 @@ pub fn share_an_infinity(a: &Basic, b: &Basic) -> bool {
         || (is_true(a, Predicate::extended_nonpositive) && is_true(b, Predicate::extended_nonnegative)))
 }
 
-/// The evaluated equation `a == b` (`eq`).
+/// The evaluated equation `a == b`. `nan` equals nothing, not even `nan`, as in
+/// SymPy (`Eq(nan, nan)` is false), though the two nodes are equal as objects
+/// (docs/conventions.md, "nan in an equation") (`eq`).
 pub fn eq(a: &Basic, b: &Basic) -> PolyResult<Basic> {
     if !super::parameters::evaluate() {
         return Ok(rel(RelOp::Eq, a, b));
