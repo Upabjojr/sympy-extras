@@ -12,6 +12,7 @@ pub mod densearith;
 pub mod densebasic;
 pub mod densetools;
 pub mod differential;
+pub mod divisioncases;
 pub mod domains;
 pub mod euclidtools;
 pub mod f4;
