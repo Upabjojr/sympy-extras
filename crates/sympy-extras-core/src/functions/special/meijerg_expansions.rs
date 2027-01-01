@@ -298,8 +298,15 @@ fn factors(g: &GammaData, s0: &Basic) -> PolyResult<Vec<Factor>> {
 /// expansion of `G(z)` (`-Res(Phi(s)*z**s, s0)` for a pole on the right, `Res`
 /// for one on the left; `T = 0` and `r <= 0` when there is no pole); `None`
 /// when a factor is not known to be regular or singular, or when poles of both
-/// sides meet (the function is not defined).
-pub fn residue_term(g: &GammaData, s0: &Basic, z: &Basic, right: bool) -> PolyResult<Option<(i64, Basic)>> {
+/// sides meet (the function is not defined). With `base`, the term divided by
+/// `z**base`.
+pub fn residue_term(
+    g: &GammaData,
+    s0: &Basic,
+    z: &Basic,
+    right: bool,
+    base: Option<&Basic>,
+) -> PolyResult<Option<(i64, Basic)>> {
     let factors: Vec<Factor> = factors(g, s0)?;
     let mut order: i64 = 0;
     for f in &factors {
@@ -332,7 +339,11 @@ pub fn residue_term(g: &GammaData, s0: &Basic, z: &Basic, right: bool) -> PolyRe
         logs[0] = add(&[logs[0].clone(), log(z)?])?;
     }
     let coefficient: Basic = exp_coefficients(&logs, order as usize)?[order as usize - 1].clone();
-    let term: Basic = mul(&[constant, ex(z).pow(s0).get()?, coefficient])?;
+    let exponent: Basic = match base {
+        Some(base) => sub(s0, base)?,
+        None => s0.clone(),
+    };
+    let term: Basic = mul(&[constant, ex(z).pow(exponent).get()?, coefficient])?;
     Ok(Some((order, if right { (-ex(term)).get()? } else { term })))
 }
 
@@ -470,7 +481,7 @@ pub fn first_poles(g: &GammaData, right: bool, z: &Basic) -> PolyResult<Option<V
                 break;
             }
             let point: Basic = c.point(d)?;
-            let Some((order, term)) = residue_term(g, &point, z, right)? else {
+            let Some((order, term)) = residue_term(g, &point, z, right, None)? else {
                 return Ok(None);
             };
             if order > 0 {
@@ -498,13 +509,64 @@ pub fn first_poles(g: &GammaData, right: bool, z: &Basic) -> PolyResult<Option<V
     Ok(Some(least))
 }
 
+/// A class of poles with a symbolic point `s0`: `(z**s0, T, R)`, its terms
+/// `z**s0*T` and its rest `z**s0*R`.
+pub struct Relative {
+    pub power: Basic,
+    pub terms: Basic,
+    pub rest: Basic,
+}
+
 /// The terms of an expansion and the bounds of its rest: `terms` the sum of
-/// the terms, `rest` the powers `z**s` (times `log(z)**j`) of the order of the
-/// first terms left out (absolute: `s` with a number for its real part; or one
-/// per class of poles with a symbolic point).
+/// the terms of the classes of poles with a number for the real part of their
+/// points, `rest` the powers `z**s` (times `log(z)**j`) of the order of the
+/// first terms left out; `relative` the classes with a symbolic point (the
+/// symbolic power a factor of the order term: `O(x**(a + 3))` cannot be
+/// compared with the order asked for).
 pub struct Expansion {
     pub terms: Basic,
     pub rest: Vec<Basic>,
+    pub relative: Vec<Relative>,
+}
+
+impl Expansion {
+    /// Whether there is no term.
+    pub fn is_empty(&self) -> bool {
+        self.terms == Basic::zero() && self.relative.is_empty()
+    }
+
+    /// The terms in `x` with their rests: the numerical classes expanded to
+    /// `O(x**n)`, the symbolic ones as their power times their terms and rest
+    /// (`Expansion.series`).
+    pub fn series(&self, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+        let zero: Basic = Basic::zero();
+        let mut parts: Vec<Basic> = Vec::new();
+        if self.terms != zero {
+            parts.push(eval_nseries(&self.terms, x, n, logx, cdir)?);
+        }
+        for r in &self.rest {
+            parts.push(order_of(r, x)?);
+        }
+        for class in &self.relative {
+            let inner: Basic = if class.rest == zero {
+                class.terms.clone()
+            } else {
+                add(&[class.terms.clone(), order_of(&class.rest, x)?])?
+            };
+            parts.push(mul(&[class.power.clone(), inner])?);
+        }
+        add(&parts)
+    }
+
+    /// [`Expansion::series`], `None` for the errors which the Python catches
+    /// (`TypeError`: the core's orders of the powers with complex exponents).
+    fn series_if_known(&self, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> O {
+        match self.series(x, n, logx, cdir) {
+            Ok(series) => Ok(Some(series)),
+            Err(e) if caught(&e, true, true, true, false) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 /// The terms of the poles of the level `sign*re(s0) < bound` (for a class with
@@ -516,6 +578,7 @@ pub fn residue_expansion(g: &GammaData, right: bool, z: &Basic, bound: &Rat) -> 
     };
     let mut terms: Vec<Basic> = Vec::new();
     let mut rest: Vec<Basic> = Vec::new();
+    let mut relative: Vec<Relative> = Vec::new();
     let sign: i64 = if right { 1 } else { -1 };
     let mut absolute_logs: Option<i64> = None;
     let limit: f64 = bound.to_f64().value();
@@ -533,26 +596,40 @@ pub fn residue_expansion(g: &GammaData, right: bool, z: &Basic, bound: &Rat) -> 
         if count > MOST_TERMS {
             return Ok(None);
         }
+        let base: Option<&Basic> = if level.is_none() { Some(&c.base) } else { None };
+        let mut own: Vec<Basic> = Vec::new();
         for d in 0..count {
             if d >= c.end && c.limit_order <= 0 {
                 break;
             }
-            let Some((order, term)) = residue_term(g, &c.point(d)?, z, right)? else {
+            let Some((order, term)) = residue_term(g, &c.point(d)?, z, right, base)? else {
                 return Ok(None);
             };
             if order > 0 {
-                terms.push(term);
+                own.push(term);
             }
         }
-        if count >= c.end && c.limit_order <= 0 {
-            continue;
-        }
+        let ended: bool = count >= c.end && c.limit_order <= 0;
         let logs: i64 = c.size - 1;
         if level.is_none() {
-            rest.push((ex(z).pow(c.point(count)?) * ex(log(z)).pow(logs)).get()?);
-        } else {
-            absolute_logs = Some(absolute_logs.unwrap_or(0).max(logs));
+            if !own.is_empty() || !ended {
+                relative.push(Relative {
+                    power: ex(z).pow(&c.base).get()?,
+                    terms: add(&own)?,
+                    rest: if ended {
+                        Basic::zero()
+                    } else {
+                        (ex(z).pow(sign * count) * ex(log(z)).pow(logs)).get()?
+                    },
+                });
+            }
+            continue;
         }
+        terms.extend(own);
+        if ended {
+            continue;
+        }
+        absolute_logs = Some(absolute_logs.unwrap_or(0).max(logs));
     }
     if let Some(logs) = absolute_logs {
         let exponent: Basic = (ex(sign) * Basic::from_rational(bound.clone())).get()?;
@@ -561,6 +638,7 @@ pub fn residue_expansion(g: &GammaData, right: bool, z: &Basic, bound: &Rat) -> 
     Ok(Some(Expansion {
         terms: add(&terms)?,
         rest,
+        relative,
     }))
 }
 
@@ -773,24 +851,8 @@ fn exponential_count(n: i64, sigma: i64, rho: &Rat) -> i64 {
         .clamp(1, MOST_TERMS)
 }
 
-/// The order terms of the powers `rest`.
-fn orders(rest: &[Basic], x: &Basic) -> PolyResult<Vec<Basic>> {
-    rest.iter().map(|r| order_of(r, x)).collect()
-}
-
 fn order_of(e: &Basic, x: &Basic) -> R {
     order(e, &[(x.clone(), Basic::zero())])
-}
-
-/// `terms._eval_nseries(x, n, logx, cdir)`, `None` for the errors which the
-/// Python catches (`TypeError`: the core's orders of the powers with complex
-/// exponents).
-fn series_of(terms: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> O {
-    match eval_nseries(terms, x, n, logx, cdir) {
-        Ok(series) => Ok(Some(series)),
-        Err(e) if caught(&e, true, true, true, false) => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 /// The series to `O(x**n)` of `meijerg(an, aother, bm, bother, z)` (`lists`)
@@ -802,24 +864,30 @@ pub fn g_expansion(g: &GammaData, z: &Basic, x: &Basic, n: i64, logx: Option<&Ba
     };
     let right: bool = way.rho > Rat::ZERO;
     if !expansion_holds(g, right, way.theta) {
+        if no_poles_on_the_side(g, right) {
+            // no residue on the side: the exponential expansion alone, on the lines |arg(z)| = delta*pi too
+            return small_g_expansion(g, right, z, x, n, &way);
+        }
         return Ok(None);
     }
     let bound: Rat = asked_level(n, &way.rho);
     let Some(expansion) = residue_expansion(g, right, z, &bound)? else {
         return Ok(None);
     };
-    let empty: bool = expansion.terms == Basic::zero();
-    if empty && !convergent(g, right) {
+    if expansion.is_empty() && !convergent(g, right) {
         // smaller than every power: the exponential expansion
         return small_g_expansion(g, right, z, x, n, &way);
     }
-    let rest: Basic = add(&orders(&expansion.rest, x)?)?;
-    if empty {
-        return Ok(Some(rest));
-    }
-    match series_of(&expansion.terms, x, n, logx, cdir)? {
-        Some(series) => add(&[series, rest]).map(Some),
-        None => Ok(None),
+    expansion.series_if_known(x, n, logx, cdir)
+}
+
+/// Whether the integrand has no gamma factor with poles on the side
+/// (`not (g.bm if right else g.an)`).
+fn no_poles_on_the_side(g: &GammaData, right: bool) -> bool {
+    if right {
+        g.bm.is_empty()
+    } else {
+        g.an.is_empty()
     }
 }
 
@@ -890,6 +958,11 @@ pub fn g_leading_term(g: &GammaData, z: &Basic, x: &Basic, logx: Option<&Basic>,
     };
     let right: bool = way.rho > Rat::ZERO;
     if !expansion_holds(g, right, way.theta) {
+        if no_poles_on_the_side(g, right) {
+            if let Some((exponential, power, _, _)) = small_g_parts(g, right, z, &way, 1)? {
+                return mul(&[exponential, leading(&power, x, logx, cdir)?]).map(Some);
+            }
+        }
         return Ok(None);
     }
     let Some(poles) = first_poles(g, right, z)? else {
@@ -943,9 +1016,19 @@ fn no_pole_parameters(ap: &[Basic], bq: &[Basic]) -> bool {
         .any(|c| nonpositive_integer(c).is_some() || maybe_pole(c))
 }
 
-/// Whether `|theta|` is `pi`: the argument tends to `+oo`.
-fn on_the_cut(theta: f64) -> bool {
-    (theta.abs() - std::f64::consts::PI).abs() < 1e-9
+/// The distance of an argument to a line of the plane below which it is on the
+/// line (`_ON_LINE`).
+const ON_LINE: f64 = 1e-9;
+
+/// The argument in `(-pi, pi]` of `z` from the approach of `-z`
+/// (`_argument_of_z`).
+fn argument_of_z(way: &Approach) -> Option<f64> {
+    use std::f64::consts::PI;
+    let theta: f64 = way.theta?;
+    if theta.abs() < ON_LINE {
+        return Some(PI);
+    }
+    Some(if theta > 0.0 { theta - PI } else { theta + PI })
 }
 
 /// The series to `O(x**n)` of `hyper(ap, bq, z)` where `z` tends to an infinity
@@ -975,41 +1058,112 @@ pub fn hyper_expansion_at_infinity(
             None => Ok(None),
         };
     }
-    let Some(theta) = way.theta.filter(|_| p <= q + 1) else {
+    let Some(theta) = argument_of_z(&way).filter(|_| p <= q + 1) else {
         return Ok(None);
     };
-    if on_the_cut(theta) {
-        // z -> +oo: the exponential expansion leads
+    let kappa: i64 = q as i64 - p as i64 + 1;
+    let half: f64 = std::f64::consts::FRAC_PI_2;
+    if kappa == 1 {
+        // (pi/2 < |arg(z)| <= pi: the algebraic expansion above)
+        if theta.abs() < half - ON_LINE {
+            return hyper_exponential(ap, bq, z, x, n, &way);
+        }
+        if (theta.abs() - half).abs() < ON_LINE {
+            return waves_and_algebraic(ap, bq, z, x, n, logx, cdir, &way, &[0], true);
+        }
+        return Ok(None);
+    }
+    if (theta.abs() - 2.0 * half).abs() >= ON_LINE {
         return hyper_exponential(ap, bq, z, x, n, &way);
     }
-    if p + 1 == q && theta.abs() < 1e-9 {
-        // z -> -oo: the algebraic terms above the waves of the order t**(nu/2)
-        let nu: Basic = add(&[add(ap)?, (-ex(add(bq))).get()?, Basic::half()])?;
-        let envelope: Basic = re(&(ex(nu) / 2).get()?)?;
-        let Some(size) = envelope.as_rational() else {
+    let Some(side) = super::bessel_asymptotics::ray(z, x, logx)?.and_then(|located| located.side) else {
+        return Ok(None);
+    };
+    // (DLMF 16.11.8, 16.11.9 on the negative axis, from the side of z: E(z) + E(z*exp(-2*pi*I*side)), and
+    // H(z*exp(-pi*I*side)) = H(-z) for kappa = 2; for kappa >= 3 the waves grow and H is negligible)
+    waves_and_algebraic(ap, bq, z, x, n, logx, cdir, &way, &[0, -side], kappa == 2)
+}
+
+/// `sum(E(z*exp(2*pi*I*turn)))` (each to the relative order `x**n`) plus, for
+/// `algebraic`, `H(-z)` to the order of their rests: the expansion of `hyper(ap,
+/// bq, z)` on the lines where several of them have the same size ([DLMF]
+/// 16.11.7-16.11.9) (`_waves_and_algebraic`).
+#[allow(clippy::too_many_arguments)]
+fn waves_and_algebraic(
+    ap: &[Basic],
+    bq: &[Basic],
+    z: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+    way: &Approach,
+    turns: &[i64],
+    algebraic: bool,
+) -> O {
+    let kappa: i64 = bq.len() as i64 - ap.len() as i64 + 1;
+    let count: i64 = exponential_count(n, kappa, &way.rho);
+    let mut pieces: Vec<Basic> = Vec::new();
+    let mut mu: Basic = Basic::zero();
+    for turn in turns {
+        let Some((found, nu)) = hyper_exponential_parts(ap, bq, z, count, *turn)? else {
             return Ok(None);
         };
-        // the levels -re(s0) above -envelope, i.e. the terms larger than t**envelope
-        let level: Rat = -size.clone();
-        let asked: Rat = asked_level(n, &way.rho);
-        let bound: Rat = if asked < level { asked } else { level.clone() };
-        let Some(expansion) = residue_expansion(&g, false, &w, &bound)? else {
-            return Ok(None);
-        };
-        if expansion.terms == Basic::zero() {
-            return Ok(None);
-        }
-        let mut rests: Vec<Basic> = orders(&expansion.rest, x)?;
-        if bound == level {
-            rests.push(order_of(&ex(&w).pow(&envelope).get()?, x)?);
-        }
-        let Some(series) = series_of(&expansion.terms, x, n, logx, cdir)? else {
-            return Ok(None);
-        };
-        rests.insert(0, series);
-        return times(&constant, &add(&rests)?).map(Some);
+        mu = nu;
+        pieces.push(exponential_series(found, count, x)?);
     }
-    Ok(None)
+    if algebraic {
+        let exact: Basic = re(&((ex(count) - &mu) / kappa).get()?)?;
+        let Some(level) = exact.as_rational() else {
+            return Ok(None);
+        };
+        let w: Basic = (-ex(z)).get()?;
+        let (constant, g) = as_g(ap, bq)?;
+        let Some(expansion) = residue_expansion(&g, false, &w, level)? else {
+            return Ok(None);
+        };
+        if !expansion.is_empty() {
+            // (the order in x of the last level, so that no term of the expansion is cut)
+            let size: Rat = if way.rho < Rat::ZERO {
+                -way.rho.clone()
+            } else {
+                way.rho.clone()
+            };
+            let reach: i64 = i64::try_from(&rat_ceil(&(level.clone() * size)))
+                .unwrap_or(i64::MAX - 1)
+                .saturating_add(1);
+            let Some(series) = expansion.series_if_known(x, n.max(reach), logx, cdir)? else {
+                return Ok(None);
+            };
+            pieces.push(times(&constant, &series)?);
+        }
+    }
+    add(&pieces).map(Some)
+}
+
+/// The first algebraic term of `hyper(ap, bq, z)`, `p = q - 1`, at `-oo` when it
+/// is larger than the waves of the order `t**(nu/2)`; `None` otherwise
+/// (`_algebraic_above_envelope`).
+fn algebraic_above_envelope(ap: &[Basic], bq: &[Basic], z: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> O {
+    let nu: Basic = add(&[add(ap)?, (-ex(add(bq))).get()?, Basic::half()])?;
+    let envelope: Basic = re(&(ex(nu) / 2).get()?)?;
+    let Some(size) = envelope.as_rational() else {
+        return Ok(None);
+    };
+    let w: Basic = (-ex(z)).get()?;
+    let (constant, g) = as_g(ap, bq)?;
+    let Some(poles) = first_poles(&g, false, &w)?.filter(|poles| !poles.is_empty()) else {
+        return Ok(None);
+    };
+    // (the terms z**s0 larger than the waves: -re(s0) below -envelope)
+    let level: Basic = Basic::from_rational(-size.clone());
+    for (s0, _, _) in &poles {
+        if exact_level_difference(&(-ex(s0)).get()?, &level)? != Some(-1) {
+            return Ok(None);
+        }
+    }
+    let terms: Vec<Basic> = poles.into_iter().map(|(_, _, term)| term).collect();
+    leading(&mul(&[constant, add(&terms)?])?, x, logx, cdir).map(Some)
 }
 
 /// `constant*series` with the constant in the terms (the order terms absorb
@@ -1031,9 +1185,18 @@ fn times(constant: &Basic, series: &Basic) -> R {
 
 /// `(E, P, S, t)` with `hyper(ap, bq, z) ~ E*P*S` for `p <= q` as `z` tends to
 /// `+oo`: the expansion `E(z)` of [DLMF] 16.11.4, `E` its exponential, `P` its
-/// power and `S` its sum to `count` terms in `1/t`, `t = z**(1/kappa)`
+/// power and `S` its sum to `count` terms in `1/t`, `t = z**(1/kappa)`, with the
+/// exponent `nu` of `t` in `P`. With `turn`, those of `E(z*exp(2*pi*I*turn))`:
+/// `t` and `P` turned with the principal powers of `z`
 /// (`_hyper_exponential_parts`).
-fn hyper_exponential_parts(ap: &[Basic], bq: &[Basic], z: &Basic, count: i64) -> PolyResult<Option<Parts>> {
+fn hyper_exponential_parts(
+    ap: &[Basic],
+    bq: &[Basic],
+    z: &Basic,
+    count: i64,
+    turn: i64,
+) -> PolyResult<Option<(Parts, Basic)>> {
+    use crate::functions::elementary::exponential::exp;
     let (p, q) = (ap.len() as i64, bq.len() as i64);
     let kappa: i64 = q - p + 1;
     let alphas: Vec<Basic> = ap.iter().map(|a| (-ex(a)).get()).collect::<PolyResult<_>>()?;
@@ -1042,16 +1205,26 @@ fn hyper_exponential_parts(ap: &[Basic], bq: &[Basic], z: &Basic, count: i64) ->
     let Some((nu, coefficients)) = exponential_coefficients(&alphas, &betas, 1, &int(kappa), count)? else {
         return Ok(None);
     };
-    let t: Basic = ex(z).pow(Basic::from_rational(rat(1, kappa))).get()?;
-    let power: Basic = mul(&[
+    let mut t: Basic = ex(z).pow(Basic::from_rational(rat(1, kappa))).get()?;
+    let mut power: Basic = mul(&[
         gamma_quotient(ap, bq)?,
         (ex(2) * Basic::pi()).pow(Basic::from_rational(rat(p - q, 2))).get()?,
         (ex(1) / ex(kappa).pow(Basic::half())).get()?,
-        ex(z).pow(ex(nu) / kappa).get()?,
+        ex(z).pow(ex(&nu) / kappa).get()?,
     ])?;
+    if turn != 0 {
+        let angle: [Basic; 3] = [
+            Basic::from_rational(rat(2 * turn, kappa)),
+            Basic::pi(),
+            Basic::imaginary_unit(),
+        ];
+        t = mul(&[t, exp(&mul(&angle)?)?])?;
+        let [turns, pi, i] = angle;
+        power = mul(&[power, exp(&mul(&[turns, pi, i, nu.clone()])?)?])?;
+    }
     let terms: Basic = sum_of_powers(&coefficients, &t)?;
-    let exponential: Basic = crate::functions::elementary::exponential::exp(&(ex(kappa) * &t).get()?)?;
-    Ok(Some((exponential, power, terms, t)))
+    let exponential: Basic = exp(&(ex(kappa) * &t).get()?)?;
+    Ok(Some(((exponential, power, terms, t), nu)))
 }
 
 /// [`hyper_exponential_parts`] to `O(x**n)` relative to the first term
@@ -1059,8 +1232,8 @@ fn hyper_exponential_parts(ap: &[Basic], bq: &[Basic], z: &Basic, count: i64) ->
 fn hyper_exponential(ap: &[Basic], bq: &[Basic], z: &Basic, x: &Basic, n: i64, way: &Approach) -> O {
     let kappa: i64 = bq.len() as i64 - ap.len() as i64 + 1;
     let count: i64 = exponential_count(n, kappa, &way.rho);
-    match hyper_exponential_parts(ap, bq, z, count)? {
-        Some(found) => exponential_series(found, count, x).map(Some),
+    match hyper_exponential_parts(ap, bq, z, count, 0)? {
+        Some((found, _)) => exponential_series(found, count, x).map(Some),
         None => Ok(None),
     }
 }
@@ -1091,21 +1264,22 @@ pub fn hyper_leading_term_at_infinity(
             _ => Ok(None),
         };
     }
-    if way.theta.is_some_and(on_the_cut) && p <= q {
-        let Some((exponential, power, _, _)) = hyper_exponential_parts(ap, bq, z, 1)? else {
-            return Ok(None);
-        };
-        // (the exponential stays as it is)
-        return mul(&[exponential, leading(&power, x, logx, cdir)?]).map(Some);
-    }
-    let Some(series) = hyper_expansion_at_infinity(ap, bq, z, x, 1, logx, cdir)? else {
+    let Some(theta) = argument_of_z(&way).filter(|_| p <= q) else {
         return Ok(None);
     };
-    let lead: Basic = crate::core::order::remove_o(&series)?;
-    if lead == zero {
-        return Ok(None);
+    let pi: f64 = std::f64::consts::PI;
+    let width: f64 = if p < q { pi } else { pi * 0.5 };
+    if theta.abs() < width - ON_LINE {
+        // one exponential leads (the exponential stays as it is)
+        let Some(((exponential, power, _, _), _)) = hyper_exponential_parts(ap, bq, z, 1, 0)? else {
+            return Ok(None);
+        };
+        return mul(&[exponential, leading(&power, x, logx, cdir)?]).map(Some);
     }
-    leading(&lead, x, logx, cdir).map(Some)
+    if p + 1 == q && (theta.abs() - pi).abs() < ON_LINE {
+        return algebraic_above_envelope(ap, bq, z, x, logx, cdir);
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -1139,7 +1313,7 @@ mod tests {
     fn a_double_pole_has_a_logarithm() {
         let z: Basic = crate::core::symbol::Symbol::new("z", &[]).0;
         let g: GammaData = GammaData::new(&[], &[], &[int(0), int(0)], &[]);
-        let (order, term) = residue_term(&g, &int(0), &z, true).unwrap().unwrap();
+        let (order, term) = residue_term(&g, &int(0), &z, true, None).unwrap().unwrap();
         assert_eq!(order, 2);
         assert_eq!(term.to_string(), "-log(z) - 2*EulerGamma");
     }

@@ -560,6 +560,15 @@ fn node_value(e: &Basic, prec: usize) -> Option<Complex> {
     if let Some(value) = crate::functions::special::error_functions::inverse_next_to_an_end(e, prec) {
         return Some(value);
     }
+    // the polygamma functions on the left half-plane (PolyGamma._numeric_node)
+    if let Head::Function(
+        g @ (super::basic::Function::PolyGamma | super::basic::Function::DiGamma | super::basic::Function::TriGamma),
+    ) = e.head()
+    {
+        if let Some(value) = crate::functions::special::gamma_functions::numeric_node(*g, e, prec) {
+            return Some(value);
+        }
+    }
     match e.head() {
         // a variable bound by an enclosing quadrature (integrals/evalf.rs)
         Head::Symbol(_) | Head::Dummy(..) => crate::integrals::evalf::bound_value(e),

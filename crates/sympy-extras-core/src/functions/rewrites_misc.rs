@@ -487,6 +487,52 @@ fn as_delta(cond: &Basic) -> PolyResult<Option<Basic>> {
     Ok(Some(product))
 }
 
+/// Whether `e` is finite at every finite value of its symbols, shown by its
+/// form: symbols and finite numbers under sums, products, powers with a
+/// nonnegative rational exponent or a positive base, and functions which have
+/// no poles (`exp`, `sin`, `cos`, `sinh`, `cosh`, `Abs`, `re`, `im`,
+/// `conjugate`, `sign`, `Heaviside`, `KroneckerDelta`, `Max`, `Min`, `floor`,
+/// `ceiling`, `frac`). `false` for anything else, which may be finite as well
+/// (`_finite_everywhere`).
+fn finite_everywhere(e: &Basic) -> bool {
+    if e.is_symbol() {
+        return true;
+    }
+    if e.free_symbols().is_empty() {
+        return yes(e, Predicate::finite);
+    }
+    match e.head() {
+        Head::Add | Head::Mul => e.args().iter().all(finite_everywhere),
+        Head::Pow => {
+            let (base, exponent) = (&e.args()[0], &e.args()[1]);
+            if exponent.as_rational().is_some() && yes(exponent, Predicate::nonnegative) {
+                return finite_everywhere(base);
+            }
+            base.free_symbols().is_empty() && yes(base, Predicate::positive) && finite_everywhere(exponent)
+        }
+        Head::Function(
+            F::Exp
+            | F::Sin
+            | F::Cos
+            | F::Sinh
+            | F::Cosh
+            | F::Abs
+            | F::Re
+            | F::Im
+            | F::Conjugate
+            | F::Sign
+            | F::Heaviside
+            | F::KroneckerDelta
+            | F::Max
+            | F::Min
+            | F::Floor
+            | F::Ceiling
+            | F::Frac,
+        ) => e.args().iter().all(|a| is_expr(a) && finite_everywhere(a)),
+        _ => false,
+    }
+}
+
 // PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_rewrite_as_KroneckerDelta
 fn piecewise_kronecker(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
     let mut conditions: Vec<(Basic, Basic)> = Vec::new();
@@ -511,6 +557,12 @@ fn piecewise_kronecker(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
     let Some(mut result) = true_value else {
         return Ok(None);
     };
+    // (not SymPy's: k*value + (1 - k)*rest takes every value at every point, 0*zoo is nan where a value is singular
+    // but not chosen, so the rewrite is refused unless every value is finite everywhere: Piecewise((1/x, Ne(x, 0)),
+    // (0, True)) became (1 - KroneckerDelta(0, x))/x, nan at x = 0 for 0, sympy/sympy#32181 PC7)
+    if !conditions.iter().all(|(value, _)| finite_everywhere(value)) || !finite_everywhere(&result) {
+        return Ok(None);
+    }
     for (value, cond) in conditions.iter().rev() {
         let Some(k) = as_delta(cond)? else {
             return Ok(None);
@@ -712,7 +764,12 @@ fn piecewise_ite(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
                 return Ok(None);
             }
             let Some(x) = free_symbols_ordered(c).into_iter().next() else {
-                return Ok(None); // SymPy pops from an empty set
+                // (SymPy pops from an empty set, sympy/sympy#32181 PC11: a condition without symbols, Eq(f(0), 1),
+                // covers nothing by itself, as a multivariate one)
+                if !default {
+                    return Ok(None);
+                }
+                continue;
             };
             let before: Basic = byfree.get(&x).cloned().unwrap_or_else(empty_set);
             let found: Basic = match as_set(c).and_then(|s| union(&[before.clone(), s])) {

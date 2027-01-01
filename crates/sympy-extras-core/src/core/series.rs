@@ -328,6 +328,7 @@ const OWN_NSERIES: &[&str] = &[
     "BesselJ",
     "BesselK",
     "BesselY",
+    "Beta",
     "Ceiling",
     "ChiNode",
     "CiNode",
@@ -340,6 +341,7 @@ const OWN_NSERIES: &[&str] = &[
     "Frac",
     "Gamma",
     "LambertW",
+    "LerchPhi",
     "LiNode",
     "LogGamma",
     "OffsetLiNode",
@@ -382,6 +384,7 @@ const OWN_NSERIES: &[&str] = &[
     "Sinh",
     "Tan",
     "Tanh",
+    "Zeta",
 ];
 
 /// The classes whose expansion is SymPy's generic one by derivatives or
@@ -656,6 +659,10 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
                 {
                     return Ok(found);
                 }
+            }
+            // (those of LowerGamma, UpperGamma, Beta and of the helpers of the modified Bessel functions)
+            if let Some(found) = crate::functions::aseries::class_leading_term(e, x, logx, cdir)? {
+                return Ok(found);
             }
             // (and those of the helpers of the tractable forms)
             if let Head::Function(f) = e.head() {
@@ -1314,7 +1321,23 @@ fn hyper_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basi
     if !(arg == x && x0 == zero) {
         use crate::functions::special::hyper::{has_polar, with_parameter_derivatives};
         use crate::simplify::hyperexpand::{hyperexpand, Rewrite};
-        let generic: Basic = match node_generic_nseries(e, x, n, logx, cdir)? {
+        let found: PolyResult<Option<Basic>> = match node_generic_nseries(e, x, n, logx, cdir) {
+            Err(err @ PolyError::Pole(_)) => {
+                // not SymPy's (nan): an argument tending to 0 with no value at 0, x*log(x), whose terms are put into
+                // the series one by one (sympy/sympy#32178 HH4)
+                let composed: Option<Basic> = if parameters_depend || x0 != zero {
+                    None
+                } else {
+                    composed_nseries(e, x, n, logx, cdir)?
+                };
+                return match composed {
+                    Some(series) => hyperexpand(&series, false, Rewrite::Default, None),
+                    None => Err(err),
+                };
+            }
+            other => other,
+        };
+        let generic: Basic = match found? {
             Some(g) => g,
             None => {
                 if !parameters_depend && is(&x0, Predicate::infinite) == Some(true) {
@@ -2958,6 +2981,12 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
                 return Ok(found);
             }
             if let Some(found) = crate::functions::special::mb_common::mb_nseries(e, x, n, logx, cdir)? {
+                return Ok(found);
+            }
+            // EllipticPi._eval_nseries
+            if let Some(found) =
+                crate::functions::special::elliptic_integrals::elliptic_pi_nseries(e, x, n, logx, cdir)?
+            {
                 return Ok(found);
             }
             if let Head::Function(f) = e.head() {

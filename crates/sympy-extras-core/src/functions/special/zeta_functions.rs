@@ -10,6 +10,7 @@
 //! leading terms. Not ported, as in Python: the polar arguments of
 //! polylog.
 
+use super::hyper::log2_size;
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, is_number, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
@@ -25,6 +26,22 @@ use crate::numbers::{denom, numer, Int, Rat};
 
 use super::gamma_numeric::{bernoulli, gamma as gamma_value, hurwitz_zeta};
 use super::lerch_numeric::{lerchphi_value, polylog_value};
+
+/// The largest index of a Bernoulli number or polynomial computed exactly when
+/// a function is built (`bernoulli(n)`, `bernoulli(n, x)`, `zeta(n)` at an even
+/// `n`, `zeta(-n, a)`, `harmonic(x, -n)`): `zeta(10**6)` computed
+/// `bernoulli(10**6)` for minutes before it was evaluated numerically
+/// (sympy/sympy#32168 EC23); beyond it the function stays, with its numerical
+/// value.
+pub const EXACT_BERNOULLI_LIMIT: i64 = 10_000;
+
+/// The largest number of terms of a harmonic number (`harmonic(n, m)`,
+/// `zeta(s, n)`, `polygamma` at the integers and at the rationals) and of
+/// factors of `gamma` at a half-integer computed exactly when a function is
+/// built: `gamma(10**20 + 1/2)` and `digamma(1/2 - 10**30)` never returned
+/// (sympy/sympy#32168 EC23); beyond it the function stays, with its numerical
+/// value.
+pub const EXACT_TERMS_LIMIT: i64 = 10_000;
 
 fn node(f: Function, args: Vec<Basic>) -> Basic {
     Basic::new(Head::Function(f), args)
@@ -196,7 +213,13 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
     }
     let a: Basic = given.cloned().unwrap_or_else(Basic::one);
     let n: Option<i64> = as_int(s);
-    if let Some(n) = n.filter(|n| *n <= 0) {
+    let unevaluated = || node(Function::Zeta, args.to_vec());
+    if s.as_rational().is_some() && yes(s, Predicate::integer) && yes(s, Predicate::nonpositive) {
+        // (the exact values up to the index EXACT_BERNOULLI_LIMIT: beyond, the function stays, sympy/sympy#32168
+        // EC23)
+        let Some(n) = n.filter(|n| *n > -EXACT_BERNOULLI_LIMIT) else {
+            return Ok(unevaluated());
+        };
         if a == Basic::one() && n < 0 {
             // B_(1 - n)(1) is the number
             let index: u64 = u64::try_from(1 - n).map_err(|_| huge())?;
@@ -204,14 +227,13 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
         }
         return div(&bernoulli_polynomial(1 - n, &a)?, &sub(s, &Basic::one())?);
     }
-    let unevaluated = || node(Function::Zeta, args.to_vec());
     if a == Basic::one() {
         if n.is_none() && yes(s, Predicate::even) && yes(s, Predicate::negative) {
             // a trivial zero given by its properties (-4*j with a positive integer j): the expansions
             // took zeta(-4*j) for the leading term of zeta(-4*j, 1 + x)
             return Ok(Basic::zero());
         }
-        if let Some(n) = n.filter(|n| n % 2 == 0) {
+        if let Some(n) = n.filter(|n| n % 2 == 0 && *n <= EXACT_BERNOULLI_LIMIT) {
             let index: u64 = u64::try_from(n).map_err(|_| huge())?;
             let f: Int = crate::functions::combinatorial::exact::factorial(index)?;
             let coefficient: Rat = -bernoulli_number(index)? / Rat::from(Int::from(2) * f);
@@ -222,7 +244,7 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
     }
     let k: Option<i64> = as_int(&a);
     if let (Some(n), Some(k)) = (n, k) {
-        if k > 0 {
+        if 0 < k && k <= EXACT_TERMS_LIMIT {
             let (terms, order) = (
                 u64::try_from(k - 1).map_err(|_| huge())?,
                 u64::try_from(n).map_err(|_| huge())?,
@@ -271,6 +293,12 @@ fn eta_eval(args: &[Basic]) -> PolyResult<Basic> {
         None => {
             if *s == one {
                 return log(&int(2));
+            }
+            if s.is_float() {
+                // (a float: evaluated numerically, not as (1 - 2**(1 - s))*zeta(s) in the arithmetic of floats, which
+                // cancels next to s = 1: dirichlet_eta(1.0000001) was wrong from the 9th digit, sympy/sympy#32168
+                // EC10)
+                return Ok(node(Function::DirichletEta, args.to_vec()));
             }
             let z: Basic = zeta(s, None)?;
             if !has_zeta(&z) {
@@ -740,10 +768,26 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
             if infinite_at(&values[0], &a) {
                 return None;
             }
+            if parts(&a).1 != Real::ZERO {
+                // (the corrections of the Euler-Maclaurin sum are taken to an absolute precision, and at a complex a of
+                // a large modulus the value is small: zeta(20, 20*I), sympy/sympy#32168 EC14: confirmed at twice the
+                // precision)
+                let small: f64 = -log2_size(&hurwitz_zeta(&values[0], &a, prec)?);
+                let extra: usize = if small.is_finite() { small.max(0.0) as usize } else { 0 };
+                return super::elliptic_integrals::confirmed(&|wp| hurwitz_zeta(&values[0], &a, wp), prec, extra);
+            }
             hurwitz_zeta(&values[0], &a, prec)
         }
         Function::DirichletEta => {
             let s: &Complex = &values[0];
+            // (next to s = 1 the poles cancel, and the digits of s - 1 with them: as many bits more)
+            let near: f64 = -log2_size(&(s - &c_int(1, wp)));
+            let near: usize = if near.is_finite() {
+                2 * near.max(0.0) as usize
+            } else {
+                0
+            };
+            let wp: usize = wp + near;
             let one: Complex = c_int(1, wp);
             let two_power: Complex = (&(&one - s) * &c_int(2, wp).ln()).exp();
             match values.get(1) {
@@ -754,7 +798,7 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
                         let (re, _) = parts(&l);
                         return Some(complex(re.with_precision(prec).value(), real_int(&Int::ZERO, prec)));
                     }
-                    let z: Complex = hurwitz_zeta(s, &one, prec + 20)?;
+                    let z: Complex = hurwitz_zeta(s, &one, prec + 20 + near)?;
                     let value: Complex = &(&one - &two_power) * &z;
                     let (re, im) = parts(&value);
                     Some(complex(
@@ -772,8 +816,13 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
                         let psi = |v: &Complex| super::gamma_numeric::polygamma(0, v, wp);
                         return Some(&(&c_int(2, wp).ln() - &psi(a)?) + &psi(&half)?);
                     }
-                    let value: Complex =
-                        &hurwitz_zeta(s, a, prec + 20)? - &(&two_power * &hurwitz_zeta(s, &half, prec + 20)?);
+                    // (the bits lost recorded for the evaluation to raise the precision)
+                    let pair: [Complex; 2] = [
+                        hurwitz_zeta(s, a, prec + 20 + near)?,
+                        -(&two_power * &hurwitz_zeta(s, &half, prec + 20 + near)?),
+                    ];
+                    let value: Complex = &pair[0] + &pair[1];
+                    crate::core::evalf::record_cancellation(&pair, &value, prec);
                     let (re, im) = parts(&value);
                     Some(complex(
                         re.with_precision(prec).value(),
@@ -1074,6 +1123,14 @@ pub fn zeta_leading_term_at_pole(
                 cdir,
             )?));
         }
+        if let Some(hurwitz) = zeta_symbolic_order_at_infinity(f, x, cdir)? {
+            return Ok(Some(crate::core::series::as_leading_term(
+                &hurwitz,
+                std::slice::from_ref(x),
+                logx,
+                cdir,
+            )?));
+        }
         if let Some(vanishing) = zeta_first_term_at_a_zero(f, x)? {
             return Ok(Some(crate::core::series::as_leading_term(
                 &vanishing,
@@ -1145,6 +1202,42 @@ fn zeta_at_infinity(f: &Basic, x: &Basic, n: i64, cdir: &Basic) -> PolyResult<Op
             add(&[s.clone(), int(2 * k)])?,
         ])?;
         k += 1;
+    }
+}
+
+/// The limit of `e` at `x = 0` from the side of `cdir`; `None` where it is
+/// refused.
+fn limit_on_the_side(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    let direction: &str = if yes(cdir, Predicate::negative) { "-" } else { "+" };
+    match crate::core::limits::limit(e, x, &int(0), direction) {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if expansion_refused(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `a**(1 - s)/(s - 1)`, the first term of DLMF 25.11.43, where `a` goes to an
+/// infinity off the negative axis and `s` (not 1) is not a rational number
+/// ([`zeta_at_infinity`] takes those); `None` otherwise (task AS1)
+/// (`Zeta._symbolic_order_at_infinity`).
+fn zeta_symbolic_order_at_infinity(f: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    if f.args().len() < 2 {
+        return Ok(None);
+    }
+    let (s, a) = (&f.args()[0], &f.args()[1]);
+    if s.as_rational().is_some()
+        || s.free_symbols().contains(x)
+        || !a.free_symbols().contains(x)
+        || yes(&sub(s, &int(1))?, Predicate::zero)
+    {
+        return Ok(None);
+    }
+    let Some(point) = limit_on_the_side(a, x, cdir)? else {
+        return Ok(None);
+    };
+    match crate::functions::asymptotic_rules::ray(&point)? {
+        Some(r) if r.compare((1, 1)) == Some(-1) => div(&pow(a, &sub(&int(1), s)?)?, &sub(s, &int(1))?).map(Some),
+        _ => Ok(None),
     }
 }
 
@@ -1425,6 +1518,11 @@ fn nseries_at_one(
         }
         return Err(not_implemented("no series at 1 for these parameters"));
     };
+    if matches!(w.head(), Head::Function(Function::Exp)) {
+        // (task AS1: mu = log(exp(e)) is e itself as e tends to 0; expanded as the logarithm of the series of the
+        // exponential, polylog(2, exp(I*x)).series(x, 0, 3) took minutes)
+        return crate::core::subs::subs(&expansion, &log(w)?, &w.args()[0]).map(Some);
+    }
     Ok(Some(expansion))
 }
 
@@ -1460,6 +1558,14 @@ pub fn leading_term_at_the_argument_one(
             }
             if lerch_vanishing_argument(z, s, a, x)? {
                 return Ok(Some(pow(a, &minus(s)?)?));
+            }
+            if a.free_symbols().contains(x) && !z.has(x) && !s.has(x) {
+                // (as a goes to oo: a**(-s)/(1 - z), the first term of the binomial series; task AS1)
+                let point: Basic = limit_on_the_side(a, x, cdir)?.unwrap_or_else(|| int(0));
+                if crate::functions::asymptotic_rules::lerch_at_infinity(z, s, a, &point, 1, x, logx)?.is_some() {
+                    let first: Basic = mul(&[pow(a, &minus(s)?)?, div(&int(1), &sub(&int(1), z)?)?])?;
+                    return crate::core::series::as_leading_term(&first, std::slice::from_ref(x), logx, cdir).map(Some);
+                }
             }
             Ok(None)
         }

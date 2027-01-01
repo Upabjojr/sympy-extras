@@ -963,6 +963,22 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
                     };
                 let at: Basic = crate::core::limits::limit(z, x, &Basic::zero(), d)?;
                 if crate::core::expr::is(&at, crate::core::assumptions::Predicate::finite) != Some(true) {
+                    // (for a positive integer order, the polynomial in log(-z) of the inversion formula; task AS1)
+                    let s0: &Basic = &f.args()[0];
+                    let expansion: Option<Basic> = if s0.has(x) {
+                        None
+                    } else {
+                        crate::functions::asymptotic_rules::polylog_at_infinity(s0, z, &at, 1, x)?
+                    };
+                    if let Some(expansion) = expansion {
+                        return crate::core::series::as_leading_term(
+                            &crate::core::order::remove_o(&expansion)?,
+                            std::slice::from_ref(x),
+                            logx,
+                            cdir,
+                        )
+                        .map(Some);
+                    }
                     return Err(crate::error::PolyError::NotImplemented(
                         "polylog has no leading term where its argument is infinite".to_string(),
                     ));

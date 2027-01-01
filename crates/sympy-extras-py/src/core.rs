@@ -2947,6 +2947,14 @@ fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) ->
     if floats {
         return with_floats(|| logic_call_inner(py, name, args));
     }
+    if name == "with_floats" {
+        // the call named by the first argument, its arguments with floats
+        let wanted: String = match args.first() {
+            Some(op) => op.str()?.to_str()?.to_string(),
+            None => return Err(pyo3::exceptions::PyValueError::new_err("the name of a call")),
+        };
+        return with_floats(|| logic_call_inner(py, &wanted, args[1..].to_vec()));
+    }
     if name == "unevaluated" {
         // the call named by the first argument inside `with evaluate(False):`
         let wanted: String = match args.first() {

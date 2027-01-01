@@ -72,7 +72,7 @@ pub fn elliptic_f(z: &Basic, m: &Basic) -> PolyResult<Basic> {
     elliptic(Function::EllipticF, &[z.clone(), m.clone()])
 }
 
-fn elliptic_e1(m: &Basic) -> PolyResult<Basic> {
+pub(crate) fn elliptic_e1(m: &Basic) -> PolyResult<Basic> {
     elliptic(Function::EllipticE, std::slice::from_ref(m))
 }
 
@@ -139,6 +139,22 @@ fn off_cut(m: &Basic) -> PolyResult<bool> {
         return Ok(is(&sub(m, &Basic::one())?, Predicate::positive) == Some(false));
     }
     Ok(first == Some(false))
+}
+
+/// `EllipticPi._eval_nseries` (not SymPy's, which has none: `elliptic_pi(1/3, 1
+/// - x)` at 0 was a PoleError): the complete integral as `m` tends to 1 and as
+/// `n` tends to `-oo` (`elliptic_asymptotics.rs`); `None` elsewhere.
+pub fn elliptic_pi_nseries(
+    e: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    if !e.is_function(Function::EllipticPi) || e.args().len() != 2 {
+        return Ok(None);
+    }
+    super::elliptic_asymptotics::elliptic_pi_series(&e.args()[0], &e.args()[1], x, n, logx, cdir)
 }
 
 /// The evaluating function of the elliptic integrals.
@@ -1120,9 +1136,66 @@ fn third_kind_value(n: &Complex, phi: Option<&Complex>, m: &Complex, wp: usize) 
     Some(&(&first + &second) + &period)
 }
 
+// WAVE29: owned by base (functions/confirmed.rs)
+/// The value of `compute(wp)` right to `prec` bits: evaluated at the working
+/// precision `prec` plus `extra` bits, then at twice the precision until two
+/// values agree, each part to the working precision relative to itself (a part
+/// below the rounding error of the modulus at the higher precision is taken for
+/// zero). `None` when no two values agree (`confirmed`).
+pub(super) fn confirmed(compute: &dyn Fn(usize) -> Option<Complex>, prec: usize, extra: usize) -> Option<Complex> {
+    use crate::integrals::quadrature::{log10_abs, log2_size};
+    /// The bits, under the precision of the evaluation, below which a part of a value, relative to its modulus, is
+    /// the rounding error of a part which is zero.
+    const NOISE: f64 = 16.0;
+    /// The most evaluations after the first.
+    const DOUBLINGS: usize = 5;
+    let size = |x: &Real| -> f64 { log10_abs(x) * std::f64::consts::LOG2_10 };
+    let cleaned = |z: &Complex, wp: usize| -> (Real, Real) {
+        let pair: (Real, Real) = parts(z);
+        let floor: f64 = log2_size(&pair) + NOISE - wp as f64;
+        let part = |x: Real| -> Real {
+            if size(&x) > floor {
+                x
+            } else {
+                zero_real(wp)
+            }
+        };
+        (part(pair.0), part(pair.1))
+    };
+    let agree = |x: &Real, y: &Real| -> bool { x == y || size(&(x - y)) <= size(y) - prec as f64 };
+    let mut wp: usize = prec + extra;
+    let mut previous: (Real, Real) = cleaned(&compute(wp)?, wp);
+    for _ in 0..DOUBLINGS {
+        wp *= 2;
+        let value: (Real, Real) = cleaned(&compute(wp)?, wp);
+        if agree(&previous.0, &value.0) && agree(&previous.1, &value.1) {
+            return Some(complex(
+                value.0.with_precision(prec).value(),
+                value.1.with_precision(prec).value(),
+            ));
+        }
+        previous = value;
+    }
+    None
+}
+
 /// The value (`numeric`).
 pub fn elliptic_value(f: Function, values: &[Complex], prec: usize) -> Option<Complex> {
     let wp: usize = prec + 40;
+    if matches!(f, Function::EllipticK | Function::EllipticE) && parts(values.last()?).1 != Real::ZERO {
+        // (confirmed at twice the precision: the finite difference of the value at a complex m next to 1 has no right
+        // digit, elliptic_e(1 + I/10**25) was 0.99999999867 + 3.2e-5*I for 1.0 - 1.48e-24*I; sympy/sympy#32168 EC13)
+        return confirmed(
+            &|p| match values {
+                [m] if f == Function::EllipticK => ellipk(m, p + 40),
+                [m] => ellipe(m, p + 40),
+                [z, m] => ellipe_incomplete(z, m, p + 40),
+                _ => None,
+            },
+            prec,
+            0,
+        );
+    }
     let value: Complex = match (f, values.len()) {
         (Function::EllipticK, _) => ellipk(&values[0], wp)?,
         (Function::EllipticE, 1) => ellipe(&values[0], wp)?,
