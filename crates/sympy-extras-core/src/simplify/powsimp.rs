@@ -315,11 +315,13 @@ fn denest_pow(eq: &Basic) -> PolyResult<Basic> {
         }
     }
     if is_log(&glogb) || !glogb.is_mul() {
-        let inner: Basic = if glogb.args().is_empty() {
-            glogb.clone()
-        } else {
-            glogb.args()[0].clone()
-        };
+        // only the argument of a logarithm is a base: SymPy also read the first term of a sum whose terms have
+        // no common factor, so that (exp(sqrt(2))*x**2)**y, with the logarithm sqrt(2) + log(x**2), became
+        // 2**(y/2) (sympy/sympy#32180 SW1)
+        if !is_log(&glogb) {
+            return Ok(eq);
+        }
+        let inner: Basic = glogb.args()[0].clone();
         if inner.is_pow() || is_exp(&inner) {
             let denested: Basic = denest_pow(&inner)?;
             let (db, de) = as_base_exp(&denested)?;
@@ -363,7 +365,11 @@ fn xreplace_transform(
     crate::core::function::rebuild_evaluated(e, args)
 }
 
-/// Powers of powers denested where valid (`powdenest`).
+/// Powers of powers denested where valid. With `force` the symbols are taken
+/// positive, and `(b**e1)**e2` is `b**(e1*e2)` only for an inner exponent `e1`
+/// which is then real: `sqrt(x**I)` stays, since for `x = 30` it is not
+/// `30**(I/2)` (SymPy denested it; see `docs/conventions.md`, "Complex
+/// exponents in `powdenest(force=True)`") (`powdenest`).
 pub fn powdenest(eq: &Basic, force: bool, polar: bool) -> PolyResult<Basic> {
     let _evaluating = crate::core::parameters::evaluating();
     let mut e: Basic = eq.clone();
@@ -376,6 +382,12 @@ pub fn powdenest(eq: &Basic, force: bool, polar: bool) -> PolyResult<Basic> {
                 ));
             }
             let (bb, be) = as_base_exp(b)?;
+            // (b**e1)**e2 is b**(e1*e2) for a positive b only when e1 is real, with the symbols taken positive as
+            // force says: SymPy denested sqrt(p**I) to p**(I/2), whose sign is wrong at p = 30 (sympy/sympy#32180
+            // SW3)
+            if !is_true(&posify(&be)?.0, Predicate::extended_real) {
+                return Ok((Some(false), Basic::new(Head::Pow, vec![b.clone(), ex.clone()])));
+            }
             denest(&bb, &mul2(&be, ex)?)
         }
         let mut reps: Vec<(Basic, Basic)> = Vec::new();

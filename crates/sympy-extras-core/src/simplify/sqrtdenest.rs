@@ -4,6 +4,13 @@
 //! `_sqrtdenest_rec`, the numeric and symbolic cases, the biquadratic
 //! case and the general `_denester`). Python's `SqrtdenestStopIteration`
 //! is `None` here.
+//!
+//! A product of square roots `b*sqrt(u)*sqrt(v)` is read as `b*sqrt(u*v)`
+//! only when the signs of `u` and `v` show that the two are the same number
+//! (`-b*sqrt(u*v)` for two negative radicands), and the numerical formula is
+//! applied to a symbolic radicand only when the signs it needs are known;
+//! otherwise the root stays (see `docs/conventions.md`, "Square roots of
+//! products and of symbols in `sqrtdenest`").
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head};
@@ -186,6 +193,53 @@ fn sorted_args(e: &Basic) -> Vec<Basic> {
     args
 }
 
+/// `1` when `sqrt(r**2)` is `r`, `-1` when it is `-r`, for `r` a product of
+/// `I`, factors of known sign and square roots (or their inverses) of numbers
+/// of known sign; `None` when undecided.
+///
+/// [`sqrt_match`] writes `b*r` as `b*sqrt(r**2)`: SymPy took the two for the
+/// same number, but `sqrt(-1 - sqrt(2))*sqrt(1 - sqrt(2))` is `-1`, not
+/// `sqrt(1) = 1`, and `sqrtdenest(sqrt(3 + 2*sqrt(-1 - sqrt(2))*sqrt(1 -
+/// sqrt(2))))`, which is 1, was `sqrt(5)` (sympy/sympy#32180 SR2). `r` is
+/// `|r|*I**q`; `sqrt(r**2)` is `r` for `q` 0 or 1 (mod 4), `-r` for 2 or 3
+/// (`_square_root_sign`).
+fn square_root_sign(r: &Basic) -> Option<Basic> {
+    let factors: Vec<Basic> = if r.is_mul() {
+        r.args().to_vec()
+    } else {
+        vec![r.clone()]
+    };
+    let is_i = |f: &Basic| matches!(f.head(), Head::ImaginaryUnit);
+    let half: Basic = Basic::half();
+    if factors.len() == 1 && (is_i(&factors[0]) || (factors[0].is_pow() && factors[0].args()[1] == half)) {
+        // a principal square root is its own sqrt(r**2), whatever the radicand
+        return Some(Basic::one());
+    }
+    let mut turns: usize = 0;
+    for f in &factors {
+        if is_i(f) {
+            turns += 1;
+        } else if is_sqrt(f) {
+            let base: &Basic = &f.args()[0];
+            if is_true(base, Predicate::extended_negative) {
+                // sqrt(-t) is I*sqrt(t), 1/sqrt(-t) is -I/sqrt(t)
+                turns += if f.args()[1] == half { 1 } else { 3 };
+            } else if !is_true(base, Predicate::extended_nonnegative) {
+                return None;
+            }
+        } else if is_true(f, Predicate::extended_negative) {
+            turns += 2;
+        } else if !is_true(f, Predicate::extended_nonnegative) {
+            return None;
+        }
+    }
+    Some(if turns % 4 < 2 {
+        Basic::one()
+    } else {
+        Basic::negative_one()
+    })
+}
+
 /// `[a, b, r]` with `p = a + b*sqrt(r)`, `r` the deepest radicand; empty
 /// without one (`_sqrt_match`).
 fn sqrt_match(p0: &Basic) -> PolyResult<Vec<Basic>> {
@@ -230,6 +284,9 @@ fn sqrt_match(p0: &Basic) -> PolyResult<Vec<Basic>> {
             b = crate::core::mul::raw_mul(bv);
             r = crate::core::mul::raw_mul(rv);
         }
+        let Some(flip) = square_root_sign(&r) else {
+            return Ok(vec![]);
+        };
         let mut a1: Vec<Basic> = Vec::new();
         let mut b1: Vec<Basic> = vec![b];
         for (xd, x1, _) in v {
@@ -249,11 +306,14 @@ fn sqrt_match(p0: &Basic) -> PolyResult<Vec<Basic>> {
                 a1.push(x1);
             }
         }
-        return Ok(vec![add(&a1)?, add(&b1)?, sq(&r)?]);
+        return Ok(vec![add(&a1)?, mul(&[flip, add(&b1)?])?, sq(&r)?]);
     }
     let (bc, rr) = as_coeff_mul(&p);
     if is_sqrt(&rr) {
-        return Ok(vec![Basic::zero(), bc, sq(&rr)?]);
+        let Some(flip) = square_root_sign(&rr) else {
+            return Ok(vec![]);
+        };
+        return Ok(vec![Basic::zero(), mul(&[flip, bc])?, sq(&rr)?]);
     }
     Ok(vec![])
 }
@@ -494,6 +554,12 @@ fn sqrt_numeric_denest(a: &Basic, b: &Basic, r: &Basic, d2: &Basic) -> PolyResul
         let sign = crate::functions::elementary::complexes::sign;
         let (mut s1, mut s2) = (sign(&s)?, sign(b)?);
         let minus_one: Basic = Basic::negative_one();
+        if !is_integer_class(&s1) || (s1 == minus_one && !is_integer_class(&s2)) {
+            // the formula needs the sign of a + d, and that of b when a + d is negative: SymPy kept sign(x + 2)
+            // unevaluated, so that the case of two negative signs could not be taken, and sqrt(x - sqrt(x**2 - 4))
+            // for a real x had the wrong sign for x < -2 (sympy/sympy#32180 SR3)
+            return Ok(None);
+        }
         if s1 == minus_one && s2 == minus_one {
             s1 = Basic::one();
             s2 = Basic::one();
@@ -657,6 +723,10 @@ fn denester_(nested: &[Basic], av0: &mut [Option<Basic>; 4], h: usize, max_depth
     let chosen: Vec<Basic> = (0..n).filter(|i| f[*i] == 1).map(|i| nested[i].clone()).collect();
     let p: Basic = mul(&chosen)?;
     let mut vm: Vec<Basic> = sqrt_match(&p)?;
+    if vm.is_empty() {
+        av0[1] = None;
+        return Ok((None, None));
+    }
     if let Some(first_one) = f.iter().position(|v| *v == 1) {
         if first_one < n - 1 && f[n - 1] == 1 {
             vm[0] = neg(&vm[0])?;
