@@ -29,8 +29,8 @@
 //! every order, and the limit stays unevaluated, never wrong.
 //!
 //! The helpers are the heads [`Function::LerchTail`],
-//! [`Function::UpperGammaTail`] and [`Function::StruveTail`]
-//! (`TractableHelper`): they vary as a power of their arguments where they
+//! [`Function::UpperGammaTail`], [`Function::StruveTail`] and
+//! [`Function::ConfluentTail`] (`TractableHelper`): they vary as a power of their arguments where they
 //! go, and are written back by [`rewrite_intractable`] once the limit is
 //! found.
 //!
@@ -105,7 +105,10 @@ fn order(e: &Basic, x: &Basic) -> R {
 /// Whether the head is one of the helpers of this module
 /// (`TractableHelper`).
 pub fn is_tractable_helper(f: Function) -> bool {
-    matches!(f, Function::LerchTail | Function::UpperGammaTail | Function::StruveTail)
+    matches!(
+        f,
+        Function::LerchTail | Function::UpperGammaTail | Function::StruveTail | Function::ConfluentTail
+    )
 }
 
 /// A helper of the arguments `args`, evaluated (`apply`): the node, except
@@ -143,10 +146,55 @@ pub fn struve_tail(modified: i64, nu: &Basic, z: &Basic) -> R {
     helper(Function::StruveTail, &[int(modified), nu.clone(), z.clone()])
 }
 
+/// `_confluenttail(kind, a, b, z)`, evaluated (`confluent_tail`): the
+/// power-like factors of functions which are an exponential times a power
+/// series in `1/z` as a real `z` goes to `oo` (`ConfluentTail`):
+///
+/// * `kind = 0`: `exp(z/2)*whitw(a, b, z) ~
+///   z**a*sum((1/2 + b - a)_j*(1/2 - b - a)_j*(-z)**(-j)/j!)` (DLMF 13.19.3);
+/// * `kind = 1`: `exp(z**2/4)*pcfd(a, z) ~
+///   z**a*sum((-1)**j*(-a)_(2j)/(j!*(2*z**2)**j))` (DLMF 12.9.1), `b = 0`;
+/// * `kind = 2`, `3`: `exp(-+I*z)*hankel1(a, z)`, `exp(+-I*z)*hankel2(a, z) ~
+///   sqrt(2/(pi*z))*exp(-+I*(a*pi/2 + pi/4))*sum((+-I)**j*a_j(a)*z**(-j))`
+///   (DLMF 10.17.5, 10.17.6), `b = 0`.
+pub fn confluent_tail(kind: i64, a: &Basic, b: &Basic, z: &Basic) -> R {
+    helper(Function::ConfluentTail, &[int(kind), a.clone(), b.clone(), z.clone()])
+}
+
+/// The first argument of `_confluenttail`, -1 when it is no integer.
+fn confluent_kind(kind: &Basic) -> i64 {
+    if !is_integer_class(kind) {
+        return -1;
+    }
+    kind.as_rational()
+        .and_then(|q| i64::try_from(&numer(q)).ok())
+        .unwrap_or(-1)
+}
+
+/// Hankel's `a_k(nu) = prod(4*nu**2 - (2*j - 1)**2, j <= k)/(k!*8**k)` (DLMF
+/// 10.17.1).
+// WAVE29: owned by special (functions/special/bessel_asymptotics.rs: pub fn hankel_coefficient(nu: &Basic, k: i64) -> PolyResult<Basic>)
+pub(crate) fn hankel_coefficient(nu: &Basic, k: i64) -> R {
+    let four_nu2: Basic = mul(&[int(4), pow(nu, &int(2))?])?;
+    let mut factors: Vec<Basic> = Vec::new();
+    for j in 1..=k {
+        factors.push(sub(&four_nu2, &int((2 * j - 1) * (2 * j - 1)))?);
+    }
+    let factorial: Basic = crate::functions::combinatorial::factorials::factorial(&int(k))?;
+    let denominator: Basic = mul(&[factorial, pow(&int(8), &int(k))?])?;
+    crate::core::mul::div(&mul(&factors)?, &denominator)
+}
+
+/// `sympy_extras.functions.hankel1` or `hankel2` of `(nu, z)`, evaluated.
+fn hankel(f: Function, nu: &Basic, z: &Basic) -> R {
+    crate::functions::special::bessel::bessel(f, &[nu.clone(), z.clone()])
+}
+
 /// The helper `f` of the arguments `args` in the functions it stands for
 /// (`rewrite_intractable`): `b**s*lerchphi(z, s, b)`, `z**(1 -
 /// a)*exp(z)*uppergamma(a, z)`, `struveh(nu, z) - bessely(nu, z)` or
-/// `struvel(nu, z) - besseli(nu, z)`; `None` for another head.
+/// `struvel(nu, z) - besseli(nu, z)`, the function times its exponential
+/// ([`confluent_tail`]); `None` for another head.
 pub fn rewrite_intractable(f: Function, args: &[Basic]) -> OptR {
     Ok(Some(match (f, args) {
         (Function::LerchTail, [z, s, b]) => mul(&[pow(b, s)?, lerchphi(z, s, b)?])?,
@@ -160,6 +208,24 @@ pub fn rewrite_intractable(f: Function, args: &[Basic]) -> OptR {
                 add(&[struveh(nu, z)?, neg(&bessely(nu, z)?)?])?
             }
         }
+        (Function::ConfluentTail, [kind, a, b, z]) => match confluent_kind(kind) {
+            0 => mul(&[
+                exp(&crate::core::mul::div(z, &int(2))?)?,
+                crate::functions::special::whittaker::whitw(a, b, z)?,
+            ])?,
+            1 => mul(&[
+                exp(&crate::core::mul::div(&pow(z, &int(2))?, &int(4))?)?,
+                crate::functions::special::parabolic_cylinder::pcfd(a, z)?,
+            ])?,
+            2 => mul(&[
+                exp(&mul(&[Basic::negative_one(), Basic::imaginary_unit(), z.clone()])?)?,
+                hankel(Function::Hankel1, a, z)?,
+            ])?,
+            _ => mul(&[
+                exp(&mul(&[Basic::imaginary_unit(), z.clone()])?)?,
+                hankel(Function::Hankel2, a, z)?,
+            ])?,
+        },
         _ => return Ok(None),
     }))
 }
@@ -188,9 +254,62 @@ fn to_infinity(e: &Basic, x: &Basic) -> PolyResult<bool> {
     Ok(is_infinity(&limit_at_zero(&args[place], x)?))
 }
 
-/// The first `n` terms of the asymptotic series of `_uppergammas` and
-/// `_struvetail` in `1/z` (`asymptotic_terms`).
+/// The first `n` terms of the series of `_confluenttail`
+/// (`ConfluentTail.asymptotic_terms`).
+fn confluent_terms(kind: i64, a: &Basic, b: &Basic, z: &Basic, n: i64) -> PolyResult<Vec<Basic>> {
+    use crate::functions::combinatorial::factorials::{factorial, rf};
+    let half: Basic = Basic::half();
+    let minus: Basic = Basic::negative_one();
+    let mut terms: Vec<Basic> = Vec::new();
+    for j in 0..n {
+        let sign: Basic = int(if j % 2 == 0 { 1 } else { -1 });
+        if kind == 0 {
+            let c: Basic = mul(&[
+                rf(&add(&[half.clone(), b.clone(), neg(a)?])?, &int(j))?,
+                rf(&add(&[half.clone(), neg(b)?, neg(a)?])?, &int(j))?,
+            ])?;
+            terms.push(mul(&[
+                c,
+                crate::core::mul::div(&sign, &factorial(&int(j))?)?,
+                pow(z, &add(&[a.clone(), int(-j)])?)?,
+            ])?);
+        } else if kind == 1 {
+            let c: Basic = rf(&neg(a)?, &int(2 * j))?;
+            let denominator: Basic = mul(&[factorial(&int(j))?, pow(&int(2), &int(j))?])?;
+            terms.push(mul(&[
+                c,
+                crate::core::mul::div(&sign, &denominator)?,
+                pow(z, &add(&[a.clone(), int(-2 * j)])?)?,
+            ])?);
+        } else {
+            let side: i64 = if kind == 2 { 1 } else { -1 };
+            let quarter: Basic = Basic::rational(crate::numbers::Int::from(1), crate::numbers::Int::from(4))?;
+            let phase: Basic = exp(&mul(&[
+                int(-side),
+                Basic::imaginary_unit(),
+                add(&[
+                    mul(&[a.clone(), Basic::pi(), half.clone()])?,
+                    mul(&[Basic::pi(), quarter])?,
+                ])?,
+            ])?)?;
+            terms.push(mul(&[
+                pow(&crate::core::mul::div(&int(2), &Basic::pi())?, &half)?,
+                phase,
+                pow(&mul(&[int(side), Basic::imaginary_unit()])?, &int(j))?,
+                hankel_coefficient(a, j)?,
+                pow(z, &add(&[mul(&[minus.clone(), half.clone()])?, int(-j)])?)?,
+            ])?);
+        }
+    }
+    Ok(terms)
+}
+
+/// The first `n` terms of the asymptotic series of `_uppergammas`,
+/// `_struvetail` and `_confluenttail` in `1/z` (`asymptotic_terms`).
 fn asymptotic_terms(e: &Basic, z: &Basic, n: i64) -> PolyResult<Vec<Basic>> {
+    if e.is_function(Function::ConfluentTail) {
+        return confluent_terms(confluent_kind(&e.args()[0]), &e.args()[1], &e.args()[2], z, n);
+    }
     let mut terms: Vec<Basic> = Vec::new();
     if e.is_function(Function::UpperGammaTail) {
         let a: &Basic = &e.args()[0];
@@ -229,6 +348,14 @@ fn asymptotic_terms(e: &Basic, z: &Basic, n: i64) -> PolyResult<Vec<Basic>> {
 fn remainder(e: &Basic, z: &Basic, n: i64) -> R {
     if e.is_function(Function::UpperGammaTail) {
         return pow(z, &int(-n));
+    }
+    if e.is_function(Function::ConfluentTail) {
+        let a: &Basic = &e.args()[1];
+        return match confluent_kind(&e.args()[0]) {
+            0 => pow(z, &add(&[a.clone(), int(-n)])?),
+            1 => pow(z, &add(&[a.clone(), int(-2 * n)])?),
+            _ => pow(z, &add(&[neg(&Basic::half())?, int(-n)])?),
+        };
     }
     pow(z, &add(&[e.args()[1].clone(), int(-2 * n - 1)])?)
 }
@@ -307,12 +434,23 @@ pub fn helper_fdiff(e: &Basic, argindex: usize) -> R {
 
 /// The value of a helper at the values of its arguments (`numeric`).
 ///
-/// `_AtInfinity.numeric` raises `TypeError` in Python for real values
-/// (`Float` of an `mpf`), and has no value for the others: there is none
-/// here either.
+/// The helpers in `1/z` have a value for real arguments only, that of the
+/// functions which they stand for, the arguments taken as floats (`Float` of
+/// an mpf raised `TypeError`: the exact binary value instead, which `Float`
+/// rounds to 53 bits; series round, task GR).
 pub fn helper_value(e: &Basic, values: &[Complex], prec: usize) -> Option<Complex> {
     if !e.is_function(Function::LerchTail) {
-        return None;
+        let f: Function = function(e)?;
+        let mut args: Vec<Basic> = Vec::new();
+        for v in values {
+            let (re, im) = crate::core::evalf::parts(v);
+            if !crate::core::evalf::real_to_fraction(&im).ok()?.is_zero() {
+                return None;
+            }
+            args.push(Basic::float(&crate::core::evalf::real_to_fraction(&re).ok()?, 53));
+        }
+        let rewritten: Basic = rewrite_intractable(f, &args).ok()??;
+        return crate::core::evalf::numeric_value(&rewritten, prec);
     }
     let (z, s, b) = (&values[0], &values[1], &values[2]);
     let tail: Complex = zeta_value(Function::LerchPhi, &[z.clone(), s.clone(), b.clone()], prec)?;
@@ -574,14 +712,57 @@ fn polylog_inversion_form(f: Function, args: &[Basic], limitvar: &Basic) -> OptR
     Ok(Some(add(&[head, mul(&[int(sign), polylog(s, &pow(z, &minus)?)?])?])?))
 }
 
+/// `whitw(k, m, z) = exp(-z/2)*_confluenttail(0, k, m, z)`, `pcfd(nu, z) =
+/// exp(-z**2/4)*_confluenttail(1, nu, 0, z)`, `hankel1(nu, z) =
+/// exp(I*z)*_confluenttail(2, nu, 0, z)`, `hankel2(nu, z) =
+/// exp(-I*z)*_confluenttail(3, nu, 0, z)` at a real argument going to `oo`,
+/// the parameters fixed; `None` elsewhere (`_confluent_form`).
+fn confluent_form(f: Function, args: &[Basic], limitvar: &Basic) -> OptR {
+    if !matches!(
+        f,
+        Function::WhittakerW | Function::ParabolicCylinderD | Function::Hankel1 | Function::Hankel2
+    ) {
+        return Ok(None);
+    }
+    let Some((z, parameters)) = args.split_last() else {
+        return Ok(None);
+    };
+    if parameters.iter().any(|a| a.has(limitvar))
+        || !is_true(z, Predicate::extended_real)
+        || !argument_to_plus_infinity(z, limitvar)?
+    {
+        return Ok(None);
+    }
+    let minus: Basic = Basic::negative_one();
+    let zero: Basic = Basic::zero();
+    let imaginary: Basic = Basic::imaginary_unit();
+    let (exponent, tail): (Basic, Basic) = match f {
+        Function::WhittakerW => (
+            mul(&[neg(&Basic::half())?, z.clone()])?,
+            confluent_tail(0, &args[0], &args[1], z)?,
+        ),
+        Function::ParabolicCylinderD => (
+            mul(&[crate::core::mul::div(&minus, &int(4))?, pow(z, &int(2))?])?,
+            confluent_tail(1, &args[0], &zero, z)?,
+        ),
+        Function::Hankel1 => (mul(&[imaginary, z.clone()])?, confluent_tail(2, &args[0], &zero, z)?),
+        _ => (
+            mul(&[minus, imaginary, z.clone()])?,
+            confluent_tail(3, &args[0], &zero, z)?,
+        ),
+    };
+    Ok(Some(mul(&[exp(&exponent)?, tail])?))
+}
+
 /// The rules at an argument going to an infinity, in the order they are
 /// tried.
-const RULES: [fn(Function, &[Basic], &Basic) -> OptR; 5] = [
+const RULES: [fn(Function, &[Basic], &Basic) -> OptR; 6] = [
     incomplete_gamma_form,
     hyperbolic_integral_form,
     struve_form,
     real_part_form,
     polylog_inversion_form,
+    confluent_form,
 ];
 
 /// The tractable form of `e` (its arguments `args` already rewritten) as the
@@ -659,6 +840,13 @@ mod tests {
         assert!(!is_true(&terms[0], Predicate::zero));
         assert_eq!(terms[1], Basic::zero());
         assert_eq!(terms[2], Basic::zero());
+    }
+
+    #[test]
+    fn hankel_coefficients_of_half_integers_end() {
+        // a_1(nu) = (4*nu**2 - 1)/8, which vanishes at nu = 1/2
+        assert_eq!(hankel_coefficient(&Basic::zero(), 0).expect("a number"), Basic::one());
+        assert_eq!(hankel_coefficient(&Basic::half(), 1).expect("a number"), Basic::zero());
     }
 
     #[test]
