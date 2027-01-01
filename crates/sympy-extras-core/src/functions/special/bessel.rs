@@ -934,7 +934,7 @@ pub fn jn_zeros(n: i64, k: i64, dps: i64) -> PolyResult<Vec<Basic>> {
 
 /// `p*jn(n, z) + q*yn(n, z)` by sines and cosines (DLMF 10.49, the
 /// recurrence 10.51.1) (`_spherical_by_waves`).
-fn spherical_by_waves(n: i64, z: &Basic, p: &Basic, q: &Basic) -> PolyResult<Basic> {
+pub(crate) fn spherical_by_waves(n: i64, z: &Basic, p: &Basic, q: &Basic) -> PolyResult<Basic> {
     use crate::core::mul::div;
     use crate::functions::elementary::trigonometric::{cos, sin};
     let combined = |j: Basic, y: Basic| add(&[mul(&[p.clone(), j])?, mul(&[q.clone(), y])?]);

@@ -72,7 +72,7 @@ pub fn elliptic_f(z: &Basic, m: &Basic) -> PolyResult<Basic> {
     elliptic(Function::EllipticF, &[z.clone(), m.clone()])
 }
 
-fn elliptic_e1(m: &Basic) -> PolyResult<Basic> {
+pub(crate) fn elliptic_e1(m: &Basic) -> PolyResult<Basic> {
     elliptic(Function::EllipticE, std::slice::from_ref(m))
 }
 
