@@ -132,6 +132,22 @@ remove public functions. Breaking changes are listed here when they happen.
   the unions, intersections and complements with them too (TF9).
 - Behaviour decisions in `docs/conventions.md` ("Ranges and the sets of
   integers (SymPy #32183, group B)").
+### Fixed (SymPy #32185, group A)
+
+- `AlgebraicField.convert` from another number field identified generators
+  with the same expression: the generator `t` of `QQ[t]/(t**2 - 3)`
+  converted to the generator of `QQ[t]/(t**2 - 2)`, whose square is 2
+  (the bug of SymPy's `FiniteExtension.unify`, GA3). An element of another
+  field is now mapped through the image of that field's generator, which
+  must be a root of its minimal polynomial (new method
+  `AlgebraicField.from_field`); `ValueError` otherwise. Rationals convert
+  from every field (see "Number fields with the same symbol as generator"
+  in `docs/conventions.md`).
+- The SymPy faces `ideals_sympy.Ideal` and `groebnerwalk_sympy.groebner_walk`
+  raised `ValueError: the minimal polynomial must be monic` over a SymPy
+  number field whose generator is not an algebraic integer
+  (`QQ.algebraic_field(sqrt(5)/3)`, modulus `9*x**2 - 5`, NF3): the modulus
+  is now made monic, as `puiseux_sympy` did.
 
 ### Fixed (known bugs, batch 38)
 
