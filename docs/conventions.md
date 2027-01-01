@@ -94,6 +94,10 @@ function (see AGENTS.md).
 | [`evalf` of a number with no bit left](#evalf-of-a-number-with-no-bit-left) | `0.0` (SymPy: a float `0.e-N` without digits, or the rounding error) | ask for more digits |
 | [Series of undefined functions](#series-of-undefined-functions) | taken as analytic | none |
 | [The derivative of a `Piecewise` at a point](#the-derivative-of-a-piecewise-at-a-point) | the derivative of the function there | none |
+| [The series of a `Piecewise`](#the-series-of-a-piecewise) | the branch next to the point; a `Piecewise` of series under conditions on the parameters | none |
+| [The derivative of an integral of a `Piecewise`](#the-derivative-of-an-integral-of-a-piecewise) | the jumps which move with the variable as `DiracDelta` terms; the mean of both sides at a moving end | `Integral(f.diff(y), ...)` by hand |
+| [Integrals of a `Piecewise` whose conditions move with a parameter](#integrals-of-a-piecewise-whose-conditions-move-with-a-parameter) | the cells of the cylindrical decomposition, or unevaluated | `integrate_by_ranges` |
+| [Equations with a `Piecewise` of the unknown](#equations-with-a-piecewise-of-the-unknown) | branch by branch; a root under a condition on the parameters as a case; `None` for a branch zero on an interval | `solveset` |
 | [Polynomials in `f(x)` or `x + 1`](#polynomials-in-a-function) | the generator is a variable | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
 | [The Hurwitz zeta at `a = 0, -1, ...`](#the-hurwitz-zeta-at-nonpositive-integers) | the limit from the right in `a` | none |
@@ -9819,5 +9823,119 @@ the values of the symbols, as everywhere for generic answers.
 -10000000.016365788750999*2.0**n + 10000000.016365788750999*2.0000000999999998363421**n
 >>> matrix_power(M, n).subs(n, 5)[0, 1], matrix_power(M, 5)[0, 1]
 (80.000008000000386587658, 80.0000080000004)
+
+```
+
+## `Piecewise` in calculus and solving (SymPy #32181, group B)
+
+### The series of a `Piecewise`
+
+The series of an expression with a `Piecewise` at a point is that of the
+branch which holds next to the point on the side of the expansion: each
+condition is decided from the leading term of its part in `x` (`x < y`
+holds next to `0+` for `y > 0`, and fails at `y = 0`). When the branch
+depends on the parameters, the series is the `Piecewise` of the series of
+the branches under conditions free of `x`; a condition which is not
+decided stays as it is, the `Piecewise` brought to the top first. SymPy
+returns the `Piecewise` of the series of the branches, which the series of
+a product, a power or a function reads as one term and cuts to its leading
+term: the series of `Piecewise((exp(x), x < 1), (cos(x), True))*sin(x)` was
+`x + O(x**3)` (sympy/sympy#32181 PI2). There is no other behaviour: the
+series of each branch is `branch.series(...)`.
+
+```python
+>>> from sympy_extras.core import symbols, lt, true
+>>> from sympy_extras.functions import piecewise, exp, cos, sin
+>>> x, y = symbols('x y', real=True)
+>>> (piecewise((exp(x), lt(x, 1)), (cos(x), true))*sin(x)).series(x, 0, 3)
+x + x**2 + O(x**3)
+>>> (piecewise((exp(x), lt(x, y)), (cos(x), true))*sin(x)).series(x, 0, 3)
+Piecewise((x + x**2 + O(x**3), y > 0), (x + O(x**3), True))
+>>> (piecewise((exp(x), lt(x*y, 0)), (cos(x), true))*sin(x)).series(x, 0, 3)
+Piecewise((x + x**2 + O(x**3), x*y < 0), (x + O(x**3), True))
+
+```
+
+### The derivative of an integral of a `Piecewise`
+
+`Integral(f, (x, a, b)).diff(y)` differentiates under the integral sign
+and adds the jumps of the `Piecewise` of `f` at points which move with `y`,
+as `DiracDelta` terms (`jump_part`): the derivative is that of the value of
+the integral, where it exists. An end of the range which moves with `y`
+takes the mean of the integrand on both sides of the end, a jump which sits
+there counting for half in the `DiracDelta` (`Heaviside(0) = 1/2`). A
+condition which is not a combination of relations polynomial in `x` leaves
+the derivative unevaluated. SymPy holds the conditions constant, and the
+derivative of `Integral(Piecewise((x*y, x < y), (0, True)), (x, 0, 2))`
+was `y**2/2` for `0 < y < 2` instead of `3*y**2/2` (sympy/sympy#32181
+PI4). The derivative almost everywhere under the integral sign is
+`Integral(f.diff(y), (x, a, b))`, written by hand.
+
+```python
+>>> from sympy_extras.core import symbols, lt, true, Integer
+>>> from sympy_extras.functions import piecewise
+>>> from sympy_extras.integrals.integral import Integral
+>>> x, y = symbols('x y', real=True)
+>>> i = Integral(piecewise((x*y, lt(x, y)), (Integer(0), true)), x, Integer(0), Integer(2))
+>>> i.diff(y)
+Integral(x*y*DiracDelta(-x + y), (x, 0, 2)) + Integral(Piecewise((x, x < y), (0, True)), (x, 0, 2))
+>>> i.diff(y).doit()
+y**2*(-Heaviside(-y) + Heaviside(2 - y)) + Piecewise((y**2/2, (y >= 0) & (y <= 2)), (2, y > 2), (0, True))
+>>> Integral(piecewise((Integer(1), lt(x, y)), (Integer(0), true)), x, Integer(0), y).diff(y)
+Integral(DiracDelta(-x + y), (x, 0, y)) + 1/2
+
+```
+
+### Integrals of a `Piecewise` whose conditions move with a parameter
+
+A definite integral of a `Piecewise` whose conditions put `x` against the
+parameters at points which are not found (`x**2 + y**2 <= 1` has points
+for `|y| <= 1` only) is computed branch by branch on the cells of the
+cylindrical decomposition (`integrate_by_ranges`, the parameters first),
+which gives the cases of the parameters, or left unevaluated; it never goes
+to the methods on the whole range, which read the integrand as one
+analytic function of the parameters (creative telescoping gave `0` for the
+chord of the unit disc, sympy/sympy#32181 PI5, sympy/sympy#12631 and
+sympy/sympy#27358). The numeric check of the value cuts the range at the
+points of the conditions. The other route is
+`sympy_extras.integrals.regions.integrate_by_ranges` with the condition
+written out.
+
+```python
+>>> from sympy_extras.core import symbols, le, true, Integer
+>>> from sympy_extras.functions import piecewise
+>>> x, y = symbols('x y', real=True)
+>>> disc = piecewise((Integer(1), le(x**2 + y**2, 1)), (Integer(0), true))
+>>> disc.integrate((x, -2, 2))
+Piecewise((0, Abs(y) >= 1), (2*sqrt(1 - y**2), True))
+>>> disc.integrate((x, -2, 2), (y, -2, 2))
+pi
+
+```
+
+### Equations with a `Piecewise` of the unknown
+
+`solve_equation` solves an equation with a `Piecewise` of the unknown
+branch by branch, as SymPy's `solve`: the roots of each branch which lie in
+its region (its condition, and none of the conditions before it). A root
+whose region depends on the parameters is the case `Piecewise((root,
+region), (nan, True))`, as for other conditional roots; a branch which
+vanishes on an interval gives `None` (no finite list of roots), and
+`solveset` gives the set. The `Piecewise` was a node without roots before,
+and a system with such an equation had no solution; SymPy's `nonlinsolve`
+drops the equation from the system (sympy/sympy#32181 PI6, a case of SN1
+of sympy/sympy#32176).
+
+```python
+>>> from sympy_extras.core import symbols, gt, true, Integer
+>>> from sympy_extras.functions import piecewise
+>>> from sympy_extras.solvers.solvers import solve_equation
+>>> x, a = symbols('x a', real=True)
+>>> solve_equation(piecewise((x, gt(x, 0)), (-x, true)) - 1, x)
+[-1, 1]
+>>> solve_equation(piecewise((x - 1, gt(x, 0)), (x - a, true)), x)
+[1, Piecewise((a, a <= 0), (nan, True))]
+>>> solve_equation(piecewise((Integer(0), gt(x, 0)), (x - 1, true)), x) is None
+True
 
 ```

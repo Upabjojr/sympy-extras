@@ -7,6 +7,12 @@ numbers, the principal branches of the inverse functions), or ``None``
 when no method applies. The steps of SymPy's ``_solve`` are kept:
 
 * a product is solved factor by factor;
+* an ``f`` with a ``Piecewise`` of ``x`` is solved branch by branch
+  (:func:`_piecewise_roots`, SymPy's branch of ``_solve``): the roots of
+  each expression where its condition holds and no earlier one does, a
+  root whose region depends on the parameters as the case
+  ``Piecewise((root, region), (nan, True))``; a branch which vanishes on
+  an interval gives ``None`` (no list holds its roots);
 * the numerator of ``f`` is a polynomial in ``x``: its roots
   (:func:`~sympy_extras.polys.polyroots.roots`, the formulas over ``EX`` of
   :func:`~sympy_extras.polys.polyroots.ex_roots`, the complex roots of
@@ -1168,6 +1174,73 @@ def _simplified(v: Expr) -> Expr:
     return found if found is not None else v
 
 
+def _has_piecewise_of(f: Expr, x: Symbol) -> bool:
+    """Whether ``f`` has a ``Piecewise`` in which ``x`` occurs."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    return any(isinstance(node, Piecewise) and x in node.free_symbols for node in preorder_traversal(f))
+
+
+# PORTED FROM SYMPY: sympy/solvers/solvers.py:_solve (the branch of a Piecewise)
+def _piecewise_roots(f: Expr, x: Symbol, depth: int, keep: bool) -> Optional[list[Expr]]:
+    """The roots of ``f = 0`` for an ``f`` with a ``Piecewise`` of ``x``,
+    branch by branch, as SymPy's ``_solve`` has them: the roots of the
+    expression of each branch where its condition holds and none before
+    it does. A root is kept where that region holds at it, dropped where
+    it fails, and a root whose region depends on the parameters is the
+    case ``Piecewise((root, region), (nan, True))``; ``nan`` branches have
+    no root. ``None`` when a branch is not solved, or vanishes on its
+    region (a whole interval of roots, which a list does not hold).
+
+    (The bug, sympy/sympy#32181 PI6: the ``Piecewise`` was a node which is
+    not inverted, and ``Piecewise((x, x < 0), (x**2, True)) - 1`` had no
+    root, so that every system with such an equation had no solution.)"""
+    from sympy_extras.core.logic import not_
+    from sympy_extras.core.numbers import NaN, nan
+    from sympy_extras.core.relational import Eq
+    from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise, piecewise_fold
+    folded = piecewise_fold(f)
+    if not isinstance(folded, Piecewise):
+        return None
+    result: list[Expr] = []
+    earlier: list[Boolean] = []
+    for pair in folded.args:
+        if not isinstance(pair, ExprCondPair):
+            return None
+        expr, cond = pair.expr, pair.cond
+        region = and_(cond, *[not_(c) for c in earlier])
+        earlier.append(cond)
+        if isinstance(region, BooleanFalse) or isinstance(expr, NaN):
+            continue
+        if _has_piecewise_of(expr, x):
+            return None
+        roots: Optional[list[Expr]]
+        if not expr.has(x):
+            zero = vanishes(expr)
+            if zero is None:
+                return None
+            if not zero:
+                continue
+            # a branch which is zero: its whole region, unless that is a point
+            if not isinstance(region, Eq):
+                return None
+            roots = _solve(_expr(add(region.lhs, mul(Integer(-1), region.rhs))), x, depth + 1, keep)
+        else:
+            roots = _solve(expr, x, depth + 1, keep)
+        if roots is None:
+            return None
+        for v in roots:
+            try:
+                holds = region.subs(x, v)
+            except (TypeError, ValueError, ZeroDivisionError):
+                # (a comparison of a root which is not real: the branch does not hold there)
+                continue
+            if not isinstance(holds, Boolean) or isinstance(holds, BooleanFalse):
+                continue
+            result.append(v if isinstance(holds, BooleanTrue) else Piecewise((v, holds), (nan, true)))
+    return _distinct(result)
+
+
 def _solve(f: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[Expr]]:
     """The solutions of ``f = 0`` (``None``: no method), unchecked except
     for the denominators. With ``keep``, a candidate with parameters is
@@ -1181,6 +1254,8 @@ def _solve(f: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[
         return []
     if f == x:
         return [_ZERO]
+    if _has_piecewise_of(f, x):
+        return _piecewise_roots(f, x, depth, keep)
     if isinstance(f, Mul):
         found: list[Expr] = []
         for m in f.args:

@@ -50,7 +50,7 @@ from sympy_extras.core.function import Subs
 from sympy_extras.core.numbers import Integer
 from sympy_extras.core.symbol import Dummy, Symbol
 
-__all__ = ['Integral', 'is_unevaluated']
+__all__ = ['Integral', 'is_unevaluated', 'jump_part']
 
 
 class Integral(Expr):
@@ -219,24 +219,44 @@ class Integral(Expr):
         return Integral(moved if new == u else moved*new.diff(u), u)
 
     def _eval_derivative_node(self, s: Symbol) -> Optional[Expr]:
+        """Differentiation under the integral sign (Leibniz's rule), with
+        the jumps of a ``Piecewise`` of the integrand at points which move
+        with ``s`` (:func:`jump_part`, ``DiracDelta`` terms); ``None``,
+        the unevaluated derivative, when such a jump is not handled."""
+        jump: Expr = Integer(0)
+        if s != self._variable and s in self._function.free_symbols:
+            found = jump_part(self._function, self._variable, s)
+            if found is None:
+                return None
+            jump = found
         if self._bounds is None:
             if s == self._variable:
                 return self._function
             if s not in self._function.free_symbols:
                 return Integer(0)
             # under the integral sign, as SymPy's Integral._eval_derivative
-            return Integral(self._function.diff(s), self._variable)
+            under = Integral(self._function.diff(s), self._variable)
+            return under if jump == 0 else under + Integral(jump, self._variable)
         if s not in self.free_symbols:
             return Integer(0)
         # Leibniz's rule
         lower, upper = self._bounds
         result: Expr = Integer(0)
         if s in self._function.free_symbols and s != self._variable:
-            result = Integral(self._function.diff(s), self._variable, lower, upper)
-        if s in upper.free_symbols:
-            result = result + self._function.subs(self._variable, upper) * upper.diff(s)
-        if s in lower.free_symbols:
-            result = result - self._function.subs(self._variable, lower) * lower.diff(s)
+            for part in (self._function.diff(s), jump):
+                if part != 0:
+                    result = result + Integral(part, self._variable, lower, upper)
+        for end, sign in ((upper, 1), (lower, -1)):
+            if s not in end.free_symbols:
+                continue
+            # with a jump, the mean of the values on both sides of the end, where the jump may sit: its
+            # DiracDelta counts for half there (Heaviside(0) = 1/2), and the derivative of the integral of
+            # Piecewise((1, x < y), (0, True)) over (0, y) came out 1/2 with the value at the end
+            value = self._function.subs(self._variable, end) if jump == 0 \
+                else _mean_at(self._function, self._variable, end)
+            if value is None:
+                return None
+            result = result + sign * value * end.diff(s)
         return result
 
     @evaluating
@@ -371,6 +391,128 @@ def _series_in_a_bound(function: Expr, variable: Symbol, bounds: tuple[Expr, Exp
     if constant.has(nan, oo, -oo, zoo):
         return unexpanded
     return constant + expand_mul(Integral(terms.subs(x, variable), variable, Integer(0), x).doit()) + orders * x
+
+
+def jump_part(f: Expr, x: Symbol, s: Symbol) -> Optional[Expr]:
+    """The part of the derivative of ``f`` in ``s``, in the sense of
+    distributions in ``x``, which the derivative of the branches of its
+    ``Piecewise`` leaves out: ``DiracDelta`` terms at the points where a
+    condition between ``x`` and ``s`` changes, so that the integral in
+    ``x`` of ``f.diff(s)`` plus this part is the derivative in ``s`` of the
+    integral (sympy/sympy#32181 PI4). ``0`` when no condition has both
+    ``x`` and ``s``; ``None`` when one is not a Boolean combination of
+    relations whose sides differ by a polynomial in ``x``.
+
+    The ``Piecewise`` is brought to the top (``piecewise_fold``) and each
+    branch ``F_i`` is weighted by the indicator of where it applies, its
+    condition and none before it: ``Heaviside(q - p)`` for ``p < q`` (and
+    ``p <= q``, the two differing on a point), ``0`` for an equation in
+    ``x`` (a point), ``1`` for an inequation, products and complements for
+    ``And``, ``Or`` and ``Not``; a condition without ``x`` stays a
+    ``Piecewise``, constant in ``s`` as ``Piecewise.diff`` holds it. The
+    part is the sum of ``F_i`` times the derivative in ``s`` of its
+    indicator. ``Piecewise.diff`` holds the conditions constant, as
+    SymPy's does (the derivative almost everywhere), and SymPy's
+    ``Integral._eval_derivative`` left the jumps out: the derivative of
+    ``Integral(Piecewise((x*y, x < y), (0, True)), (x, 0, 2))`` was
+    ``y**2/2`` instead of ``3*y**2/2`` for ``0 < y < 2``. With a jump,
+    the terms of Leibniz's rule at an end which moves with ``s`` take the
+    mean of the values of the integrand on both sides of the end, where
+    the ``DiracDelta`` of a jump which sits there counts for half.
+
+    >>> from sympy_extras.core import symbols, Integer, true, lt
+    >>> from sympy_extras.functions import piecewise
+    >>> from sympy_extras.integrals.integral import jump_part
+    >>> x, y = symbols('x y', real=True)
+    >>> jump_part(piecewise((x*y, lt(x, y)), (Integer(0), true)), x, y)
+    x*y*DiracDelta(-x + y)
+    """
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise, piecewise_fold
+
+    def mixed(node: Basic) -> bool:
+        return isinstance(node, Piecewise) and any(
+            isinstance(pair, ExprCondPair) and {x, s} <= pair.cond.free_symbols for pair in node.args)
+
+    if not any(mixed(node) for node in preorder_traversal(f)):
+        return Integer(0)
+    folded = piecewise_fold(f)
+    if not isinstance(folded, Piecewise):
+        return None
+    total: Expr = Integer(0)
+    before: Expr = Integer(1)
+    for pair in folded.args:
+        if not isinstance(pair, ExprCondPair) or any(mixed(node) for node in preorder_traversal(pair.expr)):
+            return None
+        indicator = _indicator(pair.cond, x, s)
+        if indicator is None:
+            return None
+        total = total + pair.expr * (before * indicator).diff(s)
+        before = before * (1 - indicator)
+    return total
+
+
+def _mean_at(f: Expr, x: Symbol, point: Expr) -> Optional[Expr]:
+    """The mean of the limits of ``f`` at ``x = point`` from the right
+    and from the left, each ``Piecewise`` by the branch which holds there
+    (:func:`~sympy_extras.functions.elementary._piecewise_germs.piecewise_germs`);
+    ``None`` when a branch is not decided or a limit is not a value."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.numbers import ComplexInfinity, NaN
+    from sympy_extras.functions.elementary._piecewise_germs import piecewise_germs
+    from sympy_extras.functions.elementary.piecewise import ExprCondPair
+    t = Dummy('t', positive=True)
+    total: Expr = Integer(0)
+    for side in (t, -t):
+        germ = piecewise_germs(f.subs(x, point + side), t)
+        if any(isinstance(node, ExprCondPair) and t in node.cond.free_symbols for node in preorder_traversal(germ)):
+            # (a condition which is not decided next to the end)
+            return None
+        value = germ.subs(t, Integer(0))
+        if value.has(NaN, ComplexInfinity):
+            return None
+        total = total + value
+    return total / 2
+
+
+def _indicator(c: Basic, x: Symbol, s: Symbol) -> Optional[Expr]:
+    """The indicator of the condition ``c`` almost everywhere in ``x``, as
+    :func:`jump_part` writes it (``None`` for a condition it does not
+    handle)."""
+    from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Not, Or
+    from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    from sympy_extras.functions.special.delta_functions import heaviside
+    if isinstance(c, BooleanTrue):
+        return Integer(1)
+    if isinstance(c, BooleanFalse):
+        return Integer(0)
+    if not isinstance(c, Boolean):
+        return None
+    if x not in c.free_symbols:
+        # (a condition on the parameters: constant, as Piecewise.diff holds it)
+        return piecewise((Integer(1), c), (Integer(0), True))
+    if isinstance(c, (And, Or)):
+        parts = [_indicator(a, x, s) for a in c.args]
+        product: Expr = Integer(1)
+        for part in parts:
+            if part is None:
+                return None
+            product = product * (part if isinstance(c, And) else 1 - part)
+        return product if isinstance(c, And) else 1 - product
+    if isinstance(c, Not):
+        inner = _indicator(c.args[0], x, s)
+        return None if inner is None else 1 - inner
+    if isinstance(c, (Lt, Le, Gt, Ge, Eq, Ne)):
+        difference = c.rhs - c.lhs
+        if difference.is_polynomial(x) is not True:
+            return None
+        if isinstance(c, Eq):
+            return Integer(0)
+        if isinstance(c, Ne):
+            return Integer(1)
+        return heaviside(difference if isinstance(c, (Lt, Le)) else -difference)
+    return None
 
 
 def is_unevaluated(e: Basic) -> bool:

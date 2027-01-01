@@ -1406,6 +1406,13 @@ class Expr(Basic):
             return self
         if x is None or not (x0e.is_Number and x0e == 0) or dir != '+':
             return self.series(x, x0e, n, dir, cdir=cdir)
+        from sympy_extras.functions.elementary._piecewise_germs import has_piecewise_of, piecewise_series
+        if has_piecewise_of(self, x) and to_expr(cdir).is_negative is not True:
+            # (a Piecewise whose branch next to 0 depends on the parameters: the Piecewise of the series of
+            # the branches, sympy/sympy#32181 PI2)
+            expanded = piecewise_series(self, x, n, logx, to_expr(cdir))
+            if expanded is not None:
+                return expanded
         return self._eval_nseries(x, n, logx, to_expr(cdir))
 
     def lseries(self, x: Optional[Symbol] = None, x0: ExprLike = 0, dir: str = '+',

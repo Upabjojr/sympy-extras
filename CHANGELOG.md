@@ -281,6 +281,32 @@ remove public functions. Breaking changes are listed here when they happen.
   continuous on the box as its nodes show (poles and real domains of
   powers, `log`, `tan`, `cot`, `coth`, `acot`, `asin`, ... checked; `floor`,
   `sign`, `arg` and the functions not listed refused).
+### Fixed (SymPy #32181, group B)
+
+- The series of a product, a quotient, a power or a function of a
+  `Piecewise` kept the leading term of the `Piecewise` only:
+  `(Piecewise((exp(x), x < 1), (cos(x), True))*sin(x)).series(x, 0, 3)` was
+  `x + O(x**3)` for `x + x**2 + O(x**3)` (PI2). Each `Piecewise` is now the
+  branch which holds next to the point; where that depends on the
+  parameters the series is a `Piecewise` of the series of the branches
+  (see "The series of a `Piecewise`" in `docs/conventions.md`).
+- `Integral(...).diff(y)` left out the jumps of a `Piecewise` integrand at
+  points which move with `y`: the derivative of
+  `Integral(Piecewise((x*y, x < y), (0, True)), (x, 0, 2))` was `y**2/2` for
+  `0 < y < 2` instead of `3*y**2/2` (PI4). The jumps are `DiracDelta` terms
+  (`jump_part`), and a moving end takes the mean of the integrand on both
+  of its sides.
+- The integral of the indicator of the unit disc in `x` was `0` (creative
+  telescoping on the whole range), and that of a shifted disc stayed
+  unevaluated after a numeric check which missed its short interval (PI5,
+  also sympy/sympy#12631 and sympy/sympy#27358). A `Piecewise` whose
+  conditions move with a parameter is integrated on the cells of the
+  cylindrical decomposition, or left unevaluated.
+- `solve_equation` and the systems found no root of an equation with a
+  `Piecewise` of the unknown: `solve_system([Piecewise((x, x < 0), (x**2,
+  True)) - 1, x + y], [x, y])` had no solution (PI6). The equation is
+  solved branch by branch, a root under a condition on the parameters as a
+  `Piecewise` case, and `None` for a branch which vanishes on an interval.
 
 ### Series round, task GR (Gruntz's algorithm)
 
