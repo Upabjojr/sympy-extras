@@ -220,6 +220,8 @@ function (see AGENTS.md).
 | [`sinh` and `cosh` of `acoth`](#compositions-with-inverse-functions) | forms right on the whole plane (SymPy's have the wrong sign on `(-1, 0)`) | none |
 | [`Eq` with a `CRootOf`](#equality-with-a-crootof) | decided exactly against algebraic numbers | none |
 | [Finite sets of tuples](#finite-sets-of-tuples) | built by `finite_set` (a `PointSet`); `FiniteSet` holds expressions and raises `TypeError` for a tuple; elements of several kinds give a union | `finite_set`, `point_set` |
+| [Bounds of a union whose members may be empty](#bounds-of-a-union-whose-members-may-be-empty) | the empty members left out: a `Piecewise` on the emptiness of an interval with symbolic ends, `oo` and `-oo` for the empty set; a lone interval keeps its ends | none |
+| [Images under projections and signatures which unpack tuples](#images-under-projections-and-signatures-which-unpack-tuples) | the projection to one variable is its base set when the others are not empty; a tuple variable on a product is a variable on each factor | `ImageSet(...)`, unevaluated |
 | [SymPy's spellings of equations, points and sets](#sympys-spellings-of-equations-points-and-sets) | a bare expression in `solveset` is `expr = 0`; SymPy's `FiniteSet` of elements of several kinds is the union of a native set of each kind, and back; a Python tuple is a point and a Python set a finite set in the functions and the methods of the sets (not in the unevaluated classes) | write the relation, `Tuple`, `finite_set` |
 | [The domain of `Poly.monic` over `ZZ[a]`](#the-domain-of-polymonic) | `QQ[a]` for a numeric leading coefficient (SymPy: `ZZ(a)`) | build the `Poly` over `ZZ(a)` |
 | [Non-elementary integrals in Riccati solutions](#non-elementary-integrals-in-riccati-solutions) | an integral which Risch's algorithm proves not elementary is tried for a tenth of the time limit | raise `settings.timeout` |
@@ -5863,6 +5865,66 @@ product of finite sets can be iterated.
 >>> P = product_set(finite_set(1, 3), finite_set(2, 4))
 >>> P.contains(Tuple(3, 4)), list(P), P & finite_set((3, 4), (5, 6))
 (True, [(1, 2), (1, 4), (3, 2), (3, 4)], {(3, 4)})
+
+```
+
+### Bounds of a union whose members may be empty
+
+An interval with symbolic ends may be empty: `[5, x]` is for `x < 5`.
+SymPy's infimum and supremum of a union are `Min` and `Max` over all the
+members, so that the supremum of `[0, 1] | [5, x]` was `Max(1, x)`, 3 at
+`x = 3`, where the union is `[0, 1]` (sympy/sympy#32183 TA7). Here a member
+which may be empty counts only where it is not: its bound is
+`Piecewise((bound, start <= end), (oo, True))` for the infimum (`-oo` for
+the supremum, `start < end` when an end is open), folded into one
+`Piecewise` when there are at most two such members. No case is made when
+the other end of the member lies within a member known not to be empty: an
+empty `[0, a]` has `a < 0`, so the supremum of `[0, a] | [0, 3]` is
+`Max(3, a)` for every real `a`. The bounds of the empty set are `oo` (the
+infimum) and `-oo` (the supremum), the conventions of the extended reals:
+they appear where every member is empty, while the infimum of `EmptySet`
+itself raises `NotImplementedError`, as in SymPy, and so does a union with
+a member which may be empty and is not an interval. A lone interval keeps
+its ends as its infimum and supremum, as in SymPy, even where it may be
+empty: `interval(x, y).inf` is `x`.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.sets import interval, union
+>>> t, a = Symbol('t', real=True), Symbol('a', real=True)
+>>> union(interval(0, 1), interval(5, t)).sup
+Piecewise((Max(1, t), t >= 5), (1, True))
+>>> union(interval(0, a), interval(0, 3)).sup, union(interval(0, 1), interval(5, t)).sup.subs(t, 3)
+(Max(3, a), 1)
+
+```
+
+### Images under projections and signatures which unpack tuples
+
+SymPy's `Lambda(((x, y),), x)` takes one argument, a pair, and unpacks it;
+SymPy's `imageset` took it for the identity (the image of `{1, 2} x {5, 6}`
+was the product itself, sympy/sympy#32183 TA3). `image_set` takes the same
+signature, `((x, y),)`: a tuple variable on a product of as many sets is a
+variable on each factor, the image of the pairs of a product being the image
+of its factors; on a finite set of points the image is the union of the
+images at the points, on a union the union of the images. A point or a
+product of another length raises `ValueError` (no element matches the
+signature), another set of tuples `NotImplementedError`. The projection to
+one variable, `((x, y),) -> x` or `(x, y) -> x` on two base sets, is the
+base set of that variable when the other base sets are not empty, and
+empty when one of them is; SymPy leaves `ImageSet(Lambda((x, y), x), A, B)`
+unevaluated. The unevaluated class `ImageSet` keeps the image as written.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.sets import Integers, Naturals, finite_set, image_set, interval, product_set
+>>> u, v = Symbol('u'), Symbol('v')
+>>> image_set(((u, v),), u, product_set(finite_set(1, 2), finite_set(5, 6)))
+{1, 2}
+>>> image_set((u, v), u, Integers, Naturals), image_set(((u, v),), u + v, finite_set((1, 2), (3, 5)))
+(Integers, {3, 8})
+>>> image_set((u, v), u, interval(0, 1), interval(0, Symbol('w', real=True)))
+ImageSet(Lambda((u, v), u), Interval(0, 1), Interval(0, w))
 
 ```
 

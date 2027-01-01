@@ -74,6 +74,45 @@ remove public functions. Breaking changes are listed here when they happen.
 - `logcombine(zoo*log(p))` no longer raises `KeyError` (SI13).
 - `simplify(..., doit=False)` keeps derivatives and `Subs` (they were
   differentiated and substituted, also in commutative products; SI17).
+### Fixed (SymPy #32183, group A)
+
+- `image_set` with a signature which unpacks tuples (SymPy's
+  `Lambda(((x, y),), x)`, written `((x, y),)`): the image of
+  `{1, 2} x {5, 6}` under `((x, y),) -> x` was `{x}`, the function taken for
+  a constant (SymPy returned the product, taking it for the identity); it
+  is `{1, 2}` (TA3). A tuple variable on a product of as many sets is a
+  variable on each factor; on a finite set of points the image is the union
+  of the images at the points, on a union the union of the images; another
+  set of tuples raises `NotImplementedError`, a point or a product of
+  another length `ValueError`, a variable which is not a symbol
+  `TypeError`. New: the projection to one variable is its base set when the
+  other base sets are not empty (`image_set((x, y), x, Integers, Naturals)`
+  is `Integers`; SymPy leaves it unevaluated). See "Images under projections
+  and signatures which unpack tuples" in `docs/conventions.md`.
+- Ends of intervals equal by value but written differently,
+  `a = (1 + sqrt(2))**2` and `b = 3 + 2*sqrt(2)`: the rounding error of
+  `a - b` was taken for its sign, so that
+  `union(interval(b, 9), interval(a, 10, True, True))` left `b` out (TA5).
+  Numbers which the core does not compare are equal when their difference
+  is proved zero (its minimal polynomial), ordered by a value stable at two
+  precisions, undecided otherwise; `interval(a, b)` is `{b}` (measure 0)
+  and the membership of such a number in an interval is decided
+  (`union(interval(0, a, False, True), interval(b, 9, True)).contains(b)`
+  is `False`, was a relation).
+- `inf` and `sup` of a union with an interval which may be empty (symbolic
+  ends) took its ends anyway: `union(interval(0, 1), interval(5, x)).sup`
+  was `Max(1, x)`, 3 at `x = 3`, where the union is `[0, 1]`; it is
+  `Piecewise((Max(1, x), x >= 5), (1, True))` (TA7; see "Bounds of a union
+  whose members may be empty" in `docs/conventions.md`). A union with
+  another member which may be empty raises `NotImplementedError`. The
+  `measure` of an interval which may be empty is `Max(0, end - start)`, as
+  in SymPy (`interval(0, x).measure` was `x`, -1 at `x = -1`).
+- `ImageSet.contains` of a tuple with a coordinate which is a tuple or a
+  set, where the image has a number, is `False` (it was unevaluated; SymPy
+  raised `AttributeError`, TA21).
+- `ProductSet.is_subset` of a product of finite sets (up to 1000 tuples)
+  checks each tuple: `{1} x {1}` was not found a subset of `{(1, 1)}` (seen
+  with TA12; SymPy iterates any product).
 
 ### Fixed (known bugs, batch 38)
 
