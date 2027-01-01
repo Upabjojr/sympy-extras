@@ -8433,6 +8433,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     sympy_extras_core::core::sorting::ordered(ig::free_symbols(node).into_iter().collect()),
                 ),
                 "diff" => sympy_extras_core::core::function::derivative(node, &a[2]).map_err(e)?,
+                // (jump_part, f, x, s), NONE for an unknown one
+                "jump_part" => ig::jump_part(node, &a[2], &a[3])
+                    .map_err(e)?
+                    .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0),
                 "subs" => sympy_extras_core::core::subs::subs(node, &a[2], &a[3]).map_err(e)?,
                 "number" => {
                     sympy_extras_core::core::logic::boolean(sympy_extras_core::core::assumptions::is_number(node))
@@ -10384,6 +10388,31 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         "log_inside" => truth(df::logarithm_inside(&b[0], &b[1]).map_err(e)?),
                         "zeta_one" => df::zeta_about_one(&b[0], &b[1]).map_err(e)?,
                         "finite_at" => truth(df::finite_at(&b[0], &b[1], &b[2]).map_err(e)?),
+                        // (f, x, end, side): the side plus or minus
+                        "rational_pole" | "divergence_at" => {
+                            let side: &str = if b[3].to_string() == "plus" { "+" } else { "-" };
+                            opt(if a[1].to_string() == "rational_pole" {
+                                df::rational_pole_divergence(&b[0], &b[1], &b[2], side).map_err(e)?
+                            } else {
+                                integrator(&[])
+                                    .divergence_at(&b[0], &b[1], &b[2], side)
+                                    .map_err(e)?
+                            })
+                        }
+                        "powers_of_zero" => {
+                            let (value, condition) = df::powers_of_zero(&b[0]).map_err(e)?;
+                            tuple(vec![value, condition])
+                        }
+                        // (F, f, x, a, b) -> Tuple(value, condition) | NONE
+                        "evaluated_antiderivative" => {
+                            match integrator(&[])
+                                .evaluated_antiderivative(&b[0], &b[1], &b[2], &b[3], &b[4])
+                                .map_err(e)?
+                            {
+                                None => none(),
+                                Some(found) => tuple(vec![found.value, found.condition]),
+                            }
+                        }
                         "powers_of_logs" => df::powers_of_logarithms(&b[0], &b[1]).map_err(e)?,
                         "log_powers_only" => truth(df::log_powers_only(&b[0], &b[1]).map_err(e)?),
                         "hermite" => df::hermite_as_kummer(&b[0], b[1].args()).map_err(e)?,
@@ -12034,7 +12063,7 @@ fn holonomic_call(a: &[Basic]) -> sympy_extras_core::error::PolyResult<Basic> {
 
 /// The calls of the modules `integrals/meijer_*.py` and `integrals/foxh.py`
 /// ([`meijer_call`]).
-const MEIJER_CALLS: [&str; 26] = [
+const MEIJER_CALLS: [&str; 32] = [
     "continued",
     "constants",
     "in_integrand_terms",
@@ -12061,6 +12090,12 @@ const MEIJER_CALLS: [&str; 26] = [
     "foxh",
     "mellin_foxh",
     "splitting_points",
+    "sector",
+    "cut_arguments",
+    "sheet_condition",
+    "roots_in",
+    "numbers_decided",
+    "laplace_transform",
 ];
 
 /// `(name, *args)` of the call `meijerint`: a pair `(value, condition)` as a
@@ -12068,7 +12103,7 @@ const MEIJER_CALLS: [&str; 26] = [
 fn meijer_call(name: &str, a: &[Basic]) -> sympy_extras_core::error::PolyResult<Basic> {
     use sympy_extras_core::integrals::{
         foxh, meijer_branches as branches, meijer_products as products, meijer_series as series,
-        meijer_substitutions as changes, meijer_transforms as transforms, meijerint as mj,
+        meijer_sheets as sheets, meijer_substitutions as changes, meijer_transforms as transforms, meijerint as mj,
     };
     let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
     let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
@@ -12121,6 +12156,17 @@ fn meijer_call(name: &str, a: &[Basic]) -> sympy_extras_core::error::PolyResult<
         "cosine" => pair(transforms::cosine_transform(&a[0], &a[1], &a[2])?),
         "foxh" => pair(foxh::foxh_integrate(&a[0], &a[1])?),
         "mellin_foxh" => pair(foxh::mellin_transform_foxh(&a[0], &a[1], &a[2])?),
+        // (sector, value, Tuple(parameters)), (cut_arguments, value, Tuple(parameters)),
+        // (sheet_condition, value, exact, condition)
+        "sector" => sheets::sector(&a[0], a[1].args())?.unwrap_or_else(none),
+        "cut_arguments" => sheets::cut_arguments(&a[0], a[1].args())?.map(tuple).unwrap_or_else(none),
+        "sheet_condition" => sheets::sheet_condition(&a[0], &a[1], &a[2])?.unwrap_or_else(none),
+        "roots_in" => tuple(changes::roots_in(&a[0], &a[1])?),
+        "numbers_decided" => changes::numbers_decided(&a[0])?,
+        // (laplace_transform, f, t, s)
+        "laplace_transform" => {
+            sympy_extras_core::integrals::laplace::transform(&a[0], &a[1], &a[2], &[])?.unwrap_or_else(none)
+        }
         _ => tuple(mj::find_splitting_points(&a[0], &a[1])?),
     })
 }

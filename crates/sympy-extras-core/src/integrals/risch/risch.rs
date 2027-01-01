@@ -1446,7 +1446,11 @@ impl DifferentialExtension {
                 });
             }
             let expanded: Basic = add(&terms)?;
-            e = if ops(&expanded)? <= ops(&plain)? { expanded } else { plain };
+            e = if ops(&expanded)? <= ops(&plain)? {
+                expanded
+            } else {
+                plain
+            };
         }
         Ok(e)
     }
@@ -1476,7 +1480,11 @@ fn expand_products(e: &Basic) -> R {
     if e.is_mul() {
         return crate::core::function::expand_with(&mul(&parts()?)?, false, hints);
     }
-    if e.is_pow() && e.args()[1].as_rational().is_some_and(|n| n.is_int() && *n > Rat::from(Int::from(1))) {
+    if e.is_pow()
+        && e.args()[1]
+            .as_rational()
+            .is_some_and(|n| n.is_int() && *n > Rat::from(Int::from(1)))
+    {
         let power: Basic = pw(&expand_products(&e.args()[0])?, &e.args()[1])?;
         return crate::core::function::expand_with(&power, false, hints);
     }

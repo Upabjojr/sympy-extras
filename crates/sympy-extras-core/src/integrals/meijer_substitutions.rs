@@ -85,9 +85,9 @@ use std::collections::BTreeMap;
 use super::expression::{ex, E};
 use super::foxh::monomial_of;
 use super::meijerint::*;
+use crate::core::assumptions::is_number;
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
-use crate::core::assumptions::is_number;
 use crate::core::expr::{as_numer_denom, is, is_expr};
 use crate::core::function::{rebuild_evaluated, replace_where};
 use crate::core::symbol::Dummy;
@@ -896,7 +896,7 @@ fn case_value(integrate: Integrator, rule: &[(Basic, Basic)]) -> Found {
 /// The roots in `p` of the numerator of `e` when it is a polynomial of degree 1 or 2
 /// in `p`, those which the assumptions on `p` allow (a positive `p` takes the roots
 /// known positive) (`_roots_in`).
-fn roots_in(e: &Basic, p: &Basic) -> PolyResult<Vec<Basic>> {
+pub fn roots_in(e: &Basic, p: &Basic) -> PolyResult<Vec<Basic>> {
     let (numerator, _) = as_numer_denom(&cancel(e)?)?;
     let Some(coefficients) = polynomial_coefficients(&numerator, p)? else {
         return Ok(Vec::new());
@@ -977,7 +977,7 @@ fn isolated_equations(value: &Basic, condition: &Basic) -> PolyResult<Vec<Basic>
 /// `bessely(0, (1/2 + I)*x)*exp(-s*x)` at its isolated value `s = 1 - I/2`,
 /// where it diverges, kept the condition `Ne((-1 + I/2)**2/(1/2 + I)**2, -1)`,
 /// which is false) (`_numbers_decided`).
-fn numbers_decided(condition: &Basic) -> R {
+pub fn numbers_decided(condition: &Basic) -> R {
     let mut rule: Vec<(Basic, Basic)> = Vec::new();
     let is_equation = |n: &Basic| is_relational(n) && matches!(rel_op(n), RelOp::Eq | RelOp::Ne);
     for node in atoms_where(condition, &is_equation) {

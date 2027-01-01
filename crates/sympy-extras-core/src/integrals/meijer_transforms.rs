@@ -1052,9 +1052,7 @@ fn transform(f: &Basic, t: &Basic, w: &Basic, kernel: &dyn Fn(&Basic) -> R, fact
     // a real w of unknown sign: the formula itself when it has the parity
     // of the kernel, the value at |w| reflected otherwise
     let direct: Basic = at(w)?;
-    let reflected = attempted(|| {
-        expand(&s2(&subs(&direct, w, &minus_w)?, &m2(&int(parity), &direct)?)?)
-    })?;
+    let reflected = attempted(|| expand(&s2(&subs(&direct, w, &minus_w)?, &m2(&int(parity), &direct)?)?))?;
     let mut result: Basic = if reflected == Some(zero()) {
         direct
     } else {

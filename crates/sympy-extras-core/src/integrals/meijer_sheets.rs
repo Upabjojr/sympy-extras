@@ -231,13 +231,13 @@ fn branch_argument(e: &Basic, names: &Names) -> PolyResult<Option<Vec<Basic>>> {
                 Function::BesselY | Function::BesselK | Function::Hankel1 | Function::Hankel2 | Function::Expint => {
                     Ok(Some(vec![args[1].clone()]))
                 }
-                Function::LowerGamma | Function::UpperGamma => Ok(Some(
-                    if integer && yes(&args[0], Predicate::positive) {
+                Function::LowerGamma | Function::UpperGamma => {
+                    Ok(Some(if integer && yes(&args[0], Predicate::positive) {
                         Vec::new()
                     } else {
                         vec![args[1].clone()]
-                    },
-                )),
+                    }))
+                }
                 Function::PolyLog => one_minus(&args[1]),
                 Function::EllipticK | Function::EllipticE if args.len() == 1 => one_minus(&args[0]),
                 Function::PolarLift => Ok(Some(vec![args[0].clone()])),
@@ -627,10 +627,7 @@ fn verdict(
 
 /// The parameters positive (`_positive`).
 fn all_positive(parameters: &[Basic]) -> R {
-    let conditions: Vec<Basic> = parameters
-        .iter()
-        .map(|p| gt(p, &zero()))
-        .collect::<PolyResult<_>>()?;
+    let conditions: Vec<Basic> = parameters.iter().map(|p| gt(p, &zero())).collect::<PolyResult<_>>()?;
     Ok(and_(&conditions))
 }
 
@@ -762,8 +759,7 @@ pub fn sheet_condition(value: &Basic, exact: &Basic, condition: &Basic) -> PolyR
         return Ok(Some(true_()));
     }
     let budget: Option<f64> = settings.timeout.map(|t| t / 10.0);
-    let found =
-        crate::timeout::attempt_within(budget, || restriction(value, exact, condition, &parameters, &others))?;
+    let found = crate::timeout::attempt_within(budget, || restriction(value, exact, condition, &parameters, &others))?;
     Ok(found.unwrap_or_else(|| Some(true_())))
 }
 

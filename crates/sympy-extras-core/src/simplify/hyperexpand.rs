@@ -1977,7 +1977,12 @@ fn hyperexpand_hyper(
             if let Some(at_one) = value_at_one(&rewritten, &z0)? {
                 return Ok(at_one);
             }
-            if func_.ap.iter().chain(&func_.bq).all(crate::core::assumptions::is_number) {
+            if func_
+                .ap
+                .iter()
+                .chain(&func_.bq)
+                .all(crate::core::assumptions::is_number)
+            {
                 // (the closed form at the ordinary 1, where it is finite: substituted at the polar 1, its terms
                 // (1 - exp_polar(0))*HyperRep_power1(-1/2, exp_polar(0)) were 0*zoo, and the value of the
                 // convergent hyper((3, -1/2, -1/2), (1/2, 2), 1) was nan, not 5*pi/8, sympy/sympy#32178 HH2)
@@ -3182,7 +3187,11 @@ fn with_float_parameters(
 ) -> R {
     let (ap, bq, digits) = exact;
     let value: Basic = with_opaque_parameters(expand_node, ap, bq, z)?;
-    if value.preorder().iter().any(|n| matches!(n.head(), Head::Hyper | Head::MeijerG)) {
+    if value
+        .preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::Hyper | Head::MeijerG))
+    {
         return Ok(unexpanded.clone());
     }
     crate::core::evalf::evalf(&value, *digits, &[])
@@ -3233,9 +3242,8 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
         // sheet, unless the two expansions agree at sample points)
         // (a numerical factor stays in the argument: the expansion of hyper((2/3,), (5/3,), -w) is
         // 2*w**(-2/3)*lowergamma(2/3, w)/3, of w = x**6 too, where that of w = -x**6 has exp_polar)
-        let expansion = |argument: &Basic| -> R {
-            hyperexpand_hyper(&function, argument, &[], None, &int(1), &int(0), rewrite)
-        };
+        let expansion =
+            |argument: &Basic| -> R { hyperexpand_hyper(&function, argument, &[], None, &int(1), &int(0), rewrite) };
         let whole_argument = || -> R {
             let w: Basic = crate::core::symbol::Dummy::new("z", &[]).0;
             let (factor, rest) = crate::core::expr::as_coeff_mul(z);

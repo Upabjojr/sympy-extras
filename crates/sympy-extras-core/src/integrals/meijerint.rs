@@ -5670,12 +5670,7 @@ pub(super) fn parameter_values(parameters: &[Basic], negative: bool) -> Option<V
 /// sympy/sympy#30430); or, the parameters positive, at a point of `positive`
 /// (a piece of a `Piecewise` antiderivative, [`region_points`]), where `f` need
 /// not be real (`_wrong_somewhere`).
-pub(super) fn wrong_somewhere(
-    found: &ConditionalExpr,
-    f: &Basic,
-    x: &Basic,
-    positive: &[Basic],
-) -> PolyResult<bool> {
+pub(super) fn wrong_somewhere(found: &ConditionalExpr, f: &Basic, x: &Basic, positive: &[Basic]) -> PolyResult<bool> {
     let (big_f, condition) = found;
     let parameters: Vec<Basic> = parameters_of(big_f, f, x);
     let difference: Basic = s2(&crate::core::function::derivative(big_f, x)?, f)?;

@@ -2710,7 +2710,7 @@ pub fn zeta_about_one(e: &Basic, s: &Basic) -> R {
 /// (sympy/sympy#32193 RT3). Exactly: with `f = N/D` in lowest terms and `D = M**m*R`, `M` not
 /// dividing `R`, `f` is `c*(x - end)**(-m)` near `end` with `c = N(end)/(M'(end)**m*R(end))`, a
 /// nonzero algebraic number whose sign its value decides (`_rational_pole_divergence`).
-fn rational_pole_divergence(f: &Basic, x: &Basic, end: &Basic, side: &str) -> PolyResult<Option<Basic>> {
+pub fn rational_pole_divergence(f: &Basic, x: &Basic, end: &Basic, side: &str) -> PolyResult<Option<Basic>> {
     use crate::polys::polytools::{cancel, Poly, PolyOrExpr};
     let free = f.free_symbols();
     if !matches!(end.head(), Head::IndexedRoot | Head::ComplexRootOf(_))
@@ -5890,7 +5890,7 @@ impl Integrator {
     /// The signed infinity the integral of `f` diverges to at `end` by its
     /// leading term there, `None` for an integrable end or an undecided sign
     /// (`_divergence_at`).
-    fn divergence_at(&self, f: &Basic, x: &Basic, end: &Basic, side: &str) -> PolyResult<Option<Basic>> {
+    pub fn divergence_at(&self, f: &Basic, x: &Basic, end: &Basic, side: &str) -> PolyResult<Option<Basic>> {
         if let Some(exact) = rational_pole_divergence(f, x, end, side)? {
             return Ok(Some(exact));
         }
@@ -6879,7 +6879,7 @@ impl Integrator {
         Ok(None)
     }
 
-    fn evaluated_antiderivative(&self, big_f: &Basic, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+    pub fn evaluated_antiderivative(&self, big_f: &Basic, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
         use crate::core::relational as rl;
         if is_unevaluated(big_f) {
             return Ok(None);
