@@ -252,7 +252,21 @@ pub fn quadrature_with(
     // over a finite real range (the bug: sqrt(2 + 2*sin(x)) over (0, 2*pi), whose kink at 3*pi/2 no caller passed,
     // was not trusted, so that its value 8 was not checked and the integral stayed unevaluated, sympy/sympy#5677). A
     // node is only a point where the range is cut: one which is not a kink changes nothing but the work
-    let found: Option<(f64, f64)> = quadrature_of_pieces(f, x, a, b, inside, integrable, &[])?;
+    let mut breaks: Vec<Real> = Vec::new();
+    if has_head(f, &|h| matches!(h, Head::Piecewise)) && real_bounds(a, b) {
+        if let (Some(lo), Some(hi)) = (mpf(a), mpf(b)) {
+            let reversed: bool = match (&lo, &hi) {
+                (Point::Finite(l), Point::Finite(h)) => h < l,
+                (Point::PosInf, _) | (_, Point::NegInf) => true,
+                _ => false,
+            };
+            let (low, high) = if reversed { (&hi, &lo) } else { (&lo, &hi) };
+            if point_value(low) != point_value(high) || point_value(low).is_none() {
+                breaks = piecewise_nodes(f, x, low, high)?;
+            }
+        }
+    }
+    let found: Option<(f64, f64)> = quadrature_of_pieces(f, x, a, b, inside, integrable, &breaks)?;
     if found.is_some() || !real_bounds(a, b) {
         return Ok(found);
     }
@@ -279,6 +293,69 @@ pub fn quadrature_with(
         return Ok(None);
     }
     quadrature_of_pieces(f, x, a, b, inside, integrable, &extra)
+}
+
+/// The points of `(lo, hi)` where a condition of a `Piecewise` of `f` (a function of `x`
+/// alone) may change: the real roots of the differences of the sides of its relations,
+/// exactly for polynomials with rational coefficients, numerically otherwise
+/// ([`numeric_kinks`], on a finite range). Nodes of the subdivision of the quadrature: the
+/// indicator of a short interval came out `0`, the nodes of both rules missing it, and the
+/// check refuted the chord `2*sqrt(1 - (y - 5)**2)` of a disc at `y = 47/8`
+/// (sympy/sympy#32181 PI5) (`_piecewise_nodes`).
+fn piecewise_nodes(f: &Basic, x: &Basic, lo: &Point, hi: &Point) -> PolyResult<Vec<Real>> {
+    let mut differences: Vec<Basic> = Vec::new();
+    for node in f.preorder() {
+        if !matches!(node.head(), Head::Piecewise) {
+            continue;
+        }
+        for (_, condition) in pairs(&node) {
+            for atom in condition.atoms(Some(&|n: &Basic| rel_op(n).is_some())) {
+                let difference: Basic = s2(&atom.args()[0], &atom.args()[1])?;
+                let free = difference.free_symbols();
+                if free.len() == 1 && free.contains(x) && !differences.contains(&difference) {
+                    differences.push(difference);
+                }
+            }
+        }
+    }
+    let inside = |u: &Real| {
+        let above: bool = match lo {
+            Point::Finite(l) => l < u,
+            Point::NegInf => true,
+            Point::PosInf => false,
+        };
+        above
+            && match hi {
+                Point::Finite(h) => u < h,
+                Point::PosInf => true,
+                Point::NegInf => false,
+            }
+    };
+    let mut nodes: Vec<Real> = Vec::new();
+    let mut numeric: Vec<Basic> = Vec::new();
+    for difference in differences {
+        let found = parameter_cases::soft(crate::polys::complexrootof::real_roots(&difference, Some(x), true))?;
+        let Some(roots) = found else {
+            numeric.push(unevaluated(Function::Heaviside, &difference));
+            continue;
+        };
+        for root in roots {
+            if let Some(Point::Finite(point)) = mpf(&root) {
+                if inside(&point) && !nodes.contains(&point) {
+                    nodes.push(point);
+                }
+            }
+        }
+    }
+    if let (false, Point::Finite(low), Point::Finite(high)) = (numeric.is_empty(), lo, hi) {
+        for k in numeric_kinks(&add_all(&numeric)?, x, low, high)? {
+            if !nodes.contains(&k) {
+                nodes.push(k);
+            }
+        }
+    }
+    nodes.sort_by(|u, v| u.partial_cmp(v).expect("finite"));
+    Ok(nodes)
 }
 
 /// The points of the grid on which [`numeric_kinks`] looks for the zeros of an
@@ -1844,6 +1921,26 @@ pub fn has_trigonometric(f: &Basic) -> bool {
     has_any_function(f, &TRIGONOMETRIC)
 }
 
+/// `value`, an antiderivative at an endpoint, with its powers `0**e` of an exponent which
+/// is not a number written `0`, and the condition `re(e) > 0` under which `x**e` tends to
+/// `0` there (MH3 of sympy/sympy#32173, known bugs batch 39: the integral of `x**(s -
+/// 1)*exp(x)` over `(0, 1)` was `-0**s*hyper((s,), (s + 1,), 0)/s + hyper((s,), (s + 1,),
+/// 1)/s` under `Ne(s, floor(s)) | (re(s) > -1)`, which takes in the divergent `re(s) <= 0`):
+/// `1 + 0**s` is `(1, re(s) > 0)` (`_powers_of_zero`).
+pub fn powers_of_zero(value: &Basic) -> PolyResult<(Basic, Basic)> {
+    let powers: Vec<Basic> = value.atoms(Some(&|n: &Basic| {
+        n.is_pow() && n.args()[0] == Basic::zero() && !is_number(&n.args()[1])
+    }));
+    let rule: Rules = powers.iter().map(|node| (node.clone(), Basic::zero())).collect();
+    let changed: Basic = crate::core::subs::subs_mapping(value, &rule)?;
+    let mut conditions: Vec<Basic> = Vec::new();
+    for node in &powers {
+        let real_part: Basic = crate::functions::elementary::complexes::re(&node.args()[1])?;
+        conditions.push(crate::core::relational::gt(&real_part, &Basic::zero())?);
+    }
+    Ok((changed, crate::core::logic::and_(&conditions)))
+}
+
 /// `F` at an endpoint: its value when finite there, the limit from
 /// inside the range otherwise (`_endpoint`).
 pub fn endpoint(big_f: &Basic, x: &Basic, point: &Basic, direction: &str) -> PolyResult<Option<Basic>> {
@@ -2604,8 +2701,78 @@ pub fn zeta_about_one(e: &Basic, s: &Basic) -> R {
     )
 }
 
-/// Whether `f` takes a finite value at `point` (`_finite_at`).
+/// The signed infinity to which the integral of `f`, a rational function of `x` with
+/// rational coefficients, diverges at `end` from the `side` ('+' or '-'), where `end` is a
+/// pole of it given as a `CRootOf` or an `IndexedRoot`; `None` for another integrand or
+/// point. The series of `f` there does not see the zero `M(end)` of the minimal polynomial
+/// `M` of `end`, so the leading term was not found and the divergent integral of `1/(x**3 -
+/// 3*x + 1)` over `(0, 1)` (a pole at a root of the casus irreducibilis) was not recognised
+/// (sympy/sympy#32193 RT3). Exactly: with `f = N/D` in lowest terms and `D = M**m*R`, `M` not
+/// dividing `R`, `f` is `c*(x - end)**(-m)` near `end` with `c = N(end)/(M'(end)**m*R(end))`, a
+/// nonzero algebraic number whose sign its value decides (`_rational_pole_divergence`).
+pub fn rational_pole_divergence(f: &Basic, x: &Basic, end: &Basic, side: &str) -> PolyResult<Option<Basic>> {
+    use crate::polys::polytools::{cancel, Poly, PolyOrExpr};
+    let free = f.free_symbols();
+    if !matches!(end.head(), Head::IndexedRoot | Head::ComplexRootOf(_))
+        || !matches!(side, "+" | "-")
+        || free.len() != 1
+        || !free.contains(x)
+    {
+        return Ok(None);
+    }
+    let Some((minimal, _)) = crate::polys::roots::polynomial_root(end)? else {
+        return Ok(None);
+    };
+    let leading = || -> PolyResult<Option<(Basic, i64)>> {
+        let (numerator, denominator) = crate::core::expr::as_numer_denom(&cancel(f, &[])?)?;
+        let gens: &[Basic] = std::slice::from_ref(x);
+        let (n, mut d) = (Poly::new(&numerator, gens)?, Poly::new(&denominator, gens)?);
+        let m_: Poly = Poly::new(&xr(&minimal.as_expr()?, &[(minimal.gens[0].clone(), x.clone())])?, gens)?;
+        if !n.domain.is_numerical() || !d.domain.is_numerical() || m_.degree(0)? < 1 {
+            return Ok(None);
+        }
+        if !d.rem(&m_)?.is_zero() {
+            return Ok(None);
+        }
+        let mut m: i64 = 0;
+        while d.rem(&m_)?.is_zero() {
+            d = d.quo(&m_)?;
+            m += 1;
+        }
+        let mut values: Vec<Basic> = Vec::new();
+        for polynomial in [&n, &m_.diff(0), &d] {
+            match polynomial.eval(0, end)? {
+                PolyOrExpr::Expr(at) => values.push(at),
+                PolyOrExpr::Poly(_) => return Ok(None),
+            }
+        }
+        let below: Basic = m2(&p2(&values[1], &int(m))?, &values[2])?;
+        Ok(Some((d2(&values[0], &below)?, m)))
+    };
+    let Some((c, m)) = parameter_cases::soft(leading())?.flatten() else {
+        return Ok(None);
+    };
+    let Some(value) = crate::numeric::reliable_value(&c, 15, &[]) else {
+        return Ok(None);
+    };
+    let (re, im) = parts(&value);
+    if im != Real::ZERO || re == Real::ZERO {
+        return Ok(None);
+    }
+    let mut positive: bool = re > Real::ZERO;
+    if side == "-" && m % 2 == 1 {
+        positive = !positive;
+    }
+    Ok(Some(if positive { oo() } else { neg_oo() }))
+}
+
+/// Whether `f` takes a finite value at `point` (`_finite_at`). A pole at a root given as
+/// a `CRootOf` or an `IndexedRoot` is seen exactly: the value there is the reciprocal of a
+/// hidden zero, which evaluates to a large finite number (sympy/sympy#32193 RT3).
 pub fn finite_at(f: &Basic, x: &Basic, point: &Basic) -> PolyResult<bool> {
+    if rational_pole_divergence(f, x, point, "+")?.is_some() {
+        return Ok(false);
+    }
     let value: Basic = match subs(f, x, point) {
         Ok(v) => v,
         Err(crate::error::PolyError::Type(_) | crate::error::PolyError::Value(_)) => return Ok(false),
@@ -3325,6 +3492,30 @@ fn has_kinks(f: &Basic) -> bool {
     has_any_function(f, &KINKS) || has_head(f, &|h| matches!(h, Head::Piecewise))
 }
 
+/// Whether a condition of a `Piecewise` of `f` (outside the unevaluated integrals) has `x`
+/// and another symbol. (The kinks of `Abs`, `sign` and the others keep the methods on the
+/// whole range, where the periodic ones, `Abs(sin(k*t))`, are handled.)
+/// (`_moving_conditions`)
+fn moving_conditions(f: &Basic, x: &Basic) -> bool {
+    atoms_outside_integrals(f, &|n: &Basic| matches!(n.head(), Head::Piecewise))
+        .iter()
+        .flat_map(pairs)
+        .any(|(_, condition)| {
+            let free = condition.free_symbols();
+            free.contains(x) && free.len() > 1
+        })
+}
+
+/// Whether every part of `condition` with `x` is a relation or a connective of such
+/// (`Contains(x, Interval(0, 1))` is not: the branch it gives changes where no relation
+/// says) (`_relations_in`).
+fn relations_in(condition: &Basic, x: &Basic) -> bool {
+    if rel_op(condition).is_some() || !condition.free_symbols().contains(x) {
+        return true;
+    }
+    matches!(condition.head(), Head::And | Head::Or | Head::Not) && condition.args().iter().all(|a| relations_in(a, x))
+}
+
 fn zero_cv() -> ConditionalValue {
     ConditionalValue::new(Basic::zero(), true_b())
 }
@@ -3694,6 +3885,12 @@ impl Integrator {
         }
         for node in atoms_outside_integrals(f, &|n: &Basic| matches!(n.head(), Head::Piecewise)) {
             for (_, condition) in pairs(&node) {
+                if !relations_in(&condition, x) {
+                    // (a condition in x which is not made of relations has no zeros to cut at: Contains(x,
+                    // Interval(0, 1)) was decided at the midpoint of (0, 2) for the whole range, the integral of
+                    // Piecewise((1, Contains(x, Interval(0, 1))), (0, True)) 2 for 1, sympy/sympy#32181 PC13)
+                    return Ok(None);
+                }
                 for atom in condition.atoms(Some(&|n: &Basic| rel_op(n).is_some())) {
                     arguments.push(s2(&atom.args()[0], &atom.args()[1])?);
                 }
@@ -4022,7 +4219,15 @@ impl Integrator {
             return Ok((false, None));
         }
         let Some((points, unplaced, undecided)) = self.breakpoints(f, x, a, b, full)? else {
-            return Ok((false, None));
+            if full || !moving_conditions(f, x) {
+                return Ok((false, None));
+            }
+            // conditions of a Piecewise which move with the parameters at points which are not found
+            // (x**2 + y**2 <= 1, whose points exist for |y| <= 1 only): no method on the whole range, which
+            // reads the integrand as one analytic function of the parameters (creative telescoping, from the
+            // derivatives of the branches, gave 0 for the chord of the unit disc, sympy/sympy#32181 PI5 with
+            // sympy/sympy#27358), but the cells of the cylindrical decomposition
+            return Ok((true, self.piecewise_by_ranges(f, x, a, b)?));
         };
         if !undecided.is_empty() {
             if !self.cases || full {
@@ -4041,6 +4246,78 @@ impl Integrator {
             return Ok((false, self.integrate(&piece, x, a, b, depth + 1, !full, full)?));
         }
         Ok((false, self.split_at(f, x, a, b, &points, depth, true, &unplaced, full)?))
+    }
+
+    /// A `Piecewise` whose conditions put `x` against the parameters, defined everywhere
+    /// (its last condition true): each branch integrated over the part of the range where it
+    /// applies, its condition and none before it, by the cylindrical decomposition with the
+    /// parameters first ([`crate::integrals::regions::integrate_by_ranges`]), which gives the
+    /// cases of the parameters; the range taken in both orders when the order of its ends is
+    /// not known. `None` when a part is not integrated (a condition which is not polynomial,
+    /// an inner integral not found, the time limit) (`_piecewise_by_ranges`).
+    fn piecewise_by_ranges(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+        use crate::core::logic::{and_, not_};
+        use crate::core::relational as rl;
+        if !matches!(f.head(), Head::Piecewise) {
+            return Ok(None);
+        }
+        let branches: Vec<(Basic, Basic)> = pairs(f);
+        if !branches.last().is_some_and(|(_, condition)| is_true_b(condition)) {
+            // (undefined where no condition holds: the value has a condition on the measure of that set)
+            return Ok(None);
+        }
+        let parameters: Vec<Basic> = parameters_of(f, x, a, b);
+        if parameters.is_empty() {
+            return Ok(None);
+        }
+        let mut ranges: Vec<(i64, &Basic, &Basic)> = Vec::new();
+        if self.holds(rl::ge(a, b))? != Some(true) {
+            ranges.push((1, a, b));
+        }
+        if self.holds(rl::le(a, b))? != Some(true) {
+            ranges.push((-1, b, a));
+        }
+        let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / 2.0);
+        let mut total: Basic = Basic::zero();
+        let mut outside: Vec<Basic> = Vec::new();
+        for (value, condition) in branches {
+            let mut all: Vec<Basic> = vec![condition.clone()];
+            all.extend(outside.iter().cloned());
+            let place: Basic = and_(&all);
+            outside.push(not_(&condition));
+            if is_false_b(&place) || value == Basic::zero() {
+                continue;
+            }
+            for (orientation, lower, upper) in &ranges {
+                let mut region: Vec<Basic> = vec![place.clone()];
+                if **lower != neg_oo() {
+                    region.push(rl::gt(x, lower)?);
+                }
+                if **upper != oo() {
+                    region.push(rl::lt(x, upper)?);
+                }
+                let region: Basic = and_(&region);
+                let part = crate::timeout::attempt_within(budget, || {
+                    crate::integrals::regions::integrate_by_ranges_with(
+                        &value,
+                        &region,
+                        Some(std::slice::from_ref(x)),
+                        &self.assumptions,
+                        None,
+                        "lebesgue",
+                        None,
+                        Some(&parameters),
+                    )
+                })?;
+                let Some(part) = part.filter(|p| {
+                    !is_unevaluated(p) && !has_bad(p) && !has_head(p, &|h| matches!(h, Head::IntegralByRanges))
+                }) else {
+                    return Ok(None);
+                };
+                total = a2(&total, &m2(&int(*orientation), &part)?)?;
+            }
+        }
+        Ok(Some(ConditionalValue::new(total, true_b())))
     }
 
     /// `f` split by the signs of its factors when none changes sign inside
@@ -5613,7 +5890,10 @@ impl Integrator {
     /// The signed infinity the integral of `f` diverges to at `end` by its
     /// leading term there, `None` for an integrable end or an undecided sign
     /// (`_divergence_at`).
-    fn divergence_at(&self, f: &Basic, x: &Basic, end: &Basic, side: &str) -> PolyResult<Option<Basic>> {
+    pub fn divergence_at(&self, f: &Basic, x: &Basic, end: &Basic, side: &str) -> PolyResult<Option<Basic>> {
+        if let Some(exact) = rational_pole_divergence(f, x, end, side)? {
+            return Ok(Some(exact));
+        }
         let h: Basic = fresh("h", &[(Predicate::positive, true)]);
         let point: Basic = if side == "+" { a2(end, &h)? } else { s2(end, &h)? };
         self.leading_divergence(&subs(f, x, &point)?, &h)
@@ -6599,7 +6879,7 @@ impl Integrator {
         Ok(None)
     }
 
-    fn evaluated_antiderivative(&self, big_f: &Basic, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+    pub fn evaluated_antiderivative(&self, big_f: &Basic, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
         use crate::core::relational as rl;
         if is_unevaluated(big_f) {
             return Ok(None);
@@ -6649,17 +6929,23 @@ impl Integrator {
             }
         }
         let mut values: Vec<Basic> = Vec::new();
+        let mut conditions: Vec<Basic> = Vec::new();
         for (point, direction) in [(b, "-"), (a, "+")] {
             let Some(value) = endpoint(big_f, x, point, direction)? else {
                 return Ok(None);
             };
+            let (value, condition) = powers_of_zero(&value)?;
             values.push(value);
+            conditions.push(condition);
         }
         let total: Basic = s2(&values[0], &values[1])?;
         if total.has(&oo()) || total.has(&neg_oo()) {
             return Ok(None);
         }
-        Ok(Some(ConditionalValue::new(total, true_b())))
+        Ok(Some(ConditionalValue::new(
+            total,
+            crate::core::logic::and_(&conditions),
+        )))
     }
 
     // -- the entry point

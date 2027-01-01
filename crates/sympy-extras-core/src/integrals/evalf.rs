@@ -2,7 +2,10 @@
 //! the value of a definite integral by tanh-sinh quadrature
 //! ([`crate::integrals::quadrature`]) on a subdivision of the range with
 //! the kinks of the integrand, the working precision raised until the
-//! accuracy is reached and two values agree. The integrand is evaluated
+//! accuracy is reached and two values agree. Unlike SymPy, the accuracy is
+//! relative to each part of the value (SymPy takes mpmath's absolute error
+//! for a relative accuracy, sympy/sympy#32168 EB1), each part integrated on
+//! its own with the integrand scaled to a value of about 1. The integrand is evaluated
 //! by `numeric_value` with its variable bound to the node
 //! ([`bound_value`]), which also gives the branches of a `Piecewise` and
 //! the inner integrals (the role of `_numeric_function`).
@@ -10,10 +13,11 @@
 #![allow(clippy::mutable_key_type)]
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::core::evalf::{complex, numeric_value, parts, real_int, Complex, Real};
-use crate::integrals::quadrature::{modulus, quad, Point, Value};
+use crate::integrals::quadrature::{modulus, quad_to_degree, Point, Rule, Value};
 use crate::numbers::{Int, Rat};
 
 thread_local! {
@@ -494,8 +498,93 @@ fn has_delta(f: &Basic, x: &Basic) -> bool {
     })
 }
 
+/// The quadrature over the pieces between the `nodes` with its error
+/// estimate (of degree at most `max_degree`, mpmath's own limit when
+/// `None`); `None` when the integrand fails at a point or the value is not
+/// finite (`_quadrature`).
+fn quadrature(
+    h: &mut dyn FnMut(&Real) -> Option<Value>,
+    nodes: &[Point],
+    prec: usize,
+    max_degree: Option<usize>,
+) -> Option<(Value, Real)> {
+    let (value, error) = quad_to_degree(h, nodes, prec, Rule::TanhSinh, max_degree)?;
+    (value.0.repr().is_finite() && value.1.repr().is_finite()).then(|| (value, abs(&error)))
+}
+
+/// The degree of the first, coarse quadrature, which estimates the size of
+/// the value (its nodes are among those of the full quadrature).
+const COARSE_DEGREE: usize = 3;
+
+/// The bits by which the size of a part of the value may differ from 1
+/// before its quadrature is done on the integrand scaled to about 1.
+const SCALE_BITS: i64 = 4;
+
+/// The exponent `m` by which a part of the value is scaled, `2**-m` times
+/// the part being of about 1 (0 for a part near 1 or zero) (`_scale`).
+fn scale(part: &Real) -> i64 {
+    let m: i64 = fastlog(part);
+    if m == MINUS_INF || m.abs() <= SCALE_BITS {
+        0
+    } else {
+        m
+    }
+}
+
+/// `x*2**k` (mpmath's `ldexp`).
+fn ldexp(x: &Real, k: i64) -> Real {
+    if k == 0 || is_zero(x) || !x.repr().is_finite() {
+        return x.clone();
+    }
+    x.clone() << (k as isize)
+}
+
+/// The quadrature of the real (imaginary) part of `h` with its absolute
+/// error estimate, the integrand scaled by a power of two to a value of
+/// about 1, `guess` the size expected (mpmath stops at an absolute error
+/// `2**-prec` and caps its estimate at 1: a value of `10**-30` was right to
+/// five digits, one of `10**64` estimated its error to 1 whatever it was,
+/// sympy/sympy#32168 EB1). The scale is corrected, at most twice, when the
+/// value is not of the size guessed (`_part_quadrature`).
+fn part_quadrature(
+    h: &mut dyn FnMut(&Real) -> Option<Value>,
+    nodes: &[Point],
+    imaginary: bool,
+    guess: &Real,
+    prec: usize,
+) -> Option<(Real, Real)> {
+    let mut m: i64 = scale(guess);
+    let mut found: Option<(Real, Real)> = None;
+    for _ in 0..3 {
+        let k: i64 = m;
+        let mut scaled = |t: &Real| -> Option<Value> {
+            let value: Value = h(t)?;
+            let part: &Real = if imaginary { &value.1 } else { &value.0 };
+            Some((ldexp(part, -k), real(0, prec + 20)))
+        };
+        let (value, error) = quadrature(&mut scaled, nodes, prec, None)?;
+        let part: Real = ldexp(&value.0, k);
+        m = scale(&part);
+        found = Some((part, ldexp(&error, k)));
+        if m == k {
+            break;
+        }
+    }
+    found
+}
+
 /// `do_integral`: the value at `prec` bits and its accuracy in bits (`-1`
 /// for a part found zero), `None` when the quadrature fails.
+///
+/// The accuracy of a part is relative to the part (its bits right), as in
+/// SymPy's `evalf`; that of a part below `2**-prec` times the modulus of the
+/// value relative to `2**-prec` times the modulus (the rounding error of a
+/// part which is exactly zero). SymPy subtracts the absolute error of mpmath
+/// without the size of the value: a value of `10**-30` claimed all of its
+/// bits with five right, a value of `50!` none (sympy/sympy#32168 EB1). Each
+/// part is integrated on its own, scaled to a size of about 1
+/// ([`part_quadrature`]), its size estimated by a first quadrature of low
+/// degree; the values of the integrand are computed once.
 pub fn do_integral(f: &Basic, x: &Basic, lower: &Basic, upper: &Basic, prec: usize) -> Option<(Value, i64)> {
     if lower == upper {
         return Some(((real(0, prec), real(0, prec)), prec as i64));
@@ -507,12 +596,19 @@ pub fn do_integral(f: &Basic, x: &Basic, lower: &Basic, upper: &Basic, prec: usi
         return None;
     }
     let largest: RefCell<[i64; 2]> = RefCell::new([MINUS_INF, MINUS_INF]);
+    // the values at the points, by the significand and the exponent of the point
+    let known: RefCell<HashMap<(Int, isize), Value>> = RefCell::new(HashMap::new());
     let mut h = |t: &Real| -> Option<Value> {
+        let key: (Int, isize) = (t.repr().significand().clone(), t.repr().exponent());
+        if let Some(cached) = known.borrow().get(&key) {
+            return Some(cached.clone());
+        }
         let z: Complex = complex(t.clone(), real(0, wp + 20));
         let (re, im) = parts(&value_at(f, x, z, wp + 20)?);
         let mut l = largest.borrow_mut();
         l[0] = l[0].max(fastlog(&re));
         l[1] = l[1].max(fastlog(&im));
+        known.borrow_mut().insert(key, (re.clone(), im.clone()));
         Some((re, im))
     };
     let mut nodes: Vec<Point> = subdivision(&lo, &hi, wp);
@@ -537,14 +633,8 @@ pub fn do_integral(f: &Basic, x: &Basic, lower: &Basic, upper: &Basic, prec: usi
             nodes.reverse();
         }
     }
-    // the quadrature over the pieces between the nodes, `None` when the
-    // integrand fails at a point or the value is not finite (`_quadrature`)
-    let mut quadrature = |nodes: &[Point]| -> Option<(Value, Real)> {
-        let (value, error) = quad(&mut h, nodes, wp)?;
-        (value.0.repr().is_finite() && value.1.repr().is_finite()).then_some((value, error))
-    };
-    let mut found: Option<(Value, Real)> = quadrature(&nodes);
-    if found.is_none() && nodes.len() <= 64 {
+    let mut coarse: Option<(Value, Real)> = quadrature(&mut h, &nodes, wp, Some(COARSE_DEGREE));
+    if coarse.is_none() && nodes.len() <= 64 {
         // a removable singularity at the centre of a piece, where the
         // tanh-sinh rule evaluates the integrand (sin(x)/x at 0 over (-1, 1),
         // sympy/sympy#4706): the pieces halved, the point an end of two, where
@@ -558,40 +648,82 @@ pub fn do_integral(f: &Basic, x: &Basic, lower: &Basic, upper: &Basic, prec: usi
         }
         if halved.len() > nodes.len() {
             *largest.borrow_mut() = [MINUS_INF, MINUS_INF];
-            found = quadrature(&halved);
+            known.borrow_mut().clear();
+            nodes = halved;
+            coarse = quadrature(&mut h, &nodes, wp, Some(COARSE_DEGREE));
         }
     }
-    let (value, error) = found?;
-    let quadrature_error: i64 = fastlog(&error);
-    let l = *largest.borrow();
+    let (size_guess, _) = coarse?;
+    // the real part (zero at every point when its largest value is still
+    // -oo: exact), then the imaginary part, present if a point of either
+    // quadrature has one
+    let re_part: (Real, Real) = part_quadrature(&mut h, &nodes, false, &size_guess.0, wp)?;
+    let im_part: Option<(Real, Real)> = if largest.borrow()[1] == MINUS_INF {
+        None
+    } else {
+        Some(part_quadrature(&mut h, &nodes, true, &size_guess.1, wp)?)
+    };
+    let value: Value = (
+        re_part.0.clone(),
+        im_part.as_ref().map_or_else(|| real(0, wp), |(part, _)| part.clone()),
+    );
+    let size: i64 = fastlog(&modulus(&value));
+    let l: [i64; 2] = *largest.borrow();
     let mut accuracies: Vec<i64> = Vec::new();
-    for (part, big) in [(&value.0, l[0]), (&value.1, l[1])] {
-        if big == MINUS_INF {
-            continue;
-        }
+    for (found, big) in [(Some(&re_part), l[0]), (im_part.as_ref(), l[1])] {
+        let Some((part, error)) = found.filter(|_| big != MINUS_INF) else {
+            continue; // the part is zero all along: exact
+        };
         if is_zero(part) {
             accuracies.push(-1);
-        } else {
-            accuracies.push(-(big - fastlog(part) - prec as i64).max(quadrature_error));
+            continue;
         }
+        // (the rounding error of the values of the integrand, of their
+        // largest size, and the error of the quadrature, both absolute,
+        // against the size of the part, or 2**-prec times the modulus)
+        let reference: i64 = fastlog(part).max(size - prec as i64);
+        accuracies.push(reference - (big - prec as i64).max(fastlog(error)));
     }
     let accuracy: i64 = accuracies.into_iter().min().unwrap_or(prec as i64);
     Some((value, accuracy))
 }
 
+/// Whether the real parts and the imaginary parts of `a` and `b` agree to
+/// `prec` bits relative to the part of `b`, a part below `2**-prec` times the
+/// modulus of `b` to `2**(-2*prec)` times the modulus (the convention of the
+/// core's `evalf`; an absolute floor `2**-prec` let two values of `10**-60`
+/// agree on no digit, sympy/sympy#32168 EB1) (`_agree`).
 fn agree(a: &Value, b: &Value, prec: usize) -> bool {
-    let p: usize = prec + 20;
-    let d: Value = (&a.0 - &b.0, &a.1 - &b.1);
-    let tiny: Real = real(1, p) / crate::core::evalf::real_int(&(Int::ONE << prec), p);
-    let size: Real = modulus(b);
-    let scale: Real = if size > tiny { size } else { tiny.clone() };
-    modulus(&d) <= &tiny * &scale
+    let bits: i64 = prec as i64;
+    let wide = |r: &Real| -> Real { r.clone().with_precision(prec + 20).value() };
+    let size: Real = ldexp(&wide(&modulus(b)), -bits);
+    for (u, v) in [(&a.0, &b.0), (&a.1, &b.1)] {
+        if u == v {
+            continue;
+        }
+        let scale: Real = abs(v);
+        let largest: Real = if scale > size { scale } else { size.clone() };
+        if abs(&(wide(u) - wide(v))) > ldexp(&largest, -bits) {
+            return false;
+        }
+    }
+    true
 }
 
 /// `evalf_integral`: the value of `Integral(f, (x, lower, upper))` at
 /// `prec` bits, the working precision raised up to `max(2 prec + 40,
-/// 333)`; `None` when it is not reached.
-pub fn evalf_integral(f: &Basic, x: &Basic, lower: &Basic, upper: &Basic, prec: usize) -> Option<Complex> {
+/// 333)` until the accuracy is reached and the value is confirmed at a
+/// higher precision (unless `confirm` is false: an integral inside the
+/// integrand of another, confirmed with the outer one, whose confirmation
+/// computes it again at the higher precision); `None` when it is not reached.
+pub fn evalf_integral(
+    f: &Basic,
+    x: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    prec: usize,
+    confirm: bool,
+) -> Option<Complex> {
     let mut workprec: usize = prec;
     let maxprec: usize = (2 * prec + 40).max(333);
     let mut i: u32 = 0;
@@ -600,10 +732,8 @@ pub fn evalf_integral(f: &Basic, x: &Basic, lower: &Basic, upper: &Basic, prec: 
         crate::timeout::check().ok()?;
         let (result, accuracy) = do_integral(f, x, lower, upper, workprec)?;
         if accuracy >= prec as i64 {
-            if let Some(p) = &previous {
-                if agree(p, &result, prec) {
-                    return Some(complex(result.0, result.1));
-                }
+            if !confirm || previous.as_ref().is_some_and(|p| agree(p, &result, prec)) {
+                return Some(complex(result.0, result.1));
             }
             previous = Some(result);
             if workprec >= maxprec {
@@ -628,16 +758,21 @@ pub fn evalf_integral(f: &Basic, x: &Basic, lower: &Basic, upper: &Basic, prec: 
 
 /// The value of an `Integral` node in `numeric_value`: the quadrature of a
 /// closed definite integral; an inner integral of an integrand at the
-/// bound value of the outer variable (`_numeric_integral`).
+/// bound value of the outer variable (`_numeric_integral`), by the same
+/// quadrature (its kinks and jumps as nodes, its accuracy estimated; its
+/// confirmation at a higher precision is that of the outer quadrature).
+/// lambdify's plain `mpmath.quad` of the inner integral, with no check, made
+/// `Integral(Integral(sqrt(Abs(y - x)), (y, 0, 1)), (x, 0, 1)).evalf()`
+/// `0.533288722365201` for `8/15` (sympy/sympy#32168 EB12).
 pub fn integral_value(e: &Basic, prec: usize) -> Option<Complex> {
     let (f, u, bounds) = crate::integrals::integral::parts(e);
     let (a, b) = bounds?;
     let free = crate::integrals::integral::free_symbols(e);
     if free.is_empty() {
-        return evalf_integral(f, u, a, b, prec);
+        return evalf_integral(f, u, a, b, prec, true);
     }
     // the free symbols bound by enclosing quadratures: their exact values
-    let mut g: Basic = f.clone();
+    let (mut g, mut lower, mut upper): (Basic, Basic, Basic) = (f.clone(), a.clone(), b.clone());
     for s in &free {
         let z: Complex = bound_value(s)?;
         let (re, im) = parts(&z);
@@ -647,19 +782,13 @@ pub fn integral_value(e: &Basic, prec: usize) -> Option<Complex> {
                 crate::core::mul::mul(&[Basic::imaginary_unit(), Basic::from_rational(exact(&im))]).ok()?;
             v = crate::core::add::add(&[v, imag]).ok()?;
         }
-        g = crate::core::subs::subs(&g, s, &v).ok()?;
+        for part in [&mut g, &mut lower, &mut upper] {
+            if part.has(s) {
+                *part = crate::core::subs::subs(part, s, &v).ok()?;
+            }
+        }
     }
-    let (ar, ai) = parts(&numeric_value(a, prec)?);
-    let (br, bi) = parts(&numeric_value(b, prec)?);
-    if !is_zero(&ai) || !is_zero(&bi) {
-        return None;
-    }
-    let mut inner = |t: &Real| -> Option<Value> {
-        let z: Complex = complex(t.clone(), real(0, prec + 20));
-        Some(parts(&value_at(&g, u, z, prec + 20)?))
-    };
-    let (v, _) = quad(&mut inner, &[Point::Finite(ar), Point::Finite(br)], prec)?;
-    Some(complex(v.0, v.1))
+    evalf_integral(&g, u, &lower, &upper, prec, false)
 }
 
 /// The value of a `Piecewise` at the bound variable (`_numeric_piecewise`):

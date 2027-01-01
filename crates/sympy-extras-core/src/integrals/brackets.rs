@@ -697,7 +697,10 @@ pub(crate) fn order_at_infinity(f: &Basic, x: &Basic) -> PolyResult<Option<Basic
             continue;
         }
         let Some((_, e)) = monomial(&rest, &y)? else {
-            return Ok(None);
+            // an asymptotic expansion with oscillating factors (besselj(0, 1/y) is
+            // sqrt(2*y/pi)*(cos(1/y - pi/4) + O(y)) since the series round; it raised PoleError before, as
+            // sin(1/y) does, and the order of besselj(0, x) - 1 was lost): the oscillation as a whole
+            return oscillation_order(f, x);
         };
         exponents.push(e);
     }

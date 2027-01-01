@@ -93,7 +93,9 @@ pub fn prde_normal_denom(
     g: &[Fraction2],
     de: &DifferentialExtension,
 ) -> PolyResult<(TowerPoly, Fraction2, Vec<Fraction2>, TowerPoly)> {
-    let (fa, fd) = (in_t(fa, de)?, in_t(fd, de)?);
+    // dn is the normal part of the denominator of f in lowest terms
+    // (sympy/sympy#32193 RD2)
+    let (fa, fd) = in_t(fa, de)?.cancel(&in_t(fd, de)?)?;
     let (dn, _ds) = splitfactor(&fd, de, false)?;
     let gds: Vec<TowerPoly> = g.iter().map(|(_, d)| in_t(d, de)).collect::<PolyResult<_>>()?;
     let gd: TowerPoly = lcm_polys(&gds, &TowerPoly::one(&de.t))?;

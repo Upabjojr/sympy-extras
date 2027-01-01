@@ -11,8 +11,15 @@
 //! * a sum is the sum of the transforms of its terms, grouped by their exponential
 //!   factors (each group a shift of its own);
 //! * `H(x + c)` is `exp(-c t) h(t)` [AS] (29.2.12): a quadratic `a x**2 + b x + c'`
-//!   is written `a (x + b/(2a))**2 + ...` (the square completed), so that `1/(x**2
-//!   + 2x + 2)` is that of `exp(-t) sin(t)`;
+//!   is written `a (x + b/(2a))**2 + ...` (the square completed), so that
+//!   `1/(x**2 + 2x + 2)` is that of `exp(-t) sin(t)`; and the radicands `a (x + c)`
+//!   of the powers with exponents which are not integers are moved to `a x`, so that
+//!   `1/(x (x - 1) sqrt(x + 3))` is `exp(-3t)` times the transform of a rational function
+//!   of `sqrt(x)`;
+//! * a polynomial in `x` with a coefficient which vanishes without being `0` (`1 -
+//!   sin(w)**2 - cos(w)**2`, proved zero by the structure theorem of
+//!   [`crate::simplify::structure`]) is written without it first, and a power
+//!   `(x**m)**r`, `0 < |m| <= 2`, as `x**(m r)`, which it is on `Re x > 0`;
 //! * a rational function is the sum of the transforms of its partial fractions;
 //! * a quotient of gamma functions of `x` all of whose poles lie left of a line,
 //!   `F(x) = int_0^1 u**(x - 1) phi(u) du`, is `phi(exp(-t))` [Doetsch] (the
@@ -37,7 +44,8 @@
 //! transforms `sqrt(2/pi) int_0^oo f(t) sin(w t) dt` (SymPy's normalisations, under
 //! which the transforms are their own inverses) are the integrals of products of
 //! two G-functions over `(0, oo)` by [`meijerint_definite`], with their conditions,
-//! for a positive transform variable.
+//! for a positive transform variable; a negative or real one gets the parity of the
+//! kernel (the cosine even, the sine odd, `J_nu` of an integer order even or odd).
 //!
 //! References
 //! ==========
@@ -56,12 +64,14 @@
 
 use super::expression::ex;
 use super::meijerint::*;
-use crate::core::assumptions::Predicate;
+use crate::core::assumptions::{is_number, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{is, polynomial_like, PolynomialKind};
 use crate::error::PolyResult;
 use crate::functions::elementary::piecewise::has_piecewise;
 use crate::functions::special::bessel::{besseli, besselj};
+use crate::numbers::{Int, Rat};
+use crate::polys::polytools::Poly;
 
 type R = PolyResult<Basic>;
 type OptR = PolyResult<Option<Basic>>;
@@ -129,6 +139,100 @@ fn power_rule(e: &Basic, x: &Basic, t: &Basic, _invert: Inverter) -> Found {
     Ok(Some((value, cond)))
 }
 
+/// `Poly(base, x)`, `None` on a polynomial error, a `ValueError` or a `TypeError`.
+fn poly_in(base: &Basic, x: &Basic) -> PolyResult<Option<Poly>> {
+    match Poly::new(base, std::slice::from_ref(x)) {
+        Ok(p) => Ok(Some(p)),
+        Err(e) if is_polynomial_error(&e) || is_type_or_value_error(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the coefficient `c` may be zero without being 0: it has a sum and a
+/// function or a power with an exponent which is not an integer (a polynomial in the
+/// parameters with rational coefficients is expanded, and its zero is 0)
+/// (`_may_hide_zero`).
+fn may_hide_zero(c: &Basic) -> bool {
+    let irregular = |n: &Basic| {
+        matches!(n.head(), Head::Function(_) | Head::Undefined(_)) || (n.is_pow() && !is_integer_node(&n.args()[1]))
+    };
+    !is_rational(c) && has_any(c, &Basic::is_add) && has_any(c, &irregular)
+}
+
+/// A polynomial in `x` in `e` with a coefficient which is zero without being 0 (`1 -
+/// sin(w)**2 - cos(w)**2`, proved zero by [`crate::simplify::structure::is_zero`]):
+/// `e` with the coefficient removed. The square completed in `x**2 + 2*sin(w)*x + 1 -
+/// cos(w)**2` leaves such a constant term `d`, and the inverse transform of `1/(x**2 +
+/// d)`, `sin(sqrt(d)*t)/sqrt(d)`, was then a quotient by zero at every `w`
+/// (sympy/sympy#32173 LI6) (`_hidden_zeros_rule`).
+fn hidden_zeros_rule(e: &Basic, x: &Basic, _t: &Basic, invert: Inverter) -> Found {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for node in e.preorder() {
+        if !node.is_add() || !node.has(x) || rule.iter().any(|(n, _)| *n == node) || !is_polynomial(&node, x) {
+            continue;
+        }
+        let Some(p) = poly_in(&node, x)? else {
+            continue;
+        };
+        let mut kept: Vec<Basic> = Vec::new();
+        let mut removed: bool = false;
+        for (monomial_, c) in p.terms()? {
+            if may_hide_zero(&c) && crate::simplify::structure::is_zero(&c, &[])? == Some(true) {
+                removed = true;
+            } else {
+                let k: i64 = monomial_.first().map_or(0, |k| i64::from(*k));
+                kept.push(m2(&c, &p2(x, &int(k))?)?);
+            }
+        }
+        if removed {
+            rule.push((node, add_n(&kept)?));
+        }
+    }
+    if rule.is_empty() {
+        return Ok(None);
+    }
+    let simpler: Basic = xreplace(e, &rule)?;
+    // (a denominator which is zero altogether: no transform)
+    if simpler == *e || has_nan_zoo(&simpler) {
+        return Ok(None);
+    }
+    invert(&simpler)
+}
+
+/// `(x**m)**r` with a rational `m`, `0 < |m| <= 2`, is `x**(m*r)` on the half-plane
+/// `re(x) > 0` (`|m*arg(x)| < pi` there), which determines the transform:
+/// `sqrt(x**2)/(sqrt(x) + 1)**3` is that of `x/(sqrt(x) + 1)**3` (sympy/sympy#32173
+/// LI7: SymPy took it for `sqrt(x)/(sqrt(x) + 1)**3`). `(x**3)**(1/2)` has its cuts on
+/// the rays `arg(x) = +-pi/3`, inside every right half-plane: no Laplace transform,
+/// left alone (`_nested_powers_rule`).
+fn nested_powers_rule(e: &Basic, x: &Basic, _t: &Basic, invert: Inverter) -> Found {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    let (two, minus_two): (Rat, Rat) = (Rat::from(Int::from(2)), Rat::from(Int::from(-2)));
+    for node in e.preorder() {
+        if !node.is_pow() || !node.args()[0].is_pow() || node.args()[1].has(x) {
+            continue;
+        }
+        let (inner, exponent) = (&node.args()[0], &node.args()[1]);
+        if inner.args()[0] != *x {
+            continue;
+        }
+        if let Some(m) = inner.args()[1].as_rational() {
+            if !m.is_zero() && minus_two <= *m && *m <= two {
+                let power: Basic = p2(x, &m2(&inner.args()[1], exponent)?)?;
+                rule.push((node.clone(), power));
+            }
+        }
+    }
+    if rule.is_empty() {
+        return Ok(None);
+    }
+    let simpler: Basic = xreplace(e, &rule)?;
+    if simpler == *e {
+        return Ok(None);
+    }
+    invert(&simpler)
+}
+
 /// The sum of the inverse transforms of `pieces` (`_invert_terms`).
 fn invert_terms(pieces: &[Basic], invert: Inverter) -> Found {
     let mut value: Basic = zero();
@@ -194,10 +298,8 @@ fn quadratic_centre(base: &Basic, x: &Basic) -> OptR {
     if !is_polynomial(base, x) {
         return Ok(None);
     }
-    let p = match crate::polys::polytools::Poly::new(base, std::slice::from_ref(x)) {
-        Ok(p) => p,
-        Err(e) if is_polynomial_error(&e) || is_type_or_value_error(&e) => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(p) = poly_in(base, x)? else {
+        return Ok(None);
     };
     if p.degree(0)? != 2 {
         return Ok(None);
@@ -229,9 +331,15 @@ fn completed_square_rule(e: &Basic, x: &Basic, t: &Basic, invert: Inverter) -> F
             }
         }
     }
-    let [c] = centres.as_slice() else {
-        return Ok(None);
-    };
+    match centres.as_slice() {
+        [c] => shifted_inversion(e, x, t, c, invert),
+        _ => Ok(None),
+    }
+}
+
+/// `exp(-c*t)*h(t)`, `h` the inverse transform of `e(x - c)` with its polynomials in
+/// `x` expanded ([AS] 29.2.12) (`_shifted_inversion`).
+fn shifted_inversion(e: &Basic, x: &Basic, t: &Basic, c: &Basic, invert: Inverter) -> Found {
     let mut moved: Basic = subs(e, x, &s2(x, c)?)?;
     let mut rule: Vec<(Basic, Basic)> = Vec::new();
     for node in moved.preorder() {
@@ -256,6 +364,54 @@ fn completed_square_rule(e: &Basic, x: &Basic, t: &Basic, invert: Inverter) -> F
     };
     let decay: Basic = exp(&(-ex(c) * t).get()?)?;
     Ok(Some((m2(&decay, &value)?, cond)))
+}
+
+/// `c` for `base = a*(x + c)` (`a`, `c` free of `x`); `None` otherwise
+/// (`_linear_centre`).
+fn linear_centre(base: &Basic, x: &Basic) -> OptR {
+    if !is_polynomial(base, x) {
+        return Ok(None);
+    }
+    let Some(p) = poly_in(base, x)? else {
+        return Ok(None);
+    };
+    if p.degree(0)? != 1 {
+        return Ok(None);
+    }
+    let coefficients: Vec<Basic> = p.all_coeffs()?;
+    let (a, c) = (&coefficients[0], &coefficients[1]);
+    if a.has(x) || c.has(x) {
+        return Ok(None);
+    }
+    d2(c, a).map(Some)
+}
+
+/// The shift `H(x + c)` of [AS] 29.2.12 for the radicands: when every power of `e`
+/// with an exponent which is not an integer has a base `a*(x + c)`, with one `c` which
+/// is not 0, `e(x - c)` is inverted: `1/(x*(x - 1)*sqrt(x + 3))` is the transform of
+/// `exp(-3*t)*h(t)`, `h` the inverse transform of `1/((x - 3)*(x - 4)*sqrt(x))`, a
+/// rational function of `sqrt(x)` (sympy/sympy#32173 LI2: SymPy's entry for `1/(x*(x -
+/// a)*sqrt(x))` was applied to `sqrt(x + b)`) (`_radicand_shift_rule`).
+fn radicand_shift_rule(e: &Basic, x: &Basic, t: &Basic, invert: Inverter) -> Found {
+    let mut centres: Vec<Basic> = Vec::new();
+    for node in e.preorder() {
+        if !node.is_pow() || !node.args()[0].has(x) || is_integer_node(&node.args()[1]) {
+            continue;
+        }
+        if node.args()[1].has(x) {
+            return Ok(None);
+        }
+        let Some(centre) = linear_centre(&node.args()[0], x)? else {
+            return Ok(None);
+        };
+        if !centres.contains(&centre) {
+            centres.push(centre);
+        }
+    }
+    match centres.as_slice() {
+        [c] if *c != zero() => shifted_inversion(e, x, t, c, invert),
+        _ => Ok(None),
+    }
 }
 
 /// A rational function term by term, by its partial fractions
@@ -470,13 +626,14 @@ pub fn rotate_bessel(e: &Basic) -> R {
 }
 
 /// The rules tried before the rewriting as G-functions (`_EARLY_RULES`).
-const EARLY_RULES: [InversionRule; 2] = [power_rule, shifts_rule];
+const EARLY_RULES: [InversionRule; 4] = [hidden_zeros_rule, nested_powers_rule, power_rule, shifts_rule];
 
 /// The rules tried after it, in this order (`_LATE_RULES`).
-const LATE_RULES: [InversionRule; 6] = [
+const LATE_RULES: [InversionRule; 7] = [
     completed_square_rule,
     partial_fractions_rule,
     square_root_rule,
+    radicand_shift_rule,
     gamma_quotient_rule,
     terms_rule,
     derivative_rule,
@@ -525,6 +682,158 @@ fn point_of(strip: &(Basic, Basic)) -> OptR {
 fn mellin_condition(g: &Basic, x: &Basic, s0: &Basic) -> R {
     let (_, h) = rewrite_saxena_1(&one(), &p2(x, &s2(s0, &one())?)?, g, x)?;
     my_unpolarify_cond(&check_antecedents_1(&h, x, false)?)
+}
+
+/// A term `C*x**alpha*G(c*x**b)` of an inverse Mellin transform: `G`, `alpha` and `b`
+/// (`_GTerm`).
+type PowerTerm = (Basic, Basic, Basic);
+
+/// `(G, alpha, b)` for `term == C*x**alpha*G(c*x**b)` with `b` a real number of known
+/// sign; `None` otherwise (`_g_term`).
+fn g_term(term: &Basic, x: &Basic) -> PolyResult<Option<PowerTerm>> {
+    let (gs, others): (Vec<Basic>, Vec<Basic>) = coeff_mul(term, x)?.1.into_iter().partition(is_meijerg);
+    let [g] = gs.as_slice() else {
+        return Ok(None);
+    };
+    let mut alpha: Basic = zero();
+    for f in &others {
+        if f == x {
+            alpha = a2(&alpha, &one())?;
+        } else if f.is_pow() && f.args()[0] == *x && !f.args()[1].has(x) {
+            alpha = a2(&alpha, &f.args()[1])?;
+        } else {
+            return Ok(None);
+        }
+    }
+    let Some((_, b)) = monomial(&g_argument(g), x)? else {
+        return Ok(None);
+    };
+    if !yes(&b, Predicate::extended_real) || !(yes(&b, Predicate::positive) || yes(&b, Predicate::negative)) {
+        return Ok(None);
+    }
+    Ok(Some((g.clone(), alpha, b)))
+}
+
+fn is_infinite_end(e: &Basic) -> bool {
+    matches!(e.head(), Head::Infinity | Head::NegativeInfinity)
+}
+
+/// The strip of `Re s` whose vertical lines separate the poles of the Mellin–Barnes
+/// integrand of the term: its inverse Mellin transform over a strip is the term only
+/// when the strip lies inside this one.
+///
+/// `G(z) = (1/2 pi i) Integral(... Gamma(b_j - u) ... Gamma(1 - a_j + u) ... z**u, u)`
+/// with the poles `b_j + k` (`j <= m`) right of the contour and `a_j - 1 - k` (`j <=
+/// n`) left of it ([L] 5.2); for `z = c*x**b` the variable of the Mellin transform is
+/// `s = -b*u`, moved by `-alpha` for the factor `x**alpha` (`_separation_strip`).
+fn separation_strip(term: &PowerTerm) -> PolyResult<(Basic, Basic)> {
+    use crate::functions::elementary::miscellaneous::{max_, min_};
+    let (g, alpha, b) = term;
+    let (an, bm) = (g_an(g), g_bm(g));
+    let left: Basic = if an.is_empty() {
+        neg_oo()
+    } else {
+        max_(
+            &an.iter()
+                .map(|a| s2(&re(a)?, &one()))
+                .collect::<PolyResult<Vec<Basic>>>()?,
+        )?
+    };
+    let right: Basic = if bm.is_empty() {
+        oo()
+    } else {
+        min_(&bm.iter().map(re).collect::<PolyResult<Vec<Basic>>>()?)?
+    };
+    // scale*end for a positive scale, an infinite end kept (_scaled_end)
+    let scaled = |scale: &Basic, end: Basic| -> R {
+        if is_infinite_end(&end) {
+            Ok(end)
+        } else {
+            m2(scale, &end)
+        }
+    };
+    let (lower, upper) = if yes(b, Predicate::positive) {
+        (scaled(b, ng(&right)?)?, scaled(b, ng(&left)?)?)
+    } else {
+        let scale: Basic = ng(b)?;
+        (scaled(&scale, left)?, scaled(&scale, right)?)
+    };
+    let shift: Basic = re(alpha)?;
+    let moved = |end: Basic, infinite: Basic| -> R {
+        if end == infinite {
+            Ok(end)
+        } else {
+            s2(&end, &shift)
+        }
+    };
+    Ok((moved(lower, neg_oo())?, moved(upper, oo())?))
+}
+
+/// `a <= b` for the ends of strips (`-oo` and `oo` allowed) (`_at_most`).
+fn at_most(a: &Basic, b: &Basic) -> R {
+    if *b == oo() || *a == neg_oo() {
+        return Ok(true_());
+    }
+    if *a == oo() || *b == neg_oo() {
+        return Ok(false_());
+    }
+    le(a, b)
+}
+
+/// The condition for the strip `inner` to lie inside `outer` (`_within`).
+fn within(inner: &(Basic, Basic), outer: &(Basic, Basic)) -> R {
+    Ok(and_(&[at_most(&outer.0, &inner.0)?, at_most(&inner.1, &outer.1)?]))
+}
+
+/// The poles of the Mellin–Barnes integrand of the term strictly inside the strip
+/// (finite numbers at both ends); `None` when a parameter is not a real number
+/// (`_term_poles`).
+fn term_poles(term: &PowerTerm, strip: &(Basic, Basic)) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::core::evalf::to_float;
+    use crate::functions::elementary::integers::{ceiling, floor};
+    let (g, alpha, b) = term;
+    let (lo, hi) = strip;
+    let whole = |e: Basic| -> PolyResult<i64> {
+        int_value(&e).ok_or_else(|| type_error(&format!("cannot convert {} to an integer", e)))
+    };
+    // s(k) = s0 + step*k, k = 0, 1, ...: the right poles b_j + k, the left ones a_j - 1 - k
+    let mut families: Vec<(Basic, Basic)> = Vec::new();
+    for c in g_bm(g) {
+        families.push(((-ex(b) * &c - alpha).get()?, ng(b)?));
+    }
+    for a in g_an(g) {
+        families.push(((-ex(b) * s2(&a, &one()) - alpha).get()?, b.clone()));
+    }
+    let mut found: Vec<Basic> = Vec::new();
+    for (s0, step) in families {
+        if !(is_number(&s0) && yes(&s0, Predicate::extended_real) && is_number(&step)) {
+            return Ok(None);
+        }
+        let mut bounds: (Basic, Basic) = (d2(&s2(lo, &s0)?, &step)?, d2(&s2(hi, &s0)?, &step)?);
+        if to_float(&bounds.1)? < to_float(&bounds.0)? {
+            bounds = (bounds.1, bounds.0);
+        }
+        let first: i64 = whole(floor(&bounds.0)?)?.max(0);
+        let last: i64 = whole(ceiling(&bounds.1)?)?;
+        for k in first..=last {
+            let pole: Basic = a2(&s0, &m2(&step, &int(k))?)?;
+            if is_true(&lt(lo, &pole)?) && is_true(&lt(&pole, hi)?) {
+                found.push(pole);
+            }
+        }
+    }
+    Ok(Some(found))
+}
+
+/// Whether `F` has a finite limit at each of the `poles` (`_removable`).
+fn removable(big_f: &Basic, s: &Basic, poles: &[Basic]) -> PolyResult<bool> {
+    for pole in poles {
+        let value = attempted(|| crate::core::limits::limit(big_f, s, pole, "+"))?;
+        if !value.is_some_and(|v| !has_limit(&v) && yes(&v, Predicate::finite)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The point `x0 > 0` at which the argument `c*x**b` of `g` has modulus 1, and `b`;
@@ -604,9 +913,13 @@ fn expand_on_both_sides(term: &Basic, x: &Basic) -> R {
 /// (Slater's theorem). When the two differ the value is a `Piecewise` in `x < x0` and
 /// `x > x0` (`x0 = 1` for a G-function of `x`) with, at `x = x0`, the mean of the
 /// one-sided limits (the inversion theorem, [PK] 3.1) or, when they are not found,
-/// the G-function there. The condition is that of the convergence of the Mellin
-/// transform of each G-function at a point of the strip ([L] 5.6.1): `F` is then the
-/// transform of `f`.
+/// the G-function there. The condition is that the strip separates the poles of the
+/// Mellin-Barnes integrand of each G-function (decided, or a condition on the
+/// parameters when a pole's side is not: `1/(s - a)` over `(0, 1)` with the pole put
+/// right of the strip needs `re(a) >= 1`) and that its Mellin transform converges at a
+/// point of the strip ([L] 5.6.1): `F` is then the transform of `f`. The terms of a
+/// sum whose poles in a finite strip cancel are inverted on one line of it; over an
+/// infinite strip such a sum has no inverse here.
 pub fn inverse_mellin_transform(f: &Basic, s: &Basic, x: &Basic, strip: &(Basic, Basic)) -> Found {
     if is(&strip.0, Predicate::extended_real) == Some(false) || is(&strip.1, Predicate::extended_real) == Some(false) {
         return Ok(None);
@@ -620,21 +933,60 @@ pub fn inverse_mellin_transform(f: &Basic, s: &Basic, x: &Basic, strip: &(Basic,
     let Some(found) = found.filter(|v| !has_nan_zoo(v)) else {
         return Ok(None);
     };
-    let s0: Option<Basic> = point_of(strip)?;
-    let mut cond: Basic = true_();
-    let mut value: Basic = zero();
+    let mut terms: Vec<PowerTerm> = Vec::new();
     for term in add_args(&found) {
-        let gs: Vec<Basic> = coeff_mul(&term, &xp)?.1.into_iter().filter(is_meijerg).collect();
-        let [g] = gs.as_slice() else {
+        match g_term(&term, &xp)? {
+            Some(entry) => terms.push(entry),
+            None => return Ok(None),
+        }
+    }
+    // each term is the inverse of its part of F over the whole strip only
+    // when the strip separates the poles of its Mellin-Barnes integrand: a
+    // pole whose side was not decided was put right of the strip (1/(s - a)
+    // over (0, oo) gave -Heaviside(x - 1)/x**a with re(a) > 1, sympy/sympy#32173
+    // MH5, MH11), and the terms of a sum were inverted with a pole inside the
+    // strip on different sides ((2**s - 1)/s written as two gamma quotients
+    // over (-oo, oo) gave 1 + the window, MH1)
+    let mut separated: Vec<Basic> = Vec::new();
+    for entry in &terms {
+        separated.push(within(strip, &separation_strip(entry)?)?);
+    }
+    let mut cond: Basic = and_(&separated);
+    let mut s0: Option<Basic> = point_of(strip)?;
+    if is_false(&cond) {
+        // the terms inverted on one line of a finite strip: right when F is
+        // regular in the strip, the poles of the terms there cancelling
+        let Some(line) = contour_line(strip)? else {
             return Ok(None);
         };
+        let on: (Basic, Basic) = (line.clone(), line.clone());
+        for entry in &terms {
+            if !is_true(&within(&on, &separation_strip(entry)?)?) {
+                return Ok(None);
+            }
+        }
+        let mut poles: Vec<Basic> = Vec::new();
+        for entry in &terms {
+            match term_poles(entry, strip)? {
+                Some(inside) => poles.extend(inside),
+                None => return Ok(None),
+            }
+        }
+        if !removable(&f, s, &poles)? {
+            return Ok(None);
+        }
+        cond = true_();
+        s0 = Some(line);
+    }
+    let mut value: Basic = zero();
+    for (term, (g, alpha, _)) in add_args(&found).iter().zip(&terms) {
         if let Some(s0) = &s0 {
-            cond = and_(&[cond, mellin_condition(g, &xp, s0)?]);
+            cond = and_(&[cond, mellin_condition(g, &xp, &a2(s0, alpha)?)?]);
             if is_false(&cond) {
                 return Ok(None);
             }
         }
-        let Some(expanded) = attempted(|| expand_on_both_sides(&term, &xp))? else {
+        let Some(expanded) = attempted(|| expand_on_both_sides(term, &xp))? else {
             return Ok(None);
         };
         value = a2(&value, &expanded)?;
@@ -665,9 +1017,19 @@ fn tidy(value: &Basic) -> R {
         .unwrap_or_else(|| value.clone()))
 }
 
-/// `factor*Integral(f(t)*kernel(w*t), (t, 0, oo))` by [`meijerint_definite`], for a
-/// positive `w` (`_transform`).
-fn transform(f: &Basic, t: &Basic, w: &Basic, kernel: &dyn Fn(&Basic) -> R, factor_: &Basic) -> Found {
+/// `factor*Integral(f(t)*kernel(w*t), (t, 0, oo))` by [`meijerint_definite`], computed
+/// for a positive `w`.
+///
+/// A `w` without assumptions is taken positive. For a negative or a real `w` the value
+/// at `|w|` is reflected by the `parity` of the kernel (`1` for the cosine, `-1` for
+/// the sine; `0` for one of no parity, the Bessel function of a symbolic order, whose
+/// transform is then given for a positive `w` only): the formula for `w > 0` is not
+/// the value at a negative `w` (the cosine transform of `x**(-1/3)` at a negative `kn`
+/// was `kn**(-2/3)` times a constant, complex where the transform is real,
+/// sympy/sympy#32173 MH6). At `w = 0` the sine transform is 0; the value of the cosine
+/// transform there is the limit of the formula when that is finite (the integral of
+/// `f` converges then) (`_transform`).
+fn transform(f: &Basic, t: &Basic, w: &Basic, kernel: &dyn Fn(&Basic) -> R, factor_: &Basic, parity: i64) -> Found {
     let wp: Basic = new_dummy("w", true);
     let tp: Basic = new_dummy("t", true);
     let integrand: Basic = m2(&subs(f, t, &tp)?, &kernel(&m2(&wp, &tp)?)?)?;
@@ -675,8 +1037,108 @@ fn transform(f: &Basic, t: &Basic, w: &Basic, kernel: &dyn Fn(&Basic) -> R, fact
     let Some((value, cond)) = found.filter(|v| !is_false(&v.1) && !has_nan(&v.0)) else {
         return Ok(None);
     };
-    let value: Basic = tidy(&m2(factor_, &value)?)?;
-    Ok(Some((subs(&value, &wp, w)?, subs(&cond, &wp, w)?)))
+    let value_at_positive: Basic = tidy(&m2(factor_, &value)?)?;
+    let at = |place: &Basic| subs(&value_at_positive, &wp, place);
+    if yes(w, Predicate::positive) || !yes(w, Predicate::extended_real) {
+        return Ok(Some((at(w)?, subs(&cond, &wp, w)?)));
+    }
+    if parity == 0 {
+        return Ok(None);
+    }
+    let minus_w: Basic = ng(w)?;
+    if yes(w, Predicate::negative) {
+        return Ok(Some((m2(&int(parity), &at(&minus_w)?)?, subs(&cond, &wp, &minus_w)?)));
+    }
+    // a real w of unknown sign: the formula itself when it has the parity
+    // of the kernel, the value at |w| reflected otherwise
+    let direct: Basic = at(w)?;
+    let reflected = attempted(|| expand(&s2(&subs(&direct, w, &minus_w)?, &m2(&int(parity), &direct)?)?))?;
+    let mut result: Basic = if reflected == Some(zero()) {
+        direct
+    } else {
+        let even: Basic = at(&abs_(w)?)?;
+        if parity < 0 {
+            m2(&sign(w)?, &even)?
+        } else {
+            even
+        }
+    };
+    let condition: Basic = subs(&cond, &wp, &abs_(w)?)?;
+    if parity < 0 && subs(&result, w, &zero())? != zero() {
+        let origin: Basic = eq(w, &zero())?;
+        result = piecewise(&[(zero(), origin), (result, true_())])?;
+    }
+    Ok(Some((result, condition)))
+}
+
+/// `(g, b, true)` for `f == g*sin(b*t)`, `(g, b, false)` for `f == g*cos(b*t)`, `b` a
+/// nonzero real constant; `None` otherwise (`_trigonometric_factor`).
+fn trigonometric_factor(f: &Basic, t: &Basic) -> PolyResult<Option<(Basic, Basic, bool)>> {
+    let factors: Vec<Basic> = mul_args(f);
+    for (i, factor_) in factors.iter().enumerate() {
+        if !is_fn(factor_, &[Function::Sin, Function::Cos]) {
+            continue;
+        }
+        let argument: &Basic = &factor_.args()[0];
+        let b: Basic = crate::core::function::derivative(argument, t)?;
+        if b.has(t)
+            || expand(&s2(argument, &m2(&b, t)?)?)? != zero()
+            || b == zero()
+            || !yes(&b, Predicate::extended_real)
+        {
+            continue;
+        }
+        let mut others: Vec<Basic> = factors.clone();
+        others.remove(i);
+        return Ok(Some((mul_n(&others)?, b, is_fn(factor_, &[Function::Sin]))));
+    }
+    Ok(None)
+}
+
+/// The sine (`sine`) or cosine transform of `f`. A factor `sin(b*t)` or `cos(b*t)` of
+/// `f` is first taken into the kernel by the product formulas (`sin(w*t)*cos(b*t) =
+/// (sin((w + b)*t) + sin((w - b)*t))/2`, ...): the transforms of the rest at the real
+/// frequencies `w +- b`. The product of three functions, `exp(-t)*cos(2*t)*sin(w*t)`,
+/// took the G-function integrator the whole time limit for no value
+/// (sympy/sympy#32173 FT10) (`_sine_or_cosine`).
+fn sine_or_cosine(f: &Basic, t: &Basic, w: &Basic, sine: bool) -> Found {
+    if let Some((g, b, factor_sine)) = trigonometric_factor(f, t)? {
+        if let Some(found) = by_product_formulas(&g, t, w, &b, sine, factor_sine)? {
+            return Ok(Some(found));
+        }
+    }
+    let (kernel, parity): (fn(&Basic) -> R, i64) = if sine { (sin, -1) } else { (cos, 1) };
+    transform(f, t, w, &kernel, &symmetric_factor()?, parity)
+}
+
+/// The sine or cosine transform of `g*sin(b*t)` (`factor_sine`) or `g*cos(b*t)` from
+/// those of `g` at `w +- b`; `None` when one of them is not found.
+fn by_product_formulas(g: &Basic, t: &Basic, w: &Basic, b: &Basic, sine: bool, factor_sine: bool) -> Found {
+    let frequency: Basic = crate::core::symbol::Dummy::new("omega", &[(Predicate::real, true)]).0;
+    let (above, below) = (a2(w, b)?, s2(w, b)?);
+    // sin(wt) cos(bt) = (sin((w + b)t) + sin((w - b)t))/2, sin(wt) sin(bt) = (cos((w - b)t) - cos((w + b)t))/2,
+    // cos(wt) cos(bt) = (cos((w + b)t) + cos((w - b)t))/2, cos(wt) sin(bt) = (sin((w + b)t) - sin((w - b)t))/2
+    let part_sine: bool = sine != factor_sine;
+    let parts: [(Basic, i64); 2] = match (sine, factor_sine) {
+        (true, true) => [(below, 1), (above, -1)],
+        (false, true) => [(above, 1), (below, -1)],
+        _ => [(above, 1), (below, 1)],
+    };
+    // (both parts are of the same kind: one transform)
+    let Some((value, holds)) = sine_or_cosine(g, t, &frequency, part_sine)? else {
+        return Ok(None);
+    };
+    let mut total: Basic = zero();
+    let mut condition: Basic = true_();
+    for (at, sign_) in parts {
+        let part: Basic = d2(&m2(&int(sign_), &subs(&value, &frequency, &at)?)?, &int(2))?;
+        total = a2(&total, &part)?;
+        condition = and_(&[condition, subs(&holds, &frequency, &at)?]);
+    }
+    if is_false(&condition) {
+        return Ok(None);
+    }
+    Ok(Some((tidy(&total)?, condition)))
 }
 
 /// `sqrt(2/pi)`, the factor of the sine and cosine transforms.
@@ -688,11 +1150,21 @@ fn symmetric_factor() -> R {
 /// normalisation, its own inverse for `re(nu) > -1/2` [Doetsch]), with the condition
 /// under which it holds; `None` when the integral of the two G-functions is not found
 /// (`hankel_transform`).
+///
+/// A `k` without assumptions is taken positive. For an integer order a negative or real
+/// `k` gets the parity of `J_nu` (`J_nu(-z) = (-1)**nu*J_nu(z)`); for another order the
+/// transform is given for a positive `k` only (`None` for a negative or real one).
 pub fn hankel_transform(f: &Basic, r: &Basic, k: &Basic, nu: &Basic) -> Found {
     if !r.is_symbol() {
         return Err(type_error("the variable of the transform must be a symbol"));
     }
-    transform(&m2(f, r)?, r, k, &|z| besselj(nu, z), &one())
+    // J_nu is even or odd for an integer order; otherwise k is taken positive
+    let parity: i64 = match nu.as_rational().filter(|n| n.is_int()) {
+        None => 0,
+        Some(n) if (n.numerator() % Int::from(2)).is_zero() => 1,
+        Some(_) => -1,
+    };
+    transform(&m2(f, r)?, r, k, &|z| besselj(nu, z), &one(), parity)
 }
 
 /// The inverse Hankel transform `int_0^oo F(k) J_nu(k r) k dk` of `F` for `r > 0`: the
@@ -704,14 +1176,23 @@ pub fn inverse_hankel_transform(f: &Basic, k: &Basic, r: &Basic, nu: &Basic) -> 
 /// The sine transform `sqrt(2/pi) int_0^oo f(t) sin(w t) dt` of `f` for `w > 0`
 /// (SymPy's normalisation, under which it is its own inverse), with the condition under
 /// which it holds; `None` when the integral is not found (`sine_transform`).
+///
+/// A `w` without assumptions is taken positive; the transform is odd in `w`, so that a
+/// negative `w` gets the value at `-w` with the sign changed, and a real `w` the
+/// formula itself when it is odd, `sign(w)` times the value at `|w|` otherwise (0 at
+/// `w = 0`).
 pub fn sine_transform(f: &Basic, t: &Basic, w: &Basic) -> Found {
-    transform(f, t, w, &sin, &symmetric_factor()?)
+    sine_or_cosine(f, t, w, true)
 }
 
 /// The cosine transform `sqrt(2/pi) int_0^oo f(t) cos(w t) dt` of `f` for `w > 0`
 /// (SymPy's normalisation, under which it is its own inverse) (`cosine_transform`).
+///
+/// A `w` without assumptions is taken positive; the transform is even in `w`, so that a
+/// negative `w` gets the value at `-w`, and a real `w` the formula itself when it is
+/// even, the value at `|w|` otherwise.
 pub fn cosine_transform(f: &Basic, t: &Basic, w: &Basic) -> Found {
-    transform(f, t, w, &cos, &symmetric_factor()?)
+    sine_or_cosine(f, t, w, false)
 }
 
 /// The inverse sine transform of `F`, for `t > 0`: the sine transform again (the
