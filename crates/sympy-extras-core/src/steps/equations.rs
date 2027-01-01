@@ -1332,7 +1332,7 @@ fn zero_product(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         .into_iter()
         .filter(|v| v.is_symbol() && v != x)
         .collect();
-    symbols.sort_by_key(|v| v.to_string());
+    symbols.sort_by_key(crate::core::symbol::name_key);
     let mut gens: Vec<Basic> = vec![x.clone()];
     gens.extend(symbols);
     let (constant, listed) = match crate::polys::polytools::factor_list(&p.lhs, &gens) {

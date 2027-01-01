@@ -601,7 +601,7 @@ pub fn zeilberger_sum(term: &Basic, limits: &[Basic], n: Option<&Basic>, max_ord
         Some(n) => n.clone(),
         None => {
             let mut candidates: Vec<Basic> = f.free_symbols().into_iter().filter(|s| *s != k).collect();
-            candidates.sort_by_key(|s| s.to_string());
+            candidates.sort_by_key(crate::core::symbol::name_key);
             let mut inside: Vec<Basic> = candidates.iter().filter(|s| hi.has(s)).cloned().collect();
             if inside.is_empty() {
                 // the upper limit itself when it is a symbol

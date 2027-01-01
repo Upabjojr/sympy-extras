@@ -666,7 +666,7 @@ pub fn binomial_hypergeometric_antiderivative(f: &Basic, x: &Basic) -> PolyResul
 
 fn parametric_cases(inside: &Basic, outside: &Basic, ratio: &Basic, x: &Basic, n: &Rat) -> R {
     let mut free: Vec<Basic> = ratio.free_symbols().into_iter().collect();
-    free.sort_by_key(|s| s.to_string());
+    free.sort_by_key(crate::core::symbol::name_key);
     let real: std::collections::HashMap<Basic, Basic> = free
         .into_iter()
         .map(|s| {

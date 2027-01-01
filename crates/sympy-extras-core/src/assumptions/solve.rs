@@ -57,7 +57,7 @@ fn rel(b: &Basic) -> Option<RelOp> {
 }
 fn sorted_symbols(s: &BTreeSet<Basic>) -> Vec<Basic> {
     let mut v: Vec<Basic> = s.iter().filter(|x| x.is_symbol()).cloned().collect();
-    v.sort_by_key(|x| x.to_string());
+    v.sort_by_key(crate::core::symbol::name_key);
     v
 }
 fn timeout() -> Option<f64> {

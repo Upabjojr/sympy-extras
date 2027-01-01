@@ -538,7 +538,7 @@ pub(crate) fn sqrt_parameter(value2: &Basic) -> R {
         return sqrt(&factored);
     }
     let mut symbols: Vec<Basic> = factored.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
-    symbols.sort_by_key(|s| s.to_string());
+    symbols.sort_by_key(crate::core::symbol::name_key);
     if crate::core::expr::polynomial_like(&factored, &symbols, crate::core::expr::PolynomialKind::Polynomial)
         == Some(true)
     {

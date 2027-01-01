@@ -78,7 +78,7 @@ fn polynomial_in_symbols(e: &Basic) -> bool {
 
 fn root_of_factors(e: &Basic) -> PolyResult<(Basic, Basic)> {
     let mut symbols: Vec<Basic> = e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
-    symbols.sort_by_key(|s| s.to_string());
+    symbols.sort_by_key(crate::core::symbol::name_key);
     if symbols.is_empty() {
         return Ok((int(1), e.clone()));
     }

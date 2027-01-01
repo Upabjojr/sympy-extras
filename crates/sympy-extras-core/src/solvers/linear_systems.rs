@@ -1776,7 +1776,7 @@ fn parameters(a: &ExprMatrix, b: Option<&ExprMatrix>, x: &Basic) -> Vec<Basic> {
             }
         }
     }
-    found.sort_by_key(|s| s.to_string());
+    found.sort_by_key(crate::core::symbol::name_key);
     found
 }
 

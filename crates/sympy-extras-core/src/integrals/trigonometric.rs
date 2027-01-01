@@ -756,7 +756,7 @@ fn product_to_sum(term: &Term, integrate: Integrate) -> OptR {
     }
     let c: Basic = doubtful[0].clone();
     let mut symbols: Vec<Basic> = c.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
-    symbols.sort_by_key(|s| s.to_string());
+    symbols.sort_by_key(crate::core::symbol::name_key);
     let last: Basic = symbols.last().cloned().expect("a symbol");
     let Some(found) = solutions(&c, &last)? else {
         return Ok(Some(generic));

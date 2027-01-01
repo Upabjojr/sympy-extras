@@ -727,7 +727,7 @@ fn admissible_value(s: &Basic, i: i64, variant: usize) -> PolyResult<Option<Basi
 /// (`_nonzero_at_a_point`).
 fn nonzero_at_a_point(e: &Basic) -> PolyResult<bool> {
     let mut symbols: Vec<Basic> = e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
-    symbols.sort_by_key(|s| s.to_string());
+    symbols.sort_by_key(crate::core::symbol::name_key);
     let variants: usize = if symbols.is_empty() { 1 } else { 3 };
     for variant in 0..variants {
         let mut point: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
@@ -858,7 +858,8 @@ fn native_polar_zero_test(diff: &Basic) -> PolyResult<Option<bool>> {
     if let Some(v) = factors_decided(diff)? {
         return Ok(Some(v));
     }
-    let symbols: Vec<Basic> = sorted_symbols(diff);
+    let mut symbols: Vec<Basic> = sorted_symbols(diff);
+    symbols.sort_by_key(crate::core::symbol::name_key);
     if !symbols.is_empty() && polar_values_differ(diff, &symbols)? {
         return Ok(Some(false));
     }

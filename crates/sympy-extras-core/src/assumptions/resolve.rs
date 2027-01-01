@@ -88,7 +88,7 @@ pub fn resolve(formula: &Basic, domain: Option<&Basic>, assumptions: &[Basic], m
         }
     }
     let mut free: Vec<Basic> = symbols(&poly).into_iter().filter(|s| !bound.contains(s)).collect();
-    free.sort_by_key(|s| s.to_string());
+    free.sort_by_key(crate::core::symbol::name_key);
     if is_atom_bool(&poly) {
         return Ok(poly);
     }

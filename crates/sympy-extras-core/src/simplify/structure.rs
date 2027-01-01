@@ -1747,7 +1747,7 @@ impl Tower {
             found.extend(self.to_expr(w)?.free_symbols());
         }
         let mut symbols: Vec<Basic> = found.into_iter().collect();
-        symbols.sort_by_key(|s| s.to_string());
+        symbols.sort_by_key(crate::core::symbol::name_key);
         for s in &symbols {
             let var: Element = self.variable(s);
             if !self.real(&var)? {
@@ -1928,7 +1928,7 @@ impl Tower {
             }
             let difference: Basic = crate::core::add::sub(&part.args()[0], &part.args()[1])?;
             let mut symbols: Vec<Basic> = difference.free_symbols().into_iter().collect();
-            symbols.sort_by_key(|s| s.to_string());
+            symbols.sort_by_key(crate::core::symbol::name_key);
             if !symbols.is_empty() {
                 match crate::polys::polytools::Poly::new(&difference, &symbols) {
                     Ok(p) => {
@@ -2650,7 +2650,7 @@ fn witness(e: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
         return Ok(false);
     }
     let mut symbols: Vec<Basic> = e.free_symbols().into_iter().collect();
-    symbols.sort_by_key(|s| s.to_string());
+    symbols.sort_by_key(crate::core::symbol::name_key);
     let mut mentioned: std::collections::BTreeSet<Basic> = std::collections::BTreeSet::new();
     for f in assumptions {
         mentioned.extend(f.free_symbols());

@@ -95,7 +95,7 @@ fn symbols_of(e: &Basic) -> BTreeSet<Basic> {
 }
 fn sorted(symbols: BTreeSet<Basic>) -> Vec<Basic> {
     let mut v: Vec<Basic> = symbols.into_iter().collect();
-    v.sort_by_key(|s| s.to_string());
+    v.sort_by_key(crate::core::symbol::name_key);
     v
 }
 

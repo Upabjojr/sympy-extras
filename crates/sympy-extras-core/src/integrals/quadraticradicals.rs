@@ -393,7 +393,7 @@ impl Piece<'_> {
         let mut root: Basic = Basic::one();
         for (part, side) in [(numerator, 1i64), (denominator, -1)] {
             let mut symbols: Vec<Basic> = part.free_symbols().into_iter().collect();
-            symbols.sort_by_key(|s| s.to_string());
+            symbols.sort_by_key(crate::core::symbol::name_key);
             let (constant, factors) = if symbols.is_empty() {
                 (part.clone(), Vec::new())
             } else {

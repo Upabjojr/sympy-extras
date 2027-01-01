@@ -1336,7 +1336,7 @@ fn denominator_cases(given: &Basic, found: &Basic) -> PolyResult<Option<Vec<(Bas
                 continue;
             }
             let mut symbols: Vec<Basic> = base.free_symbols().into_iter().filter(|x| x.is_symbol()).collect();
-            symbols.sort_by_key(|x| x.to_string());
+            symbols.sort_by_key(crate::core::symbol::name_key);
             if symbols.is_empty()
                 || symbols.iter().any(|x| is(x, Predicate::integer) != Some(true))
                 || is(&base, Predicate::zero) == Some(false)

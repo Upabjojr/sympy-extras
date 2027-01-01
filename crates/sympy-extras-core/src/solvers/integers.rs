@@ -688,7 +688,7 @@ fn point(disjunct: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
         }
         let e: Basic = crate::core::add::sub(&atom.args()[0], &atom.args()[1])?;
         let mut symbols: Vec<Basic> = e.free_symbols().into_iter().collect();
-        symbols.sort_by_key(|s| s.to_string());
+        symbols.sort_by_key(crate::core::symbol::name_key);
         for x in symbols {
             if let Some(lin) = split_linear(&e, &x)? {
                 if lin.coefficient.is_one() || lin.coefficient == Int::NEG_ONE {

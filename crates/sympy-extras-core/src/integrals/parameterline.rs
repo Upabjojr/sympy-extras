@@ -271,7 +271,7 @@ pub fn removable_polynomials(f: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
         .into_iter()
         .filter(|s| s.is_symbol() && s != x)
         .collect();
-    others.sort_by_key(|s| s.to_string());
+    others.sort_by_key(crate::core::symbol::name_key);
     if others.is_empty() {
         return Ok(Vec::new());
     }

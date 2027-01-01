@@ -20,7 +20,7 @@ use std::sync::{Arc, OnceLock};
 use crate::numbers::*;
 
 use super::assumptions::Facts;
-use super::sorting::{compare_key, CompareItem, CompareKey};
+use super::sorting::{compare_key, CompareItem, CompareKey, SortKey};
 use super::symbol::{SymbolData, WildData};
 
 /// The class of a node, with the data of an atom.
@@ -1528,6 +1528,8 @@ pub struct Node {
     args: Vec<Basic>,
     hash: u64,
     compare_key: OnceLock<CompareKey>,
+    /// (Python's `_sort_key_cache`)
+    sort_key: OnceLock<SortKey>,
     facts: OnceLock<Facts>,
     /// the facts of the structure of a numerical function whose sign has
     /// not been looked for yet (Python's `_facts_cache` marked with
@@ -1620,6 +1622,7 @@ impl Basic {
             args,
             hash,
             compare_key: OnceLock::new(),
+            sort_key: OnceLock::new(),
             facts: OnceLock::new(),
             pending_facts: OnceLock::new(),
         }))
@@ -1829,6 +1832,18 @@ impl Basic {
         self.0
             .compare_key
             .get_or_init(|| compare_key(self.0.head.compare_name(), self.compare_content()))
+    }
+
+    /// The canonical sort key of the node when it has been computed
+    /// ([`super::sorting::sort_key`]).
+    pub(super) fn known_sort_key(&self) -> Option<&SortKey> {
+        self.0.sort_key.get()
+    }
+
+    /// Keeps the sort key of the node (set and not initialised in place: the
+    /// computation may ask for the key of the same node).
+    pub(super) fn keep_sort_key(&self, key: &SortKey) {
+        let _ = self.0.sort_key.set(key.clone());
     }
 
     /// `-1`, `0` or `1` as `self` sorts before, with, or after `other` in the

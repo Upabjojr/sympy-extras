@@ -100,7 +100,7 @@ fn finite_or_empty(elements: &[Basic]) -> Basic {
 }
 fn sorted_symbols(e: &Basic) -> Vec<Basic> {
     let mut found: Vec<Basic> = e.free_symbols().into_iter().collect();
-    found.sort_by_cached_key(|s| s.to_string());
+    found.sort_by_cached_key(crate::core::symbol::name_key);
     found
 }
 fn coefficient(cs: &[(i64, Basic)], k: i64) -> Basic {

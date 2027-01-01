@@ -267,7 +267,7 @@ pub(crate) fn compile(formula: &Basic, gens: &[Basic], polys: &mut Vec<Poly>) ->
 
 fn sorted_by_name(symbols: impl IntoIterator<Item = Basic>) -> Vec<Basic> {
     let mut out: Vec<Basic> = symbols.into_iter().collect();
-    out.sort_by_key(|s| s.to_string());
+    out.sort_by_key(crate::core::symbol::name_key);
     out
 }
 

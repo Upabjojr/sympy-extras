@@ -73,7 +73,7 @@ pub fn candidate_parameters(f: &Basic, x: &Basic) -> Vec<Basic> {
     }
     found.remove(x);
     let mut v: Vec<Basic> = found.into_iter().collect();
-    v.sort_by_key(|s| s.to_string());
+    v.sort_by_key(crate::core::symbol::name_key);
     v
 }
 

@@ -156,7 +156,7 @@ fn quadrature(e: &Basic, v: &Basic, timeout: Timeout) -> R {
 
 fn sorted_by_name(symbols: impl IntoIterator<Item = Basic>) -> Vec<Basic> {
     let mut v: Vec<Basic> = symbols.into_iter().collect();
-    v.sort_by_key(|s| s.to_string());
+    v.sort_by_key(crate::core::symbol::name_key);
     v.dedup();
     v
 }

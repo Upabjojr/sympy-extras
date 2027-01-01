@@ -1139,7 +1139,7 @@ fn parameters(m: &ExprMatrix, others: &[Basic]) -> Vec<Basic> {
             }
         }
     }
-    result.sort_by_key(|s| s.to_string());
+    result.sort_by_key(crate::core::symbol::name_key);
     result
 }
 

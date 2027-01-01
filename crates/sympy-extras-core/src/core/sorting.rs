@@ -114,6 +114,22 @@ mod tests {
         assert!(Arc::ptr_eq(&key.content, &inner.compare_key().content));
         assert_eq!(key, inner.compare_key());
     }
+
+    #[test]
+    fn the_sort_key_is_computed_once_per_node() {
+        // the bug: a time exponential in the depth (each level asks several times for the keys of the one below)
+        let x = crate::core::Symbol::new("x", &[]).0;
+        let y = crate::core::Symbol::new("y", &[]).0;
+        let half = crate::core::basic::Basic::from_rational(crate::numbers::rat(1, 2));
+        let mut e = x.clone();
+        for _ in 0..40 {
+            let product = crate::core::mul::mul(&[y.clone(), e.clone()]).unwrap();
+            e = crate::core::power::pow(&crate::core::add::add(&[x.clone(), product]).unwrap(), &half).unwrap();
+        }
+        let key = sort_key(&e);
+        assert!(e.known_sort_key() == Some(&key));
+        assert!(!e.to_string().is_empty());
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -127,7 +143,8 @@ pub type ClassKey = (i64, i64, String);
 /// the name and index of a dummy (`ArgsKey`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ArgsItems {
-    Keys(Vec<SortKey>),
+    /// (shared: the key of a node is kept in it, and copied into those of the nodes above it)
+    Keys(Arc<[SortKey]>),
     Name(String),
     Dummy(String, u64),
 }
@@ -139,7 +156,7 @@ pub enum ArgsItems {
 pub struct SortKey {
     pub class: ClassKey,
     pub args: (usize, ArgsItems),
-    pub exp: Option<Box<SortKey>>,
+    pub exp: Option<Arc<SortKey>>,
     pub coefficient: crate::numbers::Rat,
 }
 
@@ -190,7 +207,7 @@ fn sort_atom_args(e: &Basic) -> (usize, ArgsItems) {
 fn one_key() -> SortKey {
     SortKey {
         class: (1, 0, "Number".to_string()),
-        args: (0, ArgsItems::Keys(Vec::new())),
+        args: (0, ArgsItems::Keys(Arc::new([]))),
         exp: None,
         coefficient: rat(1, 1),
     }
@@ -203,8 +220,21 @@ pub fn total_key(e: &Basic) -> (SortKey, CompareKey) {
     (sort_key(e), e.compare_key().clone())
 }
 
-/// The canonical key of an expression (`default_sort_key`).
+/// The canonical key of an expression (`default_sort_key`), computed once per
+/// node: the key of a sum or of a product needs those of its arguments for
+/// their order and again for itself, which took a time exponential in the
+/// depth.
 pub fn sort_key(e: &Basic) -> SortKey {
+    if let Some(known) = e.known_sort_key() {
+        return known.clone();
+    }
+    let key: SortKey = compute_sort_key(e);
+    e.keep_sort_key(&key);
+    key
+}
+
+/// The sort key of the node, uncached (`_compute_sort_key`).
+fn compute_sort_key(e: &Basic) -> SortKey {
     if crate::sets::sets::is_set(e) {
         // Basic._compute_sort_key (a set is not an expression)
         return SortKey {
@@ -218,7 +248,7 @@ pub fn sort_key(e: &Basic) -> SortKey {
         // Predicate._compute_sort_key: the class part names the predicate's class
         return SortKey {
             class: (5, 0, super::assume::class_name_of(&p.name)),
-            args: (0, ArgsItems::Keys(Vec::new())),
+            args: (0, ArgsItems::Keys(Arc::new([]))),
             exp: None,
             coefficient: rat(1, 1),
         };
@@ -241,7 +271,7 @@ pub fn sort_key(e: &Basic) -> SortKey {
     if e.is_number_node() {
         return SortKey {
             class: class_key(e),
-            args: (0, ArgsItems::Keys(Vec::new())),
+            args: (0, ArgsItems::Keys(Arc::new([]))),
             exp: None,
             coefficient: sort_value(e),
         };
@@ -259,7 +289,7 @@ pub fn sort_key(e: &Basic) -> SortKey {
         return SortKey {
             class: class_key(e),
             args: sort_atom_args(e),
-            exp: Some(Box::new(one_key())),
+            exp: Some(Arc::new(one_key())),
             coefficient: rat(1, 1),
         };
     }
@@ -285,7 +315,7 @@ pub fn sort_key(e: &Basic) -> SortKey {
     SortKey {
         class: class_key(&base),
         args,
-        exp: Some(Box::new(match exp {
+        exp: Some(Arc::new(match exp {
             None => one_key(),
             Some(x) => sort_key(&x),
         })),

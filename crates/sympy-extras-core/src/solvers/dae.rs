@@ -730,7 +730,7 @@ fn parameter_cases(
             }
         }
     }
-    parameters.sort_by_key(|s| s.to_string());
+    parameters.sort_by_key(crate::core::symbol::name_key);
     if parameters.is_empty() {
         return Ok(y);
     }

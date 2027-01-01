@@ -1862,7 +1862,7 @@ fn over_real_denominator(e: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
     let (numerator, denominator) = fraction(&together(e, false, true)?)?;
     // (the symbols sorted by name: those of the denominator)
     let mut of_denominator: Vec<Basic> = denominator.free_symbols().into_iter().collect();
-    of_denominator.sort_by_key(|symbol| symbol.to_string());
+    of_denominator.sort_by_key(crate::core::symbol::name_key);
     if of_denominator.is_empty()
         || !is_true(&denominator, Predicate::real)
         || crate::core::expr::polynomial_like(

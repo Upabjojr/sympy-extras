@@ -94,7 +94,7 @@ pub(super) fn xr(e: &Basic, rule: &[(Basic, Basic)]) -> R {
 /// Symbols sorted by name (`_sorted_symbols`).
 fn sorted_symbols(symbols: BTreeSet<Basic>) -> Vec<Basic> {
     let mut v: Vec<Basic> = symbols.into_iter().collect();
-    v.sort_by_key(|s| s.to_string());
+    v.sort_by_key(crate::core::symbol::name_key);
     v
 }
 

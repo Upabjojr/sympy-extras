@@ -1448,27 +1448,37 @@ fn limit_agrees(big_f: &Basic, x: &Basic, point: &Basic, side: i32, value: &Basi
     let Some(target) = numeric_value(value, prec).filter(is_finite) else {
         return false;
     };
-    let steps: [usize; 2] = [12, 24];
-    let nodes: Vec<Real> = if *point == oo() {
-        steps.iter().map(|k| ten(*k, prec)).collect()
-    } else if *point == neg_oo() {
-        steps.iter().map(|k| -ten(*k, prec)).collect()
+    let distances_at = |nodes: Vec<Real>| -> Option<Vec<Real>> {
+        nodes
+            .into_iter()
+            .map(|t| {
+                let found: Complex = compiled_at(big_f, x, complex_real(t, prec), prec).filter(is_finite)?;
+                Some(distance(&found, &target))
+            })
+            .collect()
+    };
+    let found: Option<Vec<Real>> = if is_end_at_infinity(point) {
+        // mpmath's exponents are unbounded, those of dashu are machine words, and a sum of exponentials of the same size
+        // has no value far out (`evalf::EXPONENT_BITS`): the limit of sin(z)*exp(I*pi*z)/(pi**2*exp(z) - 2*exp(z)) at oo
+        // is checked at 10**16 instead of 10**24
+        [24, 16].iter().find_map(|far| {
+            let nodes: [Real; 2] = [ten(12, prec), ten(*far, prec)];
+            distances_at(nodes.into_iter().map(|t| if *point == oo() { t } else { -t }).collect())
+        })
     } else {
         let Some(centre) = numeric_value(point, prec) else {
             return false;
         };
-        steps
-            .iter()
-            .map(|k| beside(&centre, side, &tenth(*k, prec), prec))
-            .collect()
+        distances_at(
+            [12, 24]
+                .iter()
+                .map(|k| beside(&centre, side, &tenth(*k, prec), prec))
+                .collect(),
+        )
     };
-    let mut distances: Vec<Real> = Vec::new();
-    for t in nodes {
-        match compiled_at(big_f, x, complex_real(t, prec), prec).filter(is_finite) {
-            Some(found) => distances.push(distance(&found, &target)),
-            None => return false,
-        }
-    }
+    let Some(distances) = found else {
+        return false;
+    };
     let scale: Real = scale_of(&target, prec);
     distances[1] <= tenth(6, prec) * scale && distances[1] <= &distances[0] + margin()
 }

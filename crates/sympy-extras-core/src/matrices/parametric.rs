@@ -310,13 +310,13 @@ fn parameters_of(matrices: &[ExprMatrix], excluded: &[Basic]) -> Vec<Basic> {
             }
         }
     }
-    found.sort_by_key(|s| s.to_string());
+    found.sort_by_key(crate::core::symbol::name_key);
     found
 }
 
 fn by_name(point: &Point) -> Vec<(Basic, Basic)> {
     let mut items: Vec<(Basic, Basic)> = point.to_vec();
-    items.sort_by_key(|(p, _)| p.to_string());
+    items.sort_by_key(|(p, _)| crate::core::symbol::name_key(p));
     items
 }
 

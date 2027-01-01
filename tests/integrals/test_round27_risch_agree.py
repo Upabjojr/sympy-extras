@@ -490,7 +490,8 @@ def test_special_denominators() -> None:
     assert _special_denom(Tower([(t, t**2 + x)]), 1, t, 1, 1, 1) == '(1, t, 1, 1)'
     # (nor has t**3 + x, by the residue theorem on the curve of an algebraic solution)
     assert _special_denom(Tower([(t, t**3 + x)]), 1, t, 1, 1, 1) == '(1, t, 1, 1)'
-    assert _special_denom(Tower([(t, t**3 + x*t + 1)]), 1, t, 1, 1, 1) == 'NotImplementedError'
+    # (nor t**3 + x*t + 1, refused before the round of 2026-12-31)
+    assert _special_denom(Tower([(t, t**3 + x*t + 1)]), 1, t, 1, 1, 1) == '(1, t, 1, 1)'
     parametric: list[tuple[Tower, Like, Like]] = [(Tower([(t, t + 1)]), t**2, t - 1), (RICCATI, t**2 + t + 2, t + 1)]
     for tower, f, g in parametric:
         def python(DE: DifferentialExtension) -> Basic:

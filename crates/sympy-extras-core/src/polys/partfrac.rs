@@ -381,7 +381,7 @@ fn parametric_ext_apart(e: &Basic, x: &Basic, full: bool) -> PolyResult<Option<B
         .into_iter()
         .filter(|s| s.is_symbol() && s != x)
         .collect();
-    parameters.sort_by_key(|s| s.to_string());
+    parameters.sort_by_key(crate::core::symbol::name_key);
     if parameters.is_empty() {
         return Ok(None);
     }

@@ -228,6 +228,16 @@ impl Wild {
     }
 }
 
+/// The key `lambda s: s.name` of Python's sorted symbols: the name of a symbol, a dummy or a wild (printed with an
+/// underscore, which sorts before the letters: `_x0` comes before `b` and `x0` after it); the text of another node.
+pub fn name_key(s: &Basic) -> String {
+    match s.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+        Head::Wild(w) => w.symbol.name.clone(),
+        _ => s.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

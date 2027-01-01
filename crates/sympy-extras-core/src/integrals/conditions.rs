@@ -355,7 +355,7 @@ pub(crate) fn real_part(e: &Basic, assumptions: &[Basic]) -> R {
         return Ok(part);
     }
     let mut syms: Vec<Basic> = e.free_symbols().into_iter().collect();
-    syms.sort_by_key(|s| s.to_string());
+    syms.sort_by_key(crate::core::symbol::name_key);
     let mut replacement: HashMap<Basic, Basic> = HashMap::new();
     let mut back: HashMap<Basic, Basic> = HashMap::new();
     for p in syms {
@@ -978,7 +978,7 @@ fn rational_relation(rel: &Basic) -> R {
     };
     let expression: Basic = sub(&rel.args()[0], &rel.args()[1])?;
     let mut variables: Vec<Basic> = expression.free_symbols().into_iter().collect();
-    variables.sort_by_key(|s| s.to_string());
+    variables.sort_by_key(crate::core::symbol::name_key);
     let (constant, rest) = independent_terms(&expression, &variables)?;
     if constant.is_rational_class()
         || !constant.free_symbols().is_empty()
@@ -1018,7 +1018,7 @@ fn samples_verdict(
     patient: bool,
 ) -> PolyResult<Option<bool>> {
     let mut symbols: Vec<Basic> = a.free_symbols().into_iter().chain(b.free_symbols()).collect();
-    symbols.sort_by_key(|s| s.to_string());
+    symbols.sort_by_key(crate::core::symbol::name_key);
     symbols.dedup();
     let mut rng: PyRandom = PyRandom::from_string(&format!("({}, {})", a, b));
     let mut verdict: Option<bool> = Some(true);
