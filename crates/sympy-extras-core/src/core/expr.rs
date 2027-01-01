@@ -725,7 +725,7 @@ fn admissible_value(s: &Basic, i: i64, variant: usize) -> PolyResult<Option<Basi
 /// Whether `e` is shown not to be identically zero by its value at an
 /// admissible point: well above the noise and the same at two precisions
 /// (`_nonzero_at_a_point`).
-fn nonzero_at_a_point(e: &Basic) -> PolyResult<bool> {
+pub(crate) fn nonzero_at_a_point(e: &Basic) -> PolyResult<bool> {
     let mut symbols: Vec<Basic> = e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
     symbols.sort_by_key(crate::core::symbol::name_key);
     let variants: usize = if symbols.is_empty() { 1 } else { 3 };

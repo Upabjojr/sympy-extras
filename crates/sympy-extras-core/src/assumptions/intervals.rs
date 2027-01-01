@@ -470,62 +470,290 @@ pub fn range_on_box(expr: &Basic, b: &Box) -> PolyResult<Option<Basic>> {
     Ok(Some(crate::sets::sets::interval(&lo, &hi, false, false)?))
 }
 
-type Corners = (Corner, Corner, bool, bool);
+/// The variables at an open end of their range at a corner of a box, and
+/// whether the function is strictly monotone in one of them (`_OpenEnds`).
+#[derive(Default)]
+struct OpenEnds {
+    variables: Vec<Basic>,
+    strict: bool,
+}
 
-fn corners(
-    expr: &Basic,
-    b: &Box,
-    openness: &Openness,
-    partial_sign: Option<SignFinder>,
-    max_boxes: usize,
-) -> PolyResult<Option<Corners>> {
-    let mut variables: Vec<Basic> = b.iter().map(|(v, _)| v.clone()).collect();
-    variables.sort_by_key(|v| match v.head() {
-        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
-        _ => v.to_string(),
-    });
-    if variables.is_empty() || !in_box(expr, b) {
-        return Ok(None);
+impl OpenEnds {
+    fn push(&mut self, v: &Basic, strict: bool) {
+        self.variables.push(v.clone());
+        self.strict = self.strict || strict;
     }
-    let (mut low, mut high): (Corner, Corner) = (Vec::new(), Vec::new());
-    let (mut low_un, mut high_un) = (false, false);
-    for v in &variables {
-        let (lo, hi) = b.iter().find(|(w, _)| w == v).expect("a variable").1.clone();
-        let (left_open, right_open) = openness
+}
+
+/// The corners where a function monotone in every variable takes its minimum
+/// and its maximum, with the variables at an open end of their range at each.
+struct Corners {
+    low: Corner,
+    high: Corner,
+    low_ends: OpenEnds,
+    high_ends: OpenEnds,
+}
+
+/// A box with its open ends, and how the signs of the partial derivatives are
+/// found on it.
+struct Region<'a> {
+    b: &'a Box,
+    openness: &'a Openness,
+    partial_sign: Option<SignFinder<'a>>,
+    max_boxes: usize,
+}
+
+impl Region<'_> {
+    /// Whether the range of `v` is open at its ends, as `openness` says.
+    fn open_ends(&self, v: &Basic) -> (bool, bool) {
+        self.openness
             .iter()
             .find(|(w, _)| w == v)
             .map(|(_, o)| *o)
-            .unwrap_or((false, false));
-        let derivative: Basic = crate::core::function::derivative(expr, v)?;
-        let slope: Option<Signs> = match partial_sign {
-            Some(f) => f(&derivative)?,
-            None => signs_on_box(&derivative, b, max_boxes, true)?,
-        };
-        let Some(slope) = slope else { return Ok(None) };
-        if slope.contains(&1) && slope.contains(&-1) {
+            .unwrap_or((false, false))
+    }
+
+    /// The range of the variable `v`.
+    fn range(&self, v: &Basic) -> &(Basic, Basic) {
+        &self.b.iter().find(|(w, _)| w == v).expect("a variable of the box").1
+    }
+
+    /// The corners where a function monotone in every variable takes its
+    /// minimum and its maximum, and the variables at an open end of their
+    /// range at each (whether the extreme value is attained is decided by
+    /// [`Region::unattained`]); `None` when some partial derivative has no
+    /// definite sign (found with `partial_sign`, by default branch and bound
+    /// accepting weak signs) (`_corners`).
+    fn corners(&self, expr: &Basic) -> PolyResult<Option<Corners>> {
+        let mut variables: Vec<Basic> = self.b.iter().map(|(v, _)| v.clone()).collect();
+        variables.sort_by_key(crate::core::symbol::name_key);
+        if variables.is_empty() || !in_box(expr, self.b) || !self.continuous(expr)? {
             return Ok(None);
         }
-        let strict: bool = !slope.contains(&0);
-        if slope.contains(&1) {
-            low.push((v.clone(), lo));
-            high.push((v.clone(), hi));
-            low_un = low_un || (strict && left_open);
-            high_un = high_un || (strict && right_open);
-        } else if slope.contains(&-1) {
-            low.push((v.clone(), hi));
-            high.push((v.clone(), lo));
-            low_un = low_un || (strict && right_open);
-            high_un = high_un || (strict && left_open);
-        } else {
-            low.push((v.clone(), lo.clone()));
-            high.push((v.clone(), lo));
+        let mut found: Corners = Corners {
+            low: Vec::new(),
+            high: Vec::new(),
+            low_ends: OpenEnds::default(),
+            high_ends: OpenEnds::default(),
+        };
+        for v in &variables {
+            let (lo, hi) = self.range(v).clone();
+            let (left_open, right_open) = self.open_ends(v);
+            let left_open: bool = left_open || yes(&lo, Predicate::infinite);
+            let right_open: bool = right_open || yes(&hi, Predicate::infinite);
+            let Some(slope) = self.slope_signs(&crate::core::function::derivative(expr, v)?)? else {
+                return Ok(None);
+            };
+            if slope.contains(&1) && slope.contains(&-1) {
+                return Ok(None);
+            }
+            let strict: bool = !slope.contains(&0);
+            let (low_at_open, high_at_open): (bool, bool) = if slope.contains(&1) {
+                found.low.push((v.clone(), lo));
+                found.high.push((v.clone(), hi));
+                (left_open, right_open)
+            } else if slope.contains(&-1) {
+                found.low.push((v.clone(), hi));
+                found.high.push((v.clone(), lo));
+                (right_open, left_open)
+            } else {
+                // (constant in v: any value of its range will do)
+                found.low.push((v.clone(), lo.clone()));
+                found.high.push((v.clone(), lo));
+                continue;
+            };
+            if low_at_open {
+                found.low_ends.push(v, strict);
+            }
+            if high_at_open {
+                found.high_ends.push(v, strict);
+            }
         }
+        Ok(Some(found))
     }
-    Ok(Some((low, high, low_un, high_un)))
+
+    /// Whether the extreme value of `expr`, monotone in every variable, at
+    /// `corner` is not attained on the box, `ends` being the variables at an
+    /// open end of their range there and whether `expr` is strictly monotone in
+    /// one of them: `None` when this is not decided.
+    ///
+    /// The value is attained at a corner where no variable is at an open end,
+    /// and not attained when the function is strictly monotone in one of the
+    /// variables at an open end. Otherwise a point where it is attained can be
+    /// moved, by monotonicity, to the face of the box through the corner on
+    /// which the variables at the closed ends keep their values at the corner,
+    /// and further, by continuity, to every segment through the corner along one
+    /// of the other variables: the value is not attained when the function is
+    /// strictly monotone on that face, or on such a segment, in one of the other
+    /// variables, and attained when it is constant on that face. (The bug: the
+    /// product of `x` in `[0, 1]` and `y` in `(-1, 0]`, whose partial
+    /// derivatives vanish on the box, had the range `[-1, 0]`, although `-1 =
+    /// 1*(-1)` needs `y = -1`; sympy/sympy#32183 TI8.) (`_unattained`)
+    fn unattained(&self, expr: &Basic, corner: &Corner, ends: &OpenEnds) -> PolyResult<Option<bool>> {
+        use crate::core::function::{derivative, xreplace_evaluated};
+        use std::collections::HashMap;
+        if ends.strict {
+            return Ok(Some(true));
+        }
+        if ends.variables.is_empty() {
+            return Ok(Some(false));
+        }
+        let face: HashMap<Basic, Basic> = corner
+            .iter()
+            .filter(|(v, _)| !ends.variables.contains(v))
+            .cloned()
+            .collect();
+        if !plain_symbols(&xreplace_evaluated(expr, &face)?)
+            .iter()
+            .any(|s| ends.variables.contains(s))
+        {
+            return Ok(Some(false));
+        }
+        let strictly = |signs: Option<Signs>| signs.is_some_and(|s| !s.is_empty() && !s.contains(&0));
+        for v in &ends.variables {
+            if strictly(self.slope_signs(&xreplace_evaluated(&derivative(expr, v)?, &face)?)?) {
+                return Ok(Some(true));
+            }
+            if corner.iter().all(|(w, c)| w == v || yes(c, Predicate::finite)) {
+                let segment: HashMap<Basic, Basic> = corner.iter().filter(|(w, _)| w != v).cloned().collect();
+                if strictly(self.slope_signs(&derivative(&xreplace_evaluated(expr, &segment)?, v)?)?) {
+                    return Ok(Some(true));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether the signs of `e` on the box are known and among `allowed`.
+    fn signs_within(&self, e: &Basic, allowed: &[i32]) -> PolyResult<bool> {
+        Ok(self
+            .slope_signs(e)?
+            .is_some_and(|found| !found.is_empty() && found.iter().all(|s| allowed.contains(s))))
+    }
+
+    /// Whether `expr` is real and continuous on the box without its open ends,
+    /// as its nodes show: sums, products, numbers and the functions continuous
+    /// on the real line (`exp`, `sin`, `atan`, `Abs`, `erf`, `Max`, ...); powers
+    /// of a base which does not vanish where the exponent is a negative integer
+    /// and is positive (nonnegative for a positive exponent) where it is not an
+    /// integer; logarithms of positive arguments; `tan`, `cot`, `coth` and
+    /// `acot` away from their poles and their jump (`acot` jumps from `-pi/2` to
+    /// `pi/2` at 0); `asin`, `acos`, `acosh`, `atanh` inside their real domains.
+    /// `false` for anything else (`floor`, `sign`, `arg`, ...): the derivative
+    /// of a function says nothing of its jumps. (The bugs: `acot(x)` on `[-1,
+    /// 1]`, whose derivative `-1/(x**2 + 1)` is negative, was taken for a
+    /// decreasing function, with the range `EmptySet` and the sign of `acot(x) +
+    /// y` positive for `0 <= y <= 1/10`; `tan(x)` on `[1, 2]` had the range
+    /// `EmptySet`; `arg(x)`, whose derivative is 0, was taken for a constant;
+    /// sympy/sympy#32183 TI10.) (`_continuous`)
+    fn continuous(&self, expr: &Basic) -> PolyResult<bool> {
+        const NONZERO: &[i32] = &[-1, 1];
+        const POSITIVE: &[i32] = &[1];
+        const NEGATIVE: &[i32] = &[-1];
+        const NONNEGATIVE: &[i32] = &[0, 1];
+        const NONPOSITIVE: &[i32] = &[-1, 0];
+        for node in expr.preorder() {
+            if node.is_symbol()
+                || node.is_number_node()
+                || node.is_add()
+                || node.is_mul()
+                || matches!(node.head(), Head::Pi | Head::Exp1)
+            {
+                continue;
+            }
+            if node.is_pow() {
+                let (base, exponent): (&Basic, &Basic) = (&node.args()[0], &node.args()[1]);
+                let ok: bool = match exponent.exact_value() {
+                    Some(r) if exponent.is_integer_value() => {
+                        !rat_is_negative(r) || self.signs_within(base, NONZERO)?
+                    }
+                    Some(r) if !exponent.is_float() => {
+                        self.signs_within(base, if rat_is_negative(r) { POSITIVE } else { NONNEGATIVE })?
+                    }
+                    _ => self.signs_within(base, POSITIVE)?,
+                };
+                if !ok {
+                    return Ok(false);
+                }
+                continue;
+            }
+            let Head::Function(f) = node.head() else {
+                return Ok(false);
+            };
+            let Some(argument) = node.args().first() else {
+                return Ok(false);
+            };
+            let above = || sub(argument, &Basic::one());
+            let below = || crate::core::add::add(&[argument.clone(), Basic::one()]);
+            let ok: bool = match f {
+                Function::Exp
+                | Function::Sin
+                | Function::Cos
+                | Function::Atan
+                | Function::Sinh
+                | Function::Cosh
+                | Function::Tanh
+                | Function::Asinh
+                | Function::Abs
+                | Function::Erf
+                | Function::Erfc
+                | Function::Erfi
+                | Function::FresnelS
+                | Function::FresnelC
+                | Function::Max
+                | Function::Min => true,
+                Function::Log => self.signs_within(argument, POSITIVE)?,
+                // (the nodes, which do not evaluate)
+                Function::Tan => {
+                    self.signs_within(&Basic::new(Head::Function(Function::Cos), vec![argument.clone()]), NONZERO)?
+                }
+                Function::Cot => {
+                    self.signs_within(&Basic::new(Head::Function(Function::Sin), vec![argument.clone()]), NONZERO)?
+                }
+                Function::Coth | Function::Acot => self.signs_within(argument, NONZERO)?,
+                Function::Asin | Function::Acos => {
+                    self.signs_within(&above()?, NONPOSITIVE)? && self.signs_within(&below()?, NONNEGATIVE)?
+                }
+                Function::Acosh => self.signs_within(&above()?, NONNEGATIVE)?,
+                Function::Atanh => self.signs_within(&above()?, NEGATIVE)? && self.signs_within(&below()?, POSITIVE)?,
+                _ => false,
+            };
+            if !ok {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The signs of a partial derivative on the box: by `partial_sign` when it
+    /// is given; otherwise, for a derivative of one variable, by isolation on
+    /// the range of that variable without its open ends (`y` is negative on `-2
+    /// <= y < 0`, which no closed box shows), and by branch and bound accepting
+    /// weak signs (`_slope_signs`).
+    fn slope_signs(&self, slope: &Basic) -> PolyResult<Option<Signs>> {
+        if let Some(finder) = self.partial_sign {
+            return finder(slope);
+        }
+        let inner: Vec<Basic> = plain_symbols(slope);
+        if let [w] = inner.as_slice() {
+            let (lo, hi) = self.range(w);
+            let (left_open, right_open) = self.open_ends(w);
+            if yes(lo, Predicate::finite) && yes(hi, Predicate::finite) {
+                let piece: Basic = crate::sets::sets::interval_node(lo, hi, left_open, right_open);
+                let found: Option<Signs> = isolate_signs(slope, w, &piece, self.max_boxes)?;
+                if found.is_some() {
+                    return Ok(found);
+                }
+            }
+        }
+        signs_on_box(slope, self.b, self.max_boxes, true)
+    }
 }
 
 /// The exact range of `expr` on the box when it is monotone in every
-/// variable (`monotone_range`).
+/// variable: the interval between its values at two corners, open at an
+/// unattained end (`None` when whether an end is attained is not decided)
+/// (`monotone_range`).
 pub fn monotone_range(
     expr: &Basic,
     b: &Box,
@@ -533,24 +761,44 @@ pub fn monotone_range(
     partial_sign: Option<SignFinder>,
     max_boxes: usize,
 ) -> PolyResult<Option<Basic>> {
-    let Some((low_c, high_c, low_un, high_un)) = corners(expr, b, openness, partial_sign, max_boxes)? else {
+    let region: Region = Region {
+        b,
+        openness,
+        partial_sign,
+        max_boxes,
+    };
+    let Some(corners) = region.corners(expr)? else {
         return Ok(None);
     };
     let (Some(low), Some(high)) = (
-        corner_value(expr, &low_c, Some(b))?,
-        corner_value(expr, &high_c, Some(b))?,
+        corner_value(expr, &corners.low, Some(b))?,
+        corner_value(expr, &corners.high, Some(b))?,
     ) else {
         return Ok(None);
     };
     if is(&low, Predicate::real) == Some(false) || is(&high, Predicate::real) == Some(false) {
         return Ok(None);
     }
-    let lo_open: bool = low_un || !yes(&low, Predicate::finite);
-    let hi_open: bool = high_un || !yes(&high, Predicate::finite);
-    Ok(Some(crate::sets::sets::interval(&low, &high, lo_open, hi_open)?))
+    let left_open: Option<bool> = if yes(&low, Predicate::finite) {
+        region.unattained(expr, &corners.low, &corners.low_ends)?
+    } else {
+        Some(true)
+    };
+    let right_open: Option<bool> = if yes(&high, Predicate::finite) {
+        region.unattained(expr, &corners.high, &corners.high_ends)?
+    } else {
+        Some(true)
+    };
+    let (Some(left_open), Some(right_open)) = (left_open, right_open) else {
+        return Ok(None);
+    };
+    crate::sets::sets::interval(&low, &high, left_open, right_open).map(Some)
 }
 
-/// The signs of `expr` on the box when it is monotone in every variable
+/// The signs of `expr` on the box when it is monotone in every variable: its
+/// extreme values are taken at two corners (limits at infinite ones),
+/// unattained when the function is strictly monotone in a variable whose range
+/// is open there, or on the face or a segment of the box through the corner
 /// (`corner_signs`).
 pub fn corner_signs(
     expr: &Basic,
@@ -559,25 +807,31 @@ pub fn corner_signs(
     partial_sign: Option<SignFinder>,
     max_boxes: usize,
 ) -> PolyResult<Option<Signs>> {
-    let Some((low_c, high_c, low_un, high_un)) = corners(expr, b, openness, partial_sign, max_boxes)? else {
+    let region: Region = Region {
+        b,
+        openness,
+        partial_sign,
+        max_boxes,
+    };
+    let Some(corners) = region.corners(expr)? else {
         return Ok(None);
     };
-    let Some(low_value) = corner_value(expr, &low_c, Some(b))? else {
+    let Some(low_value) = corner_value(expr, &corners.low, Some(b))? else {
         return Ok(None);
     };
     let Some(low) = super::analysis::certified_sign(&low_value)? else {
         return Ok(None);
     };
-    if low == 1 || (low == 0 && low_un) {
+    if low == 1 || (low == 0 && region.unattained(expr, &corners.low, &corners.low_ends)? == Some(true)) {
         return Ok(Some([1].into_iter().collect()));
     }
-    let Some(high_value) = corner_value(expr, &high_c, Some(b))? else {
+    let Some(high_value) = corner_value(expr, &corners.high, Some(b))? else {
         return Ok(None);
     };
     let Some(high) = super::analysis::certified_sign(&high_value)? else {
         return Ok(None);
     };
-    if high == -1 || (high == 0 && high_un) {
+    if high == -1 || (high == 0 && region.unattained(expr, &corners.high, &corners.high_ends)? == Some(true)) {
         return Ok(Some([-1].into_iter().collect()));
     }
     let mut signs: Signs = Signs::new();
