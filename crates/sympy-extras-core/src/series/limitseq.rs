@@ -11,10 +11,11 @@
 #![allow(clippy::mutable_key_type)]
 
 use crate::core::assumptions::Predicate;
-use crate::core::basic::{Basic, Function, Head};
+use crate::core::basic::{Basic, Function, Head, SeriesClass};
 use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult};
-use crate::numbers::Rat;
+use crate::numbers::{rat, Rat};
+use crate::series::sequences::{RecursiveSeq, Seq};
 
 type R = PolyResult<Basic>;
 type OptR = PolyResult<Option<Basic>>;
@@ -244,6 +245,335 @@ fn asymptotic_factors(expr: &Basic, n: &Basic) -> OptR {
         return Ok(Some(m2(&c, &last)?));
     }
     Ok(None)
+}
+
+/// `constant + sum(coefficients[s]*s)` for the sums `s` (`_Affine`).
+struct Affine {
+    constant: Basic,
+    coefficients: Vec<(Basic, Basic)>,
+}
+
+/// The value of a sum in a list of pairs.
+fn value_of<'a>(values: &'a [(Basic, Basic)], node: &Basic) -> PolyResult<&'a Basic> {
+    values
+        .iter()
+        .find(|(known, _)| known == node)
+        .map(|(_, value)| value)
+        .ok_or_else(|| PolyError::Arithmetic(format!("no expansion of {}", node)))
+}
+
+impl Affine {
+    /// The value with these values of the sums (`main`).
+    fn main(&self, values: &[(Basic, Basic)]) -> R {
+        let mut terms: Vec<Basic> = vec![self.constant.clone()];
+        for (node, c) in &self.coefficients {
+            terms.push(m2(c, value_of(values, node)?)?);
+        }
+        crate::core::add::add(&terms)
+    }
+
+    /// The coefficients times the bounds of the remainders which are not 0.
+    fn errors(&self, bounds: &[(Basic, Basic)]) -> PolyResult<Vec<Basic>> {
+        let mut found: Vec<Basic> = Vec::new();
+        for (node, c) in &self.coefficients {
+            let bound: &Basic = value_of(bounds, node)?;
+            if *bound != Basic::zero() {
+                found.push(m2(c, bound)?);
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// `e` as an affine function of the `nodes` (each term of the expanded `e` with
+/// at most one of them, as a factor), `None` when it is not (`_affine_in`).
+fn affine_in(e: &Basic, nodes: &[Basic]) -> PolyResult<Option<Affine>> {
+    let mut constant: Vec<Basic> = Vec::new();
+    let mut coefficients: Vec<(Basic, Vec<Basic>)> = Vec::new();
+    for term in crate::core::expr::terms_of(&crate::core::function::expand_default(e)?) {
+        let mut found: Option<Basic> = None;
+        let mut rest: Vec<Basic> = Vec::new();
+        for factor in crate::core::expr::factors_of(&term) {
+            if found.is_none() && nodes.contains(&factor) {
+                found = Some(factor);
+            } else if nodes.iter().any(|node| factor.has(node)) {
+                return Ok(None);
+            } else {
+                rest.push(factor);
+            }
+        }
+        let Some(node) = found else {
+            constant.push(term);
+            continue;
+        };
+        let coefficient: Basic = crate::core::mul::mul(&rest)?;
+        match coefficients.iter_mut().find(|(known, _)| *known == node) {
+            Some(entry) => entry.1.push(coefficient),
+            None => coefficients.push((node, vec![coefficient])),
+        }
+    }
+    Ok(Some(Affine {
+        constant: crate::core::add::add(&constant)?,
+        coefficients: coefficients
+            .into_iter()
+            .map(|(node, terms)| Ok((node, crate::core::add::add(&terms)?)))
+            .collect::<PolyResult<_>>()?,
+    }))
+}
+
+/// Whether every expression tends to 0 after division by `scale`
+/// (`_tends_to_zero`).
+fn all_negligible(errors: &[Basic], scale: &Basic, n: &Basic) -> PolyResult<bool> {
+    for r in errors {
+        if !limit_inf(&d2(r, scale)?, n)?.is_some_and(|found| is(&found, Predicate::zero) == Some(true)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the free symbols of `e` are `n` alone.
+fn depends_on_only(e: &Basic, n: &Basic) -> bool {
+    let free = e.free_symbols();
+    free.len() == 1 && free.contains(n)
+}
+
+/// The outcome of an attempt of [`limit_by_euler_maclaurin`].
+enum Step {
+    /// the limit
+    Found(Basic),
+    /// the remainders are not proved negligible (higher orders may do)
+    Next,
+    /// the limit depends on the symbols of the constants
+    Constant,
+    Stop,
+}
+
+/// The limit of a quotient of affine functions of sums `Sum(f(k), (k, a,
+/// u(n)))` (`f` free of `n`, `u` tending to infinity) by the expansions of the
+/// sums with their constants
+/// ([`crate::series::eulermaclaurin::sum_expansion`]): `Sum(log(k), (k, 1, n)) -
+/// n*log(n) + n - log(n)/2` tends to `log(2*pi)/2`. With `S = T + R`, `|R| <=
+/// K*b` (`T` the expansion, `b` the order of its remainder) and `E = U/V`, the
+/// limit of the expansions `U_T/V_T` is that of `E` when the coefficients of the
+/// sums times `b` are `o(V_T)` (`o(U_T)` and `o(V_T)` for an infinite limit);
+/// else the expansions are taken to higher orders. `None` when a sum is not of
+/// this form or the limit is not found (`_limit_by_euler_maclaurin`).
+fn limit_by_euler_maclaurin(expr: &Basic, n: &Basic) -> OptR {
+    let mut nodes: Vec<Basic> = Vec::new();
+    for node in sum_atoms(expr) {
+        if !node.has(n) {
+            continue;
+        }
+        let lims = crate::concrete::expr_with_limits::limits(&node);
+        let [(_, lower, upper)] = lims.as_slice() else {
+            return Ok(None);
+        };
+        let function: &Basic = &node.args()[0];
+        if function.has(n)
+            || lower.has(n)
+            || !crate::core::expr::is_integer_class(lower)
+            || has_sum(function)
+            || !limit_inf(upper, n)?.is_some_and(|l| matches!(l.head(), Head::Infinity))
+            || !depends_on_only(upper, n)
+        {
+            return Ok(None);
+        }
+        nodes.push(node);
+    }
+    if nodes.is_empty() {
+        return Ok(None);
+    }
+    // first with symbols for the constants (whose sums take time): a limit free of them does not need them. The
+    // sum of a convergent series up to oo is the constant of the expansion of its partial sums: the same symbol
+    const ORDERS: [i64; 3] = [1, 3, 6];
+    let mut first: i64 = 1;
+    for order in ORDERS {
+        first = order;
+        match euler_maclaurin_attempt(expr, n, &nodes, order, true)? {
+            Step::Found(found) => return Ok(Some(found)),
+            Step::Stop => return Ok(None),
+            Step::Constant => break,
+            Step::Next => {}
+        }
+    }
+    // the infinite sums in their closed forms, as in the constants of the expansions (which then cancel)
+    let mut constants: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in sum_atoms(expr) {
+        if node.has(n) {
+            continue;
+        }
+        let lims = crate::concrete::expr_with_limits::limits(&node);
+        if let [(k, lower, upper)] = lims.as_slice() {
+            if matches!(upper.head(), Head::Infinity) {
+                let closed: Basic = crate::series::eulermaclaurin::infinite_sum(&node.args()[0], k, lower)?;
+                if !has_sum(&closed) {
+                    constants.insert(node.clone(), closed);
+                }
+            }
+        }
+    }
+    let expr: Basic = if constants.is_empty() {
+        expr.clone()
+    } else {
+        crate::core::function::xreplace_evaluated(expr, &constants)?
+    };
+    for order in ORDERS.into_iter().filter(|order| *order >= first) {
+        match euler_maclaurin_attempt(&expr, n, &nodes, order, false)? {
+            Step::Found(found) => return Ok(Some(found)),
+            Step::Stop => return Ok(None),
+            Step::Constant | Step::Next => {}
+        }
+    }
+    Ok(None)
+}
+
+/// One attempt of [`limit_by_euler_maclaurin`] with the expansions to `order`
+/// (with symbols for their constants when `symbolic`)
+/// (`_euler_maclaurin_attempt`).
+fn euler_maclaurin_attempt(expr: &Basic, n: &Basic, nodes: &[Basic], order: i64, symbolic: bool) -> PolyResult<Step> {
+    let mut values: Vec<(Basic, Basic)> = Vec::new();
+    let mut bounds: Vec<(Basic, Basic)> = Vec::new();
+    // the unevaluated sums of the constants converge (the summands less their divergent parts)
+    let mut convergent: Vec<Basic> = Vec::new();
+    let mut placeholders: Vec<Basic> = Vec::new();
+    let mut whole: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in nodes {
+        let lims = crate::concrete::expr_with_limits::limits(node);
+        let (k, lower, upper) = &lims[0];
+        let function: &Basic = &node.args()[0];
+        let placeholder: Option<Basic> =
+            symbolic.then(|| crate::core::symbol::Dummy::new("C", &[(Predicate::real, true)]).0);
+        let Some(expansion) =
+            crate::series::eulermaclaurin::sum_expansion(function, k, lower, upper, order, placeholder.as_ref())?
+        else {
+            return Ok(Step::Stop);
+        };
+        if let Some(placeholder) = placeholder {
+            if expansion.convergent {
+                let limits = [(k.clone(), lower.clone(), Basic::oo())];
+                let series: Basic = crate::concrete::expr_with_limits::node(Head::Sum, function, &limits)?;
+                whole.insert(series, placeholder.clone());
+            }
+            placeholders.push(placeholder);
+        }
+        values.push((node.clone(), expansion.truncated()?));
+        convergent.extend(sum_atoms(&expansion.constant));
+        let bound: Basic = if expansion.exact {
+            Basic::zero()
+        } else {
+            expansion.bound()?
+        };
+        bounds.push((node.clone(), bound));
+    }
+    let expr: Basic = if whole.is_empty() {
+        expr.clone()
+    } else {
+        crate::core::function::xreplace_evaluated(expr, &whole)?
+    };
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(&expr)?;
+    let (Some(top), Some(bottom)) = (affine_in(&numerator, nodes)?, affine_in(&denominator, nodes)?) else {
+        return Ok(Step::Stop);
+    };
+    let (u_t, v_t): (Basic, Basic) = (top.main(&values)?, bottom.main(&values)?);
+    let result: Option<Basic> = limit_inf(&d2(&u_t, &v_t)?, n)?;
+    if symbolic
+        && !result
+            .as_ref()
+            .is_some_and(|found| !placeholders.iter().any(|c| found.has(c)))
+    {
+        return Ok(Step::Constant);
+    }
+    let Some(result) = result.filter(|found| !has_accum_bounds(found) && !found.has(n)) else {
+        return Ok(Step::Stop);
+    };
+    let (errors, errors_below) = (top.errors(&bounds)?, bottom.errors(&bounds)?);
+    let above: &Basic = if matches!(result.head(), Head::Infinity | Head::NegativeInfinity) {
+        &u_t
+    } else if is_finite_number(&result, &convergent) {
+        &v_t
+    } else {
+        return Ok(Step::Stop);
+    };
+    if all_negligible(&errors, above, n)? && all_negligible(&errors_below, &v_t, n)? {
+        return Ok(Step::Found(result));
+    }
+    Ok(Step::Next)
+}
+
+/// Whether `e` is a finite number: known to be, or a constant without infinities
+/// whose unevaluated sums and products are among the `convergent` ones (a
+/// derivative of `zeta` at a point, a `Subs`, is not known finite to the core,
+/// nor a number) (`_is_finite_number`).
+fn is_finite_number(e: &Basic, convergent: &[Basic]) -> bool {
+    if is(e, Predicate::finite) == Some(true) {
+        return true;
+    }
+    if !e.free_symbols().is_empty() || has_infinities(e) || has_accum_bounds(e) {
+        return false;
+    }
+    sums_and_products(e).iter().all(|node| convergent.contains(node))
+}
+
+/// The sums and the products in an expression (`e.atoms(Sum, Product)`).
+fn sums_and_products(e: &Basic) -> Vec<Basic> {
+    e.atoms(Some(&|node: &Basic| matches!(node.head(), Head::Sum | Head::Product)))
+}
+
+/// The limit of a product of powers (constant exponents) of products
+/// `Product(f(k), (k, a, u(n)))` of positive factors and of other factors, by
+/// the expansions of the products
+/// ([`crate::series::eulermaclaurin::product_expansion`]): each is `P = F*(1 +
+/// e)` with `e` tending to 0, so that the limit is that of the expression with
+/// `F`. `None` when it is not of this form (`_limit_by_product_expansions`).
+fn limit_by_product_expansions(expr: &Basic, n: &Basic) -> OptR {
+    let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    // the unevaluated sums and products of the constants converge
+    let mut convergent: Vec<Basic> = Vec::new();
+    for factor in crate::core::expr::factors_of(expr) {
+        let (base, exponent): (Basic, Basic) = if factor.is_pow() {
+            (factor.args()[0].clone(), factor.args()[1].clone())
+        } else {
+            (factor, Basic::one())
+        };
+        if !has_product(&base) {
+            continue;
+        }
+        if !is_product(&base) || exponent.has(n) || !exponent.free_symbols().is_empty() {
+            return Ok(None);
+        }
+        let lims = crate::concrete::expr_with_limits::limits(&base);
+        let [(k, lower, upper)] = lims.as_slice() else {
+            return Ok(None);
+        };
+        let function: &Basic = &base.args()[0];
+        if function.has(n)
+            || !crate::core::expr::is_integer_class(lower)
+            || !depends_on_only(upper, n)
+            || !limit_inf(upper, n)?.is_some_and(|l| matches!(l.head(), Head::Infinity))
+        {
+            return Ok(None);
+        }
+        let point: Basic = crate::core::symbol::Dummy::new("N", &[(Predicate::positive, true)]).0;
+        let Some(expansion) = crate::series::eulermaclaurin::product_expansion(function, k, lower, &point, 1)? else {
+            return Ok(None);
+        };
+        let equivalent: Basic = subs(&expansion.prefactor()?, &point, upper)?;
+        rules.insert(base.clone(), equivalent);
+        convergent.extend(sums_and_products(&expansion.constant));
+    }
+    if rules.is_empty() {
+        return Ok(None);
+    }
+    let replaced: Basic = crate::core::function::xreplace_evaluated(expr, &rules)?;
+    if has_product(&replaced) {
+        return Ok(None);
+    }
+    Ok(limit_inf(&replaced, n)?.filter(|found| {
+        !has_accum_bounds(found)
+            && !found.has(n)
+            && (is_finite_number(found, &convergent) || matches!(found.head(), Head::Infinity | Head::NegativeInfinity))
+    }))
 }
 
 /// The mean over the integers `k` of `f = F(frac(alpha*k + beta))`, `F` a
@@ -3028,6 +3358,11 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
                 return Ok(Some(result));
             }
         }
+        // not SymPy's: the sums by their Euler-Maclaurin expansions, with their constants (zeta values,
+        // Stieltjes constants, derivatives of zeta)
+        if let Some(result) = limit_by_euler_maclaurin(&expr, n)? {
+            return Ok(Some(result));
+        }
         // and the convergent sums are constants in the limit. The quotient of
         // the differences below is the limit only when the denominator is
         // unbounded (Stolz and Cesaro): on a quotient of convergent sums it
@@ -3336,8 +3671,22 @@ fn fibonacci_as_golden_ratio(e: &Basic) -> R {
 /// ([`crate::series::sequencenumbers`]), and a convergent product up to `n`
 /// without a closed form which is a factor by the infinite product,
 /// unevaluated. See `docs/conventions.md`.
+///
+/// Not SymPy's: indefinite sums `Sum(f(k), (k, a, n))` with a summand free of
+/// `n` by their Euler–Maclaurin expansions with their constants
+/// ([`crate::series::eulermaclaurin::sum_expansion`]: zeta values, Stieltjes
+/// constants, `Subs(Derivative(zeta(s), s), s, a)`), products without closed
+/// form by the expansions of their logarithms, and a recursive sequence `a(n) =
+/// f(a(n - 1))` (the node of a [`RecursiveSeq`]) by a fixed point of `f` which
+/// attracts it: proved by interval arithmetic (the terms enter an interval
+/// around the fixed point where `|f'| < 1`).
 pub fn limit_seq(expr: &Basic, n: Option<&Basic>, trials: usize) -> OptR {
     let _evaluating = crate::core::parameters::evaluating();
+    if matches!(expr.head(), Head::Series(SeriesClass::RecursiveSeq)) {
+        if let Seq::Recursive(sequence) = Seq::from_basic(expr)? {
+            return limit_of_recursive(&sequence);
+        }
+    }
     // not SymPy's: within the time limit of the settings (the differences of Abs(sin(n))*log(n)/n grow
     // at every trial and the limits of their quotients did not return)
     let mut found: Option<Basic> =
@@ -3352,6 +3701,140 @@ pub fn limit_seq(expr: &Basic, n: Option<&Basic>, trials: usize) -> OptR {
         None => Ok(None),
         Some(found) => Ok(Some(tidy_number(&found)?)),
     }
+}
+
+/// Rational numbers below and above the real number `e` (or the ends of the
+/// bounds `e`), from its reliable value widened by a margin far larger than its
+/// error (`_rational_bounds`).
+fn rational_bounds(e: &Basic) -> PolyResult<Option<(Rat, Rat)>> {
+    let margin: Rat = Rat::ONE / rat(10, 1).pow(20);
+    let widened = |end: &Basic, side: i64| -> PolyResult<Option<Rat>> {
+        let Some(value) = crate::numeric::reliable_value(end, 30, &[]) else {
+            return Ok(None);
+        };
+        let (re, im) = crate::core::evalf::parts(&value);
+        if im != crate::core::evalf::Real::ZERO || !re.repr().is_finite() {
+            return Ok(None);
+        }
+        let middle: Rat = crate::core::evalf::real_to_fraction(&re)?;
+        let size: Rat = if crate::numbers::rat_is_negative(&middle) {
+            -middle.clone()
+        } else {
+            middle.clone()
+        };
+        Ok(Some(middle + rat(side, 1) * &margin * (Rat::ONE + size)))
+    };
+    let (low, high): (&Basic, &Basic) = if crate::core::accumbounds::is_bounds(e) {
+        (&e.args()[0], &e.args()[1])
+    } else {
+        (e, e)
+    };
+    Ok(match (widened(low, -1)?, widened(high, 1)?) {
+        (Some(low), Some(high)) => Some((low, high)),
+        _ => None,
+    })
+}
+
+/// The bounds `AccumBounds(low, high)` with rational ends.
+fn interval(low: &Rat, high: &Rat) -> Basic {
+    crate::core::accumbounds::bounds_node(&Basic::from_rational(low.clone()), &Basic::from_rational(high.clone()))
+}
+
+/// The limit of `a(n) = f(a(n - 1))` (`f` free of `n`, one real initial value)
+/// when it is a fixed point `L` of `f` (a root of `f(t) = t` found by the solver
+/// and checked) with an interval `K = [c - d, c + d]`, `|c - L| < d/4`, on which
+/// the interval arithmetic of the core bounds `|f'|` by `q < 1`: `f` is a
+/// contraction of `[L - 3*d/4, L + 3*d/4]` into itself, and the terms, enclosed
+/// by rational intervals computed with the same arithmetic, enter `[c - d/2, c +
+/// d/2]`, inside it. `None` otherwise: no such fixed point (a fixed point
+/// without a closed form, as that of `cos`; a repelling one), or the terms do
+/// not enter the interval in 200 steps (`_limit_of_recursive`).
+fn limit_of_recursive(sequence: &RecursiveSeq) -> OptR {
+    use crate::solvers::solvers::{checksol, solve_equation_cases};
+    let [first] = sequence.initial.as_slice() else {
+        return Ok(None);
+    };
+    if sequence.degree != 1 {
+        return Ok(None);
+    }
+    let t: Basic = crate::core::symbol::Dummy::new("t", &[(Predicate::real, true)]).0;
+    let previous: Basic = Basic::new(sequence.yn.head().clone(), vec![s2(&sequence.n, &Basic::one())?]);
+    let f: Basic = subs(&sequence.recurrence, &previous, &t)?;
+    let applied: bool = f
+        .preorder()
+        .iter()
+        .any(|node| matches!(node.head(), Head::Undefined(_)));
+    if f.has(&sequence.n) || applied || f.free_symbols().iter().any(|s| *s != t) || !first.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    let equation: Basic = s2(&f, &t)?;
+    if checksol(&equation, &t, first)? == Some(true) {
+        // a fixed point from the start
+        return Ok(Some(first.clone()));
+    }
+    let Some((mut low, mut high)) = rational_bounds(first)? else {
+        return Ok(None);
+    };
+    let candidates: Vec<Basic> =
+        crate::timeout::attempt_within(budget(), || solve_equation_cases(&equation, &t, false))?
+            .flatten()
+            .unwrap_or_default();
+    let derivative: Basic = crate::core::function::derivative(&f, &t)?;
+    // the attracting fixed points with their intervals (centre, half width)
+    let mut attracting: Vec<(Basic, Rat, Rat)> = Vec::new();
+    for fixed in candidates {
+        if !fixed.free_symbols().is_empty()
+            || has_accum_bounds(&fixed)
+            || checksol(&equation, &t, &fixed)? != Some(true)
+        {
+            continue;
+        }
+        let at_fixed: Option<(Rat, Rat)> = rational_bounds(&fixed)?;
+        let size: Basic = crate::functions::elementary::complexes::abs_(&subs(&derivative, &t, &fixed)?)?;
+        let slope: Option<(Rat, Rat)> = rational_bounds(&size)?;
+        let (Some(at_fixed), Some(slope)) = (at_fixed, slope) else {
+            continue;
+        };
+        if slope.1 >= Rat::ONE {
+            continue;
+        }
+        let c: Rat = (at_fixed.0 + at_fixed.1) / rat(2, 1);
+        for j in 1..40 {
+            let d: Rat = Rat::ONE / rat(1i64 << j, 1);
+            let around: Basic = interval(&(&c - &d), &(&c + &d));
+            let Some(bounds) = crate::timeout::attempt_within(budget(), || subs(&derivative, &t, &around))? else {
+                continue;
+            };
+            if rational_bounds(&bounds)?.is_some_and(|(least, most)| -Rat::ONE < least && most < Rat::ONE) {
+                attracting.push((fixed, c, d));
+                break;
+            }
+        }
+    }
+    if attracting.is_empty() {
+        return Ok(None);
+    }
+    // the terms, in rational intervals
+    for _ in 0..200 {
+        for (fixed, c, d) in &attracting {
+            let half: Rat = d / rat(2, 1);
+            if c - &half <= low && high <= c + &half {
+                return Ok(Some(fixed.clone()));
+            }
+        }
+        let point: Basic = interval(&low, &high);
+        let Some(image) = crate::timeout::attempt_within(budget(), || subs(&f, &t, &point))? else {
+            return Ok(None);
+        };
+        let Some(step) = rational_bounds(&image)? else {
+            return Ok(None);
+        };
+        if &step.1 - &step.0 > rat(1_000_000, 1) {
+            return Ok(None);
+        }
+        (low, high) = step;
+    }
+    Ok(None)
 }
 
 /// A limit which is a number with `GoldenRatio`, the imaginary unit or a gamma
@@ -3473,6 +3956,12 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
     let e: Basic = crate::series::sequencenumbers::number_equivalents(&e, &n)?.unwrap_or(e);
     let e: Basic = products_evaluated(&e, &n)?;
     let e: Basic = products_as_factors(&e, &n)?.unwrap_or(e);
+    if e.atoms(Some(&is_product)).iter().any(|node| node.has(&n)) {
+        // not SymPy's: products without a closed form by the expansions of their logarithms
+        if let Some(by_expansions) = limit_by_product_expansions(&e, &n)? {
+            return Ok(Some(by_expansions));
+        }
+    }
     let e: Basic = crate::core::rewriting::rewrite(
         &e,
         &[
@@ -3648,6 +4137,28 @@ mod tests {
             pw(&d2(&pw(n, n)?, &factorial)?, &pw(n, &Basic::negative_one())?)
         };
         assert_eq!(sequence(&root).as_deref(), Some("E"));
+    }
+
+    /// `a(n) = 1 + 1/a(n - 1)` tends to the golden ratio, `2*a(n - 1)` has no
+    /// limit.
+    #[test]
+    fn recursive_sequences() {
+        let n: Basic =
+            crate::core::symbol::Symbol::new("n", &[(Predicate::integer, true), (Predicate::positive, true)]).0;
+        let y = std::sync::Arc::new(crate::core::basic::UndefinedFunction::new("y", None, &[]));
+        let at = |index: &Basic| y.apply(vec![index.clone()]).unwrap();
+        let limit = |recurrence: &Basic| {
+            let initial = [Basic::one()];
+            let sequence = RecursiveSeq::new(recurrence, &at(&n), &n, Some(&initial), &Basic::zero()).unwrap();
+            limit_seq(&Seq::Recursive(sequence).as_basic(), None, 5).unwrap()
+        };
+        let previous: Basic = at(&s2(&n, &Basic::one()).unwrap());
+        let root: Basic = pw(&Basic::int(5), &Basic::half()).unwrap();
+        let golden: Basic = d2(&a2(&Basic::one(), &root).unwrap(), &Basic::int(2)).unwrap();
+        let fraction: Basic = a2(&Basic::one(), &d2(&Basic::one(), &previous).unwrap()).unwrap();
+        let found: Basic = limit(&fraction).unwrap();
+        assert_eq!(expanded(&s2(&found, &golden).unwrap()).unwrap(), Basic::zero());
+        assert_eq!(limit(&m2(&Basic::int(2), &previous).unwrap()), None);
     }
 
     #[test]

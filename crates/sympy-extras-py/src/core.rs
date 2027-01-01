@@ -8747,6 +8747,48 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             match a[0].to_string().as_str() {
                 "difference" => ls::difference_delta(&a[1], &a[2], &a[3]).map_err(e)?,
                 "dominant" => ls::dominant(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
+                // (sum_expansion, f, k, a, N, order, constant | NONE) -> Tuple(the expansion, its constant, exact 0 | 1,
+                // convergent 0 | 1) or NONE; (product_expansion, f, k, a, N, order) -> the expansion or NONE
+                "sum_expansion" => {
+                    let constant: Option<&Basic> = Some(&a[6]).filter(|c| **c != none());
+                    let order: i64 = a[5].to_string().parse().unwrap_or(3);
+                    sympy_extras_core::series::eulermaclaurin::sum_expansion(
+                        &a[1], &a[2], &a[3], &a[4], order, constant,
+                    )
+                    .and_then(|found| {
+                        found.map_or_else(
+                            || Ok(none()),
+                            |s| {
+                                let flags = [Basic::int(i64::from(s.exact)), Basic::int(i64::from(s.convergent))];
+                                let mut items: Vec<Basic> = vec![s.as_expr()?, s.constant.clone()];
+                                items.extend(flags);
+                                Ok(Basic::new(Head::Tuple, items))
+                            },
+                        )
+                    })
+                    .map_err(e)?
+                }
+                "product_expansion" => {
+                    let order: i64 = a[5].to_string().parse().unwrap_or(3);
+                    sympy_extras_core::series::eulermaclaurin::product_expansion(&a[1], &a[2], &a[3], &a[4], order)
+                        .and_then(|found| found.map_or_else(|| Ok(none()), |s| s.as_expr()))
+                        .map_err(e)?
+                }
+                // (coefficient_asymptotic, f, x, n, order), (discrete_asymptotic, expr, n, order) -> the expansion or
+                // NONE (that of a recurrence: logic_call("holonomic", (discrete_asymptotic, s, n, order)))
+                "coefficient_asymptotic" => {
+                    let order: i64 = a[4].to_string().parse().unwrap_or(3);
+                    sympy_extras_core::series::singularityanalysis::coefficient_asymptotic(&a[1], &a[2], &a[3], order)
+                        .map_err(e)?
+                        .unwrap_or_else(none)
+                }
+                "discrete_asymptotic" => {
+                    use sympy_extras_core::series::discreteasymptotic as da;
+                    let order: i64 = a[3].to_string().parse().unwrap_or(3);
+                    da::discrete_asymptotic(&da::Sequence::Expression(&a[1]), &a[2], order)
+                        .map_err(e)?
+                        .unwrap_or_else(none)
+                }
                 "collected_by_constants" => ls::collected_by_constants(&a[1], &a[2]).map_err(e)?,
                 "angle_sums_expanded" => ls::angle_sums_expanded(&a[1], &a[2]).map_err(e)?,
                 // (class_forms, expr, n) -> Tuple(Tuple(node, period, Tuple(the forms at the residues)), ...)
@@ -12048,7 +12090,7 @@ fn holonomic_constants_call(a: &[Basic]) -> sympy_extras_core::error::PolyResult
 /// s, k)`, `(scaled | add_number, s, c)`, `(add | mul | sub | cauchy_product |
 /// equals, s, t)`, `(apply_operator, s, polynomials)`, `(recurrence, s, a(n))`,
 /// `(differential_equation, s, f(x), homogeneous 0 | 1)`, `(formal_solutions |
-/// asymptotic_estimate, s)`, `(function, Q, initial, g)`, `(function_expr, h,
+/// asymptotic_estimate, s)`, `(discrete_asymptotic, s, n, order)`, `(function, Q, initial, g)`, `(function_expr, h,
 /// f(x))`, `(function_sequence | homogeneous, h)`, `(guess, terms, order, degree,
 /// check)`, `(find, terms, order, check)`, `(holonomic_sequence, equation, y(n),
 /// initial)`, `(holonomic_function, equation, f(x), initial)`, `(to_ode, equation,
@@ -12141,6 +12183,11 @@ fn holonomic_call(a: &[Basic]) -> sympy_extras_core::error::PolyResult<Basic> {
             ]),
             None => none(),
         },
+        "discrete_asymptotic" => {
+            use sympy_extras_core::series::discreteasymptotic as da;
+            da::discrete_asymptotic(&da::Sequence::Holonomic(&sequence(&a[1])?), &a[2], small(&a[3]))?
+                .unwrap_or_else(none)
+        }
         "function" => shown_series(&hs::HolonomicFunction::new(
             &operator(&a[1])?,
             &rationals(&a[2])?,
