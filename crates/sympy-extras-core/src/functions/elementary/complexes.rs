@@ -256,6 +256,7 @@ fn function_conjugate(e: &Basic, f: Function) -> PolyResult<Option<Basic>> {
         | Function::LerchTail
         | Function::UpperGammaTail
         | Function::StruveTail
+        | Function::ConfluentTail
         | Function::AiryAis
         | Function::AiryBis
         | Function::KroneckerDelta
@@ -858,6 +859,7 @@ fn function_real_imag(
         | Function::LerchTail
         | Function::UpperGammaTail
         | Function::StruveTail
+        | Function::ConfluentTail
         | Function::AiryAis
         | Function::AiryBis
         | Function::KroneckerDelta

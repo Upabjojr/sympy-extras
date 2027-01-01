@@ -510,6 +510,13 @@ pub fn extract_leading_order(e: &Basic, symbols: &[Basic], point: Option<&[Basic
 /// `Limit(ratio, s, point) != 0` for the ratios `c*s**k` (the others by
 /// their limit).
 fn limit_is_nonzero(ratio: &Basic, s: &Basic, point: &Basic) -> PolyResult<Option<bool>> {
+    if yes(point, Predicate::finite) && !is_zero_number(point) && point.preorder().iter().any(|n| n.is_float()) {
+        // the limit at a float point rationalises it, and x - 0.1 at x = 1/10 is 5.6e-18: moved to 0 (the series of
+        // exp(x) at 0.1 was O((x - 0.1)**3, (x, 0.1)), every term found O((x - 0.1)**3) there)
+        let t: Basic = Dummy::new("t", &[]).0;
+        let moved: Basic = crate::core::subs::subs(ratio, s, &add(&[t.clone(), point.clone()])?)?;
+        return limit_is_nonzero(&moved, &t, &Basic::zero());
+    }
     if ratio.preorder().iter().any(|n| matches!(n.head(), Head::AccumBounds)) {
         // (a factor AccumBounds(-oo, oo) free of s has no sign: O(1, x) did not contain x*AccumBounds(-oo, oo) for
         // the power of x alone, and the order of tan(x) - x at oo was O(x))
@@ -748,8 +755,88 @@ fn power_rule(o: &Basic, other_expr: &Basic, point: &Basic) -> PolyResult<Option
     Ok(None)
 }
 
+/// Whether `O(f)` contains `g` in several variables going to `0` (or all to
+/// `oo`) together, for a quotient `g/f` which is a monomial `c*x**a*y**b*...`
+/// (`c` free of the variables): bounded, so contained, when every exponent is
+/// nonnegative (nonpositive at `oo`); `False` when every one is of the other
+/// sign, one of them strictly (`f/g` bounded, `g` unbounded); `None` for
+/// exponents of both signs (`y/x`) or of unknown sign, and for other
+/// quotients (`O(x**2*y, x, y)` contains `x**3*y**2`: the ratio was asked of
+/// the limits in each variable alone, `1/x` and `1/y`, which have no sign)
+/// (`_monomial_rule`).
+fn monomial_rule(quotient: &Basic, symbols: &[Basic], point: &Basic) -> PolyResult<Option<bool>> {
+    let at_zero: bool = if yes(point, Predicate::zero) {
+        true
+    } else if matches!(point.head(), Head::Infinity) {
+        false
+    } else {
+        return Ok(None);
+    };
+    let has_symbols = |e: &Basic| symbols.iter().any(|s| e.has(s));
+    let mut exponents: Vec<Basic> = vec![Basic::zero(); symbols.len()];
+    let combined: Basic = crate::simplify::powsimp::powsimp(
+        quotient,
+        false,
+        crate::simplify::powsimp::Combine::All,
+        false,
+        &crate::simplify::powsimp::count_ops,
+    )?;
+    for factor in factors_of(&combined) {
+        if !has_symbols(&factor) {
+            if is(&factor, Predicate::zero) != Some(false) {
+                return Ok(None);
+            }
+            continue;
+        }
+        let (base, exponent): (Basic, Basic) = if factor.is_pow() && !has_symbols(&factor.args()[1]) {
+            (factor.args()[0].clone(), factor.args()[1].clone())
+        } else {
+            (factor.clone(), Basic::one())
+        };
+        let Some(place) = symbols.iter().position(|s| *s == base) else {
+            return Ok(None);
+        };
+        exponents[place] = add(&[exponents[place].clone(), exponent])?;
+    }
+    if exponents.iter().any(|e| !yes(e, Predicate::extended_real)) {
+        return Ok(None);
+    }
+    // bounded in each variable: nonnegative exponents at 0, nonpositive ones at oo
+    let (bounded, other, strictly): (Predicate, Predicate, Predicate) = if at_zero {
+        (Predicate::nonnegative, Predicate::nonpositive, Predicate::negative)
+    } else {
+        (Predicate::nonpositive, Predicate::nonnegative, Predicate::positive)
+    };
+    if exponents.iter().all(|e| yes(e, bounded)) {
+        return Ok(Some(true));
+    }
+    if exponents.iter().all(|e| yes(e, other)) && exponents.iter().any(|e| yes(e, strictly)) {
+        return Ok(Some(false));
+    }
+    Ok(None)
+}
+
+/// `other in O(...)`: [`contains`] as a truth value, `TypeError` when it is
+/// not decided (SymPy's `in`; `Order.__contains__`).
+// PORTED FROM SYMPY: sympy/series/order.py:Order.__contains__
+pub fn is_in(o: &Basic, other: &Basic) -> PolyResult<bool> {
+    contains(o, other)?.ok_or_else(|| PolyError::Type("contains did not evaluate to a bool".to_string()))
+}
+
 /// `True` when `expr` belongs to the order term `o`, `False` when `o`
-/// belongs to `expr`, `None` when undecided (`Order.contains`).
+/// belongs to `expr`, `None` when it cannot be decided (`Order.contains`).
+///
+/// When the answer depends on the sign of an expression of symbols which their
+/// assumptions do not decide (`O(x**a, x)` and `x**b`: the sign of `re(a -
+/// b)`), the unknown sign (a `NotImplementedError`) is raised rather than
+/// `None`: the leading terms of sums and Gruntz's algorithm refuse by it
+/// (`log(n**a + n**b)/log(n)` at `oo`) where `None` would let them go on with
+/// a term which may not be the leading one.
+///
+/// In several variables, which go to the point together, a quotient
+/// `expr/self` which is a monomial is decided by the signs of its exponents; a
+/// sum is not decided by its terms alone (`x*y` is in `O(x**2 + y**2, x, y)`,
+/// in neither `O(x**2, x, y)` nor `O(y**2, x, y)`).
 pub fn contains(o: &Basic, expr: &Basic) -> PolyResult<Option<bool>> {
     if yes(expr, Predicate::zero) {
         return Ok(Some(true));
@@ -779,13 +866,18 @@ pub fn contains(o: &Basic, expr: &Basic) -> PolyResult<Option<bool>> {
             return Ok(Some(true));
         }
         if mine.is_add() && yes(&point, Predicate::zero) {
+            let mut found: Vec<Option<bool>> = Vec::new();
             for t in mine.args() {
                 let ot: Basic = order_inner(t, &limits, true)?;
-                if is_order(&ot) && contains(&ot, expr)? == Some(true) {
-                    return Ok(Some(true));
-                }
+                found.push(if is_order(&ot) { contains(&ot, expr)? } else { None });
             }
-            return Ok(Some(false));
+            if found.contains(&Some(true)) {
+                return Ok(Some(true));
+            }
+            // in several variables a sum is larger than each of its terms where they take turns: x*y is in O(x**2 +
+            // y**2, x, y) and in neither O(x**2, x, y) nor O(y**2, x, y) (False was returned)
+            let none_has_it: bool = variables.len() == 1 && found.iter().all(|f| *f == Some(false));
+            return Ok(if none_has_it { Some(false) } else { None });
         }
         let their_variables: Vec<Basic> = their_limits.iter().map(|(s, _)| s.clone()).collect();
         let common: Vec<Basic> = if !variables.is_empty() && !their_variables.is_empty() {
@@ -813,6 +905,13 @@ pub fn contains(o: &Basic, expr: &Basic) -> PolyResult<Option<bool>> {
                 return Ok(Some(rv));
             }
         }
+        let same_variables = |own: &[Basic]| own.len() == common.len() && own.iter().all(|s| common.contains(s));
+        if common.len() > 1 && same_variables(&variables) && same_variables(&their_variables) {
+            let quotient: Basic = mul(&[theirs.clone(), pow(&mine, &Basic::negative_one())?])?;
+            if let Some(rv) = monomial_rule(&quotient, &common, &point)? {
+                return Ok(Some(rv));
+            }
+        }
         let ratio: Basic = crate::simplify::powsimp::powsimp(
             &mul(&[mine.clone(), pow(&theirs, &Basic::negative_one())?])?,
             true,
@@ -823,6 +922,11 @@ pub fn contains(o: &Basic, expr: &Basic) -> PolyResult<Option<bool>> {
         let mut r: Option<bool> = None;
         for s in &common {
             let l: Option<bool> = limit_is_nonzero(&ratio, s, &point)?;
+            if l.is_none() {
+                // undecided in one variable: undecided (the limit of y/x is oo*sign(y) as x goes to 0, 0 as y does,
+                // and O(x*y**2).contains(O(x**2*y)) was False, the second limit only being used)
+                return Ok(None);
+            }
             match r {
                 None => r = l,
                 Some(v) if Some(v) != l => return Ok(None),
@@ -895,7 +999,10 @@ pub fn subs(o: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>> {
                 let Some(solution) = solve_for(&equation, &d)? else {
                     return Ok(None);
                 };
-                p = crate::core::series::limit_lite(&solution, old, &limits[i].1)?;
+                p = match linear_value(&solution, old, &limits[i].1)? {
+                    Some(value) => value,
+                    None => crate::core::series::limit_lite(&solution, old, &limits[i].1)?,
+                };
                 if !definite_point(&p, &var) {
                     // O(1/x**2, (x, oo)).subs(x, x*y): x goes to oo*sign(y), a point which the sign of y
                     // decides; the order term became 0 (SymPy raised ValueError on the nan it made of it,
@@ -943,6 +1050,24 @@ pub fn subs(o: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>> {
         }
     }
     Ok(Some(order(&newexpr, &merged)?))
+}
+
+/// The value at a finite point `p0` of a `solution` linear in `old` (`old +
+/// 0.1` for the shift `x -> x - 0.1` of a series at `0.1`), by substitution;
+/// `None` otherwise. The limit which the other solutions take rationalises the
+/// floats: the point `0.1` became `1/10`, where every term in `x - 0.1` is
+/// `O(1)`, and the series of `sqrt(1 - x**2)` at `0.1` was `O(1, (x, 1/10))`
+/// (sympy/sympy#23727) (`_linear_value`).
+fn linear_value(solution: &Basic, old: &Basic, p0: &Basic) -> PolyResult<Option<Basic>> {
+    if !yes(p0, Predicate::finite) {
+        return Ok(None);
+    }
+    let slope: Basic = crate::core::function::diff(solution, &[(old.clone(), 1)])?;
+    if slope.has(old) || is(&slope, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    let value: Basic = crate::core::subs::subs(solution, old, p0)?;
+    Ok(if yes(&value, Predicate::finite) { Some(value) } else { None })
 }
 
 /// A solution of `equation == 0` for `d` (`_solve_for`): directly when
@@ -1506,6 +1631,24 @@ mod tests {
         for (text, inside) in [("x**a", None), ("x**(-4)", Some(true)), ("x**(-2)", Some(false))] {
             assert_eq!(contains(&o, &parse(text, true).unwrap()).unwrap(), inside, "{}", text);
         }
+    }
+
+    /// A monomial quotient in several variables is decided by the signs of
+    /// its exponents, a sum is not by its terms alone.
+    #[test]
+    fn several_variables_go_to_the_point_together() {
+        let x: Basic = Symbol::new("x", &[]).0;
+        let y: Basic = Symbol::new("y", &[]).0;
+        let zero: Basic = Basic::zero();
+        let of = |text: &str| -> Basic {
+            let limits: [(Basic, Basic); 2] = [(x.clone(), zero.clone()), (y.clone(), zero.clone())];
+            order(&parse(text, true).unwrap(), &limits).unwrap()
+        };
+        let found = |o: &str, e: &str| contains(&of(o), &parse(e, true).unwrap()).unwrap();
+        assert_eq!(found("x**2*y", "x**3*y**2"), Some(true));
+        assert_eq!(found("x**3*y**2", "x**2*y"), Some(false));
+        assert_eq!(found("x*y**2", "x**2*y"), None);
+        assert_eq!(found("x**2 + y**2", "x*y"), None);
     }
 
     /// The variable of the replacement and its point (sympy/sympy#32055 LO4,

@@ -508,11 +508,12 @@ pub enum Function {
     Erfs,
     /// SymPy's helper `_eis(z) = exp(-z)*Ei(z)` (Gruntz).
     Eis,
-    /// The helpers `_lerchs`, `_uppergammas`, `_struvetail` of the tractable
+    /// The helpers `_lerchs`, `_uppergammas`, `_struvetail`, `_confluenttail` of the tractable
     /// forms (`functions/special/tractable.rs`).
     LerchTail,
     UpperGammaTail,
     StruveTail,
+    ConfluentTail,
     /// The Struve, Anger and Weber functions (`functions/special/struve.rs`).
     StruveH,
     StruveL,
@@ -623,6 +624,7 @@ impl Function {
             Function::LerchTail => "_lerchs",
             Function::UpperGammaTail => "_uppergammas",
             Function::StruveTail => "_struvetail",
+            Function::ConfluentTail => "_confluenttail",
             Function::AiryAis => "_airyais",
             Function::AiryBis => "_airybis",
             Function::BesselKs => "_besselk",
@@ -819,6 +821,7 @@ impl Function {
             Function::LerchTail => "LerchTail",
             Function::UpperGammaTail => "UpperGammaTail",
             Function::StruveTail => "StruveTail",
+            Function::ConfluentTail => "ConfluentTail",
             Function::AiryAis => "AiryAis",
             Function::AiryBis => "AiryBis",
             Function::BesselKs => "BesselKs",
@@ -1034,6 +1037,7 @@ impl Function {
             | Function::LerchTail
             | Function::UpperGammaTail
             | Function::StruveTail
+            | Function::ConfluentTail
             | Function::AiryAis
             | Function::AiryBis
             | Function::SphericalJ
