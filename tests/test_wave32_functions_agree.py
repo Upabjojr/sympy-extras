@@ -198,7 +198,7 @@ def test_known_hyperexpand(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_enclosures_of_floats() -> None:
     fine = Float('1.0000000000000000000000001', 40)
     found = rust_evaluate(x - 1, {x: (fine, fine)})
-    assert found is not None and found[0] <= fine.as_fraction() - 1 <= found[1] and found != (0, 0)
+    assert found is not None and found[0] <= fine.as_fraction() - 1 <= found[1] and found[0] < found[1]
     tenth = Float('0.1', 50)
     found = rust_evaluate(tenth, {})
     assert found is not None and found[0] <= tenth.as_fraction() <= found[1] and found[0] < found[1]
