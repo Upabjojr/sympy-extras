@@ -1,6 +1,15 @@
-//! Port of `sympy_extras/solvers/pde.py`: point symmetries of partial
-//! differential equations, similarity reductions in two independent
-//! variables, and the group invariant solutions.
+//! Port of `sympy_extras/solvers/pde.py`: partial differential equations: the
+//! solver [`pdsolve`], point symmetries, similarity reductions in two
+//! independent variables, and the group invariant solutions.
+//!
+//! [`pdsolve`] dispatches to the methods of the modules `pde_*`: the method of
+//! characteristics for first order linear and quasilinear equations and their
+//! Cauchy problems ([`crate::solvers::pde_first_order`]), Charpit's complete
+//! integrals of nonlinear first order equations ([`crate::solvers::charpit`]),
+//! the factorisation of linear operators with constant coefficients
+//! ([`crate::solvers::pde_constant`]), the canonical forms of second order
+//! equations in two variables ([`crate::solvers::pde_second_order`]); separation
+//! of variables is [`crate::solvers::pde_separation`].
 
 #![allow(clippy::mutable_key_type)]
 
@@ -545,4 +554,75 @@ pub fn pdsolve_lie(
         }
     }
     Ok(solutions)
+}
+
+/// The general solution of a partial differential equation, empty when none of
+/// the methods applies (an equation solved by no method is not an equation
+/// without solutions) (`pdsolve`).
+///
+/// The methods, tried in this order:
+///
+/// * a first order quasilinear equation: the method of characteristics
+///   ([`crate::solvers::pde_first_order::pdsolve_first_order`]), in any number of
+///   variables, with an arbitrary function `F` of the first integrals; with
+///   `ics` (`(u(x, 0), g(x))`, data on a manifold of dimension `n - 1`), the
+///   solution of the Cauchy problem
+///   ([`crate::solvers::pde_first_order::cauchy_problem`]);
+/// * a nonlinear first order equation in two variables: a complete integral by
+///   Charpit's method, with the constants `a`, `b`
+///   ([`crate::solvers::charpit::complete_integral`]);
+/// * a linear equation with constant coefficients whose operator is a product of
+///   first order factors: the sum of their kernels plus a particular solution
+///   ([`crate::solvers::pde_constant::pdsolve_constant`]);
+/// * a linear second order equation in two variables whose canonical form is
+///   factorable (a Laplace invariant zero) or an ordinary differential equation
+///   ([`crate::solvers::pde_second_order::pdsolve_second_order`]).
+///
+/// Every solution is verified by substitution. Initial conditions are taken for
+/// first order equations only (`NotImplemented` otherwise).
+pub fn pdsolve(equation: &Basic, u: &Basic, ics: &[(Basic, Basic)], timeout: Timeout) -> PolyResult<Vec<Basic>> {
+    use crate::solvers::pde_first_order::{cauchy_problem, pdsolve_first_order, quasilinear_equation};
+    if crate::solvers::ode::at_other_arguments(equation, u) {
+        return Ok(Vec::new());
+    }
+    let jet = crate::solvers::pde_common::JetEquation::new(equation, u)?;
+    if jet.order == 1 {
+        if quasilinear_equation(equation, u)?.is_some() {
+            if !ics.is_empty() {
+                return cauchy_problem(equation, u, ics, timeout);
+            }
+            return pdsolve_first_order(equation, u, timeout);
+        }
+        if !ics.is_empty() {
+            return Err(not_implemented(
+                "initial conditions of a nonlinear first order equation".to_string(),
+            ));
+        }
+        if jet.variables.len() == 2 {
+            let found: Option<Basic> = attempt(timeout, || {
+                crate::solvers::charpit::complete_integral(equation, u, None)
+            })?
+            .flatten();
+            return Ok(found.into_iter().collect());
+        }
+        return Ok(Vec::new());
+    }
+    if !ics.is_empty() {
+        return Err(not_implemented(
+            "initial conditions are taken for first order equations only".to_string(),
+        ));
+    }
+    if crate::solvers::pde_constant::constant_coefficient_equation(equation, u)?.is_some() {
+        let found: Vec<Basic> = crate::solvers::pde_constant::pdsolve_constant(equation, u)?;
+        if !found.is_empty() {
+            return Ok(found);
+        }
+    }
+    if jet.order == 2 && jet.variables.len() == 2 {
+        let found: Option<Vec<Basic>> = attempt(timeout, || {
+            crate::solvers::pde_second_order::pdsolve_second_order(equation, u)
+        })?;
+        return Ok(found.unwrap_or_default());
+    }
+    Ok(Vec::new())
 }
