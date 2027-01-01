@@ -233,8 +233,10 @@ def test_sympy_issue_31275_V276_system_with_transcendental_equations() -> None:
 def test_systems_by_factors_and_substitution() -> None:
     # NotImplementedError before for every system with a transcendental equation
     found = solve([Eq(sin(x), 0), Eq(y, x)], [x, y])
-    assert isinstance(found, Union) and all(isinstance(s, ImageSet) for s in found.sets)
-    for s in found.sets:
+    # (one family (n*pi, n*pi) since the noon round, task ST: the union joins the residues 2*n*pi and 2*n*pi + pi)
+    pieces = found.sets if isinstance(found, Union) else (found,)
+    assert all(isinstance(s, ImageSet) for s in pieces)
+    for s in pieces:
         assert isinstance(s, ImageSet) and isinstance(s.image, Tuple)
         for k in (-1, 0, 2):
             px, py = [as_expr(c).subs(s.variables[0], k) for c in s.image.args]

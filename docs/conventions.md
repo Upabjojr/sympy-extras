@@ -474,15 +474,16 @@ smallest step where their offsets make up its residues (`2*pi*k` and
 `2*pi*k + pi` are `pi*k`); a family whose values are defined for some
 integers only is written over the natural numbers (`exp(x) = pi*k` has a
 real solution for `k >= 1`); the zeros of a denominator are taken out of a
-family by its indices (`sin(x)/x = 0` is `2*pi*k` for `k != 0` and `2*pi*k +
-pi`). An equation whose function is constant on the intervals of its
+family by its indices (`sin(x)/x = 0` is `pi*k` for `k != 0`, the families
+`2*pi*k` and `2*pi*k + pi` joined by `union` since the noon round, task
+ST). An equation whose function is constant on the intervals of its
 domain holds on the intervals where it holds at a point.
 
 ```python
 >>> solve(Eq(tan(x), sin(x)), x, domain=Reals)
 ImageSet(Lambda(_k, _k*pi), Integers)
 >>> solve(Eq(sin(x)/x, 0), x, domain=Reals)
-Union(ImageSet(Lambda(_k, 2*_k*pi + pi), Integers), ImageSet(Lambda(_k, 2*_k*pi), Complement(Integers, {0})))
+ImageSet(Lambda(_k, _k*pi), Complement(Integers, {0}))
 >>> solve(Eq(sin(exp(x)), 0), x, domain=Reals)
 Union(ImageSet(Lambda(_k, log(2*_k*pi + pi)), Naturals0), ImageSet(Lambda(_k, log(2*_k*pi)), Naturals))
 >>> solve(Eq(asin(x) + acos(x), pi/2), x, domain=Reals)
@@ -9296,7 +9297,7 @@ arg(a) <= pi/2`, and none elsewhere.
 
 ```python
 >>> solve(sqrt(x) - a, x)
-Union(ConditionSet(x, (arg(a) <= pi/2) & (-pi/2 < arg(a)), {a**2}), ConditionSet(x, Eq(a, 0), {a**2}))
+ConditionSet(x, Eq(a, 0) | ((arg(a) <= pi/2) & (-pi/2 < arg(a))), {a**2})
 
 ```
 
@@ -9927,10 +9928,14 @@ The named sets are ordered as in SymPy, `Naturals < Naturals0 < Integers
 < Rationals < Reals < Complexes`, for `is_subset`, `intersection` and
 `union`. A condition set meets a set in the condition set of the
 intersection of its base set (SymPy's rule); two condition sets meet in
-the condition set of both conditions, two with the same base set unite in
-that of either, and a condition set less a set is the condition set of
-the complement of its base set (SymPy keeps all three unevaluated). The
-unknown is renamed where it occurs in the other set.
+the condition set of both conditions, two with the same base set and
+conditions on the parameters only (cases) unite in that of either, and
+two memberships of one expression in that of the union (`Mod(x, 2*pi)`
+in `(0, pi/4]` or in `(pi/4, pi/2)` is in `(0, pi/2)`; other conditions on
+the unknown stay a union, which the solvers read as pieces), and a
+condition set less a set is the
+condition set of the complement of its base set (SymPy keeps all three
+unevaluated). The unknown is renamed where it occurs in the other set.
 
 ```python
 >>> intersection(condition_set(x, x > a, Reals), condition_set(x, x < b, interval(0, 1)))

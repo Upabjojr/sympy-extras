@@ -279,3 +279,35 @@ def test_complement_of_families_with_a_step_which_may_vanish() -> None:
     assert left.subs(a, 0) is EmptySet
     at = _set(left.subs({a: 2, b: 1}))
     _same_integers(at, {j for j in range(-30, 31) if j % 2 == 1 and j % 6 != 1})
+
+
+def test_offsets_which_are_multiples_of_the_step_are_reduced() -> None:
+    # the union of (2*pi*k + pi)/a and 2*pi*k/a was pi*k/a + pi/a, the same set written with an offset
+    assert union(_family(2*pi/a, pi/a), _family(2*pi/a, Integer(0))) == _family(pi/a, Integer(0))
+    assert union(_family(2*a, 3*a), _family(2*a, Integer(0))) == _family(a, Integer(0))
+    assert union(_family(2*I, 3*I), _family(2*I, Integer(0))) == _family(I, Integer(0))
+
+
+def test_union_of_condition_sets_of_memberships_of_one_expression() -> None:
+    # two condition sets Mod(x, 2*pi) in (0, pi/4] and in (pi/4, pi/2) unite in the one membership of the union of
+    # the intervals (the solvers' periodic answers), not the Or of the two
+    from sympy_extras.core import mod
+    from sympy_extras.sets import Contains
+    e = mod(x, 2*pi)
+    found = union(condition_set(x, Contains(e, Interval(0, pi/4, True, False)), Reals),
+                  condition_set(x, Contains(e, Interval(pi/4, pi/2, True, True)), Reals))
+    assert found == condition_set(x, Contains(e, Interval(0, pi/2, True, True)), Reals)
+
+
+def test_union_of_condition_sets_on_the_unknown_stays_a_union() -> None:
+    # an Or of two conditions on the unknown is no simpler than the union, which the solvers read as pieces (the
+    # Or made solve(sin(x) > sqrt(a), x, domain=Reals) give up); cases on the parameters alone are joined
+    y = Symbol('y')
+    from sympy_extras.core import Tuple
+    from sympy_extras.sets import ProductSet
+    assert isinstance(union(condition_set(x, x > a, Reals), condition_set(x, x < b, Reals)), Union)
+    plane = ProductSet(Reals, Reals)
+    pair = union(condition_set(Tuple(x, y), y > 1, plane), condition_set(Tuple(x, y), y < x, plane))
+    assert isinstance(pair, Union)
+    assert union(condition_set(x, a > 0, Reals), condition_set(x, b > 0, Reals)) == \
+        condition_set(x, (a > 0) | (b > 0), Reals)

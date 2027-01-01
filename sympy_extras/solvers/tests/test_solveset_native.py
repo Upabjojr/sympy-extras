@@ -58,7 +58,8 @@ def test_complex_equations() -> None:
     assert str(solveset(Eq(sinh(x), I), x, Complexes)) == 'ImageSet(Lambda(_n, 2*_n*I*pi + I*pi/2), Integers)'
     # (the generic solutions; at a = 0 every number is one, a case of its own without generic=True)
     found = solveset(Eq(sin(a*x), 0), x, Complexes, generic=True)
-    assert isinstance(found, Union) and all(isinstance(s, ImageSet) for s in found.sets)
+    # (one family pi*n/a since the noon round, task ST: the union joins the residues 2*pi*n/a and (2*pi*n + pi)/a)
+    assert str(found) == 'ImageSet(Lambda(_n, _n*pi/a), Integers)'
     # a radical equation without solution (SymPy: EmptySet)
     c = Symbol('c')
     assert solveset(Eq(sqrt(2)*sqrt(c) - sqrt(2*c*x**2 - 2*c*x)/(x - 1), 0), x, Complexes) == EmptySet

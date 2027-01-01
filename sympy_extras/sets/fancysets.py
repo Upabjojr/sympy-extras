@@ -994,7 +994,9 @@ def _family(s: Set) -> Optional[_Family]:
 
 def _family_set(k: Symbol, step: Expr, offset: Expr) -> Set:
     """The image ``step*k + offset`` of the integers, with a positive step
-    and the offset in ``[0, step)`` when they are real numbers."""
+    and the offset in ``[0, step)`` when they are real numbers, and the
+    offset ``c*step`` with ``c`` in ``[0, 1)`` when it is a rational
+    multiple of the step (``pi*k/a + pi/a`` is ``pi*k/a``)."""
     from sympy_extras.core.function import expand
     from sympy_extras.functions.elementary.integers import floor as floor_
     if not (step.free_symbols or offset.free_symbols) and step.is_extended_real is True \
@@ -1005,6 +1007,10 @@ def _family_set(k: Symbol, step: Expr, offset: Expr) -> Set:
             n = floor_(offset/step)
             if isinstance(n, Integer) and n != Integer(0):
                 offset = expand(offset - n*step)
+    elif offset != Integer(0):
+        c = _ratio(offset, step)
+        if isinstance(c, Rational) and not 0 <= c.p < c.q:
+            offset = step*(c - Integer(c.p//c.q))
     return image_set(Tuple(k), step*k + offset, Integers)
 
 

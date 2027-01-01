@@ -368,12 +368,20 @@ def test_power_with_a_base_parameter() -> None:
                                              ({a: -2, b: 8}, 3, False)]
     for values, point, integral in cases:
         at = _at(result, values)
-        assert isinstance(at, ConditionSet) and isinstance(at.base_set, FiniteSet)
-        assert _close(as_expr(at.base_set.args[0]), Integer(point))
-        condition = at.condition
-        assert isinstance(condition, Basic) and condition.args[1] == Integers
-        ratio = _value(as_expr(condition.args[0]))
-        assert (abs(ratio - round(ratio)) < 1e-12) is integral
+        if isinstance(at, ConditionSet):
+            assert isinstance(at.base_set, FiniteSet)
+            assert _close(as_expr(at.base_set.args[0]), Integer(point))
+            condition = at.condition
+            assert isinstance(condition, Basic) and condition.args[1] == Integers
+            ratio = _value(as_expr(condition.args[0]))
+            assert (abs(ratio - round(ratio)) < 1e-12) is integral
+        else:
+            # (the condition decided since the noon round, task ST: log(4)/(2*log(2)) is the integer 1,
+            # log(8)/(2*log(2)) is 3/2)
+            if integral:
+                assert isinstance(at, FiniteSet) and _close(as_expr(at.args[0]), Integer(point))
+            else:
+                assert at == EmptySet
 
 
 def test_lambert_with_a_parameter() -> None:

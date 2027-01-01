@@ -35,7 +35,8 @@ remove public functions. Breaking changes are listed here when they happen.
   length is no subset of a countable set.
 - Condition sets: SymPy's rule for the intersection with a set, and the
   intersection of two condition sets, the union of two with the same base
-  set and the complement of a set in one (each a condition set). The
+  set (cases on the parameters, or memberships of one expression) and the
+  complement of a set in one (each a condition set). The
   points of a finite set outside an image, a named set or a condition set
   are not subtracted from it (`2*pi*k - {1}` is `2*pi*k`).
 - See "Images of the integers, lattices and condition sets" in

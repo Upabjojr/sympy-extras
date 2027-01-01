@@ -474,8 +474,11 @@ def _condition_intersection(a: Set, b: Set) -> Optional[Set]:
 
 
 def _condition_union(a: Set, b: Set) -> Optional[Set]:
-    """``a | b`` for two condition sets with the same base set: the
-    condition set of either condition (``None`` otherwise).
+    """``a | b`` for two condition sets with the same base set whose
+    conditions are on the parameters only (cases): the condition set of
+    either condition; for two memberships of one expression, the
+    membership of the union (``None`` otherwise: an ``Or`` of two
+    conditions on the unknown is no simpler than the union).
 
     >>> from sympy_extras.core import Eq, Ne, Symbol
     >>> from sympy_extras.sets import Complexes, condition_set, union
@@ -488,8 +491,21 @@ def _condition_union(a: Set, b: Set) -> Optional[Set]:
     unknown = _common_unknown(a, b)
     if unknown is None:
         return None
+    first, second = _renamed(a, unknown), _renamed(b, unknown)
     try:
-        return condition_set(unknown, or_(_renamed(a, unknown), _renamed(b, unknown)), a.base_set)
+        if isinstance(first, Contains) and isinstance(second, Contains) and first.args[0] == second.args[0]:
+            # (one membership of the union, kept as a membership where it is not decided: Mod(x, 2*pi) in
+            # (0, pi/4] or in (pi/4, pi/2) is in (0, pi/2))
+            element, one = first.args
+            other = second.args[1]
+            if isinstance(element, (Expr, Tuple, Set)) and isinstance(one, Set) and isinstance(other, Set):
+                joined = union(one, other)
+                found = joined.contains(element)
+                return condition_set(unknown, found if found is true or found is false else Contains(element, joined),
+                                     a.base_set)
+        if (first.free_symbols | second.free_symbols) & unknown.free_symbols:
+            return None
+        return condition_set(unknown, or_(first, second), a.base_set)
     except TypeError:
         return None
 
