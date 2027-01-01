@@ -23,6 +23,7 @@ mod core;
 mod core_extra;
 mod dense;
 mod diophantine;
+mod division_calls;
 mod domains;
 mod expdioph;
 mod factor;

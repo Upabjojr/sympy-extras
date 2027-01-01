@@ -9282,6 +9282,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             .map_err(e)?
         }
         "risch_tower" => crate::risch_calls::risch_tower(&a).map_err(e)?,
+        "division" => crate::division_calls::call(&a).map_err(e)?,
         "risch_forms" => crate::risch_calls::risch_forms(&a).map_err(e)?,
         "risch_rational" => {
             // over QQ(x) with D = d/dx: (weak_normalizer, a, d, x) -> Tuple(q, numerator, denominator);

@@ -55,6 +55,10 @@ pub enum PolysErrorKind {
     NotWellOriented,
     /// `OptionError` (an extension which cannot be adjoined).
     OptionError,
+    /// An operation on expressions without generators (`div(4, 2)`).
+    ComputationFailed,
+    /// A division which cannot proceed.
+    PolynomialDivisionFailed,
 }
 
 impl PolysErrorKind {
@@ -71,6 +75,8 @@ impl PolysErrorKind {
             PolysErrorKind::NotAlgebraic => "NotAlgebraic",
             PolysErrorKind::NotWellOriented => "NotWellOriented",
             PolysErrorKind::OptionError => "OptionError",
+            PolysErrorKind::ComputationFailed => "ComputationFailed",
+            PolysErrorKind::PolynomialDivisionFailed => "PolynomialDivisionFailed",
         }
     }
 }

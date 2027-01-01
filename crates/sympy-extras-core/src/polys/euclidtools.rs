@@ -29,7 +29,7 @@
 use crate::error::{value_error, PolyResult};
 use crate::numbers::*;
 
-use super::densearith::{dup_div, dup_exquo, dup_exquo_ground, dup_mul, dup_mul_ground, dup_prem, dup_sub};
+use super::densearith::{dup_div, dup_exquo, dup_exquo_ground, dup_mul, dup_mul_ground, dup_prem, dup_rem, dup_sub};
 use super::densebasic::dup_degree;
 use super::densetools::{dup_clear_denoms, dup_diff, dup_monic, dup_monic_field, dup_primitive};
 use super::domains::{Domain, QQ, ZZ};
@@ -267,7 +267,14 @@ pub fn dup_invert<K: Domain>(f: &[K::Elem], g: &[K::Elem], k: &K) -> PolyResult<
 ///
 /// `Res(f, g) = (-1)**(m n) lc(g)**(m - k) c**n Res(g, r/c) / lc(g)**(n (m - n + 1))`,
 ///
-/// the division being exact in the domain.
+/// the division being exact in the domain. Over a field, with the remainder
+/// `r = f mod g` of degree `k` instead,
+///
+/// `Res(f, g) = (-1)**(m n) lc(g)**(m - k) Res(g, r)`
+///
+/// (the content of a pseudo-remainder over a field is 1, so that the
+/// pseudo-remainders grew exponentially: minutes for a norm in a field of
+/// degree 15).
 pub fn dup_resultant<K: Domain>(f: &[K::Elem], g: &[K::Elem], k: &K) -> K::Elem {
     crate::timeout::check_infallible();
     if f.is_empty() || g.is_empty() {
@@ -280,6 +287,33 @@ pub fn dup_resultant<K: Domain>(f: &[K::Elem], g: &[K::Elem], k: &K) -> K::Elem 
     }
     if n == 0 {
         return k.pow(&g[0], m as u64);
+    }
+    if k.is_field() {
+        let (mut f, mut g): (Vec<K::Elem>, Vec<K::Elem>) = (f.to_vec(), g.to_vec());
+        let (mut m, mut n): (usize, usize) = (m, n);
+        let mut sign: bool = (m * n) % 2 == 1;
+        let mut factor: K::Elem = k.one();
+        loop {
+            // the resultant asked is (-1)**sign * factor * Res(g, f mod g)
+            // (deg f = m >= deg g = n >= 1)
+            crate::timeout::check_infallible();
+            let remainder: Vec<K::Elem> = dup_rem(&f, &g, k).expect("a nonzero divisor");
+            if remainder.is_empty() {
+                return k.zero();
+            }
+            let degree: usize = remainder.len() - 1;
+            factor = k.mul(&factor, &k.pow(&g[0], (m - degree) as u64));
+            if degree == 0 {
+                let value: K::Elem = k.mul(&factor, &k.pow(&remainder[0], n as u64));
+                return if sign { k.neg(&value) } else { value };
+            }
+            f = std::mem::replace(&mut g, remainder);
+            m = n;
+            n = degree;
+            if (m * n) % 2 == 1 {
+                sign = !sign;
+            }
+        }
     }
     let r: Vec<K::Elem> = prem(f, g, k);
     if r.is_empty() {
