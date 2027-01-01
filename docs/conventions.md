@@ -1548,6 +1548,7 @@ Divergence(oscillation at oo: the integrand is periodic with period 2*pi and not
 Ne(a, 0) | Ne(b, 0)
 >>> integral_divergence(sin(vx)/vx, (vx, 0, oo)) is None
 True
+
 ```
 
 ### Principal values (a decision still to be made)
