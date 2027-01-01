@@ -1,5 +1,5 @@
-//! Complex roots of polynomials with rational coefficients as nodes of the
-//! core, ported from `sympy_extras.polys.complexrootof` (SymPy's
+//! Complex roots of polynomials with rational or algebraic coefficients as
+//! nodes of the core, ported from `sympy_extras.polys.complexrootof` (SymPy's
 //! `CRootOf`): the node [`Head::ComplexRootOf`] (`CRootOf(f, k)`, never
 //! evaluating; two roots of the same polynomial in different variables are
 //! equal, the variable being bound), the evaluating [`rootof`] and
@@ -14,6 +14,21 @@
 //! are found from exact isolating regions (`qqbar::Algebraic`), a root on a
 //! cut line recognised exactly as a real root of the gcd of the real and
 //! imaginary parts of `f` along the line.
+//!
+//! **Algebraic coefficients.** The coefficients of the polynomial may be
+//! algebraic numbers written with `I`, radicals and `CRootOf` nodes (SymPy's
+//! `CRootOf` refuses them; its `Poly.all_roots` over an algebraic field lists
+//! them): they are elements of their number field
+//! ([`NumberField`], whose generator is the `CRootOf` node itself when it is
+//! the only atom, exact arithmetic). The roots are those of the norm `N(f)`
+//! (the resultant with the minimal polynomial of the generator, SymPy's
+//! `lift`) which are roots of `f`, in the order of the roots of the norm, each
+//! at its first place with its multiplicity in `f` (SymPy's
+//! `_get_roots_alg`). Which roots of an irreducible factor `g` of the norm are
+//! roots of a square-free factor `q` of `f` is decided exactly: `gcd(q, g)`
+//! over the field has that many roots, and the others are excluded by the
+//! value of the gcd on their isolating regions in rational interval arithmetic
+//! (SymPy evaluates `q` numerically at the roots of the norm).
 
 // PORTED FROM SYMPY: sympy/polys/rootoftools.py (ComplexRootOf), sympy/polys/rootisolation.py
 // (dup_isolate_complex_roots_sqf: the bisection order) (SymPy 1.14)
@@ -24,22 +39,25 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::core::assumptions::{FactList, Predicate};
 use crate::core::basic::{Basic, Head};
 use crate::core::evalf::{complex, real_rat, Complex};
-use crate::error::{value_error, PolyError, PolyResult, PolysErrorKind};
+use crate::error::{arithmetic_error, value_error, PolyError, PolyResult, PolysErrorKind};
 use crate::numbers::*;
 
+use super::densebasic::dup_from_dict;
 use super::densetools::dup_shift;
-use super::domains::{IntegerRing, QQ, ZZ};
-use super::euclidtools::dup_qq_gcd;
-use super::factortools::dup_zz_factor;
-use super::numberfields::qqbar::{Algebraic, Box4};
+use super::domains::{AlgebraicElement, AlgebraicField, Domain, IntegerRing, QQ, ZZ};
+use super::euclidtools::{dup_gcd, dup_qq_gcd};
+use super::factortools::{dup_ext_norm, dup_zz_factor};
+use super::numberfieldpolys::{ext_polys, number_field, NumberField};
+use super::numberfields::qqbar::{box_product, Algebraic, Box4};
 use super::polytools::Poly;
 use super::rootisolation::{dup_isolate_real_roots_sqf, dup_refine_real_root, Interval};
-use super::sqfreetools::dup_sqf_part;
+use super::sqfreetools::{dup_sqf_list, dup_sqf_part};
 
 /// A polynomial with integer coefficients, highest degree first.
 pub type IntegerPoly = Vec<Int>;
@@ -50,8 +68,44 @@ pub type Address = (IntegerPoly, usize);
 /// The coefficients and the variable of a `CRootOf` node (its head).
 #[derive(Debug, Clone)]
 pub struct RootData {
+    /// The coefficients, highest degree first, when they are rational (empty
+    /// otherwise: [`RootData::ground_coefficients`]).
     pub coefficients: Vec<Rat>,
     pub variable: Basic,
+    /// The polynomial with algebraic coefficients, `None` for rational ones.
+    pub algebraic: Option<AlgebraicPolynomial>,
+    /// The algebraic coefficients as expressions in the atoms of their number
+    /// field (empty for rational ones).
+    pub ground: Vec<Basic>,
+}
+
+impl RootData {
+    /// Whether the coefficients of the polynomial are rational numbers
+    /// (SymPy's `CRootOf`), not algebraic ones.
+    pub fn has_rational_coefficients(&self) -> bool {
+        self.algebraic.is_none()
+    }
+
+    /// The coefficients of the polynomial, highest degree first, as
+    /// expressions: the rational numbers, or the algebraic numbers written in
+    /// the atoms of their number field.
+    pub fn ground_coefficients(&self) -> Vec<Basic> {
+        if self.algebraic.is_some() {
+            return self.ground.clone();
+        }
+        self.coefficients
+            .iter()
+            .map(|c| Basic::from_rational(c.clone()))
+            .collect()
+    }
+
+    /// The degree of the polynomial.
+    pub fn degree(&self) -> usize {
+        match &self.algebraic {
+            Some(p) => p.degree(),
+            None => self.coefficients.len().saturating_sub(1),
+        }
+    }
 }
 
 const KEPT: usize = 2000;
@@ -620,9 +674,63 @@ fn scaled(coeff: &Basic, root: Basic) -> PolyResult<Basic> {
     crate::core::mul::mul(&[coeff.clone(), root])
 }
 
-/// The rational coefficients of the univariate polynomial `f` and its
-/// generator (`x`, or the one symbol of `f`).
-fn as_poly(f: &Basic, x: Option<&Basic>) -> PolyResult<(Vec<Rat>, Basic)> {
+// ---------------------------------------------------------------------------
+// Polynomials with algebraic coefficients
+
+/// A univariate polynomial whose coefficients are algebraic numbers written
+/// with `I`, radicals and `CRootOf` nodes, not all of them rational: the atoms
+/// of the number field of the coefficients ([`NumberField`], whose generator
+/// is the `CRootOf` node itself when it is the only atom) and the dense
+/// coefficients in that field, highest degree first (`_AlgebraicPolynomial`;
+/// the field is the one of [`number_field`], which is kept by its atoms).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AlgebraicPolynomial {
+    variable: Basic,
+    atoms: Vec<Basic>,
+    coefficients: Vec<AlgebraicElement>,
+}
+
+impl AlgebraicPolynomial {
+    fn field(&self) -> PolyResult<Rc<NumberField>> {
+        number_field(&self.atoms)
+    }
+
+    fn degree(&self) -> usize {
+        self.coefficients.len().saturating_sub(1)
+    }
+
+    /// The coefficients as expressions in the atoms of the field.
+    fn coefficient_exprs(&self) -> PolyResult<Vec<Basic>> {
+        let field: Rc<NumberField> = self.field()?;
+        self.coefficients.iter().map(|c| field.expr(c)).collect()
+    }
+}
+
+/// A univariate polynomial whose roots are taken: its rational coefficients,
+/// or its coefficients in a number field (`algebraic`, the rational ones then
+/// empty) (`_Polynomial`).
+struct Polynomial {
+    rational: Vec<Rat>,
+    algebraic: Option<AlgebraicPolynomial>,
+    variable: Basic,
+}
+
+impl Polynomial {
+    /// The degree, `-1` for the zero polynomial.
+    fn degree(&self) -> i64 {
+        match &self.algebraic {
+            Some(p) => p.degree() as i64,
+            None => self.rational.len() as i64 - 1,
+        }
+    }
+}
+
+/// The univariate polynomial `f` in `x` (or in the one symbol of `f`): its
+/// rational coefficients, or its coefficients in the number field of the
+/// algebraic numbers among them (`I`, radicals and `CRootOf` nodes);
+/// `NotImplemented` for a coefficient which is not such a number (`pi`, a
+/// float, a parameter) (`_as_poly`).
+fn as_poly(f: &Basic, x: Option<&Basic>) -> PolyResult<Polynomial> {
     let x: Basic = match x {
         Some(x) => x.clone(),
         None => {
@@ -634,74 +742,390 @@ fn as_poly(f: &Basic, x: Option<&Basic>) -> PolyResult<(Vec<Rat>, Basic)> {
             symbols.remove(0)
         }
     };
-    let poly: Poly = match Poly::new(f, std::slice::from_ref(&x)) {
-        Ok(p) => p,
-        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {
-            return Err(PolyError::NotImplemented(format!(
-                "CRootOf is not supported over the coefficients of {}",
-                f
-            )))
-        }
+    let poly: Option<Poly> = match Poly::new(f, std::slice::from_ref(&x)) {
+        Ok(p) => Some(p),
+        // ZZ_I, RR: not domains of the ported Poly
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => None,
         Err(PolyError::Polys(_, _)) => return Err(value_error(format!("{} is not a polynomial in {}", f, x))),
         Err(e) => return Err(e),
     };
-    let domain: String = poly.domain.name();
-    if (domain != "ZZ" && domain != "QQ") || poly.gens.len() != 1 {
-        return Err(PolyError::NotImplemented(format!(
-            "CRootOf is not supported over {}",
-            domain
-        )));
+    if let Some(poly) = poly {
+        let domain: String = poly.domain.name();
+        if domain == "ZZ" || domain == "QQ" {
+            let mut coefficients: Vec<Rat> = Vec::new();
+            for c in poly.all_coeffs()? {
+                match c.as_rational() {
+                    Some(v) if c.is_number_node() => coefficients.push(v.clone()),
+                    _ => {
+                        return Err(PolyError::NotImplemented(format!(
+                            "CRootOf is not supported over {}",
+                            domain
+                        )))
+                    }
+                }
+            }
+            return Ok(Polynomial {
+                rational: coefficients,
+                algebraic: None,
+                variable: x,
+            });
+        }
     }
-    let mut coefficients: Vec<Rat> = Vec::new();
-    for c in poly.all_coeffs()? {
-        match c.as_rational() {
-            Some(v) if c.is_number_node() => coefficients.push(v.clone()),
-            _ => {
-                return Err(PolyError::NotImplemented(format!(
-                    "CRootOf is not supported over {}",
-                    domain
-                )))
+    let Some(algebraic) = algebraic_polynomial(f, &x)? else {
+        return Err(PolyError::NotImplemented(format!(
+            "CRootOf is not supported over the coefficients of {}",
+            f
+        )));
+    };
+    if algebraic.coefficients.iter().all(|c| c.len() <= 1) {
+        // rational numbers written with algebraic ones (r**3 - r for a root r of y**3 - y - 1)
+        let rational: Vec<Rat> = algebraic
+            .coefficients
+            .iter()
+            .map(|c| c.first().cloned().unwrap_or(Rat::ZERO))
+            .collect();
+        return Ok(Polynomial {
+            rational,
+            algebraic: None,
+            variable: x,
+        });
+    }
+    Ok(Polynomial {
+        rational: Vec::new(),
+        algebraic: Some(algebraic),
+        variable: x,
+    })
+}
+
+/// `e` as a polynomial in `x` over the number field of its coefficients
+/// ([`ext_polys`]); `None` when a coefficient is not a number of such a field
+/// (`_algebraic_polynomial`).
+fn algebraic_polynomial(e: &Basic, x: &Basic) -> PolyResult<Option<AlgebraicPolynomial>> {
+    let found = match ext_polys(std::slice::from_ref(e), std::slice::from_ref(x), &[], true) {
+        Ok(Some(found)) => found,
+        Ok(None)
+        | Err(
+            PolyError::Polys(..)
+            | PolyError::HeuristicGCDFailed(_)
+            | PolyError::Value(_)
+            | PolyError::Arithmetic(_)
+            | PolyError::ZeroDivision(_),
+        ) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let terms: BTreeMap<usize, AlgebraicElement> = found.polys[0]
+        .terms
+        .iter()
+        .map(|(m, c)| (m[0] as usize, c.clone()))
+        .collect();
+    Ok(Some(AlgebraicPolynomial {
+        variable: x.clone(),
+        atoms: found.field.atoms.clone(),
+        coefficients: dup_from_dict(&terms, &found.field.field),
+    }))
+}
+
+/// A box containing the values of the polynomial `c` (rational coefficients,
+/// highest degree first) on the box `t` (`_polynomial_box`).
+fn polynomial_box(c: &[Rat], t: &Box4) -> Box4 {
+    let mut b: Box4 = (Rat::ZERO, Rat::ZERO, Rat::ZERO, Rat::ZERO);
+    for a in c {
+        b = box_product(&b, t);
+        b = (&b.0 + a, &b.1 + a, b.2, b.3);
+    }
+    b
+}
+
+/// A box containing the values of the polynomial whose coefficients lie in
+/// the boxes `coefficients` (highest degree first) on `z` (`_horner_box`).
+fn horner_box(coefficients: &[Box4], z: &Box4) -> Box4 {
+    let mut b: Box4 = (Rat::ZERO, Rat::ZERO, Rat::ZERO, Rat::ZERO);
+    for c in coefficients {
+        b = box_product(&b, z);
+        b = (&b.0 + &c.0, &b.1 + &c.1, &b.2 + &c.2, &b.3 + &c.3);
+    }
+    b
+}
+
+fn contains_zero(b: &Box4) -> bool {
+    b.0 <= Rat::ZERO && Rat::ZERO <= b.1 && b.2 <= Rat::ZERO && Rat::ZERO <= b.3
+}
+
+/// The indices of the `count` candidates (distinct numbers among which are
+/// the roots of `h`, whose coefficients are polynomials in `theta` with
+/// rational coefficients, `count` of them) which are roots of `h`. A candidate
+/// is excluded when the value of `h` on the boxes of the candidate and of
+/// `theta`, in exact rational interval arithmetic, does not contain zero,
+/// which proves that it is no root; the boxes are refined until `count`
+/// candidates are left, which are then the roots (the value at a root is zero,
+/// those at the others are not, and the boxes shrink to them). No numerical
+/// comparison decides: an exclusion is a proof, the rest is a count
+/// (`_roots_among`).
+fn roots_among(
+    h: &[AlgebraicElement],
+    theta: &Algebraic,
+    candidates: &[Arc<Algebraic>],
+    count: usize,
+) -> PolyResult<Vec<usize>> {
+    let mut left: Vec<usize> = (0..candidates.len()).collect();
+    let mut eps: Rat = rat(1, 4);
+    loop {
+        crate::timeout::check()?;
+        let t: Box4 = theta.enclosure(&eps)?;
+        let boxes: Vec<Box4> = h.iter().map(|c| polynomial_box(c, &t)).collect();
+        let mut kept: Vec<usize> = Vec::new();
+        for i in left {
+            if contains_zero(&horner_box(&boxes, &candidates[i].enclosure(&eps)?)) {
+                kept.push(i);
+            }
+        }
+        left = kept;
+        if left.len() == count {
+            return Ok(left);
+        }
+        if left.len() < count {
+            return Err(arithmetic_error("a root of the gcd was excluded".to_string()));
+        }
+        eps = &eps / rat(16, 1);
+    }
+}
+
+/// `q(c*x)` (dense over `K`, highest degree first) (`_scaled_argument`).
+fn scaled_argument(q: &[AlgebraicElement], c: &Rat, k: &AlgebraicField) -> Vec<AlgebraicElement> {
+    if c.is_one() {
+        return q.to_vec();
+    }
+    let mut power: Rat = Rat::ONE;
+    let mut result: Vec<AlgebraicElement> = Vec::with_capacity(q.len());
+    for a in q.iter().rev() {
+        result.push(k.mul(a, &k.from_rational(&power)));
+        power = &power * c;
+    }
+    result.reverse();
+    result
+}
+
+/// The indices, among the roots of the irreducible `g` (integer coefficients)
+/// in SymPy's order, of the roots of `q` (dense over the field): `gcd(q, g)`
+/// over the field has as many roots, all the roots of `g` when its degree is
+/// that of `g`, otherwise found by [`roots_among`] (`_common_roots`).
+fn common_roots(q: &[AlgebraicElement], g: &[Int], field: &NumberField) -> PolyResult<Vec<usize>> {
+    let k: &AlgebraicField = &field.field;
+    let lifted: Vec<AlgebraicElement> = g.iter().map(|a| k.from_integer(a)).collect();
+    let h: Vec<AlgebraicElement> = dup_gcd(q, &lifted, k);
+    let count: usize = h.len().saturating_sub(1);
+    let n: usize = g.len() - 1;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    if count == n {
+        return Ok((0..n).collect());
+    }
+    roots_among(&h, &field.theta, &irreducible_roots(g)?.1, count)
+}
+
+/// A root of a polynomial with algebraic coefficients: its address among the
+/// roots of the norm with the integer basis taken out, and its multiplicity.
+type AlgebraicEntry = (Address, usize);
+
+/// The integer basis of the norm and the distinct roots.
+type AlgebraicEntries = (Rat, Vec<AlgebraicEntry>);
+
+thread_local! {
+    /// The distinct roots of the polynomials with algebraic coefficients in
+    /// SymPy's order, with the integer basis of the norm.
+    static ALGEBRAIC_ROOTS: RefCell<BTreeMap<AlgebraicPolynomial, Rc<AlgebraicEntries>>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+
+// PORTED FROM SYMPY: sympy/polys/rootoftools.py:ComplexRootOf._get_roots_alg
+/// The distinct roots of `p` in SymPy's order of `Poly.all_roots` over an
+/// algebraic field (`_get_roots_alg`), with their multiplicities: the roots of
+/// the norm `N(p)` (SymPy's `lift`, the resultant with the minimal polynomial
+/// of the generator of the field, whose roots are those of `p` and of its
+/// conjugates), the integer basis `c` taken out (`preprocess_roots`), in
+/// SymPy's order; each root of `p` at its first place, with the multiplicity
+/// of its square-free factor in `p`. Which roots of an irreducible factor `g`
+/// of the norm are roots of a square-free factor `q` of `p` is decided exactly
+/// ([`common_roots`]), where SymPy evaluates `q` numerically at the roots of
+/// the norm (`which_all_roots`). Returns `c` and the roots by their addresses
+/// among the roots of the factors of the norm divided by `c`
+/// (`_algebraic_entries`).
+fn algebraic_entries(p: &AlgebraicPolynomial) -> PolyResult<Rc<AlgebraicEntries>> {
+    if let Some(found) = ALGEBRAIC_ROOTS.with(|cell| cell.borrow().get(p).cloned()) {
+        return Ok(found);
+    }
+    let field: Rc<NumberField> = p.field()?;
+    let k: &AlgebraicField = &field.field;
+    let x: &Basic = &p.variable;
+    let (coeff, scaled_norm) = preprocessed(&dup_ext_norm(&p.coefficients, k), x)?;
+    let Some(c) = coeff.as_rational().filter(|_| coeff.is_rational_class()).cloned() else {
+        let exprs: Vec<String> = p.coefficient_exprs()?.iter().map(|e| e.to_string()).collect();
+        return Err(PolyError::NotImplemented(format!(
+            "the integer basis {} of the norm of ({})",
+            coeff,
+            exprs.join(", ")
+        )));
+    };
+    let (_, squarefree) = dup_sqf_list(&p.coefficients, k);
+    let shifted: Vec<(Vec<AlgebraicElement>, usize)> = squarefree
+        .iter()
+        .map(|(q, m)| (scaled_argument(q, &c, k), *m))
+        .collect();
+    let factors: Vec<IntegerPoly> = pure_factors(&scaled_norm)?.into_iter().map(|(g, _)| g).collect();
+    let mut chosen: HashMap<Address, usize> = HashMap::new();
+    for g in &factors {
+        for (q, m) in &shifted {
+            for index in common_roots(q, g, &field)? {
+                chosen.insert((g.clone(), index), *m);
             }
         }
     }
-    Ok((coefficients, x))
+    // the order of `addresses` restricted to the roots of p: the real roots in increasing order, then the others
+    // factor by factor
+    let mut reals: Vec<(Arc<Algebraic>, AlgebraicEntry)> = Vec::new();
+    for g in &factors {
+        let (count, roots) = irreducible_roots(g)?;
+        for (i, r) in roots.iter().enumerate().take(count) {
+            let address: Address = (g.clone(), i);
+            if let Some(m) = chosen.get(&address) {
+                reals.push((r.clone(), (address, *m)));
+            }
+        }
+    }
+    let mut entries: Vec<AlgebraicEntry> = sort_reals(reals, |item| item.0.clone())?
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .collect();
+    let mut keyed: Vec<((usize, crate::core::sorting::SortKey), IntegerPoly)> = Vec::new();
+    for g in factors {
+        keyed.push((factor_key(&g, x)?, g));
+    }
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, g) in keyed {
+        let (count, roots) = irreducible_roots(&g)?;
+        for i in count..roots.len() {
+            let address: Address = (g.clone(), i);
+            if let Some(m) = chosen.get(&address) {
+                entries.push((address, *m));
+            }
+        }
+    }
+    let result: Rc<AlgebraicEntries> = Rc::new((c, entries));
+    ALGEBRAIC_ROOTS.with(|cell| {
+        let mut known = cell.borrow_mut();
+        if known.len() > KEPT {
+            known.clear();
+        }
+        known.insert(p.clone(), result.clone());
+    });
+    Ok(result)
 }
 
-/// The roots of `f` with multiplicities, in SymPy's order (`all_roots`).
-pub fn all_roots(f: &Basic, x: Option<&Basic>, radicals: bool) -> PolyResult<Vec<Basic>> {
-    let (coefficients, gen) = as_poly(f, x)?;
-    if coefficients.len() < 2 {
+/// The roots of `p` with multiplicities, in SymPy's order
+/// ([`algebraic_entries`]), as SymPy's `_get_roots_alg` writes them: those of
+/// the norm, radicals for its quadratic factors and its binomials with
+/// `radicals`; with `real` the real roots only (`_algebraic_roots`).
+fn algebraic_roots(p: &AlgebraicPolynomial, radicals: bool, real: bool) -> PolyResult<Vec<Basic>> {
+    let found: Rc<AlgebraicEntries> = algebraic_entries(p)?;
+    let (c, entries): &AlgebraicEntries = &found;
+    let coeff: Basic = Basic::from_rational(c.clone());
+    let mut result: Vec<Basic> = Vec::new();
+    for (address, m) in entries {
+        if real && address.1 >= irreducible_roots(&address.0)?.0 {
+            continue;
+        }
+        let value: Basic = scaled(&coeff, root(address, &p.variable, radicals)?)?;
+        result.extend(std::iter::repeat(value).take(*m));
+    }
+    Ok(result)
+}
+
+/// The address of the `k`-th root of `p` (multiplicities counted) among the
+/// roots of its own minimal polynomial (primitive, positive leading
+/// coefficient) (`_algebraic_address`).
+fn algebraic_address(p: &AlgebraicPolynomial, k: usize) -> PolyResult<Address> {
+    let found: Rc<AlgebraicEntries> = algebraic_entries(p)?;
+    let (c, entries): &AlgebraicEntries = &found;
+    let mut k: usize = k;
+    for ((g, index), m) in entries {
+        if k < *m {
+            if c.is_one() {
+                return Ok((g.clone(), *index));
+            }
+            let value: Algebraic = irreducible_roots(g)?.1[*index].mul(&Algebraic::from_rational(c))?;
+            let minimal: IntegerPoly = value.minpoly();
+            for (i, candidate) in irreducible_roots(&minimal)?.1.iter().enumerate() {
+                if candidate.equals(&value)? {
+                    return Ok((minimal, i));
+                }
+            }
+            return Err(arithmetic_error(format!(
+                "the root {} is not found among the roots of its minimal polynomial",
+                value.repr()?
+            )));
+        }
+        k -= *m;
+    }
+    Err(PolyError::Index("root index out of range".to_string()))
+}
+
+/// (`_roots_of`)
+fn roots_of(p: &Polynomial, radicals: bool, real: bool) -> PolyResult<Vec<Basic>> {
+    if p.degree() < 1 {
         return Ok(Vec::new());
     }
-    polynomial_roots(&coefficients, &gen, radicals, false)
+    match &p.algebraic {
+        Some(a) => algebraic_roots(a, radicals, real),
+        None => polynomial_roots(&p.rational, &p.variable, radicals, real),
+    }
 }
 
-/// The real roots of `f` with multiplicities, increasing (`real_roots`).
+/// The roots of `f` with multiplicities, in SymPy's order. The coefficients
+/// are rational numbers, or algebraic numbers written with `I`, radicals and
+/// `CRootOf` nodes: then the roots are those of the norm of `f` which are roots
+/// of `f`, in the order of the roots of the norm, as SymPy's `Poly(f, x,
+/// extension=True).all_roots()` gives them (decided exactly) (`all_roots`).
+pub fn all_roots(f: &Basic, x: Option<&Basic>, radicals: bool) -> PolyResult<Vec<Basic>> {
+    roots_of(&as_poly(f, x)?, radicals, false)
+}
+
+/// The real roots of `f` with multiplicities, increasing; algebraic
+/// coefficients as in [`all_roots`] (`real_roots`).
 pub fn real_roots(f: &Basic, x: Option<&Basic>, radicals: bool) -> PolyResult<Vec<Basic>> {
     let _evaluating = crate::core::parameters::evaluating();
-    let (coefficients, gen) = as_poly(f, x)?;
-    if coefficients.len() < 2 {
-        return Ok(Vec::new());
-    }
-    polynomial_roots(&coefficients, &gen, radicals, true)
+    roots_of(&as_poly(f, x)?, radicals, true)
 }
 
 /// The numbers of real roots and of all roots of `f`, with
 /// multiplicities (`root_count`).
 pub fn root_count(f: &Basic, x: Option<&Basic>) -> PolyResult<(usize, usize)> {
-    let (coefficients, gen) = as_poly(f, x)?;
-    let (_, scaled_coefficients) = preprocessed(&coefficients, &gen)?;
+    let p: Polynomial = as_poly(f, x)?;
+    if let Some(a) = &p.algebraic {
+        let mut real: usize = 0;
+        for ((g, index), m) in &algebraic_entries(a)?.1 {
+            if *index < irreducible_roots(g)?.0 {
+                real += *m;
+            }
+        }
+        return Ok((real, a.degree()));
+    }
+    let (_, scaled_coefficients) = preprocessed(&p.rational, &p.variable)?;
     Ok((
-        addresses(&scaled_coefficients, &gen, true)?.len(),
-        coefficients.len() - 1,
+        addresses(&scaled_coefficients, &p.variable, true)?.len(),
+        p.rational.len() - 1,
     ))
 }
 
 /// The `index`-th root of `f` in SymPy's order, evaluated as SymPy's
-/// `rootof` (a negative index counts from the end).
+/// `rootof` (a negative index counts from the end). The coefficients may be
+/// algebraic numbers written with `I`, radicals and `CRootOf` nodes (SymPy's
+/// `CRootOf` refuses them): the roots are then in the order of [`all_roots`],
+/// and each is written as a root of the norm of `f`, a polynomial with
+/// rational coefficients.
 pub fn rootof(f: &Basic, index: i64, x: Option<&Basic>, radicals: bool) -> PolyResult<Basic> {
-    let (coefficients, gen) = as_poly(f, x)?;
-    let degree: i64 = coefficients.len() as i64 - 1;
+    let p: Polynomial = as_poly(f, x)?;
+    let degree: i64 = p.degree();
     if degree <= 0 {
         return Err(value_error(format!("cannot construct CRootOf object for {}", f)));
     }
@@ -713,10 +1137,21 @@ pub fn rootof(f: &Basic, index: i64, x: Option<&Basic>, radicals: bool) -> PolyR
             index
         )));
     }
-    let k: i64 = if index < 0 { index + degree } else { index };
-    let (coeff, scaled_coefficients) = preprocessed(&coefficients, &gen)?;
-    let found: Vec<Address> = addresses(&scaled_coefficients, &gen, false)?;
-    scaled(&coeff, root(&found[k as usize], &gen, radicals)?)
+    let mut k: usize = (if index < 0 { index + degree } else { index }) as usize;
+    let gen: &Basic = &p.variable;
+    if let Some(a) = &p.algebraic {
+        let found: Rc<AlgebraicEntries> = algebraic_entries(a)?;
+        for (address, m) in &found.1 {
+            if k < *m {
+                return scaled(&Basic::from_rational(found.0.clone()), root(address, gen, radicals)?);
+            }
+            k -= *m;
+        }
+        return Err(PolyError::Index("root index out of range".to_string()));
+    }
+    let (coeff, scaled_coefficients) = preprocessed(&p.rational, gen)?;
+    let found: Vec<Address> = addresses(&scaled_coefficients, gen, false)?;
+    scaled(&coeff, root(&found[k], gen, radicals)?)
 }
 
 // ---------------------------------------------------------------------------
@@ -745,18 +1180,28 @@ pub fn complex_root_of(f: &Basic, k: &Basic) -> PolyResult<Basic> {
             f
         )));
     }
-    let (coefficients, variable) = as_poly(f, Some(&symbols[0]))?;
-    if coefficients.len() < 2 {
+    let p: Polynomial = as_poly(f, Some(&symbols[0]))?;
+    let degree: i64 = p.degree();
+    if degree < 1 {
         return Err(value_error(format!("cannot construct CRootOf object for {}", f)));
     }
-    if index < 0 || index >= coefficients.len() as i64 - 1 {
+    if index < 0 || index >= degree {
         return Err(PolyError::Index(format!(
             "root index out of [0, {}] range, got {}",
-            coefficients.len() - 2,
+            degree - 1,
             index
         )));
     }
-    let data: RootData = RootData { coefficients, variable };
+    let ground: Vec<Basic> = match &p.algebraic {
+        Some(a) => a.coefficient_exprs()?,
+        None => Vec::new(),
+    };
+    let data: RootData = RootData {
+        coefficients: p.rational,
+        variable: p.variable,
+        algebraic: p.algebraic,
+        ground,
+    };
     Ok(Basic::new(
         Head::ComplexRootOf(Arc::new(data)),
         vec![f.clone(), Basic::integer(Int::from(index))],
@@ -776,9 +1221,14 @@ pub fn index_of_node(e: &Basic) -> usize {
     index_of(&e.args()[1]).expect("a checked index") as usize
 }
 
-/// The node rebuilt from new arguments, evaluated (`_evaluated`: `rootof`
+/// Whether `e` has a `CRootOf` node.
+pub(crate) fn has_root(e: &Basic) -> bool {
+    matches!(e.head(), Head::ComplexRootOf(_)) || e.args().iter().any(has_root)
+}
+
+/// The node `e` rebuilt from new arguments, evaluated (`_evaluated`: `rootof`
 /// without radicals).
-pub fn rebuild_root(args: &[Basic]) -> PolyResult<Basic> {
+pub fn rebuild_root(e: &Basic, args: &[Basic]) -> PolyResult<Basic> {
     if !matches!(
         args[1].head(),
         Head::Rational {
@@ -791,7 +1241,15 @@ pub fn rebuild_root(args: &[Basic]) -> PolyResult<Basic> {
             args[0], args[1]
         )));
     }
-    rootof(&args[0], index_of(&args[1])?, None, false)
+    let variable: &Basic = &data_of(e).variable;
+    let found: PolyResult<Basic> = rootof(&args[0], index_of(&args[1])?, Some(variable), false);
+    if args[0] != e.args()[0] && matches!(found, Err(PolyError::Value(_) | PolyError::NotImplemented(_))) {
+        // the variable of the polynomial is bound: a rewriting of the polynomial which treats it as a free symbol
+        // is no polynomial in it (expand(complex=True) writes y as re(y) + I*im(y), and SymPy's CRootOf then
+        // raises: roots(x**3 - r, x) failed in roots_binomial); the root itself is unchanged
+        return rootof(&e.args()[0], index_of_node(e) as i64, Some(variable), false);
+    }
+    found
 }
 
 fn address_of(coefficients: &[Rat], x: &Basic, index: usize) -> PolyResult<Address> {
@@ -814,9 +1272,13 @@ fn address_of(coefficients: &[Rat], x: &Basic, index: usize) -> PolyResult<Addre
 }
 
 /// The irreducible factor of the root and its index among the roots of
-/// that factor (`address`).
+/// that factor (for algebraic coefficients, the minimal polynomial of the
+/// root over `QQ`) (`address`).
 pub fn address(e: &Basic) -> PolyResult<Address> {
     let data: &RootData = data_of(e);
+    if let Some(p) = &data.algebraic {
+        return algebraic_address(p, index_of_node(e));
+    }
     address_of(&data.coefficients, &data.variable, index_of_node(e))
 }
 

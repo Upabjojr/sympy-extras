@@ -68,7 +68,7 @@ pub fn rebuild_evaluated(e: &Basic, args: Vec<Basic>) -> PolyResult<Basic> {
         h @ (Head::Hyper | Head::MeijerG) => crate::functions::special::hyper::rebuild_hyper(h, &args),
         h @ (Head::ForAll | Head::Exists) => crate::assumptions::quantifiers::rebuild_quantifier(h, &args),
         Head::AppliedPredicate => super::assume::rebuild_applied(&args),
-        Head::ComplexRootOf(_) => crate::polys::complexrootof::rebuild_root(&args),
+        Head::ComplexRootOf(_) => crate::polys::complexrootof::rebuild_root(e, &args),
         h @ (Head::EmptySet
         | Head::UniversalSet
         | Head::Reals

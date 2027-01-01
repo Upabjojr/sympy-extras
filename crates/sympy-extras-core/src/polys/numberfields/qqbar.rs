@@ -135,7 +135,7 @@ fn box_sum(p: &Box4, q: &Box4) -> Box4 {
     (&p.0 + &q.0, &p.1 + &q.1, &p.2 + &q.2, &p.3 + &q.3)
 }
 
-fn box_product(p: &Box4, q: &Box4) -> Box4 {
+pub(crate) fn box_product(p: &Box4, q: &Box4) -> Box4 {
     let rr = interval_product(&p.0, &p.1, &q.0, &q.1);
     let ii = interval_product(&p.2, &p.3, &q.2, &q.3);
     let ri = interval_product(&p.0, &p.1, &q.2, &q.3);

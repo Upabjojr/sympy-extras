@@ -2370,7 +2370,10 @@ fn polytools_call<'py>(
     args: Vec<Bound<'py, PyAny>>,
     gens: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if matches!(name, "invert" | "cancel" | "factor" | "apart" | "apart_ext") {
+    if matches!(
+        name,
+        "invert" | "cancel" | "factor" | "apart" | "apart_ext" | "apart_cases"
+    ) {
         return with_floats(|| polytools_call_inner(py, name, args, gens));
     }
     polytools_call_inner(py, name, args, gens)
@@ -2465,6 +2468,14 @@ fn polytools_call_inner<'py>(
         )),
         "ratsimp" => one(sympy_extras_core::simplify::ratsimp::ratsimp(&args[0])),
         "apart" => one(sympy_extras_core::polys::partfrac::apart(&args[0], gens.first(), false)),
+        // (f, full): the decomposition with the cases of the isolated values of the parameters
+        "apart_cases" => one(sympy_extras_core::polys::partfrac::apart_cases(
+            &args[0],
+            gens.first(),
+            args.get(1).is_some_and(|b| matches!(b.head(), Head::BooleanTrue)),
+            &pt::Extension::None,
+            false,
+        )),
         "apart_full" => one(sympy_extras_core::polys::partfrac::apart(&args[0], gens.first(), true)),
         "factor_list" | "sqf_list" | "factor_list_fraction" | "sqf_list_fraction" => {
             let factors = |py: Python<'py>, fs: Vec<(Basic, Basic)>| -> PyResult<Bound<'py, PyAny>> {
@@ -11724,7 +11735,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "rootof" | "all_roots" | "real_roots" | "root_count" | "real_roots_indexed" | "crootof_address"
-        | "complex_root_of" | "radical_form" => {
+        | "crootof_data" | "complex_root_of" | "radical_form" => {
             use sympy_extras_core::polys::complexrootof as cr;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let flag = |b: &Basic| sympy_extras_core::core::logic::truth(b) == Some(true);
@@ -11752,6 +11763,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 ("real_roots_indexed", 1) => cr::real_roots_indexed(&a[0]).map_err(e)?,
                 ("complex_root_of", 2) => cr::complex_root_of(&a[0], &a[1]).map_err(e)?,
+                // (the coefficients as expressions, the degree, whether they are rational)
+                ("crootof_data", 1) if matches!(a[0].head(), Head::ComplexRootOf(_)) => {
+                    let data = cr::data_of(&a[0]);
+                    tuple(vec![
+                        tuple(data.ground_coefficients()),
+                        int(data.degree()),
+                        sympy_extras_core::core::logic::boolean(data.has_rational_coefficients()),
+                    ])
+                }
                 ("crootof_address", 1) if matches!(a[0].head(), Head::ComplexRootOf(_)) => {
                     let (f, i) = cr::address(&a[0]).map_err(e)?;
                     tuple(vec![tuple(f.into_iter().map(Basic::integer).collect()), int(i)])
