@@ -12,6 +12,29 @@ use crate::numbers::{bits, denom, numer, rat, Int, Rat};
 thread_local! {
     /// `B_0, B_1, B_2, ...`, computed as far as needed.
     static BERNOULLI: RefCell<Vec<Rat>> = const { RefCell::new(Vec::new()) };
+    /// The coefficients of the Stirling series at the last precision asked for, and that precision.
+    static STIRLING: RefCell<(usize, Vec<(Real, f64)>)> = const { RefCell::new((0, Vec::new())) };
+    /// `log(2*pi)/2` at the last precision asked for, and that precision.
+    static HALF_LOG_TWO_PI: RefCell<Option<(usize, Real)>> = const { RefCell::new(None) };
+}
+
+/// `B_2k/(2*k*(2*k - 1))` (`k >= 1`), a coefficient of the Stirling series of
+/// `log(gamma(w))`, to `wp` bits, and the binary logarithm of its size.
+fn stirling_coefficient(k: usize, wp: usize) -> (Real, f64) {
+    STIRLING.with(|cell| {
+        let mut table = cell.borrow_mut();
+        if table.0 != wp {
+            *table = (wp, Vec::new());
+        }
+        while table.1.len() < k {
+            let j: usize = table.1.len() + 1;
+            let b: Rat = bernoulli(2 * j);
+            let size: f64 = log2_abs(&b) - ((2 * j * (2 * j - 1)) as f64).log2();
+            let scale: Rat = Rat::from(Int::from(2 * j)) * Rat::from(Int::from(2 * j - 1));
+            table.1.push((real_rat(&(b / scale), wp), size));
+        }
+        table.1[k - 1].clone()
+    })
 }
 
 /// The Bernoulli number `B_m` (`B_1 = -1/2`), from a table which is doubled
@@ -38,7 +61,7 @@ fn to_f64(x: &Real) -> f64 {
 }
 
 /// Whether `z` is a pole of gamma (a nonpositive integer).
-fn is_pole(z: &Complex) -> bool {
+pub(crate) fn is_pole(z: &Complex) -> bool {
     let (re, im) = parts(z);
     im == Real::ZERO && re <= Real::ZERO && re.clone() == re.floor()
 }
@@ -50,37 +73,21 @@ fn c_int(n: i64, wp: usize) -> Complex {
 /// `gamma(z)` to `prec` bits, `None` at a pole and beyond the exponents of
 /// the floats (mpmath's are unbounded).
 pub fn gamma(z: &Complex, prec: usize) -> Option<Complex> {
-    if is_pole(z) {
-        return None;
-    }
     let wp: usize = prec + 40;
     let (re, im) = parts(z);
     let real_argument: bool = im == Real::ZERO;
-    let z: Complex = complex(re.clone().with_precision(wp).value(), im.with_precision(wp).value());
-    let value: Complex = if re < real_rat(&rat(1, 2), wp) {
-        // gamma(z) = pi / (sin(pi*z) * gamma(1 - z))
-        let pi: Complex = complex_real(Real::pi(wp), wp);
-        let one_minus: Complex = &c_int(1, wp) - &z;
-        let g: Complex = gamma_shifted(&one_minus, wp)?;
-        let pz: Complex = &pi * &z;
-        let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
-        let (a, b) = ((&i * &pz).exp(), (-(&i * &pz)).exp());
-        if [&a, &b].iter().any(|e| {
-            let (er, ei) = parts(e);
-            er.repr().is_infinite() || ei.repr().is_infinite()
-        }) {
-            // far from the real axis: dashu panics on arithmetic with an infinity
-            return None;
-        }
-        let sin: Complex = &(&a - &b) / &(&c_int(2, wp) * &i);
-        let below: Complex = &sin * &g;
-        if is_zero_complex(&below) {
-            return None;
-        }
-        &pi / &below
-    } else {
-        gamma_shifted(&z, wp)?
-    };
+    let z: Complex = complex(re.with_precision(wp).value(), im.with_precision(wp).value());
+    let factors: GammaFactors = gamma_factors(&z, wp)?;
+    let value: Complex = factors.log.exp();
+    if is_infinite_complex(&value) {
+        // beyond the exponents of the floats (a node of a quadrature far out): dashu panics on arithmetic with
+        // an infinity
+        return None;
+    }
+    let value: Complex = &(&value * &factors.numerator) / &factors.denominator;
+    if is_infinite_complex(&value) {
+        return None;
+    }
     let (vr, vi) = parts(&value);
     let vr: Real = vr.with_precision(prec).value();
     let vi: Real = if real_argument {
@@ -91,12 +98,73 @@ pub fn gamma(z: &Complex, prec: usize) -> Option<Complex> {
     Some(complex(vr, vi))
 }
 
-/// `gamma(z)` for a real part at least 1/2: the Stirling series at
-/// `w = z + N` and the recurrence back.
-fn gamma_shifted(z: &Complex, wp: usize) -> Option<Complex> {
+fn is_infinite_complex(e: &Complex) -> bool {
+    let (er, ei) = parts(e);
+    er.repr().is_infinite() || ei.repr().is_infinite()
+}
+
+/// A value of the gamma function, `exp(log)*numerator/denominator`: a product
+/// of several (the integrand of a Mellin-Barnes integral) takes the exponential
+/// of the sum of the logarithms, once.
+pub(crate) struct GammaFactors {
+    pub(crate) log: Complex,
+    pub(crate) numerator: Complex,
+    pub(crate) denominator: Complex,
+}
+
+/// The factors of `gamma(z)` for a `z` at `wp` bits, `None` at a pole and
+/// where `sin(pi*z)` is beyond the exponents of the floats.
+pub(crate) fn gamma_factors(z: &Complex, wp: usize) -> Option<GammaFactors> {
+    if is_pole(z) {
+        return None;
+    }
+    let one: Complex = c_int(1, wp);
+    if parts(z).0 >= real_rat(&rat(1, 2), wp) {
+        let (log, product) = gamma_shifted(z, wp);
+        return Some(GammaFactors {
+            log,
+            numerator: one,
+            denominator: product,
+        });
+    }
+    // gamma(z) = pi / (sin(pi*z) * gamma(1 - z))
+    let pi: Complex = complex_real(Real::pi(wp), wp);
+    let pz: Complex = &pi * z;
+    let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
+    let a: Complex = (&i * &pz).exp();
+    if is_infinite_complex(&a) || is_zero_complex(&a) {
+        // far from the real axis: dashu panics on arithmetic with an infinity
+        return None;
+    }
+    let b: Complex = &one / &a;
+    if is_infinite_complex(&b) {
+        return None;
+    }
+    let sin: Complex = &(&a - &b) / &(&c_int(2, wp) * &i);
+    if is_zero_complex(&sin) {
+        return None;
+    }
+    let (log, product) = gamma_shifted(&(&one - z), wp);
+    Some(GammaFactors {
+        log: -&log,
+        numerator: &pi * &product,
+        denominator: sin,
+    })
+}
+
+/// `(L, P)` with `gamma(z) = exp(L)/P` for a real part at least 1/2: the
+/// Stirling series at `w = z + N` and the recurrence back. Far from the real
+/// axis the modulus of `w` is large without a shift: there, the remainder is
+/// at most `2**k` times the term `k` (DLMF 5.11.10-11: `sec(arg(w)/2)**(2*k)`,
+/// `abs(arg(w)) <= pi/2`), and the modulus asked for is larger by half.
+fn gamma_shifted(z: &Complex, wp: usize) -> (Complex, Complex) {
     let threshold: f64 = (wp as f64) * 0.2 + 10.0;
-    let (re, _) = parts(z);
-    let shift: i64 = (threshold - to_f64(&re)).ceil().max(0.0) as i64;
+    let far: f64 = (wp as f64) * 0.3 + 10.0;
+    let (re, im) = parts(z);
+    let (re, im): (f64, f64) = (to_f64(&re), to_f64(&im));
+    let aside: f64 = (far * far - im * im).max(0.0).sqrt();
+    let turned: bool = aside < threshold;
+    let shift: i64 = (aside.min(threshold) - re).ceil().max(0.0) as i64;
     let mut w: Complex = z.clone();
     let mut product: Complex = c_int(1, wp);
     for _ in 0..shift {
@@ -104,33 +172,39 @@ fn gamma_shifted(z: &Complex, wp: usize) -> Option<Complex> {
         w = &w + &c_int(1, wp);
     }
     let half: Complex = complex_real(real_rat(&rat(1, 2), wp), wp);
-    let two_pi: Real = Real::pi(wp) * real_int(&Int::from(2u8), wp);
-    let log_w: Complex = w.ln();
-    let mut total: Complex = &(&(&w - &half) * &log_w) - &w;
-    total = &total + &complex_real(two_pi.ln() * real_rat(&rat(1, 2), wp), wp);
-    let (wr, wi) = parts(&w);
-    let modulus: f64 = (to_f64(&wr).powi(2) + to_f64(&wi).powi(2)).sqrt();
-    let w2: Complex = &w * &w;
-    let mut power: Complex = w.clone();
+    let mut total: Complex = &(&(&w - &half) * &w.ln()) - &w;
+    total = &total + &complex_real(half_log_two_pi(wp), wp);
+    let modulus: f64 = modulus(&w);
+    let inverse: Complex = &c_int(1, wp) / &w;
+    let inverse2: Complex = &inverse * &inverse;
+    let mut power: Complex = inverse;
     for k in 1..4 * wp {
-        let b: Rat = bernoulli(2 * k);
-        let scale: Rat = Rat::from(Int::from(2 * k)) * Rat::from(Int::from(2 * k - 1));
-        let size: f64 = log2_abs(&b) - ((2 * k * (2 * k - 1)) as f64).log2() - (2 * k - 1) as f64 * modulus.log2();
-        let coefficient: Complex = complex_real(real_rat(&(b / scale), wp), wp);
-        total = &total + &(&coefficient / &power);
-        if size < -(wp as f64) {
+        let (coefficient, bits) = stirling_coefficient(k, wp);
+        let (pr, pi) = parts(&power);
+        total = &total + &complex(pr * &coefficient, pi * &coefficient);
+        let slack: f64 = if turned { k as f64 } else { 0.0 };
+        if bits - (2 * k - 1) as f64 * modulus.log2() + slack < -(wp as f64) {
             break;
         }
-        power = &power * &w2;
+        power = &power * &inverse2;
     }
-    let value: Complex = total.exp();
-    let (vr, vi) = parts(&value);
-    if vr.repr().is_infinite() || vi.repr().is_infinite() {
-        // beyond the exponents of the floats (a node of a quadrature far out): dashu panics on arithmetic with
-        // an infinity
-        return None;
-    }
-    Some(&value / &product)
+    (total, product)
+}
+
+/// `log(2*pi)/2` to `wp` bits, kept for the last precision asked for.
+fn half_log_two_pi(wp: usize) -> Real {
+    HALF_LOG_TWO_PI.with(|cell| {
+        let mut kept = cell.borrow_mut();
+        if let Some((at, value)) = kept.as_ref() {
+            if *at == wp {
+                return value.clone();
+            }
+        }
+        let two_pi: Real = Real::pi(wp) * real_int(&Int::from(2u8), wp);
+        let value: Real = two_pi.ln() * real_rat(&rat(1, 2), wp);
+        *kept = Some((wp, value.clone()));
+        value
+    })
 }
 
 fn shift_for(z: &Complex, wp: usize) -> i64 {
@@ -659,5 +733,31 @@ mod tests {
         assert!(gamma(&far(-1), 80).is_none());
         assert!(gamma(&c_int(-3, 100), 80).is_none());
         assert!(gamma(&complex_real(real_rat(&rat(-1, 2), 100), 100), 80).is_some());
+    }
+
+    /// The values at two precisions agree, `gamma(z + 1) = z*gamma(z)`, and
+    /// `gamma(1/2)**2 = pi`, on both sides of the reflection.
+    #[test]
+    fn gamma_is_right_to_its_precision() {
+        let close = |a: &Complex, b: &Complex, bits: usize| {
+            let (difference, size): (f64, f64) = (modulus(&(a - b)), modulus(b));
+            difference <= size * 2f64.powi(-(bits as i32))
+        };
+        let at = |re: (i64, i64), im: (i64, i64), wp: usize| {
+            complex(real_rat(&rat(re.0, re.1), wp), real_rat(&rat(im.0, im.1), wp))
+        };
+        for re in [(1, 3), (-7, 5), (5, 2), (-41, 4), (30, 7)] {
+            for im in [(0, 1), (1, 9), (-13, 4), (37, 1), (-75, 1), (400, 1)] {
+                let fine: Complex = gamma(&at(re, im, 400), 300).unwrap();
+                for prec in [53, 120, 220] {
+                    let value: Complex = gamma(&at(re, im, prec + 40), prec).unwrap();
+                    assert!(close(&value, &fine, prec - 4), "{re:?} {im:?} {prec}");
+                }
+                let next: Complex = gamma(&at((re.0 + re.1, re.1), im, 400), 300).unwrap();
+                assert!(close(&(&at(re, im, 400) * &fine), &next, 280), "{re:?} {im:?}");
+            }
+        }
+        let half: Complex = gamma(&at((1, 2), (0, 1), 300), 200).unwrap();
+        assert!(close(&(&half * &half), &complex_real(Real::pi(300), 300), 190));
     }
 }
