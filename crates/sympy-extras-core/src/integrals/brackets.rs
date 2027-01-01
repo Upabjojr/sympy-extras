@@ -621,7 +621,7 @@ fn fast_or_oscillation(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
 }
 
 /// `e` such that `f ~ C x**(-e)` as `x -> oo` (`_order_at_infinity`).
-pub(crate) fn order_at_infinity(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+pub fn order_at_infinity(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     let y: Basic = Dummy::new("y", &[(Predicate::positive, true)]).0;
     let g: Basic = subs(f, x, &d2(&one(), &y)?)?;
     let leading = match attempt(|| remove_o(&series(&g, &y, 1)?)) {
@@ -699,8 +699,19 @@ pub(crate) fn order_at_infinity(f: &Basic, x: &Basic) -> PolyResult<Option<Basic
         let Some((_, e)) = monomial(&rest, &y)? else {
             // an asymptotic expansion with oscillating factors (besselj(0, 1/y) is
             // sqrt(2*y/pi)*(cos(1/y - pi/4) + O(y)) since the series round; it raised PoleError before, as
-            // sin(1/y) does, and the order of besselj(0, x) - 1 was lost): the oscillation as a whole
-            return oscillation_order(f, x);
+            // sin(1/y) does, and the order of besselj(0, x) - 1 was lost): the oscillation as a whole, or the
+            // exponential decay which the route of the PoleError tries too (besselk(0, 1/y) and airyai(1/y)
+            // have expansions with a factor exp(-c/y): their order was not found, known bugs batch 39)
+            let oscillation: Option<Basic> = oscillation_order(f, x)?;
+            let decaying = |node: &Basic| {
+                node.is_function(Function::Exp)
+                    && node.has(&y)
+                    && is(&node.args()[0], Predicate::extended_negative) == Some(true)
+            };
+            if oscillation.is_none() && rest.preorder().iter().any(decaying) && decays_fast(f, x)? {
+                return Ok(Some(oo()));
+            }
+            return Ok(oscillation);
         };
         exponents.push(e);
     }

@@ -12,7 +12,7 @@ use crate::error::{value_error, PolyError, PolyResult};
 use super::tower::RationalFunction;
 
 /// The nonzero entries of a row by their columns.
-type SparseRow = BTreeMap<usize, RationalFunction>;
+pub(super) type SparseRow = BTreeMap<usize, RationalFunction>;
 
 /// An immutable `rows x cols` matrix over the field of the tower, stored
 /// row by row (`FieldMatrix`).
@@ -313,7 +313,7 @@ impl FieldMatrix {
     /// The relation matrices of the parametric problems are large and sparse
     /// (1691 x 1697 with 2966 nonzero entries for `erf(x)*erf(2*x)`)
     /// (`_reduced_rows`).
-    fn reduced_rows(&self, reduced: bool) -> PolyResult<(Vec<SparseRow>, Vec<usize>)> {
+    fn echelon_rows(&self, reduced: bool) -> PolyResult<(Vec<SparseRow>, Vec<usize>)> {
         let mut rows: Vec<SparseRow> = Vec::with_capacity(self.rows);
         let mut columns: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.cols];
         for i in 0..self.rows {
@@ -379,10 +379,18 @@ impl FieldMatrix {
         Ok((found, pivots))
     }
 
+    /// The nonzero rows of the reduced row echelon form, sparse (maps from the
+    /// columns to the nonzero entries, in the order of their pivot columns), and
+    /// the pivot columns: a basis of the row space whose row with the pivot `p` is
+    /// zero before the column `p` (`reduced_rows`).
+    pub(super) fn reduced_rows(&self) -> PolyResult<(Vec<SparseRow>, Vec<usize>)> {
+        self.echelon_rows(true)
+    }
+
     /// The reduced row echelon form and the pivot columns (Gauss–Jordan
     /// elimination over the field).
     pub fn rref(&self) -> PolyResult<(FieldMatrix, Vec<usize>)> {
-        let (reduced, pivots) = self.reduced_rows(true)?;
+        let (reduced, pivots) = self.reduced_rows()?;
         let mut entries: Vec<RationalFunction> = vec![RationalFunction::zero(); self.len()];
         for (k, row) in reduced.into_iter().enumerate() {
             for (j, e) in row {
@@ -398,7 +406,7 @@ impl FieldMatrix {
     /// By back substitution in a row echelon form: the reduced form of a banded
     /// matrix is dense (1691 rows of up to 1691 entries made from two each).
     pub fn nullspace(&self) -> PolyResult<Vec<FieldMatrix>> {
-        let (echelon, pivots) = self.reduced_rows(false)?;
+        let (echelon, pivots) = self.echelon_rows(false)?;
         // the rows with an entry in each column, off their pivots: the rows a
         // value of the column reaches (the row k has its entries off its pivot
         // in the columns of the pivots of the rows after it, and in the free

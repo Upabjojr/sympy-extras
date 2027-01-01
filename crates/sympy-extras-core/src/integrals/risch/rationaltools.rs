@@ -3,7 +3,9 @@
 //! integration of rational functions by Hermite's reduction
 //! (Horowitz–Ostrogradsky) and the logarithmic part of Lazard, Rioboo and
 //! Trager, with Rioboo's conversion of the complex logarithms to real
-//! arctangents. The coefficients are rational (`QQ`) or expressions of the
+//! arctangents (where the parts of the roots have no form without `I`, with
+//! the real parts as `CRootOf` and Rioboo's algorithm over `QQ(u, v)`:
+//! [`real_parts_form`]). The coefficients are rational (`QQ`) or expressions of the
 //! core (`EX`, or `EXR` when they have square roots of numbers); rational
 //! functions of parameters have the arithmetic of the field `QQ(a, ...)`
 //! and the forms of `EX` ([`ParameterField`]). The algorithms are generic
@@ -34,7 +36,7 @@ use crate::polys::domains::{Domain, PolynomialRing, RationalField, QQ, ZZ};
 use crate::polys::euclidtools::{dup_gcd, dup_gcdex, dup_inner_subresultants, dup_invert};
 use crate::polys::rings::Terms;
 use crate::polys::rootoftools::{expr_of_coefficients, has_radical_number, polynomial_coefficients, root_sum};
-use crate::polys::sqfreetools::dup_sqf_list;
+use crate::polys::sqfreetools::{dup_sqf_list, dup_sqf_part};
 
 type R = PolyResult<Basic>;
 
@@ -763,10 +765,11 @@ impl<'a> Integrand<'a> {
 /// With `real`, the conjugate of a root which prints differently from `conjugate()` of
 /// it (the radicals of the roots of a quartic) is found by the values of the roots where
 /// the argument of the logarithm has degree two or more in `x` (that of a linear one does
-/// not meet the cut on the real line), and the pair is written with arctangents; a pair
-/// whose real and imaginary parts have no form without `I` (a quartic whose resolvent
-/// cubic is a casus irreducibilis) stays written with complex logarithms, which may jump
-/// on the real line where `f` is continuous (see "Conjugate roots in the logarithms of
+/// not meet the cut on the real line), and the pair is written with arctangents; where
+/// the real and imaginary parts of the roots have no form without `I` (a quartic whose
+/// resolvent cubic is a casus irreducibilis, roots not found in radicals), the pairs are
+/// written through their real parts as real algebraic numbers ([`real_parts_form`]),
+/// real and continuous on the real line (see "Conjugate roots in the logarithms of
 /// rational integrals" in `docs/conventions.md`).
 pub fn ratint(f: &Integrand, x: &Basic, symbol: &Basic, real: Option<bool>) -> R {
     let _evaluating = crate::core::parameters::evaluating();
@@ -1199,15 +1202,14 @@ fn real_imaginary_parts(r: &Basic, z: (f64, f64), tolerance: f64) -> PolyResult<
     Ok(Some((r_re, r_im)))
 }
 
+/// The real roots and the pairs `(re, im)` of conjugate complex ones, with multiplicities.
+type RealComplex = (Vec<(Basic, usize)>, Vec<((Basic, Basic), usize)>);
+
 /// The roots of `q` separated into real ones and pairs `(re, im)` of conjugate complex
 /// ones; `None` when not all are found. The pairs are those which `conjugate()` finds,
 /// and with `by_value` those which the values of the roots find ([`paired_by_value`])
 /// (`_roots_real_complex`).
-fn roots_real_complex(
-    q: &Basic,
-    t: &Basic,
-    by_value: bool,
-) -> PolyResult<Option<(Vec<(Basic, usize)>, Vec<((Basic, Basic), usize)>)>> {
+fn roots_real_complex(q: &Basic, t: &Basic, by_value: bool) -> PolyResult<Option<RealComplex>> {
     let Some(rs) = roots_of(q, t)? else { return Ok(None) };
     let get = |r: &Basic| rs.iter().find(|(v, _)| v == r).map(|(_, k)| *k);
     let mut reals: Vec<(Basic, usize)> = Vec::new();
@@ -1264,7 +1266,16 @@ pub fn log_to_real(h: &Basic, q: &Basic, x: &Basic, t: &Basic, complex_only: boo
         Err(PolyError::Value(_)) => true,
         Err(e) => return Err(e),
     };
-    let Some((reals, complexes)) = roots_real_complex(q, t, nonlinear)? else {
+    let rs: Option<RealComplex> = roots_real_complex(q, t, nonlinear)?;
+    if nonlinear && unpaired(rs.as_ref(), q, t)? {
+        // conjugate roots without parts written without I (a casus
+        // irreducibilis), or roots not found in radicals: the real parts of
+        // the roots as real algebraic numbers (sympy/sympy#32193 RT1)
+        if let Some(by_parts) = real_parts_form(h, q, x, t)? {
+            return Ok(Some(by_parts));
+        }
+    }
+    let Some((reals, complexes)) = rs else {
         return Ok(None);
     };
     if complex_only && complexes.is_empty() {
@@ -1327,4 +1338,384 @@ fn complex_pair<K: Domain>(a: &[K::Elem], b: &[K::Elem], k: &K, x: &Basic, r_u: 
         result = add(&[result, mul(&[r_v.clone(), log_to_atan_in(a, b, k, x)?])?])?;
     }
     Ok(result)
+}
+
+// ---------------------------------------------------------------------
+// real forms from the real parts of the roots (gaps round, task IC)
+
+/// What the polynomial routines raise on coefficients they cannot take (`_FAILURES`);
+/// a gap of the port and a time limit pass.
+fn is_caught(e: &PolyError) -> bool {
+    match e {
+        PolyError::NotImplemented(m) => !m.starts_with(crate::error::NOT_PORTED_PREFIX),
+        PolyError::Polys(..)
+        | PolyError::HeuristicGCDFailed(_)
+        | PolyError::Value(_)
+        | PolyError::Type(_)
+        | PolyError::ZeroDivision(_) => true,
+        _ => false,
+    }
+}
+
+/// `Ok(None)` for the failures which Python catches with `_FAILURES`.
+fn caught<T>(found: PolyResult<T>) -> PolyResult<Option<T>> {
+    match found {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if is_caught(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The value of the polynomial with the rational coefficients `f` at `u`.
+fn rational_expr(f: &[Rat], u: &Basic) -> R {
+    let coefficients: Vec<Basic> = f.iter().map(|c| Basic::from_rational(c.clone())).collect();
+    expr_of_coefficients(&coefficients, u)
+}
+
+/// Whether the split `rs` of the roots of `q` (rational coefficients) takes a complex
+/// root as real, or is missing: more roots taken as real than `q` has real roots
+/// (`_unpaired`).
+fn unpaired(rs: Option<&RealComplex>, q: &Basic, t: &Basic) -> PolyResult<bool> {
+    let coefficients: Vec<Basic> = match polynomial_coefficients(q, t) {
+        Ok(coefficients) => coefficients,
+        Err(PolyError::Value(_)) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if coefficients.len() < 3 || !is_rational(&coefficients) {
+        return Ok(false);
+    }
+    let Some((reals, _)) = rs else {
+        return Ok(true);
+    };
+    let Some((real_count, _)) = caught(crate::polys::complexrootof::root_count(q, Some(t)))? else {
+        return Ok(false);
+    };
+    Ok(reals.iter().map(|(_, k)| *k).sum::<usize>() > real_count)
+}
+
+/// `(P, Q)`, polynomials in `w` over `QQ[u]`, with `q(u + I*v) = P(u, v**2) + I*v*Q(u,
+/// v**2)` for the real `u` and `v`: by Taylor's formula `q(u + I*v) = sum_k q^(k)(u)
+/// (I*v)**k/k!`, the terms of even order are real, those of odd order `I*v` times a real
+/// number, and `I**k = (-1)**(k//2)` times `1` or `I` (`_taylor_parts`).
+fn taylor_parts(q: &[Rat]) -> (Vec<Vec<Rat>>, Vec<Vec<Rat>>) {
+    let mut even: Vec<Vec<Rat>> = Vec::new();
+    let mut odd: Vec<Vec<Rat>> = Vec::new();
+    let mut derivative: Vec<Rat> = q.to_vec();
+    let mut factorial: Int = Int::ONE;
+    for k in 0..q.len() {
+        if k > 0 {
+            derivative = dup_diff(&derivative, 1, &QQ);
+            factorial *= Int::from(k);
+        }
+        let sign: Rat = Rat::from(int(if (k / 2) % 2 == 1 { -1 } else { 1 }));
+        let scale: Rat = sign / Rat::from(factorial.clone());
+        let scaled: Vec<Rat> = derivative.iter().map(|c| &scale * c).collect();
+        let term: Vec<Rat> = dup_strip(&scaled, &QQ);
+        if k % 2 == 0 {
+            even.push(term);
+        } else {
+            odd.push(term);
+        }
+    }
+    let ring: PolynomialRing<RationalField> = PolynomialRing::new(QQ, "u");
+    even.reverse();
+    odd.reverse();
+    (dup_strip(&even, &ring), dup_strip(&odd, &ring))
+}
+
+/// A conjugate pair `u +- I*v` of roots: `u` (an expression, a real algebraic number),
+/// its minimal polynomial over `QQ` and `v**2 = W(u)`, `W` (`square`) reduced modulo it
+/// (`_RealPart`).
+struct RealPart {
+    u: Basic,
+    v: Basic,
+    minimal: Vec<Rat>,
+    square: Vec<Rat>,
+}
+
+/// The conjugate pairs of roots of the square-free `q` with rational coefficients as
+/// `(u, v**2)`: the real solutions with `v**2 > 0` of `P(u, w) = Q(u, w) = 0`
+/// ([`taylor_parts`]). `u` is a real root of `Res_w(P, Q)` (radicals where `real_roots`
+/// finds them, else a `CRootOf`), `w = -s0(u)/s1(u)` from the subresultant `s1 w + s0` of
+/// degree one (the subresultant theorem: one of `P` and `Q` has the constant leading
+/// coefficient `+-lc(q)`, so the specialisation at `u` is exact, and `s1(u) != 0` means
+/// one `w` only); a real root `u` with `w < 0` comes from two real roots `u +- sqrt(-w)`
+/// of `q`. `None` when two pairs share a real part (`s1` vanishes at a root), a sign is
+/// undecided, or the number of pairs is not that of the complex roots (`_real_parts`).
+fn real_parts(q: &[Rat]) -> PolyResult<Option<Vec<RealPart>>> {
+    use crate::polys::complexrootof::{real_roots, root_count};
+    let u: Basic = Dummy::new("u", &[]).0;
+    let (even, odd) = taylor_parts(q);
+    let ring: PolynomialRing<RationalField> = PolynomialRing::new(QQ, "u");
+    let (sequence, scalars) = dup_inner_subresultants(&even, &odd, &ring);
+    if sequence.last().map_or(true, |last| dup_degree(last) > 0) {
+        return Ok(None);
+    }
+    let (Some(linear), Some(last)) = (sequence.iter().rfind(|s| dup_degree(s) == 1), scalars.last()) else {
+        return Ok(None);
+    };
+    let (s1, s0): (&Vec<Rat>, &Vec<Rat>) = (&linear[0], &linear[1]);
+    let resultant: Vec<Rat> = dup_sqf_part(last, &QQ);
+    let (real_count, total) = root_count(&rational_expr(q, &u)?, Some(&u))?;
+    let mut pairs: Vec<RealPart> = Vec::new();
+    for (minimal, _) in crate::polys::factortools::dup_qq_factor(&resultant, &QQ)?.1 {
+        if dup_degree(&minimal) < 1 {
+            continue;
+        }
+        let w_of_u = || -> PolyResult<Vec<Rat>> {
+            let inverse: Vec<Rat> = dup_invert(&dup_rem(s1, &minimal, &QQ)?, &minimal, &QQ)?;
+            dup_rem(&dup_mul(&dup_neg(s0, &QQ), &inverse, &QQ), &minimal, &QQ)
+        };
+        let Some(square) = caught(w_of_u())? else {
+            return Ok(None);
+        };
+        for root in real_roots(&rational_expr(&minimal, &u)?, Some(&u), true)? {
+            let w: Basic = rational_expr(&square, &root)?;
+            let value: Option<(f64, f64)> = crate::numeric::reliable_complex(&w, PAIRING_DIGITS, &[]);
+            crate::timeout::check()?;
+            let Some((real, _)) = value.filter(|z| z.1 == 0.0 && z.0.abs() >= 1e-20) else {
+                return Ok(None);
+            };
+            if real > 0.0 {
+                pairs.push(RealPart {
+                    u: root,
+                    v: crate::core::power::pow(&w, &Basic::from_rational(rat(1, 2)))?,
+                    minimal: minimal.clone(),
+                    square: square.clone(),
+                });
+            }
+        }
+    }
+    if 2 * pairs.len() + real_count != total {
+        return Ok(None);
+    }
+    Ok(Some(pairs))
+}
+
+/// The elements of `QQ(U, V)` at `U = u`, `V = v` of a pair ([`RealPart`]), written
+/// `c0(u) + v c1(u)` with `c0` and `c1` reduced modulo the minimal polynomial of `u`
+/// (`V**2` is `W(u)`) (`_Reducer`).
+struct Reducer<'a> {
+    pair: &'a RealPart,
+    powers: Vec<Vec<Rat>>,
+}
+
+impl<'a> Reducer<'a> {
+    fn new(pair: &'a RealPart) -> Reducer<'a> {
+        Reducer {
+            pair,
+            powers: vec![vec![Rat::ONE]],
+        }
+    }
+
+    /// `f*g` modulo the minimal polynomial.
+    fn product(&self, f: &[Rat], g: &[Rat]) -> PolyResult<Vec<Rat>> {
+        dup_rem(&dup_mul(f, g, &QQ), &self.pair.minimal, &QQ)
+    }
+
+    fn w_power(&mut self, k: usize) -> PolyResult<Vec<Rat>> {
+        while self.powers.len() <= k {
+            let next: Vec<Rat> = self.product(&self.powers[self.powers.len() - 1], &self.pair.square)?;
+            self.powers.push(next);
+        }
+        Ok(self.powers[k].clone())
+    }
+
+    /// `N(u, V) = N0(u) + V N1(u)` modulo the minimal polynomial and `V**2 = W(u)`.
+    fn split(&mut self, terms: &Terms<Rat>) -> PolyResult<(Vec<Rat>, Vec<Rat>)> {
+        let mut parts: [Vec<Rat>; 2] = [Vec::new(), Vec::new()];
+        for (m, c) in terms {
+            let (i, j): (usize, usize) = (m[0] as usize, m[1] as usize);
+            let mut monomial: Vec<Rat> = vec![Rat::ZERO; i + 1];
+            monomial[0] = c.clone();
+            let power: Vec<Rat> = self.w_power(j / 2)?;
+            let term: Vec<Rat> = self.product(&monomial, &power)?;
+            parts[j % 2] = dup_add(&parts[j % 2], &term, &QQ);
+        }
+        let [even, odd] = parts;
+        Ok((even, odd))
+    }
+
+    /// `a` at the pair; an error when the norm of its denominator vanishes at `u` (no
+    /// reduced form).
+    fn expr(&mut self, a: &Fraction) -> R {
+        let (n0, n1) = self.split(&a.numer.terms)?;
+        let (d0, d1) = self.split(&a.denom.terms)?;
+        let (m, w): (&[Rat], &[Rat]) = (&self.pair.minimal, &self.pair.square);
+        let times = |f: &[Rat], g: &[Rat]| dup_mul(f, g, &QQ);
+        let norm: Vec<Rat> = dup_rem(&dup_sub(&times(&d0, &d0), &times(w, &times(&d1, &d1)), &QQ), m, &QQ)?;
+        let inverse: Vec<Rat> = dup_invert(&norm, m, &QQ)?;
+        let c0: Vec<Rat> = dup_sub(&times(&n0, &d0), &times(w, &times(&n1, &d1)), &QQ);
+        let c1: Vec<Rat> = dup_sub(&times(&n1, &d0), &times(&n0, &d1), &QQ);
+        let c0: Vec<Rat> = self.product(&c0, &inverse)?;
+        let c1: Vec<Rat> = self.product(&c1, &inverse)?;
+        let u: &Basic = &self.pair.u;
+        add(&[
+            rational_expr(&c0, u)?,
+            mul(&[self.pair.v.clone(), rational_expr(&c1, u)?])?,
+        ])
+    }
+
+    fn polynomial(&mut self, f: &[Fraction], x: &Basic) -> R {
+        let coefficients: Vec<Basic> = f.iter().map(|c| self.expr(c)).collect::<PolyResult<_>>()?;
+        sympy_expr(&coefficients, x, false)
+    }
+}
+
+/// The polynomials `u_k` of Rioboo's conversion `sum_k 2 atan(u_k)` ([`log_to_atan`])
+/// (`_atan_arguments`).
+fn atan_arguments<K: Domain>(f: &[K::Elem], g: &[K::Elem], k: &K) -> PolyResult<Vec<Vec<K::Elem>>> {
+    let (mut f, mut g): (Vec<K::Elem>, Vec<K::Elem>) = (f.to_vec(), g.to_vec());
+    let mut found: Vec<Vec<K::Elem>> = Vec::new();
+    loop {
+        crate::timeout::check()?;
+        if dup_degree(&f) < dup_degree(&g) {
+            (f, g) = (dup_neg(&g, k), f);
+        }
+        let (p, r) = dup_div(&f, &g, k)?;
+        if r.is_empty() {
+            found.push(p);
+            return Ok(found);
+        }
+        let (s, t, h) = dup_gcdex(&g, &dup_neg(&f, k), k)?;
+        let sum: Vec<K::Elem> = dup_add(&dup_mul(&f, &s, k), &dup_mul(&g, &t, k), k);
+        found.push(dup_div(&sum, &h, k)?.0);
+        (f, g) = (s, t);
+    }
+}
+
+/// The coefficients of `e`, a polynomial in `t` with rational coefficients, else `None`
+/// (`_rational_in`).
+fn rational_in(e: &Basic, t: &Basic) -> PolyResult<Option<Vec<Rat>>> {
+    match polynomial_coefficients(e, t) {
+        Ok(coefficients) if is_rational(&coefficients) => Ok(Some(qq(&coefficients)?)),
+        Ok(_) | Err(PolyError::Value(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A real antiderivative form of `sum_{q(a) = 0} a log(h(a, x))` for `q` in `QQ[t]`
+/// square-free and `h` in `QQ[t][x]`, continuous on the real line wherever `h(a, x)` has
+/// no real zero, with the roots of `q` known only as real algebraic numbers (Bronstein's
+/// LogToReal, 2.8, with the real solutions of the system of the real and imaginary
+/// parts): a real root `r` of `q` gives `r log(h(r, x))`, a conjugate pair `u +- I v`
+/// ([`real_parts`]) gives `u log(A**2 + B**2) + v sum_k 2 atan(u_k)` with `A + I B = h(u +
+/// I v, x)` and Rioboo's arctangents of polynomials `u_k` (continuous), computed once
+/// over `QQ(U, V)` and specialised at `(u, v)`: the identity `d/dx sum_k 2 atan(u_k) = -2
+/// (A B' - B A')/(A**2 + B**2)` holds in `QQ(U, V)(x)` and so at every point where the
+/// denominators of the `u_k` do not vanish, which the reduction modulo the minimal
+/// polynomial of `u` proves (it inverts their norms). `None` when the data are not
+/// rational, or a step fails.
+///
+/// This is the form which [`log_to_real`] takes where the roots of `q` have no parts
+/// written without `I` (a quartic whose resolvent cubic is a casus irreducibilis,
+/// sympy/sympy#32193) or are not found in radicals, and the logarithms have arguments of
+/// degree two or more in `x` (whose complex forms jump on the real line)
+/// (`real_parts_form`).
+pub fn real_parts_form(h: &Basic, q: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option<Basic>> {
+    let Some(qc) = rational_in(q, t)?.filter(|qc| dup_degree(qc) >= 2) else {
+        return Ok(None);
+    };
+    let hc: Vec<Basic> = match polynomial_coefficients(h, x) {
+        Ok(coefficients) => coefficients,
+        Err(PolyError::Value(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut rows: Vec<Vec<Rat>> = Vec::new();
+    for c in &hc {
+        let Some(row) = rational_in(c, t)? else {
+            return Ok(None);
+        };
+        rows.push(row);
+    }
+    let Some(pairs) = caught(real_parts(&qc))?.flatten() else {
+        return Ok(None);
+    };
+    let (u, v): (Basic, Basic) = (Dummy::new("U", &[]).0, Dummy::new("V", &[]).0);
+    let i: Basic = Basic::imaginary_unit();
+    let field: ParameterField = ParameterField::new(vec![u.clone(), v.clone()]);
+    let point: Basic = add(&[u, mul(&[i.clone(), v])?])?;
+    let mut a: Vec<Fraction> = Vec::new();
+    let mut b: Vec<Fraction> = Vec::new();
+    for row in &rows {
+        let value: Basic = crate::core::function::expand_default(&rational_expr(row, &point)?)?;
+        let split: Vec<(Basic, Basic)> =
+            crate::simplify::radsimp::collect_dict(&value, std::slice::from_ref(&i), None, Some(false))?;
+        let part = |key: &Basic| -> PolyResult<Fraction> {
+            match split.iter().find(|(k, _)| k == key) {
+                Some((_, c)) => field.from_expr(c),
+                None => Ok(field.zero()),
+            }
+        };
+        a.push(part(&Basic::one())?);
+        b.push(part(&i)?);
+    }
+    let (a, b) = (dup_strip(&a, &field), dup_strip(&b, &field));
+    let norm: Vec<Fraction> = dup_add(&dup_mul(&a, &a, &field), &dup_mul(&b, &b, &field), &field);
+    let arguments: Vec<Vec<Fraction>> = if a.is_empty() || b.is_empty() {
+        Vec::new()
+    } else {
+        atan_arguments(&a, &b, &field)?
+    };
+    let log = crate::functions::elementary::exponential::log;
+    let atan = crate::functions::elementary::inverse::atan;
+    let of_pairs = || -> R {
+        let mut result: Basic = Basic::zero();
+        for pair in &pairs {
+            crate::timeout::check()?;
+            let mut reducer: Reducer = Reducer::new(pair);
+            let term: Basic = mul(&[pair.u.clone(), log(&reducer.polynomial(&norm, x)?)?])?;
+            result = add(&[result, term])?;
+            for argument in &arguments {
+                let angle: Basic = atan(&reducer.polynomial(argument, x)?)?;
+                result = add(&[result, mul(&[Basic::int(2), pair.v.clone(), angle])?])?;
+            }
+        }
+        Ok(result)
+    };
+    let Some(mut result) = caught(of_pairs())? else {
+        return Ok(None);
+    };
+    let s: Basic = Dummy::new("s", &[]).0;
+    for (factor, _) in crate::polys::factortools::dup_qq_factor(&qc, &QQ)?.1 {
+        for r in crate::polys::complexrootof::real_roots(&rational_expr(&factor, &s)?, Some(&s), true)? {
+            let values: Vec<Basic> = rows
+                .iter()
+                .map(|row| rational_expr(&dup_rem(row, &factor, &QQ)?, &r))
+                .collect::<PolyResult<_>>()?;
+            result = add(&[result, mul(&[r, log(&sympy_expr(&values, x, false)?)?])?])?;
+        }
+    }
+    Ok(Some(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::parsing::parse;
+
+    fn read(text: &str) -> Basic {
+        parse(text, true).expect("an expression")
+    }
+
+    #[test]
+    fn taylor_parts_of_a_square() {
+        // (u + I*v)**2 + 1 = (u**2 + 1 - v**2) + I*v*(2*u)
+        let (even, odd) = taylor_parts(&[rat(1, 1), rat(0, 1), rat(1, 1)]);
+        assert_eq!(even, vec![vec![rat(-1, 1)], vec![rat(1, 1), rat(0, 1), rat(1, 1)]]);
+        assert_eq!(odd, vec![vec![rat(2, 1), rat(0, 1)]]);
+    }
+
+    #[test]
+    fn forms_of_the_python() {
+        let (x, t) = (read("x"), read("t"));
+        let form = |h: &str, q: &str| real_parts_form(&read(h), &read(q), &x, &t).expect("a form");
+        assert_eq!(form("x**2 + t", "t**2 + 1"), Some(read("2*atan(x**2)")));
+        assert_eq!(
+            form("x**2 + t", "(t - 1)*(t**2 + 1)"),
+            Some(read("log(x**2 + 1) + 2*atan(x**2)"))
+        );
+        // not rational data: refused
+        assert_eq!(form("x**2 + t*c", "t**2 + 1"), None);
+    }
 }

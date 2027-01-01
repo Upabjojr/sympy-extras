@@ -73,8 +73,12 @@
 //!    eigencomponent. The `p` are searched among `\beta`, its Hensel lifts
 //!    (`p^{N'} \equiv z^{N'} \bmod V_\rho^i`) and the truncations of the
 //!    expansions of `z` at infinity and at `t = 0` (a search for a principal
-//!    divisor `m D_\rho` plus places of `S`); when none is found, or a value
-//!    `\rho` is irrational, the integral is refused. After the logarithms of
+//!    divisor `m D_\rho` plus places of `S`); when none is found, the same
+//!    search on each irreducible factor of `V_\rho` (over `\mathbb Q`, then
+//!    over `\mathbb Q(i)`: `\log(w^2 + 1)` needs `w - i` and `w + i` at the
+//!    places above `f = \mp i`, conjugate over `\mathbb Q`) gives one unit
+//!    per factor, which span the divisor `D_\rho` too; when that fails, or a
+//!    value `\rho` is irrational, the integral is refused. After the logarithms of
 //!    the `u_\rho`, the residues are zero: every remaining `v_i` has order zero
 //!    at every normal place, an `S`-unit, `S` the places above the special
 //!    polynomials and above infinity.
@@ -112,12 +116,64 @@
 //!    nonelementary integral; a solution, the antiderivative `h w^{j'} +
 //!    \sum_u \frac{c_u}{N'} \sum_k \zeta^{-j' k} \log(\zeta^k w - p_u)`, for
 //!    `N' = 2` written `\frac{c_u}{2}\log\frac{w - p_u}{w + p_u}`, with `I c_u
-//!    \operatorname{atan}(w/r)` for `p_u = I r`. The roots of unity `\zeta`
-//!    of order `N' = 2, 3, 4, 6` are in `\mathbb Q(i, \sqrt 3)`; the others
-//!    are refused when logarithms are needed. When the rank is smaller (or
+//!    \operatorname{atan}(w/r)` for `p_u = I r`. When the rank is smaller (or
 //!    the roots at an orbit are not in the field), the units found are still
 //!    tried: a solution of the parametric equation gives an antiderivative
-//!    (checked exactly), no solution decides nothing and is refused.
+//!    (checked exactly), no solution decides nothing and is refused, unless
+//!    the theorem of 3. applies.
+//!
+//!    **No root of unity is adjoined to the field**, whatever `N'`: the
+//!    expansions of the `N'` branches at an orbit are `\zeta^k` times that of
+//!    the branch whose leading coefficient `\gamma` is in the field, so its
+//!    truncations `p` give all the units (`w - \zeta^k p = \zeta^k
+//!    \sigma^{-k}(w - p)`, whose component is a multiple of that of `w - p`);
+//!    the eigencomponent of `w - p` is `(v - N'e)\rho^{-j'}` with `\rho =
+//!    \zeta^{k_0}` the ratio of the leading coefficient of `p` to `\gamma`, in
+//!    the field; a residue unit needs `p \equiv \rho\beta \bmod V_\rho` for a
+//!    `\rho` with `\rho^{N'} = 1`, that is `p\beta^{-1} \bmod V_\rho` a
+//!    constant `N'`-th root of unity (in the field). The parametric equation
+//!    has its coefficients in `K`. `\zeta` only appears in the answer, which
+//!    is written without it: the coefficient of `\log(\zeta^k w - p)` is
+//!    `W_k = \frac{1}{N'}\sum_{j'} c_{j'}\zeta^{-j'k}` (the components of one
+//!    unit collected), and for `0 < k < N'/2`, `\theta = 2\pi k/N'`, `W_k
+//!    \log(\zeta^k w - p) + W_{N' - k} \log(\zeta^{-k} w - p) \equiv A
+//!    \log(w^2 - 2\cos\theta\, p w + p^2) + 2B \operatorname{atan}\frac{p -
+//!    w\cos\theta}{w\sin\theta}` with `A = \frac{1}{N'}\sum c_{j'}\cos
+//!    j'\theta` and `B = \frac{1}{N'}\sum c_{j'}\sin j'\theta` (`W_k = A - iB`,
+//!    `W_{N'-k} = A + iB`; an identity of derivatives whatever the values), next
+//!    to `W_0\log(w - p)` and, for an even `N'`, `W_{N'/2}\log(w + p)`: real
+//!    where `w`, `p` and the `c_{j'}` are, the arc tangent without a jump where
+//!    `w > 0`. The cosines of a full set of primitive `N'/h`-th roots with one
+//!    coefficient are written as their sum `\mu(N'/h)/2` (Ramanujan).
+//! 3. *Radicands of degree one in a generator below `t`* ([`pencil_units`]).
+//!    When `f = f_1(t) v + f_0(t)` for a generator `v` of the field below `t`
+//!    (`x`, or a lower monomial; not a constant), `v = (w^{N'} - f_0)/f_1`
+//!    and `\bar C L = \bar C(T)(t, w)` is the field of fractions of the
+//!    factorial ring `\bar C(T)[t, w]` (`T` the other generators). **Theorem:
+//!    the `S`-units with a nonzero `\zeta^{j'}`-component are, up to
+//!    elements of `\bar C K`, products of the factors `w - \mu\zeta^l h` of
+//!    the fibres `v = c` where `f_0 + c f_1 = \mu^{N'} h^{N'}`** (`h \in \bar
+//!    C(T)[t]`). Proof: an irreducible factor `\pi` of an `S`-unit on which
+//!    `v` is transcendental is a place of `L` with a finite `t` where the
+//!    unit has a zero or a pole, so a place above a special polynomial:
+//!    `\pi = t` (or `t \mp i` for a tangent), in `K`. On the other factors `v`
+//!    is algebraic: `\pi` divides `f_1` (in `\bar C(T)[t]`) or the norm of
+//!    `w^{N'} - (f_0 + c f_1) = f_1(v - c)`, irreducible when `f_0 + c f_1`
+//!    is not a constant times a `d`-th power, `d > 1` dividing `N'`
+//!    (Capelli), and then in `\bar C K`; for `d < N'` its factors `w^{N'/d} -
+//!    \zeta_d^l \mu h` are fixed by `\sigma^d`, on which the character
+//!    `\zeta^{j'}` is not trivial, so their components vanish. The values
+//!    `c` are those where `f_0 + c f_1` drops its degree, and the roots of
+//!    the gcd of the numerators of the coefficients of `H_c/\mathrm{lc}(H_c)
+//!    - h_c^{N'}`, `h_c` the truncated root of `H_c = f_0 + c f_1` at infinity
+//!    (coefficients rational in `c`); a root outside the field is refused.
+//!    So, with the units `w - \mu h` of these fibres added (they are `S`-units
+//!    when `f_1` is special; otherwise candidates for the residue units, at
+//!    the places above the roots of `f_1`), the units span the components
+//!    and the parametric equation decides: **when there is no such fibre, no
+//!    `S`-unit carries a logarithm** (`\sqrt{e^{4x} + x e^x + 1}`: `t^4 + c t
+//!    + 1` is never a square). A radicand of a higher degree in every
+//!    generator (`\sqrt{e^{4x} + x^2 e^x + 1}`) keeps the refusal of 2.
 //!
 //! **Reducible radicands.** When the multiplicities of the square-free factors
 //! of `f` have a common divisor `g > 1` (`\sqrt{\log(x)^2}`), `B = c Q^g` with
@@ -139,13 +195,14 @@
 //! Everything else is refused (`None`): radicands not involving the top
 //! generator of the tower (an algebraic base below a transcendental monomial),
 //! several radicands, radicals inside exponentials and logarithms, monomials
-//! other than primitive, hyperexponential and hypertangent ones, logarithms
-//! when `N' \notin \{2, 3, 4, 6\}`, irrational `N'`-th powers of residues,
-//! residue units or free orbits whose units are not found (a divisor of
-//! infinite order on a curve of positive genus over `K`: the place at
-//! infinity of `y^2 = t^4 + \dots` splits, but no `w - p` has a nonzero
-//! eigencomponent there), roots of leading coefficients outside the field of
-//! the tower (`\sqrt[3]{2}` at `t = 0` of `(e^x - 2)^{1/3}`).
+//! other than primitive, hyperexponential and hypertangent ones, irrational
+//! `N'`-th powers of residues, residue units or free orbits whose units are
+//! not found when the radicand is of degree two or more in every generator
+//! below `t` (a divisor of infinite order on a curve of positive genus over
+//! `K`: the place at infinity of `y^2 = t^4 + x^2 t + 1` splits, but no `w -
+//! p` has a nonzero eigencomponent there, and no theorem here bounds the
+//! other units), roots of leading coefficients outside the field of the
+//! tower (`\sqrt[3]{2}` at `t = 0` of `(e^x - 2)^{1/3}`).
 //!
 //! **Isolated values of the parameters.** With parameters in the radicand
 //! the answer holds for their generic values; when `conds='piecewise'`, the
@@ -176,6 +233,8 @@
 
 #![allow(non_snake_case, clippy::type_complexity, clippy::too_many_arguments)]
 
+use std::collections::BTreeMap;
+
 use super::algebraic::parameter_cases;
 use super::prde::param_risch_de;
 use super::rde::{rational_roots, risch_de};
@@ -187,8 +246,11 @@ use super::risch::{
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::basic::{Basic, Head};
 use crate::core::expr::{is_integer_class, polynomial_like, PolynomialKind};
-use crate::error::{PolyError, PolyResult};
+use crate::error::{PolyError, PolyResult, PolysErrorKind};
+use crate::functions::elementary::trigonometric::{cos, sin};
 use crate::numbers::{abs, denom, is_negative, isqrt, lcm, numer, rat_is_negative, Int, Rat};
+
+use crate::polys::polytools::{factor_list_ext, Extension};
 
 type R = PolyResult<Basic>;
 
@@ -588,7 +650,10 @@ fn normal_residues(
     // the residue at a place above a root theta of E is (P/DE)(theta)*z(P)
     // with z(P)**Np = Fz(theta): its Np-th power is rho(theta)
     let d_e: TowerPoly = derivation(&e, de, false)?;
-    let rho: TowerPoly = p.pow(np).mul(fz)?.mul(&d_e.pow(np).invert(&e)?)?.rem(&e)?;
+    // (P/DE_)**Np*Fz modulo E, the quotient inverted before the power and
+    // every product reduced (the Np-th powers themselves are large)
+    let rho: TowerPoly = power_modulo(&p.mul(&d_e.invert(&e)?)?.rem(&e)?, np, &e)?;
+    let rho: TowerPoly = rho.mul(&fz.rem(&e)?)?.rem(&e)?;
     let z: Basic = unique_dummy("z");
     let shifted: TowerPoly = rho.sub(&TowerPoly::ground(&RationalFunction::generator(&z), t)?)?;
     let r: TowerPoly = TowerPoly::from_element_strict(&e.resultant(&shifted)?, &z)?.monic()?;
@@ -601,6 +666,27 @@ fn normal_residues(
     Ok(Some(Residues::of(ResidueKind::Nonconstant)))
 }
 
+/// `p**n` modulo `m` (`n >= 1`), by squarings reduced modulo `m` (`_power_modulo`).
+fn power_modulo(p: &TowerPoly, n: usize, m: &TowerPoly) -> PolyResult<TowerPoly> {
+    let mut result: Option<TowerPoly> = None;
+    let mut base: TowerPoly = p.rem(m)?;
+    let mut n: usize = n;
+    while n > 0 {
+        crate::timeout::check()?;
+        if n & 1 == 1 {
+            result = Some(match result {
+                None => base.clone(),
+                Some(r) => r.mul(&base)?.rem(m)?,
+            });
+        }
+        n >>= 1;
+        if n > 0 {
+            base = base.mul(&base)?.rem(m)?;
+        }
+    }
+    Ok(result.unwrap_or_else(|| TowerPoly::one(&m.gen)))
+}
+
 /// The polynomials `p` of the units `u = z - p` for the constant residues, one for each
 /// value `r**Np` of the `Np`-th powers of the residues: `u` vanishes at the places above
 /// the roots `theta` of `Vr` where the residue is `r` (`z(P) = beta(theta)` there; at the
@@ -611,7 +697,8 @@ fn normal_residues(
 /// `None` when a value is not rational, `r` is not in the field of the tower or no such
 /// `p` is found ([`residue_unit`]). For `jp != 1` the units are `w - p` instead (`w**Np =
 /// ft`, `z = w**jp/b`): `z - p` would vanish at the places where `w` is any of the `jp`-th
-/// roots of `b*beta`, `w - p` at the one where `w = (b*beta)**a/ft**e` (`a*jp - e*Np = 1`)
+/// roots of `b*beta`, `w - p` at the one where `w = (b*beta)**a/ft**e` (`a*jp - e*Np = 1`).
+/// `extra` are further candidates `p` (of the units of [`pencil_units`])
 /// (`_residue_units`).
 fn residue_units(
     residues: &Residues,
@@ -622,11 +709,9 @@ fn residue_units(
     ft: &TowerPoly,
     ramified: &TowerPoly,
     de: &DifferentialExtension,
+    extra: &[TowerPoly],
 ) -> PolyResult<Option<Vec<RationalFunction>>> {
     let Some(ConstantResidues { p, v, rho, r: big_r }) = &residues.data else {
-        return Ok(None);
-    };
-    let Some(zeta) = zeta(np)? else {
         return Ok(None);
     };
     let t: &Basic = &de.t;
@@ -652,8 +737,8 @@ fn residue_units(
         };
         // the residue (P/DV)(theta)*z(P) is r where z(P) = r*DV(theta)/P(theta)
         let beta: TowerPoly = dv.mul_ground(&r).mul(&p.invert(&vr)?)?.rem(&vr)?;
-        let unit: Option<TowerPoly> = if jp == 1 {
-            residue_unit(&beta, &vr, fz, np, &zeta, ramified, de)?
+        let (target, radicand): (TowerPoly, &TowerPoly) = if jp == 1 {
+            (beta, fz)
         } else {
             let a: usize = (1..np)
                 .find(|k| (k * jp) % np == 1)
@@ -661,17 +746,79 @@ fn residue_units(
             let e: usize = (a * jp - 1) / np;
             let target = || -> PolyResult<TowerPoly> { b.mul(&beta)?.pow(a).mul(&ft.pow(e).invert(&vr)?)?.rem(&vr) };
             match target() {
-                Ok(target) => residue_unit(&target, &vr, ft, np, &zeta, ramified, de)?,
+                Ok(target) => (target, ft),
                 Err(error) if is_value_or_zero_division(&error) => return Ok(None),
                 Err(error) => return Err(error),
             }
         };
-        let Some(unit) = unit else {
-            return Ok(None);
-        };
-        units.push(unit.as_element()?);
+        if let Some(unit) = residue_unit(&target, &vr, radicand, np, ramified, de, extra)? {
+            units.push(unit.as_element()?);
+            continue;
+        }
+        // several places with the same residue may need one unit each
+        // (log(w**2 - 1) = log(w - 1) + log(w + 1) for w**5 = x*log(x) + 2:
+        // no w - p vanishes at both; log(w - I) + log(w + I) at the places
+        // above x*log(x) + 2 = +-I): a unit per irreducible factor of Vr,
+        // over QQ and then over QQ(I), spans the same divisors and more
+        let mut found: Option<Vec<RationalFunction>> = None;
+        for gaussian in [false, true] {
+            let Some(factors) = irreducible_factors(&vr, gaussian)?.filter(|f| f.len() >= 2) else {
+                continue;
+            };
+            let mut parts: Vec<RationalFunction> = Vec::new();
+            for v1 in &factors {
+                match residue_unit(&target.rem(v1)?, v1, radicand, np, ramified, de, extra)? {
+                    None => break,
+                    Some(unit) => parts.push(unit.as_element()?),
+                }
+            }
+            if parts.len() == factors.len() {
+                found = Some(parts);
+                break;
+            }
+        }
+        match found {
+            None => return Ok(None),
+            Some(parts) => units.extend(parts),
+        }
     }
     Ok(Some(units))
+}
+
+/// The monic irreducible factors in `t` of the square-free `V` over the field of the
+/// lower generators (with `I` when `gaussian`); `None` when they cannot be computed
+/// (`_irreducible_factors`).
+fn irreducible_factors(v: &TowerPoly, gaussian: bool) -> PolyResult<Option<Vec<TowerPoly>>> {
+    let t: &Basic = &v.gen;
+    let factors = || -> PolyResult<Vec<TowerPoly>> {
+        // in all the generators: the factorisation in t alone does not
+        // split over ZZ_I[x] (only the factors involving t are kept, the
+        // others are the content, of the field below t)
+        let (_, found) = factor_list_ext(&v.as_expr()?, &[], &Extension::None, gaussian)?;
+        let mut factors: Vec<TowerPoly> = Vec::new();
+        for (f, _) in &found {
+            let factor: TowerPoly = TowerPoly::from_expr(f, t)?;
+            if factor.degree(None) > 0 {
+                factors.push(factor.monic()?);
+            }
+        }
+        Ok(factors)
+    };
+    let factors: Vec<TowerPoly> = match factors() {
+        Ok(factors) => factors,
+        Err(e)
+            if unsupported_constant(&e)
+                || matches!(
+                    e,
+                    PolyError::Polys(PolysErrorKind::PolynomialError | PolysErrorKind::NotWellOriented, _)
+                ) =>
+        {
+            return Ok(None)
+        }
+        Err(e) => return Err(e),
+    };
+    let total: i64 = factors.iter().map(|f| f.degree(None)).sum();
+    Ok((total == v.degree(None)).then_some(factors))
 }
 
 /// `(Q/V**m, m)` with `m` the largest power of `V` dividing `Q` (`_vanishing_order`).
@@ -689,6 +836,23 @@ fn vanishing_order(q: TowerPoly, v: &TowerPoly) -> PolyResult<(TowerPoly, usize)
     }
 }
 
+/// Whether `p = rho*beta` modulo `Vr` for a constant `rho` with `rho**Np == 1` (`p(theta)
+/// = zeta**k*beta(theta)` with the same `k` at every root `theta` of the square-free
+/// `Vr`; `beta` is prime to `Vr`). `rho` is then in the field of the tower: no root of
+/// unity needs to be adjoined to test it (`_root_of_unity_multiple`).
+fn root_of_unity_multiple(p: &TowerPoly, beta: &TowerPoly, vr: &TowerPoly, np: usize) -> PolyResult<bool> {
+    let ratio = || -> PolyResult<TowerPoly> { p.mul(&beta.invert(vr)?)?.rem(vr) };
+    let ratio: TowerPoly = match ratio() {
+        Ok(ratio) => ratio,
+        Err(e) if is_value_or_zero_division(&e) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if ratio.degree(None) > 0 || ratio.is_zero() {
+        return Ok(false);
+    }
+    Ok(ratio.LC().pow(np as i64)?.is_one())
+}
+
 /// A polynomial `p` with `p = zeta**k*beta` modulo `Vr` (the same `k` at every root) and
 /// `p**Np - Fz = Vr**m*Q`, `m > 0` and `Q` prime to `Vr` and a unit at the unramified
 /// normal places: `z - p` vanishes to the order `m` at the places above the roots of
@@ -700,35 +864,53 @@ fn vanishing_order(q: TowerPoly, v: &TowerPoly) -> PolyResult<(TowerPoly, usize)
 /// form `z - p`): `beta` itself; its Hensel lifts `beta_i` with `beta_i**Np = Fz` modulo
 /// `Vr**i` (`p` is `beta_i` when `deg p < i*deg Vr` and `Vr**i` divides `p**Np - Fz`); the
 /// truncations of the expansions of `z` at infinity and, for an exponential, at `t = 0`
-/// (`p**Np - Fz` of a lower degree than `Fz`: completing the square for `Np = 2`).
+/// (`p**Np - Fz` of a lower degree than `Fz`: completing the square for `Np = 2`), of the
+/// branch whose leading coefficient `gamma` is in the field: those of the other branches
+/// are `zeta**k` times these, and `zeta**k*p` is a candidate exactly when `p` is one
+/// (`(zeta**k*p)**Np = p**Np`), so that no root of unity is adjoined to the field. `extra`
+/// are further candidates.
 fn residue_unit(
     beta: &TowerPoly,
     vr: &TowerPoly,
     fz: &TowerPoly,
     np: usize,
-    zeta: &RationalFunction,
     ramified: &TowerPoly,
     de: &DifferentialExtension,
+    extra: &[TowerPoly],
 ) -> PolyResult<Option<TowerPoly>> {
     let gens: Vec<Basic> = lower_generators(de);
     let index: i64 = np as i64;
     let mut candidates: Vec<TowerPoly> = vec![beta.clone()];
+    candidates.extend(extra.iter().filter(|p| *p != beta).cloned());
     // Hensel's lifting: beta_(i+1) = beta_i - (beta_i**Np - Fz)/(Np*beta_i**(Np - 1))
     // modulo Vr**(i + 1)
     let steps: i64 = (fz.degree(None) / vr.degree(None).max(1) + 2).min(12);
+    // (the products reduced modulo Vr**(i + 1); the inverse of
+    // Np*beta_i**(Np - 1) lifted by Newton's step I*(2 - a*I), right modulo
+    // Vr**(2*i) when I is modulo Vr**i)
     let mut lifted: TowerPoly = beta.clone();
     let mut modulus: TowerPoly = vr.clone();
-    for _ in 0..steps {
-        crate::timeout::check()?;
-        modulus = modulus.mul(vr)?;
-        let inverse: TowerPoly = match lifted.pow(np - 1).mul_ground(&rf(index)).invert(&modulus) {
-            Ok(inverse) => inverse,
-            Err(e) if is_value_or_zero_division(&e) => break,
-            Err(e) => return Err(e),
-        };
-        lifted = lifted.sub(&lifted.pow(np).sub(fz)?.mul(&inverse)?)?.rem(&modulus)?;
-        if !candidates.contains(&lifted) {
-            candidates.push(lifted.clone());
+    let first = || -> PolyResult<TowerPoly> { power_modulo(beta, np - 1, vr)?.mul_ground(&rf(index)).invert(vr) };
+    let start: Option<TowerPoly> = match first() {
+        Ok(inverse) => Some(inverse),
+        Err(e) if is_value_or_zero_division(&e) => None,
+        Err(e) => return Err(e),
+    };
+    if let Some(mut inverse) = start {
+        let two: TowerPoly = TowerPoly::ground(&rf(2), &de.t)?;
+        for _ in 0..steps {
+            crate::timeout::check()?;
+            modulus = modulus.mul(vr)?;
+            let power: TowerPoly = power_modulo(&lifted, np - 1, &modulus)?;
+            let a: TowerPoly = power.mul_ground(&rf(index)).rem(&modulus)?;
+            inverse = inverse
+                .mul(&two.sub(&a.mul(&inverse)?.rem(&modulus)?)?)?
+                .rem(&modulus)?;
+            let residual: TowerPoly = power.mul(&lifted)?.rem(&modulus)?.sub(&fz.rem(&modulus)?)?;
+            lifted = lifted.sub(&residual.mul(&inverse)?.rem(&modulus)?)?.rem(&modulus)?;
+            if !candidates.contains(&lifted) {
+                candidates.push(lifted.clone());
+            }
         }
     }
     let mut places: Vec<(RationalFunction, i64, bool)> = Vec::new();
@@ -746,24 +928,14 @@ fn residue_unit(
         let NthRoot::Found(gamma) = nth_root(&c, np, &gens)? else {
             continue;
         };
-        for k in 0..index {
-            let branch: RationalFunction = gamma.mul(&zeta.pow(k)?)?;
-            for p in truncated_roots(fz, np, &branch, order, at_infinity, fz.degree(None))? {
-                if !candidates.contains(&p) {
-                    candidates.push(p);
-                }
+        for p in truncated_roots(fz, np, &gamma, order, at_infinity, fz.degree(None))? {
+            if !candidates.contains(&p) {
+                candidates.push(p);
             }
         }
     }
     for p in candidates {
-        let mut expands: bool = false;
-        for k in 0..index {
-            if p.sub(&beta.mul_ground(&zeta.pow(k)?))?.rem(vr)?.is_zero() {
-                expands = true;
-                break;
-            }
-        }
-        if !expands {
+        if !root_of_unity_multiple(&p, beta, vr, np)? {
             continue;
         }
         let (q, m) = vanishing_order(p.pow(np).sub(fz)?, vr)?;
@@ -915,7 +1087,7 @@ fn power_of_factors(beta: &RationalFunction, n: usize, gens: &[Basic]) -> PolyRe
 /// `u/sigma(u)` is a unit there and `pi_1(Du/u) = D log(u/sigma(u))/2` has no residue
 /// there (`_is_S_unit`).
 fn is_s_unit(p: &TowerPoly, de: &DifferentialExtension, allowed: Option<&TowerPoly>) -> PolyResult<bool> {
-    if p.is_zero() {
+    if p.is_zero() || surely_not_s_unit(p, de, allowed)? {
         return Ok(false);
     }
     let mut p: TowerPoly = p.clone();
@@ -930,6 +1102,101 @@ fn is_s_unit(p: &TowerPoly, de: &DifferentialExtension, allowed: Option<&TowerPo
     }
     let (normal, _) = splitfactor(&p, de, false)?;
     Ok(normal.degree(None) <= 0)
+}
+
+/// The values of the generators below `t` in [`specialized`] (two sets, the second when
+/// the first is a pole or drops a degree) (`_SPECIALIZATIONS`).
+const SPECIALIZATIONS: [[(i64, i64); 6]; 2] = [
+    [(3, 7), (-5, 11), (7, 13), (-11, 17), (13, 19), (-17, 23)],
+    [(-2, 9), (9, 5), (-13, 3), (4, 15), (-19, 7), (8, 21)],
+];
+
+/// The `polys` (polynomials in `t`) with the symbols of their coefficients (the
+/// generators below `t` and the parameters) given rational values, at which no
+/// coefficient has a pole and no leading coefficient vanishes; `None` when neither set
+/// of values does (`_specialized`).
+fn specialized(polys: &[&TowerPoly], t: &Basic) -> PolyResult<Option<Vec<TowerPoly>>> {
+    let mut symbols: Vec<Basic> = Vec::new();
+    for p in polys {
+        for c in p.all_coeffs() {
+            for g in &c.gens {
+                if g.is_symbol() && g != t && !symbols.contains(g) {
+                    symbols.push(g.clone());
+                }
+            }
+        }
+    }
+    'values: for values in &SPECIALIZATIONS {
+        if symbols.len() > values.len() {
+            return Ok(None);
+        }
+        let rule: Vec<(Basic, RationalFunction)> = symbols
+            .iter()
+            .zip(values)
+            .map(|(g, (a, b))| (g.clone(), RationalFunction::from_fraction(&crate::numbers::rat(*a, *b))))
+            .collect();
+        let mut images: Vec<TowerPoly> = Vec::new();
+        for p in polys {
+            let coefficients: PolyResult<Vec<RationalFunction>> =
+                p.all_coeffs().iter().map(|c| c.xreplace(&rule)).collect();
+            match coefficients {
+                Ok(coefficients) => images.push(TowerPoly::new(coefficients, t)),
+                Err(PolyError::ZeroDivision(_)) => continue 'values,
+                Err(e) => return Err(e),
+            }
+        }
+        if images
+            .iter()
+            .zip(polys)
+            .all(|(image, p)| image.degree(None) == p.degree(None))
+        {
+            return Ok(Some(images));
+        }
+    }
+    Ok(None)
+}
+
+/// A fast test for [`is_s_unit`] on a specialisation of the generators below `t`
+/// ([`specialized`]): `true` when `p` is proved not to be an element of `k` times special
+/// polynomials and factors of `allowed`. For an exponential the special polynomials are
+/// the powers of `t`, for a tangent those of `t**2 + 1`, for a primitive there are none
+/// (Bronstein, Theorems 5.1.1 and 5.1.2); in `Q[T][t]` (`T` the symbols of the
+/// coefficients), `p = c*s*a` with `s` special and `a` primitive dividing a power of the
+/// primitive part of `allowed` (Gauss's lemma) specialises to `p0 = c0*s0*a0` with `a0`
+/// dividing a power of `allowed0` wherever the values are no poles and keep the degrees,
+/// so that `p0` stripped of its common factors with `allowed0` and of the special factors
+/// is a constant. Only for `exp`, `primitive` and `tan` towers and polynomials of degree 3
+/// or more (the exact test needs gcds over the field below `t`, slow for the norms of
+/// long truncations) (`_surely_not_S_unit`).
+fn surely_not_s_unit(p: &TowerPoly, de: &DifferentialExtension, allowed: Option<&TowerPoly>) -> PolyResult<bool> {
+    if !matches!(de.case, Case::Exp | Case::Primitive | Case::Tan) || p.degree(None) < 3 {
+        return Ok(false);
+    }
+    let t: &Basic = &de.t;
+    let polys: Vec<&TowerPoly> = std::iter::once(p).chain(allowed).collect();
+    let Some(images) = specialized(&polys, t)? else {
+        return Ok(false);
+    };
+    let mut images = images.into_iter();
+    let Some(mut q) = images.next() else {
+        return Ok(false);
+    };
+    let mut strip: Vec<TowerPoly> = images.filter(|image| image.degree(None) > 0).collect();
+    match de.case {
+        Case::Exp => strip.push(TowerPoly::monomial(t, 1, &rf(1))),
+        Case::Tan => strip.push(TowerPoly::from_list(&[rf(1), rf(0), rf(1)], t)),
+        _ => {}
+    }
+    for r in &strip {
+        while q.degree(None) > 0 {
+            let common: TowerPoly = q.gcd(r)?;
+            if common.degree(None) <= 0 {
+                break;
+            }
+            q = q.exquo(&common)?;
+        }
+    }
+    Ok(q.degree(None) > 0)
 }
 
 /// The truncations `p` of the expansion of one branch `w` of `ft**(1/Np)` at infinity
@@ -992,23 +1259,6 @@ fn valuation(p: &TowerPoly, root: Option<&RationalFunction>) -> PolyResult<(i64,
         None => Ok((-p.degree(None), p.LC())),
         Some(root) => Ok(leading(&shift(p, root)?, false)),
     }
-}
-
-/// A primitive `n`-th root of unity in the field of the tower (`n = 2, 3, 4, 6`; `None`
-/// for the others) (`_zeta`).
-fn zeta(n: usize) -> PolyResult<Option<RationalFunction>> {
-    let sixth = |real: i64| -> R {
-        let root: Basic = mul(&[Basic::imaginary_unit(), pw(&int(3), &small_rational(1, 2))?])?;
-        mul(&[add(&[int(real), root])?, small_rational(1, 2)])
-    };
-    let found: Basic = match n {
-        2 => int(-1),
-        3 => sixth(-1)?,
-        4 => Basic::imaginary_unit(),
-        6 => sixth(1)?,
-        _ => return Ok(None),
-    };
-    Ok(Some(RationalFunction::from_expr(&found)?))
 }
 
 /// The places above the special polynomials and above infinity which split
@@ -1082,15 +1332,10 @@ fn orbit_candidates(
 /// the leading term of `p` there is `zeta**k0*gamma*s**order`, `u` has the order `e =
 /// order` at the places `P_k`, `k != k0`, and `v - (Np - 1)*e` at `P_k0` (`v` the order of the
 /// norm `p**Np - ft`): the component is `(v - Np*e)*zeta**(-jp*k0)`; otherwise the orders
-/// are all equal and the component is zero (`_eigencomponent`).
-fn eigencomponent(
-    p: &TowerPoly,
-    ft: &TowerPoly,
-    np: usize,
-    jp: usize,
-    orbit: &Orbit,
-    zeta: &RationalFunction,
-) -> PolyResult<RationalFunction> {
+/// are all equal and the component is zero. `zeta**k0` is the ratio `rho` of the leading
+/// coefficient of `p` to `gamma` (both in the field, so that `rho**(-jp)` is in it,
+/// whatever `Np`) (`_eigencomponent`).
+fn eigencomponent(p: &TowerPoly, ft: &TowerPoly, np: usize, jp: usize, orbit: &Orbit) -> PolyResult<RationalFunction> {
     if p.is_zero() {
         return Ok(rf(0));
     }
@@ -1104,13 +1349,11 @@ fn eigencomponent(
     }
     let (v, _) = valuation(&norm, orbit.root.as_ref())?;
     let index: i64 = np as i64;
-    for k in 0..index {
-        if c == zeta.pow(k)?.mul(&orbit.gamma)? {
-            let conjugate: RationalFunction = zeta.pow((-(jp as i64) * k).rem_euclid(index))?;
-            return rf(v - index * orbit.order).mul(&conjugate);
-        }
+    let rho: RationalFunction = c.div(&orbit.gamma)?;
+    if !rho.pow(index)?.is_one() {
+        return Ok(rf(0));
     }
-    Ok(rf(0))
+    rf(v - index * orbit.order).mul(&rho.pow((-(jp as i64)).rem_euclid(index))?)
 }
 
 /// The indices of rows which form a basis of the span of `rows` (exact Gaussian
@@ -1144,8 +1387,8 @@ fn rank_basis(rows: &[Vec<RationalFunction>]) -> PolyResult<Vec<usize>> {
 /// components on every orbit computed by [`eigencomponent`], and a basis of rows; with
 /// `true` when they span the eigenspace (the rank is the number of free orbits),
 /// `false` when they may not (the units of a higher degree in `w`, or a divisor of
-/// infinite order on a curve of positive genus, are not searched; a root of unity or
-/// of a leading coefficient is not in the field) (`_orbit_units`).
+/// infinite order on a curve of positive genus, are not searched; a root of a leading
+/// coefficient is not in the field) (`_orbit_units`).
 fn orbit_units(
     ft: &TowerPoly,
     np: usize,
@@ -1159,9 +1402,6 @@ fn orbit_units(
     if orbits.is_empty() {
         return Ok((Vec::new(), true));
     }
-    let Some(zeta) = zeta(np)? else {
-        return Ok((Vec::new(), false));
-    };
     let mut candidates: Vec<TowerPoly> = Vec::new();
     for orbit in &orbits {
         for p in orbit_candidates(ft, np, orbit, ramified, de)? {
@@ -1174,13 +1414,177 @@ fn orbit_units(
     for p in &candidates {
         let row: Vec<RationalFunction> = orbits
             .iter()
-            .map(|orbit| eigencomponent(p, ft, np, jp, orbit, &zeta))
+            .map(|orbit| eigencomponent(p, ft, np, jp, orbit))
             .collect::<PolyResult<_>>()?;
         rows.push(row);
     }
     let chosen: Vec<usize> = rank_basis(&rows)?;
     let complete: bool = chosen.len() == orbits.len();
     Ok((chosen.into_iter().map(|i| candidates[i].clone()).collect(), complete))
+}
+
+/// `F == F1*v + F0` with `v` a generator of the field below `t` and `F1`, `F0` free of it
+/// (`_Pencil`).
+struct Pencil {
+    f1: TowerPoly,
+    f0: TowerPoly,
+}
+
+/// `F` as `F1*v + F0` for a generator `v` of the field below `t` (`x` or a lower monomial,
+/// not a constant) in which its coefficients are polynomials of degree one at most, one
+/// at least of degree one; `None` when there is no such generator (`_pencil`).
+fn pencil(big_f: &TowerPoly, de: &DifferentialExtension) -> PolyResult<Option<Pencil>> {
+    let t: &Basic = &de.t;
+    let coefficients: Vec<RationalFunction> = big_f.all_coeffs();
+    for v in de.T.iter().filter(|v| *v != t && v.is_symbol()) {
+        let generator: &[Basic] = std::slice::from_ref(v);
+        if !coefficients.iter().any(|c| c.has(generator)) {
+            continue;
+        }
+        if !coefficients.iter().all(|c| c.is_polynomial_in(v) && c.degree(v) <= 1) {
+            continue;
+        }
+        let slopes: Vec<RationalFunction> = coefficients.iter().map(|c| c.diff(v)).collect::<PolyResult<_>>()?;
+        let f1: TowerPoly = TowerPoly::new(slopes, t);
+        let f0: TowerPoly = big_f.sub(&f1.mul_ground(&RationalFunction::generator(v)))?;
+        if f0.has(generator) || f1.has(generator) {
+            continue;
+        }
+        return Ok(Some(Pencil { f1, f0 }));
+    }
+    Ok(None)
+}
+
+/// Whether the nonzero `H` is a constant times an `Np`-th power in `t` over the algebraic
+/// closure (the multiplicities of its square-free factors divisible by `Np`):
+/// [`NthRoot::NotAPower`] when it is not, `g` with `g**Np == H` when it is
+/// ([`NthRoot::Outside`] when the `Np`-th root of its content is not in the field)
+/// (`_power_of`).
+fn power_of(big_h: &TowerPoly, np: usize, gens: &[Basic]) -> PolyResult<NthRoot> {
+    // (a content which is no power of an element is one over the algebraic
+    // closure of the field below t: a power whose root is not found)
+    let root_of = |content: &RationalFunction| -> PolyResult<NthRoot> {
+        Ok(match nth_root(content, np, gens)? {
+            NthRoot::Found(root) => NthRoot::Found(root),
+            NthRoot::NotAPower | NthRoot::Outside => NthRoot::Outside,
+        })
+    };
+    if big_h.degree(None) <= 0 {
+        return root_of(&big_h.LC());
+    }
+    let mut h: TowerPoly = TowerPoly::one(&big_h.gen);
+    for (p, m) in big_h.sqf_list().1 {
+        if p.degree(None) <= 0 {
+            continue;
+        }
+        if m % np != 0 {
+            return Ok(NthRoot::NotAPower);
+        }
+        h = h.mul(&p.pow(m / np))?;
+    }
+    let content: RationalFunction = big_h.LC().div(&h.LC().pow(np as i64)?)?;
+    Ok(match root_of(&content)? {
+        NthRoot::Found(root) => NthRoot::Found(h.mul_ground(&root).as_element()?),
+        other => other,
+    })
+}
+
+/// The `S`-units `w - g` (`w**Np == F`) whose divisors span the
+/// `zeta**jp`-eigencomponents of the divisors of all the `S`-units of `K(w)` (for every
+/// `jp` prime to `Np`), when `F = F1*v + F0` is of degree one in a generator `v` of the
+/// field below `t` ([`pencil`]); `None` when `F` is not of this kind or the units are not
+/// found (a value `c` below, or the `Np`-th root of a constant, not in the field)
+/// (`_pencil_units`).
+///
+/// **Theorem.** `v = (w**Np - F0(t))/F1(t)`, so that `\bar C L = \bar C(T)(t, w)` (`T` the
+/// other generators), the field of fractions of the factorial ring `R = \bar C(T)[t, w]`.
+/// An `S`-unit `u` (a logarithm of Liouville's theorem lies in `\bar C L`) is a constant
+/// times a product of powers of irreducible elements `pi` of `R`. If `v` is transcendental
+/// on the curve `pi = 0`, that curve is a place of `L` over the field below `t` where `u`
+/// has a zero or a pole, at a finite `t`: an `S`-place at a finite `t` is above `t = 0` (an
+/// exponential) or `t = +-I` (a tangent), so `pi` is `t` or `t -+ I`, in `K`. Otherwise `v` is
+/// algebraic on it: `pi` divides `F1` (`v = oo`, then `pi` is in `\bar C(T)[t]`) or the norm
+/// of `w**Np - H_c`, `H_c = F0 + c*F1` (`v = c`). When `H_c` is not a constant times a `d`-th
+/// power for a `d > 1` dividing `Np`, `w**Np - H_c = F1*(v - c)` is irreducible (Capelli)
+/// and in `\bar C(T)(v, t)`; when it is a `d`-th power, `d < Np`, its factors `w**(Np/d) -
+/// zeta*h` are fixed by `sigma**d`, on which the character `zeta**jp` is not trivial, so
+/// that the projection of their logarithmic derivatives is zero. Hence **only the values
+/// `c` with `H_c = lambda*h**Np` (`lambda != 0`) give units with a nonzero component**, the
+/// factors `w - mu*zeta**l*h` (`mu**Np = lambda`), conjugate to `w - mu*h`, of norm `F1*(v -
+/// c)` up to a constant. When no such `c` exists, every `S`-unit has a zero component and
+/// the logarithmic part of the component (beyond the residues) is zero; when they exist,
+/// the components of the `S`-units are combinations of those of the `w - mu*h` (`S`-units
+/// themselves when `F1` is a constant times special polynomials, otherwise candidates for
+/// the units of the residues, at the places above the roots of `F1`).
+///
+/// The values `c`: those where `H_c` loses its degree `D` in `t` (`c = 0` when `deg F1 > deg
+/// F0`, `c = -lc(F0)/lc(F1)` when the degrees are equal), tried one by one; for the others
+/// `Np` divides `D` and `H_c/lc(H_c)` is the `Np`-th power of its truncated root at infinity
+/// `h_c` (monic, of degree `D/Np`, coefficients rational in `c`): the numerators of the
+/// coefficients of `H_c/lc(H_c) - h_c**Np` vanish, and their gcd `G(c)` has the values
+/// among its roots (none when it is a constant).
+fn pencil_units(big_f: &TowerPoly, np: usize, de: &DifferentialExtension) -> PolyResult<Option<Vec<RationalFunction>>> {
+    let Some(Pencil { f1, f0 }) = pencil(big_f, de)? else {
+        return Ok(None);
+    };
+    let gens: Vec<Basic> = lower_generators(de);
+    let index: i64 = np as i64;
+    let mut values: Vec<RationalFunction> = Vec::new();
+    let (d1, d0) = (f1.degree(None), f0.degree(None));
+    if !f0.is_zero() {
+        if d1 > d0 {
+            values.push(rf(0));
+        } else if d1 == d0 {
+            values.push(f0.LC().neg().div(&f1.LC())?);
+        }
+    }
+    let degree: i64 = d1.max(d0);
+    if degree % index == 0 && degree > 0 {
+        let c: Basic = unique_dummy("c");
+        let big_h: TowerPoly = f0.add(&f1.mul_ground(&RationalFunction::generator(&c)))?;
+        let monic: TowerPoly = big_h.mul_ground(&big_h.LC().invert()?);
+        let h: TowerPoly = truncated_roots(&monic, np, &rf(1), degree / index, true, degree)?
+            .pop()
+            .expect("the truncations begin with the leading term");
+        let residual: TowerPoly = monic.sub(&h.pow(np))?;
+        let mut common: Option<TowerPoly> = None;
+        for coefficient in residual.all_coeffs().iter().filter(|a| !a.is_zero()) {
+            let numerator: TowerPoly = TowerPoly::from_element_strict(&coefficient.numerator()?, &c)?;
+            common = Some(match common {
+                None => numerator,
+                Some(g) => g.gcd(&numerator)?,
+            });
+        }
+        if let Some(g) = common.filter(|g| g.degree(None) > 0) {
+            for (p, _) in g.sqf_list().1 {
+                if p.degree(None) <= 0 {
+                    continue;
+                }
+                if p.degree(None) > 1 {
+                    // a value outside the field (or not found by this
+                    // search): not decided
+                    return Ok(None);
+                }
+                let root: RationalFunction = p.nth(0).neg().div(&p.LC())?;
+                if !values.contains(&root) {
+                    values.push(root);
+                }
+            }
+        }
+    }
+    let mut units: Vec<RationalFunction> = Vec::new();
+    for value in &values {
+        let hc: TowerPoly = f0.add(&f1.mul_ground(value))?;
+        if hc.is_zero() {
+            continue;
+        }
+        match power_of(&hc, np, &gens)? {
+            NthRoot::NotAPower => {}
+            NthRoot::Outside => return Ok(None),
+            NthRoot::Found(g) => units.push(g),
+        }
+    }
+    Ok(Some(units))
 }
 
 /// The order and the coefficient of the leading term of the nonzero `p` at infinity
@@ -1291,10 +1695,6 @@ fn logarithmic_part(
     }
     let logs: Vec<(RationalFunction, RationalFunction)> =
         cs.into_iter().zip(units).filter(|(c, _)| !c.is_zero()).collect();
-    if !logs.is_empty() && zeta(np)?.is_none() {
-        // the logarithms need the roots of unity of order Np
-        return Ok(None);
-    }
     Ok(Some(Answer::Elementary(ElementaryAnswer { x: x.div(&b)?, logs, b })))
 }
 
@@ -1336,22 +1736,33 @@ pub(super) fn component(tower: &mut Tower, j: usize) -> PolyResult<Option<Answer
     let Some(residues) = normal_residues(&gz, &az, &ramified, &fz, np, de)? else {
         return Ok(None);
     };
-    let mut units: Vec<RationalFunction> = Vec::new();
-    match residues.kind {
+    if residues.kind == ResidueKind::Nonconstant {
         // Liouville's theorem: the residues of an elementary integral at
         // the normal places are constants
-        ResidueKind::Nonconstant => return Ok(Some(Answer::Nonelementary)),
-        ResidueKind::Constant => {
-            let Some(found) = residue_units(&residues, &fz, np, jp, &b, &ft, &ramified, de)? else {
-                return Ok(None);
-            };
-            units.extend(found);
+        return Ok(Some(Answer::Nonelementary));
+    }
+    // a radicand of degree one in a generator below t: the units with a
+    // nonzero component are the factors of the fibres of a pencil
+    // (pencil_units), w - g in the model w**Np = ft, z - g/b for jp = 1
+    let scale: RationalFunction = if jp == 1 { b_element.clone() } else { rf(1) };
+    let pencil: Option<Vec<RationalFunction>> = match pencil_units(&ft, np, de)? {
+        None => None,
+        Some(found) => Some(found.iter().map(|g| g.div(&scale)).collect::<PolyResult<_>>()?),
+    };
+    let mut units: Vec<RationalFunction> = Vec::new();
+    if residues.kind == ResidueKind::Constant {
+        let mut extra: Vec<TowerPoly> = Vec::new();
+        for g in pencil.iter().flatten() {
+            extra.extend(TowerPoly::from_element(g, &de.t)?);
         }
-        ResidueKind::Zero => {}
+        let Some(found) = residue_units(&residues, &fz, np, jp, &b, &ft, &ramified, de, &extra)? else {
+            return Ok(None);
+        };
+        units.extend(found);
     }
     // the units z - p for jp = 1, w - p otherwise (z - p would vanish at
     // several places of an orbit)
-    let (found_units, complete) = if jp == 1 {
+    let (found_units, mut complete) = if jp == 1 {
         orbit_units(&fz, np, 1, &ramified, de)?
     } else {
         orbit_units(&ft, np, jp, &ramified, de)?
@@ -1362,14 +1773,24 @@ pub(super) fn component(tower: &mut Tower, j: usize) -> PolyResult<Option<Answer
             units.push(unit);
         }
     }
+    if let Some(pencil) = pencil.filter(|_| !complete) {
+        // the components of the S-units are combinations of those of the
+        // units of the pencil (their span holds the logarithmic part)
+        for g in pencil {
+            if !units.contains(&g) {
+                units.push(g);
+            }
+        }
+        complete = true;
+    }
     if units.is_empty() {
         if !complete {
             return Ok(None);
         }
         // Theorem (module documentation): no residue at a normal place and no
-        // completely split place of S, so the logarithmic part of the
-        // component is zero, and the Risch differential equation has no
-        // solution in K
+        // completely split place of S (or only S-units without a component,
+        // pencil_units), so the logarithmic part of the component is zero,
+        // and the Risch differential equation has no solution in K
         return Ok(Some(Answer::Nonelementary));
     }
     let answer: Option<Answer> = if jp == 1 {
@@ -1385,15 +1806,189 @@ pub(super) fn component(tower: &mut Tower, j: usize) -> PolyResult<Option<Answer
     Ok(answer)
 }
 
+/// The logarithms of the units `u = w - g` of the components with `Np > 2`, collected by
+/// unit (the components `jp` of one unit share its conjugates): `c*pi_jp(Du/u) =
+/// (c/Np)*sum_k zeta**(-jp*k)*D log(zeta**k*w - g)`, so that the coefficient of
+/// `log(zeta**k*w - g)` is `W_k = sum_jp c_jp*zeta**(-jp*k)/Np`. [`Logarithms::terms`]
+/// writes them without roots of unity: `W_0*log(w - g)`, `W_(Np/2)*log(w + g)` for an even
+/// `Np` and, for `0 < k < Np/2`, with `theta = 2*pi*k/Np`,
+///
+/// `A*log(w**2 - 2*cos(theta)*g*w + g**2) + 2*B*atan((g - cos(theta)*w)/(sin(theta)*w))`,
+///
+/// `A = sum_jp c_jp*cos(jp*theta)/Np`, `B = sum_jp c_jp*sin(jp*theta)/Np`: `W_k = A - I*B`
+/// and `W_(Np - k) = A + I*B`, the argument of the logarithm is `(zeta**k*w -
+/// g)*(zeta**(-k)*w - g)` and `D atan(X) = D(log(zeta**k*w - g) - log(zeta**(-k)*w -
+/// g))/(2*I)`, identities of analytic functions whatever the values of `c`, `g` and `w`.
+/// The terms are real when `w`, `g` and the `c_jp` are (a real integrand), and the arc
+/// tangent has no jump where `w > 0` (`_Logarithms`).
+pub(super) struct Logarithms {
+    /// For each `(w, g, Np)` the coefficients `c_jp`, in the order of insertion.
+    units: Vec<((Basic, Basic, usize), Vec<(usize, RationalFunction)>)>,
+}
+
+impl Logarithms {
+    pub(super) fn new() -> Logarithms {
+        Logarithms { units: Vec::new() }
+    }
+
+    /// Add `c*pi_jp(D log(w - g))` (`add`).
+    fn insert(&mut self, w: Basic, g: Basic, np: usize, jp: usize, c: &RationalFunction) -> PolyResult<()> {
+        let key: (Basic, Basic, usize) = (w, g, np);
+        let position: usize = match self.units.iter().position(|(known, _)| *known == key) {
+            Some(position) => position,
+            None => {
+                self.units.push((key, Vec::new()));
+                self.units.len() - 1
+            }
+        };
+        let found: &mut Vec<(usize, RationalFunction)> = &mut self.units[position].1;
+        match found.iter_mut().find(|(known, _)| *known == jp) {
+            Some(entry) => entry.1 = entry.1.add(c)?,
+            None => found.push((jp, c.clone())),
+        }
+        Ok(())
+    }
+
+    /// The logarithms and arc tangents, as functions of `x`.
+    pub(super) fn terms(&self, de: &DifferentialExtension) -> PolyResult<Vec<Basic>> {
+        let mut found: Vec<Basic> = Vec::new();
+        for ((w, g, np), cs) in &self.units {
+            let index: RationalFunction = rf(*np as i64);
+            let mut total: RationalFunction = rf(0);
+            let mut alternating: RationalFunction = rf(0);
+            for (jp, c) in cs {
+                total = total.add(c)?;
+                alternating = if jp % 2 == 0 {
+                    alternating.add(c)?
+                } else {
+                    alternating.sub(c)?
+                };
+            }
+            if !total.is_zero() {
+                let argument: Basic = add(&[w.clone(), mul(&[int(-1), g.clone()])?])?;
+                found.push(mul(&[back(&total.div(&index)?, de)?, log(&argument)?])?);
+            }
+            if np % 2 == 0 && !alternating.is_zero() {
+                // log(-w - g) and log(w + g) have the same derivative
+                let argument: Basic = add(&[w.clone(), g.clone()])?;
+                found.push(mul(&[back(&alternating.div(&index)?, de)?, log(&argument)?])?);
+            }
+            for k in 1..(np + 1) / 2 {
+                crate::timeout::check()?;
+                let (a, b) = trigonometric_coefficients(cs, *np, k, de)?;
+                let theta: Basic = angle(k, *np)?;
+                let (cosine, sine) = (cos(&theta)?, sin(&theta)?);
+                if a != Basic::zero() {
+                    let norm: Basic = add(&[
+                        pw(w, &int(2))?,
+                        mul(&[int(-2), cosine.clone(), g.clone(), w.clone()])?,
+                        pw(g, &int(2))?,
+                    ])?;
+                    found.push(mul(&[a, log(&norm)?])?);
+                }
+                if b != Basic::zero() {
+                    let above: Basic = add(&[g.clone(), mul(&[int(-1), cosine, w.clone()])?])?;
+                    let quotient: Basic = crate::core::mul::div(&above, &mul(&[sine, w.clone()])?)?;
+                    found.push(mul(&[int(2), b, atan(&quotient)?])?);
+                }
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// `2*pi*k/n`.
+fn angle(k: usize, n: usize) -> R {
+    mul(&[small_rational(2 * k as i64, n as i64), Basic::atom(Head::Pi)])
+}
+
+/// The Möbius function of `n >= 1` (`_mobius`).
+fn mobius(n: usize) -> i64 {
+    let mut n: usize = n;
+    let mut result: i64 = 1;
+    let mut p: usize = 2;
+    while p * p <= n {
+        if n % p == 0 {
+            n /= p;
+            if n % p == 0 {
+                return 0;
+            }
+            result = -result;
+        }
+        p += 1;
+    }
+    if n > 1 {
+        -result
+    } else {
+        result
+    }
+}
+
+/// `(A, B)` of [`Logarithms`] for `theta = 2*pi*k/Np`: `sum_jp c_jp*cos(jp*theta)/Np` and
+/// `sum_jp c_jp*sin(jp*theta)/Np`, the `c_jp` grouped by `m = min(r, Np - r)`, `r = jp*k mod
+/// Np` (the value of `cos(2*pi*r/Np)` and, up to its sign, `sin(2*pi*r/Np)`). The `r` are
+/// the residues with `gcd(r, Np) = h = gcd(k, Np)` (`jp` is prime to `Np`); when all the `m
+/// < Np/2` with `gcd(m, Np) = h` have one coefficient `a`, their cosines are written as
+/// their sum `a*mu(Np/h)/2` (Ramanujan's sum: the primitive `Np/h`-th roots of unity add up
+/// to `mu(Np/h)`) (`_trigonometric_coefficients`).
+fn trigonometric_coefficients(
+    cs: &[(usize, RationalFunction)],
+    np: usize,
+    k: usize,
+    de: &DifferentialExtension,
+) -> PolyResult<(Basic, Basic)> {
+    let index: RationalFunction = rf(np as i64);
+    let mut cosines: BTreeMap<usize, RationalFunction> = BTreeMap::new();
+    let mut sines: BTreeMap<usize, RationalFunction> = BTreeMap::new();
+    let mut rational: RationalFunction = rf(0);
+    for (jp, c) in cs {
+        let r: usize = (jp * k) % np;
+        let m: usize = r.min(np - r);
+        if 2 * m == np {
+            // cos(pi) = -1, sin(pi) = 0
+            rational = rational.sub(c)?;
+            continue;
+        }
+        let cosine: RationalFunction = cosines.get(&m).cloned().unwrap_or_else(|| rf(0)).add(c)?;
+        cosines.insert(m, cosine);
+        let sine: RationalFunction = sines.get(&m).cloned().unwrap_or_else(|| rf(0));
+        sines.insert(m, if r == m { sine.add(c)? } else { sine.sub(c)? });
+    }
+    cosines.retain(|_, c| !c.is_zero());
+    sines.retain(|_, c| !c.is_zero());
+    let h: usize = index_gcd(k, np);
+    let full: bool = (1..(np + 1) / 2)
+        .filter(|m| index_gcd(*m, np) == h)
+        .eq(cosines.keys().copied());
+    let one_value: Option<RationalFunction> = cosines
+        .values()
+        .next()
+        .filter(|first| cosines.values().all(|c| c == *first))
+        .cloned();
+    if let Some(value) = one_value.filter(|_| full) {
+        rational = rational.add(&value.mul(&rf(mobius(np / h)))?.div(&rf(2))?)?;
+        cosines.clear();
+    }
+    let mut a: Vec<Basic> = vec![back(&rational.div(&index)?, de)?];
+    for (m, c) in &cosines {
+        a.push(mul(&[back(&c.div(&index)?, de)?, cos(&angle(*m, np)?)?])?);
+    }
+    let mut b: Vec<Basic> = Vec::new();
+    for (m, c) in &sines {
+        b.push(mul(&[back(&c.div(&index)?, de)?, sin(&angle(*m, np)?)?])?);
+    }
+    Ok((add(&a)?, add(&b)?))
+}
+
 /// The integral of a component as a function of `x`; the logarithms of the conjugates
-/// `zeta**k*w - gs` for `Np > 2` are added to `merged` (their argument and coefficient),
-/// where those of the components of the same unit are collected (`_answer_expr`).
+/// `zeta**k*w - gs` for `Np > 2` are added to `logarithms`, where those of the components
+/// of the same unit are collected (`_answer_expr`).
 pub(super) fn answer_expr(
     answer: &ElementaryAnswer,
     tower: &Tower,
     j: usize,
     base: &Basic,
-    merged: &mut Vec<(Basic, RationalFunction)>,
+    logarithms: &mut Logarithms,
 ) -> R {
     let (de, n) = (&tower.de, tower.n);
     let bd: RationalFunction = tower.bd.as_element()?;
@@ -1416,20 +2011,7 @@ pub(super) fn answer_expr(
         ])?;
         if np != 2 {
             // c*pi_jp(Du/u) = (c/Np)*sum_k zeta**(-jp*k)*D log(zeta**k*w - gs)
-            let Some(zeta) = zeta(np)? else {
-                return Err(PolyError::NotImplemented(format!("the roots of unity of order {}", np)));
-            };
-            let g: Basic = mul(&[int(-1), back(&gs, de)?])?;
-            let index: i64 = np as i64;
-            for k in 0..index {
-                let argument: Basic = add(&[mul(&[back(&zeta.pow(k)?, de)?, w.clone()])?, g.clone()])?;
-                let conjugate: RationalFunction = zeta.pow((-(jp as i64) * k).rem_euclid(index))?;
-                let weight: RationalFunction = c.mul(&conjugate)?.div(&rf(index))?;
-                match merged.iter_mut().find(|(known, _)| *known == argument) {
-                    Some(entry) => entry.1 = entry.1.add(&weight)?,
-                    None => merged.push((argument, weight)),
-                }
-            }
+            logarithms.insert(w, back(&gs, de)?, np, jp, c)?;
             continue;
         }
         // c*pi_1(Du/u) = (c/2)*D log(u/sigma(u)), u = w - gs, sigma(u) = -w - gs
@@ -1498,7 +2080,7 @@ fn integrate(
             rest.push(i.args()[0].clone());
         }
     }
-    let mut merged: Vec<(Basic, RationalFunction)> = Vec::new();
+    let mut logarithms: Logarithms = Logarithms::new();
     for j in 1..split.n {
         crate::timeout::check()?;
         if tower.g[j].is_zero() {
@@ -1511,15 +2093,11 @@ fn integrate(
                 rest.push(mul(&[split.components[j].clone(), power])?);
             }
             Some(Answer::Elementary(answer)) => {
-                elementary.push(answer_expr(&answer, &tower, j, &split.base, &mut merged)?);
+                elementary.push(answer_expr(&answer, &tower, j, &split.base, &mut logarithms)?);
             }
         }
     }
-    for (argument, weight) in &merged {
-        if !weight.is_zero() {
-            elementary.push(mul(&[back(weight, &tower.de)?, log(argument)?])?);
-        }
-    }
+    elementary.extend(logarithms.terms(&tower.de)?);
     let result: Basic = add(&elementary)?;
     if rest.is_empty() {
         // the isolated values of the parameters where the radicand loses
@@ -1699,7 +2277,7 @@ mod tests {
     }
 
     #[test]
-    fn roots_of_gaussian_numbers_and_of_unity() {
+    fn roots_of_gaussian_numbers() {
         let i: RationalFunction = RationalFunction::imaginary_unit();
         // sqrt(I) = (1 + I)/sqrt(2), sqrt(3 - 4*I) = 2 - I
         let root = constant_root(&i, 2).unwrap().unwrap();
@@ -1708,14 +2286,42 @@ mod tests {
         assert_eq!(constant_root(&c, 2).unwrap(), Some(rf(2).sub(&i).unwrap()));
         // |1 + I| is irrational
         assert_eq!(constant_root(&rf(1).add(&i).unwrap(), 2).unwrap(), None);
-        for n in [2usize, 3, 4, 6] {
-            let z = zeta(n).unwrap().unwrap();
-            for k in 1..n {
-                assert_ne!(z.pow(k as i64).unwrap(), rf(1));
-            }
-            assert_eq!(z.pow(n as i64).unwrap(), rf(1));
+    }
+
+    #[test]
+    fn mobius_function() {
+        let values: Vec<i64> = (1..=12).map(mobius).collect();
+        assert_eq!(values, vec![1, -1, -1, 0, -1, 1, -1, 0, 0, 1, -1, 0]);
+    }
+
+    #[test]
+    fn powers_modulo_a_polynomial() {
+        let t: Basic = crate::core::symbol::Symbol::new("t", &[]).0;
+        let m: TowerPoly = TowerPoly::from_list(&[rf(1), rf(0), rf(-2)], &t);
+        let p: TowerPoly = TowerPoly::from_list(&[rf(1), rf(1)], &t);
+        for n in 1..8 {
+            assert_eq!(power_modulo(&p, n, &m).unwrap(), p.pow(n).rem(&m).unwrap());
         }
-        assert!(zeta(5).unwrap().is_none());
+    }
+
+    #[test]
+    fn multiples_by_roots_of_unity() {
+        let t: Basic = crate::core::symbol::Symbol::new("t", &[]).0;
+        let v: TowerPoly = TowerPoly::from_list(&[rf(1), rf(0), rf(-2)], &t);
+        let beta: TowerPoly = TowerPoly::from_list(&[rf(1), rf(1)], &t);
+        let i: RationalFunction = RationalFunction::imaginary_unit();
+        let multiple =
+            |c: &RationalFunction, n: usize| root_of_unity_multiple(&beta.mul_ground(c), &beta, &v, n).unwrap();
+        assert!(multiple(&rf(-1), 2) && multiple(&i, 4));
+        assert!(!multiple(&rf(-1), 3) && !multiple(&rf(2), 2));
+    }
+
+    #[test]
+    fn factors_over_the_gaussian_rationals() {
+        let t: Basic = crate::core::symbol::Symbol::new("t", &[]).0;
+        let v: TowerPoly = TowerPoly::from_list(&[rf(1), rf(0), rf(1)], &t);
+        assert_eq!(irreducible_factors(&v, false).unwrap().unwrap().len(), 1);
+        assert_eq!(irreducible_factors(&v, true).unwrap().unwrap().len(), 2);
     }
 
     #[test]
@@ -1744,8 +2350,10 @@ mod tests {
     fn answers_of_the_python() {
         let cases: Vec<(&str, Option<(&str, &str)>)> = vec![
             ("sqrt(tan(x))", Some(("(sqrt(2)/4 - sqrt(2)*I/4)*log((sqrt(tan(x)) - sqrt(2)/2 - sqrt(2)*I/2)/(sqrt(tan(x)) + sqrt(2)/2 + sqrt(2)*I/2)) + (sqrt(2)/4 + sqrt(2)*I/4)*log((sqrt(tan(x)) - sqrt(2)/2 + sqrt(2)*I/2)/(sqrt(tan(x)) + sqrt(2)/2 - sqrt(2)*I/2))", "0"))),
-            ("(1 + exp(x))/((x + exp(x))*(x + exp(x) + 1)**(1/3))", Some(("(-1/2 - sqrt(3)*I/2)*log((-1/2 - sqrt(3)*I/2)*(x + exp(x) + 1)**(1/3) - 1) + (-1/2 + sqrt(3)*I/2)*log((-1/2 + sqrt(3)*I/2)*(x + exp(x) + 1)**(1/3) - 1) + log((x + exp(x) + 1)**(1/3) - 1)", "0"))),
-            ("(1 + exp(x))/((x + exp(x))*(x + exp(x) + 1)**(2/3))", Some(("(-1/2 + sqrt(3)*I/2)*log((-1/2 - sqrt(3)*I/2)*(x + exp(x) + 1)**(1/3) - 1) + (-1/2 - sqrt(3)*I/2)*log((-1/2 + sqrt(3)*I/2)*(x + exp(x) + 1)**(1/3) - 1) + log((x + exp(x) + 1)**(1/3) - 1)", "0"))),
+            ("(1 + exp(x))/((x + exp(x))*(x + exp(x) + 1)**(1/3))", Some(("log((x + exp(x) + 1)**(1/3) - 1) - log((x + exp(x) + 1)**(2/3) + (x + exp(x) + 1)**(1/3) + 1)/2 - sqrt(3)*atan(2*sqrt(3)*((x + exp(x) + 1)**(1/3)/2 + 1)/(3*(x + exp(x) + 1)**(1/3)))", "0"))),
+            ("(1 + exp(x))/((x + exp(x))*(x + exp(x) + 1)**(2/3))", Some(("log((x + exp(x) + 1)**(1/3) - 1) - log((x + exp(x) + 1)**(2/3) + (x + exp(x) + 1)**(1/3) + 1)/2 + sqrt(3)*atan(2*sqrt(3)*((x + exp(x) + 1)**(1/3)/2 + 1)/(3*(x + exp(x) + 1)**(1/3)))", "0"))),
+            ("exp(2*x)/sqrt(exp(4*x) + x*exp(x) + 1)", Some(("0", "Integral(exp(2*x)/sqrt(x*exp(x) + exp(4*x) + 1), x)"))),
+            ("(x*exp(x) + 1)**(1/5)", Some(("0", "Integral((x*exp(x) + 1)**(1/5), x)"))),
             ("sqrt(x*log(x)**2)", Some(("sqrt(x*log(x)**2)*(2*x**(3/2)*log(x)/3 - 4*x**(3/2)/9)/(sqrt(x)*log(x))", "0"))),
             ("(x*(exp(x) + 1)**3)**(1/3)", Some(("3*x*(x*(exp(x) + 1)**3)**(1/3)/(4*(exp(x) + 1))", "Integral((x*(exp(x) + 1)**3)**(1/3)*exp(x)/(exp(x) + 1), x)"))),
             ("-x*((exp(x) + 3)**2)**(1/4)", Some(("0", "Integral(-x*((exp(x) + 3)**2)**(1/4), x)"))),
