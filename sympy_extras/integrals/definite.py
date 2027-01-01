@@ -168,7 +168,7 @@ from sympy_extras.functions.special.polynomials import Hermite, Laguerre, Orthog
 from sympy_extras.functions.special.zeta_functions import PolyLog, Zeta, lerchphi, stieltjes
 from sympy_extras.polys.cad.indexedroot import IndexedRoot, real_root
 from sympy_extras.polys.cad.samplepoints import real_roots_of
-from sympy_extras.polys.complexrootof import real_roots
+from sympy_extras.polys.complexrootof import CRootOf, real_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots_linear, roots_quadratic
 from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list
@@ -9136,6 +9136,9 @@ class _Integrator:
         """The signed infinity the integral of ``f`` diverges to at ``end``
         by its leading term there, ``None`` for an integrable end or an
         undecided one."""
+        exact = _rational_pole_divergence(f, x, end, side)
+        if exact is not None:
+            return exact
         h = _fresh('h', positive=True)
         return self._leading_divergence(_subs(f, x, end + h if side == '+' else end - h), h)
 
@@ -10108,6 +10111,55 @@ def _singular_points(f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[list[Expr
     return _distinct([_real_odd_roots(p) for p in found])
 
 
+def _rational_pole_divergence(f: Expr, x: Symbol, end: Expr, side: str) -> Optional[Expr]:
+    """The signed infinity to which the integral of ``f``, a rational
+    function of ``x`` with rational coefficients, diverges at ``end`` from
+    the ``side`` ('+' or '-'), where ``end`` is a pole of it given as a
+    ``CRootOf`` or an ``IndexedRoot``; ``None`` for another integrand or
+    point. The series of ``f`` there does not see the zero ``M(end)`` of the
+    minimal polynomial ``M`` of ``end``, so the leading term was not found
+    and the divergent integral of ``1/(x**3 - 3*x + 1)`` over ``(0, 1)``
+    (a pole at a root of the casus irreducibilis) was not recognised
+    (sympy/sympy#32193 RT3). Exactly: with ``f = N/D`` in lowest terms and
+    ``D = M**m*R``, ``M`` not dividing ``R``, ``f`` is ``c*(x - end)**(-m)``
+    near ``end`` with ``c = N(end)/(M'(end)**m*R(end))``, a nonzero
+    algebraic number whose sign its value decides."""
+    if not isinstance(end, (IndexedRoot, CRootOf)) or side not in ('+', '-') or f.free_symbols != {x}:
+        return None
+    found = end.polynomial_root()
+    if found is None:
+        return None
+    minimal = found[0]
+    try:
+        numerator, denominator = cancel(f).as_numer_denom()
+        N, D = Poly(numerator, x), Poly(denominator, x)
+        M = Poly(minimal.as_expr().xreplace({minimal.gen: x}), x)
+        if N.domain not in ('ZZ', 'QQ') or D.domain not in ('ZZ', 'QQ') or M.degree() < 1:
+            return None
+        if not D.rem(M).is_zero:
+            return None
+        m = 0
+        while D.rem(M).is_zero:
+            D = D.quo(M)
+            m += 1
+        values: list[Expr] = []
+        for polynomial in (N, M.diff(x), D):
+            at = polynomial.eval(x, end)
+            if not isinstance(at, Expr):
+                return None
+            values.append(at)
+        c = values[0] / (values[1]**m * values[2])
+    except (BasePolynomialError, ValueError, TypeError, ZeroDivisionError):
+        return None
+    value = reliable_value(c, 15)
+    if value is None or value.is_extended_real is not True or value.is_zero is not False:
+        return None
+    positive = value.is_extended_positive is True
+    if side == '-' and m % 2:
+        positive = not positive
+    return oo if positive else -oo
+
+
 def _parametric_polynomial_zeros(u: Expr, x: Symbol) -> Optional[list[Expr]]:
     """The zeros of a polynomial ``u`` in ``x`` with parameters in its
     coefficients which can be real, on the whole line: by the formulas
@@ -10558,7 +10610,12 @@ def _lowest_term(p: Expr, h: Symbol) -> Optional[tuple[Expr, int]]:
 
 def _finite_at(f: Expr, x: Symbol, point: Expr) -> bool:
     """Whether ``f`` takes a finite value at ``point`` (no divergence to
-    look for there): the leading term is computed at the other points."""
+    look for there): the leading term is computed at the other points.
+    A pole at a root given as a ``CRootOf`` or an ``IndexedRoot`` is seen
+    exactly: the value there is the reciprocal of a hidden zero, which
+    evaluates to a large finite number (sympy/sympy#32193 RT3)."""
+    if _rational_pole_divergence(f, x, point, '+') is not None:
+        return False
     try:
         value = _subs(f, x, point)
     except (TypeError, ValueError, ZeroDivisionError):
