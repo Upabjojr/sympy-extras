@@ -243,10 +243,14 @@ def test_enclosed_limit(e: Expr, x0: Expr) -> None:
     assert rust_nested_gamma_functions(e, u) == enclosures.nested_gamma_functions(e, u)
 
 
-PARTS: list[Expr] = [u - log(u), log(u) - u, (2*u - exp(u))/u, log(log(u))/u, exp(-u)*u, atan(-u), (1 + 1/u)**2,
-                     sqrt(u)*log(u), sin(u), as_expr(Rational(3)), v]
+# (u*exp(-u) is a RecursionError in the Python for a u which is not known to be real, and so in the port)
+t = Symbol('t', positive=True)
+PARTS: list[tuple[Expr, Symbol]] = [
+    (e, u) for e in (u - log(u), log(u) - u, (2*u - exp(u))/u, log(log(u))/u, exp(-u)*u, atan(-u), (1 + 1/u)**2,
+                     sqrt(u)*log(u), sin(u), as_expr(Rational(3)), v)]
+PARTS += [(e, t) for e in (exp(-t)*t, log(t)/t, t - exp(log(t)**2), t**2*exp(-t) + log(1 + 1/t), (t - t**2)/t**3)]
 
 
-@pytest.mark.parametrize('e', PARTS, ids=_ids)
-def test_limit_by_parts(e: Expr) -> None:
-    _agree(lambda: rust_limit_by_parts(e, u), lambda: enclosures.limit_by_parts(e, u))
+@pytest.mark.parametrize('e,unknown', PARTS, ids=_ids)
+def test_limit_by_parts(e: Expr, unknown: Symbol) -> None:
+    _agree(lambda: rust_limit_by_parts(e, unknown), lambda: enclosures.limit_by_parts(e, unknown))

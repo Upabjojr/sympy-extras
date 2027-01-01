@@ -38,7 +38,7 @@
 // the nodes are immutable: their cached facts do not change the order
 #![allow(clippy::mutable_key_type)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use crate::core::add::{add, sub};
@@ -210,6 +210,35 @@ impl Drop for Cleared {
     }
 }
 
+/// The most calls of [`limit_by_parts`] inside one another: the sign of a part is
+/// asked for by its limit again, without end for some expressions in a variable not
+/// known to be real (`x*exp(-x)`, where the Python's stack ends with a
+/// `RecursionError`); here the stack would overflow.
+const MAX_NESTED: usize = 150;
+
+thread_local! {
+    static NESTED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// One more call of [`limit_by_parts`], until it is dropped.
+struct Nested;
+
+impl Nested {
+    fn enter() -> PolyResult<Nested> {
+        if NESTED.with(Cell::get) >= MAX_NESTED {
+            return Err(PolyError::Recursion("maximum recursion depth exceeded".to_string()));
+        }
+        NESTED.with(|n| n.set(n.get() + 1));
+        Ok(Nested)
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        NESTED.with(|n| n.set(n.get() - 1));
+    }
+}
+
 /// The limit of `e` at `oo` from the limits of its parts where they combine
 /// without an indeterminate form (sums without `oo - oo`, products without
 /// `0*oo`, `exp`, `log` and `atan` of a limit, powers with a constant exponent),
@@ -229,6 +258,7 @@ pub fn limit_by_parts(e: &Basic, x: &Basic, depth: usize) -> Found {
     if let Some(found) = FOUND.with(|found| found.borrow().get(&key).cloned()) {
         return Ok(found);
     }
+    let _nested: Nested = Nested::enter()?;
     let mut found: Option<Basic> = by_parts(e, x, depth)?;
     if found.is_none() {
         found = full_limit(e, x)?;
