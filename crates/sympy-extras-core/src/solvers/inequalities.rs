@@ -336,10 +336,20 @@ pub(super) fn unsolved(e: &PolyError) -> bool {
 /// [`crate::assumptions::solve::solve`], `None` for an error which says that it
 /// is not solved ([`unsolved`]).
 pub(super) fn solution_set(formula: &Basic, v: &Basic, domain: &Basic) -> PolyResult<Option<Basic>> {
+    solution_set_given(formula, v, &[], domain)
+}
+
+/// [`solution_set`] under assumptions.
+pub(super) fn solution_set_given(
+    formula: &Basic,
+    v: &Basic,
+    assumptions: &[Basic],
+    domain: &Basic,
+) -> PolyResult<Option<Basic>> {
     match crate::assumptions::solve::solve(
         std::slice::from_ref(formula),
         Some(std::slice::from_ref(v)),
-        &[],
+        assumptions,
         Some(domain),
         false,
     ) {
@@ -359,10 +369,14 @@ pub(super) fn has_condition_set(s: &Basic) -> bool {
 /// leaves unsolved, or solves inexactly: a rounding function of the unknown
 /// (`floor`, `ceiling`, `frac`, `Mod`), a power whose base and exponent both hold
 /// it or two powers with different constant bases and the unknown in their
-/// exponents, two logarithms of it or more (`unsolved_by_solve`).
-pub fn unsolved_by_solve(formula: &Basic, x: &Basic) -> bool {
-    if !formula.free_symbols().iter().eq([x]) {
-        return false;
+/// exponents, two logarithms of it or more, a conjunction of a periodic relation
+/// with one which is not (`(x < 0) & (cos(x) >= 0)`, which the methods of `solve`
+/// spent seconds on before leaving it as a `ConditionSet`)
+/// (`unsolved_by_solve`).
+pub fn unsolved_by_solve(formula: &Basic, x: &Basic) -> PolyResult<bool> {
+    let free: BTreeSet<Basic> = formula.free_symbols();
+    if !free.contains(x) {
+        return Ok(false);
     }
     let with_x = |kind: &dyn Fn(&Basic) -> bool| -> Vec<Basic> {
         let mut found: Vec<Basic> = formula.atoms(Some(kind));
@@ -370,7 +384,11 @@ pub fn unsolved_by_solve(formula: &Basic, x: &Basic) -> bool {
         found
     };
     if !with_x(&super::inequalities_floor::is_rounding).is_empty() {
-        return true;
+        // (with real parameters too: floor(x) > a is x >= floor(a) + 1)
+        return Ok(free.iter().all(|s| s == x || is(s, Predicate::real) == Some(true)));
+    }
+    if free.len() != 1 {
+        return Ok(false);
     }
     let bases: BTreeSet<Basic> = with_x(&|e: &Basic| e.is_pow())
         .iter()
@@ -378,26 +396,70 @@ pub fn unsolved_by_solve(formula: &Basic, x: &Basic) -> bool {
         .map(|p| p.args()[0].clone())
         .collect();
     if bases.len() > 1 || bases.iter().any(|b| b.has(x)) {
-        return true;
+        return Ok(true);
     }
-    with_x(&|e: &Basic| e.is_function(Function::Log)).len() > 1
+    if with_x(&|e: &Basic| e.is_function(Function::Log)).len() > 1 {
+        return Ok(true);
+    }
+    if matches!(formula.head(), Head::And) {
+        // (inequalities: the ImageSets of periodic equations are solve's own)
+        let mut kinds: BTreeSet<bool> = BTreeSet::new();
+        let mut periodic_equation: bool = false;
+        for a in formula.args() {
+            let Head::Relational(op) = a.head() else { continue };
+            let periodic: bool = periodic_relation(a, x)?;
+            kinds.insert(periodic);
+            periodic_equation |= periodic && matches!(op, RelOp::Eq | RelOp::Ne);
+        }
+        return Ok(kinds.len() == 2 && !periodic_equation);
+    }
+    Ok(false)
+}
+
+/// Whether `lhs - rhs` has a positive finite constant period in `x`
+/// ([`crate::calculus::util::periodicity`]) (`_periodic_relation`).
+fn periodic_relation(relation: &Basic, x: &Basic) -> PolyResult<bool> {
+    let difference: Basic = crate::core::add::sub(&relation.args()[0], &relation.args()[1])?;
+    if !difference.has(x) {
+        return Ok(false);
+    }
+    let period: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+        crate::calculus::util::periodicity(&difference, x, false)
+    })?
+    .flatten();
+    Ok(period.is_some_and(|period| {
+        period.free_symbols().is_empty()
+            && is(&period, Predicate::positive) == Some(true)
+            && is(&period, Predicate::finite) == Some(true)
+    }))
 }
 
 /// The real solutions of a formula in one real unknown and no parameter by the
 /// methods of the `inequalities_*` modules: rounding functions by the cells of
-/// their jumps ([`super::inequalities_floor::solve_floor_relations`]), `Max` and
-/// `Min` case by case ([`super::inequalities_cases::solve_by_cases_of_extrema`]),
+/// their jumps ([`super::inequalities_floor::solve_floor_relations`], which also
+/// solves one rounding function of `x` in a relation with real parameters,
+/// `floor(x) > a`), `Max` and `Min` case by case ([`super::inequalities_cases::solve_by_cases_of_extrema`]),
 /// products of positive powers by their logarithms and sums of logarithms by the
 /// logarithm of a product ([`super::inequalities_logarithmic`]), sides constant
 /// on each interval of their domain
-/// ([`super::inequalities_cases::solve_by_constant_pieces`]). `None` when none of
+/// ([`super::inequalities_cases::solve_by_constant_pieces`]), conjunctions conjunct
+/// by conjunct, the periodic conjuncts over the region of the others
+/// ([`super::inequalities_cases::solve_by_conjuncts`]), disjunctions disjunct by
+/// disjunct ([`super::inequalities_cases::solve_by_disjuncts`]). `None` when none of
 /// them applies or solves it (`solve_unsolved_univariate`).
 pub fn solve_unsolved_univariate(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
-    use super::inequalities_cases::{solve_by_cases_of_extrema, solve_by_constant_pieces};
+    use super::inequalities_cases::{
+        solve_by_cases_of_extrema, solve_by_conjuncts, solve_by_constant_pieces, solve_by_disjuncts,
+    };
     use super::inequalities_floor::solve_floor_relations;
     use super::inequalities_logarithmic::{solve_by_combined_logarithms, solve_by_logarithms};
-    if !formula.free_symbols().iter().eq([x]) {
+    let free: BTreeSet<Basic> = formula.free_symbols();
+    if !free.contains(x) {
         return Ok(None);
+    }
+    if free.len() != 1 {
+        // (real parameters: one rounding function of x in a relation, floor(x) > a, frac(x) < a)
+        return solve_floor_relations(formula, x);
     }
     for method in [
         solve_floor_relations,
@@ -405,6 +467,8 @@ pub fn solve_unsolved_univariate(formula: &Basic, x: &Basic) -> PolyResult<Optio
         solve_by_logarithms,
         solve_by_combined_logarithms,
         solve_by_constant_pieces,
+        solve_by_conjuncts,
+        solve_by_disjuncts,
     ] {
         let found: Option<Basic> = method(formula, x)?;
         if found.is_some() {
@@ -445,7 +509,7 @@ pub fn inequality_set(formula: &Basic, x: &Basic, domain: Option<&Basic>) -> R {
     let renamed: Basic =
         crate::core::function::xreplace_evaluated(formula, &HashMap::from([(x.clone(), real.clone())]))?;
     let back: HashMap<Basic, Basic> = HashMap::from([(real.clone(), x.clone())]);
-    if over_reals && unsolved_by_solve(&renamed, &real) {
+    if over_reals && unsolved_by_solve(&renamed, &real)? {
         if let Some(found) = solve_unsolved_univariate(&renamed, &real)? {
             return Ok(found.xreplace(&back));
         }
@@ -512,7 +576,8 @@ fn subsets(s: &Basic) -> Vec<Basic> {
 /// for several the cylindrical description of
 /// [`crate::assumptions::solve::solve`] (the first unknown bounded by numbers, the
 /// next ones by functions of those before). The unknowns are the free symbols when
-/// none are given. `NotImplemented` when the system is not solved
+/// none are given; one unknown may be given as a bare symbol in the Python, a slice
+/// of one here. `NotImplemented` when the system is not solved
 /// (`reduce_inequalities`).
 pub fn reduce_inequalities(statements: &[Basic], symbols: &[Basic]) -> R {
     let formula: Basic = crate::core::logic::and_(statements);

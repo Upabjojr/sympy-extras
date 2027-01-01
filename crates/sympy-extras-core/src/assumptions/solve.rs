@@ -2207,7 +2207,7 @@ fn univariate(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&Basic>)
                 .cloned(),
         );
         let on_x: Basic = and_(&parts);
-        if unsolved_by_solve(&on_x, x) {
+        if unsolved_by_solve(&on_x, x)? {
             if let Some(found) = solve_unsolved_univariate(&on_x, x)? {
                 return Ok(found);
             }

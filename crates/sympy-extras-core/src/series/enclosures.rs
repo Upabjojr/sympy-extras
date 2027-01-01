@@ -6,23 +6,23 @@
 //! variable (`digamma(log(gamma(log(gamma(x)))))`) the nested series took
 //! minutes, or did not finish. Here every gamma function, logarithm of a gamma
 //! function, digamma function and harmonic number of an argument `u` which
-//! tends to `+oo` is replaced by elementary bounds which hold for every real `u
-//! > 0`:
+//! tends to `+oo` is replaced by elementary bounds which hold for every real
+//! `u > 0`:
 //!
 //! ```text
 //! S(u) < log(gamma(u)) < S(u) + 1/(12*u),     S(u) = (u - 1/2)*log(u) - u + log(2*pi)/2,
 //! log(u) - 1/(2*u) - 1/(12*u**2) < psi(u) < log(u) - 1/(2*u)
 //! ```
 //!
-//! (DLMF 5.6.1, and 5.9.13 with `0 < 1/(e**t - 1) - 1/t + 1/2 < t/12` for `t >
-//! 0`; `harmonic(u) = psi(u + 1) + EulerGamma`), and, from these and `1 + y <=
-//! exp(y) <= 1 + y + y**2` for `|y| <= 1`, `u - 1/2 - 1/(12*u) < exp(psi(u)) < u
-//! - 1/2 + 1/(4*u)` for `u >= 1` (`exp(psi(u))` within `u*exp(-1/(2*u))` and
+//! (DLMF 5.6.1, and 5.9.13 with `0 < 1/(e**t - 1) - 1/t + 1/2 < t/12` for
+//! `t > 0`; `harmonic(u) = psi(u + 1) + EulerGamma`), and, from these and `1 + y <=
+//! exp(y) <= 1 + y + y**2` for `|y| <= 1`,
+//! `u - 1/2 - 1/(12*u) < exp(psi(u)) < u - 1/2 + 1/(4*u)` for `u >= 1` (`exp(psi(u))` within `u*exp(-1/(2*u))` and
 //! `u*exp(-1/(2*u) - 1/(12*u**2))` would leave the quotient below to Gruntz's
 //! algorithm, which takes minutes on the exponential of it). The bounds go up
 //! through the expression by monotony: sums, products and powers of terms of
-//! known signs, `exp`, `log`, `atan` and the functions above (increasing for `u
-//! > 3/2`), each subexpression enclosed as `lo(x) <= f(x) <= hi(x)` for `x`
+//! known signs, `exp`, `log`, `atan` and the functions above (increasing for
+//! `u > 3/2`), each subexpression enclosed as `lo(x) <= f(x) <= hi(x)` for `x`
 //! large enough with elementary `lo` and `hi` (equal for a subexpression without
 //! such a function). When the limits of `lo` and `hi` are the same, the
 //! expression has that limit (squeezed between them); otherwise nothing is
