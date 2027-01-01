@@ -6,7 +6,13 @@
 //! them; with parameters, the roots of an equation, linear inequalities
 //! and even binomials; transcendental relations by
 //! [`super::transcendental`]; the inverse images of the periodic functions
-//! over the complex numbers. A `ConditionSet` when it is not solved.
+//! over the complex numbers; an equation rational in trigonometric and
+//! hyperbolic functions of linear arguments written with exponentials
+//! (SymPy's `_solve_trig1`), a sum of logarithms of rational functions (the
+//! roots of their product at which the principal logarithms add up to the
+//! right side). A root which `solve_equation` gives under a condition on the
+//! parameters is the `ConditionSet` of that root under its condition. A
+//! `ConditionSet` of the relation when it is not solved.
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
@@ -91,6 +97,22 @@ fn put(e: &Basic, old: &Basic, new: &Basic) -> R {
 fn cancel(e: &Basic) -> R {
     crate::polys::polytools::cancel(e, &[])
 }
+// WAVE29: owned by solve (solvers/transcendental.rs)
+/// Whether the relation has a trigonometric or hyperbolic function of an
+/// argument which is not real for a real `x`
+/// (`transcendental._complex_argument`).
+fn complex_argument(_relation: &Basic, _x: &Basic) -> PolyResult<bool> {
+    Ok(false)
+}
+
+// WAVE29: owned by solve (solvers/transcendental.rs)
+/// `f = 0` over the complex numbers, rational in trigonometric and hyperbolic
+/// functions and exponentials of linear arguments, or `c*exp(u) + a*x + b`
+/// (`transcendental.solve_complex_exponential`).
+fn solve_complex_exponential(_f: &Basic, _x: &Basic) -> PolyResult<Option<Basic>> {
+    Ok(None)
+}
+
 fn finite_or_empty(elements: &[Basic]) -> Basic {
     if elements.is_empty() {
         empty_set()
@@ -976,6 +998,16 @@ fn solve_real(relation: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<B
         }
         return union(&parts).map(Some);
     }
+    if op == RelOp::Eq && complex_argument(relation, x)? {
+        // (a trigonometric or hyperbolic function of an argument which is not real for a real x: the real members of
+        // the complex solutions, else the solutions of the real and imaginary parts together, sympy/sympy#32176 SS3)
+        if let Some(complex_solutions) = solve_complex(&f, x, false)? {
+            let members: Option<Basic> = real_members(&complex_solutions, &f, x)?;
+            if members.is_some() {
+                return Ok(members);
+            }
+        }
+    }
     let solver = |formula: &Basic, v: &Basic| formula_solver(formula, v);
     let found: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
         super::transcendental::solve_transcendental(relation, x, Some(&solver), None, true)
@@ -1568,6 +1600,32 @@ fn real_identity(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
 
 // -- the complex equations
 
+/// The branches of `g(u) = g(c)`, `g(c)` a number which is defined (`r`): `u` is
+/// `c` or its mirror image, up to the period, whatever the principal value of
+/// the inverse at `g(c)` (`tan(x + I) = tan(1 + I)` gave `n*pi - I + atan(tan(1 +
+/// I))`, whose real members were not found, sympy/sympy#32176 SS3); `None` for
+/// another right side (the first case of `_complex_branches`).
+fn mirrored_branches(f: Function, r: &Basic) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+    use crate::functions::elementary::{hyperbolic, trigonometric};
+    if !r.is_function(f) || !crate::core::assumptions::is_number(r) || !yes(&r.args()[0], Predicate::finite) {
+        return Ok(None);
+    }
+    let c: Basic = r.args()[0].clone();
+    let pi: Basic = Basic::pi();
+    let pi_i: Basic = mul2(&pi, &Basic::imaginary_unit())?;
+    let (two_pi, two_pi_i): (Basic, Basic) = (mul2(&int(2), &pi)?, mul2(&int(2), &pi_i)?);
+    Ok(Some(match f {
+        Function::Exp => vec![(c, two_pi_i)],
+        Function::Sin => vec![(c.clone(), two_pi.clone()), (sub(&pi, &c)?, two_pi)],
+        Function::Cos => vec![(c.clone(), two_pi.clone()), (neg(&c)?, two_pi)],
+        Function::Tan if pole_truth(&trigonometric::cos(&c)?)? == Some(false) => vec![(c, pi)],
+        Function::Sinh => vec![(c.clone(), two_pi_i.clone()), (sub(&pi_i, &c)?, two_pi_i)],
+        Function::Cosh => vec![(c.clone(), two_pi_i.clone()), (neg(&c)?, two_pi_i)],
+        Function::Tanh if pole_truth(&hyperbolic::cosh(&c)?)? == Some(false) => vec![(c, pi_i)],
+        _ => return Ok(None),
+    }))
+}
+
 fn complex_branches(g: &Basic, r: &Basic) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
     use crate::functions::elementary::{inverse as h, inverse as t};
     let pi: Basic = Basic::pi();
@@ -1575,6 +1633,9 @@ fn complex_branches(g: &Basic, r: &Basic) -> PolyResult<Option<Vec<(Basic, Basic
     let two_pi: Basic = mul2(&crate::core::basic::Basic::int(2), &pi)?;
     let two_pi_i: Basic = mul2(&two_pi, &i)?;
     let Head::Function(f) = g.head() else { return Ok(None) };
+    if let Some(mirrored) = mirrored_branches(*f, r)? {
+        return Ok(Some(mirrored));
+    }
     Ok(match f {
         Function::Exp => {
             if *r == Basic::zero() {
@@ -2196,9 +2257,16 @@ fn periodic_real(f: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<Basic
 /// (`_lambert`, not SymPy's, which leaves a `ConditionSet`): with
 /// `t = c*x + c*b/a` it is `t*exp(t) = z`, `z = -(c*e/a)*exp(c*b/a - d)`,
 /// so that `x = (W_n(z) - c*b/a)/c` for the integers `n`. The exponentials
-/// of the terms may differ by factors free of `x`.
-#[allow(clippy::mutable_key_type)]
+/// of the terms may differ by factors free of `x`. An equation `a*x + b +
+/// B*exp(c*x + d) = 0` is this one times `exp(-c*x)`, which does not vanish.
 fn lambert(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    lambert_at(f, x, 0)
+}
+
+/// [`lambert`], with `depth` 1 for an equation already divided by its
+/// exponential.
+#[allow(clippy::mutable_key_type)]
+fn lambert_at(f: &Basic, x: &Basic, depth: usize) -> PolyResult<Option<Basic>> {
     use crate::core::add::sub;
     use crate::core::function::expand_default as expand;
     use crate::core::mul::{div, mul, neg};
@@ -2237,6 +2305,13 @@ fn lambert(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     let e: Basic = crate::core::subs::subs(&g, &t, &zero)?;
     let slope: Basic = expand(&sub(&g, &e)?)?;
     let linear: Basic = cancel(&div(&slope, &t)?, &[])?;
+    if e.has(x) && !linear.has(x) && !linear.has(&t) && linear != zero && depth == 0 {
+        // g = (a*x + b) + B*t: divided by the exponential, which does not vanish, it is (a*x + b)*exp(-c*x) + B
+        // (x + exp(x) = 2 was left unsolved over the complex numbers; its solutions are 2 - W_n(exp(2)))
+        let inverse: Basic = exp(&neg(&mul(&[c.clone(), x.clone()])?)?)?;
+        let divided: Basic = expand(&mul(&[e, inverse])?)?;
+        return lambert_at(&crate::core::add::add(&[divided, linear])?, x, 1);
+    }
     if e.has(x) || e == zero || linear.has(&t) || expand(&sub(&mul(&[linear.clone(), t.clone()])?, &slope)?)? != zero {
         return Ok(None);
     }
@@ -2476,6 +2551,68 @@ fn exponential_polynomial(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     }))
 }
 
+// PORTED FROM SYMPY: sympy/solvers/solveset.py:_solve_trig1
+/// `f = 0` over the complex numbers for `f` rational in trigonometric and
+/// hyperbolic functions of arguments linear in `x` (and in exponentials): each
+/// function written with exponentials (`sin(u) = -I*(exp(I*u) - exp(-I*u))/2`,
+/// `tanh(u) = (exp(u) - exp(-u))/(exp(u) + exp(-u))`) and the equation solved by
+/// [`exponential_polynomial`] (SymPy's `_solve_trig1`): `sin(x) = cos(x)` has
+/// the solutions `pi/4 + 2*pi*n` and `-3*pi/4 + 2*pi*n`. The poles of the
+/// functions (`tan`, `sec`, ...) are roots of the denominator in the
+/// exponentials, which are no solutions. `None` when `x` occurs elsewhere, in an
+/// argument which is not linear, or the slopes of the arguments are not
+/// rational multiples of one another (`_in_exponentials`).
+#[allow(clippy::mutable_key_type)]
+fn in_exponentials(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::function::xreplace_evaluated;
+    use std::collections::HashMap;
+    let trigonometric = |e: &Basic| {
+        matches!(
+            e.head(),
+            Head::Function(
+                Function::Sin
+                    | Function::Cos
+                    | Function::Tan
+                    | Function::Cot
+                    | Function::Sec
+                    | Function::Csc
+                    | Function::Sinh
+                    | Function::Cosh
+                    | Function::Tanh
+                    | Function::Coth
+                    | Function::Sech
+                    | Function::Csch
+            )
+        )
+    };
+    let mut atoms: Vec<Basic> = f.atoms(Some(&trigonometric));
+    atoms.retain(|a| a.has(x));
+    if atoms.is_empty() {
+        return Ok(None);
+    }
+    let t: Basic = crate::core::symbol::Dummy::new("t", &[]).0;
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for a in atoms {
+        let [argument] = a.args() else { return Ok(None) };
+        if crate::core::function::derivative(argument, x)?.has(x) {
+            return Ok(None);
+        }
+        let of_t: Basic = crate::core::function::rebuild_evaluated(&a, vec![t.clone()])?;
+        let alone: Basic = crate::core::rewriting::rewrite(
+            &of_t,
+            &[],
+            "exp",
+            &crate::core::rewriting::RewriteHints::default(),
+        )?;
+        if alone.preorder().iter().any(trigonometric) {
+            return Ok(None);
+        }
+        let written: Basic = xreplace_evaluated(&alone, &HashMap::from([(t.clone(), argument.clone())]))?;
+        rule.insert(a, written);
+    }
+    exponential_polynomial(&xreplace_evaluated(f, &rule)?, x)
+}
+
 /// `log(u(x)) = r` with `r` free of `x`: `u(x) = exp(r)` where
 /// `-pi < im(r) <= pi` (the range of the principal logarithm), no solution
 /// elsewhere; the condition is kept on the solutions when it is not decided
@@ -2511,6 +2648,66 @@ fn logarithmic(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         condition_set(x, &crate::core::logic::and_(&open), &solved)?
     };
     Ok(Some(with_vanishing_divisors(f, x, &divisors, found, &complexes())?))
+}
+
+/// The complex solutions of `c_1 log(u_1) + ... + c_n log(u_n) + r = 0` with
+/// integers `c_i`, rational functions `u_i` of `x` and a number `r`, the
+/// logarithms principal: a solution is a root of `u_1**c_1 ... u_n**c_n =
+/// exp(-r)`, at which the left side is `2*I*pi*k` for an integer `k`, and it is
+/// one exactly when `k = 0`, which its reliable value decides (the values are
+/// `2*pi` apart). `log(x) + log(5/2 - x) = 0` has the roots `1/2` and `2`;
+/// `log(x) = log(2*x - 1)` the root `1`. `None` when a value is not decided or
+/// the equation is not of this kind (`_complex_logarithm_sum`).
+fn complex_logarithm_sum(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::expr::{as_independent, polynomial_like, terms_of, PolynomialKind};
+    if !f.free_symbols().iter().eq([x]) {
+        return Ok(None);
+    }
+    let mut product: Basic = Basic::one();
+    let mut rest: Basic = Basic::zero();
+    let mut logarithms: usize = 0;
+    for term in terms_of(f) {
+        if !term.has(x) {
+            rest = add2(&rest, &term)?;
+            continue;
+        }
+        let (coefficient, logarithm) = as_independent(&term, x, false)?;
+        if !logarithm.is_function(Function::Log) || !coefficient.is_integer_value() {
+            return Ok(None);
+        }
+        let u: &Basic = &logarithm.args()[0];
+        if polynomial_like(u, std::slice::from_ref(x), PolynomialKind::Rational) != Some(true) {
+            return Ok(None);
+        }
+        product = mul2(&product, &crate::core::power::pow(u, &coefficient)?)?;
+        logarithms += 1;
+    }
+    if logarithms < 2 {
+        return Ok(None);
+    }
+    let value: Basic = crate::functions::elementary::exponential::exp(&neg(&rest)?)?;
+    let (numerator, denominator) = fraction(&sub(&product, &value)?)?;
+    let Some(solved) = solve_complex(&numerator, x, false)? else {
+        return Ok(None);
+    };
+    let Some(elements) = finite_elements(&solved) else {
+        return Ok(None);
+    };
+    let digits: usize = crate::settings::settings().precision.max(15);
+    let mut kept: Vec<Basic> = Vec::new();
+    for v in elements {
+        if pole_truth(&crate::core::subs::subs(&denominator, x, &v)?)? != Some(false) {
+            return Ok(None);
+        }
+        let at: Basic = crate::core::subs::subs(f, x, &v)?;
+        let Some((_, imaginary)) = crate::numeric::reliable_complex(&at, digits, &[]) else {
+            return Ok(None);
+        };
+        if imaginary.abs() < std::f64::consts::PI {
+            kept.push(v);
+        }
+    }
+    Ok(Some(finite_or_empty(&kept)))
 }
 
 /// `k*exp(s*x + d)`, a product of exponentials and of powers `b**(c*x + e)`.
@@ -2786,6 +2983,9 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
     if let Some(p) = periodic(f, x, !generic_only)? {
         return Ok(Some(p));
     }
+    if let Some(found) = in_exponentials(f, x)? {
+        return Ok(Some(found));
+    }
     if let Some(found) = exponential_polynomial(f, x)? {
         return Ok(Some(found));
     }
@@ -2795,6 +2995,9 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
         }
     }
     if let Some(found) = logarithmic(f, x)? {
+        return Ok(Some(found));
+    }
+    if let Some(found) = complex_logarithm_sum(f, x)? {
         return Ok(Some(found));
     }
     // (a denominator which is a product of exponentials does not vanish:
@@ -2819,25 +3022,51 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
                 solve_equation_with(f, x, true, false)
             })?
             .flatten();
-        // (a root under a condition on the parameters: unsolved)
-        let Some(candidates) = candidates.filter(|c| !c.iter().any(is_case)) else {
+        let Some(candidates) = candidates else {
             return Ok(None);
         };
         let mut kept: Vec<Basic> = Vec::new();
+        let mut conditional: Vec<Basic> = Vec::new();
         for v in candidates {
+            if is_case(&v) {
+                // a root under its exact condition on the parameters (solve_equation's cases): a**2 where a = 0 or
+                // -pi/2 < arg(a) <= pi/2 for sqrt(x) = a, which was left unsolved
+                let Some((root, condition)) = conditional_root(&v) else {
+                    return Ok(None);
+                };
+                conditional.push(condition_set(x, &condition, &finite_set(&[root]))?);
+                continue;
+            }
             match checksol(f, x, &v)? {
                 Some(false) => continue,
                 None => return Ok(None),
                 Some(true) => kept.push(v),
             }
         }
-        return Ok(Some(if kept.is_empty() {
-            empty_set()
-        } else {
-            finite_set(&kept)
-        }));
+        let mut parts: Vec<Basic> = vec![finite_or_empty(&kept)];
+        parts.extend(conditional);
+        return union(&parts).map(Some);
     }
-    Ok(None)
+    // rational in trigonometric and hyperbolic functions and exponentials of linear arguments, through t = exp(s*x), and
+    // c*exp(u) + a*x + b by every branch of Lambert's function (solvers round, task TE: sin(x) = cos(x), sin(x)**2 =
+    // -1, exp(x) = x + 2)
+    solve_complex_exponential(f, x)
+}
+
+/// The root and its condition of `Piecewise((root, condition), (nan, True))`,
+/// the form of the roots of [`super::solvers::solve_equation_with`] which hold
+/// for some values of the parameters only; `None` for another form
+/// (`_conditional_root`).
+fn conditional_root(v: &Basic) -> Option<(Basic, Basic)> {
+    let [first, last] = v.args() else { return None };
+    let (root, condition): (&Basic, &Basic) = (&first.args()[0], &first.args()[1]);
+    if !matches!(last.args()[0].head(), Head::NaN) || !is_true(&last.args()[1]) {
+        return None;
+    }
+    if is_case(root) || root.has(&Basic::nan()) {
+        return None;
+    }
+    Some((root.clone(), condition.clone()))
 }
 
 /// The largest modulus (times the denominators) of
@@ -2973,6 +3202,14 @@ fn solve_modular_exponential(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> 
 ///
 /// A bare expression is the equation `expr = 0`, as in SymPy: a number is an
 /// equation without the unknown (`0` gives the domain, `1` the empty set).
+///
+/// A zero of a numerator at a zero of the denominator is no solution (`0/0` is
+/// undefined), and over the reals a periodic function of an argument which is
+/// not real is solved over the complex numbers or by its real and imaginary
+/// parts; `g(u) = g(c)` over the complex numbers is solved by `c` and its
+/// mirror images (sympy/sympy#32176 SS2, SS3): `cos(x + I) = cos(I)` over the
+/// reals is `2*pi*k`, `tan(x + I) = tan(1 + I)` over the complex numbers `1 +
+/// pi*n`.
 pub fn solveset(relation: &Basic, x: &Basic, domain: &Basic) -> R {
     let _evaluating = crate::core::parameters::evaluating();
     solveset_with(relation, x, domain, false)

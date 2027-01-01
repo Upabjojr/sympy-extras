@@ -654,7 +654,7 @@ impl Region<'_> {
         const NONPOSITIVE: &[i32] = &[-1, 0];
         for node in expr.preorder() {
             if node.is_symbol()
-                || node.is_number_node()
+                || node.is_number_class()
                 || node.is_add()
                 || node.is_mul()
                 || matches!(node.head(), Head::Pi | Head::Exp1)
