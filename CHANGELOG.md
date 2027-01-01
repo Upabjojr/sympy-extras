@@ -8,6 +8,39 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (gaps round, task RT)
+
+- `risch_integrate` integrates radicals over a transcendental tower
+  (`(x*exp(x) + 1)**(1/5)`, `(x + log(x))**(1/7)`, ...) whose logarithms
+  need roots of unity of any order, not only 2, 3, 4 and 6: the units are
+  found on one branch and the roots of unity never enter the field of the
+  computation. The logarithms of the conjugates of a unit are written in
+  pairs as logarithms of real quadratics and arc tangents (cosines and
+  sines of `2*pi*k/N`), for cube, fourth and sixth roots too, which were
+  complex logarithms before. `d/dx log((x*exp(x) + 1)**(1/5) - 1)` raised
+  `NotImplementedError`; `(x*exp(x) + 1)**(1/5)` is now proved
+  nonelementary.
+- A curve of positive genus over `QQ(x)` whose radicand is of degree one
+  in `x` (or in a lower monomial of the tower): the units above the
+  special places and infinity are the factors of the fibres of the pencil
+  `f_0 + c*f_1` which are `N`-th powers (a theorem in
+  `integrals/risch/radical_tower.py`), so that
+  `exp(2*x)/sqrt(exp(4*x) + x*exp(x) + 1)` and
+  `log(x)/(x*sqrt(log(x)**4 + x*log(x) + 1))` are proved nonelementary
+  (they raised `NotImplementedError`), and the units of such fibres give
+  antiderivatives the truncations of the expansions missed.
+- Places with the same residue that need one unit each
+  (`log(w**2 - 1) = log(w - 1) + log(w + 1)`, `log(w**2 + 1)` with `w -
+  I` and `w + I`) get a unit per irreducible factor of their polynomial,
+  over `QQ` and then over `QQ(I)`: `d/dx log((x*log(x) + 2)**(2/5) - 1)`
+  was refused.
+- The test of the units above the special places is first made on a
+  specialisation of the lower generators (`_surely_not_S_unit`), and the
+  Hensel lifts and the norms of the residues are computed modulo the
+  polynomial of the places: `exp(x)/(exp(5*x) + x*exp(2*x) + 1)**(1/5)` is
+  decided in 0.4 s instead of 36 s, `d/dx log((x*exp(x) + exp(2*x) -
+  1)**(4/5) - 1)` in 6 s instead of more than 120 s.
+
 ### Fixed (SymPy #32180, group A)
 
 - `trigsimp`, `simplify`, `fu`, `exptrigsimp` and the `TR` rules applied
