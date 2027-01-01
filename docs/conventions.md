@@ -7707,6 +7707,67 @@ ported) is not done, because its factors depend on the rounding
 
 ```
 
+### Cases of `apart`
+
+`apart` with parameters is generic, as SymPy's and Mathematica's `Apart`:
+the decomposition of `1/((x - a)*(x - 1))` divides by `a - 1`, and the
+full decomposition of `1/(x**2 + a)` by `a`, where two roots of the
+denominator meet. It stays so by default, because the integrators, the
+sums and the series decompose their rational functions with it and work
+term by term (as `limit`, whose cases are asked for with `cases=True`
+too). With `cases=True` the isolated real values of the parameters where
+the generic form is undefined get cases of their own before it, each the
+decomposition at the value (with the cases of the parameters left), as
+the special values of the integrals
+(`sympy_extras._special_values.with_special_values`, within its budget).
+A value where the generic form is defined needs no case: it is an identity
+of rational functions in the parameters, so its value there is that of the
+fraction. The exception is a `RootSum` whose polynomial loses its degree
+(the leading coefficient of the denominator vanishes): the sum over its
+roots is defined there and misses the roots gone to infinity, so those
+values get cases as well (`1/(a*x**2 + I)` at `a = 0`). The values of
+complex parameters where the form is undefined (`a = I` for
+`1/((x - I*a)*(x + 1))`) are not listed, as everywhere in the package;
+an alternative would be conditions on the polynomials of the parameters
+(`Eq(a**2 + 1, 0)`), which the rest of the package does not read.
+
+```python
+>>> from sympy_extras.core import I
+>>> a = Symbol('a')
+>>> apart(1/((x - a)*(x - 1)), x)
+-1/((a - 1)*(x - 1)) + 1/((-a + x)*(a - 1))
+>>> apart(1/((x - a)*(x - 1)), x, cases=True)
+Piecewise(((x - 1)**(-2), Eq(a, 1)), (-1/((a - 1)*(x - 1)) + 1/((-a + x)*(a - 1)), True))
+>>> apart(1/(a*x**2 + I), x, full=True, cases=True)
+Piecewise((-I, Eq(a, 0)), (I*RootSum(_a**2*a + I, Lambda(_a, _a/(-_a + x)))/2, True))
+
+```
+
+### Transcendental coefficients in the full decomposition of `apart`
+
+`apart(f, x, full=True)` computes over a field: the rational functions of
+the parameters, with the algebraic numbers of the coefficients adjoined.
+A coefficient with one transcendental number or function (`pi`, `E`,
+`log(2)`, `exp(a)`, `log(a)`) takes it as one more parameter: it is
+transcendental over the rational functions of the others (Lindemann and
+Weierstrass for the numbers), so that no polynomial relation which the
+decomposition divides by vanishes there, and the decomposition holds as
+for a parameter. The powers of one exponential count as one
+(`exp(a)` and `exp(2*a)` are `t` and `t**2`). Two of them (`pi` and
+`E`, whose algebraic independence follows from Schanuel's conjecture,
+which `settings.assume_schanuel` assumes for the Risch algorithm but which
+is not used here yet), and the algebraic functions of the
+parameters (`sqrt(a)`, whose square is `a`: the decomposition over `a`
+and an independent `sqrt(a)` would divide by `sqrt(a)**2 - a`), are
+refused with `NotImplementedError`.
+
+```python
+>>> from sympy_extras.core import pi
+>>> apart(1/(x**2 + pi), x, full=True)
+-RootSum(_a**2 + pi, Lambda(_a, _a/(-_a + x)))/(2*pi)
+
+```
+
 ### Exponentials of imaginary arguments in `trigsimp`
 
 `trigsimp` first rewrites the exponentials of imaginary arguments as
