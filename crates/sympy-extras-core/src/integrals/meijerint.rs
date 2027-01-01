@@ -486,6 +486,9 @@ pub enum Terms {
     Jacobi,
     /// The same for the Legendre polynomials (`legendre_terms`).
     Legendre,
+    /// `log(t + a) = c + log(1 + w*z**q)` on `z > 0`, the constant and the
+    /// sheet of `w` chosen by [`log_shift`] (`log_shift`).
+    LogShift,
 }
 
 /// Whether a table entry applies to the bindings of its wilds.
@@ -506,6 +509,9 @@ pub enum Hint {
     /// `exp(e)` with `e = -t**power` (a wild `e`: the matcher of the core does
     /// not match `exp(-t)*assoc_laguerre(n, a, t)` directly) (`exp_of_minus`).
     ExpOfMinus(i64),
+    /// `t + a` does not cross the cut of `log` ([`log_shift`])
+    /// (`log_shift_exists`).
+    LogShiftExists,
 }
 
 /// A formula of the table (`TableEntry`): `formula` (a pattern in the
@@ -599,6 +605,96 @@ pub(super) fn constant(c: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
         (c.clone(), g_(&[one()], &[], &[], &[zero()], z)?),
         (c.clone(), g_(&[], &[one()], &[zero()], &[], z)?),
     ])
+}
+
+/// The constant `c` and the coefficient `w` with `log(p*y + a) = c + log(1 +
+/// w*y)` for every `y > 0`, the second logarithm continued along `y` (the
+/// G-function `G^{1,2}_{2,2}(w*y | 1, 1; 1, 0)`, on the sheet of the polar
+/// number `w`), for the polar bindings `p` and `a` of the table; `None` when
+/// `p*y + a` crosses the negative real axis, where `log` jumps.
+///
+/// The argument of `p*y + a` turns monotonically from `arg(a)` (at `y = 0`)
+/// by `arg(p/a)`, and stays in `(-pi, pi]` when `arg(a) + arg(p/a)` is in
+/// `[-pi, pi]` (the constant `log(a)`) or, for a negative `a` and `arg(p/a) >
+/// 0`, when it starts from `-pi` (the constant `log(-a) - I*pi`: `log(-2 -
+/// I*y)`). When `p/a` is negative, `p*y + a` goes through 0 and `log(1 +
+/// w*y)` past `y = -a/p` is `log|1 + w*y| - I*pi` on the sheet
+/// `exp_polar(-I*pi)`, `+ I*pi` on `exp_polar(I*pi)`: the sheet which gives
+/// the principal argument of `p*y + a`, `-pi` for `arg(a) > 0`. SymPy took
+/// `log(a)` and `t/a` with `p` and `a` lifted separately, the argument
+/// `-3*pi/2` for `log(-2 - I*y)`, and its value was `log(-2 - I*y) + 2*I*pi`
+/// for `y < 2` (sympy/sympy#32178 MI3). When the argument of `p` or `a` is not
+/// known (a symbol not known positive or negative), the constant `log(a)` and
+/// the principal lifts of `p` and `a` are taken where they are right: `p` or
+/// `a` positive, or both real (`_log_shift`).
+fn log_shift(p: &Basic, a: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let (big_p, big_a) = (unpolarify(p, false)?, unpolarify(a, false)?);
+    if yes(&big_a, Predicate::zero) || yes(&big_p, Predicate::zero) {
+        return Ok(None);
+    }
+    let positive_ = |e: &Basic| yes(e, Predicate::extended_positive);
+    let negative_ = |e: &Basic| yes(e, Predicate::extended_negative);
+    let real = |e: &Basic| yes(e, Predicate::extended_real);
+    let (Some(alpha), Some(phi)) = (known_argument(&big_a)?, known_argument(&big_p)?) else {
+        if positive_(&big_p) || positive_(&big_a) || (real(&big_p) && real(&big_a)) {
+            return Ok(Some((log(&big_a)?, d2(&polar_lift(&big_p)?, &polar_lift(&big_a)?)?)));
+        }
+        return Ok(None);
+    };
+    use std::f64::consts::PI;
+    let ratio: Basic = d2(&big_p, &big_a)?;
+    if negative_(&ratio) {
+        let angle: Basic = m2(&if alpha > 0.0 { ng(&imag())? } else { imag() }, &pi())?;
+        return Ok(Some((log(&big_a)?, m2(&abs_(&ratio)?, &exp_polar(&angle)?)?)));
+    }
+    let mut theta: f64 = phi - alpha;
+    if theta > PI {
+        theta -= 2.0 * PI;
+    } else if theta <= -PI {
+        theta += 2.0 * PI;
+    }
+    // (polar_lift, not polarify: the lift of -I*b/2 by its factors has the argument 3*pi/2)
+    let sheet: Basic = polar_lift(&ratio)?;
+    if negative_(&big_p) || (alpha + theta).abs() < PI {
+        return Ok(Some((log(&big_a)?, sheet)));
+    }
+    if negative_(&big_a) && theta > 0.0 {
+        return Ok(Some((s2(&log(&ng(&big_a)?)?, &m2(&imag(), &pi())?)?, sheet)));
+    }
+    Ok(None)
+}
+
+/// The principal argument of `e` when it is known: of a number, of an
+/// expression known positive or negative, or of a number times one (`I*a` for
+/// a positive `a`) (`_known_argument`).
+fn known_argument(e: &Basic) -> PolyResult<Option<f64>> {
+    if yes(e, Predicate::extended_positive) {
+        return Ok(Some(0.0));
+    }
+    if yes(e, Predicate::extended_negative) {
+        return Ok(Some(std::f64::consts::PI));
+    }
+    let (mut free, mut dependent): (Vec<Basic>, Vec<Basic>) = (Vec::new(), Vec::new());
+    for part in mul_args(e) {
+        if part.free_symbols().is_empty() {
+            free.push(part);
+        } else {
+            dependent.push(part);
+        }
+    }
+    let (mut number, rest) = (mul_n(&free)?, mul_n(&dependent)?);
+    if yes(&rest, Predicate::extended_negative) {
+        number = ng(&number)?;
+    } else if !yes(&rest, Predicate::extended_positive) {
+        return Ok(None);
+    }
+    Ok(crate::numeric::reliable_complex(&number, 15, &[]).map(|(x, y)| y.atan2(x)))
+}
+
+/// [`log_shift`] for the bindings of an entry.
+fn bound_log_shift(subs: &[(Basic, Basic)]) -> PolyResult<Option<(Basic, Basic)>> {
+    let w: &TableSymbols = table_symbols();
+    log_shift(&subs_map(&w.p, subs)?, &subs_map(&w.a, subs)?)
 }
 
 /// The formulae of the function -> G-function table
@@ -908,15 +1004,16 @@ pub(super) fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEnt
         true_(),
         Hint::Always,
     );
-    let mut terms: Vec<(Basic, Basic)> = constant(&log(a)?)?;
-    terms.push((one(), g_(&[one(), one()], &[], &[one()], &[zero()], &d2(&t, a)?)?));
+    // log(t + a) = c + log(1 + w*z**q) on z > 0, with the constant and the
+    // sheet of w chosen by log_shift (sympy/sympy#32178 MI3); refused when
+    // t + a crosses the cut of log
     addi(
         &mut table,
         &mut push,
         log(&a2(&t, a)?)?,
-        Terms::Fixed(terms),
+        Terms::LogShift,
         true_(),
-        Hint::Always,
+        Hint::LogShiftExists,
     );
     let mut terms: Vec<(Basic, Basic)> = constant(&log(&abs_(a)?)?)?;
     terms.push((
@@ -1584,6 +1681,15 @@ pub(super) fn entry_terms(entry: &TableEntry, subs: &[(Basic, Basic)]) -> PolyRe
                 )?,
             )]
         }
+        Terms::LogShift => match bound_log_shift(subs)? {
+            None => Vec::new(),
+            Some((shift, slope)) => {
+                let mut terms: Vec<(Basic, Basic)> = constant(&shift)?;
+                let argument: Basic = m2(&slope, &p2(&w.z, &w.q)?)?;
+                terms.push((one(), g_(&[one(), one()], &[], &[one()], &[zero()], &argument)?));
+                terms
+            }
+        },
         Terms::Legendre => vec![(
             p2(&int(-1), &unpolarified(subs, &w.m)?)?,
             g_(
@@ -1627,6 +1733,7 @@ pub(super) fn entry_hint(entry: &TableEntry, subs: &[(Basic, Basic)]) -> PolyRes
             let t: Basic = unpolarified(subs, &m2(&w.p, &p2(&w.z, &w.q)?)?)?;
             Ok(expand(&a2(&e, &p2(&t, &int(power))?)?)? == zero())
         }
+        Hint::LogShiftExists => Ok(bound_log_shift(subs)?.is_some()),
     }
 }
 
@@ -3813,8 +3920,13 @@ pub(super) fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
 }
 
 /// The integral of `g1*g2` over `(0, oo)` as a G-function, the conditions
-/// assumed ([L], section 5.6.2, equation (1)) (`_int0oo`).
-pub(super) fn int0oo(g1: &Basic, g2: &Basic, x: &Basic) -> R {
+/// assumed ([L], section 5.6.2, equation (1)). With `polar` (not in SymPy) the
+/// argument is the quotient of the polar coefficients, on its sheet: the
+/// coefficients of the single valued G-functions are plain numbers
+/// ([`my_principal_branch`]), and `a*c`, the quotient for `exp(-a*x)/(x +
+/// c)`, is on the principal sheet where `arg(a) + arg(c)` is beyond `pi`
+/// (sympy/sympy#32178 MD2) (`_int0oo`).
+pub(super) fn int0oo(g1: &Basic, g2: &Basic, x: &Basic, polar: bool) -> R {
     let (eta, _) = get_coeff_exp(&g_argument(g1), x)?;
     let (omega, _) = get_coeff_exp(&g_argument(g2), x)?;
     let negs = |params: Vec<Basic>| -> PolyResult<Vec<Basic>> { params.iter().map(ng).collect() };
@@ -3826,7 +3938,12 @@ pub(super) fn int0oo(g1: &Basic, g2: &Basic, x: &Basic) -> R {
     b1.extend(g_bm(g2));
     let mut b2: Vec<Basic> = g_bother(g2);
     b2.extend(negs(g_aother(g1))?);
-    d2(&g_(&a1, &a2_, &b1, &b2, &d2(&omega, &eta)?)?, &eta)
+    let argument: Basic = if polar {
+        d2(&polar_lift(&omega)?, &polar_lift(&eta)?)?
+    } else {
+        d2(&omega, &eta)?
+    };
+    d2(&g_(&a1, &a2_, &b1, &b2, &argument)?, &eta)
 }
 
 // ---------------------------------------------------------------------
@@ -4273,10 +4390,28 @@ pub(super) fn mellin_of_product(f: &Basic, x: &Basic, s: &Basic) -> PolyResult<O
         crate::simplify::hyperexpand::Rewrite::NonRepSmall,
         None,
     )?;
-    let big_f: Basic = my_unpolarify(&expanded)?;
+    let mut big_f: Basic = my_unpolarify(&expanded)?;
+    // (the value of a G-function at 1 under the condition of its continuity there, re(nu) < -1, which
+    // hyperexpand keeps when it is not decided, sympy/sympy#32178 HG5: a condition on the strip)
+    let mut extra: Basic = true_();
+    let pieces: Vec<Basic> = big_f
+        .preorder()
+        .into_iter()
+        .filter(|p| matches!(p.head(), Head::Piecewise))
+        .collect();
+    for p in pieces {
+        if p.args().len() != 2 {
+            continue;
+        }
+        let (first, last) = (p.args()[0].args(), p.args()[1].args());
+        if !has_any(&first[0], &is_meijerg) && is_true(&last[1]) && has_any(&last[0], &is_meijerg) {
+            extra = and_(&[extra, first[1].clone()]);
+            big_f = xreplace(&big_f, &[(p.clone(), first[0].clone())])?;
+        }
+    }
     let mut strips: Vec<Strip> = Vec::new();
     for c in disjuncts(&cond) {
-        let st: Strip = strip_of(&c, s)?;
+        let st: Strip = strip_of(&and_(&[c, extra.clone()]), s)?;
         if !is_false(&st.2) {
             strips.push(st);
         }
@@ -4870,6 +5005,13 @@ pub fn rewrite_single(f: &Basic, x: &Basic, recursive: bool) -> PolyResult<Optio
 }
 
 pub(super) fn rewrite_single_uncached(f: &Basic, x: &Basic, recursive: bool) -> PolyResult<Option<Rewriting>> {
+    if has_variable_parameters(f, x) {
+        // parameters in x: not a G-function of a monomial in x (SymPy took
+        // them as constants, sympy/sympy#32178 MI2: the integral of
+        // meijerg([], [], [x], [], x) = x**x*exp(-x) over (1, 2) was a value
+        // with its internal Dummy; hyper([x], [1], x) raised TypeError)
+        return Ok(None);
+    }
     if is_meijerg(f) {
         let factored: Basic = crate::polys::polytools::factor(&g_argument(f), std::slice::from_ref(x), false, true)?;
         let (coeff, m) = coeff_mul(&factored, x)?;
@@ -5118,9 +5260,36 @@ const PARTS_DEPTH: usize = 3;
 /// an antiderivative is undefined are left to
 /// [`crate::integrals::indefinite::indefinite_integral`]
 /// (`docs/conventions.md`).
+///
+/// A piece of a `Piecewise` antiderivative is returned alone only when it is
+/// right in every region of the positive axis too (the piece `0` of
+/// `Piecewise((0, Abs(x**3) < 1), ...)` for `x**2*Heaviside(x**3 - 1)` is not,
+/// sympy/sympy#32178 MI1), and the constant dropped from a `Piecewise` is the
+/// same in all its branches, which join where they meet (SymPy dropped each
+/// branch's own, MI5). A G-function or a hypergeometric function with `x` in
+/// its parameters is not integrated (`None`; SymPy took the parameters as
+/// constants, MI2).
 pub fn meijerint_indefinite(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     let _evaluating = crate::core::parameters::evaluating();
+    if variable_parameters(f, x) {
+        return Ok(None);
+    }
     indefinite(f, x, PARTS_DEPTH)
+}
+
+/// Whether the node `f` is a G-function or a hypergeometric function with `x`
+/// in its parameters.
+fn has_variable_parameters(f: &Basic, x: &Basic) -> bool {
+    is_hyper_or_g(f) && f.args()[..2].iter().any(|params| params.has(x))
+}
+
+/// Whether a G-function or a hypergeometric function of `e` has `x` in its
+/// parameters: no theorem of this module applies to it (SymPy took them as
+/// constants, sympy/sympy#32178 MI2: the integral of `meijerg([], [], [x],
+/// [], x)`, that is `x**x*exp(-x)`, over `(1, 2)` was a value with an internal
+/// Dummy) (`_variable_parameters`).
+fn variable_parameters(e: &Basic, x: &Basic) -> bool {
+    has_any(e, &|node| has_variable_parameters(node, x))
 }
 
 /// [`meijerint_indefinite`], integrating by parts at most `depth` times in a
@@ -5247,9 +5416,20 @@ fn checked(found: ConditionalExpr, e: &Basic, x: &Basic) -> PolyResult<Option<Co
         let place: usize = tried.iter().position(|c| *c == tidied).map_or(tried.len(), |i| i + 1);
         tried.insert(place, powers);
     }
+    // a piece of a Piecewise alone holds on its region only: it is checked
+    // in every region of the positive axis too (sympy/sympy#32178 MI1:
+    // the piece 0 of the antiderivative of x**2*Heaviside(x**3 - 1) was
+    // returned, MI5: the piece for x > 1 of that of (1 - x)**(3/2)/sqrt(x))
+    let in_pieces: bool = matches!(big_f.head(), Head::Piecewise);
+    let regions: Vec<Basic> = if in_pieces {
+        region_points(&big_f, e, x)?
+    } else {
+        Vec::new()
+    };
     for candidate in tried {
+        let piece: bool = in_pieces && !matches!(candidate.head(), Head::Piecewise);
         let claim: ConditionalExpr = (candidate, condition.clone());
-        if wrong_somewhere(&claim, e, x)? {
+        if wrong_somewhere(&claim, e, x, if piece { &regions } else { &[] })? {
             continue;
         }
         if !yes(x, Predicate::extended_real) && wrong_for_complex_x(&claim.0, e, x)? {
@@ -5258,6 +5438,44 @@ fn checked(found: ConditionalExpr, e: &Basic, x: &Basic) -> PolyResult<Option<Co
         return Ok(Some(claim));
     }
     Ok(None)
+}
+
+/// The points of [`POSITIVE_POINTS`] and, for each branch of `F` taken
+/// somewhere on a grid (`37/29*2**k`, from about `1/800` to `1300`, the
+/// parameters at the positive values of [`parameter_values`]), the first point
+/// of the grid where it is (`_region_points`).
+fn region_points(big_f: &Basic, f: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
+    let parameters: Vec<Basic> = parameters_of(big_f, f, x);
+    let mut at: HashMap<Basic, Basic> = parameter_values(&parameters, false)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut points: Vec<Basic> = POSITIVE_POINTS
+        .iter()
+        .map(|p| point_value(*p))
+        .collect::<PolyResult<_>>()?;
+    let mut taken: HashSet<usize> = HashSet::new();
+    for k in -10i64..=10 {
+        let power: i64 = 1 << k.abs();
+        let point: Basic = if k < 0 {
+            rational(37, 29 * power)
+        } else {
+            rational(37 * power, 29)
+        };
+        at.insert(x.clone(), point.clone());
+        for (branch, pair) in big_f.args().iter().enumerate() {
+            // (as in Python, where xreplace does not evaluate the condition: a relation is never decided here)
+            let holds: Basic = pair.args()[1].xreplace(&at);
+            if is_false(&holds) {
+                continue;
+            }
+            if is_true(&holds) && taken.insert(branch) {
+                points.push(point);
+            }
+            break;
+        }
+    }
+    Ok(points)
 }
 
 /// The antiderivative of a sum (or of a polynomial times G-functions) term by
@@ -5449,8 +5667,15 @@ pub(super) fn parameter_values(parameters: &[Basic], negative: bool) -> Option<V
 /// for a positive `x` and positive parameters: `x/sqrt(1 + x**2/a**2)` for
 /// `(a/sqrt(x**2 + a**2))**3` is wrong for `a < 0`, `erf(x**3)` gets
 /// `lowergamma(2/3, x**6)`, which is wrong for a complex `x`,
-/// sympy/sympy#30430) (`_wrong_somewhere`).
-pub(super) fn wrong_somewhere(found: &ConditionalExpr, f: &Basic, x: &Basic) -> PolyResult<bool> {
+/// sympy/sympy#30430); or, the parameters positive, at a point of `positive`
+/// (a piece of a `Piecewise` antiderivative, [`region_points`]), where `f` need
+/// not be real (`_wrong_somewhere`).
+pub(super) fn wrong_somewhere(
+    found: &ConditionalExpr,
+    f: &Basic,
+    x: &Basic,
+    positive: &[Basic],
+) -> PolyResult<bool> {
     let (big_f, condition) = found;
     let parameters: Vec<Basic> = parameters_of(big_f, f, x);
     let difference: Basic = s2(&crate::core::function::derivative(big_f, x)?, f)?;
@@ -5458,19 +5683,29 @@ pub(super) fn wrong_somewhere(found: &ConditionalExpr, f: &Basic, x: &Basic) -> 
         let Some(rule) = parameter_values(&parameters, negative) else {
             continue;
         };
-        let mut checks: Vec<(Point, bool)> = Vec::new();
+        let mut checks: Vec<(Basic, bool)> = Vec::new();
+        let mut extend = |points: &[Point], real: bool| -> PolyResult<()> {
+            for p in points {
+                checks.push((point_value(*p)?, real));
+            }
+            Ok(())
+        };
         if negative && !yes(x, Predicate::extended_negative) {
-            checks.extend(POSITIVE_POINTS.iter().map(|p| (*p, true)));
+            extend(&POSITIVE_POINTS, true)?;
         }
         if !yes(x, Predicate::extended_positive) {
-            checks.extend(NEGATIVE_POINTS.iter().map(|p| (*p, true)));
+            extend(&NEGATIVE_POINTS, true)?;
         }
         if !yes(x, Predicate::extended_real) {
-            checks.extend(COMPLEX_POINTS.iter().map(|p| (*p, false)));
+            extend(&COMPLEX_POINTS, false)?;
+        }
+        if !negative && !yes(x, Predicate::extended_negative) {
+            // the positive points asked for, at which the integrand need not be real
+            checks.splice(0..0, positive.iter().map(|p| (p.clone(), false)));
         }
         for (point, real) in checks {
             let mut at: Vec<(Basic, Basic)> = rule.clone();
-            at.push((x.clone(), off_the_circles(big_f, x, &point_value(point)?, &rule)?));
+            at.push((x.clone(), off_the_circles(big_f, x, &point, &rule)?));
             let replacements: HashMap<Basic, Basic> = at.iter().cloned().collect();
             if !is_true(&condition.xreplace(&replacements)) {
                 continue;
@@ -5568,23 +5803,32 @@ pub(super) fn meijerint_indefinite_1(f: &Basic, x: &Basic) -> PolyResult<Option<
         res = a2(&res, &powdenest_polar(&m2(&fac_, &expanded)?)?)?;
     }
     let clean = |e: &Basic| -> R {
-        // the superfluous powers of x multiplied out and the constants
-        // chopped off
-        let e: Basic = crate::core::function::expand_mul(&cancel(e)?, false)?;
-        add_n(&coeff_add(&e, x)?.1)
+        // the superfluous powers of x multiplied out
+        crate::core::function::expand_mul(&cancel(e)?, false)
     };
     let res: Basic = piecewise_fold(&res, None)?;
     let res: Basic = if matches!(res.head(), Head::Piecewise) {
-        let mut pairs: Vec<Basic> = Vec::new();
+        // the constant of the first branch chopped off all of them: SymPy
+        // chopped each branch's own, and the antiderivative jumped where
+        // the branches meet (sympy/sympy#32178 MI5: Piecewise((0, Abs(x) <
+        // 1), (x*log(1/x)**2 + 2*x*log(1/x) + 2*x, 1/Abs(x) < 1), ...) for
+        // log(x)**2*Heaviside(x - 1), whose second branch had lost its -2)
+        let mut branches: Vec<(Basic, Basic)> = Vec::new();
         for pair in res.args() {
+            branches.push((clean(&pair.args()[0])?, pair.args()[1].clone()));
+        }
+        let (chopped, _) = coeff_add(&branches[0].0, x)?;
+        let mut pairs: Vec<Basic> = Vec::new();
+        for (e, c) in &branches {
             pairs.push(crate::functions::elementary::piecewise::expr_cond_pair(
-                &my_unpolarify(&clean(&pair.args()[0])?)?,
-                &pair.args()[1],
+                &my_unpolarify(&s2(e, &chopped)?)?,
+                c,
             ));
         }
         crate::functions::elementary::piecewise::piecewise_node(pairs)
     } else {
-        my_unpolarify(&clean(&res)?)?
+        // the constants chopped off
+        my_unpolarify(&add_n(&coeff_add(&clean(&res)?, x)?.1)?)?
     };
     Ok(Some((res, my_unpolarify_cond(&cond)?)))
 }
@@ -5836,6 +6080,15 @@ pub(super) fn with_parameters(
 /// `docs/conventions.md`); each case is kept when its integral is found within
 /// a tenth of the time limit. [`meijerint_definite_with`] without `cases` gives
 /// the generic value with its condition.
+///
+/// Not in SymPy (sympy/sympy#32178 MD1, MD2): the expansion of the G-functions
+/// by `hyperexpand` is written with principal functions, right for positive
+/// parameters; it is compared with the G-functions at samples of complex
+/// parameters and, where they differ, its condition is restricted to the sector
+/// of its cuts, the principal sheets of the G-functions or the positive
+/// parameters ([`crate::integrals::meijer_sheets::sheet_condition`],
+/// `docs/conventions.md`): `exp(a*c)*expint(1, a*c)`, the integral of
+/// `exp(-a*x)/(x + c)`, holds for `|arg(a) + arg(c)| < pi`.
 pub fn meijerint_definite(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     let _evaluating = crate::core::parameters::evaluating();
     meijerint_definite_with(f, x, a, b, true)
@@ -5851,6 +6104,9 @@ pub fn meijerint_definite_with(
 ) -> PolyResult<Option<ConditionalExpr>> {
     let _evaluating = crate::core::parameters::evaluating();
     use super::meijer_substitutions::{isolated_value_cases, sign_cases};
+    if variable_parameters(f, x) {
+        return Ok(None);
+    }
     let Some(found) = definite(f, x, a, b, true)? else {
         return Ok(None);
     };
@@ -6203,7 +6459,9 @@ pub(super) fn meijerint_definite_4(f: &Basic, x: &Basic, only_double: bool) -> P
             }
             let cond: Basic = my_unpolarify_cond(&cond)?;
             if !is_false(&cond) {
-                return Ok(Some((my_unpolarify(&hyperexpand(&res)?)?, cond)));
+                if let Some(found) = on_its_sheet(my_unpolarify(&hyperexpand(&res)?)?, &res, cond)? {
+                    return Ok(Some(found));
+                }
             }
         }
     }
@@ -6211,6 +6469,7 @@ pub(super) fn meijerint_definite_4(f: &Basic, x: &Basic, only_double: bool) -> P
         for full_pb in [false, true] {
             let (fac, po, g1, g2, mut cond) = gs2.clone();
             let mut res: Basic = zero();
+            let mut exact: Basic = zero();
             let mut done: bool = false;
             for (c1, s1, f1_) in &g1 {
                 for (c2, s2_, f2_) in &g2 {
@@ -6231,7 +6490,8 @@ pub(super) fn meijerint_definite_4(f: &Basic, x: &Basic, only_double: bool) -> P
                         done = true;
                         break;
                     }
-                    res = a2(&res, &m2(&c, &int0oo(&f1n, &f2n, x)?)?)?;
+                    res = a2(&res, &m2(&c, &int0oo(&f1n, &f2n, x, false)?)?)?;
+                    exact = a2(&exact, &m2(&c, &int0oo(&f1n, &f2n, x, true)?)?)?;
                 }
                 if done {
                     break;
@@ -6242,11 +6502,32 @@ pub(super) fn meijerint_definite_4(f: &Basic, x: &Basic, only_double: bool) -> P
                 if only_double {
                     return Ok(Some((res, cond)));
                 }
-                return Ok(Some((my_unpolarify(&hyperexpand(&named_g_functions(&res)?)?)?, cond)));
+                let value: Basic = my_unpolarify(&hyperexpand(&named_g_functions(&res)?)?)?;
+                if let Some(found) = on_its_sheet(value, &exact, cond)? {
+                    return Ok(Some(found));
+                }
             }
         }
     }
     Ok(None)
+}
+
+/// `value`, the expansion of the G-functions `res`, under `cond` and the
+/// condition on the parameters which keeps `value` on the sheet of `res`
+/// ([`crate::integrals::meijer_sheets::sheet_condition`]; not in SymPy, where
+/// the expansion of `meijerg(..., exp_polar(2*I*pi)*polar_lift(b)**2/4)` gave
+/// the integral of `exp(b*x**2 - x**4)` for `b > 0` under no condition,
+/// sympy/sympy#32178 MD1); `None` when no such condition is found
+/// (`_on_its_sheet`).
+fn on_its_sheet(value: Basic, res: &Basic, cond: Basic) -> PolyResult<Option<ConditionalExpr>> {
+    let Some(extra) = super::meijer_sheets::sheet_condition(&value, res, &cond)? else {
+        return Ok(None);
+    };
+    if is_true(&extra) {
+        return Ok(Some((value, cond)));
+    }
+    let cond: Basic = condsimp(&and_(&[cond, extra]), true)?;
+    Ok((!is_false(&cond)).then_some((value, cond)))
 }
 
 /// `e` with each `G^{2,0}_{0,2}(z | b_1, b_2)` whose order `b_1 - b_2` is
@@ -6440,9 +6721,29 @@ pub(super) fn check_antecedents_inversion(g: &Basic, x: &Basic) -> R {
         }
         Ok(and_(&v))
     };
-    // p >= q: the asymptotic Slater expansion
+    // (not in SymPy) the theorems are for a positive coefficient b of the
+    // argument b*x**e. For another one the Mellin-Barnes integral of the
+    // G-function converges on the Bromwich line, where |arg(x)| < pi/2,
+    // when |arg(b)| + e*pi/2 <= delta*pi (sympy/sympy#32178 MD5: the
+    // inverse transform of exp(a**2*x**2)*erfc(a*x) was given for every a,
+    // it holds for |arg(a)| <= pi/4); for p >= q, whose G-functions are
+    // pieces of a function (log(b*x) = G(b*x) - G(b*x), each vanishing on
+    // one side of |b*x| = 1), the coefficient positive (log(b*x)/x was
+    // inverted for every b, its cut crosses the right half-plane for
+    // re(b) < 0)
+    let (coefficient, _) = get_coeff_exp(&zarg, x)?;
+    let sector: Basic = if coefficient.free_symbols().is_empty() {
+        true_()
+    } else if pi_ >= qi {
+        eq(&unbranched_argument(&coefficient)?, &zero())?
+    } else {
+        let bound: Basic = m2(&s2(&delta, &d2(&e, &int(2))?)?, &pi())?;
+        le(&abs_(&unbranched_argument(&coefficient)?)?, &bound)?
+    };
+    // p >= q: the asymptotic Slater expansion ([L], 5.2 (11)), which holds
+    // even when parameters differ by integers
     if pi_ >= qi {
-        return big_e(&zarg);
+        return Ok(and_(&[sector, big_e(&zarg)?]));
     }
     let theta: Basic = d2(
         &s2(&a2(&rational(1 - (qi as i64 - pi_ as i64), 2), &bq_sum)?, &ap_sum)?,
@@ -6515,7 +6816,7 @@ pub(super) fn check_antecedents_inversion(g: &Basic, x: &Basic) -> R {
     ]));
     // the trivial case
     conds.push(b(mi == 0));
-    Ok(or_(&conds))
+    Ok(and_(&[sector, or_(&conds)]))
 }
 
 /// The inverse Laplace transform of `g` (a G-function of `x`) at `t`, the
@@ -6602,7 +6903,7 @@ fn forward_condition(d: &Basic, big_h: &Basic, t: &Basic, h: &Basic, x: &Basic) 
     if is_false(&cond) {
         return Ok(cond);
     }
-    let forward: Basic = my_unpolarify(&m2(&fac, &int0oo(&f1_, &f2_, t)?)?)?;
+    let forward: Basic = my_unpolarify(&m2(&fac, &int0oo(&f1_, &f2_, t, false)?)?)?;
     if differ_at_samples(&forward, &my_unpolarify(&subs(h, x, &sigma)?)?, &sigma) {
         return Ok(false_());
     }
@@ -6946,6 +7247,14 @@ fn inversion(e: &Basic, x: &Basic, t: &Basic, depth: usize) -> PolyResult<Option
 /// sums term by term, completed squares, partial fractions, quotients of gamma
 /// functions, the derivative rule for logarithms) and the rational functions of
 /// `sqrt(x)` are tried.
+///
+/// Not in SymPy (sympy/sympy#32178 MD5): the theorems of [L] 5.10 are for a
+/// positive coefficient `b` of the argument `b*x**e` of the G-function; another
+/// one is accepted where the Mellin-Barnes integral converges on the Bromwich
+/// line, `|arg(b)| + e*pi/2 <= delta*pi`, and a G-function with `p >= q` (a
+/// piece of a logarithm) needs `b > 0` (`docs/conventions.md`):
+/// `exp(a**2*x**2)*erfc(a*x)` is inverted for `|arg(a)| <= pi/4`, `log(b*x)/x`
+/// for `b > 0`.
 pub fn meijerint_inversion(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     // a polar t: no sqrt(t**2) = abs(t)
     let tp: Basic = Dummy::new("t", &[(Predicate::polar, true)]).0;
