@@ -60,8 +60,11 @@ def test_solve_systems() -> None:
     assert solve([x**2 + y**2 - 1, x - y], [x, y], x < 0) == FiniteSet((-sqrt(2)/2, -sqrt(2)/2))
     assert solve([x**2 + y**2 + 1, x - y], [x, y], domain=S.Reals) == S.EmptySet
     assert solve([x + y - 3, x - y - 1], [x, y], element(x, S.Integers)) == FiniteSet((2, 1))
-    # inequalities in several unknowns are solved over the reals only
-    raises(NotImplementedError, lambda: solve([x > y, y > 0], [x, y]))
+    # inequalities in several unknowns make them real, as an inequality in one unknown does (this raised
+    # NotImplementedError without domain=Reals; noon round, task AX2)
+    assert solve([x > y, y > 0], [x, y]) == solve([x > y, y > 0], [x, y], domain=S.Reals)
+    # an unknown met in an inequality only inside re is not made real: still refused
+    raises(NotImplementedError, lambda: solve([re(x) > 0, y > 0], [x, y]))
 
 
 def test_systems_of_inequalities_in_several_unknowns() -> None:
@@ -105,7 +108,6 @@ def test_two_curves_crossing_at_an_irrational_point() -> None:
     # CRootOf(x**3 + x**2 - 1, 0) in the condition (a SymPy bug, sympy-extras#25)
     # (found.contains((2, 4)) still fails in SymPy for the same reason; subs does not reach the variable)
     found = solve(Eq((y - x**2)*(y**3 + y - x), 0), [x, y], domain=S.Reals)
-    r = CRootOf(x**3 + x**2 - 1, 0)
     # (one cylindrical description, the crossing points inside it: solvers round, task PR)
     assert isinstance(found, ConditionSet)
     condition = found.condition

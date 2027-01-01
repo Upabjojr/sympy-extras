@@ -20,6 +20,9 @@ values of the symbols at which no pivot vanishes.
 * :func:`ldl`: $M = L D L^*$ for a symmetric matrix whose leading
   principal minors do not vanish, $D$ diagonal [1]_; :func:`cholesky`:
   $M = C C^*$ with $C = L \sqrt{D}$ for a positive definite one.
+* :func:`pivoted_ldl`: $P M P^T = L D L^*$ for any symmetric matrix, $D$
+  block diagonal with blocks of order 1 and 2 (the symmetric indefinite
+  factorisation; the partial pivoting of Bunch and Kaufman for floats).
 * :func:`gram_schmidt` and :func:`qr`: $M = Q R$ with the columns of $Q$
   orthonormal and $R$ upper triangular (in row echelon form, with $Q$ of
   as many columns as the rank, when the columns of $M$ are dependent).
@@ -38,8 +41,10 @@ values of the symbols at which no pivot vanishes.
 
 Kernels which are not symbols (``sin(t)``) are taken as independent
 indeterminates and every pivot is submitted to the zero test of
-:mod:`sympy_extras.simplify.structure`; ``NotImplementedError`` is raised
-unless all are proved nonzero.
+:mod:`sympy_extras.simplify.structure`: an entry proved zero
+(``sin(t)**2 + cos(t)**2 - 1``) is taken as zero, as the pivots which the
+functions have, and ``NotImplementedError`` is raised when the test does
+not decide.
 
 Examples
 ========
@@ -89,7 +94,7 @@ from .eigen import _Field, _FunctionField, _GaussianField, _RationalField
 from .linalg import (_PolynomialLift, _complex_lift, _kernels, _pivot_message, _square, approximate_matrix, det, exact_matrix,
                      float_precision, rref)
 
-__all__ = ['LUDecomposition', 'lu', 'ldl', 'cholesky', 'gram_schmidt', 'qr', 'rank_factorization', 'is_hermitian',
+__all__ = ['LUDecomposition', 'PivotedLDLDecomposition', 'lu', 'ldl', 'pivoted_ldl', 'cholesky', 'gram_schmidt', 'qr', 'rank_factorization', 'is_hermitian',
            'congruence_diagonalize', 'inertia', 'is_positive_definite', 'is_positive_semidefinite',
            'leading_principal_minors']
 
@@ -119,6 +124,41 @@ class LUDecomposition:
         return 'LUDecomposition(%r, %r, %r)' % (self.L, self.U, self.permutation)
 
 
+class PivotedLDLDecomposition:
+    """``P M P^T = L D L^*``: ``L`` unit lower triangular, ``D`` block
+    diagonal and Hermitian with blocks of order 1 and 2 (their orders in
+    ``blocks``, in order down the diagonal; the entries of ``L`` inside a
+    block of order 2 are zero), and row and column ``i`` of ``P M P^T``
+    are row and column ``permutation[i]`` of ``M``."""
+
+    __slots__ = ('L', 'D', 'permutation', 'blocks')
+
+    def __init__(self, L: ExprMatrix, D: ExprMatrix, permutation: Sequence[int], blocks: Sequence[int]) -> None:
+        self.L: Final[ExprMatrix] = L
+        self.D: Final[ExprMatrix] = D
+        self.permutation: Final[tuple[int, ...]] = tuple(permutation)
+        self.blocks: Final[tuple[int, ...]] = tuple(blocks)
+
+    @property
+    def P(self) -> ExprMatrix:
+        """The permutation matrix."""
+        n = len(self.permutation)
+        return ExprMatrix(n, n, [Integer(1) if self.permutation[i] == j else Integer(0) for i in range(n) for j in range(n)])
+
+    def __repr__(self) -> str:
+        return 'PivotedLDLDecomposition(%r, %r, %r, %r)' % (self.L, self.D, self.permutation, self.blocks)
+
+
+def _at_least_alpha_squared(u: Fraction, v: Fraction) -> bool:
+    """Whether ``u >= alpha**2 v`` for ``u, v >= 0`` and Bunch and
+    Kaufman's ``alpha = (1 + sqrt(17))/8`` (``alpha**2 = (9 +
+    sqrt(17))/32``), exactly: ``32 u/v - 9 >= sqrt(17)``."""
+    if v == 0:
+        return True
+    excess = 32*u/v - 9
+    return excess >= 0 and excess*excess >= 17
+
+
 class _Orthogonalisation(Generic[T]):
     """``M = U C``: the columns of ``U`` (``vectors``) orthogonal with the
     squared norms ``norms``, ``C`` (``coefficients``, one row per vector)
@@ -141,6 +181,9 @@ class _Algorithms:
     def ldl(self, M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix]:
         raise NotImplementedError
 
+    def pivoted_ldl(self, M: ExprMatrix, by_modulus: bool) -> PivotedLDLDecomposition:
+        raise NotImplementedError
+
     def qr(self, M: ExprMatrix, normalize: bool) -> tuple[ExprMatrix, ExprMatrix, list[int]]:
         raise NotImplementedError
 
@@ -155,6 +198,7 @@ class _Worker(_Algorithms, Generic[T]):
     def __init__(self, field: _Field[T], exact: bool) -> None:
         self.field: Final[_Field[T]] = field
         self.exact: Final[bool] = exact
+        self._verdicts: Final[dict[Expr, bool]] = {}
 
     # -- conversions
 
@@ -166,12 +210,44 @@ class _Worker(_Algorithms, Generic[T]):
 
     def _pivot(self, a: T) -> T:
         """The nonzero element ``a``, proved nonzero as a quantity."""
-        if not self.exact:
-            from sympy_extras.simplify.structure import is_zero
-            e = self.field.expr(a)
-            if not (isinstance(e, Rational) and e.p != 0) and is_zero(e) is not False:
-                raise NotImplementedError(_pivot_message(self.field.expr_unevaluated(a), e))
+        if not self.exact and self._vanishes(a):
+            raise NotImplementedError(_pivot_message(self.field.expr_unevaluated(a), self.field.expr(a)))
         return a
+
+    def _vanishes(self, a: T) -> bool:
+        """Whether ``a`` is zero as a quantity: a zero of the field, or,
+        when the kernels are not all symbols, an element which the zero
+        test proves zero (``sin(t)**2 + cos(t)**2 - 1``);
+        ``NotImplementedError`` when the test does not decide."""
+        if self.field.domain.is_zero(a):
+            return True
+        if self.exact:
+            return False
+        e = self.field.expr(a)
+        if isinstance(e, Rational):
+            return e.p == 0
+        known = self._verdicts.get(e)
+        if known is not None:
+            return known
+        from sympy_extras.simplify.structure import is_zero
+        verdict = is_zero(e)
+        if verdict is None:
+            raise NotImplementedError(_pivot_message(self.field.expr_unevaluated(a), e))
+        self._verdicts[e] = verdict
+        return verdict
+
+    def _cleaned(self, rows: list[list[T]], i: int, j: int, mirrored: bool) -> bool:
+        """Whether the entry ``(i, j)`` is zero as a quantity; if so it is
+        replaced by the zero of the field (and the entry ``(j, i)`` too
+        when ``mirrored``: a Hermitian matrix stays so), the pivots which
+        the functions have being taken then."""
+        if not self._vanishes(rows[i][j]):
+            return False
+        K = self.field.domain
+        rows[i][j] = K.zero
+        if mirrored:
+            rows[j][i] = K.zero
+        return True
 
     def _inner(self, u: Sequence[T], v: Sequence[T]) -> T:
         """``u^* v``."""
@@ -242,10 +318,10 @@ class _Worker(_Algorithms, Generic[T]):
         for column in range(n):
             if r == m:
                 break
-            if by_modulus:
+            if by_modulus and self.exact:
                 chosen = self._largest(rows, r, column)
             else:
-                chosen = next((i for i in range(r, m) if not K.is_zero(rows[i][column])), None)
+                chosen = next((i for i in range(r, m) if not self._cleaned(rows, i, column, False)), None)
             if chosen is None:
                 continue
             if chosen != r:
@@ -280,7 +356,7 @@ class _Worker(_Algorithms, Generic[T]):
         diagonal: list[T] = []
         for k in range(n):
             pivot = rows[k][k]
-            if K.is_zero(pivot):
+            if self._vanishes(pivot):
                 raise ValueError('the leading principal minor of order %d is zero: no LDL decomposition without '
                                  'pivoting (see congruence_diagonalize)' % (k + 1))
             inverse = K.invert(self._pivot(pivot))
@@ -294,6 +370,124 @@ class _Worker(_Algorithms, Generic[T]):
                 rows[i] = [a if K.is_zero(b) else K.sub(a, K.mul(factor, b)) for a, b in zip(rows[i], pivot_row)]
         D = [[diagonal[i] if i == j else K.zero for j in range(n)] for i in range(n)]
         return self._matrix(lower, n), self._matrix(D, n)
+
+    # -- LDL with symmetric pivoting
+
+    def _first_pivot(self, A: list[list[T]], k: int) -> tuple[int, int]:
+        """The pivot at step ``k`` of the exact elimination: ``(1, r)``
+        for the diagonal entry ``(r, r)``, ``(2, r)`` for the block of
+        rows ``k`` and ``r``. The entry ``(k, k)`` when it is not zero,
+        else the first nonzero diagonal entry after it, else a block of
+        order 2 with the first nonzero entry below it (its determinant is
+        minus its squared modulus), else the zero entry ``(k, k)`` of a
+        zero column."""
+        n = len(A)
+        if not self._cleaned(A, k, k, False):
+            return 1, k
+        for j in range(k + 1, n):
+            if not self._cleaned(A, j, j, False):
+                return 1, j
+        for j in range(k + 1, n):
+            if not self._cleaned(A, j, k, True):
+                return 2, j
+        return 1, k
+
+    def _bunch_kaufman(self, A: Sequence[Sequence[T]], k: int) -> Optional[tuple[int, int]]:
+        """The pivot at step ``k`` by the partial pivoting of Bunch and
+        Kaufman [4]_ (as :meth:`_first_pivot`), the moduli being compared
+        exactly; ``None`` when an entry is not a rational or Gaussian
+        rational number."""
+        n = len(A)
+        diagonal = self._modulus(A[k][k])
+        if diagonal is None:
+            return None
+        largest, r = Fraction(0), -1
+        for i in range(k + 1, n):
+            size = self._modulus(A[i][k])
+            if size is None:
+                return None
+            if size > largest:
+                largest, r = size, i
+        if r < 0 or _at_least_alpha_squared(diagonal, largest):
+            return 1, k
+        # the largest entry off the diagonal in column r
+        sigma = Fraction(0)
+        for i in range(k, n):
+            if i != r:
+                size = self._modulus(A[i][r])
+                if size is None:
+                    return None
+                sigma = max(sigma, size)
+        if _at_least_alpha_squared(diagonal*sigma, largest*largest):
+            return 1, k
+        other = self._modulus(A[r][r])
+        if other is None:
+            return None
+        if _at_least_alpha_squared(other, sigma):
+            return 1, r
+        return 2, r
+
+    def pivoted_ldl(self, M: ExprMatrix, by_modulus: bool) -> PivotedLDLDecomposition:
+        K = self.field.domain
+        n = M.rows
+        A = self._rows(M)
+        if not self._hermitian(A):
+            raise ValueError('the matrix is not symmetric (Hermitian)')
+        lower = [[K.one if i == j else K.zero for j in range(n)] for i in range(n)]
+        D = [[K.zero] * n for _ in range(n)]
+        permutation = list(range(n))
+        blocks: list[int] = []
+        k = 0
+
+        def swap(i: int, j: int) -> None:
+            # rows and columns i and j of what remains, the rows of the columns of L already made
+            if i == j:
+                return
+            A[i], A[j] = A[j], A[i]
+            for row in A:
+                row[i], row[j] = row[j], row[i]
+            for c in range(k):
+                lower[i][c], lower[j][c] = lower[j][c], lower[i][c]
+            permutation[i], permutation[j] = permutation[j], permutation[i]
+
+        while k < n:
+            choice = self._bunch_kaufman(A, k) if by_modulus else None
+            size, r = self._first_pivot(A, k) if choice is None else choice
+            if size == 1:
+                swap(k, r)
+                pivot = A[k][k]
+                D[k][k] = pivot
+                if not K.is_zero(pivot):
+                    inverse = K.invert(self._pivot(pivot))
+                    pivot_row = A[k]
+                    for i in range(k + 1, n):
+                        if K.is_zero(A[i][k]):
+                            continue
+                        factor = K.mul(A[i][k], inverse)
+                        lower[i][k] = factor
+                        A[i] = [a if j <= k or K.is_zero(b) else K.sub(a, K.mul(factor, b))
+                                for j, (a, b) in enumerate(zip(A[i], pivot_row))]
+                blocks.append(1)
+                k += 1
+                continue
+            swap(k + 1, r)
+            e11, e12, e21, e22 = A[k][k], A[k][k + 1], A[k + 1][k], A[k + 1][k + 1]
+            inverse = K.invert(self._pivot(K.sub(K.mul(e11, e22), K.mul(e12, e21))))
+            first, second = A[k], A[k + 1]
+            for i in range(k + 2, n):
+                b1, b2 = A[i][k], A[i][k + 1]
+                if K.is_zero(b1) and K.is_zero(b2):
+                    continue
+                # (l1, l2) = (b1, b2) E**-1, E**-1 = [[e22, -e12], [-e21, e11]]/det E
+                l1 = K.mul(K.sub(K.mul(b1, e22), K.mul(b2, e21)), inverse)
+                l2 = K.mul(K.sub(K.mul(b2, e11), K.mul(b1, e12)), inverse)
+                lower[i][k], lower[i][k + 1] = l1, l2
+                A[i] = [a if j < k + 2 else K.sub(a, K.add(K.mul(l1, u), K.mul(l2, v)))
+                        for j, (a, u, v) in enumerate(zip(A[i], first, second))]
+            D[k][k], D[k][k + 1], D[k + 1][k], D[k + 1][k + 1] = e11, e12, e21, e22
+            blocks.append(2)
+            k += 2
+        return PivotedLDLDecomposition(self._matrix(lower, n), self._matrix(D, n), permutation, blocks)
 
     # -- Gram-Schmidt
 
@@ -316,7 +510,11 @@ class _Worker(_Algorithms, Generic[T]):
                 residual = [a if K.is_zero(b) else K.sub(a, K.mul(c, b)) for a, b in zip(residual, u)]
             if all(K.is_zero(a) for a in residual):
                 continue
-            norm = self._pivot(self._inner(residual, residual))
+            norm = self._inner(residual, residual)
+            if self._vanishes(norm):
+                # zero as a vector of quantities (the sum of the squared moduli vanishes): a dependent column
+                continue
+            norm = self._pivot(norm)
             vectors.append(residual)
             norms.append(norm)
             inverses.append(K.invert(norm))
@@ -366,10 +564,11 @@ class _Worker(_Algorithms, Generic[T]):
             A[i], A[j] = A[j], A[i]
 
         for k in range(n):
-            if K.is_zero(A[k][k]):
-                chosen = next((j for j in range(k + 1, n) if not K.is_zero(A[j][j])), None)
+            if self._cleaned(A, k, k, False):
+                chosen = next((j for j in range(k + 1, n) if not self._cleaned(A, j, j, False)), None)
                 if chosen is None:
-                    found = next(((i, j) for i in range(k, n) for j in range(i + 1, n) if not K.is_zero(A[i][j])), None)
+                    found = next(((i, j) for i in range(k, n) for j in range(i + 1, n) if not self._cleaned(A, i, j, True)),
+                                 None)
                     if found is None:
                         break
                     i, j = found
@@ -465,7 +664,11 @@ def is_hermitian(M: ExprMatrix) -> bool:
 def ldl(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix]:
     """``(L, D)`` with ``M = L D L^*``, ``L`` unit lower triangular and
     ``D`` diagonal, for a symmetric (Hermitian) matrix; ``ValueError``
-    when the matrix is not symmetric or a leading principal minor is zero.
+    when the matrix is not symmetric or a leading principal minor is zero
+    (:func:`pivoted_ldl` has no such condition). The factors of a matrix
+    of floats are the exact ones rounded: their product may be far from
+    the matrix when a leading principal minor is small, which the pivots
+    of :func:`pivoted_ldl` avoid.
 
     The decomposition has no permutation: with floats in the entries the
     factors are the unique ones of the rational numbers the floats store,
@@ -491,6 +694,70 @@ def ldl(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix]:
         return approximate_matrix(L, digits), approximate_matrix(D, digits)
     _square(M)
     return _algorithms([M]).ldl(M)
+
+
+def pivoted_ldl(M: ExprMatrix) -> PivotedLDLDecomposition:
+    """The symmetric indefinite factorisation ``P M P^T = L D L^*`` of
+    any symmetric (Hermitian) matrix, singular or not (see
+    :class:`PivotedLDLDecomposition`): ``D`` is block diagonal with
+    blocks of order 1 and 2, the latter where no diagonal entry is a
+    pivot (``[[0, 1], [1, 0]]``, whose :func:`ldl` does not exist).
+    ``ValueError`` when the matrix is not symmetric (Hermitian).
+
+    The pivots of an exact matrix are chosen as :func:`lu` does, so that
+    ``P`` is the identity and ``D`` diagonal whenever they can be: the
+    entry ``(k, k)`` when it is not zero, else the first nonzero entry
+    further down the diagonal (exchanged with it), else a block of order
+    2 with the first nonzero entry below it; ``D`` is then the ``D`` of
+    :func:`ldl` when that exists. A matrix with floats is decomposed
+    exactly, as the rational numbers they store, with the partial
+    pivoting of Bunch and Kaufman [4]_ (the moduli of the entries decide
+    between a pivot of order 1 and a block of order 2, so that the
+    entries of the matrices which remain do not grow by more than a
+    factor ``2.57`` at each step), and the factors are rounded to floats:
+    unlike those of :func:`ldl`, their product is the matrix up to
+    rounding errors however small a leading principal minor is (the
+    entries of ``L`` themselves are not bounded: the method is backward
+    stable, as Gaussian elimination with partial pivoting is).
+
+    >>> from sympy_extras.core import Float, Symbol
+    >>> from sympy_extras.matrices import ExprMatrix
+    >>> from sympy_extras.matrices.decompositions import pivoted_ldl
+    >>> F = pivoted_ldl(ExprMatrix.from_rows([[0, 1, 2], [1, 0, 3], [2, 3, 0]]))
+    >>> F.L, F.D, F.permutation, F.blocks
+    (ExprMatrix([[1, 0, 0], [0, 1, 0], [3, 2, 1]]), ExprMatrix([[0, 1, 0], [1, 0, 0], [0, 0, -12]]), (0, 1, 2), (2, 1))
+    >>> M = ExprMatrix.from_rows([[0, 1, 2], [1, 0, 3], [2, 3, 0]])
+    >>> F.P*M*F.P.transpose() == F.L*F.D*F.L.transpose()
+    True
+    >>> a = Symbol('a')
+    >>> pivoted_ldl(ExprMatrix.from_rows([[0, a], [a, 1]])).D
+    ExprMatrix([[1, 0], [0, -a**2]])
+
+    With floats the tiny leading entry is no pivot (:func:`ldl` gives
+    ``D = diag(1e-20, -1e20)``, whose rounded factors multiply back to
+    ``[[1e-20, 1], [1, 0]]``):
+
+    >>> N = ExprMatrix.from_rows([[Float(1e-20), Float(1.0)], [Float(1.0), Float(1.0)]])
+    >>> G = pivoted_ldl(N)
+    >>> G.permutation, G.L, G.D
+    ((1, 0), ExprMatrix([[1.00000000000000, 0], [1.00000000000000, 1.00000000000000]]), ExprMatrix([[1.00000000000000, 0], [0, -1.00000000000000]]))
+    >>> max(abs(complex(e)) for e in (G.P*N*G.P.transpose() - G.L*G.D*G.L.transpose()).entries) < 1e-15
+    True
+
+    .. [4] J. R. Bunch, L. Kaufman, *Some stable methods for calculating
+           inertia and solving symmetric linear systems*, Mathematics of
+           Computation 31 (1977), 163-179; N. J. Higham, *Accuracy and
+           Stability of Numerical Algorithms*, 2nd ed., SIAM, 2002,
+           Section 11.1.1.
+    """
+    _square(M)
+    digits = float_precision([M])
+    if digits is not None:
+        exact_entries = exact_matrix(M)
+        exact = _algorithms([exact_entries]).pivoted_ldl(exact_entries, True)
+        return PivotedLDLDecomposition(approximate_matrix(exact.L, digits), approximate_matrix(exact.D, digits),
+                                       exact.permutation, exact.blocks)
+    return _algorithms([M]).pivoted_ldl(M, False)
 
 
 def cholesky(M: ExprMatrix) -> ExprMatrix:

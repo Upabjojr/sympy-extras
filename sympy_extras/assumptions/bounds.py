@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from typing import Callable, Final, Optional
 
-from sympy_extras.core.basic import Basic
+from sympy_extras.core.basic import Basic, NonRealComparison
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import (ITE, And, Boolean, BooleanAtom, Equivalent, Implies, Not, Or, Xor, and_,
     implies, or_, to_boolean)
@@ -228,7 +228,12 @@ class _Abstractor:
             lhs, rhs = self.expression(f.lhs), self.expression(f.rhs)
             if lhs is None or rhs is None:
                 return None
-            return to_boolean(f._evaluated((lhs, rhs)))
+            try:
+                return to_boolean(f._evaluated((lhs, rhs)))
+            except NonRealComparison:
+                # a side which stays not real, log(x) + I > 0 with t for log(x): no polynomial statement (the
+                # comparison raised out of ask; noon round, task AX1)
+                return None
         if isinstance(f, (And, Or, Not, Implies, Equivalent, Xor, ITE)):
             parts: list[Boolean] = []
             for a in f.args:

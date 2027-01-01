@@ -38,7 +38,11 @@ function (see AGENTS.md).
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
 | [Pivots of the LU decomposition of floats](#pivots-of-the-lu-decomposition-of-floats) | the entry of largest modulus (exact matrices: the first nonzero one); the same in the elimination steps; `ldl` unpivoted | `lu(exact_matrix(M))` |
 | [`nan` in an equation](#nan-in-an-equation) | `eq(nan, nan)` is `False`: `nan` equals nothing | `nan == nan` (the nodes) |
+| [Functions and constants in the eigenvalues](#functions-and-constants-in-the-eigenvalues) | written with `cos(h)`, `sin(h)`, `exp(h)` of the smallest common argument `h` (`cos(2*t)` as `2*cos(t)**2 - 1`); `pi` and `E` independent | `configure(assume_schanuel=False)` refuses `pi` with `E` |
+| [Parameters in polynomial division](#polynomial-division-is-generic) | generic value (SymPy's), over the fraction field of the parameters; `groebner` cleared of denominators as SymPy's; `reduced(0, G)` has zero quotients (SymPy: `[]`); expressions for `Poly` arguments | `cases=True`; `Poly.div` |
+| [Pivots of the LU decomposition of floats](#pivots-of-the-lu-decomposition-of-floats) | the entry of largest modulus (exact matrices: the first nonzero one) | `lu(exact_matrix(M))` |
 | [Relations between the kernels of a matrix](#relations-between-the-kernels-of-a-matrix) | the rank and pivots of the functions; the entries in the kernels of the input, unsimplified | simplify the entries first |
+| [Singular value decompositions of algebraic and transcendental numbers](#singular-value-decompositions-of-algebraic-and-transcendental-numbers-noon-round-task-ms) | one real number field of degree at most 16, within the time limit; a root which is not real refused; `pi`, `E` as real symbols with the cases and the order decided by certified signs; denominators cleared | none |
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
@@ -109,6 +113,8 @@ function (see AGENTS.md).
 | [Polynomials in `f(x)` or `x + 1`](#polynomials-in-a-function) | the generator is a variable | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
 | [The Hurwitz zeta at `a = 0, -1, ...`](#the-hurwitz-zeta-at-nonpositive-integers) | the limit from the right in `a` | none |
+| [Series at 1 where they diverge](#series-at-1-where-they-diverge) | `polylog(s, 1)`, `lerchphi(1, s, a)`, `hyper` at 1 (`p = q + 1`): `zoo` where the function is unbounded next to 1, `nan` on the line where it is bounded with no limit; the continuation in a symbolic parameter | none |
+| [Closed forms of the zeta functions at special points](#closed-forms-of-the-zeta-functions-at-special-points) | `zeta(s, a)` at `a = 1/2, 1/3, 1/4, 1/6` (+ integers), `polylog(-m, q)`, `polylog(3, 1/2)`, `polylog(2k+1, I)` evaluated (SymPy keeps them) | `Zeta`, `PolyLog` nodes |
 | [The gamma form of `binomial`](#the-gamma-form-of-binomial) | generic, `nan` at its poles | evaluate `binomial` first |
 | [Symbols and points](#symbols-and-points) | a plain symbol may be a point: left open; a real or complex one is no point | declare the symbol `real` |
 | [Bound variables of images and condition sets](#bound-variables-of-images-and-condition-sets) | a substitution renames them to a fresh symbol or replaces them in the base sets only; the image of an empty set is empty; `f(x)` as the unknown becomes a dummy | none |
@@ -138,6 +144,7 @@ function (see AGENTS.md).
 | [The gcd of one polynomial](#the-gcd-of-one-polynomial) | `gcd(a, a)` | none |
 | [Counting the real roots in an empty interval](#counting-the-real-roots-in-an-empty-interval) | 0 | none |
 | [The form of a root of a composite polynomial](#the-form-of-a-root-of-a-composite-polynomial) | the form `rootof` gives for its irreducible factor | none |
+| [Roots of polynomials with algebraic coefficients](#roots-of-polynomials-with-algebraic-coefficients) | `CRootOf(f, k)`, `rootof`, `all_roots` accept `CRootOf`, radicals and `I` in `f`: SymPy's order of `Poly(f, extension=True).all_roots()`, the root written as a root of the norm, decided exactly (SymPy's `CRootOf` refuses `f`) | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 | [Logarithmic parts of algebraic integrals](#logarithmic-parts-of-algebraic-integrals) | a `RootSum` over residues of degree three or more without short radicals; explicit and real otherwise | `rootsum=True` / `rootsum=False` |
 | [Indefinite elliptic integrals by interval](#indefinite-elliptic-integrals-by-interval) | a `Piecewise` by interval where the radicand is positive, the amplitude increasing on it; the third kind in real form where its pole may be a removable point | none |
@@ -534,15 +541,16 @@ smallest step where their offsets make up its residues (`2*pi*k` and
 `2*pi*k + pi` are `pi*k`); a family whose values are defined for some
 integers only is written over the natural numbers (`exp(x) = pi*k` has a
 real solution for `k >= 1`); the zeros of a denominator are taken out of a
-family by its indices (`sin(x)/x = 0` is `2*pi*k` for `k != 0` and `2*pi*k +
-pi`). An equation whose function is constant on the intervals of its
+family by its indices (`sin(x)/x = 0` is `pi*k` for `k != 0`, the families
+`2*pi*k` and `2*pi*k + pi` joined by `union` since the noon round, task
+ST). An equation whose function is constant on the intervals of its
 domain holds on the intervals where it holds at a point.
 
 ```python
 >>> solve(Eq(tan(x), sin(x)), x, domain=Reals)
 ImageSet(Lambda(_k, _k*pi), Integers)
 >>> solve(Eq(sin(x)/x, 0), x, domain=Reals)
-Union(ImageSet(Lambda(_k, 2*_k*pi + pi), Integers), ImageSet(Lambda(_k, 2*_k*pi), Complement(Integers, {0})))
+ImageSet(Lambda(_k, _k*pi), Complement(Integers, {0}))
 >>> solve(Eq(sin(exp(x)), 0), x, domain=Reals)
 Union(ImageSet(Lambda(_k, log(2*_k*pi + pi)), Naturals0), ImageSet(Lambda(_k, log(2*_k*pi)), Naturals))
 >>> solve(Eq(asin(x) + acos(x), pi/2), x, domain=Reals)
@@ -1280,6 +1288,78 @@ of conditions and answers ([matrices.md](matrices.md)).
 >>> M = ExprMatrix.from_rows([[a, 1], [1, a]])
 >>> M.rank(), parametric_cases(M, 'rank')
 (2, [(Eq(a, -1), 1), (Eq(a, 1), 1), (Ne(a, -1) & Ne(a, 1), 2)])
+
+```
+
+The same holds for `is_diagonalizable` and `diagonalize`: a Jordan block
+`[[1, a], [0, 1]]` is not diagonalisable for the generic `a`, and it is at
+`a = 0`.
+
+```python
+>>> parametric_cases(ExprMatrix.from_rows([[1, a], [0, 1]]), 'is_diagonalizable')
+[(Eq(a, 0), True), (Ne(a, 0), False)]
+
+```
+
+### Functions and constants in the eigenvalues
+
+The eigenvalues of a matrix whose entries have functions of one argument
+(or of its integer multiples) are computed on rational functions of
+`tan(h/2)` (sines, cosines, tangents) or of `exp(h)` (exponentials,
+hyperbolic functions), `h` the smallest common argument, and written back
+with `cos(h)`, `sin(h)` and `exp(h)`: the arguments of the answer are not
+always those of the input, and hyperbolic functions come back as
+exponentials. The sines and cosines of arguments which differ by a
+constant (`sin(t)`, `sin(t + 1)`) are related through the values of the
+functions at that constant and are refused. `pi` and `E` are
+transcendental, so that a matrix with one of them is one of symbols; the
+two together are taken to be algebraically independent, as Schanuel's
+conjecture says (`settings.assume_schanuel`, on by default; off, the
+eigenvalues of a matrix with both are refused). Other constants
+(`EulerGamma`, `Catalan`) are refused.
+
+```python
+>>> from sympy_extras.functions import cos, sin
+>>> t = Symbol('t')
+>>> ExprMatrix.from_rows([[cos(2*t), sin(t)], [-sin(t), cos(2*t)]]).eigenvals()
+{-I*sin(t) + 2*cos(t)**2 - 1: 1, I*sin(t) + 2*cos(t)**2 - 1: 1}
+
+```
+
+### Polynomial division is generic
+
+`div`, `quo`, `rem`, `reduced` and `groebner` with parameters in the
+coefficients compute over the fraction field of the parameters, as SymPy's:
+the answer holds where no leading coefficient they divide by vanishes (at
+`a = 0` the quotient of `x**2` by `a*x + 1` is `x**2`, not `x/a - 1/a**2`).
+Over `ZZ[a]` and `QQ[a]` the quotients and the remainder go back to the ring
+when every coefficient is in it, and the Gröbner basis is cleared of
+denominators as SymPy's `clear_denoms` does (primitive over `ZZ[a]`, the
+least common multiple of the denominators made monic over `QQ[a]`), so it is
+fraction-free where SymPy's is. `cases=True` gives the pairs of conditions
+and answers (the last one is the generic answer): the computation is run
+again where a factor of a divisor or of a tested coefficient vanishes, and a
+case is kept where its answer is not the generic one substituted. Where a
+divisor becomes the zero polynomial there is no case (the division is not
+defined there); a factor whose zeros are not written in radicals stays in the
+generic condition as `Ne(f, 0)` without a case. `reduced(0, G)` gives a zero
+quotient for every divisor (SymPy gives an empty list of quotients), and
+`div`, `reduced` and `GroebnerBasis.reduce` give expressions also for `Poly`
+arguments (SymPy's give `Poly` then; the method `Poly.div` gives
+polynomials): one return type each.
+
+```python
+>>> from sympy_extras.polys.polytools import div, groebner
+>>> div(x**2, a*x + 1, x)
+(x/a - 1/a**2, a**(-2))
+>>> div(x**2, a*x + 1, x, cases=True)
+[(Eq(a, 0), (x**2, 0)), (Ne(a, 0), (x/a - 1/a**2, a**(-2)))]
+>>> groebner([a*x**2 + y, x*y - a], x, y)
+GroebnerBasis([a**2*x + y**2, a**3 + y**3], x, y, domain='ZZ[a]', order='lex')
+>>> for case in groebner([a*x**2 + y, x*y - a], x, y, cases=True):
+...     print(case)
+(Eq(a, 0), GroebnerBasis([y], x, y, domain='ZZ', order='lex'))
+(Ne(a, 0), GroebnerBasis([a**2*x + y**2, a**3 + y**3], x, y, domain='ZZ[a]', order='lex'))
 
 ```
 
@@ -2951,6 +3031,9 @@ alternatives. The elimination steps of `sympy_extras.matrices.steps`
 modulus for a matrix of floats, the first nonzero entry otherwise (the first
 nonzero entry of MS2's complex matrix was the residue `-4.6e-17`, and a step
 multiplied a row by `1.1e16`; known bugs, batch 39).
+ones, rounded; `pivoted_ldl` is the factorisation with a symmetric
+permutation and blocks of order 2, whose rounded factors multiply back to
+the matrix (noon round, task MN: see below).
 
 ```python
 >>> from sympy_extras.core import Float
@@ -2984,8 +3067,13 @@ results keep the kernels of the input and are not simplified by the
 relations, except where the structure theorem proves an entry a rational
 number; the alternative, simplifying the entries before (`canonical_form`
 writes them with exponentials, `trigsimp`), is left to the caller. The
-decompositions (`lu`, `ldl`, `qr`) still raise `NotImplementedError` for
-such a pivot.
+decompositions (`lu`, `ldl`, `pivoted_ldl`, `qr`, `congruence_diagonalize`
+and with it `inertia`) take an entry which the zero test proves zero as a
+zero: `lu` of that matrix has the rank 1 and `U = [[1, 1], [0, 0]]`, its
+`ldl` does not exist (a zero leading minor, `ValueError` as for
+`[[1, 1], [1, 1]]`), its `inertia` is `(1, 0, 1)`; they raised
+`NotImplementedError` before (noon round, task MN). An entry which the test
+does not decide still raises it.
 
 ```python
 >>> from sympy_extras.core import Symbol
@@ -2999,6 +3087,9 @@ such a pivot.
 >>> s_rel = sin(theta)**2 + cos(theta)**2 - 1
 >>> pseudoinverse(ExprMatrix.from_rows([[s_rel, s_rel]]))
 ExprMatrix([[0], [0]])
+>>> from sympy_extras.matrices.decompositions import inertia, lu
+>>> lu(C_rel).U, inertia(C_rel)
+(ExprMatrix([[1, 1], [0, 0]]), (1, 0, 1))
 
 ```
 
@@ -5527,6 +5618,29 @@ extended real, or assume `~Q.finite(x)`.
 
 ```
 
+### Facts of a function at the points where it is undefined (noon round, task AX1)
+
+The facts of a function are those of its values where it is defined, as in
+SymPy: `arg(x)` is real although `arg(0)` is `nan`, and so are `atan2`,
+`sign`, `frac`, `Heaviside`, `Max`, `Min` and the number-theoretic functions
+at the points where they have no value. `Abs(e) >= 0` evaluates to `True`
+when it is built, also where `e` is undefined. The randomised cross-check of
+the facts against numerical values (noon round, task AX1) takes these as
+conventions, not as wrong answers. `ask` on a relation goes by the rule of
+"A relation with an undefined side" above: `1/x**2 > 0` is not decided over
+the reals, because it does not hold at 0.
+
+```python
+>>> from sympy_extras.functions import arg, Abs
+>>> from sympy_extras.assumptions.ask import ask
+>>> from sympy_extras.assumptions.facts import element
+>>> arg(0), arg(x).is_real, Abs(1/x) >= 0
+(nan, True, True)
+>>> ask(1/x**2 > 0, element(x, Reals)) is None
+True
+
+```
+
 ### The logarithm of a product with `zoo`
 
 `log(zoo*b)` is `zoo` for `b != 0` and `nan` at `b = 0`: it is never a finite
@@ -6027,6 +6141,71 @@ follows, and at `re(s) > 0` the term `0**(-s)` is infinite, as before.
 (0.0168761517881749 - 0.114156480432385*I, 0.0168761517881749 - 0.114156480432385*I)
 >>> zeta(-1 + I, -1).evalf()
 -23.1238164809911 - 0.114156480432385*I
+
+```
+
+### Series at 1 where they diverge
+
+The series `sum(z**k/k**s)` of `polylog(s, z)`, `sum(z**k/(k + a)**s)` of
+`lerchphi(z, s, a)` and the hypergeometric series with `p = q + 1` converge
+at `z = 1` only for `re(s) > 1`, or an excess `sum(bq) - sum(ap)` of
+positive real part. Elsewhere the value at 1 is not the analytic
+continuation in the parameter which SymPy and mpmath give (`zeta(s)`,
+`zeta(s, a)`, Gauss's formula), but the behaviour of the function next to 1:
+
+- `zoo` where it is unbounded there: `polylog(s, z)` grows like
+  `gamma(1 - s)*(1 - z)**(s - 1)` for `re(s) < 1` and like `-log(1 - z)` at
+  `s = 1`; `polylog(0, z) = z/(1 - z)` has a pole, where SymPy's
+  `polylog(0, 1)` is `-1/2`;
+- `nan` on the line `re(s) = 1` (excess of real part 0) but at its end:
+  the function is bounded next to 1, and `(1 - z)**(I*t)` turns around 0
+  without a limit;
+- for a symbolic parameter whose real part is not compared with 1, the
+  continuation (`polylog(s, 1) = zeta(s)`, as Gauss's formula for
+  `hyper((a, b), (c,), 1)`): the generic value, which holds where the
+  series converges; a number not decided stays unevaluated.
+
+The nodes themselves (`PolyLog(1/2, 1)`, `LerchPhi(1, 0, a)`) have no
+numerical value there, `expand_func(lerchphi(1, s, a))` follows the same
+rule, and `zeta(s, a)` of such an `s` is not rewritten as `lerchphi(1, s,
+a)` (it stays).
+
+```python
+>>> from sympy_extras.core import I, Rational, Symbol
+>>> from sympy_extras.functions import hyper, polylog
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> polylog(0, 1), polylog(Rational(1, 2), 1), polylog(1 + I, 1), polylog(2, 1), polylog(Symbol('s'), 1)
+(zoo, zoo, nan, pi**2/6, zeta(s))
+>>> hyperexpand(hyper([Rational(1, 2), 1], [Rational(1, 3)], 1)), hyperexpand(hyper([Rational(1, 2), 1], [Rational(3, 2) + I], 1))
+(zoo, nan)
+
+```
+
+### Closed forms of the zeta functions at special points
+
+`zeta(s, a)` is evaluated at a rational `a` of the denominator 2 for every
+rational `s` (`zeta(s, 1/2) = (2**s - 1)*zeta(s)`), of the denominators 3,
+4, 6 for the odd integers `s >= 3` (the multiplication theorem gives the sum
+of `zeta(s, r)` and `zeta(s, 1 - r)`, the reflection formula of the polygamma
+functions their difference, a rational multiple of `pi**s`, times `sqrt(3)`
+for the thirds and sixths), and at `s = 2`, `a = 1/4, 3/4` (Catalan's
+constant), with the terms of a shift by an integer up to 100 (principal
+powers for a negative `a`). `polylog(-m, q)` for a rational `q` is its
+rational value, `polylog(3, z)` has Landen's values at `1/2` and
+`(3 - sqrt(5))/2`, `polylog(2*k + 1, I)` the value `-dirichlet_eta(2*k +
+1)/2**(2*k + 1) + I*beta(2*k + 1)`, and the table of `polylog(2, z)` has the
+conjugate `(1 + I)/2` of its `(1 - I)/2` and the golden ratio `G` and `G**2`
+on the cut (the values from below, as at 2). SymPy keeps all these nodes;
+`zeta(s, 1/2)` of a symbolic `s` stays, as in SymPy. The unevaluated nodes
+are `Zeta(3, Rational(1, 2))` and `PolyLog(-2, Rational(1, 2))`.
+
+```python
+>>> from sympy_extras.core import I, Rational
+>>> from sympy_extras.functions import polylog, zeta
+>>> zeta(3, Rational(1, 2)), zeta(2, Rational(1, 4)), zeta(3, Rational(1, 3))
+(7*zeta(3), 8*Catalan + pi**2, 2*sqrt(3)*pi**3/9 + 13*zeta(3))
+>>> polylog(-2, Rational(1, 2)), polylog(3, I)
+(6, -dirichlet_eta(3)/8 + I*pi**3/32)
 
 ```
 
@@ -6574,13 +6753,16 @@ functions which are not algebraic numbers (`pi`, `E`, `sin(1)`, `exp(y)`,
 (`ZZ[pi]`, `QQ(exp(y))`); an algebraic number (`sqrt(2)`, a `CRootOf`), or
 two generators which share a symbol (`y` and `sin(y)`), give the domain
 `EX`, whose elements are expressions. Over `EX` an element is zero when its
-normal form (`cancel`, then the products expanded) is zero: a relation
-which that does not see, such as the minimal polynomial of a `CRootOf`, is
-not used, and the gcd, the division and the degree are those of SymPy's
-`EX`. The alternative, the number field of the algebraic coefficients
-(SymPy's `extension=True`), has exact zero tests and is what the functions
-`gcd`, `lcm` and `resultant` use first when the coefficients are algebraic
-numbers; `factor` over `EX` leaves the polynomial as it is, as SymPy does.
+normal form (`cancel`, then the products expanded) is zero, or, for a
+number with `CRootOf` nodes whose `is_zero` is undecided, when its algebraic
+number is zero, decided exactly (`r**3 - r - 1` for a root `r` of `y**3 - y -
+1`, which SymPy's `is_zero` finds through the minimal polynomial): the gcd,
+the division and the degree are those of SymPy's `EX`. The alternative, the
+number field of the algebraic coefficients (SymPy's `extension=True`, a
+`CRootOf` among them: `QQ<CRootOf(y**3 - y - 1, 0)>`), has exact arithmetic
+and is what the functions `gcd`, `lcm` and `resultant` use first when the
+coefficients are algebraic numbers; `factor` over `EX` leaves the polynomial
+as it is, as SymPy does.
 `roots` of a polynomial over `EX` or over a domain such as `ZZ[pi]` uses the
 formulas over `EX` (the number field of algebraic coefficients, simplified
 roots) first, as before these domains were ported, and the composite
@@ -6594,6 +6776,13 @@ E)*(1 + E + exp(2))/2`.
 (Poly(x - pi, x, domain='ZZ[pi]'), Poly(x**2 - sqrt(2), x, domain='EX'))
 >>> Poly(x**2 - 2, x, domain='EX').gcd(Poly(x - sqrt(2), x))
 Poly(x - sqrt(2), x, domain='EX')
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.polys.complexrootof import CRootOf
+>>> r = CRootOf(Symbol('y')**3 - Symbol('y') - 1, 0)
+>>> Poly(x**3 - x - 1, x).gcd(Poly(x - r, x))
+Poly(x - CRootOf(y**3 - y - 1, 0), x, domain='EX')
+>>> Poly(x**2 - r, x, extension=True).domain
+QQ<CRootOf(y**3 - y - 1, 0)>
 
 ```
 
@@ -6752,6 +6941,43 @@ the factor as it is, so that the same root had two forms:
 4*CRootOf(x**4 - 2*x**2 + 5, 0)
 >>> rootof(x**4 - 32*x**2 + 1280, 0)
 4*CRootOf(x**4 - 2*x**2 + 5, 0)
+
+```
+
+### Roots of polynomials with algebraic coefficients
+
+The coefficients of the polynomial of `CRootOf(f, k)`, `rootof`,
+`all_roots`, `real_roots` and `root_count` may be algebraic numbers written
+with `CRootOf` nodes, radicals and `I`. SymPy's `CRootOf` refuses them
+(`CRootOf is not supported over EX`), while its `Poly(f, x,
+extension=True).all_roots()` lists them; that list gives the order of the
+roots here: the roots of the norm of `f` (SymPy's `lift`, the resultant with
+the minimal polynomial of the generator of the field of the coefficients,
+whose roots are those of `f` and of its conjugates) in their order, each
+root of `f` at its first place, repeated as its multiplicity in `f`. The
+root is written as `rootof` writes a root of the norm (rational
+coefficients: `CRootOf(x**6 - x**2 - 1, 1)` below), in radicals for a
+quadratic factor or a binomial of the norm with `radicals=True`. Which roots
+of the norm are roots of `f` is decided exactly: a square-free factor `q` of
+`f` and an irreducible factor `g` of the norm have `deg gcd(q, g)` common
+roots (the gcd over the field), and the other roots of `g` are excluded by
+the value of the gcd on their isolating regions in rational interval
+arithmetic, a proof; SymPy evaluates `q` numerically at the roots of the
+norm (`which_all_roots`). The node `CRootOf(f, k)` keeps `f` as it is
+(`coefficients` is then empty, `ground_coefficients` has them), its value is
+that root, and `to_sympy` converts it to SymPy's `CRootOf` of the minimal
+polynomial of the root. A coefficient which is no algebraic number (`pi`, a
+float, a parameter) is still refused (`NotImplementedError`).
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.polys.complexrootof import CRootOf, all_roots, rootof
+>>> x, y = symbols('x y')
+>>> r = CRootOf(y**3 - y - 1, 0)
+>>> all_roots(x**2 - r), rootof(x**2 - r, 1)
+([CRootOf(x**6 - x**2 - 1, 0), CRootOf(x**6 - x**2 - 1, 1)], CRootOf(x**6 - x**2 - 1, 1))
+>>> CRootOf(x**2 - r, 1).is_positive, all_roots((x - 1)*(x**2 - r)**2)
+(True, [CRootOf(x**6 - x**2 - 1, 0), CRootOf(x**6 - x**2 - 1, 0), 1, CRootOf(x**6 - x**2 - 1, 1), CRootOf(x**6 - x**2 - 1, 1)])
 
 ```
 
@@ -7479,6 +7705,67 @@ ported) is not done, because its factors depend on the rounding
 >>> from sympy_extras.polys.partfrac import apart
 >>> apart((Float('0.5')*x + 1)/(x**2 + Float('3.0')*x + Float('2.0')), x)
 0.5/(x + 1.0)
+
+```
+
+### Cases of `apart`
+
+`apart` with parameters is generic, as SymPy's and Mathematica's `Apart`:
+the decomposition of `1/((x - a)*(x - 1))` divides by `a - 1`, and the
+full decomposition of `1/(x**2 + a)` by `a`, where two roots of the
+denominator meet. It stays so by default, because the integrators, the
+sums and the series decompose their rational functions with it and work
+term by term (as `limit`, whose cases are asked for with `cases=True`
+too). With `cases=True` the isolated real values of the parameters where
+the generic form is undefined get cases of their own before it, each the
+decomposition at the value (with the cases of the parameters left), as
+the special values of the integrals
+(`sympy_extras._special_values.with_special_values`, within its budget).
+A value where the generic form is defined needs no case: it is an identity
+of rational functions in the parameters, so its value there is that of the
+fraction. The exception is a `RootSum` whose polynomial loses its degree
+(the leading coefficient of the denominator vanishes): the sum over its
+roots is defined there and misses the roots gone to infinity, so those
+values get cases as well (`1/(a*x**2 + I)` at `a = 0`). The values of
+complex parameters where the form is undefined (`a = I` for
+`1/((x - I*a)*(x + 1))`) are not listed, as everywhere in the package;
+an alternative would be conditions on the polynomials of the parameters
+(`Eq(a**2 + 1, 0)`), which the rest of the package does not read.
+
+```python
+>>> from sympy_extras.core import I
+>>> a = Symbol('a')
+>>> apart(1/((x - a)*(x - 1)), x)
+-1/((a - 1)*(x - 1)) + 1/((-a + x)*(a - 1))
+>>> apart(1/((x - a)*(x - 1)), x, cases=True)
+Piecewise(((x - 1)**(-2), Eq(a, 1)), (-1/((a - 1)*(x - 1)) + 1/((-a + x)*(a - 1)), True))
+>>> apart(1/(a*x**2 + I), x, full=True, cases=True)
+Piecewise((-I, Eq(a, 0)), (I*RootSum(_a**2*a + I, Lambda(_a, _a/(-_a + x)))/2, True))
+
+```
+
+### Transcendental coefficients in the full decomposition of `apart`
+
+`apart(f, x, full=True)` computes over a field: the rational functions of
+the parameters, with the algebraic numbers of the coefficients adjoined.
+A coefficient with one transcendental number or function (`pi`, `E`,
+`log(2)`, `exp(a)`, `log(a)`) takes it as one more parameter: it is
+transcendental over the rational functions of the others (Lindemann and
+Weierstrass for the numbers), so that no polynomial relation which the
+decomposition divides by vanishes there, and the decomposition holds as
+for a parameter. The powers of one exponential count as one
+(`exp(a)` and `exp(2*a)` are `t` and `t**2`). Two of them (`pi` and
+`E`, whose algebraic independence follows from Schanuel's conjecture,
+which `settings.assume_schanuel` assumes for the Risch algorithm but which
+is not used here yet), and the algebraic functions of the
+parameters (`sqrt(a)`, whose square is `a`: the decomposition over `a`
+and an independent `sqrt(a)` would divide by `sqrt(a)**2 - a`), are
+refused with `NotImplementedError`.
+
+```python
+>>> from sympy_extras.core import pi
+>>> apart(1/(x**2 + pi), x, full=True)
+-RootSum(_a**2 + pi, Lambda(_a, _a/(-_a + x)))/(2*pi)
 
 ```
 
@@ -9726,7 +10013,7 @@ arg(a) <= pi/2`, and none elsewhere.
 
 ```python
 >>> solve(sqrt(x) - a, x)
-Union(ConditionSet(x, (arg(a) <= pi/2) & (-pi/2 < arg(a)), {a**2}), ConditionSet(x, Eq(a, 0), {a**2}))
+ConditionSet(x, Eq(a, 0) | ((arg(a) <= pi/2) & (-pi/2 < arg(a))), {a**2})
 
 ```
 
@@ -9956,6 +10243,43 @@ ImageSet(Lambda(_n, (4*_n*pi, 4*_n*pi)), Integers)
 {(-2*I*pi, -2*I*pi), (2*I*pi, 2*I*pi)}
 >>> solve([exp(x) - 1, x*y - 2*pi*I], [x, y])
 ImageSet(Lambda(_n, (2*_n*I*pi, 1/_n)), Complement(Integers, {0}))
+
+```
+
+### Inequalities in several unknowns without a domain (noon round, task AX2)
+
+An inequality is a statement between real numbers, and, as for one
+unknown (`solve(x**2 < 1, x)` is `Interval.open(-1, 1)`), the unknowns
+met in the inequalities of a system without equations are real: the
+system is solved with `domain=Reals`, the set described cylindrically.
+This is Mathematica's rule for `Solve` ("quantities appearing
+algebraically in inequalities are real"). It applies when every unknown
+is met in an inequality outside `re`, `im`, `Abs`, `arg` and `conjugate`
+and every parameter is real; otherwise the system is refused
+(`NotImplementedError`) as before. The alternative, the complex points at
+which the two sides of each inequality are real numbers in that order
+(`x = 1 + I`, `y = 1 - I` for `x + y > 1`), is not what an inequality is
+written for; it was refused.
+
+```python
+>>> solve([x > y, y > 0], [x, y])
+ConditionSet((x, y), (x > 0) & (y > 0) & (y < x), ProductSet(Reals, Reals))
+
+```
+
+### A system which no method solves (noon round, task AX2)
+
+A system of equations which none of the methods solves (regular chains,
+`nonlinsolve`, the unknowns of the radicals, the split by factors and
+substitution) is its own solution set, a `ConditionSet` of its equations
+over the product of the domain, as an equation in one unknown is; it
+raised `NotImplementedError` ("the system cannot be solved"), as SymPy's
+`nonlinsolve` does. The alternative, the error, gives nothing to
+substitute into or to intersect with.
+
+```python
+>>> solve([x**y - 2, y**x - 3], [x, y])
+ConditionSet((x, y), Eq(x**y - 2, 0) & Eq(y**x - 3, 0), ProductSet(Complexes, Complexes))
 
 ```
 
@@ -10322,6 +10646,114 @@ comparisons raise.
 
 ```
 
+## Images of the integers, lattices and condition sets (noon round, task ST)
+
+An image `p*k + q` of the integers (a *family*; `p`, `q` free of `k`) is
+a set the native sets reason about. The memberships which are not decided
+are conditions rather than an unevaluated `Contains` of the image: the
+index `(x - q)/p` in the base set, and where the step `p` may vanish (a
+parameter `a`), the case `p = 0`, where the image is the point `{q}`.
+SymPy leaves `Contains(x, ImageSet(...))` as it is. The parameters are
+taken finite: a step whose numerator is a nonzero number (`pi/a`) is
+nonzero. A number is decided in the integers by its value too (to 30
+digits, the nearest integer proved), so that `log(3)/log(2)` is not an
+integer and `log(8)/log(2)` is; a float stays undecided, as in SymPy.
+
+```python
+>>> from sympy_extras.core import I, Rational, Symbol, oo, pi
+>>> from sympy_extras.sets import (Complexes, Integers, Naturals0, Reals, complement, condition_set, contains,
+...                                image_set, intersection, interval, union)
+>>> from sympy_extras.functions import log
+>>> k, m, n, a, b, x = [Symbol(s) for s in 'k m n a b x'.split()]
+>>> contains(x, image_set(k, 2*pi*k, Integers)), contains(log(3), image_set(k, log(2)*k, Integers))
+(Contains(x/(2*pi), Integers), False)
+>>> contains(3, image_set(k, a*k + b, Integers))
+(Eq(3, b) & Eq(a, 0)) | (Ne(a, 0) & Contains((3 - b)/a, Integers))
+
+```
+
+A polynomial image of the integers, the natural numbers or the rationals
+with rational coefficients decides the membership of a number by the
+rational roots of `f - x`. A linear image of the integers in several
+variables is written with fewer variables where its coefficients are
+rational multiples of each other (`2*m + 3*n` is the integers; SymPy
+leaves it), and a lattice `a*m + b*n + c` with numbers `a`, `b` linearly
+independent over the reals decides a membership by the coordinates of
+`x - c`.
+
+```python
+>>> contains(4, image_set(k, k**2, Integers)), image_set((m, n), 2*m + 3*n, Integers, Integers)
+(True, Integers)
+>>> contains(1 + 2*I, image_set((m, n), m + n*I, Integers, Integers))
+True
+
+```
+
+Two families meet in a family, a point or nothing: the linear Diophantine
+equation of their values is solved (SymPy calls `diophantine`, and raises
+`KeyError` for `a*k & 2*a*m`). Where their offsets differ by a parameter,
+the answer is a condition set whose condition is on the parameters only;
+where their (proportional) steps may vanish, the case `a = 0` is a set of
+its own when the generic answer does not hold there (`2*a*k & (2*a*m + a)`
+is empty for `a != 0` and `{0}` at `a = 0`). A family meets the reals in
+itself, one point or nothing, a bounded interval in the list of its points
+(at most 1000, as the integer solutions of inequalities) and a half line
+in the image of `Naturals0` from its first point; SymPy's `Range` has no
+counterpart here, and SymPy's answer for the half line, `{0}` for
+`ImageSet(Lambda(k, 2*k), Integers) & Interval(0, oo)`, is wrong. The
+integers themselves in an interval stay `Intersection(Integers,
+Interval(...))`, the counterpart of `Range` of
+`sympy_extras.solvers.inequalities_integers`.
+
+```python
+>>> intersection(image_set(k, 2*k, Integers), image_set(k, 3*k, Integers))
+ImageSet(Lambda(k, 6*k), Integers)
+>>> intersection(image_set(k, a*k, Integers), image_set(k, a*k + 1, Integers))
+ConditionSet(_x, Ne(a, 0) & Contains(1/a, Integers), ImageSet(Lambda(k, a*k), Integers))
+>>> intersection(image_set(k, 2*k, Integers), interval(0, oo)), intersection(image_set(k, log(2) + 2*pi*I*k, Integers), Reals)
+(ImageSet(Lambda(k, 2*k), Naturals0), {log(2)})
+
+```
+
+Unlike SymPy, `union` joins the families of one step whose offsets make up
+all the residues of a smaller step (`2*pi*k` and `2*pi*k + pi` are
+`pi*k`, as `solveset` writes its solutions), and leaves out a family which
+is part of another; `complement` of a family in a coarser one is the
+other residues (up to 12 families; where the step may vanish, under the
+condition that it does not, since both families are then the same point),
+and the points of a finite set which are not in an image, a named set or
+a condition set are not subtracted (SymPy keeps
+`Complement(ImageSet(...), {1})`).
+
+```python
+>>> union(image_set(k, 2*pi*k, Integers), image_set(k, 2*pi*k + pi, Integers))
+ImageSet(Lambda(k, pi*k), Integers)
+>>> complement(Integers, image_set(k, 3*k, Integers))
+Union(ImageSet(Lambda(k, 3*k + 1), Integers), ImageSet(Lambda(k, 3*k + 2), Integers))
+
+```
+
+The named sets are ordered as in SymPy, `Naturals < Naturals0 < Integers
+< Rationals < Reals < Complexes`, for `is_subset`, `intersection` and
+`union`. A condition set meets a set in the condition set of the
+intersection of its base set (SymPy's rule); two condition sets meet in
+the condition set of both conditions, two with the same base set and
+conditions on the parameters only (cases) unite in that of either, and
+two memberships of one expression in that of the union (`Mod(x, 2*pi)`
+in `(0, pi/4]` or in `(pi/4, pi/2)` is in `(0, pi/2)`; other conditions on
+the unknown stay a union, which the solvers read as pieces), and a
+condition set less a set is the
+condition set of the complement of its base set (SymPy keeps all three
+unevaluated). The unknown is renamed where it occurs in the other set.
+
+```python
+>>> intersection(condition_set(x, x > a, Reals), condition_set(x, x < b, interval(0, 1)))
+ConditionSet(x, (x > a) & (x < b), Interval(0, 1))
+>>> union(condition_set(x, a > 0, Complexes), condition_set(x, a <= 0, Complexes))
+Complexes
+
+```
+
 ## Matrices over typed domains (SymPy #32185, group B)
 
 ### `DomainMatrix` operations on two domains
@@ -10596,5 +11028,200 @@ which asks whether two results are the same node compares them with `==`.
 >>> x = Symbol('x')
 >>> eq(nan, nan), ne(nan, nan), eq(x, nan), nan == nan, Eq(nan, nan)
 (False, True, False, True, Eq(nan, nan))
+
+```
+
+## Normal forms and decompositions (noon round, task MN)
+
+### Pivots of the symmetric indefinite factorisation
+
+`pivoted_ldl` factors every symmetric (Hermitian) matrix as
+`P M P^T = L D L^*`, `D` block diagonal with blocks of order 1 and 2, where
+`ldl` needs nonzero leading principal minors. An exact matrix keeps the
+pivots of `ldl` whenever it can, as `lu` does: the entry `(k, k)` when it is
+not zero, else the first nonzero entry further down the diagonal (exchanged
+with it), else a block of order 2 made with the first nonzero entry below
+it, else a zero pivot of order 1 for a zero column; where `ldl` exists the
+two agree. A matrix with floats is factored exactly, as the rationals the
+floats store, with the partial pivoting of Bunch and Kaufman
+(`alpha = (1 + sqrt(17))/8`, the moduli compared exactly), and the factors
+are rounded: their product is the matrix up to rounding errors. The
+alternatives were Bunch and Kaufman for every matrix of numbers (a
+permutation and blocks of order 2 even where `ldl` exists) and rook
+pivoting, which bounds the entries of `L` too (Bunch and Kaufman bounds the
+growth of the entries of the matrices which remain only). `ldl` itself
+keeps its API and its `ValueError`.
+
+```python
+>>> from sympy_extras.core import Float
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.matrices.decompositions import pivoted_ldl
+>>> pivoted_ldl(ExprMatrix.from_rows([[0, 1], [1, 0]])).blocks
+(2,)
+>>> pivoted_ldl(ExprMatrix.from_rows([[0, 1], [1, 2]])).permutation
+(1, 0)
+>>> pivoted_ldl(ExprMatrix.from_rows([[Float(1e-20), Float(1.0)], [Float(1.0), Float(1.0)]])).permutation
+(1, 0)
+
+```
+
+### The ring of a Smith or Hermite form of numbers
+
+`smith_normal_form(M)` and `hermite_normal_form(M)` without the variable of
+the polynomials take the entries as integers, and as Gaussian integers when
+`I` is in them; an entry which is neither is a `ValueError` (over the field
+of the rationals every form is trivial). The Smith invariants are positive
+over `ZZ`, and over `ZZ_I` the associate with a positive real part and a
+nonnegative imaginary part (SymPy's `canonical_unit`). In the Hermite form
+the pivots are normalised in the same way and the entries above a pivot
+`p` are its canonical remainders: in `[0, p)` over `ZZ` (as
+`polys.lattice.hermite_normal_form`), of the form `p*z` with the real and
+imaginary parts of `z` in `[-1/2, 1/2)` over `ZZ_I` (the quotient rounded
+to the nearest Gaussian integer, halves up: one remainder in each class).
+The form is the row form `U M = H` of this module (SymPy's
+`hermite_normal_form` is the column form over `ZZ`, `H = M U` upper
+triangular, with the entries to the right of a pivot reduced), and the zero
+rows stay at the bottom, so that `H` has the shape of `M`.
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.matrices.normalforms import smith_normal_form, hermite_normal_form
+>>> smith_normal_form(ExprMatrix.from_rows([[2, 4, 4], [-6, 6, 12], [10, -4, -16]])).invariants
+[2, 6, 12]
+>>> smith_normal_form(ExprMatrix.from_rows([[2, 1 + I], [1 - I, 3]])).invariants
+[1, 4]
+>>> hermite_normal_form(ExprMatrix.from_rows([[3 + I, 2], [1, 2 - 5*I]]))[0]
+ExprMatrix([[1, 2 - 5*I], [0, 13 + 9*I]])
+
+```
+
+### Normal forms with kernels which are not symbols
+
+The normal forms read entries with `sin(t)`, `exp(t)` or `pi` as polynomials
+in these kernels, as the linear algebra does, and submit to the zero test of
+the structure theorem each coefficient which the reduction inverts or whose
+vanishing lowers a degree: a coefficient proved zero is dropped (the entry
+`(sin(t)**2 + cos(t)**2 - 1)*x**2 + x` has degree 1), one which is not
+decided raises `NotImplementedError`. The forms are right as quantities; their
+entries keep the kernels of the input and are not simplified by the relations
+between them (`invariant_factors` of `diag(sin(t)**2 + cos(t)**2, 1)` is
+`[x - sin(t)**2 - cos(t)**2, x - 1]`). The alternative, simplifying every
+entry before, is left to the caller. `is_similar` compares the invariant
+factors with the zero test, not as expressions.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.matrices.normalforms import invariant_factors, is_similar
+>>> x_k, t_k = Symbol('x'), Symbol('t')
+>>> invariant_factors(ExprMatrix.from_rows([[sin(t_k)**2 + cos(t_k)**2, 0], [0, 1]]), x_k)
+[x - sin(t)**2 - cos(t)**2, x - 1]
+>>> is_similar(ExprMatrix.from_rows([[sin(t_k)**2 + cos(t_k)**2, 0], [0, 1]]), ExprMatrix.eye(2))
+True
+
+```
+
+### The cases of the parameters of a normal form
+
+`parametric_cases` gives the Smith, Hermite and Popov forms over `K[x]` and
+the Frobenius form at every value of the parameters. These forms are
+canonical and their transformations are identities in the parameters; at a
+point where the transformations of the generic answer are defined and
+invertible, its pivots stay monic and its invariants keep dividing each
+other, so that it is the form there. The candidate points are therefore the
+zeros of the determinants of the transformations (which do not depend on
+`x`) and the points where an entry is undefined; a candidate where the
+generic form still holds gets no case. A point where the form is the same but
+the generic transformation is singular gets a case with another
+transformation (`[[a, -1, -3], [0, 2, -1], [a, -1, 0]]` at `a = 7/3`).
+
+```python
+>>> from sympy_extras.matrices.parametric import parametric_cases
+>>> a_k = Symbol('a')
+>>> [(c, D.invariants) for c, D in parametric_cases(ExprMatrix.from_rows([[a_k*x_k + 1, x_k], [x_k, a_k]]), 'smith_normal_form', x=x_k)]
+[(Eq(a, 0), [1, x**2]), (Ne(a, 0), [1, -a**2*x - a + x**2])]
+
+```
+
+## Singular value decompositions of algebraic and transcendental numbers (noon round, task MS)
+
+### Several algebraic numbers and `I`
+
+`svd` writes a matrix of algebraic numbers over one real number field and
+`I` (`number_field_matrix` in `sympy_extras.matrices.svd_numberfield`):
+the field of a primitive element `c1*a1 + c2*a2 + ...` of the real numbers
+of the matrix and of the real and imaginary parts of the others, with the
+embedding which gives the numbers, and the Hermitian product for `I`
+(`M = U*S*V^*`). The parts of a number which is not real must be written
+in real radicals (`re((-2)**(1/3)) = 2**(1/3)/2`, `sqrt(1 + I)`): the
+parts of a root of a polynomial which is not real (`CRootOf(x**3 - x - 1,
+1)`) generate a field of twice the degree, in which the numbers are long
+polynomials and a decomposition took minutes, so it is refused
+(`NotImplementedError`). So is a field of a degree above 16, and a
+decomposition which is not found within the time limit of the settings
+(`settings.timeout`: the factorisations over a field of a high degree are
+slow). The numbers of the result are written as combinations of products
+of the generators (the numbers of the matrix) rather than as polynomials
+in the primitive element, which are long and slow to expand.
+
+```python
+>>> from sympy_extras.core import I, Integer, sqrt
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.matrices.svd import svd
+>>> svd(ExprMatrix.from_rows([[sqrt(Integer(2)), sqrt(Integer(3))*I]]))
+(ExprMatrix([[1]]), ExprMatrix([[sqrt(5)]]), ExprMatrix([[sqrt(10)/5], [-sqrt(15)*I/5]]))
+
+```
+
+### Numbers which are not algebraic
+
+A matrix of numbers some of which are not algebraic (`pi`, `E`, `log(2)`,
+`cos(1)`) is decomposed with each of these numbers as a new real symbol,
+as a matrix with symbols is; the decomposition holds at all the real
+values of the symbols, so at the numbers. Its cases are decided at the
+numbers, the nonzero singular values sorted in decreasing order and the
+zero ones dropped, each comparison by a proof: the minimal polynomial of
+an algebraic number for a zero, a certified sign (interval arithmetic)
+otherwise. `NotImplementedError` when one of them is not decided: a
+numerical guess would give a wrong order or a wrong rank where two
+numbers agree to many digits. The decomposition is sought within the time
+limit of the settings, as over a number field: several such numbers in a
+3 by 3 matrix are as many symbols, and their cases can take minutes. The relations between the numbers
+(`sin(1)**2 + cos(1)**2 = 1`) are not used, so the entries are not
+simplified by them (the singular values of the rotation by the angle 1
+are `sqrt(cos(1)**2 + sin(1)**2)`).
+
+```python
+>>> from sympy_extras.core import pi
+>>> svd(ExprMatrix.from_rows([[3, 0], [0, pi]]))
+(ExprMatrix([[0, 1], [1, 0]]), ExprMatrix([[pi, 0], [0, 3]]), ExprMatrix([[0, 1], [1, 0]]))
+
+```
+
+### Denominators and `exp(I*x)`
+
+A matrix with denominators which have symbols is decomposed as `N = d*M`,
+`d` the least common multiple of the denominators: `M = (sign(d)*U) *
+(S/|d|) * V^*`, which holds wherever `M` is defined. The sign is written
+`d/sqrt(d**2)` and `|d|` as `sqrt(d**2)` unless the assumptions of the
+symbols give the sign of `d`; the singular values keep the order of those
+of `N` (decreasing where it is decided for all the values of the symbols,
+as everywhere with symbols). A matrix of numbers with denominators which
+are not rational (`1/pi`) is cleared the same way when the sign of `d` is
+certified. An exponential `exp(u + I*v)` is written `exp(u)*(cos(v) +
+I*sin(v))`, real parts and imaginary parts of the entries for real
+symbols (symbols are taken to be real, as everywhere in `svd`). An entry
+with an expression which is not known to be real at all the real values
+of the symbols (`sqrt(y)`, `1/sqrt(y)`, `log(y)`) is refused by `svd` and
+`singular_values`: the conjugate of a symbol is the symbol, and the
+formulas gave values which are not real (`singular_values` of `[[sqrt(y),
+1]]` was `sqrt(y + 1)`, whose value at `y = -3` is not the singular value
+2). Declare the symbol positive when it is.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> p = Symbol('p', positive=True)
+>>> svd(ExprMatrix.from_rows([[1/p, 0], [0, 1/p]]))
+(ExprMatrix([[1, 0], [0, 1]]), ExprMatrix([[1/p, 0], [0, 1/p]]), ExprMatrix([[1, 0], [0, 1]]))
 
 ```

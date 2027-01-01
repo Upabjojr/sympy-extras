@@ -209,6 +209,12 @@ def _build_theorems() -> list[_Theorem]:
         _Theorem('Watson', 1, (a, b, c), (a, b, c), ((a + b + 1)/2, 2*c),
                  sqrt(pi)*gamma(c + HALF)*gamma((a + b + 1)/2)*gamma(c + (1 - a - b)/2)
                  / (gamma((a + 1)/2)*gamma((b + 1)/2)*gamma(c + (1 - a)/2)*gamma(c + (1 - b)/2)), (0, 1, 2)),
+        # DLMF 16.4.6 again, b fixed by the lower parameter (a + b + 1)/2 (noon round, task SF): a function whose
+        # a + b is shifted by an odd integer from a point of the first lattice, 3F2(a, b, c; (a + b)/2 + 1, 2*c; 1),
+        # is in this one (hyper((-7/6, 3/2, 9/4), (1/6, 9/2), 1), b + 1 from Watson's b = 1/2, stayed)
+        _Theorem('Watson', 1, (a, b, c), (a, b, c), ((a + b + 1)/2, 2*c),
+                 sqrt(pi)*gamma(c + HALF)*gamma((a + b + 1)/2)*gamma(c + (1 - a - b)/2)
+                 / (gamma((a + 1)/2)*gamma((b + 1)/2)*gamma(c + (1 - a)/2)*gamma(c + (1 - b)/2)), (0, 3, 2)),
         # DLMF 16.4.7
         _Theorem('Whipple', 1, (a, c, d), (a, 1 - a, c), (d, 2*c - d + 1),
                  pi*gamma(d)*gamma(2*c - d + 1)*2**(1 - 2*c)

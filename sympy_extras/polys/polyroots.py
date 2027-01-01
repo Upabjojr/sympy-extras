@@ -555,6 +555,14 @@ def _is_zero_number(e: Expr) -> bool:
     return isinstance(e, Integer) and e.p == 0
 
 
+def _is_zero_coefficient(e: Expr) -> bool:
+    """A coefficient written 0, or a number which is zero without being
+    written so (``r**3 - r - 1`` for a root ``r`` of ``y**3 - y - 1``,
+    decided exactly by ``EX``): not a leading coefficient for the
+    formulas."""
+    return _is_zero_number(e) or (not e.free_symbols and _ex_zero(e))
+
+
 def _q(n: int, d: int) -> Expr:
     return Rational(n, d) if d != 1 else Integer(n)
 
@@ -1286,7 +1294,7 @@ def _algebraic_roots(e: Expr, gens: Sequence[ExprLike]) -> Optional[RootsResult]
         terms = _decompose_with_gens(e, [x])
     except PolynomialError:
         return None
-    degrees = [m[0] for m, cs in terms.items() if not _is_zero_number(add(*cs))]
+    degrees = [m[0] for m, cs in terms.items() if not _is_zero_coefficient(add(*cs))]
     if not degrees:
         return None
     n = max(degrees)
@@ -1680,7 +1688,9 @@ def _ex_heuristics(e: Expr, x: Expr) -> list[Expr]:
     binomials of degree at least two."""
     from .polytools import _decompose_with_gens
     coefficients = {m[0]: add(*cs) for m, cs in _decompose_with_gens(e, [x]).items()}
-    coefficients = {k: c for k, c in coefficients.items() if not (isinstance(c, Number) and c == 0)}
+    coefficients = {k: c for k, c in coefficients.items() if not _is_zero_coefficient(c)}
+    if not coefficients:
+        return []
     n = max(coefficients)
     if n <= 0:
         return []

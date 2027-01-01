@@ -811,6 +811,14 @@ class FiniteSet(Set):
             if len(left) == len(other.elements) and len(subtracted) == len(self._elements):
                 return None
             return complement(finite_set(*left), finite_set(*subtracted))
+        from .conditionset import ConditionSet
+        from .fancysets import ImageSet, _NamedSet
+        if isinstance(other, (ImageSet, _NamedSet, ConditionSet)):
+            # (not SymPy's: the elements which are not in other are not subtracted; 2*pi*k - {1} was a Complement)
+            kept = [e for e in self._elements if other.contains(e) is not false]
+            if len(kept) == len(self._elements):
+                return None
+            return complement(other, finite_set(*kept))
         return Set._complement(self, other)
 
 
@@ -1271,7 +1279,12 @@ def _union_sets(a: Set, b: Set) -> TUnion[None, Set, list[Set]]:
             return _finite_of(list(a_elements) + [e for e in b_elements if e not in a_elements])
         if any(_member(b, x) is true for x in a_elements):
             return [_finite_of([x for x in a_elements if _member(b, x) is not true]), b]
-    return None
+        return None
+    # not SymPy's but for the named sets: the rules of the images of the integers and of the condition sets
+    from .conditionset import _condition_union
+    from .fancysets import _image_union
+    found = _condition_union(a, b)
+    return found if found is not None else _image_union(a, b)
 
 
 def _finite_kind_elements(s: Set) -> Optional[tuple[Basic, ...]]:
@@ -1308,6 +1321,10 @@ def union(*sets: SetLike) -> Set:
         if len(same) > 1:
             args = [_finite_of([e for f in same for e in f.args])] + [x for x in args if type(x) is not kind]
     work = _dedupe_sets(_sorted_sets(args))
+    from .fancysets import ImageSet, _merged_families
+    if sum(1 for s in work if isinstance(s, ImageSet)) > 1:
+        # (the families step*k + offset of the integers which make up the residues of a smaller step joined)
+        work = _dedupe_sets(_merged_families(work))
     changed = True
     while changed:
         changed = False
@@ -1403,7 +1420,11 @@ def _intersection_sets(a: Set, b: Set) -> Optional[Set]:
             elif c is not false:
                 return None   # SymPy's TypeError on `el in b`
         return finite_set(*kept)
-    return None
+    # the condition sets, the named sets and the images of the integers
+    from .conditionset import _condition_intersection
+    from .fancysets import _image_intersection
+    found = _condition_intersection(a, b)
+    return found if found is not None else _image_intersection(a, b)
 
 
 def _handle_finite_sets(args: list[Set]) -> Optional[Set]:
@@ -1538,6 +1559,10 @@ def _complement_sets(a: Set, b: Set) -> Set:
     result = b._complement(a)
     if result is not None:
         return result
+    from .conditionset import _condition_complement
+    result = _condition_complement(a, b)
+    if result is not None:
+        return result
     return Complement(a, b)
 
 
@@ -1563,6 +1588,12 @@ def _is_subset_sets(a: Set, b: Set) -> Truth:
     if a.measure.is_zero is not False:
         return None
     if isinstance(b, FiniteSet):
+        return False
+    from .fancysets import ImageSet, NaturalsClass, Naturals0Class, IntegersClass, RationalsClass
+    if isinstance(b, (NaturalsClass, Naturals0Class, IntegersClass, RationalsClass)) \
+            or (isinstance(b, ImageSet) and b.is_finite_set is False and len(b.variables) == 1
+                and len(b.base_sets) == 1 and isinstance(b.base_sets[0], (NaturalsClass, Naturals0Class, IntegersClass))):
+        # (SymPy's rules for an interval in the rationals and in a Range: a set of numbers which is countable)
         return False
     if isinstance(b, Union):
         if all(isinstance(s, (Interval, FiniteSet)) for s in b.sets):

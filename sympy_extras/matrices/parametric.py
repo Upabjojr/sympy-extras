@@ -39,8 +39,11 @@ The algorithm
    discriminant of the squarefree part of the characteristic polynomial
    (two eigenvalues which meet), the pivots of ``(M - c)^k`` for a
    repeated eigenvalue ``c`` rational in the parameters (the geometric
-   multiplicity and the Jordan chains), the determinant of the
-   transformation of the Jordan form, and the points at which an entry of
+   multiplicity and the Jordan chains), and for any other repeated
+   irreducible factor ``f`` the norms of the pivots of ``(M - t)^k`` over
+   ``K[t]/(f)`` (``sqrt(2)`` twice, with one eigenvector but two at
+   isolated values), the determinant of the transformation of the
+   Jordan form or of the diagonalisation, and the points at which an entry of
    the generic answer is undefined
    (:func:`~sympy_extras._special_values.special_points`). Each is
    factored; a factor gives points ``{p: v}`` (a parameter solved for,
@@ -72,33 +75,46 @@ condition, so that they agree there.
 
 The operations, and the type of their answers:
 
-========================  =================================================  =============================
-``operation``             the function                                       the answer
-========================  =================================================  =============================
-``'rank'``                :func:`~sympy_extras.matrices.linalg.rank`         ``int``
-``'rref'``                :func:`~sympy_extras.matrices.linalg.rref`         ``(ExprMatrix, pivots)``
-``'nullspace'``           :func:`~sympy_extras.matrices.linalg.nullspace`    ``list[ExprMatrix]``
-``'linear_solve'``        ``linear_solve(M, B)``, ``B=`` given               ``Optional[LinearSolution]``
-``'lu'``                  :func:`~sympy_extras.matrices.decompositions.lu`   ``LUDecomposition``
-``'ldl'``                 :func:`~sympy_extras.matrices.decompositions.ldl`  ``Optional[(L, D)]``
-``'qr'``                  :func:`~sympy_extras.matrices.decompositions.qr`   ``(Q, R)``
-``'eigenvalues'``         :func:`~sympy_extras.matrices.eigen.eigenvalues`   ``dict[Expr, int]``
-``'eigenvectors'``        :func:`~sympy_extras.matrices.eigen.eigenvectors`  ``list[(value, m, vectors)]``
-``'jordan_form'``         :func:`~sympy_extras.matrices.eigen.jordan_form`   ``(P, J)``
-``'minimal_polynomial'``  ``matrix_minimal_polynomial(M, x)``, ``x=`` given  ``Expr``
-``'invariant_factors'``   ``invariant_factors(M, x)``, ``x=`` given          ``list[Expr]``
-========================  =================================================  =============================
+=========================  =========================================================  =============================
+``operation``              the function                                               the answer
+=========================  =========================================================  =============================
+``'rank'``                 :func:`~sympy_extras.matrices.linalg.rank`                 ``int``
+``'rref'``                 :func:`~sympy_extras.matrices.linalg.rref`                 ``(ExprMatrix, pivots)``
+``'nullspace'``            :func:`~sympy_extras.matrices.linalg.nullspace`            ``list[ExprMatrix]``
+``'linear_solve'``         ``linear_solve(M, B)``, ``B=`` given                       ``Optional[LinearSolution]``
+``'lu'``                   :func:`~sympy_extras.matrices.decompositions.lu`           ``LUDecomposition``
+``'ldl'``                  :func:`~sympy_extras.matrices.decompositions.ldl`          ``Optional[(L, D)]``
+``'qr'``                   :func:`~sympy_extras.matrices.decompositions.qr`           ``(Q, R)``
+``'eigenvalues'``          :func:`~sympy_extras.matrices.eigen.eigenvalues`           ``dict[Expr, int]``
+``'eigenvectors'``         :func:`~sympy_extras.matrices.eigen.eigenvectors`          ``list[(value, m, vectors)]``
+``'jordan_form'``          :func:`~sympy_extras.matrices.eigen.jordan_form`           ``(P, J)``
+``'is_diagonalizable'``    :func:`~sympy_extras.matrices.eigen.is_diagonalizable`     ``bool``
+``'diagonalize'``          :func:`~sympy_extras.matrices.eigen.diagonalize`           ``Optional[(P, D)]``
+``'minimal_polynomial'``   ``matrix_minimal_polynomial(M, x)``, ``x=`` given          ``Expr``
+``'invariant_factors'``    ``invariant_factors(M, x)``, ``x=`` given                  ``list[Expr]``
+``'smith_normal_form'``    ``smith_normal_form(M, x)``, ``x=`` given                  ``SmithDecomposition``
+``'hermite_normal_form'``  ``hermite_normal_form(M, x)``, ``x=`` given                ``(H, U)``
+``'popov_form'``           ``popov_form(M, x)``, ``x=`` given                         ``(P, U)``
+``'frobenius_form'``       :func:`~sympy_extras.matrices.normalforms.frobenius_form`  ``(P, F)``
+=========================  =========================================================  =============================
 
 ``ldl`` has the answer ``None`` where a leading principal minor
 vanishes (no such decomposition). The functions themselves keep their
 generic answers: the cases are asked for here only.
 
+The normal forms are canonical and their transformations are identities
+in the parameters (``U M V = S``, ``U M = H``, ``A P = P F``): at a point
+where the transformations stay defined and invertible, the generic form
+substituted keeps its monic pivots (invariants) and their divisibility,
+and is the form there. Their candidates are therefore the zeros of the
+determinants of the transformations (numbers, not polynomials in ``x``)
+and the points where an entry is undefined; ``x`` is no parameter.
+
 Limitations: the entries must be rational functions of the parameters
-with rational coefficients (``NotImplementedError`` otherwise); a
-repeated eigenvalue which is not rational in the parameters contributes
-its discriminant only; a point at which the operation raises
-``NotImplementedError`` (eigenvalues without radicals) gets no case, its
-inequation stays in the generic condition.
+with rational coefficients (``NotImplementedError`` otherwise); a point
+at which the operation raises ``NotImplementedError`` (eigenvalues
+without radicals) gets no case, its inequation stays in the generic
+condition.
 
 The module works on objects of the core and imports no SymPy.
 """
@@ -116,10 +132,11 @@ from sympy_extras.core.symbol import Dummy, Symbol
 
 from .decompositions import LUDecomposition, ldl, lu, qr
 from .dense import ExprMatrix
-from .eigen import eigenvalues, eigenvectors, jordan_form
+from .eigen import diagonalize, eigenvalues, eigenvectors, is_diagonalizable, jordan_form
 from .linalg import LinearSolution, charpoly, conjugate_transpose, det, elimination_pivots, linear_solve, normal, nullspace, \
     rank, rref
-from .normalforms import invariant_factors, matrix_minimal_polynomial
+from .normalforms import (SmithDecomposition, frobenius_form, hermite_normal_form, invariant_factors,
+                          matrix_minimal_polynomial, popov_form, smith_normal_form)
 
 __all__ = ['parametric_cases']
 
@@ -246,12 +263,18 @@ def _spectral_parts(M: ExprMatrix) -> list[Expr]:
     polynomial, and the pivots of the powers ``(M - c)**k`` for each
     repeated eigenvalue ``c`` rational in the parameters, ``k`` up to its
     multiplicity."""
+    from sympy_extras.polys.polyerrors import CoercionFailed
     from sympy_extras.polys.polytools import degree, discriminant, factor_list
     if M.rows != M.cols or M.rows == 0:
         return []
     x = Dummy('x')
     p = _numerator(charpoly(M, x))
-    _, factors = factor_list(p)
+    try:
+        _, factors = factor_list(p)
+    except CoercionFailed:
+        # the Gaussian rationals (I in an entry) are not a domain of Poly yet: refused as for the pivots, with
+        # NotImplementedError and not the CoercionFailed of the factorisation
+        raise NotImplementedError('the cases need entries rational in the parameters: %s' % (M,))
     parts: list[Expr] = []
     squarefree: Expr = Integer(1)
     for f, k in factors:
@@ -270,6 +293,10 @@ def _spectral_parts(M: ExprMatrix) -> list[Expr]:
                 power = power*shifted
     if degree(squarefree, x) > 1:
         parts.append(discriminant(squarefree, x))
+    # a repeated eigenvalue which is not rational in the parameters (sqrt(2) twice in [[C, b*I], [0, C]], C the
+    # companion matrix of x**2 - 2: two eigenvectors each at b = 0, with no case)
+    from .eigen import _repeated_eigenvalue_parts
+    parts.extend(_repeated_eigenvalue_parts(M))
     # the zeros of the coefficient of degree one of a depressed cubic or quartic factor, where the formulas of
     # Cardano and Ferrari may be 0/0 (the bug: the eigenvalues of the companion matrix of x**4 + 2*a*x - 3 were
     # nan at a = 0, with no case)
@@ -686,6 +713,55 @@ def _jordan_operation() -> _Operation[_Pair]:
     return _Operation(compute, parts, _pair_expressions, _pair_at, holds)
 
 
+def _diagonalizable_operation() -> _Operation[bool]:
+    def compute(matrices: Sequence[ExprMatrix]) -> bool:
+        return is_diagonalizable(matrices[0])
+
+    def parts(matrices: Sequence[ExprMatrix], answer: bool) -> list[Expr]:
+        return _spectral_parts(matrices[0])
+
+    def expressions(answer: bool) -> list[Expr]:
+        return []
+
+    def substitute(answer: bool, point: _Point) -> Optional[bool]:
+        return answer
+
+    def holds(generic: bool, computed: bool, matrices: Sequence[ExprMatrix]) -> bool:
+        return generic == computed
+
+    return _Operation(compute, parts, expressions, substitute, holds)
+
+
+def _diagonalize_operation() -> _Operation[_Maybe[_Pair]]:
+    def compute(matrices: Sequence[ExprMatrix]) -> _Maybe[_Pair]:
+        return _Maybe(diagonalize(matrices[0]))
+
+    def parts(matrices: Sequence[ExprMatrix], answer: _Maybe[_Pair]) -> list[Expr]:
+        found = _spectral_parts(matrices[0])
+        return found if answer.value is None else found + [_numerator(det(answer.value[0]))]
+
+    def expressions(answer: _Maybe[_Pair]) -> list[Expr]:
+        return [] if answer.value is None else _pair_expressions(answer.value)
+
+    def substitute(answer: _Maybe[_Pair], point: _Point) -> Optional[_Maybe[_Pair]]:
+        if answer.value is None:
+            return answer
+        at = _pair_at(answer.value, point)
+        return None if at is None else _Maybe(at)
+
+    def holds(generic: _Maybe[_Pair], computed: _Maybe[_Pair], matrices: Sequence[ExprMatrix]) -> bool:
+        # (P, D) diagonalises M when P is invertible and M P = P D, D diagonal as the generic one is
+        if generic.value is None or computed.value is None:
+            return generic.value is None and computed.value is None
+        P, D = generic.value
+        M = matrices[0]
+        if _same(det(P), Integer(0)):
+            return False
+        return all(_same(e, Integer(0)) for e in (M*P - P*D).entries)
+
+    return _Operation(compute, parts, expressions, substitute, holds)
+
+
 def _polynomial_parts(matrices: Sequence[ExprMatrix], answer: Expr) -> list[Expr]:
     return _spectral_parts(matrices[0])
 
@@ -728,12 +804,81 @@ def _invariant_factors_operation(x: Symbol) -> _Operation[list[Expr]]:
     return _Operation(compute, parts, expressions, substitute, holds)
 
 
+def _determinant_parts(matrices: Sequence[ExprMatrix]) -> list[Expr]:
+    """The numerators of the determinants of the transformations of a
+    normal form (in the parameters only: they are invertible over the
+    polynomials)."""
+    return [_numerator(det(T)) for T in matrices]
+
+
+def _invertible(T: ExprMatrix) -> bool:
+    """Whether a transformation at a point is proved invertible."""
+    try:
+        return not _same(det(T), Integer(0))
+    except (ZeroDivisionError, NotImplementedError, ValueError):
+        return False
+
+
+def _smith_operation(x: Symbol) -> _Operation[SmithDecomposition]:
+    # U M V = S holds as an identity in the parameters: at a point where U, V and S are defined and U, V invertible, the
+    # monic S with its divisibility (division by a monic polynomial) is the Smith form there, so that the candidates
+    # are the zeros of the determinants of U and V and the undefined points of the entries
+    def compute(matrices: Sequence[ExprMatrix]) -> SmithDecomposition:
+        return smith_normal_form(matrices[0], x)
+
+    def parts(matrices: Sequence[ExprMatrix], answer: SmithDecomposition) -> list[Expr]:
+        return _determinant_parts([answer.U, answer.V])
+
+    def expressions(answer: SmithDecomposition) -> list[Expr]:
+        return list(answer.S.entries) + list(answer.U.entries) + list(answer.V.entries)
+
+    def substitute(answer: SmithDecomposition, point: _Point) -> Optional[SmithDecomposition]:
+        S, U, V = _matrix_at(answer.S, point), _matrix_at(answer.U, point), _matrix_at(answer.V, point)
+        return None if S is None or U is None or V is None else SmithDecomposition(S, U, V)
+
+    def holds(generic: SmithDecomposition, computed: SmithDecomposition, matrices: Sequence[ExprMatrix]) -> bool:
+        return _same_matrix(generic.S, computed.S) and _invertible(generic.U) and _invertible(generic.V)
+
+    return _Operation(compute, parts, expressions, substitute, holds)
+
+
+def _row_form_operation(form: Callable[[ExprMatrix], _Pair]) -> _Operation[_Pair]:
+    """The Hermite and Popov forms ``(H, U)``: canonical, so that the
+    generic form is the form at a point where ``U`` stays defined and
+    invertible (its monic pivots keep their degrees)."""
+    def compute(matrices: Sequence[ExprMatrix]) -> _Pair:
+        return form(matrices[0])
+
+    def parts(matrices: Sequence[ExprMatrix], answer: _Pair) -> list[Expr]:
+        return _determinant_parts([answer[1]])
+
+    def holds(generic: _Pair, computed: _Pair, matrices: Sequence[ExprMatrix]) -> bool:
+        return _same_matrix(generic[0], computed[0]) and _invertible(generic[1])
+
+    return _Operation(compute, parts, _pair_expressions, _pair_at, holds)
+
+
+def _frobenius_operation() -> _Operation[_Pair]:
+    # A P = P F holds as an identity: where P and F are defined and P invertible, F (the companion matrices of monic
+    # polynomials, each dividing the next) is the Frobenius form
+    def compute(matrices: Sequence[ExprMatrix]) -> _Pair:
+        return frobenius_form(matrices[0])
+
+    def parts(matrices: Sequence[ExprMatrix], answer: _Pair) -> list[Expr]:
+        return _determinant_parts([answer[0]])
+
+    def holds(generic: _Pair, computed: _Pair, matrices: Sequence[ExprMatrix]) -> bool:
+        return _same_matrix(generic[1], computed[1]) and _invertible(generic[0])
+
+    return _Operation(compute, parts, _pair_expressions, _pair_at, holds)
+
+
 # ---------------------------------------------------------------------------
 # the entry point
 
 #: the answer of any operation
 _Answer = Union[int, _Echelon, list[ExprMatrix], Optional[LinearSolution], LUDecomposition, Optional[_Pair], dict[Expr, int],
-                _Eigenvectors, Expr, list[Expr]]
+                _Eigenvectors, Expr, list[Expr], bool, SmithDecomposition]
 
 _Cases = Sequence[tuple[Boolean, _Answer]]
 
@@ -752,17 +897,27 @@ def parametric_cases(M: ExprMatrix, operation: Literal['lu']) -> list[tuple[Bool
 @overload
 def parametric_cases(M: ExprMatrix, operation: Literal['ldl']) -> list[tuple[Boolean, Optional[_Pair]]]: ...
 @overload
-def parametric_cases(M: ExprMatrix, operation: Literal['qr', 'jordan_form']) -> list[tuple[Boolean, _Pair]]: ...
+def parametric_cases(M: ExprMatrix, operation: Literal['qr', 'jordan_form', 'frobenius_form']) -> list[tuple[Boolean, _Pair]]: ...
 @overload
 def parametric_cases(M: ExprMatrix, operation: Literal['eigenvalues']) -> list[tuple[Boolean, dict[Expr, int]]]: ...
 @overload
 def parametric_cases(M: ExprMatrix, operation: Literal['eigenvectors']) -> list[tuple[Boolean, _Eigenvectors]]: ...
+@overload
+def parametric_cases(M: ExprMatrix, operation: Literal['is_diagonalizable']) -> list[tuple[Boolean, bool]]: ...
+@overload
+def parametric_cases(M: ExprMatrix, operation: Literal['diagonalize']) -> list[tuple[Boolean, Optional[_Pair]]]: ...
 @overload
 def parametric_cases(M: ExprMatrix, operation: Literal['minimal_polynomial'], *,
                      x: Symbol) -> list[tuple[Boolean, Expr]]: ...
 @overload
 def parametric_cases(M: ExprMatrix, operation: Literal['invariant_factors'], *,
                      x: Symbol) -> list[tuple[Boolean, list[Expr]]]: ...
+@overload
+def parametric_cases(M: ExprMatrix, operation: Literal['smith_normal_form'], *,
+                     x: Symbol) -> list[tuple[Boolean, SmithDecomposition]]: ...
+@overload
+def parametric_cases(M: ExprMatrix, operation: Literal['hermite_normal_form', 'popov_form'], *,
+                     x: Symbol) -> list[tuple[Boolean, _Pair]]: ...
 
 
 def parametric_cases(M: ExprMatrix, operation: str, *, B: Optional[ExprMatrix] = None,
@@ -829,10 +984,23 @@ def parametric_cases(M: ExprMatrix, operation: str, *, B: Optional[ExprMatrix] =
         return _cases(_eigenvectors_operation(), [M], excluded)
     if operation == 'jordan_form':
         return _cases(_jordan_operation(), [M], excluded)
-    if operation in ('minimal_polynomial', 'invariant_factors'):
+    if operation == 'is_diagonalizable':
+        return _cases(_diagonalizable_operation(), [M], excluded)
+    if operation == 'diagonalize':
+        return [(c, answer.value) for c, answer in _cases(_diagonalize_operation(), [M], excluded)]
+    if operation == 'frobenius_form':
+        return _cases(_frobenius_operation(), [M], excluded)
+    if operation in ('minimal_polynomial', 'invariant_factors', 'smith_normal_form', 'hermite_normal_form', 'popov_form'):
         if x is None:
             raise ValueError("%r needs the variable x" % (operation,))
+        variable = x
         if operation == 'minimal_polynomial':
             return _cases(_minimal_polynomial_operation(x), [M], excluded)
+        if operation == 'smith_normal_form':
+            return _cases(_smith_operation(x), [M], excluded)
+        if operation == 'hermite_normal_form':
+            return _cases(_row_form_operation(lambda N: hermite_normal_form(N, variable)), [M], excluded)
+        if operation == 'popov_form':
+            return _cases(_row_form_operation(lambda N: popov_form(N, variable)), [M], excluded)
         return _cases(_invariant_factors_operation(x), [M], excluded)
     raise ValueError('unknown operation %r' % (operation,))

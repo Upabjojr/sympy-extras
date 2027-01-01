@@ -158,7 +158,8 @@ class Gamma(DefinedFunction):
         from sympy_extras.functions.elementary.integers import floor
         x = self.args[0]
         a = facts_of(x)
-        facts: dict[str, bool] = {'commutative': True}
+        # gamma has no zero (1/gamma is entire), and at its poles it is zoo
+        facts: dict[str, bool] = {'commutative': True, 'zero': False}
         value = _integer_valued(x)
         if (a.get('nonpositive') and a.get('integer')) or (value is not None and value <= 0):
             facts['real'] = False
@@ -168,11 +169,18 @@ class Gamma(DefinedFunction):
             facts['positive'] = True
         elif a.get('noninteger'):
             even = floor(x).is_even
-            if even is not None:
-                facts['positive'] = even
-                if a.get('negative') and a.get('finite'):
+            # an even floor gives a positive value on both sides of 0, an odd one a negative value on the
+            # negative axis only (SymPy takes the parity for the sign: gamma(y + 1/2) of an odd y was not
+            # positive, gamma(3/2) is; noon round, task AX1)
+            if even is True:
+                facts['positive'] = True
+                if a.get('finite'):
+                    facts['negative'] = False
+            elif even is False and a.get('negative'):
+                facts['positive'] = False
+                if a.get('finite'):
                     # (not SymPy's, which leaves is_negative open: gamma has no real zero)
-                    facts['negative'] = not even
+                    facts['negative'] = True
         if 'positive' not in facts:
             # not SymPy's: an argument known to lie between two consecutive integers which are not positive
             # (1 - d for a BoundedDummy d of (1, 2)): the sign of gamma there is the parity of the lower one
@@ -1024,7 +1032,7 @@ class MultiGamma(DefinedFunction):
 
     def _eval_facts(self) -> dict[str, bool]:
         from sympy_extras.core.logic import true
-        from sympy_extras.core.relational import gt, le
+        from sympy_extras.core.relational import ge, gt, le
         x, p = self.args
         y = mul(Integer(2), x)
         facts: dict[str, bool] = {'commutative': True}
@@ -1032,7 +1040,12 @@ class MultiGamma(DefinedFunction):
             # no comparison with zoo or a non-real order (issue #78: the
             # limits of multigamma(1/X, a) at X = 0)
             return facts
-        if (y.is_integer or _integer_valued(y) is not None) and le(y, sub(p, ONE)) == true:
+        if (x.is_integer is True and x.is_nonpositive is True) or (
+                (y.is_integer or _integer_valued(y) is not None) and le(y, sub(p, ONE)) == true
+                and ge(p, Integer(2)) == true):
+            # a pole: of the factor gamma(x), or for p >= 2 where the p consecutive integers 2*x + 1 - j,
+            # j = 1, ..., p, reach down to 2*x + 1 - p <= 0 and so take an even value <= 0 (not SymPy's
+            # False for p = 1 too: multigamma(-1/2, 1) is gamma(-1/2) = -2*sqrt(pi); noon round, task AX1)
             facts['real'] = False
         elif gt(y, sub(p, ONE)) == true or y.is_noninteger:
             facts['real'] = True

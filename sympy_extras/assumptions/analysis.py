@@ -1125,15 +1125,24 @@ def signs_multivariate(f: Expr, symbols: list[Symbol], facts: Facts) -> Optional
 
     def partial_sign(derivative: Expr) -> Optional[Signs]:
         # a partial derivative of one variable is analysed exactly on the
-        # (possibly open) domain of that variable; otherwise on the box
+        # (possibly open) range of that variable in the box; otherwise on
+        # the box. (The bug: it was analysed on the domain of the variable,
+        # which the box only contains: the derivative of x**3 - 12*x,
+        # positive on -3 < x < -5/2 and 5/2 < x < 13/5, made the function
+        # increasing on the hull -3 < x < 13/5 of the two pieces, and
+        # x**3 - 12*x + y > 0 was True for 0 < y < 1/10 from its value 9 at
+        # x = -3; 1/x + y > 0 was True for x != 0 in -1 < x < 1.)
         inner = _symbols(derivative)
         if not inner:
             s = certified_sign(derivative)
             return None if s is None else frozenset([s])
         if len(inner) == 1:
             [w] = inner
-            domain = domain_of(w, facts)
-            return sign_on(derivative, w, domain, 0) if domain is not None else None
+            if w not in box:
+                return None
+            lo, hi = box[w]
+            left_open, right_open = openness[w]
+            return sign_on(derivative, w, interval(lo, hi, left_open, right_open), 0)
         return signs_on_box(derivative, box, weak=True)
 
     signs = corner_signs(f, box, openness, partial_sign)

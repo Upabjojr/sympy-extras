@@ -1312,12 +1312,17 @@ class Erf2(DefinedFunction):
         from sympy_extras.core.relational import eq
         x, y = self.args
         facts: dict[str, bool] = {'commutative': True}
-        if x.is_extended_real and y.is_extended_real:
+        real = x.is_extended_real is True and y.is_extended_real is True
+        if real:
             facts['extended_real'] = True
         equal = eq(x, y)
         if equal == true:
             facts['zero'] = True
-        elif equal == false:
+        elif equal == false and real:
+            # erf is increasing on the extended real line only: off it,
+            # erf(y) = erf(x) at distinct points (not SymPy's zero False
+            # for every x != y: erf2(x, x + 1) vanishes at x =
+            # -1/2 + 3.30911...*I; noon round, task AX1)
             facts['zero'] = False
         return facts
 

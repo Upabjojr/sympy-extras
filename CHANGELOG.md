@@ -15,6 +15,300 @@ remove public functions. Breaking changes are listed here when they happen.
   does). The rewrite no longer takes a condition to be true because its set
   over the reals is all of them when it has an `Eq` or `Ne` of a variable not
   known to be real.
+### Added (noon round, task ME)
+
+- Eigenvalues, eigenvectors, `is_diagonalizable`, `diagonalize` and the
+  Jordan form of matrices with more kinds of entries, which were refused:
+  roots of any index of rational numbers (`2**(1/3)`, factored over their
+  number field, the factors written on the basis of the products of the
+  roots of primes), `pi` and `E` (`[[pi, 1], [1, 0]]` raised `IndexError`),
+  radicals of a parameter (`sqrt(a)`, `(a + b)**(1/3)`), the sines,
+  cosines and tangents of the multiples of one argument (the rotation
+  `[[cos(t), -sin(t)], [sin(t), cos(t)]]` has the eigenvalues
+  `cos(t) -+ I*sin(t)`; computed on rational functions of `tan(t/2)`), the
+  exponentials and hyperbolic functions of the multiples of one argument,
+  and one logarithm beside them.
+- `parametric_cases(M, 'is_diagonalizable')` and
+  `parametric_cases(M, 'diagonalize')`: diagonalisability with the cases
+  of the parameters.
+
+### Fixed (noon round, task ME)
+
+- `parametric_cases(M, 'eigenvectors')` (and the other spectral
+  operations) missed the values of the parameters where a repeated
+  eigenvalue which is not rational in them gains eigenvectors: `[[C, b*I],
+  [0, C]]` with `C` the companion matrix of `x**2 - 2` has two eigenvectors
+  of `sqrt(2)` at `b = 0`, and the answer was one for every `b`; the norms
+  of the pivots of `(M - t)**k` over `K[t]/(f)` are candidates now. The
+  same for eigenvalues without radicals (`ComplexRootOf`).
+- `parametric_cases` of the spectral operations with `I` in an entry raised
+  `CoercionFailed` from the factorisation: `NotImplementedError` now, as
+  for `'rank'`.
+### Added (noon round, task PM)
+
+- `Poly.pdiv`, `prem`, `pquo` and `pexquo`: SymPy's fraction-free
+  pseudo-division in the first generator, over `ZZ`, `QQ`, `ZZ[a]`, `QQ[a]`,
+  `ZZ(a)`, `EX` and `QQ<alpha>` (the numerators pseudo-divided over a fraction
+  field, as SymPy's `dmp_pdiv`).
+- `Poly.div(..., auto=False)` (and `quo`, `rem`): SymPy's division in the ring
+  (`dmp_rr_div`) over `ZZ`, `ZZ[a]` and `QQ[a]`.
+- The functions `div`, `quo`, `rem`, `exquo`, `pdiv`, `prem`, `pquo`,
+  `pexquo`, `reduced` and `groebner` (with `GroebnerBasis`: `exprs`, `polys`,
+  `reduce`, `contains`, `is_zero_dimensional`, `fglm`) on expressions in
+  `sympy_extras.polys.polytools`, with parameters in the coefficients
+  (`QQ(a)[x, y]`, `ZZ[a][x, y]`, `EX`); the Gröbner bases over `ZZ`, `ZZ[a]`
+  and `QQ[a]` cleared of denominators as SymPy's. Checked against SymPy 1.14
+  on 460 random inputs of `div`, `pdiv` and `reduced` and 279 of `groebner`
+  (identical answers), with `q*g + r == f` and the remainder condition.
+- `cases=True` for `div`, `reduced` and `groebner`
+  (`sympy_extras.polys.divisioncases`): the cases of the parameters where a
+  leading coefficient vanishes; generic answers by default, as SymPy's
+  (docs/conventions.md, "Polynomial division is generic").
+### Added (noon round, task PR)
+
+- Polynomials with `CRootOf` coefficients. `CRootOf(f, k)`, `rootof`,
+  `all_roots`, `real_roots` and `root_count` take polynomials whose
+  coefficients are algebraic numbers written with `CRootOf` nodes, radicals
+  and `I` (the three refusals "CRootOf is not supported over EX" are gone;
+  SymPy's `CRootOf` still refuses them): the roots in the order of SymPy's
+  `Poly(f, extension=True).all_roots()`, written as roots of the norm of
+  `f`, the roots of the norm which are roots of `f` selected exactly (a gcd
+  over the number field and rational interval arithmetic), where SymPy
+  evaluates numerically. `all_roots(x**2 - CRootOf(y**3 - y - 1, 0))` is
+  `[CRootOf(x**6 - x**2 - 1, 0), CRootOf(x**6 - x**2 - 1, 1)]`.
+- `CRootOf` nodes are algebraic atoms of the number fields of `extension=`:
+  `Poly(x**2 - r, x, extension=True)` is over `QQ<CRootOf(y**3 - y - 1,
+  0)>` (an `AlgebraicField` whose generator is the node, exact arithmetic),
+  and `factor`, `gcd`, `lcm`, `cancel`, `sqf_list`, `resultant` and `roots`
+  work over it (`factor(x**3 - x - 1, extension=r)` splits off `x - r`).
+
+### Fixed (noon round, task PR)
+
+- Over `EX`, a number with `CRootOf` nodes which is zero without being
+  written 0 is zero (decided exactly): `Poly(x**3 - x - 1, x).gcd(Poly(x -
+  r, x))` was `1` for a root `r` of `y**3 - y - 1`, the division left the
+  remainder `r**3 - r - 1`, and `Poly(r**3 - r - 1 + x, x)` kept that
+  constant term.
+- `expand(CRootOf(...), complex=True)` raised `ValueError` (SymPy:
+  `PolynomialError`), so that `roots(x**3 - r, x)` failed: the polynomial of
+  the node is bound, the node is kept.
+- `roots` skips a leading coefficient which is a hidden zero:
+  `roots((r**3 - r - 1)*x**2 + x - 1, x)` was `{nan: 2}`, now `{1: 1}`.
+- `dup_resultant` over a field (`QQ`) uses remainders: its pseudo-remainders
+  grew exponentially, so that a norm in a number field of degree 15 took
+  minutes (now a millisecond).
+### Added (noon round, task MN)
+
+- `pivoted_ldl` (`sympy_extras.matrices.decompositions`): the symmetric
+  indefinite factorisation `P M P^T = L D L^*` of every symmetric
+  (Hermitian) matrix, `D` block diagonal with blocks of order 1 and 2
+  (`PivotedLDLDecomposition`: `L`, `D`, `permutation`, `P`, `blocks`). An
+  exact matrix keeps the pivots of `ldl` where it can; a matrix of floats is
+  factored with the partial pivoting of Bunch and Kaufman, so that the
+  rounded factors multiply back to the matrix (those of `ldl` of
+  `[[1e-20, 1], [1, 1]]` gave `[[1e-20, 1], [1, 0]]`). `ldl` is unchanged.
+- `smith_normal_form(M)`, `hermite_normal_form(M)` and `is_unimodular(M)`
+  without the variable: the forms over the integers, and over the Gaussian
+  integers when `I` is in the entries, with the unimodular transformations
+  (`[[2, 4, 4], [-6, 6, 12], [10, -4, -16]]` has the invariants 2, 6, 12).
+- The normal forms of `sympy_extras.matrices.normalforms` (Smith, Hermite,
+  Popov, invariant factors, minimal polynomial, Frobenius form, similarity)
+  accept entries with kernels which are not symbols (`sin(t)`, `exp(t)`,
+  `pi`), each coefficient which the reductions invert proved nonzero by the
+  structure theorem; they raised `NotImplementedError`. `is_similar`
+  compares the invariant factors as quantities
+  (`[[sin(t)**2 + cos(t)**2, 0], [0, 1]]` is similar to the identity).
+- `parametric_cases(M, op)` for `'smith_normal_form'`,
+  `'hermite_normal_form'`, `'popov_form'` (with `x=`) and
+  `'frobenius_form'`: the forms at the values of the parameters where the
+  generic one does not hold (`diag(x - a, x - 1)` has the invariants
+  `x - 1, x - 1` at `a = 1`).
+### Added (noon round, task MS)
+
+- `svd` of matrices of several algebraic numbers (`sqrt(2)` and `sqrt(3)`,
+  `2**(1/3)`, nested radicals, real `CRootOf` and `IndexedRoot` together),
+  with `I`, and of complex radicals whose real and imaginary parts are real
+  radicals (`(-2)**(1/3)`, `sqrt(1 + I)`): over one real number field of a
+  primitive element (`svd_numberfield.number_field_matrix`, new), with the
+  Hermitian product; `real_field_svd` takes `I` and wide matrices. These
+  were refused ("one real algebraic number"). A root which is not real is
+  still refused.
+- `svd` of matrices of numbers which are not algebraic (`pi`, `E`,
+  `log(2)`): the decomposition with the numbers as symbols, its cases and
+  the order of the singular values decided by certified signs.
+- `svd` of matrices with denominators (`1/a`, `1/pi`) and with `exp(I*x)`,
+  refused before.
+- The decomposition over a number field is found within the time limit of
+  the settings, and its numbers are written as combinations of products of
+  the numbers of the matrix (no slow expansion of powers of a primitive
+  element).
+
+### Fixed (noon round, task MS)
+
+- `svd` and `singular_values` of a matrix with symbols whose entries are
+  not known to be real (`sqrt(y)`, `1/sqrt(y)`, `log(y)`) took the
+  conjugate of such an entry to be itself: `singular_values([[sqrt(y),
+  1]])` was `sqrt(y + 1)`, not real for `y < -1`, and `svd([[1/sqrt(y),
+  1], [0, 1]])` did not give the matrix back at `y < 0`. They are refused
+  (`NotImplementedError`), as the documentation said.
+### Added (noon round, task AX1)
+
+- Randomised cross-checks of `ask`, `refine`, `simplify` under assumptions
+  and the `is_*` facts against numerical values at sample points of the
+  declared domains, and a review of the facts of the special functions.
+  Wrong facts fixed (all but the `multigamma` one are SymPy's too):
+  - `gamma(y + 1/2).is_positive` was `False` (and `is_nonpositive` `True`)
+    for an odd `y`, by SymPy's rule which reads the sign of `gamma(x)` off
+    the parity of `floor(x)`, true on the negative axis only
+    (`gamma(3/2) > 0`). An even `floor(x)` still gives a positive value, an
+    odd one a negative value for a negative `x`; `gamma(x).is_zero` is now
+    `False` (gamma has no zero).
+  - `beta(a, 2).is_real` was `False` for an `a` which is not real:
+    `beta(-1/2 + I, 2)` is `-4/5`.
+  - `multigamma(-1/2, p).is_real` was `False` for a positive integer `p`:
+    `multigamma(-1/2, 1)` is `gamma(-1/2)`. A pole is now found for `p >= 2`
+    or at a pole of `gamma(x)`.
+  - `erf2(x, x + 1).is_zero` was `False`: off the real line `erf` takes
+    values twice, and `erf2(x, x + 1)` vanishes at `x = -1/2 + 3.30911...*I`.
+    Distinct arguments give `False` only when both are real.
+  - `genocchi(4*k).is_positive` was `True` (and `is_zero` `False`) for a
+    nonnegative integer `k`: `genocchi(0)` is 0.
+- `ask(log(x) + I > 0, element(x, Reals))` raised `NonRealComparison`: the
+  polynomial bounds of `assumptions.bounds` compared `t + I` with 0 for a
+  real `t` standing for `log(x)`. Such a relation is no polynomial statement
+  now, and `ask` answers from its other methods (`None` here, `False` for
+  `x > 0`).
+### Added (noon round, task AX2)
+
+- `assumptions.solve`: a system of inequalities in several unknowns without
+  a domain is solved over the reals when every unknown is met in an
+  inequality and every parameter is real, as for one unknown and as in
+  Mathematica's `Solve` (`solve([x > y, y > 0], [x, y])` raised
+  `NotImplementedError`); a system of equations which no method solves is
+  a `ConditionSet` of its equations (`[x**y - 2, y**x - 3]` raised
+  `NotImplementedError`, "the system cannot be solved"). See "Inequalities
+  in several unknowns without a domain" and "A system which no method
+  solves" in `docs/conventions.md`.
+- `assumptions.solve` of an inequality with a denominator and a parameter
+  which is not known to be real solves the case of the values at which it
+  is not real (`1/(x - a) > 1`, `a/x + x > 3`, `(x - a)/(x + 1) >= 0` have
+  no solution there): the real and imaginary parts of a rational relation
+  are real wherever it is defined; the case was left as a `ConditionSet` of
+  the relation.
+- Fixed: `solve(a*log(x) > 1, x, [a > 0])` (and `a*log(x) <= 1`, `log(x)/a
+  < 2`) was `EmptySet`: the condition that `1/a` is real, `(-oo < 1/a) &
+  (1/a < oo)`, was decided `False` under `a > 0`, the normal form of the
+  facts clearing the denominator of `1/a < oo` into `a*(1 - oo*a) < 0`.
+  The bounds at infinity of a condition are read as memberships in `Reals`.
+- Fixed: `solve(x/(x - a) + 1/2 < 0, x)` had the solution `re(a)/2` at the
+  values of `a` which are not real, where the left-hand side is not real
+  (also as an alternative of an `Or`): that case was solved on the
+  statement with its denominator cleared, which keeps the sign of a
+  relation between real numbers only.
+- Fixed: the interval arithmetic of `assumptions.intervals` rounded a float
+  finer than the working precision to the nearest point, which need not
+  contain it (`x - 1` had the sign 0 on the box `x = 1 + 10**-25` given as
+  a float of 40 digits); the float is now enclosed outwards.
+### Added (noon round, task SF)
+
+- Fixed: `polylog(s, 1)` for a number `s` with `re(s) <= 1` was `zeta(s)` (SymPy's
+  and mpmath's value: `polylog(0, 1)` was `-1/2`, `polylog(1/2, 1)` was `zeta(1/2)`),
+  where the series diverges and the function is unbounded next to 1: now `zoo`
+  (`nan` on the line `re(s) = 1`, where it is bounded with no limit); the nodes
+  `PolyLog(s, 1)` and `LerchPhi(1, s, a)` have no numerical value there,
+  `expand_func(lerchphi(1, s, a))` follows and `zeta(s, a)` of such an `s` is
+  not rewritten as `lerchphi(1, s, a)`. A symbolic `s` keeps the generic
+  `zeta(s)`.
+- `zeta(s, a)` in closed form at the rationals `a` of the denominators 2 (every
+  rational `s`: `zeta(3, 1/2) = 7*zeta(3)`), 3, 4, 6 (odd integers `s >= 3`:
+  `zeta(3, 1/3) = 2*sqrt(3)*pi**3/9 + 13*zeta(3)`) and `zeta(2, 1/4) = pi**2 +
+  8*Catalan`, with the shifts by integers; `dirichlet_eta(s, a)` follows.
+- `polylog(-m, q)` for a rational `q` is its rational value, `polylog(3, 1/2)` and
+  `polylog(3, (3 - sqrt(5))/2)` have Landen's closed forms, `polylog(2*k + 1, I)`
+  is `-dirichlet_eta(2*k + 1)/2**(2*k + 1) + I*beta(2*k + 1)`, and the table of
+  `polylog(2, z)` has `(1 + I)/2`, the golden ratio and its square.
+- The value of `hyper(ap, bq, 1)` (`p = q + 1`) is summed as a series of gamma
+  quotients with its asymptotic tail (`gamma_quotient_sum` for rational
+  parameters, Stirling's series of the terms for complex ones): seconds where
+  mpmath's extrapolation took minutes at 50 digits (164 s for Watson's
+  `3F2(1/2, 3/4, 2/5; 9/8, 4/5; 1)`, 235 s for `3F2(1/2 + I, 2/3, 3/4; 1,
+  17/12; 1)`) or did not converge.
+- `hyperexpand` finds Watson's sum for the functions whose `a + b` is shifted by
+  an odd integer (`3F2(-7/6, 3/2, 9/4; 1/6, 9/2; 1)` stayed).
+- `hyperexpand`: Kummer's sum of a terminating `2F1(-n, b; 1 - n - b; -1)` for an
+  integer `n >= 0` (was `nan` at the even `n`); no `exp_polar(0)` factors in the
+  values at 1; `nan`, not `zoo`, for a divergent series at 1 whose excess has
+  the real part 0.
+### Added (noon round, task ST)
+
+- Sets: the images `a*k + b` of the integers (families, with numbers or
+  parameters) meet, unite and are subtracted: `2*k & 3*k` is `6*k`,
+  `2*pi*k | (2*pi*k + pi)` is `pi*k`, `Integers - 2*k` is `2*k + 1`,
+  `a*k & 2*a*m` is `2*a*k` (SymPy raises `KeyError`), offsets which differ
+  by a parameter give a condition set on it, and a step which may vanish
+  its case. A family meets the reals (`log(2) + 2*pi*I*k` in `{log(2)}`),
+  the natural numbers, a bounded interval (its points listed) and a half
+  line (an image of `Naturals0`; SymPy's `{0}` for `2*k & [0, oo)` is
+  wrong); a polynomial image of the integers meets a bounded interval;
+  a lattice `a*m + b*n + c` meets the reals.
+- Memberships in images are conditions where they are not decided:
+  `x` in `2*pi*k` is `Contains(x/(2*pi), Integers)`, `3` in `a*k + b` has
+  the case `a = 0`; polynomial images of the integers, the natural numbers
+  and the rationals decide a number by the rational roots, lattices by the
+  coordinates; `ImageSet.as_relational` for the families; the integrality
+  of a number is decided by its value (`log(8)/log(2)` is an integer).
+- `image_set` writes a linear image of the integers in several variables
+  with fewer variables where the coefficients are rational multiples
+  (`2*m + 3*n` is `Integers`).
+- The named sets `Naturals < Naturals0 < Integers < Rationals < Reals <
+  Complexes` are ordered for `is_subset`, `intersection` and `union`
+  (`Naturals.is_subset(Integers)` was `None`); an interval of positive
+  length is no subset of a countable set.
+- Condition sets: SymPy's rule for the intersection with a set, and the
+  intersection of two condition sets, the union of two with the same base
+  set (cases on the parameters, or memberships of one expression) and the
+  complement of a set in one (each a condition set). The
+  points of a finite set outside an image, a named set or a condition set
+  are not subtracted from it (`2*pi*k - {1}` is `2*pi*k`).
+- See "Images of the integers, lattices and condition sets" in
+  `docs/conventions.md`.
+### Added (noon round, task PA)
+
+- `apart(f, x, full=True)` with parameters and algebraic numbers together
+  (`1/((x**2 + a)**2*(x - I))`, `1/(x**3 + a*x + sqrt(2))**2`) raised
+  `NotImplementedError` ("not ported yet") whenever a factor of degree two
+  or more was repeated: it is Bronstein and Salvy's full decomposition over
+  `QQ(a, b, ...)(theta)`, a field of fraction-free elements (polynomials in
+  a primitive element `theta` over one denominator, the inverses by
+  Bareiss's elimination), with one `RootSum` for each irreducible factor of
+  the denominator over the number field. The decompositions which were
+  found before keep their values; they now have one sum per irreducible
+  factor too (`(x + I*a)/((x**2 + a)*(x**3 + x + I))` had a sum over a
+  quintic).
+- `apart(..., cases=True)`: the isolated real values of the parameters
+  where the generic decomposition is undefined, or where the polynomial of
+  a `RootSum` loses its degree, get cases of their own, each the
+  decomposition there: `apart(1/((x - a)*(x - 1)), x, cases=True)` is
+  `Piecewise(((x - 1)**(-2), Eq(a, 1)), (..., True))`. The default stays
+  generic (docs/conventions.md, "Cases of `apart`").
+- `apart(f, x, full=True)` with one transcendental number or function in
+  the coefficients (`1/(x**2 + pi)`, `1/((x - exp(a))**2*(x**2 + 1))`,
+  `log(2)`, `E`) raised `NotImplementedError`: it is a parameter of its own
+  (docs/conventions.md, "Transcendental coefficients in the full
+  decomposition of `apart`"); `pi` and `E` together, and `sqrt(a)`, are
+  still refused.
+- `apart(f, x)` with parameters and algebraic numbers raised
+  `CoercionFailed` ("the domain ZZ_I of -I is not ported yet", "the
+  coefficients ... are in EX") when the algebraic numbers were in the
+  numerator only (`(a*x**2 + I)/((x - 1)**2*(x + 2))`) or the linear system
+  of the undetermined numerators was not solved
+  (`(a*x + sqrt(2))/(x**2 + 1)**3`): the numerators are then found over
+  `QQ(a, ...)(theta)` by the extended Euclidean algorithm.
+- `apart(f, x)` and `apart(f, x, full=True)` with algebraic coefficients no
+  longer cancel the fraction over `EX` first, and the inverses modulo the
+  factors over `QQ(a, ...)(theta)` are found by fraction-free elimination
+  instead of the Euclidean algorithm: minutes before, about a second now
+  for `(-3*a*x**3 + 2*b*x**2 + 3*sqrt(3)/2)/((b + x)**3*(x + 1)*(x**2 - 3*x - 2**(1/3)))`.
 
 ### Changed (definite_integral defaults, decided 2027-01-01)
 

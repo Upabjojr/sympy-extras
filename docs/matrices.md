@@ -238,9 +238,10 @@ True
 ```
 
 The entries are rational functions of symbols, possibly with `I` and
-square roots of rationals; the characteristic polynomial is factored
-over $\mathbb{Q}$ or $\mathbb{Q}(i)$ (its coefficients must not contain
-square roots):
+roots of rationals (`sqrt(2)`, `2**(1/3)`); the characteristic polynomial
+is factored over the number field they generate with the symbols
+(Trager's algorithm), so that every factor is irreducible over the field
+of the eliminations:
 
 ```python
 >>> Y = ExprMatrix.from_rows([[0, -I], [I, 0]])
@@ -248,6 +249,44 @@ square roots):
 [(-1, 1, [ExprMatrix([[I], [1]])]), (1, 1, [ExprMatrix([[-I], [1]])])]
 >>> ExprMatrix.from_rows([[2, 1 - I], [1 + I, 3]]).eigenvals()
 {1: 1, 4: 1}
+>>> from sympy_extras.core import Rational
+>>> ExprMatrix.from_rows([[0, 2**Rational(1, 3)], [1, 0]]).eigenvals()
+{-2**(1/6): 1, 2**(1/6): 1}
+
+```
+
+Other kernels are written first as symbols of a field of rational
+functions isomorphic to the field of the entries, and the answers are
+written back:
+
+* `pi` and `E` are new symbols (transcendental numbers; the two together
+  are algebraically independent under Schanuel's conjecture,
+  `settings.assume_schanuel`, on by default), and so are undefined
+  functions;
+* a radical `b**(p/q)` of a polynomial `b` linear in a symbol `a` which
+  is found nowhere else is `t**p` with `a` solved from `b = t**q`;
+* the sines, cosines and tangents of the integer multiples of an
+  argument `h` are rational functions of `u = tan(h/2)`, written back
+  with `cos(h)` and `sin(h)` (`cos(2*t)` comes back as
+  `2*cos(t)**2 - 1`); the exponentials and hyperbolic functions of the
+  multiples of `h` are rational functions of `exp(h)`; one logarithm is a
+  new symbol. Functions of different arguments are algebraically
+  independent (Ax's theorem) unless their arguments differ by a constant
+  from rational multiples of each other, which is refused (`sin(t)` with
+  `sin(t + 1)`).
+
+```python
+>>> from sympy_extras.core import pi
+>>> from sympy_extras.functions import cos, sin, cosh, sinh
+>>> t = Symbol('t')
+>>> ExprMatrix.from_rows([[cos(t), -sin(t)], [sin(t), cos(t)]]).eigenvects()
+[(-I*sin(t) + cos(t), 1, [ExprMatrix([[-I], [1]])]), (I*sin(t) + cos(t), 1, [ExprMatrix([[I], [1]])])]
+>>> ExprMatrix.from_rows([[cosh(t), sinh(t)], [sinh(t), cosh(t)]]).eigenvals()
+{exp(-t): 1, exp(t): 1}
+>>> ExprMatrix.from_rows([[sqrt(a), a], [1, sqrt(a)]]).eigenvals()
+{0: 1, 2*sqrt(a): 1}
+>>> ExprMatrix.from_rows([[pi, 1], [0, pi]]).is_diagonalizable()
+False
 
 ```
 
@@ -402,8 +441,7 @@ IndexedRoot(...))` from the degree 3): the matrix of numbers there is
 decomposed exactly over the number field of the root
 (`sympy_extras.matrices.svd_numberfield`: the characteristic polynomial
 is factored over the field, and the singular values are ordered by
-isolating intervals), and so is a matrix of numbers given with a square
-root or a real root of a polynomial. Where the formulas fail on a curve
+isolating intervals). Where the formulas fail on a curve
 which is not the graph of a polynomial (`a**2 + b**2 = 1`), or at an
 irrational value of a symbol in a matrix with another symbol, the matrix
 is decomposed over the field of the fractions of the polynomials modulo
@@ -417,11 +455,14 @@ of which is treated as a new real symbol with the sign known of it: a
 decomposition which holds at all the real values of its symbols holds at
 those which the expressions take (their relations, such as `sin(x)**2 +
 cos(x)**2 = 1`, are not used, so that there may be cases which do not
-happen). `NotImplementedError` is raised when an expression is not known
-to be real (`sqrt(x)`, `exp(I*x)`), when the curve has too high a degree
-(above 4 in each symbol, or 8 in all), or when the common zeros of the
-polynomials are not points with coordinates in the field of one real
-algebraic number or curves given by one equation:
+happen). `exp(u + I*v)` is written `exp(u)*(cos(v) + I*sin(v))`, and a
+matrix with denominators is decomposed as `N = d*M` with `d` the least
+common multiple of the denominators: `M = (sign(d)*U)*(S/|d|)*V^*`
+wherever `M` is defined. `NotImplementedError` is raised when an
+expression is not known to be real (`sqrt(x)`, `log(x)`), when the curve
+has too high a degree (above 4 in each symbol, or 8 in all), or when the
+common zeros of the polynomials are not points with coordinates in the
+field of one real algebraic number or curves given by one equation:
 
 ```python
 >>> p = Symbol('p', positive=True)
@@ -449,6 +490,28 @@ Piecewise((sqrt(2), Eq(a, 0)), (3*sqrt(2)/2, Eq(a, -sqrt(2)/2) | Eq(a, sqrt(2)/2
 >>> U, S, V = ExprMatrix.from_rows([[a, b - 1], [b + 1, -a]]).svd()
 >>> S[1, 1].args[1]
 (0, Eq(a**2 + b**2, 1))
+
+```
+
+A matrix of algebraic numbers is decomposed over one real number field
+(`svd_numberfield.number_field_matrix`): several radicals, nested ones,
+real roots of polynomials (`CRootOf`, `IndexedRoot`), `I`, and the
+numbers whose real and imaginary parts are real radicals (`(-2)**(1/3)`,
+`sqrt(1 + I)`). The field is that of a primitive element of the real
+numbers and of these parts, of a degree at most 16; a root of a
+polynomial which is not real is refused, and so is a decomposition not
+found within the time limit of the settings. A matrix of numbers some of
+which are not algebraic (`pi`, `E`, `log(2)`) is decomposed with them as
+real symbols, and the cases and the order of the singular values are
+decided at the numbers by certified signs
+([conventions](conventions.md#singular-value-decompositions-of-algebraic-and-transcendental-numbers-noon-round-task-ms)):
+
+```python
+>>> from sympy_extras.core import I, pi
+>>> ExprMatrix.from_rows([[sqrt(Integer(2)), sqrt(Integer(3))*I]]).svd()
+(ExprMatrix([[1]]), ExprMatrix([[sqrt(5)]]), ExprMatrix([[sqrt(10)/5], [-sqrt(15)*I/5]]))
+>>> ExprMatrix.from_rows([[3, 0], [0, pi]]).svd()[1]
+ExprMatrix([[pi, 0], [0, 3]])
 
 ```
 
@@ -580,7 +643,13 @@ ExprMatrix([[2, 0, 0], [1, 2, 0], [1, 1, 2]])
   largest modulus (partial pivoting, sympy/sympy#32190 MS3).
 * `ldl` ($M = L D L^*$) needs nonzero leading principal minors;
   `cholesky` multiplies $L$ by the square roots of the pivots, and
-  rejects a rational pivot which is not positive.
+  rejects a rational pivot which is not positive. `pivoted_ldl` factors
+  every symmetric (Hermitian) matrix, singular or not, as
+  $P M P^T = L D L^*$ with $D$ block diagonal, its blocks of order 1 and
+  2: an exact matrix keeps the pivots of `ldl` where it can, a matrix of
+  floats is factored with the partial pivoting of Bunch and Kaufman, so
+  that the rounded factors multiply back to the matrix however small a
+  leading minor is.
 * `qr` and `gram_schmidt` orthogonalise without square roots and take
   the norms at the end; for dependent columns $Q$ has as many columns as
   the rank and $R$ is in row echelon form, so that $M = Q R$ always.
@@ -602,6 +671,10 @@ ExprMatrix([[2, 0, 0], [1, 2, 0], [1, 1, 2]])
 ((3, 0, 0), (1, 1, 0))
 >>> leading_principal_minors(ExprMatrix.from_rows([[2, a, 0], [a, 2, a], [0, a, 2]]))
 [2, 4 - a**2, 8 - 4*a**2]
+>>> from sympy_extras.matrices.decompositions import pivoted_ldl
+>>> K = pivoted_ldl(ExprMatrix.from_rows([[0, 1, 2], [1, 0, 3], [2, 3, 0]]))
+>>> K.D, K.blocks
+(ExprMatrix([[0, 1, 0], [1, 0, 0], [0, 0, -12]]), (2, 1))
 
 ```
 
@@ -752,6 +825,22 @@ ExprMatrix([[x**2 + 1, 1], [-1, x]])
 
 ```
 
+Without the variable the entries are integers, or Gaussian integers when
+`I` is in them, and the Smith and Hermite forms are those over these
+rings: the invariants of an abelian group given by generators and
+relations, the canonical basis of a lattice. Entries with other kernels
+(`sin(t)`) are read as polynomials in them, each coefficient which the
+reduction inverts proved nonzero by the structure theorem.
+
+```python
+>>> from sympy_extras.core import I
+>>> smith_normal_form(ExprMatrix.from_rows([[2, 4, 4], [-6, 6, 12], [10, -4, -16]])).invariants
+[2, 6, 12]
+>>> hermite_normal_form(ExprMatrix.from_rows([[4, 6], [6, 4]]))[0], smith_normal_form(ExprMatrix.from_rows([[2, 1 + I], [1 - I, 3]])).invariants
+(ExprMatrix([[2, 8], [0, 10]]), [1, 4])
+
+```
+
 The Frobenius (rational canonical) form is the block diagonal matrix of
 the companion matrices of the invariant factors. It exists over the
 field of the entries: where the Jordan form needs the roots of the
@@ -833,9 +922,14 @@ first, each with its own case, the generic answer last, its condition the
 inequations of the others. The operations are named by a string,
 `'rank'`, `'rref'`, `'nullspace'`, `'linear_solve'` (with `B=`), `'lu'`,
 `'ldl'`, `'qr'`, `'eigenvalues'`, `'eigenvectors'`, `'jordan_form'`,
-`'minimal_polynomial'` and `'invariant_factors'` (with `x=`), and the
+`'is_diagonalizable'`, `'diagonalize'`, `'minimal_polynomial'` and
+`'invariant_factors'` (with `x=`), and the
 type of the answers is that of the function (mypy knows it from the
 literal).
+`'frobenius_form'`, `'minimal_polynomial'`, `'invariant_factors'`,
+`'smith_normal_form'`, `'hermite_normal_form'` and `'popov_form'` (with
+`x=`), and the type of the answers is that of the function (mypy knows it
+from the literal).
 
 ```python
 >>> from sympy_extras.core import Rational
@@ -850,6 +944,8 @@ literal).
 ...     print(case)
 (Eq(a, 1), (ExprMatrix([[1, 1], [-4, 0]]), ExprMatrix([[0, 1], [0, 0]])))
 (Eq(a, 5), (ExprMatrix([[-1, 1], [-4, 0]]), ExprMatrix([[6, 1], [0, 6]])))
+>>> [(c, D.invariants) for c, D in parametric_cases(ExprMatrix.from_rows([[x - a, 0], [0, x - 1]]), 'smith_normal_form', x=x)]
+[(Eq(a, 1), [x - 1, x - 1]), (Ne(a, 1), [1, a + x**2 + x*(-a - 1)])]
 
 ```
 
@@ -859,8 +955,11 @@ value where none vanishes the elimination is the generic one
 substituted), those of `[A | B]` for a system, the leading principal
 minors (of `M^* M` for `qr`), the discriminant of the squarefree part of
 the characteristic polynomial and the pivots of `(M - c)^k` for a
-repeated eigenvalue `c` rational in the parameters, the determinant of
-the transformation of the Jordan form, and the points where an entry of
+repeated eigenvalue `c` rational in the parameters, for another repeated
+irreducible factor `f` the norms of the pivots of `(M - t)^k` over
+`K[t]/(f)` (`sqrt(2)` twice, with one eigenvector except at isolated
+values), the determinant of the transformation of the Jordan form or of
+the diagonalisation, and the points where an entry of
 the generic answer is undefined. At each candidate the operation is
 applied to the matrix there, with the cases of the parameters left in
 turn, and the point is kept when the generic answer, substituted, is
@@ -873,26 +972,24 @@ of its own. The entries must be rational functions of the parameters.
 
 ## Not done
 
-* eigenvalues when square roots remain in the coefficients of the
-  characteristic polynomial, or with other kernels (`sin(t)`): the
-  factorisation over the field they generate is needed; the eigenvalues
-  of a factor with symbols which is not solved in radicals (a factor of
-  numbers has its isolated roots, `ComplexRootOf`; `matrix_function` and
-  `matrix_exp` still ask for radicals);
+* eigenvalues with kernels which are not written on a field of rational
+  functions (`sin(t)` with `sin(t + 1)`, `sqrt(a**2 + 1)`, `log(t)` with
+  `log(t + 1)`, `EulerGamma`); the eigenvalues of a factor with symbols
+  which is not solved in radicals (a factor of numbers has its isolated
+  roots, `ComplexRootOf`; `matrix_function` and `matrix_exp` still ask
+  for radicals);
 * the singular value decomposition with parameters and the full (square
   `U`, `V`) decomposition;
 * a Smith form
   which controls the growth of the coefficients (modular, or by the
   determinantal divisors) for large matrices;
 * the inertia when the core does not decide the sign of a pivot (a
-  general real algebraic number), pivoting strategies for `ldl`
-  (Bunch–Kaufman);
+  general real algebraic number); rook pivoting (bounded entries of `L`)
+  in `pivoted_ldl`;
 * the cases of the parameters (`parametric_cases`) on the curves of a
   factor in several parameters which is linear in none (only its
   inequation is written), at the irrational roots which are no radicals,
-  for repeated eigenvalues which are not rational in the parameters (only
-  the discriminant), and with entries which are not rational functions
-  of the parameters;
+  and with entries which are not rational functions of the parameters;
 * a sparse representation, and modular or evaluation-interpolation
   methods for large matrices of polynomials.
 
