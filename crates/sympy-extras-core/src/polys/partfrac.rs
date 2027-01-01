@@ -48,7 +48,7 @@
 // assemble_partfrac_list) (SymPy 1.14), through sympy_extras; BSD 3-clause license, see
 // sympy_extras/LICENSE-SymPy.
 
-#![allow(clippy::too_many_arguments)]
+#![allow(clippy::mutable_key_type, clippy::too_many_arguments)]
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};

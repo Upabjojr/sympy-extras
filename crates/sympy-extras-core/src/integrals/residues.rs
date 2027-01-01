@@ -4693,7 +4693,17 @@ fn gaussian_root_sum_integral(
                     false,
                 )?);
             } else {
-                terms.push(full_decomposition(&p, &q, x, &k, &to_expr, Some(&integrated), None, false, None)?);
+                terms.push(full_decomposition(
+                    &p,
+                    &q,
+                    x,
+                    &k,
+                    &to_expr,
+                    Some(&integrated),
+                    None,
+                    false,
+                    None,
+                )?);
             }
         }
         Ok(Some((add(&terms)?, expected)))

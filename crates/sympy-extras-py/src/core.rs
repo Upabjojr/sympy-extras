@@ -2472,7 +2472,7 @@ fn polytools_call_inner<'py>(
         "apart_cases" => one(sympy_extras_core::polys::partfrac::apart_cases(
             &args[0],
             gens.first(),
-            args.get(1).map(|b| b.head()) == Some(&Head::BooleanTrue),
+            args.get(1).is_some_and(|b| matches!(b.head(), Head::BooleanTrue)),
             &pt::Extension::None,
             false,
         )),
