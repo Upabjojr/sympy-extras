@@ -180,6 +180,23 @@ remove public functions. Breaking changes are listed here when they happen.
   repeated eigenvalues split, singular `P` of `jordan_form`,
   `PrecisionExhausted`, hangs, refused analytic functions) have the right
   answer here, floats being exact rational numbers for the eigenvalues.
+### Fixed (SymPy #32190, group B)
+
+- `lu` of a matrix with floats takes the pivot of largest modulus in its
+  column (partial pivoting). The first nonzero entry could be a rounding
+  residue: for `[[1.2, 0.9, 0.3], [0.4, 0.3, 0.9], [0.1, 0.2, 0.3]]` it was
+  `-4.6e-17`, and the factors, exact but rounded to floats, multiplied back
+  to a matrix 0.145 away from the input (MS3). Exact matrices keep their
+  rows where the pivot is not zero (see "Pivots of the LU decomposition of
+  floats" in `docs/conventions.md`).
+- `rank`, `rref`, `nullspace`, `inverse`, `linear_solve` and `pseudoinverse`
+  of a matrix whose elimination meets a pivot proved zero by a relation
+  between the kernels (`sin(t)**2 + cos(t)**2 = 1`) find the pivots over the
+  field of the structure theorem instead of raising `NotImplementedError`:
+  `[[1, 1], [1, sin(t)**2 + cos(t)**2]]` has rank 1 and no inverse (MS8), the
+  pseudoinverse of `[[s, s]]` with `s = sin(t)**2 + cos(t)**2 - 1` is zero
+  (MS12). See "Relations between the kernels of a matrix" in
+  `docs/conventions.md`.
 
 ### Fixed (known bugs, batch 38)
 

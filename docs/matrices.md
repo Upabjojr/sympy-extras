@@ -133,17 +133,23 @@ ExprMatrix([[-1/(2*a - 2) + I/(2*a - 2), a/(2*a - 2)], [1/(a - 1), -1/(2*a - 2) 
 
 * With other kernels (`sin(t)`, `2**(1/3)`) a nonzero polynomial may
   be a zero quantity. Every pivot is then submitted to the zero test of
-  `sympy_extras.simplify.structure`, and `NotImplementedError` is raised
-  unless all are proved nonzero, so that no wrong rank is returned:
+  `sympy_extras.simplify.structure`, so that no wrong rank is returned.
+  When a pivot is proved zero by a relation between the kernels, the
+  pivots are found again over the field of an elementary tower of that
+  module (where the relations hold) and the results are written with
+  adjugates and determinants, which are polynomial identities
+  (sympy/sympy#32190 MS8, MS12; "Relations between the kernels of a
+  matrix" in [conventions.md](conventions.md)); the entries keep the
+  kernels of the input, unsimplified, except those proved rational.
+  `NotImplementedError` is raised when a pivot is neither proved zero nor
+  proved nonzero:
 
 ```python
 >>> R.inv()
 ExprMatrix([[cos(t)/(sin(t)**2 + cos(t)**2), sin(t)/(sin(t)**2 + cos(t)**2)], [-sin(t)/(sin(t)**2 + cos(t)**2), cos(t)/(sin(t)**2 + cos(t)**2)]])
 >>> H = ExprMatrix.from_rows([[sin(t)**2 + cos(t)**2, 1], [1, 1]])
->>> H.rank()
-Traceback (most recent call last):
-...
-NotImplementedError: the pivot -sin(t)**2 - cos(t)**2 + 1 is not proved nonzero: simplify the entries of the matrix first
+>>> H.rank(), H.nullspace()
+(1, [ExprMatrix([[-1], [1]])])
 
 ```
 
@@ -460,7 +466,9 @@ decided by the size of a number or by a rounding error during the
 elimination: the rank, the pivots, the existence of solutions of a
 system, the multiplicities of the eigenvalues, the dimensions of the
 eigenspaces and the Jordan structure are those of the matrix *as stored*.
-A zero which is exact in the result stays the integer `0`.
+A zero which is exact in the result stays the integer `0`. (Size only
+chooses among nonzero pivots, in `lu`: its factors are rounded to floats,
+and those of a tiny pivot would not multiply back to the matrix.)
 
 ```python
 >>> from sympy_extras.core import Float
@@ -568,7 +576,8 @@ ExprMatrix([[2, 0, 0], [1, 2, 0], [1, 1, 2]])
 
 * `lu` takes any shape and rank: $P M = L U$ with $U$ in row echelon
   form, and a row is moved only when the entry at the pivot position is
-  zero.
+  zero; with floats, whose factors are rounded, the pivot is the entry of
+  largest modulus (partial pivoting, sympy/sympy#32190 MS3).
 * `ldl` ($M = L D L^*$) needs nonzero leading principal minors;
   `cholesky` multiplies $L$ by the square roots of the pivots, and
   rejects a rational pivot which is not positive.

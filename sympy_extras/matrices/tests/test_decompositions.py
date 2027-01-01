@@ -294,3 +294,31 @@ def test_cholesky_of_an_irrational_negative_pivot() -> None:
         cholesky(ExprMatrix.from_rows([[g, 0], [0, 1]]))
     C = cholesky(ExprMatrix.from_rows([[2, 1], [1, sqrt(2)]]))
     assert (C*C.transpose()).applyfunc(lambda e: e.expand()) == ExprMatrix.from_rows([[2, 1], [1, sqrt(2)]])
+
+
+def _floats(rows: list[list[float]]) -> ExprMatrix:
+    return ExprMatrix.from_rows([[Float(v) for v in row] for row in rows])
+
+
+def test_lu_of_floats_pivots_by_modulus() -> None:
+    # sympy/sympy#32190 MS3: lu of a matrix of floats took the first nonzero entry for the pivot, here -4.6e-17 (the
+    # exact value of 0.3 - 0.9*0.4/1.2 for the stored floats), and returned L[2, 1] = -2.7e15, U[2, 2] = 2.2e15: an
+    # exact factorisation, but with the factors rounded to 15 digits P*A - L*U was 0.145 (1.0 for the second matrix,
+    # whose pivot was 1e-20). The pivot is now the entry of largest modulus, as in floating point LU
+    A0 = [[1.2, 0.9, 0.3], [0.4, 0.3, 0.9], [0.1, 0.2, 0.3]]
+    for M in (_floats(A0), _floats([[1e-20, 1.0], [1.0, 1.0]]), _floats(A0).applyfunc(lambda e: (1 + I)*e),
+              _floats([[0.0, 2.0, 1.0], [1e-3, 1.0, 5.0], [-3.0, 0.5, 0.25], [0.5, 4.0, 1.0]])):
+        F = lu(M)
+        assert sorted(F.permutation) == list(range(M.rows)) and F.rank == min(M.rows, M.cols)
+        PA = [[complex(e) for e in (F.P*M).row(i)] for i in range(M.rows)]
+        L = [[complex(e) for e in F.L.row(i)] for i in range(M.rows)]
+        U = [[complex(e) for e in F.U.row(i)] for i in range(M.rows)]
+        for i in range(M.rows):
+            for j in range(M.cols):
+                assert abs(PA[i][j] - sum(L[i][k]*U[k][j] for k in range(M.rows))) < 1e-14
+        # the multipliers of partial pivoting have modulus at most 1
+        assert all(abs(L[i][j]) <= 1 for i in range(M.rows) for j in range(i))
+    # the permutation of the first matrix is that of floating point partial pivoting (row 0, then row 2, then row 1)
+    assert lu(_floats(A0)).permutation == (0, 2, 1)
+    # a matrix without floats keeps its rows where the pivot is not zero
+    assert lu(ExprMatrix.from_rows([[1, 1], [4, 5]])).permutation == (0, 1)
