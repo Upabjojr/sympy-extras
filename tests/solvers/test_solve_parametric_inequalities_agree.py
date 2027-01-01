@@ -207,7 +207,7 @@ KNOWN: list[tuple[Item, Symbol, list[Boolean], Optional[Set], Set]] = [
     (a*x**3 - 1 > 0, x, [], Reals, union(condition_set(x, a > 0, interval((1/a)**_THIRD, oo, True, True)),
                                          condition_set(x, a < 0, interval(-oo, -(-1/a)**_THIRD, True, True)))),
     (x**3 - a**3, x, [], Reals, finite_set(a)),
-    (n**2 < 9, n, [], None, intersection(Integers, interval(-3, 3, True, True))),
+    (n**2 < 9, n, [], None, finite_set(*[Integer(i) for i in range(-2, 3)])),
     (n > r, n, [], None, intersection(Integers, interval(r, oo, True, True))),
     (and_(n > 0, n < 1), n, [], None, EmptySet),
     (n**2 + 1 > 0, n, [], None, Integers),
