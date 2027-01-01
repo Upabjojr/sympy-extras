@@ -138,7 +138,9 @@ fn periodic(s: &Basic) -> bool {
 /// The period `T` and the set `S` of `ConditionSet(x, Contains(Mod(x, T), S),
 /// Reals)`.
 fn periodic_part(part: &Basic, x: &Basic) -> Option<(Basic, Basic)> {
-    if !matches!(part.head(), Head::ConditionSet) || part.args()[0] != *x || !matches!(part.args()[2].head(), Head::Reals)
+    if !matches!(part.head(), Head::ConditionSet)
+        || part.args()[0] != *x
+        || !matches!(part.args()[2].head(), Head::Reals)
     {
         return None;
     }
@@ -335,8 +337,7 @@ pub fn solve_by_constant_pieces(formula: &Basic, x: &Basic) -> PolyResult<Option
 /// The set where `f` is defined, `None` when its derivative is not zero as a
 /// rational function of its atoms.
 fn domain_of_a_constant(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
-    let slope: Basic =
-        crate::polys::rationaltools::together(&crate::core::function::derivative(f, x)?, false, true)?;
+    let slope: Basic = crate::polys::rationaltools::together(&crate::core::function::derivative(f, x)?, false, true)?;
     if crate::polys::polytools::cancel(&slope, &[])? != Basic::zero() {
         return Ok(None);
     }

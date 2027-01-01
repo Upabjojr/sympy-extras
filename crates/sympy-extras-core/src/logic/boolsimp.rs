@@ -269,10 +269,7 @@ fn substituted_equations(eqs: &[Basic], other: Vec<Basic>, others: &[Basic], o: 
         .iter()
         .map(|n| substituted(n, &rule))
         .collect::<PolyResult<_>>()?;
-    let other: Vec<Basic> = other
-        .iter()
-        .map(|n| substituted(n, &rule))
-        .collect::<PolyResult<_>>()?;
+    let other: Vec<Basic> = other.iter().map(|n| substituted(n, &rule)).collect::<PolyResult<_>>()?;
     let mut all: Vec<Basic> = Vec::new();
     for f in found.iter().chain(nonlinear.iter()).chain(other.iter()) {
         all.push(canonical_of(f)?);

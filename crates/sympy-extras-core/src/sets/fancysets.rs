@@ -117,7 +117,8 @@ pub(crate) fn image_set_contains(s: &Basic, other: &Basic) -> PolyResult<Option<
     // SymPy solves the equation of the image: not ported, but for an image p*k + q of one set with numbers p != 0 and
     // q, where the equation is linear: (other - q)/p in the set (0 and pi/2 in the families pi*k and 2*pi*k + pi/2
     // were left undecided)
-    let (variables, image, base_sets): (&[Basic], &Basic, &[Basic]) = (s.args()[0].args(), &s.args()[1], &s.args()[2..]);
+    let (variables, image, base_sets): (&[Basic], &Basic, &[Basic]) =
+        (s.args()[0].args(), &s.args()[1], &s.args()[2..]);
     if variables.len() != 1
         || base_sets.len() != 1
         || !crate::core::expr::is_expr(image)
@@ -520,10 +521,7 @@ fn unpacked_image(variables: &Basic, image: &Basic, base_sets: &[Basic]) -> Poly
     match base.head() {
         Head::ProductSet => {
             if base.args().len() != unpacked.args().len() {
-                return Err(value_error(format!(
-                    "Incompatible signature: {} on {}",
-                    unpacked, base
-                )));
+                return Err(value_error(format!("Incompatible signature: {} on {}", unpacked, base)));
             }
             image_set(
                 &tuple(spliced(symbols, unpacked.args())),

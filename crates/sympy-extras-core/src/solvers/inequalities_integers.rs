@@ -26,7 +26,9 @@ use crate::core::basic::{Basic, Head, RelOp};
 use crate::core::logic::truth;
 use crate::error::PolyResult;
 use crate::numbers::{rat_floor, rat_from_int, Int, Rat};
-use crate::sets::sets::{contains, empty_set, finite_set, intersection_node, interval_node, interval_parts, is_set, union};
+use crate::sets::sets::{
+    contains, empty_set, finite_set, intersection_node, interval_node, interval_parts, is_set, union,
+};
 use crate::simplify::nsimplify::f64_to_rat;
 
 /// The most integers listed for a bounded set (`MAX_LISTED`).
@@ -315,8 +317,9 @@ fn tightened_relation(relation: &Basic, unknowns: &[Basic]) -> PolyResult<Option
     }
     let (_, p) = crate::core::exprtools::as_content_primitive(&d, false, true)?;
     // (as_independent of several symbols: the terms free of all of them, and the others)
-    let (dependent, independent): (Vec<Basic>, Vec<Basic>) =
-        terms_of(&p).into_iter().partition(|t| unknowns.iter().any(|u| t.has(u)));
+    let (dependent, independent): (Vec<Basic>, Vec<Basic>) = terms_of(&p)
+        .into_iter()
+        .partition(|t| unknowns.iter().any(|u| t.has(u)));
     let (c, q): (Basic, Basic) = (add(&independent)?, add(&dependent)?);
     let (op, bound): (RelOp, Basic) = match op {
         RelOp::Gt => (RelOp::Ge, sub(&Basic::one(), &c)?),
@@ -358,8 +361,7 @@ pub fn solve_over_integers(formula: &Basic, unknowns: &[Basic]) -> PolyResult<Op
     let Some(tight) = tightened_over_integers(formula, unknowns)? else {
         return Ok(None);
     };
-    let found: Basic =
-        crate::assumptions::solve::solve(&[tight], Some(unknowns), &[], Some(&integers()), false)?;
+    let found: Basic = crate::assumptions::solve::solve(&[tight], Some(unknowns), &[], Some(&integers()), false)?;
     if unknowns.len() == 1 {
         integer_points(&found).map(Some)
     } else {

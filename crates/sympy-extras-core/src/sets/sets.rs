@@ -92,9 +92,8 @@ fn order_of_ends(a: &Basic, b: &Basic) -> PolyResult<Option<std::cmp::Ordering>>
     // precisions, well above the noise, a zero from a proof, or from a value which is 0 at every precision)
     let nonzero: bool = crate::core::expr::nonzero_at_a_point(&difference)?;
     if !nonzero
-        && crate::timeout::attempt_within(Some(PROOF_SECONDS), || {
-            crate::numeric::proved_zero_number(&difference)
-        })? == Some(true)
+        && crate::timeout::attempt_within(Some(PROOF_SECONDS), || crate::numeric::proved_zero_number(&difference))?
+            == Some(true)
     {
         return Ok(Some(Ordering::Equal));
     }
@@ -326,8 +325,8 @@ fn contains_rule(s: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
             let (Some(after_start), Some(before_end)) = (order_of_ends(&start, x)?, order_of_ends(x, &end)?) else {
                 return Ok(Some(found));
             };
-            let inside: bool =
-                (after_start.is_lt() || (after_start.is_eq() && !lo)) && (before_end.is_lt() || (before_end.is_eq() && !ro));
+            let inside: bool = (after_start.is_lt() || (after_start.is_eq() && !lo))
+                && (before_end.is_lt() || (before_end.is_eq() && !ro));
             Some(boolean(inside))
         }
         Head::FiniteSet => {
@@ -1251,22 +1250,20 @@ pub fn interval(a: &Basic, b: &Basic, left_open: bool, right_open: bool) -> Poly
     }
     // (numbers which the core does not compare, equal or very close: by their values, a hidden zero proved;
     // Interval((1 + sqrt(2))**2, 3 + 2*sqrt(2)) was no finite set, sympy/sympy#32183 TA5)
-    let order: Option<std::cmp::Ordering> = if !a.free_symbols().is_empty()
-        || !b.free_symbols().is_empty()
-        || b == a
-        || fuzzy_bool(&lt(a, b)?).is_some()
-    {
-        None
-    } else {
-        order_of_ends(a, b)?
-    };
+    let order: Option<std::cmp::Ordering> =
+        if !a.free_symbols().is_empty() || !b.free_symbols().is_empty() || b == a || fuzzy_bool(&lt(a, b)?).is_some() {
+            None
+        } else {
+            order_of_ends(a, b)?
+        };
     if order.is_some_and(std::cmp::Ordering::is_gt) {
         return Ok(empty_set());
     }
     // (equal ends by their values, not as written: SymPy's Interval(0.5, 1/2) is no finite set, sympy/sympy#31288 A2)
     if b == a
         || order.is_some_and(std::cmp::Ordering::is_eq)
-        || (fuzzy_bool(&lt(b, a)?) == Some(false) && fuzzy_bool(&lt(a, b)?) == Some(false)) {
+        || (fuzzy_bool(&lt(b, a)?) == Some(false) && fuzzy_bool(&lt(a, b)?) == Some(false))
+    {
         if lo || ro || matches!(a.head(), Head::Infinity | Head::NegativeInfinity) {
             return Ok(empty_set());
         }

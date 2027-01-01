@@ -212,9 +212,7 @@ fn subs_partial(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>
         Head::Derivative => derivative_subs(e, old, new),
         Head::Subs => subs_subs(e, old, new),
         Head::Lambda => Ok(super::lambda::subs_partial(e, old, new)),
-        Head::ImageSet => {
-            crate::sets::fancysets::image_set_subs(e, old, new, &|s: &Basic| subs_node_rec(s, old, new))
-        }
+        Head::ImageSet => crate::sets::fancysets::image_set_subs(e, old, new, &|s: &Basic| subs_node_rec(s, old, new)),
         // the conditions first (Piecewise._subs_partial); under
         // evaluate(False) the rebuild of a Piecewise does not evaluate:
         // the substitution in every pair

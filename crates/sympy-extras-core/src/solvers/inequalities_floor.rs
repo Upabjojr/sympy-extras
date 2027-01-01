@@ -47,12 +47,14 @@ use crate::core::add::{add, sub};
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::core::function::{derivative, expand_default as expand, xreplace_evaluated};
-use crate::core::logic::{and_, false_, not_, or_, truth, true_};
+use crate::core::logic::{and_, false_, not_, or_, true_, truth};
 use crate::core::mul::{div, mul, neg};
 use crate::core::relational::{evaluate_relation, ge, gt, lt};
 use crate::error::PolyResult;
 use crate::functions::elementary::integers::floor;
-use crate::numbers::{denom, gcd, numer, rat_ceil, rat_floor, rat_from_int, rat_from_parts, rat_is_negative, recip, Int, Rat};
+use crate::numbers::{
+    denom, gcd, numer, rat_ceil, rat_floor, rat_from_int, rat_from_parts, rat_is_negative, recip, Int, Rat,
+};
 use crate::sets::conditionset::condition_set;
 use crate::sets::sets::{
     contains_node, empty_set, finite_set, intersection, interval, interval_node, interval_parts, reals, union,
@@ -310,8 +312,7 @@ fn cell_parts(formula: &Basic, cell: &Cell, n: &Basic, s: &Basic) -> PolyResult<
             return Ok(None);
         };
         let whole: Basic = cell.as_set();
-        return Ok(integer_ranges(&values)?
-            .map(|ranges| ranges.into_iter().map(|r| (r, whole.clone())).collect()));
+        return Ok(integer_ranges(&values)?.map(|ranges| ranges.into_iter().map(|r| (r, whole.clone())).collect()));
     }
     mixed_parts(&formula, &inside, n, s)
 }
@@ -656,9 +657,7 @@ fn by_cells(formula: &Basic, x: &Basic, atoms: &[Basic]) -> PolyResult<Option<Ba
 /// Contains(Mod(x, 1), Interval.Ropen(0, 1/2)), Reals)`
 /// (`solve_floor_relations`).
 pub fn solve_floor_relations(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
-    if !formula.preorder().iter().any(is_rounding)
-        || !formula.free_symbols().iter().eq([x])
-        || !relations_only(formula)
+    if !formula.preorder().iter().any(is_rounding) || !formula.free_symbols().iter().eq([x]) || !relations_only(formula)
     {
         return Ok(None);
     }

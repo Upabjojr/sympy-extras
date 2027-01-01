@@ -704,12 +704,14 @@ impl Region<'_> {
                 | Function::Min => true,
                 Function::Log => self.signs_within(argument, POSITIVE)?,
                 // (the nodes, which do not evaluate)
-                Function::Tan => {
-                    self.signs_within(&Basic::new(Head::Function(Function::Cos), vec![argument.clone()]), NONZERO)?
-                }
-                Function::Cot => {
-                    self.signs_within(&Basic::new(Head::Function(Function::Sin), vec![argument.clone()]), NONZERO)?
-                }
+                Function::Tan => self.signs_within(
+                    &Basic::new(Head::Function(Function::Cos), vec![argument.clone()]),
+                    NONZERO,
+                )?,
+                Function::Cot => self.signs_within(
+                    &Basic::new(Head::Function(Function::Sin), vec![argument.clone()]),
+                    NONZERO,
+                )?,
                 Function::Coth | Function::Acot => self.signs_within(argument, NONZERO)?,
                 Function::Asin | Function::Acos => {
                     self.signs_within(&above()?, NONPOSITIVE)? && self.signs_within(&below()?, NONNEGATIVE)?

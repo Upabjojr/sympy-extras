@@ -441,8 +441,7 @@ pub fn inequality_set(formula: &Basic, x: &Basic, domain: Option<&Basic>) -> R {
     let over_reals: bool = matches!(where_.head(), Head::Reals);
     // (the unknown made real for the methods, and back unevaluated: a periodic answer is Contains(Mod(x, P), S) for a
     // plain x too)
-    let real: Basic =
-        crate::core::symbol::Symbol::new(&crate::core::symbol::name_key(x), &[(Predicate::real, true)]).0;
+    let real: Basic = crate::core::symbol::Symbol::new(&crate::core::symbol::name_key(x), &[(Predicate::real, true)]).0;
     let renamed: Basic =
         crate::core::function::xreplace_evaluated(formula, &HashMap::from([(x.clone(), real.clone())]))?;
     let back: HashMap<Basic, Basic> = HashMap::from([(real.clone(), x.clone())]);

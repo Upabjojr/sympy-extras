@@ -6124,6 +6124,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "simplify_boolean" => sympy_extras_core::logic::boolsimp::simplify_boolean_default(&a[0], 1.7).map_err(e)?,
+        "simplify_relational" => {
+            sympy_extras_core::assumptions::refine::simplify_relational(&a[0], 1.7, false, true).map_err(e)?
+        }
         "simplify_univariate" => {
             // formula, [whether the intervals are SymPy's]
             let sympy_intervals: bool = a.get(1).and_then(sympy_extras_core::core::logic::truth) == Some(true);
@@ -11300,9 +11303,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 ("constant_pieces", 3) => cases::solve_by_constant_pieces(&a[1], &a[2])
                     .map_err(e)?
                     .unwrap_or_else(none),
-                ("logarithms", 3) => logs::solve_by_logarithms(&a[1], &a[2])
-                    .map_err(e)?
-                    .unwrap_or_else(none),
+                ("logarithms", 3) => logs::solve_by_logarithms(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
                 ("combined_logarithms", 3) => logs::solve_by_combined_logarithms(&a[1], &a[2])
                     .map_err(e)?
                     .unwrap_or_else(none),

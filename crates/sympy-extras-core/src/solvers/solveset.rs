@@ -2598,12 +2598,8 @@ fn in_exponentials(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
             return Ok(None);
         }
         let of_t: Basic = crate::core::function::rebuild_evaluated(&a, vec![t.clone()])?;
-        let alone: Basic = crate::core::rewriting::rewrite(
-            &of_t,
-            &[],
-            "exp",
-            &crate::core::rewriting::RewriteHints::default(),
-        )?;
+        let alone: Basic =
+            crate::core::rewriting::rewrite(&of_t, &[], "exp", &crate::core::rewriting::RewriteHints::default())?;
         if alone.preorder().iter().any(trigonometric) {
             return Ok(None);
         }
