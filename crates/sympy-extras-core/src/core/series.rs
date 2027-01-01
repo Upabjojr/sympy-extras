@@ -20,6 +20,7 @@ use crate::core::expr::{factors_of, is, terms_of};
 use crate::core::order::{get_o, getn, order, order_at_zero, remove_o};
 use crate::core::symbol::{Dummy, Symbol};
 use crate::error::{pole_error, value_error, PolyError, PolyResult};
+use crate::functions::elementary::piecewise_germs::{has_piecewise_of, piecewise_series};
 use crate::numbers::*;
 
 type R = PolyResult<Basic>;
@@ -2967,12 +2968,10 @@ pub fn nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
     if !e.free_symbols().contains(x) {
         return Ok(e.clone());
     }
-    if crate::functions::elementary::piecewise_germs::has_piecewise_of(e, x)
-        && is(cdir, Predicate::negative) != Some(true)
-    {
+    if has_piecewise_of(e, x) && is(cdir, Predicate::negative) != Some(true) {
         // (a Piecewise whose branch next to 0 depends on the parameters: the Piecewise of the series of the
         // branches, sympy/sympy#32181 PI2)
-        if let Some(expanded) = crate::functions::elementary::piecewise_germs::piecewise_series(e, x, n, logx, cdir)? {
+        if let Some(expanded) = piecewise_series(e, x, n, logx, cdir)? {
             return Ok(expanded);
         }
     }
@@ -5025,30 +5024,6 @@ fn with_rounded_coefficients(s: &Basic, x: &Basic, prec: u32) -> R {
         Some(o) if is_order(&o) => add(&[rounded, o]),
         _ => Ok(rounded),
     }
-}
-
-/// Whether `e` has a `Piecewise` with `x` in it (`has_piecewise_of`).
-// WAVE29: owned by base (functions/elementary/piecewise_germs.rs: pub fn has_piecewise_of(e: &Basic, x: &Basic) -> bool)
-fn has_piecewise_of(e: &Basic, x: &Basic) -> bool {
-    e.preorder()
-        .iter()
-        .any(|n| matches!(n.head(), Head::Piecewise) && n.free_symbols().contains(x))
-}
-
-/// The series of `e` at `x = 0` from the right for an `e` with a `Piecewise`
-/// in `x`: the series of the germs, or the `Piecewise` of the series of the
-/// branches; `None` when `e` cannot be brought to that form.
-// WAVE29: owned by base (functions/elementary/piecewise_germs.rs: pub fn piecewise_series(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>>);
-// `None` until then: the expansion goes on as before
-#[allow(clippy::unnecessary_wraps)]
-fn piecewise_series(
-    _e: &Basic,
-    _x: &Basic,
-    _n: i64,
-    _logx: Option<&Basic>,
-    _cdir: &Basic,
-) -> PolyResult<Option<Basic>> {
-    Ok(None)
 }
 
 /// The values `re_p/re_q + I*im_p/im_q` tried for a parameter (the first six

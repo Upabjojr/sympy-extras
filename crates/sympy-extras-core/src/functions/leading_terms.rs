@@ -18,7 +18,8 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult};
-use crate::numbers::{rat, Rat};
+use crate::functions::asymptotic_rules::ray;
+use crate::functions::series_rules::beside_cut;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -429,7 +430,7 @@ fn erf_like(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, kind: Func
                 // not SymPy's (erf(oo*I), the value oo*I): between those sectors exp(-z**2) grows,
                 // -exp(-z**2)/(sqrt(pi)*z) leads (DLMF 7.12.1)
                 if let Some(r) = ray(&arg0)? {
-                    if r.compare(&rat(1, 4)) == Some(1) && r.compare(&rat(3, 4)) == Some(-1) {
+                    if r.compare((1, 4)) == Some(1) && r.compare((3, 4)) == Some(-1) {
                         let growing: Basic =
                             crate::functions::elementary::exponential::exp(&neg(&pw(&arg_of(f, 0), &int(2))?)?)?;
                         return d2(&neg(&growing)?, &m2(&sqrt(&pi())?, &arg)?);
@@ -591,9 +592,9 @@ fn ei(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         // leads in the left half-plane and on the imaginary axis (Ei(I/x) tends to I*pi), exp(z)/z in the right
         // one (DLMF 6.12.2)
         if let Some(side @ (1 | -1)) = r.upper() {
-            if let Some(position) = r.compare(&rat(1, 2)) {
+            if let Some(position) = r.compare((1, 2)) {
                 if position >= 0 {
-                    return crate::core::mul::mul(&[int(i64::from(side)), imaginary(), pi()]);
+                    return crate::core::mul::mul(&[int(side), imaginary(), pi()]);
                 }
                 return d2(&crate::functions::elementary::exponential::exp(&arg_of(f, 0))?, &arg);
             }
@@ -1041,7 +1042,7 @@ pub(crate) fn singularity_side_positive(d: &Basic, x: &Basic, cdir: &Basic) -> P
 
 /// Whether `e` tends to `0, -1, -2, ...` at `x = 0`, a pole of `gamma`
 /// (`_at_a_pole`).
-fn at_a_pole(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<bool> {
+pub(crate) fn at_a_pole(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<bool> {
     if !e.has(x) {
         return Ok(false);
     }
@@ -1058,8 +1059,6 @@ fn at_a_pole(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<bool> {
 /// where `a` goes to an infinity off the negative axis with `b` fixed; `None`
 /// otherwise (own code: the beta function at a pole and at infinity, DLMF
 /// 5.12.1, 5.11.12) (`beta_leading_term`).
-// WAVE29: called by the beta functions of `special` (`Beta._eval_as_leading_term`)
-#[allow(dead_code)]
 pub(crate) fn beta_leading_term(
     a: &Basic,
     b: &Basic,
@@ -1083,105 +1082,10 @@ pub(crate) fn beta_leading_term(
         Err(err) if crate::core::series::caught(&err, true, true, false, true) => return Ok(None),
         Err(err) => return Err(err),
     };
-    if !ray(&point)?.is_some_and(|r| r.compare(&rat(1, 1)) == Some(-1)) {
+    if !ray(&point)?.is_some_and(|r| r.compare((1, 1)) == Some(-1)) {
         return Ok(None);
     }
     Ok(Some(m2(&gamma_of(b)?, &lead(&pw(a, &neg(b)?)?, x, logx, cdir)?)?))
-}
-
-/// The direction of a point `c*oo` and its angle `arg(c)/pi` in `(-1, 1]`:
-/// exact (`turn`) when it is a rational number, else numerical only (`value`)
-/// (`Ray`).
-// WAVE29: owned by special (functions/asymptotic_rules.rs: pub struct Ray with compare(&Rat) -> Option<i32>, upper() -> Option<i32>)
-struct Ray {
-    turn: Option<Rat>,
-    value: f64,
-}
-
-impl Ray {
-    /// The sign of `|arg(c)|/pi - bound`; `None` when a numerical angle is
-    /// too close to the bound to decide.
-    fn compare(&self, bound: &Rat) -> Option<i32> {
-        if let Some(turn) = &self.turn {
-            let size: Rat = if *turn < Rat::ZERO { -turn.clone() } else { turn.clone() };
-            return Some(match size.cmp(bound) {
-                std::cmp::Ordering::Less => -1,
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Greater => 1,
-            });
-        }
-        let numeric: f64 = self.value.abs() - bound.to_f64().value();
-        if numeric.abs() < 1e-12 {
-            return None;
-        }
-        Some(if numeric > 0.0 { 1 } else { -1 })
-    }
-
-    /// The sign of `arg(c)`: 1 above the real axis, -1 below, 0 on it.
-    fn upper(&self) -> Option<i32> {
-        if let Some(turn) = &self.turn {
-            return Some(if turn.is_zero() || *turn == rat(1, 1) {
-                0
-            } else if *turn > Rat::ZERO {
-                1
-            } else {
-                -1
-            });
-        }
-        if self.value.abs() < 1e-12 || (self.value.abs() - 1.0).abs() < 1e-12 {
-            return None;
-        }
-        Some(if self.value > 0.0 { 1 } else { -1 })
-    }
-}
-
-/// The [`Ray`] of a point `c*oo`; `None` for another point or a direction
-/// whose angle is not found (`ray`).
-// WAVE29: owned by special (functions/asymptotic_rules.rs: pub fn ray(point: &Basic) -> PolyResult<Option<Ray>>)
-fn ray(point: &Basic) -> PolyResult<Option<Ray>> {
-    const PREC: usize = 80;
-    match point.head() {
-        Head::Infinity => {
-            return Ok(Some(Ray {
-                turn: Some(Rat::ZERO),
-                value: 0.0,
-            }));
-        }
-        Head::NegativeInfinity => {
-            return Ok(Some(Ray {
-                turn: Some(rat(1, 1)),
-                value: 1.0,
-            }));
-        }
-        _ => {}
-    }
-    let Some(c) = crate::functions::special::gamma_functions::infinite_direction(point)? else {
-        return Ok(None);
-    };
-    let turn: Basic = d2(&crate::functions::elementary::argument::arg(&c)?, &pi())?;
-    let Some(value) = crate::core::evalf::numeric_value(&c, PREC) else {
-        return Ok(None);
-    };
-    // (no argument at zero)
-    let Some(angle) =
-        crate::functions::elementary::argument::argument_value(Function::Arg, std::slice::from_ref(&value), PREC)
-    else {
-        return Ok(None);
-    };
-    let (angle, _) = crate::core::evalf::parts(&angle);
-    Ok(Some(Ray {
-        turn: turn.as_rational().cloned(),
-        value: angle.to_f64().value() / std::f64::consts::PI,
-    }))
-}
-
-/// The series of `f` where its argument tends to an inner point of its cut
-/// from the side whose value `f` does not take there; `None` elsewhere.
-// WAVE29: owned by special (functions/series_rules.rs: pub(crate) fn beside_cut(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>>);
-// `None` until then: Ci(-1 - I*x) keeps the value Ci(-1)
-#[allow(clippy::unnecessary_wraps)]
-fn beside_cut(_f: &Basic, _x: &Basic, _n: i64, _logx: Option<&Basic>, _cdir: &Basic) -> PolyResult<Option<Basic>> {
-    Ok(None)
 }
 
 /// The ported rule of the class of `f`, `None` when it has none
@@ -1306,12 +1210,12 @@ mod tests {
 
     #[test]
     fn rays_and_their_sides() {
-        let up: Ray = ray(&m2(&imaginary(), &Basic::oo()).expect("oo*I"))
+        let up: crate::functions::asymptotic_rules::Ray = ray(&m2(&imaginary(), &Basic::oo()).expect("oo*I"))
             .expect("no error")
             .expect("a ray");
         assert_eq!(up.upper(), Some(1));
-        assert_eq!(up.compare(&rat(1, 2)), Some(0));
-        assert_eq!(up.compare(&rat(1, 4)), Some(1));
+        assert_eq!(up.compare((1, 2)), Some(0));
+        assert_eq!(up.compare((1, 4)), Some(1));
         assert!(ray(&int(3)).expect("no error").is_none());
     }
 }

@@ -18,6 +18,7 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult};
+use crate::functions::leading_terms::at_a_pole;
 
 type R = PolyResult<Basic>;
 type OptR = PolyResult<Option<Basic>>;
@@ -1134,20 +1135,6 @@ fn uppergamma_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Ba
     }
     let lower: Basic = apply(Function::LowerGamma, &[a.clone(), z])?;
     Ok(Some(ns(&s2(&gamma(&a)?, &lower)?, x, n, logx, cdir)?))
-}
-
-// WAVE29: owned by limits (`_at_a_pole` of `_leading_terms.py`, to be taken from `leading_terms.rs`)
-/// Whether `e` tends to `0, -1, -2, ...` at `x = 0`, a pole of `gamma`
-/// (`_at_a_pole`).
-fn at_a_pole(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<bool> {
-    if !e.has(x) {
-        return Ok(false);
-    }
-    match limit_dir(e, x, cdir) {
-        Ok(at) => Ok(is_integer_node(&at) && !yes(&at, Predicate::positive)),
-        Err(error) if crate::core::series::caught(&error, true, true, false, true) => Ok(false),
-        Err(error) => Err(error),
-    }
 }
 
 // own code: the beta function at a pole of gamma (DLMF 5.12.1)

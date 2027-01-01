@@ -61,6 +61,7 @@ use crate::error::{PolyError, PolyResult};
 use crate::functions::elementary::complexes::{abs_, conjugate};
 use crate::functions::elementary::exponential::{exp, log};
 use crate::functions::special::bessel::{besseli, bessely};
+use crate::functions::special::bessel_asymptotics::hankel_coefficient;
 use crate::functions::special::error_functions::eis;
 use crate::functions::special::gamma_functions::{gamma, uppergamma};
 use crate::functions::special::struve::{struveh, struvel};
@@ -169,20 +170,6 @@ fn confluent_kind(kind: &Basic) -> i64 {
     kind.as_rational()
         .and_then(|q| i64::try_from(&numer(q)).ok())
         .unwrap_or(-1)
-}
-
-/// Hankel's `a_k(nu) = prod(4*nu**2 - (2*j - 1)**2, j <= k)/(k!*8**k)` (DLMF
-/// 10.17.1).
-// WAVE29: owned by special (functions/special/bessel_asymptotics.rs: pub fn hankel_coefficient(nu: &Basic, k: i64) -> PolyResult<Basic>)
-pub(crate) fn hankel_coefficient(nu: &Basic, k: i64) -> R {
-    let four_nu2: Basic = mul(&[int(4), pow(nu, &int(2))?])?;
-    let mut factors: Vec<Basic> = Vec::new();
-    for j in 1..=k {
-        factors.push(sub(&four_nu2, &int((2 * j - 1) * (2 * j - 1)))?);
-    }
-    let factorial: Basic = crate::functions::combinatorial::factorials::factorial(&int(k))?;
-    let denominator: Basic = mul(&[factorial, pow(&int(8), &int(k))?])?;
-    crate::core::mul::div(&mul(&factors)?, &denominator)
 }
 
 /// `sympy_extras.functions.hankel1` or `hankel2` of `(nu, z)`, evaluated.

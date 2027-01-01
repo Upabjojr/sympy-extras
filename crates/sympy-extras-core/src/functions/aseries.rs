@@ -10,6 +10,7 @@
 
 use crate::core::basic::{Basic, Function, Head};
 use crate::error::{pole_error, PolyError, PolyResult};
+use crate::functions::leading_terms::beta_leading_term;
 use crate::functions::special::gamma_functions::{stirling_ray, within_sector};
 
 type R = PolyResult<Basic>;
@@ -869,47 +870,6 @@ fn incomplete_leading_term(f: &Basic, lower: bool, x: &Basic, cdir: &Basic) -> P
         }
         _ => Ok(None),
     }
-}
-
-// WAVE29: owned by limits (`beta_leading_term` of `_leading_terms.py`, to be taken from `leading_terms.rs`)
-/// The leading term of `beta(a, b)`: that of `gamma(a)*gamma(b)/gamma(a + b)`
-/// where an argument or their sum tends to a pole of `gamma`, `gamma(b)*a**(-b)`
-/// where `a` goes to an infinity off the negative axis with `b` fixed; `None`
-/// otherwise.
-fn beta_leading_term(a: &Basic, b: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
-    use crate::core::assumptions::Predicate;
-    use crate::functions::special::gamma_functions::gamma;
-    let backwards: bool =
-        crate::core::expr::is_true(&crate::functions::elementary::complexes::re(cdir)?, Predicate::negative);
-    let limit_dir = |e: &Basic| -> PolyResult<Option<Basic>> {
-        match crate::core::limits::limit(e, x, &Basic::zero(), if backwards { "-" } else { "+" }) {
-            Ok(point) => Ok(Some(point)),
-            Err(error) if crate::core::series::caught(&error, true, true, false, true) => Ok(None),
-            Err(error) => Err(error),
-        }
-    };
-    let lead = |e: &Basic| crate::core::series::as_leading_term(e, std::slice::from_ref(x), logx, cdir);
-    let sum: Basic = a2(a, b)?;
-    for e in [a, b, &sum] {
-        let at_a_pole: bool = e.has(x)
-            && limit_dir(e)?.is_some_and(|at| {
-                at.as_rational()
-                    .is_some_and(|r| r.is_int() && *r <= crate::numbers::Rat::ZERO)
-            });
-        if at_a_pole {
-            return lead(&d2(&m2(&gamma(a)?, &gamma(b)?)?, &gamma(&sum)?)?).map(Some);
-        }
-    }
-    let depends = |e: &Basic| e.free_symbols().contains(x);
-    let (a, b) = if depends(b) && !depends(a) { (b, a) } else { (a, b) };
-    if depends(b) || !depends(a) {
-        return Ok(None);
-    }
-    let Some(point) = limit_dir(a)? else { return Ok(None) };
-    if crate::functions::asymptotic_rules::ray(&point)?.and_then(|r| r.compare((1, 1))) != Some(-1) {
-        return Ok(None);
-    }
-    m2(&gamma(b)?, &lead(&pw(a, &m2(&int(-1), b)?)?)?).map(Some)
 }
 
 /// Whether the argument `z`, whose limit as `x` goes to 0 is `at`, stays
