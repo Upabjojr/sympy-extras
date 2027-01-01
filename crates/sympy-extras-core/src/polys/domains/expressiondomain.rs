@@ -12,7 +12,7 @@
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head};
-use crate::core::expr::is_true;
+use crate::core::expr::{is_false, is_true};
 use crate::error::{zero_division, PolyError, PolyResult};
 use crate::numbers::*;
 
@@ -31,6 +31,41 @@ pub struct ExpressionDomain {
 pub const EX: ExpressionDomain = ExpressionDomain { rationalized: false };
 /// The domain of expressions, the denominators rationalized.
 pub const EXR: ExpressionDomain = ExpressionDomain { rationalized: true };
+
+/// Whether the number `a`, which has a `CRootOf` node, is exactly zero, with
+/// no numerical evaluation: `a` as an element of the number field of its
+/// algebraic atoms (`numberfieldpolys::ext_polys`; a polynomial in the other
+/// numbers, `pi`, which is zero as a polynomial), else its algebraic number
+/// (`complexrootof::exact_algebraic`). `false` for an expression with
+/// symbols, without `CRootOf`, or not decided (`_algebraic_zero`).
+fn algebraic_zero(a: &Basic) -> PolyResult<bool> {
+    use crate::polys::complexrootof::{exact_algebraic, has_root};
+    use crate::polys::numberfieldpolys::ext_polys;
+    if !has_root(a) || !a.free_symbols().is_empty() {
+        return Ok(false);
+    }
+    let found = match ext_polys(std::slice::from_ref(a), &[], &[], true) {
+        Ok(found) => found,
+        Err(
+            PolyError::Polys(..)
+            | PolyError::HeuristicGCDFailed(_)
+            | PolyError::Value(_)
+            | PolyError::Arithmetic(_)
+            | PolyError::ZeroDivision(_),
+        ) => None,
+        Err(error) => return Err(error),
+    };
+    if let Some(found) = found {
+        if found.polys[0].is_zero() {
+            return Ok(true);
+        }
+        if found.gens.is_empty() {
+            // a nonzero element of the field
+            return Ok(false);
+        }
+    }
+    Ok(exact_algebraic(a)?.is_some_and(|value| value.is_zero()))
+}
 
 /// SymPy's `Expression.simplify`: `cancel(e)` expanded over the products
 /// (`ex_normal`).
@@ -152,11 +187,28 @@ impl Domain for ExpressionDomain {
         Basic::one()
     }
 
+    /// Whether `a` is zero: its fact `zero`, and for a number built from
+    /// rationals, `I`, radicals and `CRootOf` nodes whose fact is undecided,
+    /// the exact test of its algebraic number ([`algebraic_zero`]):
+    /// `r**3 - r - 1` is zero for a root `r` of `y**3 - y - 1`, which SymPy's
+    /// `is_zero` finds through the minimal polynomial, and a gcd or a
+    /// remainder over `EX` must see it.
     fn is_zero(&self, a: &Basic) -> bool {
         if a.is_number_class() {
             return *a == Basic::zero();
         }
-        is_true(a, Predicate::zero)
+        if is_true(a, Predicate::zero) {
+            return true;
+        }
+        if is_false(a, Predicate::zero) {
+            return false;
+        }
+        algebraic_zero(a).unwrap_or_else(|error| {
+            if matches!(error, PolyError::TimeLimit(_)) {
+                crate::timeout::check_infallible();
+            }
+            false
+        })
     }
 
     fn is_one(&self, a: &Basic) -> bool {

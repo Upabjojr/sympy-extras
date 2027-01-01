@@ -1605,6 +1605,9 @@ impl Basic {
                 c.numerator().hash(&mut hasher);
                 c.denominator().hash(&mut hasher);
             }
+            for c in &data.ground {
+                c.0.hash.hash(&mut hasher);
+            }
             if let Some(k) = args.get(1) {
                 k.0.hash.hash(&mut hasher);
             }
@@ -2012,7 +2015,7 @@ impl PartialEq for Basic {
                 && whole(other);
         }
         if let (Head::ComplexRootOf(a), Head::ComplexRootOf(b)) = (&self.0.head, &other.0.head) {
-            return a.coefficients == b.coefficients && self.0.args[1] == other.0.args[1];
+            return a.coefficients == b.coefficients && a.ground == b.ground && self.0.args[1] == other.0.args[1];
         }
         if matches!(self.0.head, Head::Subs) && self.0.args.len() == 3 && other.0.args.len() == 3 {
             // the name of a bound variable is not part of the value

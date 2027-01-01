@@ -97,6 +97,14 @@ fn is_zero_number(e: &Basic) -> bool {
     matches!(e.head(), Head::Rational { integer_class: true, value } if value.is_zero())
 }
 
+/// A coefficient written 0, or a number which is zero without being written
+/// so (`r**3 - r - 1` for a root `r` of `y**3 - y - 1`, decided exactly by
+/// `EX`): not a leading coefficient for the formulas
+/// (`_is_zero_coefficient`).
+fn is_zero_coefficient(e: &Basic) -> PolyResult<bool> {
+    Ok(is_zero_number(e) || (e.free_symbols().is_empty() && ex_zero(e)?))
+}
+
 fn is_integer_one(e: &Basic) -> bool {
     matches!(e.head(), Head::Rational { integer_class: true, value } if *value == Rat::ONE)
 }
@@ -1968,7 +1976,7 @@ fn algebraic_roots(e: &Basic, gens: &[Basic]) -> PolyResult<Option<RootsResult>>
     };
     let mut n: Option<u32> = None;
     for (m, cs) in &terms {
-        if !is_zero_number(&add(cs)?) {
+        if !is_zero_coefficient(&add(cs)?)? {
             n = n.max(Some(m[0]));
         }
     }
@@ -2526,7 +2534,7 @@ fn ex_heuristics(e: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
     let mut coefficients: BTreeMap<u32, Basic> = BTreeMap::new();
     for (m, cs) in decompose_with_gens(e, std::slice::from_ref(x))? {
         let c: Basic = add(&cs)?;
-        if !(c.is_number_class() && c.as_rational().is_some_and(|v| v.is_zero())) {
+        if !is_zero_coefficient(&c)? {
             coefficients.insert(m[0], c);
         }
     }
