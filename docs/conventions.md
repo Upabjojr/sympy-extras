@@ -2685,7 +2685,9 @@ right, multiplied back to a matrix 0.145 away from the input
 `lu(exact_matrix(M))` (exact factors; `exact_matrix` is in
 `sympy_extras.matrices.linalg`). `ldl` and `cholesky` have no
 permutation to choose: their factors of a matrix of floats are the unique
-ones, rounded.
+ones, rounded; `pivoted_ldl` is the factorisation with a symmetric
+permutation and blocks of order 2, whose rounded factors multiply back to
+the matrix (noon round, task MN: see below).
 
 ```python
 >>> from sympy_extras.core import Float
@@ -2716,8 +2718,13 @@ results keep the kernels of the input and are not simplified by the
 relations, except where the structure theorem proves an entry a rational
 number; the alternative, simplifying the entries before (`canonical_form`
 writes them with exponentials, `trigsimp`), is left to the caller. The
-decompositions (`lu`, `ldl`, `qr`) still raise `NotImplementedError` for
-such a pivot.
+decompositions (`lu`, `ldl`, `pivoted_ldl`, `qr`, `congruence_diagonalize`
+and with it `inertia`) take an entry which the zero test proves zero as a
+zero: `lu` of that matrix has the rank 1 and `U = [[1, 1], [0, 0]]`, its
+`ldl` does not exist (a zero leading minor, `ValueError` as for
+`[[1, 1], [1, 1]]`), its `inertia` is `(1, 0, 1)`; they raised
+`NotImplementedError` before (noon round, task MN). An entry which the test
+does not decide still raises it.
 
 ```python
 >>> from sympy_extras.core import Symbol
@@ -2731,6 +2738,9 @@ such a pivot.
 >>> s_rel = sin(theta)**2 + cos(theta)**2 - 1
 >>> pseudoinverse(ExprMatrix.from_rows([[s_rel, s_rel]]))
 ExprMatrix([[0], [0]])
+>>> from sympy_extras.matrices.decompositions import inertia, lu
+>>> lu(C_rel).U, inertia(C_rel)
+(ExprMatrix([[1, 1], [0, 0]]), (1, 0, 1))
 
 ```
 
@@ -10019,5 +10029,117 @@ of sympy/sympy#32176).
 [1, Piecewise((a, a <= 0), (nan, True))]
 >>> solve_equation(piecewise((Integer(0), gt(x, 0)), (x - 1, true)), x) is None
 True
+
+```
+
+## Normal forms and decompositions (noon round, task MN)
+
+### Pivots of the symmetric indefinite factorisation
+
+`pivoted_ldl` factors every symmetric (Hermitian) matrix as
+`P M P^T = L D L^*`, `D` block diagonal with blocks of order 1 and 2, where
+`ldl` needs nonzero leading principal minors. An exact matrix keeps the
+pivots of `ldl` whenever it can, as `lu` does: the entry `(k, k)` when it is
+not zero, else the first nonzero entry further down the diagonal (exchanged
+with it), else a block of order 2 made with the first nonzero entry below
+it, else a zero pivot of order 1 for a zero column; where `ldl` exists the
+two agree. A matrix with floats is factored exactly, as the rationals the
+floats store, with the partial pivoting of Bunch and Kaufman
+(`alpha = (1 + sqrt(17))/8`, the moduli compared exactly), and the factors
+are rounded: their product is the matrix up to rounding errors. The
+alternatives were Bunch and Kaufman for every matrix of numbers (a
+permutation and blocks of order 2 even where `ldl` exists) and rook
+pivoting, which bounds the entries of `L` too (Bunch and Kaufman bounds the
+growth of the entries of the matrices which remain only). `ldl` itself
+keeps its API and its `ValueError`.
+
+```python
+>>> from sympy_extras.core import Float
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.matrices.decompositions import pivoted_ldl
+>>> pivoted_ldl(ExprMatrix.from_rows([[0, 1], [1, 0]])).blocks
+(2,)
+>>> pivoted_ldl(ExprMatrix.from_rows([[0, 1], [1, 2]])).permutation
+(1, 0)
+>>> pivoted_ldl(ExprMatrix.from_rows([[Float(1e-20), Float(1.0)], [Float(1.0), Float(1.0)]])).permutation
+(1, 0)
+
+```
+
+### The ring of a Smith or Hermite form of numbers
+
+`smith_normal_form(M)` and `hermite_normal_form(M)` without the variable of
+the polynomials take the entries as integers, and as Gaussian integers when
+`I` is in them; an entry which is neither is a `ValueError` (over the field
+of the rationals every form is trivial). The Smith invariants are positive
+over `ZZ`, and over `ZZ_I` the associate with a positive real part and a
+nonnegative imaginary part (SymPy's `canonical_unit`). In the Hermite form
+the pivots are normalised in the same way and the entries above a pivot
+`p` are its canonical remainders: in `[0, p)` over `ZZ` (as
+`polys.lattice.hermite_normal_form`), of the form `p*z` with the real and
+imaginary parts of `z` in `[-1/2, 1/2)` over `ZZ_I` (the quotient rounded
+to the nearest Gaussian integer, halves up: one remainder in each class).
+The form is the row form `U M = H` of this module (SymPy's
+`hermite_normal_form` is the column form over `ZZ`, `H = M U` upper
+triangular, with the entries to the right of a pivot reduced), and the zero
+rows stay at the bottom, so that `H` has the shape of `M`.
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.matrices.normalforms import smith_normal_form, hermite_normal_form
+>>> smith_normal_form(ExprMatrix.from_rows([[2, 4, 4], [-6, 6, 12], [10, -4, -16]])).invariants
+[2, 6, 12]
+>>> smith_normal_form(ExprMatrix.from_rows([[2, 1 + I], [1 - I, 3]])).invariants
+[1, 4]
+>>> hermite_normal_form(ExprMatrix.from_rows([[3 + I, 2], [1, 2 - 5*I]]))[0]
+ExprMatrix([[1, 2 - 5*I], [0, 13 + 9*I]])
+
+```
+
+### Normal forms with kernels which are not symbols
+
+The normal forms read entries with `sin(t)`, `exp(t)` or `pi` as polynomials
+in these kernels, as the linear algebra does, and submit to the zero test of
+the structure theorem each coefficient which the reduction inverts or whose
+vanishing lowers a degree: a coefficient proved zero is dropped (the entry
+`(sin(t)**2 + cos(t)**2 - 1)*x**2 + x` has degree 1), one which is not
+decided raises `NotImplementedError`. The forms are right as quantities; their
+entries keep the kernels of the input and are not simplified by the relations
+between them (`invariant_factors` of `diag(sin(t)**2 + cos(t)**2, 1)` is
+`[x - sin(t)**2 - cos(t)**2, x - 1]`). The alternative, simplifying every
+entry before, is left to the caller. `is_similar` compares the invariant
+factors with the zero test, not as expressions.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.matrices.normalforms import invariant_factors, is_similar
+>>> x_k, t_k = Symbol('x'), Symbol('t')
+>>> invariant_factors(ExprMatrix.from_rows([[sin(t_k)**2 + cos(t_k)**2, 0], [0, 1]]), x_k)
+[x - sin(t)**2 - cos(t)**2, x - 1]
+>>> is_similar(ExprMatrix.from_rows([[sin(t_k)**2 + cos(t_k)**2, 0], [0, 1]]), ExprMatrix.eye(2))
+True
+
+```
+
+### The cases of the parameters of a normal form
+
+`parametric_cases` gives the Smith, Hermite and Popov forms over `K[x]` and
+the Frobenius form at every value of the parameters. These forms are
+canonical and their transformations are identities in the parameters; at a
+point where the transformations of the generic answer are defined and
+invertible, its pivots stay monic and its invariants keep dividing each
+other, so that it is the form there. The candidate points are therefore the
+zeros of the determinants of the transformations (which do not depend on
+`x`) and the points where an entry is undefined; a candidate where the
+generic form still holds gets no case. A point where the form is the same but
+the generic transformation is singular gets a case with another
+transformation (`[[a, -1, -3], [0, 2, -1], [a, -1, 0]]` at `a = 7/3`).
+
+```python
+>>> from sympy_extras.matrices.parametric import parametric_cases
+>>> a_k = Symbol('a')
+>>> [(c, D.invariants) for c, D in parametric_cases(ExprMatrix.from_rows([[a_k*x_k + 1, x_k], [x_k, a_k]]), 'smith_normal_form', x=x_k)]
+[(Eq(a, 0), [1, x**2]), (Ne(a, 0), [1, -a**2*x - a + x**2])]
 
 ```

@@ -49,9 +49,26 @@ the factorisations of the invariant factors; for a linear factor $x -
 $\lambda$.
 
 The field $K$ is that of the rational functions of the symbols other
-than $x$, with ``I`` and square roots of rationals; the forms are the
-generic ones (for the values of the symbols at which no leading
-coefficient met vanishes).
+than $x$, with ``I`` and roots of rationals; the forms are the generic
+ones (for the values of the symbols at which no leading coefficient met
+vanishes: :func:`~sympy_extras.matrices.parametric.parametric_cases`
+gives the others). Other kernels (``sin(t)``, ``exp(t)``, ``pi``) are
+taken as indeterminates, and every coefficient which the reductions
+invert, or whose vanishing changes a degree, is submitted to the zero
+test of :mod:`sympy_extras.simplify.structure`: one which is proved
+zero (``sin(t)**2 + cos(t)**2 - 1``) is dropped, one which is not
+decided raises ``NotImplementedError``. The forms are then right as
+quantities, their entries written in the kernels of the input and not
+simplified by the relations between them.
+
+**Integers.** Without the variable $x$, :func:`smith_normal_form`,
+:func:`hermite_normal_form` and :func:`is_unimodular` take the entries
+as integers, or as Gaussian integers when ``I`` is in them: the same
+reductions with the Euclidean division of numbers, the invariants and
+the pivots normalised to be positive (to have a positive real part and
+a nonnegative imaginary part), the entries above a pivot $p$ of the
+Hermite form in $[0, p)$ (of the form $p z$ with the parts of $z$ in
+$[-1/2, 1/2)$).
 
 Examples
 ========
@@ -100,16 +117,19 @@ from sympy_extras.core.add import add
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import expand
 from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import Integer
+from sympy_extras.core.numbers import I, Integer, Rational
 from sympy_extras.core.power import pow
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.polys import densearith
+from sympy_extras.polys.domains.domain import Domain
+from sympy_extras.polys.domains.gaussiandomains import ZZ_I, GaussianInteger
+from sympy_extras.polys.domains.integerring import ZZ
 
 from .dense import ExprMatrix
 from .eigen import (_Field, _FunctionField, _GaussianField, _RationalField, _characteristic_factors, _coefficients,
                     _fresh_symbol)
-from .linalg import (_PolynomialLift, _complex_lift, _kernels, _square, approximate, approximate_matrix, exact_matrix,
-                     float_precision)
+from .linalg import (_PolynomialLift, _complex_lift, _kernels, _pivot_message, _square, approximate, approximate_matrix,
+                     exact_matrix, float_precision)
 
 __all__ = ['SmithDecomposition', 'smith_normal_form', 'hermite_normal_form', 'popov_form', 'polynomial_matrix_rank', 'is_unimodular', 'invariant_factors', 'matrix_minimal_polynomial', 'companion_matrix',
            'frobenius_form', 'elementary_divisors', 'is_similar']
@@ -175,10 +195,62 @@ class _Forms:
     def multiplicities(self, A: ExprMatrix, factor: _Coefficients) -> list[int]:
         raise NotImplementedError
 
+    def same(self, f: Sequence[Expr], g: Sequence[Expr]) -> bool:
+        raise NotImplementedError
+
 
 class _Worker(_Forms, Generic[T]):
-    def __init__(self, field: _Field[T]) -> None:
+    def __init__(self, field: _Field[T], exact: bool = True) -> None:
         self.field: Final[_Field[T]] = field
+        #: whether a nonzero element of the field is a nonzero quantity (the kernels are symbols, I and roots)
+        self.exact: Final[bool] = exact
+        self._verdicts: Final[dict[Expr, Optional[bool]]] = {}
+
+    # -- zero tests
+
+    def _cleaned(self, f: list[T]) -> list[T]:
+        """``f`` without its leading coefficients which are zero
+        quantities (``sin(t)**2 + cos(t)**2 - 1``, no zero of the field of
+        the kernels), so that its leading coefficient, which the
+        reduction inverts, is proved nonzero; ``NotImplementedError`` when
+        the zero test does not decide. ``f`` itself over an exact field."""
+        if self.exact:
+            return f
+        from sympy_extras.simplify.structure import is_zero
+        K = self.field.domain
+        for k, c in enumerate(f):
+            if K.is_zero(c):
+                continue
+            e = self.field.expr(c)
+            if e in self._verdicts:
+                verdict = self._verdicts[e]
+            else:
+                verdict = False if isinstance(e, Rational) else is_zero(e)
+                self._verdicts[e] = verdict
+            if verdict is False:
+                return f[k:] if k else f
+            if verdict is None:
+                raise NotImplementedError(_pivot_message(self.field.expr_unevaluated(c), e))
+        return []
+
+    def same(self, f: Sequence[Expr], g: Sequence[Expr]) -> bool:
+        """Whether two polynomials given by their coefficients (with
+        nonzero leading ones) are the same quantity."""
+        if len(f) != len(g):
+            return False
+        if self.exact:
+            return list(f) == list(g)
+        from sympy_extras.simplify.structure import is_zero
+        for a, b in zip(f, g):
+            if a == b:
+                continue
+            verdict = is_zero(a - b)
+            if verdict is None:
+                raise NotImplementedError('whether %s is zero is not decided: simplify the entries of the matrix first'
+                                          % (a - b,))
+            if not verdict:
+                return False
+        return True
 
     # -- polynomials
 
@@ -246,6 +318,11 @@ class _Worker(_Forms, Generic[T]):
                 if best is None:
                     finished = True
                     break
+                cleaned = self._cleaned(B[best[0]][best[1]])
+                if cleaned is not B[best[0]][best[1]]:
+                    # a leading coefficient was a zero quantity: the entry has a lower degree
+                    B[best[0]][best[1]] = cleaned
+                    continue
                 if best[0] != t:
                     swap_rows(t, best[0])
                 if best[1] != t:
@@ -266,7 +343,7 @@ class _Worker(_Forms, Generic[T]):
                     continue
                 # the pivot must divide what remains: otherwise bring an entry it does not divide into its row
                 culprit = next((i for i in range(t + 1, m) for j in range(t + 1, n)
-                                if B[i][j] and densearith.dup_rem(B[i][j], pivot, K)), None)
+                                if B[i][j] and self._cleaned(densearith.dup_rem(B[i][j], pivot, K))), None)
                 if culprit is None:
                     break
                 add_row(t, culprit, [K.one])
@@ -312,6 +389,10 @@ class _Worker(_Forms, Generic[T]):
                         best = i
                 if best is None:
                     break
+                cleaned = self._cleaned(B[best][column])
+                if cleaned is not B[best][column]:
+                    B[best][column] = cleaned
+                    continue
                 if best != r:
                     B[r], B[best] = B[best], B[r]
                     U[r], U[best] = U[best], U[r]
@@ -354,6 +435,8 @@ class _Worker(_Forms, Generic[T]):
         def pivot(i: int) -> tuple[int, int]:
             """``(degree, column)`` of the row: the last entry of the
             largest degree; ``(-1, -1)`` for a zero row."""
+            if not self.exact:
+                B[i] = [self._cleaned(entry) for entry in B[i]]
             degree, column = -1, -1
             for j, entry in enumerate(B[i]):
                 if entry and len(entry) - 1 >= degree:
@@ -394,6 +477,8 @@ class _Worker(_Forms, Generic[T]):
                 if column < 0:
                     continue
                 for i in range(m):
+                    if i != r and not self.exact:
+                        B[i][column] = self._cleaned(B[i][column])
                     if i != r and B[i][column] and len(B[i][column]) - 1 >= degree:
                         quotient, _ = densearith.dup_div(B[i][column], B[r][column], K)
                         add_row(i, r, densearith.dup_neg(quotient, K))
@@ -491,16 +576,215 @@ class _Worker(_Forms, Generic[T]):
         return P, ExprMatrix(n, n, [self.field.expr(a) for row in F for a in row])
 
 
+# ---------------------------------------------------------------------
+# the integers and the Gaussian integers
+
+class _Euclidean(Generic[T]):
+    """A Euclidean ring of numbers (``ZZ``, ``ZZ_I``): the conversions,
+    the Euclidean norm, and the canonical remainder of the Hermite
+    form."""
+
+    def __init__(self, domain: Domain[T]) -> None:
+        self.domain: Final[Domain[T]] = domain
+
+    def element(self, e: Expr) -> T:
+        return self.domain.from_expr(e)
+
+    def expr(self, a: T) -> Expr:
+        return self.domain.to_expr(a)
+
+    def norm(self, a: T) -> int:
+        raise NotImplementedError
+
+    def reduced(self, a: T, pivot: T) -> T:
+        """The quotient ``q`` with ``a - q pivot`` in the canonical set of
+        remainders modulo the normalised ``pivot``."""
+        raise NotImplementedError
+
+
+class _Integers(_Euclidean[int]):
+    def __init__(self) -> None:
+        super().__init__(ZZ)
+
+    def norm(self, a: int) -> int:
+        return abs(a)
+
+    def reduced(self, a: int, pivot: int) -> int:
+        # the remainder in [0, pivot), the pivot being positive
+        return a//pivot
+
+
+class _GaussianIntegers(_Euclidean[GaussianInteger]):
+    def __init__(self) -> None:
+        super().__init__(ZZ_I)
+
+    def norm(self, a: GaussianInteger) -> int:
+        return a.x*a.x + a.y*a.y
+
+    def reduced(self, a: GaussianInteger, pivot: GaussianInteger) -> GaussianInteger:
+        # the quotient rounded to the nearest Gaussian integer (halves up): the remainder is pivot*z with z in the
+        # box [-1/2, 1/2) x [-1/2, 1/2), one in each class modulo the pivot
+        return ZZ_I.quo(a, pivot)
+
+
+class _NumberForms:
+    """The Smith and Hermite forms over a Euclidean ring of numbers (the
+    interface which does not depend on the type of its elements)."""
+
+    def smith(self, M: ExprMatrix) -> SmithDecomposition:
+        raise NotImplementedError
+
+    def hermite(self, M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix]:
+        raise NotImplementedError
+
+
+class _EuclideanForms(_NumberForms, Generic[T]):
+    def __init__(self, ring: _Euclidean[T]) -> None:
+        self.ring: Final[_Euclidean[T]] = ring
+
+    def _rows(self, M: ExprMatrix) -> list[list[T]]:
+        return [[self.ring.element(expand(e)) for e in M.row(i)] for i in range(M.rows)]
+
+    def _matrix(self, rows: Sequence[Sequence[T]], ncols: int) -> ExprMatrix:
+        return ExprMatrix(len(rows), ncols, [self.ring.expr(a) for row in rows for a in row])
+
+    def _identity(self, n: int) -> list[list[T]]:
+        K = self.ring.domain
+        return [[K.one if i == j else K.zero for j in range(n)] for i in range(n)]
+
+    def smith(self, M: ExprMatrix) -> SmithDecomposition:
+        K, norm = self.ring.domain, self.ring.norm
+        B = self._rows(M)
+        m, n = M.shape
+        U, V = self._identity(m), self._identity(n)
+
+        def add_row(target: int, source: int, q: T) -> None:
+            # row target += q * row source
+            for matrix in (B, U):
+                matrix[target] = [a if K.is_zero(b) else K.add(a, K.mul(q, b)) for a, b in zip(matrix[target], matrix[source])]
+
+        def add_column(target: int, source: int, q: T) -> None:
+            for matrix in (B, V):
+                for row in matrix:
+                    if not K.is_zero(row[source]):
+                        row[target] = K.add(row[target], K.mul(q, row[source]))
+
+        for t in range(min(m, n)):
+            finished = False
+            while True:
+                # the entry of least norm of what remains, brought to the corner, divides its row and its column with
+                # remainders; a remainder is a smaller entry: again
+                best: Optional[tuple[int, int]] = None
+                for i in range(t, m):
+                    for j in range(t, n):
+                        if not K.is_zero(B[i][j]) and (best is None or norm(B[i][j]) < norm(B[best[0]][best[1]])):
+                            best = (i, j)
+                if best is None:
+                    finished = True
+                    break
+                i, j = best
+                if i != t:
+                    B[t], B[i] = B[i], B[t]
+                    U[t], U[i] = U[i], U[t]
+                if j != t:
+                    for matrix in (B, V):
+                        for row in matrix:
+                            row[t], row[j] = row[j], row[t]
+                pivot = B[t][t]
+                again = False
+                for i in range(t + 1, m):
+                    if not K.is_zero(B[i][t]):
+                        add_row(i, t, K.neg(K.quo(B[i][t], pivot)))
+                        again = again or not K.is_zero(B[i][t])
+                for j in range(t + 1, n):
+                    if not K.is_zero(B[t][j]):
+                        add_column(j, t, K.neg(K.quo(B[t][j], pivot)))
+                        again = again or not K.is_zero(B[t][j])
+                if again:
+                    continue
+                # the pivot must divide what remains: otherwise bring an entry it does not divide into its row
+                culprit = next((i for i in range(t + 1, m) for j in range(t + 1, n)
+                                if not K.is_zero(K.rem(B[i][j], pivot))), None)
+                if culprit is None:
+                    break
+                add_row(t, culprit, K.one)
+            if finished:
+                break
+            unit = K.canonical_unit(B[t][t])
+            if not K.is_one(unit):
+                B[t] = [K.mul(a, unit) for a in B[t]]
+                U[t] = [K.mul(a, unit) for a in U[t]]
+        return SmithDecomposition(self._matrix(B, n), self._matrix(U, m), self._matrix(V, n))
+
+    def hermite(self, M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix]:
+        K, norm = self.ring.domain, self.ring.norm
+        B = self._rows(M)
+        m, ncols = M.shape
+        U = self._identity(m)
+
+        def add_row(target: int, source: int, q: T) -> None:
+            for matrix in (B, U):
+                matrix[target] = [a if K.is_zero(b) else K.add(a, K.mul(q, b)) for a, b in zip(matrix[target], matrix[source])]
+
+        r = 0
+        for column in range(ncols):
+            if r == m:
+                break
+            while True:
+                # Euclid's algorithm down the column: the entry of least norm divides the others with remainders
+                best: Optional[int] = None
+                for i in range(r, m):
+                    if not K.is_zero(B[i][column]) and (best is None or norm(B[i][column]) < norm(B[best][column])):
+                        best = i
+                if best is None:
+                    break
+                if best != r:
+                    B[r], B[best] = B[best], B[r]
+                    U[r], U[best] = U[best], U[r]
+                again = False
+                for i in range(r + 1, m):
+                    if not K.is_zero(B[i][column]):
+                        add_row(i, r, K.neg(K.quo(B[i][column], B[r][column])))
+                        again = again or not K.is_zero(B[i][column])
+                if not again:
+                    break
+            if K.is_zero(B[r][column]):
+                continue
+            unit = K.canonical_unit(B[r][column])
+            if not K.is_one(unit):
+                B[r] = [K.mul(a, unit) for a in B[r]]
+                U[r] = [K.mul(a, unit) for a in U[r]]
+            for i in range(r):
+                if not K.is_zero(B[i][column]):
+                    q = self.ring.reduced(B[i][column], B[r][column])
+                    if not K.is_zero(q):
+                        add_row(i, r, K.neg(q))
+            r += 1
+        return self._matrix(B, ncols), self._matrix(U, m)
+
+
+def _number_forms(M: ExprMatrix) -> _NumberForms:
+    """The forms over ``ZZ``, or over ``ZZ_I`` when ``I`` is in the
+    entries; ``ValueError`` for an entry which is not an integer (a
+    Gaussian integer)."""
+    for e in M.entries:
+        if not e.is_number:
+            raise ValueError('the entry %s is not a number: give the variable of the polynomials' % (e,))
+    if any(e.has(I) for e in M.entries):
+        return _EuclideanForms(_GaussianIntegers())
+    return _EuclideanForms(_Integers())
+
+
 def _forms(coefficients: Sequence[Expr]) -> _Forms:
     kernels = _kernels([ExprMatrix(1, len(coefficients), coefficients)])
     gaussian = _complex_lift(kernels)
     if gaussian is not None:
         return _Worker(_GaussianField(gaussian))
     if kernels:
-        if not all(isinstance(k, Symbol) for k in kernels):
-            raise NotImplementedError('normal forms of a matrix whose entries are not rational functions of symbols, I and '
-                                      'square roots of rationals')
-        return _Worker(_FunctionField(_PolynomialLift(kernels)))
+        # kernels which are not symbols (sin(t), exp(t), pi) are indeterminates: every coefficient which the reductions
+        # invert is submitted to the zero test of the structure theorem
+        lift = _PolynomialLift(kernels)
+        return _Worker(_FunctionField(lift), lift.exact)
     return _Worker(_RationalField())
 
 
@@ -517,12 +801,21 @@ def _polynomial_expr(coefficients: Sequence[Expr], x: Expr) -> Expr:
 # ---------------------------------------------------------------------
 # the public functions
 
-def smith_normal_form(M: ExprMatrix, x: Symbol) -> SmithDecomposition:
+def smith_normal_form(M: ExprMatrix, x: Optional[Symbol] = None) -> SmithDecomposition:
     """The Smith normal form over ``K[x]`` of a matrix whose entries are
     polynomials in ``x`` (see :class:`SmithDecomposition`); ``ValueError``
     for an entry which is not a polynomial in ``x``.
 
-    >>> from sympy_extras.core import Symbol
+    Without ``x`` the entries must be integers, and the form is the one
+    over the integers: ``U`` and ``V`` have integer entries and the
+    determinants ``1`` or ``-1``, the invariants are positive. With ``I``
+    in the entries they must be Gaussian integers ``a + b*I``, and the
+    form is over the Gaussian integers, each invariant the associate (the
+    product by ``1``, ``I``, ``-1`` or ``-I``) with a positive real part
+    and a nonnegative imaginary part. ``ValueError`` for an entry which is
+    not such a number.
+
+    >>> from sympy_extras.core import I, Symbol
     >>> from sympy_extras.matrices import ExprMatrix
     >>> from sympy_extras.matrices.normalforms import smith_normal_form
     >>> x = Symbol('x')
@@ -532,17 +825,25 @@ def smith_normal_form(M: ExprMatrix, x: Symbol) -> SmithDecomposition:
     (ExprMatrix([[1, 0], [0, x**4 + x**3 - 2*x**2 - x + 1]]), [1, x**4 + x**3 - 2*x**2 - x + 1])
     >>> (D.U*M*D.V).applyfunc(lambda e: e.expand()) == D.S
     True
+    >>> N = ExprMatrix.from_rows([[2, 4, 4], [-6, 6, 12], [10, -4, -16]])
+    >>> E = smith_normal_form(N)
+    >>> E.invariants, E.U*N*E.V == E.S
+    ([2, 6, 12], True)
+    >>> smith_normal_form(ExprMatrix.from_rows([[2, 1 + I], [1 - I, 3]])).invariants
+    [1, 4]
     """
     digits = float_precision([M])
     if digits is not None:
         D = smith_normal_form(exact_matrix(M), x)
         return SmithDecomposition(approximate_matrix(D.S, digits), approximate_matrix(D.U, digits),
                                   approximate_matrix(D.V, digits))
+    if x is None:
+        return _number_forms(M).smith(M)
     rows: _PolynomialRows = [[_entry_coefficients(e, x) for e in M.row(i)] for i in range(M.rows)]
     return _forms([c for row in rows for f in row for c in f]).smith(rows, M.cols, x)
 
 
-def hermite_normal_form(M: ExprMatrix, x: Symbol) -> tuple[ExprMatrix, ExprMatrix]:
+def hermite_normal_form(M: ExprMatrix, x: Optional[Symbol] = None) -> tuple[ExprMatrix, ExprMatrix]:
     """``(H, U)``: the Hermite normal form over ``K[x]`` of a matrix whose
     entries are polynomials in ``x``, and a matrix ``U`` invertible over
     the polynomials with ``U M = H``. ``H`` is in row echelon form, its
@@ -550,6 +851,14 @@ def hermite_normal_form(M: ExprMatrix, x: Symbol) -> tuple[ExprMatrix, ExprMatri
     it is the same for all the matrices with the same row module, so
     that two matrices of full row rank generate the same module exactly
     when their forms are equal.
+
+    Without ``x`` the entries must be integers (Gaussian integers), and
+    the form is the one over the integers (the Gaussian integers), of
+    the lattice spanned by the rows: the pivots are positive (their real
+    parts positive, their imaginary parts nonnegative) and the entries
+    above a pivot ``p`` are in ``[0, p)`` (of the form ``p*z`` with the
+    real and imaginary parts of ``z`` in ``[-1/2, 1/2)``); ``U`` has
+    integer entries and the determinant ``1`` or ``-1`` (a unit).
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices import ExprMatrix
@@ -561,11 +870,15 @@ def hermite_normal_form(M: ExprMatrix, x: Symbol) -> tuple[ExprMatrix, ExprMatri
     (ExprMatrix([[x, 0], [0, 1]]), ExprMatrix([[-1, x + 1], [1, -x]]))
     >>> hermite_normal_form(ExprMatrix.from_rows([[x**2 - 1, x - 1], [x + 1, 1]]), x)[0]       # of rank one
     ExprMatrix([[x + 1, 1], [0, 0]])
+    >>> hermite_normal_form(ExprMatrix.from_rows([[4, 6], [6, 4]]))
+    (ExprMatrix([[2, 8], [0, 10]]), ExprMatrix([[2, -1], [3, -2]]))
     """
     digits = float_precision([M])
     if digits is not None:
         H, U = hermite_normal_form(exact_matrix(M), x)
         return approximate_matrix(H, digits), approximate_matrix(U, digits)
+    if x is None:
+        return _number_forms(M).hermite(M)
     rows: _PolynomialRows = [[_entry_coefficients(e, x) for e in M.row(i)] for i in range(M.rows)]
     H, U, _ = _forms([c for row in rows for f in row for c in f]).hermite(rows, M.cols, x)
     return H, U
@@ -611,16 +924,21 @@ def polynomial_matrix_rank(M: ExprMatrix, x: Symbol) -> int:
     return len(_forms([c for row in rows for f in row for c in f]).hermite(rows, M.cols, x)[2])
 
 
-def is_unimodular(M: ExprMatrix, x: Symbol) -> bool:
+def is_unimodular(M: ExprMatrix, x: Optional[Symbol] = None) -> bool:
     """Whether a square matrix of polynomials in ``x`` has an inverse
     with polynomial entries: its Hermite form is the identity (its
-    determinant is a nonzero element of the field).
+    determinant is a nonzero element of the field). Without ``x``,
+    whether a matrix of integers (Gaussian integers) has an inverse with
+    integer (Gaussian integer) entries: its determinant is ``1`` or
+    ``-1`` (``I`` or ``-I``).
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices import ExprMatrix
     >>> from sympy_extras.matrices.normalforms import is_unimodular
     >>> x = Symbol('x')
     >>> is_unimodular(ExprMatrix.from_rows([[1, x], [0, 1]]), x), is_unimodular(ExprMatrix.from_rows([[x, 0], [0, 1]]), x)
+    (True, False)
+    >>> is_unimodular(ExprMatrix.from_rows([[2, 3], [1, 2]])), is_unimodular(ExprMatrix.from_rows([[2, 0], [0, 1]]))
     (True, False)
     """
     n = _square(M)
@@ -763,4 +1081,5 @@ def is_similar(A: ExprMatrix, B: ExprMatrix) -> bool:
         return False
     A, B = exact_matrix(A), exact_matrix(B)
     forms = _forms(list(A.entries) + list(B.entries))
-    return forms.invariants(A) == forms.invariants(B)
+    first, second = forms.invariants(A), forms.invariants(B)
+    return len(first) == len(second) and all(forms.same(f, g) for f, g in zip(first, second))
