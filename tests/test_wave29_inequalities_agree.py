@@ -26,8 +26,8 @@ from sympy_extras.core import (And, Derivative, Eq, Expr, Function, Gt, I, Integ
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.logic import Boolean, to_boolean
 from sympy_extras.core.relational import Relational
-from sympy_extras.functions import (Abs, Max, Min, acos, acot, arg, asin, atan, ceiling, cos, exp, floor, frac, log, sin,
-                                    sinh, tan, tanh)
+from sympy_extras.functions import (Abs, Max, Min, acos, acot, arg, asin, atan, ceiling, cos, cosh, exp, floor, frac, log,
+                                    sin, sinh, tan, tanh)
 from sympy_extras.logic.boolsimp import simplify_boolean
 from sympy_extras.sets import (Complexes, EmptySet, ImageSet, Integers, Intersection, Interval, Naturals, Naturals0, Reals,
                                Set, complement, condition_set, finite_set, image_set, intersection, interval, point_set,
@@ -217,7 +217,10 @@ EQUATIONS: list[tuple[Basic, Set]] = [
     (Eq(tan(u + I), tan(1 + I)), Complexes), (Eq(cos(u + I), cos(I)), Complexes), (Eq(exp(u), exp(I)), Complexes),
     (Eq(tanh(u), tanh(Integer(1))), Complexes), (Eq(sinh(u), sinh(Integer(2))), Complexes),
     (Eq(sin(u), cos(u)), Complexes), (Eq(tan(u), I), Complexes), (Eq(u + exp(u), 2), Complexes),
-    (Eq(log(u) + log(R(5, 2) - u), 0), Complexes), (Eq(log(u), log(2*u - 1)), Complexes), (Eq(sqrt(u), a), Complexes)]
+    (Eq(log(u) + log(R(5, 2) - u), 0), Complexes), (Eq(log(u), log(2*u - 1)), Complexes), (Eq(sqrt(u), a), Complexes),
+    # arguments which are not real over the reals, and the last fallback in exponentials
+    (Eq(cos(u + I), cos(I)), Reals), (Eq(sin(u + 2*I), sin(2*I)), Reals), (Eq(cosh(u + I), cosh(I)), Reals),
+    (Eq(2*exp(u) + 3*u, -1), Complexes), (Eq(sin(u) + cos(u), exp(I*u)), Complexes)]
 
 
 @pytest.mark.parametrize('equation,domain', EQUATIONS, ids=_ids)

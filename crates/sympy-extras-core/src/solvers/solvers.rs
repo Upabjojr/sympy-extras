@@ -23,6 +23,7 @@ use crate::core::symbol::Dummy;
 use crate::error::PolyResult;
 use crate::functions::elementary::exponential::{exp, log};
 use crate::numbers::*;
+use crate::numeric::vanishes;
 use crate::polys::polytools::Poly;
 
 use crate::core::evalf::{Complex, Real};
@@ -113,40 +114,6 @@ pub fn as_coeff_exponent(e: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
 }
 
 // -- the checks
-
-// WAVE29: owned by base (sympy_extras/_numeric.py: `vanishes`), to be replaced by
-// `crate::numeric::vanishes(e: &Basic) -> PolyResult<Option<bool>>`.
-/// Whether `e` is zero for every value of its symbols, the question a solver
-/// asks of a coefficient before it divides by it: `Some(true)` when it is
-/// proved, `Some(false)` when it is shown not to be identically zero, `None`
-/// when neither is shown within the time limit (`vanishes`).
-pub(crate) fn vanishes(e: &Basic) -> PolyResult<Option<bool>> {
-    use crate::error::{PolyError, PolysErrorKind};
-    if *e == Basic::zero() {
-        return Ok(Some(true));
-    }
-    if let Some(zero) = is(e, Predicate::zero) {
-        return Ok(Some(zero));
-    }
-    let timeout: Option<f64> = crate::settings::settings().timeout;
-    if crate::core::assumptions::is_number(e)
-        && has_application(e)
-        && !has_piecewise(e)
-        && numeric_truth(e) != Some(false)
-    {
-        let algebraic: Option<Option<bool>> = crate::timeout::attempt_within(timeout, || {
-            match crate::polys::numberfields::minpoly::minimal_polynomial_coeffs(e) {
-                Ok(c) => Ok(Some(c == [Int::ONE, Int::ZERO])),
-                Err(PolyError::Polys(PolysErrorKind::NotAlgebraic, _)) | Err(PolyError::NotImplemented(_)) => Ok(None),
-                Err(error) => Err(error),
-            }
-        })?;
-        if let Some(Some(zero)) = algebraic {
-            return Ok(Some(zero));
-        }
-    }
-    Ok(crate::timeout::attempt_within(timeout, || crate::core::expr::equals_opt(e, &Basic::zero()))?.flatten())
-}
 
 pub(crate) fn numeric_truth(value: &Basic) -> Option<bool> {
     let settings = crate::settings::settings();

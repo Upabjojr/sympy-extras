@@ -20,6 +20,7 @@ use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult, NOT_PORTED_PREFIX};
 use crate::sets::conditionset::condition_set;
 use crate::sets::sets::{complement, empty_set, finite_set, intersection, interval, reals, union};
+use crate::solvers::transcendental::{complex_argument, solve_complex_exponential};
 
 type R = PolyResult<Basic>;
 
@@ -97,22 +98,6 @@ fn put(e: &Basic, old: &Basic, new: &Basic) -> R {
 fn cancel(e: &Basic) -> R {
     crate::polys::polytools::cancel(e, &[])
 }
-// WAVE29: owned by solve (solvers/transcendental.rs)
-/// Whether the relation has a trigonometric or hyperbolic function of an
-/// argument which is not real for a real `x`
-/// (`transcendental._complex_argument`).
-fn complex_argument(_relation: &Basic, _x: &Basic) -> PolyResult<bool> {
-    Ok(false)
-}
-
-// WAVE29: owned by solve (solvers/transcendental.rs)
-/// `f = 0` over the complex numbers, rational in trigonometric and hyperbolic
-/// functions and exponentials of linear arguments, or `c*exp(u) + a*x + b`
-/// (`transcendental.solve_complex_exponential`).
-fn solve_complex_exponential(_f: &Basic, _x: &Basic) -> PolyResult<Option<Basic>> {
-    Ok(None)
-}
-
 fn finite_or_empty(elements: &[Basic]) -> Basic {
     if elements.is_empty() {
         empty_set()

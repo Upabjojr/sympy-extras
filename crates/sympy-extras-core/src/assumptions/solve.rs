@@ -23,6 +23,8 @@ use crate::numbers::{Int, Rat};
 use crate::sets::conditionset::condition_set;
 use crate::sets::sets as st;
 use crate::solvers::domainrule::{lost_conditions, pieces_by_domain_rule, DomainRule};
+use crate::solvers::inequalities::{is_solved, solve_unsolved_univariate, unsolved_by_solve};
+use crate::solvers::inequalities_integers::{integer_points, solve_over_integers, tightened_over_integers};
 use crate::solvers::solvers::SignOp;
 
 type R = PolyResult<Basic>;
@@ -2182,44 +2184,6 @@ fn multivariate_eliminated_roots(
         crate::polys::cad::cylindrical::cylindrical_set_quantified(&polynomial, &numbers.names, None, true, &prefix)
     })?;
     found.map(|s| numbers.met_with(&s)).transpose()
-}
-
-// WAVE29: owned by inequalities (sympy_extras/solvers/inequalities.py), to be replaced by
-// `crate::solvers::inequalities::unsolved_by_solve(relation: &Basic, x: &Basic) -> bool`.
-fn unsolved_by_solve(_relation: &Basic, _x: &Basic) -> bool {
-    false
-}
-
-// WAVE29: owned by inequalities (sympy_extras/solvers/inequalities.py), to be replaced by
-// `crate::solvers::inequalities::solve_unsolved_univariate(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>>`.
-fn solve_unsolved_univariate(_formula: &Basic, _x: &Basic) -> PolyResult<Option<Basic>> {
-    Ok(None)
-}
-
-// WAVE29: owned by inequalities (sympy_extras/solvers/inequalities.py), to be replaced by
-// `crate::solvers::inequalities::is_solved(found: &Basic) -> bool`.
-fn is_solved(_found: &Basic) -> bool {
-    true
-}
-
-// WAVE29: owned by inequalities (sympy_extras/solvers/inequalities_integers.py), to be replaced by
-// `crate::solvers::inequalities_integers::integer_points(found: &Basic) -> PolyResult<Basic>`.
-fn integer_points(found: &Basic) -> R {
-    Ok(found.clone())
-}
-
-// WAVE29: owned by inequalities (sympy_extras/solvers/inequalities_integers.py), to be replaced by
-// `crate::solvers::inequalities_integers::tightened_over_integers(formula: &Basic, symbols: &[Basic]) ->
-// PolyResult<Option<Basic>>`.
-fn tightened_over_integers(_formula: &Basic, _symbols: &[Basic]) -> PolyResult<Option<Basic>> {
-    Ok(None)
-}
-
-// WAVE29: owned by inequalities (sympy_extras/solvers/inequalities_integers.py), to be replaced by
-// `crate::solvers::inequalities_integers::solve_over_integers(formula: &Basic, symbols: &[Basic]) ->
-// PolyResult<Option<Basic>>`.
-fn solve_over_integers(_formula: &Basic, _symbols: &[Basic]) -> PolyResult<Option<Basic>> {
-    Ok(None)
 }
 
 /// The solutions of `formula` in `x`: over the reals, the relations which the

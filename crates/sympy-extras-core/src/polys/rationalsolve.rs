@@ -20,7 +20,7 @@ use crate::core::power::pow;
 use crate::core::sorting::ordered;
 use crate::error::{PolyError, PolyResult};
 
-use crate::solvers::solvers::vanishes;
+use crate::numeric::vanishes;
 
 use super::polyroots::roots;
 use super::polytools::{degree, Poly};
