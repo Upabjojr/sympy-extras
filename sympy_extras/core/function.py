@@ -1077,7 +1077,7 @@ class Derivative(Expr):
     (Derivative(x**3, (x, n)), Derivative(x**3, (x, n)), Derivative(x**3, (x, 2)), 6*x, [n, x])
     """
 
-    __slots__ = ('_expr', '_orders', '_counts')
+    __slots__ = ('_expr', '_orders', '_counts', '_node_args')
 
     is_Derivative = True
 
@@ -1109,11 +1109,14 @@ class Derivative(Expr):
         self._counts: Final[tuple[VariableCount, ...]] = tuple(
             (s, n.p) for s, n in self._orders if isinstance(n, Integer)) if all(
             isinstance(n, Integer) for _, n in self._orders) else ()
+        # the arguments built once: built at every call, an unchanged derivative had new pairs, so that
+        # xreplace rebuilt it and _xreplace_evaluated differentiated it (known bugs, batch 39)
+        self._node_args: Final[tuple[Basic, ...]] = (self._expr,) + tuple(Tuple(s, n) for s, n in self._orders)
         Basic.__init__(self)
 
     @property
     def args(self) -> tuple[Basic, ...]:
-        return (self._expr,) + tuple(Tuple(s, n) for s, n in self._orders)
+        return self._node_args
 
     @property
     def has_symbolic_order(self) -> bool:
@@ -1357,7 +1360,7 @@ class Subs(Expr):
     2*Subs(Derivative(f(_xi_1), _xi_1), _xi_1, 2*x)
     """
 
-    __slots__ = ('_expr', '_variables', '_point', '_canonical')
+    __slots__ = ('_expr', '_variables', '_point', '_canonical', '_node_args')
 
     def __init__(self, expr: ExprLike, variables: Union[Symbol, Sequence[Symbol], Tuple],
                  point: Union[ExprLike, Sequence[ExprLike], Tuple]) -> None:
@@ -1379,11 +1382,13 @@ class Subs(Expr):
         self._variables: Final[tuple[Symbol, ...]] = names
         self._point: Final[tuple[Expr, ...]] = values
         self._canonical: Final[Expr] = _canonical_body(self._expr, names)
+        # (built once, as those of Derivative: an empty xreplace substituted)
+        self._node_args: Final[tuple[Basic, ...]] = (self._expr, Tuple(*self._variables), Tuple(*self._point))
         Basic.__init__(self)
 
     @property
     def args(self) -> tuple[Basic, ...]:
-        return (self._expr, Tuple(*self._variables), Tuple(*self._point))
+        return self._node_args
 
     # PORTED FROM SYMPY: sympy/core/function.py:Subs._hashable_content
     def _hashable_content(self) -> tuple[Basic, ...]:

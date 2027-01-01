@@ -172,6 +172,41 @@ def _cancelled_denominators(f: Expr, x: Symbol, denominator: Expr) -> list[Expr]
     return found
 
 
+def _without_hidden_zeros(e: Expr, x: Symbol, coefficients: dict[int, Expr]) -> Expr:
+    """The polynomial ``e`` in ``x`` written from ``coefficients``, those of
+    :func:`~sympy_extras.solvers.solvers._coefficients`, when a term of its
+    expansion has a coefficient which they dropped, zero without being
+    written 0 (:func:`~sympy_extras._numeric.vanishes`), or when ``e`` has
+    ``x`` and they have no power of it; ``e`` itself otherwise. The roots
+    were those of ``e`` with the term, or the zero test that of ``e``:
+    ``((1 + I)**2 - 2*I)*x - 1 = 0``, with no solution, and ``(sin(a)**2 +
+    cos(a)**2 - 1)*x**2 + x - 1 = 0`` over the reals, with the solution 1,
+    were left unsolved (``ConditionSet``; known bugs, batch 39)."""
+    from sympy_extras.core.add import add
+    from sympy_extras.core.function import expand
+    from sympy_extras.core.mul import mul
+    from sympy_extras.core.power import pow
+    expanded = expand(e)
+    degrees: set[int] = set()
+    for t in (expanded.args if isinstance(expanded, Add) else (expanded,)):
+        k = _expr(t).as_coeff_exponent(x)[1]
+        if isinstance(k, Integer):
+            degrees.add(int(k.p))
+    if degrees <= set(coefficients) and (max(coefficients, default=0) > 0 or not e.has(x)):
+        return e
+    return add(*[mul(c, pow(x, Integer(k))) for k, c in sorted(coefficients.items())])
+
+
+def _polynomial_without_hidden_zeros(e: Expr, x: Symbol) -> Expr:
+    """:func:`_without_hidden_zeros` of ``e`` when it is a polynomial in
+    ``x``, ``e`` otherwise."""
+    from .solvers import _coefficients
+    coefficients = _coefficients(e, x)
+    if coefficients is None or any(c.has(x) for c in coefficients.values()):
+        return e
+    return _without_hidden_zeros(e, x, coefficients)
+
+
 def _flipped(op: str) -> str:
     return {'<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!='}[op]
 
@@ -297,6 +332,7 @@ def real_polynomial_solutions(f: Expr, x: Symbol, op: str) -> Optional[Set]:
         return None
     if not coefficients:
         return Reals if op in ('==', '<=', '>=') else EmptySet
+    numerator = _without_hidden_zeros(numerator, x, coefficients)
     degree = max(coefficients)
     real_coefficients = all(c.is_real is True for c in list(coefficients.values()) + list(den_coefficients.values()))
     roots: list[Expr] = []
@@ -319,7 +355,7 @@ def real_polynomial_solutions(f: Expr, x: Symbol, op: str) -> Optional[Set]:
             return None
         if not d_coefficients or max(d_coefficients) == 0:
             continue
-        found_poles = _polynomial_roots(d, x, max(d_coefficients))
+        found_poles = _polynomial_roots(_without_hidden_zeros(d, x, d_coefficients), x, max(d_coefficients))
         if found_poles is None:
             return None
         decided_poles = _real_roots(_expanded_numbers(found_poles), real_coefficients)
@@ -484,6 +520,7 @@ def _parametric_real(f: Expr, x: Symbol, op: str, generic: bool = False) -> Opti
         return None
     if not coefficients:
         return Reals if op in ('==', '<=', '>=') else EmptySet
+    numerator = _without_hidden_zeros(numerator, x, coefficients)
     degree = max(coefficients)
     if op == '==':
         if degree == 0:
@@ -662,7 +699,13 @@ def _candidates_real(f: Expr, x: Symbol) -> Optional[Set]:
     unsolved rather than given a root which is none for some values)."""
     from .solvers import checksol, solve_equation
     found = attempt(lambda: solve_equation(f, x, lead_cases=False), settings.timeout, native=True)
-    if found is None or any(isinstance(v, Piecewise) for v in found):
+    if found is None:
+        return None
+    if f.free_symbols - {x}:
+        radical = _radical_roots_real(f, x, found)
+        if radical is not None:
+            return radical
+    if any(isinstance(v, Piecewise) for v in found):
         return None
     kept: list[Expr] = []
     for v in found:
@@ -698,6 +741,61 @@ def _candidates_real(f: Expr, x: Symbol) -> Optional[Set]:
     if isolated is not None and len(isolated) > len(kept):
         return None
     return finite_set(*kept) if kept else EmptySet
+
+
+def _radical_roots_real(f: Expr, x: Symbol, found: list[Expr]) -> Optional[Set]:
+    """The real solutions of an equation with radicals and parameters from
+    the roots of :func:`~sympy_extras.solvers.solvers.solve_equation`
+    (with or without their conditions over the complex numbers): each root
+    under the condition of a real solution,
+    :func:`~sympy_extras.solvers.solvers.radical_condition` with
+    ``real=True`` (the root real, each radical a nonnegative real number
+    at it); ``None`` when a root has no such condition (gaps round, task SR:
+    ``sqrt(x) + sqrt(x + a) = 1`` over the reals was left unsolved)."""
+    from sympy_extras.core.logic import BooleanFalse
+    from .solvers import radical_condition
+    parts: list[Set] = []
+    for v in found:
+        root = v
+        if isinstance(v, Piecewise):
+            pair = _conditional_root(v)
+            if pair is None:
+                return None
+            root = pair[0]
+        condition = attempt(lambda: radical_condition(f, x, root, real=True), settings.timeout, native=True)
+        if condition is None:
+            return None
+        if isinstance(condition, BooleanFalse):
+            continue
+        parts.append(finite_set(root) if isinstance(condition, BooleanTrue) else
+                     condition_set(x, condition, finite_set(root)))
+    return _with_radical_degree_sets(f, x, union(*parts) if parts else EmptySet, Reals)
+
+
+def _with_radical_degree_sets(f: Expr, x: Symbol, generic: Set, domain: Set) -> Set:
+    """The solutions ``generic`` of an equation with radicals and
+    parameters with those at the isolated values of a parameter where
+    the eliminant of its radicals drops its degree
+    (:func:`~sympy_extras.solvers.solvers.radical_degree_values`), each
+    under ``Eq(p, value)``: the roots there may be none of the generic
+    ones, which may not be defined there (``sqrt(x) = a*x + 1`` at ``a =
+    0``: ``x = 1``); the equation at such a value which is not solved
+    stays, as a ``ConditionSet`` under ``Eq(p, value)``."""
+    from sympy_extras.core.relational import eq
+    from sympy_extras.sets.sets import FiniteSet
+    from sympy_extras.sets.sets import Union as SetUnion
+    from .solvers import radical_degree_values
+    pieces: list[Set] = [generic]
+    # (the solutions for every value of the parameters are not repeated under Eq(p, value))
+    plain = [e for part in (generic.args if isinstance(generic, SetUnion) else (generic,))
+             if isinstance(part, FiniteSet) for e in part.elements]
+    for p, value in radical_degree_values(f, x):
+        # (an equation not solved at the value stays, as the ConditionSet of its case)
+        specialized = solveset(eq(_expr(f.subs(p, value)), _ZERO), x, domain)
+        if isinstance(specialized, FiniteSet):
+            specialized = finite_set(*[e for e in specialized.elements if e not in plain])
+        pieces.append(condition_set(x, eq(p, value), specialized))
+    return union(*pieces)
 
 
 def _real_functions_at(f: Expr, x: Symbol, v: Expr) -> Optional[bool]:
@@ -753,7 +851,30 @@ def _formula_solver(formula: Boolean, v: Symbol) -> Optional[Set]:
     return None
 
 
+# the inequalities being solved by inequality_set from _solve_real (its guard against solving one twice)
+_INEQUALITIES_IN_PROGRESS: set[Relational] = set()
+
+
 def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optional[Set]:
+    """The real solutions of ``relation`` in ``x``, or ``None``: the direct
+    methods first, then, for an inequality in ``x`` alone which they leave,
+    the inequality solver (periodic, rounding and extremum inequalities such
+    as ``sin(x) > 0``, ``Mod(x, pi) < 1``, ``Max(x, exp(x)) < 2``; gaps
+    round, task SI), taken only when it solves it."""
+    found = _solve_real_direct(relation, x, generic)
+    if found is not None or relation.rel_op == '==' or relation.free_symbols - {x} \
+            or relation in _INEQUALITIES_IN_PROGRESS:
+        return found
+    from .inequalities import inequality_set, is_solved
+    _INEQUALITIES_IN_PROGRESS.add(relation)
+    try:
+        better = inequality_set(relation, x)
+    finally:
+        _INEQUALITIES_IN_PROGRESS.discard(relation)
+    return better if is_solved(better) else None
+
+
+def _solve_real_direct(relation: Relational, x: Symbol, generic: bool = False) -> Optional[Set]:
     f = _expr(relation.lhs - relation.rhs)
     op = relation.rel_op
     if not f.has(x):
@@ -2006,6 +2127,12 @@ def _pole_truth(value: Expr) -> Optional[bool]:
     verdict = zero_truth(value, positive=False)
     if verdict is not None:
         return verdict
+    from sympy_extras._numeric import vanishes
+    if value.free_symbols and vanishes(value) is True:
+        # (zero for every value of the parameters without being written 0: 2 was a root of x**2 - 4 under the
+        # condition Ne(4*(sin(a)**2 + cos(a)**2 - 1), 0), a pole of (x**2 - 4)/((sin(a)**2 + cos(a)**2 - 1)*x**2
+        # + x - 2) for every a; known bugs, batch 39)
+        return True
     top = _fraction(value)[0]
     if top.is_number and top.is_zero is False:
         return False
@@ -2032,7 +2159,9 @@ def _defined_set(f: Expr, x: Symbol, denominator: Expr) -> Optional[Set]:
         coefficients = _coefficients(d, x)
         if coefficients is None or any(c.has(x) for c in coefficients.values()):
             return None
-        roots = _polynomial_roots(d, x, max(coefficients))
+        if not coefficients or max(coefficients) == 0:
+            continue
+        roots = _polynomial_roots(_without_hidden_zeros(d, x, coefficients), x, max(coefficients))
         if roots is None:
             return None
         poles.extend(r for r in roots if r not in poles)
@@ -2045,6 +2174,7 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
     coefficients = _coefficients(numerator, x)
     if coefficients is not None and not any(c.has(x) for c in coefficients.values()) \
             and _coefficients(denominator, x) is not None:
+        numerator = _without_hidden_zeros(numerator, x, coefficients)
         degree = max(coefficients) if coefficients else 0
         if degree == 0:
             # a numerator free of x: no solution unless it vanishes, and then every point where f is
@@ -2069,7 +2199,8 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
             found = _expanded_numbers(found)
             kept: list[Expr] = []
             open_: list[Expr] = []
-            denominators = [d for d in [denominator] + _cancelled_denominators(f, x, denominator) if d.has(x)]
+            denominators = [_polynomial_without_hidden_zeros(d, x)
+                            for d in [denominator] + _cancelled_denominators(f, x, denominator) if d.has(x)]
             for r in found:
                 verdicts = [_pole_truth(_expr(d.subs(x, r))) for d in denominators]
                 if all(v is False for v in verdicts):
@@ -2149,7 +2280,8 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
             if verdict is None:
                 return None
             kept_.append(v)
-        return union(finite_set(*kept_) if kept_ else EmptySet, *conditional)
+        generic_set = union(finite_set(*kept_) if kept_ else EmptySet, *conditional)
+        return generic_set if generic_only else _with_radical_degree_sets(f, x, generic_set, Complexes)
     # rational in trigonometric and hyperbolic functions and exponentials of linear arguments, through t = exp(s*x),
     # and c*exp(u) + a*x + b by every branch of Lambert's function (solvers round, task TE: sin(x) = cos(x),
     # sin(x)**2 = -1, exp(x) = x + 2)

@@ -217,11 +217,15 @@ def Rel(lhs: ExprLike, rhs: ExprLike, rop: str) -> Relational:
 
 def _decide_equal(a: Expr, b: Expr) -> Boolean:
     """``true``, ``false`` or ``None`` as a relation, for ``a == b``."""
+    if isinstance(a, NaN) or isinstance(b, NaN):
+        # nan equals nothing, not even nan (SymPy's NaN._eval_Eq; known bugs,
+        # batch 39: the structural test below made eq(nan, nan) true, and
+        # eq(x, nan) stayed unevaluated). The nodes stay equal as objects:
+        # nan == nan is True.
+        return false
     if a == b:
         return true
     if isinstance(a, Number) and isinstance(b, Number):
-        if isinstance(a, NaN) or isinstance(b, NaN):
-            return false
         va, vb = a.exact_value(), b.exact_value()
         if va is not None and vb is not None:
             return true if va == vb else false
@@ -258,6 +262,14 @@ def eq(a: ExprLike, b: ExprLike) -> Boolean:
     >>> x, y = symbols('x y')
     >>> eq(x, x), eq(x + 1, x), eq(x, y), eq(2, 2.0)
     (True, False, Eq(x, y), True)
+
+    ``nan`` equals nothing, not even ``nan``, as in SymPy (``Eq(nan,
+    nan)`` is ``False``), though the two nodes are equal as objects
+    (docs/conventions.md, "nan in an equation"):
+
+    >>> from sympy_extras.core import nan
+    >>> eq(nan, nan), eq(x, nan), nan == nan
+    (False, False, True)
     """
     if not global_parameters.evaluate:
         return Eq(a, b)

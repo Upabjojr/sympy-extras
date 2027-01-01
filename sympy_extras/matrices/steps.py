@@ -10,7 +10,8 @@ order:
 
 * in each column, the first row at or below the current one with a
   nonzero entry gives the pivot (a row exchange $R_i \leftrightarrow
-  R_j$ when it is not the current one);
+  R_j$ when it is not the current one); with floats in the entries, the
+  row of the entry of largest modulus (partial pivoting);
 * for the reduced form the pivot row is divided by the pivot ($R_i
   \leftarrow c\, R_i$);
 * multiples of the pivot row are subtracted from the other rows ($R_i
@@ -26,7 +27,11 @@ which is not identically zero: the steps are those for generic values
 of the symbols. A matrix with floats is eliminated exactly, each float
 being the rational number it stores, and the factors and the matrices of
 the steps are written as floats (see "Floating point entries" in
-``docs/matrices.md``): a pivot is never a rounding error.
+``docs/matrices.md``). Its pivots are the entries of largest modulus: the
+first nonzero entry may be the rounding residue of a cancellation of the
+stored values (``-4.6e-17``), and its steps had factors of ``1e16``
+(sympy/sympy#32190 MS2; known bugs, batch 39; docs/conventions.md,
+"Pivots of the LU decomposition of floats").
 
 Examples
 ========
@@ -65,7 +70,8 @@ References
 """
 from __future__ import annotations
 
-from typing import Final, Generic, Sequence, TypeVar
+from fractions import Fraction
+from typing import Final, Generic, Optional, Sequence, TypeVar
 
 from sympy_extras.core.add import Add
 from sympy_extras.core.expr import Expr
@@ -169,7 +175,7 @@ class _Elimination:
     """The interface which does not depend on the type of the elements
     of the field."""
 
-    def steps(self, M: ExprMatrix, reduced: bool, columns: int) -> list[Step]:
+    def steps(self, M: ExprMatrix, reduced: bool, columns: int, by_modulus: bool) -> list[Step]:
         raise NotImplementedError
 
 
@@ -177,7 +183,33 @@ class _Worker(_Elimination, Generic[T]):
     def __init__(self, field: _Field[T]) -> None:
         self.field: Final[_Field[T]] = field
 
-    def steps(self, M: ExprMatrix, reduced: bool, columns: int) -> list[Step]:
+    def _modulus(self, a: T) -> Optional[Fraction]:
+        """The squared modulus of ``a`` when it is a rational number (the
+        entries are rational or Gaussian rational numbers), else
+        ``None``."""
+        e = self.field.expr(self.field.domain.mul(a, self.field.conjugate(a)))
+        return e.as_fraction() if isinstance(e, Rational) else None
+
+    def _pivot_row(self, rows: Sequence[Sequence[T]], start: int, column: int, by_modulus: bool) -> Optional[int]:
+        """The row of the pivot in the column, from ``start`` on: the first
+        nonzero entry, or with ``by_modulus`` the entry of largest modulus
+        (the first one on a tie; the first nonzero entry when an entry is not
+        a rational or Gaussian rational number)."""
+        K = self.field.domain
+        candidates = [i for i in range(start, len(rows)) if not K.is_zero(rows[i][column])]
+        if not by_modulus or not candidates:
+            return candidates[0] if candidates else None
+        best = candidates[0]
+        largest: Optional[Fraction] = None
+        for i in candidates:
+            size = self._modulus(rows[i][column])
+            if size is None:
+                return candidates[0]
+            if largest is None or size > largest:
+                best, largest = i, size
+        return best
+
+    def steps(self, M: ExprMatrix, reduced: bool, columns: int, by_modulus: bool) -> list[Step]:
         """The elimination with pivots in the first ``columns`` columns."""
         K = self.field.domain
         m, n = M.shape
@@ -192,7 +224,7 @@ class _Worker(_Elimination, Generic[T]):
         for column in range(min(n, columns)):
             if r == m:
                 break
-            chosen = next((i for i in range(r, m) if not K.is_zero(rows[i][column])), None)
+            chosen = self._pivot_row(rows, r, column, by_modulus)
             if chosen is None:
                 continue
             if chosen != r:
@@ -237,9 +269,12 @@ def _as_floats(steps: Sequence[Step], digits: int) -> list[Step]:
 
 def _steps(M: ExprMatrix, reduced: bool, columns: int) -> list[Step]:
     """The exact steps for the matrix, whose floats are the rational
-    numbers they store."""
+    numbers they store; with floats the pivot is the entry of largest
+    modulus (partial pivoting): the first nonzero one could be the rounding
+    residue of a cancellation, and the factors of the steps were then as
+    large as ``1.7e16`` (sympy/sympy#32190 MS2; known bugs, batch 39)."""
     exact = exact_matrix(M)
-    return _elimination(exact).steps(exact, reduced, columns)
+    return _elimination(exact).steps(exact, reduced, columns, float_precision([M]) is not None)
 
 
 def _presented(M: ExprMatrix, steps: list[Step]) -> list[Step]:

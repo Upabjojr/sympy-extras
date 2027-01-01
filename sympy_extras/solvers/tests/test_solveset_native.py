@@ -7,6 +7,7 @@ from sympy_extras.core import Basic, Eq, Expr, I, Ne, Rational, Symbol, as_expr,
 from sympy_extras.functions import cos, exp, log, sin, sinh, tan, zeta
 from sympy_extras.sets import Complexes, ConditionSet, EmptySet, FiniteSet, ImageSet, Interval, Naturals0, Reals
 from sympy_extras.sets.sets import Union, interval
+from sympy_extras.core.evalf import numeric_value
 from sympy_extras.solvers.solveset import real_polynomial_solutions, solveset
 
 x, a, n = Symbol('x'), Symbol('a'), Symbol('n')
@@ -48,9 +49,31 @@ def test_negative_powers_of_a_root_exclude_the_zero_of_the_radicand() -> None:
 
 def test_unsolved_relations_are_condition_sets() -> None:
     assert isinstance(solveset(Eq(x, cos(x)), x, Reals), ConditionSet)
-    assert isinstance(solveset(x**2/4 - cos(x) >= 0, x, Reals), ConditionSet)
-    assert isinstance(solveset(Ne(x*exp(x), 1), x, Reals), ConditionSet)
     assert isinstance(solveset(Eq(zeta(x), 0), x, Reals), ConditionSet)
+
+
+def _ends(found: Basic) -> list[float]:
+    assert isinstance(found, Union)
+    values: list[float] = []
+    for part in found.args:
+        assert isinstance(part, Interval)
+        for end in (part.start, part.end):
+            if end not in (oo, -oo):
+                value = numeric_value(end, 100)
+                assert value is not None
+                values.append(float(value.real))
+    return values
+
+
+def test_relations_solved_by_the_inequality_solver() -> None:
+    # these stayed ConditionSets until the gaps-round hook sent the relations
+    # left by solveset's direct methods to inequality_set: x**2/4 = cos(x) at
+    # x = +-1.2015382993 (x**2/4 >= 1 > cos(x) beyond 2, x/2 + sin(x) > 0 on
+    # (0, 2)), x*exp(x) = 1 at W(1) = 0.5671432904
+    ends = _ends(solveset(x**2/4 - cos(x) >= 0, x, Reals))
+    assert [round(v, 9) for v in ends] == [-1.201538299, 1.201538299]
+    ends = _ends(solveset(Ne(x*exp(x), 1), x, Reals))
+    assert [round(v, 9) for v in ends] == [0.56714329, 0.56714329]
 
 
 def test_complex_equations() -> None:

@@ -20,8 +20,10 @@ Aaron Meurer's pull requests, see the notice below). Given ``f = p/q`` in
    they are found and the coefficients are real, a pair of complex
    conjugate roots ``u +- I v`` as ``u log(A**2 + B**2) + v
    (2 atan(...))`` (:func:`log_to_real`, :func:`log_to_atan`, Rioboo's
-   algorithm [Bronstein, 2.8]), and otherwise as a
-   :class:`~sympy_extras.polys.rootoftools.RootSum`.
+   algorithm [Bronstein, 2.8]); where the parts of the roots have no
+   form without ``I``, with the real parts ``u`` as ``CRootOf`` and
+   Rioboo's algorithm over ``QQ(u, v)`` (:func:`real_parts_form`); and
+   otherwise as a :class:`~sympy_extras.polys.rootoftools.RootSum`.
 
 The coefficients are rational numbers (the domain ``QQ``) or else
 expressions of the core in the domain ``EX``
@@ -100,12 +102,14 @@ from sympy_extras.polys.polytools import cancel
 from sympy_extras.polys.rootoftools import RootSum, expr_of_coefficients, polynomial_coefficients, root_sum
 from sympy_extras.polys.sqfreetools import dup_sqf_list
 
-__all__ = ['ratint', 'ratint_ratpart', 'ratint_logpart', 'log_to_atan', 'log_to_real', 'polynomial_part']
+__all__ = ['ratint', 'ratint_ratpart', 'ratint_logpart', 'log_to_atan', 'log_to_real', 'real_parts_form',
+           'polynomial_part']
 
 T = TypeVar('T')
 
 _ZERO: Final[Expr] = Integer(0)
 _ONE: Final[Expr] = Integer(1)
+_HALF: Final[Expr] = Rational(1, 2)
 
 #: what the polynomial routines raise on coefficients they cannot take
 _FAILURES = (BasePolynomialError, NotImplementedError, ValueError, TypeError, ZeroDivisionError)
@@ -544,11 +548,12 @@ def ratint(f: Union[Expr, tuple[Expr, Expr]], x: Symbol, symbol: Union[str, Symb
     by the values of the roots where the argument of the logarithm has
     degree two or more in ``x`` (that of a linear one does not meet the cut
     on the real line), and the pair is written with arctangents;
-    a pair whose real and imaginary parts have no form without ``I`` (a
-    quartic whose resolvent cubic is a casus irreducibilis) stays written
-    with complex logarithms, which may jump on the real line where ``f``
-    is continuous (see "Conjugate roots in the logarithms of rational
-    integrals" in ``docs/conventions.md``).
+    where the real and imaginary parts of the roots have no form without
+    ``I`` (a quartic whose resolvent cubic is a casus irreducibilis, roots
+    not found in radicals), the pairs are written through their real parts
+    as real algebraic numbers (:func:`real_parts_form`), real and
+    continuous on the real line (see "Conjugate roots in the logarithms of
+    rational integrals" in ``docs/conventions.md``).
 
     Examples
     ========
@@ -1032,6 +1037,13 @@ def log_to_real(h: ExprLike, q: ExprLike, x: Symbol, t: Symbol, complex_only: bo
     except ValueError:
         nonlinear = True
     rs = _roots_real_complex(to_expr(q), t, nonlinear)
+    if nonlinear and _unpaired(rs, to_expr(q), t):
+        # conjugate roots without parts written without I (a casus
+        # irreducibilis), or roots not found in radicals: the real parts of
+        # the roots as real algebraic numbers (sympy/sympy#32193 RT1)
+        by_parts = real_parts_form(h, q, x, t)
+        if by_parts is not None:
+            return by_parts
     if rs is None:
         return None
     reals, complexes = rs
@@ -1076,5 +1088,275 @@ def _complex_pair(A: list[T], B: list[T], K: Domain[T], x: Symbol, r_u: Expr, r_
     result = mul(r_u, log(AB))
     if A and B:
         result = add(result, mul(r_v, _log_to_atan(A, B, K, x)))
+    return result
+
+
+# ---------------------------------------------------------------------
+# real forms from the real parts of the roots (gaps round, task IC)
+
+def _unpaired(rs: Optional[tuple[dict[Expr, int], dict[tuple[Expr, Expr], int]]], q: Expr, t: Symbol) -> bool:
+    """Whether the split ``rs`` of the roots of ``q`` (rational
+    coefficients) takes a complex root as real, or is missing: more roots
+    taken as real than ``q`` has real roots."""
+    from sympy_extras.polys.complexrootof import root_count
+    try:
+        coefficients = polynomial_coefficients(q, t)
+    except ValueError:
+        return False
+    if len(coefficients) < 3 or not _is_rational(coefficients):
+        return False
+    if rs is None:
+        return True
+    try:
+        real_count, _ = root_count(q, t)
+    except _FAILURES:
+        return False
+    return sum(rs[0].values()) > real_count
+
+
+def _taylor_parts(q: list[Fraction]) -> tuple[list[list[Fraction]], list[list[Fraction]]]:
+    """``(P, Q)``, polynomials in ``w`` over ``QQ[u]``, with ``q(u + I*v) =
+    P(u, v**2) + I*v*Q(u, v**2)`` for the real ``u`` and ``v``: by Taylor's
+    formula ``q(u + I*v) = sum_k q^(k)(u) (I*v)**k/k!``, the terms of even
+    order are real, those of odd order ``I*v`` times a real number, and
+    ``I**k = (-1)**(k//2)`` times ``1`` or ``I``."""
+    even: list[list[Fraction]] = []
+    odd: list[list[Fraction]] = []
+    derivative = list(q)
+    k_factorial = 1
+    for k in range(dup_degree(q) + 1):
+        if k > 0:
+            derivative = dup_diff(derivative, 1, QQ)
+            k_factorial *= k
+        scale = Fraction(-1 if (k // 2) % 2 else 1, k_factorial)
+        term = dup_strip([scale*c for c in derivative], QQ)
+        (even if k % 2 == 0 else odd).append(term)
+    ring: PolynomialRing[Fraction] = PolynomialRing(QQ, 'u')
+    return dup_strip(list(reversed(even)), ring), dup_strip(list(reversed(odd)), ring)
+
+
+class _RealPart:
+    """A conjugate pair ``u +- I*v`` of roots: ``u`` (an expression, a real
+    algebraic number), its minimal polynomial ``m`` over ``QQ`` and
+    ``v**2 = W(u)``, ``W`` reduced modulo ``m``."""
+
+    __slots__ = ('u', 'v', 'minimal', 'square')
+
+    def __init__(self, u: Expr, v: Expr, minimal: list[Fraction], square: list[Fraction]) -> None:
+        self.u: Final[Expr] = u
+        self.v: Final[Expr] = v
+        self.minimal: Final[list[Fraction]] = minimal
+        self.square: Final[list[Fraction]] = square
+
+
+def _real_parts(q: list[Fraction]) -> Optional[list[_RealPart]]:
+    """The conjugate pairs of roots of the square-free ``q`` with rational
+    coefficients as ``(u, v**2)``: the real solutions with ``v**2 > 0`` of
+    ``P(u, w) = Q(u, w) = 0`` (:func:`_taylor_parts`). ``u`` is a real root
+    of ``Res_w(P, Q)`` (radicals where the native ``real_roots`` finds them,
+    else a ``CRootOf``), ``w = -s0(u)/s1(u)`` from the subresultant ``s1 w +
+    s0`` of degree one (the subresultant theorem: one of ``P`` and ``Q`` has
+    the constant leading coefficient ``+-lc(q)``, so the specialisation at
+    ``u`` is exact, and ``s1(u) != 0`` means one ``w`` only); a real root
+    ``u`` with ``w < 0`` comes from two real roots ``u +- sqrt(-w)`` of
+    ``q``. ``None`` when two pairs share a real part (``s1`` vanishes at a
+    root), a sign is undecided, or the number of pairs is not that of the
+    complex roots."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.polys.complexrootof import real_roots, root_count
+    from sympy_extras.polys.factortools import dup_qq_factor
+    from sympy_extras.polys.sqfreetools import dup_sqf_part
+    u = Dummy('u')
+    even, odd = _taylor_parts(q)
+    ring: PolynomialRing[Fraction] = PolynomialRing(QQ, 'u')
+    sequence, scalars = dup_inner_subresultants(even, odd, ring)
+    if not sequence or dup_degree(sequence[-1]) > 0:
+        return None
+    linear = [s for s in sequence if dup_degree(s) == 1]
+    if not linear:
+        return None
+    s1, s0 = linear[-1]
+    resultant = dup_sqf_part(scalars[-1], QQ)
+    q_expr = expr_of_coefficients([QQ.to_expr(c) for c in q], u)
+    real_count, total = root_count(q_expr, u)
+    pairs: list[_RealPart] = []
+    for minimal, _ in dup_qq_factor(resultant, QQ)[1]:
+        if dup_degree(minimal) < 1:
+            continue
+        try:
+            square = dup_rem(dup_mul(dup_neg(s0, QQ), dup_invert(dup_rem(s1, minimal, QQ), minimal, QQ), QQ),
+                             minimal, QQ)
+        except _FAILURES:
+            return None
+        for root in real_roots(expr_of_coefficients([QQ.to_expr(c) for c in minimal], u), u):
+            w = expr_of_coefficients([QQ.to_expr(c) for c in square], root)
+            value = reliable_complex(w, 30)
+            if value is None or value.imag != 0 or abs(value.real) < 1e-20:
+                return None
+            if value.real > 0:
+                pairs.append(_RealPart(root, pow(w, _HALF), minimal, square))
+    if 2*len(pairs) != total - real_count:
+        return None
+    return pairs
+
+
+
+class _Reducer:
+    """The elements of ``QQ(U, V)`` at ``U = u``, ``V = v`` of a pair
+    (:class:`_RealPart`), written ``c0(u) + v c1(u)`` with ``c0`` and
+    ``c1`` reduced modulo the minimal polynomial of ``u`` (``V**2`` is
+    ``W(u)``)."""
+
+    def __init__(self, pair: _RealPart) -> None:
+        self.pair: Final[_RealPart] = pair
+        self._powers: Final[list[list[Fraction]]] = [[QQ.one]]
+
+    def _w_power(self, k: int) -> list[Fraction]:
+        m = self.pair.minimal
+        while len(self._powers) <= k:
+            self._powers.append(dup_rem(dup_mul(self._powers[-1], self.pair.square, QQ), m, QQ))
+        return self._powers[k]
+
+    def _split(self, terms: dict[tuple[int, ...], Fraction]) -> tuple[list[Fraction], list[Fraction]]:
+        """``N(u, V) = N0(u) + V N1(u)`` modulo ``m`` and ``V**2 = W(u)``."""
+        from sympy_extras.polys.densearith import dup_add
+        m = self.pair.minimal
+        parts: list[list[Fraction]] = [[], []]
+        for (i, j), c in terms.items():
+            monomial = dup_strip([c] + [QQ.zero]*i, QQ)
+            term = dup_rem(dup_mul(monomial, self._w_power(j // 2), QQ), m, QQ)
+            parts[j % 2] = dup_add(parts[j % 2], term, QQ)
+        return parts[0], parts[1]
+
+    def expr(self, a: SparseFracElement[Fraction]) -> Expr:
+        """``a`` at the pair; ``ValueError`` when the norm of its
+        denominator vanishes at ``u`` (no reduced form)."""
+        from sympy_extras.polys.densearith import dup_sub
+        m, w = self.pair.minimal, self.pair.square
+        n0, n1 = self._split(a.numer.terms)
+        d0, d1 = self._split(a.denom.terms)
+        norm = dup_rem(dup_sub(dup_mul(d0, d0, QQ), dup_mul(w, dup_mul(d1, d1, QQ), QQ), QQ), m, QQ)
+        inverse = dup_invert(norm, m, QQ)
+        c0 = dup_sub(dup_mul(n0, d0, QQ), dup_mul(w, dup_mul(n1, d1, QQ), QQ), QQ)
+        c1 = dup_sub(dup_mul(n1, d0, QQ), dup_mul(n0, d1, QQ), QQ)
+        c0 = dup_rem(dup_mul(c0, inverse, QQ), m, QQ)
+        c1 = dup_rem(dup_mul(c1, inverse, QQ), m, QQ)
+        u = self.pair.u
+        return add(expr_of_coefficients([QQ.to_expr(c) for c in c0], u),
+                   mul(self.pair.v, expr_of_coefficients([QQ.to_expr(c) for c in c1], u)))
+
+    def polynomial(self, f: Sequence[SparseFracElement[Fraction]], x: Symbol) -> Expr:
+        return _sympy_expr([self.expr(c) for c in f], x)
+
+
+def _atan_arguments(f: list[T], g: list[T], K: Domain[T]) -> list[list[T]]:
+    """The polynomials ``u_k`` of Rioboo's conversion ``sum_k 2 atan(u_k)``
+    (:func:`_log_to_atan`)."""
+    found: list[list[T]] = []
+    while True:
+        if dup_degree(f) < dup_degree(g):
+            f, g = dup_neg(g, K), f
+        p, r = dup_div(f, g, K)
+        if not r:
+            found.append(p)
+            return found
+        s, t, h = dup_gcdex(g, dup_neg(f, K), K)
+        found.append(dup_div(dup_add_mul(f, s, g, t, K), h, K)[0])
+        f, g = s, t
+
+
+def _rational_in(e: Expr, t: Symbol) -> Optional[list[Fraction]]:
+    """The coefficients of ``e``, a polynomial in ``t`` with rational
+    coefficients, else ``None``."""
+    try:
+        coefficients = polynomial_coefficients(e, t)
+    except ValueError:
+        return None
+    return _qq(coefficients) if _is_rational(coefficients) else None
+
+
+def real_parts_form(h: ExprLike, q: ExprLike, x: Symbol, t: Symbol) -> Optional[Expr]:
+    r"""A real antiderivative form of ``sum_{q(a) = 0} a log(h(a, x))`` for
+    ``q`` in ``QQ[t]`` square-free and ``h`` in ``QQ[t][x]``, continuous on
+    the real line wherever ``h(a, x)`` has no real zero, with the roots of
+    ``q`` known only as real algebraic numbers (Bronstein's LogToReal,
+    [Bronstein]_ 2.8, with the real solutions of the system of the real
+    and imaginary parts): a real root ``r`` of ``q`` gives ``r log(h(r,
+    x))``, a conjugate pair ``u +- I v`` (:func:`_real_parts`) gives ``u
+    log(A**2 + B**2) + v sum_k 2 atan(u_k)`` with ``A + I B = h(u + I v,
+    x)`` and Rioboo's arctangents of polynomials ``u_k`` (continuous),
+    computed once over ``QQ(U, V)`` and specialised at ``(u, v)``: the
+    identity ``d/dx sum_k 2 atan(u_k) = -2 (A B' - B A')/(A**2 + B**2)``
+    holds in ``QQ(U, V)(x)`` and so at every point where the denominators
+    of the ``u_k`` do not vanish, which the reduction modulo the minimal
+    polynomial of ``u`` proves (it inverts their norms). ``None`` when the
+    data are not rational, or a step fails.
+
+    This is the form which :func:`log_to_real` takes where the roots of
+    ``q`` have no parts written without ``I`` (a quartic whose resolvent
+    cubic is a casus irreducibilis, sympy/sympy#32193) or are not found in
+    radicals, and the logarithms have arguments of degree two or more in
+    ``x`` (whose complex forms jump on the real line).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.rationaltools import real_parts_form
+    >>> x, t = symbols('x t')
+    >>> real_parts_form(x**2 + t, t**2 + 1, x, t)
+    2*atan(x**2)
+    """
+    h_expr, q_expr = to_expr(h), to_expr(q)
+    qc = _rational_in(q_expr, t)
+    if qc is None or dup_degree(qc) < 2:
+        return None
+    try:
+        hc = polynomial_coefficients(h_expr, x)
+    except ValueError:
+        return None
+    rows: list[list[Fraction]] = []
+    for c in hc:
+        row = _rational_in(c, t)
+        if row is None:
+            return None
+        rows.append(row)
+    try:
+        pairs = _real_parts(qc)
+    except _FAILURES:
+        return None
+    if pairs is None:
+        return None
+    U, V = Dummy('U'), Dummy('V')
+    F = _ParameterField([U, V])
+    point = add(U, mul(I, V))
+    from sympy_extras.core.function import expand
+    from sympy_extras.simplify.radsimp import collect_dict
+    A: list[SparseFracElement[Fraction]] = []
+    B: list[SparseFracElement[Fraction]] = []
+    for row in rows:
+        split = collect_dict(expand(expr_of_coefficients([QQ.to_expr(c) for c in row], point)), [I])
+        A.append(F.from_expr(split.get(_ONE, _ZERO)))
+        B.append(F.from_expr(split.get(I, _ZERO)))
+    A, B = dup_strip(A, F), dup_strip(B, F)
+    from sympy_extras.polys.densearith import dup_add
+    norm = dup_add(dup_mul(A, A, F), dup_mul(B, B, F), F)
+    arguments = _atan_arguments(A, B, F) if A and B else []
+    result: Expr = _ZERO
+    try:
+        for pair in pairs:
+            reducer = _Reducer(pair)
+            result = add(result, mul(pair.u, log(reducer.polynomial(norm, x))))
+            for argument in arguments:
+                result = add(result, mul(Integer(2), pair.v, atan(reducer.polynomial(argument, x))))
+    except _FAILURES:
+        return None
+    from sympy_extras.polys.complexrootof import real_roots
+    from sympy_extras.polys.factortools import dup_qq_factor
+    s = Dummy('s')
+    for factor, _ in dup_qq_factor(qc, QQ)[1]:
+        for r in real_roots(expr_of_coefficients([QQ.to_expr(c) for c in factor], s), s):
+            values = [expr_of_coefficients([QQ.to_expr(c) for c in dup_rem(row, factor, QQ)], r) for row in rows]
+            result = add(result, mul(r, log(_sympy_expr(values, x))))
     return result
 

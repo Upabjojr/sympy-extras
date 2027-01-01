@@ -132,6 +132,18 @@ def test_pc11_ite_rewrite_with_a_condition_without_symbols() -> None:
     assert Basic.rewrite(piecewise((a, ne(Symbol('z'), I)), (b, true)), ITE) == ITE(ne(Symbol('z'), I), a, b)
 
 
+
+def test_ite_rewrite_keeps_equalities_of_complex_variables() -> None:
+    # Ne(z, I) holds for every real z, so its set over the reals is all of
+    # them; once solveset solved it (the inequality hook of the gaps round)
+    # the rewrite collapsed Piecewise((a, Ne(z, I)), (b, True)) to a, wrong
+    # at z = I, as SymPy 1.14 does. A real variable still collapses.
+    z = Symbol('z')
+    r = Symbol('r', real=True)
+    assert Basic.rewrite(piecewise((a, ne(z, I)), (b, true)), ITE) == ITE(ne(z, I), a, b)
+    assert Basic.rewrite(piecewise((a, ne(r, I)), (b, true)), ITE) == a
+    assert Basic.rewrite(piecewise((a, z < 0), (b, z >= 0)), ITE) == ITE(z < 0, a, b)
+
 def test_pc14_invalid_relation_after_substitution() -> None:
     # sympy/sympy#32181 PC14: an invalid comparison of zoo (1/f(x) at
     # f(x) = 0) and of I (sqrt(f(x)) at f(x) = -1) was raised

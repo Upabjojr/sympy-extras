@@ -8,6 +8,14 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (gaps round merge)
+
+- `Piecewise((a, Ne(z, I)), (b, True)).rewrite(ITE)` gave `a`, wrong at
+  `z = I`, once `solveset` solved `Ne(z, I)` over the reals (as SymPy 1.14
+  does). The rewrite no longer takes a condition to be true because its set
+  over the reals is all of them when it has an `Eq` or `Ne` of a variable not
+  known to be real.
+
 ### Changed (definite_integral defaults, decided 2027-01-01)
 
 - `definite_integral(..., series=True)`: when every method fails, the value
@@ -19,6 +27,358 @@ remove public functions. Breaking changes are listed here when they happen.
   diverges with one sign (`oo`, `-oo`), no divergence result is returned
   (`integral_divergence` tells it), and the principal value is taken only
   with `principal_value=True`.
+### Fixed (known bugs, batch 39)
+
+Group A (integrals):
+
+- `definite_integral(Derivative(Heaviside(t - 1), t), (t, 0, 2))` was `0`:
+  the branches `0` and `1` of the step were put inside the unevaluated
+  derivative. `definite_integral` and `conditional_integral` now evaluate
+  the derivatives of known functions first (the integral is `1`, its
+  Laplace integral `exp(-u)`), and a value with a `DiracDelta` left at an
+  end of the range is refused: the Laplace integral of `DiracDelta(t, 1)`
+  was `u/2 - DiracDelta(0)`, it stays unevaluated ("A delta at an end of
+  the range" in `docs/conventions.md`). A delta function of a polynomial
+  is `0` at an infinite end: the Laplace integral of `DiracDelta(t - 1, 1)`
+  is `u*exp(-u)` (it stayed unevaluated).
+- `meijerint_inversion` gave forms which are `nan` at `t = 0` or at the
+  shift: the inverse of `1/(s**2 + s + 1)**2` was
+  `2*t*(-3*cos(..) + 2*sqrt(3)*sin(..)/t)*exp(-t/2)*Heaviside(t)/9`; the
+  integer powers of `t - c` are multiplied into the sums whose terms they
+  cancel ("Inverse Laplace transforms at the origin").
+- The isolated values of a complex parameter inside a strip in its real
+  part got no case: the integral of `x**a/((x + 1)*(x + 2))` over `(0, oo)`
+  under `Max(0, re(a)) < Min(1, re(a) + 1)` was `nan` at `a = 0`; now
+  `Piecewise((log(2), Eq(a, 0)), ...)` (`_special_values` reads `re(a)` in
+  the windows of the conditions).
+- `integral_divergence` and `divergences` did not see a pole at a root
+  object (`CRootOf`, `IndexedRoot`), whose value there is the reciprocal of
+  a hidden zero: `1/(x**3 - 3*x + 1)` over `(0, 1)` had no proof; the pole
+  is now read from the minimal polynomial of the point.
+- Hadamard's finite part dropped exponentials which grow as terms in
+  `epsilon` (the asymptotic expansions at infinity of the Airy and Kelvin
+  functions): the finite part of the integral of the derivative of
+  `airybi(1/x)` over `(-1, 1)` was `airybi(1) - airybi(-1)`; it is refused
+  now, as is an oscillation which does not vanish (`sin(1/x)`, which raised
+  `PoleError`). The order of decay at infinity of the Mellin transforms
+  (`brackets`) finds the exponential decay of `besselk` and `airyai` again.
+- Two entries of the Meijer G table, `Heaviside(z - (b/p)**(1/q))*(p*z**q -
+  b)**(a - 1)` and its mirror, which the matcher never bound, are removed
+  (SymPy matches them for a negative `q`, where they are wrong); those
+  integrands come from the Mellin transform.
+- Checked and right on the base of the batch: the Laplace integral of
+  `exp(-exp(t))` with a plain `s` (`uppergamma(-s, 1)`, it did not return
+  in 40 minutes) and `meijerg` with `p = q` off the principal sheet for
+  `|z| > 1` (sympy/sympy#32178 HG6); regression tests added.
+### Added (gaps round, task DX)
+
+- `diophantine` solves sums of four powers in which two pairs cancel,
+  `2**x + 3**y = 2**z + 3**w` (the family `(t_0, t_1, t_0, t_1)` and the
+  ten points of 5, 11, 17, 35 and 259 = 2**8 + 3 = 2**4 + 3**5), also with
+  coefficients, shifts, rational bases and negative exponents
+  (`c1 a**x + c2 a**z + c3 b**y + c4 b**w` with coprime `a`, `b`,
+  `-c2/c1` a power of `a` and `-c4/c3` one of `b`). The family has every
+  exponent large, so the sieve could not bound them: before,
+  `NotImplementedError` after about a minute. New
+  `exponential_diophantine.cancelling_pair_solutions(c, a, d, b)`: all
+  `c a**z (a**u - 1) = d b**y (b**v - 1)` with `u, v >= 1`, by the
+  valuations at the primes of the bases (lifting the exponent: `z` and
+  `y` logarithmic in `v` and `u`) and Baker's method with continued
+  fractions (or the lemma of Baker and Davenport) on `c a**X - d b**Y`.
+  Bases with a common prime now refuse at once.
+- `diophantine` solves a norm form equal to a power of a split prime,
+  `x**2 + y**2 = 5**n`, `10**n`, `13**n`, `2*5**n`, `x**2 + 2*y**2 = 3**n`,
+  `x**2 + x*y + y**2 = 7**n`, when the ring of integers has unique
+  factorisation (class number one) and the base has one split prime, to
+  the first power: the families `x + y*omega = g*(pi*mu)**t_0*(conj(pi)*
+  mu)**t_1`, written with powers of complex quadratic integers (integers
+  for every value of the parameters, see "Unknowns in exponents" in
+  `docs/conventions.md`). Before: `NotImplementedError`.
+- Størmer-type equations with more primes are much faster:
+  `2**x*3**y*5**w + 1 = z**2` (the 13 values of `z` with `z**2 - 1`
+  5-smooth, up to 161) takes seconds instead of not finishing in minutes.
+  In `(Y - V)(Y + V) = W` a prime which divides no base of `V` divides one
+  factor only (up to the power of `2 V`), so the S-unit equation in six
+  unknowns is sixteen in three.
+### Added (gaps round, task RT)
+
+- `risch_integrate` integrates radicals over a transcendental tower
+  (`(x*exp(x) + 1)**(1/5)`, `(x + log(x))**(1/7)`, ...) whose logarithms
+  need roots of unity of any order, not only 2, 3, 4 and 6: the units are
+  found on one branch and the roots of unity never enter the field of the
+  computation. The logarithms of the conjugates of a unit are written in
+  pairs as logarithms of real quadratics and arc tangents (cosines and
+  sines of `2*pi*k/N`), for cube, fourth and sixth roots too, which were
+  complex logarithms before. `d/dx log((x*exp(x) + 1)**(1/5) - 1)` raised
+  `NotImplementedError`; `(x*exp(x) + 1)**(1/5)` is now proved
+  nonelementary.
+- A curve of positive genus over `QQ(x)` whose radicand is of degree one
+  in `x` (or in a lower monomial of the tower): the units above the
+  special places and infinity are the factors of the fibres of the pencil
+  `f_0 + c*f_1` which are `N`-th powers (a theorem in
+  `integrals/risch/radical_tower.py`), so that
+  `exp(2*x)/sqrt(exp(4*x) + x*exp(x) + 1)` and
+  `log(x)/(x*sqrt(log(x)**4 + x*log(x) + 1))` are proved nonelementary
+  (they raised `NotImplementedError`), and the units of such fibres give
+  antiderivatives the truncations of the expansions missed.
+- Places with the same residue that need one unit each
+  (`log(w**2 - 1) = log(w - 1) + log(w + 1)`, `log(w**2 + 1)` with `w -
+  I` and `w + I`) get a unit per irreducible factor of their polynomial,
+  over `QQ` and then over `QQ(I)`: `d/dx log((x*log(x) + 2)**(2/5) - 1)`
+  was refused.
+- The test of the units above the special places is first made on a
+  specialisation of the lower generators (`_surely_not_S_unit`), and the
+  Hensel lifts and the norms of the residues are computed modulo the
+  polynomial of the places: `exp(x)/(exp(5*x) + x*exp(2*x) + 1)**(1/5)` is
+  decided in 0.4 s instead of 36 s, `d/dx log((x*exp(x) + exp(2*x) -
+  1)**(4/5) - 1)` in 6 s instead of more than 120 s.
+### Added (gaps round, task SI)
+
+- `solve` and `inequality_set` solve more inequalities in one real unknown
+  (they were `ConditionSet`s of the formula): rounding functions whose
+  slopes are rational multiples of one real number (`Mod(x, pi) < 1` is
+  `Contains(Mod(x, pi), Interval.Ropen(0, 1))`, `frac(pi*x) < 1/2`), the
+  floor of a periodic function (`floor(sin(x)) = 0`), `Max`/`Min` of
+  transcendental arguments (`Max(x, exp(x)) < 2` is `(-oo, log(2))`,
+  `Min(x, sin(x)) > 0` the positive part of the set of `sin(x) > 0`),
+  conjunctions of a periodic relation with one which is not (`(x > 0) &
+  (sin(x) > 0)`, at once: the methods of `solve` spent seconds on them),
+  disjunctions whose alternatives are defined on the same set (`(x < 0) |
+  (sin(x) > 1/2)`; `solve_by_disjuncts`),
+  powers whose base is positive where they are defined (`Abs(x)**(1/x) >
+  1`), and one rounding function with real parameters: `floor(x) > a` is
+  `[floor(a) + 1, oo)`, `Eq(floor(x), a)` is `[a, a + 1)` for an integer
+  `a`, `frac(x) < a` and `Mod(x, 3) < a` with their cases on `a`
+  (`solvers/inequalities_floor.py`, `solvers/inequalities_cases.py`:
+  `solve_by_conjuncts`). Periodic answers keep the documented form
+  `ConditionSet(x, Contains(Mod(x, P), S), base)`; see "Inequalities in
+  rounding functions" in `docs/conventions.md`.
+- `reduce_inequalities(f, x)` takes one unknown as a bare symbol, as
+  SymPy's does (it raised `TypeError: 'Symbol' object is not iterable`).
+- `complete_integral` (Charpit's method, `solvers/charpit.py`) tries the
+  polynomial first integrals of degree one and two of the whole
+  characteristic system, and integrates `du = p dx + q dy` through the
+  radicand `w` of `p, q` when `dw = f(w) dg`: `u_x**2 + x u_y = u` (H11 of
+  the solvers round's PDE probe, was `None`) has the complete integral
+  `x**2/4 + a*x + a**2*(1 + LambertW(b*exp((x - y)/(2*a))))**2`, with the
+  principal branch (docs/conventions.md, "Complete integrals with
+  Lambert's function").
+### Added (gaps round, task EP)
+
+- Integrands with several error functions are decided in a fraction of a
+  second: `erf_integral(erf(x)*erf(2*x)*erf(3*x), x)` ran out of memory
+  after minutes (a relation matrix of 9862 x 19724 entries in the
+  parametric Risch differential equation) and is now proved to have no
+  antiderivative in terms of elementary functions and error functions in
+  0.4 s; `erf(x)*erfi(x)*erf(2*x)` (over two minutes) and
+  `exp(x)*erf(x)*erf(2*x)` likewise, and `erf(x)*erf(2*x)` is answered in
+  0.5 s instead of 4 s. Derivatives of products of three and four error
+  functions are integrated. The cancellation descent of the parametric
+  Risch equation (`prde_cancel_liouvillian`, ported from SymPy) appended
+  the unknowns of each degree to the right hand sides, doubling their
+  number at each degree and at each level of the tower; it now keeps a
+  basis of the solution space, at most one element per right hand side
+  plus one per degree. Its output `(h, A)` has the same meaning and is
+  shorter (`A == [I | -C]`); `FieldMatrix.reduced_rows` gives the sparse
+  reduced row echelon form. The hypertangent cancellation
+  (`prde_cancel_tan`) tripled its right hand sides every two degrees the
+  same way (159 h at the degree 6, 483 at the degree 8); its recursion takes
+  a basis of them (12 and 15 h).
+### Added (gaps round, task DT)
+
+- `thue` (and `diophantine`, `mordell`, which call it) finds the elements
+  of the norm `a0**(n - 1)*m` as generators of the ideals of that index in
+  `Z[a0*theta]`, listed by chains of ideals with simple quotients (linear
+  algebra modulo each prime) and the Chinese remainder theorem, instead of
+  enumerating every element of the order in the boxes of the fundamental
+  domain, whose number grew with `|m|`: `x**3 - 2*y**3 = 6000` gives
+  `[(8, -14), (20, 10)]` and `x**5 - x**4*y + y**5 = 13` gives `[]`, where
+  both raised `NotImplementedError` ("more than ... lattice points"). The
+  norms `+-1` take the class of `1` at once: `x**6 - 2*y**6 = -1` gives
+  `[(-1, -1), (-1, 1), (1, -1), (1, 1)]` in seconds (refused after minutes).
+- `thue` examines only the exponent vectors within `1/4` of the line of
+  `log|y|` (the logarithms of the conjugates of `a0*x - theta*y` for a
+  large `|y|`, below an explicit threshold the `y` are checked directly),
+  sieved modulo a prime, rather than the `(2*B + 1)**r` vectors of the
+  reduced bound `B`: `x**5 - x**4*y + y**5 = 1` takes 2 s (230 s), the
+  cyclic quartic `x**4 - x**3*y - 6*x**2*y**2 + x*y**3 + y**4 = 4` about
+  1 s (more than 200 s), and the bound at which the reduction must stop
+  rises from 200 to 100000 (`x**5 - x**4*y + y**5 = 4`, refused at 223,
+  gives `[]`).
+- The search for the units of the order reduces the logarithmic vectors
+  modulo the units already found, and the elements of a norm are looked
+  for in the fundamental parallelepiped of the units rather than in the
+  whole box around it: `-4*x**4 - x**3*y + x**2*y**2 + 3*y**4 = 3`, whose
+  second unit has coordinates of `10**26`, takes 23 s (170 s).
+- The precision of the solution covers the digits lost to cancellation
+  in the conjugates of large units (about 50 of the 60 digits of the
+  order for the unit above, whose logarithms were right to `1e-10` only).
+- Fixed: the enumeration of the elements of a norm kept only those of
+  the norm with its sign; in an even degree with a unit of norm `-1`, a
+  class may meet the boxes of the fundamental domain only in elements of
+  the opposite norm, and was lost (in `Z[alpha]`, `alpha**4 - 5*alpha**3 -
+  2*alpha**2 - 2*alpha + 4 = 0`, the ideal `(4, alpha)` of the norm `-4`:
+  one class instead of two, so that the solutions of a Thue equation in
+  that class would have been missed; none was found in the cases tried).
+  The elements of both signs are kept and the sign is corrected by the
+  unit.
+- The boxes of the enumeration of the elements of a norm covered the
+  balanced elements of totally real fields only through a neighbouring
+  point of the grid (a point was dropped when `|last| > limit + 1`, while
+  its elements reach `last - spread`): the test is now exact.
+### Added (gaps round, task IC)
+
+- `crossing_oscillatory_integral` (`integrals/residues.py`): Fourier
+  integrals `R(x)*exp(I*k*x)` (sines, cosines) over the line, and over
+  `(0, oo)` for even integrands, whose poles change half plane with complex
+  parameters. `x*sin(a*x)/(x**2 - b**2)` over `(0, oo)` is
+  `pi*exp(I*b*Abs(a))*sign(a)/2` for real `a` and `im(b) > 0` (its
+  conjugate form for `im(b) < 0`), with the isolated values `a == 0` and
+  `b == 0` as cases; it was refused unless `a` and `b` were real, where
+  the integral diverges. The same for `cos(a*x)/(x**2 - b**2)`,
+  `cos(a*x)/(b**4 - x**4)`, `exp(I*a*x)/(x**2 - b**2)`: cases by the signs
+  of the real or imaginary parts of the poles, the values at which two
+  poles meet computed there. `oscillatory_integral` falls back on it.
+  `definite_integral` needs a hook in `conditional_integral` to reach it
+  before the singularities of the range are split (not done here).
+- `fourier_principal_value` and `cauchy_principal_value` with parameters
+  not known to be real: the real case (the principal value) and the cases
+  off the real line (the integral itself) in one `Piecewise`.
+- `keyhole_principal_value` (`integrals/principalvalues.py`): the
+  principal value of `x**s*R(x)` over `(0, oo)` with simple poles on the
+  positive axis, by the indented keyhole: `x**s/(1 - x)` is `pi/tan(pi*s)`
+  for `-1 < re(s) < 0`; the integer exponents where the formula divides by
+  zero are cases of their own. `cauchy_principal_value` uses it.
+- `real_parts_form` (`integrals/risch/rationaltools.py`): the logarithmic
+  part of a real rational integral whose roots have no real parts in
+  radicals (the resolvent of a casus irreducibilis, or roots not found in
+  radicals) is written with real logarithms and arctangents over the real
+  parts of the roots as `CRootOf` (Rioboo's pairing over `QQ(u, v)`, then
+  reduced modulo the minimal polynomial of `u`). The antiderivative of
+  `(-x**4 - 2*x**2)/(x**8 - 8*x**6 - x**5 + 25*x**4 + 2*x**3 - 32*x**2 +
+  16)` (SymPy #32193, group B) jumped by 5.37 on the real line; it is real
+  and continuous now. `ratint` and `log_to_real` use it.
+### Added (gaps round, task LS)
+
+- `uppergamma(a, z)` and `lowergamma(a, z)` with both arguments going to
+  `+oo` together (new module `functions.special._incomplete_gamma_uniform`):
+  the series of DLMF 8.11.6 and 8.11.7 in powers of `(a + z)/(z - a)**2`
+  where `z - a` outgrows `sqrt(a)` (`uppergamma(x, 2*x)`,
+  `lowergamma(2*x, x)`, `uppergamma(x, x**2)`), and Temme's uniform expansion
+  in the transition region (`uppergamma(x + 1, x)`, `uppergamma(x, x)`,
+  `uppergamma(x, x + sqrt(x))`), with their leading terms; they raised
+  `NotImplementedError` (`uppergamma(x + 1, x) ~ gamma(x + 1)/2`). Their
+  limits go through Gruntz's algorithm with the new forms `_gammashift` and
+  `_gammatail` (`limit((uppergamma(x, x)/gamma(x) - 1/2)*sqrt(x), x, oo)` is
+  `-sqrt(2)/(6*sqrt(pi))`; it raised "MRV set computation for functions in
+  several variables not implemented").
+- `besselk`, `bessely`, `hankel1`, `hankel2` at an argument going to 0 with
+  a symbolic or complex order (new module `functions.special._bessel_at_zero`):
+  leading terms by the sign of `re(nu)` (`besselk(1 + I, x)`, `bessely(nu, x)`
+  for a negative `nu`, `hankel2(-1/2 + I, x)`), `UnknownSignError` naming
+  that sign when it is unknown (`limit(x**r*besselk(r, x), x, 0, cases=True)`
+  splits on it), a refusal for a purely imaginary order; series in two parts
+  for an order known not to be an integer, and for `besselj`, `besseli` of a
+  negative symbolic order (they raised `TypeError` on `ceiling(s) + 3 > 0`).
+  The series of an order which may be an integer is refused
+  (`NotImplementedError`), as the formulas have poles there.
+### Fixed (known bugs, batch 39)
+
+- `eq(nan, nan)` was `True` and `eq(x, nan)` stayed unevaluated: `nan` now
+  equals nothing, not even `nan`, as SymPy's `Eq(nan, nan)` is `False`
+  (`ne(nan, nan)` is `True`); the two nodes stay equal as objects
+  (`nan == nan`). See "nan in an equation" in `docs/conventions.md`.
+- `Derivative.args` and `Subs.args` built new tuples at every call, so that
+  an `xreplace` which changed nothing rebuilt the node, and the evaluating
+  replacement of the core (`subs` of a sum containing it, the special values
+  of the integrators) differentiated the derivative or substituted the point:
+  `Derivative(x**2, x)._xreplace_evaluated({})` was `2*x`. The arguments are
+  built once; the replacements of the core read the arguments of a node once,
+  so that no node whose arguments are built at every call (`Lambda`, `Order`,
+  `hyper`, ...) is rebuilt when nothing changes (`Derivative.args` 30 µs ->
+  0.1 µs, an empty `xreplace` of a derivative 171 µs -> 69 µs).
+- `solveset` of a polynomial equation with a coefficient which is zero
+  without being written 0 left it unsolved: `solveset(((1 + I)**2 - 2*I)*x
+  - 1, x, Complexes)` was a `ConditionSet` (it is `EmptySet`), and
+  `solveset((sin(a)**2 + cos(a)**2 - 1)*x**2 + x - 1, x, Reals)` too (it is
+  `{1}`); a root at such a zero of the denominator (`(x**2 - 4)/((sin(a)**2 +
+  cos(a)**2 - 1)*x**2 + x - 2)`) was kept under a condition.
+- The elimination steps of `sympy_extras.matrices.steps` (`solve_steps`,
+  `inverse_steps`, `rref_steps`, `echelon_steps`, `determinant_steps`) of a
+  matrix of floats took the first nonzero entry for the pivot, which may be
+  the rounding residue of a cancellation of the stored values: the steps of
+  sympy/sympy#32190 MS2 had the factor `1.1e16`. The pivot is the entry of
+  largest modulus, as in `lu`. `ldl` of floats keeps its unique unpivoted
+  factorisation, documented (a Bunch–Kaufman pivoting needs a permutation and
+  blocks of order two, which its result does not have).
+- The limit of `x**2*exp(x)*(f(x - exp(-x)) - f(x))` at `oo` for `f(z) =
+  struvel(0, z) - besseli(0, z)` (`-2/pi`) was left unevaluated: inside the
+  Gruntz algorithm the helper of the Struve functions was written out at an
+  argument `X - w`, and its series in `w` had functions varying as `exp(X)`
+  in its coefficients; the helper stays there, its derivatives helpers again.
+  A zero test of the Gruntz algorithm raised `TypeError` on a coefficient with
+  a derivative in a parameter (`Derivative(lerchphi(1, p, 3), p)`); it now
+  decides nothing. The Lerch helper at such an argument stays unevaluated (its
+  corrections vary as fast as `w`).
+### Added (gaps round, task SR)
+
+- `solve`, `solveset` and `solve_equation` solve equations with radicals
+  of several bases and parameters (`sqrt(x) + sqrt(x + a) = 1`,
+  `sqrt(x + a) - sqrt(x) = b`) and with nested radicals
+  (`sqrt(x + sqrt(x)) = 2` over the complex numbers, `sqrt(x) + sqrt(1/x) =
+  2`), which were left as the `ConditionSet` of the equation: the new module
+  `solvers.radical_equations` eliminates the tower of radicals by
+  reductions and first subresultants, and each root of the eliminant is
+  kept under the exact condition that the values of the radicals there
+  are principal roots (`solvers.solvers.radical_condition`; real and
+  nonnegative over the reals). With parameters, the factors of degree at
+  most two of the eliminant are solved. The isolated values of a parameter
+  where a factor drops its degree get their own cases
+  (`radical_degree_values`: `x = 1` at `a = 0` for `sqrt(x) = a*x + 1`).
+  The condition of a root of an equation with radicals is now the
+  principal sector of the values of the radicals, not the equation at the
+  root (`sqrt(x) = x - a`). See "Radicals with parameters and nested
+  radicals" in `docs/conventions.md`.
+### Added (gaps round, task LO)
+
+- Fixed a wrong limit of `atan` of an argument that goes to `oo` or
+  `-oo` by the sign of a real parameter. `limit(atan(a*x), x, oo)` is now
+  `pi*sign(a)/2`; it was `I*log(-I*a)/2 - I*log(I*a)/2`. With
+  `cases=True` it is
+  `Piecewise((pi/2, a > 0), (0, Eq(a, 0)), (-pi/2, a < 0))`, which before
+  had only the case `Eq(a, 0)`. The limit of `x*(atan(a*x) - pi/2)` was
+  `oo*sign(...)` of the logarithmic form, but it is `-1/a` for `a > 0`. It
+  now raises `UnknownSignError`, and `cases=True` gives
+  `Piecewise((-1/a, a > 0), (-oo, True))`. A value that is the same for
+  both signs needs no sign: `atan(a*x) - atan(a*x + 1)` is 0. See
+  "`atan` of a real parameter times the variable" in `docs/conventions.md`.
+- Limits at `oo` and `-oo` of gamma functions of gamma functions:
+  `log(gamma(log(gamma(x))))` and `gamma(log(gamma(x)))` were left
+  unevaluated and are now `oo`, and
+  `log(gamma(log(gamma(x))))/(x*log(x)**2)` is 1. `digamma` of them, and
+  the quotient `(2*x*sqrt(E) - 2*E*exp(exp(digamma(log(gamma(log(gamma(x))))))) - E)/x`,
+  which took hours, are now `oo` and `-oo` in seconds. This goes through the
+  new module `series/enclosures.py`, which puts the function between
+  elementary bounds (DLMF 5.6.1 and 5.9.13) and is tried after 10 seconds
+  of the usual route. See "Limits of gamma functions of gamma functions" in
+  `docs/conventions.md`.
+- Fixed a wrong result of Gruntz's algorithm, found by task LS.
+  `limit(-x + (x + 1)**(x + 1)*exp(-1)/x**x, x, oo)` was `oo` and
+  `((x + 1)**(x + 1)*exp(-x - 1) - x**(x + 1)*exp(-x))*exp(x)/x**x` was
+  `-oo`; both are 1/2. In the last step an exponent held
+  `log((w + 1)/w)`, whose `log(w)` is `-x` there, and the series took `x`
+  for a constant. `log(w**k*r)` is now written `k*log(w) + log(r)`. An exponential
+  `exp(a*x + r)` whose functions in `r` have finite arguments at `w = 0` is
+  written `w**(-a)*exp(r)` before the series.
+- Fixed two wrong limits of powers with an oscillating exponent.
+  `x**sin(x) - x` at `oo` was `-oo`, but it is 0 at every
+  `x = pi/2 + 2*k*pi`. `x**(2*sin(x)) - x`, `x**sin(x) - x/2` and
+  `(x**sin(x) - x)/x` (which was -1) were wrong the same way. Such a power
+  inside a sum is now left unevaluated, because its order swings. `x**sin(x)`
+  at `-oo` was `AccumBounds(0, oo)`, but its values are complex
+  (`I*sqrt(-x)` at `sin(x) = 1/2`), so it is now unevaluated too. See the
+  oscillation part of "Limits with unevaluated objects, pieces and cuts" in
+  `docs/conventions.md`.
 
 ### Fixed (SymPy #32180, group A)
 

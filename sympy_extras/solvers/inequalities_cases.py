@@ -25,6 +25,23 @@ continuous where they are defined (no ``floor``, ``sign``, ``acot``, which
 jumps at 0 though defined there), so the relation holds on a whole
 interval of the domain or nowhere on it, decided at one rational point.
 ``atan(x) + atan(1/x) > 0`` is ``x > 0``.
+
+:func:`solve_by_disjuncts` solves a disjunction disjunct by disjunct,
+the union intersected with the set where every side is defined.
+
+:func:`solve_by_conjuncts` solves a conjunction which
+:func:`~sympy_extras.assumptions.solve.solve` leaves unsolved as a whole
+(``(exp(x) > x) & (exp(x) < 2)``, ``(x > 0) & (sin(x) > 0)``) conjunct
+by conjunct: the conjuncts whose solutions are unions of intervals and
+points are intersected into a region, and the periodic ones are solved
+together over that region, tiled explicitly over a few periods or
+written with the residue ``Mod(x, T)`` on it. A conjunction holds where
+each conjunct holds (a conjunct which is not defined at a point is false
+there, as the whole formula is), so the intersection is exact. The
+disjuncts of the ``Max``/``Min`` cases go through it when ``solve``
+leaves them, so that ``Max(x, exp(x)) < 2`` is ``(-oo, log(2))`` and
+``Min(x, sin(x)) > 0`` is the positive part of the periodic set of
+``sin(x) > 0``.
 """
 from __future__ import annotations
 
@@ -38,7 +55,7 @@ from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.miscellaneous import Max, Min
 from sympy_extras.sets.sets import Reals, Set, union
 
-__all__ = ['solve_by_cases_of_extrema', 'solve_by_constant_pieces']
+__all__ = ['solve_by_cases_of_extrema', 'solve_by_constant_pieces', 'solve_by_conjuncts', 'solve_by_disjuncts']
 
 #: the most disjuncts solved
 _MAX_CASES = 16
@@ -100,8 +117,6 @@ def solve_by_cases_of_extrema(formula: Boolean, x: Symbol) -> Optional[Set]:
     >>> solve_by_cases_of_extrema(Min(sin(x), cos(x)) > 0, x)
     ConditionSet(x, Contains(Mod(x, 2*pi), Interval.open(0, pi/2)), Reals)
     """
-    from sympy_extras.assumptions.solve import solve
-    from sympy_extras.sets.conditionset import ConditionSet
     if formula.free_symbols != {x} or _innermost(formula, x) is None:
         return None
     disjuncts = _disjuncts(formula, x)
@@ -109,14 +124,178 @@ def solve_by_cases_of_extrema(formula: Boolean, x: Symbol) -> Optional[Set]:
         return None
     pieces: list[Set] = []
     for d in disjuncts:
-        try:
-            found = solve(d, x, domain=Reals)
-        except (NotImplementedError, ValueError, TypeError):
-            return None
-        if found.has(ConditionSet) and not _periodic(found):
+        found = _explicit(d, x)
+        if found is None:
+            # (solve leaves (exp(x) > x) & (exp(x) < 2) as a ConditionSet of the first conjunct: conjunct by conjunct)
+            found = solve_by_conjuncts(d, x)
+        if found is None:
             return None
         pieces.append(found)
     return _joined(union(*pieces), x)
+
+
+def _explicit(formula: Boolean, x: Symbol, assumptions: Optional[Boolean] = None) -> Optional[Set]:
+    """The solutions by :func:`~sympy_extras.assumptions.solve.solve`
+    when they are explicit (unions of intervals and points, periodic
+    condition sets ``Contains(Mod(x, T), S)``), ``None`` otherwise."""
+    from sympy_extras.assumptions.solve import solve
+    from sympy_extras.sets.conditionset import ConditionSet
+    try:
+        found = solve(formula, x, assumptions, domain=Reals)
+    except (NotImplementedError, ValueError, TypeError):
+        return None
+    if found.has(ConditionSet) and not _periodic(found):
+        return None
+    return found
+
+
+#: the conjunctions being solved by :func:`solve_by_conjuncts` (a periodic part solved over the region of the
+#: others comes back to it through the hook of ``solve``, with the region among its facts)
+_ACTIVE: set[Boolean] = set()
+
+#: the most conjuncts solved one by one
+_MAX_CONJUNCTS = 8
+
+
+def _plain(s: Set) -> bool:
+    """Whether ``s`` is a union of intervals and finite sets."""
+    from sympy_extras.sets.sets import EmptySetClass, FiniteSet, Interval, RealsClass
+    from sympy_extras.sets.sets import Union as SetUnion
+    if isinstance(s, (EmptySetClass, FiniteSet, Interval, RealsClass)):
+        return True
+    return isinstance(s, SetUnion) and all(isinstance(a, Set) and _plain(a) for a in s.args)
+
+
+def solve_by_conjuncts(formula: Boolean, x: Symbol) -> Optional[Set]:
+    """The real solutions of a conjunction in one unknown, conjunct by
+    conjunct: the conjuncts solved by unions of intervals and points are
+    intersected into a region, the periodic ones solved together over it
+    (:func:`~sympy_extras.assumptions.solve.solve` with the region as an
+    assumption). ``None`` for another formula, with parameters, or when
+    a conjunct is not solved.
+
+    >>> from sympy_extras.core import Rational, Symbol
+    >>> from sympy_extras.core.logic import and_
+    >>> from sympy_extras.functions import exp, sin
+    >>> from sympy_extras.solvers.inequalities_cases import solve_by_conjuncts
+    >>> x = Symbol('x', real=True)
+    >>> solve_by_conjuncts(and_(exp(x) > x, exp(x) < 2), x)
+    Interval.open(-oo, log(2))
+    >>> solve_by_conjuncts(and_(x > 0, sin(x) > 0), x)
+    ConditionSet(x, Contains(Mod(x, 2*pi), Interval.open(0, pi)), Interval.open(0, oo))
+    >>> solve_by_conjuncts(and_(x > -1, x < 7, sin(x) > Rational(1, 2)), x)
+    Union(Interval.open(pi/6, 5*pi/6), Interval.open(13*pi/6, 7))
+    """
+    from sympy_extras.core.logic import And
+    from sympy_extras.sets.sets import EmptySetClass, intersection
+    if not isinstance(formula, And) or formula.free_symbols != {x} or len(formula.args) > _MAX_CONJUNCTS \
+            or formula in _ACTIVE:
+        return None
+    _ACTIVE.add(formula)
+    try:
+        region: Set = Reals
+        periodic: list[tuple[Boolean, Set]] = []
+        for c in formula.args:
+            conjunct = _boolean(c)
+            found = _explicit(conjunct, x)
+            if found is None:
+                return None
+            if _plain(found):
+                region = intersection(region, found)
+                if isinstance(region, EmptySetClass):
+                    return region
+            elif _residue_condition(found, x) is not None:
+                periodic.append((conjunct, found))
+            else:
+                # (an ImageSet of an equation, sets of other forms: left to solve)
+                return None
+        if not periodic:
+            return region if _plain(region) else None
+        if not _plain(region):
+            return None
+        together = _explicit(and_(*[c for c, _ in periodic]), x, None if region == Reals else region.as_relational(x))
+        if together is not None:
+            return together if _within(together, region) else intersection(together, region)
+        # (periods which solve does not combine, 2*pi and 1: the conditions on the residues side by side)
+        residues: list[Boolean] = []
+        for _, found in periodic:
+            residue = _residue_condition(found, x)
+            if residue is None:
+                return None
+            residues.append(residue)
+        from sympy_extras.sets.conditionset import condition_set
+        return condition_set(x, and_(*residues), region)
+    finally:
+        _ACTIVE.discard(formula)
+
+
+def solve_by_disjuncts(formula: Boolean, x: Symbol) -> Optional[Set]:
+    """The real solutions of a disjunction in one unknown, disjunct by
+    disjunct, where :func:`~sympy_extras.assumptions.solve.solve` leaves a
+    disjunct unsolved inside the union (``(x < 0) | (sin(x) > 1/2)``): the
+    union of the solutions of the disjuncts, when they are all defined on
+    the same set (so that the domain rules agree, docs/conventions.md, "A
+    disjunction with an undefined part"). ``None`` for another formula,
+    or when a disjunct is not solved.
+
+    >>> from sympy_extras.core import Rational, Symbol
+    >>> from sympy_extras.core.logic import or_
+    >>> from sympy_extras.functions import sin
+    >>> from sympy_extras.solvers.inequalities_cases import solve_by_disjuncts
+    >>> x = Symbol('x', real=True)
+    >>> solve_by_disjuncts(or_(x < 0, sin(x) > Rational(1, 2)), x)
+    Union(ConditionSet(x, Contains(Mod(x, 2*pi), Interval.open(pi/6, 5*pi/6)), Reals), Interval.open(-oo, 0))
+    """
+    from sympy_extras.core.logic import Or
+    from sympy_extras.core.relational import Relational
+    from sympy_extras.solvers.domainrule import defined_where
+    if not isinstance(formula, Or) or formula.free_symbols != {x} or len(formula.args) > _MAX_CONJUNCTS:
+        return None
+    domains: list[set[Boolean]] = []
+    for d in formula.args:
+        conditions: set[Boolean] = set()
+        for relation in d.atoms(Relational):
+            assert isinstance(relation, Relational)
+            conditions.update(defined_where(as_expr(relation.lhs), {x}) + defined_where(as_expr(relation.rhs), {x}))
+        domains.append(conditions)
+    if any(c != domains[0] for c in domains):
+        return None
+    parts: list[Set] = []
+    for d in formula.args:
+        found = _explicit(_boolean(d), x)
+        if found is None:
+            return None
+        parts.append(found)
+    return _joined(union(*parts), x)
+
+
+def _within(s: Set, region: Set) -> bool:
+    """Whether ``s`` is known to lie in ``region``: its intervals and
+    points, and the base sets of its condition sets."""
+    from sympy_extras.sets.conditionset import ConditionSet
+    from sympy_extras.sets.sets import RealsClass
+    from sympy_extras.sets.sets import Union as SetUnion
+    if isinstance(region, RealsClass):
+        return True
+    if isinstance(s, SetUnion):
+        return all(isinstance(a, Set) and _within(a, region) for a in s.args)
+    if isinstance(s, ConditionSet):
+        return _within(s.base_set, region)
+    return s.is_subset(region) is True
+
+
+def _residue_condition(s: Set, x: Symbol) -> Optional[Boolean]:
+    """The condition ``Contains(Mod(x, T), S)`` of a periodic set
+    ``ConditionSet(x, Contains(Mod(x, T), S), Reals)``."""
+    from sympy_extras.core.mod import Mod
+    from sympy_extras.sets.conditionset import ConditionSet
+    from sympy_extras.sets.sets import Contains, RealsClass
+    if not isinstance(s, ConditionSet) or s.sym != x or not isinstance(s.base_set, RealsClass):
+        return None
+    condition = s.condition
+    if not isinstance(condition, Contains) or not isinstance(condition.args[0], Mod) or condition.args[0].args[0] != x:
+        return None
+    return condition
 
 
 def _periodic(s: Set) -> bool:

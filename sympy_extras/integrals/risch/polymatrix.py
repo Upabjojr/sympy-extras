@@ -324,6 +324,18 @@ class FieldMatrix:
             pivot_rows.append(p)
         return [rows[p] for p in pivot_rows], tuple(pivots)
 
+    def reduced_rows(self) -> tuple[list[dict[int, RationalFunction]], tuple[int, ...]]:
+        """The nonzero rows of the reduced row echelon form, sparse (maps
+        from the columns to the nonzero entries, in the order of their pivot
+        columns), and the pivot columns: a basis of the row space whose row
+        with the pivot ``p`` is zero before the column ``p``.
+
+        >>> from sympy_extras.integrals.risch.polymatrix import FieldMatrix
+        >>> FieldMatrix.from_rows([[0, 2, 4], [1, 1, 1], [1, 2, 3]]).reduced_rows()
+        ([{0: 1, 2: -1}, {1: 1, 2: 2}], (0, 1))
+        """
+        return self._reduced_rows()
+
     def rref(self) -> tuple[FieldMatrix, tuple[int, ...]]:
         """The reduced row echelon form and the pivot columns (Gauss–Jordan
         elimination over the field)."""

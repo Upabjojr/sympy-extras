@@ -38,7 +38,7 @@ from sympy_extras.interop import from_sympy, to_sympy
 
 from . import rationaltools as native
 
-__all__ = ['ratint', 'ratint_ratpart', 'ratint_logpart', 'log_to_atan', 'log_to_real']
+__all__ = ['ratint', 'ratint_ratpart', 'ratint_logpart', 'log_to_atan', 'log_to_real', 'real_parts_form']
 
 
 def _core_symbol(s: Basic) -> CoreSymbol:
@@ -140,4 +140,20 @@ def log_to_real(h: Poly, q: Poly, x: Symbol, t: Symbol, complex_only: bool = Fal
     2*sqrt(3)*atan(2*sqrt(3)*x/3 + sqrt(3)/3)/3
     """
     found = native.log_to_real(_core(h), _core(q), _core_symbol(x), _core_symbol(t), complex_only=complex_only)
+    return None if found is None else sympy_expr(found)
+
+
+def real_parts_form(h: Expr, q: Expr, x: Symbol, t: Symbol) -> Optional[Expr]:
+    """:func:`sympy_extras.integrals.risch.rationaltools.real_parts_form`
+    on SymPy objects: ``sum_{q(a) = 0} a*log(h(a, x))`` with real
+    logarithms and arctangents over the real parts of the roots; ``None``
+    when the data are not rational.
+
+    >>> from sympy import symbols
+    >>> from sympy_extras.integrals.risch.rationaltools_sympy import real_parts_form
+    >>> x, t = symbols('x t')
+    >>> real_parts_form(x**2 + t, t**2 + 1, x, t)
+    2*atan(x**2)
+    """
+    found = native.real_parts_form(_core(h), _core(q), _core_symbol(x), _core_symbol(t))
     return None if found is None else sympy_expr(found)

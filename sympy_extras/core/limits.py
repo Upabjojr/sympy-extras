@@ -52,6 +52,12 @@ _SIMPLIFIED: Final[_Nesting] = _Nesting()
 
 #: whether the rules of :mod:`sympy_extras.series.limitrules` are being applied to the limit asked for
 _RULES: Final[_Nesting] = _Nesting()
+#: whether a limit of gamma functions of gamma functions is being computed by the usual route (no bounds tried again)
+_ENCLOSING: Final[_Nesting] = _Nesting()
+#: the seconds of the usual route, then of the bounds, for gamma functions of gamma functions at oo
+#: (:meth:`Limit._doit_nested_gammas`; ``settings.time_scale`` multiplies them)
+_GAMMA_SECONDS: Final = 10.0
+_ENCLOSURE_SECONDS: Final = 40.0
 
 
 def _is_number(e: Expr, value: int) -> bool:
@@ -127,6 +133,21 @@ def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: Union[str, ExprLike] = "+",
     where it is negative (docs/conventions.md, *Integer parts and powers
     of zero in limits*; sympy/sympy#32055 LG6, LG10, LF20).
 
+    ``atan`` of an argument which goes to ``oo`` or ``-oo`` by the sign of
+    a real parameter is computed for both signs: one value, or a value
+    with ``sign`` (``limit(atan(a*x), x, oo)`` is ``pi*sign(a)/2``, which
+    ``cases=True`` splits), or ``UnknownSignError`` when a value is
+    infinite (``x*(atan(a*x) - pi/2)``: ``-1/a`` for ``a > 0``, ``-oo``
+    for ``a < 0``). A power with an
+    oscillating exponent inside a sum (``x**sin(x) - x``), or with a base
+    which is not eventually nonnegative (``x**sin(x)`` at ``-oo``), is left
+    unevaluated. Gamma functions of gamma functions at ``oo`` and ``-oo``
+    are tried between elementary bounds when the usual route has not
+    finished within its time (:mod:`sympy_extras.series.enclosures`). See
+    docs/conventions.md: *``atan`` of a real parameter times the variable*,
+    *Limits with unevaluated objects, pieces and cuts*, *Limits of gamma
+    functions of gamma functions*.
+
     Examples
     ========
 
@@ -159,6 +180,27 @@ def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: Union[str, ExprLike] = "+",
     (I*pi, -I*pi, Limit(exp(1/x), x, 0, dir=I))
     """
     return Limit(e, z, z0, dir).doit(deep=False, cases=cases)
+
+
+def _nonnegative_base(b: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
+    """Whether the base ``b`` of a power is not negative near the limit
+    point, as far as its limit tells: an infinity ``oo``, a positive
+    number, bounds of nonnegative numbers (``sin(x) + 1``), or 0 for a
+    base which is nonnegative by the facts on the path."""
+    from .accumbounds import AccumBounds
+    found = _as_asked(b, z, z0, dir)
+    if found is None:
+        return False
+    if isinstance(found, AccumBounds):
+        return found.min.is_extended_nonnegative is True
+    if found.is_zero is True:
+        t = Dummy('t', positive=True)
+        if z0.is_infinite is True:
+            path = t if z0.is_extended_positive is True else -t
+        else:
+            path = z0 - t if dir == '-' else z0 + t
+        return as_expr(b.subs(z, path)).is_extended_nonnegative is True
+    return found.is_extended_positive is True
 
 
 def _as_asked(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
@@ -1057,6 +1099,11 @@ class Limit(Expr):
                 # not those of the phase over a period (sin(pi*n/3)**2 at oo is 0 or 3/4, its limit was
                 # AccumBounds(0, 1)): the bounds of the terms by their residue classes
                 return self._doit_as_a_sequence()
+            if _NESTING.depth == 1 and _ENCLOSING.depth == 0 and self._z0.is_infinite is True \
+                    and self._z0.is_extended_real is True:
+                from sympy_extras.series.enclosures import nested_gamma_functions
+                if nested_gamma_functions(self._expr, self._z):
+                    return self._doit_nested_gammas(deep)
             if _NESTING.depth == 1 and _has_waves(self._expr, self._z) and self._dir != '+-':
                 found = self._doit_with_waves(deep)
             else:
@@ -1309,6 +1356,12 @@ class Limit(Expr):
         refused: Optional[NotImplementedError] = None
         found: Expr = self
         e = self._expr.doit() if deep else self._expr
+        if any(isinstance(p, Pow) and p.base.has(self._z) and _has_waves(p.exp, self._z)
+               and not _nonnegative_base(p.base, self._z, self._z0, self._dir) for p in e.atoms(Pow)):
+            # a negative base to an oscillating power is complex, with no bounds on the real line: x**sin(x) at -oo
+            # was AccumBounds(0, oo), the limit of log(x)*sin(x) losing I*pi*sin(x); its value at sin(x) = 1/2 is
+            # I*sqrt(-x)
+            return self
         waves = sine_integrals_in_waves(e, self._z, self._z0, self._dir)
         if waves is not None:
             # (the oscillations of Si(x) and cos(x) cancel in one phase: x*(Si(x) - pi/2) + cos(x) at oo is
@@ -1335,10 +1388,12 @@ class Limit(Expr):
                 over = exp(inner) if isinstance(e, Exp) else function_of_bounds(type(e), (inner,))
                 if over is not None:
                     return over
-        if isinstance(e, Pow) and e.exp.has(self._z) and e.base.has(self._z):
+        if isinstance(e, Pow) and e.exp.has(self._z) and e.base.has(self._z) \
+                and _nonnegative_base(e.base, self._z, self._z0, self._dir):
             # by the logarithm, as a limit asked for (with the oscillations of its own): (sin(x) + 1)**x accumulates
             # on AccumBounds(0, oo), x*log(sin(x) + 1) on the whole line; the series raised after 20 s, and took 90 s
-            # for x**sin(x)
+            # for x**sin(x). (Not for a negative base, whose powers are complex: x**sin(x) at -oo was
+            # AccumBounds(0, oo), its values at sin(x) = 1/2 are I*sqrt(-x))
             power = _as_asked(e.exp*log(e.base), self._z, self._z0, self._dir)
             if power is not None:
                 return exp(power)
@@ -1477,6 +1532,58 @@ class Limit(Expr):
             _NESTING.depth = outside
         return self if isinstance(found, Limit) or found.has(z) else found
 
+    def _doit_nested_gammas(self, deep: bool) -> Expr:
+        """The limit at ``oo`` or ``-oo`` of gamma functions of gamma
+        functions: by the usual route within ``_GAMMA_SECONDS``, then
+        between elementary bounds (:func:`~sympy_extras.series.enclosures.enclosed_limit`)
+        within ``_ENCLOSURE_SECONDS``, then by the usual route without a
+        time limit, as before the bounds. Stirling's series of
+        ``loggamma(loggamma(x))`` in Gruntz's algorithm took minutes for
+        ``digamma`` of it, and hours where the first terms cancel; the
+        bounds are slower on what the usual route finds at once
+        (``gamma(gamma(x))/gamma(x)``) and find nothing where the bounds
+        of ``exp(exp(digamma(u)))`` do not pinch the value."""
+        from sympy_extras._timeout import attempt
+        from sympy_extras.series.enclosures import enclosed_limit
+
+        def usual() -> Expr:
+            _ENCLOSING.depth += 1
+            try:
+                return Limit(self._expr, self._z, self._z0, self._dir).doit(deep)
+            finally:
+                _ENCLOSING.depth -= 1
+
+        # (each is a limit asked for anew, with the heuristics of the outermost one)
+        saved = _NESTING.depth
+        _NESTING.depth = 0
+        try:
+            first = attempt(usual, _GAMMA_SECONDS, native=True)
+            if first is not None and not isinstance(first, Limit):
+                return first
+            squeezed = attempt(lambda: enclosed_limit(self._expr, self._z, self._z0), _ENCLOSURE_SECONDS,
+                               native=True)
+            if squeezed is not None:
+                return squeezed
+            if first is not None:
+                return self  # (left unevaluated within its time)
+            # (an UnknownSignError, which attempt gives up on, is raised again here)
+            return usual()
+        finally:
+            _NESTING.depth = saved
+
+    def _by_gruntz_only(self, e: Expr, z: Symbol, z0: Expr, dir: str) -> Expr:
+        """The limit of ``e`` by Gruntz's algorithm, the node itself when
+        it is not found (no heuristics: the leading term found before was
+        no value)."""
+        from .gruntz import gruntz
+        try:
+            r = _signed_infinity(gruntz(e, z, z0, dir))
+        except UnknownSignError:
+            raise
+        except (NotImplementedError, PoleError, ValueError):
+            return self
+        return self if isinstance(r, NaN) or r.has(z) else r
+
     def _doit(self, deep: bool) -> Expr:
         from .exprtools import factor_terms
         from .gruntz import gruntz
@@ -1568,6 +1675,16 @@ class Limit(Expr):
                     return self
                 return through.evalf(point.dps) if through.is_number else through
         e = _set_signs(e, z, z0, dir)
+        signed = _atan_direction(e, z, z0, dir)
+        if signed is not None:
+            # an atan whose argument goes to oo or -oo by the sign of a real parameter: the values for both signs,
+            # joined by sign(s) when finite, else the sign is asked for (UnknownSignError; cases=True splits both)
+            return _same_for_both_signs(e, z, z0, dir, signed)
+        if _oscillating_power_in_sum(e, z):
+            # the order of x**sin(x) swings between 1/x and x: the series code takes it as bounded (the leading
+            # term of z**(-sin(1/z)) - 1/z at 0 was -1/z), and the limit of x**sin(x) - x at oo was -oo, where 0 is
+            # a value at every x = pi/2 + 2*k*pi; that of x**(2*sin(x)) - x was -oo too
+            return self
         if dir == '-' and z0.is_finite is True and (_special_function_at_infinity(e, z, z0) or _roots_inside(e, z, z0)):
             # the orders of the terms are compared from the right: airybi(-1/x) vanishes there, and the limit of
             # airybi(-1/x) + 1/x at 0 from the left was -oo; the series of (exp(sqrt(-x)) - 1)/x is I/sqrt(x) there,
@@ -1675,7 +1792,11 @@ class Limit(Expr):
                     return self
                 return coeff
             if coeff.has(oo, -oo, zoo, nan) and _has_infinite_value(coeff):
-                return self
+                if not isinstance(z0, Infinity):
+                    return self
+                # a leading term with a function of an infinite argument, which is no value
+                # (gamma(log(gamma(zoo))) for gamma(log(gamma(x))) at oo): Gruntz's algorithm, or nothing
+                return self._by_gruntz_only(e, z, z0, dir)
             if not coeff.has(newz):
                 if ex.is_positive is True:
                     return Integer(0)
@@ -2995,6 +3116,125 @@ def _shifted_variable(z: Symbol, z0: Expr, dir: str) -> Symbol:
     if z.is_extended_real is True and z0.is_extended_real is True and dir in ('+', '-'):
         return Dummy('h', positive=True) if dir == '+' else Dummy('h', negative=True)
     return Dummy('h')
+
+
+def signed_infinity_of(value: Expr) -> Optional[Expr]:
+    """``s`` for a limit ``oo*sign(s)`` or ``-oo*sign(s)`` in which ``s``
+    is a real expression of the parameters whose sign their assumptions
+    do not decide (``a*x`` at ``oo`` for a real ``a``); ``None`` for
+    another value."""
+    from sympy_extras.functions.elementary.complexes import Sign
+    from .mul import Mul
+    if not isinstance(value, Mul) or len(value.args) != 2:
+        return None
+    infinite = [t for t in value.args if isinstance(t, (Infinity, NegativeInfinity))]
+    signs = [t for t in value.args if isinstance(t, Sign)]
+    if len(infinite) != 1 or len(signs) != 1:
+        return None
+    s = signs[0].args[0]
+    if not isinstance(s, Expr):
+        return None
+    # (x/a at oo is oo*sign(1/a): the sign of its base, which is asked for as that of 1/a, so that no case a = 0
+    # is made, where the problem is not defined)
+    base = _reciprocal_base(s)
+    if not base.free_symbols or base.is_extended_real is not True \
+            or base.is_extended_nonnegative is not None or base.is_extended_nonpositive is not None:
+        return None
+    return s
+
+
+def _oscillating_power_in_sum(e: Expr, z: Symbol) -> bool:
+    """Whether ``e`` has a power of a function of ``z`` with a
+    trigonometric function of ``z`` in the exponent (``x**sin(x)``) inside
+    a sum, whose leading term is then no leading term: the order of the
+    power swings with the exponent."""
+    from .add import Add
+    from .power import Pow
+    powers = [p for p in e.atoms(Pow) if isinstance(p, Pow) and p.base.has(z) and _has_waves(p.exp, z)]
+    return any(isinstance(s, Add) and s.has(p) for s in e.atoms(Add) for p in powers)
+
+
+def _reciprocal_base(s: Expr) -> Expr:
+    """``b`` for ``s = 1/b``, ``s`` itself otherwise."""
+    from .power import Pow
+    if isinstance(s, Pow) and isinstance(s.exp, Integer) and s.exp.p == -1:
+        return s.base
+    return s
+
+
+def _atan_direction(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """The real expression ``s`` of the parameters, of a sign which their
+    assumptions do not decide, when the argument of an ``atan`` in ``e``
+    tends to ``oo*sign(s)`` (``atan(a*x)`` at ``oo``, ``pi/2`` for ``a >
+    0`` and ``-pi/2`` for ``a < 0``); ``None`` when there is none.
+
+    The leading term of such an ``atan`` is written with logarithms,
+    ``I*log(-I*a)/2 - I*log(I*a)/2``, right for every real ``a`` but not
+    recognised as ``pi/2`` or ``-pi/2``: the limit of ``x*(atan(a*x) -
+    pi/2)`` at ``oo`` was ``oo*sign(I*log(-I*a)/2 - I*log(I*a)/2 - pi/2)``,
+    which is wrong for ``a > 0`` (it is ``-1/a``)."""
+    from sympy_extras.functions.elementary.trigonometric import Atan
+    for node in sorted(e.atoms(Atan), key=str):
+        u = node.args[0]
+        if not isinstance(node, Atan) or not isinstance(u, Expr) or z not in u.free_symbols:
+            continue
+        parameters = u.free_symbols - {z}
+        if not parameters or not all(p.is_extended_real is True for p in parameters):
+            continue
+        try:
+            found = limit(u, z, z0, dir)
+        except (NotImplementedError, ValueError, TypeError, PoleError):
+            continue
+        s = signed_infinity_of(found)
+        if s is not None:
+            return s
+    return None
+
+
+def _same_for_both_signs(e: Expr, z: Symbol, z0: Expr, dir: str, s: Expr) -> Expr:
+    """The limit of ``e`` for ``s > 0`` and for ``s < 0``, ``s`` linear in
+    one real parameter ``a`` (or its reciprocal): each found with ``a = r +
+    p`` and ``a = r - p`` for a positive ``p`` (``r`` the root of ``s``)
+    and written back in ``a``. The same expression for both signs is the
+    limit (``atan(a*x) - atan(a*x + 1)`` at ``oo`` is 0, ``x*(atan(a*x) -
+    pi*sign(a)/2)`` is ``-1/a``); two finite values ``v`` and ``w`` are
+    ``(v + w)/2 + sign(s)*(v - w)/2``, which holds for every real ``a``
+    with ``s`` not 0 (``atan(a*x)`` at ``oo`` is ``pi*sign(a)/2``: the sign
+    which ``cases=True`` splits); an infinite one raises
+    ``UnknownSignError`` for the sign of ``s`` (``x*(atan(a*x) - pi/2)`` is
+    ``-1/a`` for ``a > 0`` and ``-oo`` for ``a < 0``), as does an ``s`` of
+    another form."""
+    from sympy_extras.functions.elementary.complexes import sign
+    from .accumbounds import AccumBounds
+    asked = UnknownSignError("Result depends on the sign of %s" % (s,))
+    base = _reciprocal_base(s)
+    if len(base.free_symbols) != 1:
+        raise asked
+    (a,) = base.free_symbols
+    slope = base.diff(a)
+    if slope.free_symbols or not isinstance(slope, Rational) or slope == 0:
+        raise asked
+    root = (a - base/slope).expand()
+    if root.has(a):
+        raise asked
+    p = Dummy('p', positive=True)
+    values: list[Expr] = []
+    for side in (1, -1):
+        moved = as_expr(e.subs(a, root + side*p))
+        try:
+            found = limit(moved, z, z0, dir)
+        except (NotImplementedError, ValueError, TypeError, PoleError):
+            raise asked
+        if isinstance(found, Limit) or found.has(z) or found.has(Limit):
+            raise asked
+        values.append(as_expr(found.subs(p, side*(a - root))))
+    if values[0] == values[1] or (values[0] - values[1]).expand().cancel() == 0:
+        return values[0]
+    if any(v.has(oo, -oo, zoo, nan, AccumBounds) for v in values):
+        raise asked
+    # (a = root + p makes base = slope*p, of the sign of the slope)
+    positive, negative = (values[0], values[1]) if slope > 0 else (values[1], values[0])
+    return (positive + negative)/2 + sign(base)*(positive - negative)/2
 
 
 def _int_of(e: Expr) -> int:

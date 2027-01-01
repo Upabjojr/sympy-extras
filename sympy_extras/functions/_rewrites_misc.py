@@ -695,6 +695,7 @@ def _canonical(b: Boolean) -> Boolean:
 def _piecewise_ite(node: Basic, args: tuple[Basic, ...], hints: RewriteHints) -> Optional[Basic]:
     from sympy_extras.core.logic import Or, ite
     from sympy_extras.core.sorting import ordered
+    from sympy_extras.core.relational import Relational
     from sympy_extras.functions.elementary.piecewise import ExprCondPair
     from sympy_extras.sets import EmptySet, Reals, UniversalSet, union
     pairs = [p for p in args if isinstance(p, ExprCondPair)]
@@ -707,6 +708,11 @@ def _piecewise_ite(node: Basic, args: tuple[Basic, ...], hints: RewriteHints) ->
         items.append((p.expr, p.cond))
     default = any(c == true for _, c in items)
     byfree: dict[Symbol, Set] = {}
+    # variables not known to be real that appear in an Eq or Ne: their sets
+    # are taken over the reals, so covering the reals does not make the
+    # condition true (Ne(z, I) holds for every real z, not at z = I; SymPy
+    # collapses Piecewise((a, Ne(z, I)), (b, True)) to a)
+    complex_equality: set[Symbol] = set()
     end: Optional[int] = None
     for i, (_, cond) in enumerate(items):
         if cond == true:
@@ -726,12 +732,15 @@ def _piecewise_ite(node: Basic, args: tuple[Basic, ...], hints: RewriteHints) ->
                 continue
             x = free[0]
             byfree.setdefault(x, EmptySet)
+            if x.is_real is not True and any(isinstance(r, Relational) and r.rel_op in ('==', '!=')
+                                             for r in c.atoms(Relational)):
+                complex_equality.add(x)
             try:
                 byfree[x] = union(byfree[x], _as_set(c))
             except NotImplementedError:
                 if not default:
                     return None  # SymPy's NotImplementedError: multivariate conditions without a default
-            if byfree[x] == UniversalSet or byfree[x] == Reals:
+            if (byfree[x] == UniversalSet or byfree[x] == Reals) and x not in complex_equality:
                 # the condition collapses to True
                 covers = True
                 break

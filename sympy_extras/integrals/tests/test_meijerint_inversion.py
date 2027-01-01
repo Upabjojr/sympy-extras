@@ -178,8 +178,9 @@ def test_where_sympy_fails(F: Expr) -> None:
 
 
 def test_explicit_values() -> None:
-    assert str(meijerint_inversion(1 / ((x + 1) * (x + 2)), x, t)) == \
-        '((-(t - t*exp(-t))/t + (2*t - 2*t*exp(-2*t))/(2*t))*Heaviside(t), True)'
+    # the powers of t multiplied into the sums whose terms they cancel (known bugs, batch 39: the form
+    # -(t - t*exp(-t))/t + (2*t - 2*t*exp(-2*t))/(2*t) was nan at t = 0)
+    assert str(meijerint_inversion(1 / ((x + 1) * (x + 2)), x, t)) == '((exp(-t) - exp(-2*t))*Heaviside(t), True)'
     assert str(meijerint_inversion(2**(-x) / x, x, t)) == '(Heaviside(t - log(2)), True)'
     assert str(meijerint_inversion(atan(1 / x), x, t)) == '(sin(t)*Heaviside(t)/t, True)'
     # not analytic: None

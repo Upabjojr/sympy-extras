@@ -190,5 +190,6 @@ def test_definite_form_equal_to_a_power() -> None:
     _check_form(x**2 + x*y + y**2 - 3**n, (x, y, n), lambda a, b, e: a*a + a*b + b*b - _power(3, e), 40,
                 range(-4, 8))
     _check_form(x**2 + y**2 - 18*2**n, (x, y, n), lambda a, b, e: a*a + b*b - 18*_power(2, e), 40, range(-4, 8))
-    # 5 splits: x**2 + y**2 = 5**n has more and more solutions
-    raises(NotImplementedError, lambda: diophantine(x**2 + y**2 - 5**n, syms=(x, y, n)))
+    # 5 and 13 split: x**2 + y**2 = 65**n has more and more solutions (one split
+    # prime, 5**n, is solved by Gaussian factorisation since the gaps round, task DX)
+    raises(NotImplementedError, lambda: diophantine(x**2 + y**2 - 65**n, syms=(x, y, n)))
