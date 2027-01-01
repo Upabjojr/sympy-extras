@@ -615,7 +615,7 @@ def _order_at_infinity(f: Expr, x: Symbol) -> Optional[Expr]:
         if _decays_fast(f, x):
             return oo
         return _oscillation_order(f, x)
-    from sympy_extras.functions.elementary.exponential import Log
+    from sympy_extras.functions.elementary.exponential import Exp, Log
     exponents: list[Expr] = []
     for term in Add.make_args(leading):
         found_ = monomial(term, x) if term.has(x) else None
@@ -633,8 +633,14 @@ def _order_at_infinity(f: Expr, x: Symbol) -> Optional[Expr]:
         if mono is None:
             # an asymptotic expansion with oscillating factors (besselj(0, 1/y) is
             # sqrt(2*y/pi)*(cos(1/y - pi/4) + O(y)) since the series round; it raised PoleError before, as
-            # sin(1/y) does, and the order of besselj(0, x) - 1 was lost): the oscillation as a whole
-            return _oscillation_order(f, x)
+            # sin(1/y) does, and the order of besselj(0, x) - 1 was lost): the oscillation as a whole, or the
+            # exponential decay which the route of the PoleError tries too (besselk(0, 1/y) and airyai(1/y)
+            # have expansions with a factor exp(-c/y): their order was not found, known bugs batch 39)
+            oscillation = _oscillation_order(f, x)
+            if oscillation is None and any(isinstance(node, Exp) and node.has(y) and node.exp.is_extended_negative
+                                           is True for node in rest.atoms(Exp)) and _decays_fast(f, x):
+                return oo
+            return oscillation
         exponents.append(mono[1])
     if not exponents:
         return None

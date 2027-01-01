@@ -420,10 +420,10 @@ def _create_lookup_table(table: Table) -> None:
     # t - b > 0 is t/b < 1 (Heaviside(1 - 2*x)*besselj(0, x) and Heaviside(1 - c*x) for a number c had no form)
     add(heaviside(t - b) * (t - b)**(a - 1), [], [a], [0], [], t / b, gamma(a) * abs_(b)**(a - 1),
         and_(lt(b, 0), lt(p, 0)))
-    add(heaviside(z - (b / p)**(1 / q)) * (t - b)**(a - 1), [a], [], [], [0], t / b, gamma(a) * b**(a - 1),
-        gt(b, 0))
-    add(heaviside((b / p)**(1 / q) - z) * (b - t)**(a - 1), [], [a], [0], [], t / b, gamma(a) * b**(a - 1),
-        gt(b, 0))
+    # not SymPy's: its entries Heaviside(z - (b/p)**(1/q))*(t - b)**(a - 1) and Heaviside((b/p)**(1/q) - z)*(b -
+    # t)**(a - 1) are left out, which the matcher of the core never binds (the wilds of the step are fixed by the
+    # other factor only; known bugs batch 39, from sympy/sympy#32178 MI7, where SymPy matches them for a negative q
+    # and is wrong there): Heaviside(x - 2)*(3*x**2 - 12)**(a - 1) comes from the Mellin transform
     add((b + t)**(-a), [1 - a], [], [0], [], t / b, b**(-a) / gamma(a), hint=not_nonpositive_integer)
     add(abs_(b - t)**(-a), [1 - a], [(1 - a) / 2], [0], [(1 - a) / 2], t / b,
         2 * sin(pi * a / 2) * gamma(1 - a) * abs_(b)**(-a), and_(lt(re(a), 1), gt(p * b, 0)))
@@ -4427,4 +4427,73 @@ def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[Condition
     if found is None:
         return None
     value, cond = found
-    return _expr(value.subs(tp, t)), to_boolean(cond.subs(tp, t))
+    return _powers_distributed(_expr(value.subs(tp, t)), t), to_boolean(cond.subs(tp, t))
+
+
+def _linear_base(b: Expr, t: Symbol) -> bool:
+    """Whether ``b`` is ``t`` or a polynomial of degree one in ``t``."""
+    return b == t or (isinstance(b, Add) and b.has(t) and b.is_polynomial(t) is True
+                      and expand(b.diff(t)).has(t) is False)
+
+
+def _power_in(term: Expr, base: Expr) -> int:
+    """The integer exponent of ``base`` as a factor of ``term`` (``0``
+    when it is none)."""
+    total = 0
+    for g in Mul.make_args(term):
+        if g == base:
+            total += 1
+        elif isinstance(g, Pow) and g.base == base and isinstance(g.exp, Integer):
+            total += g.exp.p
+    return total
+
+
+def _powers_distributed(e: Expr, t: Symbol) -> Expr:
+    """``e`` with each integer power ``(t - c)**n`` in a product with a sum
+    multiplied into that sum when this cancels powers of ``t - c``: for a
+    positive ``n`` when a term of the sum has a negative power of it, for a
+    negative ``n`` when every term of the sum, its products distributed,
+    has ``(t - c)**(-n)`` as a factor. ``t**2*(cos(t)/t + sin(t)/t**2)`` is
+    ``t*cos(t) + sin(t)``, ``(t**2*sin(t) + t)/t`` is ``t*sin(t) + 1``,
+    defined at ``t = 0`` (known bugs, batch 39: the inverse Laplace
+    transform of ``1/(s**2 + s + 1)**2`` was ``2*t*(-3*cos(sqrt(3)*t/2) +
+    2*sqrt(3)*sin(sqrt(3)*t/2)/t)*exp(-t/2)*Heaviside(t)/9``, nan at ``t =
+    0``, where the transform is ``0``). A quotient which is ``0/0`` at
+    ``t = c`` otherwise (``sin(t)/t``) stays."""
+    def spread(node: Mul) -> Optional[Expr]:
+        factors = [_expr(g) for g in node.args]
+        for k, power in enumerate(factors):
+            base, n = (power.base, power.exp) if isinstance(power, Pow) else (power, S.One)
+            if not (isinstance(n, Integer) and n.p != 0 and _linear_base(base, t)):
+                continue
+            for j, summand in enumerate(factors):
+                if j == k or not isinstance(summand, Add):
+                    continue
+                terms = [_expr(term) for term in summand.args]
+                if n.p > 0 and not any(_power_in(term, base) < 0 for term in terms):
+                    continue
+                if n.p < 0:
+                    terms = [_expr(term) for term in Add.make_args(expand_mul(summand))]
+                    if not all(_power_in(term, base) >= -n.p for term in terms):
+                        continue
+                rest = [g for i, g in enumerate(factors) if i not in (j, k)]
+                return mul(add(*[mul(power, term) for term in terms]), *rest)
+        return None
+
+    for _ in range(_MAX_SPREAD):
+        if not e.has(t):
+            return e
+        rule: dict[Basic, Basic] = {}
+        for node in preorder_traversal(e):
+            if isinstance(node, Mul) and node not in rule:
+                found = spread(node)
+                if found is not None:
+                    rule[node] = found
+        if not rule:
+            return e
+        e = _expr(e._xreplace_evaluated(rule))
+    return e
+
+
+#: the most rounds of :func:`_powers_distributed`
+_MAX_SPREAD: Final = 8

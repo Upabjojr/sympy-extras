@@ -53,6 +53,9 @@ function (see AGENTS.md).
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
 | [Proved divergence verdicts](#proved-divergence-verdicts) | the integral unevaluated, no divergence result (decided 2027-01-01) | the proof from `integral_divergence` |
 | [Principal values](#principal-values) | never taken by default: an integral with infinities of both signs at a pole, or at the two ends of the line, stays unevaluated (decided 2027-01-01) | `cauchy_principal_value`, `principal_value=True` |
+| [Proved divergence verdicts](#proved-divergence-verdicts) | the integral unevaluated, the proof from `integral_divergence` (decision pending) | an explicit divergence result (proposed) |
+| [Principal values](#principal-values-a-decision-still-to-be-made) | not taken by default: an integral with infinities of both signs at a pole, or at the two ends of the line, stays unevaluated (decision still open) | `cauchy_principal_value`, `principal_value=True` |
+| [Hadamard's finite part](#hadamards-finite-part) | the powers and logarithms of the excision dropped; `None` for an exponential or an oscillation which does not vanish | none |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
 | [Conjugate roots in the logarithms of rational integrals](#conjugate-roots-in-the-logarithms-of-rational-integrals) | paired by their values for arguments of degree two or more; arctangents where the parts of the roots have a form without `I`, complex logarithms otherwise | the definite integral |
 | [Complex integrands over a real range](#complex-integrands-over-a-real-range) | principal branches at every point of the range; divergent ones refused; parameters refused | none |
@@ -177,6 +180,7 @@ function (see AGENTS.md).
 | [The numerical check of oscillating integrands](#the-numerical-check-of-oscillating-integrands) | the period of the asymptotically linear argument of `sin` or `cos` | none |
 | [Integrals of series of exponentials](#integrals-of-series-of-exponentials) | Abel sums where the termwise series diverges; sufficient conditions; `lerchphi` for a symbolic exponent | none |
 | [Inverse Laplace transforms of growing exponentials](#inverse-laplace-transforms-of-growing-exponentials) | no inverse; a condition `c >= 0` for `exp(-c*x)` | none |
+| [Inverse Laplace transforms at the origin](#inverse-laplace-transforms-at-the-origin) | the powers of `t - c` multiplied into the sums whose terms they cancel; a `sin(t)/t` stays (`nan` at the point) | `limit` at the point |
 | [The inverse Mellin transform at a jump](#the-inverse-mellin-transform-at-a-jump) | the mean of the one-sided limits | none |
 | [The normalisation of the sine, cosine and Hankel transforms](#the-normalisation-of-the-sine-cosine-and-hankel-transforms) | SymPy's, symmetric | multiply by the factor |
 | [The sign of the variable of the sine, cosine and Hankel transforms](#the-sign-of-the-variable-of-the-sine-cosine-and-hankel-transforms) | a symbol without assumptions is taken positive; a negative or real one gets the parity of the kernel | declare the symbol positive |
@@ -2167,6 +2171,35 @@ diverges for `re(v) <= 0`).
    a user who adds two such integrals or changes the variable
    non-linearly. Mathematica's `PrincipalValue` is also `False` by default.
 
+### Hadamard's finite part
+
+`definite_integral(..., finite_part=True)` (and
+`sympy_extras.integrals.antiderivative.finite_part_integral`) drops, at each
+singularity inside the range, the terms of the expansion of the symmetric
+excision `F(c + epsilon) - F(c - epsilon)` in negative powers of `epsilon`
+and in `log(epsilon)`, and keeps its constant term. A term with another
+dependence on `epsilon` is no such divergence: a bounded oscillation times a
+positive power of `epsilon` tends to `0` and is dropped (the asymptotic
+expansions of the Bessel and Airy functions at infinity,
+`besselj(1, 1/epsilon)`), and any other term makes the finite part
+undefined, `None`: an exponential which grows (`airybi(1/epsilon)`, the
+integral of the derivative of `airybi(1/x)` over `(-1, 1)`, which gave
+`airybi(1) - airybi(-1)` before known bugs batch 39) or an oscillation
+which does not vanish (`sin(1/epsilon)`). Hadamard's definition covers the
+algebraic-logarithmic divergences only.
+
+```python
+>>> from sympy_extras.core import Derivative, Symbol
+>>> from sympy_extras.functions import airybi, besselj
+>>> from sympy_extras.integrals.antiderivative import finite_part_integral
+>>> fx = Symbol('x')
+>>> finite_part_integral(1/fx**2, fx, Integer(-1), Integer(1))
+ConditionalValue(-2)
+>>> finite_part_integral(Derivative(airybi(1/fx), fx).doit(), fx, Integer(-1), Integer(1)) is None
+True
+
+```
+
 ### Divergent integrals over regions
 
 `integrate_by_ranges` follows the same rule cell by cell: an integrand which
@@ -2521,7 +2554,14 @@ derivative of a known function is evaluated first,
 convention (half of it diverges): `transform` returns `None` rather than
 the `u/2 - DiracDelta(0)` of the antiderivative at the end (LT16). The
 tables, which start at `0-`, give `1`, `1/2` and `s`; move the end to get
-those.
+those. `definite_integral` does the same (known bugs, batch 39): the
+derivatives of known functions are evaluated before the methods
+(`Derivative(Heaviside(t - 1), t)` over `(0, 2)` is `1`; its branches `0`
+and `1` put inside the derivative gave `0`), and a value with a
+`DiracDelta` left at an end of the range, infinite there, is refused: the
+integral stays unevaluated. At an infinite end a delta function of a
+polynomial is `0` (beyond its last zero), so the Laplace integral of
+`DiracDelta(t - 1, 1)` is `u*exp(-u)`.
 
 ```python
 >>> from sympy_extras.core import Derivative, Symbol
@@ -2532,6 +2572,14 @@ those.
 (1/2, exp(-u))
 >>> transform(DiracDelta(t, 1), t, u) is None
 True
+>>> definite_integral(Derivative(heaviside(t - 1), t), (t, 0, 2))
+1
+>>> definite_integral(DiracDelta(t, 1)*exp(-u*t), (t, 0, oo))
+Integral(exp(-t*u)*DiracDelta(t, 1), (t, 0, oo))
+>>> definite_integral(DiracDelta(t, 1)*exp(-u*t), (t, -1, oo))
+u
+>>> definite_integral(DiracDelta(t - 1, 1)*exp(-u*t), (t, 0, oo))
+u*exp(-u)
 
 ```
 
@@ -5022,6 +5070,31 @@ is inverted as a function of `exp(-t)` only when it vanishes for `t < 0`.
 True
 >>> meijerint_inversion(exp(-d*x)/x, x, t)
 (Heaviside(-d + t), d >= 0)
+
+```
+
+### Inverse Laplace transforms at the origin
+
+The G-functions of `meijerint_inversion` expand to forms like `t**2*(cos(t)/t
++ sin(t)/t**2)`, `nan` at `t = 0` although the function is continuous there.
+An integer power of `t - c` (the origin or the shift of an `exp(-c*x)`) is
+multiplied into a sum in the same product when this cancels powers of `t -
+c`: a positive one when a term of the sum has a negative power, a negative
+one when every term, its products distributed, has the power as a factor
+(known bugs, batch 39: the inverse of `1/(x**2 + x + 1)**2` was `2*t*(-3*cos(..)
++ 2*sqrt(3)*sin(..)/t)*exp(-t/2)*Heaviside(t)/9`). A quotient which is `0/0`
+at the point whatever the form (`sin(t)/t`, the inverse of `atan(1/x)`;
+Bessel functions over powers of `t`) stays: its value at that single point,
+which the transform does not see, is its `limit`.
+
+```python
+>>> from sympy_extras.functions import atan
+>>> meijerint_inversion(1/(x**2 + x + 1)**2, x, t)[0].subs(t, 0)
+0
+>>> meijerint_inversion(1/(x*(x**2 + 1)**2), x, t)
+(2*(-t*sin(t)/4 - cos(t)/2 + 1/2)*Heaviside(t), True)
+>>> meijerint_inversion(atan(1/x), x, t)
+(sin(t)*Heaviside(t)/t, True)
 
 ```
 

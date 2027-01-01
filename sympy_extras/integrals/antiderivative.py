@@ -87,6 +87,7 @@ from sympy_extras.assumptions.solve import solve
 from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic, NonRealComparison
+from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Application, count_ops, expand
@@ -94,6 +95,7 @@ from sympy_extras.core.limits import Limit
 from sympy_extras.core.logic import And, Boolean, Or, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Rational, nan, oo, pi, zoo
+from sympy_extras.core.order import Order
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ne, Relational
 from sympy_extras.core.singleton import S
@@ -1573,17 +1575,73 @@ def principal_value_integral(f: Expr, x: Symbol, a: ExprLike, b: ExprLike,
     return _regularized(f, x, a, b, assumptions, step, jump)
 
 
+def _bounded_in(factor: Expr, epsilon: Symbol) -> bool:
+    """Whether ``factor`` stays bounded as ``epsilon -> 0+``: a sine or a
+    cosine of a real argument, an exponential of ``I`` times one."""
+    if isinstance(factor, Pow) and isinstance(factor.exp, Integer) and factor.exp.p > 0:
+        return _bounded_in(factor.base, epsilon)
+    if isinstance(factor, (Sin, Cos)):
+        return factor.args[0].is_extended_real is True
+    if isinstance(factor, Exp):
+        argument = factor.args[0]
+        return isinstance(argument, Expr) and (argument / I).is_extended_real is True
+    return False
+
+
+def _epsilon_order(term: Expr, epsilon: Symbol) -> Optional[tuple[bool, bool]]:
+    """For a term ``c*epsilon**p*log(epsilon)**k*B`` with ``B`` a product of
+    bounded oscillations (:func:`_bounded_in`): whether ``p`` is positive
+    (the term tends to 0, whatever ``k`` and ``B``) and whether ``B`` is
+    there; ``None`` for another term."""
+    power: Expr = S.Zero
+    oscillating = False
+    for factor in Mul.make_args(term):
+        if factor == epsilon:
+            power = power + 1
+        elif isinstance(factor, Pow) and factor.base == epsilon and not factor.exp.has(epsilon):
+            power = power + factor.exp
+        elif isinstance(factor, Log) and factor.args[0] == epsilon:
+            continue
+        elif isinstance(factor, Pow) and isinstance(factor.base, Log) and factor.base.args[0] == epsilon \
+                and isinstance(factor.exp, Integer):
+            continue
+        elif factor.has(epsilon):
+            if not _bounded_in(factor, epsilon):
+                return None
+            oscillating = True
+    return power.is_extended_real is True and power.is_extended_positive is True, oscillating
+
+
 def _finite_part(jump: Expr, epsilon: Symbol) -> Optional[Expr]:
     """The constant term of the expansion of ``jump`` at ``epsilon = 0``,
     the terms in negative powers of ``epsilon`` and in ``log(epsilon)``
-    dropped (Hadamard's finite part)."""
-    expansion = attempt(lambda: jump.series(epsilon, 0, 1).removeO(), settings.timeout, native=True)
+    dropped (Hadamard's finite part); ``None`` when the expansion has
+    another term in ``epsilon``, but a bounded oscillation times a
+    positive power of ``epsilon``, which tends to 0. The asymptotic
+    expansions of the Bessel, Airy and Kelvin functions at infinity have
+    such factors (``besselj(1, 1/epsilon)`` is ``sqrt(2*epsilon/pi)*cos(1/epsilon
+    - 3*pi/4) + ...``), and exponentials which grow: ``airybi(1/epsilon)``
+    has no finite part (known bugs, batch 39: the finite part of the
+    integral of the derivative of ``airybi(1/x)`` over ``(-1, 1)`` was
+    ``airybi(1) - airybi(-1)``, the exponential dropped as a term in
+    ``epsilon``)."""
+    try:
+        expansion = attempt(lambda: jump.series(epsilon, 0, 1).removeO(), settings.timeout, native=True)
+    except PoleError:
+        # (cos(1/epsilon): no expansion)
+        return None
     if expansion is None:
         return None
     constant: Expr = S.Zero
     for term in Add.make_args(expansion.expand()):
         if not term.has(epsilon):
             constant = constant + term
+            continue
+        # (the remainders of the factors of the expansion come out as terms: O(epsilon**(3/2)*exp(I/epsilon)))
+        order = _epsilon_order(term.expr if isinstance(term, Order) else term, epsilon)
+        if order is None or ((order[1] or isinstance(term, Order)) and not order[0]):
+            # another term in epsilon, or an oscillation which does not tend to 0
+            return None
     if constant.has(nan, zoo, oo, -oo):
         return None
     return constant
