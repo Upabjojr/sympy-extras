@@ -578,6 +578,7 @@ class DifferentialExtension:
     level: int
     ts: Iterator[Symbol]
     dummy: bool
+    power_branches: list[Symbol]
     _elements: dict[int, RationalFunction]
 
     def __init__(self, f: Expr, x: Symbol, handle_first: str = 'log', dummy: bool = False,
@@ -760,6 +761,7 @@ class DifferentialExtension:
         DE.hyperbolic_args = set()
         DE.dummy = False
         DE.ts = _numbered_symbols('t')
+        DE.power_branches = []
         DE._elements = {}
         DE.fa = fa if fa is not None else TowerPoly.zero(DE.T[-1])
         DE.fd = fd if fd is not None else TowerPoly.one(DE.T[-1])
@@ -1119,8 +1121,23 @@ class DifferentialExtension:
             lbase = log(a.base)
             logs.append(lbase)
             new = mul(a.exp, lbase)
-            self.newf = _xrep(self.newf, {i: new})
-            self.backsubs.append((new, i))
+            if _exact_log_of_power(a.exp):
+                self.newf = _xrep(self.newf, {i: new})
+                self.backsubs.append((new, i))
+                continue
+            # log(a**b) == b*log(a) + 2*pi*I*k with k an integer which is
+            # locally constant (sympy/sympy#32193 RR4: the rewrite without
+            # it was wrong for negative x in log(x)*log(x**(3/2))): an opaque
+            # constant in its place, restored exactly on backsubstitution
+            # (through the functions of x, as in _log_part), where the
+            # products in which it occurs are expanded
+            # (substitute_back) so that the answer is written in log(a**b)
+            branch = unique_dummy('log_power_branch')
+            concrete = list(zip(reversed(self.T), reversed([f(self.x) for f in self.Tfuncs])))
+            difference = _subs(_subs(add(i, mul(Integer(-1), new)), concrete), self.backsubs)
+            self.backsubs.append((branch, difference))
+            self.power_branches.append(branch)
+            self.newf = _xrep(self.newf, {i: add(new, branch)})
 
         # remove any duplicates
         logs = sorted(set(logs), key=default_sort_key)
@@ -1593,6 +1610,8 @@ class DifferentialExtension:
         # For various things that we change to make things work that we need to
         # change back when we are done.
         self.backsubs = []
+        # the branch constants log(a**b) - b*log(a) among them (_rewrite_logs)
+        self.power_branches = []
         self.Tfuncs = []
         self.newf = self.f
         self._elements = {}
@@ -1741,6 +1760,13 @@ class DifferentialExtension:
         self.d = self.D[self.level]
         self.case = self.cases[self.level]
 
+    def set_level(self, level: int) -> None:
+        """Move to the level ``level`` (between -1 and ``-len(self.T)``)."""
+        while self.level < level:
+            self.increment_level()
+        while self.level > level:
+            self.decrement_level()
+
     def derivation_of(self, i: int) -> RationalFunction:
         """The derivative of ``T[i]`` as an element of the field."""
         found = self._elements.get(i)
@@ -1753,6 +1779,54 @@ class DifferentialExtension:
         """The pairs ``(T[i], Tfuncs[i - 1](x))`` from the top of the tower
         down."""
         return list(zip(reversed(self.T), reversed([f(self.x) for f in self.Tfuncs])))
+
+    def substitute_back(self, e: Expr) -> Expr:
+        """``e`` with the substitutions ``backsubs`` made in sequence; the
+        terms with a branch constant ``log(a**b) - b*log(a)`` of
+        :meth:`_rewrite_logs` have their products expanded, when that makes
+        the expression shorter, so that the ``b*log(a)`` of its value
+        cancels against the other terms and the answer is written in the
+        logarithm of the integrand:
+
+        >>> from sympy_extras.core import symbols, Rational
+        >>> from sympy_extras.functions import log
+        >>> from sympy_extras.integrals.risch.risch import risch_integrate
+        >>> x = symbols('x')
+        >>> risch_integrate(log(x**Rational(3, 2))**2, x)
+        x*log(x**(3/2))**2 - 3*x*log(x**(3/2)) + 9*x/2
+        """
+        for old, new in self.backsubs:
+            plain = _subs(e, [(old, new)])
+            if old in self.power_branches and e.has(old):
+                terms = [_expr(a) for a in e.args] if isinstance(e, Add) else [e]
+                expanded = add(*[_expand_products(_subs(term, [(old, new)])) if term.has(old) else term
+                                 for term in terms])
+                e = expanded if _ops(expanded) <= _ops(plain) else plain
+            else:
+                e = plain
+        return e
+
+
+def _exact_log_of_power(b: Expr) -> bool:
+    """Whether ``log(a**b) == b*log(a)`` for every ``a`` where both sides
+    are defined: for a rational ``b`` with ``-1 < b <= 1`` (``a**b`` is
+    ``exp(b*log(a))`` and ``b*arg(a)`` stays in ``(-pi, pi]``), not for
+    ``log(x**(3/2))`` at ``x == -1``."""
+    return isinstance(b, Rational) and -1 < Fraction(b.p, b.q) <= 1
+
+
+def _expand_products(e: Expr) -> Expr:
+    """``e`` with its products and positive integer powers of sums
+    distributed, without entering the arguments of functions."""
+    if isinstance(e, Add):
+        return add(*[_expand_products(_expr(a)) for a in e.args])
+    if isinstance(e, Mul):
+        return expand(mul(*[_expand_products(_expr(a)) for a in e.args]), deep=False, power_base=False,
+                      power_exp=False, log=False)
+    if isinstance(e, Pow) and isinstance(e.exp, Integer) and e.exp.p > 1:
+        return expand(pow(_expand_products(e.base), e.exp), deep=False, power_base=False, power_exp=False,
+                      log=False)
+    return e
 
 
 def _symbol(e: Expr) -> Symbol:
@@ -3743,6 +3817,18 @@ def risch_integrate(f: Expr, x: Symbol, extension: Optional[DifferentialExtensio
     that the outer extension is exponential when possible, because more of the
     exponential case has been implemented.
 
+    ``extension``, a :class:`DifferentialExtension` of ``f`` built by the
+    caller, is used instead of a new one and left at the level it had (the
+    integration walks down its levels; SymPy leaves it at the lowest one).
+
+    A logarithm of a power, ``log(a**b)``, is ``b*log(a) + c`` in the
+    tower with ``c`` a constant which is locally constant
+    (``2*pi*I`` times an integer), restored exactly in the answer, except
+    for a rational ``-1 < b <= 1`` where ``log(a**b) == b*log(a)``
+    (``docs/conventions.md``, "The logarithm of a power in the Risch
+    algorithm"): the verdict "nonelementary" is then the one for the
+    regions where ``c != 0``.
+
     :func:`risch_integrate_separate` returns the elementary and the
     nonelementary parts apart.
 
@@ -3836,7 +3922,17 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
     >>> risch_integrate_separate((2*log(x)**2 - log(x) - x**2)/(log(x)**3 - x**2*log(x)), x)
     (-log(-x + log(x))/2 + log(x + log(x))/2, Integral(1/log(x), x))
     """
-    if extension is None and settings.assume_schanuel:
+    if extension is not None:
+        # the integration walks down the levels of the tower: the caller's
+        # extension is left at its level, so that it can be used again
+        # (sympy/sympy#32193 RR14: SymPy leaves it at the bottom, and a
+        # second call fails)
+        level = extension.level
+        try:
+            return _risch_integrate_separate(f, x, extension, handle_first, rewrite_complex, conds)
+        finally:
+            extension.set_level(level)
+    if settings.assume_schanuel:
         # the antiderivatives found with Schanuel's conjecture are checked
         # by differentiation (constants.py): only the verdicts
         # "nonelementary" depend on it
@@ -4242,7 +4338,7 @@ def _tower_answer(f: Expr, x: Symbol, DE: DifferentialExtension, result: Expr, i
         # the generators left by parametric.py (the integral of the
         # direction of an unlabeled monomial is the monomial itself)
         result = _subs(result, DE.backsubstitutions())
-    result = DE.restore_hyperbolic(DE.restore_sincos(_subs(result, DE.backsubs),
+    result = DE.restore_hyperbolic(DE.restore_sincos(DE.substitute_back(result),
         drop_constants=True), drop_constants=True)
     rest: Expr = add(*kept) if kept else _ZERO
     if isinstance(i, NonElementaryIntegral):
@@ -4259,4 +4355,4 @@ def _tower_answer(f: Expr, x: Symbol, DE: DifferentialExtension, result: Expr, i
         # wrote it
         return (result, NonElementaryIntegral(f, x))
     return (result, NonElementaryIntegral(DE.restore_hyperbolic(DE.restore_sincos(
-        _subs(rest, DE.backsubs))), x))
+        DE.substitute_back(rest))), x))
