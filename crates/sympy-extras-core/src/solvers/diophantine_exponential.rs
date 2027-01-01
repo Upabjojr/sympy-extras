@@ -11,8 +11,11 @@
 //!   2**y = 1`, `2**x + 2**y = 2**z`. The S-unit equation is solved by
 //!   [`power_sum_solutions`]: families along the directions in which every term
 //!   scales alike, Pillai's equation by Baker's method, equal valuations at the
-//!   primes shared by every term, and otherwise congruences which bound one
-//!   exponent (Bertók and Hajdu);
+//!   primes shared by every term, two cancelling pairs (`2**x + 3**y = 2**z +
+//!   3**w`: the family `x = z`, `y = w` and the points which valuations and
+//!   Baker's method bound,
+//!   [`cancelling_pair_solutions`](crate::solvers::exponential_diophantine::cancelling_pair_solutions)),
+//!   and otherwise congruences which bound one exponent (Bertók and Hajdu);
 //! * **one unknown** in exponents and polynomials: `2**n = n**2`, by the
 //!   dominance of the largest base ([`exponential_polynomial_roots`]);
 //! * **a polynomial equal to a power**, `P(y) = r*b**x`:
@@ -51,7 +54,9 @@
 //!     V) = W`, each factor
 //!     a signed divisor of the coefficient times powers of the primes of
 //!     `W`, and their difference `2 V` is a three-term S-unit equation
-//!     (`power_sum_solutions`);
+//!     (`power_sum_solutions`), in which a prime which divides no base of
+//!     `V` divides one of the factors only (`2**x*3**y*5**z + 1 = w**2`:
+//!     sixteen equations in three unknowns rather than one in six);
 //!     the exponents below the threshold are fixed one at a time;
 //!   - higher degrees: the sieve must exclude every class of large
 //!     exponents;
@@ -59,7 +64,12 @@
 //! * **a definite binary quadratic form equal to a power**, `Q(x, z) =
 //!   r*b**y` (`x**2 + z**2 = 2**y`): when `p**2 | Q` forces `p | x, z`
 //!   at every prime `p` of `b`, the solutions are `b**t` times those of
-//!   the two least exponents (families);
+//!   the two least exponents (families); when `b` has one prime `p` which
+//!   splits, to the first power, and `Q` is the norm form of a ring of
+//!   integers with unique factorisation (`x**2 + z**2 = 5**y`: `x + z*I =
+//!   unit*(1 + 2*I)**t_0*(1 - 2*I)**t_1`), the families of the
+//!   factorisations of `x + z*omega`, written with powers of complex
+//!   quadratic integers whose values are integers;
 //! * **a split binary quadratic form equal to a power** of a prime power:
 //!   `z**2 - x**2 = 2**y`: the linear factors are divisors of the power, that
 //!   is powers of the prime, and the integrality conditions are periodic in the
@@ -84,6 +94,11 @@
 //!   parameter `n1, n2, ...`, as in `diophantine`;
 //! * `NotImplementedError` for the equations of other shapes and when the
 //!   congruences do not bound the exponents, never an incomplete answer;
+//! * the families of a norm form at a split prime are written with powers of
+//!   the quadratic integers, `((1 - 2*I)**t_0*(1 + 2*I)**t_1 + (1 -
+//!   2*I)**t_1*(1 + 2*I)**t_0)/2` for `x**2 + y**2 = 5**n`, integers for every
+//!   value of the parameters (as the families of a Pell equation are written
+//!   with `sqrt(2)`);
 //! * a point which one of the families contains is not listed (every
 //!   solution in one member of the answer where possible).
 //!
@@ -121,7 +136,7 @@ use crate::solvers::diophantine_quadratic::Tuples;
 use crate::solvers::exponential_diophantine::{
     arithmetic_as_not_implemented, ceil_div, evaluate_at, exponent_of, exponential_polynomial_roots,
     integer_linear_solution, integer_roots, order_of, power_sum_solutions, ramanujan_nagell, rat_power, valuation,
-    Bounds, ExponentialTerm, PowerTerm, RationalPowerTerm,
+    Bounds, ExponentFamily, ExponentialTerm, Exponents, PowerTerm, RationalPowerTerm,
 };
 
 type R = PolyResult<Basic>;
@@ -1880,6 +1895,79 @@ fn solves(p: &[Int], power_terms: &[PowerTerm], y: &Int, n: &[i64]) -> PolyResul
     Ok(integer_value(p, y) == power_sum_value(power_terms, n)?)
 }
 
+/// The cases of the exponents `e_p` and `g_p` of `Y - V` and `Y + V` (the unknowns
+/// `len(in_v) + i` and `len(in_v) + len(primes) + i` of [`factored_class`], separate
+/// case): a prime `p` which divides no base of `V = u prod b_k**m_k` divides both
+/// factors at most to the power `v_p(2 u)` (it divides their difference `2 V`), so
+/// that `e_p = k` or `g_p = k` for some `k <= v_p(2 u)`. Each case fixes one unknown
+/// at each such prime: the S-unit equations have fewer unknowns (`2**x*3**y*5**z + 1
+/// = w**2` is sixteen equations in three unknowns and not one in six)
+/// (`_coprime_cases`).
+pub fn coprime_cases(primes: &[Int], u: &Int, v_bases: &[Int], in_v: &[usize]) -> Vec<BTreeMap<usize, i64>> {
+    let (nv, count) = (in_v.len(), primes.len());
+    let mut choices: Vec<Vec<(usize, i64)>> = Vec::new();
+    for (i, p) in primes.iter().enumerate() {
+        if in_v.iter().any(|k| mod_floor(&v_bases[*k], p).is_zero()) {
+            continue;
+        }
+        let top: i64 = valuation(&(int(2) * u), p);
+        let of = |place: usize| (0..=top).map(move |k| (place, k));
+        choices.push(of(nv + i).chain(of(nv + count + i)).collect());
+    }
+    cartesian(&choices)
+        .into_iter()
+        .map(|choice| choice.into_iter().collect())
+        .collect()
+}
+
+/// [`power_sum_solutions`] for unknowns `>= 0` with the unknowns of `fixed` set to
+/// their values (removed from the equation, put back in the solutions)
+/// (`_fixed_power_sum_solutions`).
+fn fixed_power_sum_solutions(
+    terms: &[RationalPowerTerm],
+    count: usize,
+    fixed: &BTreeMap<usize, i64>,
+) -> PolyResult<(BTreeSet<Exponents>, Vec<ExponentFamily>)> {
+    let keep: Vec<usize> = (0..count).filter(|k| !fixed.contains_key(k)).collect();
+    let reduced: Vec<RationalPowerTerm> = terms
+        .iter()
+        .map(|(c, bases)| {
+            let coefficient: Rat = fixed
+                .iter()
+                .fold(c.clone(), |c, (k, value)| c * rat_power(&bases[*k], *value));
+            (coefficient, keep.iter().map(|k| bases[*k].clone()).collect())
+        })
+        .collect();
+    let full = |vector: &[i64], filled: bool| -> Exponents {
+        let mut values: Exponents = vec![0; count];
+        if filled {
+            for (k, value) in fixed {
+                values[*k] = *value;
+            }
+        }
+        for (k, v) in keep.iter().zip(vector) {
+            values[*k] = *v;
+        }
+        values
+    };
+    if keep.is_empty() {
+        let total: Rat = reduced.iter().fold(Rat::ZERO, |total, (c, _)| total + c);
+        let points: BTreeSet<Exponents> = total.is_zero().then(|| full(&[], true)).into_iter().collect();
+        return Ok((points, Vec::new()));
+    }
+    let (points, lines) = power_sum_solutions(&reduced, &vec![(Some(0), None); keep.len()])?;
+    Ok((
+        points.iter().map(|point| full(point, true)).collect(),
+        lines
+            .iter()
+            .map(|(offset, directions, flag)| {
+                let directions: Vec<Exponents> = directions.iter().map(|w| full(w, false)).collect();
+                (full(offset, true), directions, *flag)
+            })
+            .collect(),
+    ))
+}
+
 /// The solutions `(y, n)` with `n = parity` modulo 2 of `Y**2 = V**2 + W`, the
 /// term `V**2 = u**2 prod_k b_k**(2 m_k)` a square in the class (`n_k = 2*m_k +
 /// parity_k`): `(Y - V)*(Y + V) = W`. With `S` the primes of the bases of `W`
@@ -1889,10 +1977,12 @@ fn solves(p: &[Int], power_terms: &[PowerTerm], y: &Int, n: &[i64]) -> PolyResul
 /// [`power_sum_solutions`]. When `V` and `W` have no exponent in common, `Y + V
 /// = sigma*(+-r/delta)*prod p**g_p` with `g_p` independent of `e_p` (the
 /// exponents of `W` are recovered from `e_p + g_p`), so that the congruences
-/// see that `Y - V` and `Y + V` have no large common factor; otherwise the
-/// unknowns are the `m_k` and the `e_p`. A half-line of solutions of the S-unit
-/// equation (bases of one prime, `y**2 = 2**x + 2**z`) is a family in
-/// `parameter >= 0` when `y = ±Y`. The pairs `(y, n)` (`_factored_class`).
+/// see that `Y - V` and `Y + V` have no large common factor, and at a prime which
+/// divides no base of `V` one of `e_p`, `g_p` is at most `v_p(2 u)`
+/// ([`coprime_cases`]); otherwise the unknowns are the `m_k` and the `e_p`. A
+/// half-line of solutions of the S-unit equation (bases of one prime, `y**2 =
+/// 2**x + 2**z`) is a family in `parameter >= 0` when `y = ±Y`. The pairs `(y,
+/// n)` (`_factored_class`).
 fn factored_class(problem: &SquareProblem, parity: &[i64]) -> PolyResult<Pairs> {
     let SquareProblem {
         p, power_terms, square, ..
@@ -1979,7 +2069,18 @@ fn factored_class(problem: &SquareProblem, parity: &[i64]) -> PolyResult<Pairs> 
                 ]
             };
             let count: usize = if separate { nv + 2 * e_count } else { d + e_count };
-            let (points, lines) = power_sum_solutions(&terms, &vec![(Some(0), None); count])?;
+            let cases: Vec<BTreeMap<usize, i64>> = if separate {
+                coprime_cases(primes, u, &shape.v_bases, &shape.in_v)
+            } else {
+                vec![BTreeMap::new()]
+            };
+            let mut points: BTreeSet<Exponents> = BTreeSet::new();
+            let mut lines: BTreeSet<ExponentFamily> = BTreeSet::new();
+            for fixed in &cases {
+                let (found_points, found_lines) = fixed_power_sum_solutions(&terms, count, fixed)?;
+                points.extend(found_points);
+                lines.extend(found_lines);
+            }
             for (offset, directions, nonnegative) in &lines {
                 let [direction] = directions.as_slice() else {
                     return Err(infinitely_many());
@@ -2813,7 +2914,12 @@ fn representations([a, b, c]: &[Int; 3], n: &Int) -> PolyResult<Vec<(Int, Int)>>
         if &root * &root != square {
             continue;
         }
-        for root in BTreeSet::from([root.clone(), -root]) {
+        // the positive root first, as the Python: the first element of a norm is taken for a prime
+        let mut roots: Vec<Int> = vec![root.clone()];
+        if !root.is_zero() {
+            roots.push(-root);
+        }
+        for root in roots {
             let (x, remainder) = div_mod_floor(&(root - b * &y), &double);
             if remainder.is_zero() {
                 found.push((x, y.clone()));
@@ -2823,6 +2929,221 @@ fn representations([a, b, c]: &[Int; 3], n: &Int) -> PolyResult<Vec<(Int, Int)>>
     Ok(found)
 }
 
+/// The discriminants of the imaginary quadratic fields of class number one
+/// (Heegner, Baker, Stark): their rings of integers have unique factorisation
+/// (`_CLASS_NUMBER_ONE`).
+const CLASS_NUMBER_ONE: [i64; 9] = [-3, -4, -7, -8, -11, -19, -43, -67, -163];
+
+/// An element `x + y*omega` of `Z[omega]` (`_QuadraticInteger`).
+type QuadraticInteger = (Int, Int);
+
+/// The ring `Z[omega]`, `omega**2 = b*omega - c`, whose norm `N(x + y*omega) =
+/// x**2 + b*x*y + c*y**2` is the principal form of discriminant `b**2 - 4*c`;
+/// `sign = -1` when the given form is `x**2 - x*y + c*y**2` (`y` of the form is
+/// `-y` here) (`_QuadraticOrder`).
+struct QuadraticOrder {
+    b: Int,
+    c: Int,
+    sign: i64,
+}
+
+impl QuadraticOrder {
+    fn discriminant(&self) -> Int {
+        &self.b * &self.b - int(4) * &self.c
+    }
+
+    fn product(&self, (x1, y1): &QuadraticInteger, (x2, y2): &QuadraticInteger) -> QuadraticInteger {
+        (
+            x1 * x2 - &self.c * y1 * y2,
+            x1 * y2 + x2 * y1 + &self.b * y1 * y2,
+        )
+    }
+
+    fn power(&self, u: &QuadraticInteger, k: i64) -> QuadraticInteger {
+        (0..k).fold((Int::ONE, Int::ZERO), |result, _| self.product(&result, u))
+    }
+
+    fn conjugate(&self, (x, y): &QuadraticInteger) -> QuadraticInteger {
+        (x + &self.b * y, -y)
+    }
+
+    /// The elements of norm `n`, units included.
+    fn elements(&self, n: &Int) -> PolyResult<Vec<QuadraticInteger>> {
+        representations(&[Int::ONE, self.b.clone(), self.c.clone()], n)
+    }
+
+    fn omega(&self) -> R {
+        let root = |n: Int| -> R {
+            let root: Basic = pow(&Basic::integer(n), &Basic::rational(Int::ONE, int(2))?)?;
+            mul(&[Basic::imaginary_unit(), root])
+        };
+        if self.b.is_zero() {
+            return root(self.c.clone());
+        }
+        mul(&[
+            Basic::rational(Int::ONE, int(2))?,
+            add(&[num(1), root(int(4) * &self.c - Int::ONE)?])?,
+        ])
+    }
+
+    fn expr(&self, (x, y): &QuadraticInteger) -> R {
+        add(&[
+            Basic::integer(x.clone()),
+            mul(&[Basic::integer(y.clone()), self.omega()?])?,
+        ])
+    }
+}
+
+/// The ring of integers of which the primitive positive definite form `a*x**2 +
+/// b*x*y + c*y**2` is the norm form, when it is `x**2 + x*y + c*y**2` or `x**2 +
+/// c*y**2` (or `x**2 - x*y + c*y**2`) and the field has class number one; `None`
+/// otherwise (`_class_number_one_order`).
+fn class_number_one_order([a, b, c]: &[Int; 3]) -> Option<QuadraticOrder> {
+    if !a.is_one() || abs(b) > Int::ONE {
+        return None;
+    }
+    let order = QuadraticOrder {
+        b: abs(b),
+        c: c.clone(),
+        sign: if is_negative(b) { -1 } else { 1 },
+    };
+    let discriminant: Int = order.discriminant();
+    CLASS_NUMBER_ONE
+        .iter()
+        .any(|d| int(*d) == discriminant)
+        .then_some(order)
+}
+
+/// The prime `p` of `base` which splits in `field` when it is the only one, to
+/// the first power, and the inert primes of `base` have even exponents; `None`
+/// otherwise (`_split_shape`).
+fn split_shape(field: &QuadraticOrder, base: &Int) -> PolyResult<Option<Int>> {
+    let discriminant: Int = field.discriminant();
+    let mut split: Vec<Int> = Vec::new();
+    for (q, e) in factorint(base, None) {
+        if mod_floor(&discriminant, &q).is_zero() {
+            continue;
+        }
+        if !field.elements(&q)?.is_empty() {
+            if e != 1 {
+                return Ok(None);
+            }
+            split.push(q);
+        } else if e % 2 != 0 {
+            return Ok(None);
+        }
+    }
+    Ok(if split.len() == 1 { split.pop() } else { None })
+}
+
+/// The families `(x, y, n)` of `Q(x, y) = r0*base**n`, `n >= 0`, `Q` the norm form
+/// of `field` (unique factorisation) and `base` of the shape of [`split_shape`]
+/// with the split prime `p = pi*conj(pi)`. `alpha = x + y*omega` has the norm
+/// `r0*base**n`; its exponents at a ramified prime `theta` and at an inert `q` are
+/// fixed by `n`, at `pi` and `conj(pi)` they are `a + b = n + v_p(r0)`, and the rest
+/// is an element `g` of norm `r`, the part of `r0` prime to `base` (finitely many).
+/// With `mu` the product of `theta**v_theta(base)` and `q**(v_q(base)/2)`, `Gamma`
+/// that of `theta**v_theta(r0)` and `q**(v_q(r0)/2)`, and `rho = v_p(r0)`: `alpha =
+/// g*Gamma*pi**rho*(pi*mu)**t_0*(conj(pi)*mu)**t_1` (`n = t_0 + t_1`), and for `a = j
+/// < rho` `alpha = g*Gamma*pi**j*conj(pi)**(rho - j)*(conj(pi)*mu)**t_1` (`n =
+/// t_1`). Then `y = (alpha - conj(alpha))/(omega - conj(omega))` and `x = alpha -
+/// y*omega` (`_factorisation_families`).
+fn factorisation_families(
+    field: &QuadraticOrder,
+    r0: &Int,
+    base: &Int,
+    unknowns: &[Basic],
+) -> PolyResult<Vec<[Basic; 3]>> {
+    let Some(p) = split_shape(field, base)? else {
+        return Ok(Vec::new());
+    };
+    if *r0 <= Int::ZERO {
+        return Ok(Vec::new());
+    }
+    let first_element = |n: &Int| -> PolyResult<QuadraticInteger> {
+        let mut found: Vec<QuadraticInteger> = field.elements(n)?;
+        if found.is_empty() {
+            return Err(arithmetic_error(format!("no element of norm {}", n)));
+        }
+        Ok(found.swap_remove(0))
+    };
+    let discriminant: Int = field.discriminant();
+    let pi: QuadraticInteger = first_element(&p)?;
+    let pi_bar: QuadraticInteger = field.conjugate(&pi);
+    let rho: i64 = valuation(r0, &p);
+    let mut rest: Int = div_floor(r0, &int_power(&p, rho)?);
+    let mut mu: QuadraticInteger = (Int::ONE, Int::ZERO);
+    let mut gamma: QuadraticInteger = (Int::ONE, Int::ZERO);
+    for (q, e) in factorint(base, None) {
+        if q == p {
+            continue;
+        }
+        let e: i64 = e as i64;
+        let v: i64 = valuation(r0, &q);
+        rest = div_floor(&rest, &int_power(&q, v)?);
+        if mod_floor(&discriminant, &q).is_zero() {
+            let theta: QuadraticInteger = first_element(&q)?;
+            mu = field.product(&mu, &field.power(&theta, e));
+            gamma = field.product(&gamma, &field.power(&theta, v));
+        } else {
+            if v % 2 != 0 {
+                return Ok(Vec::new());
+            }
+            mu = field.product(&mu, &(int_power(&q, e / 2)?, Int::ZERO));
+            gamma = field.product(&gamma, &(int_power(&q, v / 2)?, Int::ZERO));
+        }
+    }
+    let s: Basic = parameter("t_0", unknowns, true);
+    let t: Basic = parameter("t_1", unknowns, true);
+    let (first, second) = (field.product(&pi, &mu), field.product(&pi_bar, &mu));
+    let mut shapes: Vec<(QuadraticInteger, Vec<(QuadraticInteger, Basic)>, Basic)> = Vec::new();
+    for g in field.elements(&rest)? {
+        crate::timeout::check()?;
+        let start: QuadraticInteger = field.product(&g, &gamma);
+        shapes.push((
+            field.product(&start, &field.power(&pi, rho)),
+            vec![(first.clone(), s.clone()), (second.clone(), t.clone())],
+            add(&[s.clone(), t.clone()])?,
+        ));
+        for j in 0..rho {
+            let constant: QuadraticInteger = field.product(
+                &start,
+                &field.product(&field.power(&pi, j), &field.power(&pi_bar, rho - j)),
+            );
+            shapes.push((constant, vec![(second.clone(), t.clone())], t.clone()));
+        }
+    }
+    let omega: Basic = field.omega()?;
+    let omega_bar: Basic = field.expr(&field.conjugate(&(Int::ZERO, Int::ONE)))?;
+    let root: Basic = pow(
+        &add(&[omega.clone(), mul(&[num(-1), omega_bar.clone()])?])?,
+        &num(-1),
+    )?;
+    let mut result: Vec<[Basic; 3]> = Vec::new();
+    for (constant, factors, n) in shapes {
+        let mut of_alpha: Vec<Basic> = vec![field.expr(&constant)?];
+        let mut of_conjugate: Vec<Basic> = vec![field.expr(&field.conjugate(&constant))?];
+        for (f, exponent) in &factors {
+            of_alpha.push(pow(&field.expr(f)?, exponent)?);
+            of_conjugate.push(pow(&field.expr(&field.conjugate(f))?, exponent)?);
+        }
+        let (alpha, alpha_bar) = (mul(&of_alpha)?, mul(&of_conjugate)?);
+        let y: Basic = expand_default(&mul(&[
+            root.clone(),
+            add(&[alpha.clone(), mul(&[num(-1), alpha_bar.clone()])?])?,
+        ])?)?;
+        let x: Basic = expand_default(&mul(&[
+            root.clone(),
+            add(&[
+                mul(&[alpha_bar, omega.clone()])?,
+                mul(&[num(-1), alpha, omega_bar.clone()])?,
+            ])?,
+        ])?)?;
+        result.push([x, expand_default(&mul(&[num(field.sign), y])?)?, n]);
+    }
+    Ok(result)
+}
+
 /// `Q(x1, x2) = r*B**n` for a positive or negative definite binary quadratic
 /// form `Q` and an integer `B >= 2` (`x**2 + y**2 = 2**n`). When `p**2 | Q(x1,
 /// x2)` forces `p | x1, x2` at every prime `p` of `B` ([`descends`]: the primes
@@ -2830,8 +3151,13 @@ fn representations([a, b, c]: &[Int; 3], n: &Int) -> PolyResult<Vec<(Int, Int)>>
 /// is `B` times one with `n - 2`: the solutions are the families `B**t*(x0,
 /// y0)`, `n = n0 + 2 t`, over the finitely many representations `Q(x0, y0) = r
 /// B**n0` with `n0` the two least exponents, and the points of the negative `n`
-/// for which `r B**n` is an integer. `NotImplemented` when a prime splits (`x**2
-/// + y**2 = 5**n` has more and more solutions) (`_definite_form_and_power`).
+/// for which `r B**n` is an integer. When a prime splits (`x**2 + y**2 = 5**n` has
+/// more and more solutions) and `Q` is the norm form of the ring of integers of an
+/// imaginary quadratic field of class number one (`x**2 + y**2`, `x**2 + 2*y**2`,
+/// `x**2 + x*y + y**2`, ...), unique factorisation gives the families `x + y*omega =
+/// g*(pi*mu)**t_0*(conj(pi)*mu)**t_1` ([`factorisation_families`]) for one split
+/// prime to the first power; `NotImplementedError` for the other split cases
+/// (`_definite_form_and_power`).
 fn definite_form_and_power(
     form: &[Rat; 3],
     r: &Rat,
@@ -2854,16 +3180,16 @@ fn definite_form_and_power(
     }
     let form: [Int; 3] = integral.map(|v| div_floor(&v, &content));
     let rho: Rat = r * rat_from_parts(scale, content);
-    for p in factorint(&base, None).keys() {
-        let descent: bool = match i64::try_from(p) {
-            Ok(p) if p <= DESCENT_PRIME => descends(&form, p),
-            _ => false,
-        };
-        if !descent {
-            return Err(not_implemented(
-                "a definite form equal to a power of a prime which splits",
-            ));
-        }
+    let descent: bool = factorint(&base, None).keys().all(|p| match i64::try_from(p) {
+        Ok(p) if p <= DESCENT_PRIME => descends(&form, p),
+        _ => false,
+    });
+    let mut field: Option<QuadraticOrder> = None;
+    if !descent {
+        let splits = || not_implemented("a definite form equal to a power of a prime which splits");
+        let order: QuadraticOrder = class_number_one_order(&form).ok_or_else(splits)?;
+        split_shape(&order, &base)?.ok_or_else(splits)?;
+        field = Some(order);
     }
     let mut solutions: Solutions = Solutions::new();
     if factorint(&denom(&rho), None)
@@ -2903,6 +3229,13 @@ fn definite_form_and_power(
         }
         for n in first..=high {
             points(n, &mut solutions)?;
+        }
+        return Ok(solutions);
+    }
+    if let Some(field) = &field {
+        let first: i64 = start.max(low.unwrap_or(start));
+        for [v1, v2, n] in factorisation_families(field, &numer(&value(first)), &base, unknowns)? {
+            solutions.insert(places.solution(&v1, &v2, &add(&[num(first), n])?)?);
         }
         return Ok(solutions);
     }
@@ -3093,5 +3426,28 @@ mod tests {
         let squares: Vec<bool> = polynomial_values(&[1, 0, 0].map(int), 8);
         let values: Vec<usize> = (0..8).filter(|v| squares[*v]).collect();
         assert_eq!(values, vec![0, 1, 4]);
+    }
+
+    /// `z**2 - 1` with the primes 2, 3, 5: 2 divides both factors at most once, 3 and
+    /// 5 one of them only.
+    #[test]
+    fn cases_of_coprime_factors() {
+        let primes: Vec<Int> = [2, 3, 5].map(int).to_vec();
+        assert_eq!(
+            coprime_cases(&primes, &int(1), &[1, 1, 1].map(int), &[]).len(),
+            16
+        );
+    }
+
+    /// `5 = (1 + 2*I)*(1 - 2*I)` splits in `Z[I]`, `65` has two primes which split
+    /// and `25` a square; `x**2 + 3*y**2` is the norm form of no maximal order.
+    #[test]
+    fn split_primes() {
+        let gauss: QuadraticOrder = class_number_one_order(&[1, 0, 1].map(int)).unwrap();
+        for (base, prime) in [(5, Some(5)), (10, Some(5)), (45, Some(5)), (15, None), (65, None), (25, None)] {
+            assert_eq!(split_shape(&gauss, &int(base)).unwrap(), prime.map(int), "{}", base);
+        }
+        assert!(class_number_one_order(&[1, 0, 3].map(int)).is_none());
+        assert_eq!(class_number_one_order(&[1, -1, 1].map(int)).unwrap().sign, -1);
     }
 }
