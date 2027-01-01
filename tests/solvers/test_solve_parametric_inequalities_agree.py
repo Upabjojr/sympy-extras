@@ -258,6 +258,7 @@ def test_a_root_beside_two_functions_of_the_parameter() -> None:
     for value in (Rational(-2), Rational(0), Rational(1, 9), Rational(1, 2), Rational(1), Rational(5), Rational(40)):
         first, second = rc.subs(found, {a: value}), expected.subs(a, value)
         for point in [Rational(i, 4) for i in range(-24, 9)]:
+            assert isinstance(second, Set)
             assert str(rc.logic_call('contains', [point, first])) == str(second.contains(point)), (value, point)
 
 
