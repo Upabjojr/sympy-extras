@@ -39,9 +39,9 @@
 //!   solutions, hence the same integer ones), which is `[1]` when there is no
 //!   solution and has an equation in the last unknown alone when the solutions are
 //!   finitely many over the complex numbers;
-//! * an equation which `diophantine` solves completely (every type but the general
-//!   Pythagorean one, whose family covers the solutions only up to a rational
-//!   factor): each family of its solutions is substituted in the other equations
+//! * an equation which `diophantine` solves completely (the quadratics in three or
+//!   more unknowns, the general Pythagorean equation included, by
+//!   `diophantine_quadratic`): each family of its solutions is substituted in the other equations
 //!   and inequalities, which are then solved for its parameters. A family which is
 //!   not polynomial in its parameters (the powers of a unit of a Pell equation) can
 //!   only end the reduction.
@@ -128,6 +128,7 @@ use crate::sets::sets::{contains_node, empty_set, interval_parts, is_set, point_
 use crate::settings::settings;
 use crate::solvers::diophantine as dio;
 use crate::solvers::diophantine::{integer_of, integer_symbol, name_of, Exponents, Solution, Solutions};
+use crate::solvers::diophantine_quadratic::handles_quadratic;
 use crate::solvers::exponential_diophantine::next_choice;
 use crate::solvers::integers::{hermite_normal_form_with_transform, IntMatrix};
 use crate::timeout::attempt_within;
@@ -695,7 +696,7 @@ fn hermite_solution(a: &IntMatrix, b: &[Basic], parameters: &[Basic]) -> PolyRes
 // the solutions of one equation by diophantine
 
 /// The types whose solvers are complete (`complete` of `_diophantine_families`).
-const COMPLETE: [dio::Kind; 9] = [
+const COMPLETE: [dio::Kind; 10] = [
     dio::LINEAR,
     dio::UNIVARIATE,
     dio::BINARY_QUADRATIC,
@@ -705,6 +706,7 @@ const COMPLETE: [dio::Kind; 9] = [
     dio::GENERAL_SUM_OF_EVEN_POWERS,
     dio::CUBIC_THUE,
     dio::BINARY_FORM,
+    dio::GENERAL_PYTHAGOREAN,
 ];
 
 /// `DiophantineEquation(e, unknowns)`, `None` on `TypeError` and `ValueError`.
@@ -717,9 +719,11 @@ fn analysed(e: &Basic, unknowns: &[Basic]) -> PolyResult<Option<dio::Diophantine
 }
 
 /// All the integer solutions of `e = 0` by the solvers of
-/// [`crate::solvers::diophantine`], for each factor; `None` when a factor is of a
-/// type whose solver is not complete (the general Pythagorean equation) or has no
-/// solver (`_diophantine_families`).
+/// [`crate::solvers::diophantine`], for each factor; `None` when a factor has no
+/// solver whose answer is complete. The quadratics in three or more unknowns, the
+/// general Pythagorean equation included, are solved completely by
+/// [`crate::solvers::diophantine_quadratic`] (or refused with `NotImplemented`)
+/// (`_diophantine_families`).
 fn diophantine_families(
     e: &Basic,
     unknowns: &[Basic],
@@ -752,15 +756,15 @@ fn diophantine_families(
         let Some(equation) = analysed(f, &own)? else {
             return Ok(None);
         };
-        let Some(kind) = equation.kind.filter(|k| COMPLETE.contains(k)) else {
+        if !equation.kind.is_some_and(|k| COMPLETE.contains(&k)) && !handles_quadratic(&equation) {
             return Ok(None);
-        };
+        }
         let mut solutions: Solutions = match dio::solve(&equation, &param) {
             Ok(solutions) => solutions,
             Err(e) if is_not_implemented(&e) => return Ok(None),
             Err(e) => return Err(e),
         };
-        if kind == dio::GENERAL_SUM_OF_SQUARES || kind == dio::GENERAL_SUM_OF_EVEN_POWERS {
+        if [Some(dio::GENERAL_SUM_OF_SQUARES), Some(dio::GENERAL_SUM_OF_EVEN_POWERS)].contains(&equation.kind) {
             // the solvers give the representations in increasing nonnegative values
             let mut signed: Solutions = Solutions::new();
             for s in &solutions {
@@ -1698,16 +1702,82 @@ fn is_generated(name: &str) -> bool {
         .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// The families without repetitions, the points first, sorted (`_deduplicated`).
-fn deduplicated(families: Vec<IntegerFamily>) -> Vec<IntegerFamily> {
+/// Values of the parameters of a family at which it is the point: for one parameter
+/// the integer roots of a coordinate minus its value, for several the zero values and
+/// a small box; `None` when none is found (which proves nothing)
+/// (`_parameter_values`).
+fn parameter_values(family: &IntegerFamily, point: &[Basic]) -> PolyResult<Option<Vec<Int>>> {
+    let lowest: Vec<i64> = family
+        .parameters
+        .iter()
+        .map(|p| if is_nonnegative(p) { 0 } else { -2 })
+        .collect();
+    let mut trials: Vec<Vec<Int>> = Vec::new();
+    if let [t] = family.parameters.as_slice() {
+        for (value, target) in family.values.iter().zip(point) {
+            let difference: Basic = expand_default(&add(&[value.clone(), mul(&[Basic::int(-1), target.clone()])?])?)?;
+            if !difference.has(t) {
+                continue;
+            }
+            let roots: BTreeSet<Int> = match integer_roots(&difference, t) {
+                Ok(roots) => roots,
+                Err(PolyError::Polys(..)) => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            let low: Int = Int::from(lowest[0]);
+            trials = roots.into_iter().filter(|r| *r >= low).map(|r| vec![r]).collect();
+            break;
+        }
+    } else {
+        // the product of the ranges, the last one fastest
+        trials.push(Vec::new());
+        for lo in &lowest {
+            trials = trials
+                .iter()
+                .flat_map(|head| {
+                    (*lo..3).map(move |v| {
+                        let mut values: Vec<Int> = head.clone();
+                        values.push(Int::from(v));
+                        values
+                    })
+                })
+                .collect();
+        }
+    }
+    for values in trials {
+        crate::timeout::check()?;
+        if family.at(&values)? == point {
+            return Ok(Some(values));
+        }
+    }
+    Ok(None)
+}
+
+/// The families without repetitions, the points first (sorted); a point which lies on
+/// an exact family with parameters is dropped (every solution in one family where
+/// possible: `(0, 0, 0)` beside `(t, t, t)`) (`_deduplicated`).
+fn deduplicated(families: Vec<IntegerFamily>) -> PolyResult<Vec<IntegerFamily>> {
     let mut seen: HashSet<IntegerFamily> = HashSet::new();
-    let (mut points, others): (Vec<IntegerFamily>, Vec<IntegerFamily>) = families
+    let (points, others): (Vec<IntegerFamily>, Vec<IntegerFamily>) = families
         .into_iter()
         .filter(|f| seen.insert(f.clone()))
         .partition(|f| f.is_point() && f.exact);
-    points.sort_by_cached_key(|f| f.values.iter().map(sort_key).collect::<Vec<SortKey>>());
-    points.extend(others);
-    points
+    let mut result: Vec<IntegerFamily> = Vec::new();
+    for f in points {
+        let mut covered: bool = false;
+        for g in others.iter().filter(|g| g.exact && !g.is_point()) {
+            if parameter_values(g, &f.values)?.is_some() {
+                covered = true;
+                break;
+            }
+        }
+        if !covered {
+            result.push(f);
+        }
+    }
+    result.sort_by_cached_key(|f| f.values.iter().map(sort_key).collect::<Vec<SortKey>>());
+    result.extend(others);
+    Ok(result)
 }
 
 /// The reduction of the system, within the time limit of the settings; `None` when it
@@ -1748,7 +1818,7 @@ pub fn diophantine_system(equations: &[Basic], symbols: Option<&[Basic]>) -> Pol
             shown(equations)
         )));
     };
-    Ok(deduplicated(renamed(&found, &taken)?))
+    deduplicated(renamed(&found, &taken)?)
 }
 
 /// The integer points, sorted, of a bounded set given by polynomial equations and

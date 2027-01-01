@@ -256,6 +256,13 @@ pub(crate) fn call(args: &[Basic]) -> PyResult<Basic> {
         }
         // the curves
         "mordell" => pairs(&dc::mordell(&a.int(0)?).map_err(e)?),
+        // the integer points (s, w) of w**2 = A*s**4 + B*s**2 + C
+        "even_quartic_points" => optional(
+            dc::even_quartic_points(&a.int(0)?, &a.int(1)?, &a.int(2)?)
+                .map_err(e)?
+                .as_ref()
+                .map(pairs),
+        ),
         "superelliptic" => pairs(&dc::superelliptic(a.at(0)?, a.at(1)?, a.size(2)?).map_err(e)?),
         "diop_curve" => solutions(dc::diop_curve(a.at(0)?, a.symbols(1).as_deref(), a.given(2)).map_err(e)?),
         "reduced_cubic_forms" => tuple(
@@ -273,6 +280,17 @@ pub(crate) fn call(args: &[Basic]) -> PyResult<Basic> {
         "thue_coefficients" => {
             let mut prepared = th::ThueEquation::new(&a.ints(0)?, &a.int(1)?, 64).map_err(e)?;
             pairs(&prepared.solve().map_err(e)?)
+        }
+        // the simple roots of a monic polynomial modulo a prime: coefficients, q
+        "thue_roots_mod" => {
+            let q: u64 = a.size(1)? as u64;
+            tuple(
+                th::roots_mod(&a.ints(0)?, q)
+                    .map_err(e)?
+                    .into_iter()
+                    .map(|r| integer(&Int::from(r)))
+                    .collect(),
+            )
         }
         _ => return Err(invalid("no such function of the Diophantine equations")),
     })

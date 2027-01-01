@@ -904,7 +904,7 @@ thread_local! {
 
 /// The multiplicative order of `a` modulo `p**e` (`p` does not divide `a`)
 /// (`_order_of`).
-fn order_of(a: u64, p: u64, e: u64) -> u64 {
+pub(crate) fn order_of(a: u64, p: u64, e: u64) -> u64 {
     let key: (u64, u64, u64) = (a, p, e);
     if let Some(found) = ORDERS.with(|o| o.borrow().get(&key).copied()) {
         return found;
@@ -978,7 +978,7 @@ fn exponents_of(values: &[Int]) -> PolyResult<Exponents> {
 /// A particular integer solution of `A m = b` and a basis of the integer
 /// solutions of `A m = 0` (by the Hermite normal form), or `None` when there
 /// is no integer solution (`_integer_linear_solution`).
-fn integer_linear_solution(a: &[Vec<i64>], b: &[i64]) -> PolyResult<Option<(Exponents, Vec<Exponents>)>> {
+pub(crate) fn integer_linear_solution(a: &[Vec<i64>], b: &[i64]) -> PolyResult<Option<(Exponents, Vec<Exponents>)>> {
     let n: usize = a.first().map_or(0, |row| row.len());
     let matrix: IntMatrix = a
         .iter()
