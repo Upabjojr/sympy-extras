@@ -739,7 +739,10 @@ def piecewise_intervals(pw: Piecewise, sym: Symbol,
                         err_on_Eq: bool = False) -> tuple[bool, Union[str, list[IntervalPiece]]]:
     """The intervals of ``sym`` on which the pieces apply: ``(True, [(lower,
     upper, expr, index), ...])``, or ``(False, reason)`` when a condition
-    cannot be written with intervals of ``sym``.
+    cannot be written with intervals of ``sym``. The isolated points where
+    a relation holds (``Eq(x, 0)``, the solution of ``Abs(x) <= 0``) are
+    dropped, which does not change an integral; with ``err_on_Eq`` they
+    make it fail, as an equation among the conditions does.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.functions.elementary.piecewise import piecewise, piecewise_intervals
@@ -747,6 +750,7 @@ def piecewise_intervals(pw: Piecewise, sym: Symbol,
     >>> piecewise_intervals(piecewise((1, x < 0), (x, x < 2), (2, True)), x)
     (True, [(-oo, 0, 1, 0), (-oo, 2, x, 1), (-oo, oo, 2, 2)])
     """
+    from sympy_extras.core.basic import preorder_traversal
     from sympy_extras.core.logic import false as false_, true as true_
     from sympy_extras.core.numbers import NegativeInfinity, oo
     from sympy_extras.core.relational import Eq, Ne
@@ -764,6 +768,12 @@ def piecewise_intervals(pw: Piecewise, sym: Symbol,
             rv = solve_inequality(r, sym)
         except NotImplementedError:
             return False, 'Unable to solve relational %s for %s.' % (r, sym)
+        if err_on_Eq and any(isinstance(a, Eq) for a in preorder_traversal(rv)):
+            # the isolated points where a relation holds (Abs(x) <= 0 at
+            # x = 0, (x - 3)*(x - 1)**2 >= 0 at x = 1) are no intervals:
+            # dropped, as for an integral, they were lost by simplify
+            # (sympy/sympy#32180 SI2)
+            return False, 'encountered Eq condition: %s' % rv
         if isinstance(rv, Relational):
             if rv.lhs != sym or sym in rv.rhs.free_symbols:
                 return False, 'Unable to solve relational %s for %s.' % (r, sym)
@@ -809,6 +819,8 @@ def piecewise_intervals(pw: Piecewise, sym: Symbol,
         if isinstance(cond, And):
             cond = _distribute_or_over_and(cond)
         if isinstance(cond, Or):
+            if err_on_Eq and any(isinstance(o, Eq) for o in cond.args):
+                return False, 'encountered Eq condition: %s' % cond
             expr_cond.extend((i, expr, to_boolean(o)) for o in cond.args if not isinstance(o, Eq))
         elif cond is not false_:
             expr_cond.append((i, expr, cond))
@@ -896,10 +908,7 @@ def piecewise_simplify_arguments(pw: Piecewise, doit: bool = True) -> Expr:
     """The pieces simplified: for one variable, the conditions rewritten as
     disjoint intervals of it (``nan`` where no piece applies); otherwise
     each condition simplified; the expressions simplified."""
-    from sympy_extras.core.logic import true as true_
-    from sympy_extras.core.numbers import Infinity, NegativeInfinity
     from sympy_extras.core.relational import Eq
-    from sympy_extras.sets import EmptySet, Reals, Set, finite_set, interval, union
     from sympy_extras.simplify.simplify import simplify
     first = pw.args[0].cond.free_symbols
     new_args: Optional[list[tuple[Expr, Boolean]]] = None
@@ -907,76 +916,16 @@ def piecewise_simplify_arguments(pw: Piecewise, doit: bool = True) -> Expr:
         x = next(iter(first))
         assert isinstance(x, Symbol)
         ok, abe = piecewise_intervals(pw, x, err_on_Eq=True)
-
-        def include(c: Boolean, a: Expr) -> bool:
-            try:
-                return c.subs(x, a) is true_
-            except TypeError:
-                return False
-
-        def member(s: Set, a: Expr) -> bool:
-            # SymPy's `a in covered`: a TypeError when it is not decided
-            c = s.contains(a)
-            if c is true_:
-                return True
-            if c is false:
-                return False
-            raise TypeError('did not evaluate to a bool: %r' % (c,))
-
         if ok:
             assert isinstance(abe, list)
-            new_args = []
-            covered: Set = EmptySet
-            for a, b, e, i in abe:
-                c = pw.args[i].cond
-                incl_a = include(c, a)
-                incl_b = include(c, b)
-                iv = interval(a, b, not incl_a, not incl_b)
-                cset = iv - covered
-                if cset is EmptySet:
-                    continue
-                try:
-                    a = cset.inf
-                except NotImplementedError:
-                    pass
-                else:
-                    incl_a = include(c, a)
-                if incl_a and incl_b:
-                    if a.is_infinite and b.is_infinite:
-                        c = true_
-                    elif b.is_infinite:
-                        c = (x > a) if member(covered, a) else (x >= a)
-                    elif a.is_infinite:
-                        c = x <= b
-                    elif member(covered, a):
-                        c = and_(a < x, x <= b)
-                    else:
-                        c = and_(a <= x, x <= b)
-                elif incl_a:
-                    if a.is_infinite:
-                        c = x < b
-                    elif member(covered, a):
-                        c = and_(a < x, x < b)
-                    else:
-                        c = and_(a <= x, x < b)
-                elif incl_b:
-                    if b.is_infinite:
-                        c = x > a
-                    else:
-                        c = and_(a < x, x <= b)
-                else:
-                    if member(covered, a):
-                        c = x < b
-                    else:
-                        c = and_(a < x, x < b)
-                covered = union(covered, iv)
-                if isinstance(a, NegativeInfinity) and incl_a:
-                    covered = union(covered, finite_set(NegativeInfinity()))
-                if isinstance(b, Infinity) and incl_b:
-                    covered = union(covered, finite_set(b))
-                new_args.append((e, c))
-            if Reals.is_subset(covered) is not True:
-                new_args.append((nan, true_))
+            try:
+                new_args = _interval_arguments(pw, x, abe)
+            except _UndecidedMembership:
+                # a bound of a later condition may be another symbol (2 < y
+                # for Max(2, y) in the intervals of x > 2): the conditions
+                # are then simplified one by one, where SymPy raises
+                # TypeError (sympy/sympy#32180 SI11)
+                new_args = None
     if new_args is None:
         new_args = [(p.expr, _simplify_condition(p.cond)) for p in pw.args]
     final: list[PairLike] = []
@@ -984,6 +933,89 @@ def piecewise_simplify_arguments(pw: Piecewise, doit: bool = True) -> Expr:
         newe = simplify(e, doit=False)
         final.append((newe if newe != e else e, c))
     return piecewise(*final)
+
+
+class _UndecidedMembership(Exception):
+    """A membership of an endpoint which the sets do not decide."""
+
+
+# PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:piecewise_simplify_arguments (the intervals)
+def _interval_arguments(pw: Piecewise, x: Symbol, abe: list[IntervalPiece]) -> list[tuple[Expr, Boolean]]:
+    """The pieces of :func:`piecewise_simplify_arguments` on the disjoint
+    intervals of ``x`` from ``abe`` (:func:`piecewise_intervals`);
+    ``_UndecidedMembership`` when an endpoint cannot be placed."""
+    from sympy_extras.core.logic import true as true_
+    from sympy_extras.core.numbers import Infinity, NegativeInfinity
+    from sympy_extras.sets import EmptySet, Reals, Set, finite_set, interval, union
+
+    def include(c: Boolean, a: Expr) -> bool:
+        try:
+            return c.subs(x, a) is true_
+        except TypeError:
+            return False
+
+    def member(s: Set, a: Expr) -> bool:
+        # SymPy's `a in covered`, which raises a TypeError when it is not decided
+        c = s.contains(a)
+        if c is true_:
+            return True
+        if c is false:
+            return False
+        raise _UndecidedMembership(c)
+
+    new_args: list[tuple[Expr, Boolean]] = []
+    covered: Set = EmptySet
+    for a, b, e, i in abe:
+        c = pw.args[i].cond
+        incl_a = include(c, a)
+        incl_b = include(c, b)
+        iv = interval(a, b, not incl_a, not incl_b)
+        cset = iv - covered
+        if cset is EmptySet:
+            continue
+        try:
+            a = cset.inf
+        except NotImplementedError:
+            pass
+        else:
+            incl_a = include(c, a)
+        if incl_a and incl_b:
+            if a.is_infinite and b.is_infinite:
+                c = true_
+            elif b.is_infinite:
+                c = (x > a) if member(covered, a) else (x >= a)
+            elif a.is_infinite:
+                c = x <= b
+            elif member(covered, a):
+                c = and_(a < x, x <= b)
+            else:
+                c = and_(a <= x, x <= b)
+        elif incl_a:
+            if a.is_infinite:
+                c = x < b
+            elif member(covered, a):
+                c = and_(a < x, x < b)
+            else:
+                c = and_(a <= x, x < b)
+        elif incl_b:
+            if b.is_infinite:
+                c = x > a
+            else:
+                c = and_(a < x, x <= b)
+        else:
+            if member(covered, a):
+                c = x < b
+            else:
+                c = and_(a < x, x < b)
+        covered = union(covered, iv)
+        if isinstance(a, NegativeInfinity) and incl_a:
+            covered = union(covered, finite_set(NegativeInfinity()))
+        if isinstance(b, Infinity) and incl_b:
+            covered = union(covered, finite_set(b))
+        new_args.append((e, c))
+    if Reals.is_subset(covered) is not True:
+        new_args.append((nan, true_))
+    return new_args
 
 
 def _diff_wrt(e: Expr) -> bool:

@@ -252,6 +252,11 @@ function (see AGENTS.md).
 | [Complex exponents in `powdenest(force=True)`](#complex-exponents-in-powdenestforcetrue) | `(b**e1)**e2` denested only for an inner exponent real once the symbols are positive: `sqrt(x**I)` stays | none |
 | [Order terms in `collect`](#order-terms-in-collect) | distributed into the coefficients only when free of the symbols of the patterns; else a term of its own (key `1`) | none |
 | [Square roots of products and of symbols in `sqrtdenest`](#square-roots-of-products-and-of-symbols-in-sqrtdenest) | `b*sqrt(u)*sqrt(v)` read with the signs of `u`, `v`; the root left when they or the signs of the numerical formula are unknown | declare the signs |
+| [`nsimplify` of floats of more than 15 digits](#nsimplify-of-floats-of-more-than-15-digits) | the least precise float sets the tolerance (`1.00000000000000000001` of 30 digits is not 1) | `tolerance=1e-15` |
+| [Relations with an infinite coefficient](#relations-with-an-infinite-coefficient) | no term moves across; `Eq(oo*x, 1)` is `False` | none |
+| [A substitution which leaves the reals, in `And`](#a-substitution-which-leaves-the-reals-in-the-simplification-of-and) | the relation is kept | none |
+| [Conditions of a `Piecewise` which hold at isolated points](#the-conditions-of-a-piecewise-which-hold-at-isolated-points) | simplified one by one, not as intervals | none |
+| [`simplify(..., doit=False)` and derivatives](#simplify-doitfalse-and-derivatives) | derivatives and `Subs` stay (not those with a bound variable around them) | `doit=True` |
 
 ## Undefined points
 
@@ -9326,5 +9331,110 @@ some values of the symbols, is obtained by declaring their signs.
 (sqrt(r - sqrt(r**2 - 4)), -sqrt(2)*sqrt(p - 2)/2 + sqrt(2)*sqrt(p + 2)/2)
 >>> sqrtdenest(sqrt(p + I*sqrt(4 - p**2)))
 sqrt(p + I*sqrt(4 - p**2))
+
+```
+
+## Simplification (SymPy #32180, group C)
+
+### `nsimplify` of floats of more than 15 digits
+
+The least precise float of the input sets the tolerance, as the docstring
+of SymPy's `nsimplify` says: a float of 30 digits is read to 30 digits,
+also in the base-10 conversion of `rational=True`. SymPy caps the default
+tolerance at `1e-15`, so that its `nsimplify` of `1.00000000000000000001`
+of 30 digits is `1`, and of `0.33333333333333333333` is `1/3`
+(sympy/sympy#32180 SI7). A float which is `1/3` or `sqrt(2)` to all its
+digits is still recognised. To get SymPy's answer, pass `tolerance=1e-15`.
+
+```python
+>>> from sympy_extras.core import Float
+>>> from sympy_extras.simplify.simplify import nsimplify
+>>> nsimplify(Float('1.00000000000000000001', 30)), nsimplify(Float('0.333333333333333333333333333333', 30))
+(100000000000000000001/100000000000000000000, 1/3)
+>>> nsimplify(Float('1.00000000000000000001', 30), tolerance=1e-15)
+1
+
+```
+
+A number with an infinite part (`oo*I`, `1 + oo*I`, `oo + I`) keeps it,
+with its floats made rational, as `oo` and `-oo` are kept (SymPy returns
+`zoo`, which has no direction: SI8).
+
+### Relations with an infinite coefficient
+
+`simplify` moves no term of a relation across it when a side contains
+`oo`, `-oo`, `zoo` or `nan`: the coefficient `oo` of `oo*x` belongs to the
+term, and `oo*x - oo` is `nan` or `-oo`, never 0, where `Eq(oo*x, oo)`
+holds for every `x > 0` (SymPy gives `False`: SI4). An equation between a
+side which is never finite (an infinity, a product with an infinite
+number, a sum with such a term) and a finite one is decided: `Eq(oo*x, 1)`
+is `False` (`oo*x` is `oo`, `-oo` or `nan`), and `And` does not solve it
+for `x` (SymPy's `Eq(x, 0)`: SI5).
+
+```python
+>>> from sympy_extras.core import Eq, Symbol, oo
+>>> x = Symbol('x', real=True)
+>>> Eq(oo*x, oo).simplify(), Eq(oo*x, 1).simplify()
+(Eq(oo*x, oo), False)
+
+```
+
+### A substitution which leaves the reals, in the simplification of `And`
+
+The equations of an `And` solved for a symbol are substituted into its
+other relations; a relation which becomes one between numbers that are
+not real (`1/x > 1` at `x = 0`, `sqrt(x) < y` at `x = -1`) or which gets
+an undefined side (`sin(1/x) > 0` at `x = 0` is not `0 < nan`) is kept as
+it was, rather than read as false: SymPy raises `TypeError` (SI12).
+
+```python
+>>> from sympy_extras.core import And, Eq, Gt, Symbol
+>>> x = Symbol('x', real=True)
+>>> And(Eq(x, 0), Gt(1/x, 1)).simplify()
+Eq(x, 0) & (1/x > 1)
+
+```
+
+### The conditions of a `Piecewise` which hold at isolated points
+
+The conditions of a `Piecewise` in one variable are rewritten as disjoint
+intervals of it only when no relation holds at isolated points: the
+intervals of `Abs(x) <= 0` or `(x - 3)*(x - 1)**2 >= 0` would lose `x = 0`
+and `x = 1` (SymPy's `simplify` gives `3` for `Piecewise((1, Abs(x) <= 0),
+(3, True))`: SI2), and the conditions are then simplified one by one, as
+when a bound of a later condition is another symbol, where SymPy raises
+`TypeError` (SI11).
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import Abs, piecewise
+>>> from sympy_extras.simplify.simplify import simplify
+>>> x, y = Symbol('x', real=True), Symbol('y', real=True)
+>>> simplify(piecewise((1, Abs(x) <= 0), (3, True)))
+Piecewise((1, Abs(x) <= 0), (3, True))
+>>> simplify(piecewise((1, x > 2), (2, x >= y), (0, True)))
+Piecewise((1, x > 2), (2, x >= y), (0, True))
+
+```
+
+### `simplify(..., doit=False)` and derivatives
+
+With `doit=False` the derivatives and the substitutions (`Subs`) stay:
+they are simplified as symbols, and their own arguments apart. In the
+core a rebuilt `Derivative` is differentiated (its evaluation is its
+`doit`), so that the other steps of `simplify` evaluated it, also in a
+commutative product (SymPy evaluates it in a product which does not
+commute, SI17). A derivative which contains the index of a sum or the
+variable of an integral around it is not hidden from it, and may still be
+evaluated. To evaluate them, keep the default `doit=True`: with it the
+derivatives in the pieces of a `Piecewise` are evaluated too, as they were
+here before (SymPy simplifies the pieces with `doit=False` and keeps them).
+
+```python
+>>> from sympy_extras.core import Derivative, Symbol
+>>> from sympy_extras.simplify.simplify import simplify
+>>> x, A = Symbol('x'), Symbol('A', commutative=False)
+>>> simplify(A*Derivative(x**2, x) + A, doit=False), simplify(A*Derivative(x**2, x) + A)
+(Derivative(x**2, x)*A + A, 2*x*A + A)
 
 ```
