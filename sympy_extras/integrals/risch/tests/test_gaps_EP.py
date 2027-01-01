@@ -17,7 +17,7 @@ from sympy_extras._timeout import attempt
 from sympy_extras.core import I, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
-from sympy_extras.functions import erf, exp
+from sympy_extras.functions import erf, exp, fresnelc, fresnels
 from sympy_extras.integrals.risch.error_functions import ErfIntegral, erf_integral
 from sympy_extras.integrals.risch.polymatrix import FieldMatrix
 from sympy_extras.integrals.risch.prde import prde_cancel_liouvillian, prde_cancel_tan
@@ -115,10 +115,15 @@ def _check(F: Expr, f: Expr) -> None:
 
 
 def test_three_error_functions_decided() -> None:
-    # out of memory after minutes before; 0.1 s now. No antiderivative in
-    # terms of elementary functions and error functions: x*f - Int(x*f')
-    # leaves 5*I(5, 3) + 20*I(10, 2)/3 + 13*I(13, 1)/3 over pi,
-    # I(a, b) == Int(exp(-a*x**2)*erf(b*x)), Owen's T functions
+    # out of memory after minutes before; 0.4 s now. No antiderivative in
+    # terms of elementary functions and error functions, by hand: with E_k
+    # == erf(k*x) and t == exp(-x**2), Int(E1*E2*E3) == x*E1*E2*E3 + (t*E2*E3
+    # + t**4*E1*E3/2 + t**9*E1*E2/3)/sqrt(pi) - Int(g)/pi, g == 5*t**5*E3 +
+    # 20*t**10*E2/3 + 13*t**13*E1/3 (checked numerically); an antiderivative
+    # v0 + logarithms + Sum(d*erf(u)) of g (Singer, Saunders, Caviness: v0
+    # in C(x, t, E1, E2, E3)) would need the coefficient a(x)*t**5 of E3 in
+    # v0 with a' - 10*x*a == 5, no rational a (the products of two E_j
+    # bring t, t**4 or t**9 there, the erf(u) terms nothing)
     found = _within(erf(x)*erf(2*x)*erf(3*x), 60)
     assert found is not None and found.verdict is False
 
@@ -131,3 +136,16 @@ def test_three_error_functions_answers() -> None:
         found = _within(f, 60)
         assert found is not None and found.verdict is True and found.antiderivative is not None, F
         _check(found.antiderivative, f)
+
+
+def test_fresnel_products() -> None:
+    # over two minutes before (timed out at 120 s), about 6 s now: C(x)*C(2*x)
+    # through four error functions of complex arguments
+    f = fresnelc(x)*fresnelc(2*x)
+    found = _within(f, 120)
+    assert found is not None and found.verdict is True and found.antiderivative is not None
+    assert not found.antiderivative.has(I)
+    _check(found.antiderivative, f)
+    # and S(x)**3, decided now: no antiderivative with error functions
+    found = _within(fresnels(x)**3, 60)
+    assert found is not None and found.verdict is False
