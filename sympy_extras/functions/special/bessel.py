@@ -482,6 +482,21 @@ def _bessel_asymptotic_terms(nu: Expr, z: Expr, n: int, x: Symbol, base: Integer
     return s, order(div(ONE, pow(z, Rational(2 * n + 1, 2))), x)
 
 
+def _stays_finite(z: Expr, x: Symbol, logx: Optional[Expr]) -> bool:
+    """Whether the argument ``z`` stays finite as ``x`` goes to 0: its limit
+    is not infinite, and free of the symbol of ``logx`` (in Gruntz's
+    algorithm ``logx`` is ``-X``, and ``X - w`` goes to ``X``, which stands
+    for ``-log(w)``: written out, ``exp(X - w)*besselk(0, X - w)`` had the
+    leading term ``besselk(0, X)/w``, a coefficient of the order of ``w``,
+    and the limit of ``exp(2*x)*(besselk(0, x - exp(-x)) -
+    besselk(0, x))*sqrt(2*x/pi)`` at ``oo`` was refused; series round, task
+    GR)."""
+    at = z.limit(x, Integer(0))
+    if at.is_infinite is True:
+        return False
+    return logx is None or not at.free_symbols & logx.free_symbols
+
+
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:_besseli
 class BesselIs(DefinedFunction):
     """SymPy's helper ``_besseli(nu, z) = exp(-z)*besseli(nu, z)``, which
@@ -521,7 +536,7 @@ class BesselIs(DefinedFunction):
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         # (not SymPy's, which has none: the limit of x**nu*besselk(nu, x) at 0 for a positive symbol nu
         # stopped on it) the leading term of the function written out where the argument stays finite
-        if self._args[1].limit(x, Integer(0)).is_infinite is not True:
+        if _stays_finite(self._args[1], x, logx):
             return self.rewrite_intractable(self._args).as_leading_term(x, logx=logx, cdir=cdir)
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
@@ -566,7 +581,7 @@ class BesselKs(DefinedFunction):
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         # (not SymPy's, which has none: the limit of x**nu*besselk(nu, x) at 0 for a positive symbol nu
         # stopped on it) the leading term of the function written out where the argument stays finite
-        if self._args[1].limit(x, Integer(0)).is_infinite is not True:
+        if _stays_finite(self._args[1], x, logx):
             return self.rewrite_intractable(self._args).as_leading_term(x, logx=logx, cdir=cdir)
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 

@@ -1105,13 +1105,20 @@ def bessel_in_waves(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     return e
 
 
-def takes_both_signs(e: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
+def takes_both_signs(e: Expr, z: Symbol, z0: Expr, dir: str, bounded: bool = True) -> bool:
     """Whether ``e``, which oscillates in one phase next to ``z0``, takes
     a positive and a negative value in every period, with a limit uniform
     in the phase: the values on which it accumulates contain an interval
     around 0, so that its product with a factor which tends to an
     infinity accumulates on the whole real line. Proved by the values of
     the limit at the points of a period, whose signs are reliable.
+
+    With ``bounded`` false, ``e`` written exactly as a function of the
+    phase may have poles (``sin(pi*x)/cos(pi*x)``): its values at the
+    points of a period where it is finite take both signs, so that its
+    product with a factor which tends to an infinity accumulates at
+    ``oo`` and ``-oo`` (the bounds of ``AccumBounds(-oo, oo)`` are values),
+    though not always on the whole line (``x/sin(x)``).
 
     >>> from sympy_extras.core import Integer, Symbol
     >>> from sympy_extras.functions import Abs, sin
@@ -1132,7 +1139,7 @@ def takes_both_signs(e: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
     if written is None:
         return False
     g = _uniform(written, z, z0, dir, theta) if written.has(z) else written
-    if g is None or g.has(z) or _bounded(g, theta) is None:
+    if g is None or g.has(z) or (bounded or written.has(z)) and _bounded(g, theta) is None:
         return False
     signs: set[int] = set()
     for k in range(24):
@@ -1244,7 +1251,9 @@ def bounds_are_values(e: Expr, found: Expr, z: Symbol, z0: Expr, dir: str) -> bo
         moving = mul(*[f for f in e.args if isinstance(f, Expr) and any(f.has(node) for node in waves)])
         rest = mul(*[f for f in e.args if isinstance(f, Expr) and not any(f.has(node) for node in waves)])
         at = _limit(rest, z, z0, dir)
-        if isinstance(at, (Infinity, NegativeInfinity)) and takes_both_signs(moving, z, z0, dir):
+        # (only oo and -oo need be values: the oscillating factor may have poles, the reflection
+        # -sin(pi*x)*gamma(x + 1)/(cos(pi*x)*gamma(x + 1/2)) of gamma(1/2 - x)/gamma(-x))
+        if isinstance(at, (Infinity, NegativeInfinity)) and takes_both_signs(moving, z, z0, dir, bounded=False):
             return True
     nodes = waves + rounding
     counts = [sum(1 for node in preorder_traversal(e) if node == wave) for wave in nodes]
