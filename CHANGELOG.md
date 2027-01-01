@@ -8,6 +8,36 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (noon round, task ME)
+
+- Eigenvalues, eigenvectors, `is_diagonalizable`, `diagonalize` and the
+  Jordan form of matrices with more kinds of entries, which were refused:
+  roots of any index of rational numbers (`2**(1/3)`, factored over their
+  number field, the factors written on the basis of the products of the
+  roots of primes), `pi` and `E` (`[[pi, 1], [1, 0]]` raised `IndexError`),
+  radicals of a parameter (`sqrt(a)`, `(a + b)**(1/3)`), the sines,
+  cosines and tangents of the multiples of one argument (the rotation
+  `[[cos(t), -sin(t)], [sin(t), cos(t)]]` has the eigenvalues
+  `cos(t) -+ I*sin(t)`; computed on rational functions of `tan(t/2)`), the
+  exponentials and hyperbolic functions of the multiples of one argument,
+  and one logarithm beside them.
+- `parametric_cases(M, 'is_diagonalizable')` and
+  `parametric_cases(M, 'diagonalize')`: diagonalisability with the cases
+  of the parameters.
+
+### Fixed (noon round, task ME)
+
+- `parametric_cases(M, 'eigenvectors')` (and the other spectral
+  operations) missed the values of the parameters where a repeated
+  eigenvalue which is not rational in them gains eigenvectors: `[[C, b*I],
+  [0, C]]` with `C` the companion matrix of `x**2 - 2` has two eigenvectors
+  of `sqrt(2)` at `b = 0`, and the answer was one for every `b`; the norms
+  of the pivots of `(M - t)**k` over `K[t]/(f)` are candidates now. The
+  same for eigenvalues without radicals (`ComplexRootOf`).
+- `parametric_cases` of the spectral operations with `I` in an entry raised
+  `CoercionFailed` from the factorisation: `NotImplementedError` now, as
+  for `'rank'`.
+
 ### Changed (definite_integral defaults, decided 2027-01-01)
 
 - `definite_integral(..., series=True)`: when every method fails, the value

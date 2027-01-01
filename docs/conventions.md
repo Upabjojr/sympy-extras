@@ -34,6 +34,7 @@ function (see AGENTS.md).
 | [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
 | [Limits in an integer variable of its integer parts, without a limit](#integer-parts-and-powers-of-zero-in-limits) | unevaluated | `limit_seq` |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
+| [Functions and constants in the eigenvalues](#functions-and-constants-in-the-eigenvalues) | written with `cos(h)`, `sin(h)`, `exp(h)` of the smallest common argument `h` (`cos(2*t)` as `2*cos(t)**2 - 1`); `pi` and `E` independent | `configure(assume_schanuel=False)` refuses `pi` with `E` |
 | [Pivots of the LU decomposition of floats](#pivots-of-the-lu-decomposition-of-floats) | the entry of largest modulus (exact matrices: the first nonzero one) | `lu(exact_matrix(M))` |
 | [Relations between the kernels of a matrix](#relations-between-the-kernels-of-a-matrix) | the rank and pivots of the functions; the entries in the kernels of the input, unsimplified | simplify the entries first |
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
@@ -1143,6 +1144,41 @@ of conditions and answers ([matrices.md](matrices.md)).
 >>> M = ExprMatrix.from_rows([[a, 1], [1, a]])
 >>> M.rank(), parametric_cases(M, 'rank')
 (2, [(Eq(a, -1), 1), (Eq(a, 1), 1), (Ne(a, -1) & Ne(a, 1), 2)])
+
+```
+
+The same holds for `is_diagonalizable` and `diagonalize`: a Jordan block
+`[[1, a], [0, 1]]` is not diagonalisable for the generic `a`, and it is at
+`a = 0`.
+
+```python
+>>> parametric_cases(ExprMatrix.from_rows([[1, a], [0, 1]]), 'is_diagonalizable')
+[(Eq(a, 0), True), (Ne(a, 0), False)]
+
+```
+
+### Functions and constants in the eigenvalues
+
+The eigenvalues of a matrix whose entries have functions of one argument
+(or of its integer multiples) are computed on rational functions of
+`tan(h/2)` (sines, cosines, tangents) or of `exp(h)` (exponentials,
+hyperbolic functions), `h` the smallest common argument, and written back
+with `cos(h)`, `sin(h)` and `exp(h)`: the arguments of the answer are not
+always those of the input, and hyperbolic functions come back as
+exponentials. The sines and cosines of arguments which differ by a
+constant (`sin(t)`, `sin(t + 1)`) are related through the values of the
+functions at that constant and are refused. `pi` and `E` are
+transcendental, so that a matrix with one of them is one of symbols; the
+two together are taken to be algebraically independent, as Schanuel's
+conjecture says (`settings.assume_schanuel`, on by default; off, the
+eigenvalues of a matrix with both are refused). Other constants
+(`EulerGamma`, `Catalan`) are refused.
+
+```python
+>>> from sympy_extras.functions import cos, sin
+>>> t = Symbol('t')
+>>> ExprMatrix.from_rows([[cos(2*t), sin(t)], [-sin(t), cos(2*t)]]).eigenvals()
+{-I*sin(t) + 2*cos(t)**2 - 1: 1, I*sin(t) + 2*cos(t)**2 - 1: 1}
 
 ```
 

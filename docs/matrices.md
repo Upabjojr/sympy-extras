@@ -238,9 +238,10 @@ True
 ```
 
 The entries are rational functions of symbols, possibly with `I` and
-square roots of rationals; the characteristic polynomial is factored
-over $\mathbb{Q}$ or $\mathbb{Q}(i)$ (its coefficients must not contain
-square roots):
+roots of rationals (`sqrt(2)`, `2**(1/3)`); the characteristic polynomial
+is factored over the number field they generate with the symbols
+(Trager's algorithm), so that every factor is irreducible over the field
+of the eliminations:
 
 ```python
 >>> Y = ExprMatrix.from_rows([[0, -I], [I, 0]])
@@ -248,6 +249,44 @@ square roots):
 [(-1, 1, [ExprMatrix([[I], [1]])]), (1, 1, [ExprMatrix([[-I], [1]])])]
 >>> ExprMatrix.from_rows([[2, 1 - I], [1 + I, 3]]).eigenvals()
 {1: 1, 4: 1}
+>>> from sympy_extras.core import Rational
+>>> ExprMatrix.from_rows([[0, 2**Rational(1, 3)], [1, 0]]).eigenvals()
+{-2**(1/6): 1, 2**(1/6): 1}
+
+```
+
+Other kernels are written first as symbols of a field of rational
+functions isomorphic to the field of the entries, and the answers are
+written back:
+
+* `pi` and `E` are new symbols (transcendental numbers; the two together
+  are algebraically independent under Schanuel's conjecture,
+  `settings.assume_schanuel`, on by default), and so are undefined
+  functions;
+* a radical `b**(p/q)` of a polynomial `b` linear in a symbol `a` which
+  is found nowhere else is `t**p` with `a` solved from `b = t**q`;
+* the sines, cosines and tangents of the integer multiples of an
+  argument `h` are rational functions of `u = tan(h/2)`, written back
+  with `cos(h)` and `sin(h)` (`cos(2*t)` comes back as
+  `2*cos(t)**2 - 1`); the exponentials and hyperbolic functions of the
+  multiples of `h` are rational functions of `exp(h)`; one logarithm is a
+  new symbol. Functions of different arguments are algebraically
+  independent (Ax's theorem) unless their arguments differ by a constant
+  from rational multiples of each other, which is refused (`sin(t)` with
+  `sin(t + 1)`).
+
+```python
+>>> from sympy_extras.core import pi
+>>> from sympy_extras.functions import cos, sin, cosh, sinh
+>>> t = Symbol('t')
+>>> ExprMatrix.from_rows([[cos(t), -sin(t)], [sin(t), cos(t)]]).eigenvects()
+[(-I*sin(t) + cos(t), 1, [ExprMatrix([[-I], [1]])]), (I*sin(t) + cos(t), 1, [ExprMatrix([[I], [1]])])]
+>>> ExprMatrix.from_rows([[cosh(t), sinh(t)], [sinh(t), cosh(t)]]).eigenvals()
+{exp(-t): 1, exp(t): 1}
+>>> ExprMatrix.from_rows([[sqrt(a), a], [1, sqrt(a)]]).eigenvals()
+{0: 1, 2*sqrt(a): 1}
+>>> ExprMatrix.from_rows([[pi, 1], [0, pi]]).is_diagonalizable()
+False
 
 ```
 
@@ -833,7 +872,8 @@ first, each with its own case, the generic answer last, its condition the
 inequations of the others. The operations are named by a string,
 `'rank'`, `'rref'`, `'nullspace'`, `'linear_solve'` (with `B=`), `'lu'`,
 `'ldl'`, `'qr'`, `'eigenvalues'`, `'eigenvectors'`, `'jordan_form'`,
-`'minimal_polynomial'` and `'invariant_factors'` (with `x=`), and the
+`'is_diagonalizable'`, `'diagonalize'`, `'minimal_polynomial'` and
+`'invariant_factors'` (with `x=`), and the
 type of the answers is that of the function (mypy knows it from the
 literal).
 
@@ -859,8 +899,11 @@ value where none vanishes the elimination is the generic one
 substituted), those of `[A | B]` for a system, the leading principal
 minors (of `M^* M` for `qr`), the discriminant of the squarefree part of
 the characteristic polynomial and the pivots of `(M - c)^k` for a
-repeated eigenvalue `c` rational in the parameters, the determinant of
-the transformation of the Jordan form, and the points where an entry of
+repeated eigenvalue `c` rational in the parameters, for another repeated
+irreducible factor `f` the norms of the pivots of `(M - t)^k` over
+`K[t]/(f)` (`sqrt(2)` twice, with one eigenvector except at isolated
+values), the determinant of the transformation of the Jordan form or of
+the diagonalisation, and the points where an entry of
 the generic answer is undefined. At each candidate the operation is
 applied to the matrix there, with the cases of the parameters left in
 turn, and the point is kept when the generic answer, substituted, is
@@ -873,12 +916,12 @@ of its own. The entries must be rational functions of the parameters.
 
 ## Not done
 
-* eigenvalues when square roots remain in the coefficients of the
-  characteristic polynomial, or with other kernels (`sin(t)`): the
-  factorisation over the field they generate is needed; the eigenvalues
-  of a factor with symbols which is not solved in radicals (a factor of
-  numbers has its isolated roots, `ComplexRootOf`; `matrix_function` and
-  `matrix_exp` still ask for radicals);
+* eigenvalues with kernels which are not written on a field of rational
+  functions (`sin(t)` with `sin(t + 1)`, `sqrt(a**2 + 1)`, `log(t)` with
+  `log(t + 1)`, `EulerGamma`); the eigenvalues of a factor with symbols
+  which is not solved in radicals (a factor of numbers has its isolated
+  roots, `ComplexRootOf`; `matrix_function` and `matrix_exp` still ask
+  for radicals);
 * the singular value decomposition with parameters and the full (square
   `U`, `V`) decomposition;
 * a Smith form
@@ -890,9 +933,7 @@ of its own. The entries must be rational functions of the parameters.
 * the cases of the parameters (`parametric_cases`) on the curves of a
   factor in several parameters which is linear in none (only its
   inequation is written), at the irrational roots which are no radicals,
-  for repeated eigenvalues which are not rational in the parameters (only
-  the discriminant), and with entries which are not rational functions
-  of the parameters;
+  and with entries which are not rational functions of the parameters;
 * a sparse representation, and modular or evaluation-interpolation
   methods for large matrices of polynomials.
 
