@@ -499,6 +499,23 @@ exact structure. A characteristic factor with `I` in its coefficients
 (a complex matrix of floats) has its roots among the isolated roots of
 its norm, at any degree.
 
+A closed form in a parameter of a function of a matrix of floats
+(`M.power(n)`, `M.exp(t)`, `matrix_function` of an expression with a
+symbol besides its variable) is a sum over the eigenvalues whose terms
+cancel where two eigenvalues are close: its floats carry guard digits, as
+many as the cancellation can cost (`functions.float_guard_digits`, none
+for a well conditioned matrix), so that it has the precision of the
+entries again at every value of the parameter (sympy/sympy#32190 MX1).
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> n = Symbol('n')
+>>> C = ExprMatrix.from_rows([[Float(2.0), Float(1.0)], [0, Float(2.0000001)]])
+>>> C.power(n).subs(n, 5)[0, 1], C.power(5)[0, 1]
+(80.000008000000386587658, 80.0000080000004)
+
+```
+
 The modules `steps`, `normalforms`, `pencils`, `riccati`, `statespace`,
 `markov` and `equations` follow the same rule: the pivots of the steps
 of an elimination, the invariant factors and similarity, the

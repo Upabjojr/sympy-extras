@@ -160,6 +160,26 @@ remove public functions. Breaking changes are listed here when they happen.
   `docs/conventions.md`). `A * c` for a scalar `c` raised `AttributeError`; it
   is the `TypeError` of the operator protocol (the scalar product is
   `scale(c)`). sympy/sympy#32185 DM7, DM10, DM13.
+### Fixed (SymPy #32190, group A)
+
+- The closed forms of functions of a matrix of floats in a parameter
+  (`matrix_power(M, n)`, `matrix_exp(M, t)`, `matrix_function(M, f, x)`
+  with a symbol in `f`) were written with floats of the precision of the
+  entries, and their terms, of the size of `1/gap**2` for eigenvalues `gap`
+  apart, cancel once the parameter is given a value: `matrix_power(M,
+  n).subs(n, 5)` had `79.5` for the entry `80` of `M**5` for `M = [[2.0,
+  1.0, 0], [0, 2.0000001, 1.0], [0, 0, 1.9999999]]`, and `exp(t*M)` at `t =
+  1` was wrong in the third digit. They now carry guard digits, the new
+  `float_guard_digits(M)` (`log10` of the sum of the norms of the
+  component matrices; 0 when it is at most 1), and are right to the
+  precision of the entries at every value checked (sympy/sympy#32190 MX1;
+  see "Closed forms of functions of a matrix of floats carry guard digits"
+  in `docs/conventions.md`). The values themselves (`exp(M)`, `M**5`, the
+  logarithm, the square root) were right already. The other items of the
+  group (ME1-ME13, MX2-MX9: imaginary noise on Float eigenvalues,
+  repeated eigenvalues split, singular `P` of `jordan_form`,
+  `PrecisionExhausted`, hangs, refused analytic functions) have the right
+  answer here, floats being exact rational numbers for the eigenvalues.
 
 ### Fixed (known bugs, batch 38)
 

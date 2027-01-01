@@ -25,6 +25,19 @@ tested for zero; the eigenvalues are substituted at the end.
 :func:`matrix_exp` writes the pair of complex eigenvalues of a quadratic
 factor with rational coefficients with cosines and sines.
 
+**Floating point entries** are the rational numbers they store (see
+:mod:`sympy_extras.matrices.linalg`): ``f(M)`` is computed exactly and its
+numbers are written back as floats. A value (``exp(M)``, ``M**5``) has the
+precision of the entries. A closed form in a parameter (``M**n``,
+``exp(t*M)``) is a sum over the eigenvalues whose terms cancel where the
+eigenvalues are close (the components divide by their differences), so its
+floats carry *guard digits*: as many more as the cancellation can cost,
+``log10`` of the sum of the norms of the component matrices
+(:func:`float_guard_digits`), so that the closed form evaluated at a value
+of the parameter has the precision of the entries again
+(sympy/sympy#32190 MX1: ``M**n`` at ``n = 5`` was 79.5 where ``M**5`` is
+80).
+
 With symbols in the entries the components are those of generic values
 of the symbols: they divide by the differences of the eigenvalues, which
 vanish at the isolated values where two eigenvalues meet. ``f(M)`` is
@@ -65,8 +78,10 @@ References
 """
 from __future__ import annotations
 
+import math
 from typing import Callable, Final, Optional, Sequence, TypeVar
 
+from sympy_extras._numeric import reliable_complex
 from sympy_extras.core.add import add
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand_all
@@ -86,7 +101,7 @@ from .eigen import (_Field, _FunctionField, _GaussianField, _RationalField, _cha
 from .linalg import (_PolynomialLift, _complex_lift, _square, _with_parameter_cases, approximate_matrix, exact_matrix,
                      float_precision, inverse, normal)
 
-__all__ = ['MatrixComponents', 'matrix_components', 'matrix_function', 'matrix_exp', 'matrix_power']
+__all__ = ['MatrixComponents', 'matrix_components', 'matrix_function', 'matrix_exp', 'matrix_power', 'float_guard_digits']
 
 T = TypeVar('T')
 
@@ -174,6 +189,82 @@ def matrix_components(M: ExprMatrix, x: Symbol) -> list[MatrixComponents]:
     return _components(_RationalField(), M, factors, unknown, x)
 
 
+def _norm_at(component: ExprMatrix, symbol: Symbol, value: complex) -> float:
+    """The largest sum of the absolute values of a row of the component
+    (whose entries are polynomials in ``symbol``) at the numerical value
+    of the eigenvalue."""
+    largest = 0.0
+    for i in range(component.rows):
+        total = 0.0
+        for e in component.row(i):
+            if e == 0:
+                continue
+            number = 0j
+            for c in (_coefficients(e, symbol) if e.has(symbol) else [e]):
+                coefficient = reliable_complex(c, 20)
+                if coefficient is None:
+                    raise ValueError('no numerical value of the coefficient %s' % (c,))
+                number = number*value + coefficient
+            total += abs(number)
+        largest = max(largest, total)
+    return largest
+
+
+def float_guard_digits(M: ExprMatrix) -> int:
+    r"""The decimal digits which a closed form of a function of the matrix
+    of numbers ``M`` can lose by cancellation once a value is given to its
+    parameter (``M**n`` at ``n = 5``, ``exp(t*M)`` at ``t = 1``): ``ceil(log10
+    kappa)`` for ``kappa`` the sum over the eigenvalues and the orders of
+    the norms (the largest sum of the absolute values of a row) of the
+    component matrices, and 0 when ``kappa`` is at most 10 (a digit lost is
+    within the rounding of floats). The floats of a matrix are the
+    rational numbers they store
+    (:func:`~sympy_extras.matrices.linalg.exact_matrix`); ``ValueError`` for
+    a matrix with symbols, whose cancellation depends on their values.
+
+    For a diagonalisable matrix ``f(M)`` is the sum of the ``f(lambda)
+    E_lambda`` over the eigenvalues, and the norm of ``f(M)`` is at least
+    the largest ``|f(lambda)|``: the entries of the projectors
+    ``E_lambda`` rounded with a relative error ``eps`` change ``f(M)`` by at
+    most ``eps*kappa`` times its norm. Eigenvalues ``d`` apart have
+    projectors of the size of ``1/d``: ``[[2, 1], [0, 2 + d]]`` has ``kappa``
+    about ``2/d``.
+
+    >>> from sympy_extras.core import Rational
+    >>> from sympy_extras.matrices import ExprMatrix
+    >>> from sympy_extras.matrices.functions import float_guard_digits
+    >>> float_guard_digits(ExprMatrix.from_rows([[2, 1], [0, 2 + Rational(1, 10**8)]]))
+    9
+    >>> float_guard_digits(ExprMatrix.from_rows([[1, 2], [2, 1]]))
+    0
+    """
+    exact = exact_matrix(M)
+    if any(e.free_symbols for e in exact.entries):
+        raise ValueError('a matrix with symbols: %s' % (M,))
+    symbol = _fresh_symbol(exact)
+    kappa = 0.0
+    for group in matrix_components(exact, symbol):
+        for value in _explicit_values(group):
+            number = reliable_complex(value, 20)
+            if number is None:
+                raise ValueError('no numerical value of the eigenvalue %s' % (value,))
+            for component in group.components:
+                kappa += _norm_at(component, symbol, number)
+    if kappa <= 10:
+        return 0
+    return int(math.ceil(math.log10(kappa)))
+
+
+def _approximated(M: ExprMatrix, result: ExprMatrix, digits: int) -> ExprMatrix:
+    """``result``, a function of the matrix of floats ``M`` computed on
+    the rational numbers they store, written with floats of ``digits``
+    digits, and with the guard digits of :func:`float_guard_digits` more
+    when it is a closed form in a parameter of a matrix of numbers."""
+    if any(e.free_symbols for e in result.entries) and not any(e.free_symbols for e in M.entries):
+        digits += float_guard_digits(M)
+    return approximate_matrix(result, digits)
+
+
 def _explicit_values(group: MatrixComponents) -> list[Expr]:
     values = group.values()
     if values is None:
@@ -210,7 +301,9 @@ def matrix_function(M: ExprMatrix, f: ExprLike, x: Symbol) -> ExprMatrix:
     the component matrices. ``NotImplementedError`` when the eigenvalues
     are not expressed in radicals, ``ValueError`` when ``f`` or one of
     the derivatives which are needed is not defined at an eigenvalue
-    (``1/x`` for a singular matrix, ``sqrt(x)`` for a nilpotent one).
+    (``1/x`` for a singular matrix, ``sqrt(x)`` for a nilpotent one). For
+    a matrix of floats, a result with a symbol of ``f`` carries the guard
+    digits of :func:`float_guard_digits`.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.functions import sqrt
@@ -225,7 +318,7 @@ def matrix_function(M: ExprMatrix, f: ExprLike, x: Symbol) -> ExprMatrix:
     digits = float_precision([M])
     if digits is not None:
         # exactly, for the rational numbers the floats store (see linalg)
-        return approximate_matrix(matrix_function(exact_matrix(M), f, x), digits)
+        return _approximated(M, matrix_function(exact_matrix(M), f, x), digits)
     function = to_expr(f)
     symbol = _fresh_symbol(M)
     used = {s.name for s in function.free_symbols if isinstance(s, Symbol)}
@@ -275,7 +368,8 @@ def _real_exponential(group: MatrixComponents, t: Expr) -> Optional[list[Expr]]:
 def matrix_exp(M: ExprMatrix, t: ExprLike = 1) -> ExprMatrix:
     r"""The matrix exponential $e^{tM}$, the fundamental matrix of the
     system $y' = M y$. ``NotImplementedError`` when the eigenvalues are
-    not expressed in radicals.
+    not expressed in radicals. For a matrix of floats, the closed form in a
+    symbol ``t`` carries the guard digits of :func:`float_guard_digits`.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices import ExprMatrix
@@ -289,7 +383,7 @@ def matrix_exp(M: ExprMatrix, t: ExprLike = 1) -> ExprMatrix:
     digits = float_precision([M])
     if digits is not None:
         # exactly, for the rational numbers the floats store (see linalg)
-        return approximate_matrix(matrix_exp(exact_matrix(M), t), digits)
+        return _approximated(M, matrix_exp(exact_matrix(M), t), digits)
     time = to_expr(t)
     n = M.rows
     symbol = _fresh_symbol(M)
@@ -325,7 +419,8 @@ def matrix_power(M: ExprMatrix, n: ExprLike) -> ExprMatrix:
     entry is undefined are ``Piecewise`` cases, the power computed
     there). For another number (``1/2``) the value of
     the function ``x**n`` on the matrix, ``ValueError`` when it is not
-    defined at an eigenvalue.
+    defined at an eigenvalue. For a matrix of floats, the closed form in a
+    symbol ``n`` carries the guard digits of :func:`float_guard_digits`.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices import ExprMatrix
@@ -341,7 +436,7 @@ def matrix_power(M: ExprMatrix, n: ExprLike) -> ExprMatrix:
     digits = float_precision([M])
     if digits is not None:
         # exactly, for the rational numbers the floats store (see linalg)
-        return approximate_matrix(matrix_power(exact_matrix(M), n), digits)
+        return _approximated(M, matrix_power(exact_matrix(M), n), digits)
     exponent = to_expr(n)
     size = _square(M)
     if isinstance(exponent, Integer):

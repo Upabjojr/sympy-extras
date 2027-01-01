@@ -860,7 +860,8 @@ sympy_extras/
       markov.py              MarkovChain: classes, periods, stationary distributions, absorption, hitting times, limits (exact)
       svd.py                 singular_values, exact compact svd of rational matrices
       svd_numberfield.py     real_embeddings, real_field_svd: the exact svd over a real algebraic number field QQ(alpha), at each real root (the cases of svd at irrational values of a symbol)
-      functions.py           component matrices, matrix_exp, matrix_power, matrix_function
+      functions.py           component matrices, matrix_exp, matrix_power, matrix_function, float_guard_digits (the guard digits of the
+                             closed forms in a parameter for a matrix of floats)
     vector/                  orthogonal.py: OrthogonalCoordinates (gradient, divergence, curl, laplacian), cartesian, cylindrical, spherical
     printing/                printers of the native objects (no SymPy): the typed framework, the LaTeX printer and the
                              pretty printer; exports latex, pretty, pprint, init_printing; see docs/printing.md
