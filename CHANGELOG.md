@@ -331,6 +331,46 @@ Group A (integrals):
   principal sector of the values of the radicals, not the equation at the
   root (`sqrt(x) = x - a`). See "Radicals with parameters and nested
   radicals" in `docs/conventions.md`.
+### Added (gaps round, task LO)
+
+- Fixed a wrong limit of `atan` of an argument that goes to `oo` or
+  `-oo` by the sign of a real parameter. `limit(atan(a*x), x, oo)` is now
+  `pi*sign(a)/2`; it was `I*log(-I*a)/2 - I*log(I*a)/2`. With
+  `cases=True` it is
+  `Piecewise((pi/2, a > 0), (0, Eq(a, 0)), (-pi/2, a < 0))`, which before
+  had only the case `Eq(a, 0)`. The limit of `x*(atan(a*x) - pi/2)` was
+  `oo*sign(...)` of the logarithmic form, but it is `-1/a` for `a > 0`. It
+  now raises `UnknownSignError`, and `cases=True` gives
+  `Piecewise((-1/a, a > 0), (-oo, True))`. A value that is the same for
+  both signs needs no sign: `atan(a*x) - atan(a*x + 1)` is 0. See
+  "`atan` of a real parameter times the variable" in `docs/conventions.md`.
+- Limits at `oo` and `-oo` of gamma functions of gamma functions:
+  `log(gamma(log(gamma(x))))` and `gamma(log(gamma(x)))` were left
+  unevaluated and are now `oo`, and
+  `log(gamma(log(gamma(x))))/(x*log(x)**2)` is 1. `digamma` of them, and
+  the quotient `(2*x*sqrt(E) - 2*E*exp(exp(digamma(log(gamma(log(gamma(x))))))) - E)/x`,
+  which took hours, are now `oo` and `-oo` in seconds. This goes through the
+  new module `series/enclosures.py`, which puts the function between
+  elementary bounds (DLMF 5.6.1 and 5.9.13) and is tried after 10 seconds
+  of the usual route. See "Limits of gamma functions of gamma functions" in
+  `docs/conventions.md`.
+- Fixed a wrong result of Gruntz's algorithm, found by task LS.
+  `limit(-x + (x + 1)**(x + 1)*exp(-1)/x**x, x, oo)` was `oo` and
+  `((x + 1)**(x + 1)*exp(-x - 1) - x**(x + 1)*exp(-x))*exp(x)/x**x` was
+  `-oo`; both are 1/2. In the last step an exponent held
+  `log((w + 1)/w)`, whose `log(w)` is `-x` there, and the series took `x`
+  for a constant. `log(w**k*r)` is now written `k*log(w) + log(r)`. An exponential
+  `exp(a*x + r)` whose functions in `r` have finite arguments at `w = 0` is
+  written `w**(-a)*exp(r)` before the series.
+- Fixed two wrong limits of powers with an oscillating exponent.
+  `x**sin(x) - x` at `oo` was `-oo`, but it is 0 at every
+  `x = pi/2 + 2*k*pi`. `x**(2*sin(x)) - x`, `x**sin(x) - x/2` and
+  `(x**sin(x) - x)/x` (which was -1) were wrong the same way. Such a power
+  inside a sum is now left unevaluated, because its order swings. `x**sin(x)`
+  at `-oo` was `AccumBounds(0, oo)`, but its values are complex
+  (`I*sqrt(-x)` at `sin(x) = 1/2`), so it is now unevaluated too. See the
+  oscillation part of "Limits with unevaluated objects, pieces and cuts" in
+  `docs/conventions.md`.
 
 ### Fixed (SymPy #32180, group A)
 

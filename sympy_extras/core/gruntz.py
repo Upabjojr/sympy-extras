@@ -35,7 +35,7 @@ import mpmath
 from .add import Add
 from .basic import Basic
 from .cache import cacheit
-from .coreerrors import NoLeadingTerm, PoleError
+from .coreerrors import NoLeadingTerm, PoleError, UnknownSignError
 from .expr import Expr, as_expr, factors_of
 from .function import AppliedUndef, Application, Derivative
 from .intfunc import ilcm
@@ -930,6 +930,94 @@ def _mrv_of_several_arguments(e: Application, x: Symbol) -> tuple[SubsSet, Expr]
     return mrv(as_expr(rewrite_tractable(form, x)), x)
 
 
+def _logarithms_of_w_apart(f: Expr, w: Dummy, logw: Expr) -> Expr:
+    """``f`` with each ``log(w**k*r)``, ``k`` a number, written ``k*logw +
+    log(r)``: ``w**k`` is positive, so that the rule of the logarithm of a
+    product holds whatever ``r`` is, and ``logw`` is ``log(w)`` in the
+    variable of the limit. The series takes ``logx`` for ``log(w)`` only
+    where ``log(w)`` stands by itself; in ``log((w + 1)/w)`` the
+    logarithm of ``w`` stayed, and the limit in ``w`` of an exponent which
+    had it took the variable for a constant, ``x + log(w)/w`` for
+    ``-oo``, where ``log(w) = -x`` makes it 0: the limit of ``-x + (x +
+    1)**(x + 1)*exp(-1)/x**x`` at ``oo`` was ``oo``, and it is 1/2."""
+    from sympy_extras.functions.elementary.exponential import Log, log
+
+    def apart(e: Expr) -> tuple[Expr, list[Expr]]:
+        k: Expr = Integer(0)
+        rest: list[Expr] = []
+        for factor in Mul.make_args(e):
+            base, exponent = factor.as_base_exp()
+            if base == w and exponent.is_Number and exponent.is_extended_real is True:
+                k = k + exponent
+            else:
+                rest.append(factor)
+        return k, rest
+
+    def split(t: Basic) -> Basic:
+        if not (isinstance(t, Log) and t.args[0].has(w)):
+            return t
+        numerator, denominator = as_expr(t.args[0]).as_numer_denom()
+        kn, rn = apart(numerator)
+        kd, rd = apart(denominator)
+        k = kn - kd
+        if k == 0:
+            return t
+        return k*logw + log(mul(*rn)/mul(*rd))
+
+    found = f.replace(lambda t: isinstance(t, Log) and t.args[0].has(w), split)
+    return found if isinstance(found, Expr) else f
+
+
+def _exponentials_of_logw_apart(f: Expr, w: Dummy, logw: Expr) -> Expr:
+    """``f`` with each ``exp(a*s + r)``, ``logw = c*s`` for a symbol ``s``
+    and ``r`` free of ``s``, written ``w**(a/c)*exp(r)``: the power of
+    ``w`` which the exponential hides. The series takes ``s`` for a
+    constant, so that ``exp(s + 1 - log(w + 1)/w)`` with ``logw = -s``,
+    which is of the order of ``1/w``, counted as of the order of 1 in
+    ``-w*exp(s + 1 - log(w + 1)/w) + w + 1``, and the terms which cancel
+    were not seen (the limit of ``-x + (x + 1)**(x + 1)*exp(-1)/x**x`` at
+    ``oo`` was ``oo``; it is 1/2)."""
+    from sympy_extras.functions.elementary.exponential import Exp, exp
+    c, s = logw.as_coeff_Mul()
+    if not isinstance(s, Symbol) or c.is_zero is not False or not c.is_Rational:
+        return f
+
+    def split(t: Basic) -> Basic:
+        if not isinstance(t, Exp):
+            return t
+        q = as_expr(t.args[0]).expand()
+        if not q.has(s):
+            return t
+        a, r = q.as_independent(s, as_Add=True)[::-1]
+        a = (a/s).cancel()
+        if a.free_symbols or not a.is_Rational or r.has(s) or not _plain_at_zero(r, w):
+            return t
+        return w**(a/c)*exp(r)
+
+    found = f.replace(lambda t: isinstance(t, Exp) and t.has(s) and t.has(w), split)
+    return found if isinstance(found, Expr) else f
+
+
+def _plain_at_zero(r: Expr, w: Dummy) -> bool:
+    """Whether every function of ``w`` in ``r`` has an argument finite at
+    ``w = 0`` (``log(w + 1)``, not ``digamma(1/w)``): ``r`` has then no
+    power of ``w`` hidden in a function of ``log(w)``. With ``exp(-x +
+    exp(digamma(digamma(1/w))))``, ``log(w) = -x``, written
+    ``w*exp(exp(digamma(digamma(1/w))))``, the exponential, of the order
+    of ``1/w``, was a coefficient of ``w`` in the series, and the limit of
+    ``(2*x*sqrt(E) - 2*E*exp(exp(digamma(digamma(x)))) - E)/x`` at ``oo``
+    was ``2*sqrt(E)``, not 0."""
+    from .traversal import preorder_traversal
+    for node in preorder_traversal(r):
+        if isinstance(node, Application) and node.has(w):
+            for argument in node.args:
+                if isinstance(argument, Expr) and argument.has(w):
+                    at = argument.subs(w, Integer(0))
+                    if not isinstance(at, Expr) or at.is_finite is not True:
+                        return False
+    return True
+
+
 def _powers_of_w_apart(f: Expr, w: Dummy) -> Expr:
     """``f`` with each power ``(w**k*r)**e`` with a symbolic exponent
     written ``w**(k*e)*r**e`` when ``r`` is finite and not zero at ``w =
@@ -1141,6 +1229,7 @@ def limitinf(e: Expr, x: Symbol) -> Expr:
         e = e.subs(x, p)
         x = p
     e = _without_max_min(_gamma_forms(e, x), x)
+    _atan_direction(e, x)
     rewritten = rewrite_tractable(e, x)
     if not isinstance(rewritten, Expr):
         raise TypeError("an expression is expected, got %s" % (rewritten,))
@@ -1195,6 +1284,32 @@ def limitinf(e: Expr, x: Symbol) -> Expr:
             c0 = c0.cancel()
         return limitinf(c0, x)  # e0 = 0: the limit of c0
     raise ValueError("{} could not be evaluated".format(sig))
+
+
+def _atan_direction(e: Expr, x: Symbol) -> None:
+    """``UnknownSignError`` when the argument of an ``atan`` in ``e``
+    tends to ``oo*sign(s)``, ``s`` a real expression of the parameters of
+    a sign which their assumptions do not decide: the leading term of
+    ``atan(a*x)``, ``I*log(-I*a)/2 - I*log(I*a)/2``, is ``pi/2`` or
+    ``-pi/2`` by the sign of ``a`` and was not recognised as either, so
+    that the limit of ``x*(atan(a*x) - pi/2)`` was ``oo*sign(I*log(-I*a) -
+    I*log(I*a) - pi)``, wrong for ``a > 0``."""
+    from sympy_extras.functions.elementary.trigonometric import Atan
+    from .limits import signed_infinity_of
+    for node in e.atoms(Atan):
+        u = node.args[0]
+        if not isinstance(node, Atan) or not isinstance(u, Expr) or x not in u.free_symbols:
+            continue
+        parameters = u.free_symbols - {x}
+        if not parameters or not all(p.is_extended_real is True for p in parameters):
+            continue
+        try:
+            found = limitinf(u, x)
+        except (NotImplementedError, ValueError, PoleError):
+            continue
+        s = signed_infinity_of(found)
+        if s is not None:
+            raise UnknownSignError("Result depends on the sign of %s" % (s,))
 
 
 def _gamma_forms(e: Expr, x: Symbol) -> Expr:
@@ -1392,7 +1507,7 @@ def mrv_leadterm(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
                          lambda t: _exp(_log(_pow_base(t)) * _pow_exp(t)))
     if not isinstance(replaced, Expr):
         raise TypeError("an expression is expected")
-    f = _powers_of_w_apart(replaced, w)
+    f = _exponentials_of_logw_apart(_logarithms_of_w_apart(_powers_of_w_apart(replaced, w), w, logw), w, logw)
     lt: tuple[Expr, Expr]
     try:
         lt = f.leadterm(w, logx=logw)

@@ -24,6 +24,8 @@ function (see AGENTS.md).
 | [Real roots of degree above two, in `cylindrical_cases`](#cases-over-the-reals) | `IndexedRoot` | `radicals=True` for `h(x**m)`, `h` of degree one or two |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
 | [Limits under assumptions with no assumption on a parameter](#limits-under-assumptions-with-parameters-of-unknown-sign) | real parameters, cases of every sign and of the degenerate values | state the assumptions |
+| [`atan` of a real parameter times the variable](#atan-of-a-real-parameter-times-the-variable) | both signs computed: one value, a value with `sign`, or `UnknownSignError` for an infinite one | `cases=True` |
+| [Limits of gamma functions of gamma functions](#limits-of-gamma-functions-of-gamma-functions) | the usual route for 10 s, then elementary bounds for 40 s, then the usual route | none |
 | [The direction of a limit in the complex plane](#limits-in-a-direction-of-the-complex-plane) | `dir=d`: along `z0 + d*t`, `t -> 0+` (Mathematica's `Direction -> -d`) | none |
 | [Powers of sines and cosines with symbolic exponents](#powers-of-sines-and-cosines-with-symbolic-exponents) | `2F1` in `sin(u)**2`, cases for negative odd exponents | none |
 | [Limits of functions growing faster than their argument](#limits-of-functions-of-unknown-growth) | unevaluated | none |
@@ -723,6 +725,66 @@ number. The alternative, the generic value only, is `core.limits.limit`.
 
 ```
 
+### `atan` of a real parameter times the variable
+
+The limit of `atan(a*x)` at `oo` for a real `a` is `pi*sign(a)/2`. It was
+`I*log(-I*a)/2 - I*log(I*a)/2`, which is right for every real `a` but not
+recognised as `pi/2` or `-pi/2`, so that the limit of `x*(atan(a*x) -
+pi/2)` came out as `oo` times the sign of that form, wrong for `a > 0`
+(the limit is `-1/a`). Now, when an `atan` has an argument which goes to
+`oo` or `-oo` by the sign of a real expression `s` linear in one
+parameter, the limit is computed for `s > 0` and for `s < 0`: the same
+expression is the limit (`atan(a*x) - atan(a*x + 1)` is 0); two finite
+values `v` and `w` give `(v + w)/2 + sign(s)*(v - w)/2`, right for every
+`s` but 0; an infinite one raises `UnknownSignError`, as `exp(a*x)` and
+`tanh(a*x)` do. `cases=True` splits both the value with `sign(s)` and the
+error into the signs. Reason: the generic value is one expression for all
+the parameters, with `sign` where the value needs it, and no such
+expression covers `-1/a` and `-oo`. A complex parameter keeps the
+logarithmic form, which is the right value on every ray. An `s` of
+another form (`atan(x/(a - 1))`, `atan(a*b*x)`) raises `UnknownSignError`,
+and `cases=True` cannot split it. `acot`, `asinh` and the other inverse
+functions of `a*x` are left as they were.
+
+```python
+>>> from sympy_extras.core import Symbol, oo, pi
+>>> from sympy_extras.core.limits import limit
+>>> from sympy_extras.functions import atan
+>>> ra, rx = Symbol('a', real=True), Symbol('x')
+>>> limit(atan(ra*rx), rx, oo)
+pi*sign(a)/2
+>>> limit(atan(ra*rx), rx, oo, cases=True)
+Piecewise((pi/2, a > 0), (0, Eq(a, 0)), (-pi/2, a < 0))
+>>> limit(rx*(atan(ra*rx) - pi/2), rx, oo, cases=True)
+Piecewise((-1/a, a > 0), (-oo, True))
+>>> limit(atan(ra*rx) - atan(ra*rx + 1), rx, oo)
+0
+
+```
+
+### Limits of gamma functions of gamma functions
+
+At `oo` and `-oo` a limit with a `gamma`, `loggamma`, `digamma` or
+`harmonic` of another one (`log(gamma(log(gamma(x))))`) is tried by the
+usual route for 10 seconds, then between elementary bounds for 40 seconds,
+then by the usual route with no time limit (the times are multiplied by
+`settings.time_scale`). The bounds are DLMF 5.6.1 for `loggamma`, 5.9.13
+for `digamma`, and `u - 1/2 - 1/(12*u) < exp(digamma(u)) < u - 1/2 +
+1/(4*u)`, applied through monotone functions. The limit is returned only
+when both bounds have the same limit, or when the lower bound goes to `oo`
+or the upper one to `-oo`. Reason: Gruntz's algorithm with Stirling's
+series of `loggamma(loggamma(x))` took minutes for `digamma` of it, and
+hours where the first terms cancel, while the bounds are slower on what the
+usual route finds at once. An expression whose bounds do not pinch the
+value is left to the usual route, as before.
+
+```python
+>>> from sympy_extras.functions import digamma, gamma, log
+>>> limit(log(gamma(log(gamma(rx))))/(rx*log(rx)**2), rx, oo)
+1
+
+```
+
 ### Limits in a direction of the complex plane
 
 `limit(e, z, z0, d)` with a number `d` off the real axis is the limit of
@@ -878,6 +940,23 @@ Limit(exp(sin(x))*cos(x), x, oo, dir='-')
 >>> m = Symbol('m', integer=True)
 >>> limit(sin(pi*m/3)**2, m, oo), limit((sin(x) + 1)**x, x, oo)
 (AccumBounds(0, 3/4), AccumBounds(0, oo))
+
+```
+
+A power with an oscillating exponent, such as `x**sin(x)`, has bounds only
+by itself or inside a function or product. Inside a sum the limit is left
+unevaluated, because the order of the power swings (from `1/x` to `x`) and
+no term of the sum is its leading term. `x**sin(x) - x` at `oo` was `-oo`,
+but its value is 0 at every `x = pi/2 + 2*k*pi`. The cost is that the
+correct answers `oo` for `x**sin(x) + x` and `-oo` for `x**sin(x) - x**2`
+are now unevaluated too. An oscillating power of a base which is not
+eventually nonnegative (`x**sin(x)` at `-oo`) is complex, with values that
+turn around 0, so it has no bounds on the real line and is left
+unevaluated. It was `AccumBounds(0, oo)`.
+
+```python
+>>> limit(x**sin(x) - x, x, oo), limit(x**sin(x), x, -oo)
+(Limit(-x + x**sin(x), x, oo, dir='-'), Limit(x**sin(x), x, -oo, dir='+'))
 
 ```
 

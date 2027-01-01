@@ -898,7 +898,9 @@ sympy_extras/
                              (both printers on the one framework, the interactive session)
     series/                  residue; limit_seq, difference_delta, dominant (limitseq.py); oscillation_limit (oscillation.py: the
                              exact bounds of a limit with bounded waves), limit_on_cut (branchcuts.py: the side of
-                             a branch cut) and reflected (reflection.py: gamma functions at -oo), used by core/limits.py;
+                             a branch cut), reflected (reflection.py: gamma functions at -oo) and enclosed_limit
+                             (enclosures.py: gamma functions of gamma functions at oo between elementary bounds, limits by
+                             parts), used by core/limits.py;
                              limitrules.py: the cases of the poles of gamma functions in the parameters, asymptotic forms of
                              LambertW, factorial2 and Ei, moduli of complex exponentials; fps, FormalPowerSeries,
                              FormalPowerSeriesProduct/Compose/Inverse (formal.py: the rational and hypergeometric
