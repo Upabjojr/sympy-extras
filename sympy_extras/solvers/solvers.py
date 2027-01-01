@@ -27,7 +27,15 @@ when no method applies. The steps of SymPy's ``_solve`` are kept:
   equation; radicals of several bases (with rational coefficients and no
   parameter) by iterated resultants, each root of the eliminant kept where
   the principal branch of the powers is proved to vanish
-  (:func:`_unrad_several`, original code, not SymPy's ``unrad``);
+  (:func:`_unrad_several`, original code, not SymPy's ``unrad``); the
+  others (parameters, nested radicals, the radicals left by
+  :func:`_unrad_several`) by the tower of
+  :mod:`~sympy_extras.solvers.radical_equations`: the roots of the
+  factors of degree at most two of the eliminant, each under the
+  condition that the values of the radicals there are principal
+  (:func:`radical_condition`), with the cases of the isolated values of
+  the parameters where a factor drops its degree
+  (:func:`radical_degree_values`; original code, gaps round, task SR);
 * the transcendental equations (SymPy's ``_tsolve``): the inversion of
   the outer functions (:func:`invert`, SymPy's ``_invert``), a factored
   or log-combined left side, and the Lambert W forms of
@@ -146,15 +154,17 @@ from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, fa
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Float, Integer, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow
-from sympy_extras.core.relational import Ne, eq
+from sympy_extras.core.relational import Ne, eq, ne
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, log
 from sympy_extras.polys.polytools import Poly
 from sympy_extras.settings import settings
 
+from .radical_equations import Elimination, eliminate, radical_tower, radical_values
+
 __all__ = ['solve_equation', 'solve_system', 'invert', 'checksol', 'zero_truth', 'real_condition', 'radical_real_condition',
-           'root_equation', 'contained_family', 'poles_as_zeros']
+           'root_equation', 'contained_family', 'poles_as_zeros', 'radical_condition', 'radical_degree_values']
 
 #: the depth of the recursive calls (equations for the generators, the
 #: inverse functions, the Lambert forms) after which a solve gives up
@@ -653,13 +663,19 @@ def _unrad(numerator: Expr, x: Symbol, depth: int, keep: bool = False) -> Option
         if not isinstance(g, Pow) or not isinstance(g.exp, Rational) or isinstance(g.exp, Integer):
             return None
         b = g.base
-        if not isinstance(b, Expr) or b.is_rational_function(x) is not True:
+        if not isinstance(b, Expr):
             return None
+        if b.is_rational_function(x) is not True:
+            # a radical of a radical (sqrt(x + sqrt(x)) = 2), by the tower of the radicals (gaps round, task SR)
+            return _unrad_tower(numerator, x, depth, keep)
         if b not in bases:
             bases.append(b)
         q = math.lcm(q, int(g.exp.q))
     if len(bases) != 1:
-        return _unrad_several(numerator, x, gens)
+        several = _unrad_several(numerator, x, gens)
+        # (with parameters, or a root which the branches did not decide: by the tower of the radicals, the
+        # candidates under the conditions of radical_condition; sqrt(x) + sqrt(x + a) = 1 was left unsolved)
+        return several if several is not None else _unrad_tower(numerator, x, depth, keep)
     base = bases[0]
     t = Dummy('t')
     rule: dict[Basic, Basic] = {}
@@ -931,6 +947,217 @@ def _unrad_several(numerator: Expr, x: Symbol, gens: Sequence[Expr]) -> Optional
             if verdict:
                 solutions.append(root)
     return solutions
+
+
+# ---------------------------------------------------------------------------
+# towers of radicals (gaps round, task SR)
+
+#: the eliminations of the towers of radicals of the last equations (the
+#: candidates and then the condition of each take the same one)
+_ELIMINATIONS: dict[tuple[Expr, Symbol], Optional[Elimination]] = {}
+
+#: the highest degree in the unknown of a factor of an eliminant with
+#: parameters whose roots :func:`_unrad_tower` gives (in radicals)
+_MAX_PARAMETRIC_DEGREE = 2
+
+
+def _elimination_of(f: Expr, x: Symbol) -> Optional[Elimination]:
+    """The elimination of the tower of the radicals of ``f`` in ``x``
+    (:func:`~sympy_extras.solvers.radical_equations.eliminate`), kept for
+    the next calls on the same equation."""
+    key = (f, x)
+    if key in _ELIMINATIONS:
+        return _ELIMINATIONS[key]
+    tower = radical_tower(f, x)
+    found = None if tower is None else eliminate(tower)
+    if len(_ELIMINATIONS) >= 64:
+        _ELIMINATIONS.clear()
+    _ELIMINATIONS[key] = found
+    return found
+
+
+def _unrad_tower(numerator: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[Expr]]:
+    """The candidates of an equation whose unknown occurs in radicals of
+    rational functions of ``x``, of the parameters and of other radicals
+    (several bases, nested radicals): the roots of the eliminant of the
+    tower of the radicals (:mod:`~sympy_extras.solvers.radical_equations`).
+
+    With parameters, the roots of the factors of the eliminant, each of
+    degree at most :data:`_MAX_PARAMETRIC_DEGREE` in ``x`` (``None``
+    otherwise), are the candidates, and :func:`radical_condition` gives
+    the exact condition under which each solves the equation
+    (:func:`solve_equation` makes it its case). Without parameters, each
+    root is kept or dropped by its residual (:func:`checksol`, reliable
+    values), and a root which this does not decide leaves the equation
+    unsolved (``None``)."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    elimination = _elimination_of(numerator, x)
+    if elimination is None:
+        return None
+    eliminant = elimination.eliminant
+    if not eliminant.has(x):
+        # (a constant: no solution where it is not zero; one which vanishes for some values of the parameters
+        # leaves every x to them, which no list holds)
+        return [] if not eliminant.free_symbols and eliminant.is_zero is False else None
+    try:
+        _, factors = factor_list(eliminant, x)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    candidates: list[Expr] = []
+    if eliminant.free_symbols - {x}:
+        for factor_, _ in factors:
+            coefficients = _coefficients(factor_, x)
+            if coefficients is None:
+                return None
+            if not coefficients or max(coefficients) == 0:
+                continue
+            if max(coefficients) > _MAX_PARAMETRIC_DEGREE:
+                return None
+            roots = _solve(factor_, x, depth + 1, keep)
+            if roots is None:
+                return None
+            candidates.extend(roots)
+        return _distinct(candidates)
+    for factor_, _ in factors:
+        if not factor_.has(x):
+            continue
+        if all(c.is_rational is True for c in Poly(factor_, x).all_coeffs()):
+            pairs = _exact_roots(factor_, x)
+        else:
+            written = _solve(factor_, x, depth + 1, keep)
+            pairs = None if written is None else [(r, r) for r in written]
+        if pairs is None:
+            return None
+        for proxy, root in pairs:
+            verdict = checksol(numerator, x, proxy, positive=False)
+            if verdict is None:
+                return None
+            if verdict:
+                candidates.append(root)
+    return _distinct(candidates)
+
+
+def _undefined_where_zero(e: Expr, v: Expr) -> bool:
+    """Whether ``v`` is undefined wherever ``e`` is zero: every factor of
+    the numerator of ``e`` divides the denominator of ``v`` (polynomials in
+    the parameters)."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    numerator = fraction(together(e))[0]
+    denominator = fraction(together(v))[1]
+    symbols = sorted((s for s in numerator.free_symbols | denominator.free_symbols if isinstance(s, Symbol)),
+                     key=default_sort_key)
+    if not symbols or not numerator.free_symbols or numerator.is_polynomial(*symbols) is not True \
+            or denominator.is_polynomial(*symbols) is not True:
+        return False
+    try:
+        _, factors = factor_list(numerator, *symbols)
+        bottom = Poly(expand(denominator), *symbols)
+        for g, _ in factors:
+            if g.free_symbols and not bottom.rem(Poly(g, *symbols)).is_zero:
+                return False
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return False
+    return True
+
+
+def _nonzero_statement(e: Expr) -> Boolean:
+    """``Ne(numerator, 0)`` for the numerator of ``e`` without its rational
+    factor."""
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    numerator = fraction(together(e))[0]
+    c, rest = numerator.as_coeff_Mul()
+    return ne(rest if c != _ZERO and rest.free_symbols else numerator, _ZERO)
+
+
+def radical_condition(f: Expr, x: Symbol, v: Expr, real: bool = False) -> Optional[Boolean]:
+    """The exact condition on the parameters under which ``x = v`` solves
+    ``f = 0``, for an equation whose unknown occurs in radicals (of several
+    bases, nested) and a root ``v`` of the eliminant of their tower
+    (:mod:`~sympy_extras.solvers.radical_equations`): each radical at
+    ``v`` is the principal root (``t = 0`` or ``-pi/q < arg(t) <= pi/q``;
+    ``t >= 0`` for a real ``t``), the values of the radicals are the only
+    solution of the system there (the subresultants do not vanish) and
+    ``v`` is no pole. A requirement that something does not vanish is
+    left out where ``v`` is not defined anyway. ``None`` when ``f`` has
+    no such tower, when ``v`` is not proved to be a root of its
+    eliminant, or when the values are not unique for any value of the
+    parameters; the callers then derive the condition from the residual.
+
+    With ``real=True`` it is the condition of a real solution, the powers
+    taken as real functions (over the reals the power of a negative
+    number is no real number): ``v`` is real and each radical is a
+    nonnegative real number (:func:`sign_statement`, exact also for
+    parameters which are not known to be real).
+
+    >>> from sympy_extras.core import symbols, sqrt
+    >>> from sympy_extras.solvers.solvers import radical_condition
+    >>> x, a = symbols('x a')
+    >>> radical_condition(sqrt(x) + sqrt(x + a) - 1, x, (a - 1)**2/4)
+    (Eq(a + 1, 0) | ((arg(a + 1) <= pi/2) & (-pi/2 < arg(a + 1)))) & (Eq(1 - a, 0) | ((arg(1 - a) <= pi/2) & (-pi/2 < arg(1 - a))))
+    >>> r = symbols('r', real=True)
+    >>> radical_condition(sqrt(x) + sqrt(x + r) - 1, x, (r - 1)**2/4)
+    (r + 1 >= 0) & (1 - r >= 0)
+    """
+    from sympy_extras.core.logic import false
+    elimination = _elimination_of(f, x)
+    if elimination is None:
+        return None
+    try:
+        at_root = _subs(elimination.eliminant, x, v)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if zero_truth(at_root, positive=False) is not True:
+        return None
+    found = radical_values(elimination, v)
+    if found is None:
+        return None
+    conditions: list[Boolean] = []
+    for e, pole in [(s, False) for s in found.subresultants] + [(d, True) for d in found.poles]:
+        verdict = zero_truth(e, positive=False)
+        if verdict is True:
+            return false if pole else None
+        if verdict is None and not _undefined_where_zero(e, v):
+            conditions.append(_nonzero_statement(e))
+    if real:
+        conditions.append(sign_statement(v, 'real'))
+        for value, base, principal in zip(found.values, found.bases, found.principal):
+            conditions.append(sign_statement(base if principal else value, '>='))
+        return and_(*conditions)
+    for value, q, principal in zip(found.values, elimination.tower.indices, found.principal):
+        if principal:
+            continue
+        # (the sector of a positive multiple: Eq(a + 1, 0) rather than Eq(a/2 + 1/2, 0))
+        content, primitive = value.as_content_primitive()
+        u = primitive if content.is_positive is True else value
+        if u.is_real is not True and _real_quotient(u) is not None:
+            # a quotient of real expressions is real where it is defined, in the sector where it is
+            # nonnegative: (a**2 - 1)/a >= 0 for a real a, not -pi/2 < arg((a**2 - 1)/a) <= pi/2
+            conditions.append(sign_statement(u, '>='))
+        else:
+            conditions.append(_radical_sector(u, q))
+    return and_(*conditions)
+
+
+def _radical_sector(u: Expr, q: int) -> Boolean:
+    """The condition that ``u`` is a principal ``q``-th root
+    (:func:`_principal_sector`), its zero written on the radicand where
+    ``u`` is a number plus a multiple of a root (:func:`root_equation`:
+    ``Eq(a, 0)`` for ``1 - sqrt(4*a + 1)``, nothing for ``1 + sqrt(4*a +
+    1)``)."""
+    from sympy_extras.core.numbers import pi
+    from sympy_extras.functions.elementary.complexes import arg
+    c, rest = u.as_coeff_Mul()
+    w = rest if c.is_positive is True else u
+    zero = None if w.is_real is True or not w.free_symbols else root_equation(w)
+    if zero is None:
+        return _principal_sector(u, q)
+    bound = pi/q
+    return or_(zero, and_(-bound < arg(w), arg(w) <= bound))
 
 
 def _exact_roots(factor_: Expr, x: Symbol) -> Optional[list[tuple[Expr, Expr]]]:
@@ -1424,6 +1651,7 @@ def solve_equation(f: Expr, x: Symbol, cases: bool = True, lead_cases: bool = Tr
                         found.append(recovered)
         if lead_cases:
             found = _with_degree_cases(f, x, found)
+            found = _with_radical_degree_cases(f, x, found)
     elif every_branch and f.free_symbols - {x} and _has_branch_of(f, x):
         # (the same roots as above, without their conditions: -sqrt(2*C1) - c = 0 had no root, and c**2/2 is
         # one where c <= 0)
@@ -1522,6 +1750,90 @@ def _with_degree_cases(f: Expr, x: Symbol, found: list[Expr], inner: bool = Fals
             pairs.extend(_case_pairs(found[k], nonzero))
         if pairs:
             result.append(Piecewise(*pairs, (nan, true)))
+    return result
+
+
+def _isolated_values(e: Expr) -> list[tuple[Symbol, Expr]]:
+    """The values of the parameter of ``e``, when it has one, at which
+    ``e`` vanishes: numbers, the roots of a polynomial in it; none for
+    another ``e``."""
+    symbols_ = [s for s in e.free_symbols if isinstance(s, Symbol)]
+    if len(symbols_) != 1 or e.is_polynomial(symbols_[0]) is not True:
+        return []
+    p = symbols_[0]
+    roots = solve_equation(e, p, cases=False, lead_cases=False)
+    return [(p, r) for r in roots or [] if not r.free_symbols]
+
+
+def radical_degree_values(f: Expr, x: Symbol) -> list[tuple[Symbol, Expr]]:
+    """The isolated values of the parameters of an equation with radicals
+    at which a factor of the eliminant of its radicals
+    (:mod:`~sympy_extras.solvers.radical_equations`) drops its degree in
+    ``x``: the generic roots may not be defined there (the quadratic
+    formula at a vanishing leading coefficient), and the roots there are
+    found by solving the equation at the value. Each is a pair of a
+    parameter and a number, for a leading coefficient which is a
+    polynomial in one parameter; none for the other equations.
+
+    >>> from sympy_extras.core import symbols, sqrt
+    >>> from sympy_extras.solvers.solvers import radical_degree_values
+    >>> x, a = symbols('x a')
+    >>> radical_degree_values(sqrt(x) - a*x - 1, x)
+    [(a, 0)]
+    """
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    if not f.free_symbols - {x} or not _has_branch_of(f, x):
+        return []
+    elimination = _elimination_of(f, x)
+    if elimination is None or not elimination.eliminant.free_symbols - {x}:
+        return []
+    try:
+        _, factors = factor_list(elimination.eliminant, x)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return []
+    values: list[tuple[Symbol, Expr]] = []
+    for factor_, _ in factors:
+        coefficients = _coefficients(factor_, x)
+        if not coefficients or max(coefficients) == 0:
+            continue
+        for pair in _isolated_values(coefficients[max(coefficients)]):
+            if pair not in values:
+                values.append(pair)
+    return values
+
+
+def _with_radical_degree_cases(f: Expr, x: Symbol, found: list[Expr]) -> list[Expr]:
+    """The roots ``found`` of an equation with radicals and parameters,
+    with the roots at the isolated values of a parameter where a factor of
+    the eliminant of the radicals drops its degree
+    (:func:`radical_degree_values`): the roots of the equation at each
+    such value, as the cases ``Piecewise((root, Eq(p, value) & condition),
+    (nan, True))``, but for those which a root found gives there (the
+    isolated values of the parameters get their own cases,
+    docs/conventions.md). (The bug: ``sqrt(x) = a*x + 1`` had the roots
+    ``(1 - 2*a +- sqrt(1 - 4*a))/(2*a**2)``, which are not defined at ``a
+    = 0``, where ``x = 1`` is one.) The roots at a value are left out when
+    the equation there is not solved."""
+    from sympy_extras.core.numbers import nan
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    result = list(found)
+    for p, value in radical_degree_values(f, x):
+        try:
+            specialized = _subs(f, p, value)
+            there = [_expr(v.subs(p, value)) for v in found]
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        roots = solve_equation(specialized, x)
+        if roots is None:
+            continue
+        for w in roots:
+            for root, condition in _case_pairs(w, eq(p, value)):
+                if root in there:
+                    continue
+                case = Piecewise((root, condition), (nan, true))
+                if case not in result:
+                    result.append(case)
     return result
 
 
@@ -2568,7 +2880,10 @@ def _under_its_condition(f: Expr, x: Symbol, v: Expr, recovered: bool = False) -
         return unconditional
     if x in residual.free_symbols or zero_truth(residual) is True:
         return unconditional
-    derived = _zero_condition(residual, 0, v)
+    # radicals: the values of the radicals at the root, each the principal one (exact; gaps round, task SR:
+    # sqrt(x) - x + a had the residual itself for the condition of its roots)
+    radical = radical_condition(f, x, v)
+    derived = (radical, True) if radical is not None else _zero_condition(residual, 0, v)
     condition: Boolean
     if derived is None:
         condition = _residual_statement(residual)
@@ -2657,6 +2972,28 @@ def _nonzero_constant(e: Expr, unknowns: Sequence[Symbol]) -> bool:
     return not _unknowns_in(e, unknowns) and e != _ZERO
 
 
+def _nested_root(e: Expr) -> bool:
+    """Whether ``e`` has a rational power of a base with a rational power."""
+    return any(isinstance(p, Pow) and isinstance(p.exp, Rational) and not isinstance(p.exp, Integer)
+               and any(isinstance(q, Pow) and isinstance(q.exp, Rational) and not isinstance(q.exp, Integer)
+                       for q in p.base.atoms(Pow))
+               for p in e.atoms(Pow))
+
+
+def _denested(v: Expr) -> Expr:
+    """A number with nested square roots, which a value of an unknown of a
+    system becomes by substitution, denested where this removes every
+    nesting (``1 - sqrt(3/2 - sqrt(5)/2)`` is ``3/2 - sqrt(5)/2``, gaps
+    round, task SR: the roots of nested radical equations made the
+    substitution method solve ``[sqrt(x) + y - 1, sqrt(y) + x - 1]`` with
+    that form); ``v`` otherwise."""
+    if v.free_symbols or not _nested_root(v):
+        return v
+    from sympy_extras.simplify.sqrtdenest import sqrtdenest
+    w = attempt(lambda: expand(sqrtdenest(v)), settings.timeout, native=True)
+    return w if w is not None and not _nested_root(w) and vanishes(w - v) is True else v
+
+
 def _substitute(equations: list[Expr], u: Symbol, value: Expr) -> list[Expr]:
     from sympy_extras.polys.polytools import cancel
     replaced: list[Expr] = []
@@ -2740,6 +3077,7 @@ def _branches(equations: list[Expr], unknowns: list[Symbol], depth: int, out: li
                 v = _subs(v, w, wv)
             from sympy_extras.polys.polytools import cancel
             v = cancel(v) if not v.has(Application) else v
+            v = _denested(v) if s else v
             solution = dict(s)
             solution[u] = v
             out.append(solution)

@@ -258,6 +258,7 @@ function (see AGENTS.md).
 | [Cubics and quartics with parameters](#cubics-and-quartics-with-parameters) | Cardano and Ferrari, cut where they degenerate | `radicals=False` (the equations) |
 | [Radicals of several bases in `solve`](#radicals-of-several-bases-take-their-principal-values) | principal values of every power (`x**(1/3) + (x - 2)**(1/3) = 0` has no solution); a root not decided leaves the equation unsolved | `real_root`, or `domain=Reals` |
 | [A root under a condition on the parameters, over C](#a-root-under-a-condition-on-the-parameters) | a `ConditionSet` of the root under its condition (`sqrt(x) = a`) | `solve_equation`: the root as a `Piecewise` |
+| [Radicals with parameters and nested radicals](#radicals-with-parameters-and-nested-radicals) | each root of the eliminant under the condition that the values of the radicals there are principal; factors of degree at most two only; the values where a factor drops its degree get cases | `domain=Reals` |
 | [Families of solutions inside other families](#families-of-solutions-inside-other-families) | dropped (`(1, 0, z)` beside `(1, y, z)`) | none |
 | [Zeros at the poles of a denominator](#zeros-at-the-poles-of-a-denominator) | solutions (`1/tan(c) = 0` at `pi/2`); not a root of a factor at a pole of another | none |
 | [Transcendental equations in `solve_system`; roots refuted by positive parameters](#the-substitution-method-of-solve_system-and-its-options) | only complete answers; SymPy's choice with `cases=False` | `principal=True`; `every_branch=True` |
@@ -9313,6 +9314,62 @@ the root (`ConditionSet(x, Eq(residual, 0), {root})`), which is exact but
 not simpler; SymPy's `solve` returns such roots without a condition.
 `solvers.solvers.solve_equation` gives the same root as a `Piecewise` of
 the root under its condition and `nan`.
+
+### Radicals with parameters and nested radicals
+
+An equation with radicals of several bases and parameters, or with nested
+radicals (`sqrt(x + sqrt(x))`), is solved by the tower of its radicals
+(`solvers.radical_equations`, gaps round, task SR): the radicals are
+eliminated from the outermost inwards, by reducing the equation modulo
+`t**q = b` and taking the first subresultant, which gives the value of
+each radical at a root of the eliminant as a rational function of the
+root and of the inner radicals. A root of the eliminant is a solution
+exactly where each of these values is the principal root of its base:
+the condition of the root is that each value `u` of a `q`-th root is 0
+or has `-pi/q < arg(u) <= pi/q`, and over the reals that it is real and
+nonnegative. The condition is exact for every value of the parameters
+(nothing is decided at sample values); where a value of a radical is a
+number plus a multiple of a root, its zero is written on the radicand
+(`Eq(a, 0)` for `1 - sqrt(4*a + 1)`). Over the complex numbers the
+answer is a `ConditionSet` of the root under its condition, as for one
+radical ([above](#a-root-under-a-condition-on-the-parameters)):
+
+```python
+>>> from sympy_extras.sets import Reals
+>>> solve(sqrt(x) + sqrt(x + a) - 1, x)
+ConditionSet(x, (Eq(a + 1, 0) | ((arg(a + 1) <= pi/2) & (-pi/2 < arg(a + 1)))) & (Eq(1 - a, 0) | ((arg(1 - a) <= pi/2) & (-pi/2 < arg(1 - a)))), {(a - 1)**2/4})
+>>> solve(sqrt(x) + sqrt(x + a) - 1, x, domain=Reals)
+ConditionSet(x, (a + 1 >= 0) & (1 - a >= 0), {(a - 1)**2/4})
+>>> solve(sqrt(x + sqrt(x)) - 2, x)
+{9/2 - sqrt(17)/2}
+
+```
+
+(`9/2 + sqrt(17)/2`, the other root of the eliminant, needs `sqrt(x) =
+-1/2 - sqrt(17)/2`, which is not the principal root.) The isolated values
+of a parameter at which a factor of the eliminant drops its degree get
+their own cases, with the roots of the equation at that value
+([isolated values of the parameters](#isolated-values-of-the-parameters)):
+`sqrt(x) = a*x + 1` has the roots `(1 - 2*a +- sqrt(1 - 4*a))/(2*a**2)`,
+not defined at `a = 0`, where `x = 1` is the solution.
+
+```python
+>>> from sympy_extras.solvers.solvers import solve_equation
+>>> solve_equation(sqrt(x) - a*x - 1, x)[0]
+Piecewise((1, Eq(a, 0)), (nan, True))
+
+```
+
+The limits: with parameters only the factors of degree at most two of the
+eliminant are solved (the formulas of Cardano and Ferrari under the
+conditions of the radicals are not simplified into a usable answer), so
+`x**(1/3) + (x + a)**(1/3) = 1` and `sqrt(x) + sqrt(x + 1) + sqrt(x + a) =
+3` stay unsolved; at most four radicals (`MAX_RADICALS`); a root whose
+condition is not decided, or at which the first subresultant of a step
+vanishes (the value of the radical is not determined by the root), leaves
+the equation unsolved. A root at a value of the parameters which the
+condition of a generic root leaves undecided (a pole of the root) gets no
+case of its own unless it is one of the isolated values above.
 
 ### Families of solutions inside other families
 

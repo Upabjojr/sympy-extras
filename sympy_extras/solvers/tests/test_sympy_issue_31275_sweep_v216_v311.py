@@ -8,6 +8,7 @@ from __future__ import annotations
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import Eq, Function, I, Integer, Rational, Symbol, Tuple, expand, nan, pi, root, sqrt
 from sympy_extras.core.expr import Expr, as_expr
+from sympy_extras.core.logic import false
 from sympy_extras.functions import Abs, LambertW, Piecewise, arg, atan, cos, exp, log, sin, tan, tanh
 from sympy_extras.sets import (Complexes, ConditionSet, EmptySet, FiniteSet, ImageSet, Integers, PointSet,
                                Reals, Set, Union)
@@ -180,10 +181,13 @@ def test_principal_roots_of_opposite_half_planes() -> None:
     found = solveset(Eq(equation, 0), y, Complexes)
     assert isinstance(found, ConditionSet) and found.sym == y and found.base_set == FiniteSet(wrong)
     condition = found.condition
-    assert isinstance(condition, Eq) and not condition.has(y)
-    assert expand(condition.lhs - condition.rhs - equation.subs(y, wrong)) == 0
+    # (gaps round, task SR: the condition is that the value -sqrt(x + x**(1/3)) of the fifth root there is a
+    # principal fifth root, zero or with its argument in (-pi/5, pi/5]; it was the equation at the candidate)
+    assert not condition.has(y)
     assert found.subs(x, Integer(0)) == FiniteSet(Integer(0))
-    assert abs(complex((condition.lhs - condition.rhs).subs(x, Integer(1)).evalf())) > 1
+    for value in (Integer(1), Integer(8), Integer(27)):
+        assert condition.subs(x, value) == false
+        assert abs(complex(equation.subs(y, wrong).subs(x, value).evalf())) > 0.1
 
 
 def test_principal_cube_roots_have_no_real_root_solutions() -> None:

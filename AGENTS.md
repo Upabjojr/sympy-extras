@@ -667,6 +667,10 @@ sympy_extras/
                              solvers/solvers; the conditions are original)
         bivariate.py         solve_lambert: the Lambert W forms of SymPy's _solve_lambert (native, PORTED FROM SYMPY
                              solvers/bivariate)
+        radical_equations.py radical_tower, eliminate, radical_values: equations with radicals of several bases or
+                             nested radicals, with parameters: the tower of radicals, the eliminant by reductions and
+                             first subresultants, the values of the radicals at a root (native; the conditions are
+                             solvers.radical_condition)
         inequalities.py      solve_inequality: a relational solved for one variable (native, the rational case by
                              the CAD, the others by the native transcendental solver), PORTED FROM SYMPY
         conics.py            cone_point, cone_families: integer zeros of ternary quadratic forms (Legendre, Holzer), as
