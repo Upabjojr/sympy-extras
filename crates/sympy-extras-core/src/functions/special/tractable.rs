@@ -144,8 +144,8 @@ pub fn uppergammas(a: &Basic, z: &Basic) -> R {
     helper(Function::UpperGammaTail, &[a.clone(), z.clone()])
 }
 
-/// `_gammashift(kind, d, z) = z**(1/2 - a)*exp(z)*uppergamma(a, z)` with `a = z
-/// - d` (`kind = 0`), or the same with `lowergamma` (`kind = 1`), for a fixed
+/// `_gammashift(kind, d, z) = z**(1/2 - a)*exp(z)*uppergamma(a, z)` with
+/// `a = z - d` (`kind = 0`), or the same with `lowergamma` (`kind = 1`), for a fixed
 /// `d`: it tends to `sqrt(pi/2)` as `z` goes to `oo`, with the expansion in
 /// powers of `1/sqrt(z)` of Temme's transition region
 /// ([`transition_body`]; DLMF 8.11.12 at `d = 0`), evaluated (`gammashift`;
@@ -459,10 +459,7 @@ fn at_gruntz_variable(e: &Basic, x: &Basic, logx: Option<&Basic>) -> OptR {
         return Ok(None);
     }
     let at: Basic = limit_at_zero(z, x)?;
-    let moving: bool = {
-        let symbols = logx.free_symbols();
-        at.free_symbols().iter().any(|s| symbols.contains(s))
-    };
+    let moving: bool = at.free_symbols().iter().any(|s| logx.free_symbols().contains(s));
     Ok((moving && is(&at, Predicate::finite) != Some(false)).then_some(at))
 }
 
