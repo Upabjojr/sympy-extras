@@ -424,6 +424,10 @@ pub fn polynomialize(formula: &Basic, x: &Basic) -> PolyResult<Option<Reduction>
                 return polynomialize(&shifted, x);
             }
         }
+        if family == Family::Exp {
+            // (several bases, 4**x + 6**x = 9**x: left unsolved)
+            return divided_by_exponential(&rewritten, &ks, x);
+        }
         return Ok(None);
     };
     if family == Family::Exp {
@@ -460,12 +464,24 @@ pub fn polynomialize(formula: &Basic, x: &Basic) -> PolyResult<Option<Reduction>
     if reduced.has(x) {
         return Ok(None);
     }
-    let special: Basic = xreplace(
+    // (a condition on the parameters at the points missed, -b = c for a*sin(x) + b*cos(x) = c: that formula was
+    // left unsolved)
+    let mut special: Basic = xreplace(
         &reduced,
         &rule(&[(c.clone(), Basic::negative_one()), (s.clone(), Basic::zero())]),
     )?;
     if !(is_true(&special) || is_false(&special)) {
-        return Ok(None);
+        if special.preorder().iter().any(|n| {
+            matches!(
+                n.head(),
+                Head::ComplexInfinity | Head::NaN | Head::Infinity | Head::NegativeInfinity
+            )
+        }) {
+            // (undefined at these points: a*cot(x) = b at x = pi)
+            special = false_();
+        } else if special.has(&c) || special.has(&s) {
+            return Ok(None);
+        }
     }
     let w2: Basic = pow(&w, &int(2))?;
     let one_plus: Basic = add2(&Basic::one(), &w2)?;
@@ -473,6 +489,101 @@ pub fn polynomialize(formula: &Basic, x: &Basic) -> PolyResult<Option<Reduction>
     let sv: Basic = div(&mul2(&int(2), &w)?, &one_plus)?;
     reduced = xreplace(&reduced, &rule(&[(c, cv), (s, sv)]))?;
     clear(&reduced, &w, Family::Trig, &u, 1, &special)
+}
+
+/// `e` with the logarithms of positive rational numbers written with those of
+/// primes (`log(6)` as `log(2) + log(3)`), so that the exponents of `4**x`,
+/// `6**x` and `9**x` are combinations of `log(2)` and `log(3)`
+/// (`_prime_logarithms`).
+fn prime_logarithms(e: &Basic) -> R {
+    let bound: Int = Int::from(1_000_000_000_000_i64);
+    let rational = |a: &Basic| {
+        is_function(a, &[Function::Log])
+            && a.args()[0].is_rational_class()
+            && a.args()[0].as_rational().is_some_and(|r| {
+                *r > Rat::ZERO && *r != Rat::ONE && numer(r).max(Int::from(denom(r))) < bound
+            })
+    };
+    let split = |a: &Basic| -> R {
+        let Some(r) = a.args()[0].as_rational() else {
+            return Err(PolyError::Type(format!("expected a rational number, got {}", a.args()[0])));
+        };
+        let mut terms: Vec<Basic> = Vec::new();
+        for (n, sign) in [(numer(r), 1_i64), (Int::from(denom(r)), -1)] {
+            if n > Int::ONE {
+                for (p, m) in crate::ntheory::factor_::factorint(&n, None) {
+                    terms.push(mul2(
+                        &Basic::integer(Int::from(sign) * Int::from(m)),
+                        &log(&Basic::integer(p))?,
+                    )?);
+                }
+            }
+        }
+        add(&terms)
+    };
+    expand(&crate::core::function::replace_where(e, &rational, &split)?)
+}
+
+/// The reduction of a formula whose relations are sums of terms with one
+/// exponential `exp(u_i)` each, divided by one of them, `exp(u_r)`
+/// (positive), when the differences `u_i - u_r` are integer multiples
+/// `m_i*u` of one `u`: `4**x + 6**x - 9**x` is `9**x*(t**2 + t - 1)` with
+/// `t = exp(x*(log(2) - log(3)))`. `None` when no exponential gives such
+/// differences, or a term has no exponential (`_divided_by_exponential`).
+fn divided_by_exponential(formula: &Basic, ks: &[Basic], x: &Basic) -> PolyResult<Option<Reduction>> {
+    if ks.len() < 2 {
+        return Ok(None);
+    }
+    let arguments: Vec<Basic> = ks
+        .iter()
+        .map(|k| prime_logarithms(&argument(k)))
+        .collect::<PolyResult<_>>()?;
+    let e_: Basic = dummy("E", &[(Predicate::positive, true)]);
+    let t: Basic = dummy("t", &[(Predicate::positive, true)]);
+    let zero: Basic = Basic::zero();
+    for reference in &arguments {
+        let differences: Vec<Basic> = arguments
+            .iter()
+            .map(|u| expand(&sub(u, reference)?))
+            .collect::<PolyResult<_>>()?;
+        let nonzero: Vec<Basic> = differences.iter().filter(|d| **d != zero).cloned().collect();
+        if nonzero.is_empty() {
+            continue;
+        }
+        let Some((u, _)) = common_argument(&nonzero)? else {
+            continue;
+        };
+        let mut rep: HashMap<Basic, Basic> = HashMap::new();
+        for (k, d) in ks.iter().zip(&differences) {
+            let m: Option<Rat> = if *d == zero { Some(Rat::ZERO) } else { ratio(d, &u)? };
+            let Some(m) = m.filter(|m| m.is_int()) else { break };
+            rep.insert(k.clone(), mul2(&pow(&t, &Basic::from_rational(m))?, &e_)?);
+        }
+        if rep.len() < ks.len() {
+            continue;
+        }
+        let mut not_polynomial: bool = false;
+        let reduced: Basic = map_atoms(formula, &mut |atom| {
+            let (op, l, r) = rel_parts(atom);
+            let g: Basic = expand(&xreplace(&sub(&l, &r)?, &rep)?)?;
+            match coefficients(&g, &e_)? {
+                Some(cs) if cs.iter().all(|(d, _)| *d == 1) => relation(
+                    op,
+                    &coefficient_at(&cs, 1).cloned().unwrap_or_else(Basic::zero),
+                    &Basic::zero(),
+                ),
+                _ => {
+                    not_polynomial = true;
+                    Ok(atom.clone())
+                }
+            }
+        })?;
+        if not_polynomial || reduced.has(x) {
+            continue;
+        }
+        return clear(&reduced, &t, Family::Exp, &u, 1, &false_());
+    }
+    Ok(None)
 }
 
 /// The sines and cosines of `q*x + c`, with `c` a rational multiple of `pi`
@@ -760,6 +871,13 @@ fn simplify_logs(e: &Basic) -> R {
     })
 }
 
+/// `pi + 2*pi*k` for the integers `k`, the points at which `tan(u/2)` has no
+/// value.
+fn odd_multiples_of_pi(k: &Basic) -> R {
+    let pi: Basic = Basic::pi();
+    image(&add2(&pi, &mul2(&mul2(&int(2), &pi)?, k)?)?, k)
+}
+
 fn set_parts(values: &Basic) -> Vec<Basic> {
     values.args().to_vec()
 }
@@ -772,9 +890,8 @@ fn kernel_preimage(reduction: &Reduction, values: &Basic, ctx: &Context) -> Poly
         let Some(mut result) = trig_preimage(values, ctx)? else {
             return Ok(None);
         };
-        if is_true(&reduction.special) {
-            let pi: Basic = Basic::pi();
-            result.push((image(&add2(&pi, &mul2(&mul2(&int(2), &pi)?, &k)?)?, &k)?, true_()));
+        if !is_false(&reduction.special) {
+            result.push((odd_multiples_of_pi(&k)?, reduction.special.clone()));
         }
         return Ok(Some(result));
     }
@@ -1213,6 +1330,14 @@ fn trig_preimage(values: &Basic, ctx: &Context) -> PolyResult<Option<Vec<Conditi
         let inner = trig_preimage(&values.args()[2], ctx)?;
         return Ok(under_condition(values, inner));
     }
+    if matches!(values.head(), Head::Reals) {
+        // every value of tan(u/2): every u but the odd multiples of pi (a*sin(x) + b*cos(x) = c at a = b = c = 0)
+        let k: Basic = integer_dummy("k");
+        return Ok(Some(vec![(
+            crate::sets::sets::complement(&crate::sets::sets::reals(), &odd_multiples_of_pi(&k)?)?,
+            true_(),
+        )]));
+    }
     if let Some(elements) = finite_elements(values) {
         let k: Basic = integer_dummy("k");
         let pi: Basic = Basic::pi();
@@ -1244,6 +1369,109 @@ fn trig_preimage(values: &Basic, ctx: &Context) -> PolyResult<Option<Vec<Conditi
     Ok(None)
 }
 
+/// The slope `p` and the offset `q` of `e = p*v + q`, `None` for another
+/// expression or one without `v`.
+fn slope_and_offset(e: &Basic, v: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let Some(line) = coefficients(e, v)? else {
+        return Ok(None);
+    };
+    if line.iter().any(|(d, _)| !matches!(d, 0 | 1)) {
+        return Ok(None);
+    }
+    Ok(coefficient_at(&line, 1).map(|p| {
+        (
+            p.clone(),
+            coefficient_at(&line, 0).cloned().unwrap_or_else(Basic::zero),
+        )
+    }))
+}
+
+/// The variable and the expression of an image of the integers by a function
+/// of one variable, `None` for another set.
+fn image_of_integers(s: &Basic) -> Option<(Basic, Basic)> {
+    if !matches!(s.head(), Head::ImageSet) {
+        return None;
+    }
+    let variables: &[Basic] = s.args()[0].args();
+    let of_integers: bool = s.args().len() == 3 && matches!(s.args()[2].head(), Head::Integers);
+    (variables.len() == 1 && of_integers && crate::core::expr::is_expr(&s.args()[1]))
+        .then(|| (variables[0].clone(), s.args()[1].clone()))
+}
+
+/// The condition on the parameters under which the real number `d` is one of
+/// the values: a finite set, or the images `p*k + q` of the integers `k`;
+/// `None` for other sets (`_membership_condition`).
+fn membership_condition(d: &Basic, values: &Basic) -> PolyResult<Option<Basic>> {
+    if matches!(values.head(), Head::FiniteSet) {
+        let equal: Vec<Basic> = values
+            .args()
+            .iter()
+            .map(|v| relation(RelOp::Eq, d, v))
+            .collect::<PolyResult<_>>()?;
+        return Ok(Some(crate::core::logic::or_(&equal)));
+    }
+    let Some((k, expr)) = image_of_integers(values) else {
+        return Ok(None);
+    };
+    let Some((p, q)) = slope_and_offset(&expr, &k)? else {
+        return Ok(None);
+    };
+    if !crate::core::assumptions::is_number(&p) || is(&p, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    Ok(Some(crate::sets::sets::contains(
+        &integers(),
+        &cancel(&div(&sub(d, &q)?, &p)?)?,
+    )?))
+}
+
+/// The `x` at which `u = s*x + d` takes one of the values (a finite set or
+/// the images of the integers), for a real slope `s` with parameters which may
+/// vanish: `(v - d)/s` where `s != 0`, and every real `x` where `s = 0` and
+/// `d` is one of the values. (The bug: the real solutions of `sin(a*x) = 0`
+/// were the images `pi*k/a` alone, without the whole real line at `a = 0`.)
+/// `None` for another argument, or a slope which is a number or not real
+/// (`_vanishing_slope`).
+fn vanishing_slope(u: &Basic, x: &Basic, values: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    use crate::core::relational as rl;
+    use crate::sets::conditionset::condition_set;
+    let Some((s, d)) = slope_and_offset(u, x)? else {
+        return Ok(None);
+    };
+    if crate::core::assumptions::is_number(&s) || !yes(&s, Predicate::real) || !yes(&d, Predicate::real) {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let nonzero: Option<bool> = ctx.truth(&rl::ne(&s, &zero)?)?;
+    if nonzero == Some(true) {
+        return Ok(None);
+    }
+    let generic: Basic = if matches!(values.head(), Head::FiniteSet) {
+        let solved: Vec<Basic> = values
+            .args()
+            .iter()
+            .map(|v| simplify_logs(&cancel(&div(&sub(v, &d)?, &s)?)?))
+            .collect::<PolyResult<_>>()?;
+        finite_set(&solved)
+    } else if let Some((k, expr)) = image_of_integers(values) {
+        image(&cancel(&div(&sub(&expr, &d)?, &s)?)?, &k)?
+    } else {
+        return Ok(None);
+    };
+    let Some(member) = membership_condition(&d, values)? else {
+        return Ok(None);
+    };
+    let mut pieces: Vec<Basic> = Vec::new();
+    if nonzero.is_none() {
+        pieces.push(condition_set(x, &rl::ne(&s, &zero)?, &generic)?);
+    }
+    let at_zero: Basic = crate::core::logic::and_(&[rl::eq(&s, &zero)?, member]);
+    if ctx.truth(&at_zero)? != Some(false) && !is_false(&at_zero) {
+        pieces.push(condition_set(x, &at_zero, &crate::sets::sets::reals())?);
+    }
+    Ok(Some(union(&pieces)?))
+}
+
 /// The set of `x` with `u(x)` in the set of values (`_argument_preimage`).
 fn argument_preimage(u: &Basic, x: &Basic, values: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
     use crate::core::relational as rl;
@@ -1256,6 +1484,11 @@ fn argument_preimage(u: &Basic, x: &Basic, values: &Basic, ctx: &Context) -> Pol
     }
     if matches!(values.head(), Head::EmptySet) {
         return Ok(Some(empty_set()));
+    }
+    if matches!(values.head(), Head::FiniteSet | Head::ImageSet) {
+        if let Some(sloped) = vanishing_slope(u, x, values, ctx)? {
+            return Ok(Some(sloped));
+        }
     }
     if matches!(values.head(), Head::Union | Head::Intersection) {
         let mut members: Vec<Basic> = Vec::new();
@@ -1274,7 +1507,18 @@ fn argument_preimage(u: &Basic, x: &Basic, values: &Basic, ctx: &Context) -> Pol
     if let Some(elements) = finite_elements(values) {
         let mut pieces: Vec<Basic> = Vec::new();
         for v in elements {
-            let Some(mut piece) = solve_real(&rl::eq(u, &v)?, x, ctx)? else {
+            let relation_: Basic = rl::eq(u, &v)?;
+            // (sin(x) = log(2) for exp(sin(x)) = 2 by asin, not by the arctangent of half the angle)
+            let mut piece: Option<Basic> =
+                if is_function(u, &[Function::Sin, Function::Cos, Function::Tan, Function::Cot]) {
+                    inverse_function(&relation_, x, ctx)?
+                } else {
+                    None
+                };
+            if piece.is_none() {
+                piece = solve_real(&relation_, x, ctx)?;
+            }
+            let Some(mut piece) = piece else {
                 return Ok(None);
             };
             if let Some(es) = finite_elements(&piece) {
@@ -1345,9 +1589,11 @@ fn where_real(u: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> 
     Ok(Some(union(&found)?))
 }
 
-/// A condition on `k` for `e` to be real (`_real_condition`).
+/// A condition on `k` for `e` to be real: `b >= 0` for a real nonzero number
+/// times the square root of `b` (`-sqrt(2)*sqrt(k)*sqrt(pi)`: its condition was
+/// written `-oo < -sqrt(2)*sqrt(k)*sqrt(pi) < oo`, which is no condition on a
+/// number which is not real) (`_real_condition`).
 fn real_condition(e: &Basic, k: &Basic) -> R {
-    let _ = k;
     let (mut base, mut power) = crate::core::expr::as_base_exp(e)?;
     if crate::core::printing::could_extract_minus_sign(e) {
         (base, power) = crate::core::expr::as_base_exp(&neg(e)?)?;
@@ -1355,7 +1601,122 @@ fn real_condition(e: &Basic, k: &Basic) -> R {
     if power.as_rational().is_some_and(|r| denom(r) == Int::from(2u8)) && !base.has(&Basic::imaginary_unit()) {
         return crate::core::relational::ge(&base, &Basic::zero());
     }
+    let (factor, dependent) = crate::core::expr::as_independent(e, k, false)?;
+    if crate::core::assumptions::is_number(&factor)
+        && yes(&factor, Predicate::real)
+        && is(&factor, Predicate::zero) == Some(false)
+        && dependent != *e
+    {
+        return real_condition(&dependent, k);
+    }
     crate::sets::sets::contains(&crate::sets::sets::reals(), e)
+}
+
+/// The least and the greatest integer (`None` for no bound).
+type IntegerBounds = (Option<Int>, Option<Int>);
+
+/// The least and the greatest integer `k` at which a conjunction of
+/// inequalities linear in `k` with real numbers for coefficients holds; `None`
+/// for another condition (`_integer_bounds`).
+fn integer_bounds(condition: &Basic, k: &Basic) -> PolyResult<Option<IntegerBounds>> {
+    use crate::core::assumptions::is_number;
+    let mut low: Option<Int> = None;
+    let mut high: Option<Int> = None;
+    for c in conjuncts_of(condition) {
+        let Some(op) = rel_op(&c).filter(|op| is_inequality(*op)) else {
+            return Ok(None);
+        };
+        let free = c.free_symbols();
+        if free.len() != 1 || !free.contains(k) {
+            return Ok(None);
+        }
+        let Some((p, q)) = slope_and_offset(&sub(&c.args()[0], &c.args()[1])?, k)? else {
+            return Ok(None);
+        };
+        if !(is_number(&p) && is_number(&q) && yes(&p, Predicate::real) && yes(&q, Predicate::real))
+            || is(&p, Predicate::zero) != Some(false)
+        {
+            return Ok(None);
+        }
+        let op: RelOp = if yes(&p, Predicate::positive) { op } else { flipped(op) };
+        let bound: Basic = div(&neg(&q)?, &p)?;
+        let rounded: Basic = if matches!(op, RelOp::Gt | RelOp::Le) {
+            crate::functions::elementary::integers::floor(&bound)?
+        } else {
+            crate::functions::elementary::integers::ceiling(&bound)?
+        };
+        let Some(value) = integer_value(&rounded) else {
+            return Ok(None);
+        };
+        match op {
+            RelOp::Gt | RelOp::Ge => {
+                let value: Int = if op == RelOp::Gt { value + Int::ONE } else { value };
+                low = Some(low.map_or(value.clone(), |known| known.max(value)));
+            }
+            _ => {
+                let value: Int = if op == RelOp::Lt { value - Int::ONE } else { value };
+                high = Some(high.map_or(value.clone(), |known| known.min(value)));
+            }
+        }
+    }
+    Ok(Some((low, high)))
+}
+
+/// The value of an `Integer`, `None` for another node.
+fn integer_value(e: &Basic) -> Option<Int> {
+    if !e.is_integer_value() {
+        return None;
+    }
+    e.as_rational().map(numer)
+}
+
+/// The images of the integers `k` at which the condition holds: a half-line of
+/// them as the natural numbers (`log(2*pi*k)` for `k >= 1` over `Naturals`,
+/// shifted otherwise), a bounded range as a finite set, `ConditionSet(k,
+/// condition, Integers)` for another condition (`_integer_images`).
+fn integer_images(expr: &Basic, k: &Basic, condition: &Basic) -> R {
+    let over = |e: &Basic, base: Basic| {
+        crate::sets::fancysets::image_set(&Basic::new(Head::Tuple, vec![k.clone()]), e, &[base])
+    };
+    let at = |value: Basic| xreplace(expr, &rule(&[(k.clone(), value)]));
+    if is_true(condition) {
+        return over(expr, integers());
+    }
+    if is_false(condition) {
+        return Ok(empty_set());
+    }
+    let under = || over(expr, crate::sets::conditionset::condition_set(k, condition, &integers())?);
+    let Some((low, high)) = integer_bounds(condition, k)? else {
+        return under();
+    };
+    match (low, high) {
+        (Some(low), Some(high)) => {
+            if high < low {
+                return Ok(empty_set());
+            }
+            if &high - &low <= Int::from(32u8) {
+                let mut members: Vec<Basic> = Vec::new();
+                let mut i: Int = low;
+                while i <= high {
+                    members.push(at(Basic::integer(i.clone()))?);
+                    i += Int::ONE;
+                }
+                return Ok(finite_set(&members));
+            }
+            under()
+        }
+        (Some(low), None) => {
+            if low == Int::ZERO {
+                return over(expr, Basic::atom(Head::Naturals0));
+            }
+            if low == Int::ONE {
+                return over(expr, Basic::atom(Head::Naturals));
+            }
+            over(&at(add2(k, &Basic::integer(low))?)?, Basic::atom(Head::Naturals0))
+        }
+        (None, Some(high)) => over(&at(sub(&Basic::integer(high), k)?)?, Basic::atom(Head::Naturals0)),
+        (None, None) => over(expr, integers()),
+    }
 }
 
 /// The union over the integers `k` of a set depending on `k`
@@ -1378,6 +1739,19 @@ fn parametric_union(solutions: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
         }
         return Ok(Some(union(&members)?));
     }
+    if matches!(solutions.head(), Head::ConditionSet)
+        && solutions.args()[1].free_symbols().iter().all(|s| s == k)
+        && matches!(solutions.args()[2].head(), Head::FiniteSet)
+    {
+        // (the values for some integers only: exp(x) = 2*pi*k for k > 0, for sin(exp(x)) = 0, which was
+        // left unsolved)
+        let images: Vec<Basic> = solutions.args()[2]
+            .args()
+            .iter()
+            .map(|e| integer_images(e, k, &solutions.args()[1]))
+            .collect::<PolyResult<_>>()?;
+        return Ok(Some(union(&images)?));
+    }
     let reals: Basic = crate::sets::sets::reals();
     if matches!(solutions.head(), Head::Intersection)
         && solutions.args().len() == 2
@@ -1392,18 +1766,7 @@ fn parametric_union(solutions: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
         if let Some(elements) = finite_elements(&other) {
             let mut images: Vec<Basic> = Vec::new();
             for e in elements {
-                let condition: Basic = real_condition(&e, k)?;
-                let integers: Basic = Basic::atom(Head::Integers);
-                let base: Basic = if is_true(&condition) {
-                    integers
-                } else {
-                    crate::sets::conditionset::condition_set(k, &condition, &integers)?
-                };
-                images.push(crate::sets::fancysets::image_set(
-                    &Basic::new(Head::Tuple, vec![k.clone()]),
-                    &e,
-                    &[base],
-                )?);
+                images.push(integer_images(&e, k, &real_condition(&e, k)?)?);
             }
             return Ok(Some(union(&images)?));
         }
@@ -2518,6 +2881,66 @@ fn cad_solution(formula: &Basic, x: &Basic) -> R {
     crate::polys::roots::in_radicals(&cad_set(formula, x)?)
 }
 
+/// The real solutions of a polynomial equation in `x` whose leading
+/// coefficient has parameters and may vanish: those of the solver of the
+/// context where it does not, and those of the equation of the lower degree
+/// where it does, down to an equation free of `x` (every real `x` where its
+/// coefficients vanish). The solver of the context gives the generic solutions
+/// only: the kernel equation `(b + c)*w**2 - 2*a*w + c - b = 0` of `a*sin(x) +
+/// b*cos(x) = c` lost the cases `b + c = 0`. `None` for another formula, or a
+/// leading coefficient which is not zero (`_with_vanishing_lead`).
+fn with_vanishing_lead(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    use crate::core::relational as rl;
+    use crate::sets::conditionset::condition_set;
+    let Some(solver) = ctx.solver else { return Ok(None) };
+    if rel_op(formula) != Some(RelOp::Eq) {
+        return Ok(None);
+    }
+    let Some(cs) = coefficients(&sub(&formula.args()[0], &formula.args()[1])?, x)? else {
+        return Ok(None);
+    };
+    let degree: i64 = cs.iter().map(|(d, _)| *d).max().unwrap_or(0);
+    if degree == 0 {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let lead: Basic = coefficient_at(&cs, degree).expect("the leading term").clone();
+    let nonzero: Basic = rl::ne(&lead, &zero)?;
+    if crate::core::assumptions::is_number(&lead)
+        || !yes(&lead, Predicate::real)
+        || ctx.truth(&nonzero)? == Some(true)
+    {
+        return Ok(None);
+    }
+    let lower: Vec<(i64, Basic)> = cs.into_iter().filter(|(d, _)| *d != degree).collect();
+    let Some(generic) = solver(formula, x)? else {
+        return Ok(None);
+    };
+    let mut pieces: Vec<Basic> = vec![condition_set(x, &nonzero, &generic)?];
+    let vanishing: Basic = rl::eq(&lead, &zero)?;
+    if ctx.truth(&vanishing)? != Some(false) {
+        let reals: Basic = crate::sets::sets::reals();
+        let rest: Option<Basic> = if lower.iter().all(|(d, _)| *d == 0) {
+            match coefficient_at(&lower, 0) {
+                // (a zero coefficient is not kept)
+                None => Some(reals),
+                Some(constant) => Some(condition_set(x, &rl::eq(constant, &zero)?, &reals)?),
+            }
+        } else {
+            let relation_: Basic = rl::eq(&polynomial_expr(&lower, x)?, &zero)?;
+            let found: Option<Basic> = with_vanishing_lead(&relation_, x, ctx)?;
+            if found.is_some() {
+                found
+            } else {
+                solve_real(&relation_, x, ctx)?
+            }
+        };
+        let Some(rest) = rest else { return Ok(None) };
+        pieces.push(condition_set(x, &vanishing, &rest)?);
+    }
+    Ok(Some(union(&pieces)?))
+}
+
 /// The real solutions of a formula in `x` (`_solve_real`).
 fn solve_real(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
     if is_true(formula) {
@@ -2554,6 +2977,9 @@ fn solve_real(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Ba
             return Ok(Some(higher));
         }
         if let Some(solver) = ctx.solver {
+            if let Some(vanishing) = with_vanishing_lead(formula, x, ctx)? {
+                return Ok(Some(vanishing));
+            }
             return solver(formula, x);
         }
         if rel_op(formula).is_some() {
