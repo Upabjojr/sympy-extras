@@ -3039,7 +3039,7 @@ mod tests {
             "2*k*p_*q_ k*p_**2 - k*q_**2 k*p_**2 + k*q_**2 n1, k*p_**2 - k*q_**2 2*k*p_*q_ k*p_**2 + k*q_**2 n1, \
              n1 n2 n3 1"
         );
-        // d < 0 in a**2 + b**2 + c**2 = d**2: a change of sign of the family
+        // d < 0 in a**2 + b**2 + c**2 = d**2: the two complete families of the cone, with a multiplier k of a free sign
         let d: Basic =
             crate::core::symbol::Symbol::new("d", &[(Predicate::integer, true), (Predicate::negative, true)]).0;
         let c: Basic = integer_symbol("c");
@@ -3050,7 +3050,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             solved(&sphere, false),
-            "t1**2 + t2**2 - t3**2 2*t1*t3 2*t2*t3 -t1**2 - t2**2 - t3**2"
+            "-k*p*q + k*p*r - k*q**2 - k*q*r - 2*k*q*s k*p**2 + k*p*q + k*p*r + 2*k*p*s + k*q*r -k*p*q - k*p*r - 2*k*p*s - k*q*r - 2*k*q*s - k*r**2 - 2*k*r*s - 2*k*s**2 \
+             k*p**2 + k*p*q + k*p*r + 2*k*p*s + k*q**2 + k*q*r + 2*k*q*s + k*r**2 + 2*k*r*s + 2*k*s**2, \
+             2*k*p*r - 2*k*q*s 2*k*p*s + 2*k*q*r k*p**2 + k*q**2 - k*r**2 - k*s**2 k*p**2 + k*q**2 + k*r**2 + k*s**2"
         );
         assert!(matches!(
             diophantine(&crate::core::logic::true_(), None, None, false),
