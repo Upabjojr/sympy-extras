@@ -54,6 +54,7 @@ function (see AGENTS.md).
 | [Proved divergence verdicts](#proved-divergence-verdicts) | the integral unevaluated, the proof from `integral_divergence` (decision pending) | an explicit divergence result (proposed) |
 | [Principal values](#principal-values-a-decision-still-to-be-made) | not taken by default: an integral with infinities of both signs at a pole, or at the two ends of the line, stays unevaluated (decision still open) | `cauchy_principal_value`, `principal_value=True` |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
+| [Conjugate roots in the logarithms of rational integrals](#conjugate-roots-in-the-logarithms-of-rational-integrals) | paired by their values for arguments of degree two or more; arctangents where the parts of the roots have a form without `I`, complex logarithms otherwise | the definite integral |
 | [Complex integrands over a real range](#complex-integrands-over-a-real-range) | principal branches at every point of the range; divergent ones refused; parameters refused | none |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
 | [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
@@ -2296,6 +2297,46 @@ between them. The definite integral cuts the range at the jumps.
 An antiderivative is checked at points where the integrand is **real**. Where
 the integrand is complex it may be wrong on one side of a branch cut. This is a
 limit of the check, not a convention.
+
+### Conjugate roots in the logarithms of rational integrals
+
+`ratint` (and the rational part of `indefinite_integral`) writes the
+logarithmic part of a real rational function over the roots of the
+polynomials of Lazard, Rioboo and Trager, a pair of conjugate roots `u +-
+I*v` as `u*log(A**2 + B**2)` plus arctangents (Rioboo), which is real and
+continuous on the real line. The conjugate of a root written with radicals
+may print differently from `conjugate()` of it (that of `sqrt(5)/10 -
+sqrt(-1/20 - sqrt(5)/50)` is `sqrt(5)/10 + sqrt(-1/20 - sqrt(5)/50)`):
+such a root was taken as real, and its complex logarithm jumped on the real
+line where the integrand is continuous (sympy/sympy#32193 RT1). The decision:
+
+- where the argument of the logarithm has degree two or more in `x` (a
+  linear `x - c` with `c` not real never meets the cut for real `x`, and
+  keeps its shorter complex form), the conjugates are found by the values
+  of the roots (reliable values, all roots numbers and well apart), and the
+  pair is written with arctangents when the real and imaginary parts of the
+  root have a form without `I` whose values are checked;
+- otherwise (the roots of a quartic whose resolvent cubic is a casus
+  irreducibilis, whose parts are written with complex cube roots) the two
+  roots keep their complex logarithms, which may jump (see [Antiderivatives
+  may jump](#antiderivatives-may-jump)); the definite integral is not
+  affected.
+
+The alternatives were a `RootSum` (the same function, jumping too) and
+Rioboo's conversion over the parts written with complex cube roots, which
+did not end in minutes for `(-x**4 - 2*x**2)/(x**8 - 8*x**6 - x**5 +
+25*x**4 + 2*x**3 - 32*x**2 + 16)`.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import Atan
+>>> from sympy_extras.integrals.risch.rationaltools import ratint
+>>> rx = symbols('x')
+>>> F = ratint(rx**2*(rx**2 + 1)/(rx**8 + rx**7 - 3*rx**6 - 2*rx**5 + 5*rx**4 + 2*rx**3 - 3*rx**2 - rx + 1), rx)
+>>> F.has(Atan), (F.subs(rx, 1) - F.subs(rx, -1)).evalf(15)
+(True, 2.39026573179324)
+
+```
 
 ### Complex integrands over a real range
 

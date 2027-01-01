@@ -252,6 +252,35 @@ remove public functions. Breaking changes are listed here when they happen.
   (`DifferentialExtension.set_level`).
 - RR1, RR2, RR5, RR6, RR9 and RR13 were already fixed here; they have
   regression tests (`integrals/risch/tests/test_sympy_issue_32193_a.py`).
+### Fixed (SymPy #32193, group B)
+
+- The Risch differential equation `Dy + f*y = g` was declared without
+  solution when `f` came unreduced (`cancel_exp` builds `b + m*Dt/t`
+  without cancelling): the normal part of its denominator was too large
+  and the bound on the denominator of `y` too small, so `risch_integrate`
+  called the derivative of `exp(1/x**2)*exp(1/x)/x` nonelementary (and
+  `indefinite_integral` raised). `weak_normalizer`, `normal_denom` and
+  `prde_normal_denom` take `f` in lowest terms (RD2).
+- `no_cancel_b_small` (a nonlinear monomial such as `tan`, `deg(b) <
+  deg(Dt) - 1`) reported "no solution" when `deg(c) < deg(Dt) - 1` with a
+  degree bound `n > 0`, where the rest of the solution lies in the base
+  field: `risch_integrate(exp(x)*(2*tan(x)**3 + tan(x)**2 + 2*tan(x) + 1), x)`
+  was a `NonElementaryIntegral`; it is `(tan(x)**2 + 1)*exp(x)` (RD6).
+- `ratint` took the roots of a real polynomial whose conjugates print
+  differently (the radicals of a quartic) for real ones: the antiderivative
+  of `x**2*(x**2 + 1)/(x**8 + x**7 - 3*x**6 - 2*x**5 + 5*x**4 + 2*x**3 -
+  3*x**2 - x + 1)` was complex logarithms jumping from 2.39 to -2.39 at
+  `x = 0`, where the integrand is continuous. Where the argument of the
+  logarithm has degree two or more in `x`, the conjugates are found by the
+  values of the roots, and the pairs are written with arctangents where
+  the parts of the roots have a form without `I`; see "Conjugate roots in
+  the logarithms of rational integrals" in `docs/conventions.md` (RT1).
+- `definite_integral` did not see a pole at a root written `CRootOf` or
+  `IndexedRoot` (a casus irreducibilis cubic, a quintic): the value there
+  is the reciprocal of a hidden zero and evaluated to a large number.
+  `(x**3 - 3*x + 1)**-2` over `(0, 1)` was unevaluated after a minute of
+  methods, and is `oo`; `1/(x**3 - 3*x + 1)` over `(0, 1)` stays
+  unevaluated (infinities of both signs), sooner (RT3).
 
 ### Fixed (known bugs, batch 38)
 
