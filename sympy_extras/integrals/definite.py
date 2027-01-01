@@ -150,7 +150,7 @@ from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq,
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import factorial
-from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, PolarLift, Re, Sign, abs_, im, sign
+from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, PolarLift, Re, Sign, abs_, im, re, sign
 from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch,
                                                           Sech, Sinh, Tanh)
@@ -168,7 +168,7 @@ from sympy_extras.functions.special.polynomials import Hermite, Laguerre, Orthog
 from sympy_extras.functions.special.zeta_functions import PolyLog, Zeta, lerchphi, stieltjes
 from sympy_extras.polys.cad.indexedroot import IndexedRoot, real_root
 from sympy_extras.polys.cad.samplepoints import real_roots_of
-from sympy_extras.polys.complexrootof import real_roots
+from sympy_extras.polys.complexrootof import CRootOf, real_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots_linear, roots_quadratic
 from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list
@@ -705,6 +705,18 @@ def _atoms_outside_integrals(e: Basic, *types: type[Basic]) -> set[Basic]:
             found.add(node)
         stack.extend(node.args)
     return found
+
+
+def _moving_conditions(f: Expr, x: Symbol) -> bool:
+    """Whether a condition of a ``Piecewise`` of ``f`` (outside the
+    unevaluated integrals) has ``x`` and another symbol. (The kinks of
+    ``Abs``, ``sign`` and the others keep the methods on the whole range,
+    where the periodic ones, ``Abs(sin(k*t))``, are handled.)"""
+    for node in _atoms_outside_integrals(f, Piecewise):
+        for pair in node.args:
+            if isinstance(pair, ExprCondPair) and x in pair.cond.free_symbols and pair.cond.free_symbols - {x}:
+                return True
+    return False
 
 
 def _with_abstract_exponent(f: Expr, x: Symbol, a: Expr, b: Expr,
@@ -1651,6 +1663,17 @@ def _absolute_value_orders(f: Expr, x: Symbol, a: Expr, b: Expr,
     # is the rest)
     cases = list(merged.items())
     return ConditionalValue(Piecewise(*cases[:-1], (cases[-1][0], true)))
+
+
+def _relations_in(condition: Boolean, x: Symbol) -> bool:
+    """Whether every part of ``condition`` with ``x`` is a relation or a
+    connective of such (``Contains(x, Interval(0, 1))`` is not: the
+    branch it gives changes where no relation says)."""
+    if isinstance(condition, Relational) or x not in condition.free_symbols:
+        return True
+    if isinstance(condition, (And, Or, Not)):
+        return all(isinstance(a, Boolean) and _relations_in(a, x) for a in condition.args)
+    return False
 
 
 def _decided(condition: Boolean, known: Sequence[Boolean]) -> Optional[bool]:
@@ -5960,16 +5983,28 @@ def _function(node: DefinedFunction, parts: list[_Numeric]) -> _Numeric:
 
 def _numeric_integral(integrand: Expr, u: Symbol, lower: Expr, upper: Expr, x: Symbol) -> _Numeric:
     """A definite integral in ``u`` inside an integrand of ``x`` (an
-    unevaluated ``Integral``, native or SymPy's), by mpmath's quadrature
-    at each value of ``x`` (what lambdify does with ``Integral``)."""
+    unevaluated ``Integral``, native or SymPy's), at each value of ``x``
+    by the quadrature of ``Integral.evalf``
+    (:func:`sympy_extras.integrals._evalf.evalf_integral`: its kinks and
+    jumps as nodes, its accuracy estimated; its confirmation at a higher
+    precision is that of the outer quadrature), ``ValueError`` where it
+    has no value. lambdify's plain ``mpmath.quad`` of the inner integral, with no
+    check, made ``Integral(Integral(sqrt(Abs(y - x)), (y, 0, 1)), (x, 0,
+    1)).evalf()`` ``0.533288722365201`` for ``8/15`` (sympy/sympy#32168
+    EB12)."""
+    from sympy_extras.integrals._evalf import evalf_integral
     lo, hi = _numeric_function(lower, x), _numeric_function(upper, x)
 
     def evaluate(z: mpmath.mpc) -> mpmath.mpc:
         a, b = lo(z), hi(z)
         if mpmath.im(a) != 0 or mpmath.im(b) != 0:
             raise ValueError("a complex bound of an inner integral")
-        g = _numeric_function(_subs(integrand, x, _number_of(z)), u)
-        return mpmath.mpc(mpmath.quad(lambda w: g(mpmath.mpc(w)), [mpmath.re(a), mpmath.re(b)]))
+        point = _number_of(z)
+        ends = [_subs(e, x, point) if e.has(x) else e for e in (lower, upper)]
+        value = evalf_integral(_subs(integrand, x, point), u, ends[0], ends[1], int(mpmath.mp.prec), confirm=False)
+        if value is None:
+            raise ValueError("no accurate value of an inner integral")
+        return mpmath.mpc(value)
     return evaluate
 
 
@@ -6172,7 +6207,12 @@ def _quadrature_at_rest(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[E
     the integral stayed unevaluated, sympy/sympy#5677). A node is only a
     point where the range is cut: one which is not a kink changes
     nothing but the work."""
-    found = _quadrature_of_pieces(f, x, a, b, inside, integrable, ())
+    breaks: list[mpmath.mpf] = []
+    if f.has(Piecewise) and _real_bounds(a, b):
+        lo_, hi_ = _mpf(a), _mpf(b)
+        if lo_ is not None and hi_ is not None and lo_ != hi_:
+            breaks = _piecewise_nodes(f, x, min(lo_, hi_), max(lo_, hi_))
+    found = _quadrature_of_pieces(f, x, a, b, inside, integrable, breaks)
     if found is not None or not _real_bounds(a, b):
         return found
     lo, hi = _mpf(a), _mpf(b)
@@ -6184,6 +6224,45 @@ def _quadrature_at_rest(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[E
     if not extra:
         return None
     return _quadrature_of_pieces(f, x, a, b, inside, integrable, extra)
+
+
+def _piecewise_nodes(f: Expr, x: Symbol, lo: mpmath.mpf, hi: mpmath.mpf) -> list[mpmath.mpf]:
+    """The points of ``(lo, hi)`` where a condition of a ``Piecewise`` of
+    ``f`` (a function of ``x`` alone) may change: the real roots of the
+    differences of the sides of its relations, exactly for polynomials
+    with rational coefficients, numerically otherwise
+    (:func:`_numeric_kinks`, on a finite range). Nodes of the subdivision
+    of the quadrature: the indicator of a short interval came out ``0``,
+    the nodes of both rules missing it, and the check refuted the chord
+    ``2*sqrt(1 - (y - 5)**2)`` of a disc at ``y = 47/8``
+    (sympy/sympy#32181 PI5)."""
+    differences: list[Expr] = []
+    for node in preorder_traversal(f):
+        if not isinstance(node, Piecewise):
+            continue
+        for pair in node.args:
+            if not isinstance(pair, ExprCondPair):
+                continue
+            for atom in pair.cond.atoms(Relational):
+                if isinstance(atom, Relational):
+                    difference = atom.lhs - atom.rhs
+                    if difference.free_symbols == {x} and difference not in differences:
+                        differences.append(difference)
+    nodes: list[mpmath.mpf] = []
+    numeric: list[Expr] = []
+    for difference in differences:
+        try:
+            roots = real_roots(difference, x)
+        except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+            numeric.append(difference)
+            continue
+        for root in roots:
+            point = _mpf(root)
+            if point is not None and lo < point < hi and point not in nodes:
+                nodes.append(point)
+    if numeric and mpmath.isfinite(lo) and mpmath.isfinite(hi):
+        nodes.extend(k for k in _numeric_kinks(add(*[Heaviside(d) for d in numeric]), x, lo, hi) if k not in nodes)
+    return sorted(nodes)
 
 
 #: the points of the grid on which :func:`_numeric_kinks` looks for the
@@ -7739,6 +7818,13 @@ class _Integrator:
             if not isinstance(node, Piecewise):
                 continue
             for _, condition in _pairs(node):
+                if not _relations_in(condition, x):
+                    # (a condition in x which is not made of relations has no
+                    # zeros to cut at: Contains(x, Interval(0, 1)) was decided
+                    # at the midpoint of (0, 2) for the whole range, the
+                    # integral of Piecewise((1, Contains(x, Interval(0, 1))),
+                    # (0, True)) 2 for 1, sympy/sympy#32181 PC13)
+                    return None
                 for atom in condition.atoms(Relational):
                     if isinstance(atom, Relational):
                         arguments.append(atom.lhs - atom.rhs)
@@ -7967,7 +8053,14 @@ class _Integrator:
             return False, None
         found = self._breakpoints(f, x, a, b, full)
         if found is None:
-            return False, None
+            if full or not _moving_conditions(f, x):
+                return False, None
+            # conditions of a Piecewise which move with the parameters at points which are not found
+            # (x**2 + y**2 <= 1, whose points exist for |y| <= 1 only): no method on the whole range, which
+            # reads the integrand as one analytic function of the parameters (creative telescoping, from the
+            # derivatives of the branches, gave 0 for the chord of the unit disc, sympy/sympy#32181 PI5 with
+            # sympy/sympy#27358), but the cells of the cylindrical decomposition
+            return True, self._piecewise_by_ranges(f, x, a, b)
         points, unplaced, undecided = found
         if undecided:
             if not self.cases or full:
@@ -7979,6 +8072,48 @@ class _Integrator:
                 return False, None
             return False, self.integrate(piece, x, a, b, depth + 1, not full, full)
         return False, self._split_at(f, x, a, b, points, depth, True, unplaced, full)
+
+    def _piecewise_by_ranges(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[ConditionalValue]:
+        """A ``Piecewise`` whose conditions put ``x`` against the
+        parameters, defined everywhere (its last condition true): each
+        branch integrated over the part of the range where it applies, its
+        condition and none before it, by the cylindrical decomposition with
+        the parameters first (:func:`~sympy_extras.integrals.regions.integrate_by_ranges`),
+        which gives the cases of the parameters; the range taken in both
+        orders when the order of its ends is not known. ``None`` when a
+        part is not integrated (a condition which is not polynomial, an
+        inner integral not found, the time limit)."""
+        from .regions import IntegralByRanges, integrate_by_ranges
+        if not isinstance(f, Piecewise):
+            return None
+        pairs = _pairs(f)
+        if not pairs or not isinstance(pairs[-1][1], BooleanTrue):
+            # (undefined where no condition holds: the value has a condition on the measure of that set)
+            return None
+        parameters = _sorted_symbols((f.free_symbols | a.free_symbols | b.free_symbols) - {x})
+        if not parameters:
+            return None
+        ranges: list[tuple[Expr, Expr, Expr]] = []
+        if self.ask(a >= b) is not True:
+            ranges.append((S.One, a, b))
+        if self.ask(a <= b) is not True:
+            ranges.append((S.NegativeOne, b, a))
+        budget = None if settings.timeout is None else settings.timeout / 2
+        total: Expr = S.Zero
+        earlier: list[Boolean] = []
+        for value, condition in pairs:
+            where = and_(condition, *[not_(c) for c in earlier])
+            earlier.append(condition)
+            if isinstance(where, BooleanFalse) or value == 0:
+                continue
+            for orientation, lower, upper in ranges:
+                region = and_(where, gt(x, lower) if lower != -oo else true, lt(x, upper) if upper != oo else true)
+                part = attempt(lambda: integrate_by_ranges(value, region, [x], self.assumptions,
+                                                           parameters=parameters), budget, native=True)
+                if part is None or is_unevaluated(part) or part.has(IntegralByRanges, nan, zoo):
+                    return None
+                total = total + orientation * part
+        return ConditionalValue(total)
 
     def _signed_form(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> Expr:
         """``f`` with its powers and logarithms split by the signs of
@@ -9124,6 +9259,9 @@ class _Integrator:
         """The signed infinity the integral of ``f`` diverges to at ``end``
         by its leading term there, ``None`` for an integrable end or an
         undecided one."""
+        exact = _rational_pole_divergence(f, x, end, side)
+        if exact is not None:
+            return exact
         h = _fresh('h', positive=True)
         return self._leading_divergence(_subs(f, x, end + h if side == '+' else end - h), h)
 
@@ -9900,15 +10038,41 @@ class _Integrator:
                 return ConditionalValue((_subs(F, x, b) if top is None else top)
                                         - (_subs(F, x, a) if bottom is None else bottom))
         values: list[Expr] = []
+        conditions: list[Boolean] = []
         for point, direction in ((b, '-'), (a, '+')):
             value = _endpoint(F, x, point, direction)
             if value is None:
                 return None
+            value, condition = _powers_of_zero(value)
             values.append(value)
+            conditions.append(condition)
         total = values[0] - values[1]
         if total.has(oo, -oo):
             return None
-        return ConditionalValue(total)
+        return ConditionalValue(total, and_(*conditions))
+
+
+def _powers_of_zero(value: Expr) -> tuple[Expr, Boolean]:
+    """``value``, an antiderivative at an endpoint, with its powers
+    ``0**e`` of an exponent which is not a number written ``0``, and the
+    condition ``re(e) > 0`` under which ``x**e`` tends to ``0`` there
+    (MH3 of sympy/sympy#32173, known bugs batch 39: the integral of
+    ``x**(s - 1)*exp(x)`` over ``(0, 1)`` was ``-0**s*hyper((s,), (s + 1,),
+    0)/s + hyper((s,), (s + 1,), 1)/s`` under ``Ne(s, floor(s)) | (re(s) >
+    -1)``, which takes in the divergent ``re(s) <= 0``).
+
+    >>> from sympy_extras.core import Integer, symbols
+    >>> from sympy_extras.integrals.definite import _powers_of_zero
+    >>> s = symbols('s')
+    >>> _powers_of_zero(1 + Integer(0)**s)
+    (1, re(s) > 0)
+    """
+    powers = [node for node in value.atoms(Pow)
+              if isinstance(node, Pow) and node.base == 0 and node.exp.is_number is not True]
+    if not powers:
+        return value, true
+    rule: dict[Basic, Basic] = {node: Integer(0) for node in powers}
+    return as_expr(value.subs(rule)), and_(*[gt(re(node.exp), 0) for node in powers])
 
 
 def _endpoint(F: Expr, x: Symbol, point: Expr, direction: str) -> Optional[Expr]:
@@ -10094,6 +10258,55 @@ def _singular_points(f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[list[Expr
             return None
         found = [p for p in found if not _complex_for_real_parameters(p)]
     return _distinct([_real_odd_roots(p) for p in found])
+
+
+def _rational_pole_divergence(f: Expr, x: Symbol, end: Expr, side: str) -> Optional[Expr]:
+    """The signed infinity to which the integral of ``f``, a rational
+    function of ``x`` with rational coefficients, diverges at ``end`` from
+    the ``side`` ('+' or '-'), where ``end`` is a pole of it given as a
+    ``CRootOf`` or an ``IndexedRoot``; ``None`` for another integrand or
+    point. The series of ``f`` there does not see the zero ``M(end)`` of the
+    minimal polynomial ``M`` of ``end``, so the leading term was not found
+    and the divergent integral of ``1/(x**3 - 3*x + 1)`` over ``(0, 1)``
+    (a pole at a root of the casus irreducibilis) was not recognised
+    (sympy/sympy#32193 RT3). Exactly: with ``f = N/D`` in lowest terms and
+    ``D = M**m*R``, ``M`` not dividing ``R``, ``f`` is ``c*(x - end)**(-m)``
+    near ``end`` with ``c = N(end)/(M'(end)**m*R(end))``, a nonzero
+    algebraic number whose sign its value decides."""
+    if not isinstance(end, (IndexedRoot, CRootOf)) or side not in ('+', '-') or f.free_symbols != {x}:
+        return None
+    found = end.polynomial_root()
+    if found is None:
+        return None
+    minimal = found[0]
+    try:
+        numerator, denominator = cancel(f).as_numer_denom()
+        N, D = Poly(numerator, x), Poly(denominator, x)
+        M = Poly(minimal.as_expr().xreplace({minimal.gen: x}), x)
+        if N.domain not in ('ZZ', 'QQ') or D.domain not in ('ZZ', 'QQ') or M.degree() < 1:
+            return None
+        if not D.rem(M).is_zero:
+            return None
+        m = 0
+        while D.rem(M).is_zero:
+            D = D.quo(M)
+            m += 1
+        values: list[Expr] = []
+        for polynomial in (N, M.diff(x), D):
+            at = polynomial.eval(x, end)
+            if not isinstance(at, Expr):
+                return None
+            values.append(at)
+        c = values[0] / (values[1]**m * values[2])
+    except (BasePolynomialError, ValueError, TypeError, ZeroDivisionError):
+        return None
+    value = reliable_value(c, 15)
+    if value is None or value.is_extended_real is not True or value.is_zero is not False:
+        return None
+    positive = value.is_extended_positive is True
+    if side == '-' and m % 2:
+        positive = not positive
+    return oo if positive else -oo
 
 
 def _parametric_polynomial_zeros(u: Expr, x: Symbol) -> Optional[list[Expr]]:
@@ -10546,7 +10759,12 @@ def _lowest_term(p: Expr, h: Symbol) -> Optional[tuple[Expr, int]]:
 
 def _finite_at(f: Expr, x: Symbol, point: Expr) -> bool:
     """Whether ``f`` takes a finite value at ``point`` (no divergence to
-    look for there): the leading term is computed at the other points."""
+    look for there): the leading term is computed at the other points.
+    A pole at a root given as a ``CRootOf`` or an ``IndexedRoot`` is seen
+    exactly: the value there is the reciprocal of a hidden zero, which
+    evaluates to a large finite number (sympy/sympy#32193 RT3)."""
+    if _rational_pole_divergence(f, x, point, '+') is not None:
+        return False
     try:
         value = _subs(f, x, point)
     except (TypeError, ValueError, ZeroDivisionError):

@@ -372,9 +372,28 @@ outermost first.
   `ConditionSet`.
 - `cylindrical_cases(formula, parameters, unknowns, method=None, partial=True)`: the real
   solutions in the unknowns for every real value of the parameters, as
-  pairs of a cylindrical condition on the parameters and the set of the
-  solutions under it (a finite set, a union of intervals for one unknown,
-  a `ConditionSet` otherwise); the cases with one set are joined.
+  pairs of a condition on the parameters and the set of the solutions
+  under it (a finite set, a union of intervals for one unknown, a
+  `ConditionSet` otherwise). The cells with one set are joined, and a
+  cell joins a larger one next to it when the description of the larger
+  one gives its solutions too: the bounds (radicals for degree one and
+  two in the unknown, `IndexedRoot`s otherwise) are compared as functions
+  at the sample point of every cell of the stack, which is sound because
+  the root functions are continuous over a cell. The condition is the
+  shorter of the cylindrical description of the cells and a formula in
+  the signs of the projection factors (prime implicants), counted in
+  polynomials and then in `IndexedRoot`s. A bound which is 0 over a whole
+  cell is written 0. With `radicals=True` (also an option of
+  `cylindrical_formula` and `cylindrical_set`) a root of a polynomial
+  which is `h(x**m)` over the cell, `h` of degree one or two, is written
+  by radicals instead of as an `IndexedRoot`: `x**3 = a` gives
+  `-(-a)**(1/3)` for `a <= 0` and `a**(1/3)` for `a > 0`. Cardano's and
+  Ferrari's formulas are not used: for three real roots they go through
+  complex numbers, and they would need a case split by the sign of the
+  discriminant anyway.
+- `cylindrical_counts(formula, parameters, unknowns, method=None, partial=True)`: the
+  number of real solutions for every real value of the parameters, `None`
+  where there are infinitely many, with conditions as above.
 - `IndexedRoot(f, t, k)`: the `k`-th distinct real root (from 0) of the
   polynomial `f` in `t`, a function of the other symbols of `f` (in
   `indexedroot_sympy`, a SymPy function which evaluates; the native node

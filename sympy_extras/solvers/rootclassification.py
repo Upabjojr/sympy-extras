@@ -25,6 +25,25 @@ reals (:func:`sympy_extras.assumptions.resolve.resolve`), which also
 discards the patterns which do not occur. Where the leading coefficient
 vanishes the polynomial of lower degree is classified in the same way.
 
+For a *system* of polynomial equations and inequalities in several
+unknowns with parameters, :func:`real_solution_classification` gives
+the number of its distinct real solutions for every real value of the
+parameters (the *real root classification* of semi-algebraic systems of
+Yang and Xia [4]_). Yang and Xia compute a border polynomial from a
+triangular decomposition, sample the regions where it does not vanish
+by a partial cylindrical decomposition of the space of the parameters
+and count the real solutions at the samples. Here the cylindrical
+decomposition of the space of the parameters and the unknowns, the
+parameters first, gives the count on every cell of the space of the
+parameters at once, its boundaries (where the border polynomial
+vanishes) included: the count of a cell is the number of the sections
+over it on which the system holds, or infinitely many when it holds on
+a sector (:func:`~sympy_extras.polys.cad.cylindrical.cylindrical_counts`).
+The conditions of a count are the shorter of the cylindrical
+description of its cells and of a minimum cover of them by sign
+conditions on the projection factors of the parameters (the factors of
+the border polynomial are among them).
+
 Examples
 ========
 
@@ -52,25 +71,30 @@ References
        Chapter X, Section 10 (Hankel forms: the rule of Frobenius).
 .. [3] L. Yang, X. Hou, Z. Zeng, *A complete discrimination system for
        polynomials*, Science in China E 39 (1996), 628-646.
+.. [4] L. Yang, B. Xia, *Real solution classification for parametric
+       semi-algebraic systems*, in A. Dolzmann, A. Seidl, T. Sturm (eds.),
+       Algorithmic Algebra and Logic, 2005, 281-289.
 """
 from __future__ import annotations
 
+from fractions import Fraction
 from itertools import product
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Union
 
 from sympy_extras.core.add import add
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand
-from sympy_extras.core.logic import And, Boolean, Or, false, true
+from sympy_extras.core.logic import And, Boolean, BooleanLike, Or, and_, false, to_boolean, true
 from sympy_extras.core.numbers import Integer
-from sympy_extras.core.relational import Eq, Gt, Lt
+from sympy_extras.core.relational import Eq, Gt, Lt, eq
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.matrices.dense import ExprMatrix
 from sympy_extras.matrices.eigen import _coefficients
 from sympy_extras.matrices.linalg import det, normal
 from sympy_extras.simplify.radsimp import fraction
 
-__all__ = ['discrimination_sequence', 'signature_from_signs', 'real_root_classification']
+__all__ = ['discrimination_sequence', 'signature_from_signs', 'real_root_classification',
+           'real_solution_classification']
 
 
 def _coefficient_list(p: ExprLike, x: Symbol) -> list[Expr]:
@@ -260,3 +284,48 @@ def real_root_classification(p: ExprLike, x: Symbol, max_degree: int = 6) -> lis
     return results
 
 
+
+
+def real_solution_classification(system: Union[BooleanLike, ExprLike, Sequence[Union[BooleanLike, ExprLike]]],
+                                 unknowns: Sequence[Symbol],
+                                 parameters: Optional[Sequence[Symbol]] = None) -> list[tuple[Boolean, Optional[int]]]:
+    """The number of distinct real solutions in the ``unknowns`` of a
+    system of polynomial equations and inequalities with rational
+    coefficients (a formula, or a list of relations and of expressions
+    equal to zero) for every real value of its ``parameters`` (by default
+    its other symbols, in alphabetical order): pairs of a condition on the
+    parameters and of the count, ``None`` for infinitely many, in
+    increasing order of the counts. The conditions exclude each other and
+    cover the whole space of the parameters (Yang and Xia's real solution
+    classification, here with the boundaries of the regions; see the
+    module docstring).
+
+    The intersections of a line with the unit circle, and the positive
+    roots of a cubic:
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.solvers.rootclassification import real_solution_classification
+    >>> x, y, a, b = (Symbol(s) for s in 'xyab')
+    >>> real_solution_classification([x**2 + y**2 - 1, y - a*x - b], [x, y])
+    [(a**2 - b**2 + 1 < 0, 0), (Eq(a**2 - b**2 + 1, 0), 1), (a**2 - b**2 + 1 > 0, 2)]
+    >>> real_solution_classification([x**3 - a*x + 1, x > 0], [x])
+    [(a < 3*2**(1/3)/2, 0), (Eq(a, 3*2**(1/3)/2), 1), (a > 3*2**(1/3)/2, 2)]
+    """
+    from sympy_extras.polys.cad.cylindrical import cylindrical_counts
+    items: list[Union[BooleanLike, ExprLike]] = []
+    if isinstance(system, (Boolean, bool, Expr, int, float, Fraction)):
+        items.append(system)
+    else:
+        items.extend(system)
+    relations: list[Boolean] = []
+    for item in items:
+        if isinstance(item, (Boolean, bool)):
+            relations.append(to_boolean(item))
+        else:
+            relations.append(eq(to_expr(item), 0))
+    formula = and_(*relations)
+    unknown_set = set(unknowns)
+    if parameters is None:
+        others = [s for s in formula.free_symbols if isinstance(s, Symbol) and s not in unknown_set]
+        parameters = sorted(others, key=lambda s: s.name)
+    return cylindrical_counts(formula, list(parameters), list(unknowns))

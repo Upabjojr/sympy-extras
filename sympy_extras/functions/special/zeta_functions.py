@@ -39,7 +39,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 from functools import lru_cache
-from math import comb, factorial as integer_factorial, gcd
+from math import comb, factorial as integer_factorial
 from typing import Optional, Sequence
 
 import mpmath
@@ -51,15 +51,16 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction
 from sympy_extras.core.mul import div, mul
-from sympy_extras.core.numbers import (Catalan, I, Infinity, Integer, NaN, NegativeInfinity, Rational, nan,
+from sympy_extras.core.numbers import (Catalan, Float, I, Infinity, Integer, NaN, NegativeInfinity, Rational, nan,
                                        number_from_fraction, pi, zoo)
 from sympy_extras.core.power import pow, sqrt
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import log
+from sympy_extras.functions._confirmed import confirmed
 
 __all__ = ['Zeta', 'DirichletEta', 'PolyLog', 'LerchPhi', 'RiemannXi', 'Stieltjes', 'zeta', 'dirichlet_eta', 'polylog',
            'lerchphi', 'riemann_xi', 'stieltjes', 'bernoulli_number', 'bernoulli_polynomial',
-           'lerch_expansion_at_one']
+           'lerch_expansion_at_one', 'harmonic_number', 'EXACT_BERNOULLI_LIMIT', 'EXACT_TERMS_LIMIT']
 
 ONE = Integer(1)
 ZERO = Integer(0)
@@ -70,14 +71,32 @@ def _real_part(s: Expr) -> Expr:
     return re(s)
 
 
+#: the largest index of a Bernoulli number or polynomial computed exactly
+#: when a function is built (``bernoulli(n)``, ``bernoulli(n, x)``,
+#: ``zeta(n)`` at an even ``n``, ``zeta(-n, a)``, ``harmonic(x, -n)``):
+#: ``zeta(10**6)`` computed ``bernoulli(10**6)`` for minutes before it
+#: was evaluated numerically (sympy/sympy#32168 EC23); beyond it the
+#: function stays, with its numerical value (``B_10000`` takes 0.4 s)
+EXACT_BERNOULLI_LIMIT = 10**4
+
+#: the largest number of terms of a harmonic number (``harmonic(n, m)``,
+#: ``zeta(s, n)``, ``polygamma`` at the integers and at the rationals)
+#: and of factors of ``gamma`` at a half-integer computed exactly when a
+#: function is built: ``gamma(10**20 + 1/2)`` and ``digamma(1/2 - 10**30)``
+#: never returned (sympy/sympy#32168 EC23); beyond it the function stays,
+#: with its numerical value (``harmonic(10**4)`` takes 0.02 s, ``harmonic(10**5)`` 1 s)
+EXACT_TERMS_LIMIT = 10**4
+
+
 @lru_cache(maxsize=None)
 def bernoulli_number(n: int) -> Fraction:
     """The Bernoulli number ``B_n`` with SymPy's convention ``B_1 = 1/2``
-    (``B_n = B_n(1)``)."""
-    numbers = [Fraction(1)]
-    for m in range(1, n + 1):
-        numbers.append(-sum((comb(m + 1, k)*numbers[k] for k in range(m)), Fraction(0))/(m + 1))
-    return -numbers[1] if n == 1 else numbers[n]
+    (``B_n = B_n(1)``): mpmath's exact ``bernfrac`` (the recurrence in
+    fractions took 7 s for ``B_1000``)."""
+    if n == 1:
+        return Fraction(1, 2)
+    p, q = mpmath.bernfrac(n)
+    return Fraction(int(p), int(q))
 
 
 def bernoulli_polynomial(n: int, x: Expr) -> Expr:
@@ -91,19 +110,27 @@ def bernoulli_polynomial(n: int, x: Expr) -> Expr:
     return add(*terms)
 
 
+def _power_sum(first: int, last: int, m: int) -> tuple[int, int]:
+    """``sum(1/k**m, k = first..last - 1)`` as a numerator and a
+    denominator (not reduced), by binary splitting."""
+    if last - first == 1:
+        return 1, first**m
+    middle = (first + last) // 2
+    p1, q1 = _power_sum(first, middle, m)
+    p2, q2 = _power_sum(middle, last, m)
+    return p1*q2 + p2*q1, q1*q2
+
+
 @lru_cache(maxsize=4096)
 def harmonic_number(n: int, m: int) -> Fraction:
     """The generalised harmonic number ``sum(1/k**m, k = 1..n)`` (cached:
     the Euler-Maclaurin corrections of a sum of harmonic numbers need
-    ``zeta(m, n + 1)`` for many orders ``m`` at one ``n``)."""
+    ``zeta(m, n + 1)`` for many orders ``m`` at one ``n``), summed by
+    binary splitting (``harmonic(10**5)`` in 1 s rather than minutes)."""
     if n <= 0:
         return Fraction(0)
-    # the common denominator built once (a sum of Fractions reduces at
-    # every step)
-    denominator = 1
-    for k in range(1, n + 1):
-        denominator = denominator * k**m // gcd(denominator, k**m)
-    return Fraction(sum(denominator // k**m for k in range(1, n + 1)), denominator)
+    p, q = _power_sum(1, n + 1, m)
+    return Fraction(p, q)
 
 
 def _int(e: Expr) -> Optional[int]:
@@ -157,7 +184,14 @@ class Zeta(DefinedFunction):
     At an integer ``a <= 0`` with ``re(s) < 0`` the numerical value is the
     limit from the right in ``a``: the terms ``(a + k)**(-s)`` before
     ``k = -a`` (principal powers) and ``zeta(s)``, ``0**(-s)`` being 0
-    (docs/conventions.md)."""
+    (docs/conventions.md).
+
+    The exact values at the even integers and the integers below 0 are
+    computed up to the index ``EXACT_BERNOULLI_LIMIT``, the shift of
+    ``zeta(s, a)`` to ``zeta(s)`` for ``a`` up to ``EXACT_TERMS_LIMIT``;
+    beyond, the function stays (sympy/sympy#32168 EC23). The numerical
+    value at a complex ``a`` is confirmed at a higher precision (mpmath's
+    sum lost digits silently, EC14)."""
 
     function_name = 'zeta'
     generic_nseries = True
@@ -185,18 +219,20 @@ class Zeta(DefinedFunction):
         a: Expr = ONE if given is None else given
         n = _int(s)
         if n is not None and n <= 0:
+            if 1 - n > EXACT_BERNOULLI_LIMIT:
+                return None
             return div(bernoulli_polynomial(1 - n, a), sub(s, ONE))
         if a == ONE:
             if n is None and s.is_even is True and s.is_negative is True:
                 # a trivial zero given by its properties (-4*j with a positive integer j): the expansions
                 # took zeta(-4*j) for the leading term of zeta(-4*j, 1 + x)
                 return ZERO
-            if n is not None and n % 2 == 0:
+            if n is not None and n % 2 == 0 and n <= EXACT_BERNOULLI_LIMIT:
                 coefficient = -Fraction(bernoulli_number(n)) / (2*integer_factorial(n))
                 return mul(number_from_fraction(coefficient), pow(mul(Integer(2), pi, I), s))
             return None
         k = _int(a)
-        if n is not None and k is not None and k > 0:
+        if n is not None and k is not None and 0 < k <= EXACT_TERMS_LIMIT:
             return sub(zeta(s), number_from_fraction(harmonic_number(k - 1, n)))
         if k is not None and k <= 0 and _real_part(s).is_negative is not True \
                 and (s.is_integer is False or s.is_nonpositive is False):
@@ -268,6 +304,9 @@ class Zeta(DefinedFunction):
         expanded = self._at_infinity(x, 0, cdir)
         if expanded is not None:
             return expanded[0].as_leading_term(x, logx=logx, cdir=cdir)
+        hurwitz = self._symbolic_order_at_infinity(x, cdir)
+        if hurwitz is not None:
+            return hurwitz.as_leading_term(x, logx=logx, cdir=cdir)
         vanishing = self._first_term_at_a_zero(x)
         if vanishing is not None:
             return vanishing.as_leading_term(x, logx=logx, cdir=cdir)
@@ -303,6 +342,28 @@ class Zeta(DefinedFunction):
             terms.append(term)
             rising = mul(rising, add(s, Integer(2*k - 1)), add(s, Integer(2*k)))
             k += 1
+
+    def _symbolic_order_at_infinity(self, x: Symbol, cdir: Expr) -> Optional[Expr]:
+        """``a**(1 - s)/(s - 1)``, the first term of DLMF 25.11.43, where
+        ``a`` goes to an infinity off the negative axis and ``s`` (not 1)
+        is not a rational number (``_at_infinity`` takes those); ``None``
+        otherwise (task AS1)."""
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.core.limits import limit
+        from sympy_extras.functions._asymptotic_rules import ray
+        if len(self._args) < 2:
+            return None
+        s, a = self._args[0], self._args[1]
+        if isinstance(s, Rational) or x in s.free_symbols or x not in a.free_symbols or sub(s, ONE).is_zero is True:
+            return None
+        try:
+            point = limit(a, x, ZERO, '-' if cdir.is_negative is True else '+')
+        except (NotImplementedError, PoleError, ValueError):
+            return None
+        r = ray(point)
+        if r is None or r.compare(ONE) != -1:
+            return None
+        return div(pow(a, sub(ONE, s)), sub(s, ONE))
 
     def _first_term_at_a_zero(self, x: Symbol) -> Optional[Expr]:
         """The first term of Taylor's series in ``a`` which is not zero,
@@ -361,12 +422,32 @@ class Zeta(DefinedFunction):
             parts.append(div(mul(Integer((-1)**k), constant, pow(distance, Integer(k))), Integer(integer_factorial(k))))
         return add(add(*parts)._eval_nseries(x, n, logx, cdir), order(pow(x, Integer(n)), x))
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """DLMF 25.11.43 as ``a`` goes to an infinity off the negative axis
+        with ``s`` not 1 (not SymPy's, which has none; a rational ``s`` and
+        the positive direction are expanded by :meth:`_eval_nseries` first;
+        :func:`~sympy_extras.functions._asymptotic_rules.hurwitz_at_infinity`),
+        the Dirichlet series of ``zeta(s)`` as ``s`` goes to ``+oo``
+        (:func:`~sympy_extras.functions._asymptotic_rules.riemann_at_infinity`)."""
+        from sympy_extras.functions._asymptotic_rules import hurwitz_at_infinity, riemann_at_infinity
+        found: Optional[Expr] = None
+        if len(self._args) == 2 and x in self._args[1].free_symbols:
+            found = hurwitz_at_infinity(self._args[0], self._args[1], args0[1], n, x, logx)
+        elif len(self._args) == 1 or self._args[1] == ONE:
+            # (and the Dirichlet series as s goes to +oo)
+            found = riemann_at_infinity(self._args[0], args0[0], n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         s = values[0]
         a = values[1] if len(values) > 1 else mpmath.mpc(1)
         if s == 1 or _infinite_at(s, a):
             return None
         try:
+            if mpmath.im(a) != 0:
+                # (mpmath's Euler-Maclaurin sum at a complex a of a large modulus is wrong from the 7th
+                # digit at zeta(20, 20*I), sympy/sympy#32168 EC14: confirmed at twice the precision)
+                return confirmed(lambda: _mp_hurwitz(s, a))
             return _mp_hurwitz(s, a)
         except (ValueError, ZeroDivisionError):
             return None
@@ -464,6 +545,11 @@ class DirichletEta(DefinedFunction):
         if a is None:
             if s == ONE:
                 return log(Integer(2))
+            if isinstance(s, Float):
+                # (a float: evaluated numerically by mpmath's altzeta, not as (1 - 2**(1 - s))*zeta(s) in the
+                # arithmetic of floats, which cancels next to s = 1: dirichlet_eta(1.0000001) was wrong from
+                # the 9th digit, sympy/sympy#32168 EC10)
+                return None
             z = zeta(s)
             if not _has_zeta(z):
                 return mul(sub(ONE, pow(Integer(2), sub(ONE, s))), z)
@@ -504,9 +590,14 @@ class DirichletEta(DefinedFunction):
         if s == 1:  # the poles cancel (mpmath has 0 for the difference)
             return mpmath.mpc(mpmath.log(2) - mpmath.digamma(a) + mpmath.digamma((a + 1)/2))
         try:
-            return mpmath.mpc(_mp_hurwitz(s, a) - 2**(1 - s)*_mp_hurwitz(s, (a + 1)/2))
+            parts = [mpmath.mpc(_mp_hurwitz(s, a)), mpmath.mpc(-2**(1 - s)*_mp_hurwitz(s, (a + 1)/2))]
         except (ValueError, ZeroDivisionError):
             return None
+        # (next to s = 1 the two poles cancel: the bits lost recorded for evalf to raise the precision)
+        from sympy_extras.core.evalf import record_cancellation
+        total = mpmath.mpc(parts[0] + parts[1])
+        record_cancellation(parts, total, int(mpmath.mp.prec))
+        return total
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -680,6 +771,11 @@ def _nseries_at_one(s: Expr, a: Expr, w: Expr, x: Symbol, n: int, logx: Optional
         # the function is -log(1 - w): whole, so that it cancels where it is subtracted
         return mul(Integer(-1), log(sub(ONE, w)))
     expansion = lerch_expansion_at_one(s, a, w, terms)
+    from sympy_extras.functions.elementary.exponential import Exp
+    if expansion is not None and isinstance(w, Exp):
+        # (task AS1: mu = log(exp(e)) is e itself as e tends to 0; expanded as the logarithm of the series of
+        # the exponential, polylog(2, exp(I*x)).series(x, 0, 3) took minutes)
+        expansion = expansion.subs(log(w), w._args[0])
     if expansion is None:
         excess = sub(re(s), ONE)
         if a.is_positive is True and excess.is_positive is None and excess.is_negative is None \
@@ -722,6 +818,12 @@ class PolyLog(DefinedFunction):
         if x in z.free_symbols:
             at = limit(z, x, Integer(0), '-' if cdir.is_negative is True else '+')
             if at.is_finite is not True:
+                # (for a positive integer order, the polynomial in log(-z) of the inversion formula; task AS1)
+                from sympy_extras.functions._asymptotic_rules import polylog_at_infinity
+                s0 = self._args[0]
+                expansion = None if s0.has(x) else polylog_at_infinity(s0, z, at, 1, x, logx)
+                if expansion is not None:
+                    return expansion.removeO().as_leading_term(x, logx=logx, cdir=cdir)
                 raise NotImplementedError('polylog has no leading term where its argument is infinite')
         # not SymPy's: at the argument 1 the function is zeta(s) for re(s) > 1 only (polylog(1/2, x) had the
         # limit zeta(1/2) = -1.46 at 1 from below, where it grows like sqrt(pi)/sqrt(1 - x))
@@ -787,8 +889,21 @@ class PolyLog(DefinedFunction):
             return div(polylog(sub(s, ONE), z), z)
         return DefinedFunction.fdiff(self, argindex)
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The inversion formula for a positive integer order as the
+        argument goes to an infinity (not SymPy's, which has none;
+        :func:`~sympy_extras.functions._asymptotic_rules.polylog_at_infinity`)."""
+        from sympy_extras.functions._asymptotic_rules import polylog_at_infinity
+        s, z = self._args
+        found = None if s.has(x) else polylog_at_infinity(s, z, args0[1], n, x, logx)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         s, z = values
+        if s == 1:
+            # -log(1 - z) by log1p: mpmath's polylog(1, z) takes the logarithm of the rounded 1 - z
+            # (polylog(1, 10**-20) was 9.99999322e-21, sympy/sympy#32168 EC15)
+            return mpmath.mpc(-mpmath.log1p(-z))
         try:
             return mpmath.mpc(mpmath.polylog(s, z))
         except (ValueError, ZeroDivisionError, NotImplementedError):
@@ -940,6 +1055,17 @@ class LerchPhi(DefinedFunction):
                 return leading
         if self._vanishing_argument(x):
             return pow(a, mul(Integer(-1), s))
+        if x in a.free_symbols and not z.has(x) and not s.has(x):
+            # (as a goes to oo: a**(-s)/(1 - z), the first term of the binomial series; task AS1)
+            from sympy_extras.core.coreerrors import PoleError
+            from sympy_extras.core.limits import limit
+            from sympy_extras.functions._asymptotic_rules import lerch_at_infinity
+            try:
+                point = limit(a, x, ZERO, '-' if cdir.is_negative is True else '+')
+            except (NotImplementedError, PoleError, ValueError):
+                point = ZERO
+            if lerch_at_infinity(z, s, a, point, 1, x, logx) is not None:
+                return mul(pow(a, mul(Integer(-1), s)), div(ONE, sub(ONE, z))).as_leading_term(x, logx=logx, cdir=cdir)
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
     def _vanishing_argument(self, x: Symbol) -> bool:
@@ -968,6 +1094,15 @@ class LerchPhi(DefinedFunction):
                 whole = mul(pow(z, mul(Integer(-1), a)), expansion)
                 return add(whole._eval_nseries(x, n, logx, cdir), order(pow(x, Integer(n)), x))
         return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The binomial series in ``1/a`` as ``a`` goes to ``oo`` with
+        ``|z| <= 1``, ``z != 1`` (not SymPy's, which has none;
+        :func:`~sympy_extras.functions._asymptotic_rules.lerch_at_infinity`)."""
+        from sympy_extras.functions._asymptotic_rules import lerch_at_infinity
+        z, s, a = self._args
+        found = lerch_at_infinity(z, s, a, args0[2], n, x, logx)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         try:

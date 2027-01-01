@@ -37,7 +37,15 @@ in the order `O = \\mathbb{Z}[\\alpha]`. The steps:
    [C\\delta_r] & [C\\delta_0] \\end{pmatrix}` bounds the vectors with a tiny
    last coordinate, so `B \\le (\\log(C K_1) - \\log S)/K_2` where the
    linear form is at most `K_1 e^{-K_2 B}`; repeated, the bound drops to a
-   few dozens.
+   few dozens. In Galois fields the form may be *degenerate*: the
+   `delta_i` are dependent (in `Q(sqrt(2), sqrt(3))` for `x^4 - 4x^2y^2 +
+   y^4`), or `delta_0` lies in their span (in the cyclic cubic field of
+   `x^3 - 3xy^2 - y^3` with `m = 3`, whose element of norm 3 has associated
+   conjugates). A relation `sum c_i delta_i = 0` found by LLL eliminates an
+   unknown (`c_p Lambda` is a form in the others, the rounding error of the
+   relation kept in the bound), and when `delta_0` is near the lattice its
+   nearest point `b^*` gives the homogeneous lemma for `b != b^*` while
+   `b^*` itself is checked directly (:func:`_reduce_bound`).
 6. **Enumeration.** The exponent vectors below the reduced bound, and the
    small `|y|` for which the estimates of step 3 do not hold, are checked
    directly.
@@ -95,7 +103,7 @@ from sympy_extras.polys.densebasic import dup_strip
 from sympy_extras.polys.domains import GF, ZZ
 from sympy_extras.polys.euclidtools import dup_resultant
 from sympy_extras.polys.factortools import dup_zz_factor
-from sympy_extras.polys.galoistools import gf_factor_sqf
+from sympy_extras.polys.galoistools import gf_factor
 from sympy_extras.polys.lattice import lll as _integral_lll
 from sympy_extras.polys.polyerrors import CoercionFailed
 from sympy_extras.polys.polytools import Poly
@@ -682,13 +690,18 @@ def _pth_root(order: _Order, u: OrderElement, p: int) -> Optional[OrderElement]:
 
 
 def _roots_mod(g: Sequence[int], q: int) -> list[int]:
-    """The simple roots of the monic ``g`` modulo the prime ``q``."""
+    """The simple roots of the monic ``g`` modulo the prime ``q``.
+
+    ``g`` need not be square-free modulo ``q`` (``x**5 - 2 = (x - 2)**5``
+    modulo 5): it is factored with multiplicities, since the equal-degree
+    splitting of a square-free factorisation does not end on a repeated
+    factor."""
     K = GF(q)
     f = dup_strip([c % q for c in g], K)
     derivative = [(len(f) - 1 - i)*c % q for i, c in enumerate(f[:-1])]
-    _, factors = gf_factor_sqf(f, K)
+    _, factors = gf_factor(f, K)
     roots: list[int] = []
-    for h in factors:
+    for h, _ in factors:
         if len(h) == 2:
             a = (-h[1]) % q
             if _evaluate_mod(derivative, a, q) and _evaluate_mod(f, a, q) == 0:
@@ -984,6 +997,157 @@ def _lll_reduce(deltas: Sequence[mpmath.mpf], delta0: mpmath.mpf, B0: float, log
     return None
 
 
+#: an exponent vector (with, for a complex pair, the multiple of ``2*pi`` last)
+ExponentVector = tuple[int, ...]
+
+
+def _noise(values: Sequence[mpmath.mpf]) -> mpmath.mpf:
+    """A bound on the rounding error of a value computed from ``values`` at
+    the working precision (with a margin of ten digits)."""
+    return mpmath.mpf(10)**(10 - mpmath.mp.dps)*(1 + sum((abs(v) for v in values), mpmath.mpf(0)))
+
+
+def _lower_bound(deltas: Sequence[mpmath.mpf], delta0: mpmath.mpf, X: mpmath.mpf
+                 ) -> Optional[tuple[mpmath.mpf, Optional[list[int]]]]:
+    """A lower bound of ``|delta0 + sum b_i delta_i|`` over the integer
+    vectors ``b`` with ``|b_i| <= X``, but one vector ``b*`` (returned, or
+    ``None``) at which the form is too small for any lattice to bound it.
+
+    The inhomogeneous lemma of de Weger (as :func:`_lll_reduce`) when the
+    point ``y`` of ``delta0`` lies far from the lattice; otherwise ``b*``
+    is the lattice point nearest to ``y`` (Babai's rounding of the
+    coordinates in the reduced basis), and when ``eps0 = delta0 + sum
+    b*_i delta_i`` vanishes to the working precision, the homogeneous
+    lemma bounds the form ``eps0 + sum (b_i - b*_i) delta_i`` for ``b !=
+    b*``: a nonzero lattice vector is at least ``2**(-(s-1)/2) ||b_1||``
+    long. ``None`` when neither applies."""
+    s = len(deltas)
+    rounding = _noise(list(deltas) + [delta0])
+    for factor in (100, 10**4, 10**6, 10**8):
+        C = (X*factor)**s
+        rows: list[list[int]] = []
+        for i in range(s - 1):
+            rows.append([1 if j == i else 0 for j in range(s - 1)] + [int(mpmath.nint(C*deltas[i]))])
+        last = int(mpmath.nint(C*deltas[s - 1]))
+        if last == 0:
+            return None
+        rows.append([0]*(s - 1) + [last])
+        y = [0]*(s - 1) + [-int(mpmath.nint(C*delta0))]
+        reduced = lll(rows)
+        sigma = _solve_rational([[Fraction(reduced[j][i]) for j in range(s)] for i in range(s)],
+                                [Fraction(v) for v in y])
+        if sigma is None:
+            continue
+        length = mpmath.sqrt(sum(mpmath.mpf(v)**2 for v in reduced[0]))
+        distances = [abs(v - round(v)) for v in sigma]
+        nonintegral = [i for i, d in enumerate(distances) if d != 0]
+        if nonintegral:
+            distance = distances[nonintegral[-1]]
+            D = mpmath.mpf(2)**(-mpmath.mpf(s - 1)/2)*mpmath.mpf(distance.numerator)/distance.denominator*length
+            inside = D**2 - (s - 1)*X**2
+            if inside > 0:
+                S = mpmath.sqrt(inside) - (s*X + 1)/2
+                if S > 0:
+                    return S/C, None
+        # the lattice point nearest to y and its coefficients b*
+        point = [sum(round(sigma[i])*reduced[i][j] for i in range(s)) for j in range(s)]
+        b_star = point[:s - 1]
+        rest = point[s - 1] - sum(b*row[s - 1] for b, row in zip(b_star, rows[:s - 1]))
+        if rest % last:
+            continue
+        b_star.append(rest//last)
+        eps0 = delta0 + sum((b*d for b, d in zip(b_star, deltas)), mpmath.mpf(0))
+        if abs(eps0) > mpmath.mpf(10)**(-(mpmath.mp.dps//3)):
+            continue
+        Xs = X + max(abs(b) for b in b_star)
+        c = mpmath.mpf(2)**(-mpmath.mpf(s - 1)/2)*length
+        inside = c**2 - (s - 1)*Xs**2
+        if inside <= 0:
+            continue
+        S = mpmath.sqrt(inside) - s*Xs/2
+        lower = S/C - abs(eps0) - rounding*(1 + Xs*s)
+        if S > 0 and lower > 0:
+            return lower, b_star
+    return None
+
+
+def _relation(deltas: Sequence[mpmath.mpf]) -> Optional[list[int]]:
+    """A short integer vector ``c`` with ``sum c_i delta_i`` zero to the
+    working precision, ``None`` when LLL finds none: the first vector of
+    a reduced basis of the rows ``(e_i, [10**(dps/2) delta_i])``, which is
+    the shortest up to ``2**((s-1)/2)``."""
+    s = len(deltas)
+    scale = mpmath.mpf(10)**(mpmath.mp.dps//2)
+    rows = [[1 if j == i else 0 for j in range(s)] + [int(mpmath.nint(scale*deltas[i]))] for i in range(s)]
+    first = lll(rows)[0][:s]
+    value = sum((c*d for c, d in zip(first, deltas)), mpmath.mpf(0))
+    if any(first) and abs(value) <= mpmath.mpf(10)**(-(mpmath.mp.dps//3)):
+        return first
+    return None
+
+
+def _reduce_bound(deltas: Sequence[mpmath.mpf], delta0: mpmath.mpf, B0: float, log_K1: mpmath.mpf, K2: float
+                  ) -> Optional[tuple[float, list[ExponentVector]]]:
+    """A new bound on ``B`` for ``|delta0 + sum b_i delta_i| <= K1
+    exp(-K2 B)``, ``|b_i| <= B <= B0``, with the exponent vectors which the
+    bound does not cover (to be checked one by one); ``None`` when no
+    reduction is found.
+
+    First :func:`_lll_reduce`. When it fails the form is *degenerate*, as
+    in Galois fields, where the logarithms of the conjugates of units are
+    dependent and ``delta0`` may lie in their span (``x**3 - 3*x*y**2 -
+    y**3 = 3``, ``x**4 - 4*x**2*y**2 + y**4 = 1``). A relation ``c`` with
+    ``eta = sum c_i delta_i`` zero to the working precision
+    (:func:`_relation`) eliminates an unknown: for ``c_p != 0``, ``c_p
+    Lambda = c_p delta0 + sum_{i != p} (c_p b_i - c_i b_p) delta_i + b_p
+    eta``, a form in fewer integer unknowns, bounded by ``(|c_p| +
+    max|c_i|) X`` when the old ones are by ``X``, with an error ``|b_p
+    eta| <= X |eta|``, and ``|c_p Lambda| <= |c_p| K1 exp(-K2 B)``. A lower
+    bound ``L`` of the final form (:func:`_lower_bound`) minus the
+    accumulated error ``E`` gives ``|c| K1 exp(-K2 B) >= L - E``, the new
+    bound. The exceptional vector of :func:`_lower_bound` is returned when
+    no unknown was eliminated (otherwise the form vanishes on infinitely
+    many vectors: ``None``)."""
+    plain = _lll_reduce(deltas, delta0, B0, log_K1, K2)
+    if plain is not None:
+        return plain, []
+    current = list(deltas)
+    d0 = delta0
+    X = mpmath.mpf(B0)
+    E = mpmath.mpf(0)
+    multiplier = mpmath.mpf(1)
+    eliminated = False
+    while current:
+        c = _relation(current)
+        if c is None:
+            break
+        p = min((i for i in range(len(c)) if c[i]), key=lambda i: abs(c[i]))
+        eta = abs(sum((ci*d for ci, d in zip(c, current)), mpmath.mpf(0))) + _noise([ci*d for ci, d in zip(c, current)])
+        E = abs(c[p])*E + X*eta
+        X = (abs(c[p]) + max(abs(ci) for i, ci in enumerate(c) if i != p) if len(c) > 1 else abs(c[p]))*X
+        multiplier *= abs(c[p])
+        d0 = c[p]*d0
+        current = [d for i, d in enumerate(current) if i != p]
+        eliminated = True
+    b_star: Optional[list[int]] = None
+    if not current:
+        lower = abs(d0) - _noise([d0])
+    else:
+        found = _lower_bound(current, d0, X)
+        if found is None:
+            return None
+        lower, b_star = found
+    margin = lower - E
+    if margin <= 0:
+        return None
+    bound = float((log_K1 + mpmath.log(multiplier) - mpmath.log(margin))/K2)
+    if b_star is None:
+        return bound, []
+    if eliminated:
+        return None
+    return bound, [tuple(b_star)]
+
+
 def _solve_rational(A: list[list[Fraction]], b: list[Fraction]) -> Optional[list[Fraction]]:
     """The solution of the square system ``A v = b`` over the rationals
     (Gaussian elimination), ``None`` when ``A`` is singular."""
@@ -1183,6 +1347,8 @@ class ThueEquation:
         # logarithms are recomputed at the precision the lattice needs
         current = bound_B
         base_precision = order.precision
+        # the exponent vectors which a degenerate form does not bound, by representative
+        exceptional: dict[OrderElement, set[ExponentVector]] = {}
         for _ in range(12):
             best = 0.0
             digits = int((r + 2)*(log(max(current, 10.0), 10) + 6)) + 40
@@ -1190,12 +1356,17 @@ class ThueEquation:
             for i0, mu, _, _, log_K1, K2, jk, complex_pair in forms:
                 j, k = jk
                 deltas, delta0 = self._form_at_precision(i0, mu, j, k, complex_pair)
-                reduced = _lll_reduce(deltas, delta0, current, log_K1, K2)
-                if reduced is None:
+                reduction = _reduce_bound(deltas, delta0, current, log_K1, K2)
+                if reduction is None:
                     reduced = current
+                else:
+                    reduced, vectors = reduction
+                    # the multiple of 2*pi of a complex pair is no exponent
+                    exceptional.setdefault(mu, set()).update(v[:r] for v in vectors)
                 best = max(best, reduced)
             if best >= current*0.9:
-                current = best
+                # both bounds hold: the smaller one
+                current = min(current, best)
                 break
             current = best
         order.set_precision(base_precision)
@@ -1215,6 +1386,15 @@ class ThueEquation:
                 for zeta in self.torsion:
                     beta = order.multiply(element, zeta)
                     found = self._solution_from_element(beta)
+                    if found is not None:
+                        solutions.add(found)
+            for exponents in sorted(exceptional.get(mu, set())):
+                element = mu
+                for u, e in zip(self.units, exponents):
+                    if e:
+                        element = order.multiply(element, order.power(u, e))
+                for zeta in self.torsion:
+                    found = self._solution_from_element(order.multiply(element, zeta))
                     if found is not None:
                         solutions.add(found)
         return sorted(solutions)

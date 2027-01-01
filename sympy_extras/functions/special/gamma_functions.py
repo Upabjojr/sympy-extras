@@ -40,11 +40,12 @@ Examples
 from __future__ import annotations
 
 from fractions import Fraction
-from math import prod
+from math import factorial as integer_factorial
 from typing import Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
 from sympy_extras.core.add import add, sub
 from sympy_extras.core.assumptions import facts_of, open_interval
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -56,9 +57,11 @@ from sympy_extras.core.power import pow, sqrt
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.combinatorial.factorials import factorial
 from sympy_extras.functions.elementary.exponential import exp, log
+from sympy_extras.functions.special.zeta_functions import EXACT_TERMS_LIMIT, harmonic_number
 
 __all__ = ['Gamma', 'LogGamma', 'PolyGamma', 'DiGamma', 'TriGamma', 'LowerGamma', 'UpperGamma', 'gamma', 'loggamma',
-           'polygamma', 'digamma', 'trigamma', 'lowergamma', 'uppergamma', 'MultiGamma', 'multigamma']
+           'polygamma', 'digamma', 'trigamma', 'lowergamma', 'uppergamma', 'MultiGamma', 'multigamma',
+           'polygamma_on_the_left']
 
 ONE = Integer(1)
 ZERO = Integer(0)
@@ -74,13 +77,25 @@ def _integer_valued(e: Expr) -> Optional[int]:
     return None
 
 
+def _odd_double_factorial(k: int) -> int:
+    """``(2*k - 1)!! = (2*k)!/(2**k*k!)`` (``prod(range(3, 2*k, 2))``
+    multiplied one factor at a time took 38 s for ``k = 10**5``)."""
+    return integer_factorial(2*k) // (integer_factorial(k) << k)
+
+
 def _poles(z: mpmath.mpc) -> bool:
     return bool(mpmath.im(z) == 0 and mpmath.re(z) <= 0 and mpmath.re(z) == mpmath.floor(mpmath.re(z)))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:gamma
 class Gamma(DefinedFunction):
-    """The gamma function, unevaluated (``gamma`` evaluates)."""
+    """The gamma function, unevaluated (``gamma`` evaluates).
+
+    ``gamma`` of a float which is an integer is ``factorial(x - 1)`` only
+    where ``x - 1`` is exact (``gamma(1.0e16)`` stays: ``1.0e16 - 1``
+    rounds to ``1.0e16``), and ``gamma`` at a half-integer is exact up to
+    ``EXACT_TERMS_LIMIT`` from 0, unevaluated beyond (sympy/sympy#32168 EC7,
+    EC23; docs/conventions.md)."""
 
     unbranched = True
 
@@ -97,7 +112,12 @@ class Gamma(DefinedFunction):
             return oo
         value = _integer_valued(z)
         if value is not None:
-            return factorial(sub(z, ONE)) if value > 0 else zoo
+            if value <= 0:
+                return zoo
+            shifted = sub(z, ONE)
+            # (a float z - 1 which rounds back to z, at 2**53 and beyond: gamma(1e16) was factorial(1e16),
+            # 1e16 times too large, sympy/sympy#32168 EC7; the float is evaluated numerically instead)
+            return factorial(shifted) if _integer_valued(shifted) == value - 1 else None
         if isinstance(z, Rational) and z.q == 2:
             n = abs(z.p) // 2
             if z.p > 0:
@@ -105,7 +125,11 @@ class Gamma(DefinedFunction):
             else:
                 n = k = n + 1
                 coefficient = 1 if n % 2 == 0 else -1
-            coefficient *= prod(range(3, 2*k, 2))
+            if k > EXACT_TERMS_LIMIT:
+                # (no exact value of a size beyond the limit: gamma(10**20 + 1/2) never returned,
+                # sympy/sympy#32168 EC23)
+                return None
+            coefficient *= _odd_double_factorial(k)
             if z.p > 0:
                 return mul(number_from_fraction(Fraction(coefficient, 2**n)), sqrt(pi))
             return mul(number_from_fraction(Fraction(2**n, coefficient)), sqrt(pi))
@@ -113,6 +137,15 @@ class Gamma(DefinedFunction):
 
     def fdiff(self, argindex: int) -> Expr:
         return mul(gamma(self.args[0]), polygamma(ZERO, self.args[0]))
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """Stirling's series for ``|arg(z)| < pi``, through the reflection
+        formula on the negative axis (not SymPy's, which has none:
+        ``gamma(1/x)`` and ``gamma(I*x)`` at ``oo`` raised PoleError;
+        :func:`~sympy_extras.functions._asymptotic_rules.gamma_at_infinity`)."""
+        from sympy_extras.functions._asymptotic_rules import gamma_at_infinity
+        found = gamma_at_infinity(self._args[0], args0[0], n, x, logx)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
@@ -168,6 +201,13 @@ class LogGamma(DefinedFunction):
         from sympy_extras.core.order import order
         from sympy_extras.functions.combinatorial.numbers import bernoulli
         if not _stirling_ray(args0[0]):
+            if isinstance(args0[0], NegativeInfinity):
+                # not SymPy's (PoleError): beside the negative axis, with the oscillating term of the reflection
+                # formula (task AS1)
+                from sympy_extras.functions._asymptotic_rules import loggamma_on_negative_axis
+                found = loggamma_on_negative_axis(self._args[0], n, x, logx)
+                if found is not None:
+                    return found
             return DefinedFunction._eval_aseries(self, n, args0, x, logx)
         z = self.args[0]
         assert isinstance(z, Expr)
@@ -289,10 +329,6 @@ def _fuzzy_and(values: Sequence[Optional[bool]]) -> Optional[bool]:
     return None
 
 
-def _harmonic(n: int) -> Fraction:
-    return sum((Fraction(1, k) for k in range(1, n + 1)), Fraction(0))
-
-
 
 
 # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:polygamma._eval_expand_func (n = 0, z rational)
@@ -310,11 +346,83 @@ def _digamma_rational(z: Rational) -> Expr:
         count = floor(z)
         assert isinstance(count, Rational)
         z0 = sub(z, count)
-        return add(part, add(*[pow(add(z0, Integer(k)), Integer(-1)) for k in range(count.p)]))
+        assert isinstance(z0, Rational)
+        # sum(1/(z0 + k), k = 0..count - 1) = q*sum(1/(p0 + q*k))
+        return add(part, number_from_fraction(z.q*_reciprocal_sum(z0.p, z.q, count.p)))
     count = floor(sub(ONE, z))
     assert isinstance(count, Rational)
     z0 = add(z, count)
-    return sub(part, add(*[pow(sub(sub(z0, ONE), Integer(k)), Integer(-1)) for k in range(count.p)]))
+    assert isinstance(z0, Rational)
+    # sum(1/(z0 - 1 - k), k = 0..count - 1) = -q*sum(1/(q - p0 + q*k))
+    return add(part, number_from_fraction(z.q*_reciprocal_sum(z.q - z0.p, z.q, count.p)))
+
+
+def _reciprocal_sum(a: int, d: int, count: int) -> Fraction:
+    """``sum(1/(a + d*k), k = 0..count - 1)`` by binary splitting (the
+    terms added one by one as expressions took minutes for ``count =
+    10**4``)."""
+    def split(first: int, last: int) -> tuple[int, int]:
+        if last - first == 1:
+            return 1, a + d*first
+        middle = (first + last) // 2
+        p1, q1 = split(first, middle)
+        p2, q2 = split(middle, last)
+        return p1*q2 + p2*q1, q1*q2
+    if count <= 0:
+        return Fraction(0)
+    p, q = split(0, count)
+    return Fraction(p, q)
+
+
+def _cot_derivative(n: int) -> list[int]:
+    """The coefficients (by power) of the polynomial ``P_n`` with
+    ``d**n/dz**n cot(pi*z) = pi**n*P_n(cot(pi*z))``: ``P_0 = x``,
+    ``P_(m + 1) = -(1 + x**2)*P_m'``."""
+    coefficients = [0, 1]
+    for _ in range(n):
+        derivative = [k*c for k, c in enumerate(coefficients)][1:] or [0]
+        following = [0]*(len(derivative) + 2)
+        for k, c in enumerate(derivative):
+            following[k] -= c
+            following[k + 2] -= c
+        coefficients = following
+    return coefficients
+
+
+def polygamma_on_the_left(n: int, z: Expr, prec: int) -> Optional[mpmath.mpc]:
+    """``polygamma(n, z)`` at a number ``z`` with ``re(z) < 1/2``, ``None``
+    for another argument and at the poles.
+
+    By the reflection formula ``polygamma(n, z) = (-1)**n*polygamma(n, 1 -
+    z) - pi*d**n/dz**n cot(pi*z)`` (DLMF 5.15.6), with the distance ``d = z
+    - k`` to the nearest integer ``k`` evaluated from the expression ``z -
+    k`` (``cot(pi*z) = cot(pi*d)``): the argument rounded to the working
+    precision fell on the pole next to it, or missed it by a rounding error
+    (``polygamma(1, -1 + 10**-20)`` was 1.0095e+40 for 1.0e+40), and
+    mpmath's own sums for a large negative argument take a time linear in
+    it (``polygamma(1, 1/2 - 10**10)`` never returned): sympy/sympy#32168
+    EC9. The bits which the difference of the two terms loses are
+    recorded for :func:`~sympy_extras.core.evalf.evalf` (the zeros of
+    ``digamma`` on the negative axis)."""
+    from sympy_extras.core.evalf import numeric_value, record_cancellation
+    rough = numeric_value(z, prec)
+    if rough is None or not mpmath.isfinite(rough) or mpmath.re(rough) >= mpmath.mpf(1)/2:
+        return None
+    k = int(mpmath.nint(mpmath.re(rough)))
+    d = numeric_value(add(z, Integer(-k)), prec)
+    if d is None or d == 0 or not mpmath.isfinite(d):
+        return None
+    work = prec + max(k.bit_length(), int(mpmath.mag(d))) + 16
+    with working_precision(work):
+        regular = mpmath.polygamma(n, (1 - k) - d)
+        c = mpmath.cospi(d)/mpmath.sinpi(d)
+        poly = mpmath.mpc(0)
+        for coefficient in reversed(_cot_derivative(n)):
+            poly = poly*c + coefficient
+        parts = [mpmath.mpc((-1)**n*regular), mpmath.mpc(-mpmath.pi**(n + 1)*poly)]
+        total = parts[0] + parts[1]
+    record_cancellation(parts, total, prec)
+    return mpmath.mpc(total)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:polygamma
@@ -338,6 +446,10 @@ class PolyGamma(DefinedFunction):
         from sympy_extras.functions.combinatorial.numbers import bernoulli
         order_, z = self.args
         assert isinstance(order_, Expr) and isinstance(z, Expr)
+        if isinstance(args0[1], NegativeInfinity) and isinstance(order_, Integer) and order_.p >= 0:
+            # not SymPy's: the reflection formula, the poles in the exact cotangent (PoleError before)
+            from sympy_extras.functions._asymptotic_rules import polygamma_on_negative_axis
+            return polygamma_on_negative_axis(order_, z, n, x, logx)
         if not _stirling_ray(args0[1]) or not (isinstance(order_, Integer) and order_.p >= 0):
             return DefinedFunction._eval_aseries(self, n, args0, x, logx)
         N = order_
@@ -388,8 +500,12 @@ class PolyGamma(DefinedFunction):
             imaginary = z.extract_multiplicatively(I)
             if imaginary is not None and isinstance(imaginary, (Infinity, NegativeInfinity)):
                 return oo
+            if isinstance(z, Rational) and abs(z.p) // z.q > EXACT_TERMS_LIMIT:
+                # (no exact value of a size beyond the limit: digamma(1/2 - 10**30) never returned,
+                # sympy/sympy#32168 EC23)
+                return None
             if isinstance(z, Rational) and z.q == 1:
-                return sub(number_from_fraction(_harmonic(z.p - 1)), EulerGamma)
+                return sub(number_from_fraction(harmonic_number(z.p - 1, 1)), EulerGamma)
             if isinstance(z, Rational) and z.q <= 6:
                 return _digamma_rational(z)
             return None
@@ -413,6 +529,13 @@ class PolyGamma(DefinedFunction):
         if _poles(z) or mpmath.im(n) != 0 or mpmath.re(n) != mpmath.floor(mpmath.re(n)) or mpmath.re(n) < 0:
             return None
         return mpmath.mpc(mpmath.polygamma(int(mpmath.re(n)), z))
+
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        from sympy_extras.core.evalf import numeric_value
+        n = numeric_value(self.args[0], prec)
+        if n is None or mpmath.im(n) != 0 or mpmath.re(n) != mpmath.floor(mpmath.re(n)) or mpmath.re(n) < 0:
+            return None
+        return polygamma_on_the_left(int(mpmath.re(n)), self.args[1], prec)
 
     def _eval_facts(self) -> dict[str, bool]:
         n, z = (facts_of(a) for a in self.args)
@@ -456,6 +579,9 @@ class DiGamma(DefinedFunction):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return None if _poles(values[0]) else mpmath.mpc(mpmath.digamma(values[0]))
 
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        return polygamma_on_the_left(0, self.args[0], prec)
+
     def _eval_facts(self) -> dict[str, bool]:
         return PolyGamma(ZERO, self.args[0])._eval_facts()
 
@@ -482,6 +608,9 @@ class TriGamma(DefinedFunction):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return None if _poles(values[0]) else mpmath.mpc(mpmath.polygamma(1, values[0]))
+
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        return polygamma_on_the_left(1, self.args[0], prec)
 
     def _eval_facts(self) -> dict[str, bool]:
         return PolyGamma(ONE, self.args[0])._eval_facts()
@@ -622,7 +751,33 @@ class LowerGamma(DefinedFunction):
             sum_expr = add(*[z**k / rf(s, Integer(k + 1)) for k in range(n - 1)])
             # SymPy's O with the free symbols of the expression
             return coeff * sum_expr + order(z**s * s**(-n))
+        if not s.has(x):
+            # not SymPy's: the argument going to an infinity, gamma(s) - uppergamma(s, z) (PoleError before)
+            from sympy_extras.functions._asymptotic_rules import lowergamma_at_infinity
+            found = lowergamma_at_infinity(s, z, args0[1], n, x, logx)
+            if found is not None:
+                return found
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """Where the argument goes to an infinity with ``a`` fixed:
+        :func:`~sympy_extras.functions._asymptotic_rules.incomplete_gamma_leading`
+        (not SymPy's, which had the function itself); elsewhere the rule of
+        functions."""
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.core.limits import limit
+        from sympy_extras.functions._asymptotic_rules import incomplete_gamma_leading
+        a, z = self._args
+        if z.has(x) and not a.has(x):
+            try:
+                point = limit(z, x, ZERO, '-' if cdir.is_negative is True else '+')
+            except (NotImplementedError, PoleError, ValueError):
+                point = ZERO
+            if point.is_infinite is True:
+                found = incomplete_gamma_leading(True, a, z, point, x)
+                if found is not None:
+                    return found
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         s, z = mpmath.mpc(values[0]), mpmath.mpc(values[1])
@@ -740,6 +895,41 @@ class UpperGamma(DefinedFunction):
         from sympy_extras.functions.elementary.complexes import conjugate
         a, z = self.args
         return uppergamma(conjugate(a), conjugate(z)) if _off_negative_axis(z) else None
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The asymptotic series as the argument goes to an infinity with
+        ``a`` fixed (DLMF 8.11.2), and as ``a`` goes to ``oo`` with ``z``
+        fixed: Stirling's series of ``gamma(a)``, ``lowergamma(a, z)`` being
+        smaller than every term (not SymPy's, which has none;
+        :mod:`sympy_extras.functions._asymptotic_rules`)."""
+        from sympy_extras.functions._asymptotic_rules import gamma_at_infinity, uppergamma_at_infinity
+        a, z = self._args
+        found: Optional[Expr] = None
+        if not a.has(x):
+            found = uppergamma_at_infinity(a, z, args0[1], n, x, logx)
+        elif not z.has(x) and isinstance(args0[0], Infinity):
+            found = gamma_at_infinity(a, args0[0], n, x, logx)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """Where the argument goes to an infinity with ``a`` fixed:
+        :func:`~sympy_extras.functions._asymptotic_rules.incomplete_gamma_leading`
+        (not SymPy's, which had the function itself); elsewhere the rule of
+        functions."""
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.core.limits import limit
+        from sympy_extras.functions._asymptotic_rules import incomplete_gamma_leading
+        a, z = self._args
+        if z.has(x) and not a.has(x):
+            try:
+                point = limit(z, x, ZERO, '-' if cdir.is_negative is True else '+')
+            except (NotImplementedError, PoleError, ValueError):
+                point = ZERO
+            if point.is_infinite is True:
+                found = incomplete_gamma_leading(False, a, z, point, x)
+                if found is not None:
+                    return found
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         if values[1] == 0 and mpmath.re(values[0]) <= 0:

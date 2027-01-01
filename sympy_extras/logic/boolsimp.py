@@ -207,6 +207,30 @@ def _simplify_and(b: And, options: _Options) -> Boolean:
     return _apply_patterns(rv, _AND_PATTERNS, options.measure, false, _AND3_PATTERNS)
 
 
+def _infinite(e: Expr) -> bool:
+    """Whether ``e`` contains ``oo``, ``-oo``, ``zoo`` or ``nan``."""
+    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN
+    return e.has(Infinity, NegativeInfinity, ComplexInfinity, NaN)
+
+
+def _substituted(b: Boolean, reps: dict[Basic, Basic]) -> Boolean:
+    """``b`` with the solved values substituted, ``b`` itself when a
+    relation becomes one between numbers which are not real (``1/x > 1``
+    at ``x = 0``, ``sqrt(x) < y`` at ``x = -1``: SymPy raises, and so did
+    this port, sympy/sympy#32180 SI12) or with an undefined side
+    (``sin(1/x) > 0`` at ``x = 0`` is not ``0 < nan``)."""
+    from sympy_extras.core.numbers import ComplexInfinity, NaN
+    try:
+        new = to_boolean(b._xreplace_evaluated(reps))
+    except NonRealComparison:
+        return b
+    for r in new.atoms(Relational):
+        if isinstance(r, Relational) and (r.lhs.has(NaN, ComplexInfinity) or r.rhs.has(NaN, ComplexInfinity)) \
+                and not b.has(NaN, ComplexInfinity):
+            return b
+    return new
+
+
 def _linear_solution(e: Eq, x: Symbol) -> Optional[Boolean]:
     """``Eq(x, -b/m)`` for an equation ``m*x + b = 0`` linear in ``x``
     (SymPy's ``linear_coeffs``), ``None`` when it is not linear."""
@@ -219,6 +243,10 @@ def _linear_solution(e: Eq, x: Symbol) -> Optional[Boolean]:
         return None
     m = coefficients.get(x, Integer(0))
     if m == Integer(0) or m.has(x) or constant.has(x):
+        return None
+    if _infinite(m) or _infinite(constant):
+        # oo*x is oo, -oo or nan, never 1: Eq(oo*x, 1) is no Eq(x, 0)
+        # (sympy/sympy#32180 SI5)
         return None
     return eq(x, neg(constant)*pow(m, Integer(-1)))
 
@@ -248,7 +276,7 @@ def _substituted_equations(eqs: list[Eq], other: list[Boolean], others: list[Boo
                         found.append(e)
                         continue
             if x in reps:
-                found.append(to_boolean(e._xreplace_evaluated({x: reps[x]})))
+                found.append(_substituted(e, {x: reps[x]}))
             elif isinstance(e, Eq) and e.lhs == x and x not in e.rhs.free_symbols:
                 reps[x] = e.rhs
                 found.append(e)
@@ -258,13 +286,13 @@ def _substituted_equations(eqs: list[Eq], other: list[Boolean], others: list[Boo
         resifted: dict[int, list[Boolean]] = {}
         for k in sifted:
             for old in sifted[k]:
-                e2 = to_boolean(old._xreplace_evaluated(reps))
+                e2 = _substituted(old, reps)
                 resifted.setdefault(len(e2.free_symbols), []).append(e2)
         sifted = resifted
     for k in sifted:
         found.extend(sifted[k])
-    nonlinear = [to_boolean(n._xreplace_evaluated(reps)) for n in nonlinear]
-    other = [to_boolean(o._xreplace_evaluated(reps)) for o in other]
+    nonlinear = [_substituted(n, reps) for n in nonlinear]
+    other = [_substituted(o, reps) for o in other]
     return and_(*([_canonical(f) for f in found + nonlinear + other] + others))
 
 

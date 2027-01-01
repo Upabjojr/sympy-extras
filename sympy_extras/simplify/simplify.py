@@ -162,7 +162,9 @@ def logcombine(expr: ExprLike, force: bool = False) -> Expr:
             if k not in joined:
                 continue
             minus_k = mul(Integer(-1), k)
-            if minus_k in joined:
+            # (-zoo is zoo: the same key was popped twice, KeyError on
+            # zoo*log(p), sympy/sympy#32180 SI13)
+            if minus_k != k and minus_k in joined:
                 num, den = k, minus_k
                 if _ops(num) > _ops(den):
                     num, den = den, num
@@ -316,20 +318,26 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
     rational, or a combination of radicals and the given ``constants``
     found by ``mpmath.identify``; the floats of a symbolic expression made
     rational. The value of the result differs from that of ``expr`` by at
-    most ``tolerance``, relative to it (by default by the last of the 15
-    digits of a float, ``tolerance=0`` too, and by nothing visible at 25
-    digits when ``expr`` has no float).
+    most ``tolerance``, relative to it (by default by the last digit of the
+    least precise float, ``tolerance=0`` too, and by nothing visible at 25
+    digits when ``expr`` has no float). A float of more than 15 digits
+    keeps them all: SymPy caps the default tolerance at ``1e-15``, so that
+    its ``nsimplify`` of ``1.00000000000000000001`` of 30 digits is ``1``
+    (``docs/conventions.md``). A number with an infinite part (``oo*I``,
+    ``1 + oo*I``) keeps it, its floats made rational.
 
-    >>> from sympy_extras.core import Float, Integer
+    >>> from sympy_extras.core import Float, Integer, I, oo
     >>> from sympy_extras.functions import sqrt
     >>> from sympy_extras.core.numbers import pi
     >>> nsimplify(Float(0.5)), nsimplify(4/(1 + sqrt(5))), nsimplify(Float(1.414213562373095)), nsimplify(Float(0.333333333333333))
     (1/2, -1 + sqrt(5), sqrt(2), 1/3)
     >>> nsimplify(Float(3.14159265358979)*Float(2), [pi])
     2*pi
+    >>> nsimplify(Float('1.00000000000000000001', 30)), nsimplify(1 + oo*I)
+    (100000000000000000001/100000000000000000000, 1 + oo*I)
     """
     import mpmath
-    from sympy_extras.core.numbers import Float, I, Infinity, NegativeInfinity, oo
+    from sympy_extras.core.numbers import ComplexInfinity, Float, I, Infinity, NaN, NegativeInfinity, oo
     if tolerance is not None and tolerance < 0:
         raise ValueError('the tolerance must be nonnegative, got %s' % (tolerance,))
     if tolerance == 0:
@@ -341,18 +349,26 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
         return oo if str(e) == 'inf' else mul(Integer(-1), oo)
     if isinstance(e, (Infinity, NegativeInfinity)):
         return e
-    if rational or e.free_symbols:
+    if rational or e.free_symbols or e.has(Infinity, NegativeInfinity, ComplexInfinity, NaN):
+        # (a number with an infinite part, oo*I, 1 + oo*I or oo + I, keeps it with
+        # its floats made rational, as oo and -oo do: mpmath identified the infinite
+        # part as 1/log(1), zoo, sympy/sympy#32180 SI8)
         return _real_to_rational(e, tolerance, rational_conversion)
+    # the digits of the floats: the least precise one sets the tolerance (the
+    # docstring of SymPy's nsimplify), the most precise one the working precision;
+    # SymPy caps them at 15 digits, so that 1.00000000000000000001 of 30 digits
+    # was 1 (sympy/sympy#32180 SI7)
+    float_digits = [f.dps for f in _float_atoms(e) if isinstance(f, Float)]
+    least = min(float_digits) if float_digits else 15
     tol: float
     if tolerance is None:
-        dps = [15] + [mpmath.libmp.libmpf.prec_to_dps(f.precision) for f in _float_atoms(e) if isinstance(f, Float)]
-        tol = 10.0 ** -min(dps)
+        tol = 10.0 ** -min(least, 300)
     else:
         tol = tolerance
     # the relative error allowed: a float of n digits has an error of up to a unit of its last
     # digit, 10**(1 - n) relative to a number which begins with 1
     allowed = tol if tolerance is not None else 10*tol if _float_atoms(e) else 1e-25
-    prec = 30
+    prec = max([30] + [d + 10 for d in float_digits])
     bprec = int(prec * 3.33)
     names: dict[str, Expr] = {'pi': _pi(), 'E': _e()}
     constants_dict: dict[str, 'mpmath.mpf'] = {}
@@ -383,7 +399,9 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
         # 1e-20 at t = 1 + 1e-10, so that 1.0000000001 was 1 for every tolerance, as in SymPy)
         xv = _to_mpf(x, bprec)
         if not (tolerance or full):
-            with working_digits(15):
+            # (at the digits of the floats: at 15 digits 0.33333333333333333333
+            # of 30 digits was 1/3)
+            with working_digits(max(15, least)):
                 rat = mpmath.pslq([xv, 1])
             # (a relation 0*x + 1 = 0 at 15 digits, for a number beyond
             # 10**15, is no fraction: Rational(-1, 0) raised ZeroDivisionError
@@ -486,7 +504,11 @@ def _real_to_rational(expr: Expr, tolerance: Optional[float] = None, rational_co
                 elif value != 0:
                     magnitude = abs(value)
                     d = Fraction(10) ** int(math.log10(magnitude))
-                    digits = Fraction(str(Float(magnitude / d)))
+                    # (the decimal digits of the float itself, as SymPy's
+                    # str(fl/d): at 15 digits 1.23456789012345678901 of 30
+                    # digits became 61728394506173/50000000000000,
+                    # sympy/sympy#32180 SI7)
+                    digits = Fraction(str(Float(magnitude / d, precision=fl.precision)))
                     r = number_from_fraction(digits * d * (1 if value > 0 else -1))
                 else:
                     r = Integer(0)
@@ -711,7 +733,16 @@ def _eval_simplify(e: Expr, ratio: float, measure: Measure, rational: Optional[b
         return besselsimp(e)
     if isinstance(e, Piecewise):
         # PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_simplify
-        return piecewise_simplify(e, doit=doit)
+        rv = piecewise_simplify(e, doit=doit)
+        if doit:
+            # the pieces are simplified without doit (an integral or a sum
+            # grew at every call, sympy/sympy#17165); their derivatives,
+            # evaluated by the rebuilds of the core before they stayed with
+            # doit=False (sympy/sympy#32180 SI17), are still evaluated
+            from sympy_extras.core.function import Derivative, Subs
+            rv = _expr(rv.replace(lambda n: isinstance(n, (Derivative, Subs)),
+                                  lambda n: n.doit() if isinstance(n, Expr) else n))
+        return rv
     if isinstance(e, Log):
         # PORTED FROM SYMPY: sympy/functions/elementary/exponential.py:log._eval_simplify
         new = log(simplify(_expr(e.args[0]), ratio, measure, rational, inverse, doit))
@@ -755,15 +786,54 @@ def _zero_case_at_a_pole(e: Expr, rewritten: Expr) -> bool:
     return False
 
 
+def _hide_operations(e: Basic, bound: frozenset[Symbol], rule: dict[Basic, Basic]) -> None:
+    """The outermost derivatives and substitutions of ``e`` (``Derivative``,
+    ``Subs``), each mapped in ``rule`` to a dummy of its commutativity;
+    not those with a symbol bound by an enclosing sum, integral, ...,
+    which a dummy would hide from it."""
+    from sympy_extras.core.function import Derivative, Subs
+    if isinstance(e, (Derivative, Subs)):
+        if e not in rule and not e.free_symbols & bound:
+            rule[e] = Dummy('d', commutative=e.is_commutative is True)
+        return
+    for part, inside in e._scopes():
+        _hide_operations(part, bound | inside, rule)
+
+
+def _with_simplified_arguments(node: Basic, simplified: Callable[[Expr], Expr]) -> Basic:
+    """``node`` rebuilt, unevaluated, with its expressions simplified (those
+    of its tuples too: the point of a ``Subs``)."""
+    from sympy_extras.core.containers import Tuple
+    args: list[Basic] = []
+    for a in node.args:
+        if isinstance(a, Expr):
+            args.append(simplified(a))
+        elif isinstance(a, Tuple):
+            args.append(Tuple(*[simplified(b) if isinstance(b, Expr) else b for b in a.args]))
+        else:
+            args.append(a)
+    return node._rebuild(tuple(args))
+
+
 # PORTED FROM SYMPY: sympy/simplify/simplify.py:simplify
 @evaluating
 def simplify(expr: ExprLike, ratio: float = 1.7, measure: Measure = _ops, rational: Optional[bool] = False,
              inverse: bool = False, doit: bool = True) -> Expr:
     """The expression simplified: the shortest of SymPy's heuristics by
     ``measure``, the input when every result is more than ``ratio`` times
-    longer."""
+    longer. With ``doit=False`` the derivatives and the substitutions
+    (``Subs``) stay, simplified as symbols with their own arguments
+    simplified apart (not those containing the index of a sum or the
+    variable of an integral around them; ``docs/conventions.md``).
+
+    >>> from sympy_extras.core import Derivative, Symbol
+    >>> x = Symbol('x')
+    >>> simplify(x*Derivative(x**2, x) + x, doit=False), simplify(x*Derivative(x**2, x) + x)
+    (x*(Derivative(x**2, x) + 1), x*(2*x + 1))
+    """
     from sympy_extras.core.exprtools import factor_terms
-    from sympy_extras.core.function import Application, expand_log, expand_mul, expand_power_exp, nfloat
+    from sympy_extras.core.function import (Application, Derivative, Subs, expand_log, expand_mul, expand_power_exp,
+                                            nfloat)
     from sympy_extras.core.numbers import Float
     from sympy_extras.core.power import Pow
     from sympy_extras.functions.elementary.complexes import Abs, Sign
@@ -800,6 +870,17 @@ def simplify(expr: ExprLike, ratio: float = 1.7, measure: Measure = _ops, ration
         return simplify(e, ratio, measure, rational, inverse, doit)
 
     e = to_expr(expr)
+    if not doit:
+        # the derivatives and substitutions stay: they are evaluated by every
+        # rebuild of the core (their evaluation is their doit), so that they
+        # are simplified as symbols, their arguments on their own
+        # (sympy/sympy#32180 SI17)
+        rule: dict[Basic, Basic] = {}
+        _hide_operations(e, frozenset(), rule)
+        if rule:
+            body = again(_expr(e._xreplace_evaluated(rule)))
+            back: dict[Basic, Basic] = {d: _with_simplified_arguments(node, again) for node, d in rule.items()}
+            return _expr(body._xreplace_evaluated(back))
     if e.is_zero is True:
         return e if isinstance(e, Number) else Integer(0)
     hook = _eval_simplify(e, ratio, measure, rational, inverse, doit)
@@ -829,7 +910,14 @@ def simplify(expr: ExprLike, ratio: float = 1.7, measure: Measure = _ops, ration
         return a.simplify()
 
     def value(x: Basic) -> Basic:
-        return x._evaluated(tuple(simplified(a) for a in x.args))
+        args = tuple(simplified(a) for a in x.args)
+        if not doit and isinstance(x, (Derivative, Subs)):
+            # the evaluation of these two nodes is their doit: with
+            # doit=False the derivative stays (SymPy rebuilds every node
+            # unevaluated; A*Derivative(x**2, x) was 2*x*A,
+            # sympy/sympy#32180 SI17)
+            return x._rebuild(args)
+        return x._evaluated(args)
 
     e = _expr(e.replace(query, value))
     if not isinstance(e, handled):
@@ -1206,7 +1294,7 @@ def besselsimp(expr: ExprLike) -> Expr:
     >>> from sympy_extras.simplify.simplify import besselsimp
     >>> z, nu = Symbol('z'), Symbol('nu')
     >>> besselsimp(besselj(nu, z*I)), besselsimp(besseli(nu, z*(-1)))
-    (besselj(nu, I*z), (-z)**nu*besseli(nu, z)/z**nu)
+    (besselj(nu, I*z), besseli(nu, -z))
     >>> besselsimp(besselj(S(1)/2, z))
     sqrt(2)*sin(z)/(sqrt(pi)*sqrt(z))
     """
@@ -1240,6 +1328,10 @@ def besselsimp(expr: ExprLike) -> Expr:
 
     def tominus(fro: BesselFunction) -> BesselFunction:
         def tofunc(nu: Expr, z: Expr) -> Expr:
+            if not nu.is_integer and z.is_zero is not False:
+                # (the branch factor z**nu*(-z)**(-nu) is 0/0 where z vanishes: the function stays, as besselj
+                # and besseli leave it; found while fixing sympy/sympy#32168)
+                return fro(nu, z)
             return exp(I*pi*nu) * fro(nu, exp_polar(-I*pi) * z)
         return tofunc
 
@@ -1357,12 +1449,13 @@ def sum_simplify(s: Expr, options: _SimplifyOptions) -> Expr:
     o_t: list[Expr] = []
     for term in _make_args(s, Add):
         factors = _make_args(term, Mul)
-        sum_terms = [f for f in factors if isinstance(f, Sum)]
-        other = [f for f in factors if not isinstance(f, Sum)]
-        if not sum_terms:
+        if not any(isinstance(f, Sum) for f in factors):
             o_t.append(term)
             continue
-        s_t.append(mul(*([mul(*other)] + [_sum_eval_simplify(st, options) for st in sum_terms if isinstance(st, Sum)])))
+        # the sums are simplified in their places: SymPy wrote the other factors before the sums, so that
+        # Sum(f(k)*B, (k, 1, m))*A + x, with A and B noncommutative, became Sum(f(k), (k, 1, m))*A*B + x
+        # (sympy/sympy#32180 SW2)
+        s_t.append(mul(*[_sum_eval_simplify(f, options) if isinstance(f, Sum) else f for f in factors]))
     return add(sum_combine(s_t, options), *o_t)
 
 
@@ -1410,14 +1503,18 @@ def sum_add(this: Expr, other: Expr, method: int, options: _SimplifyOptions) -> 
 
     def refactor(val: Expr) -> Expr:
         factors = _make_args(val, Mul)
-        sumv = next(f for f in factors if isinstance(f, Sum))
+        position = next(i for i, f in enumerate(factors) if isinstance(f, Sum))
+        sumv = factors[position]
         assert isinstance(sumv, Sum)
-        constant = mul(*[f for f in factors if f != sumv])
-        if constant.free_symbols & {limit[0] for limit in sumv.limits}:
+        left, right = mul(*factors[:position]), mul(*factors[position + 1:])
+        if (left.free_symbols | right.free_symbols) & {limit[0] for limit in sumv.limits}:
             # a factor with a free symbol named as the index would be captured by the sum:
             # x*Sum(x, (x, 1, m)) became Sum(x**2, (x, 1, m)) (SymPy's bug)
             return val
-        return sum_(constant * sumv.function, *sumv.limits)
+        # the factors on each side stay on their side: SymPy put them all on the left, so that
+        # Sum(B*k, (k, 1, m))*A + Sum(B*k**2, (k, 1, m))*A, with A and B noncommutative, had A*B in
+        # its summand (sympy/sympy#32180 SW2)
+        return sum_(mul(left, sumv.function, right), *sumv.limits)
 
     rself = refactor(this) if isinstance(this, Mul) else this
     rother = refactor(other) if isinstance(other, Mul) else other

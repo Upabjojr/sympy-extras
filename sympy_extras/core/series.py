@@ -23,13 +23,14 @@ References
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import Iterator, Optional
 
 from .parameters import evaluating
 from .basic import Basic
 from .coreerrors import PoleError, UnknownSignError
 from .expr import Expr
-from .numbers import Integer
+from .numbers import Float, Integer
 from .symbol import Dummy, Symbol
 
 __all__ = ['series', 'lseries', 'aseries']
@@ -87,6 +88,46 @@ def _variable(e: Expr, x: Optional[Symbol]) -> Optional[Symbol]:
     if x not in e.free_symbols:
         return None
     return x
+
+
+def _exact_value(x0: Float) -> Expr:
+    """The rational number a float stands for (its exact binary value)."""
+    from .numbers import Rational
+    value = x0.exact_value()
+    if value is None:
+        return x0
+    return Rational(value.numerator, value.denominator)
+
+
+def _with_rounded_coefficients(s: Expr, x: Symbol, x0: Float) -> Expr:
+    """The series ``s`` in ``x`` computed at the exact value of the float
+    ``x0``, its coefficients with fractions or floats evaluated to the
+    precision of ``x0``.
+
+    A series at a floating-point point is the series at the rational number
+    the float stands for: in floating-point arithmetic a leading term which
+    cancels exactly leaves a rounding error, and the terms after it were
+    lost (``log(x/(1 - x))`` at ``0.491`` was ``-0.036 + O((x - 0.491)**2)``,
+    since ``(x + 0.491)/((0.509 - x)*0.9646...) - 1`` had the constant term
+    ``2.2e-16``; sympy/sympy#18842). See docs/conventions.md, "Series at a
+    floating-point point"."""
+    from .add import Add, add
+    from .mul import mul
+    from .numbers import Rational, prec_to_dps
+    from .order import Order
+    o = s.getO()
+    dps = prec_to_dps(x0._prec)
+    terms: list[Expr] = []
+    for term in Add.make_args(s.removeO()):
+        c, rest = term.as_independent(x, as_Add=False)
+        # (a coefficient without fractions, I*pi from log(x - 0.1) at 0.1 from the left, is kept as the
+        # floating-point arithmetic kept it)
+        if any(isinstance(a, Float) or (isinstance(a, Rational) and not isinstance(a, Integer))
+               for a in c.atoms(Rational, Float)):
+            c = c.evalf(dps)
+        terms.append(mul(c, rest))
+    rounded = add(*terms)
+    return add(rounded, o) if isinstance(o, Order) else rounded
 
 
 def _in_the_variable(s: Expr, x: Symbol, value: Expr) -> Expr:
@@ -176,13 +217,28 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
             return _in_the_variable(s, x, cdir * x)
     # the origin moved to x0 and the sign changed (dir negative), and back
     if not _is_zero_number(x0) or cdir != Integer(1):
-        s = series(e.subs({x: x0 + cdir * x}), x, Integer(0), n, '+', logx, Integer(1))
+        if isinstance(x0, Float):
+            # at the exact value of the float, the coefficients rounded to its precision (sympy/sympy#18842)
+            s = series(e.subs({x: _exact_value(x0) + cdir * x}), x, Integer(0), n, '+', logx, Integer(1))
+            s = _with_rounded_coefficients(s, x, x0)
+        else:
+            s = series(e.subs({x: x0 + cdir * x}), x, Integer(0), n, '+', logx, Integer(1))
         return s.subs({x: x / cdir - x0 / cdir})
     # from here on x0 = 0 and dir = '+'
     if x.is_positive is None and x.is_negative is None:
         xpos = Dummy('x', positive=True)
         rv = series(e.subs(x, xpos), xpos, x0, n, dir, logx, cdir)
         return _in_the_variable(rv, xpos, x)
+    from sympy_extras.functions.elementary._piecewise_germs import has_piecewise_of, piecewise_series
+    if has_piecewise_of(e, x):
+        # each Piecewise by its branch next to 0, or the Piecewise of the series of the branches at the top:
+        # one inside a product, a power or a function was one term there, of which the leading term was
+        # kept (sympy/sympy#32181 PI2)
+        expanded = piecewise_series(e, x, n, logx, cdir)
+        if expanded is not None:
+            return expanded
+    if e.free_symbols - {x}:
+        e = _with_parameter_coefficients(e, x)
     try:
         s1 = e._eval_nseries(x, n, logx, cdir)
     except UnknownSignError:
@@ -256,11 +312,336 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
         except NotImplementedError:
             return s1
     from sympy_extras.simplify.radsimp import collect
+    if logx is None and isinstance(o, Order):
+        o = _with_log_power_of_remainder(e, s1, o, x, n, cdir)
     rest: Expr = Integer(0) if o is None else o
     try:
         return collect(s1, x) + rest
     except NotImplementedError:
         return s1 + rest
+
+
+#: the values tried for a parameter (the first six which its assumptions allow): generic, real of both signs and
+#: complex, integers for an integer parameter
+_SAMPLE_VALUES: tuple[tuple[int, int, int, int], ...] = (
+    (7, 3, 0, 1), (-5, 2, 0, 1), (3, 5, 4, 7), (-2, 7, -9, 4), (11, 4, 0, 1), (-13, 5, 1, 3), (17, 6, 0, 1),
+    (-19, 7, 0, 1), (5, 1, 0, 1), (-3, 1, 0, 1), (8, 1, 0, 1), (-6, 1, 0, 1), (13, 1, 0, 1), (-11, 1, 0, 1),
+    (2, 9, 0, 1), (23, 1, 0, 1))
+
+
+def _sample_points(parameters: list[Symbol]) -> Optional[list[dict[Basic, Basic]]]:
+    """Six points of the parameters which their assumptions allow, ``None``
+    when a parameter has fewer than three such values."""
+    from .add import add
+    from .mul import mul
+    from .numbers import I, Rational
+    from .assumptions import check_assumptions
+    columns: list[list[Expr]] = []
+    for p in parameters:
+        allowed: list[Expr] = []
+        for re_p, re_q, im_p, im_q in _SAMPLE_VALUES:
+            v = add(Rational(re_p, re_q), mul(Rational(im_p, im_q), I))
+            if check_assumptions(v, p) is True:
+                allowed.append(v)
+            if len(allowed) == 6:
+                break
+        if len(allowed) < 3:
+            return None
+        columns.append(allowed)
+    return [{p: column[(k + 2*j) % len(column)] for j, (p, column) in enumerate(zip(parameters, columns))}
+            for k in range(6)]
+
+
+def _zero_pattern(c: Expr, points: list[dict[Basic, Basic]]) -> tuple[int, int, int, int]:
+    """How many of the points make ``c`` zero, nonzero, tiny (below
+    ``1e-20``: a zero the evaluation did not see, as likely as not), or are
+    undecided (the values by :func:`~sympy_extras._numeric.reliable_value`,
+    which writes the hidden zeros it finds 0)."""
+    from sympy_extras._numeric import proved_zero, reliable_value
+    zeros = nonzeros = tiny = unknown = 0
+    for point in points:
+        value = c.subs(point)
+        if value.is_zero is True or (not value.free_symbols and proved_zero(value)):
+            zeros += 1
+            continue
+        if value.is_zero is False:
+            nonzeros += 1
+            continue
+        numeric = reliable_value(value, 30)
+        if numeric is None:
+            unknown += 1
+        elif numeric.is_zero is True:
+            zeros += 1
+        elif _size(numeric) < Fraction(1, 10**20) and not _stable(numeric, reliable_value(value, 60)):
+            # (sin(7/3)**2 + cos(7/3)**2 - 1 comes out as 7.8e-149 with 30 digits, -3.0e-269 with 60: a hidden zero
+            # is noise, which moves with the precision; exp(-50*(7/3)**2) = 6.0e-119 does not)
+            tiny += 1
+        else:
+            nonzeros += 1
+    return zeros, nonzeros, tiny, unknown
+
+
+def _size(numeric: Expr) -> Fraction:
+    """The absolute value of a number (``0`` when it is not one)."""
+    from sympy_extras.functions.elementary.complexes import abs_
+    size = abs_(numeric)
+    value = size.exact_value() if isinstance(size, (Float, Integer)) else None
+    return Fraction(0) if value is None else value
+
+
+def _stable(low: Expr, high: Optional[Expr]) -> bool:
+    """Whether a value with 60 digits agrees with the one with 30 to 20
+    digits, relative."""
+    from .add import add
+    from .mul import mul
+    if high is None:
+        return False
+    return _size(add(high, mul(Integer(-1), low))) <= _size(high) / 10**20
+
+
+def _leading_part(u: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(c, p)`` with ``c*x**p`` the leading term of ``u`` at ``x = 0``
+    as the series takes it (the value at 0 when it is finite)."""
+    from .numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
+    value = u.subs(x, Integer(0))
+    if not value.has(ComplexInfinity, Infinity, NegativeInfinity, NaN) and not _is_zero_number(value):
+        return value, Integer(0)
+    try:
+        lead = u.as_leading_term(x)
+    except (PoleError, NotImplementedError, ValueError, TypeError):
+        return None
+    c, p = lead.as_coeff_exponent(x)
+    if c.has(x) or p.has(x):
+        return None
+    return c, p
+
+
+def _expanded_inner(e: Expr, x: Symbol) -> list[Expr]:
+    """The subexpressions of ``e`` whose leading coefficient its expansion
+    divides by or takes a root or a logarithm of: the bases of powers whose
+    exponent is not a nonnegative integer, the arguments of logarithms."""
+    from .basic import preorder_traversal
+    from .power import Pow
+    from sympy_extras.functions.elementary.exponential import Log
+    found: list[Expr] = []
+    for node in preorder_traversal(e):
+        inner: Optional[Expr] = None
+        if isinstance(node, Pow):
+            exponent = node.exp
+            if not (isinstance(exponent, Integer) and exponent.p >= 0):
+                inner = node.base
+        elif isinstance(node, Log):
+            arg = node.args[0]
+            if isinstance(arg, Expr):
+                inner = arg
+        if inner is not None and inner.has(x) and inner.free_symbols - {x} and inner not in found:
+            found.append(inner)
+    return found
+
+
+def _with_parameter_coefficients(e: Expr, x: Symbol) -> Expr:
+    """``e`` checked for leading coefficients of its inner expansions which
+    vanish for some values of the parameters only.
+
+    The expansion of ``log(u)``, ``u**p`` and ``1/u`` starts from the
+    leading term ``c*x**m`` of ``u``, a coefficient ``c`` of the parameters
+    which the expansion takes to be nonzero (the generic answer: at the
+    isolated values where it vanishes, ``log(a + x)`` at ``a = 0``, the
+    series is undefined, as SymPy has it). When ``c`` vanishes on a whole
+    region (``sqrt(a**2) - a``, zero for ``re(a) > 0``), the generic series
+    is wrong there: ``log(sqrt(a**2) - a + x)`` was ``log(-a + sqrt(a**2)) -
+    x/(a - sqrt(a**2)) + O(x**2)``, which divides by zero for every positive
+    ``a``. ``c`` is evaluated at six points of the parameters (real of both
+    signs, complex, as their assumptions allow; a value below ``1e-20``
+    which changes with the precision is a zero the evaluation did not see):
+    zero at some and not at others, ``NotImplementedError`` is raised; zero
+    at all, ``c`` is written 0 when ``simplify`` proves it (``re(a)**2 +
+    im(a)**2 - Abs(a)**2``, of which ``log(x + re(a)**2 + im(a)**2 -
+    Abs(a)**2)`` is ``log(x)``), ``NotImplementedError`` is raised
+    otherwise. A coefficient with no zero among the points is taken
+    nonzero, as before (see docs/conventions.md, "Parameters in the
+    coefficients of a series")."""
+    from .add import add
+    from .mul import mul
+    from .power import pow
+    from .sorting import default_sort_key
+    parameters = sorted((s for s in e.free_symbols - {x} if isinstance(s, Symbol)), key=default_sort_key)
+    if not parameters:
+        return e
+    points = _sample_points(parameters)
+    if points is None:
+        return e
+    for _ in range(4):
+        rewritten: Optional[Expr] = None
+        for u in _expanded_inner(e, x):
+            part = _leading_part(u, x)
+            if part is None:
+                continue
+            c, m = part
+            if not (c.free_symbols - {x}) or c.is_zero is not None:
+                continue
+            zeros, nonzeros, tiny, _ = _zero_pattern(c, points)
+            if not zeros and not tiny:
+                # (no sign of a zero: generic, as before; f(a) of an undefined f is not evaluated at all)
+                continue
+            if nonzeros or not _proved_identically_zero(c):
+                raise NotImplementedError("the series depends on whether %s is zero, which it is for some values "
+                                          "of the parameters and not for others" % (c,))
+            rewritten = e.xreplace({u: add(u, mul(Integer(-1), c, pow(x, m)))})
+            break
+        if rewritten is None:
+            return e
+        e = rewritten
+    return e
+
+
+def _proved_identically_zero(c: Expr) -> bool:
+    """Whether ``simplify`` proves ``c`` zero for every value of its
+    symbols (directly or after ``expand_complex``)."""
+    from sympy_extras._timeout import attempt
+    from .function import expand_complex
+    from sympy_extras.simplify.simplify import simplify
+    for form in (lambda: simplify(c), lambda: simplify(expand_complex(c))):
+        result = attempt(form, 5.0, native=True)
+        if result is not None and result.is_zero is True:
+            return True
+    return False
+
+
+#: the functions whose expansions at a point bring no ``log(x)`` which is not already in the terms below the order
+#: term (the other functions, a logarithm, a power with ``x`` in the exponent may: ``besselk(2, x)`` is
+#: ``2/x**2 - 1/2 + O(x**2*log(x))``)
+_LOG_FREE = ('Sin', 'Cos', 'Tan', 'Cot', 'Sec', 'Csc', 'Sinh', 'Cosh', 'Tanh', 'Coth', 'Sech', 'Csch', 'Exp',
+             'Asin', 'Acos', 'Atan', 'Acot', 'Asinh', 'Abs', 'Sign', 'Re', 'Im', 'Floor', 'Ceiling', 'Frac')
+
+
+def _may_have_logarithms(e: Expr, x: Symbol) -> bool:
+    """Whether the expansion of ``e`` at ``x = 0`` may have ``log(x)`` in
+    its terms beyond the order asked for."""
+    from .function import Application
+    from .power import Pow
+    from .basic import preorder_traversal
+    for node in preorder_traversal(e):
+        if not isinstance(node, Expr) or not node.has(x):
+            continue
+        if isinstance(node, Pow):
+            if node.exp.has(x):
+                return True
+        elif isinstance(node, Application) and type(node).__name__ not in _LOG_FREE:
+            return True
+    return False
+
+
+def _logarithms_only_in_the_constant_term(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is a sum of terms whose expansions have no ``log(x)``
+    and of logarithms of such terms: ``log(u)`` is ``log(c) + m*log(x) +
+    log(1 + p)`` with ``c*x**m`` the leading term of ``u`` and ``p`` a
+    series in powers of ``x``, so ``log(x)`` is in no term but the constant
+    one (``log(cos(x)**2 + sin(x)**2 - 1 + x)``, whose deeper expansions
+    for the check below are slow)."""
+    from .add import Add
+    from sympy_extras.functions.elementary.exponential import Log
+    for term in Add.make_args(e):
+        if isinstance(term, Log):
+            term = term.args[0]
+        if _may_have_logarithms(term, x):
+            return False
+    return True
+
+
+def _log_degree(c: Expr, logw: Symbol) -> Optional[int]:
+    """The degree in ``logw`` of a coefficient rational in it (``2`` for
+    ``logw**2/3 - logw``, ``-1`` for ``1/logw``), its growth as ``logw``
+    goes to ``-oo``; ``None`` when it is not rational in ``logw``."""
+    from sympy_extras.polys.polytools import Poly
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    if not c.has(logw):
+        return 0
+    numerator, denominator = fraction(together(c))
+    try:
+        top, bottom = Poly(numerator, logw), Poly(denominator, logw)
+    except BasePolynomialError:
+        return None
+    if top.is_zero:
+        return None
+    return top.degree() - bottom.degree()
+
+
+def _x_log_monomial(t: Expr, x: Symbol, logw: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(c, p)`` for a term ``c*x**p`` with ``c`` free of ``x`` (rational in
+    ``logw``, which stands for ``log(x)``); ``None`` for another term."""
+    from sympy_extras.functions.elementary.exponential import log
+    c, p = t.subs(log(x), logw).as_coeff_exponent(x)
+    if c.has(x) or not p.is_number or p.has(x):
+        return None
+    return c, p
+
+
+def _with_log_power_of_remainder(e: Expr, s1: Expr, o: Expr, x: Symbol, n: int, cdir: Expr) -> Expr:
+    """The order term ``o = O(x**m*log(x)**k)`` of the series ``s1`` of
+    ``e``, with the power of ``log(x)`` of the remainder.
+
+    The ``_eval_nseries`` of the classes count the order of a term by its
+    power of ``x``, ``log(x)`` being a constant, and the power of ``log(x)``
+    of their order term is not always that of the remainder: the series of
+    ``1/(1 + x*log(x))`` to ``O(x**2)`` is ``1 - x*log(x)``, and the
+    remainder ``x**2*log(x)**2`` is not ``O(x**2)``; ``log(x)/(1 +
+    x*log(x))`` was ``log(x) - x*log(x)**2 + O(x**2*log(x))``, its remainder
+    ``x**2*log(x)**3`` (SymPy 1.14 the same). The terms of a deeper
+    expansion whose power of ``x`` is ``m``, less those of ``s1``, are the
+    leading part of the remainder: their
+    coefficient, a rational function of ``log(x)``, gives the power of
+    ``log(x)`` (the deeper expansion's own order term is not used)."""
+    from .order import Order, order
+    from .add import Add, add
+    from .function import expand
+    from .power import pow
+    from .symbol import Dummy
+    from sympy_extras.functions.elementary.exponential import log
+    if not isinstance(o, Order) or o.variables != (x,) or not _is_zero_number(o.point[0]):
+        return o
+    if not (s1.has(log(x)) or o.expr.has(log(x)) or _may_have_logarithms(e, x)):
+        return o
+    if _logarithms_only_in_the_constant_term(e, x):
+        return o
+    logw = Dummy('logw')
+    claimed = _x_log_monomial(o.expr, x, logw)
+    if claimed is None:
+        return o
+    k_claimed = _log_degree(claimed[0], logw)
+    m = claimed[1]
+    if k_claimed is None:
+        return o
+    deeper: Optional[Expr] = None
+    for more in (1, 2, 3):
+        try:
+            candidate = e._eval_nseries(x, n + more, None, cdir)
+        except (PoleError, NotImplementedError, ValueError, TypeError):
+            return o
+        reached = candidate.getn()
+        if reached is not None and reached.is_number and _less(m, reached):
+            deeper = candidate
+            break
+    if deeper is None:
+        return o
+    coefficient: Expr = Integer(0)
+    # (the terms of s1 subtracted: x**2*log(x)**2 + O(x**2) for atan(x*log(x))**2 is right, its remainder x**4*...)
+    for t in Add.make_args(expand(add(deeper.removeO(), -s1))):
+        if not isinstance(t, Expr):
+            continue
+        found = _x_log_monomial(t, x, logw)
+        if found is None:
+            # a term which is not a power of x times logarithms (x**a, exp(-1/x)): not decided here
+            return o
+        c, p = found
+        if p == m:
+            coefficient = add(coefficient, c)
+    k = _log_degree(coefficient, logw)
+    if k is None or k <= k_claimed:
+        return o
+    return order(pow(x, m) * pow(log(x), Integer(k)), x)
 
 
 def _with_bounded_power_factors(e: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
@@ -420,6 +801,10 @@ def _yield_lseries(s: Iterator[Expr], x: Symbol) -> Iterator[Expr]:
         if not isinstance(si, Add):
             yield si
             continue
+        powers = _by_power(si, x)
+        if powers is not None:
+            yield from powers
+            continue
         yielded: Expr = Integer(0)
         o = order(si, x) * x
         ndid = 0
@@ -434,6 +819,29 @@ def _yield_lseries(s: Iterator[Expr], x: Symbol) -> Iterator[Expr]:
             if ndid == ndo:
                 break
             yielded = yielded + do
+
+
+def _by_power(si: Expr, x: Symbol) -> Optional[list[Expr]]:
+    """The terms of the sum ``si`` grouped by their power of ``x`` (the
+    coefficients may have ``log(x)``), by increasing power; ``None`` when a
+    term is not a numerical power of ``x`` times such a coefficient. The
+    shells ``O(x**k)``, ``O(x**(k + 1))``, ... of the other terms took the
+    terms of a Puiseux series together: ``x**(1/3) + x`` was one term,
+    ``log(x + sqrt(x))`` gave ``x**(3/2)/3 - x/2``."""
+    from fractions import Fraction
+    from .add import Add, add
+    from .numbers import Rational
+    logw = Dummy('logw')
+    groups: dict[Fraction, list[Expr]] = {}
+    for t in Add.make_args(si):
+        if not isinstance(t, Expr):
+            return None
+        found = _x_log_monomial(t, x, logw)
+        if found is None or not isinstance(found[1], Rational):
+            return None
+        p = found[1]
+        groups.setdefault(Fraction(p.p, p.q), []).append(t)
+    return [add(*groups[k]) for k in sorted(groups)]
 
 
 # PORTED FROM SYMPY: sympy/core/expr.py:Expr.aseries

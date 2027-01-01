@@ -79,7 +79,7 @@ from sympy_extras.functions.elementary.hyperbolic import Acosh, Acoth, Asinh, At
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.functions.elementary.trigonometric import Acos, Acot, Asin, Atan
 
-__all__ = ['reliable_form', 'reliable_value', 'reliable_complex', 'proved_zero']
+__all__ = ['reliable_form', 'reliable_value', 'reliable_complex', 'proved_zero', 'vanishes']
 
 #: the seconds given to prove one hidden zero
 _PROOF_SECONDS = 2.0
@@ -303,6 +303,59 @@ def proved_zero(e: Expr) -> bool:
     (True, False)
     """
     return _proved_zero(e)
+
+
+def vanishes(e: Expr) -> Optional[bool]:
+    """Whether ``e`` is zero for every value of its symbols, the question a
+    solver asks of a coefficient before it divides by it: ``True`` when it
+    is proved (the core's ``is_zero``, or its ``equals(0)``: the simplified
+    form, the minimal polynomial of an algebraic number), ``False`` when it
+    is shown not to be (``is_zero``, or a value at a point of the symbols
+    well above the noise at two precisions, so not identically zero),
+    ``None`` when neither is shown within the time limit (a number with
+    functions, ``cos(2*pi/9)``, goes to its minimal polynomial first). A
+    coefficient which is zero without being written ``0``
+    (sympy/sympy#32176 SL3, SL5, SL6) made the solvers divide by zero:
+    ``-1/((1 + I)**2 - 2*I)`` was a root of ``((1 + I)**2 - 2*I)*x = 1``.
+
+    >>> from sympy_extras.core import I, symbols
+    >>> from sympy_extras.functions import cos, sin
+    >>> from sympy_extras._numeric import vanishes
+    >>> a = symbols('a')
+    >>> vanishes((1 + I)**2 - 2*I), vanishes(sin(a)**2 + cos(a)**2 - 1), vanishes(2*sin(1)*cos(1) - sin(2))
+    (True, True, True)
+    >>> vanishes(a - 1), vanishes(sin(a)), vanishes(sin(1)**2 - cos(1)**2)
+    (False, False, False)
+    """
+    if e == Integer(0):
+        return True
+    zero = e.is_zero
+    if zero is not None:
+        return zero
+    from sympy_extras.settings import settings
+    if e.is_number and e.has(Application) and not e.has(Piecewise):
+        # (a polynomial in cos(2*pi/9), zero at a root of a cubic: its minimal polynomial decides it in
+        # milliseconds, the simplification of equals, before its own minimal polynomial, in seconds; for
+        # radicals alone, those of Cardano's formula, equals is the faster)
+        algebraic = attempt(lambda: _algebraic_zero(e), settings.timeout, native=True)
+        if algebraic is not None:
+            return algebraic
+    return attempt(lambda: e.equals(Integer(0)), settings.timeout, native=True)
+
+
+def _algebraic_zero(e: Expr) -> Optional[bool]:
+    """Whether the number ``e`` is zero: ``False`` for a value at two
+    precisions well above the noise, otherwise by its minimal polynomial
+    (``x`` for zero), ``None`` for a number which is not algebraic."""
+    from sympy_extras.core.expr import _nonzero_at_a_point
+    from sympy_extras.polys.numberfields.minpoly import minimal_polynomial_coeffs
+    from sympy_extras.polys.polyerrors import NotAlgebraic
+    if _nonzero_at_a_point(e):
+        return False
+    try:
+        return minimal_polynomial_coeffs(e) == [1, 0]
+    except (NotAlgebraic, NotImplementedError):
+        return None
 
 
 def _structural(terms: tuple[Expr, ...], digits: int) -> Optional[tuple[tuple[bool, bool], float]]:

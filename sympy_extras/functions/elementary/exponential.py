@@ -59,8 +59,8 @@ from sympy_extras.core.expr import COMMUTING_WITH_ARGS, Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction, ExpandHints, expand_mul
 from sympy_extras.core.kind import Kind, NumberKind
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import (ComplexInfinity, E, Exp1, I, Infinity, Integer, NaN, NegativeInfinity, Rational,
-                                       nan, number_from_fraction, oo, pi, zoo)
+from sympy_extras.core.numbers import (ComplexInfinity, E, Exp1, Float, I, Infinity, Integer, NaN, NegativeInfinity,
+                                       Rational, nan, number_from_fraction, oo, pi, zoo)
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Symbol
 
@@ -459,7 +459,11 @@ class Exp(DefinedFunction):
             # x**(-x - 1) - 1/x was -1/x with the sum of logarithms, its exp(-logx) taken for a constant;
             # sympy/sympy#32055 LG4)
             split = _power_of_x_apart(arg, x, logx)
-            if split is not None and not split[1].has(logx):
+            # (a rest free of the symbol of logx: with logx = -x in Gruntz's
+            # algorithm, the rest exp(digamma(x)) of -x + exp(digamma(x)),
+            # which is about x - 1/2, was free of -x, and x*exp(rest) was
+            # taken for the leading term of a function of the order of 1)
+            if split is not None and not split[1].free_symbols & logx.free_symbols:
                 return mul(pow(x, split[0]), exp(split[1]))
         arg0 = arg.subs(x, Integer(0))
         if isinstance(arg, NaN):
@@ -495,6 +499,17 @@ class Exp(DefinedFunction):
             log_split = _logarithmic_split(self.args[0], x, logx)
             if log_split is not None:
                 return mul(pow(x, log_split[0]), exp(log_split[2]))
+        if stands_for_log and logx is not None:
+            # not SymPy's: an exponent which is a function of logx (the
+            # symbol for log(x)) of its order (exp(exp(digamma(-logx))),
+            # exp(digamma(-logx)) being about -logx - 1/2) is a power of x
+            # hidden in what is taken for a constant: the leading term of
+            # x*exp(exp(digamma(digamma(1/x)))) was of the order of x, and
+            # that of 2*sqrt(E) - 2*E*x*exp(exp(digamma(digamma(1/x)))),
+            # which tends to 0, 2*sqrt(E). Written x**k*exp(arg0 - k*logx)
+            hidden = _hidden_power(arg0, logx)
+            if hidden is not None:
+                return mul(pow(x, hidden), exp(add(arg0, mul(Integer(-1), hidden, logx))))
         if stands_for_log and (arg0.is_infinite is False or _finite_constant(arg0, x)):
             return exp(arg0)
         raise PoleError("Cannot expand %s around 0" % (self,))
@@ -517,6 +532,11 @@ class Exp(DefinedFunction):
         return None
 
     def as_numer_denom(self) -> tuple[Expr, Expr]:
+        # PORTED FROM SYMPY: sympy/functions/elementary/exponential.py:ExpBase.as_numer_denom
+        # (a noncommutative exponential is no denominator: exp(-a)*b was b/exp(a), recombined as b*exp(-a)
+        # by normal and radsimp, sympy/sympy#32180 ST2 and ST5)
+        if self.is_commutative is False:
+            return (self, Integer(1))
         arg = self.args[0]
         # (not the sign of a positive argument: for a negative symbol g, exp(g) was 1/exp(-g) and exp(-g)
         # was 1/exp(g) again, and abs_(exp(g)) never ended)
@@ -749,6 +769,11 @@ class Log(DefinedFunction):
         # the operators, as SymPy (the accumulation bounds absorb real factors)
         p = (z / (a * t**b) - 1).cancel()
         p = p._eval_nseries(t, _ceiling_int(nn), logx, Integer(1))
+        if isinstance(p, Add) and p.has(Float):
+            # z/(a*t**b) - 1 tends to 0: a constant term is the rounding residue of Float coefficients (the series of
+            # log((x + 0.491)/(0.509 - x)) was its constant term alone, the residue -2.2e-16 taken for the leading
+            # term of p; SymPy has the bug too)
+            p = add(*[term for term in p.args if not (term.is_number and term.has(Float))])
         if p.has(Exp):
             p = logcombine(p)
         if isinstance(p, Order):
@@ -1236,6 +1261,31 @@ def exp_polar(z: ExprLike) -> Expr:
 
 
 COMMUTING_WITH_ARGS.add(Exp)
+
+
+def _hidden_power(a: Expr, logx: Expr) -> Optional[Expr]:
+    """``k``, the limit of ``a/logx`` as ``logx`` (which stands for
+    ``log(x)``: a symbol, or a nonzero number times a symbol, ``-x`` in
+    Gruntz's algorithm) goes to ``-oo``, when it is a nonzero real number:
+    ``exp(a)`` is then ``x**k`` times a function of ``logx`` which varies
+    more slowly than any power of ``x``. ``None`` when the limit is 0,
+    infinite or not found, and when ``logx`` is of another form (the
+    leading term is then what it was: ``exp(a)``, or ``PoleError``)."""
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.core.limits import Limit, limit
+    c, s = logx.as_coeff_Mul()
+    if not isinstance(s, Symbol) or not c.is_number or c.is_extended_real is not True or c.is_zero is not False:
+        return None
+    # (logx goes to -oo: s to -oo for a positive c)
+    toward: Expr = NegativeInfinity() if c.is_positive is True else Infinity()
+    try:
+        k = limit(mul(a, pow(logx, Integer(-1))), s, toward)
+    except (NotImplementedError, PoleError, ValueError):
+        return None
+    if isinstance(k, Limit) or k.has(s) or not k.is_number or k.is_extended_real is not True \
+            or k.is_finite is not True or k.is_zero is not False:
+        return None
+    return k
 
 
 def _finite_constant(e: Expr, x: Symbol) -> bool:

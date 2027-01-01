@@ -14,6 +14,20 @@ is simpler; the general denester works on nested lists of radicands.
 >>> x = Symbol('x', positive=True)
 >>> sqrtdenest(sqrt(x + 2*sqrt(x - 1)))
 sqrt(x + 2*sqrt(x - 1))
+
+A product of square roots ``b*sqrt(u)*sqrt(v)`` is read as
+``b*sqrt(u*v)`` only when the signs of ``u`` and ``v`` show that the two
+are the same number (``-b*sqrt(u*v)`` for two negative radicands), and
+the numerical formula is applied to a symbolic radicand only when the
+signs it needs are known; otherwise the root stays (see
+``docs/conventions.md``, "Square roots of products and of symbols in
+``sqrtdenest``"):
+
+>>> sqrtdenest(sqrt(5 + 2*sqrt(1 - sqrt(7))*sqrt(-1 - sqrt(7))))
+-sqrt(2) + sqrt(3)
+>>> r = Symbol('r', real=True)
+>>> sqrtdenest(sqrt(r - sqrt(r**2 - 4))), sqrtdenest(sqrt(x - sqrt(x**2 - 4)))
+(sqrt(r - sqrt(r**2 - 4)), -sqrt(2)*sqrt(x - 2)/2 + sqrt(2)*sqrt(x + 2)/2)
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/simplify/sqrtdenest.py (SymPy 1.14)
@@ -198,6 +212,9 @@ def _sqrt_match(p0: Expr) -> Match:
             rv = [_expr(x) for x in r.args if sqrt_depth(_expr(x)) >= depth]
             b = Mul(*bv) if len(bv) > 1 else (bv[0] if bv else Integer(1))
             r = Mul(*rv) if len(rv) > 1 else (rv[0] if rv else Integer(1))
+        flip = _square_root_sign(r)
+        if flip is None:
+            return []
         a1: list[Expr] = []
         b1: list[Expr] = [b]
         for xd, x1, _ in v:
@@ -214,11 +231,46 @@ def _sqrt_match(p0: Expr) -> Match:
                     a1.append(x1)
             else:
                 a1.append(x1)
-        return [add(*a1), add(*b1), pow(r, Integer(2))]
+        return [add(*a1), mul(flip, add(*b1)), pow(r, Integer(2))]
     bc, rr = p.as_coeff_Mul()
     if is_sqrt(rr):
-        return [Integer(0), bc, pow(rr, Integer(2))]
+        flip = _square_root_sign(rr)
+        if flip is None:
+            return []
+        return [Integer(0), mul(flip, bc), pow(rr, Integer(2))]
     return []
+
+
+def _square_root_sign(r: Expr) -> Optional[Integer]:
+    """``1`` when ``sqrt(r**2)`` is ``r``, ``-1`` when it is ``-r``, for
+    ``r`` a product of ``I``, factors of known sign and square roots (or
+    their inverses) of numbers of known sign; ``None`` when undecided.
+
+    ``_sqrt_match`` writes ``b*r`` as ``b*sqrt(r**2)``: SymPy took the two
+    for the same number, but ``sqrt(-1 - sqrt(2))*sqrt(1 - sqrt(2))`` is
+    ``-1``, not ``sqrt(1) = 1``, and ``sqrtdenest(sqrt(3 + 2*sqrt(-1 -
+    sqrt(2))*sqrt(1 - sqrt(2))))``, which is 1, was ``sqrt(5)``
+    (sympy/sympy#32180 SR2). ``r`` is ``|r|*I**q``; ``sqrt(r**2)`` is
+    ``r`` for ``q`` 0 or 1 (mod 4), ``-r`` for 2 or 3."""
+    factors = [_expr(f) for f in r.args] if isinstance(r, Mul) else [r]
+    if len(factors) == 1 and (factors[0] == I or (isinstance(factors[0], Pow) and factors[0].exp == Rational(1, 2))):
+        # a principal square root is its own sqrt(r**2), whatever the radicand
+        return Integer(1)
+    turns = 0
+    for f in factors:
+        if f == I:
+            turns += 1
+        elif isinstance(f, Pow) and is_sqrt(f):
+            if f.base.is_extended_negative is True:
+                # sqrt(-t) is I*sqrt(t), 1/sqrt(-t) is -I/sqrt(t)
+                turns += 1 if f.exp == Rational(1, 2) else 3
+            elif f.base.is_extended_nonnegative is not True:
+                return None
+        elif f.is_extended_negative is True:
+            turns += 2
+        elif f.is_extended_nonnegative is not True:
+            return None
+    return Integer(1) if turns % 4 < 2 else Integer(-1)
 
 
 # PORTED FROM SYMPY: sympy/simplify/sqrtdenest.py:_sqrtdenest0
@@ -386,6 +438,11 @@ def _sqrt_numeric_denest(a: Expr, b: Expr, r: Expr, d2: Expr) -> Optional[Expr]:
     s = add(a, d)
     if sqrt_depth(s) < sqrt_depth(r) + 1 or _is_rational(pow(s, Integer(2))):
         s1, s2 = sign(s), sign(b)
+        if not isinstance(s1, Integer) or (s1 == Integer(-1) and not isinstance(s2, Integer)):
+            # the formula needs the sign of a + d, and that of b when a + d is negative: SymPy kept
+            # sign(x + 2) unevaluated, so that the case of two negative signs could not be taken, and
+            # sqrt(x - sqrt(x**2 - 4)) for a real x had the wrong sign for x < -2 (sympy/sympy#32180 SR3)
+            return None
         if s1 == Integer(-1) and s2 == Integer(-1):
             s1 = s2 = Integer(1)
         res = mul(add(mul(s1, _sqrt(add(a, d))), mul(s2, _sqrt(add(a, _neg(d))))), _sqrt(Integer(2)), Rational(1, 2))
@@ -479,6 +536,9 @@ def _denester(nested: list[Expr], av0: list[Optional[Expr]], h: int, max_depth_l
         return _sqrt(add(v[0], _mexpand(mul(v[1], d)))), f
     p = mul(*[nested[i] for i in range(len(nested)) if f[i]])
     vm = _sqrt_match(p)
+    if not vm:
+        av0[1] = None
+        return None, None
     if 1 in f and f.index(1) < len(nested) - 1 and f[len(nested) - 1]:
         vm[0] = _neg(vm[0])
         vm[1] = _neg(vm[1])

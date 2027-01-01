@@ -12,7 +12,15 @@ The inverse Laplace transform (:func:`laplace_inversion_rules`) of
   exponential factors (each group a shift of its own);
 * `H(x + c)` is `e^{-ct} h(t)` [AS]_ (29.2.12): a quadratic
   `a x^2 + b x + c'` is written `a (x + b/(2a))^2 + \\dots` (the square
-  completed), so that `1/(x^2 + 2x + 2)` is that of `e^{-t} \\sin t`;
+  completed), so that `1/(x^2 + 2x + 2)` is that of `e^{-t} \\sin t`; and
+  the radicands `a (x + c)` of the powers with exponents which are not
+  integers are moved to `a x`, so that `1/(x (x - 1) \\sqrt{x + 3})` is
+  `e^{-3t}` times the transform of a rational function of `\\sqrt{x}`;
+* a polynomial in `x` with a coefficient which vanishes without being
+  `0` (`1 - \\sin^2 w - \\cos^2 w`, proved zero by the structure theorem
+  of :mod:`sympy_extras.simplify.structure`) is written without it first,
+  and a power `(x^m)^r`, `0 < |m| \\le 2`, as `x^{mr}`, which it is on
+  `\\operatorname{Re} x > 0`;
 * a rational function is the sum of the transforms of its partial
   fractions;
 * a quotient of gamma functions of `x` all of whose poles lie left of a
@@ -42,7 +50,9 @@ and cosine transforms `\\sqrt{2/\\pi}\\int_0^\\infty f(t) \\sin(wt)\\, dt`
 (SymPy's normalisations, under which the transforms are their own
 inverses) are the integrals of products of two G-functions over
 `(0, \\infty)` by :func:`.meijerint.meijerint_definite`, with their
-conditions, for a positive transform variable.
+conditions, for a positive transform variable; a negative or real one gets
+the parity of the kernel (the cosine even, the sine odd, `J_\\nu` of an
+integer order even or odd).
 
 The module works on the objects of :mod:`sympy_extras.core` and imports no
 SymPy.
@@ -95,14 +105,15 @@ from sympy_extras.core.logic import Boolean, and_, false, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Infinity, Integer, NegativeInfinity, Rational, oo, pi, zoo
 from sympy_extras.core.power import Pow, sqrt
-from sympy_extras.core.relational import gt, le, lt
+from sympy_extras.core.relational import Eq, gt, le, lt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import abs_, re, unpolarify
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import Acoth, Atanh
+from sympy_extras.functions.elementary.miscellaneous import max_, min_
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise, piecewise_fold
-from sympy_extras.functions.elementary.trigonometric import Acot, Atan, cos, sin
+from sympy_extras.functions.elementary.trigonometric import Acot, Atan, Cos, Sin, cos, sin
 from sympy_extras.functions.special.bessel import besselj
 from sympy_extras.functions.special.delta_functions import DiracDelta, heaviside
 from sympy_extras.functions.special.gamma_functions import Gamma, gamma
@@ -113,10 +124,10 @@ from sympy_extras.simplify.gammasimp import gammasimp
 from sympy_extras.simplify.hyperexpand import hyperexpand
 from sympy_extras.simplify.powsimp import powsimp
 
-from .meijerint import (ConditionalExpr, _check_antecedents_1, _coeff_mul, _flip_g, _g, _get_coeff_exp,
-                        _GammaRewriteError, _inverse_mellin_meijerg, _inversion_in_the_square_root, _is_false,
-                        _my_unpolarify, _my_unpolarify_cond, _rewrite_gamma, _rewrite_saxena_1, _split_shift,
-                        meijerint_definite)
+from .meijerint import (ConditionalExpr, _check_antecedents_1, _coeff_mul, _contour_line, _flip_g, _g,
+                        _get_coeff_exp, _GammaRewriteError, _inverse_mellin_meijerg, _inversion_in_the_square_root,
+                        _is_false, _my_unpolarify, _my_unpolarify_cond, _rewrite_gamma, _rewrite_saxena_1,
+                        _split_shift, meijerint_definite)
 
 __all__ = ['laplace_inversion_rules', 'inverse_mellin_transform', 'hankel_transform', 'inverse_hankel_transform',
            'sine_transform', 'cosine_transform', 'inverse_sine_transform', 'inverse_cosine_transform',
@@ -158,6 +169,75 @@ def _power_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> Optional[Con
     if _is_false(cond):
         return None
     return C * t**(nu - 1) / gamma(nu) * heaviside(t), cond
+
+
+def _may_hide_zero(c: Expr) -> bool:
+    """Whether the coefficient ``c`` may be zero without being 0: it has a
+    sum and a function or a power with an exponent which is not an integer
+    (a polynomial in the parameters with rational coefficients is
+    expanded, and its zero is 0)."""
+    from sympy_extras.core.function import Application
+    if c.is_Rational:
+        return False
+    nodes = list(preorder_traversal(c))
+    return any(isinstance(node, Add) for node in nodes) and \
+        any(isinstance(node, Application) or (isinstance(node, Pow) and not node.exp.is_Integer) for node in nodes)
+
+
+def _hidden_zeros_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> Optional[ConditionalExpr]:
+    """A polynomial in ``x`` in ``e`` with a coefficient which is zero
+    without being 0 (``1 - sin(w)**2 - cos(w)**2``, proved zero by
+    :func:`sympy_extras.simplify.structure.is_zero`): ``e`` with the
+    coefficient removed. The square completed in ``x**2 + 2*sin(w)*x +
+    1 - cos(w)**2`` leaves such a constant term ``d``, and the inverse
+    transform of ``1/(x**2 + d)``, ``sin(sqrt(d)*t)/sqrt(d)``, was then a
+    quotient by zero at every ``w`` (sympy/sympy#32173 LI6)."""
+    from sympy_extras.polys.polytools import Poly
+    from sympy_extras.simplify.structure import is_zero
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(e):
+        if not isinstance(node, Add) or node in rule or not node.has(x) or not node.is_polynomial(x):
+            continue
+        try:
+            terms = Poly(node, x).terms()
+        except (BasePolynomialError, ValueError, TypeError):
+            continue
+        kept: list[Expr] = []
+        removed = False
+        for (k,), c in terms:
+            if _may_hide_zero(c) and is_zero(c) is True:
+                removed = True
+            else:
+                kept.append(c * x**k)
+        if removed:
+            rule[node] = add(*kept)
+    if not rule:
+        return None
+    simpler = _expr(e.xreplace(rule))
+    # (a denominator which is zero altogether: no transform)
+    if simpler == e or simpler.has(zoo, S.NaN):
+        return None
+    return invert(simpler)
+
+
+def _nested_powers_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> Optional[ConditionalExpr]:
+    """``(x**m)**r`` with a rational ``m``, ``0 < |m| <= 2``, is
+    ``x**(m*r)`` on the half-plane ``re(x) > 0`` (``|m*arg(x)| < pi``
+    there), which determines the transform: ``sqrt(x**2)/(sqrt(x) + 1)**3``
+    is that of ``x/(sqrt(x) + 1)**3`` (sympy/sympy#32173 LI7: SymPy took it
+    for ``sqrt(x)/(sqrt(x) + 1)**3``). ``(x**3)**(1/2)`` has its cuts on the
+    rays ``arg(x) = +-pi/3``, inside every right half-plane: no Laplace
+    transform, left alone."""
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(e):
+        if isinstance(node, Pow) and isinstance(node.base, Pow) and node.base.base == x and not node.exp.has(x):
+            m = node.base.exp
+            if isinstance(m, Rational) and m.p != 0 and abs(m.p) <= 2 * m.q:
+                rule[node] = x**(m * node.exp)
+    if not rule:
+        return None
+    simpler = _expr(e.xreplace(rule))
+    return None if simpler == e else invert(simpler)
 
 
 def _invert_terms(pieces: list[Expr], invert: Inverter) -> Optional[ConditionalExpr]:
@@ -244,7 +324,12 @@ def _completed_square_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> O
                         centres.add(centre)
     if len(centres) != 1:
         return None
-    c = centres.pop()
+    return _shifted_inversion(e, x, t, centres.pop(), invert)
+
+
+def _shifted_inversion(e: Expr, x: Symbol, t: Symbol, c: Expr, invert: Inverter) -> Optional[ConditionalExpr]:
+    """``exp(-c*t)*h(t)``, ``h`` the inverse transform of ``e(x - c)``
+    with its polynomials in ``x`` expanded ([AS] 29.2.12)."""
     shifted = _expr(e.subs(x, x - c))
     rule: dict[Basic, Basic] = {}
     for node in preorder_traversal(shifted):
@@ -259,6 +344,49 @@ def _completed_square_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> O
     if found is None:
         return None
     return exp(-c * t) * found[0], found[1]
+
+
+def _linear_centre(base: Expr, x: Symbol) -> Optional[Expr]:
+    """``c`` for ``base = a*(x + c)`` (``a``, ``c`` free of ``x``);
+    ``None`` otherwise."""
+    from sympy_extras.polys.polytools import Poly
+    if not base.is_polynomial(x):
+        return None
+    try:
+        p = Poly(base, x)
+    except (BasePolynomialError, ValueError, TypeError):
+        return None
+    if p.degree() != 1:
+        return None
+    a, c = p.all_coeffs()
+    if a.has(x) or c.has(x):
+        return None
+    return _expr(c / a)
+
+
+def _radicand_shift_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> Optional[ConditionalExpr]:
+    """The shift ``H(x + c)`` of [AS] 29.2.12 for the radicands: when every
+    power of ``e`` with an exponent which is not an integer has a base
+    ``a*(x + c)``, with one ``c`` which is not 0, ``e(x - c)`` is inverted:
+    ``1/(x*(x - 1)*sqrt(x + 3))`` is the transform of ``exp(-3*t)*h(t)``,
+    ``h`` the inverse transform of ``1/((x - 3)*(x - 4)*sqrt(x))``, a
+    rational function of ``sqrt(x)`` (sympy/sympy#32173 LI2: SymPy's
+    entry for ``1/(x*(x - a)*sqrt(x))`` was applied to ``sqrt(x + b)``)."""
+    centres: set[Expr] = set()
+    for node in preorder_traversal(e):
+        if isinstance(node, Pow) and node.base.has(x) and not node.exp.is_Integer:
+            if node.exp.has(x):
+                return None
+            centre = _linear_centre(node.base, x)
+            if centre is None:
+                return None
+            centres.add(centre)
+    if len(centres) != 1:
+        return None
+    c = centres.pop()
+    if c == 0:
+        return None
+    return _shifted_inversion(e, x, t, c, invert)
 
 
 def _partial_fractions_rule(e: Expr, x: Symbol, t: Symbol, invert: Inverter) -> Optional[ConditionalExpr]:
@@ -412,11 +540,11 @@ def rotate_bessel(e: Expr) -> Expr:
 
 
 #: the rules tried before the rewriting as G-functions
-_EARLY_RULES: tuple[InversionRule, ...] = (_power_rule, _shifts_rule)
+_EARLY_RULES: tuple[InversionRule, ...] = (_hidden_zeros_rule, _nested_powers_rule, _power_rule, _shifts_rule)
 
 #: the rules tried after it, in this order
 _LATE_RULES: tuple[InversionRule, ...] = (_completed_square_rule, _partial_fractions_rule, _square_root_rule,
-                                          _gamma_quotient_rule, _terms_rule, _derivative_rule)
+                                          _radicand_shift_rule, _gamma_quotient_rule, _terms_rule, _derivative_rule)
 
 
 def laplace_inversion_rules(e: ExprLike, x: Symbol, t: Symbol, invert: Inverter,
@@ -476,6 +604,108 @@ def _mellin_condition(g: MeijerG, x: Symbol, s0: Expr) -> Boolean:
     ``Integral(x**(s0 - 1)*g, (x, 0, oo))`` ([L] 5.6.1, [P] 2.24.2)."""
     C, h = _rewrite_saxena_1(ONE, x**(s0 - 1), g, x)
     return _my_unpolarify_cond(_check_antecedents_1(h, x))
+
+
+#: a term ``C*x**alpha*G(c*x**b)`` of an inverse Mellin transform: ``G``, ``alpha`` and ``b``
+_GTerm = tuple[MeijerG, Expr, Expr]
+
+
+def _g_term(term: Expr, x: Symbol) -> Optional[_GTerm]:
+    """``(G, alpha, b)`` for ``term == C*x**alpha*G(c*x**b)`` with ``b`` a
+    real number of known sign; ``None`` otherwise."""
+    _, factors = _coeff_mul(term, x)
+    gs = [f for f in factors if isinstance(f, MeijerG)]
+    if len(gs) != 1:
+        return None
+    alpha: Expr = ZERO
+    for f in factors:
+        if f is gs[0]:
+            continue
+        if f == x:
+            alpha = alpha + 1
+        elif isinstance(f, Pow) and f.base == x and not f.exp.has(x):
+            alpha = alpha + f.exp
+        else:
+            return None
+    try:
+        _, b = _get_coeff_exp(gs[0].argument, x)
+    except ValueError:
+        return None
+    if b.is_extended_real is not True or (b.is_positive is not True and b.is_negative is not True):
+        return None
+    return gs[0], alpha, b
+
+
+def _scaled_end(scale: Expr, end: Expr) -> Expr:
+    """``scale*end`` for a positive ``scale``, an infinite ``end`` kept."""
+    return end if end == oo or end == -oo else scale * end
+
+
+def _separation_strip(term: _GTerm) -> tuple[Expr, Expr]:
+    """The strip of ``Re s`` whose vertical lines separate the poles of the
+    Mellin–Barnes integrand of the term: its inverse Mellin transform over a
+    strip is the term only when the strip lies inside this one.
+
+    ``G(z) = (1/2 pi i) Integral(... Gamma(b_j - u) ... Gamma(1 - a_j + u) ... z**u, u)``
+    with the poles ``b_j + k`` (``j <= m``) right of the contour and
+    ``a_j - 1 - k`` (``j <= n``) left of it ([L] 5.2); for ``z = c*x**b`` the
+    variable of the Mellin transform is ``s = -b*u``, moved by ``-alpha``
+    for the factor ``x**alpha``."""
+    g, alpha, b = term
+    left = max_(*[re(a) - 1 for a in g.an]) if g.an else S.NegativeInfinity
+    right = min_(*[re(c) for c in g.bm]) if g.bm else S.Infinity
+    if b.is_positive is True:
+        lower, upper = _scaled_end(b, -right), _scaled_end(b, -left)
+    else:
+        lower, upper = _scaled_end(-b, left), _scaled_end(-b, right)
+    shift = re(alpha)
+    return (lower if lower == -oo else lower - shift), (upper if upper == oo else upper - shift)
+
+
+def _at_most(a: Expr, b: Expr) -> Boolean:
+    """``a <= b`` for the ends of strips (``-oo`` and ``oo`` allowed)."""
+    if b == oo or a == -oo:
+        return true
+    if a == oo or b == -oo:
+        return false
+    return to_boolean(le(a, b))
+
+
+def _within(inner: tuple[Expr, Expr], outer: tuple[Expr, Expr]) -> Boolean:
+    """The condition for the strip ``inner`` to lie inside ``outer``."""
+    return and_(_at_most(outer[0], inner[0]), _at_most(inner[1], outer[1]))
+
+
+def _term_poles(term: _GTerm, strip: tuple[Expr, Expr]) -> Optional[list[Expr]]:
+    """The poles of the Mellin–Barnes integrand of the term strictly inside
+    the strip (finite numbers at both ends); ``None`` when a parameter is
+    not a real number."""
+    from sympy_extras.functions.elementary.integers import ceiling, floor
+    g, alpha, b = term
+    lo, hi = strip
+    found: list[Expr] = []
+    # s(k) = s0 + step*k, k = 0, 1, ...: the right poles b_j + k, the left ones a_j - 1 - k
+    families = [(-b * c - alpha, -b) for c in g.bm] + [(-b * (a - 1) - alpha, b) for a in g.an]
+    for s0, step in families:
+        if not (s0.is_number and s0.is_extended_real is True and step.is_number):
+            return None
+        bounds = sorted([(lo - s0) / step, (hi - s0) / step], key=lambda e: float(e))
+        first, last = max(0, int(floor(bounds[0]))), int(ceiling(bounds[1]))
+        for k in range(first, last + 1):
+            pole = s0 + step * k
+            if lt(lo, pole) is true and lt(pole, hi) is true:
+                found.append(pole)
+    return found
+
+
+def _removable(F: Expr, s: Symbol, poles: list[Expr]) -> bool:
+    """Whether ``F`` has a finite limit at each of the ``poles``."""
+    from sympy_extras.core.limits import Limit, limit
+    for pole in poles:
+        value = attempt(lambda: limit(F, s, pole), settings.timeout, native=True)
+        if value is None or value.has(Limit) or value.is_finite is not True:
+            return False
+    return True
 
 
 def _boundary(g: MeijerG, x: Symbol) -> Optional[tuple[Expr, Expr]]:
@@ -550,9 +780,14 @@ def inverse_mellin_transform(F: ExprLike, s: Symbol, x: Symbol,
     differ the value is a ``Piecewise`` in ``x < x0`` and ``x > x0`` (``x0
     = 1`` for a G-function of ``x``) with, at ``x = x0``, the mean of the
     one-sided limits (the inversion theorem, [PK] 3.1) or, when they are
-    not found, the G-function there. The condition is that of the
-    convergence of the Mellin transform of each G-function at a point of
-    the strip ([L] 5.6.1): ``F`` is then the transform of ``f``.
+    not found, the G-function there. The condition is that the strip
+    separates the poles of the Mellin-Barnes integrand of each G-function
+    (decided, or a condition on the parameters when a pole's side is not:
+    ``1/(s - a)`` over ``(0, 1)`` with the pole put right of the strip needs
+    ``re(a) >= 1``) and that its Mellin transform converges at a point of
+    the strip ([L] 5.6.1): ``F`` is then the transform of ``f``. The terms
+    of a sum whose poles in a finite strip cancel are inverted on one line
+    of it; over an infinite strip such a sum has no inverse here.
 
     Examples
     ========
@@ -567,6 +802,9 @@ def inverse_mellin_transform(F: ExprLike, s: Symbol, x: Symbol,
     (-1 + exp(-x), True)
     >>> inverse_mellin_transform(1/s, s, x, (0, oo))
     (Piecewise((1, x < 1), (0, x > 1), (1/2, True)), True)
+    >>> a = Symbol('a')
+    >>> inverse_mellin_transform(1/(s - a), s, x, (-oo, 1))
+    (Piecewise((0, x < 1), (-1/x**a, x > 1), (-1/2, True)), (1 <= re(a)) & (re(a) > 0))
     """
     F_ = to_expr(F)
     ends = (to_expr(strip[0]), to_expr(strip[1]))
@@ -579,16 +817,40 @@ def inverse_mellin_transform(F: ExprLike, s: Symbol, x: Symbol,
     found = attempt(lambda: _inverse_mellin_meijerg(F_, s, xp, ends), settings.timeout, native=True)
     if found is None or found.has(S.NaN, S.ComplexInfinity):
         return None
-    s0 = _point_of(ends)
-    cond: Boolean = true
-    value: Expr = ZERO
+    terms: list[_GTerm] = []
     for term in Add.make_args(found):
-        _, factors = _coeff_mul(term, xp)
-        gs = [f for f in factors if isinstance(f, MeijerG)]
-        if len(gs) != 1:
+        g_term = _g_term(term, xp)
+        if g_term is None:
             return None
+        terms.append(g_term)
+    # each term is the inverse of its part of F over the whole strip only
+    # when the strip separates the poles of its Mellin-Barnes integrand: a
+    # pole whose side was not decided was put right of the strip (1/(s - a)
+    # over (0, oo) gave -Heaviside(x - 1)/x**a with re(a) > 1, sympy/sympy#32173
+    # MH5, MH11), and the terms of a sum were inverted with a pole inside the
+    # strip on different sides ((2**s - 1)/s written as two gamma quotients
+    # over (-oo, oo) gave 1 + the window, MH1)
+    cond: Boolean = and_(*[_within(ends, _separation_strip(term)) for term in terms])
+    s0 = _point_of(ends)
+    if _is_false(cond):
+        # the terms inverted on one line of a finite strip: right when F is
+        # regular in the strip, the poles of the terms there cancelling
+        line = _contour_line(ends)
+        if line is None or not all(_within((line, line), _separation_strip(term)) is true for term in terms):
+            return None
+        poles: list[Expr] = []
+        for entry in terms:
+            inside = _term_poles(entry, ends)
+            if inside is None:
+                return None
+            poles += inside
+        if not _removable(F_, s, poles):
+            return None
+        cond, s0 = true, line
+    value: Expr = ZERO
+    for term, (g, alpha, _) in zip(Add.make_args(found), terms):
         if s0 is not None:
-            cond = and_(cond, _mellin_condition(gs[0], xp, s0))
+            cond = and_(cond, _mellin_condition(g, xp, s0 + alpha))
             if _is_false(cond):
                 return None
         expanded = attempt(lambda: _expand_on_both_sides(term, xp), settings.timeout, native=True)
@@ -620,9 +882,21 @@ def _tidy(value: Expr) -> Expr:
 
 
 def _transform(f: Expr, t: Symbol, w: Expr, kernel: Callable[[Expr], Expr],
-               factor_: Expr) -> Optional[ConditionalExpr]:
+               factor_: Expr, parity: int) -> Optional[ConditionalExpr]:
     """``factor_*Integral(f(t)*kernel(w*t), (t, 0, oo))`` by
-    :func:`.meijerint.meijerint_definite`, for a positive ``w``."""
+    :func:`.meijerint.meijerint_definite`, computed for a positive ``w``.
+
+    A ``w`` without assumptions is taken positive. For a negative or a real
+    ``w`` the value at ``|w|`` is reflected by the ``parity`` of the kernel
+    (``1`` for the cosine, ``-1`` for the sine; ``0`` for one of no parity,
+    the Bessel function of a symbolic order, whose transform is then given
+    for a positive ``w`` only): the formula for ``w > 0`` is not the value at
+    a negative ``w`` (the cosine transform of ``x**(-1/3)`` at a negative
+    ``kn`` was ``kn**(-2/3)`` times a constant, complex where the transform
+    is real, sympy/sympy#32173 MH6). At ``w = 0`` the sine transform is 0;
+    the value of the cosine transform there is the limit of the formula
+    when that is finite (the integral of ``f`` converges then)."""
+    from sympy_extras.functions.elementary.complexes import sign
     wp = Dummy('w', positive=True)
     tp = Dummy('t', positive=True)
     integrand = _expr(f.subs(t, tp)) * kernel(wp * tp)
@@ -632,7 +906,84 @@ def _transform(f: Expr, t: Symbol, w: Expr, kernel: Callable[[Expr], Expr],
     value, cond = found
     if _is_false(cond) or value.has(S.NaN):
         return None
-    return _expr(_tidy(factor_ * value).subs(wp, w)), to_boolean(cond.subs(wp, w))
+    positive = _tidy(factor_ * value)
+    if w.is_positive is True or w.is_extended_real is not True:
+        return _expr(positive.subs(wp, w)), to_boolean(cond.subs(wp, w))
+    if parity == 0:
+        return None
+    if w.is_negative is True:
+        return _expr(parity * positive.subs(wp, -w)), to_boolean(cond.subs(wp, -w))
+    # a real w of unknown sign: the formula itself when it has the parity
+    # of the kernel, the value at |w| reflected otherwise
+    direct = _expr(positive.subs(wp, w))
+    reflected = attempt(lambda: expand(_expr(direct.subs(w, -w)) - parity * direct), settings.timeout, native=True)
+    if reflected is not None and reflected == 0:
+        result = direct
+    else:
+        result = _expr(positive.subs(wp, abs_(w)))
+        if parity < 0:
+            result = sign(w) * result
+    condition = to_boolean(cond.subs(wp, abs_(w)))
+    if parity < 0:
+        at_zero = _expr(result.subs(w, ZERO))
+        if at_zero != 0:
+            result = piecewise((ZERO, Eq(w, ZERO)), (result, true))
+    return result, condition
+
+
+def _trigonometric_factor(f: Expr, t: Symbol) -> Optional[tuple[Expr, Expr, bool]]:
+    """``(g, b, True)`` for ``f == g*sin(b*t)``, ``(g, b, False)`` for ``f ==
+    g*cos(b*t)``, ``b`` a nonzero real constant; ``None`` otherwise."""
+    for factor_ in Mul.make_args(f):
+        if isinstance(factor_, (Sin, Cos)) and len(factor_.args) == 1:
+            argument = _expr(factor_.args[0])
+            b = _expr(argument.diff(t))
+            if b.has(t) or expand(argument - b * t) != 0 or b == 0 or b.is_extended_real is not True:
+                continue
+            g = _expr(mul(*[_expr(other) for other in Mul.make_args(f) if other is not factor_]))
+            return g, b, isinstance(factor_, Sin)
+    return None
+
+
+def _sine_or_cosine(f: Expr, t: Symbol, w: Expr, sine: bool) -> Optional[ConditionalExpr]:
+    """The sine (``sine``) or cosine transform of ``f``. A factor
+    ``sin(b*t)`` or ``cos(b*t)`` of ``f`` is first taken into the kernel by
+    the product formulas (``sin(w*t)*cos(b*t) = (sin((w + b)*t) + sin((w -
+    b)*t))/2``, ...): the transforms of the rest at the real frequencies ``w
+    +- b``. The product of three functions, ``exp(-t)*cos(2*t)*sin(w*t)``,
+    took the G-function integrator the whole time limit for no value
+    (sympy/sympy#32173 FT10)."""
+    found = _trigonometric_factor(f, t)
+    if found is not None:
+        g, b, factor_sine = found
+        frequency = Dummy('omega', real=True)
+        # sin(wt) cos(bt) = (sin((w + b)t) + sin((w - b)t))/2, sin(wt) sin(bt) = (cos((w - b)t) - cos((w + b)t))/2,
+        # cos(wt) cos(bt) = (cos((w + b)t) + cos((w - b)t))/2, cos(wt) sin(bt) = (sin((w + b)t) - sin((w - b)t))/2
+        parts: list[tuple[bool, Expr, int]]
+        if sine and not factor_sine:
+            parts = [(True, w + b, 1), (True, w - b, 1)]
+        elif sine:
+            parts = [(False, w - b, 1), (False, w + b, -1)]
+        elif not factor_sine:
+            parts = [(False, w + b, 1), (False, w - b, 1)]
+        else:
+            parts = [(True, w + b, 1), (True, w - b, -1)]
+        transforms: dict[bool, Optional[ConditionalExpr]] = {}
+        total: Expr = ZERO
+        condition: Boolean = true
+        for part_sine, at, sign_ in parts:
+            if part_sine not in transforms:
+                transforms[part_sine] = _sine_or_cosine(g, t, frequency, part_sine)
+            part = transforms[part_sine]
+            if part is None:
+                break
+            total = total + sign_ * _expr(part[0].subs(frequency, at)) / 2
+            condition = and_(condition, to_boolean(part[1].subs(frequency, at)))
+        else:
+            if not _is_false(condition):
+                return _tidy(total), condition
+    kernel, parity = (sin, -1) if sine else (cos, 1)
+    return _transform(f, t, w, kernel, sqrt(2 / pi), parity)
 
 
 def hankel_transform(f: ExprLike, r: Symbol, k: ExprLike, nu: ExprLike) -> Optional[ConditionalExpr]:
@@ -640,6 +991,11 @@ def hankel_transform(f: ExprLike, r: Symbol, k: ExprLike, nu: ExprLike) -> Optio
     ``f`` for ``k > 0`` (SymPy's normalisation, its own inverse for
     ``re(nu) > -1/2`` [Doetsch]), with the condition under which it
     holds; ``None`` when the integral of the two G-functions is not found.
+
+    A ``k`` without assumptions is taken positive. For an integer order a
+    negative or real ``k`` gets the parity of ``J_nu`` (``J_nu(-z) =
+    (-1)**nu*J_nu(z)``); for another order the transform is given for a
+    positive ``k`` only (``None`` for a negative or real one).
 
     Examples
     ========
@@ -650,12 +1006,16 @@ def hankel_transform(f: ExprLike, r: Symbol, k: ExprLike, nu: ExprLike) -> Optio
     >>> r, k = symbols('r k', positive=True)
     >>> hankel_transform(exp(-r**2), r, k, 0)
     (exp(-k**2/4)/2, True)
+    >>> hankel_transform(exp(-r), r, Symbol('kn', negative=True), 1)
+    (kn/(kn**2 + 1)**(3/2), True)
     """
     nu_ = to_expr(nu)
     r_ = to_expr(r)
     if not isinstance(r_, Symbol):
         raise TypeError("the variable of the transform must be a symbol")
-    return _transform(to_expr(f) * r_, r_, to_expr(k), lambda z: besselj(nu_, z), ONE)
+    # J_nu is even or odd for an integer order; otherwise k is taken positive
+    parity = (1 if nu_.p % 2 == 0 else -1) if isinstance(nu_, Integer) else 0
+    return _transform(to_expr(f) * r_, r_, to_expr(k), lambda z: besselj(nu_, z), ONE, parity)
 
 
 def inverse_hankel_transform(F: ExprLike, k: Symbol, r: ExprLike, nu: ExprLike) -> Optional[ConditionalExpr]:
@@ -681,16 +1041,23 @@ def sine_transform(f: ExprLike, t: Symbol, w: ExprLike) -> Optional[ConditionalE
     inverse), with the condition under which it holds; ``None`` when the
     integral is not found.
 
+    A ``w`` without assumptions is taken positive; the transform is odd in
+    ``w``, so that a negative ``w`` gets the value at ``-w`` with the sign
+    changed, and a real ``w`` the formula itself when it is odd, ``sign(w)``
+    times the value at ``|w|`` otherwise (0 at ``w = 0``).
+
     Examples
     ========
 
-    >>> from sympy_extras.core import Symbol, symbols
+    >>> from sympy_extras.core import Symbol, symbols, Rational
     >>> from sympy_extras.integrals.meijer_transforms import sine_transform
     >>> t, w = symbols('t w', positive=True)
     >>> sine_transform(1/t, t, w)
     (sqrt(2)*sqrt(pi)/2, True)
+    >>> sine_transform(1/t, t, Symbol('wr', real=True))
+    (sqrt(2)*sqrt(pi)*sign(wr)/2, True)
     """
-    return _transform(to_expr(f), t, to_expr(w), sin, sqrt(2 / pi))
+    return _sine_or_cosine(to_expr(f), t, to_expr(w), True)
 
 
 def cosine_transform(f: ExprLike, t: Symbol, w: ExprLike) -> Optional[ConditionalExpr]:
@@ -698,17 +1065,24 @@ def cosine_transform(f: ExprLike, t: Symbol, w: ExprLike) -> Optional[Conditiona
     of ``f`` for ``w > 0`` (SymPy's normalisation, under which it is its
     own inverse).
 
+    A ``w`` without assumptions is taken positive; the transform is even in
+    ``w``, so that a negative ``w`` gets the value at ``-w``, and a real
+    ``w`` the formula itself when it is even, the value at ``|w|``
+    otherwise.
+
     Examples
     ========
 
-    >>> from sympy_extras.core import Symbol, symbols
+    >>> from sympy_extras.core import Symbol, symbols, Rational
     >>> from sympy_extras.functions import exp
     >>> from sympy_extras.integrals.meijer_transforms import cosine_transform
     >>> t, w = symbols('t w', positive=True)
     >>> cosine_transform(exp(-t), t, w)
     (sqrt(2)/(sqrt(pi)*(w**2 + 1)), True)
+    >>> cosine_transform(t**Rational(-1, 3), t, Symbol('kn', negative=True))
+    (sqrt(2)*gamma(2/3)/(2*sqrt(pi)*(-kn)**(2/3)), True)
     """
-    return _transform(to_expr(f), t, to_expr(w), cos, sqrt(2 / pi))
+    return _sine_or_cosine(to_expr(f), t, to_expr(w), False)
 
 
 def inverse_sine_transform(F: ExprLike, w: Symbol, t: ExprLike) -> Optional[ConditionalExpr]:

@@ -361,6 +361,18 @@ def _significant_digits(text: str) -> int:
     return len(mantissa)
 
 
+def _without_separators(text: str) -> str:
+    """``text`` without the underscores which separate its digits, where
+    Python's ``float`` accepts them (``'1.2_5'``; ``ValueError`` for
+    ``'1__2'`` or ``'1._5'``): mpmath counted each underscore after the
+    point as a digit, so that ``Float('1.2_5', 5)`` was ``0.125``, and
+    failed on ``'1.5_0'`` (sympy/sympy#32168 EF1)."""
+    if '_' not in text:
+        return text
+    float(text)
+    return text.replace('_', '')
+
+
 class Float(Number):
     """A floating point number of a given precision.
 
@@ -384,7 +396,13 @@ class Float(Number):
     is_Float = True
 
     def __init__(self, value: FloatLike, dps: Optional[int] = None, precision: Optional[int] = None) -> None:
+        if isinstance(value, str):
+            value = _without_separators(value)
         if precision is not None:
+            if precision < 1:
+                # (mpmath's rounding to 0 bits or fewer did not return:
+                # sympy/sympy#32168 EF10)
+                raise ValueError('the precision of a float is a positive number of bits, not %s' % (precision,))
             prec = precision
         elif dps is not None:
             prec = dps_to_prec(dps)
@@ -407,6 +425,9 @@ class Float(Number):
             exact = Fraction(int(value))
         else:
             exact = Fraction(value)
+            # (Python integers: a NumPy integer is kept by Fraction, and has
+            # no bit_length, sympy/sympy#32168 EF17)
+            exact = Fraction(int(exact.numerator), int(exact.denominator))
         self._value: Final[Fraction] = _round_to_prec(exact, prec)
         self._prec: Final[int] = prec
         Basic.__init__(self)

@@ -47,7 +47,8 @@ def _check(found: Set, unknown: Symbol, parameter: Symbol, holds: Callable[[Frac
 
 
 def test_an_inequality_in_an_integer_unknown() -> None:
-    assert solve(n**2 < 9, n) == intersection(Integers, interval(-3, 3, True, True))
+    # (the bounded intersection with the integers is written as its members since the solvers round)
+    assert solve(n**2 < 9, n) == finite_set(*[Integer(i) for i in range(-2, 3)])
     assert solve(n > r, n) == intersection(Integers, interval(r, oo, True, True))
     assert solve((n > 0) & (n < 1), n) == EmptySet
     assert solve(Eq(0*n, 0), n) == Integers and solve(n**2 + 1 > 0, n) == Integers

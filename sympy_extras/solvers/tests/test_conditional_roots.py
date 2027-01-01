@@ -21,7 +21,7 @@ from sympy_extras.functions.elementary.exponential import LambertW
 from sympy_extras.functions.elementary.piecewise import ExprCondPair
 from sympy_extras.sets import Complexes, Reals
 from sympy_extras.sets.conditionset import ConditionSet
-from sympy_extras.sets.sets import EmptySet, finite_set
+from sympy_extras.sets.sets import EmptySet, Union, finite_set
 from sympy_extras.settings import configure
 from sympy_extras.solvers.solvers import _forced_value, _strict_where_undefined, _zero_condition, solve_equation
 from sympy_extras.solvers.solveset import solveset
@@ -334,7 +334,13 @@ def test_roots_which_positive_parameters_refute() -> None:
     _check(a*sqrt(x) + b, x, [a, b], _REAL + _COMPLEX, True)
     assert isinstance(solveset(Eq(sqrt(x) + a, 0), x, Complexes), ConditionSet)
     assert isinstance(solveset(Eq(a*sqrt(x) + b, 0), x, Complexes), ConditionSet)
-    assert isinstance(solve(sqrt(x) + a, x), ConditionSet)
+    # (since the solvers round, task SY, a**2 under its exact condition, a = 0 or -pi/2 < arg(-a) <= pi/2:
+    # it was the ConditionSet of the equation)
+    found = solve(sqrt(x) + a, x)
+    assert found == Union(ConditionSet(x, (arg(-a) <= pi/2) & (-pi/2 < arg(-a)), finite_set(a**2)),
+                          ConditionSet(x, Eq(a, 0), finite_set(a**2)))
+    assert found.subs(a, Integer(-1)) == finite_set(Integer(1))
+    assert found.subs(a, Integer(1)) == EmptySet
     # no root where the assumptions refute it, and the candidates are those of SymPy's solve
     assert solve_equation(sqrt(x) + p, x) == [] and solveset(Eq(sqrt(x) + p, 0), x, Complexes) == EmptySet
     assert solve_equation(sqrt(x) + a, x, cases=False) == []
@@ -349,7 +355,8 @@ def test_candidates_without_conditions() -> None:
 
 def test_solveset_lists_no_conditional_root() -> None:
     # solveset(sinh(x**b) = a) was the images of the integers under (asinh(a) + 2*n*I*pi)**(1/b), which are
-    # no solutions at b = 1/3, a = -3; a root under a condition leaves the equation unsolved
+    # no solutions at b = 1/3, a = -3; a root under a condition leaves the equation unsolved (since the solvers
+    # round, task SY, a root under its exact condition is the ConditionSet of the root: sqrt(x) = a, log(x) = a)
     for f in (sinh(x**b) - a, sin(log(x)) - a, log(x) - a, sqrt(x) - a, atan(x) - a):
         assert isinstance(solveset(Eq(f, 0), x, Complexes), ConditionSet), f
     assert solveset(Eq(log(x), r), x, Reals) == finite_set(exp(r))

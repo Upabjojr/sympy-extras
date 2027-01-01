@@ -17,18 +17,20 @@ recognises ``cosh``, ``sinh`` and ``tanh`` in products of
 >>> trigsimp(cosh(x)**2 - sinh(x)**2), exptrigsimp(exp(x) + exp(-x))
 (1, 2*cosh(x))
 
-Not ported yet: the methods ``groebner``, ``combined`` and ``old``.
+Not ported yet: the methods ``groebner``, ``combined`` and ``old``, and
+the options ``inverse``, ``deep`` and ``recursive``.
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/simplify/trigsimp.py (trigsimp, futrig, _futrig, _is_Expr,
 # _eapply, exptrigsimp) (SymPy 1.14)
 # Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 # see sympy_extras/LICENSE-SymPy.
-# Changes: typed; only the methods 'matching' and 'fu'.
+# Changes: typed; only the methods 'matching' and 'fu'; no rule across factors which do not commute;
+# the subexpressions of an object which is not an expression.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Callable, Literal, Optional
+from typing import Callable, Literal, Optional, Union, overload
 
 from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add
@@ -42,7 +44,7 @@ from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.traversal import bottom_up
 
 from .fu import (HYPER, TR1, TR2, TR2i, TR3, TR5, TR6, TR8, TR10, TR10i, TR11, TR12, TR14, TR15, TR16, TR22, TR111, TRIG,
-                 Chain, L, MeasureKey, Minimize, TRmorrie, _TR11, fu, greedy, hyper_as_trig)
+                 Chain, L, MeasureKey, Minimize, TRmorrie, _TR11, _noncommutative_node, fu, greedy, hyper_as_trig)
 from .sqrtdenest import _mexpand
 
 __all__ = ['trigsimp', 'futrig', 'exptrigsimp']
@@ -124,6 +126,16 @@ _TREE: Optional[Rule] = None
 
 # PORTED FROM SYMPY: sympy/simplify/trigsimp.py:_futrig
 def _futrig(e: Expr) -> Expr:
+    """The tree of rules on the node ``e``; a noncommutative node through
+    :func:`~.fu._noncommutative_node` (sympy/sympy#32180 ST2: the rules,
+    ``factor`` and the split of the trigonometric factors assume factors
+    which commute, and ``b*cos(a)*b`` was ``b**2*cos(a)``)."""
+    if not e.has(*TRIG):
+        return e
+    return _noncommutative_node(_futrig_commutative, e)
+
+
+def _futrig_commutative(e: Expr) -> Expr:
     global _TREE
     if not e.has(*TRIG):
         return e
@@ -140,11 +152,29 @@ def _futrig(e: Expr) -> Expr:
     return e
 
 
+def _on_expressions(f: Callable[[Expr], Expr], b: Basic) -> Basic:
+    """``b`` rebuilt with ``f`` applied to its largest subexpressions: the
+    elements of a ``Tuple``, the sides of a relation, the body of a
+    ``Lambda``."""
+    if isinstance(b, Expr):
+        return f(b)
+    if not b.args:
+        return b
+    return b._evaluated(tuple(_on_expressions(f, a) for a in b.args))
+
+
+@overload
+def futrig(e: ExprLike, hyper: bool = True) -> Expr: ...
+@overload
+def futrig(e: Basic, hyper: bool = True) -> Basic: ...
 # PORTED FROM SYMPY: sympy/simplify/trigsimp.py:futrig
 @evaluating
-def futrig(e: ExprLike, hyper: bool = True) -> Expr:
+def futrig(e: Union[ExprLike, Basic], hyper: bool = True) -> Basic:
     """``_futrig`` bottom up (and on the hyperbolic functions through their
-    trigonometric forms)."""
+    trigonometric forms). An object which is not an expression (a
+    ``Tuple``, a relation) has its subexpressions simplified."""
+    if isinstance(e, Basic) and not isinstance(e, Expr):
+        return _on_expressions(lambda x: futrig(x, hyper), e)
     expr = to_expr(e)
     if not expr.args:
         return expr
@@ -159,16 +189,45 @@ def futrig(e: ExprLike, hyper: bool = True) -> Expr:
     return expr
 
 
+@overload
+def trigsimp(expr: ExprLike, method: Method = 'matching') -> Expr: ...
+@overload
+def trigsimp(expr: Basic, method: Method = 'matching') -> Basic: ...
 # PORTED FROM SYMPY: sympy/simplify/trigsimp.py:trigsimp
 @evaluating
-def trigsimp(expr: ExprLike, method: Method = 'matching') -> Expr:
+def trigsimp(expr: Union[ExprLike, Basic], method: Method = 'matching') -> Basic:
     """The expression simplified with trigonometric identities
     (``method='matching'``: :func:`futrig`; ``'fu'``: :func:`~.fu.fu`).
     The exponentials of imaginary arguments are first rewritten as
     trigonometric functions by :func:`exptrigsimp` when this takes fewer
     operations: ``exp(I*x)/2 + exp(-I*x)/2`` is ``cos(x)``
     (sympy/sympy#30649; SymPy leaves them, the exponentials of real
-    arguments stay as they are)."""
+    arguments stay as they are).
+
+    An object which is not an expression has its subexpressions
+    simplified: the elements of a ``Tuple``, the sides of a relation
+    (sympy/sympy#32180 ST10: SymPy raises ``AttributeError`` as soon as a
+    hyperbolic function is present).
+
+    >>> from sympy_extras.core import Symbol, Tuple
+    >>> from sympy_extras.core.relational import Eq
+    >>> from sympy_extras.functions import cos, sin, cosh, sinh
+    >>> x = Symbol('x')
+    >>> trigsimp(Tuple(cosh(x)**2 - sinh(x)**2, 2)), trigsimp(Eq(sin(x)**2 + cos(x)**2, x))
+    ((1, 2), Eq(1, x))
+
+    The rules which combine functions of different arguments or move
+    factors are not applied across noncommutative factors
+    (sympy/sympy#32180 ST2): ``sin(a)*cos(b) + cos(a)*sin(b)`` stays for
+    noncommutative ``a`` and ``b``, while the functions of one
+    noncommutative symbol, which commute with each other, are simplified.
+
+    >>> a, b = Symbol('a', commutative=False), Symbol('b', commutative=False)
+    >>> trigsimp(sin(a)*cos(b) + cos(a)*sin(b)), trigsimp(sin(a)**2 + cos(a)**2)
+    (sin(a)*cos(b) + cos(a)*sin(b), 1)
+    """
+    if isinstance(expr, Basic) and not isinstance(expr, Expr):
+        return _on_expressions(lambda x: trigsimp(x, method), expr)
     e = to_expr(expr)
     if _has_imaginary_exponential(e):
         rewritten = exptrigsimp(e)
@@ -196,12 +255,27 @@ def _exp_powers(rv: Expr) -> dict[Expr, Expr]:
     return dict(rv.as_powers_dict())
 
 
+@overload
+def exptrigsimp(expr: ExprLike) -> Expr: ...
+@overload
+def exptrigsimp(expr: Basic) -> Basic: ...
 # PORTED FROM SYMPY: sympy/simplify/trigsimp.py:exptrigsimp
 @evaluating
-def exptrigsimp(expr: ExprLike) -> Expr:
+def exptrigsimp(expr: Union[ExprLike, Basic]) -> Basic:
     """Exponential and trigonometric forms chosen by the number of
     operations; ``cosh``/``sinh``/``tanh`` recognised in products with
-    ``1 +- exp(x)``."""
+    ``1 +- exp(x)``. An object which is not an expression (a relation, a
+    ``Tuple``) has its subexpressions simplified (sympy/sympy#32180 ST10).
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.core.relational import Eq
+    >>> from sympy_extras.functions import exp
+    >>> x = Symbol('x')
+    >>> exptrigsimp(Eq(exp(x) + exp(-x), 1))
+    Eq(2*cosh(x), 1)
+    """
+    if isinstance(expr, Basic) and not isinstance(expr, Expr):
+        return _on_expressions(exptrigsimp, expr)
     from sympy_extras.functions import cosh, sinh, tanh
     from sympy_extras.functions.elementary.exponential import Exp
     from sympy_extras.functions.elementary.trigonometric import Cos

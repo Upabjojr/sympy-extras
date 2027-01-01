@@ -50,7 +50,7 @@ from .domains.gaussiandomains import QQ_I as CoreQQ_I
 from .domains.rationalfield import QQ as CoreQQ
 from .domains.sparsefractionfield import SparseFractionField
 from .domains.sparsepolynomialring import RationalPolynomialRing
-from .ideals_sympy import SymPyTerms, _Coefficients, _rational, core_order
+from .ideals_sympy import SymPyTerms, _Coefficients, _monic_modulus, core_order
 from .orderings_sympy import as_order
 
 __all__ = ['groebner_walk', 'initial_form', 'extended_groebner']
@@ -111,9 +111,8 @@ def _walker(ring: PolyRing) -> _Walker:
     if isinstance(domain, SymPyFiniteField):
         return _typed_walker(FiniteField(int(domain.characteristic())), domain, names)
     if isinstance(domain, SymPyAlgebraicField):
-        minpoly = [_rational(c) for c in domain.mod.to_list()]
         alpha = core_as_expr(core_from_sympy(domain.ext.as_expr()))
-        return _typed_walker(AlgebraicField(minpoly, alpha), domain, names)
+        return _typed_walker(AlgebraicField(_monic_modulus(domain), alpha), domain, names)
     if domain.is_QQ_I:
         return _typed_walker(CoreQQ_I, domain, names)
     if isinstance(domain, SymPyFractionField) and (domain.field.domain.is_QQ or domain.field.domain.is_ZZ):

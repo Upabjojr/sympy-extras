@@ -210,7 +210,7 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     >>> solve((x**2 - 2 > 0) & (x < 3), x, domain=S.Reals)
     Union(Interval.open(-oo, -sqrt(2)), Interval.open(sqrt(2), 3))
     >>> solve(x**2 < 10, x, domain=S.Integers)
-    Range(-3, 4, 1)
+    {-3, -2, -1, 0, 1, 2, 3}
     >>> solve((sqrt(x) > 1) | (x < 0), x, domain=S.Reals)
     Interval.open(1, oo)
     >>> solve((sqrt(x) > 1) | (x < 0), x, domain=S.Reals, domain_rule='branch')

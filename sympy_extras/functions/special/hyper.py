@@ -115,6 +115,18 @@ def _numeric_list(parameters: Sequence[Expr], prec: int) -> Optional[list[mpmath
 #: the degree up to which a terminating series is summed exactly
 _EXACT_DEGREE = 1000
 
+#: the size, in bits below the first term 1, under which a value of the
+#: series which keeps shrinking as the precision grows is zero (that of
+#: :func:`~sympy_extras.functions._numeric_zeros.value_or_zero`)
+_ZERO_BITS = 1000
+
+
+def _parts_agree(a: mpmath.mpc, b: mpmath.mpc, bits: int) -> bool:
+    """Whether the real parts and the imaginary parts of ``a`` and ``b``
+    agree to ``bits`` bits relative to the modulus of ``b``."""
+    size = mpmath.ldexp(abs(b), -bits)
+    return bool(mpmath.fabs(mpmath.re(a) - mpmath.re(b)) <= size and mpmath.fabs(mpmath.im(a) - mpmath.im(b)) <= size)
+
 
 def _exact_terminating_value(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr) -> Optional[tuple[int, int]]:
     """The numerator and the denominator of the polynomial ``hyper(ap, bq,
@@ -497,7 +509,18 @@ class Hyper(Expr):
                 raise NotImplementedError('hyper has no series at the singular point 1')
             return expansion
         if not (arg == x and x0 == 0):
-            generic = _generic_function_nseries(self, x, n, logx, cdir)
+            from sympy_extras.core.coreerrors import PoleError
+            try:
+                generic = _generic_function_nseries(self, x, n, logx, cdir)
+            except PoleError:
+                # not SymPy's (nan): an argument tending to 0 with no value at 0, x*log(x), whose terms
+                # are put into the series one by one (sympy/sympy#32178 HH4)
+                from sympy_extras.core.function import _composed_nseries
+                composed = None if _depends(self.ap + self.bq, x) or x0 != 0 else \
+                    _composed_nseries(self, x, n, logx, cdir)
+                if composed is None:
+                    raise
+                return hyperexpand(composed)
             if generic is None and not _depends(self.ap + self.bq, x) and x0.is_infinite is True:
                 # not SymPy's (PoleError): the asymptotic expansions at infinity
                 from ._meijerg_expansions import hyper_expansion_at_infinity
@@ -986,6 +1009,24 @@ class Hyper(Expr):
             terms.append(div(mul(top, self.argument**k), mul(bottom, factorial(Integer(k)))))
         return add(*terms)
 
+    def _generic_gauss(self) -> bool:
+        """Whether the function is a 2F1 with symbolic parameters whose
+        excess ``c - a - b`` is an integer, none of them a number which is
+        a nonpositive integer nor a symbolic integer (the expansion at 1
+        is then the generic one of DLMF 15.8.10, as Slater's theorem would
+        take it: ``hyper((a, b), (a + b,), z)`` for ``a`` a nonpositive
+        integer is a polynomial, its value at 1 finite)."""
+        if len(self.ap) != 2 or len(self.bq) != 1:
+            return False
+        if not isinstance(sub(self.bq[0], add(*self.ap)), Integer):
+            return False
+        for c in self.ap + self.bq:
+            if c.is_integer is True or c.is_finite is False:
+                return False
+            if not c.free_symbols and (c.is_real is not True or c.is_integer is not False):
+                return False
+        return any(c.free_symbols for c in self.ap + self.bq)
+
     def _constant_parameters(self) -> bool:
         """Whether the parameters are real numbers, none of them a
         nonpositive integer (the function is then neither a polynomial
@@ -1147,7 +1188,12 @@ class Hyper(Expr):
         s`` for an integer excess ``s >= 0`` and ``p > 2`` the term of
         ``w**s*log(w)`` is given too, the rest being of the order
         ``w**s``."""
-        if len(self.ap) != len(self.bq) + 1 or not self._constant_parameters():
+        if len(self.ap) != len(self.bq) + 1:
+            return None
+        if not self._constant_parameters():
+            if self._generic_gauss():
+                # (series round, task AS2) symbolic parameters, generic: DLMF 15.8.10 for an integer excess
+                return _gauss_at_one(self.ap[0], self.ap[1], self.bq[0], w, n)
             return None
         upper, lower = _cancelled(self.ap, self.bq)
         if len(upper) < len(self.ap):
@@ -1522,17 +1568,61 @@ class Hyper(Expr):
         integral comes first for ``p = q + 1 >= 3`` near ``z = 1`` (not
         at 1), where mpmath's sums take tens of seconds or do not converge
         (``hyper([1/2, 1/2, 1/2], [1, 1], exp(I*pi/100))``: 45 s, then
-        ``NoConvergence``)."""
+        ``NoConvergence``).
+
+        A value far below the first term of the series, 1, is a sum which
+        has cancelled: of the parameters and the argument rounded to the
+        working precision, so that mpmath's value, right for them, was the
+        rounding noise around an exact zero (``hyper([4/3], [1/3], -1/3)``,
+        which is 0, was 3.3e-23; sympy/sympy#32168 EC20). It is evaluated
+        again with the parameters and the argument at twice the precision
+        until two values agree; a value which keeps shrinking with the
+        precision down to ``2**-1000`` (the bound of
+        :func:`~sympy_extras.functions._numeric_zeros.value_or_zero`) is 0,
+        a sum which a precision of mpmath's own does not settle either
+        (``ValueError``) is summed once more with mpmath's ``zeroprec``."""
+        value = self._value_at(prec)
+        if value is None or value == 0 or not mpmath.isfinite(value):
+            return value
+        with working_precision(prec):
+            if abs(value) >= mpmath.ldexp(1, -(prec//2)):
+                return value
+        work, previous = prec, value
+        while work < max(_ZERO_BITS, 8*prec):
+            work *= 2
+            # (not by the Mellin-Barnes integral, a minute at a few hundred bits: a small value which mpmath's
+            # sums do not confirm has no value)
+            again = self._value_at(work, False)
+            if again is None or not mpmath.isfinite(again):
+                return None
+            with working_precision(prec):
+                if again == 0 or abs(again) <= mpmath.ldexp(abs(previous), -(work//4)):
+                    # (shrinking with the precision)
+                    previous = again
+                    continue
+                if _parts_agree(previous, again, prec):
+                    return mpmath.mpc(again)
+            previous = again
+        # a value which never settled: zero when it kept shrinking, else none
+        with working_precision(prec):
+            return mpmath.mpc(0) if abs(previous) <= mpmath.ldexp(1, -_ZERO_BITS) else None
+
+    def _value_at(self, prec: int, integral: bool = True) -> Optional[mpmath.mpc]:
+        """The value of :meth:`_numeric_node` with the parameters and the
+        argument at ``prec`` bits, mpmath at that precision (by mpmath's
+        sums only when ``integral`` is false)."""
         from sympy_extras.core.evalf import numeric_value
         from ._meijerg_numeric import hyper_by_mellin_barnes
         exact = _exact_terminating_value(self._ap, self._bq, self._z)
         if exact is not None:
             with working_precision(prec):
                 return mpmath.mpc(mpmath.mpf(exact[0])/exact[1])
-        ap, bq, z = _numeric_list(self._ap, prec), _numeric_list(self._bq, prec), numeric_value(self._z, prec)
+        with working_precision(prec):
+            # (the parameters as mpmath numbers at that precision, not at the precision found)
+            ap, bq, z = _numeric_list(self._ap, prec), _numeric_list(self._bq, prec), numeric_value(self._z, prec)
         if ap is None or bq is None or z is None:
             return None
-        integral = not any(_nonpositive_integer(b) for b in self._bq)
+        integral = integral and not any(_nonpositive_integer(b) for b in self._bq)
         if integral and len(ap) == len(bq) + 1 >= 3 and 0 < abs(z - 1) < mpmath.mpf(1)/4:
             integral = False
             try:
@@ -1544,6 +1634,13 @@ class Hyper(Expr):
         try:
             with working_precision(prec):
                 return mpmath.mpc(mpmath.hyper(ap, bq, z))
+        except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
+            pass
+        try:
+            # (a sum which mpmath finds to cancel to the last digit, also at a precision of its own: zero below
+            # 2**-1000 times its terms, hyper([-1/2, 3/2], [1/2], 1/2) and hyper([3/2], [1/2], -1/2))
+            with working_precision(prec):
+                return mpmath.mpc(mpmath.hyper(ap, bq, z, zeroprec=max(_ZERO_BITS, 8*prec)))
         except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
             pass
         if not integral:
@@ -2091,15 +2188,29 @@ class MeijerG(Expr):
     def _mpmath_value(an: list[mpmath.mpc], aother: list[mpmath.mpc], bm: list[mpmath.mpc], bother: list[mpmath.mpc],
                       w: mpmath.mpc, k: int, prec: int) -> Optional[mpmath.mpc]:
         """mpmath's value at ``w*exp_polar(2*pi*I*k)``, ``None`` where it
-        fails."""
+        fails.
+
+        With ``p = q`` and ``|z| > 1`` the value is the sum of the residues
+        at the poles of ``Gamma(1 - a_j + s)``, ``j <= n`` (mpmath's
+        ``series=2``): the loop around them is the only contour of the
+        definition which converges there (DLMF 16.17), and the vertical
+        line, where it converges, gives the same. Not mpmath's default,
+        which takes it for ``m + n = p`` only and otherwise continues the
+        series at 0 on its principal branch: ``meijerg([], [-4/3, -1/3],
+        [1/2], [2/3], 5/2)``, which is 0 (``n = 0``: no such poles), was
+        0.00236, and the values at ``|arg z| >= delta*pi`` had no winding
+        (``log(1 + z)`` at ``2*exp_polar(2*I*pi)`` was ``log(3)``),
+        sympy/sympy#32178 HG6."""
+        series = 2 if len(an) + len(aother) == len(bm) + len(bother) and abs(w) > 1 else None
         try:
             with working_precision(prec):
                 if k != 0:
                     theta = mpmath.arg(w) + 2 * mpmath.pi * k
                     n = int(mpmath.ceil(abs(theta) / mpmath.pi)) + 1
                     root = mpmath.power(abs(w), mpmath.mpf(1) / n) * mpmath.expj(theta / n)
-                    return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], root, r=mpmath.mpf(1) / n))
-                return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], w))
+                    return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], root, r=mpmath.mpf(1) / n,
+                                                     series=series))
+                return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], w, series=series))
         except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
             return None
 

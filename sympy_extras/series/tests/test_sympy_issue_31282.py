@@ -18,7 +18,7 @@ from sympy_extras.core.limits import Limit, limit
 from sympy_extras.core.order import Order, order
 from sympy_extras.functions import (
     Ci, Ei, abs_, acot, arg, atan, cos, digamma, erf, erfi, exp, factorial, ff, floor, frac, gamma, lerchphi, li, log,
-    loggamma, rf, sin, sinc, sqrt, tan, zeta)
+    loggamma, rf, sin, sinc, sqrt, zeta)
 from sympy_extras.functions.special.zeta_functions import LerchPhi
 from sympy_extras.integrals.antiderivative import discontinuities, singularities
 from sympy_extras.series import residue
@@ -329,8 +329,9 @@ def test_p9_logarithms_and_negative_powers() -> None:
 
 
 def test_p13_a_term_without_a_formula() -> None:
-    # a series with tan(x) among its terms
-    assert fps(exp(x) + tan(x), x) == exp(x) + tan(x)
+    # a series with a term without a formula (tan(x) has one since the series round, task FPS: the Bernoulli
+    # numbers)
+    assert fps(exp(x) + exp(sin(x)), x) == exp(x) + exp(sin(x))
 
 
 def test_p1_polynomials_at_another_point() -> None:

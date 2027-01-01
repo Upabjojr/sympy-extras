@@ -57,6 +57,18 @@ def test_binary_functions_match_sympy() -> None:
                 # SymPy's zoo for a k which may be an integer is not ours (binomial(-1, 2) = 1): the node stays
                 assert theirs == 'zoo' and ours in ('nan', f'binomial({a}, {b})'), (a, b, ours)
                 continue
+            if b.is_integer is False and b.is_finite and ours != theirs and theirs.startswith(('RisingFactorial',
+                                                                                               'FallingFactorial')):
+                # sympy/sympy#32168 EC16: rf(x, k) = gamma(x + k)/gamma(x) and ff(x, k) = gamma(x + 1)/gamma(x - k + 1)
+                # at a pole of the numerator (zoo) or of the denominator (0) for a k which is no integer, where
+                # SymPy keeps the node
+                if name == 'rf':
+                    assert (ours, a.is_integer and a.is_nonpositive) == ('0', True) or \
+                        (ours == 'zoo' and (a + b).is_integer and (a + b).is_nonpositive), (a, b, ours)
+                else:
+                    assert (ours, (a + 1).is_nonpositive) == ('zoo', True) or \
+                        (ours == '0' and (a - b + 1).is_integer and (a - b + 1).is_nonpositive), (a, b, ours)
+                continue
             if ours != theirs:
                 different.append((name, str(a), str(b), ours, theirs))
     assert not different, different[:20]

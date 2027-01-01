@@ -55,7 +55,7 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanLike, BooleanTrue, Or, and_, or_,
                                      false, to_boolean, true)
 from sympy_extras.core.mul import div
-from sympy_extras.core.numbers import Integer, Rational, nan
+from sympy_extras.core.numbers import Integer, Rational, nan, zoo
 from sympy_extras.core.relational import Ge, Gt, Le, Lt, Relational, _FUNCTIONS, _REVERSED
 from sympy_extras.core.sorting import ClassKey
 from sympy_extras.core.symbol import Symbol
@@ -174,10 +174,30 @@ class Piecewise(Expr):
         self._args: Final[tuple[ExprCondPair, ...]] = tuple(_pair(p) for p in pairs)
         Basic.__init__(self)
 
-    # PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_nseries
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
-        """The series of each expression, under its condition."""
-        return piecewise(*[(ec.expr._eval_nseries(x, n, logx, Integer(0)), ec.cond) for ec in self.args])
+        """The series of the branch which holds next to 0 on the side of
+        ``cdir`` (:mod:`~sympy_extras.functions.elementary._piecewise_germs`).
+        ``NotImplementedError`` when no single branch does: SymPy's
+        ``Piecewise`` of the series of the branches is one term for the
+        series of a product, a power or a function, which kept its leading
+        term only (sympy/sympy#32181 PI2); the series driver brings such a
+        ``Piecewise`` to the top and expands each branch instead."""
+        from sympy_extras.core.symbol import Dummy
+        from ._piecewise_germs import piecewise_germ
+        germ: Optional[Expr]
+        if cdir.is_negative is True:
+            # (from the left: x -> -x, the germ on the right)
+            t = Dummy('t', positive=True)
+            flipped = self.subs(x, -t)
+            found = piecewise_germ(flipped, t) if isinstance(flipped, Piecewise) \
+                else flipped if isinstance(flipped, Expr) else None
+            back = None if found is None else found.subs(t, -x)
+            germ = back if isinstance(back, Expr) else None
+        else:
+            germ = piecewise_germ(self, x)
+        if germ is None or isinstance(germ, Piecewise):
+            raise NotImplementedError('the series of %s in %s: no branch holds next to the point' % (self, x))
+        return germ._eval_nseries(x, n, logx, cdir)
 
     # PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_as_leading_term
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
@@ -201,8 +221,18 @@ class Piecewise(Expr):
             if near == _UNDECIDED:
                 # not SymPy's: an equation in x and parameters which holds at x = 0 need not hold next to it
                 raise NotImplementedError('as_leading_term(%s, %s): the condition %s next to 0' % (self, x, c))
-            if near == _HOLDS or (near == _OTHER and isinstance(c.subs(x, _Integer(0)), BooleanTrue)):
+            if near == _HOLDS:
                 return pair.expr.as_leading_term(x)
+            if near == _OTHER:
+                at = c.subs(x, _Integer(0))
+                if isinstance(at, BooleanTrue):
+                    return pair.expr.as_leading_term(x)
+                if not isinstance(at, BooleanFalse):
+                    # (not SymPy's: a condition which the parameters decide
+                    # at 0 was passed over as false, so that the leading term
+                    # of Piecewise((sin(x)/x, (x < 1) & (y > 0)), (x, True))
+                    # was x for every y, sympy/sympy#32181 PC12)
+                    raise NotImplementedError('as_leading_term(%s, %s): the condition %s at 0' % (self, x, c))
         raise NotImplementedError('as_leading_term(%s, %s)' % (self, x))
 
     @property
@@ -515,6 +545,16 @@ def _has_piecewise(e: Basic) -> bool:
     return False
 
 
+def _has_liftable_piecewise(e: Basic, bound: frozenset[Symbol] = frozenset()) -> bool:
+    """Whether :func:`piecewise_fold` brings a ``Piecewise`` of ``e`` up:
+    one whose conditions have no variable bound by a node above it (those
+    stay inside, see :func:`_bound_variables`)."""
+    if isinstance(e, Piecewise):
+        return not any(pair.cond.free_symbols & bound for pair in e.args)
+    inner = bound | frozenset(_bound_variables(e)) if isinstance(e, Expr) else bound
+    return any(_has_liftable_piecewise(a, inner) for a in e.args)
+
+
 def _common_prefix(lists: list[list[Boolean]]) -> list[Boolean]:
     prefix: list[Boolean] = []
     for items in zip(*lists):
@@ -542,17 +582,21 @@ def piecewise_fold(expr: Expr, evaluate: Optional[bool] = True) -> Expr:
     """The ``Piecewise`` parts of ``expr`` brought to the top: ``x +
     Piecewise((1, x > 0), (2, True))`` is ``Piecewise((x + 1, x > 0),
     (x + 2, True))``; Piecewise sums and products with the same conditions
-    are combined pairwise. ``evaluate=None`` drops the repeated conditions
-    and unwraps a single true pair, as SymPy's.
+    are combined pairwise. ``evaluate=None`` drops the repeated conditions,
+    each pair kept where its condition first appears, and unwraps a single
+    true pair, as SymPy's; ``evaluate=False`` gives the raw pairs, of the
+    inner ``Piecewise`` too (none is evaluated on the way).
 
     Examples
     ========
 
-    >>> from sympy_extras.core import Symbol, gt, true
-    >>> from sympy_extras.functions.elementary.piecewise import piecewise, piecewise_fold
+    >>> from sympy_extras.core import Symbol, gt, lt, true
+    >>> from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise, piecewise_fold
     >>> x = Symbol('x')
     >>> piecewise_fold(x*piecewise((1, gt(x, 0)), (2, true)) + 3)
     Piecewise((x + 3, x > 0), (2*x + 3, True))
+    >>> piecewise_fold(2*Piecewise((1, lt(x, 0)), (1, lt(x, 1)), (2, true)), evaluate=False)
+    Piecewise((2, x < 0), (2, x < 1), (4, True))
     """
     from itertools import product
     from sympy_extras.core.add import Add
@@ -564,10 +608,15 @@ def piecewise_fold(expr: Expr, evaluate: Optional[bool] = True) -> Expr:
     if isinstance(expr, Piecewise):
         for pair in expr.args:
             e, c = pair.expr, pair.cond
+            # (the evaluation passed on: the inner Piecewise were folded
+            # with the default, evaluated, so that evaluate=False gave
+            # Piecewise((f(1), (x < 0) | (x < 1)), (f(2), True)) for
+            # f(Piecewise((1, x < 0), (1, x < 1), (2, True))) with its pairs
+            # merged, sympy/sympy#32181 PC18)
             if not isinstance(e, Piecewise):
-                e = piecewise_fold(e)
+                e = piecewise_fold(e, evaluate)
             if isinstance(e, Piecewise):
-                new_args.extend([(piecewise_fold(inner.expr), and_(inner.cond, c)) for inner in e.args])
+                new_args.extend([(piecewise_fold(inner.expr, evaluate), and_(inner.cond, c)) for inner in e.args])
             else:
                 new_args.append((e, c))
     else:
@@ -610,7 +659,7 @@ def piecewise_fold(expr: Expr, evaluate: Optional[bool] = True) -> Expr:
         options: list[list[tuple[Basic, Boolean]]] = []
         bound = _bound_variables(expr)
         for part in parts:
-            f = piecewise_fold(part) if isinstance(part, Expr) else part
+            f = piecewise_fold(part, evaluate) if isinstance(part, Expr) else part
             # (not SymPy's: a Piecewise whose conditions have a variable bound by the node stays inside it:
             # Integral(Piecewise((exp(x), x < 1), (0, True)), (x, 0, 2)) was folded into Piecewise((-1 +
             # exp(2), x < 1), (0, True)), not -1 + E, and the indefinite integral into an antiderivative
@@ -627,16 +676,29 @@ def piecewise_fold(expr: Expr, evaluate: Optional[bool] = True) -> Expr:
                 raise TypeError("an expression is expected")
             new_args.append((rebuilt, and_(*conditions)))
     if evaluate is None:
-        seen: dict[Boolean, Expr] = {}
-        for e, c in reversed(new_args):
-            seen[c] = e
-        new_args = list(reversed([(e, c) for c, e in seen.items()]))
+        # each condition once, with the expression and in the place of its
+        # first pair (SymPy's dictionary of the reversed pairs kept the
+        # first expression in the place of the last pair:
+        # Piecewise((1, x <= 0), (2, x <= -1), (3, x < -2), (4, x <= 0))
+        # became Piecewise((2, x <= -1), (3, x < -2), (1, x <= 0)), 2 at
+        # x = -5 for 1, sympy/sympy#32181 PC3)
+        seen: set[Boolean] = set()
+        unique: list[tuple[Expr, Boolean]] = []
+        for e, c in new_args:
+            if c not in seen:
+                seen.add(c)
+                unique.append((e, c))
+        new_args = unique
     result = piecewise(*new_args) if evaluate is not False else Piecewise(*new_args)
     if evaluate is None and isinstance(result, Piecewise) and len(result.args) == 1 \
             and isinstance(result.args[0].cond, BooleanTrue):
         return result.args[0].expr
-    if isinstance(result, Piecewise) and any(_has_piecewise(pair.expr) for pair in result.args):
-        return piecewise_fold(result)
+    # (only the Piecewise which a folding brings up: one kept inside an
+    # integral by its variable made the folding of Piecewise((Integral(
+    # Piecewise((x, x < 1), (0, True)), (x, 0, 2)), y < 0), (1, True))
+    # recurse without end)
+    if isinstance(result, Piecewise) and any(_has_liftable_piecewise(pair.expr) for pair in result.args):
+        return piecewise_fold(result, evaluate)
     return result
 
 
@@ -739,7 +801,10 @@ def piecewise_intervals(pw: Piecewise, sym: Symbol,
                         err_on_Eq: bool = False) -> tuple[bool, Union[str, list[IntervalPiece]]]:
     """The intervals of ``sym`` on which the pieces apply: ``(True, [(lower,
     upper, expr, index), ...])``, or ``(False, reason)`` when a condition
-    cannot be written with intervals of ``sym``.
+    cannot be written with intervals of ``sym``. The isolated points where
+    a relation holds (``Eq(x, 0)``, the solution of ``Abs(x) <= 0``) are
+    dropped, which does not change an integral; with ``err_on_Eq`` they
+    make it fail, as an equation among the conditions does.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.functions.elementary.piecewise import piecewise, piecewise_intervals
@@ -747,6 +812,7 @@ def piecewise_intervals(pw: Piecewise, sym: Symbol,
     >>> piecewise_intervals(piecewise((1, x < 0), (x, x < 2), (2, True)), x)
     (True, [(-oo, 0, 1, 0), (-oo, 2, x, 1), (-oo, oo, 2, 2)])
     """
+    from sympy_extras.core.basic import preorder_traversal
     from sympy_extras.core.logic import false as false_, true as true_
     from sympy_extras.core.numbers import NegativeInfinity, oo
     from sympy_extras.core.relational import Eq, Ne
@@ -764,6 +830,12 @@ def piecewise_intervals(pw: Piecewise, sym: Symbol,
             rv = solve_inequality(r, sym)
         except NotImplementedError:
             return False, 'Unable to solve relational %s for %s.' % (r, sym)
+        if err_on_Eq and any(isinstance(a, Eq) for a in preorder_traversal(rv)):
+            # the isolated points where a relation holds (Abs(x) <= 0 at
+            # x = 0, (x - 3)*(x - 1)**2 >= 0 at x = 1) are no intervals:
+            # dropped, as for an integral, they were lost by simplify
+            # (sympy/sympy#32180 SI2)
+            return False, 'encountered Eq condition: %s' % rv
         if isinstance(rv, Relational):
             if rv.lhs != sym or sym in rv.rhs.free_symbols:
                 return False, 'Unable to solve relational %s for %s.' % (r, sym)
@@ -809,6 +881,8 @@ def piecewise_intervals(pw: Piecewise, sym: Symbol,
         if isinstance(cond, And):
             cond = _distribute_or_over_and(cond)
         if isinstance(cond, Or):
+            if err_on_Eq and any(isinstance(o, Eq) for o in cond.args):
+                return False, 'encountered Eq condition: %s' % cond
             expr_cond.extend((i, expr, to_boolean(o)) for o in cond.args if not isinstance(o, Eq))
         elif cond is not false_:
             expr_cond.append((i, expr, cond))
@@ -886,9 +960,15 @@ def _simplify_condition(c: Boolean) -> Boolean:
     """SymPy's ``simplify`` of a condition, natively
     (:func:`~sympy_extras.logic.boolsimp.simplify_boolean` on SymPy's
     univariate intervals, ``sympy_intervals``; an ``Xor`` by its algebraic
-    normal form, :mod:`sympy_extras.logic.anf`)."""
+    normal form, :mod:`sympy_extras.logic.anf`); the condition as it is
+    when an equation substituted into its other relations makes one of
+    them invalid (``Eq(f(x), -1) & (sqrt(f(x)) < y)``: an invalid
+    comparison of ``I`` was raised, sympy/sympy#32181 PC14)."""
     from sympy_extras.logic.boolsimp import simplify_boolean
-    return simplify_boolean(c, sympy_intervals=True)
+    try:
+        return simplify_boolean(c, sympy_intervals=True)
+    except TypeError:
+        return c
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:piecewise_simplify_arguments
@@ -896,10 +976,7 @@ def piecewise_simplify_arguments(pw: Piecewise, doit: bool = True) -> Expr:
     """The pieces simplified: for one variable, the conditions rewritten as
     disjoint intervals of it (``nan`` where no piece applies); otherwise
     each condition simplified; the expressions simplified."""
-    from sympy_extras.core.logic import true as true_
-    from sympy_extras.core.numbers import Infinity, NegativeInfinity
     from sympy_extras.core.relational import Eq
-    from sympy_extras.sets import EmptySet, Reals, Set, finite_set, interval, union
     from sympy_extras.simplify.simplify import simplify
     first = pw.args[0].cond.free_symbols
     new_args: Optional[list[tuple[Expr, Boolean]]] = None
@@ -907,76 +984,16 @@ def piecewise_simplify_arguments(pw: Piecewise, doit: bool = True) -> Expr:
         x = next(iter(first))
         assert isinstance(x, Symbol)
         ok, abe = piecewise_intervals(pw, x, err_on_Eq=True)
-
-        def include(c: Boolean, a: Expr) -> bool:
-            try:
-                return c.subs(x, a) is true_
-            except TypeError:
-                return False
-
-        def member(s: Set, a: Expr) -> bool:
-            # SymPy's `a in covered`: a TypeError when it is not decided
-            c = s.contains(a)
-            if c is true_:
-                return True
-            if c is false:
-                return False
-            raise TypeError('did not evaluate to a bool: %r' % (c,))
-
         if ok:
             assert isinstance(abe, list)
-            new_args = []
-            covered: Set = EmptySet
-            for a, b, e, i in abe:
-                c = pw.args[i].cond
-                incl_a = include(c, a)
-                incl_b = include(c, b)
-                iv = interval(a, b, not incl_a, not incl_b)
-                cset = iv - covered
-                if cset is EmptySet:
-                    continue
-                try:
-                    a = cset.inf
-                except NotImplementedError:
-                    pass
-                else:
-                    incl_a = include(c, a)
-                if incl_a and incl_b:
-                    if a.is_infinite and b.is_infinite:
-                        c = true_
-                    elif b.is_infinite:
-                        c = (x > a) if member(covered, a) else (x >= a)
-                    elif a.is_infinite:
-                        c = x <= b
-                    elif member(covered, a):
-                        c = and_(a < x, x <= b)
-                    else:
-                        c = and_(a <= x, x <= b)
-                elif incl_a:
-                    if a.is_infinite:
-                        c = x < b
-                    elif member(covered, a):
-                        c = and_(a < x, x < b)
-                    else:
-                        c = and_(a <= x, x < b)
-                elif incl_b:
-                    if b.is_infinite:
-                        c = x > a
-                    else:
-                        c = and_(a < x, x <= b)
-                else:
-                    if member(covered, a):
-                        c = x < b
-                    else:
-                        c = and_(a < x, x < b)
-                covered = union(covered, iv)
-                if isinstance(a, NegativeInfinity) and incl_a:
-                    covered = union(covered, finite_set(NegativeInfinity()))
-                if isinstance(b, Infinity) and incl_b:
-                    covered = union(covered, finite_set(b))
-                new_args.append((e, c))
-            if Reals.is_subset(covered) is not True:
-                new_args.append((nan, true_))
+            try:
+                new_args = _interval_arguments(pw, x, abe)
+            except _UndecidedMembership:
+                # a bound of a later condition may be another symbol (2 < y
+                # for Max(2, y) in the intervals of x > 2): the conditions
+                # are then simplified one by one, where SymPy raises
+                # TypeError (sympy/sympy#32180 SI11)
+                new_args = None
     if new_args is None:
         new_args = [(p.expr, _simplify_condition(p.cond)) for p in pw.args]
     final: list[PairLike] = []
@@ -984,6 +1001,101 @@ def piecewise_simplify_arguments(pw: Piecewise, doit: bool = True) -> Expr:
         newe = simplify(e, doit=False)
         final.append((newe if newe != e else e, c))
     return piecewise(*final)
+
+
+class _UndecidedMembership(Exception):
+    """A membership of an endpoint which the sets do not decide."""
+
+
+# PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:piecewise_simplify_arguments (the intervals)
+def _interval_arguments(pw: Piecewise, x: Symbol, abe: list[IntervalPiece]) -> list[tuple[Expr, Boolean]]:
+    """The pieces of :func:`piecewise_simplify_arguments` on the disjoint
+    intervals of ``x`` from ``abe`` (:func:`piecewise_intervals`);
+    ``_UndecidedMembership`` when an endpoint cannot be placed."""
+    from sympy_extras.core.logic import true as true_
+    from sympy_extras.core.numbers import Infinity, NegativeInfinity
+    from sympy_extras.sets import EmptySet, Reals, Set, finite_set, interval, union
+
+    def include(c: Boolean, a: Expr) -> bool:
+        try:
+            return c.subs(x, a) is true_
+        except TypeError:
+            return False
+
+    def member(s: Set, a: Expr) -> bool:
+        # SymPy's `a in covered`, which raises a TypeError when it is not decided
+        c = s.contains(a)
+        if c is true_:
+            return True
+        if c is false:
+            return False
+        raise _UndecidedMembership(c)
+
+    def covers_up_to(s: Set, a: Expr) -> bool:
+        # whether s holds every real number up to a, a included
+        try:
+            return interval(NegativeInfinity(), a).is_subset(s) is True
+        except (TypeError, ValueError):
+            return False
+
+    new_args: list[tuple[Expr, Boolean]] = []
+    covered: Set = EmptySet
+    for a, b, e, i in abe:
+        c = pw.args[i].cond
+        incl_a = include(c, a)
+        incl_b = include(c, b)
+        iv = interval(a, b, not incl_a, not incl_b)
+        cset = iv - covered
+        if cset is EmptySet:
+            continue
+        try:
+            a = cset.inf
+        except NotImplementedError:
+            pass
+        else:
+            incl_a = include(c, a)
+        if incl_a and incl_b:
+            if a.is_infinite and b.is_infinite:
+                c = true_
+            elif b.is_infinite:
+                c = (x > a) if member(covered, a) else (x >= a)
+            elif a.is_infinite:
+                c = x <= b
+            elif member(covered, a):
+                c = and_(a < x, x <= b)
+            else:
+                c = and_(a <= x, x <= b)
+        elif incl_a:
+            if a.is_infinite:
+                c = x < b
+            elif member(covered, a):
+                c = and_(a < x, x < b)
+            else:
+                c = and_(a <= x, x < b)
+        elif incl_b:
+            if b.is_infinite:
+                c = x > a
+            else:
+                c = and_(a < x, x <= b)
+        else:
+            # (x < b only when the pieces before cover everything up to a:
+            # SymPy asks whether they cover a, so that Piecewise((0, (x >= 0)
+            # & (x <= 1)), (x, (x > 1) & (x < 2)), (5, True)) became
+            # Piecewise((0, ...), (x, x < 2), (5, True)), -1 at x = -1 for 5,
+            # sympy/sympy#32181 PC1)
+            if covers_up_to(covered, a):
+                c = x < b
+            else:
+                c = and_(a < x, x < b)
+        covered = union(covered, iv)
+        if isinstance(a, NegativeInfinity) and incl_a:
+            covered = union(covered, finite_set(NegativeInfinity()))
+        if isinstance(b, Infinity) and incl_b:
+            covered = union(covered, finite_set(b))
+        new_args.append((e, c))
+    if Reals.is_subset(covered) is not True:
+        new_args.append((nan, true_))
+    return new_args
 
 
 def _diff_wrt(e: Expr) -> bool:
@@ -1009,27 +1121,104 @@ def _eqs_and_others(cond: Boolean) -> tuple[list[Relational], list[Boolean]]:
     return [], []
 
 
+def _binding(node: Basic) -> set[Symbol]:
+    """The symbols which ``node`` binds against a substitution of a
+    function of them: the variables of an integral (an indefinite one
+    too: its value at ``x`` depends on the integrand elsewhere), a sum, a
+    product, a ``Subs`` or a limit, and those of a derivative (taken at
+    ``x``, but through the values next to it)."""
+    from sympy_extras.core.function import Derivative
+    from sympy_extras.integrals.integral import Integral
+    found = set(node.bound_symbols)
+    if isinstance(node, Integral):
+        found.add(node.variable)
+    if isinstance(node, Derivative):
+        found.update(v for v, _ in node.variable_orders)
+    return found
+
+
+def _subs_outside_binding(e: Basic, old: Expr, new: Expr) -> Basic:
+    """``e.subs(old, new)`` for the equation ``Eq(old, new)`` of a
+    condition, which holds at the point of the condition only: an
+    applied function or a derivative ``old`` is not replaced inside the
+    integrals, sums, derivatives, ``Subs`` and limits which bind one of
+    its symbols (``subs`` already leaves a bound symbol alone).
+    ``Eq(f(x), 0)`` says that ``f`` vanishes at ``x``, not on ``(0,
+    1)``: ``simplify`` wrote ``Piecewise((Integral(f(x), (x, 0, 1)),
+    Eq(f(x), 0)), (1, True))`` with ``Integral(0, (x, 0, 1))``, and
+    ``Derivative(f(x), x)`` under the same condition as ``Derivative(0,
+    x)`` (sympy/sympy#32181 PC2)."""
+    from sympy_extras.core.symbol import Dummy
+    if isinstance(old, Symbol):
+        return e.subs(old, new)
+    symbols = old.free_symbols
+    hidden: dict[Basic, Basic] = {}
+    stack: list[Basic] = [e]
+    while stack:
+        node = stack.pop()
+        if node == old:
+            continue
+        if isinstance(node, Expr) and _binding(node) & symbols:
+            if node not in hidden:
+                hidden[node] = Dummy('bound')
+            continue
+        stack.extend(node.args)
+    if not hidden:
+        return e.subs(old, new)
+    replaced = e._xreplace_evaluated(hidden).subs(old, new)
+    return replaced._xreplace_evaluated({dummy: node for node, dummy in hidden.items()})
+
+
 def _subs_pair(e: Basic, eq: Relational) -> Basic:
-    return e.subs(eq.lhs, eq.rhs)
+    return _subs_outside_binding(e, eq.lhs, eq.rhs)
+
+
+def _equations_substituted(expr: Expr, eqs: list[Relational],
+                           other: list[Boolean]) -> Optional[tuple[Expr, Boolean]]:
+    """The pair ``(expr, And(*eqs, *other))`` with each blessed equation
+    substituted into the expression, the equations after it and the other
+    relations; ``None`` when a relation the substitution gives is not
+    valid (a side ``zoo``, ``nan`` or not real)."""
+    pending: list[Boolean] = list(eqs)
+    kept: list[Boolean] = []
+    others = list(other)
+    while pending:
+        e = pending.pop(0)
+        if isinstance(e, BooleanTrue):
+            continue
+        if isinstance(e, BooleanFalse):
+            # (the port dropped an equation which became False, and then
+            # read past the end of its list)
+            return expr, false
+        if isinstance(e, Relational) and _blessed(e):
+            expr = _as_expression(_subs_pair(expr, e))
+            pending = [to_boolean(_subs_pair(p, e)) for p in pending]
+            others = [to_boolean(_subs_pair(o, e)) for o in others]
+        kept.append(e)
+    if any(b.has(nan, zoo) for b in kept + others):
+        return None
+    return expr, and_(*(kept + others))
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:_piecewise_simplify_eq_and
 def _piecewise_simplify_eq_and(args: list[tuple[Expr, Boolean]]) -> list[tuple[Expr, Boolean]]:
     """The expression of a piece with the equations of its condition
-    substituted (``(x*y, Eq(y, 0) & ...)`` becomes ``(0, ...)``)."""
+    substituted (``(x*y, Eq(y, 0) & ...)`` becomes ``(0, ...)``); a piece
+    is left as it is when the substitution makes one of its relations
+    invalid (``1/f(x) > 1`` under ``Eq(f(x), 0)``)."""
     from sympy_extras.core.sorting import ordered
     for i, (expr, cond) in enumerate(args):
         eqs, other = _eqs_and_others(cond)
-        if eqs:
-            eqs = [e for e in ordered(eqs) if isinstance(e, Relational)]
-            for j, e in enumerate(list(eqs)):
-                e = eqs[j]
-                if _blessed(e):
-                    expr = _as_expression(_subs_pair(expr, e))
-                    eqs[j + 1:] = [r for r in (_subs_pair(ei, e) for ei in eqs[j + 1:]) if isinstance(r, Relational)]
-                    other = [to_boolean(_subs_pair(ei, e)) for ei in other]
-            cond = and_(*(list(eqs) + other))
-            args[i] = (expr, cond)
+        if not eqs:
+            continue
+        try:
+            found = _equations_substituted(expr, [e for e in ordered(eqs) if isinstance(e, Relational)], other)
+        except TypeError:
+            # (an invalid comparison: Piecewise((1, Eq(f(x), 0) & (1/f(x) >
+            # 1)), (2, True)) raised one of zoo, sympy/sympy#32181 PC14)
+            found = None
+        if found is not None:
+            args[i] = found
     return args
 
 
@@ -1062,7 +1251,12 @@ def _piecewise_simplify_equal_to_next_segment(args: list[tuple[Expr, Boolean]]) 
 def piecewise_simplify(expr: Expr, doit: bool = True) -> Expr:
     """A ``Piecewise`` simplified: its pieces (:func:`piecewise_simplify_arguments`),
     the equations of the conditions substituted, the pieces equal to the
-    next one merged.
+    next one merged. An equation holds at the point of its condition only:
+    ``Eq(f(x), 0)`` is not substituted under an integral, sum, derivative,
+    ``Subs`` or limit which binds ``x``, and a pair whose relations the
+    substitution makes invalid (``1/f(x) > 1``) is left as it is (see
+    "Equations of a condition in ``simplify`` of a ``Piecewise``" in
+    ``docs/conventions.md``).
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.functions.elementary.piecewise import piecewise, piecewise_simplify

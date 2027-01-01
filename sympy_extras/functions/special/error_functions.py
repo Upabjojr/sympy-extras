@@ -37,7 +37,7 @@ Examples
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 import mpmath
 
@@ -51,6 +51,7 @@ from sympy_extras.core.numbers import I, Infinity, Integer, NaN, NegativeInfinit
 from sympy_extras.core.power import pow, sqrt
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import exp
+from sympy_extras.functions._confirmed import confirmed, record_lost_bits
 
 __all__ = ['Erf', 'Erfc', 'Erfi', 'Erfinv', 'Erfcinv', 'Expint', 'EiNode', 'erf', 'erfc', 'erfi', 'erfinv', 'erfcinv',
            'expint', 'Ei', 'TrigonometricIntegral', 'SiNode', 'CiNode', 'ShiNode', 'ChiNode', 'LiNode', 'OffsetLiNode',
@@ -118,6 +119,13 @@ def _erf_aseries(f: DefinedFunction, n: int, args0: Sequence[Expr], x: Symbol, l
             # (not SymPy's, which has 1 at -oo too: (erf(1/x) + 1)/x had the limit -oo at 0 from the left)
             end = ONE if isinstance(args0[0], Infinity) else MINUS_ONE
             return end - (exp(-z**2) / sqrt(pi)) * add(*s, order(1 / z**newn, x))
+    # not SymPy's (PoleError): the other directions, erf = 1 - erfc with the constant of the sector
+    from sympy_extras.functions._asymptotic_rules import erfc_at_infinity
+    z = f.args[0]
+    assert isinstance(z, Expr)
+    found = erfc_at_infinity(z, args0[0], n, x)
+    if found is not None:
+        return ONE - found
     return DefinedFunction._eval_aseries(f, n, args0, x, logx)
 
 
@@ -174,6 +182,39 @@ class Erf(_ErrorFunction):
         return facts
 
 
+def complementary_error(z: mpmath.mpc) -> mpmath.mpc:
+    """mpmath's ``erfc(z)``; where it overflows (``erfc(10**155)``, a
+    square beyond the floats of the machine: sympy/sympy#32168 EC21) the
+    asymptotic series ``exp(-z**2)/(z*sqrt(pi))*sum((-1)**k*(2*k -
+    1)!!/(2*z**2)**k)`` (DLMF 7.12.1, for ``|arg(z)| < 3*pi/4``) at a
+    precision raised by the bits of ``z**2``, and ``2 - erfc(-z)`` on the
+    left half-plane; the bits which the value loses with respect to its
+    argument (``2*z**2`` relative to the argument) are recorded for
+    :func:`~sympy_extras.core.evalf.evalf`."""
+    try:
+        return mpmath.mpc(mpmath.erfc(z))
+    except OverflowError:
+        pass
+    if mpmath.re(z) < 0:
+        return mpmath.mpc(2 - complementary_error(-z))
+    target = int(mpmath.mp.prec)
+    size = int(mpmath.mag(z))
+    record_lost_bits(2*size + 2)
+    with working_precision(target + 2*size + 16):
+        square = z*z
+        w = 1/(2*square)
+        term, total = mpmath.mpc(1), mpmath.mpc(1)
+        for k in range(1, target + 1):
+            term *= -(2*k - 1)*w
+            if abs(term) < mpmath.ldexp(1, -target - 8):
+                break
+            total += term
+        # exp(-z**2) as 2**(-n)*exp(n*log(2) - z**2) (mpmath's exp of -10**800 took a second)
+        n = int(mpmath.nint(mpmath.re(square)/mpmath.ln2))
+        value = mpmath.exp(n*mpmath.ln2 - square)/(z*mpmath.sqrt(mpmath.pi))*total
+        return mpmath.mpc(mpmath.ldexp(mpmath.re(value), -n), mpmath.ldexp(mpmath.im(value), -n))
+
+
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:erfc
 class Erfc(_ErrorFunction):
     """The complementary error function ``1 - erf(x)``, unevaluated
@@ -211,7 +252,7 @@ class Erfc(_ErrorFunction):
         return div(mul(Integer(-2), exp(mul(MINUS_ONE, pow(self.args[0], Integer(2))))), sqrt(pi))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.erfc(values[0]))
+        return complementary_error(values[0])
 
     def _eval_facts(self) -> dict[str, bool]:
         a = facts_of(self.args[0])
@@ -220,6 +261,10 @@ class Erfc(_ErrorFunction):
             facts['real'] = True
         elif a.get('imaginary'):
             facts['real'] = False
+        if a.get('real'):
+            # (not SymPy's: erfc is positive on the real line, between 0 and 2; erfc(10**400) > 0 needed its
+            # value, sympy/sympy#32168 EC21)
+            facts['positive'] = True
         return facts
 
 
@@ -258,11 +303,18 @@ class Erfi(_ErrorFunction):
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
         from sympy_extras.core.order import order
         from sympy_extras.functions.combinatorial.factorials import factorial2
+        z = self._args[0]
         if isinstance(args0[0], (Infinity, NegativeInfinity)):
-            # (the function is odd; SymPy has the expansion at oo only)
-            z = self._args[0]
+            # (the function is odd; SymPy has the expansion at oo only, with the constant -I of the sector
+            # above the real axis: on the axis, where the function is real, the constant is 0, the one of
+            # erfc(I*y) = 1 - I*erfi(y) on its Stokes line, see _asymptotic_rules)
             s = [factorial2(Integer(2 * k - 1)) / (Integer(2)**k * z**(2 * k + 1)) for k in range(n)]
-            return (-I if isinstance(args0[0], Infinity) else I) + (exp(z**2) / sqrt(pi)) * add(*s, order(1 / z**n, x))
+            return (exp(z**2) / sqrt(pi)) * add(*s, order(1 / z**n, x))
+        # not SymPy's (PoleError): erfi(z) = -I*erf(I*z) in the other directions
+        from sympy_extras.functions._asymptotic_rules import erfc_at_infinity
+        found = erfc_at_infinity(mul(I, z), mul(I, args0[0]), n, x)
+        if found is not None:
+            return mul(MINUS_ONE, I, sub(ONE, found))
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
 
     def fdiff(self, argindex: int) -> Expr:
@@ -489,7 +541,15 @@ class Expint(DefinedFunction):
             nu, z = self._args
             s = [MINUS_ONE**k * rf(nu, Integer(k)) / z**k for k in range(n)]
             return (exp(-z) / z) * add(*s, order(1 / z**n, x))
-        return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        # not SymPy's (PoleError): the same series in the other directions of the principal sheet (DLMF 8.20.2),
+        # and the series in 1/(nu - 1) as the order goes to oo with the argument fixed
+        from sympy_extras.functions._asymptotic_rules import expint_at_infinity, expint_large_order
+        found: Optional[Expr] = None
+        if isinstance(args0[0], Infinity) and x not in self._args[1].free_symbols:
+            found = expint_large_order(self._args[0], self._args[1], n, x, logx)
+        else:
+            found = expint_at_infinity(self._args[0], self._args[1], args0[1], n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def fdiff(self, argindex: int) -> Expr:
         nu, z = self.args
@@ -570,9 +630,12 @@ class EiNode(DefinedFunction):
                             s = [factorial(Integer(k)) / zp**k for k in range(n)]
                             return add(mul(side, I, pi), (exp(zp) / zp) * add(*s, order(1 / zp**n, x)))
                 raise PoleError('Asymptotic expansion of Ei of the polar number %s is not implemented.' % (z,))
-            s = [factorial(Integer(k)) / z**k for k in range(n)]
-            return (exp(z) / z) * add(*s, order(1 / z**n, x))
-        return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        # (not SymPy's: the constant I*pi*sign(im(z)) beside the cut and off the real axis, where it leads in
+        # the left half-plane: Ei(-x + I) had no constant at oo, and tends to I*pi; the other directions
+        # raised PoleError)
+        from sympy_extras.functions._asymptotic_rules import ei_at_infinity
+        found = ei_at_infinity(self._args[0], args0[0], n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def fdiff(self, argindex: int) -> Expr:
         z = self.args[0]
@@ -790,7 +853,10 @@ class CiNode(TrigonometricIntegral):
             if isinstance(point, NegativeInfinity):
                 result += I * pi
             return result
-        return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        # not SymPy's (PoleError): Ci(I*y) = Chi(y) + I*pi/2 on the imaginary axis
+        from sympy_extras.functions._asymptotic_rules import ci_on_imaginary_axis
+        found = ci_on_imaginary_axis(self._args[0], point, n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return None if values[0] == 0 else mpmath.mpc(mpmath.ci(values[0]))
@@ -828,6 +894,14 @@ class ShiNode(TrigonometricIntegral):
         from sympy_extras.functions.elementary.hyperbolic import sinh
         return sinh(z)
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The asymptotic series along the real axis, from those of ``Ei``
+        and ``E1`` (not SymPy's, which has none: the series at ``oo`` was the
+        function itself; :mod:`sympy_extras.functions._asymptotic_rules`)."""
+        from sympy_extras.functions._asymptotic_rules import hyperbolic_integral_at_infinity
+        found = hyperbolic_integral_at_infinity(True, self._args[0], args0[0], n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mpmath.mpc(mpmath.shi(values[0]))
 
@@ -864,6 +938,14 @@ class ChiNode(TrigonometricIntegral):
     def integrand(cls, z: Expr) -> Expr:
         from sympy_extras.functions.elementary.hyperbolic import cosh
         return cosh(z)
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The asymptotic series along the real axis, from those of ``Ei``
+        and ``E1`` (not SymPy's, which has none: the series at ``oo`` was the
+        function itself; :mod:`sympy_extras.functions._asymptotic_rules`)."""
+        from sympy_extras.functions._asymptotic_rules import hyperbolic_integral_at_infinity
+        found = hyperbolic_integral_at_infinity(False, self._args[0], args0[0], n, x)
+        return DefinedFunction._eval_aseries(self, n, args0, x, logx) if found is None else found
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return None if values[0] == 0 else mpmath.mpc(mpmath.chi(values[0]))
@@ -973,6 +1055,30 @@ def Li(z: ExprLike) -> Expr:
     """The offset logarithmic integral, evaluated (the class is
     :class:`OffsetLiNode`)."""
     return OffsetLiNode.apply(to_expr(z))
+
+
+#: the largest binary exponent of an argument of the Fresnel integrals
+#: which is evaluated (with twice as many bits more than the precision)
+_FRESNEL_EXPONENT_BITS = 2**15
+
+
+def _fresnel_value(f: Callable[[mpmath.mpc], mpmath.mpc], z: mpmath.mpc) -> Optional[mpmath.mpc]:
+    """``f(z)`` for mpmath's ``fresnels`` or ``fresnelc``. At a large
+    argument mpmath reduces ``pi*z**2/2`` at the working precision, and
+    the oscillating part had no right digit (``fresnels(10**20)`` at 30
+    digits, sympy/sympy#32168 EC8): the value is computed with ``2*k``
+    more bits for an argument near ``2**k`` and confirmed at twice the
+    precision; and the function has lost as many bits with respect to
+    its argument (its derivative is ``sin(pi*z**2/2)``), recorded for
+    :func:`~sympy_extras.core.evalf.evalf` to raise the precision of
+    the argument."""
+    size = int(mpmath.mag(z)) if z != 0 and mpmath.isfinite(z) else 0
+    if size <= 2:
+        return mpmath.mpc(f(z))
+    if size > _FRESNEL_EXPONENT_BITS:
+        return None
+    record_lost_bits(2*size + 2)
+    return confirmed(lambda: f(z), 2*size)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:FresnelIntegral
@@ -1092,7 +1198,7 @@ class FresnelS(FresnelIntegral):
         return cos(z)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.fresnels(values[0]))
+        return _fresnel_value(mpmath.fresnels, values[0])
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:fresnelc
@@ -1121,7 +1227,7 @@ class FresnelC(FresnelIntegral):
         return sin(z)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.fresnelc(values[0]))
+        return _fresnel_value(mpmath.fresnelc, values[0])
 
 
 def fresnels(z: ExprLike) -> Expr:
@@ -1192,9 +1298,9 @@ class Erf2(DefinedFunction):
         # the difference loses are recorded as a sum's, for evalf to raise
         # the working precision (of the arguments too)
         if mpmath.re(x) >= 0 and mpmath.re(y) >= 0:
-            first, second = mpmath.erfc(x), mpmath.erfc(y)
+            first, second = complementary_error(x), complementary_error(y)
         elif mpmath.re(x) <= 0 and mpmath.re(y) <= 0:
-            first, second = mpmath.erfc(-y), mpmath.erfc(-x)
+            first, second = complementary_error(-y), complementary_error(-x)
         else:
             first, second = mpmath.erf(y), mpmath.erf(x)
         difference = mpmath.mpc(first - second)

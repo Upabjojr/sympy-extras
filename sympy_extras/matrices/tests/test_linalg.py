@@ -109,14 +109,11 @@ def test_pivots_are_certified() -> None:
     product = _sympy_matrix(rotation)*_sympy_matrix(inverted)
     assert all(sympy.simplify(product[i, j] - (1 if i == j else 0)) == 0 for i in range(2) for j in range(2))
     assert rank(rotation) == 2
-    # the second pivot is sin(t)**2 + cos(t)**2 - 1: zero, though not as a polynomial
+    # the second pivot is sin(t)**2 + cos(t)**2 - 1: zero, though not as a polynomial (these operations raised
+    # NotImplementedError; test_pivot_proved_zero_by_a_relation)
     hidden = ExprMatrix.from_rows([[sin(t)**2 + cos(t)**2, 1], [1, 1]])
     assert det(hidden) == sin(t)**2 + cos(t)**2 - 1
-    for operation in (rank, rref, nullspace, inverse):
-        with pytest.raises(NotImplementedError):
-            operation(hidden)
-    with pytest.raises(NotImplementedError):
-        linear_solve(hidden, ExprMatrix.column([1, 2]))
+    assert rank(hidden) == 1
 
 
 def test_larger_determinant() -> None:
@@ -442,7 +439,61 @@ def test_singular_matrix_with_cube_roots() -> None:
 
 def test_pivot_zero_by_a_relation_is_named() -> None:
     # the message printed the pivot as 0 ("the pivot 0 is not proved nonzero"): it names the pivot in the kernels
+    # (it is raised when the elimination over the field of the structure theorem does not decide either)
+    from sympy_extras.core import Add, Mul
     from sympy_extras.core.power import pow
+    from sympy_extras.matrices.linalg import _pivot_message
     r, r2 = pow(Integer(-2), Rational(1, 3)), pow(Integer(-2), Rational(2, 3))
-    with pytest.raises(NotImplementedError, match='zero by a relation between the kernels'):
-        rank(ExprMatrix.from_rows([[1, r], [r2, -2]]))
+    assert 'is zero by a relation between the kernels' in _pivot_message(Add(Integer(-2), Mul(Integer(-1), r, r2)),
+                                                                         Integer(0))
+    # the matrix of that pivot: rank 1, as (-2)**(1/3)*(-2)**(2/3) = -2 (it raised NotImplementedError)
+    R = ExprMatrix.from_rows([[1, r], [r2, -2]])
+    assert rank(R) == 1 and rref(R) == (ExprMatrix.from_rows([[1, r], [0, 0]]), (0,))
+
+
+def test_pivot_proved_zero_by_a_relation() -> None:
+    # sympy/sympy#32190 MS8: [[1, 1], [1, sin(t)**2 + cos(t)**2]] is [[1, 1], [1, 1]], and SymPy's inv(method='ADJ')
+    # divided the adjugate by the determinant sin(t)**2 + cos(t)**2 - 1. Here the second pivot of the elimination
+    # over ZZ[sin(t), cos(t)], that determinant, is proved zero by the structure theorem, and rank, rref, nullspace,
+    # inverse and linear_solve raised NotImplementedError. The pivots are now found over the field of an elementary
+    # tower, where the relation holds
+    from sympy_extras.simplify.structure import is_zero
+    c = sin(t)**2 + cos(t)**2
+    C = ExprMatrix.from_rows([[1, 1], [1, c]])
+    assert rank(C) == 1 and C.rank() == 1
+    assert rref(C) == (ExprMatrix.from_rows([[1, 1], [0, 0]]), (0,))
+    (v,) = nullspace(C)
+    assert v == ExprMatrix.column([-1, 1]) and all(is_zero(e) for e in (C*v).entries)
+    with pytest.raises(ValueError, match='singular'):
+        inverse(C)
+    with pytest.raises(ValueError):
+        C.inv()
+    assert linear_solve(C, ExprMatrix.column([1, 2])) is None
+    solution = linear_solve(C, ExprMatrix.column([3, 3]))
+    assert solution is not None and solution.particular == ExprMatrix.column([3, 0])
+    assert list(solution.nullspace) == [ExprMatrix.column([-1, 1])]
+    # the pseudoinverse of the matrix of ones, 1/4 everywhere (Moore-Penrose: A A^+ A = A)
+    assert pseudoinverse(C) == ExprMatrix(2, 2, [Rational(1, 4)]*4)
+    # sympy/sympy#32190 MS12: the pseudoinverse of a vector which is zero by a relation is zero; SymPy divided by
+    # 2*s (1e128 at t = 1); here it raised NotImplementedError
+    s = c - 1
+    assert pseudoinverse(ExprMatrix.from_rows([[s, s]])) == ExprMatrix.zeros(2, 1)
+    assert ExprMatrix.column([s, s]).pinv() == ExprMatrix.zeros(1, 2)
+    assert rank(ExprMatrix.from_rows([[s, s]])) == 0 and rref(ExprMatrix.from_rows([[s, s]]))[1] == ()
+    # an invertible matrix whose first pivot is zero by the relation: the inverse is [[-1, 1], [1, 0]]
+    H = ExprMatrix.from_rows([[s, 1], [1, 1], [0, 1]])
+    assert rank(H) == 2
+    found = linear_solve(H, ExprMatrix.column([1, 2, 1]))
+    assert found is not None and found.is_unique and found.particular == ExprMatrix.column([1, 1])
+    # rank 2 with a column of pivots skipped: rows [1, 2, 3] and [c, 2, 4] = [1, 2, 4]; the entry 2 of the echelon
+    # form, 2/(4 - 3*c) as a quotient, is proved rational
+    M = ExprMatrix.from_rows([[1, 2, 3], [c, 2, 4], [0, 0, 1]])
+    assert rank(M) == 2
+    assert rref(M) == (ExprMatrix.from_rows([[1, 2, 0], [0, 0, 1], [0, 0, 0]]), (0, 2))
+    assert nullspace(M) == [ExprMatrix.column([-2, 1, 0])]
+    assert linear_solve(M, ExprMatrix.column([1, 2, 0])) is None
+    # a singular matrix with a symbolic null vector: (-cos(t)/sin(t), 1)
+    T = ExprMatrix.from_rows([[sin(t), cos(t)], [-cos(t), sin(t) - 1/sin(t)]])
+    assert rank(T) == 1
+    (w,) = nullspace(T)
+    assert all(is_zero(e) for e in (T*w).entries) and w[1, 0] == 1

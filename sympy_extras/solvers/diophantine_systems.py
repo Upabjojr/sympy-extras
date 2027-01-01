@@ -43,8 +43,9 @@ integer solution (the reason is given with each step):
   there is no solution and has an equation in the last unknown alone when
   the solutions are finitely many over the complex numbers;
 * an equation which :func:`~sympy_extras.solvers.diophantine.diophantine`
-  solves completely (every type but the general Pythagorean one, whose
-  family covers the solutions only up to a rational factor): each family
+  solves completely (the quadratics in three or more unknowns, the general
+  Pythagorean equation included, by
+  :mod:`~sympy_extras.solvers.diophantine_quadratic`): each family
   of its solutions is substituted in the other equations and
   inequalities, which are then solved for its parameters. A family which
   is not polynomial in its parameters (the powers of a unit of a Pell
@@ -556,12 +557,15 @@ def _hermite_solution(A: list[list[int]], b: Sequence[Expr], parameters: Sequenc
 def _diophantine_families(e: Expr, unknowns: Sequence[Symbol], taken: set[str]) -> Optional[list[IntegerFamily]]:
     """All the integer solutions of ``e = 0`` by the solvers of
     :mod:`~sympy_extras.solvers.diophantine`, for each factor; ``None``
-    when a factor is of a type whose solver is not complete (the general
-    Pythagorean equation) or has no solver."""
+    when a factor has no solver whose answer is complete. The quadratics in
+    three or more unknowns, the general Pythagorean equation included, are
+    solved completely by :mod:`~sympy_extras.solvers.diophantine_quadratic`
+    (or refused with ``NotImplementedError``)."""
     from sympy_extras.solvers import diophantine as dio
+    from sympy_extras.solvers.diophantine_quadratic import handles_quadratic
     complete = {dio.LINEAR, dio.UNIVARIATE, dio.BINARY_QUADRATIC, dio.HOMOGENEOUS_TERNARY_QUADRATIC,
                 dio.HOMOGENEOUS_TERNARY_QUADRATIC_NORMAL, dio.GENERAL_SUM_OF_SQUARES,
-                dio.GENERAL_SUM_OF_EVEN_POWERS, dio.CUBIC_THUE, dio.BINARY_FORM}
+                dio.GENERAL_SUM_OF_EVEN_POWERS, dio.CUBIC_THUE, dio.BINARY_FORM, dio.GENERAL_PYTHAGOREAN}
     try:
         whole = dio.DiophantineEquation(e, unknowns)
     except (TypeError, ValueError):
@@ -581,7 +585,7 @@ def _diophantine_families(e: Expr, unknowns: Sequence[Symbol], taken: set[str]) 
             equation = dio.DiophantineEquation(f, own)
         except (TypeError, ValueError):
             return None
-        if equation.kind not in complete:
+        if equation.kind not in complete and not handles_quadratic(equation):
             return None
         name = 't'
         while name in names:
@@ -1193,7 +1197,37 @@ def _as_symbol(b: Basic) -> Symbol:
     return b
 
 
+def _parameter_values(family: IntegerFamily, point: tuple[Expr, ...]) -> Optional[tuple[int, ...]]:
+    """Values of the parameters of a family at which it is the point:
+    for one parameter the integer roots of a coordinate minus its value,
+    for several the zero values and a small box; ``None`` when none is
+    found (which proves nothing)."""
+    k = len(family.parameters)
+    lowest = [0 if p.is_nonnegative is True else -2 for p in family.parameters]
+    trials: list[tuple[int, ...]] = []
+    if k == 1:
+        t = family.parameters[0]
+        for value, target in zip(family.values, point):
+            difference = expand(add(value, mul(Integer(-1), target)))
+            if difference.has(t):
+                try:
+                    trials = [(r,) for r in _integer_roots(difference, t) if r >= lowest[0]]
+                except BasePolynomialError:
+                    return None
+                break
+    else:
+        trials = [tuple(v) for v in product(*[range(lo, 3) for lo in lowest])]
+    for values in trials:
+        if family.at(values) == point:
+            return values
+    return None
+
+
 def _deduplicated(families: Sequence[IntegerFamily]) -> list[IntegerFamily]:
+    """The families without repetitions, the points first (sorted); a
+    point which lies on an exact family with parameters is dropped (every
+    solution in one family where possible: ``(0, 0, 0)`` beside ``(t, t,
+    t)``)."""
     seen: set[IntegerFamily] = set()
     points: list[IntegerFamily] = []
     others: list[IntegerFamily] = []
@@ -1202,6 +1236,8 @@ def _deduplicated(families: Sequence[IntegerFamily]) -> list[IntegerFamily]:
             continue
         seen.add(f)
         (points if f.is_point and f.exact else others).append(f)
+    covering = [f for f in others if f.exact and f.parameters]
+    points = [f for f in points if not any(_parameter_values(g, f.values) is not None for g in covering)]
     points.sort(key=lambda f: [default_sort_key(v) for v in f.values])
     return points + others
 

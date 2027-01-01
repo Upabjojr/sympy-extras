@@ -232,7 +232,11 @@ def weak_normalizer(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
     This is ``WeakNormalizer`` from Section 6.1 of Bronstein's book.
     """
     z = z or unique_dummy('z')
-    a, d = _in_t(a, DE), _in_t(d, DE)
+    # the residues and the square-free part below are those of f in lowest
+    # terms: a common factor of a and d (cancel_exp builds b + m*Dt/t
+    # without cancelling) would add spurious normal factors to d
+    # (sympy/sympy#32193 RD2)
+    a, d = _in_t(a, DE).cancel(_in_t(d, DE), include=True)
     dn, ds = splitfactor(d, DE)
 
     # Compute d1, where dn == d1*d2**2*...*dn**n is a square-free
@@ -287,7 +291,11 @@ def normal_denom(fa: TowerPoly, fd: TowerPoly, ga: TowerPoly, gd: TowerPoly, DE:
 
     This is ``RdeNormalDenominator`` from Section 6.1 of Bronstein's book.
     """
-    fa, fd, ga, gd = _in_t(fa, DE), _in_t(fd, DE), _in_t(ga, DE), _in_t(gd, DE)
+    # dn and en are the normal parts of the denominators of f and g in
+    # lowest terms: a common factor of fd and fa makes gcd(dn, en) too large
+    # and the bound h too small (sympy/sympy#32193 RD2)
+    fa, fd = _in_t(fa, DE).cancel(_in_t(fd, DE), include=True)
+    ga, gd = _in_t(ga, DE).cancel(_in_t(gd, DE), include=True)
     dn, ds = splitfactor(fd, DE)
     en, es = splitfactor(gd, DE)
 
@@ -714,12 +722,18 @@ def no_cancel_b_small(b: TowerPoly, c: TowerPoly, n: Degree, DE: DifferentialExt
     q = TowerPoly.zero(DE.t)
 
     while not c.is_zero:
+        # A term p*t**j of q with j > 0 contributes the leading term
+        # j*lc(Dt)*p*t**(j + deg(Dt) - 1) to Dq + b*q, of degree at least
+        # deg(Dt); so deg(c) < deg(Dt) - 1 means that the rest of q lies in
+        # k (m == 0), not that there is no solution, which Bronstein's
+        # m == deg(c) - deg(Dt) + 1 < 0 would say for n > 0
+        # (sympy/sympy#32193 RD6: Dq + q == 1 with Dt == t**2 + 1)
         if n == 0:
             m = 0
         else:
-            m = c.degree(DE.t) - DE.d.degree(DE.t) + 1
+            m = max(0, c.degree(DE.t) - DE.d.degree(DE.t) + 1)
 
-        if not 0 <= m <= n:  # n < 0 or m < 0 or m > n
+        if not 0 <= m <= n:  # n < 0 or m > n
             raise NonElementaryIntegralException("m is not between 0 and n "
                 "in no_cancel_b_small().")
 

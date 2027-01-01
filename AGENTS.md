@@ -374,6 +374,9 @@ sympy_extras/
                              isolated_value_cases, sign_cases: meijerint_definite over (0, B) by the incomplete Mellin
                              transform of one G-function, finite ranges and half lines split at the points, the changes of
                              variable u = (x - x0)**2 + d, 1/(x - x1), exp(-k*x), the cases of the parameters (native)
+        meijer_sheets.py     sheet_condition, sector, cut_arguments: the condition on the parameters under which the
+                             hyperexpanded value of a G-function integral is on the sheet of the G-function (the sector of
+                             its cuts, checked at samples of complex parameters) (native)
         meijer_series.py     meijerint_series, zeta_mellin_transform, exponential_series, series_sum, lerch_sum,
                              dirichlet_beta_value: integrals over (0, oo) of a factor expanded as a series of exponentials
                              (1/cosh, 1/(exp(x) + 1), log(1 - exp(-x)), ...), term by term by meijerint, summed into zeta,
@@ -385,8 +388,9 @@ sympy_extras/
                              and products integrated by parts for meijerint_indefinite (native)
         meijer_transforms.py laplace_inversion_rules, inverse_mellin_transform, hankel_transform, sine_transform,
                              cosine_transform (and their inverses): the rules of the inverse Laplace transform which
-                             meijerint_inversion tries when the rewriting fails (powers, shifts, completed squares,
-                             partial fractions, gamma quotients as Mellin transforms over (0, 1), the derivative rule),
+                             meijerint_inversion tries around the rewriting (coefficients proved zero, (s**m)**r,
+                             powers, shifts, completed squares, partial fractions, shifted radicands, gamma
+                             quotients as Mellin transforms over (0, 1), the derivative rule),
                              the inverse Mellin transform over a strip as residues on both sides, the Hankel, sine and
                              cosine transforms by meijerint_definite (native)
         foxh.py              foxh_integrate, integrate_product, integrate_single, mellin_transform_foxh, ScaledH: integrals
@@ -767,8 +771,19 @@ sympy_extras/
                              nonlinear ODEs of order >= 2 reduced by their form (y missing, exact and integrating
                              factors, autonomous, inversion, scaling), tried by solve_ode before the point symmetries
                              (native; the native indefinite integration and solve_equation)
-        pde.py               pde_symmetries, similarity_reduction, pdsolve_lie, check_pde_solution: similarity
-                             reductions of PDEs (native; the classical hints of dsolve.py; the native solve_equation)
+        pde.py               pdsolve (the front end: characteristics, constant coefficients, second order, separation,
+                             similarity), pde_symmetries, similarity_reduction, pdsolve_lie, check_pde_solution:
+                             similarity reductions of PDEs (native; the classical hints of dsolve.py; the native
+                             solve_equation)
+        pde_common.py        the steps the PDE solvers share: jets for u and its derivatives, the arbitrary functions
+                             (native)
+        pde_first_order.py   first order linear and quasilinear PDEs by the method of characteristics, Cauchy data
+                             (native)
+        pde_constant.py      linear PDEs with constant coefficients: exponential solutions, factored operators,
+                             particular solutions (native)
+        pde_second_order.py  second order PDEs in two variables: classification, canonical forms, d'Alembert,
+                             general solutions (native)
+        pde_separation.py    separation of variables, multiplicative and additive (native)
         pde_sympy.py         the SymPy face of pde
         first_order.py       riccati_ode, chini_ode, abel_ode, lagrange_ode, dsolve_first_order: Riccati, Chini, Abel
                              and d'Alembert–Lagrange equations (native; the native indefinite integration; the
@@ -845,7 +860,8 @@ sympy_extras/
       markov.py              MarkovChain: classes, periods, stationary distributions, absorption, hitting times, limits (exact)
       svd.py                 singular_values, exact compact svd of rational matrices
       svd_numberfield.py     real_embeddings, real_field_svd: the exact svd over a real algebraic number field QQ(alpha), at each real root (the cases of svd at irrational values of a symbol)
-      functions.py           component matrices, matrix_exp, matrix_power, matrix_function
+      functions.py           component matrices, matrix_exp, matrix_power, matrix_function, float_guard_digits (the guard digits of the
+                             closed forms in a parameter for a matrix of floats)
     vector/                  orthogonal.py: OrthogonalCoordinates (gradient, divergence, curl, laplacian), cartesian, cylindrical, spherical
     printing/                printers of the native objects (no SymPy): the typed framework, the LaTeX printer and the
                              pretty printer; exports latex, pretty, pprint, init_printing; see docs/printing.md
@@ -889,7 +905,10 @@ sympy_extras/
                              sequence (sequences.py); SeriesBase (series_class.py) (native, ported from SymPy);
                              approximants.py: pade, rational_interpolate, series_reversion (Euclid, Lagrange inversion);
                              fouriercoefficients.py: fourier_coefficients, fourier_partial_sum (piecewise polynomials by repeated
-                             integration by parts, symbolic index)
+                             integration by parts, symbolic index); eulermaclaurin.py: sum_expansion, product_expansion
+                             (the Euler-Maclaurin formula with its constant); singularityanalysis.py: coefficient_asymptotic
+                             (Flajolet-Odlyzko transfer at the dominant singularities); discreteasymptotic.py:
+                             discrete_asymptotic (expansions of sequences as n -> oo)
     sets/                    Interval, FiniteSet, Union, Intersection, Complement, Reals, Contains, ProductSet, PointSet (finite sets of tuples),
                              SetOfSets (finite sets of sets; Contains and Set.contains take a set as the element);
                              Naturals, Naturals0, Integers, Rationals, Complexes, ImageSet (fancysets.py); ConditionSet (conditionset.py);

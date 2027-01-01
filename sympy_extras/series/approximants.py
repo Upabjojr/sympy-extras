@@ -25,6 +25,13 @@ $r/t$ with $\deg r \le k$, $\deg t \le N - 1 - k$ through $N$ points
 root $x_i$ that point is *unattainable* and there is no interpolant with
 these degrees.
 
+**Continued fractions.** The corresponding fraction of a power series,
+$c_0 + a_1 x^{k_1}/(1 + a_2 x^{k_2}/(1 + \dots))$, is computed by
+Viskovatov's algorithm [4]_ (its convergents are Padé approximants on
+the staircase of the table; for a Stieltjes series it is the
+S-fraction), and Thiele's interpolating continued fraction through
+points by inverse differences [5]_.
+
 **Reversion.** For $f(x) = y_0 + a_1 (x - x_0) + \dots$ with $a_1 \ne 0$
 the inverse function has the expansion $x = x_0 + \sum_k b_k (y -
 y_0)^k$ with, by Lagrange's inversion formula [3]_,
@@ -70,6 +77,13 @@ References
        Euclidean algorithm).
 .. [3] P. Henrici, *Applied and Computational Complex Analysis*, vol. 1,
        Wiley, 1974, Section 1.9 (the Lagrange-Bürmann formula).
+.. [4] A. Cuyt, V. B. Petersen, B. Verdonk, H. Waadeland, W. B. Jones,
+       *Handbook of Continued Fractions for Special Functions*, Springer,
+       2008, Sections 6.1 and 6.3 (C-fractions and S-fractions,
+       Viskovatov's algorithm, correspondence).
+.. [5] G. A. Baker, P. Graves-Morris, *Padé Approximants*, 2nd ed.,
+       Cambridge University Press, 1996, Section 7.1 (Thiele's
+       interpolating continued fraction, inverse differences).
 """
 from __future__ import annotations
 
@@ -89,7 +103,7 @@ from sympy_extras.polys import densearith, euclidtools
 from sympy_extras.polys.densetools import dup_eval
 
 __all__ = ['taylor_coefficients', 'pade', 'pade_from_coefficients', 'rational_interpolate', 'series_reversion',
-           'revert_coefficients']
+           'revert_coefficients', 'corresponding_fraction', 'corresponding_fraction_coefficients', 'thiele_interpolate']
 
 T = TypeVar('T')
 
@@ -105,6 +119,12 @@ class _Approximation:
         raise NotImplementedError
 
     def revert(self, coefficients: Sequence[Expr]) -> list[Expr]:
+        raise NotImplementedError
+
+    def fraction(self, coefficients: Sequence[Expr]) -> tuple[Expr, list[tuple[Expr, int]]]:
+        raise NotImplementedError
+
+    def thiele(self, nodes: Sequence[Expr], values: Sequence[Expr]) -> Optional[list[Expr]]:
         raise NotImplementedError
 
 
@@ -233,6 +253,65 @@ class _Worker(_Approximation, Generic[T]):
             if k + 1 < n:
                 power = product(power, phi)
         return result
+
+
+    def fraction(self, coefficients: Sequence[Expr]) -> tuple[Expr, list[tuple[Expr, int]]]:
+        """Viskovatov's algorithm: ``c0`` and the pairs ``(a_i, k_i)`` of
+        ``c0 + a1 x**k1/(1 + a2 x**k2/(1 + ...))``, as far as the
+        coefficients determine them."""
+        K = self.field.domain
+        series = [self.field.element(c) for c in coefficients]
+        if not series:
+            return Integer(0), []
+        c0 = self.field.expr(series[0])
+        rest = [K.zero] + series[1:]
+        pairs: list[tuple[Expr, int]] = []
+        while True:
+            k = next((i for i, c in enumerate(rest) if i > 0 and not K.is_zero(c)), None)
+            if k is None:
+                break
+            a = self._nonzero([rest[k]])[0]
+            inverse_a = K.invert(a)
+            # t = rest/(a x**k): a series with t[0] = 1, known to len(rest) - k terms
+            t = [K.mul(c, inverse_a) for c in rest[k:]]
+            pairs.append((self.field.expr(a), k))
+            length = len(t)
+            if length <= 1:
+                break
+            # h = 1/t modulo x**length, h[0] = 1
+            h: list[T] = [K.one]
+            for i in range(1, length):
+                total = K.zero
+                for j in range(1, i + 1):
+                    total = K.sub(total, K.mul(t[j], h[i - j]))
+                h.append(total)
+            rest = [K.zero] + h[1:]
+        return c0, pairs
+
+    def thiele(self, nodes: Sequence[Expr], values: Sequence[Expr]) -> Optional[list[Expr]]:
+        """The inverse differences ``b_k = phi_k(x_k)`` of Thiele's
+        continued fraction, fewer when ``phi_k`` is constant on the points
+        left (the fraction ends there), ``None`` when one is infinite (a
+        zero difference among nonzero ones)."""
+        K = self.field.domain
+        points = [self.field.element(e) for e in nodes]
+        if len(set(points)) != len(points):
+            raise ValueError('the points of interpolation are not distinct')
+        phi = [self.field.element(e) for e in values]
+        out: list[Expr] = []
+        for k in range(len(points)):
+            out.append(self.field.expr(phi[k]))
+            differences = [K.sub(phi[i], phi[k]) for i in range(k + 1, len(points))]
+            if all(K.is_zero(d) for d in differences):
+                # phi_k is constant on the points left: the fraction ends here and goes through all of them
+                return out
+            if any(K.is_zero(d) for d in differences):
+                return None
+            following: list[T] = list(phi)
+            for i, difference in zip(range(k + 1, len(points)), differences):
+                following[i] = K.quo(K.sub(points[i], points[k]), difference)
+            phi = following
+        return out
 
 
 def _approximation(coefficients: Sequence[Expr]) -> _Approximation:
@@ -385,3 +464,103 @@ def series_reversion(f: ExprLike, x: Symbol, y: Expr, n: int = 6, x0: ExprLike =
         return point
     reverted = _approximation(coefficients).revert(coefficients)
     return add(point, _polynomial(reverted, y - coefficients[0]))
+
+
+def _nested(c0: Expr, parts: Sequence[tuple[Expr, Expr]]) -> Expr:
+    """``c0 + n1/(1 + n2/(1 + ...))`` for the partial numerators ``n_i``
+    (with ``1`` the partial denominators), or ``c0 + n1/(d1 + n2/(d2 +
+    ...))`` with the pairs ``(n_i, d_i)``, built from the inside."""
+    tail: Optional[Expr] = None
+    for numerator, denominator in reversed(parts):
+        tail = numerator/(denominator if tail is None else add(denominator, tail))
+    return c0 if tail is None else add(c0, tail)
+
+
+def corresponding_fraction_coefficients(coefficients: Sequence[ExprLike]) -> tuple[Expr, list[tuple[Expr, int]]]:
+    """The corresponding (C-)fraction of the power series with the given
+    coefficients (of ``x**0``, ``x**1``, ...): ``(c0, [(a_1, k_1), (a_2,
+    k_2), ...])`` with
+
+    .. math:: f(x) = c_0 + \\cfrac{a_1 x^{k_1}}{1 + \\cfrac{a_2 x^{k_2}}{1 + \\dotsb}},
+
+    the ``a_i`` nonzero, as far as the coefficients determine it (each
+    step uses ``k_i`` of them), by Viskovatov's algorithm [4]_: ``f - c0 =
+    a1 x**k1/h1`` with ``h1(0) = 1``, then the same for ``h1 - 1``. A
+    series which is a rational function has a finite fraction. For a
+    *normal* series all ``k_i`` are 1 (for a Stieltjes series, ``sum
+    (-1)**k mu_k x**k`` with the moments of a positive measure, the
+    ``a_i`` are positive: the S-fraction) and the convergents are the
+    Padé approximants ``[0/0], [1/0], [1/1], [2/1], [2/2], ...``.
+
+    >>> from sympy_extras.core import Rational
+    >>> from sympy_extras.series.approximants import corresponding_fraction_coefficients
+    >>> corresponding_fraction_coefficients([1, 1, Rational(1, 2), Rational(1, 6), Rational(1, 24)])     # exp
+    (1, [(1, 1), (-1/2, 1), (1/6, 1), (-1/6, 1)])
+    >>> corresponding_fraction_coefficients([1, 0, Rational(-1, 2), 0, Rational(1, 24), 0, Rational(-1, 720)])   # cos
+    (1, [(-1/2, 2), (1/12, 2), (-1/20, 2)])
+    """
+    known = [to_expr(c) for c in coefficients]
+    return _approximation(known).fraction(known)
+
+
+def corresponding_fraction(f: ExprLike, x: Symbol, n: int, x0: ExprLike = 0) -> Expr:
+    """The corresponding fraction of ``f`` at ``x0`` from the first ``n``
+    coefficients of its Taylor series (see
+    :func:`corresponding_fraction_coefficients`), as a nested expression
+    in ``x - x0``: its value agrees with ``f`` to the order its terms use,
+    and its convergents are Padé approximants on the staircase of the
+    table.
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import exp, log, tan
+    >>> from sympy_extras.series.approximants import corresponding_fraction
+    >>> x = Symbol('x')
+    >>> corresponding_fraction(exp(x), x, 4)
+    x/(-x/(2*(x/6 + 1)) + 1) + 1
+    >>> corresponding_fraction(tan(x), x, 8)                     # Lambert's fraction
+    x/(-x**2/(3*(-x**2/(15*(1 - x**2/35)) + 1)) + 1)
+    >>> corresponding_fraction(log(1 + x), x, 4)
+    x/(x/(2*(x/6 + 1)) + 1)
+    """
+    if n <= 0:
+        return Integer(0)
+    point = to_expr(x0)
+    coefficients = taylor_coefficients(f, x, n, point)
+    c0, pairs = _approximation(coefficients).fraction(coefficients)
+    h = x - point
+    return _nested(c0, [(a*h**k, Integer(1)) for a, k in pairs])
+
+
+def thiele_interpolate(points: Sequence[tuple[ExprLike, ExprLike]], x: Expr) -> Optional[Expr]:
+    """Thiele's interpolating continued fraction through the points
+    ``(x_i, y_i)``,
+
+    .. math:: R(x) = b_0 + \\cfrac{x - x_0}{b_1 + \\cfrac{x - x_1}{b_2 + \\dotsb + \\cfrac{x - x_{N-2}}{b_{N-1}}}},
+
+    with the inverse differences ``b_k = phi_k(x_k)``, ``phi_0 = y`` and
+    ``phi_k(x_i) = (x_i - x_(k-1))/(phi_(k-1)(x_i) - phi_(k-1)(x_(k-1)))``
+    [5]_. ``R`` is the rational function through the points with
+    numerator and denominator of degrees ``ceil((N - 1)/2)`` and ``floor((N
+    - 1)/2)`` at most (that of :func:`rational_interpolate` with these
+    degrees, written as a fraction; shorter when an inverse difference is
+    the same at all the points left: the fraction ends there); ``None``
+    when an inverse difference is infinite at some of the points (the points
+    in another order, or :func:`rational_interpolate`, may still give
+    it).
+
+    >>> from sympy_extras.core import Rational, Symbol
+    >>> from sympy_extras.series.approximants import thiele_interpolate
+    >>> x = Symbol('x')
+    >>> thiele_interpolate([(0, 0), (1, Rational(1, 2)), (2, Rational(2, 3))], x)
+    x/(x + 1)
+    >>> thiele_interpolate([(1, 1), (2, 2), (3, 1)], x) is None
+    True
+    """
+    nodes = [to_expr(p) for p, _ in points]
+    values = [to_expr(v) for _, v in points]
+    if not nodes:
+        raise ValueError('no points of interpolation')
+    found = _approximation(nodes + values).thiele(nodes, values)
+    if found is None:
+        return None
+    return _nested(found[0], [(x - node, b) for node, b in zip(nodes, found[1:])])

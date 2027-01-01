@@ -539,6 +539,17 @@ def ratint(f: Union[Expr, tuple[Expr, Expr]], x: Symbol, symbol: Union[str, Symb
     every atom of ``f`` but ``x`` is real), a ``RootSum`` in a dummy named
     ``symbol`` elsewhere.
 
+    With ``real``, the conjugate of a root which prints differently from
+    ``conjugate()`` of it (the radicals of the roots of a quartic) is found
+    by the values of the roots where the argument of the logarithm has
+    degree two or more in ``x`` (that of a linear one does not meet the cut
+    on the real line), and the pair is written with arctangents;
+    a pair whose real and imaginary parts have no form without ``I`` (a
+    quartic whose resolvent cubic is a casus irreducibilis) stays written
+    with complex logarithms, which may jump on the real line where ``f``
+    is continuous (see "Conjugate roots in the logarithms of rational
+    integrals" in ``docs/conventions.md``).
+
     Examples
     ========
 
@@ -869,9 +880,12 @@ def _generic_roots(q: Expr, t: Symbol, radicals: bool) -> Optional[dict[Expr, in
 
 
 # PORTED FROM SYMPY: sympy/integrals/rationaltools.py:_roots_real_complex
-def _roots_real_complex(q: Expr, t: Symbol) -> Optional[tuple[dict[Expr, int], dict[tuple[Expr, Expr], int]]]:
+def _roots_real_complex(q: Expr, t: Symbol, by_value: bool = False
+                        ) -> Optional[tuple[dict[Expr, int], dict[tuple[Expr, Expr], int]]]:
     """The roots of ``q`` separated into real ones and pairs ``(re, im)``
-    of conjugate complex ones; ``None`` when not all are found."""
+    of conjugate complex ones; ``None`` when not all are found. The pairs
+    are those which ``conjugate()`` finds, and with ``by_value`` those
+    which the values of the roots find (:func:`_paired_by_value`)."""
     from sympy_extras.core.sorting import ordered
     rs = _roots_of(q, t)
     if rs is None:
@@ -879,6 +893,7 @@ def _roots_real_complex(q: Expr, t: Symbol) -> Optional[tuple[dict[Expr, int], d
     reals: dict[Expr, int] = {}
     complexes: dict[tuple[Expr, Expr], int] = {}
     remaining = list(rs)
+    unpaired: list[Expr] = []
     while remaining:
         r = remaining.pop()
         r_c = r.conjugate()
@@ -892,9 +907,97 @@ def _roots_real_complex(q: Expr, t: Symbol) -> Optional[tuple[dict[Expr, int], d
                 raise TypeError('an expression is expected')
             complexes[(r_re, first)] = rs[r]
         else:
-            # without its conjugate the root is taken as real
-            reals[r] = rs[r]
+            unpaired.append(r)
+    paired_reals, pairs = _paired_by_value(unpaired) if by_value else (unpaired, [])
+    for r in paired_reals:
+        # without its conjugate the root is taken as real
+        reals[r] = rs[r]
+    for r, r_c, (r_re, r_im) in pairs:
+        if rs[r_c] != rs[r]:
+            raise ValueError('conjugate roots of different multiplicities')
+        first = ordered([r_im, mul(Integer(-1), r_im)])[0]
+        if not isinstance(first, Expr):
+            raise TypeError('an expression is expected')
+        complexes[(r_re, first)] = rs[r]
     return reals, complexes
+
+
+#: the digits of the values of the roots which pair the conjugates
+_PAIRING_DIGITS: Final[int] = 30
+
+
+def _paired_by_value(roots: list[Expr]) -> tuple[list[Expr], list[tuple[Expr, Expr, tuple[Expr, Expr]]]]:
+    """The roots ``roots`` of a polynomial with real coefficients whose
+    conjugates are not found among them syntactically, split into those
+    taken as real and the pairs ``(r, conjugate of r, (re(r), im(r)))``
+    found by their values.
+
+    The conjugate of a root of a real polynomial is a root, printed
+    differently where it is written with radicals (the conjugate of
+    ``sqrt(5)/10 - sqrt(-1/20 - sqrt(5)/50)``, a root of ``125*t**4 + 5*t +
+    1``, is ``sqrt(5)/10 + sqrt(-1/20 - sqrt(5)/50)``, which
+    ``conjugate()`` leaves as ``sqrt(5)/10 - conjugate(sqrt(-1/20 -
+    sqrt(5)/50))``): it is the root nearest to the conjugate of the value,
+    all of them numbers and distinct. A root taken as real without its
+    conjugate gave a complex logarithm whose antiderivative jumped on the
+    real line where its argument has degree two or more in ``x``
+    (sympy/sympy#32193 RT1). A pair is formed when the values are
+    reliable (:func:`~sympy_extras._numeric.reliable_complex`) and well
+    apart, and the real and imaginary parts of the root are written
+    without ``I`` and have the values of the parts of the root; other
+    roots stay as they were, taken as real (their logarithms may jump: the
+    parts of a root of a quartic whose resolvent cubic is a casus
+    irreducibilis are written with complex cube roots, and Rioboo's
+    conversion over such coefficients does not end in reasonable time).
+    """
+    from sympy_extras._numeric import reliable_complex
+    if len(roots) < 2 or any(r.free_symbols for r in roots):
+        return list(roots), []
+    values: list[Optional[complex]] = [reliable_complex(r, _PAIRING_DIGITS) for r in roots]
+    known = [z for z in values if z is not None]
+    scale = max([1.0] + [abs(z) for z in known])
+    # the values are good to about 15 digits (Python floats) and the
+    # roots are distinct: a conjugate is within the tolerance of exactly
+    # one root, every other root well outside it
+    tolerance = 1e-12*scale
+    for i, zi in enumerate(known):
+        if any(abs(zi - zj) <= 1e3*tolerance for zj in known[i + 1:]):
+            return list(roots), []
+    reals: list[Expr] = []
+    pairs: list[tuple[Expr, Expr, tuple[Expr, Expr]]] = []
+    done: set[int] = set()
+    for i, (r, z) in enumerate(zip(roots, values)):
+        if i in done:
+            continue
+        done.add(i)
+        if z is None or z.imag == 0:
+            reals.append(r)
+            continue
+        near = [j for j, w in enumerate(values)
+                if j not in done and w is not None and abs(w - z.conjugate()) <= tolerance]
+        parts = _real_imaginary_parts(r, z, tolerance) if len(near) == 1 else None
+        if parts is None:
+            reals.append(r)
+            continue
+        j = near[0]
+        done.add(j)
+        pairs.append((r, roots[j], parts))
+    return reals, pairs
+
+
+def _real_imaginary_parts(r: Expr, z: complex, tolerance: float) -> Optional[tuple[Expr, Expr]]:
+    """The real and imaginary parts of the number ``r`` of value ``z``,
+    written without ``I``, with the values of the parts of ``z``; ``None``
+    when they are not found so."""
+    from sympy_extras._numeric import reliable_complex
+    r_re, r_im = r.as_real_imag()
+    for part, value in ((r_re, z.real), (r_im, z.imag)):
+        if part.free_symbols or part.has(I):
+            return None
+        w = reliable_complex(part, _PAIRING_DIGITS)
+        if w is None or w.imag != 0 or abs(w.real - value) > tolerance:
+            return None
+    return r_re, r_im
 
 
 def log_to_real(h: ExprLike, q: ExprLike, x: Symbol, t: Symbol, complex_only: bool = False) -> Optional[Expr]:
@@ -919,7 +1022,16 @@ def log_to_real(h: ExprLike, q: ExprLike, x: Symbol, t: Symbol, complex_only: bo
     from sympy_extras.core.function import expand
     from sympy_extras.simplify.radsimp import collect_dict
     h = to_expr(h)
-    rs = _roots_real_complex(to_expr(q), t)
+    # a logarithm of a linear polynomial x - c with c not real does not
+    # cross its cut for real x, one of a higher degree may: there the
+    # conjugate roots which conjugate() does not find are paired by their
+    # values, so that the arctangents are continuous on the real line
+    # (sympy/sympy#32193 RT1; a linear one keeps the shorter complex form)
+    try:
+        nonlinear = len(polynomial_coefficients(h, x)) > 2
+    except ValueError:
+        nonlinear = True
+    rs = _roots_real_complex(to_expr(q), t, nonlinear)
     if rs is None:
         return None
     reals, complexes = rs

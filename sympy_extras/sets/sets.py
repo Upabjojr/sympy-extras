@@ -68,9 +68,11 @@ def _fuzzy_bool(b: Boolean) -> Truth:
 
 
 def _order_of_ends(a: Expr, b: Expr) -> Optional[int]:
-    """The sign of ``a - b`` for two ends of intervals, by the core, then
-    by the reliable value of the difference of two numbers; ``None`` when
-    it is not decided."""
+    """The sign of ``a - b`` for two ends of intervals, by the core, then,
+    for two numbers, by the reliable value of the difference when it is
+    the same at two precisions, and 0 when it is proved zero (its minimal
+    polynomial) or is 0 at every precision; ``None`` when it is not
+    decided (a hidden zero which is not proved)."""
     if a == b:
         return 0
     below, above = _fuzzy_bool(a < b), _fuzzy_bool(a > b)
@@ -82,12 +84,27 @@ def _order_of_ends(a: Expr, b: Expr) -> Optional[int]:
         return 0   # (0.5 and 1/2, which are not == as written)
     if a.free_symbols or b.free_symbols or a.is_infinite is True or b.is_infinite is True:
         return 0 if (a - b).is_zero is True else None
-    from sympy_extras._numeric import reliable_value
-    value = reliable_value(a - b, 20)
+    from sympy_extras._numeric import _PROOF_SECONDS, proved_zero, reliable_value
+    from sympy_extras._timeout import attempt
+    from sympy_extras.core.expr import _nonzero_at_a_point
+    difference = a - b
+    # (a difference which is zero without being written 0 has a value which is a rounding error, taken for
+    # its sign: (1 + sqrt(2))**2 was below 3 + 2*sqrt(2), so Interval.open((1 + sqrt(2))**2, 10) swallowed the
+    # closed end of Interval(3 + 2*sqrt(2), 9), sympy/sympy#32183 TA5; a sign is taken from a value which is
+    # the same at two precisions, well above the noise, a zero from a proof, or from a value which is 0 at
+    # every precision)
+    nonzero = _nonzero_at_a_point(difference)
+    if not nonzero and attempt(lambda: proved_zero(difference), _PROOF_SECONDS, native=True) is True:
+        return 0
+    value = reliable_value(difference, 20)
     if value is None or value.is_real is not True:
         return None
     # (a zero which is a Float is not == 0: it was taken for a negative value)
-    return 0 if value.is_zero is True else (1 if value.is_positive is True else -1)
+    if value.is_zero is True:
+        return 0
+    if not nonzero:
+        return None
+    return 1 if value.is_positive is True else -1
 
 
 # PORTED FROM SYMPY: sympy/sets/sets.py:Set
@@ -508,13 +525,28 @@ class Interval(Set):
 
     @property
     def measure(self) -> Expr:
-        return self._end - self._start
+        """The length, ``Max(0, end - start)`` when the interval may be
+        empty (as in SymPy: ``interval(0, x).measure`` was ``x``, -1 at
+        ``x = -1``, where the interval is empty, found with
+        sympy/sympy#32183 TA7)."""
+        if self.is_empty is False:
+            return self._end - self._start
+        from sympy_extras.functions.elementary.miscellaneous import max_
+        return max_(0, self._end - self._start)
 
     @property
     def is_empty(self) -> Truth:
         if self.left_open or self.right_open:
-            return _fuzzy_bool(self._start >= self._end)
-        return _fuzzy_bool(self._start > self._end)
+            found = _fuzzy_bool(self._start >= self._end)
+        else:
+            found = _fuzzy_bool(self._start > self._end)
+        if found is not None or self._start.free_symbols or self._end.free_symbols:
+            return found
+        # (numbers which the core does not compare, as interval does)
+        order = _order_of_ends(self._start, self._end)
+        if order is None:
+            return None
+        return order > 0 or (order == 0 and (self.left_open or self.right_open))
 
     @property
     def is_finite_set(self) -> Truth:
@@ -550,7 +582,18 @@ class Interval(Set):
         if isinstance(self._start, NegativeInfinity) and isinstance(self._end, Infinity):
             if other.is_real is not None:
                 return true if other.is_real else false
-        return self.as_relational(other)
+        found = self.as_relational(other)
+        if found is true or found is false or other.free_symbols or self._start.free_symbols \
+                or self._end.free_symbols:
+            return found
+        # (numbers which the core does not compare: by their values, a hidden zero proved; 3 + 2*sqrt(2) was
+        # left undecided in Interval.Ropen(0, (1 + sqrt(2))**2), sympy/sympy#32183 TA5)
+        after_start, before_end = _order_of_ends(self._start, other), _order_of_ends(other, self._end)
+        if after_start is None or before_end is None:
+            return found
+        inside = (after_start < 0 or (after_start == 0 and not self.left_open)) \
+            and (before_end < 0 or (before_end == 0 and not self.right_open))
+        return true if inside else false
 
     # PORTED FROM SYMPY: sympy/sets/sets.py:Interval._complement
     def _complement(self, other: Set) -> Optional[Set]:
@@ -608,8 +651,14 @@ def interval(start: ExprLike, end: ExprLike, left_open: BooleanLike = False, rig
         return EmptySet
     if (b - a).is_negative is True:
         return EmptySet
+    # (numbers which the core does not compare, equal or very close: by their values, a hidden zero proved;
+    # Interval((1 + sqrt(2))**2, 3 + 2*sqrt(2)) was no finite set, sympy/sympy#32183 TA5)
+    order = None if a.free_symbols or b.free_symbols or b == a or _fuzzy_bool(a < b) is not None \
+        else _order_of_ends(a, b)
+    if order is not None and order > 0:
+        return EmptySet
     # (equal ends by their values, not as written: SymPy's Interval(0.5, 1/2) is no finite set, sympy/sympy#31288 A2)
-    if b == a or (_fuzzy_bool(b < a) is False and _fuzzy_bool(a < b) is False):
+    if b == a or order == 0 or (_fuzzy_bool(b < a) is False and _fuzzy_bool(a < b) is False):
         if lo or ro or isinstance(a, (Infinity, NegativeInfinity)):
             return EmptySet
         return finite_set(a if a.has(Float) else b)
@@ -890,7 +939,9 @@ def _sorted_sets(sets: Sequence[Set]) -> list[Set]:
 # PORTED FROM SYMPY: sympy/sets/sets.py:Union
 class Union(Set):
     """The union of sets, unevaluated (``union`` evaluates); the sets in
-    SymPy's order (by infimum)."""
+    SymPy's order (by infimum). Its infimum and supremum leave out the
+    members which are empty, with cases for an interval which may be
+    (:meth:`_bound`)."""
 
     __slots__ = ('_sets',)
 
@@ -920,12 +971,66 @@ class Union(Set):
         return fuzzy_and(s.is_finite_set for s in self._sets)
 
     def _inf(self) -> Expr:
-        from sympy_extras.functions.elementary.miscellaneous import min_
-        return min_(*[s.inf for s in self._sets])
+        return self._bound(True)
 
     def _sup(self) -> Expr:
-        from sympy_extras.functions.elementary.miscellaneous import max_
-        return max_(*[s.sup for s in self._sets])
+        return self._bound(False)
+
+    # PORTED FROM SYMPY: sympy/sets/sets.py:Union._inf, Union._sup (members which may be empty: not SymPy's)
+    def _bound(self, lowest: bool) -> Expr:
+        """The infimum (``lowest``) or the supremum: the least infimum, or
+        the greatest supremum, of the members which are not empty. An
+        interval which may be empty (symbolic ends) counts only where it
+        is not: ``Piecewise((its bound, start <= end), (oo, True))`` for
+        the infimum (``-oo`` for the supremum, the bounds of the empty
+        set), folded when there are at most two such members; without a
+        case when its other end lies within a member known not to be
+        empty (an empty ``[x, y]`` has ``y < x``: ``[0, a] | [0, 3]`` has
+        the supremum ``Max(3, a)`` for every real ``a``). SymPy takes
+        ``Min``/``Max`` over all the members: the supremum of ``[0, 1] |
+        [5, x]`` was ``Max(1, x)``, 3 at ``x = 3``, where ``[5, 3]`` is
+        empty and the supremum is 1 (sympy/sympy#32183 TA7). Another
+        member which may be empty raises ``NotImplementedError``, as the
+        infimum of the empty set does.
+
+        Examples
+        ========
+
+        >>> from sympy_extras.core import Symbol
+        >>> from sympy_extras.sets import interval, union
+        >>> x, a = Symbol('x', real=True), Symbol('a', real=True)
+        >>> union(interval(0, 1), interval(5, x)).sup
+        Piecewise((Max(1, x), x >= 5), (1, True))
+        >>> union(interval(0, a), interval(0, 3)).sup, union(interval(x, 1), interval(5, 6)).inf
+        (Max(3, a), Piecewise((Min(5, x), x <= 1), (5, True)))
+        """
+        from sympy_extras.core.numbers import NegativeInfinity as _NegativeInfinity
+        from sympy_extras.functions.elementary.miscellaneous import max_, min_
+        from sympy_extras.functions.elementary.piecewise import piecewise, piecewise_fold
+        known = [s for s in self._sets if s.is_empty is False]
+        bounds: list[Expr] = [s.inf if lowest else s.sup for s in known]
+        cases = 0
+        for s in self._sets:
+            if s.is_empty is not None:
+                continue
+            if not isinstance(s, Interval):
+                raise NotImplementedError('the %s of %s, whose member %s may be empty'
+                                          % ('infimum' if lowest else 'supremum', self, s))
+            bound = s.start if lowest else s.end
+            # (empty, the interval has its end at or below its start: its bound is then beyond the other end)
+            other_end = s.end if lowest else s.start
+            if any(_fuzzy_bool(other_end >= t.inf if lowest else other_end <= t.sup) is True for t in known):
+                bounds.append(bound)
+                continue
+            not_empty = s.start <= s.end if not (s.left_open or s.right_open) else s.start < s.end
+            filler: Expr = oo if lowest else _NegativeInfinity()
+            bounds.append(piecewise((bound, not_empty), (filler, true)))
+            cases += 1
+        if not bounds:
+            raise NotImplementedError('the %s of %s, whose members are empty'
+                                      % ('infimum' if lowest else 'supremum', self))
+        found = min_(*bounds) if lowest else max_(*bounds)
+        return piecewise_fold(found) if 0 < cases <= 2 else found
 
     def _contains(self, other: Expr) -> Optional[Boolean]:
         return or_(*[s.contains(other) for s in self._sets])
@@ -1481,6 +1586,10 @@ def _eq(a: Expr, b: Expr) -> Boolean:
 
 
 
+#: the most tuples of a product of finite sets which ``is_subset`` checks one by one
+_ITERATED_TUPLES: Final[int] = 1000
+
+
 # PORTED FROM SYMPY: sympy/sets/sets.py:ProductSet
 class ProductSet(Set):
     """The Cartesian product of sets, unevaluated (``product_set``
@@ -1531,7 +1640,16 @@ class ProductSet(Set):
     # PORTED FROM SYMPY: sympy/sets/handlers/issubset.py:is_subset_sets (ProductSet, ProductSet)
     def _eval_is_subset(self, other: Set) -> Truth:
         if not isinstance(other, ProductSet):
-            return None
+            # a product of finite sets given by their elements, of a few tuples: each of them (SymPy iterates any
+            # product, and raised TypeError for [x, y] x {1} and did not end for (Naturals & [0, x]) x {1},
+            # sympy/sympy#32183 TA12; here {1} x {1} was not found a subset of {(1, 1)})
+            factors = [finite_elements(s) for s in self._sets]
+            size = 1
+            for f in factors:
+                size *= len(f) if f is not None else _ITERATED_TUPLES + 1
+            if size > _ITERATED_TUPLES:
+                return None
+            return fuzzy_and(_fuzzy_bool(other.contains(t)) for t in self)
         # (not SymPy's, which says False for a product with a factor which
         # may be empty: the empty product is a subset of any set)
         if len(self._sets) != len(other.sets):

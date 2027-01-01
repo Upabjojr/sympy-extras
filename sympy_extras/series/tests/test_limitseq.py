@@ -275,7 +275,10 @@ def test_stolz_cesaro_with_sums_of_unknown_convergence() -> None:
     # terms, oo, is not the limit), a factor which oscillates
     f = 1/(k**2*log(k + 1))
     assert limit_seq(Sum(Sum(1/j, (j, 1, k)), (k, 1, n))/Sum(f, (k, 1, n))/n**2, n) is None
-    assert limit_seq(Sum(Sum(1/j, (j, 1, k)), (k, 1, n))/((2 + cos(n))*n*log(n)), n) is None
+    # the sum of H_k is n*log(n) + O(n), so the quotient oscillates like 1/(2 + cos(n)): its limit points fill
+    # [1/3, 1]
+    assert limit_seq(Sum(Sum(1/j, (j, 1, k)), (k, 1, n))/((2 + cos(n))*n*log(n)), n) \
+        == accum_bounds(Rational(1, 3), Integer(1))
     # bounds of the quotient of the differences are not the limit: the mean of sin(k)**2 is 1/2, that of
     # cos(k) is 0 (AccumBounds(-1, 1) before), and oo*sign(AccumBounds(0, 2)) was returned for the third
     for e in (Sum(sin(k)**2, (k, 1, n))/n, Sum(cos(k), (k, 1, n))/n, Sum(sin(k)**2, (k, 1, n))/sqrt(n)):

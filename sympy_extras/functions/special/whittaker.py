@@ -121,6 +121,17 @@ class WhittakerM(OrderArgumentFunction):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mp_value(lambda: mpmath.whitm(values[0], values[1], values[2]))
 
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity along a ray
+        (DLMF 13.19, 13.14.33; :mod:`._confluent_asymptotics`)."""
+        from ._confluent_asymptotics import whittaker_at_infinity
+        k, m, z = self.args
+        assert isinstance(k, Expr) and isinstance(m, Expr) and isinstance(z, Expr)
+        found = whittaker_at_infinity('M', k, m, z, x, n, logx)
+        if found is None:
+            return OrderArgumentFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
         k, m, z = self.args
         assert isinstance(k, Expr) and isinstance(m, Expr) and isinstance(z, Expr)
@@ -154,6 +165,17 @@ class WhittakerW(OrderArgumentFunction):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mp_value(lambda: mpmath.whitw(values[0], values[1], values[2]))
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The expansion at an argument going to infinity along a ray
+        (DLMF 13.19, 13.14.33; :mod:`._confluent_asymptotics`)."""
+        from ._confluent_asymptotics import whittaker_at_infinity
+        k, m, z = self.args
+        assert isinstance(k, Expr) and isinstance(m, Expr) and isinstance(z, Expr)
+        found = whittaker_at_infinity('W', k, m, z, x, n, logx)
+        if found is None:
+            return OrderArgumentFunction._eval_aseries(self, n, args0, x, logx)
+        return found
 
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
         k, m, z = self.args

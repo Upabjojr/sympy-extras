@@ -671,9 +671,15 @@ def test_DifferentialExtension_symlog() -> None:
             1)*t1, t1)], [x, t0, t1], [Lambda(i, log(i)), Lambda(i, exp(i*t0))],
             [(exp(x*log(x)), x**x), (c, log(x**x) - x*log(x))],
             ['log', 'exp'], [x, t0*x])
-    assert DifferentialExtension(log(x**y), x)._important_attrs == \
-        (P(y*t0, t0), P(1, t0), [P(1, x), P(1/x, t0)], [x, t0],
-        [Lambda(i, log(i))], [(y*log(x), log(x**y))], ['log'],
+    # log(x**y) == y*log(x) + c with c a locally constant multiple of
+    # 2*pi*I, a constant of the field (sympy/sympy#32193 RR4: without it
+    # the answers were wrong off the positive reals)
+    DE = DifferentialExtension(log(x**y), x)
+    c = DE.backsubs[-1][0]
+    assert DE.power_branches == [c]
+    assert DE._important_attrs == \
+        (P(y*t0 + c, t0), P(1, t0), [P(1, x), P(1/x, t0)], [x, t0],
+        [Lambda(i, log(i))], [(c, log(x**y) - y*log(x))], ['log'],
         [x])
     assert DifferentialExtension(log(sqrt(x)), x)._important_attrs == \
         (P(t0, t0), P(2, t0), [P(1, x), P(1/x, t0)], [x, t0],

@@ -45,6 +45,8 @@ from sympy_extras.core.mul import div, mul
 from sympy_extras.core.numbers import (ComplexInfinity, I, Infinity, Integer, NegativeInfinity, Rational, oo, pi,
                                        zoo)
 from sympy_extras.core.power import pow, sqrt
+from sympy_extras.core.symbol import Symbol
+from sympy_extras.functions._confirmed import confirmed
 
 __all__ = ['EllipticK', 'EllipticF', 'EllipticE', 'EllipticPi', 'elliptic_k', 'elliptic_f', 'elliptic_e',
            'elliptic_pi']
@@ -127,7 +129,12 @@ class EllipticK(DefinedFunction):
         return elliptic_k(conjugate(m)) if _off_cut(m) else None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return None if values[0] == 1 else mpmath.mpc(mpmath.ellipk(values[0]))
+        m = values[0]
+        if m == 1:
+            return None
+        # (confirmed at twice the precision: mpmath's value at a complex m next to 1 has no right digit,
+        # sympy/sympy#32168 EC13)
+        return confirmed(lambda: mpmath.ellipk(m)) if mpmath.im(m) != 0 else mpmath.mpc(mpmath.ellipk(m))
 
     def _eval_facts(self) -> dict[str, bool]:
         facts: dict[str, bool] = {'commutative': True}
@@ -246,6 +253,11 @@ class EllipticE(DefinedFunction):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         try:
+            if mpmath.im(values[-1]) != 0:
+                # (mpmath's value at a complex m next to 1 had no right digit: elliptic_e(1 + I/10**25) was
+                # 0.99999999867 + 3.2e-5*I for 1.0 - 1.48e-24*I, sympy/sympy#32168 EC13; confirmed at
+                # twice the precision)
+                return confirmed(lambda: mpmath.ellipe(*values))
             return mpmath.mpc(mpmath.ellipe(*values))
         except (ValueError, ZeroDivisionError):
             return None
@@ -344,6 +356,18 @@ class EllipticPi(DefinedFunction):
                            div(mul(sub(pow(n, Integer(2)), m), elliptic_pi(n, m)), n)),
                        _lmul(Integer(2), sub(m, n), sub(n, ONE)))
         return div(add(div(elliptic_e(m), sub(m, ONE)), elliptic_pi(n, m)), mul(Integer(2), sub(n, m)))
+
+    def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        # (not SymPy's, which has none: elliptic_pi(1/3, 1 - x) at 0 was a PoleError) the complete integral
+        # as m tends to 1 and as n tends to -oo (:mod:`._elliptic_asymptotics`)
+        if len(self.args) == 2:
+            from ._elliptic_asymptotics import elliptic_pi_series
+            first, second = self.args
+            assert isinstance(first, Expr) and isinstance(second, Expr)
+            found = elliptic_pi_series(first, second, x, n, logx, cdir)
+            if found is not None:
+                return found
+        return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
 
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate

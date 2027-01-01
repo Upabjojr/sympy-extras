@@ -47,6 +47,7 @@ from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, N
 from sympy_extras.core.power import Pow
 from sympy_extras.core.sorting import ordered
 from sympy_extras.core.symbol import Symbol
+from sympy_extras._numeric import vanishes
 
 __all__ = ['solveset_rational', 'Solutions']
 
@@ -93,16 +94,27 @@ def _solveset(f: Expr, x: Symbol) -> Optional[Solutions]:
         if _infinite(coeff):
             from sympy_extras.polys.rationaltools import together
             rest = together(f)
+        elif coeff != Integer(1) and vanishes(coeff) is not False:
+            # a factor which is zero without being written 0 (or not known not to be): every number solves
+            # f = 0, or it is not told (the factor was dropped: (a + 1)**2 - a**2 - 2*a - 1 times x had the
+            # solution 0 alone, sympy/sympy#32176 SL3)
+            return None
         f = rest
     elif isinstance(f, Add):
         a, h = f.as_independent(x, as_Add=True)
         m, h = h.as_independent(x, as_Add=False)
         if not (_infinite(m) or m == Integer(0)):
-            f = add(div(a, m), h)
+            zero: Optional[bool] = False if m == Integer(1) else vanishes(m)
+            if zero is None:
+                return None
+            # (a coefficient which is zero leaves a + 0: -1/((1 + I)**2 - 2*I) was the solution of
+            # ((1 + I)**2 - 2*I)*x - 1 = 0, sympy/sympy#32176 SL6)
+            f = a if zero is True else add(div(a, m), h)
     if expand(f).is_zero:
         return None   # every number is a solution
     if not f.has(x):
-        return [], []
+        # (no solution, unless f is zero without being written 0: then every number is one, or it is not told)
+        return ([], []) if vanishes(f) is False else None
     if isinstance(f, Mul) and all(_finite_with_finite_vars(m) for m in f.args if isinstance(m, Expr)):
         parts: list[Solutions] = []
         for m in f.args:
@@ -155,6 +167,12 @@ def _invert_complex(f: Expr, y: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
             if g != Integer(1):
                 if _infinite(g):
                     return None   # no solution: SymPy's EmptySet
+                zero = vanishes(g)
+                if zero is None:
+                    return None
+                if zero:
+                    # 0 = y (sympy/sympy#32176 SL3: g was divided out)
+                    return Integer(0), y
                 f, y = h, div(y, g)
                 continue
         if isinstance(f, Pow) and y == Integer(0):
@@ -198,9 +216,22 @@ def _solve_as_poly(f: Expr, x: Symbol) -> Optional[Solutions]:
     if not f.is_polynomial(x):
         return None
     try:
-        if Poly(f, x).is_zero:
+        coefficients = Poly(f, x).all_coeffs()
+        while coefficients:
+            # (a leading coefficient which is zero without being written 0 is no leading coefficient: the
+            # roots of the quadratic formula divided by it, sympy/sympy#32176 SL5)
+            zero = vanishes(coefficients[0])
+            if zero is None:
+                return None
+            if not zero:
+                break
+            coefficients = coefficients[1:]
+        if not coefficients:
             # (every number is a solution, not none: the set is not finite)
             return None
+        if len(coefficients) == 1:
+            return [], []
+        f = add(*[mul(c, x**Integer(len(coefficients) - 1 - k)) for k, c in enumerate(coefficients)])
         n = degree(f, x)
         if (f.free_symbols - {x}) and n > 2:
             # Cardano's and Ferrari's formulas over SymPy's domain EX (not

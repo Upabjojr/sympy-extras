@@ -118,12 +118,15 @@ def test_powers_and_logarithms_inside_a_function() -> None:
 
 
 def test_functions_without_an_expansion_at_infinity() -> None:
-    # 0, 0, 0, 0, -oo, oo, 0, 0 and oo: the function taken for a constant (SymPy 1.14 has the same limits)
+    # 0, 0, 0, 0, -oo and oo: the function taken for a constant (SymPy 1.14 has the same limits)
     x = Symbol('x')
     for e in (subfactorial(1/x)*exp(-1/x), x*lucas(-1/x), x*zeta(-1/x), exp(-1/x)*zeta(-1/x),
-              lucas(-1/x) - 1/x, dirichlet_eta(-1/x) + 1/x, expint(1, -1/x), x*expint(1, -1/x),
-              expint(1, -1/x) + 1/x):
+              lucas(-1/x) - 1/x, dirichlet_eta(-1/x) + 1/x):
         assert isinstance(limit(e, x, 0), Limit), e
+    # E1(-t) = -Ei(t) - I*pi on the cut (DLMF 6.2.4, mpmath.e1(-30) = -3.7e11 - I*pi): the real part dominates, so
+    # the three limits are -oo since the series round (SymPy 1.14: 0, 0 and oo)
+    for e in (expint(1, -1/x), x*expint(1, -1/x), expint(1, -1/x) + 1/x):
+        assert limit(e, x, 0) == -oo, e
     # (SymPy: oo; erfc(I*y) ~ -I*exp(y**2)/(sqrt(pi)*y) along the imaginary axis, DLMF 7.12.1, limits round LA)
     assert limit(erfc(sqrt(-1/x)) + 1/x, x, 0) == -oo*I
     # airybi(t) grows like exp(2*t**(3/2)/3)/(sqrt(pi)*t**(1/4)) (sympy/sympy#10804)

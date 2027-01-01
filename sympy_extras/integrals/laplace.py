@@ -71,6 +71,7 @@ from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.function import AppliedUndef, Derivative
 from sympy_extras.core.logic import Boolean, and_, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, oo, pi
@@ -82,7 +83,7 @@ from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, Re, im, re
 from sympy_extras.functions.elementary.exponential import Exp, exp
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.functions.elementary.trigonometric import atan
-from sympy_extras.functions.special.delta_functions import Heaviside
+from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside
 from sympy_extras.settings import settings
 from sympy_extras.simplify.simplify import simplify
 
@@ -154,15 +155,50 @@ def _renamed(assumptions: Assumptions, s: Expr, u: Symbol) -> list[Boolean]:
     return [_boolean(item._xreplace_evaluated(rule)) for item in _statements(assumptions)] + [u > 0]
 
 
+def _derivatives_evaluated(f: Expr) -> Expr:
+    """``f`` with its unevaluated derivatives of known functions evaluated
+    (``Derivative(Heaviside(t - 1), t)`` is ``DiracDelta(t - 1)``); those
+    of undefined functions, and those of a symbolic order, stay."""
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(f):
+        if isinstance(node, Derivative) and node not in rule and not node.has_symbolic_order \
+                and not any(isinstance(g, AppliedUndef) for g in preorder_traversal(node.expr)):
+            rule[node] = node.doit()
+    return _expr(f._xreplace_evaluated(rule)) if rule else f
+
+
 def transform(f: Expr, t: Symbol, u: Symbol, assumptions: Assumptions = None) -> Optional[Expr]:
     """``Integral(f*exp(-u*t), (t, 0, oo))`` by
     :func:`~sympy_extras.integrals.definite.definite_integral` (which does
     not use the rules of this module again), ``None`` when it is not found
-    or comes with an undecided condition."""
+    or comes with an undecided condition.
+
+    The derivatives of known functions are evaluated first: the integral
+    of ``Derivative(Heaviside(t - 1), t)*exp(-u*t)`` is that of
+    ``DiracDelta(t - 1)*exp(-u*t)``, ``exp(-u)``, and a delta at the end
+    ``t = 0`` counts half (``docs/conventions.md``, "A delta at an end of
+    the range"). A value with a ``DiracDelta`` is no transform, and is
+    refused: the derivative ``DiracDelta(t, 1)`` at the end of the range
+    has none under that convention (the antiderivative at the end gave
+    ``u/2 - DiracDelta(0)``, sympy/sympy#32173 LT16).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Derivative, Symbol
+    >>> from sympy_extras.functions import DiracDelta, heaviside
+    >>> from sympy_extras.integrals.laplace import transform
+    >>> t, u = Symbol('t'), Symbol('u', positive=True)
+    >>> transform(Derivative(heaviside(t - 1), t), t, u)
+    exp(-u)
+    >>> transform(DiracDelta(t, 1), t, u) is None
+    True
+    """
     from .definite import definite_integral
+    f = _derivatives_evaluated(f)
     value = attempt(lambda: definite_integral(f * exp(-u * t), (t, S.Zero, oo), assumptions, special_values=False),
                     settings.timeout, native=True)
-    if value is None or value.has(Piecewise) or has_integral(value):
+    if value is None or value.has(Piecewise, DiracDelta) or has_integral(value):
         return None
     return value
 

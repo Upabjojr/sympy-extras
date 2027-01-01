@@ -38,6 +38,22 @@ it. The constants of a solution are found
   derivatives at the points of the conditions, with the values given
   substituted (the values not given are unknowns of the system too).
 
+A member of a family which satisfies the conditions for some values of
+the data only (a branch ``+-sqrt(...)`` through ``y(0) = c``) comes with
+the condition on the data, found from its residual ``R(sqrt(A))``: the
+root ``W`` of ``R(W) = 0`` with ``W**2 = A`` is the value the branch must
+take, and ``sqrt(A) = W`` where ``re(W) > 0``, or ``re(W) = 0`` and
+``im(W) >= 0`` (``W >= 0`` for real data); two branches which cover the
+data share one ``Piecewise``, and the values of the data at a branch point
+(``c = 0`` for ``sqrt(c**2 + x**2)``) or where a member is undefined get
+cases of their own, solved again there. A radical whose radicand vanishes
+at the point of a condition to an order its index divides is replaced by
+its analytic branches there (``+-sqrt(x**2)`` at ``0`` by ``x`` and
+``-x``). Where the initial value problem is not analytic at its data
+(``y' = 3*y**(2/3)`` at ``y = 0``), the constant solutions and the limits
+of the families are added; where it is, a solution exists (Cauchy), and
+none found raises ``NotImplementedError`` rather than giving ``[]``.
+
 A condition at a point where the general solution is not defined (a
 singular point of the equation: ``x*y' + y = cos(x)`` with ``y(0) = 1``),
 and a condition at ``oo`` or ``-oo``, is a condition on the **limit** of
@@ -50,6 +66,11 @@ divergent parts which are left have pairwise different orders of growth;
 then a combination of them has a limit only when all their coefficients
 vanish (the dominant one would diverge), and the limit of what is left
 must be the value given. ``C1/x + C2*x`` with ``y(0) = 0``: ``C1 = 0``.
+Parts which are powers ``(x - x0)**e*h`` with a symbolic exponent (at an
+exponential ``exp(e*x)*h`` at infinity) split the parameters into the
+cases ``e = 0``, decay (``re(e) > 0``) and the rest, where the part has no
+limit: ``x*y' = k*y`` with ``y(0) = 0`` is ``C1*x**k`` for ``re(k) > 0``
+and ``0`` otherwise.
 A part which oscillates without a limit (``sin(x)`` at ``oo``) must have
 the coefficient ``0`` when it is the only one; several such parts at
 infinity must all have the coefficient ``0`` when they have a common
@@ -252,15 +273,19 @@ def _variable(y: AppliedUndef) -> Symbol:
 def initial_conditions(ics: ConditionsLike, y: AppliedUndef) -> list[Condition]:
     """The conditions of ``ics``, written as SymPy's ``dsolve`` takes them:
     ``y(x0)`` for the value at ``x0``, ``y(x).diff(x, n).subs(x, x0)`` (a
-    ``Subs`` of a derivative) for the ``n``-th derivative there. The points
-    and the values must be free of the variable; ``ValueError`` otherwise.
+    ``Subs`` of a derivative; at a symbol ``k`` the substitution gives
+    ``Derivative(y(k), (k, n))``, taken too) for the ``n``-th derivative
+    there. The points and the values must be free of the variable;
+    ``ValueError`` otherwise.
 
     >>> from sympy_extras.core import Function, Symbol, oo
     >>> from sympy_extras.solvers.ivp import initial_conditions
-    >>> x = Symbol('x')
+    >>> x, k = Symbol('x'), Symbol('k')
     >>> y = Function('y')
     >>> initial_conditions({y(0): 1, y(x).diff(x, 2).subs(x, 0): 3, y(oo): 0}, y(x))
     [Condition(point=0, order=0, value=1), Condition(point=0, order=2, value=3), Condition(point=oo, order=0, value=0)]
+    >>> initial_conditions({y(x).diff(x).subs(x, k): 1}, y(x))
+    [Condition(point=k, order=1, value=1)]
     """
     x = _variable(y)
     found: list[Condition] = []
@@ -276,6 +301,12 @@ def initial_conditions(ics: ConditionsLike, y: AppliedUndef) -> list[Condition]:
                     and derivative.expr.args == (v,) and len(counts) == 1 and counts[0][0] == v):
                 raise ValueError("%s is not a derivative of %s at a point" % (key, y))
             point, order = key.point[0], int(counts[0][1])
+        elif isinstance(key, Derivative) and isinstance(key.expr, AppliedUndef) and key.expr.func == y.func \
+                and len(key.expr.args) == 1 and isinstance(key.expr.args[0], Symbol) and key.expr.args[0] != x \
+                and len(key.variable_count) == 1 and key.variable_count[0][0] == key.expr.args[0]:
+            # (y(x).diff(x).subs(x, k) at a symbol k is Derivative(y(k), k), as in SymPy: the bug, a ValueError
+            # for the condition y'(k) = 1)
+            point, order = key.expr.args[0], int(key.variable_count[0][1])
         else:
             raise ValueError("%s is not a condition on %s: give y(x0) or y(x).diff(x, n).subs(x, x0)" % (key, y))
         if point.has(x) or value.has(x) or _has_function(value, y):
@@ -356,6 +387,9 @@ def _at(e: Expr, x: Symbol, point: Expr) -> Optional[Expr]:
     if undefined_at(e, {x: point}):
         return None
     value = _integrals_at(replaced_at_point(e, {x: point}))
+    # (0**k is 0, 1 or undefined, by the sign of re(k): no value)
+    if any(isinstance(n, Pow) and n.base == 0 and not n.exp.is_number for n in preorder_traversal(value)):
+        return None
     return None if _undefined(value) else value
 
 
@@ -1140,19 +1174,155 @@ def _nonlinear_solutions(u: Expr, constants: Sequence[Symbol], conditions: Seque
         rule: dict[Basic, Basic] = {c: v for c, v in solution.items()}
         if any(_undefined(v) or v.has(Piecewise) for v in solution.values()):
             continue
-        value = _expr(u._xreplace_evaluated(rule))
+        value = _reciprocals_tidied(_expr(u._xreplace_evaluated(rule)))
         if _undefined(value):
             continue
-        # (each solution checked: a branch -sqrt(...) takes no positive value, and solve_system may give it one)
+        # (each solution checked: a branch -sqrt(...) takes no positive value, and solve_system may give it one;
+        # with data in symbols, the branch satisfies the conditions for some values of the data only: the bug,
+        # y' = x/y with y(0) = c gave sqrt(c**2 + x**2), checked at a positive value of c, for every c)
         parameters = sorted((value.free_symbols - {x}) | set().union(*[c.point.free_symbols | c.value.free_symbols
                                                                          for c in conditions]),
                             key=lambda s: s.name)
-        values = _sample([s for s in parameters if isinstance(s, Symbol)], 5)
-        if any(_holds(value, c, x, values) is False for c in conditions):
+        where = _where_conditions_hold(value, conditions, x, [s for s in parameters if isinstance(s, Symbol)])
+        if where is None:
+            return None
+        if isinstance(where, BooleanFalse):
             continue
-        if value not in out:
-            out.append(value)
+        member = value if isinstance(where, BooleanTrue) else Piecewise((value, where), (nan, true))
+        if member not in out:
+            out.append(member)
     return out
+
+
+def _where_conditions_hold(value: Expr, conditions: Sequence[Condition], x: Symbol, parameters: Sequence[Symbol]
+                           ) -> Optional[Boolean]:
+    """The condition on the parameters (the data of the conditions) under
+    which the member ``value`` of a family satisfies the conditions:
+    ``true`` when every residual vanishes identically (or cannot be
+    computed: the member is kept, as it was), ``false`` when one is a
+    nonzero number or vanishes at none of a set of sample values, the
+    condition of :func:`_vanishing_condition` for a residual with a
+    radical of the data; ``None`` when the residual vanishes at some
+    sample values and not at others and its condition is not found."""
+    parts: list[Boolean] = []
+    for c in conditions:
+        residual = _condition_residual(value, c, x)
+        if residual is None or _is_zero(residual):
+            continue
+        if not residual.free_symbols:
+            if _holds(value, c, x, {}) is False:
+                return false
+            continue
+        found = _vanishing_condition(residual)
+        if found is not None:
+            parts.append(found)
+            continue
+        verdicts = [_holds(value, c, x, values) for values in _signed_samples(parameters)]
+        if all(v is False for v in verdicts):
+            return false
+        if any(v is False for v in verdicts):
+            return None
+    return and_(*parts)
+
+
+def _signed_samples(symbols: Sequence[Symbol]) -> list[dict[Symbol, Expr]]:
+    """Values of the symbols for a numerical check: those of
+    :func:`_sample`, and the same with the sign of each changed which
+    its assumptions allow."""
+    out: list[dict[Symbol, Expr]] = []
+    for seed in (5, 6, 7):
+        values = _sample(symbols, seed)
+        out.append(values)
+        flipped = {s: (-v if s.is_positive is not True and s.is_nonnegative is not True else v)
+                   for s, v in values.items()}
+        out.append(flipped)
+    return out
+
+
+def _vanishing_condition(residual: Expr) -> Optional[Boolean]:
+    """The condition on the parameters under which ``residual`` vanishes,
+    for a residual whose parameters are under one radical ``A**(1/q)``
+    (in its powers ``A**(p/q)``): ``residual`` is a function ``R(s)`` of
+    ``s = A**(1/q)``, the solutions ``W`` of ``R(W) = 0`` with ``W**q = A``
+    are the values the branch must take, and ``A**(1/q) = W`` holds where
+    ``W`` is the principal root of ``W**q``
+    (:func:`_principal_root_condition`); ``None`` when the residual is not
+    of this form. ``sqrt(c**2) - c`` vanishes for ``re(c) > 0`` (and on the
+    imaginary axis for ``im(c) >= 0``)."""
+    from .solvers import solve_equation
+    from sympy_extras.functions.elementary.complexes import Abs
+    radicals = [n for n in preorder_traversal(residual) if isinstance(n, Pow) and isinstance(n.exp, Rational)
+                and not isinstance(n.exp, Integer) and n.base.free_symbols]
+    absolute = [n for n in preorder_traversal(residual) if isinstance(n, Abs) and n.free_symbols]
+    if absolute and not radicals:
+        # (a real datum: sqrt(c**2) is Abs(c), and Abs(c) - c vanishes for c >= 0)
+        arguments = {n.args[0] for n in absolute}
+        if len(arguments) != 1:
+            return None
+        inner = _expr(next(iter(arguments)))
+        t = Dummy('t')
+        in_t = _expr(residual._xreplace_evaluated({n: t for n in absolute}))
+        if in_t.has(Abs):
+            return None
+        found = attempt(lambda: solve_equation(in_t, t, cases=False), _ZERO_SECONDS*5, native=True)
+        if not isinstance(found, list):
+            return None
+        from sympy_extras.core.logic import or_
+        from sympy_extras.core.relational import ge, le
+        options: list[Boolean] = []
+        for w in found:
+            if not isinstance(w, Expr):
+                return None
+            if _is_zero(w - inner):
+                options.append(ge(inner, 0))
+            elif _is_zero(w + inner):
+                options.append(le(inner, 0))
+        return or_(*options) if options else None
+    if not radicals:
+        return None
+    bases = {n.base for n in radicals}
+    denominators = {int(n.exp.q) for n in radicals if isinstance(n.exp, Rational)}
+    if len(bases) != 1 or len(denominators) != 1:
+        return None
+    base = next(iter(bases))
+    q = next(iter(denominators))
+    s = Dummy('s')
+    rule: dict[Basic, Basic] = {}
+    for n in radicals:
+        if isinstance(n.exp, Rational):
+            rule[n] = s**int(n.exp.p)
+    in_s = _expr(residual._xreplace_evaluated(rule))
+    if any(isinstance(n, Pow) and n.base == base and not isinstance(n.exp, Integer)
+           for n in preorder_traversal(in_s)):
+        return None
+    candidates = attempt(lambda: solve_equation(in_s, s, cases=False), _ZERO_SECONDS*5, native=True)
+    if not isinstance(candidates, list):
+        return None
+    roots = [w for w in candidates if isinstance(w, Expr) and not w.has(s) and not _undefined(w)
+             and _is_zero(_normal(w**q - base))]
+    if not roots:
+        return None
+    from sympy_extras.core.logic import or_
+    return or_(*[_principal_root_condition(w, q) for w in roots])
+
+
+def _principal_root_condition(w: Expr, q: int) -> Boolean:
+    """The condition under which ``w`` is the principal ``q``-th root of
+    ``w**q``: ``-pi/q < arg(w) <= pi/q`` or ``w = 0``; for ``q = 2``,
+    ``re(w) > 0``, or ``re(w) = 0`` and ``im(w) >= 0`` (with ``w = N/D``
+    written ``N*conjugate(D)``, which has the argument of ``w``). For real
+    parameters (symbols declared real) this is ``w >= 0``."""
+    from sympy_extras.core.logic import or_
+    from sympy_extras.core.relational import ge, gt, le, lt
+    from sympy_extras.functions.elementary.complexes import arg, conjugate, im, re
+    from sympy_extras.simplify.radsimp import fraction
+    numerator, denominator = fraction(_normal(w))
+    z = _normal(numerator*conjugate(denominator)) if denominator != 1 else numerator
+    if q == 2:
+        real, imaginary = re(z), im(z)
+        return or_(gt(real, 0), and_(eq(real, 0), ge(imaginary, 0)))
+    angle = arg(z)
+    return or_(eq(z, 0), and_(lt(-pi/q, angle), le(angle, pi/q)))
 
 
 def _solved_constants(equations: Sequence[Expr], unknowns: list[Symbol], seconds: Optional[float]
@@ -1162,6 +1332,20 @@ def _solved_constants(equations: Sequence[Expr], unknowns: list[Symbol], seconds
     ``solve_equation`` (its candidates, the radicals of the solutions
     of a nonlinear equation) and the value substituted in the others;
     ``None`` when they are not solved."""
+    found = _solved_constants_as_given(equations, unknowns, seconds)
+    if found:
+        return found
+    # (the bug: y' = y**2 - 1 with y(0) = 0, whose family is 1/tanh(C1 - x), had no solution: the solvers
+    # return [] for 1/tanh(C1) = 0, which cosh(C1)/sinh(C1) = 0 solves at C1 = I*pi/2)
+    rewritten = [_in_sines_and_cosines(e) for e in equations]
+    if rewritten == list(equations):
+        return found
+    again = _solved_constants_as_given(rewritten, unknowns, seconds)
+    return again if again or found is None else found
+
+
+def _solved_constants_as_given(equations: Sequence[Expr], unknowns: list[Symbol], seconds: Optional[float]
+                               ) -> Optional[list[Assignment]]:
     from .solvers import solve_equation, solve_system
     found = attempt(lambda: solve_system(list(equations), unknowns), seconds, native=True)
     if isinstance(found, list):
@@ -1171,14 +1355,26 @@ def _solved_constants(equations: Sequence[Expr], unknowns: list[Symbol], seconds
         return []
     if not left:
         return [{}]
+    # (a route whose other equations are not solved is incomplete, not a proof that there is no solution: y'' + y'**2
+    # = 0 with y(0) = 0, y(1) = log(2) gave [], C1 = -exp(-C2) leaving an equation in C2 unsolved, where C2 =
+    # -log(-C1) leaves log(1 - C1) - log(-C1) = log(2), C1 = -1; the first complete route, else the first members)
+    partial: Optional[list[Assignment]] = None
     for e in left:
         for u in unknowns:
             if not e.has(u):
                 continue
             values = attempt(lambda: solve_equation(e, u, cases=False), seconds, native=True)
+            if isinstance(values, list) and not values:
+                # (the generic solution of -sqrt(2*C1) = c is none, the root taking the values of a half-plane:
+                # the candidates of the cases, whose members are checked against the conditions with the
+                # condition on the data where they hold, by _where_conditions_hold)
+                cased = attempt(lambda: solve_equation(e, u, cases=True), seconds, native=True)
+                if isinstance(cased, list):
+                    values = _case_candidates(cased)
             if not isinstance(values, list):
                 continue
             out: list[Assignment] = []
+            complete = True
             others = [w for w in unknowns if w != u]
             for v in values:
                 if _undefined(v):
@@ -1186,14 +1382,79 @@ def _solved_constants(equations: Sequence[Expr], unknowns: list[Symbol], seconds
                 rest = [_normal(_expr(g._xreplace_evaluated({u: v}))) for g in left if g is not e]
                 inner = _solved_constants(rest, others, seconds) if rest else [{}]
                 if inner is None:
+                    complete = False
                     continue
                 for solution in inner:
                     rule: dict[Basic, Basic] = {w: value for w, value in solution.items()}
                     assignment: Assignment = dict(solution)
                     assignment[u] = _expr(v._xreplace_evaluated(rule))
                     out.append(assignment)
-            return out
-    return None
+            if complete:
+                return out
+            if out and partial is None:
+                partial = out
+    return partial
+
+
+def _case_candidates(values: Sequence[Basic]) -> list[Expr]:
+    """The values of the cases of the solutions of an equation (the
+    expressions of the branches of their ``Piecewise``, not ``nan``)."""
+    out: list[Expr] = []
+    for v in values:
+        branches = [p.expr for p in v.args] if isinstance(v, Piecewise) else [v]
+        for b in branches:
+            if isinstance(b, Expr) and b != nan and not b.has(nan) and b not in out:
+                out.append(b)
+    return out
+
+
+def _in_sines_and_cosines(e: Expr) -> Expr:
+    """``e`` with ``tan``, ``cot``, ``tanh`` and ``coth`` written as
+    quotients of sines and cosines, in lowest terms: the zeros of
+    ``1/tan(u)`` are the poles of ``tan``, which the solvers do not see,
+    and those of ``cos(u)/sin(u)`` they find."""
+    from sympy_extras.functions.elementary.hyperbolic import Coth, cosh, sinh
+    from sympy_extras.functions.elementary.trigonometric import Cot
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(e):
+        if not isinstance(node, (Tan, Cot, Tanh, Coth)):
+            continue
+        argument = _expr(node.args[0])
+        if isinstance(node, Tan):
+            rule[node] = sin(argument)/cos(argument)
+        elif isinstance(node, Cot):
+            rule[node] = cos(argument)/sin(argument)
+        elif isinstance(node, Tanh):
+            rule[node] = sinh(argument)/cosh(argument)
+        else:
+            rule[node] = cosh(argument)/sinh(argument)
+    return _normal(_expr(e._xreplace_evaluated(rule))) if rule else e
+
+
+def _reciprocals_tidied(e: Expr) -> Expr:
+    """``e`` with the negative powers of ``tan``, ``cot``, ``tanh`` and
+    ``coth`` written as positive powers of their reciprocals (``1/cot(x)``
+    is ``tan(x)``)."""
+    from sympy_extras.functions.elementary.hyperbolic import Coth, coth, tanh
+    from sympy_extras.functions.elementary.trigonometric import Cot, cot, tan
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(e):
+        if not isinstance(node, Pow) or not isinstance(node.exp, Integer) or not node.exp < 0:
+            continue
+        base = node.base
+        if not isinstance(base, (Tan, Cot, Tanh, Coth)):
+            continue
+        argument = _expr(base.args[0])
+        if isinstance(base, Tan):
+            inverse = cot(argument)
+        elif isinstance(base, Cot):
+            inverse = tan(argument)
+        elif isinstance(base, Tanh):
+            inverse = coth(argument)
+        else:
+            inverse = tanh(argument)
+        rule[node] = inverse**(-node.exp)
+    return _expr(e._xreplace_evaluated(rule)) if rule else e
 
 
 def _implicit_solutions(relation: Expr, y: AppliedUndef, constants: Sequence[Symbol],
@@ -1493,24 +1754,382 @@ def _explicit_cases(u: Expr, constants: Sequence[Symbol], conditions: Sequence[C
             if len(branches) > 1:
                 return None
             return _nonlinear_solutions(expr, constants, conditions, x, seconds)
-        rows: list[Row] = []
-        for c in conditions:
+        alternatives = _condition_alternatives([(parts, c) for c in conditions], x, cases)
+        if alternatives is None:
+            return None
+        for index, (exponent_case, rows) in enumerate(alternatives):
+            # (the cases of the exponents partition the parameters: the last is what the others leave)
+            last = index == len(alternatives) - 1
+            for assignment, condition in _linear_cases(rows, constants, parameters, cases, seconds):
+                if _shadowed(condition, earlier):
+                    continue
+                where = and_(branch_condition, condition) if last else and_(branch_condition, exponent_case, condition)
+                if isinstance(where, BooleanFalse) or _impossible(where):
+                    continue
+                if assignment is None:
+                    pairs.append((nan, where))
+                    continue
+                rule: dict[Basic, Basic] = {c: v for c, v in assignment.items()}
+                value = _normal_solution(_expr(expr._xreplace_evaluated(rule)), constants)
+                if not last:
+                    # (the value at the points of the case: x**k/k is x where k = 1)
+                    value = _at_points_of(value, exponent_case)
+                pairs.append((value, where))
+        earlier.append(branch_condition)
+    combined = _combined([_imaginary_root_case(value, condition, constants) for value, condition in pairs])
+    return [] if combined is None else [combined]
+
+
+def _condition_alternatives(applied: Sequence[tuple[Sequence[Expr], Condition]], x: Symbol, cases: bool
+                            ) -> Optional[list[tuple[Boolean, list[Row]]]]:
+    """The rows of the conditions, each on the affine parts of a solution
+    (or of a component), for each case of the symbolic exponents of the
+    parts (:func:`_exponent_split`, with ``cases``), the last case being
+    what the others leave; ``None`` when a condition is not applied."""
+    # (the conditions at a point where a part is a power (x - x0)**e with a symbolic exponent split on the sign of
+    # re(e): the bug, x*y' = k*y with y(0) = 0 gave 0, its part x**k taken for the number 0**k)
+    alternatives: list[tuple[Boolean, list[Row]]] = [(true, [])]
+    for parts, c in applied:
+        split = _exponent_split(parts, c, x) if cases else None
+        if split is None:
             found = _condition_rows(parts, c, x)
             if found is None:
                 return None
-            rows.extend(found)
-        for assignment, condition in _linear_cases(rows, constants, parameters, cases, seconds):
-            if _shadowed(condition, earlier):
+            alternatives = [(k, rows + found) for k, rows in alternatives]
+            continue
+        joined: list[tuple[Boolean, list[Row]]] = []
+        for k, rows in alternatives:
+            for k2, rows2 in split:
+                both = and_(k, k2)
+                if not isinstance(both, BooleanFalse) and not _impossible(both):
+                    joined.append((both, rows + rows2))
+        alternatives = joined
+    return alternatives
+
+
+def _imaginary_root_case(value: Expr, condition: Boolean, constants: Sequence[Symbol]) -> tuple[Expr, Boolean]:
+    """A case ``Contains(r*I*sqrt(B) + c, Integers)`` (``r`` and ``c`` real
+    numbers, ``r`` not zero), in which ``sqrt(B)`` is imaginary and ``B``
+    real and negative, written with ``sqrt(-B)``: ``sqrt(B) = I*sqrt(-B)``
+    there, so that the eigenfunctions of ``y'' + lam*y = 0`` with ``y(0) =
+    y(pi) = 0``, ``C1*sinh(x*sqrt(-lam))`` where ``I*sqrt(-lam)`` is an
+    integer, are ``C1*sin(sqrt(lam)*x)`` where ``sqrt(lam)`` is one (the
+    numeric factor of a free constant dropped)."""
+    from sympy_extras.core.logic import And
+    from sympy_extras.sets.sets import Contains
+    parts = condition.args if isinstance(condition, And) else (condition,)
+    rule: dict[Basic, Basic] = {}
+    for part in parts:
+        if not isinstance(part, Contains) or not isinstance(part.args[1], IntegersClass):
+            continue
+        member = part.args[0]
+        if not isinstance(member, Expr):
+            continue
+        roots = [n for n in preorder_traversal(member) if isinstance(n, Pow) and n.exp == Rational(1, 2)
+                 and n.base.free_symbols]
+        if len(roots) != 1:
+            continue
+        root = roots[0]
+        u = Dummy('u')
+        in_u = _expr(member._xreplace_evaluated({root: u}))
+        r = diff(in_u, u)
+        c = _expr(in_u._xreplace_evaluated({u: _ZERO}))
+        if r.free_symbols or c.free_symbols or r == 0:
+            continue
+        slope = r/I
+        if slope.is_real is not True or c.is_real is not True:
+            continue
+        rule[root] = I*sqrt(_normal(-root.base))
+    if not rule:
+        return value, condition
+    new_parts: list[Boolean] = []
+    for part in parts:
+        changed = part._xreplace_evaluated(rule)
+        if not isinstance(changed, Boolean):
+            return value, condition
+        if isinstance(changed, Contains) and isinstance(changed.args[0], Expr) \
+                and isinstance(changed.args[1], IntegersClass) and changed.args[0].could_extract_minus_sign():
+            # (the integers are symmetric)
+            changed = Contains(_normal(-changed.args[0]), changed.args[1])
+        new_parts.append(changed)
+    new_value = _normal_solution(_expr(value._xreplace_evaluated(rule)), constants) if value != nan else value
+    return new_value, and_(*new_parts)
+
+
+def _solved_equation(lhs: Expr, rhs: Expr) -> Optional[tuple[Symbol, Expr]]:
+    """``(p, v)`` for an equation ``lhs = rhs`` which is ``a*p + b = 0``
+    with numbers ``a`` (not zero) and ``b``; ``None`` otherwise."""
+    difference = _normal(lhs - rhs)
+    symbols = [s for s in difference.free_symbols if isinstance(s, Symbol)]
+    if len(symbols) != 1:
+        return None
+    p = symbols[0]
+    slope = diff(difference, p)
+    if slope.free_symbols or slope == 0 or not slope.is_number:
+        return None
+    offset = _expr(difference._xreplace_evaluated({p: _ZERO}))
+    if offset.free_symbols or not offset.is_number:
+        return None
+    return p, _normal(-offset/slope)
+
+
+def _equation_condition(lhs: Expr, rhs: Expr) -> Boolean:
+    """``Eq(lhs, rhs)``, written ``Eq(p, v)`` when it is linear in one
+    symbol ``p`` (``Eq(k - 1, 0)`` is ``Eq(k, 1)``)."""
+    solved = _solved_equation(lhs, rhs)
+    return eq(solved[0], solved[1]) if solved is not None else eq(lhs, rhs)
+
+
+def _equations_of(condition: Boolean) -> dict[Symbol, Expr]:
+    """The values ``Eq(p, v)`` (``v`` a number) of a conjunction."""
+    from sympy_extras.core.logic import And
+    values: dict[Symbol, Expr] = {}
+    for part in (condition.args if isinstance(condition, And) else (condition,)):
+        if isinstance(part, Equality) and isinstance(part.lhs, Expr) and isinstance(part.rhs, Expr):
+            solved = _solved_equation(part.lhs, part.rhs)
+            if solved is not None:
+                values[solved[0]] = solved[1]
+    return values
+
+
+def _at_points_of(value: Expr, condition: Boolean) -> Expr:
+    """``value`` at the values ``Eq(p, v)`` of the condition."""
+    values = _equations_of(condition)
+    if not values:
+        return value
+    at = replaced_at_point(value, values)
+    return value if _undefined(at) else at
+
+
+def _impossible_equation(e: Equality) -> bool:
+    """Whether an equation between numbers is false."""
+    lhs, rhs = e.lhs, e.rhs
+    if not isinstance(lhs, Expr) or not isinstance(rhs, Expr) or lhs.free_symbols or rhs.free_symbols:
+        return False
+    return not _is_zero(_normal(lhs - rhs)) and isinstance(eq(lhs, rhs), BooleanFalse)
+
+
+def _impossible(condition: Boolean) -> bool:
+    """Whether a conjunction is shown impossible: a part false at the
+    values ``Eq(p, v)`` of the others, or two relations of one expression
+    with ``0`` which exclude each other (``re(k) > 0`` and ``re(k) < 0``)."""
+    from sympy_extras.core.logic import And
+    from sympy_extras.core.relational import Relational
+    parts = condition.args if isinstance(condition, And) else (condition,)
+    values = _equations_of(condition)
+    rule: dict[Basic, Basic] = {k: v for k, v in values.items()}
+    signs: list[tuple[Expr, str]] = []
+    for part in parts:
+        if not isinstance(part, Boolean):
+            continue
+        if rule:
+            at = part._xreplace_evaluated(rule)
+            if isinstance(at, BooleanFalse) or isinstance(at, Equality) and _impossible_equation(at):
+                return True
+        if isinstance(part, Relational) and isinstance(part.lhs, Expr) and isinstance(part.rhs, Expr):
+            difference = _normal(part.lhs - part.rhs)
+            op = type(part).__name__
+            if op in ('Lt', 'StrictLessThan'):
+                difference, op = -difference, 'Gt'
+            elif op in ('Le', 'LessThan'):
+                difference, op = -difference, 'Ge'
+            elif op == 'StrictGreaterThan':
+                op = 'Gt'
+            elif op == 'GreaterThan':
+                op = 'Ge'
+            signs.append((difference, op))
+    for i, (a, op_a) in enumerate(signs):
+        for b, op_b in signs[i + 1:]:
+            opposite = _is_zero(_normal(a + b))
+            same = _is_zero(_normal(a - b))
+            if not (opposite or same):
                 continue
-            if assignment is None:
-                pairs.append((nan, and_(branch_condition, condition)))
+            if same and {op_a, op_b} in ({'Gt', 'Eq'},):
+                return True
+            if opposite and {op_a, op_b} in ({'Gt'}, {'Gt', 'Ge'}, {'Gt', 'Eq'}):
+                return True
+    return False
+
+
+def _power_form(g: Expr, x: Symbol, x0: Expr) -> Optional[tuple[Expr, Expr]]:
+    """``(e, h)`` with ``g = (x - x0)**e*h``, the powers of ``x - x0`` in
+    ``g`` (a product) collected in ``e`` and ``h`` free of them; ``None``
+    when ``g`` is not a product of this form."""
+    shift = x - x0
+    exponent: Expr = _ZERO
+    rest: list[Expr] = []
+    for factor in Mul.make_args(g):
+        if not isinstance(factor, Expr):
+            return None
+        if isinstance(factor, Pow) and _is_zero(_normal(factor.base - shift)):
+            exponent = exponent + factor.exp
+        elif _is_zero(_normal(factor - shift)):
+            exponent = exponent + _ONE
+        else:
+            rest.append(factor)
+    return exponent, mul(*rest) if rest else _ONE
+
+
+def _is_polynomial_in(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is a polynomial in ``x`` of positive degree."""
+    from sympy_extras.polys.polytools import Poly
+    try:
+        return Poly(e, x).degree() > 0
+    except _FAILURES:
+        return False
+
+
+def _exponential_form(g: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(e, h)`` with ``g = exp(e*x)*h``, the exponentials of ``g`` (a
+    product) whose arguments are linear in ``x`` collected in ``e`` (their
+    parts free of ``x`` going to ``h``); ``None`` when ``g`` is not a
+    product of this form."""
+    rate: Expr = _ZERO
+    rest: list[Expr] = []
+    for factor in Mul.make_args(g):
+        if not isinstance(factor, Expr):
+            return None
+        base, power = factor, _ONE
+        if isinstance(factor, Pow) and isinstance(factor.exp, Integer):
+            base, power = factor.base, factor.exp
+        if isinstance(base, Exp):
+            argument = _expr(base.args[0])
+            slope = diff(argument, x)
+            if not slope.has(x):
+                rate = rate + power*slope
+                rest.append(exp(power*_expr(argument._xreplace_evaluated({x: _ZERO}))))
                 continue
-            rule: dict[Basic, Basic] = {c: v for c, v in assignment.items()}
-            value = _normal_solution(_expr(expr._xreplace_evaluated(rule)), constants)
-            pairs.append((value, and_(branch_condition, condition)))
-        earlier.append(branch_condition)
-    combined = _combined(pairs)
-    return [] if combined is None else [combined]
+            return None
+        rest.append(factor)
+    return rate, mul(*rest) if rest else _ONE
+
+
+def _symbolic_exponent(g: Expr, x: Symbol, infinite: bool) -> bool:
+    """Whether ``g`` has a power of an expression in ``x`` whose exponent
+    has a parameter (an exponential ``exp(e*x)`` whose rate has one, when
+    ``infinite``)."""
+    for n in preorder_traversal(g):
+        if infinite and isinstance(n, Exp) and n.has(x) and n.free_symbols - {x}:
+            return True
+        if not infinite and isinstance(n, Pow) and n.base.has(x) and n.exp.free_symbols - {x}:
+            return True
+    return False
+
+
+def _exponent_split(parts: Sequence[Expr], condition: Condition, x: Symbol
+                    ) -> Optional[list[tuple[Boolean, list[Row]]]]:
+    """The equations of a condition at a point ``x0`` for the solution
+    ``parts[0] + C1*parts[1] + ...`` whose parts (their derivatives of the
+    order of the condition) are powers ``(x - x0)**e*h`` with symbolic
+    exponents ``e`` at a finite point (the solutions of Euler's equation,
+    ``x*y' = k*y``), or exponentials ``exp(e*x)*h`` at ``oo`` or ``-oo``
+    (``y'' = k**2*y``), with ``h`` tending to a finite number ``L``, one set
+    for each case of the exponents. The part tends to ``L`` where ``e =
+    0``, to ``0`` where it decays (``re(e) > 0`` for a power, ``re(e) < 0``
+    at ``oo`` and ``re(e) > 0`` at ``-oo`` for an exponential, which takes
+    a factor ``h`` growing as a polynomial too) and has no limit otherwise
+    (it diverges, or oscillates on the imaginary axis), where its
+    coefficient must vanish. The parts with different exponents have
+    different orders of growth (the parameters where two exponents meet
+    are cases of the general solution). The cases, for each exponent
+    ``e = 0``, decay and the rest, partition the values of the
+    parameters; ``None`` when no part has a symbolic exponent or a part is
+    of another form."""
+    from sympy_extras.core.relational import gt
+    from sympy_extras.functions.elementary.complexes import re
+    point = condition.point
+    infinite = point in (oo, -oo)
+    if not infinite and (point.has(oo, -oo, zoo) or point.free_symbols):
+        return None
+    if not any(_symbolic_exponent(p, x, infinite) for p in parts):
+        # (the forms below cost a zero test for each factor)
+        return None
+    m = len(parts) - 1
+    derivatives = [_derivative(p, x, condition.order) for p in parts]
+    forms: list[Optional[tuple[Expr, Expr]]] = []
+    symbolic = False
+    for g in derivatives:
+        if g == 0:
+            forms.append(None)
+            continue
+        form = _exponential_form(g, x) if infinite else _power_form(g, x, point)
+        if form is None:
+            return None
+        e, h = form
+        if e.free_symbols - {x}:
+            if h.has(x) and any(isinstance(n, (Pow, Exp)) and n.has(x) and n.free_symbols - {x}
+                                for n in preorder_traversal(h)):
+                return None
+            symbolic = True
+        forms.append(form)
+    if not symbolic:
+        return None
+    # the constant parts: their values (a part without a symbolic exponent must have a finite value)
+    fixed: list[Optional[Expr]] = []
+    for g, form in zip(derivatives, forms):
+        if form is None:
+            fixed.append(_ZERO)
+            continue
+        e, h = form
+        if e.free_symbols - {x}:
+            fixed.append(None)
+            continue
+        v = None if infinite else _at(g, x, point)
+        if v is None:
+            v = _limit(g, x, point, condition.side)
+            if v is None or _classify(v) != 'finite':
+                return None
+        fixed.append(v)
+    states: list[list[tuple[Boolean, str, Expr]]] = []
+    for g, form, v in zip(derivatives, forms, fixed):
+        if v is not None or form is None:
+            states.append([(true, 'value', v if v is not None else _ZERO)])
+            continue
+        e, h = form
+        lim = None if infinite else _at(h, x, point)
+        polynomial = False
+        if lim is None:
+            lim = _limit(h, x, point, condition.side)
+            if lim is None or _classify(lim) != 'finite':
+                # (a polynomial factor of an exponential at infinity: x*exp(-k*x))
+                if not infinite or not _is_polynomial_in(h, x):
+                    return None
+                polynomial = True
+                lim = _ZERO
+        decay = e if not infinite else (-e if point == oo else e)
+        options: list[tuple[Boolean, str, Expr]] = []
+        if lim.free_symbols:
+            # (k*x**(k - 1), the derivative of x**k, is 0 at k = 0)
+            options.append((_equation_condition(lim, _ZERO), 'value', _ZERO))
+        options.extend([(_equation_condition(e, _ZERO), 'diverges' if polynomial else 'value', lim),
+                        (gt(re(decay), 0), 'value', _ZERO), (true, 'diverges', _ZERO)])
+        states.append([o for o in options if not isinstance(o[0], BooleanFalse)])
+    out: list[tuple[Boolean, list[Row]]] = []
+
+    def walk(j: int, condition_so_far: Boolean, chosen: list[tuple[str, Expr]]) -> None:
+        if isinstance(condition_so_far, BooleanFalse) or _impossible(condition_so_far):
+            return
+        if j == len(states):
+            rows: list[Row] = []
+            total: Row = [_ZERO]*(m + 1)
+            for i, (kind, value) in enumerate(chosen):
+                coefficient = [_ZERO]*(m + 1)
+                if i == 0:
+                    coefficient[m] = _ONE
+                else:
+                    coefficient[i - 1] = _ONE
+                if kind == 'diverges':
+                    rows.append(coefficient[:m] + [-coefficient[m]])
+                else:
+                    total = [_normal(t + value*c) for t, c in zip(total, coefficient)]
+            rows.append(total[:m] + [_normal(condition.value - total[m])])
+            out.append((condition_so_far, rows))
+            return
+        for k, kind, value in states[j]:
+            walk(j + 1, and_(condition_so_far, k), chosen + [(kind, value)])
+
+    walk(0, true, [])
+    return out
 
 
 def _linear_cases(rows: list[Row], constants: Sequence[Symbol], parameters: Sequence[Symbol], cases: bool,
@@ -1743,9 +2362,227 @@ def _apply(solutions: Sequence[Eq], ode: Equation, y: AppliedUndef, conditions: 
                 return _renumbered(explicit[:1], taken)
         # (a part of the solutions not looked into: what was found need not be all)
         raise NotImplementedError("the conditions %s could not be applied to %s" % (conditions, list(solutions)))
-    if not found and not linear:
-        found = [Eq(y, w) for w in _rescued(equation, y, families, conditions, constant_sets, seconds)]
+    if not linear:
+        found = _analytic_branches(found, equation, y, conditions, seconds)
+        found = _data_cases(found, solutions, ode, equation, y, conditions, timeout, cases)
+    if not linear and (not found or _initial_value_problem(equation, y, conditions)
+                       and not _unique_solution(equation, y, conditions)):
+        # (where the solution of an initial value problem is not unique, y' = 3*y**(2/3) with y(0) = 0, the
+        # constant solutions and the limits of the families are solutions besides the members found: the bug,
+        # x**3 only, 0 lost)
+        for w in _rescued(equation, y, families, conditions, constant_sets, seconds):
+            candidate = Eq(y, w)
+            if not any(_same_solution(candidate, s) for s in found):
+                found.append(candidate)
+        # (the bug: y'' = 2*y*y' with y(0) = 0, y'(0) = 1 gave [], the equations of the constants of its family
+        # -C1/tan(C1*(C2 + x)) not being solved; the theorem of Cauchy (Picard and Lindelöf) gives the
+        # problem a solution, so that no solution found is no proof of none)
+        if not found and _unique_solution(equation, y, conditions):
+            raise NotImplementedError("the initial value problem %s, %s has a solution (its equation is analytic at "
+                                      "the point), which was not found in %s" % (ode, conditions, list(solutions)))
     return sorted(_renumbered(found, taken), key=default_sort_key)
+
+
+def _same_solution(a: Eq, b: Eq) -> bool:
+    """Whether two explicit solutions are the same function (proved)."""
+    if a == b:
+        return True
+    if not isinstance(a.rhs, Expr) or not isinstance(b.rhs, Expr) or a.lhs != b.lhs:
+        return False
+    return _is_zero(a.rhs - b.rhs)
+
+
+def _initial_value_problem(ode: Expr, y: AppliedUndef, conditions: Sequence[Condition]) -> bool:
+    """Whether the conditions give ``y, ..., y^(n-1)`` at one finite point."""
+    n = ode_order(ode, y)
+    points = {c.point for c in conditions}
+    return (n >= 1 and len(points) == 1 and sorted(c.order for c in conditions) == list(range(n))
+            and not next(iter(points)).has(oo, -oo, zoo))
+
+
+def _radicals(e: Expr, x: Symbol) -> list[Pow]:
+    """The powers of ``e`` with a fractional exponent of a base in ``x``."""
+    return [n for n in preorder_traversal(e) if isinstance(n, Pow) and isinstance(n.exp, Rational)
+            and not isinstance(n.exp, Integer) and n.base.has(x)]
+
+
+def _analytic_branches(found: list[Eq], ode: Expr, y: AppliedUndef, conditions: Sequence[Condition],
+                       seconds: Optional[float]) -> list[Eq]:
+    """The solutions with a radical ``B**(p/q)`` whose radicand vanishes at
+    the point ``x0`` of a condition to an order ``m`` which ``q`` divides
+    replaced by the analytic branches there: ``B = (x - x0)**m*B1`` with
+    ``B1(x0)`` not zero, ``B**(p/q)`` is ``w*(x - x0)**(p*m/q)*B1**(p/q)``
+    with ``w**q = 1`` near ``x0``, each checked against the equation and
+    the conditions (the bug: ``y*y' = x`` with ``y(0) = 0`` gave
+    ``+-sqrt(x**2)``, which is ``+-Abs(x)`` and not differentiable at
+    ``0``; the solutions are ``x`` and ``-x``). Rational radicands only."""
+    from .ode import check_ode_solution
+    x = _variable(y)
+    points = [c.point for c in conditions if not c.point.has(oo, -oo, zoo) and not c.point.free_symbols]
+    if not points:
+        return found
+    out: list[Eq] = []
+    for s in found:
+        rhs = s.rhs
+        if s.lhs != y or not isinstance(rhs, Expr) or isinstance(rhs, Piecewise) or rhs.free_symbols - {x}:
+            out.append(s)
+            continue
+        replaced = _branches_at(rhs, x, points)
+        if replaced is None:
+            out.append(s)
+            continue
+        checked = False
+        for w in replaced:
+            candidate = Eq(y, w)
+            if any(_holds(w, c, x, {}) is not True for c in conditions):
+                continue
+            if check_ode_solution(ode, candidate, y, seconds) is not True:
+                continue
+            checked = True
+            if not any(_same_solution(candidate, k) for k in out):
+                out.append(candidate)
+        if not checked and not any(_same_solution(s, k) for k in out):
+            out.append(s)
+    return out
+
+
+def _branches_at(u: Expr, x: Symbol, points: Sequence[Expr]) -> Optional[list[Expr]]:
+    """The analytic branches of :func:`_analytic_branches` of ``u`` (one
+    radical vanishing at a point), ``None`` when there is no such radical."""
+    for node in _radicals(u, x):
+        exponent = node.exp
+        if not isinstance(exponent, Rational):
+            continue
+        p, q = int(exponent.p), int(exponent.q)
+        base = _normal(node.base)
+        for x0 in points:
+            at = _at(base, x, x0)
+            if at is None or not _is_zero(at):
+                continue
+            from sympy_extras.simplify.radsimp import fraction
+            numerator, denominator = fraction(base)
+            if _at(denominator, x, x0) is None or _is_zero(_expr(denominator._xreplace_evaluated({x: x0}))):
+                return None
+            order = 0
+            while order < 24:
+                value = _at(numerator, x, x0)
+                if value is None or not _is_zero(value):
+                    break
+                numerator = _normal(numerator/(x - x0))
+                order += 1
+            if order == 0 or order % q:
+                return None
+            rest = _normal(numerator/denominator)
+            out: list[Expr] = []
+            for j in range(q):
+                unit = exp(2*pi*I*j*p/q) if j else _ONE
+                branch = unit*(x - x0)**(p*order//q)*rest**exponent
+                w = _expr(u._xreplace_evaluated({node: branch}))
+                if w not in out:
+                    out.append(w)
+            return out
+    return None
+
+
+def _data_cases(found: list[Eq], solutions: Sequence[Eq], ode: Equation, equation: Expr, y: AppliedUndef,
+                conditions: list[Condition], timeout: Optional[float], cases: bool) -> list[Eq]:
+    """The members which satisfy the conditions for some values of the
+    data only (``Piecewise((u, K), (nan, True))`` of
+    :func:`_where_conditions_hold`) put together: two members whose
+    residuals have a product which vanishes identically (``sqrt(c**2) -
+    c`` and ``-sqrt(c**2) - c``) share one ``Piecewise``, the second
+    where the first fails; the isolated values of the data (symbols of
+    the conditions which are not in the equation) where a radicand of a
+    member vanishes at the point of a condition (the branch point: ``c =
+    0`` for ``sqrt(c**2 + x**2)``) or where a member is undefined get cases
+    of their own, first, with the problem solved again there."""
+    from sympy_extras._special_values import point_condition, special_points
+    x = _variable(y)
+    groups: list[list[tuple[Expr, Boolean]]] = []
+    plain: list[Eq] = []
+    residuals: list[Optional[Expr]] = []
+    for s in found:
+        rhs = s.rhs
+        if s.lhs == y and isinstance(rhs, Piecewise) and len(rhs.args) == 2 and rhs.args[1].expr == nan \
+                and isinstance(rhs.args[1].cond, BooleanTrue) and not rhs.args[0].cond.has(x) \
+                and isinstance(rhs.args[0].expr, Expr):
+            member = rhs.args[0].expr
+            residual = _condition_residual(member, conditions[0], x) if len(conditions) == 1 else None
+            for index, group in enumerate(groups):
+                other = residuals[index]
+                if len(group) == 2 and isinstance(group[1][1], BooleanFalse) and other is not None \
+                        and residual is not None and _is_zero(_normal(other*residual)):
+                    group[1] = (member, true)
+                    break
+            else:
+                groups.append([(member, _boolean(rhs.args[0].cond)), (nan, false)])
+                residuals.append(residual)
+            continue
+        plain.append(s)
+    data = sorted({s for c in conditions for s in c.value.free_symbols | c.point.free_symbols
+                   if isinstance(s, Symbol)} - equation.free_symbols, key=lambda s: s.name)
+    # (a member for every value of the data gets the cases where it is undefined: y' = y**2 with y(0) = c is
+    # 1/(1/c - x), and 0 at c = 0)
+    for s in list(plain):
+        rhs = s.rhs
+        if s.lhs == y and isinstance(rhs, Expr) and not isinstance(rhs, Piecewise) and any(rhs.has(d) for d in data):
+            plain.remove(s)
+            groups.append([(rhs, true)])
+            residuals.append(None)
+    if not groups:
+        return found
+    points: list[dict[Symbol, Expr]] = []
+    members = [e for group in groups for e, _ in group if e != nan]
+    for member in members:
+        for node in _radicals(member, x):
+            for c in conditions:
+                if c.point.has(oo, -oo, zoo):
+                    continue
+                at = _at(node.base, x, c.point)
+                if at is None:
+                    raise NotImplementedError("the radicand of %s at %s is not found" % (member, c.point))
+                inside = [s for s in data if at.has(s)]
+                if not inside:
+                    continue
+                if len(inside) > 1 or at.free_symbols - set(data):
+                    raise NotImplementedError("the branch points of %s in the data %s are not found" % (member, data))
+                from .solvers import solve_equation
+                zeros = attempt(lambda: solve_equation(at, inside[0], cases=False), _ZERO_SECONDS*5, native=True)
+                if not isinstance(zeros, list):
+                    raise NotImplementedError("the branch points of %s in the data %s are not found" % (member, data))
+                for v in zeros:
+                    point = {inside[0]: v}
+                    if isinstance(v, Expr) and not v.has(x) and point not in points:
+                        points.append(point)
+        for point in special_points(member, data, seconds=_ZERO_SECONDS*5):
+            if any(isinstance(v, Basic) and v.has(x) for v in point.values()) or point in points:
+                continue
+            if undefined_at(member, dict(point)):
+                points.append(dict(point))
+    front: list[list[tuple[Expr, Boolean]]] = [[] for _ in groups]
+    extra: list[list[tuple[Expr, Boolean]]] = []
+    for point in points:
+        rule: dict[Basic, Basic] = {k: v for k, v in point.items()}
+        at_point = _apply(solutions, ode, y, [c.replaced(rule) for c in conditions], timeout, cases)
+        values = [_expr(s.rhs) for s in at_point if s.lhs == y and isinstance(s.rhs, Expr)]
+        if len(values) != len(at_point):
+            raise NotImplementedError("the conditions at %s give implicit solutions %s" % (point, at_point))
+        where = point_condition(point)
+        for j in range(max(len(values), len(groups))):
+            value = values[j] if j < len(values) else nan
+            if j < len(groups):
+                front[j].append((value, where))
+            else:
+                extra.append([(value, where), (nan, true)])
+    out = list(plain)
+    for j, group in enumerate(groups):
+        pairs = front[j] + [(e, cond) for e, cond in group if not isinstance(cond, BooleanFalse)]
+        if not isinstance(pairs[-1][1], BooleanTrue):
+            pairs.append((nan, true))
+        out.append(Eq(y, piecewise(*pairs)))
+    for pairs in extra:
+        out.append(Eq(y, piecewise(*pairs)))
+    return out
 
 
 def _definite_integrals(u: Expr, x: Symbol, conditions: Sequence[Condition]) -> Optional[Expr]:
@@ -1950,24 +2787,35 @@ def _system_cases(components: list[Expr], constants: list[Symbol], indexed: list
             if len(branches) > 1:
                 raise NotImplementedError("a family with cases which is not affine in its constants")
             return _system_members(values, constants, indexed, x, seconds)
-        rows: list[Row] = []
+        applied: list[tuple[Sequence[Expr], Condition]] = []
         for i, c in indexed:
             part = parts[i]
             assert part is not None
-            more = _condition_rows(part, c, x)
-            if more is None:
-                raise NotImplementedError("the condition %s could not be applied to %s" % (c, values[i]))
-            rows.extend(more)
-        for assignment, condition in _linear_cases(rows, constants, parameters, cases, seconds):
-            if _shadowed(condition, earlier):
-                continue
-            for i, v in enumerate(values):
-                if assignment is None:
-                    pairs[i].append((nan, and_(branch_condition, condition)))
+            applied.append((part, c))
+        # (with the cases of symbolic exponents and rates: X' = -a*X with X(oo) = 0 raised)
+        alternatives = _condition_alternatives(applied, x, cases)
+        if alternatives is None:
+            for (component_parts, c), (i, _) in zip(applied, indexed):
+                if _condition_rows(component_parts, c, x) is None:
+                    raise NotImplementedError("the condition %s could not be applied to %s" % (c, values[i]))
+            raise NotImplementedError("the conditions %s could not be applied to %s" % ([c for _, c in indexed], values))
+        for index, (exponent_case, rows) in enumerate(alternatives):
+            last = index == len(alternatives) - 1
+            for assignment, condition in _linear_cases(rows, constants, parameters, cases, seconds):
+                if _shadowed(condition, earlier):
                     continue
-                substituted: dict[Basic, Basic] = {c: w for c, w in assignment.items()}
-                pairs[i].append((_normal_component(_expr(v._xreplace_evaluated(substituted)), constants),
-                                 and_(branch_condition, condition)))
+                where = and_(branch_condition, condition) if last else and_(branch_condition, exponent_case, condition)
+                if isinstance(where, BooleanFalse) or _impossible(where):
+                    continue
+                for i, v in enumerate(values):
+                    if assignment is None:
+                        pairs[i].append((nan, where))
+                        continue
+                    substituted: dict[Basic, Basic] = {c: w for c, w in assignment.items()}
+                    value = _normal_component(_expr(v._xreplace_evaluated(substituted)), constants)
+                    if not last:
+                        value = _at_points_of(value, exponent_case)
+                    pairs[i].append((value, where))
         earlier.append(branch_condition)
     combined = [_combined(p) for p in pairs]
     if any(c is None for c in combined):

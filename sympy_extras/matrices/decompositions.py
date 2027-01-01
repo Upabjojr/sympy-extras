@@ -15,7 +15,8 @@ values of the symbols at which no pivot vanishes.
 * :func:`lu`: $P M = L U$ for a matrix of any shape, with $L$ unit lower
   triangular, $U$ in row echelon form and $P$ a permutation which only
   moves a row when the entry in the pivot position is zero (Doolittle's
-  elimination [1]_).
+  elimination [1]_); with floats in the entries, whose factors are
+  rounded, the pivot is the entry of largest modulus (partial pivoting).
 * :func:`ldl`: $M = L D L^*$ for a symmetric matrix whose leading
   principal minors do not vanish, $D$ diagonal [1]_; :func:`cholesky`:
   $M = C C^*$ with $C = L \sqrt{D}$ for a positive definite one.
@@ -76,6 +77,7 @@ References
 """
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import Final, Generic, Optional, Sequence, TypeVar
 
 from sympy_extras.core.expr import Expr
@@ -133,7 +135,7 @@ class _Algorithms:
     """The decompositions over the field of the entries (the interface
     which does not depend on the type of its elements)."""
 
-    def lu(self, M: ExprMatrix) -> LUDecomposition:
+    def lu(self, M: ExprMatrix, by_modulus: bool) -> LUDecomposition:
         raise NotImplementedError
 
     def ldl(self, M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix]:
@@ -207,7 +209,30 @@ class _Worker(_Algorithms, Generic[T]):
 
     # -- LU
 
-    def lu(self, M: ExprMatrix) -> LUDecomposition:
+    def _modulus(self, a: T) -> Optional[Fraction]:
+        """The squared modulus of ``a`` when it is a rational number (the
+        entries are rational or Gaussian rational numbers), else
+        ``None``."""
+        e = self.field.expr(self.field.domain.mul(a, self.field.conjugate(a)))
+        return e.as_fraction() if isinstance(e, Rational) else None
+
+    def _largest(self, rows: Sequence[Sequence[T]], start: int, column: int) -> Optional[int]:
+        """The row of the entry of largest modulus in the column, from
+        ``start`` on (the first one on a tie; the first nonzero entry when
+        an entry is not a rational or Gaussian rational number)."""
+        K = self.field.domain
+        candidates = [i for i in range(start, len(rows)) if not K.is_zero(rows[i][column])]
+        best: Optional[int] = None
+        largest = Fraction(0)
+        for i in candidates:
+            size = self._modulus(rows[i][column])
+            if size is None:
+                return candidates[0]
+            if best is None or size > largest:
+                best, largest = i, size
+        return best
+
+    def lu(self, M: ExprMatrix, by_modulus: bool) -> LUDecomposition:
         K = self.field.domain
         m, n = M.shape
         rows = self._rows(M)
@@ -217,7 +242,10 @@ class _Worker(_Algorithms, Generic[T]):
         for column in range(n):
             if r == m:
                 break
-            chosen = next((i for i in range(r, m) if not K.is_zero(rows[i][column])), None)
+            if by_modulus:
+                chosen = self._largest(rows, r, column)
+            else:
+                chosen = next((i for i in range(r, m) if not K.is_zero(rows[i][column])), None)
             if chosen is None:
                 continue
             if chosen != r:
@@ -380,7 +408,18 @@ def lu(M: ExprMatrix) -> LUDecomposition:
     rank (see :class:`LUDecomposition`). Rows are exchanged only when the
     entry in the pivot position is zero.
 
-    >>> from sympy_extras.core import Symbol
+    A matrix with floats is decomposed exactly, as the rational numbers
+    they store, and the factors are rounded to floats; there the pivot is
+    the entry of largest modulus in its column (partial pivoting; the
+    entries of ``L`` have modulus at most 1). The first nonzero entry may
+    be a rounding residue, and the factors of a tiny pivot, each rounded
+    right, no longer multiply back to the matrix (sympy/sympy#32190 MS3;
+    see "Pivots of the LU decomposition of floats" in
+    ``docs/conventions.md``). When an entry of the column is not a
+    rational or Gaussian rational number (a symbol), the first nonzero
+    entry is taken.
+
+    >>> from sympy_extras.core import Float, Symbol
     >>> from sympy_extras.matrices import ExprMatrix
     >>> from sympy_extras.matrices.decompositions import lu
     >>> x = Symbol('x')
@@ -391,13 +430,19 @@ def lu(M: ExprMatrix) -> LUDecomposition:
     True
     >>> lu(ExprMatrix.from_rows([[1, 2], [2, 4], [3, 7]])).U
     ExprMatrix([[1, 2], [0, 1], [0, 0]])
+    >>> G = lu(ExprMatrix.from_rows([[Float(1e-20), Float(1.0)], [Float(1.0), Float(1.0)]]))
+    >>> G.permutation, G.L, G.U
+    ((1, 0), ExprMatrix([[1.00000000000000, 0], [1.00000000000000e-20, 1.00000000000000]]), ExprMatrix([[1.00000000000000, 1.00000000000000], [0, 1.00000000000000]]))
     """
     digits = float_precision([M])
     if digits is not None:
-        exact = lu(exact_matrix(M))
+        # the pivot of largest modulus: the factors are rounded to floats, and a tiny pivot makes their product
+        # differ from the matrix (sympy/sympy#32190 MS3)
+        exact_entries = exact_matrix(M)
+        exact = _algorithms([exact_entries]).lu(exact_entries, True)
         return LUDecomposition(approximate_matrix(exact.L, digits), approximate_matrix(exact.U, digits), exact.permutation,
                                exact.rank)
-    return _algorithms([M]).lu(M)
+    return _algorithms([M]).lu(M, False)
 
 
 def is_hermitian(M: ExprMatrix) -> bool:
