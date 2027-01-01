@@ -5720,6 +5720,12 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         "jordan_form" => MatrixOperation::JordanForm,
                         "minimal_polynomial" => MatrixOperation::MinimalPolynomial(a[3].clone()),
                         "invariant_factors" => MatrixOperation::InvariantFactors(a[3].clone()),
+                        "is_diagonalizable" => MatrixOperation::IsDiagonalizable,
+                        "diagonalize" => MatrixOperation::Diagonalize,
+                        "frobenius_form" => MatrixOperation::FrobeniusForm,
+                        "smith_normal_form" => MatrixOperation::SmithNormalForm(a[3].clone()),
+                        "hermite_normal_form" => MatrixOperation::HermiteNormalForm(a[3].clone()),
+                        "popov_form" => MatrixOperation::PopovForm(a[3].clone()),
                         other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
                     };
                     let numbers = |v: &[usize]| tuple(v.iter().map(|k| n(*k)).collect());
@@ -5741,7 +5747,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         MatrixCases::Lu(c) => rows(c, |d| {
                             tuple(vec![d.l.as_tuple(), d.u.as_tuple(), numbers(&d.permutation), n(d.rank)])
                         }),
-                        MatrixCases::Ldl(c) => rows(c, |p| p.map(pair).unwrap_or_else(|| sym("NONE"))),
+                        MatrixCases::OptionalPairs(c) => rows(c, |p| p.map(pair).unwrap_or_else(|| sym("NONE"))),
                         MatrixCases::Pairs(c) => rows(c, pair),
                         MatrixCases::Eigenvalues(c) => {
                             rows(c, |v| tuple(v.into_iter().map(|(w, k)| tuple(vec![w, n(k)])).collect()))
@@ -5755,6 +5761,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         }),
                         MatrixCases::MinimalPolynomial(c) => rows(c, |p| p),
                         MatrixCases::InvariantFactors(c) => rows(c, tuple),
+                        MatrixCases::IsDiagonalizable(c) => rows(c, flag),
+                        MatrixCases::Smith(c) => {
+                            rows(c, |d| tuple(vec![d.s.as_tuple(), d.u.as_tuple(), d.v.as_tuple()]))
+                        }
                     }
                 }
                 "is_diagonalizable" => flag(eg::is_diagonalizable(&m(&a[1])?).map_err(e)?),
@@ -5773,6 +5783,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 "is_hermitian" => flag(dc::is_hermitian(&m(&a[1])?).map_err(e)?),
                 "ldl" => pair(dc::ldl(&m(&a[1])?).map_err(e)?),
+                "pivoted_ldl" => {
+                    let d = dc::pivoted_ldl(&m(&a[1])?).map_err(e)?;
+                    tuple(vec![
+                        d.l.as_tuple(),
+                        d.d.as_tuple(),
+                        tuple(d.permutation.iter().map(|k| n(*k)).collect()),
+                        tuple(d.blocks.iter().map(|k| n(*k)).collect()),
+                    ])
+                }
                 "cholesky" => dc::cholesky(&m(&a[1])?).map_err(e)?.as_tuple(),
                 "gram_schmidt" => {
                     let vs: Vec<ExprMatrix> = a[1].args().iter().map(m).collect::<PyResult<_>>()?;
@@ -6111,16 +6130,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 | "frobenius_form"
                 | "elementary_divisors"
                 | "is_similar" => {
+                    // (without x: the forms over the integers or the Gaussian integers)
                     use sympy_extras_core::matrices::normalforms as nf;
                     match a[0].to_string().as_str() {
                         "smith_normal_form" => {
-                            let d = nf::smith_normal_form(&m(&a[1])?, &a[2]).map_err(e)?;
+                            let d = nf::smith_normal_form(&m(&a[1])?, a.get(2)).map_err(e)?;
                             tuple(vec![d.s.as_tuple(), d.u.as_tuple(), d.v.as_tuple()])
                         }
-                        "hermite_normal_form" => pair(nf::hermite_normal_form(&m(&a[1])?, &a[2]).map_err(e)?),
+                        "hermite_normal_form" => pair(nf::hermite_normal_form(&m(&a[1])?, a.get(2)).map_err(e)?),
                         "popov_form" => pair(nf::popov_form(&m(&a[1])?, &a[2]).map_err(e)?),
                         "polynomial_matrix_rank" => n(nf::polynomial_matrix_rank(&m(&a[1])?, &a[2]).map_err(e)?),
-                        "is_unimodular" => flag(nf::is_unimodular(&m(&a[1])?, &a[2]).map_err(e)?),
+                        "is_unimodular" => flag(nf::is_unimodular(&m(&a[1])?, a.get(2)).map_err(e)?),
                         "invariant_factors" => tuple(nf::invariant_factors(&m(&a[1])?, &a[2]).map_err(e)?),
                         "matrix_minimal_polynomial" => nf::matrix_minimal_polynomial(&m(&a[1])?, &a[2]).map_err(e)?,
                         "companion_matrix" => nf::companion_matrix(&a[1], &a[2]).map_err(e)?.as_tuple(),
