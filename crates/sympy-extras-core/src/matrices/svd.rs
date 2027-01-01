@@ -3687,8 +3687,9 @@ mod tests {
     fn refusals_of_the_general_method() {
         for (entries, expected) in [
             (
-                ["1/a", "1", "0", "0", "1", "a", "1", "0", "1"],
-                "polynomials in the symbols",
+                // (1/a is decomposed by clearing the denominators since the noon round)
+                ["sqrt(a)", "1", "0", "0", "1", "a", "1", "0", "1"],
+                "not known to be real",
             ),
             (
                 ["b", "a - b", "b", "b**2", "b", "-a", "a**2", "a + b", "0"],

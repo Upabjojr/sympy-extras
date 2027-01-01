@@ -69,7 +69,9 @@ def _flag(value: Optional[bool]) -> Basic:
 
 def _given(f: PolyLike) -> Basic:
     if isinstance(f, Poly):
-        return Tuple(f.as_expr(), Tuple(*f.gens), true if f.is_algebraic else Symbol(f.domain))
+        # (the domain ZZ[pi] is not read by its name, in the Python either: only the one which the expression has)
+        domain = NONE if Poly(f.as_expr(), *f.gens).domain == f.domain else Symbol(f.domain)
+        return Tuple(f.as_expr(), Tuple(*f.gens), true if f.is_algebraic else domain)
     return sympify(f)
 
 

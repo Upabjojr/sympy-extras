@@ -44,7 +44,7 @@ def _matrix(m: ExprMatrix) -> Tuple:
 
 
 def _call(name: str, *args: Basic) -> Basic:
-    found = rc.logic_call('eigen', [Symbol(name), *args])
+    found = rc.logic_call('with_floats', [Symbol('eigen'), Symbol(name), *args])
     assert isinstance(found, Basic)
     return found
 

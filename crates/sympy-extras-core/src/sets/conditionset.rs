@@ -361,7 +361,13 @@ fn fresh_unknown(c: &Basic) -> PolyResult<Basic> {
 /// The condition of `c` on `unknown`, of the same shape as its own
 /// (`_renamed`).
 fn renamed(c: &Basic, unknown: &Basic) -> PolyResult<Basic> {
-    let rule: HashMap<Basic, Basic> = unknowns(&c.args()[0])?.into_iter().zip(unknowns(unknown)?).collect();
+    // (an unknown which keeps its name is no replacement: equal symbols may be two nodes here, and a membership whose
+    // arguments were rebuilt would be evaluated, where the Python keeps the node)
+    let pairs = unknowns(&c.args()[0])?.into_iter().zip(unknowns(unknown)?);
+    let rule: HashMap<Basic, Basic> = pairs.filter(|(old, new)| old != new).collect();
+    if rule.is_empty() {
+        return Ok(c.args()[1].clone());
+    }
     xreplace_evaluated(&c.args()[1], &rule)
 }
 
