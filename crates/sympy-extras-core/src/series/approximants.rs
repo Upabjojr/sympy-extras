@@ -1,7 +1,11 @@
 //! Port of `sympy_extras/series/approximants.py`: Padé approximants and
 //! rational interpolation by the extended Euclidean algorithm stopped at
 //! a degree (`r = t g mod modulus`, `deg r <= m`), series reversion by
-//! Lagrange inversion; in the field of the coefficients of
+//! Lagrange inversion, the corresponding continued fraction of a power
+//! series by Viskovatov's algorithm (Cuyt et al., *Handbook of Continued
+//! Fractions for Special Functions*, 6.1 and 6.3) and Thiele's interpolating
+//! continued fraction by inverse differences (Baker, Graves-Morris, *Padé
+//! Approximants*, 7.1); in the field of the coefficients of
 //! `matrices/eigen.rs`, the leading coefficients certified nonzero.
 
 use crate::core::basic::Basic;
@@ -18,6 +22,8 @@ use crate::polys::euclidtools::dup_gcd;
 
 type R = PolyResult<Basic>;
 type Pair = (Vec<Basic>, Vec<Basic>);
+/// A corresponding fraction: `c0` and the pairs `(a_i, k_i)`.
+pub type Fraction = (Basic, Vec<(Basic, usize)>);
 
 fn int(n: i64) -> Basic {
     Basic::int(n)
@@ -197,6 +203,82 @@ impl<F: Field> Worker<F> {
         }
         Ok(result)
     }
+
+    /// Viskovatov's algorithm: `c0` and the pairs `(a_i, k_i)` of `c0 + a1
+    /// x**k1/(1 + a2 x**k2/(1 + ...))`, as far as the coefficients determine
+    /// them (`fraction`).
+    fn fraction(&self, coefficients: &[Basic]) -> PolyResult<Fraction> {
+        let dom: &F::D = self.field.domain();
+        let series: Vec<Elem<F>> = coefficients
+            .iter()
+            .map(|c| self.field.element(c))
+            .collect::<PolyResult<_>>()?;
+        let Some(first) = series.first() else {
+            return Ok((int(0), Vec::new()));
+        };
+        let c0: Basic = self.field.expr(first)?;
+        let mut rest: Vec<Elem<F>> = vec![dom.zero()];
+        rest.extend(series[1..].iter().cloned());
+        let mut pairs: Vec<(Basic, usize)> = Vec::new();
+        while let Some(k) = (1..rest.len()).find(|i| !dom.is_zero(&rest[*i])) {
+            crate::timeout::check()?;
+            let a: Elem<F> = self.nonzero(vec![rest[k].clone()])?.swap_remove(0);
+            let inverse_a = dom.invert(&a)?;
+            // t = rest/(a x**k): a series with t[0] = 1, known to len(rest) - k terms
+            let t: Vec<Elem<F>> = rest[k..].iter().map(|c| dom.mul(c, &inverse_a)).collect();
+            pairs.push((self.field.expr(&a)?, k));
+            let length: usize = t.len();
+            if length <= 1 {
+                break;
+            }
+            // h = 1/t modulo x**length, h[0] = 1
+            let mut h: Vec<Elem<F>> = vec![dom.one()];
+            for i in 1..length {
+                let mut total = dom.zero();
+                for j in 1..=i {
+                    total = dom.sub(&total, &dom.mul(&t[j], &h[i - j]));
+                }
+                h.push(total);
+            }
+            h[0] = dom.zero();
+            rest = h;
+        }
+        Ok((c0, pairs))
+    }
+
+    /// The inverse differences `b_k = phi_k(x_k)` of Thiele's continued
+    /// fraction, fewer when `phi_k` is constant on the points left (the
+    /// fraction ends there), `None` when one is infinite (a zero difference
+    /// among nonzero ones) (`thiele`).
+    fn thiele(&self, nodes: &[Basic], values: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
+        let dom: &F::D = self.field.domain();
+        let points: Vec<Elem<F>> = nodes.iter().map(|e| self.field.element(e)).collect::<PolyResult<_>>()?;
+        for i in 0..points.len() {
+            if points[..i].contains(&points[i]) {
+                return Err(value_error("the points of interpolation are not distinct".to_string()));
+            }
+        }
+        let mut phi: Vec<Elem<F>> = values
+            .iter()
+            .map(|e| self.field.element(e))
+            .collect::<PolyResult<_>>()?;
+        let mut out: Vec<Basic> = Vec::new();
+        for k in 0..points.len() {
+            out.push(self.field.expr(&phi[k])?);
+            let differences: Vec<Elem<F>> = phi[k + 1..].iter().map(|v| dom.sub(v, &phi[k])).collect();
+            if differences.iter().all(|d| dom.is_zero(d)) {
+                // phi_k is constant on the points left: the fraction ends here and goes through all of them
+                return Ok(Some(out));
+            }
+            if differences.iter().any(|d| dom.is_zero(d)) {
+                return Ok(None);
+            }
+            for (i, difference) in (k + 1..points.len()).zip(&differences) {
+                phi[i] = dom.quo(&dom.sub(&points[i], &points[k]), difference)?;
+            }
+        }
+        Ok(Some(out))
+    }
 }
 
 /// The operations of the approximation over the field of the coefficients.
@@ -367,4 +449,81 @@ pub fn series_reversion(f: &Basic, x: &Basic, y: &Basic, n: i64, x0: &Basic) -> 
         x0.clone(),
         polynomial(&reverted, &crate::core::add::sub(y, &coefficients[0])?)?,
     ])
+}
+
+/// `c0 + n1/(d1 + n2/(d2 + ...))` for the pairs `(n_i, d_i)` of the partial
+/// numerators and denominators, built from the inside (`_nested`).
+fn nested(c0: &Basic, parts: &[(Basic, Basic)]) -> R {
+    let mut tail: Option<Basic> = None;
+    for (numerator, denominator) in parts.iter().rev() {
+        let below: Basic = match &tail {
+            None => denominator.clone(),
+            Some(t) => crate::core::add::add(&[denominator.clone(), t.clone()])?,
+        };
+        tail = Some(crate::core::mul::div(numerator, &below)?);
+    }
+    match tail {
+        None => Ok(c0.clone()),
+        Some(t) => crate::core::add::add(&[c0.clone(), t]),
+    }
+}
+
+/// The corresponding (C-)fraction of the power series with the given
+/// coefficients (of `x**0`, `x**1`, ...): `(c0, [(a_1, k_1), ...])` with `f =
+/// c0 + a_1 x**k_1/(1 + a_2 x**k_2/(1 + ...))`, the `a_i` nonzero, as far as
+/// the coefficients determine it (each step uses `k_i` of them), by
+/// Viskovatov's algorithm: `f - c0 = a1 x**k1/h1` with `h1(0) = 1`, then the
+/// same for `h1 - 1`. A rational function has a finite fraction; the
+/// convergents of a normal series are the Padé approximants `[0/0], [1/0],
+/// [1/1], [2/1], ...` (`corresponding_fraction_coefficients`).
+pub fn corresponding_fraction_coefficients(coefficients: &[Basic]) -> PolyResult<Fraction> {
+    each!(approximation(coefficients)?, |w| w.fraction(coefficients))
+}
+
+/// The corresponding fraction of `f` at `x0` from the first `n`
+/// coefficients of its Taylor series (see
+/// [`corresponding_fraction_coefficients`]), as a nested expression in `x -
+/// x0` (`corresponding_fraction`).
+pub fn corresponding_fraction(f: &Basic, x: &Basic, n: i64, x0: &Basic) -> R {
+    if n <= 0 {
+        return Ok(int(0));
+    }
+    let coefficients: Vec<Basic> = taylor_coefficients(f, x, n, x0)?;
+    let (c0, pairs) = corresponding_fraction_coefficients(&coefficients)?;
+    let h: Basic = crate::core::add::sub(x, x0)?;
+    let parts: Vec<(Basic, Basic)> = pairs
+        .iter()
+        .map(|(a, k)| {
+            let power: Basic = crate::core::power::pow(&h, &int(*k as i64))?;
+            Ok((crate::core::mul::mul(&[a.clone(), power])?, int(1)))
+        })
+        .collect::<PolyResult<_>>()?;
+    nested(&c0, &parts)
+}
+
+/// Thiele's interpolating continued fraction through the points `(x_i,
+/// y_i)`, `b_0 + (x - x_0)/(b_1 + (x - x_1)/(b_2 + ...))` with the inverse
+/// differences `b_k = phi_k(x_k)`, `phi_0 = y`, `phi_k(x_i) = (x_i -
+/// x_(k-1))/(phi_(k-1)(x_i) - phi_(k-1)(x_(k-1)))`; shorter when an inverse
+/// difference is the same at all the points left. `None` when one is
+/// infinite at some of the points (the points in another order, or
+/// [`rational_interpolate`], may still give the function)
+/// (`thiele_interpolate`).
+pub fn thiele_interpolate(points: &[(Basic, Basic)], x: &Basic) -> PolyResult<Option<Basic>> {
+    let nodes: Vec<Basic> = points.iter().map(|(p, _)| p.clone()).collect();
+    let values: Vec<Basic> = points.iter().map(|(_, v)| v.clone()).collect();
+    if nodes.is_empty() {
+        return Err(value_error("no points of interpolation".to_string()));
+    }
+    let mut all: Vec<Basic> = nodes.clone();
+    all.extend(values.iter().cloned());
+    let Some(found) = each!(approximation(&all)?, |w| w.thiele(&nodes, &values))? else {
+        return Ok(None);
+    };
+    let parts: Vec<(Basic, Basic)> = nodes
+        .iter()
+        .zip(&found[1..])
+        .map(|(node, b)| Ok((crate::core::add::sub(x, node)?, b.clone())))
+        .collect::<PolyResult<_>>()?;
+    nested(&found[0], &parts).map(Some)
 }
