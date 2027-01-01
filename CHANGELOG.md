@@ -8,6 +8,27 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32193, group A)
+
+- `risch_integrate` and `indefinite_integral` of integrands with a
+  logarithm of a power next to other logarithms were wrong off the
+  positive reals: `log(x**(3/2))` was rewritten `3*log(x)/2`, which differs
+  from it by `-2*pi*I` for `x < 0`, so the antiderivative of
+  `log(x)*log(x**Rational(3, 2))` was `3*x*log(x)**2/2 - 3*x*log(x) + 3*x`
+  (RR4). `log(a**b)` is now `b*log(a)` plus an opaque locally constant
+  branch term in the tower, restored exactly and expanded away where it
+  cancels: the answer is `x*log(x)*log(x**(3/2)) - 3*x*log(x)/2 -
+  x*log(x**(3/2)) + 3*x`. For a rational exponent in `(-1, 1]` the old
+  rewrite is exact and kept. Where the integral is elementary only on the
+  region without branch jump, `risch_integrate` now answers
+  nonelementary (`log(x**(5/2))/log(x)` was `5*x/2`); see "The logarithm of
+  a power in the Risch algorithm" in `docs/conventions.md`.
+- `risch_integrate(f, x, extension=DE)` left `DE` at its lowest level, and
+  a second call with it raised `ValueError` (RR14); the level is restored
+  (`DifferentialExtension.set_level`).
+- RR1, RR2, RR5, RR6, RR9 and RR13 were already fixed here; they have
+  regression tests (`integrals/risch/tests/test_sympy_issue_32193_a.py`).
+
 ### Fixed (known bugs, batch 38)
 
 - The series of a logarithm of a quotient with floating point coefficients

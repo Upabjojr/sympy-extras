@@ -142,6 +142,8 @@ function (see AGENTS.md).
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
 | [Constants of unknown independence in the Risch algorithm](#parameters-in-the-risch-algorithm) | decided by Schanuel's conjecture (`pi` with `E`, degree two in several logarithms), whose proof was published in December 2026 (decision of 2026-12-30); Euler's and Catalan's constants refused (`NotImplementedError`) | `settings.assume_schanuel = False`: refuse those too; `settings.assume_gamma_catalan = True`: take Euler's and Catalan's constants for independent transcendental numbers |
 | [Powers with a constant irrational exponent in the Risch algorithm](#parameters-in-the-risch-algorithm) | `x**pi` is `exp(pi*log(x))` in the tower, exact on the principal branch | none |
+| [The logarithm of a power in the Risch algorithm](#the-logarithm-of-a-power-in-the-risch-algorithm) | `log(a**b)` is `b*log(a) + c` with `c` a locally constant branch term, the answer written in `log(a**b)`; `b*log(a)` alone for a rational `-1 < b <= 1`; a nonelementary verdict when the integral is elementary only where `c == 0` | none |
+| [The extension given to `risch_integrate`](#the-logarithm-of-a-power-in-the-risch-algorithm) | left at the level it had | none |
 | [Antiderivatives with error functions](#antiderivatives-with-error-functions) | `erf`, `erfi`, Fresnel `S` and `C` for real integrands (the real part), `erf` of complex arguments otherwise; generic parameters; `None` when undecided | none |
 | [Verdicts of `erf_integral`](#antiderivatives-with-error-functions) | `False` only when the candidates are proved complete: any number of error and Fresnel functions, `log(x)` in the exponents (Knowles, through `x == exp(y)` or the degree in `x`); other logarithms in the exponents, normal denominators in the exponentials of the error functions next to them: undecided | none |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
@@ -4412,6 +4414,52 @@ x**pi*(x*log(x) + pi*x*log(x) - x)/(1 + 2*pi + pi**2)
 Integral(x**pi*exp(x), x)
 
 ```
+
+### The logarithm of a power in the Risch algorithm
+
+`risch_integrate` writes the logarithm of a power `log(a**b)` of a function
+`a` of the tower (`b` symbolic, irrational, depending on `x`, or rational
+out of `(-1, 1]`) as `b*log(a) + c`, with `c = log(a**b) - b*log(a)` an
+opaque constant of the field: `a**b` is `exp(b*log(a))`, so `c` is
+`2*pi*I` times an integer which is constant on each region where the
+functions are continuous, and its derivative is 0 there. The constant is
+written back exactly, and the products in which it occurs are expanded so
+that its `b*log(a)` cancels: the answer is written in the logarithms of
+the integrand. SymPy replaces `log(a**b)` by `b*log(a)`, which is wrong
+where `b*arg(a)` leaves `(-pi, pi]` (sympy/sympy#32193 RR4: its
+antiderivative of `log(x)*log(x**(3/2))` has `F' - f = -2*pi*I` for
+`x < 0`). For a rational `b` with `-1 < b <= 1` (`log(sqrt(x))`) the
+identity `log(a**b) == b*log(a)` holds wherever both are defined, and is
+used as it is.
+
+```python
+>>> from sympy_extras.core import Rational, symbols
+>>> from sympy_extras.functions import log, sqrt
+>>> from sympy_extras.integrals.risch.risch import risch_integrate
+>>> x = symbols('x')
+>>> risch_integrate(log(x)*log(x**Rational(3, 2)), x)
+x*log(x)*log(x**(3/2)) - 3*x*log(x)/2 - x*log(x**(3/2)) + 3*x
+>>> risch_integrate(log(sqrt(x))**2, x) == risch_integrate(log(x)**2/4, x)
+True
+>>> risch_integrate(log(x**Rational(5, 2))/log(x), x)
+Integral(log(x**(5/2))/log(x), x)
+
+```
+
+The constant `c` is generic in the algorithm (a transcendental constant,
+like a parameter), so the verdict is the one for the integrand on the
+regions where `c != 0`: `log(x**(5/2))/log(x)` is `5/2` for `x > 0` but
+`5/2 + 2*pi*I*k/log(x)` with `k != 0` where `arg(x)` passes `2*pi/5`,
+whose integral needs `li(x)`; no elementary function is an antiderivative
+on the whole plane, and `risch_integrate` says so (SymPy returned `5*x/2`).
+`indefinite_integral` goes on to the other methods, which give
+`5*x/2 + (log(x**(5/2)) - 5*log(x)/2)*Ei(log(x))`. The alternative, to
+decide for `c == 0` only, would be right for `x > 0` alone.
+
+A tower given to `risch_integrate` by `extension=DE` is left at the level
+it had when the call returns or raises (SymPy leaves it at its lowest
+level, so that a second call with it fails); the integration itself walks
+down the levels.
 
 ### Nonelementary monomials in the Risch algorithm
 
