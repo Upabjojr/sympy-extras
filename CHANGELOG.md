@@ -8,6 +8,18 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Changed (definite_integral defaults, decided 2027-01-01)
+
+- `definite_integral(..., series=True)`: when every method fails, the value
+  as a convergent infinite series with a closed-form summand, where the
+  interchange of sum and integral is proved (`x**x` over `(0, 1)` is
+  `-Sum((-1)**n/n**n, (n, 1, oo))`). Off by default: the value stays a closed
+  form or the unevaluated integral.
+- Documented as decisions: a divergent integral gets no value unless it
+  diverges with one sign (`oo`, `-oo`), no divergence result is returned
+  (`integral_divergence` tells it), and the principal value is taken only
+  with `principal_value=True`.
+
 ### Fixed (SymPy #32180, group A)
 
 - `trigsimp`, `simplify`, `fu`, `exptrigsimp` and the `TR` rules applied
