@@ -90,8 +90,8 @@ def test_smith_form_known() -> None:
     assert smith_normal_form(ExprMatrix.zeros(2, 2), x).invariants == []
     with pytest.raises(ValueError):
         smith_normal_form(ExprMatrix.from_rows([[1/x, 1]]), x)
-    with pytest.raises(NotImplementedError):
-        smith_normal_form(ExprMatrix.from_rows([[sin(a)*x, 1]]), x)
+    # a kernel which is not a symbol (noon round, task MN: it raised NotImplementedError)
+    assert smith_normal_form(ExprMatrix.from_rows([[sin(a)*x, 1]]), x).S == ExprMatrix.from_rows([[1, 0]])
 
 
 def _random_square(rnd: random.Random, n: int, kind: int) -> ExprMatrix:

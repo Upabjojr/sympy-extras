@@ -619,7 +619,13 @@ ExprMatrix([[2, 0, 0], [1, 2, 0], [1, 1, 2]])
   largest modulus (partial pivoting, sympy/sympy#32190 MS3).
 * `ldl` ($M = L D L^*$) needs nonzero leading principal minors;
   `cholesky` multiplies $L$ by the square roots of the pivots, and
-  rejects a rational pivot which is not positive.
+  rejects a rational pivot which is not positive. `pivoted_ldl` factors
+  every symmetric (Hermitian) matrix, singular or not, as
+  $P M P^T = L D L^*$ with $D$ block diagonal, its blocks of order 1 and
+  2: an exact matrix keeps the pivots of `ldl` where it can, a matrix of
+  floats is factored with the partial pivoting of Bunch and Kaufman, so
+  that the rounded factors multiply back to the matrix however small a
+  leading minor is.
 * `qr` and `gram_schmidt` orthogonalise without square roots and take
   the norms at the end; for dependent columns $Q$ has as many columns as
   the rank and $R$ is in row echelon form, so that $M = Q R$ always.
@@ -641,6 +647,10 @@ ExprMatrix([[2, 0, 0], [1, 2, 0], [1, 1, 2]])
 ((3, 0, 0), (1, 1, 0))
 >>> leading_principal_minors(ExprMatrix.from_rows([[2, a, 0], [a, 2, a], [0, a, 2]]))
 [2, 4 - a**2, 8 - 4*a**2]
+>>> from sympy_extras.matrices.decompositions import pivoted_ldl
+>>> K = pivoted_ldl(ExprMatrix.from_rows([[0, 1, 2], [1, 0, 3], [2, 3, 0]]))
+>>> K.D, K.blocks
+(ExprMatrix([[0, 1, 0], [1, 0, 0], [0, 0, -12]]), (2, 1))
 
 ```
 
@@ -791,6 +801,22 @@ ExprMatrix([[x**2 + 1, 1], [-1, x]])
 
 ```
 
+Without the variable the entries are integers, or Gaussian integers when
+`I` is in them, and the Smith and Hermite forms are those over these
+rings: the invariants of an abelian group given by generators and
+relations, the canonical basis of a lattice. Entries with other kernels
+(`sin(t)`) are read as polynomials in them, each coefficient which the
+reduction inverts proved nonzero by the structure theorem.
+
+```python
+>>> from sympy_extras.core import I
+>>> smith_normal_form(ExprMatrix.from_rows([[2, 4, 4], [-6, 6, 12], [10, -4, -16]])).invariants
+[2, 6, 12]
+>>> hermite_normal_form(ExprMatrix.from_rows([[4, 6], [6, 4]]))[0], smith_normal_form(ExprMatrix.from_rows([[2, 1 + I], [1 - I, 3]])).invariants
+(ExprMatrix([[2, 8], [0, 10]]), [1, 4])
+
+```
+
 The Frobenius (rational canonical) form is the block diagonal matrix of
 the companion matrices of the invariant factors. It exists over the
 field of the entries: where the Jordan form needs the roots of the
@@ -876,6 +902,10 @@ inequations of the others. The operations are named by a string,
 `'invariant_factors'` (with `x=`), and the
 type of the answers is that of the function (mypy knows it from the
 literal).
+`'frobenius_form'`, `'minimal_polynomial'`, `'invariant_factors'`,
+`'smith_normal_form'`, `'hermite_normal_form'` and `'popov_form'` (with
+`x=`), and the type of the answers is that of the function (mypy knows it
+from the literal).
 
 ```python
 >>> from sympy_extras.core import Rational
@@ -890,6 +920,8 @@ literal).
 ...     print(case)
 (Eq(a, 1), (ExprMatrix([[1, 1], [-4, 0]]), ExprMatrix([[0, 1], [0, 0]])))
 (Eq(a, 5), (ExprMatrix([[-1, 1], [-4, 0]]), ExprMatrix([[6, 1], [0, 6]])))
+>>> [(c, D.invariants) for c, D in parametric_cases(ExprMatrix.from_rows([[x - a, 0], [0, x - 1]]), 'smith_normal_form', x=x)]
+[(Eq(a, 1), [x - 1, x - 1]), (Ne(a, 1), [1, a + x**2 + x*(-a - 1)])]
 
 ```
 
@@ -928,8 +960,8 @@ of its own. The entries must be rational functions of the parameters.
   which controls the growth of the coefficients (modular, or by the
   determinantal divisors) for large matrices;
 * the inertia when the core does not decide the sign of a pivot (a
-  general real algebraic number), pivoting strategies for `ldl`
-  (Bunch–Kaufman);
+  general real algebraic number); rook pivoting (bounded entries of `L`)
+  in `pivoted_ldl`;
 * the cases of the parameters (`parametric_cases`) on the curves of a
   factor in several parameters which is linear in none (only its
   inequation is written), at the irrational roots which are no radicals,

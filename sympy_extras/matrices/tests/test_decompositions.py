@@ -252,9 +252,12 @@ def test_kernels_with_relations() -> None:
     M = ExprMatrix.from_rows([[cos(t), -sin(t)], [sin(t), cos(t)]])
     F = lu(M)
     assert _same(_sympy_matrix(F.L)*_sympy_matrix(F.U), _sympy_matrix(M))
-    # a pivot which is zero by a relation between the kernels is not accepted
-    with pytest.raises(NotImplementedError):
-        lu(ExprMatrix.from_rows([[sin(t)**2 + cos(t)**2 - 1, 1], [1, 1]]))
+    # a pivot which is zero by a relation between the kernels is a zero (noon round, task MN: it raised
+    # NotImplementedError): the row is exchanged
+    N = ExprMatrix.from_rows([[sin(t)**2 + cos(t)**2 - 1, 1], [1, 1]])
+    G = lu(N)
+    assert G.permutation == (1, 0) and _same(_sympy_matrix(G.U), sympy.Matrix([[1, 1], [0, 1]]))
+    assert _same(_sympy_matrix(G.P)*_sympy_matrix(N), _sympy_matrix(G.L)*_sympy_matrix(G.U))
 
 
 def test_matrix_methods() -> None:

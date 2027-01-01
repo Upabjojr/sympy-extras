@@ -97,6 +97,32 @@ remove public functions. Breaking changes are listed here when they happen.
 - `dup_resultant` over a field (`QQ`) uses remainders: its pseudo-remainders
   grew exponentially, so that a norm in a number field of degree 15 took
   minutes (now a millisecond).
+### Added (noon round, task MN)
+
+- `pivoted_ldl` (`sympy_extras.matrices.decompositions`): the symmetric
+  indefinite factorisation `P M P^T = L D L^*` of every symmetric
+  (Hermitian) matrix, `D` block diagonal with blocks of order 1 and 2
+  (`PivotedLDLDecomposition`: `L`, `D`, `permutation`, `P`, `blocks`). An
+  exact matrix keeps the pivots of `ldl` where it can; a matrix of floats is
+  factored with the partial pivoting of Bunch and Kaufman, so that the
+  rounded factors multiply back to the matrix (those of `ldl` of
+  `[[1e-20, 1], [1, 1]]` gave `[[1e-20, 1], [1, 0]]`). `ldl` is unchanged.
+- `smith_normal_form(M)`, `hermite_normal_form(M)` and `is_unimodular(M)`
+  without the variable: the forms over the integers, and over the Gaussian
+  integers when `I` is in the entries, with the unimodular transformations
+  (`[[2, 4, 4], [-6, 6, 12], [10, -4, -16]]` has the invariants 2, 6, 12).
+- The normal forms of `sympy_extras.matrices.normalforms` (Smith, Hermite,
+  Popov, invariant factors, minimal polynomial, Frobenius form, similarity)
+  accept entries with kernels which are not symbols (`sin(t)`, `exp(t)`,
+  `pi`), each coefficient which the reductions invert proved nonzero by the
+  structure theorem; they raised `NotImplementedError`. `is_similar`
+  compares the invariant factors as quantities
+  (`[[sin(t)**2 + cos(t)**2, 0], [0, 1]]` is similar to the identity).
+- `parametric_cases(M, op)` for `'smith_normal_form'`,
+  `'hermite_normal_form'`, `'popov_form'` (with `x=`) and
+  `'frobenius_form'`: the forms at the values of the parameters where the
+  generic one does not hold (`diag(x - a, x - 1)` has the invariants
+  `x - 1, x - 1` at `a = 1`).
 
 ### Changed (definite_integral defaults, decided 2027-01-01)
 
