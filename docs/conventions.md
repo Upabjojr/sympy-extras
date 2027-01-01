@@ -9539,6 +9539,7 @@ as a root of `p**2 = 16.0` (sympy/sympy#32176 SP8) while it drops `4` for
 >>> p = Symbol('p', prime=True)
 >>> solve_equation(p**2 - Float(16.0), p), solve_system([p**2 - 16, y - p], [p, y])
 ([], [])
+
 ```
 
 ## Values of `meijerint` on the sheets of the parameters
