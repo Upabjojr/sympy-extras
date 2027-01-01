@@ -3186,6 +3186,34 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         "piecewise_simplify" => {
             sympy_extras_core::functions::elementary::piecewise::piecewise_simplify(&a[0], true).map_err(e)?
         }
+        "piecewise_germs" => {
+            // (near_zero, c, x), (germ, p, x) -> Tuple() for None; (equations, Tuple(pairs)) -> Tuple(pairs)
+            use sympy_extras_core::functions::elementary::{piecewise as pw, piecewise_germs as pg};
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            match a[0].to_string().as_str() {
+                "near_zero" => pg::condition_near_zero(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(|| tuple(vec![])),
+                "germ" => pg::piecewise_germ(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(|| tuple(vec![])),
+                "equations" => {
+                    let pairs: Vec<(Basic, Basic)> = a[1]
+                        .args()
+                        .iter()
+                        .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+                        .collect();
+                    tuple(
+                        pw::simplify_eq_and(pairs)
+                            .map_err(e)?
+                            .into_iter()
+                            .map(|(x, c)| tuple(vec![x, c]))
+                            .collect(),
+                    )
+                }
+                other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
+            }
+        }
         "xreplace_evaluated" => {
             // (e, Tuple(Tuple(old, new), ...)): the evaluating xreplace
             #[allow(clippy::mutable_key_type)]
@@ -6769,7 +6797,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             sympy_extras_core::core::logic::boolean(sympy_extras_core::core::evalf::may_lose_bits(&a[0]))
         }
         "reliable" => {
-            // op (form, value, complex, proved_zero, substituted), e, digits, Tuple of Tuple(symbol, value) ->
+            // op (form, value, complex, proved_zero, vanishes, substituted), e, digits, Tuple of Tuple(symbol, value) ->
             // form: the expression or Tuple() for None; value: Tuple(re, im) as exact rationals of the
             // binary floats or Tuple(); complex: Tuple(re, im) of the f64 as rationals or Tuple();
             // proved_zero: a boolean
@@ -6818,6 +6846,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     None => tuple(Vec::new()),
                 },
                 "proved_zero" => sympy_extras_core::core::logic::boolean(nm::proved_zero(&a[1])),
+                // (vanishes, e) -> a boolean, or Tuple() for None
+                "vanishes" => nm::vanishes(&a[1])
+                    .map_err(e)?
+                    .map(sympy_extras_core::core::logic::boolean)
+                    .unwrap_or_else(|| tuple(Vec::new())),
                 "substituted" => {
                     // (substituted, e, digits, pairs) -> _substituted(e, rule, {}) (the digits ignored)
                     #[allow(clippy::mutable_key_type)]

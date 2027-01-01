@@ -919,7 +919,12 @@ fn expand_node(e: &Basic, deep: bool, hints: Hints, memo: &mut ExpandMemo) -> Po
             return mul(&factors);
         }
     }
-    if hints.power_exp && e.is_function(Function::Exp) && e.args()[0].is_add() {
+    // (exp(a + b) is exp(a)*exp(b) only for terms which commute, as in SymPy: matrices a and b do not)
+    if hints.power_exp
+        && e.is_function(Function::Exp)
+        && e.args()[0].is_add()
+        && super::expr::is(&e.args()[0], Predicate::commutative) != Some(false)
+    {
         let mut factors: Vec<Basic> = Vec::new();
         for t in e.args()[0].args() {
             factors.push(pow(&Basic::e(), t)?);

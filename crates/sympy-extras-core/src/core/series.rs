@@ -925,14 +925,24 @@ fn piecewise_leading_term(e: &Basic, x: &Basic, cdir: &Basic) -> R {
                 e, x, c
             )));
         }
-        let holds_at_zero = || -> PolyResult<bool> {
-            Ok(matches!(
-                crate::core::subs::subs(c, x, &Basic::zero())?.head(),
-                Head::BooleanTrue
-            ))
-        };
-        if near == NearZero::Holds || (near == NearZero::Other && holds_at_zero()?) {
+        if near == NearZero::Holds {
             return as_leading_term(expr, std::slice::from_ref(x), None, &Basic::zero());
+        }
+        if near == NearZero::Other {
+            match crate::core::subs::subs(c, x, &Basic::zero())?.head() {
+                Head::BooleanTrue => return as_leading_term(expr, std::slice::from_ref(x), None, &Basic::zero()),
+                Head::BooleanFalse => {}
+                // (not SymPy's: a condition which the parameters decide at 0
+                // was passed over as false, so that the leading term of
+                // Piecewise((sin(x)/x, (x < 1) & (y > 0)), (x, True)) was x for
+                // every y, sympy/sympy#32181 PC12)
+                _ => {
+                    return Err(PolyError::NotImplemented(format!(
+                        "as_leading_term({}, {}): the condition {} at 0",
+                        e, x, c
+                    )))
+                }
+            }
         }
     }
     Err(PolyError::NotImplemented(format!("as_leading_term({}, {})", e, x)))
@@ -2850,6 +2860,15 @@ pub fn nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
     if !e.free_symbols().contains(x) {
         return Ok(e.clone());
     }
+    if crate::functions::elementary::piecewise_germs::has_piecewise_of(e, x)
+        && is(cdir, Predicate::negative) != Some(true)
+    {
+        // (a Piecewise whose branch next to 0 depends on the parameters: the Piecewise of the series of the
+        // branches, sympy/sympy#32181 PI2)
+        if let Some(expanded) = crate::functions::elementary::piecewise_germs::piecewise_series(e, x, n, logx, cdir)? {
+            return Ok(expanded);
+        }
+    }
     eval_nseries(e, x, n, logx, cdir)
 }
 
@@ -2979,18 +2998,7 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
             Ok(rv)
         }
         Head::Integral | Head::NonElementaryIntegral => crate::integrals::integral::nseries(e, x, n, logx),
-        Head::Piecewise => {
-            // PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_nseries
-            // (the series of each expression, under its condition)
-            let mut pairs: Vec<(Basic, Basic)> = Vec::new();
-            for pair in e.args() {
-                let [expr, cond] = pair.args() else {
-                    return Err(PolyError::Type("Piecewise takes (expr, cond) pairs".to_string()));
-                };
-                pairs.push((eval_nseries(expr, x, n, logx, &Basic::zero())?, cond.clone()));
-            }
-            crate::functions::elementary::piecewise::piecewise(&pairs)
-        }
+        Head::Piecewise => crate::functions::elementary::piecewise_germs::piecewise_nseries(e, x, n, logx, cdir),
         _ if e.is_atom() => Ok(e.clone()),
         // Expr._eval_nseries, which the other classes keep
         _ => Err(no_nseries_method(e)),
