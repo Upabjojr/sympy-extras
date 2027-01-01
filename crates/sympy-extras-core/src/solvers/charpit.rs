@@ -495,10 +495,7 @@ fn with_plain_constant(found: Basic, e: &Equation, b: &Basic) -> PolyResult<Vec<
         if has_any(&along_x, &[x, y, b]) || has_any(&along_y, &[x, y, b]) {
             return Ok(vec![found]);
         }
-        let exponent: Basic = expand(&add(&[
-            mul(&[along_x, x.clone()])?,
-            mul(&[along_y, y.clone()])?,
-        ])?)?;
+        let exponent: Basic = expand(&add(&[mul(&[along_x, x.clone()])?, mul(&[along_y, y.clone()])?])?)?;
         rule.push((atom.clone(), lambertw(&mul(&[b.clone(), exp(&exponent)?])?, None)?));
     }
     if rule.is_empty() {

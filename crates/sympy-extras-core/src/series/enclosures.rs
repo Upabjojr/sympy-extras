@@ -575,8 +575,7 @@ fn tends_to_infinity(e: &Basic, x: &Basic) -> PolyResult<bool> {
 /// Whether `e` has a gamma function of the kinds above with `x`
 /// (`_has_family`).
 fn has_family(e: &Basic, x: &Basic) -> bool {
-    !free_of(e, x)
-        && (family_argument(e).is_some() || e.args().iter().filter(|a| is_expr(a)).any(|a| has_family(a, x)))
+    !free_of(e, x) && (family_argument(e).is_some() || e.args().iter().filter(|a| is_expr(a)).any(|a| has_family(a, x)))
 }
 
 /// Whether `e` is known to be real for `x` large enough (`1/log(x)**2`, whose facts
@@ -665,11 +664,7 @@ fn enclosure(e: &Basic, x: &Basic) -> PolyResult<Option<Enclosure>> {
         return Ok(Some((lower, upper)));
     }
     if e.is_add() {
-        let parts: Vec<Option<Enclosure>> = e
-            .args()
-            .iter()
-            .map(|a| enclosure(a, x))
-            .collect::<PolyResult<_>>()?;
+        let parts: Vec<Option<Enclosure>> = e.args().iter().map(|a| enclosure(a, x)).collect::<PolyResult<_>>()?;
         let Some(parts) = parts.into_iter().collect::<Option<Vec<Enclosure>>>() else {
             return Ok(None);
         };
@@ -707,10 +702,7 @@ fn enclosure(e: &Basic, x: &Basic) -> PolyResult<Option<Enclosure>> {
         let argument: &Basic = &e.args()[0];
         if argument.is_function(Function::Gamma) {
             // (log(gamma(u)) is loggamma(u) for u > 0)
-            let same: Basic = Basic::new(
-                Head::Function(Function::LogGamma),
-                vec![argument.args()[0].clone()],
-            );
+            let same: Basic = Basic::new(Head::Function(Function::LogGamma), vec![argument.args()[0].clone()]);
             return enclosure(&same, x);
         }
         let Some((lo, hi)) = enclosure(argument, x)? else {
@@ -733,10 +725,7 @@ fn enclosure(e: &Basic, x: &Basic) -> PolyResult<Option<Enclosure>> {
         if eventual_sign(&lo, x)? != Some(1) {
             return Ok(None);
         }
-        return mapped(
-            product_enclosure(&[exponent.clone(), log_node(base.clone())], x)?,
-            exp,
-        );
+        return mapped(product_enclosure(&[exponent.clone(), log_node(base.clone())], x)?, exp);
     }
     Ok(None)
 }

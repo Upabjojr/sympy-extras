@@ -4198,6 +4198,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let found: bool = bounds_are_values(&a[1], &a[2], &a[3], &a[4], &a[5].to_string()).map_err(e)?;
                     sympy_extras_core::core::logic::boolean(found)
                 }
+                // (enclosed_limit, e, x, x0), (limit_by_parts, e, x) -> the limit or Tuple();
+                // (nested_gamma_functions, e, x) -> true | false
+                "enclosed_limit" => sympy_extras_core::series::enclosures::enclosed_limit(&a[1], &a[2], &a[3])
+                    .map_err(e)?
+                    .unwrap_or_else(|| tuple(vec![])),
+                "limit_by_parts" => sympy_extras_core::series::enclosures::limit_by_parts(&a[1], &a[2], 0)
+                    .map_err(e)?
+                    .unwrap_or_else(|| tuple(vec![])),
+                "nested_gamma_functions" => sympy_extras_core::core::logic::boolean(
+                    sympy_extras_core::series::enclosures::nested_gamma_functions(&a[1], &a[2]),
+                ),
                 "partial_fraction_sum" => {
                     sympy_extras_core::concrete::sum_checks::partial_fraction_sum(&a[1], &a[2], &a[3], &a[4])
                         .map_err(e)?
@@ -11620,8 +11631,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "inequalities" => {
-            // op: floor | extrema | constant_pieces | logarithms | combined_logarithms | unsolved (formula, x) -> set or
-            // NONE; set (formula, x[, domain]); univariate (formula, x); reduce (Tuple(statements), Tuple(symbols));
+            // op: floor | extrema | constant_pieces | logarithms | combined_logarithms | conjuncts | disjuncts |
+            // unsolved (formula, x) -> set or NONE; set (formula, x[, domain]); univariate (formula, x); reduce (Tuple(statements), Tuple(symbols));
             // is_unsolved (formula, x), is_solved (set) -> Boolean; integer_bounds (interval) -> Tuple(low, high) or
             // NONE, integer_ranges (set) -> Tuple of them or NONE (an infinite side is NONE); range_set (low, high);
             // integer_points (set); tightened, over_integers (formula, Tuple(unknowns)) -> formula, set or NONE
@@ -11647,6 +11658,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 ("extrema", 3) => cases::solve_by_cases_of_extrema(&a[1], &a[2])
                     .map_err(e)?
                     .unwrap_or_else(none),
+                ("conjuncts", 3) => cases::solve_by_conjuncts(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
+                ("disjuncts", 3) => cases::solve_by_disjuncts(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
                 ("constant_pieces", 3) => cases::solve_by_constant_pieces(&a[1], &a[2])
                     .map_err(e)?
                     .unwrap_or_else(none),
@@ -11659,8 +11672,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .unwrap_or_else(none),
                 ("set", 3 | 4) => iq::inequality_set(&a[1], &a[2], a.get(3)).map_err(e)?,
                 ("univariate", 3 | 4) => iq::solve_univariate_inequality(&a[1], &a[2], a.get(3)).map_err(e)?,
-                ("reduce", 3) => iq::reduce_inequalities(a[1].args(), a[2].args()).map_err(e)?,
-                ("is_unsolved", 3) => boolean(iq::unsolved_by_solve(&a[1], &a[2])),
+                ("reduce", 3) => {
+                    // (a bare statement and a bare symbol too, as in SymPy)
+                    let listed = |b: &Basic| match b.head() {
+                        Head::Tuple => b.args().to_vec(),
+                        _ => vec![b.clone()],
+                    };
+                    iq::reduce_inequalities(&listed(&a[1]), &listed(&a[2])).map_err(e)?
+                }
+                ("is_unsolved", 3) => boolean(iq::unsolved_by_solve(&a[1], &a[2]).map_err(e)?),
                 ("is_solved", 2) => boolean(iq::is_solved(&a[1])),
                 ("integer_bounds", 2) => ranges::integer_bounds(&a[1]).map_err(e)?.map_or_else(none, pair),
                 ("integer_ranges", 2) => ranges::integer_ranges(&a[1])

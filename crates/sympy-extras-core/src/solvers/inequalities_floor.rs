@@ -139,10 +139,7 @@ fn with_floors(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
             Head::Function(Function::Frac) => sub(u, &floor(u)?)?,
             _ => {
                 let c: &Basic = &arguments[1];
-                if !c.free_symbols().is_empty()
-                    || !is_true(c, Predicate::real)
-                    || !is_false(c, Predicate::zero)
-                {
+                if !c.free_symbols().is_empty() || !is_true(c, Predicate::real) || !is_false(c, Predicate::zero) {
                     return Ok(None);
                 }
                 sub(u, &mul(&[c.clone(), floor(&div(u, c)?)?])?)?
