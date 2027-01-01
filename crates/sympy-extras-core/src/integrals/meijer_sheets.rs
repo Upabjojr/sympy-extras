@@ -61,7 +61,7 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{is, is_expr};
 use crate::core::symbol::{name_key, Dummy};
 use crate::error::{PolyError, PolyResult};
-use crate::numbers::{numer, rat_is_negative, Int, Rat};
+use crate::numbers::{rat_is_negative, Rat};
 
 type R = PolyResult<Basic>;
 
@@ -637,9 +637,12 @@ fn all_positive(parameters: &[Basic]) -> R {
 /// `region` with its real parameters positive: a real parameter has no
 /// continuation through the complex plane (`_for_real`).
 fn for_real(region: Option<Basic>, real: &[Basic]) -> PolyResult<Option<Basic>> {
-    let Some(region) = region.filter(|_| !real.is_empty()) else {
+    let Some(region) = region else {
         return Ok(None);
     };
+    if real.is_empty() {
+        return Ok(Some(region));
+    }
     let (mut forward, mut back): (Sample, Sample) = (Vec::new(), Vec::new());
     for p in real {
         let t: Basic = Dummy::new(&name_key(p), &[(Predicate::positive, true)]).0;
@@ -663,19 +666,12 @@ fn restriction(
         .filter(|p| yes(p, Predicate::extended_real))
         .cloned()
         .collect();
-    let positive_reals = |region: Option<Basic>| -> PolyResult<Option<Basic>> {
-        if real.is_empty() {
-            Ok(region)
-        } else {
-            for_real(region, &real)
-        }
-    };
-    let region: Option<Basic> = positive_reals(sector(value, parameters)?)?;
+    let region: Option<Basic> = for_real(sector(value, parameters)?, &real)?;
     let angles: Vec<Angle> = g_angles(exact, parameters)?.unwrap_or_default();
     let principal_sheets: Option<Basic> = if angles.is_empty() {
         None
     } else {
-        positive_reals(sector_of(&angles, parameters)?)?
+        for_real(sector_of(&angles, parameters)?, &real)?
     };
     let all: Vec<Sample> = samples(parameters, others)?;
     let held: Vec<Option<bool>> = all
