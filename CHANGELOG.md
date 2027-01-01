@@ -312,6 +312,25 @@ Group A (integrals):
   a derivative in a parameter (`Derivative(lerchphi(1, p, 3), p)`); it now
   decides nothing. The Lerch helper at such an argument stays unevaluated (its
   corrections vary as fast as `w`).
+### Added (gaps round, task SR)
+
+- `solve`, `solveset` and `solve_equation` solve equations with radicals
+  of several bases and parameters (`sqrt(x) + sqrt(x + a) = 1`,
+  `sqrt(x + a) - sqrt(x) = b`) and with nested radicals
+  (`sqrt(x + sqrt(x)) = 2` over the complex numbers, `sqrt(x) + sqrt(1/x) =
+  2`), which were left as the `ConditionSet` of the equation: the new module
+  `solvers.radical_equations` eliminates the tower of radicals by
+  reductions and first subresultants, and each root of the eliminant is
+  kept under the exact condition that the values of the radicals there
+  are principal roots (`solvers.solvers.radical_condition`; real and
+  nonnegative over the reals). With parameters, the factors of degree at
+  most two of the eliminant are solved. The isolated values of a parameter
+  where a factor drops its degree get their own cases
+  (`radical_degree_values`: `x = 1` at `a = 0` for `sqrt(x) = a*x + 1`).
+  The condition of a root of an equation with radicals is now the
+  principal sector of the values of the radicals, not the equation at the
+  root (`sqrt(x) = x - a`). See "Radicals with parameters and nested
+  radicals" in `docs/conventions.md`.
 
 ### Fixed (SymPy #32180, group A)
 
