@@ -270,7 +270,11 @@ fn small(n: &Int) -> PolyResult<usize> {
 }
 
 /// `_xreplace_evaluated`: the keys of `rule` replaced by their values,
-/// the rebuilt nodes evaluated (the largest subtrees first).
+/// the rebuilt nodes evaluated (the largest subtrees first); a node none of
+/// whose arguments changes is kept as it is (not evaluated). (The nodes here
+/// hold their arguments: the Python ones which built them at every call, as
+/// `Derivative` and `Subs` did, were evaluated by an empty rule; known bugs,
+/// batch 39.)
 pub fn xreplace_evaluated(e: &Basic, rule: &std::collections::HashMap<Basic, Basic>) -> PolyResult<Basic> {
     if let Some(v) = rule.get(e) {
         return Ok(v.clone());
