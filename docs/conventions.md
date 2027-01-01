@@ -1323,6 +1323,7 @@ eigenvalues of a matrix with both are refused). Other constants
 >>> t = Symbol('t')
 >>> ExprMatrix.from_rows([[cos(2*t), sin(t)], [-sin(t), cos(2*t)]]).eigenvals()
 {-I*sin(t) + 2*cos(t)**2 - 1: 1, I*sin(t) + 2*cos(t)**2 - 1: 1}
+
 ```
 
 ### Polynomial division is generic
@@ -11027,6 +11028,7 @@ which asks whether two results are the same node compares them with `==`.
 >>> x = Symbol('x')
 >>> eq(nan, nan), ne(nan, nan), eq(x, nan), nan == nan, Eq(nan, nan)
 (False, True, False, True, Eq(nan, nan))
+
 ```
 
 ## Normal forms and decompositions (noon round, task MN)
@@ -11138,6 +11140,7 @@ transformation (`[[a, -1, -3], [0, 2, -1], [a, -1, 0]]` at `a = 7/3`).
 >>> a_k = Symbol('a')
 >>> [(c, D.invariants) for c, D in parametric_cases(ExprMatrix.from_rows([[a_k*x_k + 1, x_k], [x_k, a_k]]), 'smith_normal_form', x=x_k)]
 [(Eq(a, 0), [1, x**2]), (Ne(a, 0), [1, -a**2*x - a + x**2])]
+
 ```
 
 ## Singular value decompositions of algebraic and transcendental numbers (noon round, task MS)

@@ -125,6 +125,6 @@ def test_eigenvalues_with_functions() -> None:
     f, g = Function('f')(x), Function('g')(x)
     assert ExprMatrix.from_rows([[f, g], [g, f]]).eigenvals() == {f - g: 1, f + g: 1}
     assert ExprMatrix.from_rows([[exp(x), x], [0, x]]).eigenvals() == {exp(x): 1, x: 1}
-    # sin(x) and sin(2*x) are not independent: refused as before
-    with pytest.raises(NotImplementedError):
-        ExprMatrix.from_rows([[s, 1], [0, sin(2*x)]]).eigenvals()
+    # sin(x) and sin(2*x) are not independent: refused before the noon round, where task ME answers entries in
+    # sines and cosines of multiples of one angle (sin(2*x) written 2*sin(x)*cos(x))
+    assert ExprMatrix.from_rows([[s, 1], [0, sin(2*x)]]).eigenvals() == {s: 1, 2*s*c: 1}

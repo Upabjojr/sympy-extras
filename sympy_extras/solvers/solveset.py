@@ -2409,9 +2409,9 @@ def solveset(relation: TUnion[Boolean, ExprLike], x: Symbol, domain: Set, *, gen
     >>> solveset(Eq(2*x - I, 0), x, Reals), solveset(Eq(2*x - I, 0), x, Complexes)
     (EmptySet, {I/2})
     >>> solveset(Eq(sin(a*x), 0), x, Complexes, generic=True)
-    Union(ImageSet(Lambda(_n, (2*_n*pi + pi)/a), Integers), ImageSet(Lambda(_n, 2*_n*pi/a), Integers))
+    ImageSet(Lambda(_n, _n*pi/a), Integers)
     >>> solveset(Eq(sin(a*x), 0), x, Complexes)
-    Union(ConditionSet(x, Eq(a, 0), Complexes), ConditionSet(x, Ne(a, 0), Union(ImageSet(Lambda(_n, (2*_n*pi + pi)/a), Integers), ImageSet(Lambda(_n, 2*_n*pi/a), Integers))))
+    Union(ConditionSet(x, Eq(a, 0), Complexes), ConditionSet(x, Ne(a, 0), ImageSet(Lambda(_n, _n*pi/a), Integers)))
     >>> solveset(Eq(log(x) + log(x - 1), log(2)), x, Reals)
     {2}
 
