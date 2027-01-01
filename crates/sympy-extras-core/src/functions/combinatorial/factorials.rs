@@ -177,7 +177,9 @@ fn product(x: &Basic, offsets: std::ops::Range<i64>, sign: i64) -> PolyResult<Ba
             &(Int::from(sign) * &q),
             count,
         );
-        return crate::functions::asymptotic_rules::number(&crate::numbers::rat_from_parts(top, q.pow(count as usize)));
+        return Ok(crate::functions::asymptotic_rules::number(
+            &crate::numbers::rat_from_parts(top, q.pow(count as usize)),
+        ));
     }
     let mut result: Basic = Basic::one();
     for i in offsets {

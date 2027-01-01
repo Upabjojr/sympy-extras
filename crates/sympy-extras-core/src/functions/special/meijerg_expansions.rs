@@ -1210,7 +1210,7 @@ fn hyper_exponential_parts(
         gamma_quotient(ap, bq)?,
         (ex(2) * Basic::pi()).pow(Basic::from_rational(rat(p - q, 2))).get()?,
         (ex(1) / ex(kappa).pow(Basic::half())).get()?,
-        ex(z).pow(ex(nu) / kappa).get()?,
+        ex(z).pow(ex(&nu) / kappa).get()?,
     ])?;
     if turn != 0 {
         let angle: [Basic; 3] = [

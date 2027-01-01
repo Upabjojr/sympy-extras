@@ -61,7 +61,7 @@ fn integer_value(e: &Basic) -> Option<Int> {
 /// SymPy's `intlike`: an `Integer` or a `Float` with an integer value, as an
 /// integer (`_integer_valued`).
 fn integer_valued(e: &Basic) -> Option<Int> {
-    let v: &Rat = e.as_number()?;
+    let v: &Rat = e.exact_value()?;
     (denom(v) == Int::ONE).then(|| numer(v))
 }
 
@@ -280,7 +280,7 @@ pub fn polygamma_on_the_left(n: u64, z: &Basic, prec: usize) -> Option<Complex> 
         return None;
     }
     let size: f64 = log2_size(&d);
-    let work: usize = prec + crate::numbers::bits(&k).max(size.max(0.0) as usize + 1) + 16;
+    let work: usize = prec + (crate::numbers::bits(&k) as usize).max(size.max(0.0) as usize + 1) + 16;
     // (the sine of a small angle loses its leading bits as a difference of exponentials)
     let wide: usize = work + (-size).max(0.0) as usize + 8;
     let real: bool = parts(&d).1 == Real::ZERO;
