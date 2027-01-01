@@ -4,6 +4,24 @@
 //! matrix of the power sums, Yang's revised sign list): for every sign
 //! pattern of the sequence the number of distinct real roots, and the
 //! conditions on the parameters.
+//!
+//! For a system of polynomial equations and inequalities in several
+//! unknowns with parameters, [`real_solution_classification`] gives the
+//! number of its distinct real solutions for every real value of the
+//! parameters (the real root classification of semi-algebraic systems of
+//! Yang and Xia). Yang and Xia compute a border polynomial from a
+//! triangular decomposition, sample the regions where it does not vanish by
+//! a partial cylindrical decomposition of the space of the parameters and
+//! count the real solutions at the samples. Here the cylindrical
+//! decomposition of the space of the parameters and the unknowns, the
+//! parameters first, gives the count on every cell of the space of the
+//! parameters at once, its boundaries (where the border polynomial
+//! vanishes) included: the count of a cell is the number of the sections
+//! over it on which the system holds, or infinitely many when it holds on a
+//! sector ([`crate::polys::cad::cylindrical::cylindrical_counts`]).
+
+// Reference: L. Yang, B. Xia, Real solution classification for parametric semi-algebraic systems,
+// in A. Dolzmann, A. Seidl, T. Sturm (eds.), Algorithmic Algebra and Logic, 2005, 281-289.
 
 use crate::core::assumptions::{is_number, Predicate};
 use crate::core::basic::{Basic, Head, RelOp};
@@ -289,4 +307,42 @@ pub fn real_root_classification(p: &Basic, x: &Basic, max_degree: usize) -> Poly
         }
     }
     Ok(results)
+}
+
+/// The number of distinct real solutions in the `unknowns` of a system of
+/// polynomial equations and inequalities with rational coefficients
+/// (relations, and expressions equal to zero) for every real value of its
+/// `parameters` (by default its other symbols, in alphabetical order): pairs
+/// of a condition on the parameters and of the count, `None` for infinitely
+/// many, in increasing order of the counts. The conditions exclude each
+/// other and cover the whole space of the parameters (Yang and Xia's real
+/// solution classification, here with the boundaries of the regions; see
+/// the module documentation) (`real_solution_classification`).
+pub fn real_solution_classification(
+    system: &[Basic],
+    unknowns: &[Basic],
+    parameters: Option<&[Basic]>,
+) -> PolyResult<Vec<(Basic, Option<usize>)>> {
+    let mut relations: Vec<Basic> = Vec::new();
+    for item in system {
+        relations.push(if crate::core::logic::is_boolean(item) {
+            item.clone()
+        } else {
+            crate::core::relational::eq(item, &int(0))?
+        });
+    }
+    let formula: Basic = crate::core::logic::and_(&relations);
+    let parameters: Vec<Basic> = match parameters {
+        Some(p) => p.to_vec(),
+        None => {
+            let mut others: Vec<Basic> = formula
+                .free_symbols()
+                .into_iter()
+                .filter(|s| s.is_symbol() && !unknowns.contains(s))
+                .collect();
+            others.sort_by_key(crate::core::symbol::name_key);
+            others
+        }
+    };
+    crate::polys::cad::cylindrical::cylindrical_counts(&formula, &parameters, unknowns, None, true, &[])
 }

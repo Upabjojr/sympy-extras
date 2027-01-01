@@ -2715,10 +2715,11 @@ fn samplepoint_report<'py>(
 }
 
 /// The functions of `polys.cad.cylindrical` (`cylindrical_formula`,
-/// `cylindrical_set`, `cylindrical_cases`; for the cases `gens` are the
-/// parameters and `unknowns` the unknowns).
+/// `cylindrical_set`, `cylindrical_cases`, `cylindrical_counts`; for the
+/// cases and the counts `gens` are the parameters and `unknowns` the
+/// unknowns).
 #[pyfunction]
-#[pyo3(signature = (name, formula, gens, quantifiers=Vec::new(), unknowns=Vec::new(), method=None, partial=true))]
+#[pyo3(signature = (name, formula, gens, quantifiers=Vec::new(), unknowns=Vec::new(), method=None, partial=true, radicals=false))]
 #[allow(clippy::too_many_arguments)]
 fn cylindrical_call<'py>(
     py: Python<'py>,
@@ -2729,6 +2730,7 @@ fn cylindrical_call<'py>(
     unknowns: Vec<Bound<'py, PyAny>>,
     method: Option<&str>,
     partial: bool,
+    radicals: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     use sympy_extras_core::polys::cad::{cylindrical as cy, projection::Method, qe};
     let e = crate::convert::err;
@@ -2751,17 +2753,30 @@ fn cylindrical_call<'py>(
     Ok(match name {
         "cylindrical_formula" => to_python(
             py,
-            &cy::cylindrical_formula(&formula, &gens, &prefix, method, partial).map_err(e)?,
+            &cy::cylindrical_formula_with(&formula, &gens, &prefix, method, partial, radicals).map_err(e)?,
         )?,
         "cylindrical_set" => to_python(
             py,
-            &cy::cylindrical_set_quantified(&formula, &gens, method, partial, &prefix).map_err(e)?,
+            &cy::cylindrical_set_with(&formula, &gens, method, partial, &prefix, radicals).map_err(e)?,
         )?,
         "cylindrical_cases" => {
-            let cases = cy::cylindrical_cases(&formula, &gens, &unknowns, method, partial).map_err(e)?;
+            let cases = cy::cylindrical_cases_with(&formula, &gens, &unknowns, method, partial, &prefix, radicals)
+                .map_err(e)?;
             let out = pyo3::types::PyList::empty(py);
             for (c, s) in cases {
                 out.append(PyTuple::new(py, [to_python(py, &c)?, to_python(py, &s)?])?)?;
+            }
+            out.into_any()
+        }
+        "cylindrical_counts" => {
+            let counts = cy::cylindrical_counts(&formula, &gens, &unknowns, method, partial, &prefix).map_err(e)?;
+            let out = pyo3::types::PyList::empty(py);
+            for (c, n) in counts {
+                let n: Bound<'py, PyAny> = match n {
+                    Some(n) => n.into_pyobject(py)?.into_any(),
+                    None => py.None().into_bound(py),
+                };
+                out.append(PyTuple::new(py, [to_python(py, &c)?, n])?)?;
             }
             out.into_any()
         }
@@ -5862,6 +5877,21 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .collect(),
                     )
                 }
+                "real_solution_classification" => {
+                    // Tuple(system), Tuple(unknowns)[, Tuple(parameters)]
+                    let counts = sympy_extras_core::solvers::rootclassification::real_solution_classification(
+                        a[1].args(),
+                        a[2].args(),
+                        a.get(3).map(|p| p.args()),
+                    )
+                    .map_err(e)?;
+                    tuple(
+                        counts
+                            .into_iter()
+                            .map(|(c, k)| tuple(vec![c, k.map_or_else(|| sym("NONE"), |k| Basic::int(k as i64))]))
+                            .collect(),
+                    )
+                }
                 "echelon_steps" | "rref_steps" | "inverse_steps" | "solve_steps" | "determinant_steps"
                 | "format_steps" => {
                     use sympy_extras_core::matrices::steps as sp;
@@ -8319,8 +8349,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // triangularize: Tuple(equations), Tuple(symbols), Tuple(inequations), kalkbrener (0/1)
             //   -> Tuple(Tuple(Tuple(polys), Tuple(main variables), Tuple(initials)), ...)
             // parametric_cases: Tuple(equations), Tuple(unknowns), Tuple(parameters) or false,
-            //   Tuple(inequations) -> Tuple(Tuple(condition, solutions or false, Tuple(equations)), ...)
-            if a.len() != 4 {
+            //   Tuple(inequations)[, radicals (0/1, 1 by default)]
+            //   -> Tuple(Tuple(condition, solutions or false, Tuple(equations), Tuple(Tuple(system), ...)), ...)
+            if a.len() != 4 && !(name == "parametric_cases" && a.len() == 5) {
                 return Err(pyo3::exceptions::PyTypeError::new_err("wrong arguments"));
             }
             let t = |items: Vec<Basic>| Basic::new(Head::Tuple, items);
@@ -8347,11 +8378,12 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 } else {
                     None
                 };
-                let cases = sympy_extras_core::solvers::parametric::parametric_cases(
+                let cases = sympy_extras_core::solvers::parametric::parametric_cases_with(
                     a[0].args(),
                     a[1].args(),
                     parameters,
                     a[3].args(),
+                    a.get(4).map_or(true, |r| *r != Basic::zero()),
                 )
                 .map_err(e)?;
                 let mut out: Vec<Basic> = Vec::new();
@@ -8360,6 +8392,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         c.condition,
                         c.solutions.unwrap_or_else(sympy_extras_core::core::logic::false_),
                         t(c.equations),
+                        t(c.systems.into_iter().map(t).collect()),
                     ]));
                 }
                 t(out)
