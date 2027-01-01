@@ -2185,9 +2185,9 @@ fn multivariate_eliminated_roots(
 }
 
 // WAVE29: owned by inequalities (sympy_extras/solvers/inequalities.py), to be replaced by
-// `crate::solvers::inequalities::unsolved_by_solve(relation: &Basic, x: &Basic) -> PolyResult<bool>`.
-fn unsolved_by_solve(_relation: &Basic, _x: &Basic) -> PolyResult<bool> {
-    Ok(false)
+// `crate::solvers::inequalities::unsolved_by_solve(relation: &Basic, x: &Basic) -> bool`.
+fn unsolved_by_solve(_relation: &Basic, _x: &Basic) -> bool {
+    false
 }
 
 // WAVE29: owned by inequalities (sympy_extras/solvers/inequalities.py), to be replaced by
@@ -2243,7 +2243,7 @@ fn univariate(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&Basic>)
                 .cloned(),
         );
         let on_x: Basic = and_(&parts);
-        if unsolved_by_solve(&on_x, x)? {
+        if unsolved_by_solve(&on_x, x) {
             if let Some(found) = solve_unsolved_univariate(&on_x, x)? {
                 return Ok(found);
             }

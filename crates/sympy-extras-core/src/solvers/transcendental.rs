@@ -3834,7 +3834,7 @@ pub(crate) fn complex_exponential(formula: &Basic, x: &Basic) -> PolyResult<bool
 /// Whether `formula` has a trigonometric or hyperbolic function of `x` whose
 /// argument is not known to be real for a real `x` (`cos(x + I)`)
 /// (`_complex_argument`).
-fn complex_argument(formula: &Basic, x: &Basic) -> PolyResult<bool> {
+pub(crate) fn complex_argument(formula: &Basic, x: &Basic) -> PolyResult<bool> {
     let real: Basic = dummy("x", &[(Predicate::real, true)]);
     for a in formula.atoms(Some(&|a: &Basic| is_function(a, &PERIODIC_FUNCTIONS) && a.has(x))) {
         let u: Basic = argument(&a);
