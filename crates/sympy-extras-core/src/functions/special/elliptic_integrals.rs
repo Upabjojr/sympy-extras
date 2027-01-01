@@ -141,6 +141,22 @@ fn off_cut(m: &Basic) -> PolyResult<bool> {
     Ok(first == Some(false))
 }
 
+/// `EllipticPi._eval_nseries` (not SymPy's, which has none: `elliptic_pi(1/3, 1
+/// - x)` at 0 was a PoleError): the complete integral as `m` tends to 1 and as
+/// `n` tends to `-oo` (`elliptic_asymptotics.rs`); `None` elsewhere.
+pub fn elliptic_pi_nseries(
+    e: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    if !e.is_function(Function::EllipticPi) || e.args().len() != 2 {
+        return Ok(None);
+    }
+    super::elliptic_asymptotics::elliptic_pi_series(&e.args()[0], &e.args()[1], x, n, logx, cdir)
+}
+
 /// The evaluating function of the elliptic integrals.
 pub fn elliptic(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
