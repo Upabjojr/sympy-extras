@@ -124,6 +124,37 @@ Group A (integrals):
   polynomial of the places: `exp(x)/(exp(5*x) + x*exp(2*x) + 1)**(1/5)` is
   decided in 0.4 s instead of 36 s, `d/dx log((x*exp(x) + exp(2*x) -
   1)**(4/5) - 1)` in 6 s instead of more than 120 s.
+### Added (gaps round, task SI)
+
+- `solve` and `inequality_set` solve more inequalities in one real unknown
+  (they were `ConditionSet`s of the formula): rounding functions whose
+  slopes are rational multiples of one real number (`Mod(x, pi) < 1` is
+  `Contains(Mod(x, pi), Interval.Ropen(0, 1))`, `frac(pi*x) < 1/2`), the
+  floor of a periodic function (`floor(sin(x)) = 0`), `Max`/`Min` of
+  transcendental arguments (`Max(x, exp(x)) < 2` is `(-oo, log(2))`,
+  `Min(x, sin(x)) > 0` the positive part of the set of `sin(x) > 0`),
+  conjunctions of a periodic relation with one which is not (`(x > 0) &
+  (sin(x) > 0)`, at once: the methods of `solve` spent seconds on them),
+  disjunctions whose alternatives are defined on the same set (`(x < 0) |
+  (sin(x) > 1/2)`; `solve_by_disjuncts`),
+  powers whose base is positive where they are defined (`Abs(x)**(1/x) >
+  1`), and one rounding function with real parameters: `floor(x) > a` is
+  `[floor(a) + 1, oo)`, `Eq(floor(x), a)` is `[a, a + 1)` for an integer
+  `a`, `frac(x) < a` and `Mod(x, 3) < a` with their cases on `a`
+  (`solvers/inequalities_floor.py`, `solvers/inequalities_cases.py`:
+  `solve_by_conjuncts`). Periodic answers keep the documented form
+  `ConditionSet(x, Contains(Mod(x, P), S), base)`; see "Inequalities in
+  rounding functions" in `docs/conventions.md`.
+- `reduce_inequalities(f, x)` takes one unknown as a bare symbol, as
+  SymPy's does (it raised `TypeError: 'Symbol' object is not iterable`).
+- `complete_integral` (Charpit's method, `solvers/charpit.py`) tries the
+  polynomial first integrals of degree one and two of the whole
+  characteristic system, and integrates `du = p dx + q dy` through the
+  radicand `w` of `p, q` when `dw = f(w) dg`: `u_x**2 + x u_y = u` (H11 of
+  the solvers round's PDE probe, was `None`) has the complete integral
+  `x**2/4 + a*x + a**2*(1 + LambertW(b*exp((x - y)/(2*a))))**2`, with the
+  principal branch (docs/conventions.md, "Complete integrals with
+  Lambert's function").
 
 ### Fixed (SymPy #32180, group A)
 
