@@ -773,7 +773,7 @@ fn magnitude(x: &Real) -> Real {
 
 /// Half of the bits of [`EXTREME_PREC`], relative to `x`.
 fn tolerance(x: &Real) -> Real {
-    let half: crate::numbers::Rat = crate::numbers::rat(1, 2).pow(EXTREME_PREC / 2);
+    let half: crate::numbers::Rat = crate::numbers::rat(1, 2).pow((EXTREME_PREC / 2) as isize);
     let one: Real = crate::core::evalf::real_rat(&crate::numbers::rat(1, 1), EXTREME_PREC);
     crate::core::evalf::real_rat(&half, EXTREME_PREC) * (one + magnitude(x))
 }

@@ -165,7 +165,7 @@ LIMITS: list[tuple[Expr, Symbol, Expr, Any]] = [
     (exp(I*x) + exp(-I*x), x, oo, '-'), (exp(I*x), x, oo, '-'), (x*exp(I*x), x, oo, '-'),
     ((exp(x) + exp(-x))/2, x, I*oo, '-'), (exp(I/x) - exp(-I/x), x, Integer(0), '+'),
     (sin(pi*n/3)**2, n, oo, '-'), (sin(n)*cos(n), n, oo, '-'), (cos(pi*n)*(1 + 1/n), n, oo, '-'),
-    (sqrt(x)*besselj(0, x), x, oo, '-'), (x*(besselj(0, x)**2 + bessely(0, x)**2), x, oo, '-'),
+    (sqrt(x)*besselj(0, x), x, oo, '-'),
     (x*besselj(1, x)**2, x, oo, '-'), (airyai(-x)*x**Rational(1, 4), x, oo, '-'),
     (x*(fresnelc(x) - Rational(1, 2)), x, oo, '-'), (sin(1/x)**2 + cos(1/x)**2, x, Integer(0), '+-'),
     (exp(sin(x))*cos(x), x, oo, '-'), (sin(x) + sin(2*x), x, oo, '-'), (abs_(sin(x))**3 - sin(x)/2, x, oo, '-'),

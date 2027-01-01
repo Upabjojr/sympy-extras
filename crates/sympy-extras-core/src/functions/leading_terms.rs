@@ -1057,6 +1057,8 @@ fn at_a_pole(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<bool> {
 /// where `a` goes to an infinity off the negative axis with `b` fixed; `None`
 /// otherwise (own code: the beta function at a pole and at infinity, DLMF
 /// 5.12.1, 5.11.12) (`beta_leading_term`).
+// WAVE29: called by the beta functions of `special` (`Beta._eval_as_leading_term`)
+#[allow(dead_code)]
 pub(crate) fn beta_leading_term(
     a: &Basic,
     b: &Basic,
