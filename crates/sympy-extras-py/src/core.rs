@@ -5703,6 +5703,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .map(|(v, k, vs)| tuple(vec![v, n(k), list(&vs)]))
                         .collect(),
                 ),
+                "repeated_eigenvalue_parts" => tuple(eg::repeated_eigenvalue_parts(&m(&a[1])?).map_err(e)?),
                 "parametric_cases" => {
                     // operation, matrix, then B or x -> Tuple(Tuple(condition, answer), ...)
                     use sympy_extras_core::matrices::parametric::{self as pm, MatrixCases, MatrixOperation};
@@ -6152,6 +6153,41 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "svd" => {
                     let (u, s_, v) = sympy_extras_core::matrices::svd::svd(&m(&a[1])?).map_err(e)?;
                     tuple(vec![u.as_tuple(), s_.as_tuple(), v.as_tuple()])
+                }
+                "number_field_matrix" => {
+                    // -> NONE, or Tuple(matrix, generator, coefficients, value, expressions of the basis)
+                    match sympy_extras_core::matrices::svd_numberfield::number_field_matrix(&m(&a[1])?).map_err(e)? {
+                        None => sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0,
+                        Some((written, field)) => {
+                            let embedding = &field.embeddings[0];
+                            tuple(vec![
+                                written.as_tuple(),
+                                field.generator.clone(),
+                                tuple(field.polynomial.iter().cloned().map(Basic::from_rational).collect()),
+                                embedding.value.clone(),
+                                tuple(embedding.basis.as_ref().map_or(Vec::new(), |b| b.expressions.clone())),
+                            ])
+                        }
+                    }
+                }
+                "real_field_svd" => {
+                    // matrix, polynomial, its variable, the size when it is given: at every real root
+                    use sympy_extras_core::matrices::svd_numberfield as nf;
+                    let size: Option<usize> =
+                        match a.get(4) {
+                            Some(k) => Some(k.to_string().parse().map_err(|_| {
+                                pyo3::exceptions::PyValueError::new_err("the size is a number of columns")
+                            })?),
+                            None => None,
+                        };
+                    let field = nf::real_embeddings(&a[2], &a[3]).map_err(e)?;
+                    tuple(
+                        nf::real_field_svd(&m(&a[1])?, &field, size)
+                            .map_err(e)?
+                            .iter()
+                            .map(|(u, s_, v)| tuple(vec![u.as_tuple(), s_.as_tuple(), v.as_tuple()]))
+                            .collect(),
+                    )
                 }
                 other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
             }

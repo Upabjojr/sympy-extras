@@ -107,6 +107,7 @@ fn spaces<F: Field>(
             symbol: x.clone(),
             multiplicity: *multiplicity,
             basis,
+            roots: None,
         });
     }
     Ok(out)

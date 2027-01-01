@@ -764,7 +764,7 @@ fn real_root(e: &Basic) -> Option<(Rat, Rat)> {
 }
 
 /// `_is_root`.
-fn is_root(e: &Basic) -> bool {
+pub(crate) fn is_root(e: &Basic) -> bool {
     matches!(e.head(), Head::ImaginaryUnit) || real_root(e).is_some()
 }
 
