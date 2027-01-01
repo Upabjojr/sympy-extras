@@ -52,7 +52,7 @@ pub fn fuzzy_or(values: impl IntoIterator<Item = Truth>) -> Truth {
 
 /// The seconds given to prove that a difference of two ends is zero
 /// (`_numeric._PROOF_SECONDS`).
-const PROOF_SECONDS: f64 = 2.0;
+pub(crate) const PROOF_SECONDS: f64 = 2.0;
 
 /// The order of two ends of intervals, by the core, then, for two numbers, by
 /// the reliable value of the difference when it is the same at two
@@ -181,7 +181,7 @@ pub fn is_whole_line(e: &Basic) -> bool {
 }
 
 /// Whether the node is an interval (`Reals` is one).
-fn is_interval(e: &Basic) -> bool {
+pub(crate) fn is_interval(e: &Basic) -> bool {
     matches!(e.head(), Head::Interval | Head::Reals)
 }
 
@@ -381,7 +381,7 @@ fn contains_rule(s: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         Head::SetOfSets => Some(false_()),
         // an expression is not a set
         Head::PowerSet => None,
-        _ if super::fancysets::is_named_set(s) => super::fancysets::named_contains(s, x),
+        _ if super::fancysets::is_named_set(s) => super::fancysets::named_contains(s, x)?,
         Head::ImageSet => super::fancysets::image_set_contains(s, x)?,
         // Set._contains: the Python raises it too
         _ => return Err(PolyError::NotImplemented(format!("{}._contains", s.class_name()))),
@@ -619,6 +619,7 @@ pub fn as_relational(s: &Basic, x: &Basic) -> PolyResult<Basic> {
         Head::Naturals | Head::Naturals0 | Head::Integers => {
             super::fancysets::integer_relation(x, &super::fancysets::named_inf(s)?)?
         }
+        Head::ImageSet => super::fancysets::image_set_as_relational(s, x)?,
         // Set.as_relational: the Python raises it too
         _ => return Err(PolyError::NotImplemented(format!("{}.as_relational", s.class_name()))),
     })
@@ -831,6 +832,7 @@ pub fn is_finite_set(s: &Basic) -> PolyResult<Truth> {
                 None
             }
         }
+        Head::ImageSet => super::fancysets::image_set_is_finite_set(s)?,
         Head::ProductSet => {
             let mut values: Vec<Truth> = Vec::new();
             for t in sets_of(s) {
@@ -970,6 +972,9 @@ fn eval_is_subset(a: &Basic, b: &Basic) -> PolyResult<Truth> {
             }
             Ok(None)
         }
+        // the inclusions of the named sets and of the images of the integers
+        _ if super::fancysets::is_named_set(a) => super::fancysets::named_eval_is_subset(a, b),
+        Head::ImageSet => super::fancysets::image_set_eval_is_subset(a, b),
         _ => Ok(None),
     }
 }
@@ -1004,6 +1009,18 @@ fn is_subset_sets(a: &Basic, b: &Basic) -> PolyResult<Truth> {
         return Ok(None);
     }
     if matches!(b.head(), Head::FiniteSet) {
+        return Ok(Some(false));
+    }
+    // (SymPy's rules for an interval in the rationals and in a Range: a set of numbers which is countable)
+    if matches!(
+        b.head(),
+        Head::Naturals | Head::Naturals0 | Head::Integers | Head::Rationals
+    ) || (matches!(b.head(), Head::ImageSet)
+        && is_finite_set(b)? == Some(false)
+        && b.args()[0].args().len() == 1
+        && b.args().len() == 3
+        && matches!(b.args()[2].head(), Head::Naturals | Head::Naturals0 | Head::Integers))
+    {
         return Ok(Some(false));
     }
     if matches!(b.head(), Head::Union) {
@@ -1121,6 +1138,26 @@ fn complement_rule(s: &Basic, other: &Basic) -> PolyResult<Option<Basic>> {
                     return Ok(None);
                 }
                 return Ok(Some(complement(&finite_set(&left), &finite_set(&subtracted))?));
+            } else if super::fancysets::is_named_set(other)
+                || matches!(other.head(), Head::ImageSet | Head::ConditionSet)
+            {
+                // (not SymPy's: the elements which are not in other are not subtracted; 2*pi*k - {1} was a Complement)
+                let mut kept: Vec<Basic> = Vec::new();
+                for e in s.args() {
+                    if truth(&contains(other, e)?) != Some(false) {
+                        kept.push(e.clone());
+                    }
+                }
+                if kept.len() == s.args().len() {
+                    return Ok(None);
+                }
+                return Ok(Some(complement(other, &finite_set(&kept))?));
+            }
+        }
+        // the images of the integers (IntegersClass._complement, ImageSet._complement)
+        Head::Integers | Head::ImageSet => {
+            if let Some(found) = super::fancysets::family_complement_rule(s, other)? {
+                return Ok(Some(found));
             }
         }
         // SymPy's FiniteSet._complement for the points and the sets: with `other` finite, its elements not surely
@@ -1402,8 +1439,13 @@ fn union_sets(a: &Basic, b: &Basic) -> PolyResult<Option<Unioned>> {
         if kept.len() < a.args().len() {
             return Ok(Some(Unioned::Two(finite_of(&kept)?, b.clone())));
         }
+        return Ok(None);
     }
-    Ok(None)
+    // not SymPy's but for the named sets: the rules of the images of the integers and of the condition sets
+    if let Some(found) = super::conditionset::condition_union(a, b)? {
+        return Ok(Some(Unioned::One(found)));
+    }
+    Ok(super::fancysets::image_union(a, b)?.map(Unioned::One))
 }
 
 /// The union, evaluated (`union`, SymPy's `simplify_union`).
@@ -1443,6 +1485,10 @@ pub fn union(sets: &[Basic]) -> PolyResult<Basic> {
         }
     }
     let mut work: Vec<Basic> = dedupe(sorted_sets(args));
+    if work.iter().filter(|s| matches!(s.head(), Head::ImageSet)).count() > 1 {
+        // (the families step*k + offset of the integers which make up the residues of a smaller step joined)
+        work = dedupe(super::fancysets::merged_families(work)?);
+    }
     'outer: loop {
         for i in 0..work.len() {
             for j in 0..work.len() {
@@ -1477,7 +1523,7 @@ pub fn union(sets: &[Basic]) -> PolyResult<Basic> {
     Ok(union_node(work))
 }
 
-fn has_float(e: &Basic) -> bool {
+pub(crate) fn has_float(e: &Basic) -> bool {
     e.preorder().iter().any(Basic::is_float)
 }
 
@@ -1578,7 +1624,11 @@ fn intersection_sets(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
         }
         return Ok(Some(finite_set(&kept)));
     }
-    Ok(None)
+    // the condition sets, the named sets and the images of the integers
+    if let Some(found) = super::conditionset::condition_intersection(a, b)? {
+        return Ok(Some(found));
+    }
+    super::fancysets::image_intersection(a, b)
 }
 
 /// `Intersection._handle_finite_sets`: the elements of the finite sets (of
@@ -1795,6 +1845,9 @@ pub fn complement(a: &Basic, b: &Basic) -> PolyResult<Basic> {
         return intersection(&parts_);
     }
     if let Some(result) = complement_rule(b, a)? {
+        return Ok(result);
+    }
+    if let Some(result) = super::conditionset::condition_complement(a, b)? {
         return Ok(result);
     }
     Ok(complement_node(a, b))

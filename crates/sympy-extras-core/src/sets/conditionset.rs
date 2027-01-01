@@ -1,7 +1,11 @@
 //! Port of `sympy_extras/sets/conditionset.py`: [`Head::ConditionSet`],
 //! the elements of a base set at which a condition holds, as a condition
 //! on an unknown (a symbol or a tuple of symbols, bound), and its
-//! evaluating function [`condition_set`].
+//! evaluating function [`condition_set`]. The intersection with a set is the
+//! condition set of the intersection of the base set (SymPy's rule); two
+//! condition sets meet in one of both conditions and, with the same base set,
+//! unite in one of either; a set is subtracted from the base set (the last
+//! three are not SymPy's).
 
 // the nodes are immutable: their cached facts do not change the order
 #![allow(clippy::mutable_key_type)]
@@ -11,11 +15,13 @@ use std::collections::{BTreeSet, HashMap};
 use crate::core::basic::{Basic, Head, RelOp};
 use crate::core::expr::equals_opt;
 use crate::core::function::xreplace_evaluated;
-use crate::core::logic::{and_, false_, truth};
+use crate::core::logic::{and_, false_, or_, truth};
 use crate::core::subs::subs;
 use crate::error::{is_non_real_comparison, value_error, PolyError, PolyResult};
 
-use super::sets::{contains, contains_node, empty_set, finite_set, intersection, may_be_a_tuple, point_set, union};
+use super::sets::{
+    complement, contains, contains_node, empty_set, finite_set, intersection, may_be_a_tuple, point_set, union,
+};
 
 /// The symbols of the unknown: a symbol or a tuple of symbols
 /// (`_unknowns`).
@@ -335,4 +341,135 @@ pub fn condition_set(sym: &Basic, condition: &Basic, base_set: &Basic) -> PolyRe
         None => Ok(rv),
         Some(k) => union(&[k, rv]),
     }
+}
+
+// ---------------------------------------------------------------------------
+// intersections, unions and complements (the intersection with a set which
+// is not a condition set is SymPy's rule; the others are not SymPy's)
+
+/// Dummies of the shape of the unknown of the condition set `c`
+/// (`_fresh_unknown`).
+fn fresh_unknown(c: &Basic) -> PolyResult<Basic> {
+    let sym: &Basic = &c.args()[0];
+    let fresh = |s: &Basic| crate::core::symbol::Dummy::new(&crate::core::symbol::name_key(s), &[]).0;
+    if sym.is_symbol() {
+        return Ok(fresh(sym));
+    }
+    Ok(Basic::new(Head::Tuple, unknowns(sym)?.iter().map(fresh).collect()))
+}
+
+/// The condition of `c` on `unknown`, of the same shape as its own
+/// (`_renamed`).
+fn renamed(c: &Basic, unknown: &Basic) -> PolyResult<Basic> {
+    let rule: HashMap<Basic, Basic> = unknowns(&c.args()[0])?.into_iter().zip(unknowns(unknown)?).collect();
+    xreplace_evaluated(&c.args()[1], &rule)
+}
+
+/// An unknown for a condition set made of `a` and `b`: that of `a` when it is
+/// free in neither `b` nor the base set of `a`, dummies otherwise; `None` when
+/// `b` is a condition set whose unknown has another shape (`_common_unknown`).
+fn common_unknown(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
+    let sym: &Basic = &a.args()[0];
+    let symbols: Vec<Basic> = unknowns(sym)?;
+    if matches!(b.head(), Head::ConditionSet) {
+        let other: &Basic = &b.args()[0];
+        if unknowns(other)?.len() != symbols.len() || sym.is_symbol() != other.is_symbol() {
+            return Ok(None);
+        }
+    }
+    let (in_b, in_base): (BTreeSet<Basic>, BTreeSet<Basic>) = (b.free_symbols(), a.args()[2].free_symbols());
+    if symbols.iter().any(|s| in_b.contains(s) || in_base.contains(s)) {
+        return fresh_unknown(a).map(Some);
+    }
+    Ok(Some(sym.clone()))
+}
+
+/// `None` for a `TypeError` (the `except TypeError` of the rules below).
+fn unless_type_error(found: PolyResult<Option<Basic>>) -> PolyResult<Option<Basic>> {
+    match found {
+        Err(PolyError::Type(_)) => Ok(None),
+        other => other,
+    }
+}
+
+/// `a & b` for a condition set `a`: the condition set of the intersection of
+/// the base sets, with both conditions for two condition sets (SymPy keeps
+/// `Intersection` of two condition sets), `None` otherwise
+/// (`_condition_intersection`).
+pub(crate) fn condition_intersection(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
+    if !matches!(a.head(), Head::ConditionSet) {
+        return Ok(None);
+    }
+    let Some(unknown) = common_unknown(a, b)? else {
+        return Ok(None);
+    };
+    let meet = || -> PolyResult<Option<Basic>> {
+        let base: &Basic = &a.args()[2];
+        if matches!(b.head(), Head::ConditionSet) {
+            let both: Basic = and_(&[renamed(a, &unknown)?, renamed(b, &unknown)?]);
+            return condition_set(&unknown, &both, &intersection(&[base.clone(), b.args()[2].clone()])?).map(Some);
+        }
+        // PORTED FROM SYMPY: sympy/sets/handlers/intersection.py:intersection_sets (ConditionSet, Set)
+        let condition: Basic = renamed(a, &unknown)?;
+        condition_set(&unknown, &condition, &intersection(&[base.clone(), b.clone()])?).map(Some)
+    };
+    unless_type_error(meet())
+}
+
+/// `a | b` for two condition sets with the same base set whose conditions are
+/// on the parameters only (cases): the condition set of either condition; for
+/// two memberships of one expression, the membership of the union (`None`
+/// otherwise: an `Or` of two conditions on the unknown is no simpler than the
+/// union) (`_condition_union`).
+pub(crate) fn condition_union(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
+    if !matches!(a.head(), Head::ConditionSet) || !matches!(b.head(), Head::ConditionSet) || a.args()[2] != b.args()[2]
+    {
+        return Ok(None);
+    }
+    let Some(unknown) = common_unknown(a, b)? else {
+        return Ok(None);
+    };
+    let base: &Basic = &a.args()[2];
+    let (first, second): (Basic, Basic) = (renamed(a, &unknown)?, renamed(b, &unknown)?);
+    let join = || -> PolyResult<Option<Basic>> {
+        if matches!(first.head(), Head::Contains)
+            && matches!(second.head(), Head::Contains)
+            && first.args()[0] == second.args()[0]
+        {
+            // (one membership of the union, kept as a membership where it is not decided: Mod(x, 2*pi) in (0, pi/4] or
+            // in (pi/4, pi/2) is in (0, pi/2))
+            let element: &Basic = &first.args()[0];
+            let joined: Basic = union(&[first.args()[1].clone(), second.args()[1].clone()])?;
+            let found: Basic = contains(&joined, element)?;
+            let member: Basic = if truth(&found).is_some() {
+                found
+            } else {
+                contains_node(element, &joined)
+            };
+            return condition_set(&unknown, &member, base).map(Some);
+        }
+        let symbols: Vec<Basic> = unknowns(&unknown)?;
+        let (in_first, in_second): (BTreeSet<Basic>, BTreeSet<Basic>) = (first.free_symbols(), second.free_symbols());
+        if symbols.iter().any(|s| in_first.contains(s) || in_second.contains(s)) {
+            return Ok(None);
+        }
+        condition_set(&unknown, &or_(&[first.clone(), second.clone()]), base).map(Some)
+    };
+    unless_type_error(join())
+}
+
+/// `a - b` for a condition set `a`: the condition set of the complement of its
+/// base set (`None` otherwise) (`_condition_complement`).
+pub(crate) fn condition_complement(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
+    if !matches!(a.head(), Head::ConditionSet) {
+        return Ok(None);
+    }
+    let Some(unknown) = common_unknown(a, b)? else {
+        return Ok(None);
+    };
+    let left = || -> PolyResult<Option<Basic>> {
+        let condition: Basic = renamed(a, &unknown)?;
+        condition_set(&unknown, &condition, &complement(&a.args()[2], b)?).map(Some)
+    };
+    unless_type_error(left())
 }
