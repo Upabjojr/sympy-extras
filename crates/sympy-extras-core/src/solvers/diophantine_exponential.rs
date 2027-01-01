@@ -42,8 +42,8 @@
 //!   - `P` linear: the powers modulo the leading coefficient are
 //!     eventually periodic, families in residue classes of the exponents;
 //!   - `P` quadratic: `Y**2 = sum` after completing the square. A sieve
-//!     by congruences modulo prime powers (the method of Bertók and Hajdu
-//!     (Bertók and Hajdu) with the values of `P` in place of zero) shows that the
+//!     by congruences modulo prime powers (the method of
+//!     Bertók and Hajdu with the values of `P` in place of zero) shows that the
 //!     exponents above a threshold lie in parity classes in which one of two
 //!     terms is a square `V**2` (or, at a prime, in which the valuation of
 //!     the sum is odd wherever one term has the least valuation: then only
@@ -1193,9 +1193,7 @@ fn polynomial_and_power(
 
 /// The periods of the exponents tried by the sieve of the values of a
 /// polynomial (`_VALUE_SIEVE_PERIODS`).
-const VALUE_SIEVE_PERIODS: [i64; 17] = [
-    2, 4, 6, 8, 12, 16, 24, 36, 48, 60, 72, 120, 144, 180, 240, 360, 720,
-];
+const VALUE_SIEVE_PERIODS: [i64; 17] = [2, 4, 6, 8, 12, 16, 24, 36, 48, 60, 72, 120, 144, 180, 240, 360, 720];
 /// The thresholds `T` of the sieve: the exponents below `T` are fixed one at a
 /// time (`_VALUE_SIEVE_THRESHOLDS`).
 const VALUE_SIEVE_THRESHOLDS: [i64; 3] = [2, 3, 5];
@@ -1409,7 +1407,12 @@ impl Tie {
 /// terms (a linear equation in two exponents, or a value of one). The bounds
 /// of the first case and the ties of the second; `None` when no prime serves
 /// (`_tie_cases`).
-fn tie_cases(terms: &[Term], exps: &[usize], k: usize, scale: &Rat) -> PolyResult<Option<(BTreeMap<usize, i64>, Vec<Tie>)>> {
+fn tie_cases(
+    terms: &[Term],
+    exps: &[usize],
+    k: usize,
+    scale: &Rat,
+) -> PolyResult<Option<(BTreeMap<usize, i64>, Vec<Tie>)>> {
     let powered: Vec<&Term> = terms.iter().filter(|t| has_power(t, exps)).collect();
     let candidates: BTreeSet<Int> = powered
         .iter()
@@ -1892,10 +1895,7 @@ fn solves(p: &[Int], power_terms: &[PowerTerm], y: &Int, n: &[i64]) -> PolyResul
 /// `parameter >= 0` when `y = ±Y`. The pairs `(y, n)` (`_factored_class`).
 fn factored_class(problem: &SquareProblem, parity: &[i64]) -> PolyResult<Pairs> {
     let SquareProblem {
-        p,
-        power_terms,
-        square,
-        ..
+        p, power_terms, square, ..
     } = problem;
     let d: usize = parity.len();
     let Some((j, u)) = square.factorable(parity)? else {
@@ -1987,7 +1987,13 @@ fn factored_class(problem: &SquareProblem, parity: &[i64]) -> PolyResult<Pairs> 
                 if !separate || !nonnegative {
                     return Err(infinitely_many());
                 }
-                families.extend(factored_family(problem, &shape, &signed_delta, (offset, direction), parity)?);
+                families.extend(factored_family(
+                    problem,
+                    &shape,
+                    &signed_delta,
+                    (offset, direction),
+                    parity,
+                )?);
             }
             for point in &points {
                 let (m, e): (Vec<i64>, &[i64]) = if separate {
@@ -2446,9 +2452,7 @@ fn polynomial_and_powers(
     let parameters: Vec<Basic> = if d == 1 {
         vec![parameter("t", unknowns, true)]
     } else {
-        (0..d)
-            .map(|j| parameter(&format!("t_{}", j), unknowns, true))
-            .collect()
+        (0..d).map(|j| parameter(&format!("t_{}", j), unknowns, true)).collect()
     };
     let square: Option<CompletedSquare> = (degree == 2).then(|| CompletedSquare::new(&p, &power_terms));
     let one_product: Option<&CompletedSquare> = square
@@ -2778,8 +2782,7 @@ fn descends(form: &[Int; 3], p: i64) -> bool {
     let [a, b, c]: [i64; 3] = [0, 1, 2].map(|i| residue(&form[i], modulus));
     std::iter::once((0, 1)).chain((0..p).map(|y| (1, y))).all(|(x, y)| {
         let value: i64 = a * x * x + b * x * y + c * y * y;
-        value % p != 0
-            || (value % modulus != 0 && (2 * a * x + b * y) % p == 0 && (b * x + 2 * c * y) % p == 0)
+        value % p != 0 || (value % modulus != 0 && (2 * a * x + b * y) % p == 0 && (b * x + 2 * c * y) % p == 0)
     })
 }
 

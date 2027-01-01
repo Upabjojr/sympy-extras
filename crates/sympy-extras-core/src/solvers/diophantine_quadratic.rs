@@ -124,10 +124,11 @@ use crate::numbers::*;
 use crate::solvers::conics::{cone_families, cone_point, TernaryForm};
 use crate::solvers::diophantine::{
     binary_quadratic, integer_of, integer_symbol, name_of, not_implemented, printed, solve_ternary_quadratic,
-    DiophantineEquation, Solution, Solutions, GENERAL_SUM_OF_SQUARES,
-    HOMOGENEOUS_TERNARY_QUADRATIC, HOMOGENEOUS_TERNARY_QUADRATIC_NORMAL,
+    DiophantineEquation, Solution, Solutions, GENERAL_SUM_OF_SQUARES, HOMOGENEOUS_TERNARY_QUADRATIC,
+    HOMOGENEOUS_TERNARY_QUADRATIC_NORMAL,
 };
 use crate::solvers::integers::hermite_normal_form_with_transform;
+use crate::solvers::thue_equation::round_half_even;
 
 type R = PolyResult<Basic>;
 
@@ -415,8 +416,7 @@ fn rational_matrix(a: &Matrix) -> FMatrix {
 }
 
 /// Whether [`solve_quadratic`] is the solver of the equation: a quadratic in
-/// three or more unknowns other than a sum of squares or SymPy's general
-/// Pythagorean equation.
+/// three or more unknowns other than a sum of squares.
 pub fn handles_quadratic(eq: &DiophantineEquation) -> bool {
     eq.total_degree == 2 && eq.dimension >= 3 && eq.kind != Some(GENERAL_SUM_OF_SQUARES)
 }
@@ -977,7 +977,12 @@ impl Fractional {
             denominator: small(&common),
             terms: p
                 .iter()
-                .map(|(m, c)| (small(&mod_floor(&numer(&(c * rat_from_int(&common))), &common)), m.clone()))
+                .map(|(m, c)| {
+                    (
+                        small(&mod_floor(&numer(&(c * rat_from_int(&common))), &common)),
+                        m.clone(),
+                    )
+                })
                 .collect(),
         }
     }
@@ -1021,7 +1026,10 @@ impl Fractional {
                             let mut b: Vec<u32> = b.clone();
                             b.push(f);
                             let binomial: i64 = (0..f).fold(1i64, |t, i| t * i64::from(e - i) / i64::from(i + 1));
-                            (b, term * (binomial % d) % d * power(*r, e - f) % d * power(*modulus, f) % d)
+                            (
+                                b,
+                                term * (binomial % d) % d * power(*r, e - f) % d * power(*modulus, f) % d,
+                            )
                         })
                     })
                     .collect();
@@ -1426,7 +1434,10 @@ fn lattice_families(
         for representative in representatives {
             crate::timeout::check()?;
             let (constants, matrix) = shape.substitution(&representative, &basis);
-            let family: Vec<Polynomial> = coordinates.iter().map(|p| substituted(p, &constants, &matrix)).collect();
+            let family: Vec<Polynomial> = coordinates
+                .iter()
+                .map(|p| substituted(p, &constants, &matrix))
+                .collect();
             if is_integral_family(&family) {
                 lattices.push(family);
                 continue;
@@ -1675,7 +1686,9 @@ fn split_parametrizations(form: &BinaryQuadraticForm) -> PolyResult<Option<Vec<P
         (l1, l2, r0)
     };
     if !r0.is_int() {
-        return Err(arithmetic_error("the content of a split form is not an integer".to_string()));
+        return Err(arithmetic_error(
+            "the content of a split form is not an integer".to_string(),
+        ));
     }
     let r0: Int = numer(&r0);
     let det: Int = &l1[0] * &l2[1] - &l1[1] * &l2[0];
@@ -1753,7 +1766,14 @@ fn norm_parametrizations(form: &BinaryQuadraticForm) -> PolyResult<Vec<Parametri
     let w: Polynomial = times(&k, &order.polynomial_norm(&beta));
     Ok(divisors(&abs(&r1))?
         .iter()
-        .map(|d1| [multiple(&u, d1), multiple(&w, &div_floor(&r1, d1)), a.clone(), b.clone()])
+        .map(|d1| {
+            [
+                multiple(&u, d1),
+                multiple(&w, &div_floor(&r1, d1)),
+                a.clone(),
+                b.clone(),
+            ]
+        })
         .collect())
 }
 
@@ -1855,8 +1875,7 @@ impl MaximalOrder {
     /// coefficients in the families).
     fn reduced(&self, a: &Ideal) -> PolyResult<Ideal> {
         let (_, [al, be, ga, de]) = self.norm_form(a).reduction()?;
-        let combination =
-            |x: &Int, y: &Int| -> Element { (x * &a[0].0 + y * &a[1].0, x * &a[0].1 + y * &a[1].1) };
+        let combination = |x: &Int, y: &Int| -> Element { (x * &a[0].0 + y * &a[1].0, x * &a[0].1 + y * &a[1].1) };
         Ok([combination(&al, &ga), combination(&be, &de)])
     }
 
@@ -1868,7 +1887,10 @@ impl MaximalOrder {
     fn class_representatives(&self) -> PolyResult<Vec<Ideal>> {
         let cached: Option<Vec<Ideal>> = CLASS_REPRESENTATIVES.with(|cache| {
             let cache = cache.borrow();
-            cache.iter().find(|(d0, _)| *d0 == self.d0).map(|(_, kept)| kept.clone())
+            cache
+                .iter()
+                .find(|(d0, _)| *d0 == self.d0)
+                .map(|(_, kept)| kept.clone())
         });
         if let Some(kept) = cached {
             return Ok(kept);
@@ -2026,8 +2048,7 @@ impl ConeFamilies {
     fn new(a: &Matrix, x0: &[Rat], zero: &[Int]) -> PolyResult<ConeFamilies> {
         let (b, a2) = hyperbolic_basis(a, zero)?;
         let c: Int = halved(&a2[1][1]);
-        let form: BinaryQuadraticForm =
-            BinaryQuadraticForm::new(-halved(&a2[2][2]), -&a2[2][3], -halved(&a2[3][3]));
+        let form: BinaryQuadraticForm = BinaryQuadraticForm::new(-halved(&a2[2][2]), -&a2[2][3], -halved(&a2[3][3]));
         let d: Int = x0.iter().fold(Int::ONE, |l, v| lcm(&l, &denom(v)));
         let (names, linear, parametrizations): (&[&str], Option<usize>, Vec<Parametrization>) =
             match split_parametrizations(&form)? {
@@ -2080,9 +2101,9 @@ impl ConeFamilies {
     /// The number of classes of the parameters which are enumerated.
     fn cost(&self) -> Int {
         let count: usize = self.names.len() - usize::from(self.linear.is_some());
-        self.choices
-            .iter()
-            .fold(Int::ZERO, |total, coordinates| total + common_denominator(coordinates).pow(count))
+        self.choices.iter().fold(Int::ZERO, |total, coordinates| {
+            total + common_denominator(coordinates).pow(count)
+        })
     }
 
     fn families(&self) -> PolyResult<Vec<Vec<Polynomial>>> {
@@ -2565,7 +2586,10 @@ mod tests {
                     .iter()
                     .map(|p| {
                         numer(&p.iter().fold(Rat::ZERO, |t, (m, c)| {
-                            let term: Int = point.iter().zip(m).fold(Int::ONE, |t, (v, e)| t * int(*v).pow(*e as usize));
+                            let term: Int = point
+                                .iter()
+                                .zip(m)
+                                .fold(Int::ONE, |t, (v, e)| t * int(*v).pow(*e as usize));
                             t + c * rat_from_int(&term)
                         }))
                     })
@@ -2585,9 +2609,24 @@ mod tests {
     #[test]
     fn cones_in_four_unknowns() {
         // x*y = z*w, x**2 + y**2 + z**2 = w**2 (Gaussian integers), x**2 + 5*y**2 = z*w (class number 2)
-        let split: Matrix = vec![ints(&[0, 1, 0, 0]), ints(&[1, 0, 0, 0]), ints(&[0, 0, 0, -1]), ints(&[0, 0, -1, 0])];
-        let sphere: Matrix = vec![ints(&[2, 0, 0, 0]), ints(&[0, 2, 0, 0]), ints(&[0, 0, 2, 0]), ints(&[0, 0, 0, -2])];
-        let ideal: Matrix = vec![ints(&[2, 0, 0, 0]), ints(&[0, 10, 0, 0]), ints(&[0, 0, 0, -1]), ints(&[0, 0, -1, 0])];
+        let split: Matrix = vec![
+            ints(&[0, 1, 0, 0]),
+            ints(&[1, 0, 0, 0]),
+            ints(&[0, 0, 0, -1]),
+            ints(&[0, 0, -1, 0]),
+        ];
+        let sphere: Matrix = vec![
+            ints(&[2, 0, 0, 0]),
+            ints(&[0, 2, 0, 0]),
+            ints(&[0, 0, 2, 0]),
+            ints(&[0, 0, 0, -2]),
+        ];
+        let ideal: Matrix = vec![
+            ints(&[2, 0, 0, 0]),
+            ints(&[0, 10, 0, 0]),
+            ints(&[0, 0, 0, -1]),
+            ints(&[0, 0, -1, 0]),
+        ];
         for a in [&split, &sphere, &ideal] {
             let (found, all) = covered(a, 3, 3);
             assert_eq!(found, all, "{:?}", a);

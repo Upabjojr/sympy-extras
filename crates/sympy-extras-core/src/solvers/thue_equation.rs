@@ -5,6 +5,16 @@
 //! given norm modulo units by a Minkowski lattice, the Baker–Wüstholz
 //! bound, de Weger's LLL reduction, and the enumeration).
 //!
+//! In Galois fields the linear form of the reduction may be *degenerate*: the
+//! `delta_i` are dependent (in `Q(sqrt(2), sqrt(3))` for `x**4 - 4*x**2*y**2 +
+//! y**4`), or `delta_0` lies in their span (in the cyclic cubic field of `x**3 -
+//! 3*x*y**2 - y**3` with `m = 3`, whose element of norm 3 has associated
+//! conjugates). A relation `sum c_i delta_i = 0` found by LLL eliminates an
+//! unknown (`c_p Lambda` is a form in the others, the rounding error of the
+//! relation kept in the bound), and when `delta_0` is near the lattice its
+//! nearest point `b*` gives the homogeneous lemma for `b != b*` while `b*`
+//! itself is checked directly (`reduce_bound`).
+//!
 //! The numerical parts in the Python use mpmath at 60 decimal places and
 //! Python floats; here the multiprecision values are `dashu` floats at the
 //! same binary precision (the conjugates from an exact isolation of the
@@ -757,6 +767,7 @@ fn small_units(order: &Order, bound: i64, limit: usize) -> Vec<OrderElement> {
     let mut count: usize = 0;
     let mut coordinates: Vec<i64> = vec![-bound; n];
     loop {
+        crate::timeout::check_infallible();
         count += 1;
         if count > limit {
             break;
@@ -1308,8 +1319,12 @@ fn residue_mod(v: &Int, q: u64) -> u64 {
     u64::try_from(&crate::numbers::mod_floor(v, &Int::from(q))).expect("a residue")
 }
 
-/// The simple roots of the monic `g` modulo the prime `q` (`_roots_mod`).
-fn roots_mod(g: &[Int], q: u64) -> PolyResult<Vec<u64>> {
+/// The simple roots of the monic `g` modulo the prime `q`.
+///
+/// `g` need not be square-free modulo `q` (`x**5 - 2 = (x - 2)**5` modulo 5): it
+/// is factored with multiplicities, since the equal-degree splitting of a
+/// square-free factorisation does not end on a repeated factor (`_roots_mod`).
+pub fn roots_mod(g: &[Int], q: u64) -> PolyResult<Vec<u64>> {
     let k = crate::polys::domains::finitefield::GF(q)?;
     let f: Vec<u64> = dup_strip(&g.iter().map(|c| residue_mod(c, q)).collect::<Vec<u64>>(), &k);
     let last: usize = f.len() - 1;
@@ -1616,7 +1631,7 @@ pub(crate) fn solve_rational(a: &[Vec<Rat>], b: &[Rat]) -> Option<Vec<Rat>> {
 }
 
 /// Python's `round` of a fraction: to the nearest integer, ties to even.
-fn round_half_even(v: &Rat) -> Int {
+pub(crate) fn round_half_even(v: &Rat) -> Int {
     let (p, q) = (v.numerator().clone(), Int::from(v.denominator().clone()));
     let floor: Int = crate::numbers::div_floor(&p, &q);
     let twice_rest: Int = (&p - &floor * &q) * Int::from(2);
@@ -1732,12 +1747,7 @@ fn rounded(c: &Real, value: &Real) -> Int {
 /// precision, the homogeneous lemma bounds the form `eps0 + sum (b_i - b*_i)
 /// delta_i` for `b != b*`: a nonzero lattice vector is at least `2**(-(s-1)/2)
 /// ||b_1||` long. `None` when neither applies (`_lower_bound`).
-fn lower_bound(
-    deltas: &[Real],
-    delta0: &Real,
-    x: &Real,
-    mp: Mp,
-) -> PolyResult<Option<(Real, Option<ExponentVector>)>> {
+fn lower_bound(deltas: &[Real], delta0: &Real, x: &Real, mp: Mp) -> PolyResult<Option<(Real, Option<ExponentVector>)>> {
     let s: usize = deltas.len();
     let all: Vec<Real> = deltas.iter().chain([delta0]).cloned().collect();
     let rounding: Real = noise(&all, mp);

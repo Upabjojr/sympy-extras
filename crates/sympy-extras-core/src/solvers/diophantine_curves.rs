@@ -1476,10 +1476,10 @@ fn root_points(g: &[Int]) -> PolyResult<Option<(Vec<Point>, Vec<PolynomialFamily
                 4 => match cubic_points(&k)? {
                     Some(CubicPoints::Points(points)) => Some(points),
                     // the quartic Thue equations may take long: a time limit, after which the route gives up
-                    _ => crate::timeout::attempt_within(crate::settings::settings().timeout, || {
-                        two_torsion_points(&k)
-                    })?
-                    .flatten(),
+                    _ => {
+                        crate::timeout::attempt_within(crate::settings::settings().timeout, || two_torsion_points(&k))?
+                            .flatten()
+                    }
                 },
                 _ => power_points(&k, 2)?,
             };
