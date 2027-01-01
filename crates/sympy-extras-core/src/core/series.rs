@@ -2294,8 +2294,11 @@ fn exp_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
         // not SymPy's: exp(c*logx + r) is x**c*exp(r), a power of x and no constant (the leading term of
         // x**(-x - 1) - 1/x was -1/x with the sum of logarithms, its exp(-logx) taken for a constant;
         // sympy/sympy#32055 LG4)
+        // (a rest free of the symbol of logx: with logx = -x in Gruntz's algorithm, the rest exp(digamma(x)) of
+        // -x + exp(digamma(x)), which is about x - 1/2, was free of -x, and x*exp(rest) was taken for the
+        // leading term of a function of the order of 1)
         if let Some((c, r)) = power_of_x_apart(&arg, x, logx)? {
-            if !r.has(l) {
+            if r.free_symbols().is_disjoint(&l.free_symbols()) {
                 return mul(&[pow(x, &c)?, exp(&r)?]);
             }
         }
@@ -2346,10 +2349,61 @@ fn exp_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
             return mul(&[pow(x, &c)?, exp(&r)?]);
         }
     }
+    if let Some(l) = logx.filter(|_| stands_for_log) {
+        // not SymPy's: an exponent which is a function of logx (the symbol for log(x)) of its order
+        // (exp(exp(digamma(-logx))), exp(digamma(-logx)) being about -logx - 1/2) is a power of x hidden in
+        // what is taken for a constant: the leading term of x*exp(exp(digamma(digamma(1/x)))) was of the order
+        // of x, and that of 2*sqrt(E) - 2*E*x*exp(exp(digamma(digamma(1/x)))), which tends to 0, 2*sqrt(E).
+        // Written x**k*exp(arg0 - k*logx)
+        if let Some(hidden) = hidden_power(&arg0, l)? {
+            let rest: Basic = add(&[arg0, mul(&[int(-1), hidden.clone(), l.clone()])?])?;
+            return mul(&[pow(x, &hidden)?, exp(&rest)?]);
+        }
+    }
     if stands_for_log && constant {
         return exp(&arg0);
     }
     Err(pole_error(&format!("Cannot expand {} around 0", e)))
+}
+
+/// `k`, the limit of `a/logx` as `logx` (which stands for `log(x)`: a symbol,
+/// or a nonzero number times a symbol, `-x` in Gruntz's algorithm) goes to
+/// `-oo`, when it is a nonzero real number: `exp(a)` is then `x**k` times a
+/// function of `logx` which varies more slowly than any power of `x`. `None`
+/// when the limit is 0, infinite or not found, and when `logx` is of another
+/// form (the leading term is then what it was: `exp(a)`, or `PoleError`)
+/// (`_hidden_power`).
+fn hidden_power(a: &Basic, logx: &Basic) -> PolyResult<Option<Basic>> {
+    let number = crate::core::assumptions::is_number;
+    let (c, s) = crate::core::expr::as_coeff_mul(logx);
+    if !s.is_symbol()
+        || !number(&c)
+        || is(&c, Predicate::extended_real) != Some(true)
+        || is(&c, Predicate::zero) != Some(false)
+    {
+        return Ok(None);
+    }
+    // (logx goes to -oo: s to -oo for a positive c)
+    let toward: Basic = if yes(&c, Predicate::positive) {
+        Basic::negative_oo()
+    } else {
+        Basic::oo()
+    };
+    let k: Basic = match crate::core::limits::limit(&div(a, logx)?, &s, &toward, "+") {
+        Ok(k) => k,
+        Err(err) if caught(&err, true, true, false, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if matches!(k.head(), Head::Limit)
+        || k.has(&s)
+        || !number(&k)
+        || is(&k, Predicate::extended_real) != Some(true)
+        || is(&k, Predicate::finite) != Some(true)
+        || is(&k, Predicate::zero) != Some(false)
+    {
+        return Ok(None);
+    }
+    Ok(Some(k))
 }
 
 /// `(c, r)` with `arg = c*log(x) + r` (`c*logx` when `logx` is given), `c` a
@@ -4022,6 +4076,19 @@ fn log_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
     };
     let p0: Basic = cancel(&sub(&div(&z, &mul(&[a.clone(), pow(&t, &b)?])?)?, &Basic::one())?)?;
     let mut p: Basic = eval_nseries(&p0, &t, ceiling_int(&nn)?, logx, &Basic::one())?;
+    let has_float = |e: &Basic| e.preorder().iter().any(|n| n.float_precision().is_some());
+    if p.is_add() && has_float(&p) {
+        // z/(a*t**b) - 1 tends to 0: a constant term is the rounding residue of Float coefficients (the series of
+        // log((x + 0.491)/(0.509 - x)) was its constant term alone, the residue -2.2e-16 taken for the leading
+        // term of p; SymPy has the bug too)
+        let kept: Vec<Basic> = p
+            .args()
+            .iter()
+            .filter(|term| !(crate::core::assumptions::is_number(term) && has_float(term)))
+            .cloned()
+            .collect();
+        p = add(&kept)?;
+    }
     if p.preorder()
         .iter()
         .any(|n| matches!(n.head(), Head::Function(Function::Exp)))

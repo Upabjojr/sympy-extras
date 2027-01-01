@@ -170,7 +170,8 @@ fn combine_node(node: &Basic, force: bool) -> PolyResult<Basic> {
             continue;
         }
         let minus_k: Basic = crate::core::mul::neg(&k)?;
-        if joined.contains(&minus_k) {
+        // (-zoo is zoo: the same key was popped twice, KeyError on zoo*log(p), sympy/sympy#32180 SI13)
+        if minus_k != k && joined.contains(&minus_k) {
             let (mut num, mut den) = (k.clone(), minus_k);
             if ops(&num)? > ops(&den)? {
                 std::mem::swap(&mut num, &mut den);
@@ -619,9 +620,16 @@ fn eval_simplify(e: &Basic, o: &Options) -> PolyResult<Option<Basic>> {
             return Ok(Some(hyperexpand(e, false, Rewrite::Default, None)?));
         }
         Head::Piecewise => {
-            return Ok(Some(crate::functions::elementary::piecewise::piecewise_simplify(
-                e, o.doit,
-            )?))
+            let rv: Basic = crate::functions::elementary::piecewise::piecewise_simplify(e, o.doit)?;
+            if !o.doit {
+                return Ok(Some(rv));
+            }
+            // the pieces are simplified without doit (an integral or a sum grew at every call, sympy/sympy#17165);
+            // their derivatives, evaluated by the rebuilds of the core before they stayed with doit=False
+            // (sympy/sympy#32180 SI17), are still evaluated
+            return Ok(Some(replace(&rv, &is_operation, &|n: &Basic| {
+                crate::core::function::doit(n)
+            })?));
         }
         Head::Function(f) if crate::functions::special::bessel::is_bessel(*f) => return Ok(Some(besselsimp(e)?)),
         Head::Function(Function::Log) => {
@@ -741,9 +749,61 @@ fn zero_case_at_a_pole(e: &Basic, rewritten: &Basic) -> PolyResult<bool> {
     Ok(false)
 }
 
+/// A derivative or a substitution (`Derivative`, `Subs`), whose evaluation is
+/// its `doit`.
+fn is_operation(e: &Basic) -> bool {
+    matches!(e.head(), Head::Derivative | Head::Subs)
+}
+
+/// The outermost derivatives and substitutions of `e` (`Derivative`, `Subs`),
+/// each mapped in `rule` to a dummy of its commutativity; not those with a
+/// symbol bound by an enclosing sum, integral, ..., which a dummy would hide
+/// from it (`_hide_operations`).
+fn hide_operations(e: &Basic, bound: &[Basic], rule: &mut OrderedMap<Basic, Basic>) {
+    if is_operation(e) {
+        if !rule.contains(e) && !e.free_symbols().iter().any(|s| bound.contains(s)) {
+            let commutative: bool = is_true(e, Predicate::commutative);
+            rule.set(e.clone(), Dummy::new("d", &[(Predicate::commutative, commutative)]).0);
+        }
+        return;
+    }
+    for (part, inside) in crate::core::traversal::scopes(e) {
+        let mut all: Vec<Basic> = bound.to_vec();
+        all.extend(inside);
+        hide_operations(&part, &all, rule);
+    }
+}
+
+/// `node` rebuilt, unevaluated, with its expressions simplified (those of its
+/// tuples too: the point of a `Subs`) (`_with_simplified_arguments`).
+fn with_simplified_arguments(node: &Basic, o: &Options) -> PolyResult<Basic> {
+    let args: Vec<Basic> = node
+        .args()
+        .iter()
+        .map(|a| {
+            if matches!(a.head(), Head::Tuple) {
+                let parts: Vec<Basic> = a
+                    .args()
+                    .iter()
+                    .map(|b| if is_non_expr(b) { Ok(b.clone()) } else { simplify(b, o) })
+                    .collect::<PolyResult<_>>()?;
+                Ok(Basic::new(Head::Tuple, parts))
+            } else if is_non_expr(a) {
+                Ok(a.clone())
+            } else {
+                simplify(a, o)
+            }
+        })
+        .collect::<PolyResult<_>>()?;
+    Ok(node.rebuild(args))
+}
+
 /// The expression simplified: the shortest of SymPy's heuristics by the
-/// measure, the input when every result is more than `ratio` times longer
-/// (`simplify`).
+/// measure, the input when every result is more than `ratio` times longer.
+/// With `doit` false the derivatives and the substitutions (`Subs`) stay,
+/// simplified as symbols with their own arguments simplified apart (not those
+/// containing the index of a sum or the variable of an integral around them;
+/// `docs/conventions.md`) (`simplify`).
 pub fn simplify(expr: &Basic, o: &Options) -> PolyResult<Basic> {
     let _evaluating = crate::core::parameters::evaluating();
     use crate::core::function::expand_mul;
@@ -758,6 +818,23 @@ pub fn simplify(expr: &Basic, o: &Options) -> PolyResult<Basic> {
         shorter(vec![rv, collected], measure)
     };
     let e: Basic = expr.clone();
+    if !o.doit {
+        // the derivatives and substitutions stay: they are evaluated by every rebuild of the core (their evaluation
+        // is their doit), so that they are simplified as symbols, their arguments on their own (sympy/sympy#32180
+        // SI17)
+        let mut rule: OrderedMap<Basic, Basic> = OrderedMap::new();
+        hide_operations(&e, &[], &mut rule);
+        if !rule.0.is_empty() {
+            let forward: HashMap<Basic, Basic> = rule.0.iter().cloned().collect();
+            let body: Basic = simplify(&crate::core::function::xreplace_evaluated(&e, &forward)?, o)?;
+            let back: HashMap<Basic, Basic> = rule
+                .0
+                .iter()
+                .map(|(node, d)| Ok((d.clone(), with_simplified_arguments(node, o)?)))
+                .collect::<PolyResult<_>>()?;
+            return crate::core::function::xreplace_evaluated(&body, &back);
+        }
+    }
     if is_true(&e, Predicate::zero) {
         return Ok(if e.is_number_class() { e } else { Basic::zero() });
     }
@@ -783,6 +860,11 @@ pub fn simplify(expr: &Basic, o: &Options) -> PolyResult<Basic> {
             .iter()
             .map(|a| simplified_arg(a, o))
             .collect::<PolyResult<_>>()?;
+        if !o.doit && is_operation(x) {
+            // the evaluation of these two nodes is their doit: with doit=False the derivative stays (SymPy rebuilds
+            // every node unevaluated; A*Derivative(x**2, x) was 2*x*A, sympy/sympy#32180 SI17)
+            return Ok(x.rebuild(args));
+        }
         crate::core::function::rebuild_evaluated(x, args)
     };
     e = replace(&e, &query, &value)?;
@@ -1017,16 +1099,23 @@ pub fn sum_simplify(s: &Basic, o: &Options) -> PolyResult<Basic> {
     let mut o_t: Vec<Basic> = Vec::new();
     for term in make_args(&s, true) {
         let factors: Vec<Basic> = make_args(&term, false);
-        let sum_terms: Vec<&Basic> = factors.iter().filter(|f| is_sum(f)).collect();
-        if sum_terms.is_empty() {
+        if !factors.iter().any(is_sum) {
             o_t.push(term);
             continue;
         }
-        let other: Vec<Basic> = factors.iter().filter(|f| !is_sum(f)).cloned().collect();
-        let mut parts: Vec<Basic> = vec![mul(&other)?];
-        for st in sum_terms {
-            parts.push(sum_eval_simplify(st, o)?);
-        }
+        // the sums are simplified in their places: SymPy wrote the other factors before the sums, so that
+        // Sum(f(k)*B, (k, 1, m))*A + x, with A and B noncommutative, became Sum(f(k), (k, 1, m))*A*B + x
+        // (sympy/sympy#32180 SW2)
+        let parts: Vec<Basic> = factors
+            .iter()
+            .map(|f| {
+                if is_sum(f) {
+                    sum_eval_simplify(f, o)
+                } else {
+                    Ok(f.clone())
+                }
+            })
+            .collect::<PolyResult<_>>()?;
         s_t.push(mul(&parts)?);
     }
     let mut all: Vec<Basic> = vec![sum_combine(s_t, o)?];
@@ -1088,16 +1177,23 @@ fn limit(i: &Basic, a: &Basic, b: &Basic) -> Basic {
 fn sum_add(this: &Basic, other: &Basic, method: usize, o: &Options) -> PolyResult<Basic> {
     let refactor = |val: &Basic| -> PolyResult<Basic> {
         let factors: Vec<Basic> = make_args(val, false);
-        let sumv: Basic = factors.iter().find(|f| is_sum(f)).expect("a sum").clone();
-        let constant: Basic = mul(&factors.iter().filter(|f| **f != sumv).cloned().collect::<Vec<Basic>>())?;
-        let free = constant.free_symbols();
-        if sumv.args()[1..].iter().any(|l| free.contains(&l.args()[0])) {
+        let position: usize = factors.iter().position(is_sum).expect("a sum");
+        let sumv: &Basic = &factors[position];
+        let (left, right) = (mul(&factors[..position])?, mul(&factors[position + 1..])?);
+        let (free_left, free_right) = (left.free_symbols(), right.free_symbols());
+        if sumv.args()[1..]
+            .iter()
+            .any(|l| free_left.contains(&l.args()[0]) || free_right.contains(&l.args()[0]))
+        {
             // a factor with a free symbol named as the index would be
             // captured by the sum: x*Sum(x, (x, 1, m)) became Sum(x**2, (x, 1,
             // m)) (SymPy's bug)
             return Ok(val.clone());
         }
-        crate::concrete::expr_with_limits::sum_(&mul(&[constant, sumv.args()[0].clone()])?, &sumv.args()[1..])
+        // the factors on each side stay on their side: SymPy put them all on the left, so that Sum(B*k, (k, 1,
+        // m))*A + Sum(B*k**2, (k, 1, m))*A, with A and B noncommutative, had A*B in its summand (sympy/sympy#32180
+        // SW2)
+        crate::concrete::expr_with_limits::sum_(&mul(&[left, sumv.args()[0].clone(), right])?, &sumv.args()[1..])
     };
     let rself: Basic = if this.is_mul() { refactor(this)? } else { this.clone() };
     let rother: Basic = if other.is_mul() {
@@ -1339,6 +1435,11 @@ pub fn besselsimp(expr: &Basic) -> PolyResult<Basic> {
         let ipi = ipi.clone();
         let mipi = mipi.clone();
         move |nu: &Basic, z: &Basic| -> PolyResult<Basic> {
+            if !is_true(nu, Predicate::integer) && is(z, Predicate::zero) != Some(false) {
+                // (the branch factor z**nu*(-z)**(-nu) is 0/0 where z vanishes: the function stays, as besselj and
+                // besseli leave it; found while fixing sympy/sympy#32168)
+                return bessel(f)(nu, z);
+            }
             let factor: Basic = crate::functions::elementary::exponential::exp(&m2(&ipi, nu)?)?;
             m2(&factor, &bessel(f)(nu, &m2(&exp_polar(&mipi)?, z)?)?)
         }
