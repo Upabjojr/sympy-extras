@@ -274,6 +274,44 @@ Group A (integrals):
   negative symbolic order (they raised `TypeError` on `ceiling(s) + 3 > 0`).
   The series of an order which may be an integer is refused
   (`NotImplementedError`), as the formulas have poles there.
+### Fixed (known bugs, batch 39)
+
+- `eq(nan, nan)` was `True` and `eq(x, nan)` stayed unevaluated: `nan` now
+  equals nothing, not even `nan`, as SymPy's `Eq(nan, nan)` is `False`
+  (`ne(nan, nan)` is `True`); the two nodes stay equal as objects
+  (`nan == nan`). See "nan in an equation" in `docs/conventions.md`.
+- `Derivative.args` and `Subs.args` built new tuples at every call, so that
+  an `xreplace` which changed nothing rebuilt the node, and the evaluating
+  replacement of the core (`subs` of a sum containing it, the special values
+  of the integrators) differentiated the derivative or substituted the point:
+  `Derivative(x**2, x)._xreplace_evaluated({})` was `2*x`. The arguments are
+  built once; the replacements of the core read the arguments of a node once,
+  so that no node whose arguments are built at every call (`Lambda`, `Order`,
+  `hyper`, ...) is rebuilt when nothing changes (`Derivative.args` 30 µs ->
+  0.1 µs, an empty `xreplace` of a derivative 171 µs -> 69 µs).
+- `solveset` of a polynomial equation with a coefficient which is zero
+  without being written 0 left it unsolved: `solveset(((1 + I)**2 - 2*I)*x
+  - 1, x, Complexes)` was a `ConditionSet` (it is `EmptySet`), and
+  `solveset((sin(a)**2 + cos(a)**2 - 1)*x**2 + x - 1, x, Reals)` too (it is
+  `{1}`); a root at such a zero of the denominator (`(x**2 - 4)/((sin(a)**2 +
+  cos(a)**2 - 1)*x**2 + x - 2)`) was kept under a condition.
+- The elimination steps of `sympy_extras.matrices.steps` (`solve_steps`,
+  `inverse_steps`, `rref_steps`, `echelon_steps`, `determinant_steps`) of a
+  matrix of floats took the first nonzero entry for the pivot, which may be
+  the rounding residue of a cancellation of the stored values: the steps of
+  sympy/sympy#32190 MS2 had the factor `1.1e16`. The pivot is the entry of
+  largest modulus, as in `lu`. `ldl` of floats keeps its unique unpivoted
+  factorisation, documented (a Bunch–Kaufman pivoting needs a permutation and
+  blocks of order two, which its result does not have).
+- The limit of `x**2*exp(x)*(f(x - exp(-x)) - f(x))` at `oo` for `f(z) =
+  struvel(0, z) - besseli(0, z)` (`-2/pi`) was left unevaluated: inside the
+  Gruntz algorithm the helper of the Struve functions was written out at an
+  argument `X - w`, and its series in `w` had functions varying as `exp(X)`
+  in its coefficients; the helper stays there, its derivatives helpers again.
+  A zero test of the Gruntz algorithm raised `TypeError` on a coefficient with
+  a derivative in a parameter (`Derivative(lerchphi(1, p, 3), p)`); it now
+  decides nothing. The Lerch helper at such an argument stays unevaluated (its
+  corrections vary as fast as `w`).
 
 ### Fixed (SymPy #32180, group A)
 

@@ -590,10 +590,11 @@ class Basic:
         if bound:
             rule: dict[Basic, Basic] = {s: make(outer + i) for i, s in enumerate(bound)}
             node = node._rename_bound(rule)  # rebuilt canonically, as SymPy's xreplace does
-        if not node.args:
+        own = node.args
+        if not own:
             return node
-        args = tuple(a._as_dummy(make, outer + len(bound)) for a in node.args)
-        if all(a is b for a, b in zip(args, node.args)):
+        args = tuple(a._as_dummy(make, outer + len(bound)) for a in own)
+        if all(a is b for a, b in zip(args, own)):
             return node
         return node._rebuild(args)
 
@@ -790,9 +791,10 @@ class Basic:
 
     def _replace(self, query: Query, value: Replacement, mapping: dict[Basic, Basic], exact: bool) -> Basic:
         node: Basic = self
-        if node.args:
-            args = tuple(a._replace(query, value, mapping, exact) for a in node.args)
-            if any(a is not b and a != b for a, b in zip(args, node.args)):
+        own = node.args
+        if own:
+            args = tuple(a._replace(query, value, mapping, exact) for a in own)
+            if any(a is not b and a != b for a, b in zip(args, own)):
                 node = node._evaluated(args)
         replacement = _apply_query(node, query, value, exact)
         if replacement is None:
@@ -822,21 +824,26 @@ class Basic:
     def _xreplace(self, rule: ReplacementRule) -> Basic:
         if self in rule:
             return rule[self]
-        if not self.args:
+        # (the arguments read once: a node which builds them at every call, as Order and Lambda do, was rebuilt
+        # when nothing changed; known bugs, batch 39)
+        own = self.args
+        if not own:
             return self
-        args = tuple(a._xreplace(rule) for a in self.args)
-        if all(a is b for a, b in zip(args, self.args)):
+        args = tuple(a._xreplace(rule) for a in own)
+        if all(a is b for a, b in zip(args, own)):
             return self
         return self._rebuild(args)
 
     def _xreplace_evaluated(self, rule: ReplacementRule) -> Basic:
-        """``xreplace`` with the rebuilt nodes evaluated."""
+        """``xreplace`` with the rebuilt nodes evaluated; a node none of
+        whose arguments changes is kept as it is (not evaluated)."""
         if self in rule:
             return rule[self]
-        if not self.args:
+        own = self.args
+        if not own:
             return self
-        args = tuple(a._xreplace_evaluated(rule) for a in self.args)
-        if all(a is b for a, b in zip(args, self.args)):
+        args = tuple(a._xreplace_evaluated(rule) for a in own)
+        if all(a is b for a, b in zip(args, own)):
             return self
         return self._evaluated(args)
 
@@ -899,8 +906,9 @@ class Basic:
         replaced = self._subs_partial(old, new)
         if replaced is not None:
             return replaced
-        args = tuple(a._subs(old, new) for a in self.args)
-        if all(a is b for a, b in zip(args, self.args)):
+        own = self.args
+        args = tuple(a._subs(old, new) for a in own)
+        if all(a is b for a, b in zip(args, own)):
             return self
         return self._evaluated(args)
 
@@ -984,8 +992,9 @@ class Basic:
             return bridge().simplify(self)
         # PORTED FROM SYMPY: sympy/simplify/simplify.py:simplify (a node which
         # is not an Add, Mul, Pow or exp: rebuilt with its arguments simplified)
-        args = tuple(a.simplify() for a in self.args)
-        if all(new is old for new, old in zip(args, self.args)):
+        own = self.args
+        args = tuple(a.simplify() for a in own)
+        if all(new is old for new, old in zip(args, own)):
             return self
         return self._evaluated(args)
 
