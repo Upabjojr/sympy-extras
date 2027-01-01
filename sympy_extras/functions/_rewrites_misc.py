@@ -19,7 +19,11 @@ not ported: a condition which is a symbol is not the universal set (SymPy
 rewrites ``Piecewise((a, p), (b, True))`` as ``a``), and a finite set of
 sets is a power set only if it has ``2**n`` elements for the largest of
 them with ``n`` elements (SymPy rewrites ``{EmptySet, {1}, {2}, {3}}`` as
-``PowerSet({1})``).
+``PowerSet({1})``). ``Piecewise.rewrite(KroneckerDelta)`` is refused
+unless every value is finite everywhere by its form: SymPy's
+``k*value + (1 - k)*rest`` is ``nan`` where a value is singular but not
+chosen (see "``rewrite(KroneckerDelta)`` of a ``Piecewise``" in
+``docs/conventions.md``).
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/functions/elementary/complexes.py, sympy/functions/elementary/trigonometric.py
@@ -468,6 +472,43 @@ def rules() -> dict[RuleKey, Rule]:
 
 # -- the nodes which are not expressions, or whose result is not one
 
+def _finite_everywhere(e: Expr) -> bool:
+    """Whether ``e`` is finite at every finite value of its symbols,
+    shown by its form: symbols and finite numbers under sums, products,
+    powers with a nonnegative rational exponent or a positive base, and
+    functions which have no poles (``exp``, ``sin``, ``cos``, ``sinh``,
+    ``cosh``, ``Abs``, ``re``, ``im``, ``conjugate``, ``sign``,
+    ``Heaviside``, ``KroneckerDelta``, ``Max``, ``Min``, ``floor``,
+    ``ceiling``, ``frac``). ``False`` for anything else, which may be
+    finite as well."""
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.power import Pow
+    from sympy_extras.functions.elementary import complexes as c
+    from sympy_extras.functions.elementary import integers as n
+    from sympy_extras.functions.elementary import miscellaneous as m
+    from sympy_extras.functions.elementary.exponential import Exp
+    from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+    from sympy_extras.functions.special.delta_functions import Heaviside
+    from sympy_extras.functions.special.tensor_functions import KroneckerDeltaNode
+    from sympy_extras.core.mul import Mul
+    if isinstance(e, Symbol):
+        return True
+    if not e.free_symbols:
+        return e.is_finite is True
+    if isinstance(e, (Add, Mul)):
+        return all(isinstance(a, Expr) and _finite_everywhere(a) for a in e.args)
+    if isinstance(e, Pow):
+        if isinstance(e.exp, Rational) and e.exp.is_nonnegative is True:
+            return _finite_everywhere(e.base)
+        return not e.base.free_symbols and e.base.is_positive is True and _finite_everywhere(e.exp)
+    entire = (Exp, Sin, Cos, Sinh, Cosh, c.Abs, c.Re, c.Im, c.Conjugate, c.Sign, Heaviside, KroneckerDeltaNode,
+              m.MinMaxBase, n.Floor, n.Ceiling, n.Frac)
+    if isinstance(e, entire):
+        return all(isinstance(a, Expr) and _finite_everywhere(a) for a in e.args)
+    return False
+
+
 # PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_rewrite_as_KroneckerDelta
 def _piecewise_kronecker(node: Basic, args: tuple[Basic, ...], hints: RewriteHints) -> Optional[Basic]:
     from sympy_extras.core.logic import And, Not, Or
@@ -509,6 +550,13 @@ def _piecewise_kronecker(node: Basic, args: tuple[Basic, ...], hints: RewriteHin
         else:
             return None
     if true_value is None:
+        return None
+    # (not SymPy's: k*value + (1 - k)*rest takes every value at every
+    # point, 0*zoo is nan where a value is singular but not chosen, so the
+    # rewrite is refused unless every value is finite everywhere:
+    # Piecewise((1/x, Ne(x, 0)), (0, True)) became (1 -
+    # KroneckerDelta(0, x))/x, nan at x = 0 for 0, sympy/sympy#32181 PC7)
+    if not all(_finite_everywhere(value) for value, _ in conditions) or not _finite_everywhere(true_value):
         return None
     result = true_value
     for value, cond in conditions[::-1]:
@@ -670,7 +718,12 @@ def _piecewise_ite(node: Basic, args: tuple[Basic, ...], hints: RewriteHints) ->
                 return None
             free = [s for s in ordered(c.free_symbols) if isinstance(s, Symbol)]
             if not free:
-                return None  # SymPy pops from an empty set
+                # (SymPy pops from an empty set, sympy/sympy#32181 PC11: a
+                # condition without symbols, Eq(f(0), 1), covers nothing
+                # by itself, as a multivariate one)
+                if not default:
+                    return None
+                continue
             x = free[0]
             byfree.setdefault(x, EmptySet)
             try:

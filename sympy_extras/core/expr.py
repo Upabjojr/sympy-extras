@@ -2626,7 +2626,13 @@ def _nonzero_at_a_point(e: Expr) -> bool:
             if value is None:
                 return False
             point[s] = value
-        at = e.xreplace(point) if point else e
+        try:
+            at = e.xreplace(point) if point else e
+        except TypeError:
+            # (a symbol which cannot take a value: the variable of a
+            # derivative, Derivative(f(x), x).equals(0) raised "a variable
+            # and a count are expected", sympy/sympy#32181 PC2)
+            return False
         if not isinstance(at, Expr):
             return False
         try:
