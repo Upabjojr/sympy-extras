@@ -972,6 +972,53 @@ fn monotone_on(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<
     Ok(Some(true))
 }
 
+/// The real number `s` with `term = c*exp(s*x)` for a `c` free of `x`
+/// (`exp(2*x)`, `3**x`), `None` for another term (`_exponential_slope`).
+fn exponential_slope(term: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let (_, dependent) = crate::core::expr::as_independent(term, x, false)?;
+    let exponent: Basic = if dependent.is_function(Function::Exp) {
+        dependent.args()[0].clone()
+    } else if dependent.is_pow() && !dependent.args()[0].has(x) && yes(&dependent.args()[0], Predicate::positive) {
+        let logarithm: Basic = crate::functions::elementary::exponential::log(&dependent.args()[0])?;
+        crate::core::mul::mul(&[dependent.args()[1].clone(), logarithm])?
+    } else {
+        return Ok(None);
+    };
+    let slope: Basic = crate::core::function::derivative(&exponent, x)?;
+    if slope.has(x)
+        || !crate::core::assumptions::is_number(&slope)
+        || !yes(&slope, Predicate::real)
+        || crate::core::expr::is(&slope, Predicate::zero) != Some(false)
+    {
+        return Ok(None);
+    }
+    Ok(Some(slope))
+}
+
+/// A function whose zeros bound those of `f` by Rolle's theorem: `f' - s*f`,
+/// the derivative of `f*exp(-s*x)` times `exp(s*x)`, for the slope `s` of an
+/// exponential term `c*exp(s*x)` of a sum `f` without a constant term
+/// (`f*exp(-s*x)` has the zeros and the signs of `f`, and between two
+/// consecutive zeros of its derivative it is monotone), the derivative `f'`
+/// otherwise. Each step removes a term of an exponential polynomial: the
+/// derivatives of `2**x - 3**x - 1` keep two exponential terms each, and the
+/// isolation gave up at its depth (`_rolle_derivative`).
+fn rolle_derivative(f: &Basic, x: &Basic) -> PolyResult<Basic> {
+    let derivative: Basic = crate::core::function::derivative(f, x)?;
+    if !f.is_add() || f.args().iter().any(|t| !t.has(x)) {
+        return Ok(derivative);
+    }
+    for t in f.args() {
+        if let Some(slope) = exponential_slope(t, x)? {
+            let shifted: Basic = crate::core::mul::mul(&[slope, f.clone()])?;
+            return crate::core::function::expand_default(&crate::core::add::sub(&derivative, &shifted)?);
+        }
+    }
+    Ok(derivative)
+}
+
+/// The roots of `f` in the open interval `(a, b)`, in increasing order, or
+/// `None` (`_roots_between`).
 fn roots_between(f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> PolyResult<Option<Vec<Basic>>> {
     if !f.has(x) {
         let s: Option<i32> = certified_sign(f)?;
@@ -989,8 +1036,7 @@ fn roots_between(f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> Po
     if depth == 0 {
         return Ok(None);
     }
-    let derivative: Basic = crate::core::function::derivative(f, x)?;
-    let critical: Vec<Basic> = match roots_between(&derivative, x, a, b, depth - 1)? {
+    let critical: Vec<Basic> = match roots_between(&rolle_derivative(f, x)?, x, a, b, depth - 1)? {
         Some(c) => c,
         None => {
             if monotone_on(f, x, a, b)? != Some(true) {

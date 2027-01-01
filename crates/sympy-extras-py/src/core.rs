@@ -3858,6 +3858,53 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .map_err(e)?
                     .map(tuple)
                     .unwrap_or_else(none),
+                // (f, x, cases): solve_equation(f, x, cases, every_branch=True)
+                "every_branch" => {
+                    let cases: bool = !matches!(a[3].head(), Head::BooleanFalse);
+                    sv::solve_equation_branches(&a[1], &a[2], cases, true, true)
+                        .map_err(e)?
+                        .map(tuple)
+                        .unwrap_or_else(none)
+                }
+                // (f, Tuple(unknowns)) -> f
+                "poles_as_zeros" => sv::poles_as_zeros(&a[1], a[2].args()).map_err(e)?,
+                // (Tuple(point), Tuple(family), Tuple(unknowns)) -> Boolean
+                "contained_family" => sympy_extras_core::core::logic::boolean(
+                    sv::contained_family(a[1].args(), a[2].args(), a[3].args()).map_err(e)?,
+                ),
+                // (slope, offset) -> Tuple of Tuple(step, start), or NONE
+                "integer_lattice" => {
+                    match sympy_extras_core::assumptions::solve::integer_lattice(&a[1], &a[2]).map_err(e)? {
+                        None => none(),
+                        Some(found) => tuple(
+                            found
+                                .into_iter()
+                                .map(|(step, start)| tuple(vec![Basic::integer(step), Basic::integer(start)]))
+                                .collect(),
+                        ),
+                    }
+                }
+                // (Tuple(equations), Tuple(Tuple(parameter, set), ...)) -> Tuple of Tuple(values, new
+                // parameters), both Tuples of pairs, or NONE
+                "integer_solutions" => {
+                    let parameters: Vec<(Basic, Basic)> = a[2]
+                        .args()
+                        .iter()
+                        .map(|pair| (pair.args()[0].clone(), pair.args()[1].clone()))
+                        .collect();
+                    let pairs = |v: Vec<(Basic, Basic)>| tuple(v.into_iter().map(|(k, w)| tuple(vec![k, w])).collect());
+                    match sympy_extras_core::assumptions::solve::integer_solutions(a[1].args(), &parameters, 0)
+                        .map_err(e)?
+                    {
+                        None => none(),
+                        Some(found) => tuple(
+                            found
+                                .into_iter()
+                                .map(|(values, fresh)| tuple(vec![pairs(values), pairs(fresh)]))
+                                .collect(),
+                        ),
+                    }
+                }
                 "lambert" => bivariate::solve_lambert(&a[1], &a[2])
                     .map_err(e)?
                     .map(tuple)
@@ -3866,7 +3913,14 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let (r, g) = sv::invert(&a[1], &a[2], &Basic::zero()).map_err(e)?;
                     tuple(vec![r, g])
                 }
-                "system" => match sv::solve_system(a[1].args(), a[2].args()).map_err(e)? {
+                // a fourth argument true: solve_system(equations, unknowns, principal=True)
+                "system" => match sv::solve_system_with(
+                    a[1].args(),
+                    a[2].args(),
+                    matches!(a.get(3).map(|b| b.head()), Some(Head::BooleanTrue)),
+                )
+                .map_err(e)?
+                {
                     None => none(),
                     Some(solutions) => tuple(
                         solutions
@@ -4527,6 +4581,14 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     None => none(),
                 },
                 "linear" => tr::linear_solution(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
+                // complex_exponential(f, x) -> set or NONE; merged_families(set) -> set;
+                // family_without(family, removed), without(set, removed) -> set or NONE
+                "complex_exponential" => tr::solve_complex_exponential(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                "merged_families" => tr::merged_families(&a[1]).map_err(e)?,
+                "family_without" => tr::family_without(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
+                "without" => tr::without(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
                 "interval_cases" => tuple(
                     tr::interval_cases(&a[1])
                         .map_err(e)?
