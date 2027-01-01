@@ -113,7 +113,7 @@ pub fn constant_coefficient_equation(equation: &Basic, u: &Basic) -> PolyResult<
         if !is_zero_node(&c) {
             let mut factors: Vec<Basic> = vec![c];
             for (z, m) in nonzero_counts(&xi, index) {
-                factors.push(crate::core::power::pow(&z, &order_node(m))?);
+                factors.push(pow(&z, &order_node(m))?);
             }
             terms.push(mul(&factors)?);
         }
