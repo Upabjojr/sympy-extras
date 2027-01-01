@@ -10394,9 +10394,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                             opt(if a[1].to_string() == "rational_pole" {
                                 df::rational_pole_divergence(&b[0], &b[1], &b[2], side).map_err(e)?
                             } else {
-                                integrator(&[])
-                                    .divergence_at(&b[0], &b[1], &b[2], side)
-                                    .map_err(e)?
+                                integrator(&[]).divergence_at(&b[0], &b[1], &b[2], side).map_err(e)?
                             })
                         }
                         "powers_of_zero" => {
@@ -12159,7 +12157,9 @@ fn meijer_call(name: &str, a: &[Basic]) -> sympy_extras_core::error::PolyResult<
         // (sector, value, Tuple(parameters)), (cut_arguments, value, Tuple(parameters)),
         // (sheet_condition, value, exact, condition)
         "sector" => sheets::sector(&a[0], a[1].args())?.unwrap_or_else(none),
-        "cut_arguments" => sheets::cut_arguments(&a[0], a[1].args())?.map(tuple).unwrap_or_else(none),
+        "cut_arguments" => sheets::cut_arguments(&a[0], a[1].args())?
+            .map(tuple)
+            .unwrap_or_else(none),
         "sheet_condition" => sheets::sheet_condition(&a[0], &a[1], &a[2])?.unwrap_or_else(none),
         "roots_in" => tuple(changes::roots_in(&a[0], &a[1])?),
         "numbers_decided" => changes::numbers_decided(&a[0])?,

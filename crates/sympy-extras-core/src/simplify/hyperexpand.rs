@@ -3161,7 +3161,7 @@ fn rational_parameters(ap: &Basic, bq: &Basic) -> PolyResult<Option<(Basic, Basi
         let simple: Basic = if simple.as_rational().is_some() {
             simple
         } else {
-            Basic::from_rational(value)
+            Basic::from_rational(value.clone())
         };
         exact.insert(f, simple);
     }

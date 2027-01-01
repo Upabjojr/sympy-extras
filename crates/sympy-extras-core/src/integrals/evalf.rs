@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::core::evalf::{complex, numeric_value, parts, real_int, Complex, Real};
-use crate::integrals::quadrature::{modulus, quad, quad_to_degree, Point, Rule, Value};
+use crate::integrals::quadrature::{modulus, quad_to_degree, Point, Rule, Value};
 use crate::numbers::{Int, Rat};
 
 thread_local! {

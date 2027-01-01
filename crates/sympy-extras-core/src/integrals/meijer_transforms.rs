@@ -11,10 +11,10 @@
 //! * a sum is the sum of the transforms of its terms, grouped by their exponential
 //!   factors (each group a shift of its own);
 //! * `H(x + c)` is `exp(-c t) h(t)` [AS] (29.2.12): a quadratic `a x**2 + b x + c'`
-//!   is written `a (x + b/(2a))**2 + ...` (the square completed), so that `1/(x**2
-//!   + 2x + 2)` is that of `exp(-t) sin(t)`; and the radicands `a (x + c)` of the
-//!   powers with exponents which are not integers are moved to `a x`, so that `1/(x
-//!   (x - 1) sqrt(x + 3))` is `exp(-3t)` times the transform of a rational function
+//!   is written `a (x + b/(2a))**2 + ...` (the square completed), so that
+//!   `1/(x**2 + 2x + 2)` is that of `exp(-t) sin(t)`; and the radicands `a (x + c)`
+//!   of the powers with exponents which are not integers are moved to `a x`, so that
+//!   `1/(x (x - 1) sqrt(x + 3))` is `exp(-3t)` times the transform of a rational function
 //!   of `sqrt(x)`;
 //! * a polynomial in `x` with a coefficient which vanishes without being `0` (`1 -
 //!   sin(w)**2 - cos(w)**2`, proved zero by the structure theorem of

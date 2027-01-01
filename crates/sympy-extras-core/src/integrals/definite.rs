@@ -4284,7 +4284,7 @@ impl Integrator {
             let mut all: Vec<Basic> = vec![condition.clone()];
             all.extend(outside.iter().cloned());
             let place: Basic = and_(&all);
-            outside.push(not_(&condition)?);
+            outside.push(not_(&condition));
             if is_false_b(&place) || value == Basic::zero() {
                 continue;
             }

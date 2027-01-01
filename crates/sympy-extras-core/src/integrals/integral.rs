@@ -286,7 +286,7 @@ pub fn jump_part(f: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<Basic>> {
         if has_mixed(value) {
             return Ok(None);
         }
-        let Some(found) = indicator(condition, x, s)? else {
+        let Some(found) = indicator(condition, x)? else {
             return Ok(None);
         };
         total = plus(&total, &times(value, &d(&times(&before, &found)?, s)?)?)?;
@@ -330,8 +330,8 @@ fn piecewise_germs(e: &Basic, _x: &Basic) -> R {
 
 /// The indicator of the condition `c` almost everywhere in `x`, as
 /// [`jump_part`] writes it (`None` for a condition it does not handle)
-/// (`_indicator`).
-fn indicator(c: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<Basic>> {
+/// (`_indicator`, whose argument `s` is not used).
+fn indicator(c: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     use crate::core::basic::RelOp;
     let (zero, one): (Basic, Basic) = (Basic::zero(), Basic::one());
     match c.head() {
@@ -355,7 +355,7 @@ fn indicator(c: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<Basic>> {
             let conjunction: bool = matches!(c.head(), Head::And);
             let mut found: Vec<Option<Basic>> = Vec::new();
             for a in c.args() {
-                found.push(indicator(a, x, s)?);
+                found.push(indicator(a, x)?);
             }
             let mut product: Basic = one.clone();
             for part in found {
@@ -366,7 +366,7 @@ fn indicator(c: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<Basic>> {
             }
             Ok(Some(if conjunction { product } else { minus(&one, &product)? }))
         }
-        Head::Not => match indicator(&c.args()[0], x, s)? {
+        Head::Not => match indicator(&c.args()[0], x)? {
             Some(inner) => minus(&one, &inner).map(Some),
             None => Ok(None),
         },
