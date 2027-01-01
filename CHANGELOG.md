@@ -8,6 +8,44 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (noon round, task PA)
+
+- `apart(f, x, full=True)` with parameters and algebraic numbers together
+  (`1/((x**2 + a)**2*(x - I))`, `1/(x**3 + a*x + sqrt(2))**2`) raised
+  `NotImplementedError` ("not ported yet") whenever a factor of degree two
+  or more was repeated: it is Bronstein and Salvy's full decomposition over
+  `QQ(a, b, ...)(theta)`, a field of fraction-free elements (polynomials in
+  a primitive element `theta` over one denominator, the inverses by
+  Bareiss's elimination), with one `RootSum` for each irreducible factor of
+  the denominator over the number field. The decompositions which were
+  found before keep their values; they now have one sum per irreducible
+  factor too (`(x + I*a)/((x**2 + a)*(x**3 + x + I))` had a sum over a
+  quintic).
+- `apart(..., cases=True)`: the isolated real values of the parameters
+  where the generic decomposition is undefined, or where the polynomial of
+  a `RootSum` loses its degree, get cases of their own, each the
+  decomposition there: `apart(1/((x - a)*(x - 1)), x, cases=True)` is
+  `Piecewise(((x - 1)**(-2), Eq(a, 1)), (..., True))`. The default stays
+  generic (docs/conventions.md, "Cases of `apart`").
+- `apart(f, x, full=True)` with one transcendental number or function in
+  the coefficients (`1/(x**2 + pi)`, `1/((x - exp(a))**2*(x**2 + 1))`,
+  `log(2)`, `E`) raised `NotImplementedError`: it is a parameter of its own
+  (docs/conventions.md, "Transcendental coefficients in the full
+  decomposition of `apart`"); `pi` and `E` together, and `sqrt(a)`, are
+  still refused.
+- `apart(f, x)` with parameters and algebraic numbers raised
+  `CoercionFailed` ("the domain ZZ_I of -I is not ported yet", "the
+  coefficients ... are in EX") when the algebraic numbers were in the
+  numerator only (`(a*x**2 + I)/((x - 1)**2*(x + 2))`) or the linear system
+  of the undetermined numerators was not solved
+  (`(a*x + sqrt(2))/(x**2 + 1)**3`): the numerators are then found over
+  `QQ(a, ...)(theta)` by the extended Euclidean algorithm.
+- `apart(f, x)` and `apart(f, x, full=True)` with algebraic coefficients no
+  longer cancel the fraction over `EX` first, and the inverses modulo the
+  factors over `QQ(a, ...)(theta)` are found by fraction-free elimination
+  instead of the Euclidean algorithm: minutes before, about a second now
+  for `(-3*a*x**3 + 2*b*x**2 + 3*sqrt(3)/2)/((b + x)**3*(x + 1)*(x**2 - 3*x - 2**(1/3)))`.
+
 ### Changed (definite_integral defaults, decided 2027-01-01)
 
 - `definite_integral(..., series=True)`: when every method fails, the value
