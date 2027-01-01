@@ -1531,7 +1531,13 @@ def _vanishes(c: Expr, x: Symbol) -> Optional[bool]:
         value: Expr = Integer(3 + i) if symbol.is_integer is True else Rational(13, 5) + i
         values[symbol] = -value if symbol.is_nonpositive is True else value
     for point in ((Rational(7, 3), Rational(31, 7)) if c.has(x) else (None,)):
-        at = c.xreplace(values)
+        try:
+            at = c.xreplace(values)
+        except TypeError:
+            # (a parameter which is the variable of a derivative, as in the coefficient
+            # Derivative(lerchphi(1, p, 3), p) of a helper written out in a series: no number replaces
+            # it there, and the TypeError ended the limit; known bugs, batch 39)
+            at = c.subs(values)
         if point is not None:
             at = at.subs(x, point)
         if not isinstance(at, Expr) or _is_zero(at) is True:

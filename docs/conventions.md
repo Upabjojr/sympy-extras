@@ -34,7 +34,8 @@ function (see AGENTS.md).
 | [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
 | [Limits in an integer variable of its integer parts, without a limit](#integer-parts-and-powers-of-zero-in-limits) | unevaluated | `limit_seq` |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
-| [Pivots of the LU decomposition of floats](#pivots-of-the-lu-decomposition-of-floats) | the entry of largest modulus (exact matrices: the first nonzero one) | `lu(exact_matrix(M))` |
+| [Pivots of the LU decomposition of floats](#pivots-of-the-lu-decomposition-of-floats) | the entry of largest modulus (exact matrices: the first nonzero one); the same in the elimination steps; `ldl` unpivoted | `lu(exact_matrix(M))` |
+| [`nan` in an equation](#nan-in-an-equation) | `eq(nan, nan)` is `False`: `nan` equals nothing | `nan == nan` (the nodes) |
 | [Relations between the kernels of a matrix](#relations-between-the-kernels-of-a-matrix) | the rank and pivots of the functions; the entries in the kernels of the input, unsimplified | simplify the entries first |
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
@@ -2652,7 +2653,17 @@ right, multiplied back to a matrix 0.145 away from the input
 `lu(exact_matrix(M))` (exact factors; `exact_matrix` is in
 `sympy_extras.matrices.linalg`). `ldl` and `cholesky` have no
 permutation to choose: their factors of a matrix of floats are the unique
-ones, rounded.
+ones, rounded, and where a leading principal minor is tiny they no longer
+multiply back to the matrix (`[[1e-17, 1.0], [1.0, 1.0]]`, sympy/sympy#32190
+MS4). A symmetric pivoting (Bunch–Kaufman) needs a permutation and blocks of
+order two in `D`, which the result `(L, D)` of `ldl` has no room for: it is
+not done (known bugs, batch 39); `lu` and `congruence_diagonalize` are the
+alternatives. The elimination steps of `sympy_extras.matrices.steps`
+(`solve_steps`, `inverse_steps`, `rref_steps`, `echelon_steps`,
+`determinant_steps`) choose their pivots as `lu` does: the entry of largest
+modulus for a matrix of floats, the first nonzero entry otherwise (the first
+nonzero entry of MS2's complex matrix was the residue `-4.6e-17`, and a step
+multiplied a row by `1.1e16`; known bugs, batch 39).
 
 ```python
 >>> from sympy_extras.core import Float
@@ -2664,6 +2675,9 @@ ones, rounded.
 ((0, 2, 1), True)
 >>> lu(ExprMatrix.from_rows([[1, 1], [4, 5]])).permutation
 (0, 1)
+>>> from sympy_extras.matrices.steps import solve_steps
+>>> [str(step.operation) for step in solve_steps(A_lu, ExprMatrix.column([Float(0.5), Float(1.0), Float(2.0)]))][:4]
+['R1 <- (0.833333333333333)*R1', 'R2 <- R2 - (0.400000000000000)*R1', 'R3 <- R3 - (0.100000000000000)*R1', 'R2 <-> R3']
 
 ```
 
@@ -9986,5 +10000,25 @@ of sympy/sympy#32176).
 [1, Piecewise((a, a <= 0), (nan, True))]
 >>> solve_equation(piecewise((Integer(0), gt(x, 0)), (x - 1, true)), x) is None
 True
+
+```
+
+## Known bugs, batch 39 (group B)
+
+### `nan` in an equation
+
+`eq` and `ne` decide that `nan` is equal to nothing, not even to `nan`:
+`eq(nan, nan)` and `eq(x, nan)` are `False`, `ne(nan, nan)` is `True`, as
+SymPy's `Eq(nan, nan)` and `Eq(x, nan)` are. The structural test came first
+before, and `eq(nan, nan)` was `True` while `eq(x, nan)` stayed unevaluated.
+As nodes the two `nan` are still equal (`nan == nan` is `True`, and
+`Eq(nan, nan, evaluate=False)`, the class `Eq`, stays as written): a caller
+which asks whether two results are the same node compares them with `==`.
+
+```python
+>>> from sympy_extras.core import Eq, Symbol, eq, ne, nan
+>>> x = Symbol('x')
+>>> eq(nan, nan), ne(nan, nan), eq(x, nan), nan == nan, Eq(nan, nan)
+(False, True, False, True, Eq(nan, nan))
 
 ```

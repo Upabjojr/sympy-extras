@@ -172,6 +172,41 @@ def _cancelled_denominators(f: Expr, x: Symbol, denominator: Expr) -> list[Expr]
     return found
 
 
+def _without_hidden_zeros(e: Expr, x: Symbol, coefficients: dict[int, Expr]) -> Expr:
+    """The polynomial ``e`` in ``x`` written from ``coefficients``, those of
+    :func:`~sympy_extras.solvers.solvers._coefficients`, when a term of its
+    expansion has a coefficient which they dropped, zero without being
+    written 0 (:func:`~sympy_extras._numeric.vanishes`), or when ``e`` has
+    ``x`` and they have no power of it; ``e`` itself otherwise. The roots
+    were those of ``e`` with the term, or the zero test that of ``e``:
+    ``((1 + I)**2 - 2*I)*x - 1 = 0``, with no solution, and ``(sin(a)**2 +
+    cos(a)**2 - 1)*x**2 + x - 1 = 0`` over the reals, with the solution 1,
+    were left unsolved (``ConditionSet``; known bugs, batch 39)."""
+    from sympy_extras.core.add import add
+    from sympy_extras.core.function import expand
+    from sympy_extras.core.mul import mul
+    from sympy_extras.core.power import pow
+    expanded = expand(e)
+    degrees: set[int] = set()
+    for t in (expanded.args if isinstance(expanded, Add) else (expanded,)):
+        k = _expr(t).as_coeff_exponent(x)[1]
+        if isinstance(k, Integer):
+            degrees.add(int(k.p))
+    if degrees <= set(coefficients) and (max(coefficients, default=0) > 0 or not e.has(x)):
+        return e
+    return add(*[mul(c, pow(x, Integer(k))) for k, c in sorted(coefficients.items())])
+
+
+def _polynomial_without_hidden_zeros(e: Expr, x: Symbol) -> Expr:
+    """:func:`_without_hidden_zeros` of ``e`` when it is a polynomial in
+    ``x``, ``e`` otherwise."""
+    from .solvers import _coefficients
+    coefficients = _coefficients(e, x)
+    if coefficients is None or any(c.has(x) for c in coefficients.values()):
+        return e
+    return _without_hidden_zeros(e, x, coefficients)
+
+
 def _flipped(op: str) -> str:
     return {'<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!='}[op]
 
@@ -297,6 +332,7 @@ def real_polynomial_solutions(f: Expr, x: Symbol, op: str) -> Optional[Set]:
         return None
     if not coefficients:
         return Reals if op in ('==', '<=', '>=') else EmptySet
+    numerator = _without_hidden_zeros(numerator, x, coefficients)
     degree = max(coefficients)
     real_coefficients = all(c.is_real is True for c in list(coefficients.values()) + list(den_coefficients.values()))
     roots: list[Expr] = []
@@ -319,7 +355,7 @@ def real_polynomial_solutions(f: Expr, x: Symbol, op: str) -> Optional[Set]:
             return None
         if not d_coefficients or max(d_coefficients) == 0:
             continue
-        found_poles = _polynomial_roots(d, x, max(d_coefficients))
+        found_poles = _polynomial_roots(_without_hidden_zeros(d, x, d_coefficients), x, max(d_coefficients))
         if found_poles is None:
             return None
         decided_poles = _real_roots(_expanded_numbers(found_poles), real_coefficients)
@@ -484,6 +520,7 @@ def _parametric_real(f: Expr, x: Symbol, op: str, generic: bool = False) -> Opti
         return None
     if not coefficients:
         return Reals if op in ('==', '<=', '>=') else EmptySet
+    numerator = _without_hidden_zeros(numerator, x, coefficients)
     degree = max(coefficients)
     if op == '==':
         if degree == 0:
@@ -2006,6 +2043,12 @@ def _pole_truth(value: Expr) -> Optional[bool]:
     verdict = zero_truth(value, positive=False)
     if verdict is not None:
         return verdict
+    from sympy_extras._numeric import vanishes
+    if value.free_symbols and vanishes(value) is True:
+        # (zero for every value of the parameters without being written 0: 2 was a root of x**2 - 4 under the
+        # condition Ne(4*(sin(a)**2 + cos(a)**2 - 1), 0), a pole of (x**2 - 4)/((sin(a)**2 + cos(a)**2 - 1)*x**2
+        # + x - 2) for every a; known bugs, batch 39)
+        return True
     top = _fraction(value)[0]
     if top.is_number and top.is_zero is False:
         return False
@@ -2032,7 +2075,9 @@ def _defined_set(f: Expr, x: Symbol, denominator: Expr) -> Optional[Set]:
         coefficients = _coefficients(d, x)
         if coefficients is None or any(c.has(x) for c in coefficients.values()):
             return None
-        roots = _polynomial_roots(d, x, max(coefficients))
+        if not coefficients or max(coefficients) == 0:
+            continue
+        roots = _polynomial_roots(_without_hidden_zeros(d, x, coefficients), x, max(coefficients))
         if roots is None:
             return None
         poles.extend(r for r in roots if r not in poles)
@@ -2045,6 +2090,7 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
     coefficients = _coefficients(numerator, x)
     if coefficients is not None and not any(c.has(x) for c in coefficients.values()) \
             and _coefficients(denominator, x) is not None:
+        numerator = _without_hidden_zeros(numerator, x, coefficients)
         degree = max(coefficients) if coefficients else 0
         if degree == 0:
             # a numerator free of x: no solution unless it vanishes, and then every point where f is
@@ -2069,7 +2115,8 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
             found = _expanded_numbers(found)
             kept: list[Expr] = []
             open_: list[Expr] = []
-            denominators = [d for d in [denominator] + _cancelled_denominators(f, x, denominator) if d.has(x)]
+            denominators = [_polynomial_without_hidden_zeros(d, x)
+                            for d in [denominator] + _cancelled_denominators(f, x, denominator) if d.has(x)]
             for r in found:
                 verdicts = [_pole_truth(_expr(d.subs(x, r))) for d in denominators]
                 if all(v is False for v in verdicts):

@@ -298,6 +298,43 @@ class StruveTail(_AtInfinity):
     def remainder(self, z: Expr, n: int) -> Expr:
         return pow(z, add(self._args[1], Integer(-2 * n - 1)))
 
+    def _at_gruntz_variable(self, x: Symbol, logx: Optional[Expr]) -> Optional[Expr]:
+        """The value at ``x = 0`` of the argument when it has the symbol of
+        ``logx`` in it (Gruntz's ``X``, which stands for ``-log(w)``:
+        ``X - w``), ``None`` otherwise."""
+        z = self._args[2]
+        if logx is None or not z.has(x) or self._args[1].has(x):
+            return None
+        at = z.limit(x, Integer(0))
+        return at if at.free_symbols & logx.free_symbols and at.is_finite is not False else None
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        # an argument X - w in Gruntz's algorithm: the helper at X, which varies as a power of X; written out,
+        # the functions it stands for (struvel(0, X) - besseli(0, X) and their derivatives), which vary as
+        # exp(X), were coefficients of the series in w, and the limit of x**2*exp(x)*(f(x - exp(-x)) - f(x))
+        # for f = struvel(0, x) - besseli(0, x), -2/pi, was left unevaluated (known bugs, batch 39)
+        at = self._at_gruntz_variable(x, logx)
+        if at is not None:
+            return StruveTail(self._args[0], self._args[1], at)
+        return _AtInfinity._eval_as_leading_term(self, x, logx, cdir)
+
+    def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        # (there the Taylor series in w, whose coefficients, the derivatives of the helper at X, are helpers
+        # again: see fdiff)
+        if self._at_gruntz_variable(x, logx) is not None:
+            return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
+        return _AtInfinity._eval_nseries(self, x, n, logx, cdir)
+
+    def fdiff(self, argindex: int) -> Expr:
+        """The derivative in the argument, a helper again: ``f'(nu, z) =
+        f(nu - 1, z) - nu/z*f(nu, z)``, as the Struve functions (DLMF 11.4.23,
+        11.4.24) and the Bessel functions ``Y`` and ``I`` (DLMF 10.6.2,
+        10.29.2) have it."""
+        if argindex != 3:
+            return _AtInfinity.fdiff(self, argindex)
+        modified, nu, z = self._args
+        return add(StruveTail.apply(modified, add(nu, MINUS_ONE), z), mul(MINUS_ONE, nu, pow(z, MINUS_ONE), self))
+
     def rewrite_intractable(self, args: tuple[Expr, ...]) -> Expr:
         """``struveh(nu, z) - bessely(nu, z)`` or ``struvel(nu, z) -
         besseli(nu, z)``."""
