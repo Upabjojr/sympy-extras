@@ -460,6 +460,27 @@ remove public functions. Breaking changes are listed here when they happen.
   a `DiracDelta` is refused, so `DiracDelta(t, 1)` at the end of the range
   gives `None` instead of `u/2 - DiracDelta(0)` (LT16; the convention is
   in `docs/conventions.md`, "A delta at an end of the range").
+### Fixed (SymPy #32178, group B)
+
+- `rewrite_single`, `meijerint_indefinite` and `meijerint_definite` refuse
+  a G-function or hypergeometric function with the variable in its
+  parameters: `meijerg([], [], [x], [], x)` (`x**x*exp(-x)`) was taken as
+  a G-function of constant parameters, its integral over `(1, 2)` a value
+  with an internal Dummy, and `rewrite_single(hyper([x], [1], x), x)`
+  raised `TypeError` (MI2).
+- The table entry `log(t + a)` chooses the constant (`log(a)`, or
+  `log(-a) - I*pi` for a negative `a` turned clockwise) and the principal
+  sheet of the argument of the G-function from the arguments of `p` and
+  `a` together, and is refused when `t + a` crosses the cut: `meijerint_definite(sqrt(x)*log(-2
+  - I*x), x, 0, 1)` was off by `4*I*pi/3` (MI3).
+- `meijerint_indefinite` checks a piece of a `Piecewise` antiderivative in
+  every region of the positive axis before returning it alone (it returned
+  `(0, True)` for `x**2*Heaviside(x**3 - 1)` and `log(x)**2*Heaviside(x -
+  1)`, and for a positive `x` the piece for `x > 1` of the antiderivative
+  of `(1 - x)**(3/2)/sqrt(x)`, wrong on `(0, 1)`; MI1, MI5), and drops the
+  same constant from every branch of a `Piecewise`, whose branches now
+  join (the antiderivative of `log(x)*Heaviside(x**2 - 1)`, also the one of
+  `indefinite_integral`, jumped by 1 at `x = 1`; MI5).
 
 ### Integration round 32, task RTL (algebraic functions over primitive towers)
 

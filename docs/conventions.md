@@ -3034,15 +3034,27 @@ the constants of the positive axis are added (`x*Ei(-x) + exp(-x)`, not
 result in the monomial of the integrand (`x*log(x**2)` for `Ci(x**2)`,
 whose own logarithm is `log(x**2)`). A `Piecewise` result is replaced by
 one of its pieces when that piece is right everywhere
-(`log(x - I + sqrt((x - I)**2 - 1))` for `1/sqrt((x - I)**2 - 1)`). A
-positive `x` keeps the forms of the positive axis.
+(`log(x - I + sqrt((x - I)**2 - 1))` for `1/sqrt((x - I)**2 - 1)`),
+the regions of the positive axis where other pieces are taken included:
+the piece `0` of `Piecewise((0, Abs(x**3) < 1), ...)` for
+`x**2*Heaviside(x**3 - 1)` is refused (sympy/sympy#32178 MI1). A
+positive `x` keeps the forms of the positive axis. The constant dropped
+from a `Piecewise` antiderivative is the one of its first branch, from
+all branches, so that they join where they meet: the antiderivative of
+`log(x)*Heaviside(x**2 - 1)` for a positive `x` is `x*log(x) - x` for
+`x > 1` and `-1` for `x < 1` (SymPy dropped each branch's own constant,
+`0` on both sides, and its antiderivative jumped at `x = 1`, MI5). The
+alternative, a `0` in the region of `x = 0` and the constants on the
+other side, is the same function up to a constant.
 
 ```python
->>> from sympy_extras.functions import Ei, erf
+>>> from sympy_extras.functions import Ei, erf, heaviside
 >>> meijerint_indefinite(Ei(-x), x)
 (x*Ei(-x) + exp(-x), True)
 >>> meijerint_indefinite(erf(x**3), x)[0]
 -x**4*lowergamma(2/3, x**6)/(sqrt(pi)*(x**6)**(2/3)) + x*erf(x**3)
+>>> meijerint_indefinite(x**2*heaviside(x**3 - 1), x) is None
+True
 
 ```
 

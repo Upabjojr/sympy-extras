@@ -101,7 +101,9 @@ References
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+import cmath
 import itertools
+import math
 from fractions import Fraction
 from math import gcd, lcm
 from typing import Callable, Final, Optional, Sequence
@@ -321,6 +323,69 @@ def _wild(name: str) -> Wild:
     return Wild(name, exclude=[z])
 
 
+def _log_shift(p: Expr, a: Expr) -> Optional[tuple[Expr, Expr]]:
+    """The constant ``c`` and the coefficient ``w`` with ``log(p*y + a) = c +
+    log(1 + w*y)`` for every ``y > 0``, the second logarithm continued along
+    ``y`` (the G-function ``G^{1,2}_{2,2}(w*y | 1, 1; 1, 0)``, on the sheet
+    of the polar number ``w``), for the polar bindings ``p`` and ``a`` of
+    the table; ``None`` when ``p*y + a`` crosses the negative real axis,
+    where ``log`` jumps.
+
+    The argument of ``p*y + a`` turns monotonically from ``arg(a)`` (at
+    ``y = 0``) by ``arg(p/a)``, and stays in ``(-pi, pi]`` when ``arg(a) +
+    arg(p/a)`` is in ``[-pi, pi]`` (the constant ``log(a)``) or, for a
+    negative ``a`` and ``arg(p/a) > 0``, when it starts from ``-pi`` (the
+    constant ``log(-a) - I*pi``: ``log(-2 - I*y)``). When ``p/a`` is
+    negative, ``p*y + a`` goes through 0 and ``log(1 + w*y)`` past ``y =
+    -a/p`` is ``log|1 + w*y| - I*pi`` on the sheet ``exp_polar(-I*pi)``,
+    ``+ I*pi`` on ``exp_polar(I*pi)``: the sheet which gives the principal
+    argument of ``p*y + a``, ``-pi`` for ``arg(a) > 0``. SymPy took
+    ``log(a)`` and ``t/a`` with ``p`` and ``a`` lifted separately, the
+    argument ``-3*pi/2`` for ``log(-2 - I*y)``, and its value was ``log(-2
+    - I*y) + 2*I*pi`` for ``y < 2`` (sympy/sympy#32178 MI3). When the
+    argument of ``p`` or ``a`` is not known (a symbol not known positive or
+    negative), the constant ``log(a)`` and the principal lifts of ``p`` and
+    ``a`` are taken where they are right: ``p`` or ``a`` positive, or both
+    real."""
+    P, A = unpolarify(p), unpolarify(a)
+    if A.is_zero or P.is_zero:
+        return None
+    alpha, phi = _known_argument(A), _known_argument(P)
+    if alpha is None or phi is None:
+        if P.is_extended_positive or A.is_extended_positive or (P.is_extended_real and A.is_extended_real):
+            return log(A), polar_lift(P) / polar_lift(A)
+        return None
+    ratio = P / A
+    if ratio.is_extended_negative:
+        return log(A), abs_(ratio) * exp_polar(-I * pi if alpha > 0 else I * pi)
+    theta = phi - alpha
+    theta += -2 * math.pi if theta > math.pi else 2 * math.pi if theta <= -math.pi else 0.0
+    # (polar_lift, not polarify: the lift of -I*b/2 by its factors has the argument 3*pi/2)
+    sheet = polar_lift(ratio)
+    if P.is_extended_negative or abs(alpha + theta) < math.pi:
+        return log(A), sheet
+    if A.is_extended_negative and theta > 0:
+        return log(-A) - I * pi, sheet
+    return None
+
+
+def _known_argument(e: Expr) -> Optional[float]:
+    """The principal argument of ``e`` when it is known: of a number, of an
+    expression known positive or negative, or of a number times one
+    (``I*a`` for a positive ``a``)."""
+    if e.is_extended_positive:
+        return 0.0
+    if e.is_extended_negative:
+        return math.pi
+    number, rest = e.as_independent(*sorted(e.free_symbols, key=default_sort_key), as_Add=False)
+    if rest.is_extended_negative:
+        number = -number
+    elif rest.is_extended_positive is not True:
+        return None
+    value = reliable_value(number, 15)
+    return None if value is None else cmath.phase(to_complex(value))
+
+
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_create_lookup_table
 def _create_lookup_table(table: Table) -> None:
     """Add the formulae of the function -> G-function table."""
@@ -426,7 +491,18 @@ def _create_lookup_table(table: Table) -> None:
     addi(log(t)**n * heaviside(1 - t), make_log1)
     addi(log(t)**n * heaviside(t - 1), make_log2)
     addi(log(t)**n, make_log3)
-    addi(log(t + a), _fixed(constant(log(a)) + [(ONE, _g([1, 1], [], [1], [0], t / a))]))
+    # log(t + a) = c + log(1 + w*z**q) on z > 0, with the constant and the
+    # sheet of w chosen by _log_shift (sympy/sympy#32178 MI3); refused when
+    # t + a crosses the cut of log
+    def log_shift(subs: MatchDict) -> list[tuple[Expr, MeijerG]]:
+        found = _log_shift(_expr(p.subs(subs)), _expr(a.subs(subs)))
+        if found is None:
+            return []
+        return constant(found[0]) + [(ONE, _g([1, 1], [], [1], [0], found[1] * z**q))]
+
+    def log_shift_exists(subs: MatchDict) -> bool:
+        return _log_shift(_expr(p.subs(subs)), _expr(a.subs(subs))) is not None
+    addi(log(t + a), log_shift, hint=log_shift_exists)
     # (p*a > 0, not in SymPy: the G-function is not log(Abs(t + 3)) for a = -3)
     addi(log(abs_(t - a)), _fixed(constant(log(abs_(a))) + [(pi, _g([1, 1], [HALF], [1], [0, HALF], t / a))]),
          gt(p * a, 0))
@@ -2602,6 +2678,12 @@ def rewrite_single(f: Expr, x: Symbol, recursive: bool = True) -> Optional[Rewri
     >>> rewrite_single(exp(-x), x)
     ([(1, 0, meijerg(((), ()), ((0,), ()), x))], True)
     """
+    if isinstance(f, (MeijerG, Hyper)) and any(c.has(x) for c in f.ap + f.bq):
+        # parameters in x: not a G-function of a monomial in x (SymPy took
+        # them as constants, sympy/sympy#32178 MI2: the integral of
+        # meijerg([], [], [x], [], x) = x**x*exp(-x) over (1, 2) was a value
+        # with its internal Dummy; hyper([x], [1], x) raised TypeError)
+        return None
     if isinstance(f, MeijerG):
         coeff, m = _coeff_mul(factor(f.argument, x), x)
         if len(m) != 1:
@@ -2780,8 +2862,36 @@ def meijerint_indefinite(f: ExprLike, x: Symbol) -> Optional[ConditionalExpr]:
     parameters at which an antiderivative is undefined (``a = -1`` of the
     ``lowergamma(a + 1, x)`` of ``x**a*exp(-x)``) are left to
     :func:`~.indefinite.indefinite_integral` (``docs/conventions.md``).
+
+    A piece of a ``Piecewise`` antiderivative is returned alone only when
+    it is right in every region of the positive axis too (the piece ``0``
+    of ``Piecewise((0, Abs(x**3) < 1), ...)`` for ``x**2*Heaviside(x**3 -
+    1)`` is not, sympy/sympy#32178 MI1), and the constant dropped from a
+    ``Piecewise`` is the same in all its branches, which join where they
+    meet (SymPy dropped each branch's own, MI5). A G-function or a
+    hypergeometric function with ``x`` in its parameters is not
+    integrated (``None``; SymPy took the parameters as constants, MI2).
+
+    >>> from sympy_extras.functions import heaviside, meijerg
+    >>> meijerint_indefinite(x**2*heaviside(x**3 - 1), x) is None
+    True
+    >>> meijerint_indefinite(meijerg([], [], [x], [], x), x) is None
+    True
     """
-    return _indefinite(to_expr(f), x, _PARTS_DEPTH)
+    e = to_expr(f)
+    if _variable_parameters(e, x):
+        return None
+    return _indefinite(e, x, _PARTS_DEPTH)
+
+
+def _variable_parameters(e: Expr, x: Symbol) -> bool:
+    """Whether a G-function or a hypergeometric function of ``e`` has ``x``
+    in its parameters: no theorem of this module applies to it (SymPy took
+    them as constants, sympy/sympy#32178 MI2: the integral of ``meijerg([],
+    [], [x], [], x)``, that is ``x**x*exp(-x)``, over ``(1, 2)`` was a
+    value with an internal Dummy)."""
+    return any(isinstance(node, (MeijerG, Hyper)) and any(c.has(x) for c in node.ap + node.bq)
+               for node in preorder_traversal(e))
 
 
 def _indefinite(e: Expr, x: Symbol, depth: int) -> Optional[ConditionalExpr]:
@@ -2877,13 +2987,47 @@ def _checked(found: ConditionalExpr, e: Expr, x: Symbol) -> Optional[Conditional
     if powers not in tried:
         tidied = tidy(F, x)
         tried.insert(tried.index(tidied) + 1 if tidied in tried else len(tried), powers)
+    # a piece of a Piecewise alone holds on its region only: it is checked
+    # in every region of the positive axis too (sympy/sympy#32178 MI1:
+    # the piece 0 of the antiderivative of x**2*Heaviside(x**3 - 1) was
+    # returned, MI5: the piece for x > 1 of that of (1 - x)**(3/2)/sqrt(x))
+    regions = _region_points(F, e, x) if isinstance(F, Piecewise) else []
     for candidate in tried:
-        if _wrong_somewhere((candidate, condition), e, x):
+        piece = isinstance(F, Piecewise) and not isinstance(candidate, Piecewise)
+        if _wrong_somewhere((candidate, condition), e, x, regions if piece else []):
             continue
         if not x.is_extended_real and _wrong_for_complex_x(candidate, e, x):
             continue
         return candidate, condition
     return None
+
+
+#: the grid on which :func:`_region_points` looks for the regions of a
+#: ``Piecewise``: ``37/29*2**k``, from about ``1/800`` to ``1300``
+_REGION_GRID: Final[tuple[Expr, ...]] = tuple(Rational(37, 29) * Rational(2)**k for k in range(-10, 11))
+
+
+def _region_points(F: Piecewise, f: Expr, x: Symbol) -> list[Expr]:
+    """The points of :data:`_POSITIVE_POINTS` and, for each branch of
+    ``F`` taken somewhere on :data:`_REGION_GRID` (the parameters at the
+    positive values of :func:`_parameter_values`), the first point of the
+    grid where it is."""
+    parameters = sorted((s for s in (F.free_symbols | f.free_symbols) if s != x), key=lambda s: s.name)
+    rule = _parameter_values(parameters, False)
+    at: dict[Basic, Basic] = {} if rule is None else {s: v for s, v in rule.items()}
+    points: list[Expr] = list(_POSITIVE_POINTS)
+    taken: set[int] = set()
+    for point in _REGION_GRID:
+        at[x] = point
+        for k, pair in enumerate(F.args):
+            holds = pair.cond.xreplace(at)
+            if holds is false:
+                continue
+            if holds is true and k not in taken:
+                taken.add(k)
+                points.append(point)
+            break
+    return points
 
 
 def _sums_and_products(e: Expr, x: Symbol, depth: int) -> Optional[ConditionalExpr]:
@@ -3005,7 +3149,7 @@ def _parameter_values(parameters: Sequence[Symbol], negative: bool) -> Optional[
     return rule if flipped or not negative else None
 
 
-def _wrong_somewhere(found: ConditionalExpr, f: Expr, x: Symbol) -> bool:
+def _wrong_somewhere(found: ConditionalExpr, f: Expr, x: Symbol, positive: Sequence[Expr] = ()) -> bool:
     """Whether the antiderivative ``found`` of ``f`` is wrong where it
     claims to hold: its derivative is clearly not ``f`` at a point of
     :data:`_NEGATIVE_POINTS` (``x`` not known positive) where ``f`` is
@@ -3015,7 +3159,10 @@ def _wrong_somewhere(found: ConditionalExpr, f: Expr, x: Symbol) -> bool:
     written for a positive ``x`` and positive parameters:
     ``x/sqrt(1 + x**2/a**2)`` for ``(a/sqrt(x**2 + a**2))**3`` is wrong
     for ``a < 0``, ``erf(x**3)`` gets ``lowergamma(2/3, x**6)``, which is
-    wrong for a complex ``x``, sympy/sympy#30430)."""
+    wrong for a complex ``x``, sympy/sympy#30430); or, the parameters
+    positive, at a point of ``positive`` (a piece of a ``Piecewise``
+    antiderivative, :func:`_region_points`), where ``f`` need not be
+    real."""
     F, condition = found
     parameters = sorted((s for s in (F.free_symbols | f.free_symbols) if s != x), key=lambda s: s.name)
     difference = F.diff(x) - f
@@ -3026,6 +3173,9 @@ def _wrong_somewhere(found: ConditionalExpr, f: Expr, x: Symbol) -> bool:
             continue
         if negative:
             checks.extend((rule, point, True) for point in _POSITIVE_POINTS if x.is_extended_negative is not True)
+        else:
+            # the positive points asked for, at which the integrand need not be real
+            checks.extend((rule, point, False) for point in positive if x.is_extended_negative is not True)
         if not x.is_extended_positive:
             checks.extend((rule, point, True) for point in _NEGATIVE_POINTS)
         if x.is_extended_real is not True:
@@ -3107,16 +3257,22 @@ def _meijerint_indefinite_1(f: Expr, x: Symbol) -> Optional[ConditionalExpr]:
         res = res + powdenest(fac_ * expanded, polar=True)
 
     def clean(e: Expr) -> Expr:
-        # the superfluous powers of x multiplied out and the constants
-        # chopped off
-        e = expand_mul(cancel(e), deep=False)
-        return add(*_coeff_add(e, x)[1])
+        # the superfluous powers of x multiplied out
+        return expand_mul(cancel(e), deep=False)
 
     res = piecewise_fold(res, evaluate=None)
     if isinstance(res, Piecewise):
-        res = Piecewise(*[(_my_unpolarify(clean(pair.expr)), pair.cond) for pair in res.args])
+        # the constant of the first branch chopped off all of them: SymPy
+        # chopped each branch's own, and the antiderivative jumped where
+        # the branches meet (sympy/sympy#32178 MI5: Piecewise((0, Abs(x) <
+        # 1), (x*log(1/x)**2 + 2*x*log(1/x) + 2*x, 1/Abs(x) < 1), ...) for
+        # log(x)**2*Heaviside(x - 1), whose second branch had lost its -2)
+        branches = [(clean(pair.expr), pair.cond) for pair in res.args]
+        chopped = _coeff_add(branches[0][0], x)[0]
+        res = Piecewise(*[(_my_unpolarify(e - chopped), c) for e, c in branches])
     else:
-        res = _my_unpolarify(clean(res))
+        # the constants chopped off
+        res = _my_unpolarify(add(*_coeff_add(clean(res), x)[1]))
     return res, _my_unpolarify_cond(cond)
 
 
@@ -3329,6 +3485,8 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     (Piecewise((0, Eq(r, 0)), (pi/2, r > 0), (-pi/2, r < 0)), True)
     """
     e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
+    if _variable_parameters(e, x):
+        return None
     found = _meijerint_definite(e, x, lower, upper, True)
     if not cases or found is None or found[1] is true and not found[0].has(MeijerG):
         return found
