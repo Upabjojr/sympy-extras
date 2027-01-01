@@ -39,7 +39,8 @@ Examples
 # see sympy_extras/LICENSE-SymPy.
 # Changes: the typed core, the polynomials of integrals.risch.tower and the
 # FieldMatrix of polymatrix instead of SymPy's Poly and PolyMatrix; the
-# linear systems over the field solved by Gauss-Jordan elimination.
+# linear systems over the field solved by Gauss-Jordan elimination; the
+# cancellation descent keeps a basis of its solutions (gaps round, EP).
 # ---------------------------------------------------------------------
 # Ported from SymPy (sympy.integrals.prde) and from Aaron Meurer's pull
 # requests to SymPy: sympy/sympy#30180 and #30221 ("Risch: Implement most
@@ -712,6 +713,19 @@ def prde_cancel_liouvillian(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Dif
     same descent for every linear monomial.  Dq + b*q has degree at most
     deg(q), so the coefficients of Sum(ci*qi) above n must vanish, which the
     last rows of A require.
+
+    The solutions are kept as a basis of the space of the pairs ``(c, q)``
+    solving the equation at the degrees done so far (:class:`_Generators`):
+    each degree solves its equation with one right hand side per element
+    of the basis and replaces the basis by the one of the new solution
+    space.  The book's descent appends the new unknowns of each degree to
+    the right hand sides instead, which doubles their number at each
+    degree and at each level of the tower below (a relation matrix of
+    9862 x 19724 entries, out of memory, for ``erf(x)*erf(2*x)*erf(3*x)``);
+    the basis has at most ``m`` elements plus one for each degree done.
+    The answer is ``h`` the solutions of the basis and ``A == [I | -C]``,
+    ``C`` the constants ``c`` of the basis: ``c == C*d``, ``q ==
+    Sum(dj*hj)``.
     """
     if DE.case not in ('primitive', 'exp', 'other_linear'):
         raise ValueError("case must be 'primitive', 'exp' or 'other_linear', not %s." %
@@ -719,7 +733,6 @@ def prde_cancel_liouvillian(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Dif
 
     b = _in_t(b, DE)
     Q = [_in_t(q, DE) for q in Q]
-    H: list[TowerPoly] = []
     m0 = len(Q)
     # The coefficients of Sum(ci*qi) above n (task 5: they used to be
     # ignored, so that Dq + q == c1*t**2 with n == 1 over t == exp(x)
@@ -736,50 +749,150 @@ def prde_cancel_liouvillian(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Dif
     if n < 0:
         return ([], above if above.rows else zeros(1, m0))
 
-    # Why use DecrementLevel? Below line answers that:
-    # Assuming that we can solve such problems over 'k' (not k[t])
-    with DecrementLevel(DE):
-        ba, bd = frac_in(b, DE.t)
-
-    M: FieldMatrix = eye(0)
+    basis = _Generators.start(Q, above, DE.t)
     for i in range(finite(n), -1, -1):
-        if eta:  # this re-checking can be avoided
-            with DecrementLevel(DE):
-                ba, bd = frac_in(b.as_element() + eta*i, DE.t)
+        # (with no element left, c == 0 and q has no term of the degrees
+        # done: a zero element, whose rows step() drops, so that the
+        # homogeneous equations of the lower degrees are solved still)
+        basis = basis.padded()
+        # Why use DecrementLevel? Assuming that we can solve such problems
+        # over 'k' (not k[t])
         with DecrementLevel(DE):
-            Qy = [frac_in(q.nth(i), DE.t) for q in Q]
+            ba, bd = frac_in(b.as_element() + eta*i, DE.t)
+            Qy = [frac_in(r.nth(i), DE.t) for r in basis.rhs]
             fi_fractions, Ai = param_rischDE(ba, bd, Qy, DE)
-        fi = [TowerPoly.from_element_strict(_el(fa, fd), DE.t) for fa, fd in fi_fractions]
-
-        ri = len(fi)
-
-        if i == n:
-            M = Ai
-        else:
-            M = Ai.col_join(M.row_join(zeros(M.rows, ri)))
-
-        Fi: list[TowerPoly] = []
-        hi: list[TowerPoly] = []
-
+        fi = [TowerPoly.from_element_strict(_el(fa, fd), DE.t)*TowerPoly.monomial(DE.t, i)
+              for fa, fd in fi_fractions]
         # Substituting q == d*h + q_rest into Dq + b*q == Sum(ci*qi)
         # leaves the residual equation
         # D(q_rest) + b*q_rest == Sum(ci*qi) - d*(D(h) + b*h)
         # (see the equation following (7.17) in Section 7.1; the sign of
         # the b*h term is misprinted as a minus in the 1st edition).
-        for j in range(ri):
-            hji = fi[j] * TowerPoly.monomial(DE.t, i)
-            hi.append(hji)
-            # building up Sum(dji*(D(fji*t^i) + b*fji*t^i))
-            Fi.append(-(derivation(hji, DE) + b*hji))
+        images = [derivation(h, DE) + b*h for h in fi]
+        basis = basis.step(_relation_nullspace(Ai, basis.size + len(fi)), fi, images, DE)
+    return basis.answer()
 
-        H += hi
-        # in the next loop instead of Q it has
-        # to be Q + Fi taking its place
-        Q = Q + Fi
 
-    if above.rows:
-        M = M.col_join(above.row_join(zeros(above.rows, M.cols - m0)))
-    return (H, M)
+class _Generators:
+    """A basis of the solutions ``(c, q)`` of a parametric equation ``Dq +
+    b*q == Sum(ci*qi)`` at the degrees done so far: for each element the
+    constants ``c`` (``m`` of them), the partial solution ``q`` and the
+    right hand side left, ``Sum(ci*qi) - (Dq + b*q)``, whose coefficients
+    at the degrees done are zero.  The pairs ``(c, q)`` of the elements are
+    linearly independent over the constants (:meth:`step` keeps them so), so
+    that there are at most ``m`` of them plus one for each degree done (the
+    homogeneous equation of one degree has a space of solutions of
+    dimension at most one in a field without new constants)."""
+
+    __slots__ = ('m', 'constants', 'solutions', 'rhs', 't')
+
+    def __init__(self, m: int, constants: list[list[RationalFunction]], solutions: list[TowerPoly],
+                 rhs: list[TowerPoly], t: Symbol) -> None:
+        self.m: Final[int] = m
+        self.constants: Final[list[list[RationalFunction]]] = constants
+        self.solutions: Final[list[TowerPoly]] = solutions
+        self.rhs: Final[list[TowerPoly]] = rhs
+        self.t: Final[Symbol] = t
+
+    @property
+    def size(self) -> int:
+        return len(self.constants)
+
+    def padded(self) -> _Generators:
+        """This basis, or a single zero element when it is empty."""
+        if self.constants:
+            return self
+        zero = TowerPoly.zero(self.t)
+        return _Generators(self.m, [[_ZERO]*self.m], [zero], [zero], self.t)
+
+    @staticmethod
+    def start(Q: Sequence[TowerPoly], above: FieldMatrix, t: Symbol) -> _Generators:
+        """The constants allowed by the constraints ``above`` (their
+        nullspace), with ``q == 0``."""
+        m = len(Q)
+        if above.rows:
+            constants = [v.flat() for v in above.nullspace()]
+        else:
+            constants = [[_ONE if j == i else _ZERO for j in range(m)] for i in range(m)]
+        rhs = [_combination(c, Q, t) for c in constants]
+        return _Generators(m, constants, [TowerPoly.zero(t)]*len(constants), rhs, t)
+
+    def step(self, W: Sequence[Sequence[RationalFunction]], h: Sequence[TowerPoly], images: Sequence[TowerPoly],
+             DE: DifferentialExtension) -> _Generators:
+        """The basis after one degree: ``W`` a basis of the constants
+        ``(e, d)`` (``e`` the coordinates in this basis, ``d`` those of the
+        new solutions ``h``, whose images under ``D + b`` are ``images``)
+        solving the equation of the degree.  Rows reduced with ``e`` first:
+        the rows with ``e != 0`` stay independent (their solutions differ
+        from independent old ones by terms of a lower degree); of the rows
+        with ``e == 0`` (homogeneous solutions of the degree) those whose
+        solution is zero or a constant multiple of the first one are
+        dropped."""
+        s = self.size
+        rows, pivots = FieldMatrix.from_rows(W, s + len(h)).reduced_rows()
+        constants: list[list[RationalFunction]] = []
+        solutions: list[TowerPoly] = []
+        rhs: list[TowerPoly] = []
+        homogeneous: list[TowerPoly] = []
+        for row, pivot in zip(rows, pivots):
+            e = [row.get(j, _ZERO) for j in range(s)]
+            d = [row.get(s + j, _ZERO) for j in range(len(h))]
+            q = _combination(d, h, self.t)
+            c = [_ZERO]*self.m
+            for ej, cj in zip(e, self.constants):
+                if ej:
+                    c = [a + ej*bj for a, bj in zip(c, cj)]
+            solution = _combination(e, self.solutions, self.t) + q
+            if solution.is_zero and not any(c):
+                # no solution (the zero element of padded())
+                continue
+            if pivot >= s:
+                # Dq + b*q == 0 at this degree: a constant multiple of an
+                # earlier homogeneous solution adds nothing
+                if any(_constant_ratio(q, q0, DE) for q0 in homogeneous):
+                    continue
+                homogeneous.append(q)
+            constants.append(c)
+            solutions.append(solution)
+            rhs.append(_combination(e, self.rhs, self.t) - _combination(d, images, self.t))
+        return _Generators(self.m, constants, solutions, rhs, self.t)
+
+    def answer(self) -> tuple[list[TowerPoly], FieldMatrix]:
+        """``(h, A)`` with ``A == [I | -C]``: ``c == C*d`` and ``q ==
+        Sum(dj*hj)``; ``([], I)`` when only ``c == 0`` is left."""
+        m, r = self.m, self.size
+        if not r:
+            return [], eye(m)
+        entries: list[RationalFunction] = []
+        for i in range(m):
+            entries.extend(_ONE if j == i else _ZERO for j in range(m))
+            entries.extend(-c[i] for c in self.constants)
+        return list(self.solutions), FieldMatrix(m, m + r, entries)
+
+
+def _combination(coefficients: Sequence[RationalFunction], polys: Sequence[TowerPoly], t: Symbol) -> TowerPoly:
+    """``Sum(coefficients[j]*polys[j])``."""
+    total = TowerPoly.zero(t)
+    for c, p in zip(coefficients, polys):
+        if c and not p.is_zero:
+            total = total + p.mul_ground(c)
+    return total
+
+
+def _constant_ratio(p: TowerPoly, q: TowerPoly, DE: DifferentialExtension) -> bool:
+    """Whether ``p/q`` is a constant (free of the generators of the
+    tower)."""
+    return not (p.as_element()/q.as_element()).has(*DE.T)
+
+
+def _relation_nullspace(A: FieldMatrix, width: int) -> list[list[RationalFunction]]:
+    """A basis of the constants ``v`` of length ``width`` with ``A*v ==
+    0``; a matrix without rows (no relation) allows every ``v``."""
+    if not A.rows:
+        return [[_ONE if j == i else _ZERO for j in range(width)] for i in range(width)]
+    if A.cols != width:
+        raise RuntimeError('a relation matrix with %d columns for %d unknowns' % (A.cols, width))
+    return [v.flat() for v in A.nullspace()]
 
 
 def _all_coefficients_above(Q: Sequence[TowerPoly], low: int, DE: DifferentialExtension) -> FieldMatrix:
@@ -827,7 +940,9 @@ def prde_cancel_tan(b0: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Differenti
     original generators and of the residuals of the coupled system's
     basis (their remainders cancel exactly on the constraint set, so
     dropping them is what makes the recursion's generators
-    polynomial).
+    polynomial).  The recursion takes one generator for each element of
+    a basis of the constants (c, e) the coupled system allows, rather
+    than all of them, whose number tripled every two degrees.
 
     When sqrt(-1) is in k (``I`` in b0, the qi or the derivations of the
     tower), the coupled system does not apply (it takes real and
@@ -900,12 +1015,27 @@ def prde_cancel_tan(b0: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Differenti
     # b0 unchanged (b + Dp/p == b0 - (n - 2)*eta*t) and bound n - 2,
     # with generators the quotients by p of the qi and of the
     # residuals -(D(rj) + b*rj); the remainders of the combined right
-    # hand side cancel exactly by the An constraints.
-    Qnew = [quo for quo, _ in divs] + \
-        [-((derivation(rj, DE) + b*rj).div(p)[0]) for rj in rp]
+    # hand side cancel exactly by the An constraints.  The generators are
+    # those of a basis w == (c, e) of the constants An allows (gaps round,
+    # task EP): SymPy's recursion took the m + r quotients as they are,
+    # tripling their number every two degrees (483 h for n == 8).
+    t = DE.t
+    quotients = [quo for quo, _ in divs]
+    residuals = [-((derivation(rj, DE) + b*rj).div(p)[0]) for rj in rp]
+    W = _relation_nullspace(An, m + len(rp)) or [[_ZERO]*(m + len(rp))]
+    Qnew = [_combination(w[:m], quotients, t) + _combination(w[m:], residuals, t) for w in W]
     H2, M2 = prde_cancel_tan(b0, Qnew, n - 2, DE)
-    H = rp + [p*h for h in H2]
-    M = An.row_join(zeros(An.rows, len(H2))).col_join(M2)
+    H = [_combination(w[m:], rp, t) for w in W] + [p*h for h in H2]
+    # the columns c, w, d: c == Sum(wk*c(wk)), and M2 on (w, d)
+    s, r2 = len(W), len(H2)
+    entries: list[RationalFunction] = []
+    for i in range(m):
+        entries.extend(_ONE if j == i else _ZERO for j in range(m))
+        entries.extend(-w[i] for w in W)
+        entries.extend([_ZERO]*r2)
+    M = FieldMatrix(m, m + s + r2, entries)
+    if M2.rows:
+        M = M.col_join(zeros(M2.rows, m).row_join(M2))
     return (H, M)
 
 

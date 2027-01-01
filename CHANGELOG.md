@@ -155,6 +155,27 @@ Group A (integrals):
   `x**2/4 + a*x + a**2*(1 + LambertW(b*exp((x - y)/(2*a))))**2`, with the
   principal branch (docs/conventions.md, "Complete integrals with
   Lambert's function").
+### Added (gaps round, task EP)
+
+- Integrands with several error functions are decided in a fraction of a
+  second: `erf_integral(erf(x)*erf(2*x)*erf(3*x), x)` ran out of memory
+  after minutes (a relation matrix of 9862 x 19724 entries in the
+  parametric Risch differential equation) and is now proved to have no
+  antiderivative in terms of elementary functions and error functions in
+  0.4 s; `erf(x)*erfi(x)*erf(2*x)` (over two minutes) and
+  `exp(x)*erf(x)*erf(2*x)` likewise, and `erf(x)*erf(2*x)` is answered in
+  0.5 s instead of 4 s. Derivatives of products of three and four error
+  functions are integrated. The cancellation descent of the parametric
+  Risch equation (`prde_cancel_liouvillian`, ported from SymPy) appended
+  the unknowns of each degree to the right hand sides, doubling their
+  number at each degree and at each level of the tower; it now keeps a
+  basis of the solution space, at most one element per right hand side
+  plus one per degree. Its output `(h, A)` has the same meaning and is
+  shorter (`A == [I | -C]`); `FieldMatrix.reduced_rows` gives the sparse
+  reduced row echelon form. The hypertangent cancellation
+  (`prde_cancel_tan`) tripled its right hand sides every two degrees the
+  same way (159 h at the degree 6, 483 at the degree 8); its recursion takes
+  a basis of them (12 and 15 h).
 
 ### Fixed (SymPy #32180, group A)
 
