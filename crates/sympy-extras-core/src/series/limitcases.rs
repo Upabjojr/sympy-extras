@@ -146,6 +146,10 @@ fn candidate_parts(expr: &Basic, z: &Basic, z0: &Basic, parameters: &[Basic]) ->
             for p in [&numerator, &denominator] {
                 if let Some(c) = lowest_coefficient(p, &t)? {
                     keep(c, &mut parts);
+                } else if !p.has(&t) {
+                    // a side free of t: where it vanishes the quotient is no power of t (acot(a*x) at oo is
+                    // acot(a/t), 0, and pi/2 at a = 0, which had no case)
+                    keep(p.clone(), &mut parts);
                 }
             }
         }

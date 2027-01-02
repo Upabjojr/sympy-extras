@@ -35,10 +35,10 @@ use crate::core::basic::Basic;
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::matrices::dense::ExprMatrix;
 use crate::matrices::eigen::{
-    characteristic_factors, coefficients as coefficients_of, fresh_symbol_pub, Field, FunctionEntries, GaussianEntries,
-    RationalEntries,
+    characteristic_factors_of_roots, coefficients as coefficients_of, fresh_symbol_pub, transform, Field,
+    FunctionEntries, GaussianEntries, RationalEntries,
 };
-use crate::matrices::linalg::{complex_lift, kernels as kernels_of, pivot_message, square, PolynomialLift};
+use crate::matrices::linalg::{complex_lift, kernels as kernels_of, normal, pivot_message, square, PolynomialLift};
 use crate::numbers::{abs, div_floor, Int};
 use crate::polys::densearith::{dup_add, dup_div, dup_mul, dup_mul_ground, dup_neg, dup_rem};
 use crate::polys::domains::domain::Domain;
@@ -1190,6 +1190,16 @@ pub fn frobenius_form(a: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
 }
 
 /// The elementary divisors `(factor, exponent)` (`elementary_divisors`).
+///
+/// Entries with functions of one argument (sines and cosines of its integer
+/// multiples, exponentials, hyperbolic functions), `pi` and `E` (independent, by
+/// Schanuel's conjecture) or radicals of a parameter: the divisors over the
+/// field of the rational functions of these kernels, computed over the rational
+/// functions of new symbols (`tan(h/2)`, `exp(h)`, `t` with `t**2 = a`: see
+/// [`eigen`](super::eigen)), monic, written back. That field must be the field
+/// of the kernels: `NotImplementedError` when it is an extension of it (`cos(t)`
+/// with `cos(2*t)`, where `cos(t)` is not a rational function of `cos(2*t)`),
+/// since the factors there may not be those over the field of the entries.
 pub fn elementary_divisors(a: &ExprMatrix, x: &Basic) -> PolyResult<Vec<(Basic, usize)>> {
     if let Some(digits) = crate::matrices::linalg::float_precision(&[a]) {
         // monic: the integer coefficients of the exact factors mean nothing for floats
@@ -1208,8 +1218,29 @@ pub fn elementary_divisors(a: &ExprMatrix, x: &Basic) -> PolyResult<Vec<(Basic, 
         return Ok(monic);
     }
     square(a)?;
+    if let Some(transform) = transform(a, false)? {
+        // functions of one argument, pi, E, radicals of a parameter: over the isomorphic field of rational functions of
+        // new symbols (eigen::transform), made monic (a polynomial in u = tan(h/2) is a rational function of cos(h) and
+        // sin(h)) and written back
+        if !transform.isomorphic {
+            return Err(PolyError::NotImplemented(format!(
+                "the elementary divisors of {} over the field of the kernels of its entries: the field of the computation would be an extension of it",
+                a.repr()
+            )));
+        }
+        let mut divisors: Vec<(Basic, usize)> = Vec::new();
+        for (f, k) in elementary_divisors(&transform.matrix, x)? {
+            let cs: Vec<Basic> = coefficients_of(&f, x)?;
+            let mut written: Vec<Basic> = vec![int(1)];
+            for c in &cs[1..] {
+                written.push(transform.back(&normal(&crate::core::mul::div(c, &cs[0])?)?)?);
+            }
+            divisors.push((polynomial_expr(&written, x)?, k));
+        }
+        return Ok(divisors);
+    }
     let unknown: Basic = fresh_symbol_pub(a);
-    let (_, factors) = characteristic_factors(a, &unknown)?;
+    let (_, factors) = characteristic_factors_of_roots(a, &unknown, true)?;
     let f = forms(&a.entries)?;
     let mut result: Vec<(Basic, usize)> = Vec::new();
     for (factor, _) in &factors {

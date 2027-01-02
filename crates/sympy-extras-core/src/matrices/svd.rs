@@ -44,7 +44,12 @@
 //! certified comparisons and those which are zero dropped: `NotImplemented`
 //! when one of these is not decided, or when the decomposition is not found
 //! within the time limit of the settings (several such numbers in a large
-//! matrix are as many symbols).
+//! matrix are as many symbols). A denominator `p + I*q` with `p` and `q` real
+//! numbers (`1/(1 + I*pi)`) is made real first, `(p - I*q)/(p**2 + q**2)`.
+//!
+//! With one symbol, `svd(m, true)` puts the singular values in decreasing order
+//! at every real value of the symbol, as cases of the intervals between the real
+//! zeros of a discriminant (opt-in; see [`svd`]).
 
 use std::collections::HashMap;
 
@@ -288,7 +293,19 @@ fn singular_vectors<F: Field>(field: &F, g: &ExprMatrix, numerical: bool) -> Pol
 /// real, whose entries are rational functions of the symbols and of
 /// expressions which are real at all their real values, or exponentials
 /// `exp(I*x)` (`svd`).
-pub fn svd(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix, ExprMatrix)> {
+///
+/// With `ordered` the singular values of a matrix with one symbol are in
+/// decreasing order at every real value (opt-in: the cases multiply the size of
+/// the entries). The real line is cut at the real zeros of the discriminant of
+/// the squarefree part of the characteristic polynomial of `M^* M`, where two
+/// singular values may cross (at most eight of them); the order on each interval
+/// is the one at a rational point inside it, and at each point of the cases of
+/// the decomposition the one there, both by certified signs; the columns of `U`
+/// and `V` are permuted with the singular values, in cases `a <= r` of
+/// `Piecewise` entries after those of the points. `NotImplementedError` with
+/// several symbols, with entries which are not rational functions of the symbol
+/// (with `I`), beyond eight zeros, or when an order is not decided.
+pub fn svd(m: &ExprMatrix, ordered: bool) -> PolyResult<(ExprMatrix, ExprMatrix, ExprMatrix)> {
     use crate::matrices::linalg::{approximate_matrix, exact_matrix, float_precision};
     if let Some(digits) = float_precision(&[m]) {
         let (u, s, v) = svd_of(&exact_matrix(m), true)?;
@@ -298,7 +315,376 @@ pub fn svd(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix, ExprMatrix)> {
             approximate_matrix(&v, digits)?,
         ));
     }
-    svd_of(m, false)
+    let (u, s, v) = svd_of(m, false)?;
+    if ordered && m.entries.iter().any(|e| !e.free_symbols().is_empty()) {
+        return ordered_svd(m, (u, s, v));
+    }
+    Ok((u, s, v))
+}
+
+/// The largest number of real zeros of the discriminant at which the order of
+/// the singular values is decided (`_MAX_CROSSINGS`).
+const MAX_CROSSINGS: usize = 8;
+
+/// `e` with each `Piecewise` replaced by the branch `choose` gives
+/// (`_piecewise_branch`).
+#[allow(clippy::mutable_key_type)]
+fn piecewise_branch(e: &Basic, choose: &dyn Fn(&Basic) -> R) -> R {
+    let mut e: Basic = e.clone();
+    while let Some(node) = e.preorder().into_iter().find(|n| matches!(n.head(), Head::Piecewise)) {
+        let chosen: Basic = choose(&node)?;
+        let replaced: Basic = e.xreplace(&HashMap::from([(node, chosen)]));
+        if !crate::core::expr::is_expr(&replaced) {
+            return Err(not_done(format!("the branches of {}", e)));
+        }
+        e = replaced;
+    }
+    Ok(e)
+}
+
+/// The equations and inequations of a condition made of them with `And` and
+/// `Or`; `refusal` is raised for any other condition (`_condition_atoms`).
+fn condition_atoms(condition: &Basic, refusal: &PolyError) -> PolyResult<Vec<Basic>> {
+    use crate::core::basic::RelOp;
+    match condition.head() {
+        Head::BooleanTrue | Head::BooleanFalse => Ok(Vec::new()),
+        Head::Relational(RelOp::Eq | RelOp::Ne) => Ok(vec![condition.clone()]),
+        Head::And | Head::Or => {
+            let mut atoms: Vec<Basic> = Vec::new();
+            for argument in condition.args() {
+                atoms.extend(condition_atoms(argument, refusal)?);
+            }
+            Ok(atoms)
+        }
+        _ => Err(refusal.clone()),
+    }
+}
+
+/// Whether a condition of [`condition_atoms`] holds off the zeros of its
+/// equations (each equation false, each inequation true) (`_generic_holds`).
+fn generic_holds(condition: &Basic, refusal: &PolyError) -> PolyResult<bool> {
+    use crate::core::basic::RelOp;
+    match condition.head() {
+        Head::BooleanTrue | Head::Relational(RelOp::Ne) => Ok(true),
+        Head::BooleanFalse | Head::Relational(RelOp::Eq) => Ok(false),
+        Head::And | Head::Or => {
+            // the value which decides: a false one of a conjunction, a true one of a disjunction
+            let deciding: bool = matches!(condition.head(), Head::Or);
+            for argument in condition.args() {
+                if generic_holds(argument, refusal)? == deciding {
+                    return Ok(deciding);
+                }
+            }
+            Ok(!deciding)
+        }
+        _ => Err(refusal.clone()),
+    }
+}
+
+/// The items `0, ..., count - 1` in increasing order of a comparison which may
+/// be refused (a stable insertion).
+fn sorted_indices(count: usize, compare: &dyn Fn(usize, usize) -> PolyResult<i32>) -> PolyResult<Vec<usize>> {
+    let mut sorted: Vec<usize> = Vec::new();
+    for k in 0..count {
+        let mut position: usize = sorted.len();
+        while position > 0 && compare(k, sorted[position - 1])? < 0 {
+            position -= 1;
+        }
+        sorted.insert(position, k);
+    }
+    Ok(sorted)
+}
+
+/// `Fraction(str(e.evalf(30).as_real_imag()[0]))`: the real part rounded to 30
+/// significant digits.
+fn decimal_30(e: &Basic, refusal: &PolyError) -> PolyResult<Rat> {
+    let value: Basic = crate::core::evalf::evalf(e, 30, &[])?;
+    let (real, _) =
+        crate::functions::elementary::complexes::as_real_imag(&value, true, None)?.ok_or_else(|| refusal.clone())?;
+    match real.exact_value() {
+        Some(exact) if real.is_float() => Ok(crate::integrals::recognize::decimal_digits(exact, 30).0),
+        Some(exact) => Ok(exact.clone()),
+        None => Err(crate::error::value_error(format!(
+            "Invalid literal for Fraction: '{}'",
+            real
+        ))),
+    }
+}
+
+/// The branch of a `Piecewise` at `a = value`, decided by certified signs; the
+/// generic one (after the equations) for `None`.
+fn branch_at(node: &Basic, a: &Basic, value: Option<&Basic>, refusal: &PolyError) -> R {
+    for pair in node.args() {
+        if !matches!(pair.head(), Head::ExprCondPair) {
+            return Err(refusal.clone());
+        }
+        let (branch, condition) = (&pair.args()[0], &pair.args()[1]);
+        let held: bool = match value {
+            _ if matches!(condition.head(), Head::BooleanTrue) => true,
+            None => generic_holds(condition, refusal)?,
+            Some(value) => {
+                holds_condition(&crate::core::subs::subs(condition, a, value)?)?.ok_or_else(|| refusal.clone())?
+            }
+        };
+        if held {
+            return Ok(branch.clone());
+        }
+    }
+    Err(refusal.clone())
+}
+
+/// The value of the symbol `a` at the points of [`special_points`] of `1/e`.
+///
+/// [`special_points`]: crate::special_values::special_points
+fn zeros_in(e: &Basic, a: &Basic) -> PolyResult<Vec<Basic>> {
+    let found = crate::special_values::special_points(&d2(&int(1), e)?, std::slice::from_ref(a), &[], None)?;
+    Ok(found
+        .into_iter()
+        .flatten()
+        .filter(|(symbol, _)| symbol == a)
+        .map(|(_, value)| value)
+        .collect())
+}
+
+/// The points of the cases of the entries (`Eq(a, r)`, `Eq(a**2, 2)`), but those
+/// where `m` is not defined.
+fn points_of_the_cases(m: &ExprMatrix, found: &Triple, a: &Basic, refusal: &PolyError) -> PolyResult<Vec<Basic>> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    let mut points: Vec<Basic> = Vec::new();
+    for e in [&found.0, &found.1, &found.2].into_iter().flat_map(|x| &x.entries) {
+        for node in e.preorder() {
+            if !matches!(node.head(), Head::Piecewise) {
+                continue;
+            }
+            for pair in node.args() {
+                if !matches!(pair.head(), Head::ExprCondPair) {
+                    return Err(refusal.clone());
+                }
+                for atom in condition_atoms(&pair.args()[1], refusal)? {
+                    let (lhs, rhs) = (&atom.args()[0], &atom.args()[1]);
+                    if !crate::core::expr::is_expr(lhs) || !crate::core::expr::is_expr(rhs) {
+                        return Err(refusal.clone());
+                    }
+                    let zeros: Vec<Basic> = if lhs == a && rhs.free_symbols().is_empty() {
+                        vec![rhs.clone()]
+                    } else {
+                        let difference: Basic = s2(lhs, rhs)?;
+                        if polynomial_like(&difference, std::slice::from_ref(a), PolynomialKind::Polynomial)
+                            != Some(true)
+                        {
+                            return Err(refusal.clone());
+                        }
+                        zeros_in(&difference, a)?
+                    };
+                    for zero in zeros {
+                        if !points.contains(&zero) {
+                            points.push(zero);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut denominators: Vec<Basic> = Vec::new();
+    for e in &m.entries {
+        denominators.push(crate::core::expr::as_numer_denom(&normal(e)?)?.1);
+    }
+    let mut defined: Vec<Basic> = Vec::new();
+    for p in points {
+        let mut kept: bool = true;
+        for d in &denominators {
+            if number_sign(&crate::core::subs::subs(d, a, &p)?)? == Some(0) {
+                kept = false;
+                break;
+            }
+        }
+        if kept {
+            defined.push(p);
+        }
+    }
+    Ok(defined)
+}
+
+/// The zeros, in increasing order, of the discriminant of the squarefree part
+/// of the characteristic polynomial of `M^* M`, where two singular values may
+/// cross.
+fn crossings_of(m: &ExprMatrix, a: &Basic, refusal: &PolyError) -> PolyResult<Vec<Basic>> {
+    use crate::polys::polytools::{degree, discriminant_expr, factor_list};
+    // (a symbol whose name is not that of the symbol of M: the polynomial rings identify generators by name)
+    let unknown: Basic = fresh_symbol(m);
+    let characteristic: Basic = crate::matrices::linalg::charpoly(&gram(m)?, &unknown)?;
+    let polynomial: Basic = crate::core::expr::as_numer_denom(&normal(&characteristic)?)?.0;
+    if polynomial.has(&imaginary_unit()) {
+        return Err(refusal.clone());
+    }
+    let mut squarefree: Basic = int(1);
+    for (factor, _) in factor_list(&polynomial, &[unknown.clone(), a.clone()])?.1 {
+        if factor.has(&unknown) {
+            squarefree = m2(&squarefree, &factor)?;
+        }
+    }
+    let mut crossings: Vec<Basic> = Vec::new();
+    if degree(&squarefree, &unknown)? > 1 {
+        let discriminant: Basic = discriminant_expr(&expand(&squarefree)?, std::slice::from_ref(&unknown))?;
+        crossings = zeros_in(&discriminant, a)?;
+    }
+    if crossings.len() > MAX_CROSSINGS {
+        return Err(refusal.clone());
+    }
+    let order: Vec<usize> = sorted_indices(crossings.len(), &|j, k| {
+        number_sign(&s2(&crossings[j], &crossings[k])?)?.ok_or_else(|| refusal.clone())
+    })?;
+    Ok(order.into_iter().map(|k| crossings[k].clone()).collect())
+}
+
+/// A rational number in each interval between the `crossings`, off the points of
+/// the cases.
+fn interval_samples(crossings: &[Basic], points: &[Basic], refusal: &PolyError) -> PolyResult<Vec<Basic>> {
+    let ratio = |p: i64, d: i64| -> Rat { q(p) / q(d) };
+    let compare = |x: &Basic, y: &Basic| -> PolyResult<i32> { number_sign(&s2(x, y)?)?.ok_or_else(|| refusal.clone()) };
+    let mut samples: Vec<Basic> = Vec::new();
+    for k in 0..=crossings.len() {
+        let low: Option<&Basic> = k.checked_sub(1).map(|i| &crossings[i]);
+        let high: Option<&Basic> = crossings.get(k);
+        let low_value: Option<Rat> = low.map(|e| decimal_30(e, refusal)).transpose()?;
+        let high_value: Option<Rat> = high.map(|e| decimal_30(e, refusal)).transpose()?;
+        let candidates: Vec<Rat> = match (low_value, high_value) {
+            (None, None) => vec![ratio(1, 3), ratio(5, 7)],
+            (None, Some(h)) => vec![&h - q(1), &h - ratio(3, 2)],
+            (Some(l), None) => vec![&l + q(1), &l + ratio(3, 2)],
+            (Some(l), Some(h)) => [3, 4, 2, 5].iter().map(|j| &l + (&h - &l) * ratio(*j, 7)).collect(),
+        };
+        let mut chosen: Option<Basic> = None;
+        for c in candidates {
+            let sample: Basic = number(c);
+            if points.contains(&sample) {
+                continue;
+            }
+            if let Some(low) = low {
+                if compare(&sample, low)? <= 0 {
+                    continue;
+                }
+            }
+            if let Some(high) = high {
+                if compare(&sample, high)? >= 0 {
+                    continue;
+                }
+            }
+            chosen = Some(sample);
+            break;
+        }
+        samples.push(chosen.ok_or_else(|| refusal.clone())?);
+    }
+    Ok(samples)
+}
+
+/// The decomposition with the singular values in the given order.
+fn permuted(found: &Triple, order: &[usize]) -> PolyResult<Triple> {
+    let (x, d, y) = found;
+    let size: usize = order.len();
+    let columns = |matrix: &ExprMatrix| -> PolyResult<ExprMatrix> {
+        let mut entries: Vec<Basic> = Vec::new();
+        for i in 0..matrix.rows {
+            entries.extend(order.iter().map(|j| matrix.at(i, *j).clone()));
+        }
+        ExprMatrix::new(matrix.rows, size, entries)
+    };
+    let mut diagonal: Vec<Basic> = Vec::new();
+    for (i, k) in order.iter().enumerate() {
+        diagonal.extend((0..size).map(|j| if i == j { d.at(*k, *k).clone() } else { int(0) }));
+    }
+    Ok((columns(x)?, ExprMatrix::new(size, size, diagonal)?, columns(y)?))
+}
+
+/// The decomposition with the singular values in decreasing order at every real
+/// value of the symbol (see [`svd`], `ordered`) (`_ordered`).
+fn ordered_svd(m: &ExprMatrix, found: Triple) -> PolyResult<Triple> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    let refusal: PolyError = not_done(format!(
+        "the order of the singular values of {} is not decided for all the values of its symbols",
+        m.repr()
+    ));
+    let mut symbols: Vec<Basic> = Vec::new();
+    for e in &m.entries {
+        for v in e.free_symbols() {
+            if v.is_symbol() && !symbols.contains(&v) {
+                symbols.push(v);
+            }
+        }
+    }
+    let [a] = symbols.as_slice() else {
+        return Err(refusal);
+    };
+    let size: usize = found.1.rows;
+    if size < 2 {
+        return Ok(found);
+    }
+    if !m
+        .entries
+        .iter()
+        .all(|e| polynomial_like(e, std::slice::from_ref(a), PolynomialKind::Rational) == Some(true))
+    {
+        return Err(refusal);
+    }
+    let points: Vec<Basic> = points_of_the_cases(m, &found, a, &refusal)?;
+    let resolved_at = |value: Option<&Basic>| -> PolyResult<Triple> {
+        let resolved = |x: &ExprMatrix| -> PolyResult<ExprMatrix> {
+            x.applyfunc(&|e| piecewise_branch(e, &|node| branch_at(node, a, value, &refusal)))
+        };
+        Ok((resolved(&found.0)?, resolved(&found.1)?, resolved(&found.2)?))
+    };
+    let permutation = |diagonal: &ExprMatrix, value: &Basic| -> PolyResult<Vec<usize>> {
+        let values: Vec<Basic> = (0..size)
+            .map(|j| crate::core::subs::subs(diagonal.at(j, j), a, value))
+            .collect::<PolyResult<_>>()?;
+        sorted_indices(size, &|j, k| {
+            number_sign(&s2(&values[k], &values[j])?)?.ok_or_else(|| refusal.clone())
+        })
+    };
+    let crossings: Vec<Basic> = crossings_of(m, a, &refusal)?;
+    let samples: Vec<Basic> = interval_samples(&crossings, &points, &refusal)?;
+    let generic: Triple = resolved_at(None)?;
+    let orders: Vec<Vec<usize>> = samples
+        .iter()
+        .map(|sample| permutation(&generic.1, sample))
+        .collect::<PolyResult<_>>()?;
+    let at_points: Vec<Triple> = points
+        .iter()
+        .map(|value| resolved_at(Some(value)))
+        .collect::<PolyResult<_>>()?;
+    let point_orders: Vec<Vec<usize>> = points
+        .iter()
+        .zip(&at_points)
+        .map(|(value, there)| permutation(&there.1, value))
+        .collect::<PolyResult<_>>()?;
+    let identity: Vec<usize> = (0..size).collect();
+    if orders.iter().chain(&point_orders).all(|order| *order == identity) {
+        return Ok(found);
+    }
+    let mut cases: Vec<(Basic, Triple)> = Vec::new();
+    for ((value, there), order) in points.iter().zip(&at_points).zip(&point_orders) {
+        cases.push((crate::core::relational::eq(a, value)?, permuted(there, order)?));
+    }
+    // the intervals, those of the same order joined: a <= r for each crossing where the order changes
+    for (k, order) in orders.iter().enumerate() {
+        if orders.get(k + 1) == Some(order) {
+            continue;
+        }
+        let condition: Basic = match crossings.get(k) {
+            None => crate::core::logic::true_(),
+            Some(crossing) => crate::core::relational::le(a, crossing)?,
+        };
+        cases.push((condition, permuted(&generic, order)?));
+    }
+    let part = |pick: &dyn Fn(&Triple) -> ExprMatrix| -> PolyResult<ExprMatrix> {
+        let chosen: Vec<(Basic, ExprMatrix)> = cases.iter().map(|(c, t)| (c.clone(), pick(t))).collect();
+        by_cases(&chosen)
+    };
+    Ok((
+        part(&|t| t.0.clone())?,
+        part(&|t| t.1.clone())?,
+        part(&|t| t.2.clone())?,
+    ))
 }
 
 /// Whether `e` is `a + b*I` with rational numbers (`_is_gaussian`).
@@ -883,7 +1269,16 @@ fn without_denominators(m: &ExprMatrix, numbers: bool) -> PolyResult<Option<Trip
             !denominator.free_symbols().is_empty()
         }
     };
-    let parts: Vec<(Basic, Basic)> = m.entries.iter().map(fraction_parts).collect::<PolyResult<_>>()?;
+    let mut parts: Vec<(Basic, Basic)> = m.entries.iter().map(fraction_parts).collect::<PolyResult<_>>()?;
+    if numbers {
+        // a denominator p + I*q of real numbers (1 + I*pi): the numerator times p - I*q over p**2 + q**2
+        for part in &mut parts {
+            match real_denominator(&part.0, &part.1)? {
+                Some(found) => *part = found,
+                None => return Ok(None),
+            }
+        }
+    }
     let mut denominators = parts.iter().map(|(_, denominator)| denominator).filter(|d| cleared(d));
     let Some(first) = denominators.next() else {
         return Ok(None);
@@ -945,6 +1340,32 @@ fn without_denominators(m: &ExprMatrix, numbers: bool) -> PolyResult<Option<Trip
     };
     let inverse: Basic = d2(&int(1), &size)?;
     Ok(Some((u, s.applyfunc(&|e| scaled(e, &inverse))?, v)))
+}
+
+/// `numerator/denominator` with a real denominator: for a denominator `p + I*q`
+/// of numbers with `p` and `q` known to be real, `numerator*(p - I*q)` over
+/// `p**2 + q**2`; unchanged without `I`; `None` when the parts are not known to
+/// be real (`_real_denominator`).
+fn real_denominator(numerator: &Basic, denominator: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    use crate::core::add::add;
+    use crate::core::assumptions::Predicate;
+    use crate::core::mul::{mul, neg};
+    let unit: Basic = imaginary_unit();
+    if !denominator.has(&unit) {
+        return Ok(Some((numerator.clone(), denominator.clone())));
+    }
+    let (imaginary, real): (Vec<Basic>, Vec<Basic>) = crate::core::expr::terms_of(&expand(denominator)?)
+        .into_iter()
+        .partition(|term| term.has(&unit));
+    let p: Basic = add(&real)?;
+    let q: Basic = expand(&mul(&[neg(&unit)?, add(&imaginary)?])?)?;
+    let is_real = |e: &Basic| -> bool { crate::core::expr::is(e, Predicate::real) == Some(true) };
+    if !p.free_symbols().is_empty() || !q.free_symbols().is_empty() || q.has(&unit) || !is_real(&p) || !is_real(&q) {
+        return Ok(None);
+    }
+    let conjugate: Basic = s2(&p, &m2(&unit, &q)?)?;
+    let squares: Basic = a2(&m2(&p, &p)?, &m2(&q, &q)?)?;
+    Ok(Some((expand(&m2(numerator, &conjugate)?)?, expand(&squares)?)))
 }
 
 /// Collects the largest subexpressions of an expanded entry which are not
@@ -3630,9 +4051,31 @@ mod tests {
     }
 
     #[test]
+    fn ordered_singular_values() {
+        // without `ordered` they are sqrt(a**2), 2 at every a
+        let (_, s, _) = svd(&matrix(2, 2, &["a", "0", "0", "2"]), true).unwrap();
+        assert_eq!(
+            s.at(0, 0).to_string(),
+            "Piecewise((2, Eq(a, 0)), (sqrt(a**2), a <= -2), (2, a <= 2), (sqrt(a**2), True))"
+        );
+        // the order is not decided with two symbols
+        assert!(matches!(
+            svd(&matrix(2, 2, &["a", "0", "0", "b"]), true),
+            Err(PolyError::NotImplemented(_))
+        ));
+    }
+
+    #[test]
+    fn insertion_is_stable() {
+        let values: [i32; 5] = [2, 1, 2, 0, 1];
+        let order: Vec<usize> = sorted_indices(5, &|j, k| Ok((values[j] - values[k]).signum())).unwrap();
+        assert_eq!(order, vec![3, 1, 4, 0, 2]);
+    }
+
+    #[test]
     fn generic_rank_three_with_a_symbol() {
         // the doctest of svd: the cases at t = 0
-        let (u, s, _) = svd(&matrix(3, 3, &["1", "t", "0", "0", "1", "0", "0", "0", "t"])).unwrap();
+        let (u, s, _) = svd(&matrix(3, 3, &["1", "t", "0", "0", "1", "0", "0", "0", "t"]), false).unwrap();
         assert_eq!(
             s.at(0, 0).to_string(),
             "Piecewise((1, Eq(t, 0)), (sqrt(t**2/2 + sqrt(t**2*(t**2 + 4))/2 + 1), True))"
@@ -3643,7 +4086,7 @@ mod tests {
 
     #[test]
     fn square_roots_of_rationals_over_their_field() {
-        let (u, s, v) = svd(&matrix(2, 2, &["sqrt(2)", "2", "1", "sqrt(2)"])).unwrap();
+        let (u, s, v) = svd(&matrix(2, 2, &["sqrt(2)", "2", "1", "sqrt(2)"]), false).unwrap();
         assert_eq!(u.repr(), "ExprMatrix([[sqrt(6)/3], [sqrt(3)/3]])");
         assert_eq!(s.repr(), "ExprMatrix([[3]])");
         assert_eq!(v.repr(), "ExprMatrix([[sqrt(3)/3], [sqrt(6)/3]])");
@@ -3653,7 +4096,7 @@ mod tests {
     fn cases_on_a_curve_which_is_not_a_graph() {
         // svd raised NotImplementedError: the rank is 1 on the circle a**2 + b**2 = 1, which is not the graph of
         // a polynomial (the doctest of svd)
-        let (_, s, _) = svd(&matrix(2, 2, &["a", "b - 1", "b + 1", "-a"])).unwrap();
+        let (_, s, _) = svd(&matrix(2, 2, &["a", "b - 1", "b + 1", "-a"]), false).unwrap();
         assert_eq!(s.at(1, 1).args()[1].to_string(), "(0, Eq(a**2 + b**2, 1))");
     }
 
@@ -3661,7 +4104,7 @@ mod tests {
     fn cases_with_symbols_and_the_imaginary_unit() {
         // svd of a matrix with symbols and I raised NotImplementedError: the Hermitian matrix M^* M over the
         // rational functions of the symbols and I; the singular values at a = 0 are sqrt(2) and 0
-        let (_, s, _) = svd(&matrix(2, 2, &["a", "I", "0", "1"])).unwrap();
+        let (_, s, _) = svd(&matrix(2, 2, &["a", "I", "0", "1"]), false).unwrap();
         let a: Basic = crate::core::symbol::Symbol::new("a", &[]).0;
         let at_zero: ExprMatrix = s.subs(&[(a, int(0))]).unwrap();
         assert_eq!(at_zero.repr(), "ExprMatrix([[sqrt(2), 0], [0, 0]])");
@@ -3673,11 +4116,11 @@ mod tests {
         let x: Basic = crate::core::symbol::Symbol::new("x", &[(crate::core::assumptions::Predicate::real, true)]).0;
         let sine: Basic = crate::functions::elementary::trigonometric::sin(&x).unwrap();
         let m: ExprMatrix = ExprMatrix::new(2, 2, vec![sine, int(1), int(0), int(1)]).unwrap();
-        let (u, s, v) = svd(&m).unwrap();
+        let (u, s, v) = svd(&m, false).unwrap();
         let shown: String = format!("{} {} {}", u.repr(), s.repr(), v.repr());
         assert!(shown.contains("Eq(sin(x), 0)"), "{}", shown);
         // an expression which is not known to be real is refused
-        match svd(&matrix(2, 2, &["sqrt(x)", "x", "0", "1"])) {
+        match svd(&matrix(2, 2, &["sqrt(x)", "x", "0", "1"]), false) {
             Err(PolyError::NotImplemented(_)) => {}
             other => panic!("{:?}", other.map(|_| ())),
         }
@@ -3696,7 +4139,7 @@ mod tests {
                 "may change where",
             ),
         ] {
-            match svd(&matrix(3, 3, &entries)) {
+            match svd(&matrix(3, 3, &entries), false) {
                 Err(PolyError::NotImplemented(message)) => assert!(message.contains(expected), "{}", message),
                 other => panic!("{:?}", other.map(|_| ())),
             }

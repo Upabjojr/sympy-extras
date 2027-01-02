@@ -304,9 +304,7 @@ def test_repeated_eigenvalues_which_are_not_rational_have_their_cases() -> None:
     assert found == _text(parametric_cases(m, 'is_diagonalizable')) == [('Eq(b, 0)', 'True'), ('Ne(b, 0)', 'False')]
 
 
-def test_gaussian_entries_are_refused_by_the_cases() -> None:
-    # the CoercionFailed of the factorisation of the characteristic polynomial escaped
+def test_cases_of_gaussian_entries() -> None:
+    # the CoercionFailed of the factorisation of the characteristic polynomial escaped; refused until batch 40
     m = ExprMatrix.from_rows([[I*a, 1], [0, 1]])
-    for f in (lambda: _parametric_cases(m, 'jordan_form'), lambda: parametric_cases(m, 'jordan_form')):
-        with pytest.raises(NotImplementedError):
-            f()
+    assert _text(_parametric_cases(m, 'jordan_form')) == _text(parametric_cases(m, 'jordan_form'))

@@ -2338,6 +2338,78 @@ pub fn real_odd_roots(p: &Basic) -> R {
     })
 }
 
+/// Whether `e` is built from `x` by sums, products, powers with nonnegative
+/// integer exponents, `exp`, `sin`, `cos`, `sinh` and `cosh` (an entire
+/// function of `x`) (`_entire_in`).
+pub fn entire_in(e: &Basic, x: &Basic) -> bool {
+    if e == x || !e.has(x) {
+        return true;
+    }
+    let all = |args: &[Basic]| args.iter().all(|t| crate::core::expr::is_expr(t) && entire_in(t, x));
+    match e.head() {
+        Head::Add | Head::Mul => all(e.args()),
+        Head::Pow => {
+            let exponent: &Basic = &e.args()[1];
+            crate::core::expr::is_integer_class(exponent)
+                && is(exponent, Predicate::nonnegative) == Some(true)
+                && entire_in(&e.args()[0], x)
+        }
+        Head::Function(Function::Exp | Function::Sin | Function::Cos | Function::Sinh | Function::Cosh) => {
+            all(e.args())
+        }
+        _ => false,
+    }
+}
+
+/// Whether `f`, written `N/D` in lowest terms with `D` a polynomial in `x`
+/// and `N` an entire function ([`entire_in`]), has a point of `inside` at which
+/// `D` is zero and `N` is not identically zero as an expression of the
+/// parameters: a pole at which `|f|` is of the order of `1/|x - s|` or more,
+/// which no integral over a range around it survives but at the zeros of
+/// `N(s)`, a set of lower dimension (`x*sin(a*x)/(x**2 - b**2)` at `x = b`,
+/// where `N` is `b*sin(a*b)`). With `simple`, a simple pole only (`D'(s)` not
+/// identically zero), whose sides diverge with opposite signs: the integral has
+/// no signed infinite value either. `false` when this is not decided
+/// (`_pole_of_an_entire_quotient`).
+pub fn pole_of_an_entire_quotient(f: &Basic, x: &Basic, inside: &[Basic], simple: bool) -> PolyResult<bool> {
+    use crate::core::expr::{as_numer_denom, polynomial_like, PolynomialKind};
+    let cancel = |e: &Basic| -> R { crate::polys::polytools::cancel(e, &[]) };
+    if inside.is_empty() {
+        return Ok(false);
+    }
+    let (numerator, denominator) = match cancel(f).and_then(|quotient| as_numer_denom(&quotient)) {
+        Ok(found) => found,
+        Err(e) if caught(&e, true) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if !denominator.has(x)
+        || polynomial_like(&denominator, std::slice::from_ref(x), PolynomialKind::Polynomial) != Some(true)
+        || !entire_in(&numerator, x)
+    {
+        return Ok(false);
+    }
+    let vanishes = |e: &Basic, s: &Basic| -> PolyResult<bool> { Ok(cancel(&subs(e, x, s)?)? == Basic::zero()) };
+    let pole = |s: &Basic| -> PolyResult<bool> {
+        if !vanishes(&denominator, s)? || vanishes(&numerator, s)? {
+            return Ok(false);
+        }
+        let slope: Basic = crate::core::function::diff(&denominator, &[(x.clone(), 1)])?;
+        Ok(!(simple && vanishes(&slope, s)?))
+    };
+    for s in inside {
+        if s.has(x) || is(s, Predicate::finite) == Some(false) {
+            continue;
+        }
+        match pole(s) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(e) if caught(&e, true) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
+}
+
 /// The positions of the point `s` against the endpoints of `(a, b)`
 /// (`_positions`).
 pub fn positions(s: &Basic, a: &Basic, b: &Basic, singular: bool) -> PolyResult<Vec<(Basic, i32)>> {
@@ -4389,6 +4461,14 @@ impl Integrator {
         if points.is_empty() {
             return Ok((false, None));
         }
+        if !(self.principal_value || self.finite_part || self.regularize)
+            && pole_of_an_entire_quotient(f, x, &points, true)?
+        {
+            // a simple pole of entire/polynomial inside the range, where the numerator is not zero: no value, finite or
+            // infinite, but at the zeros of that value (x*sin(a*x)/(x**2 - b**2) over (0, oo) for positive a and b
+            // spent 120 s on the pieces)
+            return Ok((true, None));
+        }
         Ok((true, self.split_at(f, x, a, b, &points, depth, false, &[], false)?))
     }
 
@@ -4437,6 +4517,15 @@ impl Integrator {
                 .filter(|(_, (_, position))| *position != 0)
                 .map(|((p, _), _)| p.clone())
                 .collect();
+            if !(self.principal_value || self.finite_part || self.regularize)
+                && pole_of_an_entire_quotient(f, x, &inside, false)?
+            {
+                // a pole of entire/polynomial inside, where the numerator is not zero: divergent in the whole case but
+                // for the zeros of that value (x*sin(a*x)/(x**2 - b**2) over (0, oo) with real a, b came back
+                // unevaluated after 95-190 s, the antiderivative and the methods of each case spent on a divergent
+                // integral)
+                continue;
+            }
             cases.push((condition, inside, combination.iter().any(|(_, p)| *p < 0)));
         }
         if cases.is_empty() {

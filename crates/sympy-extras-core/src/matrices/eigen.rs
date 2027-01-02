@@ -22,6 +22,10 @@
 //! 93 (1971), 252-268), unless an argument differs from a rational multiple
 //! of another by a constant (`sin(t)`, `sin(t + 1)`): refused, as other
 //! kernels (`EulerGamma`, `sqrt(a**2 + 1)`), with `NotImplementedError`.
+//!
+//! A matrix whose only irrational numbers are made of one real algebraic number
+//! `alpha`, a `CRootOf` or the cosine or sine of a rational multiple of `pi`, is
+//! treated over the number field `QQ(alpha)` ([`number_field`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,6 +40,7 @@ use crate::matrices::linalg::{
     is_root, kernels as kernels_of, normal, square, ComplexLift, Ground, IntegerLift, Lift, PolynomialLift, Radical,
 };
 use crate::numbers::{numer, Int, Rat};
+use crate::polys::domains::algebraicfield::{AlgebraicElement, AlgebraicField};
 use crate::polys::domains::domain::Domain;
 use crate::polys::domains::integerring::IntegerRing;
 use crate::polys::domains::multiquadratic::MultiquadraticField;
@@ -535,8 +540,8 @@ pub struct Eigenspace {
     pub multiplicity: usize,
     pub basis: Vec<ExprMatrix>,
     /// the roots found on the field of the computation, written back
-    /// (functions of a half angle) (`_roots`)
-    pub(crate) roots: Option<Arc<RootsBack>>,
+    /// (functions of a half angle), or over a number field (`_roots`)
+    pub(crate) roots: Option<Arc<FactorRoots>>,
 }
 
 impl Eigenspace {
@@ -587,7 +592,7 @@ pub struct JordanChains {
     pub symbol: Basic,
     pub multiplicity: usize,
     pub chains: Vec<Vec<ExprMatrix>>,
-    pub(crate) roots: Option<Arc<RootsBack>>,
+    pub(crate) roots: Option<Arc<FactorRoots>>,
 }
 
 impl JordanChains {
@@ -748,25 +753,174 @@ impl Field for GaussianEntries {
                 .expect("the imaginary unit has the index 2"),
         })
     }
-    /// The determinant of the multiplication by `a` on the basis of the
-    /// products of the roots, over the rational functions of the symbols.
     fn rational_norm(&self, a: &Radical) -> R {
-        let f: &MultiquadraticField<Ground> = &self.lift.field;
-        let ground: &Ground = &f.ground;
-        let mut columns: Vec<Radical> = Vec::new();
-        for key in 0..f.dimension {
-            columns.push(f.mul(a, &Radical::from([(key, ground.one())])));
+        radical_norm(&self.lift, a)
+    }
+}
+
+/// The norm of an element of `K(i, sqrt(p), ...)` down to `K`: the determinant
+/// of the multiplication by `a` on the basis of the products of the roots, over
+/// the rational functions of the symbols (`_GaussianField.rational_norm`).
+pub(crate) fn radical_norm(lift: &ComplexLift, a: &Radical) -> R {
+    let f: &MultiquadraticField<Ground> = &lift.field;
+    let ground: &Ground = &f.ground;
+    let mut columns: Vec<Radical> = Vec::new();
+    for key in 0..f.dimension {
+        columns.push(f.mul(a, &Radical::from([(key, ground.one())])));
+    }
+    let rows = (0..f.dimension)
+        .map(|row| {
+            columns
+                .iter()
+                .map(|column| column.get(&row).cloned().unwrap_or_else(|| ground.zero()))
+                .collect()
+        })
+        .collect();
+    let norm = DomainMatrix::new(rows, ground.clone(), Some(f.dimension as usize))?.det()?;
+    lift.lift.ratio(&norm.numer, &norm.denom)
+}
+
+/// `QQ(alpha)` for a real algebraic number `alpha` written as a `CRootOf` or by
+/// a cosine (the entries of a matrix at a point of the cases of
+/// [`parametric_cases`](super::parametric::parametric_cases), `a` a root of
+/// `a**3 - a - 1`): exact arithmetic modulo its minimal polynomial, so that
+/// `alpha**3 - 1` is `alpha`. A real field: the conjugate is the identity
+/// (`_NumberField`).
+#[derive(Debug, Clone)]
+pub(crate) struct NumberField {
+    field: AlgebraicField,
+}
+
+impl Field for NumberField {
+    type D = AlgebraicField;
+    fn domain(&self) -> &AlgebraicField {
+        &self.field
+    }
+    fn element(&self, e: &Basic) -> PolyResult<AlgebraicElement> {
+        self.field.from_expr(e)
+    }
+    fn expr(&self, a: &AlgebraicElement) -> R {
+        self.field.to_expr(a)
+    }
+    fn rational_norm(&self, a: &AlgebraicElement) -> R {
+        Ok(Basic::from_rational(self.field.norm(a)))
+    }
+}
+
+/// The field `QQ(alpha)` of the entries of `m` when their only kernel is a real
+/// algebraic number `alpha` written as a `CRootOf` or as the cosine or sine of
+/// a rational multiple of `pi` (the real roots of a polynomial in one
+/// parameter, [`special_points`](crate::special_values::special_points));
+/// `None` otherwise (`_number_field`).
+pub(crate) fn number_field(m: &ExprMatrix) -> PolyResult<Option<NumberField>> {
+    let kernels: Vec<Basic> = kernels_of(&[m]);
+    let [alpha] = kernels.as_slice() else {
+        return Ok(None);
+    };
+    let written: bool = matches!(
+        alpha.head(),
+        Head::ComplexRootOf(_) | Head::Function(Function::Cos | Function::Sin)
+    );
+    if !written
+        || !alpha.free_symbols().is_empty()
+        || crate::core::expr::is(alpha, crate::core::assumptions::Predicate::real) != Some(true)
+    {
+        return Ok(None);
+    }
+    let polynomial: Vec<Int> = match crate::polys::numberfields::minpoly::minimal_polynomial_coeffs(alpha) {
+        Ok(found) => found,
+        Err(PolyError::NotImplemented(m)) if m.starts_with(crate::error::NOT_PORTED_PREFIX) => {
+            return Err(PolyError::NotImplemented(m))
         }
-        let rows = (0..f.dimension)
-            .map(|row| {
-                columns
-                    .iter()
-                    .map(|column| column.get(&row).cloned().unwrap_or_else(|| ground.zero()))
-                    .collect()
-            })
-            .collect();
-        let norm = DomainMatrix::new(rows, ground.clone(), Some(f.dimension as usize))?.det()?;
-        self.lift.lift.ratio(&norm.numer, &norm.denom)
+        Err(
+            PolyError::NotImplemented(_)
+            | PolyError::Value(_)
+            | PolyError::Type(_)
+            | PolyError::Arithmetic(_)
+            | PolyError::ZeroDivision(_)
+            | PolyError::Polys(..),
+        ) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let lead: Rat = Rat::from(polynomial[0].clone());
+    let monic: Vec<Rat> = polynomial.into_iter().map(|c| Rat::from(c) / &lead).collect();
+    Ok(Some(NumberField {
+        field: AlgebraicField::new(monic, alpha.clone())?,
+    }))
+}
+
+/// The irreducible factors over `QQ(alpha)` of the characteristic polynomial
+/// of `m` (Trager's algorithm), monic, with their multiplicities
+/// (`_number_field_factors`).
+fn number_field_factors(field: &NumberField, m: &ExprMatrix, unknown: &Basic) -> PolyResult<Vec<(Basic, usize)>> {
+    let k: &AlgebraicField = &field.field;
+    let cs: Vec<AlgebraicElement> = coefficients(&charpoly(m, unknown)?, unknown)?
+        .iter()
+        .map(|c| field.element(c))
+        .collect::<PolyResult<_>>()?;
+    let (_, factors) = k.factor_dense(&cs)?;
+    let mut found: Vec<(Basic, usize)> = Vec::new();
+    for (f, multiplicity) in &factors {
+        let lead: AlgebraicElement = k.invert(&f[0])?;
+        let mut terms: Vec<Basic> = Vec::new();
+        for (i, c) in f.iter().enumerate() {
+            let power: Basic = pw(unknown, &int((f.len() - 1 - i) as i64))?;
+            terms.push(m2(&field.expr(&k.mul(c, &lead))?, &power)?);
+        }
+        found.push((crate::core::add::add(&terms)?, *multiplicity));
+    }
+    Ok(found)
+}
+
+/// The roots of an irreducible factor over `QQ(alpha)`: computed in the field
+/// for the degree 1, by the formula of the quadratic equation for the degree 2
+/// (both signs of the square root: the two roots whichever branch is taken);
+/// `None` beyond (`_number_field_roots`, whose closure is this value).
+#[derive(Debug, Clone)]
+pub(crate) struct NumberFieldRoots {
+    field: NumberField,
+    factor: Basic,
+    x: Basic,
+}
+
+impl NumberFieldRoots {
+    fn roots(&self) -> PolyResult<Option<Vec<Basic>>> {
+        let (field, k): (&NumberField, &AlgebraicField) = (&self.field, &self.field.field);
+        let cs: Vec<AlgebraicElement> = coefficients(&self.factor, &self.x)?
+            .iter()
+            .map(|c| field.element(c))
+            .collect::<PolyResult<_>>()?;
+        match cs.as_slice() {
+            [a, b] => Ok(Some(vec![field.expr(&k.neg(&k.mul(b, &k.invert(a)?)))?])),
+            [a, b, c] => {
+                let discriminant: AlgebraicElement = k.sub(&k.mul(b, b), &k.mul(&k.from_int(4), &k.mul(a, c)));
+                let root: Basic = sqrt(&field.expr(&discriminant)?)?;
+                let denominator: Basic = field.expr(&k.mul(&k.from_int(2), a))?;
+                let opposite: Basic = field.expr(&k.neg(b))?;
+                Ok(Some(sorted_by_key(vec![
+                    d2(&s2(&opposite, &root)?, &denominator)?,
+                    d2(&a2(&opposite, &root)?, &denominator)?,
+                ])))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+/// The roots of a factor given with an [`Eigenspace`] or [`JordanChains`]: those
+/// found on another field, written back, or those over a number field.
+#[derive(Debug, Clone)]
+pub(crate) enum FactorRoots {
+    Back(RootsBack),
+    NumberField(NumberFieldRoots),
+}
+
+impl FactorRoots {
+    fn roots(&self) -> PolyResult<Option<Vec<Basic>>> {
+        match self {
+            FactorRoots::Back(found) => found.roots(),
+            FactorRoots::NumberField(found) => found.roots(),
+        }
     }
 }
 
@@ -1181,7 +1335,7 @@ pub fn repeated_eigenvalue_parts(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
     if m.rows != m.cols || m.rows == 0 {
         return Ok(Vec::new());
     }
-    if let Some(transform) = transform(m)? {
+    if let Some(transform) = transform(m, true)? {
         // (the parts in the new symbols are written back when these stand for constants)
         if !transform.constants_only {
             return Ok(Vec::new());
@@ -1215,17 +1369,24 @@ pub fn repeated_eigenvalue_parts(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
 /// the given matrix, and the map back (see [`transform`]) (`_Transform`).
 #[derive(Debug, Clone)]
 pub(crate) struct Transform {
-    matrix: ExprMatrix,
+    pub(crate) matrix: ExprMatrix,
     /// the new symbols and what they stand for (applied after the angles)
     rule: Vec<(Basic, Basic)>,
     /// `(u, h)` for `u = tan(h/2)`
     angles: Vec<(Basic, Basic)>,
     /// the new symbols stand for `pi`, `E` and undefined functions only
     constants_only: bool,
+    /// the field of the rational functions of the new symbols is that of the
+    /// kernels of the entries, not an extension of it (`cos(t)` and `cos(2*t)`
+    /// alone generate a field over which `u = tan(t/2)` is of degree 2; the even
+    /// powers of a cosine written with the sine drop the cosine): the
+    /// factorisations over it are those over the field of the kernels
+    /// ([`elementary_divisors`](super::normalforms::elementary_divisors))
+    pub(crate) isomorphic: bool,
 }
 
 impl Transform {
-    fn back(&self, e: &Basic) -> R {
+    pub(crate) fn back(&self, e: &Basic) -> R {
         let mut e: Basic = e.clone();
         for (u, angle) in &self.angles {
             e = from_half_angle(&e, u, angle)?;
@@ -1250,11 +1411,11 @@ pub(crate) struct RootsBack {
     transform: Arc<Transform>,
     factor: Basic,
     x: Basic,
-    inner: Option<Arc<RootsBack>>,
+    inner: Option<Arc<FactorRoots>>,
 }
 
 impl RootsBack {
-    fn new(transform: &Arc<Transform>, factor: &Basic, x: &Basic, inner: &Option<Arc<RootsBack>>) -> RootsBack {
+    fn new(transform: &Arc<Transform>, factor: &Basic, x: &Basic, inner: &Option<Arc<FactorRoots>>) -> RootsBack {
         RootsBack {
             transform: transform.clone(),
             factor: factor.clone(),
@@ -1667,7 +1828,9 @@ fn is_undefined(k: &Basic) -> bool {
 ///   tan(h/2)`, written back with `cos(h)` and `sin(h)` (a single function of
 ///   a family is a new symbol; the even powers of the cosine beside the sine of
 ///   the same argument are written with the sine first, `diag(sin(x)**2, 1 -
-///   cos(x)**2)`, sympy/sympy#30900 M3-1, M3-2);
+///   cos(x)**2)`, sympy/sympy#30900 M3-1, M3-2; not with `rewrite_even`
+///   (Python's `even_powers`) false, as this may drop a function and make the
+///   field smaller);
 /// * exponentials and hyperbolic functions of the integer multiples of an
 ///   argument `h`: rational functions of `w = exp(h)`;
 /// * one logarithm of a rational function.
@@ -1678,7 +1841,7 @@ fn is_undefined(k: &Basic) -> bool {
 /// the rationals modulo the constants, which is checked; `sin(t)` and `sin(t +
 /// 1)` are refused). `None` when there is no such kernel or one is refused
 /// (`_transform`).
-pub(crate) fn transform(m: &ExprMatrix) -> PolyResult<Option<Transform>> {
+pub(crate) fn transform(m: &ExprMatrix, rewrite_even: bool) -> PolyResult<Option<Transform>> {
     let found: Vec<Basic> = function_kernels(m);
     if found.is_empty() {
         return Ok(None);
@@ -1699,7 +1862,7 @@ pub(crate) fn transform(m: &ExprMatrix) -> PolyResult<Option<Transform>> {
     }
     // the even powers of the cosine beside the sine of the same argument (the cosine first: sin(x)**2, not
     // 1 - cos(x)**2), when this removes one of them
-    for sine in found.iter().filter(|k| k.is_function(Function::Sin)) {
+    for sine in found.iter().filter(|k| rewrite_even && k.is_function(Function::Sin)) {
         let Some(cosine) = found
             .iter()
             .find(|k| k.is_function(Function::Cos) && k.args() == sine.args())
@@ -1709,7 +1872,11 @@ pub(crate) fn transform(m: &ExprMatrix) -> PolyResult<Option<Transform>> {
         for (removed, kept) in [(cosine, sine), (sine, cosine)] {
             let candidate: ExprMatrix = even_powers(m, removed, kept)?;
             if !kernels_of(&[&candidate]).contains(removed) {
-                return transform(&candidate);
+                // (the field of the rewritten entries lacks the function removed)
+                return Ok(transform(&candidate, true)?.map(|inner| Transform {
+                    isomorphic: false,
+                    ..inner
+                }));
             }
         }
     }
@@ -1820,6 +1987,7 @@ fn transform_found(m: &ExprMatrix, found: &[Basic], fresh: &mut FreshNames) -> P
         }
         rule.push((t, pw(base, &d2(&int(1), &index)?)?));
     }
+    let mut isomorphic: bool = true;
     let families = trigonometric
         .iter()
         .map(|f| (f, true))
@@ -1847,7 +2015,8 @@ fn transform_found(m: &ExprMatrix, found: &[Basic], fresh: &mut FreshNames) -> P
                 _ => return Ok(None),
             }
         }
-        if circular {
+        let kernels: Vec<Basic> = family.members.iter().map(|(k, _)| k.clone()).collect();
+        let parameter: Basic = if circular {
             let u: Basic = fresh.symbol(&format!("_u{}", angles.len()));
             angles.push((u.clone(), h));
             for (k, n) in multiples {
@@ -1861,6 +2030,7 @@ fn transform_found(m: &ExprMatrix, found: &[Basic], fresh: &mut FreshNames) -> P
                 };
                 forth.insert(k.clone(), value);
             }
+            u
         } else {
             let w: Basic = fresh.symbol(&format!("_w{}", rule.len()));
             rule.push((w.clone(), crate::functions::elementary::exponential::exp(&h)?));
@@ -1877,6 +2047,17 @@ fn transform_found(m: &ExprMatrix, found: &[Basic], fresh: &mut FreshNames) -> P
                 };
                 forth.insert(k.clone(), value);
             }
+            w
+        };
+        if isomorphic {
+            // (each kernel once: a family may hold one several times)
+            let mut values: Vec<Basic> = Vec::new();
+            for (i, k) in kernels.iter().enumerate() {
+                if !kernels[..i].contains(k) {
+                    values.push(forth[k].clone());
+                }
+            }
+            isomorphic = generates_parameter(&values, &parameter)?;
         }
     }
     let mut replaced: ExprMatrix = m.xreplace(&forth);
@@ -1898,7 +2079,36 @@ fn transform_found(m: &ExprMatrix, found: &[Basic], fresh: &mut FreshNames) -> P
         rule,
         angles,
         constants_only,
+        isomorphic,
     }))
+}
+
+/// Whether the rational functions `values` of `parameter` generate it (the
+/// field they generate over the rational numbers is that of the rational
+/// functions of `parameter`): the degree of `QQ(parameter)` over `QQ(f_1, ...,
+/// f_k)` is the degree in `y` of the greatest common divisor of the numerators
+/// of `f_i(y) - f_i(parameter)`, the minimal polynomial of `parameter` over that
+/// field (up to a factor free of `y`). `sin(h)` and `cos(h)` generate `u =
+/// tan(h/2)`, `cos(h)` and `cos(2*h)` do not (degree 2); `exp(2*h)` and
+/// `exp(3*h)` generate `w = exp(h)`, `cosh(h)` alone does not
+/// (`_generates_parameter`).
+fn generates_parameter(values: &[Basic], parameter: &Basic) -> PolyResult<bool> {
+    use crate::polys::polytools::{degree, gcd_expr};
+    let y: Basic = crate::core::symbol::Dummy::new("y", &[]).0;
+    let gens: [Basic; 2] = [y.clone(), parameter.clone()];
+    let mut common: Option<Basic> = None;
+    for value in values {
+        let difference: Basic = normal(&s2(&crate::core::subs::subs(value, parameter, &y)?, value)?)?;
+        let (numerator, _) = crate::core::expr::as_numer_denom(&difference)?;
+        common = Some(match common {
+            None => numerator,
+            Some(known) => gcd_expr(&known, &numerator, &gens)?,
+        });
+    }
+    match common {
+        None => Ok(false),
+        Some(common) => Ok(degree(&common, &y)? == 1),
+    }
 }
 
 /// The eigenspaces, one per irreducible factor of the characteristic
@@ -1907,7 +2117,7 @@ pub fn eigenspaces(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<Eigenspace>> {
     if float_precision(&[m]).is_some() {
         return eigenspaces(&exact_matrix(m), x);
     }
-    if let Some(transform) = transform(m)? {
+    if let Some(transform) = transform(m, true)? {
         let transform: Arc<Transform> = Arc::new(transform);
         let mut spaces: Vec<Eigenspace> = Vec::new();
         for s in eigenspaces(&transform.matrix, x)? {
@@ -1919,13 +2129,25 @@ pub fn eigenspaces(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<Eigenspace>> {
                     .iter()
                     .map(|v| transform.back_matrix(v))
                     .collect::<PolyResult<_>>()?,
-                roots: Some(Arc::new(roots)),
+                roots: Some(Arc::new(FactorRoots::Back(roots))),
                 ..s
             });
         }
         return Ok(spaces);
     }
     let unknown: Basic = fresh_symbol(m);
+    if let Some(numbers) = number_field(m)? {
+        let factors: Vec<(Basic, usize)> = number_field_factors(&numbers, m, &unknown)?;
+        let mut spaces: Vec<Eigenspace> = eigenspaces_with(&numbers, m, &factors, &unknown, x)?;
+        for s in &mut spaces {
+            s.roots = Some(Arc::new(FactorRoots::NumberField(NumberFieldRoots {
+                field: numbers.clone(),
+                factor: s.factor.clone(),
+                x: x.clone(),
+            })));
+        }
+        return Ok(spaces);
+    }
     let (kernels, factors) = characteristic_factors_of_roots(m, &unknown, true)?;
     if let Some(g) = complex_lift(&kernels)? {
         return eigenspaces_with(&GaussianEntries::new(g), m, &factors, &unknown, x);
@@ -1947,7 +2169,7 @@ pub fn jordan_chains(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<JordanChains>>
     if float_precision(&[m]).is_some() {
         return jordan_chains(&exact_matrix(m), x);
     }
-    if let Some(transform) = transform(m)? {
+    if let Some(transform) = transform(m, true)? {
         let transform: Arc<Transform> = Arc::new(transform);
         let mut groups: Vec<JordanChains> = Vec::new();
         for s in jordan_chains(&transform.matrix, x)? {
@@ -1964,13 +2186,25 @@ pub fn jordan_chains(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<JordanChains>>
             groups.push(JordanChains {
                 factor: transform.back(&s.factor)?,
                 chains,
-                roots: Some(Arc::new(roots)),
+                roots: Some(Arc::new(FactorRoots::Back(roots))),
                 ..s
             });
         }
         return Ok(groups);
     }
     let unknown: Basic = fresh_symbol(m);
+    if let Some(numbers) = number_field(m)? {
+        let factors: Vec<(Basic, usize)> = number_field_factors(&numbers, m, &unknown)?;
+        let mut groups: Vec<JordanChains> = jordan_chains_with(&numbers, m, &factors, &unknown, x)?;
+        for s in &mut groups {
+            s.roots = Some(Arc::new(FactorRoots::NumberField(NumberFieldRoots {
+                field: numbers.clone(),
+                factor: s.factor.clone(),
+                x: x.clone(),
+            })));
+        }
+        return Ok(groups);
+    }
     let (kernels, factors) = characteristic_factors_of_roots(m, &unknown, true)?;
     if let Some(g) = complex_lift(&kernels)? {
         return jordan_chains_with(&GaussianEntries::new(g), m, &factors, &unknown, x);

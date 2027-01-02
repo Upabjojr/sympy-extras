@@ -34,14 +34,22 @@
 //! One transcendental number or function in the coefficients (`pi`, `E`,
 //! `log(2)`, `exp(a)` with its powers `exp(2*a)`) is, with `full`, a parameter
 //! of its own (it is transcendental over the rational functions of the
-//! others). The decomposition is generic in the parameters; [`apart_cases`]
-//! gives the isolated values where it is undefined cases of their own.
+//! others). So are several of them, when they are algebraically independent by
+//! Schanuel's conjecture (`settings.assume_schanuel`, on by default): `pi`, `E`
+//! and one logarithm of a number, and one exponential of the parameters (two
+//! logarithms of numbers are refused). Radicals of a parameter (`sqrt(a)`,
+//! `a**(1/3)`, `a**(3/2)`) are powers of a new parameter `t` with `t**n = a`, `n`
+//! the least common multiple of their indices, written back with the principal
+//! root `a**(1/n)`: the decomposition is an identity in `t`, so it holds at
+//! every value of `a` where it is defined.
 //!
-//! Not ported yet (in the Python either): with `full`, coefficients with
-//! algebraic functions of the parameters (`sqrt(a)`) or with two
-//! transcendental numbers or functions (`pi` and `E`, whose algebraic
-//! independence is not known), the full decomposition in several variables or
-//! in a variable which is no symbol; noncommutative factors.
+//! The decomposition is generic in the parameters; [`apart_cases`] gives the
+//! isolated values where it is undefined cases of their own.
+//!
+//! Not ported yet (in the Python either): with `full`, two logarithms of
+//! numbers, a radical of a parameter inside another function
+//! (`exp(sqrt(a))`), the full decomposition in several variables or in a
+//! variable which is no symbol; noncommutative factors.
 
 // PORTED FROM SYMPY: sympy/polys/partfrac.py (apart, apart_undetermined_coeffs,
 // apart_full_decomposition, apart_list_full_decomposition,
@@ -1325,11 +1333,12 @@ fn tower_terms(
 
 /// The full decomposition of `numer/denom` whose coefficients have parameters
 /// or algebraic numbers: over `QQ(a, b, ...)`, the number field of the
-/// algebraic numbers, or both together. One transcendental number or function
-/// of the parameters ([`is_transcendental`]: `pi`, `exp(a)`) is a parameter of
-/// its own (not with `transcendental` false, for the decomposition with the
-/// new parameter). `NotImplemented` when a coefficient is none of these
-/// (`sqrt(a)`, `pi` and `E` together) (`_full_apart`).
+/// algebraic numbers, or both together. The transcendental numbers and functions
+/// of the parameters (`pi`, `E`, `exp(a)`) and the radicals of a parameter
+/// (`sqrt(a)`) are parameters of their own ([`new_parameters`]; not with
+/// `transcendental` false, for the decomposition with the new parameters).
+/// `NotImplemented` when a coefficient is none of these (`log(2)` and `log(3)`
+/// together) (`_full_apart`).
 fn full_apart(numer: &Basic, denom: &Basic, x: &Basic, transcendental: bool) -> PolyResult<Basic> {
     let mut powers: Vec<Vec<(i64, Basic)>> = Vec::new();
     for e in [numer, denom] {
@@ -1344,18 +1353,21 @@ fn full_apart(numer: &Basic, denom: &Basic, x: &Basic, transcendental: bool) -> 
     let coefficients: Vec<Basic> = powers.iter().flatten().map(|(_, c)| c.clone()).collect();
     let parameters: Vec<Basic> = parameters_of(&coefficients);
     if transcendental {
-        if let Some((t, g, rule)) = transcendental_parameter(&coefficients)? {
-            // a new parameter in place of the transcendental number or function (in the expanded coefficients, in
-            // which it was found)
+        if let Some(found) = new_parameters(&coefficients)? {
+            // new parameters in place of the transcendental numbers and functions and of the radicals of parameters
+            // (in the expanded coefficients, in which they were found)
+            let replaced = |c: &Basic| -> PolyResult<Basic> {
+                trager::replaced(&trager::replaced(c, &found.rule)?, &found.symbols_rule)
+            };
             let rebuilt = |p: &[(i64, Basic)]| -> PolyResult<Basic> {
                 let terms: Vec<Basic> = p
                     .iter()
-                    .map(|(k, c)| mul(&[trager::replaced(c, &rule)?, pow(x, &Basic::int(*k))?]))
+                    .map(|(k, c)| mul(&[replaced(c)?, pow(x, &Basic::int(*k))?]))
                     .collect::<PolyResult<_>>()?;
                 add(&terms)
             };
             let (top, bottom) = (rebuilt(&powers[0])?, rebuilt(&powers[1])?);
-            return restored(&full_apart(&top, &bottom, x, false)?, &t, &g);
+            return restored(&full_apart(&top, &bottom, x, false)?, &found.pairs);
         }
     }
     if !rational_in(&coefficients, &parameters) {
@@ -1407,20 +1419,10 @@ type Substituted = (Basic, Basic, Vec<(Basic, Basic)>);
 /// (generically in the parameters, as for the others: no polynomial relation
 /// of theirs vanishes there) (`_transcendental_parameter`).
 fn transcendental_parameter(coefficients: &[Basic]) -> PolyResult<Option<Substituted>> {
-    let mut others: Vec<Basic> = Vec::new();
-    for c in coefficients {
-        for part in foreign_parts(c) {
-            if !others.contains(&part)
-                && (!part.free_symbols().is_empty() || trager::algebraic_number(&part)?.is_none())
-            {
-                others.push(part);
-            }
-        }
-    }
+    let others: Vec<Basic> = foreign_numbers_and_functions(coefficients)?;
     if others.is_empty() {
         return Ok(None);
     }
-    others.sort_by_key(|p| p.to_string());
     let t: Basic = crate::core::symbol::Dummy::new("_partfrac_t", &[]).0;
     if others.len() == 1 && is_transcendental(&others[0]) {
         return Ok(Some((t.clone(), others[0].clone(), vec![(others[0].clone(), t)])));
@@ -1468,12 +1470,177 @@ fn transcendental_parameter(coefficients: &[Basic]) -> PolyResult<Option<Substit
     Ok(Some((t, g, rule)))
 }
 
-/// `e` with `g` back in place of the parameter `t` (the `RootSum` nodes
+/// The subexpressions of the coefficients which are neither rational functions
+/// of the parameters nor algebraic numbers, each once, sorted by their strings.
+fn foreign_numbers_and_functions(coefficients: &[Basic]) -> PolyResult<Vec<Basic>> {
+    let mut others: Vec<Basic> = Vec::new();
+    for c in coefficients {
+        for part in foreign_parts(c) {
+            if !others.contains(&part)
+                && (!part.free_symbols().is_empty() || trager::algebraic_number(&part)?.is_none())
+            {
+                others.push(part);
+            }
+        }
+    }
+    others.sort_by_key(|p| p.to_string());
+    Ok(others)
+}
+
+/// The value of an exponent `p/q`, `q > 1`, of a power `e`.
+fn radical_exponent(e: &Basic) -> Option<Rat> {
+    if !e.is_pow() || !e.args()[1].is_rational_class() {
+        return None;
+    }
+    e.args()[1].as_rational().filter(|r| !rat_is_integer(r)).cloned()
+}
+
+/// New parameters: each with the expression it stands for, the rule replacing
+/// the subexpressions by their powers, and the rule (applied after it)
+/// replacing the parameters whose radicals are replaced.
+#[derive(Debug, Default)]
+struct NewParameters {
+    pairs: Vec<(Basic, Basic)>,
+    rule: Vec<(Basic, Basic)>,
+    symbols_rule: Vec<(Basic, Basic)>,
+}
+
+impl NewParameters {
+    /// (names of their own: the rings of the decomposition know their
+    /// generators by name, and two `Dummy('t')` were one generator, `pi` and `E`
+    /// the same number)
+    fn fresh(&self) -> Basic {
+        crate::core::symbol::Dummy::new(&format!("_partfrac_t{}", self.pairs.len()), &[]).0
+    }
+}
+
+/// New parameters for the subexpressions of the coefficients which are not
+/// rational functions of the parameters with algebraic coefficients; `None` when
+/// they are not such. They are:
+///
+/// * the transcendental numbers and functions of [`transcendental_parameter`],
+///   several together under Schanuel's conjecture (`settings.assume_schanuel`):
+///   `pi`, the powers of one exponential of a rational number (`E`,
+///   `exp(1/2)`), one logarithm of a rational number, and at most one function of
+///   the parameters (the powers of one exponential, or one logarithm), which is
+///   transcendental over the rational functions of the parameters with complex
+///   coefficients; `pi` and `E` are then algebraically independent over the
+///   rational functions of the parameters, so that the decomposition over them
+///   holds at their values, as for the single ones;
+/// * the radicals `a**(p/q)` of a parameter `a` found in no other such
+///   subexpression: `t = a**(1/n)`, `n` the least common multiple of the `q`, and
+///   `a = t**n` everywhere, the principal roots: the decomposition over `QQ(t)`
+///   is an identity of rational functions which holds at `t = a**(1/n)`, whose
+///   `n`-th power is `a` for every complex `a` (`_new_parameters`).
+fn new_parameters(coefficients: &[Basic]) -> PolyResult<Option<NewParameters>> {
+    if let Some((t, g, rule)) = transcendental_parameter(coefficients)? {
+        return Ok(Some(NewParameters {
+            pairs: vec![(t, g)],
+            rule,
+            symbols_rule: Vec::new(),
+        }));
+    }
+    let others: Vec<Basic> = foreign_numbers_and_functions(coefficients)?;
+    if others.is_empty() {
+        return Ok(None);
+    }
+    let radical_of_symbol = |p: &Basic| -> Option<Rat> { radical_exponent(p).filter(|_| p.args()[0].is_symbol()) };
+    let mut radicals: Vec<(Basic, Vec<(Basic, Rat)>)> = Vec::new();
+    let mut exponentials: Vec<(Basic, Vec<(Basic, Rat)>)> = Vec::new();
+    let mut logarithms: Vec<Basic> = Vec::new();
+    let mut pis: Vec<Basic> = Vec::new();
+    let insert = |groups: &mut Vec<(Basic, Vec<(Basic, Rat)>)>, key: Basic, member: (Basic, Rat)| match groups
+        .iter_mut()
+        .find(|(k, _)| *k == key)
+    {
+        Some((_, members)) => members.push(member),
+        None => groups.push((key, vec![member])),
+    };
+    for p in &others {
+        if let Some(exponent) = radical_of_symbol(p) {
+            insert(&mut radicals, p.args()[0].clone(), (p.clone(), exponent));
+        } else if p.is_function(Function::Exp) || is_euler_number(p) {
+            let (q, base) = if is_euler_number(p) {
+                (Basic::one(), Basic::one())
+            } else {
+                crate::core::expr::as_coeff_mul(&p.args()[0])
+            };
+            let Some(q) = q.as_rational().filter(|_| q.is_rational_class()).cloned() else {
+                return Ok(None);
+            };
+            insert(&mut exponentials, base, (p.clone(), q));
+        } else if p.is_function(Function::Log) && is_transcendental(p) {
+            logarithms.push(p.clone());
+        } else if matches!(p.head(), Head::Pi) {
+            pis.push(p.clone());
+        } else {
+            return Ok(None);
+        }
+    }
+    let bases = || exponentials.iter().map(|(base, _)| base).chain(&logarithms);
+    let functions: usize = bases().filter(|g| !g.free_symbols().is_empty()).count();
+    let constants: usize = pis.len() + bases().filter(|g| g.free_symbols().is_empty()).count();
+    if functions > 1 || logarithms.len() > 1 || (constants > 1 && !crate::settings::settings().assume_schanuel) {
+        return Ok(None);
+    }
+    // the radicals of a parameter found in no other subexpression (exp(a) beside sqrt(a) is refused)
+    for p in others.iter().filter(|p| radical_of_symbol(p).is_none()) {
+        let inside = p.free_symbols();
+        if radicals.iter().any(|(s, _)| inside.contains(s)) {
+            return Ok(None);
+        }
+    }
+    let mut found: NewParameters = NewParameters::default();
+    radicals.sort_by_key(|(symbol, _)| crate::core::symbol::name_key(symbol));
+    for (symbol, members) in &radicals {
+        let index: Int = lcm_of(members.iter().map(|(_, r)| denom(r)));
+        let t: Basic = found.fresh();
+        for (power, r) in members {
+            let k: Rat = r * Rat::from(index.clone());
+            found.rule.push((power.clone(), pow(&t, &Basic::from_rational(k))?));
+        }
+        let of_index: Rat = Rat::from(index);
+        found
+            .symbols_rule
+            .push((symbol.clone(), pow(&t, &Basic::from_rational(of_index.clone()))?));
+        let root: Basic = pow(symbol, &Basic::from_rational(Rat::ONE / of_index))?;
+        found.pairs.push((t, root));
+    }
+    exponentials.sort_by_key(|(base, _)| base.to_string());
+    for (base, members) in &exponentials {
+        let step: Rat = rat_from_parts(
+            gcd_of(members.iter().map(|(_, q)| numer(q))),
+            lcm_of(members.iter().map(|(_, q)| denom(q))),
+        );
+        let argument: Basic = mul(&[Basic::from_rational(step.clone()), base.clone()])?;
+        let g: Basic = crate::functions::elementary::exponential::exp(&argument)?;
+        if !is_transcendental(&g) {
+            return Ok(None);
+        }
+        let t: Basic = found.fresh();
+        for (p, q) in members {
+            let k: Rat = q / &step;
+            if !rat_is_integer(&k) {
+                return Ok(None);
+            }
+            found.rule.push((p.clone(), pow(&t, &Basic::from_rational(k))?));
+        }
+        found.pairs.push((t, g));
+    }
+    for g in pis.into_iter().chain(logarithms) {
+        let t: Basic = found.fresh();
+        found.rule.push((g.clone(), t.clone()));
+        found.pairs.push((t, g));
+    }
+    Ok(Some(found))
+}
+
+/// `e` with each `g` back in place of its parameter `t` (the `RootSum` nodes
 /// rebuilt, not evaluated: their sums over the roots of rational functions
 /// would be summed) (`_restored`).
-fn restored(e: &Basic, t: &Basic, g: &Basic) -> PolyResult<Basic> {
+fn restored(e: &Basic, pairs: &[(Basic, Basic)]) -> PolyResult<Basic> {
     use super::rootoftools::{node, parts};
-    let back: Vec<(Basic, Basic)> = vec![(t.clone(), g.clone())];
+    let back: Vec<(Basic, Basic)> = pairs.to_vec();
     let mut rule: Vec<(Basic, Basic)> = Vec::new();
     for sum in e.atoms(Some(&|n: &Basic| matches!(n.head(), Head::RootSum))) {
         let (f, var, body, variable) = parts(&sum);
@@ -1903,12 +2070,38 @@ fn with_cases(
             let (numerator, _) = crate::core::expr::as_numer_denom(&cancelled(f)?)?;
             if let Some(lead) = polynomial_coefficients(&numerator, t)?.first() {
                 if !lead.free_symbols().is_empty() {
-                    found.push(lead.clone());
+                    if radicals_of_parameters(lead).is_empty() {
+                        found.push(lead.clone());
+                    } else {
+                        found.extend(radical_zeros(lead)?);
+                    }
+                }
+            }
+        }
+        // the zeros of the denominators with radicals of the parameter, those at which a**(1/n) is not real as well
+        // (sqrt(a) - I vanishes at a = -1, which special_points does not find)
+        for term in crate::core::expr::terms_of(branch) {
+            for factor in crate::core::expr::factors_of(&crate::core::expr::as_numer_denom(&term)?.1) {
+                if radicals_of_parameters(&factor).is_empty() {
+                    continue;
+                }
+                for zero in radical_zeros(&factor)? {
+                    if !found.contains(&zero) {
+                        found.push(zero);
+                    }
                 }
             }
         }
         Ok(found)
     };
+    if parameters.len() > 1 && !radicals_of_parameters(&generic).is_empty() {
+        // (the zeros of sqrt(a) - b, or of sqrt(a) - I*b at a = -b**2 for b >= 0 only, are not found: the generic
+        // form of 1/((x - sqrt(a))*(x - b)) had no case at b = sqrt(a))
+        return Err(PolyError::NotImplemented(format!(
+            "the cases of the decomposition {} with radicals of parameters beside other parameters",
+            generic
+        )));
+    }
     let defined = |point: &Point| -> bool {
         at(point).map(|g| g.is_some()).unwrap_or_else(|_| {
             crate::timeout::check_infallible();
@@ -1930,6 +2123,94 @@ fn with_cases(
     )
 }
 
+/// The radicals `b**(p/q)` in `e` whose base `b` has symbols (`sqrt(a)`, `(a +
+/// 1)**(1/3)`) (`_radicals_of_parameters`).
+fn radicals_of_parameters(e: &Basic) -> Vec<Basic> {
+    let mut found: Vec<Basic> = e
+        .atoms(Some(&|n: &Basic| n.is_pow()))
+        .into_iter()
+        .filter(|p| radical_exponent(p).is_some() && !p.args()[0].free_symbols().is_empty())
+        .collect();
+    found.sort_by_key(|p| p.to_string());
+    found
+}
+
+/// For `e` with radicals of its only parameter `a`
+/// ([`radicals_of_parameters`]), the polynomials `a - v` of the real values `v`
+/// at which `e` vanishes, the roots being principal: with `t_i` for the root of
+/// index `n_i` of each base `b_i`, the real roots of the numerator of `e` in the
+/// `t_i` with the `t_i` eliminated by the resultants with `t_i**n_i - b_i` (the
+/// product of its values at all the roots), those at which `e` itself vanishes;
+/// `sqrt(a) - I` vanishes at `a = -1`, which
+/// [`crate::special_values::special_points`] does not find (`_radical_zeros`).
+fn radical_zeros(e: &Basic) -> PolyResult<Vec<Basic>> {
+    use crate::special_values::{special_points, undefined_at, Point};
+    let symbols: Vec<Basic> = e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
+    let radicals: Vec<Basic> = radicals_of_parameters(e);
+    let [symbol] = symbols.as_slice() else {
+        return Ok(Vec::new());
+    };
+    if radicals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut indices: Vec<(Basic, Int)> = Vec::new();
+    for p in &radicals {
+        let Some(r) = radical_exponent(p) else {
+            continue;
+        };
+        let base: &Basic = &p.args()[0];
+        match indices.iter_mut().find(|(b, _)| b == base) {
+            Some((_, n)) => *n = lcm(n, &denom(&r)),
+            None => indices.push((base.clone(), denom(&r))),
+        }
+    }
+    indices.sort_by_key(|(base, _)| base.to_string());
+    let name: String = crate::core::symbol::name_key(symbol);
+    // the base, the index and the new symbol of each root
+    let roots: Vec<(Basic, Int, Basic)> = indices
+        .into_iter()
+        .enumerate()
+        .map(|(k, (base, n))| {
+            let t: Basic = crate::core::symbol::Dummy::new(&format!("_partfrac_root{}_of_{}", k, name), &[]).0;
+            (base, n, t)
+        })
+        .collect();
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for p in &radicals {
+        let Some(r) = radical_exponent(p) else {
+            continue;
+        };
+        if let Some((_, n, t)) = roots.iter().find(|(base, _, _)| *base == p.args()[0]) {
+            let k: Rat = r * Rat::from(n.clone());
+            rule.push((p.clone(), pow(t, &Basic::from_rational(k))?));
+        }
+    }
+    let (numerator, _) = crate::core::expr::as_numer_denom(&cancelled(&trager::replaced(e, &rule)?)?)?;
+    let mut generators: Vec<Basic> = vec![symbol.clone()];
+    generators.extend(roots.iter().map(|(_, _, t)| t.clone()));
+    if !radicals_of_parameters(&numerator).is_empty() || !trager::is_polynomial(&numerator, &generators) {
+        return Ok(Vec::new());
+    }
+    let mut norm: Basic = numerator;
+    for (base, n, t) in &roots {
+        let power: Basic = pow(t, &Basic::from_rational(Rat::from(n.clone())))?;
+        let relation: Basic = crate::core::add::sub(&power, base)?;
+        norm = super::polytools::resultant_expr(&norm, &relation, std::slice::from_ref(t))?;
+    }
+    let inverse = |v: &Basic| -> PolyResult<Basic> { pow(v, &Basic::negative_one()) };
+    let mut zeros: Vec<Basic> = Vec::new();
+    for point in special_points(&inverse(&norm)?, std::slice::from_ref(symbol), &[], None)? {
+        let Some((_, value)) = point.iter().find(|(s, _)| s == symbol).cloned() else {
+            continue;
+        };
+        let at: Point = vec![(symbol.clone(), value.clone())];
+        if undefined_at(&inverse(e)?, &at)? {
+            zeros.push(crate::core::add::sub(symbol, &value)?);
+        }
+    }
+    Ok(zeros)
+}
+
 /// [`apart_ext`] with cases for the isolated real values of the parameters
 /// (`apart(..., cases=True)`): the decomposition is the generic one for the
 /// values of the parameters (the other symbols) in general position, as
@@ -1940,7 +2221,13 @@ fn with_cases(
 /// decomposition of `e` at the value (with the cases of the parameters left).
 /// The values are those of [`crate::special_values::with_special_values`]:
 /// real (those of complex parameters, `a = I` for `1/((x - I*a)*(x + 1))`, are
-/// not listed), within its budget (docs/conventions.md, "Cases of apart").
+/// not listed), within its budget (docs/conventions.md, "Cases of apart"). With
+/// radicals of one parameter (`full`) the real values where a denominator
+/// vanishes are found through the norm over the radicals, so that those where
+/// the principal root is not real count too (`sqrt(a) = I` at `a = -1`); with
+/// radicals of a parameter beside other parameters the cases are
+/// `NotImplemented` (the case `b = sqrt(a)` of `1/((x - sqrt(a))*(x - b))` is not
+/// a point of the parameters which the special values find).
 pub fn apart_cases(
     e: &Basic,
     x: Option<&Basic>,

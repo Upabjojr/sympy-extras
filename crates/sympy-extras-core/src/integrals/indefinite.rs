@@ -32,7 +32,7 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::is;
 use crate::core::symbol::Dummy;
 use crate::error::{PolyError, PolyResult};
-use crate::integrals::risch::error_functions::erf_antiderivative;
+use crate::integrals::risch::error_functions::erf_integral;
 use crate::integrals::risch::logarithmic_integrals::li_antiderivative;
 use crate::random::PyRandom;
 
@@ -632,6 +632,44 @@ fn hyperbolic(f: &Basic) -> bool {
     has_heads(f, &HYPERBOLIC) && !has_heads(f, &INVERSE_HYPERBOLIC)
 }
 
+/// The integrands kept in [`NOT_ERF_ELEMENTARY`]
+/// (`_NOT_ERF_ELEMENTARY_SIZE`).
+const NOT_ERF_ELEMENTARY_SIZE: usize = 64;
+
+thread_local! {
+    /// The last integrands (with the variable) which Cherry's algorithm
+    /// proved to have no antiderivative in elementary functions and error
+    /// functions ([`error_functions`]), for the heuristic method: a fact about
+    /// the expression, whatever the assumptions (`_NOT_ERF_ELEMENTARY`).
+    static NOT_ERF_ELEMENTARY: std::cell::RefCell<std::collections::VecDeque<(Basic, Basic)>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// Whether `f` is one of the last integrands proved to have no
+/// antiderivative in `x` in elementary functions and error functions (`(f, x)
+/// in _NOT_ERF_ELEMENTARY`).
+pub fn not_erf_elementary(f: &Basic, x: &Basic) -> bool {
+    NOT_ERF_ELEMENTARY.with(|kept| kept.borrow().iter().any(|(g, y)| g == f && y == x))
+}
+
+/// Antiderivatives with erf, erfi and the Fresnel integrals (Cherry's
+/// algorithm, integration round 31, task S1) (`_error_functions`).
+pub fn error_functions(f: &Basic, x: &Basic) -> OptR {
+    let Some(found) = attempt(budget(), || erf_integral(f, x))? else {
+        return Ok(None);
+    };
+    if found.verdict == Some(false) && !not_erf_elementary(f, x) {
+        NOT_ERF_ELEMENTARY.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            kept.push_back((f.clone(), x.clone()));
+            if kept.len() > NOT_ERF_ELEMENTARY_SIZE {
+                kept.pop_front();
+            }
+        });
+    }
+    Ok(found.antiderivative)
+}
+
 /// An antiderivative of `f` by the method `name` of [`METHODS`], not checked.
 fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
     match name {
@@ -690,7 +728,7 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
         }
         // antiderivatives with erf, erfi and the Fresnel integrals (Cherry's algorithm, integration round 31, task S1)
         // (`_error_functions`)
-        "error functions" => Ok(attempt(budget(), || erf_antiderivative(f, x))?.flatten()),
+        "error functions" => error_functions(f, x),
         // antiderivatives with Ei, li, Si, Ci, Shi and Chi (Cherry's algorithm, integration round 31, task S2)
         // (`_logarithmic_integrals`)
         "logarithmic integrals" => Ok(attempt(budget(), || li_antiderivative(f, x))?.flatten()),
@@ -727,7 +765,13 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
             })?
             .flatten())
         }
-        "heurisch" => Ok(attempt(budget(), || crate::integrals::heurisch::heurisch_cases(f, x))?.flatten()),
+        // the heuristic Risch method; it stops early on an integrand proved to have no antiderivative in elementary
+        // functions and error functions when its components are all such functions (batch 40, task B40I)
+        // (`_heurisch`)
+        "heurisch" => {
+            let excluded: bool = not_erf_elementary(f, x);
+            Ok(attempt(budget(), || crate::integrals::heurisch::heurisch_cases(f, x, excluded))?.flatten())
+        }
         "trager" => Ok(attempt(budget(), || crate::integrals::trager::trager_antiderivative(f, x))?.flatten()),
         // a square root of a linear or quadratic radicand over QQ times a rational function with a denominator factor
         // of degree 3 or more, as a RootSum of logarithms instead of nested radicals (integration round 32, task TR)

@@ -991,7 +991,7 @@ impl ComplexLift {
         }
     }
 
-    fn matrix(&self, m: &ExprMatrix) -> PolyResult<DomainMatrix<MultiquadraticField<Ground>>> {
+    pub(crate) fn matrix(&self, m: &ExprMatrix) -> PolyResult<DomainMatrix<MultiquadraticField<Ground>>> {
         let mut rows: Vec<Vec<Radical>> = Vec::new();
         for i in 0..m.rows {
             rows.push(m.row(i).iter().map(|e| self.element(e)).collect::<PolyResult<_>>()?);
