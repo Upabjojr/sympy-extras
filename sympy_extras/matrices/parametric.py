@@ -49,7 +49,24 @@ The algorithm
    factored; a factor gives points ``{p: v}`` (a parameter solved for,
    ``a = b``, or a real root of a polynomial in one parameter written
    with radicals), as the cases of the closed forms in parameters do
-   (:mod:`sympy_extras._special_values`).
+   (:mod:`sympy_extras._special_values`). For the spectral operations
+   (eigenvalues, eigenvectors, the Jordan form, the diagonalisation) a
+   real root of one parameter which is not written in radicals
+   (``CRootOf(a**3 - a - 1, 0)``) or is the cosine of a rational multiple
+   of ``pi`` (``2*cos(2*pi/9)``, a root of ``a**3 - 3*a + 1``) is a point
+   too: the matrix there is one over the number field ``QQ(alpha)``,
+   whose factors and eigenvectors :mod:`~sympy_extras.matrices.eigen`
+   computes (batch 40, task B40M; such points were left in the generic
+   condition, ``Ne(a**3 - a - 1, 0)``, with no case).
+
+   For entries with ``I`` or square roots of rational numbers
+   (``[[I*a, 1], [0, 1]]``), the polynomials are the norms of the pivots,
+   of the leading coefficients and of the denominators over the rational
+   functions of the real parameters (the product of the conjugates,
+   ``|e|**2`` for ``I`` alone): their real zeros are those of the
+   complex polynomials; the factorisation of the characteristic
+   polynomial is over ``QQ(I)`` and the degeneracies of the formulas of
+   the roots (Cardano, Ferrari) are added (batch 40, task B40M).
 
 3. **At each candidate point** the operation is applied to the matrix
    with the point substituted, and its own cases are found in turn for
@@ -111,7 +128,9 @@ determinants of the transformations (numbers, not polynomials in ``x``)
 and the points where an entry is undefined; ``x`` is no parameter.
 
 Limitations: the entries must be rational functions of the parameters
-with rational coefficients (``NotImplementedError`` otherwise); a point
+with coefficients in the rational numbers, ``I`` and square roots of
+rational numbers (``NotImplementedError`` otherwise); the points which
+are not real are dropped (the parameters are real); a point
 at which the operation raises ``NotImplementedError`` (eigenvalues
 without radicals) gets no case, its inequation stays in the generic
 condition.
@@ -123,6 +142,7 @@ from __future__ import annotations
 from typing import Callable, Final, Generic, Literal, Optional, Sequence, TypeVar, Union, overload
 
 from sympy_extras.core.expr import Expr
+from sympy_extras.core.function import expand
 from sympy_extras.core.logic import Boolean, and_, or_, true
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Integer
@@ -133,8 +153,8 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from .decompositions import LUDecomposition, ldl, lu, qr
 from .dense import ExprMatrix
 from .eigen import diagonalize, eigenvalues, eigenvectors, is_diagonalizable, jordan_form
-from .linalg import LinearSolution, charpoly, conjugate_transpose, det, elimination_pivots, linear_solve, normal, nullspace, \
-    rank, rref
+from .linalg import LinearSolution, _ComplexLift, _complex_lift, _kernels, charpoly, conjugate_transpose, det, \
+    elimination_pivots, linear_solve, normal, nullspace, rank, rref
 from .normalforms import (SmithDecomposition, frobenius_form, hermite_normal_form, invariant_factors,
                           matrix_minimal_polynomial, popov_form, smith_normal_form)
 
@@ -162,12 +182,17 @@ class _Operation(Generic[R]):
                  parts: Callable[[Sequence[ExprMatrix], R], list[Expr]],
                  expressions: Callable[[R], list[Expr]],
                  substitute: Callable[[R, _Point], Optional[R]],
-                 holds: Callable[[R, R, Sequence[ExprMatrix]], bool]) -> None:
+                 holds: Callable[[R, R, Sequence[ExprMatrix]], bool],
+                 algebraic: bool = False) -> None:
         self.compute: Final[Callable[[Sequence[ExprMatrix]], R]] = compute
         self.parts: Final[Callable[[Sequence[ExprMatrix], R], list[Expr]]] = parts
         self.expressions: Final[Callable[[R], list[Expr]]] = expressions
         self.substitute: Final[Callable[[R, _Point], Optional[R]]] = substitute
         self.holds: Final[Callable[[R, R, Sequence[ExprMatrix]], bool]] = holds
+        #: the operation is computed over ``QQ(alpha)`` for a matrix of numbers whose only irrational one is a real
+        #: ``CRootOf`` ``alpha`` (the spectral operations, :mod:`~sympy_extras.matrices.eigen`): the real roots of
+        #: a polynomial in one parameter which are not written in radicals are points of their own
+        self.algebraic: Final[bool] = algebraic
 
 
 class _Maybe(Generic[R]):
@@ -249,8 +274,110 @@ def _numerator(e: Expr) -> Expr:
 def _pivots(M: ExprMatrix) -> list[Expr]:
     found = elimination_pivots(M)
     if found is None:
+        found = _complex_pivots(M)
+    if found is None:
         raise NotImplementedError('the cases need entries rational in the parameters: %s' % (M,))
     return found
+
+
+def _norm_parts(lift: _ComplexLift, e: Expr) -> list[Expr]:
+    """Polynomials in the parameters, with rational coefficients, whose
+    real zeros are those of ``e`` (an element of ``K(i, sqrt(p), ...)``,
+    ``K`` the rational functions of the real parameters) and its poles:
+    the numerator and the denominator of its norm down to ``K`` (the
+    product of its conjugates over the numbers, ``|e|**2`` for ``I``
+    alone, zero at a real point exactly when ``e`` is), and the
+    denominators of its coordinates."""
+    from .eigen import _GaussianField
+    element = lift.element(e)
+    parts = [lift.lift.expr(c.denom) for c in element.values()]
+    if element:
+        numerator, denominator = normal(_GaussianField(lift).rational_norm(element)).as_numer_denom()
+        parts.extend([numerator, denominator])
+    return [part for part in parts if part.free_symbols]
+
+
+def _complex_pivots(M: ExprMatrix) -> Optional[list[Expr]]:
+    """The pivots of the elimination of ``M`` over ``K(i, sqrt(p), ...)``
+    when the entries are rational functions of the parameters with ``I``
+    and roots of rationals, as the polynomials of :func:`_norm_parts`
+    (the elimination at a real point where none of them vanishes is the
+    generic one substituted); ``None`` for other entries."""
+    lift = _complex_lift(_kernels([M]))
+    if lift is None:
+        return None
+    _, _, _, values = lift.matrix(M).elimination()
+    return [part for value in values for part in _norm_parts(lift, lift.expr(value))]
+
+
+def _expression_parts(e: Expr) -> list[Expr]:
+    """For an expression with ``I`` or roots of rationals, the
+    polynomials of :func:`_norm_parts` of its denominator (its real poles:
+    :func:`~sympy_extras._special_values.special_points` does not find
+    ``a = b`` for ``1/(a - b + I*(a - b))``); none otherwise."""
+    lift = _complex_lift(_kernels([ExprMatrix(1, 1, [e])]))
+    if lift is None:
+        return []
+    return _norm_parts(lift, normal(e).as_numer_denom()[1])
+
+
+def _sylvester_discriminant(f: Expr, x: Symbol) -> Expr:
+    """The resultant of ``f`` and its derivative in ``x``, the
+    determinant of their Sylvester matrix (the discriminant up to a
+    factor): for coefficients with ``I``, which the polynomials of
+    :mod:`~sympy_extras.polys.polytools` do not take."""
+    from .eigen import _coefficients
+    p = _coefficients(f, x)
+    q = _coefficients(f.diff(x), x)
+    n, m = len(p) - 1, len(q) - 1
+    size = n + m
+    zero: Expr = Integer(0)
+    rows: list[list[Expr]] = []
+    for i in range(m):
+        rows.append([zero]*i + p + [zero]*(size - n - 1 - i))
+    for i in range(n):
+        rows.append([zero]*i + q + [zero]*(size - m - 1 - i))
+    return det(ExprMatrix.from_rows(rows))
+
+
+def _complex_spectral_parts(M: ExprMatrix) -> list[Expr]:
+    """:func:`_spectral_parts` for entries with ``I`` (and roots of
+    rationals): the characteristic polynomial factored over the field of
+    the entries (:func:`~sympy_extras.matrices.eigen._characteristic_factors`),
+    and the real zeros of the discriminant of its squarefree part, of the
+    leading coefficients of the factors and of the pivots of ``(M -
+    c)**k`` for a repeated eigenvalue ``c`` rational in the parameters, as
+    the polynomials of :func:`_norm_parts`."""
+    from .eigen import _characteristic_factors, _coefficients, _fresh_symbol, _repeated_eigenvalue_parts
+    # (a symbol, not a Dummy: the factorisation over QQ_I goes through a ring of named generators)
+    x = _fresh_symbol(M)
+    kernels, factors = _characteristic_factors(M, x, True)
+    lift = _complex_lift(kernels)
+    if lift is None:
+        raise NotImplementedError('the cases need entries rational in the parameters: %s' % (M,))
+    parts: list[Expr] = []
+    squarefree: Expr = Integer(1)
+    for f, multiplicity in factors:
+        squarefree = squarefree*f
+        coefficients = _coefficients(f, x)
+        parts.extend(_norm_parts(lift, coefficients[0]))
+        if len(coefficients) in (4, 5):
+            # the depressed coefficients at whose zeros the formulas of Cardano and Ferrari may be 0/0
+            # (polyroots.formula_degeneracies, which takes no I)
+            b, c, d = [normal(k/coefficients[0]) for k in coefficients[1:4]]
+            degenerate = b*b - 3*c if len(coefficients) == 4 else d - b*c/2 + b**3/8
+            parts.extend(_norm_parts(lift, normal(degenerate)))
+        if multiplicity > 1 and len(coefficients) == 2:
+            c = normal(-coefficients[1]/coefficients[0])
+            shifted = M - c*ExprMatrix.eye(M.rows)
+            power = shifted
+            for _ in range(multiplicity):
+                parts.extend(_pivots(power))
+                power = power*shifted
+    if len(_coefficients(squarefree, x)) > 2:
+        parts.extend(_norm_parts(lift, _sylvester_discriminant(expand(squarefree), x)))
+    parts.extend(_repeated_eigenvalue_parts(M))
+    return parts
 
 
 def _leading_minors(M: ExprMatrix) -> list[Expr]:
@@ -267,13 +394,14 @@ def _spectral_parts(M: ExprMatrix) -> list[Expr]:
     from sympy_extras.polys.polytools import degree, discriminant, factor_list
     if M.rows != M.cols or M.rows == 0:
         return []
+    if _complex_lift(_kernels([M])) is not None:
+        # I or roots of rationals in the entries: the Gaussian rationals are not a domain of Poly
+        return _complex_spectral_parts(M)
     x = Dummy('x')
     p = _numerator(charpoly(M, x))
     try:
         _, factors = factor_list(p)
     except CoercionFailed:
-        # the Gaussian rationals (I in an entry) are not a domain of Poly yet: refused as for the pivots, with
-        # NotImplementedError and not the CoercionFailed of the factorisation
         raise NotImplementedError('the cases need entries rational in the parameters: %s' % (M,))
     parts: list[Expr] = []
     squarefree: Expr = Integer(1)
@@ -309,9 +437,12 @@ def _spectral_parts(M: ExprMatrix) -> list[Expr]:
     return parts
 
 
-def _factor_points(parts: Sequence[Expr], parameters: list[Symbol]) -> tuple[list[_Point], list[Expr]]:
+def _factor_points(parts: Sequence[Expr], parameters: list[Symbol], algebraic: bool = False
+                   ) -> tuple[list[_Point], list[Expr]]:
     """The points of the irreducible factors of the ``parts``, and the
-    factors whose zeros are not such points."""
+    factors whose zeros are not such points; with ``algebraic`` the real
+    roots written as ``CRootOf`` are points too (otherwise their factor
+    is kept whole, its inequation in the generic condition)."""
     from sympy_extras._special_values import algebraic_value, special_points
     from sympy_extras.polys.polyerrors import BasePolynomialError
     from sympy_extras.polys.polytools import degree, factor
@@ -335,7 +466,9 @@ def _factor_points(parts: Sequence[Expr], parameters: list[Symbol]) -> tuple[lis
                 continue
             seen.add(g)
             found = special_points(Integer(1)/g, symbols)
-            kept = [point for point in found if not any(algebraic_value(v) for v in point.values())]
+            kept = [point for point in found
+                    if (algebraic and len(point) == 1 and all(_root_value(v) for v in point.values()))
+                    or not any(algebraic_value(v) for v in point.values())]
             for point in kept:
                 if point not in points:
                     points.append(point)
@@ -344,6 +477,14 @@ def _factor_points(parts: Sequence[Expr], parameters: list[Symbol]) -> tuple[lis
                                                         or degree(g, symbols[0]) > 4)):
                 unresolved.append(g)
     return points, unresolved
+
+
+def _root_value(v: Expr) -> bool:
+    """Whether ``v`` is in a field ``QQ(alpha)`` over which the spectral
+    operations are computed (:func:`~sympy_extras.matrices.eigen._number_field`:
+    a real ``CRootOf``, the cosine of a rational multiple of ``pi``)."""
+    from .eigen import _number_field
+    return _number_field(ExprMatrix(1, 1, [v])) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -382,12 +523,17 @@ def _cases(operation: _Operation[R], matrices: Sequence[ExprMatrix], excluded: f
     parameters = _parameters(matrices, excluded)
     if not parameters:
         return [(true, generic)]
-    points, unresolved = _factor_points(operation.parts(matrices, generic), parameters)
-    for e in operation.expressions(generic):
-        if e.free_symbols & set(parameters):
-            for point in special_points(e, parameters):
-                if point not in points:
-                    points.append(point)
+    parts = operation.parts(matrices, generic)
+    expressions = [e for e in operation.expressions(generic) if e.free_symbols & set(parameters)]
+    # (the real poles of the expressions with I, which special_points may miss)
+    parts = list(parts) + [part for e in expressions for part in _expression_parts(e)]
+    points, unresolved = _factor_points(parts, parameters, operation.algebraic)
+    for e in expressions:
+        for point in special_points(e, parameters):
+            if point not in points:
+                points.append(point)
+    # the parameters are real: no case at a value which is not (a = I)
+    points = [point for point in points if not any(v.is_real is False for v in point.values())]
     points.sort(key=lambda point: str(sorted(point.items(), key=str)))
     cases: list[tuple[Boolean, R]] = []
     inequations: list[Boolean] = []
@@ -641,7 +787,7 @@ def _eigenvalues_operation() -> _Operation[dict[Expr, int]]:
     def holds(generic: dict[Expr, int], computed: dict[Expr, int], matrices: Sequence[ExprMatrix]) -> bool:
         return _matched(list(generic.items()), list(computed.items())) is not None
 
-    return _Operation(compute, parts, expressions, substitute, holds)
+    return _Operation(compute, parts, expressions, substitute, holds, algebraic=True)
 
 
 _Eigenvectors = list[tuple[Expr, int, list[ExprMatrix]]]
@@ -681,7 +827,7 @@ def _eigenvectors_operation() -> _Operation[_Eigenvectors]:
                 return False
         return True
 
-    return _Operation(compute, parts, expressions, substitute, holds)
+    return _Operation(compute, parts, expressions, substitute, holds, algebraic=True)
 
 
 def _independent(vectors: Sequence[ExprMatrix]) -> Optional[bool]:
@@ -710,7 +856,7 @@ def _jordan_operation() -> _Operation[_Pair]:
             return False
         return all(_same(e, Integer(0)) for e in (M*P - P*J).entries)
 
-    return _Operation(compute, parts, _pair_expressions, _pair_at, holds)
+    return _Operation(compute, parts, _pair_expressions, _pair_at, holds, algebraic=True)
 
 
 def _diagonalizable_operation() -> _Operation[bool]:
@@ -729,7 +875,7 @@ def _diagonalizable_operation() -> _Operation[bool]:
     def holds(generic: bool, computed: bool, matrices: Sequence[ExprMatrix]) -> bool:
         return generic == computed
 
-    return _Operation(compute, parts, expressions, substitute, holds)
+    return _Operation(compute, parts, expressions, substitute, holds, algebraic=True)
 
 
 def _diagonalize_operation() -> _Operation[_Maybe[_Pair]]:
@@ -759,7 +905,7 @@ def _diagonalize_operation() -> _Operation[_Maybe[_Pair]]:
             return False
         return all(_same(e, Integer(0)) for e in (M*P - P*D).entries)
 
-    return _Operation(compute, parts, expressions, substitute, holds)
+    return _Operation(compute, parts, expressions, substitute, holds, algebraic=True)
 
 
 def _polynomial_parts(matrices: Sequence[ExprMatrix], answer: Expr) -> list[Expr]:

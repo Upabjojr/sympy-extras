@@ -127,9 +127,9 @@ from sympy_extras.polys.domains.integerring import ZZ
 
 from .dense import ExprMatrix
 from .eigen import (_Field, _FunctionField, _GaussianField, _RationalField, _characteristic_factors, _coefficients,
-                    _fresh_symbol)
+                    _fresh_symbol, _transform)
 from .linalg import (_PolynomialLift, _complex_lift, _kernels, _pivot_message, _square, approximate, approximate_matrix,
-                     exact_matrix, float_precision)
+                     exact_matrix, float_precision, normal)
 
 __all__ = ['SmithDecomposition', 'smith_normal_form', 'hermite_normal_form', 'popov_form', 'polynomial_matrix_rank', 'is_unimodular', 'invariant_factors', 'matrix_minimal_polynomial', 'companion_matrix',
            'frobenius_form', 'elementary_divisors', 'is_similar']
@@ -1045,6 +1045,23 @@ def elementary_divisors(A: ExprMatrix, x: Symbol) -> list[tuple[Expr, int]]:
     [(x**2 + 1, 1), (x**2 + 1, 1)]
     >>> elementary_divisors(ExprMatrix.from_rows([[2, 1, 0], [0, 2, 0], [0, 0, 3]]), x)
     [(x - 3, 1), (x - 2, 2)]
+
+    Entries with functions of one argument (sines and cosines of its
+    integer multiples, exponentials, hyperbolic functions), ``pi`` and
+    ``E`` (independent, by Schanuel's conjecture) or radicals of a
+    parameter: the divisors over the field of the rational functions of
+    these kernels, computed over the rational functions of new symbols
+    (``tan(h/2)``, ``exp(h)``, ``t`` with ``t**2 = a``: see
+    :mod:`~sympy_extras.matrices.eigen`), monic, written back. That field
+    must be the field of the kernels: ``NotImplementedError`` when it is
+    an extension of it (``cos(t)`` with ``cos(2*t)``, where ``cos(t)`` is
+    not a rational function of ``cos(2*t)``), since the factors there may
+    not be those over the field of the entries:
+
+    >>> from sympy_extras.functions import cos, sin
+    >>> t = Symbol('t')
+    >>> elementary_divisors(ExprMatrix.from_rows([[cos(t), -sin(t)], [sin(t), cos(t)]]), x)
+    [(x**2 - 2*x*cos(t) + 1, 1)]
     """
     _square(A)
     digits = float_precision([A])
@@ -1055,8 +1072,22 @@ def elementary_divisors(A: ExprMatrix, x: Symbol) -> list[tuple[Expr, int]]:
             coefficients = _coefficients(expand(f), x)
             monic.append((approximate(_polynomial_expr([c/coefficients[0] for c in coefficients], x), digits), k))
         return monic
+    transform = _transform(A, False)
+    if transform is not None:
+        # functions of one argument, pi, E, radicals of a parameter: over the isomorphic field of rational functions of
+        # new symbols (eigen._transform), made monic (a polynomial in u = tan(h/2) is a rational function of cos(h) and
+        # sin(h)) and written back
+        if not transform.isomorphic:
+            raise NotImplementedError('the elementary divisors of %s over the field of the kernels of its entries: the '
+                                      'field of the computation would be an extension of it' % (A,))
+        divisors: list[tuple[Expr, int]] = []
+        for f, k in elementary_divisors(transform.matrix, x):
+            coefficients = _coefficients(expand(f), x)
+            written = [Integer(1)] + [transform.back(normal(c/coefficients[0])) for c in coefficients[1:]]
+            divisors.append((_polynomial_expr(written, x), k))
+        return divisors
     unknown = _fresh_symbol(A)
-    _, factors = _characteristic_factors(A, unknown)
+    _, factors = _characteristic_factors(A, unknown, True)
     forms = _forms(A.entries)
     result: list[tuple[Expr, int]] = []
     for factor, _ in factors:
