@@ -127,6 +127,10 @@ def _candidate_parts(expr: Expr, z: Symbol, z0: Expr, parameters: set[Symbol]) -
             numerator, denominator = node.as_numer_denom()
             for p in (numerator, denominator):
                 c = _lowest_coefficient(p, t)
+                if c is None and not p.has(t):
+                    # a side free of t: where it vanishes the quotient is no power of t (acot(a*x) at oo is acot(a/t),
+                    # 0, and pi/2 at a = 0, which had no case)
+                    c = p
                 if c is not None:
                     keep(c)
     # the coefficients of the terms of the sums which are no polynomials in t: where one vanishes the term which

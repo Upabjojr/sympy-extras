@@ -42,6 +42,9 @@ function (see AGENTS.md).
 | [Parameters in polynomial division](#polynomial-division-is-generic) | generic value (SymPy's), over the fraction field of the parameters; `groebner` cleared of denominators as SymPy's; `reduced(0, G)` has zero quotients (SymPy: `[]`); expressions for `Poly` arguments | `cases=True`; `Poly.div` |
 | [Pivots of the LU decomposition of floats](#pivots-of-the-lu-decomposition-of-floats) | the entry of largest modulus (exact matrices: the first nonzero one) | `lu(exact_matrix(M))` |
 | [Relations between the kernels of a matrix](#relations-between-the-kernels-of-a-matrix) | the rank and pivots of the functions; the entries in the kernels of the input, unsimplified | simplify the entries first |
+| [Order of the singular values with a symbol](#order-of-the-singular-values-with-a-symbol) | the order of the formulas (decreasing where it is decided for all the values) | `svd(M, ordered=True)`: cases of the intervals, one symbol |
+| [Elementary divisors of matrices of functions](#elementary-divisors-of-matrices-of-functions) | over the field of the kernels of the entries, monic; refused when the computation would be over an extension of it (`cos(t)` with `cos(2*t)`) | none |
+| [Cases of matrices at algebraic numbers and with `I`](#cases-of-matrices-at-algebraic-numbers-and-with-i) | real points only, `CRootOf` and cosines of rational multiples of `pi` for the spectral operations | none |
 | [Singular value decompositions of algebraic and transcendental numbers](#singular-value-decompositions-of-algebraic-and-transcendental-numbers-noon-round-task-ms) | one real number field of degree at most 16, within the time limit; a root which is not real refused; `pi`, `E` as real symbols with the cases and the order decided by certified signs; denominators cleared | none |
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
@@ -241,7 +244,7 @@ function (see AGENTS.md).
 | [Integro-differential equations](#integro-differential-equations) | `[]` from the symmetry method | none |
 | [The indices of a tensor by components](#the-indices-of-a-tensor-by-components) | `0, ..., rank - 1`; a negative index raises `IndexError` | none |
 | [Ends where an inverse function is infinite, in inequalities](#inequalities-with-inverse-functions) | no solution: `acoth(x) > 0` is `(1, oo)` | none |
-| [Periodic solutions of rounding functions, in `inequality_set`](#inequalities-in-rounding-functions) | the whole line, `Contains(Mod(x, P), S)` with `S` in `[0, P)` | intersect with `Interval.Ropen(0, P)` |
+| [Periodic solutions of rounding functions, in `inequality_set`](#inequalities-in-rounding-functions) | the whole line, `Contains(Mod(x, P), S)` with `S` in `[0, P)`; a union over the integers without a period (`sin(floor(x)) > 0`) unsolved | intersect with `Interval.Ropen(0, P)` |
 | [Rounding functions with parameters, periodic conjuncts, in `solve`](#rounding-functions-with-parameters-and-periodic-conjuncts) | `floor(x) > a` is `[floor(a) + 1, oo)` for a real `a`; a periodic set on a region is `ConditionSet(x, Contains(Mod(x, T), S), region)`, several periods without a common multiple side by side | substitute the parameter; intersect with `Interval.Ropen(0, T)` |
 | [Integer solutions, in `inequality_set`](#integer-solutions-of-inequalities) | a finite set up to 1000 elements, else ranges with integer ends | `solve(..., domain=Integers)` |
 | [Powers of the unknown in its exponent, in inequalities](#powers-of-the-unknown-in-its-exponent) | where `defined_where` puts them: `x > 0` for `x**x` | none |
@@ -275,7 +278,7 @@ function (see AGENTS.md).
 | [Cubics and quartics with parameters](#cubics-and-quartics-with-parameters) | Cardano and Ferrari, cut where they degenerate | `radicals=False` (the equations) |
 | [Radicals of several bases in `solve`](#radicals-of-several-bases-take-their-principal-values) | principal values of every power (`x**(1/3) + (x - 2)**(1/3) = 0` has no solution); a root not decided leaves the equation unsolved | `real_root`, or `domain=Reals` |
 | [A root under a condition on the parameters, over C](#a-root-under-a-condition-on-the-parameters) | a `ConditionSet` of the root under its condition (`sqrt(x) = a`) | `solve_equation`: the root as a `Piecewise` |
-| [Radicals with parameters and nested radicals](#radicals-with-parameters-and-nested-radicals) | each root of the eliminant under the condition that the values of the radicals there are principal; factors of degree at most two only; the values where a factor drops its degree get cases | `domain=Reals` |
+| [Radicals with parameters and nested radicals](#radicals-with-parameters-and-nested-radicals) | each root of the eliminant under the condition that the values of the radicals there are principal; factors of degree at most two only; the values where a factor drops its degree get cases; an eliminant free of the unknown: cases where it vanishes (native `solveset`) | `domain=Reals` |
 | [Families of solutions inside other families](#families-of-solutions-inside-other-families) | dropped (`(1, 0, z)` beside `(1, y, z)`) | none |
 | [Zeros at the poles of a denominator](#zeros-at-the-poles-of-a-denominator) | solutions (`1/tan(c) = 0` at `pi/2`); not a root of a factor at a pole of another | none |
 | [Transcendental equations in `solve_system`; roots refuted by positive parameters](#the-substitution-method-of-solve_system-and-its-options) | only complete answers; SymPy's choice with `cases=False` | `principal=True`; `every_branch=True` |
@@ -422,6 +425,39 @@ the intersection of the answer with `Interval.Ropen(0, P)`.
 ConditionSet(x, Contains(Mod(x, 1), Interval.open(1/2, 1)), Reals)
 >>> inequality_set(floor(x) > x/2 + Rational(1, 4), x), inequality_set(Mod(2*x, 3) >= 1, x)
 (Union(Interval.Ropen(1, 3/2), Interval(2, oo)), ConditionSet(x, Contains(Mod(x, 3/2), Interval.Ropen(1/2, 3/2)), Reals))
+
+```
+
+A formula in `g(floor(p*x + q))` with `p`, `q` rational (batch 40, task
+B40S) is solved for the integer `n = floor(p*x + q)` first; when the
+integers found are residue classes modulo `N` (`sin(pi*n/2) > 0` for `n`
+congruent to 1 modulo 4), the answer repeats with the period `N/|p|` and
+is written with its residue as above. An offset which is not rational
+(`Mod(x + 1, pi)`, `frac(x + sqrt(2))`) is moved into the unknown, and the
+residue of the answer is moved back into `[0, P)`. The native `solveset`
+passes an equation in rounding functions of the unknown to the same
+solver (`Eq(floor(sin(x)), 0)` was left unsolved by it).
+
+```python
+>>> from sympy_extras.core import pi
+>>> from sympy_extras.functions import sin
+>>> inequality_set(sin(pi*floor(x)/2) > 0, x), inequality_set(Mod(x + 1, pi) < 1, x)
+(ConditionSet(x, Contains(Mod(x, 4), Interval.Ropen(1, 2)), Reals), ConditionSet(x, Contains(Mod(x, pi), Interval.Ropen(-1 + pi, pi)), Reals))
+
+```
+
+A set which is a union over the integers without a period stays
+unsolved: `sin(floor(x)) > 0` holds on the intervals `[n, n + 1)` with
+`sin(n) > 0`, which repeat with no period since `pi` is irrational, and
+`Mod(x**2, 1) < 1/2` holds on `sqrt(n) <= |x| < sqrt(n + 1/2)` for every
+`n >= 0`. The sets module has no indexed union of sets (the elements of an
+`ImageSet` are expressions, not intervals; there is no union over
+`Naturals0`), and a `ConditionSet` of the formula is the only exact
+answer it can write; `inequality_set` returns that, as SymPy does.
+
+```python
+>>> inequality_set(sin(floor(x)) > 0, x)
+ConditionSet(x, sin(floor(x)) > 0, Reals)
 
 ```
 
@@ -733,6 +769,27 @@ number. The alternative, the generic value only, is `core.limits.limit`.
 
 ```
 
+### Signs of products and quotients of parameters in limit cases
+
+With `cases=True` a limit which depends on the sign of an expression in
+several parameters is split on the sign of one factor at a time
+(`atan(a*b*x)` at `oo`: `a > 0 & b > 0 | a < 0 & b < 0`, `Eq(a, 0) | Eq(b,
+0)`, the rest), and the sign of a quotient is that of the numerator times
+the denominator (`x/(a - 1)`: `a > 1`, `a < 1`). It raised
+`UnknownSignError` (batch 40, task B40I). The value at which the
+expression is not defined (`a = 1` in `atan(x/(a - 1))`) keeps its case,
+`nan` or the limit unevaluated, as the poles of `gamma` in the cases of
+`exp(x*gamma(a))`.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import atan, exp
+>>> ra = Symbol('a', real=True)
+>>> limit(atan(x/(ra - 1)), x, oo, cases=True)
+Piecewise((nan, Eq(a, 1)), (pi*sign(a - 1)/2, True))
+
+```
+
 ### `atan` of a real parameter times the variable
 
 The limit of `atan(a*x)` at `oo` for a real `a` is `pi*sign(a)/2`. It was
@@ -955,9 +1012,10 @@ A power with an oscillating exponent, such as `x**sin(x)`, has bounds only
 by itself or inside a function or product. Inside a sum the limit is left
 unevaluated, because the order of the power swings (from `1/x` to `x`) and
 no term of the sum is its leading term. `x**sin(x) - x` at `oo` was `-oo`,
-but its value is 0 at every `x = pi/2 + 2*k*pi`. The cost is that the
-correct answers `oo` for `x**sin(x) + x` and `-oo` for `x**sin(x) - x**2`
-are now unevaluated too. An oscillating power of a base which is not
+but its value is 0 at every `x = pi/2 + 2*k*pi`. The correct answers `oo`
+for `x**sin(x) + x` and `-oo` for `x**sin(x) - x**2`, unevaluated by this
+rule, are given by a squeeze of the power between its bounds (batch 40,
+task B40I: "Oscillating powers beside a dominant term" below). An oscillating power of a base which is not
 eventually nonnegative (`x**sin(x)` at `-oo`) is complex, with values that
 turn around 0, so it has no bounds on the real line and is left
 unevaluated. It was `AccumBounds(0, oo)`.
@@ -1218,6 +1276,53 @@ exponentials and helpers with asymptotic series. Here:
 >>> from sympy_extras.functions import airyai
 >>> limit(airyai(I*x), x, oo), limit(airyai((1 + I)*x), x, oo)
 (zoo, 0)
+
+```
+
+### Rounding noise and signs of numbers in limits
+
+A limit of special functions at infinity found by Gruntz's algorithm is
+checked numerically at points on the way (`series/branchcuts.py`,
+`contradicted`) and refused when the values disagree. At 160 bits the
+values of `erf(z) - 1` for a large `z` are `1 - 1`, rounding noise, which
+contradicted the right value `0` of `x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8))
+- 1)` at `oo` (batch 40, task B40I). The values at the points are now
+computed again at 400 bits: when they change by more than a millionth of
+their size they are noise, and they contradict nothing. When the
+algorithm stops at the sign of a number it cannot decide for a variable
+without assumptions (`1 - 2*(-1)**(1/4)`, which SymPy's `gruntz` does not
+decide either), the limit is computed again for a variable with the sign
+of the direction (positive at `oo`), which is the same limit.
+
+```python
+>>> from sympy_extras.core import I, Symbol, oo, pi, sqrt
+>>> from sympy_extras.core.limits import limit
+>>> from sympy_extras.functions import erf, exp
+>>> x = Symbol('x')
+>>> limit(x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1), x, oo)
+0
+
+```
+
+### Oscillating powers beside a dominant term
+
+`x**sin(x)` has no limit at `oo` (its values accumulate on `[0, oo]`).
+In a sum `c*B**h + rest`, with `h` oscillating between two numbers `h0 <
+h1` (`limit(h)` an `AccumBounds`) and `B` going to `oo`, the power lies
+between `B**h0` and `B**h1`: when `rest + c*B**h0` and `rest + c*B**h1`
+(the bounds in the order of the sign of `c`) have the same limit, or the
+lower one goes to `oo` or the upper one to `-oo`, that is the limit
+(batch 40, task B40I; it was unevaluated). When `B` goes to `-oo` the
+power is complex, and only a `rest` going to an infinity which dominates
+`|B|**max(|h0|, |h1|)` decides it. Otherwise the limit stays unevaluated
+(`x**sin(x) - x`, whose values accumulate on `[-oo, 0]`).
+
+```python
+>>> from sympy_extras.functions import sin
+>>> limit(x**sin(x) + x, x, oo), limit(x**sin(x) - x**2, x, -oo)
+(oo, -oo)
+>>> limit(x**sin(x) - x, x, oo)
+Limit(-x + x**sin(x), x, oo, dir='-')
 
 ```
 
@@ -2469,6 +2574,37 @@ ConditionalValue(pi/tan(pi*s), (re(s) > -1) & (re(s) < 0))
 
 ```
 
+### A simple pole on the range of a Fourier integral
+
+`x*sin(a*x)/(x**2 - b**2)` over `(0, oo)` has a simple pole at `x = |b|`
+for a real `b != 0`: the integral diverges (with both signs) unless the
+numerator vanishes there (`sin(a*b) = 0`), and `definite_integral` leaves
+it unevaluated (as every divergent integral with infinities of both
+signs). The cases of the position of the pole and the pieces around it
+took 95-190 s to reach the same answer; now a quotient whose numerator is
+entire in `x` (sums, products and integer powers of `x`, `exp`, `sin`,
+`cos`, `sinh`, `cosh`) and whose denominator is a polynomial in `x` with a
+simple zero on the range where the numerator is not zero is left
+unevaluated at once (batch 40, task B40I). A double pole may give a
+signed infinity and is left to the general route. The values on the
+curves where the numerator vanishes are not given as cases. With
+`principal_value=True` the value is `pi*cos(a*b)*sign(a)/2` for real `a`,
+`b`, and for a complex `b` off the real line the residues give
+`pi*exp(I*b*Abs(a))*sign(a)/2` for `im(b) > 0` (above).
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> pa, pb = Symbol('a', positive=True), Symbol('b', positive=True)
+>>> fx = Symbol('x')
+>>> definite_integral(fx*sin(pa*fx)/(fx**2 - pb**2), (fx, 0, oo))
+Integral(x*sin(a*x)/(-b**2 + x**2), (x, 0, oo))
+>>> definite_integral(fx*sin(pa*fx)/(fx**2 - pb**2), (fx, 0, oo), principal_value=True)
+pi*cos(a*b)/2
+
+```
+
 ### Divergent integrals over regions
 
 `integrate_by_ranges` follows the same rule cell by cell: an integrand which
@@ -3004,6 +3140,20 @@ exp(x/2)*Ei(-x/2)/sqrt(exp(x))
 Ei(-r/2)
 
 ```
+
+### The heuristic Risch method after a proved verdict
+
+`indefinite_integral` tries Cherry's algorithm for error functions
+(`erf_integral`) before the heuristic Risch method. When it proves that the
+integrand has no antiderivative in elementary functions and error
+functions, the heuristic method still runs, because its candidates may hold
+other functions (`Ei`, `li`, `Si`, `Ci`, `polylog`, Bessel functions): the
+verdict does not exclude them. It stops before its linear systems only when
+all its components are elementary functions and error functions (`erf`,
+`erfc`, `erfi`, the Fresnel integrals), since every candidate antiderivative
+would then be one (batch 40, task B40I: `erf(x)*erf(2*x)*erf(3*x)` spent
+about a minute there). The method by Meijer G-functions is not skipped: its
+answers, in hypergeometric functions, are outside the verdict.
 
 ### Pivots of the LU decomposition of floats
 
@@ -3826,11 +3976,21 @@ choices:
   coefficients of the powers of `exp(v)`) proved nonelementary, next to
   the integrals of the others: the integral of the whole is elementary
   exactly when that of each part is.
-- **Exponentials of a radical.** Only one radicand with one exponential
-  `t = exp(u)` over `QQ(x)`, the exponents of the radical rational
-  multiples of one `r*y**s` up to terms of the field (`exp(x +
+- **Exponentials of a radical.** Only one radicand in the exponents with
+  one exponential `t = exp(u)` over `QQ(x)`, the exponents of the radical
+  rational multiples of one `r*y**s` up to terms of the field (`exp(x +
   sqrt(x + exp(x)))` is `t*exp(sqrt(x + exp(x)))`), no `exp(v)` in a
-  denominator, no parameter. Not decided (`None`), never guessed: a
+  denominator. Radicals of other radicands outside the exponent
+  (`sqrt(x)*exp(sqrt(x + exp(x)))`) are decided when they are independent
+  of the radical of the exponent and of each other (batch 40, task B40I):
+  the coefficient of each product `z_j` of them has its own Risch
+  equation, with `D(z_j)/z_j` added. Parameters (batch 40, task B40I) are
+  constants of the field: a nonelementary verdict is that of their generic
+  values (as for `exp(a*x**2)`: `exp(a*sqrt(x + exp(x)))` is nonelementary,
+  although `a = 0` gives `1`), and an elementary answer gets the cases of
+  the zeros of the leading and trailing coefficients in `t` of the
+  radicands and of `r` (`exp(a*sqrt(x + exp(x)))/a` is `sqrt(x +
+  exp(x))` at `a = 0`). Not decided (`None`), never guessed: a
   bound space of more than 20 unknowns (or of a linear system too large
   for the elimination over `QQ(x)`: unknowns times one more than the
   degree in `x` of its entries above 140), an elimination ending in two
@@ -7754,18 +7914,34 @@ transcendental over the rational functions of the others (Lindemann and
 Weierstrass for the numbers), so that no polynomial relation which the
 decomposition divides by vanishes there, and the decomposition holds as
 for a parameter. The powers of one exponential count as one
-(`exp(a)` and `exp(2*a)` are `t` and `t**2`). Two of them (`pi` and
-`E`, whose algebraic independence follows from Schanuel's conjecture,
-which `settings.assume_schanuel` assumes for the Risch algorithm but which
-is not used here yet), and the algebraic functions of the
-parameters (`sqrt(a)`, whose square is `a`: the decomposition over `a`
-and an independent `sqrt(a)` would divide by `sqrt(a)**2 - a`), are
-refused with `NotImplementedError`.
+(`exp(a)` and `exp(2*a)` are `t` and `t**2`). Several of them are as
+many parameters (batch 40, task B40M) when Schanuel's conjecture makes
+them algebraically independent (`settings.assume_schanuel`, on by
+default): `pi`, `E`, one logarithm of a number and one exponential of
+the parameters; two logarithms of numbers (`log(2)`, `log(3)`) are
+refused, and so are all of them but one with `assume_schanuel` off. The
+radicals of a parameter (`sqrt(a)`, `a**(1/3)`, `a**(3/2)`) are the
+powers of one new parameter `t` with `t**n = a`, `n` the least common
+multiple of their indices (the decomposition over `a` and an independent
+`sqrt(a)` would divide by `sqrt(a)**2 - a`), written back with the
+principal root `a**(1/n)`: the decomposition is an identity in `t`, so it
+holds at every value of `a`, complex ones too, where it is defined. With
+`cases=True` and radicals of one parameter, the real values where a
+denominator vanishes are the real zeros of its norm over the radicals
+(the product of its conjugates `t -> w*t`, `w**n = 1`), kept where the
+principal root makes it vanish: `sqrt(a) - I` is zero at `a = -1`, where
+`sqrt(-1) = I`. With radicals of a parameter beside other parameters,
+`cases=True` raises `NotImplementedError`: the special values of the
+parameters (`_special_values`) do not see the case `b = sqrt(a)` of
+`1/((x - sqrt(a))*(x - b))`, which was left out. A radical of a
+parameter inside another function (`exp(sqrt(a))`) is refused.
 
 ```python
->>> from sympy_extras.core import pi
+>>> from sympy_extras.core import pi, sqrt
 >>> apart(1/(x**2 + pi), x, full=True)
 -RootSum(_a**2 + pi, Lambda(_a, _a/(-_a + x)))/(2*pi)
+>>> apart(1/((x - sqrt(a))*(x - I)), x, full=True, cases=True).args[0]
+((x - I)**(-2), Eq(a, -1))
 
 ```
 
@@ -10068,6 +10244,32 @@ Piecewise((1, Eq(a, 0)), (nan, True))
 
 ```
 
+An eliminant free of the unknown but not of the parameters
+(`sqrt(x + a) = sqrt(x)`, whose eliminant is `a`) has no root: the
+equation has solutions only where it vanishes, and there the native
+`solveset` (batch 40, task B40S) solves the equation at that value of the
+parameter (every `x` at which it is defined, over the reals `[0, oo)`).
+The factors free of the unknown of an eliminant (`a**2` in `a**2*(4 - x)`
+for `a*sqrt(x) = 2*a`) and the values excluded by the conditions `Ne(e,
+0)` of the generic roots get the same cases: those answers had no
+solution at `a = 0`. A case is made where the values of the parameters
+are found (a factor linear in a parameter, or a polynomial in one
+parameter); otherwise the case keeps the equation under `Eq(e, 0)`. The
+front end `solve` asks `solveset` for generic answers (`generic=True`),
+for which the equation stays unsolved as before: its cases over the
+complex numbers, restricted to the reals afterwards, would keep the
+points where the radicals are not real.
+
+```python
+>>> from sympy_extras.solvers.solveset import solveset
+>>> from sympy_extras.sets import Complexes
+>>> solveset(sqrt(x + a) - sqrt(x), x, Complexes), solveset(sqrt(x + a) - sqrt(x), x, Reals)
+(ConditionSet(x, Eq(a, 0), Complexes), ConditionSet(x, Eq(a, 0), Interval(0, oo)))
+>>> solveset(a*sqrt(x) - 2*a, x, Complexes)
+Union(ConditionSet(x, Eq(a, 0), Complexes), {4})
+
+```
+
 The limits: with parameters only the factors of degree at most two of the
 eliminant are solved (the formulas of Cardano and Ferrari under the
 conditions of the radicals are not simplified into a usable answer), so
@@ -10077,7 +10279,13 @@ condition is not decided, or at which the first subresultant of a step
 vanishes (the value of the radical is not determined by the root), leaves
 the equation unsolved. A root at a value of the parameters which the
 condition of a generic root leaves undecided (a pole of the root) gets no
-case of its own unless it is one of the isolated values above.
+case of its own unless it is one of the isolated values above, or, in the
+native `solveset`, a value excluded by a condition `Ne(e, 0)`. The cube
+roots with a parameter (`x**(1/3) + (x + a)**(1/3) = 1`, whose roots are
+Cardano's `(1/2 + (s - a/4)**(1/3) - (s + a/4)**(1/3))**3`, `s =
+sqrt(4*a**2 + 1)/8`, over the reals for `-1 <= a <= 1`) stay unsolved: the
+conditions of the principal cube roots on the formulas of Cardano are not
+decided exactly.
 
 ### Families of solutions inside other families
 
@@ -11223,5 +11431,95 @@ formulas gave values which are not real (`singular_values` of `[[sqrt(y),
 >>> p = Symbol('p', positive=True)
 >>> svd(ExprMatrix.from_rows([[1/p, 0], [0, 1/p]]))
 (ExprMatrix([[1, 0], [0, 1]]), ExprMatrix([[1/p, 0], [0, 1/p]]), ExprMatrix([[1, 0], [0, 1]]))
+
+```
+
+## Matrices and partial fractions (batch 40, task B40M)
+
+### Order of the singular values with a symbol
+
+The singular values of a matrix with symbols are in the order of their
+formulas, decreasing where that order holds for all the values of the
+symbols and in no particular order otherwise (`[[a, 0], [0, 2]]` gives
+`sqrt(a**2)` and `2` at every `a`). `svd(M, ordered=True)` puts them in
+decreasing order at every real value of one symbol: the real line is cut
+at the real zeros of the discriminant of the squarefree part of the
+characteristic polynomial of `M^* M`, where two singular values may cross;
+the order on each interval is the one at a rational point inside it, and
+at each point of the cases of the decomposition the one there, both
+decided by certified signs; the columns of `U` and `V` are permuted with
+the singular values, as cases `a <= r` of the `Piecewise` entries after
+those of the points. It is opt-in because the cases multiply the size of
+the entries, which the other users of `svd` do not read. It is refused
+(`NotImplementedError`) with several symbols (the cells of the plane are
+not intervals), with entries which are not rational functions of the
+symbol (with `I`), beyond eight zeros of the discriminant, or when an
+order is not decided.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.matrices.svd import svd
+>>> a_o = Symbol('a')
+>>> svd(ExprMatrix.from_rows([[a_o, 0], [0, 2]]), ordered=True)[1][0, 0]
+Piecewise((2, Eq(a, 0)), (sqrt(a**2), a <= -2), (2, a <= 2), (sqrt(a**2), True))
+
+```
+
+A matrix of numbers with a denominator `p + I*q`, `p` and `q` real
+numbers which are not all algebraic (`1/(1 + I*pi)`), is decomposed with
+the denominator made real, `(p - I*q)/(p**2 + q**2)`; it was refused.
+
+### Elementary divisors of matrices of functions
+
+`elementary_divisors` of a matrix with functions of one argument (sines
+and cosines of its integer multiples, exponentials, hyperbolic
+functions), with `pi` and `E` (independent by Schanuel's conjecture) or
+with radicals of a parameter gives the divisors over the field of the
+rational functions of these kernels: it computes them over the rational
+functions of new symbols (`u = tan(h/2)`, `w = exp(h)`, `t` with `t**2 =
+a`), makes them monic and writes them back. This is right only when the
+two fields are the same: `cos(t)` and `cos(2*t)` generate a field of
+which `tan(t/2)` is an extension of degree 4, where the factors of the
+characteristic polynomial may split further. The field generated by the
+new values of the kernels is compared with the field of the new symbol by
+Lüroth's degree (the gcd of the numerators of `f(y) - f(u)`), and
+`NotImplementedError` is raised when it is smaller (`cos(t)` with
+`cos(2*t)`, `sin(t)` with `cos(2*t)`, `cosh(t)` with `cosh(2*t)`;
+`sin(t)` with `sin(2*t)` generate the whole field and are decomposed).
+
+```python
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.matrices.normalforms import elementary_divisors
+>>> t_e, x_e = Symbol('t'), Symbol('x')
+>>> elementary_divisors(ExprMatrix.from_rows([[sin(t_e), 1], [0, sin(t_e)]]), x_e)
+[(x - sin(t), 2)]
+
+```
+
+### Cases of matrices at algebraic numbers and with `I`
+
+`parametric_cases` of the spectral operations (eigenvalues, eigenvectors,
+the Jordan form, the diagonalisation) gives a case at a real root of a
+polynomial in one parameter which is not written in radicals
+(`CRootOf(a**3 - a - 1, 0)`) or is the cosine of a rational multiple of
+`pi` (`2*cos(2*pi/9)`): the matrix there is one over the number field of
+that number, whose characteristic polynomial is factored by Trager's
+algorithm and whose eigenvectors are found by elimination over it. Such
+points were left in the generic condition (`Ne(a**3 - a - 1, 0)`) with no
+case. The other operations keep the points written in radicals only.
+Entries with `I` or square roots of rational numbers have the norms of
+their pivots, leading coefficients and denominators as the polynomials
+whose real zeros are the candidates (the parameters are real: a point
+which is not real, `a = I`, is dropped as everywhere in the package;
+`[[I*a, 1], [0, I]]` is not diagonalisable at `a = 1` only).
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.matrices.parametric import parametric_cases
+>>> parametric_cases(ExprMatrix.from_rows([[a_o, 1], [0, a_o**3 - 1]]), 'is_diagonalizable')
+[(Eq(a, CRootOf(a**3 - a - 1, 0)), False), (Ne(a, CRootOf(a**3 - a - 1, 0)), True)]
+>>> parametric_cases(ExprMatrix.from_rows([[I*a_o, 1], [0, I]]), 'is_diagonalizable')
+[(Eq(a, 1), False), (Ne(a, 1), True)]
 
 ```

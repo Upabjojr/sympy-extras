@@ -83,7 +83,25 @@ and `\int a_0` is elementary over `L`; the solutions give
 The **Risch differential equation in `L`** is solved in the components
 `b = \sum_i b_i y^i`, `b_i \in K`: `Db_i + \frac{i}{N}\frac{DB}{B} b_i +
 \varphi\,B^{[j + s \ge N]} b_j = a_i` (`j = i - s \bmod N`, `m\,Dv =
-\varphi y^s`). At a place `p` of `K` the automorphisms `y \mapsto \zeta y`
+\varphi y^s`). **Other radicals** `y_k = B_k^{1/N_k}` of the integrand,
+outside the exponent (`\sqrt{x}\,e^{\sqrt{x + e^x}}`, batch 40, task
+B40I), independent of `y` and of each other over `\bar C K`, make `L' =
+L(y_2, \ldots)` a Kummer extension of `L`: its automorphisms over `L`
+commute with `D` and with the product by `Dv`, so the coefficient of
+`\theta^m z_j` (`z_j = \prod_k y_k^{j_k}`) has its own equation `D(b z_j)
++ m\,Dv\,b z_j = a z_j`, that is the equation above with the twist
+`Dz_j/z_j = \sum_k j_k DB_k/(N_k B_k) \in K` added to the diagonal; the
+bounds below are those of `b z_j` (`\nu(z_j) = \sum_k j_k\nu(B_k)/N_k`
+shifts `\nu(a)` and the orders of the `b_i`, and the ramification index
+of `K(y, z_j)` is the least common multiple of those of `y` and `z_j`).
+**Parameters** in `r`, `B`, `B_k` and the coefficients are constants of
+`C`; the verdict is that of their generic values (as for `e^{a x^2}`), and
+an elementary answer gets the cases of the zeros of the leading and
+trailing coefficients in `t` of `B`, `r` and the `B_k`
+(:func:`~.algebraic.parameter_cases`: `a = 0` in `e^{a\sqrt{x + e^x}}/a`).
+An exponential of a radical in a denominator (`\theta` not a Laurent
+monomial), radicals of two radicands in the exponents and dependent
+radicals are refused (``None``). At a place `p` of `K` the automorphisms `y \mapsto \zeta y`
 permute the places above it, so a lower bound `\beta` of `\nu_P(b)` (in
 the units of `p`) the same at all of them holds exactly when
 `\nu_p(b_i) \ge \lceil \beta - i\,\nu_p(B)/N \rceil` for every `i`
@@ -551,13 +569,17 @@ def mixed_exponential_antiderivative(f: Expr, x: Symbol) -> Optional[Expr]:
 
 @dataclass(frozen=True)
 class _ExponentialSplit:
-    """The integrand ``sum terms[(m, i)]*theta**m*y**i`` with ``y =
-    base**(1/N)`` and ``theta = exp(r*y**s)``."""
+    """The integrand ``sum terms[(m, i, j)]*theta**m*y**i*z_j`` with ``y =
+    base**(1/N)``, ``theta = exp(r*y**s)`` and ``z_j = prod_k
+    others[k]**(j[k]/orders[k])``, the radicals of the integrand which are
+    not in the exponent (none: ``j == ()``)."""
     base: Expr
     N: int
     s: int
     r: Expr
-    terms: dict[tuple[int, int], Expr]
+    others: list[Expr]
+    orders: list[int]
+    terms: dict[tuple[int, int, Exponents], Expr]
 
 
 def _components(R: RationalFunction, Y: Dummy, N: int, B: RationalFunction) -> Optional[list[RationalFunction]]:
@@ -576,42 +598,59 @@ def _components(R: RationalFunction, Y: Dummy, N: int, B: RationalFunction) -> O
     return [reduced.nth(i) for i in range(N)]
 
 
-def _exponential_split(f: Expr, x: Symbol) -> Optional[_ExponentialSplit]:
-    """``f`` as a Laurent polynomial in one exponential ``theta = exp(r*y**s)``
-    of a radical ``y`` with coefficients in ``K(y)``; ``None`` when ``f``
-    has several radicands, no exponential of the radical, exponentials of
-    the radical which are not rational multiples of one ``r*y**s`` (up to
-    terms without the radical), or ``theta`` in a denominator."""
-    nodes = _radical_nodes(f, x)
-    bases = {p.base for p in nodes}
-    if len(bases) != 1:
-        return None
-    base = bases.pop()
-    if _radical_nodes(base, x):
-        return None
+def _order_of(base: Expr, nodes: list[Pow]) -> int:
+    """The common denominator of the exponents of the powers of ``base``."""
     N = 1
     for p in nodes:
         exponent = p.exp
-        if isinstance(exponent, Rational):
+        if p.base == base and isinstance(exponent, Rational):
             N = N*exponent.q//gcd(N, exponent.q)
-    Y = unique_dummy('y')
-    rule: dict[Basic, Basic] = {}
-    for p in nodes:
-        exponent = p.exp
-        if isinstance(exponent, Rational):
-            rule[p] = pow(Y, Integer(exponent.p*N//exponent.q))
+    return N
+
+
+def _exponential_split(f: Expr, x: Symbol) -> Optional[_ExponentialSplit]:
+    """``f`` as a Laurent polynomial in one exponential ``theta = exp(r*y**s)``
+    of a radical ``y`` with coefficients in ``K(y, y_2, ..., y_k)``, the
+    other radicals ``y_k`` of the integrand outside the exponent; ``None``
+    when the exponentials have radicals of several radicands, no
+    exponential of a radical is there, the exponentials of the radical are
+    not rational multiples of one ``r*y**s`` (up to terms without the
+    radical), or ``theta`` is in a denominator."""
+    nodes = _radical_nodes(f, x)
     exponentials = sorted((e for e in f.atoms(Exp) if isinstance(e, Exp) and _radical_nodes(as_expr(e.args[0]), x)),
                           key=default_sort_key)
     if not exponentials:
         return None
+    inner = {p.base for e in exponentials for p in _radical_nodes(as_expr(e.args[0]), x)}
+    if len(inner) != 1:
+        return None
+    base = inner.pop()
+    others = sorted({p.base for p in nodes} - {base}, key=default_sort_key)
+    if _radical_nodes(base, x) or any(_radical_nodes(b, x) for b in others):
+        return None
+    N = _order_of(base, nodes)
+    orders = [_order_of(b, nodes) for b in others]
+    Y = unique_dummy('y')
+    Ws = [unique_dummy('w') for _ in others]
+    rule: dict[Basic, Basic] = {}
+    for p in nodes:
+        exponent = p.exp
+        if not isinstance(exponent, Rational):
+            continue
+        if p.base == base:
+            rule[p] = pow(Y, Integer(exponent.p*N//exponent.q))
+        else:
+            k = others.index(p.base)
+            rule[p] = pow(Ws[k], Integer(exponent.p*orders[k]//exponent.q))
     try:
         B = RationalFunction.from_expr(base)
+        Bs = [RationalFunction.from_expr(b) for b in others]
         s = 0
         reference = _rf(0)
         parts: list[tuple[Exp, RationalFunction, Fraction]] = []
         for e in exponentials:
             w = _xrep(as_expr(e.args[0]), rule)
-            if not _rational_in(w, Y):
+            if not _rational_in(w, Y) or w.has(*Ws):
                 return None
             found = _components(RationalFunction.from_expr(w), Y, N, B)
             if found is None:
@@ -634,9 +673,26 @@ def _exponential_split(f: Expr, x: Symbol) -> Optional[_ExponentialSplit]:
         for e, w0, ratio in parts:
             rule[e] = mul(exp(w0.as_expr()), pow(Theta, Integer(int(ratio*denominator))))
         h = _xrep(f, rule)
-        if not _rational_in(h, Y) or not _rational_in(h, Theta) or _radical_nodes(h, x):
+        if not _rational_in(h, Y) or not _rational_in(h, Theta) or not all(_rational_in(h, W) for W in Ws) \
+                or _radical_nodes(h, x):
             return None
         R = RationalFunction.from_expr(h)
+        if any(b.has(Y, Theta, *Ws) for b in [B] + Bs):
+            return None
+        # the other radicals first, one at a time (as _split): the
+        # denominator is then free of them, a monomial in theta when the
+        # integrand is a Laurent polynomial in theta
+        for W, Nk, Bk in zip(Ws, orders, Bs):
+            P = TowerPoly.from_element(R.numerator(), W)
+            Q = TowerPoly.from_element(R.denominator(), W)
+            if P is None or Q is None:
+                return None
+            M = TowerPoly.monomial(W, Nk) - TowerPoly.ground(Bk, W)
+            try:
+                inverse = Q.invert(M)
+            except (ValueError, ZeroDivisionError):
+                return None
+            R = (P*inverse).rem(M).as_element()
         # the powers of theta first (the denominator is a monomial in it),
         # then the components of each coefficient, with one inverse of the
         # common denominator modulo Y**N - B: Euclid's algorithm with theta
@@ -654,7 +710,7 @@ def _exponential_split(f: Expr, x: Symbol) -> Optional[_ExponentialSplit]:
             inverse = Q.invert(M)
         except ValueError:
             return None
-        terms: dict[tuple[int, int], Expr] = {}
+        terms: dict[tuple[int, int, Exponents], Expr] = {}
         for k, coefficient in num.terms():
             P = TowerPoly.from_element(coefficient, Y)
             if P is None:
@@ -662,36 +718,56 @@ def _exponential_split(f: Expr, x: Symbol) -> Optional[_ExponentialSplit]:
             reduced = (P*inverse).rem(M)
             for i in range(N):
                 c = reduced.nth(i)
-                if not c.is_zero:
-                    terms[(k - d, i)] = c.as_expr()
+                if c.is_zero:
+                    continue
+                pieces: dict[Exponents, RationalFunction] = {(): c}
+                for W, Nk in zip(Ws, orders):
+                    expanded: dict[Exponents, RationalFunction] = {}
+                    for key, piece in pieces.items():
+                        poly = TowerPoly.from_element(piece, W)
+                        if poly is None or poly.degree() >= Nk:
+                            return None
+                        for power in range(Nk):
+                            part = poly.nth(power)
+                            if not part.is_zero:
+                                expanded[key + (power,)] = part
+                    pieces = expanded
+                for key, piece in pieces.items():
+                    terms[(k - d, i, key)] = piece.as_expr()
     except (UnsupportedConstant, ZeroDivisionError):
         return None
     r = reference/_rf(denominator)
-    return _ExponentialSplit(base, N, s, r.as_expr(), terms)
+    return _ExponentialSplit(base, N, s, r.as_expr(), others, orders, terms)
 
 
 @dataclass(frozen=True)
 class _KummerField:
     """``L = K(y)``, ``y**N = B``, ``K = C(x)(t)`` with ``t`` an exponential,
-    the exponent ``v = r*y**s`` and the components ``a[m]`` of the
-    coefficient of ``theta**m``."""
+    the exponent ``v = r*y**s``, the radicands ``Bs`` (of orders
+    ``orders``) of the other radicals and the components ``a[(m, j)]`` of
+    the coefficient of ``theta**m*z_j``."""
     DE: DifferentialExtension
     N: int
     s: int
     B: RationalFunction
     r: RationalFunction
-    a: dict[int, list[RationalFunction]]
+    Bs: list[RationalFunction]
+    orders: list[int]
+    a: dict[tuple[int, Exponents], list[RationalFunction]]
 
 
 def _kummer_field(split: _ExponentialSplit, x: Symbol) -> Optional[_KummerField]:
     """The tower ``C(x)(t)`` of the integrand (``None`` unless it is one
-    exponential over the rational functions, the radicand involves it and
-    ``Y**N - B`` is irreducible over ``Cbar*K``)."""
+    exponential over the rational functions, the radicand of the exponent
+    involves it, ``Y**N - B`` is irreducible over ``Cbar*K`` and the
+    radicals are independent over it)."""
     keys = list(split.terms)
     Z = [unique_dummy('z') for _ in keys]
     W = unique_dummy('w')
     V = unique_dummy('v')
-    E = add(*[mul(split.terms[k], z) for k, z in zip(keys, Z)], mul(split.base, W), mul(split.r, V))
+    Ws = [unique_dummy('w') for _ in split.others]
+    E = add(*[mul(split.terms[k], z) for k, z in zip(keys, Z)], mul(split.base, W), mul(split.r, V),
+            *[mul(b, w) for b, w in zip(split.others, Ws)])
     try:
         DE = DifferentialExtension(E, x, handle_first='exp', dummy=True)
     except NotImplementedError:
@@ -702,15 +778,20 @@ def _kummer_field(split: _ExponentialSplit, x: Symbol) -> Optional[_KummerField]
     element = DE.fa.as_element()/DE.fd.as_element()
     B = element.diff(W)
     r = element.diff(V)
+    Bs = [element.diff(w) for w in Ws]
     G = {k: element.diff(z) for k, z in zip(keys, Z)}
-    if B.has(*Z, W, V) or r.has(*Z, W, V) or any(g.has(*Z, W, V) for g in G.values()):
+    if any(e.has(*Z, W, V, *Ws) for e in [B, r] + Bs + list(G.values())):
         return None
     if not B.has(t) or _common_multiplicity(B, t, split.N) != 1:
         return None
-    a: dict[int, list[RationalFunction]] = {}
-    for (m, i), g in G.items():
-        a.setdefault(m, [_rf(0) for _ in range(split.N)])[i] = g
-    return _KummerField(DE, split.N, split.s, B, r, a)
+    if Bs and not _independent(_Field(DE, [B] + Bs, {}), [split.N] + split.orders):
+        # a product of the radicals in K: the components in the other
+        # radicals are not unique
+        return None
+    a: dict[tuple[int, Exponents], list[RationalFunction]] = {}
+    for (m, i, j), g in G.items():
+        a.setdefault((m, j), [_rf(0) for _ in range(split.N)])[i] = g
+    return _KummerField(DE, split.N, split.s, B, r, Bs, split.orders, a)
 
 
 @dataclass(frozen=True)
@@ -936,28 +1017,42 @@ _UNDECIDED: Final[_Outcome] = _Outcome(False)
 _NO_SOLUTION: Final[_Outcome] = _Outcome(True)
 
 #: the most unknowns (coefficients in ``C(x)``) of the bounded space, and
-#: the most unknowns times one more than the degree in ``x`` of the entries
-#: of the linear system: the elimination over ``QQ(x)`` fills in (25
+#: the most unknowns times one more than the degree in ``x`` and the
+#: parameters (the sum of the degrees in each) of the entries of the
+#: linear system: the elimination over ``QQ(x)`` fills in (25
 #: unknowns of degree 10 took minutes, 13 of degree 6 a fifth of a second)
 _MAX_UNKNOWNS: Final[int] = 20
 _MAX_WEIGHT: Final[int] = 140
 
 
-def _bounds(field: _KummerField, a: list[RationalFunction], phi: RationalFunction, m: int
+def _twist_order(field: _KummerField, j: Exponents, place: _Place, t: Expr) -> Fraction:
+    """The order at ``place`` (in the units of ``K``) of ``z_j = prod_k
+    y_k**j[k]``, the product of the other radicals."""
+    total = Fraction(0)
+    for jk, Bk, Nk in zip(j, field.Bs, field.orders):
+        if jk:
+            total += Fraction(jk*_nu(Bk, place, t), Nk)
+    return total
+
+
+def _bounds(field: _KummerField, a: list[RationalFunction], phi: RationalFunction, m: int, j: Exponents
             ) -> Optional[tuple[list[_Place], dict[int, Fraction]]]:
     """The places where a solution may have poles and a lower bound
-    ``beta`` of its order there (in the units of ``K``: at every place
-    ``P`` above, ``nu_P(b)/e_P >= beta``), by the module docstring;
-    ``None`` when ``theta`` is not a monomial over ``L`` (``v`` has no
-    pole)."""
+    ``beta`` of the order of ``b*z_j`` there (in the units of ``K``: at
+    every place ``P`` above, ``nu_P(b*z_j)/e_P >= beta``), by the module
+    docstring; ``None`` when ``theta`` is not a monomial over ``L`` (``v``
+    has no pole)."""
     DE, N, s, B, r = field.DE, field.N, field.s, field.B, field.r
     t = DE.t
     # a pole of b (beta < 0) needs nu(a) < 0 or a pole of v, f: the
-    # denominators of the data and the radicand; their numerators only
+    # denominators of the data and the radicands; their numerators only
     # split the places
     nonzero = [ai for ai in a if not ai.is_zero]
     support = [ai.denominator() for ai in nonzero] + [phi.denominator(), r.denominator(), B.numerator(),
                                                        B.denominator()]
+    for jk, Bk in zip(j, field.Bs):
+        if jk:
+            support.extend([Bk.numerator(), Bk.denominator()])
     others = [ai.numerator() for ai in nonzero] + [phi.numerator(), r.numerator()]
     places = [_Place('normal', q) for q in _coprime_basis(support, others, t)] + [_Place('zero'), _Place('infinity')]
     betas: dict[int, Fraction] = {}
@@ -966,7 +1061,9 @@ def _bounds(field: _KummerField, a: list[RationalFunction], phi: RationalFunctio
     V = r**nprime*B**(s*nprime//N)
     for index, place in enumerate(places):
         mB = _nu(B, place, t)
-        nu_a = min(Fraction(_nu(ai, place, t)) + Fraction(i*mB, N) for i, ai in enumerate(a) if not ai.is_zero)
+        nu_z = _twist_order(field, j, place, t)
+        nu_a = min(Fraction(_nu(ai, place, t)) + Fraction(i*mB, N) for i, ai in enumerate(a) if not ai.is_zero) \
+            + nu_z
         nu_v = Fraction(_nu(r, place, t)) + Fraction(s*mB, N)
         nu_f = Fraction(_nu(phi, place, t)) + Fraction(s*mB, N)
         pole = pole or nu_v < 0
@@ -988,7 +1085,9 @@ def _bounds(field: _KummerField, a: list[RationalFunction], phi: RationalFunctio
                 return None
             betas[index] = nu_a - nu_f
             continue
+        # the ramification index of the places of K(y, z_j) above
         e = N//gcd(N, mB)
+        e = e*nu_z.denominator//gcd(e, nu_z.denominator)
         mu = 0
         if nu_v == 0:
             mu = _cancellation_order(_value(V, place, t), nprime, e, m, 1 if place.kind == 'zero' else -1, DE)
@@ -1064,25 +1163,32 @@ def _solve_system(Phi: list[list[RationalFunction]], Psi: list[list[RationalFunc
     return _UNDECIDED
 
 
-def _rde_in_kummer(field: _KummerField, m: int) -> _Outcome:
-    r"""The solution ``b`` in ``L`` (its components) of ``Db + m*Dv*b =
-    a``, ``a`` the coefficient of ``theta**m``, by the bounds of
-    :func:`_bounds` and :func:`_solve_system`; every solution is checked."""
+def _rde_in_kummer(field: _KummerField, m: int, j: Exponents) -> _Outcome:
+    r"""The solution ``b`` in ``L`` (its components) of ``D(b*z_j) +
+    m*Dv*b*z_j = a*z_j``, that is ``Db + (Dz_j/z_j)*b + m*Dv*b = a`` (``a``
+    the coefficient of ``theta**m*z_j``; ``Dz_j/z_j = sum_k
+    j_k*DB_k/(N_k*B_k)``), by the bounds of :func:`_bounds` on ``b*z_j``
+    and :func:`_solve_system`; every solution is checked."""
     DE, N, s, B, r = field.DE, field.N, field.s, field.B, field.r
     t, x = DE.t, DE.T[0]
-    a = field.a[m]
+    a = field.a[(m, j)]
     DB = derivation_element(B, DE)
+    twist = _rf(0)
+    for jk, Bk, Nk in zip(j, field.Bs, field.orders):
+        if jk:
+            twist = twist + _rf(jk)*derivation_element(Bk, DE)/(Bk*_rf(Nk))
     phi = _rf(m)*(derivation_element(r, DE) + _rf(s)*DB*r/(B*_rf(N)))
     if phi.is_zero:
         return _UNDECIDED
-    found = _bounds(field, a, phi, m)
+    found = _bounds(field, a, phi, m, j)
     if found is None:
         return _UNDECIDED
     places, betas = found
     mB = {index: _nu(B, place, t) for index, place in enumerate(places)}
+    nu_z = {index: _twist_order(field, j, place, t) for index, place in enumerate(places)}
     unknowns: list[tuple[int, RationalFunction]] = []
     for i in range(N):
-        orders = {index: _ceil(beta - Fraction(i*mB[index], N)) for index, beta in betas.items()}
+        orders = {index: _ceil(beta - Fraction(i*mB[index], N) - nu_z[index]) for index, beta in betas.items()}
         denominator = _rf(1)
         low = 0
         top = 0
@@ -1094,8 +1200,8 @@ def _rde_in_kummer(field: _KummerField, m: int) -> _Outcome:
             elif place.kind == 'infinity':
                 top = orders[index]
         delta = max(denominator.degree(t), 0) - low - top
-        for j in range(delta + 1):
-            unknowns.append((i, RationalFunction.generator(t)**(low + j)/denominator))
+        for k in range(delta + 1):
+            unknowns.append((i, RationalFunction.generator(t)**(low + k)/denominator))
     if len(unknowns) > _MAX_UNKNOWNS:
         return _UNDECIDED
     U = len(unknowns)
@@ -1103,7 +1209,7 @@ def _rde_in_kummer(field: _KummerField, m: int) -> _Outcome:
     Q = [[_rf(0) for _ in range(U)] for _ in range(N)]
     for u, (i, element) in enumerate(unknowns):
         P[i][u] = element
-        Q[i][u] = Q[i][u] + derivation_element(element, DE) + _rf(i)*DB*element/(B*_rf(N))
+        Q[i][u] = Q[i][u] + derivation_element(element, DE) + (_rf(i)*DB/(B*_rf(N)) + twist)*element
         target = (i + s) % N
         Q[target][u] = Q[target][u] + phi*element*(B if i + s >= N else _rf(1))
     Phi: list[list[RationalFunction]] = []
@@ -1131,8 +1237,11 @@ def _rde_in_kummer(field: _KummerField, m: int) -> _Outcome:
             A.append(polys[2*U].nth(k))
     if U == 0:
         return _NO_SOLUTION
-    degree = max((max(e.degree(x), e.denominator().degree(x)) for row in Phi + Psi for e in row if not e.is_zero),
-                 default=0)
+    # the degrees in the parameters count as those in x: the gcds of the
+    # elimination over QQ(x, a) are multivariate (a cube root with a**2 in
+    # its radicand took minutes)
+    degree = max((sum(max(e.degree(g), e.denominator().degree(g)) for g in e.free_gens())
+                  for row in Phi + Psi for e in row if not e.is_zero), default=0)
     if U*(degree + 1) > _MAX_WEIGHT:
         return _UNDECIDED
     outcome = _solve_system(Phi, Psi, A, x)
@@ -1142,9 +1251,9 @@ def _rde_in_kummer(field: _KummerField, m: int) -> _Outcome:
     for c, (i, element) in zip(outcome.solution, unknowns):
         b[i] = b[i] + c*element
     for i in range(N):
-        j = (i - s) % N
-        residual = derivation_element(b[i], DE) + _rf(i)*DB*b[i]/(B*_rf(N)) \
-            + phi*b[j]*(B if j + s >= N else _rf(1)) - a[i]
+        previous = (i - s) % N
+        residual = derivation_element(b[i], DE) + (_rf(i)*DB/(B*_rf(N)) + twist)*b[i] \
+            + phi*b[previous]*(B if previous + s >= N else _rf(1)) - a[i]
         if not residual.is_zero:
             raise NotImplementedError('the Risch differential equation over the radical returned a wrong solution')
     return _Outcome(True, b)
@@ -1172,8 +1281,6 @@ def integrate_exponential_of_radical(f: Expr, x: Symbol) -> Optional[tuple[Expr,
     >>> integrate_exponential_of_radical(exp(sqrt(x + exp(x))), x)
     (0, Integral(exp(sqrt(x + exp(x))), x))
     """
-    if f.free_symbols - {x}:
-        return None
     split = _exponential_split(f, x)
     if split is None:
         return None
@@ -1183,6 +1290,24 @@ def integrate_exponential_of_radical(f: Expr, x: Symbol) -> Optional[tuple[Expr,
         return None
 
 
+def _other_product(j: Exponents, split: _ExponentialSplit) -> Expr:
+    """``z_j`` written with the principal radicals of the integrand."""
+    return mul(*[pow(b, Rational(jk, Nk)) for jk, b, Nk in zip(j, split.others, split.orders) if jk])
+
+
+def _exponential_parts(field: _KummerField) -> list[Expr]:
+    """The leading and trailing coefficients in ``t`` of the radicands and
+    of ``r``, whose zeros in the parameters change the structure of the
+    field or of the exponent (:func:`.algebraic.parameter_cases`)."""
+    DE = field.DE
+    parts: list[Expr] = []
+    for element in [field.B, field.r] + field.Bs:
+        for p in frac_in(element, DE.t):
+            parts.append(_back(p.LC(), DE))
+            parts.append(_back(_leading(p, False)[1], DE))
+    return parts
+
+
 def _integrate_exponential(f: Expr, x: Symbol, split: _ExponentialSplit) -> Optional[tuple[Expr, Expr]]:
     field = _kummer_field(split, x)
     if field is None:
@@ -1190,33 +1315,41 @@ def _integrate_exponential(f: Expr, x: Symbol, split: _ExponentialSplit) -> Opti
     DE, N = field.DE, field.N
     y = pow(split.base, Rational(1, N))
     v = mul(split.r, pow(split.base, Rational(split.s, N)))
+
+    def written(m: int, j: Exponents) -> Expr:
+        return mul(add(*[mul(split.terms[(m, i, j)], pow(y, Integer(i))) for i in range(N) if (m, i, j) in split.terms]),
+                   _other_product(j, split))
+
     elementary: list[Expr] = []
     rest: list[Expr] = []
-    for m in sorted(field.a):
+    for m, j in sorted(field.a):
         if m == 0:
             continue
-        outcome = _rde_in_kummer(field, m)
+        outcome = _rde_in_kummer(field, m, j)
         if not outcome.decided:
             return None
         if outcome.solution is None:
             # Liouville's theorem for the hyperexponential monomial theta
             # over L (Bronstein, section 5.9, the theorem behind
             # IntegrateHyperexponentialPolynomial): the coefficient of
-            # theta**m needs a solution of the Risch equation in L
-            rest.append(mul(add(*[mul(split.terms[(m, i)], pow(y, Integer(i)))
-                                  for i in range(N) if (m, i) in split.terms]), exp(mul(Integer(m), v))))
+            # theta**m needs a solution of the Risch equation in L, whose
+            # components in the other radicals z_j (the automorphisms of L
+            # over K(y) commute with D and with the product by Dv) are the
+            # solutions of the equations of each z_j
+            rest.append(mul(written(m, j), exp(mul(Integer(m), v))))
             continue
         b = add(*[mul(_back(bi, DE), pow(y, Integer(i))) for i, bi in enumerate(outcome.solution) if not bi.is_zero])
-        elementary.append(mul(b, exp(mul(Integer(m), v))))
-    if 0 in field.a:
-        g = add(*[mul(split.terms[(0, i)], pow(y, Integer(i))) for i in range(N) if (0, i) in split.terms])
+        elementary.append(mul(b, _other_product(j, split), exp(mul(Integer(m), v))))
+    constant_terms = [j for m, j in field.a if m == 0]
+    if constant_terms:
+        g = add(*[written(0, j) for j in constant_terms])
         A, i = risch_integrate_separate(g, x)
         elementary.append(A)
         if isinstance(i, NonElementaryIntegral):
             rest.append(i.function)
     result = add(*elementary)
     if not rest:
-        return result, _ZERO
+        return parameter_cases(f, x, result, _exponential_parts(field)), _ZERO
     if result == _ZERO:
         return _ZERO, NonElementaryIntegral(f, x)
     return result, NonElementaryIntegral(add(*rest), x)

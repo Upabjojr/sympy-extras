@@ -515,6 +515,19 @@ ExprMatrix([[pi, 0], [0, 3]])
 
 ```
 
+With one symbol, `svd(M, ordered=True)` (in `sympy_extras.matrices.svd`)
+puts the singular values in decreasing order at every real value, as
+cases of the intervals between the real zeros of the discriminant where
+two of them may cross
+([conventions](conventions.md#order-of-the-singular-values-with-a-symbol)):
+
+```python
+>>> from sympy_extras.matrices.svd import svd
+>>> svd(ExprMatrix.from_rows([[a, 0], [0, 2]]), ordered=True)[1][1, 1]
+Piecewise((sqrt(a**2), Eq(a, 0)), (2, a <= -2), (sqrt(a**2), a <= 2), (2, True))
+
+```
+
 An $m \times n$ matrix has $\min(m, n)$ singular values (zeros included):
 those of a matrix and of its transpose are the same list.
 

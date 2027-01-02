@@ -140,11 +140,12 @@ from sympy_extras.core.function import AppliedUndef, expand
 from sympy_extras.core.numbers import Exp1, Float, I, ImaginaryUnit, Integer, NumberSymbol, Pi, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.sorting import default_sort_key
-from sympy_extras.core.symbol import Symbol
+from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh, Tanh
 from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan, cos, sin
 from sympy_extras.polys.domains import QQ
+from sympy_extras.polys.domains.algebraicfield import AlgebraicField
 from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.domains.quotientfield import QuotientField
 from sympy_extras.polys.domains.sparsefractionfield import SparseFracElement, SparseFractionField
@@ -655,6 +656,93 @@ class _GaussianField(_Field[_Radical]):
         return self.lift.lift.ratio(norm.numer, norm.denom)
 
 
+class _NumberField(_Field[list[Fraction]]):
+    """``QQ(alpha)`` for a real algebraic number ``alpha`` written as a
+    ``CRootOf`` or by a cosine (the entries of a matrix at a point of the cases of
+    :func:`~sympy_extras.matrices.parametric.parametric_cases`, ``a`` a
+    root of ``a**3 - a - 1``): exact arithmetic modulo its minimal
+    polynomial, so that ``alpha**3 - 1`` is ``alpha``. A real field: the
+    conjugate is the identity."""
+
+    def __init__(self, field: AlgebraicField) -> None:
+        super().__init__(field)
+        self.field: Final[AlgebraicField] = field
+
+    def element(self, e: Expr) -> list[Fraction]:
+        return self.field.from_expr(e)
+
+    def expr(self, a: list[Fraction]) -> Expr:
+        return self.field.to_expr(a)
+
+    def rational_norm(self, a: list[Fraction]) -> Expr:
+        return number_from_fraction(self.field.norm(a))
+
+
+def _number_field(M: ExprMatrix) -> Optional[_NumberField]:
+    """The field ``QQ(alpha)`` of the entries of ``M`` when their only
+    kernel is a real algebraic number ``alpha`` written as a ``CRootOf``
+    or as the cosine or sine of a rational multiple of ``pi`` (the real
+    roots of a polynomial in one parameter,
+    :func:`~sympy_extras._special_values.special_points`); ``None``
+    otherwise."""
+    from sympy_extras.polys.complexrootof import ComplexRootOf
+    from sympy_extras.polys.numberfields.minpoly import minimal_polynomial
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    kernels = _kernels([M])
+    if len(kernels) != 1:
+        return None
+    alpha = kernels[0]
+    if not isinstance(alpha, (ComplexRootOf, Cos, Sin)) or alpha.free_symbols or alpha.is_real is not True:
+        return None
+    u = Dummy('u')
+    try:
+        polynomial = minimal_polynomial(alpha, u)
+    except (NotImplementedError, ValueError, TypeError, ArithmeticError, BasePolynomialError):
+        return None
+    coefficients: list[Fraction] = []
+    for c in _coefficients(polynomial, u):
+        if not isinstance(c, Rational):
+            return None
+        coefficients.append(c.as_fraction())
+    return _NumberField(AlgebraicField([c/coefficients[0] for c in coefficients], alpha))
+
+
+def _number_field_factors(field: _NumberField, M: ExprMatrix, unknown: Symbol) -> list[tuple[Expr, int]]:
+    """The irreducible factors over ``QQ(alpha)`` of the characteristic
+    polynomial of ``M`` (Trager's algorithm), monic, with their
+    multiplicities."""
+    K = field.field
+    coefficients = [field.element(c) for c in _coefficients(charpoly(M, unknown), unknown)]
+    _, factors = K.factor_dense(coefficients)
+    found: list[tuple[Expr, int]] = []
+    for f, k in factors:
+        lead = K.invert(f[0])
+        terms = [mul(field.expr(K.mul(c, lead)), pow(unknown, Integer(len(f) - 1 - i))) for i, c in enumerate(f)]
+        found.append((add(*terms), k))
+    return found
+
+
+def _number_field_roots(field: _NumberField, factor: Expr, x: Symbol) -> Callable[[], Optional[list[Expr]]]:
+    """The roots of an irreducible factor over ``QQ(alpha)``: computed in
+    the field for the degree 1, by the formula of the quadratic equation
+    for the degree 2 (both signs of the square root: the two roots
+    whichever branch is taken); ``None`` beyond."""
+    def roots() -> Optional[list[Expr]]:
+        K = field.field
+        coefficients = [field.element(c) for c in _coefficients(factor, x)]
+        if len(coefficients) == 2:
+            return [field.expr(K.neg(K.mul(coefficients[1], K.invert(coefficients[0]))))]
+        if len(coefficients) == 3:
+            a, b, c = coefficients
+            discriminant = K.sub(K.mul(b, b), K.mul(K.from_int(4), K.mul(a, c)))
+            root = sqrt(field.expr(discriminant))
+            denominator = field.expr(K.mul(K.from_int(2), a))
+            opposite = field.expr(K.neg(b))
+            return sorted([(opposite - root)/denominator, (opposite + root)/denominator], key=default_sort_key)
+        return None
+    return roots
+
+
 def _fresh_symbol(M: ExprMatrix) -> Symbol:
     used = {s.name for e in M.entries for s in e.free_symbols if isinstance(s, Symbol)}
     name, k = '_lambda', 0
@@ -845,7 +933,7 @@ class _Transform:
     :func:`_transform`)."""
 
     def __init__(self, matrix: ExprMatrix, rule: dict[Basic, Basic], angles: Sequence[tuple[Symbol, Expr]],
-                 constants_only: bool) -> None:
+                 constants_only: bool, isomorphic: bool = True) -> None:
         self.matrix: Final[ExprMatrix] = matrix
         #: the new symbols and what they stand for (applied after the angles)
         self.rule: Final[dict[Basic, Basic]] = rule
@@ -853,6 +941,11 @@ class _Transform:
         self.angles: Final[tuple[tuple[Symbol, Expr], ...]] = tuple(angles)
         #: the new symbols stand for pi, E and undefined functions only
         self.constants_only: Final[bool] = constants_only
+        #: the field of the rational functions of the new symbols is that of the kernels of the entries, not an
+        #: extension of it (``cos(t)`` and ``cos(2*t)`` alone generate a field over which ``u = tan(t/2)`` is of
+        #: degree 2; the even powers of a cosine written with the sine drop the cosine): the factorisations over
+        #: it are those over the field of the kernels (:func:`~sympy_extras.matrices.normalforms.elementary_divisors`)
+        self.isomorphic: Final[bool] = isomorphic
 
     def back(self, e: Expr) -> Expr:
         for u, angle in self.angles:
@@ -1098,7 +1191,7 @@ def _even_powers(M: ExprMatrix, removed: Expr, kept: Expr) -> ExprMatrix:
     return M.applyfunc(reduced)
 
 
-def _transform(M: ExprMatrix) -> Optional[_Transform]:
+def _transform(M: ExprMatrix, even_powers: bool = True) -> Optional[_Transform]:
     """The matrix written on a field of rational functions of symbols
     isomorphic to the field of its entries, with the map back, when its
     kernels which are not symbols nor roots of rationals are:
@@ -1117,7 +1210,8 @@ def _transform(M: ExprMatrix) -> Optional[_Transform]:
       single function of a family is a new symbol; the even powers of the
       cosine beside the sine of the same argument are written with the
       sine first, ``diag(sin(x)**2, 1 - cos(x)**2)``, sympy/sympy#30900
-      M3-1, M3-2);
+      M3-1, M3-2; not with ``even_powers`` false, as this may drop a
+      function and make the field smaller);
     * exponentials and hyperbolic functions of the integer multiples of
       an argument ``h``: rational functions of ``w = exp(h)``;
     * one logarithm of a rational function.
@@ -1141,12 +1235,16 @@ def _transform(M: ExprMatrix) -> Optional[_Transform]:
         return None
     # the even powers of the cosine beside the sine of the same argument (the cosine first: sin(x)**2, not
     # 1 - cos(x)**2), when this removes one of them
-    for k in found:
+    for k in (found if even_powers else []):
         if isinstance(k, Sin) and Cos(*k.args) in found:
             for removed, kept in ((Cos(*k.args), k), (k, Cos(*k.args))):
                 candidate = _even_powers(M, removed, kept)
                 if removed not in _kernels([candidate]):
-                    return _transform(candidate)
+                    inner = _transform(candidate)
+                    if inner is None:
+                        return None
+                    # (the field of the rewritten entries lacks the function removed)
+                    return _Transform(inner.matrix, inner.rule, inner.angles, inner.constants_only, False)
     return _transform_found(M, found, fresh, constants)
 
 
@@ -1209,6 +1307,7 @@ def _transform_found(M: ExprMatrix, found: Sequence[Expr], fresh: Callable[[str]
             if isinstance(power.exp, Rational):
                 forth[power] = pow(t, Integer(power.exp.p*index//power.exp.q))
         rule[t] = pow(base, Rational(1, index))
+    isomorphic = True
     for family in trigonometric + exponential:
         multiples = [r for _, r in family.members]
         numerators = gcd(*[r.p for r in multiples])
@@ -1231,6 +1330,7 @@ def _transform_found(M: ExprMatrix, found: Sequence[Expr], fresh: Callable[[str]
                 n = r.p*denominators//(r.q*numerators)
                 c, s = _multiple_angle(n, u)
                 forth[k] = c if isinstance(k, Cos) else (s if isinstance(k, Sin) else normal(s/c))
+            parameter = u
         else:
             w = fresh('_w%d' % len(rule))
             rule[w] = exp(h)
@@ -1239,13 +1339,35 @@ def _transform_found(M: ExprMatrix, found: Sequence[Expr], fresh: Callable[[str]
                 up, down = pow(w, Integer(n)), pow(w, Integer(-n))
                 forth[k] = up if isinstance(k, Exp) else (up - down)/2 if isinstance(k, Sinh) \
                     else (up + down)/2 if isinstance(k, Cosh) else (up - down)/(up + down)
+            parameter = w
+        if isomorphic and not _generates_parameter([as_expr(forth[k]) for k in kernels], parameter):
+            isomorphic = False
     replaced = M.applyfunc(lambda e: as_expr(e.xreplace(forth)))
     if eliminated:
         replaced = replaced.applyfunc(lambda e: as_expr(e.subs(eliminated)))
     if _functions_left(replaced):
         return None
     only = all(isinstance(value, (Pi, Exp1, AppliedUndef)) for value in rule.values()) and not angles
-    return _Transform(replaced.applyfunc(normal) if angles or eliminated else replaced, rule, angles, only)
+    return _Transform(replaced.applyfunc(normal) if angles or eliminated else replaced, rule, angles, only, isomorphic)
+
+
+def _generates_parameter(values: Sequence[Expr], parameter: Symbol) -> bool:
+    """Whether the rational functions ``values`` of ``parameter`` generate
+    it (the field they generate over the rational numbers is that of the
+    rational functions of ``parameter``): the degree of ``QQ(parameter)``
+    over ``QQ(f_1, ..., f_k)`` is the degree in ``y`` of the greatest
+    common divisor of the numerators of ``f_i(y) - f_i(parameter)``, the
+    minimal polynomial of ``parameter`` over that field (up to a factor
+    free of ``y``). ``sin(h)`` and ``cos(h)`` generate ``u = tan(h/2)``,
+    ``cos(h)`` and ``cos(2*h)`` do not (degree 2); ``exp(2*h)`` and
+    ``exp(3*h)`` generate ``w = exp(h)``, ``cosh(h)`` alone does not."""
+    from sympy_extras.polys.polytools import degree, gcd as polynomial_gcd
+    y = Dummy('y')
+    common: Optional[Expr] = None
+    for value in values:
+        numerator = normal(value.subs(parameter, y) - value).as_numer_denom()[0]
+        common = numerator if common is None else polynomial_gcd(common, numerator, y, parameter)
+    return common is not None and degree(common, y) == 1
 
 
 def _functions_left(matrix: ExprMatrix) -> bool:
@@ -1334,6 +1456,10 @@ def eigenspaces(M: ExprMatrix, x: Symbol) -> list[Eigenspace]:
         return [Eigenspace(transform.back(s.factor), s.symbol, s.multiplicity, [transform.back_matrix(v) for v in s.basis],
                            _roots_back(transform, s.factor, x, s.values)) for s in eigenspaces(transform.matrix, x)]
     unknown = _fresh_symbol(M)
+    numbers = _number_field(M)
+    if numbers is not None:
+        return [Eigenspace(s.factor, s.symbol, s.multiplicity, s.basis, _number_field_roots(numbers, s.factor, x))
+                for s in _eigenspaces(numbers, M, _number_field_factors(numbers, M, unknown), unknown, x)]
     kernels, factors = _characteristic_factors(M, unknown, True)
     gaussian = _complex_lift(kernels)
     if gaussian is not None:
@@ -1369,6 +1495,10 @@ def jordan_chains(M: ExprMatrix, x: Symbol) -> list[JordanChains]:
                              [[transform.back_matrix(v) for v in chain] for chain in s.chains],
                              _roots_back(transform, s.factor, x, s.values)) for s in jordan_chains(transform.matrix, x)]
     unknown = _fresh_symbol(M)
+    numbers = _number_field(M)
+    if numbers is not None:
+        return [JordanChains(s.factor, s.symbol, s.multiplicity, s.chains, _number_field_roots(numbers, s.factor, x))
+                for s in _jordan_chains(numbers, M, _number_field_factors(numbers, M, unknown), unknown, x)]
     kernels, factors = _characteristic_factors(M, unknown, True)
     gaussian = _complex_lift(kernels)
     if gaussian is not None:

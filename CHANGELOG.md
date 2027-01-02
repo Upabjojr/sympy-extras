@@ -8,6 +8,110 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (batch 40, task B40M)
+
+- `svd(M, ordered=True)`: the singular values of a matrix with one symbol
+  in decreasing order at every real value, as cases of the intervals
+  between the real zeros of the discriminant of the Gram matrix (opt-in;
+  refused with several symbols or beyond eight zeros).
+- `svd` of numbers with a denominator `p + I*q` of real numbers which are
+  not all algebraic (`[[1/(1 + I*pi), 1], [0, 1]]`), refused before.
+- `elementary_divisors` of matrices of functions of one argument, of `pi`
+  and `E`, of radicals of a parameter and of radicals of numbers
+  (`2**(1/3)`), refused before; `NotImplementedError` when the field of the
+  computation would be an extension of that of the entries (`cos(t)` with
+  `cos(2*t)`).
+- The spectral operations (`eigenvalues`, `eigenvectors`, `jordan_form`,
+  `is_diagonalizable`, `diagonalize`) of matrices over the number field of
+  one real algebraic number (`CRootOf(a**3 - a - 1, 0)`, `2*cos(2*pi/9)`),
+  refused before.
+- `parametric_cases` of the spectral operations gives the cases at such
+  numbers (`[[a, 1], [0, a**3 - 1]]` is not diagonalisable at the real root
+  of `a**3 - a - 1`, which was left in the generic condition), and accepts
+  entries with `I` and square roots of rational numbers
+  (`[[I*a, 1], [0, I]]`: a case at `a = 1`), refused before.
+- `apart(full=True)` with radicals of a parameter (`sqrt(a)`,
+  `a**(1/3)`) and with several transcendental numbers (`pi` and `E`,
+  Schanuel's conjecture), refused before; with `cases=True` the real
+  values where a radical of the parameter makes a denominator vanish,
+  `a = -1` for `sqrt(a) - I` included.
+
+### Fixed (batch 40, task B40M)
+
+- `apart(1/((x - sqrt(a))*(x - b)), x, cases=True)` had no case at
+  `b = sqrt(a)`: radicals of a parameter beside other parameters now raise
+  `NotImplementedError` with `cases=True`.
+### Added (batch 40, task B40S)
+
+- The native `solveset` solves an equation with radicals whose eliminant
+  is free of the unknown but not of the parameters: `sqrt(x + a) =
+  sqrt(x)` is `ConditionSet(x, Eq(a, 0), Complexes)` (over the reals on
+  `Interval(0, oo)`), `sqrt(x + a) - sqrt(x) = b` gets the case `a = b =
+  0` over the reals too. They were the `ConditionSet` of the equation.
+- Fixed wrong answers of the native `solveset` which had no solution at an
+  isolated value of a parameter: `a*sqrt(x) = 2*a`, `sqrt(x + a) - sqrt(x)
+  + a*b = 0` (every `x` at `a = 0`), `x - a*sqrt(x) = 2*a**2` (`x = 0` at
+  `a = 0`), `b*sqrt(x) + a*sqrt(x + 1) = 1` (`x = 1/b**2` at `a = 0`).
+  The factors free of the unknown of the eliminant and the values excluded
+  by the conditions `Ne(e, 0)` of the generic roots now get cases.
+- `inequality_set` solves a function of `floor(p*x + q)` whose integer
+  solutions are residue classes (`sin(pi*floor(x)/2) > 0` is
+  `Contains(Mod(x, 4), Interval.Ropen(1, 2))`) and rounding functions with
+  an offset which is not rational (`Mod(x + 1, pi) < 1`, `frac(x +
+  sqrt(2)) < 1/2`); the ends of scaled residues are expanded.
+- The native `solveset` solves equations in rounding functions of the
+  unknown over the reals (`Eq(floor(sin(x)), 0)`, `Eq(floor(x**2), 1)`),
+  as `solve` did.
+- `sin(floor(x)) > 0` and `Mod(x**2, 1) < 1/2` stay unsolved: they are
+  unions over the integers without a period, which the sets module cannot
+  write (docs/conventions.md).
+### Fixed (known bugs beside batch 40)
+
+- `solve` over the reals: at a value of a parameter where a factor
+  vanishes (`a = 0` in `a*sqrt(x) = 0`), the conditions of definition of
+  the terms it multiplies are kept, as the rule of the terms which cancel
+  in a relation says: `solve(a*sqrt(x), x, domain=Reals)` had every real
+  number for solution at `a = 0`, now `Interval(0, oo)`; likewise
+  `a*log(x)`, `a*log(x - b)`, `a*sqrt(x + a)`.
+- `limit(..., cases=True)`: a side of a quotient free of the variable is
+  a candidate too: `limit(acot(a*x), x, oo, cases=True)` was `0`, now
+  `Piecewise((pi/2, Eq(a, 0)), (0, True))`.
+### Added (batch 40, task B40I)
+
+- `definite_integral(x*sin(a*x)/(x**2 - b**2), (x, 0, oo))` for real or
+  positive `a`, `b` (a simple pole on the range, divergent) is left
+  unevaluated in about a second instead of 95-190 s: a quotient of an
+  entire numerator by a polynomial with a simple zero on the range where
+  the numerator is not zero is recognised before the cases and pieces
+  around the pole. The principal values (`pi*cos(a*b)/2` for positive `a`,
+  `b`) and the values for a complex `b` are unchanged and checked with
+  mpmath.
+- `integrate_exponential_of_radical` (and `risch_integrate`) decide
+  exponentials of a radical with parameters (`exp(a*sqrt(x + exp(x)))`,
+  generic verdict, the cases of the zeros of the parameters in elementary
+  answers) and with radicals of other radicands outside the exponent
+  (`sqrt(x)*exp(sqrt(x + exp(x)))`, a twisted Risch equation per product
+  of those radicals).
+- `limit(x**sin(x) + x, x, oo)` is `oo` and `limit(x**sin(x) - x**2, x,
+  -oo)` is `-oo`, by a squeeze of an oscillating power between its bounds
+  (they were unevaluated).
+- `indefinite_integral` skips the linear systems of the heuristic Risch
+  method when Cherry's algorithm proved that the integrand has no
+  antiderivative in elementary functions and error functions and the
+  components of the method are all such functions
+  (`erf(x)*erf(2*x)*erf(3*x)`: 83 s to 28 s at a time scale of 4).
+
+### Fixed (batch 40, task B40I)
+
+- `limit(x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1), x, oo)` is `0`: the
+  numerical check of limits of special functions took rounding noise of
+  `erf(z) - 1` for a contradiction, and for a variable without assumptions
+  the algorithm stopped at the sign of `1 - 2*(-1)**(1/4)`.
+- `limit(acot(1/(a*x)), x, 0, '+')` was `acot(zoo/a)`; it is `0`.
+- `limit(atan(a*b*x), x, oo, cases=True)` and `limit(atan(x/(a - 1)), x,
+  oo, cases=True)` (and `exp`, `tanh` of them) raised `UnknownSignError`;
+  they are split on the signs of the factors and of `a - 1`.
+
 ### Fixed (gaps round merge)
 
 - `Piecewise((a, Ne(z, I)), (b, True)).rewrite(ITE)` gave `a`, wrong at

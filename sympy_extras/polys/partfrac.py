@@ -78,15 +78,24 @@ rational functions of the others):
 >>> apart(1/(x**2 + pi), x, full=True)
 -RootSum(_a**2 + pi, Lambda(_a, _a/(-_a + x)))/(2*pi)
 
+So are several of them (batch 40, task B40M), when they are algebraically
+independent by Schanuel's conjecture (``settings.assume_schanuel``, on by
+default): ``pi``, ``E`` and one logarithm of a number, and one
+exponential of the parameters (two logarithms of numbers are refused).
+Radicals of a parameter (``sqrt(a)``, ``a**(1/3)``, ``a**(3/2)``) are
+powers of a new parameter ``t`` with ``t**n = a``, ``n`` the least common
+multiple of their indices, written back with the principal root
+``a**(1/n)``: the decomposition is an identity in ``t``, so it holds at
+every value of ``a`` where it is defined.
+
 The decomposition is generic in the parameters; with ``cases=True`` the
 isolated values where it is undefined get cases of their own (see
 :func:`apart`).
 
-Not ported yet: with ``full=True``, coefficients with algebraic functions
-of the parameters (``sqrt(a)``) or with two transcendental numbers or
-functions (``pi`` and ``E``, whose algebraic independence is not known),
-the full decomposition in several variables or in a variable which is no
-symbol; noncommutative factors.
+Not ported yet: with ``full=True``, two logarithms of numbers, a radical
+of a parameter inside another function (``exp(sqrt(a))``), the full
+decomposition in several variables or in a variable which is no symbol;
+noncommutative factors.
 
 References
 ==========
@@ -107,8 +116,8 @@ References
 # with cancel instead of solve; algebraic coefficients through
 # numberfieldpolys.ext_apart; the full decomposition by Taylor coefficients
 # in K[x]/(d) over QQ, QQ(a, ...), a number field or QQ(a, ...)(theta), one sum for
-# each irreducible factor over the last, one transcendental number or function
-# as a parameter; the extended Euclidean algorithm over QQ(a, ...)(theta) when
+# each irreducible factor over the last, transcendental numbers and functions
+# and radicals of a parameter as new parameters; the extended Euclidean algorithm over QQ(a, ...)(theta) when
 # the linear system is not solved; the cases of the isolated values of the
 # parameters (cases=True, not in SymPy); the cases listed above not ported.
 # ---------------------------------------------------------------------
@@ -902,14 +911,18 @@ def _full_apart(numer: Expr, denom: Expr, x: Symbol, transcendental: bool = True
             raise NotImplementedError('%s is not a polynomial in %s' % (e, x)) from None
     coefficients = [c for p in powers for c in p.values()]
     parameters = sorted({s for c in coefficients for s in c.free_symbols if isinstance(s, Symbol)}, key=str)
-    substituted = _transcendental_parameter(coefficients) if transcendental else None
+    substituted = _new_parameters(coefficients) if transcendental else None
     if substituted is not None:
-        # a new parameter in place of the transcendental number or function (in the expanded coefficients, in
-        # which it was found)
-        t, g, rule = substituted
-        top, bottom = [add(*[mul(as_expr(c._xreplace_evaluated(rule)), pow(x, Integer(k))) for k, c in p.items()])
-                       for p in powers]
-        return _restored(_full_apart(top, bottom, x, False), t, g)
+        # new parameters in place of the transcendental numbers and functions and of the radicals of parameters (in
+        # the expanded coefficients, in which they were found)
+        pairs, rule, symbols_rule = substituted
+
+        def replaced(c: Expr) -> Expr:
+            c = as_expr(c._xreplace_evaluated(rule))
+            return as_expr(c._xreplace_evaluated(symbols_rule)) if symbols_rule else c
+
+        top, bottom = [add(*[mul(replaced(c), pow(x, Integer(k))) for k, c in p.items()]) for p in powers]
+        return _restored(_full_apart(top, bottom, x, False), pairs)
     if not all(c.is_rational_function(*parameters) for c in coefficients if not _algebraic_atoms([c])):
         raise NotImplementedError('the coefficients of %s are not rational functions of the parameters' % (denom,))
     numbers = _algebraic_atoms(coefficients)
@@ -970,19 +983,121 @@ def _transcendental_parameter(coefficients: list[Expr]) -> Optional[tuple[Dummy,
     return t, g, rule
 
 
-def _restored(e: Expr, t: Dummy, g: Expr) -> Expr:
-    """``e`` with ``g`` back in place of the parameter ``t`` (the
+def _new_parameters(coefficients: list[Expr]
+                    ) -> Optional[tuple[list[tuple[Dummy, Expr]], dict[Basic, Basic], dict[Basic, Basic]]]:
+    """New parameters for the subexpressions of the coefficients which are
+    not rational functions of the parameters with algebraic coefficients:
+    ``(pairs, rule, symbols_rule)``, each pair ``(t, g)`` a new parameter
+    ``t`` and what it stands for, ``rule`` replacing the subexpressions
+    by powers of the ``t`` and ``symbols_rule`` (applied after it) the
+    parameters whose radicals are replaced; ``None`` when they are not
+    such. They are:
+
+    * the transcendental numbers and functions of
+      :func:`_transcendental_parameter`, several together under
+      Schanuel's conjecture (``settings.assume_schanuel``): ``pi``, the
+      powers of one exponential of a rational number (``E``,
+      ``exp(1/2)``), one logarithm of a rational number, and at most one
+      function of the parameters (the powers of one exponential, or one
+      logarithm), which is transcendental over the rational functions of
+      the parameters with complex coefficients; ``pi`` and ``E`` are then
+      algebraically independent over the rational functions of the
+      parameters, so that the decomposition over them holds at their
+      values, as for the single ones;
+    * the radicals ``a**(p/q)`` of a parameter ``a`` found in no other
+      such subexpression: ``t = a**(1/n)``, ``n`` the least common multiple
+      of the ``q``, and ``a = t**n`` everywhere, the principal roots: the
+      decomposition over ``QQ(t)`` is an identity of rational functions
+      which holds at ``t = a**(1/n)``, whose ``n``-th power is ``a`` for
+      every complex ``a``."""
+    from sympy_extras.core.numbers import Exp1, Pi
+    from sympy_extras.core.power import Pow
+    from sympy_extras.functions.elementary.exponential import Exp, Log, exp
+    from sympy_extras.integrals.trager import _algebraic_number
+    from sympy_extras.settings import settings
+    single = _transcendental_parameter(coefficients)
+    if single is not None:
+        return [(single[0], single[1])], single[2], {}
+    parts = {part for c in coefficients for part in _foreign_parts(c)}
+    others = sorted((p for p in parts if p.free_symbols or _algebraic_number(p) is None), key=str)
+    if not others:
+        return None
+    radicals: dict[Symbol, list[Pow]] = {}
+    exponentials: dict[Expr, list[tuple[Expr, Rational]]] = {}
+    logarithms: list[Expr] = []
+    pis: list[Expr] = []
+    for p in others:
+        if isinstance(p, Pow) and isinstance(p.base, Symbol) and isinstance(p.exp, Rational) and p.exp.q > 1:
+            radicals.setdefault(p.base, []).append(p)
+        elif isinstance(p, (Exp, Exp1)):
+            q, base = as_expr(p.args[0]).as_coeff_Mul() if isinstance(p, Exp) else (Integer(1), Integer(1))
+            if not isinstance(q, Rational):
+                return None
+            exponentials.setdefault(base, []).append((p, q))
+        elif isinstance(p, Log) and _transcendental(p):
+            logarithms.append(p)
+        elif isinstance(p, Pi):
+            pis.append(p)
+        else:
+            return None
+    functions = [base for base in exponentials if base.free_symbols] + [g for g in logarithms if g.free_symbols]
+    constants = len(pis) + len([base for base in exponentials if not base.free_symbols]) \
+        + len([g for g in logarithms if not g.free_symbols])
+    if len(functions) > 1 or len(logarithms) > 1 or (constants > 1 and not settings.assume_schanuel):
+        return None
+    # the radicals of a parameter found in no other subexpression (exp(a) beside sqrt(a) is refused)
+    inside = {s for p in others if not (isinstance(p, Pow) and isinstance(p.base, Symbol)) for s in p.free_symbols}
+    if any(s in inside for s in radicals):
+        return None
+    pairs: list[tuple[Dummy, Expr]] = []
+    rule: dict[Basic, Basic] = {}
+    symbols_rule: dict[Basic, Basic] = {}
+
+    def fresh() -> Dummy:
+        # (names of their own: the rings of the decomposition know their generators by name, and two Dummy('t')
+        # were one generator, pi and E the same number)
+        return Dummy('_partfrac_t%d' % len(pairs))
+
+    for symbol, powers in sorted(radicals.items(), key=lambda item: item[0].name):
+        index = _lcm_of([p.exp.q for p in powers if isinstance(p.exp, Rational)])
+        t = fresh()
+        for power in powers:
+            if isinstance(power.exp, Rational):
+                rule[power] = pow(t, Integer(power.exp.p*index//power.exp.q))
+        symbols_rule[symbol] = pow(t, Integer(index))
+        pairs.append((t, pow(symbol, Rational(1, index))))
+    for base, members in sorted(exponentials.items(), key=lambda item: str(item[0])):
+        step = Rational(_gcd_of([q.p for _, q in members]), _lcm_of([q.q for _, q in members]))
+        g = exp(mul(step, base))
+        if not _transcendental(g):
+            return None
+        t = fresh()
+        for p, q in members:
+            k = q/step
+            if not isinstance(k, Integer):
+                return None
+            rule[p] = pow(t, k)
+        pairs.append((t, g))
+    for g in pis + logarithms:
+        t = fresh()
+        rule[g] = t
+        pairs.append((t, g))
+    return pairs, rule, symbols_rule
+
+
+def _restored(e: Expr, pairs: list[tuple[Dummy, Expr]]) -> Expr:
+    """``e`` with each ``g`` back in place of its parameter ``t`` (the
     ``RootSum`` nodes rebuilt, not evaluated: their sums over the roots
     of rational functions would be summed)."""
     from .rootoftools import RootSum
-    back: dict[Basic, Basic] = {t: g}
+    back: dict[Basic, Basic] = {t: g for t, g in pairs}
     rule: dict[Basic, Basic] = {}
     for node in e.atoms(RootSum):
         if isinstance(node, RootSum):
             body = as_expr(node.fun.expr._xreplace_evaluated(back))
             rule[node] = RootSum(as_expr(node.expr._xreplace_evaluated(back)), Lambda(node.fun.variables[0], body),
                                  node.variable)
-    rule[t] = g
+    rule.update(back)
     return as_expr(e._xreplace_evaluated(rule))
 
 
@@ -1145,11 +1260,74 @@ def _with_cases(e: Expr, generic: Expr, x: Optional[ExprLike], full: bool, exten
                 numerator, _ = cancel(node.expr).as_numer_denom()
                 coefficients = polynomial_coefficients(numerator, node.variable)
                 if coefficients and coefficients[0].free_symbols:
-                    found.append(coefficients[0])
+                    found.extend(_radical_zeros(coefficients[0]) if _radicals_of_parameters(coefficients[0]) else
+                                 [coefficients[0]])
+        # the zeros of the denominators with radicals of the parameter, those at which a**(1/n) is not real as well
+        # (sqrt(a) - I vanishes at a = -1, which special_points does not find)
+        for term in Add.make_args(branch):
+            for factor_ in Mul.make_args(as_expr(term).as_numer_denom()[1]):
+                if _radicals_of_parameters(factor_):
+                    found.extend(zero for zero in _radical_zeros(factor_) if zero not in found)
         return found
+
+    if len(parameters) > 1 and _radicals_of_parameters(generic):
+        # (the zeros of sqrt(a) - b, or of sqrt(a) - I*b at a = -b**2 for b >= 0 only, are not found: the generic
+        # form of 1/((x - sqrt(a))*(x - b)) had no case at b = sqrt(a))
+        raise NotImplementedError('the cases of the decomposition %s with radicals of parameters beside other '
+                                  'parameters' % (generic,))
 
     return with_special_values(generic, parameters, None, compute, lambda point: at(point) is not None,
                                degenerate=degenerate)
+
+
+def _radicals_of_parameters(e: Expr) -> list[Expr]:
+    """The radicals ``b**(p/q)`` in ``e`` whose base ``b`` has symbols
+    (``sqrt(a)``, ``(a + 1)**(1/3)``)."""
+    from sympy_extras.core.power import Pow
+    return sorted((p for p in e.atoms(Pow) if isinstance(p, Pow) and isinstance(p.exp, Rational) and p.exp.q > 1
+                   and p.base.free_symbols), key=str)
+
+
+def _radical_zeros(e: Expr) -> list[Expr]:
+    """For ``e`` with radicals of its only parameter ``a``
+    (:func:`_radicals_of_parameters`), the polynomials ``a - v`` of the
+    real values ``v`` at which ``e`` vanishes, the roots being principal:
+    with ``t_i`` for the root of index ``n_i`` of each base ``b_i``, the
+    real roots of the numerator of ``e`` in the ``t_i`` with the ``t_i``
+    eliminated by the resultants with ``t_i**n_i - b_i`` (the product of
+    its values at all the roots), those at which ``e`` itself vanishes;
+    ``sqrt(a) - I`` vanishes at ``a = -1``, which
+    :func:`~sympy_extras._special_values.special_points` does not find."""
+    from sympy_extras._special_values import special_points, undefined_at
+    from sympy_extras.core.power import Pow
+    from .polytools import resultant
+    symbols = [s for s in e.free_symbols if isinstance(s, Symbol)]
+    radicals = _radicals_of_parameters(e)
+    if len(symbols) != 1 or not radicals:
+        return []
+    [symbol] = symbols
+    indices: dict[Expr, int] = {}
+    for p in radicals:
+        if isinstance(p, Pow) and isinstance(p.exp, Rational):
+            indices[p.base] = _lcm_of([indices.get(p.base, 1), p.exp.q])
+    roots = {base: Dummy('_partfrac_root%d_of_%s' % (k, symbol.name)) for k, base in enumerate(sorted(indices, key=str))}
+    rule: dict[Basic, Basic] = {}
+    for p in radicals:
+        if isinstance(p, Pow) and isinstance(p.exp, Rational):
+            n = indices[p.base]
+            rule[p] = pow(roots[p.base], Integer(p.exp.p*n//p.exp.q))
+    numerator = cancel(as_expr(e._xreplace_evaluated(rule))).as_numer_denom()[0]
+    if _radicals_of_parameters(numerator) or not numerator.is_polynomial(symbol, *roots.values()):
+        return []
+    norm = numerator
+    for base, t in roots.items():
+        norm = resultant(norm, pow(t, Integer(indices[base])) - base, t)
+    zeros: list[Expr] = []
+    for point in special_points(1/norm, [symbol]):
+        value = point[symbol]
+        if undefined_at(1/e, {symbol: value}):
+            zeros.append(symbol - value)
+    return zeros
 
 
 # PORTED FROM SYMPY: sympy/polys/partfrac.py:apart
@@ -1204,7 +1382,18 @@ def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False, extensi
     :func:`~sympy_extras._special_values.with_special_values`: real
     (those of complex parameters, ``a = I`` for ``1/((x - I*a)*(x +
     1))``, are not listed), within its budget (docs/conventions.md,
-    "Cases of apart").
+    "Cases of apart"). With radicals of one parameter (``full=True``) the
+    real values where a denominator vanishes are found through the norm
+    over the radicals, so that those where the principal root is not
+    real count too (``sqrt(a) = I`` at ``a = -1``); with radicals of a
+    parameter beside other parameters ``cases=True`` raises
+    ``NotImplementedError`` (the case ``b = sqrt(a)`` of
+    ``1/((x - sqrt(a))*(x - b))`` is not a point of the parameters which
+    the special values find):
+
+    >>> from sympy_extras.core import I, sqrt
+    >>> apart(1/((x - sqrt(a))*(x - I)), x, full=True, cases=True).args[0]
+    ((x - I)**(-2), Eq(a, -1))
 
     A float is the rational number it stores (as the matrices and
     ``solve`` take it): the decomposition is the exact one of these

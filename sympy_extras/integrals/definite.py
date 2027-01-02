@@ -8222,6 +8222,13 @@ class _Integrator:
             return True, self._cases(f, x, a, b, [(p, True) for p in undecided], depth)
         if not points:
             return False, None
+        if not (self.principal_value or self.finite_part or self.regularize) \
+                and _pole_of_an_entire_quotient(f, x, points, True):
+            # a simple pole of entire/polynomial inside the range, where the
+            # numerator is not zero: no value, finite or infinite, but at the
+            # zeros of that value (x*sin(a*x)/(x**2 - b**2) over (0, oo) for
+            # positive a and b spent 120 s on the pieces)
+            return True, None
         return True, self._split_at(f, x, a, b, points, depth, False)
 
     # -- the cases of the parameters ----------------------------------------
@@ -8258,6 +8265,14 @@ class _Integrator:
             if condition is None:
                 continue
             inside = [p for (p, _), (_, position) in zip(points, combination) if position != 0]
+            if not (self.principal_value or self.finite_part or self.regularize) \
+                    and _pole_of_an_entire_quotient(f, x, inside, False):
+                # a pole of entire/polynomial inside, where the numerator is
+                # not zero: divergent in the whole case but for the zeros of
+                # that value (x*sin(a*x)/(x**2 - b**2) over (0, oo) with real
+                # a, b came back unevaluated after 95-190 s, the antiderivative
+                # and the methods of each case spent on a divergent integral)
+                continue
             cases.append((condition, inside, any(position < 0 for _, position in combination)))
         if not cases:
             return None
@@ -10517,6 +10532,53 @@ def _real_odd_roots(p: Expr) -> Expr:
         return node if found is None else found
 
     return as_expr(p.replace(lambda node: root(node) is not None, rewrite))
+
+
+def _entire_in(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is built from ``x`` by sums, products, powers with
+    nonnegative integer exponents, ``exp``, ``sin``, ``cos``, ``sinh``
+    and ``cosh`` (an entire function of ``x``)."""
+    if not e.has(x) or e == x:
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(isinstance(t, Expr) and _entire_in(t, x) for t in e.args)
+    if isinstance(e, Pow):
+        return isinstance(e.exp, Integer) and e.exp.is_nonnegative is True and _entire_in(e.base, x)
+    if isinstance(e, (Exp, Sin, Cos, Sinh, Cosh)):
+        return all(isinstance(t, Expr) and _entire_in(t, x) for t in e.args)
+    return False
+
+
+def _pole_of_an_entire_quotient(f: Expr, x: Symbol, inside: Sequence[Expr], simple: bool) -> bool:
+    """Whether ``f``, written ``N/D`` in lowest terms with ``D`` a
+    polynomial in ``x`` and ``N`` an entire function (:func:`_entire_in`),
+    has a point of ``inside`` at which ``D`` is zero and ``N`` is not
+    identically zero as an expression of the parameters: a pole at which
+    ``|f|`` is of the order of ``1/|x - s|`` or more, which no integral over
+    a range around it survives but at the zeros of ``N(s)``, a set of lower
+    dimension (``x*sin(a*x)/(x**2 - b**2)`` at ``x = b``, where ``N`` is
+    ``b*sin(a*b)``). With ``simple``, a simple pole only (``D'(s)`` not
+    identically zero), whose sides diverge with opposite signs: the
+    integral has no signed infinite value either. ``False`` when this is
+    not decided."""
+    if not inside:
+        return False
+    try:
+        numerator, denominator = cancel(f).as_numer_denom()
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+        return False
+    if not denominator.has(x) or not denominator.is_polynomial(x) or not _entire_in(numerator, x):
+        return False
+    for s in inside:
+        if s.has(x) or s.is_finite is False:
+            continue
+        try:
+            if cancel(_subs(denominator, x, s)) == 0 and cancel(_subs(numerator, x, s)) != 0 \
+                    and not (simple and cancel(_subs(diff(denominator, x), x, s)) == 0):
+                return True
+        except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+            continue
+    return False
 
 
 def _positions(s: Expr, a: Expr, b: Expr, singular: bool) -> list[tuple[Boolean, int]]:
