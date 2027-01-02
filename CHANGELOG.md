@@ -108,6 +108,9 @@ remove public functions. Breaking changes are listed here when they happen.
 - `limit(atan(a*b*x), x, oo, cases=True)` and `limit(atan(x/(a - 1)), x,
   oo, cases=True)` (and `exp`, `tanh` of them) raised `UnknownSignError`;
   they are split on the signs of the factors and of `a - 1`.
+- `limit(..., cases=True)`: a side of a quotient free of the variable is
+  a candidate too: `limit(acot(a*x), x, oo, cases=True)` was `0`, now
+  `Piecewise((pi/2, Eq(a, 0)), (0, True))`.
 
 ### Fixed (gaps round merge)
 
