@@ -6,7 +6,7 @@ from __future__ import annotations
 from sympy_extras.core import Basic, Eq, Expr, I, Ne, Rational, Symbol, as_expr, oo, pi, sqrt
 from sympy_extras.functions import cos, exp, log, sin, sinh, tan, zeta
 from sympy_extras.sets import Complexes, ConditionSet, EmptySet, FiniteSet, ImageSet, Interval, Naturals0, Reals
-from sympy_extras.sets.sets import Union, interval
+from sympy_extras.sets.sets import Union, complement, interval
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.solvers.solveset import real_polynomial_solutions, solveset
 
@@ -83,9 +83,11 @@ def test_complex_equations() -> None:
     found = solveset(Eq(sin(a*x), 0), x, Complexes, generic=True)
     # (one family pi*n/a since the noon round, task ST: the union joins the residues 2*pi*n/a and (2*pi*n + pi)/a)
     assert str(found) == 'ImageSet(Lambda(_n, _n*pi/a), Integers)'
-    # a radical equation without solution (SymPy: EmptySet)
+    # a radical equation without solution for c != 0 (SymPy: EmptySet); at c = 0 every x but the pole 1 is one,
+    # which the EmptySet left out (batch 40, task B40S: the eliminant is free of x)
     c = Symbol('c')
-    assert solveset(Eq(sqrt(2)*sqrt(c) - sqrt(2*c*x**2 - 2*c*x)/(x - 1), 0), x, Complexes) == EmptySet
+    assert solveset(Eq(sqrt(2)*sqrt(c) - sqrt(2*c*x**2 - 2*c*x)/(x - 1), 0), x, Complexes) == \
+        ConditionSet(x, Eq(c, 0), complement(Complexes, FiniteSet(1)))
     # the roots of a numerical quartic are written a + b*I: Ferrari's
     # formulas put a square root on its branch cut, where evalf picked the
     # conjugate (the bug: a "root" with residual 1.87 after the conversion)

@@ -13,7 +13,13 @@ the solutions in ``x`` are those of ``m1 <= g(x) < m2 + 1``:
 ``floor(x)**2 - 3*floor(x) + 2 <= 0`` is ``[1, 3)``, ``floor(log(x)) = 0``
 is ``[1, E)``; for a periodic ``g`` the solutions are periodic,
 ``floor(sin(x)) = 0`` is ``Contains(Mod(x, 2*pi), [0, pi/2) U (pi/2,
-pi])``.
+pi])``. When the integers found are residue classes modulo ``N`` (batch
+40, task B40S) and ``g = p*x + q`` with ``p``, ``q`` rational, the
+solutions repeat with the period ``N/|p|``: ``sin(pi*floor(x)/2) > 0``
+holds for ``floor(x)`` congruent to 1 modulo 4, ``Contains(Mod(x, 4),
+Interval.Ropen(1, 2))``. Integers which are neither ranges nor residue
+classes (``sin(n) > 0``) leave the formula unsolved: its set is a union
+over the integers without a period, which the sets module cannot write.
 
 **Floors of linear arguments ``p*x + q`` (``p``, ``q`` rational), the
 unknown anywhere.** The points where one of the floors jumps, ``x = (m -
@@ -41,7 +47,11 @@ the formula in ``t = |c|*x`` has rational slopes, and its solutions are
 scaled back by ``1/|c|``; a periodic part ``Contains(Mod(t, P), S)``
 becomes ``Contains(Mod(x, P/|c|), S/|c|)`` (``Mod(c*x, P)`` is
 ``c*Mod(x, P/c)`` for ``c > 0``): ``Mod(x, pi) < 1`` is
-``Contains(Mod(x, pi), Interval.Ropen(0, 1))``.
+``Contains(Mod(x, pi), Interval.Ropen(0, 1))``. Offsets which are not
+rational (``Mod(x + 1, pi)``, ``frac(x + sqrt(2))``) are moved into the
+unknown, ``x = y - q/p``, and the answer in ``y`` is translated back, its
+residue brought into ``[0, P)``: ``Mod(x + 1, pi) < 1`` is
+``Contains(Mod(x, pi), Interval.Ropen(pi - 1, pi))``.
 
 **One rounding function and real parameters** (gaps round, task SI): a
 relation ``c*floor(g(x)) + d op 0`` with ``c`` a number and ``d`` free of
@@ -191,11 +201,18 @@ def _by_one_floor(formula: Boolean, x: Symbol, atom: Floor) -> Optional[Set]:
     values = _solve(reduced, n, Integers) if n in reduced.free_symbols else (
         Integers if reduced is true else EmptySet if reduced is false else None)
     if values is None:
-        return None
-    ranges = integer_ranges(values)
-    if ranges is None:
+        values = _solved_integers(reduced, n)
+    if values is None:
         return None
     g = as_expr(atom.args[0])
+    ranges = integer_ranges(values)
+    if ranges is None:
+        # (integers in residue classes, sin(pi*floor(x)/2) > 0: periodic for a linear g; batch 40, task B40S)
+        residues = _residues(values, n)
+        line = None if residues is None else _linear(g, x)
+        if residues is None or line is None:
+            return None
+        return _periodic_cells(x, line[0], line[1], residues[0], residues[1])
     pieces: list[Set] = []
     for low, high in ranges:
         bounds: list[Boolean] = []
@@ -211,6 +228,116 @@ def _by_one_floor(formula: Boolean, x: Symbol, atom: Floor) -> Optional[Set]:
             return None
         pieces.append(found)
     return union(*pieces) if pieces else EmptySet
+
+
+#: the largest period of the residue classes of :func:`_residues`
+_MAX_RESIDUE_PERIOD = 360
+
+
+def _solved_integers(formula: Boolean, n: Symbol) -> Optional[Set]:
+    """The integer solutions of a formula in ``n`` as
+    :func:`~sympy_extras.assumptions.solve.solve` gives them, a
+    ``ConditionSet`` on ``Mod(n, N)`` among them (``sin(pi*n/2) > 0`` is
+    ``ConditionSet(n, (0 < Mod(n, 4)) & (Mod(n, 4) < 2), Integers)``);
+    ``None`` otherwise."""
+    from sympy_extras.assumptions.solve import solve
+    try:
+        found = solve(formula, n, domain=Integers)
+    except (NotImplementedError, ValueError, TypeError):
+        return None
+    return found if _residues(found, n) is not None else None
+
+
+def _residues(s: Set, n: Symbol) -> Optional[tuple[int, list[int]]]:
+    """A set of integers as residue classes ``(N, [r, ...])``, ``0 <= r <
+    N``: ``Integers``, the images ``a*k + b`` of the integers with integer
+    ``a`` and ``b``, a ``ConditionSet`` of the integers whose condition
+    holds ``n`` only in remainders ``Mod(n, N_i)`` by positive integers
+    (decided exactly at each residue), their unions and intersections;
+    ``None`` for another set, a condition not decided, or a period
+    beyond :data:`_MAX_RESIDUE_PERIOD`."""
+    from sympy_extras.sets.conditionset import ConditionSet
+    from sympy_extras.sets.fancysets import ImageSet, IntegersClass
+    from sympy_extras.sets.sets import Intersection
+    if isinstance(s, IntegersClass):
+        return 1, [0]
+    if isinstance(s, EmptySetClass):
+        return 1, []
+    if isinstance(s, ImageSet) and len(s.variables) == 1 and len(s.base_sets) == 1 \
+            and isinstance(s.base_sets[0], IntegersClass) and isinstance(s.image, Expr):
+        k = s.variables[0]
+        a = diff(s.image, k)
+        b = expand(s.image - a*k)
+        if not isinstance(a, Integer) or not isinstance(b, Integer) or a == 0 or abs(int(a.p)) > _MAX_RESIDUE_PERIOD:
+            return None
+        period = abs(int(a.p))
+        return period, [int(b.p) % period]
+    if isinstance(s, ConditionSet) and isinstance(s.base_set, IntegersClass):
+        condition = s.condition._xreplace_evaluated({s.sym: n})
+        if not isinstance(condition, Boolean):
+            return None
+        period = 1
+        rule: dict[Basic, Basic] = {}
+        for m in condition.atoms(Mod):
+            if not m.has(n):
+                continue
+            modulus = m.args[1]
+            if as_expr(m.args[0]) != n or not isinstance(modulus, Integer) or modulus.p <= 0:
+                return None
+            period = math.lcm(period, int(modulus.p))
+            rule[m] = Dummy('r')
+        if n in condition._xreplace_evaluated(rule).free_symbols or period > _MAX_RESIDUE_PERIOD:
+            return None
+        kept: list[int] = []
+        for r in range(period):
+            value = condition._xreplace_evaluated({n: Integer(r)})
+            if value is true:
+                kept.append(r)
+            elif value is not false:
+                return None
+        return period, kept
+    if isinstance(s, (Union, Intersection)):
+        parts = [_residues(_set(a), n) for a in s.args]
+        if any(p is None for p in parts):
+            return None
+        known = [p for p in parts if p is not None]
+        period = 1
+        for p in known:
+            period = math.lcm(period, p[0])
+        if period > _MAX_RESIDUE_PERIOD:
+            return None
+        sets = [{r + j*q for r in rs for j in range(period//q)} for q, rs in known]
+        joined = set.union(*sets) if isinstance(s, Union) else set.intersection(*sets)
+        return period, sorted(joined)
+    return None
+
+
+def _periodic_cells(x: Symbol, p: Fraction, q: Fraction, period: int, residues: list[int]) -> Set:
+    """The real ``x`` with ``floor(p*x + q)`` in the residue classes
+    ``residues`` modulo ``period``: the cell of each residue ``r``
+    (``[(r - q)/p, (r + 1 - q)/p)`` for ``p > 0``, ``((r + 1 - q)/p, (r -
+    q)/p]`` for ``p < 0``) brought into ``[0, T)``, ``T = period/|p|``,
+    as ``Contains(Mod(x, T), ...)``."""
+    if not residues:
+        return EmptySet
+    width = Fraction(period)/abs(p)
+    parts: list[Set] = []
+    for r in residues:
+        if p > 0:
+            low, high, low_open, high_open = (r - q)/p, (r + 1 - q)/p, False, True
+        else:
+            low, high, low_open, high_open = (r + 1 - q)/p, (r - q)/p, True, False
+        shift = math.floor(low/width)*width
+        low, high = low - shift, high - shift
+        if high < width or (high == width and high_open):
+            parts.append(interval(_fraction(low), _fraction(high), low_open, high_open))
+        else:
+            parts.append(interval(_fraction(low), _fraction(width), low_open, True))
+            parts.append(interval(Integer(0), _fraction(high - width), False, high_open))
+    inside = union(*parts)
+    if inside == Interval(Integer(0), _fraction(width), False, True):
+        return Reals
+    return condition_set(x, Contains(Mod(x, _fraction(width)), inside), Reals)
 
 
 def _linear(g: Expr, x: Symbol) -> Optional[tuple[Fraction, Fraction]]:
@@ -543,9 +670,10 @@ def _scaled_set(found: Set, factor: Expr, t: Symbol, x: Symbol) -> Optional[Set]
     if isinstance(found, (EmptySetClass, RealsClass)):
         return found
     if isinstance(found, Interval):
-        return interval(found.start*factor, found.end*factor, found.left_open, found.right_open)
+        # (expanded: 2*pi*(1/(2*pi) + 1/2) was an end of the residues of Mod(x + pi, 2*pi) < 1)
+        return interval(expand(found.start*factor), expand(found.end*factor), found.left_open, found.right_open)
     if isinstance(found, FiniteSet):
-        return finite_set(*[e*factor for e in found.elements])
+        return finite_set(*[expand(e*factor) for e in found.elements])
     if isinstance(found, Union):
         parts = [_scaled_set(_set(a), factor, t, x) for a in found.args]
         if any(p is None for p in parts):
@@ -590,6 +718,78 @@ def _by_scaled_cells(formula: Boolean, x: Symbol, atoms: Sequence[Floor]) -> Opt
         return None
     found = solve_floor_relations(scaled, t)
     return None if found is None else _scaled_set(found, 1/c, t, x)
+
+
+def _by_translated_cells(formula: Boolean, x: Symbol, atoms: Sequence[Floor]) -> Optional[Set]:
+    """Floors of linear arguments ``p_i*x + q_i`` with offsets which are
+    not all rational but become so, the slopes kept, when ``x`` is
+    translated by ``d = q_0/p_0`` (``Mod(x + 1, pi)``, whose floor is
+    ``floor((x + 1)/pi)``): solved in ``y = x + d`` by the methods
+    above, and the solutions translated back, a periodic part
+    ``Contains(Mod(y, P), S)`` as ``Contains(Mod(x, P), S - d)`` with
+    ``S - d`` brought back into ``[0, P)``: ``Mod(x + 1, pi) < 1`` is
+    ``Contains(Mod(x, pi), Interval.Ropen(pi - 1, pi))`` (batch 40, task
+    B40S; it was left unsolved)."""
+    lines: list[tuple[Expr, Expr]] = []
+    for atom in atoms:
+        line = _slope_and_offset(as_expr(atom.args[0]), x)
+        if line is None:
+            return None
+        lines.append(line)
+    if all(isinstance(q, Rational) for _, q in lines):
+        return None
+    d = lines[0][1]/lines[0][0]
+    for p, q in lines:
+        if not isinstance(expand(q - p*d), Rational):
+            return None
+    y = Dummy('y', real=True)
+    moved = _boolean(formula._xreplace_evaluated({x: y - d}))
+    if moved.free_symbols != {y}:
+        return None
+    found = solve_floor_relations(moved, y)
+    return None if found is None else _translated_set(found, -d, y, x)
+
+
+def _translated_set(found: Set, shift: Expr, y: Symbol, x: Symbol) -> Optional[Set]:
+    """``found + shift`` in ``x`` for a set in ``y``: unions of intervals
+    and points, and periodic condition sets ``Contains(Mod(y, P), S)`` on
+    an interval, ``Mod(x, P)`` then in ``S + shift`` brought back into
+    ``[0, P)``; ``None`` for another set, or when a remainder is not
+    decided."""
+    from sympy_extras.sets.conditionset import ConditionSet
+    from sympy_extras.sets.sets import RealsClass
+    if isinstance(found, (EmptySetClass, RealsClass)):
+        return found
+    if isinstance(found, (Interval, FiniteSet)):
+        return _translated(found, shift)
+    if isinstance(found, Union):
+        parts = [_translated_set(_set(a), shift, y, x) for a in found.args]
+        if any(p is None for p in parts):
+            return None
+        return union(*[p for p in parts if p is not None])
+    if isinstance(found, ConditionSet) and found.sym == y:
+        condition = found.condition
+        if not isinstance(condition, Contains) or not isinstance(condition.args[0], Mod) \
+                or condition.args[0].args[0] != y or not isinstance(condition.args[1], Set):
+            return None
+        period = as_expr(condition.args[0].args[1])
+        turns = floor(shift/period)
+        base = _translated_set(found.base_set, shift, y, x)
+        if not isinstance(turns, Integer) or period.is_positive is not True or base is None:
+            return None
+        inside_shift = expand(shift - turns*period)
+        moved = _translated(condition.args[1], inside_shift)
+        back = _translated(condition.args[1], expand(inside_shift - period))
+        if moved is None or back is None:
+            return None
+        window = Interval(Integer(0), period, False, True)
+        inside = union(intersection(moved, window), intersection(back, window))
+        if inside == window:
+            return base
+        if isinstance(inside, EmptySetClass):
+            return EmptySet
+        return condition_set(x, Contains(Mod(x, period), inside), base)
+    return None
 
 
 def _as_relation_in(relation: Relational, atom: Expr, x: Symbol) -> Optional[tuple[str, Expr]]:
@@ -784,5 +984,7 @@ def solve_floor_relations(formula: Boolean, x: Symbol) -> Optional[Set]:
     found = _by_cells(normalized, x, atoms)
     if found is None:
         found = _by_scaled_cells(normalized, x, atoms)
+    if found is None:
+        found = _by_translated_cells(normalized, x, atoms)
     return found
 

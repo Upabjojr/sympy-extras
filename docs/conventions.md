@@ -244,7 +244,7 @@ function (see AGENTS.md).
 | [Integro-differential equations](#integro-differential-equations) | `[]` from the symmetry method | none |
 | [The indices of a tensor by components](#the-indices-of-a-tensor-by-components) | `0, ..., rank - 1`; a negative index raises `IndexError` | none |
 | [Ends where an inverse function is infinite, in inequalities](#inequalities-with-inverse-functions) | no solution: `acoth(x) > 0` is `(1, oo)` | none |
-| [Periodic solutions of rounding functions, in `inequality_set`](#inequalities-in-rounding-functions) | the whole line, `Contains(Mod(x, P), S)` with `S` in `[0, P)` | intersect with `Interval.Ropen(0, P)` |
+| [Periodic solutions of rounding functions, in `inequality_set`](#inequalities-in-rounding-functions) | the whole line, `Contains(Mod(x, P), S)` with `S` in `[0, P)`; a union over the integers without a period (`sin(floor(x)) > 0`) unsolved | intersect with `Interval.Ropen(0, P)` |
 | [Rounding functions with parameters, periodic conjuncts, in `solve`](#rounding-functions-with-parameters-and-periodic-conjuncts) | `floor(x) > a` is `[floor(a) + 1, oo)` for a real `a`; a periodic set on a region is `ConditionSet(x, Contains(Mod(x, T), S), region)`, several periods without a common multiple side by side | substitute the parameter; intersect with `Interval.Ropen(0, T)` |
 | [Integer solutions, in `inequality_set`](#integer-solutions-of-inequalities) | a finite set up to 1000 elements, else ranges with integer ends | `solve(..., domain=Integers)` |
 | [Powers of the unknown in its exponent, in inequalities](#powers-of-the-unknown-in-its-exponent) | where `defined_where` puts them: `x > 0` for `x**x` | none |
@@ -278,7 +278,7 @@ function (see AGENTS.md).
 | [Cubics and quartics with parameters](#cubics-and-quartics-with-parameters) | Cardano and Ferrari, cut where they degenerate | `radicals=False` (the equations) |
 | [Radicals of several bases in `solve`](#radicals-of-several-bases-take-their-principal-values) | principal values of every power (`x**(1/3) + (x - 2)**(1/3) = 0` has no solution); a root not decided leaves the equation unsolved | `real_root`, or `domain=Reals` |
 | [A root under a condition on the parameters, over C](#a-root-under-a-condition-on-the-parameters) | a `ConditionSet` of the root under its condition (`sqrt(x) = a`) | `solve_equation`: the root as a `Piecewise` |
-| [Radicals with parameters and nested radicals](#radicals-with-parameters-and-nested-radicals) | each root of the eliminant under the condition that the values of the radicals there are principal; factors of degree at most two only; the values where a factor drops its degree get cases | `domain=Reals` |
+| [Radicals with parameters and nested radicals](#radicals-with-parameters-and-nested-radicals) | each root of the eliminant under the condition that the values of the radicals there are principal; factors of degree at most two only; the values where a factor drops its degree get cases; an eliminant free of the unknown: cases where it vanishes (native `solveset`) | `domain=Reals` |
 | [Families of solutions inside other families](#families-of-solutions-inside-other-families) | dropped (`(1, 0, z)` beside `(1, y, z)`) | none |
 | [Zeros at the poles of a denominator](#zeros-at-the-poles-of-a-denominator) | solutions (`1/tan(c) = 0` at `pi/2`); not a root of a factor at a pole of another | none |
 | [Transcendental equations in `solve_system`; roots refuted by positive parameters](#the-substitution-method-of-solve_system-and-its-options) | only complete answers; SymPy's choice with `cases=False` | `principal=True`; `every_branch=True` |
@@ -425,6 +425,39 @@ the intersection of the answer with `Interval.Ropen(0, P)`.
 ConditionSet(x, Contains(Mod(x, 1), Interval.open(1/2, 1)), Reals)
 >>> inequality_set(floor(x) > x/2 + Rational(1, 4), x), inequality_set(Mod(2*x, 3) >= 1, x)
 (Union(Interval.Ropen(1, 3/2), Interval(2, oo)), ConditionSet(x, Contains(Mod(x, 3/2), Interval.Ropen(1/2, 3/2)), Reals))
+
+```
+
+A formula in `g(floor(p*x + q))` with `p`, `q` rational (batch 40, task
+B40S) is solved for the integer `n = floor(p*x + q)` first; when the
+integers found are residue classes modulo `N` (`sin(pi*n/2) > 0` for `n`
+congruent to 1 modulo 4), the answer repeats with the period `N/|p|` and
+is written with its residue as above. An offset which is not rational
+(`Mod(x + 1, pi)`, `frac(x + sqrt(2))`) is moved into the unknown, and the
+residue of the answer is moved back into `[0, P)`. The native `solveset`
+passes an equation in rounding functions of the unknown to the same
+solver (`Eq(floor(sin(x)), 0)` was left unsolved by it).
+
+```python
+>>> from sympy_extras.core import pi
+>>> from sympy_extras.functions import sin
+>>> inequality_set(sin(pi*floor(x)/2) > 0, x), inequality_set(Mod(x + 1, pi) < 1, x)
+(ConditionSet(x, Contains(Mod(x, 4), Interval.Ropen(1, 2)), Reals), ConditionSet(x, Contains(Mod(x, pi), Interval.Ropen(-1 + pi, pi)), Reals))
+
+```
+
+A set which is a union over the integers without a period stays
+unsolved: `sin(floor(x)) > 0` holds on the intervals `[n, n + 1)` with
+`sin(n) > 0`, which repeat with no period since `pi` is irrational, and
+`Mod(x**2, 1) < 1/2` holds on `sqrt(n) <= |x| < sqrt(n + 1/2)` for every
+`n >= 0`. The sets module has no indexed union of sets (the elements of an
+`ImageSet` are expressions, not intervals; there is no union over
+`Naturals0`), and a `ConditionSet` of the formula is the only exact
+answer it can write; `inequality_set` returns that, as SymPy does.
+
+```python
+>>> inequality_set(sin(floor(x)) > 0, x)
+ConditionSet(x, sin(floor(x)) > 0, Reals)
 
 ```
 
@@ -10087,6 +10120,32 @@ Piecewise((1, Eq(a, 0)), (nan, True))
 
 ```
 
+An eliminant free of the unknown but not of the parameters
+(`sqrt(x + a) = sqrt(x)`, whose eliminant is `a`) has no root: the
+equation has solutions only where it vanishes, and there the native
+`solveset` (batch 40, task B40S) solves the equation at that value of the
+parameter (every `x` at which it is defined, over the reals `[0, oo)`).
+The factors free of the unknown of an eliminant (`a**2` in `a**2*(4 - x)`
+for `a*sqrt(x) = 2*a`) and the values excluded by the conditions `Ne(e,
+0)` of the generic roots get the same cases: those answers had no
+solution at `a = 0`. A case is made where the values of the parameters
+are found (a factor linear in a parameter, or a polynomial in one
+parameter); otherwise the case keeps the equation under `Eq(e, 0)`. The
+front end `solve` asks `solveset` for generic answers (`generic=True`),
+for which the equation stays unsolved as before: its cases over the
+complex numbers, restricted to the reals afterwards, would keep the
+points where the radicals are not real.
+
+```python
+>>> from sympy_extras.solvers.solveset import solveset
+>>> from sympy_extras.sets import Complexes
+>>> solveset(sqrt(x + a) - sqrt(x), x, Complexes), solveset(sqrt(x + a) - sqrt(x), x, Reals)
+(ConditionSet(x, Eq(a, 0), Complexes), ConditionSet(x, Eq(a, 0), Interval(0, oo)))
+>>> solveset(a*sqrt(x) - 2*a, x, Complexes)
+Union(ConditionSet(x, Eq(a, 0), Complexes), {4})
+
+```
+
 The limits: with parameters only the factors of degree at most two of the
 eliminant are solved (the formulas of Cardano and Ferrari under the
 conditions of the radicals are not simplified into a usable answer), so
@@ -10096,7 +10155,13 @@ condition is not decided, or at which the first subresultant of a step
 vanishes (the value of the radical is not determined by the root), leaves
 the equation unsolved. A root at a value of the parameters which the
 condition of a generic root leaves undecided (a pole of the root) gets no
-case of its own unless it is one of the isolated values above.
+case of its own unless it is one of the isolated values above, or, in the
+native `solveset`, a value excluded by a condition `Ne(e, 0)`. The cube
+roots with a parameter (`x**(1/3) + (x + a)**(1/3) = 1`, whose roots are
+Cardano's `(1/2 + (s - a/4)**(1/3) - (s + a/4)**(1/3))**3`, `s =
+sqrt(4*a**2 + 1)/8`, over the reals for `-1 <= a <= 1`) stay unsolved: the
+conditions of the principal cube roots on the formulas of Cardano are not
+decided exactly.
 
 ### Families of solutions inside other families
 

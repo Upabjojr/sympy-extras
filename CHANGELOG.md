@@ -41,6 +41,30 @@ remove public functions. Breaking changes are listed here when they happen.
 - `apart(1/((x - sqrt(a))*(x - b)), x, cases=True)` had no case at
   `b = sqrt(a)`: radicals of a parameter beside other parameters now raise
   `NotImplementedError` with `cases=True`.
+### Added (batch 40, task B40S)
+
+- The native `solveset` solves an equation with radicals whose eliminant
+  is free of the unknown but not of the parameters: `sqrt(x + a) =
+  sqrt(x)` is `ConditionSet(x, Eq(a, 0), Complexes)` (over the reals on
+  `Interval(0, oo)`), `sqrt(x + a) - sqrt(x) = b` gets the case `a = b =
+  0` over the reals too. They were the `ConditionSet` of the equation.
+- Fixed wrong answers of the native `solveset` which had no solution at an
+  isolated value of a parameter: `a*sqrt(x) = 2*a`, `sqrt(x + a) - sqrt(x)
+  + a*b = 0` (every `x` at `a = 0`), `x - a*sqrt(x) = 2*a**2` (`x = 0` at
+  `a = 0`), `b*sqrt(x) + a*sqrt(x + 1) = 1` (`x = 1/b**2` at `a = 0`).
+  The factors free of the unknown of the eliminant and the values excluded
+  by the conditions `Ne(e, 0)` of the generic roots now get cases.
+- `inequality_set` solves a function of `floor(p*x + q)` whose integer
+  solutions are residue classes (`sin(pi*floor(x)/2) > 0` is
+  `Contains(Mod(x, 4), Interval.Ropen(1, 2))`) and rounding functions with
+  an offset which is not rational (`Mod(x + 1, pi) < 1`, `frac(x +
+  sqrt(2)) < 1/2`); the ends of scaled residues are expanded.
+- The native `solveset` solves equations in rounding functions of the
+  unknown over the reals (`Eq(floor(sin(x)), 0)`, `Eq(floor(x**2), 1)`),
+  as `solve` did.
+- `sin(floor(x)) > 0` and `Mod(x**2, 1) < 1/2` stay unsolved: they are
+  unions over the integers without a period, which the sets module cannot
+  write (docs/conventions.md).
 
 ### Fixed (gaps round merge)
 
