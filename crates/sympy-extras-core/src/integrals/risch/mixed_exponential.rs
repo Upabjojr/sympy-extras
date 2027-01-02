@@ -89,8 +89,8 @@
 //! B40I), independent of `y` and of each other over `\bar C K`, make `L' =
 //! L(y_2, \ldots)` a Kummer extension of `L`: its automorphisms over `L`
 //! commute with `D` and with the product by `Dv`, so the coefficient of
-//! `\theta^m z_j` (`z_j = \prod_k y_k^{j_k}`) has its own equation `D(b z_j)
-//! + m\,Dv\,b z_j = a z_j`, that is the equation above with the twist
+//! `\theta^m z_j` (`z_j = \prod_k y_k^{j_k}`) has its own equation
+//! `D(b z_j) + m\,Dv\,b z_j = a z_j`, that is the equation above with the twist
 //! `Dz_j/z_j = \sum_k j_k DB_k/(N_k B_k) \in K` added to the diagonal; the
 //! bounds below are those of `b z_j` (`\nu(z_j) = \sum_k j_k\nu(B_k)/N_k`
 //! shifts `\nu(a)` and the orders of the `b_i`, and the ramification index
@@ -1477,8 +1477,8 @@ fn solve_system(mut phi: Rows, mut psi: Rows, mut a: Vec<RationalFunction>, x: &
     Ok(Outcome::Undecided)
 }
 
-/// The solution `b` in `L` (its components) of `D(b*z_j) + m*Dv*b*z_j = a*z_j`, that is `Db
-/// + (Dz_j/z_j)*b + m*Dv*b = a` (`a` the coefficient of `theta**m*z_j`; `Dz_j/z_j = sum_k
+/// The solution `b` in `L` (its components) of `D(b*z_j) + m*Dv*b*z_j = a*z_j`, that is
+/// `Db + (Dz_j/z_j)*b + m*Dv*b = a` (`a` the coefficient of `theta**m*z_j`; `Dz_j/z_j = sum_k
 /// j_k*DB_k/(N_k*B_k)`), by the bounds of [`bounds`] on `b*z_j` and [`solve_system`]; every
 /// solution is checked (`_rde_in_kummer`).
 fn rde_in_kummer(field: &KummerField, m: i64, j: &[usize], a: &[RationalFunction]) -> PolyResult<Outcome> {

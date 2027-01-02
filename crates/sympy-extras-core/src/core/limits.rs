@@ -6681,9 +6681,9 @@ fn oscillating_power_in_sum(e: &Basic, z: &Basic) -> bool {
 }
 
 /// The limit of a sum `c*B**h + R` in which `B` tends to `oo` or `-oo` and
-/// the exponent `h` oscillates between the real bounds `m` and `M` (`x**sin(x)
-/// + x` at `oo`), `R` and the constant `c != 0` without such a power; `None`
-/// when it is not found so.
+/// the exponent `h` oscillates between the real bounds `m` and `M`
+/// (`x**sin(x) + x` at `oo`), `R` and the constant `c != 0` without such a
+/// power; `None` when it is not found so.
 ///
 /// On the way `|B**h| = |B|**h` lies between `|B|**m` and `|B|**M` (`|B| > 1`,
 /// `h` real), so the power is negligible beside an `R` tending to an infinity
