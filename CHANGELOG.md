@@ -16,6 +16,9 @@ remove public functions. Breaking changes are listed here when they happen.
   in a relation says: `solve(a*sqrt(x), x, domain=Reals)` had every real
   number for solution at `a = 0`, now `Interval(0, oo)`; likewise
   `a*log(x)`, `a*log(x - b)`, `a*sqrt(x + a)`.
+- `limit(..., cases=True)`: a side of a quotient free of the variable is
+  a candidate too: `limit(acot(a*x), x, oo, cases=True)` was `0`, now
+  `Piecewise((pi/2, Eq(a, 0)), (0, True))`.
 
 ### Fixed (gaps round merge)
 
