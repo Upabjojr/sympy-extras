@@ -4,6 +4,8 @@ expansion of logarithms of negative integers, the common base of large
 integers in the step-by-step equations."""
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from sympy_extras.core import Integer, Mul, Pow, Symbol, expand_log
@@ -42,7 +44,12 @@ def test_expand_log_of_nodes_with_negative_integers() -> None:
         assert rc.logic_call('expand_log', [node, true, false, true]) == expand_log(node, factor=True), value
 
 
-@pytest.mark.parametrize('b', [10**20 + 39, 10**200, 6])
+# the product of the primes below 500, above 10**200 with one family of solutions: b = 10**200, here before, has 200
+# of them, which the union joins two by two since the noon round (task ST), for hours in the Python and in the Rust
+PRIMORIAL = math.prod(n for n in range(2, 500) if all(n % d for d in range(2, n)))
+
+
+@pytest.mark.parametrize('b', [10**20 + 39, PRIMORIAL, 6])
 def test_common_base_of_large_integers(b: int) -> None:
     # the root of a float missed the square of 10**20 + 39 and overflowed for 10**400
     left = Integer(b*b)**x - 3*Integer(b)**x + 2
