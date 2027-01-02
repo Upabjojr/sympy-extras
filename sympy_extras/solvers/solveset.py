@@ -122,7 +122,7 @@ from sympy_extras.functions.elementary.exponential import Exp, log
 from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise
 from sympy_extras.sets.conditionset import condition_set
 from sympy_extras.sets.fancysets import Complexes, ComplexesClass, Integers, IntegersClass, image_set
-from sympy_extras.sets.sets import (EmptySet, Reals, RealsClass, Set, finite_set, intersection,
+from sympy_extras.sets.sets import (EmptySet, Reals, RealsClass, Set, complement, finite_set, intersection,
     interval, union)
 from sympy_extras.settings import settings
 
@@ -700,7 +700,9 @@ def _candidates_real(f: Expr, x: Symbol) -> Optional[Set]:
     from .solvers import checksol, solve_equation
     found = attempt(lambda: solve_equation(f, x, lead_cases=False), settings.timeout, native=True)
     if found is None:
-        return None
+        # (an eliminant of the radicals free of x: solutions only where it vanishes; sqrt(x + a) = sqrt(x)
+        # was left unsolved)
+        return _constant_eliminant_set(f, x, Reals) if f.free_symbols - {x} else None
     if f.free_symbols - {x}:
         radical = _radical_roots_real(f, x, found)
         if radical is not None:
@@ -780,22 +782,329 @@ def _with_radical_degree_sets(f: Expr, x: Symbol, generic: Set, domain: Set) -> 
     under ``Eq(p, value)``: the roots there may be none of the generic
     ones, which may not be defined there (``sqrt(x) = a*x + 1`` at ``a =
     0``: ``x = 1``); the equation at such a value which is not solved
-    stays, as a ``ConditionSet`` under ``Eq(p, value)``."""
+    stays, as a ``ConditionSet`` under ``Eq(p, value)``.
+
+    Likewise the values where a factor of the eliminant free of ``x``
+    vanishes (:func:`_content_values`), at which the eliminant is zero
+    for every ``x`` and the generic solutions, the roots of its other
+    factors, need not be all (batch 40, task B40S: ``sqrt(x + a) -
+    sqrt(x) + a*b = 0``, whose eliminant is ``a**2*(4*b**2*x - (a*b**2 -
+    1)**2)``, had no solution at ``a = 0``, where every ``x`` is one);
+    where these values are not found, the equation stays unsolved under
+    the condition that the factor vanishes. The solutions at a value are
+    those of :func:`_solutions_at`: every point where ``f`` is defined
+    when it vanishes there for every ``x``.
+
+    And the values where a statement ``Ne(e, 0)`` on the parameters in
+    the conditions of the generic solutions fails (the subresultant
+    which gives the value of a radical, a pole:
+    :func:`~sympy_extras.solvers.solvers.radical_condition`): the
+    generic solutions exclude them, and the equation may have solutions
+    there (``x - a*sqrt(x) - 2*a**2 = 0`` had none at ``a = 0``, where ``x = 0`` is one; batch 40, task
+    B40S)."""
     from sympy_extras.core.relational import eq
     from sympy_extras.sets.sets import FiniteSet
     from sympy_extras.sets.sets import Union as SetUnion
-    from .solvers import radical_degree_values
+    from .solvers import _defined_at, radical_degree_values
     pieces: list[Set] = [generic]
     # (the solutions for every value of the parameters are not repeated under Eq(p, value))
     plain = [e for part in (generic.args if isinstance(generic, SetUnion) else (generic,))
              if isinstance(part, FiniteSet) for e in part.elements]
-    for p, value in radical_degree_values(f, x):
+    pairs = radical_degree_values(f, x)
+    content, values = _content_values(f, x)
+    vanishing: list[tuple[Expr, Optional[list[tuple[Symbol, Expr]]]]] = [(content, values)]
+    vanishing += [(e, _eliminant_values(e)) for e in _nonzero_conditions(generic, x)]
+    for e, found in vanishing:
+        if found is None:
+            pieces.append(condition_set(x, and_(eq(e, _ZERO), eq(f, _ZERO)), domain))
+        else:
+            pairs += [pair for pair in found if pair not in pairs and _defined_at(f, *pair)]
+    for p, value in pairs:
         # (an equation not solved at the value stays, as the ConditionSet of its case)
-        specialized = solveset(eq(_expr(f.subs(p, value)), _ZERO), x, domain)
+        specialized = _solutions_at(f, x, p, value, domain)
         if isinstance(specialized, FiniteSet):
             specialized = finite_set(*[e for e in specialized.elements if e not in plain])
         pieces.append(condition_set(x, eq(p, value), specialized))
     return union(*pieces)
+
+
+# ---------------------------------------------------------------------------
+# an eliminant free of the unknown (batch 40, task B40S)
+
+def _eliminant_values(e: Expr) -> Optional[list[tuple[Symbol, Expr]]]:
+    """The values of the parameters at which a polynomial ``e`` in them
+    vanishes, as pairs ``(p, value)``, one or more for each irreducible
+    factor: a factor linear in a parameter with a number for its
+    coefficient gives ``p`` in the other parameters (``a = b`` for ``a -
+    b``), a factor in one parameter its roots (``a = -1`` and ``a = 1``
+    for ``a**2 - 1``); ``None`` for another factor, or when ``e`` is no
+    polynomial."""
+    from sympy_extras.core.sorting import default_sort_key
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    from .solvers import _coefficients, _polynomial_roots
+    parameters = sorted((s for s in e.free_symbols if isinstance(s, Symbol)), key=default_sort_key)
+    if not parameters or len(parameters) != len(e.free_symbols) or e.is_polynomial(*parameters) is not True:
+        return None
+    try:
+        _, factors = factor_list(e, *parameters)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    values: list[tuple[Symbol, Expr]] = []
+    for factor_, _ in factors:
+        own = sorted((s for s in factor_.free_symbols if isinstance(s, Symbol)), key=default_sort_key)
+        if not own:
+            continue
+        found: Optional[list[tuple[Symbol, Expr]]] = None
+        for p in own:
+            coefficients = _coefficients(factor_, p)
+            if coefficients is None or max(coefficients, default=0) != 1 or coefficients[1].free_symbols \
+                    or coefficients[1].is_zero is not False:
+                continue
+            found = [(p, _expanded(-coefficients.get(0, _ZERO)/coefficients[1]))]
+            break
+        if found is None and len(own) == 1:
+            coefficients = _coefficients(factor_, own[0])
+            if coefficients is None or not coefficients:
+                return None
+            roots = _polynomial_roots(factor_, own[0], max(coefficients))
+            found = None if roots is None else [(own[0], r) for r in roots]
+        if found is None:
+            return None
+        values.extend(pair for pair in found if pair not in values)
+    return values
+
+
+def _expanded(e: Expr) -> Expr:
+    from sympy_extras.core.function import expand
+    return expand(e)
+
+
+def _zero_factors(expressions: list[Expr], x: Symbol) -> list[Expr]:
+    """Expressions in ``x`` which vanish exactly where one of
+    ``expressions`` does: the factors of a product, the bases of positive
+    powers (``x + a`` for ``sqrt(x + a)``, a factor of the denominator
+    ``sqrt(x)*sqrt(x + a)`` of ``1/sqrt(x + a) - 1/sqrt(x)``)."""
+    found: list[Expr] = []
+    pending = list(expressions)
+    while pending:
+        e = pending.pop()
+        if not e.has(x):
+            continue
+        if isinstance(e, Mul):
+            pending.extend(as_expr(a) for a in e.args)
+        elif isinstance(e, Pow) and isinstance(e.exp, Rational) and e.exp.is_positive is True:
+            pending.append(e.base)
+        elif e not in found:
+            found.append(e)
+    return found
+
+
+def _poles_at(f: Expr, x: Symbol, rule: dict[Basic, Basic]) -> Optional[list[Expr]]:
+    """The points where ``f`` is not defined over the complex numbers once
+    ``rule`` is applied to the parameters: the roots of its denominator
+    and of the bases of its negative powers, taken before the rule, which
+    may cancel them (``a/x`` at ``a = 0``); ``None`` when they are not
+    found."""
+    from .solvers import _coefficients, _polynomial_roots
+    _, denominator = _fraction(f)
+    poles: list[Expr] = []
+    for d in _zero_factors([denominator] + _cancelled_denominators(f, x, denominator), x):
+        at = _expr(d._xreplace_evaluated(rule))
+        if not at.has(x):
+            if at.is_zero is not False:
+                return None
+            continue
+        coefficients = _coefficients(at, x)
+        if coefficients is None or any(c.has(x) for c in coefficients.values()):
+            return None
+        roots = _polynomial_roots(_without_hidden_zeros(at, x, coefficients), x, max(coefficients))
+        if roots is None:
+            return None
+        poles.extend(r for r in roots if r not in poles)
+    return poles
+
+
+def _real_domain_at(f: Expr, x: Symbol, rule: dict[Basic, Basic]) -> Optional[Set]:
+    """The real ``x`` at which the real functions of ``f``, an expression
+    in radicals, are defined once ``rule`` is applied to the parameters:
+    each radical real (its base nonnegative, positive under a negative
+    exponent: :func:`~sympy_extras.solvers.solvers.sign_statement`, exact
+    for parameters which are not known to be real) and no pole; the
+    conditions of the terms which the rule cancels are kept (``0*sqrt(-x)``
+    is not real at ``x > 0``). ``None`` when they are not solved."""
+    from sympy_extras.core.relational import ne
+    from .solvers import sign_statement
+    # (the unknown is real: the statements on a plain symbol would be written with re and im)
+    t = x if x.is_real is True else Dummy('x', real=True)
+    real_rule: dict[Basic, Basic] = dict(rule)
+    real_rule[x] = t
+    conditions: list[Boolean] = []
+    for p in f.atoms(Pow):
+        if not isinstance(p, Pow) or not p.base.has(x) or not isinstance(p.exp, Rational):
+            continue
+        base = _expr(p.base._xreplace_evaluated(real_rule))
+        if isinstance(p.exp, Integer):
+            if p.exp.is_negative is True:
+                conditions.append(ne(base, _ZERO))
+            continue
+        conditions.append(sign_statement(base, '>=' if p.exp.is_positive is True else '>'))
+    _, denominator = _fraction(f)
+    if denominator.has(x):
+        conditions.append(ne(_expr(denominator._xreplace_evaluated(real_rule)), _ZERO))
+    formula = and_(*conditions)
+    if not formula.has(t):
+        return None if formula.free_symbols else (Reals if isinstance(formula, BooleanTrue) else
+                                                  EmptySet if isinstance(formula, BooleanFalse) else None)
+    found = _formula_solver(formula, t)
+    from .inequalities import is_solved
+    if found is None or not is_solved(found):
+        if not formula.free_symbols - {t}:
+            return None
+        # (parameters which are not known to be real: the exact conditions, Eq(im(b), 0) & (x + re(b) >= 0)
+        # for sqrt(x + b))
+        found = condition_set(t, formula, Reals)
+    if t == x:
+        return found
+    back = found._xreplace_evaluated({t: x})
+    return back if isinstance(back, Set) else None
+
+
+def _solutions_at(f: Expr, x: Symbol, p: Symbol, value: Expr, domain: Set) -> Set:
+    """The solutions of ``f = 0`` at ``p = value`` (see
+    :func:`_constant_eliminant_set`): every point where ``f`` is defined
+    when ``f`` vanishes there for every ``x``, else the solutions of the
+    equation there without the points where ``f`` is not defined; the
+    ``ConditionSet`` of the equation when they are not found."""
+    from .solvers import _subs
+    unsolved = condition_set(x, eq(f, _ZERO), domain)
+    rule: dict[Basic, Basic] = {p: value}
+    try:
+        g = _subs(f, p, value)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return unsolved
+    real = isinstance(domain, RealsClass)
+    if real:
+        defined = _real_domain_at(f, x, rule)
+    else:
+        poles = _poles_at(f, x, rule)
+        defined = None if poles is None else \
+            (complement(Complexes, finite_set(*poles)) if poles else Complexes)
+    if not g.has(x):
+        zero = _pole_truth(g)
+        if zero is None and g.free_symbols and defined is not None:
+            # (zero where the other parameters make it so: a*sqrt(x) + b at a = 0 is every x under Eq(b, 0))
+            return condition_set(x, eq(g, _ZERO), defined)
+        if zero is None or (zero and defined is None):
+            return unsolved
+        return defined if zero and defined is not None else EmptySet
+    found = solveset(eq(g, _ZERO), x, domain)
+    # (the terms which the value cancels may not be defined: 0*sqrt(-x) is not real at x > 0; where this is
+    # not found, the solutions of the equation at the value as they are)
+    return found if defined is None or not _lost_powers(f, g, x, rule) else intersection(found, defined)
+
+
+def _lost_powers(f: Expr, g: Expr, x: Symbol, rule: dict[Basic, Basic]) -> bool:
+    """Whether a power of ``f`` with ``x`` in its base and a fractional or
+    negative exponent is not in ``g``, ``f`` with ``rule`` applied: the
+    rule cancelled a term whose domain the equation still has."""
+    kept = g.atoms(Pow)
+    for q in f.atoms(Pow):
+        if isinstance(q, Pow) and q.base.has(x) and isinstance(q.exp, Rational) \
+                and (not isinstance(q.exp, Integer) or q.exp.is_negative is True):
+            if q._xreplace_evaluated(rule) not in kept:
+                return True
+    return False
+
+
+def _nonzero_conditions(generic: Set, x: Symbol) -> list[Expr]:
+    """The expressions ``e`` of the statements ``Ne(e, 0)`` in the
+    conditions of the ``ConditionSet`` parts of ``generic`` which are
+    polynomials in parameters (``x`` not among them)."""
+    from sympy_extras.core.relational import Ne as NeClass
+    from sympy_extras.sets.conditionset import ConditionSet
+    found: list[Expr] = []
+    for part in generic.atoms(ConditionSet):
+        if not isinstance(part, ConditionSet):
+            continue
+        for statement in part.condition.atoms(NeClass):
+            if not isinstance(statement, NeClass):
+                continue
+            e = _expanded(_expr(statement.lhs - statement.rhs))
+            symbols_ = [s for s in e.free_symbols if isinstance(s, Symbol)]
+            if x in e.free_symbols or not symbols_ or len(symbols_) != len(e.free_symbols) \
+                    or e.is_polynomial(*symbols_) is not True or e in found:
+                continue
+            found.append(e)
+    return found
+
+
+def _content_values(f: Expr, x: Symbol) -> tuple[Expr, Optional[list[tuple[Symbol, Expr]]]]:
+    """The product of the factors free of ``x`` of the eliminant of the
+    radicals of ``f`` (:mod:`~sympy_extras.solvers.radical_equations`)
+    and the values of the parameters at which it vanishes
+    (:func:`_eliminant_values`): ``(1, [])`` when there is no such
+    factor (or the eliminant is not factored into polynomials in ``x``
+    and the parameters), ``(content, None)`` when its zeros are not
+    found."""
+    from sympy_extras.core.mul import mul
+    from sympy_extras.core.sorting import default_sort_key
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    from .solvers import _elimination_of
+    elimination = _elimination_of(f, x)
+    if elimination is None:
+        return _ONE, []
+    eliminant = elimination.eliminant
+    parameters = sorted((s for s in eliminant.free_symbols - {x} if isinstance(s, Symbol)), key=default_sort_key)
+    if not parameters:
+        return _ONE, []
+    if eliminant.has(x):
+        # (an eliminant which is no polynomial in the parameters, or not factored, is taken as it was before:
+        # without such factors)
+        if eliminant.is_polynomial(x, *parameters) is not True:
+            return _ONE, []
+        try:
+            _, factors = factor_list(eliminant, x, *parameters)
+        except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+            return _ONE, []
+        content = mul(*[g for g, _ in factors if not g.has(x) and g.free_symbols])
+    else:
+        content = eliminant
+    if not content.free_symbols:
+        return _ONE, []
+    return content, _eliminant_values(content)
+
+
+def _constant_eliminant_set(f: Expr, x: Symbol, domain: Set) -> Optional[Set]:
+    """The solutions of an equation ``f = 0`` with radicals of ``x``
+    whose eliminant (:mod:`~sympy_extras.solvers.radical_equations`) is
+    free of ``x`` but not of the parameters: it vanishes at every
+    solution, so there are none where it does not, and at the values of
+    the parameters where it does (:func:`_eliminant_values`) the
+    equation is solved again, each as a case ``Eq(p, value)``
+    (:func:`_with_radical_degree_sets`): every ``x`` where ``f`` is
+    defined when ``f`` is zero there (``sqrt(x + a) = sqrt(x)`` at ``a =
+    0``: every complex number, over the reals ``[0, oo)``), else the
+    roots of the equation there (``sqrt(x + a) + sqrt(x) = 0`` at ``a =
+    0``: ``{0}``). ``None`` when the eliminant is not of this form or its
+    zeros are not found. Batch 40, task B40S: such equations were left
+    unsolved.
+
+    The generic solutions (``generic=True`` of :func:`solveset`) are
+    not given (the callers leave the equation unsolved): the generic
+    values of the parameters have none, but the empty set would hide the
+    cases from the callers which make them (``solve`` over the reals pins
+    the values which the conditions of the generic solutions exclude),
+    and the complex cases, restricted to the reals by such a caller,
+    would keep the points where the real radicals are not defined."""
+    from .solvers import _elimination_of
+    elimination = _elimination_of(f, x)
+    if elimination is None or elimination.eliminant.has(x) or not elimination.eliminant.free_symbols:
+        return None
+    if _content_values(f, x)[1] is None:
+        return None
+    return _with_radical_degree_sets(f, x, EmptySet, domain)
 
 
 def _real_functions_at(f: Expr, x: Symbol, v: Expr) -> Optional[bool]:
@@ -860,10 +1169,13 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
     methods first, then, for an inequality in ``x`` alone which they leave,
     the inequality solver (periodic, rounding and extremum inequalities such
     as ``sin(x) > 0``, ``Mod(x, pi) < 1``, ``Max(x, exp(x)) < 2``; gaps
-    round, task SI), taken only when it solves it."""
+    round, task SI), taken only when it solves it; the same for an
+    equation with ``floor``, ``ceiling``, ``frac`` or ``Mod`` of ``x``
+    (``floor(sin(x)) = 0``, which ``solve`` solved and this function left
+    unsolved; batch 40, task B40S)."""
     found = _solve_real_direct(relation, x, generic)
-    if found is not None or relation.rel_op == '==' or relation.free_symbols - {x} \
-            or relation in _INEQUALITIES_IN_PROGRESS:
+    if found is not None or relation.free_symbols - {x} or relation in _INEQUALITIES_IN_PROGRESS \
+            or (relation.rel_op == '==' and not _has_rounding(relation, x)):
         return found
     from .inequalities import inequality_set, is_solved
     _INEQUALITIES_IN_PROGRESS.add(relation)
@@ -872,6 +1184,14 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
     finally:
         _INEQUALITIES_IN_PROGRESS.discard(relation)
     return better if is_solved(better) else None
+
+
+def _has_rounding(relation: Relational, x: Symbol) -> bool:
+    """Whether ``x`` occurs in a ``floor``, ``ceiling``, ``frac`` or ``Mod``
+    of the relation."""
+    from sympy_extras.core.mod import Mod
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
+    return any(a.has(x) for a in relation.atoms(Floor, Ceiling, Frac, Mod))
 
 
 def _solve_real_direct(relation: Relational, x: Symbol, generic: bool = False) -> Optional[Set]:
@@ -2262,7 +2582,9 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
     if _algebraic(f, x):
         candidates = attempt(lambda: solve_equation(f, x, lead_cases=False), settings.timeout, native=True)
         if candidates is None:
-            return None
+            # (an eliminant of the radicals free of x: sqrt(x + a) = sqrt(x) at a = 0 only, where every x is
+            # a solution; it was left unsolved)
+            return _constant_eliminant_set(f, x, Complexes) if f.free_symbols - {x} and not generic_only else None
         kept_: list[Expr] = []
         conditional: list[Set] = []
         for v in candidates:
