@@ -260,7 +260,8 @@ def test_numerators_agree() -> None:
 
 
 def test_refused_fractions() -> None:
-    for f in (1/(x**2 + sqrt(a)), 1/((x**2 + E)*(x**2 + pi))):
+    # (1/(x**2 + sqrt(a)) and 1/((x**2 + E)*(x**2 + pi)) are decomposed since batch 40: test_wave33_matrices_agree)
+    for f in (1/(x**2 + log(a) + sqrt(a)), 1/((x**2 + log(Integer(2)))*(x**2 + log(Integer(3))))):
         with pytest.raises(NotImplementedError) as python:
             partfrac.apart(f, x, full=True)
         with pytest.raises(NotImplementedError) as rust:

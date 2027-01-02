@@ -6182,7 +6182,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "condition_number" => m(&a[1])?.condition_number().map_err(e)?,
                 "singular_values" => tuple(sympy_extras_core::matrices::svd::singular_values(&m(&a[1])?).map_err(e)?),
                 "svd" => {
-                    let (u, s_, v) = sympy_extras_core::matrices::svd::svd(&m(&a[1])?).map_err(e)?;
+                    // svd, M -> Tuple(U, S, V); svd, M, true: ordered=True
+                    let ordered: bool = a.get(2).is_some_and(|b| matches!(b.head(), Head::BooleanTrue));
+                    let (u, s_, v) = sympy_extras_core::matrices::svd::svd(&m(&a[1])?, ordered).map_err(e)?;
                     tuple(vec![u.as_tuple(), s_.as_tuple(), v.as_tuple()])
                 }
                 "number_field_matrix" => {

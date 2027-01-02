@@ -22,6 +22,21 @@
 //!    values), the determinant of the transformation of the Jordan form or of
 //!    the diagonalisation, and the points at which an entry of the generic
 //!    answer is undefined.
+//!
+//!    For the spectral operations (eigenvalues, eigenvectors, the Jordan form,
+//!    the diagonalisation) a real root of one parameter which is not written in
+//!    radicals (`CRootOf(a**3 - a - 1, 0)`) or is the cosine of a rational
+//!    multiple of `pi` (`2*cos(2*pi/9)`, a root of `a**3 - 3*a + 1`) is a point
+//!    too: the matrix there is one over the number field `QQ(alpha)`, whose
+//!    factors and eigenvectors [`eigen`](super::eigen) computes.
+//!
+//!    For entries with `I` or square roots of rational numbers (`[[I*a, 1], [0,
+//!    1]]`), the polynomials are the norms of the pivots, of the leading
+//!    coefficients and of the denominators over the rational functions of the
+//!    real parameters (the product of the conjugates, `|e|**2` for `I` alone):
+//!    their real zeros are those of the complex polynomials; the factorisation of
+//!    the characteristic polynomial is over `QQ(I)` and the degeneracies of the
+//!    formulas of the roots (Cardano, Ferrari) are added.
 //! 3. At each candidate the operation is applied to the matrix there, and its
 //!    own cases are found in turn. A point is kept when the generic answer,
 //!    substituted, is undefined there or is not an answer there.
@@ -38,7 +53,9 @@
 //! entry is undefined; `x` is no parameter.
 //!
 //! The parameters are real; the entries must be rational functions of them
-//! with rational coefficients (`NotImplementedError` otherwise).
+//! with coefficients in the rational numbers, `I` and square roots of rational
+//! numbers (`NotImplementedError` otherwise); the points which are not real are
+//! dropped.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -52,9 +69,13 @@ use crate::core::relational::{eq, ne};
 use crate::error::{PolyError, PolyResult, PolysErrorKind, NOT_PORTED_PREFIX};
 use crate::matrices::decompositions::{ldl, lu, qr, LUDecomposition};
 use crate::matrices::dense::ExprMatrix;
-use crate::matrices::eigen::{diagonalize, eigenvalues, eigenvectors, is_diagonalizable, jordan_form};
+use crate::matrices::eigen::{
+    characteristic_factors_of_roots, coefficients, diagonalize, eigenvalues, eigenvectors, fresh_symbol,
+    is_diagonalizable, jordan_form, number_field, radical_norm, repeated_eigenvalue_parts,
+};
 use crate::matrices::linalg::{
-    charpoly, conjugate_transpose, det, elimination_pivots, linear_solve, normal, nullspace, rank, rref, LinearSolution,
+    charpoly, complex_lift, conjugate_transpose, det, elimination_pivots, kernels as kernels_of, linear_solve, normal,
+    nullspace, rank, rref, ComplexLift, Lift, LinearSolution,
 };
 use crate::matrices::normalforms::{
     frobenius_form, hermite_normal_form, invariant_factors, matrix_minimal_polynomial, popov_form, smith_normal_form,
@@ -97,6 +118,14 @@ trait Operation {
     /// Whether the generic answer, substituted, is an answer for the matrices
     /// at the point, given the answer computed there.
     fn holds(&self, generic: &Self::Answer, computed: &Self::Answer, matrices: &[ExprMatrix]) -> PolyResult<bool>;
+
+    /// The operation is computed over `QQ(alpha)` for a matrix of numbers whose
+    /// only irrational one is a real `CRootOf` `alpha` (the spectral operations,
+    /// [`eigen`](super::eigen)): the real roots of a polynomial in one parameter
+    /// which are not written in radicals are points of their own.
+    fn algebraic(&self) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -206,7 +235,139 @@ fn not_rational(m: &ExprMatrix) -> PolyError {
 }
 
 fn pivots(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
-    elimination_pivots(m)?.ok_or_else(|| not_rational(m))
+    if let Some(found) = elimination_pivots(m)? {
+        return Ok(found);
+    }
+    complex_pivots(m)?.ok_or_else(|| not_rational(m))
+}
+
+/// Polynomials in the parameters, with rational coefficients, whose real zeros
+/// are those of `e` (an element of `K(i, sqrt(p), ...)`, `K` the rational
+/// functions of the real parameters) and its poles: the numerator and the
+/// denominator of its norm down to `K` (the product of its conjugates over the
+/// numbers, `|e|**2` for `I` alone, zero at a real point exactly when `e` is),
+/// and the denominators of its coordinates (`_norm_parts`).
+fn norm_parts(lift: &ComplexLift, e: &Basic) -> PolyResult<Vec<Basic>> {
+    let element = lift.element(e)?;
+    let mut parts: Vec<Basic> = Vec::new();
+    for c in element.values() {
+        parts.push(lift.lift.expr(&c.denom)?);
+    }
+    if !element.is_empty() {
+        let norm: Basic = normal(&radical_norm(lift, &element)?)?;
+        let (numerator, denominator) = crate::core::expr::as_numer_denom(&norm)?;
+        parts.extend([numerator, denominator]);
+    }
+    parts.retain(|part| !part.free_symbols().is_empty());
+    Ok(parts)
+}
+
+/// The pivots of the elimination of `m` over `K(i, sqrt(p), ...)` when the
+/// entries are rational functions of the parameters with `I` and roots of
+/// rationals, as the polynomials of [`norm_parts`] (the elimination at a real
+/// point where none of them vanishes is the generic one substituted); `None`
+/// for other entries (`_complex_pivots`).
+fn complex_pivots(m: &ExprMatrix) -> PolyResult<Option<Vec<Basic>>> {
+    let Some(lift) = complex_lift(&kernels_of(&[m]))? else {
+        return Ok(None);
+    };
+    let (_, _, _, values) = lift.matrix(m)?.elimination()?;
+    let mut found: Vec<Basic> = Vec::new();
+    for value in &values {
+        found.extend(norm_parts(&lift, &lift.expr(value)?)?);
+    }
+    Ok(Some(found))
+}
+
+/// For an expression with `I` or roots of rationals, the polynomials of
+/// [`norm_parts`] of its denominator (its real poles: [`special_points`] does
+/// not find `a = b` for `1/(a - b + I*(a - b))`); none otherwise
+/// (`_expression_parts`).
+fn expression_parts(e: &Basic) -> PolyResult<Vec<Basic>> {
+    let Some(lift) = complex_lift(&kernels_of(&[&ExprMatrix::column(vec![e.clone()])]))? else {
+        return Ok(Vec::new());
+    };
+    norm_parts(&lift, &crate::core::expr::as_numer_denom(&normal(e)?)?.1)
+}
+
+/// The resultant of `f` and its derivative in `x`, the determinant of their
+/// Sylvester matrix (the discriminant up to a factor): for coefficients with
+/// `I`, which the polynomials of [`crate::polys::polytools`] do not take
+/// (`_sylvester_discriminant`).
+fn sylvester_discriminant(f: &Basic, x: &Basic) -> PolyResult<Basic> {
+    let p: Vec<Basic> = coefficients(f, x)?;
+    let q: Vec<Basic> = coefficients(&crate::core::function::derivative(f, x)?, x)?;
+    let (n, m) = (p.len() - 1, q.len() - 1);
+    let size: usize = n + m;
+    let row = |before: usize, values: &[Basic]| -> Vec<Basic> {
+        let mut row: Vec<Basic> = vec![Basic::zero(); before];
+        row.extend(values.iter().cloned());
+        row.resize(size, Basic::zero());
+        row
+    };
+    let mut rows: Vec<Vec<Basic>> = (0..m).map(|i| row(i, &p)).collect();
+    rows.extend((0..n).map(|i| row(i, &q)));
+    det(&ExprMatrix::from_rows(&rows)?)
+}
+
+/// [`spectral_parts`] for entries with `I` (and roots of rationals): the
+/// characteristic polynomial factored over the field of the entries
+/// ([`characteristic_factors_of_roots`]), and the real zeros of the
+/// discriminant of its squarefree part, of the leading coefficients of the
+/// factors and of the pivots of `(M - c)**k` for a repeated eigenvalue `c`
+/// rational in the parameters, as the polynomials of [`norm_parts`]
+/// (`_complex_spectral_parts`).
+fn complex_spectral_parts(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
+    use crate::core::add::{add, sub};
+    use crate::core::mul::{div, mul, neg};
+    use crate::core::power::pow;
+    let int = |n: i64| -> Basic { Basic::int(n) };
+    // (a symbol, not a Dummy: the factorisation over QQ_I goes through a ring of named generators)
+    let x: Basic = fresh_symbol(m);
+    let (kernels, factors) = characteristic_factors_of_roots(m, &x, true)?;
+    let Some(lift) = complex_lift(&kernels)? else {
+        return Err(not_rational(m));
+    };
+    let mut parts: Vec<Basic> = Vec::new();
+    let mut squarefree: Basic = Basic::one();
+    for (f, multiplicity) in &factors {
+        squarefree = mul(&[squarefree, f.clone()])?;
+        let cs: Vec<Basic> = coefficients(f, &x)?;
+        parts.extend(norm_parts(&lift, &cs[0])?);
+        if cs.len() == 4 || cs.len() == 5 {
+            // the depressed coefficients at whose zeros the formulas of Cardano and Ferrari may be 0/0
+            // (polyroots::formula_degeneracies, which takes no I)
+            let monic: Vec<Basic> = cs[1..4]
+                .iter()
+                .map(|k| normal(&div(k, &cs[0])?))
+                .collect::<PolyResult<_>>()?;
+            let (b, c, d) = (&monic[0], &monic[1], &monic[2]);
+            let degenerate: Basic = if cs.len() == 4 {
+                sub(&mul(&[b.clone(), b.clone()])?, &mul(&[int(3), c.clone()])?)?
+            } else {
+                add(&[
+                    sub(d, &div(&mul(&[b.clone(), c.clone()])?, &int(2))?)?,
+                    div(&pow(b, &int(3))?, &int(8))?,
+                ])?
+            };
+            parts.extend(norm_parts(&lift, &normal(&degenerate)?)?);
+        }
+        if *multiplicity > 1 && cs.len() == 2 {
+            let c: Basic = normal(&div(&neg(&cs[1])?, &cs[0])?)?;
+            let shifted: ExprMatrix = m.sub(&ExprMatrix::eye(m.rows).scale(&c)?)?;
+            let mut power: ExprMatrix = shifted.clone();
+            for _ in 0..*multiplicity {
+                parts.extend(pivots(&power)?);
+                power = power.matmul(&shifted)?;
+            }
+        }
+    }
+    if coefficients(&squarefree, &x)?.len() > 2 {
+        let expanded: Basic = crate::core::function::expand_default(&squarefree)?;
+        parts.extend(norm_parts(&lift, &sylvester_discriminant(&expanded, &x)?)?);
+    }
+    parts.extend(repeated_eigenvalue_parts(m)?);
+    Ok(parts)
 }
 
 fn leading_minors(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
@@ -226,11 +387,13 @@ fn spectral_parts(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
     if m.rows != m.cols || m.rows == 0 {
         return Ok(Vec::new());
     }
+    if complex_lift(&kernels_of(&[m]))?.is_some() {
+        // I or roots of rationals in the entries: the Gaussian rationals are not a domain of Poly
+        return complex_spectral_parts(m);
+    }
     let x: Basic = crate::core::symbol::Dummy::new("x", &[]).0;
     let p: Basic = numerator(&charpoly(m, &x)?)?;
     let (_, factors) = match factor_list(&p, &[]) {
-        // the Gaussian rationals (I in an entry) are not a domain of Poly yet: refused as for the pivots, with
-        // NotImplementedError and not the CoercionFailed of the factorisation
         Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => return Err(not_rational(m)),
         found => found?,
     };
@@ -260,7 +423,7 @@ fn spectral_parts(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
     }
     // a repeated eigenvalue which is not rational in the parameters (sqrt(2) twice in [[C, b*I], [0, C]], C the
     // companion matrix of x**2 - 2: two eigenvectors each at b = 0, with no case)
-    parts.extend(crate::matrices::eigen::repeated_eigenvalue_parts(m)?);
+    parts.extend(repeated_eigenvalue_parts(m)?);
     // the zeros of the coefficient of degree one of a depressed cubic or quartic factor, where the formulas of
     // Cardano and Ferrari may be 0/0 (the bug: the eigenvalues of the companion matrix of x**4 + 2*a*x - 3 were
     // nan at a = 0, with no case)
@@ -273,8 +436,10 @@ fn spectral_parts(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
 }
 
 /// The points of the irreducible factors of the `parts`, and the factors
-/// whose zeros are not such points (`_factor_points`).
-fn factor_points(parts: &[Basic], parameters: &[Basic]) -> PolyResult<(Vec<Point>, Vec<Basic>)> {
+/// whose zeros are not such points; with `algebraic` the real roots written as
+/// `CRootOf` are points too (otherwise their factor is kept whole, its
+/// inequation in the generic condition) (`_factor_points`).
+fn factor_points(parts: &[Basic], parameters: &[Basic], algebraic: bool) -> PolyResult<(Vec<Point>, Vec<Basic>)> {
     let mut points: Vec<Point> = Vec::new();
     let mut unresolved: Vec<Basic> = Vec::new();
     let mut seen: BTreeSet<Basic> = BTreeSet::new();
@@ -300,10 +465,13 @@ fn factor_points(parts: &[Basic], parameters: &[Basic]) -> PolyResult<(Vec<Point
             }
             let found: Vec<Point> = special_points(&crate::core::mul::div(&Basic::one(), &g)?, &symbols, &[], None)?;
             let listed: usize = found.len();
-            let kept: Vec<Point> = found
-                .into_iter()
-                .filter(|point| !point.iter().any(|(_, v)| algebraic_value(v)))
-                .collect();
+            let mut kept: Vec<Point> = Vec::new();
+            for point in found {
+                let own: bool = algebraic && point.len() == 1 && root_value(&point[0].1)?;
+                if own || !point.iter().any(|(_, v)| algebraic_value(v)) {
+                    kept.push(point);
+                }
+            }
             for point in &kept {
                 if !points.contains(point) {
                     points.push(point.clone());
@@ -321,6 +489,13 @@ fn factor_points(parts: &[Basic], parameters: &[Basic]) -> PolyResult<(Vec<Point
         }
     }
     Ok((points, unresolved))
+}
+
+/// Whether `v` is in a field `QQ(alpha)` over which the spectral operations are
+/// computed ([`number_field`]: a real `CRootOf`, the cosine of a rational
+/// multiple of `pi`) (`_root_value`).
+fn root_value(v: &Basic) -> PolyResult<bool> {
+    Ok(number_field(&ExprMatrix::column(vec![v.clone()]))?.is_some())
 }
 
 // ---------------------------------------------------------------------------
@@ -390,16 +565,23 @@ fn cases<O: Operation>(operation: &O, matrices: &[ExprMatrix], excluded: &[Basic
     if parameters.is_empty() {
         return Ok(vec![(true_(), generic)]);
     }
-    let (mut points, unresolved) = factor_points(&operation.parts(matrices, &generic)?, &parameters)?;
-    for e in operation.expressions(&generic) {
-        if e.free_symbols().iter().any(|s| parameters.contains(s)) {
-            for point in special_points(&e, &parameters, &[], None)? {
-                if !points.contains(&point) {
-                    points.push(point);
-                }
+    let mut parts: Vec<Basic> = operation.parts(matrices, &generic)?;
+    let mut expressions: Vec<Basic> = operation.expressions(&generic);
+    expressions.retain(|e| e.free_symbols().iter().any(|s| parameters.contains(s)));
+    // (the real poles of the expressions with I, which special_points may miss)
+    for e in &expressions {
+        parts.extend(expression_parts(e)?);
+    }
+    let (mut points, unresolved) = factor_points(&parts, &parameters, operation.algebraic())?;
+    for e in &expressions {
+        for point in special_points(e, &parameters, &[], None)? {
+            if !points.contains(&point) {
+                points.push(point);
             }
         }
     }
+    // the parameters are real: no case at a value which is not (a = I)
+    points.retain(|point| !point.iter().any(|(_, v)| is(v, Predicate::real) == Some(false)));
     points.sort_by_key(point_key);
     let mut found: Cases<O::Answer> = Vec::new();
     let mut inequations: Vec<Basic> = Vec::new();
@@ -743,6 +925,10 @@ impl Operation for EigenvaluesOperation {
     ) -> PolyResult<bool> {
         Ok(matched(generic, computed)?.is_some())
     }
+
+    fn algebraic(&self) -> bool {
+        true
+    }
 }
 
 struct EigenvectorsOperation;
@@ -796,6 +982,10 @@ impl Operation for EigenvectorsOperation {
         }
         Ok(true)
     }
+
+    fn algebraic(&self) -> bool {
+        true
+    }
 }
 
 fn independent(vectors: &[ExprMatrix]) -> PolyResult<Option<bool>> {
@@ -838,6 +1028,10 @@ impl Operation for JordanOperation {
         }
         vanishes(&matrices[0].matmul(p)?.sub(&p.matmul(j)?)?)
     }
+
+    fn algebraic(&self) -> bool {
+        true
+    }
 }
 
 struct DiagonalizableOperation;
@@ -859,6 +1053,10 @@ impl Operation for DiagonalizableOperation {
     }
     fn holds(&self, generic: &bool, computed: &bool, _matrices: &[ExprMatrix]) -> PolyResult<bool> {
         Ok(generic == computed)
+    }
+
+    fn algebraic(&self) -> bool {
+        true
     }
 }
 
@@ -896,6 +1094,10 @@ impl Operation for DiagonalizeOperation {
             return Ok(false);
         }
         vanishes(&matrices[0].matmul(p)?.sub(&p.matmul(d)?)?)
+    }
+
+    fn algebraic(&self) -> bool {
+        true
     }
 }
 
