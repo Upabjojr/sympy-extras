@@ -141,7 +141,14 @@ values are put in decreasing order by certified comparisons and those
 which are zero dropped: ``NotImplementedError`` when one of these is not
 decided, or when the decomposition is not found within the time limit of
 the settings (several such numbers in a large matrix are as many
-symbols).
+symbols). A denominator ``p + I*q`` with ``p`` and ``q`` real numbers
+(``1/(1 + I*pi)``) is made real first, ``(p - I*q)/(p**2 + q**2)``
+(batch 40, task B40M).
+
+With one symbol, ``svd(M, ordered=True)`` puts the singular values in
+decreasing order at every real value of the symbol, as cases of the
+intervals between the real zeros of a discriminant (opt-in; see
+:func:`svd`).
 
 Examples
 ========
@@ -203,7 +210,8 @@ from sympy_extras._timeout import Deadline, TimeLimitExceeded, attempt, time_lim
 from sympy_extras.settings import settings
 
 from .dense import ExprMatrix
-from .linalg import (_complex_lift, approximate, approximate_matrix, conjugate_transpose, det, exact_matrix, float_precision,
+from .linalg import (_complex_lift, approximate, approximate_matrix, charpoly, conjugate_transpose, det, exact_matrix,
+                     float_precision,
                      normal, nullspace, rank)
 from .eigen import (_Field, _GaussianField, _RationalField, _characteristic_factors, _column, _extension, _field_nullspace, _fresh_symbol,
                     _shifted, eigenvalues)
@@ -360,7 +368,7 @@ def _singular_vectors(field: _Field[T], gram: ExprMatrix, numerical: bool = Fals
     return pairs
 
 
-def svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
+def svd(M: ExprMatrix, ordered: bool = False) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
     """The compact singular value decomposition ``(U, S, V)`` of a matrix
     of rational numbers of rank ``r``: ``M = U * S * V.T`` with ``S`` the
     ``r`` by ``r`` diagonal matrix of the nonzero singular values in
@@ -462,12 +470,227 @@ def svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
     >>> U, S, V = svd(ExprMatrix.from_rows([[1, 1], [1, 1]]))
     >>> U, S, V
     (ExprMatrix([[sqrt(2)/2], [sqrt(2)/2]]), ExprMatrix([[2]]), ExprMatrix([[sqrt(2)/2], [sqrt(2)/2]]))
+
+    With ``ordered=True`` the singular values of a matrix with one symbol
+    are in decreasing order at every real value (opt-in: the cases
+    multiply the size of the entries). The real line is cut at the real
+    zeros of the discriminant of the squarefree part of the
+    characteristic polynomial of ``M^* M``, where two singular values may
+    cross (at most eight of them); the order on each interval is the one
+    at a rational point inside it, and at each point of the cases of the
+    decomposition the one there, both by certified signs; the columns of
+    ``U`` and ``V`` are permuted with the singular values, in cases ``a
+    <= r`` of ``Piecewise`` entries after those of the points.
+    ``NotImplementedError`` with several symbols, with entries which are
+    not rational functions of the symbol (with ``I``), beyond eight
+    zeros, or when an order is not decided:
+
+    >>> U, S, V = svd(ExprMatrix.from_rows([[a, 0], [0, 2]]), ordered=True)
+    >>> S[0, 0]
+    Piecewise((2, Eq(a, 0)), (sqrt(a**2), a <= -2), (2, a <= 2), (sqrt(a**2), True))
     """
     digits = float_precision([M])
     if digits is not None:
         U, S, V = _svd(exact_matrix(M), True)
         return approximate_matrix(U, digits), approximate_matrix(S, digits), approximate_matrix(V, digits)
-    return _svd(M, False)
+    U, S, V = _svd(M, False)
+    if ordered and any(e.free_symbols for e in M.entries):
+        return _ordered(M, U, S, V)
+    return U, S, V
+
+
+#: the largest number of real zeros of the discriminant at which the order of the singular values is decided
+_MAX_CROSSINGS = 8
+
+
+def _piecewise_branch(e: Expr, choose: Callable[[Piecewise], Expr]) -> Expr:
+    """``e`` with each ``Piecewise`` replaced by the branch ``choose``
+    gives."""
+    nodes = [node for node in preorder_traversal(e) if isinstance(node, Piecewise)]
+    if not nodes:
+        return e
+    rule: dict[Basic, Basic] = {nodes[0]: choose(nodes[0])}
+    replaced = e.xreplace(rule)
+    if not isinstance(replaced, Expr):
+        raise NotImplementedError('the branches of %s' % (e,))
+    return _piecewise_branch(replaced, choose)
+
+
+def _condition_atoms(condition: Basic, refusal: NotImplementedError) -> list[Basic]:
+    """The equations and inequations of a condition made of them with
+    ``And`` and ``Or``; ``refusal`` is raised for any other condition."""
+    if condition == true or condition == false:
+        return []
+    if isinstance(condition, (Eq, Ne)):
+        return [condition]
+    if isinstance(condition, (And, Or)):
+        return [atom for argument in condition.args for atom in _condition_atoms(argument, refusal)]
+    raise refusal
+
+
+def _generic_holds(condition: Basic, refusal: NotImplementedError) -> bool:
+    """Whether a condition of :func:`_condition_atoms` holds off the
+    zeros of its equations (each equation false, each inequation true)."""
+    if condition == true or isinstance(condition, Ne):
+        return True
+    if condition == false or isinstance(condition, Eq):
+        return False
+    if isinstance(condition, And):
+        return all(_generic_holds(argument, refusal) for argument in condition.args)
+    if isinstance(condition, Or):
+        return any(_generic_holds(argument, refusal) for argument in condition.args)
+    raise refusal
+
+
+def _ordered(M: ExprMatrix, U: ExprMatrix, S: ExprMatrix, V: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
+    """The decomposition with the singular values in decreasing order at
+    every real value of the symbol (see :func:`svd`, ``ordered``)."""
+    from sympy_extras._special_values import special_points
+    from sympy_extras.core.relational import le
+    refusal = NotImplementedError('the order of the singular values of %s is not decided for all the values of its '
+                                  'symbols' % (M,))
+    symbols = sorted({v for e in M.entries for v in e.free_symbols if isinstance(v, Symbol)}, key=lambda v: v.name)
+    if len(symbols) != 1:
+        raise refusal
+    [a] = symbols
+    size = S.rows
+    if size < 2:
+        return U, S, V
+    if not all(e.is_rational_function(a) is True for e in M.entries):
+        raise refusal
+    # the points of the cases of the entries (Eq(a, r), Eq(a**2, 2)), but those where M is not defined
+    points: list[Expr] = []
+    for X in (U, S, V):
+        for e in X.entries:
+            for node in preorder_traversal(e):
+                if not isinstance(node, Piecewise):
+                    continue
+                for pair in node.args:
+                    if not isinstance(pair, ExprCondPair):
+                        raise refusal
+                    for atom in _condition_atoms(pair.cond, refusal):
+                        lhs, rhs = atom.args
+                        if not isinstance(lhs, Expr) or not isinstance(rhs, Expr):
+                            raise refusal
+                        if lhs == a and not rhs.free_symbols:
+                            found_points = [rhs]
+                        elif (lhs - rhs).is_polynomial(a):
+                            found_points = [point[a] for point in special_points(1/(lhs - rhs), [a])]
+                        else:
+                            raise refusal
+                        points.extend(p for p in found_points if p not in points)
+    denominators = [normal(e).as_numer_denom()[1] for e in M.entries]
+    points = [p for p in points if all(_number_sign(d.subs(a, p)) != 0 for d in denominators)]
+
+    def at(value: Optional[Expr]) -> Callable[[Piecewise], Expr]:
+        # the branch at a = value, decided by certified signs; the generic one (after the equations) for None
+        def choose(node: Piecewise) -> Expr:
+            for pair in node.args:
+                if not isinstance(pair, ExprCondPair):
+                    raise refusal
+                if pair.cond == true:
+                    return pair.expr
+                if value is None:
+                    if _generic_holds(pair.cond, refusal):
+                        return pair.expr
+                    continue
+                held = _holds(pair.cond.subs(a, value))
+                if held is None:
+                    raise refusal
+                if held:
+                    return pair.expr
+            raise refusal
+        return choose
+
+    def resolved(X: ExprMatrix, value: Optional[Expr]) -> ExprMatrix:
+        return X.applyfunc(lambda e: _piecewise_branch(e, at(value)))
+
+    def permutation(values: Sequence[Expr]) -> list[int]:
+        def order(j: int, k: int) -> int:
+            sign = _number_sign(values[k] - values[j])
+            if sign is None:
+                raise refusal
+            return sign
+        return sorted(range(size), key=cmp_to_key(order))
+
+    # the zeros of the discriminant, where two singular values may cross
+    unknown = Dummy('lambda')
+    polynomial = normal(charpoly(_gram(M), unknown)).as_numer_denom()[0]
+    if polynomial.has(ImaginaryUnit):
+        raise refusal
+    squarefree: Expr = Integer(1)
+    for factor_, _ in factor_list(polynomial, unknown, a)[1]:
+        if factor_.has(unknown):
+            squarefree = squarefree*factor_
+    crossings: list[Expr] = []
+    if Poly(squarefree, unknown).degree() > 1:
+        found = special_points(1/discriminant(expand(squarefree), unknown), [a])
+        crossings = [point[a] for point in found]
+    if len(crossings) > _MAX_CROSSINGS:
+        raise refusal
+
+    def compare(x: Expr, y: Expr) -> int:
+        sign = _number_sign(x - y)
+        if sign is None:
+            raise refusal
+        return sign
+
+    crossings.sort(key=cmp_to_key(compare))
+    # a rational sample in each interval, off the points of the cases
+    samples: list[Expr] = []
+    bounds = [(None if k == 0 else crossings[k - 1], None if k == len(crossings) else crossings[k])
+              for k in range(len(crossings) + 1)]
+    for low, high in bounds:
+        low_value = None if low is None else Fraction(str(low.evalf(30).as_real_imag()[0]))
+        high_value = None if high is None else Fraction(str(high.evalf(30).as_real_imag()[0]))
+        if low_value is None and high_value is None:
+            candidates = [Fraction(1, 3), Fraction(5, 7)]
+        elif low_value is None and high_value is not None:
+            candidates = [high_value - 1, high_value - Fraction(3, 2)]
+        elif high_value is None and low_value is not None:
+            candidates = [low_value + 1, low_value + Fraction(3, 2)]
+        elif low_value is not None and high_value is not None:
+            candidates = [low_value + (high_value - low_value)*Fraction(k, 7) for k in (3, 4, 2, 5)]
+        else:
+            candidates = []
+        chosen: Optional[Expr] = None
+        for c in candidates:
+            sample = number_from_fraction(c)
+            if sample in points:
+                continue
+            if (low is not None and compare(sample, low) <= 0) or (high is not None and compare(sample, high) >= 0):
+                continue
+            chosen = sample
+            break
+        if chosen is None:
+            raise refusal
+        samples.append(chosen)
+    generic = [resolved(X, None) for X in (U, S, V)]
+    orders = [permutation([generic[1][j, j].subs(a, sample) for j in range(size)]) for sample in samples]
+    at_points = [[resolved(X, value) for X in (U, S, V)] for value in points]
+    point_orders = [permutation([found[1][j, j].subs(a, value) for j in range(size)])
+                    for value, found in zip(points, at_points)]
+    identity = list(range(size))
+    if all(order == identity for order in orders + point_orders):
+        return U, S, V
+
+    def permuted(matrices: Sequence[ExprMatrix], order: Sequence[int]) -> list[ExprMatrix]:
+        X, D, Y = matrices
+        zero: Expr = Integer(0)
+        return [ExprMatrix(X.rows, size, [X[i, order[j]] for i in range(X.rows) for j in range(size)]),
+                ExprMatrix(size, size, [D[order[i], order[i]] if i == j else zero for i in range(size) for j in range(size)]),
+                ExprMatrix(Y.rows, size, [Y[i, order[j]] for i in range(Y.rows) for j in range(size)])]
+
+    cases: list[tuple[Boolean, list[ExprMatrix]]] = [(eq(a, value), permuted(found, order))
+                                                    for value, found, order in zip(points, at_points, point_orders)]
+    # the intervals, those of the same order joined: a <= r for each crossing where the order changes
+    for k, order in enumerate(orders):
+        if k + 1 < len(orders) and orders[k + 1] == order:
+            continue
+        condition: Boolean = true if k == len(orders) - 1 else le(a, crossings[k])
+        cases.append((condition, permuted(generic, order)))
+    return (_by_cases([(c, m[0]) for c, m in cases]), _by_cases([(c, m[1]) for c, m in cases]),
+            _by_cases([(c, m[2]) for c, m in cases]))
 
 
 def _svd(M: ExprMatrix, numerical: bool) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
@@ -842,6 +1065,15 @@ def _without_denominators(M: ExprMatrix, numbers: bool = False) -> Optional[Deco
         return not isinstance(denominator, Rational) if numbers else bool(denominator.free_symbols)
 
     parts = [normal(e).together().as_numer_denom() for e in M.entries]
+    if numbers:
+        # a denominator p + I*q of real numbers (1 + I*pi): the numerator times p - I*q over p**2 + q**2
+        real_parts: list[tuple[Expr, Expr]] = []
+        for numerator, denominator in parts:
+            found = _real_denominator(numerator, denominator)
+            if found is None:
+                return None
+            real_parts.append(found)
+        parts = real_parts
     denominators = [denominator for _, denominator in parts if cleared(denominator)]
     if not denominators:
         return None
@@ -880,6 +1112,23 @@ def _without_denominators(M: ExprMatrix, numbers: bool = False) -> Optional[Deco
         return e*factor if e.has(Piecewise) else normal(e*factor).together()
 
     return (U.applyfunc(lambda e: scaled(e, sign)) if sign != 1 else U, S.applyfunc(lambda e: scaled(e, 1/size)), V)
+
+
+def _real_denominator(numerator: Expr, denominator: Expr) -> Optional[tuple[Expr, Expr]]:
+    """``numerator/denominator`` with a real denominator: for a
+    denominator ``p + I*q`` of numbers with ``p`` and ``q`` known to be
+    real, ``numerator*(p - I*q)`` over ``p**2 + q**2``; unchanged without
+    ``I``; ``None`` when the parts are not known to be real."""
+    if not denominator.has(ImaginaryUnit):
+        return numerator, denominator
+    real: list[Expr] = []
+    imaginary: list[Expr] = []
+    for term in Add.make_args(expand(denominator)):
+        (imaginary if term.has(ImaginaryUnit) else real).append(term)
+    p, q = add(*real), expand(-ImaginaryUnit()*add(*imaginary))
+    if p.free_symbols or q.free_symbols or q.has(ImaginaryUnit) or p.is_real is not True or q.is_real is not True:
+        return None
+    return expand(numerator*(p - ImaginaryUnit()*q)), expand(p*p + q*q)
 
 
 def _kernels(e: Basic, found: list[Expr]) -> None:

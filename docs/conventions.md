@@ -42,6 +42,9 @@ function (see AGENTS.md).
 | [Parameters in polynomial division](#polynomial-division-is-generic) | generic value (SymPy's), over the fraction field of the parameters; `groebner` cleared of denominators as SymPy's; `reduced(0, G)` has zero quotients (SymPy: `[]`); expressions for `Poly` arguments | `cases=True`; `Poly.div` |
 | [Pivots of the LU decomposition of floats](#pivots-of-the-lu-decomposition-of-floats) | the entry of largest modulus (exact matrices: the first nonzero one) | `lu(exact_matrix(M))` |
 | [Relations between the kernels of a matrix](#relations-between-the-kernels-of-a-matrix) | the rank and pivots of the functions; the entries in the kernels of the input, unsimplified | simplify the entries first |
+| [Order of the singular values with a symbol](#order-of-the-singular-values-with-a-symbol) | the order of the formulas (decreasing where it is decided for all the values) | `svd(M, ordered=True)`: cases of the intervals, one symbol |
+| [Elementary divisors of matrices of functions](#elementary-divisors-of-matrices-of-functions) | over the field of the kernels of the entries, monic; refused when the computation would be over an extension of it (`cos(t)` with `cos(2*t)`) | none |
+| [Cases of matrices at algebraic numbers and with `I`](#cases-of-matrices-at-algebraic-numbers-and-with-i) | real points only, `CRootOf` and cosines of rational multiples of `pi` for the spectral operations | none |
 | [Singular value decompositions of algebraic and transcendental numbers](#singular-value-decompositions-of-algebraic-and-transcendental-numbers-noon-round-task-ms) | one real number field of degree at most 16, within the time limit; a root which is not real refused; `pi`, `E` as real symbols with the cases and the order decided by certified signs; denominators cleared | none |
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
@@ -7754,18 +7757,34 @@ transcendental over the rational functions of the others (Lindemann and
 Weierstrass for the numbers), so that no polynomial relation which the
 decomposition divides by vanishes there, and the decomposition holds as
 for a parameter. The powers of one exponential count as one
-(`exp(a)` and `exp(2*a)` are `t` and `t**2`). Two of them (`pi` and
-`E`, whose algebraic independence follows from Schanuel's conjecture,
-which `settings.assume_schanuel` assumes for the Risch algorithm but which
-is not used here yet), and the algebraic functions of the
-parameters (`sqrt(a)`, whose square is `a`: the decomposition over `a`
-and an independent `sqrt(a)` would divide by `sqrt(a)**2 - a`), are
-refused with `NotImplementedError`.
+(`exp(a)` and `exp(2*a)` are `t` and `t**2`). Several of them are as
+many parameters (batch 40, task B40M) when Schanuel's conjecture makes
+them algebraically independent (`settings.assume_schanuel`, on by
+default): `pi`, `E`, one logarithm of a number and one exponential of
+the parameters; two logarithms of numbers (`log(2)`, `log(3)`) are
+refused, and so are all of them but one with `assume_schanuel` off. The
+radicals of a parameter (`sqrt(a)`, `a**(1/3)`, `a**(3/2)`) are the
+powers of one new parameter `t` with `t**n = a`, `n` the least common
+multiple of their indices (the decomposition over `a` and an independent
+`sqrt(a)` would divide by `sqrt(a)**2 - a`), written back with the
+principal root `a**(1/n)`: the decomposition is an identity in `t`, so it
+holds at every value of `a`, complex ones too, where it is defined. With
+`cases=True` and radicals of one parameter, the real values where a
+denominator vanishes are the real zeros of its norm over the radicals
+(the product of its conjugates `t -> w*t`, `w**n = 1`), kept where the
+principal root makes it vanish: `sqrt(a) - I` is zero at `a = -1`, where
+`sqrt(-1) = I`. With radicals of a parameter beside other parameters,
+`cases=True` raises `NotImplementedError`: the special values of the
+parameters (`_special_values`) do not see the case `b = sqrt(a)` of
+`1/((x - sqrt(a))*(x - b))`, which was left out. A radical of a
+parameter inside another function (`exp(sqrt(a))`) is refused.
 
 ```python
->>> from sympy_extras.core import pi
+>>> from sympy_extras.core import pi, sqrt
 >>> apart(1/(x**2 + pi), x, full=True)
 -RootSum(_a**2 + pi, Lambda(_a, _a/(-_a + x)))/(2*pi)
+>>> apart(1/((x - sqrt(a))*(x - I)), x, full=True, cases=True).args[0]
+((x - I)**(-2), Eq(a, -1))
 
 ```
 
@@ -11223,5 +11242,95 @@ formulas gave values which are not real (`singular_values` of `[[sqrt(y),
 >>> p = Symbol('p', positive=True)
 >>> svd(ExprMatrix.from_rows([[1/p, 0], [0, 1/p]]))
 (ExprMatrix([[1, 0], [0, 1]]), ExprMatrix([[1/p, 0], [0, 1/p]]), ExprMatrix([[1, 0], [0, 1]]))
+
+```
+
+## Matrices and partial fractions (batch 40, task B40M)
+
+### Order of the singular values with a symbol
+
+The singular values of a matrix with symbols are in the order of their
+formulas, decreasing where that order holds for all the values of the
+symbols and in no particular order otherwise (`[[a, 0], [0, 2]]` gives
+`sqrt(a**2)` and `2` at every `a`). `svd(M, ordered=True)` puts them in
+decreasing order at every real value of one symbol: the real line is cut
+at the real zeros of the discriminant of the squarefree part of the
+characteristic polynomial of `M^* M`, where two singular values may cross;
+the order on each interval is the one at a rational point inside it, and
+at each point of the cases of the decomposition the one there, both
+decided by certified signs; the columns of `U` and `V` are permuted with
+the singular values, as cases `a <= r` of the `Piecewise` entries after
+those of the points. It is opt-in because the cases multiply the size of
+the entries, which the other users of `svd` do not read. It is refused
+(`NotImplementedError`) with several symbols (the cells of the plane are
+not intervals), with entries which are not rational functions of the
+symbol (with `I`), beyond eight zeros of the discriminant, or when an
+order is not decided.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.matrices.svd import svd
+>>> a_o = Symbol('a')
+>>> svd(ExprMatrix.from_rows([[a_o, 0], [0, 2]]), ordered=True)[1][0, 0]
+Piecewise((2, Eq(a, 0)), (sqrt(a**2), a <= -2), (2, a <= 2), (sqrt(a**2), True))
+
+```
+
+A matrix of numbers with a denominator `p + I*q`, `p` and `q` real
+numbers which are not all algebraic (`1/(1 + I*pi)`), is decomposed with
+the denominator made real, `(p - I*q)/(p**2 + q**2)`; it was refused.
+
+### Elementary divisors of matrices of functions
+
+`elementary_divisors` of a matrix with functions of one argument (sines
+and cosines of its integer multiples, exponentials, hyperbolic
+functions), with `pi` and `E` (independent by Schanuel's conjecture) or
+with radicals of a parameter gives the divisors over the field of the
+rational functions of these kernels: it computes them over the rational
+functions of new symbols (`u = tan(h/2)`, `w = exp(h)`, `t` with `t**2 =
+a`), makes them monic and writes them back. This is right only when the
+two fields are the same: `cos(t)` and `cos(2*t)` generate a field of
+which `tan(t/2)` is an extension of degree 4, where the factors of the
+characteristic polynomial may split further. The field generated by the
+new values of the kernels is compared with the field of the new symbol by
+Lüroth's degree (the gcd of the numerators of `f(y) - f(u)`), and
+`NotImplementedError` is raised when it is smaller (`cos(t)` with
+`cos(2*t)`, `sin(t)` with `cos(2*t)`, `cosh(t)` with `cosh(2*t)`;
+`sin(t)` with `sin(2*t)` generate the whole field and are decomposed).
+
+```python
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.matrices.normalforms import elementary_divisors
+>>> t_e, x_e = Symbol('t'), Symbol('x')
+>>> elementary_divisors(ExprMatrix.from_rows([[sin(t_e), 1], [0, sin(t_e)]]), x_e)
+[(x - sin(t), 2)]
+
+```
+
+### Cases of matrices at algebraic numbers and with `I`
+
+`parametric_cases` of the spectral operations (eigenvalues, eigenvectors,
+the Jordan form, the diagonalisation) gives a case at a real root of a
+polynomial in one parameter which is not written in radicals
+(`CRootOf(a**3 - a - 1, 0)`) or is the cosine of a rational multiple of
+`pi` (`2*cos(2*pi/9)`): the matrix there is one over the number field of
+that number, whose characteristic polynomial is factored by Trager's
+algorithm and whose eigenvectors are found by elimination over it. Such
+points were left in the generic condition (`Ne(a**3 - a - 1, 0)`) with no
+case. The other operations keep the points written in radicals only.
+Entries with `I` or square roots of rational numbers have the norms of
+their pivots, leading coefficients and denominators as the polynomials
+whose real zeros are the candidates (the parameters are real: a point
+which is not real, `a = I`, is dropped as everywhere in the package;
+`[[I*a, 1], [0, I]]` is not diagonalisable at `a = 1` only).
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.matrices.parametric import parametric_cases
+>>> parametric_cases(ExprMatrix.from_rows([[a_o, 1], [0, a_o**3 - 1]]), 'is_diagonalizable')
+[(Eq(a, CRootOf(a**3 - a - 1, 0)), False), (Ne(a, CRootOf(a**3 - a - 1, 0)), True)]
+>>> parametric_cases(ExprMatrix.from_rows([[I*a_o, 1], [0, I]]), 'is_diagonalizable')
+[(Eq(a, 1), False), (Ne(a, 1), True)]
 
 ```

@@ -8,6 +8,40 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (batch 40, task B40M)
+
+- `svd(M, ordered=True)`: the singular values of a matrix with one symbol
+  in decreasing order at every real value, as cases of the intervals
+  between the real zeros of the discriminant of the Gram matrix (opt-in;
+  refused with several symbols or beyond eight zeros).
+- `svd` of numbers with a denominator `p + I*q` of real numbers which are
+  not all algebraic (`[[1/(1 + I*pi), 1], [0, 1]]`), refused before.
+- `elementary_divisors` of matrices of functions of one argument, of `pi`
+  and `E`, of radicals of a parameter and of radicals of numbers
+  (`2**(1/3)`), refused before; `NotImplementedError` when the field of the
+  computation would be an extension of that of the entries (`cos(t)` with
+  `cos(2*t)`).
+- The spectral operations (`eigenvalues`, `eigenvectors`, `jordan_form`,
+  `is_diagonalizable`, `diagonalize`) of matrices over the number field of
+  one real algebraic number (`CRootOf(a**3 - a - 1, 0)`, `2*cos(2*pi/9)`),
+  refused before.
+- `parametric_cases` of the spectral operations gives the cases at such
+  numbers (`[[a, 1], [0, a**3 - 1]]` is not diagonalisable at the real root
+  of `a**3 - a - 1`, which was left in the generic condition), and accepts
+  entries with `I` and square roots of rational numbers
+  (`[[I*a, 1], [0, I]]`: a case at `a = 1`), refused before.
+- `apart(full=True)` with radicals of a parameter (`sqrt(a)`,
+  `a**(1/3)`) and with several transcendental numbers (`pi` and `E`,
+  Schanuel's conjecture), refused before; with `cases=True` the real
+  values where a radical of the parameter makes a denominator vanish,
+  `a = -1` for `sqrt(a) - I` included.
+
+### Fixed (batch 40, task B40M)
+
+- `apart(1/((x - sqrt(a))*(x - b)), x, cases=True)` had no case at
+  `b = sqrt(a)`: radicals of a parameter beside other parameters now raise
+  `NotImplementedError` with `cases=True`.
+
 ### Fixed (gaps round merge)
 
 - `Piecewise((a, Ne(z, I)), (b, True)).rewrite(ITE)` gave `a`, wrong at

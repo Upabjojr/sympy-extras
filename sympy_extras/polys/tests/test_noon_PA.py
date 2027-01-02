@@ -170,11 +170,13 @@ def test_full_decomposition_with_a_transcendental_coefficient() -> None:
         found = apart(f, x, full=True)
         assert found.has(RootSum), f
         assert _agrees(f, found), f
-    # algebraic functions of the parameters, and two numbers whose independence is not known, are refused
-    import pytest
+    # radicals of the parameters, and pi with E (Schanuel's conjecture), since batch 40 (task B40M); two logarithms,
+    # whose independence is not assumed, are refused
     for f in (1/(x**2 + sqrt(a)), 1/((x**2 + E)*(x**2 + pi))):
-        with pytest.raises(NotImplementedError):
-            apart(f, x, full=True)
+        assert _agrees(f, apart(f, x, full=True)), f
+    import pytest
+    with pytest.raises(NotImplementedError):
+        apart(1/((x**2 + log(Integer(2)))*(x**2 + log(Integer(3)))), x, full=True)
 
 
 def test_decomposition_with_algebraic_numbers_in_the_numerator_only() -> None:
