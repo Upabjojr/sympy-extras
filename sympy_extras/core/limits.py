@@ -95,7 +95,12 @@ def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: Union[str, ExprLike] = "+",
     without it) is split by the signs
     (:func:`sympy_extras.assumptions.limits.limit`), with the
     unevaluated ``Limit`` as the last case when a parameter may be
-    complex. With nothing special found, the generic value alone.
+    complex. With nothing special found, the generic value alone. A
+    parameter not known to be real gets, with
+    ``settings.complex_special_values``, the exact complex roots of the
+    linear and quadratic factors too (``limit(x/(x + a**2 + 1), x, 0,
+    cases=True)`` is ``1`` at ``a = I`` and ``a = -I``;
+    docs/conventions.md, *Complex isolated values of the parameters*).
 
     Unevaluated sums, integrals, products and limits in ``z`` are
     evaluated first, ``z`` taken with the sign it has next to ``z0``, or

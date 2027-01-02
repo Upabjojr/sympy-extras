@@ -2057,7 +2057,10 @@ def summation(f: ExprLike, *limits: LimitLike, special_values: bool = True) -> E
     """The sum of ``f`` over the limits (SymPy's ``summation``:
     ``Sum(f, *limits).doit(deep=False)``), with a case for the isolated
     values of the parameters at which the closed form is undefined
-    unless ``special_values`` is ``False``. A range from ``a`` to ``b <
+    unless ``special_values`` is ``False`` (complex ones too, for a
+    parameter not known to be real, with
+    ``settings.complex_special_values``: docs/conventions.md, *Complex
+    isolated values of the parameters*). A range from ``a`` to ``b <
     a - 1`` is minus the sum from ``b + 1`` to ``a - 1`` (Karr's
     convention); limits which differ by no integer are taken in the
     closed form, in either order (see docs/conventions.md, "Sums over

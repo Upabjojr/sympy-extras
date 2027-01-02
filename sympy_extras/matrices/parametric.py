@@ -334,7 +334,8 @@ def _factor_points(parts: Sequence[Expr], parameters: list[Symbol]) -> tuple[lis
             if not symbols or g in seen:
                 continue
             seen.add(g)
-            found = special_points(Integer(1)/g, symbols)
+            # (real points only, the parameters being real here, whatever settings.complex_special_values)
+            found = special_points(Integer(1)/g, symbols, complex_points=False)
             kept = [point for point in found if not any(algebraic_value(v) for v in point.values())]
             for point in kept:
                 if point not in points:
@@ -385,7 +386,7 @@ def _cases(operation: _Operation[R], matrices: Sequence[ExprMatrix], excluded: f
     points, unresolved = _factor_points(operation.parts(matrices, generic), parameters)
     for e in operation.expressions(generic):
         if e.free_symbols & set(parameters):
-            for point in special_points(e, parameters):
+            for point in special_points(e, parameters, complex_points=False):
                 if point not in points:
                     points.append(point)
     points.sort(key=lambda point: str(sorted(point.items(), key=str)))

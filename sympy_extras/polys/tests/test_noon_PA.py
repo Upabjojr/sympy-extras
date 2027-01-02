@@ -147,7 +147,14 @@ def test_cases_of_isolated_parameter_values() -> None:
         _check_cases(f, found)
     # no parameters, or no real point: the generic decomposition
     assert apart(1/((x - 1)*(x + 2)), x, cases=True) == apart(1/((x - 1)*(x + 2)), x)
-    assert not isinstance(apart(1/((x - I*a)*(x + 1)), x, cases=True), Piecewise)
+    from sympy_extras.settings import configure
+    with configure(complex_special_values=False):
+        assert not isinstance(apart(1/((x - I*a)*(x + 1)), x, cases=True), Piecewise)
+    # the complex points a = I (a double pole) and a = -I (the generic form divides by a**2 + 1) with
+    # settings.complex_special_values, on by default
+    found = apart(1/((x - I*a)*(x + 1)), x, cases=True)
+    assert isinstance(found, Piecewise) and [branch.cond for branch in found.args[:2]] == [Eq(a, -I), Eq(a, I)]
+    _check_cases(1/((x - I*a)*(x + 1)), found)
 
 
 def test_cases_where_a_sum_loses_roots() -> None:

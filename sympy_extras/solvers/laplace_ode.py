@@ -593,8 +593,10 @@ def _parameter_cases(values: list[Expr], equations: Sequence[Expr], ics: Optiona
     where it is undefined (``(1 - cos(a*(t - 1)))/a**2`` at ``a = 0``),
     solved again there (:func:`~sympy_extras._special_values.special_points`);
     the generic solution alone when there is none, or when a case is not
-    solved."""
-    from sympy_extras._special_values import point_condition, special_points, undefined_at
+    solved. With ``settings.complex_special_values`` the complex points
+    of the parameters not known to be real too, each left out where the
+    problem there is not solved."""
+    from sympy_extras._special_values import complex_point, point_condition, special_points, undefined_at
     from sympy_extras.functions.elementary.piecewise import piecewise
     names = {c.name for c in constants}
     symbols: set[Symbol] = set()
@@ -623,6 +625,9 @@ def _parameter_cases(values: list[Expr], equations: Sequence[Expr], ics: Optiona
             at_ics = {k: _expr(to_expr(v)._xreplace_evaluated(rule)) for k, v in ics.items()}
         found = again(at_equations, at_ics)
         if found is None or len(found) != len(values):
+            if complex_point(point):
+                # (a complex point of settings.complex_special_values not solved: no case, the real ones kept)
+                continue
             return values
         cases.append((found, point_condition(point)))
     out: list[Expr] = []

@@ -1997,7 +1997,12 @@ def indefinite_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
         0)), (x, True))``; a value with several cases lists them first,
         each under its equations. A point where the integrand is not
         defined (``a**(b*x)`` at ``a = 0``), or whose antiderivative is
-        not found, gets no case.
+        not found, gets no case. A parameter not known to be real gets,
+        with ``settings.complex_special_values``, cases at the exact
+        complex roots of the linear and quadratic factors too:
+        ``exp((a**2 + 1)*x)`` has the antiderivative ``x`` at ``a = I``
+        and ``a = -I`` (docs/conventions.md, *Complex isolated values of
+        the parameters*).
 
     Examples
     ========

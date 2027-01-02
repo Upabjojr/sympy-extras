@@ -4,7 +4,11 @@ an ordinary differential equation fails.
 A general solution found for generic values of the parameters of an ODE
 fails at isolated values of them in two ways (see
 :mod:`sympy_extras._special_values` for the mechanism shared with the
-integrals and the sums):
+integrals and the sums; the points are real, and, with
+``settings.complex_special_values``, the exact complex roots of linear and
+quadratic factors for a parameter not known to be real: ``y'' + (a**2 +
+1)*y = 0`` at ``a = I`` and ``a = -I``, where the general solution is ``C1 +
+C2*x``, docs/conventions.md, *Complex isolated values of the parameters*):
 
 * **it is undefined there**: ``y' - k*y = exp(x)`` has the general
   solution ``C1*exp(k*x) - exp(x)/(k - 1)``, which divides by zero at

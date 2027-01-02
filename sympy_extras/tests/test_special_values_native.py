@@ -55,7 +55,8 @@ def test_candidates_are_the_zeros_of_denominators_and_logarithms() -> None:
 
 
 def test_candidates_not_described_by_isolated_values_are_left_out() -> None:
-    assert special_points(1/(a**2 + 1), [a]) == []
+    # (the complex zeros +-I with settings.complex_special_values, on by default)
+    assert special_points(1/(a**2 + 1), [a], complex_points=False) == []
     assert special_points(1/sin(a), [a]) == []
     assert special_points(1/(x + k), [k]) == []
     assert special_points(1/k, [k], k > 1) == []

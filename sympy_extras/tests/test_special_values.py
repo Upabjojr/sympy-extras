@@ -38,8 +38,9 @@ def test_candidates_are_the_zeros_of_denominators_and_logarithms() -> None:
 
 
 def test_candidates_not_described_by_isolated_values_are_left_out() -> None:
-    # no real zero, infinitely many zeros, a variable which is not a parameter
-    assert special_points(as_expr(1 / (a**2 + 1)), [a]) == []
+    # no real zero (the complex ones +-I with settings.complex_special_values), infinitely many zeros, a variable
+    # which is not a parameter
+    assert special_points(as_expr(1 / (a**2 + 1)), [a], complex_points=False) == []
     assert special_points(as_expr(1 / sin(a)), [a]) == []
     assert special_points(as_expr(1 / (x + k)), [k]) == []
     # refuted by the assumptions and by the flags of the symbol
