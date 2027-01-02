@@ -614,7 +614,8 @@ def _ordered(M: ExprMatrix, U: ExprMatrix, S: ExprMatrix, V: ExprMatrix) -> tupl
         return sorted(range(size), key=cmp_to_key(order))
 
     # the zeros of the discriminant, where two singular values may cross
-    unknown = Dummy('lambda')
+    # (a symbol whose name is not that of the symbol of M: the polynomial rings identify generators by name)
+    unknown = _fresh_symbol(M)
     polynomial = normal(charpoly(_gram(M), unknown)).as_numer_denom()[0]
     if polynomial.has(ImaginaryUnit):
         raise refusal

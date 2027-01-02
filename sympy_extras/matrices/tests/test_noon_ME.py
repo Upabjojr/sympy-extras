@@ -15,7 +15,7 @@ from sympy_extras.core import I, Integer, Rational, Symbol
 from sympy_extras.core._precision import working_digits
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike
-from sympy_extras.core.logic import Boolean, BooleanTrue
+from sympy_extras.core.logic import Boolean, BooleanTrue, true
 from sympy_extras.core.relational import eq as Eq, ne as Ne
 from sympy_extras.functions import sqrt
 from sympy_extras.interop import to_sympy
@@ -292,11 +292,12 @@ def test_cases_of_repeated_isolated_roots() -> None:
     assert parametric_cases(M, 'is_diagonalizable') == [(Eq(a, 0), True), (Ne(a, 0), False)]
 
 
-def test_imaginary_unit_in_the_cases_is_refused() -> None:
+def test_imaginary_unit_in_the_cases() -> None:
     # parametric_cases(M, 'eigenvectors') with I in an entry raised the CoercionFailed of the factorisation (the
-    # domain of the Gaussian rationals is not ported into Poly); 'rank' refused such entries with
-    # NotImplementedError, and so do the spectral operations now
+    # domain of the Gaussian rationals is not ported into Poly); the noon round refused such entries with
+    # NotImplementedError; since batch 40 (task B40M) the cases are those of the norms of the pivots over QQ(I)
     M = ExprMatrix.from_rows([[I, a], [0, I]])
-    for operation in ('eigenvalues', 'eigenvectors', 'jordan_form', 'is_diagonalizable', 'diagonalize'):
-        with pytest.raises(NotImplementedError):
-            parametric_cases(M, operation)
+    assert parametric_cases(M, 'eigenvalues') == [(true, {I: 2})]
+    assert parametric_cases(M, 'is_diagonalizable') == [(Eq(a, 0), True), (Ne(a, 0), False)]
+    assert [c for c, _ in parametric_cases(M, 'jordan_form')] == [Eq(a, 0), Ne(a, 0)]
+    assert parametric_cases(M, 'diagonalize')[1] == (Ne(a, 0), None)
