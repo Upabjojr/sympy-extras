@@ -575,7 +575,7 @@ def _ordered(M: ExprMatrix, U: ExprMatrix, S: ExprMatrix, V: ExprMatrix) -> tupl
                         if lhs == a and not rhs.free_symbols:
                             found_points = [rhs]
                         elif (lhs - rhs).is_polynomial(a):
-                            found_points = [point[a] for point in special_points(1/(lhs - rhs), [a])]
+                            found_points = [point[a] for point in special_points(1/(lhs - rhs), [a], complex_points=False)]
                         else:
                             raise refusal
                         points.extend(p for p in found_points if p not in points)
@@ -625,7 +625,8 @@ def _ordered(M: ExprMatrix, U: ExprMatrix, S: ExprMatrix, V: ExprMatrix) -> tupl
             squarefree = squarefree*factor_
     crossings: list[Expr] = []
     if Poly(squarefree, unknown).degree() > 1:
-        found = special_points(1/discriminant(expand(squarefree), unknown), [a])
+        # (real points only: the symbol is taken real, whatever settings.complex_special_values)
+        found = special_points(1/discriminant(expand(squarefree), unknown), [a], complex_points=False)
         crossings = [point[a] for point in found]
     if len(crossings) > _MAX_CROSSINGS:
         raise refusal
