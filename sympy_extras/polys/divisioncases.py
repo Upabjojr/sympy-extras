@@ -364,7 +364,8 @@ def _factor_points(parts: Sequence[Expr], parameters: list[Symbol]) -> tuple[lis
             if not symbols or g in seen:
                 continue
             seen.add(g)
-            found = special_points(pow(g, Integer(-1)), symbols)
+            # (real points only, as for the matrices with parameters, whatever settings.complex_special_values)
+            found = special_points(pow(g, Integer(-1)), symbols, complex_points=False)
             kept = [point for point in found if not any(algebraic_value(v) for v in point.values())]
             for point in kept:
                 if point not in points:

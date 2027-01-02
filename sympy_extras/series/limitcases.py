@@ -25,7 +25,11 @@ the generic value at the point; a case is written only where they differ
 or the generic value is undefined. An expression which is undefined for
 every value of the variable at the point (``sin(a*x)/(b*x)`` at ``b =
 0``) has no limit there: its case is ``nan``. A point at which the limit
-is not found gets no case.
+is not found gets no case. The points are those of
+:func:`~sympy_extras._special_values.special_points`: real, and with
+``settings.complex_special_values`` the exact complex roots of linear and
+quadratic factors for a parameter not known to be real (``x/(x + a**2 +
+1)`` at ``0`` is ``1`` at ``a = I`` and ``a = -I``).
 
 The search has a budget of its own, ``_BUDGET_SHARE`` of the time limit
 of the settings; the points not reached in time get no case.
@@ -187,8 +191,8 @@ def limit_cases(generic: Expr, expr: Expr, z: Symbol, z0: Expr, at: LimitAt,
     >>> limit_cases(limit(e, x, 1), e, x, Integer(1), lambda point: limit(e.xreplace(point), x, 1))
     Piecewise((oo, Eq(b, 1)), (1/(1 - b), True))
     """
-    from sympy_extras._special_values import (Point, point_assumptions, point_condition, replaced_at_point,
-                                              special_points)
+    from sympy_extras._special_values import (Point, complex_point, point_assumptions, point_condition,
+                                              replaced_at_point, special_points)
     parameters = _parameters(expr, z, z0)
     if not parameters or isinstance(generic, Limit) or generic.has(Limit):
         return generic
@@ -202,6 +206,10 @@ def limit_cases(generic: Expr, expr: Expr, z: Symbol, z0: Expr, at: LimitAt,
             for point in special_points(part, parameters, assumptions):
                 if point not in points and not any(v.has(z) for v in point.values()):
                     points.append(point)
+        # (the complex points, with settings.complex_special_values, after the real ones of every part: they never
+        # take their places among the _MAX_POINTS tried)
+        points = [point for point in points if not complex_point(point)] + [point for point in points
+                                                                            if complex_point(point)]
         found: list[tuple[Expr, Boolean, int]] = []
         for point in points[:_MAX_POINTS]:
             if point_assumptions(point, assumptions) is None:

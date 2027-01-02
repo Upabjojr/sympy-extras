@@ -111,6 +111,37 @@ remove public functions. Breaking changes are listed here when they happen.
 - `limit(atan(a*b*x), x, oo, cases=True)` and `limit(atan(x/(a - 1)), x,
   oo, cases=True)` (and `exp`, `tanh` of them) raised `UnknownSignError`;
   they are split on the signs of the factors and of `a - 1`.
+### Added (task CX)
+
+- Complex isolated values of the parameters: a parameter not known to be
+  real (a plain `Symbol`, no `real=True`, `positive=True` ... flag, no
+  assumption such as `a > 0`) gets cases at the exact complex points where
+  the closed form is undefined and the problem is not, in a limited form:
+  the non-real roots of the linear and quadratic factors in one parameter
+  (`a = I`, `a = -I`, `a = (1 + I)/2`) and the singular points `+-I` of
+  `atan` and `acot`. `definite_integral(atan(a*x), (x, 0, 1))` was
+  `Piecewise((0, Eq(a, 0)), (atan(a) - log(a**2 + 1)/(2*a), True))`, `zoo`
+  at `a = +-I`, where the integral is `+-I*log(2)`; it has the cases
+  `(-I*log(2), Eq(a, -I))` and `(I*log(2), Eq(a, I))`. The same for
+  `indefinite_integral` (`exp((a**2 + 1)*x)` is `x` at `a = +-I`), the
+  sums, `limit(..., cases=True)`, `apart(..., cases=True)`
+  (`1/((x - I*a)*(x + 1))` at `a = +-I`), the recurrences and the general
+  solutions of ODEs (`y'' + (a**2 + 1)*y = 0` is `C1 + C2*x` at `a =
+  +-I`). No
+  `CRootOf` points, no complex zeros of transcendental factors, no complex
+  hyperplanes `a = I*b`; the points come after the real ones, within the
+  same budget. The setting `settings.complex_special_values`
+  (`configure(complex_special_values=...)`, `complex_points=` of
+  `with_special_values` and `special_points`) is on by default, so that
+  answers with a plain symbol gain these cases; `False`, or a parameter
+  declared real, gives the former answers. Measured: on the 142 definite
+  integrals of the benchmarks with such a parameter, one answer changed
+  (correct cases at `y = +-I`, `+-10*I`), 4% more time (noise level); on
+  the 472 tests of the suite which reach the special values with such a
+  parameter, 10 gained correct points or cases (updated), 0.4% more time.
+  Not for `parametric_cases`, the pseudoinverse and the division and
+  Gröbner cases, whose parameters are real. See `docs/conventions.md`,
+  "Complex isolated values of the parameters".
 
 ### Fixed (gaps round merge)
 

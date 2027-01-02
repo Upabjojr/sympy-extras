@@ -112,7 +112,7 @@ def _sympy_assumption_list(assumptions: Optional[list[CoreBoolean]]) -> Optional
 # the face
 
 def special_points(value: Expr, parameters: Sequence[Symbol], assumptions: Assumptions = None,
-                   seconds: Optional[float] = None) -> list[Point]:
+                   seconds: Optional[float] = None, complex_points: Optional[bool] = None) -> list[Point]:
     """:func:`sympy_extras._special_values.special_points` on SymPy objects.
 
     >>> from sympy import symbols, exp, sin
@@ -123,10 +123,12 @@ def special_points(value: Expr, parameters: Sequence[Symbol], assumptions: Assum
     >>> special_points(1/(a**2 - b**2), [a, b])
     [{a: -b}, {a: b}]
     >>> special_points(1/(a**2 + 1), [a]), special_points(1/sin(a), [a])
-    ([], [])
+    ([{a: -I}, {a: I}], [])
+    >>> special_points(1/(a**2 + 1), [a], complex_points=False)
+    []
     """
     found = native.special_points(_core_expr(value), [_core_symbol(p) for p in parameters],
-                                  core_assumptions(assumptions), seconds)
+                                  core_assumptions(assumptions), seconds, complex_points)
     return [_sympy_point(point) for point in found]
 
 
@@ -219,7 +221,8 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
                         compute: Compute, defined: Optional[Callable[[Point], bool]] = None,
                         sympy_style: bool = False, budget: Optional[float] = None,
                         keep_unevaluated: bool = True,
-                        degenerate: Optional[Callable[[Expr], list[Expr]]] = None) -> Expr:
+                        degenerate: Optional[Callable[[Expr], list[Expr]]] = None,
+                        complex_points: Optional[bool] = None) -> Expr:
     """:func:`sympy_extras._special_values.with_special_values` on SymPy
     objects, the callbacks taking and returning SymPy objects. A value
     which gets no case is returned as given (not converted back from the
@@ -259,6 +262,6 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
         core_degenerate = core_degenerate_
     result = native.with_special_values(converted, [_core_symbol(p) for p in parameters],
                                         core_assumptions(assumptions), at_point, core_defined, sympy_style, budget,
-                                        keep_unevaluated, core_degenerate)
+                                        keep_unevaluated, core_degenerate, complex_points=complex_points)
     # no case: the value itself, not its conversion back
     return value if result is converted else _sympy_expr(result)
