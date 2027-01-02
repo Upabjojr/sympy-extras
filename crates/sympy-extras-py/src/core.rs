@@ -4193,6 +4193,12 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let found: bool = contradicted(&a[1], &a[2], &a[3], &a[4], &a[5].to_string()).map_err(e)?;
                     sympy_extras_core::core::logic::boolean(found)
                 }
+                // (values_are_noise, e, z, z0, dir) -> true | false
+                "values_are_noise" => {
+                    use sympy_extras_core::core::limits::values_are_noise;
+                    let found: bool = values_are_noise(&a[1], &a[2], &a[3], &a[4].to_string()).map_err(e)?;
+                    sympy_extras_core::core::logic::boolean(found)
+                }
                 // (undecided_cut, e, found, z, z0, dir) -> the expression or Tuple()
                 "undecided_cut" => {
                     use sympy_extras_core::series::branchcuts::undecided_cut;
@@ -10722,6 +10728,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     tuple(kinks.iter().map(|k| float(k.to_f64().value())).collect())
                 }
                 "crossings" => tuple(df::axis_crossings(&a[1], &a[2]).map_err(e)?),
+                // (entire_in, e, x); (pole_of_an_entire_quotient, f, x, Tuple(points), simple) -> True | False
+                "entire_in" => truth(df::entire_in(&a[1], &a[2])),
+                "pole_of_an_entire_quotient" => {
+                    truth(df::pole_of_an_entire_quotient(&a[1], &a[2], a[3].args(), truth_of(&a[4])).map_err(e)?)
+                }
                 // (frequency, argument, x) -> the frequency at infinity as a rational of the float, or NONE
                 "frequency" => match df::asymptotic_frequency(&a[1], &a[2]).map_err(e)? {
                     None => none(),
@@ -11187,6 +11198,16 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     use sympy_extras_core::integrals::cylinderfunctions::cylinder_antiderivative;
                     cylinder_antiderivative(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none)
                 }
+                // (error_functions, f, x) -> Tuple(F | NONE, whether f is kept as proved to have no antiderivative in
+                // elementary functions and error functions)
+                "error_functions" => {
+                    let found: Basic = ind::error_functions(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none);
+                    let excluded: bool = ind::not_erf_elementary(&a[1], &a[2]);
+                    Basic::new(
+                        Head::Tuple,
+                        vec![found, sympy_extras_core::core::logic::boolean(excluded)],
+                    )
+                }
                 "verified" => {
                     let assumptions: &[Basic] = a.get(3).map(|v| v.args()).unwrap_or(&[]);
                     let method: Option<String> = a.get(4).map(|v| v.to_string().replace('_', " "));
@@ -11633,7 +11654,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "heurisch" => {
-            // ("antiderivative", f, x, hints, degree_offset, retries) | ("cases", f, x): the antiderivative or NONE
+            // ("antiderivative", f, x, hints, degree_offset, retries) | ("cases", f, x[, erf_excluded]): the
+            // antiderivative or NONE
             use sympy_extras_core::integrals::heurisch as hr;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let int_of = |b: &Basic| {
@@ -11642,9 +11664,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .unwrap_or(0)
             };
             let found = if a[0].to_string() == "cases" {
-                hr::heurisch_cases(&a[1], &a[2]).map_err(e)?
+                let excluded: bool = matches!(a.get(3).map(|b| b.head()), Some(Head::BooleanTrue));
+                hr::heurisch_cases(&a[1], &a[2], excluded).map_err(e)?
             } else {
-                hr::heurisch_antiderivative(&a[1], &a[2], a[3].args(), int_of(&a[4]), int_of(&a[5])).map_err(e)?
+                hr::heurisch_antiderivative(&a[1], &a[2], a[3].args(), int_of(&a[4]), int_of(&a[5]), false)
+                    .map_err(e)?
             };
             found.unwrap_or_else(none)
         }

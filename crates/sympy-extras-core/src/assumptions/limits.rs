@@ -776,7 +776,18 @@ fn sign_dependency(message: &str, back: &HashMap<Basic, Basic>) -> PolyResult<Op
 /// engine asks for the sign of `-1 + 1/q` when `a = 1 - q` was written for
 /// `a < 1`: that is `-1 + 1/(1 - a)`, whose cases `a*(1 - a) > 0` gave
 /// facts in which the bounds of `a` were not read, and it is the sign of
-/// `a` (`_dependency`).
+/// `a`.
+///
+/// A quotient whose denominator has no sign the facts decide is replaced by
+/// the product of its numerator and denominator, of the same sign where it is
+/// defined (the sign of `1/(a - 1)`, which the limit of `exp(x/(a - 1))` at
+/// `oo` asks for, is that of `a - 1`); and a product, once the factors of a
+/// known sign are set apart, by its first factor whose sign is not known
+/// ([`undecided_factor`]): the sign of `a*b` asked for by the limit of
+/// `atan(a*b*x)` is split on the sign of `a`, then on that of `b`. (Both
+/// raised `UnknownSignError` with `cases=True`: the cases of a quotient or of
+/// a product did not reach the core, which knows the signs of symbols.)
+/// (`_dependency`)
 fn dependency_of(message: &str, back: &HashMap<Basic, Basic>, facts: &Facts) -> PolyResult<Option<Basic>> {
     let Some(found) = sign_dependency(message, back)? else {
         return Ok(None);
@@ -799,15 +810,63 @@ fn dependency_of(message: &str, back: &HashMap<Basic, Basic>, facts: &Facts) -> 
         Err(e) => return Err(e),
     };
     if denominator.free_symbols().is_empty() {
-        return Ok(Some(found));
+        return undecided_factor(found, facts).map(Some);
     }
     let sign: Option<Basic> = decide_sign(&denominator, facts)?;
-    match sign {
-        None => Ok(Some(found)),
-        Some(s) if s == zero() => Ok(Some(found)),
-        Some(s) if s == Basic::one() => Ok(Some(numerator)),
-        Some(_) => Ok(Some(crate::core::mul::neg(&numerator)?)),
+    let reduced: Basic = match sign {
+        Some(s) if s != zero() && !numerator.free_symbols().is_empty() => {
+            if s == Basic::one() {
+                numerator
+            } else {
+                crate::core::mul::neg(&numerator)?
+            }
+        }
+        // (with a constant numerator the parameters are in the denominator, which is to be written with the dummies:
+        // the sign of 1/(a - 1) under a > 1 is that of a - 1, where its numerator 1 said nothing)
+        _ => crate::core::mul::mul(&[numerator, denominator])?,
+    };
+    undecided_factor(reduced, facts).map(Some)
+}
+
+/// The first factor (by name) of the polynomial `e` whose sign the facts do
+/// not decide, when `e` has several factors with parameters and its own sign
+/// is not decided; `e` otherwise. The cases of the signs of that factor decide
+/// the sign of `e` once those of the other factors are decided too, which the
+/// next questions of the engine split in turn (`_undecided_factor`).
+fn undecided_factor(e: Basic, facts: &Facts) -> PolyResult<Basic> {
+    if e.free_symbols().len() < 2 || decide_sign(&e, facts)?.is_some() {
+        return Ok(e);
     }
+    let factors: Vec<(Basic, Basic)> = match crate::polys::polytools::factor_list(&e, &[]) {
+        Ok((_, factors)) => factors,
+        Err(PolyError::NotImplemented(m)) if m.starts_with(crate::error::NOT_PORTED_PREFIX) => {
+            return Err(PolyError::NotImplemented(m))
+        }
+        Err(
+            PolyError::Polys(..)
+            | PolyError::HeuristicGCDFailed(_)
+            | PolyError::Value(_)
+            | PolyError::Type(_)
+            | PolyError::NotImplemented(_),
+        ) => return Ok(e),
+        Err(error) => return Err(error),
+    };
+    let mut bases: Vec<Basic> = factors
+        .into_iter()
+        .map(|(base, _)| base)
+        .filter(|base| !base.free_symbols().is_empty())
+        .collect();
+    bases.sort_by_cached_key(|base| base.to_string());
+    if bases.len() < 2 {
+        return Ok(e);
+    }
+    for base in bases {
+        match decide_sign(&base, facts)? {
+            Some(sign) if sign != zero() => {}
+            _ => return Ok(base),
+        }
+    }
+    Ok(e)
 }
 
 fn cases(e: &Basic, facts: &Facts, assumptions: &[Basic]) -> PolyResult<Vec<Basic>> {

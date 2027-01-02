@@ -1189,7 +1189,9 @@ pub fn leading_term(node: &Basic, f: F, x: &Basic, logx: Option<&Basic>, cdir: &
             if nan {
                 return rebuilt(f, &lt(&arg, x)?);
             }
-            if zoo {
+            if x0.has(&Basic::zoo()) {
+                // an infinite argument, with a factor whose sign is not known too (zoo/a for 1/(a*x) at 0:
+                // acot(zoo/a) was the limit of acot(1/(a*x)), and is 0 for every a != 0)
                 return lt(&pow(&arg, &m1)?, x);
             }
             if in_(&[mul(&m1, &i())?, i(), Basic::zero()]) {
