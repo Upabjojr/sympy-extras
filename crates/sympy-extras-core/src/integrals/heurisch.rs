@@ -148,6 +148,55 @@ const REFUSED: [Function; 8] = [
     Function::Ceiling,
 ];
 
+/// The functions of the components which keep an antiderivative in terms of
+/// elementary functions and error functions ([`erf_elementary`])
+/// (`_ERF_ELEMENTARY`).
+const ERF_ELEMENTARY: [Function; 25] = [
+    Function::Exp,
+    Function::Log,
+    Function::Sin,
+    Function::Cos,
+    Function::Tan,
+    Function::Cot,
+    Function::Sec,
+    Function::Csc,
+    Function::Sinh,
+    Function::Cosh,
+    Function::Tanh,
+    Function::Coth,
+    Function::Asin,
+    Function::Acos,
+    Function::Atan,
+    Function::Acot,
+    Function::Asinh,
+    Function::Acosh,
+    Function::Atanh,
+    Function::Acoth,
+    Function::Erf,
+    Function::Erfc,
+    Function::Erfi,
+    Function::FresnelS,
+    Function::FresnelC,
+];
+
+/// Whether the component `e` is built from `x` and constants by arithmetic,
+/// powers, the elementary functions and the error functions (`erf`, `erfc`,
+/// `erfi`, the Fresnel integrals): then a candidate antiderivative of the
+/// method, a rational function of the components plus logarithms and
+/// arctangents of such functions, is one in terms of elementary functions and
+/// error functions (`_erf_elementary`).
+fn erf_elementary(e: &Basic, x: &Basic) -> bool {
+    if e == x || !e.free_symbols().contains(x) {
+        return true;
+    }
+    let of_the_class: bool =
+        e.is_add() || e.is_mul() || e.is_pow() || func(e).is_some_and(|f| ERF_ELEMENTARY.contains(&f));
+    of_the_class
+        && e.args()
+            .iter()
+            .all(|a| crate::core::expr::is_expr(a) && erf_elementary(a, x))
+}
+
 /// The components of `f` in `x`: the variable, the function applications
 /// and the non-integer powers it is built from (`components`).
 pub fn components(f: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
@@ -1044,13 +1093,20 @@ fn verified(big_f: &Basic, f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
 }
 
 /// An antiderivative of `f` by the heuristic Risch algorithm, verified,
-/// or `None` (`heurisch_antiderivative`).
+/// or `None`. `erf_excluded` says that `f` is proved to have no
+/// antiderivative in terms of elementary functions and error functions
+/// (Cherry's algorithm, [`crate::integrals::risch::error_functions::erf_integral`]):
+/// the method then stops, without its linear systems, when all the components
+/// are such functions ([`erf_elementary`]), since every candidate would be one
+/// (batch 40, task B40I: `erf(x)*erf(2*x)*erf(3*x)` spent 72 s there)
+/// (`heurisch_antiderivative`).
 pub fn heurisch_antiderivative(
     f: &Basic,
     x: &Basic,
     hints: &[Basic],
     degree_offset: i64,
     retries: i64,
+    erf_excluded: bool,
 ) -> PolyResult<Option<Basic>> {
     let mut refused: Vec<Function> = REFUSED.to_vec();
     refused.push(Function::Arg);
@@ -1061,9 +1117,9 @@ pub fn heurisch_antiderivative(
         return Ok(Some(m2(f, x)?));
     }
     let search = || -> PolyResult<Option<Basic>> {
-        let found = heurisch(f, x, false, hints, None, retries, degree_offset, None)?;
+        let found = heurisch(f, x, false, hints, None, retries, degree_offset, None, erf_excluded)?;
         if found.is_none() && degree_offset == 0 {
-            return heurisch(f, x, false, hints, None, retries, 1, None);
+            return heurisch(f, x, false, hints, None, retries, 1, None, erf_excluded);
         }
         Ok(found)
     };
@@ -1647,6 +1703,10 @@ impl Mappings {
     }
 }
 
+/// The method proper: `rewrite` writes the trigonometric and hyperbolic
+/// functions in tangents, `mappings` iterates the permutations of the
+/// components; `erf_excluded` as in [`heurisch_antiderivative`] (`f` is the
+/// integrand, or equal to it as a function) (`_heurisch`).
 fn heurisch(
     f: &Basic,
     x: &Basic,
@@ -1656,6 +1716,7 @@ fn heurisch(
     retries: i64,
     degree_offset: i64,
     unnecessary: Option<Vec<Pair>>,
+    erf_excluded: bool,
 ) -> PolyResult<Option<Basic>> {
     if !f.has(x) {
         return Ok(Some(m2(f, x)?));
@@ -1689,6 +1750,11 @@ fn heurisch(
         extend(&mut terms, components(&d, x)?);
     }
     let terms: Vec<Basic> = exponential_bases(&terms)?;
+    if erf_excluded && terms.iter().all(|t| erf_elementary(t, x)) {
+        // every candidate would be an antiderivative in elementary functions and error functions, which is proved not
+        // to exist
+        return Ok(None);
+    }
     let ordered_terms: Vec<Basic> = sorted(terms);
     let v: Vec<Basic> = symbols("x", ordered_terms.len());
     let mut keyed: Vec<Pair> = ordered_terms.iter().cloned().zip(v.iter().cloned()).collect();
@@ -1768,7 +1834,17 @@ fn heurisch(
     }
     let Some(denom) = denom else {
         if !rewrite {
-            if let Some(result) = heurisch(&f, x, true, hints, None, retries, degree_offset, Some(unnecessary))? {
+            if let Some(result) = heurisch(
+                &f,
+                x,
+                true,
+                hints,
+                None,
+                retries,
+                degree_offset,
+                Some(unnecessary),
+                erf_excluded,
+            )? {
                 return Ok(Some(m2(&indep, &result)?));
             }
         }
@@ -1805,6 +1881,7 @@ fn heurisch(
             retries - 1,
             degree_offset,
             Some(unnecessary),
+            erf_excluded,
         )? {
             return Ok(Some(m2(&indep, &result)?));
         }
@@ -2148,12 +2225,14 @@ fn joint(cases: &[Vec<(Basic, Basic)>]) -> Vec<Vec<(Basic, Basic)>> {
 }
 
 /// The antiderivative with the special values of the parameters at which
-/// the generic one is undefined as `Piecewise` cases (`heurisch_cases`).
-pub fn heurisch_cases(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+/// the generic one is undefined as `Piecewise` cases. `erf_excluded` is passed
+/// to the search of the generic case ([`heurisch_antiderivative`]; the verdict
+/// of Cherry's algorithm is that of generic parameters) (`heurisch_cases`).
+pub fn heurisch_cases(f: &Basic, x: &Basic, erf_excluded: bool) -> PolyResult<Option<Basic>> {
     if !f.has(x) {
         return Ok(Some(m2(f, x)?));
     }
-    let Some(generic) = heurisch_antiderivative(f, x, &[], 0, 2)? else {
+    let Some(generic) = heurisch_antiderivative(f, x, &[], 0, 2, erf_excluded)? else {
         return Ok(None);
     };
     let mut cases: Vec<Vec<(Basic, Basic)>> = Vec::new();
@@ -2180,7 +2259,7 @@ pub fn heurisch_cases(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
             back.insert(w.clone(), g.clone());
             forth.insert(g, w);
         }
-        if let Some(found) = heurisch_cases(&crate::core::function::xreplace_evaluated(f, &forth)?, x)? {
+        if let Some(found) = heurisch_cases(&crate::core::function::xreplace_evaluated(f, &forth)?, x, false)? {
             return Ok(Some(crate::core::function::xreplace_evaluated(&found, &back)?));
         }
     }
@@ -2210,7 +2289,7 @@ pub fn heurisch_cases(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     }
     let mut pairs: Vec<(Basic, Basic)> = Vec::new();
     for case in &cases {
-        let Some(special) = heurisch_antiderivative(&replaced(f, case)?, x, &[], 0, 2)? else {
+        let Some(special) = heurisch_antiderivative(&replaced(f, case)?, x, &[], 0, 2, false)? else {
             return Ok(None);
         };
         let condition: Basic = crate::core::logic::and_(

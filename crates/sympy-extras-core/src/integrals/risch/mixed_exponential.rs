@@ -84,8 +84,26 @@
 //! The **Risch differential equation in `L`** is solved in the components
 //! `b = \sum_i b_i y^i`, `b_i \in K`: `Db_i + \frac{i}{N}\frac{DB}{B} b_i +
 //! \varphi\,B^{[j + s \ge N]} b_j = a_i` (`j = i - s \bmod N`, `m\,Dv =
-//! \varphi y^s`). At a place `p` of `K` the automorphisms `y \mapsto \zeta y`
-//! permute the places above it, so a lower bound `\beta` of `\nu_P(b)` (in
+//! \varphi y^s`). **Other radicals** `y_k = B_k^{1/N_k}` of the integrand,
+//! outside the exponent (`\sqrt{x}\,e^{\sqrt{x + e^x}}`, batch 40, task
+//! B40I), independent of `y` and of each other over `\bar C K`, make `L' =
+//! L(y_2, \ldots)` a Kummer extension of `L`: its automorphisms over `L`
+//! commute with `D` and with the product by `Dv`, so the coefficient of
+//! `\theta^m z_j` (`z_j = \prod_k y_k^{j_k}`) has its own equation
+//! `D(b z_j) + m\,Dv\,b z_j = a z_j`, that is the equation above with the twist
+//! `Dz_j/z_j = \sum_k j_k DB_k/(N_k B_k) \in K` added to the diagonal; the
+//! bounds below are those of `b z_j` (`\nu(z_j) = \sum_k j_k\nu(B_k)/N_k`
+//! shifts `\nu(a)` and the orders of the `b_i`, and the ramification index
+//! of `K(y, z_j)` is the least common multiple of those of `y` and `z_j`).
+//! **Parameters** in `r`, `B`, `B_k` and the coefficients are constants of
+//! `C`; the verdict is that of their generic values (as for `e^{a x^2}`), and
+//! an elementary answer gets the cases of the zeros of the leading and
+//! trailing coefficients in `t` of `B`, `r` and the `B_k`
+//! (`algebraic.parameter_cases`: `a = 0` in `e^{a\sqrt{x + e^x}}/a`).
+//! An exponential of a radical in a denominator (`\theta` not a Laurent
+//! monomial), radicals of two radicands in the exponents and dependent
+//! radicals are refused (`None`). At a place `p` of `K` the automorphisms `y
+//! \mapsto \zeta y` permute the places above it, so a lower bound `\beta` of `\nu_P(b)` (in
 //! the units of `p`) the same at all of them holds exactly when
 //! `\nu_p(b_i) \ge \lceil \beta - i\,\nu_p(B)/N \rceil` for every `i`
 //! (each `b_i y^i` is a projection of `b`). The bounds, with `\nu(a) =
@@ -261,8 +279,30 @@ fn split(f: &Basic, x: &Basic) -> PolyResult<Option<Radicals>> {
         };
         r = reduced.as_element()?;
     }
-    let mut parts: Vec<(Exponents, RationalFunction)> = vec![(Vec::new(), r)];
-    for (y, n) in ys.iter().zip(&orders) {
+    let Some(parts) = expanded_in(r, &ys, &orders)? else {
+        return Ok(None);
+    };
+    let components: Vec<(Exponents, Basic)> = parts
+        .into_iter()
+        .map(|(a, c)| Ok((a, c.as_expr()?)))
+        .collect::<PolyResult<_>>()?;
+    Ok(Some(Radicals {
+        bases,
+        orders,
+        components,
+    }))
+}
+
+/// The nonzero coefficients of `c` in the products of powers of the `ys`, by their exponents;
+/// `None` when `c` is no polynomial of degree less than `orders[i]` in every `ys[i]` (the
+/// last loop of `_split`, and the one over the other radicals of `_exponential_split`).
+fn expanded_in(
+    c: RationalFunction,
+    ys: &[Basic],
+    orders: &[usize],
+) -> PolyResult<Option<Vec<(Exponents, RationalFunction)>>> {
+    let mut parts: Vec<(Exponents, RationalFunction)> = vec![(Vec::new(), c)];
+    for (y, n) in ys.iter().zip(orders) {
         let mut expanded: Vec<(Exponents, RationalFunction)> = Vec::new();
         for (key, c) in &parts {
             let Some(poly) = TowerPoly::from_element(c, y)?.filter(|p| p.degree(None) < *n as i64) else {
@@ -279,15 +319,7 @@ fn split(f: &Basic, x: &Basic) -> PolyResult<Option<Radicals>> {
         }
         parts = expanded;
     }
-    let components: Vec<(Exponents, Basic)> = parts
-        .into_iter()
-        .map(|(a, c)| Ok((a, c.as_expr()?)))
-        .collect::<PolyResult<_>>()?;
-    Ok(Some(Radicals {
-        bases,
-        orders,
-        components,
-    }))
+    Ok(Some(parts))
 }
 
 /// `Y**N - B`.
@@ -657,67 +689,113 @@ pub fn mixed_exponential_antiderivative(f: &Basic, x: &Basic) -> PolyResult<Opti
 // ---------------------------------------------------------------------
 // exponentials of a radical: the Risch differential equation in L = K(y)
 
-/// The integrand `sum terms[(m, i)]*theta**m*y**i` with `y = base**(1/N)` and `theta =
-/// exp(r*y**s)` (`_ExponentialSplit`).
+/// The integrand `sum terms[(m, i, j)]*theta**m*y**i*z_j` with `y = base**(1/N)`, `theta =
+/// exp(r*y**s)` and `z_j = prod_k others[k]**(j[k]/orders[k])`, the radicals of the integrand
+/// which are not in the exponent (none: `j` is empty) (`_ExponentialSplit`).
 struct ExponentialSplit {
     base: Basic,
     n: usize,
     s: usize,
     r: Basic,
-    terms: Vec<((i64, usize), Basic)>,
+    others: Vec<Basic>,
+    orders: Vec<usize>,
+    terms: Vec<((i64, usize, Exponents), Basic)>,
+}
+
+/// A radicand with the common denominator of the exponents of its powers and the symbol of
+/// its principal radical.
+struct Radical {
+    base: Basic,
+    index: Int,
+    symbol: Basic,
+}
+
+impl Radical {
+    /// The radical of `base` in the powers `nodes` (`_order_of`).
+    fn new(base: Basic, nodes: &[(Basic, Rat)], name: &str) -> Radical {
+        let index: Int = index_of(nodes.iter().filter(|(p, _)| p.args()[0] == base).map(|(_, q)| q));
+        Radical {
+            base,
+            index,
+            symbol: unique_dummy(name),
+        }
+    }
 }
 
 /// `f` as a Laurent polynomial in one exponential `theta = exp(r*y**s)` of a radical `y`
-/// with coefficients in `K(y)`; `None` when `f` has several radicands, no exponential of
-/// the radical, exponentials of the radical which are not rational multiples of one
-/// `r*y**s` (up to terms without the radical), or `theta` in a denominator
-/// (`_exponential_split`).
+/// with coefficients in `K(y, y_2, ..., y_k)`, the other radicals `y_k` of the integrand
+/// outside the exponent; `None` when the exponentials have radicals of several radicands, no
+/// exponential of a radical is there, the exponentials of the radical are not rational
+/// multiples of one `r*y**s` (up to terms without the radical), or `theta` is in a
+/// denominator (`_exponential_split`).
 fn exponential_split(f: &Basic, x: &Basic) -> PolyResult<Option<ExponentialSplit>> {
     let nodes: Vec<(Basic, Rat)> = radical_nodes(f, x);
-    let Some((first, _)) = nodes.first() else {
-        return Ok(None);
-    };
-    let base: Basic = first.args()[0].clone();
-    if nodes.iter().any(|(p, _)| p.args()[0] != base) || !radical_nodes(&base, x).is_empty() {
-        return Ok(None);
-    }
-    let index: Int = index_of(nodes.iter().map(|(_, q)| q));
-    let y: Basic = unique_dummy("y");
-    let mut rule: Vec<(Basic, Basic)> = Vec::new();
-    for (p, q) in &nodes {
-        rule.push((p.clone(), power_of(&y, q, &index)?));
-    }
     let mut exponentials: Vec<Basic> = atoms(f, &|e| {
         is_fn(e, &[Function::Exp]) && !radical_nodes(&e.args()[0], x).is_empty()
     });
     exponentials.sort_by_cached_key(sort_key);
-    if exponentials.is_empty() {
+    let mut inner = exponentials
+        .iter()
+        .flat_map(|e| radical_nodes(&e.args()[0], x))
+        .map(|(p, _)| p.args()[0].clone());
+    let Some(base) = inner.next() else {
+        return Ok(None);
+    };
+    if inner.any(|b| b != base) {
         return Ok(None);
     }
-    match split_exponentials(f, x, base, small(&index)? as usize, &y, rule, &exponentials) {
+    let mut others: Vec<Basic> = Vec::new();
+    for (p, _) in &nodes {
+        let b: &Basic = &p.args()[0];
+        if *b != base && !others.contains(b) {
+            others.push(b.clone());
+        }
+    }
+    others.sort_by_cached_key(sort_key);
+    if !radical_nodes(&base, x).is_empty() || others.iter().any(|b| !radical_nodes(b, x).is_empty()) {
+        return Ok(None);
+    }
+    let main: Radical = Radical::new(base, &nodes, "y");
+    let others: Vec<Radical> = others.into_iter().map(|b| Radical::new(b, &nodes, "w")).collect();
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for (p, q) in &nodes {
+        if let Some(radical) = [&main].into_iter().chain(&others).find(|a| a.base == p.args()[0]) {
+            rule.push((p.clone(), power_of(&radical.symbol, q, &radical.index)?));
+        }
+    }
+    match split_exponentials(f, x, main, others, rule, &exponentials) {
         Err(e) if unsupported_constant(&e) || matches!(e, PolyError::ZeroDivision(_)) => Ok(None),
         found => found,
     }
 }
 
-/// [`exponential_split`] for the `exponentials` of the radical `Y`, `Y**N == base` (the
-/// body of its `try`).
+/// [`exponential_split`] for the `exponentials` of the radical `Y` of `main`, `Y**N ==
+/// base`, and the radicals `others` outside them (the body of its `try`).
 fn split_exponentials(
     f: &Basic,
     x: &Basic,
-    base: Basic,
-    n: usize,
-    y: &Basic,
+    main: Radical,
+    others: Vec<Radical>,
     mut rule: Vec<(Basic, Basic)>,
     exponentials: &[Basic],
 ) -> PolyResult<Option<ExponentialSplit>> {
-    let b: RationalFunction = RationalFunction::from_expr(&base)?;
+    let (n, y): (usize, &Basic) = (small(&main.index)? as usize, &main.symbol);
+    let orders: Vec<usize> = others
+        .iter()
+        .map(|a| Ok(small(&a.index)? as usize))
+        .collect::<PolyResult<_>>()?;
+    let ws: Vec<Basic> = others.iter().map(|a| a.symbol.clone()).collect();
+    let b: RationalFunction = RationalFunction::from_expr(&main.base)?;
+    let bs: Vec<RationalFunction> = others
+        .iter()
+        .map(|a| RationalFunction::from_expr(&a.base))
+        .collect::<PolyResult<_>>()?;
     // the power s of Y and the coefficient of Y**s in the first exponent
     let mut reference: Option<(usize, RationalFunction)> = None;
     let mut parts: Vec<(Basic, RationalFunction, Rat)> = Vec::new();
     for e in exponentials {
         let w: Basic = xrep(&e.args()[0], &rule)?;
-        if !rational_in(&w, y) {
+        if !rational_in(&w, y) || ws.iter().any(|wk| w.has(wk)) {
             return Ok(None);
         }
         // (the components of the exponent in the powers of Y: _components)
@@ -748,10 +826,27 @@ fn split_exponentials(
         rule.push((e.clone(), mul(&[exp(&w0.as_expr()?)?, power])?));
     }
     let h: Basic = xrep(f, &rule)?;
-    if !rational_in(&h, y) || !rational_in(&h, &theta) || !radical_nodes(&h, x).is_empty() {
+    if !rational_in(&h, y)
+        || !rational_in(&h, &theta)
+        || !ws.iter().all(|wk| rational_in(&h, wk))
+        || !radical_nodes(&h, x).is_empty()
+    {
         return Ok(None);
     }
-    let r: RationalFunction = RationalFunction::from_expr(&h)?;
+    let mut r: RationalFunction = RationalFunction::from_expr(&h)?;
+    let symbols: Vec<Basic> = [y, &theta].into_iter().chain(&ws).cloned().collect();
+    if [&b].into_iter().chain(&bs).any(|c| c.has(&symbols)) {
+        return Ok(None);
+    }
+    // the other radicals first, one at a time (as split): the denominator is then free of
+    // them, a monomial in theta when the integrand is a Laurent polynomial in theta
+    for ((wk, nk), bk) in ws.iter().zip(&orders).zip(&bs) {
+        crate::timeout::check()?;
+        let Some(reduced) = reduced_modulo(&r, wk, *nk, bk)? else {
+            return Ok(None);
+        };
+        r = reduced.as_element()?;
+    }
     // the powers of theta first (the denominator is a monomial in it), then the components
     // of each coefficient, with one inverse of the common denominator modulo Y**N - B:
     // Euclid's algorithm with theta in the coefficients took most of the time
@@ -770,7 +865,7 @@ fn split_exponentials(
         Err(e) if is_value_or_zero_division(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
-    let mut terms: Vec<((i64, usize), Basic)> = Vec::new();
+    let mut terms: Vec<((i64, usize, Exponents), Basic)> = Vec::new();
     for (k, coefficient) in num.terms() {
         crate::timeout::check()?;
         let Some(p) = TowerPoly::from_element(&coefficient, y)? else {
@@ -779,38 +874,59 @@ fn split_exponentials(
         let reduced: TowerPoly = p.mul(&inverse)?.rem(&modulus)?;
         for i in 0..n {
             let c: RationalFunction = reduced.nth(i as i64);
-            if !c.is_zero() {
-                terms.push(((k as i64 - d, i), c.as_expr()?));
+            if c.is_zero() {
+                continue;
+            }
+            let Some(pieces) = expanded_in(c, &ws, &orders)? else {
+                return Ok(None);
+            };
+            for (key, piece) in pieces {
+                terms.push(((k as i64 - d, i, key), piece.as_expr()?));
             }
         }
     }
     let r: Basic = reference.div(&RationalFunction::from_int(&denominator))?.as_expr()?;
-    Ok(Some(ExponentialSplit { base, n, s, r, terms }))
+    Ok(Some(ExponentialSplit {
+        base: main.base,
+        n,
+        s,
+        r,
+        others: others.into_iter().map(|a| a.base).collect(),
+        orders,
+        terms,
+    }))
 }
 
-/// `L = K(y)`, `y**N = B`, `K = C(x)(t)` with `t` an exponential, the exponent `v = r*y**s`
-/// and the components `a[m]` of the coefficient of `theta**m` (`_KummerField`).
+/// `L = K(y)`, `y**N = B`, `K = C(x)(t)` with `t` an exponential, the exponent `v =
+/// r*y**s`, the radicands `bs` (of orders `orders`) of the other radicals and the components
+/// `a[(m, j)]` of the coefficient of `theta**m*z_j` (`_KummerField`).
 struct KummerField {
     de: DifferentialExtension,
     n: usize,
     s: usize,
     b: RationalFunction,
     r: RationalFunction,
-    a: BTreeMap<i64, Vec<RationalFunction>>,
+    bs: Vec<RationalFunction>,
+    orders: Vec<usize>,
+    a: BTreeMap<(i64, Exponents), Vec<RationalFunction>>,
 }
 
 /// The tower `C(x)(t)` of the integrand (`None` unless it is one exponential over the
-/// rational functions, the radicand involves it and `Y**N - B` is irreducible over
-/// `Cbar*K`) (`_kummer_field`).
+/// rational functions, the radicand of the exponent involves it, `Y**N - B` is irreducible
+/// over `Cbar*K` and the radicals are independent over it) (`_kummer_field`).
 fn kummer_field(split: &ExponentialSplit, x: &Basic) -> PolyResult<Option<KummerField>> {
     let z: Vec<Basic> = split.terms.iter().map(|_| unique_dummy("z")).collect();
     let (w, v) = (unique_dummy("w"), unique_dummy("v"));
+    let ws: Vec<Basic> = split.others.iter().map(|_| unique_dummy("w")).collect();
     let mut summands: Vec<Basic> = Vec::new();
     for ((_, c), zj) in split.terms.iter().zip(&z) {
         summands.push(mul(&[c.clone(), zj.clone()])?);
     }
     summands.push(mul(&[split.base.clone(), w.clone()])?);
     summands.push(mul(&[split.r.clone(), v.clone()])?);
+    for (bk, wk) in split.others.iter().zip(&ws) {
+        summands.push(mul(&[bk.clone(), wk.clone()])?);
+    }
     let de: DifferentialExtension = match DifferentialExtension::new(&add(&summands)?, x, "exp", true, None) {
         Ok(de) => de,
         Err(e) if unsupported_constant(&e) => return Ok(None),
@@ -822,18 +938,36 @@ fn kummer_field(split: &ExponentialSplit, x: &Basic) -> PolyResult<Option<Kummer
     let element: RationalFunction = de.fa.as_element()?.div(&de.fd.as_element()?)?;
     let b: RationalFunction = element.diff(&w)?;
     let r: RationalFunction = element.diff(&v)?;
-    let g: Vec<RationalFunction> = z.iter().map(|zj| element.diff(zj)).collect::<PolyResult<_>>()?;
+    let derivatives =
+        |of: &[Basic]| -> PolyResult<Vec<RationalFunction>> { of.iter().map(|symbol| element.diff(symbol)).collect() };
+    let (bs, g) = (derivatives(&ws)?, derivatives(&z)?);
     let mut placeholders: Vec<Basic> = z;
     placeholders.extend([w, v]);
-    if [&b, &r].into_iter().chain(&g).any(|c| c.has(&placeholders)) {
+    placeholders.extend(ws);
+    if [&b, &r].into_iter().chain(&bs).chain(&g).any(|c| c.has(&placeholders)) {
         return Ok(None);
     }
     if !has(&b, &de.t) || common_multiplicity(&b, &de.t, split.n)? != 1 {
         return Ok(None);
     }
-    let mut a: BTreeMap<i64, Vec<RationalFunction>> = BTreeMap::new();
-    for (((m, i), _), c) in split.terms.iter().zip(g) {
-        a.entry(*m).or_insert_with(|| vec![rf(0); split.n])[*i] = c;
+    let mut de: DifferentialExtension = de;
+    if !bs.is_empty() {
+        let field: Field = Field {
+            de,
+            b: [&b].into_iter().chain(&bs).cloned().collect(),
+            g: Vec::new(),
+        };
+        let orders: Vec<usize> = [split.n].into_iter().chain(split.orders.iter().copied()).collect();
+        if !independent(&field, &orders)? {
+            // a product of the radicals in K: the components in the other radicals are not
+            // unique
+            return Ok(None);
+        }
+        de = field.de;
+    }
+    let mut a: BTreeMap<(i64, Exponents), Vec<RationalFunction>> = BTreeMap::new();
+    for (((m, i, j), _), c) in split.terms.iter().zip(g) {
+        a.entry((*m, j.clone())).or_insert_with(|| vec![rf(0); split.n])[*i] = c;
     }
     Ok(Some(KummerField {
         de,
@@ -841,6 +975,8 @@ fn kummer_field(split: &ExponentialSplit, x: &Basic) -> PolyResult<Option<Kummer
         s: split.s,
         b,
         r,
+        bs,
+        orders: split.orders.clone(),
         a,
     }))
 }
@@ -1091,13 +1227,25 @@ enum Outcome {
 /// The most unknowns (coefficients in `C(x)`) of the bounded space (`_MAX_UNKNOWNS`).
 const MAX_UNKNOWNS: usize = 20;
 
-/// The most unknowns times one more than the degree in `x` of the entries of the linear
-/// system: the elimination over `QQ(x)` fills in (25 unknowns of degree 10 took minutes, 13
+/// The most unknowns times one more than the degree in `x` and the parameters (the sum of the
+/// degrees in each) of the entries of the linear system: the elimination over `QQ(x)` fills in (25 unknowns of degree 10 took minutes, 13
 /// of degree 6 a fifth of a second) (`_MAX_WEIGHT`).
 const MAX_WEIGHT: i64 = 140;
 
-/// The places where a solution may have poles and a lower bound `beta` of its order there
-/// (in the units of `K`: at every place `P` above, `nu_P(b)/e_P >= beta`), by the module
+/// The order at `place` (in the units of `K`) of `z_j = prod_k y_k**j[k]`, the product of
+/// the other radicals (`_twist_order`).
+fn twist_order(field: &KummerField, j: &[usize], place: &Place, t: &Basic) -> PolyResult<Rat> {
+    let mut total: Rat = Rat::ZERO;
+    for ((jk, bk), nk) in j.iter().zip(&field.bs).zip(&field.orders) {
+        if *jk > 0 {
+            total += rat(*jk as i64 * nu(bk, place, t)?, *nk as i64);
+        }
+    }
+    Ok(total)
+}
+
+/// The places where a solution may have poles and a lower bound `beta` of the order of
+/// `b*z_j` there (in the units of `K`: at every place `P` above, `nu_P(b*z_j)/e_P >= beta`), by the module
 /// documentation; `None` when `theta` is not a monomial over `L` (`v` has no pole)
 /// (`_bounds`).
 fn bounds(
@@ -1105,11 +1253,12 @@ fn bounds(
     a: &[RationalFunction],
     phi: &RationalFunction,
     m: i64,
+    j: &[usize],
 ) -> PolyResult<Option<Vec<(Place, Rat)>>> {
     let (de, n, s, b, r) = (&field.de, field.n, field.s, &field.b, &field.r);
     let t: &Basic = &de.t;
     // a pole of b (beta < 0) needs nu(a) < 0 or a pole of v, f: the denominators of the data
-    // and the radicand; their numerators only split the places
+    // and the radicands; their numerators only split the places
     let mut support: Vec<RationalFunction> = Vec::new();
     let mut others: Vec<RationalFunction> = Vec::new();
     for ai in a.iter().filter(|ai| !ai.is_zero()) {
@@ -1117,6 +1266,9 @@ fn bounds(
         others.push(ai.numerator()?);
     }
     support.extend([phi.denominator()?, r.denominator()?, b.numerator()?, b.denominator()?]);
+    for (_, bk) in j.iter().zip(&field.bs).filter(|(jk, _)| **jk > 0) {
+        support.extend([bk.numerator()?, bk.denominator()?]);
+    }
     others.extend([phi.numerator()?, r.numerator()?]);
     let mut places: Vec<Place> = coprime_basis(&support, &others, t)?
         .into_iter()
@@ -1143,6 +1295,8 @@ fn bounds(
         let Some(nu_a) = nu_a else {
             return Err(PolyError::Value("min() arg is an empty sequence".to_string()));
         };
+        let nu_z: Rat = twist_order(field, j, &place, t)?;
+        let nu_a: Rat = nu_a + nu_z.clone();
         let nu_v: Rat = whole(nu(r, &place, t)?) + rat(s as i64 * mb, index);
         let nu_f: Rat = whole(nu(phi, &place, t)?) + rat(s as i64 * mb, index);
         pole = pole || nu_v < Rat::ZERO;
@@ -1166,7 +1320,9 @@ fn bounds(
             }
             nu_a - nu_f
         } else {
-            let e: i64 = (n / index_gcd(n, mb.unsigned_abs() as usize)) as i64;
+            // the ramification index of the places of K(y, z_j) above
+            let of_y: Int = Int::from(n / index_gcd(n, mb.unsigned_abs() as usize));
+            let e: i64 = small(&lcm(&of_y, &denom(&nu_z)))?;
             let mut mu: Int = Int::ZERO;
             if nu_v == Rat::ZERO {
                 let at_zero: bool = matches!(place, Place::Zero);
@@ -1321,32 +1477,42 @@ fn solve_system(mut phi: Rows, mut psi: Rows, mut a: Vec<RationalFunction>, x: &
     Ok(Outcome::Undecided)
 }
 
-/// The solution `b` in `L` (its components) of `Db + m*Dv*b = a`, `a` the coefficient of
-/// `theta**m`, by the bounds of [`bounds`] and [`solve_system`]; every solution is checked
-/// (`_rde_in_kummer`).
-fn rde_in_kummer(field: &KummerField, m: i64, a: &[RationalFunction]) -> PolyResult<Outcome> {
+/// The solution `b` in `L` (its components) of `D(b*z_j) + m*Dv*b*z_j = a*z_j`, that is
+/// `Db + (Dz_j/z_j)*b + m*Dv*b = a` (`a` the coefficient of `theta**m*z_j`; `Dz_j/z_j = sum_k
+/// j_k*DB_k/(N_k*B_k)`), by the bounds of [`bounds`] on `b*z_j` and [`solve_system`]; every
+/// solution is checked (`_rde_in_kummer`).
+fn rde_in_kummer(field: &KummerField, m: i64, j: &[usize], a: &[RationalFunction]) -> PolyResult<Outcome> {
     let (de, n, s, b, r) = (&field.de, field.n, field.s, &field.b, &field.r);
     let (t, x) = (&de.t, &de.T[0]);
     // DB/(N*B)
     let slope: RationalFunction = derivation_element(b, de, false)?.div(&b.mul(&rf(n as i64))?)?;
+    // Dz_j/z_j
+    let mut twist: RationalFunction = rf(0);
+    for ((jk, bk), nk) in j.iter().zip(&field.bs).zip(&field.orders) {
+        if *jk > 0 {
+            let dbk: RationalFunction = derivation_element(bk, de, false)?;
+            twist = twist.add(&rf(*jk as i64).mul(&dbk)?.div(&bk.mul(&rf(*nk as i64))?)?)?;
+        }
+    }
     let dv: RationalFunction = derivation_element(r, de, false)?.add(&slope.mul(&rf(s as i64))?.mul(r)?)?;
     let phi: RationalFunction = rf(m).mul(&dv)?;
     if phi.is_zero() {
         return Ok(Outcome::Undecided);
     }
-    let Some(places) = bounds(field, a, &phi, m)? else {
+    let Some(places) = bounds(field, a, &phi, m, j)? else {
         return Ok(Outcome::Undecided);
     };
-    let orders_of_b: Vec<i64> = places
+    // the orders of B and of z_j
+    let orders_at: Vec<(i64, Rat)> = places
         .iter()
-        .map(|(place, _)| nu(b, place, t))
+        .map(|(place, _)| Ok((nu(b, place, t)?, twist_order(field, j, place, t)?)))
         .collect::<PolyResult<_>>()?;
     let mut unknowns: Vec<(usize, RationalFunction)> = Vec::new();
     for i in 0..n {
         let mut denominator: RationalFunction = rf(1);
         let (mut low, mut top): (i64, i64) = (0, 0);
-        for ((place, beta), mb) in places.iter().zip(&orders_of_b) {
-            let order: i64 = small(&rat_ceil(&(beta - rat(i as i64 * mb, n as i64))))?;
+        for ((place, beta), (mb, nu_z)) in places.iter().zip(&orders_at) {
+            let order: i64 = small(&rat_ceil(&(beta - rat(i as i64 * mb, n as i64) - nu_z)))?;
             match place {
                 Place::Normal(q) if order < 0 => denominator = denominator.mul(&q.pow(-order)?)?,
                 Place::Normal(_) => {}
@@ -1355,8 +1521,8 @@ fn rde_in_kummer(field: &KummerField, m: i64, a: &[RationalFunction]) -> PolyRes
             }
         }
         let delta: i64 = denominator.degree(t).max(0) - low - top;
-        for j in 0..=delta {
-            let power: RationalFunction = RationalFunction::generator(t).pow(low + j)?;
+        for k in 0..=delta {
+            let power: RationalFunction = RationalFunction::generator(t).pow(low + k)?;
             unknowns.push((i, power.div(&denominator)?));
             if unknowns.len() > MAX_UNKNOWNS {
                 return Ok(Outcome::Undecided);
@@ -1375,7 +1541,7 @@ fn rde_in_kummer(field: &KummerField, m: i64, a: &[RationalFunction]) -> PolyRes
     let mut q: Rows = vec![vec![rf(0); count]; n];
     for (u, (i, element)) in unknowns.iter().enumerate() {
         p[*i][u] = element.clone();
-        let twisted: RationalFunction = slope.mul(&rf(*i as i64))?.mul(element)?;
+        let twisted: RationalFunction = slope.mul(&rf(*i as i64))?.add(&twist)?.mul(element)?;
         q[*i][u] = q[*i][u].add(&derivation_element(element, de, false)?)?.add(&twisted)?;
         let target: usize = (i + s) % n;
         q[target][u] = q[target][u].add(&wrapped(phi.mul(element)?, i + s >= n)?)?;
@@ -1408,9 +1574,13 @@ fn rde_in_kummer(field: &KummerField, m: i64, a: &[RationalFunction]) -> PolyRes
     if count == 0 {
         return Ok(Outcome::NoSolution);
     }
+    // the degrees in the parameters count as those in x: the gcds of the elimination over
+    // QQ(x, a) are multivariate (a cube root with a**2 in its radicand took minutes)
     let mut degree: i64 = 0;
     for e in big_phi.iter().chain(&big_psi).flatten().filter(|e| !e.is_zero()) {
-        degree = degree.max(e.degree(x)).max(e.denominator()?.degree(x));
+        let denominator: RationalFunction = e.denominator()?;
+        let total: i64 = e.gens.iter().map(|g| e.degree(g).max(denominator.degree(g))).sum();
+        degree = degree.max(total);
     }
     if count as i64 * (degree + 1) > MAX_WEIGHT {
         return Ok(Outcome::Undecided);
@@ -1424,10 +1594,10 @@ fn rde_in_kummer(field: &KummerField, m: i64, a: &[RationalFunction]) -> PolyRes
         found[*i] = found[*i].add(&c.mul(element)?)?;
     }
     for i in 0..n {
-        let j: usize = (i + n - s) % n;
+        let previous: usize = (i + n - s) % n;
         let residual: RationalFunction = derivation_element(&found[i], de, false)?
-            .add(&slope.mul(&rf(i as i64))?.mul(&found[i])?)?
-            .add(&wrapped(phi.mul(&found[j])?, j + s >= n)?)?
+            .add(&slope.mul(&rf(i as i64))?.add(&twist)?.mul(&found[i])?)?
+            .add(&wrapped(phi.mul(&found[previous])?, previous + s >= n)?)?
             .sub(&a[i])?;
         if !residual.is_zero() {
             return Err(PolyError::NotImplemented(
@@ -1446,9 +1616,6 @@ fn rde_in_kummer(field: &KummerField, m: i64, a: &[RationalFunction]) -> PolyRes
 /// integral is not decided (see the module documentation)
 /// (`integrate_exponential_of_radical`).
 pub fn integrate_exponential_of_radical(f: &Basic, x: &Basic) -> PolyResult<Option<Integral>> {
-    if f.free_symbols().iter().any(|s| s != x) {
-        return Ok(None);
-    }
     let Some(split) = exponential_split(f, x)? else {
         return Ok(None);
     };
@@ -1456,6 +1623,33 @@ pub fn integrate_exponential_of_radical(f: &Basic, x: &Basic) -> PolyResult<Opti
         Err(e) if is_refusal(&e) => Ok(None),
         found => found,
     }
+}
+
+/// `z_j` written with the principal radicals of the integrand (`_other_product`).
+fn other_product(j: &[usize], split: &ExponentialSplit) -> R {
+    let mut factors: Vec<Basic> = Vec::new();
+    for ((jk, b), nk) in j.iter().zip(&split.others).zip(&split.orders) {
+        if *jk > 0 {
+            factors.push(pw(b, &small_rational(*jk as i64, *nk as i64))?);
+        }
+    }
+    mul(&factors)
+}
+
+/// The leading and trailing coefficients in `t` of the radicands and of `r`, whose zeros in
+/// the parameters change the structure of the field or of the exponent ([`parameter_cases`])
+/// (`_exponential_parts`).
+fn exponential_parts(field: &KummerField) -> PolyResult<Vec<Basic>> {
+    let de: &DifferentialExtension = &field.de;
+    let mut parts: Vec<Basic> = Vec::new();
+    for element in [&field.b, &field.r].into_iter().chain(&field.bs) {
+        let (num, den) = frac_in(element, &de.t, false)?;
+        for p in [num, den] {
+            parts.push(back(&p.LC(), de)?);
+            parts.push(back(&leading(&p, false).1, de)?);
+        }
+    }
+    Ok(parts)
 }
 
 /// `_integrate_exponential`.
@@ -1467,28 +1661,31 @@ fn integrate_exponential(f: &Basic, x: &Basic, split: &ExponentialSplit) -> Poly
     let y: Basic = pw(&split.base, &small_rational(1, n))?;
     let v: Basic = mul(&[split.r.clone(), pw(&split.base, &small_rational(split.s as i64, n))?])?;
     let theta = |m: i64| -> R { exp(&mul(&[int(m), v.clone()])?) };
-    // the coefficient of theta**m as it is written in the integrand
-    let coefficient = |m: i64| -> R {
-        let mut terms: Vec<(usize, Basic)> = Vec::new();
-        for ((k, i), c) in &split.terms {
-            if *k == m {
-                terms.push((*i, mul(&[c.clone(), pw(&y, &int(*i as i64))?])?));
+    // the coefficient of theta**m*z_j, with z_j, as it is written in the integrand
+    let written = |m: i64, j: &[usize]| -> R {
+        let mut terms: Vec<Basic> = Vec::new();
+        for ((k, i, key), c) in &split.terms {
+            if *k == m && key == j {
+                terms.push(mul(&[c.clone(), pw(&y, &int(*i as i64))?])?);
             }
         }
-        add(&terms.into_iter().map(|(_, term)| term).collect::<Vec<_>>())
+        mul(&[add(&terms)?, other_product(j, split)?])
     };
     let mut elementary: Vec<Basic> = Vec::new();
     let mut rest: Vec<Basic> = Vec::new();
-    for (m, a) in &field.a {
+    for ((m, j), a) in &field.a {
         if *m == 0 {
             continue;
         }
-        match rde_in_kummer(&field, *m, a)? {
+        match rde_in_kummer(&field, *m, j, a)? {
             Outcome::Undecided => return Ok(None),
             // Liouville's theorem for the hyperexponential monomial theta over L (Bronstein,
             // section 5.9, the theorem behind IntegrateHyperexponentialPolynomial): the
-            // coefficient of theta**m needs a solution of the Risch equation in L
-            Outcome::NoSolution => rest.push(mul(&[coefficient(*m)?, theta(*m)?])?),
+            // coefficient of theta**m needs a solution of the Risch equation in L, whose
+            // components in the other radicals z_j (the automorphisms of L over K(y) commute
+            // with D and with the product by Dv) are the solutions of the equations of each
+            // z_j
+            Outcome::NoSolution => rest.push(mul(&[written(*m, j)?, theta(*m)?])?),
             Outcome::Solution(solution) => {
                 let mut terms: Vec<Basic> = Vec::new();
                 for (i, bi) in solution.iter().enumerate() {
@@ -1496,18 +1693,29 @@ fn integrate_exponential(f: &Basic, x: &Basic, split: &ExponentialSplit) -> Poly
                         terms.push(mul(&[back(bi, &field.de)?, pw(&y, &int(i as i64))?])?);
                     }
                 }
-                elementary.push(mul(&[add(&terms)?, theta(*m)?])?);
+                elementary.push(mul(&[add(&terms)?, other_product(j, split)?, theta(*m)?])?);
             }
         }
     }
-    if field.a.contains_key(&0) {
-        let (ans, i) = risch_integrate_separate(&coefficient(0)?, x, None, "log", None, "piecewise")?;
+    let mut constant_terms: Vec<Basic> = Vec::new();
+    for (_, j) in field.a.keys().filter(|(m, _)| *m == 0) {
+        constant_terms.push(written(0, j)?);
+    }
+    if !constant_terms.is_empty() {
+        let g: Basic = add(&constant_terms)?;
+        let (ans, i) = risch_integrate_separate(&g, x, None, "log", None, "piecewise")?;
         elementary.push(ans);
         if is_nonelementary(&i) {
             rest.push(i.args()[0].clone());
         }
     }
-    assembled(f, x, add(&elementary)?, &rest).map(Some)
+    let result: Basic = add(&elementary)?;
+    if rest.is_empty() {
+        let parts: Vec<Basic> = exponential_parts(&field)?;
+        let cases: Basic = parameter_cases(f, x, &result, &parts, "log", None, "piecewise")?;
+        return Ok(Some((cases, Basic::zero())));
+    }
+    assembled(f, x, result, &rest).map(Some)
 }
 
 #[cfg(test)]
@@ -1559,5 +1767,19 @@ mod tests {
             mixed_exponential_antiderivative(&f, &x).unwrap(),
             Some(parse("2*exp(sqrt(x + exp(x)))"))
         );
+    }
+
+    // (`integrals/risch/tests/test_batch40_B40I.py`)
+    #[test]
+    fn exponentials_of_a_radical_with_parameters_and_other_radicands() {
+        let x: Basic = parse("x");
+        let verdict = |f: &str| integrate_exponential_of_radical(&parse(f), &x).unwrap();
+        for f in ["exp(a*sqrt(x + exp(x)))", "sqrt(exp(x) - x)*exp(sqrt(x + exp(x)))"] {
+            let (ans, rest) = verdict(f).unwrap();
+            assert!(ans == Basic::zero() && is_nonelementary(&rest), "{}", f);
+        }
+        // radicals of two radicands in the exponent, dependent radicals
+        assert!(verdict("exp(sqrt(x + exp(x)) + sqrt(exp(x) - x))").is_none());
+        assert!(verdict("exp(sqrt(x + exp(x)))*sqrt(2*x + 2*exp(x))").is_none());
     }
 }

@@ -1136,6 +1136,62 @@ fn piecewise_near(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Opt
     crate::core::function::xreplace_evaluated(e, &rules).map(Some)
 }
 
+/// The distances from the point at which [`values_are_noise`] evaluates, in
+/// tenths (those of [`crate::series::branchcuts::contradicted`])
+/// (`_NOISE_DISTANCES`).
+const NOISE_DISTANCES: [i64; 4] = [307, 1003, 3027, 10004];
+
+/// The two precisions (bits) of [`values_are_noise`] (`_NOISE_PRECISIONS`).
+const NOISE_PRECISIONS: [usize; 2] = [160, 400];
+
+/// Whether the values of `e` on the way to `z0` which the check of
+/// [`crate::series::branchcuts::contradicted`] compares with a limit are
+/// rounding noise: at some of its points the values at 160 and 400 bits differ
+/// by more than a millionth of their size (`erf(z) - 1` at `z =
+/// 1000*exp(I*pi/8)` is below `10**-400000`, and `1 - 1` at both precisions, a
+/// different noise at each). Values which agree, or which cannot be computed,
+/// are no noise (the check stands) (`_values_are_noise`).
+pub fn values_are_noise(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<bool> {
+    use crate::core::evalf::{numeric_value, parts as real_parts, real_int, Complex, Real};
+    // (the square of the modulus: no root of a noise of any size)
+    let squared = |v: &Complex| -> Real {
+        let (re, im) = real_parts(v);
+        &re * &re + &im * &im
+    };
+    let finite = |v: &Complex| -> bool {
+        let (re, im) = real_parts(v);
+        re.repr().is_finite() && im.repr().is_finite()
+    };
+    let scale: Real = real_int(&Int::from(10).pow(12), 64);
+    for tenths in NOISE_DISTANCES {
+        let point: Basic = match z0.head() {
+            Head::Infinity => Basic::rational(Int::from(tenths), Int::from(10))?,
+            Head::NegativeInfinity => Basic::rational(Int::from(-tenths), Int::from(10))?,
+            _ => {
+                let inverse: Basic = Basic::rational(Int::from(10), Int::from(tenths))?;
+                if dir == "+" {
+                    add2(z0, &inverse)?
+                } else {
+                    sub(z0, &inverse)?
+                }
+            }
+        };
+        let at: Basic = subs(e, z, &point)?;
+        let values: Vec<Complex> = NOISE_PRECISIONS
+            .iter()
+            .filter_map(|prec| numeric_value(&at, *prec))
+            .filter(finite)
+            .collect();
+        let [low, high] = &values[..] else {
+            return Ok(false);
+        };
+        if squared(&(high - low)) * &scale > squared(high) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether `e` is `zoo` times a function of `z` which cancels to 0
 /// (`_zoo_times_zero`).
 fn zoo_times_zero(e: &Basic, z: &Basic) -> PolyResult<bool> {
@@ -1427,8 +1483,24 @@ fn doit_with_rules(node: &Basic, deep: bool) -> R {
     }
     match refused {
         // the sign of a number which is not real (exp(I/x) at 0, exp(I*x) at oo: "Result depends on the sign of I"):
-        // no parameter decides it, the values turn on a circle; the limit stays
-        Some(err) if depends_on_a_sign(&err) && sign_of_a_number(&err) => Ok(node.clone()),
+        // no parameter decides it, the values turn on a circle; the limit stays. Once more with the sign the variable
+        // has on the way, when its symbol has none: the series are found for a positive x (the limit of
+        // x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1) at oo is 0 for a positive x, and Gruntz's algorithm asked for
+        // the sign of 1 - 2*exp(I*pi/4) for a plain one)
+        Some(err) if depends_on_a_sign(&err) && sign_of_a_number(&err) => {
+            let signed: Basic = signed_variable(&z, &z0, &dir);
+            if signed == z {
+                return Ok(node.clone());
+            }
+            let through: Option<Basic> = softer(
+                subs(&e, &z, &signed)
+                    .and_then(|moved| limit_node(&moved, &signed, &z0, &dir))
+                    .and_then(|moved| doit_with_rules(&moved, deep)),
+            )?;
+            Ok(through
+                .filter(|found| !is_limit(found) && !found.has(&signed))
+                .unwrap_or_else(|| node.clone()))
+        }
         // (Gruntz's algorithm has no mrv set for a sum, product, integral or limit which is not evaluated:
         // limit(Sum(1/(k**k + x), (k, 1, oo)), x, 0) raised NotImplementedError; it stays)
         Some(err) if !nodes.is_empty() && !depends_on_a_sign(&err) => Ok(node.clone()),
@@ -1594,7 +1666,13 @@ pub fn doit(node: &Basic, deep: bool) -> R {
         // bounds at oo are not AccumBounds(0, 2) (sympy/sympy#32055 LG6)
         return Ok(node.clone());
     }
-    if one_sided && crate::series::branchcuts::contradicted(&e, &found, &z, &z0, &dir)? {
+    if one_sided
+        && crate::series::branchcuts::contradicted(&e, &found, &z, &z0, &dir)?
+        && !values_are_noise(&e, &z, &z0, &dir)?
+    {
+        // (values which are rounding noise contradict nothing: erf(z) - 1 at z = 1000*exp(I*pi/8) is 1 - 1 at 160 bits,
+        // and the limit 0 of x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1) at oo, which Gruntz's algorithm proves, was
+        // refused on those values)
         return Ok(node.clone());
     }
     match crate::series::branchcuts::undecided_cut(&e, &found, &z, &z0, &dir)? {
@@ -1762,6 +1840,9 @@ fn doit_with_waves(node: &Basic, deep: bool) -> R {
     } else {
         expr
     };
+    if let Some(squeezed) = squeezed_power(&e, &z, &z0, &dir)? {
+        return Ok(squeezed);
+    }
     for p in e.atoms(Some(&|n: &Basic| {
         n.is_pow() && n.args()[0].has(&z) && has_waves(&n.args()[1], &z)
     })) {
@@ -6597,6 +6678,97 @@ fn oscillating_power_in_sum(e: &Basic, z: &Basic) -> bool {
         n.is_pow() && n.args()[0].has(z) && has_waves(&n.args()[1], z)
     }));
     !powers.is_empty() && has_any(e, &|s| s.is_add() && powers.iter().any(|p| s.has(p)))
+}
+
+/// The limit of a sum `c*B**h + R` in which `B` tends to `oo` or `-oo` and
+/// the exponent `h` oscillates between the real bounds `m` and `M`
+/// (`x**sin(x) + x` at `oo`), `R` and the constant `c != 0` without such a
+/// power; `None` when it is not found so.
+///
+/// On the way `|B**h| = |B|**h` lies between `|B|**m` and `|B|**M` (`|B| > 1`,
+/// `h` real), so the power is negligible beside an `R` tending to an infinity
+/// with `|B|**M/R -> 0`: the limit is that of `R` (`x**sin(x) - x**2` at `oo`
+/// and at `-oo`, where the power takes complex values). Where `B` is real and
+/// tends to `oo` and `c` is real the sum lies between `R + c*B**m` and `R +
+/// c*B**M` (in the order of the sign of `c`): the limit is `oo` when the lower
+/// one tends to `oo`, `-oo` when the upper one tends to `-oo`, and their common
+/// limit when they have the same (`x**sin(x) + x` at `oo` is at least `x +
+/// 1/x`). The series, which took the power for a bounded one, are not asked:
+/// the limit of `x**sin(x) - x` at `oo`, whose values accumulate on `[-oo, 0]`,
+/// is not found (`_squeezed_power`).
+fn squeezed_power(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Basic>> {
+    use crate::core::accumbounds::is_bounds;
+    if !e.is_add() || (!yes(z0, Predicate::infinite) && dir != "+" && dir != "-") {
+        return Ok(None);
+    }
+    let swings = |t: &Basic| has_any(t, &|p| p.is_pow() && p.args()[0].has(z) && has_waves(&p.args()[1], z));
+    let (terms, rest): (Vec<Basic>, Vec<Basic>) = e.args().iter().cloned().partition(swings);
+    let [term] = &terms[..] else {
+        return Ok(None);
+    };
+    let (c, power) = crate::core::expr::as_independent(term, z, false)?;
+    if !power.is_pow() || is(&c, Predicate::zero) != Some(false) || !yes(&c, Predicate::finite) {
+        return Ok(None);
+    }
+    let (base, h) = (&power.args()[0], &power.args()[1]);
+    let rest: Basic = crate::core::add::add(&rest)?;
+    let Some(bounds) = softer(limit(h, z, z0, dir))? else {
+        return Ok(None);
+    };
+    let Some(growth) = softer(limit(base, z, z0, dir))? else {
+        return Ok(None);
+    };
+    let Some(whole) = softer(limit(&rest, z, z0, dir))? else {
+        return Ok(None);
+    };
+    let upwards: bool = matches!(growth.head(), Head::Infinity);
+    if !is_bounds(&bounds) || !(upwards || matches!(growth.head(), Head::NegativeInfinity)) {
+        return Ok(None);
+    }
+    let (low, high) = (&bounds.args()[0], &bounds.args()[1]);
+    let finite_number = |b: &Basic| crate::core::assumptions::is_number(b) && yes(b, Predicate::finite);
+    if !finite_number(low) || !finite_number(high) {
+        return Ok(None);
+    }
+    let modulus: Basic = if upwards { base.clone() } else { neg(base)? };
+    if matches!(whole.head(), Head::Infinity | Head::NegativeInfinity) {
+        let ratio = || -> R { limit(&div(&pow(&modulus, high)?, &rest)?, z, z0, dir) };
+        match softer(ratio())? {
+            None => return Ok(None),
+            Some(ratio) if is_number(&ratio, 0) => return Ok(Some(whole)),
+            Some(_) => {}
+        }
+    }
+    let real_base = || -> PolyResult<bool> {
+        let on_the_way: Basic = subs(base, z, &signed_variable(z, z0, dir))?;
+        Ok(yes(&on_the_way, Predicate::extended_real))
+    };
+    if !upwards || !yes(&c, Predicate::extended_real) || softer(real_base())? != Some(true) {
+        // (the bounds of the power hold for a real base: (x + I)**sin(x) has no order between them)
+        return Ok(None);
+    }
+    let (below, above) = if yes(&c, Predicate::positive) {
+        (low, high)
+    } else {
+        (high, low)
+    };
+    let bound = |exponent: &Basic| -> R { limit(&add2(&rest, &mul2(&c, &pow(base, exponent)?)?)?, z, z0, dir) };
+    let Some(lower) = softer(bound(below))? else {
+        return Ok(None);
+    };
+    let Some(upper) = softer(bound(above))? else {
+        return Ok(None);
+    };
+    if matches!(lower.head(), Head::Infinity) {
+        return Ok(Some(lower));
+    }
+    if matches!(upper.head(), Head::NegativeInfinity) {
+        return Ok(Some(upper));
+    }
+    if lower == upper && finite_number(&lower) && !has_any(&lower, &is_bounds) {
+        return Ok(Some(lower));
+    }
+    Ok(None)
 }
 
 /// `b` for `s = 1/b`, `s` itself otherwise (`_reciprocal_base`).

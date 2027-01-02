@@ -143,7 +143,8 @@ def test_exponentials_of_a_radical(f: Expr, elementary: bool) -> None:
     _integrate(f)
 
 
-@pytest.mark.parametrize('f', [exp(b*Y), exp(Y)/(1 + exp(Y)), exp(Y)*sqrt(X - x)], ids=str)
+# (a parameter and a second radicand outside the exponent are decided since batch 40: test_wave33_integrals_agree.py)
+@pytest.mark.parametrize('f', [exp(Y)/(1 + exp(Y)), exp(Y + sqrt(X - x)), exp(Y)*sqrt(2*x + 2*X)], ids=str)
 def test_exponentials_of_a_radical_refused(f: Expr) -> None:
     assert _form('exponential_of_radical', [f, x],
                  lambda: _pair(integrate_exponential_of_radical(f, x))) == 'NONE'

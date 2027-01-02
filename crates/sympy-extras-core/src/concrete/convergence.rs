@@ -954,7 +954,8 @@ fn improper_integral_native(term: &Basic, n: &Basic, lower: &Basic) -> PolyResul
         }
     }
     if antiderivative.is_none() {
-        antiderivative = within(|| crate::integrals::heurisch::heurisch_antiderivative(&f, &x, &[], 0, 2))?.flatten();
+        antiderivative =
+            within(|| crate::integrals::heurisch::heurisch_antiderivative(&f, &x, &[], 0, 2, false))?.flatten();
     }
     let Some(big_f) = antiderivative else {
         return Ok(None);
