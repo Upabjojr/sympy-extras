@@ -114,10 +114,11 @@ KNOWN: Final[list[tuple[ModuleType, dict[str, Replacement]]]] = [
     (risch_tests, {'integrate_exponential_of_radical': _exponential, 'risch_integrate_separate': _risch}),
     (integrals_tests, {'_entire_in': _entire, '_pole_of_an_entire_quotient': _pole, 'definite_integral': _definite}),
 ]
-#: (``test_heurisch_after_a_proved_verdict`` imports the Python functions itself: below)
+#: (``test_heurisch_after_a_proved_verdict`` imports the Python functions itself, and ``test_noise_is_seen`` is about
+#: the rounding noise of mpmath's ``erf``: both below)
 CASES: Final[list[tuple[ModuleType, dict[str, Replacement], str]]] = [
     (module, functions, name) for module, functions in KNOWN for name in sorted(dir(module))
-    if name.startswith('test_') and name != 'test_heurisch_after_a_proved_verdict']
+    if name.startswith('test_') and name not in ('test_heurisch_after_a_proved_verdict', 'test_noise_is_seen')]
 
 
 @pytest.mark.parametrize('case', range(len(CASES)),
@@ -128,6 +129,16 @@ def test_known(case: int, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(module, key, function)
     test: Callable[[], None] = vars(module)[name]
     test()
+
+
+def test_values_without_noise() -> None:
+    # the erf of the Rust keeps the small imaginary part of erf(z) - 1, which is noise in mpmath's: its values
+    # agree at the two precisions, and do not contradict the limit 0 (test_known, error functions at infinity)
+    e = x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1)
+    assert not _noise(e, x, oo, '-')
+    assert _call('series', 'contradicted', e, Integer(0), x, oo, Symbol('-')) == false
+    assert not _noise(x*exp(-x), x, oo, '-')
+    assert not _noise(erf(1/x), x, Integer(0), '+')
 
 
 def test_heurisch_after_a_proved_verdict() -> None:
@@ -158,6 +169,15 @@ def _text(f: Callable[[], object]) -> str:
     except Exception as error:
         return type(error).__name__
     return re.sub(r'\b_?([a-zA-Z]+(?:_[a-z]+)*)_?\d+\b', r'\1', str(found))
+
+
+@pytest.mark.parametrize('z', [x, Symbol('x', real=True), Symbol('x', positive=True)], ids=['plain', 'real', 'positive'])
+def test_error_functions_on_a_ray(z: Symbol) -> None:
+    # (0 by the modulus where the sign of the exponent is not known, or refused alike)
+    k = erf(sqrt(2)*z*exp(I*pi/8)) - 1
+    for factor in (exp(z), exp(z**2), z*exp(z**2), z, exp(z)/z):
+        e = factor*k
+        assert _text(lambda: _limit(e, z, oo)) == _text(lambda: limit(e, z, oo)), e
 
 
 def _agree(rust: Callable[[], object], python: Callable[[], object]) -> str:

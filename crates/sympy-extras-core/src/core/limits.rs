@@ -7558,8 +7558,10 @@ fn vanishing_modulus(e: &Basic, x: &Basic) -> PolyResult<bool> {
     if yes(e, Predicate::extended_real) {
         return Ok(false);
     }
-    let modulus: R = crate::functions::elementary::complexes::abs_(e);
-    Ok(soft(modulus.and_then(|m| limitinf(&m, x)))?.is_some_and(|end| is_number(&end, 0)))
+    // (the node, as the class `Abs` of the Python: `abs_` expands the modulus of erf(c*x) - 1 to the square root of a sum
+    // of products, whose terms have no sign for the algorithm)
+    let modulus: Basic = Basic::new(Head::Function(Function::Abs), vec![e.clone()]);
+    Ok(soft(limitinf(&modulus, x))?.is_some_and(|end| is_number(&end, 0)))
 }
 
 /// The limit of `e` as `z` goes to `z0` from `dir` by Gruntz's algorithm
@@ -7716,6 +7718,30 @@ mod tests {
             ]),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn error_functions_on_a_ray() {
+        // (the sign of the exponent is not known, the modulus tends to 0; `abs_` expanded that modulus. The Python
+        // refuses the first for an x not known to be positive)
+        assert_eq!(
+            differences(&[
+                (
+                    "exp(x)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1)",
+                    "oo",
+                    "-",
+                    "NotImplemented the sign of -2*(-1)**(1/4)/_p is not known"
+                ),
+                ("exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1)", "oo", "-", "0"),
+                ("x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1)", "oo", "-", "0"),
+            ]),
+            Vec::<String>::new()
+        );
+        let p: Basic = Dummy::new("p", &[(Predicate::positive, true)]).0;
+        let e: Basic = parse("exp(x)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1)", true)
+            .unwrap()
+            .xreplace(&[(parse("x", true).unwrap(), p.clone())].into_iter().collect());
+        assert_eq!(limit(&e, &p, &oo(), "-").unwrap(), Basic::zero());
     }
 
     #[test]
