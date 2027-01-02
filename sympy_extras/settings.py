@@ -74,6 +74,15 @@ assume_gamma_catalan : bool
     says nothing about them (whether ``EulerGamma`` is irrational is
     open), so the integrands with them whose answer depends on it raise
     ``NotImplementedError``.
+complex_special_values : bool
+    Whether the isolated values of the parameters at which a closed form
+    is undefined (:mod:`sympy_extras._special_values`) include complex
+    points, for the parameters not known to be real: the exact roots of
+    the linear and quadratic factors of what makes the closed form
+    undefined (``a = I`` and ``a = -I`` of ``log(a**2 + 1)``, ``(1 + I)/2``)
+    and the singular points ``+-I`` of ``atan`` and ``acot``. On by
+    default; off, only real points get cases (``docs/conventions.md``,
+    "Complex isolated values of the parameters").
 """
 from __future__ import annotations
 
@@ -108,6 +117,7 @@ class Settings:
         self.groebner_algorithm: str = 'f4'
         self.assume_schanuel: bool = True
         self.assume_gamma_catalan: bool = False
+        self.complex_special_values: bool = True
 
     def __repr__(self) -> str:
         return "Settings(numerical_checks=%r, precision=%r, timeout=%r)" % (
@@ -125,7 +135,8 @@ def configure(numerical_checks: Optional[bool] = None, precision: Optional[int] 
               groebner_algorithm: Optional[str] = None,
               time_scale: Optional[float] = None,
               assume_schanuel: Optional[bool] = None,
-              assume_gamma_catalan: Optional[bool] = None) -> Iterator[Settings]:
+              assume_gamma_catalan: Optional[bool] = None,
+              complex_special_values: Optional[bool] = None) -> Iterator[Settings]:
     """Temporarily change the settings (``no_timeout=True`` removes the
     time limit, since ``timeout=None`` means "leave unchanged" here)."""
     # validated before anything changes: a failing configure changed the
@@ -139,6 +150,9 @@ def configure(numerical_checks: Optional[bool] = None, precision: Optional[int] 
     previous_algorithm = settings.groebner_algorithm
     previous_scale = settings.time_scale
     previous_schanuel = (settings.assume_schanuel, settings.assume_gamma_catalan)
+    previous_complex = settings.complex_special_values
+    if complex_special_values is not None:
+        settings.complex_special_values = complex_special_values
     if assume_schanuel is not None:
         settings.assume_schanuel = assume_schanuel
     if assume_gamma_catalan is not None:
@@ -167,3 +181,4 @@ def configure(numerical_checks: Optional[bool] = None, precision: Optional[int] 
         settings.groebner_algorithm = previous_algorithm
         settings.time_scale = previous_scale
         settings.assume_schanuel, settings.assume_gamma_catalan = previous_schanuel
+        settings.complex_special_values = previous_complex

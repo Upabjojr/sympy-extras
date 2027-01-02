@@ -2496,7 +2496,7 @@ def _data_cases(found: list[Eq], solutions: Sequence[Eq], ode: Equation, equatio
     member vanishes at the point of a condition (the branch point: ``c =
     0`` for ``sqrt(c**2 + x**2)``) or where a member is undefined get cases
     of their own, first, with the problem solved again there."""
-    from sympy_extras._special_values import point_condition, special_points
+    from sympy_extras._special_values import complex_point, point_condition, special_points
     x = _variable(y)
     groups: list[list[tuple[Expr, Boolean]]] = []
     plain: list[Eq] = []
@@ -2532,6 +2532,8 @@ def _data_cases(found: list[Eq], solutions: Sequence[Eq], ode: Equation, equatio
     if not groups:
         return found
     points: list[dict[Symbol, Expr]] = []
+    # (the complex points of settings.complex_special_values, which get no case where the problem is not solved)
+    complex_points: list[dict[Symbol, Expr]] = []
     members = [e for group in groups for e, _ in group if e != nan]
     for member in members:
         for node in _radicals(member, x):
@@ -2559,14 +2561,21 @@ def _data_cases(found: list[Eq], solutions: Sequence[Eq], ode: Equation, equatio
                 continue
             if undefined_at(member, dict(point)):
                 points.append(dict(point))
+                if complex_point(point):
+                    complex_points.append(dict(point))
     front: list[list[tuple[Expr, Boolean]]] = [[] for _ in groups]
     extra: list[list[tuple[Expr, Boolean]]] = []
     for point in points:
         rule: dict[Basic, Basic] = {k: v for k, v in point.items()}
-        at_point = _apply(solutions, ode, y, [c.replaced(rule) for c in conditions], timeout, cases)
-        values = [_expr(s.rhs) for s in at_point if s.lhs == y and isinstance(s.rhs, Expr)]
-        if len(values) != len(at_point):
-            raise NotImplementedError("the conditions at %s give implicit solutions %s" % (point, at_point))
+        try:
+            at_point = _apply(solutions, ode, y, [c.replaced(rule) for c in conditions], timeout, cases)
+            values = [_expr(s.rhs) for s in at_point if s.lhs == y and isinstance(s.rhs, Expr)]
+            if len(values) != len(at_point):
+                raise NotImplementedError("the conditions at %s give implicit solutions %s" % (point, at_point))
+        except NotImplementedError:
+            if point in complex_points:
+                continue
+            raise
         where = point_condition(point)
         for j in range(max(len(values), len(groups))):
             value = values[j] if j < len(values) else nan

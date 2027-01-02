@@ -1247,7 +1247,9 @@ def _with_parameter_cases(M: ExprMatrix, result: ExprMatrix, others: Sequence[Ex
                         # (no case: the generic entry is the value there)
                         return None
                 return value
-            entries.append(with_special_values(e, parameters, None, entry, degenerate=None if continuous else degenerate))
+            # (the pseudoinverse takes the symbols to be real: no complex points for it)
+            entries.append(with_special_values(e, parameters, None, entry, degenerate=None if continuous else degenerate,
+                                               complex_points=None if continuous else False))
     return ExprMatrix(result.rows, result.cols, entries)
 
 

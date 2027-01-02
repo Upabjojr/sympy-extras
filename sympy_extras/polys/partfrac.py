@@ -1364,7 +1364,7 @@ def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False, extensi
     (the other symbols) in general position, as SymPy's and Mathematica's:
     ``apart(1/((x - a)*(x - 1)), x)`` divides by ``a - 1``, and
     ``apart(1/(x**2 + a), x, full=True)`` by ``a``, where two roots of
-    the denominator meet. With ``cases=True`` the isolated real values of
+    the denominator meet. With ``cases=True`` the isolated values of
     the parameters where the generic form is undefined, or where the
     denominator of a ``RootSum`` loses its degree (the leading
     coefficient of the denominator vanishes), get cases of their own
@@ -1379,10 +1379,12 @@ def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False, extensi
     Piecewise((x**(-2), Eq(a, 0)), (-RootSum(_a**2 + a, Lambda(_a, _a/(-_a + x)))/(2*a), True))
 
     The values are those of
-    :func:`~sympy_extras._special_values.with_special_values`: real
-    (those of complex parameters, ``a = I`` for ``1/((x - I*a)*(x +
-    1))``, are not listed), within its budget (docs/conventions.md,
-    "Cases of apart"). With radicals of one parameter (``full=True``) the
+    :func:`~sympy_extras._special_values.with_special_values`: real,
+    and for a parameter not known to be real the exact complex roots of
+    linear and quadratic factors (``a = -I`` and ``a = I`` for ``1/((x -
+    I*a)*(x + 1))``; docs/conventions.md, "Complex isolated values of the
+    parameters"), within its budget (docs/conventions.md, "Cases of
+    apart"). With radicals of one parameter (``full=True``) the
     real values where a denominator vanishes are found through the norm
     over the radicals, so that those where the principal root is not
     real count too (``sqrt(a) = I`` at ``a = -1``); with radicals of a

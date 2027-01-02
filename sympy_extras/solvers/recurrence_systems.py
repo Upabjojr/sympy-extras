@@ -142,7 +142,7 @@ from typing import Final, Optional, Sequence, Union
 
 from sympy_extras._numeric import proved_zero
 from sympy_extras._timeout import attempt
-from sympy_extras._special_values import Point, point_condition, special_points, undefined_at
+from sympy_extras._special_values import Point, complex_point, point_condition, special_points, undefined_at
 from sympy_extras.concrete.expr_with_limits import Product, Sum
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
@@ -863,8 +863,13 @@ def _solve_system(problems: list[Expr], functions: Sequence[AppliedUndef], n: Sy
         for point in special_points(power(c, -1), parameters):
             if point not in points:
                 points.append(point)
+    # (the complex points of settings.complex_special_values: after the real ones, within the limit, and one whose
+    # system is not solved is left out rather than losing the solution)
+    complex_points = [point for point in points if complex_point(point)]
+    points = [point for point in points if point not in complex_points]
     if len(points) > _MAX_STRUCTURAL_POINTS:
         return None
+    points += complex_points[:_MAX_STRUCTURAL_POINTS - len(points)]
     cases: dict[AppliedUndef, list[tuple[Expr, Boolean]]] = {f: [] for f in functions}
     for point in points:
         if any(undefined_at(p, point) for p in problems) or any(undefined_at(v, point) for v in values.values()):
@@ -873,6 +878,8 @@ def _solve_system(problems: list[Expr], functions: Sequence[AppliedUndef], n: Sy
         at_point = _solve_system([to_expr(p.xreplace(rule)) for p in problems], functions, n,
                                  {key: to_expr(v.xreplace(rule)) for key, v in values.items()})
         if at_point is None:
+            if point in complex_points:
+                continue
             return None
         condition = point_condition(point)
         for f in functions:

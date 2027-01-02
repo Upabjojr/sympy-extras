@@ -465,7 +465,8 @@ def _factor_points(parts: Sequence[Expr], parameters: list[Symbol], algebraic: b
             if not symbols or g in seen:
                 continue
             seen.add(g)
-            found = special_points(Integer(1)/g, symbols)
+            # (real points only, the parameters being real here, whatever settings.complex_special_values)
+            found = special_points(Integer(1)/g, symbols, complex_points=False)
             kept = [point for point in found
                     if (algebraic and len(point) == 1 and all(_root_value(v) for v in point.values()))
                     or not any(algebraic_value(v) for v in point.values())]
@@ -529,7 +530,7 @@ def _cases(operation: _Operation[R], matrices: Sequence[ExprMatrix], excluded: f
     parts = list(parts) + [part for e in expressions for part in _expression_parts(e)]
     points, unresolved = _factor_points(parts, parameters, operation.algebraic)
     for e in expressions:
-        for point in special_points(e, parameters):
+        for point in special_points(e, parameters, complex_points=False):
             if point not in points:
                 points.append(point)
     # the parameters are real: no case at a value which is not (a = I)

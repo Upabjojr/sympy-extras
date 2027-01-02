@@ -39,9 +39,26 @@ The mechanism is independent of the problem (:func:`with_special_values`):
    state (``sin(pi*a)`` in ``pi*a/sin(pi*a)`` for ``-1 < a < 1``: ``a =
    0``). An infinity times factors with parameters (``oo*a``) gives
    their zeros (``0*oo``).
-   Only real values are listed (the conditions of the package are
-   written for real parameters), and only those the assumptions and the
-   flags of the symbols allow. A caller may add candidates where the
+   Real values are listed (the conditions of the package are written for
+   real parameters), and only those the assumptions and the flags of the
+   symbols allow. With ``settings.complex_special_values`` (the
+   ``complex_points`` argument), the parameters not known to be real, by
+   their flags or by the assumptions, get complex values too, in a limited
+   form (decision of 2027-01-01, ``docs/conventions.md``, "Complex
+   isolated values of the parameters"): the exact non-real numbers which
+   are roots of the linear and quadratic factors in one parameter (``a =
+   I`` and ``a = -I`` of ``a**2 + 1``, ``a = (1 + I)/2``, ``a = -I`` of
+   ``a + I``) and the singular points of ``atan`` and ``acot``, where
+   their argument is ``I`` or ``-I`` (``atan(a) - log(a**2 + 1)/(2*a)``,
+   the integral of ``atan(a*x)`` over ``(0, 1)``, is ``zoo`` at ``a =
+   I``, where the integral is ``I*log(2)``); not the complex roots of
+   factors of degree three or more, the complex zeros of transcendental
+   factors, nor the complex hyperplanes ``a = I*b`` of ``a**2 + b**2``. A
+   complex point gets a case only where the branch taken there is
+   undefined (not where the value falls to the fallback of the caller),
+   after the real points, within the same budget and the same number of
+   points.
+   A caller may add candidates where the
    formula is defined but degenerate (``degenerate``): the zeros of the
    Wronskian of the fundamental system in a general solution of an ODE,
    ``C1*exp(a*x) + C2*exp(b*x)`` at ``a = b``
@@ -140,9 +157,9 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import DefinedFunction, count_ops, expand
-from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or, and_, or_, to_boolean, true
+from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or, and_, false, or_, to_boolean, true
 from sympy_extras.core.mul import Mul
-from sympy_extras.core.numbers import Integer, NegativeInfinity, Rational, nan, oo, zoo
+from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, nan, oo, zoo
 from sympy_extras.core.power import Pow
 from sympy_extras.core.evalf import to_float
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne
@@ -152,6 +169,7 @@ from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.functions.elementary.hyperbolic import Acoth, Atanh
 from sympy_extras.functions.elementary.miscellaneous import Max, Min
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+from sympy_extras.functions.elementary.trigonometric import Acot, Atan
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.error_functions import ChiNode, CiNode, EiNode, Expint, LiNode
 from sympy_extras.functions.special.gamma_functions import Gamma, LowerGamma
@@ -166,7 +184,8 @@ from sympy_extras.sets.sets import EmptySetClass, FiniteSet, Reals, Set, Union
 from sympy_extras.settings import settings
 
 __all__ = ['Point', 'Compute', 'special_points', 'with_special_values', 'with_kernel_values', 'point_condition', 'condition_point',
-           'point_assumptions', 'undefined_at', 'equality_points', 'defined_problem', 'CasesIncomplete']
+           'point_assumptions', 'undefined_at', 'equality_points', 'defined_problem', 'CasesIncomplete',
+           'complex_point']
 
 #: the values of some parameters, ``{a: b, b: 0}``
 Point = dict[Symbol, Expr]
@@ -343,7 +362,20 @@ def _reduced_at(e: Expr, p: Symbol, v: Expr) -> Expr:
 
 def _replaced_boolean(b: Boolean, point: Point) -> Boolean:
     rule: dict[Basic, Basic] = {p: v for p, v in point.items()}
-    return _boolean(b._xreplace_evaluated(rule))
+    at = _boolean(b._xreplace_evaluated(rule))
+    if not isinstance(at, (BooleanTrue, BooleanFalse)) and any(v.has(I) for v in point.values()):
+        # the equations between numbers at a complex point decided expanded: the powers of complex sums stay
+        # unexpanded (the case Eq(2*a**2 - 2*a, -1) of the sum of (2*a**2 - 2*a + 2)**k was undecided at a = 1/2 +
+        # I/2, 2*(1/2 + I/2)**2 - 1 - I, and the point got a second case of the same value)
+        decided: dict[Basic, Basic] = {}
+        for atom in at.atoms(Eq, Ne):
+            if isinstance(atom, (Eq, Ne)) and not atom.free_symbols:
+                difference = expand(atom.lhs - atom.rhs)
+                if difference.is_zero is not None:
+                    decided[atom] = true if difference.is_zero == isinstance(atom, Eq) else false
+        if decided:
+            at = _boolean(at._xreplace_evaluated(decided))
+    return at
 
 
 def _symbols(e: Basic) -> set[Symbol]:
@@ -424,13 +456,16 @@ def _not_looked_into(node: Basic) -> bool:
 # the candidates
 
 def special_points(value: Expr, parameters: Sequence[Symbol], assumptions: Assumptions = None,
-                   seconds: Optional[float] = None) -> list[Point]:
+                   seconds: Optional[float] = None, complex_points: Optional[bool] = None) -> list[Point]:
     """The candidate special values of the ``parameters`` for ``value``:
     the points where a denominator, the argument of a logarithm or
     ``s - 1`` for ``zeta(s)`` vanishes, when they are described by
     equations in one parameter each (see the module documentation);
-    real values only, those the assumptions and the flags of the
-    symbols refute left out. With ``seconds``, the candidates found
+    real values, those the assumptions and the flags of the symbols
+    refute left out, and with ``complex_points``
+    (``settings.complex_special_values`` for ``None``) the complex roots of
+    the linear and quadratic factors for the parameters not known to be
+    real, after the real points. With ``seconds``, the candidates found
     within that many seconds (those not reached are left out).
 
     >>> from sympy_extras.core import symbols
@@ -442,9 +477,13 @@ def special_points(value: Expr, parameters: Sequence[Symbol], assumptions: Assum
     >>> special_points(1/(a**2 - b**2), [a, b])
     [{a: -b}, {a: b}]
     >>> special_points(1/(a**2 + 1), [a]), special_points(1/sin(a), [a])
-    ([], [])
+    ([{a: -I}, {a: I}], [])
+    >>> special_points(1/(a**2 + 1), [a], complex_points=False)
+    []
     """
-    return _special_points(value, parameters, assumptions, _Deadline(seconds))
+    deadline = _Deadline(seconds)
+    complex_ = _complex_parameters(parameters, assumptions, complex_points, deadline)
+    return _special_points(value, parameters, assumptions, deadline, None, complex_)
 
 
 def points_of_inner_sums(value: Expr, parameters: Sequence[Symbol], seconds: Optional[float] = None) -> list[Point]:
@@ -509,31 +548,39 @@ def _inner_points(value: Expr, parameters: Sequence[Symbol], deadline: _Deadline
 
 
 def _special_points(value: Expr, parameters: Sequence[Symbol], assumptions: Assumptions,
-                    deadline: _Deadline, windows: Optional[Windows] = None) -> list[Point]:
-    return _points_of(_undefined_parts(value, set(parameters)), parameters, assumptions, deadline, windows)
+                    deadline: _Deadline, windows: Optional[Windows] = None,
+                    complex_: frozenset[Symbol] = frozenset()) -> list[Point]:
+    return _points_of(_undefined_parts(value, set(parameters), bool(complex_)), parameters, assumptions, deadline,
+                      windows, complex_)
 
 
 def _points_of(parts: Sequence[Expr], parameters: Sequence[Symbol], assumptions: Assumptions,
-               deadline: _Deadline, windows: Optional[Windows] = None) -> list[Point]:
+               deadline: _Deadline, windows: Optional[Windows] = None,
+               complex_: frozenset[Symbol] = frozenset()) -> list[Point]:
     """The zeros of the ``parts`` in the ``parameters`` which are points
-    (see :func:`_zeros`), those the assumptions refute left out."""
+    (see :func:`_zeros`), those the assumptions refute left out; the
+    complex points of the parameters ``complex_`` after the real ones."""
     wanted = set(parameters)
     found: list[Point] = []
     for part in parts:
         if deadline.up():
             break
-        for point in _zeros(part, wanted, deadline, windows):
+        for point in _zeros(part, wanted, deadline, windows, complex_):
             if point not in found and _point_assumptions(point, assumptions, deadline) is not None:
                 found.append(point)
+    if complex_:
+        return sorted(found, key=lambda point: (complex_point(point), str(sorted(point.items(), key=str))))
     return sorted(found, key=lambda point: str(sorted(point.items(), key=str)))
 
 
-def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
+def _undefined_parts(e: Expr, parameters: set[Symbol], complex_: bool = False) -> list[Expr]:
     """The expressions of ``e`` whose zeros may leave it undefined: the
     bases of powers with a negative or a symbolic exponent, the arguments
     of logarithms and of ``Ei``, ``Ci``, ``Chi``, ``expint`` (``li``: its
     argument less 1), ``s - 1`` for ``zeta(s)``, the factors of a product
-    with an infinity; the unevaluated integrals, sums and products are not
+    with an infinity; with ``complex_``, the argument of ``atan`` and
+    ``acot`` less ``I`` and plus ``I`` (their logarithmic singularities,
+    complex points); the unevaluated integrals, sums and products are not
     looked into."""
     parts: list[Expr] = []
     # (each different subexpression is walked once: the parts which a
@@ -590,6 +637,11 @@ def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
             add(_expr(node.args[0]) + 1)
         elif isinstance(node, LiNode):
             add(_expr(node.args[0]) - 1)
+        elif complex_ and isinstance(node, (Atan, Acot)):
+            # (the logarithmic singularities at I and -I: atan(a) - log(a**2 + 1)/(2*a), the integral of
+            # atan(a*x) over (0, 1), is zoo at a = I, where the integral is I*log(2))
+            add(_expr(node.args[0]) - I)
+            add(_expr(node.args[0]) + I)
         elif isinstance(node, Mul) and any(f in (oo, NegativeInfinity(), zoo) for f in node.args):
             # an infinity times factors with parameters: 0*oo at their zeros
             # (the bug: oo*a, the integral of a*exp(1/x) over (0, 1), was
@@ -676,8 +728,9 @@ def _same_point(first: Point, second: Point) -> bool:
     return True
 
 
-#: the key of the zeros of a part: the part, the parameters, the windows
-_ZerosKey = tuple[Expr, frozenset[Symbol], tuple[tuple[Symbol, tuple[float, float]], ...]]
+#: the key of the zeros of a part: the part, the parameters, the windows,
+#: the parameters which get complex points
+_ZerosKey = tuple[Expr, frozenset[Symbol], tuple[tuple[Symbol, tuple[float, float]], ...], frozenset[Symbol]]
 
 #: the zeros found inside :func:`shared_zeros`, ``None`` outside
 _shared_zeros: list[Optional[dict[_ZerosKey, list[Point]]]] = [None]
@@ -710,22 +763,23 @@ def shared_zeros() -> Iterator[None]:
 
 
 def _zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline,
-           windows: Optional[Windows] = None) -> list[Point]:
+           windows: Optional[Windows] = None, complex_: frozenset[Symbol] = frozenset()) -> list[Point]:
     """The zeros of ``part`` in the parameters which are points of the
     form of the module documentation, factor by factor; a factor with
     another symbol (the variable of integration) gives none. A part
     which is a parameter, or is linear in the parameters, is not
     factored (the factorisation of every candidate made the cases cost
-    more than the integrals of the census). Inside :func:`shared_zeros`
-    the zeros of a part are computed once."""
+    more than the integrals of the census). The parameters ``complex_``
+    get the complex roots of the linear and quadratic factors as well.
+    Inside :func:`shared_zeros` the zeros of a part are computed once."""
     memo = _shared_zeros[0]
     if memo is None:
-        return _part_zeros(part, parameters, deadline, windows)
+        return _part_zeros(part, parameters, deadline, windows, complex_)
     key: _ZerosKey = (part, frozenset(parameters),
-                      tuple(sorted(windows.items(), key=lambda item: item[0].name)) if windows else ())
+                      tuple(sorted(windows.items(), key=lambda item: item[0].name)) if windows else (), complex_)
     found = memo.get(key)
     if found is None:
-        found = _part_zeros(part, parameters, deadline, windows)
+        found = _part_zeros(part, parameters, deadline, windows, complex_)
         if deadline.up():
             return found
         memo[key] = found
@@ -733,7 +787,7 @@ def _zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline,
 
 
 def _part_zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline,
-                windows: Optional[Windows] = None) -> list[Point]:
+                windows: Optional[Windows] = None, complex_: frozenset[Symbol] = frozenset()) -> list[Point]:
     symbols = _symbols(part)
     if not symbols & parameters:
         return []
@@ -762,29 +816,52 @@ def _part_zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline,
         if isinstance(g, Abs):
             # |u| vanishes where u does, whose factors are looked into (the period 2*pi/Abs(a*b) of
             # sin(a*b*x) had no case at a = 0 nor at b = 0)
-            for point in _part_zeros(_expr(g.args[0]), parameters, deadline, windows):
+            for point in _part_zeros(_expr(g.args[0]), parameters, deadline, windows, complex_):
                 if point not in points:
                     points.append(point)
             continue
         # the base of a root is not factored by factor (the bug: the Wronskian sqrt(b**2 - 4*k**2) of the
         # general solution of y'' + b*y' + k**2*y = exp(x/2) gave no case at b = 2*k, b = -2*k)
-        zeros = _part_zeros(g, parameters, deadline, windows) if fractional \
-            else _factor_zeros(g, g_symbols, deadline, windows)
-        for point in zeros:
-            if _real_for_real_parameters(list(point.values())[0]) and point not in points:
+        zeros = _part_zeros(g, parameters, deadline, windows, complex_) if fractional \
+            else _factor_zeros(g, g_symbols, deadline, windows, complex_)
+        for found in zeros:
+            point = _tidied(found)
+            if (_real_for_real_parameters(list(point.values())[0]) or _complex_allowed(point, complex_)) \
+                    and point not in points:
                 points.append(point)
     return points
 
 
+def _tidied(point: Point) -> Point:
+    """``point`` with its values which have ``I`` cancelled, so that the
+    filters of the real and the complex points read them simplified: ``a =
+    (1 - I)*(b + I*b)/2``, the solution of ``a - b + I*(a - b) = 0``, is
+    ``a = b``, a real point which was left out; ``(1 - I)*(1 + I)/2`` is
+    ``1``. A value whose cancellation is not done in time is kept as
+    found."""
+    if not any(v.has(I) for v in point.values()):
+        return point
+
+    def tidy(v: Expr) -> Expr:
+        if not v.has(I):
+            return v
+        done = attempt(lambda: cancel(v), _CANDIDATE_SECONDS, native=True)
+        return v if done is None else done
+
+    return {p: tidy(v) for p, v in point.items()}
+
+
 def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
-                  windows: Optional[Windows] = None) -> list[Point]:
+                  windows: Optional[Windows] = None, complex_: frozenset[Symbol] = frozenset()) -> list[Point]:
     """The zeros of an irreducible factor: ``p = v`` for the first
     parameter ``p`` in which it is linear (with a numerical coefficient
     first, then with any), the real roots of a polynomial in one
     parameter, or the finite real solution set in the first parameter
     which has one; of an infinite solution set (``sin(pi*a)``), the
     solutions inside the bounded window of the parameter, when there is
-    one (:func:`_windows`)."""
+    one (:func:`_windows`). For a parameter of ``complex_`` the complex
+    roots of a polynomial of degree two in it alone as well (``a = I`` and
+    ``a = -I`` of ``a**2 + 1``)."""
     if g.is_polynomial(*symbols) is True:
         polynomials: list[tuple[Symbol, dict[int, Expr]]] = []
         for p in symbols:
@@ -798,7 +875,7 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
                     solved: Point = {p: _expr(-coefficients.get(0, Integer(0)) / coefficients[1])}
                     if constant:
                         return [solved]
-                    return [solved] + _vanishing_coefficient_points(coefficients, symbols, deadline)
+                    return [solved] + _vanishing_coefficient_points(coefficients, symbols, deadline, complex_)
         if len(symbols) != 1:
             if _definite_form(g, symbols):
                 return [{p: Integer(0) for p in symbols}]
@@ -823,6 +900,8 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
             # time, or not asked for), each irreducible factor by itself (the bug: those of (a - 2)*(a**3 -
             # 3*a + 1) were the point a = 2 alone, its casus irreducibilis factor gave none)
             listed = _real_roots_by_factors(g, p, deadline)
+        if p in complex_ and degree == 2:
+            listed.extend({p: r} for r in _complex_roots(g, p) if {p: r} not in listed)
         return listed
     for p in symbols:
         seconds = deadline.left(_CANDIDATE_SECONDS)
@@ -876,7 +955,9 @@ def _split_quadratic(polynomials: Sequence[tuple[Symbol, dict[int, Expr]]], dead
     over a real quadratic field (the bug: the double characteristic root
     of ``3*y'' + b*y' + k**2*y = x**3 - 3`` at ``b**2 = 12*k**2``, ``b =
     2*sqrt(3)*k`` and ``b = -2*sqrt(3)*k``, had no case). ``[]`` for
-    another polynomial."""
+    another polynomial (the complex hyperplanes ``a = I*b`` and ``a =
+    -I*b`` of ``a**2 + b**2`` are no isolated complex values: not listed
+    with ``complex_special_values`` either)."""
     for p, coefficients in polynomials:
         if max(coefficients, default=0) != 2 or _symbols(coefficients[2]):
             continue
@@ -909,7 +990,7 @@ def _split_quadratic(polynomials: Sequence[tuple[Symbol, dict[int, Expr]]], dead
 
 
 def _vanishing_coefficient_points(coefficients: dict[int, Expr], symbols: list[Symbol],
-                                  deadline: _Deadline) -> list[Point]:
+                                  deadline: _Deadline, complex_: frozenset[Symbol] = frozenset()) -> list[Point]:
     """The zeros of ``c1*p + c0`` (the ``coefficients``) which the solution
     ``p = -c0/c1`` misses: those where ``c1`` and ``c0`` both vanish, a
     point of ``c1 = 0`` completed by a zero of ``c0`` there (the
@@ -921,7 +1002,7 @@ def _vanishing_coefficient_points(coefficients: dict[int, Expr], symbols: list[S
     rest = coefficients.get(0, Integer(0))
     others = set(symbols)
     found: list[Point] = []
-    for point in _part_zeros(lead, others, deadline):
+    for point in _part_zeros(lead, others, deadline, complex_=complex_):
         if deadline.up():
             break
         remainder = expand(_replaced(rest, point))
@@ -930,13 +1011,18 @@ def _vanishing_coefficient_points(coefficients: dict[int, Expr], symbols: list[S
         else:
             free = others - _symbols_of_point(point)
             completed = []
-            for zero in _part_zeros(remainder, free, deadline):
+            for zero in _part_zeros(remainder, free, deadline, complex_=complex_):
                 merged: Point = {s: _expr(expand(_replaced(v, zero))) for s, v in point.items()}
                 merged.update(zero)
                 completed.append(merged)
         for merged in completed:
-            if merged not in found and all(_real_for_real_parameters(v) for v in merged.values()):
+            if merged not in found and (all(_real_for_real_parameters(v) for v in merged.values())
+                                        or _complex_allowed(merged, complex_)):
                 found.append(merged)
+    if complex_:
+        # (the real points first: the complex ones never take their places)
+        found = [point for point in found if not complex_point(point)] + [point for point in found
+                                                                            if complex_point(point)]
     return found[:_MAX_POINTS]
 
 
@@ -1150,10 +1236,109 @@ def _real_for_real_parameters(v: Expr) -> bool:
     return all(_replaced(part, replacement).is_extended_real is True for part in v.as_numer_denom())
 
 
+def _complex_allowed(point: Point, complex_: frozenset[Symbol]) -> bool:
+    """Whether ``point`` is a complex point which the parameters
+    ``complex_`` may take: each value which is not real for real values of
+    its symbols is that of a parameter of ``complex_``, and is an explicit
+    number (``I``, ``1/2 + I/2``: no ``CRootOf``, no infinity or ``nan``,
+    and no symbol: ``a = I*b`` is no isolated value, and the problems on
+    such hyperplanes, tried in the first measurements, were mostly
+    divergent and cost seconds each)."""
+    from sympy_extras.polys.complexrootof import ComplexRootOf
+    if not complex_:
+        return False
+    for p, v in point.items():
+        if _real_for_real_parameters(v):
+            continue
+        if p not in complex_ or v.free_symbols or v.has(ComplexRootOf, nan, zoo, oo, NegativeInfinity()) \
+                or not _plain_radicals(v):
+            return False
+    return True
+
+
+def _plain_radicals(v: Expr) -> bool:
+    """Whether the roots in the number ``v`` are square roots of real
+    numbers without roots of their own (``1 + sqrt(2)*I`` is such, not
+    ``2**(1/4)*sqrt(1/2 - sqrt(2)/4) + ...``, a root of ``(1 + I)*a**2 +
+    2``: the complex points are kept to the simplest)."""
+    for node in preorder_traversal(v):
+        if isinstance(node, Pow) and not isinstance(node.exp, Integer):
+            if node.exp not in (Rational(1, 2), Rational(-1, 2)) or node.base.has(I) \
+                    or node.base.is_extended_real is not True \
+                    or any(isinstance(inner, Pow) and not isinstance(inner.exp, Integer)
+                           for inner in preorder_traversal(node.base)):
+                return False
+    return True
+
+
+def complex_point(point: Point) -> bool:
+    """Whether a value of ``point`` is not known to be real for real
+    values of its symbols (``a = I``, ``a = I*b``): a complex point, which
+    only the parameters not known to be real get, with
+    ``settings.complex_special_values``. The callers which take a number
+    of points put these after the real ones.
+
+    >>> from sympy_extras.core import I, Integer, symbols
+    >>> from sympy_extras._special_values import complex_point
+    >>> a, b = symbols('a b')
+    >>> complex_point({a: I}), complex_point({a: (1 + I)/2}), complex_point({a: Integer(2), b: a + 1})
+    (True, True, False)
+    """
+    return not all(_real_for_real_parameters(v) for v in point.values())
+
+
+def _complex_roots(g: Expr, p: Symbol) -> list[Expr]:
+    """The roots of the polynomial ``g`` in ``p`` with constant
+    coefficients (of degree two) which are not real, explicit: by the
+    native roots, for coefficients the native domains do not take
+    (``pi``) by the formulas over ``EX``."""
+    try:
+        found: list[Expr] = [r for r in roots(g, p) if isinstance(r, Expr)]
+    except BasePolynomialError:
+        from sympy_extras.polys.polyroots import ex_roots
+        try:
+            found = ex_roots(g, p)
+        except NotImplementedError:
+            return []
+    return [r for r in found if r.is_extended_real is False and not r.free_symbols]
+
+
+def _complex_parameters(parameters: Sequence[Symbol], assumptions: Assumptions,
+                        enabled: Optional[bool], deadline: _Deadline) -> frozenset[Symbol]:
+    """The ``parameters`` which get complex special points: none unless
+    ``enabled`` (``settings.complex_special_values`` for ``None``), else
+    those not known to be real, by the flags of the symbol (``real``,
+    ``positive``, ``integer`` ...) or by the assumptions (``a > 0``,
+    ``element(a, Reals)``: the question is asked within the budget, at
+    most ``_CANDIDATE_SECONDS``, and a parameter whose answer does not
+    come in time gets no complex point)."""
+    if not (settings.complex_special_values if enabled is None else enabled):
+        return frozenset()
+    items = _assumption_items(assumptions)
+    found: set[Symbol] = set()
+    for p in parameters:
+        if p.is_extended_real is True:
+            continue
+        if any(p in item.free_symbols for item in items):
+            from sympy_extras.assumptions.ask import ask
+            from sympy_extras.core.ask import Q
+            parameter = p
+            seconds = deadline.left(_CANDIDATE_SECONDS)
+            if seconds is not None and seconds <= 0:
+                continue
+            answer = attempt(lambda: (ask(Q.real(parameter), items),), seconds, native=True)
+            if answer is None or answer[0] is True:
+                continue
+        found.add(p)
+    return frozenset(found)
+
+
 def _point_size(point: Point) -> tuple[int, float]:
     """The operations of the values of a point and their largest
-    magnitude: the simpler points are tried first (``a = 0`` before ``a =
-    -1``, the budget of the cases running out after one or two)."""
+    magnitude (their modulus, for complex values): the simpler points are
+    tried first (``a = 0`` before ``a = -1``, the budget of the cases
+    running out after one or two)."""
+    from sympy_extras.core.evalf import numeric_value
     operations = sum(_operations(v) for v in point.values())
     magnitude = 0.0
     for v in point.values():
@@ -1162,7 +1347,9 @@ def _point_size(point: Point) -> tuple[int, float]:
         try:
             magnitude = max(magnitude, abs(to_float(v)))
         except (TypeError, ValueError, OverflowError):
-            continue
+            z = numeric_value(v, 53)
+            if z is not None:
+                magnitude = max(magnitude, float(abs(complex(z))))
     return (operations, magnitude)
 
 
@@ -1700,7 +1887,8 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
                         degenerate: Optional[Callable[[Expr], list[Expr]]] = None,
                         condition_points: bool = False,
                         settled: Sequence[Boolean] = (), max_points: int = _MAX_POINTS,
-                        algebraic_points: bool = False, complete: bool = False) -> Expr:
+                        algebraic_points: bool = False, complete: bool = False,
+                        complex_points: Optional[bool] = None) -> Expr:
     """``value`` with a case for each isolated value of the ``parameters``
     at which the branch it takes there is undefined (see the module
     documentation), computed by ``compute(point, assumptions at the
@@ -1754,6 +1942,25 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     plain substitution leaves the polynomials which vanish there
     unsimplified).
 
+    With ``complex_points`` (``settings.complex_special_values`` for
+    ``None``, on by default) the parameters not known to be real, by
+    their flags or by the assumptions, get complex points too: the exact
+    non-real numbers which are roots of the linear and quadratic factors
+    in one parameter of the candidates (``a = I`` and ``a = -I`` of
+    ``log(a**2 + 1)``, ``a = (1 + I)/2`` of ``2*a**2 - 2*a + 1``) and the
+    singular points of ``atan`` and ``acot``, where their argument is
+    ``I`` or ``-I``; not the complex roots of factors of degree three or
+    more (no ``CRootOf`` cases), the complex zeros of transcendental
+    factors (``exp(a) - 1`` at ``a = 2*I*pi``), nor complex hyperplanes
+    (``a = I*b`` of ``a**2 + b**2``). A complex point is kept only where
+    the branch taken there is undefined (or degenerate), not where the
+    value is the unevaluated fallback or the condition is undecided
+    there. They are tried after the real points, within the same budget
+    and the same ``max_points``, and their cases come after those of the
+    real points with as many equations; ``complete`` is about the real
+    points only (the value is not made wrong at a complex point which is
+    not reached: without the setting it is never looked at).
+
     >>> from sympy_extras.core import symbols, Integer
     >>> from sympy_extras.functions import exp
     >>> from sympy_extras._special_values import with_special_values
@@ -1762,6 +1969,8 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     Piecewise((1, Eq(k, 0)), ((exp(k) - 1)/k, True))
     >>> with_special_values(exp(k)/k, [k], None, lambda point, assumptions: Integer(1), sympy_style=True)
     Piecewise((exp(k)/k, Ne(k, 0)), (1, True))
+    >>> with_special_values(1/(k**2 + 1), [k], None, lambda point, assumptions: Integer(0), complex_points=True)
+    Piecewise((0, Eq(k, I) | Eq(k, -I)), (1/(k**2 + 1), True))
     """
     if not parameters:
         return value
@@ -1772,6 +1981,7 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     if enclosing is not None:
         limit = _REMAINING_SHARE * enclosing if limit is None else min(limit, _REMAINING_SHARE * enclosing)
     deadline = _Deadline(limit)
+    complex_ = _complex_parameters(parameters, assumptions, complex_points, deadline)
     branches = _branches(value)
     points: list[Point] = []
     # the points where a branch is degenerate, with the index of the branch
@@ -1784,11 +1994,12 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
         # pi*a/sin(pi*a), the integral of x**a/(1 + x)**2 over (0, oo) for
         # -1 < a < 1, was nan at a = 0, where the integral is 1)
         windows = _windows([holds] + _assumption_items(assumptions), parameters)
-        for point in _special_points(e, parameters, assumptions, deadline, windows):
+        for point in _special_points(e, parameters, assumptions, deadline, windows, complex_):
             if point not in points:
                 points.append(point)
         if condition_points:
-            for point in _points_of(_condition_parts(holds, set(parameters)), parameters, assumptions, deadline):
+            for point in _points_of(_condition_parts(holds, set(parameters)), parameters, assumptions, deadline,
+                                    complex_=complex_):
                 if point not in points:
                     points.append(point)
             for point in _points_of(_boundary_parts(holds, set(parameters)), parameters, assumptions, deadline):
@@ -1804,7 +2015,7 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
         # is solved there) unless the nan of the branch shows at the point: a rational point of a cubic which
         # fixes all the parameters
         for g, kind in formula_degeneracies_in(e):
-            for point in _points_of([g], parameters, assumptions, deadline):
+            for point in _points_of([g], parameters, assumptions, deadline, complex_=complex_):
                 if kind == 'quartic' or not _fixes_all(e, point, parameters):
                     degenerate_at.append((point, index))
                 if point not in points:
@@ -1815,7 +2026,7 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
         branch = e
         callback = degenerate
         parts = attempt(lambda: callback(branch), seconds, native=True)
-        for point in _points_of(parts or [], parameters, assumptions, deadline):
+        for point in _points_of(parts or [], parameters, assumptions, deadline, complex_=complex_):
             degenerate_at.append((point, index))
             if point not in points:
                 points.append(point)
@@ -1823,6 +2034,10 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
         raise CasesIncomplete("the candidates of the special values were not all found in time")
     if not algebraic_points:
         points = [point for point in points if not any(algebraic_value(v) for v in point.values())]
+    # (the complex points after the real ones, which they never delay; complete is about the real points)
+    complex_at: list[Point] = [point for point in points if complex_point(point)] if complex_ else []
+    if complex_at:
+        points = [point for point in points if point not in complex_at] + complex_at
     # the points where the branch taken is undefined first, those left to
     # the fallback after them (the bug: x**(a - 1)*(exp(-x) - 1/(1 + x))
     # over (0, oo) had no case a = 0, where the formula of -2 < a < 1 is
@@ -1832,34 +2047,38 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     sorted_points: list[tuple[Point, Optional[list[Boolean]], str, int]] = []
     for index, point in enumerate(points):
         if deadline.up():
-            if complete:
+            if complete and point not in complex_at:
                 raise CasesIncomplete("the special values were not all decided in time")
             break
         at = _point_assumptions(point, assumptions, deadline)
         failing = None if at is None else _taken_undefined(branches, point)
         if failing is None and at is not None and (point, _taken_branch(branches, point)) in degenerate_at:
             failing = 'undefined'
-        if failing is not None:
+        if failing is not None and (failing == 'undefined' or point not in complex_at):
+            # (a complex point only where the branch taken is undefined: at a = I*v the integral of
+            # exp(-u*v)*sin(a*u) over (0, oo) was left to the fallback by its condition, and solved again there
+            # in vain, 20 s)
             sorted_points.append((point, at, failing, index))
-    sorted_points.sort(key=lambda item: (item[2] != 'undefined', _point_size(item[0])))
+    sorted_points.sort(key=lambda item: (item[0] in complex_at, item[2] != 'undefined', _point_size(item[0])))
     cases: list[tuple[Expr, Boolean, int]] = []
     places: list[int] = []
     listed = 0
     for place, (point, at, failing, index) in enumerate(sorted_points):
         if listed >= max_points or deadline.up():
-            if complete and deadline.up() and any(item[2] != 'fallback' for item in sorted_points[place:]):
+            if complete and deadline.up() and any(item[2] != 'fallback' and item[0] not in complex_at
+                                                  for item in sorted_points[place:]):
                 raise CasesIncomplete("the special values were not all decided in time")
             break
         if defined is not None and not defined(point):
             continue
         remaining = deadline.left()
         if remaining is not None and remaining <= 0:
-            if complete and any(item[2] != 'fallback' for item in sorted_points[place:]):
+            if complete and any(item[2] != 'fallback' and item[0] not in complex_at for item in sorted_points[place:]):
                 raise CasesIncomplete("the special values were not all decided in time")
             break
         at_point = point
         special = attempt(lambda: compute(at_point, at), remaining, native=True)
-        if special is None and complete and failing != 'fallback' and deadline.up():
+        if special is None and complete and failing != 'fallback' and deadline.up() and point not in complex_at:
             # (the problem at the point not solved in time, not proved to have no value)
             raise CasesIncomplete("the problem at a special value was not solved in time")
         if special is None or special.has(nan, zoo):
@@ -1960,8 +2179,10 @@ def with_kernel_values(value: Expr, problem: Sequence[Expr], parameters: Sequenc
             return defined([_replaced(e, point) for e in inside])
 
         others = [p for p in parameters if p in generic.free_symbols]
+        # (real points only: the complex values of a function of the parameters are left out of the limited
+        # form of the complex points)
         found = with_special_values(generic, [w] + others, assumptions, at_point, known, sympy_style=sympy_style,
-                                    budget=deadline.left(), keep_unevaluated=keep_unevaluated)
+                                    budget=deadline.left(), keep_unevaluated=keep_unevaluated, complex_points=False)
         if found != generic:
             value = _expr(found._xreplace_evaluated(back))
     return value

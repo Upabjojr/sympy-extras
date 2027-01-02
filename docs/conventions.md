@@ -16,6 +16,7 @@ function (see AGENTS.md).
 | [A coefficient of unknown sign in `solve_inequality`](#a-coefficient-of-unknown-sign-in-solve_inequality) | not divided out | state its sign |
 | [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
+| [Complex isolated values of the parameters](#complex-isolated-values-of-the-parameters) | cases for the parameters not known to be real at the exact roots of linear and quadratic factors (`a = I`, `(1 + I)/2`) and at `atan`, `acot` of `+-I`; no `CRootOf`, no transcendental zeros, no hyperplanes `a = I*b` | `configure(complex_special_values=False)`; a real parameter |
 | [A slope which may vanish, in a real transcendental equation](#transcendental-equations-over-the-reals) | a case of its own (`sin(a*x) = 0` is every `x` at `a = 0`) | state `Ne(a, 0)` |
 | [Real powers of a negative base](#transcendental-equations-over-the-reals) | at the integers only (`(-2)**x = 4` at `x = 2`) | state `a > 0` |
 | [Families of solutions over the integers](#transcendental-equations-over-the-reals) | joined into one with the smallest step; the natural numbers where the values are defined; excluded indices for the zeros of a denominator | none |
@@ -623,7 +624,9 @@ does not, the value gets a case of its own; it is not left out "by
 convention". This holds for integrals, sums, solutions of differential
 equations and recurrences, and symbolic functions of matrices. The values
 which are found, and those which are not, are described in
-`sympy_extras/_special_values.py`.
+`sympy_extras/_special_values.py`; the complex values of the parameters
+not known to be real in "Complex isolated values of the parameters"
+below.
 
 ```python
 >>> from sympy_extras.functions import cos, exp
@@ -682,6 +685,74 @@ The solutions of an equation are generic unless `cases=True` is given:
 Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Complexes), ConditionSet(x, Ne(a, 0), {b/a}))
 
 ```
+
+### Complex isolated values of the parameters
+
+A parameter which is not known to be real (a plain `Symbol`, with no flag
+such as `real=True` or `positive=True` and no assumption such as `a > 0`
+which makes it real) may take complex values, and a closed form may fail at
+a complex value where the problem is defined: the integral of `atan(a*x)`
+over `(0, 1)` is `atan(a) - log(a**2 + 1)/(2*a)`, which is `zoo` at `a = I`
+and at `a = -I`, where the integrand is `I*atanh(x)` (and `-I*atanh(x)`)
+and the integral `I*log(2)` (and `-I*log(2)`). These points get cases too,
+in a limited form (decision of 2027-01-01, task CX):
+
+- only the parameters not known to be real, by their flags or by the
+  assumptions: the answers for real, positive or integer parameters do not
+  change;
+- only exact numbers which are roots of the linear and quadratic factors in
+  one parameter of what makes the closed form undefined (`a = I` and `a =
+  -I` of `log(a**2 + 1)`, `a = (1 + I)/2` of `2*a**2 - 2*a + 1`, `a = -I` of
+  `a + I`), and the singular points of `atan` and `acot`, where their
+  argument is `I` or `-I`; their square roots are those of real numbers
+  (`1 + sqrt(2)*I`, not the nested radicals of the roots of `(1 + I)*a**2 +
+  2`). Not the complex roots of factors of degree three
+  or more (no `CRootOf` cases), the complex zeros of transcendental factors
+  (`exp(a) = 1` at `a = 2*I*pi*m`), the complex hyperplanes `a = I*b` and
+  `a = -I*b` of `a**2 + b**2`, nor the complex values of functions of the
+  parameters (`sin(a) = I`);
+- only where the branch taken at the point is undefined (or a general
+  solution degenerate), not where the value falls to the unevaluated
+  integral of the fallback there;
+- after the real points, within the same time (a tenth of the time limit)
+  and the same number of points: a point not reached keeps
+  the generic formula, as a real point does; a complex point where the
+  problem is not solved gets no case, and the real cases are kept;
+- not for the cases of the matrices with parameters (`parametric_cases`, the
+  pseudoinverse) nor for those of the division and the Gröbner bases with
+  parameters, whose parameters are real (their modules say so).
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.settings import configure
+>>> definite_integral(atan(a*x), (x, 0, 1))
+Piecewise((0, Eq(a, 0)), (-I*log(2), Eq(a, -I)), (I*log(2), Eq(a, I)), (atan(a) - log(a**2 + 1)/(2*a), True))
+>>> ar = Symbol('ar', real=True)
+>>> definite_integral(atan(ar*x), (x, 0, 1))
+Piecewise((0, Eq(ar, 0)), (atan(ar) - log(ar**2 + 1)/(2*ar), True))
+>>> with configure(complex_special_values=False):
+...     definite_integral(atan(a*x), (x, 0, 1))
+Piecewise((0, Eq(a, 0)), (atan(a) - log(a**2 + 1)/(2*a), True))
+
+```
+
+The setting `settings.complex_special_values` (or `configure(complex_special_values=...)`)
+turns them on or off; it is on by default, because it is cheap. Measured
+before the choice: on the 142 definite integrals of the benchmarks with a
+parameter not known to be real, one answer changed (the integral of
+`log(sqrt(x**2 + y**2))` over `(-10, -1)`, with the correct cases `y =
++-I` and `y = +-10*I`), the verdicts stayed the same and the time grew by
+4% (within the noise of the runs); of the 6048 tests of the integrals, the
+sums, the limits, the ODEs, the recurrences, the matrices and the
+polynomials, 472 reach the special values with such a parameter: 10 of them
+changed, each by a new correct point or case (updated), and these 472,
+each run off and on in a row, took 0.4% more time (the most, 10 seconds,
+for the two new cases `k = +-I` of `y'''' + (k - 3)*y''' + (3 - 3*k)*y'' +
+(3*k - 1)*y' - k*y = sin(x)`, resonant there). The other behaviour, the
+real points only, is the setting off, or a parameter declared real: most
+users write a plain symbol for a real number, and the cases at `+-I`
+lengthen their answers, which is why the points are limited to the
+simplest ones.
 
 ### Cases over the reals
 
@@ -7876,7 +7947,7 @@ full decomposition of `1/(x**2 + a)` by `a`, where two roots of the
 denominator meet. It stays so by default, because the integrators, the
 sums and the series decompose their rational functions with it and work
 term by term (as `limit`, whose cases are asked for with `cases=True`
-too). With `cases=True` the isolated real values of the parameters where
+too). With `cases=True` the isolated values of the parameters where
 the generic form is undefined get cases of their own before it, each the
 decomposition at the value (with the cases of the parameters left), as
 the special values of the integrals
@@ -7886,11 +7957,14 @@ of rational functions in the parameters, so its value there is that of the
 fraction. The exception is a `RootSum` whose polynomial loses its degree
 (the leading coefficient of the denominator vanishes): the sum over its
 roots is defined there and misses the roots gone to infinity, so those
-values get cases as well (`1/(a*x**2 + I)` at `a = 0`). The values of
-complex parameters where the form is undefined (`a = I` for
-`1/((x - I*a)*(x + 1))`) are not listed, as everywhere in the package;
+values get cases as well (`1/(a*x**2 + I)` at `a = 0`). The complex
+values of a parameter not known to be real where the form is undefined
+get cases when they are exact roots of linear and quadratic factors, as
+everywhere in the package (`a = -I` and `a = I` for `1/((x - I*a)*(x +
+1))`; "Complex isolated values of the parameters", off with
+`configure(complex_special_values=False)`); the others are not listed:
 an alternative would be conditions on the polynomials of the parameters
-(`Eq(a**2 + 1, 0)`), which the rest of the package does not read.
+(`Eq(a**3 + a + 1, 0)`), which the rest of the package does not read.
 
 ```python
 >>> from sympy_extras.core import I
@@ -8955,8 +9029,10 @@ that a delta at `t = 0` acts on them, and give the solution on `t > 0`
 (at `t = 0` too when the right-hand side has no mass there); the
 right-hand side is read on `t >= 0` only. The missing initial values are
 the constants `C1, C2, ...` in the order of the functions and their
-derivatives. The isolated real values of the parameters (of the equation
-and of the initial values) where the generic solution is undefined get a
+derivatives. The isolated values of the parameters (of the equation
+and of the initial values; the complex ones as in "Complex isolated values
+of the parameters", a complex value which is not solved getting no case)
+where the generic solution is undefined get a
 case of their own, first, solved again there (`y'' + a**2*y =
 Heaviside(t - 1)` at `a = 0`, solvers round, task IVP; before, the
 generic solution alone, `nan` there); a case which is not solved leaves

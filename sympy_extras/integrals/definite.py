@@ -356,7 +356,13 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         (:mod:`sympy_extras._special_values`): ``y**x`` over ``(0, 2)``
         is ``(y**2 - 1)/log(y)`` except at ``y = 1``, where it is ``2``;
         a point where the integrand is not defined (``a**(b*x)`` at ``a =
-        0``, ``DiracDelta(a*x)`` at ``a = 0``) gets no case.
+        0``, ``DiracDelta(a*x)`` at ``a = 0``) gets no case. A parameter
+        not known to be real gets, with
+        ``settings.complex_special_values``, cases at the exact complex
+        roots of the linear and quadratic factors and at the singular
+        points of ``atan`` and ``acot`` too: ``atan(a*x)`` over ``(0,
+        1)`` is ``I*log(2)`` at ``a = I`` (docs/conventions.md, *Complex
+        isolated values of the parameters*).
         On by default; the methods which integrate over the parameters
         afterwards (the regions) turn it off, the values on a set of
         measure zero being of no use there.
