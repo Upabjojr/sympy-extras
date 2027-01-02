@@ -3216,8 +3216,8 @@ def _squeezed_power(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     (``|B| > 1``, ``h`` real), so the power is negligible beside an ``R``
     tending to an infinity with ``|B|**M/R -> 0``: the limit is that of
     ``R`` (``x**sin(x) - x**2`` at ``oo`` and at ``-oo``, where the power
-    takes complex values). Where ``B`` tends to ``oo`` and ``c`` is real
-    the sum lies between ``R + c*B**m`` and ``R + c*B**M`` (in the order of
+    takes complex values). Where ``B`` is real and tends to ``oo`` and ``c``
+    is real the sum lies between ``R + c*B**m`` and ``R + c*B**M`` (in the order of
     the sign of ``c``): the limit is ``oo`` when the lower one tends to
     ``oo``, ``-oo`` when the upper one tends to ``-oo``, and their common
     limit when they have the same (``x**sin(x) + x`` at ``oo`` is at least
@@ -3257,7 +3257,9 @@ def _squeezed_power(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
             ratio = limit(mul(pow(modulus, high), pow(rest, Integer(-1))), z, z0, dir)
             if ratio == 0:
                 return whole
-        if not isinstance(growth, Infinity) or c.is_extended_real is not True:
+        if not isinstance(growth, Infinity) or c.is_extended_real is not True \
+                or as_expr(base.subs(z, _signed_variable(z, z0, dir))).is_extended_real is not True:
+            # (the bounds of the power hold for a real base: (x + I)**sin(x) has no order between them)
             return None
         below, above = (low, high) if c.is_positive is True else (high, low)
         lower = limit(add(rest, mul(c, pow(base, below))), z, z0, dir)
