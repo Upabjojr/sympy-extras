@@ -103,3 +103,24 @@ def test_plain_parameters_checked() -> None:
 
 def _exact(value: float) -> Expr:
     return Rational(round(value*10), 10)
+
+
+def test_heurisch_after_a_proved_verdict() -> None:
+    # Cherry's algorithm proves that erf(x)*erf(2*x)*erf(3*x) has no
+    # antiderivative in elementary functions and error functions; the
+    # components of heurisch are all such functions, so every candidate
+    # would be one: the method stops before its linear systems (72 s)
+    from sympy_extras.functions import erf
+    from sympy_extras.functions.special.error_functions import Ei, Si
+    from sympy_extras.integrals.heurisch import heurisch_cases
+    from sympy_extras.integrals.indefinite import _NOT_ERF_ELEMENTARY, _error_functions
+    f = erf(x)*erf(2*x)*erf(3*x)
+    assert _error_functions(f, x, None) is None
+    assert (f, x) in _NOT_ERF_ELEMENTARY
+    start = clock()
+    assert heurisch_cases(f, x, True) is None
+    assert clock() - start < settings.time_scale
+    # not where a component is outside the class: Ei and Si are candidates
+    for g, found in ((exp(x)/x, Ei(x)), (sin(x)/x, Si(x))):
+        assert _error_functions(g, x, None) is None and (g, x) in _NOT_ERF_ELEMENTARY
+        assert heurisch_cases(g, x, True) == found

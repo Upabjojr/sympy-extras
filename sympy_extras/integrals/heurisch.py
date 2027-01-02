@@ -125,15 +125,17 @@ from sympy_extras.core.symbol import Dummy, Symbol, Wild
 from sympy_extras.core.traversal import iterfreeargs
 from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, Re, Sign
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, log
-from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Sinh, Tanh, asinh, tanh
+from sympy_extras.functions.elementary.hyperbolic import Acosh, Acoth, Asinh, Atanh, Cosh, Coth, Sinh, Tanh, asinh, tanh
 from sympy_extras.functions.elementary.integers import Ceiling, Floor
 from sympy_extras.functions.elementary.piecewise import piecewise
-from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Sin, Tan, asin, atan, tan
+from sympy_extras.functions.elementary.trigonometric import (Acos, Acot, Asin, Atan, Cos, Cot, Csc, Sec, Sin, Tan, asin,
+                                                            atan, tan)
 from sympy_extras.functions.special.bessel import (BesselI, BesselJ, BesselK, BesselY, Hankel1, Hankel2, SphericalJ,
                                                    SphericalY, besseli, besselj, besselk, bessely, hankel1, hankel2,
                                                    jn, yn)
 from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside
-from sympy_extras.functions.special.error_functions import Ci, Ei, Erf, Erfi, LiNode, Si, erf, erfi, li
+from sympy_extras.functions.special.error_functions import (Ci, Ei, Erf, Erfc, Erfi, FresnelC, FresnelS, LiNode, Si, erf,
+                                                          erfi, li)
 from sympy_extras.functions.special.zeta_functions import polylog
 from sympy_extras.polys.domains import QQ
 from sympy_extras.polys.domains.domain import Domain
@@ -157,6 +159,26 @@ __all__ = ['components', 'heurisch_antiderivative', 'heurisch_cases']
 #: the functions the method does not take: not elementary in the sense of
 #: the derivation (a jump, a sign)
 _REFUSED: Final[tuple[type[Basic], ...]] = (Abs, Re, Im, Sign, Heaviside, DiracDelta, Floor, Ceiling, Arg)
+
+#: the functions of the components which keep an antiderivative in terms of
+#: elementary functions and error functions (:func:`_erf_elementary`)
+_ERF_ELEMENTARY: Final[tuple[type[Basic], ...]] = (
+    Exp, Log, Sin, Cos, Tan, Cot, Sec, Csc, Sinh, Cosh, Tanh, Coth, Asin, Acos, Atan, Acot, Asinh, Acosh, Atanh, Acoth,
+    Erf, Erfc, Erfi, FresnelS, FresnelC)
+
+
+def _erf_elementary(e: Expr, x: Symbol) -> bool:
+    """Whether the component ``e`` is built from ``x`` and constants by
+    arithmetic, powers, the elementary functions and the error functions
+    (``erf``, ``erfc``, ``erfi``, the Fresnel integrals): then a candidate
+    antiderivative of the method, a rational function of the components
+    plus logarithms and arctangents of such functions, is one in terms of
+    elementary functions and error functions."""
+    if not e.has_free(x) or e == x:
+        return True
+    if isinstance(e, (Add, Mul, Pow)) or isinstance(e, _ERF_ELEMENTARY):
+        return all(isinstance(a, Expr) and _erf_elementary(a, x) for a in e.args)
+    return False
 
 #: the errors of a polynomial operation which make a step give up
 _GIVE_UP: Final[tuple[type[Exception], ...]] = (BasePolynomialError, ValueError, TypeError, ZeroDivisionError,
@@ -845,13 +867,19 @@ def _verified(F: Expr, f: Expr, x: Symbol) -> Optional[Expr]:
 
 def heurisch_antiderivative(f: ExprLike, x: Symbol, hints: Optional[Sequence[ExprLike]] = None,
                             degree_offset: int = 0, unnecessary_permutations: Optional[list[Pair]] = None,
-                            retries: int = 2) -> Optional[Expr]:
+                            retries: int = 2, erf_excluded: bool = False) -> Optional[Expr]:
     """An antiderivative of ``f`` in ``x`` by the heuristic Risch method,
     verified by differentiation, or ``None`` (never an unevaluated
     integral). ``hints`` are functions which may appear in the
     antiderivative besides the automatic candidates; ``degree_offset``
     raises the degree bound of the polynomial part; ``retries`` is the
     number of permutations of the components tried after the first.
+    ``erf_excluded`` says that ``f`` is proved to have no antiderivative in
+    terms of elementary functions and error functions (Cherry's algorithm,
+    :func:`~.risch.error_functions.erf_integral`): the method then stops,
+    without its linear systems, when all the components are such functions
+    (:func:`_erf_elementary`), since every candidate would be one (batch
+    40, task B40I: ``erf(x)*erf(2*x)*erf(3*x)`` spent 72 s there).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import tan, log, sqrt, exp
@@ -874,9 +902,10 @@ def heurisch_antiderivative(f: ExprLike, x: Symbol, hints: Optional[Sequence[Exp
     hint_terms = [to_expr(h) for h in hints] if hints else []
 
     def search() -> Optional[Expr]:
-        found = _heurisch(f_, x, False, hint_terms, None, retries, degree_offset, unnecessary_permutations)
+        found = _heurisch(f_, x, False, hint_terms, None, retries, degree_offset, unnecessary_permutations,
+                          erf_excluded)
         if found is None and degree_offset == 0:
-            found = _heurisch(f_, x, False, hint_terms, None, retries, 1, unnecessary_permutations)
+            found = _heurisch(f_, x, False, hint_terms, None, retries, 1, unnecessary_permutations, erf_excluded)
         return found
 
     # the whole search under the time limit of the settings: the linear
@@ -1153,10 +1182,12 @@ def _half_angle_tangents(f: Expr) -> Expr:
 
 def _heurisch(f: Expr, x: Symbol, rewrite: bool, hints: list[Expr],
               mappings: Optional[Iterator[list[Pair]]], retries: int, degree_offset: int,
-              unnecessary_permutations: Optional[list[Pair]]) -> Optional[Expr]:
+              unnecessary_permutations: Optional[list[Pair]], erf_excluded: bool = False) -> Optional[Expr]:
     """The method proper: ``rewrite`` writes the trigonometric and
     hyperbolic functions in tangents, ``mappings`` iterates the
-    permutations of the components."""
+    permutations of the components; ``erf_excluded`` as in
+    :func:`heurisch_antiderivative` (``f`` is the integrand, or equal to it
+    as a function)."""
     if not f.has_free(x):
         return f * x
     # exponentials of sums as products of exponentials of their terms, so that
@@ -1183,6 +1214,10 @@ def _heurisch(f: Expr, x: Symbol, rewrite: bool, hints: list[Expr],
     for g in list(terms):
         terms |= components(cache.get(g), x)
     terms = _exponential_bases(terms)
+    if erf_excluded and all(_erf_elementary(t, x) for t in terms):
+        # every candidate would be an antiderivative in elementary
+        # functions and error functions, which is proved not to exist
+        return None
     ordered_terms = _sorted(terms)
     V = _symbols('x', len(ordered_terms))
     # the components from the largest to the smallest, x last
@@ -1235,7 +1270,8 @@ def _heurisch(f: Expr, x: Symbol, rewrite: bool, hints: list[Expr],
             break
     if denom is None:
         if not rewrite:
-            result = _heurisch(f, x, True, hints, None, retries, degree_offset, unnecessary_permutations)
+            result = _heurisch(f, x, True, hints, None, retries, degree_offset, unnecessary_permutations,
+                               erf_excluded)
             if result is not None:
                 return indep * result
         return None
@@ -1249,7 +1285,8 @@ def _heurisch(f: Expr, x: Symbol, rewrite: bool, hints: list[Expr],
             antiderivative = antiderivative.as_independent(x)[1]
         return indep * antiderivative
     if retries >= 0:
-        result = _heurisch(f, x, rewrite, hints, mappings, retries - 1, degree_offset, unnecessary_permutations)
+        result = _heurisch(f, x, rewrite, hints, mappings, retries - 1, degree_offset, unnecessary_permutations,
+                           erf_excluded)
         if result is not None:
             return indep * result
     return None
@@ -1473,13 +1510,15 @@ def _polynomial_roots(d: Expr, s: Symbol) -> list[Expr]:
     return [placeholders.restore(r) for r in _sorted(found)]
 
 
-def heurisch_cases(f: ExprLike, x: Symbol) -> Optional[Expr]:
+def heurisch_cases(f: ExprLike, x: Symbol, erf_excluded: bool = False) -> Optional[Expr]:
     """The antiderivative of ``f`` with the cases of the parameters where
     a denominator of the generic antiderivative vanishes: ``cos(n*x)``
     integrates to ``sin(n*x)/n`` for ``n != 0`` and to ``x`` at ``n = 0``.
     A ``Piecewise`` over the cases, the generic one first, or the plain
     antiderivative when there is no such case; ``None`` when the generic
-    case is not found.
+    case is not found. ``erf_excluded`` is passed to the search of the
+    generic case (:func:`heurisch_antiderivative`; the verdict of Cherry's
+    algorithm is that of generic parameters).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import cos
@@ -1491,7 +1530,7 @@ def heurisch_cases(f: ExprLike, x: Symbol) -> Optional[Expr]:
     f_ = to_expr(f)
     if not f_.has_free(x):
         return f_ * x
-    generic = heurisch_antiderivative(f_, x)
+    generic = heurisch_antiderivative(f_, x, erf_excluded=erf_excluded)
     if generic is None:
         return None
     cases: list[dict[Symbol, Expr]] = []

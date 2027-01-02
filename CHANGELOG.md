@@ -27,6 +27,11 @@ remove public functions. Breaking changes are listed here when they happen.
 - `limit(x**sin(x) + x, x, oo)` is `oo` and `limit(x**sin(x) - x**2, x,
   -oo)` is `-oo`, by a squeeze of an oscillating power between its bounds
   (they were unevaluated).
+- `indefinite_integral` skips the linear systems of the heuristic Risch
+  method when Cherry's algorithm proved that the integrand has no
+  antiderivative in elementary functions and error functions and the
+  components of the method are all such functions
+  (`erf(x)*erf(2*x)*erf(3*x)`: 83 s to 28 s at a time scale of 4).
 
 ### Fixed (batch 40, task B40I)
 

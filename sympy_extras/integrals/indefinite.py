@@ -1061,9 +1061,22 @@ def _risch(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     return None if found is None or is_unevaluated(found) else found
 
 
+#: the last integrands (with the variable) which Cherry's algorithm proved
+#: to have no antiderivative in elementary functions and error functions
+#: (:func:`_error_functions`), for :func:`_heurisch`: a fact about the
+#: expression, whatever the assumptions
+_NOT_ERF_ELEMENTARY: Final[list[tuple[Expr, Symbol]]] = []
+_NOT_ERF_ELEMENTARY_SIZE: Final[int] = 64
+
+
 def _heurisch(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """The heuristic Risch method; it stops early on an integrand proved
+    to have no antiderivative in elementary functions and error functions
+    when its components are all such functions (batch 40, task B40I:
+    :func:`.heurisch.heurisch_antiderivative`)."""
     from .heurisch import heurisch_cases
-    return attempt(lambda: heurisch_cases(f, x), _budget(), native=True)
+    excluded = (f, x) in _NOT_ERF_ELEMENTARY
+    return attempt(lambda: heurisch_cases(f, x, excluded), _budget(), native=True)
 
 
 def _trager(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
@@ -1109,8 +1122,14 @@ def _binomial(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
 def _error_functions(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     """Antiderivatives with erf, erfi and the Fresnel integrals (Cherry's
     algorithm, integration round 31, task S1)."""
-    from .risch.error_functions import erf_antiderivative
-    return attempt(lambda: erf_antiderivative(f, x), _budget(), native=True)
+    from .risch.error_functions import erf_integral
+    found = attempt(lambda: erf_integral(f, x), _budget(), native=True)
+    if found is None:
+        return None
+    if found.verdict is False and (f, x) not in _NOT_ERF_ELEMENTARY:
+        _NOT_ERF_ELEMENTARY.append((f, x))
+        del _NOT_ERF_ELEMENTARY[:-_NOT_ERF_ELEMENTARY_SIZE]
+    return found.antiderivative
 
 
 def _logarithmic_integrals(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:

@@ -3104,6 +3104,20 @@ Ei(-r/2)
 
 ```
 
+### The heuristic Risch method after a proved verdict
+
+`indefinite_integral` tries Cherry's algorithm for error functions
+(`erf_integral`) before the heuristic Risch method. When it proves that the
+integrand has no antiderivative in elementary functions and error
+functions, the heuristic method still runs, because its candidates may hold
+other functions (`Ei`, `li`, `Si`, `Ci`, `polylog`, Bessel functions): the
+verdict does not exclude them. It stops before its linear systems only when
+all its components are elementary functions and error functions (`erf`,
+`erfc`, `erfi`, the Fresnel integrals), since every candidate antiderivative
+would then be one (batch 40, task B40I: `erf(x)*erf(2*x)*erf(3*x)` spent
+about a minute there). The method by Meijer G-functions is not skipped: its
+answers, in hypergeometric functions, are outside the verdict.
+
 ### Pivots of the LU decomposition of floats
 
 `lu` exchanges the rows of an exact matrix only when the entry in the pivot
