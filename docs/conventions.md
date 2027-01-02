@@ -740,16 +740,17 @@ several parameters is split on the sign of one factor at a time
 (`atan(a*b*x)` at `oo`: `a > 0 & b > 0 | a < 0 & b < 0`, `Eq(a, 0) | Eq(b,
 0)`, the rest), and the sign of a quotient is that of the numerator times
 the denominator (`x/(a - 1)`: `a > 1`, `a < 1`). It raised
-`UnknownSignError` (batch 40, task B40I). A case at which the expression
-is not defined (`a = 1` in `exp(x/(a - 1))`) is left out, as for the
-other undefined points.
+`UnknownSignError` (batch 40, task B40I). The value at which the
+expression is not defined (`a = 1` in `atan(x/(a - 1))`) keeps its case,
+`nan` or the limit unevaluated, as the poles of `gamma` in the cases of
+`exp(x*gamma(a))`.
 
 ```python
 >>> from sympy_extras.core import Symbol
 >>> from sympy_extras.functions import atan, exp
 >>> ra = Symbol('a', real=True)
->>> limit(exp(x/(ra - 1)), x, oo, cases=True)
-Piecewise((oo, a > 1), (0, a < 1))
+>>> limit(atan(x/(ra - 1)), x, oo, cases=True)
+Piecewise((nan, Eq(a, 1)), (pi*sign(a - 1)/2, True))
 
 ```
 

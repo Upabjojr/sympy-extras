@@ -42,7 +42,7 @@ remove public functions. Breaking changes are listed here when they happen.
 - `limit(acot(1/(a*x)), x, 0, '+')` was `acot(zoo/a)`; it is `0`.
 - `limit(atan(a*b*x), x, oo, cases=True)` and `limit(atan(x/(a - 1)), x,
   oo, cases=True)` (and `exp`, `tanh` of them) raised `UnknownSignError`;
-  they are split on the signs of the factors (`a > 1`, `a < 1`).
+  they are split on the signs of the factors and of `a - 1`.
 
 ### Fixed (gaps round merge)
 

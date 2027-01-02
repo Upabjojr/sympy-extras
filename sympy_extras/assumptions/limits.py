@@ -1291,10 +1291,6 @@ def _split(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, assump
         if isinstance(case, BooleanTrue):
             return _limit_under(expr, x, x0, direction, case_facts, and_(*extra), depth + 1, engine)
         value = _limit_under(expr, x, x0, direction, case_facts, and_(*extra), depth + 1, engine)
-        if isinstance(value, Limit) and value.expr.has(zoo, nan):
-            # the expression is not defined in the case (a denominator of a parameter zero there: exp(x/(a - 1))
-            # at a = 1, whose limit was the unevaluated limit of exp(zoo*x) next to the values at a > 1 and a < 1)
-            continue
         value = _verified_piece(value, case, expr, x, x0, direction, case_facts, and_(*extra), depth, engine)
         pieces.append((value, case))
     if not pieces:
