@@ -857,6 +857,41 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     return rv
 
 
+#: the distances from the point at which :func:`_values_are_noise` evaluates (those of
+#: :func:`sympy_extras.series.branchcuts.contradicted`) and its two precisions (bits)
+_NOISE_DISTANCES: Final = ((307, 10), (1003, 10), (3027, 10), (10004, 10))
+_NOISE_PRECISIONS: Final = (160, 400)
+
+
+def _values_are_noise(e: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
+    """Whether the values of ``e`` on the way to ``z0`` which the check of
+    :func:`~sympy_extras.series.branchcuts.contradicted` compares with a
+    limit are rounding noise: at some of its points the values at 160 and
+    400 bits differ by more than a millionth of their size (``erf(z) - 1``
+    at ``z = 1000*exp(I*pi/8)`` is below ``10**-400000``, and ``1 - 1`` at
+    both precisions, a different noise at each). Values which agree, or
+    which cannot be computed, are no noise (the check stands)."""
+    from .evalf import numeric_value
+    infinite = isinstance(z0, (Infinity, NegativeInfinity))
+    for numerator, denominator in _NOISE_DISTANCES:
+        distance = Rational(numerator, denominator)
+        point: Expr
+        if infinite:
+            point = distance if isinstance(z0, Infinity) else -distance
+        else:
+            point = z0 + 1/distance if dir == '+' else z0 - 1/distance
+        at = as_expr(e.subs(z, point))
+        try:
+            low, high = (numeric_value(at, prec) for prec in _NOISE_PRECISIONS)
+        except (ValueError, ZeroDivisionError, OverflowError, NotImplementedError, TypeError, RecursionError):
+            return False
+        if low is None or high is None or not (mpmath.isfinite(low) and mpmath.isfinite(high)):
+            return False
+        if abs(high - low) > abs(high)/10**6:
+            return True
+    return False
+
+
 def _zoo_times_zero(e: Expr, z: Symbol) -> bool:
     """Whether ``e`` is ``zoo`` times a function of ``z`` which cancels to 0."""
     from .mul import Mul, mul
@@ -1151,7 +1186,11 @@ class Limit(Expr):
                 return self
             if _NESTING.depth == 1 and self._dir != '+-' and not isinstance(found, Limit):
                 from sympy_extras.series.branchcuts import contradicted
-                if contradicted(self._expr, found, self._z, self._z0, self._dir):
+                if contradicted(self._expr, found, self._z, self._z0, self._dir) \
+                        and not _values_are_noise(self._expr, self._z, self._z0, self._dir):
+                    # (values which are rounding noise contradict nothing: erf(z) - 1 at z = 1000*exp(I*pi/8)
+                    # is 1 - 1 at 160 bits, and the limit 0 of x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1) at
+                    # oo, which Gruntz's algorithm proves, was refused on those values)
                     return self
             if _NESTING.depth == 1 and not isinstance(found, Limit):
                 from sympy_extras.series.branchcuts import undecided_cut
@@ -1327,7 +1366,17 @@ class Limit(Expr):
         if refused is not None:
             if _depends_on_a_sign(refused) and _sign_of_a_number(refused):
                 # the sign of a number which is not real (exp(I/x) at 0, exp(I*x) at oo: "Result depends on the sign
-                # of I"): no parameter decides it, the values turn on a circle; the limit stays
+                # of I"): no parameter decides it, the values turn on a circle; the limit stays. Once more with
+                # the sign the variable has on the way, when its symbol has none: the series are found for a
+                # positive x (the limit of x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1) at oo is 0 for a positive
+                # x, and Gruntz's algorithm asked for the sign of 1 - 2*exp(I*pi/4) for a plain one)
+                signed = _signed_variable(z, z0, dir)
+                if signed != z:
+                    try:
+                        through = Limit(as_expr(e.subs(z, signed)), signed, z0, dir)._doit_with_rules(deep)
+                    except (NotImplementedError, ValueError, TypeError, PoleError):
+                        return self
+                    return self if isinstance(through, Limit) or through.has(signed) else through
                 return self
             if nodes and not _depends_on_a_sign(refused):
                 # (Gruntz's algorithm has no mrv set for a sum, product, integral or limit which is not evaluated:
@@ -1356,6 +1405,9 @@ class Limit(Expr):
         refused: Optional[NotImplementedError] = None
         found: Expr = self
         e = self._expr.doit() if deep else self._expr
+        squeezed = _squeezed_power(e, self._z, self._z0, self._dir)
+        if squeezed is not None:
+            return squeezed
         if any(isinstance(p, Pow) and p.base.has(self._z) and _has_waves(p.exp, self._z)
                and not _nonnegative_base(p.base, self._z, self._z0, self._dir) for p in e.atoms(Pow)):
             # a negative base to an oscillating power is complex, with no bounds on the real line: x**sin(x) at -oo
@@ -3152,6 +3204,75 @@ def _oscillating_power_in_sum(e: Expr, z: Symbol) -> bool:
     from .power import Pow
     powers = [p for p in e.atoms(Pow) if isinstance(p, Pow) and p.base.has(z) and _has_waves(p.exp, z)]
     return any(isinstance(s, Add) and s.has(p) for s in e.atoms(Add) for p in powers)
+
+
+def _squeezed_power(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """The limit of a sum ``c*B**h + R`` in which ``B`` tends to ``oo`` or
+    ``-oo`` and the exponent ``h`` oscillates between the real bounds
+    ``m`` and ``M`` (``x**sin(x) + x`` at ``oo``), ``R`` and the constant
+    ``c != 0`` without such a power; ``None`` when it is not found so.
+
+    On the way ``|B**h| = |B|**h`` lies between ``|B|**m`` and ``|B|**M``
+    (``|B| > 1``, ``h`` real), so the power is negligible beside an ``R``
+    tending to an infinity with ``|B|**M/R -> 0``: the limit is that of
+    ``R`` (``x**sin(x) - x**2`` at ``oo`` and at ``-oo``, where the power
+    takes complex values). Where ``B`` is real and tends to ``oo`` and ``c``
+    is real the sum lies between ``R + c*B**m`` and ``R + c*B**M`` (in the order of
+    the sign of ``c``): the limit is ``oo`` when the lower one tends to
+    ``oo``, ``-oo`` when the upper one tends to ``-oo``, and their common
+    limit when they have the same (``x**sin(x) + x`` at ``oo`` is at least
+    ``x + 1/x``). The series, which took the power for a bounded one,
+    are not asked: the limit of ``x**sin(x) - x`` at ``oo``, whose values
+    accumulate on ``[-oo, 0]``, is not found."""
+    from .accumbounds import AccumBounds
+    from .add import Add, add
+    from .mul import mul
+    from .power import Pow, pow
+    if not isinstance(e, Add) or (z0.is_infinite is not True and dir not in ('+', '-')):
+        return None
+    terms = [t for t in e.args if isinstance(t, Expr)
+             and any(isinstance(p, Pow) and p.base.has(z) and _has_waves(p.exp, z) for p in t.atoms(Pow))]
+    if len(terms) != 1:
+        return None
+    term = terms[0]
+    c, power = term.as_independent(z, as_Add=False)
+    if not isinstance(power, Pow) or c.is_zero is not False or c.is_finite is not True:
+        return None
+    base, h = power.base, power.exp
+    rest = add(*[t for t in e.args if isinstance(t, Expr) and t is not term])
+    try:
+        bounds = limit(h, z, z0, dir)
+        growth = limit(base, z, z0, dir)
+        whole = limit(rest, z, z0, dir)
+    except (NotImplementedError, ValueError, TypeError, PoleError):
+        return None
+    if not isinstance(bounds, AccumBounds) or not isinstance(growth, (Infinity, NegativeInfinity)):
+        return None
+    low, high = bounds.min, bounds.max
+    if not (low.is_number and high.is_number and low.is_finite is True and high.is_finite is True):
+        return None
+    modulus = base if isinstance(growth, Infinity) else mul(Integer(-1), base)
+    try:
+        if isinstance(whole, (Infinity, NegativeInfinity)):
+            ratio = limit(mul(pow(modulus, high), pow(rest, Integer(-1))), z, z0, dir)
+            if ratio == 0:
+                return whole
+        if not isinstance(growth, Infinity) or c.is_extended_real is not True \
+                or as_expr(base.subs(z, _signed_variable(z, z0, dir))).is_extended_real is not True:
+            # (the bounds of the power hold for a real base: (x + I)**sin(x) has no order between them)
+            return None
+        below, above = (low, high) if c.is_positive is True else (high, low)
+        lower = limit(add(rest, mul(c, pow(base, below))), z, z0, dir)
+        upper = limit(add(rest, mul(c, pow(base, above))), z, z0, dir)
+    except (NotImplementedError, ValueError, TypeError, PoleError):
+        return None
+    if isinstance(lower, Infinity):
+        return lower
+    if isinstance(upper, NegativeInfinity):
+        return upper
+    if lower == upper and lower.is_number and lower.is_finite is True and not lower.has(AccumBounds):
+        return lower
+    return None
 
 
 def _reciprocal_base(s: Expr) -> Expr:

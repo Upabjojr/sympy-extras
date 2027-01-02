@@ -511,7 +511,18 @@ def _dependency(message: str, back: dict[Basic, Basic], facts: Facts) -> Optiona
     that sign. The engine asks for the sign of ``-1 + 1/q`` when ``a = 1
     - q`` was written for ``a < 1``: that is ``-1 + 1/(1 - a)``, whose
     cases ``a*(1 - a) > 0`` gave facts in which the bounds of ``a`` were
-    not read, and it is the sign of ``a``."""
+    not read, and it is the sign of ``a``.
+
+    A quotient whose denominator has no sign the facts decide is replaced
+    by the product of its numerator and denominator, of the same sign
+    where it is defined (the sign of ``1/(a - 1)``, which the limit of
+    ``exp(x/(a - 1))`` at ``oo`` asks for, is that of ``a - 1``); and a
+    product, once the factors of a known sign are set apart, by its first
+    factor whose sign is not known (:func:`_undecided_factor`): the sign
+    of ``a*b`` asked for by the limit of ``atan(a*b*x)`` is split on the
+    sign of ``a``, then on that of ``b``. (Both raised ``UnknownSignError``
+    with ``cases=True``: the cases of a quotient or of a product did not
+    reach the core, which knows the signs of symbols.)"""
     from sympy_extras.polys.polytools import cancel
     from sympy_extras.simplify.radsimp import fraction
     found = _sign_dependency(message, back)
@@ -522,11 +533,38 @@ def _dependency(message: str, back: dict[Basic, Basic], facts: Facts) -> Optiona
     except (ValueError, TypeError, NotImplementedError):
         return found
     if not denominator.free_symbols:
-        return found
+        return _undecided_factor(found, facts)
     sign = _decide_sign(denominator, facts)
-    if sign is None or sign == 0:
-        return found
-    return numerator if sign == 1 else -numerator
+    if sign is None or sign == 0 or not numerator.free_symbols:
+        # (with a constant numerator the parameters are in the denominator, which is to be written with the
+        # dummies: the sign of 1/(a - 1) under a > 1 is that of a - 1, where its numerator 1 said nothing)
+        return _undecided_factor(mul(numerator, denominator), facts)
+    return _undecided_factor(numerator if sign == 1 else -numerator, facts)
+
+
+def _undecided_factor(e: Expr, facts: Facts) -> Expr:
+    """The first factor (by name) of the polynomial ``e`` whose sign the
+    facts do not decide, when ``e`` has several factors with parameters
+    and its own sign is not decided; ``e`` otherwise. The cases of the
+    signs of that factor decide the sign of ``e`` once those of the other
+    factors are decided too, which the next questions of the engine split
+    in turn."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    if len(e.free_symbols) < 2 or _decide_sign(e, facts) is not None:
+        return e
+    try:
+        _, factors = factor_list(e)
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+        return e
+    bases = sorted((base for base, _ in factors if base.free_symbols), key=str)
+    if len(bases) < 2:
+        return e
+    for base in bases:
+        sign = _decide_sign(base, facts)
+        if sign is None or sign == 0:
+            return base
+    return e
 
 
 def _cases(e: Expr, facts: Facts, assumptions: Assumptions) -> list[Boolean]:

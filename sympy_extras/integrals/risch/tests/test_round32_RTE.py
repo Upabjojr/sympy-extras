@@ -176,9 +176,10 @@ def test_exponential_of_radical_cancellation() -> None:
 
 
 def test_exponential_of_radical_refusals() -> None:
-    # not decided here (None), never guessed: a parameter, exp(v) in a
-    # denominator, two radicands
-    a = Symbol('a')
-    assert integrate_exponential_of_radical(exp(a*Y), x) is None
+    # not decided here (None), never guessed: exp(v) in a denominator,
+    # radicals of two radicands in the exponent, dependent radicals (a
+    # parameter and a second radicand outside the exponent are decided
+    # since batch 40, task B40I: test_batch40_B40I.py)
     assert integrate_exponential_of_radical(exp(Y)/(1 + exp(Y)), x) is None
-    assert integrate_exponential_of_radical(exp(Y)*sqrt(E - x), x) is None
+    assert integrate_exponential_of_radical(exp(Y + sqrt(E - x)), x) is None
+    assert integrate_exponential_of_radical(exp(Y)*sqrt(2*x + 2*E), x) is None
