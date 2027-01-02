@@ -8,6 +8,37 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (batch 40, task B40I)
+
+- `definite_integral(x*sin(a*x)/(x**2 - b**2), (x, 0, oo))` for real or
+  positive `a`, `b` (a simple pole on the range, divergent) is left
+  unevaluated in about a second instead of 95-190 s: a quotient of an
+  entire numerator by a polynomial with a simple zero on the range where
+  the numerator is not zero is recognised before the cases and pieces
+  around the pole. The principal values (`pi*cos(a*b)/2` for positive `a`,
+  `b`) and the values for a complex `b` are unchanged and checked with
+  mpmath.
+- `integrate_exponential_of_radical` (and `risch_integrate`) decide
+  exponentials of a radical with parameters (`exp(a*sqrt(x + exp(x)))`,
+  generic verdict, the cases of the zeros of the parameters in elementary
+  answers) and with radicals of other radicands outside the exponent
+  (`sqrt(x)*exp(sqrt(x + exp(x)))`, a twisted Risch equation per product
+  of those radicals).
+- `limit(x**sin(x) + x, x, oo)` is `oo` and `limit(x**sin(x) - x**2, x,
+  -oo)` is `-oo`, by a squeeze of an oscillating power between its bounds
+  (they were unevaluated).
+
+### Fixed (batch 40, task B40I)
+
+- `limit(x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1), x, oo)` is `0`: the
+  numerical check of limits of special functions took rounding noise of
+  `erf(z) - 1` for a contradiction, and for a variable without assumptions
+  the algorithm stopped at the sign of `1 - 2*(-1)**(1/4)`.
+- `limit(acot(1/(a*x)), x, 0, '+')` was `acot(zoo/a)`; it is `0`.
+- `limit(atan(a*b*x), x, oo, cases=True)` and `limit(atan(x/(a - 1)), x,
+  oo, cases=True)` (and `exp`, `tanh` of them) raised `UnknownSignError`;
+  they are split on the signs of the factors (`a > 1`, `a < 1`).
+
 ### Fixed (gaps round merge)
 
 - `Piecewise((a, Ne(z, I)), (b, True)).rewrite(ITE)` gave `a`, wrong at

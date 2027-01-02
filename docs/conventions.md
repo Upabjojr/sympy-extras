@@ -733,6 +733,26 @@ number. The alternative, the generic value only, is `core.limits.limit`.
 
 ```
 
+### Signs of products and quotients of parameters in limit cases
+
+With `cases=True` a limit which depends on the sign of an expression in
+several parameters is split on the sign of one factor at a time
+(`atan(a*b*x)` at `oo`: `a > 0 & b > 0 | a < 0 & b < 0`, `Eq(a, 0) | Eq(b,
+0)`, the rest), and the sign of a quotient is that of the numerator times
+the denominator (`x/(a - 1)`: `a > 1`, `a < 1`). It raised
+`UnknownSignError` (batch 40, task B40I). A case at which the expression
+is not defined (`a = 1` in `exp(x/(a - 1))`) is left out, as for the
+other undefined points.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import atan, exp
+>>> ra = Symbol('a', real=True)
+>>> limit(exp(x/(ra - 1)), x, oo, cases=True)
+Piecewise((oo, a > 1), (0, a < 1))
+
+```
+
 ### `atan` of a real parameter times the variable
 
 The limit of `atan(a*x)` at `oo` for a real `a` is `pi*sign(a)/2`. It was
@@ -955,9 +975,10 @@ A power with an oscillating exponent, such as `x**sin(x)`, has bounds only
 by itself or inside a function or product. Inside a sum the limit is left
 unevaluated, because the order of the power swings (from `1/x` to `x`) and
 no term of the sum is its leading term. `x**sin(x) - x` at `oo` was `-oo`,
-but its value is 0 at every `x = pi/2 + 2*k*pi`. The cost is that the
-correct answers `oo` for `x**sin(x) + x` and `-oo` for `x**sin(x) - x**2`
-are now unevaluated too. An oscillating power of a base which is not
+but its value is 0 at every `x = pi/2 + 2*k*pi`. The correct answers `oo`
+for `x**sin(x) + x` and `-oo` for `x**sin(x) - x**2`, unevaluated by this
+rule, are given by a squeeze of the power between its bounds (batch 40,
+task B40I: "Oscillating powers beside a dominant term" below). An oscillating power of a base which is not
 eventually nonnegative (`x**sin(x)` at `-oo`) is complex, with values that
 turn around 0, so it has no bounds on the real line and is left
 unevaluated. It was `AccumBounds(0, oo)`.
@@ -1218,6 +1239,53 @@ exponentials and helpers with asymptotic series. Here:
 >>> from sympy_extras.functions import airyai
 >>> limit(airyai(I*x), x, oo), limit(airyai((1 + I)*x), x, oo)
 (zoo, 0)
+
+```
+
+### Rounding noise and signs of numbers in limits
+
+A limit of special functions at infinity found by Gruntz's algorithm is
+checked numerically at points on the way (`series/branchcuts.py`,
+`contradicted`) and refused when the values disagree. At 160 bits the
+values of `erf(z) - 1` for a large `z` are `1 - 1`, rounding noise, which
+contradicted the right value `0` of `x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8))
+- 1)` at `oo` (batch 40, task B40I). The values at the points are now
+computed again at 400 bits: when they change by more than a millionth of
+their size they are noise, and they contradict nothing. When the
+algorithm stops at the sign of a number it cannot decide for a variable
+without assumptions (`1 - 2*(-1)**(1/4)`, which SymPy's `gruntz` does not
+decide either), the limit is computed again for a variable with the sign
+of the direction (positive at `oo`), which is the same limit.
+
+```python
+>>> from sympy_extras.core import I, Symbol, oo, pi, sqrt
+>>> from sympy_extras.core.limits import limit
+>>> from sympy_extras.functions import erf, exp
+>>> x = Symbol('x')
+>>> limit(x*exp(x**2)*(erf(sqrt(2)*x*exp(I*pi/8)) - 1), x, oo)
+0
+
+```
+
+### Oscillating powers beside a dominant term
+
+`x**sin(x)` has no limit at `oo` (its values accumulate on `[0, oo]`).
+In a sum `c*B**h + rest`, with `h` oscillating between two numbers `h0 <
+h1` (`limit(h)` an `AccumBounds`) and `B` going to `oo`, the power lies
+between `B**h0` and `B**h1`: when `rest + c*B**h0` and `rest + c*B**h1`
+(the bounds in the order of the sign of `c`) have the same limit, or the
+lower one goes to `oo` or the upper one to `-oo`, that is the limit
+(batch 40, task B40I; it was unevaluated). When `B` goes to `-oo` the
+power is complex, and only a `rest` going to an infinity which dominates
+`|B|**max(|h0|, |h1|)` decides it. Otherwise the limit stays unevaluated
+(`x**sin(x) - x`, whose values accumulate on `[-oo, 0]`).
+
+```python
+>>> from sympy_extras.functions import sin
+>>> limit(x**sin(x) + x, x, oo), limit(x**sin(x) - x**2, x, -oo)
+(oo, -oo)
+>>> limit(x**sin(x) - x, x, oo)
+Limit(-x + x**sin(x), x, oo, dir='-')
 
 ```
 
@@ -2466,6 +2534,37 @@ on the axis has none (refused).
 (pi*exp(I*b*Abs(a))*sign(a)/2, Contains(a, Reals) & (im(b) > 0))
 >>> keyhole_principal_value(fx**fs/(1 - fx), fx)
 ConditionalValue(pi/tan(pi*s), (re(s) > -1) & (re(s) < 0))
+
+```
+
+### A simple pole on the range of a Fourier integral
+
+`x*sin(a*x)/(x**2 - b**2)` over `(0, oo)` has a simple pole at `x = |b|`
+for a real `b != 0`: the integral diverges (with both signs) unless the
+numerator vanishes there (`sin(a*b) = 0`), and `definite_integral` leaves
+it unevaluated (as every divergent integral with infinities of both
+signs). The cases of the position of the pole and the pieces around it
+took 95-190 s to reach the same answer; now a quotient whose numerator is
+entire in `x` (sums, products and integer powers of `x`, `exp`, `sin`,
+`cos`, `sinh`, `cosh`) and whose denominator is a polynomial in `x` with a
+simple zero on the range where the numerator is not zero is left
+unevaluated at once (batch 40, task B40I). A double pole may give a
+signed infinity and is left to the general route. The values on the
+curves where the numerator vanishes are not given as cases. With
+`principal_value=True` the value is `pi*cos(a*b)*sign(a)/2` for real `a`,
+`b`, and for a complex `b` off the real line the residues give
+`pi*exp(I*b*Abs(a))*sign(a)/2` for `im(b) > 0` (above).
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> pa, pb = Symbol('a', positive=True), Symbol('b', positive=True)
+>>> fx = Symbol('x')
+>>> definite_integral(fx*sin(pa*fx)/(fx**2 - pb**2), (fx, 0, oo))
+Integral(x*sin(a*x)/(-b**2 + x**2), (x, 0, oo))
+>>> definite_integral(fx*sin(pa*fx)/(fx**2 - pb**2), (fx, 0, oo), principal_value=True)
+pi*cos(a*b)/2
 
 ```
 
@@ -3826,11 +3925,21 @@ choices:
   coefficients of the powers of `exp(v)`) proved nonelementary, next to
   the integrals of the others: the integral of the whole is elementary
   exactly when that of each part is.
-- **Exponentials of a radical.** Only one radicand with one exponential
-  `t = exp(u)` over `QQ(x)`, the exponents of the radical rational
-  multiples of one `r*y**s` up to terms of the field (`exp(x +
+- **Exponentials of a radical.** Only one radicand in the exponents with
+  one exponential `t = exp(u)` over `QQ(x)`, the exponents of the radical
+  rational multiples of one `r*y**s` up to terms of the field (`exp(x +
   sqrt(x + exp(x)))` is `t*exp(sqrt(x + exp(x)))`), no `exp(v)` in a
-  denominator, no parameter. Not decided (`None`), never guessed: a
+  denominator. Radicals of other radicands outside the exponent
+  (`sqrt(x)*exp(sqrt(x + exp(x)))`) are decided when they are independent
+  of the radical of the exponent and of each other (batch 40, task B40I):
+  the coefficient of each product `z_j` of them has its own Risch
+  equation, with `D(z_j)/z_j` added. Parameters (batch 40, task B40I) are
+  constants of the field: a nonelementary verdict is that of their generic
+  values (as for `exp(a*x**2)`: `exp(a*sqrt(x + exp(x)))` is nonelementary,
+  although `a = 0` gives `1`), and an elementary answer gets the cases of
+  the zeros of the leading and trailing coefficients in `t` of the
+  radicands and of `r` (`exp(a*sqrt(x + exp(x)))/a` is `sqrt(x +
+  exp(x))` at `a = 0`). Not decided (`None`), never guessed: a
   bound space of more than 20 unknowns (or of a linear system too large
   for the elimination over `QQ(x)`: unknowns times one more than the
   degree in `x` of its entries above 140), an elimination ending in two
