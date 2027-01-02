@@ -5229,6 +5229,37 @@ def _excluded_values(solutions: Set, x: Symbol) -> list[tuple[Symbol, Expr]]:
     return found
 
 
+def _definitions_at(formula: Boolean, x: Symbol, parameter: Symbol, value: Expr) -> Optional[list[Boolean]]:
+    """The conditions of definition in ``x`` alone of the sides of an
+    equation at a real value of a parameter, taken before the value is
+    put in, where a factor which vanishes there removes the term:
+    ``a*sqrt(x) = 0`` is ``0 = 0`` at ``a = 0``, and ``sqrt(x)`` is still
+    not real at a negative ``x`` there (every real number was a
+    solution, against the rule of the terms which cancel in a relation,
+    docs/conventions.md). ``None`` when a side is undefined at that value
+    for every ``x`` (``log(a)`` at ``a = 0``); ``[]`` for a value which is
+    not known real. Only the conditions with ``x`` are kept, the other
+    parameters in them taken real."""
+    from sympy_extras.solvers.domainrule import defined_where
+    if not isinstance(formula, Relational) or value.is_real is not True:
+        return []
+    stand_in = Dummy('p', real=True)
+    found: list[Boolean] = []
+    for side in (formula.lhs, formula.rhs):
+        if not isinstance(side, Expr):
+            continue
+        standing = as_expr(side.xreplace({parameter: stand_in}))
+        # (the other parameters taken real, as the generic solutions over the reals take them: log(x - b) at x > b)
+        real = {s for s in standing.free_symbols if isinstance(s, Symbol)} | {x, stand_in}
+        for c in defined_where(standing, real):
+            at = to_boolean(c.subs(stand_in, value))
+            if at is false:
+                return None
+            if at is not true and x in at.free_symbols and at not in found:
+                found.append(at)
+    return found
+
+
 def _with_pinned_cases(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set], generic: Set) -> Set:
     """The real solutions of an equation with the cases of the values of
     a parameter which the conditions of the generic solutions exclude
@@ -5251,6 +5282,10 @@ def _with_pinned_cases(formula: Boolean, x: Symbol, facts: Facts, domain: Option
         if any(c is false for c in statements):
             continue
         statements = [c for c in statements if c is not true]
+        definitions = _definitions_at(formula, x, parameter, value)
+        if definitions is None:
+            continue
+        statements.extend(c for c in definitions if c not in statements)
         lower = normalize(to_boolean(formula.subs(parameter, value)))
         if lower is false:
             continue

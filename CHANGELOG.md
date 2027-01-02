@@ -8,6 +8,15 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (known bugs beside batch 40)
+
+- `solve` over the reals: at a value of a parameter where a factor
+  vanishes (`a = 0` in `a*sqrt(x) = 0`), the conditions of definition of
+  the terms it multiplies are kept, as the rule of the terms which cancel
+  in a relation says: `solve(a*sqrt(x), x, domain=Reals)` had every real
+  number for solution at `a = 0`, now `Interval(0, oo)`; likewise
+  `a*log(x)`, `a*log(x - b)`, `a*sqrt(x + a)`.
+
 ### Fixed (gaps round merge)
 
 - `Piecewise((a, Ne(z, I)), (b, True)).rewrite(ITE)` gave `a`, wrong at
