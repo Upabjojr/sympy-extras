@@ -926,7 +926,9 @@ def acot_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
     x0 = _value_at_zero(arg, x, cdir)
     if isinstance(x0, NaN):
         return node._rebuilt([arg.as_leading_term(x)])
-    if isinstance(x0, ComplexInfinity):
+    if x0.has(zoo):
+        # an infinite argument, with a factor whose sign is not known too (zoo/a for 1/(a*x) at 0: acot(zoo/a)
+        # was the limit of acot(1/(a*x)), and is 0 for every a != 0)
         return pow(arg, Integer(-1)).as_leading_term(x)
     # the branch points
     if x0 in (mul(Integer(-1), I), I, Integer(0)):
