@@ -73,6 +73,9 @@ remove public functions. Breaking changes are listed here when they happen.
   in a relation says: `solve(a*sqrt(x), x, domain=Reals)` had every real
   number for solution at `a = 0`, now `Interval(0, oo)`; likewise
   `a*log(x)`, `a*log(x - b)`, `a*sqrt(x + a)`.
+- `limit(..., cases=True)`: a side of a quotient free of the variable is
+  a candidate too: `limit(acot(a*x), x, oo, cases=True)` was `0`, now
+  `Piecewise((pi/2, Eq(a, 0)), (0, True))`.
 ### Added (batch 40, task B40I)
 
 - `definite_integral(x*sin(a*x)/(x**2 - b**2), (x, 0, oo))` for real or
@@ -108,9 +111,6 @@ remove public functions. Breaking changes are listed here when they happen.
 - `limit(atan(a*b*x), x, oo, cases=True)` and `limit(atan(x/(a - 1)), x,
   oo, cases=True)` (and `exp`, `tanh` of them) raised `UnknownSignError`;
   they are split on the signs of the factors and of `a - 1`.
-- `limit(..., cases=True)`: a side of a quotient free of the variable is
-  a candidate too: `limit(acot(a*x), x, oo, cases=True)` was `0`, now
-  `Piecewise((pi/2, Eq(a, 0)), (0, True))`.
 
 ### Fixed (gaps round merge)
 
