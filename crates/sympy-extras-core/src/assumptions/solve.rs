@@ -7642,6 +7642,42 @@ fn excluded_values(solutions: &Basic, x: &Basic) -> PolyResult<Vec<(Basic, Basic
     Ok(found)
 }
 
+/// The conditions of definition in `x` alone of the sides of an equation at a
+/// real value of a parameter, taken before the value is put in, where a factor
+/// which vanishes there removes the term: `a*sqrt(x) = 0` is `0 = 0` at `a =
+/// 0`, and `sqrt(x)` is still not real at a negative `x` there (every real
+/// number was a solution, against the rule of the terms which cancel in a
+/// relation, docs/conventions.md). `None` when a side is undefined at that
+/// value for every `x` (`log(a)` at `a = 0`); empty for a value which is not
+/// known real. Only the conditions with `x` are kept, the other parameters in
+/// them taken real (`_definitions_at`).
+fn definitions_at(formula: &Basic, x: &Basic, parameter: &Basic, value: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::solvers::domainrule::defined_where;
+    if rel(formula).is_none() || is(value, Predicate::real) != Some(true) {
+        return Ok(Some(Vec::new()));
+    }
+    let stand_in: Basic = crate::core::symbol::Dummy::new("p", &[(Predicate::real, true)]).0;
+    let rule: HashMap<Basic, Basic> = HashMap::from([(parameter.clone(), stand_in.clone())]);
+    let mut found: Vec<Basic> = Vec::new();
+    for side in formula.args().iter().filter(|side| crate::core::expr::is_expr(side)) {
+        let standing: Basic = side.xreplace(&rule);
+        // (the other parameters taken real, as the generic solutions over the reals take them: log(x - b) at x > b)
+        let mut real: BTreeSet<Basic> = standing.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
+        real.insert(x.clone());
+        real.insert(stand_in.clone());
+        for c in defined_where(&standing, &real)? {
+            let at: Basic = crate::core::subs::subs(&c, &stand_in, value)?;
+            if is_false(&at) {
+                return Ok(None);
+            }
+            if !is_true(&at) && at.free_symbols().contains(x) && !found.contains(&at) {
+                found.push(at);
+            }
+        }
+    }
+    Ok(Some(found))
+}
+
 /// The real solutions of an equation with the cases of the values of a
 /// parameter which the conditions of the generic solutions exclude
 /// ([`excluded_values`]): there the equation is solved again, as
@@ -7674,6 +7710,14 @@ fn with_pinned_cases(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&
             continue;
         }
         statements.retain(|c| !is_true(c));
+        let Some(definitions) = definitions_at(formula, x, &parameter, &value)? else {
+            continue;
+        };
+        for c in definitions {
+            if !statements.contains(&c) {
+                statements.push(c);
+            }
+        }
         let lower: Basic = normalize(&crate::core::subs::subs(formula, &parameter, &value)?)?;
         if is_false(&lower) {
             continue;

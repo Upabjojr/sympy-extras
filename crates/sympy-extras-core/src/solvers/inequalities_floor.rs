@@ -11,7 +11,13 @@
 //! those of `m1 <= g(x) < m2 + 1`: `floor(x)**2 - 3*floor(x) + 2 <= 0` is `[1,
 //! 3)`, `floor(log(x)) = 0` is `[1, E)`; for a periodic `g` the solutions are
 //! periodic, `floor(sin(x)) = 0` is `Contains(Mod(x, 2*pi), [0, pi/2) U (pi/2,
-//! pi])`.
+//! pi])`. When the integers found are residue classes modulo `N` (batch 40, task
+//! B40S) and `g = p*x + q` with `p`, `q` rational, the solutions repeat with the
+//! period `N/|p|`: `sin(pi*floor(x)/2) > 0` holds for `floor(x)` congruent to 1
+//! modulo 4, `Contains(Mod(x, 4), Interval.Ropen(1, 2))`. Integers which are
+//! neither ranges nor residue classes (`sin(n) > 0`) leave the formula unsolved:
+//! its set is a union over the integers without a period, which the sets module
+//! cannot write.
 //!
 //! **Floors of linear arguments `p*x + q` (`p`, `q` rational), the unknown
 //! anywhere.** The points where one of the floors jumps, `x = (m - q)/p` for
@@ -33,7 +39,10 @@
 //! formula in `t = |c|*x` has rational slopes, and its solutions are scaled back
 //! by `1/|c|`; a periodic part `Contains(Mod(t, P), S)` becomes `Contains(Mod(x,
 //! P/|c|), S/|c|)` (`Mod(c*x, P)` is `c*Mod(x, P/c)` for `c > 0`): `Mod(x, pi) < 1`
-//! is `Contains(Mod(x, pi), Interval.Ropen(0, 1))`.
+//! is `Contains(Mod(x, pi), Interval.Ropen(0, 1))`. Offsets which are not rational
+//! (`Mod(x + 1, pi)`, `frac(x + sqrt(2))`) are moved into the unknown, `x = y -
+//! q/p`, and the answer in `y` is translated back, its residue brought into `[0,
+//! P)`: `Mod(x + 1, pi) < 1` is `Contains(Mod(x, pi), Interval.Ropen(pi - 1, pi))`.
 //!
 //! **One rounding function and real parameters**: a relation `c*floor(g(x)) + d op
 //! 0` with `c` a number and `d` free of `x` is `floor(g) op v`, and over the
@@ -68,7 +77,7 @@ use super::inequalities_integers::{integer_ranges, IntegerRange};
 use crate::core::add::{add, sub};
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
-use crate::core::expr::{is_false, is_true};
+use crate::core::expr::{is_expr, is_false, is_true};
 use crate::core::function::{derivative, expand_default as expand, xreplace_evaluated};
 use crate::core::logic::{and_, false_, not_, or_, true_, truth};
 use crate::core::mul::{div, mul, neg};
@@ -76,7 +85,8 @@ use crate::core::relational::{evaluate_relation, ge, gt, le, lt};
 use crate::error::PolyResult;
 use crate::functions::elementary::integers::{ceiling, floor};
 use crate::numbers::{
-    denom, gcd, numer, rat_ceil, rat_floor, rat_from_int, rat_from_parts, rat_is_negative, recip, Int, Rat,
+    abs, denom, gcd, lcm, mod_floor, numer, rat_ceil, rat_floor, rat_from_int, rat_from_parts, rat_is_integer,
+    rat_is_negative, recip, Int, Rat,
 };
 use crate::sets::conditionset::condition_set;
 use crate::sets::sets::{
@@ -89,6 +99,9 @@ type R = PolyResult<Basic>;
 const MAX_CELLS: usize = 200;
 /// The most values of `n` listed (`_MAX_LISTED`).
 const MAX_LISTED: i64 = 200;
+/// The largest period of the residue classes of [`residues`]
+/// (`_MAX_RESIDUE_PERIOD`).
+const MAX_RESIDUE_PERIOD: i64 = 360;
 
 fn integers() -> Basic {
     Basic::atom(Head::Integers)
@@ -189,11 +202,22 @@ fn by_one_floor(formula: &Basic, x: &Basic, atom: &Basic) -> PolyResult<Option<B
     } else {
         truth(&reduced).map(|holds| if holds { integers() } else { empty_set() })
     };
-    let Some(values) = values else { return Ok(None) };
-    let Some(ranges) = integer_ranges(&values)? else {
-        return Ok(None);
+    let values: Option<Basic> = match values {
+        Some(values) => Some(values),
+        None => solved_integers(&reduced, &n)?,
     };
+    let Some(values) = values else { return Ok(None) };
     let g: &Basic = &atom.args()[0];
+    let Some(ranges) = integer_ranges(&values)? else {
+        // (integers in residue classes, sin(pi*floor(x)/2) > 0: periodic for a linear g; batch 40, task B40S)
+        let Some((period, classes)) = residues(&values, &n)? else {
+            return Ok(None);
+        };
+        let Some(line) = linear(g, x)? else {
+            return Ok(None);
+        };
+        return periodic_cells(x, &line, period, &classes).map(Some);
+    };
     let mut pieces: Vec<Basic> = Vec::new();
     for (low, high) in ranges {
         let mut bounds: Vec<Basic> = Vec::new();
@@ -213,6 +237,158 @@ fn by_one_floor(formula: &Basic, x: &Basic, atom: &Basic) -> PolyResult<Option<B
         pieces.push(found);
     }
     union(&pieces).map(Some)
+}
+
+/// The integer solutions of a formula in `n` as
+/// [`crate::assumptions::solve::solve`] gives them, a `ConditionSet` on `Mod(n,
+/// N)` among them (`sin(pi*n/2) > 0` is `ConditionSet(n, (0 < Mod(n, 4)) &
+/// (Mod(n, 4) < 2), Integers)`); `None` otherwise (`_solved_integers`).
+fn solved_integers(formula: &Basic, n: &Basic) -> PolyResult<Option<Basic>> {
+    let Some(found) = solution_set(formula, n, &integers())? else {
+        return Ok(None);
+    };
+    Ok(residues(&found, n)?.map(|_| found))
+}
+
+/// Residue classes `(N, [r, ...])` of the integers, `0 <= r < N`, increasing.
+type Residues = (i64, Vec<i64>);
+
+/// The value of an integer of at most [`MAX_RESIDUE_PERIOD`] in size.
+fn small_period(n: &Int) -> Option<i64> {
+    i64::try_from(n).ok().filter(|n| n.abs() <= MAX_RESIDUE_PERIOD)
+}
+
+/// A set of integers as residue classes `(N, [r, ...])`, `0 <= r < N`:
+/// `Integers`, the images `a*k + b` of the integers with integer `a` and `b`, a
+/// `ConditionSet` of the integers whose condition holds `n` only in remainders
+/// `Mod(n, N_i)` by positive integers (decided exactly at each residue), their
+/// unions and intersections; `None` for another set, a condition not decided, or
+/// a period beyond [`MAX_RESIDUE_PERIOD`] (`_residues`).
+fn residues(s: &Basic, n: &Basic) -> PolyResult<Option<Residues>> {
+    let integer = |e: &Basic| rational(e).filter(rat_is_integer).map(|v| numer(&v));
+    match s.head() {
+        Head::Integers => Ok(Some((1, vec![0]))),
+        Head::EmptySet => Ok(Some((1, Vec::new()))),
+        Head::ImageSet
+            if s.args()[0].args().len() == 1
+                && s.args().len() == 3
+                && matches!(s.args()[2].head(), Head::Integers)
+                && is_expr(&s.args()[1]) =>
+        {
+            let (k, image): (&Basic, &Basic) = (&s.args()[0].args()[0], &s.args()[1]);
+            let a: Basic = derivative(image, k)?;
+            let b: Basic = expand(&sub(image, &mul(&[a.clone(), k.clone()])?)?)?;
+            let (Some(a), Some(b)) = (integer(&a), integer(&b)) else {
+                return Ok(None);
+            };
+            let Some(period) = small_period(&abs(&a)).filter(|period| *period != 0) else {
+                return Ok(None);
+            };
+            Ok(small_period(&mod_floor(&b, &Int::from(period))).map(|r| (period, vec![r])))
+        }
+        Head::ConditionSet if matches!(s.args()[2].head(), Head::Integers) => {
+            // (an equal symbol may be another node here: replacing it would evaluate again the nodes above it, which
+            // the Python keeps)
+            let condition: Basic = if s.args()[0] == *n {
+                s.args()[1].clone()
+            } else {
+                xreplace_evaluated(&s.args()[1], &HashMap::from([(s.args()[0].clone(), n.clone())]))?
+            };
+            let mut period: Int = Int::ONE;
+            let mut rule: HashMap<Basic, Basic> = HashMap::new();
+            for m in condition.atoms(Some(&|e: &Basic| e.is_function(Function::Mod))) {
+                if !m.has(n) {
+                    continue;
+                }
+                let Some(modulus) = integer(&m.args()[1]).filter(|modulus| *modulus > Int::ZERO) else {
+                    return Ok(None);
+                };
+                if m.args()[0] != *n {
+                    return Ok(None);
+                }
+                period = lcm(&period, &modulus);
+                rule.insert(m, crate::core::symbol::Dummy::new("r", &[]).0);
+            }
+            if xreplace_evaluated(&condition, &rule)?.free_symbols().contains(n) {
+                return Ok(None);
+            }
+            let Some(period) = small_period(&period) else {
+                return Ok(None);
+            };
+            let mut kept: Vec<i64> = Vec::new();
+            for r in 0..period {
+                let at: HashMap<Basic, Basic> = HashMap::from([(n.clone(), Basic::int(r))]);
+                match truth(&xreplace_evaluated(&condition, &at)?) {
+                    Some(true) => kept.push(r),
+                    Some(false) => {}
+                    None => return Ok(None),
+                }
+            }
+            Ok(Some((period, kept)))
+        }
+        Head::Union | Head::Intersection => {
+            let parts: Vec<Option<Residues>> = s.args().iter().map(|a| residues(a, n)).collect::<PolyResult<_>>()?;
+            let Some(known) = parts.into_iter().collect::<Option<Vec<Residues>>>() else {
+                return Ok(None);
+            };
+            let period: Int = known
+                .iter()
+                .fold(Int::ONE, |period, (q, _)| lcm(&period, &Int::from(*q)));
+            Ok(small_period(&period).map(|period| {
+                let every: bool = matches!(s.head(), Head::Intersection);
+                let joined: Vec<i64> = (0..period)
+                    .filter(|r| {
+                        let holds = |(q, classes): &Residues| classes.contains(&(r % q));
+                        if every {
+                            known.iter().all(holds)
+                        } else {
+                            known.iter().any(holds)
+                        }
+                    })
+                    .collect();
+                (period, joined)
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The real `x` with `floor(p*x + q)` in the residue classes `residues` modulo
+/// `period`: the cell of each residue `r` (`[(r - q)/p, (r + 1 - q)/p)` for `p >
+/// 0`, `((r + 1 - q)/p, (r - q)/p]` for `p < 0`) brought into `[0, T)`, `T =
+/// period/|p|`, as `Contains(Mod(x, T), ...)` (`_periodic_cells`).
+fn periodic_cells(x: &Basic, line: &Line, period: i64, residues: &[i64]) -> R {
+    if residues.is_empty() {
+        return Ok(empty_set());
+    }
+    let (p, q): (&Rat, &Rat) = (&line.p, &line.q);
+    let falling: bool = rat_is_negative(p);
+    let size: Rat = if falling { -p.clone() } else { p.clone() };
+    let width: Rat = Rat::from(period) / size;
+    let number = |v: &Rat| Basic::from_rational(v.clone());
+    let mut parts: Vec<Basic> = Vec::new();
+    for r in residues {
+        let (first, second): (Rat, Rat) = ((Rat::from(*r) - q) / p, (Rat::from(*r + 1) - q) / p);
+        let (low, high): (Rat, Rat) = if falling { (second, first) } else { (first, second) };
+        let (low_open, high_open): (bool, bool) = (falling, !falling);
+        let shift: Rat = rat_from_int(&rat_floor(&(&low / &width))) * &width;
+        let (low, high): (Rat, Rat) = (low - &shift, high - &shift);
+        if high < width || (high == width && high_open) {
+            parts.push(interval(&number(&low), &number(&high), low_open, high_open)?);
+        } else {
+            parts.push(interval(&number(&low), &number(&width), low_open, true)?);
+            parts.push(interval(&Basic::zero(), &number(&(high - &width)), false, high_open)?);
+        }
+    }
+    let inside: Basic = union(&parts)?;
+    if inside == window(&width) {
+        return Ok(reals());
+    }
+    condition_set(
+        x,
+        &contains_node(&remainder_node(x, &number(&width)), &inside),
+        &reals(),
+    )
 }
 
 /// The value of a rational number (`Rational`, not a float).
@@ -716,11 +892,22 @@ fn scaled_set(found: &Basic, factor: &Basic, t: &Basic, x: &Basic) -> PolyResult
     match found.head() {
         Head::EmptySet | Head::Reals => Ok(Some(found.clone())),
         Head::Interval => {
+            // (expanded: 2*pi*(1/(2*pi) + 1/2) was an end of the residues of Mod(x + pi, 2*pi) < 1)
             let (start, end, left_open, right_open) = interval_parts(found);
-            interval(&scaled(&start)?, &scaled(&end)?, left_open, right_open).map(Some)
+            interval(
+                &expand(&scaled(&start)?)?,
+                &expand(&scaled(&end)?)?,
+                left_open,
+                right_open,
+            )
+            .map(Some)
         }
         Head::FiniteSet => {
-            let elements: Vec<Basic> = found.args().iter().map(scaled).collect::<PolyResult<_>>()?;
+            let elements: Vec<Basic> = found
+                .args()
+                .iter()
+                .map(|e| expand(&scaled(e)?))
+                .collect::<PolyResult<_>>()?;
             Ok(Some(finite_set(&elements)))
         }
         Head::Union => {
@@ -786,6 +973,94 @@ fn by_scaled_cells(formula: &Basic, x: &Basic, atoms: &[Basic]) -> PolyResult<Op
     match solve_floor_relations(&scaled, &t)? {
         None => Ok(None),
         Some(found) => scaled_set(&found, &div(&Basic::one(), &c)?, &t, x),
+    }
+}
+
+/// Floors of linear arguments `p_i*x + q_i` with offsets which are not all
+/// rational but become so, the slopes kept, when `x` is translated by `d =
+/// q_0/p_0` (`Mod(x + 1, pi)`, whose floor is `floor((x + 1)/pi)`): solved in `y =
+/// x + d` by the methods above, and the solutions translated back, a periodic
+/// part `Contains(Mod(y, P), S)` as `Contains(Mod(x, P), S - d)` with `S - d`
+/// brought back into `[0, P)`: `Mod(x + 1, pi) < 1` is `Contains(Mod(x, pi),
+/// Interval.Ropen(pi - 1, pi))` (batch 40, task B40S; it was left unsolved)
+/// (`_by_translated_cells`).
+fn by_translated_cells(formula: &Basic, x: &Basic, atoms: &[Basic]) -> PolyResult<Option<Basic>> {
+    let mut lines: Vec<(Basic, Basic)> = Vec::new();
+    for atom in atoms {
+        let Some(line) = slope_and_offset(&atom.args()[0], x)? else {
+            return Ok(None);
+        };
+        lines.push(line);
+    }
+    if lines.iter().all(|(_, q)| rational(q).is_some()) {
+        return Ok(None);
+    }
+    let d: Basic = div(&lines[0].1, &lines[0].0)?;
+    for (p, q) in &lines {
+        if rational(&expand(&sub(q, &mul(&[p.clone(), d.clone()])?)?)?).is_none() {
+            return Ok(None);
+        }
+    }
+    let y: Basic = crate::core::symbol::Dummy::new("y", &[(Predicate::real, true)]).0;
+    let moved: Basic = xreplace_evaluated(formula, &HashMap::from([(x.clone(), sub(&y, &d)?)]))?;
+    if !moved.free_symbols().iter().eq([&y]) {
+        return Ok(None);
+    }
+    match solve_floor_relations(&moved, &y)? {
+        None => Ok(None),
+        Some(found) => translated_set(&found, &neg(&d)?, &y, x),
+    }
+}
+
+/// `found + shift` in `x` for a set in `y`: unions of intervals and points, and
+/// periodic condition sets `Contains(Mod(y, P), S)` on an interval, `Mod(x, P)`
+/// then in `S + shift` brought back into `[0, P)`; `None` for another set, or when
+/// a remainder is not decided (`_translated_set`).
+fn translated_set(found: &Basic, shift: &Basic, y: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    match found.head() {
+        Head::EmptySet | Head::Reals => Ok(Some(found.clone())),
+        Head::Interval | Head::FiniteSet => translated(found, shift),
+        Head::Union => {
+            let parts: Vec<Option<Basic>> = found
+                .args()
+                .iter()
+                .map(|a| translated_set(a, shift, y, x))
+                .collect::<PolyResult<_>>()?;
+            match parts.into_iter().collect::<Option<Vec<Basic>>>() {
+                None => Ok(None),
+                Some(parts) => union(&parts).map(Some),
+            }
+        }
+        Head::ConditionSet if found.args()[0] == *y => {
+            let Some((period, classes)) = residue_parts(&found.args()[1], y) else {
+                return Ok(None);
+            };
+            let turns: Basic = floor(&div(shift, &period)?)?;
+            let base: Option<Basic> = translated_set(&found.args()[2], shift, y, x)?;
+            let Some(base) = base else { return Ok(None) };
+            if !rational(&turns).is_some_and(|t| rat_is_integer(&t)) || !is_true(&period, Predicate::positive) {
+                return Ok(None);
+            }
+            let inside_shift: Basic = expand(&sub(shift, &mul(&[turns, period.clone()])?)?)?;
+            let moved: Option<Basic> = translated(&classes, &inside_shift)?;
+            let back: Option<Basic> = translated(&classes, &expand(&sub(&inside_shift, &period)?)?)?;
+            let (Some(moved), Some(back)) = (moved, back) else {
+                return Ok(None);
+            };
+            let window: Basic = interval_node(&Basic::zero(), &period, false, true);
+            let inside: Basic = union(&[
+                intersection(&[moved, window.clone()])?,
+                intersection(&[back, window.clone()])?,
+            ])?;
+            if inside == window {
+                return Ok(Some(base));
+            }
+            if is_empty_node(&inside) {
+                return Ok(Some(empty_set()));
+            }
+            condition_set(x, &contains_node(&remainder_node(x, &period), &inside), &base).map(Some)
+        }
+        _ => Ok(None),
     }
 }
 
@@ -1018,7 +1293,11 @@ pub fn solve_floor_relations(formula: &Basic, x: &Basic) -> PolyResult<Option<Ba
     if found.is_some() {
         return Ok(found);
     }
-    by_scaled_cells(&written, x, &atoms)
+    let found: Option<Basic> = by_scaled_cells(&written, x, &atoms)?;
+    if found.is_some() {
+        return Ok(found);
+    }
+    by_translated_cells(&written, x, &atoms)
 }
 
 #[cfg(test)]
@@ -1051,6 +1330,40 @@ mod tests {
             scaled_set(&found, &pi, &t, &x).unwrap(),
             Some(condition_set(&x, &expected, &reals()).unwrap())
         );
+    }
+
+    #[test]
+    fn residue_classes() {
+        let n: Basic = crate::core::symbol::Dummy::new("n", &[]).0;
+        let k: Basic = crate::core::symbol::Dummy::new("k", &[]).0;
+        assert_eq!(residues(&integers(), &n).unwrap(), Some((1, vec![0])));
+        let image: Basic = add(&[mul(&[Basic::int(-4), k.clone()]).unwrap(), Basic::int(-1)]).unwrap();
+        let variables: Basic = Basic::new(Head::Tuple, vec![k]);
+        let family: Basic = Basic::new(Head::ImageSet, vec![variables, image, integers()]);
+        assert_eq!(residues(&family, &n).unwrap(), Some((4, vec![3])));
+        let odd: Basic = crate::core::relational::eq(&remainder_node(&n, &Basic::int(2)), &Basic::one()).unwrap();
+        let condition: Basic = Basic::new(Head::ConditionSet, vec![n.clone(), odd, integers()]);
+        assert_eq!(residues(&condition, &n).unwrap(), Some((2, vec![1])));
+        assert_eq!(residues(&reals(), &n).unwrap(), None);
+    }
+
+    #[test]
+    fn cells_of_residues_brought_into_the_period() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[(Predicate::real, true)]).0;
+        let line: Line = Line {
+            p: rat(-1, 2),
+            q: rat(1, 2),
+        };
+        // floor(1/2 - x/2) = 0 is -1 < x <= 1: modulo 8, [0, 1] and (7, 8)
+        let found: Basic = periodic_cells(&x, &line, 4, &[0]).unwrap();
+        let int = |k: i64| Basic::int(k);
+        let inside: Basic = union(&[
+            interval_node(&int(0), &int(1), false, false),
+            interval_node(&int(7), &int(8), true, true),
+        ])
+        .unwrap();
+        let expected: Basic = contains_node(&remainder_node(&x, &int(8)), &inside);
+        assert_eq!(found, condition_set(&x, &expected, &reals()).unwrap());
     }
 
     #[test]
