@@ -193,9 +193,9 @@ pub fn beta_facts(f: Function, args: &[Basic]) -> FactList {
             if pole == Some(false) {
                 facts.set(Predicate::real, true);
             }
-        } else if real[0] == Some(false) || (real[0] == Some(true) && real[real.len() - 1] == Some(false)) {
-            facts.set(Predicate::real, false);
         }
+        // (not SymPy's real False for an argument which is not real: beta(-1/2 + I, 2) = 1/((-1/2 + I)*(1/2 + I)) is
+        // -4/5; noon round, task AX1)
     } else if incomplete_beta_is_real(f, args) {
         facts.set(Predicate::real, true);
     }

@@ -43,6 +43,7 @@ pub mod marichev;
 pub mod meijer_branches;
 pub mod meijer_products;
 pub mod meijer_series;
+pub mod meijer_sheets;
 pub mod meijer_substitutions;
 pub mod meijer_transforms;
 pub mod meijerint;

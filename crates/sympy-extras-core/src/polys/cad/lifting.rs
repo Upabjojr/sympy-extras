@@ -135,17 +135,21 @@ pub struct Cad {
     pub projection: Vec<Vec<Poly>>,
     pub method: Method,
     levels: Vec<Vec<Arc<CadCell>>>,
+    /// The lifting which built the cells, for the stacks which a partial
+    /// decomposition did not build (`None` when it is not kept).
+    pub lifting: Option<Rc<Lifting>>,
 }
 
 impl Cad {
     /// The decomposition of its parts (`CAD(gens, polys, projection,
-    /// method, levels)`).
+    /// method, levels, lifting)`).
     pub fn from_parts(
         gens: Vec<Basic>,
         polys: Vec<Poly>,
         projection: Vec<Vec<Poly>>,
         method: Method,
         levels: Vec<Vec<Arc<CadCell>>>,
+        lifting: Option<Rc<Lifting>>,
     ) -> Cad {
         Cad {
             gens,
@@ -153,6 +157,7 @@ impl Cad {
             projection,
             method,
             levels,
+            lifting,
         }
     }
 
@@ -470,5 +475,6 @@ pub fn cylindrical_algebraic_decomposition(polys: &[Basic], gens: &[Basic], meth
         projection,
         method: used,
         levels,
+        lifting: None,
     })
 }

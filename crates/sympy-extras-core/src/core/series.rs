@@ -20,6 +20,7 @@ use crate::core::expr::{factors_of, is, terms_of};
 use crate::core::order::{get_o, getn, order, order_at_zero, remove_o};
 use crate::core::symbol::{Dummy, Symbol};
 use crate::error::{pole_error, value_error, PolyError, PolyResult};
+use crate::functions::elementary::piecewise_germs::{has_piecewise_of, piecewise_series};
 use crate::numbers::*;
 
 type R = PolyResult<Basic>;
@@ -328,6 +329,7 @@ const OWN_NSERIES: &[&str] = &[
     "BesselJ",
     "BesselK",
     "BesselY",
+    "Beta",
     "Ceiling",
     "ChiNode",
     "CiNode",
@@ -340,6 +342,7 @@ const OWN_NSERIES: &[&str] = &[
     "Frac",
     "Gamma",
     "LambertW",
+    "LerchPhi",
     "LiNode",
     "LogGamma",
     "OffsetLiNode",
@@ -382,6 +385,7 @@ const OWN_NSERIES: &[&str] = &[
     "Sinh",
     "Tan",
     "Tanh",
+    "Zeta",
 ];
 
 /// The classes whose expansion is SymPy's generic one by derivatives or
@@ -579,6 +583,7 @@ const NOT_ONE_ARGUMENT: &[&str] = &[
     "Stieltjes",
     "StruveH",
     "StruveL",
+    "StruveTail",
     "Tribonacci",
     "UDivisorSigma",
     "UpperGamma",
@@ -656,6 +661,10 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
                 {
                     return Ok(found);
                 }
+            }
+            // (those of LowerGamma, UpperGamma, Beta and of the helpers of the modified Bessel functions)
+            if let Some(found) = crate::functions::aseries::class_leading_term(e, x, logx, cdir)? {
+                return Ok(found);
             }
             // (and those of the helpers of the tractable forms)
             if let Head::Function(f) = e.head() {
@@ -802,6 +811,11 @@ fn function_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
 
 /// `DefinedFunction._dispatched_leading_term`.
 fn dispatched_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    // (BesselBase._dispatched_leading_term: an order which is not a real number, an argument going to 0; gaps round,
+    // task LS)
+    if let Some(found) = crate::functions::special::bessel_at_zero::leading_term_at_zero(e, x)? {
+        return Ok(found);
+    }
     if let Some(regular) = crate::functions::regular_form(e, x)? {
         return lt(&regular, x, logx, cdir);
     }
@@ -925,14 +939,24 @@ fn piecewise_leading_term(e: &Basic, x: &Basic, cdir: &Basic) -> R {
                 e, x, c
             )));
         }
-        let holds_at_zero = || -> PolyResult<bool> {
-            Ok(matches!(
-                crate::core::subs::subs(c, x, &Basic::zero())?.head(),
-                Head::BooleanTrue
-            ))
-        };
-        if near == NearZero::Holds || (near == NearZero::Other && holds_at_zero()?) {
+        if near == NearZero::Holds {
             return as_leading_term(expr, std::slice::from_ref(x), None, &Basic::zero());
+        }
+        if near == NearZero::Other {
+            match crate::core::subs::subs(c, x, &Basic::zero())?.head() {
+                Head::BooleanTrue => return as_leading_term(expr, std::slice::from_ref(x), None, &Basic::zero()),
+                Head::BooleanFalse => {}
+                // (not SymPy's: a condition which the parameters decide at 0
+                // was passed over as false, so that the leading term of
+                // Piecewise((sin(x)/x, (x < 1) & (y > 0)), (x, True)) was x for
+                // every y, sympy/sympy#32181 PC12)
+                _ => {
+                    return Err(PolyError::NotImplemented(format!(
+                        "as_leading_term({}, {}): the condition {} at 0",
+                        e, x, c
+                    )))
+                }
+            }
         }
     }
     Err(PolyError::NotImplemented(format!("as_leading_term({}, {})", e, x)))
@@ -1304,7 +1328,23 @@ fn hyper_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basi
     if !(arg == x && x0 == zero) {
         use crate::functions::special::hyper::{has_polar, with_parameter_derivatives};
         use crate::simplify::hyperexpand::{hyperexpand, Rewrite};
-        let generic: Basic = match node_generic_nseries(e, x, n, logx, cdir)? {
+        let found: PolyResult<Option<Basic>> = match node_generic_nseries(e, x, n, logx, cdir) {
+            Err(err @ PolyError::Pole(_)) => {
+                // not SymPy's (nan): an argument tending to 0 with no value at 0, x*log(x), whose terms are put into
+                // the series one by one (sympy/sympy#32178 HH4)
+                let composed: Option<Basic> = if parameters_depend || x0 != zero {
+                    None
+                } else {
+                    composed_nseries(e, x, n, logx, cdir)?
+                };
+                return match composed {
+                    Some(series) => hyperexpand(&series, false, Rewrite::Default, None),
+                    None => Err(err),
+                };
+            }
+            other => other,
+        };
+        let generic: Basic = match found? {
             Some(g) => g,
             None => {
                 if !parameters_depend && is(&x0, Predicate::infinite) == Some(true) {
@@ -2284,8 +2324,11 @@ fn exp_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
         // not SymPy's: exp(c*logx + r) is x**c*exp(r), a power of x and no constant (the leading term of
         // x**(-x - 1) - 1/x was -1/x with the sum of logarithms, its exp(-logx) taken for a constant;
         // sympy/sympy#32055 LG4)
+        // (a rest free of the symbol of logx: with logx = -x in Gruntz's algorithm, the rest exp(digamma(x)) of
+        // -x + exp(digamma(x)), which is about x - 1/2, was free of -x, and x*exp(rest) was taken for the
+        // leading term of a function of the order of 1)
         if let Some((c, r)) = power_of_x_apart(&arg, x, logx)? {
-            if !r.has(l) {
+            if r.free_symbols().is_disjoint(&l.free_symbols()) {
                 return mul(&[pow(x, &c)?, exp(&r)?]);
             }
         }
@@ -2336,10 +2379,61 @@ fn exp_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
             return mul(&[pow(x, &c)?, exp(&r)?]);
         }
     }
+    if let Some(l) = logx.filter(|_| stands_for_log) {
+        // not SymPy's: an exponent which is a function of logx (the symbol for log(x)) of its order
+        // (exp(exp(digamma(-logx))), exp(digamma(-logx)) being about -logx - 1/2) is a power of x hidden in
+        // what is taken for a constant: the leading term of x*exp(exp(digamma(digamma(1/x)))) was of the order
+        // of x, and that of 2*sqrt(E) - 2*E*x*exp(exp(digamma(digamma(1/x)))), which tends to 0, 2*sqrt(E).
+        // Written x**k*exp(arg0 - k*logx)
+        if let Some(hidden) = hidden_power(&arg0, l)? {
+            let rest: Basic = add(&[arg0, mul(&[int(-1), hidden.clone(), l.clone()])?])?;
+            return mul(&[pow(x, &hidden)?, exp(&rest)?]);
+        }
+    }
     if stands_for_log && constant {
         return exp(&arg0);
     }
     Err(pole_error(&format!("Cannot expand {} around 0", e)))
+}
+
+/// `k`, the limit of `a/logx` as `logx` (which stands for `log(x)`: a symbol,
+/// or a nonzero number times a symbol, `-x` in Gruntz's algorithm) goes to
+/// `-oo`, when it is a nonzero real number: `exp(a)` is then `x**k` times a
+/// function of `logx` which varies more slowly than any power of `x`. `None`
+/// when the limit is 0, infinite or not found, and when `logx` is of another
+/// form (the leading term is then what it was: `exp(a)`, or `PoleError`)
+/// (`_hidden_power`).
+fn hidden_power(a: &Basic, logx: &Basic) -> PolyResult<Option<Basic>> {
+    let number = crate::core::assumptions::is_number;
+    let (c, s) = crate::core::expr::as_coeff_mul(logx);
+    if !s.is_symbol()
+        || !number(&c)
+        || is(&c, Predicate::extended_real) != Some(true)
+        || is(&c, Predicate::zero) != Some(false)
+    {
+        return Ok(None);
+    }
+    // (logx goes to -oo: s to -oo for a positive c)
+    let toward: Basic = if yes(&c, Predicate::positive) {
+        Basic::negative_oo()
+    } else {
+        Basic::oo()
+    };
+    let k: Basic = match crate::core::limits::limit(&div(a, logx)?, &s, &toward, "+") {
+        Ok(k) => k,
+        Err(err) if caught(&err, true, true, false, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if matches!(k.head(), Head::Limit)
+        || k.has(&s)
+        || !number(&k)
+        || is(&k, Predicate::extended_real) != Some(true)
+        || is(&k, Predicate::finite) != Some(true)
+        || is(&k, Predicate::zero) != Some(false)
+    {
+        return Ok(None);
+    }
+    Ok(Some(k))
 }
 
 /// `(c, r)` with `arg = c*log(x) + r` (`c*logx` when `logx` is given), `c` a
@@ -2777,6 +2871,13 @@ impl LSeries {
         }
         // _yield_lseries: the terms of the sum by increasing order
         let x: Basic = self.x.clone();
+        if let Some(powers) = by_power(&si, &x)? {
+            self.pending.extend(powers);
+            return match self.pending.pop_front() {
+                Some(t) => Ok(Some(self.moved_back(t)?)),
+                None => self.next_term(),
+            };
+        }
         let mut yielded: Basic = Basic::zero();
         let mut o: Basic = mul(&[order(&si, &[(x.clone(), Basic::zero())])?, x.clone()])?;
         let mut ndid: usize = 0;
@@ -2797,6 +2898,29 @@ impl LSeries {
         let first: Basic = self.pending.pop_front().expect("a term");
         Ok(Some(self.moved_back(first)?))
     }
+}
+
+/// The terms of the sum `si` grouped by their power of `x` (the coefficients
+/// may have `log(x)`), by increasing power; `None` when a term is not a
+/// numerical power of `x` times such a coefficient. The shells `O(x**k)`,
+/// `O(x**(k + 1))`, ... of the other terms took the terms of a Puiseux series
+/// together: `x**(1/3) + x` was one term, `log(x + sqrt(x))` gave
+/// `x**(3/2)/3 - x/2` (`_by_power`).
+fn by_power(si: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let logw: Basic = Dummy::new("logw", &[]).0;
+    let mut groups: std::collections::BTreeMap<Rat, Vec<Basic>> = std::collections::BTreeMap::new();
+    for t in terms_of(si) {
+        let Some((_, p)) = x_log_monomial(&t, x, &logw)? else {
+            return Ok(None);
+        };
+        let Some(power) = p.as_rational() else {
+            return Ok(None);
+        };
+        groups.entry(power.clone()).or_default().push(t);
+    }
+    Ok(Some(
+        groups.values().map(|g| add(g)).collect::<PolyResult<Vec<Basic>>>()?,
+    ))
 }
 
 /// The direction from which `e` approaches its value at `x = 0` along
@@ -2850,6 +2974,13 @@ pub fn nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
     if !e.free_symbols().contains(x) {
         return Ok(e.clone());
     }
+    if has_piecewise_of(e, x) && is(cdir, Predicate::negative) != Some(true) {
+        // (a Piecewise whose branch next to 0 depends on the parameters: the Piecewise of the series of the
+        // branches, sympy/sympy#32181 PI2)
+        if let Some(expanded) = piecewise_series(e, x, n, logx, cdir)? {
+            return Ok(expanded);
+        }
+    }
     eval_nseries(e, x, n, logx, cdir)
 }
 
@@ -2887,6 +3018,12 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
             if let Some(found) = crate::functions::special::mb_common::mb_nseries(e, x, n, logx, cdir)? {
                 return Ok(found);
             }
+            // EllipticPi._eval_nseries
+            if let Some(found) =
+                crate::functions::special::elliptic_integrals::elliptic_pi_nseries(e, x, n, logx, cdir)?
+            {
+                return Ok(found);
+            }
             if let Head::Function(f) = e.head() {
                 if crate::functions::special::tractable::is_tractable_helper(*f) {
                     return crate::functions::special::tractable::helper_nseries(e, x, n, logx, cdir);
@@ -2898,14 +3035,7 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
                     return nseries(&form, x, n, logx, cdir);
                 }
             }
-            match dispatched_nseries(e, x, n, logx, cdir) {
-                Err(err @ PolyError::Pole(_)) => {
-                    // an argument tending to its limit faster than any power (besselj(0, exp(-1/x)) raised
-                    // PoleError)
-                    flat_limits_nseries(e, x, n, logx, cdir)?.ok_or(err)
-                }
-                found => found,
-            }
+            defined_function_nseries(e, x, n, logx, cdir)
         }
         Head::Undefined(u) => {
             let one: Option<bool> = u.nargs.as_ref().map(|v| v.len() == 1 && v[0] == 1);
@@ -2979,18 +3109,7 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
             Ok(rv)
         }
         Head::Integral | Head::NonElementaryIntegral => crate::integrals::integral::nseries(e, x, n, logx),
-        Head::Piecewise => {
-            // PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_nseries
-            // (the series of each expression, under its condition)
-            let mut pairs: Vec<(Basic, Basic)> = Vec::new();
-            for pair in e.args() {
-                let [expr, cond] = pair.args() else {
-                    return Err(PolyError::Type("Piecewise takes (expr, cond) pairs".to_string()));
-                };
-                pairs.push((eval_nseries(expr, x, n, logx, &Basic::zero())?, cond.clone()));
-            }
-            crate::functions::elementary::piecewise::piecewise(&pairs)
-        }
+        Head::Piecewise => crate::functions::elementary::piecewise_germs::piecewise_nseries(e, x, n, logx, cdir),
         _ if e.is_atom() => Ok(e.clone()),
         // Expr._eval_nseries, which the other classes keep
         _ => Err(no_nseries_method(e)),
@@ -3006,8 +3125,24 @@ fn no_nseries_method(e: &Basic) -> PolyError {
     ))
 }
 
+/// `DefinedFunction._eval_nseries`.
+pub(crate) fn defined_function_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    match dispatched_nseries(e, x, n, logx, cdir) {
+        Err(err @ PolyError::Pole(_)) => {
+            // an argument tending to its limit faster than any power (besselj(0, exp(-1/x)) raised PoleError)
+            flat_limits_nseries(e, x, n, logx, cdir)?.ok_or(err)
+        }
+        found => found,
+    }
+}
+
 /// `DefinedFunction._dispatched_nseries`.
 fn dispatched_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    // (BesselBase._dispatched_nseries: an order which is not a real number, an argument going to 0; gaps round, task
+    // LS)
+    if let Some(found) = crate::functions::special::bessel_at_zero::nseries_at_zero(e, x, n, logx, cdir)? {
+        return Ok(found);
+    }
     if let Some(regular) = crate::functions::regular_form(e, x)? {
         return eval_nseries(&regular, x, n, logx, cdir);
     }
@@ -4014,6 +4149,19 @@ fn log_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
     };
     let p0: Basic = cancel(&sub(&div(&z, &mul(&[a.clone(), pow(&t, &b)?])?)?, &Basic::one())?)?;
     let mut p: Basic = eval_nseries(&p0, &t, ceiling_int(&nn)?, logx, &Basic::one())?;
+    let has_float = |e: &Basic| e.preorder().iter().any(|n| n.float_precision().is_some());
+    if p.is_add() && has_float(&p) {
+        // z/(a*t**b) - 1 tends to 0: a constant term is the rounding residue of Float coefficients (the series of
+        // log((x + 0.491)/(0.509 - x)) was its constant term alone, the residue -2.2e-16 taken for the leading
+        // term of p; SymPy has the bug too)
+        let kept: Vec<Basic> = p
+            .args()
+            .iter()
+            .filter(|term| !(crate::core::assumptions::is_number(term) && has_float(term)))
+            .cloned()
+            .collect();
+        p = add(&kept)?;
+    }
     if p.preorder()
         .iter()
         .any(|n| matches!(n.head(), Head::Function(Function::Exp)))
@@ -4846,6 +4994,489 @@ fn with_scale(coeff: &Basic, x: &Basic, n: i64, k: &Basic, expo: &Basic, logw: &
     Ok(product)
 }
 
+/// The rational number a float stands for (its exact binary value); another
+/// point itself (`_exact_value`).
+fn exact_value(x0: &Basic) -> Basic {
+    if !x0.is_float() {
+        return x0.clone();
+    }
+    match x0.exact_value() {
+        Some(value) => Basic::from_rational(value.clone()),
+        None => x0.clone(),
+    }
+}
+
+/// The series `s` in `x` computed at the exact value of a float of `prec`
+/// bits, its coefficients with fractions or floats evaluated to that
+/// precision.
+///
+/// A series at a floating-point point is the series at the rational number
+/// the float stands for: in floating-point arithmetic a leading term which
+/// cancels exactly leaves a rounding error, and the terms after it were lost
+/// (`log(x/(1 - x))` at `0.491` was `-0.036 + O((x - 0.491)**2)`, since `(x +
+/// 0.491)/((0.509 - x)*0.9646...) - 1` had the constant term `2.2e-16`;
+/// sympy/sympy#18842). See docs/conventions.md, "Series at a floating-point
+/// point" (`_with_rounded_coefficients`).
+fn with_rounded_coefficients(s: &Basic, x: &Basic, prec: u32) -> R {
+    let o: Option<Basic> = get_o(s)?;
+    let dps: usize = usize::try_from(crate::core::float::prec_to_dps(prec)).unwrap_or(15);
+    let mut terms: Vec<Basic> = Vec::new();
+    for term in terms_of(&remove_o(s)?) {
+        let (mut c, rest) = crate::core::expr::as_independent(&term, x, false)?;
+        // (a coefficient without fractions, I*pi from log(x - 0.1) at 0.1 from the left, is kept as the
+        // floating-point arithmetic kept it)
+        let rounds: bool = c
+            .preorder()
+            .iter()
+            .any(|a| a.is_float() || a.as_rational().is_some_and(|q| !q.is_int()));
+        if rounds {
+            c = crate::core::evalf::evalf(&c, dps, &[])?;
+        }
+        terms.push(mul(&[c, rest])?);
+    }
+    let rounded: Basic = add(&terms)?;
+    match o {
+        Some(o) if is_order(&o) => add(&[rounded, o]),
+        _ => Ok(rounded),
+    }
+}
+
+/// The values `re_p/re_q + I*im_p/im_q` tried for a parameter (the first six
+/// which its assumptions allow): generic, real of both signs and complex,
+/// integers for an integer parameter (`_SAMPLE_VALUES`).
+const SAMPLE_VALUES: [(i64, i64, i64, i64); 16] = [
+    (7, 3, 0, 1),
+    (-5, 2, 0, 1),
+    (3, 5, 4, 7),
+    (-2, 7, -9, 4),
+    (11, 4, 0, 1),
+    (-13, 5, 1, 3),
+    (17, 6, 0, 1),
+    (-19, 7, 0, 1),
+    (5, 1, 0, 1),
+    (-3, 1, 0, 1),
+    (8, 1, 0, 1),
+    (-6, 1, 0, 1),
+    (13, 1, 0, 1),
+    (-11, 1, 0, 1),
+    (2, 9, 0, 1),
+    (23, 1, 0, 1),
+];
+
+/// Six points of the parameters which their assumptions allow, `None` when a
+/// parameter has fewer than three such values (`_sample_points`).
+fn sample_points(parameters: &[Basic]) -> PolyResult<Option<Vec<Vec<(Basic, Basic)>>>> {
+    let mut columns: Vec<Vec<Basic>> = Vec::new();
+    for p in parameters {
+        let mut allowed: Vec<Basic> = Vec::new();
+        for (re_p, re_q, im_p, im_q) in SAMPLE_VALUES {
+            let v: Basic = add(&[
+                Basic::from_rational(rat(re_p, re_q)),
+                mul(&[Basic::from_rational(rat(im_p, im_q)), Basic::imaginary_unit()])?,
+            ])?;
+            if crate::core::assumptions::check_against(&v, p) == Some(true) {
+                allowed.push(v);
+            }
+            if allowed.len() == 6 {
+                break;
+            }
+        }
+        if allowed.len() < 3 {
+            return Ok(None);
+        }
+        columns.push(allowed);
+    }
+    Ok(Some(
+        (0..6)
+            .map(|k: usize| {
+                parameters
+                    .iter()
+                    .zip(&columns)
+                    .enumerate()
+                    .map(|(j, (p, column))| (p.clone(), column[(k + 2 * j) % column.len()].clone()))
+                    .collect()
+            })
+            .collect(),
+    ))
+}
+
+/// How many of the points make a coefficient zero, nonzero, tiny (below
+/// `1e-20`: a zero the evaluation did not see, as likely as not); the points
+/// where it is undecided are not counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ZeroPattern {
+    zeros: usize,
+    nonzeros: usize,
+    tiny: usize,
+}
+
+/// The [`ZeroPattern`] of `c` at the points (the values by
+/// [`crate::numeric::reliable_value`], which writes the hidden zeros it finds
+/// 0) (`_zero_pattern`).
+fn zero_pattern(c: &Basic, points: &[Vec<(Basic, Basic)>]) -> PolyResult<ZeroPattern> {
+    use crate::numeric::{proved_zero, reliable_value};
+    let limit: Rat = rat(1, 10).pow(40);
+    let mut found: ZeroPattern = ZeroPattern::default();
+    for point in points {
+        let value: Basic = crate::core::subs::subs_mapping(c, point)?;
+        let known: Option<bool> = is(&value, Predicate::zero);
+        if known == Some(true) || (value.free_symbols().is_empty() && proved_zero(&value)) {
+            found.zeros += 1;
+            continue;
+        }
+        if known == Some(false) {
+            found.nonzeros += 1;
+            continue;
+        }
+        let Some(numeric) = reliable_value(&value, 30, &[]) else {
+            continue;
+        };
+        if numeric.is_zero() {
+            found.zeros += 1;
+        } else if squared_size(&numeric) < limit && !stable(&numeric, reliable_value(&value, 60, &[]).as_ref()) {
+            // (sin(7/3)**2 + cos(7/3)**2 - 1 comes out as 7.8e-149 with 30 digits, -3.0e-269 with 60: a hidden zero
+            // is noise, which moves with the precision; exp(-50*(7/3)**2) = 6.0e-119 does not)
+            found.tiny += 1;
+        } else {
+            found.nonzeros += 1;
+        }
+    }
+    Ok(found)
+}
+
+/// The square of the absolute value of a number (`_size` is the absolute
+/// value, which a complex number has as a float only).
+fn squared_size(numeric: &crate::core::evalf::Complex) -> Rat {
+    let (re, im) = crate::core::evalf::parts(numeric);
+    let exact = |x: &crate::core::evalf::Real| -> Rat { crate::core::evalf::real_to_fraction(x).unwrap_or(Rat::ZERO) };
+    let (re, im): (Rat, Rat) = (exact(&re), exact(&im));
+    &re * &re + &im * &im
+}
+
+/// Whether a value with 60 digits agrees with the one with 30 to 20 digits,
+/// relative (`_stable`).
+fn stable(low: &crate::core::evalf::Complex, high: Option<&crate::core::evalf::Complex>) -> bool {
+    let Some(high) = high else { return false };
+    let (a, b) = crate::core::evalf::parts(low);
+    let (c, d) = crate::core::evalf::parts(high);
+    let exact = |x: &crate::core::evalf::Real| -> Rat { crate::core::evalf::real_to_fraction(x).unwrap_or(Rat::ZERO) };
+    let (re, im): (Rat, Rat) = (exact(&c) - exact(&a), exact(&d) - exact(&b));
+    &re * &re + &im * &im <= squared_size(high) * rat(1, 10).pow(40)
+}
+
+/// `(c, p)` with `c*x**p` the leading term of `u` at `x = 0` as the series
+/// takes it (the value at 0 when it is finite) (`_leading_part`).
+fn leading_part(u: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let value: Basic = subs(u, x, &Basic::zero())?;
+    if !value.preorder().iter().any(is_infinite_atom) && !is_zero_number(&value) {
+        return Ok(Some((value, Basic::zero())));
+    }
+    let lead: Basic = match as_leading_term(u, std::slice::from_ref(x), None, &Basic::zero()) {
+        Ok(lead) => lead,
+        Err(err) if caught(&err, true, true, true, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let (c, p) = crate::solvers::solvers::as_coeff_exponent(&lead, x)?;
+    if c.has(x) || p.has(x) {
+        return Ok(None);
+    }
+    Ok(Some((c, p)))
+}
+
+/// The subexpressions of `e` whose leading coefficient its expansion divides
+/// by or takes a root or a logarithm of: the bases of powers whose exponent is
+/// not a nonnegative integer, the arguments of logarithms
+/// (`_expanded_inner`).
+fn expanded_inner(e: &Basic, x: &Basic) -> Vec<Basic> {
+    let mut found: Vec<Basic> = Vec::new();
+    for node in e.preorder() {
+        let inner: Option<&Basic> = if node.is_pow() {
+            let whole: bool = node.args()[1]
+                .as_rational()
+                .is_some_and(|q| q.is_int() && *q >= Rat::ZERO);
+            if whole {
+                None
+            } else {
+                Some(&node.args()[0])
+            }
+        } else if node.is_function(Function::Log) {
+            node.args().first()
+        } else {
+            None
+        };
+        if let Some(inner) = inner {
+            if inner.has(x) && inner.free_symbols().iter().any(|s| s != x) && !found.contains(inner) {
+                found.push(inner.clone());
+            }
+        }
+    }
+    found
+}
+
+/// `e` checked for leading coefficients of its inner expansions which vanish
+/// for some values of the parameters only.
+///
+/// The expansion of `log(u)`, `u**p` and `1/u` starts from the leading term
+/// `c*x**m` of `u`, a coefficient `c` of the parameters which the expansion
+/// takes to be nonzero (the generic answer: at the isolated values where it
+/// vanishes, `log(a + x)` at `a = 0`, the series is undefined, as SymPy has
+/// it). When `c` vanishes on a whole region (`sqrt(a**2) - a`, zero for
+/// `re(a) > 0`), the generic series is wrong there: `log(sqrt(a**2) - a + x)` was
+/// `log(-a + sqrt(a**2)) - x/(a - sqrt(a**2)) + O(x**2)`, which divides by zero
+/// for every positive `a`. `c` is evaluated at six points of the parameters
+/// (real of both signs, complex, as their assumptions allow; a value below
+/// `1e-20` which changes with the precision is a zero the evaluation did not
+/// see): zero at some and not at others, `NotImplementedError` is raised; zero
+/// at all, `c` is written 0 when `simplify` proves it (`re(a)**2 + im(a)**2 -
+/// Abs(a)**2`, of which `log(x + re(a)**2 + im(a)**2 - Abs(a)**2)` is
+/// `log(x)`), `NotImplementedError` is raised otherwise. A coefficient with no
+/// zero among the points is taken nonzero, as before (see
+/// docs/conventions.md, "Parameters in the coefficients of a series")
+/// (`_with_parameter_coefficients`).
+fn with_parameter_coefficients(e: &Basic, x: &Basic) -> R {
+    let mut parameters: Vec<Basic> = e
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s != x && s.is_symbol())
+        .collect();
+    parameters.sort_by_key(crate::core::sorting::sort_key);
+    if parameters.is_empty() {
+        return Ok(e.clone());
+    }
+    let Some(points) = sample_points(&parameters)? else {
+        return Ok(e.clone());
+    };
+    let mut e: Basic = e.clone();
+    for _ in 0..4 {
+        let mut rewritten: Option<Basic> = None;
+        for u in expanded_inner(&e, x) {
+            let Some((c, m)) = leading_part(&u, x)? else {
+                continue;
+            };
+            if !c.free_symbols().iter().any(|s| s != x) || is(&c, Predicate::zero).is_some() {
+                continue;
+            }
+            let pattern: ZeroPattern = zero_pattern(&c, &points)?;
+            if pattern.zeros == 0 && pattern.tiny == 0 {
+                // (no sign of a zero: generic, as before; f(a) of an undefined f is not evaluated at all)
+                continue;
+            }
+            if pattern.nonzeros > 0 || !proved_identically_zero(&c)? {
+                return Err(not_implemented(&format!(
+                    "the series depends on whether {} is zero, which it is for some values of the parameters and not \
+                     for others",
+                    c
+                )));
+            }
+            let without: Basic = add(&[u.clone(), mul(&[int(-1), c, pow(x, &m)?])?])?;
+            rewritten = Some(e.xreplace(&std::collections::HashMap::from([(u, without)])));
+            break;
+        }
+        match rewritten {
+            Some(next) => e = next,
+            None => return Ok(e),
+        }
+    }
+    Ok(e)
+}
+
+/// Whether `simplify` proves `c` zero for every value of its symbols
+/// (directly or after `expand_complex`) (`_proved_identically_zero`).
+fn proved_identically_zero(c: &Basic) -> PolyResult<bool> {
+    let simplify =
+        |e: &Basic| -> R { crate::simplify::simplify::simplify(e, &crate::simplify::simplify::Options::default()) };
+    let expand_complex = |e: &Basic| -> R {
+        let mut complex: crate::core::function::Hints = hints();
+        complex.complex = true;
+        crate::core::function::expand_with(e, true, complex)
+    };
+    for parts in [false, true] {
+        let result: Option<Basic> = crate::timeout::attempt_within(Some(5.0), || {
+            if parts {
+                simplify(&expand_complex(c)?)
+            } else {
+                simplify(c)
+            }
+        })?;
+        if result.is_some_and(|r| yes(&r, Predicate::zero)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The functions whose expansions at a point bring no `log(x)` which is not
+/// already in the terms below the order term (the other functions, a
+/// logarithm, a power with `x` in the exponent may: `besselk(2, x)` is
+/// `2/x**2 - 1/2 + O(x**2*log(x))`) (`_LOG_FREE`).
+const LOG_FREE: [Function; 25] = [
+    Function::Sin,
+    Function::Cos,
+    Function::Tan,
+    Function::Cot,
+    Function::Sec,
+    Function::Csc,
+    Function::Sinh,
+    Function::Cosh,
+    Function::Tanh,
+    Function::Coth,
+    Function::Sech,
+    Function::Csch,
+    Function::Exp,
+    Function::Asin,
+    Function::Acos,
+    Function::Atan,
+    Function::Acot,
+    Function::Asinh,
+    Function::Abs,
+    Function::Sign,
+    Function::Re,
+    Function::Im,
+    Function::Floor,
+    Function::Ceiling,
+    Function::Frac,
+];
+
+/// Whether the expansion of `e` at `x = 0` may have `log(x)` in its terms
+/// beyond the order asked for (`_may_have_logarithms`).
+fn may_have_logarithms(e: &Basic, x: &Basic) -> bool {
+    e.preorder().iter().any(|node| {
+        if !crate::core::expr::is_expr(node) || !node.has(x) {
+            return false;
+        }
+        match node.head() {
+            Head::Pow => node.args()[1].has(x),
+            Head::Function(f) => !LOG_FREE.contains(f),
+            Head::Undefined(_) => true,
+            _ => false,
+        }
+    })
+}
+
+/// Whether `e` is a sum of terms whose expansions have no `log(x)` and of
+/// logarithms of such terms: `log(u)` is `log(c) + m*log(x) + log(1 + p)` with
+/// `c*x**m` the leading term of `u` and `p` a series in powers of `x`, so
+/// `log(x)` is in no term but the constant one (`log(cos(x)**2 +
+/// sin(x)**2 - 1 + x)`, whose deeper expansions for the check below are slow)
+/// (`_logarithms_only_in_the_constant_term`).
+fn logarithms_only_in_the_constant_term(e: &Basic, x: &Basic) -> bool {
+    !terms_of(e).iter().any(|term| {
+        let inner: &Basic = if term.is_function(Function::Log) {
+            &term.args()[0]
+        } else {
+            term
+        };
+        may_have_logarithms(inner, x)
+    })
+}
+
+/// The degree in `logw` of a coefficient rational in it (`2` for `logw**2/3 -
+/// logw`, `-1` for `1/logw`), its growth as `logw` goes to `-oo`; `None` when
+/// it is not rational in `logw` (`_log_degree`).
+fn log_degree(c: &Basic, logw: &Basic) -> PolyResult<Option<i64>> {
+    use crate::polys::polytools::Poly;
+    if !c.has(logw) {
+        return Ok(Some(0));
+    }
+    let (numerator, denominator) =
+        crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(c, false, true)?)?;
+    let polynomial = |e: &Basic| -> PolyResult<Option<Poly>> {
+        match Poly::new(e, std::slice::from_ref(logw)) {
+            Ok(p) => Ok(Some(p)),
+            Err(PolyError::Polys(..)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    };
+    let (Some(top), Some(bottom)) = (polynomial(&numerator)?, polynomial(&denominator)?) else {
+        return Ok(None);
+    };
+    if top.is_zero() {
+        return Ok(None);
+    }
+    Ok(Some(top.degree(0)? - bottom.degree(0)?))
+}
+
+/// `(c, p)` for a term `c*x**p` with `c` free of `x` (rational in `logw`,
+/// which stands for `log(x)`); `None` for another term (`_x_log_monomial`).
+fn x_log_monomial(t: &Basic, x: &Basic, logw: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let (c, p) = crate::solvers::solvers::as_coeff_exponent(&subs(t, &log(x)?, logw)?, x)?;
+    if c.has(x) || !crate::core::assumptions::is_number(&p) || p.has(x) {
+        return Ok(None);
+    }
+    Ok(Some((c, p)))
+}
+
+/// The order term `o = O(x**m*log(x)**k)` of the series `s1` of `e`, with the
+/// power of `log(x)` of the remainder.
+///
+/// The `_eval_nseries` of the classes count the order of a term by its power
+/// of `x`, `log(x)` being a constant, and the power of `log(x)` of their order
+/// term is not always that of the remainder: the series of `1/(1 + x*log(x))`
+/// to `O(x**2)` is `1 - x*log(x)`, and the remainder `x**2*log(x)**2` is not
+/// `O(x**2)`; `log(x)/(1 + x*log(x))` was `log(x) - x*log(x)**2 +
+/// O(x**2*log(x))`, its remainder `x**2*log(x)**3` (SymPy 1.14 the same). The
+/// terms of a deeper expansion whose power of `x` is `m`, less those of `s1`,
+/// are the leading part of the remainder: their coefficient, a rational
+/// function of `log(x)`, gives the power of `log(x)` (the deeper expansion's
+/// own order term is not used) (`_with_log_power_of_remainder`).
+fn with_log_power_of_remainder(e: &Basic, s1: &Basic, o: &Basic, x: &Basic, n: i64, cdir: &Basic) -> R {
+    let unchanged: Basic = o.clone();
+    if !is_order(o) {
+        return Ok(unchanged);
+    }
+    let (inner, limits) = crate::core::order::parts(o);
+    if limits.len() != 1 || limits[0].0 != *x || !is_zero_number(&limits[0].1) {
+        return Ok(unchanged);
+    }
+    let lx: Basic = log(x)?;
+    if !(s1.has(&lx) || inner.has(&lx) || may_have_logarithms(e, x)) {
+        return Ok(unchanged);
+    }
+    if logarithms_only_in_the_constant_term(e, x) {
+        return Ok(unchanged);
+    }
+    let logw: Basic = Dummy::new("logw", &[]).0;
+    let Some((claimed, m)) = x_log_monomial(&inner, x, &logw)? else {
+        return Ok(unchanged);
+    };
+    let Some(k_claimed) = log_degree(&claimed, &logw)? else {
+        return Ok(unchanged);
+    };
+    let mut deeper: Option<Basic> = None;
+    for more in 1..=3 {
+        let candidate: Basic = match eval_nseries(e, x, n + more, None, cdir) {
+            Ok(candidate) => candidate,
+            Err(err) if caught(&err, true, true, true, true) => return Ok(unchanged),
+            Err(err) => return Err(err),
+        };
+        if let Some(reached) = getn(&candidate)? {
+            if crate::core::assumptions::is_number(&reached) && less(&m, &reached)? {
+                deeper = Some(candidate);
+                break;
+            }
+        }
+    }
+    let Some(deeper) = deeper else {
+        return Ok(unchanged);
+    };
+    let mut coefficient: Basic = Basic::zero();
+    // (the terms of s1 subtracted: x**2*log(x)**2 + O(x**2) for atan(x*log(x))**2 is right, its remainder x**4*...)
+    let difference: Basic = add(&[remove_o(&deeper)?, neg(s1)?])?;
+    for t in terms_of(&crate::core::function::expand_default(&difference)?) {
+        let Some((c, p)) = x_log_monomial(&t, x, &logw)? else {
+            // a term which is not a power of x times logarithms (x**a, exp(-1/x)): not decided here
+            return Ok(unchanged);
+        };
+        if p == m {
+            coefficient = add(&[coefficient, c])?;
+        }
+    }
+    match log_degree(&coefficient, &logw)? {
+        Some(k) if k > k_claimed => order_at_zero(&mul(&[pow(x, &m)?, pow(&lx, &int(k))?])?, x),
+        _ => Ok(unchanged),
+    }
+}
+
 /// The series of `e` at `x = x0` up to `O((x - x0)**n, (x, x0))` (`series`;
 /// `x` the only free symbol when `None`).
 ///
@@ -4906,9 +5537,14 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
         };
     }
     if !is_zero_number(x0) || cdir != Basic::one() {
+        // at the exact value of the float, the coefficients rounded to its precision (sympy/sympy#18842)
+        let point: Basic = exact_value(x0);
         let moved: Basic =
-            crate::core::subs::subs_mapping(e, &[(x.clone(), add(&[x0.clone(), mul(&[cdir.clone(), x.clone()])?])?)])?;
-        let s: Basic = series(&moved, Some(&x), &Basic::zero(), n, "+", logx, &Basic::one())?;
+            crate::core::subs::subs_mapping(e, &[(x.clone(), add(&[point, mul(&[cdir.clone(), x.clone()])?])?)])?;
+        let mut s: Basic = series(&moved, Some(&x), &Basic::zero(), n, "+", logx, &Basic::one())?;
+        if let Some(prec) = x0.float_precision() {
+            s = with_rounded_coefficients(&s, &x, prec)?;
+        }
         let back: Basic = sub(&div(&x, &cdir)?, &div(x0, &cdir)?)?;
         return crate::core::subs::subs_mapping(&s, &[(x.clone(), back)]);
     }
@@ -4918,6 +5554,20 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
         let rv: Basic = series(&subs(e, &x, &xpos)?, Some(&xpos), x0, n, "+", logx, &cdir)?;
         return in_the_variable(&rv, &xpos, &x);
     }
+    if has_piecewise_of(e, &x) {
+        // each Piecewise by its branch next to 0, or the Piecewise of the series of the branches at the top: one
+        // inside a product, a power or a function was one term there, of which the leading term was kept
+        // (sympy/sympy#32181 PI2)
+        if let Some(expanded) = piecewise_series(e, &x, n, logx, &cdir)? {
+            return Ok(expanded);
+        }
+    }
+    let checked: Basic = if e.free_symbols().iter().any(|s| *s != x) {
+        with_parameter_coefficients(e, &x)?
+    } else {
+        e.clone()
+    };
+    let e: &Basic = &checked;
     let mut s1: Basic = match eval_nseries(e, &x, n, logx, &cdir) {
         Ok(s) => s,
         // exp(w**b) with a symbol b of unknown sign: no expansion holds for
@@ -5016,10 +5666,61 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
             Err(err) => return Err(err),
         }
     }
-    let rest: Basic = o.unwrap_or_else(Basic::zero);
+    let mut rest: Basic = o.unwrap_or_else(Basic::zero);
+    if logx.is_none() && is_order(&rest) {
+        rest = with_log_power_of_remainder(e, &s1, &rest, &x, n, &cdir)?;
+    }
     match crate::simplify::radsimp::collect(&s1, std::slice::from_ref(&x), None, Some(false)) {
         Ok(c) => add_operator(&c, &rest),
         Err(err) if caught(&err, false, true, false, false) => add_operator(&s1, &rest),
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::parsing::parse;
+
+    /// The degree in `log(x)` of a rational coefficient, and the monomials
+    /// `c*x**p` with a coefficient in `log(x)`.
+    #[test]
+    fn degrees_of_logarithms() {
+        let logw: Basic = Symbol::new("L", &[]).0;
+        for (text, degree) in [
+            ("L**2/3 - L", Some(2)),
+            ("1/L", Some(-1)),
+            ("3", Some(0)),
+            ("exp(L)", None),
+        ] {
+            let c: Basic = parse(text, true).expect("an expression");
+            assert_eq!(log_degree(&c, &logw).expect("no error"), degree, "{}", text);
+        }
+        let x: Basic = Symbol::new("x", &[]).0;
+        let term: Basic = parse("3*x**2*log(x)", true).expect("an expression");
+        let (c, p) = x_log_monomial(&term, &x, &logw).expect("no error").expect("a monomial");
+        assert_eq!(p, int(2));
+        assert_eq!(c, mul(&[int(3), logw]).expect("3*L"));
+    }
+
+    /// The terms of a Puiseux series are told apart by their power.
+    #[test]
+    fn terms_by_power() {
+        let x: Basic = Symbol::new("x", &[]).0;
+        let sum: Basic = parse("x + x**(1/3) + 2*x*log(x)", true).expect("an expression");
+        let groups: Vec<Basic> = by_power(&sum, &x).expect("no error").expect("powers of x");
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].to_string(), "x**(1/3)");
+    }
+
+    /// Real parameters have real sample values only.
+    #[test]
+    fn sample_values_satisfy_the_assumptions() {
+        let p: Basic = Symbol::new("p", &[(Predicate::positive, true)]).0;
+        let points = sample_points(std::slice::from_ref(&p))
+            .expect("no error")
+            .expect("values");
+        assert_eq!(points.len(), 6);
+        assert!(points.iter().all(|point| yes(&point[0].1, Predicate::positive)));
     }
 }

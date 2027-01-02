@@ -508,11 +508,14 @@ pub enum Function {
     Erfs,
     /// SymPy's helper `_eis(z) = exp(-z)*Ei(z)` (Gruntz).
     Eis,
-    /// The helpers `_lerchs`, `_uppergammas`, `_struvetail` of the tractable
-    /// forms (`functions/special/tractable.rs`).
+    /// The helpers `_lerchs`, `_uppergammas`, `_gammashift`, `_gammatail`, `_struvetail`,
+    /// `_confluenttail` of the tractable forms (`functions/special/tractable.rs`).
     LerchTail,
     UpperGammaTail,
+    IncompleteGammaShifted,
+    IncompleteGammaTail,
     StruveTail,
+    ConfluentTail,
     /// The Struve, Anger and Weber functions (`functions/special/struve.rs`).
     StruveH,
     StruveL,
@@ -622,7 +625,10 @@ impl Function {
             Function::Eis => "_eis",
             Function::LerchTail => "_lerchs",
             Function::UpperGammaTail => "_uppergammas",
+            Function::IncompleteGammaShifted => "_gammashift",
+            Function::IncompleteGammaTail => "_gammatail",
             Function::StruveTail => "_struvetail",
+            Function::ConfluentTail => "_confluenttail",
             Function::AiryAis => "_airyais",
             Function::AiryBis => "_airybis",
             Function::BesselKs => "_besselk",
@@ -818,7 +824,10 @@ impl Function {
             Function::Eis => "Eis",
             Function::LerchTail => "LerchTail",
             Function::UpperGammaTail => "UpperGammaTail",
+            Function::IncompleteGammaShifted => "IncompleteGammaShifted",
+            Function::IncompleteGammaTail => "IncompleteGammaTail",
             Function::StruveTail => "StruveTail",
+            Function::ConfluentTail => "ConfluentTail",
             Function::AiryAis => "AiryAis",
             Function::AiryBis => "AiryBis",
             Function::BesselKs => "BesselKs",
@@ -1033,7 +1042,10 @@ impl Function {
             | Function::Eis
             | Function::LerchTail
             | Function::UpperGammaTail
+            | Function::IncompleteGammaShifted
+            | Function::IncompleteGammaTail
             | Function::StruveTail
+            | Function::ConfluentTail
             | Function::AiryAis
             | Function::AiryBis
             | Function::SphericalJ
@@ -1593,6 +1605,9 @@ impl Basic {
                 c.numerator().hash(&mut hasher);
                 c.denominator().hash(&mut hasher);
             }
+            for c in &data.ground {
+                c.0.hash.hash(&mut hasher);
+            }
             if let Some(k) = args.get(1) {
                 k.0.hash.hash(&mut hasher);
             }
@@ -2000,7 +2015,7 @@ impl PartialEq for Basic {
                 && whole(other);
         }
         if let (Head::ComplexRootOf(a), Head::ComplexRootOf(b)) = (&self.0.head, &other.0.head) {
-            return a.coefficients == b.coefficients && self.0.args[1] == other.0.args[1];
+            return a.coefficients == b.coefficients && a.ground == b.ground && self.0.args[1] == other.0.args[1];
         }
         if matches!(self.0.head, Head::Subs) && self.0.args.len() == 3 && other.0.args.len() == 3 {
             // the name of a bound variable is not part of the value

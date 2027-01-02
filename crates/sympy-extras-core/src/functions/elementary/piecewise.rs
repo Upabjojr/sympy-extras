@@ -346,6 +346,29 @@ pub fn has_piecewise(e: &Basic) -> bool {
     false
 }
 
+/// Whether [`piecewise_fold`] brings a `Piecewise` of `e` up: one whose
+/// conditions have no variable bound by a node above it (those stay inside, see
+/// [`bound_variables`]) (`_has_liftable_piecewise`).
+fn has_liftable_piecewise(e: &Basic, bound: &HashSet<Basic>) -> bool {
+    if is_piecewise(e) {
+        return !e
+            .args()
+            .iter()
+            .any(|p| pair_cond(p).free_symbols().iter().any(|s| bound.contains(s)));
+    }
+    let own: Vec<Basic> = if is_expression(e) {
+        bound_variables(e)
+    } else {
+        Vec::new()
+    };
+    if own.is_empty() {
+        return e.args().iter().any(|a| has_liftable_piecewise(a, bound));
+    }
+    let mut inner: HashSet<Basic> = bound.clone();
+    inner.extend(own);
+    e.args().iter().any(|a| has_liftable_piecewise(a, &inner))
+}
+
 fn common_prefix(lists: &[Vec<Basic>]) -> Vec<Basic> {
     let mut prefix: Vec<Basic> = Vec::new();
     let length: usize = lists.iter().map(Vec::len).min().unwrap_or(0);
@@ -381,8 +404,9 @@ fn bound_variables(expr: &Basic) -> Vec<Basic> {
 
 /// `piecewise_fold(expr, evaluate)`: the `Piecewise` parts of `expr`
 /// brought to the top (`evaluate` `Some(true)` evaluates the result,
-/// `Some(false)` keeps the node, `None` also drops the repeated conditions
-/// and unwraps a single true pair, as SymPy's).
+/// `Some(false)` gives the raw pairs, of the inner `Piecewise` too, `None` also
+/// drops the repeated conditions, each pair kept where its condition first
+/// appears, and unwraps a single true pair, as SymPy's).
 pub fn piecewise_fold(expr: &Basic, evaluate: Option<bool>) -> PolyResult<Basic> {
     if !has_piecewise(expr) {
         return Ok(expr.clone());
@@ -391,13 +415,24 @@ pub fn piecewise_fold(expr: &Basic, evaluate: Option<bool>) -> PolyResult<Basic>
     if is_piecewise(expr) {
         for pair in expr.args() {
             let (mut e, c) = (pair_expr(pair).clone(), pair_cond(pair).clone());
+            // (the evaluation passed on: the inner Piecewise were folded with
+            // the default, evaluated, so that evaluate=False gave
+            // Piecewise((f(1), (x < 0) | (x < 1)), (f(2), True)) for
+            // f(Piecewise((1, x < 0), (1, x < 1), (2, True))) with its pairs
+            // merged, sympy/sympy#32181 PC18)
             if !is_piecewise(&e) {
-                e = piecewise_fold(&e, Some(true))?;
+                e = piecewise_fold(&e, evaluate)?;
+                // (a branch with nothing to bring up comes back with evaluate=False as Piecewise((e, True)), which the
+                // folding of the result brought up again, without end: the branch itself. The Python ends with a
+                // RecursionError there)
+                if e.args().len() == 1 && is_piecewise(&e) && *pair_cond(&e.args()[0]) == true_() {
+                    e = pair_expr(&e.args()[0]).clone();
+                }
             }
             if is_piecewise(&e) {
                 for inner in e.args() {
                     new_args.push((
-                        piecewise_fold(pair_expr(inner), Some(true))?,
+                        piecewise_fold(pair_expr(inner), evaluate)?,
                         and_(&[pair_cond(inner).clone(), c.clone()]),
                     ));
                 }
@@ -464,7 +499,7 @@ pub fn piecewise_fold(expr: &Basic, evaluate: Option<bool>) -> PolyResult<Basic>
         let bound: Vec<Basic> = bound_variables(expr);
         for part in &parts {
             let f: Basic = if is_expression(part) {
-                piecewise_fold(part, Some(true))?
+                piecewise_fold(part, evaluate)?
             } else {
                 part.clone()
             };
@@ -509,17 +544,13 @@ pub fn piecewise_fold(expr: &Basic, evaluate: Option<bool>) -> PolyResult<Basic>
         }
     }
     if evaluate.is_none() {
-        // the first expression of each condition, in the order of the last
-        // occurrences (a dict filled from the end)
-        let mut order: Vec<Basic> = Vec::new();
-        let mut seen: HashMap<Basic, Basic> = HashMap::new();
-        for (e, c) in new_args.iter().rev() {
-            if !seen.contains_key(c) {
-                order.push(c.clone());
-            }
-            seen.insert(c.clone(), e.clone());
-        }
-        new_args = order.into_iter().rev().map(|c| (seen[&c].clone(), c)).collect();
+        // each condition once, with the expression and in the place of its
+        // first pair (SymPy's dictionary of the reversed pairs kept the first
+        // expression in the place of the last pair: Piecewise((1, x <= 0), (2,
+        // x <= -1), (3, x < -2), (4, x <= 0)) became Piecewise((2, x <= -1),
+        // (3, x < -2), (1, x <= 0)), 2 at x = -5 for 1, sympy/sympy#32181 PC3)
+        let mut seen: HashSet<Basic> = HashSet::new();
+        new_args.retain(|(_, c)| seen.insert(c.clone()));
     }
     let result: Basic = if evaluate != Some(false) {
         piecewise(&new_args)?
@@ -540,8 +571,17 @@ pub fn piecewise_fold(expr: &Basic, evaluate: Option<bool>) -> PolyResult<Basic>
     {
         return Ok(pair_expr(&result.args()[0]).clone());
     }
-    if is_piecewise(&result) && result.args().iter().any(|p| has_piecewise(pair_expr(p))) {
-        return piecewise_fold(&result, Some(true));
+    // (only the Piecewise which a folding brings up: one kept inside an
+    // integral by its variable made the folding of Piecewise((Integral(
+    // Piecewise((x, x < 1), (0, True)), (x, 0, 2)), y < 0), (1, True)) recurse
+    // without end)
+    if is_piecewise(&result)
+        && result
+            .args()
+            .iter()
+            .any(|p| has_liftable_piecewise(pair_expr(p), &HashSet::new()))
+    {
+        return piecewise_fold(&result, evaluate);
     }
     Ok(result)
 }
@@ -852,7 +892,10 @@ pub type IntervalPiece = (Basic, Basic, Basic, usize);
 
 /// The intervals of `sym` on which the pieces apply, or the reason a
 /// condition cannot be written with intervals of `sym`
-/// (`piecewise_intervals`, SymPy's `Piecewise._intervals`).
+/// (`piecewise_intervals`, SymPy's `Piecewise._intervals`). The isolated points
+/// where a relation holds (`Eq(x, 0)`, the solution of `Abs(x) <= 0`) are
+/// dropped, which does not change an integral; with `err_on_eq` they make it
+/// fail, as an equation among the conditions does.
 pub fn piecewise_intervals(pw: &Basic, sym: &Basic, err_on_eq: bool) -> PolyResult<Result<Vec<IntervalPiece>, String>> {
     use crate::core::relational::{gt, lt};
     use crate::functions::elementary::miscellaneous::{max_, min_};
@@ -877,6 +920,12 @@ pub fn piecewise_intervals(pw: &Basic, sym: &Basic, err_on_eq: bool) -> PolyResu
             }
             Err(e) => return Err(e),
         };
+        if err_on_eq && rv.preorder().iter().any(|a| is_rel(a, &[RelOp::Eq])) {
+            // the isolated points where a relation holds (Abs(x) <= 0 at x =
+            // 0, (x - 3)*(x - 1)**2 >= 0 at x = 1) are no intervals: dropped, as
+            // for an integral, they were lost by simplify (sympy/sympy#32180 SI2)
+            return Ok(Err(format!("encountered Eq condition: {}", rv)));
+        }
         let rv: Basic = if matches!(rv.head(), Head::Relational(_)) {
             if rv.args()[0] != *sym || rv.args()[1].free_symbols().contains(sym) {
                 return Ok(Err(format!("Unable to solve relational {} for {}.", r, sym)));
@@ -921,6 +970,9 @@ pub fn piecewise_intervals(pw: &Basic, sym: &Basic, err_on_eq: bool) -> PolyResu
             cond = distribute_or_over_and_pw(&cond);
         }
         if matches!(cond.head(), Head::Or) {
+            if err_on_eq && cond.args().iter().any(|o| is_rel(o, &[RelOp::Eq])) {
+                return Ok(Err(format!("encountered Eq condition: {}", cond)));
+            }
             for o in cond.args() {
                 if !is_rel(o, &[RelOp::Eq]) {
                     expr_cond.push((i, expr.clone(), o.clone()));
@@ -1017,11 +1069,141 @@ pub fn piecewise_intervals(pw: &Basic, sym: &Basic, err_on_eq: bool) -> PolyResu
     Ok(Ok(unique))
 }
 
-/// SymPy's `simplify` of a condition, natively (`_simplify_condition`).
+/// SymPy's `simplify` of a condition, natively; the condition as it is when an
+/// equation substituted into its other relations makes one of them invalid
+/// (`Eq(f(x), -1) & (sqrt(f(x)) < y)`: an invalid comparison of `I` was raised,
+/// sympy/sympy#32181 PC14) (`_simplify_condition`).
 pub(crate) fn simplify_condition(c: &Basic) -> PolyResult<Basic> {
     use crate::assumptions::refine::{measure, simplify_relational};
     let relation = |r: &Basic| simplify_relational(r, 1.7, false, true);
-    crate::logic::boolsimp::simplify_boolean(c, &relation, &measure, 1.7, true)
+    match crate::logic::boolsimp::simplify_boolean(c, &relation, &measure, 1.7, true) {
+        Err(PolyError::Type(_)) => Ok(c.clone()),
+        other => other,
+    }
+}
+
+/// The pieces of [`piecewise_simplify_arguments`] on the disjoint intervals of
+/// `x` from `abe` ([`piecewise_intervals`]); `None` when an endpoint cannot be
+/// placed, a membership which the sets do not decide (`_interval_arguments`).
+// PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:piecewise_simplify_arguments (the intervals)
+fn interval_arguments(
+    pairs: &[(Basic, Basic)],
+    x: &Basic,
+    abe: Vec<IntervalPiece>,
+) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+    use crate::core::relational::{ge, gt, le, lt};
+    use crate::sets::sets::{complement, contains, empty_set, finite_set, inf, interval, is_subset, reals, union};
+    let include = |c: &Basic, a: &Basic| -> PolyResult<bool> {
+        match crate::core::subs::subs(c, x, a) {
+            Ok(v) => Ok(v == true_()),
+            Err(PolyError::Type(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    // SymPy's `a in covered`: None when it is not decided
+    let member = |s: &Basic, a: &Basic| -> PolyResult<Option<bool>> {
+        let c: Basic = contains(s, a)?;
+        Ok(if c == true_() {
+            Some(true)
+        } else if c == false_() {
+            Some(false)
+        } else {
+            None
+        })
+    };
+    // whether s holds every real number up to a, a included
+    let covers_up_to = |s: &Basic, a: &Basic| -> PolyResult<bool> {
+        let below: PolyResult<Option<bool>> =
+            interval(&Basic::atom(Head::NegativeInfinity), a, false, false).and_then(|i| is_subset(&i, s));
+        match below {
+            Ok(v) => Ok(v == Some(true)),
+            Err(PolyError::Type(_) | PolyError::Value(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    let infinite = |e: &Basic| is_true(e, Predicate::infinite);
+    let mut out: Vec<(Basic, Basic)> = Vec::new();
+    let mut covered: Basic = empty_set();
+    for (a, b, e, i) in abe {
+        let c: Basic = pairs[i].1.clone();
+        let mut a: Basic = a;
+        let mut incl_a: bool = include(&c, &a)?;
+        let incl_b: bool = include(&c, &b)?;
+        let iv: Basic = interval(&a, &b, !incl_a, !incl_b)?;
+        let cset: Basic = complement(&iv, &covered)?;
+        if cset == empty_set() {
+            continue;
+        }
+        match inf(&cset) {
+            Ok(v) => {
+                a = v;
+                incl_a = include(&c, &a)?;
+            }
+            Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => {}
+            Err(e) => return Err(e),
+        }
+        // the membership which the cases with the end a below ask for
+        let covered_a: bool = if incl_a && !infinite(&a) {
+            match member(&covered, &a)? {
+                Some(v) => v,
+                None => return Ok(None),
+            }
+        } else {
+            false
+        };
+        let c: Basic = if incl_a && incl_b {
+            if infinite(&a) && infinite(&b) {
+                true_()
+            } else if infinite(&b) {
+                if covered_a {
+                    gt(x, &a)?
+                } else {
+                    ge(x, &a)?
+                }
+            } else if infinite(&a) {
+                le(x, &b)?
+            } else if covered_a {
+                and_(&[lt(&a, x)?, le(x, &b)?])
+            } else {
+                and_(&[le(&a, x)?, le(x, &b)?])
+            }
+        } else if incl_a {
+            if infinite(&a) {
+                lt(x, &b)?
+            } else if covered_a {
+                and_(&[lt(&a, x)?, lt(x, &b)?])
+            } else {
+                and_(&[le(&a, x)?, lt(x, &b)?])
+            }
+        } else if incl_b {
+            if infinite(&b) {
+                gt(x, &a)?
+            } else {
+                and_(&[lt(&a, x)?, le(x, &b)?])
+            }
+        } else if covers_up_to(&covered, &a)? {
+            // (x < b only when the pieces before cover everything up to a:
+            // SymPy asks whether they cover a, so that Piecewise((0, (x >= 0)
+            // & (x <= 1)), (x, (x > 1) & (x < 2)), (5, True)) became
+            // Piecewise((0, ...), (x, x < 2), (5, True)), -1 at x = -1 for
+            // 5, sympy/sympy#32181 PC1)
+            lt(x, &b)?
+        } else {
+            and_(&[lt(&a, x)?, lt(x, &b)?])
+        };
+        covered = union(&[covered, iv])?;
+        if matches!(a.head(), Head::NegativeInfinity) && incl_a {
+            covered = union(&[covered, finite_set(&[Basic::atom(Head::NegativeInfinity)])])?;
+        }
+        if matches!(b.head(), Head::Infinity) && incl_b {
+            covered = union(&[covered, finite_set(std::slice::from_ref(&b))])?;
+        }
+        out.push((e, c));
+    }
+    if is_subset(&reals(), &covered)? != Some(true) {
+        out.push((Basic::atom(Head::NaN), true_()));
+    }
+    Ok(Some(out))
 }
 
 /// The pieces simplified: for one variable the conditions rewritten as
@@ -1029,101 +1211,18 @@ pub(crate) fn simplify_condition(c: &Basic) -> PolyResult<Basic> {
 /// condition simplified; the expressions simplified
 /// (`piecewise_simplify_arguments`).
 pub fn piecewise_simplify_arguments(pw: &Basic, doit: bool) -> PolyResult<Basic> {
-    use crate::core::relational::{ge, gt, le, lt};
-    use crate::sets::sets::{complement, contains, empty_set, finite_set, inf, interval, is_subset, reals, union};
     let pairs: Vec<(Basic, Basic)> = pairs_of(pw);
     let first = pairs[0].1.free_symbols();
     let has_eq: bool = pw.preorder().iter().any(|n| is_rel(n, &[RelOp::Eq]));
     let mut new_args: Option<Vec<(Basic, Basic)>> = None;
     if first.len() == 1 && !has_eq {
         let x: Basic = first.into_iter().next().expect("one symbol");
-        let include = |c: &Basic, a: &Basic| -> PolyResult<bool> {
-            match crate::core::subs::subs(c, &x, a) {
-                Ok(v) => Ok(v == true_()),
-                Err(PolyError::Type(_)) => Ok(false),
-                Err(e) => Err(e),
-            }
-        };
-        let member = |s: &Basic, a: &Basic| -> PolyResult<bool> {
-            let c: Basic = contains(s, a)?;
-            if c == true_() {
-                return Ok(true);
-            }
-            if c == false_() {
-                return Ok(false);
-            }
-            Err(PolyError::Type(format!("did not evaluate to a bool: {}", c)))
-        };
-        let infinite = |e: &Basic| is_true(e, Predicate::infinite);
         if let Ok(abe) = piecewise_intervals(pw, &x, true)? {
-            let mut out: Vec<(Basic, Basic)> = Vec::new();
-            let mut covered: Basic = empty_set();
-            for (a, b, e, i) in abe {
-                let c: Basic = pairs[i].1.clone();
-                let mut a: Basic = a;
-                let mut incl_a: bool = include(&c, &a)?;
-                let incl_b: bool = include(&c, &b)?;
-                let iv: Basic = interval(&a, &b, !incl_a, !incl_b)?;
-                let cset: Basic = complement(&iv, &covered)?;
-                if cset == empty_set() {
-                    continue;
-                }
-                match inf(&cset) {
-                    Ok(v) => {
-                        a = v;
-                        incl_a = include(&c, &a)?;
-                    }
-                    Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => {}
-                    Err(e) => return Err(e),
-                }
-                let c: Basic = if incl_a && incl_b {
-                    if infinite(&a) && infinite(&b) {
-                        true_()
-                    } else if infinite(&b) {
-                        if member(&covered, &a)? {
-                            gt(&x, &a)?
-                        } else {
-                            ge(&x, &a)?
-                        }
-                    } else if infinite(&a) {
-                        le(&x, &b)?
-                    } else if member(&covered, &a)? {
-                        and_(&[lt(&a, &x)?, le(&x, &b)?])
-                    } else {
-                        and_(&[le(&a, &x)?, le(&x, &b)?])
-                    }
-                } else if incl_a {
-                    if infinite(&a) {
-                        lt(&x, &b)?
-                    } else if member(&covered, &a)? {
-                        and_(&[lt(&a, &x)?, lt(&x, &b)?])
-                    } else {
-                        and_(&[le(&a, &x)?, lt(&x, &b)?])
-                    }
-                } else if incl_b {
-                    if infinite(&b) {
-                        gt(&x, &a)?
-                    } else {
-                        and_(&[lt(&a, &x)?, le(&x, &b)?])
-                    }
-                } else if member(&covered, &a)? {
-                    lt(&x, &b)?
-                } else {
-                    and_(&[lt(&a, &x)?, lt(&x, &b)?])
-                };
-                covered = union(&[covered, iv])?;
-                if matches!(a.head(), Head::NegativeInfinity) && incl_a {
-                    covered = union(&[covered, finite_set(&[Basic::atom(Head::NegativeInfinity)])])?;
-                }
-                if matches!(b.head(), Head::Infinity) && incl_b {
-                    covered = union(&[covered, finite_set(std::slice::from_ref(&b))])?;
-                }
-                out.push((e, c));
-            }
-            if is_subset(&reals(), &covered)? != Some(true) {
-                out.push((Basic::atom(Head::NaN), true_()));
-            }
-            new_args = Some(out);
+            // (None: a bound of a later condition may be another symbol, 2 < y
+            // for Max(2, y) in the intervals of x > 2: the conditions are then
+            // simplified one by one, where SymPy raises TypeError,
+            // sympy/sympy#32180 SI11)
+            new_args = interval_arguments(&pairs, &x, abe)?;
         }
     }
     let new_args: Vec<(Basic, Basic)> = match new_args {
@@ -1187,44 +1286,116 @@ fn eqs_and_others(cond: &Basic) -> (Vec<Basic>, Vec<Basic>) {
     (Vec::new(), Vec::new())
 }
 
-fn subs_pair(e: &Basic, eq: &Basic) -> PolyResult<Basic> {
-    crate::core::subs::subs(e, &eq.args()[0], &eq.args()[1])
+/// The symbols which `node` binds against a substitution of a function of them:
+/// the variables of an integral (an indefinite one too: its value at `x` depends
+/// on the integrand elsewhere), a sum, a product, a `Subs` or a limit, and those
+/// of a derivative (taken at `x`, but through the values next to it)
+/// (`_binding`).
+fn binding(node: &Basic) -> Vec<Basic> {
+    let mut found: Vec<Basic> = bound_variables(node);
+    if matches!(node.head(), Head::Derivative) {
+        found.extend(
+            crate::core::function::derivative_orders(node)
+                .into_iter()
+                .map(|(v, _)| v),
+        );
+    }
+    found
 }
 
-/// The expression of a piece with the equations of its condition
-/// substituted (`_piecewise_simplify_eq_and`).
-fn simplify_eq_and(mut args: Vec<(Basic, Basic)>) -> PolyResult<Vec<(Basic, Basic)>> {
+/// `e.subs(old, new)` for the equation `Eq(old, new)` of a condition, which
+/// holds at the point of the condition only: an applied function or a derivative
+/// `old` is not replaced inside the integrals, sums, derivatives, `Subs` and
+/// limits which bind one of its symbols (`subs` already leaves a bound symbol
+/// alone). `Eq(f(x), 0)` says that `f` vanishes at `x`, not on `(0, 1)`:
+/// `simplify` wrote `Piecewise((Integral(f(x), (x, 0, 1)), Eq(f(x), 0)), (1,
+/// True))` with `Integral(0, (x, 0, 1))`, and `Derivative(f(x), x)` under the
+/// same condition as `Derivative(0, x)` (sympy/sympy#32181 PC2)
+/// (`_subs_outside_binding`).
+fn subs_outside_binding(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
+    use crate::core::function::xreplace_evaluated;
+    if old.is_symbol() {
+        return crate::core::subs::subs(e, old, new);
+    }
+    let symbols = old.free_symbols();
+    let mut hidden: HashMap<Basic, Basic> = HashMap::new();
+    let mut stack: Vec<Basic> = vec![e.clone()];
+    while let Some(node) = stack.pop() {
+        if node == *old {
+            continue;
+        }
+        if is_expression(&node) && binding(&node).iter().any(|s| symbols.contains(s)) {
+            hidden
+                .entry(node)
+                .or_insert_with(|| crate::core::symbol::Dummy::new("bound", &[]).0);
+            continue;
+        }
+        stack.extend(node.args().iter().cloned());
+    }
+    if hidden.is_empty() {
+        return crate::core::subs::subs(e, old, new);
+    }
+    let replaced: Basic = crate::core::subs::subs(&xreplace_evaluated(e, &hidden)?, old, new)?;
+    let back: HashMap<Basic, Basic> = hidden.into_iter().map(|(node, dummy)| (dummy, node)).collect();
+    xreplace_evaluated(&replaced, &back)
+}
+
+fn subs_pair(e: &Basic, eq: &Basic) -> PolyResult<Basic> {
+    subs_outside_binding(e, &eq.args()[0], &eq.args()[1])
+}
+
+/// The pair `(expr, And(*eqs, *other))` with each blessed equation substituted
+/// into the expression, the equations after it and the other relations; `None`
+/// when a relation the substitution gives is not valid (a side `zoo`, `nan` or
+/// not real) (`_equations_substituted`).
+fn equations_substituted(expr: &Basic, eqs: Vec<Basic>, other: Vec<Basic>) -> PolyResult<Option<(Basic, Basic)>> {
+    let mut expr: Basic = expr.clone();
+    let mut pending: std::collections::VecDeque<Basic> = eqs.into();
+    let mut kept: Vec<Basic> = Vec::new();
+    let mut others: Vec<Basic> = other;
+    while let Some(e) = pending.pop_front() {
+        match e.head() {
+            Head::BooleanTrue => continue,
+            // (the port dropped an equation which became False, and then read
+            // past the end of its list)
+            Head::BooleanFalse => return Ok(Some((expr, false_()))),
+            Head::Relational(_) if blessed(&e) => {
+                expr = as_expression(subs_pair(&expr, &e)?)?;
+                pending = pending.iter().map(|p| subs_pair(p, &e)).collect::<PolyResult<_>>()?;
+                others = others.iter().map(|o| subs_pair(o, &e)).collect::<PolyResult<_>>()?;
+            }
+            _ => {}
+        }
+        kept.push(e);
+    }
+    kept.extend(others);
+    let invalid = |b: &Basic| {
+        b.preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
+    };
+    if kept.iter().any(invalid) {
+        return Ok(None);
+    }
+    Ok(Some((expr, and_(&kept))))
+}
+
+/// The expression of a piece with the equations of its condition substituted; a
+/// piece is left as it is when the substitution makes one of its relations
+/// invalid (`1/f(x) > 1` under `Eq(f(x), 0)`) (`_piecewise_simplify_eq_and`).
+pub fn simplify_eq_and(mut args: Vec<(Basic, Basic)>) -> PolyResult<Vec<(Basic, Basic)>> {
     for slot in args.iter_mut() {
-        let (mut expr, cond) = slot.clone();
-        let (eqs, mut other) = eqs_and_others(&cond);
+        let (eqs, other) = eqs_and_others(&slot.1);
         if eqs.is_empty() {
             continue;
         }
-        let mut eqs: Vec<Basic> = crate::core::sorting::ordered(eqs)
-            .into_iter()
-            .filter(|e| matches!(e.head(), Head::Relational(_)))
-            .collect();
-        let mut j: usize = 0;
-        while j < eqs.len() {
-            let e: Basic = eqs[j].clone();
-            if blessed(&e) {
-                expr = as_expression(subs_pair(&expr, &e)?)?;
-                let mut rest: Vec<Basic> = Vec::new();
-                for ei in &eqs[j + 1..] {
-                    let r: Basic = subs_pair(ei, &e)?;
-                    if matches!(r.head(), Head::Relational(_)) {
-                        rest.push(r);
-                    }
-                }
-                eqs.truncate(j + 1);
-                eqs.extend(rest);
-                other = other.iter().map(|ei| subs_pair(ei, &e)).collect::<PolyResult<_>>()?;
-            }
-            j += 1;
+        match equations_substituted(&slot.0, crate::core::sorting::ordered(eqs), other) {
+            Ok(Some(found)) => *slot = found,
+            // (an invalid comparison: Piecewise((1, Eq(f(x), 0) & (1/f(x) > 1)),
+            // (2, True)) raised one of zoo, sympy/sympy#32181 PC14)
+            Ok(None) | Err(PolyError::Type(_)) => {}
+            Err(e) => return Err(e),
         }
-        let mut all: Vec<Basic> = eqs;
-        all.extend(other);
-        *slot = (expr, and_(&all));
     }
     Ok(args)
 }

@@ -90,6 +90,25 @@ fn power_sum_solutions<'py>(
     Ok((found, lines).into_pyobject(py)?.into_any())
 }
 
+/// `cancelling_pair_solutions(c, a, d, b)`: a set of `(z, u, y, v)`.
+#[pyfunction]
+fn cancelling_pair_solutions<'py>(
+    py: Python<'py>,
+    c: &Bound<'py, PyAny>,
+    a: &Bound<'py, PyAny>,
+    d: &Bound<'py, PyAny>,
+    b: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let solutions =
+        ed::cancelling_pair_solutions(&extract_int(c)?, &extract_int(a)?, &extract_int(d)?, &extract_int(b)?)
+            .map_err(err)?;
+    let found = PySet::empty(py)?;
+    for solution in solutions {
+        found.add(solution)?;
+    }
+    Ok(found.into_any())
+}
+
 /// `ramanujan_nagell(D, K, c)`.
 #[pyfunction]
 fn ramanujan_nagell<'py>(
@@ -110,6 +129,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pillai, m)?)?;
     m.add_function(wrap_pyfunction!(exponential_polynomial_roots, m)?)?;
     m.add_function(wrap_pyfunction!(power_sum_solutions, m)?)?;
+    m.add_function(wrap_pyfunction!(cancelling_pair_solutions, m)?)?;
     m.add_function(wrap_pyfunction!(ramanujan_nagell, m)?)?;
     Ok(())
 }

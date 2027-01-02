@@ -976,20 +976,54 @@ fn terms_of_sum(e: &Basic) -> Vec<Basic> {
     }
 }
 
-fn collected_expr(e: &Basic, syms: &[Basic], func: Option<Transform>, exact: Option<bool>) -> PolyResult<Basic> {
-    match collect_inner(e, syms, func, true, exact)? {
+fn collected_expr(
+    e: &Basic,
+    syms: &[Basic],
+    func: Option<Transform>,
+    exact: Option<bool>,
+    distribute: bool,
+) -> PolyResult<Basic> {
+    match collect_inner(e, syms, func, true, exact, distribute)? {
         Collected::Expr(b) => Ok(b),
         Collected::Dict(_) => Err(crate::error::PolyError::Type("an expression is expected".to_string())),
     }
 }
 
+/// Whether the Order term `order` may depend on the powers of `syms`
+/// collected: a pattern sharing a free symbol with it, or one with a `Wild`,
+/// which may match anything. Only an Order free of them is distributed into
+/// the coefficients, where the factor in front does not change it (`x*O(y**2)`
+/// is `O(y**2)`) (`_order_depends`).
+fn order_depends(order: &Basic, syms: &[Basic]) -> bool {
+    let symbols = order.free_symbols();
+    syms.iter().any(|s| {
+        s.preorder().iter().any(|n| matches!(n.head(), Head::Wild(_))) || !s.free_symbols().is_disjoint(&symbols)
+    })
+}
+
+/// (`_collect`; `distribute` is `distribute_order_term`)
 fn collect_inner(
     e: &Basic,
     syms: &[Basic],
     func: Option<Transform>,
     evaluate: bool,
     exact: Option<bool>,
+    distribute: bool,
 ) -> PolyResult<Collected> {
+    if let Some(order) = crate::core::order::get_o(e)?.filter(|o| !distribute || order_depends(o, syms)) {
+        // an Order term in the variables of the patterns is kept apart, before the patterns are replaced by Dummy
+        // symbols: SymPy substituted them in the Order too (O(x**4) became O(1), which absorbed every term:
+        // collect(1 + a*x**2 + b*x**2 + O(x**4), x**2) was 0), and its syntactic test O(x**2).has(-x) put O(x**2)
+        // into the coefficients of -x, which strengthened it to O(x**3) (sympy/sympy#32180 SR1, SR5)
+        let rest: Basic = crate::core::order::remove_o(e)?;
+        return Ok(match collect_inner(&rest, syms, func, evaluate, exact, distribute)? {
+            Collected::Expr(b) => Collected::Expr(add(&[b, order])?),
+            Collected::Dict(mut d) => {
+                add_to_constant(&mut d, order)?;
+                Collected::Dict(d)
+            }
+        });
+    }
     let simple = |x: &Basic| -> PolyResult<bool> {
         Ok(x.is_symbol()
             || crate::core::mul::neg(x)?.is_symbol()
@@ -1021,6 +1055,7 @@ fn collect_inner(
             func,
             evaluate,
             exact,
+            distribute,
         )?;
         let urep: std::collections::HashMap<Basic, Basic> = reps.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
         let back = |b: &Basic| crate::core::function::xreplace_evaluated(b, &urep);
@@ -1061,7 +1096,7 @@ fn collect_inner(
         let is_simple: bool = found.iter().all(|i| i.is_pow() && syms.contains(&i.args()[0]));
         syms.extend(crate::core::sorting::ordered(found));
         if !is_simple {
-            return collect_inner(&e, &syms, func, evaluate, Some(false));
+            return collect_inner(&e, &syms, func, evaluate, Some(false), distribute);
         }
     }
     if evaluate {
@@ -1071,19 +1106,19 @@ fn collect_inner(
                 .args()
                 .iter()
                 .filter(|a| o.as_ref() != Some(*a))
-                .map(|a| collected_expr(a, &syms, func, exact))
+                .map(|a| collected_expr(a, &syms, func, exact, distribute))
                 .collect::<PolyResult<_>>()?;
             e = add(&[add(&parts)?, o.unwrap_or_else(Basic::zero)])?;
         } else if e.is_mul() {
             let parts: Vec<Basic> = e
                 .args()
                 .iter()
-                .map(|t| collected_expr(t, &syms, func, exact))
+                .map(|t| collected_expr(t, &syms, func, exact, distribute))
                 .collect::<PolyResult<_>>()?;
             return Ok(Collected::Expr(mul(&parts)?));
         } else if e.is_pow() {
             return Ok(Collected::Expr(pow(
-                &collected_expr(&e.args()[0], &syms, func, exact)?,
+                &collected_expr(&e.args()[0], &syms, func, exact, distribute)?,
                 &e.args()[1],
             )?));
         }
@@ -1091,7 +1126,11 @@ fn collect_inner(
     let syms: Vec<Basic> = syms.iter().map(expand_power_base).collect::<PolyResult<_>>()?;
     // distribute_order_term: the order term free of the symbols added to
     // every coefficient
-    let mut order_term: Option<Basic> = crate::core::order::get_o(&e)?;
+    let mut order_term: Option<Basic> = if distribute {
+        crate::core::order::get_o(&e)?
+    } else {
+        None
+    };
     if let Some(o) = &order_term {
         if syms.iter().any(|sy| o.has(sy)) {
             order_term = None;
@@ -1167,16 +1206,20 @@ fn collect_inner(
         .map(|(k, v)| Ok((k, add(&v)?)))
         .collect::<PolyResult<_>>()?;
     if !(is_integer_class(&disliked) && is_rational_value(&disliked, 0)) {
-        match result.iter().position(|(k, _)| *k == Basic::one()) {
-            Some(p) => result[p].1 = disliked,
-            None => result.push((Basic::one(), disliked)),
-        }
+        // added to what a pattern which matches 1 (a bare Wild) collected there: SymPy overwrote it, so that
+        // collect(1 + 1/a, w, exact=True) was 1/a (sympy/sympy#32180 SR7)
+        add_to_constant(&mut result, disliked)?;
     }
     if let Some(o) = &order_term {
         result = result
             .into_iter()
             .map(|(k, v)| Ok((k, add(&[v, o.clone()])?)))
             .collect::<PolyResult<_>>()?;
+        if result.is_empty() {
+            // an expression of Order terms only keeps them under the key 1: SymPy had no key to add them to, and
+            // collect(O(y**2), x) was 0 (sympy/sympy#32180 SR6)
+            result.push((Basic::one(), o.clone()));
+        }
     }
     if let Some(f) = func {
         result = result
@@ -1198,11 +1241,38 @@ fn is_non_expr(e: &Basic) -> bool {
     matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e) || crate::series::nodes::is_basic_only(e)
 }
 
-/// The terms of a sum grouped by the powers of `syms` (`collect`, the
-/// order term distributed).
+/// `value` added to the coefficient of the key `1`, last when it is new.
+fn add_to_constant(result: &mut Vec<(Basic, Basic)>, value: Basic) -> PolyResult<()> {
+    match result.iter().position(|(k, _)| *k == Basic::one()) {
+        Some(p) => result[p].1 = add(&[result[p].1.clone(), value])?,
+        None => result.push((Basic::one(), value)),
+    }
+    Ok(())
+}
+
+/// [`collect_with`] with the order term distributed (`collect`).
 pub fn collect(e: &Basic, syms: &[Basic], func: Option<Transform>, exact: Option<bool>) -> PolyResult<Basic> {
+    collect_with(e, syms, func, exact, true)
+}
+
+/// The terms of a sum grouped by the powers of `syms`.
+///
+/// An `Order` term is added to every coefficient (`x*O(y**2)` is `O(y**2)`)
+/// only when it is free of the symbols of the patterns and `distribute` is
+/// true; otherwise it stays a term of its own (in [`collect_dict`], under the
+/// key `1`), so that the result is the input: SymPy also distributed
+/// `O(x**3)` into the coefficient of `x**2`, which claims `O(x**5)` (see
+/// `docs/conventions.md`, "Order terms in `collect`") (`collect` with
+/// `distribute_order_term`).
+pub fn collect_with(
+    e: &Basic,
+    syms: &[Basic],
+    func: Option<Transform>,
+    exact: Option<bool>,
+    distribute: bool,
+) -> PolyResult<Basic> {
     let _evaluating = crate::core::parameters::evaluating();
-    collected_expr(e, syms, func, exact)
+    collected_expr(e, syms, func, exact, distribute)
 }
 
 /// SymPy's `collect(..., evaluate=False)`: the coefficients of the powers
@@ -1213,8 +1283,19 @@ pub fn collect_dict(
     func: Option<Transform>,
     exact: Option<bool>,
 ) -> PolyResult<Vec<(Basic, Basic)>> {
+    collect_dict_with(e, syms, func, exact, true)
+}
+
+/// [`collect_dict`] with the option `distribute` of [`collect_with`].
+pub fn collect_dict_with(
+    e: &Basic,
+    syms: &[Basic],
+    func: Option<Transform>,
+    exact: Option<bool>,
+    distribute: bool,
+) -> PolyResult<Vec<(Basic, Basic)>> {
     let _evaluating = crate::core::parameters::evaluating();
-    match collect_inner(e, syms, func, false, exact)? {
+    match collect_inner(e, syms, func, false, exact, distribute)? {
         Collected::Dict(d) => Ok(d),
         Collected::Expr(_) => Err(crate::error::PolyError::Type("a dictionary is expected".to_string())),
     }

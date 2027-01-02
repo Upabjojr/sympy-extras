@@ -391,6 +391,15 @@ pub trait FourierBase: SeriesBase {
         add(&terms)
     }
 
+    /// The sum of the series at `point`: the mean of the one-sided limits of
+    /// the periodic extension of the function there (Dirichlet's theorem;
+    /// the mean of its values at the two ends of the interval at an end),
+    /// [`crate::series::fouriercoefficients::fourier_sum_at`] (`sum_at`).
+    fn sum_at(&self, point: &Basic) -> R {
+        let FourierLimits { x, start, stop } = self.limits();
+        crate::series::fouriercoefficients::fourier_sum_at(self.function(), x, (start, stop), point, &[])
+    }
+
     /// The first nonzero term (`_eval_as_leading_term`).
     fn leading_term(&self) -> R {
         let bound: Option<i64> = self.length_bound()?;
@@ -822,10 +831,81 @@ pub fn finite_fourier_series(f: &Basic, limits: &FourierLimits, expr: &Basic) ->
     })
 }
 
+/// `coefficient*wave`, distributed over the branches of a `Piecewise`
+/// coefficient (the cases of the isolated values of the index)
+/// (`_times_wave`).
+fn times_wave(coefficient: &Basic, wave: &Basic) -> R {
+    if !matches!(coefficient.head(), Head::Piecewise) {
+        return mul(&[coefficient.clone(), wave.clone()]);
+    }
+    crate::series::fouriercoefficients::map_branches(coefficient, &|value| mul(&[value.clone(), wave.clone()]))
+}
+
+/// `e` with the common factors of its numerator taken out, branch by branch
+/// in a `Piecewise` (the forms of the definite integrals: `2*(-1)**n*(6 -
+/// pi**2*n**2)/(pi**3*n**3)`) (`_factored`).
+fn factored(e: &Basic) -> R {
+    if matches!(e.head(), Head::Piecewise) {
+        return crate::series::fouriercoefficients::map_branches(e, &factored);
+    }
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(e)?;
+    div(
+        &crate::core::exprtools::factor_terms(&numerator, false, false, false, true)?,
+        &denominator,
+    )
+}
+
+/// The series from the coefficients of
+/// [`crate::series::fouriercoefficients::fourier_coefficients`] (piecewise
+/// exponential-trigonometric polynomials: closed forms with the cases of the
+/// isolated values of the index), `None` for another function
+/// (`_closed_form`).
+fn closed_form(f: &Basic, lims: &FourierLimits, n: &Basic) -> PolyResult<Option<FourierSeries>> {
+    let FourierLimits { x, start, stop } = lims;
+    let found = match crate::series::fouriercoefficients::fourier_coefficients(f, x, (start, stop), Some(n), &[]) {
+        Ok(found) => found,
+        Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let angle: Basic = mul(&[mul(&[n.clone(), found.omega.clone()])?, x.clone()])?;
+    // an odd or even function on a symmetric interval gets the same zero sequences (without an index) as from
+    // the integrals below
+    let symmetric: bool = is(&add(&[start.clone(), stop.clone()])?, Predicate::zero) == Some(true);
+    let (mut odd, mut even): (bool, bool) = (false, false);
+    if symmetric {
+        let reflected: Basic = subs(f, x, &crate::core::mul::neg(x)?)?;
+        odd = *f == crate::core::mul::neg(&reflected)?;
+        even = *f == reflected && !odd;
+    }
+    let an: SeqFormula = if odd {
+        zero_seq()?
+    } else {
+        formula_seq(&times_wave(&factored(&found.an)?, &cos(&angle)?)?, n)?
+    };
+    let bn: SeqFormula = if even {
+        zero_seq()?
+    } else {
+        formula_seq(&times_wave(&factored(&found.bn)?, &sin(&angle)?)?, n)?
+    };
+    Ok(Some(FourierSeries {
+        function: f.clone(),
+        limits: lims.clone(),
+        a0: div(&factored(&found.a0)?, &int(2))?,
+        an,
+        bn,
+    }))
+}
+
 /// The Fourier trigonometric series of `f` on `(start, stop)` (`(-pi,
 /// pi)` by default): a finite series for a trigonometric polynomial of the
 /// period (with `finite`), an infinite one otherwise; `f` itself when it
-/// does not depend on `x` (`fourier_series`).
+/// does not depend on `x`. The coefficients of a piecewise
+/// exponential-trigonometric polynomial are the closed forms of
+/// [`crate::series::fouriercoefficients::fourier_coefficients`], with a
+/// `Piecewise` case for each isolated value of the index where the general
+/// formula fails (`x*sin(x)` at `n = 1`); those of another function are
+/// definite integrals with the index a positive integer
+/// (`fourier_series`).
 pub fn fourier_series(f: &Basic, limits: &GivenLimits, finite: bool) -> PolyResult<Fourier> {
     let lims: FourierLimits = process_limits(f, limits)?;
     let FourierLimits { x, start, stop } = &lims;
@@ -840,6 +920,9 @@ pub fn fourier_series(f: &Basic, limits: &GivenLimits, finite: bool) -> PolyResu
         }
     }
     let n: Basic = index();
+    if let Some(closed) = closed_form(f, &lims, &n)? {
+        return Ok(Fourier::Series(closed));
+    }
     let center: Basic = div(&add(&[start.clone(), stop.clone()])?, &int(2))?;
     if is(&center, Predicate::zero) == Some(true) {
         let neg_f: Basic = subs(f, x, &crate::core::mul::neg(x)?)?;
@@ -873,4 +956,68 @@ pub fn fourier_series(f: &Basic, limits: &GivenLimits, finite: bool) -> PolyResu
         an,
         bn,
     }))
+}
+
+/// `_half_range`.
+fn half_range(f: &Basic, limits: &GivenLimits, kind: &str) -> PolyResult<FourierSeries> {
+    use crate::series::fouriercoefficients::half_range_coefficients;
+    let FourierLimits { x, start, stop } = process_limits(f, limits)?;
+    if start != Basic::zero() {
+        return Err(value_error("a half-range series is on an interval (0, L)".to_string()));
+    }
+    let n: Basic = index();
+    let found = half_range_coefficients(f, &x, (&start, &stop), kind, Some(&n), &[])?;
+    let reflected: Basic = subs(f, &x, &crate::core::mul::neg(&x)?)?;
+    let angle: Basic = mul(&[mul(&[n.clone(), found.omega.clone()])?, x.clone()])?;
+    let sine: bool = kind == "sine";
+    let below: Basic = if sine {
+        crate::core::mul::neg(&reflected)?
+    } else {
+        reflected
+    };
+    let extension: Basic = crate::functions::elementary::piecewise::piecewise(&[
+        (below, crate::core::relational::lt(&x, &Basic::zero())?),
+        (f.clone(), crate::core::logic::true_()),
+    ])?;
+    let none: SeqFormula = formula_seq(&Basic::zero(), &n)?;
+    let (a0, an, bn): (Basic, SeqFormula, SeqFormula) = if sine {
+        (
+            Basic::zero(),
+            none,
+            formula_seq(&times_wave(&found.bn, &sin(&angle)?)?, &n)?,
+        )
+    } else {
+        (
+            div(&found.a0, &int(2))?,
+            formula_seq(&times_wave(&found.an, &cos(&angle)?)?, &n)?,
+            none,
+        )
+    };
+    Ok(FourierSeries {
+        function: extension,
+        limits: FourierLimits {
+            x,
+            start: crate::core::mul::neg(&stop)?,
+            stop,
+        },
+        a0,
+        an,
+        bn,
+    })
+}
+
+/// The half-range sine series of `f` on `(0, L)`: the Fourier series on `(-L,
+/// L)` of the odd extension of `f` (its function), `sum(b_n sin(n pi x/L))`
+/// with `b_n = 2/L int_0^L f(x) sin(n pi x/L) dx`
+/// ([`crate::series::fouriercoefficients::half_range_coefficients`])
+/// (`fourier_sine_series`).
+pub fn fourier_sine_series(f: &Basic, limits: &GivenLimits) -> PolyResult<FourierSeries> {
+    half_range(f, limits, "sine")
+}
+
+/// The half-range cosine series of `f` on `(0, L)`: the Fourier series on
+/// `(-L, L)` of the even extension of `f`, `a_0/2 + sum(a_n cos(n pi x/L))`
+/// with `a_n = 2/L int_0^L f(x) cos(n pi x/L) dx` (`fourier_cosine_series`).
+pub fn fourier_cosine_series(f: &Basic, limits: &GivenLimits) -> PolyResult<FourierSeries> {
+    half_range(f, limits, "cosine")
 }

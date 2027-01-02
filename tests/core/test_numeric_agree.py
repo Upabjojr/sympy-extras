@@ -54,7 +54,6 @@ def _close(a: Optional[complex], b: Optional[complex], digits: int) -> bool:
 def test_reliable(rust: Any, index: int) -> None:
     from sympy_extras._numeric import proved_zero, reliable_complex, reliable_form, reliable_value
     from sympy_extras.core import Integer, Symbol, Tuple
-    from sympy_extras.core.evalf import numeric_value
     rc = load("sympy_extras_rs.core")
     e, digits, values = _cases()[index]
     pairs = Tuple(*[Tuple(k, v) for k, v in values.items()])
@@ -66,7 +65,7 @@ def test_reliable(rust: Any, index: int) -> None:
     assert (None if isinstance(got_form, Tuple) else str(got_form)) == (None if form is None else str(form)), e
     value = reliable_value(e, digits, values or None)
     got = call('value')
-    python_value = None if value is None else complex(numeric_value(value, 200))
+    python_value = None if value is None else _complex(value)
     rust_value = None if not got.args else complex(float(got.args[0]), float(got.args[1]))
     assert _close(rust_value, python_value, min(digits, 15)), (e, rust_value, python_value)
     c = reliable_complex(e, digits, values or None)
@@ -82,7 +81,6 @@ def test_substitution_of_a_sample_shares_the_subexpressions(rust: Any) -> None:
     from sympy_extras._numeric import _substituted, reliable_value
     from sympy_extras.core import Integer, Rational, Symbol, Tuple, sqrt
     from sympy_extras.core.basic import Basic
-    from sympy_extras.core.evalf import numeric_value
     from sympy_extras.functions import Piecewise, elliptic_f, log
     rc = load("sympy_extras_rs.core")
     u = Symbol('u', real=True)
@@ -97,7 +95,7 @@ def test_substitution_of_a_sample_shares_the_subexpressions(rust: Any) -> None:
             assert str(found) == str(_substituted(e, rule, {})), (e, point)
             got = rc.logic_call('reliable', [Symbol('value'), e, Integer(15), pairs])
             value = reliable_value(e, 15, {u: point})
-            python_value = None if value is None else complex(numeric_value(value, 200))
+            python_value = None if value is None else _complex(value)
             rust_value = None if not got.args else complex(float(got.args[0]), float(got.args[1]))
             assert _close(rust_value, python_value, 15), (e, point, rust_value, python_value)
 
@@ -143,8 +141,6 @@ def test_series_beyond_the_floats() -> None:
              polylog(Rational(5, 2), Rational(1, 7))]
     for e in cases:
         for precision in (60, 4000):
-            if precision == 4000 and e.has(polylog):
-                continue
             got = rc.numeric_value(e, precision)
             expected = numeric_value(e, precision)
             assert got is not None and expected is not None, e
@@ -174,6 +170,12 @@ def _same_number(e: Expr, expected: mpmath.mpc, precision: int) -> None:
         assert abs(number - expected) <= mpmath.ldexp(abs(expected), 12 - precision), (e, precision, number, expected)
 
 
+def _complex(e: Expr) -> complex:
+    found = numeric_value(e, 200)
+    assert found is not None
+    return complex(found)
+
+
 def _mpmath_number(e: Expr) -> mpmath.mpc:
     found = numeric_value(e, mpmath.mp.prec)
     assert found is not None
@@ -193,6 +195,10 @@ def test_polylogarithm_on_the_plane(order: Expr) -> None:
                     if not mpmath.isfinite(expected):
                         expected = None
                 except (ValueError, ZeroDivisionError):
+                    expected = None
+                if z == 1 and _mpmath_number(order).real <= 1:
+                    # (mpmath has the continuation of zeta(s); the series diverges, and the function is unbounded at
+                    # 1: no value, as the Python since the noon round, task SF)
                     expected = None
             _same_number(PolyLog(order, z), expected, precision)
 

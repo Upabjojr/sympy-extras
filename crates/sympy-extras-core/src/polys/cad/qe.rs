@@ -511,7 +511,14 @@ fn partial_truth_values(
             Err(e) if not_well_oriented(&e) && position + 1 < methods.len() => continue,
             Err(e) => return Err(e),
         }
-        let cad: Cad = Cad::from_parts(gens.to_vec(), polys, projection, *m, lifting.levels());
+        let cad: Cad = Cad::from_parts(
+            gens.to_vec(),
+            polys,
+            projection,
+            *m,
+            lifting.levels(),
+            Some(lifting.clone()),
+        );
         return Ok((cad, free.to_vec(), value, cells));
     }
     unreachable!("the last method returns")
@@ -799,6 +806,7 @@ fn separating_refinement(cad: &Cad, cells: &[CellTruth], k: usize) -> PolyResult
                     cad.projection.clone(),
                     cad.method,
                     cad.levels().to_vec(),
+                    cad.lifting.clone(),
                 ),
             };
             return Ok(Some((result, current_cells)));
@@ -864,6 +872,7 @@ fn separating_refinement(cad: &Cad, cells: &[CellTruth], k: usize) -> PolyResult
             full_projection,
             method,
             all_levels,
+            None,
         ));
     }
     Ok(None)
@@ -1166,7 +1175,7 @@ fn sign_relation(mask: u8, f: &Basic) -> PolyResult<Basic> {
 /// A formula in the projection factors of the first `k` levels holding
 /// exactly on the true cells, `None` when their signs do not decide
 /// (`_sign_formula`).
-fn sign_formula(cad: &Cad, cells: &[CellTruth], k: usize) -> PolyResult<Option<Basic>> {
+pub(crate) fn sign_formula(cad: &Cad, cells: &[CellTruth], k: usize) -> PolyResult<Option<Basic>> {
     let factors: Vec<&Poly> = cad.projection[..k].iter().flatten().collect();
     let classes: SignClasses = sign_classes(cells);
     if !conflicts(&classes).is_empty() {

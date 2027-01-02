@@ -72,7 +72,7 @@ pub fn elliptic_f(z: &Basic, m: &Basic) -> PolyResult<Basic> {
     elliptic(Function::EllipticF, &[z.clone(), m.clone()])
 }
 
-fn elliptic_e1(m: &Basic) -> PolyResult<Basic> {
+pub(crate) fn elliptic_e1(m: &Basic) -> PolyResult<Basic> {
     elliptic(Function::EllipticE, std::slice::from_ref(m))
 }
 
@@ -139,6 +139,22 @@ fn off_cut(m: &Basic) -> PolyResult<bool> {
         return Ok(is(&sub(m, &Basic::one())?, Predicate::positive) == Some(false));
     }
     Ok(first == Some(false))
+}
+
+/// `EllipticPi._eval_nseries` (not SymPy's, which has none: `elliptic_pi(1/3, 1
+/// - x)` at 0 was a PoleError): the complete integral as `m` tends to 1 and as
+/// `n` tends to `-oo` (`elliptic_asymptotics.rs`); `None` elsewhere.
+pub fn elliptic_pi_nseries(
+    e: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    if !e.is_function(Function::EllipticPi) || e.args().len() != 2 {
+        return Ok(None);
+    }
+    super::elliptic_asymptotics::elliptic_pi_series(&e.args()[0], &e.args()[1], x, n, logx, cdir)
 }
 
 /// The evaluating function of the elliptic integrals.
@@ -1120,9 +1136,33 @@ fn third_kind_value(n: &Complex, phi: Option<&Complex>, m: &Complex, wp: usize) 
     Some(&(&first + &second) + &period)
 }
 
+/// The value of `compute(wp)` confirmed at a higher precision
+/// ([`crate::functions::confirmed::confirmed`]), rounded to `prec` bits.
+pub(super) fn confirmed(compute: &dyn Fn(usize) -> Option<Complex>, prec: usize, extra: usize) -> Option<Complex> {
+    let (re, im) = parts(&crate::functions::confirmed::confirmed(prec, extra, compute)?);
+    Some(complex(
+        re.with_precision(prec).value(),
+        im.with_precision(prec).value(),
+    ))
+}
+
 /// The value (`numeric`).
 pub fn elliptic_value(f: Function, values: &[Complex], prec: usize) -> Option<Complex> {
     let wp: usize = prec + 40;
+    if matches!(f, Function::EllipticK | Function::EllipticE) && parts(values.last()?).1 != Real::ZERO {
+        // (confirmed at twice the precision: the finite difference of the value at a complex m next to 1 has no right
+        // digit, elliptic_e(1 + I/10**25) was 0.99999999867 + 3.2e-5*I for 1.0 - 1.48e-24*I; sympy/sympy#32168 EC13)
+        return confirmed(
+            &|p| match values {
+                [m] if f == Function::EllipticK => ellipk(m, p + 40),
+                [m] => ellipe(m, p + 40),
+                [z, m] => ellipe_incomplete(z, m, p + 40),
+                _ => None,
+            },
+            prec,
+            0,
+        );
+    }
     let value: Complex = match (f, values.len()) {
         (Function::EllipticK, _) => ellipk(&values[0], wp)?,
         (Function::EllipticE, 1) => ellipe(&values[0], wp)?,

@@ -4,7 +4,10 @@
 //! `trig_split`, `as_f_sign_1`, `process_common_addends` and
 //! `hyper_as_trig`, the greedy strategies and `fu`. Each rule works bottom
 //! up. Python's dictionaries are insertion-ordered vectors here; where the
-//! Python iterates a set, the order of first occurrence is used.
+//! Python iterates a set, the order of first occurrence is used. Unlike
+//! SymPy's, the rules do not combine functions of arguments which do not
+//! commute, nor move noncommutative factors (sympy/sympy#32180 ST2): a
+//! noncommutative node goes to a rule through [`noncommutative_node`].
 
 #![allow(
     clippy::type_complexity,
@@ -22,6 +25,7 @@ use crate::core::expr::{
     as_base_exp, as_coeff_mul, as_numer_denom, as_powers_dict, factors_of, is, is_integer_class, is_true,
 };
 use crate::core::exprtools::ExprFactors;
+use crate::core::function::xreplace_evaluated;
 use crate::core::sorting::ordered;
 use crate::error::{PolyError, PolyResult};
 use crate::functions::elementary::hyperbolic::{cosh, coth, csch, sech, sinh, tanh};
@@ -149,7 +153,21 @@ pub(crate) fn has_function(e: &Basic, fs: &[Function]) -> bool {
         .any(|n| function_of(n).is_some_and(|f| fs.contains(&f)))
 }
 
+/// `f` applied to every node of `rv`, children first. A rule which combines
+/// factors or terms, or functions of different arguments, sees a
+/// noncommutative node only through [`noncommutative_node`] (`_bottom`).
 fn bottom(rv: &Basic, f: &dyn Fn(&Basic) -> R) -> R {
+    if !is_noncommutative(rv) {
+        return bottom_one_function(rv, f);
+    }
+    bottom_one_function(rv, &|b: &Basic| noncommutative_node(f, b))
+}
+
+/// [`bottom`] for the rules which rewrite one function of one argument
+/// (`tan(x)` as `sin(x)/cos(x)`, `sin(x)**2` as `1 - cos(x)**2`), identities
+/// of the functions of any matrix, which are applied everywhere (`_bottom`
+/// with `one_function`).
+fn bottom_one_function(rv: &Basic, f: &dyn Fn(&Basic) -> R) -> R {
     let g = |b: &Basic| -> R {
         if is_non_expr(b) {
             Ok(b.clone())
@@ -158,6 +176,152 @@ fn bottom(rv: &Basic, f: &dyn Fn(&Basic) -> R) -> R {
         }
     };
     crate::core::traversal::bottom_up(rv, &g, false)
+}
+
+fn is_noncommutative(e: &Basic) -> bool {
+    is(e, Predicate::commutative) == Some(false)
+}
+
+/// (`_noncommutative_symbols`)
+fn noncommutative_symbols(e: &Basic) -> Vec<Basic> {
+    ordered(e.free_symbols().into_iter().filter(is_noncommutative).collect())
+}
+
+/// `rule` applied to `e` when its factors commute: `e` commutative, or with
+/// one noncommutative symbol, masked by a commutative Dummy for the rule (the
+/// functions of one matrix commute with each other); `None` otherwise
+/// (`_commuting`).
+fn commuting(rule: &dyn Fn(&Basic) -> R, e: &Basic) -> PolyResult<Option<Basic>> {
+    if !is_noncommutative(e) {
+        return rule(e).map(Some);
+    }
+    let symbols: Vec<Basic> = noncommutative_symbols(e);
+    let [symbol] = symbols.as_slice() else {
+        return Ok(None);
+    };
+    let d: Basic = crate::core::symbol::Dummy::new("Dummy", &[]).0;
+    let masked: Basic = xreplace_evaluated(e, &HashMap::from([(symbol.clone(), d.clone())]))?;
+    if is_noncommutative(&masked) {
+        return Ok(None);
+    }
+    xreplace_evaluated(&rule(&masked)?, &HashMap::from([(d, symbol.clone())])).map(Some)
+}
+
+/// `rule` applied to the node `e` of a traversal from the leaves (its
+/// arguments done) without the identities which need factors that commute
+/// (sympy/sympy#32180 ST2: `sin(a)*cos(b) + cos(a)*sin(b)` was `sin(a + b)`,
+/// `sin(x)*a*b*a/cos(x)` was `tan(x)*a**2*b` for noncommutative `a`, `b`).
+///
+/// The node goes to the rule whole when its factors commute (one
+/// noncommutative symbol, masked by a commutative Dummy). Otherwise, in a
+/// product, the rule sees the commutative factors together and each run of
+/// consecutive factors in the same noncommutative symbol; in a sum, the terms
+/// in the same noncommutative symbol together (with the commutative terms
+/// when there is only one such symbol) and the commutative coefficients of the
+/// terms with the same noncommutative part; any other node, a function of an
+/// argument with several noncommutative symbols, is left alone
+/// (`_noncommutative_node`).
+pub(crate) fn noncommutative_node(rule: &dyn Fn(&Basic) -> R, e: &Basic) -> R {
+    if let Some(done) = commuting(rule, e)? {
+        return Ok(done);
+    }
+    if e.is_mul() {
+        return noncommutative_mul(rule, e);
+    }
+    if e.is_add() {
+        return noncommutative_add(rule, e);
+    }
+    Ok(e.clone())
+}
+
+/// (`_noncommutative_mul`)
+fn noncommutative_mul(rule: &dyn Fn(&Basic) -> R, e: &Basic) -> R {
+    let (noncommutative, commutative): (Vec<Basic>, Vec<Basic>) =
+        factors_of(e).into_iter().partition(is_noncommutative);
+    let mut runs: Vec<(Option<Basic>, Vec<Basic>)> = Vec::new();
+    for f in noncommutative {
+        let mut symbols: Vec<Basic> = noncommutative_symbols(&f);
+        let key: Option<Basic> = if symbols.len() == 1 { symbols.pop() } else { None };
+        match runs.last_mut() {
+            Some((last, run)) if key.is_some() && *last == key => run.push(f),
+            _ => runs.push((key, vec![f])),
+        }
+    }
+    let mut head: Basic = mul(&commutative)?;
+    if commutative.len() > 1 {
+        head = rule(&head)?;
+    }
+    let mut factors: Vec<Basic> = vec![head];
+    for (key, run) in runs {
+        let mut product: Basic = mul(&run)?;
+        if key.is_some() && run.len() > 1 {
+            if let Some(new) = commuting(rule, &product)? {
+                product = new;
+            }
+        }
+        factors.push(product);
+    }
+    mul(&factors)
+}
+
+/// (`_noncommutative_add`)
+fn noncommutative_add(rule: &dyn Fn(&Basic) -> R, e: &Basic) -> R {
+    fn grouped(groups: &mut Vec<(Basic, Vec<Basic>)>, key: Basic, item: Basic) {
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, items)) => items.push(item),
+            None => groups.push((key, vec![item])),
+        }
+    }
+    let mut commutative: Vec<Basic> = Vec::new();
+    let mut by_symbol: Vec<(Basic, Vec<Basic>)> = Vec::new();
+    let mut by_part: Vec<(Basic, Vec<Basic>)> = Vec::new();
+    for t in e.args() {
+        if !is_noncommutative(t) {
+            commutative.push(t.clone());
+            continue;
+        }
+        let symbols: Vec<Basic> = noncommutative_symbols(t);
+        if let [symbol] = symbols.as_slice() {
+            grouped(&mut by_symbol, symbol.clone(), t.clone());
+            continue;
+        }
+        let (part, coefficient): (Vec<Basic>, Vec<Basic>) = factors_of(t).into_iter().partition(is_noncommutative);
+        grouped(&mut by_part, mul(&part)?, mul(&coefficient)?);
+    }
+    if let [(_, terms)] = by_symbol.as_mut_slice() {
+        terms.append(&mut commutative);
+    }
+    let mut out: Vec<Basic> = Vec::new();
+    if commutative.len() > 1 {
+        out.push(rule(&add(&commutative)?)?);
+    } else {
+        out.extend(commutative);
+    }
+    for (_, terms) in by_symbol {
+        let group: Basic = add(&terms)?;
+        let new: Option<Basic> = if terms.len() > 1 {
+            commuting(rule, &group)?
+        } else {
+            None
+        };
+        out.push(new.unwrap_or(group));
+    }
+    for (part, coefficients) in by_part {
+        let total: Basic = add(&coefficients)?;
+        let new_total: Basic = if coefficients.len() > 1 {
+            rule(&total)?
+        } else {
+            total.clone()
+        };
+        if new_total != total {
+            out.push(mul2(&new_total, &part)?);
+        } else {
+            for c in &coefficients {
+                out.push(mul2(c, &part)?);
+            }
+        }
+    }
+    add(&out)
 }
 
 /// `replace` with a predicate and a callable, bottom up; a replaced
@@ -216,7 +380,7 @@ pub fn tr0(rv: &Basic) -> R {
 
 /// `sec` and `csc` as `1/cos` and `1/sin` (`TR1`).
 pub fn tr1(rv: &Basic) -> R {
-    bottom(rv, &|e: &Basic| -> R {
+    bottom_one_function(rv, &|e: &Basic| -> R {
         if is_f(e, Function::Sec) {
             return inv(&cos(&arg(e))?);
         }
@@ -229,7 +393,7 @@ pub fn tr1(rv: &Basic) -> R {
 
 /// `tan` and `cot` as ratios of `sin` and `cos` (`TR2`).
 pub fn tr2(rv: &Basic) -> R {
-    bottom(rv, &|e: &Basic| -> R {
+    bottom_one_function(rv, &|e: &Basic| -> R {
         if is_f(e, Function::Tan) {
             return mul2(&sin(&arg(e))?, &inv(&cos(&arg(e))?)?);
         }
@@ -376,7 +540,7 @@ pub fn tr3(rv: &Basic) -> R {
     let remul = |n: &Basic| -> R { mul(n.args()) };
     let inner = |x: &Basic| -> R { replace(x, &numeric_mul, &remul) };
     let e0: Basic = replace(rv, &|x: &Basic| Ok(is_trig(x)), &inner)?;
-    bottom(&e0, &|e: &Basic| -> R {
+    bottom_one_function(&e0, &|e: &Basic| -> R {
         let Some(f) = function_of(e).filter(|f| TRIG.contains(f)) else {
             return Ok(e.clone());
         };
@@ -408,7 +572,7 @@ pub fn tr3(rv: &Basic) -> R {
 
 /// `pow_`: only the even exponents which are powers of 2.
 fn tr56(rv: &Basic, f: Function, g: fn(&Basic) -> R, h: &dyn Fn(&Basic) -> R, max: i64, pow_: bool) -> R {
-    bottom(rv, &|e: &Basic| -> R {
+    bottom_one_function(rv, &|e: &Basic| -> R {
         if !(e.is_pow() && is_f(&e.args()[0], f)) {
             return Ok(e.clone());
         }
@@ -464,7 +628,7 @@ pub fn tr6(rv: &Basic, max: i64, pow_: bool) -> R {
 
 /// `cos(x)**2` as `(1 + cos(2*x))/2` (`TR7`).
 pub fn tr7(rv: &Basic) -> R {
-    bottom(rv, &|e: &Basic| -> R {
+    bottom_one_function(rv, &|e: &Basic| -> R {
         if !(e.is_pow() && is_f(&e.args()[0], Function::Cos) && e.args()[1] == int(2)) {
             return Ok(e.clone());
         }
@@ -901,7 +1065,7 @@ pub fn tr9(rv: &Basic) -> R {
 // -- Osborne's rule
 
 fn osborne(e: &Basic, d: &Basic) -> R {
-    bottom(e, &|rv: &Basic| -> R {
+    bottom_one_function(e, &|rv: &Basic| -> R {
         let Some(f) = function_of(rv).filter(|_| is_hyper(rv)) else {
             return Ok(rv.clone());
         };
@@ -924,7 +1088,7 @@ fn osborne(e: &Basic, d: &Basic) -> R {
 }
 
 fn osbornei(e: &Basic, d: &Basic) -> R {
-    bottom(e, &|rv: &Basic| -> R {
+    bottom_one_function(e, &|rv: &Basic| -> R {
         let Some(f) = function_of(rv).filter(|_| is_trig(rv)) else {
             return Ok(rv.clone());
         };
@@ -973,7 +1137,16 @@ pub fn hyper_as_trig(rv: &Basic) -> PolyResult<HyperAsTrig> {
     let trigs: Vec<Basic> = rv.atoms(Some(&|n: &Basic| is_trig(n)));
     let reps: Vec<(Basic, Basic)> = trigs
         .iter()
-        .map(|t| (t.clone(), crate::core::symbol::Dummy::new("Dummy", &[]).0))
+        .map(|t| {
+            // a noncommutative function masked by a noncommutative Dummy (sympy/sympy#32180 ST2: the
+            // commutative Dummy moved sin(b) in front of (b + cosh(a - b)**2)*sin(b)**2)
+            let facts: &[(Predicate, bool)] = if is_noncommutative(t) {
+                &[(Predicate::commutative, false)]
+            } else {
+                &[]
+            };
+            (t.clone(), crate::core::symbol::Dummy::new("Dummy", facts).0)
+        })
         .collect();
     let forward: HashMap<Basic, Basic> = reps.iter().cloned().collect();
     let masked: Basic = crate::core::function::xreplace_evaluated(rv, &forward)?;
@@ -1148,7 +1321,7 @@ pub fn tr10i(rv: &Basic) -> R {
 /// Double angles reduced; with `base`, only the functions of `2*base`
 /// (`TR11`).
 pub fn tr11(rv: &Basic, base: Option<&Basic>) -> R {
-    bottom(rv, &|e: &Basic| -> R {
+    bottom_one_function(rv, &|e: &Basic| -> R {
         if !is_sin_or_cos(e) {
             return Ok(e.clone());
         }
@@ -1690,7 +1863,7 @@ fn minus_one(x: &Basic) -> R {
 
 /// Negative even powers of `sin` through `1 + cot**2` (`TR15`).
 pub fn tr15(rv: &Basic, max: i64, pow_: bool) -> R {
-    bottom(rv, &|e: &Basic| -> R {
+    bottom_one_function(rv, &|e: &Basic| -> R {
         if !(e.is_pow() && is_f(&e.args()[0], Function::Sin)) {
             return Ok(e.clone());
         }
@@ -1705,7 +1878,7 @@ pub fn tr15(rv: &Basic, max: i64, pow_: bool) -> R {
 
 /// Negative even powers of `cos` through `1 + tan**2` (`TR16`).
 pub fn tr16(rv: &Basic, max: i64, pow_: bool) -> R {
-    bottom(rv, &|e: &Basic| -> R {
+    bottom_one_function(rv, &|e: &Basic| -> R {
         if !(e.is_pow() && is_f(&e.args()[0], Function::Cos)) {
             return Ok(e.clone());
         }
@@ -1722,7 +1895,7 @@ pub fn tr16(rv: &Basic, max: i64, pow_: bool) -> R {
 /// Negative powers of `tan`, `sin`, `cos` as `cot`, `csc`, `sec`
 /// (`TR111`).
 pub fn tr111(rv: &Basic) -> R {
-    bottom(rv, &|e: &Basic| -> R {
+    bottom_one_function(rv, &|e: &Basic| -> R {
         if !(e.is_pow()
             && (is_true(&e.args()[0], Predicate::positive)
                 || (is_true(&e.args()[1], Predicate::integer) && is_true(&e.args()[1], Predicate::negative))))
@@ -1745,7 +1918,7 @@ pub fn tr111(rv: &Basic) -> R {
 
 /// Even powers of `tan`/`cot` through `sec**2 - 1`/`csc**2 - 1` (`TR22`).
 pub fn tr22(rv: &Basic, max: i64, pow_: bool) -> R {
-    bottom(rv, &|e: &Basic| -> R {
+    bottom_one_function(rv, &|e: &Basic| -> R {
         if !(e.is_pow() && (is_f(&e.args()[0], Function::Cot) || is_f(&e.args()[0], Function::Tan))) {
             return Ok(e.clone());
         }
@@ -1758,7 +1931,7 @@ pub fn tr22(rv: &Basic, max: i64, pow_: bool) -> R {
 /// (`TRpower`).
 pub fn tr_power(rv: &Basic) -> R {
     use crate::functions::combinatorial::factorials::binomial;
-    bottom(rv, &|e: &Basic| -> R {
+    bottom_one_function(rv, &|e: &Basic| -> R {
         if !(e.is_pow() && is_sin_or_cos(&e.args()[0])) {
             return Ok(e.clone());
         }
@@ -1964,7 +2137,9 @@ pub fn first_min(candidates: Vec<Basic>, measure: Measure) -> R {
     Ok(best.expect("candidates").1)
 }
 
-/// The trigonometric simplification of Fu, Zhong and Zeng (`fu`).
+/// The trigonometric simplification of Fu, Zhong and Zeng. No identity is
+/// applied across factors which do not commute (sympy/sympy#32180 ST2): see
+/// [`noncommutative_node`] (`fu`).
 pub fn fu(rv: &Basic, measure: Measure) -> R {
     let _evaluating = crate::core::parameters::evaluating();
     let was: Basic = rv.clone();

@@ -25,8 +25,11 @@
 //!   `k, p, q` (SymPy returns one family, which misses solutions: `(3, 4,
 //!   5)` of `x**2 + y**2 = z**2`); a form of determinant 0 (irreducible,
 //!   so anisotropic on a plane) has the multiples of its kernel only;
-//! * `general_pythagorean`: `a1**2*x1**2 + ... = an**2*xn**2`, SymPy's
-//!   family, which covers every solution up to a rational factor;
+//! * `general_pythagorean`: `a1**2*x1**2 + ... = an**2*xn**2`: in four
+//!   unknowns the complete families of the quaternary cones of
+//!   `diophantine_quadratic`; in five or more `NotImplementedError` (SymPy's
+//!   family, still given by `diop_general_pythagorean`, covers every solution
+//!   up to a rational factor only: `(1, 2, 2, 3)` is not one of its values);
 //! * `general_sum_of_squares` and `general_sum_of_even_powers`: the
 //!   representations of `k` by nonnegative values in increasing order, the
 //!   others by `permute=True` (with the zeros, which SymPy forgets for the
@@ -65,10 +68,9 @@
 //!   keeps them (`x` odd in `x**4 + y**4 = 97`: `(3, 2)`, where SymPy
 //!   found nothing); a family is removed only when one of its values
 //!   contradicts them for every value of the parameters (its sign), and is
-//!   otherwise kept whole: it may have instances which do not satisfy them;
-//!   the general Pythagorean family, complete up to a rational factor only,
-//!   is replaced by a change of sign of it which keeps them (`d < 0` in
-//!   `a**2 + b**2 + c**2 = d**2`);
+//!   otherwise kept whole: it may have instances which do not satisfy them
+//!   (the families of a cone have a free sign: `d < 0` in `a**2 + b**2 +
+//!   c**2 = d**2` keeps them);
 //! * an equation without unknowns (`x - x`, an unevaluated `Eq(x, x)`)
 //!   has the empty set, as in SymPy; a Boolean (`eq(x, x)`, which is
 //!   `True`) or an inequality raises `TypeError`;
@@ -1775,7 +1777,10 @@ fn solve_general_pythagorean(eq: &DiophantineEquation, param: &Basic) -> PolyRes
 
 /// SymPy's family of solutions of `a1**2*x1**2 + ... + a(n-1)**2*x(n-1)**2 =
 /// an**2*xn**2` in the parameters `m1, m2, ...`; it covers every solution up
-/// to a rational factor.
+/// to a rational factor only (not `(1, 2, 2, 3)` of `a**2 + b**2 + c**2 =
+/// d**2`, whose values `2*m1*m3, 2*m2*m3` are even), so that [`diophantine`]
+/// does not return it: see [`crate::solvers::diophantine_quadratic`] for the
+/// complete families in four unknowns.
 pub fn diop_general_pythagorean(eq: &Basic, param: Option<&Basic>) -> PolyResult<Solution> {
     // PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:diop_general_pythagorean
     let equation: DiophantineEquation = DiophantineEquation::new(eq, None)?;
@@ -3034,7 +3039,7 @@ mod tests {
             "2*k*p_*q_ k*p_**2 - k*q_**2 k*p_**2 + k*q_**2 n1, k*p_**2 - k*q_**2 2*k*p_*q_ k*p_**2 + k*q_**2 n1, \
              n1 n2 n3 1"
         );
-        // d < 0 in a**2 + b**2 + c**2 = d**2: a change of sign of the family
+        // d < 0 in a**2 + b**2 + c**2 = d**2: the two complete families of the cone, with a multiplier k of a free sign
         let d: Basic =
             crate::core::symbol::Symbol::new("d", &[(Predicate::integer, true), (Predicate::negative, true)]).0;
         let c: Basic = integer_symbol("c");
@@ -3045,7 +3050,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             solved(&sphere, false),
-            "t1**2 + t2**2 - t3**2 2*t1*t3 2*t2*t3 -t1**2 - t2**2 - t3**2"
+            "-k*p*q + k*p*r - k*q**2 - k*q*r - 2*k*q*s k*p**2 + k*p*q + k*p*r + 2*k*p*s + k*q*r -k*p*q - k*p*r - 2*k*p*s - k*q*r - 2*k*q*s - k*r**2 - 2*k*r*s - 2*k*s**2 \
+             k*p**2 + k*p*q + k*p*r + 2*k*p*s + k*q**2 + k*q*r + 2*k*q*s + k*r**2 + 2*k*r*s + 2*k*s**2, \
+             2*k*p*r - 2*k*q*s 2*k*p*s + 2*k*q*r k*p**2 + k*q**2 - k*r**2 - k*s**2 k*p**2 + k*q**2 + k*r**2 + k*s**2"
         );
         assert!(matches!(
             diophantine(&crate::core::logic::true_(), None, None, false),

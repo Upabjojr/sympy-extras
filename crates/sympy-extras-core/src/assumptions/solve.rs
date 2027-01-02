@@ -23,6 +23,8 @@ use crate::numbers::{Int, Rat};
 use crate::sets::conditionset::condition_set;
 use crate::sets::sets as st;
 use crate::solvers::domainrule::{lost_conditions, pieces_by_domain_rule, DomainRule};
+use crate::solvers::inequalities::{is_solved, solve_unsolved_univariate, unsolved_by_solve};
+use crate::solvers::inequalities_integers::{integer_points, solve_over_integers, tightened_over_integers};
 use crate::solvers::solvers::SignOp;
 
 type R = PolyResult<Basic>;
@@ -1566,7 +1568,49 @@ fn decided_condition(
             return Ok(decided.truth);
         }
     }
-    evaluate(&normalize(condition)?, facts)
+    evaluate(&normalize(&bounds_at_infinity_as_memberships(condition)?)?, facts)
+}
+
+/// The condition with its bounds at infinity, `-oo < e` and `e < oo` for a
+/// finite `e`, written as the statement they make, `Contains(e, Reals)`.
+/// (The bug: the condition that `1/a` is real, which the membership in
+/// `Reals` evaluates to `(-oo < 1/a) & (1/a < oo)`, was decided `False`
+/// under `a > 0` by the facts, whose normal form cleared the denominator `a`
+/// into `a*(1 - oo*a) < 0`, and `solve(a*log(x) > 1, x, [a > 0])` was
+/// `EmptySet`.) (`_bounds_at_infinity_as_memberships`)
+fn bounds_at_infinity_as_memberships(condition: &Basic) -> R {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for atom in condition.preorder() {
+        let (lower, upper) = match rel(&atom) {
+            Some(RelOp::Lt | RelOp::Le) => (&atom.args()[0], &atom.args()[1]),
+            Some(RelOp::Gt | RelOp::Ge) => (&atom.args()[1], &atom.args()[0]),
+            _ => continue,
+        };
+        let bounded: &Basic = if matches!(lower.head(), Head::NegativeInfinity) {
+            upper
+        } else if matches!(upper.head(), Head::Infinity) {
+            lower
+        } else {
+            continue;
+        };
+        if bounded.free_symbols().is_empty()
+            || bounded.preorder().iter().any(|n| {
+                matches!(
+                    n.head(),
+                    Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+                )
+            })
+            || crate::core::ask::may_be_infinite(bounded)
+        {
+            continue;
+        }
+        let membership: Basic = st::contains_node(bounded, &reals());
+        rule.insert(atom.clone(), membership);
+    }
+    if rule.is_empty() {
+        return Ok(condition.clone());
+    }
+    Ok(condition.xreplace(&rule))
 }
 
 /// Whether a symbol was given flags other than `real` and `commutative`
@@ -2184,7 +2228,48 @@ fn multivariate_eliminated_roots(
     found.map(|s| numbers.met_with(&s)).transpose()
 }
 
+/// The solutions of `formula` in `x`: over the reals, the relations which the
+/// methods below do not solve (floor, ceiling, frac, Mod, Max and Min, functions
+/// constant by pieces, powers of the unknown in its exponent, sums of
+/// logarithms) are tried first by [`solve_unsolved_univariate`], and again when
+/// the methods leave the formula unsolved (`_univariate`).
 fn univariate(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&Basic>) -> R {
+    let dom: Basic = domain_set(facts, std::slice::from_ref(x), domain)?;
+    let mut whole: Option<Basic> = None;
+    if is_reals(&dom) {
+        let mut parts: Vec<Basic> = vec![formula.clone()];
+        parts.extend(
+            facts
+                .conjuncts
+                .iter()
+                .filter(|c| {
+                    c.free_symbols().contains(x)
+                        && !(matches!(c.head(), Head::Contains) && c.args()[0] == *x && c.args()[1] == dom)
+                })
+                .cloned(),
+        );
+        let on_x: Basic = and_(&parts);
+        if unsolved_by_solve(&on_x, x)? {
+            if let Some(found) = solve_unsolved_univariate(&on_x, x)? {
+                return Ok(found);
+            }
+        }
+        whole = Some(on_x);
+    }
+    let result: Basic = univariate_by_methods(formula, x, facts, domain)?;
+    if let Some(whole) = whole {
+        let free: BTreeSet<Basic> = whole.free_symbols();
+        if free.len() == 1 && free.contains(x) && !is_solved(&result) {
+            if let Some(found) = solve_unsolved_univariate(&whole, x)?.filter(is_solved) {
+                return Ok(found);
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// (`_univariate_by_methods`).
+fn univariate_by_methods(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&Basic>) -> R {
     let dom: Basic = domain_set(facts, std::slice::from_ref(x), domain)?;
     let without_unreal: Basic;
     let mut formula: &Basic = formula;
@@ -3633,7 +3718,10 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
     for s in statements {
         for c in conjuncts(&normalize(s)?) {
             if rel(&c) == Some(RelOp::Eq) {
-                equations.push(sub(&c.args()[0], &c.args()[1])?);
+                let difference: Basic = sub(&c.args()[0], &c.args()[1])?;
+                if difference != int(0) {
+                    equations.push(difference);
+                }
             } else {
                 conditions.push(c);
             }
@@ -3652,6 +3740,14 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
     let dom: Basic = domain_set(facts, symbols, domain)?;
     let real: bool = is_subset_reals(&dom)?;
     let is_reals: bool = matches!(dom.head(), Head::Reals);
+    // a statement which is False leaves no solution, a system of identities every point of the domain (they
+    // raised NotImplementedError for the inequalities of several unknowns, sympy/sympy#32176 SN8)
+    if is_false(&condition) {
+        return Ok(empty());
+    }
+    if equations.is_empty() && is_true(&condition) && matches!(dom.head(), Head::Complexes) {
+        return st::product_set(&vec![dom; symbols.len()]);
+    }
     if is_reals {
         if let Some(by_roots) = multivariate_eliminated_roots(statements, &conditions, symbols, facts)? {
             return Ok(by_roots);
@@ -3702,22 +3798,25 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
     };
     if solutions.is_none() || refuted_now {
         solutions = by_regular_chains(&equations, symbols, real, false)?;
+        if solutions.is_none() && matches!(dom.head(), Head::Complexes) {
+            // (rational powers of the unknowns: an unknown for each base, then the principal roots; the system
+            // [sqrt(x) + sqrt(y) - 3, sqrt(x) - sqrt(y) - 1] raised NotImplementedError)
+            solutions =
+                crate::timeout::attempt_within(timeout(), || by_radical_unknowns(&equations, symbols))?.flatten();
+        }
         if solutions.is_none() {
             if unsolved {
                 // the points go through the conditions below
                 let Some((points, found)) = by_splitting(&equations, symbols, &dom, &condition, facts)? else {
-                    return Err(PolyError::NotImplemented("the system cannot be solved".to_string()));
+                    // a system which no method solves is the set of its solutions as it is, a condition set, as
+                    // the systems whose solutions are refuted below and the equations in one unknown
+                    // ([x**y - 2, y**x - 3] raised NotImplementedError, "the system cannot be solved")
+                    return system_as_it_is(&equations, &conditions, symbols, facts, &dom);
                 };
                 solutions = Some(points);
                 families = found;
             } else {
-                let mut all: Vec<Basic> = conditions.clone();
-                for e in &equations {
-                    all.push(crate::core::relational::eq(e, &int(0))?);
-                }
-                let numbers: Numbers = Numbers::new(symbols, &all, facts)?;
-                let space: Basic = st::product_set(&vec![dom.clone(); symbols.len()])?;
-                return condition_set(&tuple(&numbers.names), &numbers.condition, &space);
+                return system_as_it_is(&equations, &conditions, symbols, facts, &dom);
             }
         }
     }
@@ -3733,6 +3832,11 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
     let mut undecided: Vec<Basic> = Vec::new();
     let complex_dom: bool = matches!(dom.head(), Head::Complexes);
     for point in solutions.args() {
+        if point.args().iter().any(infinite_or_nan) || (unchecked && undefined_at(&equations, symbols, point.args())?) {
+            // (a solution is a point of numbers at which the equations are defined: y - cot(pi*x) = 0 beside
+            // x**2 = 1 had the solutions (1, zoo) and (-1, zoo) of the substitution, sympy/sympy#32176 SN1)
+            continue;
+        }
         let values: HashMap<Basic, Basic> = symbols.iter().cloned().zip(point.args().iter().cloned()).collect();
         let membership_: Basic = if complex_dom {
             true_()
@@ -3749,6 +3853,22 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
             Some(true) => kept.push(point.clone()),
             None => undecided.push(point.clone()),
             Some(false) => {}
+        }
+    }
+    if kept.len() > 1 {
+        // (a family inside another one: (1, 0, z) beside (1, y, z) for [(x - 1)*y, (x - 1)*z])
+        let all: Vec<Basic> = std::mem::take(&mut kept);
+        for (i, point) in all.iter().enumerate() {
+            let mut contained: bool = false;
+            for (j, other) in all.iter().enumerate() {
+                if j != i && crate::solvers::solvers::contained_family(point.args(), other.args(), symbols)? {
+                    contained = true;
+                    break;
+                }
+            }
+            if !contained {
+                kept.push(point.clone());
+            }
         }
     }
     let mut result: Basic = if kept.is_empty() {
@@ -3777,6 +3897,18 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
     st::union(&[result, families])
 }
 
+/// The set of the solutions of a system which no method solves, a
+/// `ConditionSet` of its equations and conditions over the domain.
+fn system_as_it_is(equations: &[Basic], conditions: &[Basic], symbols: &[Basic], facts: &Facts, dom: &Basic) -> R {
+    let mut all: Vec<Basic> = conditions.to_vec();
+    for e in equations {
+        all.push(crate::core::relational::eq(e, &int(0))?);
+    }
+    let numbers: Numbers = Numbers::new(symbols, &all, facts)?;
+    let space: Basic = st::product_set(&vec![dom.clone(); symbols.len()])?;
+    condition_set(&tuple(&numbers.names), &numbers.condition, &space)
+}
+
 /// A family of solutions of a system found by substitution: the values of
 /// the unknowns solved for (in terms of the other unknowns and of the
 /// `parameters`, which run through the `base_sets`), and the `condition`
@@ -3801,6 +3933,12 @@ impl SystemBranch {
 
     fn value(&self, v: &Basic) -> Option<&Basic> {
         self.values.iter().find(|(k, _)| k == v).map(|(_, value)| value)
+    }
+
+    /// The branch under one more condition.
+    fn under(mut self, condition: &Basic) -> SystemBranch {
+        self.condition = and_(&[self.condition, condition.clone()]);
+        self
     }
 
     /// The branch of the system without `u` with `u = value` at it
@@ -3829,23 +3967,59 @@ fn has_unknown(e: &Basic, symbols: &[Basic]) -> bool {
     e.free_symbols().iter().any(|s| symbols.contains(s))
 }
 
+/// Whether `e` has symbols, all of them among `symbols`.
+fn only_in(e: &Basic, symbols: &[Basic]) -> bool {
+    let free: BTreeSet<Basic> = e.free_symbols();
+    !free.is_empty() && free.iter().all(|s| symbols.contains(s))
+}
+
+/// The value, `None` for the errors of the polynomials (`BasePolynomialError`),
+/// `ValueError`, `TypeError` and `ArithmeticError`.
+fn caught_arithmetic<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(
+            PolyError::Type(_)
+            | PolyError::Value(_)
+            | PolyError::Arithmetic(_)
+            | PolyError::ZeroDivision(_)
+            | PolyError::Pole(_),
+        ) => Ok(None),
+        Err(error) if crate::polys::rootoftools::is_failure(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// The factors of the numerator of `e`, as it is written, which have an
-/// unknown and may vanish (an exponential does not); `None` when the
-/// numerator is zero, an empty list when it is a constant which is not
+/// unknown, or only `integers` (the integer parameters of the families found so
+/// far), and may vanish (an exponential does not); `None` when the numerator is
+/// zero, an empty list when it is a constant which is not
 /// (`_vanishing_factors`).
-fn vanishing_factors(e: &Basic, symbols: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
+fn vanishing_factors(e: &Basic, symbols: &[Basic], integers: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
     let together: Basic = crate::polys::rationaltools::together(e, false, true)?;
-    let numerator: Basic = crate::simplify::radsimp::fraction(&together)?.0;
+    let mut numerator: Basic = crate::simplify::radsimp::fraction(&together)?.0;
     if numerator == int(0) || crate::core::function::expand_default(&numerator)? == int(0) {
         return Ok(None);
+    }
+    if only_in(&numerator, symbols) && polynomial_like(&numerator, symbols, PolynomialKind::Polynomial) == Some(true) {
+        // (a polynomial in the unknowns by its irreducible factors: x**2 - y**2 beside x*y = z, sin(z) = 0 was
+        // left unsolved, sympy/sympy#32176 SN3)
+        if let Some(factored) = caught_arithmetic(crate::polys::polytools::factor(&numerator, &[], false, true))? {
+            numerator = factored;
+        }
     }
     let mut found: Vec<Basic> = Vec::new();
     for factor in mul_args(&numerator) {
         let power: bool = factor.is_pow()
             && is(&factor.args()[1], Predicate::positive) == Some(true)
-            && !has_unknown(&factor.args()[1], symbols);
+            && !has_unknown(&factor.args()[1], symbols)
+            && !has_unknown(&factor.args()[1], integers);
         let base: Basic = if power { factor.args()[0].clone() } else { factor };
-        if has_unknown(&base, symbols) && !base.is_function(Function::Exp) && !found.contains(&base) {
+        if (has_unknown(&base, symbols) || only_in(&base, integers))
+            && !base.is_function(Function::Exp)
+            && !found.contains(&base)
+        {
             found.push(base);
         }
     }
@@ -3902,29 +4076,55 @@ fn one_unknown(equation: &Basic, v: &Basic, dom: &Basic) -> PolyResult<Vec<Syste
 /// substitution: an equation which is a product is the union of the systems
 /// with each factor; an equation linear in an unknown, with a coefficient
 /// free of the unknowns, gives its value in the others; an equation in one
-/// unknown is solved for it. `None` when no equation is of these kinds
-/// (`_split`).
+/// unknown is solved for it. `None` when no equation is of these kinds.
+///
+/// `integers` are the parameters of the families found so far (`n` of `x =
+/// 2*n*pi`): an equation left in them alone is a condition of the branch, which
+/// [`by_splitting`] solves over the integers (it was taken for a nonzero
+/// constant, and `[sin(x), cos(x/2) - 1, y - x]` had no solution,
+/// sympy/sympy#32176 SN3) (`_split`).
 fn split_system(
     equations: &[Basic],
     symbols: &[Basic],
     dom: &Basic,
     depth: usize,
+    integers: &[Basic],
 ) -> PolyResult<Option<Vec<SystemBranch>>> {
     use crate::core::subs::subs;
     if depth > 2 * symbols.len() + 4 {
         return Ok(None);
     }
     let mut system: Vec<Vec<Basic>> = Vec::new();
+    let mut pinned: Vec<Basic> = Vec::new();
     for e in equations {
-        let Some(factors) = vanishing_factors(e, symbols)? else {
+        let Some(factors) = vanishing_factors(e, symbols, integers)? else {
             continue;
         };
         if factors.is_empty() {
             return Ok(Some(Vec::new()));
         }
+        if factors.len() == 1 && !has_unknown(&factors[0], symbols) {
+            if !pinned.contains(&factors[0]) {
+                pinned.push(factors[0].clone());
+            }
+            continue;
+        }
         if !system.contains(&factors) {
             system.push(factors);
         }
+    }
+    if !pinned.is_empty() {
+        let solved: Option<Vec<SystemBranch>> = if system.is_empty() {
+            Some(vec![SystemBranch::unsolved(true_())])
+        } else {
+            let unpinned: Vec<Basic> = system
+                .iter()
+                .map(|f| crate::core::mul::mul(f))
+                .collect::<PolyResult<_>>()?;
+            split_system(&unpinned, symbols, dom, depth + 1, integers)?
+        };
+        let on_integers: Basic = all_zero(&pinned)?;
+        return Ok(solved.map(|branches| branches.into_iter().map(|b| b.under(&on_integers)).collect()));
     }
     if system.is_empty() {
         return Ok(Some(vec![SystemBranch::unsolved(true_())]));
@@ -3940,7 +4140,7 @@ fn split_system(
         for factor in &system[index] {
             let mut smaller: Vec<Basic> = others.clone();
             smaller.push(factor.clone());
-            match split_system(&smaller, symbols, dom, depth + 1)? {
+            match split_system(&smaller, symbols, dom, depth + 1, integers)? {
                 Some(branches) => found.extend(branches),
                 None => found.push(SystemBranch::unsolved(all_zero(&smaller)?)),
             }
@@ -3961,7 +4161,9 @@ fn split_system(
             .collect()
     };
     let remaining = |v: &Basic| -> Vec<Basic> { symbols.iter().filter(|w| *w != v).cloned().collect() };
-    // an equation linear in an unknown, those in the fewest unknowns first
+    // an equation linear in an unknown, those in the fewest unknowns first; one whose slope has an integer
+    // parameter, which vanishes at some of its values, last
+    let mut last: Option<(usize, Basic, Basic, Basic)> = None;
     let mut order: Vec<usize> = (0..single.len()).collect();
     order.sort_by_key(|i| {
         let free: BTreeSet<Basic> = single[*i].free_symbols();
@@ -3982,8 +4184,14 @@ fn split_system(
             if crate::core::function::expand_default(&sub(&sub(e, &linear)?, &rest)?)? != int(0) {
                 continue;
             }
+            if has_unknown(&slope, integers) {
+                if last.is_none() {
+                    last = Some((i, u.clone(), slope, rest));
+                }
+                continue;
+            }
             let value: Basic = crate::core::mul::div(&crate::core::mul::neg(&rest)?, &slope)?;
-            let Some(branches) = split_system(&without(i, u, &value)?, &remaining(u), dom, depth + 1)? else {
+            let Some(branches) = split_system(&without(i, u, &value)?, &remaining(u), dom, depth + 1, integers)? else {
                 return Ok(None);
             };
             return Ok(Some(
@@ -4008,7 +4216,9 @@ fn split_system(
         let mut found: Vec<SystemBranch> = Vec::new();
         for branch in first {
             let value: Basic = branch.value(v).expect("the unknown solved for").clone();
-            let Some(inner) = split_system(&without(i, v, &value)?, &remaining(v), dom, depth + 1)? else {
+            let mut more: Vec<Basic> = integers.to_vec();
+            more.extend(branch.parameters.iter().cloned());
+            let Some(inner) = split_system(&without(i, v, &value)?, &remaining(v), dom, depth + 1, &more)? else {
                 return Ok(None);
             };
             for mut b in inner {
@@ -4020,7 +4230,625 @@ fn split_system(
         }
         return Ok(Some(found));
     }
+    if let Some((i, u, slope, rest)) = last {
+        // the value where the slope is not zero, and the system where it is (y*(2*n*pi - 2*pi) = 0 for
+        // x = 2*n*pi holds for every y at n = 1, sympy/sympy#32176 SN7)
+        let value: Basic = crate::core::mul::div(&crate::core::mul::neg(&rest)?, &slope)?;
+        let inner: Option<Vec<SystemBranch>> =
+            split_system(&without(i, &u, &value)?, &remaining(&u), dom, depth + 1, integers)?;
+        let mut others: Vec<Basic> = single.clone();
+        others.remove(i);
+        others.push(slope.clone());
+        others.push(rest);
+        let degenerate: Option<Vec<SystemBranch>> = split_system(&others, symbols, dom, depth + 1, integers)?;
+        let (Some(inner), Some(degenerate)) = (inner, degenerate) else {
+            return Ok(None);
+        };
+        let nonzero: Basic = crate::core::relational::ne(&slope, &int(0))?;
+        let mut found: Vec<SystemBranch> = inner
+            .into_iter()
+            .map(|b| b.under(&nonzero).lifted(&u, &value))
+            .collect::<PolyResult<_>>()?;
+        found.extend(degenerate);
+        return Ok(Some(found));
+    }
     Ok(None)
+}
+
+/// Symbols with a value each, in their order (a dictionary of the Python).
+pub type Assignment = Vec<(Basic, Basic)>;
+
+/// An alternative of the integer parameters of a family: the values of some of
+/// them (numbers, or affine functions of new integer parameters), and the new
+/// parameters with their base sets (`_IntegerCase`).
+pub type IntegerCase = (Assignment, Assignment);
+
+/// An arithmetic progression `(step, start)` of integers, the single integer
+/// `start` for `step = 0`.
+pub type Progression = (Int, Int);
+
+/// The largest denominator of a slope for which [`integer_lattice`] lists the
+/// residues (`_MAX_LATTICE_DENOMINATOR`).
+const MAX_LATTICE_DENOMINATOR: i64 = 10000;
+
+fn assigned<'a>(values: &'a Assignment, s: &Basic) -> Option<&'a Basic> {
+    values.iter().find(|(k, _)| k == s).map(|(_, v)| v)
+}
+
+fn as_rule(values: &Assignment) -> HashMap<Basic, Basic> {
+    values.iter().cloned().collect()
+}
+
+fn is_integers(s: &Basic) -> bool {
+    matches!(s.head(), Head::Integers)
+}
+
+/// `(re(e), im(e))` of the expanded expression.
+fn expanded_parts(e: &Basic) -> PolyResult<[Basic; 2]> {
+    use crate::functions::elementary::complexes::{as_real_imag, im, re};
+    let e: Basic = crate::core::function::expand_default(e)?;
+    Ok(match as_real_imag(&e, true, None)? {
+        Some((a, b)) => [a, b],
+        None => [re(&e)?, im(&e)?],
+    })
+}
+
+/// The terms of a polynomial in the generators with rational coefficients,
+/// `None` for another expression.
+type RationalTerms = Vec<(Vec<u32>, Rat)>;
+
+fn rational_terms(e: &Basic, generators: &[Basic]) -> PolyResult<Option<RationalTerms>> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    if polynomial_like(e, generators, PolynomialKind::Polynomial) != Some(true) {
+        return Ok(None);
+    }
+    let poly = crate::polys::polytools::Poly::new(e, generators)?;
+    Ok(poly
+        .terms()?
+        .into_iter()
+        .map(|(m, c)| {
+            c.as_rational()
+                .filter(|_| c.is_rational_class())
+                .map(|r| (m, r.clone()))
+        })
+        .collect())
+}
+
+/// The polynomials with rational coefficients in `variables` which vanish
+/// together exactly where `e` does at integer values of the variables, when `e`
+/// is a polynomial in them whose coefficients are polynomials in `pi` with
+/// Gaussian rational coefficients: the real and imaginary parts of the
+/// coefficient of each power of `pi` (`pi` is transcendental, and these parts
+/// are rational at integers). `None` for another `e` (`_pi_parts`).
+fn pi_parts(e: &Basic, variables: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
+    let stands: Vec<Basic> = variables
+        .iter()
+        .map(|v| dummy_named(v, &[(Predicate::integer, true)]))
+        .collect();
+    let integer: HashMap<Basic, Basic> = variables.iter().cloned().zip(stands.iter().cloned()).collect();
+    let t: Basic = plain_dummy("t");
+    let mut generators: Vec<Basic> = vec![t.clone()];
+    generators.extend(stands.iter().cloned());
+    let found = || -> PolyResult<Option<Vec<Basic>>> {
+        let mut found: Vec<Basic> = Vec::new();
+        for part in expanded_parts(&xreplace_evaluated(e, &integer)?)? {
+            let written: Basic = at_pi(&part, &t)?;
+            if written == int(0) {
+                continue;
+            }
+            let Some(terms) = rational_terms(&written, &generators)? else {
+                return Ok(None);
+            };
+            let mut by_power: Vec<(u32, Vec<Basic>)> = Vec::new();
+            for (monomial, c) in terms {
+                let mut factors: Vec<Basic> = vec![Basic::from_rational(c)];
+                for (v, k) in variables.iter().zip(&monomial[1..]) {
+                    factors.push(crate::core::power::pow(v, &int(i64::from(*k)))?);
+                }
+                let term: Basic = crate::core::mul::mul(&factors)?;
+                match by_power.iter_mut().find(|(k, _)| *k == monomial[0]) {
+                    Some((_, terms)) => terms.push(term),
+                    None => by_power.push((monomial[0], vec![term])),
+                }
+            }
+            for (_, terms) in by_power {
+                let value: Basic = crate::core::add::add(&terms)?;
+                if value != int(0) {
+                    found.push(value);
+                }
+            }
+        }
+        Ok(Some(found))
+    };
+    Ok(caught_arithmetic(found())?.flatten())
+}
+
+/// `e` with `t` for `pi`.
+fn at_pi(e: &Basic, t: &Basic) -> R {
+    xreplace_evaluated(e, &[(Basic::pi(), t.clone())].into_iter().collect())
+}
+
+fn plain_dummy(name: &str) -> Basic {
+    crate::core::symbol::Dummy::new(name, &[]).0
+}
+
+/// A number of `Q(i)[pi]` as its rational coefficients, keyed by the power of
+/// `pi` and `false` for the real part, `true` for the imaginary one.
+type NumberParts = std::collections::BTreeMap<(u32, bool), Rat>;
+
+/// (`None` for another number, `_number_parts`).
+fn number_parts(c: &Basic) -> PolyResult<Option<NumberParts>> {
+    let t: Basic = plain_dummy("t");
+    let found = || -> PolyResult<Option<NumberParts>> {
+        let mut found: NumberParts = NumberParts::new();
+        for (imaginary, part) in [false, true].into_iter().zip(expanded_parts(c)?) {
+            let written: Basic = at_pi(&part, &t)?;
+            if written == int(0) {
+                continue;
+            }
+            if written.free_symbols().iter().any(|s| *s != t) {
+                return Ok(None);
+            }
+            let Some(terms) = rational_terms(&written, std::slice::from_ref(&t))? else {
+                return Ok(None);
+            };
+            for (monomial, coefficient) in terms {
+                found.insert((monomial[0], imaginary), coefficient);
+            }
+        }
+        Ok(Some(found))
+    };
+    Ok(caught_arithmetic(found())?.flatten())
+}
+
+/// The integers among the numbers `slope*k + offset`, `k` an integer, as
+/// arithmetic progressions `(step, start)` (`step = 0`: the single integer
+/// `start`), for a slope and an offset in `Q(i)[pi]`; `None` for other numbers.
+/// As `pi` is transcendental, the coefficients of its powers and the imaginary
+/// part must vanish, and the rational real part `r*k + s` be an integer
+/// (`_integer_lattice`).
+pub fn integer_lattice(slope: &Basic, offset: &Basic) -> PolyResult<Option<Vec<Progression>>> {
+    use crate::numbers::{denom, mod_floor, numer};
+    let (Some(a), Some(b)) = (number_parts(slope)?, number_parts(offset)?) else {
+        return Ok(None);
+    };
+    let coefficient = |parts: &NumberParts, key: (u32, bool)| -> Rat { parts.get(&key).cloned().unwrap_or(Rat::ZERO) };
+    let single = |value: Rat| -> Option<Vec<Progression>> {
+        Some(if value.is_int() {
+            vec![(Int::ZERO, numer(&value))]
+        } else {
+            vec![]
+        })
+    };
+    let mut forced: Option<Rat> = None;
+    for key in a.keys().chain(b.keys()) {
+        if *key == (0, false) {
+            continue;
+        }
+        let (c, e) = (coefficient(&a, *key), coefficient(&b, *key));
+        if c.is_zero() {
+            if !e.is_zero() {
+                return Ok(Some(vec![]));
+            }
+            continue;
+        }
+        let k: Rat = -e / c;
+        if forced.as_ref().is_some_and(|known| *known != k) {
+            return Ok(Some(vec![]));
+        }
+        forced = Some(k);
+    }
+    let (r, s) = (coefficient(&a, (0, false)), coefficient(&b, (0, false)));
+    if let Some(k) = forced {
+        if !k.is_int() {
+            return Ok(Some(vec![]));
+        }
+        return Ok(single(r * k + s));
+    }
+    if r.is_zero() {
+        return Ok(single(s));
+    }
+    let Some(d) = i64::try_from(&denom(&r)).ok().filter(|d| *d <= MAX_LATTICE_DENOMINATOR) else {
+        return Ok(None);
+    };
+    let step: Int = crate::numbers::abs(&numer(&r));
+    let starts: BTreeSet<Int> = (0..d)
+        .map(|k| &r * Rat::from(k) + &s)
+        .filter(|value| value.is_int())
+        .map(|value| mod_floor(&numer(&value), &step))
+        .collect();
+    Ok(Some(starts.into_iter().map(|start| (step.clone(), start)).collect()))
+}
+
+/// The integers `p` at which `e`, a function of `p` alone, is zero, as
+/// arithmetic progressions (see [`integer_lattice`]): the solutions over the
+/// complex numbers of `solveset` (points and images `a*k + b` of the integers)
+/// met with the integers; `None` when they are not of this kind
+/// (`_integer_zeros`).
+fn integer_zeros(e: &Basic, p: &Basic) -> PolyResult<Option<Vec<Progression>>> {
+    let z: Basic = plain_dummy("z");
+    let at = |e: &Basic, s: &Basic, v: Basic| -> R { xreplace_evaluated(e, &[(s.clone(), v)].into_iter().collect()) };
+    let solved: Basic = crate::solvers::solveset::solveset(&equals_zero(&at(e, p, z.clone())?)?, &z, &complexes())?;
+    let mut found: Vec<Progression> = Vec::new();
+    for piece in union_parts(&solved) {
+        let progressions: Option<Vec<Progression>> = match piece.head() {
+            Head::EmptySet => continue,
+            Head::FiniteSet => {
+                let mut all: Vec<Progression> = Vec::new();
+                for value in piece.args() {
+                    let Some(single) = integer_lattice(&int(0), value)? else {
+                        return Ok(None);
+                    };
+                    all.extend(single);
+                }
+                Some(all)
+            }
+            Head::ImageSet
+                if piece.args()[0].args().len() == 1
+                    && crate::core::expr::is_expr(&piece.args()[1])
+                    && is_integers(&piece.args()[2]) =>
+            {
+                let (k, image): (&Basic, &Basic) = (&piece.args()[0].args()[0], &piece.args()[1]);
+                let start: Basic = at(image, k, int(0))?;
+                let slope: Basic = sub(&at(image, k, int(1))?, &start)?;
+                let line: Basic = crate::core::mul::mul(&[slope.clone(), k.clone()])?;
+                if crate::core::function::expand_default(&sub(&sub(image, &line)?, &start)?)? != int(0) {
+                    return Ok(None);
+                }
+                integer_lattice(&slope, &start)?
+            }
+            _ => return Ok(None),
+        };
+        let Some(progressions) = progressions else {
+            return Ok(None);
+        };
+        for q in progressions {
+            if !found.contains(&q) {
+                found.push(q);
+            }
+        }
+    }
+    // (a single integer on a progression found too)
+    let on_another = |start: &Int| {
+        found
+            .iter()
+            .any(|(s, t)| !s.is_zero() && crate::numbers::mod_floor(&(start - t), s).is_zero())
+    };
+    Ok(Some(
+        found
+            .iter()
+            .filter(|(step, start)| !step.is_zero() || !on_another(start))
+            .cloned()
+            .collect(),
+    ))
+}
+
+/// The values of an integer parameter `p` running through `base` on the
+/// progression `step*j + start` (a new parameter `j`), `None` when this is not
+/// decided (`_placed`).
+fn placed(p: &Basic, (step, start): &Progression, base: &Basic) -> PolyResult<Option<Vec<(Basic, Assignment)>>> {
+    use crate::numbers::{div_floor, mod_floor, numer};
+    let first: Basic = Basic::integer(start.clone());
+    if step.is_zero() {
+        let inside: Basic = st::contains(base, &first)?;
+        return Ok(if is_true(&inside) {
+            Some(vec![(first, vec![])])
+        } else if is_false(&inside) {
+            Some(vec![])
+        } else {
+            None
+        });
+    }
+    let j: Basic = dummy_named(p, &[]);
+    let scaled: Basic = crate::core::mul::mul(&[Basic::integer(step.clone()), j.clone()])?;
+    let value: Basic = crate::core::add::add(&[scaled, first])?;
+    if is_integers(base) {
+        return Ok(Some(vec![(value, vec![(j, integers())])]));
+    }
+    if matches!(base.head(), Head::Complement)
+        && is_integers(&base.args()[0])
+        && matches!(base.args()[1].head(), Head::FiniteSet)
+    {
+        let mut excluded: Vec<Basic> = Vec::new();
+        for v in base.args()[1].args() {
+            if !v.is_integer_value() {
+                if is(v, Predicate::integer) == Some(false) {
+                    continue;
+                }
+                return Ok(None);
+            }
+            let shifted: Int = numer(v.as_rational().expect("an integer")) - start;
+            if mod_floor(&shifted, step).is_zero() {
+                excluded.push(Basic::integer(div_floor(&shifted, step)));
+            }
+        }
+        let rest: Basic = if excluded.is_empty() {
+            integers()
+        } else {
+            st::complement(&integers(), &st::finite_set(&excluded))?
+        };
+        return Ok(Some(vec![(value, vec![(j, rest)])]));
+    }
+    Ok(None)
+}
+
+/// The values of the integer `parameters` (each running through its base set) at
+/// which the `equations` in them hold: an equation in one parameter by
+/// [`integer_zeros`], its values put into the others; polynomial equations with
+/// coefficients in `Q(i)[pi]` by their rational parts ([`pi_parts`]), solved
+/// over the integers. `None` when they are not solved (`_integer_solutions`).
+pub fn integer_solutions(
+    equations: &[Basic],
+    parameters: &Assignment,
+    depth: usize,
+) -> PolyResult<Option<Vec<IntegerCase>>> {
+    if depth > 2 * parameters.len() + 4 {
+        return Ok(None);
+    }
+    let names: Vec<Basic> = parameters.iter().map(|(p, _)| p.clone()).collect();
+    let base_of = |p: &Basic| -> Basic { assigned(parameters, p).expect("a parameter").clone() };
+    let mut pending: Vec<Basic> = Vec::new();
+    for e in equations {
+        if !has_unknown(e, &names) {
+            if !e.free_symbols().is_empty() {
+                return Ok(None);
+            }
+            match crate::solvers::solvers::zero_truth(e)? {
+                Some(false) => return Ok(Some(vec![])),
+                None => return Ok(None),
+                Some(true) => continue,
+            }
+        }
+        if crate::core::function::expand_default(e)? != int(0) {
+            pending.push(e.clone());
+        }
+    }
+    if pending.is_empty() {
+        return Ok(Some(vec![(vec![], vec![])]));
+    }
+    for (index, e) in pending.iter().enumerate() {
+        let free: BTreeSet<Basic> = e.free_symbols();
+        let present: Vec<Basic> = names.iter().filter(|p| free.contains(p)).cloned().collect();
+        if present.len() != 1 || pi_parts(e, &present)?.is_some() {
+            continue;
+        }
+        let p: &Basic = &present[0];
+        let Some(progressions) = integer_zeros(e, p)? else {
+            return Ok(None);
+        };
+        let mut others: Vec<Basic> = pending.clone();
+        others.remove(index);
+        let mut found: Vec<IntegerCase> = Vec::new();
+        for progression in &progressions {
+            let Some(values) = placed(p, progression, &base_of(p))? else {
+                return Ok(None);
+            };
+            for (value, fresh) in values {
+                let mut remaining: Assignment = parameters.iter().filter(|(q, _)| q != p).cloned().collect();
+                remaining.extend(fresh.iter().cloned());
+                let rule: HashMap<Basic, Basic> = [(p.clone(), value.clone())].into_iter().collect();
+                let reduced: Vec<Basic> = others
+                    .iter()
+                    .map(|o| xreplace_evaluated(o, &rule))
+                    .collect::<PolyResult<_>>()?;
+                let Some(inner_cases) = integer_solutions(&reduced, &remaining, depth + 1)? else {
+                    return Ok(None);
+                };
+                for (inner, new) in inner_cases {
+                    let mut values: Assignment = inner.iter().filter(|(q, _)| names.contains(q)).cloned().collect();
+                    values.push((p.clone(), xreplace_evaluated(&value, &as_rule(&inner))?));
+                    let mut kept: Assignment = fresh
+                        .iter()
+                        .filter(|(j, _)| assigned(&inner, j).is_none())
+                        .cloned()
+                        .collect();
+                    for (j, base) in new {
+                        match kept.iter_mut().find(|(known, _)| *known == j) {
+                            Some(entry) => entry.1 = base,
+                            None => kept.push((j, base)),
+                        }
+                    }
+                    found.push((values, kept));
+                }
+            }
+        }
+        return Ok(Some(found));
+    }
+    let involved: Vec<Basic> = names
+        .iter()
+        .filter(|p| pending.iter().any(|e| e.free_symbols().contains(p)))
+        .cloned()
+        .collect();
+    let mut system: Vec<Basic> = Vec::new();
+    for e in &pending {
+        let Some(parts) = pi_parts(e, &involved)? else {
+            return Ok(None);
+        };
+        system.extend(parts);
+    }
+    let solved: Option<Basic> = crate::timeout::attempt_within(timeout(), || {
+        solve(&system, Some(&involved), &[], Some(&integers()), false)
+    })?;
+    let Some(solved) = solved else { return Ok(None) };
+    let points: Vec<Vec<Basic>> = match solved.head() {
+        Head::EmptySet => return Ok(Some(vec![])),
+        Head::FiniteSet if involved.len() == 1 => solved.args().iter().map(|v| vec![v.clone()]).collect(),
+        Head::PointSet => solved.args().iter().map(|point| point.args().to_vec()).collect(),
+        Head::ImageSet if solved.args()[2..].iter().all(is_integers) => {
+            let image: &Basic = &solved.args()[1];
+            let coordinates: Vec<Basic> = if matches!(image.head(), Head::Tuple) {
+                image.args().to_vec()
+            } else {
+                vec![image.clone()]
+            };
+            if coordinates.len() != involved.len()
+                || involved
+                    .iter()
+                    .zip(&coordinates)
+                    .any(|(p, c)| !is_integers(&base_of(p)) && !c.free_symbols().is_empty())
+            {
+                return Ok(None);
+            }
+            let renamed: Assignment = solved.args()[0]
+                .args()
+                .iter()
+                .map(|v| (v.clone(), dummy_named(v, &[])))
+                .collect();
+            let mut values: Assignment = Vec::new();
+            for (p, c) in involved.iter().zip(&coordinates) {
+                let c: Basic = xreplace_evaluated(c, &as_rule(&renamed))?;
+                if c.free_symbols().is_empty() && !is_true(&st::contains(&base_of(p), &c)?) {
+                    return Ok(None);
+                }
+                values.push((p.clone(), c));
+            }
+            let bases: Assignment = renamed.into_iter().map(|(_, d)| (d, integers())).collect();
+            return Ok(Some(vec![(values, bases)]));
+        }
+        _ => return Ok(None),
+    };
+    let mut cases: Vec<IntegerCase> = Vec::new();
+    for point in points {
+        let memberships: Vec<Basic> = involved
+            .iter()
+            .zip(&point)
+            .map(|(p, c)| st::contains(&base_of(p), c))
+            .collect::<PolyResult<_>>()?;
+        if memberships.iter().any(is_false) {
+            continue;
+        }
+        if !memberships.iter().all(is_true) {
+            return Ok(None);
+        }
+        cases.push((involved.iter().cloned().zip(point).collect(), vec![]));
+    }
+    Ok(Some(cases))
+}
+
+/// The branch with the equations and inequations of its condition in its
+/// integer parameters alone solved ([`integer_solutions`]): one branch for each
+/// alternative of the parameters of the equations, none when they have no
+/// solution, and the values at which an inequation fails taken out of the base
+/// set of its parameter; for a single parameter whose relations are not solved,
+/// the branch over the parameters which satisfy them (a condition set as its
+/// base set); `None` otherwise (`_integer_branches`).
+fn integer_branches(branch: SystemBranch) -> PolyResult<Option<Vec<SystemBranch>>> {
+    if branch.parameters.is_empty() {
+        return Ok(Some(vec![branch]));
+    }
+    let of_parameters = |c: &Basic| matches!(rel(c), Some(RelOp::Eq | RelOp::Ne)) && only_in(c, &branch.parameters);
+    let (pinned, rest): (Vec<Basic>, Vec<Basic>) = conjuncts(&branch.condition).into_iter().partition(of_parameters);
+    if pinned.is_empty() {
+        return Ok(Some(vec![branch]));
+    }
+    let rest: Basic = and_(&rest);
+    let differences = |op: RelOp| -> PolyResult<Vec<Basic>> {
+        pinned
+            .iter()
+            .filter(|c| rel(c) == Some(op))
+            .map(|c| sub(&c.args()[0], &c.args()[1]))
+            .collect()
+    };
+    let (equations, inequations) = (differences(RelOp::Eq)?, differences(RelOp::Ne)?);
+    let parameters: Assignment = branch
+        .parameters
+        .iter()
+        .cloned()
+        .zip(branch.base_sets.iter().cloned())
+        .collect();
+    let cases: Option<Vec<IntegerCase>> =
+        crate::timeout::attempt_within(timeout(), || integer_solutions(&equations, &parameters, 0))?.flatten();
+    if let Some(cases) = cases {
+        let mut found: Option<Vec<SystemBranch>> = Some(Vec::new());
+        for (rule, fresh) in cases {
+            let at: HashMap<Basic, Basic> = as_rule(&rule);
+            let mut kept: Assignment = parameters
+                .iter()
+                .filter(|(p, _)| !at.contains_key(p))
+                .cloned()
+                .collect();
+            kept.extend(fresh);
+            let Some((holds, bases)) = excluded(&inequations, &at, &kept)? else {
+                found = None;
+                break;
+            };
+            if !holds {
+                continue;
+            }
+            let values: Assignment = branch
+                .values
+                .iter()
+                .map(|(v, value)| Ok((v.clone(), xreplace_evaluated(value, &at)?)))
+                .collect::<PolyResult<_>>()?;
+            let (names, sets): (Vec<Basic>, Vec<Basic>) = bases.into_iter().unzip();
+            if let Some(found) = &mut found {
+                found.push(SystemBranch {
+                    values,
+                    parameters: names,
+                    base_sets: sets,
+                    condition: rest.clone(),
+                });
+            }
+        }
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    if branch.parameters.len() != 1 {
+        return Ok(None);
+    }
+    let base: Basic = condition_set(&branch.parameters[0], &and_(&pinned), &branch.base_sets[0])?;
+    Ok(Some(vec![SystemBranch {
+        values: branch.values,
+        parameters: branch.parameters,
+        base_sets: vec![base],
+        condition: rest,
+    }]))
+}
+
+/// Whether the `inequations` (with the values `at` put in) hold anywhere, and
+/// the base sets of the integer `parameters` without the values at which one of
+/// them is zero; `None` when this is not decided (several parameters in one
+/// inequation, a progression of zeros) (`_excluded`).
+fn excluded(
+    inequations: &[Basic],
+    at: &HashMap<Basic, Basic>,
+    parameters: &Assignment,
+) -> PolyResult<Option<(bool, Assignment)>> {
+    let mut bases: Assignment = parameters.clone();
+    for e in inequations {
+        let written: Basic = xreplace_evaluated(e, at)?;
+        let free: BTreeSet<Basic> = written.free_symbols();
+        let present: Vec<usize> = (0..bases.len()).filter(|i| free.contains(&bases[*i].0)).collect();
+        if present.is_empty() {
+            if !free.is_empty() {
+                return Ok(None);
+            }
+            match crate::solvers::solvers::zero_truth(&written)? {
+                Some(true) => return Ok(Some((false, bases))),
+                None => return Ok(None),
+                Some(false) => continue,
+            }
+        }
+        if present.len() != 1 {
+            return Ok(None);
+        }
+        let own: (Basic, Basic) = bases[present[0]].clone();
+        let Some(zeros) = integer_solutions(&[written], &vec![own.clone()], 0)? else {
+            return Ok(None);
+        };
+        let mut values: Vec<Basic> = Vec::new();
+        for (rule, fresh) in zeros {
+            if rule.len() != 1 || rule[0].0 != own.0 || !rule[0].1.free_symbols().is_empty() || !fresh.is_empty() {
+                return Ok(None);
+            }
+            values.push(rule[0].1.clone());
+        }
+        if !values.is_empty() {
+            bases[present[0]].1 = st::complement(&own.1, &st::finite_set(&values))?;
+        }
+    }
+    Ok(Some((true, bases)))
 }
 
 /// The solutions of a system which the chains and the substitution of
@@ -4047,10 +4875,25 @@ fn by_splitting(
     if !complex && !matches!(dom.head(), Head::Reals) {
         return Ok(None);
     }
-    let split = crate::timeout::attempt_within(timeout(), || split_system(equations, symbols, dom, 0))?.flatten();
-    let Some(branches) = split else {
+    // (the zeros at the poles of a denominator are those of a numerator: 1/tan(u) is cot(u), whose factors
+    // have the zeros of the cosine; -C1/tan(C1*C2) had the factor C1 alone)
+    let written: Vec<Basic> = equations
+        .iter()
+        .map(|e| crate::solvers::solvers::poles_as_zeros(e, symbols))
+        .collect::<PolyResult<_>>()?;
+    let split = crate::timeout::attempt_within(timeout(), || split_system(&written, symbols, dom, 0, &[]))?.flatten();
+    let Some(split) = split else {
         return Ok(None);
     };
+    let mut branches: Vec<SystemBranch> = Vec::new();
+    for branch in split {
+        // (the equations left in the integer parameters of a family alone: x = 2*n*pi of sin(x) = 0 in
+        // cos(x/2) = 1 is cos(n*pi) = 1, n even; they were taken for nonzero constants, sympy/sympy#32176 SN3, SN4)
+        let Some(expanded) = integer_branches(branch)? else {
+            return Ok(None);
+        };
+        branches.extend(expanded);
+    }
     if !branches.is_empty() && branches.iter().all(|b| b.values.is_empty()) {
         return Ok(None);
     }
@@ -4074,6 +4917,11 @@ fn by_splitting(
     let mut pieces: Vec<Basic> = Vec::new();
     for branch in branches {
         let point: Vec<Basic> = symbols.iter().map(|v| branch.value(v).unwrap_or(v).clone()).collect();
+        if undefined_at(equations, symbols, &point)? {
+            // (a root of a factor at a pole of another one or of a denominator: C1 = 0 for -C1/tan(C1*C2),
+            // where the equation is nan, made (0, C2) a solution)
+            continue;
+        }
         let family =
             || crate::sets::fancysets::image_set(&tuple(&branch.parameters), &tuple(&point), &branch.base_sets);
         let conditional: bool = !is_true(&branch.condition);
@@ -4128,6 +4976,206 @@ fn by_splitting(
         st::union(&pieces)?
     };
     Ok(Some((points, pieces)))
+}
+
+/// Whether `e` is `nan` or an infinity.
+fn infinite_or_nan(e: &Basic) -> bool {
+    matches!(
+        e.head(),
+        Head::ComplexInfinity | Head::Infinity | Head::NegativeInfinity | Head::NaN
+    )
+}
+
+/// Whether an equation at the point (whose coordinates may have parameters and
+/// free unknowns) evaluates exactly to `nan` or to an infinity: the point is no
+/// solution (`_undefined_at`).
+fn undefined_at(equations: &[Basic], symbols: &[Basic], point: &[Basic]) -> PolyResult<bool> {
+    let values: HashMap<Basic, Basic> = symbols
+        .iter()
+        .zip(point)
+        .filter(|(v, c)| c != v)
+        .map(|(v, c)| (v.clone(), c.clone()))
+        .collect();
+    if values.is_empty() {
+        return Ok(false);
+    }
+    for e in equations {
+        match xreplace_evaluated(e, &values) {
+            Ok(value) if infinite_or_nan(&value) => return Ok(true),
+            Ok(_)
+            | Err(
+                PolyError::ZeroDivision(_)
+                | PolyError::Arithmetic(_)
+                | PolyError::Pole(_)
+                | PolyError::Type(_)
+                | PolyError::Value(_),
+            ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
+/// The most bases of rational powers which [`by_radical_unknowns`] makes
+/// unknowns (`_MAX_RADICAL_UNKNOWNS`).
+const MAX_RADICAL_UNKNOWNS: usize = 4;
+
+/// The solutions over the complex numbers of a system of equations rational in
+/// the unknowns and in rational powers of rational functions of them (`sqrt(x) +
+/// sqrt(y) = 3`, `sqrt(x) - sqrt(y) = 1`), with rational coefficients and
+/// finitely many solutions, the powers taking their principal values; `None`
+/// otherwise.
+///
+/// Each base `b_i = n_i/d_i` gets an unknown `u_i` with `d_i*u_i**q_i = n_i`
+/// (`q_i` the least common denominator of its exponents), and the polynomial
+/// system in the unknowns and the `u_i` is solved by regular chains: exactly,
+/// with all its solutions. A solution of it is one of the system where `u_i` is
+/// the principal root of `b_i`: as `u_i` is one of the `q_i` roots, it is the
+/// principal one exactly when it is nearer to its reliable value
+/// ([`crate::numeric::reliable_complex`], which refuses a value on a cut decided
+/// by a rounding error) than a quarter of the distance between two roots. A
+/// point where a base or a denominator of the system is zero (proved) is no
+/// solution; one at which a value is not decided leaves the system unsolved
+/// (`None`) (`_by_radical_unknowns`).
+fn by_radical_unknowns(equations: &[Basic], symbols: &[Basic]) -> PolyResult<Option<Basic>> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    use crate::core::power::pow;
+    use crate::numbers::{denom, numer};
+    use crate::numeric::reliable_complex;
+    let fractional = |p: &Basic| p.is_pow() && p.args()[1].is_rational_class() && !p.args()[1].is_integer_value();
+    if equations
+        .iter()
+        .any(|e| e.free_symbols().iter().any(|s| !symbols.contains(s)))
+    {
+        return Ok(None);
+    }
+    let mut roots: Vec<Basic> = Vec::new();
+    for e in equations {
+        for p in e.atoms(Some(&|p: &Basic| fractional(p) && has_unknown(&p.args()[0], symbols))) {
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    if roots.is_empty() {
+        return Ok(None);
+    }
+    let mut bases: Vec<Basic> = Vec::new();
+    let mut indices: Vec<Int> = Vec::new();
+    for p in &roots {
+        let base: &Basic = &p.args()[0];
+        let nested: bool = base
+            .preorder()
+            .iter()
+            .any(|a| a.is_pow() && !a.args()[1].is_integer_value());
+        if nested || polynomial_like(base, symbols, PolynomialKind::Rational) != Some(true) {
+            return Ok(None);
+        }
+        let q: Int = denom(p.args()[1].as_rational().expect("a rational exponent"));
+        match bases.iter().position(|b| b == base) {
+            Some(i) => indices[i] = crate::numbers::lcm(&indices[i], &q),
+            None => {
+                bases.push(base.clone());
+                indices.push(q);
+            }
+        }
+    }
+    if bases.len() > MAX_RADICAL_UNKNOWNS {
+        return Ok(None);
+    }
+    let variables: Vec<Basic> = (0..bases.len()).map(|i| plain_dummy(&format!("u{}", i))).collect();
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for p in &roots {
+        let Some(i) = bases.iter().position(|b| *b == p.args()[0]) else {
+            return Ok(None);
+        };
+        let k: Rat = p.args()[1].as_rational().expect("a rational exponent") * Rat::from(indices[i].clone());
+        if !k.is_int() {
+            return Ok(None);
+        }
+        rule.insert(p.clone(), pow(&variables[i], &Basic::integer(numer(&k)))?);
+    }
+    let fraction_of =
+        |e: &Basic| crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(e, false, true)?);
+    let mut system: Vec<Basic> = Vec::new();
+    let mut denominators: Vec<Basic> = Vec::new();
+    for e in equations {
+        let (top, bottom) = fraction_of(&xreplace_evaluated(e, &rule)?)?;
+        if roots.iter().any(|p| top.has(p) || bottom.has(p)) {
+            return Ok(None);
+        }
+        system.push(top);
+        denominators.push(bottom);
+    }
+    let mut base_denominators: Vec<Basic> = Vec::new();
+    for ((base, u), q) in bases.iter().zip(&variables).zip(&indices) {
+        let (n, d) = fraction_of(base)?;
+        let power: Basic = pow(u, &Basic::integer(q.clone()))?;
+        system.push(sub(&crate::core::mul::mul(&[d.clone(), power])?, &n)?);
+        base_denominators.push(d);
+    }
+    let mut generators: Vec<Basic> = symbols.to_vec();
+    generators.extend(variables.iter().cloned());
+    for e in system.iter().chain(&denominators) {
+        // (the domains ZZ and QQ)
+        let terms = (|| crate::polys::polytools::Poly::new(e, &generators)?.terms())();
+        match caught_arithmetic(terms)? {
+            Some(terms) if terms.iter().all(|(_, c)| c.is_rational_class()) => {}
+            _ => return Ok(None),
+        }
+    }
+    let Some(found) = by_regular_chains(&system, &generators, false, true)? else {
+        return Ok(None);
+    };
+    if !matches!(found.head(), Head::PointSet | Head::EmptySet) {
+        return Ok(None);
+    }
+    let digits: usize = crate::settings::settings().precision.max(30);
+    let mut kept: Vec<Basic> = Vec::new();
+    for point in found.args() {
+        let values: HashMap<Basic, Basic> = generators.iter().cloned().zip(point.args().iter().cloned()).collect();
+        let mut pole: bool = false;
+        let mut undecided: bool = false;
+        for d in base_denominators.iter().chain(&denominators) {
+            match reliable_complex(&xreplace_evaluated(d, &values)?, digits, &[]) {
+                None => undecided = true,
+                Some((re, im)) => pole = pole || (re == 0.0 && im == 0.0),
+            }
+        }
+        if pole {
+            continue;
+        }
+        if undecided {
+            return Ok(None);
+        }
+        let mut principal: bool = true;
+        for ((base, u), q) in bases.iter().zip(&variables).zip(&indices) {
+            let power: Basic = Basic::rational(Int::ONE, q.clone())?;
+            let root = reliable_complex(&pow(&xreplace_evaluated(base, &values)?, &power)?, digits, &[]);
+            let (Some((a, b)), Some((c, d))) = (root, reliable_complex(&values[u], digits, &[])) else {
+                return Ok(None);
+            };
+            // the roots of the base are root*w**j, two of them abs(root)*abs(1 - w) apart at least (all zero
+            // where the base is: the bug dropped (0, 1) of sqrt(x) + y = 1, sqrt(y) + x = 1)
+            let angle: f64 = 2.0 * std::f64::consts::PI / Rat::from(q.clone()).to_f64().value();
+            let apart: f64 = (1.0 - angle.cos()).hypot(angle.sin());
+            if (a != 0.0 || b != 0.0) && (c - a).hypot(d - b) >= a.hypot(b) * apart / 4.0 {
+                principal = false;
+                break;
+            }
+        }
+        if principal {
+            let projected: Basic = tuple(&point.args()[..symbols.len()]);
+            if !kept.contains(&projected) {
+                kept.push(projected);
+            }
+        }
+    }
+    Ok(Some(if kept.is_empty() {
+        empty()
+    } else {
+        st::point_set(&kept)?
+    }))
 }
 
 fn nonlinsolve(equations: &[Basic], symbols: &[Basic]) -> PolyResult<Option<Basic>> {
@@ -4356,7 +5404,7 @@ fn cylindrical(
         .collect();
     let found: Option<Basic> = crate::timeout::attempt_within(timeout(), || {
         if parameters.is_empty() {
-            return cylindrical_set(system, names, None, true);
+            return pinned_points(&cylindrical_set(system, names, None, true)?, names);
         }
         let mut all: Vec<Basic> = vec![system.clone()];
         all.extend(hypotheses.iter().cloned());
@@ -4372,6 +5420,91 @@ fn cylindrical(
         None => Ok(None),
         Some(found) => Ok(Some(numbers.met_with(&found)?)),
     }
+}
+
+/// `found` with the alternatives of its condition sets over the `names` which
+/// give every unknown a value (`Eq(x, 1) & Eq(y, 1) & Eq(z, 2 - y)`, the values of
+/// the later ones in terms of the earlier ones) written as points: the real
+/// solutions of `x**2 + y**2 + z**2 = 3`, `x + y + z = 3`, `x*y + y*z + z*x = 3`
+/// were such a condition set, for the point `(1, 1, 1)` (`_pinned_points`).
+fn pinned_points(found: &Basic, names: &[Basic]) -> R {
+    if matches!(found.head(), Head::Union) {
+        let parts: Vec<Basic> = found
+            .args()
+            .iter()
+            .map(|part| pinned_points(part, names))
+            .collect::<PolyResult<_>>()?;
+        return st::union(&parts);
+    }
+    if !matches!(found.head(), Head::ConditionSet)
+        || !matches!(found.args()[0].head(), Head::Tuple)
+        || found.args()[0].args() != names
+    {
+        return Ok(found.clone());
+    }
+    let condition: &Basic = &found.args()[1];
+    let alternatives: Vec<Basic> = if matches!(condition.head(), Head::Or) {
+        condition.args().to_vec()
+    } else {
+        vec![condition.clone()]
+    };
+    let mut points: Vec<Basic> = Vec::new();
+    let mut rest: Vec<Basic> = Vec::new();
+    for alternative in alternatives {
+        match pinned_point(&alternative, names)? {
+            Some(point) => points.push(point),
+            None => rest.push(alternative),
+        }
+    }
+    if points.is_empty() {
+        return Ok(found.clone());
+    }
+    let pinned: Basic = st::point_set(&points)?;
+    if rest.is_empty() {
+        return Ok(pinned);
+    }
+    let remaining: Basic = condition_set(&found.args()[0], &crate::core::logic::or_(&rest), &found.args()[2])?;
+    st::union(&[pinned, remaining])
+}
+
+/// The point which a conjunction of equations `Eq(name, value)` gives the
+/// `names`, each value in terms of the names already given, `None` for another
+/// formula (`_pinned_point`).
+fn pinned_point(alternative: &Basic, names: &[Basic]) -> PolyResult<Option<Basic>> {
+    let mut given: HashMap<Basic, Basic> = HashMap::new();
+    for c in conjuncts(alternative) {
+        if rel(&c) != Some(RelOp::Eq) {
+            return Ok(None);
+        }
+        let (lhs, rhs): (&Basic, &Basic) = (&c.args()[0], &c.args()[1]);
+        if names.contains(lhs) && !given.contains_key(lhs) {
+            given.insert(lhs.clone(), rhs.clone());
+        } else if names.contains(rhs) && !given.contains_key(rhs) {
+            given.insert(rhs.clone(), lhs.clone());
+        } else {
+            return Ok(None);
+        }
+    }
+    if names.iter().any(|n| !given.contains_key(n)) {
+        return Ok(None);
+    }
+    let mut values: HashMap<Basic, Basic> = HashMap::new();
+    while values.len() < names.len() {
+        let ready: Vec<&Basic> = names
+            .iter()
+            .filter(|n| !values.contains_key(n) && given[n].free_symbols().iter().all(|s| values.contains_key(s)))
+            .collect();
+        if ready.is_empty() {
+            return Ok(None);
+        }
+        for n in ready {
+            let value: Basic = xreplace_evaluated(&given[n], &values)?;
+            values.insert(n.clone(), value);
+        }
+    }
+    Ok(Some(tuple(
+        &names.iter().map(|n| values[n].clone()).collect::<Vec<Basic>>(),
+    )))
 }
 
 fn complex_f64(e: &Basic) -> Option<(f64, f64)> {
@@ -4597,6 +5730,23 @@ fn integer_linear_system(
 /// infinitely many unless 0 is the only one: they are written as a union of
 /// families `k*(X(p, q), Y(p, q), Z(p, q))` over every integers `k, p, q`
 /// ([`crate::solvers::conics::cone_families`]).
+///
+/// A system of identities (`[True]`, `[0]`) is solved by the product of the
+/// domain, one which is false by the empty set. A point with an infinite
+/// coordinate, or where an equation is undefined, is no solution (`[x**2 - 1, y -
+/// cot(pi*x)]` has none). When a family of one equation (`x = k*pi`) is put into
+/// the others, the equations left in its integer parameters are solved over the
+/// integers (`cos(k*pi/2) = 1` at `k = 4*m`), and a slope in them gets its case
+/// (`y*(2*n*pi - 2*pi) = 0` holds for every `y` at `n = 1`); where they are not
+/// decided the system is left unsolved (docs/conventions.md, "Systems and single
+/// equations (SymPy #32176, group B)").
+///
+/// A coefficient which is zero without being written `0` (`(1 + I)**2 - 2*I`,
+/// `sin(1)**2 + cos(1)**2 - 1`) is no coefficient: `((1 + I)**2 - 2*I)*x = 1` has
+/// no solution, and an equation is left unsolved where this is not decided.
+/// Symbols which do not commute are an error (`NotImplementedError`)
+/// (docs/conventions.md, "Coefficients which are zero without being written 0",
+/// "Symbols which do not commute, in the solvers").
 pub fn solve(
     items: &[Basic],
     symbols: Option<&[Basic]>,
@@ -4674,14 +5824,29 @@ pub fn solve_by_rule(
     domain_rule: Option<DomainRule>,
 ) -> R {
     let _evaluating = crate::core::parameters::evaluating();
-    finite_bases_enumerated(solve_before_enumeration(
-        items,
-        symbols,
-        assumptions,
-        domain,
-        cases,
-        domain_rule,
-    )?)
+    let mut found: Basic = solve_before_enumeration(items, symbols, assumptions, domain, cases, domain_rule)?;
+    if let Some(unknowns) = symbols {
+        if domain.is_some_and(is_integers)
+            && matches!(found.head(), Head::ConditionSet)
+            && !cases
+            && assumptions.is_empty()
+            && unknowns.len() > 1
+            && unknowns.iter().all(Basic::is_symbol)
+            && items.iter().all(is_boolean)
+        {
+            // several unknowns over the integers: the strict relations with rational coefficients made non-strict,
+            // whose real solutions may be bounded where those of the formula are not
+            let statements: Basic = and_(items);
+            let tight: Option<Basic> = tightened_over_integers(&statements, unknowns)?;
+            if tight.is_some_and(|tight| tight != statements) {
+                if let Some(better) = solve_over_integers(&statements, unknowns)? {
+                    found = better;
+                }
+            }
+        }
+    }
+    // bounded sets of integers listed, unbounded ones with closed integer ends
+    finite_bases_enumerated(integer_points(&found)?)
 }
 
 /// The most integers of a bounded base set over which a `ConditionSet` is
@@ -4797,6 +5962,19 @@ fn solve_before_enumeration(
     if unknowns.is_empty() {
         return Err(crate::error::value_error("no unknown to solve for".to_string()));
     }
+    // (the symbols of the items as given: x - A = 0 is no statement in A)
+    let given: BTreeSet<Basic> = items.iter().flat_map(Basic::free_symbols).collect();
+    if unknowns
+        .iter()
+        .chain(&given)
+        .any(|s| is(s, Predicate::commutative) == Some(false))
+    {
+        // (the products of non-commutative symbols were taken for numbers: A*X*B = 1 had no solution,
+        // sympy/sympy#32176 SL8)
+        return Err(PolyError::NotImplemented(
+            "symbols which do not commute are not supported".to_string(),
+        ));
+    }
     if let Some(digits) = float_digits(&statements) {
         // a float is the rational number it stores (the policy of the matrices): the exact statements
         // are solved, the numbers of the solutions are written as floats. The float roots were refuted
@@ -4864,7 +6042,14 @@ fn solve_before_enumeration(
             if let Some(over_reals) = inequality_over_the_reals(&formula, x, &facts, &statements, assumptions)? {
                 return Ok(over_reals);
             }
-            if let Some(by_disjuncts) = by_disjuncts(&formula, x, &facts, assumptions)? {
+            // (the alternatives of the statements as they are, where they have some: the normal form clears the
+            // denominators, which keeps the sign of a relation between real numbers only, and the alternative
+            // x/(x - a) + 1/2 < 0 of a disjunction, cleared, had the solution re(a)/2 at the values of a which are
+            // not real)
+            let written: Basic = and_(&statements);
+            let has_or: bool = written.preorder().iter().any(|n| matches!(n.head(), Head::Or));
+            let alternatives: &Basic = if has_or { &written } else { &formula };
+            if let Some(by_disjuncts) = by_disjuncts(alternatives, x, &facts, assumptions)? {
                 return Ok(by_disjuncts);
             }
         }
@@ -4921,8 +6106,39 @@ fn solve_before_enumeration(
         let found: Basic = with_pinned_cases(&formula, x, &facts, domain, generic)?;
         return respecting_flags(&found, &unknowns, &facts);
     }
+    if domain.is_none() && real_by_their_inequalities(&statements, &unknowns, &facts)? {
+        // (inequalities in several unknowns raised NotImplementedError without a domain: an inequality is a
+        // statement between real numbers, and the unknowns met in the inequalities are real, as for one unknown
+        // and as Mathematica's Solve has it)
+        return solve_by_rule(&statements, Some(&unknowns), assumptions, Some(&reals()), cases, None);
+    }
     let found: Basic = multivariate(&statements, &unknowns, &facts, domain)?;
     respecting_flags(&found, &unknowns, &facts)
+}
+
+/// Whether a system in several unknowns, without equations, is one of
+/// inequalities in real numbers: each unknown is met in an inequality
+/// (outside `re`, `im`, `Abs`, `arg` and `conjugate`, see [`makes_real`]),
+/// which the domain of the facts does not make real already, and each
+/// parameter is real by its flags or the facts
+/// (`_real_by_their_inequalities`).
+fn real_by_their_inequalities(statements: &[Basic], unknowns: &[Basic], facts: &Facts) -> PolyResult<bool> {
+    let formula: Basic = conjunction(statements)?;
+    let nodes: Vec<Basic> = formula.preorder();
+    if nodes.iter().any(|n| rel(n) == Some(RelOp::Eq)) || !nodes.iter().any(is_ordering) {
+        return Ok(false);
+    }
+    if !matches!(domain_set(facts, unknowns, None)?.head(), Head::Complexes) {
+        return Ok(false);
+    }
+    if !unknowns.iter().all(|u| makes_real(&formula, u)) {
+        return Ok(false);
+    }
+    Ok(formula
+        .free_symbols()
+        .iter()
+        .filter(|p| !unknowns.contains(p))
+        .all(|p| is(p, Predicate::real) == Some(true) || facts.real.contains(p)))
 }
 
 /// A set of real numbers outside which `condition` is undefined, so false
@@ -6062,7 +7278,10 @@ fn inequality_over_the_reals(
         }
         pieces.push(condition_set(x, &for_real_parameters(&where_, &unreal)?, &part)?);
     }
-    pieces.push(at_unreal_parameters(formula, x, facts, &unreal, assumptions)?);
+    // the statements as they are: the normal form clears the denominators, which keeps the sign of a relation
+    // between real numbers only (the bug: x/(x - a) + 1/2 < 0, cleared into (2*x - 2*a)*(3*x - a) < 0, had the
+    // solution re(a)/2 at the values of a which are not real, where the left-hand side is not real)
+    pieces.push(at_unreal_parameters(&and_(statements), x, facts, &unreal, assumptions)?);
     Ok(Some(st::union(&pieces)?))
 }
 
@@ -6202,6 +7421,27 @@ fn at_unreal_parameters(formula: &Basic, x: &Basic, facts: &Facts, unreal: &[Bas
     condition_set(x, &and_(&[not_real, formula.clone()]), &real_numbers)
 }
 
+/// Whether a real or imaginary part written on real symbols is a real
+/// number wherever it is defined: no `re`, `im` or `I` left in it, and real,
+/// or a rational function of its symbols, all real, whose values are real
+/// away from the zeros of its denominator (the parts of `a/x` at `a = u +
+/// I*v`, `u/x` and `v/x`, are not real at `x = 0`, where `a/x` is undefined
+/// and a relation with it false) (`_part_real_where_defined`).
+fn part_real_where_defined(part: &Basic) -> bool {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    if has_parts(part) || part.has(&Basic::atom(Head::ImaginaryUnit)) {
+        return false;
+    }
+    if is(part, Predicate::real) == Some(true) {
+        return true;
+    }
+    let free: BTreeSet<Basic> = part.free_symbols();
+    let symbols: Vec<Basic> = sorted_symbols(&free);
+    symbols.len() == free.len()
+        && symbols.iter().all(|s| is(s, Predicate::real) == Some(true))
+        && polynomial_like(part, &symbols, PolynomialKind::Rational) == Some(true)
+}
+
 /// The real solutions of a formula at the values of its parameters at
 /// which the parameter `unreal[position]` is not a real number and those
 /// before it are (the cases exclude each other, and cover the values at
@@ -6230,10 +7470,19 @@ fn with_complex_parameters(
         .iter()
         .map(|p| real_dummy(&format!("re_{}", symbol_name(p))))
         .collect();
-    // (of the parameters from `position` on)
+    // (of the parameters from `position` on; the imaginary part of the parameter of the case is not zero: the
+    // squared modulus of a denominator x - a is then positive, and the parts of x/(x - a) + 1/2 are real numbers)
     let imaginary_parts: Vec<Basic> = unreal[position..]
         .iter()
-        .map(|p| real_dummy(&format!("im_{}", symbol_name(p))))
+        .enumerate()
+        .map(|(index, p)| {
+            let name: String = format!("im_{}", symbol_name(p));
+            if index == 0 {
+                crate::core::symbol::Dummy::new(&name, &[(Predicate::real, true), (Predicate::nonzero, true)]).0
+            } else {
+                real_dummy(&name)
+            }
+        })
         .collect();
     let mut rule: HashMap<Basic, Basic> = HashMap::new();
     let mut back: HashMap<Basic, Basic> = HashMap::new();
@@ -6273,9 +7522,7 @@ fn with_complex_parameters(
             &rule,
         )?)?;
         let (re_part, im_part) = crate::functions::elementary::complexes::real_imag_parts(&difference)?;
-        if [&re_part, &im_part].iter().any(|part| {
-            has_parts(part) || part.has(&Basic::atom(Head::ImaginaryUnit)) || is(part, Predicate::real) != Some(true)
-        }) {
+        if !(part_real_where_defined(&re_part) && part_real_where_defined(&im_part)) {
             return Ok(None);
         }
         let (re_part, im_part) = (

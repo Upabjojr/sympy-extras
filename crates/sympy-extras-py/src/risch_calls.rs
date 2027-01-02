@@ -258,6 +258,20 @@ pub(crate) fn risch_tower(a: &[Basic]) -> R {
             let (a, d) = rde::risch_de(&p(0)?, &p(1)?, &p(2)?, &p(3)?, de)?;
             polys(&[a, d])?
         }
+        "normal_denom" => {
+            let (a, (ba, bd), (ca, cd), h) = rde::normal_denom(&p(0)?, &p(1)?, &p(2)?, &p(3)?, de)?;
+            polys(&[a, ba, bd, ca, cd, h])?
+        }
+        "weak_normalizer" => {
+            let (q, (n, d)) = rde::weak_normalizer(&p(0)?, &p(1)?, de)?;
+            polys(&[q, n, d])?
+        }
+        // (b, c, n) -> Tuple(q), Tuple(q, b, c) or Tuple(q, m, c)
+        "no_cancel_b_small" => match rde::no_cancel_b_small(&p(0)?, &p(1)?, n(2)?, de)? {
+            rde::NoCancel::Done(q) => polys(&[q])?,
+            rde::NoCancel::Small(q, b, c) => polys(&[q, b, c])?,
+            rde::NoCancel::Equal(q, m, c) => tuple(vec![q.as_expr()?, Basic::int(m), c.as_expr()?]),
+        },
         "solve_poly_rde" => rde::solve_poly_rde(&p(0)?, &p(1)?, n(2)?, de)?.as_expr()?,
         "cancel_tan" => rde::cancel_tan(&p(0)?, &p(1)?, n(2)?, de)?.as_expr()?,
         "cancel_tan_projected" => cancellation::cancel_tan_projected(&p(0)?, &p(1)?, n(2)?, de)?.as_expr()?,
@@ -585,6 +599,8 @@ pub(crate) fn risch_forms(a: &[Basic]) -> R {
                 tuple(de.hyperbolic_args),
             ])
         }
+        // (power_branches, f, x): the branch constants log(a**b) - b*log(a) of the tower
+        "power_branches" => tuple(DifferentialExtension::new(&a[1], &a[2], "log", true, None)?.power_branches),
         "radical_tower" => integral(radical_tower::integrate_radical_tower(
             &a[1],
             &a[2],

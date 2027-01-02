@@ -14,6 +14,7 @@ use crate::core::basic::{Basic, Head};
 use crate::core::series::is_order;
 use crate::core::symbol::Dummy;
 use crate::error::{PolyError, PolyResult};
+use crate::functions::elementary::piecewise_germs::piecewise_germs;
 
 type R = PolyResult<Basic>;
 
@@ -177,40 +178,213 @@ pub fn subs_partial(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Ba
     }
 }
 
-/// The derivative (`_eval_derivative_node`): the integrand for the
-/// variable of an indefinite integral, under the integral sign otherwise,
-/// Leibniz's rule for a definite one.
+/// Differentiation under the integral sign (Leibniz's rule), with the jumps
+/// of a `Piecewise` of the integrand at points which move with `s`
+/// ([`jump_part`], `DiracDelta` terms); the unevaluated derivative when such
+/// a jump is not handled (`_eval_derivative_node`).
 pub fn derivative(e: &Basic, s: &Basic) -> R {
-    use crate::core::function::derivative as d;
+    use crate::core::function::{derivative as d, derivative_node};
     let (f, v, bounds) = parts(e);
-    match bounds {
-        None => {
-            if s == v {
-                return Ok(f.clone());
-            }
-            if !f.free_symbols().contains(s) {
-                return Ok(Basic::zero());
-            }
-            integral(&d(f, s)?, v, None)
+    let unevaluated = || derivative_node(e, &[(s.clone(), 1)]);
+    let zero: Basic = Basic::zero();
+    let mut jump: Basic = zero.clone();
+    let depends: bool = f.free_symbols().contains(s);
+    if s != v && depends {
+        match jump_part(f, v, s)? {
+            Some(found) => jump = found,
+            None => return Ok(unevaluated()),
         }
-        Some((lower, upper)) => {
-            if !free_symbols(e).contains(s) {
-                return Ok(Basic::zero());
-            }
-            let mut result: Basic = Basic::zero();
-            if f.free_symbols().contains(s) && s != v {
-                result = integral(&d(f, s)?, v, Some((lower, upper)))?;
-            }
-            if upper.free_symbols().contains(s) {
-                let term: Basic = crate::core::mul::mul(&[crate::core::subs::subs(f, v, upper)?, d(upper, s)?])?;
-                result = crate::core::add::add(&[result, term])?;
-            }
-            if lower.free_symbols().contains(s) {
-                let term: Basic = crate::core::mul::mul(&[crate::core::subs::subs(f, v, lower)?, d(lower, s)?])?;
-                result = crate::core::add::sub(&result, &term)?;
-            }
-            Ok(result)
+    }
+    let Some((lower, upper)) = bounds else {
+        if s == v {
+            return Ok(f.clone());
         }
+        if !depends {
+            return Ok(zero);
+        }
+        // under the integral sign, as SymPy's Integral._eval_derivative
+        let under: Basic = integral(&d(f, s)?, v, None)?;
+        if jump == zero {
+            return Ok(under);
+        }
+        return plus(&under, &integral(&jump, v, None)?);
+    };
+    if !free_symbols(e).contains(s) {
+        return Ok(zero);
+    }
+    // Leibniz's rule
+    let mut result: Basic = zero.clone();
+    if depends && s != v {
+        for part in [&d(f, s)?, &jump] {
+            if *part != zero {
+                result = plus(&result, &integral(part, v, Some((lower, upper)))?)?;
+            }
+        }
+    }
+    for (end, sign) in [(upper, 1), (lower, -1)] {
+        if !end.free_symbols().contains(s) {
+            continue;
+        }
+        // with a jump, the mean of the values on both sides of the end, where the jump may sit: its
+        // DiracDelta counts for half there (Heaviside(0) = 1/2), and the derivative of the integral of
+        // Piecewise((1, x < y), (0, True)) over (0, y) came out 1/2 with the value at the end
+        let value: Basic = if jump == zero {
+            subs(f, v, end)?
+        } else {
+            match mean_at(f, v, end)? {
+                Some(value) => value,
+                None => return Ok(unevaluated()),
+            }
+        };
+        let term: Basic = crate::core::mul::mul(&[Basic::int(sign), value, d(end, s)?])?;
+        result = plus(&result, &term)?;
+    }
+    Ok(result)
+}
+
+/// The part of the derivative of `f` in `s`, in the sense of distributions
+/// in `x`, which the derivative of the branches of its `Piecewise` leaves
+/// out: `DiracDelta` terms at the points where a condition between `x` and
+/// `s` changes, so that the integral in `x` of `f.diff(s)` plus this part is
+/// the derivative in `s` of the integral (sympy/sympy#32181 PI4). `0` when no
+/// condition has both `x` and `s`; `None` when one is not a Boolean
+/// combination of relations whose sides differ by a polynomial in `x`.
+///
+/// The `Piecewise` is brought to the top (`piecewise_fold`) and each branch
+/// `F_i` is weighted by the indicator of where it applies, its condition and
+/// none before it: `Heaviside(q - p)` for `p < q` (and `p <= q`, the two
+/// differing on a point), `0` for an equation in `x` (a point), `1` for an
+/// inequation, products and complements for `And`, `Or` and `Not`; a
+/// condition without `x` stays a `Piecewise`, constant in `s` as
+/// `Piecewise.diff` holds it. The part is the sum of `F_i` times the
+/// derivative in `s` of its indicator. `Piecewise.diff` holds the conditions
+/// constant, as SymPy's does (the derivative almost everywhere), and SymPy's
+/// `Integral._eval_derivative` left the jumps out: the derivative of
+/// `Integral(Piecewise((x*y, x < y), (0, True)), (x, 0, 2))` was `y**2/2`
+/// instead of `3*y**2/2` for `0 < y < 2` (`jump_part`).
+pub fn jump_part(f: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::function::derivative as d;
+    let mixed = |node: &Basic| {
+        matches!(node.head(), Head::Piecewise)
+            && node.args().iter().any(|pair| {
+                let free: BTreeSet<Basic> = pair.args()[1].free_symbols();
+                free.contains(x) && free.contains(s)
+            })
+    };
+    let has_mixed = |e: &Basic| e.preorder().iter().any(mixed);
+    if !has_mixed(f) {
+        return Ok(Some(Basic::zero()));
+    }
+    let folded: Basic = crate::functions::elementary::piecewise::piecewise_fold(f, Some(true))?;
+    if !matches!(folded.head(), Head::Piecewise) {
+        return Ok(None);
+    }
+    let one: Basic = Basic::one();
+    let mut total: Basic = Basic::zero();
+    let mut before: Basic = one.clone();
+    for pair in folded.args() {
+        let (value, condition) = (&pair.args()[0], &pair.args()[1]);
+        if has_mixed(value) {
+            return Ok(None);
+        }
+        let Some(found) = indicator(condition, x)? else {
+            return Ok(None);
+        };
+        total = plus(&total, &times(value, &d(&times(&before, &found)?, s)?)?)?;
+        before = times(&before, &minus(&one, &found)?)?;
+    }
+    Ok(Some(total))
+}
+
+/// The mean of the limits of `f` at `x = point` from the right and from the
+/// left, each `Piecewise` by the branch which holds there
+/// (`piecewise_germs`); `None` when a branch is not decided or a limit is not
+/// a value (`_mean_at`).
+fn mean_at(f: &Basic, x: &Basic, point: &Basic) -> PolyResult<Option<Basic>> {
+    let t: Basic = Dummy::new("t", &[(Predicate::positive, true)]).0;
+    let mut total: Basic = Basic::zero();
+    for side in [t.clone(), crate::core::mul::neg(&t)?] {
+        let germ: Basic = piecewise_germs(&subs(f, x, &plus(point, &side)?)?, &t)?;
+        let undecided =
+            |node: &Basic| matches!(node.head(), Head::ExprCondPair) && node.args()[1].free_symbols().contains(&t);
+        if germ.preorder().iter().any(undecided) {
+            // (a condition which is not decided next to the end)
+            return Ok(None);
+        }
+        let value: Basic = subs(&germ, &t, &Basic::zero())?;
+        if value
+            .preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
+        {
+            return Ok(None);
+        }
+        total = plus(&total, &value)?;
+    }
+    crate::core::mul::div(&total, &Basic::int(2)).map(Some)
+}
+
+/// The indicator of the condition `c` almost everywhere in `x`, as
+/// [`jump_part`] writes it (`None` for a condition it does not handle)
+/// (`_indicator`, whose argument `s` is not used).
+fn indicator(c: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::basic::RelOp;
+    let (zero, one): (Basic, Basic) = (Basic::zero(), Basic::one());
+    match c.head() {
+        Head::BooleanTrue => return Ok(Some(one)),
+        Head::BooleanFalse => return Ok(Some(zero)),
+        _ => {}
+    }
+    if !crate::core::logic::is_boolean(c) {
+        return Ok(None);
+    }
+    if !c.free_symbols().contains(x) {
+        // (a condition on the parameters: constant, as Piecewise.diff holds it)
+        return crate::functions::elementary::piecewise::piecewise(&[
+            (one, c.clone()),
+            (zero, crate::core::logic::true_()),
+        ])
+        .map(Some);
+    }
+    match c.head() {
+        Head::And | Head::Or => {
+            let conjunction: bool = matches!(c.head(), Head::And);
+            let mut found: Vec<Option<Basic>> = Vec::new();
+            for a in c.args() {
+                found.push(indicator(a, x)?);
+            }
+            let mut product: Basic = one.clone();
+            for part in found {
+                let Some(part) = part else {
+                    return Ok(None);
+                };
+                product = times(&product, &if conjunction { part } else { minus(&one, &part)? })?;
+            }
+            Ok(Some(if conjunction { product } else { minus(&one, &product)? }))
+        }
+        Head::Not => match indicator(&c.args()[0], x)? {
+            Some(inner) => minus(&one, &inner).map(Some),
+            None => Ok(None),
+        },
+        Head::Relational(op) => {
+            let difference: Basic = minus(&c.args()[1], &c.args()[0])?;
+            let polynomial = crate::core::expr::polynomial_like(
+                &difference,
+                std::slice::from_ref(x),
+                crate::core::expr::PolynomialKind::Polynomial,
+            );
+            if polynomial != Some(true) {
+                return Ok(None);
+            }
+            let argument: Basic = match op {
+                RelOp::Eq => return Ok(Some(zero)),
+                RelOp::Ne => return Ok(Some(one)),
+                RelOp::Lt | RelOp::Le => difference,
+                RelOp::Gt | RelOp::Ge => crate::core::mul::neg(&difference)?,
+            };
+            crate::functions::special::delta_functions::heaviside(&argument, None).map(Some)
+        }
+        _ => Ok(None),
     }
 }
 

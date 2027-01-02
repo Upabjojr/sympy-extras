@@ -2,6 +2,12 @@
 //! elimination step by step (the row operations with the matrix after
 //! each), for echelon forms, reduced forms, inverses, linear systems and
 //! determinants, in the field of the entries.
+//!
+//! The pivot of a column is its first nonzero entry at or below the current
+//! row; with floats in the entries, the entry of largest modulus (partial
+//! pivoting): the first nonzero entry may be the rounding residue of a
+//! cancellation of the stored values (`-4.6e-17`), and its steps had factors of
+//! `1e16` (sympy/sympy#32190 MS2; known bugs, batch 39).
 
 use crate::core::basic::Basic;
 use crate::error::{value_error, PolyError, PolyResult};
@@ -11,6 +17,7 @@ use crate::matrices::linalg::{
     approximate, approximate_matrix, complex_lift, exact_matrix, float_precision, kernels as kernels_of, normal,
     square, PolynomialLift,
 };
+use crate::numbers::Rat;
 use crate::polys::domains::domain::Domain;
 
 fn int(n: i64) -> Basic {
@@ -112,7 +119,55 @@ pub struct DeterminantSteps {
     pub value: Basic,
 }
 
-fn steps_with<F: Field>(field: &F, m: &ExprMatrix, reduced: bool, columns: usize) -> PolyResult<Vec<Step>> {
+/// The squared modulus of `a` when it is a rational number (the entries are
+/// rational or Gaussian rational numbers), else `None` (`_modulus`).
+fn modulus<F: Field>(field: &F, a: &<F::D as Domain>::Elem) -> PolyResult<Option<Rat>> {
+    let e: Basic = field.expr(&field.domain().mul(a, &field.conjugate(a)?))?;
+    Ok(e.as_rational().cloned())
+}
+
+/// The row of the pivot in the column, from `start` on: the first nonzero
+/// entry, or with `by_modulus` the entry of largest modulus (the first one on a
+/// tie; the first nonzero entry when an entry is not a rational or Gaussian
+/// rational number) (`_pivot_row`).
+fn pivot_row<F: Field>(
+    field: &F,
+    rows: &[Vec<<F::D as Domain>::Elem>],
+    start: usize,
+    column: usize,
+    by_modulus: bool,
+) -> PolyResult<Option<usize>> {
+    let candidates: Vec<usize> = (start..rows.len())
+        .filter(|i| !field.domain().is_zero(&rows[*i][column]))
+        .collect();
+    let Some(first) = candidates.first().copied() else {
+        return Ok(None);
+    };
+    if !by_modulus {
+        return Ok(Some(first));
+    }
+    let mut best: usize = first;
+    let mut largest: Option<Rat> = None;
+    for i in candidates {
+        let Some(size) = modulus(field, &rows[i][column])? else {
+            return Ok(Some(first));
+        };
+        if largest.as_ref().map_or(true, |known| size > *known) {
+            best = i;
+            largest = Some(size);
+        }
+    }
+    Ok(Some(best))
+}
+
+/// The elimination with pivots in the first `columns` columns (`steps`).
+fn steps_with<F: Field>(
+    field: &F,
+    m: &ExprMatrix,
+    reduced: bool,
+    columns: usize,
+    by_modulus: bool,
+) -> PolyResult<Vec<Step>> {
     let k: &F::D = field.domain();
     let (rows_n, cols_n) = m.shape();
     let mut rows: Vec<Vec<_>> = (0..rows_n)
@@ -154,7 +209,7 @@ fn steps_with<F: Field>(field: &F, m: &ExprMatrix, reduced: bool, columns: usize
         if r == rows_n {
             break;
         }
-        let Some(chosen) = (r..rows_n).find(|i| !k.is_zero(&rows[*i][column])) else {
+        let Some(chosen) = pivot_row(field, &rows, r, column, by_modulus)? else {
             continue;
         };
         if chosen != r {
@@ -225,12 +280,16 @@ fn presented(m: &ExprMatrix, steps: Vec<Step>) -> PolyResult<Vec<Step>> {
 }
 
 /// The exact steps for the matrix, whose floats are the rational numbers
-/// they store (`_steps`).
+/// they store; with floats the pivot is the entry of largest modulus (partial
+/// pivoting): the first nonzero one could be the rounding residue of a
+/// cancellation, and the factors of the steps were then as large as `1.7e16`
+/// (sympy/sympy#32190 MS2; known bugs, batch 39) (`_steps`).
 fn steps(m: &ExprMatrix, reduced: bool, columns: usize) -> PolyResult<Vec<Step>> {
+    let by_modulus: bool = float_precision(&[m]).is_some();
     let m: &ExprMatrix = &exact_matrix(m);
     let kernels: Vec<Basic> = kernels_of(&[m]);
     if let Some(g) = complex_lift(&kernels)? {
-        return steps_with(&GaussianEntries::new(g), m, reduced, columns);
+        return steps_with(&GaussianEntries::new(g), m, reduced, columns, by_modulus);
     }
     if !kernels.is_empty() {
         let lift: PolynomialLift = PolynomialLift::new(&kernels);
@@ -240,9 +299,9 @@ fn steps(m: &ExprMatrix, reduced: bool, columns: usize) -> PolyResult<Vec<Step>>
                     .to_string(),
             ));
         }
-        return steps_with(&FunctionEntries::new(lift), m, reduced, columns);
+        return steps_with(&FunctionEntries::new(lift), m, reduced, columns, by_modulus);
     }
-    steps_with(&RationalEntries::new(), m, reduced, columns)
+    steps_with(&RationalEntries::new(), m, reduced, columns, by_modulus)
 }
 
 /// The steps of Gaussian elimination to an echelon form (`echelon_steps`).

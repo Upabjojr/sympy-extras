@@ -727,3 +727,47 @@ pub fn reliable_complex(e: &Basic, digits: usize, values: &[(Basic, Basic)]) -> 
 pub fn proved_zero_number(e: &Basic) -> PolyResult<bool> {
     Ok(proved_zero(e))
 }
+
+/// Whether `e` is zero for every value of its symbols, the question a solver
+/// asks of a coefficient before it divides by it: `Some(true)` when it is
+/// proved (the core's `is_zero`, or its `equals(0)`: the simplified form, the
+/// minimal polynomial of an algebraic number), `Some(false)` when it is shown not
+/// to be (`is_zero`, or a value at a point of the symbols well above the noise at
+/// two precisions, so not identically zero), `None` when neither is shown within
+/// the time limit (a number with functions, `cos(2*pi/9)`, goes to its minimal
+/// polynomial first). A coefficient which is zero without being written `0`
+/// (sympy/sympy#32176 SL3, SL5, SL6) made the solvers divide by zero: `-1/((1 +
+/// I)**2 - 2*I)` was a root of `((1 + I)**2 - 2*I)*x = 1` (`vanishes`).
+pub fn vanishes(e: &Basic) -> PolyResult<Option<bool>> {
+    if *e == Basic::zero() {
+        return Ok(Some(true));
+    }
+    if let Some(zero) = is(e, Predicate::zero) {
+        return Ok(Some(zero));
+    }
+    let seconds: Option<f64> = crate::settings::settings().timeout;
+    let has_piecewise: bool = crate::functions::elementary::piecewise::has_piecewise(e);
+    if crate::core::assumptions::is_number(e) && has_function(e) && !has_piecewise {
+        // (a polynomial in cos(2*pi/9), zero at a root of a cubic: its minimal polynomial decides it in
+        // milliseconds, the simplification of equals, before its own minimal polynomial, in seconds; for
+        // radicals alone, those of Cardano's formula, equals is the faster)
+        if let Some(Some(algebraic)) = crate::timeout::attempt_within(seconds, || algebraic_zero(e))? {
+            return Ok(Some(algebraic));
+        }
+    }
+    Ok(crate::timeout::attempt_within(seconds, || crate::core::expr::equals_opt(e, &Basic::zero()))?.flatten())
+}
+
+/// Whether the number `e` is zero: `Some(false)` for a value at two precisions
+/// well above the noise, otherwise by its minimal polynomial (`x` for zero),
+/// `None` for a number which is not algebraic (`_algebraic_zero`).
+fn algebraic_zero(e: &Basic) -> PolyResult<Option<bool>> {
+    if crate::core::expr::nonzero_at_a_point(e)? {
+        return Ok(Some(false));
+    }
+    match crate::polys::numberfields::minpoly::minimal_polynomial_coeffs(e) {
+        Ok(c) => Ok(Some(c == vec![Int::ONE, Int::ZERO])),
+        Err(PolyError::NotImplemented(_) | PolyError::Polys(PolysErrorKind::NotAlgebraic, _)) => Ok(None),
+        Err(other) => Err(other),
+    }
+}

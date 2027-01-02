@@ -197,14 +197,14 @@ pub(crate) fn power(z: &Complex, w: &Basic, wz: &Complex, prec: usize) -> Option
         if r.is_int() {
             let n: Int = numer(r);
             if bits(&n) > 62 {
-                // beyond the exponents of dashu's floats unless |z| = 1 exactly
+                // beyond the exponents of dashu's floats unless |z| is next to 1
                 let (re, im) = parts(z);
                 let unit: bool = im.repr().significand().is_zero()
                     && (re == real_int(&Int::ONE, prec) || re == real_int(&-Int::ONE, prec));
-                if !unit {
-                    return None;
-                }
                 let odd: bool = bit(&n, 0);
+                if !unit {
+                    return power_next_to_one(z, &n, odd, prec);
+                }
                 let sign: Int = if odd && re < Real::ZERO { -Int::ONE } else { Int::ONE };
                 return Some(complex_real(real_int(&sign, prec + GUARD), prec + GUARD));
             }
@@ -221,6 +221,29 @@ pub(crate) fn power(z: &Complex, w: &Basic, wz: &Complex, prec: usize) -> Option
         }
     }
     Some((wz * &normalised(z.clone(), prec + GUARD).ln()).exp())
+}
+
+/// `z**n = exp(n*log(z))` of an integer `n` of more bits than dashu's exponents
+/// have, for a `z` so near the unit circle that the value has a representation
+/// (`(1 + 10**-20)**(10**20)` is `2.718...`); `None` elsewhere. The logarithm
+/// has the bits of `n` more: the product loses them.
+fn power_next_to_one(z: &Complex, n: &Int, odd: bool, prec: usize) -> Option<Complex> {
+    /// The largest exponent of 2 of the real part of `n*log(z)`.
+    const LARGEST: i64 = 60;
+    let wp: usize = prec + GUARD + bits(n) as usize;
+    let (re, im) = parts(z);
+    let negative: bool = is_null(&im) && re < Real::ZERO;
+    let base: Complex = complex(
+        (if negative { -re } else { re }).with_precision(wp).value(),
+        im.with_precision(wp).value(),
+    );
+    let exponent: Complex = &complex_real(real_int(n, wp), wp) * &normalised(base, wp).ln();
+    let size: Real = parts(&exponent).0;
+    if !size.repr().is_finite() || (!is_null(&size) && exponent_of(&size) > LARGEST) {
+        return None;
+    }
+    let value: Complex = exponent.exp();
+    Some(if negative && odd { -value } else { value })
 }
 
 /// `tan(x + I*y) = (sin(2*x) + I*sinh(2*y))/(cos(2*x) + cosh(2*y))` and
@@ -301,7 +324,251 @@ fn normalised(z: Complex, prec: usize) -> Complex {
 /// (bits), `None` when `e` contains a symbol or something not evaluable (an
 /// infinity, `nan`; the function classes until they are ported).
 pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
-    node_value(e, prec).map(|z| normalised(z, prec + GUARD))
+    let value: Option<Complex> = if !STATE.get().refine {
+        node_value(e, prec)
+    } else {
+        match e.head() {
+            // (the sums and products of refined values)
+            Head::Add | Head::Mul => node_value(e, prec),
+            Head::Pow if moderate_exponent(&e.args()[1]) || !refinable(e.args()) => node_value(e, prec),
+            Head::Pow => refined(e, prec),
+            // the rules on the node itself (periodic_argument of a polar
+            // number, the integer part)
+            Head::Function(f) if has_a_rule_of_its_own(*f) => without_refinement(|| node_value(e, prec)),
+            Head::Function(_) if refinable(e.args()) => refined(e, prec),
+            Head::Function(_) => node_value(e, prec),
+            _ => without_refinement(|| node_value(e, prec)),
+        }
+    };
+    value.map(|z| normalised(z, prec + GUARD))
+}
+
+/// Whether the numerical value of `f` is a rule on the node, not a function of
+/// the values of its arguments (`_numeric_node`).
+fn has_a_rule_of_its_own(f: Function) -> bool {
+    matches!(
+        f,
+        Function::ExpPolar
+            | Function::PolarLift
+            | Function::PeriodicArgument
+            | Function::PrincipalBranch
+            | Function::Floor
+            | Function::Ceiling
+            | Function::AiryAis
+            | Function::AiryBis
+            | Function::QPochhammer
+    )
+}
+
+/// The flag [`EvaluationState::refine`] put back when an evaluation is left,
+/// by the unwinding of a time limit too.
+struct OuterRefine(bool);
+
+impl OuterRefine {
+    /// Turn the refinement off until the guard is dropped.
+    fn off() -> OuterRefine {
+        let mut state: EvaluationState = STATE.get();
+        let outer: bool = state.refine;
+        state.refine = false;
+        STATE.set(state);
+        OuterRefine(outer)
+    }
+}
+
+impl Drop for OuterRefine {
+    fn drop(&mut self) {
+        let mut state: EvaluationState = STATE.get();
+        state.refine = self.0;
+        STATE.set(state);
+    }
+}
+
+/// `compute()` with [`EvaluationState::refine`] off: the rules of the
+/// functions which evaluate parts of their arguments (a sum's terms,
+/// `erfc(x) - erfc(y)`) are not refined part by part (`_without_refinement`).
+fn without_refinement<T>(compute: impl FnOnce() -> T) -> T {
+    let _off = OuterRefine::off();
+    compute()
+}
+
+/// `compute()` and the largest number of bits which the sums inside it have
+/// lost ([`record_cancellation`], added to the count of the evaluation around)
+/// (`_with_losses`).
+fn with_losses<T>(compute: impl FnOnce() -> T) -> (T, i64) {
+    let _outer = OuterCounts(STATE.get());
+    reset_counts();
+    let value: T = compute();
+    (value, STATE.get().bits)
+}
+
+/// Whether the arguments of a node are made of numbers, constants, sums,
+/// products, powers and elementary functions, whose values at a higher
+/// precision cost little ([`bits_lost_by`]) (`_refinable`).
+fn refinable(operands: &[Basic]) -> bool {
+    operands
+        .iter()
+        .all(|a| super::expr::is_expr(a) && bits_lost_by(a).is_some())
+}
+
+/// Whether `value` is the exact value of the argument `a`: `0` (an exact
+/// zero, or a sum which is 0 by [`EvaluationState::flush`]), `I`, or a number
+/// which the working precision holds exactly (`_exact_operand`).
+fn exact_operand(a: &Basic, value: &Complex) -> bool {
+    if is_zero(value) || matches!(a.head(), Head::ImaginaryUnit) {
+        return true;
+    }
+    let (re, im) = parts(value);
+    if !is_null(&im) || !re.repr().is_finite() {
+        return false;
+    }
+    a.exact_value()
+        .is_some_and(|exact| crate::assumptions::ivarith::real_to_rat(&re) == *exact)
+}
+
+/// The value of a function or a power `e` at `prec` bits, confirmed by its
+/// values computed at a higher precision from its arguments evaluated at that
+/// precision: a function evaluated at the working precision, its arguments
+/// rounded to it, can be wrong by more than their rounding error.
+/// `gamma(-10 + 10**-12)` had 9 right digits of 15, `besselj(0, 10**10 + 1/3)`
+/// 11, `zeta(1 + 10**-20)` and `airyai(-10**22 - 1/7)` none (sympy/sympy#32168
+/// EA2).
+///
+/// The arguments and the function are evaluated again with the bits before the
+/// point of the arguments, those after the point which tell a number given from
+/// the integer next to it (`1 - 10**-200` is 1 to 664 bits) and `max(prec, 64)`
+/// more bits, then with twice as many more, until two values agree to `prec -
+/// 10` bits. Two zeros agree at arguments which have changed
+/// (`RisingFactorial(-26, -19/3)`, whose `gamma(-26)` in the denominator makes
+/// it 0 at every value of the second argument), or at the same arguments at
+/// precisions far apart (no number given whose rounding is that argument), not
+/// at the same arguments otherwise (`acos(1 - 10**-40)` rounds its argument to
+/// 1). A value which never agrees is no value. Arguments which, or a rule of
+/// the function which, lost more than a few bits to a cancellation keep the
+/// first value: the evaluation around raises the precision. Arguments held
+/// exactly need no second value (`_refined`; the arguments are evaluated inside
+/// the rule of the function here, at the precision it asks for).
+fn refined(e: &Basic, prec: usize) -> Option<Complex> {
+    let operands: &[Basic] = e.args();
+    let _off = OuterRefine::off();
+    let values_at = |p: usize| -> Option<Vec<Complex>> { operands.iter().map(|a| numeric_value(a, p)).collect() };
+    let ((coarse, first), lost) = with_losses(|| (values_at(prec), node_value(e, prec)));
+    let coarse: Vec<Complex> = coarse?;
+    if !e.is_pow() && coarse.iter().any(beyond_reach) {
+        return None;
+    }
+    if lost > (GUARD / 2) as i64 || operands.iter().zip(&coarse).all(|(a, v)| exact_operand(a, v)) {
+        return first;
+    }
+    let resolution: i64 = operands.iter().map(resolution_of).max().unwrap_or(0);
+    if resolution > RESOLUTION_BITS {
+        return None;
+    }
+    let mut reduction: i64 = 0;
+    for v in &coarse {
+        let (re, im) = parts(v);
+        for part in [re, im] {
+            if part.repr().is_finite() && !is_null(&part) {
+                reduction = reduction.max(exponent_of(&part).min(ARGUMENT_EXPONENT_BITS));
+            }
+        }
+    }
+    let (mut best, mut previous) = (first, coarse);
+    let smallest: usize = prec.max(64);
+    let mut extra: usize = smallest;
+    // (the sums lost in these evaluations are not those of the evaluation around)
+    let outer: EvaluationState = STATE.get();
+    let _counts = ExactCounts(outer);
+    for _ in 0..=DOUBLINGS {
+        let finer: usize = prec + extra + (reduction + resolution) as usize;
+        let known: Vec<Complex> = values_at(finer)?;
+        if known.iter().any(beyond_reach) {
+            return None;
+        }
+        let again: Option<Complex> = node_value(e, finer);
+        if let (Some(a), Some(b)) = (&again, &best) {
+            if is_zero(a) && is_zero(b) {
+                let changed: bool = operands
+                    .iter()
+                    .zip(known.iter().zip(&previous))
+                    .all(|(x, (v, w))| exact_operand(x, v) || v != w);
+                if changed || (known == previous && extra >= 4 * smallest) {
+                    return again;
+                }
+            } else if agree(b, a, prec.saturating_sub(GUARD / 2)) {
+                return again;
+            }
+        }
+        best = again;
+        previous = known;
+        extra *= 2;
+    }
+    None
+}
+
+/// The counts of the evaluation around put back as they were.
+struct ExactCounts(EvaluationState);
+
+impl Drop for ExactCounts {
+    fn drop(&mut self) {
+        let mut state: EvaluationState = STATE.get();
+        (state.bits, state.top) = (self.0.bits, self.0.top);
+        STATE.set(state);
+    }
+}
+
+/// The most bits which [`refined`] adds to tell a number given from the
+/// integer next to it ([`resolution_of`]): `gamma(-10 + 10**-300)` takes 1 s at
+/// 1100 bits in mpmath, `gamma(-10 + 10**-1000)` 12 s; beyond it the function
+/// has no value (`_RESOLUTION_BITS`).
+const RESOLUTION_BITS: i64 = 1 << 10;
+
+/// The bits after the point which tell the number `a` from the integer next to
+/// it, where a function can have a pole, a zero or a branch point (`1 -
+/// 10**-200`, 1 to 664 bits, needs 665; `1/3` 2), 0 for another argument and a
+/// number next to 0 (held with all its bits by a float) (`_resolution`).
+fn resolution_of(a: &Basic) -> i64 {
+    let Some(exact) = a.exact_value() else {
+        return 0;
+    };
+    let nearest: Int = round_half_even(exact);
+    let distance: Rat = magnitude_of(&(exact - rat_from_int(&nearest)));
+    if nearest.is_zero() || distance.is_zero() {
+        return 0;
+    }
+    (bits(&denom(&distance)) as i64 - bits(&numer(&distance)) as i64).max(0)
+}
+
+/// The bits within the working precision which a sum must keep not to be taken
+/// for 0 by [`EvaluationState::flush`] (`_FLUSH_BITS`).
+const FLUSH_BITS: i64 = (GUARD / 2) as i64;
+
+/// `total`, the sum of `terms` at `prec` bits, with a part (real or imaginary)
+/// which has kept fewer than [`FLUSH_BITS`] of the bits of its terms put to 0:
+/// a rounding error, the value of a sum which is 0 (sympy/sympy#32168 EA5)
+/// (`_flushed`).
+fn flushed(terms: &[Complex], total: &Complex, prec: usize) -> Complex {
+    let split: Vec<(Real, Real)> = terms.iter().map(parts).collect();
+    let whole: (Real, Real) = parts(total);
+    let kept = |real: bool, value: Real| -> Real {
+        let exponents: Vec<i64> = split
+            .iter()
+            .map(|(a, b)| if real { a } else { b })
+            .filter(|t| !is_null(t) && t.repr().is_finite())
+            .map(exponent_of)
+            .collect();
+        match exponents.iter().max() {
+            Some(top)
+                if exponents.len() >= 2
+                    && !is_null(&value)
+                    && value.repr().is_finite()
+                    && top - exponent_of(&value) >= prec as i64 - FLUSH_BITS =>
+            {
+                real_zero(prec + GUARD)
+            }
+            _ => value,
+        }
+    };
+    complex(kept(true, whole.0), kept(false, whole.1))
 }
 
 /// The value of [`numeric_value`], as the rule of the class gives it.
@@ -315,6 +582,15 @@ fn node_value(e: &Basic, prec: usize) -> Option<Complex> {
     // erfinv and erfcinv next to an end of their interval
     if let Some(value) = crate::functions::special::error_functions::inverse_next_to_an_end(e, prec) {
         return Some(value);
+    }
+    // the polygamma functions on the left half-plane (PolyGamma._numeric_node)
+    if let Head::Function(
+        g @ (super::basic::Function::PolyGamma | super::basic::Function::DiGamma | super::basic::Function::TriGamma),
+    ) = e.head()
+    {
+        if let Some(value) = crate::functions::special::gamma_functions::numeric_node(*g, e, prec) {
+            return Some(value);
+        }
     }
     match e.head() {
         // a variable bound by an enclosing quadrature (integrals/evalf.rs)
@@ -353,6 +629,9 @@ fn node_value(e: &Basic, prec: usize) -> Option<Complex> {
             }
             if e.is_add() {
                 record_cancellation(&known, &result, prec);
+                if STATE.get().flush {
+                    result = flushed(&known, &result, prec);
+                }
             }
             Some(result)
         }
@@ -630,6 +909,17 @@ fn node_value(e: &Basic, prec: usize) -> Option<Complex> {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
                 values.push(argument_value(a, prec + 40)?);
+            }
+            let bits: f64 = values
+                .iter()
+                .map(crate::functions::special::hyper::log2_size)
+                .fold(0.0, f64::max);
+            if bits > 16.0 && bits < 4096.0 {
+                // (the fractions of large arguments to the precision asked for)
+                values.clear();
+                for a in e.args() {
+                    values.push(argument_value(a, prec + 40 + 2 * bits as usize)?);
+                }
             }
             crate::functions::combinatorial::factorials::combinatorial_value(*g, &values, prec)
         }
@@ -936,7 +1226,10 @@ fn node_value(e: &Basic, prec: usize) -> Option<Complex> {
                 // evaluated above
                 super::basic::Function::LerchTail
                 | super::basic::Function::UpperGammaTail
-                | super::basic::Function::StruveTail => return None,
+                | super::basic::Function::IncompleteGammaShifted
+                | super::basic::Function::IncompleteGammaTail
+                | super::basic::Function::StruveTail
+                | super::basic::Function::ConfluentTail => return None,
                 // no value of its own (Python asks SymPy)
                 super::basic::Function::Mod
                 | super::basic::Function::Rem
@@ -1025,14 +1318,50 @@ fn node_value(e: &Basic, prec: usize) -> Option<Complex> {
 /// largest working precision of [`value_to`].
 const TOP_BITS: i64 = 8192;
 
-thread_local! {
+/// The state of the evaluation in progress in a thread (`_EvaluationState`).
+#[derive(Clone, Copy)]
+struct EvaluationState {
     /// The largest number of leading bits which a sum has lost by
     /// cancellation since [`value_to`] reset it (the working precision itself
-    /// for a sum which is exactly zero), and the binary exponent of the
-    /// largest term of that sum: a sum of terms near `2**top` which cancels
-    /// to a number near 1 needs `top` bits more than one of terms near 1
-    /// (`_EvaluationState`).
-    static STATE: Cell<(i64, i64)> = const { Cell::new((0, 0)) };
+    /// for a sum which is exactly zero).
+    bits: i64,
+    /// The binary exponent of the largest term of that sum: a sum of terms
+    /// near `2**top` which cancels to a number near 1 needs `top` bits more
+    /// than one of terms near 1.
+    top: i64,
+    /// Whether the functions and the powers of an expression which
+    /// [`value_to`] does not evaluate again as a whole (it has a special
+    /// function) confirm their value with more exact arguments ([`refined`]).
+    refine: bool,
+    /// Whether a sum which has lost all its bits is 0 (the last pass of
+    /// [`value_of_sums`] when the bits asked are not reached).
+    flush: bool,
+}
+
+thread_local! {
+    static STATE: Cell<EvaluationState> = const {
+        Cell::new(EvaluationState { bits: 0, top: 0, refine: false, flush: false })
+    };
+}
+
+/// Start the count of the bits lost again.
+fn reset_counts() {
+    let mut state: EvaluationState = STATE.get();
+    (state.bits, state.top) = (0, 0);
+    STATE.set(state);
+}
+
+/// Record that the value being computed has lost `lost` bits with respect to
+/// the precision of its arguments, as a sum of two terms `2**lost` times larger
+/// than it would (a function with a large condition number there: `fresnels` at
+/// a large argument): [`evalf`] evaluates the arguments again at a precision
+/// raised by as many bits (`functions/_confirmed.py:record_lost_bits`).
+pub(crate) fn record_lost_bits(lost: i64) {
+    let mut state: EvaluationState = STATE.get();
+    if lost > state.bits {
+        (state.bits, state.top) = (lost, lost + 1);
+        STATE.set(state);
+    }
 }
 
 /// The binary exponent of a nonzero number: `2**(m - 1) <= |x| < 2**m`
@@ -1069,8 +1398,10 @@ pub(crate) fn record_cancellation(terms: &[Complex], total: &Complex, prec: usiz
         } else {
             top - exponent_of(value)
         };
-        if lost > STATE.get().0 {
-            STATE.set((lost, top));
+        let mut state: EvaluationState = STATE.get();
+        if lost > state.bits {
+            (state.bits, state.top) = (lost, top);
+            STATE.set(state);
         }
     }
 }
@@ -1217,12 +1548,20 @@ const DOUBLINGS: usize = 3;
 /// of the arguments, until two evaluations agree on the bits asked, in the
 /// real and in the imaginary part, at most [`DOUBLINGS`] times. When they
 /// never agree the value is `None` ([`evalf`] leaves the expression), except a
-/// value which shrinks with the precision (a hidden zero), the last one. An
-/// evaluation with no value (the argument rounded onto a pole:
+/// value which shrinks with the precision (a hidden zero), which is 0. Two
+/// zeros do not agree (`log(1 + 10**-130)` was `0.0`: its argument rounds to 1
+/// at the first two precisions, sympy/sympy#32168 EA4), zeros at every precision
+/// are 0. An evaluation with no value (the argument rounded onto a pole:
 /// `atanh(1 - 10**-53)`) is passed over.
+///
+/// An expression with a special function (or another node whose value at a
+/// higher precision costs a computation of its own) is evaluated once, its
+/// functions and powers confirming their values with more exact arguments
+/// ([`refined`]).
 pub fn value_to(e: &Basic, prec: usize) -> Option<Complex> {
-    let mut value: Option<Complex> = value_of_sums(e, prec);
-    if !may_lose_bits(e) || (value.is_none() && !super::assumptions::is_number(e)) {
+    let found: Option<bool> = bits_lost_by(e);
+    let mut value: Option<Complex> = value_of_sums(e, prec, found.is_none());
+    if found != Some(true) || (value.is_none() && !super::assumptions::is_number(e)) {
         return value;
     }
     // the bits before the point of the arguments of the functions: an
@@ -1236,8 +1575,11 @@ pub fn value_to(e: &Basic, prec: usize) -> Option<Complex> {
     }
     let mut previous: Option<Complex> = None;
     for _ in 0..DOUBLINGS {
-        if let Some(again) = value_of_sums(e, prec + extra + reduction as usize) {
-            if let Some(v) = value.as_ref().filter(|v| agree(v, &again, prec)) {
+        if let Some(again) = value_of_sums(e, prec + extra + reduction as usize, false) {
+            if let Some(v) = value
+                .as_ref()
+                .filter(|v| !(is_zero(v) && is_zero(&again)) && agree(v, &again, prec))
+            {
                 return Some(without_noise(v, &again, prec + extra + reduction as usize));
             }
             previous = value;
@@ -1246,9 +1588,11 @@ pub fn value_to(e: &Basic, prec: usize) -> Option<Complex> {
         extra *= 2;
     }
     match (&previous, &value) {
-        // a number which shrinks as the precision grows, a sum which is
-        // exactly zero: its last value, below any digit asked
-        (Some(p), Some(v)) if vanishing(p, v, prec) => value,
+        // a number which shrinks as the precision grows, a function of a sum
+        // which is exactly zero: 0, below any digit asked (its last value was
+        // printed with the digits asked, all of them wrong: the sine of a
+        // hidden zero was 1.2e-330, sympy/sympy#32168 EA5)
+        (Some(p), Some(v)) if vanishing(p, v, prec) => Some(complex_real(real_zero(prec + GUARD), prec + GUARD)),
         // values of a size which never agree: the digits are not found, no
         // value rather than a wrong one
         _ => None,
@@ -1431,17 +1775,20 @@ fn agree(a: &Complex, b: &Complex, prec: usize) -> bool {
     true
 }
 
-/// The counts of the sums which an evaluation in progress keeps, put back
+/// The flags and the counts of the sums which an evaluation in progress keeps, put back
 /// when it is left, by the unwinding of a time limit too: the bits of the last
 /// evaluation, whole or not, when they are more (they only make the outer
 /// evaluation more careful).
-struct OuterCounts((i64, i64));
+struct OuterCounts(EvaluationState);
 
 impl Drop for OuterCounts {
     fn drop(&mut self) {
-        if STATE.get().0 < self.0 .0 {
-            STATE.set(self.0);
+        let mut state: EvaluationState = STATE.get();
+        (state.refine, state.flush) = (self.0.refine, self.0.flush);
+        if state.bits < self.0.bits {
+            (state.bits, state.top) = (self.0.bits, self.0.top);
         }
+        STATE.set(state);
     }
 }
 
@@ -1454,18 +1801,35 @@ impl Drop for OuterCounts {
 /// digits, had no right digit). A sum which is zero at every precision (a
 /// hidden zero) stops at `max(4*prec, 256)` bits more: its value is the
 /// rounding error at that precision, below any digit asked. A sum still short
-/// of bits at the limit is tried once more at twice that precision.
-fn value_of_sums(e: &Basic, prec: usize) -> Option<Complex> {
+/// of bits at the limit is tried once more at twice that precision. When the
+/// bits asked are still not there, the expression is evaluated once more at the
+/// last precision with the sums which kept fewer than [`FLUSH_BITS`] bits put to
+/// 0 ([`EvaluationState::flush`]): their value is a rounding error, and so was
+/// that of the functions of them (`sqrt((pi + 1)**2 - pi**2 - 2*pi - 1)` was
+/// `1.8e-100` with 15 digits, all wrong: sympy/sympy#32168 EA5). With `refine`,
+/// the functions and powers confirm their values with more exact arguments
+/// ([`refined`]).
+fn value_of_sums(e: &Basic, prec: usize, refine: bool) -> Option<Complex> {
     let _outer = OuterCounts(STATE.get());
+    let with_flush = |flush: bool| {
+        STATE.set(EvaluationState {
+            bits: 0,
+            top: 0,
+            refine,
+            flush,
+        })
+    };
     let mut working: usize = prec + GUARD;
     let base: usize = working + (4 * prec).max(256);
     let mut limit: usize = base;
     let mut value: Option<Complex> = None;
+    let mut value_working: usize = working;
     let mut extended: bool = false;
+    let mut reached: bool = false;
     for _ in 0..5 {
-        STATE.set((0, 0));
+        with_flush(false);
         let attempt: Option<Complex> = numeric_value(e, working);
-        let (lost, top) = STATE.get();
+        let (lost, top) = (STATE.get().bits, STATE.get().top);
         if attempt.is_none() && extended {
             // the extra pass found no value (the Euler-Maclaurin value of
             // Sum(harmonic(i)/i**3, (i, 1, oo)) at twice the precision): the
@@ -1473,7 +1837,9 @@ fn value_of_sums(e: &Basic, prec: usize) -> Option<Complex> {
             break;
         }
         value = attempt;
+        value_working = working;
         if value.is_none() || lost <= (working - prec) as i64 - (GUARD / 2) as i64 {
+            reached = true;
             break;
         }
         if working >= limit {
@@ -1502,6 +1868,11 @@ fn value_of_sums(e: &Basic, prec: usize) -> Option<Complex> {
         } else {
             limit.min(working + lost as usize)
         };
+    }
+    if !reached && value.is_some() {
+        // still short of the bits asked: the sums which kept no bit are 0
+        with_flush(true);
+        value = numeric_value(e, value_working);
     }
     value
 }
@@ -1714,6 +2085,37 @@ pub fn to_int(e: &Basic) -> PolyResult<Int> {
 /// The value rounded to `n` decimal places (an integer when `n` is `None`),
 /// the parts of a complex number separately (`Expr.round`).
 pub fn round_places(e: &Basic, n: Option<i64>) -> PolyResult<Basic> {
+    let undirected = |a: &Basic| matches!(a.head(), Head::ComplexInfinity | Head::NaN);
+    let infinite = |a: &Basic| undirected(a) || matches!(a.head(), Head::Infinity | Head::NegativeInfinity);
+    if infinite(e) {
+        return Ok(e.clone());
+    }
+    if super::assumptions::is_number(e) && e.preorder().iter().any(infinite) {
+        // the finite parts rounded, the infinite ones kept (each part was
+        // rounded as a number, oo*I raised: sympy/sympy#32168 EF8)
+        let Some((real, imaginary)) = crate::functions::elementary::complexes::as_real_imag(e, true, None)? else {
+            return Ok(e.clone());
+        };
+        if undirected(&real) || undirected(&imaginary) {
+            return Ok(e.clone()); // (an infinite direction: oo*(1 + I))
+        }
+        let part = |c: Basic| -> PolyResult<Basic> {
+            if infinite(&c) {
+                Ok(c)
+            } else {
+                round_places(&c, n)
+            }
+        };
+        let (real, imaginary) = (part(real)?, part(imaginary)?);
+        if imaginary == Basic::zero() {
+            return Ok(real);
+        }
+        let turned: Basic = super::mul::mul(&[imaginary, Basic::imaginary_unit()])?;
+        if real == Basic::zero() {
+            return Ok(turned);
+        }
+        return super::add::add(&[real, turned]);
+    }
     let places: i64 = n.unwrap_or(0);
     let power: Rat = rat_from_int(&Int::from(10u8).pow(places.unsigned_abs() as usize));
     let scale: Rat = if places < 0 { Rat::ONE / power } else { power };
@@ -1866,12 +2268,20 @@ fn evalf_inside(e: &Basic, n: usize) -> PolyResult<Basic> {
             }
             if coefficient == *e {
                 // a product of numbers with no value (-atan(AccumBounds(0,
-                // oo))): its factors one by one, the coefficient -1 kept
+                // oo))): its factors one by one, the coefficient -1 kept; a
+                // product which is nan that way, 0.0*zoo, stays as it is
+                // (z/(-z) at a hidden zero z, in besselj(1, z):
+                // sympy/sympy#32168 EA5)
                 let mut factors: Vec<Basic> = Vec::new();
                 for f in e.args() {
                     factors.push(if minus_one(f) { f.clone() } else { evalf_term(f, n)? });
                 }
-                return mul(&factors);
+                let product: Basic = mul(&factors)?;
+                return Ok(if matches!(product.head(), Head::NaN) {
+                    e.clone()
+                } else {
+                    product
+                });
             }
             with_symbolic(vec![evalf(&coefficient, n, &[])?])
         }
@@ -1953,7 +2363,13 @@ mod tests {
             ("(1/(1 - sqrt(2)))**sqrt(2)", -0.9260296569786705, -3.352429757886326),
         ] {
             let (x, y) = value(text);
-            assert!((x - re).abs() < 1e-12 && (y - im).abs() < 1e-12, "{}: {} {}", text, x, y);
+            assert!(
+                (x - re).abs() < 1e-12 && (y - im).abs() < 1e-12,
+                "{}: {} {}",
+                text,
+                x,
+                y
+            );
         }
         let one: Complex = normalised(complex(Real::ONE, Real::ZERO), 80);
         assert!(one.ln().is_zero());
@@ -2000,5 +2416,28 @@ mod tests {
         assert!(re.to_f64().value().abs() < 1e-15 && (im.to_f64().value() - 2.0).abs() < 1e-15);
         assert!(numeric_value(&Basic::oo(), 53).is_none());
         assert!(numeric_value(&crate::core::Symbol::new("x", &[]).0, 53).is_none());
+    }
+
+    /// The exponent has more bits than dashu's exponents: no value came back,
+    /// and `evalf` kept the one of the base rounded to 1.
+    #[test]
+    fn a_huge_power_of_a_number_next_to_one() {
+        let n: Int = Int::from(10u8).pow(20);
+        let one: Real = real_int(&Int::ONE, 300);
+        let base: Real = &one + &(&one / &real_int(&n, 300));
+        let value = |b: &Real, n: &Int| -> Option<f64> {
+            power(
+                &complex_real(b.clone(), 300),
+                &Basic::integer(n.clone()),
+                &complex_real(real_int(n, 300), 300),
+                200,
+            )
+            .map(|v| parts(&v).0.to_f64().value())
+        };
+        let e: f64 = std::f64::consts::E;
+        assert!((value(&base, &n).expect("a value") - e).abs() < 1e-12);
+        assert!((value(&-base.clone(), &(&n + Int::ONE)).expect("a value") + e).abs() < 1e-12);
+        assert!((value(&base, &-n.clone()).expect("a value") - 1.0 / e).abs() < 1e-12);
+        assert!(value(&real_int(&Int::from(2u8), 300), &n).is_none());
     }
 }

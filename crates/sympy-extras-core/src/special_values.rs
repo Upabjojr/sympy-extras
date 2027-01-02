@@ -23,7 +23,7 @@ type R = PolyResult<Basic>;
 pub type Point = Vec<(Basic, Basic)>;
 
 /// Closed intervals of the parameters, `a` in `(-1.0, 1.0)`.
-type Windows = Vec<(Basic, (f64, f64))>;
+pub type Windows = Vec<(Basic, (f64, f64))>;
 
 /// The computation of the value at a point under the assumptions there.
 pub type Compute<'a> = &'a dyn Fn(&Point, &[Basic]) -> PolyResult<Option<Basic>>;
@@ -1007,9 +1007,13 @@ fn numerical_line(e: &Basic, p: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
 /// `conditions` state (`(a > -1) & (a < 1)`, `Max(0, a) < Min(1, a + 1)`:
 /// `a` in `[-1, 1]`), closed whatever the relations (the condition at a
 /// point decides); the relations read are those between sides whose
-/// difference is linear in one parameter, with numerical coefficients
-/// (`_windows`).
-fn windows_of(conditions: &[Basic], parameters: &[Basic]) -> PolyResult<Windows> {
+/// difference is linear in one parameter, with numerical coefficients.
+/// `re(a)` counts as `a`: the windows only pick the real zeros of the factors,
+/// at which `re(a) = a` (known bugs, batch 39: the condition `Max(0, re(a)) <
+/// Min(1, re(a) + 1)` of the integral of `x**a/((x + 1)*(x + 2))` over `(0,
+/// oo)` for a complex `a` had no window, and the value `pi*(2**a -
+/// 1)/sin(pi*a)` no case `a = 0`, nan there for `log(2)`) (`_windows`).
+pub fn windows_of(conditions: &[Basic], parameters: &[Basic]) -> PolyResult<Windows> {
     let mut lower: Vec<(Basic, f64)> = Vec::new();
     let mut upper: Vec<(Basic, f64)> = Vec::new();
     let parts_of = |e: &Basic, f: Function| -> Vec<Basic> {
@@ -1035,7 +1039,17 @@ fn windows_of(conditions: &[Basic], parameters: &[Basic]) -> PolyResult<Windows>
             };
             for u in parts_of(small, Function::Max) {
                 for v in parts_of(big, Function::Min) {
-                    let difference: Basic = crate::core::function::expand_default(&crate::core::add::sub(&u, &v)?)?;
+                    let mut difference: Basic = crate::core::add::sub(&u, &v)?;
+                    let real_parts: HashMap<Basic, Basic> = difference
+                        .preorder()
+                        .into_iter()
+                        .filter(|node| node.is_function(Function::Re) && parameters.contains(&node.args()[0]))
+                        .map(|node| (node.clone(), node.args()[0].clone()))
+                        .collect();
+                    if !real_parts.is_empty() {
+                        difference = crate::core::function::xreplace_evaluated(&difference, &real_parts)?;
+                    }
+                    let difference: Basic = crate::core::function::expand_default(&difference)?;
                     let syms: Vec<Basic> = sorted(&symbols(&difference));
                     let [p] = syms.as_slice() else {
                         continue;
@@ -1092,18 +1106,26 @@ fn solutions_inside(solutions: &Basic, window: (f64, f64)) -> PolyResult<Option<
                 .filter(|v| crate::core::expr::is_expr(v))
                 .cloned()
                 .collect(),
-            Head::ImageSet => {
-                let (variables, image, bases) = (&part.args()[0], &part.args()[1], &part.args()[2..]);
-                let ([k], [Head::Integers]) = (
-                    variables.args(),
-                    bases.iter().map(Basic::head).cloned().collect::<Vec<Head>>().as_slice(),
-                ) else {
-                    return Ok(None);
+            // (the solvers may write the integers as the set itself, the image
+            // of k -> k)
+            Head::ImageSet | Head::Integers => {
+                let (k, image): (Basic, Basic) = if matches!(part.head(), Head::Integers) {
+                    let k: Basic = crate::core::symbol::Dummy::new("k", &[]).0;
+                    (k.clone(), k)
+                } else {
+                    let (variables, image, bases) = (&part.args()[0], &part.args()[1], &part.args()[2..]);
+                    let ([k], [Head::Integers]) = (
+                        variables.args(),
+                        bases.iter().map(Basic::head).cloned().collect::<Vec<Head>>().as_slice(),
+                    ) else {
+                        return Ok(None);
+                    };
+                    if !crate::core::expr::is_expr(image) {
+                        return Ok(None);
+                    }
+                    (k.clone(), crate::core::function::expand_default(image)?)
                 };
-                if !crate::core::expr::is_expr(image) {
-                    return Ok(None);
-                }
-                let image: Basic = crate::core::function::expand_default(image)?;
+                let k: &Basic = &k;
                 let Some((c1, c0)) = numerical_line(&image, k)? else {
                     return Ok(None);
                 };
@@ -2638,6 +2660,18 @@ fn inner_points(value: &Basic, parameters: &[Basic], deadline: &Deadline) -> Pol
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Since the solvers round the zeros of `sin(pi*a)` are the set of the
+    /// integers itself, not a union of two images of them: the window then had no
+    /// candidates, and the value `pi*(2**a - 1)/sin(pi*a)` of the integral of
+    /// `x**a/((x + 1)*(x + 2))` over `(0, oo)` was `nan` at `a = 0`.
+    #[test]
+    fn zeros_written_as_the_integers_inside_a_window() {
+        let integers: Basic = Basic::atom(Head::Integers);
+        let expected: Vec<Basic> = (-1..=1).map(Basic::int).collect();
+        assert_eq!(solutions_inside(&integers, (-1.0, 1.0)), Ok(Some(expected)));
+        assert_eq!(solutions_inside(&integers, (0.5, 0.75)), Ok(Some(Vec::new())));
+    }
 
     #[test]
     fn the_end_of_two_open_cases_is_a_candidate() {

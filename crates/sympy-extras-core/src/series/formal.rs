@@ -3,6 +3,27 @@
 //! series of a function by the rational algorithm, by a simple
 //! differential equation and its recurrence (the hypergeometric
 //! algorithm), and the series built on it.
+//!
+//! Additions to SymPy's algorithm. The functions whose coefficients are no
+//! hypergeometric terms but known in closed form are read off tables, before
+//! the two algorithms ([`named_series`]): `tan`, `cot`, `sec`, `csc`, their
+//! hyperbolic counterparts, the squares of `sec` and `csc` and `1/(exp(u) -+
+//! 1)` by the Bernoulli and Euler numbers (Laurent series included),
+//! `log(cos(u))` and `log(cosh(u))`, `besselj` and `besseli` of any order,
+//! `hyper`, `lowergamma` and `uppergamma`, `loggamma`, `digamma` and
+//! `polygamma` at `1 + u` (DLMF 4.19, 4.33, 5.7.3, 5.15.1, 8.7.1, 10.2.2,
+//! 10.25.2, 16.2.1, 24.2), `exp(a*exp(u))` by the Bell polynomials, for `u =
+//! c*x**m`; `erf`, `erfc`, `erfi` of `a + c*x` by the Hermite polynomials; a
+//! function `H(LambertW(u))` by the Lagrange-Bürmann formula (Comtet,
+//! *Advanced Combinatorics*, 3.8), whose right-hand side is again a formal
+//! power series. When no simple differential equation is found, the
+//! *holonomic route* takes the differential equation of least order of the
+//! closure of the D-finite functions ([`crate::integrals::dfinite`], after
+//! Chyzak) and solves its recurrence the same way. A function with an
+//! essential singularity at the point (`exp(-x)` at `oo`, `exp(-1/x)` at 0)
+//! has no formal power series and is refused (SymPy returned the series with
+//! the exponentially small part dropped: the zero series of `exp(-x)` at
+//! `oo`). [`fps`] returns within the `timeout` of the settings.
 
 // PORTED FROM SYMPY: sympy/series/formal.py (SymPy 1.14)
 // Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
@@ -18,6 +39,7 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head, UndefinedFunction};
 use crate::core::expr::is_true;
 use crate::error::{PolyError, PolyResult};
+use crate::timeout::attempt_within;
 
 type R = PolyResult<Basic>;
 
@@ -1214,21 +1236,609 @@ pub fn hyper_algorithm(f: &Basic, x: &Basic, k: &Basic, order: usize) -> PolyRes
     // simpleDE is a generator in Python: the equations come one at a time,
     // and the first solution stops it
     let mut equations: SimpleDe = SimpleDe::new(f, x, &g, order)?;
-    while let Some((de, i)) = equations.next_de()? {
-        if let Some(sol) = solve_de(f, x, &de, i, &g, k)? {
+    let parameters_only = |de: &Basic| -> bool { free_besides(de, &f.free_symbols()).iter().all(|s| s == x) };
+    // (each step under a time limit: the equations of order 4 of atan(x)**2 took 24 s)
+    while let Some((de, i)) = attempt_within(step_time(), || equations.next_de())?.flatten() {
+        if let Some(sol) = attempt_within(step_time(), || solve_de(f, x, &de, i, &g, k))?.flatten() {
             return Ok(Some(sol));
         }
-        if free_besides(&de, &f.free_symbols()).iter().all(|s| s == x) {
+        if parameters_only(&de) {
             des.push(de);
+        }
+    }
+    // the holonomic route: the equation of least order in the closure of the terms, which simpleDE does not
+    // find for the Bessel functions and their products (the derivatives are not rationally independent)
+    if let Some((de, i)) = attempt_within(step_time(), || holonomic_de(f, x, &g))?.flatten() {
+        if let Some(sol) = attempt_within(step_time(), || solve_de(f, x, &de, i, &g, k))?.flatten() {
+            return Ok(Some(sol));
+        }
+        if parameters_only(&de) {
+            des.insert(0, de);
         }
     }
     // nothing works: plain rsolve
     for de in &des {
-        if let Some(sol) = solve_simple(f, x, de, &g, k)? {
+        if let Some(sol) = attempt_within(step_time(), || solve_simple(f, x, de, &g, k))?.flatten() {
             return Ok(Some(sol));
         }
     }
     Ok(None)
+}
+
+/// The seconds given to one step of the hypergeometric algorithm (an
+/// equation, a recurrence solved): a third of the `timeout` of the settings
+/// (`_step_time`).
+fn step_time() -> Option<f64> {
+    crate::settings::settings().timeout.map(|t| t / 3.0)
+}
+
+/// The linear differential equation of least order with polynomial
+/// coefficients which `f` satisfies in the closure of its terms
+/// ([`crate::integrals::dfinite::annihilators`]: sums and products of the
+/// exponential, trigonometric, hyperbolic, error, Bessel and Airy functions
+/// and the logarithm of polynomial arguments, algebraic powers of rational
+/// functions and the integrals of these), written in `g(x)`, with its order;
+/// `None` when `f` is not of this kind (`_holonomic_DE`).
+fn holonomic_de(f: &Basic, x: &Basic, g: &Arc<UndefinedFunction>) -> PolyResult<Option<(Basic, usize)>> {
+    let t: Basic = crate::core::symbol::Dummy::new("t", &[]).0;
+    let Some((l, _)) = crate::integrals::dfinite::annihilators(f, x, &t)? else {
+        return Ok(None);
+    };
+    let gx: Basic = apply(g, x)?;
+    let terms: Vec<Basic> = l
+        .coefficients
+        .iter()
+        .enumerate()
+        .map(|(i, c)| mul(&[c.clone(), derivative_of(&gx, x, i as u64)]))
+        .collect::<PolyResult<_>>()?;
+    Ok(Some((add(&terms)?, l.order())))
+}
+
+// ----------------------------------------------------------------------
+// the series of named functions (DLMF) and Lagrange inversion
+
+use crate::core::basic::Function;
+use crate::functions::elementary::inverse_rewrites::{call, i as imaginary, n as num, pi, sqrt, X};
+
+/// `a**b` of Python, evaluated.
+fn power(a: X, b: X) -> X {
+    a.binary(b, crate::core::power::pow)
+}
+
+/// `(-1)**e`.
+fn sign_power(e: X) -> X {
+    power(num(-1), e)
+}
+
+fn bernoulli(e: X) -> X {
+    X(e.0.and_then(|e| crate::functions::combinatorial::numbers::bernoulli(&e, None)))
+}
+
+fn zeta(e: X) -> X {
+    X(e.0.and_then(|e| crate::functions::special::zeta_functions::zeta(&e, None)))
+}
+
+/// The series `constant + sum_{j >= first} term(j) x**(step*j + offset)` of a
+/// named function of `c*x**m` (`x > 0`), the coefficients from the
+/// literature (`_Family`).
+struct Family {
+    term: Basic,
+    j: Basic,
+    first: i64,
+    step: Basic,
+    offset: Basic,
+    constant: Basic,
+}
+
+impl Family {
+    fn new(term: X, j: &Basic, first: i64, step: X, offset: X, constant: X) -> PolyResult<Option<Family>> {
+        Ok(Some(Family {
+            term: term.0?,
+            j: j.clone(),
+            first,
+            step: step.0?,
+            offset: offset.0?,
+            constant: constant.0?,
+        }))
+    }
+
+    /// The series times `factor*x**power` (`scaled`).
+    fn scaled(self, factor: &Basic, x: &Basic, exponent: &Basic) -> PolyResult<Family> {
+        let of = X::of;
+        Ok(Family {
+            term: mul(&[self.term, factor.clone()])?,
+            offset: add(&[self.offset, exponent.clone()])?,
+            constant: (of(&self.constant) * of(factor) * power(of(x), of(exponent))).0?,
+            j: self.j,
+            first: self.first,
+            step: self.step,
+        })
+    }
+}
+
+/// `(c, m)` with `u = c*x**m`, `c` free of `x` and `m` a positive rational
+/// number; `None` for another argument (`_monomial`).
+fn monomial(u: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    if !u.has(x) {
+        return Ok(None);
+    }
+    let (c, m) = crate::solvers::solvers::as_coeff_exponent(u, x)?;
+    if c.has(x) || !m.is_rational_class() || !is_true(&m, Predicate::positive) || c == Basic::zero() {
+        return Ok(None);
+    }
+    let rest: Basic = (X::of(&c) * power(X::of(x), X::of(&m)) - X::of(u)).0?;
+    if expand(&rest)? != Basic::zero() {
+        return Ok(None);
+    }
+    Ok(Some((c, m)))
+}
+
+/// `isinstance(e, Integer) and e <= 0` (`_nonpositive_integer`).
+fn nonpositive_integer(e: &Basic) -> bool {
+    crate::core::expr::is_integer_class(e) && is_true(e, Predicate::nonpositive)
+}
+
+/// The functions of [`trigonometric_family`]; `Sec2` is `sec(u)**2`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Tan,
+    Cot,
+    Sec,
+    Csc,
+    Tanh,
+    Coth,
+    Sech,
+    Csch,
+    Sec2,
+    Csc2,
+    Sech2,
+    Csch2,
+}
+
+/// The Laurent series of `tan`, `cot`, `sec`, `csc` and their hyperbolic
+/// counterparts of `c*x**m` with the Bernoulli and Euler numbers (DLMF
+/// 4.19.3-4.19.6, 4.33.3-4.33.5): odd ones in the powers `(c*x**m)**(2*j -
+/// 1)`, `sec` and `sech` in `(c*x**m)**(2*j)`; the squares of `sec`, `csc`,
+/// `sech` and `csch` as derivatives of `tan`, `-cot`, `tanh` and `-coth`
+/// (`_trigonometric_family`).
+fn trigonometric_family(f: &Basic, kind: Kind, x: &Basic, j: &Basic) -> PolyResult<Option<Family>> {
+    let Some((c, m)) = monomial(&f.args()[0], x)? else {
+        return Ok(None);
+    };
+    let jj = || X::of(j);
+    let even = || num(2) * jj();
+    let four = || power(num(4), jj());
+    let cc = || X::of(&c);
+    let step = || num(2) * X::of(&m);
+    let b = bernoulli(even());
+    let odd = power(cc(), even() - 1) / call(Function::Factorial, even());
+    // the squares of sec, csc, sech, csch: the derivatives of tan, -cot, tanh, -coth in u = c*x**m
+    let (base, derivative, sign): (Kind, bool, i64) = match kind {
+        Kind::Sec2 => (Kind::Tan, true, 1),
+        Kind::Csc2 => (Kind::Cot, true, -1),
+        Kind::Sech2 => (Kind::Tanh, true, 1),
+        Kind::Csch2 => (Kind::Coth, true, -1),
+        other => (other, false, 1),
+    };
+    let (term, first): (X, i64) = match base {
+        Kind::Tan => (sign_power(jj() - 1) * four() * (four() - 1) * b * odd, 1),
+        Kind::Tanh => (four() * (four() - 1) * b * odd, 1),
+        Kind::Cot => (sign_power(jj()) * four() * b * odd, 0),
+        Kind::Coth => (four() * b * odd, 0),
+        Kind::Csc => (sign_power(jj() + 1) * (four() - 2) * b * odd, 0),
+        Kind::Csch => (-(four() - 2) * b * odd, 0),
+        _ => {
+            let euler = X(crate::functions::combinatorial::numbers::euler(&even().0?, None));
+            let e = euler * power(cc(), even()) / call(Function::Factorial, even());
+            let term: X = if base == Kind::Sec { sign_power(jj()) * e } else { e };
+            return Family::new(term, j, 0, step(), num(0), num(0));
+        }
+    };
+    if derivative {
+        let term: X = num(sign) * term * (even() - 1) / cc();
+        return Family::new(term, j, first, step(), num(-2) * X::of(&m), num(0));
+    }
+    Family::new(term, j, first, step(), -X::of(&m), num(0))
+}
+
+/// The function of [`trigonometric_family`] which `f` is, written as itself
+/// or as the reciprocal of its reciprocal (`_trigonometric_kind`).
+fn trigonometric_kind(f: &Basic) -> Option<Kind> {
+    use Function as F;
+    let (base, exponent): (&Basic, i64) = if f.is_pow() {
+        (&f.args()[0], integer_class(&f.args()[1])?)
+    } else {
+        (f, 1)
+    };
+    let Head::Function(name) = base.head() else {
+        return None;
+    };
+    Some(match (exponent, name) {
+        (1, F::Tan) | (-1, F::Cot) => Kind::Tan,
+        (1, F::Cot) | (-1, F::Tan) => Kind::Cot,
+        (1, F::Sec) | (-1, F::Cos) => Kind::Sec,
+        (1, F::Csc) | (-1, F::Sin) => Kind::Csc,
+        (1, F::Tanh) | (-1, F::Coth) => Kind::Tanh,
+        (1, F::Coth) | (-1, F::Tanh) => Kind::Coth,
+        (1, F::Sech) | (-1, F::Cosh) => Kind::Sech,
+        (1, F::Csch) | (-1, F::Sinh) => Kind::Csch,
+        (2, F::Sec) | (-2, F::Cos) => Kind::Sec2,
+        (2, F::Csc) | (-2, F::Sin) => Kind::Csc2,
+        (2, F::Sech) | (-2, F::Cosh) => Kind::Sech2,
+        (2, F::Csch) | (-2, F::Sinh) => Kind::Csch2,
+        _ => return None,
+    })
+}
+
+fn is_exp(e: &Basic) -> bool {
+    e.is_function(Function::Exp)
+}
+
+/// `1/(exp(c*x**m) - 1)` (the Bernoulli numbers, DLMF 24.2.1) and
+/// `1/(exp(c*x**m) + 1)` (`1/(e**t - 1) - 2/(e**(2*t) - 1)`)
+/// (`_reciprocal_exponential_family`).
+fn reciprocal_exponential_family(f: &Basic, x: &Basic, j: &Basic) -> PolyResult<Option<Family>> {
+    if !(f.is_pow() && f.args()[1] == Basic::negative_one() && f.args()[0].is_add()) {
+        return Ok(None);
+    }
+    let (constant, rest) = coeff_add(&f.args()[0], std::slice::from_ref(x))?;
+    let minus: bool = constant == Basic::negative_one();
+    if rest.len() != 1 || !(minus || constant == Basic::one()) || !is_exp(&rest[0]) {
+        return Ok(None);
+    }
+    let Some((c, m)) = monomial(&rest[0].args()[0], x)? else {
+        return Ok(None);
+    };
+    let even = || num(2) * X::of(j);
+    let odd: X = bernoulli(even()) * power(X::of(&c), even() - 1) / call(Function::Factorial, even());
+    let (step, offset): (X, X) = (num(2) * X::of(&m), -X::of(&m));
+    if minus {
+        return Family::new(odd, j, 0, step, offset, -X::of(&Basic::half()));
+    }
+    let term: X = (num(1) - power(num(4), X::of(j))) * odd;
+    Family::new(term, j, 1, step, offset, X::of(&Basic::half()))
+}
+
+/// The Taylor series of `erf`, `erfc` and `erfi` of `a + c*x` with `a != 0` by
+/// the Hermite polynomials (the derivatives of `exp(-z**2)`, DLMF 7.10.1 and
+/// 18.5.5): the coefficients satisfy a recurrence of three terms, which the
+/// hypergeometric algorithm does not solve. At `a = 0` (`c*x**m`) that
+/// algorithm gives a nicer formula and `None` is returned
+/// (`_error_function_family`).
+fn error_function_family(f: &Basic, x: &Basic, j: &Basic) -> PolyResult<Option<Family>> {
+    let Head::Function(kind @ (Function::Erf | Function::Erfc | Function::Erfi)) = f.head() else {
+        return Ok(None);
+    };
+    if f.args().len() != 1 {
+        return Ok(None);
+    }
+    let of = X::of;
+    let u: &Basic = &f.args()[0];
+    let c: Basic = diff(u, x, 1)?;
+    let a: Basic = subs(u, x, &Basic::zero())?;
+    if c.has(x) || c == Basic::zero() || a == Basic::zero() || a.has(x) {
+        return Ok(None);
+    }
+    if expand(&(of(u) - of(&c) * of(x) - of(&a)).0?)? != Basic::zero() {
+        return Ok(None);
+    }
+    // d**n/dz**n exp(-z**2) = (-1)**n*H_n(z)*exp(-z**2), d**n/dz**n exp(z**2) = (-I)**n*H_n(I*z)*exp(z**2)
+    let hermite = |z: X| {
+        (of(j) - 1).binary(z, |n: &Basic, z: &Basic| {
+            crate::functions::special::polynomials::hermite(n, z)
+        })
+    };
+    let derivative: X = if *kind == Function::Erfi {
+        power(-imaginary(), of(j) - 1) * hermite(imaginary() * of(&a)) * call(Function::Exp, of(&a).pw(2))
+    } else {
+        sign_power(of(j) - 1) * hermite(of(&a)) * call(Function::Exp, -of(&a).pw(2))
+    };
+    let sign: i64 = if *kind == Function::Erfc { -2 } else { 2 };
+    let term: X = num(sign) / sqrt(pi()) * derivative * power(of(&c), of(j)) / call(Function::Factorial, of(j));
+    Family::new(term, j, 1, num(1), num(0), call(*kind, of(&a)))
+}
+
+/// The series of `exp(a*exp(u))`, `u = c*x**m`, by the Bell (Touchard)
+/// polynomials: `exp(a*(exp(u) - 1)) = sum B_j(a) u**j/j!` (Comtet 3.3);
+/// `exp(exp(x) - 1)` has the coefficients `bell(k)/k!`. A recurrence with a
+/// sum over all the earlier terms, out of reach of the hypergeometric
+/// algorithm (`_touchard_family`).
+fn touchard_family(f: &Basic, x: &Basic, j: &Basic) -> PolyResult<Option<Family>> {
+    if !is_exp(f) {
+        return Ok(None);
+    }
+    let argument: &Basic = &f.args()[0];
+    let inner: Vec<Basic> = crate::core::expr::factors_of(argument)
+        .into_iter()
+        .filter(is_exp)
+        .collect();
+    let [inner] = inner.as_slice() else {
+        return Ok(None);
+    };
+    let a: Basic = div(argument, inner)?;
+    let Some((c, m)) = monomial(&inner.args()[0], x)? else {
+        return Ok(None);
+    };
+    if a.has(x) || a == Basic::zero() {
+        return Ok(None);
+    }
+    let of = X::of;
+    let bell = X(crate::functions::combinatorial::numbers::bell(j, Some(&a)));
+    let term: X = call(Function::Exp, of(&a)) * bell * power(of(&c), of(j)) / call(Function::Factorial, of(j));
+    Family::new(term, j, 0, of(&m), num(0), num(0))
+}
+
+/// The series of the named function `f` of `c*x**m` (`x > 0`): the Bernoulli
+/// and Euler families, the Bessel functions `J` and `I` of any order (DLMF
+/// 10.2.2, 10.25.2), `hyper` (16.2.1), the incomplete gamma functions
+/// (8.7.1, 8.4.15 generic `a`), `log` of `cos` and `cosh` (4.19.4
+/// integrated), `loggamma`, `digamma` and `polygamma` at `1 + c*x**m` (5.7.3,
+/// 5.15.1), `erf`, `erfc` and `erfi` of `a + c*x` (Hermite polynomials),
+/// `exp(a*exp(u))` (Bell polynomials); `None` for another function
+/// (`_family`).
+fn family(f: &Basic, x: &Basic) -> PolyResult<Option<Family>> {
+    let j: Basic =
+        crate::core::symbol::Dummy::new("j", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
+    let j: &Basic = &j;
+    let of = X::of;
+    let factorial = |e: X| call(Function::Factorial, e);
+    if let Some(kind) = trigonometric_kind(f) {
+        return trigonometric_family(if f.is_pow() { &f.args()[0] } else { f }, kind, x, j);
+    }
+    if let Some(found) = reciprocal_exponential_family(f, x, j)? {
+        return Ok(Some(found));
+    }
+    if let Head::Function(kind @ (Function::BesselJ | Function::BesselI)) = f.head() {
+        let (nu, u) = (&f.args()[0], &f.args()[1]);
+        let Some((c, m)) = monomial(u, x)? else {
+            return Ok(None);
+        };
+        if nu.has(x) || (nonpositive_integer(nu) && *nu != Basic::zero()) {
+            return Ok(None);
+        }
+        let sign: X = if *kind == Function::BesselJ {
+            sign_power(of(j))
+        } else {
+            num(1)
+        };
+        let term: X = sign * power(of(&c) / 2, num(2) * of(j) + of(nu))
+            / (factorial(of(j)) * call(Function::Gamma, of(j) + of(nu) + 1));
+        return Family::new(term, j, 0, num(2) * of(&m), of(&m) * of(nu), num(0));
+    }
+    if let Some(found) = error_function_family(f, x, j)? {
+        return Ok(Some(found));
+    }
+    if let Some(found) = touchard_family(f, x, j)? {
+        return Ok(Some(found));
+    }
+    if matches!(f.head(), Head::Hyper) {
+        use crate::functions::special::hyper::{hyper_ap, hyper_bq};
+        let Some((c, m)) = monomial(&f.args()[2], x)? else {
+            return Ok(None);
+        };
+        let (ap, bq) = (hyper_ap(f), hyper_bq(f));
+        if ap.iter().chain(bq).any(|p| p.has(x)) || bq.iter().any(nonpositive_integer) {
+            return Ok(None);
+        }
+        let product = |parameters: &[Basic]| -> R {
+            let factors: Vec<Basic> = parameters
+                .iter()
+                .map(|a| crate::functions::combinatorial::factorials::rf(a, j))
+                .collect::<PolyResult<_>>()?;
+            mul(&factors)
+        };
+        let term: X = power(of(&c), of(j)) / factorial(of(j)) * X(product(ap)) / X(product(bq));
+        return Family::new(term, j, 0, of(&m), num(0), num(0));
+    }
+    if let Head::Function(kind @ (Function::LowerGamma | Function::UpperGamma)) = f.head() {
+        let (a, u) = (&f.args()[0], &f.args()[1]);
+        let Some((c, m)) = monomial(u, x)? else {
+            return Ok(None);
+        };
+        if a.has(x) || (is_true(a, Predicate::integer) && is_true(a, Predicate::nonpositive)) {
+            return Ok(None);
+        }
+        let lower: X = sign_power(of(j)) * power(of(&c), of(a) + of(j)) / (factorial(of(j)) * (of(a) + of(j)));
+        let offset: X = of(&m) * of(a);
+        if *kind == Function::LowerGamma {
+            return Family::new(lower, j, 0, of(&m), offset, num(0));
+        }
+        return Family::new(-lower, j, 0, of(&m), offset, call(Function::Gamma, of(a)));
+    }
+    if is_log(f) && f.args().len() == 1 {
+        let inner: &Basic = &f.args()[0];
+        if let Head::Function(kind @ (Function::Cos | Function::Cosh)) = inner.head() {
+            let Some((c, m)) = monomial(&inner.args()[0], x)? else {
+                return Ok(None);
+            };
+            let sign: X = if *kind == Function::Cos {
+                sign_power(of(j))
+            } else {
+                num(1)
+            };
+            let even = || num(2) * of(j);
+            let term: X = sign
+                * power(num(2), even() - 1)
+                * (power(num(4), of(j)) - 1)
+                * bernoulli(even())
+                * power(of(&c), even())
+                / (of(j) * factorial(even()));
+            return Family::new(term, j, 1, num(2) * of(&m), num(0), num(0));
+        }
+    }
+    if let Head::Function(kind @ (Function::LogGamma | Function::PolyGamma)) = f.head() {
+        let argument: &Basic = f.args().last().expect("a function of an argument");
+        let Some((c, m)) = monomial(&sub(argument, &Basic::one())?, x)? else {
+            return Ok(None);
+        };
+        let gamma: Basic = Basic::euler_gamma();
+        if *kind == Function::LogGamma {
+            let term: X = sign_power(of(j)) * zeta(of(j)) * power(of(&c), of(j)) / of(j);
+            let constant: X = -of(&gamma) * of(&c) * power(of(x), of(&m));
+            return Family::new(term, j, 2, of(&m), num(0), constant);
+        }
+        let n: &Basic = &f.args()[0];
+        let Some(order) = integer_class(n).filter(|n| *n >= 0) else {
+            return Ok(None);
+        };
+        if order == 0 {
+            let term: X = sign_power(of(j) + 1) * zeta(of(j) + 1) * power(of(&c), of(j));
+            return Family::new(term, j, 1, of(&m), num(0), -of(&gamma));
+        }
+        let term: X =
+            sign_power(of(n) + of(j) + 1) * factorial(of(n) + of(j)) * zeta(of(n) + of(j) + 1) * power(of(&c), of(j))
+                / factorial(of(j));
+        return Family::new(term, j, 0, of(&m), num(0), num(0));
+    }
+    Ok(None)
+}
+
+/// The coefficient of `w**i` in the expanded `p` (the terms free of `w` for
+/// `i = 0`).
+fn power_coefficient(p: &Basic, w: &Basic, i: i64) -> R {
+    if i == 0 {
+        let terms: Vec<Basic> = crate::core::expr::terms_of(p)
+            .into_iter()
+            .filter(|t| !t.has(w))
+            .collect();
+        return add(&terms);
+    }
+    crate::core::expr::coeff(p, &pow(w, &int(i))?)
+}
+
+/// The series of `f = H(W(c*x**m))`, `W` the principal branch of the Lambert
+/// function, by the Lagrange-Bürmann formula: `W` is the inverse of
+/// `w*exp(w)`, so that `[z**n] H(W(z)) = [w**(n - 1)] H'(w)*exp(-n*w)/n` for
+/// `n >= 1` (Comtet, Theorem 3.8A), the coefficient by the formal power
+/// series of `H'(w)*exp(-n*w)` with a symbolic `n`; `None` when that has no
+/// formula valid from `n = 1` on (`_lagrange_family`).
+fn lagrange_family(f: &Basic, x: &Basic) -> PolyResult<Option<Family>> {
+    let nodes: Vec<Basic> = f.atoms(Some(&|n: &Basic| n.is_function(Function::LambertW)));
+    let [node] = nodes.as_slice() else {
+        return Ok(None);
+    };
+    if node.args().len() != 1 {
+        return Ok(None);
+    }
+    let Some((c, m)) = monomial(&node.args()[0], x)? else {
+        return Ok(None);
+    };
+    let of = X::of;
+    let w: Basic = crate::core::symbol::Dummy::new("w", &[]).0;
+    #[allow(clippy::mutable_key_type)]
+    let rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::from([(node.clone(), w.clone())]);
+    let h: Basic = f.xreplace(&rule);
+    if h.has(x) {
+        return Ok(None);
+    }
+    let positive: [(Predicate, bool); 2] = [(Predicate::integer, true), (Predicate::positive, true)];
+    let n: Basic = crate::core::symbol::Dummy::new("n", &positive).0;
+    let integrand: Basic = (of(&diff(&h, &w, 1)?) * call(Function::Exp, -of(&n) * of(&w))).0?;
+    let Some((ak, xk, ind)) = compute_fps(&integrand, &w, &Basic::zero(), 1, true, 4, true, false)? else {
+        return Ok(None);
+    };
+    let kk: &Basic = &ak.variable;
+    if subs(&xk.formula, &xk.variable, kk)? != pow(&w, kk)? {
+        return Ok(None);
+    }
+    let Some(start) = integer_class(&ak.start) else {
+        return Ok(None);
+    };
+    // the coefficients below the start of the formula are in ind: the formula must give them too
+    let expanded: Basic = expand(&ind)?;
+    let mut known: Vec<Basic> = Vec::new();
+    for i in 0..start {
+        let coefficient: Basic = power_coefficient(&expanded, &w, i)?;
+        if cancel(&sub(&coefficient, &subs(&ak.formula, kk, &int(i))?)?)? != Basic::zero() {
+            return Ok(None);
+        }
+        known.push(mul(&[coefficient, pow(&w, &int(i))?])?);
+    }
+    if cancel(&sub(&expanded, &add(&known)?)?)? != Basic::zero() {
+        return Ok(None);
+    }
+    let j: Basic = crate::core::symbol::Dummy::new("j", &positive).0;
+    let coefficient: Basic = subs(&subs(&ak.formula, kk, &sub(&j, &int(1))?)?, &n, &j)?;
+    let term: X = power(of(&c), of(&j)) * of(&coefficient) / of(&j);
+    Family::new(term, &j, 1, of(&m), num(0), X(subs(&h, &w, &Basic::zero())))
+}
+
+/// The formula of the coefficients of `f = C*x**p*F(c*x**m)`, `F` a named
+/// function of [`family`] (or `H(W(...))`, [`lagrange_family`]): `((formula,
+/// independent terms, first index), power)`, the coefficient of `x**(k +
+/// power)` (the independent terms divided by `x**power`) (`_named_series`).
+fn named_series(f: &Basic, x: &Basic, k: &Basic) -> PolyResult<Option<(Formula, Basic)>> {
+    let of = X::of;
+    let found: Option<Family> = if f.preorder().iter().any(|n| n.is_function(Function::LambertW)) {
+        lagrange_family(f, x)?
+    } else {
+        let mut constant: Vec<Basic> = Vec::new();
+        let mut exponent: Basic = Basic::zero();
+        let mut named: Vec<Basic> = Vec::new();
+        for p in crate::core::expr::factors_of(f) {
+            if !p.has(x) {
+                constant.push(p);
+            } else if p == *x {
+                exponent = add(&[exponent, int(1)])?;
+            } else if p.is_pow() && p.args()[0] == *x && !p.args()[1].has(x) {
+                exponent = add(&[exponent, p.args()[1].clone()])?;
+            } else {
+                named.push(p);
+            }
+        }
+        match named.as_slice() {
+            [only] => match family(only, x)? {
+                Some(found) => Some(found.scaled(&mul(&constant)?, x, &exponent)?),
+                None => None,
+            },
+            _ => None,
+        }
+    };
+    let Some(family) = found else {
+        return Ok(None);
+    };
+    let Some(step) = integer_class(&family.step) else {
+        return Ok(None);
+    };
+    let offset: Basic = expand(&add(&[family.offset.clone(), int(step * family.first)])?)?;
+    let shift: i64 = if offset.is_rational_class() {
+        let below: Basic = crate::functions::elementary::integers::floor(&offset)?;
+        match integer_class(&below) {
+            Some(shift) => shift,
+            None => return Ok(None),
+        }
+    } else {
+        let free: Vec<Basic> = offset.free_symbols().into_iter().collect();
+        integer_class(&coeff_add(&offset, &free)?.0).unwrap_or(0)
+    };
+    let rest: Basic = sub(&offset, &int(shift))?;
+    // the coefficient of x**(k + rest): term(j) at k = M*(j - first) + shift
+    let index: Basic = ((of(k) - shift) / step + family.first).0?;
+    let at_k: Basic = subs(&family.term, &family.j, &index)?;
+    let formula: Basic = if step == 1 {
+        at_k
+    } else {
+        use crate::core::modulo::modulo;
+        let condition: Basic = crate::core::relational::eq(&modulo(k, &int(step))?, &modulo(&int(shift), &int(step))?)?;
+        crate::functions::elementary::piecewise::piecewise(&[
+            (at_k, condition),
+            (Basic::zero(), crate::core::logic::true_()),
+        ])?
+    };
+    let mut ind: Basic = if is_zero(&family.constant) {
+        Basic::zero()
+    } else {
+        expand(&div(&family.constant, &pow(x, &rest)?)?)?
+    };
+    let mut start: i64 = shift;
+    if shift < 0 {
+        let negative: Vec<Basic> = (shift..0)
+            .map(|i| mul(&[subs(&formula, k, &int(i))?, pow(x, &int(i))?]))
+            .collect::<PolyResult<_>>()?;
+        ind = add(&[ind, add(&negative)?])?;
+        start = 0;
+    }
+    Ok(Some(((formula, ind, int(start)), rest)))
 }
 
 // -- the driver
@@ -1321,6 +1931,77 @@ fn is_singular_term(t: &Basic, x: &Basic) -> PolyResult<bool> {
         }
     }
     Ok(true)
+}
+
+/// Whether the function `e` has an algebraic-logarithmic expansion where its
+/// argument tends to infinity (the logarithm and the inverse trigonometric
+/// and hyperbolic functions); any other function of an unbounded argument
+/// has an essential singularity there (`exp`, `sin`, `erfc`, the Bessel
+/// functions, `gamma`, ...) (`_tame_at_infinity`).
+fn tame_at_infinity(e: &Basic) -> bool {
+    use Function as F;
+    matches!(
+        e.head(),
+        Head::Function(
+            F::Log
+                | F::Atan
+                | F::Acot
+                | F::Asin
+                | F::Acos
+                | F::Asec
+                | F::Acsc
+                | F::Asinh
+                | F::Acosh
+                | F::Atanh
+                | F::Acoth
+                | F::Asech
+                | F::Acsch
+        )
+    )
+}
+
+/// Whether `e` has a finite limit as `x` tends to 0 from the right (a
+/// polynomial at once; `false` when the limit is not found)
+/// (`_bounded_at_zero`).
+fn bounded_at_zero(e: &Basic, x: &Basic) -> PolyResult<bool> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    if !e.has(x) || polynomial_like(e, std::slice::from_ref(x), PolynomialKind::Polynomial) == Some(true) {
+        return Ok(true);
+    }
+    if rational_in(e, x) {
+        let (_, denominator) = numer_denom(&cancel(e)?)?;
+        if subs(&denominator, x, &Basic::zero())? != Basic::zero() {
+            return Ok(true);
+        }
+    }
+    Ok(limit_right(e, x)?.is_some())
+}
+
+/// Whether `f` may have an essential singularity at `x = 0` from the right: a
+/// function, or a power with an exponent in `x`, whose argument is not
+/// bounded there, outside the functions of [`tame_at_infinity`]. Its
+/// exponentially small part is no power series: the limits of the
+/// derivatives of `exp(-1/x)` from the right are all 0, and its "series"
+/// would be zero (a series is refused then) (`_essential_singularity`).
+fn essential_singularity(f: &Basic, x: &Basic) -> PolyResult<bool> {
+    for node in f.preorder() {
+        if node.is_pow() {
+            let (base, exponent) = (&node.args()[0], &node.args()[1]);
+            if exponent.has(x) {
+                let moved: Basic = mul(&[exponent.clone(), crate::functions::elementary::exponential::log(base)?])?;
+                if !bounded_at_zero(&moved, x)? {
+                    return Ok(true);
+                }
+            }
+        } else if matches!(node.head(), Head::Function(_)) && !tame_at_infinity(&node) {
+            for a in node.args() {
+                if crate::core::expr::is_expr(a) && a.has(x) && !bounded_at_zero(a, x)? {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the factor `f` is free of `x`, or a power of `x` with a symbolic
@@ -1533,6 +2214,9 @@ fn compute_fps_inner(
         }
         return Ok(None);
     }
+    if essential_singularity(f, x)? {
+        return Ok(None);
+    }
     // the symbolic factor, if any, comes out of the function
     let syms: Vec<Basic> = free_except(f, x);
     // (only the powers of x and what is free of x: SymPy takes exp(b*x) out too, and the "series" of
@@ -1549,7 +2233,11 @@ fn compute_fps_inner(
     // from here on x0 = 0 and dir = 1
     let k: Basic = crate::core::symbol::Dummy::new("k", &[]).0;
     let mut formula: Option<Formula> = None;
-    if rational {
+    if let Some((found, exponent)) = named_series(&f, x, &k)? {
+        formula = Some(found);
+        symb = mul(&[symb, pow(x, &exponent)?])?;
+    }
+    if formula.is_none() && rational {
         formula = rational_algorithm(&f, x, &k, order, full)?;
         if formula.is_none() && !full && hyper && !syms.iter().any(|s| f.has(s)) {
             formula = split_denominators(&f, x, &k, order)?;
@@ -1614,7 +2302,10 @@ pub fn compute_fps(
     if !f.has(x) {
         return Ok(None);
     }
-    compute_fps_inner(f, x, x0, dir, hyper, order, rational, full)
+    // (within the time limit: besselk(0, x), which has no formal power series, took a minute to be refused)
+    let limit: Option<f64> = crate::settings::settings().timeout;
+    let found = attempt_within(limit, || compute_fps_inner(f, x, x0, dir, hyper, order, rational, full))?;
+    Ok(found.flatten())
 }
 
 // -- Coeff
@@ -1690,6 +2381,61 @@ pub fn bell_incomplete(n: usize, k: usize, values: &[Basic]) -> R {
     bell_incomplete_poly(n, k, values, &mut std::collections::HashMap::new())
 }
 
+/// The coefficient simplified, except a product of rational functions of the
+/// parameters, which is kept as it is: `simplify` multiplied out the rising
+/// factorials of `hyper([a, b], [c], x)`, and its terms up to `x**12` took 46
+/// s (`_simplified_coefficient`).
+fn simplified_coefficient(c: &Basic) -> R {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    let free: Vec<Basic> = c.free_symbols().into_iter().collect();
+    if !free.is_empty() && c.is_mul() && polynomial_like(c, &free, PolynomialKind::Rational) == Some(true) {
+        return Ok(c.clone());
+    }
+    crate::simplify::simplify::simplify(c, &crate::simplify::simplify::Options::default())
+}
+
+/// The most terms of a finite sum added one by one (`_UNROLL_LIMIT`).
+const UNROLL_LIMIT: i64 = 200;
+
+/// `e` with its sums of an integer number of terms written out, the inner
+/// ones first: the coefficient of a d'Alembertian solution at an index is a
+/// number, where the summation of the nested sums gave
+/// `lerchphi(-1, 1, 2)/2 + log(2)/2 + 1/2` for the 1 of `atan(x)**2`
+/// (`_unrolled`).
+fn unrolled(e: &Basic) -> R {
+    if !e.preorder().iter().any(|n| matches!(n.head(), Head::Sum)) {
+        return Ok(e.clone());
+    }
+    crate::timeout::check()?;
+    if matches!(e.head(), Head::Sum) {
+        let limits = crate::concrete::expr_with_limits::limits(e);
+        if let [(i, lo, hi)] = limits.as_slice() {
+            let function: &Basic = &e.args()[0];
+            if let (Some(low), Some(high)) = (integer_class(lo), integer_class(hi)) {
+                if high.saturating_sub(low) < UNROLL_LIMIT {
+                    let terms: Vec<Basic> = (low..=high)
+                        .map(|v| unrolled(&subs(function, i, &int(v))?))
+                        .collect::<PolyResult<_>>()?;
+                    return add(&terms);
+                }
+            }
+            return crate::concrete::expr_with_limits::node(Head::Sum, &unrolled(function)?, &limits);
+        }
+    }
+    let args: Vec<Basic> = e
+        .args()
+        .iter()
+        .map(|a| {
+            if crate::core::expr::is_expr(a) {
+                unrolled(a)
+            } else {
+                Ok(a.clone())
+            }
+        })
+        .collect::<PolyResult<_>>()?;
+    Ok(e.rebuild(args))
+}
+
 /// The formal power series of a function: its formula of coefficients
 /// `ak`, the powers `xk` and the independent terms `ind`. No computation is
 /// done: [`fps`] computes the series (`FormalPowerSeries`).
@@ -1724,8 +2470,7 @@ impl SeriesBase for FormalPowerSeries {
         ) {
             (Ok(pt_xk), Ok(pt_ak)) => {
                 // the coefficients simplified
-                let simplified: Basic =
-                    crate::simplify::simplify::simplify(&pt_ak, &crate::simplify::simplify::Options::default())?;
+                let simplified: Basic = simplified_coefficient(&unrolled(&pt_ak)?)?;
                 mul(&[simplified, pt_xk])?
             }
             (Err(PolyError::Index(_)), _) | (_, Err(PolyError::Index(_))) => Basic::zero(),

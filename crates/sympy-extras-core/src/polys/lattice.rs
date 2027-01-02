@@ -154,6 +154,7 @@ fn integral_lll(b: &mut [Vector], num: &Int, den: &Int) -> Option<Vec<Int>> {
     let mut k: usize = 1;
     let mut kmax: usize = 0;
     while k < n {
+        crate::timeout::check_infallible();
         if k > kmax {
             kmax = k;
             for j in 0..=k {

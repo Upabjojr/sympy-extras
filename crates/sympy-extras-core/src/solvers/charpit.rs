@@ -2,14 +2,22 @@
 //! order partial differential equations `F(x, y, u, p, q) = 0` through
 //! the standard first integrals of Charpit's method (Clairaut's form,
 //! `F(p, q) = 0`, `F(u, p, q) = 0`, the separable form, `p = a` or `q = a`
-//! as a first integral).
+//! as a first integral), then through a first integral of the characteristic
+//! system restricted to `F = 0`, `du = p dx + q dy` integrated by Mayer's method
+//! when `p, q` depend on `u`, and last through the polynomial first integrals of
+//! degree one and two of the whole system (`p + q - x/2` for `p^2 + x q = u`), with
+//! `du = p dx + q dy` integrated through the radicand `w` of `p, q` when `dw` is a
+//! function of `w` times an exact differential. Every complete integral returned is
+//! verified by substitution.
 
 #![allow(clippy::mutable_key_type)]
 
-use crate::core::basic::{Basic, Head, RelOp};
+use crate::core::assumptions::Predicate;
+use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::error::{PolyError, PolyResult};
-use crate::numbers::Rat;
-use crate::solvers::names::{free_name, name_of, names_in};
+use crate::numbers::{denom, gcd, Int, Rat};
+use crate::solvers::names::{constants_in, free_name, name_of, names_in};
+use crate::solvers::pde_common::undefined;
 
 type R = PolyResult<Basic>;
 
@@ -241,8 +249,9 @@ fn first_integral(e: &Equation, a: &Basic, b: &Basic) -> PolyResult<Option<Basic
             } else {
                 (other_value, a.clone())
             };
-            if let Some(solution) = integrate_exact(&p_value, &q_value, e, b)? {
-                candidates.push(solution);
+            match integrate_exact(&p_value, &q_value, e, b)? {
+                Some(solution) => candidates.push(solution),
+                None => candidates.extend(mayer(&p_value, &q_value, e, b)?),
             }
         }
     }
@@ -251,7 +260,446 @@ fn first_integral(e: &Equation, a: &Basic, b: &Basic) -> PolyResult<Option<Basic
             return Ok(Some(candidate));
         }
     }
+    // Charpit's general method: a first integral of the characteristic system
+    // on F = 0 which involves p (or q)
+    for candidate in charpit_candidates(e, a, b)? {
+        if satisfies(e, &candidate)? {
+            return Ok(Some(candidate));
+        }
+    }
+    // a polynomial first integral of the whole characteristic system (p + q - x/2 for p**2 + x*q = u)
+    for candidate in polynomial_charpit_candidates(e, a, b)? {
+        if satisfies(e, &candidate)? {
+            return Ok(Some(candidate));
+        }
+    }
     Ok(None)
+}
+
+/// Complete integrals from the polynomial first integrals `G` of degree one or two
+/// of Charpit's system in the five variables `x, y, u, p, q`
+/// ([`crate::solvers::pde_first_order::polynomial_first_integrals`]) which involve
+/// `p` or `q` and are not functions of `F`: `F = 0` and `G = a` solved for `p, q`,
+/// and `du = p dx + q dy` integrated (as a total differential, or by the
+/// substitution of [`by_substitution`] when `p, q` depend on `u`)
+/// (`_polynomial_charpit_candidates`).
+fn polynomial_charpit_candidates(e: &Equation, a: &Basic, b: &Basic) -> PolyResult<Vec<Basic>> {
+    let (f, x, y, u, p, q) = (&e.f, &e.x, &e.y, &e.u, &e.p, &e.q);
+    let variables: [Basic; 5] = [x.clone(), y.clone(), u.clone(), p.clone(), q.clone()];
+    if !polynomial_in(f, &variables)? {
+        return Ok(Vec::new());
+    }
+    let (fp, fq, fu) = (diff(f, p)?, diff(f, q)?, diff(f, u)?);
+    let along = |slope: &Basic, v: &Basic| -> R {
+        crate::core::mul::neg(&add(&[diff(f, v)?, mul(&[slope.clone(), fu.clone()])?])?)
+    };
+    let field: [Basic; 5] = [
+        fp.clone(),
+        fq.clone(),
+        add(&[mul(&[p.clone(), fp])?, mul(&[q.clone(), fq])?])?,
+        along(p, x)?,
+        along(q, y)?,
+    ];
+    let mut candidates: Vec<Basic> = Vec::new();
+    for degree in [1, 2] {
+        let integrals: Option<Vec<Basic>> = crate::timeout::attempt_within(timeout(), || {
+            crate::solvers::pde_first_order::polynomial_first_integrals(&field, &variables, degree, None)
+        })?;
+        for g in integrals.unwrap_or_default() {
+            if !has_any(&g, &[p, q]) || function_of_f(&g, f, &variables)? {
+                continue;
+            }
+            for (eliminated, kept) in [(q, p), (p, q)] {
+                if !f.has(eliminated) {
+                    continue;
+                }
+                for value in solutions(f, eliminated)? {
+                    if value.has(eliminated) {
+                        continue;
+                    }
+                    let reduced: Basic = replaced(&g, &[(eliminated.clone(), value.clone())])?;
+                    if !reduced.has(kept) {
+                        continue;
+                    }
+                    for kept_value in solutions(&sub(&reduced, a)?, kept)? {
+                        if kept_value.has(kept) {
+                            continue;
+                        }
+                        let other_value: Basic = simplify(&replaced(&value, &[(kept.clone(), kept_value.clone())])?)?;
+                        let (p_value, q_value) = if kept == p {
+                            (kept_value, other_value)
+                        } else {
+                            (other_value, kept_value)
+                        };
+                        match integrate_exact(&p_value, &q_value, e, b)? {
+                            Some(exact) => candidates.push(exact),
+                            None => candidates.extend(by_substitution(&p_value, &q_value, e, b)?),
+                        }
+                    }
+                }
+                if !candidates.is_empty() {
+                    return Ok(candidates);
+                }
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+/// Whether `f` is a polynomial in the variables (`_polynomial_in`).
+fn polynomial_in(f: &Basic, variables: &[Basic]) -> PolyResult<bool> {
+    match crate::polys::polytools::Poly::new(f, variables) {
+        Ok(_) => Ok(true),
+        Err(PolyError::Polys(..)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the first integral `g` is a function of `f` (its gradient proportional to
+/// that of `f` in the five variables): such a `g = a` says nothing beyond `f = 0`
+/// (`_function_of_F`).
+fn function_of_f(g: &Basic, f: &Basic, variables: &[Basic]) -> PolyResult<bool> {
+    let gradient =
+        |h: &Basic| -> PolyResult<Vec<Basic>> { variables.iter().map(|v| diff(h, v)).collect::<PolyResult<_>>() };
+    let (of_g, of_f): (Vec<Basic>, Vec<Basic>) = (gradient(g)?, gradient(f)?);
+    for i in 0..variables.len() {
+        for j in (i + 1)..variables.len() {
+            let minor: Basic = sub(
+                &mul(&[of_g[i].clone(), of_f[j].clone()])?,
+                &mul(&[of_g[j].clone(), of_f[i].clone()])?,
+            )?;
+            if !crate::solvers::pde_common::is_zero(&expand(&minor)?, None)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the node is a rational number which is not an integer
+/// (`isinstance(e, Rational) and not isinstance(e, Integer)`).
+fn is_fraction(e: &Basic) -> bool {
+    e.is_rational_class() && !crate::core::expr::is_integer_class(e)
+}
+
+/// The solutions of `du = P dx + Q dy` when `P, Q` depend on `u` through a radicand
+/// `w = alpha u + beta(x, y)` (`alpha` a constant) only and `dw = f(w) (r dx + s dy)`
+/// with `r dx + s dy = dg` exact: then `int dw/f(w) = g(x, y) + b`, solved for `w`
+/// (through `w = t**d` when `w` occurs in its roots of index `d` only), and `u = (w -
+/// beta)/alpha` (candidates: the caller verifies them). For `p**2 + x q = u` and the
+/// first integral `p + q - x/2 = a`, `w = 4u - x**2 - 4a x` and `dw = (2 sqrt(w) - 4a)
+/// (dx - dy)`, up to the sign of the root (`_by_substitution`).
+fn by_substitution(big_p: &Basic, big_q: &Basic, e: &Equation, b: &Basic) -> PolyResult<Vec<Basic>> {
+    let (x, y, u) = (&e.x, &e.y, &e.u);
+    let is_power = |n: &Basic| n.is_pow();
+    let mut radicands: Vec<Basic> = Vec::new();
+    for side in [big_p, big_q] {
+        for atom in side.atoms(Some(&is_power)) {
+            let (base, exponent): (&Basic, &Basic) = (&atom.args()[0], &atom.args()[1]);
+            if base.has(u) && is_fraction(exponent) && !radicands.contains(base) {
+                radicands.push(base.clone());
+            }
+        }
+    }
+    let mut results: Vec<Basic> = Vec::new();
+    for phi in radicands {
+        let alpha: Basic = diff(&phi, u)?;
+        if !alpha.free_symbols().is_empty() || alpha == Basic::zero() {
+            continue;
+        }
+        let beta: Basic = expand(&sub(&phi, &mul(&[alpha.clone(), u.clone()])?)?)?;
+        if beta.has(u) {
+            continue;
+        }
+        let w: Basic = dummy("w");
+        let back: [(Basic, Basic); 1] = [(u.clone(), div(&sub(&w, &beta)?, &alpha)?)];
+        let rate = |v: &Basic, slope: &Basic| -> R {
+            let change: Basic = add(&[diff(&phi, v)?, mul(&[alpha.clone(), slope.clone()])?])?;
+            simplify(&replaced(&change, &back)?)
+        };
+        let (big_r, big_s): (Basic, Basic) = (rate(x, big_p)?, rate(y, big_q)?);
+        // f(w): R at a point where it is finite and depends on w
+        let infinite = |n: &Basic| matches!(n.head(), Head::Infinity | Head::ComplexInfinity | Head::NaN);
+        let mut f: Option<Basic> = None;
+        for (x0, y0) in [(0, 0), (1, 1), (2, 3), (3, 2)] {
+            let at: Basic = simplify(&replaced(&big_r, &[(x.clone(), int(x0)), (y.clone(), int(y0))])?)?;
+            if at.has(&w) && !at.preorder().iter().any(infinite) {
+                f = Some(at);
+                break;
+            }
+        }
+        let Some(f) = f else { continue };
+        let (r, s): (Basic, Basic) = (simplify(&div(&big_r, &f)?)?, simplify(&div(&big_s, &f)?)?);
+        if r.has(&w) || s.has(&w) || simplify(&sub(&diff(&r, y)?, &diff(&s, x)?)?)? != Basic::zero() {
+            continue;
+        }
+        let Some(first) = antiderivative(&r, x)? else {
+            continue;
+        };
+        let second: Option<Basic> = antiderivative(&simplify(&sub(&s, &diff(&first, y)?)?)?, y)?;
+        let inverse: Option<Basic> = antiderivative(&div(&Basic::one(), &f)?, &w)?;
+        let (Some(second), Some(h)) = (second, inverse) else {
+            continue;
+        };
+        let mut index: Int = Int::ONE;
+        for atom in h.atoms(Some(&is_power)) {
+            if atom.args()[0] == w {
+                if let Some(exponent) = atom.args()[1].as_rational() {
+                    let root: Int = denom(exponent);
+                    let common: Int = gcd(&index, &root);
+                    index = index * root / common;
+                }
+            }
+        }
+        let through_root: bool = index > Int::ONE;
+        let index: Basic = Basic::integer(index);
+        let t: Basic = crate::core::symbol::Dummy::new("t", &[(Predicate::positive, true)]).0;
+        let (left, variable): (Basic, &Basic) = if through_root {
+            (replaced(&h, &[(w.clone(), pow(&t, &index)?)])?, &t)
+        } else {
+            (h, &w)
+        };
+        let relation: Basic = add(&[
+            left,
+            crate::core::mul::neg(&add(&[first, second])?)?,
+            crate::core::mul::neg(b)?,
+        ])?;
+        for value in solutions(&relation, variable)? {
+            if value.has(variable) {
+                continue;
+            }
+            let w_value: Basic = if through_root { pow(&value, &index)? } else { value };
+            let found: Basic = expand(&div(&sub(&w_value, &beta)?, &alpha)?)?;
+            results.extend(with_plain_constant(found, e, b)?);
+        }
+    }
+    Ok(results)
+}
+
+/// `found`, preceded by the same solution with the argument `z = C(b) exp(alpha x +
+/// beta y)` of each Lambert function written `b exp(alpha x + beta y)` (the constant
+/// `C(b)` is arbitrary with `b`; `-sqrt(exp(b/a) exp(x/a) exp(-y/a))/(2 a e)` becomes `b
+/// exp((x - y)/(2 a))`) when that is a solution too (checked here)
+/// (`_with_plain_constant`).
+fn with_plain_constant(found: Basic, e: &Equation, b: &Basic) -> PolyResult<Vec<Basic>> {
+    use crate::functions::elementary::exponential::{exp, lambertw};
+    let (x, y) = (&e.x, &e.y);
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for atom in found.atoms(Some(&|n: &Basic| n.is_function(Function::LambertW))) {
+        let z: &Basic = &atom.args()[0];
+        if !z.has(b) || !has_any(z, &[x, y]) {
+            continue;
+        }
+        let rate = |v: &Basic| -> R { simplify(&div(&diff(z, v)?, z)?) };
+        let (along_x, along_y): (Basic, Basic) = (rate(x)?, rate(y)?);
+        if has_any(&along_x, &[x, y, b]) || has_any(&along_y, &[x, y, b]) {
+            return Ok(vec![found]);
+        }
+        let exponent: Basic = expand(&add(&[mul(&[along_x, x.clone()])?, mul(&[along_y, y.clone()])?])?)?;
+        rule.push((atom.clone(), lambertw(&mul(&[b.clone(), exp(&exponent)?])?, None)?));
+    }
+    if rule.is_empty() {
+        return Ok(vec![found]);
+    }
+    let plain: Basic = expand(&replaced(&found, &rule)?)?;
+    Ok(if satisfies(e, &plain)? {
+        vec![plain, found]
+    } else {
+        vec![found]
+    })
+}
+
+/// Complete integrals from a first integral `G` of Charpit's system with `q`
+/// (or `p`) eliminated by `F = 0`: `G = a` and `F = 0` solved for `p, q`, and
+/// `du = p dx + q dy` integrated (as a total differential, or by Mayer's method
+/// when `p, q` depend on `u`) (`_charpit_candidates`).
+fn charpit_candidates(e: &Equation, a: &Basic, b: &Basic) -> PolyResult<Vec<Basic>> {
+    let (f, x, y, u, p, q) = (&e.f, &e.x, &e.y, &e.u, &e.p, &e.q);
+    let (fp, fq, fu) = (diff(f, p)?, diff(f, q)?, diff(f, u)?);
+    let along = |slope: &Basic, v: &Basic| -> R {
+        crate::core::mul::neg(&add(&[diff(f, v)?, mul(&[slope.clone(), fu.clone()])?])?)
+    };
+    let field: [Basic; 5] = [
+        fp.clone(),
+        fq.clone(),
+        add(&[mul(&[p.clone(), fp])?, mul(&[q.clone(), fq])?])?,
+        along(p, x)?,
+        along(q, y)?,
+    ];
+    let coordinates: [&Basic; 5] = [x, y, u, p, q];
+    let mut candidates: Vec<Basic> = Vec::new();
+    for (eliminated, kept) in [(q, p), (p, q)] {
+        if !f.has(eliminated) {
+            continue;
+        }
+        for value in solutions(f, eliminated)? {
+            if value.has(eliminated) {
+                continue;
+            }
+            let rule: [(Basic, Basic); 1] = [(eliminated.clone(), value.clone())];
+            let mut reduced: Vec<Basic> = Vec::new();
+            let mut variables: Vec<Basic> = Vec::new();
+            for (component, coordinate) in field.iter().zip(coordinates) {
+                if coordinate != eliminated {
+                    reduced.push(replaced(component, &rule)?);
+                    variables.push(coordinate.clone());
+                }
+            }
+            let integrals: Option<Vec<Basic>> = crate::timeout::attempt_within(timeout(), || {
+                crate::solvers::pde_first_order::some_first_integrals(&reduced, &variables, None, 2)
+            })?;
+            for g in integrals.unwrap_or_default() {
+                if !g.has(kept) {
+                    continue;
+                }
+                for kept_value in solutions(&sub(&g, a)?, kept)? {
+                    if kept_value.has(kept) {
+                        continue;
+                    }
+                    let other_value: Basic = simplify(&replaced(&value, &[(kept.clone(), kept_value.clone())])?)?;
+                    let (p_value, q_value) = if kept == p {
+                        (kept_value, other_value)
+                    } else {
+                        (other_value, kept_value)
+                    };
+                    match integrate_exact(&p_value, &q_value, e, b)? {
+                        Some(exact) => candidates.push(exact),
+                        None => candidates.extend(mayer(&p_value, &q_value, e, b)?),
+                    }
+                }
+            }
+            if !candidates.is_empty() {
+                return Ok(candidates);
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+/// `e` written without `x` when its derivative in `x` is proved zero (its value
+/// at the first of `x = 1, 2, 3` where it is finite), `None` otherwise
+/// (`_free_of`).
+fn free_of(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    if !crate::solvers::pde_common::is_zero(&diff(e, x)?, None)? {
+        return Ok(None);
+    }
+    for point in 1..=3 {
+        let value: Basic = simplify(&replaced(e, &[(x.clone(), int(point))])?)?;
+        let infinite = |n: &Basic| matches!(n.head(), Head::ComplexInfinity | Head::NaN);
+        if !value.preorder().iter().any(infinite) {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
+/// The integration constants of `solution` which are no symbols of the
+/// equation.
+fn new_constants(solution: &Basic, e: &Equation) -> Vec<Basic> {
+    let of_equation = e.f.free_symbols();
+    let mut constants: Vec<Basic> = constants_in(solution);
+    constants.retain(|c| !of_equation.contains(c));
+    constants
+}
+
+/// The powers of products split without regard to the assumptions
+/// (`expand_power_base(e, force=True)`).
+fn split_powers(e: &Basic) -> R {
+    let hints = crate::core::function::Hints {
+        mul: false,
+        multinomial: false,
+        power_base: true,
+        power_exp: false,
+        log: false,
+        force: true,
+        ..crate::core::function::Hints::DEFAULT
+    };
+    crate::core::function::expand_with(e, true, hints)
+}
+
+/// The solutions of the completely integrable `du = P dx + Q dy` by Mayer's
+/// method: `du/dx = P` with `y` a parameter gives `u = phi(x, y, C)`, and `C(y)`
+/// solves `phi_y + phi_C C' = Q`, an ordinary differential equation in `y` when
+/// the integrability holds (candidates: the caller verifies them) (`_mayer`).
+fn mayer(big_p: &Basic, big_q: &Basic, e: &Equation, b: &Basic) -> PolyResult<Vec<Basic>> {
+    let (x, y, u) = (&e.x, &e.y, &e.u);
+    let dsolve = |equation: &Basic, f: &Basic| -> PolyResult<Vec<Basic>> {
+        let found: Option<Vec<Basic>> =
+            crate::timeout::attempt_within(timeout(), || crate::solvers::dsolve::dsolve(equation, f))?;
+        Ok(found.unwrap_or_default())
+    };
+    let big_u: Basic = undefined("U_").apply(vec![x.clone()])?;
+    let mut results: Vec<Basic> = Vec::new();
+    let first_equation: Basic = eq(&diff(&big_u, x)?, &replaced(big_p, &[(u.clone(), big_u.clone())])?);
+    for solution in dsolve(&first_equation, &big_u)? {
+        let (lhs, rhs) = (&solution.args()[0], &solution.args()[1]);
+        if *lhs != big_u || rhs.has(&big_u) {
+            continue;
+        }
+        let constants: Vec<Basic> = new_constants(rhs, e);
+        if constants.len() != 1 {
+            continue;
+        }
+        // (the constant renamed: the second solution has a C1 of its own)
+        let c: Basic = dummy("K");
+        let phi: Basic = replaced(rhs, &[(constants[0].clone(), c.clone())])?;
+        let derivative: Basic = diff(&phi, &c)?;
+        if derivative == Basic::zero() {
+            continue;
+        }
+        let change: Basic = sub(&replaced(big_q, &[(u.clone(), phi.clone())])?, &diff(&phi, y)?)?;
+        let mut rate: Basic = simplify(&crate::core::mul::div(&change, &derivative)?)?;
+        if rate.has(x) {
+            // (free of x though not so written, sqrt((C - a - x + x)/y)): its
+            // value at a point where it is defined (the candidate is verified)
+            match free_of(&rate, x)? {
+                Some(found) => rate = found,
+                None => continue,
+            }
+        }
+        let cy: Basic = undefined("C_").apply(vec![y.clone()])?;
+        // (the powers of products split as well, sqrt((C - a)/y) as
+        // sqrt(C - a)*sqrt(1/y): not an identity everywhere, a way to a separable
+        // equation; the candidate is verified)
+        let mut rates: Vec<Basic> = vec![rate.clone()];
+        let split: Basic = split_powers(&rate)?;
+        if split != rate {
+            rates.push(split);
+        }
+        for r in rates {
+            let ode: Basic = eq(&diff(&cy, y)?, &replaced(&r, &[(c.clone(), cy.clone())])?);
+            for c_solution in dsolve(&ode, &cy)? {
+                for value in values_of(&c_solution, &cy)? {
+                    let new: Vec<Basic> = new_constants(&value, e);
+                    if new.len() != 1 {
+                        continue;
+                    }
+                    let constant: Basic = replaced(&value, &[(new[0].clone(), b.clone())])?;
+                    results.push(replaced(&phi, &[(c.clone(), constant)])?);
+                }
+            }
+            if !results.is_empty() {
+                break;
+            }
+        }
+    }
+    Ok(results)
+}
+
+/// The values of the unknown `f` by an explicit or an implicit solution.
+fn values_of(solution: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
+    let (lhs, rhs) = (&solution.args()[0], &solution.args()[1]);
+    if lhs == f && !rhs.has(f) {
+        return Ok(vec![rhs.clone()]);
+    }
+    let z: Basic = dummy("Z");
+    let implicit: Basic = replaced(&sub(lhs, rhs)?, &[(f.clone(), z.clone())])?;
+    if implicit.has(f) {
+        return Ok(Vec::new());
+    }
+    let mut values: Vec<Basic> = solutions(&implicit, &z)?;
+    values.retain(|v| !v.has(&z));
+    Ok(values)
 }
 
 /// `u` with `du = p dx + q dy` (`_integrate_exact`).
@@ -319,6 +767,14 @@ fn solutions(expression: &Basic, variable: &Basic) -> PolyResult<Vec<Basic>> {
         crate::timeout::attempt_within(timeout(), || polynomial_solutions(expression, variable))?.flatten()
     {
         return Ok(native);
+    }
+    // (the variable once, under one to one functions: its only real root, at
+    // once; the native solve took a minute and a half on log(u)*sqrt(a**2 + 1) =
+    // x + a*y + b)
+    if let Some(single) = crate::solvers::pde_common::isolated_root(expression, variable, true)? {
+        if !single.has(variable) {
+            return Ok(vec![single]);
+        }
     }
     Ok(crate::timeout::attempt_within(timeout(), || {
         crate::solvers::solvers::solve_equation_cases(expression, variable, false)
@@ -422,6 +878,11 @@ fn separable(f: &Basic, e: &Equation) -> PolyResult<Option<(Basic, Basic)>> {
 
 /// A complete integral `Eq(f, phi(x, y, a, b))`; a constant whose name occurs
 /// in the equation gets another one (`complete_integral`).
+///
+/// A complete integral which needs Lambert's function is written with its principal
+/// branch, the constant factor of its argument taken as `b` (`p**2 + x*q = u`; the
+/// branch `-1` gives another complete integral, not returned: docs/conventions.md,
+/// "Complete integrals with Lambert's function").
 pub fn complete_integral(
     equation: &Basic,
     f: &Basic,
@@ -444,5 +905,11 @@ pub fn complete_integral(
     let first: Basic = free(a, &taken);
     taken.insert(name_of(&first).to_string());
     let second: Basic = free(b, &taken);
-    Ok(first_integral(&e, &first, &second)?.map(|solution| eq(f, &solution)))
+    let Some(solution) = first_integral(&e, &first, &second)? else {
+        return Ok(None);
+    };
+    // common factors taken out (Charpit's method gives (a**2 + 1)*(a*y + b + x)**2/(-2*a**2 - 2)**2 for
+    // p**2 + q**2 = u, which is (a*y + b + x)**2/(4*(a**2 + 1))); the value is the same
+    let factored: Basic = crate::core::exprtools::factor_terms(&solution, false, false, false, true)?;
+    Ok(Some(eq(f, &factored)))
 }

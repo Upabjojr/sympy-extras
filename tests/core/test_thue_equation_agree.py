@@ -48,8 +48,10 @@ def test_thue_too_large(rust: Any) -> None:
     rc = load("sympy_extras_rs.core")
     x, y = symbols('x y')
     F = x**3 - 2*y**3
-    assert outcome(lambda: rc.logic_call('thue', [F, Integer(10**5), x, y])) == \
-        outcome(lambda: thue(F, 10**5, x, y)) == 'SKIP'
+    # (10**5 is solved since the gaps round; this one has 3**6 ideals of its index)
+    m = 31*43*109*127*157*223
+    assert outcome(lambda: rc.logic_call('thue', [F, Integer(m), x, y])) == \
+        outcome(lambda: thue(F, m, x, y)) == 'SKIP'
 
 
 def _tuple(values: Any) -> Any:

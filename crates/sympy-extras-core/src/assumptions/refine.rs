@@ -1060,11 +1060,42 @@ fn is_relational(b: &Basic) -> bool {
     matches!(b.head(), Head::Relational(_))
 }
 
+fn is_infinite_number(e: &Basic) -> bool {
+    matches!(
+        e.head(),
+        Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN
+    )
+}
+
+/// Whether a side of the relation contains `oo`, `-oo`, `zoo` or `nan`: a
+/// coefficient `oo` of `oo*x` belongs to the term, which cannot move to the
+/// other side (SymPy's trackers of the terms which may be infinite look at the
+/// symbols only) (`_has_infinite_number`).
+fn has_infinite_number(r: &Basic) -> bool {
+    r.preorder().iter().any(is_infinite_number)
+}
+
+/// Whether `e` is never a finite number: an infinity or `nan`, a product with
+/// an infinite number (`oo*x` is `oo`, `-oo` or, at `x = 0`, `nan`), a sum with
+/// such a term (`oo + w` is infinite or `nan` for every `w`) (`_never_finite`).
+fn never_finite(e: &Basic) -> bool {
+    if e.is_mul() {
+        return e.args().iter().any(is_infinite_number);
+    }
+    if e.is_add() {
+        return e.args().iter().any(never_finite);
+    }
+    is_infinite_number(e)
+}
+
 // PORTED FROM SYMPY: sympy/core/relational.py:Relational._eval_simplify
 /// SymPy's `simplify` of a relation (`simplify_relational`): the sides
 /// simplified, decided when the difference is a comparable number, the
 /// canonical form solved for its only symbol or with coprime
-/// coefficients; kept when shorter than `ratio` times the relation.
+/// coefficients; kept when shorter than `ratio` times the relation. No term
+/// moves across a relation with `oo`, `-oo`, `zoo` or `nan` in a side
+/// (`Eq(oo*x, oo)` stays), and an equation between a side which is never
+/// finite and a finite one is decided (`Eq(oo*x, 1)` is false).
 pub fn simplify_relational(r0: &Basic, ratio: f64, inverse: bool, doit: bool) -> R {
     use crate::core::add::add;
     use crate::core::mul::mul;
@@ -1082,8 +1113,20 @@ pub fn simplify_relational(r0: &Basic, ratio: f64, inverse: bool, doit: bool) ->
     let lhs: Basic = crate::simplify::simplify::simplify(&r0.args()[0], &options)?;
     let rhs: Basic = crate::simplify::simplify::simplify(&r0.args()[1], &options)?;
     let mut r: Basic = built(r0, lhs, rhs)?;
-    if is_relational(&r) && rl::share_an_infinity(&r.args()[0], &r.args()[1]) {
-        // no term goes to the other side: r < r + 1 is not 0 < 1 at r = oo
+    if is_relational(&r) && (rl::share_an_infinity(&r.args()[0], &r.args()[1]) || has_infinite_number(&r)) {
+        // no term goes to the other side: r < r + 1 is not 0 < 1 at r = oo,
+        // and oo*x - oo is nan or -oo, never 0, where Eq(oo*x, oo) holds for
+        // every x > 0 (it was solved as Eq(x, nan): sympy/sympy#32180 SI4)
+        if let Head::Relational(op @ (RelOp::Eq | RelOp::Ne)) = r.head() {
+            let (l, s): (&Basic, &Basic) = (&r.args()[0], &r.args()[1]);
+            if (never_finite(l) && is(s, Predicate::finite) == Some(true))
+                || (never_finite(s) && is(l, Predicate::finite) == Some(true))
+            {
+                // a side which is never finite and one which is: Eq(oo*x, 1)
+                // is false for every x (SI5)
+                return Ok(crate::core::logic::boolean(*op == RelOp::Ne));
+            }
+        }
         r = rl::canonical(&r)?;
         return Ok(if (measure(&r)? as f64) < ratio * measure(r0)? as f64 {
             r

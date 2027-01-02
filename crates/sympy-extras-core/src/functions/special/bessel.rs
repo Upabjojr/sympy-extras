@@ -203,14 +203,35 @@ fn is_infinity(z: &Basic) -> bool {
     matches!(z.head(), Head::Infinity | Head::NegativeInfinity)
 }
 
-/// `z**nu*(-z)**(-nu)*f(nu, -z)`.
-fn minus_argument(f: Function, nu: &Basic, z: &Basic) -> PolyResult<Basic> {
+/// `f(nu, z)` (`besselj` or `besseli`) with the minus sign taken out of `z`:
+/// `(-1)**nu*f(nu, -z)` for an integer order, SymPy's `z**nu*(-z)**(-nu)*f(nu,
+/// -z)` for another order only where `z` is not zero; `None` where no sign is
+/// taken out.
+///
+/// SymPy writes the branch factor for every order, which is `0/0` where the
+/// argument vanishes: `besselj(1, 1 - x)` became `(1 - x)*besselj(1, x - 1)/(x
+/// - 1)`, `nan` at `x = 1` where the value is 0 (found while fixing
+/// sympy/sympy#32168, group A side finding) (`_negated`).
+fn negated(f: Function, nu: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
+    if !could_extract_minus_sign(z) {
+        return Ok(None);
+    }
+    if matches!(nu.head(), Head::NaN) {
+        return Ok(Some(Basic::nan()));
+    }
     let minus_z: Basic = neg(z)?;
-    mul(&[
-        pow(z, nu)?,
-        pow(&minus_z, &neg(nu)?)?,
-        bessel(f, &[nu.clone(), minus_z])?,
-    ])
+    if is_true(nu, Predicate::integer) {
+        return mul(&[pow(&Basic::negative_one(), nu)?, bessel(f, &[nu.clone(), minus_z])?]).map(Some);
+    }
+    if is(z, Predicate::zero) == Some(false) {
+        return mul(&[
+            pow(z, nu)?,
+            pow(&minus_z, &neg(nu)?)?,
+            bessel(f, &[nu.clone(), minus_z])?,
+        ])
+        .map(Some);
+    }
+    Ok(None)
 }
 
 fn besselj_eval(nu: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
@@ -222,8 +243,8 @@ fn besselj_eval(nu: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
     if is_infinity(z) {
         return Ok(Some(Basic::zero()));
     }
-    if could_extract_minus_sign(z) {
-        return Ok(Some(minus_argument(Function::BesselJ, nu, z)?));
+    if let Some(v) = negated(Function::BesselJ, nu, z)? {
+        return Ok(Some(v));
     }
     if is_true(nu, Predicate::integer) {
         if could_extract_minus_sign(nu) {
@@ -293,8 +314,8 @@ fn besseli_eval(nu: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
     if matches!(z.head(), Head::NegativeInfinity) {
         return Ok(Some(mul(&[pow(&Basic::negative_one(), nu)?, Basic::oo()])?));
     }
-    if could_extract_minus_sign(z) {
-        return Ok(Some(minus_argument(Function::BesselI, nu, z)?));
+    if let Some(v) = negated(Function::BesselI, nu, z)? {
+        return Ok(Some(v));
     }
     if is_true(nu, Predicate::integer) {
         if could_extract_minus_sign(nu) {
@@ -674,13 +695,24 @@ pub fn bessel_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
                 // at more than twice the precision, which the cancellation
                 // of the difference of order 1/h leaves exact to about
                 // 2**-(prec + 20) (the functions are analytic in the order)
+                let limit = |reached: usize| -> Option<Complex> {
+                    let wide: usize = 2 * reached + 120;
+                    let h: Real = real_int(&Int::ONE, wide) / real_int(&(Int::ONE << (reached + 20)), wide);
+                    let (re, im) = parts(&nu);
+                    let shifted: Complex =
+                        complex(re.with_precision(wide).value() + h, im.with_precision(wide).value());
+                    bessel_value(f, &[shifted, raise_to(&z, wide)], wide)
+                };
+                let mut found: Complex = limit(prec)?;
+                if f == Function::BesselY {
+                    // (the error of the limit is absolute: next to a zero, as bessely(0, 0.893576966279167), it takes
+                    // the digits of the value; found while fixing sympy/sympy#32168)
+                    let small: f64 = -crate::functions::special::hyper::log2_size(&found);
+                    if small.is_finite() && small > 8.0 {
+                        found = limit(prec + small as usize + 8)?;
+                    }
+                }
                 let wide: usize = 2 * prec + 120;
-                let h: Real = real_int(&Int::ONE, wide) / real_int(&(Int::ONE << (prec + 20)), wide);
-                let (re, im) = parts(&nu);
-                let shifted: Complex = complex(re.with_precision(wide).value() + h, im.with_precision(wide).value());
-                let (zr, zi) = parts(&z);
-                let z_wide: Complex = complex(zr.with_precision(wide).value(), zi.with_precision(wide).value());
-                let found: Complex = bessel_value(f, &[shifted, z_wide], wide)?;
                 let real: bool =
                     is_real(&z) && parts(&z).0 > Real::ZERO && matches!(f, Function::BesselK | Function::BesselY);
                 let (fr, fi) = parts(&found);
@@ -746,8 +778,23 @@ pub fn bessel_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
             Some(match f {
                 Function::SphericalJ => finish(&(&root * &j()?), prec, real),
                 Function::SphericalY => finish(&(&root * &y()?), prec, real),
-                Function::SphericalHankel1 => finish(&(&root * &(&j()? + &(&i * &y()?))), prec, false),
-                _ => finish(&(&root * &(&j()? - &(&i * &y()?))), prec, false),
+                _ => {
+                    // (off the real axis the two terms grow like exp(|im(z)|) and the sum, hn1(0, 20*I) =
+                    // -exp(-20)/20, cancels: it was 0.0 at 1 + 30*I, wrong from the 6th digit at 20*I. The bits lost
+                    // are recorded for evalf to raise the working precision: sympy/sympy#32168 EC4)
+                    let second: Complex = &i * &y()?;
+                    let pair: [Complex; 2] = [
+                        j()?,
+                        if f == Function::SphericalHankel1 {
+                            second
+                        } else {
+                            -second
+                        },
+                    ];
+                    let total: Complex = &pair[0] + &pair[1];
+                    crate::core::evalf::record_cancellation(&pair, &total, prec);
+                    finish(&(&root * &total), prec, false)
+                }
             })
         }
         _ => None, // _besseli, _besselk: no value, as in SymPy
@@ -934,7 +981,7 @@ pub fn jn_zeros(n: i64, k: i64, dps: i64) -> PolyResult<Vec<Basic>> {
 
 /// `p*jn(n, z) + q*yn(n, z)` by sines and cosines (DLMF 10.49, the
 /// recurrence 10.51.1) (`_spherical_by_waves`).
-fn spherical_by_waves(n: i64, z: &Basic, p: &Basic, q: &Basic) -> PolyResult<Basic> {
+pub(crate) fn spherical_by_waves(n: i64, z: &Basic, p: &Basic, q: &Basic) -> PolyResult<Basic> {
     use crate::core::mul::div;
     use crate::functions::elementary::trigonometric::{cos, sin};
     let combined = |j: Basic, y: Basic| add(&[mul(&[p.clone(), j])?, mul(&[q.clone(), y])?]);

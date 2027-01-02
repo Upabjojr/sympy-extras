@@ -18,9 +18,37 @@
 //! at its singular points only). A matrix with `I` is decomposed with the
 //! Hermitian matrix `M^* M` over the rational functions of the symbols and
 //! `I`; expressions in the entries which are real at all the real values
-//! of the symbols (`exp(x)`, `sin(x)`, `sqrt(2)`) are new real symbols.
+//! of the symbols (`exp(x)`, `sin(x)`, `sqrt(2)`) are new real symbols. An
+//! exponential `exp(u + I*v)` is written `exp(u)*(cos(v) + I*sin(v))`, and a
+//! matrix with denominators which have symbols is decomposed as `N = d*M`, `d`
+//! the least common multiple of the denominators: `M = (sign(d)*U) * (S/|d|) *
+//! V^*` wherever `M` is defined (the sign written `d/sqrt(d**2)` unless it is
+//! known). `NotImplemented` is raised when an expression in the entries is not
+//! known to be real (`sqrt(x)`, `log(x)`).
+//!
+//! A matrix of algebraic numbers (radicals, nested ones too, roots of
+//! polynomials with rational coefficients) and `I` is decomposed over one real
+//! number field ([`number_field_matrix`]): the field of a primitive element of
+//! the real numbers and of the real and imaginary parts of the others, which
+//! must be written in real radicals (`(-2)**(1/3)`, `sqrt(1 + I)`; a root of a
+//! polynomial which is not real is refused, since its parts generate a field
+//! of twice the degree in which the numbers are long), of a degree at most 16,
+//! within the time limit of the settings. The numbers of the decomposition are
+//! written as combinations of products of the numbers of the matrix.
+//!
+//! A matrix of numbers some of which are not algebraic (`pi`, `E`, `log(2)`,
+//! `cos(1)`) is decomposed with each of these numbers as a new real symbol, as
+//! above; the cases are decided at the numbers (a difference which is not zero
+//! by its certified sign, interval arithmetic; a zero by the minimal polynomial
+//! of an algebraic number), the singular values are put in decreasing order by
+//! certified comparisons and those which are zero dropped: `NotImplemented`
+//! when one of these is not decided, or when the decomposition is not found
+//! within the time limit of the settings (several such numbers in a large
+//! matrix are as many symbols).
 
-use crate::core::basic::Basic;
+use std::collections::HashMap;
+
+use crate::core::basic::{Basic, Head};
 use crate::error::{PolyError, PolyResult};
 use crate::matrices::dense::ExprMatrix;
 use crate::matrices::eigen::{
@@ -28,6 +56,7 @@ use crate::matrices::eigen::{
     Field, RationalEntries,
 };
 use crate::matrices::svd_locus::LocusField;
+use crate::matrices::svd_numberfield::{number_field_matrix, real_field_svd};
 use crate::numbers::{Int, Rat};
 use crate::polys::domains::domain::Domain;
 
@@ -98,6 +127,15 @@ fn factor_roots(factor: &Basic, unknown: &Basic, numerical: bool) -> PolyResult<
 
 /// `_singular_values`.
 fn singular_values_of(m: &ExprMatrix, numerical: bool) -> PolyResult<Vec<Basic>> {
+    if m.entries.iter().any(|e| !e.free_symbols().is_empty()) {
+        if let Some(kernel) = not_real(m)? {
+            // the conjugate of a symbol is itself: sqrt(y + 1) for [[sqrt(y), 1]] was wrong at y < -1
+            return Err(not_done(format!(
+                "the singular values of a matrix with symbols (taken to be real) whose entries have {}, which is not known to be real",
+                kernel
+            )));
+        }
+    }
     let mut values: Vec<Basic> = Vec::new();
     // the smaller Gram matrix: min(rows, columns) singular values (A^* A
     // and A A^* have the same nonzero eigenvalues)
@@ -244,9 +282,12 @@ fn singular_vectors<F: Field>(field: &F, g: &ExprMatrix, numerical: bool) -> Pol
     Ok(pairs)
 }
 
-/// `M = U*S*V^T` for a rational matrix, a matrix of polynomials in one
-/// real algebraic number, or a matrix with symbols taken to be real
-/// (`svd`).
+/// `M = U*S*V^*` for a matrix of rational numbers, of algebraic numbers and
+/// `I`, of numbers which are not algebraic (`pi`, `log(2)`: new real symbols,
+/// the cases decided at the numbers), or a matrix with symbols taken to be
+/// real, whose entries are rational functions of the symbols and of
+/// expressions which are real at all their real values, or exponentials
+/// `exp(I*x)` (`svd`).
 pub fn svd(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix, ExprMatrix)> {
     use crate::matrices::linalg::{approximate_matrix, exact_matrix, float_precision};
     if let Some(digits) = float_precision(&[m]) {
@@ -343,100 +384,209 @@ fn is_refusal(error: &PolyError) -> bool {
     matches!(error, PolyError::NotImplemented(message) if !message.starts_with("not ported"))
 }
 
-/// The compact decomposition of a matrix of numbers which are polynomials
-/// with rational coefficients in one real algebraic number: the square
-/// root of a positive rational number or a real root of a polynomial
-/// (`CRootOf`, `IndexedRoot`), see `svd_numberfield` (`_real_field_svd`).
+/// The compact decomposition of a matrix of algebraic numbers: built from
+/// rational numbers and `I` by sums, products, integer powers, principal
+/// radicals (nested ones too) and roots of polynomials (`CRootOf`,
+/// `IndexedRoot`). They are written over one real number field and `I`
+/// ([`number_field_matrix`]: the field of the real numbers and of the real and
+/// imaginary parts of the others, with a primitive element) and the matrix is
+/// decomposed there ([`real_field_svd`]), its numbers written as combinations
+/// of products of the numbers which generate the field. Numbers which are not
+/// algebraic: [`transcendental_svd`]. Within the time limit of the settings
+/// (`_real_field_svd`).
 fn real_field_svd_of(m: &ExprMatrix) -> PolyResult<Triple> {
-    use crate::core::basic::Head;
-    use crate::matrices::svd_numberfield::{real_embeddings, real_field_svd, Embedding, RealField};
     let refusal = || {
-        PolyError::NotImplemented(
-            "the singular value decomposition of a matrix whose entries are not rational numbers, rational numbers and I, polynomials in one real algebraic number (a square root of a rational number, a real CRootOf or IndexedRoot), or expressions with symbols"
+        not_done(
+            "the singular value decomposition of a matrix whose entries are not rational numbers, rational numbers and I, algebraic numbers (radicals, CRootOf, IndexedRoot), or expressions with symbols"
                 .to_string(),
         )
     };
-    let half: Basic = Basic::half();
-    let mut kernels: Vec<Basic> = Vec::new();
-    for e in &m.entries {
-        for node in e.preorder() {
-            if kernels.contains(&node) {
-                continue;
-            }
-            let root: bool = matches!(node.head(), Head::ComplexRootOf(_) | Head::IndexedRoot);
-            if root || (node.is_pow() && node.args()[1] == half && node.args()[0].is_rational_class()) {
-                kernels.push(node);
-            }
-        }
-    }
-    if kernels.len() != 1 || crate::core::expr::is(&kernels[0], crate::core::assumptions::Predicate::real) != Some(true)
-    {
-        return Err(refusal());
-    }
-    let kernel: Basic = kernels[0].clone();
-    let a: Basic = crate::core::symbol::Dummy::new("a", &[]).0;
-    let index: usize;
-    let field: RealField;
-    match kernel.head() {
-        Head::ComplexRootOf(data) => {
-            let Some((polynomial, k)) = crate::polys::complexrootof::polynomial_root(&kernel)? else {
-                return Err(refusal());
-            };
-            index = k;
-            field = real_embeddings(
-                &crate::core::subs::subs(&polynomial.as_expr()?, &data.variable, &a)?,
-                &a,
-            )?;
-        }
-        Head::IndexedRoot => {
-            // the minimal polynomial and the index among its real roots
-            let Some((polynomial, k)) = crate::polys::cad::indexedroot::polynomial_root(&kernel)? else {
-                return Err(refusal());
-            };
-            index = k;
-            field = real_embeddings(
-                &crate::core::subs::subs(&polynomial.as_expr()?, &polynomial.gens[0], &a)?,
-                &a,
-            )?;
-        }
-        _ => {
-            // irreducible: the core takes the squares out of the square root of a rational number
-            index = 1;
-            field = real_embeddings(&s2(&crate::core::power::pow(&a, &int(2))?, &kernel.args()[0])?, &a)?;
-            if field.embeddings.len() != 2 || field.embeddings.iter().any(|e| e.value.is_rational_class()) {
-                return Err(refusal());
-            }
-        }
-    }
-    if index >= field.embeddings.len() {
-        return Err(refusal());
-    }
-    let embedding: &Embedding = &field.embeddings[index];
-    #[allow(clippy::mutable_key_type)]
-    let mut rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
-    rule.insert(kernel.clone(), a.clone());
-    let mut entries: Vec<Basic> = Vec::new();
-    for e in &m.entries {
-        let replaced: Basic = e.xreplace(&rule);
-        if crate::core::logic::is_boolean(&replaced) {
-            return Err(refusal());
-        }
-        entries.push(replaced);
-    }
-    let one: RealField = RealField {
-        generator: a,
-        polynomial: field.polynomial.clone(),
-        embeddings: vec![Embedding {
-            low: embedding.low.clone(),
-            high: embedding.high.clone(),
-            value: kernel,
-        }],
+    let found = match number_field_matrix(m) {
+        Err(error) if is_refusal(&error) => return Err(refusal()),
+        other => other?,
     };
-    match real_field_svd(&ExprMatrix::new(m.rows, m.cols, entries)?, &one, None) {
-        Ok(mut found) => Ok(found.remove(0)),
-        Err(error) if is_refusal(&error) => Err(refusal()),
-        Err(error) => Err(error),
+    let timeout: Option<f64> = crate::settings::settings().timeout;
+    // within the time limit of the settings: the factorisations over a field of a high degree take long, and so do
+    // the cases of a matrix of several numbers which are not algebraic
+    let decomposition: Option<Triple> = crate::timeout::within_time_limit(timeout, || match &found {
+        // numbers which are not algebraic (pi, E)
+        None => transcendental_svd(m),
+        Some((matrix, field)) => match real_field_svd(matrix, field, None) {
+            Ok(mut triples) => Ok(triples.remove(0)),
+            Err(error) if is_refusal(&error) => Err(refusal()),
+            Err(error) => Err(error),
+        },
+    })?;
+    decomposition.ok_or_else(|| {
+        not_done(format!(
+            "the singular value decomposition of {} was not found within the time limit of the settings ({} seconds)",
+            m.repr(),
+            match timeout {
+                Some(t) => format!("{:?}", t),
+                None => "None".to_string(),
+            }
+        ))
+    })
+}
+
+/// The sign of a real number, proved: 0 for a number which is zero once
+/// expanded or proved zero (an algebraic number by its minimal polynomial),
+/// the certified sign of its value otherwise
+/// ([`crate::assumptions::analysis::certified_sign`], interval arithmetic);
+/// `None` when neither decides (`_number_sign`).
+fn number_sign(e: &Basic) -> PolyResult<Option<i32>> {
+    let expanded: Basic = expand(e)?;
+    if expanded == int(0) || crate::numeric::proved_zero(&expanded) {
+        return Ok(Some(0));
     }
+    crate::assumptions::analysis::certified_sign(&expanded)
+}
+
+/// Whether a condition between numbers holds (equations and inequations, with
+/// `And` and `Or`), decided by [`number_sign`]; `None` when it is not decided
+/// (`_holds`).
+fn holds_condition(condition: &Basic) -> PolyResult<Option<bool>> {
+    use crate::core::basic::RelOp;
+    match condition.head() {
+        Head::BooleanTrue => Ok(Some(true)),
+        Head::BooleanFalse => Ok(Some(false)),
+        Head::Relational(op @ (RelOp::Eq | RelOp::Ne)) => {
+            let (lhs, rhs) = (&condition.args()[0], &condition.args()[1]);
+            if !crate::core::expr::is_expr(lhs) || !crate::core::expr::is_expr(rhs) {
+                return Ok(None);
+            }
+            Ok(number_sign(&s2(lhs, rhs)?)?.map(|sign| (sign == 0) == matches!(op, RelOp::Eq)))
+        }
+        Head::And | Head::Or => {
+            let values: Vec<Option<bool>> = condition
+                .args()
+                .iter()
+                .map(holds_condition)
+                .collect::<PolyResult<_>>()?;
+            // the value which decides: a false one of a conjunction, a true one of a disjunction
+            let deciding: bool = matches!(condition.head(), Head::Or);
+            Ok(if values.contains(&Some(deciding)) {
+                Some(deciding)
+            } else if values.contains(&None) {
+                None
+            } else {
+                Some(!deciding)
+            })
+        }
+        _ => Ok(None),
+    }
+}
+
+/// A number without its cases: the first one whose condition holds
+/// ([`holds_condition`]); `None` when one is not decided (`_resolved`).
+#[allow(clippy::mutable_key_type)]
+fn resolved(e: &Basic) -> PolyResult<Option<Basic>> {
+    let mut e: Basic = e.clone();
+    loop {
+        let Some(cases) = e
+            .preorder()
+            .into_iter()
+            .find(|node| matches!(node.head(), Head::Piecewise))
+        else {
+            return Ok(Some(e));
+        };
+        let mut chosen: Option<Basic> = None;
+        for pair in cases.args() {
+            if !matches!(pair.head(), Head::ExprCondPair) {
+                return Ok(None);
+            }
+            match holds_condition(&pair.args()[1])? {
+                None => return Ok(None),
+                Some(true) => {
+                    chosen = Some(pair.args()[0].clone());
+                    break;
+                }
+                Some(false) => {}
+            }
+        }
+        let Some(chosen) = chosen else {
+            return Ok(None);
+        };
+        let rule: HashMap<Basic, Basic> = HashMap::from([(cases, chosen)]);
+        e = e.xreplace(&rule);
+        if crate::core::logic::is_boolean(&e) {
+            return Ok(None);
+        }
+    }
+}
+
+/// The compact decomposition of a matrix of numbers which are not all
+/// algebraic (`pi`, `E`, `cos(1)`, `log(2)`): each of them is a new real
+/// symbol ([`kernel_svd`]), the decomposition of that matrix holds at all the
+/// real values of its symbols, and so at those which the numbers are. Its
+/// cases are then decided at the numbers ([`holds_condition`]: a difference
+/// which is not zero by a certified sign, a zero by the minimal polynomial of
+/// an algebraic number), the singular values are put in decreasing order (their
+/// differences decided the same way) and those which are zero dropped.
+/// `NotImplemented` when one of these is not decided (`_transcendental_svd`).
+fn transcendental_svd(m: &ExprMatrix) -> PolyResult<Triple> {
+    let refusal = || {
+        not_done(format!(
+            "the singular value decomposition of {}: the cases of the decomposition with the numbers as symbols are not decided at the numbers",
+            m.repr()
+        ))
+    };
+    let split: ExprMatrix = split_exponentials(m)?;
+    if split != *m {
+        return svd_of(&split, false);
+    }
+    if let Some(cleared) = without_denominators(m, true)? {
+        return Ok(cleared);
+    }
+    let (u, s, v) = kernel_svd(m, crate::matrices::linalg::rank(m)?)?;
+    let mut matrices: Vec<ExprMatrix> = Vec::new();
+    for x in [&u, &s, &v] {
+        let mut entries: Vec<Basic> = Vec::new();
+        for e in &x.entries {
+            entries.push(resolved(e)?.ok_or_else(refusal)?);
+        }
+        matrices.push(ExprMatrix::new(x.rows, x.cols, entries)?);
+    }
+    let (u, s, v) = (&matrices[0], &matrices[1], &matrices[2]);
+    let values: Vec<Basic> = (0..s.rows).map(|i| s.at(i, i).clone()).collect();
+    let mut signs: Vec<i32> = Vec::new();
+    for value in &values {
+        match number_sign(value)? {
+            Some(sign) if sign >= 0 => signs.push(sign),
+            _ => return Err(refusal()),
+        }
+    }
+    // the rank with the numbers as symbols may be larger than that at the numbers: the zeros are dropped; the others
+    // in decreasing order (a stable insertion, whose comparisons may be refused)
+    let mut kept: Vec<usize> = Vec::new();
+    for k in (0..values.len()).filter(|k| signs[*k] != 0) {
+        let mut position: usize = kept.len();
+        while position > 0 {
+            let difference: i32 = number_sign(&s2(&values[k], &values[kept[position - 1]])?)?.ok_or_else(refusal)?;
+            if difference <= 0 {
+                break;
+            }
+            position -= 1;
+        }
+        kept.insert(position, k);
+    }
+    let size: usize = kept.len();
+    let chosen_columns = |x: &ExprMatrix| -> PolyResult<ExprMatrix> {
+        let mut entries: Vec<Basic> = Vec::new();
+        for i in 0..x.rows {
+            entries.extend(kept.iter().map(|k| x.at(i, *k).clone()));
+        }
+        ExprMatrix::new(x.rows, size, entries)
+    };
+    let mut diagonal: Vec<Basic> = Vec::new();
+    for i in &kept {
+        diagonal.extend(kept.iter().map(|j| if i == j { values[*j].clone() } else { int(0) }));
+    }
+    Ok((
+        chosen_columns(u)?,
+        ExprMatrix::new(size, size, diagonal)?,
+        chosen_columns(v)?,
+    ))
 }
 
 // -- matrices with symbols
@@ -585,6 +735,20 @@ fn symbolic_svd(m: &ExprMatrix) -> PolyResult<Triple> {
         let (v, s, u) = symbolic_svd(&crate::matrices::linalg::conjugate_transpose(m)?)?;
         return Ok((u, s, v));
     }
+    let split: ExprMatrix = split_exponentials(m)?;
+    if split != *m {
+        return symbolic_svd(&split);
+    }
+    if let Some(unknown) = not_real(m)? {
+        // the formulas below take the conjugate of a symbol to be itself: 1/sqrt(x) at x < 0 was wrong
+        return Err(not_done(format!(
+            "{} with rational coefficients and I of the symbols (taken to be real) and of expressions which are real at all their real values: {} is not known to be real",
+            NOT_RATIONAL, unknown
+        )));
+    }
+    if let Some(cleared) = without_denominators(m, false)? {
+        return Ok(cleared);
+    }
     let generic: usize = crate::matrices::linalg::rank(m)?;
     if generic == 1 {
         return rank_one_svd(m);
@@ -602,6 +766,185 @@ fn symbolic_svd(m: &ExprMatrix) -> PolyResult<Triple> {
         };
     }
     kernel_svd(m, generic)
+}
+
+/// The matrix with each `exp(u + I*v)` written `exp(u)*(cos(v) + I*sin(v))`
+/// (`u` and `v` without `I`): for real symbols `cos(v)` and `sin(v)` are real,
+/// and the entries are polynomials in real expressions and `I`
+/// ([`kernel_svd`]) (`_split_exponentials`).
+#[allow(clippy::mutable_key_type)]
+fn split_exponentials(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
+    use crate::functions::elementary::exponential::exp;
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let unit: Basic = imaginary_unit();
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for e in &m.entries {
+        for node in e.preorder() {
+            if !node.is_function(crate::core::basic::Function::Exp)
+                || rule.contains_key(&node)
+                || !node.args()[0].has(&unit)
+            {
+                continue;
+            }
+            let (imaginary, real): (Vec<Basic>, Vec<Basic>) = crate::core::expr::terms_of(&expand(&node.args()[0])?)
+                .into_iter()
+                .partition(|term| term.has(&unit));
+            let v: Basic = expand(&m2(
+                &crate::core::mul::neg(&unit)?,
+                &crate::core::add::add(&imaginary)?,
+            )?)?;
+            if v.has(&unit) {
+                continue;
+            }
+            let circle: Basic = a2(&cos(&v)?, &m2(&unit, &sin(&v)?)?)?;
+            let value: Basic = m2(&exp(&crate::core::add::add(&real)?)?, &circle)?;
+            rule.insert(node, value);
+        }
+    }
+    if rule.is_empty() {
+        return Ok(m.clone());
+    }
+    let mut entries: Vec<Basic> = Vec::new();
+    for e in &m.entries {
+        let replaced: Basic = e.xreplace(&rule);
+        if crate::core::logic::is_boolean(&replaced) {
+            return Ok(m.clone());
+        }
+        entries.push(expand(&replaced)?);
+    }
+    ExprMatrix::new(m.rows, m.cols, entries)
+}
+
+/// The numerator and the denominator of an entry in normal form, written over
+/// one denominator.
+fn fraction_parts(e: &Basic) -> PolyResult<(Basic, Basic)> {
+    crate::core::expr::as_numer_denom(&together(&normal(e)?)?)
+}
+
+fn together(e: &Basic) -> R {
+    crate::polys::rationaltools::together(e, false, true)
+}
+
+/// An expression in the entries (a kernel of their numerators or
+/// denominators, [`kernels`]) which is not known to be real at all the real
+/// values of the symbols (`sqrt(x)`, `log(x)`), or `None` (`_not_real`).
+#[allow(clippy::mutable_key_type)]
+fn not_real(m: &ExprMatrix) -> PolyResult<Option<Basic>> {
+    let mut real: HashMap<Basic, Basic> = HashMap::new();
+    for e in &m.entries {
+        real.extend(real_dummies(e));
+    }
+    for e in &m.entries {
+        let (numerator, denominator) = fraction_parts(e)?;
+        for part in [numerator, denominator] {
+            let mut found: Vec<Basic> = Vec::new();
+            kernels(&expand(&part)?, &mut found);
+            for kernel in found {
+                let seen: Basic = kernel.xreplace(&real);
+                if crate::core::logic::is_boolean(&seen)
+                    || holds(&seen, crate::core::assumptions::Predicate::real) != Some(true)
+                {
+                    return Ok(Some(kernel));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `e` is a polynomial in symbols with rational coefficients
+/// (`_rational_polynomial`).
+fn rational_polynomial(e: &Basic) -> bool {
+    if e.is_rational_class() || e.is_symbol() {
+        return true;
+    }
+    if e.is_add() || e.is_mul() {
+        return e.args().iter().all(rational_polynomial);
+    }
+    e.is_pow()
+        && e.args()[1].is_integer_value()
+        && e.args()[1].as_rational().is_some_and(|r| *r > Rat::ZERO)
+        && rational_polynomial(&e.args()[0])
+}
+
+/// The decomposition of a matrix with denominators which have symbols, from
+/// that of `N = d*M` with `d` the least common multiple of the denominators of
+/// its entries: `M = (sign(d)*U) * (S/|d|) * V^*` wherever `M` is defined (`d`
+/// is real, and the sign is written `d/sqrt(d**2)` unless it is known for all
+/// the values of the symbols). `None` when the denominators are numbers. With
+/// `numbers`, for a matrix of numbers ([`transcendental_svd`]): the
+/// denominators which are not rational numbers are cleared, `None` when there
+/// are none or the sign of `d` is not certified (`_without_denominators`).
+fn without_denominators(m: &ExprMatrix, numbers: bool) -> PolyResult<Option<Triple>> {
+    let cleared = |denominator: &Basic| -> bool {
+        if numbers {
+            !denominator.is_rational_class()
+        } else {
+            !denominator.free_symbols().is_empty()
+        }
+    };
+    let parts: Vec<(Basic, Basic)> = m.entries.iter().map(fraction_parts).collect::<PolyResult<_>>()?;
+    let mut denominators = parts.iter().map(|(_, denominator)| denominator).filter(|d| cleared(d));
+    let Some(first) = denominators.next() else {
+        return Ok(None);
+    };
+    let mut d: Basic = first.clone();
+    for other in denominators {
+        d = crate::polys::polytools::lcm_expr(&d, other, &[])?;
+    }
+    // d must be real: a polynomial with rational coefficients in the symbols (taken to be real), or a number of
+    // certified sign (below); not 1/(a + I), 1/sqrt(x)
+    if d.has(&imaginary_unit()) || (!numbers && !rational_polynomial(&d)) {
+        return Ok(None);
+    }
+    let mut entries: Vec<Basic> = Vec::new();
+    for (numerator, denominator) in &parts {
+        let entry: Basic = together(&normal(&d2(&m2(numerator, &d)?, denominator)?)?)?;
+        if cleared(&crate::core::expr::as_numer_denom(&entry)?.1) {
+            return Ok(None);
+        }
+        entries.push(expand(&entry)?);
+    }
+    let n: ExprMatrix = ExprMatrix::new(m.rows, m.cols, entries)?;
+    let minus_d: Basic = crate::core::mul::neg(&d)?;
+    let (u, s, v): Triple;
+    let size: Basic;
+    let sign: Basic;
+    if numbers {
+        let positive: bool = match number_sign(&d)? {
+            None | Some(0) => return Ok(None),
+            Some(found) => found > 0,
+        };
+        (u, s, v) = transcendental_svd(&n)?;
+        size = if positive { d } else { minus_d };
+        sign = int(if positive { 1 } else { -1 });
+    } else {
+        (u, s, v) = symbolic_svd(&n)?;
+        if decided(&crate::core::relational::gt(&d, &int(0))?)? {
+            size = d;
+            sign = int(1);
+        } else if decided(&crate::core::relational::gt(&minus_d, &int(0))?)? {
+            size = minus_d;
+            sign = int(-1);
+        } else {
+            size = sqrt(&expand(&crate::core::power::pow(&d, &int(2))?)?)?;
+            sign = d2(&d, &size)?;
+        }
+    }
+    let scaled = |e: &Basic, factor: &Basic| -> R {
+        let product: Basic = m2(e, factor)?;
+        if e.preorder().iter().any(|node| matches!(node.head(), Head::Piecewise)) {
+            return Ok(product);
+        }
+        together(&normal(&product)?)
+    };
+    let u: ExprMatrix = if sign == int(1) {
+        u
+    } else {
+        u.applyfunc(&|e| scaled(e, &sign))?
+    };
+    let inverse: Basic = d2(&int(1), &size)?;
+    Ok(Some((u, s.applyfunc(&|e| scaled(e, &inverse))?, v)))
 }
 
 /// Collects the largest subexpressions of an expanded entry which are not
@@ -997,10 +1340,15 @@ fn matrix_symbols(m: &ExprMatrix) -> Vec<Basic> {
 const NOT_POLYNOMIAL: &str =
     "the singular value decomposition of a matrix with symbols by cases is written for entries which are polynomials";
 
+/// The beginning of the message of the other `_NotPolynomial`, for an
+/// expression which is not known to be real.
+const NOT_RATIONAL: &str =
+    "the singular value decomposition of a matrix with symbols is written for entries which are rational functions";
+
 /// Whether the error is the refusal of a matrix whose entries are not
 /// polynomials (`_NotPolynomial`).
 fn is_not_polynomial(error: &PolyError) -> bool {
-    matches!(error, PolyError::NotImplemented(message) if message.starts_with(NOT_POLYNOMIAL))
+    matches!(error, PolyError::NotImplemented(message) if message.starts_with(NOT_POLYNOMIAL) || message.starts_with(NOT_RATIONAL))
 }
 
 /// The matrix with expanded entries, which must be polynomials in symbols
@@ -3339,8 +3687,9 @@ mod tests {
     fn refusals_of_the_general_method() {
         for (entries, expected) in [
             (
-                ["1/a", "1", "0", "0", "1", "a", "1", "0", "1"],
-                "polynomials in the symbols",
+                // (1/a is decomposed by clearing the denominators since the noon round)
+                ["sqrt(a)", "1", "0", "0", "1", "a", "1", "0", "1"],
+                "not known to be real",
             ),
             (
                 ["b", "a - b", "b", "b**2", "b", "-a", "a**2", "a + b", "0"],

@@ -456,6 +456,11 @@ pub fn as_numer_denom(e: &Basic) -> PolyResult<(Basic, Basic)> {
         }
         Head::Pow => pow_numer_denom(e),
         Head::Function(super::basic::Function::Exp) => {
+            // (a noncommutative exponential is no denominator: exp(-a)*b was b/exp(a), recombined as b*exp(-a)
+            // by normal and radsimp, sympy/sympy#32180 ST2 and ST5)
+            if is_false(e, Predicate::commutative) {
+                return Ok((e.clone(), Basic::one()));
+            }
             let arg: &Basic = &e.args()[0];
             // (not the sign of a positive argument: for a negative symbol g, exp(g) was 1/exp(-g) and exp(-g)
             // was 1/exp(g) again, and abs_(exp(g)) never ended)
@@ -725,7 +730,7 @@ fn admissible_value(s: &Basic, i: i64, variant: usize) -> PolyResult<Option<Basi
 /// Whether `e` is shown not to be identically zero by its value at an
 /// admissible point: well above the noise and the same at two precisions
 /// (`_nonzero_at_a_point`).
-fn nonzero_at_a_point(e: &Basic) -> PolyResult<bool> {
+pub(crate) fn nonzero_at_a_point(e: &Basic) -> PolyResult<bool> {
     let mut symbols: Vec<Basic> = e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
     symbols.sort_by_key(crate::core::symbol::name_key);
     let variants: usize = if symbols.is_empty() { 1 } else { 3 };

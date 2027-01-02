@@ -9,7 +9,16 @@
 //! where the argument tends to 1 and of zeta at its pole, with their
 //! leading terms. Not ported, as in Python: the polar arguments of
 //! polylog.
+//!
+//! Not SymPy's: the Hurwitz zeta at the rationals of denominators 2, 3, 4, 6
+//! ([`zeta_at_rational`]), more special values of the polylogarithm
+//! ([`polylog_at_special_points`]), and no `zeta(s)` for `polylog(s, 1)` where
+//! the series diverges ([`polylog_at_one`]): `zoo` for `re(s) < 1` and `s = 1`,
+//! `nan` on the rest of the line `re(s) = 1` (docs/conventions.md, "Series at 1
+//! where they diverge" and "Closed forms of the zeta functions at special
+//! points").
 
+use super::hyper::log2_size;
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, is_number, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
@@ -25,6 +34,22 @@ use crate::numbers::{denom, numer, Int, Rat};
 
 use super::gamma_numeric::{bernoulli, gamma as gamma_value, hurwitz_zeta};
 use super::lerch_numeric::{lerchphi_value, polylog_value};
+
+/// The largest index of a Bernoulli number or polynomial computed exactly when
+/// a function is built (`bernoulli(n)`, `bernoulli(n, x)`, `zeta(n)` at an even
+/// `n`, `zeta(-n, a)`, `harmonic(x, -n)`): `zeta(10**6)` computed
+/// `bernoulli(10**6)` for minutes before it was evaluated numerically
+/// (sympy/sympy#32168 EC23); beyond it the function stays, with its numerical
+/// value.
+pub const EXACT_BERNOULLI_LIMIT: i64 = 10_000;
+
+/// The largest number of terms of a harmonic number (`harmonic(n, m)`,
+/// `zeta(s, n)`, `polygamma` at the integers and at the rationals) and of
+/// factors of `gamma` at a half-integer computed exactly when a function is
+/// built: `gamma(10**20 + 1/2)` and `digamma(1/2 - 10**30)` never returned
+/// (sympy/sympy#32168 EC23); beyond it the function stays, with its numerical
+/// value.
+pub const EXACT_TERMS_LIMIT: i64 = 10_000;
 
 fn node(f: Function, args: Vec<Basic>) -> Basic {
     Basic::new(Head::Function(f), args)
@@ -196,7 +221,13 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
     }
     let a: Basic = given.cloned().unwrap_or_else(Basic::one);
     let n: Option<i64> = as_int(s);
-    if let Some(n) = n.filter(|n| *n <= 0) {
+    let unevaluated = || node(Function::Zeta, args.to_vec());
+    if s.as_rational().is_some() && yes(s, Predicate::integer) && yes(s, Predicate::nonpositive) {
+        // (the exact values up to the index EXACT_BERNOULLI_LIMIT: beyond, the function stays, sympy/sympy#32168
+        // EC23)
+        let Some(n) = n.filter(|n| *n > -EXACT_BERNOULLI_LIMIT) else {
+            return Ok(unevaluated());
+        };
         if a == Basic::one() && n < 0 {
             // B_(1 - n)(1) is the number
             let index: u64 = u64::try_from(1 - n).map_err(|_| huge())?;
@@ -204,14 +235,13 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
         }
         return div(&bernoulli_polynomial(1 - n, &a)?, &sub(s, &Basic::one())?);
     }
-    let unevaluated = || node(Function::Zeta, args.to_vec());
     if a == Basic::one() {
         if n.is_none() && yes(s, Predicate::even) && yes(s, Predicate::negative) {
             // a trivial zero given by its properties (-4*j with a positive integer j): the expansions
             // took zeta(-4*j) for the leading term of zeta(-4*j, 1 + x)
             return Ok(Basic::zero());
         }
-        if let Some(n) = n.filter(|n| n % 2 == 0) {
+        if let Some(n) = n.filter(|n| n % 2 == 0 && *n <= EXACT_BERNOULLI_LIMIT) {
             let index: u64 = u64::try_from(n).map_err(|_| huge())?;
             let f: Int = crate::functions::combinatorial::exact::factorial(index)?;
             let coefficient: Rat = -bernoulli_number(index)? / Rat::from(Int::from(2) * f);
@@ -222,7 +252,7 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
     }
     let k: Option<i64> = as_int(&a);
     if let (Some(n), Some(k)) = (n, k) {
-        if k > 0 {
+        if 0 < k && k <= EXACT_TERMS_LIMIT {
             let (terms, order) = (
                 u64::try_from(k - 1).map_err(|_| huge())?,
                 u64::try_from(n).map_err(|_| huge())?,
@@ -239,7 +269,133 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
     {
         return Ok(Basic::nan());
     }
+    if let (Some(r), Some(order)) = (a.as_rational(), s.as_rational()) {
+        // (not SymPy's, which keeps them: zeta(3, 1/2) is 7*zeta(3), zeta(2, 1/4) is pi**2 + 8*Catalan)
+        return Ok(zeta_at_rational(s, order, r)?.unwrap_or_else(unevaluated));
+    }
     Ok(unevaluated())
+}
+
+/// The largest order of the closed forms by the derivatives of `cot`
+/// ([`reflection_difference`]: `zeta(n, 1/3)`, `polylog(n, I)`)
+/// (`_REFLECTION_LIMIT`).
+const REFLECTION_LIMIT: i64 = 200;
+
+/// `cot(pi*p/q)` at the fractions of the denominators 3, 4, 6 of `(0, 1)`: a
+/// rational factor and the radicand of its square root (`_COTANGENTS`).
+fn cotangent(p: i64, q: i64) -> Option<(Rat, i64)> {
+    use crate::numbers::rat;
+    match (p, q) {
+        (1, 3) => Some((rat(1, 3), 3)),
+        (2, 3) => Some((rat(-1, 3), 3)),
+        (1, 4) => Some((rat(1, 1), 1)),
+        (3, 4) => Some((rat(-1, 1), 1)),
+        (1, 6) => Some((rat(1, 1), 3)),
+        (5, 6) => Some((rat(-1, 1), 3)),
+        _ => None,
+    }
+}
+
+/// The coefficients, lowest degree first, of the polynomial `P_k` with
+/// `(d/da)**k cot(pi*a) = pi**k*P_k(cot(pi*a))`: `P_0 = c`, `P_(k + 1) = -(1 +
+/// c**2)*P_k'(c)` (`_cot_derivative`).
+fn cot_derivative(k: i64) -> Vec<Int> {
+    let mut poly: Vec<Int> = vec![Int::ZERO, Int::ONE];
+    for _ in 0..k {
+        let mut new: Vec<Int> = vec![Int::ZERO; poly.len() + 1];
+        for (i, c) in poly.iter().enumerate().skip(1) {
+            let derived: Int = c * Int::from(i);
+            new[i - 1] -= &derived;
+            new[i + 1] -= derived;
+        }
+        poly = new;
+    }
+    poly
+}
+
+/// `zeta(n, r) - zeta(n, 1 - r)` for an odd `n >= 3` and `r = p/q` of the
+/// denominators 3, 4, 6: `pi/(n - 1)!*(d/da)**(n - 1) cot(pi*a)` at `a = r`
+/// (the reflection formula of the polygamma functions, DLMF 5.15.6 with
+/// `zeta(n, a) = (-1)**n*polygamma(n - 1, a)/(n - 1)!`, 25.11.12)
+/// (`_reflection_difference`).
+fn reflection_difference(n: i64, p: i64, q: i64) -> PolyResult<Basic> {
+    let (factor, radicand) =
+        cotangent(p, q).ok_or_else(|| crate::error::value_error(format!("no cotangent at {}/{}", p, q)))?;
+    let square: Rat = &factor * &factor * Rat::from(Int::from(radicand));
+    // (an odd polynomial: c times a polynomial in c**2)
+    let mut inner: Rat = Rat::ZERO;
+    let mut power: Rat = Rat::ONE;
+    for c in cot_derivative(n - 1).into_iter().skip(1).step_by(2) {
+        inner += Rat::from(c) * &power;
+        power *= &square;
+    }
+    let order: u64 = u64::try_from(n - 1).map_err(|_| huge())?;
+    let rational: Rat = factor * inner / Rat::from(crate::functions::combinatorial::exact::factorial(order)?);
+    mul(&[
+        number(&rational)?,
+        pow(&int(radicand), &Basic::half())?,
+        pow(&Basic::pi(), &int(n))?,
+    ])
+}
+
+/// `zeta(s, a)` at a rational `a` of the denominator 2 (every rational `s`:
+/// `zeta(s, 1/2) = (2**s - 1)*zeta(s)`), or 3, 4, 6 (an odd integer `s >= 3`,
+/// and `s = 2` for the denominator 4: `zeta(2, 1/4) = pi**2 + 8*Catalan`),
+/// shifted by an integer of at most 100 (the terms `(a + k)**(-s)` with
+/// principal powers); `None` elsewhere (the other values have no closed form
+/// in the constants of the core).
+///
+/// For the denominators 3, 4, 6, `r` and `1 - r` are the fractions prime to
+/// it, whose sum is `zeta(s)*q**s*prod(1 - p**(-s), p | q)` (the
+/// multiplication theorem, DLMF 25.11.15) and whose difference is
+/// [`reflection_difference`] (odd `s`) or `16*Catalan` (`s = 2`, `q = 4`:
+/// Dirichlet's beta at 2, DLMF 25.11.35) (`_zeta_at_rational`).
+fn zeta_at_rational(s: &Basic, order: &Rat, a: &Rat) -> PolyResult<Option<Basic>> {
+    let Some(q) = i64::try_from(&denom(a)).ok().filter(|q| matches!(q, 2 | 3 | 4 | 6)) else {
+        return Ok(None);
+    };
+    if *order == Rat::ONE {
+        return Ok(None);
+    }
+    let Some(shift) = i64::try_from(&crate::numbers::rat_floor(a))
+        .ok()
+        .filter(|shift| (-100..=100).contains(shift))
+    else {
+        return Ok(None);
+    };
+    let r: Rat = a - Rat::from(Int::from(shift));
+    let p: i64 = i64::try_from(&numer(&r)).map_err(|_| huge())?;
+    let n: Option<i64> = as_int(s);
+    let base: Basic = if q == 2 {
+        mul(&[sub(&pow(&int(2), s)?, &Basic::one())?, zeta(s, None)?])?
+    } else if let Some(n) = n.filter(|n| (3..=REFLECTION_LIMIT).contains(n) && n % 2 == 1) {
+        let power = |b: i64| -> PolyResult<Int> { Ok(Int::from(b).pow(usize::try_from(n).map_err(|_| huge())?)) };
+        let total: Int = match q {
+            3 => power(3)? - Int::ONE,
+            4 => power(4)? - power(2)?,
+            _ => power(6)? - power(3)? - power(2)? + Int::ONE,
+        };
+        let doubled: Basic = add(&[
+            mul(&[Basic::integer(total), zeta(s, None)?])?,
+            reflection_difference(n, p, q)?,
+        ])?;
+        div(&doubled, &int(2))?
+    } else if n == Some(2) && q == 4 {
+        let sign: i64 = if p == 1 { 8 } else { -8 };
+        add(&[pow(&Basic::pi(), &int(2))?, mul(&[int(sign), Basic::catalan()])?])?
+    } else {
+        return Ok(None);
+    };
+    let r: Basic = number(&r)?;
+    let minus_s: Basic = minus(s)?;
+    let mut terms: Vec<Basic> = vec![base];
+    for k in 0..shift {
+        terms.push(mul(&[int(-1), pow(&add(&[r.clone(), int(k)])?, &minus_s)?])?);
+    }
+    for k in 1..=-shift {
+        terms.push(pow(&sub(&r, &int(k))?, &minus_s)?);
+    }
+    Ok(Some(add(&terms)?))
 }
 
 /// The limit of `a**(-s)` as `s` goes to `oo`, for `a` known to be above 1 or
@@ -271,6 +427,12 @@ fn eta_eval(args: &[Basic]) -> PolyResult<Basic> {
         None => {
             if *s == one {
                 return log(&int(2));
+            }
+            if s.is_float() {
+                // (a float: evaluated numerically, not as (1 - 2**(1 - s))*zeta(s) in the arithmetic of floats, which
+                // cancels next to s = 1: dirichlet_eta(1.0000001) was wrong from the 9th digit, sympy/sympy#32168
+                // EC10)
+                return Ok(node(Function::DirichletEta, args.to_vec()));
             }
             let z: Basic = zeta(s, None)?;
             if !has_zeta(&z) {
@@ -382,7 +544,182 @@ fn dilogarithm_table() -> PolyResult<Vec<(Basic, Basic)>> {
                 mul(&[Basic::negative_one(), i.clone(), catalan.clone()])?,
             ])?,
         ),
+        // (not in SymPy's table: the conjugate of the last one, and the golden ratio G and G**2 on the cut, from the
+        // inversion formula Li2(z) + Li2(1/z) = -pi**2/6 - log(-z)**2/2 (DLMF 25.12.4) with the values at 1/G and
+        // 1/G**2, the principal log(-z) = log(z) + I*pi: the limit from below the cut, as at 2)
+        (
+            div(&add(&[one.clone(), i.clone()])?, &int(2))?,
+            add(&[
+                div(&sq(&log2)?, &int(-8))?,
+                div(&mul(&[pi.clone(), i.clone(), log2.clone()])?, &int(-8))?,
+                div(&mul(&[int(5), pi2.clone()])?, &int(96))?,
+                mul(&[i.clone(), catalan.clone()])?,
+            ])?,
+        ),
+        (
+            big.clone(),
+            add(&[
+                div(&mul(&[int(7), pi2.clone()])?, &int(30))?,
+                div(&sq(&log(&big)?)?, &int(2))?,
+                mul(&[Basic::negative_one(), i.clone(), pi.clone(), log(&big)?])?,
+            ])?,
+        ),
+        (
+            div(&add(&[int(3), five.clone()])?, &int(2))?,
+            add(&[
+                div(&mul(&[int(4), pi2.clone()])?, &int(15))?,
+                neg(&sq(&log(&big)?)?)?,
+                mul(&[int(-2), i.clone(), pi.clone(), log(&big)?])?,
+            ])?,
+        ),
     ])
+}
+
+/// `polylog(3, z)` at `1/2` (`7*zeta(3)/8 - pi**2*log(2)/12 + log(2)**3/6`)
+/// and at `1/G**2 = (3 - sqrt(5))/2` (`4*zeta(3)/5 + 2*log(G)**3/3 -
+/// 2*pi**2*log(G)/15`), `G` the golden ratio: Landen's values (L. Lewin,
+/// *Polylogarithms and associated functions*, North Holland, 1981, section
+/// 6.4; not in SymPy) (`_trilogarithm_table`).
+fn trilogarithm_table() -> PolyResult<Vec<(Basic, Basic)>> {
+    let five: Basic = pow(&int(5), &Basic::half())?;
+    let log2: Basic = log(&int(2))?;
+    let log_g: Basic = log(&div(&add(&[five.clone(), Basic::one()])?, &int(2))?)?;
+    let pi2: Basic = pow(&Basic::pi(), &int(2))?;
+    let zeta3: Basic = zeta(&int(3), None)?;
+    Ok(vec![
+        (
+            Basic::half(),
+            add(&[
+                div(&mul(&[int(7), zeta3.clone()])?, &int(8))?,
+                div(&mul(&[pi2.clone(), log2.clone()])?, &int(-12))?,
+                div(&pow(&log2, &int(3))?, &int(6))?,
+            ])?,
+        ),
+        (
+            div(&sub(&int(3), &five)?, &int(2))?,
+            add(&[
+                div(&mul(&[int(4), zeta3])?, &int(5))?,
+                div(&mul(&[int(2), pow(&log_g, &int(3))?])?, &int(3))?,
+                div(&mul(&[int(-2), pi2, log_g])?, &int(15))?,
+            ])?,
+        ),
+    ])
+}
+
+/// The value at `z = 1` of `polylog(s, z)` and `lerchphi(z, s, a)`, whose
+/// series `sum(z**k/(k + a)**s)` converges at 1 for `re(s) > 1` only: `value`
+/// (`zeta(s)`, `zeta(s, a)`) there, `zoo` where the function is unbounded next
+/// to 1 (`re(s) < 1` and `s = 1`: it grows like `gamma(1 - s)*(1 - z)**(s -
+/// 1)`, Erdelyi 1.11 (8)), `nan` on the line `re(s) = 1` but at 1 (bounded
+/// there, with no limit: `(1 - z)**(I*t)` turns around 0); for an order whose
+/// real part is not compared with 1, `value` when the order is symbolic (the
+/// analytic continuation in `s`, SymPy's `polylog(s, 1) = zeta(s)`, as Gauss's
+/// formula is the generic value of `hyper((a, b), (c,), 1)`), `None` when it
+/// is a number (docs/conventions.md).
+///
+/// SymPy's and mpmath's value is `zeta(s)` for every `s`: `polylog(0, 1)` was
+/// `-1/2` (`polylog(0, z) = z/(1 - z)`) and `polylog(1/2, 1)` was `zeta(1/2)`
+/// (`_polylog_at_one`).
+pub(crate) fn polylog_at_one(s: &Basic, value: &Basic) -> PolyResult<Option<Basic>> {
+    use Predicate as P;
+    if matches!(s.head(), Head::NaN) {
+        return Ok(Some(Basic::nan()));
+    }
+    if matches!(s.head(), Head::Infinity) {
+        // (the terms 1/k**s for k > 1 vanish: polylog(oo, z) = z)
+        return Ok(Some(value.clone()));
+    }
+    let one: Basic = Basic::one();
+    let excess: Basic = sub(&real_part(s)?, &one)?;
+    if is_true(&excess, P::positive) {
+        return Ok(Some(value.clone()));
+    }
+    let nonpositive: bool = is_true(&excess, P::nonpositive);
+    if is_true(&excess, P::negative) || *s == one || (is_true(s, P::extended_real) && nonpositive) {
+        return Ok(Some(Basic::zoo()));
+    }
+    if is_true(&excess, P::zero) && is(&sub(s, &one)?, P::zero) == Some(false) {
+        return Ok(Some(Basic::nan()));
+    }
+    if is_number(s) || nonpositive {
+        return Ok(None);
+    }
+    Ok(Some(value.clone()))
+}
+
+/// Whether the series of `polylog(s, 1)` (and `lerchphi(1, s, a)`) diverges:
+/// `re(s) <= 1`; the numerical routines have `zeta(s)` there, which is not the
+/// value of the function ([`polylog_at_one`]) (`_diverges_at_one`).
+fn diverges_at_one(s: &Complex) -> bool {
+    parts(s).0 <= real_int(&Int::ONE, 64)
+}
+
+/// `polylog(s, z)` at the numbers `z` where it has a closed form which SymPy
+/// does not give (SymPy keeps these nodes):
+///
+/// - a negative integer `s >= -200` and a rational `z`: the rational number
+///   `sum(k**(-s)*z**k)` ([`polylog_of_negative_order`]);
+/// - `s = 3` at `1/2` and `(3 - sqrt(5))/2` ([`trilogarithm_table`]);
+/// - an odd `s >= 3` at `I` and `-I`: `-2**(-s)*dirichlet_eta(s) +-
+///   I*beta(s)`, the even and the odd terms of the series, with Dirichlet's
+///   `beta(s)` a rational multiple of `pi**s` ([`beta_odd`]; `polylog(3, I) =
+///   -3*zeta(3)/32 + I*pi**3/32`).
+///
+/// (`_polylog_at_special_points`)
+fn polylog_at_special_points(s: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
+    let Some(n) = as_int(s) else {
+        return Ok(None);
+    };
+    if let Some(at) = z.as_rational().filter(|_| (-200..=-2).contains(&n)) {
+        return Ok(Some(number(&polylog_of_negative_order(-n, at))?));
+    }
+    if n == 3 {
+        if let Some((_, value)) = trilogarithm_table()?.into_iter().find(|(key, _)| key == z) {
+            return Ok(Some(value));
+        }
+    }
+    if (3..=REFLECTION_LIMIT).contains(&n) && n % 2 == 1 {
+        let i: Basic = Basic::imaginary_unit();
+        let minus_i: Basic = minus(&i)?;
+        if *z == i || *z == minus_i {
+            let even: Basic = mul(&[int(-1), pow(&int(2), &int(-n))?, dirichlet_eta(s, None)?])?;
+            return Ok(Some(add(&[even, mul(&[z.clone(), beta_odd(n)?])?])?));
+        }
+    }
+    Ok(None)
+}
+
+/// Dirichlet's beta at an odd `n >= 3`, `(zeta(n, 1/4) - zeta(n, 3/4))/4**n`
+/// (DLMF 25.11.35): a rational multiple of `pi**n` (`_beta_odd`).
+fn beta_odd(n: i64) -> PolyResult<Basic> {
+    div(&reflection_difference(n, 1, 4)?, &pow(&int(4), &int(n))?)
+}
+
+/// `polylog(-m, z) = sum(k**m*z**k)`, the rational function `N_m(z)/(1 -
+/// z)**(m + 1)` with `N_0 = z` and `N_(j + 1) = z*((1 - z)*N_j' + (j + 1)*N_j)`
+/// (the operator `z*d/dz`), at a rational `z != 1`
+/// (`_polylog_of_negative_order`).
+fn polylog_of_negative_order(m: i64, z: &Rat) -> Rat {
+    let mut numerator: Vec<Int> = vec![Int::ZERO, Int::ONE];
+    for j in 0..m {
+        // (the coefficient k of z*inner is the coefficient k - 1 of inner)
+        let mut next: Vec<Int> = vec![Int::ZERO; numerator.len() + 1];
+        for (i, c) in numerator.iter().enumerate() {
+            let derived: Int = c * Int::from(i);
+            next[i] += &derived;
+            next[i + 1] += c * Int::from(j + 1) - derived;
+        }
+        numerator = next;
+    }
+    let mut value: Rat = Rat::ZERO;
+    for c in numerator.into_iter().rev() {
+        value = value * z + Rat::from(c);
+    }
+    let complement: Rat = Rat::ONE - z;
+    for _ in 0..=m {
+        value /= &complement;
+    }
+    value
 }
 
 /// `PolyLog.eval`.
@@ -393,9 +730,10 @@ fn polylog_eval(s: &Basic, z: &Basic) -> PolyResult<Basic> {
         return Ok(Basic::negative_oo());
     }
     let one: Basic = Basic::one();
+    let unevaluated = || node(Function::PolyLog, vec![s.clone(), z.clone()]);
     if is_number(z) {
         if *z == one {
-            return zeta(s, None);
+            return Ok(polylog_at_one(s, &zeta(s, None)?)?.unwrap_or_else(unevaluated));
         }
         if *z == Basic::negative_one() {
             return mul(&[Basic::negative_one(), dirichlet_eta(s, None)?]);
@@ -410,13 +748,16 @@ fn polylog_eval(s: &Basic, z: &Basic) -> PolyResult<Basic> {
                 }
             }
         }
+        if let Some(special) = polylog_at_special_points(s, z)? {
+            return Ok(special);
+        }
     }
     if is_true(z, Predicate::zero) {
         return Ok(Basic::zero());
     }
     let is_one: bool = equals(z, &one)?;
     if is_one {
-        return zeta(s, None);
+        return Ok(polylog_at_one(s, &zeta(s, None)?)?.unwrap_or_else(unevaluated));
     }
     if is_true(s, Predicate::zero) {
         return div(z, &sub(&one, z)?);
@@ -438,7 +779,7 @@ fn polylog_eval(s: &Basic, z: &Basic) -> PolyResult<Basic> {
             return polylog(s, &crate::functions::elementary::polar::unpolarify(z, false)?);
         }
     }
-    Ok(node(Function::PolyLog, vec![s.clone(), z.clone()]))
+    Ok(unevaluated())
 }
 
 /// `RiemannXi.eval`.
@@ -740,10 +1081,26 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
             if infinite_at(&values[0], &a) {
                 return None;
             }
+            if parts(&a).1 != Real::ZERO {
+                // (the corrections of the Euler-Maclaurin sum are taken to an absolute precision, and at a complex a of
+                // a large modulus the value is small: zeta(20, 20*I), sympy/sympy#32168 EC14: confirmed at twice the
+                // precision)
+                let small: f64 = -log2_size(&hurwitz_zeta(&values[0], &a, prec)?);
+                let extra: usize = if small.is_finite() { small.max(0.0) as usize } else { 0 };
+                return super::elliptic_integrals::confirmed(&|wp| hurwitz_zeta(&values[0], &a, wp), prec, extra);
+            }
             hurwitz_zeta(&values[0], &a, prec)
         }
         Function::DirichletEta => {
             let s: &Complex = &values[0];
+            // (next to s = 1 the poles cancel, and the digits of s - 1 with them: as many bits more)
+            let near: f64 = -log2_size(&(s - &c_int(1, wp)));
+            let near: usize = if near.is_finite() {
+                2 * near.max(0.0) as usize
+            } else {
+                0
+            };
+            let wp: usize = wp + near;
             let one: Complex = c_int(1, wp);
             let two_power: Complex = (&(&one - s) * &c_int(2, wp).ln()).exp();
             match values.get(1) {
@@ -754,7 +1111,7 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
                         let (re, _) = parts(&l);
                         return Some(complex(re.with_precision(prec).value(), real_int(&Int::ZERO, prec)));
                     }
-                    let z: Complex = hurwitz_zeta(s, &one, prec + 20)?;
+                    let z: Complex = hurwitz_zeta(s, &one, prec + 20 + near)?;
                     let value: Complex = &(&one - &two_power) * &z;
                     let (re, im) = parts(&value);
                     Some(complex(
@@ -772,8 +1129,13 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
                         let psi = |v: &Complex| super::gamma_numeric::polygamma(0, v, wp);
                         return Some(&(&c_int(2, wp).ln() - &psi(a)?) + &psi(&half)?);
                     }
-                    let value: Complex =
-                        &hurwitz_zeta(s, a, prec + 20)? - &(&two_power * &hurwitz_zeta(s, &half, prec + 20)?);
+                    // (the bits lost recorded for the evaluation to raise the precision)
+                    let pair: [Complex; 2] = [
+                        hurwitz_zeta(s, a, prec + 20 + near)?,
+                        -(&two_power * &hurwitz_zeta(s, &half, prec + 20 + near)?),
+                    ];
+                    let value: Complex = &pair[0] + &pair[1];
+                    crate::core::evalf::record_cancellation(&pair, &value, prec);
                     let (re, im) = parts(&value);
                     Some(complex(
                         re.with_precision(prec).value(),
@@ -782,7 +1144,10 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
                 }
             }
         }
+        Function::PolyLog if is_value(&values[1], 1) && diverges_at_one(&values[0]) => None,
         Function::PolyLog => polylog_value(&values[0], &values[1], prec),
+        // (the value of the numerical routine is zeta(s, a), which the function is not: polylog_at_one)
+        Function::LerchPhi if is_value(&values[0], 1) && diverges_at_one(&values[1]) => None,
         Function::LerchPhi => lerchphi_value(&values[0], &values[1], &values[2], prec),
         Function::RiemannXi => {
             let s: &Complex = &values[0];
@@ -1074,6 +1439,14 @@ pub fn zeta_leading_term_at_pole(
                 cdir,
             )?));
         }
+        if let Some(hurwitz) = zeta_symbolic_order_at_infinity(f, x, cdir)? {
+            return Ok(Some(crate::core::series::as_leading_term(
+                &hurwitz,
+                std::slice::from_ref(x),
+                logx,
+                cdir,
+            )?));
+        }
         if let Some(vanishing) = zeta_first_term_at_a_zero(f, x)? {
             return Ok(Some(crate::core::series::as_leading_term(
                 &vanishing,
@@ -1145,6 +1518,42 @@ fn zeta_at_infinity(f: &Basic, x: &Basic, n: i64, cdir: &Basic) -> PolyResult<Op
             add(&[s.clone(), int(2 * k)])?,
         ])?;
         k += 1;
+    }
+}
+
+/// The limit of `e` at `x = 0` from the side of `cdir`; `None` where it is
+/// refused.
+fn limit_on_the_side(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    let direction: &str = if yes(cdir, Predicate::negative) { "-" } else { "+" };
+    match crate::core::limits::limit(e, x, &int(0), direction) {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if expansion_refused(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `a**(1 - s)/(s - 1)`, the first term of DLMF 25.11.43, where `a` goes to an
+/// infinity off the negative axis and `s` (not 1) is not a rational number
+/// ([`zeta_at_infinity`] takes those); `None` otherwise (task AS1)
+/// (`Zeta._symbolic_order_at_infinity`).
+fn zeta_symbolic_order_at_infinity(f: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    if f.args().len() < 2 {
+        return Ok(None);
+    }
+    let (s, a) = (&f.args()[0], &f.args()[1]);
+    if s.as_rational().is_some()
+        || s.free_symbols().contains(x)
+        || !a.free_symbols().contains(x)
+        || yes(&sub(s, &int(1))?, Predicate::zero)
+    {
+        return Ok(None);
+    }
+    let Some(point) = limit_on_the_side(a, x, cdir)? else {
+        return Ok(None);
+    };
+    match crate::functions::asymptotic_rules::ray(&point)? {
+        Some(r) if r.compare((1, 1)) == Some(-1) => div(&pow(a, &sub(&int(1), s)?)?, &sub(s, &int(1))?).map(Some),
+        _ => Ok(None),
     }
 }
 
@@ -1425,6 +1834,11 @@ fn nseries_at_one(
         }
         return Err(not_implemented("no series at 1 for these parameters"));
     };
+    if matches!(w.head(), Head::Function(Function::Exp)) {
+        // (task AS1: mu = log(exp(e)) is e itself as e tends to 0; expanded as the logarithm of the series of the
+        // exponential, polylog(2, exp(I*x)).series(x, 0, 3) took minutes)
+        return crate::core::subs::subs(&expansion, &log(w)?, &w.args()[0]).map(Some);
+    }
     Ok(Some(expansion))
 }
 
@@ -1460,6 +1874,14 @@ pub fn leading_term_at_the_argument_one(
             }
             if lerch_vanishing_argument(z, s, a, x)? {
                 return Ok(Some(pow(a, &minus(s)?)?));
+            }
+            if a.free_symbols().contains(x) && !z.has(x) && !s.has(x) {
+                // (as a goes to oo: a**(-s)/(1 - z), the first term of the binomial series; task AS1)
+                let point: Basic = limit_on_the_side(a, x, cdir)?.unwrap_or_else(|| int(0));
+                if crate::functions::asymptotic_rules::lerch_at_infinity(z, s, a, &point, 1, x, logx)?.is_some() {
+                    let first: Basic = mul(&[pow(a, &minus(s)?)?, div(&int(1), &sub(&int(1), z)?)?])?;
+                    return crate::core::series::as_leading_term(&first, std::slice::from_ref(x), logx, cdir).map(Some);
+                }
             }
             Ok(None)
         }
@@ -1513,5 +1935,38 @@ pub fn zeta_class_nseries(
             Ok(Some(add(&[expanded, order_term(x, n)?])?))
         }
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod noon_round_tests {
+    use super::*;
+    use crate::numbers::rat;
+
+    #[test]
+    fn derivatives_of_the_cotangent() {
+        // P_1 = -(1 + c**2), P_2 = 2*c + 2*c**3
+        let ints = |v: &[i64]| -> Vec<Int> { v.iter().map(|k| Int::from(*k)).collect() };
+        assert_eq!(cot_derivative(0), ints(&[0, 1]));
+        assert_eq!(cot_derivative(1), ints(&[-1, 0, -1]));
+        assert_eq!(cot_derivative(2), ints(&[0, 2, 0, 2]));
+    }
+
+    #[test]
+    fn polylogarithms_of_negative_order() {
+        // sum(k**2/2**k) = 6, sum(k**3/2**k) = 26, polylog(-1, z) = z/(1 - z)**2
+        assert_eq!(polylog_of_negative_order(2, &rat(1, 2)), rat(6, 1));
+        assert_eq!(polylog_of_negative_order(3, &rat(1, 2)), rat(26, 1));
+        assert_eq!(polylog_of_negative_order(1, &rat(-1, 3)), rat(-3, 16));
+    }
+
+    #[test]
+    fn values_at_special_points() {
+        let text = |e: PolyResult<Basic>| e.expect("a value").to_string();
+        assert_eq!(text(zeta(&int(3), Some(&Basic::half()))), "7*zeta(3)");
+        assert_eq!(text(polylog(&Basic::zero(), &Basic::one())), "zoo");
+        assert_eq!(text(polylog(&Basic::half(), &Basic::one())), "zoo");
+        assert_eq!(text(polylog(&int(-2), &Basic::half())), "6");
+        assert_eq!(text(polylog(&int(2), &Basic::one())), "pi**2/6");
     }
 }

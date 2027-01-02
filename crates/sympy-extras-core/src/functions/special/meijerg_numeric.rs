@@ -41,12 +41,15 @@
 //! - [Luke] Y. L. Luke, The Special Functions and Their Approximations, vol. 1,
 //!   Academic Press, 1969, 5.2.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use crate::core::evalf::{complex, complex_real, parts, real_rat, Complex, Real};
 use crate::integrals::quadrature::{quad, Point, Value};
 use crate::numbers::rat;
 
 use super::foxh_numeric::{absolute, exp_of, finite, larger, number, rgamma, size, smaller, two_to};
-use super::gamma_numeric::gamma;
+use super::gamma_numeric::{gamma, gamma_factors, is_pole, GammaFactors};
 use super::hyper::{c_int, expj, is_zero_value, raise_to};
 
 /// The most residues taken on the wrong side of the line.
@@ -63,24 +66,36 @@ struct Integrand {
 }
 
 impl Integrand {
-    /// `Phi(s)*z**s`, `None` at a pole (`_integrand`).
+    /// `Phi(s)*z**s`, `None` at a pole (`_integrand`): the exponential of the
+    /// sum of the logarithms of the factors, taken once.
     fn at(&self, s: &Complex) -> Option<Complex> {
-        let wp: usize = self.wp;
+        // (the guard bits of `gamma`)
+        let wp: usize = self.wp + 40;
         let one: Complex = c_int(1, wp);
-        let mut value: Complex = exp_of(&(s * &self.log_z))?;
-        for b in &self.bm {
-            value = &value * &gamma(&(b - s), wp)?;
+        let lift = |v: &Complex| raise_to(v, wp);
+        let s: Complex = lift(s);
+        let mut log: Complex = &s * &lift(&self.log_z);
+        let (mut numerator, mut denominator): (Complex, Complex) = (one.clone(), one.clone());
+        let above = self.bm.iter().map(|b| &lift(b) - &s);
+        for u in above.chain(self.an.iter().map(|a| &(&one - &lift(a)) + &s)) {
+            let g: GammaFactors = gamma_factors(&u, wp)?;
+            log = &log + &g.log;
+            numerator = &numerator * &g.numerator;
+            denominator = &denominator * &g.denominator;
         }
-        for a in &self.an {
-            value = &value * &gamma(&(&(&one - a) + s), wp)?;
+        let below = self.bother.iter().map(|b| &(&one - &lift(b)) + &s);
+        for u in below.chain(self.aother.iter().map(|a| &lift(a) - &s)) {
+            if is_pole(&u) {
+                return Some(c_int(0, self.wp));
+            }
+            let g: GammaFactors = gamma_factors(&u, wp)?;
+            log = &log - &g.log;
+            numerator = &numerator * &g.denominator;
+            denominator = &denominator * &g.numerator;
         }
-        for b in &self.bother {
-            value = &value * &rgamma(&(&(&one - b) + s), wp)?;
-        }
-        for a in &self.aother {
-            value = &value * &rgamma(&(a - s), wp)?;
-        }
-        finite(value)
+        let value: Complex = finite(exp_of(&log)?)?;
+        let value: Complex = finite(&(&value * &numerator) / &denominator)?;
+        Some(raise_to(&value, self.wp))
     }
 
     /// The residue at `point` and its error: the integral on the circle of
@@ -147,6 +162,15 @@ pub(crate) fn integral_first(p: usize, q: usize, mn: usize, modulus: &Real, angl
     (modulus.to_f64().value() - 1.0).abs() < 0.125 && angle.to_f64().value().abs() < delta * std::f64::consts::PI - 0.25
 }
 
+/// The most values kept by [`mellin_barnes_value`].
+const MOST_KEPT: usize = 256;
+
+thread_local! {
+    /// The values found by [`mellin_barnes_value`], each from a second to a minute of quadrature, by the numbers they
+    /// depend on: the checks of a formula ask for the same ones again, after a time limit too.
+    static KEPT: RefCell<HashMap<String, Option<Complex>>> = RefCell::new(HashMap::new());
+}
+
 /// The value of `G^{m,n}_{p,q}` (the lists `an`, `aother`, `bm`, `bother`) at the
 /// point of the modulus `modulus` and the argument `angle` (on the Riemann
 /// surface of the logarithm) by its Mellin-Barnes integral, at the precision
@@ -158,6 +182,23 @@ pub(crate) fn mellin_barnes_value(
     angle: &Real,
     prec: usize,
 ) -> Option<Complex> {
+    let key: String = format!("{:?} {:?} {:?} {prec}", lists, modulus.repr(), angle.repr());
+    if let Some(found) = KEPT.with(|cell| cell.borrow().get(&key).cloned()) {
+        return found;
+    }
+    let value: Option<Complex> = mellin_barnes_integral(lists, modulus, angle, prec);
+    KEPT.with(|cell| {
+        let mut kept = cell.borrow_mut();
+        if kept.len() >= MOST_KEPT {
+            kept.clear();
+        }
+        kept.insert(key, value.clone());
+    });
+    value
+}
+
+/// [`mellin_barnes_value`], computed.
+fn mellin_barnes_integral(lists: [&[Complex]; 4], modulus: &Real, angle: &Real, prec: usize) -> Option<Complex> {
     if *modulus == Real::ZERO {
         return None;
     }
@@ -244,6 +285,9 @@ pub(crate) fn mellin_barnes_value(
         wp,
     };
     let rate: f64 = excess.to_f64().value();
+    // (with real parameters and a positive argument the values at t and -t are conjugate, and the nodes of the
+    // quadrature symmetric: each is computed once)
+    let mut known: HashMap<String, Value> = HashMap::new();
     let mut on_line = |t: &Real| -> Option<Value> {
         // beyond the exponents of the floats, far below the precision (mpmath's exponents are unbounded): at the
         // edge of the sector a power of |t| below -4
@@ -251,7 +295,20 @@ pub(crate) fn mellin_barnes_value(
         if (!edge && rate * far > 1.0e8) || far > 1.0e100 {
             return Some((number(0, wp), number(0, wp)));
         }
-        integrand.at(&complex(c.clone(), real(t))).map(|v| parts(&v))
+        if !real_valued {
+            return integrand.at(&complex(c.clone(), real(t))).map(|v| parts(&v));
+        }
+        let up: Real = size(&real(t));
+        let key: String = format!("{:?}", up.repr());
+        let (re, im): Value = match known.get(&key) {
+            Some(found) => found.clone(),
+            None => {
+                let found: Value = parts(&integrand.at(&complex(c.clone(), up))?);
+                known.insert(key, found.clone());
+                found
+            }
+        };
+        Some(if *t < Real::ZERO { (re, -im) } else { (re, im) })
     };
     let points: [Point; 5] = [
         Point::NegInf,

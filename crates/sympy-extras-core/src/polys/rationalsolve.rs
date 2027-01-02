@@ -20,6 +20,8 @@ use crate::core::power::pow;
 use crate::core::sorting::ordered;
 use crate::error::{PolyError, PolyResult};
 
+use crate::numeric::vanishes;
+
 use super::polyroots::roots;
 use super::polytools::{degree, Poly};
 
@@ -83,6 +85,11 @@ fn solveset(f: &Basic, x: &Basic) -> PolyResult<Option<Solutions>> {
         let (coeff, rest) = as_independent(&f, x, false)?;
         f = if infinite(&coeff) {
             super::rationaltools::together(&f, false, true)?
+        } else if !is_integer_value(&coeff, 1) && vanishes(&coeff)? != Some(false) {
+            // a factor which is zero without being written 0 (or not known not to be): every number solves
+            // f = 0, or it is not told (the factor was dropped: (a + 1)**2 - a**2 - 2*a - 1 times x had the
+            // solution 0 alone, sympy/sympy#32176 SL3)
+            return Ok(None);
         } else {
             rest
         };
@@ -90,14 +97,25 @@ fn solveset(f: &Basic, x: &Basic) -> PolyResult<Option<Solutions>> {
         let (a, h) = as_independent(&f, x, true)?;
         let (m, h) = as_independent(&h, x, false)?;
         if !(infinite(&m) || is_integer_value(&m, 0)) {
-            f = add(&[div(&a, &m)?, h])?;
+            // (a coefficient which is zero leaves a + 0: -1/((1 + I)**2 - 2*I) was the solution of
+            // ((1 + I)**2 - 2*I)*x - 1 = 0, sympy/sympy#32176 SL6)
+            f = match if is_integer_value(&m, 1) {
+                Some(false)
+            } else {
+                vanishes(&m)?
+            } {
+                None => return Ok(None),
+                Some(true) => a,
+                Some(false) => add(&[div(&a, &m)?, h])?,
+            };
         }
     }
     if is_true(&expand_default(&f)?, Predicate::zero) {
         return Ok(None);
     }
     if !f.has(x) {
-        return Ok(Some((Vec::new(), Vec::new())));
+        // (no solution, unless f is zero without being written 0: then every number is one, or it is not told)
+        return Ok((vanishes(&f)? == Some(false)).then(|| (Vec::new(), Vec::new())));
     }
     // _is_finite_with_finite_vars of a rational expression: a polynomial in
     // all its symbols
@@ -154,6 +172,12 @@ fn invert_complex(f: &Basic, y: &Basic, x: &Basic) -> PolyResult<Option<(Basic, 
                 if infinite(&g) {
                     return Ok(None);
                 }
+                match vanishes(&g)? {
+                    None => return Ok(None),
+                    // 0 = y (sympy/sympy#32176 SL3: g was divided out)
+                    Some(true) => return Ok(Some((Basic::zero(), y))),
+                    Some(false) => {}
+                }
                 y = div(&y, &g)?;
                 f = h;
                 continue;
@@ -203,10 +227,31 @@ fn solve_as_poly(f: &Basic, x: &Basic) -> PolyResult<Option<Solutions>> {
         return Ok(None);
     }
     let attempt = || -> PolyResult<Option<(i64, super::polyroots::RootsResult)>> {
-        if Poly::new(f, std::slice::from_ref(x))?.is_zero() {
+        let coefficients: Vec<Basic> = Poly::new(f, std::slice::from_ref(x))?.all_coeffs()?;
+        // (a leading coefficient which is zero without being written 0 is no leading coefficient: the roots of
+        // the quadratic formula divided by it, sympy/sympy#32176 SL5)
+        let mut start: usize = 0;
+        while start < coefficients.len() {
+            match vanishes(&coefficients[start])? {
+                None => return Ok(None),
+                Some(false) => break,
+                Some(true) => start += 1,
+            }
+        }
+        let coefficients: &[Basic] = &coefficients[start..];
+        if coefficients.is_empty() {
             // every number is a solution, not none: the set is not finite
             return Ok(None);
         }
+        if coefficients.len() == 1 {
+            return Ok(Some((0, super::polyroots::RootsResult::default())));
+        }
+        let mut terms: Vec<Basic> = Vec::new();
+        for (k, c) in coefficients.iter().enumerate() {
+            let exponent: Basic = Basic::int((coefficients.len() - 1 - k) as i64);
+            terms.push(mul(&[c.clone(), pow(x, &exponent)?])?);
+        }
+        let f: &Basic = &add(&terms)?;
         let n: i64 = degree(f, x)?;
         let others: bool = f.free_symbols().iter().any(|s| s != x);
         if others && n > 2 {

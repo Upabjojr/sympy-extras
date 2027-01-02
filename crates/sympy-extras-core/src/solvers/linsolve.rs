@@ -10,7 +10,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::core::assumptions::Predicate;
 use crate::core::basic::Basic;
+use crate::core::expr::is_false;
 use crate::core::function::diff;
 use crate::core::mul::{div, neg};
 use crate::core::sorting::sort_key;
@@ -25,10 +27,20 @@ use crate::polys::domains::sparsepolynomialring::SparsePolynomialRing;
 /// The values of `unknowns` (in their order) solving the linear
 /// `equations` (each `= 0`) when they are unique; `None` for an
 /// inconsistent or underdetermined system, an equation not linear in the
-/// unknowns, or a coefficient outside `QQ(other symbols)`
+/// unknowns, a coefficient outside `QQ(other symbols)`, or equations or
+/// unknowns which do not commute
 /// (`solve_linear_unique`).
 pub fn solve_linear_unique(equations: &[Basic], unknowns: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
     if unknowns.is_empty() {
+        return Ok(None);
+    }
+    if equations
+        .iter()
+        .chain(unknowns)
+        .any(|e| is_false(e, Predicate::commutative))
+    {
+        // (the unknown of A*X = B with non-commutative symbols has no coefficient taken out of the product:
+        // its solution came as B*A**(-1), sympy/sympy#32176 SL8)
         return Ok(None);
     }
     let mut others: Vec<Basic> = Vec::new();

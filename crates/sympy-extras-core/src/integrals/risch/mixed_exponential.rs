@@ -141,11 +141,11 @@ use super::algebraic::parameter_cases;
 use super::polymatrix::FieldMatrix;
 use super::radical_tower::{
     answer_expr, back, common_multiplicity, component, index_gcd, is_refusal, is_root, is_value_or_zero_division,
-    leading, lower_generators, nth_root, power_part, rational_in, rf, small, Answer, NthRoot, Tower,
+    leading, lower_generators, nth_root, power_part, rational_in, rf, small, Answer, Logarithms, NthRoot, Tower,
 };
 use super::ratsols::{rational_solutions, MAX_DEGREE};
 use super::risch::{
-    add, atoms, derivation_element, exp, frac_in, int, is_fn, log, mul, non_elementary_integral, pw,
+    add, atoms, derivation_element, exp, frac_in, int, is_fn, mul, non_elementary_integral, pw,
     risch_integrate_separate, small_rational, unique_dummy, unsupported_constant, xrep, Case, DifferentialExtension,
 };
 use super::tower::{RationalFunction, TowerPoly};
@@ -524,13 +524,9 @@ fn radical_component(field: &Field, index: usize, radicals: &Radicals, options: 
         Some(Answer::Elementary(answer)) => answer,
     };
     let s: Basic = unique_dummy("S");
-    let mut merged: Vec<(Basic, RationalFunction)> = Vec::new();
-    let mut terms: Vec<Basic> = vec![answer_expr(&answer, &tower, 1, &s, &mut merged)?];
-    for (argument, weight) in &merged {
-        if !weight.is_zero() {
-            terms.push(mul(&[back(weight, de)?, log(argument)?])?);
-        }
-    }
+    let mut logarithms: Logarithms = Logarithms::new();
+    let mut terms: Vec<Basic> = vec![answer_expr(&answer, &tower, 1, &s, &mut logarithms)?];
+    terms.extend(logarithms.terms(de)?);
     let found: Option<Basic> = substituted_root(&add(&terms)?, &s, n, &z)?;
     Ok(found.map(|elementary| Part { elementary, rest: None }))
 }

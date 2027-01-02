@@ -7,7 +7,7 @@
 //! holes `(c_i - eps, c_i + eps)` around them, and over the real line the two
 //! ends tend to infinity together; where the integral converges it is its
 //! value. The limit exists at the poles whose principal part has odd orders
-//! only, and not at a pole with a nonzero coefficient of an even order. Five
+//! only, and not at a pole with a nonzero coefficient of an even order. Six
 //! exact methods, each a theorem with the conditions checked:
 //!
 //! 1. **Rational functions over a segment** `(a, b)`, the ends any (complex
@@ -33,7 +33,11 @@
 //!    gives Hadamard's finite part, and the principal value of `f` is their
 //!    sum exactly when the Laurent coefficients of the even orders sum to
 //!    zero at every real pole, which is checked. Over `(0, oo)` an even
-//!    integrand gives half of the integral over the line.
+//!    integrand gives half of the integral over the line. Parameters not known
+//!    to be real give cases (gaps round, task IC): all real, by this method,
+//!    and the poles off the real line, where the principal value is the
+//!    integral itself
+//!    ([`crate::integrals::residues::crossing_oscillatory_integral`]).
 //! 4. **An antiderivative over the real line**
 //!    ([`symmetric_principal_value`]): `lim (F(R) - F(-R))` less the jumps at
 //!    the singular points, each limit taken as one limit; over a finite range
@@ -44,6 +48,10 @@
 //!    K(x - p)` has removable singularities there and is integrated as an
 //!    ordinary integral, and the principal values of the kernels are
 //!    elementary.
+//! 6. **Powers of `x` times rational functions over `(0, oo)`** with simple
+//!    poles on the positive axis ([`keyhole_principal_value`], gaps round, task
+//!    IC): the keyhole contour indented at those poles, `x**s/(1 - x)` is
+//!    `pi*cot(pi*s)` for `-1 < re(s) < 0`.
 //!
 //! The positions of the poles (on the path or not, in which half plane) are
 //! decided exactly, for numbers, or by `ask` under the assumptions; a
@@ -60,10 +68,11 @@ use crate::core::expr::is;
 use crate::error::PolyResult;
 use crate::integrals::conditions::ConditionalValue;
 use crate::integrals::residues::{
-    add, and_, args_of, ask, budget, cancel, diff, divide, element, eq, expand, expand_complex, fresh, gt,
-    has_function, has_head, i_unit, int, integer_of, inverse, is_bad, is_false, is_number, is_true, light, lt, mul, ne,
-    neg, neg_oo, numerically, oo, or_, part, pi, poles, pow, principal_part, rational_function, reals, replace,
-    replace1, residue, sub, symbol_name, tidy, true_, with_facts, within, Fraction, Pole,
+    absorb_zero, add, and_, args_of, ask, branch_log, budget, cancel, crossing_oscillatory_integral, diff, divide,
+    element, eq, expand, expand_complex, fresh, gt, has_function, has_head, i_unit, int, integer_of, inverse, is_bad,
+    is_false, is_number, is_true, light, lt, mul, ne, neg, neg_oo, numerically, oo, or_, part, pi, poles, pow,
+    power_and_logs, principal_part, rational_function, reals, replace, replace1, residue, sub, symbol_name, tidy,
+    true_, with_facts, within, Fraction, Pole,
 };
 
 type R = PolyResult<Basic>;
@@ -1064,8 +1073,236 @@ fn fourier(e: &Basic, x: &Basic, lower: &Basic, upper: &Basic, assumptions: &[Ba
 /// `f`. A frequency `c*s` with a real parameter `s` of unknown sign gives the
 /// cases `Eq(s, 0)`, `s > 0`, `s < 0`; the values of the parameters at which
 /// two poles meet are excluded by the condition (`fourier_principal_value`).
+///
+/// Parameters not known to be real give the cases of [`reality_cases`].
 pub fn fourier_principal_value(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic]) -> OptCV {
-    fourier(f, x, a, b, assumptions, 0)
+    let found = fourier(f, x, a, b, assumptions, 0)?;
+    if found.is_some() {
+        return Ok(found);
+    }
+    reality_cases(f, x, a, b, assumptions)
+}
+
+/// The parameters of `e` which are not known to be real (`_unknown_reality`).
+fn unknown_reality(e: &Basic, x: &Basic, assumptions: &[Basic]) -> PolyResult<Vec<Basic>> {
+    let mut symbols: Vec<Basic> = e.free_symbols().into_iter().filter(|s| s != x).collect();
+    symbols.sort_by_key(|s| s.to_string());
+    let mut found: Vec<Basic> = Vec::new();
+    for s in symbols {
+        if !s.is_symbol()
+            || is(&s, Predicate::extended_real) == Some(true)
+            || ask(&element(&s, &reals())?, assumptions)? == Some(true)
+        {
+            continue;
+        }
+        found.push(s);
+    }
+    Ok(found)
+}
+
+/// The principal value of method 3 with parameters not known to be real (gaps
+/// round, task IC): the case where they are all real, by [`fourier`] (the poles
+/// on the real line as principal values), and the cases where the poles are off
+/// the real line, where the principal value is the integral itself
+/// ([`crossing_oscillatory_integral`]: the signs of the imaginary parts of the
+/// poles and of the frequencies, whose parameters must be real). A value of the
+/// parameters which no case covers (a pole real while the others are not) stays
+/// out of the condition (`_reality_cases`).
+fn reality_cases(e: &Basic, x: &Basic, lower: &Basic, upper: &Basic, assumptions: &[Basic]) -> OptCV {
+    let unknown: Vec<Basic> = unknown_reality(e, x, assumptions)?;
+    if unknown.is_empty() || unknown.len() > MAX_CASES {
+        return Ok(None);
+    }
+    let mut facts: Vec<Basic> = Vec::new();
+    for s in &unknown {
+        facts.push(element(s, &reals())?);
+    }
+    let mut branches: Vec<(Basic, Basic)> = Vec::new();
+    if let Some(real) = fourier(e, x, lower, upper, &with_facts(assumptions, &facts), 0)? {
+        branches.extend(flattened(&real, &facts));
+    }
+    let off: Option<ConditionalValue> = within(budget(), || {
+        crossing_oscillatory_integral(e, x, lower, upper, assumptions)
+    })?
+    .flatten();
+    if let Some(off) = off {
+        branches.extend(flattened(&off, &[]));
+    }
+    of_branches(branches)
+}
+
+/// The branches as one value: `None` without any, the value under its condition
+/// for a single one, a `Piecewise` under the disjunction otherwise.
+fn of_branches(mut branches: Vec<(Basic, Basic)>) -> OptCV {
+    if branches.len() < 2 {
+        return Ok(branches
+            .pop()
+            .map(|(value, condition)| ConditionalValue::new(value, condition)));
+    }
+    let conditions: Vec<Basic> = branches.iter().map(|(_, c)| c.clone()).collect();
+    Ok(Some(ConditionalValue::new(
+        crate::functions::elementary::piecewise::piecewise(&branches)?,
+        or_(&conditions),
+    )))
+}
+
+/// The branches of the value `found` (one when it is not a `Piecewise`) under
+/// `facts`, which hold in the whole case (the branches of the cases are
+/// disjoint, so that their order is kept) (`_flattened`).
+fn flattened(found: &ConditionalValue, facts: &[Basic]) -> Vec<(Basic, Basic)> {
+    let under = |condition: &Basic| -> Basic {
+        let mut all: Vec<Basic> = facts.to_vec();
+        all.push(condition.clone());
+        and_(&all)
+    };
+    if matches!(found.value.head(), Head::Piecewise) {
+        return found
+            .value
+            .args()
+            .iter()
+            .map(|pair| (pair.args()[0].clone(), under(&pair.args()[1])))
+            .collect();
+    }
+    vec![(found.value.clone(), under(&found.condition))]
+}
+
+// ---------------------------------------------------------------------------
+// 6.: powers of x times rational functions over (0, oo) (gaps round, task IC)
+
+/// The principal value of `Integral(x**alpha*R(x), (x, 0, oo))` for a rational
+/// `R` with simple poles on the positive real axis and `alpha` not an integer,
+/// by the keyhole contour indented at those poles.
+///
+/// With `z**alpha` on the branch `0 < arg z < 2*pi`, the upper edge of the cut
+/// passes above a pole `p > 0` by a small half circle (clockwise around it:
+/// `-pi*I` times the residue, `z**alpha = p**alpha`), the lower edge below it
+/// (clockwise again, `z**alpha = p**alpha*exp(2*pi*I*alpha)`), and the two edges
+/// give `1 - exp(2*pi*I*alpha)` times the principal value: it is `2*pi*I` times
+/// the residues of `z**alpha*R` off the positive axis plus `pi*I*(1 +
+/// exp(2*pi*I*alpha))` times `p**alpha*Res_p R` at the poles on it, over that
+/// factor, under the conditions of convergence at the ends, `-1 < re(alpha) <
+/// deg Q - deg P - 1` (`alpha` may be complex). The integers `n` in that range
+/// where the formula divides by zero are cases `Eq(s, ...)` of their own (the
+/// exponent `c*s + d` of a parameter `s`), the principal value of the rational
+/// integrand `x**n*R`. `None` when a pole is not placed exactly, a pole on the
+/// axis is not simple, or `alpha` is an integer (`keyhole_principal_value`).
+pub fn keyhole_principal_value(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptCV {
+    use crate::functions::elementary::exponential::exp;
+    let (alpha, n, r) = power_and_logs(f, x)?;
+    if n != 0 {
+        return Ok(None);
+    }
+    let Some(fraction) = rational_function(&r, x)? else {
+        return Ok(None);
+    };
+    let (fraction, alpha) = absorb_zero(&fraction, &alpha)?;
+    if is(&alpha, Predicate::integer) == Some(true) || alpha == Basic::zero() {
+        return Ok(None);
+    }
+    let mut locator: Placer = Placer::new(assumptions);
+    let Some(found) = found_poles(&fraction, &mut locator)? else {
+        return Ok(None);
+    };
+    let z: Basic = fresh("z", false);
+    let branch: Basic = fresh("L", false);
+    let power: Basic = exp(&mul(&[alpha.clone(), branch.clone()])?)?;
+    let mut off_axis: Basic = Basic::zero();
+    let mut on_axis: Basic = Basic::zero();
+    let mut on: bool = false;
+    for pole in &found {
+        let Some(s) = locator.imaginary_sign(&pole.point, pole.numeric)? else {
+            return Ok(None);
+        };
+        if s == 0 {
+            let Some(side) = locator.sign_of(&pole.point)?.filter(|side| *side != 0) else {
+                return Ok(None);
+            };
+            if side > 0 {
+                if pole.multiplicity != 1 {
+                    return Ok(None);
+                }
+                let Some(value) = residue(&fraction, pole, &Basic::one(), &z, None)? else {
+                    return Ok(None);
+                };
+                on_axis = add(&[on_axis, mul(&[pow(&pole.point, &alpha)?, value])?])?;
+                on = true;
+                continue;
+            }
+        }
+        let Some(value) = residue(&fraction, pole, &power, &z, Some(&branch))? else {
+            return Ok(None);
+        };
+        off_axis = add(&[off_axis, replace1(&value, &branch, &branch_log(&pole.point, s)?)?])?;
+    }
+    if !on {
+        // no pole on the axis: the integral itself (residues' keyhole_integral)
+        return Ok(None);
+    }
+    let turn: Basic = exp(&mul(&[int(2), pi(), i_unit(), alpha.clone()])?)?;
+    let sum: Basic = add(&[
+        mul(&[int(2), pi(), i_unit(), off_axis])?,
+        mul(&[pi(), i_unit(), add(&[Basic::one(), turn.clone()])?, on_axis])?,
+    ])?;
+    let value: Basic = quotient(&sum, &sub(&Basic::one(), &turn)?)?;
+    let real_part: Basic = crate::functions::elementary::complexes::re(&alpha)?;
+    let bounds: Basic = and_(&[gt(&real_part, &int(-1))?, lt(&real_part, &int(fraction.excess() - 1))?]);
+    if is_false(&bounds) {
+        return Ok(None);
+    }
+    let Some(result) = finished(&value, f, x, true, &locator)? else {
+        return Ok(None);
+    };
+    let generic: ConditionalValue = ConditionalValue::new(result.value, and_(&[bounds, result.condition]));
+    let integers: Vec<i64> = (0..fraction.excess() - 1).collect();
+    if integers.is_empty() {
+        return Ok(Some(generic));
+    }
+    integer_exponents(generic, f, x, &alpha, &integers, assumptions)
+}
+
+/// The cases `Eq(alpha, n)` of the integers `n` in the range of the exponent
+/// where the value of [`keyhole_principal_value`] divides by zero (`1 -
+/// exp(2*pi*I*alpha)` vanishes), each the principal value of the rational
+/// integrand at that exponent ([`rational_principal_value`]), before the generic
+/// value; the exponent `c*s + d` of a single parameter `s`. `None` when the
+/// exponent is not of that form or a case is not found (`_integer_exponents`).
+fn integer_exponents(
+    generic: ConditionalValue,
+    e: &Basic,
+    x: &Basic,
+    alpha: &Basic,
+    integers: &[i64],
+    assumptions: &[Basic],
+) -> OptCV {
+    let symbols: Vec<Basic> = alpha.free_symbols().into_iter().collect();
+    let [parameter] = symbols.as_slice() else {
+        return Ok(None);
+    };
+    if !parameter.is_symbol() {
+        return Ok(None);
+    }
+    let slope: Basic = expand(&diff(alpha, parameter)?)?;
+    let offset: Basic = expand(&sub(alpha, &mul(&[slope.clone(), parameter.clone()])?)?)?;
+    if !slope.free_symbols().is_empty() || !offset.free_symbols().is_empty() || is_zero(&slope)? != Some(false) {
+        return Ok(None);
+    }
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    for n in integers {
+        let point: Basic = quotient(&sub(&int(*n), &offset)?, &slope)?;
+        if !is_singular(&replace1(&generic.value, parameter, &point)?) {
+            continue;
+        }
+        let integrand: Basic = replace1(e, parameter, &point)?;
+        let Some(found) = rational_principal_value(&integrand, x, &Basic::zero(), &oo(), assumptions)? else {
+            return Ok(None);
+        };
+        cases.push((found.value, and_(&[eq(parameter, &point)?, found.condition])));
+    }
+    if cases.is_empty() {
+        return Ok(Some(generic));
+    }
+    cases.push((generic.value, generic.condition));
+    of_branches(cases)
 }
 
 // ---------------------------------------------------------------------------
@@ -1275,6 +1512,13 @@ pub fn cauchy_principal_value(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assump
     let line: bool = *a == neg_oo() && *b == oo();
     if (line || (*a == Basic::zero() && *b == oo())) && has_function(&rest, &OSCILLATORY) {
         let found = fourier_principal_value(&rest, x, a, b, assumptions)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    let symbolic_power = |p: &Basic| p.is_pow() && p.args()[0] == *x && !p.args()[1].has(x);
+    if *a == Basic::zero() && *b == oo() && rest.preorder().iter().any(symbolic_power) {
+        let found = within(budget(), || keyhole_principal_value(&rest, x, assumptions))?.flatten();
         if found.is_some() {
             return Ok(found);
         }

@@ -30,6 +30,18 @@
 //! shared primes, or a sieve by congruences modulo prime powers which bounds
 //! one exponent.
 //!
+//! **Two cancelling pairs.** `c1 a**x + c2 a**z + c3 b**y + c4 b**w = 0` with
+//! coprime bases and pairs which cancel (`-c2/c1` a power of `a`, `-c4/c3` one of
+//! `b`; `2**x + 3**y = 2**z + 3**w`) has the family on which both pairs vanish,
+//! with all the exponents large, so that no congruence bounds them. After shifting
+//! `z` and `w` it is `C (a**x - a**z) = D (b**w - b**y)`;
+//! [`cancelling_pair_solutions`] finds the other solutions, `C a**z (a**u - 1) = D
+//! b**y (b**v - 1)` with `u, v >= 1`: the valuations at the primes of `a` and `b`
+//! (lifting the exponent) make `z` and `y` logarithmic in `v` and `u`, so that `C
+//! a**X - D b**Y` is at most polynomial in the exponents, and Baker's method with
+//! continued fractions bounds them, as for Pillai's equation with a constant which
+//! grows slowly.
+//!
 //! **Ramanujan–Nagell equations.** [`ramanujan_nagell`]: classes of
 //! solutions of Pell equations, a term of a binary recurrence being a power
 //! only below a bound of Baker and Wüstholz, reduced as above.
@@ -56,12 +68,14 @@ use std::sync::OnceLock;
 
 use crate::core::evalf::{real_int, real_rat, Real};
 use crate::error::{arithmetic_error, value_error, PolyError, PolyResult};
+use crate::ntheory::primetest::powmod;
 use crate::ntheory::{divisors, factorint, primerange};
 use crate::numbers::*;
 use crate::polys::domains::QQ;
 use crate::polys::rootisolation::dup_isolate_real_roots_sqf;
 use crate::polys::sqfreetools::dup_sqf_part;
 use crate::solvers::integers::{hermite_normal_form_with_transform, IntMatrix};
+use crate::solvers::thue_equation::AtPrecision;
 
 /// How many convergents beyond the first large enough one are tried in the
 /// reduction with three logarithms.
@@ -873,13 +887,21 @@ fn carmichael_factors(p: u64, e: u64) -> BTreeMap<u64, u64> {
 }
 
 fn pow_u64(a: u64, e: u64, modulus: u64) -> u64 {
+    // (the moduli of the sieve are small; a prime of a base may pass 2**32)
+    let product = |x: u64, y: u64| -> u64 {
+        if modulus <= u64::from(u32::MAX) {
+            x * y % modulus
+        } else {
+            (u128::from(x) * u128::from(y) % u128::from(modulus)) as u64
+        }
+    };
     let (mut base, mut e): (u64, u64) = (a % modulus, e);
     let mut result: u64 = 1 % modulus;
     while e > 0 {
         if e & 1 == 1 {
-            result = result * base % modulus;
+            result = product(result, base);
         }
-        base = base * base % modulus;
+        base = product(base, base);
         e >>= 1;
     }
     result
@@ -904,7 +926,7 @@ thread_local! {
 
 /// The multiplicative order of `a` modulo `p**e` (`p` does not divide `a`)
 /// (`_order_of`).
-fn order_of(a: u64, p: u64, e: u64) -> u64 {
+pub(crate) fn order_of(a: u64, p: u64, e: u64) -> u64 {
     let key: (u64, u64, u64) = (a, p, e);
     if let Some(found) = ORDERS.with(|o| o.borrow().get(&key).copied()) {
         return found;
@@ -978,7 +1000,7 @@ fn exponents_of(values: &[Int]) -> PolyResult<Exponents> {
 /// A particular integer solution of `A m = b` and a basis of the integer
 /// solutions of `A m = 0` (by the Hermite normal form), or `None` when there
 /// is no integer solution (`_integer_linear_solution`).
-fn integer_linear_solution(a: &[Vec<i64>], b: &[i64]) -> PolyResult<Option<(Exponents, Vec<Exponents>)>> {
+pub(crate) fn integer_linear_solution(a: &[Vec<i64>], b: &[i64]) -> PolyResult<Option<(Exponents, Vec<Exponents>)>> {
     let n: usize = a.first().map_or(0, |row| row.len());
     let matrix: IntMatrix = a
         .iter()
@@ -1872,6 +1894,9 @@ pub fn power_sum_solutions(
     if items.len() == 1 {
         return Ok((BTreeSet::new(), Vec::new()));
     }
+    if let Some(paired) = cancelling_pairs(&items, bounds)? {
+        return Ok(paired);
+    }
     let first: &Vec<Rat> = &items[0].1;
     let parts: Vec<Int> = items
         .iter()
@@ -1951,6 +1976,532 @@ pub fn power_sum_solutions(
         }
     }
     Ok((points, families))
+}
+
+// ---------------------------------------------------------------------------
+// two cancelling pairs of powers: c*(a**x - a**z) = d*(b**w - b**y)
+
+/// A solution `(z, u, y, v)` of `c a**z (a**u - 1) = d b**y (b**v - 1)`
+/// (`PairSolution`).
+pub type PairSolution = (i64, i64, i64, i64);
+
+/// The most points of the family of two cancelling pairs listed one by one in a
+/// bounded range (`_PAIR_POINTS`).
+const PAIR_POINTS: i64 = 10000;
+
+/// `lambda` with `v_p(b**v - 1) <= lambda + v_p(v)` for every `v >= 1`, `p` a
+/// prime which does not divide `b` (the lifting of the exponent): for an odd `p`
+/// the valuation is 0 unless the order `o` of `b` modulo `p` divides `v`, and
+/// then it is `v_p(b**o - 1) + v_p(v)` (`p` does not divide `o`); for `p = 2` it
+/// is `v_2(b - 1)` at an odd `v` and `v_2(b**2 - 1) + v_2(v) - 1` at an even one
+/// (`_lifting_excess`).
+fn lifting_excess(p: &Int, b: &Int) -> PolyResult<i64> {
+    if *p == int(2) {
+        return Ok(valuation(&(b * b - Int::ONE), p) - 1);
+    }
+    let small: u64 = u64::try_from(p.clone()).map_err(|_| arithmetic_error(format!("the prime {} is too large", p)))?;
+    let residue: u64 = u64::try_from(mod_floor(b, p)).expect("a residue");
+    let order: Int = Int::from(order_of(residue, small, 1));
+    // v_p(b**o - 1) by the powers modulo p**k: the Python writes b**o down, which for a large p is a number
+    // of o*log2(b) bits
+    let mut excess: i64 = 0;
+    let mut modulus: Int = p.clone();
+    while powmod(b, &order, &modulus).is_one() {
+        crate::timeout::check()?;
+        excess += 1;
+        modulus *= p;
+    }
+    Ok(excess)
+}
+
+/// The `z` with `v_p(c) + z v_p(a) = v_p(d) + v_p(value)` at every prime `p` of
+/// `a`, or `None` when there is none (`_valuation_exponent`).
+fn valuation_exponent(c: &Int, d: &Int, a: &Int, value: &Int) -> Option<i64> {
+    let mut found: Option<i64> = None;
+    for (p, k) in &factorint(a, None) {
+        let k: i64 = *k as i64;
+        let numerator: i64 = valuation(d, p) + valuation(value, p) - valuation(c, p);
+        let quotient: i64 = numerator.div_euclid(k);
+        if numerator.rem_euclid(k) != 0 || found.is_some_and(|z| z != quotient) {
+            return None;
+        }
+        found = Some(quotient);
+    }
+    found
+}
+
+/// `x**e` for a real `x > 0` (`mpmath.power`).
+fn real_power(x: &Real, e: &Real) -> Real {
+    (e * x.lnp()).expp()
+}
+
+/// `(M, e)` with `c a**z <= M v**e` for every solution of `c a**z (a**u - 1) = d
+/// b**y (b**v - 1)` (`v >= 1`): at a prime `p` of `a`, with `k = v_p(a)`, `k z =
+/// v_p(d) - v_p(c) + v_p(b**v - 1) <= v_p(d) - v_p(c) + lambda + log_p(v)`
+/// ([`lifting_excess`]), so that `a**z <= a**((v_p(d) - v_p(c) + lambda)/k)
+/// v**(log a/(k log p))`; the prime with the least exponent (`_pair_growth`).
+fn pair_growth(f: &Floats, c: &Int, d: &Int, a: &Int, b: &Int) -> PolyResult<(Real, Real)> {
+    let mut best: Option<(Real, Real)> = None;
+    for (p, k) in &factorint(a, None) {
+        let k: Real = f.small(*k as i64);
+        let top: Real = f.small(valuation(d, p) - valuation(c, p) + lifting_excess(p, b)?) / &k;
+        let exponent: Real = f.int(a).lnp() / (&k * f.int(p).lnp());
+        let bound: Real = f.int(c) * real_power(&f.int(a), &top);
+        let better: bool = match &best {
+            None => true,
+            Some((least, e)) => exponent < *e || (exponent == *e && bound < *least),
+        };
+        if better {
+            best = Some((bound, exponent));
+        }
+    }
+    best.ok_or_else(|| value_error("the base must be at least 2".to_string()))
+}
+
+/// The least `N >= 1` with `M log_base - e log M > offset` for every `M >= N`
+/// (the left side increases from `M = e/log_base` on) (`_first_beyond`).
+fn first_beyond(f: &Floats, log_base: &Real, e: &Real, offset: &Real) -> PolyResult<i64> {
+    let mut n: i64 = small_int(&ceil_int(&(e / log_base)))?.max(1);
+    loop {
+        crate::timeout::check()?;
+        let size: Real = f.small(n);
+        if &size * log_base - e * size.lnp() > *offset {
+            return Ok(n);
+        }
+        n += 1;
+    }
+}
+
+/// The growth of `|K|` in the equation `c a**X - d b**Y = K` of two cancelling
+/// pairs: `|K| <= R N**e`, `N = max(X, Y)`, and `X <= kappa Y` where `|K| <= d
+/// b**Y/2`.
+struct PairGrowth {
+    r: Real,
+    e: Real,
+    kappa: Real,
+}
+
+/// `Y0`: no solution of `c a**X - d b**Y = K` with `0 < |K| <= d b**Y/2`, `|K| <=
+/// R (kappa Y)**e` and `X <= kappa Y` has `Y >= Y0`. `Lambda = X log a - Y log b +
+/// log(c/d) = log(1 + K/(d b**Y))` is not zero and `|Lambda| <= 2 |K|/(d b**Y)`;
+/// the theorem of Baker and Wüstholz bounds `-log |Lambda|` by `C max(log(kappa
+/// Y), 1)` (two logarithms when `c = d`, three otherwise) (`_pair_baker_bound`).
+fn pair_baker_bound(f: &Floats, c: &Int, a: &Int, d: &Int, b: &Int, growth: &PairGrowth) -> PolyResult<Int> {
+    let PairGrowth { r, e, kappa } = growth;
+    let (log_a, log_b) = (f.int(a).lnp(), f.int(b).lnp());
+    let one: Real = f.one();
+    let heights: Real = f.max(log_a, f.one()) * f.max(log_b.clone(), f.one());
+    let constant: Real = if c == d {
+        f.int(&(Int::from(18 * 6 * 8) * Int::from(32u8).pow(4))) * f.small(4).lnp() * heights
+    } else {
+        let largest: &Int = if c > d { c } else { d };
+        f.int(&(Int::from(18 * 24 * 81) * Int::from(32u8).pow(5)))
+            * f.small(6).lnp()
+            * heights
+            * f.max(f.int(largest).lnp(), f.one())
+    };
+    let offset: Real = (f.small(2) * r / f.int(d)).lnp();
+    // Y log b - offset - e log(kappa Y) <= -log |Lambda| < C max(log(kappa Y), 1):
+    // the largest solution of the equality, by iteration from above
+    let mut y: Real = f.int(&Int::from(10u8).pow(60));
+    for _ in 0..300 {
+        let logarithm: Real = (kappa * &y).lnp();
+        y = (&constant * f.max(logarithm.clone(), one.clone()) + e * &logarithm + &offset) / &log_b;
+    }
+    let bound: Int = ceil_int(&(y * f.rational(&rat(1001, 1000)))) + Int::from(2u8);
+    let bound_real: Real = f.int(&bound);
+    let logarithm: Real = (kappa * &bound_real).lnp();
+    // beyond the bound the left-hand side grows faster
+    if !(bound_real > (&constant + e) / &log_b
+        && &bound_real * &log_b - &offset - e * &logarithm > &constant * f.max(logarithm.clone(), one))
+    {
+        return Err(arithmetic_error("the Baker bound was not established".to_string()));
+    }
+    Ok(bound)
+}
+
+/// A bound `Y1`, every solution of [`pair_baker_bound`] having `Y < Y1`.
+///
+/// * `c = d`: `|log b/log a - X/Y| = |Lambda|/(Y log a) <= 2 R (kappa Y)**e/(d
+///   b**Y Y log a)`; either `X/Y` is a convergent `p_k/q_k` with `q_k <= Y < Y0`
+///   (Legendre), and `1/((a_(k + 1) + 2) q_k**2) < |log b/log a - p_k/q_k|`, or
+///   the distance is at least `1/(2 Y**2)`; in both cases `b**Y <= 2 (A + 2) R
+///   kappa**e Y**(e + 1)/(d log a)`, `A` the largest partial quotient met before
+///   the denominators pass `Y0`;
+/// * `(c/d)**k = a**i b**j`: `k Lambda = X' log a - Y' log b` with `X' = k X + i`,
+///   `Y' = k Y - j`, the same with `Y' <= (k + |j|) Y`;
+/// * otherwise the lemma of Baker and Davenport in the form of Dujella and Pethő:
+///   `|X theta - Y + mu| <= 2 R (kappa Y)**e/(d b**Y log b)` with `theta = log
+///   a/log b`, `mu = log(c/d)/log b`, and a convergent `p/q` of `theta` with `eps =
+///   ||q mu|| - M ||q theta|| > 0` (`M >= kappa Y0 >= X`) gives `b**Y <= 2 R
+///   (kappa Y)**e q/(d eps log b)` (`_pair_reduced_bound`).
+fn pair_reduced_bound(
+    f: &Floats,
+    c: &Int,
+    a: &Int,
+    d: &Int,
+    b: &Int,
+    growth: &PairGrowth,
+    bound: &Int,
+) -> PolyResult<Int> {
+    let PairGrowth { r, e, kappa } = growth;
+    let scale: Real = f.small(2) * r * real_power(kappa, e);
+    let relation: Option<(Int, Int)> = if c == d {
+        Some((Int::ONE, Int::ZERO))
+    } else {
+        dependence(a, b, c, d).map(|(k, _, j)| (k, j))
+    };
+    if let Some((k, j)) = relation {
+        let quotients: Vec<Int> = stable_partial_quotients(a, b, &(&k * bound + abs(&j) + Int::ONE))?;
+        let top: Int = largest_after_first(&quotients)?;
+        let factor: Int = &k * (top + Int::from(2u8)) * (&k + abs(&j));
+        let offset: Real = (f.int(&factor) * &scale / (f.int(d) * f.int(a).lnp())).lnp();
+        let first: i64 = first_beyond(f, &f.int(b).lnp(), &(e + f.one()), &offset)?;
+        return Ok(std::cmp::max(abs(&j) + Int::ONE, Int::from(first)));
+    }
+    let largest_x: Int = ceil_int(&(kappa * f.int(bound))) + Int::ONE;
+    let digits: usize = 2 * decimal_length(&largest_x) + 260;
+    let g: Floats = Floats::digits(digits);
+    let log_b: Real = g.int(b).lnp();
+    let theta: Real = g.int(a).lnp() / &log_b;
+    let mu: Real = (g.int(c) / g.int(d)).lnp() / &log_b;
+    let tolerance: Real = g.one() / g.int(&Int::from(10u8).pow(30));
+    let largest_x_real: Real = g.int(&largest_x);
+    let six_x: Int = Int::from(6u8) * &largest_x;
+    let distance = |x: &Real| -> Real { abs_real(x - g.int(&x.round().to_int().value())) };
+    let mut rest: Real = theta.clone();
+    let (mut q_previous, mut q): (Int, Int) = (Int::ONE, Int::ZERO);
+    let mut tried: usize = 0;
+    while tried < CONVERGENTS {
+        crate::timeout::check()?;
+        let term: Int = floor_int(&rest);
+        let next: Int = &term * &q + &q_previous;
+        q_previous = q;
+        q = next;
+        let fraction: Real = rest - g.int(&term);
+        if fraction == Real::ZERO {
+            break;
+        }
+        rest = g.one() / fraction;
+        if q <= six_x {
+            continue;
+        }
+        tried += 1;
+        if decimal_length(&q) + 40 > digits / 2 {
+            break;
+        }
+        let q_real: Real = g.int(&q);
+        let eps: Real = distance(&(&q_real * &mu)) - &largest_x_real * distance(&(&q_real * &theta));
+        if eps > tolerance {
+            let offset: Real = (&scale * &q_real / (g.int(d) * eps * &log_b)).lnp();
+            return Ok(Int::from(first_beyond(&g, &log_b, e, &offset)?));
+        }
+    }
+    Err(arithmetic_error(format!(
+        "the reduction with the convergents of log {}/log {} fails for {}/{}",
+        a, b, c, d
+    )))
+}
+
+/// `(X1, Y1)`: every solution of `c a**z (a**u - 1) = d b**y (b**v - 1)` with `z, y
+/// >= 0` and `u, v >= 1` has `X = z + u < X1` and `Y = y + v < Y1`.
+///
+/// It is `c a**X - d b**Y = K` with `K = c a**z - d b**y`, not zero (otherwise
+/// `a**u = b**v`), and `|K| <= R N**e` for `N = max(X, Y)` ([`pair_growth`]: the
+/// valuations make `z` and `y` logarithmic in `v` and `u`). When `d b**Y < 2 |K|`,
+/// both `c a**X < 3 R N**e` and `d b**Y < 2 R N**e`, which bounds `N`; otherwise `X
+/// <= kappa Y` and Baker's method ([`pair_baker_bound`], [`pair_reduced_bound`])
+/// (`_pair_bounds`).
+fn pair_bounds(c: &Int, a: &Int, d: &Int, b: &Int) -> PolyResult<(i64, i64)> {
+    let f: Floats = Floats::digits(50);
+    let (log_a, log_b) = (f.int(a).lnp(), f.int(b).lnp());
+    let (growth_a, e_a) = pair_growth(&f, c, d, a, b)?;
+    let (growth_b, e_b) = pair_growth(&f, d, c, b, a)?;
+    let ratio: Real = abs_real((f.int(c) / f.int(d)).lnp());
+    let growth = PairGrowth {
+        r: growth_a + growth_b,
+        e: f.max(e_a, e_b),
+        kappa: f.max(f.one(), (&log_b + ratio + f.one()) / &log_a),
+    };
+    let PairGrowth { r, e, kappa } = &growth;
+    let small: i64 = std::cmp::max(
+        first_beyond(&f, &log_a, e, &(f.small(3) * r / f.int(c)).lnp())?,
+        first_beyond(&f, &log_b, e, &(f.small(2) * r / f.int(d)).lnp())?,
+    );
+    let bound: Int = pair_baker_bound(&f, c, a, d, b, &growth)?;
+    let reduced: Int = pair_reduced_bound(&f, c, a, d, b, &growth, &bound)?.min(bound);
+    let largest_x: i64 = small_int(&ceil_int(&(kappa * f.int(&reduced))))? + 1;
+    Ok((small.max(largest_x), small.max(small_int(&reduced)?)))
+}
+
+/// All the integers `z, y` and `u, v >= 1` with `c a**z (a**u - 1) = d b**y (b**v -
+/// 1)`, for coprime integers `a, b >= 2` and `c, d >= 1`: the solutions of `c (a**x
+/// - a**z) = d (b**w - b**y)` with `x = z + u > z` and `w = y + v > y`, those which
+/// no cancellation of the two pairs gives (`2**x + 3**y = 2**z + 3**w`).
+///
+/// The proof (carried out here):
+///
+/// 1. at a prime `p` of `a`, `p` divides neither `a**u - 1` nor `b`, so `v_p(c) + z
+///    v_p(a) = v_p(d) + v_p(b**v - 1)`, and by the lifting of the exponent `v_p(b**v
+///    - 1) <= lambda_p + v_p(v)`: `z` is at least a constant and at most a constant
+///    plus `log_p(v)/v_p(a)`; the same for `y` at the primes of `b`. The least values
+///    are moved to 0 (the coefficients multiplied by powers of `a` and `b`);
+/// 2. `c a**X - d b**Y = K` with `X = z + u`, `Y = y + v` and `K = c a**z - d b**y`
+///    nonzero and at most polynomial in `max(X, Y)`; then `X log a - Y log b +
+///    log(c/d)` is exponentially small in `Y`, the theorem of Baker and Wüstholz
+///    bounds `Y`, and continued fractions (or the lemma of Baker and Davenport)
+///    reduce the bound to a few dozen ([`pair_bounds`]);
+/// 3. below the bound `z` is read off `v` and `y` off `u` (the valuations of step 1
+///    are equalities) and every pair `(u, v)` is tried exactly.
+///
+/// `2**z (2**u - 1) = 3**y (3**v - 1)` has the solutions `(1, 1, 0, 1)`, `(1, 2, 1,
+/// 1)`, `(3, 1, 0, 2)`, `(3, 2, 1, 2)` and `(4, 4, 1, 4)`; the last is `16*15 =
+/// 3*80`: `2**8 + 3 = 2**4 + 3**5` (`cancelling_pair_solutions`).
+pub fn cancelling_pair_solutions(c: &Int, a: &Int, d: &Int, b: &Int) -> PolyResult<BTreeSet<PairSolution>> {
+    let two: Int = int(2);
+    if *a < two || *b < two || !gcd(a, b).is_one() {
+        return Err(value_error("the bases must be coprime and at least 2".to_string()));
+    }
+    if *c < Int::ONE || *d < Int::ONE {
+        return Err(value_error("the coefficients must be positive".to_string()));
+    }
+    // the least exponents: v_p(a) z >= v_p(d) - v_p(c) at every prime of a
+    let least = |c: &Int, d: &Int, a: &Int| -> i64 {
+        factorint(a, None)
+            .iter()
+            .map(|(p, k)| -(valuation(c, p) - valuation(d, p)).div_euclid(*k as i64))
+            .max()
+            .unwrap_or(0)
+    };
+    let (z_low, y_low) = (least(c, d, a), least(d, c, b));
+    let mut c1: Int = c * int_pow(a, z_low.max(0))? * int_pow(b, (-y_low).max(0))?;
+    let mut d1: Int = d * int_pow(b, y_low.max(0))? * int_pow(a, (-z_low).max(0))?;
+    let common: Int = gcd(&c1, &d1);
+    c1 = div_floor(&c1, &common);
+    d1 = div_floor(&d1, &common);
+    let (x_bound, y_bound) = pair_bounds(&c1, a, &d1, b).map_err(arithmetic_as_not_implemented)?;
+    // z from v and y from u by the valuations, z, y >= 0 after the shift
+    let mut by_v: Vec<(i64, i64)> = Vec::new();
+    for v in 1..=y_bound {
+        crate::timeout::check()?;
+        if let Some(z) = valuation_exponent(&c1, &d1, a, &(int_pow(b, v)? - Int::ONE)).filter(|z| *z >= 0) {
+            by_v.push((v, z));
+        }
+    }
+    let mut by_u: Vec<(i64, i64, Int)> = Vec::new();
+    for u in 1..=x_bound {
+        crate::timeout::check()?;
+        if let Some(y) = valuation_exponent(&d1, &c1, b, &(int_pow(a, u)? - Int::ONE)).filter(|y| *y >= 0) {
+            by_u.push((u, y, &d1 * int_pow(b, y)?));
+        }
+    }
+    let mut solutions: BTreeSet<PairSolution> = BTreeSet::new();
+    for (v, z) in &by_v {
+        crate::timeout::check()?;
+        let (left, right): (Int, Int) = (&c1 * int_pow(a, *z)?, int_pow(b, *v)? - Int::ONE);
+        for (u, y, scale) in &by_u {
+            if &left * (int_pow(a, *u)? - Int::ONE) == scale * &right {
+                solutions.insert((z + z_low, *u, y + y_low, *v));
+            }
+        }
+    }
+    Ok(solutions)
+}
+
+/// A piece `(start, step, nonnegative)` of an interval ([`interval_pieces`]).
+type Piece = (i64, i64, bool);
+
+/// The integers of an interval as `(start, step, nonnegative)`: single values
+/// (`step = 0`), a half-line `start + step*t` with `t >= 0`, or the line `t`
+/// (`nonnegative` false) (`_interval_pieces`).
+fn interval_pieces((low, high): Bounds) -> PolyResult<Vec<Piece>> {
+    Ok(match (low, high) {
+        (Some(low), Some(high)) => {
+            if high.saturating_sub(low) > PAIR_POINTS {
+                return Err(not_implemented(
+                    "a family of two cancelling pairs in a wide bounded range",
+                ));
+            }
+            // empty when low > high
+            (low..=high).map(|v| (v, 0, true)).collect()
+        }
+        (Some(low), None) => vec![(low, 1, true)],
+        (None, Some(high)) => vec![(high, -1, true)],
+        (None, None) => vec![(0, 1, false)],
+    })
+}
+
+/// `_meet`.
+fn meet(first: &Bounds, second: &Bounds) -> Bounds {
+    (
+        first.0.into_iter().chain(second.0).max(),
+        first.1.into_iter().chain(second.1).min(),
+    )
+}
+
+/// The solutions of `c1 a**x + c2 a**z + c3 b**y + c4 b**w = 0` (four unknowns, one
+/// in each term) when each pair can cancel, `-c2/c1` a power of `a` and `-c4/c3` one
+/// of `b`: after shifting `z` and `w` it is `C (a**P - a**Q) = D (b**S - b**R)`, `C,
+/// D > 0`. The pairs cancel on the family `P = Q`, `R = S`; every other solution has
+/// `P > Q` and `S > R` or `P < Q` and `S < R`, given by
+/// [`cancelling_pair_solutions`]. `None` for other shapes (the sieve cannot bound
+/// the exponents of these: the family has them all large); `NotImplementedError` for
+/// bases with a common prime (`_cancelling_pairs`).
+fn cancelling_pairs(
+    items: &[RationalPowerTerm],
+    bounds: &[Bounds],
+) -> PolyResult<Option<(BTreeSet<Exponents>, Vec<ExponentFamily>)>> {
+    let d: usize = bounds.len();
+    if items.len() != 4 || d != 4 {
+        return Ok(None);
+    }
+    // each term: one unknown m_k = sigma_k n_k + tau_k with an integer base
+    let mut unknown: Vec<usize> = Vec::new();
+    let mut bases: Vec<Int> = Vec::new();
+    let mut sigma: Vec<i64> = vec![1; d];
+    for (_, term_bases) in items {
+        let used: Vec<usize> = (0..d).filter(|k| term_bases[*k] != Rat::ONE).collect();
+        let [k] = used.as_slice() else {
+            return Ok(None);
+        };
+        let mut value: Rat = term_bases[*k].clone();
+        if value < Rat::ONE {
+            value = recip(&value);
+            sigma[*k] = -1;
+        }
+        if !rat_is_integer(&value) {
+            return Ok(None);
+        }
+        unknown.push(*k);
+        bases.push(numer(&value));
+    }
+    let a: Int = bases[0].clone();
+    let (first, second): (Vec<usize>, Vec<usize>) = (0..4).partition(|i| bases[*i] == a);
+    let ([p_term, q_term], [r_term, s_term]) = (first.as_slice(), second.as_slice()) else {
+        return Ok(None);
+    };
+    let b: Int = bases[*r_term].clone();
+    if unknown.iter().collect::<BTreeSet<_>>().len() != d || bases[*s_term] != b {
+        return Ok(None);
+    }
+    let mut tau: Vec<i64> = vec![0; d];
+    let mut coefficients: Vec<Rat> = Vec::new();
+    for (i, j, base) in [(*p_term, *q_term, &a), (*r_term, *s_term, &b)] {
+        let ratio: Rat = -&items[j].0 / &items[i].0;
+        if ratio <= Rat::ZERO {
+            return Ok(None);
+        }
+        let shift: Option<i64> = if rat_is_integer(&ratio) {
+            exponent_of(&numer(&ratio), base).map(|e| e as i64)
+        } else if numer(&ratio).is_one() {
+            exponent_of(&denom(&ratio), base).map(|e| -(e as i64))
+        } else {
+            None
+        };
+        let Some(shift) = shift else {
+            return Ok(None);
+        };
+        // c_j base**m_j = -c_i base**(m_j + shift)
+        tau[unknown[j]] = shift;
+        coefficients.push(items[i].0.clone());
+    }
+    if !gcd(&a, &b).is_one() {
+        return Err(not_implemented(
+            "two cancelling pairs of powers of bases with a common prime",
+        ));
+    }
+    let scale: Int = lcm(&denom(&coefficients[0]), &denom(&coefficients[1]));
+    let scaled = |v: &Rat| -> Int { numer(v) * div_floor(&scale, &denom(v)) };
+    let (mut big_c, mut big_d): (Int, Int) = (scaled(&coefficients[0]), scaled(&coefficients[1]));
+    let (mut p, mut q): (usize, usize) = (unknown[*p_term], unknown[*q_term]);
+    let (mut r, mut s): (usize, usize) = (unknown[*r_term], unknown[*s_term]);
+    if is_negative(&big_c) {
+        big_c = -big_c;
+        (p, q) = (q, p);
+    }
+    if is_negative(&big_d) {
+        big_d = -big_d;
+        (r, s) = (s, r);
+    }
+    let common: Int = gcd(&big_c, &big_d);
+    big_c = div_floor(&big_c, &common);
+    big_d = div_floor(&big_d, &common);
+    // the ranges of the m_k
+    let ranges: Vec<Bounds> = bounds
+        .iter()
+        .enumerate()
+        .map(|(k, (low, high))| {
+            if sigma[k] == 1 {
+                (low.map(|v| v + tau[k]), high.map(|v| v + tau[k]))
+            } else {
+                (high.map(|v| tau[k] - v), low.map(|v| tau[k] - v))
+            }
+        })
+        .collect();
+    let original = |m: &[i64]| -> Exponents { (0..d).map(|k| sigma[k] * (m[k] - tau[k])).collect() };
+    let inside = |m: &[i64]| -> bool {
+        m.iter()
+            .zip(&ranges)
+            .all(|(v, (low, high))| low.map_or(true, |low| *v >= low) && high.map_or(true, |high| *v <= high))
+    };
+    let mut points: BTreeSet<Exponents> = BTreeSet::new();
+    for (z, u, y, v) in cancelling_pair_solutions(&big_c, &a, &big_d, &b)? {
+        for (p_value, q_value, r_value, s_value) in [(z + u, z, y, y + v), (z, z + u, y + v, y)] {
+            let mut m: Exponents = vec![0; d];
+            (m[p], m[q], m[r], m[s]) = (p_value, q_value, r_value, s_value);
+            if inside(&m) {
+                points.insert(original(&m));
+            }
+        }
+    }
+    // the family P = Q = s, R = S = t
+    let mut families: Vec<ExponentFamily> = Vec::new();
+    let s_pieces: Vec<Piece> = interval_pieces(meet(&ranges[p], &ranges[q]))?;
+    let t_pieces: Vec<Piece> = interval_pieces(meet(&ranges[r], &ranges[s]))?;
+    if (s_pieces.len() * t_pieces.len()) as i64 > PAIR_POINTS {
+        return Err(not_implemented(
+            "a family of two cancelling pairs in a wide bounded range",
+        ));
+    }
+    let rays: bool = s_pieces
+        .iter()
+        .chain(&t_pieces)
+        .any(|(_, step, nonnegative)| *step != 0 && *nonnegative);
+    let split = |pieces: Vec<Piece>| -> Vec<Piece> {
+        if rays && pieces == [(0, 1, false)] {
+            vec![(0, 1, true), (-1, -1, true)]
+        } else {
+            pieces
+        }
+    };
+    let (s_pieces, t_pieces) = (split(s_pieces), split(t_pieces));
+    for (s0, s_step, s_flag) in &s_pieces {
+        for (t0, t_step, t_flag) in &t_pieces {
+            let mut m0: Exponents = vec![0; d];
+            (m0[p], m0[q], m0[r], m0[s]) = (*s0, *s0, *t0, *t0);
+            let offset: Exponents = original(&m0);
+            let mut directions: Vec<Exponents> = Vec::new();
+            let mut all_nonnegative: bool = true;
+            for (step, flag, pair) in [(*s_step, *s_flag, [p, q]), (*t_step, *t_flag, [r, s])] {
+                if step != 0 {
+                    directions.push(
+                        (0..d)
+                            .map(|k| if pair.contains(&k) { sigma[k] * step } else { 0 })
+                            .collect(),
+                    );
+                    all_nonnegative = all_nonnegative && flag;
+                }
+            }
+            if directions.is_empty() {
+                points.insert(offset);
+                continue;
+            }
+            // the parameters in the order of the unknowns
+            directions.sort_by_key(|direction| direction.iter().position(|v| *v != 0));
+            families.push((offset, directions, all_nonnegative));
+        }
+    }
+    Ok(Some((points, families)))
 }
 
 // ---------------------------------------------------------------------------
@@ -2526,5 +3077,18 @@ mod tests {
             (vec![rat(-5, 2)], rat(1, 1)),
         ];
         assert_eq!(exponential_polynomial_roots(&terms).unwrap(), vec![-1, 1]);
+    }
+
+    /// The docstring of `cancelling_pair_solutions`, and the lifting of the
+    /// exponent: `v_2(3**2 - 1) - 1 = 2`, `v_3(2**2 - 1) = 1`, `v_11(3**5 - 1) = 2`.
+    #[test]
+    fn two_cancelling_pairs() {
+        let found = cancelling_pair_solutions(&int(1), &int(2), &int(1), &int(3)).unwrap();
+        let expected = [(1, 1, 0, 1), (1, 2, 1, 1), (3, 1, 0, 2), (3, 2, 1, 2), (4, 4, 1, 4)];
+        assert_eq!(found, BTreeSet::from(expected));
+        assert!(cancelling_pair_solutions(&int(1), &int(2), &int(1), &int(6)).is_err());
+        assert_eq!(lifting_excess(&int(2), &int(3)).unwrap(), 2);
+        assert_eq!(lifting_excess(&int(3), &int(2)).unwrap(), 1);
+        assert_eq!(lifting_excess(&int(11), &int(3)).unwrap(), 2);
     }
 }

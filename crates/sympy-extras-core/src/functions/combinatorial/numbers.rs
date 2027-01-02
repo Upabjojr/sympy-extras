@@ -17,6 +17,7 @@ use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
 use crate::error::{not_ported, value_error, PolyError, PolyResult};
+use crate::functions::special::zeta_functions::{EXACT_BERNOULLI_LIMIT, EXACT_TERMS_LIMIT};
 use crate::numbers::{denom, numer, Int, Rat};
 
 fn node(f: Function, args: Vec<Basic>) -> Basic {
@@ -238,13 +239,15 @@ fn bernoulli_eval(args: &[Basic]) -> PolyResult<Basic> {
             if is_true(n, Predicate::odd) && is_true(&sub(n, &Basic::one())?, Predicate::positive) {
                 return Ok(Basic::zero());
             }
-            if let Some(k) = k {
+            if let Some(k) = k.filter(|k| *k <= EXACT_BERNOULLI_LIMIT) {
+                // (no exact value of a size beyond the limit: bernoulli(10**20) never returned,
+                // sympy/sympy#32168 EC23; docs/conventions.md)
                 return number(&bernoulli_number(k)?);
             }
             Ok(node(Function::Bernoulli, args.to_vec()))
         }
         Some(x) => {
-            if let Some(k) = k {
+            if let Some(k) = k.filter(|k| *k <= EXACT_BERNOULLI_LIMIT) {
                 return crate::functions::special::zeta_functions::bernoulli_polynomial(checked(k)?, x);
             }
             Ok(node(Function::Bernoulli, args.to_vec()))
@@ -280,8 +283,12 @@ fn harmonic_eval(args: &[Basic]) -> PolyResult<Basic> {
         return Ok(node(Function::Harmonic, args.to_vec()));
     }
     let order: Option<i64> = as_int(&m);
-    if let Some(order) = order.filter(|o| *o <= 0) {
-        let degree: Basic = int(1 - checked(order)?);
+    if m.as_rational().is_some() && is_true(&m, Predicate::integer) && is_true(&m, Predicate::nonpositive) {
+        // (exact up to EXACT_BERNOULLI_LIMIT, sympy/sympy#32168 EC23; docs/conventions.md)
+        let Some(order) = order.filter(|o| *o > -EXACT_BERNOULLI_LIMIT) else {
+            return Ok(node(Function::Harmonic, args.to_vec()));
+        };
+        let degree: Basic = int(1 - order);
         let top: Basic = sub(
             &bernoulli(&degree, Some(&add(&[n.clone(), Basic::one()])?))?,
             &bernoulli(&degree, None)?,
@@ -297,11 +304,14 @@ fn harmonic_eval(args: &[Basic]) -> PolyResult<Basic> {
     {
         return Ok(if m == Basic::one() { Basic::zoo() } else { Basic::nan() });
     }
+    if k > EXACT_TERMS_LIMIT {
+        // (no exact value of a size beyond the limit: harmonic(10**6) took minutes)
+        return Ok(node(Function::Harmonic, args.to_vec()));
+    }
     if k >= 0 {
         if let Some(order) = order {
             return number(&super::exact::harmonic(index(k)?, index(order)?)?);
         }
-        let k: i64 = checked(k)?;
         let mut terms: Vec<Basic> = Vec::new();
         for j in 1..=k {
             terms.push(pow(&int(j), &mul(&[Basic::negative_one(), m.clone()])?)?);
@@ -342,7 +352,7 @@ fn euler_eval(args: &[Basic]) -> PolyResult<Basic> {
             Ok(node(Function::Euler, args.to_vec()))
         }
         Some(x) => {
-            if let Some(k) = k {
+            if let Some(k) = k.filter(|k| *k < EXACT_BERNOULLI_LIMIT) {
                 return polynomial(&euler_coefficients(checked(k)?), x);
             }
             Ok(node(Function::Euler, args.to_vec()))
@@ -398,13 +408,13 @@ fn genocchi_eval(args: &[Basic]) -> PolyResult<Basic> {
             if is_true(n, Predicate::odd) && is_true(&sub(n, &Basic::one())?, Predicate::positive) {
                 return Ok(Basic::zero());
             }
-            if k.is_some() {
+            if n.as_rational().is_some() {
                 return mul(&[int(2), sub(&Basic::one(), &pow(&int(2), n)?)?, bernoulli(n, None)?]);
             }
             Ok(node(Function::Genocchi, args.to_vec()))
         }
         Some(x) => {
-            if let Some(k) = k {
+            if let Some(k) = k.filter(|k| *k <= EXACT_BERNOULLI_LIMIT) {
                 return polynomial(&genocchi_coefficients(checked(k)?), x);
             }
             Ok(node(Function::Genocchi, args.to_vec()))
@@ -584,10 +594,12 @@ pub fn number_facts(f: Function, args: &[Basic]) -> FactList {
                     }
                     facts.set(P::positive, false);
                 } else {
-                    if is_true(n, P::zero) || is_true(n, P::odd) {
+                    let half_is_even: Option<bool> = half.as_ref().and_then(|h| is(h, P::even));
+                    if is_true(n, P::zero) || is_true(n, P::odd) || half_is_even == Some(false) {
                         facts.set(P::positive, false);
-                    } else if let Some(v) = half.as_ref().and_then(|h| is(h, P::even)) {
-                        facts.set(P::positive, v);
+                    } else if half_is_even == Some(true) && is(n, P::zero) == Some(false) {
+                        // (not SymPy's positive for n = 4*k, which may be 0: genocchi(0) = 0; noon round, task AX1)
+                        facts.set(P::positive, true);
                     }
                     if let Some(v) = half.as_ref().and_then(|h| is(h, P::odd)) {
                         facts.set(P::negative, v);
@@ -792,13 +804,19 @@ pub fn number_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
         Function::Harmonic => {
             let one: Complex = c_int(1, wp);
             let m: Complex = values.get(1).cloned().unwrap_or_else(|| one.clone());
-            if is_integral(&m) == Some(1) {
+            // digamma(n + 1) + EulerGamma and zeta(m) - zeta(m, n + 1) cancel for a small n (harmonic(1e-20) had the
+            // wrong sign, sympy/sympy#32168 EC11): the bits lost are recorded, for evalf to raise the working
+            // precision
+            let pair: [Complex; 2] = if is_integral(&m) == Some(1) {
                 // mpmath's harmonic(n) = digamma(n + 1) + EulerGamma
                 let g: Complex = complex_real(crate::core::evalf::euler_gamma(wp), wp);
-                &polygamma(0, &(z + &one), wp)? + &g
+                [polygamma(0, &(z + &one), wp)?, g]
             } else {
-                &hurwitz_zeta(&m, &one, wp)? - &hurwitz_zeta(&m, &(z + &one), wp)?
-            }
+                [hurwitz_zeta(&m, &one, wp)?, -hurwitz_zeta(&m, &(z + &one), wp)?]
+            };
+            let total: Complex = &pair[0] + &pair[1];
+            crate::core::evalf::record_cancellation(&pair, &total, prec);
+            total
         }
         Function::Bernoulli | Function::Euler | Function::Genocchi => {
             let k: i64 = is_integral(z).filter(|k| *k >= 0)?;

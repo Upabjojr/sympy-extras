@@ -4,11 +4,15 @@
 //! `trigamma`), of `lowergamma` in its order, of `besseli`, `besselk` and
 //! their helpers `_besseli`, `_besselk`. `None` for a class without a rule
 //! of its own; SymPy's `PoleError` where the rule falls back to
-//! `Function._eval_aseries`.
+//! `Function._eval_aseries`. The expansions along the other rays are in
+//! `asymptotic_rules.rs`, `special/bessel_asymptotics.rs` and
+//! `special/confluent_asymptotics.rs`.
 
 use crate::core::basic::{Basic, Function, Head};
 use crate::error::{pole_error, PolyError, PolyResult};
+use crate::functions::leading_terms::beta_leading_term;
 use crate::functions::special::gamma_functions::{stirling_ray, within_sector};
+use crate::functions::special::incomplete_gamma_uniform::{both_at_infinity, both_at_infinity_leading};
 
 type R = PolyResult<Basic>;
 
@@ -60,10 +64,121 @@ fn is_oo(e: &Basic) -> bool {
     matches!(e.head(), Head::Infinity)
 }
 
+/// The expansion `found` or, where there is none, the error of
+/// `DefinedFunction._eval_aseries`.
+fn or_default(found: Option<Basic>, f: &Basic, args0: &[Basic]) -> R {
+    found.ok_or_else(|| default(f, args0))
+}
+
+/// The asymptotic series of the functions which are expanded along the rays by
+/// `functions/asymptotic_rules.rs`, `functions/special/bessel_asymptotics.rs`
+/// and `functions/special/confluent_asymptotics.rs`; the outer `None` for the
+/// other classes.
+fn ray_rule(
+    f: &Basic,
+    g: Function,
+    n: i64,
+    args0: &[Basic],
+    x: &Basic,
+    logx: Option<&Basic>,
+) -> PolyResult<Option<Option<Basic>>> {
+    use crate::functions::asymptotic_rules::{
+        beta_at_infinity, gamma_at_infinity, hurwitz_at_infinity, hyperbolic_integral_at_infinity, lerch_at_infinity,
+        polylog_at_infinity, riemann_at_infinity, uppergamma_at_infinity,
+    };
+    use crate::functions::special::bessel_asymptotics::{
+        airy_at_infinity, anger_weber_at_infinity, bessel_at_infinity, kelvin_at_infinity, lommel_at_infinity,
+        spherical_at_infinity, struve_at_infinity, Cylinder,
+    };
+    use crate::functions::special::confluent_asymptotics::{parabolic_at_infinity, whittaker_at_infinity};
+    let a: &[Basic] = f.args();
+    let cylinder = |kind: Cylinder| bessel_at_infinity(kind, &a[0], &a[1], x, n, logx);
+    let spherical = |kind: Cylinder| spherical_at_infinity(kind, &a[0], &a[1], x, n, logx);
+    let depends = |e: &Basic| e.free_symbols().contains(x);
+    Ok(Some(match g {
+        // Stirling's series for |arg(z)| < pi, through the reflection formula on the negative axis (not SymPy's,
+        // which has none: gamma(1/x) and gamma(I*x) at oo raised PoleError)
+        Function::Gamma => gamma_at_infinity(&a[0], &args0[0], n, x, logx)?,
+        // the argument going to an infinity with a fixed (DLMF 8.11.2); a going to oo with z fixed: Stirling's
+        // series of gamma(a), lowergamma(a, z) being smaller than every term (not SymPy's, which has none); both
+        // arguments to +oo (gaps round, task LS): DLMF 8.11.6, 8.11.7 and Temme's expansion 8.12
+        Function::UpperGamma => {
+            if !a[0].has(x) {
+                uppergamma_at_infinity(&a[0], &a[1], &args0[1], n, x, logx)?
+            } else if !a[1].has(x) && is_oo(&args0[0]) {
+                gamma_at_infinity(&a[0], &args0[0], n, x, logx)?
+            } else if is_oo(&args0[0]) && is_oo(&args0[1]) {
+                both_at_infinity(false, &a[0], &a[1], x, n, logx)?
+            } else {
+                None
+            }
+        }
+        // gamma(b)*exp(loggamma(a) - loggamma(a + b)) as a goes to an infinity off the negative axis with b fixed
+        Function::Beta => {
+            let last: usize = a.len() - 1;
+            beta_at_infinity(&a[0], &a[last], &args0[0], &args0[last], n, x, logx)?
+        }
+        // along the real axis, from the series of Ei and E1 (not SymPy's, which has none)
+        Function::Shi | Function::Chi => hyperbolic_integral_at_infinity(g == Function::Shi, &a[0], &args0[0], n, x)?,
+        // DLMF 25.11.43 as a goes to an infinity off the negative axis with s not 1, the Dirichlet series of
+        // zeta(s) as s goes to +oo (not SymPy's, which has none)
+        Function::Zeta => {
+            if a.len() == 2 && depends(&a[1]) {
+                hurwitz_at_infinity(&a[0], &a[1], &args0[1], n, x, logx)?
+            } else if a.len() == 1 || a[1] == Basic::one() {
+                riemann_at_infinity(&a[0], &args0[0], n, x)?
+            } else {
+                None
+            }
+        }
+        // the inversion formula for a positive integer order
+        Function::PolyLog => {
+            if a[0].has(x) {
+                None
+            } else {
+                polylog_at_infinity(&a[0], &a[1], &args0[1], n, x)?
+            }
+        }
+        // the binomial series in 1/a as a goes to oo with |z| <= 1, z != 1
+        Function::LerchPhi => lerch_at_infinity(&a[0], &a[1], &a[2], &args0[2], n, x, logx)?,
+        // the Bessel family along a ray (DLMF 10.17, 10.40)
+        Function::BesselJ => cylinder(Cylinder::J)?,
+        Function::BesselY => cylinder(Cylinder::Y)?,
+        Function::Hankel1 => cylinder(Cylinder::H1)?,
+        Function::Hankel2 => cylinder(Cylinder::H2)?,
+        Function::SphericalJ => spherical(Cylinder::J)?,
+        Function::SphericalY => spherical(Cylinder::Y)?,
+        Function::SphericalHankel1 => spherical(Cylinder::H1)?,
+        Function::SphericalHankel2 => spherical(Cylinder::H2)?,
+        Function::AiryAiPrime | Function::AiryBiPrime => airy_at_infinity(g, &a[0], x, n, logx)?,
+        Function::KelvinBer | Function::KelvinBei | Function::KelvinKer | Function::KelvinKei => {
+            kelvin_at_infinity(g, &a[0], &a[1], x, n, logx)?
+        }
+        Function::StruveH | Function::StruveL => struve_at_infinity(g == Function::StruveL, &a[0], &a[1], x, n, logx)?,
+        Function::AngerJ | Function::WeberE => {
+            anger_weber_at_infinity(g == Function::AngerJ, &a[0], &a[1], x, n, logx)?
+        }
+        Function::LommelS1 | Function::LommelS2 => {
+            lommel_at_infinity(g == Function::LommelS1, &a[0], &a[1], &a[2], x, n, logx)?
+        }
+        // the confluent functions along a ray (DLMF 12.9, 13.14.33, 13.19)
+        Function::WhittakerM | Function::WhittakerW => {
+            whittaker_at_infinity(g == Function::WhittakerM, &a[0], &a[1], &a[2], x, n, logx)?
+        }
+        Function::ParabolicCylinderD | Function::ParabolicCylinderV => {
+            parabolic_at_infinity(g == Function::ParabolicCylinderD, &a[0], &a[1], x, n, logx)?
+        }
+        _ => return Ok(None),
+    }))
+}
+
 /// The asymptotic series of `f` (`_eval_aseries`), `None` when its class
 /// has no rule of its own.
 pub fn aseries_rule(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<&Basic>) -> PolyResult<Option<Basic>> {
     let Head::Function(g) = f.head() else { return Ok(None) };
+    if let Some(found) = ray_rule(f, *g, n, args0, x, logx)? {
+        return or_default(found, f, args0).map(Some);
+    }
     Ok(Some(match g {
         Function::LogGamma => loggamma_aseries(f, n, args0, x, logx)?,
         Function::PolyGamma => polygamma_aseries(f, &f.args()[0], &f.args()[1], n, args0, x, logx)?,
@@ -75,7 +190,7 @@ pub fn aseries_rule(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<
             let args: Vec<Basic> = std::iter::once(Basic::one()).chain(args0.iter().cloned()).collect();
             polygamma_aseries(f, &Basic::one(), &f.args()[0], n, &args, x, logx)?
         }
-        Function::LowerGamma => lowergamma_aseries(f, n, args0, x)?,
+        Function::LowerGamma => lowergamma_aseries(f, n, args0, x, logx)?,
         Function::Erfs => erfs_aseries(f, n, args0, x, logx)?,
         Function::Erf => erf_aseries(f, n, args0, x)?,
         Function::Erfc => {
@@ -86,14 +201,14 @@ pub fn aseries_rule(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<
         Function::Eis => eis_aseries(f, n, args0, x, logx)?,
         Function::Atan | Function::Acot => atan_acot_aseries(f, *g == Function::Acot, n, args0, x, logx)?,
         Function::Si | Function::Ci => trigonometric_integral_aseries(f, *g == Function::Si, n, args0, x)?,
-        Function::Expint => expint_aseries(f, n, args0, x)?,
+        Function::Expint => expint_aseries(f, n, args0, x, logx)?,
         Function::Ei => ei_aseries(f, n, args0, x)?,
         Function::FresnelS | Function::FresnelC => fresnel_aseries(f, *g == Function::FresnelS, n, args0, x)?,
         Function::BesselI | Function::BesselK | Function::BesselIs | Function::BesselKs => {
-            bessel_aseries(f, *g, n, args0, x)?
+            bessel_aseries(f, *g, n, args0, x, logx)?
         }
-        Function::AiryAi | Function::AiryBi => airy_aseries(f, *g == Function::AiryAi, false, n, args0, x)?,
-        Function::AiryAis | Function::AiryBis => airy_aseries(f, *g == Function::AiryAis, true, n, args0, x)?,
+        Function::AiryAi | Function::AiryBi => airy_aseries(f, *g == Function::AiryAi, false, n, args0, x, logx)?,
+        Function::AiryAis | Function::AiryBis => airy_aseries(f, *g == Function::AiryAis, true, n, args0, x, logx)?,
         f_ if crate::functions::special::tractable::is_tractable_helper(*f_) => {
             return match crate::functions::special::tractable::helper_aseries(f, n, args0, x, logx)? {
                 Some(found) => Ok(Some(found)),
@@ -113,7 +228,9 @@ pub fn aseries_rule(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<
 /// even and odd terms (`_airy_asymptotic`, `AiryAi._eval_aseries`,
 /// `AiryBi._eval_aseries`). With `scaled` the series of `airyai(z)*exp(zeta)`
 /// or `airybi(z)*exp(-zeta)` at `oo` (the helpers `_airyais`, `_airybis`).
-fn airy_aseries(f: &Basic, ai: bool, scaled: bool, n: i64, args0: &[Basic], x: &Basic) -> R {
+/// Along the other rays (DLMF 9.7.5, 9.7.7, 9.2.11) the expansions of
+/// `bessel_asymptotics.rs`.
+fn airy_aseries(f: &Basic, ai: bool, scaled: bool, n: i64, args0: &[Basic], x: &Basic, logx: Option<&Basic>) -> R {
     use crate::functions::elementary::trigonometric::{cos, sin};
     use crate::functions::special::gamma_functions::gamma;
     let z: &Basic = &f.args()[0];
@@ -122,8 +239,13 @@ fn airy_aseries(f: &Basic, ai: bool, scaled: bool, n: i64, args0: &[Basic], x: &
         z.clone()
     } else if !scaled && matches!(args0[0].head(), Head::NegativeInfinity) {
         m2(&int(-1), z)?
-    } else {
+    } else if scaled {
         return Err(default(f, args0));
+    } else {
+        let head: Function = if ai { Function::AiryAi } else { Function::AiryBi };
+        let found: Option<Basic> =
+            crate::functions::special::bessel_asymptotics::airy_at_infinity(head, z, x, n, logx)?;
+        return or_default(found, f, args0);
     };
     let zeta: Basic = m2(&rational(2, 3)?, &pw(&w, &rational(3, 2)?)?)?;
     let count: i64 = n.max(1);
@@ -183,10 +305,16 @@ fn trigonometric_integral_aseries(f: &Basic, is_si: bool, n: i64, args0: &[Basic
     } else {
         matches!(point.head(), Head::Infinity | Head::NegativeInfinity)
     };
-    if !applies {
-        return Err(default(f, args0));
-    }
     let z: &Basic = &f.args()[0];
+    if !applies {
+        // not SymPy's (PoleError): Ci(I*y) = Chi(y) + I*pi/2 on the imaginary axis
+        let found: Option<Basic> = if is_si {
+            None
+        } else {
+            crate::functions::asymptotic_rules::ci_on_imaginary_axis(z, point, n, x)?
+        };
+        return or_default(found, f, args0);
+    }
     let o: Basic = order_in(&pw(&pw(z, &int(n))?, &int(-1))?, x)?;
     let mut p: Vec<Basic> = Vec::new();
     for k in 0..(n / 2 + 1) {
@@ -302,16 +430,13 @@ fn ei_terms(z: &Basic, n: i64, x: &Basic) -> R {
 /// (below) the cut.
 fn ei_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
     use crate::functions::elementary::polar::{exp_polar, polar_lift, unpolarify};
-    if !matches!(args0[0].head(), Head::Infinity | Head::NegativeInfinity) {
-        return Err(default(f, args0));
-    }
     let z: &Basic = &f.args()[0];
     let polar = |e: &Basic| {
         e.preorder()
             .iter()
             .any(|n| n.is_function(Function::ExpPolar) || n.is_function(Function::PolarLift))
     };
-    if polar(z) {
+    if matches!(args0[0].head(), Head::Infinity | Head::NegativeInfinity) && polar(z) {
         if matches!(args0[0].head(), Head::NegativeInfinity) {
             let minus_i_pi: Basic = crate::core::mul::mul(&[int(-1), Basic::imaginary_unit(), Basic::pi()])?;
             for (side, branch) in [(int(1), polar_lift(&int(-1))?), (int(-1), exp_polar(&minus_i_pi)?)] {
@@ -328,17 +453,31 @@ fn ei_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
             z
         )));
     }
-    ei_terms(z, n, x)
+    // (not SymPy's: the constant I*pi*sign(im(z)) beside the cut and off the real axis, where it leads in the left
+    // half-plane: Ei(-x + I) had no constant at oo, and tends to I*pi; the other directions raised PoleError)
+    or_default(
+        crate::functions::asymptotic_rules::ei_at_infinity(z, &args0[0], n, x)?,
+        f,
+        args0,
+    )
 }
 
 /// The asymptotic series of `expint(nu, z)` at `+oo` for an order free of
 /// `x`: `exp(-z)/z*(sum((-1)**k*rf(nu, k)/z**k) + O(z**(-n)))`
 /// (`expint._eval_aseries`; not SymPy's: an order which depends on x, whose
 /// terms do not decrease).
-fn expint_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
+fn expint_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<&Basic>) -> R {
     let (nu, z) = (&f.args()[0], &f.args()[1]);
     if !is_oo(&args0[1]) || nu.has(x) {
-        return Err(default(f, args0));
+        // not SymPy's (PoleError): the same series in the other directions of the principal sheet (DLMF 8.20.2), and
+        // the series in 1/(nu - 1) as the order goes to oo with the argument fixed
+        use crate::functions::asymptotic_rules::{expint_at_infinity, expint_large_order};
+        let found: Option<Basic> = if is_oo(&args0[0]) && !z.free_symbols().contains(x) {
+            expint_large_order(nu, z, n, x, logx)?
+        } else {
+            expint_at_infinity(nu, z, &args0[1], n, x)?
+        };
+        return or_default(found, f, args0);
     }
     let mut terms: Vec<Basic> = Vec::new();
     for k in 0..n {
@@ -396,17 +535,28 @@ fn erf_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
             return crate::core::add::sub(&end, &m2(&gauss, &crate::core::add::add(&terms)?)?);
         }
     }
-    Err(default(f, args0))
+    // not SymPy's (PoleError): the other directions, erf = 1 - erfc with the constant of the sector
+    match crate::functions::asymptotic_rules::erfc_at_infinity(&f.args()[0], &args0[0], n, x)? {
+        Some(found) => s2(&Basic::one(), &found),
+        None => Err(default(f, args0)),
+    }
 }
 
 // PORTED FROM SYMPY: sympy/functions/special/error_functions.py:erfi._eval_aseries
 fn erfi_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
-    if !matches!(args0[0].head(), Head::Infinity | Head::NegativeInfinity) {
-        return Err(default(f, args0));
-    }
-    // (the function is odd; SymPy has the expansion at oo only)
-    let sign: i64 = if is_oo(&args0[0]) { -1 } else { 1 };
     let z: &Basic = &f.args()[0];
+    if !matches!(args0[0].head(), Head::Infinity | Head::NegativeInfinity) {
+        // not SymPy's (PoleError): erfi(z) = -I*erf(I*z) in the other directions
+        let i: Basic = Basic::imaginary_unit();
+        let (turned, point) = (m2(&i, z)?, m2(&i, &args0[0])?);
+        return match crate::functions::asymptotic_rules::erfc_at_infinity(&turned, &point, n, x)? {
+            Some(found) => crate::core::mul::mul(&[int(-1), i, s2(&Basic::one(), &found)?]),
+            None => Err(default(f, args0)),
+        };
+    }
+    // (the function is odd; SymPy has the expansion at oo only, with the constant -I of the sector above the real
+    // axis: on the axis, where the function is real, the constant is 0, the one of erfc(I*y) = 1 - I*erfi(y) on its
+    // Stokes line, see asymptotic_rules.rs)
     let mut terms: Vec<Basic> = Vec::new();
     for k in 0..n {
         terms.push(d2(
@@ -419,10 +569,7 @@ fn erfi_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
         &crate::functions::elementary::exponential::exp(&pw(z, &int(2))?)?,
         &pw(&Basic::pi(), &Basic::half())?,
     )?;
-    a2(
-        &m2(&int(sign), &Basic::atom(Head::ImaginaryUnit))?,
-        &m2(&gauss, &crate::core::add::add(&terms)?)?,
-    )
+    m2(&gauss, &crate::core::add::add(&terms)?)
 }
 
 /// The terms expanded and the order added (`_helper_aseries`).
@@ -491,10 +638,16 @@ fn atan_acot_aseries(f: &Basic, is_acot: bool, n: i64, args0: &[Basic], x: &Basi
 /// `c*oo`, `c` not a negative number: the series holds for `|arg(z)| < pi`,
 /// DLMF 5.11.1; `loggamma(I*x)` had none.)
 fn loggamma_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<&Basic>) -> R {
-    if !stirling_ray(&args0[0])? {
-        return Err(default(f, args0));
-    }
     let z: &Basic = &f.args()[0];
+    if !stirling_ray(&args0[0])? {
+        // not SymPy's (PoleError): beside the negative axis, with the oscillating term of the reflection formula
+        let found: Option<Basic> = if matches!(args0[0].head(), Head::NegativeInfinity) {
+            crate::functions::asymptotic_rules::loggamma_on_negative_axis(z, n, x, logx)?
+        } else {
+            None
+        };
+        return or_default(found, f, args0);
+    }
     let half: Basic = rational(1, 2)?;
     let two_pi: Basic = m2(&int(2), &Basic::pi())?;
     let r: Basic = a2(&s2(&m2(&log(z)?, &s2(z, &half)?)?, z)?, &d2(&log(&two_pi)?, &int(2))?)?;
@@ -531,6 +684,10 @@ fn polygamma_aseries(
             .filter(|v| *v >= 0),
         _ => None,
     };
+    if let (Some(m), Head::NegativeInfinity) = (big_n, args0[1].head()) {
+        // not SymPy's: the reflection formula, the poles in the exact cotangent (PoleError before)
+        return crate::functions::asymptotic_rules::polygamma_on_negative_axis(m, z, n, x, logx);
+    }
     let (Some(big_n), true) = (big_n, stirling_ray(&args0[1])?) else {
         return Err(default(f, args0));
     };
@@ -570,10 +727,21 @@ fn polygamma_aseries(
 }
 
 // PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:lowergamma._eval_aseries
-fn lowergamma_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
+fn lowergamma_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<&Basic>) -> R {
     let (s, z) = (&f.args()[0], &f.args()[1]);
     if !(is_oo(&args0[0]) && !z.has(x)) {
-        return Err(default(f, args0));
+        // not SymPy's: the argument going to an infinity, gamma(s) - uppergamma(s, z) (PoleError before)
+        let found: Option<Basic> = if s.has(x) {
+            // both arguments to +oo (gaps round, task LS): DLMF 8.11.6, 8.11.7 and Temme's expansion 8.12
+            if is_oo(&args0[0]) && is_oo(&args0[1]) {
+                both_at_infinity(true, s, z, x, n, logx)?
+            } else {
+                None
+            }
+        } else {
+            crate::functions::asymptotic_rules::lowergamma_at_infinity(s, z, &args0[1], n, x, logx)?
+        };
+        return or_default(found, f, args0);
     }
     let coeff: Basic = m2(&pw(z, s)?, &exp(&crate::core::mul::neg(z)?)?)?;
     let mut terms: Vec<Basic> = Vec::new();
@@ -610,11 +778,23 @@ fn bessel_terms(nu: &Basic, z: &Basic, n: i64, x: &Basic, base: i64) -> PolyResu
 
 // PORTED FROM SYMPY: sympy/functions/special/bessel.py:besseli._eval_aseries, besselk._eval_aseries,
 // _besseli._eval_aseries, _besselk._eval_aseries
-fn bessel_aseries(f: &Basic, g: Function, n: i64, args0: &[Basic], x: &Basic) -> R {
+fn bessel_aseries(f: &Basic, g: Function, n: i64, args0: &[Basic], x: &Basic, logx: Option<&Basic>) -> R {
+    let (nu, z) = (&f.args()[0], &f.args()[1]);
+    // (at +oo as before; along the other rays DLMF 10.40.2, 10.40.5 with the exponentially small part where it
+    // leads; the helpers have the expansion at the two ends of the real axis)
+    let own: Option<crate::functions::special::bessel_asymptotics::Cylinder> = match g {
+        Function::BesselI => Some(crate::functions::special::bessel_asymptotics::Cylinder::I),
+        Function::BesselK => Some(crate::functions::special::bessel_asymptotics::Cylinder::K),
+        _ => None,
+    };
+    if let (Some(kind), false) = (own, is_oo(&args0[1])) {
+        let found: Option<Basic> =
+            crate::functions::special::bessel_asymptotics::bessel_at_infinity(kind, nu, z, x, n, logx)?;
+        return or_default(found, f, args0);
+    }
     if !matches!(args0[1].head(), Head::Infinity | Head::NegativeInfinity) {
         return Err(default(f, args0));
     }
-    let (nu, z) = (&f.args()[0], &f.args()[1]);
     let base: i64 = if matches!(g, Function::BesselI | Function::BesselIs) {
         2
     } else {
@@ -642,4 +822,120 @@ fn bessel_aseries(f: &Basic, g: Function, n: i64, args0: &[Basic], x: &Basic) ->
         }
         _ => a2(&m2(&half_pi, &crate::core::add::add(&terms)?)?, &o),
     }
+}
+
+// --- the leading terms which are methods of the classes (`_eval_as_leading_term`) ------------------------------
+
+/// The leading terms of `lowergamma`, `uppergamma`, `beta` and the helpers of
+/// the modified Bessel functions; `None` for another class and where the rule
+/// of every function applies.
+pub(crate) fn class_leading_term(
+    f: &Basic,
+    x: &Basic,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    let Head::Function(g) = f.head() else { return Ok(None) };
+    match g {
+        Function::LowerGamma | Function::UpperGamma => incomplete_leading_term(f, *g == Function::LowerGamma, x, cdir),
+        Function::Beta => {
+            let a: &[Basic] = f.args();
+            beta_leading_term(&a[0], &a[a.len() - 1], x, logx, cdir)
+        }
+        Function::BesselIs | Function::BesselKs => bessel_helper_leading_term(f, *g, x, logx, cdir),
+        _ => Ok(None),
+    }
+}
+
+/// `limit(e, x, 0, '-' if cdir.is_negative is True else '+')`, `None` for the
+/// errors of the limit.
+pub(crate) fn limit_on_the_side(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::assumptions::Predicate;
+    let side: &str = if crate::core::expr::is_true(cdir, Predicate::negative) {
+        "-"
+    } else {
+        "+"
+    };
+    match crate::core::limits::limit(e, x, &Basic::zero(), side) {
+        Ok(point) => Ok(Some(point)),
+        Err(error) if crate::core::series::caught(&error, true, true, false, true) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Where the argument goes to an infinity with `a` fixed
+/// [`crate::functions::asymptotic_rules::incomplete_gamma_leading`] (not
+/// SymPy's, which had the function itself), and where both arguments go to
+/// `+oo` [`both_at_infinity_leading`]; elsewhere the rule of functions
+/// (`LowerGamma._eval_as_leading_term`, `UpperGamma._eval_as_leading_term`).
+fn incomplete_leading_term(f: &Basic, lower: bool, x: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::assumptions::Predicate;
+    let (a, z) = (&f.args()[0], &f.args()[1]);
+    if !z.has(x) {
+        return Ok(None);
+    }
+    if a.has(x) {
+        // both arguments to +oo (gaps round, task LS)
+        if crate::core::expr::is_true(cdir, Predicate::negative) {
+            return Ok(None);
+        }
+        return both_at_infinity_leading(lower, a, z, x);
+    }
+    match limit_on_the_side(z, x, cdir)? {
+        Some(point) if crate::core::expr::is_true(&point, Predicate::infinite) => {
+            crate::functions::asymptotic_rules::incomplete_gamma_leading(lower, a, z, &point, x)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Whether the argument `z`, whose limit as `x` goes to 0 is `at`, stays
+/// finite: the limit is not infinite, and free of the symbol of `logx` (in
+/// Gruntz's algorithm `logx` is `-X`, and `X - w` goes to `X`, which stands for
+/// `-log(w)`: written out, `exp(X - w)*besselk(0, X - w)` had the leading term
+/// `besselk(0, X)/w`, a coefficient of the order of `w`, and the limit of
+/// `exp(2*x)*(besselk(0, x - exp(-x)) - besselk(0, x))*sqrt(2*x/pi)` at `oo` was
+/// refused) (`_stays_finite`).
+fn stays_finite(at: &Basic, logx: Option<&Basic>) -> bool {
+    if crate::core::expr::is_true(at, crate::core::assumptions::Predicate::infinite) {
+        return false;
+    }
+    logx.map_or(true, |logx| {
+        !logx.free_symbols().iter().any(|s| at.free_symbols().contains(s))
+    })
+}
+
+/// (Not SymPy's, which has none: the limit of `x**nu*besselk(nu, x)` at 0 for a
+/// positive symbol `nu` stopped on it.) The leading term of the function
+/// written out where the argument tends to 0, or may: there the helper is
+/// singular. At a finite point which is not 0 the helper is regular and stays
+/// (the generic rule): written out, the leading term of `_besselk(0, x -
+/// exp(-x))` in `w = exp(-x)` was `exp(x)*besselk(0, x)`, whose `exp(x)` went
+/// into the power of `w`, and gruntz met `besselk(0, x)`, of no known growth, in
+/// the leading coefficient of `exp(2*x)*(besselk(0, x - exp(-x)) - besselk(0,
+/// x))` (and only where the limit is free of the symbol of `logx`: see
+/// [`stays_finite`]) (`BesselIs._eval_as_leading_term`,
+/// `BesselKs._eval_as_leading_term`).
+fn bessel_helper_leading_term(
+    f: &Basic,
+    g: Function,
+    x: &Basic,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    use crate::core::assumptions::Predicate;
+    use crate::core::expr::{is, is_true};
+    let (nu, z) = (&f.args()[0], &f.args()[1]);
+    let at: Basic = crate::core::limits::limit(z, x, &Basic::zero(), "+")?;
+    if is_true(&at, Predicate::infinite) || is(&at, Predicate::zero) == Some(false) || !stays_finite(&at, logx) {
+        return Ok(None);
+    }
+    let (plain, sign) = if g == Function::BesselIs {
+        (Function::BesselI, -1)
+    } else {
+        (Function::BesselK, 1)
+    };
+    let value: Basic = crate::functions::apply_function(plain, &[nu.clone(), z.clone()])?;
+    let written: Basic = m2(&exp(&m2(&int(sign), z)?)?, &value)?;
+    crate::core::series::as_leading_term(&written, std::slice::from_ref(x), logx, cdir).map(Some)
 }

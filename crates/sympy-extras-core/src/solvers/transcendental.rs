@@ -424,6 +424,10 @@ pub fn polynomialize(formula: &Basic, x: &Basic) -> PolyResult<Option<Reduction>
                 return polynomialize(&shifted, x);
             }
         }
+        if family == Family::Exp {
+            // (several bases, 4**x + 6**x = 9**x: left unsolved)
+            return divided_by_exponential(&rewritten, &ks, x);
+        }
         return Ok(None);
     };
     if family == Family::Exp {
@@ -460,12 +464,24 @@ pub fn polynomialize(formula: &Basic, x: &Basic) -> PolyResult<Option<Reduction>
     if reduced.has(x) {
         return Ok(None);
     }
-    let special: Basic = xreplace(
+    // (a condition on the parameters at the points missed, -b = c for a*sin(x) + b*cos(x) = c: that formula was
+    // left unsolved)
+    let mut special: Basic = xreplace(
         &reduced,
         &rule(&[(c.clone(), Basic::negative_one()), (s.clone(), Basic::zero())]),
     )?;
     if !(is_true(&special) || is_false(&special)) {
-        return Ok(None);
+        if special.preorder().iter().any(|n| {
+            matches!(
+                n.head(),
+                Head::ComplexInfinity | Head::NaN | Head::Infinity | Head::NegativeInfinity
+            )
+        }) {
+            // (undefined at these points: a*cot(x) = b at x = pi)
+            special = false_();
+        } else if special.has(&c) || special.has(&s) {
+            return Ok(None);
+        }
     }
     let w2: Basic = pow(&w, &int(2))?;
     let one_plus: Basic = add2(&Basic::one(), &w2)?;
@@ -473,6 +489,104 @@ pub fn polynomialize(formula: &Basic, x: &Basic) -> PolyResult<Option<Reduction>
     let sv: Basic = div(&mul2(&int(2), &w)?, &one_plus)?;
     reduced = xreplace(&reduced, &rule(&[(c, cv), (s, sv)]))?;
     clear(&reduced, &w, Family::Trig, &u, 1, &special)
+}
+
+/// `e` with the logarithms of positive rational numbers written with those of
+/// primes (`log(6)` as `log(2) + log(3)`), so that the exponents of `4**x`,
+/// `6**x` and `9**x` are combinations of `log(2)` and `log(3)`
+/// (`_prime_logarithms`).
+fn prime_logarithms(e: &Basic) -> R {
+    let bound: Int = Int::from(1_000_000_000_000_i64);
+    let rational = |a: &Basic| {
+        is_function(a, &[Function::Log])
+            && a.args()[0].is_rational_class()
+            && a.args()[0]
+                .as_rational()
+                .is_some_and(|r| *r > Rat::ZERO && *r != Rat::ONE && numer(r).max(denom(r)) < bound)
+    };
+    let split = |a: &Basic| -> R {
+        let Some(r) = a.args()[0].as_rational() else {
+            return Err(PolyError::Type(format!(
+                "expected a rational number, got {}",
+                a.args()[0]
+            )));
+        };
+        let mut terms: Vec<Basic> = Vec::new();
+        for (n, sign) in [(numer(r), 1_i64), (denom(r), -1)] {
+            if n > Int::ONE {
+                for (p, m) in crate::ntheory::factor_::factorint(&n, None) {
+                    terms.push(mul2(
+                        &Basic::integer(Int::from(sign) * Int::from(m)),
+                        &log(&Basic::integer(p))?,
+                    )?);
+                }
+            }
+        }
+        add(&terms)
+    };
+    expand(&crate::core::function::replace_where(e, &rational, &split)?)
+}
+
+/// The reduction of a formula whose relations are sums of terms with one
+/// exponential `exp(u_i)` each, divided by one of them, `exp(u_r)`
+/// (positive), when the differences `u_i - u_r` are integer multiples
+/// `m_i*u` of one `u`: `4**x + 6**x - 9**x` is `9**x*(t**2 + t - 1)` with
+/// `t = exp(x*(log(2) - log(3)))`. `None` when no exponential gives such
+/// differences, or a term has no exponential (`_divided_by_exponential`).
+fn divided_by_exponential(formula: &Basic, ks: &[Basic], x: &Basic) -> PolyResult<Option<Reduction>> {
+    if ks.len() < 2 {
+        return Ok(None);
+    }
+    let arguments: Vec<Basic> = ks
+        .iter()
+        .map(|k| prime_logarithms(&argument(k)))
+        .collect::<PolyResult<_>>()?;
+    let e_: Basic = dummy("E", &[(Predicate::positive, true)]);
+    let t: Basic = dummy("t", &[(Predicate::positive, true)]);
+    let zero: Basic = Basic::zero();
+    for reference in &arguments {
+        let differences: Vec<Basic> = arguments
+            .iter()
+            .map(|u| expand(&sub(u, reference)?))
+            .collect::<PolyResult<_>>()?;
+        let nonzero: Vec<Basic> = differences.iter().filter(|d| **d != zero).cloned().collect();
+        if nonzero.is_empty() {
+            continue;
+        }
+        let Some((u, _)) = common_argument(&nonzero)? else {
+            continue;
+        };
+        let mut rep: HashMap<Basic, Basic> = HashMap::new();
+        for (k, d) in ks.iter().zip(&differences) {
+            let m: Option<Rat> = if *d == zero { Some(Rat::ZERO) } else { ratio(d, &u)? };
+            let Some(m) = m.filter(|m| m.is_int()) else { break };
+            rep.insert(k.clone(), mul2(&pow(&t, &Basic::from_rational(m))?, &e_)?);
+        }
+        if rep.len() < ks.len() {
+            continue;
+        }
+        let mut not_polynomial: bool = false;
+        let reduced: Basic = map_atoms(formula, &mut |atom| {
+            let (op, l, r) = rel_parts(atom);
+            let g: Basic = expand(&xreplace(&sub(&l, &r)?, &rep)?)?;
+            match coefficients(&g, &e_)? {
+                Some(cs) if cs.iter().all(|(d, _)| *d == 1) => relation(
+                    op,
+                    &coefficient_at(&cs, 1).cloned().unwrap_or_else(Basic::zero),
+                    &Basic::zero(),
+                ),
+                _ => {
+                    not_polynomial = true;
+                    Ok(atom.clone())
+                }
+            }
+        })?;
+        if not_polynomial || reduced.has(x) {
+            continue;
+        }
+        return clear(&reduced, &t, Family::Exp, &u, 1, &false_());
+    }
+    Ok(None)
 }
 
 /// The sines and cosines of `q*x + c`, with `c` a rational multiple of `pi`
@@ -760,6 +874,13 @@ fn simplify_logs(e: &Basic) -> R {
     })
 }
 
+/// `pi + 2*pi*k` for the integers `k`, the points at which `tan(u/2)` has no
+/// value.
+fn odd_multiples_of_pi(k: &Basic) -> R {
+    let pi: Basic = Basic::pi();
+    image(&add2(&pi, &mul2(&mul2(&int(2), &pi)?, k)?)?, k)
+}
+
 fn set_parts(values: &Basic) -> Vec<Basic> {
     values.args().to_vec()
 }
@@ -772,9 +893,8 @@ fn kernel_preimage(reduction: &Reduction, values: &Basic, ctx: &Context) -> Poly
         let Some(mut result) = trig_preimage(values, ctx)? else {
             return Ok(None);
         };
-        if is_true(&reduction.special) {
-            let pi: Basic = Basic::pi();
-            result.push((image(&add2(&pi, &mul2(&mul2(&int(2), &pi)?, &k)?)?, &k)?, true_()));
+        if !is_false(&reduction.special) {
+            result.push((odd_multiples_of_pi(&k)?, reduction.special.clone()));
         }
         return Ok(Some(result));
     }
@@ -1213,6 +1333,14 @@ fn trig_preimage(values: &Basic, ctx: &Context) -> PolyResult<Option<Vec<Conditi
         let inner = trig_preimage(&values.args()[2], ctx)?;
         return Ok(under_condition(values, inner));
     }
+    if matches!(values.head(), Head::Reals) {
+        // every value of tan(u/2): every u but the odd multiples of pi (a*sin(x) + b*cos(x) = c at a = b = c = 0)
+        let k: Basic = integer_dummy("k");
+        return Ok(Some(vec![(
+            crate::sets::sets::complement(&crate::sets::sets::reals(), &odd_multiples_of_pi(&k)?)?,
+            true_(),
+        )]));
+    }
     if let Some(elements) = finite_elements(values) {
         let k: Basic = integer_dummy("k");
         let pi: Basic = Basic::pi();
@@ -1244,6 +1372,104 @@ fn trig_preimage(values: &Basic, ctx: &Context) -> PolyResult<Option<Vec<Conditi
     Ok(None)
 }
 
+/// The slope `p` and the offset `q` of `e = p*v + q`, `None` for another
+/// expression or one without `v`.
+fn slope_and_offset(e: &Basic, v: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let Some(line) = coefficients(e, v)? else {
+        return Ok(None);
+    };
+    if line.iter().any(|(d, _)| !matches!(d, 0 | 1)) {
+        return Ok(None);
+    }
+    Ok(coefficient_at(&line, 1).map(|p| (p.clone(), coefficient_at(&line, 0).cloned().unwrap_or_else(Basic::zero))))
+}
+
+/// The variable and the expression of an image of the integers by a function
+/// of one variable, `None` for another set.
+fn image_of_integers(s: &Basic) -> Option<(Basic, Basic)> {
+    if !matches!(s.head(), Head::ImageSet) {
+        return None;
+    }
+    let variables: &[Basic] = s.args()[0].args();
+    let of_integers: bool = s.args().len() == 3 && matches!(s.args()[2].head(), Head::Integers);
+    (variables.len() == 1 && of_integers && crate::core::expr::is_expr(&s.args()[1]))
+        .then(|| (variables[0].clone(), s.args()[1].clone()))
+}
+
+/// The condition on the parameters under which the real number `d` is one of
+/// the values: a finite set, or the images `p*k + q` of the integers `k`;
+/// `None` for other sets (`_membership_condition`).
+fn membership_condition(d: &Basic, values: &Basic) -> PolyResult<Option<Basic>> {
+    if matches!(values.head(), Head::FiniteSet) {
+        let equal: Vec<Basic> = values
+            .args()
+            .iter()
+            .map(|v| relation(RelOp::Eq, d, v))
+            .collect::<PolyResult<_>>()?;
+        return Ok(Some(crate::core::logic::or_(&equal)));
+    }
+    let Some((k, expr)) = image_of_integers(values) else {
+        return Ok(None);
+    };
+    let Some((p, q)) = slope_and_offset(&expr, &k)? else {
+        return Ok(None);
+    };
+    if !crate::core::assumptions::is_number(&p) || is(&p, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    Ok(Some(crate::sets::sets::contains(
+        &integers(),
+        &cancel(&div(&sub(d, &q)?, &p)?)?,
+    )?))
+}
+
+/// The `x` at which `u = s*x + d` takes one of the values (a finite set or
+/// the images of the integers), for a real slope `s` with parameters which may
+/// vanish: `(v - d)/s` where `s != 0`, and every real `x` where `s = 0` and
+/// `d` is one of the values. (The bug: the real solutions of `sin(a*x) = 0`
+/// were the images `pi*k/a` alone, without the whole real line at `a = 0`.)
+/// `None` for another argument, or a slope which is a number or not real
+/// (`_vanishing_slope`).
+fn vanishing_slope(u: &Basic, x: &Basic, values: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    use crate::core::relational as rl;
+    use crate::sets::conditionset::condition_set;
+    let Some((s, d)) = slope_and_offset(u, x)? else {
+        return Ok(None);
+    };
+    if crate::core::assumptions::is_number(&s) || !yes(&s, Predicate::real) || !yes(&d, Predicate::real) {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let nonzero: Option<bool> = ctx.truth(&rl::ne(&s, &zero)?)?;
+    if nonzero == Some(true) {
+        return Ok(None);
+    }
+    let generic: Basic = if matches!(values.head(), Head::FiniteSet) {
+        let solved: Vec<Basic> = values
+            .args()
+            .iter()
+            .map(|v| simplify_logs(&cancel(&div(&sub(v, &d)?, &s)?)?))
+            .collect::<PolyResult<_>>()?;
+        finite_set(&solved)
+    } else if let Some((k, expr)) = image_of_integers(values) {
+        image(&cancel(&div(&sub(&expr, &d)?, &s)?)?, &k)?
+    } else {
+        return Ok(None);
+    };
+    let Some(member) = membership_condition(&d, values)? else {
+        return Ok(None);
+    };
+    let mut pieces: Vec<Basic> = Vec::new();
+    if nonzero.is_none() {
+        pieces.push(condition_set(x, &rl::ne(&s, &zero)?, &generic)?);
+    }
+    let at_zero: Basic = crate::core::logic::and_(&[rl::eq(&s, &zero)?, member]);
+    if ctx.truth(&at_zero)? != Some(false) && !is_false(&at_zero) {
+        pieces.push(condition_set(x, &at_zero, &crate::sets::sets::reals())?);
+    }
+    Ok(Some(union(&pieces)?))
+}
+
 /// The set of `x` with `u(x)` in the set of values (`_argument_preimage`).
 fn argument_preimage(u: &Basic, x: &Basic, values: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
     use crate::core::relational as rl;
@@ -1256,6 +1482,11 @@ fn argument_preimage(u: &Basic, x: &Basic, values: &Basic, ctx: &Context) -> Pol
     }
     if matches!(values.head(), Head::EmptySet) {
         return Ok(Some(empty_set()));
+    }
+    if matches!(values.head(), Head::FiniteSet | Head::ImageSet) {
+        if let Some(sloped) = vanishing_slope(u, x, values, ctx)? {
+            return Ok(Some(sloped));
+        }
     }
     if matches!(values.head(), Head::Union | Head::Intersection) {
         let mut members: Vec<Basic> = Vec::new();
@@ -1274,7 +1505,18 @@ fn argument_preimage(u: &Basic, x: &Basic, values: &Basic, ctx: &Context) -> Pol
     if let Some(elements) = finite_elements(values) {
         let mut pieces: Vec<Basic> = Vec::new();
         for v in elements {
-            let Some(mut piece) = solve_real(&rl::eq(u, &v)?, x, ctx)? else {
+            let relation_: Basic = rl::eq(u, &v)?;
+            // (sin(x) = log(2) for exp(sin(x)) = 2 by asin, not by the arctangent of half the angle)
+            let mut piece: Option<Basic> =
+                if is_function(u, &[Function::Sin, Function::Cos, Function::Tan, Function::Cot]) {
+                    inverse_function(&relation_, x, ctx)?
+                } else {
+                    None
+                };
+            if piece.is_none() {
+                piece = solve_real(&relation_, x, ctx)?;
+            }
+            let Some(mut piece) = piece else {
                 return Ok(None);
             };
             if let Some(es) = finite_elements(&piece) {
@@ -1345,9 +1587,11 @@ fn where_real(u: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> 
     Ok(Some(union(&found)?))
 }
 
-/// A condition on `k` for `e` to be real (`_real_condition`).
+/// A condition on `k` for `e` to be real: `b >= 0` for a real nonzero number
+/// times the square root of `b` (`-sqrt(2)*sqrt(k)*sqrt(pi)`: its condition was
+/// written `-oo < -sqrt(2)*sqrt(k)*sqrt(pi) < oo`, which is no condition on a
+/// number which is not real) (`_real_condition`).
 fn real_condition(e: &Basic, k: &Basic) -> R {
-    let _ = k;
     let (mut base, mut power) = crate::core::expr::as_base_exp(e)?;
     if crate::core::printing::could_extract_minus_sign(e) {
         (base, power) = crate::core::expr::as_base_exp(&neg(e)?)?;
@@ -1355,7 +1599,127 @@ fn real_condition(e: &Basic, k: &Basic) -> R {
     if power.as_rational().is_some_and(|r| denom(r) == Int::from(2u8)) && !base.has(&Basic::imaginary_unit()) {
         return crate::core::relational::ge(&base, &Basic::zero());
     }
+    let (factor, dependent) = crate::core::expr::as_independent(e, k, false)?;
+    if crate::core::assumptions::is_number(&factor)
+        && yes(&factor, Predicate::real)
+        && is(&factor, Predicate::zero) == Some(false)
+        && dependent != *e
+    {
+        return real_condition(&dependent, k);
+    }
     crate::sets::sets::contains(&crate::sets::sets::reals(), e)
+}
+
+/// The least and the greatest integer (`None` for no bound).
+type IntegerBounds = (Option<Int>, Option<Int>);
+
+/// The least and the greatest integer `k` at which a conjunction of
+/// inequalities linear in `k` with real numbers for coefficients holds; `None`
+/// for another condition (`_integer_bounds`).
+fn integer_bounds(condition: &Basic, k: &Basic) -> PolyResult<Option<IntegerBounds>> {
+    use crate::core::assumptions::is_number;
+    let mut low: Option<Int> = None;
+    let mut high: Option<Int> = None;
+    for c in conjuncts_of(condition) {
+        let Some(op) = rel_op(&c).filter(|op| is_inequality(*op)) else {
+            return Ok(None);
+        };
+        let free = c.free_symbols();
+        if free.len() != 1 || !free.contains(k) {
+            return Ok(None);
+        }
+        let Some((p, q)) = slope_and_offset(&sub(&c.args()[0], &c.args()[1])?, k)? else {
+            return Ok(None);
+        };
+        if !(is_number(&p) && is_number(&q) && yes(&p, Predicate::real) && yes(&q, Predicate::real))
+            || is(&p, Predicate::zero) != Some(false)
+        {
+            return Ok(None);
+        }
+        let op: RelOp = if yes(&p, Predicate::positive) { op } else { flipped(op) };
+        let bound: Basic = div(&neg(&q)?, &p)?;
+        let rounded: Basic = if matches!(op, RelOp::Gt | RelOp::Le) {
+            crate::functions::elementary::integers::floor(&bound)?
+        } else {
+            crate::functions::elementary::integers::ceiling(&bound)?
+        };
+        let Some(value) = integer_value(&rounded) else {
+            return Ok(None);
+        };
+        match op {
+            RelOp::Gt | RelOp::Ge => {
+                let value: Int = if op == RelOp::Gt { value + Int::ONE } else { value };
+                low = Some(low.map_or(value.clone(), |known| known.max(value)));
+            }
+            _ => {
+                let value: Int = if op == RelOp::Lt { value - Int::ONE } else { value };
+                high = Some(high.map_or(value.clone(), |known| known.min(value)));
+            }
+        }
+    }
+    Ok(Some((low, high)))
+}
+
+/// The value of an `Integer`, `None` for another node.
+fn integer_value(e: &Basic) -> Option<Int> {
+    if !e.is_integer_value() {
+        return None;
+    }
+    e.as_rational().map(numer)
+}
+
+/// The images of the integers `k` at which the condition holds: a half-line of
+/// them as the natural numbers (`log(2*pi*k)` for `k >= 1` over `Naturals`,
+/// shifted otherwise), a bounded range as a finite set, `ConditionSet(k,
+/// condition, Integers)` for another condition (`_integer_images`).
+fn integer_images(expr: &Basic, k: &Basic, condition: &Basic) -> R {
+    let over = |e: &Basic, base: Basic| {
+        crate::sets::fancysets::image_set(&Basic::new(Head::Tuple, vec![k.clone()]), e, &[base])
+    };
+    let at = |value: Basic| xreplace(expr, &rule(&[(k.clone(), value)]));
+    if is_true(condition) {
+        return over(expr, integers());
+    }
+    if is_false(condition) {
+        return Ok(empty_set());
+    }
+    let under = || {
+        over(
+            expr,
+            crate::sets::conditionset::condition_set(k, condition, &integers())?,
+        )
+    };
+    let Some((low, high)) = integer_bounds(condition, k)? else {
+        return under();
+    };
+    match (low, high) {
+        (Some(low), Some(high)) => {
+            if high < low {
+                return Ok(empty_set());
+            }
+            if &high - &low <= Int::from(32u8) {
+                let mut members: Vec<Basic> = Vec::new();
+                let mut i: Int = low;
+                while i <= high {
+                    members.push(at(Basic::integer(i.clone()))?);
+                    i += Int::ONE;
+                }
+                return Ok(finite_set(&members));
+            }
+            under()
+        }
+        (Some(low), None) => {
+            if low == Int::ZERO {
+                return over(expr, Basic::atom(Head::Naturals0));
+            }
+            if low == Int::ONE {
+                return over(expr, Basic::atom(Head::Naturals));
+            }
+            over(&at(add2(k, &Basic::integer(low))?)?, Basic::atom(Head::Naturals0))
+        }
+        (None, Some(high)) => over(&at(sub(&Basic::integer(high), k)?)?, Basic::atom(Head::Naturals0)),
+        (None, None) => over(expr, integers()),
+    }
 }
 
 /// The union over the integers `k` of a set depending on `k`
@@ -1378,6 +1742,19 @@ fn parametric_union(solutions: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
         }
         return Ok(Some(union(&members)?));
     }
+    if matches!(solutions.head(), Head::ConditionSet)
+        && solutions.args()[1].free_symbols().iter().all(|s| s == k)
+        && matches!(solutions.args()[2].head(), Head::FiniteSet)
+    {
+        // (the values for some integers only: exp(x) = 2*pi*k for k > 0, for sin(exp(x)) = 0, which was
+        // left unsolved)
+        let images: Vec<Basic> = solutions.args()[2]
+            .args()
+            .iter()
+            .map(|e| integer_images(e, k, &solutions.args()[1]))
+            .collect::<PolyResult<_>>()?;
+        return Ok(Some(union(&images)?));
+    }
     let reals: Basic = crate::sets::sets::reals();
     if matches!(solutions.head(), Head::Intersection)
         && solutions.args().len() == 2
@@ -1392,18 +1769,7 @@ fn parametric_union(solutions: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
         if let Some(elements) = finite_elements(&other) {
             let mut images: Vec<Basic> = Vec::new();
             for e in elements {
-                let condition: Basic = real_condition(&e, k)?;
-                let integers: Basic = Basic::atom(Head::Integers);
-                let base: Basic = if is_true(&condition) {
-                    integers
-                } else {
-                    crate::sets::conditionset::condition_set(k, &condition, &integers)?
-                };
-                images.push(crate::sets::fancysets::image_set(
-                    &Basic::new(Head::Tuple, vec![k.clone()]),
-                    &e,
-                    &[base],
-                )?);
+                images.push(integer_images(&e, k, &real_condition(&e, k)?)?);
             }
             return Ok(Some(union(&images)?));
         }
@@ -2518,6 +2884,64 @@ fn cad_solution(formula: &Basic, x: &Basic) -> R {
     crate::polys::roots::in_radicals(&cad_set(formula, x)?)
 }
 
+/// The real solutions of a polynomial equation in `x` whose leading
+/// coefficient has parameters and may vanish: those of the solver of the
+/// context where it does not, and those of the equation of the lower degree
+/// where it does, down to an equation free of `x` (every real `x` where its
+/// coefficients vanish). The solver of the context gives the generic solutions
+/// only: the kernel equation `(b + c)*w**2 - 2*a*w + c - b = 0` of `a*sin(x) +
+/// b*cos(x) = c` lost the cases `b + c = 0`. `None` for another formula, or a
+/// leading coefficient which is not zero (`_with_vanishing_lead`).
+fn with_vanishing_lead(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    use crate::core::relational as rl;
+    use crate::sets::conditionset::condition_set;
+    let Some(solver) = ctx.solver else { return Ok(None) };
+    if rel_op(formula) != Some(RelOp::Eq) {
+        return Ok(None);
+    }
+    let Some(cs) = coefficients(&sub(&formula.args()[0], &formula.args()[1])?, x)? else {
+        return Ok(None);
+    };
+    let degree: i64 = cs.iter().map(|(d, _)| *d).max().unwrap_or(0);
+    if degree == 0 {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let lead: Basic = coefficient_at(&cs, degree).expect("the leading term").clone();
+    let nonzero: Basic = rl::ne(&lead, &zero)?;
+    if crate::core::assumptions::is_number(&lead) || !yes(&lead, Predicate::real) || ctx.truth(&nonzero)? == Some(true)
+    {
+        return Ok(None);
+    }
+    let lower: Vec<(i64, Basic)> = cs.into_iter().filter(|(d, _)| *d != degree).collect();
+    let Some(generic) = solver(formula, x)? else {
+        return Ok(None);
+    };
+    let mut pieces: Vec<Basic> = vec![condition_set(x, &nonzero, &generic)?];
+    let vanishing: Basic = rl::eq(&lead, &zero)?;
+    if ctx.truth(&vanishing)? != Some(false) {
+        let reals: Basic = crate::sets::sets::reals();
+        let rest: Option<Basic> = if lower.iter().all(|(d, _)| *d == 0) {
+            match coefficient_at(&lower, 0) {
+                // (a zero coefficient is not kept)
+                None => Some(reals),
+                Some(constant) => Some(condition_set(x, &rl::eq(constant, &zero)?, &reals)?),
+            }
+        } else {
+            let relation_: Basic = rl::eq(&polynomial_expr(&lower, x)?, &zero)?;
+            let found: Option<Basic> = with_vanishing_lead(&relation_, x, ctx)?;
+            if found.is_some() {
+                found
+            } else {
+                solve_real(&relation_, x, ctx)?
+            }
+        };
+        let Some(rest) = rest else { return Ok(None) };
+        pieces.push(condition_set(x, &vanishing, &rest)?);
+    }
+    Ok(Some(union(&pieces)?))
+}
+
 /// The real solutions of a formula in `x` (`_solve_real`).
 fn solve_real(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
     if is_true(formula) {
@@ -2554,6 +2978,9 @@ fn solve_real(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Ba
             return Ok(Some(higher));
         }
         if let Some(solver) = ctx.solver {
+            if let Some(vanishing) = with_vanishing_lead(formula, x, ctx)? {
+                return Ok(Some(vanishing));
+            }
             return solver(formula, x);
         }
         if rel_op(formula).is_some() {
@@ -2863,6 +3290,34 @@ fn integer_power(g: &Basic) -> Option<(Basic, Int)> {
     (n > Int::ONE).then(|| (g.args()[0].clone(), n))
 }
 
+/// Whether `formula` is an equation with parameters in which `x` occurs only
+/// in one sine, cosine, tangent or cotangent `g(u)` (`sin(x)**2 = a`), or
+/// hyperbolic one (`cosh(x) = a`): solved for `g` first by [`composed`], and
+/// then `g(u) = v` by the inverse function (`acosh(a)` rather than `log(a +
+/// sqrt(a**2 - 1))` under `a + sqrt((a - 1)*(a + 1)) > 0`)
+/// (`_one_trigonometric_kernel`).
+fn one_trigonometric_kernel(formula: &Basic, x: &Basic) -> PolyResult<bool> {
+    const KERNELS: [Function; 8] = [
+        Function::Sin,
+        Function::Cos,
+        Function::Tan,
+        Function::Cot,
+        Function::Sinh,
+        Function::Cosh,
+        Function::Tanh,
+        Function::Coth,
+    ];
+    if rel_op(formula) != Some(RelOp::Eq) || formula.free_symbols().iter().all(|s| s == x) {
+        return Ok(false);
+    }
+    let kernels: Vec<Basic> = formula.atoms(Some(&|a: &Basic| is_function(a, &KERNELS) && a.has(x)));
+    if kernels.len() != 1 {
+        return Ok(false);
+    }
+    let outer: Basic = xreplace(formula, &rule(&[(kernels[0].clone(), dummy("t", &[]))]))?;
+    Ok(rel_op(&outer).is_some() && !outer.has(x))
+}
+
 /// A formula in which `x` occurs only in one trigonometric or hyperbolic
 /// function `g(x)` (or an inverse one), not polynomial in it (`sin(x) +
 /// log(sin(x)) = 0`): solved for the real value `t` of `g`, then `g(x) = t`
@@ -2877,10 +3332,9 @@ fn composed(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basi
     }
     let mut kernels: Vec<Basic> = formula.atoms(Some(&|a: &Basic| is_function(a, &COMPOSED)));
     kernels.retain(|a| a.has(x));
-    // (an exponential or a logarithm of x, not the constant one of x**2 >
-    // log(2 + sqrt(5)): t > log(2 + sqrt(5)) for t = x**2 is that inequality
-    // again, which the solver of the context gives back to this function
-    // without end; the Python goes on to its RecursionError, 15 s later)
+    // (an exponential or logarithm of x, not a constant: exp(-x**2) > 1/2 has
+    // exp(-log(2)) among its relations, and the powers of x taken for kernels
+    // looped until the time limit)
     let has_exp_log: bool = formula
         .atoms(Some(&|a: &Basic| is_function(a, &[Function::Exp, Function::Log])))
         .iter()
@@ -2908,42 +3362,22 @@ fn composed(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basi
             return Ok(None);
         };
         let mut pieces: Vec<Basic> = Vec::new();
-        for piece in union_members(&values) {
-            let relations: Vec<Basic> = match piece.head() {
-                Head::EmptySet => continue,
-                Head::FiniteSet => {
-                    let mut relations: Vec<Basic> = Vec::new();
-                    for v in piece.args() {
-                        relations.extend(taken_at(&g, v)?);
-                    }
-                    relations
+        for member in union_members(&values) {
+            // (the values of g under conditions on the parameters: t**2 = a for sin(x)**2 = a)
+            let mut member: Basic = member;
+            let mut condition: Basic = true_();
+            while is_condition_set(member.head()) {
+                if member.args()[0] != t || member.args()[1].free_symbols().contains(&t) {
+                    return Ok(None);
                 }
-                Head::Interval | Head::Reals => {
-                    // a monotone inverse function: its argument in an interval (acoth(x) > 0 at x > 1)
-                    if let Some(arguments) = monotone_preimage(&g, &piece)? {
-                        let Some(pulled) = pulled_back(&argument(&g), x, vec![(arguments, true_())], &ctx.deeper())?
-                        else {
-                            return Ok(None);
-                        };
-                        pieces.push(pulled);
-                        continue;
-                    }
-                    let inside: Basic = crate::sets::sets::as_relational(&piece, &t)?;
-                    vec![xreplace(&inside, &rule(&[(t.clone(), g.clone())]))?]
-                }
-                _ => return Ok(None),
-            };
-            for relation_ in relations {
-                if is_false(&relation_) {
-                    continue;
-                }
-                // (asin(v) rather than the arctangent of half the angle)
-                let mut found: Option<Basic> = inverse_function(&relation_, x, &ctx.deeper())?;
-                if found.is_none() {
-                    found = solve_real(&relation_, x, &ctx.deeper())?;
-                }
-                let Some(found) = found else { return Ok(None) };
-                pieces.push(found);
+                condition = crate::core::logic::and_(&[condition, member.args()[1].clone()]);
+                member = member.args()[2].clone();
+            }
+            for piece in union_members(&member) {
+                let Some(found) = composed_piece(&g, &t, &piece, x, ctx)? else {
+                    return Ok(None);
+                };
+                pieces.push(where_(x, &condition, found)?);
             }
         }
         return Ok(Some(union(&pieces)?));
@@ -2951,8 +3385,58 @@ fn composed(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basi
     Ok(None)
 }
 
-/// The Lambert W candidates of an equation with `x` inside and outside an
-/// exponential or a logarithm (`_lambert`).
+/// `found` under a condition on the parameters, `found` itself where the
+/// condition is true.
+fn where_(x: &Basic, condition: &Basic, found: Basic) -> R {
+    if is_true(condition) {
+        Ok(found)
+    } else {
+        crate::sets::conditionset::condition_set(x, condition, &found)
+    }
+}
+
+/// The real `x` at which `g(x)` takes a value of the piece (a finite set or an
+/// interval) of the solutions in `t` of [`composed`] (`_composed_piece`).
+fn composed_piece(g: &Basic, t: &Basic, piece: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    let relations: Vec<Basic> = match piece.head() {
+        Head::EmptySet => return Ok(Some(empty_set())),
+        Head::FiniteSet => {
+            let mut relations: Vec<Basic> = Vec::new();
+            for v in piece.args() {
+                relations.extend(taken_at(g, v)?);
+            }
+            relations
+        }
+        Head::Interval | Head::Reals => {
+            // a monotone inverse function: its argument in an interval (acoth(x) > 0 at x > 1)
+            if let Some(arguments) = monotone_preimage(g, piece)? {
+                return pulled_back(&argument(g), x, vec![(arguments, true_())], &ctx.deeper());
+            }
+            let inside: Basic = crate::sets::sets::as_relational(piece, t)?;
+            vec![xreplace(&inside, &rule(&[(t.clone(), g.clone())]))?]
+        }
+        _ => return Ok(None),
+    };
+    let mut pieces: Vec<Basic> = Vec::new();
+    for relation_ in relations {
+        if is_false(&relation_) {
+            continue;
+        }
+        // (asin(v) rather than the arctangent of half the angle)
+        let mut found: Option<Basic> = inverse_function(&relation_, x, &ctx.deeper())?;
+        if found.is_none() {
+            found = solve_real(&relation_, x, &ctx.deeper())?;
+        }
+        let Some(found) = found else { return Ok(None) };
+        pieces.push(found);
+    }
+    Ok(Some(union(&pieces)?))
+}
+
+/// Equations `x` appears in both inside and outside an exponential or
+/// logarithm (`x*exp(x) = 1`, `x + log(x) = 2`): the Lambert W patterns of
+/// [`super::solvers::solve_equation`]; its candidates are checked on the
+/// equation and kept only when real (`_lambert`).
 fn lambert(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
     if !ctx.lambert || rel_op(formula) != Some(RelOp::Eq) {
         return Ok(None);
@@ -2962,11 +3446,16 @@ fn lambert(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic
     if e.free_symbols().iter().any(|s| s != x) {
         return Ok(None);
     }
-    let has_exp_log = e
-        .preorder()
+    let exponentials: Vec<Basic> = e.atoms(Some(&|p: &Basic| p.is_pow() && p.args()[1].has(x)));
+    if exponentials
         .iter()
-        .any(|n| matches!(n.head(), Head::Function(Function::Exp) | Head::Function(Function::Log)));
-    if !has_exp_log {
+        .any(|p| p.args()[0].has(x) || !yes(&p.args()[0], Predicate::positive))
+    {
+        // (a power of a negative base is real at integers only: (-1)**x = 1 is no Lambert equation, and its
+        // candidate 0 alone was the answer)
+        return Ok(None);
+    }
+    if exponentials.is_empty() && !has_function(&e, &[Function::Exp, Function::Log]) {
         return Ok(None);
     }
     if e.atoms(Some(&|a: &Basic| is_function(a, &COMPOSED)))
@@ -2976,43 +3465,296 @@ fn lambert(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic
         // (the candidates invert these on their principal range only)
         return Ok(None);
     }
-    let found: Option<Vec<Basic>> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
-        super::solvers::solve_equation_with(&e, x, true, false)
-    })?
-    .flatten();
+    let timeout: Option<f64> = crate::settings::settings().timeout;
+    let found: Option<Vec<Basic>> =
+        crate::timeout::attempt_within(timeout, || super::solvers::solve_equation_with(&e, x, true, false))?.flatten();
     let Some(found) = found.filter(|f| !f.is_empty()) else {
         return Ok(None);
     };
     let mut candidates: Vec<Basic> = Vec::new();
     for v in found {
-        let has_w = v
-            .preorder()
-            .iter()
-            .any(|n| matches!(n.head(), Head::Function(Function::LambertW)));
-        if v.has(x) || !has_w {
+        if v.has(x) {
             continue;
         }
+        if !has_function(&v, &[Function::LambertW]) {
+            // (a root without Lambert's function, exactly a root: 2 of x = 2**(x/2), whose other root
+            // -2*LambertW(-log(2)/2, -1)/log(2) alone was one fewer than the isolated ones)
+            if vanishes(&xreplace(&e, &rule(&[(x.clone(), v.clone())]))?)? == Some(true) && !candidates.contains(&v) {
+                candidates.push(v);
+            }
+            continue;
+        }
+        // SymPy returns the principal branch only; the branch -1 is real
+        // too for arguments in [-1/e, 0) and gives the second real root
         for candidate in lambert_branches(&v)? {
-            if real_root(&e, x, &candidate)? != Some(false) && !candidates.contains(&candidate) {
-                candidates.push(candidate);
+            if real_root(&e, x, &candidate)? != Some(false) {
+                // (LambertW(-log(2)/2, -1) is -2*log(2): the roots of 2**t = t + 1 are 0 and 1, and the Lambert
+                // form left contains(1) undecided)
+                let candidate: Basic = exact_lambert(&candidate)?;
+                if !candidates.contains(&candidate) {
+                    candidates.push(candidate);
+                }
             }
         }
-    }
-    if candidates.is_empty() {
-        return Ok(None);
     }
     // the patterns take logarithms of powers and invert on principal
     // branches: the candidates are all the real roots when the isolation
     // finds no other one (the bug: (x - 1)**4*exp((x - 1)**4) = 1 had the
     // root 1 + exp(-LambertW(1)/4) only)
-    let isolated: Option<Vec<Basic>> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+    let isolated: Option<Vec<Basic>> = crate::timeout::attempt_within(timeout, || {
         super::isolation::isolate_real_roots(&e, x, &crate::sets::sets::reals(), 4)
     })?
     .flatten();
+    if candidates.is_empty() {
+        // (no real root, when the isolation proves it: x = exp(x/2), one of the two equations of
+        // x**2 = exp(x), was left unsolved)
+        return Ok(isolated.filter(|roots| roots.is_empty()).map(|_| empty_set()));
+    }
     if isolated.is_some_and(|roots| roots.len() > candidates.len()) {
         return Ok(None);
     }
     Ok(Some(finite_set(&candidates)))
+}
+
+/// Whether one of the functions is in the tree.
+fn has_function(e: &Basic, fs: &[Function]) -> bool {
+    e.preorder().iter().any(|n| is_function(n, fs))
+}
+
+/// The real solutions of `(p*x + q)*exp(r*x + s) = c`, or of `c*exp(r*x + s) +
+/// p*x + q = 0` (multiplied by `exp(-r*x - s)`), with real parameters in `q`,
+/// `s`, `c` and nonzero real numbers `p`, `r`: with `t = r*x + r*q/p` it is
+/// `t*exp(t) = z`, `z = c*r/p*exp(r*q/p - s)`, whose real solutions are `W(z)`
+/// for `z >= -1/e` and `W(z, -1)` for `-1/e <= z < 0` (the two branches agree
+/// at `-1/e`). The numerical candidates of [`lambert`] take no parameters
+/// (`x*exp(x) = a` was the real members of the images `LambertW(a, n)` of the
+/// integers) (`_parametric_lambert`).
+fn parametric_lambert(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    use crate::core::relational as rl;
+    use crate::functions::elementary::exponential::lambertw;
+    if !ctx.lambert || rel_op(formula) != Some(RelOp::Eq) {
+        return Ok(None);
+    }
+    let (_, l, r_) = rel_parts(formula);
+    let f: Basic = sub(&l, &r_)?;
+    let parameters: Vec<Basic> = f.free_symbols().into_iter().filter(|s| s != x).collect();
+    if parameters.is_empty() || parameters.iter().any(|p| !yes(p, Predicate::real)) {
+        return Ok(None);
+    }
+    let g: Basic = product_form(&f, x)?.unwrap_or(f);
+    let exponentials: Vec<Basic> = g.atoms(Some(&|a: &Basic| is_function(a, &[Function::Exp]) && a.has(x)));
+    if exponentials.len() != 1 {
+        return Ok(None);
+    }
+    let e: &Basic = &exponentials[0];
+    let t: Basic = dummy("T", &[]);
+    let Some((a, c)) = both_coefficients(&xreplace(&g, &rule(&[(e.clone(), t.clone())]))?, &t)? else {
+        return Ok(None);
+    };
+    if c.has(x) {
+        return Ok(None);
+    }
+    let (Some((p, q)), Some((r, s))) = (slope_and_offset(&a, x)?, slope_and_offset(&argument(e), x)?) else {
+        return Ok(None);
+    };
+    if !nonzero_real_number(&p) || !nonzero_real_number(&r) {
+        return Ok(None);
+    }
+    let shift: Basic = div(&mul2(&r, &q)?, &p)?;
+    let z: Basic = cancel(&mul2(&div(&mul2(&neg(&c)?, &r)?, &p)?, &exp(&sub(&shift, &s)?)?)?)?;
+    let floor_: Basic = neg(&exp(&Basic::negative_one())?)?;
+    let above: Basic = rl::ge(&z, &floor_)?;
+    let value = |w: Basic| -> R { Ok(finite_set(&[div(&sub(&w, &shift)?, &r)?])) };
+    let found: Vec<Conditioned> = vec![
+        (value(lambertw(&z, None)?)?, above.clone()),
+        (
+            value(lambertw(&z, Some(&Basic::negative_one()))?)?,
+            crate::core::logic::and_(&[above, rl::lt(&z, &Basic::zero())?]),
+        ),
+    ];
+    let mut pieces: Vec<Basic> = Vec::new();
+    for (values, condition) in decided_not_false(found, ctx)? {
+        pieces.push(where_(x, &condition, values)?);
+    }
+    Ok(Some(union(&pieces)?))
+}
+
+/// The coefficients `A`, `C` of `e = A*v + C`, both nonzero.
+fn both_coefficients(e: &Basic, v: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    Ok(slope_and_offset(e, v)?.filter(|(_, c)| *c != Basic::zero()))
+}
+
+/// The argument and the branch of a value of Lambert's function at a number
+/// without symbols on the branch 0 or -1 (`true` for the branch 0).
+fn lambert_parts(w: &Basic) -> Option<(Basic, bool)> {
+    let z: Basic = argument(w);
+    let principal: bool = match w.args().get(1) {
+        None => true,
+        Some(k) if *k == Basic::zero() => true,
+        Some(k) if *k == Basic::negative_one() => false,
+        Some(_) => return None,
+    };
+    (crate::core::assumptions::is_number(&z) && z.free_symbols().is_empty()).then_some((z, principal))
+}
+
+/// The numerical value with `digits` digits of a real number as an exact
+/// fraction, `None` without a reliable one or for a number which is not real.
+fn reliable_fraction(e: &Basic, digits: usize) -> Option<Rat> {
+    let value = crate::numeric::reliable_value(e, digits, &[])?;
+    let (re, im) = crate::core::evalf::parts(&value);
+    crate::assumptions::ivarith::real_to_rat(&im)
+        .is_zero()
+        .then(|| crate::assumptions::ivarith::real_to_rat(&re))
+}
+
+/// `10**n`.
+fn power_of_ten(n: usize) -> Int {
+    Int::from(dashu_int::UBig::from(10u8).pow(n))
+}
+
+fn absolute(r: &Rat) -> Rat {
+    if *r < Rat::ZERO {
+        -r.clone()
+    } else {
+        r.clone()
+    }
+}
+
+/// The exact value of `LambertW(z, k)`, for a real number `z` and the branch 0
+/// or -1, when it is `z/R` for a rational `R` with `exp(z/R) = R`
+/// (`LambertW(-log(2)/2, -1)` is `-2*log(2)`, `LambertW(5*log(5/6)/6)` is
+/// `log(5/6)`): then `(z/R)*exp(z/R)` is `z`, and `z/R` is the value of the
+/// branch when it is at least -1 (branch 0) or at most -1 (branch -1), decided
+/// by interval arithmetic. `R` is guessed from a numerical value of the
+/// function and then checked exactly. `None` for another value
+/// (`_lambert_value`).
+fn lambert_value(w: &Basic) -> PolyResult<Option<Basic>> {
+    let Some((z, principal)) = lambert_parts(w) else {
+        return Ok(None);
+    };
+    if !yes(&z, Predicate::real) {
+        return Ok(None);
+    }
+    let (Some(value), Some(at)) = (reliable_fraction(w, 40), reliable_fraction(&z, 40)) else {
+        return Ok(None);
+    };
+    if value.is_zero() {
+        return Ok(None);
+    }
+    let quotient: Rat = at / value;
+    let guess: Rat = crate::simplify::nsimplify::limit_denominator(&quotient, &Int::from(10_000));
+    if guess <= Rat::ZERO || absolute(&(&guess - &quotient)) > recip(&Rat::from(power_of_ten(20))) {
+        return Ok(None);
+    }
+    let r: Basic = Basic::from_rational(guess);
+    if z.atoms(Some(&|a: &Basic| is_function(a, &[Function::Log])))
+        .iter()
+        .any(|a| !yes(&a.args()[0], Predicate::positive))
+    {
+        // (the logarithms are split only where their arguments are positive)
+        return Ok(None);
+    }
+    let split: Basic = prime_logarithms(&crate::core::function::expand_log(&z, true, true, false)?)?;
+    let candidate: Basic = expand(&div(&split, &r)?)?;
+    if cancel(&sub(&exp(&candidate)?, &r)?)? != Basic::zero() {
+        return Ok(None);
+    }
+    let Some(side) = interval_sign(&add2(&candidate, &int(1))?) else {
+        return Ok(None);
+    };
+    if (principal && side < 0) || (!principal && side > 0) {
+        return Ok(None);
+    }
+    Ok(Some(candidate))
+}
+
+/// The sign of a constant by interval arithmetic (a proof), or `None`; 0 for
+/// an expression which is exactly zero (`_interval_sign`).
+fn interval_sign(e: &Basic) -> Option<i32> {
+    if *e == Basic::zero() {
+        return Some(0);
+    }
+    enclosed_sign(e, &[])
+}
+
+/// The nonzero sign of `e` on a box by interval arithmetic with 60 digits.
+fn enclosed_sign(e: &Basic, b: &[(Basic, (Basic, Basic))]) -> Option<i32> {
+    use crate::assumptions::intervals;
+    let _precision = intervals::PrecisionGuard::set(crate::numeric::dps_to_prec(60));
+    intervals::interval_sign(&intervals::evaluate(e, b)?).filter(|sign| *sign != 0)
+}
+
+/// `e` with its values of Lambert's function written exactly where
+/// [`lambert_value`] finds them (`_exact_lambert`).
+fn exact_lambert(e: &Basic) -> R {
+    let mut exact: HashMap<Basic, Basic> = HashMap::new();
+    for w in e.atoms(Some(&|n: &Basic| is_function(n, &[Function::LambertW]))) {
+        if let Some(value) = lambert_value(&w)? {
+            exact.insert(w, value);
+        }
+    }
+    if exact.is_empty() {
+        return Ok(e.clone());
+    }
+    let found: Basic = xreplace(e, &exact)?;
+    // (6*log(5/6)/(5*log(5/6)) is 6/5 once the logarithms of rationals are those of primes)
+    let simpler: Basic = cancel(&prime_logarithms(&found)?)?;
+    Ok(if operations(&simpler)? < operations(&found)? {
+        simpler
+    } else {
+        found
+    })
+}
+
+/// Rational bounds of the real number `LambertW(z, k)` (`z` a number, `k` 0 or
+/// -1), proved by interval arithmetic: `t*exp(t) - z` changes sign between
+/// them on the part of the real line where the branch is the inverse of the
+/// monotone `t*exp(t)` (increasing from -1 on for the branch 0, decreasing up
+/// to -1 for the branch -1) (`_lambert_enclosure`).
+fn lambert_enclosure(w: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let Some((z, principal)) = lambert_parts(w) else {
+        return Ok(None);
+    };
+    let Some(v) = reliable_fraction(w, 40) else {
+        return Ok(None);
+    };
+    let margin: Rat = absolute(&v).max(Rat::ONE) / Rat::from(power_of_ten(25));
+    let (low, high): (Rat, Rat) = (&v - &margin, &v + &margin);
+    let edge: Rat = -Rat::ONE;
+    if (principal && low <= edge) || (!principal && high >= edge) {
+        return Ok(None);
+    }
+    let (low, high) = (Basic::from_rational(low), Basic::from_rational(high));
+    let sign_at = |t: &Basic| -> PolyResult<Option<i32>> { Ok(interval_sign(&sub(&mul2(t, &exp(t)?)?, &z)?)) };
+    let expected: (Option<i32>, Option<i32>) = if principal {
+        (Some(-1), Some(1))
+    } else {
+        (Some(1), Some(-1))
+    };
+    Ok(((sign_at(&low)?, sign_at(&high)?) == expected).then_some((low, high)))
+}
+
+/// The sign of a real constant with values of Lambert's function at numbers,
+/// proved: the values enclosed by [`lambert_enclosure`], then the expression
+/// by interval arithmetic on those enclosures; the numerical sign of a value
+/// of Lambert's function is no proof (the signs of the real roots of
+/// `x**(6/5) = (6/5)**x` were undecided). `None` when undecided
+/// (`_lambert_sign`).
+fn lambert_sign(e: &Basic) -> PolyResult<Option<i32>> {
+    if !e.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    let mut enclosures: Vec<(Basic, (Basic, Basic))> = Vec::new();
+    let mut stands: HashMap<Basic, Basic> = HashMap::new();
+    for w in e.atoms(Some(&|n: &Basic| is_function(n, &[Function::LambertW]))) {
+        let Some(bounds) = lambert_enclosure(&w)? else {
+            return Ok(None);
+        };
+        let stand: Basic = dummy("w", &[(Predicate::real, true)]);
+        stands.insert(w, stand.clone());
+        enclosures.push((stand, bounds));
+    }
+    Ok(enclosed_sign(&xreplace(e, &stands)?, &enclosures))
 }
 
 /// Absolute values of expressions in `x` removed by case distinctions
@@ -3089,6 +3831,65 @@ pub(crate) fn complex_exponential(formula: &Basic, x: &Basic) -> PolyResult<bool
     Ok(false)
 }
 
+/// Whether `formula` has a trigonometric or hyperbolic function of `x` whose
+/// argument is not known to be real for a real `x` (`cos(x + I)`)
+/// (`_complex_argument`).
+pub(crate) fn complex_argument(formula: &Basic, x: &Basic) -> PolyResult<bool> {
+    let real: Basic = dummy("x", &[(Predicate::real, true)]);
+    for a in formula.atoms(Some(&|a: &Basic| is_function(a, &PERIODIC_FUNCTIONS) && a.has(x))) {
+        let u: Basic = argument(&a);
+        if u.has(&Basic::imaginary_unit())
+            && !yes(
+                &xreplace(&u, &rule(&[(x.clone(), real.clone())]))?,
+                Predicate::extended_real,
+            )
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The real solutions of an equation with functions of arguments which are not
+/// real for a real `x`: those of its real and imaginary parts together
+/// (`cos(x + I) = cosh(1)` is `cos(x)*cosh(1) = cosh(1)` and `sin(x)*sinh(1) =
+/// 0`); `None` for an inequality, which compares numbers that are not real, or
+/// when the parts are not written without `re` and `im`
+/// (`_by_real_and_imaginary_parts`).
+fn by_real_and_imaginary_parts(
+    formula: &Basic,
+    x: &Basic,
+    solver: Option<Solver>,
+    decide: Option<Decider>,
+    lambert: bool,
+) -> PolyResult<Option<Basic>> {
+    use crate::functions::elementary::complexes as cx;
+    if rel_op(formula) != Some(RelOp::Eq) {
+        return Ok(None);
+    }
+    let real: Basic = dummy(&symbol_name(x), &[(Predicate::real, true)]);
+    let (_, l, r) = rel_parts(formula);
+    let difference: Basic = expand(&xreplace(&sub(&l, &r)?, &rule(&[(x.clone(), real.clone())]))?)?;
+    let (re, im): (Basic, Basic) = match cx::as_real_imag(&difference, true, None)? {
+        Some(parts) => parts,
+        None => (cx::re(&difference)?, cx::im(&difference)?),
+    };
+    let mut equations: Vec<Basic> = Vec::new();
+    for part in [re, im] {
+        if has_function(&part, &[Function::Re, Function::Im, Function::Arg])
+            || part.free_symbols().iter().any(|s| *s != real)
+        {
+            return Ok(None);
+        }
+        equations.push(crate::core::relational::eq(&part, &Basic::zero())?);
+    }
+    let both: Basic = crate::core::logic::and_(&equations);
+    match solve_transcendental_by_rule(&both, &real, solver, decide, lambert, None)? {
+        None => Ok(None),
+        Some(found) => xreplace(&found, &rule(&[(real, x.clone())])).map(Some),
+    }
+}
+
 /// The real solutions of a transcendental formula in `x`, `None` when it
 /// is not reducible to a polynomial one (`solve_transcendental` with its
 /// default domain rule, `'formula'`).
@@ -3107,6 +3908,14 @@ pub fn solve_transcendental(
 /// ([`crate::solvers::domainrule`]; the parameters are taken for real numbers
 /// where their flags say so); `None` takes the formula as it is
 /// (`solve_transcendental`).
+///
+/// The zeros of an equation at its poles are no solutions (`(1 -
+/// cos(x)**2)/sin(x) = 0` has none, `0/0` being undefined); an equation in a
+/// periodic or hyperbolic function of an argument which is not real for real
+/// `x` (`cos(x + I) = cos(I)`) is solved by its real and imaginary parts, and
+/// an inequality in one is not solved (sympy/sympy#32176 SS2, SS3;
+/// docs/conventions.md, "Systems and single equations (SymPy #32176, group
+/// B)").
 pub fn solve_transcendental_by_rule(
     formula: &Basic,
     x: &Basic,
@@ -3120,6 +3929,11 @@ pub fn solve_transcendental_by_rule(
         // kernels here are taken for real exponentials, which lost the solutions 2*pi/3 + 2*pi*n and
         // -2*pi/3 + 2*pi*n of exp(I*x) + 1 + exp(-I*x) = 0)
         return Ok(None);
+    }
+    if complex_argument(formula, x)? {
+        // (cos(x + I) = cos(I) was solved as if x + I were real: EmptySet, for the solutions 2*pi*k,
+        // sympy/sympy#32176 SS3)
+        return by_real_and_imaginary_parts(formula, x, solver, decide, lambert);
     }
     let real: std::collections::BTreeSet<Basic> = real_symbols(formula, x);
     if let Some(pieces) = pieces_by_domain_rule(formula, domain_rule, &real)? {
@@ -3139,10 +3953,27 @@ pub fn solve_transcendental_by_rule(
         depth: 0,
         lambert,
     };
-    if let Some(found) = with_real_sides(formula, x, &ctx)? {
-        return Ok(Some(found));
+    let mut found: Option<Basic> = with_real_sides(formula, x, &ctx)?;
+    if found.is_none() {
+        found = solve_transcendental_inner(formula, x, &ctx)?;
     }
-    solve_transcendental_inner(formula, x, &ctx)
+    // (2*pi*k and 2*pi*k + pi as pi*k)
+    found.map(|s| merged_deep(&s)).transpose()
+}
+
+/// [`merged_families`] of a union and of the sets under the conditions of its
+/// members (`_merged_deep`).
+fn merged_deep(s: &Basic) -> R {
+    match s.head() {
+        Head::ConditionSet => {
+            crate::sets::conditionset::condition_set(&s.args()[0], &s.args()[1], &merged_deep(&s.args()[2])?)
+        }
+        Head::Union => {
+            let members: Vec<Basic> = s.args().iter().map(merged_deep).collect::<PolyResult<_>>()?;
+            merged_families(&union(&members)?)
+        }
+        _ => Ok(s.clone()),
+    }
 }
 
 /// The real solutions of inequalities with expressions in real parameters
@@ -3909,6 +4740,431 @@ fn cleared(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     Ok(Some(xreplace(formula, &rep)?))
 }
 
+/// A rational point inside an interval with exact ends (`_sample_point`).
+fn sample_point(piece: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::functions::elementary::integers::{ceiling, floor};
+    let (start, end, _, _) = interval_parts(piece);
+    let (below, above) = (yes(&start, Predicate::infinite), yes(&end, Predicate::infinite));
+    if below && above {
+        return Ok(Some(Basic::zero()));
+    }
+    if below {
+        return sub(&floor(&end)?, &int(1)).map(Some);
+    }
+    if above {
+        return add2(&ceiling(&start)?, &int(1)).map(Some);
+    }
+    crate::solvers::isolation::point_between(&start, &end)
+}
+
+/// Whether the number is zero: proved zero, or of a certified sign
+/// (`_vanishes`).
+fn vanishes(value: &Basic) -> PolyResult<Option<bool>> {
+    if crate::numeric::proved_zero(value) {
+        return Ok(Some(true));
+    }
+    Ok(crate::assumptions::analysis::certified_sign(value)?.map(|sign| sign == 0))
+}
+
+/// `f` with the value `v` for `x`, evaluated.
+fn at_value(f: &Basic, x: &Basic, v: &Basic) -> R {
+    xreplace(f, &rule(&[(x.clone(), v.clone())]))
+}
+
+/// The numerator and the denominator of `e` over a common denominator.
+fn over_common_denominator(e: &Basic) -> PolyResult<(Basic, Basic)> {
+    crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(e, false, true)?)
+}
+
+/// The difference `f = lhs - rhs` of an equation whose only symbol is `x`.
+fn equation_in_x_alone(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let free = formula.free_symbols();
+    if rel_op(formula) != Some(RelOp::Eq) || free.len() != 1 || !free.contains(x) {
+        return Ok(None);
+    }
+    sub(&formula.args()[0], &formula.args()[1]).map(Some)
+}
+
+/// The real solutions of an equation `f = 0` without parameters whose
+/// derivative is zero (`asin(x) + acos(x) = pi/2`: left unsolved): `f` is
+/// constant on each interval of its domain, so that the solutions are the
+/// intervals at a point of which `f` is zero (its value decided exactly), and
+/// the ends of the domain which belong to it where `f` is zero there. `None`
+/// for another equation, or when a value is not decided (`_constant_function`).
+fn constant_function(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    let Some(f) = equation_in_x_alone(formula, x)? else {
+        return Ok(None);
+    };
+    let zero: Basic = Basic::zero();
+    let derivative: Basic = crate::core::function::derivative(&f, x)?;
+    if derivative != zero
+        && cancel(&crate::polys::rationaltools::together(
+            &expand(&derivative)?,
+            false,
+            true,
+        )?)? != zero
+    {
+        return Ok(None);
+    }
+    let Some(domain) = where_defined(crate::sets::sets::reals(), formula, x, ctx)? else {
+        return Ok(None);
+    };
+    let mut members: Vec<Basic> = Vec::new();
+    for piece in union_members(&domain) {
+        if matches!(piece.head(), Head::FiniteSet) {
+            let mut kept: Vec<Basic> = Vec::new();
+            for point in piece.args() {
+                match vanishes(&at_value(&f, x, point)?)? {
+                    None => return Ok(None),
+                    Some(true) => kept.push(point.clone()),
+                    Some(false) => {}
+                }
+            }
+            members.push(finite_set(&kept));
+            continue;
+        }
+        if !matches!(piece.head(), Head::Interval | Head::Reals) {
+            return Ok(None);
+        }
+        let Some(sample) = sample_point(&piece)? else {
+            return Ok(None);
+        };
+        match vanishes(&at_value(&f, x, &sample)?)? {
+            None => return Ok(None),
+            Some(true) => members.push(piece),
+            Some(false) => {}
+        }
+    }
+    Ok(Some(union(&members)?))
+}
+
+/// The real solutions of `f = 0` for an `f` without parameters which is a sum
+/// of integer multiples of inverse sines, cosines, tangents and cotangents of
+/// algebraic functions of `x` and a constant (`atan(x) + atan(2*x) = pi/4`: a
+/// numerical root): `f` is an integer multiple of `pi` where `sin(f)`, an
+/// algebraic function of `x` by the addition formulas, is zero, and that
+/// multiple is 0 where a numerical value of `f` is less than `pi/2` (a
+/// rounding error cannot change an integer multiple of `pi` so). `None` for
+/// another equation, when `sin(f) = 0` is not solved in finitely many points,
+/// or when a value is not decided (`_inverse_trigonometric`).
+fn inverse_trigonometric(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    use crate::core::relational::eq;
+    const INVERSES: [Function; 4] = [Function::Asin, Function::Acos, Function::Atan, Function::Acot];
+    if ctx.depth > 3 {
+        return Ok(None);
+    }
+    let Some(f) = equation_in_x_alone(formula, x)? else {
+        return Ok(None);
+    };
+    let kernels: Vec<Basic> = f.atoms(Some(&|a: &Basic| is_function(a, &INVERSES) && a.has(x)));
+    if kernels.is_empty()
+        || kernels
+            .iter()
+            .any(|k| polynomial_like(&k.args()[0], std::slice::from_ref(x), PolynomialKind::Algebraic) != Some(true))
+    {
+        return Ok(None);
+    }
+    let stands: Vec<Basic> = kernels.iter().map(|_| dummy("t", &[])).collect();
+    let g: Basic = xreplace(&f, &kernels.iter().cloned().zip(stands.iter().cloned()).collect())?;
+    if g.has(x) {
+        return Ok(None);
+    }
+    for t in &stands {
+        if !is_integer_linear(&g, t)? {
+            return Ok(None);
+        }
+    }
+    let sine: Basic = cancel(&crate::integrals::risch::risch::expand_trig(&sin(&f)?)?)?;
+    if has_function(
+        &sine,
+        &[
+            Function::Sin,
+            Function::Cos,
+            Function::Tan,
+            Function::Cot,
+            Function::Asin,
+            Function::Acos,
+            Function::Atan,
+            Function::Acot,
+        ],
+    ) {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let is_finite = |s: &Basic| matches!(s.head(), Head::FiniteSet);
+    let (candidates, exact): (Basic, bool) = match solve_real(&eq(&sine, &zero)?, x, &ctx.deeper())?.filter(is_finite) {
+        Some(found) => (found, true),
+        None => {
+            // (the zeros of sin(f) among those of a polynomial without the square roots, then checked:
+            // asin(2*x) = acos(x))
+            let Some(norm) = radical_norm(&sine, x)?.filter(|n| *n != zero) else {
+                return Ok(None);
+            };
+            match solve_real(&eq(&norm, &zero)?, x, &ctx.deeper())?.filter(is_finite) {
+                Some(found) => (found, false),
+                None => return Ok(None),
+            }
+        }
+    };
+    let bound: Rat = rat(3, 2);
+    let mut roots: Vec<Basic> = Vec::new();
+    for c in candidates.args() {
+        if !exact {
+            // outside the domain, or a zero of a conjugate only
+            let at: Basic = at_value(&sine, x, c)?;
+            if is(&at, Predicate::real) == Some(false) || vanishes(&at)? != Some(true) {
+                continue;
+            }
+        }
+        let Some(value) = reliable_fraction(&at_value(&f, x, c)?, 30) else {
+            return Ok(None);
+        };
+        let size: Rat = absolute(&value);
+        if size < bound {
+            roots.push(c.clone());
+        } else if size == bound {
+            return Ok(None);
+        }
+    }
+    where_defined(finite_set(&roots), formula, x, ctx)
+}
+
+/// A polynomial in `x` which is zero where the rational function `e` of `x` and
+/// square roots `sqrt(R)` of polynomials is: the resultants of its numerator
+/// with `s**2 - R` in the symbols `s` standing for the roots. `None` for
+/// another expression (`_radical_norm`).
+fn radical_norm(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    let half_power = |p: &Basic| {
+        p.is_pow()
+            && p.args()[1]
+                .as_rational()
+                .is_some_and(|r| p.args()[1].is_rational_class() && denom(r) == Int::from(2u8))
+    };
+    let mut bases: Vec<Basic> = Vec::new();
+    for p in e.atoms(Some(&|p: &Basic| half_power(p) && p.has(x))) {
+        if !bases.contains(&p.args()[0]) {
+            bases.push(p.args()[0].clone());
+        }
+    }
+    if bases.is_empty() || bases.len() > 4 || bases.iter().any(|b| !is_polynomial_in(b, x)) {
+        return Ok(None);
+    }
+    let stands: Vec<Basic> = bases.iter().map(|_| dummy("s", &[])).collect();
+    let replaced: Basic = crate::core::function::replace_where(
+        e,
+        &|p: &Basic| half_power(p) && bases.contains(&p.args()[0]),
+        &|p: &Basic| {
+            let index: Option<usize> = bases.iter().position(|b| *b == p.args()[0]);
+            match (index, p.args()[1].as_rational()) {
+                (Some(i), Some(r)) => pow(&stands[i], &Basic::integer(numer(r))),
+                _ => Err(PolyError::Type(format!("expected a power, got {}", p))),
+            }
+        },
+    )?;
+    let (numerator, _) = over_common_denominator(&replaced)?;
+    let mut norm: Basic = expand(&numerator)?;
+    let mut generators: Vec<Basic> = vec![x.clone()];
+    generators.extend(stands.iter().cloned());
+    if polynomial_like(&norm, &generators, PolynomialKind::Polynomial) != Some(true) {
+        return Ok(None);
+    }
+    for (s, b) in stands.iter().zip(&bases) {
+        if norm.has(s) {
+            let modulus: Basic = sub(&pow(s, &int(2))?, b)?;
+            norm = expand(&crate::polys::polytools::resultant_expr(
+                &norm,
+                &modulus,
+                std::slice::from_ref(s),
+            )?)?;
+        }
+    }
+    Ok((!stands.iter().any(|s| norm.has(s))).then_some(norm))
+}
+
+/// Whether `g` is `m*t + r` with an integer `m` (`_is_integer_linear`).
+fn is_integer_linear(g: &Basic, t: &Basic) -> PolyResult<bool> {
+    let Some(line) = coefficients(g, t)? else {
+        return Ok(false);
+    };
+    Ok(line.iter().all(|(d, _)| matches!(d, 0 | 1)) && coefficient_at(&line, 1).map_or(true, Basic::is_integer_value))
+}
+
+/// The real solutions of an equation `A = B` between products of positive
+/// numbers and powers `u**v` of bases `u` positive where the equation is
+/// defined, one of them with `x` in the base and the exponent (`x**log(x) =
+/// x**2`, `x**x = x**2`: left unsolved): the equation of the logarithms,
+/// `log(x)**2 = 2*log(x)`. A power with `x` in its exponent is defined at a
+/// positive base only ([`crate::solvers::domainrule::defined_where`]), which
+/// the caller keeps. `None` for another equation, or when that one is not
+/// solved (`_logarithm_of_sides`).
+fn logarithm_of_sides(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    if rel_op(formula) != Some(RelOp::Eq) || ctx.depth > 3 {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let (_, l, r) = rel_parts(formula);
+    let mut positive: Vec<Basic> = Vec::new();
+    for c in crate::solvers::domainrule::defined_where(&sub(&l, &r)?, &real_symbols(formula, x))? {
+        if rel_op(&c) == Some(RelOp::Gt) && c.args()[1] == zero && c.args()[0].has(x) {
+            positive.push(c.args()[0].clone());
+        }
+    }
+    if positive.is_empty() {
+        return Ok(None);
+    }
+    let at: Basic = dummy("p", &[(Predicate::positive, true)]);
+    // (real at a positive x: log(x), sqrt(x); where it is not, neither is the power, nor its logarithm)
+    let real_exponent =
+        |v: &Basic| -> PolyResult<bool> { Ok(yes(v, Predicate::real) || yes(&at_value(v, x, &at)?, Predicate::real)) };
+    // the logarithm, and whether x is in the base and the exponent of a power
+    let logarithm = |side: &Basic| -> PolyResult<Option<(Basic, bool)>> {
+        let mut terms: Vec<Basic> = Vec::new();
+        let mut both: bool = false;
+        for factor in crate::core::expr::factors_of(side) {
+            if !factor.has(x) {
+                if !positive_number(&factor) {
+                    return Ok(None);
+                }
+                terms.push(log(&factor)?);
+            } else if is_function(&factor, &[Function::Exp]) {
+                terms.push(argument(&factor));
+            } else if factor.is_pow() && positive.contains(&factor.args()[0]) && real_exponent(&factor.args()[1])? {
+                terms.push(mul2(&factor.args()[1], &log(&factor.args()[0])?)?);
+                both = both || factor.args()[1].has(x);
+            } else if positive.contains(&factor) {
+                terms.push(log(&factor)?);
+            } else {
+                return Ok(None);
+            }
+        }
+        Ok(Some((add(&terms)?, both)))
+    };
+    let (lhs, rhs) = two_sides(formula)?;
+    let (Some((left, in_left)), Some((right, in_right))) = (logarithm(&lhs)?, logarithm(&rhs)?) else {
+        return Ok(None);
+    };
+    if !in_left && !in_right {
+        return Ok(None);
+    }
+    solve_real(&crate::core::relational::eq(&left, &right)?, x, &ctx.deeper())
+}
+
+/// `e.is_number and e.is_positive is True`.
+fn positive_number(e: &Basic) -> bool {
+    crate::core::assumptions::is_number(e) && yes(e, Predicate::positive)
+}
+
+/// The sides of an equation, those of `A - B = 0` as `A` and `B` for a
+/// difference of two terms (`_two_sides`).
+fn two_sides(formula: &Basic) -> PolyResult<(Basic, Basic)> {
+    let (_, lhs, rhs) = rel_parts(formula);
+    for (side, other) in [(&lhs, &rhs), (&rhs, &lhs)] {
+        if *other == Basic::zero() && side.is_add() && side.args().len() == 2 {
+            return Ok((side.args()[0].clone(), neg(&side.args()[1])?));
+        }
+    }
+    Ok((lhs, rhs))
+}
+
+/// The positive `n`-th root of a product `e` of positive numbers, exponentials
+/// and powers of positive numbers with `x` in their exponents (`2**(x/2)` for
+/// `2**x` and `n = 2`), `None` for another expression (`_positive_root`).
+fn positive_root(e: &Basic, n: &Int, x: &Basic) -> PolyResult<Option<Basic>> {
+    let order: Basic = Basic::integer(n.clone());
+    let mut factors: Vec<Basic> = Vec::new();
+    for factor in crate::core::expr::factors_of(e) {
+        if !factor.has(x) {
+            if !positive_number(&factor) {
+                return Ok(None);
+            }
+            factors.push(pow(&factor, &Basic::rational(Int::ONE, n.clone())?)?);
+        } else if is_function(&factor, &[Function::Exp]) && is_polynomial_in(&factor.args()[0], x) {
+            factors.push(exp(&div(&factor.args()[0], &order)?)?);
+        } else if factor.is_pow()
+            && !factor.args()[0].has(x)
+            && yes(&factor.args()[0], Predicate::positive)
+            && is_polynomial_in(&factor.args()[1], x)
+        {
+            factors.push(pow(&factor.args()[0], &div(&factor.args()[1], &order)?)?);
+        } else {
+            return Ok(None);
+        }
+    }
+    crate::core::mul::mul(&factors).map(Some)
+}
+
+/// The real solutions of `u**n = B` for an even `n` and a positive `B` made of
+/// exponentials (`x**2 = 2**x`: the negative root was a numerical root): those
+/// of `u = B**(1/n)` and `u = -B**(1/n)`, each in closed form by Lambert's
+/// function. `None` for another equation, or when one of the two is not solved
+/// (`_even_power_roots`).
+fn even_power_roots(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    if rel_op(formula) != Some(RelOp::Eq) || ctx.depth > 3 {
+        return Ok(None);
+    }
+    let (lhs, rhs) = two_sides(formula)?;
+    for (power, other) in [(&lhs, &rhs), (&rhs, &lhs)] {
+        let Some((base, n)) = integer_power(power) else {
+            continue;
+        };
+        if !(&n % Int::from(2u8)).is_zero() || !base.has(x) || !other.has(x) {
+            continue;
+        }
+        let Some(root) = positive_root(other, &n, x)? else {
+            continue;
+        };
+        let mut parts: Vec<Basic> = Vec::new();
+        for value in [root.clone(), neg(&root)?] {
+            let Some(part) = solve_real(&crate::core::relational::eq(&base, &value)?, x, &ctx.deeper())? else {
+                return Ok(None);
+            };
+            parts.push(part);
+        }
+        return Ok(Some(union(&parts)?));
+    }
+    Ok(None)
+}
+
+/// The real zeros of the factors of the numerator of an equation `p/q = 0`
+/// with more than one factor in `x` or a denominator with `x`, each factor
+/// solved on its own (`sin(x)/x = 0`, `x*sin(x) = 0`: left unsolved); the
+/// caller removes the points where the equation is not defined. `None` for
+/// another formula, or when a factor is not solved (`_by_factors`).
+fn by_factors(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    use crate::core::relational as rl;
+    if rel_op(formula) != Some(RelOp::Eq) || ctx.depth > 3 {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let (_, l, r) = rel_parts(formula);
+    let (numerator, denominator) = over_common_denominator(&sub(&l, &r)?)?;
+    let mut factors: Vec<Basic> = Vec::new();
+    for m in crate::core::expr::factors_of(&numerator) {
+        let factor: Basic = integer_power(&m).map_or(m, |(base, _)| base);
+        if !factor.has(x) {
+            if ctx.truth(&rl::ne(&factor, &zero)?)? != Some(true) {
+                // (a*x*sin(x) = 0 holds everywhere at a = 0: left to the other methods)
+                return Ok(None);
+            }
+        } else if !factors.contains(&factor) {
+            factors.push(factor);
+        }
+    }
+    if factors.is_empty() || (factors.len() < 2 && !denominator.has(x)) {
+        return Ok(None);
+    }
+    let mut parts: Vec<Basic> = Vec::new();
+    for factor in &factors {
+        let Some(part) = solve_real(&rl::eq(factor, &zero)?, x, &ctx.deeper())? else {
+            return Ok(None);
+        };
+        parts.push(part);
+    }
+    Ok(Some(union(&parts)?))
+}
+
 fn solve_transcendental_inner(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
     let mut found: Option<Basic> = quadratic_inequality(formula, x, ctx)?;
     if found.is_none() {
@@ -3966,9 +5222,385 @@ fn where_defined(found: Basic, original: &Basic, x: &Basic, ctx: &Context) -> Po
     if conditions.is_empty() || matches!(found.head(), Head::EmptySet) {
         return Ok(Some(found));
     }
-    match solve_transcendental_inner(&crate::core::logic::and_(&conditions), x, ctx)? {
+    // (the zeros of a denominator removed from the solutions: pi*k for k != 0 for sin(x)/x = 0, rather than
+    // the families met with (-oo, 0) and (0, oo))
+    let mut found: Basic = found;
+    let mut others: Vec<Basic> = Vec::new();
+    for c in conditions {
+        if rel_op(&c) == Some(RelOp::Ne) && free_of_parameters(&found, x) {
+            if let Some(removed) = without_zeros(&found, &c, x, ctx)? {
+                found = removed;
+                continue;
+            }
+        }
+        others.push(c);
+    }
+    if others.is_empty() {
+        return Ok(Some(found));
+    }
+    let Some(defined) = solve_transcendental_inner(&crate::core::logic::and_(&others), x, ctx)? else {
+        return Ok(None);
+    };
+    let met: Basic = intersection(&[found.clone(), defined.clone()])?;
+    if is_intersection(met.head()) && matches!(found.head(), Head::FiniteSet) {
+        // (the members whose signs the core does not know, the values of Lambert's function: the real
+        // roots of x**(6/5) = (6/5)**x were met with [0, oo), unevaluated)
+        if let Some(decided) = members_in(&found, &defined)? {
+            return Ok(Some(decided));
+        }
+    }
+    Ok(Some(met))
+}
+
+/// Whether the set has no symbol but `x`.
+fn free_of_parameters(s: &Basic, x: &Basic) -> bool {
+    s.free_symbols().iter().all(|p| p == x)
+}
+
+/// `found` without the real zeros of `d` for a condition `d != 0`, `None` when
+/// they are not taken out.
+fn without_zeros(found: &Basic, condition: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    let (_, l, r) = rel_parts(condition);
+    let equation: Basic = crate::core::relational::eq(&sub(&l, &r)?, &Basic::zero())?;
+    match solve_real(&equation, x, ctx)? {
         None => Ok(None),
-        Some(defined) => intersection(&[found, defined]).map(Some),
+        Some(zeros) => without(found, &zeros),
+    }
+}
+
+/// The sign of a real constant, proved: by interval arithmetic, with the
+/// values of Lambert's function enclosed ([`lambert_sign`]) (`_proved_sign`).
+fn proved_sign(d: &Basic) -> PolyResult<Option<i32>> {
+    if !d.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    if *d == Basic::zero() {
+        return Ok(Some(0));
+    }
+    if has_function(d, &[Function::LambertW]) {
+        lambert_sign(d)
+    } else {
+        Ok(interval_sign(d))
+    }
+}
+
+/// Whether the real number `e` is in the interval, by proved signs
+/// (`_in_interval`).
+fn in_interval(e: &Basic, piece: &Basic) -> PolyResult<Option<bool>> {
+    let (start, end, left_open, right_open) = interval_parts(piece);
+    for (bound, side, open) in [(start, 1, left_open), (end, -1, right_open)] {
+        if yes(&bound, Predicate::infinite) {
+            continue;
+        }
+        let Some(sign) = proved_sign(&sub(e, &bound)?)? else {
+            return Ok(None);
+        };
+        if sign == -side || (sign == 0 && open) {
+            return Ok(Some(false));
+        }
+    }
+    Ok(Some(true))
+}
+
+/// The members of a finite set of numbers in a union of intervals and finite
+/// sets, decided by proved signs where the core does not decide them; `None`
+/// when one is undecided (`_members_in`).
+fn members_in(found: &Basic, where_set: &Basic) -> PolyResult<Option<Basic>> {
+    let pieces: Vec<Basic> = union_members(where_set);
+    let mut kept: Vec<Basic> = Vec::new();
+    for e in found.args() {
+        if !e.free_symbols().is_empty() {
+            return Ok(None);
+        }
+        let inside: Basic = crate::sets::sets::contains(where_set, e)?;
+        if is_true(&inside) {
+            kept.push(e.clone());
+            continue;
+        }
+        if is_false(&inside) {
+            continue;
+        }
+        let mut verdicts: Vec<Option<bool>> = Vec::new();
+        for piece in &pieces {
+            verdicts.push(match piece.head() {
+                Head::Interval | Head::Reals => in_interval(e, piece)?,
+                Head::FiniteSet => member_of(e, piece)?,
+                _ => None,
+            });
+        }
+        if verdicts.contains(&Some(true)) {
+            kept.push(e.clone());
+        } else if verdicts.contains(&None) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(finite_set(&kept)))
+}
+
+/// `found` without the zeros of the denominators of `original` (the conditions
+/// `d != 0` of [`crate::solvers::domainrule::defined_where`]), which a kernel
+/// may have cancelled; `None` when they are not taken out. The reciprocals of
+/// the functions with poles are the functions which vanish there
+/// ([`super::solvers::poles_as_zeros`]): `1/tan(x)` is `0` at `pi/2`, where
+/// `tan` has a pole, and `1/(tan(x) + 1)` is `cos(x)/(sin(x) + cos(x))`
+/// (docs/conventions.md, "Zeros at the poles of a denominator")
+/// (`_without_poles`).
+fn without_poles(found: Basic, original: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    let real: std::collections::BTreeSet<Basic> = real_symbols(original, x);
+    let mut found: Basic = found;
+    for atom in atoms(original) {
+        let (_, l, r) = rel_parts(&atom);
+        let difference: Basic = super::solvers::poles_as_zeros(&sub(&l, &r)?, std::slice::from_ref(x))?;
+        let difference: Basic = crate::polys::rationaltools::together(&difference, false, true)?;
+        for c in crate::solvers::domainrule::defined_where(&difference, &real)? {
+            if rel_op(&c) != Some(RelOp::Ne) || !c.has(x) || matches!(found.head(), Head::EmptySet) {
+                continue;
+            }
+            let mut removed: Option<Basic> = None;
+            if free_of_parameters(&found, x) {
+                removed = without_zeros(&found, &c, x, ctx)?;
+            }
+            found = match removed {
+                Some(rest) => rest,
+                None => {
+                    let Some(defined) = solve_transcendental_inner(&c, x, ctx)? else {
+                        return Ok(None);
+                    };
+                    intersection(&[found, defined])?
+                }
+            };
+        }
+    }
+    Ok(Some(found))
+}
+
+/// Whether the numbers `u` and `v` differ, exactly (`_differ`).
+fn differ(u: &Basic, v: &Basic) -> PolyResult<Option<bool>> {
+    let d: Basic = cancel(&expand(&sub(u, v)?)?)?;
+    if d == Basic::zero() {
+        return Ok(Some(false));
+    }
+    if crate::core::assumptions::is_number(&d) && is(&d, Predicate::zero) == Some(false) {
+        return Ok(Some(true));
+    }
+    Ok(None)
+}
+
+/// `found` (finite sets and images `p*k + q` of the integers, without
+/// parameters) without the points of `removed`: a point which is the image of
+/// `k = m` takes `m` out of the integers. `None` when the difference is not
+/// decided so (`_without`).
+pub fn without(found: &Basic, removed: &Basic) -> PolyResult<Option<Basic>> {
+    if matches!(removed.head(), Head::EmptySet) || matches!(found.head(), Head::EmptySet) {
+        return Ok(Some(found.clone()));
+    }
+    if matches!(found.head(), Head::Union) {
+        let mut members: Vec<Basic> = Vec::new();
+        for a in found.args() {
+            let Some(member) = without(a, removed)? else {
+                return Ok(None);
+            };
+            members.push(member);
+        }
+        return Ok(Some(union(&members)?));
+    }
+    if !matches!(removed.head(), Head::FiniteSet) {
+        if !matches!(removed.head(), Head::ImageSet | Head::Union) {
+            return Ok(None);
+        }
+        if matches!(found.head(), Head::ImageSet) {
+            return family_without(found, removed);
+        }
+        if matches!(found.head(), Head::FiniteSet) {
+            let mut kept: Vec<Basic> = Vec::new();
+            for e in found.args() {
+                match member_of(e, removed)? {
+                    None => return Ok(None),
+                    Some(false) => kept.push(e.clone()),
+                    Some(true) => {}
+                }
+            }
+            return Ok(Some(finite_set(&kept)));
+        }
+        return Ok(None);
+    }
+    if matches!(found.head(), Head::FiniteSet) {
+        let mut kept: Vec<Basic> = Vec::new();
+        for e in found.args() {
+            let mut verdicts: Vec<Option<bool>> = Vec::new();
+            for v in removed.args() {
+                verdicts.push(differ(e, v)?);
+            }
+            if verdicts.contains(&None) {
+                return Ok(None);
+            }
+            if verdicts.iter().all(|v| *v == Some(true)) {
+                kept.push(e.clone());
+            }
+        }
+        return Ok(Some(finite_set(&kept)));
+    }
+    let Some((k, expr)) = image_of_integers(found) else {
+        return Ok(None);
+    };
+    let Some((p, q)) = slope_and_offset(&expr, &k)? else {
+        return Ok(None);
+    };
+    let mut indices: Vec<Basic> = Vec::new();
+    for v in removed.args() {
+        let m: Basic = cancel(&div(&sub(v, &q)?, &p)?)?;
+        if m.is_integer_value() {
+            indices.push(m);
+        } else if !(crate::core::assumptions::is_number(&m) && is(&m, Predicate::integer) == Some(false)) {
+            return Ok(None);
+        }
+    }
+    if indices.is_empty() {
+        return Ok(Some(found.clone()));
+    }
+    image_without(&k, &expr, &indices).map(Some)
+}
+
+/// The images of the integers `k` but the ones listed.
+fn image_without(k: &Basic, expr: &Basic, excluded: &[Basic]) -> R {
+    let base: Basic = if excluded.is_empty() {
+        integers()
+    } else {
+        crate::sets::sets::complement(&integers(), &finite_set(excluded))?
+    };
+    crate::sets::fancysets::image_set(&Basic::new(Head::Tuple, vec![k.clone()]), expr, &[base])
+}
+
+/// The largest common period, in steps of a family, of the families
+/// [`family_without`] takes out of it (`_MAX_RESIDUES`).
+const MAX_RESIDUES: i64 = 360;
+
+/// The image `p*k + q` of the integers without the points of `removed`, a
+/// union of points and images `p'*m + q'` of the integers whose ratios `p/p'`
+/// and `(q - q')/p'` are rational: the `k` taken out are whole residue
+/// classes, and the rest is a union of images of the integers (`2*k*pi`
+/// without `pi*m` is empty, `pi*k/2` without `pi*m` is `pi*j + pi/2`); `None`
+/// for other sets (`_family_without`).
+pub fn family_without(found: &Basic, removed: &Basic) -> PolyResult<Option<Basic>> {
+    let Some((k, expr)) = image_of_integers(found) else {
+        return Ok(None);
+    };
+    let Some((p, q)) = slope_and_offset(&expr, &k)? else {
+        return Ok(None);
+    };
+    let mut classes: Vec<(i64, Vec<i64>)> = Vec::new();
+    let mut points: Vec<Basic> = Vec::new();
+    for part in union_members(removed) {
+        if matches!(part.head(), Head::FiniteSet) {
+            points.extend(part.args().iter().cloned());
+            continue;
+        }
+        let Some((m, image_)) = image_of_integers(&part) else {
+            return Ok(None);
+        };
+        let Some((slope, offset)) = slope_and_offset(&image_, &m)? else {
+            return Ok(None);
+        };
+        let r: Basic = cancel(&div(&p, &slope)?)?;
+        let s: Basic = cancel(&div(&sub(&q, &offset)?, &slope)?)?;
+        let Some(ratio_) = r.as_rational().filter(|_| r.is_rational_class()) else {
+            return Ok(None);
+        };
+        let Some(shift) = s.as_rational().filter(|_| s.is_rational_class()) else {
+            // r*k + s ranges over s + Z/d (r = c/d in lowest terms), which meets the integers only when d*s is
+            // an integer: a number d*s certified away from the integers takes out no k (the family 4*pi*k +
+            // 4*atan(w), w a root of a polynomial of degree 16, against the poles 2*pi*m of cot(x/2) was
+            // given up, and the equation cos(x/2)*cos(x + pi/4)*cot(x/2) = 2 left unsolved)
+            if away_from_the_integers(&mul2(&Basic::integer(denom(ratio_)), &s)?) {
+                continue;
+            }
+            return Ok(None);
+        };
+        // (a period above the bound is one for the common multiple too)
+        let Some(d) = i64::try_from(&denom(ratio_)).ok().filter(|d| *d <= MAX_RESIDUES) else {
+            return Ok(None);
+        };
+        let residues: Vec<i64> = (0..d).filter(|k0| (ratio_ * Rat::from(*k0) + shift).is_int()).collect();
+        classes.push((d, residues));
+    }
+    let period: Int = lcm(&classes.iter().map(|(d, _)| Int::from(*d)).collect::<Vec<Int>>());
+    let Some(period) = i64::try_from(&period).ok().filter(|n| *n <= MAX_RESIDUES) else {
+        return Ok(None);
+    };
+    let mut indices: Vec<Int> = Vec::new();
+    for v in &points {
+        let m: Basic = cancel(&div(&sub(v, &q)?, &p)?)?;
+        if let Some(value) = integer_value(&m) {
+            indices.push(value);
+        } else if !(crate::core::assumptions::is_number(&m)
+            && (is(&m, Predicate::integer) == Some(false) || away_from_the_integers(&m)))
+        {
+            return Ok(None);
+        }
+    }
+    let j: Basic = dummy(&symbol_name(&k), &[]);
+    let step: Int = Int::from(period);
+    let mut pieces: Vec<Basic> = Vec::new();
+    for k0 in 0..period {
+        if classes.iter().any(|(d, residues)| residues.contains(&(k0 % d))) {
+            continue;
+        }
+        let excluded: Vec<Basic> = indices
+            .iter()
+            .map(|m| m - Int::from(k0))
+            .filter(|m| mod_floor(m, &step).is_zero())
+            .map(|m| Basic::integer(div_floor(&m, &step)))
+            .collect();
+        let index: Basic = add2(&mul2(&int(period), &j)?, &int(k0))?;
+        let image_: Basic = expand(&xreplace(&expr, &rule(&[(k.clone(), index)]))?)?;
+        pieces.push(image_without(&j, &image_, &excluded)?);
+    }
+    Ok(Some(union(&pieces)?))
+}
+
+/// Whether the number `e` is certified not to be an integer: its value to 15
+/// reliable digits ([`crate::numeric::reliable_complex`]) has an imaginary
+/// part, or a real part farther from the nearest integer than its error;
+/// `false` when not decided (`_away_from_the_integers`).
+fn away_from_the_integers(e: &Basic) -> bool {
+    if !crate::core::assumptions::is_number(e) {
+        return false;
+    }
+    let Some((re, im)) = crate::numeric::reliable_complex(e, 15, &[]) else {
+        return false;
+    };
+    let scale: f64 = re.hypot(im).max(1.0);
+    im.abs() > 1e-12 * scale || (re - re.round()).abs() > 1e-12 * scale
+}
+
+/// Whether the number `e` is a member of a union of finite sets and images
+/// `p*k + q` of the integers, exactly (`_member_of`).
+fn member_of(e: &Basic, s: &Basic) -> PolyResult<Option<bool>> {
+    match s.head() {
+        Head::Union => {
+            let mut verdicts: Vec<Option<bool>> = Vec::new();
+            for a in s.args() {
+                verdicts.push(member_of(e, a)?);
+            }
+            Ok(crate::sets::sets::fuzzy_or(verdicts))
+        }
+        Head::FiniteSet => {
+            let mut verdicts: Vec<Option<bool>> = Vec::new();
+            for v in s.args() {
+                verdicts.push(differ(e, v)?.map(|different| !different));
+            }
+            Ok(crate::sets::sets::fuzzy_or(verdicts))
+        }
+        Head::ImageSet => Ok(membership_condition(e, s)?.and_then(|condition| {
+            if is_true(&condition) {
+                Some(true)
+            } else if is_false(&condition) {
+                Some(false)
+            } else {
+                None
+            }
+        })),
+        _ => Ok(None),
     }
 }
 
@@ -3996,13 +5628,47 @@ fn solve_reduced(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option
             return where_defined(cad_solution(&rational, x)?, original, x, ctx);
         }
     }
+    let rewritten: Basic = map_atoms(&formula, &mut |a| {
+        let (op, l, r) = rel_parts(a);
+        relation(op, &rewrite(&l, x)?, &rewrite(&r, x)?)
+    })?;
+    if is_false(&rewritten) {
+        // (decided once the functions are exponentials: sinh(x) = cosh(x) is -exp(-x) = 0, left unsolved)
+        return Ok(Some(empty_set()));
+    }
+    if is_true(&rewritten) {
+        return where_defined(crate::sets::sets::reals(), original, x, ctx);
+    }
+    if one_trigonometric_kernel(&formula, x)? {
+        // (an equation in sin(x) alone with a parameter, sin(x)**2 = a: the kernel tan(x/2) gave a quartic,
+        // whose roots in radicals with a parameter lost the solutions pi/2 + pi*k at a = 1)
+        if let Some(found) = composed(&formula, x, ctx)? {
+            return Ok(Some(found));
+        }
+    }
     let Some(reduction) = polynomialize(&formula, x)? else {
-        let found: Option<Basic> = composed(&formula, x, ctx)?;
-        return if found.is_some() {
-            Ok(found)
-        } else {
-            lambert(&formula, x, ctx)
-        };
+        if let Some(factored) = by_factors(&formula, x, ctx)? {
+            return where_defined(factored, original, x, ctx);
+        }
+        if let Some(found) = composed(&formula, x, ctx)? {
+            return Ok(Some(found));
+        }
+        if let Some(constant) = constant_function(&formula, x, ctx)? {
+            return Ok(Some(constant));
+        }
+        if let Some(inverse) = inverse_trigonometric(&formula, x, ctx)? {
+            return Ok(Some(inverse));
+        }
+        if let Some(logarithms) = logarithm_of_sides(&formula, x, ctx)? {
+            return where_defined(logarithms, original, x, ctx);
+        }
+        if let Some(roots) = even_power_roots(&formula, x, ctx)? {
+            return Ok(Some(roots));
+        }
+        if let Some(found) = lambert(&formula, x, ctx)? {
+            return Ok(Some(found));
+        }
+        return parametric_lambert(&formula, x, ctx);
     };
     use crate::core::relational as rl;
     let side: Basic = match reduction.family {
@@ -4022,7 +5688,15 @@ fn solve_reduced(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option
     {
         return pulled_back_by_cases(&reduction.argument, x, conditioned, ctx);
     }
-    pulled_back(&reduction.argument, x, conditioned, ctx)
+    let Some(pulled) = pulled_back(&reduction.argument, x, conditioned, ctx)? else {
+        return Ok(None);
+    };
+    if atoms(original).iter().all(|a| rel_op(a) == Some(RelOp::Eq)) {
+        // (the zeros of a denominator which the kernel cancelled: (1 - cos(x)**2)/sin(x) = 0 is 2*w/(1 + w**2) = 0
+        // in w = tan(x/2), and its poles 2*pi*k were its solutions, sympy/sympy#32176 SS2)
+        return without_poles(pulled, original, x, ctx);
+    }
+    Ok(Some(pulled))
 }
 
 /// [`pulled_back`] for the solutions of an inequality by cases on the
@@ -4385,8 +6059,8 @@ fn function_values(
     ctx: &Context,
     stand: &mut StandIns,
 ) -> PolyResult<Option<ArgumentValues>> {
-    use crate::core::logic::and_;
-    use crate::core::relational::{ge, le, lt, ne};
+    use crate::core::logic::{and_, or_};
+    use crate::core::relational::{ge, gt, le, lt, ne};
     use crate::functions::elementary::hyperbolic as h;
     use crate::functions::elementary::inverse as inv;
     use crate::functions::elementary::trigonometric as tr;
@@ -4395,6 +6069,9 @@ fn function_values(
     let minus_half: Basic = neg(&half)?;
     let zero: Basic = Basic::zero();
     if g.is_pow() {
+        if !g.args()[0].has(x) && g.args()[1].has(x) {
+            return exponential_values(&g.args()[0], &g.args()[1], c, ctx);
+        }
         return power_values(&g.args()[0], &g.args()[1], c, x, ctx, stand);
     }
     let Head::Function(f) = g.head() else { return Ok(None) };
@@ -4419,6 +6096,10 @@ fn function_values(
             | Function::Cos
             | Function::Tan
             | Function::Cot
+            | Function::Sinh
+            | Function::Cosh
+            | Function::Tanh
+            | Function::Coth
     ) {
         return Ok(None);
     }
@@ -4456,6 +6137,13 @@ fn function_values(
     let acos_f = |t: &Basic| -> R { inv::acos(t) };
     let atan_f = |t: &Basic| -> R { inv::atan(t) };
     let acot_f = |t: &Basic| -> R { inv::acot(t) };
+    let asinh_f = |t: &Basic| -> R { inv::asinh(t) };
+    let acosh_f = |t: &Basic| -> R { inv::acosh(t) };
+    let atanh_f = |t: &Basic| -> R { inv::atanh(t) };
+    let acoth_f = |t: &Basic| -> R { inv::acoth(t) };
+    let cosh_range = |t: &Basic| -> R { ge(t, &int(1)) };
+    let tanh_range = |t: &Basic| -> R { Ok(and_(&[gt(t, &int(-1))?, lt(t, &int(1))?])) };
+    let coth_range = |t: &Basic| -> R { Ok(or_(&[lt(t, &int(-1))?, gt(t, &int(1))?])) };
     let two_pi_k: Basic = mul2(&mul2(&int(2), &pi)?, &k)?;
     let pi_k: Basic = mul2(&pi, &k)?;
     let mut values: Option<Basic> = None;
@@ -4520,6 +6208,15 @@ fn function_values(
             values = Some(image(&add2(&stand.value(&atan_f)?, &pi_k)?, &k)?);
             pair(&atan_f, &always)
         }
+        Function::Sinh => pair(&asinh_f, &always),
+        Function::Cosh => {
+            // (the two values +-acosh(c), one at c = 1)
+            let value: Basic = stand.value(&acosh_f)?;
+            values = Some(finite_set(&[value.clone(), neg(&value)?]));
+            pair(&acosh_f, &cosh_range)
+        }
+        Function::Tanh => pair(&atanh_f, &tanh_range),
+        Function::Coth => pair(&acoth_f, &coth_range),
         _ => {
             values = Some(image(&add2(&stand.value(&acot_f)?, &pi_k)?, &k)?);
             pair(&acot_f, &always)
@@ -4563,6 +6260,71 @@ fn decided_not_false(found: Vec<Conditioned>, ctx: &Context) -> PolyResult<Vec<C
 
 fn integers() -> Basic {
     Basic::atom(Head::Integers)
+}
+
+/// `a**u = c` for a real base `a` with parameters (`a**x = b`: left unsolved)
+/// and a real `c`: the real `u` by the sign of `a`. For `a > 0`, `a != 1`:
+/// `u = log(c)/log(a)` where `c > 0`; for `a = 1` every `u` where `c = 1`. For
+/// `a = 0`: `0**u` is `0` for `u > 0`, `1` at `u = 0` and not a number for
+/// `u < 0`. For `a < 0` the principal power `|a|**u*exp(I*pi*u)` is real at
+/// the integers `u` only, where it is `(-1)**u*|a|**u`: `u =
+/// log(|c|)/log(-a)` when it is an integer, even for `c > 0` and odd for `c <
+/// 0` (`a != -1`); the even integers for `a = -1`, `c = 1`, the odd ones for
+/// `c = -1`. Mathematica's `Reduce` over the reals takes the same real powers
+/// (`_exponential_values`).
+fn exponential_values(a: &Basic, u: &Basic, c: &Basic, ctx: &Context) -> PolyResult<Option<ArgumentValues>> {
+    use crate::core::logic::and_;
+    use crate::core::relational::{eq, gt, lt, ne};
+    use crate::sets::sets::contains;
+    if !yes(a, Predicate::real) || !yes(c, Predicate::real) || yes(a, Predicate::positive) {
+        return Ok(None);
+    }
+    let k: Basic = integer_dummy("k");
+    let (zero, one, minus_one): (Basic, Basic, Basic) = (Basic::zero(), Basic::one(), Basic::negative_one());
+    // (log(4)/(2*log(2)) is 1 with the logarithms of primes: the condition is decided at numbers)
+    let ratio_ = |e: Basic| -> R {
+        if crate::core::assumptions::is_number(&e) {
+            cancel(&prime_logarithms(&e)?)
+        } else {
+            Ok(e)
+        }
+    };
+    let (opposite, opposite_value): (Basic, Basic) = (neg(a)?, neg(c)?);
+    // a < 0, a != -1
+    let negative: Basic = and_(&[lt(a, &zero)?, ne(a, &minus_one)?]);
+    let even: Basic = mul2(&int(2), &k)?;
+    let mut found: Vec<Conditioned> = Vec::new();
+    // (log(0) is zoo, where the condition c > 0 is false)
+    let positive: Basic = and_(&[gt(a, &zero)?, ne(a, &one)?, gt(c, &zero)?]);
+    found.push((finite_set(&[ratio_(div(&log(c)?, &log(a)?)?)?]), positive));
+    found.push((crate::sets::sets::reals(), and_(&[eq(a, &one)?, eq(c, &one)?])));
+    found.push((
+        interval(&zero, &Basic::oo(), true, true)?,
+        and_(&[eq(a, &zero)?, eq(c, &zero)?]),
+    ));
+    found.push((
+        finite_set(std::slice::from_ref(&zero)),
+        and_(&[eq(a, &zero)?, eq(c, &one)?]),
+    ));
+    found.push((
+        finite_set(&[ratio_(div(&log(c)?, &log(&opposite)?)?)?]),
+        and_(&[
+            negative.clone(),
+            gt(c, &zero)?,
+            contains(&integers(), &ratio_(div(&log(c)?, &mul2(&int(2), &log(&opposite)?)?)?)?)?,
+        ]),
+    ));
+    let odd: Basic = div(&sub(&div(&log(&opposite_value)?, &log(&opposite)?)?, &one)?, &int(2))?;
+    found.push((
+        finite_set(&[ratio_(div(&log(&opposite_value)?, &log(&opposite)?)?)?]),
+        and_(&[negative, lt(c, &zero)?, contains(&integers(), &ratio_(odd)?)?]),
+    ));
+    found.push((image(&even, &k)?, and_(&[eq(a, &minus_one)?, eq(c, &one)?])));
+    found.push((
+        image(&add2(&even, &one)?, &k)?,
+        and_(&[eq(a, &minus_one)?, eq(c, &minus_one)?]),
+    ));
+    Ok(Some((u.clone(), decided_not_false(found, ctx)?)))
 }
 
 /// `u**b = c` for a real exponent `b` free of `x` which is no rational
@@ -6174,6 +7936,259 @@ fn inverse_function(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Opt
         None => Ok(None),
         Some(s) => Ok(Some(stand.restored(&s)?)),
     }
+}
+
+// ---------------------------------------------------------------------------
+// the complex solutions of exponential polynomials in disguise
+
+/// The trigonometric and hyperbolic functions, whose argument
+/// [`complex_argument`] looks at (`_PERIODIC_FUNCTIONS`), and which
+/// [`solve_complex_exponential`] writes with exponentials
+/// (`_EXPONENTIAL_FAMILY`).
+const PERIODIC_FUNCTIONS: [Function; 12] = [
+    Function::Sin,
+    Function::Cos,
+    Function::Tan,
+    Function::Cot,
+    Function::Sec,
+    Function::Csc,
+    Function::Sinh,
+    Function::Cosh,
+    Function::Tanh,
+    Function::Coth,
+    Function::Sech,
+    Function::Csch,
+];
+
+/// `f` with its trigonometric and hyperbolic functions of `x` written with
+/// exponentials (the functions alone, not their arguments) (`_in_exponentials`).
+fn in_exponentials(f: &Basic, x: &Basic) -> R {
+    crate::core::function::replace_where(
+        f,
+        &|a: &Basic| is_function(a, &PERIODIC_FUNCTIONS) && a.has(x),
+        &|a: &Basic| {
+            let t: Basic = dummy("t", &[]);
+            let alone: Basic = crate::core::rewriting::rewrite(
+                &crate::core::function::rebuild_evaluated(a, vec![t.clone()])?,
+                &[],
+                "exp",
+                &crate::core::rewriting::RewriteHints::default(),
+            )?;
+            xreplace(&alone, &rule(&[(t, argument(a))]))
+        },
+    )
+}
+
+/// `f = c*exp(u) + p` with one exponential `exp(u)`, `c` free of `x` and `p` a
+/// polynomial of degree one in `x`, as `c + p*exp(-u)` (the same zeros: an
+/// exponential is never zero), Lambert's form `(a*x + b)*exp(c*x + d) + e`
+/// (`exp(x) = x + 2`); `None` for another `f` (`_product_form`).
+fn product_form(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let exponentials: Vec<Basic> = f.atoms(Some(&|a: &Basic| is_function(a, &[Function::Exp]) && a.has(x)));
+    if exponentials.len() != 1 {
+        return Ok(None);
+    }
+    let e: &Basic = &exponentials[0];
+    let t: Basic = dummy("T", &[]);
+    let g: Basic = xreplace(f, &rule(&[(e.clone(), t.clone())]))?;
+    if !g.has(x) {
+        return Ok(None);
+    }
+    let Some((c, p)) = both_coefficients(&g, &t)? else {
+        return Ok(None);
+    };
+    if c.has(x) || is(&c, Predicate::zero) != Some(false) || slope_and_offset(&p, x)?.is_none() {
+        return Ok(None);
+    }
+    add2(&c, &mul2(&p, &exp(&neg(&argument(e))?)?)?).map(Some)
+}
+
+/// The complex solutions of `f = 0` for `f` rational in trigonometric and
+/// hyperbolic functions and exponentials of arguments linear in `x` (`sin(x) +
+/// cos(x) = 1`, `cos(x) = cos(2*x)`, `sin(x)**2 = -1`), or of the form
+/// `c*exp(u) + a*x + b` (`exp(x) = x + 2`); `None` for another `f` or when it
+/// is not solved.
+///
+/// The functions are written with exponentials, so that `f` is rational in `t =
+/// exp(s*x)` for the common measure `s` of the slopes of the exponents, and
+/// the native `solveset` over the complex numbers
+/// ([`super::solveset::solveset`]) solves it: every root `r` of the rational
+/// equation in `t` gives the images `(log(r) + 2*pi*I*n)/s` of the integers,
+/// and the poles of `f` (the zeros of the denominator in `t`) are no
+/// solutions. An equation `c*exp(u) = -(a*x + b)` is multiplied by `exp(-u)`,
+/// which has no zeros, into Lambert's form `(a*x + b)*exp(-u) + c = 0`, whose
+/// solutions are the values of every branch of Lambert's function. `solveset`
+/// over the complex numbers does not rewrite the trigonometric functions of a
+/// sum (the hook which calls this function is in its complex solver)
+/// (`solve_complex_exponential`).
+pub fn solve_complex_exponential(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    if !f.has(x) {
+        return Ok(None);
+    }
+    let periodic: bool = !f
+        .atoms(Some(&|a: &Basic| is_function(a, &PERIODIC_FUNCTIONS) && a.has(x)))
+        .is_empty();
+    let g: Option<Basic> = if periodic {
+        let rewritten: Basic = in_exponentials(f, x)?;
+        // (exp(x) + sinh(x) = x + 2 is Lambert's form once rewritten)
+        Some(product_form(&rewritten, x)?.unwrap_or(rewritten))
+    } else {
+        product_form(f, x)?
+    };
+    let Some(candidate) = g else { return Ok(None) };
+    let found: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+        super::solveset::solveset(
+            &crate::core::relational::eq(&candidate, &Basic::zero())?,
+            x,
+            &Basic::atom(Head::Complexes),
+        )
+    })?;
+    let Some(found) = found else { return Ok(None) };
+    if found
+        .preorder()
+        .iter()
+        .any(|c| is_condition_set(c.head()) && c.args()[1].free_symbols().contains(x))
+    {
+        return Ok(None);
+    }
+    merged_deep(&found).map(Some)
+}
+
+// ---------------------------------------------------------------------------
+// families of solutions joined
+
+/// A family `step*k + offset` of the integers `k`: the symbol, the step and the
+/// offset (`_Family`).
+struct SolutionFamily {
+    symbol: Basic,
+    step: Basic,
+    offset: Basic,
+}
+
+/// `(k, p, q)` for the images `p*k + q` of the integers with real numbers `p !=
+/// 0` and `q` (`_family`).
+fn family(s: &Basic) -> PolyResult<Option<SolutionFamily>> {
+    let Some((k, expr)) = image_of_integers(s) else {
+        return Ok(None);
+    };
+    let Some((p, q)) = slope_and_offset(&expr, &k)? else {
+        return Ok(None);
+    };
+    if !nonzero_real_number(&p) || !crate::core::assumptions::is_number(&q) || !yes(&q, Predicate::real) {
+        return Ok(None);
+    }
+    Ok(Some(SolutionFamily {
+        symbol: k,
+        step: if yes(&p, Predicate::negative) { neg(&p)? } else { p },
+        offset: q,
+    }))
+}
+
+/// `q` modulo `p > 0`, in `[0, p)` (`_reduced_offset`).
+fn reduced_offset(q: &Basic, p: &Basic) -> PolyResult<Option<Basic>> {
+    let n: Basic = crate::functions::elementary::integers::floor(&div(q, p)?)?;
+    if !n.is_integer_value() {
+        return Ok(None);
+    }
+    expand(&sub(q, &mul2(&n, p)?)?).map(Some)
+}
+
+/// The offsets of `left` equal to `q0 + j*sub` modulo `step` for `j = 1, ..., n
+/// - 1`, `None` when one is missing.
+fn cosets_of(left: &[Basic], q0: &Basic, part: &Basic, step: &Basic, n: usize) -> PolyResult<Option<Vec<Basic>>> {
+    let mut cosets: Vec<Basic> = Vec::new();
+    for j in 1..n {
+        let shifted: Basic = add2(q0, &mul2(&int(j as i64), part)?)?;
+        let Some(target) = reduced_offset(&shifted, step)? else {
+            return Ok(None);
+        };
+        let mut matching: Option<Basic> = None;
+        for o in left {
+            if differ(o, &target)? == Some(false) {
+                matching = Some(o.clone());
+                break;
+            }
+        }
+        let Some(o) = matching else { return Ok(None) };
+        cosets.push(o);
+    }
+    Ok(Some(cosets))
+}
+
+/// The images `p*k + q` of the integers in a union joined into fewer families
+/// with a smaller step where their offsets make up the residues of one:
+/// `2*pi*k` and `2*pi*k + pi` are `pi*k`, the four families `2*pi*k + pi/4 +
+/// j*pi/2` are `pi*k/2 + pi/4` (with a positive step and the offset reduced
+/// into `[0, step)`). The points of a finite set without parameters which are
+/// in a family are left out of it; the other members are left as they are
+/// (`merged_families`).
+pub fn merged_families(s: &Basic) -> R {
+    if !matches!(s.head(), Head::Union) {
+        return Ok(s.clone());
+    }
+    let mut groups: Vec<(Basic, Basic, Vec<Basic>)> = Vec::new();
+    let mut others: Vec<Basic> = Vec::new();
+    for member in s.args() {
+        let Some(found) = family(member)? else {
+            others.push(member.clone());
+            continue;
+        };
+        let Some(reduced) = reduced_offset(&found.offset, &found.step)? else {
+            others.push(member.clone());
+            continue;
+        };
+        match groups.iter_mut().find(|(step, _, _)| *step == found.step) {
+            Some((_, _, offsets)) => {
+                let mut new: bool = true;
+                for o in offsets.iter() {
+                    if differ(&reduced, o)? != Some(true) {
+                        new = false;
+                        break;
+                    }
+                }
+                if new {
+                    offsets.push(reduced);
+                }
+            }
+            None => groups.push((found.step, found.symbol, vec![reduced])),
+        }
+    }
+    let mut members: Vec<Basic> = Vec::new();
+    for (step, k, offsets) in &groups {
+        let mut left: Vec<Basic> = offsets.clone();
+        let mut families: Vec<(Basic, Basic)> = Vec::new();
+        for n in (2..=left.len()).rev() {
+            let part: Basic = div(step, &int(n as i64))?;
+            let mut i: usize = 0;
+            while i < left.len() {
+                let q0: Basic = left[i].clone();
+                let Some(cosets) = cosets_of(&left, &q0, &part, step, n)? else {
+                    i += 1;
+                    continue;
+                };
+                left.retain(|o| *o != q0 && !cosets.contains(o));
+                let offset: Basic = reduced_offset(&q0, &part)?.unwrap_or(q0);
+                families.push((part.clone(), offset));
+            }
+        }
+        families.extend(left.into_iter().map(|q| (step.clone(), q)));
+        for (p, q) in &families {
+            members.push(image(&add2(&cancel(&mul2(p, k)?)?, q)?, k)?);
+        }
+    }
+    if !members.is_empty() {
+        // (the points of a finite set which a family has: 0 of {0} and pi*k)
+        let joined: Basic = union(&members)?;
+        for other in others.iter_mut() {
+            if matches!(other.head(), Head::FiniteSet) && other.free_symbols().is_empty() {
+                if let Some(outside) = without(other, &joined)? {
+                    *other = outside;
+                }
+            }
+        }
+    }
+    members.extend(others);
+    union(&members)
 }
 
 #[cfg(test)]

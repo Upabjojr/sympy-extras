@@ -71,10 +71,6 @@ fn subs_node_rec(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
     if e.args().is_empty() {
         return Ok(e.clone());
     }
-    if matches!(e.head(), Head::AlgebraicNumber) {
-        // (its rebuild is its value, and Python's arguments are new objects)
-        return subs_node_rec(&super::algebraic_number::as_expr(e, None)?, old, new);
-    }
     if matches!(e.head(), Head::RootSum) {
         return crate::polys::rootoftools::subs(e, old, new);
     }
@@ -111,15 +107,26 @@ fn subs_node_rec(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
         // ConditionSet._subs: the condition first; a parameter value which
         // makes it false gives the empty set, even when it makes the base
         // set invalid (SymPy rebuilds the base set first and raises, issue
-        // #25); a bound symbol is not replaced by a value
+        // #25)
         let (sym, condition, base) = (&e.args()[0], &e.args()[1], &e.args()[2]);
         let bound: Vec<Basic> = if matches!(sym.head(), Head::Tuple) {
             sym.args().to_vec()
         } else {
             vec![sym.clone()]
         };
-        if bound.contains(old) && !matches!(new.head(), Head::Symbol(_) | Head::Dummy(_, _)) {
-            return Ok(e.clone());
+        let renames: bool =
+            new.is_symbol() && bound.contains(old) && !bound.contains(new) && !e.free_symbols().contains(new);
+        if !renames && old.free_symbols().iter().any(|s| bound.contains(s)) {
+            // The unknown is bound: it is renamed to a symbol which occurs nowhere in the set, but neither it nor an
+            // expression of it is replaced by anything else; only its occurrences in the base set, which is outside
+            // of its scope, are (the bugs: ConditionSet(x, x < y, Reals).subs(x, y) was ConditionSet(y, y < y,
+            // Reals), and ConditionSet(n, n > 0, Interval(-1, n)).subs(n, 1) kept the n of the interval;
+            // sympy/sympy#32183 TI7).
+            let base_set: Basic = subs_node_rec(base, old, new)?;
+            if base_set.ptr_eq(base) {
+                return Ok(e.clone());
+            }
+            return crate::sets::conditionset::at_values(e, sym.clone(), condition.clone(), base_set);
         }
         if let Some(safe) = without_capture(e, old, new)? {
             return subs_node_rec(&safe, old, new);
@@ -201,6 +208,7 @@ fn subs_partial(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>
         Head::Derivative => derivative_subs(e, old, new),
         Head::Subs => subs_subs(e, old, new),
         Head::Lambda => Ok(super::lambda::subs_partial(e, old, new)),
+        Head::ImageSet => crate::sets::fancysets::image_set_subs(e, old, new, &|s: &Basic| subs_node_rec(s, old, new)),
         // the conditions first (Piecewise._subs_partial); under
         // evaluate(False) the rebuild of a Piecewise does not evaluate:
         // the substitution in every pair

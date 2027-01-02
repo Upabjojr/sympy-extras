@@ -389,6 +389,11 @@ pub fn error_facts(f: Function, args: &[Basic]) -> FactList {
             } else if get(P::imaginary) == Some(true) {
                 facts.set(P::real, false);
             }
+            if get(P::real) == Some(true) {
+                // (not SymPy's: erfc is positive on the real line, between 0 and 2; erfc(10**400) > 0 needed its value,
+                // sympy/sympy#32168 EC21)
+                facts.set(P::positive, true);
+            }
         }
         Function::Erfi => {
             if get(P::extended_real) == Some(true) {
@@ -413,14 +418,18 @@ pub fn error_facts(f: Function, args: &[Basic]) -> FactList {
         }
         Function::Erf2 => {
             let (x, y) = (&args[0], &args[1]);
-            if is_true(x, P::extended_real) && is_true(y, P::extended_real) {
+            let real: bool = is_true(x, P::extended_real) && is_true(y, P::extended_real);
+            if real {
                 facts.set(P::extended_real, true);
             }
             if let Ok(equal) = crate::core::relational::eq(x, y) {
                 match truth(&equal) {
                     Some(true) => facts.set(P::zero, true),
-                    Some(false) => facts.set(P::zero, false),
-                    None => {}
+                    // erf is increasing on the extended real line only: off it, erf(y) = erf(x) at distinct points
+                    // (not SymPy's zero False for every x != y: erf2(x, x + 1) vanishes at x = -1/2 +
+                    // 3.30911...*I; noon round, task AX1)
+                    Some(false) if real => facts.set(P::zero, false),
+                    _ => {}
                 }
             }
         }
@@ -622,18 +631,29 @@ pub fn inverse_next_to_an_end(e: &Basic, prec: usize) -> Option<Complex> {
     None
 }
 
+/// The largest binary exponent of an argument of the Fresnel integrals and of
+/// `erfc` which is evaluated (with twice as many bits more than the precision)
+/// (`_FRESNEL_EXPONENT_BITS`).
+const LARGEST_SIZE: f64 = 32768.0;
+
 /// `erfc(z) = exp(-z**2)/(z*sqrt(pi))*(1 - 1/(2*z**2) + ...)` of a large `z`
 /// with `re(z) >= 0`, `None` where the series does not reach `wp` bits (the
 /// bug: the Taylor series alone gave no value beyond 60, and the quadrature
 /// of `erfc(2*t)` over `(0, oo)` none after seconds).
+///
+/// `exp(-z**2)` of a `z**2` with a large real part (`erfc(10**155)`,
+/// sympy/sympy#32168 EC21) is below the exponents of dashu's floats, and has
+/// no value here.
 fn erfc_large(z: &Complex, wp: usize) -> Option<Complex> {
     use super::gamma_numeric::{upper_tail, LARGEST_EXPONENT};
     let size: f64 = modulus(z);
-    if size * size * 1.443 < wp as f64 {
+    // (not the logarithm of the modulus, which overflows beyond 2**511)
+    let bits: f64 = crate::functions::special::hyper::log2_size(z);
+    if size * size * 1.443 < wp as f64 || bits > LARGEST_SIZE {
         return None;
     }
     // (the bits of the phase and of the exponent)
-    let wp: usize = wp + 20 + (2.0 * size.log2()).max(0.0) as usize;
+    let wp: usize = wp + 20 + (2.0 * bits).max(0.0) as usize + 1;
     let z: Complex = raise(z, wp);
     let square: Complex = &z * &z;
     if parts(&square).0.to_f64().value().abs() > LARGEST_EXPONENT {
@@ -1309,13 +1329,18 @@ fn expint_value(n: i64, z: &Complex, wp: usize) -> Option<Complex> {
 
 /// The Fresnel integrals of a large argument by the error function:
 /// `C(z) + I*S(z) = (1 + I)/2*erf(sqrt(pi)/2*(1 - I)*z)` and `C(z) - I*S(z)
-/// = (1 - I)/2*erf(sqrt(pi)/2*(1 + I)*z)`.
+/// = (1 - I)/2*erf(sqrt(pi)/2*(1 + I)*z)`, with twice the bits of `z` more for
+/// the reduction of `pi*z**2/2`.
 fn fresnel_large(sine: bool, z: &Complex, wp: usize) -> Option<Complex> {
     let size: f64 = modulus(z);
     if size * size * std::f64::consts::FRAC_PI_2 * 1.443 < (wp + 30) as f64 {
         return None;
     }
-    let w: usize = wp + 40 + (2.0 * size.log2()).max(0.0) as usize;
+    let bits: f64 = crate::functions::special::hyper::log2_size(z);
+    if bits > LARGEST_SIZE {
+        return None;
+    }
+    let w: usize = wp + 40 + (2.0 * bits).max(0.0) as usize + 1;
     let one: Real = real_int(&Int::ONE, w);
     let plus: Complex = complex(one.clone(), one.clone());
     let minus: Complex = complex(one.clone(), -one);
@@ -1410,6 +1435,13 @@ pub fn integral_value(f: Function, values: &[Complex], prec: usize) -> Option<Co
             // fresnels: sum (-1)**n (pi/2)**(2n+1) z**(4n+3)/((2n+1)!(4n+3))
             // fresnelc: sum (-1)**n (pi/2)**(2n) z**(4n+1)/((2n)!(4n+1))
             let size: f64 = modulus(z);
+            // (the function has lost 2*k bits with respect to an argument near 2**k, its derivative being sin(pi*z**2/2):
+            // recorded for the precision of the argument to be raised, fresnels(10**20 + 1/3); sympy/sympy#32168
+            // EC8)
+            let bits: f64 = crate::functions::special::hyper::log2_size(z);
+            if bits > 2.0 && bits <= LARGEST_SIZE {
+                crate::functions::confirmed::record_lost_bits(2 * (bits.floor() as i64 + 1) + 2);
+            }
             if let Some(v) = fresnel_large(f == Function::FresnelS, z, wp) {
                 return Some(finish(&v, prec, real));
             }

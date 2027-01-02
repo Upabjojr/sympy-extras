@@ -1,6 +1,7 @@
 //! The integrand prepared before the methods (the part of
 //! `sympy_extras/integrals/definite.py` around `definite_integral`):
-//! `set_integral`, `_finite_sums_written_out`, `_null_conditions_dropped`,
+//! `set_integral`, `_finite_sums_written_out`, `_derivatives_evaluated`,
+//! `_null_conditions_dropped`,
 //! `_cosine_integrals_as_series`, `_atoms_outside_integrals`,
 //! `_with_abstract_exponent`, `_with_symbolic_floats`, `_smooth_in` and
 //! `_of_undefined_functions`.
@@ -142,6 +143,36 @@ pub(super) fn finite_sums_written_out(f: &Basic, x: &Basic) -> R {
         }
     }
     Ok(if rule.is_empty() { f.clone() } else { f.xreplace(&rule) })
+}
+
+/// `f` with its unevaluated derivatives of known functions evaluated
+/// (`Derivative(Heaviside(t - 1), t)` is `DiracDelta(t - 1)`); those of undefined
+/// functions, and those of a symbolic order, stay. The methods read the kinks of
+/// an integrand as branches, which inside a derivative lose its delta functions
+/// (known bugs, batch 39: the integral of `Derivative(Heaviside(t - 1), t)` over
+/// `(0, 2)` was `0`, its `Heaviside` replaced by the branches `0` and `1`)
+/// (`_derivatives_evaluated`).
+pub(super) fn derivatives_evaluated(f: &Basic) -> R {
+    if !has_head(f, &|h| matches!(h, Head::Derivative)) {
+        return Ok(f.clone());
+    }
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in f.preorder() {
+        if !matches!(node.head(), Head::Derivative)
+            || rule.contains_key(&node)
+            || crate::core::function::has_symbolic_order(&node)
+        {
+            continue;
+        }
+        if !has_head(&node.args()[0], &|h| matches!(h, Head::Undefined(_))) {
+            let value: Basic = crate::core::function::doit(&node)?;
+            rule.insert(node, value);
+        }
+    }
+    if rule.is_empty() {
+        return Ok(f.clone());
+    }
+    crate::core::function::xreplace_evaluated(f, &rule)
 }
 
 /// `f` with the equations `Eq(p, q)` in the conditions of its `Piecewise`,

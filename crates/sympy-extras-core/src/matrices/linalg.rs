@@ -6,7 +6,19 @@
 //! `QQ(parameters)` (`polys::domains::multiquadratic`); the computation is
 //! fraction-free in the domain (`DomainMatrix`) and the pivots are
 //! certified nonzero by the structure theorem when the kernels are not
-//! all symbols.
+//! all symbols. When one is proved zero, by a relation between the kernels
+//! which the ring does not know (`sin(t)**2 + cos(t)**2 = 1`), the pivots
+//! are found again by Gaussian elimination over the field of an elementary
+//! tower (`simplify::structure`), whose generators are algebraically
+//! independent, so that an entry is zero there exactly when it vanishes as a
+//! function; with the rows `S` and the columns `P` of these pivots, the
+//! reduced row echelon form is `M[S, P]**-1 M[S, :]` and the inverse
+//! `adj(M)/det(M)`, written with adjugates and determinants, which are
+//! polynomial identities in the entries and hold whatever the relations
+//! (sympy/sympy#32190 MS8, MS12). The entries keep the kernels of the input,
+//! unsimplified by the relations, except those which the structure theorem
+//! proves rational numbers. `NotImplementedError` when a pivot is neither
+//! proved zero nor proved nonzero.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -351,7 +363,39 @@ pub(crate) fn pivot_message(pivot: &Basic, value: &Basic) -> String {
     )
 }
 
-fn certify<L: Lift>(lift: &L, pivots: &[<L::K as Domain>::Elem]) -> PolyResult<()> {
+/// What ends an elimination over the ring of the kernels.
+enum Uncertified {
+    /// A pivot is proved zero by the zero test (with the message of the
+    /// error): the kernels satisfy a relation which the ring does not know
+    /// ([`relation_echelon`] finds the pivots then) (`_ProvedZero`).
+    ProvedZero(String),
+    /// Any other error.
+    Other(PolyError),
+}
+
+impl From<PolyError> for Uncertified {
+    fn from(error: PolyError) -> Uncertified {
+        Uncertified::Other(error)
+    }
+}
+
+impl Uncertified {
+    /// The error as the others see it: a `_ProvedZero` is a
+    /// `NotImplementedError`.
+    fn into_error(self) -> PolyError {
+        match self {
+            Uncertified::ProvedZero(message) => PolyError::NotImplemented(message),
+            Uncertified::Other(error) => error,
+        }
+    }
+}
+
+type Certified<T> = Result<T, Uncertified>;
+
+/// The pivots of an elimination are nonzero quantities, or
+/// `NotImplementedError` ([`Uncertified::ProvedZero`] for a pivot proved
+/// zero) (`_certify`).
+fn certify<L: Lift>(lift: &L, pivots: &[<L::K as Domain>::Elem]) -> Certified<()> {
     if lift.exact() {
         return Ok(());
     }
@@ -360,14 +404,168 @@ fn certify<L: Lift>(lift: &L, pivots: &[<L::K as Domain>::Elem]) -> PolyResult<(
         if e.is_rational_class() && e != int(0) {
             continue;
         }
-        if crate::simplify::structure::is_zero(&e, &[])? != Some(false) {
-            return Err(PolyError::NotImplemented(pivot_message(
-                &lift.expr_unevaluated(value)?,
-                &e,
-            )));
+        match crate::simplify::structure::is_zero(&e, &[])? {
+            Some(false) => {}
+            verdict => {
+                let message: String = pivot_message(&lift.expr_unevaluated(value)?, &e);
+                return Err(if verdict == Some(true) {
+                    Uncertified::ProvedZero(message)
+                } else {
+                    Uncertified::Other(PolyError::NotImplemented(message))
+                });
+            }
         }
     }
     Ok(())
+}
+
+/// The pivots of a row echelon form of a matrix: pivot `k` is in column
+/// `columns[k]` and comes from row `rows[k]` of the matrix (so that the
+/// submatrix of these rows and columns is invertible) (`_Echelon`).
+struct Echelon {
+    rows: Vec<usize>,
+    columns: Vec<usize>,
+}
+
+/// The pivots of `M` found by Gaussian elimination over the field of an
+/// elementary tower (`simplify::structure`), whose generators are proved
+/// algebraically independent: there an entry is zero exactly when it
+/// vanishes as a function, so that the relations between the kernels
+/// (`sin(x)**2 + cos(x)**2 = 1`) are taken into account. `None` when an entry
+/// is not elementary, when a candidate pivot is neither proved zero nor
+/// proved nonzero, or after the time limit of the settings
+/// (`_relation_echelon`).
+fn relation_echelon(m: &ExprMatrix) -> PolyResult<Option<Echelon>> {
+    use crate::simplify::structure::{Element, Tower};
+    let eliminate = || -> PolyResult<Option<Echelon>> {
+        let mut tower: Tower = Tower::new(&[]);
+        let mut rows: Vec<Vec<Element>> = Vec::new();
+        for i in 0..m.rows {
+            rows.push(m.row(i).iter().map(|e| tower.element(e)).collect::<PolyResult<_>>()?);
+        }
+        let mut order: Vec<usize> = (0..m.rows).collect();
+        let mut columns: Vec<usize> = Vec::new();
+        let mut r: usize = 0;
+        for column in 0..m.cols {
+            if r == m.rows {
+                break;
+            }
+            let mut chosen: Option<usize> = None;
+            for (i, row) in rows.iter().enumerate().skip(r) {
+                if tower.vanishes(&row[column])? {
+                    continue;
+                }
+                if !tower.certifies(&row[column])? {
+                    return Ok(None);
+                }
+                chosen = Some(i);
+                break;
+            }
+            let Some(chosen) = chosen else {
+                continue;
+            };
+            rows.swap(r, chosen);
+            order.swap(r, chosen);
+            let pivot_row: Vec<Element> = rows[r].clone();
+            for row in rows.iter_mut().skip(r + 1) {
+                if tower.vanishes(&row[column])? {
+                    continue;
+                }
+                let factor: Element = tower.div(&row[column], &pivot_row[column])?;
+                let mut reduced: Vec<Element> = Vec::new();
+                for (a, b) in row.iter().zip(&pivot_row) {
+                    reduced.push(tower.sub(a, &tower.mul(&factor, b)?)?);
+                }
+                *row = reduced;
+            }
+            columns.push(column);
+            r += 1;
+        }
+        order.truncate(r);
+        Ok(Some(Echelon { rows: order, columns }))
+    };
+    Ok(crate::timeout::attempt_within(crate::settings::settings().timeout, eliminate)?.flatten())
+}
+
+/// `e`, or its value when the structure theorem proves it a rational number
+/// (`2/(4 - 3*sin(x)**2 - 3*cos(x)**2)` is 2) (`_settled`).
+fn settled(e: &Basic) -> R {
+    if e.is_rational_class() {
+        return Ok(e.clone());
+    }
+    let value: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+        crate::simplify::structure::canonical_form(e, &[])
+    })?;
+    Ok(value.filter(|v| v.is_rational_class()).unwrap_or_else(|| e.clone()))
+}
+
+/// The pivots of [`relation_echelon`] after the failure `error`, which is
+/// returned when they are not found or when it is no pivot proved zero
+/// (`_echelon_or_raise`).
+fn echelon_or_error(m: &ExprMatrix, error: Uncertified) -> PolyResult<Echelon> {
+    if let Uncertified::Other(error) = error {
+        return Err(error);
+    }
+    match relation_echelon(m)? {
+        Some(echelon) => Ok(echelon),
+        None => Err(error.into_error()),
+    }
+}
+
+/// The nonzero rows of the reduced row echelon form of `M`, whose pivots are
+/// `echelon`: `B**-1 * M[S, :]` for the rows `S` and the columns `P` of the
+/// pivots and `B = M[S, P]`, written with the adjugate and the determinant of
+/// `B`, which are polynomial identities in the entries and hold whatever the
+/// relations between their kernels. The entries which the form makes 0
+/// (before and above the pivots) are written `0`, the others in lowest terms
+/// ([`normal`]) (`_reduced_rows`).
+fn reduced_rows(m: &ExprMatrix, echelon: &Echelon) -> PolyResult<Vec<Vec<Basic>>> {
+    let r: usize = echelon.columns.len();
+    if r == 0 {
+        return Ok(Vec::new());
+    }
+    let mut chosen: Vec<Basic> = Vec::new();
+    let mut selected: Vec<Basic> = Vec::new();
+    for i in &echelon.rows {
+        chosen.extend(echelon.columns.iter().map(|j| m.at(*i, *j).clone()));
+        selected.extend_from_slice(m.row(*i));
+    }
+    let b: ExprMatrix = ExprMatrix::new(r, r, chosen)?;
+    let selected: ExprMatrix = ExprMatrix::new(r, m.cols, selected)?;
+    let determinant: Basic = det(&b)?;
+    let product: ExprMatrix = adjugate(&b)?.matmul(&selected)?;
+    let mut reduced: Vec<Vec<Basic>> = Vec::new();
+    for (k, pivot) in echelon.columns.iter().enumerate() {
+        let mut line: Vec<Basic> = Vec::new();
+        for j in 0..m.cols {
+            line.push(if echelon.columns.contains(&j) {
+                int(i64::from(j == *pivot))
+            } else if j < *pivot {
+                int(0)
+            } else {
+                settled(&normal(&crate::core::mul::div(product.at(k, j), &determinant)?)?)?
+            });
+        }
+        reduced.push(line);
+    }
+    Ok(reduced)
+}
+
+/// (`_nullspace_of_reduced`)
+fn nullspace_of_reduced(reduced: &[Vec<Basic>], pivots: &[usize], ncols: usize) -> PolyResult<Vec<ExprMatrix>> {
+    let mut basis: Vec<ExprMatrix> = Vec::new();
+    for free in 0..ncols {
+        if pivots.contains(&free) {
+            continue;
+        }
+        let mut vector: Vec<Basic> = vec![int(0); ncols];
+        vector[free] = int(1);
+        for (i, column) in pivots.iter().enumerate() {
+            vector[*column] = crate::core::mul::neg(&reduced[i][free])?;
+        }
+        basis.push(ExprMatrix::column(vector));
+    }
+    Ok(basis)
 }
 
 pub(crate) fn square(m: &ExprMatrix) -> PolyResult<usize> {
@@ -418,13 +616,13 @@ fn adjugate_with<L: Lift>(lift: &L, m: &ExprMatrix) -> PolyResult<ExprMatrix> {
     ExprMatrix::new(n, n, entries)
 }
 
-fn inverse_with<L: Lift>(lift: &L, m: &ExprMatrix) -> PolyResult<ExprMatrix> {
+fn inverse_with<L: Lift>(lift: &L, m: &ExprMatrix) -> Certified<ExprMatrix> {
     let k: &L::K = lift.domain();
     let n: usize = m.rows;
     let (s, dens) = scaled(lift, m, false)?;
     let (reduced, den, pivots, values) = s.hstack(&DomainMatrix::eye(n, k.clone()))?.elimination()?;
     if pivots != (0..n).collect::<Vec<usize>>() {
-        return Err(value_error("the matrix is singular".to_string()));
+        return Err(Uncertified::Other(value_error("the matrix is singular".to_string())));
     }
     certify(lift, &values)?;
     let mut entries: Vec<Basic> = Vec::new();
@@ -433,10 +631,10 @@ fn inverse_with<L: Lift>(lift: &L, m: &ExprMatrix) -> PolyResult<ExprMatrix> {
             entries.push(lift.ratio(&k.mul(a, &dens[j]), &den)?);
         }
     }
-    ExprMatrix::new(n, n, entries)
+    Ok(ExprMatrix::new(n, n, entries)?)
 }
 
-fn rref_with<L: Lift>(lift: &L, m: &ExprMatrix) -> PolyResult<(ExprMatrix, Vec<usize>)> {
+fn rref_with<L: Lift>(lift: &L, m: &ExprMatrix) -> Certified<(ExprMatrix, Vec<usize>)> {
     let (s, _) = scaled(lift, m, false)?;
     let (reduced, den, pivots, values) = s.elimination()?;
     certify(lift, &values)?;
@@ -449,7 +647,7 @@ fn rref_with<L: Lift>(lift: &L, m: &ExprMatrix) -> PolyResult<(ExprMatrix, Vec<u
     Ok((ExprMatrix::new(m.rows, m.cols, entries)?, pivots))
 }
 
-fn rank_with<L: Lift>(lift: &L, m: &ExprMatrix) -> PolyResult<usize> {
+fn rank_with<L: Lift>(lift: &L, m: &ExprMatrix) -> Certified<usize> {
     let (s, _) = scaled(lift, m, false)?;
     let (_, _, pivots, values) = s.elimination()?;
     certify(lift, &values)?;
@@ -478,11 +676,11 @@ fn nullspace_vectors<L: Lift>(
     Ok(basis)
 }
 
-fn nullspace_with<L: Lift>(lift: &L, m: &ExprMatrix) -> PolyResult<Vec<ExprMatrix>> {
+fn nullspace_with<L: Lift>(lift: &L, m: &ExprMatrix) -> Certified<Vec<ExprMatrix>> {
     let (s, _) = scaled(lift, m, false)?;
     let (reduced, den, pivots, values) = s.elimination()?;
     certify(lift, &values)?;
-    nullspace_vectors(lift, &reduced, &den, &pivots, m.cols)
+    Ok(nullspace_vectors(lift, &reduced, &den, &pivots, m.cols)?)
 }
 
 /// A particular solution and a basis of the solutions of the homogeneous
@@ -514,7 +712,7 @@ pub(crate) fn augmented(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<ExprMatrix
     Ok(result)
 }
 
-fn linear_solve_with<L: Lift>(lift: &L, a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<Option<LinearSolution>> {
+fn linear_solve_with<L: Lift>(lift: &L, a: &ExprMatrix, b: &ExprMatrix) -> Certified<Option<LinearSolution>> {
     let (s, _) = scaled(lift, &augmented(a, b)?, false)?;
     let (reduced, den, pivots, values) = s.elimination()?;
     certify(lift, &values)?;
@@ -566,7 +764,7 @@ fn real_root(e: &Basic) -> Option<(Rat, Rat)> {
 }
 
 /// `_is_root`.
-fn is_root(e: &Basic) -> bool {
+pub(crate) fn is_root(e: &Basic) -> bool {
     matches!(e.head(), Head::ImaginaryUnit) || real_root(e).is_some()
 }
 
@@ -992,10 +1190,20 @@ pub fn inverse(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
         return g.expr_matrix(&g.matrix(m)?.inv()?);
     }
     if ks.is_empty() {
-        inverse_with(&IntegerLift, m)
-    } else {
-        inverse_with(&PolynomialLift::new(&ks), m)
+        return inverse_with(&IntegerLift, m).map_err(Uncertified::into_error);
     }
+    let error: Uncertified = match inverse_with(&PolynomialLift::new(&ks), m) {
+        Ok(found) => return Ok(found),
+        Err(error) => error,
+    };
+    // a pivot is zero by a relation between the kernels (sympy/sympy#32190 MS8): the rank over the field of the
+    // structure theorem, then the adjugate over the determinant, which hold whatever the relations
+    let n: usize = m.rows;
+    if echelon_or_error(m, error)?.columns.len() < n {
+        return Err(value_error("the matrix is singular".to_string()));
+    }
+    let determinant: Basic = det(m)?;
+    adjugate(m)?.applyfunc(&|e| settled(&normal(&crate::core::mul::div(e, &determinant)?)?))
 }
 
 /// The rank (`rank`).
@@ -1008,9 +1216,11 @@ pub fn rank(m: &ExprMatrix) -> PolyResult<usize> {
         return g.matrix(m)?.rank();
     }
     if ks.is_empty() {
-        rank_with(&IntegerLift, m)
-    } else {
-        rank_with(&PolynomialLift::new(&ks), m)
+        return rank_with(&IntegerLift, m).map_err(Uncertified::into_error);
+    }
+    match rank_with(&PolynomialLift::new(&ks), m) {
+        Ok(found) => Ok(found),
+        Err(error) => Ok(echelon_or_error(m, error)?.columns.len()),
     }
 }
 
@@ -1049,10 +1259,16 @@ pub fn rref(m: &ExprMatrix) -> PolyResult<(ExprMatrix, Vec<usize>)> {
         return Ok((g.expr_matrix(&echelon)?, columns));
     }
     if ks.is_empty() {
-        rref_with(&IntegerLift, m)
-    } else {
-        rref_with(&PolynomialLift::new(&ks), m)
+        return rref_with(&IntegerLift, m).map_err(Uncertified::into_error);
     }
+    let error: Uncertified = match rref_with(&PolynomialLift::new(&ks), m) {
+        Ok(found) => return Ok(found),
+        Err(error) => error,
+    };
+    let found: Echelon = echelon_or_error(m, error)?;
+    let mut entries: Vec<Basic> = reduced_rows(m, &found)?.into_iter().flatten().collect();
+    entries.resize(m.rows * m.cols, int(0));
+    Ok((ExprMatrix::new(m.rows, m.cols, entries)?, found.columns))
 }
 
 /// A basis of the kernel (`nullspace`).
@@ -1066,10 +1282,14 @@ pub fn nullspace(m: &ExprMatrix) -> PolyResult<Vec<ExprMatrix>> {
         return g.nullspace(&echelon, &columns, m.cols);
     }
     if ks.is_empty() {
-        nullspace_with(&IntegerLift, m)
-    } else {
-        nullspace_with(&PolynomialLift::new(&ks), m)
+        return nullspace_with(&IntegerLift, m).map_err(Uncertified::into_error);
     }
+    let error: Uncertified = match nullspace_with(&PolynomialLift::new(&ks), m) {
+        Ok(found) => return Ok(found),
+        Err(error) => error,
+    };
+    let pivots: Echelon = echelon_or_error(m, error)?;
+    nullspace_of_reduced(&reduced_rows(m, &pivots)?, &pivots.columns, m.cols)
 }
 
 /// The solutions of `A*X = B` (`linear_solve`); `None` when there is none.
@@ -1109,10 +1329,27 @@ pub fn linear_solve(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<Option<LinearS
         }));
     }
     if ks.is_empty() {
-        linear_solve_with(&IntegerLift, a, b)
-    } else {
-        linear_solve_with(&PolynomialLift::new(&ks), a, b)
+        return linear_solve_with(&IntegerLift, a, b).map_err(Uncertified::into_error);
     }
+    let error: Uncertified = match linear_solve_with(&PolynomialLift::new(&ks), a, b) {
+        Ok(found) => return Ok(found),
+        Err(error) => error,
+    };
+    // the augmented matrix over the field of the structure theorem (sympy/sympy#32190 MS8)
+    let joined: ExprMatrix = augmented(a, b)?;
+    let pivots: Echelon = echelon_or_error(&joined, error)?;
+    if pivots.columns.iter().any(|column| *column >= a.cols) {
+        return Ok(None);
+    }
+    let reduced: Vec<Vec<Basic>> = reduced_rows(&joined, &pivots)?;
+    let mut rows: Vec<Vec<Basic>> = vec![vec![int(0); b.cols]; a.cols];
+    for (i, column) in pivots.columns.iter().enumerate() {
+        rows[*column] = reduced[i][a.cols..].to_vec();
+    }
+    Ok(Some(LinearSolution {
+        particular: ExprMatrix::new(a.cols, b.cols, rows.into_iter().flatten().collect())?,
+        nullspace: nullspace_of_reduced(&reduced, &pivots.columns, a.cols)?,
+    }))
 }
 
 /// The conjugate transpose, the symbols being real: the transpose for a

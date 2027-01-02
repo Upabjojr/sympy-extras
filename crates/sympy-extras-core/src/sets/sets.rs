@@ -50,9 +50,15 @@ pub fn fuzzy_or(values: impl IntoIterator<Item = Truth>) -> Truth {
     fuzzy_not(fuzzy_and(values.into_iter().map(fuzzy_not)))
 }
 
-/// The order of two ends of intervals, by the core, then by the reliable
-/// value of the difference of two numbers; `None` when it is not decided
-/// (`_order_of_ends`).
+/// The seconds given to prove that a difference of two ends is zero
+/// (`_numeric._PROOF_SECONDS`).
+pub(crate) const PROOF_SECONDS: f64 = 2.0;
+
+/// The order of two ends of intervals, by the core, then, for two numbers, by
+/// the reliable value of the difference when it is the same at two
+/// precisions, and equal when it is proved zero (its minimal polynomial) or is
+/// 0 at every precision; `None` when it is not decided (a hidden zero which is
+/// not proved) (`_order_of_ends`).
 fn order_of_ends(a: &Basic, b: &Basic) -> PolyResult<Option<std::cmp::Ordering>> {
     use std::cmp::Ordering;
     if a == b {
@@ -80,6 +86,17 @@ fn order_of_ends(a: &Basic, b: &Basic) -> PolyResult<Option<std::cmp::Ordering>>
             None
         });
     }
+    // (a difference which is zero without being written 0 has a value which is a rounding error, taken for its sign:
+    // (1 + sqrt(2))**2 was below 3 + 2*sqrt(2), so Interval.open((1 + sqrt(2))**2, 10) swallowed the closed end of
+    // Interval(3 + 2*sqrt(2), 9), sympy/sympy#32183 TA5; a sign is taken from a value which is the same at two
+    // precisions, well above the noise, a zero from a proof, or from a value which is 0 at every precision)
+    let nonzero: bool = crate::core::expr::nonzero_at_a_point(&difference)?;
+    if !nonzero
+        && crate::timeout::attempt_within(Some(PROOF_SECONDS), || crate::numeric::proved_zero_number(&difference))?
+            == Some(true)
+    {
+        return Ok(Some(Ordering::Equal));
+    }
     let Some(value) = crate::numeric::reliable_value(&difference, 20, &[]) else {
         return Ok(None);
     };
@@ -87,7 +104,12 @@ fn order_of_ends(a: &Basic, b: &Basic) -> PolyResult<Option<std::cmp::Ordering>>
     if !imaginary.repr().significand().is_zero() {
         return Ok(None);
     }
-    Ok(Some(real.cmp(&crate::core::evalf::Real::ZERO)))
+    let order: Ordering = real.cmp(&crate::core::evalf::Real::ZERO);
+    Ok(if order != Ordering::Equal && !nonzero {
+        None
+    } else {
+        Some(order)
+    })
 }
 
 /// `_fuzzy_bool` of a condition.
@@ -159,7 +181,7 @@ pub fn is_whole_line(e: &Basic) -> bool {
 }
 
 /// Whether the node is an interval (`Reals` is one).
-fn is_interval(e: &Basic) -> bool {
+pub(crate) fn is_interval(e: &Basic) -> bool {
     matches!(e.head(), Head::Interval | Head::Reals)
 }
 
@@ -293,7 +315,19 @@ fn contains_rule(s: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
                     return Ok(Some(boolean(v)));
                 }
             }
-            Some(as_relational(s, x)?)
+            let found: Basic = as_relational(s, x)?;
+            let (start, end, lo, ro) = interval_parts(s);
+            if truth(&found).is_some() || [x, &start, &end].iter().any(|e| !e.free_symbols().is_empty()) {
+                return Ok(Some(found));
+            }
+            // (numbers which the core does not compare: by their values, a hidden zero proved; 3 + 2*sqrt(2) was left
+            // undecided in Interval.Ropen(0, (1 + sqrt(2))**2), sympy/sympy#32183 TA5)
+            let (Some(after_start), Some(before_end)) = (order_of_ends(&start, x)?, order_of_ends(x, &end)?) else {
+                return Ok(Some(found));
+            };
+            let inside: bool = (after_start.is_lt() || (after_start.is_eq() && !lo))
+                && (before_end.is_lt() || (before_end.is_eq() && !ro));
+            Some(boolean(inside))
         }
         Head::FiniteSet => {
             if s.args().contains(x) {
@@ -347,9 +381,8 @@ fn contains_rule(s: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         Head::SetOfSets => Some(false_()),
         // an expression is not a set
         Head::PowerSet => None,
-        _ if super::fancysets::is_named_set(s) => super::fancysets::named_contains(s, x),
-        // SymPy solves the equation of the image: undecided, as in the Python
-        Head::ImageSet => None,
+        _ if super::fancysets::is_named_set(s) => super::fancysets::named_contains(s, x)?,
+        Head::ImageSet => super::fancysets::image_set_contains(s, x)?,
         // Set._contains: the Python raises it too
         _ => return Err(PolyError::NotImplemented(format!("{}._contains", s.class_name()))),
     })
@@ -466,16 +499,7 @@ fn contains_point_rule(s: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
             conditions.map(|c| or_(&c))
         }
         Head::ConditionSet => super::conditionset::condition_set_contains_point(s, x)?,
-        // an image which is an expression is no tuple, nor a tuple of another
-        // length (SymPy solves the equations of the image: not ported)
-        Head::ImageSet => {
-            let image: &Basic = &s.args()[1];
-            if !matches!(image.head(), Head::Tuple) || image.args().len() != x.args().len() {
-                Some(false_())
-            } else {
-                None
-            }
-        }
+        Head::ImageSet => super::fancysets::image_set_contains_point(s, x)?,
         _ => None,
     })
 }
@@ -590,6 +614,12 @@ pub fn as_relational(s: &Basic, x: &Basic) -> PolyResult<Basic> {
         }
         Head::Complement => and_(&[as_relational(&s.args()[0], x)?, not_(&as_relational(&s.args()[1], x)?)]),
         Head::ConditionSet => super::conditionset::condition_set_as_relational(s, x)?,
+        // (they raised NotImplementedError, and so did the relations of the unions and intersections with them,
+        // sympy/sympy#32183 TF9)
+        Head::Naturals | Head::Naturals0 | Head::Integers => {
+            super::fancysets::integer_relation(x, &super::fancysets::named_inf(s)?)?
+        }
+        Head::ImageSet => super::fancysets::image_set_as_relational(s, x)?,
         // Set.as_relational: the Python raises it too
         _ => return Err(PolyError::NotImplemented(format!("{}.as_relational", s.class_name()))),
     })
@@ -600,13 +630,7 @@ pub fn inf(s: &Basic) -> PolyResult<Basic> {
     match s.head() {
         Head::Interval | Head::Reals => Ok(interval_parts(s).0),
         Head::FiniteSet => min_(s.args()),
-        Head::Union => {
-            let mut infima: Vec<Basic> = Vec::new();
-            for t in sets_of(s) {
-                infima.push(inf(&t)?);
-            }
-            min_(&infima)
-        }
+        Head::Union => union_bound(s, true),
         _ if super::fancysets::is_named_set(s) => super::fancysets::named_inf(s),
         _ => Err(PolyError::NotImplemented(format!("({})._inf", s))),
     }
@@ -617,25 +641,102 @@ pub fn sup(s: &Basic) -> PolyResult<Basic> {
     match s.head() {
         Head::Interval | Head::Reals => Ok(interval_parts(s).1),
         Head::FiniteSet => max_(s.args()),
-        Head::Union => {
-            let mut suprema: Vec<Basic> = Vec::new();
-            for t in sets_of(s) {
-                suprema.push(sup(&t)?);
-            }
-            max_(&suprema)
-        }
+        Head::Union => union_bound(s, false),
         _ if super::fancysets::is_named_set(s) => super::fancysets::named_sup(s),
         _ => Err(PolyError::NotImplemented(format!("({})._sup", s))),
     }
 }
 
+// PORTED FROM SYMPY: sympy/sets/sets.py:Union._inf, Union._sup (members which may be empty: not SymPy's)
+/// The infimum (`lowest`) or the supremum of a union: the least infimum, or
+/// the greatest supremum, of the members which are not empty. An interval
+/// which may be empty (symbolic ends) counts only where it is not:
+/// `Piecewise((its bound, start <= end), (oo, True))` for the infimum (`-oo`
+/// for the supremum, the bounds of the empty set), folded when there are at
+/// most two such members; without a case when its other end lies within a
+/// member known not to be empty (an empty `[x, y]` has `y < x`: `[0, a] | [0,
+/// 3]` has the supremum `Max(3, a)` for every real `a`). SymPy takes
+/// `Min`/`Max` over all the members: the supremum of `[0, 1] | [5, x]` was
+/// `Max(1, x)`, 3 at `x = 3`, where `[5, 3]` is empty and the supremum is 1
+/// (sympy/sympy#32183 TA7). Another member which may be empty is
+/// `NotImplemented`, as the infimum of the empty set is (`Union._bound`).
+fn union_bound(s: &Basic, lowest: bool) -> PolyResult<Basic> {
+    use crate::functions::elementary::piecewise::{piecewise, piecewise_fold};
+    let name: &str = if lowest { "infimum" } else { "supremum" };
+    let bound_of = |t: &Basic| if lowest { inf(t) } else { sup(t) };
+    let members: Vec<Basic> = sets_of(s);
+    let mut emptiness: Vec<Truth> = Vec::new();
+    for t in &members {
+        emptiness.push(is_empty(t)?);
+    }
+    // the bounds of the members known not to be empty
+    let mut known: Vec<Basic> = Vec::new();
+    for (t, empty) in members.iter().zip(&emptiness) {
+        if *empty == Some(false) {
+            known.push(bound_of(t)?);
+        }
+    }
+    let mut bounds: Vec<Basic> = known.clone();
+    let mut cases: usize = 0;
+    for (t, empty) in members.iter().zip(&emptiness) {
+        if empty.is_some() {
+            continue;
+        }
+        if !is_interval(t) {
+            return Err(PolyError::NotImplemented(format!(
+                "the {} of {}, whose member {} may be empty",
+                name, s, t
+            )));
+        }
+        let (start, end, lo, ro) = interval_parts(t);
+        // (empty, the interval has its end at or below its start: its bound is then beyond the other end)
+        let (bound, other_end): (&Basic, &Basic) = if lowest { (&start, &end) } else { (&end, &start) };
+        let mut within: bool = false;
+        for k in &known {
+            let beyond: Basic = if lowest { ge(other_end, k)? } else { le(other_end, k)? };
+            if fuzzy_bool(&beyond) == Some(true) {
+                within = true;
+                break;
+            }
+        }
+        if within {
+            bounds.push(bound.clone());
+            continue;
+        }
+        let not_empty: Basic = if lo || ro { lt(&start, &end)? } else { le(&start, &end)? };
+        let filler: Basic = if lowest { Basic::oo() } else { Basic::negative_oo() };
+        bounds.push(piecewise(&[(bound.clone(), not_empty), (filler, true_())])?);
+        cases += 1;
+    }
+    if bounds.is_empty() {
+        return Err(PolyError::NotImplemented(format!(
+            "the {} of {}, whose members are empty",
+            name, s
+        )));
+    }
+    let found: Basic = if lowest { min_(&bounds)? } else { max_(&bounds)? };
+    if (1..=2).contains(&cases) {
+        piecewise_fold(&found, Some(true))
+    } else {
+        Ok(found)
+    }
+}
+
 /// The measure of an interval or a finite set; the other classes of the
-/// Python have no such property (`measure`).
+/// Python have no such property. The length of an interval is `Max(0, end -
+/// start)` when it may be empty (as in SymPy: `interval(0, x).measure` was
+/// `x`, -1 at `x = -1`, where the interval is empty, found with
+/// sympy/sympy#32183 TA7) (`measure`).
 pub fn measure(s: &Basic) -> PolyResult<Basic> {
     match s.head() {
         Head::Interval | Head::Reals => {
             let (start, end, _, _) = interval_parts(s);
-            sub(&end, &start)
+            let length: Basic = sub(&end, &start)?;
+            if is_empty(s)? == Some(false) {
+                Ok(length)
+            } else {
+                max_(&[Basic::zero(), length])
+            }
         }
         Head::FiniteSet => Ok(Basic::zero()),
         _ => Err(PolyError::Type(format!(
@@ -652,11 +753,16 @@ pub fn is_empty(s: &Basic) -> PolyResult<Truth> {
         Head::UniversalSet | Head::Reals => Some(false),
         Head::Interval => {
             let (start, end, lo, ro) = interval_parts(s);
-            if lo || ro {
+            let found: Truth = if lo || ro {
                 fuzzy_bool(&ge(&start, &end)?)
             } else {
                 fuzzy_bool(&crate::core::relational::gt(&start, &end)?)
+            };
+            if found.is_some() || !start.free_symbols().is_empty() || !end.free_symbols().is_empty() {
+                return Ok(found);
             }
+            // (numbers which the core does not compare, as interval does)
+            order_of_ends(&start, &end)?.map(|order| order.is_gt() || (order.is_eq() && (lo || ro)))
         }
         Head::FiniteSet | Head::PointSet | Head::SetOfSets => Some(s.args().is_empty()),
         _ if super::fancysets::is_named_set(s) => Some(false),
@@ -674,6 +780,7 @@ pub fn is_empty(s: &Basic) -> PolyResult<Truth> {
             }
             fuzzy_or(values)
         }
+        Head::ImageSet => super::fancysets::image_set_is_empty(s)?,
         _ => None,
     })
 }
@@ -725,6 +832,7 @@ pub fn is_finite_set(s: &Basic) -> PolyResult<Truth> {
                 None
             }
         }
+        Head::ImageSet => super::fancysets::image_set_is_finite_set(s)?,
         Head::ProductSet => {
             let mut values: Vec<Truth> = Vec::new();
             for t in sets_of(s) {
@@ -797,6 +905,10 @@ pub fn is_subset(a: &Basic, b: &Basic) -> PolyResult<Truth> {
     Ok(None)
 }
 
+/// The most tuples of a product of finite sets which [`is_subset`] checks one
+/// by one (`_ITERATED_TUPLES`).
+const ITERATED_TUPLES: usize = 1000;
+
 /// The `_eval_is_subset` of the sets of points, of sets and the power sets.
 fn eval_is_subset(a: &Basic, b: &Basic) -> PolyResult<Truth> {
     match a.head() {
@@ -813,7 +925,25 @@ fn eval_is_subset(a: &Basic, b: &Basic) -> PolyResult<Truth> {
         // PORTED FROM SYMPY: sympy/sets/handlers/issubset.py:is_subset_sets (ProductSet, ProductSet)
         Head::ProductSet => {
             if !matches!(b.head(), Head::ProductSet) {
-                return Ok(None);
+                // a product of finite sets given by their elements, of a few tuples: each of them (SymPy iterates any
+                // product, and raised TypeError for [x, y] x {1} and did not end for (Naturals & [0, x]) x {1},
+                // sympy/sympy#32183 TA12; here {1} x {1} was not found a subset of {(1, 1)})
+                let mut size: usize = 1;
+                for factor in a.args() {
+                    size = size.saturating_mul(finite_elements(factor).map_or(ITERATED_TUPLES + 1, |f| f.len()));
+                }
+                if size > ITERATED_TUPLES {
+                    return Ok(None);
+                }
+                let mut results: Vec<Truth> = Vec::new();
+                for t in product_elements(a)? {
+                    let holds: Truth = fuzzy_bool(&contains(b, &t)?);
+                    if holds == Some(false) {
+                        return Ok(holds);
+                    }
+                    results.push(holds);
+                }
+                return Ok(fuzzy_and(results));
             }
             // (not SymPy's, which says False for a product with a factor which may be empty: the empty product is a
             // subset of any set)
@@ -842,6 +972,9 @@ fn eval_is_subset(a: &Basic, b: &Basic) -> PolyResult<Truth> {
             }
             Ok(None)
         }
+        // the inclusions of the named sets and of the images of the integers
+        _ if super::fancysets::is_named_set(a) => super::fancysets::named_eval_is_subset(a, b),
+        Head::ImageSet => super::fancysets::image_set_eval_is_subset(a, b),
         _ => Ok(None),
     }
 }
@@ -876,6 +1009,18 @@ fn is_subset_sets(a: &Basic, b: &Basic) -> PolyResult<Truth> {
         return Ok(None);
     }
     if matches!(b.head(), Head::FiniteSet) {
+        return Ok(Some(false));
+    }
+    // (SymPy's rules for an interval in the rationals and in a Range: a set of numbers which is countable)
+    if matches!(
+        b.head(),
+        Head::Naturals | Head::Naturals0 | Head::Integers | Head::Rationals
+    ) || (matches!(b.head(), Head::ImageSet)
+        && is_finite_set(b)? == Some(false)
+        && b.args()[0].args().len() == 1
+        && b.args().len() == 3
+        && matches!(b.args()[2].head(), Head::Naturals | Head::Naturals0 | Head::Integers))
+    {
         return Ok(Some(false));
     }
     if matches!(b.head(), Head::Union) {
@@ -993,6 +1138,26 @@ fn complement_rule(s: &Basic, other: &Basic) -> PolyResult<Option<Basic>> {
                     return Ok(None);
                 }
                 return Ok(Some(complement(&finite_set(&left), &finite_set(&subtracted))?));
+            } else if super::fancysets::is_named_set(other)
+                || matches!(other.head(), Head::ImageSet | Head::ConditionSet)
+            {
+                // (not SymPy's: the elements which are not in other are not subtracted; 2*pi*k - {1} was a Complement)
+                let mut kept: Vec<Basic> = Vec::new();
+                for e in s.args() {
+                    if truth(&contains(other, e)?) != Some(false) {
+                        kept.push(e.clone());
+                    }
+                }
+                if kept.len() == s.args().len() {
+                    return Ok(None);
+                }
+                return Ok(Some(complement(other, &finite_set(&kept))?));
+            }
+        }
+        // the images of the integers (IntegersClass._complement, ImageSet._complement)
+        Head::Integers | Head::ImageSet => {
+            if let Some(found) = super::fancysets::family_complement_rule(s, other)? {
+                return Ok(Some(found));
             }
         }
         // SymPy's FiniteSet._complement for the points and the sets: with `other` finite, its elements not surely
@@ -1120,8 +1285,22 @@ pub fn interval(a: &Basic, b: &Basic, left_open: bool, right_open: bool) -> Poly
     if is_true(&difference, Predicate::negative) {
         return Ok(empty_set());
     }
+    // (numbers which the core does not compare, equal or very close: by their values, a hidden zero proved;
+    // Interval((1 + sqrt(2))**2, 3 + 2*sqrt(2)) was no finite set, sympy/sympy#32183 TA5)
+    let order: Option<std::cmp::Ordering> =
+        if !a.free_symbols().is_empty() || !b.free_symbols().is_empty() || b == a || fuzzy_bool(&lt(a, b)?).is_some() {
+            None
+        } else {
+            order_of_ends(a, b)?
+        };
+    if order.is_some_and(std::cmp::Ordering::is_gt) {
+        return Ok(empty_set());
+    }
     // (equal ends by their values, not as written: SymPy's Interval(0.5, 1/2) is no finite set, sympy/sympy#31288 A2)
-    if b == a || (fuzzy_bool(&lt(b, a)?) == Some(false) && fuzzy_bool(&lt(a, b)?) == Some(false)) {
+    if b == a
+        || order.is_some_and(std::cmp::Ordering::is_eq)
+        || (fuzzy_bool(&lt(b, a)?) == Some(false) && fuzzy_bool(&lt(a, b)?) == Some(false))
+    {
         if lo || ro || matches!(a.head(), Head::Infinity | Head::NegativeInfinity) {
             return Ok(empty_set());
         }
@@ -1260,8 +1439,13 @@ fn union_sets(a: &Basic, b: &Basic) -> PolyResult<Option<Unioned>> {
         if kept.len() < a.args().len() {
             return Ok(Some(Unioned::Two(finite_of(&kept)?, b.clone())));
         }
+        return Ok(None);
     }
-    Ok(None)
+    // not SymPy's but for the named sets: the rules of the images of the integers and of the condition sets
+    if let Some(found) = super::conditionset::condition_union(a, b)? {
+        return Ok(Some(Unioned::One(found)));
+    }
+    Ok(super::fancysets::image_union(a, b)?.map(Unioned::One))
 }
 
 /// The union, evaluated (`union`, SymPy's `simplify_union`).
@@ -1301,6 +1485,10 @@ pub fn union(sets: &[Basic]) -> PolyResult<Basic> {
         }
     }
     let mut work: Vec<Basic> = dedupe(sorted_sets(args));
+    if work.iter().filter(|s| matches!(s.head(), Head::ImageSet)).count() > 1 {
+        // (the families step*k + offset of the integers which make up the residues of a smaller step joined)
+        work = dedupe(super::fancysets::merged_families(work)?);
+    }
     'outer: loop {
         for i in 0..work.len() {
             for j in 0..work.len() {
@@ -1335,7 +1523,7 @@ pub fn union(sets: &[Basic]) -> PolyResult<Basic> {
     Ok(union_node(work))
 }
 
-fn has_float(e: &Basic) -> bool {
+pub(crate) fn has_float(e: &Basic) -> bool {
     e.preorder().iter().any(Basic::is_float)
 }
 
@@ -1436,7 +1624,11 @@ fn intersection_sets(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
         }
         return Ok(Some(finite_set(&kept)));
     }
-    Ok(None)
+    // the condition sets, the named sets and the images of the integers
+    if let Some(found) = super::conditionset::condition_intersection(a, b)? {
+        return Ok(Some(found));
+    }
+    super::fancysets::image_intersection(a, b)
 }
 
 /// `Intersection._handle_finite_sets`: the elements of the finite sets (of
@@ -1653,6 +1845,9 @@ pub fn complement(a: &Basic, b: &Basic) -> PolyResult<Basic> {
         return intersection(&parts_);
     }
     if let Some(result) = complement_rule(b, a)? {
+        return Ok(result);
+    }
+    if let Some(result) = super::conditionset::condition_complement(a, b)? {
         return Ok(result);
     }
     Ok(complement_node(a, b))

@@ -238,10 +238,20 @@ impl GammaQuotient {
         };
         let (numerator, denominator) = (map(&self.numerator)?, map(&self.denominator)?);
         let positive: bool = !crate::numbers::rat_is_negative(q.as_rational().expect("rational"));
+        // the strip is one of Re s: it moves by the real part of p, and an
+        // infinite end stays infinite (the bug: x**b*exp(-x) with a complex
+        // b had the strip (-b, -b + oo), sympy/sympy#32173 MH10)
+        let shift: Basic = crate::functions::elementary::complexes::re(p)?;
+        let moved = |end: &Basic| -> R {
+            if *end == oo() || *end == moo() {
+                return if positive { Ok(end.clone()) } else { neg(end) };
+            }
+            d2(&s2(end, &shift)?, q)
+        };
         let (lower, upper) = if positive {
-            (d2(&s2(&self.lower, p)?, q)?, d2(&s2(&self.upper, p)?, q)?)
+            (moved(&self.lower)?, moved(&self.upper)?)
         } else {
-            (d2(&s2(&self.upper, p)?, q)?, d2(&s2(&self.lower, p)?, q)?)
+            (moved(&self.upper)?, moved(&self.lower)?)
         };
         let extra: Basic = replaced(&self.extra, big_s(), &a2(p, &m2(q, big_s())?)?)?;
         GammaQuotient::new(
@@ -1908,7 +1918,10 @@ pub fn mellin_transform(f: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<Me
             continue;
         }
         let kernel: &Basic = factors.iter().find(|e| !step(e)).expect("one of the two is no step");
-        if let Some(found) = mellin_kernel(kernel, x, Some(cutoff))? {
+        // only a kernel which carries the cut itself: exp(-c*x) beside
+        // Heaviside(x - 1) was given the transform of exp(-c*x) alone,
+        // gamma(s)/c**s for c**(-s)*uppergamma(s, c) (sympy/sympy#32173 MH8)
+        if let Some(found) = mellin_kernel(kernel, x, Some(cutoff))?.filter(|m| m.cutoff) {
             let cut: GammaQuotient = found.quotient(&[])?;
             return Ok(Some(MellinTransform {
                 transform: m2(&constant, &cut.as_expr(s)?)?,

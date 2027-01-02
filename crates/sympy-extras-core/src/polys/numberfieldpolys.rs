@@ -1,6 +1,6 @@
 //! Port of `sympy_extras/polys/numberfieldpolys.py`: polynomials whose
-//! coefficients are algebraic numbers written with `I` and radicals of
-//! rational numbers, SymPy's domains `ZZ_I`, `QQ_I` and `QQ<alpha>` (the
+//! coefficients are algebraic numbers written with `I`, radicals of
+//! rational numbers and `CRootOf` nodes, SymPy's domains `ZZ_I`, `QQ_I` and `QQ<alpha>` (the
 //! option `extension`) for the functions of `polytools`, `partfrac` and
 //! `polyroots`.
 //!
@@ -102,9 +102,19 @@ fn is_unit(e: &Basic) -> bool {
     matches!(e.head(), Head::ImaginaryUnit)
 }
 
-/// `I` or a radical `r**(p/q)` of a rational number (`_is_atom`).
+/// `I`, a radical `r**(p/q)` of a rational number or a `CRootOf` node
+/// (`_is_atom`).
 fn is_atom(e: &Basic) -> bool {
-    is_unit(e) || (e.is_pow() && e.args()[0].is_rational_class() && proper_fraction(&e.args()[1]).is_some())
+    is_unit(e)
+        || (e.is_pow() && e.args()[0].is_rational_class() && proper_fraction(&e.args()[1]).is_some())
+        || is_root(e)
+}
+
+/// Whether `e` is a `CRootOf` node: an algebraic atom whose value is exact
+/// (its minimal polynomial and isolating region), never evaluated
+/// numerically (`_is_root`).
+fn is_root(e: &Basic) -> bool {
+    matches!(e.head(), Head::ComplexRootOf(_))
 }
 
 /// The atom `r**(1/q)` of the radical `r**(p/q)` (the node, not evaluated).
@@ -115,14 +125,15 @@ fn atom_of(e: &Basic) -> Basic {
     }
 }
 
-/// The algebraic atoms of `e` (`I` and the radicals of rational numbers, as
-/// `r**(1/q)`), sorted (`algebraic_atoms`).
+/// The algebraic atoms of `e` (`I`, the radicals of rational numbers, as
+/// `r**(1/q)`, and the `CRootOf` nodes), sorted (`algebraic_atoms`).
 pub fn algebraic_atoms(e: &Basic) -> Vec<Basic> {
     let mut found: Vec<Basic> = Vec::new();
     let mut stack: Vec<Basic> = vec![e.clone()];
     while let Some(node) = stack.pop() {
         if is_atom(&node) {
-            let atom: Basic = if is_unit(&node) { node } else { atom_of(&node) };
+            // (a CRootOf is an atom: the coefficients of its polynomial are not those of e)
+            let atom: Basic = if node.is_pow() { atom_of(&node) } else { node };
             if !found.contains(&atom) {
                 found.push(atom);
             }
@@ -136,8 +147,8 @@ pub fn algebraic_atoms(e: &Basic) -> Vec<Basic> {
 /// The generators of the field of the option `extension`: the atoms of each
 /// number, or the number itself when it generates a smaller field than its
 /// atoms (`sqrt(3)*I`, a cube root of unity); `Value` for a number which is
-/// not built from `I` and radicals of rationals; none for `True`, whose atoms
-/// come from the coefficients (`extension_atoms`).
+/// not built from `I`, radicals of rationals and `CRootOf`; none for `True`,
+/// whose atoms come from the coefficients (`extension_atoms`).
 pub fn extension_atoms(extension: &Extension) -> PolyResult<Vec<Basic>> {
     let Extension::Numbers(items) = extension else {
         return Ok(Vec::new());
@@ -150,7 +161,7 @@ pub fn extension_atoms(extension: &Extension) -> PolyResult<Vec<Basic>> {
         let atoms: Vec<Basic> = algebraic_atoms(item);
         if atoms.is_empty() && !item.is_rational_class() {
             return Err(value_error(format!(
-                "the extension {} is not built from I and radicals of rational numbers",
+                "the extension {} is not built from I, radicals of rational numbers and CRootOf",
                 item
             )));
         }
@@ -171,12 +182,13 @@ pub fn extension_atoms(extension: &Extension) -> PolyResult<Vec<Basic>> {
     Ok(ordered(found))
 }
 
-/// Whether `e` has a radical of a number which is not rational (`_nested`).
+/// Whether `e` has a radical of a number which is not rational (not looking
+/// inside a `CRootOf` node, whose polynomial is bound) (`_nested`).
 fn nested(e: &Basic) -> bool {
     if e.is_pow() && !e.args()[1].is_integer_value() && !e.args()[0].is_rational_class() {
         return true;
     }
-    e.args().iter().any(nested)
+    !is_root(e) && e.args().iter().any(nested)
 }
 
 /// Whether `QQ(item)` is a proper subfield of the field of its atoms (their
@@ -248,8 +260,12 @@ pub fn algebraic_value(e: &Basic) -> PolyResult<Algebraic> {
 }
 
 /// The value of an atom, checked against its numerical value (`Value`
-/// otherwise).
+/// otherwise); that of a `CRootOf` node is its exact algebraic number
+/// (`_value`).
 fn value_of(atom: &Basic) -> PolyResult<Algebraic> {
+    if is_root(atom) {
+        return Ok((*super::complexrootof::algebraic(atom)?).clone());
+    }
     let value: Algebraic = if is_unit(atom) {
         Algebraic::imaginary_unit()
     } else if is_atom(atom) {
@@ -463,15 +479,56 @@ impl NumberField {
         Err(value_error(format!("{} is not an element of {}", e, k.name())))
     }
 
-    /// The element `a` as an expression in the atoms.
+    /// The element `a` as an expression in the atoms (the powers of a
+    /// `CRootOf` atom reduced below the degree of its minimal polynomial, as
+    /// the core reduces those of `sqrt(2)`) (`expr`).
     pub fn expr(&self, a: &AlgebraicElement) -> PolyResult<Basic> {
-        let e: Basic = self.field.to_expr(a)?;
+        let mut e: Basic = self.field.to_expr(a)?;
         if self.atoms.len() == 1 {
-            Ok(e)
-        } else {
-            expand_default(&e)
+            return Ok(e);
+        }
+        e = expand_default(&e)?;
+        for atom in &self.atoms {
+            if is_root(atom) {
+                e = reduced_powers(&e, atom, &value_of(atom)?.minpoly())?;
+            }
+        }
+        Ok(e)
+    }
+}
+
+/// The expanded `e` with the powers of `atom`, a root of the irreducible
+/// `minpoly` (integers, highest degree first), reduced below its degree
+/// (`_reduced_powers`).
+fn reduced_powers(e: &Basic, atom: &Basic, minpoly: &[Int]) -> PolyResult<Basic> {
+    let d: usize = minpoly.len() - 1;
+    let mut coefficients: BTreeMap<usize, Basic> = BTreeMap::new();
+    for (m, cs) in decompose_with_gens(e, std::slice::from_ref(atom))? {
+        coefficients.insert(m[0] as usize, add(&cs)?);
+    }
+    let highest: usize = coefficients.keys().next_back().copied().unwrap_or(0);
+    if coefficients.is_empty() || highest < d {
+        return Ok(e.clone());
+    }
+    for k in (d..=highest).rev() {
+        let Some(c) = coefficients.remove(&k) else {
+            continue;
+        };
+        // atom**k = -atom**(k - d) * sum_{j >= 1} (m_j/m_0) atom**(d - j)
+        for (j, m) in minpoly.iter().enumerate().skip(1) {
+            if !m.is_zero() {
+                let ratio: Basic = Basic::from_rational(rat_from_parts(-m.clone(), minpoly[0].clone()));
+                let shifted: usize = k - j;
+                let known: Basic = coefficients.get(&shifted).cloned().unwrap_or_else(Basic::zero);
+                coefficients.insert(shifted, add(&[known, mul(&[ratio, c.clone()])?])?);
+            }
         }
     }
+    let terms: Vec<Basic> = coefficients
+        .iter()
+        .map(|(k, c)| mul(&[c.clone(), pow(atom, &Basic::int(*k as i64))?]))
+        .collect::<PolyResult<_>>()?;
+    expand_default(&add(&terms)?)
 }
 
 thread_local! {
@@ -621,6 +678,9 @@ fn nested_radicals(c: &Basic) -> Vec<Basic> {
             if !found.contains(&atom) {
                 found.push(atom);
             }
+            continue;
+        }
+        if is_root(&node) {
             continue;
         }
         stack.extend(node.args().iter().cloned());

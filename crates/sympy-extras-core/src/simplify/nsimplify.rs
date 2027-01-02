@@ -1,6 +1,7 @@
 //! Port of the `nsimplify` part of `sympy_extras/simplify/simplify.py`:
 //! a simple exact expression whose value is a number, by mpmath's
-//! `identify` (`crate::identification::identify`) at 30 digits and the
+//! `identify` (`crate::identification::identify`) at 30 digits (10 more than
+//! those of the most precise float, when these are more) and the
 //! Python's reader of its formulas (`_FormulaParser`); the floats of an
 //! expression made rational (`_real_to_rational`).
 
@@ -329,11 +330,15 @@ fn is_noise(e: &Basic, size: &Rat, prec_dps: usize) -> bool {
 
 /// A simple exact expression whose value is `expr` (`nsimplify`): a
 /// rational, or a combination of radicals and the `constants` found by
-/// mpmath's `identify` at 30 digits; the floats of a symbolic expression
-/// made rational. The value of the result differs from that of `expr` by at
-/// most `tolerance`, relative to it (by default by the last of the 15 digits
-/// of a float, `tolerance=0` too, and by nothing visible at 25 digits when
-/// `expr` has no float).
+/// mpmath's `identify`; the floats of a symbolic expression made rational. The
+/// value of the result differs from that of `expr` by at most `tolerance`,
+/// relative to it (by default by the last digit of the least precise float,
+/// `tolerance=0` too, and by nothing visible at 25 digits when `expr` has no
+/// float). A float of more than 15 digits keeps them all: SymPy caps the
+/// default tolerance at `1e-15`, so that its `nsimplify` of
+/// `1.00000000000000000001` of 30 digits is `1` (`docs/conventions.md`). A
+/// number with an infinite part (`oo*I`, `1 + oo*I`) keeps it, its floats made
+/// rational.
 pub fn nsimplify(
     expr: &Basic,
     constants: &[Basic],
@@ -357,20 +362,29 @@ pub fn nsimplify(
     if matches!(e.head(), Head::Infinity | Head::NegativeInfinity) {
         return Ok(e.clone());
     }
-    if rational == Some(true) || !e.free_symbols().is_empty() {
+    let infinite: bool = e.preorder().iter().any(|n| {
+        matches!(
+            n.head(),
+            Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN
+        )
+    });
+    if rational == Some(true) || !e.free_symbols().is_empty() || infinite {
+        // (a number with an infinite part, oo*I, 1 + oo*I or oo + I, keeps it with its floats made rational, as oo
+        // and -oo do: mpmath identified the infinite part as 1/log(1), zoo, sympy/sympy#32180 SI8)
         return real_to_rational(e, tolerance, rational_conversion);
     }
+    // the digits of the floats: the least precise one sets the tolerance (the docstring of SymPy's nsimplify), the
+    // most precise one the working precision; SymPy caps them at 15 digits, so that 1.00000000000000000001 of 30
+    // digits was 1 (sympy/sympy#32180 SI7)
+    let float_digits: Vec<usize> = float_atoms(e)
+        .iter()
+        .filter_map(float_value)
+        .map(|(_, p)| usize::try_from(crate::core::float::prec_to_dps(p)).unwrap_or(1))
+        .collect();
+    let least_digits: usize = float_digits.iter().copied().min().unwrap_or(15);
     let tol: f64 = match tolerance {
         Some(t) => t,
-        None => {
-            let mut dps: Vec<i64> = vec![15];
-            for f in float_atoms(e) {
-                if let Some((_, p)) = float_value(&f) {
-                    dps.push(crate::core::float::prec_to_dps(p));
-                }
-            }
-            10f64.powf(-(*dps.iter().min().expect("15") as f64))
-        }
+        None => 10f64.powi(-(least_digits.min(300) as i32)),
     };
     // the relative error allowed: a float of n digits has an error of up to a
     // unit of its last digit, 10**(1 - n) relative to a number which begins
@@ -382,7 +396,7 @@ pub fn nsimplify(
     } else {
         1e-25
     })?;
-    let prec_dps: usize = 30;
+    let prec_dps: usize = float_digits.iter().map(|d| d + 10).max().unwrap_or(30).max(30);
     let bprec: usize = (prec_dps as f64 * 3.33) as usize;
     let mut names: HashMap<String, Basic> = HashMap::new();
     names.insert("pi".to_string(), Basic::pi());
@@ -441,12 +455,15 @@ pub fn nsimplify(
         };
         let exact: Rat = crate::assumptions::ivarith::real_to_rat(&xv);
         if !(tolerance.is_some() || full) {
-            let one: Real = crate::core::evalf::real_int(&Int::ONE, 53);
+            // (at the digits of the floats: at 15 digits 0.33333333333333333333 of 30 digits was 1/3)
+            let digits: usize = crate::numeric::dps_to_prec(least_digits.max(15)).max(53);
+            let one: Real = crate::core::evalf::real_int(&Int::ONE, digits);
             // (a relation 0*x + 1 = 0 at 15 digits, for a number beyond
             // 10**15, is no fraction: Rational(-1, 0) raised
             // ZeroDivisionError on nsimplify(exp(300)), where SymPy keeps the
             // number)
-            if let Some(rat) = crate::identification::pslq(&[xv.clone(), one], 53, 1000, 100).filter(|rat| rat[0] != 0)
+            if let Some(rat) =
+                crate::identification::pslq(&[xv.clone(), one], digits, 1000, 100).filter(|rat| rat[0] != 0)
             {
                 let (a, b) = (rat[0], rat[1]);
                 let fraction: Basic = if a != 1 && a != -1 {
@@ -512,7 +529,7 @@ pub fn real_to_rational(expr: &Basic, tolerance: Option<f64>, rational_conversio
     };
     let mut reps: HashMap<Basic, Basic> = HashMap::new();
     for fl in float_atoms(expr) {
-        let Some((value, _)) = float_value(&fl) else {
+        let Some((value, precision)) = float_value(&fl) else {
             continue;
         };
         let r: Basic = if let Some(limit) = &reduce_num {
@@ -545,8 +562,11 @@ pub fn real_to_rational(expr: &Basic, tolerance: Option<f64>, rational_conversio
                     } else {
                         Rat::ONE / Rat::from(Int::from(10u8).pow((-exponent) as usize))
                     };
-                    let shown: Rat = crate::core::float::round_to_prec(&(magnitude / d.clone()), 53);
-                    let text: String = crate::core::float::float_str(&shown, 53);
+                    // (the decimal digits of the float itself, as SymPy's str(fl/d): at 15 digits
+                    // 1.23456789012345678901 of 30 digits became 61728394506173/50000000000000,
+                    // sympy/sympy#32180 SI7)
+                    let shown: Rat = crate::core::float::round_to_prec(&(magnitude / d.clone()), precision);
+                    let text: String = crate::core::float::float_str(&shown, precision);
                     let Some(digits) = decimal_fraction(&text) else {
                         return Err(PolyError::Value(format!("the digits of {}", text)));
                     };

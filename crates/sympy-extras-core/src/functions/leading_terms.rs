@@ -18,6 +18,10 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult};
+use crate::functions::asymptotic_rules::ray;
+use crate::functions::series_rules::beside_cut;
+
+use std::collections::{BTreeSet, HashMap};
 
 type R = PolyResult<Basic>;
 
@@ -250,12 +254,36 @@ fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         // not SymPy's: with the logarithm of the coefficient, which is of the same order as the other
         // terms of a sum once log(x) is a symbol of its own (digamma(3/x) is log(3) - log(x) + o(1)): the
         // limit of 1 - digamma(3*x) + digamma(x) at oo was 1 (SymPy 1.14 too), it is 1 - log(3)
-        let (c, ex) = crate::solvers::solvers::as_coeff_exponent(&z, x)?;
+        let (mut c, mut ex) = crate::solvers::solvers::as_coeff_exponent(&z, x)?;
+        if c.has(x) {
+            (c, ex) = power_apart(&z, x)?;
+        }
+        let shares_the_log: bool = logx.is_some_and(|l| {
+            #[allow(clippy::mutable_key_type)]
+            let of_log: BTreeSet<Basic> = l.free_symbols();
+            c.free_symbols().iter().any(|s| of_log.contains(s))
+        });
+        if ex == n_o && (c.has(x) || shares_the_log) {
+            // not SymPy's: a coefficient in log(x) (loggamma(1/x) has the leading term (-log(x) - 1)/x), whose
+            // logarithm was dropped though it is of the order of the other terms once log(x) is a symbol of its
+            // own: digamma(loggamma(1/x)) had the leading term -logx, exp(digamma(loggamma(1/x))) that of 1/x,
+            // which is (-log(x) - 1)/x, and the limit of 2 - exp(exp(digamma(loggamma(x)))/x)/x at oo was 2, it
+            // is 2 - exp(-1)
+            return a2(&log_of_coefficient(&c, x, logx, cdir)?, &m2(&n_o, &lx)?);
+        }
         // (and of a coefficient off the real axis, where Stirling's series holds: the limit of
         // x*(digamma(I*x) - log(x) - I*pi/2) at oo was -oo*I, it is I/2)
         let off_axis: bool = crate::core::assumptions::is_number(&c) && is(&c, Predicate::extended_real) == Some(false);
         if (yes(&c, Predicate::positive) || off_axis) && ex == n_o {
             return a2(&log(&c)?, &m2(&n_o, &lx)?);
+        }
+        if yes(&c, Predicate::extended_negative) {
+            // not SymPy's: on the negative axis digamma(z) = digamma(1 - z) - pi*cot(pi*z) has the poles of the
+            // cotangent, and no leading term (digamma(-1/x) had -log(x))
+            return Err(crate::error::pole_error(&format!(
+                "{} has no leading term on the negative axis",
+                f
+            )));
         }
         return m2(&n_o, &lx);
     }
@@ -276,6 +304,84 @@ fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         ]);
     }
     same(f, vec![n, z])
+}
+
+/// `(c, e)` with `z = c*x**e`, the powers of `x` with exponents free of `x`
+/// among the factors of `z` in `x**e` (`-log(x)/x` is `(-log(x), -1)`, which
+/// `as_coeff_exponent` gives as `(-log(x)/x, 0)`) (`_power_apart`).
+fn power_apart(z: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
+    let mut rest: Vec<Basic> = Vec::new();
+    let mut e: Basic = int(0);
+    for factor in crate::core::expr::factors_of(z) {
+        if factor == *x {
+            e = a2(&e, &int(1))?;
+        } else if matches!(factor.head(), Head::Pow) && factor.args()[0] == *x && !factor.args()[1].has(x) {
+            e = a2(&e, &factor.args()[1])?;
+        } else {
+            rest.push(factor);
+        }
+    }
+    Ok((crate::core::mul::mul(&rest)?, e))
+}
+
+/// `log(c)` for a coefficient `c` which is a function of `log(x)` (written
+/// `logx` when given: a symbol, or a nonzero number times a symbol, `-X` in
+/// Gruntz's algorithm) positive near `x = 0` from the right; `PoleError` when
+/// `c` has `x` otherwise, is not known to be positive near 0, or `x` goes to
+/// 0 from another direction (the logarithm of the argument is then not that
+/// of `c` plus a multiple of `log(x)`) (`_log_of_coefficient`).
+#[allow(clippy::mutable_key_type)]
+fn log_of_coefficient(c: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    let pole = |message: String| Err(crate::error::pole_error(&message));
+    if !(yes(cdir, Predicate::zero) || yes(cdir, Predicate::positive)) {
+        return pole(format!("the logarithm of {} from the direction {}", c, cdir));
+    }
+    let (lx, s, toward): (Basic, Basic, Basic) = match logx {
+        None => {
+            let s: Basic = crate::core::symbol::Dummy::new("logx", &[]).0;
+            (s.clone(), s, Basic::atom(Head::NegativeInfinity))
+        }
+        Some(l) => {
+            let (k, s) = crate::core::expr::as_coeff_mul(l);
+            if !s.is_symbol()
+                || !crate::core::assumptions::is_number(&k)
+                || !yes(&k, Predicate::extended_real)
+                || is(&k, Predicate::zero) != Some(false)
+            {
+                return pole(format!("the logarithm of {} with log({}) = {}", c, x, l));
+            }
+            // (logx goes to -oo)
+            let toward: Basic = Basic::atom(if yes(&k, Predicate::positive) {
+                Head::NegativeInfinity
+            } else {
+                Head::Infinity
+            });
+            (l.clone(), s, toward)
+        }
+    };
+    let rule: HashMap<Basic, Basic> = HashMap::from([(log(x)?, lx.clone())]);
+    let mut on_scale: Basic = c.xreplace(&rule);
+    if on_scale.has(x) {
+        on_scale = crate::core::function::expand_log(c, true, true, false)?.xreplace(&rule);
+    }
+    if on_scale.has(x) {
+        return pole(format!("{} is no function of log({})", c, x));
+    }
+    let found: Basic = match crate::core::limits::limit(&on_scale, &s, &toward, "+") {
+        Ok(found) => found,
+        Err(err) if crate::core::series::caught(&err, true, true, false, true) => {
+            return pole(format!("the sign of {} near 0 is not known", c));
+        }
+        Err(err) => return Err(err),
+    };
+    if matches!(found.head(), Head::Limit) || !yes(&found, Predicate::extended_positive) {
+        return pole(format!("{} is not known to be positive near 0", c));
+    }
+    let logarithm: Basic = log(&on_scale)?;
+    if logx.is_some() {
+        return Ok(logarithm);
+    }
+    Ok(logarithm.xreplace(&HashMap::from([(lx, log(x)?)])))
 }
 
 fn digamma(f: &Basic, x: &Basic, k: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
@@ -320,6 +426,15 @@ fn erf_like(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, kind: Func
                 }
                 if crate::functions::special::gamma_functions::within_sector(&neg(&arg0)?, (1, 4), true)? {
                     return Ok(int(-1));
+                }
+                // not SymPy's (erf(oo*I), the value oo*I): between those sectors exp(-z**2) grows,
+                // -exp(-z**2)/(sqrt(pi)*z) leads (DLMF 7.12.1)
+                if let Some(r) = ray(&arg0)? {
+                    if r.compare((1, 4)) == Some(1) && r.compare((3, 4)) == Some(-1) {
+                        let growing: Basic =
+                            crate::functions::elementary::exponential::exp(&neg(&pw(&arg_of(f, 0), &int(2))?)?)?;
+                        return d2(&neg(&growing)?, &m2(&sqrt(&pi())?, &arg)?);
+                    }
                 }
             }
             same(f, vec![arg0])
@@ -472,6 +587,19 @@ fn ei(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         };
         return s2(&term, &shift);
     }
+    if let Some(r) = ray(&x0)? {
+        // not SymPy's (the function itself): off the real axis Ei(z) = I*pi*sign(im(z)) - E1(-z), whose constant
+        // leads in the left half-plane and on the imaginary axis (Ei(I/x) tends to I*pi), exp(z)/z in the right
+        // one (DLMF 6.12.2)
+        if let Some(side @ (1 | -1)) = r.upper() {
+            if let Some(position) = r.compare((1, 2)) {
+                if position >= 0 {
+                    return crate::core::mul::mul(&[int(side), imaginary(), pi()]);
+                }
+                return d2(&crate::functions::elementary::exponential::exp(&arg_of(f, 0))?, &arg);
+            }
+        }
+    }
     generic(f, x, logx, cdir)
 }
 
@@ -500,6 +628,14 @@ fn even_integral(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R 
         return log_term(&arg, x, logx);
     }
     if yes(&arg0, Predicate::finite) {
+        // not SymPy's: on the cut (-oo, 0) from below the value is the conjugate of the one taken there (Ci(-1 -
+        // I*x) had Ci(-1), Ci(-1) - 2*I*pi is the limit; task AS1)
+        if let Some(other_side) = beside_cut(f, x, 1, logx, cdir)? {
+            let body: Basic = crate::core::order::remove_o(&other_side)?;
+            if !yes(&body, Predicate::zero) {
+                return Ok(body);
+            }
+        }
         return same(f, vec![arg0]);
     }
     Ok(f.clone())
@@ -904,6 +1040,54 @@ pub(crate) fn singularity_side_positive(d: &Basic, x: &Basic, cdir: &Basic) -> P
     Ok(!yes(&coefficient, Predicate::negative))
 }
 
+/// Whether `e` tends to `0, -1, -2, ...` at `x = 0`, a pole of `gamma`
+/// (`_at_a_pole`).
+pub(crate) fn at_a_pole(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<bool> {
+    if !e.has(x) {
+        return Ok(false);
+    }
+    let at: Basic = match limit_dir(e, x, re_negative(cdir)?) {
+        Ok(found) => found,
+        Err(err) if crate::core::series::caught(&err, true, true, false, true) => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    Ok(crate::core::expr::is_integer_class(&at) && at.as_rational().is_some_and(|v| *v <= crate::numbers::Rat::ZERO))
+}
+
+/// The leading term of `beta(a, b)`: that of `gamma(a)*gamma(b)/gamma(a + b)`
+/// where an argument or their sum tends to a pole of `gamma`, `gamma(b)*a**(-b)`
+/// where `a` goes to an infinity off the negative axis with `b` fixed; `None`
+/// otherwise (own code: the beta function at a pole and at infinity, DLMF
+/// 5.12.1, 5.11.12) (`beta_leading_term`).
+pub(crate) fn beta_leading_term(
+    a: &Basic,
+    b: &Basic,
+    x: &Basic,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    use crate::functions::special::gamma_functions::gamma as gamma_of;
+    let total: Basic = a2(a, b)?;
+    if at_a_pole(a, x, cdir)? || at_a_pole(b, x, cdir)? || at_a_pole(&total, x, cdir)? {
+        let product: Basic = d2(&m2(&gamma_of(a)?, &gamma_of(b)?)?, &gamma_of(&total)?)?;
+        return Ok(Some(lead(&product, x, logx, cdir)?));
+    }
+    let moves = |e: &Basic| e.free_symbols().contains(x);
+    let (a, b): (&Basic, &Basic) = if moves(b) && !moves(a) { (b, a) } else { (a, b) };
+    if moves(b) || !moves(a) {
+        return Ok(None);
+    }
+    let point: Basic = match limit_dir(a, x, re_negative(cdir)?) {
+        Ok(found) => found,
+        Err(err) if crate::core::series::caught(&err, true, true, false, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if !ray(&point)?.is_some_and(|r| r.compare((1, 1)) == Some(-1)) {
+        return Ok(None);
+    }
+    Ok(Some(m2(&gamma_of(b)?, &lead(&pw(a, &neg(b)?)?, x, logx, cdir)?)?))
+}
+
 /// The ported rule of the class of `f`, `None` when it has none
 /// (`rules()[type(f).__name__]`).
 pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
@@ -963,6 +1147,22 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
                     };
                 let at: Basic = crate::core::limits::limit(z, x, &Basic::zero(), d)?;
                 if crate::core::expr::is(&at, crate::core::assumptions::Predicate::finite) != Some(true) {
+                    // (for a positive integer order, the polynomial in log(-z) of the inversion formula; task AS1)
+                    let s0: &Basic = &f.args()[0];
+                    let expansion: Option<Basic> = if s0.has(x) {
+                        None
+                    } else {
+                        crate::functions::asymptotic_rules::polylog_at_infinity(s0, z, &at, 1, x)?
+                    };
+                    if let Some(expansion) = expansion {
+                        return crate::core::series::as_leading_term(
+                            &crate::core::order::remove_o(&expansion)?,
+                            std::slice::from_ref(x),
+                            logx,
+                            cdir,
+                        )
+                        .map(Some);
+                    }
                     return Err(crate::error::PolyError::NotImplemented(
                         "polylog has no leading term where its argument is infinite".to_string(),
                     ));
@@ -992,4 +1192,30 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
         _ => return Ok(None),
     };
     Ok(Some(found))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::symbol::Symbol;
+
+    #[test]
+    fn the_powers_of_the_variable_are_taken_out_of_a_product() {
+        let x: Basic = Symbol::new("x", &[]).0;
+        let z: Basic = d2(&neg(&log(&x).expect("log(x)")).expect("-log(x)"), &x).expect("-log(x)/x");
+        let (c, e) = power_apart(&z, &x).expect("the parts");
+        assert_eq!(c, neg(&log(&x).expect("log(x)")).expect("-log(x)"));
+        assert_eq!(e, int(-1));
+    }
+
+    #[test]
+    fn rays_and_their_sides() {
+        let up: crate::functions::asymptotic_rules::Ray = ray(&m2(&imaginary(), &Basic::oo()).expect("oo*I"))
+            .expect("no error")
+            .expect("a ray");
+        assert_eq!(up.upper(), Some(1));
+        assert_eq!(up.compare((1, 2)), Some(0));
+        assert_eq!(up.compare((1, 4)), Some(1));
+        assert!(ray(&int(3)).expect("no error").is_none());
+    }
 }

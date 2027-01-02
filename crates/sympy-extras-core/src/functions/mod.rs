@@ -1,7 +1,9 @@
 //! Port of `sympy_extras/functions`: the function classes on the core.
 
 pub mod aseries;
+pub mod asymptotic_rules;
 pub mod combinatorial;
+pub mod confirmed;
 pub mod elementary;
 pub mod expand_func;
 pub mod leading_terms;
@@ -118,9 +120,12 @@ pub fn fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basic> {
         | Function::LeviCivita => crate::core::modulo::modulo_fdiff(e, argindex),
         Function::SingularityFunction => special::singularity_functions::singularity_fdiff(e, argindex),
         g @ (Function::Erfs | Function::Eis) => special::error_functions::helper_fdiff(g, e),
-        Function::LerchTail | Function::UpperGammaTail | Function::StruveTail => {
-            special::tractable::helper_fdiff(e, argindex)
-        }
+        Function::LerchTail
+        | Function::UpperGammaTail
+        | Function::IncompleteGammaShifted
+        | Function::IncompleteGammaTail
+        | Function::StruveTail
+        | Function::ConfluentTail => special::tractable::helper_fdiff(e, argindex),
         g @ (Function::StruveH
         | Function::StruveL
         | Function::AngerJ
@@ -470,6 +475,7 @@ pub fn arity(f: Function) -> Option<(usize, usize)> {
         | F::KelvinKer
         | F::KelvinKei
         | F::UpperGammaTail
+        | F::IncompleteGammaTail
         | F::ParabolicCylinderD
         | F::ParabolicCylinderV
         | F::Expint => (2, 2),
@@ -491,10 +497,11 @@ pub fn arity(f: Function) -> Option<(usize, usize)> {
         | F::WhittakerW
         | F::LerchTail
         | F::StruveTail
+        | F::IncompleteGammaShifted
         | F::WrightPhi => (3, 3),
         // mittag_leffler(alpha, z) = mittag_leffler(alpha, 1, z)
         F::MittagLeffler => (2, 3),
-        F::Ynm | F::Znm | F::Jacobi | F::BetaInc | F::BetaIncRegularized => (4, 4),
+        F::Ynm | F::Znm | F::Jacobi | F::BetaInc | F::BetaIncRegularized | F::ConfluentTail => (4, 4),
         F::AppellF1 => (6, 6),
         _ => (1, 1),
     })
@@ -729,9 +736,12 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         g @ (Function::Floor | Function::Ceiling | Function::Frac) => elementary::integers::rounding(g, x),
         Function::Erfs => special::error_functions::erfs(x),
         Function::Eis => special::error_functions::eis(x),
-        g @ (Function::LerchTail | Function::UpperGammaTail | Function::StruveTail) => {
-            special::tractable::helper(g, args)
-        }
+        g @ (Function::LerchTail
+        | Function::UpperGammaTail
+        | Function::IncompleteGammaShifted
+        | Function::IncompleteGammaTail
+        | Function::StruveTail
+        | Function::ConfluentTail) => special::tractable::helper(g, args),
         g @ (Function::AiryAis | Function::AiryBis) => Ok(special::bessel::airy_scaled(g, x)),
         Function::Erf
         | Function::Erfc

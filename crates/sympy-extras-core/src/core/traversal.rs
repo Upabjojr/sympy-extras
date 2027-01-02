@@ -104,18 +104,12 @@ pub fn rename_bound(e: &Basic, rule: &HashMap<Basic, Basic>) -> PolyResult<Basic
             Some((&args[2], &args[3])),
         )?,
         Head::Integral => e.clone(),
-        Head::Limit => {
-            let direction: String = match args[3].head() {
-                Head::Symbol(d) => d.name.clone(),
-                _ => args[3].to_string(),
-            };
-            super::limits::limit_node(
-                &xreplace_evaluated(&args[0], rule)?,
-                &renamed(&args[1]),
-                &args[2],
-                &direction,
-            )?
-        }
+        Head::Limit => super::limits::limit_node_towards(
+            &xreplace_evaluated(&args[0], rule)?,
+            &renamed(&args[1]),
+            &args[2],
+            &args[3],
+        )?,
         Head::Subs => super::function::subs_node(
             &xreplace_evaluated(&args[0], rule)?,
             args[1].args().iter().map(renamed).collect(),
@@ -257,11 +251,9 @@ pub fn use_at(expr: &Basic, func: &dyn Fn(&Basic) -> PolyResult<Basic>, level: u
     // objects (Tuples, Integers) at every access of `args`: always rebuilt
     let recomputed: bool = matches!(
         expr.head(),
-        Head::Subs
-            | Head::Dict
+        Head::Dict
             | Head::Lambda
             | Head::AlgebraicNumber
-            | Head::Derivative
             | Head::ForAll
             | Head::Exists
             | Head::Hyper

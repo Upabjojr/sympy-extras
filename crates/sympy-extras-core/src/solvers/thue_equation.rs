@@ -2,8 +2,50 @@
 //! `sympy_extras.solvers.thue_equation`: all the integer solutions, by
 //! Baker's method with the reduction of Tzanakis and de Weger (the units of
 //! `Z[alpha]` with their saturation by Friedman's bound, the elements of a
-//! given norm modulo units by a Minkowski lattice, the Baker–Wüstholz
+//! given norm modulo units as generators of ideals, the Baker–Wüstholz
 //! bound, de Weger's LLL reduction, and the enumeration).
+//!
+//! **Units.** Each search of elements of small height with norm `±1` takes the
+//! logarithmic vectors reduced modulo the units already found, a strip of the box
+//! instead of the box ([`reduced_points`]).
+//!
+//! **Elements of norm `N = a_0**(n-1) m` modulo units.** An element `beta` of norm
+//! `±N` generates an ideal `beta O` of index `N` in `O = Z[alpha]`, and the
+//! generators of an ideal are associates: the ideals of index `N` are listed (those
+//! of index `p**e` by chains of ideals with simple quotients, found by linear
+//! algebra modulo `p`; then combined by the Chinese remainder theorem), and in each
+//! ideal, a lattice of covolume `N` times that of `O`, the balanced elements (their
+//! logarithmic vector in the fundamental parallelepiped of the unit lattice) are
+//! enumerated until a generator turns up. The norm `±1` is the class of `1`. When the
+//! ideals are too many, the balanced elements of `O` itself are enumerated and the
+//! associates removed (a number of points proportional to `N`). Elements of both signs
+//! of the norm are kept, the sign corrected by a unit of norm `-1`: in an even degree
+//! a class may have no balanced element of the right sign.
+//!
+//! **Enumeration.** For `|y|` beyond an explicit threshold the exponent vector `b`
+//! lies within `1/4` (maximum norm) of the line `b_0 + log|y| w` given by the
+//! logarithms of the conjugates `beta^(j) ~ (alpha^(i0) - alpha^(j)) y` ([`Tube`]), so
+//! that only about `2**r B` of the `(2 B + 1)**r` vectors below the reduced bound `B`
+//! are candidates; they are sieved modulo a prime (the coordinates of `alpha**2, ...,
+//! alpha**(n-1)` in `beta` vanish) and checked exactly. The `|y|` below the threshold,
+//! where the estimates may fail, are checked directly (the integer roots of `F(X, y) -
+//! m`).
+//!
+//! The limitations, which raise `NotImplementedError` rather than return an incomplete
+//! list: fields whose fundamental units are too large for the search; right-hand sides
+//! `m` with more than [`IDEAL_BUDGET`] ideals of index `|a_0**(n-1) m|` (many primes, or
+//! high powers of the primes dividing the index of `O` in the maximal order) and too
+//! large for the direct enumeration; a reduction which stops above [`EXPONENT_LIMIT`].
+//!
+//! In Galois fields the linear form of the reduction may be *degenerate*: the
+//! `delta_i` are dependent (in `Q(sqrt(2), sqrt(3))` for `x**4 - 4*x**2*y**2 +
+//! y**4`), or `delta_0` lies in their span (in the cyclic cubic field of `x**3 -
+//! 3*x*y**2 - y**3` with `m = 3`, whose element of norm 3 has associated
+//! conjugates). A relation `sum c_i delta_i = 0` found by LLL eliminates an
+//! unknown (`c_p Lambda` is a form in the others, the rounding error of the
+//! relation kept in the bound), and when `delta_0` is near the lattice its
+//! nearest point `b*` gives the homogeneous lemma for `b != b*` while `b*`
+//! itself is checked directly (`reduce_bound`).
 //!
 //! The numerical parts in the Python use mpmath at 60 decimal places and
 //! Python floats; here the multiprecision values are `dashu` floats at the
@@ -22,12 +64,15 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::core::basic::Basic;
 use crate::core::evalf::{complex, parts, real_int, real_rat, Complex, Real};
-use crate::error::{value_error, PolyError, PolyResult};
+use crate::error::{not_ported, value_error, PolyError, PolyResult, NOT_PORTED_PREFIX};
+use crate::ntheory::factorint;
 use crate::numbers::{rat_from_parts, Int, Rat};
 use crate::polys::densebasic::dup_strip;
-use crate::polys::domains::ZZ;
+use crate::polys::domains::{GF, ZZ};
 use crate::polys::euclidtools::dup_resultant;
 use crate::polys::factortools::dup_zz_factor;
+use crate::polys::galoistools::gf_factor;
+use crate::polys::lattice::hermite_normal_form;
 
 /// The working precision, in decimal places, of the numerical parts.
 pub const PRECISION: usize = 60;
@@ -92,6 +137,14 @@ impl Mp {
 
     pub(crate) fn pi(&self) -> Real {
         Real::pi(self.prec)
+    }
+
+    /// The decimal places of this precision (mpmath's `mp.dps`, the inverse of
+    /// [`bits`]).
+    fn dps(&self) -> usize {
+        ((self.prec as f64 / std::f64::consts::LOG2_10).round() as usize)
+            .saturating_sub(1)
+            .max(1)
     }
 
     /// `10**(-k)`.
@@ -222,6 +275,12 @@ fn int_f64(n: &Int) -> f64 {
 
 fn small_int(n: &Int) -> i64 {
     i64::try_from(n).expect("a machine integer")
+}
+
+/// A bound of a search as a machine integer: a search beyond it ends by the time
+/// limit only, as the Python's.
+fn search_bound(n: &Int) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX - 2)
 }
 
 /// The argument in `(-pi, pi]` (exact on the real axis).
@@ -749,6 +808,7 @@ fn small_units(order: &Order, bound: i64, limit: usize) -> Vec<OrderElement> {
     let mut count: usize = 0;
     let mut coordinates: Vec<i64> = vec![-bound; n];
     loop {
+        crate::timeout::check_infallible();
         count += 1;
         if count > limit {
             break;
@@ -836,6 +896,7 @@ pub fn short_vectors(rows: &[Vec<Int>], radius: f64, budget: i64) -> PolyResult<
         budget: i64,
     }
     fn search(s: &mut Search, i: usize, remaining: f64) -> PolyResult<()> {
+        crate::timeout::check()?;
         if s.norms[i] <= 0.0 {
             return Ok(());
         }
@@ -907,7 +968,56 @@ const ENUMERATION_BUDGET: i64 = 2000000;
 /// An LLL reduced basis of the lattice spanned by the integer row vectors
 /// (`lll`, `delta = 3/4`).
 pub fn lll(rows: &[Vec<Int>]) -> PolyResult<Vec<Vec<Int>>> {
+    crate::timeout::check()?;
     crate::polys::lattice::lll(rows, &crate::polys::lattice::default_delta())
+}
+
+/// The integer points `g` (one coordinate per place but the last) with `g =
+/// floor(l)` for some logarithmic vector `l` in the box: `|l_i| <= limits[i]` for
+/// every place, `sum w_i l_i = 0` with the `weights` (1 for a real place, 2 for a
+/// complex one).
+///
+/// For `l_i` in `[g_i, g_i + 1)`, `l_last = last - sum w_i (l_i - g_i)/w_last` lies in
+/// `(last - spread, last]`, `last = -sum w_i g_i/w_last` and `spread = sum w_i/w_last`
+/// over the free places: the point is kept when that interval meets `[-limit, limit]`.
+/// (The test `|last| <= limit + 1` used before dropped points of totally real fields,
+/// where the spread is at least 2; their elements were then found only at a
+/// neighbouring point, if at all.) (`_grid_points`)
+pub fn grid_points(weights: &[i64], limits: &[f64]) -> PolyResult<Vec<Vec<i64>>> {
+    let free: usize = weights.len() - 1;
+    let ranges: Vec<(i64, i64)> = limits[..free]
+        .iter()
+        .map(|l| (-(l.ceil() as i64), l.ceil() as i64))
+        .collect();
+    let last_weight: f64 = weights[free] as f64;
+    let spread: f64 = weights[..free].iter().sum::<i64>() as f64 / last_weight;
+    let limit: f64 = limits[free];
+    let mut points: Vec<Vec<i64>> = Vec::new();
+    let mut grid: Vec<i64> = ranges.iter().map(|(low, _)| *low).collect();
+    loop {
+        crate::timeout::check()?;
+        let total: i64 = weights[..free].iter().zip(&grid).map(|(w, g)| w * g).sum();
+        let last: f64 = -(total as f64) / last_weight;
+        if last >= -limit - 1e-9 && last - spread <= limit + 1e-9 {
+            points.push(grid.clone());
+        }
+        // the next point of the cartesian product, the last coordinate fastest
+        let Some(k) = (0..free).rev().find(|k| grid[*k] < ranges[*k].1) else {
+            return Ok(points);
+        };
+        grid[k] += 1;
+        for j in k + 1..free {
+            grid[j] = ranges[j].0;
+        }
+    }
+}
+
+/// The weights of the places: 1 for a real one, 2 for a complex one.
+fn place_weights(order: &Order) -> Vec<i64> {
+    std::iter::repeat(1)
+        .take(order.r1)
+        .chain(std::iter::repeat(2).take(order.r2))
+        .collect()
 }
 
 fn cartesian(ranges: &[(i64, i64)]) -> Vec<Vec<i64>> {
@@ -926,38 +1036,70 @@ fn cartesian(ranges: &[(i64, i64)]) -> Vec<Vec<i64>> {
     result
 }
 
-fn elements_by_lattice(order: &Order, norm: &Int, limits: &[f64]) -> PolyResult<Vec<OrderElement>> {
+/// The sum of the absolute values of the coordinates.
+fn coordinate_size(element: &[Int]) -> Int {
+    element.iter().map(abs_int).fold(Int::ZERO, |s, c| s + c)
+}
+
+/// Elements of the given norm whose logarithmic vector (the logarithms of the
+/// conjugates minus `log|norm|/n`) lies in a box: for every one of the grid `points`
+/// ([`grid_points`] of the box) the elements with `|sigma_i| <= |norm|**(1/n) e**(l_i +
+/// 1)` are the short vectors of the Minkowski lattice scaled accordingly, enumerated
+/// completely (LLL then Fincke–Pohst).
+///
+/// The elements of norm `-norm` are kept too: in an even degree, the class of an
+/// element of norm `norm` may meet the box only in elements of norm `-norm`, its
+/// product by a unit of norm `-1` (the callers correct the sign, [`signed`]).
+///
+/// With a `basis` (of an ideal `I` of index `|norm|`), the elements of `I` (its
+/// generators), the grid points nearest to the origin first, and with `first` only the
+/// smallest one found at the first point where there is one (`_elements_by_lattice`).
+fn elements_by_lattice(
+    order: &Order,
+    norm: &Int,
+    points: &[Vec<i64>],
+    basis: Option<&[Vec<Int>]>,
+    first: bool,
+) -> PolyResult<Vec<OrderElement>> {
     let mp: Mp = order.mp;
-    let embedding: Vec<Vec<Real>> = minkowski_rows(order);
-    let weights: Vec<i64> = std::iter::repeat(1)
-        .take(order.r1)
-        .chain(std::iter::repeat(2).take(order.r2))
-        .collect();
-    let places: usize = order.r1 + order.r2;
-    if places <= 1 {
+    let mut embedding: Vec<Vec<Real>> = minkowski_rows(order);
+    if let Some(basis) = basis {
+        embedding = basis
+            .iter()
+            .map(|element| {
+                (0..embedding[0].len())
+                    .map(|i| {
+                        element
+                            .iter()
+                            .zip(&embedding)
+                            .fold(mp.zero(), |total, (c, row)| total + mp.int(c) * &row[i])
+                    })
+                    .collect()
+            })
+            .collect();
+    }
+    let weights: Vec<i64> = place_weights(order);
+    if weights.len() <= 1 {
         return Ok(Vec::new());
     }
-    let free: usize = places - 1;
     let n: usize = order.n;
     let abs_norm: Int = abs_int(norm);
     let size: Real = (mp.int(&abs_norm).lnp() / mp.small(n as i64)).expp();
     let mut found: BTreeSet<OrderElement> = BTreeSet::new();
     let target: f64 = int_f64(&abs_norm);
     let (budget, mut examined) = (ENUMERATION_BUDGET, 0i64);
-    let ranges: Vec<(i64, i64)> = limits[..free]
-        .iter()
-        .map(|l| (-(l.ceil() as i64), l.ceil() as i64))
-        .collect();
-    for grid in cartesian(&ranges) {
+    let mut grids: Vec<&Vec<i64>> = points.iter().collect();
+    if basis.is_some() {
+        grids.sort_by_key(|point| point.iter().map(|v| v.abs()).sum::<i64>());
+    }
+    for grid in grids {
+        crate::timeout::check()?;
         let mut logs: Vec<f64> = grid.iter().map(|v| *v as f64).collect();
         let mut total: f64 = 0.0;
         for (w, l) in weights[..weights.len() - 1].iter().zip(&logs) {
             total += *w as f64 * l;
         }
         let last: f64 = -total / weights[weights.len() - 1] as f64;
-        if last.abs() > limits[limits.len() - 1] + 1.0 {
-            continue;
-        }
         logs.push(last);
         let mut factors: Vec<Real> = Vec::new();
         for i in 0..order.r1 {
@@ -1003,7 +1145,17 @@ fn elements_by_lattice(order: &Order, norm: &Int, limits: &[f64]) -> PolyResult<
             })
             .collect();
         let reduced: Vec<Vec<Int>> = lll(&augmented)?;
-        let coordinates_of: Vec<Vec<Int>> = reduced.iter().map(|row| row[row.len() - n..].to_vec()).collect();
+        // the coordinates in 1, alpha, ..., alpha**(n-1) of the reduced vectors
+        let coordinates_of: Vec<Vec<Int>> = reduced
+            .iter()
+            .map(|row| {
+                let tracked: &[Int] = &row[row.len() - n..];
+                match basis {
+                    Some(basis) => combination_of(tracked, basis, n),
+                    None => tracked.to_vec(),
+                }
+            })
+            .collect();
         let denominators: Vec<f64> = factors.iter().map(|w| f(&(w * &scale_real))).collect();
         let radius: f64 = (n as f64).sqrtp() * 1.5f64.expp() * int_f64(&scale);
         let lattice: Vec<Vec<Int>> = reduced.iter().map(|row| row[..row.len() - n].to_vec()).collect();
@@ -1044,17 +1196,111 @@ fn elements_by_lattice(order: &Order, norm: &Int, limits: &[f64]) -> PolyResult<
             if (product - target).abs() > 1e-6 * target {
                 continue;
             }
-            let exact: Int = order.norm(&coordinates);
-            if exact == *norm || (abs_norm == Int::ONE && abs_int(&exact) == Int::ONE) {
+            if abs_int(&order.norm(&coordinates)) == abs_norm {
                 found.insert(coordinates);
             }
+        }
+        if first && !found.is_empty() {
+            // the smallest of the generators found at the first point, of norm `norm` when there is one
+            let smallest: Option<OrderElement> = found
+                .into_iter()
+                .min_by_key(|e| (order.norm(e) != *norm, coordinate_size(e), e.clone()));
+            return Ok(smallest.into_iter().collect());
         }
     }
     Ok(found.into_iter().collect())
 }
 
-fn units_by_lattice(order: &Order, l: i64) -> PolyResult<Vec<OrderElement>> {
-    elements_by_lattice(order, &Int::ONE, &vec![l as f64; order.r1 + order.r2])
+/// `sum c_i rows_i`, of length `n`.
+fn combination_of(coefficients: &[Int], rows: &[Vec<Int>], n: usize) -> Vec<Int> {
+    let mut total: Vec<Int> = vec![Int::ZERO; n];
+    for (c, row) in coefficients.iter().zip(rows) {
+        if !c.is_zero() {
+            for (t, v) in total.iter_mut().zip(row) {
+                *t += c * v;
+            }
+        }
+    }
+    total
+}
+
+/// The `points` of a grid of logarithmic vectors (free coordinates, [`grid_points`])
+/// which may be the `floor` of a vector whose coordinates `t` in the span of the
+/// logarithmic vectors `V` of the independent units among `known` are at most `1/2`: `t =
+/// (V V^T)**-1 V l` changes by at most the row sums of `(V V^T)**-1 V` between `l` and
+/// `floor(l)`. Every element is such a vector times a product of the units, so this is
+/// the fundamental parallelepiped of the lattice of the units when they have the full
+/// rank, and a strip of the box otherwise (`_reduced_points`).
+pub fn reduced_points(order: &Order, points: Vec<Vec<i64>>, known: &[OrderElement]) -> PolyResult<Vec<Vec<i64>>> {
+    let mp: Mp = order.mp;
+    let indices: Vec<usize> = independent_indices(order);
+    if indices.is_empty() {
+        return Ok(points);
+    }
+    let gram = |rows: &[Vec<Real>]| -> Vec<Vec<Real>> {
+        rows.iter()
+            .map(|a| {
+                rows.iter()
+                    .map(|b| a.iter().zip(b).fold(mp.zero(), |s, (x, y)| s + x * y))
+                    .collect()
+            })
+            .collect()
+    };
+    let small: Real = mp.tenth_power(9);
+    let mut vectors: Vec<Vec<Real>> = Vec::new();
+    for u in known {
+        crate::timeout::check()?;
+        let vector: Vec<Real> = order.log_vector(u, &indices);
+        if vector.iter().all(|v| rabs(v) < small) {
+            continue;
+        }
+        vectors.push(vector);
+        // (more vectors than free places are dependent; the determinant says so)
+        if rabs(&det(gram(&vectors), mp)) <= small {
+            vectors.pop();
+        }
+    }
+    if vectors.is_empty() {
+        return Ok(points);
+    }
+    let inverted: Vec<Vec<Real>> =
+        inverse(&gram(&vectors), mp).ok_or_else(|| value_error("a singular matrix of logarithms".to_string()))?;
+    // in floating point, with a margin far above its rounding errors
+    let rows: Vec<Vec<f64>> = inverted
+        .iter()
+        .map(|row| {
+            (0..indices.len())
+                .map(|j| f(&row.iter().zip(&vectors).fold(mp.zero(), |s, (a, v)| s + a * &v[j])))
+                .collect()
+        })
+        .collect();
+    let bounds: Vec<f64> = rows
+        .iter()
+        .map(|row| 0.5 + row.iter().map(|v| v.abs()).sum::<f64>() + 1e-6)
+        .collect();
+    Ok(points
+        .into_iter()
+        .filter(|g| {
+            rows.iter().zip(&bounds).all(|(row, bound)| {
+                let t: f64 = row.iter().zip(g).map(|(p, v)| p * *v as f64).sum();
+                t.abs() <= *bound
+            })
+        })
+        .collect())
+}
+
+/// Units whose logarithmic vector lies in `[-L, L]` in the free coordinates, reduced
+/// modulo the independent `known` units ([`reduced_points`]): every unit is such a unit
+/// times a product of the known ones, and an independent system is all the search must
+/// find (the saturation of [`units_of_order`] completes it), so a strip of the box
+/// replaces the box (`(2 L + 1)**(r - k)` points instead of `(2 L + 1)**r` for `k` known
+/// units; the search of `Z[alpha]`, `-4*alpha**4 - alpha**3 + alpha**2 + 3 = 0`, with a
+/// second unit of logarithm 56, swept 16641 points at `L = 64`) (`_units_by_lattice`).
+fn units_by_lattice(order: &Order, l: i64, known: &[OrderElement]) -> PolyResult<Vec<OrderElement>> {
+    let limits: Vec<f64> = vec![l as f64; order.r1 + order.r2];
+    let box_points: Vec<Vec<i64>> = grid_points(&place_weights(order), &limits)?;
+    let points: Vec<Vec<i64>> = reduced_points(order, box_points, known)?;
+    elements_by_lattice(order, &Int::ONE, &points, None, false)
 }
 
 /// The roots of unity among the candidates, as the group they generate.
@@ -1280,14 +1526,24 @@ fn evaluate_mod(f: &[u64], a: u64, q: u64) -> u64 {
     f.iter().fold(0, |value, c| (value * a + c) % q)
 }
 
-/// `base**exponent` modulo `q < 2**32`.
+/// `a*b` modulo `q` (the primes of a norm may pass `2**32`).
+fn times_mod(a: u64, b: u64, q: u64) -> u64 {
+    (u128::from(a) * u128::from(b) % u128::from(q)) as u64
+}
+
+/// `a + b` modulo `q`.
+fn plus_mod(a: u64, b: u64, q: u64) -> u64 {
+    ((u128::from(a) + u128::from(b)) % u128::from(q)) as u64
+}
+
+/// `base**exponent` modulo `q`.
 fn power_mod(base: u64, exponent: u64, q: u64) -> u64 {
     let (mut result, mut base, mut e) = (1 % q, base % q, exponent);
     while e > 0 {
         if e & 1 == 1 {
-            result = result * base % q;
+            result = times_mod(result, base, q);
         }
-        base = base * base % q;
+        base = times_mod(base, base, q);
         e >>= 1;
     }
     result
@@ -1298,8 +1554,12 @@ fn residue_mod(v: &Int, q: u64) -> u64 {
     u64::try_from(&crate::numbers::mod_floor(v, &Int::from(q))).expect("a residue")
 }
 
-/// The simple roots of the monic `g` modulo the prime `q` (`_roots_mod`).
-fn roots_mod(g: &[Int], q: u64) -> PolyResult<Vec<u64>> {
+/// The simple roots of the monic `g` modulo the prime `q`.
+///
+/// `g` need not be square-free modulo `q` (`x**5 - 2 = (x - 2)**5` modulo 5): it
+/// is factored with multiplicities, since the equal-degree splitting of a
+/// square-free factorisation does not end on a repeated factor (`_roots_mod`).
+pub fn roots_mod(g: &[Int], q: u64) -> PolyResult<Vec<u64>> {
     let k = crate::polys::domains::finitefield::GF(q)?;
     let f: Vec<u64> = dup_strip(&g.iter().map(|c| residue_mod(c, q)).collect::<Vec<u64>>(), &k);
     let last: usize = f.len() - 1;
@@ -1308,9 +1568,9 @@ fn roots_mod(g: &[Int], q: u64) -> PolyResult<Vec<u64>> {
         .enumerate()
         .map(|(i, c)| (last - i) as u64 % q * c % q)
         .collect();
-    let (_, factors) = crate::polys::galoistools::gf_factor_sqf(&f, &k);
+    let (_, factors) = crate::polys::galoistools::gf_factor(&f, &k);
     let mut roots: Vec<u64> = Vec::new();
-    for h in factors {
+    for (h, _) in factors {
         if let [_, constant] = h.as_slice() {
             let a: u64 = (q - constant) % q;
             if evaluate_mod(&derivative, a, q) != 0 && evaluate_mod(&f, a, q) == 0 {
@@ -1333,13 +1593,13 @@ fn kernel_mod(rows: &[Vec<u64>], columns: usize, p: u64) -> Vec<Vec<u64>> {
         };
         matrix.swap(rank, found);
         let inverse: u64 = power_mod(matrix[rank][column], p - 2, p);
-        let pivot: Vec<u64> = matrix[rank].iter().map(|v| v * inverse % p).collect();
+        let pivot: Vec<u64> = matrix[rank].iter().map(|v| times_mod(*v, inverse, p)).collect();
         matrix[rank].clone_from(&pivot);
         for (i, row) in matrix.iter_mut().enumerate() {
             let factor: u64 = row[column] % p;
             if i != rank && factor != 0 {
                 for (v, w) in row.iter_mut().zip(&pivot) {
-                    *v = (*v + (p - factor) * w) % p;
+                    *v = plus_mod(*v, times_mod(p - factor, *w, p), p);
                 }
             }
         }
@@ -1374,6 +1634,7 @@ fn power_candidates(order: &Order, generators: &[OrderElement], p: u64) -> PolyR
     let mut unchanged: usize = 0;
     let mut q: u64 = 1;
     while !kernel.is_empty() && unchanged < 8 && q < MAX_CHARACTER_PRIME {
+        crate::timeout::check()?;
         q += p;
         if !crate::ntheory::primetest::isprime(&Int::from(q)) {
             continue;
@@ -1483,7 +1744,8 @@ fn units_of(order: &Order, bound: i64) -> PolyResult<(Vec<OrderElement>, Vec<Ord
     let mut system: Option<Vec<OrderElement>> = independent_system(order, &candidates);
     let mut l: i64 = 4;
     while system.is_none() && l <= bound {
-        candidates.extend(units_by_lattice(order, l)?);
+        let found: Vec<OrderElement> = units_by_lattice(order, l, &candidates)?;
+        candidates.extend(found);
         system = independent_system(order, &candidates);
         l *= 2;
     }
@@ -1515,6 +1777,16 @@ pub fn elements_of_norm(g: &[Int], norm: &Int, units: &[OrderElement], limit: us
     elements_of_norm_in(&Order::new(g, PRECISION)?, norm, units, limit)
 }
 
+/// The value, or `None` when the search gives up (`except NotImplementedError`): an
+/// expired time limit and a gap of this port are passed on.
+fn unless_refused<T>(result: PolyResult<T>) -> PolyResult<Result<T, PolyError>> {
+    match result {
+        Ok(value) => Ok(Ok(value)),
+        Err(PolyError::NotImplemented(m)) if !m.starts_with(NOT_PORTED_PREFIX) => Ok(Err(PolyError::NotImplemented(m))),
+        Err(e) => Err(e),
+    }
+}
+
 fn elements_of_norm_in(
     order: &Order,
     norm: &Int,
@@ -1523,6 +1795,15 @@ fn elements_of_norm_in(
 ) -> PolyResult<Vec<OrderElement>> {
     let mp: Mp = order.mp;
     let n: usize = order.n;
+    let abs_norm: Int = abs_int(norm);
+    if abs_norm == Int::ONE {
+        // the elements of norm +-1 are the units, one class with the representative 1 (the units of norm -1,
+        // when there are any, are 1 times units; the enumeration of the box took minutes in the sextic order of
+        // x**6 - 2*y**6 = -1 and then gave up)
+        return Ok(vec![order.one()]);
+    }
+    // a representative of every class has its logarithmic vector in the fundamental parallelepiped of the unit
+    // lattice, inside the box |log|beta_i| - log|N|/n| <= sum_k |log|eps_k^(i)||/2
     let mut bounds: Vec<Real> = vec![mp.zero(); n];
     for u in units {
         let c: Vec<Complex> = order.conjugates(u);
@@ -1532,27 +1813,99 @@ fn elements_of_norm_in(
     }
     let mut limits: Vec<f64> = order.real_indices.iter().map(|i| f(&bounds[*i])).collect();
     limits.extend(order.pairs.iter().map(|(i, _)| f(&bounds[*i])));
+    let too_many = |boxes: u128| -> PolyError {
+        not_implemented(format!(
+            "too many lattice boxes ({}) for the elements of norm {}",
+            boxes, norm
+        ))
+    };
     let mut total: u128 = 1;
     for l in &limits[..limits.len() - 1] {
         total = total.saturating_mul(2 * l.ceil() as u128 + 1);
     }
-    if total > limit as u128 {
-        return Err(not_implemented(format!(
-            "too many lattice boxes ({}) for the elements of norm {}",
-            total, norm
-        )));
+    if total > 20 * limit as u128 {
+        return Err(too_many(total));
     }
-    let mut found: Vec<OrderElement> = elements_by_lattice(order, norm, &limits)?;
-    found.sort_by(|a, b| {
-        let size = |e: &OrderElement| e.iter().map(abs_int).fold(Int::ZERO, |s, c| s + c);
-        size(a).cmp(&size(b)).then_with(|| a.cmp(b))
-    });
-    let mut representatives: Vec<OrderElement> = Vec::new();
-    for element in found {
-        if representatives.iter().any(|other| associates(order, &element, other)) {
-            continue;
+    // the points of the box in the fundamental parallelepiped of the units
+    let points: Vec<Vec<i64>> = reduced_points(order, grid_points(&place_weights(order), &limits)?, units)?;
+    if points.len() > limit {
+        return Err(too_many(points.len() as u128));
+    }
+    let ideals: Option<Vec<Ideal>> = unless_refused(ideals_of_index(order, &abs_norm))?.unwrap_or(None);
+    // the ideals when they are few against the norm (each non-principal one costs a sweep of the boxes, as much
+    // as the whole enumeration for a small norm), the enumeration in the order otherwise
+    if let Some(ideals) = &ideals {
+        let few: Int = (&abs_norm / Int::from(16u8)).max(Int::from(8u8));
+        if Int::from(ideals.len()) <= few {
+            return generators(order, norm, ideals, units, &points);
         }
-        representatives.push(normalized(&element));
+    }
+    let mut found: Vec<OrderElement> = match unless_refused(elements_by_lattice(order, norm, &points, None, false))? {
+        Ok(found) => found,
+        // the ideals, unless the sweeps of their boxes are too many too
+        Err(refusal) => {
+            return match &ideals {
+                Some(ideals) if ideals.len() * points.len() <= SWEEP_BUDGET => {
+                    generators(order, norm, ideals, units, &points)
+                }
+                _ => Err(refusal),
+            }
+        }
+    };
+    // the elements of norm `norm` first, then the smaller ones
+    found.sort_by_cached_key(|e| (order.norm(e) != *norm, coordinate_size(e), e.clone()));
+    let mut classes: Vec<OrderElement> = Vec::new();
+    for element in found {
+        crate::timeout::check()?;
+        if !classes.iter().any(|other| associates(order, &element, other)) {
+            classes.push(element);
+        }
+    }
+    let negative: Option<OrderElement> = negative_unit(order, units);
+    Ok(classes
+        .iter()
+        .filter_map(|element| signed(order, normalized(element), norm, negative.as_deref()))
+        .collect())
+}
+
+/// A unit of norm `-1`: `-1` in an odd degree, otherwise one of the fundamental `units`
+/// when there is one (the roots of unity of a field with a real place are `+-1`, and a
+/// totally complex field has positive norms only) (`_negative_unit`).
+fn negative_unit(order: &Order, units: &[OrderElement]) -> Option<OrderElement> {
+    let minus_one: OrderElement = order.one().iter().map(|c| -c).collect();
+    std::iter::once(&minus_one)
+        .chain(units)
+        .find(|u| order.norm(u) == -Int::ONE)
+        .cloned()
+}
+
+/// An associate of `element` (of norm `+-norm`) of norm `norm`, `None` when there is none
+/// (no unit of norm `-1`) (`_signed`).
+fn signed(order: &Order, element: OrderElement, norm: &Int, negative: Option<&[Int]>) -> Option<OrderElement> {
+    if order.norm(&element) == *norm {
+        return Some(element);
+    }
+    negative.map(|unit| order.multiply(&element, unit))
+}
+
+/// A generator of norm `norm` of each principal ideal among the `ideals` of index
+/// `|norm|`, one per class of associates: the first element of norm `+-norm` found in the
+/// boxes, its sign corrected by a unit of norm `-1` when there is one (otherwise the ideal
+/// has no generator of that norm) (`_generators`).
+fn generators(
+    order: &Order,
+    norm: &Int,
+    ideals: &[Ideal],
+    units: &[OrderElement],
+    points: &[Vec<i64>],
+) -> PolyResult<Vec<OrderElement>> {
+    let negative: Option<OrderElement> = negative_unit(order, units);
+    let mut representatives: Vec<OrderElement> = Vec::new();
+    for basis in ideals {
+        let found: Vec<OrderElement> = elements_by_lattice(order, norm, points, Some(basis), true)?;
+        if let Some(element) = found.first() {
+            representatives.extend(signed(order, normalized(element), norm, negative.as_deref()));
+        }
     }
     Ok(representatives)
 }
@@ -1562,6 +1915,239 @@ fn associates(order: &Order, a: &[Int], b: &[Int]) -> bool {
         Some(q) => abs_int(&order.norm(&q)) == Int::ONE,
         None => false,
     }
+}
+
+/// The largest number of ideals of a given index looked at (beyond it the elements of the
+/// norm are enumerated directly) (`_IDEAL_BUDGET`).
+pub const IDEAL_BUDGET: usize = 300;
+/// The largest number of vectors of a kernel enumerated for the minimal invariant subspaces
+/// of a non-cyclic module (`_KERNEL_BUDGET`).
+const KERNEL_BUDGET: u128 = 5000;
+/// The largest number of boxes (ideals times points of the grid) swept for the generators of
+/// the ideals when the direct enumeration gave up (`_SWEEP_BUDGET`).
+const SWEEP_BUDGET: usize = 100000;
+
+/// An ideal by its basis in Hermite normal form.
+pub type Ideal = Vec<Vec<Int>>;
+
+/// The integer coordinates of `vector` in a basis in Hermite normal form (upper triangular,
+/// the pivots on the diagonal), `None` when it is not in the lattice (`_coordinates_in`).
+fn coordinates_in(basis: &[Vec<Int>], vector: &[Int]) -> Option<Vec<Int>> {
+    let mut rest: Vec<Int> = vector.to_vec();
+    let mut coordinates: Vec<Int> = Vec::new();
+    for (i, row) in basis.iter().enumerate() {
+        let (c, remainder) = crate::numbers::div_mod_floor(&rest[i], &row[i]);
+        if !remainder.is_zero() {
+            return None;
+        }
+        if !c.is_zero() {
+            rest = rest.iter().zip(row).map(|(a, b)| a - &c * b).collect();
+        }
+        coordinates.push(c);
+    }
+    rest.iter().all(|v| v.is_zero()).then_some(coordinates)
+}
+
+/// The Hermite normal form of the lattice spanned by the rows and by `modulus` times the
+/// unit vectors (the rows of an ideal which contains `modulus`; the entries stay below it)
+/// (`_lattice`).
+pub fn lattice(rows: &[Vec<Int>], modulus: &Int, n: usize) -> PolyResult<Ideal> {
+    let mut spanning: Vec<Vec<Int>> = rows.to_vec();
+    spanning.extend(scaled_identity(modulus, n));
+    hermite_normal_form(&spanning)
+}
+
+/// `c` times the identity matrix.
+fn scaled_identity(c: &Int, n: usize) -> Vec<Vec<Int>> {
+    (0..n)
+        .map(|i| (0..n).map(|j| if i == j { c.clone() } else { Int::ZERO }).collect())
+        .collect()
+}
+
+/// `_product_mod`.
+fn product_mod(a: &[Vec<u64>], b: &[Vec<u64>], p: u64) -> Vec<Vec<u64>> {
+    a.iter()
+        .map(|row| {
+            (0..b[0].len())
+                .map(|j| {
+                    row.iter()
+                        .zip(b)
+                        .fold(0, |total, (v, other)| plus_mod(total, times_mod(*v, other[j], p), p))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// `_apply_mod`.
+fn apply_mod(a: &[Vec<u64>], v: &[u64], p: u64) -> Vec<u64> {
+    a.iter()
+        .map(|row| {
+            row.iter()
+                .zip(v)
+                .fold(0, |total, (x, y)| plus_mod(total, times_mod(*x, *y, p), p))
+        })
+        .collect()
+}
+
+/// The ideals `J'` of `Z[alpha]` inside the ideal `J` of the `basis` (index `index`, a power
+/// of `p`) with `J/J'` simple and `[J : J'] <= p**room`.
+///
+/// `J/J'` is simple exactly when `J'` contains `m J` for a maximal ideal `m` over `p` and
+/// `J'/p J` is a maximal subspace of `V = J/p J` stable under the multiplication by `alpha`
+/// (the matrix `A` in the basis of `J`, acting on rows). The maximal stable subspaces are the
+/// orthogonals of the minimal subspaces stable under `A` acting on columns: `F_p[A] u` for `u
+/// != 0` in the kernel of `h(A)`, `h` an irreducible factor of `g` modulo `p` (the
+/// characteristic polynomial of `A`). `NotImplementedError` when a kernel is too large to
+/// enumerate (`_sub_ideals`).
+fn sub_ideals(order: &Order, basis: &[Vec<Int>], p: u64, room: usize, index: &Int) -> PolyResult<Vec<Ideal>> {
+    let n: usize = order.n;
+    let mut alpha: OrderElement = vec![Int::ZERO; n];
+    alpha[1] = Int::ONE;
+    let mut matrix: Vec<Vec<u64>> = Vec::new();
+    for row in basis {
+        let coordinates: Vec<Int> = coordinates_in(basis, &order.multiply(row, &alpha))
+            .ok_or_else(|| value_error("the lattice is not an ideal".to_string()))?;
+        matrix.push(coordinates.iter().map(|c| residue_mod(c, p)).collect());
+    }
+    let k = GF(p)?;
+    let g: Vec<u64> = dup_strip(&order.g.iter().map(|c| residue_mod(c, p)).collect::<Vec<u64>>(), &k);
+    let (_, factors) = gf_factor(&g, &k);
+    let prime: Int = Int::from(p);
+    let mut children: Vec<Ideal> = Vec::new();
+    for (h, _) in &factors {
+        crate::timeout::check()?;
+        let degree: usize = h.len() - 1;
+        if degree > room {
+            continue;
+        }
+        // h(A) by Horner's rule
+        let mut value: Vec<Vec<u64>> = vec![vec![0; n]; n];
+        for c in h {
+            value = product_mod(&value, &matrix, p);
+            for (i, row) in value.iter_mut().enumerate() {
+                row[i] = plus_mod(row[i], *c, p);
+            }
+        }
+        let kernel: Vec<Vec<u64>> = kernel_mod(&value, n, p);
+        let spanning: Vec<Vec<u64>> = if kernel.len() == degree {
+            vec![kernel[0].clone()]
+        } else {
+            let size: u128 = u128::from(p).checked_pow(kernel.len() as u32).unwrap_or(u128::MAX);
+            if size > KERNEL_BUDGET {
+                return Err(not_implemented(format!("a kernel of {}**{} vectors", p, kernel.len())));
+            }
+            cartesian(&vec![(0, p as i64 - 1); kernel.len()])
+                .into_iter()
+                .filter(|combination| combination.iter().any(|c| *c != 0))
+                .map(|combination| {
+                    (0..n)
+                        .map(|i| {
+                            combination
+                                .iter()
+                                .zip(&kernel)
+                                .fold(0, |total, (c, v)| plus_mod(total, times_mod(*c as u64, v[i], p), p))
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        for u in spanning {
+            crate::timeout::check()?;
+            let mut span: Vec<Vec<u64>> = vec![u];
+            for _ in 1..degree {
+                let next: Vec<u64> = apply_mod(&matrix, &span[span.len() - 1], p);
+                span.push(next);
+            }
+            // the orthogonal of F_p[A] u: the rows of J' over p J
+            let mut rows: Vec<Vec<Int>> = kernel_mod(&span, n, p)
+                .iter()
+                .map(|w| combination_of(&w.iter().map(|c| Int::from(*c)).collect::<Vec<Int>>(), basis, n))
+                .collect();
+            rows.extend(
+                basis
+                    .iter()
+                    .map(|element| element.iter().map(|v| &prime * v).collect::<Vec<Int>>()),
+            );
+            let child: Ideal = lattice(&rows, &(index * prime.pow(degree)), n)?;
+            if !children.contains(&child) {
+                children.push(child);
+            }
+        }
+    }
+    Ok(children)
+}
+
+/// All the ideals of `Z[alpha]` of index `index` (bases in Hermite normal form), or `None`
+/// beyond [`IDEAL_BUDGET`] ideals.
+///
+/// The ideals of index `p**e` are reached from `Z[alpha]` by chains of ideals with simple
+/// quotients (a composition series of `Z[alpha]/I`), [`sub_ideals`]; an ideal of index `N` is
+/// the intersection of its ideals `I_p = I + p**e Z[alpha]` of index `p**e`, which is `sum
+/// (N/p**e) I_p` (the indices are coprime) (`_ideals_of_index`).
+pub fn ideals_of_index(order: &Order, index: &Int) -> PolyResult<Option<Vec<Ideal>>> {
+    let n: usize = order.n;
+    let mut per_prime: Vec<(Int, Vec<Ideal>)> = Vec::new();
+    for (prime, e) in factorint(index, None) {
+        // (the prime fields of this port have word-sized primes)
+        let p: u64 = u64::try_from(&prime)
+            .map_err(|_| not_ported(&format!("the ideals over a prime beyond 2**64, {}", prime)))?;
+        let e: usize = e as usize;
+        let mut seen: BTreeSet<Ideal> = BTreeSet::new();
+        let mut level: Vec<(Ideal, usize)> = vec![(scaled_identity(&Int::ONE, n), 0)];
+        let mut complete: Vec<Ideal> = Vec::new();
+        while !level.is_empty() {
+            let mut following: Vec<(Ideal, usize)> = Vec::new();
+            for (basis, a) in level {
+                if a == e {
+                    complete.push(basis);
+                    continue;
+                }
+                for child in sub_ideals(order, &basis, p, e - a, &prime.pow(a))? {
+                    if !seen.insert(child.clone()) {
+                        continue;
+                    }
+                    if seen.len() > IDEAL_BUDGET {
+                        return Ok(None);
+                    }
+                    // the exponent of p in the index, the product of the pivots
+                    let mut determinant: Int = (0..n).fold(Int::ONE, |d, i| d * &child[i][i]);
+                    let mut exponent: usize = 0;
+                    while (&determinant % &prime).is_zero() {
+                        determinant /= &prime;
+                        exponent += 1;
+                    }
+                    following.push((child, exponent));
+                }
+            }
+            level = following;
+        }
+        per_prime.push((prime.pow(e), complete));
+    }
+    let count: usize = per_prime
+        .iter()
+        .fold(1, |count: usize, (_, ideals)| count.saturating_mul(ideals.len()));
+    if count > IDEAL_BUDGET {
+        return Ok(None);
+    }
+    let ranges: Vec<(i64, i64)> = per_prime
+        .iter()
+        .map(|(_, ideals)| (0, ideals.len() as i64 - 1))
+        .collect();
+    let mut result: Vec<Ideal> = Vec::new();
+    for choice in cartesian(&ranges) {
+        let mut rows: Vec<Vec<Int>> = Vec::new();
+        for ((q, ideals), i) in per_prime.iter().zip(&choice) {
+            let cofactor: Int = index / q;
+            rows.extend(
+                ideals[*i as usize]
+                    .iter()
+                    .map(|row| row.iter().map(|v| &cofactor * v).collect::<Vec<Int>>()),
+            );
+        }
+        result.push(lattice(&rows, index, n)?);
+    }
+    Ok(Some(result))
 }
 
 // ---------------------------------------------------------------------------
@@ -1605,7 +2191,7 @@ pub(crate) fn solve_rational(a: &[Vec<Rat>], b: &[Rat]) -> Option<Vec<Rat>> {
 }
 
 /// Python's `round` of a fraction: to the nearest integer, ties to even.
-fn round_half_even(v: &Rat) -> Int {
+pub(crate) fn round_half_even(v: &Rat) -> Int {
     let (p, q) = (v.numerator().clone(), Int::from(v.denominator().clone()));
     let floor: Int = crate::numbers::div_floor(&p, &q);
     let twice_rest: Int = (&p - &floor * &q) * Int::from(2);
@@ -1683,6 +2269,238 @@ fn lll_reduce(deltas: &[Real], delta0: &Real, b0: f64, log_k1: &Real, k2: f64, m
     Ok(None)
 }
 
+/// An exponent vector (with, for a complex pair, the multiple of `2*pi`
+/// last) (`ExponentVector`).
+type ExponentVector = Vec<Int>;
+
+fn absolute_sum(values: &[Real], mp: Mp) -> Real {
+    values.iter().fold(mp.zero(), |s, v| s + rabs(v))
+}
+
+/// A bound on the rounding error of a value computed from `values` at the
+/// working precision (with a margin of ten digits) (`_noise`).
+fn noise(values: &[Real], mp: Mp) -> Real {
+    mp.tenth_power(mp.dps().saturating_sub(10)) * (mp.one() + absolute_sum(values, mp))
+}
+
+/// `sum c_i*delta_i`.
+fn combined(coefficients: &[Int], deltas: &[Real], mp: Mp) -> Real {
+    coefficients
+        .iter()
+        .zip(deltas)
+        .fold(mp.zero(), |s, (c, d)| s + mp.int(c) * d)
+}
+
+/// `[c*value]`, the rounded multiple.
+fn rounded(c: &Real, value: &Real) -> Int {
+    nint(&(c * value))
+}
+
+/// A lower bound of `|delta0 + sum b_i delta_i|` over the integer vectors `b`
+/// with `|b_i| <= X`, but one vector `b*` (returned, or `None`) at which the
+/// form is too small for any lattice to bound it.
+///
+/// The inhomogeneous lemma of de Weger (as [`lll_reduce`]) when the point `y`
+/// of `delta0` lies far from the lattice; otherwise `b*` is the lattice point
+/// nearest to `y` (Babai's rounding of the coordinates in the reduced basis),
+/// and when `eps0 = delta0 + sum b*_i delta_i` vanishes to the working
+/// precision, the homogeneous lemma bounds the form `eps0 + sum (b_i - b*_i)
+/// delta_i` for `b != b*`: a nonzero lattice vector is at least `2**(-(s-1)/2)
+/// ||b_1||` long. `None` when neither applies (`_lower_bound`).
+fn lower_bound(deltas: &[Real], delta0: &Real, x: &Real, mp: Mp) -> PolyResult<Option<(Real, Option<ExponentVector>)>> {
+    let s: usize = deltas.len();
+    let all: Vec<Real> = deltas.iter().chain([delta0]).cloned().collect();
+    let rounding: Real = noise(&all, mp);
+    let size: Real = mp.small(s as i64);
+    let one_less: Real = mp.small(s as i64 - 1);
+    // 2**(-(s - 1)/2)
+    let two_power: Real = mp.one() / mp.int(&(Int::ONE << (s - 1))).sqrtp();
+    for factor in [100i64, 10_000, 1_000_000, 100_000_000] {
+        let base: Real = x * mp.small(factor);
+        let c: Real = (0..s).fold(mp.one(), |p, _| p * &base);
+        let mut rows: Vec<Vec<Int>> = Vec::new();
+        for i in 0..s - 1 {
+            let mut row: Vec<Int> = (0..s - 1).map(|j| if j == i { Int::ONE } else { Int::ZERO }).collect();
+            row.push(rounded(&c, &deltas[i]));
+            rows.push(row);
+        }
+        let last: Int = rounded(&c, &deltas[s - 1]);
+        if last.is_zero() {
+            return Ok(None);
+        }
+        let mut row: Vec<Int> = vec![Int::ZERO; s - 1];
+        row.push(last.clone());
+        rows.push(row);
+        let mut y: Vec<Rat> = vec![Rat::ZERO; s - 1];
+        y.push(Rat::from(-rounded(&c, delta0)));
+        let reduced: Vec<Vec<Int>> = lll(&rows)?;
+        let a: Vec<Vec<Rat>> = (0..s)
+            .map(|i| (0..s).map(|j| Rat::from(reduced[j][i].clone())).collect())
+            .collect();
+        let Some(sigma) = solve_rational(&a, &y) else { continue };
+        let mut squares: Real = mp.zero();
+        for v in &reduced[0] {
+            let v: Real = mp.int(v);
+            squares += &v * &v;
+        }
+        let length: Real = squares.sqrtp();
+        let nearest: Vec<Int> = sigma.iter().map(round_half_even).collect();
+        let far: Option<Rat> = sigma
+            .iter()
+            .zip(&nearest)
+            .map(|(v, n)| v - Rat::from(n.clone()))
+            .rfind(|d| !d.is_zero());
+        if let Some(distance) = far {
+            let d: Real = &two_power * rabs(&mp.int(distance.numerator()))
+                / mp.int(&Int::from(distance.denominator().clone()))
+                * &length;
+            let inside: Real = &d * &d - &one_less * x * x;
+            if inside > Real::ZERO {
+                let bound: Real = inside.sqrtp() - (&size * x + mp.one()) / mp.small(2);
+                if bound > Real::ZERO {
+                    return Ok(Some((bound / &c, None)));
+                }
+            }
+        }
+        // the lattice point nearest to y and its coefficients b*
+        let point: Vec<Int> = (0..s)
+            .map(|j| {
+                nearest
+                    .iter()
+                    .zip(&reduced)
+                    .fold(Int::ZERO, |t, (n, row)| t + n * &row[j])
+            })
+            .collect();
+        let mut b_star: ExponentVector = point[..s - 1].to_vec();
+        let rest: Int = b_star
+            .iter()
+            .zip(&rows)
+            .fold(point[s - 1].clone(), |t, (b, row)| t - b * &row[s - 1]);
+        let (quotient, remainder) = crate::numbers::div_mod_floor(&rest, &last);
+        if !remainder.is_zero() {
+            continue;
+        }
+        b_star.push(quotient);
+        let eps0: Real = delta0 + combined(&b_star, deltas, mp);
+        if rabs(&eps0) > mp.tenth_power(mp.dps() / 3) {
+            continue;
+        }
+        let largest: Int = b_star.iter().map(abs_int).max().unwrap_or(Int::ZERO);
+        let xs: Real = x + mp.int(&largest);
+        let shortest: Real = &two_power * &length;
+        let inside: Real = &shortest * &shortest - &one_less * &xs * &xs;
+        if inside <= Real::ZERO {
+            continue;
+        }
+        let bound: Real = inside.sqrtp() - &size * &xs / mp.small(2);
+        let lower: Real = &bound / &c - rabs(&eps0) - &rounding * (mp.one() + &xs * &size);
+        if bound > Real::ZERO && lower > Real::ZERO {
+            return Ok(Some((lower, Some(b_star))));
+        }
+    }
+    Ok(None)
+}
+
+/// A short integer vector `c` with `sum c_i delta_i` zero to the working
+/// precision, `None` when LLL finds none: the first vector of a reduced basis
+/// of the rows `(e_i, [10**(dps/2) delta_i])`, which is the shortest up to
+/// `2**((s-1)/2)` (`_relation`).
+fn relation(deltas: &[Real], mp: Mp) -> PolyResult<Option<Vec<Int>>> {
+    let s: usize = deltas.len();
+    let scale: Real = mp.int(&Int::from(10u8).pow(mp.dps() / 2));
+    let rows: Vec<Vec<Int>> = deltas
+        .iter()
+        .enumerate()
+        .map(|(i, delta)| {
+            let mut row: Vec<Int> = (0..s).map(|j| if j == i { Int::ONE } else { Int::ZERO }).collect();
+            row.push(rounded(&scale, delta));
+            row
+        })
+        .collect();
+    let mut first: Vec<Int> = lll(&rows)?.swap_remove(0);
+    first.truncate(s);
+    let value: Real = combined(&first, deltas, mp);
+    if first.iter().any(|c| !c.is_zero()) && rabs(&value) <= mp.tenth_power(mp.dps() / 3) {
+        return Ok(Some(first));
+    }
+    Ok(None)
+}
+
+/// A new bound on `B` for `|delta0 + sum b_i delta_i| <= K1 exp(-K2 B)`,
+/// `|b_i| <= B <= B0`, with the exponent vectors which the bound does not cover
+/// (to be checked one by one); `None` when no reduction is found.
+///
+/// First [`lll_reduce`]. When it fails the form is *degenerate*, as in Galois
+/// fields, where the logarithms of the conjugates of units are dependent and
+/// `delta0` may lie in their span (`x**3 - 3*x*y**2 - y**3 = 3`, `x**4 -
+/// 4*x**2*y**2 + y**4 = 1`). A relation `c` with `eta = sum c_i delta_i` zero to
+/// the working precision ([`relation`]) eliminates an unknown: for `c_p != 0`,
+/// `c_p Lambda = c_p delta0 + sum_{i != p} (c_p b_i - c_i b_p) delta_i + b_p
+/// eta`, a form in fewer integer unknowns, bounded by `(|c_p| + max|c_i|) X`
+/// when the old ones are by `X`, with an error `|b_p eta| <= X |eta|`, and
+/// `|c_p Lambda| <= |c_p| K1 exp(-K2 B)`. A lower bound `L` of the final form
+/// ([`lower_bound`]) minus the accumulated error `E` gives `|c| K1 exp(-K2 B)
+/// >= L - E`, the new bound. The exceptional vector of [`lower_bound`] is
+/// returned when no unknown was eliminated (otherwise the form vanishes on
+/// infinitely many vectors: `None`) (`_reduce_bound`).
+fn reduce_bound(
+    deltas: &[Real],
+    delta0: &Real,
+    b0: f64,
+    log_k1: &Real,
+    k2: f64,
+    mp: Mp,
+) -> PolyResult<Option<(f64, Vec<ExponentVector>)>> {
+    if let Some(plain) = lll_reduce(deltas, delta0, b0, log_k1, k2, mp)? {
+        return Ok(Some((plain, Vec::new())));
+    }
+    let mut current: Vec<Real> = deltas.to_vec();
+    let mut d0: Real = delta0.clone();
+    let mut x: Real = mp.float(b0);
+    let mut error: Real = mp.zero();
+    let mut multiplier: Real = mp.one();
+    let mut eliminated: bool = false;
+    while !current.is_empty() {
+        let Some(c) = relation(&current, mp)? else { break };
+        // the least nonzero |c_i|, the first of them
+        let Some(p) = (0..c.len())
+            .filter(|i| !c[*i].is_zero())
+            .min_by_key(|i| abs_int(&c[*i]))
+        else {
+            break;
+        };
+        let terms: Vec<Real> = c.iter().zip(&current).map(|(ci, d)| mp.int(ci) * d).collect();
+        let eta: Real = rabs(&combined(&c, &current, mp)) + noise(&terms, mp);
+        let size: Int = abs_int(&c[p]);
+        let pivot: Real = mp.int(&size);
+        error = &pivot * error + &x * eta;
+        let others: Option<Int> = (0..c.len()).filter(|i| *i != p).map(|i| abs_int(&c[i])).max();
+        x = mp.int(&(others.unwrap_or(Int::ZERO) + size)) * x;
+        multiplier *= pivot;
+        d0 = mp.int(&c[p]) * d0;
+        current.remove(p);
+        eliminated = true;
+    }
+    let (lower, b_star): (Real, Option<ExponentVector>) = if current.is_empty() {
+        (rabs(&d0) - noise(std::slice::from_ref(&d0), mp), None)
+    } else {
+        match lower_bound(&current, &d0, &x, mp)? {
+            Some(found) => found,
+            None => return Ok(None),
+        }
+    };
+    let margin: Real = lower - error;
+    if margin <= Real::ZERO {
+        return Ok(None);
+    }
+    let bound: f64 = f(&((log_k1 + multiplier.lnp() - margin.lnp()) / mp.float(k2)));
+    match b_star {
+        None => Ok(Some((bound, Vec::new()))),
+        Some(_) if eliminated => Ok(None),
+        Some(b_star) => Ok(Some((bound, vec![b_star]))),
+    }
+}
+
 fn form_coefficients(
     order: &Order,
     units: &[OrderElement],
@@ -1726,6 +2544,209 @@ struct Form {
     j: usize,
     k: usize,
     complex_pair: bool,
+}
+
+/// The largest bound of the exponents after the reduction which the enumeration along the
+/// tube accepts (it is linear in the bound) (`_EXPONENT_LIMIT`).
+pub const EXPONENT_LIMIT: i64 = 100000;
+/// The largest number of exponent vectors examined along the tubes (`_TUBE_BUDGET`).
+const TUBE_BUDGET: usize = 2000000;
+/// The prime modulo which the exponent vectors are sieved (a Mersenne prime)
+/// (`_SIEVE_PRIME`).
+const SIEVE_PRIME: u64 = (1 << 61) - 1;
+
+/// The exponent vectors of the solutions with a large `|y|` for the real root `alpha^(i0)`
+/// closest to `a0 x/y` and the class of `mu`: they lie within `1/4` (maximum norm,
+/// `_TUBE_WIDTH`) of the line `start + L*direction`, `L = log|y| >= log(threshold)`.
+///
+/// For `j != i0`, `beta^(j) = (alpha^(i0) - alpha^(j)) y + beta^(i0)` with `|beta^(i0)| <= c1
+/// |y|**(1 - n)`, so `log|beta^(j)| = L + log|alpha^(i0) - alpha^(j)| + e_j` with `|e_j| <= 2
+/// c1/(d |y|**n)` (`|log|1 + z|| <= 2|z|` for `|z| <= 1/2`, `d` the least distance of the roots
+/// to `alpha^(i0)`). The exponents `b` of `beta = zeta mu prod eps_k**b_k` solve `M b =
+/// (log|beta^(j)| - log|mu^(j)|)_(j in J)`, `M` the logarithms of the units at the embeddings
+/// `J` (one per place but `i0`), hence `|b - start - L*direction| <= c4 max|e_j| <= 1/8` once
+/// `|y|**n >= 16 c4 c1/d` (`c4` the row sum norm of `M**-1`) and `|y|**n >= 2 c1/d`; the other
+/// `1/8` of the width is a margin for the rounding errors of `start` and `direction` (computed
+/// at a precision which covers the cancellation in the conjugates of the units). The vectors `b`
+/// with `max|b_k| <= B` in the tube are about `2 B 2**(r - 1)`, against `(2 B + 1)**r` in the
+/// box of the bound: the sieve of the last step of the method (compare the enumeration along the
+/// logarithmic line in Smart's book, chapter VII) (`_Tube`).
+struct Tube {
+    mu: OrderElement,
+    start: Vec<Real>,
+    direction: Vec<Real>,
+    threshold: Real,
+}
+
+fn smaller(a: &Real, b: &Real) -> Real {
+    if b < a {
+        b.clone()
+    } else {
+        a.clone()
+    }
+}
+
+fn larger(a: &Real, b: &Real) -> Real {
+    if b > a {
+        b.clone()
+    } else {
+        a.clone()
+    }
+}
+
+impl Tube {
+    /// The integer vectors with `max|b_k| <= B` within the tube (a margin of `10**-20` for the
+    /// rounding errors).
+    fn vectors(&self, bound: i64, mp: Mp) -> PolyResult<Vec<Vec<i64>>> {
+        let r: usize = self.start.len();
+        let width: Real = mp.rat(&rat_from_parts(Int::ONE, Int::from(4u8))) + mp.tenth_power(20);
+        let lowest: Real = self.threshold.lnp();
+        let mut k: usize = 0;
+        for i in 1..r {
+            if rabs(&self.direction[i]) > rabs(&self.direction[k]) {
+                k = i;
+            }
+        }
+        let slope: &Real = &self.direction[k];
+        let integer = |x: &Real| -> i64 {
+            let n: Int = x.to_int().value();
+            i64::try_from(&n).unwrap_or(if n > Int::ZERO { i64::MAX } else { i64::MIN })
+        };
+        let mut found: Vec<Vec<i64>> = Vec::new();
+        for bk in -bound..=bound {
+            crate::timeout::check()?;
+            let centre: Real = mp.small(bk) - &self.start[k];
+            let ends: [Real; 2] = [(&centre - &width) / slope, (&centre + &width) / slope];
+            let low_l: Real = larger(&smaller(&ends[0], &ends[1]), &lowest);
+            let high_l: Real = larger(&ends[0], &ends[1]);
+            if low_l > high_l {
+                continue;
+            }
+            let ranges: Vec<(i64, i64)> = (0..r)
+                .map(|i| {
+                    if i == k {
+                        return (bk, bk);
+                    }
+                    let values: [Real; 2] = [
+                        &self.start[i] + &low_l * &self.direction[i],
+                        &self.start[i] + &high_l * &self.direction[i],
+                    ];
+                    let low: i64 = integer(&(smaller(&values[0], &values[1]) - &width).ceil());
+                    let high: i64 = integer(&(larger(&values[0], &values[1]) + &width).floor());
+                    (low.max(-bound), high.min(bound))
+                })
+                .collect();
+            found.extend(cartesian(&ranges));
+            if found.len() > TUBE_BUDGET {
+                return Err(not_implemented(format!(
+                    "more than {} exponent vectors along the tube",
+                    TUBE_BUDGET
+                )));
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// Products `zeta mu prod eps_k**b_k` modulo [`SIEVE_PRIME`], which must have the coordinates of
+/// `alpha**2, ..., alpha**(n-1)` zero for `beta = a0 x - alpha y`, and exactly for the vectors
+/// which pass; the powers are cached (`_Sieve`).
+struct Sieve<'a> {
+    order: &'a Order,
+    units: &'a [OrderElement],
+    inverses: Vec<OrderElement>,
+    prime: Int,
+    modular: HashMap<(usize, Int), OrderElement>,
+    exact: HashMap<(usize, Int), OrderElement>,
+}
+
+impl<'a> Sieve<'a> {
+    fn new(order: &'a Order, units: &'a [OrderElement]) -> PolyResult<Sieve<'a>> {
+        Ok(Sieve {
+            order,
+            units,
+            inverses: units.iter().map(|u| order.inverse_unit(u)).collect::<PolyResult<_>>()?,
+            prime: Int::from(SIEVE_PRIME),
+            modular: HashMap::new(),
+            exact: HashMap::new(),
+        })
+    }
+
+    fn reduce(&self, element: &[Int]) -> OrderElement {
+        element
+            .iter()
+            .map(|c| crate::numbers::mod_floor(c, &self.prime))
+            .collect()
+    }
+
+    /// The unit or its inverse, for an exponent of this sign.
+    fn base(&self, k: usize, e: &Int) -> &OrderElement {
+        if *e >= Int::ZERO {
+            &self.units[k]
+        } else {
+            &self.inverses[k]
+        }
+    }
+
+    fn modular_power(&mut self, k: usize, e: &Int) -> OrderElement {
+        if let Some(known) = self.modular.get(&(k, e.clone())) {
+            return known.clone();
+        }
+        let mut base: OrderElement = self.reduce(self.base(k, e));
+        let mut result: OrderElement = self.order.one();
+        let power: Int = abs_int(e);
+        let bits: u64 = crate::numbers::bits(&power);
+        for i in 0..bits as usize {
+            if crate::numbers::bit(&power, i) {
+                result = self.reduce(&self.order.multiply(&result, &base));
+            }
+            base = self.reduce(&self.order.multiply(&base, &base));
+        }
+        self.modular.insert((k, e.clone()), result.clone());
+        result
+    }
+
+    fn exact_power(&mut self, k: usize, e: &Int) -> PolyResult<OrderElement> {
+        if let Some(known) = self.exact.get(&(k, e.clone())) {
+            return Ok(known.clone());
+        }
+        // (a power beyond a machine integer could not be written down, in Python either)
+        let size: i64 =
+            i64::try_from(&abs_int(e)).map_err(|_| not_implemented(format!("the unit has the exponent {}", e)))?;
+        let result: OrderElement = self.order.power(self.base(k, e), size)?;
+        self.exact.insert((k, e.clone()), result.clone());
+        Ok(result)
+    }
+
+    /// The products `zeta mu prod eps_k**b_k` which pass the sieve, exactly.
+    fn elements(&mut self, mu: &[Int], exponents: &[Int], torsion: &[OrderElement]) -> PolyResult<Vec<OrderElement>> {
+        let mut product: OrderElement = self.reduce(mu);
+        for (k, e) in exponents.iter().enumerate() {
+            if !e.is_zero() {
+                let power: OrderElement = self.modular_power(k, e);
+                product = self.reduce(&self.order.multiply(&product, &power));
+            }
+        }
+        let passing: Vec<&OrderElement> = torsion
+            .iter()
+            .filter(|zeta| {
+                self.order.multiply(&product, zeta)[2..]
+                    .iter()
+                    .all(|c| (c % &self.prime).is_zero())
+            })
+            .collect();
+        if passing.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut element: OrderElement = mu.to_vec();
+        for (k, e) in exponents.iter().enumerate() {
+            if !e.is_zero() {
+                let power: OrderElement = self.exact_power(k, e)?;
+                element = self.order.multiply(&element, &power);
+            }
+        }
+        Ok(passing.iter().map(|zeta| self.order.multiply(&element, zeta)).collect())
+    }
 }
 
 /// The data of `F(x, y) = m` prepared for the resolution (`ThueEquation`).
@@ -1801,6 +2822,7 @@ impl ThueEquation {
     pub fn small_solutions(&self, bound: i64) -> PolyResult<Vec<(Int, Int)>> {
         let mut found: Vec<(Int, Int)> = Vec::new();
         for y in -bound..=bound {
+            crate::timeout::check()?;
             let yi: Int = Int::from(y);
             let mut polynomial: Vec<Int> = self
                 .coefficients
@@ -1826,29 +2848,49 @@ impl ThueEquation {
         Ok(found)
     }
 
-    /// All the integer solutions.
+    /// All the integer solutions. (The order is left at the precision which covers the
+    /// cancellation in the conjugates of the units.)
     pub fn solve(&mut self) -> PolyResult<Vec<(Int, Int)>> {
         let base: usize = self.order.precision;
         let result = self.solve_inner();
-        if self.order.precision != base {
+        if result.is_err() && self.order.precision != base {
             self.order.set_precision(base)?;
         }
         result
     }
 
+    /// The digits lost to cancellation in a conjugate `sum_j c_j alpha**j` of a unit or a
+    /// representative: it is at least `1/T**(n - 1)`, `T` the largest sum of the moduli of its
+    /// terms, so at most `n log10 T` (the conjugates of a unit of `Z[a0*theta]` with coordinates of
+    /// `10**26` kept 9 digits at the 60 of the order).
+    fn cancellation(&self) -> usize {
+        let largest_root: f64 = self.order.roots.iter().map(|r| f(&cabs(r))).fold(1.0, f64::max);
+        let n: f64 = self.n as f64;
+        let log10 = |x: f64| -> f64 { x.ln() / 10f64.ln() };
+        let mut cancellation: usize = 0;
+        for element in self.units.iter().chain(&self.representatives) {
+            let top: Int = element.iter().map(abs_int).max().unwrap_or(Int::ZERO);
+            if !top.is_zero() {
+                let digits: f64 = top.to_string().len() as f64 + (n - 1.0) * log10(largest_root) + log10(n);
+                cancellation = cancellation.max((n * digits).ceil() as usize);
+            }
+        }
+        cancellation
+    }
+
     fn solve_inner(&mut self) -> PolyResult<Vec<(Int, Int)>> {
         let n: usize = self.n;
-        let mp: Mp = self.order.mp;
-        let roots: Vec<Complex> = self.order.roots.clone();
         let n0: Int = abs_int(&self.norm);
         let mut solutions: BTreeSet<(Int, Int)> = BTreeSet::new();
-        let nth = |x: Real| -> Real { (x.lnp() / mp.small(n as i64)).expp() };
+        // no real root: |a0 x - alpha y| >= |Im alpha| |y| for every root
         if self.order.r1 == 0 {
+            let mp: Mp = self.order.mp;
+            let nth = |x: Real| -> Real { (x.lnp() / mp.small(n as i64)).expp() };
             let mut product: Real = mp.one();
-            for r in &roots {
+            for r in &self.order.roots {
                 product *= rabs(&im(r));
             }
-            let y: i64 = small_int(&nth(mp.int(&n0) / product).floor().to_int().value()) + 1;
+            let y: i64 = search_bound(&nth(mp.int(&n0) / product).floor().to_int().value()) + 1;
             let found: BTreeSet<(Int, Int)> = self.small_solutions(y)?.into_iter().collect();
             return Ok(found.into_iter().collect());
         }
@@ -1856,6 +2898,15 @@ impl ThueEquation {
         if r == 0 {
             return Err(not_implemented("unit rank zero".to_string()));
         }
+        let cancellation: usize = self.cancellation();
+        let base_precision: usize = self.order.precision.max(PRECISION + cancellation);
+        if base_precision > self.order.precision {
+            self.order.set_precision(base_precision)?;
+        }
+        let mp: Mp = self.order.mp;
+        let roots: Vec<Complex> = self.order.roots.clone();
+        let nth = |x: Real| -> Real { (x.lnp() / mp.small(n as i64)).expp() };
+        // the size below which the estimates may fail
         let size: Real = nth(mp.int(&n0));
         let mut y1: Real = mp.one();
         let imaginary: Vec<Real> = roots
@@ -1883,6 +2934,7 @@ impl ThueEquation {
         }
         let mut bound_b: f64 = 0.0;
         let mut forms: Vec<Form> = Vec::new();
+        let mut tubes: Vec<Tube> = Vec::new();
         let identity: OrderElement = self.order.one();
         for &i0 in &self.order.real_indices.clone() {
             let order: &Order = &self.order;
@@ -1956,6 +3008,13 @@ impl ThueEquation {
                 })
                 .max_by(|a, b| a.partial_cmp(b).unwrap())
                 .unwrap();
+            // beyond this |y| the exponents lie within 1/8 of the line, a margin of 1/8 to the width of the
+            // tube (see Tube)
+            let threshold: Real = larger(&y1, &nth(larger(&(mp.small(16) * &c4), &mp.small(2)) * &c1 / &d));
+            let direction: Vec<Real> = minv
+                .iter()
+                .map(|row| row.iter().fold(mp.zero(), |s, v| s + v))
+                .collect();
             let h_alpha: f64 = {
                 let mut alpha: OrderElement = vec![Int::ZERO; n];
                 alpha[1] = Int::ONE;
@@ -1964,6 +3023,19 @@ impl ThueEquation {
             let degree: usize = (1..=n).product();
             for mu in &self.representatives {
                 let cmu: Vec<Complex> = order.conjugates(mu);
+                let offsets: Vec<Real> = jj
+                    .iter()
+                    .map(|idx| distance[idx].lnp() - cabs(&cmu[*idx]).lnp())
+                    .collect();
+                tubes.push(Tube {
+                    mu: mu.clone(),
+                    start: minv
+                        .iter()
+                        .map(|row| row.iter().zip(&offsets).fold(mp.zero(), |s, (v, o)| s + v * o))
+                        .collect(),
+                    direction: direction.clone(),
+                    threshold: threshold.clone(),
+                });
                 let largest: Real = jj
                     .iter()
                     .map(|idx| rabs(&cabs(&cmu[*idx]).lnp()))
@@ -2038,11 +3110,12 @@ impl ThueEquation {
         }
         // the reduction, on every form, from the common initial bound
         let mut current: f64 = bound_b;
-        let base_precision: usize = self.order.precision;
+        // the exponent vectors which a degenerate form does not bound, by representative
+        let mut exceptional: HashMap<OrderElement, BTreeSet<ExponentVector>> = HashMap::new();
         for _ in 0..12 {
             let mut best: f64 = 0.0;
             let digits: usize = ((r + 2) as f64 * (current.max(10.0).lnp() / 10f64.lnp() + 6.0)) as usize + 40;
-            self.order.set_precision(base_precision.max(digits))?;
+            self.order.set_precision(base_precision.max(digits + cancellation))?;
             for form in &forms {
                 let (deltas, delta0) = form_coefficients(
                     &self.order,
@@ -2053,51 +3126,56 @@ impl ThueEquation {
                     form.k,
                     form.complex_pair,
                 );
-                let reduced: f64 =
-                    lll_reduce(&deltas, &delta0, current, &form.log_k1, form.k2, self.order.mp)?.unwrap_or(current);
+                let reduction = reduce_bound(&deltas, &delta0, current, &form.log_k1, form.k2, self.order.mp)?;
+                let reduced: f64 = match reduction {
+                    None => current,
+                    Some((reduced, vectors)) => {
+                        // the multiple of 2*pi of a complex pair is no exponent
+                        exceptional
+                            .entry(form.mu.clone())
+                            .or_default()
+                            .extend(vectors.iter().map(|v| v[..r].to_vec()));
+                        reduced
+                    }
+                };
                 best = best.max(reduced);
             }
             if best >= current * 0.9 {
-                current = best;
+                // both bounds hold: the smaller one
+                current = current.min(best);
                 break;
             }
             current = best;
         }
         self.order.set_precision(base_precision)?;
         let b_final: i64 = (current.ceil() as i64).saturating_add(1);
-        if b_final > 200 {
+        if b_final > EXPONENT_LIMIT {
             return Err(not_implemented(format!(
                 "the reduction of the exponent bound stopped at {}",
                 b_final
             )));
         }
-        let small_bound: i64 = small_int(&y1.floor().to_int().value()) + 1;
-        for solution in self.small_solutions(small_bound)? {
+        // small |y|: below the thresholds of the tubes (at least Y1)
+        let largest: Real = tubes.iter().fold(y1, |y, tube| larger(&y, &tube.threshold));
+        for solution in self.small_solutions(search_bound(&largest.floor().to_int().value()) + 1)? {
             solutions.insert(solution);
         }
-        let order: &Order = &self.order;
-        let mut powers: HashMap<(usize, i64), OrderElement> = HashMap::new();
-        for (index, u) in self.units.iter().enumerate() {
-            for e in -b_final..=b_final {
-                if e != 0 {
-                    powers.insert((index, e), order.power(u, e)?);
+        // the exponent vectors of the larger |y|: along the tubes, sieved modulo a prime, and the exceptional ones
+        // of the degenerate forms
+        let mut sieve: Sieve = Sieve::new(&self.order, &self.units)?;
+        for tube in &tubes {
+            for exponents in tube.vectors(b_final, mp)? {
+                crate::timeout::check()?;
+                let exponents: Vec<Int> = exponents.into_iter().map(Int::from).collect();
+                for beta in sieve.elements(&tube.mu, &exponents, &self.torsion)? {
+                    solutions.extend(self.solution_from_element(&beta));
                 }
             }
         }
-        let ranges: Vec<(i64, i64)> = vec![(-b_final, b_final); r];
         for mu in &self.representatives {
-            for exponents in cartesian(&ranges) {
-                let mut element: OrderElement = mu.clone();
-                for (index, e) in exponents.iter().enumerate() {
-                    if *e != 0 {
-                        element = order.multiply(&element, &powers[&(index, *e)]);
-                    }
-                }
-                for zeta in &self.torsion {
-                    let beta: OrderElement = order.multiply(&element, zeta);
-                    if let Some(found) = self.solution_from_element(&beta) {
-                        solutions.insert(found);
-                    }
+            for exponents in exceptional.get(mu).into_iter().flatten() {
+                for beta in sieve.elements(mu, exponents, &self.torsion)? {
+                    solutions.extend(self.solution_from_element(&beta));
                 }
             }
         }
@@ -2169,5 +3247,67 @@ mod tests {
         let (few, many): (f64, f64) = (bound(&mp.small(10).lnp()), bound(&mp.small(1000)));
         assert!((few - 22.6952977801029).abs() < 1e-9, "{}", few);
         assert!((many - few - (1000.0 - 10f64.ln())).abs() < 1e-6, "{}", many);
+    }
+
+    /// `x**5 - 2 = (x - 2)**5` modulo 5: the equal-degree splitting of a
+    /// square-free factorisation never ended on the repeated factor.
+    #[test]
+    fn roots_modulo_a_prime_with_a_repeated_factor() {
+        let g = |v: &[i64]| -> Vec<Int> { v.iter().map(|c| Int::from(*c)).collect() };
+        assert!(roots_mod(&g(&[1, 0, 0, 0, 0, -2]), 5).unwrap().is_empty());
+        assert_eq!(roots_mod(&g(&[1, 0, -3, 2]), 5).unwrap(), vec![3]);
+    }
+
+    #[test]
+    fn relations_of_logarithms() {
+        let mp: Mp = Mp { prec: bits(60) };
+        assert_eq!(mp.dps(), 60);
+        // log 6 = log 2 + log 3
+        let deltas: Vec<Real> = [2, 3, 6].iter().map(|n| mp.small(*n).lnp()).collect();
+        let c: Vec<Int> = relation(&deltas, mp).unwrap().unwrap();
+        assert_eq!(c[0], c[1]);
+        assert_eq!(c[2], -c[0].clone());
+        assert!(relation(&deltas[..2], mp).unwrap().is_none());
+        // a form in log 2, log 3 with delta0 = log 6 vanishes at (-1, -1) only
+        let found = reduce_bound(&deltas[..2], &deltas[2], 1e6, &mp.zero(), 1.0, mp).unwrap();
+        let (bound, vectors) = found.unwrap();
+        assert!(bound < 200.0);
+        assert_eq!(vectors, vec![vec![Int::from(-1), Int::from(-1)]]);
+    }
+
+    fn ints(v: &[i64]) -> Vec<Int> {
+        v.iter().map(|c| Int::from(*c)).collect()
+    }
+
+    /// `l = (-0.1, -0.1, 0.2)` in a totally real cubic field with the limits `(1, 1, 0.25)`: the
+    /// point `floor(l) = (-1, -1)` has `last = 2 > 0.25 + 1` and was dropped.
+    #[test]
+    fn the_grid_covers_every_balanced_vector() {
+        let points: Vec<Vec<i64>> = grid_points(&[1, 1, 1], &[1.0, 1.0, 0.25]).unwrap();
+        assert!(points.contains(&vec![-1, -1]));
+        assert_eq!(grid_points(&[2], &[1.0]).unwrap(), vec![Vec::<i64>::new()]);
+    }
+
+    /// `1000 = 2**3 5**3` in `Z[2**(1/3)]`: `2 = (2**(1/3))**3` and `5 = p q` with `N(p) = 5`, `N(q) =
+    /// 25`, the ideals `(2) p**3` and `(2) p q` of index 1000, both principal.
+    #[test]
+    fn ideals_and_elements_of_a_norm() {
+        let g: Vec<Int> = ints(&[1, 0, 0, -2]);
+        let order: Order = Order::new(&g, PRECISION).unwrap();
+        assert_eq!(ideals_of_index(&order, &Int::from(1000)).unwrap().unwrap().len(), 2);
+        let (units, _) = units_of_order(&g, 64).unwrap();
+        assert_eq!(elements_of_norm(&g, &Int::from(1000), &units, 100000).unwrap().len(), 2);
+        let mut equation: ThueEquation = ThueEquation::new(&g, &Int::from(1000), 64).unwrap();
+        let expected: Vec<(Int, Int)> = vec![(Int::from(-10), Int::from(-10)), (Int::from(10), Int::ZERO)];
+        assert_eq!(equation.solve().unwrap(), expected);
+    }
+
+    /// The kernel and the powers modulo a prime beyond `2**32`.
+    #[test]
+    fn large_primes_do_not_overflow() {
+        let p: u64 = SIEVE_PRIME;
+        assert_eq!(power_mod(3, p - 1, p), 1);
+        let kernel: Vec<Vec<u64>> = kernel_mod(&[vec![p - 1, p - 2]], 2, p);
+        assert_eq!(kernel, vec![vec![p - 2, 1]]);
     }
 }

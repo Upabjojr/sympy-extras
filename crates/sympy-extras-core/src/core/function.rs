@@ -68,7 +68,7 @@ pub fn rebuild_evaluated(e: &Basic, args: Vec<Basic>) -> PolyResult<Basic> {
         h @ (Head::Hyper | Head::MeijerG) => crate::functions::special::hyper::rebuild_hyper(h, &args),
         h @ (Head::ForAll | Head::Exists) => crate::assumptions::quantifiers::rebuild_quantifier(h, &args),
         Head::AppliedPredicate => super::assume::rebuild_applied(&args),
-        Head::ComplexRootOf(_) => crate::polys::complexrootof::rebuild_root(&args),
+        Head::ComplexRootOf(_) => crate::polys::complexrootof::rebuild_root(e, &args),
         h @ (Head::EmptySet
         | Head::UniversalSet
         | Head::Reals
@@ -270,7 +270,11 @@ fn small(n: &Int) -> PolyResult<usize> {
 }
 
 /// `_xreplace_evaluated`: the keys of `rule` replaced by their values,
-/// the rebuilt nodes evaluated (the largest subtrees first).
+/// the rebuilt nodes evaluated (the largest subtrees first); a node none of
+/// whose arguments changes is kept as it is (not evaluated). (The nodes here
+/// hold their arguments: the Python ones which built them at every call, as
+/// `Derivative` and `Subs` did, were evaluated by an empty rule; known bugs,
+/// batch 39.)
 pub fn xreplace_evaluated(e: &Basic, rule: &std::collections::HashMap<Basic, Basic>) -> PolyResult<Basic> {
     if let Some(v) = rule.get(e) {
         return Ok(v.clone());
@@ -859,6 +863,23 @@ fn expand_node(e: &Basic, deep: bool, hints: Hints, memo: &mut ExpandMemo) -> Po
             e = rebuild_evaluated(&e, args)?;
         }
     }
+    if matches!(e.head(), Head::Sum) {
+        // PORTED FROM SYMPY: sympy/concrete/expr_with_limits.py:AddWithLimits._eval_expand_basic
+        let summand: &Basic = &e.args()[0];
+        if summand.is_add()
+            && (hints.force
+                || (is_true(summand, Predicate::commutative)
+                    && crate::concrete::expr_with_limits::has_finite_limits(&e) != Some(false)))
+        {
+            let terms: Vec<Basic> = summand
+                .args()
+                .iter()
+                .map(|t| crate::concrete::expr_with_limits::sum_(t, &e.args()[1..]))
+                .collect::<PolyResult<_>>()?;
+            return add(&terms);
+        }
+        return Ok(e);
+    }
     if e.is_mul() && hints.mul {
         return expand_mul_node(&e, deep);
     }
@@ -919,7 +940,12 @@ fn expand_node(e: &Basic, deep: bool, hints: Hints, memo: &mut ExpandMemo) -> Po
             return mul(&factors);
         }
     }
-    if hints.power_exp && e.is_function(Function::Exp) && e.args()[0].is_add() {
+    // (exp(a + b) is exp(a)*exp(b) only for terms which commute, as in SymPy: matrices a and b do not)
+    if hints.power_exp
+        && e.is_function(Function::Exp)
+        && e.args()[0].is_add()
+        && super::expr::is(&e.args()[0], Predicate::commutative) != Some(false)
+    {
         let mut factors: Vec<Basic> = Vec::new();
         for t in e.args()[0].args() {
             factors.push(pow(&Basic::e(), t)?);
@@ -2228,6 +2254,22 @@ mod tests {
         assert_eq!(diff(&square, &[(x.clone(), 1)]).unwrap(), expected);
         let inverse: Basic = pow(&u, &Basic::int(-1)).unwrap();
         assert!(matches!(diff(&inverse, &[(x, 1)]).unwrap().head(), Head::Derivative));
+    }
+
+    /// The sum of a sum is split, unless a bound is infinite: `simplify` left
+    /// `x*Sum(k**2 + k, (k, 1, m))` for `x*Sum(k*(k + 1), (k, 1, m))`.
+    #[test]
+    fn a_sum_is_split_by_the_expansion() {
+        let (k, m) = (Symbol::new("k", &[]).0, Symbol::new("m", &[]).0);
+        let summand: Basic = add(&[pow(&k, &Basic::int(2)).unwrap(), k.clone()]).unwrap();
+        let sum_to = |f: &Basic, end: Basic| -> Basic {
+            let limits: Basic = Basic::new(Head::Tuple, vec![k.clone(), Basic::one(), end]);
+            crate::concrete::expr_with_limits::sum_(f, &[limits]).unwrap()
+        };
+        let found: Basic = expand_default(&sum_to(&summand, m)).unwrap();
+        assert_eq!(sstr(&found), "Sum(k, (k, 1, m)) + Sum(k**2, (k, 1, m))");
+        let infinite: Basic = sum_to(&summand, Basic::oo());
+        assert_eq!(expand_default(&infinite).unwrap(), infinite);
     }
 
     #[test]

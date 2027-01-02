@@ -74,7 +74,8 @@ def test_operations(s: Set) -> None:
                     rc.logic_call(name, [s, t])
                 continue
             got = rc.logic_call(name, [s, t])
-            assert got == wanted and str(got) == str(wanted), (name, s, t, got, wanted)
+            # (a complement of a condition set by a set with its unknown free has new dummies, since the noon round)
+            assert (got == wanted or got.dummy_eq(wanted)) and str(got) == str(wanted), (name, s, t, got, wanted)
         try:
             subset: Optional[bool] = s.is_subset(t)
         except (TypeError, NotImplementedError) as raised:

@@ -118,6 +118,15 @@ fn renamed(assumptions: &[Basic], s: &Basic, u: &Basic) -> PolyResult<Vec<Basic>
 /// `Integral(f*exp(-u*t), (t, 0, oo))` by the definite integrator, `None`
 /// when it is not found or comes with an undecided condition
 /// (`transform`).
+///
+/// The definite integrator evaluates the derivatives of known functions first: the integral of
+/// `Derivative(Heaviside(t - 1), t)*exp(-u*t)` is that of
+/// `DiracDelta(t - 1)*exp(-u*t)`, `exp(-u)`, and a delta at the end `t = 0`
+/// counts half (`docs/conventions.md`, "A delta at an end of the range"). A
+/// value with a `DiracDelta` is no transform, and is refused: the derivative
+/// `DiracDelta(t, 1)` at the end of the range has none under that convention
+/// (the antiderivative at the end gave `u/2 - DiracDelta(0)`,
+/// sympy/sympy#32173 LT16).
 pub fn transform(f: &Basic, t: &Basic, u: &Basic, assumptions: &[Basic]) -> R2 {
     let integrand: Basic = mul(&[f.clone(), exp(&neg(&mul(&[u.clone(), t.clone()])?)?)?])?;
     let options = crate::integrals::definite::Options {
@@ -127,7 +136,8 @@ pub fn transform(f: &Basic, t: &Basic, u: &Basic, assumptions: &[Basic]) -> R2 {
     let value: Option<Basic> = crate::timeout::attempt_within(budget(), || {
         crate::integrals::definite::definite_integral(&integrand, t, &Basic::zero(), &oo(), assumptions, &options)
     })?;
-    Ok(value.filter(|v| !v.preorder().iter().any(|n| matches!(n.head(), Head::Piecewise)) && !has_integral(v)))
+    let refused = |n: &Basic| matches!(n.head(), Head::Piecewise) || n.is_function(Function::DiracDelta);
+    Ok(value.filter(|v| !v.preorder().iter().any(refused) && !has_integral(v)))
 }
 
 /// `conditional_integral`, `None` for a value with an unevaluated
