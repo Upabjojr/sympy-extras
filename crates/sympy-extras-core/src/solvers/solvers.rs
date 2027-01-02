@@ -922,7 +922,7 @@ struct Radicals {
 
 /// The value, `None` for the errors of the polynomials (`BasePolynomialError`),
 /// `ValueError` and `TypeError`.
-fn caught_polynomial<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
+pub(super) fn caught_polynomial<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
     use crate::error::PolyError;
     match r {
         Ok(v) => Ok(Some(v)),
@@ -1141,7 +1141,7 @@ thread_local! {
 /// The elimination of the tower of the radicals of `f` in `x`
 /// ([`eliminate`]), kept for the next calls on the same equation
 /// (`_elimination_of`).
-fn elimination_of(f: &Basic, x: &Basic) -> PolyResult<Option<Rc<Elimination>>> {
+pub(super) fn elimination_of(f: &Basic, x: &Basic) -> PolyResult<Option<Rc<Elimination>>> {
     let key: (Basic, Basic) = (f.clone(), x.clone());
     if let Some(known) = ELIMINATIONS.with(|kept| kept.borrow().get(&key).cloned()) {
         return Ok(known);
@@ -2271,7 +2271,7 @@ pub fn radical_degree_values(f: &Basic, x: &Basic) -> PolyResult<Vec<(Basic, Bas
 /// unknown: no base of a negative power becomes zero (`1/(u*a)` at `a = 0`,
 /// which an isolated value of [`radical_degree_values`] was: its cases had
 /// `zoo` in them), and no `zoo` or `nan` appears (`_defined_at`).
-fn defined_at(f: &Basic, p: &Basic, value: &Basic) -> PolyResult<bool> {
+pub(super) fn defined_at(f: &Basic, p: &Basic, value: &Basic) -> PolyResult<bool> {
     let defined = || -> PolyResult<bool> {
         let specialized: Basic = subs(f, p, value)?;
         if specialized
@@ -3909,7 +3909,7 @@ fn residual_statement(residual: &Basic) -> R {
     crate::core::relational::eq(side, &zero())
 }
 
-fn caught<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
+pub(super) fn caught<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
     match r {
         Ok(v) => Ok(Some(v)),
         Err(crate::error::PolyError::Type(_))

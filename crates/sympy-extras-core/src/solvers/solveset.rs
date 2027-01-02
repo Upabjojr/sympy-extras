@@ -854,7 +854,14 @@ fn candidates_real(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         super::solvers::solve_equation_with(f, x, true, false)
     })?
     .flatten();
-    let Some(found) = found else { return Ok(None) };
+    let Some(found) = found else {
+        // (an eliminant of the radicals free of x: solutions only where it vanishes; sqrt(x + a) = sqrt(x) was left
+        // unsolved)
+        if f.free_symbols().iter().any(|s| s != x) {
+            return constant_eliminant_set(f, x, &reals());
+        }
+        return Ok(None);
+    };
     if f.free_symbols().iter().any(|s| s != x) {
         if let Some(radical) = radical_roots_real(f, x, &found)? {
             return Ok(Some(radical));
@@ -951,8 +958,26 @@ fn radical_roots_real(f: &Basic, x: &Basic, found: &[Basic]) -> PolyResult<Optio
 /// under `Eq(p, value)`: the roots there may be none of the generic ones, which
 /// may not be defined there (`sqrt(x) = a*x + 1` at `a = 0`: `x = 1`); the
 /// equation at such a value which is not solved stays, as a `ConditionSet`
-/// under `Eq(p, value)` (`_with_radical_degree_sets`).
+/// under `Eq(p, value)`.
+///
+/// Likewise the values where a factor of the eliminant free of `x` vanishes
+/// ([`content_values`]), at which the eliminant is zero for every `x` and the
+/// generic solutions, the roots of its other factors, need not be all (batch
+/// 40, task B40S: `sqrt(x + a) - sqrt(x) + a*b = 0`, whose eliminant is
+/// `a**2*(4*b**2*x - (a*b**2 - 1)**2)`, had no solution at `a = 0`, where every
+/// `x` is one); where these values are not found, the equation stays unsolved
+/// under the condition that the factor vanishes. The solutions at a value are
+/// those of [`solutions_at`]: every point where `f` is defined when it vanishes
+/// there for every `x`.
+///
+/// And the values where a statement `Ne(e, 0)` on the parameters in the
+/// conditions of the generic solutions fails (the subresultant which gives the
+/// value of a radical, a pole: [`super::solvers::radical_condition`]): the
+/// generic solutions exclude them, and the equation may have solutions there
+/// (`x - a*sqrt(x) - 2*a**2 = 0` had none at `a = 0`, where `x = 0` is one;
+/// batch 40, task B40S) (`_with_radical_degree_sets`).
 fn with_radical_degree_sets(f: &Basic, x: &Basic, generic: Basic, domain: &Basic) -> R {
+    use crate::core::relational::eq;
     // (the solutions for every value of the parameters are not repeated under Eq(p, value))
     let members: Vec<Basic> = if matches!(generic.head(), Head::Union) {
         generic.args().to_vec()
@@ -964,11 +989,28 @@ fn with_radical_degree_sets(f: &Basic, x: &Basic, generic: Basic, domain: &Basic
         .filter(|part| matches!(part.head(), Head::FiniteSet))
         .flat_map(|part| part.args().iter().cloned())
         .collect();
+    let mut pairs: Vec<ParameterValue> = super::solvers::radical_degree_values(f, x)?;
+    let mut vanishing: Vec<(Basic, Option<Vec<ParameterValue>>)> = vec![content_values(f, x)?];
+    for e in nonzero_conditions(&generic, x)? {
+        let values: Option<Vec<ParameterValue>> = eliminant_values(&e)?;
+        vanishing.push((e, values));
+    }
     let mut pieces: Vec<Basic> = vec![generic];
-    for (p, value) in super::solvers::radical_degree_values(f, x)? {
+    for (e, found) in vanishing {
+        let Some(found) = found else {
+            let both: Basic = crate::core::logic::and_(&[is_zero_relation(&e)?, is_zero_relation(f)?]);
+            pieces.push(condition_set(x, &both, domain)?);
+            continue;
+        };
+        for pair in found {
+            if !pairs.contains(&pair) && super::solvers::defined_at(f, &pair.0, &pair.1)? {
+                pairs.push(pair);
+            }
+        }
+    }
+    for (p, value) in pairs {
         // (an equation not solved at the value stays, as the ConditionSet of its case)
-        let equation: Basic = is_zero_relation(&crate::core::subs::subs(f, &p, &value)?)?;
-        let mut specialized: Basic = solveset(&equation, x, domain)?;
+        let mut specialized: Basic = solutions_at(f, x, &p, &value, domain)?;
         if matches!(specialized.head(), Head::FiniteSet) {
             let kept: Vec<Basic> = specialized
                 .args()
@@ -978,13 +1020,369 @@ fn with_radical_degree_sets(f: &Basic, x: &Basic, generic: Basic, domain: &Basic
                 .collect();
             specialized = finite_or_empty(&kept);
         }
-        pieces.push(condition_set(
-            x,
-            &crate::core::relational::eq(&p, &value)?,
-            &specialized,
-        )?);
+        pieces.push(condition_set(x, &eq(&p, &value)?, &specialized)?);
     }
     union(&pieces)
+}
+
+// -- an eliminant free of the unknown (batch 40, task B40S)
+
+/// A parameter and a value of it.
+type ParameterValue = (Basic, Basic);
+
+/// The symbols among `free` in the order of their keys.
+fn ordered_parameters(mut free: Vec<Basic>) -> Vec<Basic> {
+    free.retain(Basic::is_symbol);
+    free.sort_by_cached_key(crate::core::sorting::sort_key);
+    free
+}
+
+/// Whether `e` is a polynomial in `symbols` (`is_polynomial(*symbols)`).
+fn is_polynomial_in(e: &Basic, symbols: &[Basic]) -> bool {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    polynomial_like(e, symbols, PolynomialKind::Polynomial) == Some(true)
+}
+
+/// The values of the parameters at which a polynomial `e` in them vanishes, as
+/// pairs `(p, value)`, one or more for each irreducible factor: a factor linear
+/// in a parameter with a number for its coefficient gives `p` in the other
+/// parameters (`a = b` for `a - b`), a factor in one parameter its roots (`a =
+/// -1` and `a = 1` for `a**2 - 1`); `None` for another factor, or when `e` is no
+/// polynomial (`_eliminant_values`).
+fn eliminant_values(e: &Basic) -> PolyResult<Option<Vec<ParameterValue>>> {
+    use super::solvers::{caught_polynomial, coefficients, polynomial_roots};
+    let free: Vec<Basic> = e.free_symbols().into_iter().collect();
+    let count: usize = free.len();
+    let parameters: Vec<Basic> = ordered_parameters(free);
+    if parameters.is_empty() || parameters.len() != count || !is_polynomial_in(e, &parameters) {
+        return Ok(None);
+    }
+    let Some((_, factors)) = caught_polynomial(crate::polys::polytools::factor_list(e, &parameters))? else {
+        return Ok(None);
+    };
+    let mut values: Vec<ParameterValue> = Vec::new();
+    for (factor, _) in &factors {
+        let own: Vec<Basic> = ordered_parameters(factor.free_symbols().into_iter().collect());
+        if own.is_empty() {
+            continue;
+        }
+        let mut found: Option<Vec<ParameterValue>> = None;
+        for p in &own {
+            let Some(cs) = coefficients(factor, p)?.filter(|cs| max_degree(cs) == 1) else {
+                continue;
+            };
+            let slope: Basic = coefficient(&cs, 1);
+            if !slope.free_symbols().is_empty() || is(&slope, Predicate::zero) != Some(false) {
+                continue;
+            }
+            let value: Basic = div(&neg(&coefficient(&cs, 0))?, &slope)?;
+            found = Some(vec![(p.clone(), crate::core::function::expand_default(&value)?)]);
+            break;
+        }
+        if let (None, [p]) = (&found, own.as_slice()) {
+            let Some(cs) = coefficients(factor, p)?.filter(|cs| !cs.is_empty()) else {
+                return Ok(None);
+            };
+            found = polynomial_roots(factor, p, max_degree(&cs) as usize)?
+                .map(|roots| roots.into_iter().map(|r| (p.clone(), r)).collect());
+        }
+        let Some(found) = found else { return Ok(None) };
+        for pair in found {
+            if !values.contains(&pair) {
+                values.push(pair);
+            }
+        }
+    }
+    Ok(Some(values))
+}
+
+/// Expressions in `x` which vanish exactly where one of `expressions` does: the
+/// factors of a product, the bases of positive powers (`x + a` for `sqrt(x +
+/// a)`, a factor of the denominator `sqrt(x)*sqrt(x + a)` of `1/sqrt(x + a) -
+/// 1/sqrt(x)`) (`_zero_factors`).
+fn zero_factors(expressions: Vec<Basic>, x: &Basic) -> Vec<Basic> {
+    let mut found: Vec<Basic> = Vec::new();
+    let mut pending: Vec<Basic> = expressions;
+    while let Some(e) = pending.pop() {
+        if !e.has(x) {
+            continue;
+        }
+        if e.is_mul() {
+            pending.extend(e.args().iter().cloned());
+        } else if e.is_pow() && e.args()[1].as_rational().is_some() && yes(&e.args()[1], Predicate::positive) {
+            pending.push(e.args()[0].clone());
+        } else if !found.contains(&e) {
+            found.push(e);
+        }
+    }
+    found
+}
+
+/// The points where `f` is not defined over the complex numbers once `p =
+/// value` is put in: the roots of its denominator and of the bases of its
+/// negative powers, taken before the rule, which may cancel them (`a/x` at `a =
+/// 0`); `None` when they are not found (`_poles_at`).
+fn poles_at(f: &Basic, x: &Basic, p: &Basic, value: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    use super::solvers::{coefficients, polynomial_roots};
+    let denominator: Basic = fraction(f)?.1;
+    let mut poles: Vec<Basic> = Vec::new();
+    let mut denominators: Vec<Basic> = vec![denominator.clone()];
+    denominators.extend(cancelled_denominators(f, x, &denominator)?);
+    for d in zero_factors(denominators, x) {
+        let at: Basic = put(&d, p, value)?;
+        if !at.has(x) {
+            if is(&at, Predicate::zero) != Some(false) {
+                return Ok(None);
+            }
+            continue;
+        }
+        let Some(cs) = coefficients(&at, x)?.filter(|cs| !cs.iter().any(|(_, c)| c.has(x))) else {
+            return Ok(None);
+        };
+        if cs.is_empty() {
+            // (the error of the Python for a denominator whose coefficients are all hidden zeros)
+            return Err(PolyError::Value("max() iterable argument is empty".to_string()));
+        }
+        let without: Basic = without_hidden_zeros(&at, x, &cs)?;
+        let Some(roots) = polynomial_roots(&without, x, max_degree(&cs) as usize)? else {
+            return Ok(None);
+        };
+        for r in roots {
+            if !poles.contains(&r) {
+                poles.push(r);
+            }
+        }
+    }
+    Ok(Some(poles))
+}
+
+/// The real `x` at which the real functions of `f`, an expression in radicals,
+/// are defined once `p = value` is put in: each radical real (its base
+/// nonnegative, positive under a negative exponent:
+/// [`super::solvers::sign_statement`], exact for parameters which are not known
+/// to be real) and no pole; the conditions of the terms which the rule cancels
+/// are kept (`0*sqrt(-x)` is not real at `x > 0`). `None` when they are not
+/// solved (`_real_domain_at`).
+#[allow(clippy::mutable_key_type)]
+fn real_domain_at(f: &Basic, x: &Basic, p: &Basic, value: &Basic) -> PolyResult<Option<Basic>> {
+    use super::solvers::{sign_statement, SignOp};
+    use crate::core::function::xreplace_evaluated;
+    use crate::core::relational::ne;
+    use std::collections::HashMap;
+    // (the unknown is real: the statements on a plain symbol would be written with re and im)
+    let plain: bool = !yes(x, Predicate::real);
+    let t: Basic = if plain {
+        crate::core::symbol::Dummy::new("x", &[(Predicate::real, true)]).0
+    } else {
+        x.clone()
+    };
+    let mut rule: HashMap<Basic, Basic> = HashMap::from([(p.clone(), value.clone())]);
+    if plain {
+        // (not x for itself: an equal symbol may be another node here, and the nodes above it, which the Python
+        // keeps, would be evaluated again)
+        rule.insert(x.clone(), t.clone());
+    }
+    let mut conditions: Vec<Basic> = Vec::new();
+    for power in f.atoms(Some(&|e: &Basic| e.is_pow())) {
+        let (base, exponent): (&Basic, &Basic) = (&power.args()[0], &power.args()[1]);
+        if !base.has(x) || exponent.as_rational().is_none() {
+            continue;
+        }
+        let base: Basic = xreplace_evaluated(base, &rule)?;
+        if crate::core::expr::is_integer_class(exponent) {
+            if yes(exponent, Predicate::negative) {
+                conditions.push(ne(&base, &Basic::zero())?);
+            }
+            continue;
+        }
+        let op: SignOp = if yes(exponent, Predicate::positive) {
+            SignOp::Ge
+        } else {
+            SignOp::Gt
+        };
+        conditions.push(sign_statement(&base, op)?);
+    }
+    let denominator: Basic = fraction(f)?.1;
+    if denominator.has(x) {
+        conditions.push(ne(&xreplace_evaluated(&denominator, &rule)?, &Basic::zero())?);
+    }
+    let formula: Basic = crate::core::logic::and_(&conditions);
+    if !formula.has(&t) {
+        return Ok(if is_true(&formula) {
+            Some(reals())
+        } else if is_false(&formula) {
+            Some(empty_set())
+        } else {
+            None
+        });
+    }
+    let found: Basic = match formula_solver(&formula, &t)?.filter(super::inequalities::is_solved) {
+        Some(found) => found,
+        None => {
+            if formula.free_symbols().iter().all(|s| *s == t) {
+                return Ok(None);
+            }
+            // (parameters which are not known to be real: the exact conditions, Eq(im(b), 0) & (x + re(b) >= 0) for
+            // sqrt(x + b))
+            condition_set(&t, &formula, &reals())?
+        }
+    };
+    if !plain {
+        return Ok(Some(found));
+    }
+    Ok(Some(put(&found, &t, x)?).filter(crate::sets::sets::is_set))
+}
+
+/// The solutions of `f = 0` at `p = value` (see [`constant_eliminant_set`]):
+/// every point where `f` is defined when `f` vanishes there for every `x`, else
+/// the solutions of the equation there without the points where `f` is not
+/// defined; the `ConditionSet` of the equation when they are not found
+/// (`_solutions_at`).
+fn solutions_at(f: &Basic, x: &Basic, p: &Basic, value: &Basic, domain: &Basic) -> R {
+    let unsolved: Basic = condition_set(x, &is_zero_relation(f)?, domain)?;
+    let Some(g) = super::solvers::caught(crate::core::subs::subs(f, p, value))? else {
+        return Ok(unsolved);
+    };
+    let defined: Option<Basic> = if matches!(domain.head(), Head::Reals) {
+        real_domain_at(f, x, p, value)?
+    } else {
+        match poles_at(f, x, p, value)? {
+            None => None,
+            Some(poles) if poles.is_empty() => Some(complexes()),
+            Some(poles) => Some(complement(&complexes(), &finite_set(&poles))?),
+        }
+    };
+    if !g.has(x) {
+        return match (pole_truth(&g)?, defined) {
+            // (zero where the other parameters make it so: a*sqrt(x) + b at a = 0 is every x under Eq(b, 0))
+            (None, Some(defined)) if !g.free_symbols().is_empty() => condition_set(x, &is_zero_relation(&g)?, &defined),
+            (None, _) | (Some(true), None) => Ok(unsolved),
+            (Some(true), Some(defined)) => Ok(defined),
+            (Some(false), _) => Ok(empty_set()),
+        };
+    }
+    let found: Basic = solveset(&is_zero_relation(&g)?, x, domain)?;
+    // (the terms which the value cancels may not be defined: 0*sqrt(-x) is not real at x > 0; where this is not
+    // found, the solutions of the equation at the value as they are)
+    match defined {
+        Some(defined) if lost_powers(f, &g, x, p, value)? => intersection(&[found, defined]),
+        _ => Ok(found),
+    }
+}
+
+/// Whether a power of `f` with `x` in its base and a fractional or negative
+/// exponent is not in `g`, `f` with `p = value` put in: the rule cancelled a
+/// term whose domain the equation still has (`_lost_powers`).
+fn lost_powers(f: &Basic, g: &Basic, x: &Basic, p: &Basic, value: &Basic) -> PolyResult<bool> {
+    let kept: Vec<Basic> = g.atoms(Some(&|e: &Basic| e.is_pow()));
+    for q in f.atoms(Some(&|e: &Basic| e.is_pow())) {
+        let (base, exponent): (&Basic, &Basic) = (&q.args()[0], &q.args()[1]);
+        if base.has(x)
+            && exponent.as_rational().is_some()
+            && (!crate::core::expr::is_integer_class(exponent) || yes(exponent, Predicate::negative))
+            && !kept.contains(&put(&q, p, value)?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The expressions `e` of the statements `Ne(e, 0)` in the conditions of the
+/// `ConditionSet` parts of `generic` which are polynomials in parameters (`x`
+/// not among them) (`_nonzero_conditions`).
+fn nonzero_conditions(generic: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
+    let mut found: Vec<Basic> = Vec::new();
+    for part in generic.atoms(Some(&|e: &Basic| matches!(e.head(), Head::ConditionSet))) {
+        for statement in part.args()[1].atoms(Some(&|e: &Basic| matches!(e.head(), Head::Relational(RelOp::Ne)))) {
+            let e: Basic = crate::core::function::expand_default(&sub(&statement.args()[0], &statement.args()[1])?)?;
+            let free: Vec<Basic> = e.free_symbols().into_iter().collect();
+            if free.is_empty()
+                || free.contains(x)
+                || !free.iter().all(Basic::is_symbol)
+                || !is_polynomial_in(&e, &free)
+                || found.contains(&e)
+            {
+                continue;
+            }
+            found.push(e);
+        }
+    }
+    Ok(found)
+}
+
+/// The product of the factors free of `x` of the eliminant of the radicals of
+/// `f` ([`super::radical_equations`]) and the values of the parameters at which
+/// it vanishes ([`eliminant_values`]): `(1, [])` when there is no such factor (or
+/// the eliminant is not factored into polynomials in `x` and the parameters),
+/// `(content, None)` when its zeros are not found (`_content_values`).
+fn content_values(f: &Basic, x: &Basic) -> PolyResult<(Basic, Option<Vec<ParameterValue>>)> {
+    let none = || (Basic::one(), Some(Vec::new()));
+    let Some(elimination) = super::solvers::elimination_of(f, x)? else {
+        return Ok(none());
+    };
+    let eliminant: &Basic = &elimination.eliminant;
+    let parameters: Vec<Basic> = ordered_parameters(eliminant.free_symbols().into_iter().filter(|s| s != x).collect());
+    if parameters.is_empty() {
+        return Ok(none());
+    }
+    let content: Basic = if eliminant.has(x) {
+        // (an eliminant which is no polynomial in the parameters, or not factored, is taken as it was before: without
+        // such factors)
+        let mut generators: Vec<Basic> = vec![x.clone()];
+        generators.extend(parameters);
+        if !is_polynomial_in(eliminant, &generators) {
+            return Ok(none());
+        }
+        let factored = crate::polys::polytools::factor_list(eliminant, &generators);
+        let Some((_, factors)) = super::solvers::caught_polynomial(factored)? else {
+            return Ok(none());
+        };
+        let free: Vec<Basic> = factors
+            .into_iter()
+            .map(|(g, _)| g)
+            .filter(|g| !g.has(x) && !g.free_symbols().is_empty())
+            .collect();
+        crate::core::mul::mul(&free)?
+    } else {
+        eliminant.clone()
+    };
+    if content.free_symbols().is_empty() {
+        return Ok(none());
+    }
+    let values: Option<Vec<ParameterValue>> = eliminant_values(&content)?;
+    Ok((content, values))
+}
+
+/// The solutions of an equation `f = 0` with radicals of `x` whose eliminant
+/// ([`super::radical_equations`]) is free of `x` but not of the parameters: it
+/// vanishes at every solution, so there are none where it does not, and at the
+/// values of the parameters where it does ([`eliminant_values`]) the equation is
+/// solved again, each as a case `Eq(p, value)` ([`with_radical_degree_sets`]):
+/// every `x` where `f` is defined when `f` is zero there (`sqrt(x + a) =
+/// sqrt(x)` at `a = 0`: every complex number, over the reals `[0, oo)`), else the
+/// roots of the equation there (`sqrt(x + a) + sqrt(x) = 0` at `a = 0`: `{0}`).
+/// `None` when the eliminant is not of this form or its zeros are not found.
+/// Batch 40, task B40S: such equations were left unsolved.
+///
+/// The generic solutions (`generic` of [`solveset_with`]) are not given (the
+/// callers leave the equation unsolved): the generic values of the parameters
+/// have none, but the empty set would hide the cases from the callers which make
+/// them (`solve` over the reals pins the values which the conditions of the
+/// generic solutions exclude), and the complex cases, restricted to the reals by
+/// such a caller, would keep the points where the real radicals are not defined
+/// (`_constant_eliminant_set`).
+fn constant_eliminant_set(f: &Basic, x: &Basic, domain: &Basic) -> PolyResult<Option<Basic>> {
+    let Some(elimination) = super::solvers::elimination_of(f, x)? else {
+        return Ok(None);
+    };
+    if elimination.eliminant.has(x)
+        || elimination.eliminant.free_symbols().is_empty()
+        || content_values(f, x)?.1.is_none()
+    {
+        return Ok(None);
+    }
+    with_radical_degree_sets(f, x, empty_set(), domain).map(Some)
 }
 
 /// Whether the logarithms of `f` have positive arguments and its powers with
@@ -1097,10 +1495,15 @@ impl Drop for InProgress {
 /// first, then, for an inequality in `x` alone which they leave, the inequality
 /// solver (periodic, rounding and extremum inequalities such as `sin(x) > 0`,
 /// `Mod(x, pi) < 1`, `Max(x, exp(x)) < 2`; gaps round, task SI), taken only
-/// when it solves it (`_solve_real`).
+/// when it solves it; the same for an equation with `floor`, `ceiling`, `frac`
+/// or `Mod` of `x` (`floor(sin(x)) = 0`, which `solve` solved and this function
+/// left unsolved; batch 40, task B40S) (`_solve_real`).
 fn solve_real(relation: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<Basic>> {
     let found: Option<Basic> = solve_real_direct(relation, x, generic)?;
-    if found.is_some() || rel_op(relation) == RelOp::Eq || relation.free_symbols().iter().any(|s| s != x) {
+    if found.is_some()
+        || relation.free_symbols().iter().any(|s| s != x)
+        || (rel_op(relation) == RelOp::Eq && !has_rounding(relation, x))
+    {
         return Ok(found);
     }
     let Some(_guard) = InProgress::enter(relation) else {
@@ -1108,6 +1511,15 @@ fn solve_real(relation: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<B
     };
     let better: Basic = super::inequalities::inequality_set(relation, x, None)?;
     Ok(super::inequalities::is_solved(&better).then_some(better))
+}
+
+/// Whether `x` occurs in a `floor`, `ceiling`, `frac` or `Mod` of the relation
+/// (`_has_rounding`).
+fn has_rounding(relation: &Basic, x: &Basic) -> bool {
+    relation
+        .atoms(Some(&super::inequalities_floor::is_rounding))
+        .iter()
+        .any(|a| a.has(x))
 }
 
 /// The real solutions of `relation` in `x` by the methods of this module, or
@@ -3197,6 +3609,11 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
             })?
             .flatten();
         let Some(candidates) = candidates else {
+            // (an eliminant of the radicals free of x: sqrt(x + a) = sqrt(x) at a = 0 only, where every x is a
+            // solution; it was left unsolved)
+            if !generic_only && f.free_symbols().iter().any(|s| s != x) {
+                return constant_eliminant_set(f, x, &complexes());
+            }
             return Ok(None);
         };
         let mut kept: Vec<Basic> = Vec::new();
